@@ -71,6 +71,7 @@ class ExperimentConfig(NamedTuple):
     # Forcing
     dataset: str = "analytical"
     forcing_path: str = ""
+    sic_path: str = ""
     sst_var: str = ""
     sic_var: str = ""
     sst_offset: float = 0.0
@@ -265,6 +266,7 @@ class ExperimentConfig(NamedTuple):
             start_day=amip_cfg.start_day,
             dataset=amip_cfg.dataset,
             forcing_path=amip_cfg.forcing_path,
+            sic_path=getattr(amip_cfg, 'sic_path', ''),
             sst_var=amip_cfg.sst_var,
             sic_var=amip_cfg.sic_var,
             sst_offset=amip_cfg.sst_offset,
@@ -336,6 +338,7 @@ class ExperimentConfig(NamedTuple):
             checkpoint_days=self.output.checkpoint_days,
             dataset=self.dataset,
             forcing_path=self.forcing_path,
+            sic_path=self.sic_path,
             sst_var=self.sst_var,
             sic_var=self.sic_var,
             sst_offset=self.sst_offset,

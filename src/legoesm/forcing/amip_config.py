@@ -40,6 +40,7 @@ class AMIPExperimentConfig(NamedTuple):
     # Forcing
     dataset: str = "cobe"
     forcing_path: str = ""
+    sic_path: str = ""    # separate SIC file (ICON-format BCs); empty = same file as SST
     sst_var: str = ""     # empty = use preset
     sic_var: str = ""
     sst_offset: float = 0.0  # only used if sst_var is set (custom)

@@ -312,13 +312,15 @@ class ModelDriver:
             if cfg.dataset == "custom":
                 forcing_config = AMIPForcingConfig(
                     dataset="custom", path=cfg.forcing_path,
+                    sic_path=cfg.sic_path,
                     sst_var=cfg.sst_var or "sst",
                     sic_var=cfg.sic_var or "sic",
                     sst_offset=cfg.sst_offset, sic_scale=cfg.sic_scale,
                 )
             else:
                 forcing_config = get_amip_preset(cfg.dataset)._replace(
-                    path=cfg.forcing_path
+                    path=cfg.forcing_path,
+                    sic_path=cfg.sic_path,
                 )
 
             forcing = load_amip_forcing(forcing_config, self.grid)
