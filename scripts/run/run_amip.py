@@ -24,6 +24,7 @@ sys.stdout.reconfigure(line_buffering=True)
 logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
 
 from legoesm.driver.config import (
+    VALID_CONVECTION_SCHEMES,
     DycoreConfig,
     ExperimentConfig,
     GridConfig,
@@ -314,9 +315,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Subgrid physics
     parser.add_argument("--convection", type=str, default="sbm",
-                        choices=[
-                            "none", "sbm", "dca", "kuo", "mass_flux", "edmf",
-                        ])
+                        choices=sorted(VALID_CONVECTION_SCHEMES))
     parser.add_argument("--turbulence", type=str, default="none",
                         choices=[
                             "none", "smagorinsky", "louis", "tke",

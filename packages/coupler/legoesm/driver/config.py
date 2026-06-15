@@ -28,6 +28,20 @@ AIMIP_VARIANTS: tuple[str, ...] = (
 )
 
 
+# Canonical convection-scheme set.  Single source of truth — imported by
+# ``scripts/run/run_amip.py`` for its ``--convection`` CLI ``choices`` and
+# used by the ``validate_strict`` membership check below.  Mirrors the
+# ``integration.py`` / ``physics_pipeline`` convection factory sets, so a
+# scheme added to the pipeline must be added here (and the CLI picks it up
+# automatically — no second list to drift, which is exactly the bug this
+# constant prevents: ``--convection tiedtke`` was rejected by a stale CLI
+# ``choices`` while ``validate_strict`` accepted it).
+VALID_CONVECTION_SCHEMES: tuple[str, ...] = (
+    "none", "sbm", "dca", "kuo", "mass_flux", "edmf",
+    "zhang_mcfarlane", "kain_fritsch", "emanuel", "tiedtke", "bechtold",
+)
+
+
 class GridConfig(NamedTuple):
     """Horizontal and vertical grid configuration.
 
@@ -539,10 +553,7 @@ class ExperimentConfig(NamedTuple):
             )
         # Physics-scheme membership (mirror the integration.py factory sets so
         # a typo fails here, not only at JIT-compile inside integration.py).
-        _valid_convection = (
-            "sbm", "dca", "kuo", "mass_flux", "edmf", "zhang_mcfarlane",
-            "kain_fritsch", "emanuel", "tiedtke", "bechtold", "none",
-        )
+        _valid_convection = VALID_CONVECTION_SCHEMES
         if self.convection not in _valid_convection:
             errors.append(
                 f"convection must be one of {_valid_convection}, "
