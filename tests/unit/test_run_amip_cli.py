@@ -46,6 +46,31 @@ def test_build_config_includes_joint_physics_parameterization_flags():
     assert cfg.physics_parameterization_seed == 7
 
 
+def test_convection_cli_choices_match_config_single_source():
+    """--convection CLI choices MUST equal the driver config's authoritative
+    VALID_CONVECTION_SCHEMES.  Regression guard: a stale hardcoded CLI choices
+    list ({none,sbm,dca,kuo,mass_flux,edmf}) once rejected --convection tiedtke
+    while ExperimentConfig.validate_strict accepted it, so every tiedtke AMIP
+    job died at argparse."""
+    from legoesm.driver.config import VALID_CONVECTION_SCHEMES
+
+    parser = build_arg_parser()
+    conv = next(a for a in parser._actions if a.dest == "convection")
+    assert set(conv.choices) == set(VALID_CONVECTION_SCHEMES)
+    # the profile-prognostic schemes wired in #477 must be selectable
+    for scheme in ("tiedtke", "bechtold", "zhang_mcfarlane",
+                   "kain_fritsch", "emanuel"):
+        assert scheme in conv.choices
+
+
+def test_convection_tiedtke_parses_and_flows_to_config():
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical", "--convection", "tiedtke"])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.convection == "tiedtke"
+
+
 def test_joint_parameterization_requires_mass_flux_and_louis():
     parser = build_arg_parser()
     args = parser.parse_args([
