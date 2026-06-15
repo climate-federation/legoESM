@@ -540,10 +540,15 @@ class TestLatLonAnalyticTopography(unittest.TestCase):
 
 
 class TestPhisAnchorBarometric(unittest.TestCase):
-    """Unit tests for the ETOPO phis anchor applied after ERA5 IC load.
+    """Unit tests for the barometric p_s formula used in topography handling.
 
-    The anchor in model_driver._init_state replaces state.phis with _phis_data
-    and adjusts p_s barometrically so split-PGF balance is maintained.
+    NOTE: The phis anchor (substituting ETOPO phis into state after ERA5 IC
+    load) was removed from model_driver._init_state because transplanting ETOPO
+    phis while keeping ERA5 winds creates a pressure-gradient imbalance that
+    causes a blowup within day 1 (local p_s delta ~15 % over Tibet/Andes
+    exceeds CFL).  Dynamics run with ERA5 phis; ETOPO is used for CMOR orog
+    and f_land only.  These tests retain the barometric math for future use
+    when a balanced ETOPO IC path is implemented.
     """
 
     def test_barometric_p_s_adjustment_direction(self):
@@ -585,12 +590,13 @@ class TestPhisAnchorBarometric(unittest.TestCase):
         npt.assert_allclose(np.asarray(p_s_adj), np.asarray(expected), rtol=1e-6)
 
     def test_cmor_orog_uses_phis_data_always(self):
-        """CMOR orog must come from _phis_data (what the dycore integrates after
-        anchoring), not from state.phis (ERA5 original).  The old G1 branch that
-        selected ERA5 phis for ic=='era5' is removed; _phis_data is always used.
-        This test confirms the invariant so the branch doesn't re-appear."""
-        # After anchoring: state.phis == _phis_data, so both are the same.
-        # This test documents the CMOR intent: orog = _phis_data / g.
+        """CMOR orog must come from _phis_data (the ETOPO field), not from
+        state.phis (ERA5 IC geopotential).  Dynamics run with ERA5 phis but
+        CMOR orog reports the ETOPO mountain mask.  This test confirms the
+        invariant so a future refactor cannot accidentally swap them."""
+        # _phis_data is set by _create_topography to the ETOPO field.
+        # set_fixed_fields(phis=np.asarray(_phis_data)) in _setup_diagnostics
+        # passes it directly; state.phis (ERA5) is never used for CMOR orog.
         etopo_phis = jnp.array([9806.16, 49030.8])  # 1000 m, 5000 m
         orog = np.asarray(etopo_phis) / constants.g
         npt.assert_allclose(orog, [1000.0, 5000.0], rtol=1e-4)

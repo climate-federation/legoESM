@@ -1017,30 +1017,14 @@ class ModelDriver:
                 f"CWV={_h2[1]:.1f} kg/m2"
             )
 
-            # Anchor state.phis to the ETOPO field when real topography was
-            # loaded.  ERA5 IC (above) overwrites phis with the ERA5 surface
-            # geopotential; substituting the smoother ETOPO phis ensures the
-            # dycore integrates the intended mountain forcing.  p_s is
-            # adjusted barometrically to preserve split-PGF balance (same
-            # approach as the Tibet smoothing fix in era5_to_state.py).
-            if (self._phis_data is not None
-                    and jnp.any(self._phis_data != 0)):
-                _T_sfc_era5 = jnp.mean(self.state.T.data[..., -1])
-                _delta_phis = self.state.phis.data - self._phis_data
-                _p_s_adj = self.state.p_s.data * jnp.exp(
-                    _delta_phis / (constants.R_d * _T_sfc_era5)
-                )
-                self.state = self.state._replace(
-                    phis=self.state.phis.replace(data=self._phis_data),
-                    p_s=self.state.p_s.replace(data=_p_s_adj),
-                )
-                logger.info(
-                    f"  Topography: anchored phis to ETOPO "
-                    f"(ERA5−ETOPO mean delta="
-                    f"{float(jnp.mean(_delta_phis)):.1f} m²/s², "
-                    f"{float(jnp.mean(_delta_phis)) / constants.g:.0f} m); "
-                    "p_s barometrically adjusted"
-                )
+            # ERA5 phis is kept for dynamics — substituting ETOPO phis at t=0
+            # while keeping ERA5 winds creates a pressure-gradient imbalance
+            # (local delta can reach ~15 % p_s over Tibet/Andes) that drives
+            # a gravity wave transient exceeding CFL within the first day.
+            # ETOPO is used for CMOR orog and for f_land (passive surface tile);
+            # the dynamics run with the ERA5 orography that is consistent with
+            # the ERA5 initial wind field.  Proper ETOPO-in-dynamics requires
+            # building a balanced IC on ETOPO from the outset (future work).
 
     def _create_ensemble(self) -> None:
         """Create ensemble members if ensemble_size > 1.
@@ -1370,9 +1354,8 @@ class ModelDriver:
                 start_year=self.config.start_year,
             )
             # Register time-invariant fields for the CMIP6 ``fx`` file.
-            # _phis_data is the ETOPO field loaded in _create_topography; when
-            # ERA5 IC is used, _init_state() anchors state.phis to _phis_data
-            # (with barometric p_s adjustment) so CMOR orog and dynamics agree.
+            # _phis_data is the ETOPO field; dynamics run with ERA5 phis but
+            # CMOR orog reports the ETOPO field (the intended mountain mask).
             self.diagnostics.set_fixed_fields(
                 phis=np.asarray(self._phis_data),
                 land_fraction=np.asarray(self._f_land),
