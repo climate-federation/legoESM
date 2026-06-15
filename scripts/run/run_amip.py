@@ -585,6 +585,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         output_dir=args.output or "",
         diag_days=args.diag_days,
         checkpoint_days=args.checkpoint_days,
+        max_wallclock_seconds=args.max_wallclock_seconds,
         monthly_means=args.monthly_means,
         cmip_output=args.cmip_output,
         clear_sky_diag=args.clear_sky_diag,

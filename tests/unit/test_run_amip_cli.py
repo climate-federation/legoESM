@@ -196,6 +196,44 @@ def test_issue484_new_amip_flags_flow_to_config():
     cfg.validate_strict()
 
 
+def test_max_wallclock_seconds_threads_to_config():
+    """--max-wallclock-seconds must wire into OutputConfig.max_wallclock_seconds."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--max-wallclock-seconds", "41400",
+        "--checkpoint-days", "30",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.output.max_wallclock_seconds == 41400.0
+    assert cfg.output.checkpoint_days == 30
+
+
+def test_slurm_ntasks_1_does_not_trigger_distributed(monkeypatch):
+    """SLURM_NTASKS=1 must NOT set distributed=True."""
+    monkeypatch.setenv("SLURM_NTASKS", "1")
+    monkeypatch.delenv("OMPI_COMM_WORLD_SIZE", raising=False)
+    monkeypatch.delenv("PMI_SIZE", raising=False)
+    monkeypatch.delenv("MPI_LOCALNRANKS", raising=False)
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"])
+    args = _postprocess_args(args, parser)
+    assert not args.distributed, "SLURM_NTASKS=1 must not trigger distributed mode"
+
+
+def test_slurm_ntasks_4_triggers_distributed(monkeypatch):
+    """SLURM_NTASKS>1 MUST set distributed=True."""
+    monkeypatch.setenv("SLURM_NTASKS", "4")
+    monkeypatch.delenv("OMPI_COMM_WORLD_SIZE", raising=False)
+    monkeypatch.delenv("PMI_SIZE", raising=False)
+    monkeypatch.delenv("MPI_LOCALNRANKS", raising=False)
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"])
+    args = _postprocess_args(args, parser)
+    assert args.distributed, "SLURM_NTASKS=4 must trigger distributed mode"
+
+
 # ---------------------------------------------------------------------------
 # G4a: _print_forcing_activity summary
 # ---------------------------------------------------------------------------
