@@ -1940,7 +1940,8 @@ class ModelDriver:
                 layout = make_layout(topo.rank, topo.n_processes, n)
                 set_active_layout(layout)
 
-            if layout is not None:
+            from legoesm.parallel.layout import DistributedLayout
+            if isinstance(layout, DistributedLayout):
                 # Store MPI metadata for later phases
                 self._layout = layout
                 self._mpi_rank = topo.rank
