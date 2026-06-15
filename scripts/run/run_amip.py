@@ -685,12 +685,14 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
 
 
 def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> argparse.Namespace:
-    # Auto-detect MPI environment
-    if not args.distributed and any(
-        key in os.environ for key in (
-            "OMPI_COMM_WORLD_SIZE", "PMI_SIZE",
-            "SLURM_NTASKS", "MPI_LOCALNRANKS",
-        )
+    # Auto-detect MPI environment.
+    # SLURM_NTASKS=1 is always set in batch jobs even for single-task GPU runs;
+    # only treat it as an MPI signal when > 1 actual tasks are allocated.
+    _slurm_ntasks = int(os.environ.get("SLURM_NTASKS", "1"))
+    _mpi_env_vars = {"OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "MPI_LOCALNRANKS"}
+    if not args.distributed and (
+        any(key in os.environ for key in _mpi_env_vars)
+        or _slurm_ntasks > 1
     ):
         args.distributed = True
 
