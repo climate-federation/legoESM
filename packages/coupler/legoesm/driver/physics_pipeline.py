@@ -156,6 +156,11 @@ class PhysicsPipeline:
         self.f_land = None
         self.albedo_land = None
         self.rad_update_steps = 1
+        # When True, T_land is stepped each radiation call (full slab-land
+        # tile, --land-mask-file path).  When False, T_land is carried but
+        # NOT updated — the land albedo/T_sfc blend still applies (passive
+        # mode, --topography path with no explicit land IC).
+        self.slab_land_active = False
         self.micro_fn = micro_fn
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
@@ -1179,7 +1184,7 @@ class PhysicsPipeline:
         sw_down_toa = ad.unflatten_2d(rad_out.sw_flux_down[:, 0])
 
         # --- Slab-land skin temperature update (semi-implicit SEB) ---
-        if _land_active:
+        if _land_active and self.slab_land_active:
             lw_down_sfc = ad.unflatten_2d(rad_out.lw_flux_down[:, -1])
             T_land_new = self._step_slab_land(
                 T_land, sw_down_sfc, lw_down_sfc, T, p_s, q_v, u, v, dt,

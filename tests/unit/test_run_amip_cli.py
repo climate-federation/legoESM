@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import io
+import sys
+
 import pytest
 
 from legoesm import constants
-from scripts.run.run_amip import build_arg_parser, build_config_from_args, _postprocess_args
+from scripts.run.run_amip import (
+    _postprocess_args,
+    _print_forcing_activity,
+    build_arg_parser,
+    build_config_from_args,
+)
 
 
 def test_build_config_includes_joint_physics_parameterization_flags():
@@ -186,3 +194,52 @@ def test_issue484_new_amip_flags_flow_to_config():
     assert cfg.k_free_per_day == 0.2
     assert cfg.nc_from_aerosol is True
     cfg.validate_strict()
+
+
+# ---------------------------------------------------------------------------
+# G4a: _print_forcing_activity summary
+# ---------------------------------------------------------------------------
+
+def _capture_forcing_activity(extra_args: list[str]) -> str:
+    """Parse args, run _print_forcing_activity, return captured stdout."""
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"] + extra_args)
+    buf = io.StringIO()
+    old = sys.stdout
+    sys.stdout = buf
+    try:
+        _print_forcing_activity(args)
+    finally:
+        sys.stdout = old
+    return buf.getvalue()
+
+
+def test_forcing_activity_all_channels_active_rrtmg():
+    """All external forcing channels should print ACTIVE with rrtmg."""
+    out = _capture_forcing_activity([
+        "--radiation", "rrtmg",
+        "--ghg-forcing", "external", "--ghg-file", "/tmp/ghg.nc",
+        "--ozone-forcing", "external", "--ozone-file", "/tmp/o3.nc",
+        "--aerosol-forcing", "external", "--aerosol-file", "/tmp/aer.nc",
+        "--volcanic-aerosol-file", "/tmp/vol.nc",
+        "--solar-source", "file", "--solar-file", "/tmp/solar.nc",
+    ])
+    assert "SST/SIC" in out and "ACTIVE" in out
+    assert out.count("ACTIVE") >= 4
+    assert "inert" not in out
+
+
+def test_forcing_activity_gray_marks_channels_inert():
+    """With gray radiation, GHG/ozone/aerosol channels must be inert."""
+    out = _capture_forcing_activity([
+        "--radiation", "gray",
+        "--ghg-forcing", "external", "--ghg-file", "/tmp/ghg.nc",
+        "--ozone-forcing", "external", "--ozone-file", "/tmp/o3.nc",
+    ])
+    assert "inert" in out or "gray radiation" in out
+
+
+def test_forcing_activity_solar_constant_label():
+    """Default solar (constant) should be labeled as constant, not ACTIVE file."""
+    out = _capture_forcing_activity(["--radiation", "rrtmg"])
+    assert "constant S_0" in out or "constant" in out

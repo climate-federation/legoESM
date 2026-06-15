@@ -1017,6 +1017,31 @@ class ModelDriver:
                 f"CWV={_h2[1]:.1f} kg/m2"
             )
 
+            # Anchor state.phis to the ETOPO field when real topography was
+            # loaded.  ERA5 IC (above) overwrites phis with the ERA5 surface
+            # geopotential; substituting the smoother ETOPO phis ensures the
+            # dycore integrates the intended mountain forcing.  p_s is
+            # adjusted barometrically to preserve split-PGF balance (same
+            # approach as the Tibet smoothing fix in era5_to_state.py).
+            if (self._phis_data is not None
+                    and jnp.any(self._phis_data != 0)):
+                _T_sfc_era5 = jnp.mean(self.state.T.data[..., -1])
+                _delta_phis = self.state.phis.data - self._phis_data
+                _p_s_adj = self.state.p_s.data * jnp.exp(
+                    _delta_phis / (constants.R_d * _T_sfc_era5)
+                )
+                self.state = self.state._replace(
+                    phis=self.state.phis.replace(data=self._phis_data),
+                    p_s=self.state.p_s.replace(data=_p_s_adj),
+                )
+                logger.info(
+                    f"  Topography: anchored phis to ETOPO "
+                    f"(ERA5−ETOPO mean delta="
+                    f"{float(jnp.mean(_delta_phis)):.1f} m²/s², "
+                    f"{float(jnp.mean(_delta_phis)) / constants.g:.0f} m); "
+                    "p_s barometrically adjusted"
+                )
+
     def _create_ensemble(self) -> None:
         """Create ensemble members if ensemble_size > 1.
 
@@ -1057,10 +1082,15 @@ class ModelDriver:
         conv_str = self.config.convection or "none"
         logger.info(f"  Physics: radiation={rad_str}, convection={conv_str}")
 
-        # Activate the slab-land surface tile when a land-sea mask was
-        # loaded in _create_topography.  f_land / albedo_land are static
-        # surface fields; the slab steps once per radiation sub-cycle.
-        if getattr(self.config, "land_mask_path", "") and self._f_land is not None:
+        # Activate land surface when f_land was loaded in _create_topography.
+        # Two modes, distinguished by whether an explicit --land-mask-file was
+        # given (full slab, slab_land_active=True) or only --topography was
+        # given (passive: albedo + T_sfc blend, T_land carried but not stepped).
+        _has_land = (
+            self._f_land is not None
+            and bool(jnp.any(self._f_land > 0))
+        )
+        if _has_land:
             from legoesm.surface_albedo import land_vegetation_albedo
             from legoesm.core.precision import get_policy
             _sd = get_policy().storage
@@ -1068,11 +1098,19 @@ class ModelDriver:
             self.physics.albedo_land = (
                 land_vegetation_albedo(self.grid.grid_lat).astype(_sd)
             )
-            self.physics.rad_update_steps = self.config.rad_update_steps
-            logger.info(
-                f"  Land tile: ACTIVE (slab land, C_land="
-                f"{self.physics.C_land:.1e} J/m2/K)"
-            )
+            if getattr(self.config, "land_mask_path", ""):
+                self.physics.slab_land_active = True
+                self.physics.rad_update_steps = self.config.rad_update_steps
+                logger.info(
+                    f"  Land tile: ACTIVE (slab land, C_land="
+                    f"{self.physics.C_land:.1e} J/m2/K)"
+                )
+            else:
+                logger.info(
+                    f"  Land tile: PASSIVE (albedo + T_sfc blend, "
+                    f"f_land mean={float(jnp.mean(self._f_land)):.3f}, "
+                    "T_land carried but not stepped)"
+                )
 
     def _setup_external_forcing(self) -> None:
         """Configure external forcing: solar, ozone, aerosol, GHG."""
@@ -1332,9 +1370,9 @@ class ModelDriver:
                 start_year=self.config.start_year,
             )
             # Register time-invariant fields for the CMIP6 ``fx`` file.
-            # Topography was set up earlier in ``_create_topography``; we
-            # materialize to host arrays so the accumulator owns no JAX
-            # references and the driver remains free to free device buffers.
+            # _phis_data is the ETOPO field loaded in _create_topography; when
+            # ERA5 IC is used, _init_state() anchors state.phis to _phis_data
+            # (with barometric p_s adjustment) so CMOR orog and dynamics agree.
             self.diagnostics.set_fixed_fields(
                 phis=np.asarray(self._phis_data),
                 land_fraction=np.asarray(self._f_land),
