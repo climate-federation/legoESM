@@ -136,6 +136,47 @@ def test_ic_era5_without_ic_path_fails():
         _postprocess_args(args, parser)
 
 
+def test_max_wallclock_seconds_threads_to_config():
+    """--max-wallclock-seconds must wire into OutputConfig.max_wallclock_seconds."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--max-wallclock-seconds", "41400",
+        "--checkpoint-days", "30",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.output.max_wallclock_seconds == 41400.0
+    assert cfg.output.checkpoint_days == 30
+
+
+def test_slurm_ntasks_1_does_not_trigger_distributed(monkeypatch):
+    """SLURM_NTASKS=1 (set in every sbatch job) must NOT set distributed=True.
+    Regression guard: prior bug made all single-task GPU sbatch jobs enter the
+    MPI path and crash on SingleRankLayout.ownership."""
+    import os
+    monkeypatch.setenv("SLURM_NTASKS", "1")
+    monkeypatch.delenv("OMPI_COMM_WORLD_SIZE", raising=False)
+    monkeypatch.delenv("PMI_SIZE", raising=False)
+    monkeypatch.delenv("MPI_LOCALNRANKS", raising=False)
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"])
+    args = _postprocess_args(args, parser)
+    assert not args.distributed, "SLURM_NTASKS=1 must not trigger distributed mode"
+
+
+def test_slurm_ntasks_4_triggers_distributed(monkeypatch):
+    """SLURM_NTASKS>1 (real multi-task MPI job) MUST set distributed=True."""
+    monkeypatch.setenv("SLURM_NTASKS", "4")
+    monkeypatch.delenv("OMPI_COMM_WORLD_SIZE", raising=False)
+    monkeypatch.delenv("PMI_SIZE", raising=False)
+    monkeypatch.delenv("MPI_LOCALNRANKS", raising=False)
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"])
+    args = _postprocess_args(args, parser)
+    assert args.distributed, "SLURM_NTASKS=4 must trigger distributed mode"
+
+
 # ---------------------------------------------------------------------------
 # G4a: _print_forcing_activity summary
 # ---------------------------------------------------------------------------

@@ -216,6 +216,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--checkpoint-days", type=int, default=0)
     parser.add_argument("--restart-from", type=str, default=None)
+    parser.add_argument("--max-wallclock-seconds", type=float, default=0.0,
+                        help="Exit cleanly (saving a checkpoint) when this many wall seconds "
+                             "remain before SLURM kills the job.  0 = disabled (default).  "
+                             "Pair with --checkpoint-days for SLURM dependency chain restarts.")
 
     # Initial atmospheric state
     parser.add_argument("--t-init", type=float, default=None,
@@ -513,6 +517,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         output_dir=args.output or "",
         diag_days=args.diag_days,
         checkpoint_days=args.checkpoint_days,
+        max_wallclock_seconds=args.max_wallclock_seconds,
         monthly_means=args.monthly_means,
         cmip_output=args.cmip_output,
         clear_sky_diag=args.clear_sky_diag,
