@@ -161,6 +161,7 @@ class ModelDriver:
         # START_DAY normalization in _prepare_run_context / _run_spectral
         # (FIX_RESTART_TIME).
         self._loaded_checkpoint_step_day: tuple | None = None
+        self._last_checkpoint_step: int | None = None
 
         # MPI distributed state (populated by _setup_parallel)
         self._mpi_rank: int | None = None
@@ -2477,6 +2478,7 @@ class ModelDriver:
         canonical file.  For replicated state, only rank 0 writes and
         signals completion via a lightweight barrier.
         """
+        self._last_checkpoint_step = step
         elapsed_day = day - self.config.start_day
 
         # MPAS path: the Voronoi hydrostatic state is ``u`` (edge-normal,
@@ -3320,7 +3322,8 @@ class ModelDriver:
         logger.info(
             f"Wallclock budget {max_wall:.0f}s nearly reached at day {day:.2f}; "
             f"checkpointing and exiting cleanly for restart.")
-        ckpt_fn(step, day)
+        if step != self._last_checkpoint_step:
+            ckpt_fn(step, day)
         self.diagnostics.flush_to_disk(self._output_dir)
         sys.exit(0)
 
