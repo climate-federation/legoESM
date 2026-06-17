@@ -967,8 +967,14 @@ class ModelDriver:
             era5_slice = load_era5_ic(cfg.ic_path, cfg.start_year)
 
             if cfg.grid.grid_type == "cubed_sphere":
+                _target_phis = (
+                    self._phis_data
+                    if self._phis_data is not None and jnp.any(self._phis_data != 0)
+                    else None
+                )
                 carry = era5_to_cubedsphere_carry(
-                    era5_slice, self.grid, self.sigma
+                    era5_slice, self.grid, self.sigma,
+                    target_phis=_target_phis,
                 )
             elif cfg.dycore.discretization == "spectral":
                 carry = era5_to_spectral_carry(
@@ -1018,14 +1024,12 @@ class ModelDriver:
                 f"CWV={_h2[1]:.1f} kg/m2"
             )
 
-            # ERA5 phis is kept for dynamics — substituting ETOPO phis at t=0
-            # while keeping ERA5 winds creates a pressure-gradient imbalance
-            # (local delta can reach ~15 % p_s over Tibet/Andes) that drives
-            # a gravity wave transient exceeding CFL within the first day.
-            # ETOPO is used for CMOR orog and for f_land (passive surface tile);
-            # the dynamics run with the ERA5 orography that is consistent with
-            # the ERA5 initial wind field.  Proper ETOPO-in-dynamics requires
-            # building a balanced IC on ETOPO from the outset (future work).
+            # When real topography was loaded (_phis_data non-zero), ETOPO phis
+            # was passed as target_phis to era5_to_cubedsphere_carry above.
+            # Winds are then interpolated onto ETOPO pressure levels, so the IC
+            # is balanced with the new phis.  The hybrid p_s floor clamp in
+            # era5_to_cubedsphere_carry caps phis over terrain exceeding ~3 km
+            # (L40 hybrid coordinate limit); CMOR orog still reports full ETOPO.
 
     def _create_ensemble(self) -> None:
         """Create ensemble members if ensemble_size > 1.

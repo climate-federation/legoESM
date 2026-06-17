@@ -378,6 +378,7 @@ def era5_to_cubedsphere_carry(
     era5: ERA5Slice,
     grid,
     sigma,
+    target_phis=None,
 ):
     """Convert ERA5 slice to SegmentCarry on a cubed-sphere grid.
 
@@ -386,6 +387,13 @@ def era5_to_cubedsphere_carry(
 
     Parameters
     ----------
+    target_phis : array-like, optional
+        If provided (e.g. ETOPO phis on the cubed-sphere grid), replaces the
+        ERA5 phis smoothing step.  The barometric p_s correction and hybrid
+        floor clamp still apply.  Winds are then interpolated onto the
+        target-phis pressure levels, so the IC is balanced.  Shape must match
+        the cubed-sphere 2D layout ``(6, n, n)``.
+
     era5 : ERA5Slice
     grid : CubedSphereGrid
     sigma : SigmaCoordinate or HybridSigmaPressureCoordinate
@@ -433,12 +441,15 @@ def era5_to_cubedsphere_carry(
     p_s_cs = regrid_scalar(jnp.asarray(era5.p_s.ravel()), weights)
     phis_cs_raw = regrid_scalar(jnp.asarray(era5.phis.ravel()), weights)
 
-    # Apply phis smoothing to match load_real_topography defaults.
+    # Apply phis smoothing unless an external target (e.g. ETOPO) is provided.
     # Raw ERA5 phis has steep gradients near cubed-sphere face boundaries
     # (the northern Tibet slope sits only 3-4 cells from a polar-face edge).
     # The Arakawa-Lamb PGF scheme amplifies face-boundary gradient errors
     # to O(dx^-1), driving blowup in ~1-5 days even from rest.
-    phis_cs = smooth_phis_cubed_sphere(phis_cs_raw)
+    if target_phis is not None:
+        phis_cs = jnp.asarray(target_phis)
+    else:
+        phis_cs = smooth_phis_cubed_sphere(phis_cs_raw)
 
     # Barometric p_s correction: restore hydrostatic consistency after smoothing.
     # Lowering phis without adjusting p_s worsens the split-PGF cancellation
@@ -487,7 +498,8 @@ def era5_to_cubedsphere_carry(
         f"u=[{float(jnp.min(u_model)):.0f},{float(jnp.max(u_model)):.0f}]m/s "
         f"p_s=[{float(jnp.min(p_s_cs)):.0f},{float(jnp.max(p_s_cs)):.0f}]Pa "
         f"phis=[{float(jnp.min(phis_cs)):.0f},{float(jnp.max(phis_cs)):.0f}]m2/s2 "
-        f"(raw phis peak={float(jnp.max(phis_cs_raw)):.0f}"
+        f"({'ETOPO' if target_phis is not None else 'smoothed ERA5'} phis, "
+        f"raw ERA5 peak={float(jnp.max(phis_cs_raw)):.0f}"
         + (f", p_s_floor={_hybrid_p_s_floor(sigma):.0f}Pa)" if _is_hybrid else ")")
     )
 
