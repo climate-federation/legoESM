@@ -24,7 +24,11 @@
 #
 # Physics: Bechtold convection (default config), Morrison double-moment
 # microphysics, Sundqvist clouds, Louis turbulence, Hines GWD, RRTMG radiation,
-# aerosol-CCN coupling, ETOPO topography, dynamic ocean albedo.
+# ETOPO topography, dynamic ocean albedo.
+# aerosol-CCN coupling intentionally OFF: Kinne 1979 AOD → CCN via Andreae 2009
+# gives Twomey albedo 46% (vs obs 30%) and energy deficit -29 W/m² → blow-up day 75.
+# Pierre's cloud calibration (rh_crit=0.77, q_c_diagnostic=1e-3) was tuned without
+# CCN coupling; aerosol file is still passed for radiative SW/LW direct effect.
 #
 # Chain mechanism: identical to amip_1979_c48_etopo_chain.sbatch.
 # Each link: JIT ~24 min + ~140 d × 4.5 min/d ≈ 11 h.  3 links for 365 d.
@@ -116,7 +120,6 @@ CMD=(
         --aerosol-forcing external
         --aerosol-file "${AEROSOL}"
         --volcanic-aerosol-file "${VOLCANIC}"
-        --aerosol-ccn
         --topography "${ETOPO}"
         --dynamic-albedo
         --days "${TARGET_DAYS}"
