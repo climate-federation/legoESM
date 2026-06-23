@@ -323,3 +323,40 @@ def test_slab_land_active_default_is_false():
     args = _postprocess_args(args, parser)
     cfg = build_config_from_args(args)
     assert cfg.slab_land_active is False
+
+
+def test_gustiness_zi_threads_to_config():
+    """--gustiness-zi and --surface-bulk-scheme must reach ExperimentConfig."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--surface-bulk-scheme", "coare3",
+        "--gustiness-zi", "300",
+        "--turbulence", "holtslag_boville",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.surface_bulk_scheme == "coare3"
+    assert cfg.surface_gustiness_zi == 300.0
+
+
+def test_q_c_diagnostic_threads_to_config():
+    """--q-c-diagnostic must reach ExperimentConfig.cloud_q_c_diagnostic."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--q-c-diagnostic", "3e-4",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.cloud_q_c_diagnostic == pytest.approx(3e-4)
+
+
+def test_gustiness_defaults_off():
+    """Gustiness and q_c_diagnostic disabled by default — opt-in only."""
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.surface_gustiness_zi is None
+    assert cfg.cloud_q_c_diagnostic is None

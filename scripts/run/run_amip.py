@@ -458,6 +458,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Activate the slab-land SEB tile using the "
                              "topography-derived land fraction (requires "
                              "--topography). No separate LSM file needed.")
+    parser.add_argument("--surface-bulk-scheme", type=str,
+                        default=_EXPERIMENT_DEFAULTS.surface_bulk_scheme,
+                        choices=("constant", "coare3", "large_yeager"),
+                        help="Surface-layer bulk-flux algorithm. 'coare3' enables "
+                             "the COARE 3.0 MOST iteration with optional convective "
+                             "gustiness (--gustiness-zi). Requires --turbulence != none.")
+    parser.add_argument("--gustiness-zi", type=float, default=None,
+                        dest="gustiness_zi",
+                        help="COARE convective-gustiness BL depth z_i [m]. "
+                             "Adds w*=(g·z_i·<w'θv'>/θv)^(1/3) to surface wind speed. "
+                             "Recommended: 300. Requires --surface-bulk-scheme coare3.")
+    parser.add_argument("--q-c-diagnostic", type=float, default=None,
+                        dest="q_c_diagnostic",
+                        help="In-cloud condensate threshold for cloud-fraction "
+                             "diagnosis [kg/kg]. Lower values → thinner clouds → "
+                             "less reflected SW. Recommended: 3e-4 with gustiness.")
 
     # Surface / diagnostics
     parser.add_argument("--monthly-means", action="store_true", default=False)
@@ -654,6 +670,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         topo_edge_blend=args.topo_edge_blend,
         land_mask_path=args.land_mask_file,
         slab_land_active=args.slab_land_active,
+        surface_bulk_scheme=args.surface_bulk_scheme,
+        surface_gustiness_zi=args.gustiness_zi,
+        cloud_q_c_diagnostic=args.q_c_diagnostic,
         dynamic_albedo=args.dynamic_albedo,
         T_ice=args.t_ice_k,
         albedo_ice=args.albedo_ice,

@@ -122,6 +122,9 @@ CMD=(
         --volcanic-aerosol-file "${VOLCANIC}"
         --topography "${ETOPO}"
         --slab-land-active
+        --surface-bulk-scheme coare3
+        --gustiness-zi 300
+        --q-c-diagnostic 3e-4
         --dynamic-albedo
         --days "${TARGET_DAYS}"
         --dt 150

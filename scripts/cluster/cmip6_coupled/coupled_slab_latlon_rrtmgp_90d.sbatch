@@ -10,13 +10,14 @@
 
 # Coupled slab-ocean latlon run — reproducing Pierre's cloud-calibration validation.
 #
-# Configuration matches Pierre's 30d validation (3f376730e commit message):
+# Configuration: Pierre's FINAL balanced config (commit 75a62616a, CMIP.md):
 #   grid=latlon, ic=standard, preset=slab_simple, rrtmgp radiation,
-#   morrison microphysics, sbm convection, no external forcing, no aerosol-CCN.
+#   morrison microphysics, sbm convection, COARE3 bulk scheme,
+#   convective gustiness zi=300, q_c_diagnostic=3e-4 (thinner cloud).
 #
-# Expected output (from Pierre's validation):
-#   planetary albedo ~28.5% (obs ~30%), OLR ~236 W/m² (obs ~240),
-#   rsut ~85 W/m², hfls ~49.6 W/m², CWV ~15.6 kg/m²
+# Expected output (balanced config, Pierre's job 8538901):
+#   hfls ~78 W/m² (obs ~80-120), precip ~2.8 mm/d (obs ~2.7),
+#   planetary albedo ~30%, OLR ~236 W/m² (obs ~240)
 #
 # Resolution: C18-equivalent latlon (10-degree, n_lat=18, n_lon=36).
 # Duration: 90 days (Pierre's production validation length).
@@ -57,6 +58,9 @@ cd "${REPO}"
     --turbulence holtslag_boville \
     --gravity-wave-drag hines \
     --clouds sundqvist \
+    --surface-bulk-scheme coare3 \
+    --gustiness-zi 300 \
+    --q-c-diagnostic 3e-4 \
     --days 90 \
     --diag-days 5 \
     --cmip-output \
