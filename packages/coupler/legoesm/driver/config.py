@@ -316,6 +316,11 @@ class ExperimentConfig(NamedTuple):
     # the land fraction is taken from this file and the slab-land tile
     # is activated; empty → ocean-only surface.
     land_mask_path: str = ""
+    # Activate the slab-land SEB tile without loading a separate LSM file.
+    # Useful when --topography already provides a good f_land (ETOPO) and
+    # no separate mask file is available.  Ignored when land_mask_path is set
+    # (the file path already implies activation).
+    slab_land_active: bool = False
 
     # Surface
     T_init: float = 300.0

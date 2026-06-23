@@ -1105,12 +1105,16 @@ class ModelDriver:
             self.physics.albedo_land = (
                 land_vegetation_albedo(self.grid.grid_lat).astype(_sd)
             )
-            if getattr(self.config, "land_mask_path", ""):
+            _activate = bool(getattr(self.config, "land_mask_path", "")) or bool(
+                getattr(self.config, "slab_land_active", False)
+            )
+            if _activate:
                 self.physics.slab_land_active = True
                 self.physics.rad_update_steps = self.config.rad_update_steps
                 logger.info(
                     f"  Land tile: ACTIVE (slab land, C_land="
-                    f"{self.physics.C_land:.1e} J/m2/K)"
+                    f"{self.physics.C_land:.1e} J/m2/K, "
+                    f"f_land mean={float(jnp.mean(self._f_land)):.3f})"
                 )
             else:
                 logger.info(

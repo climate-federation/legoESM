@@ -121,6 +121,7 @@ CMD=(
         --aerosol-file "${AEROSOL}"
         --volcanic-aerosol-file "${VOLCANIC}"
         --topography "${ETOPO}"
+        --slab-land-active
         --dynamic-albedo
         --days "${TARGET_DAYS}"
         --dt 150

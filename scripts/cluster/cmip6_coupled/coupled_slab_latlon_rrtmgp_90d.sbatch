@@ -59,9 +59,9 @@ cd "${REPO}"
     --clouds sundqvist \
     --days 90 \
     --diag-days 5 \
-    --monthly-means \
     --cmip-output \
     --cmip-resolution-deg 5.0 \
+    --n-devices 1 \
     --output "${OUTDIR}"
 
 RC=$?

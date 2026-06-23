@@ -281,3 +281,21 @@ def test_forcing_activity_solar_constant_label():
     """Default solar (constant) should be labeled as constant, not ACTIVE file."""
     out = _capture_forcing_activity(["--radiation", "rrtmg"])
     assert "constant S_0" in out or "constant" in out
+
+
+def test_slab_land_active_flag_threads_to_config():
+    """--slab-land-active must reach ExperimentConfig.slab_land_active."""
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical", "--slab-land-active"])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.slab_land_active is True
+
+
+def test_slab_land_active_default_is_false():
+    """slab_land_active must default to False (passive land is the safe default)."""
+    parser = build_arg_parser()
+    args = parser.parse_args(["--dataset", "analytical"])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.slab_land_active is False

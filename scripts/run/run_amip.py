@@ -454,6 +454,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Land-sea-mask NetCDF (CMIP6 sftlf / ERA5 lsm). "
                              "When set, activates the slab-land surface tile "
                              "with the land fraction from this file.")
+    parser.add_argument("--slab-land-active", action="store_true", default=False,
+                        help="Activate the slab-land SEB tile using the "
+                             "topography-derived land fraction (requires "
+                             "--topography). No separate LSM file needed.")
 
     # Surface / diagnostics
     parser.add_argument("--monthly-means", action="store_true", default=False)
@@ -649,6 +653,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         topo_smoothing=args.topo_smoothing,
         topo_edge_blend=args.topo_edge_blend,
         land_mask_path=args.land_mask_file,
+        slab_land_active=args.slab_land_active,
         dynamic_albedo=args.dynamic_albedo,
         T_ice=args.t_ice_k,
         albedo_ice=args.albedo_ice,
