@@ -67,6 +67,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     polar_cap_boost_factor,
     laplacian_scaling_factor,
     divergence_cgrid,
+    vface_zonal_cos_lat,
     gradient_x_cgrid,
     gradient_y_cgrid,
     bilaplacian_cgrid,
@@ -532,7 +533,12 @@ def neumann_fill_cgrid(
     Parameters
     ----------
     f : (n_lat, n_lon, ...) field at cell centers.
-    mask : (n_lat, n_lon) ocean mask (1 = wet, 0 = land).
+    mask : (n_lat, n_lon) ocean mask (1 = wet, 0 = land), OR a per-level
+        (n_lat, n_lon, nlev) / (n_lat, n_lon, 1) mask matching the field rank
+        (e.g. ``is_active`` for partial-cell topography). A lower-rank mask is
+        broadcast over the level axis (the historical 2D behaviour); a
+        rank-matching mask is applied per level (fills topographic-step dead
+        cells, not just lateral walls).
     grid : optional LatLonGrid or LatLonCGridGeometry.
         When provided and a tripolar fold is active, the north neighbor
         of the fold row uses the fold-partner cell instead of repeating
@@ -620,7 +626,12 @@ def neumann_fill_cgrid(
 
         is_land = m < 0.5
 
-        if f.ndim > 2:
+        # Broadcast a LOWER-rank (2D) mask up to the field's level axis. A mask
+        # whose rank already MATCHES the field (a 3D per-level ``is_active`` /
+        # partial-cell mask, possibly with a singleton level axis) is used as-is
+        # and broadcasts elementwise — this lets the fill clean dead cells at
+        # TOPOGRAPHIC STEPS, not just lateral walls (#480 partial-cell coverage).
+        if f.ndim > 2 and m.ndim < f.ndim:
             m_s_e = m_s[..., jnp.newaxis]
             m_n_e = m_n[..., jnp.newaxis]
             m_w_e = m_w[..., jnp.newaxis]
@@ -638,7 +649,7 @@ def neumann_fill_cgrid(
         nbr_avg = nbr_sum / jnp.maximum(nbr_count, 1.0)
 
         has_any_nbr = (m_s + m_n + m_w + m_e) > 0.0
-        if f.ndim > 2:
+        if f.ndim > 2 and m.ndim < f.ndim:
             has_any_nbr_e = has_any_nbr[..., jnp.newaxis]
         else:
             has_any_nbr_e = has_any_nbr
@@ -893,6 +904,27 @@ def _flux_form_vertical_momentum_advection_weno(
 # WENO D-term (divergence flux) and K-term (KE) helpers — Phase 4b
 # =============================================================================
 
+def flux_form_vface_zonal_length(grid) -> jnp.ndarray:
+    """Canonical v-face zonal length ``dx_v = R·cos(lat_v)·dlon`` (#516).
+
+    Single source for the meridional volume-transport face length used
+    by the flux-form momentum advection, the velocity-divergence split
+    and the conservative cell divergence on a regular/Mercator lat-lon
+    grid.  Routes through :func:`vface_zonal_cos_lat` so it bit-matches
+    the canonical ``divergence_cgrid`` metric — guaranteeing that the
+    ``v·dx_v`` transport summed by the momentum advection equals the
+    transport continuity uses (no mass leak between continuity and
+    momentum advection on a non-uniform-dlat grid).
+
+    Returns
+    -------
+    dx_v : (n_lat+1,)
+        Zonal length of each v-face; interior cos-of-interface, the two
+        polar walls exactly ``0`` (no flux through the pole).
+    """
+    return grid.radius * vface_zonal_cos_lat(grid) * grid.dlon
+
+
 def _split_velocity_divergence(
     u: jnp.ndarray,
     v: jnp.ndarray,
@@ -929,16 +961,11 @@ def _split_velocity_divergence(
     else:
         # Regular or Mercator: variable-dy safe.
         _is_2d_dy = False
-        R = grid.radius
-        dlon = grid.dlon
-        lat = grid.lat
         face_dy = (grid.dy * 0.5)[:, jnp.newaxis, jnp.newaxis]  # (n_lat,1,1)
-        lat_south_pole = jnp.array([-jnp.pi / 2], dtype=lat.dtype)
-        lat_north_pole = jnp.array([jnp.pi / 2], dtype=lat.dtype)
-        lat_interior = 0.5 * (lat[:-1] + lat[1:])
-        lat_v = jnp.concatenate([lat_south_pole, lat_interior, lat_north_pole])
-        cos_lat_v = jnp.cos(lat_v)
-        face_dx = R * cos_lat_v * dlon                  # (n_lat+1,)
+        # #516: single-source v-face zonal length so the meridional
+        # ``v·dx_v`` transport the w-/horizontal divergence splits is
+        # bit-identical to the continuity / flux-form-advection metric.
+        face_dx = flux_form_vface_zonal_length(grid)    # (n_lat+1,)
         fd = face_dx[:, jnp.newaxis, jnp.newaxis]
 
     # Zonal flux divergence at cells.
@@ -1273,6 +1300,15 @@ def _bc_vertical_and_depthmean_velocity(
     # --- 4b. Depth-mean velocity (for diagnostics / KE gradient) ---
     # Fuse num/denom reductions per face — both share their h_u/h_v
     # weight on the level axis.
+    # NOTE (#517 item 1): deliberately LEFT INLINE, not routed through the
+    # shared ``depth_average_to_faces``.  This face depth-mean feeds the
+    # large compiled ``latlon_cgrid_ocean_baroclinic_tendencies`` and the
+    # ``u_prime``/``v_prime`` below; moving the identical arithmetic behind
+    # a function-call boundary shifts XLA's fusion of the surrounding ops
+    # and perturbs the tendency at ~1e-12 (caught by the strict
+    # ``test_baroclinic_decomposition_bit_identical`` golden gate) — the
+    # same reduction-topology sensitivity that keeps the MPAS depth-average
+    # sites verbatim.  Bit-identity here outranks the dedup.
     _u_pair = jnp.sum(jnp.stack([u * h_u, h_u], axis=-1), axis=-2)
     U_bar = _u_pair[..., 0] / jnp.maximum(_u_pair[..., 1], 1e-10) * u_mask  # (n_lat, n_lon+1)
     _v_pair = jnp.sum(jnp.stack([v * h_v, h_v], axis=-1), axis=-2)
@@ -1830,6 +1866,64 @@ def _bc_dterm(du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d, mask, grid, config, _mom
         du_dt = du_dt + diag_Dterm_u
         dv_dt = dv_dt + diag_Dterm_v
     return du_dt, dv_dt, diag_Dterm_u, diag_Dterm_v
+
+
+_WALL_FILTER_ROWS = 8   # GH #480: width of the N/S wall band the filter acts on.
+
+
+def _bc_wall_grid_filter(du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d, rate_s, _mom_adv):
+    """GH #480: N/S free-slip-wall 2dx-in-lon grid-mode filter (Stage 8b).
+
+    At a free-slip N/S wall the vector-invariant WENO momentum advection grows a
+    2dx-in-lon, v-dominant, ROTATIONAL grid mode that is UN-DISSIPATABLE by the
+    scheme: the mode has ~zero zonal velocity, so meridional upwinding (large v)
+    only damps lat structure and the vorticity flux that would damp the lon mode
+    is multiplied by an x-mass-flux ≈ 0. It grows ONLY in the first/last
+    ``_WALL_FILTER_ROWS`` rows (interior stays clean) and NaNs ~day 11.
+
+    This adds a BOUNDARY-LOCALISED 2dx-in-lon Shapiro filter ``-rate·hp_lon(·)``
+    on those wall rows only — identically zero in the interior, so it is NOT a
+    domain viscosity/closure. ``rate_s`` is ``config.wall_grid_filter_rate_s``
+    [1/s]; ``rate_s <= 0`` (the default) is a no-op (bit-identical), so production
+    paths are unaffected unless the run explicitly enables it (eddy-permitting
+    channel jets with free-slip walls, e.g. Silvestri §5).
+
+    SPMD/MPI-correct: the wall band is applied only at the TRUE domain south/north
+    ends, NOT at every rank's array ends (which under lat-band sharding are real
+    interior cuts). Serial/MPI use the static ``lat_ends_are_poles()``; the SPMD
+    ``shard_map`` selects the edge bands data-dependently via
+    ``spmd_pole_end_masks()`` (same pattern as ``neumann_fill_cgrid``).
+
+    Returns ``(du_dt, dv_dt)``.
+    """
+    if rate_s <= 0.0 or _mom_adv not in ("weno5", "weno7", "weno9"):
+        return du_dt, dv_dt
+    nw = _WALL_FILTER_ROWS
+    # Function-scope imports (avoid top-level ocean->core.parallel coupling).
+    from legoesm.grids.operators_latlon_cgrid import lat_ends_are_poles
+    from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
+    south_end, north_end = lat_ends_are_poles()        # static: serial=(T,T), MPI=per-rank
+    _spmd = spmd_pole_end_masks()                       # (s_mask,n_mask) under SPMD else None
+    s_gate = _spmd[0] if _spmd is not None else True    # traced under SPMD, else Python True
+    n_gate = _spmd[1] if _spmd is not None else True
+
+    def _hp_lon(f):  # 2dx-in-lon high-pass (periodic in longitude)
+        return (2.0 * f - jnp.roll(f, 1, axis=1) - jnp.roll(f, -1, axis=1)) * 0.25
+
+    def _wall_band(n):
+        # South/north bands are set only on rows that are TRUE domain ends
+        # (static gate), then masked data-dependently for SPMD (s_gate/n_gate).
+        south = jnp.zeros((n,), dtype=du_dt.dtype)
+        north = jnp.zeros((n,), dtype=du_dt.dtype)
+        if south_end:
+            south = south.at[:nw].set(1.0)
+        if north_end:
+            north = north.at[n - nw:].set(1.0)
+        return (south[:, None, None] * s_gate) + (north[:, None, None] * n_gate)
+
+    du_dt = du_dt - rate_s * _wall_band(du_dt.shape[0]) * _hp_lon(u) * u_mask_3d
+    dv_dt = dv_dt - rate_s * _wall_band(dv_dt.shape[0]) * _hp_lon(v) * v_mask_3d
+    return du_dt, dv_dt
 
 
 def _bc_vertical_momentum_advection(
@@ -2939,9 +3033,10 @@ def _bc_horizontal_momentum_advection_flux_form(
 
     # --- FV metrics (mirror divergence_cgrid) ---
     dy_u = (grid.dy * 0.5)[:, jnp.newaxis, jnp.newaxis]            # (n_lat,1,1)
-    lat = grid.lat
-    cos_lat_v = jnp.pad(jnp.cos(0.5 * (lat[:-1] + lat[1:])), (1, 1))
-    face_dx_v = (grid.radius * cos_lat_v * grid.dlon)[:, jnp.newaxis, jnp.newaxis]  # (n_lat+1,1,1)
+    # #516: single-source v-face zonal length — bit-identical to the
+    # continuity / divergence metric so the ``v·dx_v`` transport this
+    # advection sums equals the transport continuity uses (no mass leak).
+    face_dx_v = flux_form_vface_zonal_length(grid)[:, jnp.newaxis, jnp.newaxis]  # (n_lat+1,1,1)
     area = grid.area[..., jnp.newaxis]                            # (n_lat,n_lon,1)
 
     # Volume transports through faces [m^3/s] (h-weighted velocity x face length).
@@ -3265,6 +3360,20 @@ def latlon_cgrid_ocean_baroclinic_tendencies(
         du_dt, dv_dt, u_prime, v_prime, w, h_u, h_v, u_mask_3d, v_mask_3d,
         grid, _mom_adv, _weno_order, config, diagnose_momentum,
         u_full=u, v_full=v,
+    )
+
+    # --- Stage 8b: GH #480 N/S free-slip-wall grid-mode filter. ---
+    # At a free-slip N/S wall the 2dx-in-lon, v-dominant, ROTATIONAL grid mode
+    # (which has ~zero zonal velocity) is UN-DISSIPATABLE by the vector-invariant
+    # WENO advection — meridional upwinding (large v) only damps lat structure,
+    # the vorticity flux that would damp the lon mode is x mass-flux≈0. It grows
+    # ONLY in the first/last few wall rows (interior is clean) and NaNs day 11.
+    # This is a BOUNDARY-LOCALISED 2dx Shapiro filter on the wall rows only (NOT a
+    # domain viscosity / closure): identically zero in the interior. Validated:
+    # §5 W9V no-closure survives 16 d at the Oceananigans-oracle amplitude (~0.06).
+    du_dt, dv_dt = _bc_wall_grid_filter(
+        du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d,
+        getattr(config, "wall_grid_filter_rate_s", 0.0), _mom_adv,
     )
 
     # --- Stage 9: tracer diffusion tendencies (dT_dt, dS_dt). ---
