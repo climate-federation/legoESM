@@ -37,7 +37,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # -------------------------------------------------------------------------
 # Default configuration
 # -------------------------------------------------------------------------
-ACCOUNT="${SLURM_ACCOUNT:-bm1183}"
+ACCOUNT="${SLURM_ACCOUNT:-bd1083_gpu}"
 PARTITION="gpu"
 GPUS_PER_NODE=4
 TIME_LIMIT="02:00:00"
