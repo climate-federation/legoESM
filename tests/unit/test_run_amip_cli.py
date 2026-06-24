@@ -235,7 +235,10 @@ def test_max_wallclock_seconds_threads_to_config():
 
 
 def test_slurm_ntasks_1_does_not_trigger_distributed(monkeypatch):
-    """SLURM_NTASKS=1 must NOT set distributed=True."""
+    """SLURM_NTASKS=1 (set in every sbatch job) must NOT set distributed=True.
+    Regression guard: prior bug made all single-task GPU sbatch jobs enter the
+    MPI path and crash on SingleRankLayout.ownership."""
+    import os
     monkeypatch.setenv("SLURM_NTASKS", "1")
     monkeypatch.delenv("OMPI_COMM_WORLD_SIZE", raising=False)
     monkeypatch.delenv("PMI_SIZE", raising=False)
@@ -247,7 +250,7 @@ def test_slurm_ntasks_1_does_not_trigger_distributed(monkeypatch):
 
 
 def test_slurm_ntasks_4_triggers_distributed(monkeypatch):
-    """SLURM_NTASKS>1 MUST set distributed=True."""
+    """SLURM_NTASKS>1 (real multi-task MPI job) MUST set distributed=True."""
     monkeypatch.setenv("SLURM_NTASKS", "4")
     monkeypatch.delenv("OMPI_COMM_WORLD_SIZE", raising=False)
     monkeypatch.delenv("PMI_SIZE", raising=False)
@@ -287,6 +290,7 @@ def test_forcing_activity_all_channels_active_rrtmg():
         "--solar-source", "file", "--solar-file", "/tmp/solar.nc",
     ])
     assert "SST/SIC" in out and "ACTIVE" in out
+    # Each radiation-gated channel should be ACTIVE
     assert out.count("ACTIVE") >= 4
     assert "inert" not in out
 
@@ -298,6 +302,7 @@ def test_forcing_activity_gray_marks_channels_inert():
         "--ghg-forcing", "external", "--ghg-file", "/tmp/ghg.nc",
         "--ozone-forcing", "external", "--ozone-file", "/tmp/o3.nc",
     ])
+    # GHG and ozone are radiation-gated → inert under gray
     assert "inert" in out or "gray radiation" in out
 
 
