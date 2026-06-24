@@ -24,11 +24,16 @@
 #
 # Physics: Bechtold convection (default config), Morrison double-moment
 # microphysics, Sundqvist clouds, Louis turbulence, Hines GWD, RRTMG radiation,
-# ETOPO topography, dynamic ocean albedo.
+# ETOPO topography, ERA5 land mask, dynamic ocean albedo.
 # aerosol-CCN coupling intentionally OFF: Kinne 1979 AOD → CCN via Andreae 2009
 # gives Twomey albedo 46% (vs obs 30%) and energy deficit -29 W/m² → blow-up day 75.
 # Pierre's cloud calibration (rh_crit=0.77, q_c_diagnostic=1e-3) was tuned without
 # CCN coupling; aerosol file is still passed for radiative SW/LW direct effect.
+# --surface-bulk-scheme coare3 / --gustiness-zi 300: retained for chain continuity
+# with job 25839277 (bm_v3).  COARE3 applies to ALL tiles including land (no per-tile
+# dispatch), which is physically incorrect over land.  Fix: implement per-tile bulk
+# dispatch, then restrict coare3 to ocean tiles.  Do not change mid-chain (would
+# alter surface fluxes at the restart and break physical continuity).
 #
 # Chain mechanism: identical to amip_1979_c48_etopo_chain.sbatch.
 # Each link: JIT ~24 min + ~140 d × 4.5 min/d ≈ 11 h.  3 links for 365 d.
