@@ -653,7 +653,6 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cmip_output=args.cmip_output,
         clear_sky_diag=args.clear_sky_diag,
         checkpoint_format=args.checkpoint_format,
-        max_wallclock_seconds=args.max_wallclock_seconds,
         restart_buffer_seconds=args.restart_buffer_seconds,
     )
 
