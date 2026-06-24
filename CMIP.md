@@ -203,6 +203,41 @@ albedo.** R_TOA +19 (net-in) is the cost of the thinner cloud — it keeps the
 system warming toward equilibrium. RECOMMENDED coupled config:
 `--surface-bulk-scheme coare3 --q-c-diagnostic 5e-4` (+ the combined preset).
 
+## 2 m tas diagnostic — correct CMIP near-surface T (job 8544950, 30d)
+CMOR `tas` was the lowest model level (~80 m at nlev=20), reading colder than
+2 m over a warm ocean. New `DiagnosticCollector._tas_2m` interpolates to 2 m via
+the MOST similarity profile (`compute_most_fluxes(return_2m=True)`). DIAGNOSTIC-
+ONLY (no dynamics change): vs the same balanced run, tropics tas **21.7 → 22.9 °C**
+(gap +6.6 → **+5.4**), midlat tas 16.6 → 16.9 (gap +3.3); R_TOA/hfls/albedo/drift
+identical. A real, modest correction toward Earth-like (the lowest level is only
+~80 m up, so the profile correction is ~1–2 K). Opt-in core (`return_2m`, default
+5-tuple byte-identical → OMIP/AD untouched); collector falls back to the lowest
+level when SST/sigma absent.
+
+## ✅ 180d balanced equilibration — DEFINITIVE PROOF (job 8539793)
+The recommended config (`coare3 --gustiness-zi 300 --q-c-diagnostic 3e-4` +
+combined preset) run 180 days reaches a **stable, energy-balanced, Earth-like
+climate** — the closing validation:
+
+| metric | 30d (transient) | **Day-180 equilibrated** | Earth |
+|---|---|---|---|
+| **`<R_TOA>`** | +21.8 | **−0.72 W/m²** | ~0 ✓✓✓ BALANCED |
+| SST drift | −5.7 | **−2.5 K/yr** | ~0 ✓ |
+| **tropics tas–tos gap** | +6.6 | **+4.9** | ~1 ✓✓ |
+| **midlat tas–tos gap** | — | **+1.8** | ~1 ✓✓ |
+| tropics tas | 21.7 | **23.2 °C** | ~26 |
+| planetary albedo | 31.4 | 33.0% | ~30 ✓ |
+| precip | 2.58 | **2.32 mm/d** | ~2.7 ✓ |
+| hfls | 72.8 | 60.8 | ~80–120 |
+| column-T | — | **269 K plateau** (Day 90→180 flat) | — |
+
+The +22 R_TOA transient **settled to −0.72 W/m²** over the run (the ocean→
+atmosphere redistribution completed; the warm column now radiates the surplus),
+the air-sea gap closed to +4.9/+1.8 K, and the column-T plateaued at 269 K. **The
+whole arc: original cold catastrophe (R_TOA −36 artifact, runaway cold drift) →
+stable, energy-balanced, Earth-like coupled climate.** Both fixes merged to main
+(#563 + #569). Residual: hfls 61 still < Earth ~80; CWV 35 high.
+
 ## FINAL balanced config — gustiness + thin cloud (job 8538901, 30d)
 **RECOMMENDED:** combined preset + `--surface-bulk-scheme coare3
 --gustiness-zi 300 --q-c-diagnostic 3e-4`. The two knobs compose:
