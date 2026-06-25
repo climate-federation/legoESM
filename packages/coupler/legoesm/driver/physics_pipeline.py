@@ -185,6 +185,17 @@ class PhysicsPipeline:
         self.land_bucket_w_max = 150.0     # bucket capacity [kg/m^2]
         self.land_beta_min = 0.1           # min moisture availability (dry soil)
         self.land_bucket_w_init_frac = 0.5  # initial fill fraction of W_max
+        # ``land_stomatal_beta``: route the soil-water availability through the
+        # SHARED land stomatal model (Jarvis 1976) instead of the bare bucket
+        # ramp — the soil beta becomes ``min(beta_soil, beta_canopy)`` where
+        # the canopy term closes stomata in low light / high VPD (Pierre's
+        # steer: use the existing stomatal soil-water limitation, not a
+        # parallel bucket).  ``stomata_config`` (a land ``StomataConfig``) is
+        # set by the driver when enabled.  Off → soil-only beta (the prior
+        # bucket path, byte-identical).  Requires ``land_soil_bucket`` (the
+        # bucket supplies ``beta_soil``).
+        self.land_stomatal_beta = False
+        self.stomata_config = None
         self.micro_fn = micro_fn
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
@@ -256,20 +267,45 @@ class PhysicsPipeline:
         wind_speed = jnp.sqrt(u_low ** 2 + v_low ** 2 + 1.0)
         return rho_low, wind_speed
 
-    def _land_beta(self, w_land):
+    def _land_beta(self, w_land, T_land=None, sw_down_sfc=None,
+                   q_air=None, p_s=None):
         """Soil-moisture evaporation efficiency ``beta`` in ``[beta_min, 1]``.
 
-        ``beta = beta_min + (1-beta_min)*clip(W/W_max, 0, 1)`` — the SAME
+        ``beta_soil = beta_min + (1-beta_min)*clip(W/W_max, 0, 1)`` — the SAME
         Manabe bucket availability ramp as ``legoesm.land.slab_land`` (no
         re-derived hydrology).  Returns ``None`` (the caller treats it as
         ``beta = 1``, a wet/swamp surface) when the bucket is inactive or
         ``w_land`` is ``None``, so the slab-land path is byte-identical to
         the pre-bucket behaviour.
+
+        When ``land_stomatal_beta`` is set AND the stomatal forcing
+        (``T_land``, ``sw_down_sfc``, ``q_air``, ``p_s``) is supplied, the
+        soil availability is routed through the SHARED land Jarvis (1976)
+        stomatal model: ``beta = compute_stomatal_beta(jarvis_gs(...),
+        beta_soil)`` = ``min(beta_soil, clip(gs/gs_ref))`` — REUSING
+        ``legoesm.land.carbon.stomata`` (no re-derived conductance numerics,
+        the same fallback path ``compute_effective_beta`` takes when the
+        carbon state is unavailable).  ``gs`` closes the canopy term in low
+        light (so ``beta -> 0`` at night) and high VPD.  Without the forcing
+        (or when disabled) the soil-only ramp is returned unchanged.
         """
         if not self.land_soil_bucket or w_land is None:
             return None
         w_frac = jnp.clip(w_land / self.land_bucket_w_max, 0.0, 1.0)
-        return self.land_beta_min + (1.0 - self.land_beta_min) * w_frac
+        beta_soil = self.land_beta_min + (1.0 - self.land_beta_min) * w_frac
+        if (not self.land_stomatal_beta or self.stomata_config is None
+                or T_land is None or sw_down_sfc is None
+                or q_air is None or p_s is None):
+            return beta_soil
+        # Shared Jarvis stomatal limitation (carbon state unavailable on the
+        # AMIP slab path -> LAI=None -> min(beta_soil, beta_canopy)).
+        from legoesm.land.carbon.stomata import (
+            compute_stomatal_beta,
+            jarvis_gs,
+        )
+        gs = jarvis_gs(T_land, sw_down_sfc, q_air, p_s, beta_soil,
+                       self.stomata_config)
+        return compute_stomatal_beta(gs, None, beta_soil, self.stomata_config)
 
     def _bucket_update(self, w_land, precip_total, beta_land,
                        T_land, T_low, q_air, u_low, v_low, p_s, dt):
@@ -467,7 +503,15 @@ class PhysicsPipeline:
 
         # Soil-moisture evaporation efficiency for the land tile + bucket
         # (None ⇒ beta=1, wet surface; byte-identical to the pre-bucket path).
-        beta_land = self._land_beta(w_land)
+        # Recover the surface downwelling SW from the held net SW for the
+        # Jarvis PAR term (sw_net = sw_down*(1-albedo); over a land tile the
+        # blend albedo ≈ albedo_land, so this is accurate where stomata
+        # apply).  Unused (dead-code-eliminated) unless land_stomatal_beta.
+        _sw_down_sfc = sw_net_sfc / jnp.maximum(1.0 - self.albedo_land, 1e-3)
+        beta_land = self._land_beta(
+            w_land, T_land=T_land, sw_down_sfc=_sw_down_sfc,
+            q_air=q_v[..., -1], p_s=p_s,
+        )
 
         p_full = p_s[..., None] * self.sigma_full
         p_half = p_s[..., None] * self.sigma_half
@@ -1423,7 +1467,10 @@ class PhysicsPipeline:
             lw_down_sfc = ad.unflatten_2d(rad_out.lw_flux_down[:, -1])
             T_land_new = self._step_slab_land(
                 T_land, sw_down_sfc, lw_down_sfc, T, p_s, q_v, u, v, dt,
-                beta_land=self._land_beta(w_land),
+                beta_land=self._land_beta(
+                    w_land, T_land=T_land, sw_down_sfc=sw_down_sfc,
+                    q_air=q_v[..., -1], p_s=p_s,
+                ),
             )
         else:
             T_land_new = T_land

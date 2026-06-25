@@ -558,6 +558,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Initial soil water as a fraction of W_max (only with "
                              "--land-soil-bucket). Default "
                              f"{_EXPERIMENT_DEFAULTS.land_bucket_w_init_frac}.")
+    parser.add_argument("--land-stomatal-beta", action="store_true", default=False,
+                        dest="land_stomatal_beta",
+                        help="Route the soil-water availability through the shared "
+                             "land Jarvis (1976) stomatal model "
+                             "(legoesm.land.carbon.stomata) instead of the bare "
+                             "bucket ramp: beta=min(beta_soil, beta_canopy), closing "
+                             "stomata in low light / high VPD. Requires "
+                             "--land-soil-bucket.")
     parser.add_argument("--q-c-diagnostic", type=float, default=None,
                         dest="q_c_diagnostic",
                         help="In-cloud condensate threshold for cloud-fraction "
@@ -773,6 +781,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_bucket_w_max=args.land_bucket_w_max,
         land_beta_min=args.land_beta_min,
         land_bucket_w_init_frac=args.land_bucket_w_init_frac,
+        land_stomatal_beta=args.land_stomatal_beta,
         cloud_q_c_diagnostic=args.q_c_diagnostic,
         dynamic_albedo=args.dynamic_albedo,
         T_ice=args.t_ice_k,

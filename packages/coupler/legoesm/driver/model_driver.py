@@ -1134,6 +1134,13 @@ class ModelDriver:
                 self.physics.land_bucket_w_init_frac = float(
                     getattr(self.config, "land_bucket_w_init_frac", 0.5)
                 )
+                # Stomatal soil-water limitation: route beta_soil through the
+                # shared land Jarvis model (legoesm.land.carbon.stomata).
+                _stomatal = bool(getattr(self.config, "land_stomatal_beta", False))
+                self.physics.land_stomatal_beta = _stomatal
+                if _stomatal:
+                    from legoesm.land.carbon.stomata import StomataConfig
+                    self.physics.stomata_config = StomataConfig()
                 logger.info(
                     f"  Land tile: ACTIVE (slab land, C_land="
                     f"{self.physics.C_land:.1e} J/m2/K, "
@@ -1143,6 +1150,7 @@ class ModelDriver:
                     + (f", soil_bucket(W_max={self.physics.land_bucket_w_max:g}"
                        f" kg/m2, beta_min={self.physics.land_beta_min:g})"
                        if _bucket else "")
+                    + (", stomatal_beta(Jarvis)" if _stomatal else "")
                     + ")"
                 )
             else:

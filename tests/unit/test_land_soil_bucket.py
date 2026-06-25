@@ -89,6 +89,70 @@ class TestLandBeta:
 
 
 # ---------------------------------------------------------------------------
+# stomatal beta (shared land Jarvis model)
+# ---------------------------------------------------------------------------
+
+class TestStomatalBeta:
+    """``land_stomatal_beta`` routes the soil availability through the shared
+    land Jarvis stomatal model: ``beta = min(beta_soil, beta_canopy)``."""
+
+    _FORCING = dict(
+        T_land=jnp.full(SHAPE_2D, 295.0),
+        q_air=jnp.full(SHAPE_2D, 0.006),
+        p_s=jnp.full(SHAPE_2D, 1.0e5),
+    )
+
+    @staticmethod
+    def _stomatal_pipe(beta_min=0.1, w_max=150.0):
+        from legoesm.land.carbon.stomata import StomataConfig
+        pipe = _bucket_pipeline(active=True, w_max=w_max, beta_min=beta_min)
+        pipe.land_stomatal_beta = True
+        pipe.stomata_config = StomataConfig()
+        return pipe
+
+    def test_off_returns_soil_beta_even_with_forcing(self):
+        # land_stomatal_beta=False ⇒ stomatal forcing ignored, soil ramp kept.
+        pipe = _bucket_pipeline(active=True)
+        beta = pipe._land_beta(
+            jnp.full(SHAPE_2D, 75.0), sw_down_sfc=jnp.full(SHAPE_2D, 500.0),
+            **self._FORCING)
+        assert jnp.allclose(beta, 0.55)   # soil-only midpoint, unchanged
+
+    def test_falls_back_to_soil_beta_without_forcing(self):
+        # Stomatal enabled but no forcing supplied ⇒ graceful soil-only beta.
+        pipe = self._stomatal_pipe()
+        assert jnp.allclose(pipe._land_beta(jnp.full(SHAPE_2D, 75.0)), 0.55)
+
+    def test_daylight_bounded_and_not_exceeding_soil(self):
+        pipe = self._stomatal_pipe()
+        beta = pipe._land_beta(
+            jnp.full(SHAPE_2D, 150.0),  # wet soil ⇒ beta_soil = 1
+            sw_down_sfc=jnp.full(SHAPE_2D, 600.0), **self._FORCING)
+        assert jnp.all(beta >= 0.0) and jnp.all(beta <= 1.0)
+        assert jnp.all(beta <= 1.0 + 1e-6)   # never exceeds soil availability
+
+    def test_night_closes_stomata(self):
+        pipe = self._stomatal_pipe()
+        w = jnp.full(SHAPE_2D, 150.0)
+        beta_night = pipe._land_beta(
+            w, sw_down_sfc=jnp.zeros(SHAPE_2D), **self._FORCING)
+        beta_day = pipe._land_beta(
+            w, sw_down_sfc=jnp.full(SHAPE_2D, 600.0), **self._FORCING)
+        assert jnp.all(beta_night <= beta_day + 1e-6)   # darker ⇒ more closed
+        assert float(jnp.max(beta_night)) < 0.05        # ~closed in the dark
+
+    def test_differentiable_wrt_soil_water(self):
+        pipe = self._stomatal_pipe()
+
+        def beta_mean(w):
+            return jnp.mean(pipe._land_beta(
+                w, sw_down_sfc=jnp.full(SHAPE_2D, 600.0), **self._FORCING))
+
+        g = jax.grad(beta_mean)(jnp.full(SHAPE_2D, 60.0))
+        assert jnp.all(jnp.isfinite(g))
+
+
+# ---------------------------------------------------------------------------
 # bucket water balance
 # ---------------------------------------------------------------------------
 

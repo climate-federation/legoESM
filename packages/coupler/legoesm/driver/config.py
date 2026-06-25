@@ -367,6 +367,12 @@ class ExperimentConfig(NamedTuple):
     land_bucket_w_max: float = 150.0      # soil-water bucket capacity [kg/m^2]
     land_beta_min: float = 0.1            # min moisture availability (dry soil)
     land_bucket_w_init_frac: float = 0.5  # initial soil water as fraction of W_max
+    # Route the soil-water availability through the SHARED land Jarvis (1976)
+    # stomatal model (legoesm.land.carbon.stomata) instead of the bare bucket
+    # ramp: beta = min(beta_soil, beta_canopy), the canopy term closing
+    # stomata in low light / high VPD.  Requires land_soil_bucket (which
+    # supplies beta_soil).  Off → soil-only bucket beta (byte-identical).
+    land_stomatal_beta: bool = False
     gravity_wave_drag: str = "none"    # rayleigh, lindzen, mcfarlane, hines, prognostic_spectral, e3sm_cam, ml_emulator, none
 
     # Conservation
@@ -748,6 +754,13 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 f"land_bucket_w_init_frac (initial fill fraction) must be in "
                 f"[0, 1]; got {self.land_bucket_w_init_frac!r}."
+            )
+        # Stomatal soil-water limitation needs the bucket to supply beta_soil.
+        if self.land_stomatal_beta and not self.land_soil_bucket:
+            errors.append(
+                "land_stomatal_beta=True requires land_soil_bucket=True "
+                "(the bucket supplies the soil availability beta_soil that the "
+                "Jarvis stomatal model down-regulates)."
             )
         # Optional cloud-tuning override bounds (mirror CloudConfig.__param_spec__
         # so an out-of-range knob fails early, not deep in the cloud diagnosis).

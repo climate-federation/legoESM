@@ -266,6 +266,43 @@ def test_soil_bucket_requires_active_land_rejected():
         cfg.validate_strict()
 
 
+def test_land_stomatal_beta_flag_flows_to_config():
+    """--land-stomatal-beta round-trips and validates with the bucket on."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "louis",
+        "--slab-land-active",
+        "--land-soil-bucket",
+        "--land-stomatal-beta",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.land_stomatal_beta is True
+    assert cfg.validate_strict() is None
+
+
+def test_land_stomatal_beta_defaults_off():
+    parser = build_arg_parser()
+    args = _postprocess_args(parser.parse_args(["--dataset", "analytical"]), parser)
+    assert build_config_from_args(args).land_stomatal_beta is False
+
+
+def test_land_stomatal_beta_requires_bucket_rejected():
+    """--land-stomatal-beta without the bucket (no beta_soil) is rejected."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "louis",
+        "--slab-land-active",
+        "--land-stomatal-beta",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    with pytest.raises(ValueError, match="land_stomatal_beta.*land_soil_bucket"):
+        cfg.validate_strict()
+
+
 def test_soil_bucket_rejects_bad_beta_min():
     """beta_min outside (0, 1] is rejected."""
     parser = build_arg_parser()
