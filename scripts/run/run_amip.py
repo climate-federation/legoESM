@@ -461,6 +461,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sbm-tau-c", type=float, default=7200.0)
     parser.add_argument("--sbm-rh-ref", type=float, default=0.7)
     parser.add_argument("--sbm-cape-threshold", type=float, default=70.0)
+    parser.add_argument("--bechtold-cape-threshold", type=float,
+                        default=_EXPERIMENT_DEFAULTS.bechtold_cape_threshold,
+                        dest="bechtold_cape_threshold",
+                        help="Bechtold deep-convection CAPE trigger threshold "
+                             "[J/kg]; lower it to trigger convection more readily "
+                             "at coarse resolution (the AMIP precip-deficit lever). "
+                             f"Default {_EXPERIMENT_DEFAULTS.bechtold_cape_threshold}.")
 
     # Joint ML physics parameterization
     parser.add_argument("--physics-parameterization", type=str, default="none",
@@ -512,6 +519,45 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="COARE convective-gustiness BL depth z_i [m]. "
                              "Adds w*=(g·z_i·<w'θv'>/θv)^(1/3) to surface wind speed. "
                              "Recommended: 300. Requires --surface-bulk-scheme coare3.")
+    parser.add_argument("--surface-tiled", action="store_true", default=False,
+                        help="Tiled (mosaic) surface fluxes: run --surface-bulk-scheme "
+                             "(e.g. coare3) on the OCEAN tile and the fixed-roughness "
+                             "land Monin-Obukhov scheme on the LAND tile, then "
+                             "area-weight — instead of one scheme on the blended "
+                             "surface (which runs the ocean scheme over land). "
+                             "Requires --slab-land-active and --turbulence louis.")
+    parser.add_argument("--surface-z0-land", type=float,
+                        default=_EXPERIMENT_DEFAULTS.surface_z0_land,
+                        dest="surface_z0_land",
+                        help="Land roughness length z0 [m] for the tiled land MOST "
+                             "scheme (only used with --surface-tiled). Default "
+                             f"{_EXPERIMENT_DEFAULTS.surface_z0_land}.")
+    parser.add_argument("--land-soil-bucket", action="store_true", default=False,
+                        dest="land_soil_bucket",
+                        help="Prognostic soil-water bucket (Manabe) on the slab-land "
+                             "tile: soil-moisture-limited land evaporation "
+                             "(beta=beta_min+(1-beta_min)*W/W_max) instead of a "
+                             "saturated wet surface everywhere. Requires "
+                             "--slab-land-active.")
+    parser.add_argument("--land-bucket-w-max", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_bucket_w_max,
+                        dest="land_bucket_w_max",
+                        help="Soil-water bucket capacity [kg/m^2] (only with "
+                             "--land-soil-bucket). Default "
+                             f"{_EXPERIMENT_DEFAULTS.land_bucket_w_max}.")
+    parser.add_argument("--land-beta-min", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_beta_min,
+                        dest="land_beta_min",
+                        help="Minimum soil-moisture availability (dry-soil floor on "
+                             "land evaporation efficiency; only with "
+                             "--land-soil-bucket). Default "
+                             f"{_EXPERIMENT_DEFAULTS.land_beta_min}.")
+    parser.add_argument("--land-bucket-w-init-frac", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_bucket_w_init_frac,
+                        dest="land_bucket_w_init_frac",
+                        help="Initial soil water as a fraction of W_max (only with "
+                             "--land-soil-bucket). Default "
+                             f"{_EXPERIMENT_DEFAULTS.land_bucket_w_init_frac}.")
     parser.add_argument("--q-c-diagnostic", type=float, default=None,
                         dest="q_c_diagnostic",
                         help="In-cloud condensate threshold for cloud-fraction "
@@ -715,6 +761,12 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         slab_land_active=args.slab_land_active,
         surface_bulk_scheme=args.surface_bulk_scheme,
         surface_gustiness_zi=args.gustiness_zi,
+        surface_tiled=args.surface_tiled,
+        surface_z0_land=args.surface_z0_land,
+        land_soil_bucket=args.land_soil_bucket,
+        land_bucket_w_max=args.land_bucket_w_max,
+        land_beta_min=args.land_beta_min,
+        land_bucket_w_init_frac=args.land_bucket_w_init_frac,
         cloud_q_c_diagnostic=args.q_c_diagnostic,
         dynamic_albedo=args.dynamic_albedo,
         T_ice=args.t_ice_k,
@@ -731,6 +783,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         sbm_tau_c=args.sbm_tau_c,
         sbm_RH_ref=args.sbm_rh_ref,
         sbm_cape_threshold=args.sbm_cape_threshold,
+        bechtold_cape_threshold=args.bechtold_cape_threshold,
         held_suarez_forcing=args.held_suarez_forcing,
         physics_parameterization=args.physics_parameterization,
         physics_parameterization_checkpoint=args.physics_parameterization_checkpoint,

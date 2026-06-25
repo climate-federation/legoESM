@@ -1113,10 +1113,37 @@ class ModelDriver:
             if _activate:
                 self.physics.slab_land_active = True
                 self.physics.rad_update_steps = self.config.rad_update_steps
+                # Tiled (mosaic) surface fluxes: ocean bulk scheme on the
+                # ocean tile, land Monin-Obukhov on the land tile (validated
+                # to require louis + an active land tile in validate_strict).
+                _tiled = bool(getattr(self.config, "surface_tiled", False))
+                self.physics.surface_tiled = _tiled
+                self.physics.surface_z0_land = float(
+                    getattr(self.config, "surface_z0_land", 0.1)
+                )
+                # Prognostic soil-water bucket: soil-moisture-limited land
+                # evaporation (beta) instead of a saturated wet surface.
+                _bucket = bool(getattr(self.config, "land_soil_bucket", False))
+                self.physics.land_soil_bucket = _bucket
+                self.physics.land_bucket_w_max = float(
+                    getattr(self.config, "land_bucket_w_max", 150.0)
+                )
+                self.physics.land_beta_min = float(
+                    getattr(self.config, "land_beta_min", 0.1)
+                )
+                self.physics.land_bucket_w_init_frac = float(
+                    getattr(self.config, "land_bucket_w_init_frac", 0.5)
+                )
                 logger.info(
                     f"  Land tile: ACTIVE (slab land, C_land="
                     f"{self.physics.C_land:.1e} J/m2/K, "
-                    f"f_land mean={float(jnp.mean(self._f_land)):.3f})"
+                    f"f_land mean={float(jnp.mean(self._f_land)):.3f}, "
+                    f"tiled_surface={_tiled}"
+                    + (f", z0_land={self.physics.surface_z0_land:g}m" if _tiled else "")
+                    + (f", soil_bucket(W_max={self.physics.land_bucket_w_max:g}"
+                       f" kg/m2, beta_min={self.physics.land_beta_min:g})"
+                       if _bucket else "")
+                    + ")"
                 )
             else:
                 logger.info(
@@ -5000,6 +5027,21 @@ class ModelDriver:
         else:
             T_land = None
 
+        # Prognostic soil-water bucket [kg/m^2] — restored from the
+        # checkpoint when available, otherwise seeded at a fraction of the
+        # bucket capacity.  ``None`` (no carry, byte-identical legacy path)
+        # unless the bucket is active.
+        if (self.physics is not None and self.physics.f_land is not None
+                and getattr(self.physics, "land_soil_bucket", False)):
+            _w_init = (self.physics.land_bucket_w_max
+                       * self.physics.land_bucket_w_init_frac)
+            w_land = _aux.get(
+                "w_land",
+                jnp.full_like(self.state.p_s.data.astype(_sd), _w_init),
+            )
+        else:
+            w_land = None
+
         # Stateful-physics carries (issue #413): prognostic turbulent
         # energy (tke / qke) and the prognostic-spectral GWD wave-action
         # spectrum, seeded via the canonical ``init_physics_state`` and
@@ -5109,6 +5151,7 @@ class ModelDriver:
             "held_sw_down_toa": held_sw_down_toa,
             "conv_prog": conv_prog,
             "T_land": T_land,
+            "w_land": w_land,
             "tke": tke,
             "qke": qke,
             "gwd_spectrum": gwd_spectrum,
@@ -5187,6 +5230,7 @@ class ModelDriver:
         held_sw_down_toa = ctx["held_sw_down_toa"]
         conv_prog = ctx["conv_prog"]
         T_land = ctx["T_land"]
+        w_land = ctx["w_land"]
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
@@ -5448,6 +5492,7 @@ class ModelDriver:
                 conv_precip_prev=(getattr(self, "_conv_precip_prev", None)
                                   if self._ensemble_size == 1 else None),
                 T_land=T_land,
+                w_land=w_land,
                 tke=phys_tke,
                 qke=phys_qke,
                 gwd_spectrum=phys_gwd_spectrum,
@@ -5607,6 +5652,10 @@ class ModelDriver:
             if carry.T_land is not None:
                 T_land = carry.T_land
                 self._carry_aux["T_land"] = T_land
+            # Soil-water bucket: carry to the next segment + checkpoint.
+            if carry.w_land is not None:
+                w_land = carry.w_land
+                self._carry_aux["w_land"] = w_land
             # Stateful-physics carries (issue #413): thread the FULL
             # (per-member under ensembles) fields to the next segment
             # and persist them via carry_aux (mirrors T_land).
@@ -5862,6 +5911,8 @@ class ModelDriver:
         # T_sfc consistently with the compiled-segment path.  ``None``
         # when the land tile is inactive.
         T_land = ctx["T_land"]
+        # Soil-water bucket (None unless active): threaded like T_land.
+        w_land = ctx["w_land"]
         # Stateful-physics carries (issue #413), mirroring the compiled
         # path: None for diagnostic schemes (zero overhead).
         phys_tke = ctx["tke"]
@@ -5956,10 +6007,12 @@ class ModelDriver:
                 held_sw_up_toa, held_lw_up_toa, held_sw_down_toa,
                 ghg_vmr_override=ghg_vmr,
                 aerosol_lw_od=getattr(self, "_aerosol_lw_od", None),
-                T_land=T_land, **_dm_step_in,
+                T_land=T_land, w_land=w_land, **_dm_step_in,
                 **_phys_carry_step_inputs(),
             )
         conv_prog = phys_out.conv_prog
+        if phys_out.w_land is not None:
+            w_land = phys_out.w_land
         # Stash the FULL restart-relevant carry set at the warmup step
         # (codex rounds 4/6/8): a one-step run never enters the main
         # loop, and _finalize_run would otherwise checkpoint stale or
@@ -5976,6 +6029,8 @@ class ModelDriver:
         })
         if T_land is not None:
             self._carry_aux["T_land"] = T_land
+        if w_land is not None:
+            self._carry_aux["w_land"] = w_land
         if phys_out.tke is not None:
             phys_tke = phys_out.tke
             self._carry_aux["tke"] = phys_tke
@@ -6084,10 +6139,12 @@ class ModelDriver:
                     held_sw_up_toa, held_lw_up_toa, held_sw_down_toa,
                     ghg_vmr_override=ghg_vmr,
                     aerosol_lw_od=getattr(self, "_aerosol_lw_od", None),
-                    T_land=T_land, **_dm_step_in,
+                    T_land=T_land, w_land=w_land, **_dm_step_in,
                     **_phys_carry_step_inputs(),
                 )
             conv_prog = phys_out.conv_prog
+            if phys_out.w_land is not None:
+                w_land = phys_out.w_land
             # Persist the full restart-relevant set per step (codex
             # rounds 6/8): checkpoints can fire on any step, so the
             # held-radiation fields and every carry must be current —
@@ -6103,6 +6160,8 @@ class ModelDriver:
             })
             if T_land is not None:
                 self._carry_aux["T_land"] = T_land
+            if w_land is not None:
+                self._carry_aux["w_land"] = w_land
             # Stateful-physics carries (issue #413): feed the updated
             # values back next step + persist for checkpoints.
             if phys_out.tke is not None:

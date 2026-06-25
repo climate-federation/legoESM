@@ -161,6 +161,148 @@ def test_ic_era5_without_ic_path_fails():
         _postprocess_args(args, parser)
 
 
+def test_surface_tiled_flags_flow_to_config():
+    """--surface-tiled / --surface-z0-land round-trip into ExperimentConfig
+    and validate together with --slab-land-active + --turbulence louis."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "louis",
+        "--surface-bulk-scheme", "coare3",
+        "--slab-land-active",
+        "--surface-tiled",
+        "--surface-z0-land", "0.15",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+
+    assert cfg.surface_tiled is True
+    assert cfg.surface_z0_land == 0.15
+    assert cfg.slab_land_active is True
+    assert cfg.turbulence == "louis"
+    # The full combination must be self-consistent under strict validation.
+    assert cfg.validate_strict() is None
+
+
+def test_surface_tiled_defaults_off():
+    """Without the flag, tiling is off (byte-identical legacy behaviour)."""
+    parser = build_arg_parser()
+    args = _postprocess_args(parser.parse_args(["--dataset", "analytical"]), parser)
+    cfg = build_config_from_args(args)
+    assert cfg.surface_tiled is False
+
+
+def test_surface_tiled_requires_louis_rejected():
+    """--surface-tiled with a non-louis scheme fails strict validation."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "holtslag_boville",
+        "--slab-land-active",
+        "--surface-tiled",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    with pytest.raises(ValueError, match="surface_tiled.*louis"):
+        cfg.validate_strict()
+
+
+def test_soil_bucket_flags_flow_to_config():
+    """--land-soil-bucket and its parameters round-trip into ExperimentConfig
+    and validate together with an active land tile."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "louis",
+        "--slab-land-active",
+        "--land-soil-bucket",
+        "--land-bucket-w-max", "120.0",
+        "--land-beta-min", "0.2",
+        "--land-bucket-w-init-frac", "0.4",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+
+    assert cfg.land_soil_bucket is True
+    assert cfg.land_bucket_w_max == 120.0
+    assert cfg.land_beta_min == 0.2
+    assert cfg.land_bucket_w_init_frac == 0.4
+    assert cfg.validate_strict() is None
+
+
+def test_soil_bucket_defaults_off():
+    """Without the flag, the bucket is off (byte-identical legacy behaviour)."""
+    parser = build_arg_parser()
+    args = _postprocess_args(parser.parse_args(["--dataset", "analytical"]), parser)
+    cfg = build_config_from_args(args)
+    assert cfg.land_soil_bucket is False
+
+
+def test_soil_bucket_requires_active_land_rejected():
+    """--land-soil-bucket without an active land tile fails strict validation."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "louis",
+        "--land-soil-bucket",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    with pytest.raises(ValueError, match="land_soil_bucket.*land tile"):
+        cfg.validate_strict()
+
+
+def test_soil_bucket_rejects_bad_beta_min():
+    """beta_min outside (0, 1] is rejected."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--turbulence", "louis",
+        "--slab-land-active",
+        "--land-soil-bucket",
+        "--land-beta-min", "1.5",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    with pytest.raises(ValueError, match="land_beta_min"):
+        cfg.validate_strict()
+
+
+def test_bechtold_cape_threshold_flows_to_config():
+    """--bechtold-cape-threshold round-trips into ExperimentConfig and the
+    Bechtold convection config (the coarse-resolution precip-deficit lever)."""
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--convection", "bechtold",
+        "--bechtold-cape-threshold", "10.0",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    assert cfg.bechtold_cape_threshold == 10.0
+    assert cfg.validate_strict() is None
+
+
+def test_bechtold_cape_threshold_defaults_to_scheme_default():
+    """Unset → matches BechtoldConfig.cape_threshold (byte-identical)."""
+    parser = build_arg_parser()
+    args = _postprocess_args(parser.parse_args(["--dataset", "analytical"]), parser)
+    cfg = build_config_from_args(args)
+    assert cfg.bechtold_cape_threshold == 70.0
+
+
+def test_bechtold_cape_threshold_rejects_negative():
+    parser = build_arg_parser()
+    args = parser.parse_args([
+        "--dataset", "analytical",
+        "--bechtold-cape-threshold", "-5.0",
+    ])
+    args = _postprocess_args(args, parser)
+    cfg = build_config_from_args(args)
+    with pytest.raises(ValueError, match="bechtold_cape_threshold"):
+        cfg.validate_strict()
+
+
 def test_issue484_new_amip_flags_flow_to_config():
     parser = build_arg_parser()
     args = parser.parse_args([
