@@ -62,7 +62,6 @@ WANTED: Dict[str, tuple] = {
     # variable absent from the vendored subset, so the table side must land
     # first or the accumulator that adds the variable cannot write it.
     "Amon": (
-        "cli", "clivi", "clt", "clw", "clwvi", "evspsbl", "hfls", "hfss",
         "hur", "hurs", "hus", "huss", "pr", "prc", "prsn", "prw", "ps",
         "psl", "rlds", "rldscs", "rlus", "rlut", "rlutcs", "rsds", "rsdscs",
         "rsdt", "rsus", "rsuscs", "rsut", "rsutcs", "rtmt", "sfcWind", "ta",
