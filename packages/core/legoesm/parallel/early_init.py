@@ -167,6 +167,102 @@ def _pals_local_device_ids() -> list[int]:
     return [0]
 
 
+def _nvidia_gpu_count() -> int:
+    """Number of NVIDIA GPUs physically present on THIS host (0 = none).
+
+    Reads the kernel driver's ``/proc/driver/nvidia/gpus`` listing — a pure
+    filesystem probe that never initialises CUDA/XLA (this module's contract:
+    cheap, pre-backend).  NOT ``nvidia-smi``: process-level tooling is
+    forbidden here, and device LISTINGS ignore ``CUDA_VISIBLE_DEVICES``
+    anyway (#1516's vacuous-guard trap).
+    """
+    try:
+        return len(os.listdir("/proc/driver/nvidia/gpus"))
+    except OSError:
+        return 0
+
+
+def _pin_single_node_gpu_visibility() -> bool:
+    """Per-rank GPU binding for a single-node multi-rank launch (#1516).
+
+    The multi-NODE path binds ranks to devices inside
+    ``jax.distributed.initialize(local_device_ids=_pals_local_device_ids())``;
+    the single-node path skips that call entirely (jax.distributed is not
+    needed), so unless the job shim already pinned ``CUDA_VISIBLE_DEVICES``
+    (the #693 convention) NOTHING assigns rank -> device and every local rank
+    boots on default GPU 0 — a silent 1-GPU run wearing an N-GPU costume
+    that measures as a believable ~1.0x "speedup" (#1516).
+
+    Applies the SAME convention internally, by mutating
+    ``CUDA_VISIBLE_DEVICES`` before XLA backend discovery (this module's
+    documented call-order contract): index the visible list — or the
+    physical device range when unset — by the launcher's node-local rank
+    (:func:`_launcher_local_rank`, the same helper the multi-node path
+    indexes with).
+
+    No-ops (returns False) when: ``LEGOESM_NO_LOCAL_GPU_PIN=1``; an explicit
+    non-GPU ``JAX_PLATFORMS``/``JAX_PLATFORM_NAME`` selection; an already
+    single-device (shim-pinned), empty, or disabled (``-1``/``NoDevFiles``)
+    ``CUDA_VISIBLE_DEVICES``; or a host with no NVIDIA GPUs (CPU MPI runs).
+
+    Raises RuntimeError — never a silent unpinned run — when GPUs are
+    present but the rank cannot be bound: no launcher local-rank variable,
+    or more local ranks than devices (mirrors ``_pals_local_device_ids``).
+    """
+    if os.environ.get("LEGOESM_NO_LOCAL_GPU_PIN") == "1":
+        return False
+    # Explicit non-GPU platform selection: nothing to pin (keeps CPU-backend
+    # MPI test runs on GPU nodes working, e.g. JAX_PLATFORMS=cpu).
+    plats = os.environ.get(
+        "JAX_PLATFORMS", os.environ.get("JAX_PLATFORM_NAME", ""))
+    if plats and not any(
+            p.strip().lower() in ("cuda", "gpu")
+            for p in plats.split(",")):
+        return False
+    cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
+    visible = (
+        [x.strip() for x in cvd.split(",") if x.strip()]
+        if cvd is not None else None)
+    if visible is not None and len(visible) <= 1:
+        # Shim-pinned (#693), explicitly emptied, or disabled ("-1" /
+        # "NoDevFiles" parse as one non-device entry and CUDA hides all
+        # GPUs itself) — respect the external decision.
+        return False
+    n_devices = len(visible) if visible is not None else _nvidia_gpu_count()
+    if n_devices == 0:
+        return False  # CPU-only host: nothing to pin.
+    local = _launcher_local_rank()
+    if local is None:
+        raise RuntimeError(
+            f"single-node multi-rank launch with {n_devices} GPU(s) "
+            "visible but no launcher node-local rank variable "
+            "(PALS_LOCAL_RANKID / OMPI_COMM_WORLD_LOCAL_RANK / "
+            "MV2_COMM_WORLD_LOCAL_RANK / SLURM_LOCALID): cannot bind "
+            "ranks to distinct GPUs, and unpinned every rank boots on "
+            "default GPU 0 (#1516: a silent 1-GPU run measured as an "
+            "N-GPU result). Pin per rank before python starts (export "
+            "CUDA_VISIBLE_DEVICES=$SLURM_LOCALID, the #693 shim) or set "
+            "LEGOESM_NO_LOCAL_GPU_PIN=1 to accept unpinned devices.")
+    var, val = local
+    idx = int(val)
+    if idx >= n_devices:
+        # Mirrors _pals_local_device_ids: clamping would silently
+        # oversubscribe the last GPU.
+        raise RuntimeError(
+            f"{var}={idx} but only {n_devices} GPU(s) "
+            f"{'in CUDA_VISIBLE_DEVICES' if visible is not None else 'on this host'}: "
+            "more local ranks than GPUs. Fix the launcher ppn / "
+            "CUDA_VISIBLE_DEVICES shim (one rank per GPU) or set "
+            "LEGOESM_NO_LOCAL_GPU_PIN=1 to accept unpinned devices.")
+    pinned = visible[idx] if visible is not None else str(idx)
+    os.environ["CUDA_VISIBLE_DEVICES"] = pinned
+    print(
+        f"[early_init] single-node multi-rank: pinned "
+        f"CUDA_VISIBLE_DEVICES={pinned} ({var}={idx}; #1516)",
+        flush=True)
+    return True
+
+
 def nccl_transport_report() -> dict:
     """Best-effort NCCL transport facts for run metadata (route-B analog of
     the mpi4jax GPU-direct preflight).
@@ -394,8 +490,11 @@ def maybe_init_jax_distributed(coordinator_port: int | None = None) -> bool:
     Detects the MPI world size from the environment (SLURM_NTASKS /
     PMI_SIZE / OMPI_COMM_WORLD_SIZE).  When >1 rank and the ranks span
     more than one hostname, calls ``jax.distributed.initialize()`` with
-    rank-0's hostname as coordinator.  On single-node MPI or serial runs,
-    does nothing.
+    rank-0's hostname as coordinator.  On single-node multi-rank MPI it
+    skips ``jax.distributed`` but still applies the per-rank GPU binding
+    (:func:`_pin_single_node_gpu_visibility`, #1516) — without it every
+    local rank silently boots on default GPU 0.  On serial runs, does
+    nothing.
 
     Returns True if ``jax.distributed.initialize()`` was called, False
     otherwise.  Safe to call multiple times — idempotency is tracked via a
@@ -424,7 +523,12 @@ def maybe_init_jax_distributed(coordinator_port: int | None = None) -> bool:
 
     hosts = comm.allgather(socket.gethostname())
     if len(set(hosts)) <= 1:
-        # Single-node MPI: JAX distributed not needed.
+        # Single-node MPI: JAX distributed not needed — but per-rank GPU
+        # binding still is.  The pinning otherwise lives INSIDE the
+        # initialize(local_device_ids=...) call below, which this return
+        # skips; unpinned, every local rank boots on default GPU 0 and the
+        # job completes with most of the hardware idle (#1516).
+        _pin_single_node_gpu_visibility()
         return False
 
     import jax

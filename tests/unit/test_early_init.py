@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import legoesm.parallel.early_init as early_init
 
-
 _TASK_ENV_VARS = ("SLURM_NTASKS", "PMI_SIZE", "OMPI_COMM_WORLD_SIZE")
 
 
@@ -66,6 +65,168 @@ def test_already_initialized_is_noop_without_jax_probe(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", _guarded_import)
     assert early_init.maybe_init_jax_distributed() is False
+
+
+# ---------------------------------------------------------------------------
+# _pin_single_node_gpu_visibility (#1516): a single-node multi-rank launch
+# must bind each local rank to a DISTINCT GPU — the multi-node path does this
+# inside jax.distributed.initialize(local_device_ids=...), which the
+# single-node early return skips; unpinned, every rank boots default GPU 0
+# and the job silently runs on one device.  Decision logic tested with NO
+# GPUs: physical-device discovery is monkeypatched, and binding is asserted
+# from the env JAX will consume — never from a device listing (nvidia-smi
+# ignores CUDA_VISIBLE_DEVICES, the #1516 vacuous-guard trap).
+# ---------------------------------------------------------------------------
+
+_PIN_ENV_VARS = (
+    "CUDA_VISIBLE_DEVICES", "JAX_PLATFORMS", "JAX_PLATFORM_NAME",
+    "LEGOESM_NO_LOCAL_GPU_PIN",
+    "PALS_LOCAL_RANKID", "OMPI_COMM_WORLD_LOCAL_RANK",
+    "MV2_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID",
+    "SLURM_STEP_NUM_TASKS", "SLURM_NTASKS", "PMI_SIZE",
+    "OMPI_COMM_WORLD_SIZE",
+)
+
+
+def _clear_pin_env(monkeypatch, n_physical_gpus=2):
+    import os
+
+    for var in _PIN_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(
+        early_init, "_nvidia_gpu_count", lambda: n_physical_gpus)
+    return os
+
+
+def test_pin_unset_cvd_indexes_physical_range(monkeypatch):
+    # The defect scenario: no shim, no CVD, 2 ranks sharing a 2-GPU node.
+    os = _clear_pin_env(monkeypatch, n_physical_gpus=2)
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    assert early_init._pin_single_node_gpu_visibility() is True
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+def test_pin_multi_device_cvd_indexes_visible_list(monkeypatch):
+    # SLURM exports the full allocation list to every task: index by the
+    # guarded SLURM_LOCALID within it.
+    os = _clear_pin_env(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1,2,3")
+    monkeypatch.setenv("SLURM_NTASKS", "4")
+    monkeypatch.setenv("SLURM_LOCALID", "2")
+    assert early_init._pin_single_node_gpu_visibility() is True
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "2"
+
+
+def test_pin_preserves_uuid_style_entries(monkeypatch):
+    os = _clear_pin_env(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aaa,GPU-bbb")
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    assert early_init._pin_single_node_gpu_visibility() is True
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-bbb"
+
+
+def test_pin_respects_external_shim(monkeypatch):
+    # Already shim-pinned (#693 convention): the external decision wins.
+    os = _clear_pin_env(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    assert early_init._pin_single_node_gpu_visibility() is False
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "3"
+
+
+def test_pin_respects_disabled_cvd(monkeypatch):
+    os = _clear_pin_env(monkeypatch)
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    for disabled in ("", "-1", "NoDevFiles"):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", disabled)
+        assert early_init._pin_single_node_gpu_visibility() is False
+        assert os.environ["CUDA_VISIBLE_DEVICES"] == disabled
+
+
+def test_pin_noop_on_cpu_only_host(monkeypatch):
+    os = _clear_pin_env(monkeypatch, n_physical_gpus=0)
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    assert early_init._pin_single_node_gpu_visibility() is False
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+
+
+def test_pin_noop_on_explicit_cpu_platform(monkeypatch):
+    # CPU-backend MPI test runs on GPU nodes must keep working.
+    os = _clear_pin_env(monkeypatch)
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    assert early_init._pin_single_node_gpu_visibility() is False
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+
+
+def test_pin_escape_hatch(monkeypatch):
+    os = _clear_pin_env(monkeypatch)
+    monkeypatch.setenv("LEGOESM_NO_LOCAL_GPU_PIN", "1")
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    assert early_init._pin_single_node_gpu_visibility() is False
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+
+
+def test_pin_no_local_rank_raises(monkeypatch):
+    # GPUs present, multi-rank, but no way to bind -> refuse loudly:
+    # a silent 1-GPU run in an N-GPU costume is worse than a hard failure.
+    import pytest
+
+    _clear_pin_env(monkeypatch)
+    with pytest.raises(RuntimeError, match="no launcher node-local rank"):
+        early_init._pin_single_node_gpu_visibility()
+
+
+def test_pin_more_ranks_than_gpus_raises(monkeypatch):
+    import pytest
+
+    _clear_pin_env(monkeypatch, n_physical_gpus=2)
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "2")
+    with pytest.raises(RuntimeError, match="more local ranks than GPUs"):
+        early_init._pin_single_node_gpu_visibility()
+
+
+def _fake_single_node_mpi(monkeypatch, size=2, rank=1):
+    """Stub mpi4py so maybe_init_jax_distributed sees a single-node
+    multi-rank world without a real launcher."""
+    import sys
+    import types
+
+    comm = types.SimpleNamespace(
+        Get_rank=lambda: rank,
+        Get_size=lambda: size,
+        allgather=lambda x: [x] * size,  # every rank on THIS host
+    )
+    fake = types.ModuleType("mpi4py")
+    fake.MPI = types.SimpleNamespace(COMM_WORLD=comm)
+    monkeypatch.setitem(sys.modules, "mpi4py", fake)
+
+
+def test_maybe_init_single_node_multirank_pins_gpu(monkeypatch):
+    # THE WIRING GATE for #1516, asserted against the symbol that runs
+    # (maybe_init_jax_distributed itself, run_amip's import-time call):
+    # the single-node early return must apply the per-rank binding it
+    # used to skip.  Removing the fix turns this red.
+    os = _clear_pin_env(monkeypatch, n_physical_gpus=2)
+    monkeypatch.setattr(early_init, "_INITIALIZED", False)
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "2")
+    monkeypatch.setenv("OMPI_COMM_WORLD_LOCAL_RANK", "1")
+    _fake_single_node_mpi(monkeypatch, size=2, rank=1)
+    # Still returns False (jax.distributed NOT initialized) ...
+    assert early_init.maybe_init_jax_distributed() is False
+    # ... but this rank is now bound to its own GPU.
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+def test_maybe_init_single_rank_never_pins(monkeypatch):
+    # A single process may legitimately drive multiple GPUs (documented
+    # eff=0.5 hazard): the serial path must stay pin-free.
+    os = _clear_pin_env(monkeypatch, n_physical_gpus=2)
+    monkeypatch.setattr(early_init, "_INITIALIZED", False)
+    monkeypatch.setenv("SLURM_NTASKS", "1")
+    monkeypatch.setenv("SLURM_LOCALID", "0")
+    assert early_init.maybe_init_jax_distributed() is False
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
 
 
 # ---------------------------------------------------------------------------
