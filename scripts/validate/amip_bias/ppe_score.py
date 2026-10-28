@@ -457,12 +457,34 @@ def _mesh_mean(val, area, mask):
     return None if w <= 0 else float((area[ok] * val[ok]).sum() / w)
 
 
-def checkpoint_metrics(path, mesh, months, lat, lon, land):
+def bin_mesh_to_grid(val, mlat, mlon, area, lat, lon):
+    """Area-weighted BIN average of a per-cell mesh value onto the CMOR grid:
+    each mesh cell goes, whole, to the grid cell holding its centre (the
+    ``_mesh_cell_index`` binning), weighted by its own area.  Cells where
+    ``val`` is not finite carry no weight; a grid cell that receives no finite
+    mesh cell is NaN (never 0).  Centre binning, not polygon overlap."""
+    iy, ix = _mesh_cell_index(mlat, mlon % 360.0, lat, lon)
+    flat = iy * lon.size + ix
+    ok = np.isfinite(val)
+    n = lat.size * lon.size
+    num = np.bincount(flat[ok], weights=(area * val)[ok], minlength=n)
+    den = np.bincount(flat[ok], weights=area[ok], minlength=n)
+    out = np.divide(num, den, out=np.full(n, np.nan), where=den > 0)
+    return out.reshape(lat.size, lon.size)
+
+
+def mesh_columns(path, mesh):
+    """``checkpoint_columns`` after the mesh/checkpoint geometry check."""
     cols, t_low = checkpoint_columns(path, mesh["lat"].size)
     r = np.corrcoef(np.abs(mesh["lat"]), t_low)[0, 1]
     if r > -0.5:     # same geometry sanity as cloud_layers.py
         raise SystemExit(f"FATAL: mesh/checkpoint mismatch, corr(|lat|, "
                          f"T_lowest) = {r:+.2f}")
+    return cols
+
+
+def checkpoint_metrics(path, mesh, months, lat, lon, land):
+    cols = mesh_columns(path, mesh)
     iy, ix = _mesh_cell_index(mesh["lat"], mesh["lon"] % 360.0, lat, lon)
     rows = {}
     for metric, val in cols.items():
