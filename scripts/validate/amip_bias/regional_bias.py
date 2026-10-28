@@ -89,6 +89,11 @@ REGIONS = {           # (lat_lo, lat_hi, lon_lo, lon_hi) lon in [0,360)
 LAND_ONLY = {"Sahara 18-30N", "Arabia 18-30N", "Kalahari", "Australia int",
              "Gobi/Taklamakan"}
 LAND_PCT = 50.0
+# The model-minus-obs variables, in table order (shared with ppe_score.py so
+# the two instruments score the same list).
+SCORED_VARS = ("rsut", "rlut", "rsutcs", "rlutcs",
+               "clt", "lwp", "clivi", "prw", "pr", "evspsbl", "tas",
+               "rsds", "rsus", "rlds", "rlus", "hfss", "hfls", "ts")
 
 
 def _load_model(run, var):
@@ -202,22 +207,27 @@ def bin_to_model(arr, rlat, rlon, mlat, mlon, label="reference",
     return (num / den).reshape(mlat.size, mlon.size)
 
 
-def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False):
+def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False,
+              pattern=None):
     """Reference monthly climatology BINNED onto the model grid, >=REF_MIN_YEAR.
 
     ``src`` overrides the default dataset directory for ``var`` (``_SOURCE``),
     so a caller can score the SAME variable against a different observational
     dataset -- e.g. ESACCI-CLOUD rather than ERA5 for ``clt`` -- without a
-    second copy of this loader.
+    second copy of this loader.  ``pattern`` (a glob under ``src``) replaces
+    the default ``<var>/*.nc`` layout, for datasets stored flat (obs4MIPs).
     """
     src = _SOURCE.get(var) if src is None else src
     if src is None:
         return None
-    fs = sorted(glob.glob(f"{src}/{var}/*.nc"))
+    fs = sorted(glob.glob(f"{src}/{pattern or var + '/*.nc'}"))
     if not fs:
         return None
-    d = xr.open_mfdataset(fs, combine="by_coords") if len(fs) > 1 \
-        else xr.open_dataset(fs[0])
+    # combine_by_coords over eagerly opened files, not open_mfdataset: the
+    # latter needs dask, which the run environment does not ship.
+    d = xr.combine_by_coords([xr.open_dataset(f) for f in fs],
+                             combine_attrs="drop") \
+        if len(fs) > 1 else xr.open_dataset(fs[0])
     if var not in d:
         return None
     v = d[var].sel(time=slice(f"{REF_MIN_YEAR}-01-01", None))
@@ -325,9 +335,7 @@ def main(runs, ctl=None):
         print(f"\n=== {run} (model - CERES-EBAF climatology, matched months) ===")
         rows = {}
         land = None
-        for var in ("rsut", "rlut", "rsutcs", "rlutcs",
-                    "clt", "lwp", "clivi", "prw", "pr", "evspsbl", "tas",
-                    "rsds", "rsus", "rlds", "rlus", "hfss", "hfls", "ts"):
+        for var in SCORED_VARS:
             md = _load_model(run, var)
             if md is None and var == "lwp":
                 # The runs publish clwvi (TOTAL condensed water path) and

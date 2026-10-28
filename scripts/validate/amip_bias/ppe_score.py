@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Per-member score row for the perturbed-parameter ensemble (PPE).
+
+One JSON row per member: every metric, every ``regional_bias.REGIONS`` region,
+the member's value, the observation value(s), the bias, the named CONTROL's
+value and member minus control.  The campaign reads member - control; the
+biases are context.
+
+Two sources of the 2-D CMOR means, both reduced by ``regional_bias``'s own
+loaders and region weights (area weights always):
+
+* monthly (default): the run's ``cmor/Amon`` files, exactly as
+  ``regional_bias.py`` scores them (same variables, same obs, same months).
+* ``--window START END``: the mean over model days START+1 .. END from the
+  CMOR interval accumulator sidecars (``cmor_accum_day_<day>.npz``, written by
+  ``Diagnostics.save_cmor_accumulators``: per-variable running SUM and sample
+  COUNT of the open calendar month).  Window mean = (S_end - S_start) /
+  (n_end - n_start).  A run that finished cleanly RETIRES its terminal sidecar
+  and writes the open month as a partial-month Amon file instead (mean over
+  the month's first day .. END); then S_end = file * n_end with
+  n_end = n_start + cadence * (END - START), the per-variable cadence MEASURED
+  from two sidecars of a named run (``--cadence-from RUN A B``), never assumed.
+  The observation side is the climatology of the window's calendar month.
+  A few-day mean against a monthly climatology is WEATHER-NOISE LIMITED; the
+  row says so, and the member-minus-control difference over the SAME window is
+  the campaign quantity.
+
+Model-state cloud metrics come from the FINAL checkpoint (an instant, not a
+mean) on the MPAS mesh (lat/lon/area/land from ``--mesh``):
+liquid and ice water path, low-cloud fraction (max layer cloud fraction with
+full-level pressure in 700..950 hPa), the band's dp-weighted mean cloud
+fraction, the band's mass-weighted in-cloud liquid water (layers with
+q_c > 1e-6 kg/kg) and the column's mass-weighted in-cloud droplet number
+[cm-3] over the same cloudy layers (N_c per kg times moist air density).
+
+Observation targets per metric are listed in ``ALT_OBS`` / ``CKPT_OBS``.  The
+bias against a gappy dataset is taken over the cells that dataset covers
+(model sampled on the same 5-degree cells), and ``model`` is the full-region
+value.
+
+Usage:
+  ppe_score.py RUN [--ctl CTL] [--window START END]
+               [--cadence-from RUN A B] [--mesh NPZ] [--out FILE]
+RUN / CTL are paths relative to $LEGOESM_AMIP_RUNS (regional_bias.ROOT).
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+
+import numpy as np
+
+from legoesm import constants
+
+_DIR = pathlib.Path(__file__).resolve().parent
+
+
+def _load(name):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, _DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+rb = _load("regional_bias")
+wd = _load("window_diff")
+cl = _load("cloud_layers")
+wd.ROOT = pathlib.Path(rb.ROOT)   # one run tree for every reused reader
+
+# --- low-cloud band and cloudy-layer threshold (task specification) ---
+P_BAND_TOP_PA = 70000.0
+P_BAND_BOTTOM_PA = 95000.0
+Q_C_CLOUDY = 1.0e-6               # kg/kg: a layer counts as liquid cloud
+PER_M3_TO_PER_CM3 = 1.0e-6
+
+ESACCI = "/work/bd1179/b309141/climateeval_input/observation_ESACCI-CLOUD/mon"
+OBS4MIPS = "/work/bb1596/b309178/diffESM/obs/obs4MIPs"
+DEFAULT_MESH = "/work/bb1596/b309178/diffESM/amip_runs/ppe/mesh6_latlonarea_land.npz"
+
+# name: (src dir, glob under src, variable in file, check)
+# check "fraction": values must lie in [0, 1] (GOCCP files say units "%" but
+# hold fractions -- measured, max 1.0 over all 55 months).
+# otherwise: the units attribute must equal the check string.
+OBS = {
+    "ESACCI_clt": (ESACCI, "clt/*.nc", "clt", "%"),
+    "ESACCI_lwp": (ESACCI, "lwp/*.nc", "lwp", "kg m-2"),
+    "ESACCI_clivi": (ESACCI, "clivi/*.nc", "clivi", "kg m-2"),
+    "CALIPSO-GOCCP_cllcalipso": (f"{OBS4MIPS}/CALIPSO-GOCCP",
+                                 "cllcalipso_*.nc", "cllcalipso", "fraction"),
+    # MAC-LWP v1 (GES DISC MACLWP_mean): CLOUD-only liquid water path (no
+    # rain), ocean only, g/m^2, one file per year whose time axis is a month
+    # INDEX 0-11 ("months since YYYY-01-01") -> read by ``_month_index_clim``.
+    # Negative values are valid and are kept in the averages (file comment).
+    "MAC-LWP_lwp": (f"{OBS4MIPS}/MAC-LWP", "maclwp_cloudlwpave_*_v1.nc4",
+                    "cloudlwp", "g/m^2"),
+}
+# datasets whose time axis is a 0-11 month index, with the factor to kg m-2
+MONTH_INDEX_OBS = {"MAC-LWP_lwp": 1.0e-3}
+# CMOR-mean metric -> extra obs (on top of regional_bias._SOURCE)
+ALT_OBS = {"clt": ("ESACCI_clt",), "lwp": ("ESACCI_lwp",),
+           "clivi": ("ESACCI_clivi",)}
+# checkpoint metric -> obs
+CKPT_OBS = {"ckpt_lwp": ("ESACCI_lwp", "MAC-LWP_lwp"),
+            "ckpt_iwp": ("ESACCI_clivi",),
+            "ckpt_low_cf": ("CALIPSO-GOCCP_cllcalipso",)}
+CKPT_UNITS = {"ckpt_lwp": "kg m-2", "ckpt_iwp": "kg m-2", "ckpt_low_cf": "1",
+              "ckpt_cf_950_700": "1", "ckpt_qc_incloud_950_700": "kg kg-1",
+              "ckpt_nd_incloud": "cm-3"}
+
+CAVEATS = {
+    "window": ("A few-day mean compared with a multi-year monthly climatology "
+               "is weather-noise limited; use member_minus_ctl over the same "
+               "window, not the bias, to rank parameters."),
+    "checkpoint": ("ckpt_* metrics are one instant (the final checkpoint), "
+                   "not a time mean."),
+    "goccp": ("CALIPSO-GOCCP low cloud is a lidar-simulator cover for "
+              "680-1000 hPa (file plev_bnds); ckpt_low_cf is the model's max "
+              "layer cloud fraction for 700-950 hPa. Not like-for-like."),
+    "maclwp": ("MAC-LWP is cloud-only liquid water path (no rain) over "
+               "ice-free ocean; ckpt_lwp is the model's cloud-liquid column "
+               "(q_c, no rain), sampled on the same fully covered 5-degree "
+               "boxes, so the pair is liquid-vs-liquid, ocean-only."),
+    "epoch": ("Observations are climatologies (>=1979, each dataset's own "
+              "record) of the run's calendar month(s), not the run's year."),
+}
+
+
+# ---------------------------------------------------------------- CMOR means
+def latlon_centres(nlat, nlon):
+    """Cell-centre axes of the CMOR lat-lon grid, valid for sidecars stamped
+    ``labelled_cell_centres`` (rows S->N, lon from 0)."""
+    dlat, dlon = 180.0 / nlat, 360.0 / nlon
+    return (-90.0 + dlat * (np.arange(nlat) + 0.5),
+            dlon * (np.arange(nlon) + 0.5))
+
+
+def monthly_fields(run):
+    """{var: time-mean field} from the run's monthly CMOR files, the calendar
+    months they cover, and the grid -- the reduction ``regional_bias.main``
+    applies."""
+    out, months, lat, lon = {}, None, None, None
+    for var in rb.SCORED_VARS:
+        md = rb._load_model(run, var)
+        if md is None and var == "lwp":
+            tot, ice = rb._load_model(run, "clwvi"), rb._load_model(run, "clivi")
+            if tot is None or ice is None:
+                continue
+            md = tot.assign(lwp=tot["clwvi"] - ice["clivi"])
+        if md is None:
+            continue
+        m = rb._month_labels(md)
+        if months is not None and m != months:
+            raise SystemExit(f"FATAL: {run}/{var} covers months {m}, other "
+                             f"variables {months}")
+        months = m
+        lat, lon = np.asarray(md.lat), np.asarray(md.lon)
+        out[var] = np.asarray(md[var], dtype=np.float64).mean(axis=0)
+    if not out:
+        raise SystemExit(f"FATAL: {run} has no monthly CMOR output")
+    return out, months, lat, lon
+
+
+def _sidecar(run, day):
+    p = pathlib.Path(rb.ROOT) / run / f"cmor_accum_day_{day:04d}.npz"
+    if not p.exists():
+        return None
+    z = np.load(p, allow_pickle=True)
+    stamp = str(z["meta.lat_sampling"]) if "meta.lat_sampling" in z.files else None
+    if stamp != "labelled_cell_centres":
+        raise SystemExit(f"FATAL: {p} lat sampling stamp {stamp!r}; rows are "
+                         "not the labelled cell centres")
+    return wd.sidecar_sums(p)
+
+
+def measure_cadence(run, day_a, day_b):
+    """{var: samples per day} between two sidecars of ``run`` in one month."""
+    a, b = _sidecar(run, day_a), _sidecar(run, day_b)
+    if a is None or b is None:
+        raise SystemExit(f"FATAL: cadence run {run} lacks sidecar day "
+                         f"{day_a} or {day_b}")
+    if a[1] != b[1]:
+        raise SystemExit(f"FATAL: cadence sidecars of {run} are in different "
+                         f"months {a[1]} vs {b[1]}")
+    return {v: (b[0][v][1] - a[0][v][1]) / (day_b - day_a)
+            for v in b[0] if v in a[0]}
+
+
+def window_fields(run, start, end, cadence=None):
+    """{var: mean over days start+1..end} from the sidecars (and the partial-
+    month Amon file when the terminal sidecar was retired)."""
+    if end <= start:
+        raise SystemExit(f"FATAL: empty window {start}..{end}")
+    s0 = _sidecar(run, start) if start > 0 else ({}, None)
+    if s0 is None:
+        raise SystemExit(f"FATAL: {run} has no cmor_accum_day_{start:04d}.npz")
+    s1 = _sidecar(run, end)
+    month = s1[1] if s1 is not None else s0[1]
+    if month is None:
+        raise SystemExit(f"FATAL: {run}: window 0..{end} needs "
+                         f"cmor_accum_day_{end:04d}.npz")
+    if s0[1] is not None and s0[1] != month:
+        raise SystemExit(f"FATAL: {run}: sidecars {start} and {end} are in "
+                         f"different months {s0[1]} vs {month}")
+    spanned = {wd.bucket_key(d) for d in range(start + 1, end + 1)}
+    if spanned != {month}:
+        raise SystemExit(f"FATAL: {run}: days {start + 1}..{end} span "
+                         f"{sorted(spanned)}, sidecar month is {month}")
+    sums0 = s0[0]
+    out, lat, lon = {}, None, None
+    if s1 is not None:
+        source = (f"sidecars day {start} and {end}" if start > 0
+                  else f"sidecar day {end}")
+        for var, (s_end, n_end) in s1[0].items():
+            if var not in set(rb.SCORED_VARS) | {"clwvi"}:
+                continue
+            s_st, n_st = sums0.get(var, (0.0, 0))
+            if start > 0 and var not in sums0:
+                raise SystemExit(f"FATAL: {run}/{var} absent from start sidecar")
+            if n_end - n_st <= 0:
+                raise SystemExit(f"FATAL: {run}/{var}: no samples in window")
+            out[var] = (s_end - s_st) / (n_end - n_st)
+        lat, lon = latlon_centres(*next(iter(out.values())).shape)
+    else:
+        source = (f"partial-month Amon (day {end}) minus sidecar day {start}"
+                  if start > 0 else f"partial-month Amon (day {end})")
+        if start > 0 and cadence is None:
+            raise SystemExit(f"FATAL: {run}: terminal sidecar day {end} was "
+                             "retired; pass --cadence-from RUN A B")
+        names = set(sums0) if start > 0 else {
+            os.path.basename(f).split("_")[0] for f in glob.glob(
+                f"{rb.ROOT}/{run}/cmor/Amon/*_Amon_*_gn_*.nc")}
+        for var in sorted(names & (set(rb.SCORED_VARS) | {"clwvi"})):
+            if not wd.publishes(run, var):
+                continue
+            mean_file, lat, lon = wd.partial_month(run, var, *month)
+            if start == 0:
+                out[var] = mean_file
+                continue
+            s_st, n_st = sums0[var]
+            # same orientation guard as window_diff: the start sidecar's mean
+            # must look like the file it is subtracted from
+            r = np.corrcoef((s_st / n_st).ravel(), mean_file.ravel())[0, 1]
+            if not r > wd.MIN_SPATIAL_CORR:
+                raise SystemExit(f"FATAL: {run}/{var}: sidecar/file spatial "
+                                 f"correlation {r:.3f}; grid or orientation "
+                                 "mismatch")
+            if var not in cadence:
+                raise SystemExit(f"FATAL: no measured cadence for {var}")
+            n_new = cadence[var] * (end - start)
+            out[var] = (mean_file * (n_st + n_new) - s_st) / n_new
+    if "clwvi" in out and "clivi" in out:
+        out["lwp"] = out["clwvi"] - out["clivi"]
+    fx = sorted(glob.glob(f"{rb.ROOT}/{run}/cmor/fx/sftlf_fx_*.nc"))
+    if fx:
+        import xarray as xr
+        d = xr.open_dataset(fx[-1])
+        if not (np.allclose(d.lat, lat) and np.allclose(np.asarray(d.lon) % 360, lon)):
+            raise SystemExit(f"FATAL: {run}: sidecar grid differs from fx grid")
+    out = {v: np.asarray(f, dtype=np.float64) for v, f in out.items()
+           if v in rb.SCORED_VARS}
+    return out, [month[1]], lat, lon, source
+
+
+# --------------------------------------------------------------- observations
+_OBS_CACHE = {}
+
+
+def obs_field(name, months, lat, lon):
+    """An extra observation dataset's climatology binned to the CMOR grid
+    (gaps allowed, NaN where not fully covered), or a string saying why it is
+    absent.  Files present but variable/unit wrong -> FATAL."""
+    key = (name, tuple(months), lat.size, lon.size)
+    if key in _OBS_CACHE:
+        return _OBS_CACHE[key]
+    src, pattern, var, check = OBS[name]
+    files = sorted(glob.glob(f"{src}/{pattern}"))
+    if not files:
+        res = f"absent: no files {src}/{pattern}"
+        print(f"  WARNING: {name} {res}")
+        _OBS_CACHE[key] = res
+        return res
+    import xarray as xr
+    d = xr.open_dataset(files[0], decode_times=False)
+    if var not in d:
+        raise SystemExit(f"FATAL: {files[0]} has no variable {var!r} "
+                         f"(has {list(d.data_vars)})")
+    units = d[var].attrs.get("units")
+    if check != "fraction" and units != check:
+        raise SystemExit(f"FATAL: {files[0]}:{var} units {units!r}, expected "
+                         f"{check!r}")
+    if name in MONTH_INDEX_OBS:
+        res = _month_index_clim(files, var, months, lat, lon,
+                                MONTH_INDEX_OBS[name])
+    else:
+        res = rb._ref_clim(var, months, lat, lon, src=src, allow_gaps=True,
+                           pattern=pattern)
+    if res is None:
+        raise SystemExit(f"FATAL: {name}: no data >= {rb.REF_MIN_YEAR} for "
+                         f"months {months}")
+    if check == "fraction" and np.nanmax(res) > 1.0 + 1e-6:
+        raise SystemExit(f"FATAL: {name} values exceed 1; not a fraction")
+    _OBS_CACHE[key] = res
+    return res
+
+
+def _month_index_clim(files, var, months, lat, lon, to_kg_m2):
+    """Climatology of ``months`` from yearly files whose time axis is a month
+    index (0 = January), mean over every year present (per cell, over the
+    years that carry data), scaled to kg m-2 and binned to the CMOR grid with
+    gaps (a cell is NaN unless every native cell in it has data)."""
+    import xarray as xr
+    acc = []
+    for f in files:
+        d = xr.open_dataset(f, decode_times=False)
+        if var not in d:
+            raise SystemExit(f"FATAL: {f} has no variable {var!r}")
+        idx = np.asarray(d["time"]).astype(int)
+        if sorted(idx) != list(range(12)):
+            raise SystemExit(f"FATAL: {f}: time is not a 0-11 month index")
+        for m in months:
+            acc.append(np.asarray(d[var].isel(time=int(np.flatnonzero(idx == m - 1)[0])),
+                                  dtype=np.float64))
+        rlat = np.asarray(d["lat"], dtype=np.float64)
+        rlon = np.asarray(d["lon"], dtype=np.float64) % 360.0
+    stack = np.stack(acc)
+    n = np.isfinite(stack).sum(0)
+    clim = np.where(n > 0, np.nansum(stack, 0) / np.maximum(n, 1), np.nan)
+    return rb.bin_to_model(clim * to_kg_m2, rlat, rlon, lat, lon,
+                           label=var, allow_gaps=True)
+
+
+def _default_obs(var, months, lat, lon):
+    key = ("default", var, tuple(months), lat.size, lon.size)
+    if key not in _OBS_CACHE:
+        _OBS_CACHE[key] = rb._ref_clim(var, months, lat, lon)
+    return _OBS_CACHE[key]
+
+
+def _rmean(field, lat, lon, box, valid):
+    try:
+        return rb.region_mean(field, lat, lon, box, valid=valid)
+    except SystemExit:          # region has no valid cells
+        return None
+
+
+# ------------------------------------------------------------ CMOR metrics
+def cmor_metrics(fields, months, lat, lon, land):
+    """{f"{var}@{region}": {model, obs{src: v}, bias{src: v}}}; ``land`` is
+    the run's sftlf mask on the CMOR grid (``regional_bias._land_mask``)."""
+    rows = {}
+    for var, mv in fields.items():
+        refs = {}
+        ob = _default_obs(var, months, lat, lon)
+        if ob is not None:
+            refs[os.path.basename(os.path.dirname(rb._SOURCE[var]))] = ob
+        for name in ALT_OBS.get(var, ()):
+            refs[name] = obs_field(name, months, lat, lon)
+        for region, box in rb.REGIONS.items():
+            valid = rb._region_valid(region, land)
+            row = {"model": _rmean(mv, lat, lon, box, valid), "obs": {}, "bias": {}}
+            for src, ob in refs.items():
+                if isinstance(ob, str):
+                    row["obs"][src] = ob
+                    continue
+                cov = np.isfinite(ob) if valid is None else (np.isfinite(ob) & valid)
+                o = _rmean(np.nan_to_num(ob), lat, lon, box, cov)
+                m = _rmean(mv, lat, lon, box, cov)
+                row["obs"][src] = o
+                row["bias"][src] = None if o is None else m - o
+            rows[f"{var}@{region}"] = row
+    return rows
+
+
+# ------------------------------------------------------- checkpoint metrics
+def load_mesh(path):
+    z = np.load(path)
+    return {k: np.asarray(z[k]) for k in ("lat", "lon", "area", "land")}
+
+
+def checkpoint_columns(path, ncell):
+    """Per-cell cloud quantities from one checkpoint, in global mesh order.
+    Pooled (mass-weighted) quantities are returned as (numerator,
+    denominator) so a region pools them with area weights."""
+    from legoesm.atmosphere.physics._shared import compute_rho
+
+    z = np.load(path)
+    order = cl.cell_order(z, ncell)
+
+    def col(name):
+        if name not in z.files:
+            raise SystemExit(f"FATAL: {path} lacks {name}")
+        return np.asarray(z[name], dtype=np.float64)[order]
+
+    vg = np.asarray(z["meta_vgrid"], dtype=np.float64)   # (2, nlev+1) A, B
+    ps = col("p_s")
+    p_half = vg[0][None, :] * constants.p_ref + vg[1][None, :] * ps[:, None]
+    dp = np.diff(p_half, axis=1)
+    if not np.all(dp > 0):
+        raise SystemExit(f"FATAL: {path}: non-monotone vertical grid")
+    p_full = 0.5 * (p_half[:, 1:] + p_half[:, :-1])
+    t_air, q_v, q_c, q_i = col("T"), col("trc_q_v"), col("trc_q_c"), col("trc_q_i")
+    n_c, cf = col("trc_N_c"), col("physstate_cloud_fraction")
+    mass = dp / constants.g                                   # kg m-2 per layer
+    band = (p_full >= P_BAND_TOP_PA) & (p_full <= P_BAND_BOTTOM_PA)
+    has_band = band.any(axis=1)
+    cloudy = q_c > Q_C_CLOUDY
+    rho = np.asarray(compute_rho(t_air, p_full, q_v))
+    nd = n_c * rho * PER_M3_TO_PER_CM3
+    # A run without a prognostic droplet number carries N_c = 0 (the optics
+    # fall back to a specified value).  Zero is a plausible-looking number,
+    # so the metric is made undefined (NaN) instead of reported as 0 cm-3.
+    if cloudy.any() and not np.any(n_c[cloudy] > 0.0):
+        nd = np.full_like(nd, np.nan)
+    bm = np.where(band, mass, 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = {
+            "ckpt_lwp": (q_c * mass).sum(1),
+            "ckpt_iwp": (q_i * mass).sum(1),
+            "ckpt_low_cf": np.where(has_band, np.where(band, cf, -np.inf).max(1), np.nan),
+            "ckpt_cf_950_700": np.where(has_band, (cf * bm).sum(1) / bm.sum(1), np.nan),
+        }
+    cm = np.where(cloudy, mass, 0.0)
+    out["ckpt_nd_incloud"] = ((nd * cm).sum(1), cm.sum(1))
+    cbm = np.where(cloudy & band, mass, 0.0)
+    out["ckpt_qc_incloud_950_700"] = ((q_c * cbm).sum(1), cbm.sum(1))
+    t_low = t_air[:, -1]
+    return out, t_low
+
+
+def _mesh_cell_index(mlat, mlon, lat, lon):
+    """(iy, ix) of the CMOR grid cell holding each mesh cell (same binning as
+    ``regional_bias.bin_to_model``)."""
+    dlat, dlon = float(lat[1] - lat[0]), float(lon[1] - lon[0])
+    iy = np.clip(((mlat - (lat[0] - dlat / 2)) // dlat).astype(int), 0, lat.size - 1)
+    ix = np.clip(((mlon - (lon[0] - dlon / 2)) % 360.0 // dlon).astype(int), 0, lon.size - 1)
+    return iy, ix
+
+
+def _mesh_mean(val, area, mask):
+    """Area mean of a per-cell value (or pooled (num, den) pair) over mask,
+    ignoring cells where it is undefined; None when nothing is left."""
+    if isinstance(val, tuple):
+        num, den = val
+        d = (area * den)[mask].sum()
+        x = (area * num)[mask].sum()
+        return None if (d <= 0 or not np.isfinite(x)) else float(x / d)
+    ok = mask & np.isfinite(val)
+    w = area[ok].sum()
+    return None if w <= 0 else float((area[ok] * val[ok]).sum() / w)
+
+
+def checkpoint_metrics(path, mesh, months, lat, lon, land):
+    cols, t_low = checkpoint_columns(path, mesh["lat"].size)
+    r = np.corrcoef(np.abs(mesh["lat"]), t_low)[0, 1]
+    if r > -0.5:     # same geometry sanity as cloud_layers.py
+        raise SystemExit(f"FATAL: mesh/checkpoint mismatch, corr(|lat|, "
+                         f"T_lowest) = {r:+.2f}")
+    iy, ix = _mesh_cell_index(mesh["lat"], mesh["lon"] % 360.0, lat, lon)
+    rows = {}
+    for metric, val in cols.items():
+        refs = {n: obs_field(n, months, lat, lon) for n in CKPT_OBS.get(metric, ())}
+        for region, box in rb.REGIONS.items():
+            m = cl.region_mask(mesh["lat"], mesh["lon"] % 360.0, box)
+            if region in rb.LAND_ONLY:
+                m = m & mesh["land"].astype(bool)
+            row = {"model": _mesh_mean(val, mesh["area"], m), "obs": {}, "bias": {}}
+            valid = None
+            if region in rb.LAND_ONLY:
+                valid = rb._region_valid(region, land)
+            for src, ob in refs.items():
+                if isinstance(ob, str):
+                    row["obs"][src] = ob
+                    continue
+                cov = np.isfinite(ob) if valid is None else (np.isfinite(ob) & valid)
+                o = _rmean(np.nan_to_num(ob), lat, lon, box, cov)
+                mm = _mesh_mean(val, mesh["area"], m & cov[iy, ix])
+                row["obs"][src] = o
+                row["bias"][src] = None if (o is None or mm is None) else mm - o
+            rows[f"{metric}@{region}"] = row
+    return rows
+
+
+# ---------------------------------------------------------------- driver
+def score_run(run, window=None, cadence=None, mesh=None):
+    """All metrics of one run: {"meta": ..., "metrics": {key: row}}."""
+    if window is None:
+        fields, months, lat, lon = monthly_fields(run)
+        source = "monthly CMOR Amon"
+        cks = sorted(glob.glob(f"{rb.ROOT}/{run}/checkpoint_day_*.npz"))
+        ck = cks[-1] if cks else None
+    else:
+        fields, months, lat, lon, source = window_fields(run, *window, cadence)
+        ck = f"{rb.ROOT}/{run}/checkpoint_day_{window[1]:04d}.npz"
+        if not os.path.exists(ck):
+            ck = None
+    land = rb._land_mask(run, lat, lon)
+    metrics = cmor_metrics(fields, months, lat, lon, land)
+    if mesh is not None:
+        if ck is None:
+            raise SystemExit(f"FATAL: {run}: no final checkpoint")
+        metrics.update(checkpoint_metrics(ck, mesh, months, lat, lon, land))
+    meta = {"run": run, "months": months, "cmor_source": source,
+            "window_days": list(window) if window else None,
+            "checkpoint": ck}
+    return {"meta": meta, "metrics": metrics}
+
+
+def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
+    row = score_run(run, window, cadence, mesh)
+    caveats = [CAVEATS["checkpoint"], CAVEATS["goccp"], CAVEATS["maclwp"],
+               CAVEATS["epoch"]]
+    if window is not None:
+        caveats.insert(0, CAVEATS["window"])
+    out = {"member": os.path.basename(run.rstrip("/")), "run": run,
+           "ctl": ctl, "caveats": caveats, "meta": row["meta"],
+           "units": {"ckpt": CKPT_UNITS, "cmor": "CMOR units of each variable"}}
+    if ctl is not None:
+        c = score_run(ctl, window, cadence, mesh)
+        if c["meta"]["months"] != row["meta"]["months"]:
+            raise SystemExit("FATAL: member and control cover different months")
+        out["ctl_meta"] = c["meta"]
+        for k, r in row["metrics"].items():
+            cv = c["metrics"].get(k, {}).get("model")
+            r["ctl"] = cv
+            r["member_minus_ctl"] = (None if cv is None or r["model"] is None
+                                     else r["model"] - cv)
+    out["metrics"] = row["metrics"]
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("run")
+    ap.add_argument("--ctl", default=None)
+    ap.add_argument("--window", nargs=2, type=int, metavar=("START", "END"))
+    ap.add_argument("--cadence-from", nargs=3, metavar=("RUN", "A", "B"))
+    ap.add_argument("--mesh", default=DEFAULT_MESH)
+    ap.add_argument("--no-checkpoint", action="store_true",
+                    help="skip the checkpoint cloud metrics")
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args(argv)
+    cad = None
+    if a.cadence_from:
+        cad = measure_cadence(a.cadence_from[0], int(a.cadence_from[1]),
+                              int(a.cadence_from[2]))
+    mesh = None if a.no_checkpoint else load_mesh(a.mesh)
+    res = score_member(a.run, a.ctl, tuple(a.window) if a.window else None,
+                       cad, mesh)
+    txt = json.dumps(res, indent=1)
+    if a.out:
+        pathlib.Path(a.out).write_text(txt)
+    else:
+        print(txt)
+    for c in res["caveats"]:
+        print(f"CAVEAT: {c}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
