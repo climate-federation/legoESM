@@ -39,7 +39,7 @@ import numpy as np
 
 CLIP = 2.0          # |normalised sensitivity| shown up to 2x the control bias
 TOP_N = 15
-_FIXED = ("param_key", "scheme", "lo_member", "lo_value", "hi_member",
+_FIXED = ("param_key", "scheme", "commit", "lo_member", "lo_value", "hi_member",
           "hi_value")
 
 

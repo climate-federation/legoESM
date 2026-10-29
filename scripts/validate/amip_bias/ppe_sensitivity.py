@@ -11,6 +11,11 @@ smallest parameter value, the HIGH end the largest; the sensitivity is
 high minus low of member_minus_ctl, so a one-sided set (a single x2 member) is
 member minus control.
 
+Code version: every score row must carry ``commit`` equal to ``ctl_commit``
+(``ppe_score`` pairs members with the control of their own commit), and all
+points of one parameter must share that commit -- otherwise the lo/hi
+difference would mix two models.  The CSV records the commit per parameter.
+
 Writes
   sensitivity.csv  rows = parameters; per metric@region three columns:
                    "<key>" (hi - lo), "<key>|lo", "<key>|hi"
@@ -44,13 +49,20 @@ def load_points(manifest, scores_dir):
         row = json.loads(f.read_text())
         if row.get("member") != m["member"]:
             raise SystemExit(f"FATAL: {f} is the row of {row.get('member')!r}")
+        commit, ctl_commit = row.get("commit"), row.get("ctl_commit")
+        if not commit or commit != ctl_commit:
+            raise SystemExit(f"FATAL: {f}: member commit {commit!r} vs "
+                             f"control commit {ctl_commit!r}")
         d = {k: r.get("member_minus_ctl") for k, r in row["metrics"].items()}
         if all(v is None for v in d.values()):
             raise SystemExit(f"FATAL: {f} has no member_minus_ctl (scored "
                              "without --ctl?)")
         p = params.setdefault(m["param_key"], {
             "scheme": m["scheme"], "production_value": m["production_value"],
-            "points": []})
+            "commit": commit, "points": []})
+        if p["commit"] != commit:
+            raise SystemExit(f"FATAL: {m['param_key']}: members on two "
+                             f"commits {p['commit']} and {commit}")
         if p["production_value"] != m["production_value"]:
             raise SystemExit(f"FATAL: {m['param_key']}: two production values")
         p["points"].append((float(m["value"]), m["member"], d))
@@ -81,22 +93,22 @@ def sensitivity(params):
         for k in keys:
             a, b = val(lo, k), val(hi, k)
             cells[k] = (a, b, None if a is None or b is None else b - a)
-        rows.append((pk, p["scheme"], lo, hi, cells))
+        rows.append((pk, p["scheme"], lo, hi, cells, p.get("commit")))
     return keys, rows
 
 
 def write_outputs(keys, rows, out_dir):
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    head = ["param_key", "scheme", "lo_member", "lo_value", "hi_member",
-            "hi_value"]
+    head = ["param_key", "scheme", "commit", "lo_member", "lo_value",
+            "hi_member", "hi_value"]
     for k in keys:
         head += [k, f"{k}|lo", f"{k}|hi"]
     with open(out / "sensitivity.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(head)
-        for pk, sch, lo, hi, cells in rows:
-            line = [pk, sch, lo[1], lo[0], hi[1], hi[0]]
+        for pk, sch, lo, hi, cells, commit in rows:
+            line = [pk, sch, commit, lo[1], lo[0], hi[1], hi[0]]
             for k in keys:
                 a, b, d = cells[k]
                 line += ["" if d is None else d, "" if a is None else a,
@@ -104,7 +116,7 @@ def write_outputs(keys, rows, out_dir):
             w.writerow(line)
     ranked = {}
     for k in keys:
-        r = [(pk, cells[k][2]) for pk, _, _, _, cells in rows]
+        r = [(pk, cells[k][2]) for pk, _, _, _, cells, _ in rows]
         r.sort(key=lambda t: (t[1] is None, -abs(t[1]) if t[1] is not None else 0))
         ranked[k] = r
     (out / "ranked.json").write_text(json.dumps(ranked, indent=1))

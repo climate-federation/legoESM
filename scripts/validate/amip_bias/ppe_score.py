@@ -50,8 +50,14 @@ bias against a gappy dataset is taken over the cells that dataset covers
 (model sampled on the same 5-degree cells), and ``model`` is the full-region
 value.
 
+Code version: every run's commit is read from its ``run_manifest.json``
+(``["legoESM"]["commit"]``).  ``--ctl`` takes one or more candidate controls
+and the member is paired with the one whose commit equals the member's; a
+member whose commit has no control is refused.  The row records both
+commits (``commit``, ``ctl_commit``).
+
 Usage:
-  ppe_score.py RUN [--ctl CTL] [--window START END]
+  ppe_score.py RUN [--ctl CTL [CTL ...]] [--window START END]
                [--cadence-from RUN A B] [--mesh NPZ] [--out FILE]
 RUN / CTL are paths relative to $LEGOESM_AMIP_RUNS (regional_bias.ROOT).
 """
@@ -676,14 +682,43 @@ def score_run(run, window=None, cadence=None, mesh=None, ref_run=None):
     return {"meta": meta, "metrics": metrics}
 
 
+def run_commit(run):
+    """The code commit a run was made with: ``run_manifest.json``
+    ``["legoESM"]["commit"]``.  Missing manifest or key -> FATAL."""
+    p = pathlib.Path(rb.ROOT) / run / "run_manifest.json"
+    if not p.exists():
+        raise SystemExit(f"FATAL: {p} missing; cannot tell the run's commit")
+    c = json.loads(p.read_text()).get("legoESM", {}).get("commit")
+    if not c:
+        raise SystemExit(f"FATAL: {p} has no legoESM.commit")
+    return c
+
+
+def pick_control(run, candidates):
+    """The candidate control whose commit equals ``run``'s; FATAL when none
+    (or more than one) matches."""
+    mine = run_commit(run)
+    hits = [c for c in candidates if run_commit(c) == mine]
+    if len(hits) != 1:
+        raise SystemExit(f"FATAL: {run} (commit {mine}) has {len(hits)} "
+                         f"matching controls among {list(candidates)}")
+    return hits[0]
+
+
 def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
+    """``ctl``: one control or a list of candidates (paired by commit)."""
+    commit = run_commit(run)
+    if ctl is not None:
+        ctl = pick_control(run, [ctl] if isinstance(ctl, str) else list(ctl))
     row = score_run(run, window, cadence, mesh, ref_run=ctl)
     caveats = [CAVEATS["checkpoint"], CAVEATS["goccp"], CAVEATS["maclwp"],
                CAVEATS["epoch"]]
     if window is not None:
         caveats.insert(0, CAVEATS["window"])
     out = {"member": os.path.basename(run.rstrip("/")), "run": run,
-           "ctl": ctl, "caveats": caveats, "meta": row["meta"],
+           "ctl": ctl, "commit": commit,
+           "ctl_commit": None if ctl is None else run_commit(ctl),
+           "caveats": caveats, "meta": row["meta"],
            "units": {"ckpt": CKPT_UNITS, "cmor": "CMOR units of each variable",
                      "ta850": "K", "ta700": "K",
                      "hus850": "kg kg-1 (mixing ratio, both sides)"}}
@@ -704,7 +739,8 @@ def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run")
-    ap.add_argument("--ctl", default=None)
+    ap.add_argument("--ctl", nargs="+", default=None,
+                    help="control run(s); paired with RUN by manifest commit")
     ap.add_argument("--window", nargs=2, type=int, metavar=("START", "END"))
     ap.add_argument("--cadence-from", nargs=3, metavar=("RUN", "A", "B"))
     ap.add_argument("--mesh", default=DEFAULT_MESH)

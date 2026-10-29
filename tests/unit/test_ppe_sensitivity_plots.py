@@ -35,11 +35,11 @@ def csv_path(tmp_path):
         # A: two-sided; rsut lo -2, hi +4 (control bias -5 -> hi end helps)
         ("A", "s", (0.5, "a_lo", None), (2.0, "a_hi", None),
          {"rsut@GLOBAL": (-2.0, 4.0, 6.0), "rlut@GLOBAL": (0.0, 1.0, 1.0),
-          "clt@Sc Peru": (None, 2.0, None)}),
+          "clt@Sc Peru": (None, 2.0, None)}, "abc"),
         # B: one-sided (control is the low end); rsut +20 overshoots
         ("B", "s", (1.0, "CONTROL", None), (2.0, "b_x2", None),
          {"rsut@GLOBAL": (0.0, 20.0, 20.0), "rlut@GLOBAL": (0.0, -0.5, -0.5),
-          "clt@Sc Peru": (0.0, -1.0, -1.0)}),
+          "clt@Sc Peru": (0.0, -1.0, -1.0)}, "abc"),
     ]
     p, _ = sens.write_outputs(keys, rows, tmp_path / "sens")
     return p

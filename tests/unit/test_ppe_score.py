@@ -267,6 +267,27 @@ def test_month_index_reader_keeps_negatives_and_scales(ps, tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------- end to end
+def _manifest(run_dir, commit):
+    (run_dir / "run_manifest.json").write_text(
+        json.dumps({"legoESM": {"commit": commit}}))
+
+
+def test_control_is_paired_by_commit_and_unmatched_member_refused(ps, tmp_path):
+    for name, c in (("m_old", "old"), ("m_new", "new"), ("c_old", "old"),
+                    ("c_new", "new"), ("m_orphan", "other")):
+        (tmp_path / name).mkdir()
+        _manifest(tmp_path / name, c)
+    assert ps.pick_control("m_old", ["c_new", "c_old"]) == "c_old"
+    assert ps.pick_control("m_new", ["c_new", "c_old"]) == "c_new"
+    with pytest.raises(SystemExit, match="0 matching controls"):
+        ps.pick_control("m_orphan", ["c_new", "c_old"])
+    (tmp_path / "nomani").mkdir()
+    with pytest.raises(SystemExit, match="missing"):
+        ps.run_commit("nomani")
+    with pytest.raises(SystemExit, match="0 matching"):
+        ps.score_member("m_orphan", ["c_new", "c_old"])
+
+
 def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):
     lat, lon = ps.latlon_centres(NLAT, NLON)
     obs = tmp_path / "ceres" / "mon"
@@ -274,9 +295,10 @@ def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):
     _obs_file(obs / "rsut" / "rsut_1.nc", "rsut", np.full((90, 180), 100.0), "W m-2")
     monkeypatch.setattr(ps.rb, "SCORED_VARS", ("rsut",))
     monkeypatch.setitem(ps.rb._SOURCE, "rsut", str(obs))
-    for name, val in (("mem", 110.0), ("ctl", 104.0)):
+    for name, val in (("mem", 110.0), ("ctl", 104.0), ("ctl_new", 0.0)):
         run = tmp_path / name
         run.mkdir()
+        _manifest(run, "new" if name == "ctl_new" else "old")
         _amon(run, "rsut", np.full((NLAT, NLON), val))
         fx = run / "cmor" / "fx"
         fx.mkdir(parents=True)
@@ -285,7 +307,8 @@ def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):
         xr.Dataset({"sftlf": (("lat", "lon"), sftlf)},
                    coords={"lat": lat, "lon": lon}).to_netcdf(
             fx / "sftlf_fx_legoESM-1-0_amip_r1i1p1f1_gn.nc")
-    res = ps.score_member("mem", "ctl")
+    res = ps.score_member("mem", ["ctl_new", "ctl"])     # paired by commit
+    assert res["ctl"] == "ctl" and res["commit"] == res["ctl_commit"] == "old"
     g = res["metrics"]["rsut@GLOBAL"]
     assert g["model"] == pytest.approx(110.0) and g["ctl"] == pytest.approx(104.0)
     assert g["member_minus_ctl"] == pytest.approx(6.0)
