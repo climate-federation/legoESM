@@ -56,16 +56,22 @@ _SF_VARS = {
 _INV_VAR = 129  # surface geopotential (invariant)
 
 
-def _grib_path(code: int, year: int, month: int, kind: str = "pl") -> Path:
-    """Return path to a monthly ERA5 GRIB file.
+def _grib_path(code: int, year: int, month: int, kind: str = "pl",
+               day: int | None = None) -> Path:
+    """Return path to an ERA5 GRIB file.
 
     kind : "pl" = pressure level, "sf" = surface, "inv" = invariant surface
+    day  : None -> the monthly file of DAILY means (``1D``, one step per day);
+           an int -> that day's HOURLY analysis file (``1H``, 24 steps, 00-23 UTC).
     """
     ym = f"{year:04d}-{month:02d}"
     if kind == "inv":
         return ERA5_ROOT / "sf" / "an" / "IV" / str(code) / f"E5sf00_IV_INVARIANT_{code}.grb"
     subdir = "pl" if kind == "pl" else "sf"
     prefix = "E5pl00" if kind == "pl" else "E5sf00"
+    if day is not None:
+        return (ERA5_ROOT / subdir / "an" / "1H" / str(code)
+                / f"{prefix}_1H_{ym}-{day:02d}_{code}.grb")
     return ERA5_ROOT / subdir / "an" / "1D" / str(code) / f"{prefix}_1D_{ym}_{code}.grb"
 
 
@@ -120,6 +126,7 @@ def build_era5_ic_zarr(
     month: int,
     day: int,
     out_path: str | Path,
+    hour: int | None = None,
 ) -> Path:
     """Build a single-snapshot ERA5 Zarr store for use as AMIP initial conditions.
 
@@ -129,11 +136,21 @@ def build_era5_ic_zarr(
         Date of initial conditions.
     out_path : str or Path
         Output Zarr store path.
+    hour : int, optional
+        None (default) -> the DAILY-MEAN field of ``day`` (the original
+        behaviour).  0..23 -> the HOURLY ERA5 analysis at that UTC hour.
 
     Returns
     -------
     Path to the written Zarr store.
     """
+    out_path = Path(out_path)
+    if hour is not None and not 0 <= int(hour) <= 23:
+        raise ValueError(f"hour must be 0..23, got {hour}")
+    # daily means: step `day` of the monthly 1D file; hourly: step hour+1 of
+    # that day's 1H file
+    day_file = None if hour is None else day
+    step_index = day if hour is None else int(hour) + 1
     out_path = Path(out_path)
     if out_path.exists():
         import shutil
@@ -147,11 +164,11 @@ def build_era5_ic_zarr(
 
         # --- Pressure-level variables ---
         for code, varname in _PL_VARS.items():
-            src = _grib_path(code, year, month, kind="pl")
+            src = _grib_path(code, year, month, kind="pl", day=day_file)
             if not src.exists():
                 raise FileNotFoundError(f"ERA5 GRIB not found: {src}")
             dst = tmp / f"var{code}.nc"
-            _cdo_to_nc4(src, dst, day_index=day)
+            _cdo_to_nc4(src, dst, day_index=step_index)
             ds = _open_and_rename(dst, varname)
             # Keep only (time, level, lat, lon) — drop extras
             keep_dims = {"time", "level", "lat", "lon"}
@@ -163,11 +180,11 @@ def build_era5_ic_zarr(
 
         # --- Surface variables ---
         for code, varname in _SF_VARS.items():
-            src = _grib_path(code, year, month, kind="sf")
+            src = _grib_path(code, year, month, kind="sf", day=day_file)
             if not src.exists():
                 raise FileNotFoundError(f"ERA5 GRIB not found: {src}")
             dst = tmp / f"var{code}.nc"
-            _cdo_to_nc4(src, dst, day_index=day)
+            _cdo_to_nc4(src, dst, day_index=step_index)
             ds = _open_and_rename(dst, varname)
             drop_coords = [c for c in ds.coords if c not in {"lat", "lon"}]
             ds = ds.drop_vars(drop_coords, errors="ignore")
@@ -196,7 +213,7 @@ def build_era5_ic_zarr(
         # --- Merge and add a dummy time coordinate ---
         import pandas as pd
         merged = xr.merge(datasets)
-        t0 = pd.Timestamp(year=year, month=month, day=day)
+        t0 = pd.Timestamp(year=year, month=month, day=day, hour=hour or 0)
         merged = merged.expand_dims("time").assign_coords(
             time=("time", [np.datetime64(t0)])
         )
@@ -225,12 +242,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--month", type=int, default=1)
     parser.add_argument("--day", type=int, default=1,
                         help="Day-of-month (CDO time step index within the monthly file)")
+    parser.add_argument("--hour", type=int, default=None,
+                        help="UTC hour 0-23: read the HOURLY analysis (1H) instead "
+                             "of the daily mean (default: daily mean)")
     parser.add_argument("--out", type=str,
                         default="/scratch/b/b309178/era5_ic_1979-01-01.zarr",
                         help="Output Zarr store path")
     args = parser.parse_args(argv)
 
-    out = build_era5_ic_zarr(args.year, args.month, args.day, args.out)
+    out = build_era5_ic_zarr(args.year, args.month, args.day, args.out,
+                             hour=args.hour)
     print(f"ERA5 IC Zarr written to: {out}")
 
 
