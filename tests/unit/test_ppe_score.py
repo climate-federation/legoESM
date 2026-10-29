@@ -458,3 +458,15 @@ def test_sidecar_level_index_is_ascending_plev19(ps):
     assert ps._sidecar_level_index(70000.0) == 15
     with pytest.raises(SystemExit):
         ps._sidecar_level_index(80000.0)
+
+
+def test_regridded_grid_label_gr_is_read(ps, tmp_path):
+    """Runs after the main merge label their CMOR files ``_gr_``."""
+    run = tmp_path / "m"
+    run.mkdir()
+    _amon(run, "rsut", _pattern(1.0, 2.0))
+    d = run / "cmor" / "Amon"
+    f = next(d.glob("rsut_*"))
+    f.rename(d / f.name.replace("_gn_", "_gr_"))
+    assert ps.rb._load_model("m", "rsut") is not None
+    assert ps.wd.publishes("m", "rsut")

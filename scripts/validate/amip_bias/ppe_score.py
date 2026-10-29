@@ -286,7 +286,7 @@ def _partial(run, var, month):
         base, p_pa = PLEV_METRICS[var]
         arr, lat, lon = wd.partial_month(run, base, *month)
         import xarray as xr
-        f = sorted(glob.glob(f"{rb.ROOT}/{run}/cmor/Amon/{base}_Amon_*_gn_*.nc"))
+        f = sorted(glob.glob(f"{rb.ROOT}/{run}/cmor/Amon/{base}_Amon_*_g[nr]_*.nc"))
         plev = np.asarray(xr.open_dataset(f[-1], decode_times=False)["plev"])
         return amon_level(arr, plev, p_pa, f"{run}/{base}"), lat, lon
     return wd.partial_month(run, var, *month)
@@ -343,7 +343,7 @@ def window_fields(run, start, end, cadence=None, ref_run=None):
                              "retired; pass --cadence-from RUN A B")
         names = set(sums0) if start > 0 else {
             os.path.basename(f).split("_")[0] for f in glob.glob(
-                f"{rb.ROOT}/{run}/cmor/Amon/*_Amon_*_gn_*.nc")}
+                f"{rb.ROOT}/{run}/cmor/Amon/*_Amon_*_g[nr]_*.nc")}
         if start == 0:
             names |= set(PLEV_METRICS) | {"ps"}
         for var in sorted(names & _WINDOW_VARS):
