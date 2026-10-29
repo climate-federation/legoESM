@@ -267,9 +267,11 @@ def test_month_index_reader_keeps_negatives_and_scales(ps, tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------- end to end
-def _manifest(run_dir, commit):
+def _manifest(run_dir, commit, finished=True):
     (run_dir / "run_manifest.json").write_text(
         json.dumps({"legoESM": {"commit": commit}}))
+    if finished:
+        (run_dir / "results.txt").write_text("done")
 
 
 def test_control_is_paired_by_commit_and_unmatched_member_refused(ps, tmp_path):
@@ -279,13 +281,41 @@ def test_control_is_paired_by_commit_and_unmatched_member_refused(ps, tmp_path):
         _manifest(tmp_path / name, c)
     assert ps.pick_control("m_old", ["c_new", "c_old"]) == "c_old"
     assert ps.pick_control("m_new", ["c_new", "c_old"]) == "c_new"
-    with pytest.raises(SystemExit, match="0 matching controls"):
+    with pytest.raises(SystemExit, match="0 matching finished controls"):
         ps.pick_control("m_orphan", ["c_new", "c_old"])
+    # a staged control (stale copied manifest, not finished) is skipped, not
+    # counted as a second match
+    (tmp_path / "c_staged").mkdir()
+    _manifest(tmp_path / "c_staged", "old", finished=False)
+    assert ps.pick_control("m_old", ["c_staged", "c_old"]) == "c_old"
+    _manifest(tmp_path / "c_staged", "old")             # now finished: ambiguous
+    with pytest.raises(SystemExit, match="2 matching"):
+        ps.pick_control("m_old", ["c_staged", "c_old"])
     (tmp_path / "nomani").mkdir()
     with pytest.raises(SystemExit, match="missing"):
         ps.run_commit("nomani")
     with pytest.raises(SystemExit, match="0 matching"):
         ps.score_member("m_orphan", ["c_new", "c_old"])
+
+
+def test_equivalent_commits_pair_and_others_do_not(ps, tmp_path, monkeypatch):
+    monkeypatch.setattr(ps, "PHYSICS_EQUIVALENT", ((("aaa", "bbb"), "test"),))
+    for name, c in (("m", "bbb"), ("c_a", "aaa"), ("c_x", "xxx")):
+        (tmp_path / name).mkdir()
+        _manifest(tmp_path / name, c)
+    assert ps.physics_version("bbb") == "aaa" and ps.physics_version("xxx") == "xxx"
+    assert ps.pick_control("m", ["c_x", "c_a"]) == "c_a"
+    (tmp_path / "m2").mkdir()
+    _manifest(tmp_path / "m2", "zzz")
+    with pytest.raises(SystemExit, match="0 matching"):
+        ps.pick_control("m2", ["c_x", "c_a"])
+
+
+def test_declared_equivalence_is_the_two_verified_commits(ps):
+    assert ps.physics_version("b5dd7db87976b235d0e50930e37cc2cdbaccb0cc") == \
+        "688110518eb8ca29cffe821bf7f2396b795a6cf9"
+    assert ps.physics_version("1e0e28bf1928a599aafaba236bbf9b5e96f92446") == \
+        "1e0e28bf1928a599aafaba236bbf9b5e96f92446"
 
 
 def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):
@@ -309,6 +339,7 @@ def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):
             fx / "sftlf_fx_legoESM-1-0_amip_r1i1p1f1_gn.nc")
     res = ps.score_member("mem", ["ctl_new", "ctl"])     # paired by commit
     assert res["ctl"] == "ctl" and res["commit"] == res["ctl_commit"] == "old"
+    assert res["physics_version"] == res["ctl_physics_version"] == "old"
     g = res["metrics"]["rsut@GLOBAL"]
     assert g["model"] == pytest.approx(110.0) and g["ctl"] == pytest.approx(104.0)
     assert g["member_minus_ctl"] == pytest.approx(6.0)

@@ -11,10 +11,11 @@ smallest parameter value, the HIGH end the largest; the sensitivity is
 high minus low of member_minus_ctl, so a one-sided set (a single x2 member) is
 member minus control.
 
-Code version: every score row must carry ``commit`` equal to ``ctl_commit``
-(``ppe_score`` pairs members with the control of their own commit), and all
-points of one parameter must share that commit -- otherwise the lo/hi
-difference would mix two models.  The CSV records the commit per parameter.
+Code version: every score row must carry ``physics_version`` equal to
+``ctl_physics_version`` (``ppe_score`` pairs members with the control of
+their own physics version, declared in ``ppe_score.PHYSICS_EQUIVALENT``),
+and all points of one parameter must share it -- otherwise the lo/hi
+difference would mix two models.  The CSV records it per parameter.
 
 Writes
   sensitivity.csv  rows = parameters; per metric@region three columns:
@@ -49,10 +50,11 @@ def load_points(manifest, scores_dir):
         row = json.loads(f.read_text())
         if row.get("member") != m["member"]:
             raise SystemExit(f"FATAL: {f} is the row of {row.get('member')!r}")
-        commit, ctl_commit = row.get("commit"), row.get("ctl_commit")
+        commit = row.get("physics_version")
+        ctl_commit = row.get("ctl_physics_version")
         if not commit or commit != ctl_commit:
-            raise SystemExit(f"FATAL: {f}: member commit {commit!r} vs "
-                             f"control commit {ctl_commit!r}")
+            raise SystemExit(f"FATAL: {f}: member physics version {commit!r} "
+                             f"vs control {ctl_commit!r}")
         d = {k: r.get("member_minus_ctl") for k, r in row["metrics"].items()}
         if all(v is None for v in d.values()):
             raise SystemExit(f"FATAL: {f} has no member_minus_ctl (scored "
@@ -62,7 +64,7 @@ def load_points(manifest, scores_dir):
             "commit": commit, "points": []})
         if p["commit"] != commit:
             raise SystemExit(f"FATAL: {m['param_key']}: members on two "
-                             f"commits {p['commit']} and {commit}")
+                             f"physics versions {p['commit']} and {commit}")
         if p["production_value"] != m["production_value"]:
             raise SystemExit(f"FATAL: {m['param_key']}: two production values")
         p["points"].append((float(m["value"]), m["member"], d))
@@ -100,7 +102,7 @@ def sensitivity(params):
 def write_outputs(keys, rows, out_dir):
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    head = ["param_key", "scheme", "commit", "lo_member", "lo_value",
+    head = ["param_key", "scheme", "physics_version", "lo_member", "lo_value",
             "hi_member", "hi_value"]
     for k in keys:
         head += [k, f"{k}|lo", f"{k}|hi"]

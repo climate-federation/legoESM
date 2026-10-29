@@ -51,10 +51,14 @@ bias against a gappy dataset is taken over the cells that dataset covers
 value.
 
 Code version: every run's commit is read from its ``run_manifest.json``
-(``["legoESM"]["commit"]``).  ``--ctl`` takes one or more candidate controls
-and the member is paired with the one whose commit equals the member's; a
-member whose commit has no control is refused.  The row records both
-commits (``commit``, ``ctl_commit``).
+(``["legoESM"]["commit"]``) and mapped to a PHYSICS VERSION through
+``PHYSICS_EQUIVALENT`` (commits declared physics-identical, with the
+evidence; any other commit is its own version).  ``--ctl`` takes one or more
+candidate controls; candidates that have not finished (no ``results.txt``,
+which the driver writes at completion -- a staged control dir carries a
+copied manifest) are skipped, and the member is paired with the finished
+candidate of its own physics version; none or several -> refused.  The row
+records both commits and both physics versions.
 
 Usage:
   ppe_score.py RUN [--ctl CTL [CTL ...]] [--window START END]
@@ -682,6 +686,31 @@ def score_run(run, window=None, cadence=None, mesh=None, ref_run=None):
     return {"meta": meta, "metrics": metrics}
 
 
+# Commits declared to be ONE physics version, each group with its evidence.
+# The version's name is the group's first commit.  Declared here only.
+PHYSICS_EQUIVALENT = (
+    (("688110518eb8ca29cffe821bf7f2396b795a6cf9",
+      "b5dd7db87976b235d0e50930e37cc2cdbaccb0cc"),
+     "resolved production configs byte-identical; only --params "
+     "reachability rows added (coordinator 2026-10-29; git: b5dd7db879 is "
+     "the single commit after 688110518e, 8 files, --params plumbing)"),
+)
+
+
+def physics_version(commit):
+    """The physics version a commit belongs to (``PHYSICS_EQUIVALENT``)."""
+    for group, _evidence in PHYSICS_EQUIVALENT:
+        if commit in group:
+            return group[0]
+    return commit
+
+
+def run_finished(run):
+    """The driver writes ``results.txt`` when a run completes; a staged
+    directory (copied checkpoints and manifest) has none."""
+    return (pathlib.Path(rb.ROOT) / run / "results.txt").exists()
+
+
 def run_commit(run):
     """The code commit a run was made with: ``run_manifest.json``
     ``["legoESM"]["commit"]``.  Missing manifest or key -> FATAL."""
@@ -695,13 +724,20 @@ def run_commit(run):
 
 
 def pick_control(run, candidates):
-    """The candidate control whose commit equals ``run``'s; FATAL when none
-    (or more than one) matches."""
-    mine = run_commit(run)
-    hits = [c for c in candidates if run_commit(c) == mine]
+    """The FINISHED candidate control of ``run``'s physics version; FATAL
+    when none (or more than one) matches.  Unfinished candidates are skipped
+    (their manifest may be a stale copy)."""
+    mine = physics_version(run_commit(run))
+    done = [c for c in candidates if run_finished(c)]
+    for c in candidates:
+        if c not in done:
+            print(f"  skipped control candidate {c}: not finished "
+                  "(no results.txt)", file=sys.stderr)
+    hits = [c for c in done if physics_version(run_commit(c)) == mine]
     if len(hits) != 1:
-        raise SystemExit(f"FATAL: {run} (commit {mine}) has {len(hits)} "
-                         f"matching controls among {list(candidates)}")
+        raise SystemExit(f"FATAL: {run} (physics version {mine}) has "
+                         f"{len(hits)} matching finished controls among "
+                         f"{list(candidates)}")
     return hits[0]
 
 
@@ -718,6 +754,9 @@ def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
     out = {"member": os.path.basename(run.rstrip("/")), "run": run,
            "ctl": ctl, "commit": commit,
            "ctl_commit": None if ctl is None else run_commit(ctl),
+           "physics_version": physics_version(commit),
+           "ctl_physics_version": (None if ctl is None
+                                   else physics_version(run_commit(ctl))),
            "caveats": caveats, "meta": row["meta"],
            "units": {"ckpt": CKPT_UNITS, "cmor": "CMOR units of each variable",
                      "ta850": "K", "ta700": "K",

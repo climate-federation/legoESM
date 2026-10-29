@@ -28,7 +28,8 @@ def sens():
 
 def _row(d, member, values, commit="abc", ctl_commit="abc"):
     (d / f"{member}.json").write_text(json.dumps({
-        "member": member, "commit": commit, "ctl_commit": ctl_commit,
+        "member": member, "physics_version": commit,
+        "ctl_physics_version": ctl_commit,
         "metrics": {k: {"model": 0.0, "member_minus_ctl": v}
                     for k, v in values.items()}}))
 
@@ -95,11 +96,11 @@ def test_commit_mismatch_and_mixed_commits_are_refused(sens, tmp_path):
     sc = tmp_path / "scores"
     sc.mkdir()
     _row(sc, "a_lo", {"rsut@GLOBAL": 1.0}, commit="new", ctl_commit="old")
-    with pytest.raises(SystemExit, match="control commit"):
+    with pytest.raises(SystemExit, match="vs control"):
         sens.load_points(_manifest()[:1], sc)
     _row(sc, "a_lo", {"rsut@GLOBAL": 1.0}, commit="old", ctl_commit="old")
     _row(sc, "a_hi", {"rsut@GLOBAL": 2.0}, commit="new", ctl_commit="new")
-    with pytest.raises(SystemExit, match="two commits"):
+    with pytest.raises(SystemExit, match="two physics versions"):
         sens.load_points(_manifest()[:2], sc)
 
 
@@ -111,4 +112,4 @@ def test_csv_records_the_commit(sens, tmp_path):
     params, _ = sens.load_points(_manifest()[:1], sc)
     keys, rows = sens.sensitivity(params)
     p, _ = sens.write_outputs(keys, rows, tmp_path / "out")
-    assert next(csv.DictReader(open(p)))["commit"] == "c1"
+    assert next(csv.DictReader(open(p)))["physics_version"] == "c1"
