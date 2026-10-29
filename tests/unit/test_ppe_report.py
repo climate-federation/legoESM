@@ -71,7 +71,8 @@ def test_page_is_self_contained(rp, tmp_path):
     sc.mkdir()
     _score(sc, "ctl", {"rsut@GLOBAL": {"CERES": -6.0}})
     _score(sc, "arm", {"rsut@GLOBAL": {"CERES": -1.5}})
-    page = rp.build(["ctl", "arm"], sc, maps)
+    page = rp.build(["ctl", "arm"], sc, maps, notes=["commit a vs b <same>"])
+    assert "<p>NOTE: commit a vs b &lt;same&gt;</p>" in page
     assert page.count("data:image/png;base64,") == 2
     assert "<script" not in page and "http://" not in page and "https://" not in page
     assert "a: 1 -&gt; 2" in page

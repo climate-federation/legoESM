@@ -106,9 +106,10 @@ margin:8px 0}td,th{border:1px solid #bbb;padding:2px 6px;text-align:left}
 img{max-width:100%}figure{margin:8px 0}h2{border-bottom:1px solid #999}"""
 
 
-def build(runs, scores_dir, maps_dir, sens_dir=None):
+def build(runs, scores_dir, maps_dir, sens_dir=None, notes=()):
     ctl = runs[0]
     parts = [f"<h1>PPE report: control {html.escape(ctl)}</h1>"]
+    parts += [f"<p>NOTE: {html.escape(n)}</p>" for n in notes]
     ctl_commit, ctl_cfg = run_info(ctl)
     rows = [[ctl, ctl_commit, "(control)"]]
     for run in runs[1:]:
@@ -159,9 +160,11 @@ def main(argv=None):
     ap.add_argument("--scores", required=True)
     ap.add_argument("--maps", required=True)
     ap.add_argument("--sens", default=None)
+    ap.add_argument("--note", action="append", default=[],
+                    help="a line printed verbatim under the title (repeatable)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    page = build(a.runs, a.scores, a.maps, a.sens)
+    page = build(a.runs, a.scores, a.maps, a.sens, a.note)
     pathlib.Path(a.out).write_text(page)
     print(f"  wrote {a.out} ({len(page) / 1e6:.1f} MB)")
     return 0

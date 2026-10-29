@@ -292,3 +292,115 @@ def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):
     assert g["bias"]["ceres"] == pytest.approx(10.0)
     assert res["metrics"]["rsut@Sahara 18-30N"]["member_minus_ctl"] == pytest.approx(6.0)
     assert res["meta"]["months"] == [1]
+
+
+# ------------------------------------------- member vs control orientation
+def _noise(seed):
+    return np.random.default_rng(seed).normal(0.0, 1.0, (NLAT, NLON))
+
+
+def test_member_guard_compares_against_control_same_day(ps, tmp_path):
+    """A member whose days 6-10 decorrelate from days 1-5 (the old sidecar
+    guard's failure: corr ~ 1/sqrt(2)) passes when its file matches the
+    CONTROL's same-day file; a latitude-flipped member file is refused."""
+    a, b = _noise(1), _noise(2)
+    for name, late in (("c", b), ("m", b + 0.05 * _noise(3)),
+                       ("flip", (b + 0.05 * _noise(3)))):
+        run = tmp_path / name
+        run.mkdir()
+        _sidecar(run / "cmor_accum_day_0005.npz", {"pr": 5 * a}, {"pr": 5})
+        f = (a + late) / 2
+        _amon(run, "pr", f[::-1] if name == "flip" else f)
+    cad = {"pr": 1.0}
+    with pytest.raises(SystemExit, match="sidecar/file"):     # old rule
+        ps.window_fields("m", 5, 10, cad)
+    f, *_ = ps.window_fields("m", 5, 10, cad, ref_run="c")
+    np.testing.assert_allclose(f["pr"], b + 0.05 * _noise(3), rtol=1e-10)
+    with pytest.raises(SystemExit, match="member/control"):
+        ps.window_fields("flip", 5, 10, cad, ref_run="c")
+    # the control itself keeps the sidecar check (and passes on its own file
+    # only if its sidecar is oriented like it; here corr ~0.7 -> refused)
+    with pytest.raises(SystemExit, match="sidecar/file"):
+        ps.window_fields("c", 5, 10, cad, ref_run="c")
+
+
+# ------------------------------------------------- pressure-level metrics
+PLEV_DESC = np.array([100000, 92500, 85000, 70000, 60000, 50000, 40000, 30000,
+                      25000, 20000, 15000, 10000, 7000, 5000, 3000, 2000,
+                      1000, 500, 100], dtype=float)
+
+
+def _sidecar_3d(path, sums2, counts2, sums3, counts3, month=1):
+    data_2d, data_3d, arrays = [], [], {}
+    i = 0
+    for var, s in sums2.items():
+        data_2d.append([0, month, var, counts2[var], f"arr_{i}"])
+        arrays[f"monthly.arr_{i}"] = s
+        i += 1
+    for var, s in sums3.items():
+        data_3d.append([0, month, var, counts3[var], f"arr_{i}"])
+        arrays[f"monthly.arr_{i}"] = s
+        i += 1
+    man = {"version": 1, "type": "SpatialMonthlyAccumulator", "nlat": NLAT,
+           "nlon": NLON, "nlev": 19, "data_2d": data_2d, "data_3d": data_3d}
+    np.savez(path, **{"monthly.__manifest__": np.array(json.dumps(man))},
+             **arrays, **{"meta.lat_sampling": np.array("labelled_cell_centres")})
+
+
+def _amon3d(run_dir, var, mean3d_desc):
+    lat, lon = (np.linspace(-87.5, 87.5, NLAT), np.linspace(2.5, 357.5, NLON))
+    d = run_dir / "cmor" / "Amon"
+    d.mkdir(parents=True, exist_ok=True)
+    xr.Dataset({var: (("time", "plev", "lat", "lon"), mean3d_desc[None])},
+               coords={"time": ("time", [15.5], {"units": "days since 1979-01-01"}),
+                       "plev": PLEV_DESC, "lat": lat, "lon": lon}).to_netcdf(
+        d / f"{var}_Amon_legoESM-1-0_amip_r1i1p1f1_gn_197901-197901.nc")
+
+
+def test_level_metric_window_uses_ascending_sidecar_axis_and_masks(ps, tmp_path):
+    """Sidecar 3-D axis ascending in p, Amon plev descending: the window mean
+    at 850 hPa is recovered from the right level on both, and cells whose
+    surface pressure is below 850 hPa come back NaN."""
+    run = tmp_path / "m"
+    run.mkdir()
+    lev_vals = np.arange(19, dtype=float)          # value = position in DESC axis
+    early = 200.0 + lev_vals[:, None, None] + _noise(5)[None]      # (19, y, x) DESC
+    late = early + 10.0 + 0.1 * _noise(6)[None]
+    asc = early[::-1].transpose(1, 2, 0)                           # (y, x, 19) ASC
+    ps_field = np.full((NLAT, NLON), 1.0e5)
+    ps_field[:4] = 7.5e4             # plateau: below ground at 850, not at 700 hPa
+    _sidecar_3d(run / "cmor_accum_day_0005.npz", {"ps": 120 * ps_field},
+                {"ps": 120}, {"ta": 120 * asc}, {"ta": 120})
+    _amon3d(run, "ta", (early + late) / 2)
+    _amon(run, "ps", ps_field)
+    cad = {"ta850": 24.0, "ta700": 24.0, "ps": 24.0}
+    f, *_ = ps.window_fields("m", 5, 10, cad)
+    want = late[2]                                     # 85000 Pa = DESC index 2
+    np.testing.assert_allclose(f["ta850"][4:], want[4:], rtol=1e-12)
+    assert np.all(np.isnan(f["ta850"][:4]))            # below ground
+    np.testing.assert_allclose(f["ta700"][:4], late[3][:4], rtol=1e-12)
+    assert "ps" not in f
+
+
+def test_level_metric_rows_drop_nan_cells_and_record_sampling(ps):
+    lat, lon = ps.latlon_centres(NLAT, NLON)
+    mv = np.full((NLAT, NLON), 280.0)
+    mv[:6] = np.nan                         # every row south of 60S
+    ob = np.full((NLAT, NLON), 281.0)
+    ps._OBS_CACHE[("plev", "ta850", (1,), NLAT, NLON)] = ob
+    land = np.zeros((NLAT, NLON), dtype=bool)
+    land[20:24, 0:3] = True                 # a few land cells for the deserts
+    rows = ps.cmor_metrics({"ta850": mv}, [1], lat, lon, land=land,
+                           sampling="test window")
+    r = rows["ta850@GLOBAL"]
+    assert r["model"] == pytest.approx(280.0)
+    assert r["bias"]["reanalysis_ERA5"] == pytest.approx(-1.0)
+    assert "test window" in r["sampling"] and "85000" in r["sampling"]
+    assert rows["ta850@Antarctic 60-90S"]["model"] is None   # all masked
+
+
+def test_sidecar_level_index_is_ascending_plev19(ps):
+    assert ps._sidecar_level_index(85000.0) == 16
+    assert ps._sidecar_level_index(70000.0) == 15
+    with pytest.raises(SystemExit):
+        ps._sidecar_level_index(80000.0)

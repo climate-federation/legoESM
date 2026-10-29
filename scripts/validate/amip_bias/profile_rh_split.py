@@ -81,6 +81,13 @@ def _era5_on_model(var, months, plev, mlat, mlon):
     fs = sorted(glob.glob(f"{ERA5}/{var}/*.nc"))
     d = xr.open_dataset(fs[0])
     v = d[var].sel(time=slice(f"{REF_MIN_YEAR}-01-01", None))
+    # Read only the ERA5 levels the interpolation can touch (the requested
+    # range plus one bracketing level each side): identical result, a
+    # fraction of the I/O for a one-level caller.
+    allp = np.asarray(d["plev"], dtype=np.float64)
+    lo = allp[allp <= plev.min()].max(initial=allp.min())
+    hi = allp[allp >= plev.max()].min(initial=allp.max())
+    v = v.sel(plev=allp[(allp >= lo) & (allp <= hi)])
     clim = v.groupby("time.month").mean("time").sel(month=months).mean("month").load()
     ep = np.asarray(clim["plev"], dtype=np.float64)
     arr = np.asarray(clim.transpose("plev", "lat", "lon"), dtype=np.float64)

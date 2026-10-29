@@ -25,6 +25,18 @@ loaders and region weights (area weights always):
   row says so, and the member-minus-control difference over the SAME window is
   the campaign quantity.
 
+Pressure-level metrics (``PLEV_METRICS``: ta at 850 and 700 hPa, hus at
+850 hPa) are slices of the run's CMOR plev19 ``ta``/``hus`` (Amon file, or the
+accumulator sidecars' 3-D sums, whose level axis is ``np.sort(CMIP6_PLEV19)``
+-- ascending pressure, the driver's own convention, measured reversed w.r.t.
+the Amon file's plev axis), windowed exactly like the 2-D fields, against the
+ERA5 monthly climatology at the same level (``profile_rh_split``'s loader;
+ERA5 hus converted to a mixing ratio, which is what the model's CMOR hus
+holds).  A (level, cell) is dropped where the level lies below the surface on
+EITHER side: model surface pressure (minimum over the run's months, or the
+window mean for a window) and the ERA5 surface-pressure climatology --
+``profile_rh_split``'s below-ground rule.  Each such row records its sampling.
+
 Model-state cloud metrics come from the FINAL checkpoint (an instant, not a
 mean) on the MPAS mesh (lat/lon/area/land from ``--mesh``):
 liquid and ice water path, low-cloud fraction (max layer cloud fraction with
@@ -73,7 +85,13 @@ def _load(name):
 rb = _load("regional_bias")
 wd = _load("window_diff")
 cl = _load("cloud_layers")
+prh = _load("profile_rh_split")
 wd.ROOT = pathlib.Path(rb.ROOT)   # one run tree for every reused reader
+
+# pressure-level metrics: name -> (CMOR 3-D variable, level [Pa])
+PLEV_METRICS = {"ta850": ("ta", 85000.0), "ta700": ("ta", 70000.0),
+                "hus850": ("hus", 85000.0)}
+ERA5_LABEL = "reanalysis_ERA5"    # same key the ERA5-scored 2-D rows carry
 
 # --- low-cloud band and cloudy-layer threshold (task specification) ---
 P_BAND_TOP_PA = 70000.0
@@ -134,6 +152,42 @@ CAVEATS = {
 
 
 # ---------------------------------------------------------------- CMOR means
+def _sidecar_level_index(p_pa):
+    """Index of level ``p_pa`` on the accumulator's 3-D axis, which is
+    ``np.sort(CMIP6_PLEV19)`` (the driver slices ``fields_3d[:, :, k]`` with
+    that sorted axis)."""
+    from legoesm.io.cmor_output import CMIP6_PLEV19
+    axis = np.sort(np.asarray(CMIP6_PLEV19, dtype=np.float64))
+    hit = np.flatnonzero(np.isclose(axis, p_pa))
+    if hit.size != 1:
+        raise SystemExit(f"FATAL: {p_pa} Pa is not a plev19 level")
+    return int(hit[0])
+
+
+def amon_level(arr3d, plev, p_pa, label):
+    """(plev, lat, lon) Amon array -> the (lat, lon) slice at ``p_pa``,
+    matched on the file's OWN plev axis."""
+    hit = np.flatnonzero(np.isclose(np.asarray(plev, dtype=np.float64), p_pa))
+    if hit.size != 1:
+        raise SystemExit(f"FATAL: {label}: level {p_pa} Pa not on plev axis")
+    return np.asarray(arr3d[hit[0]], dtype=np.float64)
+
+
+def _plev_monthly(run):
+    """{metric: time-mean level field} and the model surface pressure for the
+    below-ground mask (minimum over the months, as profile_rh_split)."""
+    out = {}
+    for name, (var, p_pa) in PLEV_METRICS.items():
+        md = rb._load_model(run, var)
+        if md is None:
+            continue
+        mean = np.asarray(md[var], dtype=np.float64).mean(axis=0)
+        out[name] = amon_level(mean, md["plev"], p_pa, f"{run}/{var}")
+    ps = rb._load_model(run, "ps")
+    ps_min = None if ps is None else np.asarray(ps["ps"], dtype=np.float64).min(axis=0)
+    return out, ps_min
+
+
 def latlon_centres(nlat, nlon):
     """Cell-centre axes of the CMOR lat-lon grid, valid for sidecars stamped
     ``labelled_cell_centres`` (rows S->N, lon from 0)."""
@@ -165,7 +219,18 @@ def monthly_fields(run):
         out[var] = np.asarray(md[var], dtype=np.float64).mean(axis=0)
     if not out:
         raise SystemExit(f"FATAL: {run} has no monthly CMOR output")
+    lev, ps_min = _plev_monthly(run)
+    out.update(mask_below_ground(lev, ps_min))
     return out, months, lat, lon
+
+
+def mask_below_ground(lev, ps_model):
+    """NaN where the metric's level lies below the MODEL surface (the ERA5
+    side is masked in ``plev_obs``).  No surface pressure -> refuse."""
+    if lev and ps_model is None:
+        raise SystemExit("FATAL: pressure-level metrics need the run's ps")
+    return {n: np.where(PLEV_METRICS[n][1] > ps_model, np.nan, f)
+            for n, f in lev.items()}
 
 
 def _sidecar(run, day):
@@ -177,7 +242,19 @@ def _sidecar(run, day):
     if stamp != "labelled_cell_centres":
         raise SystemExit(f"FATAL: {p} lat sampling stamp {stamp!r}; rows are "
                          "not the labelled cell centres")
-    return wd.sidecar_sums(p)
+    sums, month = wd.sidecar_sums(p)
+    man = json.loads(str(z["monthly.__manifest__"]))
+    for _y, _m, var, count, key in man.get("data_3d", []):
+        if (_y, _m) != month:
+            continue
+        arr = np.asarray(z[f"monthly.{key}"], dtype=np.float64)
+        for name, (base, p_pa) in PLEV_METRICS.items():
+            if base != var:
+                continue
+            if arr.ndim != 3 or arr.shape[:2] != next(iter(sums.values()))[0].shape:
+                raise SystemExit(f"FATAL: {p}: 3-D {var} shape {arr.shape}")
+            sums[name] = (arr[:, :, _sidecar_level_index(p_pa)], int(count))
+    return sums, month
 
 
 def measure_cadence(run, day_a, day_b):
@@ -193,9 +270,29 @@ def measure_cadence(run, day_a, day_b):
             for v in b[0] if v in a[0]}
 
 
-def window_fields(run, start, end, cadence=None):
+def _partial(run, var, month):
+    """``window_diff.partial_month`` for a 2-D variable or a level metric."""
+    if var in PLEV_METRICS:
+        base, p_pa = PLEV_METRICS[var]
+        arr, lat, lon = wd.partial_month(run, base, *month)
+        import xarray as xr
+        f = sorted(glob.glob(f"{rb.ROOT}/{run}/cmor/Amon/{base}_Amon_*_gn_*.nc"))
+        plev = np.asarray(xr.open_dataset(f[-1], decode_times=False)["plev"])
+        return amon_level(arr, plev, p_pa, f"{run}/{base}"), lat, lon
+    return wd.partial_month(run, var, *month)
+
+
+def window_fields(run, start, end, cadence=None, ref_run=None):
     """{var: mean over days start+1..end} from the sidecars (and the partial-
-    month Amon file when the terminal sidecar was retired)."""
+    month Amon file when the terminal sidecar was retired).
+
+    Orientation guard on the partial-file path: with ``ref_run`` (the control)
+    different from ``run``, the run's partial-month file is correlated with the
+    CONTROL's file of the same day (a perturbed member's day-5 and day-10
+    fields may legitimately decorrelate; a grid or orientation error gives
+    ~0 or negative).  Without one (the control itself) the start sidecar's
+    mean is correlated with the file, which checks the sidecar's orientation;
+    members restart from the control's pinned sidecar."""
     if end <= start:
         raise SystemExit(f"FATAL: empty window {start}..{end}")
     s0 = _sidecar(run, start) if start > 0 else ({}, None)
@@ -219,7 +316,7 @@ def window_fields(run, start, end, cadence=None):
         source = (f"sidecars day {start} and {end}" if start > 0
                   else f"sidecar day {end}")
         for var, (s_end, n_end) in s1[0].items():
-            if var not in set(rb.SCORED_VARS) | {"clwvi"}:
+            if var not in _WINDOW_VARS:
                 continue
             s_st, n_st = sums0.get(var, (0.0, 0))
             if start > 0 and var not in sums0:
@@ -237,19 +334,25 @@ def window_fields(run, start, end, cadence=None):
         names = set(sums0) if start > 0 else {
             os.path.basename(f).split("_")[0] for f in glob.glob(
                 f"{rb.ROOT}/{run}/cmor/Amon/*_Amon_*_gn_*.nc")}
-        for var in sorted(names & (set(rb.SCORED_VARS) | {"clwvi"})):
-            if not wd.publishes(run, var):
+        if start == 0:
+            names |= set(PLEV_METRICS) | {"ps"}
+        for var in sorted(names & _WINDOW_VARS):
+            if not wd.publishes(run, PLEV_METRICS.get(var, (var,))[0]):
                 continue
-            mean_file, lat, lon = wd.partial_month(run, var, *month)
+            mean_file, lat, lon = _partial(run, var, month)
             if start == 0:
                 out[var] = mean_file
                 continue
             s_st, n_st = sums0[var]
-            # same orientation guard as window_diff: the start sidecar's mean
-            # must look like the file it is subtracted from
-            r = np.corrcoef((s_st / n_st).ravel(), mean_file.ravel())[0, 1]
+            if ref_run is not None and ref_run != run:
+                ref_file = _partial(ref_run, var, month)[0]
+                r = np.corrcoef(ref_file.ravel(), mean_file.ravel())[0, 1]
+                what = f"member/control ({ref_run}) same-day file"
+            else:
+                r = np.corrcoef((s_st / n_st).ravel(), mean_file.ravel())[0, 1]
+                what = "sidecar/file"
             if not r > wd.MIN_SPATIAL_CORR:
-                raise SystemExit(f"FATAL: {run}/{var}: sidecar/file spatial "
+                raise SystemExit(f"FATAL: {run}/{var}: {what} spatial "
                                  f"correlation {r:.3f}; grid or orientation "
                                  "mismatch")
             if var not in cadence:
@@ -264,9 +367,15 @@ def window_fields(run, start, end, cadence=None):
         d = xr.open_dataset(fx[-1])
         if not (np.allclose(d.lat, lat) and np.allclose(np.asarray(d.lon) % 360, lon)):
             raise SystemExit(f"FATAL: {run}: sidecar grid differs from fx grid")
+    lev = {v: out[v] for v in PLEV_METRICS if v in out}
+    if lev:
+        out.update(mask_below_ground(lev, out.get("ps")))
     out = {v: np.asarray(f, dtype=np.float64) for v, f in out.items()
-           if v in rb.SCORED_VARS}
+           if v in rb.SCORED_VARS or v in PLEV_METRICS}
     return out, [month[1]], lat, lon, source
+
+
+_WINDOW_VARS = set(rb.SCORED_VARS) | {"clwvi", "ps"} | set(PLEV_METRICS)
 
 
 # --------------------------------------------------------------- observations
@@ -337,6 +446,23 @@ def _month_index_clim(files, var, months, lat, lon, to_kg_m2):
                            label=var, allow_gaps=True)
 
 
+def plev_obs(name, months, lat, lon):
+    """ERA5 climatology of ``months`` at the metric's level on the CMOR grid
+    (``profile_rh_split._era5_on_model``), NaN where the level is below the
+    ERA5 climatological surface; hus as a mixing ratio."""
+    key = ("plev", name, tuple(months), lat.size, lon.size)
+    if key not in _OBS_CACHE:
+        var, p_pa = PLEV_METRICS[name]
+        f = prh._era5_on_model(var, months, np.array([p_pa]), lat, lon)[0]
+        if var == "hus":
+            f = prh._to_mixing_ratio(f)
+        ps_e = np.min([rb.bin_to_model(*prh._era5_surface_pressure([m]), lat,
+                                       lon, label="ERA5 ps")
+                       for m in sorted(set(months))], axis=0)
+        _OBS_CACHE[key] = np.where(p_pa > ps_e, np.nan, f)
+    return _OBS_CACHE[key]
+
+
 def _default_obs(var, months, lat, lon):
     key = ("default", var, tuple(months), lat.size, lon.size)
     if key not in _OBS_CACHE:
@@ -352,25 +478,37 @@ def _rmean(field, lat, lon, box, valid):
 
 
 # ------------------------------------------------------------ CMOR metrics
-def cmor_metrics(fields, months, lat, lon, land):
+def cmor_metrics(fields, months, lat, lon, land, sampling=None):
     """{f"{var}@{region}": {model, obs{src: v}, bias{src: v}}}; ``land`` is
-    the run's sftlf mask on the CMOR grid (``regional_bias._land_mask``)."""
+    the run's sftlf mask on the CMOR grid (``regional_bias._land_mask``).
+    Cells where the model field is NaN (below ground at a pressure level)
+    are dropped from the weights on both sides."""
     rows = {}
     for var, mv in fields.items():
         refs = {}
-        ob = _default_obs(var, months, lat, lon)
-        if ob is not None:
-            refs[os.path.basename(os.path.dirname(rb._SOURCE[var]))] = ob
+        if var in PLEV_METRICS:
+            refs[ERA5_LABEL] = plev_obs(var, months, lat, lon)
+        else:
+            ob = _default_obs(var, months, lat, lon)
+            if ob is not None:
+                refs[os.path.basename(os.path.dirname(rb._SOURCE[var]))] = ob
         for name in ALT_OBS.get(var, ()):
             refs[name] = obs_field(name, months, lat, lon)
+        fin = np.isfinite(mv)
+        mv = np.where(fin, mv, 0.0)
         for region, box in rb.REGIONS.items():
             valid = rb._region_valid(region, land)
+            valid = fin if valid is None else (valid & fin)
             row = {"model": _rmean(mv, lat, lon, box, valid), "obs": {}, "bias": {}}
+            if var in PLEV_METRICS:
+                row["sampling"] = (f"{sampling}; level {PLEV_METRICS[var][1]:g} "
+                                   "Pa; cells below ground on either side "
+                                   "dropped")
             for src, ob in refs.items():
                 if isinstance(ob, str):
                     row["obs"][src] = ob
                     continue
-                cov = np.isfinite(ob) if valid is None else (np.isfinite(ob) & valid)
+                cov = np.isfinite(ob) & valid
                 o = _rmean(np.nan_to_num(ob), lat, lon, box, cov)
                 m = _rmean(mv, lat, lon, box, cov)
                 row["obs"][src] = o
@@ -511,7 +649,7 @@ def checkpoint_metrics(path, mesh, months, lat, lon, land):
 
 
 # ---------------------------------------------------------------- driver
-def score_run(run, window=None, cadence=None, mesh=None):
+def score_run(run, window=None, cadence=None, mesh=None, ref_run=None):
     """All metrics of one run: {"meta": ..., "metrics": {key: row}}."""
     if window is None:
         fields, months, lat, lon = monthly_fields(run)
@@ -519,12 +657,15 @@ def score_run(run, window=None, cadence=None, mesh=None):
         cks = sorted(glob.glob(f"{rb.ROOT}/{run}/checkpoint_day_*.npz"))
         ck = cks[-1] if cks else None
     else:
-        fields, months, lat, lon, source = window_fields(run, *window, cadence)
+        fields, months, lat, lon, source = window_fields(run, *window, cadence,
+                                                       ref_run=ref_run)
         ck = f"{rb.ROOT}/{run}/checkpoint_day_{window[1]:04d}.npz"
         if not os.path.exists(ck):
             ck = None
     land = rb._land_mask(run, lat, lon)
-    metrics = cmor_metrics(fields, months, lat, lon, land)
+    metrics = cmor_metrics(fields, months, lat, lon, land, sampling=(
+        source if window is None else
+        f"{source}: mean over model days {window[0] + 1}..{window[1]}"))
     if mesh is not None:
         if ck is None:
             raise SystemExit(f"FATAL: {run}: no final checkpoint")
@@ -536,14 +677,16 @@ def score_run(run, window=None, cadence=None, mesh=None):
 
 
 def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
-    row = score_run(run, window, cadence, mesh)
+    row = score_run(run, window, cadence, mesh, ref_run=ctl)
     caveats = [CAVEATS["checkpoint"], CAVEATS["goccp"], CAVEATS["maclwp"],
                CAVEATS["epoch"]]
     if window is not None:
         caveats.insert(0, CAVEATS["window"])
     out = {"member": os.path.basename(run.rstrip("/")), "run": run,
            "ctl": ctl, "caveats": caveats, "meta": row["meta"],
-           "units": {"ckpt": CKPT_UNITS, "cmor": "CMOR units of each variable"}}
+           "units": {"ckpt": CKPT_UNITS, "cmor": "CMOR units of each variable",
+                     "ta850": "K", "ta700": "K",
+                     "hus850": "kg kg-1 (mixing ratio, both sides)"}}
     if ctl is not None:
         c = score_run(ctl, window, cadence, mesh)
         if c["meta"]["months"] != row["meta"]["months"]:
