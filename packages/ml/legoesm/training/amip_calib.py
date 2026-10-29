@@ -187,9 +187,12 @@ def rollout(exp: dict, state, phys_state, static_forcing: dict, per_step: dict,
     job-local ``exp["step0"]``.
 
     The window is advanced in blocks of :func:`cadence_period` steps (so the
-    physics variant of every step is static); each step is wrapped in
-    ``jax.checkpoint`` and the blocks run under ``checkpointed_loop``
-    (``schedule`` "uniform" | "binomial" | "none").  The first
+    physics variant of every step is static).  ``schedule``: "uniform" wraps
+    every step in ``jax.checkpoint`` (the reverse pass stores one carry per
+    step and recomputes each step once); "binomial" additionally runs the
+    blocks under the Griewank-Walther schedule of ``checkpointed_loop``
+    (``checkpoints`` stored block carries, O(log) recompute); "none" stores
+    every residual.  The first
     ``prefix_steps`` run under the same code and their end carry is passed
     through ``stop_gradient`` (pushforward: no gradient through the prefix).
     ``step0``, ``n_steps`` and ``prefix_steps`` must be multiples of the
@@ -232,13 +235,16 @@ def rollout(exp: dict, state, phys_state, static_forcing: dict, per_step: dict,
         i, st, ps = c
         return (i + period, st, ps)
 
+    # per-step remat already bounds the tape at one carry per step; an outer
+    # remat of the block would only duplicate the graph
+    outer = "binomial" if schedule == "binomial" else "none"
     c = (jnp.asarray(0), state, phys_state)
     if prefix_steps:
         c = checkpointed_loop(block, c, prefix_steps // period,
-                              schedule=schedule, checkpoints=checkpoints)
+                              schedule=outer, checkpoints=checkpoints)
         c = (c[0],) + jax.lax.stop_gradient(c[1:])
     c = checkpointed_loop(block, c, (n_steps - prefix_steps) // period,
-                          schedule=schedule, checkpoints=checkpoints)
+                          schedule=outer, checkpoints=checkpoints)
     return c[1], c[2]
 
 
