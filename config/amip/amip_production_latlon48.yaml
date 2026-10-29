@@ -55,6 +55,7 @@ mpas_div_damp4_scale: 1.0
 mpas_sponge_del2_top_layers: 0
 mpas_sponge_del2_top_factor: 1.0
 mpas_vert_advection_scheme: upwind
+mpas_tracer_advection: centred      # MPAS-only FCT tracer transport of the included deck; pinned off
 mpas_qv_smooth_del2_m2s: 0.0
 mpas_qv_smooth_del4_m4s: 0.0        # refused non-zero on the column lane (edge operator)
 latlon_qv_smooth_del4_m4s: 0.0      # this lane's own q_v del-4 smoother: OFF, as in P3 (user 2026-10-26)

@@ -79,6 +79,17 @@ mpas_vert_advection_scheme: sb       # conservative Simmons-Burridge flux form
                                      # 6.7e-16 conservative.  USER-APPROVED
                                      # 2026-09-23; the CODE default stays
                                      # 'upwind' and this deck selects it.
+mpas_tracer_advection: fct_pd        # flux-form tracer transport with a 3-D
+                                     # positive-definite Zalesak FCT.  The
+                                     # centred advective form left undershoots
+                                     # of 1.1e-3 of the N_c / q_c field per step
+                                     # (d5 borrow probe, 2026-10-28) that the
+                                     # positivity borrow paid from the clouds
+                                     # (86 % of N_c, 76 % of q_c per day).
+                                     # PENDING USER DECISION (PR body): CODE
+                                     # default stays 'centred'.
+mpas_fct_limiter_sharpness: 8.0      # smooth-min exponent k of the limiter
+                                     # (inf = hard Zalesak).  VALUE TO CONFIRM.
 mpas_vert4_flux_form_tracers: []     # vapour takes the log form below instead
 mpas_vert4_log_form_tracers: [q_v]   # vertical del4 filter on ln(q_v + 1e-7), water-weighted
                                      # mass-conserving flux.  The flux form [q_v] removed 8-10 %/day

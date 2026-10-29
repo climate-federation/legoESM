@@ -334,6 +334,17 @@ class DycoreConfig(NamedTuple):
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION by existing
     # callers, not full tuple ABI (exact unpacking / len() still break).
     mpas_vert_advection_scheme: str = "upwind"
+    # MPAS hybrid lane, horizontal tracer transport ("centred" | "fct_pd").
+    # "centred" (default) = the advective centred form, byte-identical to
+    # before.  "fct_pd" = flux form paired with the layer mass plus a 3-D
+    # positive-definite Zalesak FCT (MPASPrimitiveEquationConfig.
+    # horizontal_tracer_advection); removes the advective undershoots the
+    # positivity borrow otherwise pays from the clouds.  Validated below
+    # (MPAS + hybrid vertical coordinate + SSP integrator only).
+    mpas_tracer_advection: str = "centred"
+    # FCT limiter smooth-minimum exponent k (R = r/(1+r**k)**(1/k); inf =
+    # hard Zalesak min).  Read only when mpas_tracer_advection = "fct_pd".
+    mpas_fct_limiter_sharpness: float = 8.0
     # MPAS lane, CAM-style top diffusion sponge: del2 viscosity x factor**((n-k)/n)
     # in the top n layers (raised-lid experiment); 0 / 1.0 = off.
     mpas_sponge_del2_top_layers: int = 0
@@ -4119,6 +4130,38 @@ class ExperimentConfig(NamedTuple):
                     f"{d.mpas_vert_advection_scheme!r} needs at least 4 "
                     f"vertical levels for its 4-cell stencil; grid.nlev="
                     f"{g.nlev}.")
+        # Horizontal tracer transport: membership, then the silently-inert /
+        # unsupported refusals (MPAS + hybrid coordinate + SSP integrator;
+        # the kernel's own guard checks the integrator and the exponent).
+        _tr_adv_options = ("centred", "fct_pd")
+        if d.mpas_tracer_advection not in _tr_adv_options:
+            errors.append(
+                f"dycore.mpas_tracer_advection must be one of "
+                f"{_tr_adv_options}, got {d.mpas_tracer_advection!r}")
+        elif d.mpas_tracer_advection != "centred":
+            if d.discretization != "mpas":
+                errors.append(
+                    "dycore.mpas_tracer_advection is only wired into the MPAS "
+                    f"dycore; on discretization={d.discretization!r} it would "
+                    "be silently inert. Leave it at 'centred' or use the MPAS lane.")
+            elif g.vertical_coord == "sigma":
+                errors.append(
+                    "dycore.mpas_tracer_advection='fct_pd' needs a hybrid "
+                    "vertical_coord (its vertical flux is the hybrid van-Leer "
+                    "face flux); got vertical_coord='sigma'.")
+            else:
+                from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+                    MPASPrimitiveEquationConfig)
+                from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
+                    validate_horizontal_tracer_advection)
+                _ti = (MPASPrimitiveEquationConfig().time_integrator
+                       if d.time_integrator == "auto" else d.time_integrator)
+                try:
+                    validate_horizontal_tracer_advection(
+                        d.mpas_tracer_advection, d.mpas_fct_limiter_sharpness,
+                        _ti, hybrid=True)
+                except (TypeError, ValueError) as exc:
+                    errors.append(f"dycore.mpas_tracer_advection: {exc}")
         # Free-atmosphere diffusivity-floor override: None, or finite in
         # (0, 10] m^2/s (the not(lo<x<=hi) form also rejects NaN/Inf).
         if self.hb_kvf_min is not None and (

@@ -2418,6 +2418,10 @@ def test_config_yaml_round_trips_authoritative_values():
     assert args.grid_type == "mpas"
     assert args.dt == 112.5
     cfg = build_config_from_args(args)
+    # Flux-form positive-definite FCT tracer transport, selected HERE (the
+    # code default stays 'centred' pending the user's call in the PR).
+    assert cfg.dycore.mpas_tracer_advection == "fct_pd"
+    assert cfg.dycore.mpas_fct_limiter_sharpness == 8.0
     assert cfg.convection == "zhang_mcfarlane"   # CAM6 zm_conv port
     # CAM6 f09 L32 (non-WACCM) runs OROGRAPHIC drag only: build-namelist sets
     # use_gw_front and use_gw_convect_dp false below 60 levels.
@@ -4403,13 +4407,60 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
     with pytest.raises(SystemExit):
         parser.parse_args(mpas + ["--mpas-vert-advection-scheme", "vanleer"])
 
-    # hybrid coordinate -> the operator is not wired there -> refuse.
-    cfg_hyb = build_config_from_args(_postprocess_args(parser.parse_args(
+
+def test_mpas_tracer_advection_flags_flow_to_config_and_model():
+    """--mpas-tracer-advection / --mpas-fct-limiter-sharpness round-trip into
+    DycoreConfig and the MPAS dycore config, and are refused where the FCT
+    cannot run (sigma coordinate, non-MPAS discretization, k < 1)."""
+    parser = build_arg_parser()
+    hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
+           "--discretization", "mpas", "--vertical-coord", "hybrid"]
+
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(hyb), parser))
+    assert cfg_default.dycore.mpas_tracer_advection == "centred"
+    assert cfg_default.dycore.mpas_fct_limiter_sharpness == 8.0
+    cfg_default.validate_strict()
+
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        hyb + ["--mpas-tracer-advection", "fct_pd",
+               "--mpas-fct-limiter-sharpness", "4.5"]), parser))
+    assert cfg.dycore.mpas_tracer_advection == "fct_pd"
+    assert cfg.dycore.mpas_fct_limiter_sharpness == 4.5
+    cfg.validate_strict()
+
+    cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
+        hyb + ["--mpas-tracer-advection", "fct_pd",
+               "--mpas-fct-limiter-sharpness", "inf"]), parser))
+    assert cfg_inf.dycore.mpas_fct_limiter_sharpness == float("inf")
+    cfg_inf.validate_strict()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(hyb + ["--mpas-tracer-advection", "fct"])
+    for bad in (["--vertical-coord", "sigma"],
+                ["--mpas-fct-limiter-sharpness", "0.5"],
+                ["--discretization", "centered"]):
+        cfg_bad = build_config_from_args(_postprocess_args(parser.parse_args(
+            hyb + ["--mpas-tracer-advection", "fct_pd"] + bad), parser))
+        with pytest.raises(ValueError, match="mpas_tracer_advection"):
+            cfg_bad.validate_strict()
+
+
+def test_mpas_tracer_advection_reaches_the_mpas_dycore_config():
+    """The factory hands both fields to the MPAS dycore's own config."""
+    from legoesm.driver.component_factory import create_atmosphere_dycore
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
         ["--dataset", "analytical", "--grid-type", "voronoi",
-         "--discretization", "mpas", "--vertical-coord", "hybrid",
-         "--mpas-vert-advection-scheme", "van_leer"]), parser))
-    with pytest.raises(ValueError, match="sigma vertical coordinate only"):
-        cfg_hyb.validate_strict()
+         "--discretization", "mpas", "--vertical-coord", "cam_l32",
+         "--nlev", "32", "--mpas-tracer-advection", "fct_pd",
+         "--mpas-fct-limiter-sharpness", "3.0"]), parser))
+    model = create_atmosphere_dycore(cfg, create_voronoi_mesh(1, lloyd_iterations=0),
+                                     make_cam6_l32_levels())
+    assert model.config.horizontal_tracer_advection == "fct_pd"
+    assert model.config.fct_limiter_sharpness == 3.0
 
 
 def test_fv3_duo_discretization_flows_to_config():
@@ -5136,6 +5187,7 @@ _DUO_DECK_OWN_ROWS = frozenset({
     "dycore.fv3_duo_d4_bg", "dycore.fv3_duo_fill",
     "dycore.mpas_sponge_del2_top_layers", "dycore.mpas_sponge_del2_top_factor",
     "dycore.mpas_div_damp4_scale", "dycore.mpas_vert_advection_scheme",
+    "dycore.mpas_tracer_advection",
     "mpas_qv_smooth_del4_m4s",
     # step COUNTS at this dt; the cadence in seconds is asserted equal below
     "physics_update_steps", "rad_update_steps",

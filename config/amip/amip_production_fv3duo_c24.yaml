@@ -50,6 +50,7 @@ mpas_sponge_del2_top_layers: 0     # B1: the duo sponge above replaces it
 mpas_sponge_del2_top_factor: 1.0
 mpas_div_damp4_scale: 0.0          # B2: fv3_duo_nord / fv3_duo_d4_bg replace it
 mpas_vert_advection_scheme: upwind # B4: no FV3 counterpart (vertically Lagrangian + kord remap)
+mpas_tracer_advection: centred     # MPAS-only FCT tracer transport of the included deck; inert here, pinned off
 mpas_qv_smooth_del4_m4s: 0.0       # B5: OFF on the duo (no FV3 counterpart)
 
 # ---- land initial state on THIS lane's columns ------------------------------

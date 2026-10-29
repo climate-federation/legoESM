@@ -550,6 +550,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "derived for a UNIFORM grid -- measured max "
                              "0.0642 on that run, 15.6x inside it; needs "
                              "nlev>=4).  Default = bit-identical.")
+    parser.add_argument("--mpas-tracer-advection",
+                        choices=("centred", "fct_pd"),
+                        default=_DYCORE_DEFAULTS.mpas_tracer_advection,
+                        dest="mpas_tracer_advection",
+                        help="Horizontal tracer transport on the MPAS hybrid "
+                             "lane.  'centred' (default, bit-identical) is the "
+                             "advective centred form.  'fct_pd' is the flux "
+                             "form paired with the layer mass plus a 3-D "
+                             "positive-definite Zalesak FCT, which removes the "
+                             "advective undershoots the positivity borrow "
+                             "otherwise pays from the clouds.  Needs a hybrid "
+                             "vertical coordinate and an SSP integrator.")
+    parser.add_argument("--mpas-fct-limiter-sharpness", type=float,
+                        default=_DYCORE_DEFAULTS.mpas_fct_limiter_sharpness,
+                        dest="mpas_fct_limiter_sharpness",
+                        help="FCT limiter smooth-minimum exponent k (>= 1; "
+                             "'inf' = the hard Zalesak min(1, Q/P)).  Read only "
+                             "with --mpas-tracer-advection fct_pd.")
     parser.add_argument("--mpas-sponge-del2-top-layers", type=int, default=None,
                         dest="mpas_sponge_del2_top_layers",
                         help="CAM-style top diffusion sponge: number of top layers whose "
@@ -2818,6 +2836,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
             else tuple(args.mpas_vert4_log_form_tracers or ())),
         mpas_conservative_tracer_clamp=args.mpas_conservative_tracer_clamp,
         mpas_vert_advection_scheme=args.mpas_vert_advection_scheme,
+        mpas_tracer_advection=args.mpas_tracer_advection,
+        mpas_fct_limiter_sharpness=float(args.mpas_fct_limiter_sharpness),
         mpas_sponge_del2_top_layers=(args.mpas_sponge_del2_top_layers
                                      if args.mpas_sponge_del2_top_layers is not None else 0),
         mpas_sponge_del2_top_factor=(args.mpas_sponge_del2_top_factor

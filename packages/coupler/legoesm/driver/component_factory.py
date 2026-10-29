@@ -1154,6 +1154,9 @@ def create_atmosphere_dycore(
             energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,  # #1354/#1515 (no-op under the borrow)
             # Sigma-lane vertical advection scheme (see DycoreConfig).
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
+            # Horizontal tracer transport + FCT limiter exponent (DycoreConfig).
+            horizontal_tracer_advection=dc.mpas_tracer_advection,
+            fct_limiter_sharpness=float(dc.mpas_fct_limiter_sharpness),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
