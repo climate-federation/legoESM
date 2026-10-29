@@ -105,3 +105,22 @@ def test_mesh_binning_is_area_weighted(pm):
                                LAT, LON)
     assert g[NLAT // 2, 0] == pytest.approx(1.5)
     assert np.isfinite(g).sum() == 1
+
+
+def test_window_mode_reads_the_window_fields(pm, monkeypatch):
+    calls = {}
+
+    def fake_window(run, start, end, cadence=None):
+        calls["args"] = (run, start, end, cadence)
+        f = _field(3)
+        return {"rsut": f, "rsutcs": f + 10.0}, [1], LAT, LON, "src"
+
+    def no_monthly(run):
+        raise AssertionError("monthly fields read in window mode")
+
+    monkeypatch.setattr(pm.ps, "window_fields", fake_window)
+    monkeypatch.setattr(pm.ps, "monthly_fields", no_monthly)
+    out, months, lat, lon = pm.model_fields("r", ["rsut", "swcre"],
+                                            window=(5, 10), cadence={"rsut": 8})
+    assert calls["args"] == ("r", 5, 10, {"rsut": 8}) and months == [1]
+    np.testing.assert_allclose(out["swcre"], 10.0)

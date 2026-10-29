@@ -40,6 +40,7 @@ limit), not percentiles, so the maps of two runs can be compared by eye.
 
 Usage:
   ppe_maps.py --runs CTL [RUN ...] --month M --out DIR [--mesh NPZ]
+              [--window START END [--cadence-from RUN A B]]
               [--vars ...] [--regions "GLOBAL" "Sc Peru" ...]
 RUN / CTL are paths relative to $LEGOESM_AMIP_RUNS.
 """
@@ -101,10 +102,15 @@ REF_LABEL = {"rsut": "CERES-EBAF", "rlut": "CERES-EBAF", "swcre": "CERES-EBAF",
 
 
 # ---------------------------------------------------------------- loaders
-def model_fields(run, variables, mesh=None):
+def model_fields(run, variables, mesh=None, window=None, cadence=None):
     """{var: field on the CMOR grid}, months, lat, lon.  CMOR means through
-    ``ppe_score.monthly_fields``; low_cf from the run's final checkpoint."""
-    f, months, lat, lon = ps.monthly_fields(run)
+    ``ppe_score.monthly_fields`` (or ``ppe_score.window_fields`` over model
+    days START+1..END when ``window`` is given); low_cf from the run's final
+    checkpoint (``checkpoint_day_<END>`` with a window)."""
+    if window is None:
+        f, months, lat, lon = ps.monthly_fields(run)
+    else:
+        f, months, lat, lon, _src = ps.window_fields(run, *window, cadence)
     lon = np.asarray(lon) % 360.0
     out = {}
     for v in variables:
@@ -115,7 +121,9 @@ def model_fields(run, variables, mesh=None):
         elif v == "low_cf":
             if mesh is None:
                 continue
-            cks = sorted(glob.glob(f"{rb.ROOT}/{run}/checkpoint_day_*.npz"))
+            cks = sorted(glob.glob(f"{rb.ROOT}/{run}/checkpoint_day_*.npz"
+                                   if window is None else
+                                   f"{rb.ROOT}/{run}/checkpoint_day_{window[1]:04d}.npz"))
             if not cks:
                 raise SystemExit(f"FATAL: {run}: no checkpoint for low_cf")
             cols = ps.mesh_columns(cks[-1], mesh)
@@ -266,6 +274,9 @@ def main(argv=None):
     ap.add_argument("--month", type=int, required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--mesh", default=ps.DEFAULT_MESH)
+    ap.add_argument("--window", nargs=2, type=int, metavar=("START", "END"),
+                    help="mean over model days START+1..END (ppe_score)")
+    ap.add_argument("--cadence-from", nargs=3, metavar=("RUN", "A", "B"))
     ap.add_argument("--no-checkpoint", action="store_true",
                     help="skip low_cf (needs the final checkpoint + mesh)")
     ap.add_argument("--vars", nargs="+", default=list(VARS), choices=list(VARS))
@@ -273,9 +284,12 @@ def main(argv=None):
                     choices=list(rb.REGIONS))
     a = ap.parse_args(argv)
     mesh = None if a.no_checkpoint else ps.load_mesh(a.mesh)
+    cad = (ps.measure_cadence(a.cadence_from[0], int(a.cadence_from[1]),
+                              int(a.cadence_from[2])) if a.cadence_from else None)
+    win = tuple(a.window) if a.window else None
     fields, grid = {}, None
     for run in a.runs:
-        mf, months, lat, lon = model_fields(run, a.vars, mesh)
+        mf, months, lat, lon = model_fields(run, a.vars, mesh, win, cad)
         if months != [a.month]:
             raise SystemExit(f"FATAL: {run} covers months {months}, "
                              f"--month {a.month}")
@@ -286,7 +300,8 @@ def main(argv=None):
         fields[run] = mf
     lat, lon = grid
     of = obs_fields(a.vars, [a.month], lat, lon)
-    summary = {"month": a.month, "regions": a.regions, "triplets": {},
+    summary = {"month": a.month, "window_days": a.window, "regions": a.regions,
+               "triplets": {},
                "difference": {}, "png": {}}
     for run in a.runs:
         png, s = triplets(run, fields[run], of, lat, lon, a.regions, a.out)
