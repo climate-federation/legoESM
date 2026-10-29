@@ -242,13 +242,23 @@ def run_grad(a, exp, driver, tp, target, log):
         log({"parity": par})
     if not a.no_fd:
         t0 = time.time()
-        fd = fd_check(lambda r: sw.loss(r, exp["state"], exp["phys_state"],
-                                        static, per, ns, td)[0],
-                      raw, g, tp.constraints, FD_PARAMS, rel=a.fd_rel)
-        for k, v in fd.items():
-            print(f"FD {k} value={v['value']:.6g} fd={v['fd']:+.6e} "
-                  f"ad={v['ad']:+.6e} fd/ad={v['ratio']:.4f}", flush=True)
-        log({"fd": fd, "fd_wall_s": time.time() - t0})
+        names = sorted(raw) if a.fd_params == ["all"] else (a.fd_params or list(FD_PARAMS))
+        fd_all = {}
+        for rel in a.fd_rels:
+            fd = fd_check(lambda r: sw.loss(r, exp["state"], exp["phys_state"],
+                                            static, per, ns, td)[0],
+                          raw, g, tp.constraints, names, rel=rel)
+            for k, v in fd.items():
+                print(f"FD rel={rel:g} {k} value={v['value']:.6g} fd={v['fd']:+.6e} "
+                      f"ad={v['ad']:+.6e} fd/ad={v['ratio']:.4f}", flush=True)
+            fd_all[str(rel)] = fd
+        log({"fd": fd_all, "fd_wall_s": time.time() - t0})
+        for rel, fd in fd_all.items():
+            r = np.array([v["ratio"] for v in fd.values()])
+            bad = sorted(k for k, v in fd.items() if not abs(v["ratio"] - 1.0) <= 0.05)
+            print(f"FD SUMMARY rel={rel}: n={r.size} median={np.nanmedian(r):.4f} "
+                  f"min={np.nanmin(r):.4f} max={np.nanmax(r):.4f} outside5%={bad}",
+                  flush=True)
     assert_no_inert(g)     # last, so the per-parameter table prints first
     print("NO_INERT_GATE passed", flush=True)
 
@@ -384,7 +394,11 @@ def build_parser():
     ap.add_argument("--clip", type=float)
     ap.add_argument("--weight-decay", type=float, default=0.0)
     ap.add_argument("--eval-after", action="store_true")
-    ap.add_argument("--fd-rel", type=float, default=0.05)
+    ap.add_argument("--fd-rels", type=float, nargs="+", default=[0.05],
+                    help="relative FD steps in the physical value (each reported)")
+    ap.add_argument("--fd-params", nargs="+", default=None,
+                    help="parameters to FD-check ('all' = every trainable; "
+                         "default ZM tau and CLUBB C8)")
     ap.add_argument("--no-fd", action="store_true")
     ap.add_argument("--no-loop-remat", action="store_true",
                     help="diagnostic: replace the physics sub-step loop remat "
