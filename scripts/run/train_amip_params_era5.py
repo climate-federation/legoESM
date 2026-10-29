@@ -164,182 +164,186 @@ def mesh_target(zarr: Path, driver, cache_dir: Path):
     return out
 
 
-def window_data(exp, driver, target, n_steps):
-    """Explicit arguments of the loss for one window (nothing baked in)."""
-    from legoesm.training.amip_calib import loss_weights, state_fields, window_forcing
+def target_data(exp, driver, target):
+    """Loss inputs of one ERA5 target (weights and variances fixed by it)."""
+    from legoesm.training.amip_calib import loss_weights, state_fields
     mesh = exp["model"].mesh
-    static, per = window_forcing(exp, n_steps)
     tf = state_fields(jnp.asarray(target["T"]), jnp.asarray(target["q_v"]),
                       jnp.asarray(target["u"]), mesh)
     dp = driver.sigma.layer_thickness_dp(jnp.asarray(target["p_s"]))
     w, var = loss_weights(tf, jnp.asarray(mesh.areaCell), dp)
-    return {"state": exp["state"], "phys_state": exp["phys_state"],
-            "static": static, "per": per, "target": tf, "w": w, "var": var}
+    return {"target": tf, "w": w, "var": var}
 
 
-def make_loss(exp, tp, n_steps, prefix_steps=0, schedule="uniform"):
-    from legoesm.training.amip_calib import era5_state_loss, rollout, state_fields
+def segmented(a, exp, tp):
+    """The segment chain shared by every mode: one radiation period per
+    segment, compiled once forward and once as a VJP."""
+    from legoesm.training.amip_calib import (
+        SegmentedWindow, cadence_period, era5_state_loss, state_fields)
     mesh = exp["model"].mesh
 
-    def loss(raw, d):
-        st, _ = rollout(exp, d["state"], d["phys_state"], d["static"], d["per"],
-                        n_steps, physics_fns=physics_fns(exp, tp, raw),
-                        prefix_steps=prefix_steps, schedule=schedule)
+    def loss_of_state(st, td):
         f = state_fields(st.T.data, st.tracers["q_v"].data, st.u.data, mesh)
-        return era5_state_loss(f, d["target"], d["w"], d["var"])
-    return loss
+        return era5_state_loss(f, td["target"], td["w"], td["var"])
+    seg = cadence_period(exp)
+    return SegmentedWindow(exp, seg, lambda r: physics_fns(exp, tp, r),
+                           loss_of_state, schedule=a.schedule), seg
 
 
-def timed_compile(fn, *args):
+def _n_seg(hours, exp, seg):
+    n = hours * 3600.0 / exp["dt"]
+    if abs(n - round(n)) > 1e-9 or round(n) % seg:
+        raise SystemExit(f"{hours} h is not a whole number of {seg}-step segments")
+    return int(round(n)) // seg
+
+
+def _value_and_grad(sw, raw, exp, static, per, n_seg, td, prefix_seg=0):
     t0 = time.time()
-    c = jax.jit(fn).lower(*args).compile()
-    return c, time.time() - t0
+    (L, pv), g = sw.value_and_grad(raw, exp["state"], exp["phys_state"], static,
+                                   per, n_seg, td, prefix_segments=prefix_seg)
+    jax.block_until_ready(g)
+    return L, pv, g, time.time() - t0
 
 
 def run_grad(a, exp, driver, tp, target, log):
-    from legoesm.training.amip_calib import fd_check
+    from legoesm.training.amip_calib import fd_check, rollout, window_forcing
     from legoesm.training.inert_params import assert_no_inert
-    n = int(round(a.window_hours * 3600.0 / exp["dt"]))
-    d = window_data(exp, driver, target, n)
-    loss = make_loss(exp, tp, n, a.prefix_window_steps, a.schedule)
-    vg = jax.value_and_grad(loss, has_aux=True)
+    sw, seg = segmented(a, exp, tp)
+    ns = _n_seg(a.window_hours, exp, seg)
+    static, per = window_forcing(exp, ns * seg)
+    td = target_data(exp, driver, target)
     raw = dict(tp.raw_values)
-    comp, t_c = timed_compile(vg, raw, d)
-    t0 = time.time()
-    (L, per), g = comp(raw, d)
-    jax.block_until_ready(g)
-    t_g = time.time() - t0
-    rec = {"window_hours": a.window_hours, "n_steps": n, "loss": float(L),
-           "per_var": {k: float(v) for k, v in per.items()},
+    L, pv, g, t_first = _value_and_grad(sw, raw, exp, static, per, ns, td)
+    _, _, _, t_g = _value_and_grad(sw, raw, exp, static, per, ns, td)
+    rec = {"window_hours": a.window_hours, "n_steps": ns * seg, "loss": float(L),
+           "per_var": {k: float(v) for k, v in pv.items()},
            "grad": {k: float(v) for k, v in g.items()},
            "grad_l2": float(jnp.sqrt(sum(v ** 2 for v in g.values()))),
-           "compile_s": t_c, "grad_wall_s": t_g, "peak_gib": _peak()}
+           "first_call_s_incl_compile": t_first, "grad_wall_s": t_g,
+           "peak_gib": _peak()}
     log(rec)
-    print(f"GRAD window={a.window_hours}h n={n} L={float(L):.6e} "
+    print(f"GRAD window={a.window_hours}h n={ns * seg} L={float(L):.6e} "
           f"per_var={rec['per_var']} |g|={rec['grad_l2']:.3e} "
-          f"compile={t_c:.0f}s grad={t_g:.0f}s peak={rec['peak_gib']:.1f}GiB",
-          flush=True)
+          f"first_call(incl. compile)={t_first:.0f}s grad={t_g:.0f}s "
+          f"peak={rec['peak_gib']:.1f}GiB", flush=True)
     for k in sorted(g, key=lambda k: -abs(float(g[k]))):
         print(f"  dL/dz {k:55s} {float(g[k]):+.4e}", flush=True)
     if a.parity:
-        from legoesm.training.amip_calib import rollout
-        ref = jax.jit(lambda dd: rollout(exp, dd["state"], dd["phys_state"],
-                                         dd["static"], dd["per"], n)[0])(d)
-        reb = jax.jit(lambda r, dd: rollout(
-            exp, dd["state"], dd["phys_state"], dd["static"], dd["per"], n,
-            physics_fns=physics_fns(exp, tp, r))[0])(raw, d)
-        par = {}
-        for k, x, y in (("T", ref.T.data, reb.T.data), ("u", ref.u.data, reb.u.data),
-                        ("q_v", ref.tracers["q_v"].data, reb.tracers["q_v"].data)):
-            par[k] = float(jnp.max(jnp.abs(x - y)) / jnp.max(jnp.abs(x)))
+        ref = jax.jit(lambda: rollout(exp, exp["state"], exp["phys_state"],
+                                      static, per, ns * seg)[0])()
+        reb = sw.forward(raw, exp["state"], exp["phys_state"], static, per, ns)[-1][0]
+        par = {k: float(jnp.max(jnp.abs(x - y)) / jnp.max(jnp.abs(x)))
+               for k, x, y in (("T", ref.T.data, reb.T.data),
+                               ("u", ref.u.data, reb.u.data),
+                               ("q_v", ref.tracers["q_v"].data,
+                                reb.tracers["q_v"].data))}
         print(f"PARITY traced-parameter physics vs exported physics, max|diff|/max "
-              f"over the window: {par}", flush=True)
+              f"at the window end: {par}", flush=True)
         log({"parity": par})
     if not a.no_fd:
-        fwd, _ = timed_compile(lambda r, dd: loss(r, dd)[0], raw, d)
-        fd = fd_check(lambda r: fwd(r, d), raw, g, tp.constraints, FD_PARAMS,
-                      rel=a.fd_rel)
+        t0 = time.time()
+        fd = fd_check(lambda r: sw.loss(r, exp["state"], exp["phys_state"],
+                                        static, per, ns, td)[0],
+                      raw, g, tp.constraints, FD_PARAMS, rel=a.fd_rel)
         for k, v in fd.items():
             print(f"FD {k} value={v['value']:.6g} fd={v['fd']:+.6e} "
                   f"ad={v['ad']:+.6e} fd/ad={v['ratio']:.4f}", flush=True)
-        log({"fd": fd})
+        log({"fd": fd, "fd_wall_s": time.time() - t0})
     assert_no_inert(g)     # last, so the per-parameter table prints first
     print("NO_INERT_GATE passed", flush=True)
 
 
 def run_growth(a, exp, driver, tp, targets, log):
+    from legoesm.training.amip_calib import window_forcing
     from legoesm.training.grad_horizon import (
-        blowup_horizon,
-        estimate_growth_rate,
-        global_grad_norm,
-        grad_max_norm,
-        leaf_grad_report,
-    )
+        blowup_horizon, estimate_growth_rate, global_grad_norm,
+        grad_max_norm, leaf_grad_report)
+    sw, seg = segmented(a, exp, tp)
+    nss = [_n_seg(h, exp, seg) for h in a.windows_hours]
+    static, per = window_forcing(exp, max(nss) * seg)
     raw = dict(tp.raw_values)
     norms = {}
-    for h, target in zip(a.windows_hours, targets):
-        n = int(round(h * 3600.0 / exp["dt"]))
-        d = window_data(exp, driver, target, n)
-        vg = jax.value_and_grad(make_loss(exp, tp, n, 0, a.schedule), has_aux=True)
-        comp, t_c = timed_compile(vg, raw, d)
-        t0 = time.time()
-        (L, per), g = comp(raw, d)
-        jax.block_until_ready(g)
-        t_g = time.time() - t0
+    for h, ns, target in zip(a.windows_hours, nss, targets):
+        L, pv, g, t_g = _value_and_grad(sw, raw, exp, static, per, ns,
+                                        target_data(exp, driver, target))
         gmax = grad_max_norm(leaf_grad_report(g))
-        norms[n] = gmax
-        rec = {"window_hours": h, "n_steps": n, "loss": float(L),
-               "per_var": {k: float(v) for k, v in per.items()},
+        norms[ns * seg] = gmax
+        rec = {"window_hours": h, "n_steps": ns * seg, "loss": float(L),
+               "per_var": {k: float(v) for k, v in pv.items()},
                "grad_max": gmax, "grad_l2": float(global_grad_norm(g)),
                "grad": {k: float(v) for k, v in g.items()},
-               "compile_s": t_c, "grad_wall_s": t_g, "peak_gib": _peak()}
+               "wall_s_incl_first_compile": t_g, "peak_gib": _peak()}
         log(rec)
-        print(f"GROWTH {h}h n={n} L={float(L):.5e} max|g|={gmax:.4e} "
-              f"|g|2={rec['grad_l2']:.4e} compile={t_c:.0f}s grad={t_g:.0f}s "
+        print(f"GROWTH {h}h n={ns * seg} L={float(L):.5e} max|g|={gmax:.4e} "
+              f"|g|2={rec['grad_l2']:.4e} wall={t_g:.0f}s "
               f"peak={rec['peak_gib']:.1f}GiB", flush=True)
-    log({"growth_rate_per_step": estimate_growth_rate(norms),
-         "blowup_horizon": blowup_horizon(norms)})
+    rate = estimate_growth_rate(norms)
+    log({"growth_rate_per_step": rate, "blowup_horizon": blowup_horizon(norms)})
+    print(f"GROWTH rate {rate:.4e} /step, blowup horizon {blowup_horizon(norms)}",
+          flush=True)
 
 
 def run_train(a, exp, driver, tp, targets, log, out):
     import optax
     from legoesm.ml.training import TrainingConfig, create_optimizer
-    from legoesm.training.amip_calib import fd_check  # noqa: F401 (kept local)
+    from legoesm.training.amip_calib import window_forcing
     from legoesm.training.curriculum import parse_curriculum
     from legoesm.training.inert_params import assert_no_inert
+    sw, seg = segmented(a, exp, tp)
     stages = parse_curriculum([{"rollout_hours": h, "n_epochs": a.iters_per_stage,
-                                "lr_scale": 1.0} for h in a.stages])
+                                "pushforward_no_grad_steps": a.prefix_window_steps}
+                               for h in a.stages])
     raw = dict(tp.raw_values)
     con = {c.name: c for c in tp.constraints}
-    first = True
-    traj = open(out / "trajectory.csv", "w", newline="")
-    wr = csv.writer(traj)
     names = sorted(raw)
-    wr.writerow(["stage", "hours", "iter", "loss", *(f"L_{v}" for v in
-                 ("T", "q_v", "u", "v")), "grad_l2", "wall_s",
-                 *(f"box_{k}" for k in names)])
-    for si, (stage, target) in enumerate(zip(stages, targets)):
-        n = int(round(stage.rollout_hours * 3600.0 / exp["dt"]))
-        d = window_data(exp, driver, target, n)
-        loss = make_loss(exp, tp, n, stage.pushforward_no_grad_steps, a.schedule)
-        vg, t_c = timed_compile(jax.value_and_grad(loss, has_aux=True), raw, d)
-        opt = create_optimizer(TrainingConfig(
-            lr=a.lr * stage.lr_scale, warmup_steps=a.warmup,
-            total_steps=stage.n_epochs, optimizer=a.optimizer,
-            grad_clip_norm=a.clip, weight_decay=a.weight_decay))
-        st = opt.init(raw)           # per-stage restart (state + schedule)
-        for it in range(stage.n_epochs):
-            t0 = time.time()
-            (L, per), g = vg(raw, d)
-            jax.block_until_ready(g)
-            t_g = time.time() - t0
-            if first:
-                assert_no_inert(g)
-                first = False
-            upd, st = opt.update(g, st, raw)
-            raw = optax.apply_updates(raw, upd)
-            box = {k: float(jax.nn.sigmoid(raw[k])) for k in names}
-            gl2 = float(jnp.sqrt(sum(v ** 2 for v in g.values())))
-            log({"stage": si, "hours": stage.rollout_hours, "iter": it,
-                 "loss": float(L), "per_var": {k: float(v) for k, v in per.items()},
-                 "grad_l2": gl2, "compile_s": t_c, "grad_wall_s": t_g,
-                 "peak_gib": _peak(),
-                 "grad": {k: float(v) for k, v in g.items()},
-                 "value": {k: float(con[k].min_val + (con[k].max_val - con[k].min_val)
-                                    * box[k]) for k in names}, "box": box})
-            wr.writerow([si, stage.rollout_hours, it, float(L),
-                         *(float(per[v]) for v in ("T", "q_v", "u", "v")), gl2, t_g,
-                         *(box[k] for k in names)])
-            traj.flush()
-            print(f"STAGE {si} {stage.rollout_hours}h iter {it} L={float(L):.6e} "
-                  f"|g|={gl2:.3e} grad={t_g:.0f}s compile={t_c:.0f}s", flush=True)
-        if a.eval_after:
-            fwd = jax.jit(lambda r, dd: loss(r, dd)[0])
-            L1 = float(fwd(raw, d))
-            log({"stage": si, "loss_after_update": L1})
-            print(f"STAGE {si} loss after update {L1:.6e} (before {float(L):.6e})",
-                  flush=True)
-    traj.close()
+    first = True
+    with open(out / "trajectory.csv", "w", newline="") as traj:
+        wr = csv.writer(traj)
+        wr.writerow(["stage", "hours", "iter", "loss",
+                     *(f"L_{v}" for v in ("T", "q_v", "u", "v")), "grad_l2",
+                     "wall_s", *(f"box_{k}" for k in names)])
+        for si, (stage, target) in enumerate(zip(stages, targets)):
+            ns = _n_seg(stage.rollout_hours, exp, seg)
+            if stage.pushforward_no_grad_steps % seg:
+                raise SystemExit("--prefix-window-steps must be whole segments")
+            pseg = stage.pushforward_no_grad_steps // seg
+            static, per = window_forcing(exp, ns * seg)
+            td = target_data(exp, driver, target)
+            opt = create_optimizer(TrainingConfig(
+                lr=a.lr * stage.lr_scale, warmup_steps=a.warmup,
+                total_steps=stage.n_epochs, optimizer=a.optimizer,
+                grad_clip_norm=a.clip, weight_decay=a.weight_decay))
+            st = opt.init(raw)           # per-stage restart (moments + schedule)
+            for it in range(stage.n_epochs):
+                L, pv, g, t_g = _value_and_grad(sw, raw, exp, static, per, ns,
+                                                td, pseg)
+                if first:
+                    assert_no_inert(g)
+                    first = False
+                upd, st = opt.update(g, st, raw)
+                raw_new = optax.apply_updates(raw, upd)
+                box = {k: float(jax.nn.sigmoid(raw[k])) for k in names}
+                gl2 = float(jnp.sqrt(sum(v ** 2 for v in g.values())))
+                log({"stage": si, "hours": stage.rollout_hours, "iter": it,
+                     "loss": float(L), "per_var": {k: float(v) for k, v in pv.items()},
+                     "grad_l2": gl2, "grad_wall_s": t_g, "peak_gib": _peak(),
+                     "grad": {k: float(v) for k, v in g.items()},
+                     "value": {k: float(con[k].min_val + (con[k].max_val
+                                                         - con[k].min_val) * box[k])
+                               for k in names}, "box": box})
+                wr.writerow([si, stage.rollout_hours, it, float(L),
+                             *(float(pv[v]) for v in ("T", "q_v", "u", "v")), gl2,
+                             t_g, *(box[k] for k in names)])
+                traj.flush()
+                print(f"STAGE {si} {stage.rollout_hours}h iter {it} L={float(L):.6e} "
+                      f"|g|={gl2:.3e} wall={t_g:.0f}s", flush=True)
+                raw = raw_new
+            if a.eval_after:
+                L1 = float(sw.loss(raw, exp["state"], exp["phys_state"], static,
+                                   per, ns, td)[0])
+                log({"stage": si, "loss_after_update": L1, "loss_before": float(L)})
+                print(f"STAGE {si} loss after update {L1:.6e} (before "
+                      f"{float(L):.6e})", flush=True)
 
 
 def _peak():
@@ -366,7 +370,8 @@ def build_parser():
     ap.add_argument("--prefix-steps", type=int, required=True,
                     help="EAGER run-loop steps before the window (land bootstrap)")
     ap.add_argument("--prefix-window-steps", type=int, default=0,
-                    help="pushforward: leading window steps without gradient")
+                    help="train mode, pushforward: leading window steps without "
+                         "gradient (whole segments)")
     ap.add_argument("--schedule", default="uniform",
                     choices=("uniform", "binomial", "none"))
     ap.add_argument("--window-hours", type=float)

@@ -50,7 +50,7 @@ from legoesm.training.checkpoint_schedule import checkpointed_loop
 
 __all__ = ["LOSS_VARS", "load_active_params", "cadence_period",
            "window_forcing", "rollout", "state_fields", "loss_weights",
-           "era5_state_loss", "fd_check"]
+           "era5_state_loss", "SegmentedWindow", "fd_check"]
 
 #: The four state variables of the short-window loss (user 2026-10-29).
 LOSS_VARS = ("T", "q_v", "u", "v")
@@ -288,6 +288,105 @@ def era5_state_loss(fields: dict, target: dict, weights: dict, variance: dict):
         w = weights[k]
         per[k] = jnp.sum(w * (fields[k] - target[k]) ** 2 / variance[k]) / jnp.sum(w)
     return sum(per.values()) / len(per), per
+
+
+# --------------------------------------------------------------------------
+# segmented window: one compile serves every window length
+# --------------------------------------------------------------------------
+def _is_float(x):
+    return hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact)
+
+
+def _to_vjp_ct(ct, primal):
+    """Carry cotangent as ``jax.vjp`` wants it: ``float0`` zeros for the
+    integer / bool leaves (which travel between executables as ordinary
+    zero arrays of their own dtype)."""
+    return jax.tree_util.tree_map(
+        lambda c, p: c if _is_float(p) or not hasattr(p, "dtype")
+        else np.zeros(np.shape(p), jax.dtypes.float0), ct, primal)
+
+
+def _from_vjp_ct(ct, primal):
+    """Inverse of :func:`_to_vjp_ct` (float0 -> zeros of the primal dtype)."""
+    return jax.tree_util.tree_map(
+        lambda c, p: c if _is_float(p) or not hasattr(p, "dtype")
+        else jnp.zeros(jnp.shape(p), p.dtype), ct, primal)
+
+
+def _zero_cotangent(tree):
+    return jax.tree_util.tree_map(
+        lambda x: jnp.zeros_like(x) if hasattr(x, "dtype") else x, tree)
+
+
+class SegmentedWindow:
+    """A window of ``n_seg`` segments of ``seg_steps`` production steps.
+
+    The segment map ``(raw, state, phys_state, forcing) -> (state,
+    phys_state)`` (:func:`rollout` over one segment, ``physics_fns_of(raw)``
+    rebuilding the physics from the traced parameters) is compiled ONCE
+    forward and ONCE as its VJP; every window length is then a chain of the
+    same two executables (the per-step forcing slice is an argument), with the
+    segment-boundary carries kept on the device.  The reverse sweep runs the
+    segment VJPs from the last segment back, adding each segment's parameter
+    cotangent: the gradient of the exact loss of the whole window (the loss
+    function of the end state is the evaluated one), with
+    ``seg_steps``-level checkpointing.  The first ``prefix_segments`` are
+    pushforward: run forward only, no gradient through them.
+    """
+
+    def __init__(self, exp, seg_steps, physics_fns_of, loss_of_state,
+                 schedule="uniform"):
+        self.exp, self.seg_steps = exp, int(seg_steps)
+
+        def seg(raw, st, ps, static, per):
+            return rollout(exp, st, ps, static, per, self.seg_steps,
+                           physics_fns=physics_fns_of(raw), schedule=schedule)
+
+        def seg_vjp(raw, st, ps, static, per, ct_st, ct_ps):
+            _, f = jax.vjp(lambda r, s, p: seg(r, s, p, static, per), raw, st, ps)
+            g, cs, cp = f((_to_vjp_ct(ct_st, st), _to_vjp_ct(ct_ps, ps)))
+            return g, _from_vjp_ct(cs, st), _from_vjp_ct(cp, ps)
+
+        def loss_vg(st, target):
+            (L, per), g = jax.value_and_grad(loss_of_state, has_aux=True)(st, target)
+            return L, per, g
+
+        self._fwd = jax.jit(seg)
+        self._vjp = jax.jit(seg_vjp)
+        self._loss = jax.jit(lambda st, target: loss_of_state(st, target))
+        self._loss_vg = jax.jit(loss_vg)
+
+    def _slice(self, per, k):
+        a, b = k * self.seg_steps, (k + 1) * self.seg_steps
+        return {kk: v[a:b] for kk, v in per.items()}
+
+    def forward(self, raw, state, phys_state, static, per, n_seg):
+        """Boundary carries ``[(state, phys_state)] * (n_seg + 1)``."""
+        carries = [(state, phys_state)]
+        for k in range(n_seg):
+            carries.append(self._fwd(raw, *carries[-1], static, self._slice(per, k)))
+        return carries
+
+    def loss(self, raw, state, phys_state, static, per, n_seg, target):
+        st, _ = self.forward(raw, state, phys_state, static, per, n_seg)[-1]
+        return self._loss(st, target)
+
+    def value_and_grad(self, raw, state, phys_state, static, per, n_seg, target,
+                       prefix_segments=0):
+        """``((L, per_var), grad_raw)`` of the loss at the end of ``n_seg``
+        segments."""
+        if not 0 <= prefix_segments < n_seg:
+            raise ValueError("need 0 <= prefix_segments < n_seg")
+        carries = self.forward(raw, state, phys_state, static, per, n_seg)
+        L, per_var, ct_st = self._loss_vg(carries[-1][0], target)
+        ct_st = _from_vjp_ct(ct_st, carries[-1][0])
+        ct_ps = _zero_cotangent(carries[-1][1])
+        g = jax.tree_util.tree_map(jnp.zeros_like, raw)
+        for k in range(n_seg - 1, prefix_segments - 1, -1):
+            gk, ct_st, ct_ps = self._vjp(raw, *carries[k], static,
+                                         self._slice(per, k), ct_st, ct_ps)
+            g = jax.tree_util.tree_map(jnp.add, g, gk)
+        return (L, per_var), g
 
 
 # --------------------------------------------------------------------------

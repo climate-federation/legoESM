@@ -339,3 +339,39 @@ def test_binomial_schedule_gives_the_uniform_gradient(fx):
     gb = jax.jit(jax.grad(lambda T: loss(T, "binomial")))(s0.T.data)
     np.testing.assert_allclose(np.asarray(gb), np.asarray(gu), rtol=1e-10,
                                atol=1e-12 * float(jnp.max(jnp.abs(gu))))
+
+
+def test_segmented_window_matches_the_monolithic_gradient(fx):
+    """The segment chain (one compiled segment forward + its VJP) gives the
+    loss and parameter gradient of the one-piece rollout, also with a
+    pushforward segment."""
+    _, _, exp = fx
+    static, per = ac.window_forcing(exp, N)
+    key, v0 = _sbm_tau(exp)
+    seg = ac.cadence_period(exp)
+    rng = np.random.default_rng(3)
+    target = jnp.asarray(exp["state"].T.data
+                         + rng.standard_normal(exp["state"].T.data.shape))
+
+    def fns_of(raw):
+        return _phys_rebuilt(exp, {key: {"tau_c": v0 * jnp.exp(raw["tau"])}})
+
+    def loss_of_state(st, tgt):
+        d = jnp.mean((st.T.data - tgt) ** 2) + jnp.mean(st.tracers["q_v"].data)
+        return d, {"T": d}
+
+    raw = {"tau": jnp.asarray(0.1)}
+    sw = ac.SegmentedWindow(exp, seg, fns_of, loss_of_state)
+    for prefix in (0, 1):
+        (L, _), g = sw.value_and_grad(raw, exp["state"], exp["phys_state"],
+                                      static, per, N // seg, target,
+                                      prefix_segments=prefix)
+
+        def mono(r, _p=prefix):
+            st, _ = ac.rollout(exp, exp["state"], exp["phys_state"], static, per,
+                               N, physics_fns=fns_of(r), prefix_steps=_p * seg)
+            return loss_of_state(st, target)[0]
+        Lm, gm = jax.jit(jax.value_and_grad(mono))(raw)
+        np.testing.assert_allclose(float(L), float(Lm), rtol=1e-12)
+        assert float(jnp.abs(gm["tau"])) > 0.0
+        np.testing.assert_allclose(float(g["tau"]), float(gm["tau"]), rtol=1e-9)
