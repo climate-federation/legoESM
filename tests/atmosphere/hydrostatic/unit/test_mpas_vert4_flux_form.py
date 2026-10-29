@@ -183,8 +183,10 @@ def test_new_fields_are_appended_last():
     """Positional ABI: the new fields sit at the end of both NamedTuples."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
     from legoesm.driver.config import DycoreConfig
-    assert MPASPrimitiveEquationConfig._fields[-2:] == (
-        "vert4_flux_form_tracers", "vert4_log_form_tracers")
+    # (the FCT tracer-transport pair was appended after them, 2026-10-29)
+    assert MPASPrimitiveEquationConfig._fields[-4:] == (
+        "vert4_flux_form_tracers", "vert4_log_form_tracers",
+        "horizontal_tracer_advection", "fct_limiter_sharpness")
     assert DycoreConfig._fields[-2:] == (
         "mpas_vert4_flux_form_tracers", "mpas_vert4_log_form_tracers")
 
