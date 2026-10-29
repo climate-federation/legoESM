@@ -16,6 +16,16 @@ from legoesm.grids.gaussian import sh_synthesis_3d, vordiv_from_uv_3d
 
 from legoesm import constants
 
+
+def loop_remat(fn):
+    """Reverse-pass memory of a physics sub-step loop body: ``jax.checkpoint``
+    keeps only the loop carry per iteration and recomputes the body in the
+    backward pass; the forward computation is unchanged.  Applied to the
+    sub-step loops that dominated the production step's reverse-pass record
+    (MG2 sedimentation, the CLUBB sub-step scan, dropmixnuc's mixing
+    sub-steps; parameter calibration, 2026-10-29)."""
+    return jax.checkpoint(fn, prevent_cse=False)
+
 # ---------------------------------------------------------------------------
 # AD-safe arithmetic helpers
 # ---------------------------------------------------------------------------

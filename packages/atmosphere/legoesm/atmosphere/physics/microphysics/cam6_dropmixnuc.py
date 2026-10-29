@@ -28,6 +28,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from legoesm.atmosphere.physics._shared import loop_remat
+
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.arg_activation import (
     cam6_activate_single_updraft,
@@ -252,7 +254,8 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
         return (pick(q_new, qcld), [pick(a, b) for a, b in zip(R_new, R)],
                 [pick(a, b) for a, b in zip(C_new, C)]), None
 
-    (qcld, R, C), _ = jax.lax.scan(substep, (qcld, R, C), jnp.arange(n_max, dtype=temp.dtype))
+    (qcld, R, C), _ = jax.lax.scan(loop_remat(substep), (qcld, R, C),
+                                   jnp.arange(n_max, dtype=temp.dtype))
     qcld = jnp.where(cldn == 0.0, 0.0, qcld)
     tendnd = (jnp.maximum(qcld, _QCLD_FLOOR) - ncldwtr) * dtinv
     over = nsubmix > n_max

@@ -122,6 +122,8 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+from legoesm.atmosphere.physics._shared import loop_remat
 from jax import lax
 from legoesm.atmosphere.physics._shared import (
     buoyancy_coefficient,
@@ -7151,7 +7153,8 @@ def clubb_turbulence_prognostic(
             return carry, diag
 
         (u_f, v_f, T_f, q_f, ql_f, new_moments), diag_stk = jax.lax.scan(
-            _sub, (u, v, T, q_v, qc_init, moments), xs=None, length=n_sub)
+            loop_remat(_sub), (u, v, T, q_v, qc_init, moments), xs=None,
+            length=n_sub)
         du_dt = (u_f - u) / dt
         dv_dt = (v_f - v) / dt
         dT_dt = (T_f - T) / dt

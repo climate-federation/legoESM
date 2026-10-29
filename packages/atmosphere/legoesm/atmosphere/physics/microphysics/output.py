@@ -15,6 +15,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from legoesm.atmosphere.physics._shared import loop_remat
+
 # --- sub-step counting (numerics, not physics) ---
 # Ceiling of the CFL a required-sub-step count is derived from: the count
 # is cast to int32, and a non-finite or absurd fall speed must report a
@@ -362,7 +364,7 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
             carry)
 
     _, tendency, sfc = jax.lax.fori_loop(
-        0, -(-n_max // _SED_CHUNK), chunk,
+        0, -(-n_max // _SED_CHUNK), loop_remat(chunk),
         (q_pos, jnp.zeros_like(q_pos), jnp.zeros_like(q_pos[:, -1])))
     out = (tendency, sfc) if return_surface_flux else (tendency,)
     if return_substeps:
