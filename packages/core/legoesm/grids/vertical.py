@@ -2531,6 +2531,51 @@ def vertical_advection_hybrid_sb(
     return -(upper + lower) / (2.0 * jnp.clip(dp, 1e-10, None))
 
 
+def vertical_advection_hybrid_van_leer_face_values(
+    field: jax.Array,
+    mass_flux: jax.Array,
+    p_s: jax.Array,
+    coord: HybridSigmaPressureCoordinate,
+) -> jax.Array:
+    """Limited upwind face values of :func:`vertical_advection_hybrid_van_leer`.
+
+    Returns ``q_face`` of shape (..., nlev+1) on the interfaces (index 0 = model
+    top, nlev = surface): the metric-aware van-Leer reconstruction in pressure,
+    clipped to the two adjacent cells, taken from the side the interface mass
+    flux comes from (``mass_flux > 0`` = downward -> the cell above), with the
+    donor cell on the faces next to the top and bottom layers.  The end
+    interfaces carry the boundary cell's value; their mass flux is zero.
+    """
+    dp = dp_from_hybrid(coord, p_s)                                  # (..., nlev)
+    dc = jnp.diff(pressure_from_hybrid(coord, p_s, full=True), axis=-1)
+    q_pos, q_neg = _van_leer_face_values(field, dc, dp)              # (..., nlev+1)
+    donor_pos = jnp.concatenate([field[..., :1], field], axis=-1)    # cell above
+    donor_neg = jnp.concatenate([field, field[..., -1:]], axis=-1)   # cell below
+    nlev = field.shape[-1]
+    edge = jnp.zeros(nlev + 1, dtype=bool).at[jnp.array([1, nlev - 1])].set(True)
+    q_pos = jnp.where(edge, donor_pos, q_pos)
+    q_neg = jnp.where(edge, donor_neg, q_neg)
+    return jnp.where(mass_flux > 0, q_pos, q_neg)
+
+
+def vertical_advection_hybrid_van_leer_face_flux(
+    field: jax.Array,
+    mass_flux: jax.Array,
+    p_s: jax.Array,
+    coord: HybridSigmaPressureCoordinate,
+) -> jax.Array:
+    """Interface tracer flux ``mass_flux * q_face`` [Pa/s * tracer unit].
+
+    Shape (..., nlev+1), > 0 downward, zero at the top and surface when
+    ``mass_flux`` is.  ``-(G_{k+1/2} - G_{k-1/2}) / dp_k`` is the flux
+    divergence whose face-minus-cell form
+    :func:`vertical_advection_hybrid_van_leer` evaluates (that function keeps
+    its own arithmetic, so the two agree to rounding, not bitwise).
+    """
+    return mass_flux * vertical_advection_hybrid_van_leer_face_values(
+        field, mass_flux, p_s, coord)
+
+
 def vertical_advection_hybrid_van_leer(
     field: jax.Array,
     mass_flux: jax.Array,
@@ -2561,15 +2606,8 @@ def vertical_advection_hybrid_van_leer(
     must carry ONE value for the telescoping to hold.
     """
     dp = dp_from_hybrid(coord, p_s)                                  # (..., nlev)
-    dc = jnp.diff(pressure_from_hybrid(coord, p_s, full=True), axis=-1)
-    q_pos, q_neg = _van_leer_face_values(field, dc, dp)              # (..., nlev+1)
-    donor_pos = jnp.concatenate([field[..., :1], field], axis=-1)    # cell above
-    donor_neg = jnp.concatenate([field, field[..., -1:]], axis=-1)   # cell below
-    nlev = field.shape[-1]
-    edge = jnp.zeros(nlev + 1, dtype=bool).at[jnp.array([1, nlev - 1])].set(True)
-    q_pos = jnp.where(edge, donor_pos, q_pos)
-    q_neg = jnp.where(edge, donor_neg, q_neg)
-    q_face = jnp.where(mass_flux > 0, q_pos, q_neg)
+    q_face = vertical_advection_hybrid_van_leer_face_values(
+        field, mass_flux, p_s, coord)                                # (..., nlev+1)
     inc_top = mass_flux[..., :-1] * (q_face[..., :-1] - field)
     inc_bot = mass_flux[..., 1:] * (q_face[..., 1:] - field)
     return -(inc_bot - inc_top) / jnp.clip(dp, 1e-10, None)
