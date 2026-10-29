@@ -74,6 +74,7 @@ from legoesm.grids.vertical import (
     vertical_advection,
     vertical_advection_hybrid,
     vertical_advection_hybrid_van_leer,
+    vertical_advection_hybrid_van_leer_face_flux,
     vertical_advection_theta,
     vertical_advection_theta_hybrid,
 )
@@ -232,6 +233,21 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # (``vertical_del4_tracer_tendency_log``).  Must not overlap
     # ``vert4_flux_form_tracers``.  Empty = unused (bit-identical).
     vert4_log_form_tracers: tuple = ()
+    # (appended last: positional ABI)
+    # Horizontal tracer transport on the HYBRID lane.  "centred" (default):
+    # the advective form ``-(div(q u) - q div u)`` with the cell-to-edge
+    # average, plus the limited van-Leer vertical operator -- byte-identical
+    # to before.  "fct_pd": flux form paired with the layer mass (the
+    # dycore's own ``u*dp_edge`` and vertical mass flux) and a 3-D
+    # positive-definite Zalesak FCT (donor cell low order; centred horizontal
+    # and van-Leer vertical high order), ``tracer_transport_mpas.
+    # fct_pd_tracer_tendency``.  Needs an SSP integrator with forward-Euler
+    # sub-steps <= dt and the hybrid coordinate (validated at entry).
+    horizontal_tracer_advection: str = "centred"
+    # Smooth-minimum exponent k of the FCT limiter, R = r/(1+r**k)**(1/k)
+    # (<= min(1, r), so positivity holds at any k); float('inf') = the hard
+    # Zalesak min(1, r).  8.0 is a value for the user to confirm.
+    fct_limiter_sharpness: float = 8.0
 
 
 # ============================================================================
@@ -540,6 +556,17 @@ def mpas_hydrostatic_tendencies(
     # clamp`` MPI regression).  ``vertical_advection`` raises on unknown too —
     # this catches it before any tracing work, and catches the hybrid gap that
     # the shared operator cannot see.
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
+        validate_horizontal_tracer_advection,
+    )
+    validate_horizontal_tracer_advection(
+        config.horizontal_tracer_advection, config.fct_limiter_sharpness,
+        config.time_integrator, hybrid=_hybrid)
+    _fct = config.horizontal_tracer_advection == "fct_pd"
+    if _fct and isinstance(dt, (int, float)) and not dt > 0:
+        raise ValueError(
+            "horizontal_tracer_advection='fct_pd' needs the time step (the "
+            f"limiter protects a forward-Euler step of size dt); got dt={dt!r}")
     _vert_scheme = config.vert_advection_scheme
     if _vert_scheme not in VERTICAL_ADVECTION_SCHEMES:
         raise ValueError(
@@ -947,21 +974,33 @@ def mpas_hydrostatic_tendencies(
     tracer_tends_out = None
     if state.tracers is not None and len(state.tracers) > 0:
         from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
+            fct_pd_tracer_tendency,
             tracer_horizontal_advection,
         )
         _tnames = list(state.tracers.keys())
         q = jnp.stack([state.tracers[k].data for k in _tnames], axis=-1)
-        dq = tracer_horizontal_advection(q, u_3d, mesh)
-        if _hybrid:
-            dq = dq + jax.vmap(
-                lambda qk: vertical_advection_hybrid_van_leer(
+        if _fct:
+            # Flux form + positive-definite FCT (hybrid only, validated at
+            # entry), tau = dt: every SSP sub-step is <= dt.
+            _g_high = jax.vmap(
+                lambda qk: vertical_advection_hybrid_van_leer_face_flux(
                     qk, mass_flux, p_s, sigma_coord),
                 in_axes=-1, out_axes=-1)(q)
+            dq = fct_pd_tracer_tendency(
+                q, dp, u_3d * dp_edge_3d, mass_flux, _g_high, mesh, dt,
+                config.fct_limiter_sharpness)
         else:
-            dq = dq + jax.vmap(
-                lambda qk: vertical_advection(
-                    qk, sigma_dot, sigma_coord, scheme=_vert_scheme),
-                in_axes=-1, out_axes=-1)(q)
+            dq = tracer_horizontal_advection(q, u_3d, mesh)
+            if _hybrid:
+                dq = dq + jax.vmap(
+                    lambda qk: vertical_advection_hybrid_van_leer(
+                        qk, mass_flux, p_s, sigma_coord),
+                    in_axes=-1, out_axes=-1)(q)
+            else:
+                dq = dq + jax.vmap(
+                    lambda qk: vertical_advection(
+                        qk, sigma_dot, sigma_coord, scheme=_vert_scheme),
+                    in_axes=-1, out_axes=-1)(q)
         # #930 vertical checkerboard damper on TRACERS (same operator + rate
         # as the T filter above).  The 2026-07-23 moist-AMIP blowup forensics
         # (Tibetan-plateau cell, ±140 K 2Δσ T zigzag with 66 g/kg q_v pooling

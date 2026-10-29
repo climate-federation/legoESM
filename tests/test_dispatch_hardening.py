@@ -158,6 +158,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # with the filter off, never sits silently unused.
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "validate_vert4_flux_form_tracers"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/shallow_water_mpas.py", "mpas_shallow_water_tendencies"),
+        # MPAS horizontal tracer transport selection (centred | fct_pd).
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_mpas.py", "validate_horizontal_tracer_advection"),
         ("packages/atmosphere/legoesm/atmosphere/physics/clouds/cloud_fraction.py", "compute_cloud_properties"),
         ("packages/atmosphere/legoesm/atmosphere/physics/combined.py", "make_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/dca.py", "dca_convection"),

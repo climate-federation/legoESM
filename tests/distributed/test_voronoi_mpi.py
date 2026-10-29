@@ -440,3 +440,73 @@ class TestConservativeClampMPIStep:
                 got[owned], serial_local[owned], rtol=1e-7, atol=1e-10,
                 err_msg=f"clamp-ON MPI tracer {k} mismatch vs serial "
                         f"on rank {rank}")
+
+
+class TestFCTTracerMPIStep:
+    """Flux-form positive-definite FCT tracer transport under MPI.
+
+    The FCT limiter of an owned cell reads the limiter factor R of its ring-1
+    neighbours, whose R reads ring-2 tracer values: the default halo depth (2)
+    and the per-stage tracer exchange must reproduce the serial step.  No
+    global reduction runs (mass fixer and the conserving clamp off).  Under the
+    production ssp_rk54_scan owned cells match the serial step BITWISE (both
+    schemes).  Under ssp_rk3 the centred scheme already differs from serial
+    by rounding (measured max 1.1e-22 absolute on 1e-3 tracers, np=2,
+    2026-10-29), and fct_pd likewise (2.6e-22), so there the comparison is
+    to 1e-12 relative of the field maximum."""
+
+    @pytest.mark.parametrize("scheme", ["centred", "fct_pd"])
+    @pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk54_scan"])
+    def test_tracer_step_matches_serial(self, mesh, integrator, scheme):
+        _skip_if_no_mpi()
+        rank, n_ranks = _get_mpi_info()
+        from legoesm.grids.vertical import create_hybrid_coordinate
+        from legoesm.parallel.voronoi_partition import (
+            partition_cells_geometric,
+            scatter_to_local,
+        )
+        cell_owner = partition_cells_geometric(mesh, n_ranks)
+        layout = make_voronoi_partition_layout(
+            mesh, rank, n_ranks, cell_owner=cell_owner)
+
+        sigma = create_sigma_coordinate(NLEV)
+        coord = create_hybrid_coordinate(
+            NLEV, np.array([0.002, 0.04, 0.08, 0.06, 0.02, 0.0]),
+            np.array([0.0, 0.0, 0.1, 0.4, 0.75, 1.0]), dtype=jnp.float64)
+        global_state = baroclinic_wave_init_mpas(mesh, sigma, perturbed=True)
+        ncell = global_state.T.data.shape[0]
+        rng = np.random.default_rng(3)
+        tracers = {}
+        for k in ("q_c", "N_c"):
+            data = rng.random((ncell, NLEV)) * (rng.random((ncell, NLEV)) > 0.5)
+            tracers[k] = global_state.p_s.replace(data=jnp.asarray(1e-3 * data))
+        global_state = global_state._replace(tracers=tracers)
+
+        cfg = MPASPrimitiveEquationConfig(
+            fix_mass=False, conservative_tracer_clamp=False,
+            time_integrator=integrator, horizontal_tracer_advection=scheme)
+        model = MPASPrimitiveEquationModel(mesh, coord, cfg)
+        serial_state = model.step(global_state, DT)
+
+        local_state = scatter_state_voronoi(global_state, layout.partition)
+        mpi_step = make_voronoi_mpi_step(model, layout, coord, cfg)
+        local_result = mpi_step(local_state, DT)
+
+        owned = np.asarray(layout.owned_mask_cells)
+
+        def check(got, want, name):
+            if integrator == "ssp_rk54_scan":
+                np.testing.assert_array_equal(got, want, err_msg=name)
+            else:
+                np.testing.assert_allclose(got, want, rtol=0.0,
+                                           atol=1e-12 * np.abs(want).max(),
+                                           err_msg=name)
+
+        for k in ("q_c", "N_c"):
+            serial_local = np.asarray(scatter_to_local(
+                serial_state.tracers[k].data, layout.partition, "cell"))
+            check(np.asarray(local_result.tracers[k].data)[owned], serial_local[owned],
+                  f"{scheme} MPI tracer {k} vs serial on rank {rank}")
+        serial_T = np.asarray(scatter_to_local(
+            serial_state.T.data, layout.partition, "cell"))
+        check(np.asarray(local_result.T.data)[owned], serial_T[owned], "T")

@@ -926,9 +926,9 @@ def make_voronoi_mpi_step(
     # Re-instantiate the dynamics model on the rank-LOCAL mesh using the same
     # class as the passed-in instance (``type(model)``) — so this substrate
     # ``parallel`` module never imports the atmosphere component yet still drives
-    # the exact MPAS tendency the global model would.  ``.tendencies(state)``
+    # the exact MPAS tendency the global model would.  ``.tendencies(state, dt)``
     # forwards to ``mpas_hydrostatic_tendencies(state, mesh, sigma_coord, config)``
-    # with the matching defaults (physics_tendency=None, dt=0.0).
+    # with physics_tendency=None and the step's dt.
     local_model = type(model)(local_mesh, sigma_coord, config)
     # The floors' conserving tracer clamp weights columns by THIS
     # sigma_coord's dsigma while the serial path uses model.sigma_coord — a
@@ -1101,8 +1101,12 @@ def make_voronoi_mpi_step(
                 })
             return new
 
-    def _mpi_tendency_fn(state: MPASHydrostaticState) -> MPASHydrostaticState:
+    def _mpi_tendency_fn(state: MPASHydrostaticState,
+                         dt=0.0) -> MPASHydrostaticState:
         """Exchange halos then compute tendencies on local mesh.
+
+        ``dt`` is forwarded as the serial step does (the FCT tracer limiter
+        and APVM read it).
 
         Returns a tendency-shaped ``MPASHydrostaticState`` (carrying tracer
         ADVECTION tendencies under the same tracer keys) so the pytree RK
@@ -1110,7 +1114,7 @@ def make_voronoi_mpi_step(
         mirroring the serial ``_step_jit.dyn_tendency_fn``.
         """
         state_ex = _exchange_mpas_state(state)
-        tend = local_model.tendencies(state_ex)
+        tend = local_model.tendencies(state_ex, dt=dt)
         new = MPASHydrostaticState(
             u=state.u.replace(data=tend.du_dt.data),
             T=state.T.replace(data=tend.dT_dt.data),
@@ -1148,7 +1152,8 @@ def make_voronoi_mpi_step(
         # would otherwise leave p_s in fp64 (carry-dtype instability).
         state = cast_pytree(state, None, "compute")
         state_new = dispatch_integrator(
-            state, _mpi_tendency_fn, dt, config.time_integrator,
+            state, lambda s: _mpi_tendency_fn(s, dt), dt,
+            config.time_integrator,
         )
         if getattr(config, "energy_fixer", False):
             # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
