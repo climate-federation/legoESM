@@ -316,6 +316,10 @@ def test_declared_equivalence_is_the_two_verified_commits(ps):
         "688110518eb8ca29cffe821bf7f2396b795a6cf9"
     assert ps.physics_version("1e0e28bf1928a599aafaba236bbf9b5e96f92446") == \
         "1e0e28bf1928a599aafaba236bbf9b5e96f92446"
+    assert ps.physics_version("fe0032b7d926e3e9f53647b2f64fbb553a9337f9") == \
+        "1e0e28bf1928a599aafaba236bbf9b5e96f92446"
+    assert ps.physics_version("1dc1af81185ab0b87cc6bef5adf41510270c3e19") == \
+        "1dc1af81185ab0b87cc6bef5adf41510270c3e19"
 
 
 def test_score_member_monthly_member_minus_control(ps, tmp_path, monkeypatch):

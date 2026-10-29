@@ -697,6 +697,12 @@ PHYSICS_EQUIVALENT = (
      "resolved production configs byte-identical; only --params "
      "reachability rows added (coordinator 2026-10-29; git: b5dd7db879 is "
      "the single commit after 688110518e, 8 files, --params plumbing)"),
+    (("1e0e28bf1928a599aafaba236bbf9b5e96f92446",
+      "fe0032b7d926e3e9f53647b2f64fbb553a9337f9"),
+     "forward-bitwise identical: turbulence outputs 0 differing elements on "
+     "642 columns; only reverse-mode AD changed (coordinator 2026-10-29; git: "
+     "fe0032b7d9 is the single commit after 1e0e28bf19, CLUBB flux-limiter "
+     "adjoint fix)"),
 )
 
 
