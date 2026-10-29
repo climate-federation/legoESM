@@ -1413,6 +1413,14 @@ def mg2_snow_slope(q_sic, N_sic, config, psd_sharpness=None):
         ratio_sharpness=MG2_CAP_SHARPNESS if psd_sharpness is None else psd_sharpness)
 
 
+def _log_bound(x):
+    """``log`` of a PSD slope bound: host ``math.log`` for a Python float
+    (bitwise the production value), ``jnp.log`` when the bound is TRACED --
+    MG2's ice bound is ``1/(2 dcs)``, and a calibration traces
+    ``MorrisonConfig.ice_snow_d_auto`` (dcs), which ``math.log`` refuses."""
+    return jnp.log(x) if isinstance(x, jax.core.Tracer) else math.log(x)
+
+
 def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
                          log_width=0.0, ratio_sharpness=None):
     """MG2 ``size_dist_param_basic`` for an exponential PSD (eff_dim 3,
@@ -1437,7 +1445,7 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
         arg = shape * N / q_safe
         tiny = jnp.finfo(jnp.result_type(arg)).tiny
         ln_raw = jnp.log(jnp.where(arg > tiny, arg, tiny)) / 3.0
-        lam = jnp.exp(smooth_clamp(ln_raw, math.log(lam_min), math.log(lam_max),
+        lam = jnp.exp(smooth_clamp(ln_raw, _log_bound(lam_min), _log_bound(lam_max),
                                    1.0 / log_width))
         n_adj = lam ** 3 * q_safe / shape
     else:

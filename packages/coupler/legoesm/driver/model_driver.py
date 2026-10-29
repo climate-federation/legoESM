@@ -12561,14 +12561,24 @@ class ModelDriver:
         return step, day
 
     def export_mpas_step(self, start_step: int = 0,
-                         start_day: float | None = None) -> dict:
+                         start_day: float | None = None,
+                         prefix_steps: int = 0) -> dict:
         """The production MPAS step as pure closures (review F9).
 
         Runs ``_run_column``'s own setup (physics construction, forcing, carry
-        seed, post-step edits) and returns at step 0, before anything is
-        advanced, with the dict that ``legoesm.driver.mpas_diff_step`` turns
-        into a differentiable step / segment.  Serial MPAS only.
+        seed, post-step edits) and returns at job-local step ``prefix_steps``
+        (0: before anything is advanced), with the dict that
+        ``legoesm.driver.mpas_diff_step`` turns into a differentiable step /
+        segment.  ``prefix_steps > 0`` first runs that many steps of the EAGER
+        loop itself (land cadence incl. its bootstrap call, ice skin, land
+        stress hold), so the exported state, carry and forcing hold the
+        surface channels the loop has built by then (``exp["step0"]`` is the
+        job-local step the export stopped at).  Serial MPAS only.
         """
+        if not isinstance(prefix_steps, int) or prefix_steps < 0:
+            raise ValueError(
+                f"export_mpas_step: prefix_steps must be an int >= 0, got "
+                f"{prefix_steps!r}")
         if self.config.grid.grid_type != "mpas" or (
                 self.config.dycore.discretization == "fv3_duo"):
             raise NotImplementedError(
@@ -12583,6 +12593,7 @@ class ModelDriver:
         self._checkpoint_callback = None
         self._run_wallclock_start = time.time()
         self._mpas_step_export = {}
+        self._mpas_export_step = prefix_steps
         self._mpas_step_exported = True
         try:
             status = self._run_column(start_step, start_day)
@@ -15555,10 +15566,11 @@ class ModelDriver:
                         (self._voronoi_layout.local_mesh
                          if self._voronoi_layout is not None else self.model.mesh),
                         self.model.sigma_coord, _phys_state, _forcing))
-            if self._mpas_step_export is not None:
+            if (self._mpas_step_export is not None
+                    and step == self._mpas_export_step):
                 # Differentiable-step export (review F9): hand the production
-                # closures built above to mpas_diff_step and stop BEFORE the
-                # first step; the driver state is untouched.
+                # closures built above to mpas_diff_step and stop BEFORE this
+                # step (job-local step 0 unless an eager prefix was asked).
                 if (_mpi_step is not None or _hard_sat_on
                         or _budget_ledger_on or cfg.held_suarez_forcing
                         or not hasattr(self.model, "step_pure")):
@@ -15569,6 +15581,13 @@ class ModelDriver:
                         "non-hydrostatic MPAS model are not part of the "
                         "differentiable segment; run serial hydrostatic "
                         "without them.")
+                def _export_cam6_aerosol(k, held=None):
+                    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (  # noqa: E501
+                        NOLEAP_ONE_YR, cam6_aerosol_forcing)
+                    return cam6_aerosol_forcing(
+                        cfg.cam6_aerosol_dir,
+                        (_DAY_ORIGIN + (start_step + k) * DT / 86400.0)
+                        % NOLEAP_ONE_YR, *_cam6_hw, held=held)
                 self._mpas_step_export.update(
                     model=self.model, dt=DT, state=self.state,
                     phys_state=_phys_state, forcing=_forcing,
@@ -15578,7 +15597,14 @@ class ModelDriver:
                     subcycle_rad=_subcycle_rad,
                     rad_update_steps=RAD_UPDATE_STEPS, hold_phys=_hold_phys,
                     phys_update_steps=PHYS_UPDATE_STEPS,
-                    poststep=_poststep_state,
+                    poststep=_poststep_state, step0=step,
+                    # The eager loop's forcing-clock day of job-local step k.
+                    force_day=lambda k: (
+                        _DAY_ORIGIN + (start_step + k) * DT / 86400.0),
+                    # CAM6 prescribed aerosol of job-local step k: the
+                    # loop's own host call, ``(held, entry)``.
+                    cam6_aerosol=(_export_cam6_aerosol
+                                  if _cam6_act is not None else None),
                     # The eager loop's clock (R-ex absolute-step origin).
                     calendar=lambda k: self._calendar_for_radiation(
                         _DAY_ORIGIN + (start_step + k) * DT / 86400.0),

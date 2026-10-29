@@ -49,17 +49,34 @@ def pick_physics_fn(use_rad: bool, is_phys_step: bool, full, norad, held):
 
 
 def mpas_step(exp: dict, state, phys_state, forcing, step: int,
-              target_mass=None):
-    """One production atmosphere step: ``(state, phys_state, sfc_diag)``."""
+              target_mass=None, physics_fns=None):
+    """One production atmosphere step: ``(state, phys_state, sfc_diag)``.
+
+    ``physics_fns = (full, norad, held)`` replaces the exported variants with
+    ones rebuilt by ``exp["build_physics"]`` from a config whose tunable leaves
+    are TRACED (parameter calibration).  Such a closure cannot be the static
+    argument of the model's inner ``jax.jit`` (it would leak the outer trace's
+    tracers), so the step then runs the un-jitted body of the same function
+    inside the caller's trace."""
     use_rad, is_phys = mpas_cadence(
         step, subcycle_rad=exp["subcycle_rad"],
         rad_update_steps=exp["rad_update_steps"], hold_phys=exp["hold_phys"],
         phys_update_steps=exp["phys_update_steps"])
-    pfn = pick_physics_fn(use_rad, is_phys, exp["physics_fn"],
-                          exp["physics_fn_norad"], exp["physics_fn_held"])
-    state, phys_state, sfc_diag, _ = exp["model"].step_pure(
-        state, exp["dt"], physics_fn=pfn, forcing=forcing,
-        phys_state=phys_state, target_mass=target_mass)
+    fns = physics_fns or (exp["physics_fn"], exp["physics_fn_norad"],
+                          exp["physics_fn_held"])
+    pfn = pick_physics_fn(use_rad, is_phys, *fns)
+    model = exp["model"]
+    if physics_fns is None:
+        state, phys_state, sfc_diag, _ = model.step_pure(
+            state, exp["dt"], physics_fn=pfn, forcing=forcing,
+            phys_state=phys_state, target_mass=target_mass)
+    else:
+        from legoesm.timestepping.integration import (
+            refuse_unthreaded_stateful_physics)
+        refuse_unthreaded_stateful_physics(pfn, phys_state,
+                                           where="mpas_step(physics_fns=...)")
+        state, phys_state, sfc_diag, _ = type(model)._step_jit.__wrapped__(
+            model, state, exp["dt"], pfn, target_mass, forcing, phys_state)
     return exp["poststep"](state), phys_state, sfc_diag
 
 
