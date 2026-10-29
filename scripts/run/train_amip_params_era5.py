@@ -386,6 +386,10 @@ def build_parser():
     ap.add_argument("--eval-after", action="store_true")
     ap.add_argument("--fd-rel", type=float, default=0.05)
     ap.add_argument("--no-fd", action="store_true")
+    ap.add_argument("--no-loop-remat", action="store_true",
+                    help="diagnostic: replace the physics sub-step loop remat "
+                         "(_shared.loop_remat) by the identity in the three "
+                         "modules that use it (memory x6, same math)")
     ap.add_argument("--parity", action="store_true",
                     help="grad mode: forward with the exported physics vs the "
                          "rebuilt traced-parameter physics at production values")
@@ -414,6 +418,13 @@ def main(argv=None):
         raise SystemExit(f"--mode {a.mode} needs its window list")
     if a.mode == "train" and None in (a.optimizer, a.lr, a.warmup, a.clip):
         raise SystemExit("--mode train needs --optimizer --lr --warmup --clip")
+    if a.no_loop_remat:
+        import importlib
+        for m in ("legoesm.atmosphere.physics.microphysics.output",
+                  "legoesm.atmosphere.physics.turbulence.clubb",
+                  "legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc"):
+            importlib.import_module(m).loop_remat = lambda fn: fn
+        print("loop remat OFF (diagnostic)", flush=True)
     prod = load_active_params(a.members)
     print(f"{len(prod)} ACTIVE parameters from {a.members}", flush=True)
     era5 = Path(a.era5_dir) / a.date
