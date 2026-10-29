@@ -101,6 +101,14 @@ REF_LABEL = {"rsut": "CERES-EBAF", "rlut": "CERES-EBAF", "swcre": "CERES-EBAF",
              "lwp": "MAC-LWP", "low_cf": "CALIPSO-GOCCP", "clt": "ESA-CCI"}
 
 
+def ref_label(var):
+    """REF_LABEL, with the clear-sky reference on the CRE rows (their
+    clear-sky term follows ``--clearsky-reference``)."""
+    if var in ("swcre", "lwcre"):
+        return f"{REF_LABEL[var]} ({rb.clearsky_label()})"
+    return REF_LABEL[var]
+
+
 # ---------------------------------------------------------------- loaders
 def model_fields(run, variables, mesh=None, window=None, cadence=None):
     """{var: field on the CMOR grid}, months, lat, lon.  CMOR means through
@@ -143,7 +151,8 @@ def obs_fields(variables, months, lat, lon):
             ob = bm._ref_clim(v, months, lat, lon, bm.SPEC[v][0])
         elif v in ("swcre", "lwcre"):
             up = "rsut" if v == "swcre" else "rlut"
-            a = rb._ref_clim(f"{up}cs", months, lat, lon, src=rb.CERES)
+            # no src: the clear-sky term follows --clearsky-reference
+            a = rb._ref_clim(f"{up}cs", months, lat, lon)
             b = rb._ref_clim(up, months, lat, lon, src=rb.CERES)
             ob = None if a is None or b is None else a - b
         elif v == "lwp":
@@ -153,7 +162,7 @@ def obs_fields(variables, months, lat, lon):
         else:
             raise SystemExit(f"FATAL: unknown variable {v!r}")
         if ob is None or isinstance(ob, str):
-            print(f"  {v}: no {REF_LABEL[v]} reference ({ob}) -- skipped")
+            print(f"  {v}: no {ref_label(v)} reference ({ob}) -- skipped")
             continue
         out[v] = np.asarray(ob, dtype=np.float64)
     return out
@@ -200,7 +209,7 @@ def _figure(rows, suptitle, out):
                               -blim, blim, units)
             fig.colorbar(m, ax=axes[i, j], shrink=0.8, pad=0.01,
                          label=f"{var} [{units}]")
-    fig.suptitle(suptitle, fontsize=10)
+    fig.suptitle(f"{suptitle}; {rb.clearsky_label()}", fontsize=10)
     out = pathlib.Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=110)
@@ -222,8 +231,8 @@ def triplets(run, mf, of, lat, lon, regions, out_dir):
         print(f"  {run} {var} bias: " + stats_label(d, lat, lon, regions))
         rows.append((var, [
             (f, f"{run}: {VARS[var][0]}\n" + stats_label(f, lat, lon, regions, ".4g"), "field"),
-            (o, f"{REF_LABEL[var]}\n" + stats_label(o, lat, lon, regions, ".4g"), "field"),
-            (d, f"model - {REF_LABEL[var]}\n" + stats_label(d, lat, lon, regions), "bias"),
+            (o, f"{ref_label(var)}\n" + stats_label(o, lat, lon, regions, ".4g"), "field"),
+            (d, f"model - {ref_label(var)}\n" + stats_label(d, lat, lon, regions), "bias"),
         ], lat, lon))
     if not rows:
         raise SystemExit(f"FATAL: {run}: nothing to plot")
@@ -251,7 +260,7 @@ def difference(run, ctl, mf, cf, of, lat, lon, regions, out_dir):
                             "run_bias": area_mean(dm, lat, lon, r),
                             "run_minus_ctl": area_mean(dd, lat, lon, r)}
                         for r in regions}
-        ref, name = REF_LABEL[var], pathlib.Path(run).name
+        ref, name = ref_label(var), pathlib.Path(run).name
         rows.append((var, [
             (dc, f"CONTROL - {ref}: {VARS[var][0]}\n" + stats_label(dc, lat, lon, regions), "bias"),
             (dm, f"{name} - {ref}\n" + stats_label(dm, lat, lon, regions), "bias"),
@@ -282,7 +291,9 @@ def main(argv=None):
     ap.add_argument("--vars", nargs="+", default=list(VARS), choices=list(VARS))
     ap.add_argument("--regions", nargs="+", default=["GLOBAL"],
                     choices=list(rb.REGIONS))
+    rb.add_clearsky_argument(ap)
     a = ap.parse_args(argv)
+    rb.set_clearsky_reference(a.clearsky_reference)
     mesh = None if a.no_checkpoint else ps.load_mesh(a.mesh)
     cad = (ps.measure_cadence(a.cadence_from[0], int(a.cadence_from[1]),
                               int(a.cadence_from[2])) if a.cadence_from else None)
@@ -301,6 +312,7 @@ def main(argv=None):
     lat, lon = grid
     of = obs_fields(a.vars, [a.month], lat, lon)
     summary = {"month": a.month, "window_days": a.window, "regions": a.regions,
+               "clearsky_ref": rb.clearsky_label(),
                "triplets": {},
                "difference": {}, "png": {}}
     for run in a.runs:

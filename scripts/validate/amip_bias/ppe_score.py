@@ -474,7 +474,7 @@ def plev_obs(name, months, lat, lon):
 
 
 def _default_obs(var, months, lat, lon):
-    key = ("default", var, tuple(months), lat.size, lon.size)
+    key = ("default", var, rb.CLEARSKY_REF, tuple(months), lat.size, lon.size)
     if key not in _OBS_CACHE:
         _OBS_CACHE[key] = rb._ref_clim(var, months, lat, lon)
     return _OBS_CACHE[key]
@@ -523,6 +523,8 @@ def cmor_metrics(fields, months, lat, lon, land, sampling=None):
                 m = _rmean(mv, lat, lon, box, cov)
                 row["obs"][src] = o
                 row["bias"][src] = None if o is None else m - o
+            if var in rb.CLEARSKY_VARS:
+                row["clearsky_ref"] = rb.clearsky_label()
             rows[f"{var}@{region}"] = row
     return rows
 
@@ -681,6 +683,7 @@ def score_run(run, window=None, cadence=None, mesh=None, ref_run=None):
             raise SystemExit(f"FATAL: {run}: no final checkpoint")
         metrics.update(checkpoint_metrics(ck, mesh, months, lat, lon, land))
     meta = {"run": run, "months": months, "cmor_source": source,
+            "clearsky_ref": rb.clearsky_label(),
             "window_days": list(window) if window else None,
             "checkpoint": ck}
     return {"meta": meta, "metrics": metrics}
@@ -786,7 +789,9 @@ def main(argv=None):
     ap.add_argument("--no-checkpoint", action="store_true",
                     help="skip the checkpoint cloud metrics")
     ap.add_argument("--out", default=None)
+    rb.add_clearsky_argument(ap)
     a = ap.parse_args(argv)
+    rb.set_clearsky_reference(a.clearsky_reference)
     cad = None
     if a.cadence_from:
         cad = measure_cadence(a.cadence_from[0], int(a.cadence_from[1]),

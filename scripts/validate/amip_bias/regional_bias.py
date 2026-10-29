@@ -19,14 +19,21 @@ exact for 1-deg -> 5-deg). Epoch mismatch (run year 1923 vs CERES 2000s) is
 the SAME approximation the global scorecard already makes; stated, not
 hidden.
 
-Usage: regional_bias.py <run> [<run> ...]              model - obs
+Clear-sky reference (``--clearsky-reference``, user decision 2026-10-29):
+``total`` (default) scores rsutcs / rlutcs -- and so the CRE built from them
+-- against CERES-EBAF's clear-sky TOTAL-REGION fluxes (toa_*_clr_t_mon,
+derived by scripts/data/build_ceres_clearsky_total.py); ``cloudfree`` against
+the pool's obs4MIPs files (toa_*_clr_c_mon, clear-sky for the cloud-free
+areas only).
+
+Usage: regional_bias.py [--clearsky-reference {total,cloudfree}] <run> ...
        regional_bias.py --ctl <ctl> <arm> [<arm> ...]   arm - ctl (regional)
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import os
-import sys
 
 import numpy as np
 import xarray as xr
@@ -56,6 +63,40 @@ _SOURCE = {"rsut": CERES, "rlut": CERES, "rsutcs": CERES, "rlutcs": CERES,
            "tas": ERA5, "evspsbl": ERA5,
            "rsds": ERA5_BB, "rsus": ERA5_BB, "rlds": ERA5_BB, "rlus": ERA5_BB,
            "hfss": ERA5_BB, "hfls": ERA5_BB, "ts": ERA5_BB, "snw": ERA5_BB}
+
+# Clear-sky TOA reference.  The pool's obs4MIPs rsutcs/rlutcs are EBAF's
+# clear-sky for the CLOUD-FREE areas of each region (toa_*_clr_c_mon); the
+# model's clear-sky removes clouds from every column, which EBAF's clear-sky
+# TOTAL-REGION (toa_*_clr_t_mon) estimates.  Selected by CLEARSKY_REF (set
+# from --clearsky-reference); _ref_clim routes the two variables here when no
+# explicit ``src`` is given.  "total" files missing -> FATAL, never a fallback.
+CERES_CLR_TOTAL = "/work/bb1596/b309178/diffESM/obs/CERES-EBAF-raw/derived"
+CLEARSKY_VARS = ("rsutcs", "rlutcs")
+CLEARSKY_REFS = {"total": (CERES_CLR_TOTAL, "total-region"),
+                 "cloudfree": (CERES, "cloud-free")}
+CLEARSKY_REF = "total"
+
+
+def clearsky_label(ref=None):
+    """The string every output carries, e.g. "clear-sky ref: total-region"."""
+    return f"clear-sky ref: {CLEARSKY_REFS[ref or CLEARSKY_REF][1]}"
+
+
+def set_clearsky_reference(ref):
+    global CLEARSKY_REF
+    if ref not in CLEARSKY_REFS:
+        raise ValueError(f"unknown clear-sky reference {ref!r}; "
+                         f"choose from {sorted(CLEARSKY_REFS)}")
+    CLEARSKY_REF = ref
+
+
+def add_clearsky_argument(ap):
+    """The one --clearsky-reference switch, shared by every scoring CLI."""
+    ap.add_argument("--clearsky-reference", choices=sorted(CLEARSKY_REFS),
+                    default="total",
+                    help="rsutcs/rlutcs (and CRE) reference: CERES-EBAF "
+                         "clear-sky total-region (toa_*_clr_t_mon, default) "
+                         "or the obs4MIPs cloud-free files (toa_*_clr_c_mon)")
 
 # Display scale: the water fluxes are stored in kg m-2 s-1 on BOTH sides, so
 # the difference is ~1e-5 and prints as 0.00 at two decimals.  Scale to mm/day
@@ -217,10 +258,19 @@ def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False,
     second copy of this loader.  ``pattern`` (a glob under ``src``) replaces
     the default ``<var>/*.nc`` layout, for datasets stored flat (obs4MIPs).
     """
+    routed = var in CLEARSKY_VARS and src is None
+    if routed:
+        src = CLEARSKY_REFS[CLEARSKY_REF][0]
     src = _SOURCE.get(var) if src is None else src
     if src is None:
         return None
     fs = sorted(glob.glob(f"{src}/{pattern or var + '/*.nc'}"))
+    if not fs and routed and CLEARSKY_REF == "total":
+        raise SystemExit(
+            f"FATAL: {clearsky_label()} selected but no {var} files under "
+            f"{src}/{var}/ -- build them with "
+            "scripts/data/build_ceres_clearsky_total.py, or pass "
+            "--clearsky-reference cloudfree explicitly")
     if not fs:
         return None
     # combine_by_coords over eagerly opened files, not open_mfdataset: the
@@ -332,7 +382,8 @@ def main(runs, ctl=None):
             print("dTOA = d_rsdt - d_rsut - d_rlut (positive = the arm gains "
                   "energy relative to the control).")
             continue
-        print(f"\n=== {run} (model - CERES-EBAF climatology, matched months) ===")
+        print(f"\n=== {run} (model - CERES-EBAF climatology, matched months; "
+              f"{clearsky_label()}) ===")
         rows = {}
         land = None
         for var in SCORED_VARS:
@@ -368,18 +419,30 @@ def main(runs, ctl=None):
             rows["CRE_sw_bias"] = {r: rows["rsut"][r] - rows["rsutcs"][r]
                                    for r in REGIONS}
             hdr.append("CRE_sw_bias")
+        if "rlut" in rows and "rlutcs" in rows:
+            rows["CRE_lw_bias"] = {r: rows["rlutcs"][r] - rows["rlut"][r]
+                                   for r in REGIONS}
+            hdr.append("CRE_lw_bias")
         print(f"{'region':<16}"
               + "".join(f"{_DISPLAY.get(h, (1.0, h))[1]:>13}" for h in hdr))
         for r in REGIONS:
             print(f"{r:<16}" + "".join(
                 f"{rows[h][r] * _DISPLAY.get(h, (1.0, h))[0]:13.2f}"
                 for h in hdr))
+        print(f"rsutcs, rlutcs and both CRE columns: {clearsky_label()}.  "
+              "CRE_sw_bias = bias of (rsut - rsutcs); CRE_lw_bias = bias of "
+              "(rlutcs - rlut).")
+
+
+def cli(argv=None):
+    ap = argparse.ArgumentParser(usage=__doc__.rsplit("Usage: ", 1)[1])
+    ap.add_argument("runs", nargs="+")
+    ap.add_argument("--ctl", default=None)
+    add_clearsky_argument(ap)
+    a = ap.parse_args(argv)
+    set_clearsky_reference(a.clearsky_reference)
+    main(a.runs, ctl=a.ctl)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    if sys.argv[1] == "--ctl":
-        main(sys.argv[3:], ctl=sys.argv[2])
-    else:
-        main(sys.argv[1:])
+    cli()
