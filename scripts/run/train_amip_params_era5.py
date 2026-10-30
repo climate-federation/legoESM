@@ -328,6 +328,12 @@ def run_train(a, exp, driver, tp, targets, log, out):
             for it in range(stage.n_epochs):
                 L, pv, g, t_g = _value_and_grad(sw, raw, exp, static, per, ns,
                                                 td, pseg)
+                bad = sorted(k for k, v in g.items() if not bool(jnp.isfinite(v)))
+                if bad or not bool(jnp.isfinite(L)):
+                    raise SystemExit(
+                        f"stage {si} iter {it}: non-finite loss/gradient "
+                        f"(loss={float(L)}, leaves {bad[:5]}...); refusing to "
+                        "apply the update")
                 if first:
                     assert_no_inert(g)
                     first = False
