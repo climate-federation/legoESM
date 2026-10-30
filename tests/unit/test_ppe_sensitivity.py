@@ -100,8 +100,12 @@ def test_commit_mismatch_and_mixed_commits_are_refused(sens, tmp_path):
         sens.load_points(_manifest()[:1], sc)
     _row(sc, "a_lo", {"rsut@GLOBAL": 1.0}, commit="old", ctl_commit="old")
     _row(sc, "a_hi", {"rsut@GLOBAL": 2.0}, commit="new", ctl_commit="new")
-    with pytest.raises(SystemExit, match="two physics versions"):
-        sens.load_points(_manifest()[:2], sc)
+    _row(sc, "b_x2", {"rsut@GLOBAL": 3.0}, commit="new", ctl_commit="new")
+    mixed = {}
+    params, skipped = sens.load_points(_manifest()[:3], sc, mixed)
+    assert set(params) == {"B"}                    # mixed parameter dropped
+    assert mixed == {"A": [["a_lo", "old"], ["a_hi", "new"]]}
+    assert dict(skipped)["a_hi"].endswith("two physics versions")
 
 
 def test_csv_records_the_commit(sens, tmp_path):

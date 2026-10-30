@@ -15,7 +15,10 @@ Code version: every score row must carry ``physics_version`` equal to
 ``ctl_physics_version`` (``ppe_score`` pairs members with the control of
 their own physics version, declared in ``ppe_score.PHYSICS_EQUIVALENT``),
 and all points of one parameter must share it -- otherwise the lo/hi
-difference would mix two models.  The CSV records it per parameter.
+difference would mix two models.  A parameter whose members span two
+versions is LEFT OUT of the matrix and listed (member, version) in
+``mixed_versions.json`` so its older end can be rerun.  The CSV records the
+version per parameter.
 
 Writes
   sensitivity.csv  rows = parameters; per metric@region three columns:
@@ -35,9 +38,12 @@ import pathlib
 ACTIVE = "ACTIVE"
 
 
-def load_points(manifest, scores_dir):
+def load_points(manifest, scores_dir, mixed_out=None):
     """{param_key: {"scheme":..., "points": [(value, member, {key: d})]}} and
-    the list of manifest members skipped (with the reason)."""
+    the list of manifest members skipped (with the reason).  Parameters whose
+    members ran on different physics versions are dropped; when ``mixed_out``
+    is a dict it receives {param_key: [[member, version], ...]}."""
+    versions = {}
     params, skipped = {}, []
     for m in manifest:
         if m.get("status") != ACTIVE:
@@ -59,15 +65,20 @@ def load_points(manifest, scores_dir):
         if all(v is None for v in d.values()):
             raise SystemExit(f"FATAL: {f} has no member_minus_ctl (scored "
                              "without --ctl?)")
+        versions.setdefault(m["param_key"], []).append([m["member"], commit])
         p = params.setdefault(m["param_key"], {
             "scheme": m["scheme"], "production_value": m["production_value"],
             "commit": commit, "points": []})
-        if p["commit"] != commit:
-            raise SystemExit(f"FATAL: {m['param_key']}: members on two "
-                             f"physics versions {p['commit']} and {commit}")
         if p["production_value"] != m["production_value"]:
             raise SystemExit(f"FATAL: {m['param_key']}: two production values")
         p["points"].append((float(m["value"]), m["member"], d))
+    for key, mv in versions.items():
+        if len({v for _, v in mv}) > 1:
+            del params[key]
+            for mem, v in mv:
+                skipped.append((mem, f"{key}: members on two physics versions"))
+            if mixed_out is not None:
+                mixed_out[key] = mv
     for key, p in params.items():
         if p["production_value"] is None:
             raise SystemExit(f"FATAL: {key}: no production value, so the "
@@ -132,7 +143,11 @@ def main(argv=None):
     ap.add_argument("out_dir")
     a = ap.parse_args(argv)
     manifest = json.loads(pathlib.Path(a.manifest).read_text())
-    params, skipped = load_points(manifest, a.scores_dir)
+    mixed = {}
+    params, skipped = load_points(manifest, a.scores_dir, mixed)
+    pathlib.Path(a.out_dir).mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(a.out_dir) / "mixed_versions.json").write_text(
+        json.dumps(mixed, indent=1))
     for mem, why in skipped:
         print(f"skipped {mem}: {why}")
     if not params:
