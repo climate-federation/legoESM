@@ -186,17 +186,28 @@ def amon_level(arr3d, plev, p_pa, label):
     return np.asarray(arr3d[hit[0]], dtype=np.float64)
 
 
-def _plev_monthly(run):
+def _select_month(md, month, label):
+    """``md`` restricted to its single record of calendar ``month`` (None =
+    keep every record).  Zero or several records -> FATAL."""
+    if month is None or md is None:
+        return md
+    idx = [i for i, m in enumerate(rb._month_labels(md)) if m == month]
+    if len(idx) != 1:
+        raise SystemExit(f"FATAL: {label}: {len(idx)} records of month {month}")
+    return md.isel(time=idx)
+
+
+def _plev_monthly(run, month=None):
     """{metric: time-mean level field} and the model surface pressure for the
     below-ground mask (minimum over the months, as profile_rh_split)."""
     out = {}
     for name, (var, p_pa) in PLEV_METRICS.items():
-        md = rb._load_model(run, var)
+        md = _select_month(rb._load_model(run, var), month, f"{run}/{var}")
         if md is None:
             continue
         mean = np.asarray(md[var], dtype=np.float64).mean(axis=0)
         out[name] = amon_level(mean, md["plev"], p_pa, f"{run}/{var}")
-    ps = rb._load_model(run, "ps")
+    ps = _select_month(rb._load_model(run, "ps"), month, f"{run}/ps")
     ps_min = None if ps is None else np.asarray(ps["ps"], dtype=np.float64).min(axis=0)
     return out, ps_min
 
@@ -209,10 +220,10 @@ def latlon_centres(nlat, nlon):
             dlon * (np.arange(nlon) + 0.5))
 
 
-def monthly_fields(run):
+def monthly_fields(run, month=None):
     """{var: time-mean field} from the run's monthly CMOR files, the calendar
     months they cover, and the grid -- the reduction ``regional_bias.main``
-    applies."""
+    applies.  ``month``: use only that calendar month's record."""
     out, months, lat, lon = {}, None, None, None
     for var in rb.SCORED_VARS:
         md = rb._load_model(run, var)
@@ -221,6 +232,7 @@ def monthly_fields(run):
             if tot is None or ice is None:
                 continue
             md = tot.assign(lwp=tot["clwvi"] - ice["clivi"])
+        md = _select_month(md, month, f"{run}/{var}")
         if md is None:
             continue
         m = rb._month_labels(md)
@@ -232,7 +244,7 @@ def monthly_fields(run):
         out[var] = np.asarray(md[var], dtype=np.float64).mean(axis=0)
     if not out:
         raise SystemExit(f"FATAL: {run} has no monthly CMOR output")
-    lev, ps_min = _plev_monthly(run)
+    lev, ps_min = _plev_monthly(run, month)
     out.update(mask_below_ground(lev, ps_min))
     return out, months, lat, lon
 
@@ -664,13 +676,22 @@ def checkpoint_metrics(path, mesh, months, lat, lon, land):
 
 
 # ---------------------------------------------------------------- driver
-def score_run(run, window=None, cadence=None, mesh=None, ref_run=None):
-    """All metrics of one run: {"meta": ..., "metrics": {key: row}}."""
+def score_run(run, window=None, cadence=None, mesh=None, ref_run=None,
+              month=None, ckpt_day=None):
+    """All metrics of one run: {"meta": ..., "metrics": {key: row}}.
+    ``month``: score only that calendar month's monthly record;
+    ``ckpt_day``: take the checkpoint metrics from that day (default: the
+    final checkpoint)."""
     if window is None:
-        fields, months, lat, lon = monthly_fields(run)
-        source = "monthly CMOR Amon"
+        fields, months, lat, lon = monthly_fields(run, month)
+        source = ("monthly CMOR Amon" if month is None
+                  else f"monthly CMOR Amon, month {month} record")
         cks = sorted(glob.glob(f"{rb.ROOT}/{run}/checkpoint_day_*.npz"))
         ck = cks[-1] if cks else None
+        if ckpt_day is not None:
+            ck = f"{rb.ROOT}/{run}/checkpoint_day_{ckpt_day:04d}.npz"
+            if not os.path.exists(ck):
+                raise SystemExit(f"FATAL: {ck} missing")
     else:
         fields, months, lat, lon, source = window_fields(run, *window, cadence,
                                                        ref_run=ref_run)
@@ -767,14 +788,15 @@ def pick_control(run, candidates, match_run_mode=True):
 
 
 def score_member(run, ctl=None, window=None, cadence=None, mesh=None,
-                 match_run_mode=True):
+                 match_run_mode=True, month=None, ckpt_day=None):
     """``ctl``: one control or a list of candidates (paired by physics
     version and, unless ``match_run_mode`` is False, run mode)."""
     commit = run_commit(run)
     if ctl is not None:
         ctl = pick_control(run, [ctl] if isinstance(ctl, str) else list(ctl),
                            match_run_mode)
-    row = score_run(run, window, cadence, mesh, ref_run=ctl)
+    row = score_run(run, window, cadence, mesh, ref_run=ctl, month=month,
+                    ckpt_day=ckpt_day)
     caveats = [CAVEATS["checkpoint"], CAVEATS["goccp"], CAVEATS["maclwp"],
                CAVEATS["epoch"]]
     if window is not None:
@@ -792,7 +814,8 @@ def score_member(run, ctl=None, window=None, cadence=None, mesh=None,
                      "ta850": "K", "ta700": "K",
                      "hus850": "kg kg-1 (mixing ratio, both sides)"}}
     if ctl is not None:
-        c = score_run(ctl, window, cadence, mesh)
+        c = score_run(ctl, window, cadence, mesh, month=month,
+                      ckpt_day=ckpt_day)
         if c["meta"]["months"] != row["meta"]["months"]:
             raise SystemExit("FATAL: member and control cover different months")
         out["ctl_meta"] = c["meta"]
@@ -805,14 +828,55 @@ def score_member(run, ctl=None, window=None, cadence=None, mesh=None,
     return out
 
 
+def mean_rows(rows):
+    """Equal-weight mean of several score rows of ONE member against ONE
+    control (e.g. three calendar months): every numeric model / ctl /
+    member_minus_ctl / obs / bias value averaged; a value missing or None in
+    any row is None.  Rows of different members, controls, versions or run
+    modes are refused."""
+    same = ("member", "ctl", "physics_version", "ctl_physics_version",
+            "run_mode", "ctl_run_mode")
+    for k in same:
+        if len({json.dumps(r.get(k)) for r in rows}) != 1:
+            raise SystemExit(f"FATAL: rows differ in {k}")
+
+    def avg(vals):
+        return (None if any(not isinstance(v, (int, float)) for v in vals)
+                else float(np.mean(vals)))
+
+    out = {k: rows[0].get(k) for k in same + ("run", "commit", "ctl_commit",
+                                             "caveats", "units")}
+    out["meta"] = {"mean_of": [r.get("meta") for r in rows]}
+    keys = set(rows[0]["metrics"])
+    for r in rows[1:]:
+        keys &= set(r["metrics"])
+    metrics = {}
+    for k in sorted(keys):
+        rs = [r["metrics"][k] for r in rows]
+        m = {f: avg([x.get(f) for x in rs])
+             for f in ("model", "ctl", "member_minus_ctl")}
+        for f in ("obs", "bias"):
+            srcs = set(rs[0].get(f) or {})
+            m[f] = {s: avg([(x.get(f) or {}).get(s) for x in rs]) for s in srcs}
+        metrics[k] = m
+    out["metrics"] = metrics
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("run")
+    ap.add_argument("run", nargs="?")
+    ap.add_argument("--mean-of", nargs="+", default=None, metavar="ROW",
+                    help="write the equal-weight mean of these score rows")
     ap.add_argument("--ctl", nargs="+", default=None,
                     help="control run(s); paired with RUN by manifest commit")
     ap.add_argument("--window", nargs=2, type=int, metavar=("START", "END"))
     ap.add_argument("--cadence-from", nargs=3, metavar=("RUN", "A", "B"))
     ap.add_argument("--mesh", default=DEFAULT_MESH)
+    ap.add_argument("--month", type=int, default=None,
+                    help="score only this calendar month's monthly record")
+    ap.add_argument("--checkpoint-day", type=int, default=None,
+                    help="checkpoint metrics from this day (default: last)")
     ap.add_argument("--any-run-mode", action="store_true",
                     help="pair with a control of any run mode")
     ap.add_argument("--no-checkpoint", action="store_true",
@@ -820,6 +884,17 @@ def main(argv=None):
     ap.add_argument("--out", default=None)
     rb.add_clearsky_argument(ap)
     a = ap.parse_args(argv)
+    if a.mean_of:
+        res = mean_rows([json.loads(pathlib.Path(f).read_text())
+                         for f in a.mean_of])
+        txt = json.dumps(res, indent=1)
+        if a.out:
+            pathlib.Path(a.out).write_text(txt)
+        else:
+            print(txt)
+        return
+    if a.run is None:
+        ap.error("RUN is required unless --mean-of is given")
     rb.set_clearsky_reference(a.clearsky_reference)
     cad = None
     if a.cadence_from:
@@ -827,7 +902,8 @@ def main(argv=None):
                               int(a.cadence_from[2]))
     mesh = None if a.no_checkpoint else load_mesh(a.mesh)
     res = score_member(a.run, a.ctl, tuple(a.window) if a.window else None,
-                       cad, mesh, match_run_mode=not a.any_run_mode)
+                       cad, mesh, match_run_mode=not a.any_run_mode,
+                       month=a.month, ckpt_day=a.checkpoint_day)
     txt = json.dumps(res, indent=1)
     if a.out:
         pathlib.Path(a.out).write_text(txt)

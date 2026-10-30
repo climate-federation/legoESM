@@ -490,3 +490,42 @@ def test_control_must_match_run_mode_unless_overridden(ps, tmp_path):
         json.dumps({"legoESM": {"commit": "v"}}))
     with pytest.raises(SystemExit, match="n_processes"):
         ps.run_mode("nomode")
+
+
+def test_month_selection_picks_one_record(ps, tmp_path):
+    run = tmp_path / "m"
+    run.mkdir()
+    lat, lon = ps.latlon_centres(NLAT, NLON)
+    d = run / "cmor" / "Amon"
+    d.mkdir(parents=True)
+    f = np.stack([np.full((NLAT, NLON), 10.0), np.full((NLAT, NLON), 20.0)])
+    xr.Dataset({"rsut": (("time", "lat", "lon"), f)},
+               coords={"time": ("time", [15.5, 45.0], {"units": "days since 1979-01-01"}),
+                       "lat": lat, "lon": lon}).to_netcdf(
+        d / "rsut_Amon_legoESM-1-0_amip_r1i1p1f1_gr_197901-197902.nc")
+    out, months, *_ = ps.monthly_fields("m", month=2)
+    assert months == [2] and np.allclose(out["rsut"], 20.0)
+    out, months, *_ = ps.monthly_fields("m")
+    assert months == [1, 2] and np.allclose(out["rsut"], 15.0)
+    with pytest.raises(SystemExit, match="0 records of month 3"):
+        ps.monthly_fields("m", month=3)
+
+
+def test_mean_rows_averages_and_refuses_mixed(ps):
+    def row(v, ctl="c"):
+        return {"member": "m", "ctl": ctl, "physics_version": "v",
+                "ctl_physics_version": "v", "run_mode": "np1",
+                "ctl_run_mode": "np1",
+                "metrics": {"rsut@GLOBAL": {"model": v, "ctl": 1.0,
+                                            "member_minus_ctl": v - 1.0,
+                                            "obs": {"o": 2.0},
+                                            "bias": {"o": v - 2.0}},
+                            "x@GLOBAL": {"model": None, "ctl": 1.0,
+                                         "member_minus_ctl": None}}}
+    m = ps.mean_rows([row(1.0), row(2.0), row(6.0)])
+    r = m["metrics"]["rsut@GLOBAL"]
+    assert r["model"] == pytest.approx(3.0) and r["member_minus_ctl"] == pytest.approx(2.0)
+    assert r["bias"]["o"] == pytest.approx(1.0)
+    assert m["metrics"]["x@GLOBAL"]["member_minus_ctl"] is None
+    with pytest.raises(SystemExit, match="ctl"):
+        ps.mean_rows([row(1.0), row(2.0, ctl="other")])
