@@ -375,3 +375,24 @@ def test_segmented_window_matches_the_monolithic_gradient(fx):
         np.testing.assert_allclose(float(L), float(Lm), rtol=1e-12)
         assert float(jnp.abs(gm["tau"])) > 0.0
         np.testing.assert_allclose(float(g["tau"]), float(gm["tau"]), rtol=1e-9)
+
+
+def test_identity_carry_grad_keeps_forward_and_cuts_state_jacobians(fx):
+    """carry_grad='identity': forward bitwise the full rollout; the end state's
+    gradient w.r.t. the initial T is exactly the identity (no step
+    Jacobians)."""
+    _, _, exp = fx
+    static, per = ac.window_forcing(exp, N)
+    s0 = exp["state"]
+
+    def end_T(T, mode):
+        st, _ = ac.rollout(exp, s0._replace(T=s0.T.replace(data=T)),
+                           exp["phys_state"], static, per, N, carry_grad=mode)
+        return st.T.data
+    a = jax.jit(lambda T: end_T(T, "full"))(s0.T.data)
+    b = jax.jit(lambda T: end_T(T, "identity"))(s0.T.data)
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    g = jax.jit(jax.grad(lambda T: jnp.sum(end_T(T, "identity"))))(s0.T.data)
+    np.testing.assert_array_equal(np.asarray(g), np.ones_like(np.asarray(g)))
+    with pytest.raises(ValueError, match="carry_grad"):
+        ac.rollout(exp, s0, exp["phys_state"], static, per, N, carry_grad="x")

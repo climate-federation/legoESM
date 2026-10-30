@@ -180,9 +180,21 @@ def _dtype_like(new, old):
     return jax.tree_util.tree_map(cast, new, old)
 
 
+def _identity_pass(new, old, old_sg):
+    """``new + (old - sg(old))`` on floating leaves: value ``new`` exactly
+    (``old - old`` is 0), gradient identity w.r.t. ``old``."""
+    def f(n, o, osg):
+        if hasattr(n, "dtype") and jnp.issubdtype(n.dtype, jnp.floating) \
+                and hasattr(o, "dtype") and n.shape == o.shape:
+            return n + (o - osg)
+        return n
+    return jax.tree_util.tree_map(f, new, old, old_sg)
+
+
 def rollout(exp: dict, state, phys_state, static_forcing: dict, per_step: dict,
             n_steps: int, *, physics_fns=None, prefix_steps: int = 0,
-            schedule: str = "uniform", checkpoints: int | None = None):
+            schedule: str = "uniform", checkpoints: int | None = None,
+            carry_grad: str = "full"):
     """``(state, phys_state)`` after ``n_steps`` production steps from
     job-local ``exp["step0"]``.
 
@@ -197,7 +209,15 @@ def rollout(exp: dict, state, phys_state, static_forcing: dict, per_step: dict,
     through ``stop_gradient`` (pushforward: no gradient through the prefix).
     ``step0``, ``n_steps`` and ``prefix_steps`` must be multiples of the
     period.  ``per_step`` arrays are indexed by the step within the window.
+
+    ``carry_grad="identity"`` (diagnostic, forward values unchanged): each
+    step's input carry enters its physics/dynamics through ``stop_gradient``
+    and is passed on by an identity, ``x_{k+1} = f(sg(x_k)) + (x_k - sg(x_k))``,
+    so the parameter gradient is the sum of every step's direct parameter
+    sensitivity propagated without the state-to-state Jacobians.
     """
+    if carry_grad not in ("full", "identity"):
+        raise ValueError(f"rollout: unknown carry_grad {carry_grad!r}")
     from legoesm.driver.mpas_diff_step import mpas_step
     period = cadence_period(exp)
     step0 = int(exp["step0"])
@@ -219,10 +239,17 @@ def rollout(exp: dict, state, phys_state, static_forcing: dict, per_step: dict,
     def one(step_rep):
         def f(c, j):
             i, st, ps = c
-            st1, ps1, _ = mpas_step(exp, st, ps, _forcing_at(static_forcing,
-                                                             per_step, i + j),
+            if carry_grad == "identity":
+                st_in, ps_in = jax.lax.stop_gradient((st, ps))
+            else:
+                st_in, ps_in = st, ps
+            st1, ps1, _ = mpas_step(exp, st_in, ps_in,
+                                    _forcing_at(static_forcing, per_step, i + j),
                                     step_rep, target_mass, physics_fns)
-            return (i, _dtype_like(st1, st), _dtype_like(ps1, ps)), None
+            st1, ps1 = _dtype_like(st1, st), _dtype_like(ps1, ps)
+            if carry_grad == "identity":
+                st1, ps1 = _identity_pass((st1, ps1), (st, ps), (st_in, ps_in))
+            return (i, st1, ps1), None
         return f if schedule == "none" else jax.checkpoint(f, prevent_cse=False)
 
     def block(c):
@@ -335,12 +362,13 @@ class SegmentedWindow:
     """
 
     def __init__(self, exp, seg_steps, physics_fns_of, loss_of_state,
-                 schedule="uniform"):
+                 schedule="uniform", carry_grad="full"):
         self.exp, self.seg_steps = exp, int(seg_steps)
 
         def seg(raw, st, ps, static, per):
             return rollout(exp, st, ps, static, per, self.seg_steps,
-                           physics_fns=physics_fns_of(raw), schedule=schedule)
+                           physics_fns=physics_fns_of(raw), schedule=schedule,
+                           carry_grad=carry_grad)
 
         def seg_vjp(raw, st, ps, static, per, ct_st, ct_ps):
             _, f = jax.vjp(lambda r, s, p: seg(r, s, p, static, per), raw, st, ps)

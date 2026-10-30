@@ -187,7 +187,8 @@ def segmented(a, exp, tp):
         return era5_state_loss(f, td["target"], td["w"], td["var"])
     seg = cadence_period(exp)
     return SegmentedWindow(exp, seg, lambda r: physics_fns(exp, tp, r),
-                           loss_of_state, schedule=a.schedule), seg
+                           loss_of_state, schedule=a.schedule,
+                           carry_grad=a.carry_grad), seg
 
 
 def _n_seg(hours, exp, seg):
@@ -384,6 +385,9 @@ def build_parser():
                          "gradient (whole segments)")
     ap.add_argument("--schedule", default="uniform",
                     choices=("uniform", "binomial", "none"))
+    ap.add_argument("--carry-grad", default="full", choices=("full", "identity"),
+                    help="diagnostic: 'identity' cuts the state-to-state "
+                         "Jacobians (amip_calib.rollout)")
     ap.add_argument("--window-hours", type=float)
     ap.add_argument("--windows-hours", type=float, nargs="+")
     ap.add_argument("--stages", type=float, nargs="+")
