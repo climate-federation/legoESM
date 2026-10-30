@@ -169,10 +169,14 @@ def obs_fields(variables, months, lat, lon):
 
 
 # ------------------------------------------------------------- statistics
-def area_mean(field, lat, lon, region="GLOBAL"):
+def area_mean(field, lat, lon, region="GLOBAL", land=None):
     """cos-lat area mean over the region's cells that carry a value (None if
-    none do) -- ``regional_bias.region_mean`` with the finite mask."""
+    none do) -- ``regional_bias.region_mean`` with the finite mask.  With
+    ``land`` (sftlf mask), a ``regional_bias.LAND_ONLY`` region keeps land
+    cells only, as ``regional_bias`` / ``ppe_score`` score it."""
     valid = np.isfinite(field)
+    if land is not None and region in rb.LAND_ONLY:
+        valid = valid & land
     try:
         return rb.region_mean(np.where(valid, field, 0.0), lat, lon,
                               rb.REGIONS[region], valid=valid)
@@ -242,10 +246,12 @@ def triplets(run, mf, of, lat, lon, regions, out_dir):
     return png, summary
 
 
-def difference(run, ctl, mf, cf, of, lat, lon, regions, out_dir):
+def difference(run, ctl, mf, cf, of, lat, lon, regions, out_dir, land=None):
     """Control bias / run bias / run - control rows, one symmetric scale per
     variable.  All three panels use the cells where control, run AND obs
-    carry a value, so the two bias numbers describe the same area."""
+    carry a value, so the two bias numbers describe the same area.  ``land``
+    (optional sftlf mask) makes the SUMMARY means of LAND_ONLY regions
+    land-only (``area_mean``); panel titles are unchanged."""
     rows, summary = [], {}
     for var in VARS:
         if var not in mf or var not in cf:
@@ -256,9 +262,9 @@ def difference(run, ctl, mf, cf, of, lat, lon, regions, out_dir):
         both = np.isfinite(m) & np.isfinite(c) & (np.isfinite(o) if var in of else True)
         m, c, o = (np.where(both, x, np.nan) for x in (m, c, o))
         dc, dm, dd = c - o, m - o, m - c
-        summary[var] = {r: {"ctl_bias": area_mean(dc, lat, lon, r),
-                            "run_bias": area_mean(dm, lat, lon, r),
-                            "run_minus_ctl": area_mean(dd, lat, lon, r)}
+        summary[var] = {r: {"ctl_bias": area_mean(dc, lat, lon, r, land),
+                            "run_bias": area_mean(dm, lat, lon, r, land),
+                            "run_minus_ctl": area_mean(dd, lat, lon, r, land)}
                         for r in regions}
         ref, name = ref_label(var), pathlib.Path(run).name
         rows.append((var, [
