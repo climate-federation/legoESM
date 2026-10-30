@@ -267,9 +267,10 @@ def test_month_index_reader_keeps_negatives_and_scales(ps, tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------- end to end
-def _manifest(run_dir, commit, finished=True):
+def _manifest(run_dir, commit, finished=True, n_proc=4):
     (run_dir / "run_manifest.json").write_text(
-        json.dumps({"legoESM": {"commit": commit}}))
+        json.dumps({"legoESM": {"commit": commit},
+                    "reproducibility": {"n_processes": n_proc}}))
     if finished:
         (run_dir / "results.txt").write_text("done")
 
@@ -474,3 +475,18 @@ def test_regridded_grid_label_gr_is_read(ps, tmp_path):
     f.rename(d / f.name.replace("_gn_", "_gr_"))
     assert ps.rb._load_model("m", "rsut") is not None
     assert ps.wd.publishes("m", "rsut")
+
+
+def test_control_must_match_run_mode_unless_overridden(ps, tmp_path):
+    for name, n in (("m1", 1), ("c4", 4), ("c1", 1)):
+        (tmp_path / name).mkdir()
+        _manifest(tmp_path / name, "v", n_proc=n)
+    assert ps.pick_control("m1", ["c4", "c1"]) == "c1"
+    with pytest.raises(SystemExit, match="run mode np1"):
+        ps.pick_control("m1", ["c4"])
+    assert ps.pick_control("m1", ["c4"], match_run_mode=False) == "c4"
+    (tmp_path / "nomode").mkdir()
+    (tmp_path / "nomode" / "run_manifest.json").write_text(
+        json.dumps({"legoESM": {"commit": "v"}}))
+    with pytest.raises(SystemExit, match="n_processes"):
+        ps.run_mode("nomode")

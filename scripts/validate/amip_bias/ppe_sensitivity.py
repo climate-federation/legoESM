@@ -56,8 +56,11 @@ def load_points(manifest, scores_dir, mixed_out=None):
         row = json.loads(f.read_text())
         if row.get("member") != m["member"]:
             raise SystemExit(f"FATAL: {f} is the row of {row.get('member')!r}")
-        commit = row.get("physics_version")
-        ctl_commit = row.get("ctl_physics_version")
+        # the comparable unit is physics version + run mode (when recorded)
+        commit = "/".join(str(x) for x in (row.get("physics_version"),
+                                            row.get("run_mode")) if x)
+        ctl_commit = "/".join(str(x) for x in (row.get("ctl_physics_version"),
+                                                row.get("ctl_run_mode")) if x)
         if not commit or commit != ctl_commit:
             raise SystemExit(f"FATAL: {f}: member physics version {commit!r} "
                              f"vs control {ctl_commit!r}")

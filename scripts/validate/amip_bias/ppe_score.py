@@ -57,8 +57,11 @@ evidence; any other commit is its own version).  ``--ctl`` takes one or more
 candidate controls; candidates that have not finished (no ``results.txt``,
 which the driver writes at completion -- a staged control dir carries a
 copied manifest) are skipped, and the member is paired with the finished
-candidate of its own physics version; none or several -> refused.  The row
-records both commits and both physics versions.
+candidate of its own physics version AND run mode (``run_mode``: the
+manifest's process count, ``np1`` single-process/packed vs ``np4`` 4-rank);
+none or several -> refused.  ``--any-run-mode`` drops the run-mode condition
+(for a deliberate single-process-vs-MPI comparison).  The row records both
+commits, physics versions and run modes.
 
 Usage:
   ppe_score.py RUN [--ctl CTL [CTL ...]] [--window START END]
@@ -732,29 +735,45 @@ def run_commit(run):
     return c
 
 
-def pick_control(run, candidates):
-    """The FINISHED candidate control of ``run``'s physics version; FATAL
-    when none (or more than one) matches.  Unfinished candidates are skipped
-    (their manifest may be a stale copy)."""
+def run_mode(run):
+    """``np<N>`` from the manifest's ``reproducibility.n_processes``."""
+    p = pathlib.Path(rb.ROOT) / run / "run_manifest.json"
+    n = json.loads(p.read_text()).get("reproducibility", {}).get("n_processes")
+    if n is None:
+        raise SystemExit(f"FATAL: {p} has no reproducibility.n_processes")
+    return f"np{int(n)}"
+
+
+def pick_control(run, candidates, match_run_mode=True):
+    """The FINISHED candidate control of ``run``'s physics version (and run
+    mode, unless ``match_run_mode`` is False); FATAL when none (or more than
+    one) matches.  Unfinished candidates are skipped (their manifest may be a
+    stale copy)."""
     mine = physics_version(run_commit(run))
+    mode = run_mode(run) if match_run_mode else None
     done = [c for c in candidates if run_finished(c)]
     for c in candidates:
         if c not in done:
             print(f"  skipped control candidate {c}: not finished "
                   "(no results.txt)", file=sys.stderr)
-    hits = [c for c in done if physics_version(run_commit(c)) == mine]
+    hits = [c for c in done if physics_version(run_commit(c)) == mine
+            and (mode is None or run_mode(c) == mode)]
     if len(hits) != 1:
-        raise SystemExit(f"FATAL: {run} (physics version {mine}) has "
+        raise SystemExit(f"FATAL: {run} (physics version {mine}, run mode "
+                         f"{mode or 'any'}) has "
                          f"{len(hits)} matching finished controls among "
                          f"{list(candidates)}")
     return hits[0]
 
 
-def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
-    """``ctl``: one control or a list of candidates (paired by commit)."""
+def score_member(run, ctl=None, window=None, cadence=None, mesh=None,
+                 match_run_mode=True):
+    """``ctl``: one control or a list of candidates (paired by physics
+    version and, unless ``match_run_mode`` is False, run mode)."""
     commit = run_commit(run)
     if ctl is not None:
-        ctl = pick_control(run, [ctl] if isinstance(ctl, str) else list(ctl))
+        ctl = pick_control(run, [ctl] if isinstance(ctl, str) else list(ctl),
+                           match_run_mode)
     row = score_run(run, window, cadence, mesh, ref_run=ctl)
     caveats = [CAVEATS["checkpoint"], CAVEATS["goccp"], CAVEATS["maclwp"],
                CAVEATS["epoch"]]
@@ -766,6 +785,8 @@ def score_member(run, ctl=None, window=None, cadence=None, mesh=None):
            "physics_version": physics_version(commit),
            "ctl_physics_version": (None if ctl is None
                                    else physics_version(run_commit(ctl))),
+           "run_mode": run_mode(run),
+           "ctl_run_mode": None if ctl is None else run_mode(ctl),
            "caveats": caveats, "meta": row["meta"],
            "units": {"ckpt": CKPT_UNITS, "cmor": "CMOR units of each variable",
                      "ta850": "K", "ta700": "K",
@@ -792,6 +813,8 @@ def main(argv=None):
     ap.add_argument("--window", nargs=2, type=int, metavar=("START", "END"))
     ap.add_argument("--cadence-from", nargs=3, metavar=("RUN", "A", "B"))
     ap.add_argument("--mesh", default=DEFAULT_MESH)
+    ap.add_argument("--any-run-mode", action="store_true",
+                    help="pair with a control of any run mode")
     ap.add_argument("--no-checkpoint", action="store_true",
                     help="skip the checkpoint cloud metrics")
     ap.add_argument("--out", default=None)
@@ -804,7 +827,7 @@ def main(argv=None):
                               int(a.cadence_from[2]))
     mesh = None if a.no_checkpoint else load_mesh(a.mesh)
     res = score_member(a.run, a.ctl, tuple(a.window) if a.window else None,
-                       cad, mesh)
+                       cad, mesh, match_run_mode=not a.any_run_mode)
     txt = json.dumps(res, indent=1)
     if a.out:
         pathlib.Path(a.out).write_text(txt)
