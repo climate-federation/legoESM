@@ -147,9 +147,73 @@ def _load_model(run, var):
     if not fs:
         return None
     try:
-        return xr.open_dataset(fs[-1], decode_times=False)
+        d = xr.open_dataset(fs[-1], decode_times=False)
     except OSError:
         return None
+    return to_scoring_grid(d, f"{run}/{var}")
+
+
+# Every scorer (REGIONS boxes, the obs binning, the PPE mesh binning, the map
+# grid checks) is written for the 5-degree CMOR grid (36 x 72, cell centres
+# from -87.5 / 2.5).  A run that wrote a finer CMOR grid (--cmip-resolution-deg
+# 2.5, 1.25, 0.625 ...) is brought onto it by the area-weighted bin average
+# ``bin_to_model`` (a 5-degree cell is NaN unless every fine cell in it has a
+# value); any other FINER grid is refused.  Coarser grids pass unchanged, as
+# before this check existed.  The binned dataset says so in its
+# ``scoring_regrid`` attribute.
+SCORING_NLAT, SCORING_NLON = 36, 72
+
+
+def scoring_axes():
+    """Cell centres of the 5-degree scoring grid (rows S->N, lon from 0)."""
+    return (-90.0 + 5.0 * (np.arange(SCORING_NLAT) + 0.5),
+            5.0 * (np.arange(SCORING_NLON) + 0.5))
+
+
+def to_scoring_grid(d, label="dataset"):
+    """``d`` on the 5-degree scoring grid: unchanged when already on it,
+    area-weighted bin average when its grid is an integer refinement of it,
+    unchanged when coarser, FATAL for any other finer grid.  Variables with a lat or lon dimension that is not their
+    trailing (lat, lon) pair (cell bounds) are dropped."""
+    lat, lon = np.asarray(d["lat"], float), np.asarray(d["lon"], float) % 360.0
+    mlat, mlon = scoring_axes()
+    if lat.size == SCORING_NLAT and lon.size == SCORING_NLON:
+        if not (np.allclose(lat, mlat) and np.allclose(lon, mlon)):
+            raise SystemExit(f"FATAL: {label}: 36x72 grid is not the 5-degree "
+                             "scoring grid (cell centres -87.5 / 2.5)")
+        return d
+    if lat.size <= SCORING_NLAT and lon.size <= SCORING_NLON:
+        return d      # coarser grid: scored as before (no refinement to bin)
+    fy, fx = lat.size // SCORING_NLAT, lon.size // SCORING_NLON
+    ok = (fy > 1 and fx > 1 and lat.size == fy * SCORING_NLAT
+          and lon.size == fx * SCORING_NLON
+          and np.allclose(lat, -90.0 + (5.0 / fy) * (np.arange(lat.size) + 0.5))
+          and np.allclose(np.sort(lon), (5.0 / fx) * (np.arange(lon.size) + 0.5)))
+    if not ok:
+        raise SystemExit(f"FATAL: {label}: CMOR grid {lat.size}x{lon.size} is "
+                         "neither the 5-degree scoring grid nor an integer "
+                         "refinement of it -- refusing to score it")
+    out = {}
+    for name, v in d.data_vars.items():
+        if v.dims[-2:] != ("lat", "lon"):
+            if "lat" in v.dims or "lon" in v.dims:
+                continue
+            out[name] = v
+            continue
+        a = np.asarray(v, dtype=np.float64)
+        lead = a.shape[:-2]
+        flat = a.reshape((-1,) + a.shape[-2:])
+        b = np.stack([bin_to_model(x, lat, lon, mlat, mlon, label=label,
+                                   allow_gaps=True) for x in flat])
+        out[name] = xr.DataArray(b.reshape(lead + b.shape[-2:]), dims=v.dims,
+                                 attrs=v.attrs)
+    coords = {k: c for k, c in d.coords.items() if k not in ("lat", "lon")
+              and "lat" not in c.dims and "lon" not in c.dims}
+    coords.update(lat=mlat, lon=mlon)
+    res = xr.Dataset(out, coords=coords, attrs=dict(d.attrs))
+    res.attrs["scoring_regrid"] = (f"area-weighted bin {180.0 / lat.size:g} deg "
+                                   "-> 5 deg")
+    return res
 
 
 def _land_mask(run, lat, lon):
@@ -159,7 +223,7 @@ def _land_mask(run, lat, lon):
     fs = sorted(glob.glob(f"{ROOT}/{run}/cmor/fx/sftlf_fx_*.nc"))
     if not fs:
         return None
-    d = xr.open_dataset(fs[-1])
+    d = to_scoring_grid(xr.open_dataset(fs[-1]), f"{run}/sftlf")
     if not (np.allclose(np.asarray(d.lat), lat)
             and np.allclose(np.asarray(d.lon), lon)):
         raise SystemExit(f"FATAL: {run} sftlf grid differs from its Amon grid")

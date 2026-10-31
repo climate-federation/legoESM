@@ -24,15 +24,23 @@ Every number comes from an existing instrument; nothing is re-derived here.
                1 + number of included CMIP6 models whose global area-weighted
                RMS bias is smaller than legoESM's, out of N + 1.
 * maps         ``ppe_maps.triplets`` per run and ``ppe_maps.difference`` per
-               non-control run; PNGs copied to ``--figdir`` (default
-               ``<doc dir>/../figures/amip_compare``) and linked relatively.
+               non-control run, written to ``OUT/maps``; the Markdown links
+               to them there (nothing is copied into the docs tree).
+* grid         every field is scored on the 5-degree CMOR grid; a run that
+               wrote a finer grid is area-weighted-binned onto it by
+               ``regional_bias.to_scoring_grid`` and the runs table says so.
+* month        ``--month M`` refuses any run whose scored CMOR months are not
+               exactly [M], and the section states the month.
+* low_cf       needs the run's final checkpoint on ``--mesh``; a run on a
+               different MPAS level (cell count) gets n/a, stated in the table.
 
 The Markdown section sits between ``MARK_BEGIN`` / ``MARK_END`` comments in
 ``--doc``: replaced when present, appended otherwise.
 
 Usage:
   compare_runs.py --runs NAME=RUN_DIR [NAME=RUN_DIR ...] --control NAME
-                  --out DIR [--doc docs/user-guide/amip.md] [--reuse-cmip6]
+                  --out DIR [--month M] [--doc docs/user-guide/amip.md]
+                  [--reuse-cmip6]
 RUN_DIR must lie under $LEGOESM_AMIP_RUNS (regional_bias.ROOT).
 """
 from __future__ import annotations
@@ -46,7 +54,6 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 
@@ -140,6 +147,28 @@ def settings_diff(ctl_cfg, cfg):
     return changed, new, dropped
 
 
+def cmor_grid_note(run):
+    """How the run's CMOR grid reaches the 5-degree scoring grid."""
+    import xarray as xr
+    fs = sorted((pathlib.Path(rb.ROOT) / run / "cmor" / "Amon").glob(
+        "rsut_Amon_*.nc"))
+    if not fs:
+        raise SystemExit(f"FATAL: {run}: no CMOR rsut")
+    with xr.open_dataset(fs[-1], decode_times=False) as d:
+        nlat = d["lat"].size
+    if nlat == rb.SCORING_NLAT:
+        return "5 deg"
+    return f"{180.0 / nlat:g} deg, area-weighted binned to 5 deg"
+
+
+def mesh_matches(run, mesh):
+    """True when the run's MPAS level has the mesh file's cell count."""
+    g = _json(run, "experiment_config.json").get("grid", {})
+    lev = g.get("resolution")
+    return (g.get("grid_type") == "mpas" and lev is not None
+            and 10 * 4 ** int(lev) + 2 == mesh["lat"].size)
+
+
 def run_meta(run, ctl_cfg=None):
     m = _json(run, "run_manifest.json")
     cfg = _json(run, "experiment_config.json")
@@ -151,7 +180,7 @@ def run_meta(run, ctl_cfg=None):
            "start": f"{cfg.get('start_year')} day {cfg.get('start_day')}",
            "days": days, "wall_s": wall, "wall_src": src,
            "wall_per_day_s": (wall / days if wall and days else None),
-           "cfg": cfg}
+           "grid": cmor_grid_note(run), "cfg": cfg}
     if ctl_cfg is not None:
         out["changed"], out["new"], out["dropped"] = settings_diff(ctl_cfg, cfg)
     return out
@@ -169,11 +198,18 @@ def diff_text(meta):
 
 
 # ------------------------------------------------------------------ biases
-def map_biases(runs, ctl, mesh, out_dir):
-    """ppe_maps triplets + differences; returns (summary, pngs, months)."""
-    fields, grid, months = {}, None, None
+def map_biases(runs, ctl, mesh, out_dir, month=None):
+    """ppe_maps triplets + differences; returns (summary, pngs, months,
+    {name: why low_cf is missing})."""
+    fields, grid, months, no_lowcf = {}, None, None, {}
     for name, run in runs.items():
-        mf, mo, lat, lon = pm.model_fields(run, MAP_VARS, mesh)
+        use = mesh if mesh is not None and mesh_matches(run, mesh) else None
+        if use is None:
+            no_lowcf[name] = "n/a: MPAS level differs from the mesh file"
+        mf, mo, lat, lon = pm.model_fields(run, MAP_VARS, use)
+        if month is not None and mo != [month]:
+            raise SystemExit(f"FATAL: {name} CMOR covers months {mo}; "
+                             f"--month {month} scores only [{month}]")
         if months is not None and mo != months:
             raise SystemExit(f"FATAL: {name} covers months {mo}, not {months}")
         if grid is not None and not (np.allclose(lat, grid[0])
@@ -195,7 +231,7 @@ def map_biases(runs, ctl, mesh, out_dir):
                                lat, lon, regions, out_dir, land=land)
         pngs.append(png)
         summary[name] = s
-    return summary, pngs, months
+    return summary, pngs, months, no_lowcf
 
 
 def clear_biases(runs, ctl):
@@ -242,17 +278,22 @@ def bias_rows(summary, names, region):
 # ------------------------------------------------------------- CMIP6 ranks
 def cmip6_csv(run, out_dir, reuse=False):
     """Path of cmip6_ensemble_bias.py's CSV for ``run`` (runs it unless
-    ``reuse`` and the CSV exists)."""
+    ``reuse`` and the CSV exists).  The script names its files after
+    ``--run``, so it is called with the run's basename and
+    LEGOESM_AMIP_RUNS = the run's parent directory."""
     out_dir = pathlib.Path(out_dir)
-    path = out_dir / f"cmip6_rms_{run}.csv"
+    full = pathlib.Path(rb.ROOT) / run
+    base = full.name
+    path = out_dir / f"cmip6_rms_{base}.csv"
     if reuse and path.exists():
         print(f"  reused {path}")
         return path
     out_dir.mkdir(parents=True, exist_ok=True)
-    log = out_dir / f"log_{pathlib.Path(run).name}.txt"
+    log = out_dir / f"log_{base}.txt"
+    env = dict(os.environ, LEGOESM_AMIP_RUNS=str(full.parent))
     with open(log, "w") as fh:
-        rc = subprocess.run([sys.executable, str(CMIP6_SCRIPT), "--run", run,
-                             "--out", str(out_dir)], stdout=fh,
+        rc = subprocess.run([sys.executable, str(CMIP6_SCRIPT), "--run", base,
+                             "--out", str(out_dir)], stdout=fh, env=env,
                             stderr=subprocess.STDOUT).returncode
     if rc != 0 or not path.exists():
         raise SystemExit(f"FATAL: cmip6_ensemble_bias.py failed for {run} "
@@ -295,13 +336,14 @@ def md_table(head, rows):
 def tables(metas, ctl, summary, ranks):
     names = [n for n in metas if n != ctl]
     run_head = ["run", "commit", "start / days", "wall s per sim day",
-                "settings differing from control"]
+                "CMOR grid scored", "settings differing from control"]
     run_rows = []
     for n, m in metas.items():
         w = m["wall_per_day_s"]
         run_rows.append([n + (" (control)" if n == ctl else ""), m["commit"],
                          f"{m['start']} / {m['days']}",
-                         "n/a" if w is None else f"{w:.0f}", diff_text(m)])
+                         "n/a" if w is None else f"{w:.0f}",
+                         m.get("grid", "5 deg"), diff_text(m)])
     bias_head = ["variable", f"{ctl} bias"]
     for n in names:
         bias_head += [f"{n} bias", f"{n} - {ctl}"]
@@ -334,12 +376,16 @@ NOTES = (
 )
 
 
-def markdown(tab, ctl, months, figs, doc_dir, date, clear_label):
+def markdown(tab, ctl, months, figs, date, clear_label, report=None,
+             extra=()):
     out = [MARK_BEGIN,
            f"## Test-run comparison (generated {date} by compare_runs.py; "
            "do not edit by hand)", "",
-           f"Control: `{ctl}`; months {months}; {clear_label}.", ""]
-    out += [f"- {n}" for n in NOTES] + [""]
+           f"Control: `{ctl}`; scored calendar month(s) {months} only; "
+           f"{clear_label}.", ""]
+    if report:
+        out += [f"Full report (HTML, all figures): `{report}`", ""]
+    out += [f"- {n}" for n in NOTES + tuple(extra)] + [""]
     out += ["### Runs", "", md_table(*tab["runs"]), "",
             "### Global biases", "", md_table(tab["bias_head"],
                                               tab["bias"]["GLOBAL"]), "",
@@ -351,8 +397,7 @@ def markdown(tab, ctl, months, figs, doc_dir, date, clear_label):
     out += ["</details>", "", "### CMIP6 AMIP ranks (global RMS bias)", "",
             md_table(*tab["ranks"]), "", "### Maps", ""]
     for f in figs:
-        rel = os.path.relpath(f, doc_dir)
-        out.append(f"- [{pathlib.Path(f).name}]({rel})")
+        out.append(f"- [{pathlib.Path(f).name}]({f})")
     out += ["", MARK_END]
     return "\n".join(out) + "\n"
 
@@ -370,12 +415,12 @@ def insert_section(doc_text, section):
     return doc_text + sep + section
 
 
-def html_page(tab, ctl, months, pngs, date, clear_label):
+def html_page(tab, ctl, months, pngs, date, clear_label, extra=()):
     t = pr_._table
     parts = [f"<h1>legoESM AMIP test-run comparison</h1><p>generated {date} "
              f"by compare_runs.py; control {html.escape(ctl)}; months "
              f"{months}; {html.escape(clear_label)}</p>"]
-    parts += [f"<p>{html.escape(n)}</p>" for n in NOTES]
+    parts += [f"<p>{html.escape(n)}</p>" for n in NOTES + tuple(extra)]
     parts += ["<h2>Runs</h2>", t(*tab["runs"]),
               "<h2>Biases</h2>"]
     for r, br in tab["bias"].items():
@@ -396,12 +441,12 @@ def main(argv=None):
     ap.add_argument("--control", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--doc", default=None)
-    ap.add_argument("--figdir", default=None,
-                    help="where the PNGs are copied for --doc (default "
-                         "<doc dir>/../figures/amip_compare)")
+    ap.add_argument("--month", type=int, default=None,
+                    help="refuse runs whose CMOR months are not exactly [M]")
     ap.add_argument("--mesh", default=ps.DEFAULT_MESH)
     ap.add_argument("--reuse-cmip6", action="store_true",
-                    help="use an existing cmip6_rms_<run>.csv in OUT/cmip6")
+                    help="use an existing cmip6_rms_<run basename>.csv in "
+                         "OUT/cmip6/<NAME>")
     rb.add_clearsky_argument(ap)
     a = ap.parse_args(argv)
     rb.set_clearsky_reference(a.clearsky_reference)
@@ -416,20 +461,23 @@ def main(argv=None):
     metas = {n: run_meta(r, None if n == a.control else ctl_cfg)
              for n, r in runs.items()}
     mesh = ps.load_mesh(a.mesh)
-    summary, map_pngs, months = map_biases(runs, a.control, mesh, out / "maps")
+    summary, map_pngs, months, no_lowcf = map_biases(
+        runs, a.control, mesh, out / "maps", a.month)
+    extra = tuple(f"low_cf for {n}: {why}." for n, why in no_lowcf.items())
     for n, s in clear_biases(runs, a.control).items():
         summary[n].update(s)
     ranks, rank_pngs = {}, []
     for n, r in runs.items():
-        ranks[n] = parse_ranks(cmip6_csv(r, out / "cmip6", a.reuse_cmip6))
-        p = out / "cmip6" / f"cmip6_rms_rank_{r}.png"
+        csv_path = cmip6_csv(r, out / "cmip6" / n, a.reuse_cmip6)
+        ranks[n] = parse_ranks(csv_path)
+        p = csv_path.parent / f"cmip6_rms_rank_{pathlib.Path(r).name}.png"
         if p.exists():
             rank_pngs.append(p)
     tab = tables(metas, a.control, summary, ranks)
     date = datetime.date.today().isoformat()
     label = rb.clearsky_label()
     page = html_page(tab, a.control, months, map_pngs + rank_pngs,
-                     date, label)
+                     date, label, extra)
     (out / "report.html").write_text(page)
     (out / "summary.json").write_text(json.dumps(
         {"runs": {n: {k: v for k, v in m.items() if k != "cfg"}
@@ -439,17 +487,11 @@ def main(argv=None):
     print(f"  wrote {out / 'report.html'} ({len(page) / 1e6:.1f} MB)")
     if a.doc:
         doc = pathlib.Path(a.doc)
-        figdir = (pathlib.Path(a.figdir) if a.figdir
-                  else doc.parent.parent / "figures" / "amip_compare")
-        figdir.mkdir(parents=True, exist_ok=True)
-        figs = []
-        for p in map_pngs:
-            dst = figdir / pathlib.Path(p).name
-            shutil.copyfile(p, dst)
-            figs.append(dst)
-        sec = markdown(tab, a.control, months, figs, doc.parent, date, label)
+        figs = [pathlib.Path(p).resolve() for p in map_pngs]
+        sec = markdown(tab, a.control, months, figs, date, label,
+                       report=(out / "report.html").resolve(), extra=extra)
         doc.write_text(insert_section(doc.read_text(), sec))
-        print(f"  wrote section into {doc}; {len(figs)} PNGs in {figdir}")
+        print(f"  wrote section into {doc}")
     return 0
 
 

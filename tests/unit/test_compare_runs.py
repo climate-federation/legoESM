@@ -11,9 +11,10 @@ import importlib.util
 import json
 import pathlib
 
+import numpy as np
 import pytest
 
-pytest.importorskip("xarray")            # regional_bias imports it
+xr = pytest.importorskip("xarray")       # regional_bias imports it
 
 _P = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "validate"
       / "amip_bias" / "compare_runs.py")
@@ -28,9 +29,22 @@ def cr(tmp_path, monkeypatch):
     return mod
 
 
-def _run(root, name, cfg, commit="0123456789abcdef", wall=None, slurm=None):
+def _rsut(d, nlat=36, nlon=72, value=None):
+    lat = -90.0 + (180.0 / nlat) * (np.arange(nlat) + 0.5)
+    lon = (360.0 / nlon) * (np.arange(nlon) + 0.5)
+    v = (np.zeros((1, nlat, nlon)) if value is None else value)
+    a = d / "cmor" / "Amon"
+    a.mkdir(parents=True, exist_ok=True)
+    xr.Dataset({"rsut": (("time", "lat", "lon"), v)},
+               coords={"time": [15.5], "lat": lat, "lon": lon}).to_netcdf(
+        a / "rsut_Amon_legoESM-1-0_amip_r1i1p1f1_gr_197901-197901.nc")
+
+
+def _run(root, name, cfg, commit="0123456789abcdef", wall=None, slurm=None,
+         nlat=36):
     d = root / name
     d.mkdir()
+    _rsut(d, nlat, 2 * nlat)
     (d / "run_manifest.json").write_text(json.dumps(
         {"legoESM": {"commit": commit}, "reproducibility": {"git_dirty": False}}))
     (d / "experiment_config.json").write_text(json.dumps(cfg))
@@ -66,7 +80,7 @@ def test_run_rows_and_settings_diff(cr, tmp_path):
     _run(tmp_path, "ctl", BASE, wall=3000.0)
     arm = dict(BASE, zm_alfa=0.2, output={"output_dir": "/b"},
                dycore={"adv": "fct", "sharp": 8.0})
-    _run(tmp_path, "arm", arm, commit="fedcba9876543210",
+    _run(tmp_path, "arm", arm, commit="fedcba9876543210", nlat=72,
          slurm="x\n[a] exit=0 wall=100s\n[a] exit=0 wall=6000s\n")
     ctl = cr.run_meta("ctl")
     m = cr.run_meta("arm", BASE)
@@ -75,6 +89,8 @@ def test_run_rows_and_settings_diff(cr, tmp_path):
     assert m["commit"] == "fedcba9876"
     assert m["wall_src"] == "slurm wall=" and m["wall_per_day_s"] == 200.0
     assert m["start"] == "1979 day 0.0" and m["days"] == 30
+    assert ctl["grid"] == "5 deg"
+    assert m["grid"] == "2.5 deg, area-weighted binned to 5 deg"
     assert m["changed"] == [("dycore.adv", "upwind", "fct"),
                             ("zm_alfa", 0.1, 0.2)]
     assert m["new"] == [("dycore.sharp", 8.0)] and m["dropped"] == []
@@ -89,8 +105,8 @@ def test_run_rows_and_settings_diff(cr, tmp_path):
                     {"ctl": {"rsut": (3, 40, 9.0)},
                      "arm": {"rsut": (2, 40, 8.0)}})
     head, rows = tab["runs"]
-    assert rows[0][:4] == ["ctl (control)", "0123456789", "1979 day 0.0 / 30",
-                           "100"]
+    assert rows[0][:5] == ["ctl (control)", "0123456789", "1979 day 0.0 / 30",
+                           "100", "5 deg"]
     assert rows[1][3] == "200"
     assert tab["bias_head"] == ["variable", "ctl bias", "arm bias", "arm - ctl"]
     assert tab["bias"]["GLOBAL"] == [["rsut", "+1", "+0.5", "-0.5"],
@@ -125,12 +141,12 @@ def test_markdown_marker_replacement_idempotent(cr, tmp_path):
     tab = {"runs": (["run"], [["ctl"]]), "bias_head": ["variable", "ctl bias"],
            "bias": {r: [["rsut", "+1"]] for r in cr.rb.REGIONS},
            "ranks": (["run", "rsut"], [["ctl", "1 of 2"]])}
-    doc_dir = tmp_path / "docs" / "user-guide"
-    fig = tmp_path / "docs" / "figures" / "amip_compare" / "maps_ctl.png"
-    sec = cr.markdown(tab, "ctl", [1], [fig], doc_dir, "2026-10-30",
-                      "clear-sky ref: total-region")
+    fig = tmp_path / "out" / "maps" / "maps_ctl.png"
+    sec = cr.markdown(tab, "ctl", [1], [fig], "2026-10-30",
+                      "clear-sky ref: total-region",
+                      report=tmp_path / "out" / "report.html")
     assert "## Test-run comparison (generated 2026-10-30 by compare_runs.py" in sec
-    assert "(../figures/amip_compare/maps_ctl.png)" in sec
+    assert f"({fig})" in sec and "scored calendar month(s) [1] only" in sec
     doc = "# AMIP\n\ntext\n"
     once = cr.insert_section(doc, sec)
     assert once.startswith(doc) and once.count(cr.MARK_BEGIN) == 1
@@ -142,3 +158,34 @@ def test_markdown_marker_replacement_idempotent(cr, tmp_path):
     assert "| rsut | +1 |" not in twice and twice.endswith("## Later section\n")
     with pytest.raises(SystemExit):
         cr.insert_section(cr.MARK_BEGIN + "\n", sec)
+
+
+def test_scoring_grid_bins_finer_and_refuses_odd(cr, tmp_path):
+    # 2.5 deg field = latitude row index; each 5-deg cell is the cos-lat
+    # weighted mean of its two rows (lon pairs identical)
+    lat = -90.0 + 2.5 * (np.arange(72) + 0.5)
+    v = np.broadcast_to(np.arange(72.0)[:, None], (72, 144))[None].copy()
+    _rsut(tmp_path / "r", 72, 144, v)
+    d = cr.rb._load_model("r", "rsut")
+    assert d.attrs["scoring_regrid"] == "area-weighted bin 2.5 deg -> 5 deg"
+    assert d["rsut"].shape == (1, 36, 72)
+    w = np.cos(np.deg2rad(lat)).reshape(36, 2)
+    want = (np.arange(72.0).reshape(36, 2) * w).sum(1) / w.sum(1)
+    np.testing.assert_allclose(np.asarray(d["rsut"])[0, :, 0], want, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(d.lat), cr.rb.scoring_axes()[0])
+    # 5-deg file passes through unchanged
+    _rsut(tmp_path / "f", 36, 72)
+    assert "scoring_regrid" not in cr.rb._load_model("f", "rsut").attrs
+    # a grid that is not an integer refinement is refused, not mis-scored
+    _rsut(tmp_path / "bad", 48, 96)
+    with pytest.raises(SystemExit, match="refusing to score"):
+        cr.rb._load_model("bad", "rsut")
+
+
+def test_month_restriction_refuses_other_months(cr, tmp_path, monkeypatch):
+    lat, lon = cr.rb.scoring_axes()
+    monkeypatch.setattr(cr.pm, "model_fields",
+                        lambda run, v, mesh: ({}, [1, 2], lat, lon))
+    monkeypatch.setattr(cr, "mesh_matches", lambda run, mesh: False)
+    with pytest.raises(SystemExit, match="scores only"):
+        cr.map_biases({"c": "c"}, "c", None, tmp_path, month=1)
