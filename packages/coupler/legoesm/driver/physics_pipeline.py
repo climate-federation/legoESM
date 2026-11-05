@@ -4779,6 +4779,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_autocon_fact", None)),
         ("morrison_accre_enhan_fact", "accre_enhan_fact",
          getattr(config, "morrison_accre_enhan_fact", None)),
+        ("morrison_mg2_berg_eff_factor", "mg2_berg_eff_factor",
+         getattr(config, "morrison_mg2_berg_eff_factor", None)),
         ("morrison_mg2_drop_readjust_log_width", "mg2_drop_readjust_log_width",
          getattr(config, "morrison_mg2_drop_readjust_log_width", None)),
         ("morrison_mg2_drop_early_reset_log_width", "mg2_drop_early_reset_log_width",

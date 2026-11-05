@@ -2731,6 +2731,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Multiplier on kk2000 accretion of cloud by "
                              "rain (MG2 accre_enhan; 1.0 = unscaled). "
                              "kk2000 only.")
+    parser.add_argument("--morrison-mg2-berg-eff-factor", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_berg_eff_factor"],
+                        dest="morrison_mg2_berg_eff_factor",
+                        help="CAM MG2 micro_mg_berg_eff_factor: multiplier on "
+                             "both MG2 Bergeron transfers (1.0 = CAM6). "
+                             "MG2 path only.")
     parser.add_argument("--morrison-mg2-drop-readjust-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
                             "morrison_mg2_drop_readjust_log_width"],
@@ -3789,6 +3796,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_autocon_fact=args.morrison_autocon_fact,
         morrison_ice_snow_d_auto=args.morrison_ice_snow_d_auto,
         morrison_accre_enhan_fact=args.morrison_accre_enhan_fact,
+        morrison_mg2_berg_eff_factor=args.morrison_mg2_berg_eff_factor,
         morrison_mg2_drop_readjust_log_width=args.morrison_mg2_drop_readjust_log_width,
         morrison_mg2_drop_early_reset_log_width=args.morrison_mg2_drop_early_reset_log_width,
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,

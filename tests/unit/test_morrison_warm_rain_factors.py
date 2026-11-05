@@ -101,6 +101,9 @@ def test_factor_reaches_the_threaded_scheme_config():
         ExperimentConfig(microphysics="morrison", morrison_autocon_fact=0.25,
                          morrison_accre_enhan_fact=2.0), "morrison", base)
     assert (cfg.autocon_fact, cfg.accre_enhan_fact) == (0.25, 2.0)
+    assert thread_morrison_scalars(
+        ExperimentConfig(microphysics="morrison", morrison_mg2_berg_eff_factor=0.5),
+        "morrison", base).mg2_berg_eff_factor == 0.5
     (b1, _, _), (b2, _, _) = _morrison_budget(base), _morrison_budget(cfg)
     assert float(jnp.min(-b1["autoconversion"])) > 0.0
     # APPLIED terms carry the donor clamp, whose scale moves with the total
@@ -201,6 +204,13 @@ def test_validate_strict_refuses_inert_or_foreign_use():
     assert d["morrison_autocon_fact"] == m.autocon_fact == 1.0
     assert d["morrison_accre_enhan_fact"] == m.accre_enhan_fact == 1.0
     assert d["morrison_warm_rain_scheme"] is m.warm_rain_scheme is None
+    assert d["morrison_mg2_berg_eff_factor"] == m.mg2_berg_eff_factor == 1.0
+    with pytest.raises(ValueError, match="requires morrison_warm_rain_incloud"):
+        ExperimentConfig(microphysics="morrison",
+                         morrison_mg2_berg_eff_factor=0.5).validate_strict()
+    with pytest.raises(ValueError, match="outside MorrisonConfig spec"):
+        ExperimentConfig(microphysics="morrison", morrison_warm_rain_incloud=True,
+                         morrison_mg2_berg_eff_factor=2.0).validate_strict()
 
 
 def test_cli_round_trip_and_production_deck_selects_the_mg2_law():
@@ -214,7 +224,9 @@ def test_cli_round_trip_and_production_deck_selects_the_mg2_law():
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--microphysics", "morrison",
         "--morrison-autocon-fact", "0.3", "--morrison-accre-enhan-fact", "1.5",
-        "--morrison-warm-rain-scheme", "kk2000"]), parser))
+        "--morrison-warm-rain-scheme", "kk2000",
+        "--morrison-mg2-berg-eff-factor", "0.6"]), parser))
+    assert cfg.morrison_mg2_berg_eff_factor == 0.6
     assert (cfg.morrison_autocon_fact, cfg.morrison_accre_enhan_fact,
             cfg.morrison_warm_rain_scheme) == (0.3, 1.5, "kk2000")
     keys = load_yaml_config(_AMIP / "amip_production.yaml", build_arg_parser())

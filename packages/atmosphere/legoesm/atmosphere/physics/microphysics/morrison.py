@@ -1286,7 +1286,7 @@ def morrison_microphysics(
     # The legacy "bergeron_heuristic" over-glaciates (~50× faster than the
     # deposition physics supports). M2, iter-13.
     if mg2_snow:
-        bergeron = _berg
+        bergeron = _berg * config.mg2_berg_eff_factor
     elif config.wbf_scheme == "emergent":
         bergeron = jnp.zeros_like(q_c)
     elif config.wbf_scheme == "bergeron_heuristic":
@@ -1359,7 +1359,7 @@ def morrison_microphysics(
     #     1527-1531): cloud liquid -> snow, grid = bergs*lcldm (:1894).
     if mg2_snow and config.do_snow_deposition:
         bergs = mg2_bergeron_snow(T, q_c_ic, q_sic, q_sat_mg2, q_sat_i_mg2, eps_s,
-                                  RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness) * cf_eff
+                                  RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness) * cf_eff * config.mg2_berg_eff_factor
     else:
         bergs = jnp.zeros_like(q_c)
 
