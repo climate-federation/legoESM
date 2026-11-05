@@ -2947,6 +2947,9 @@ class ExperimentConfig(NamedTuple):
     # Off = one albedo for the whole spectrum.  Needs radiation="rrtmg",
     # land_canopy_two_stream_albedo and sea_ice_albedo_scheme="snow_ponds".
     surface_albedo_by_band: bool = False
+    # MorrisonConfig.mg2_berg_eff_factor = CAM micro_mg_berg_eff_factor; read
+    # only on the MG2 snow path (needs morrison_warm_rain_incloud).
+    morrison_mg2_berg_eff_factor: float = 1.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6192,6 +6195,7 @@ class ExperimentConfig(NamedTuple):
             ("morrison_ice_nuc_radius", 5.0e-7, 3.0e-5),
             ("morrison_autocon_fact", 0.1, 20.0),
             ("morrison_accre_enhan_fact", 0.1, 10.0),
+            ("morrison_mg2_berg_eff_factor", 0.0, 1.5),
         ):
             _v = getattr(self, _f)
             if _v is None and _f == "morrison_ice_snow_d_auto":
@@ -6228,6 +6232,14 @@ class ExperimentConfig(NamedTuple):
                 "morrison_hom_ice_nuc_N override requires "
                 "homogeneous_ice_nucleation=True — the leaf is consumed only "
                 "by the hom-nucleation branch and would be silently inert.")
+        # ponytail: checks the in-cloud warm-rain switch only; the MG2 snow
+        # path also needs a prognostic snow number, known only from the state.
+        if ("morrison_mg2_berg_eff_factor" in _morrison_touched
+                and not self.morrison_warm_rain_incloud):
+            raise ValueError(
+                "morrison_mg2_berg_eff_factor override requires "
+                "morrison_warm_rain_incloud=True (MG2 path); elsewhere it "
+                "would be silently inert.")
         _wrs = ("kk2000", "kk2000_cam6", "seifert_beheng",
                 "seifert_beheng_sb2001")
         if self.morrison_warm_rain_scheme not in (None, *_wrs):
