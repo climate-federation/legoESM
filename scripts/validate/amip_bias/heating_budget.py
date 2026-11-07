@@ -445,6 +445,9 @@ def main(argv=None):
     ap.add_argument("--target", type=float, default=None,
                     help="rlutcs model-minus-obs error to be explained [W/m2]")
     ap.add_argument("--n-times", type=int, default=8)
+    ap.add_argument("--capture-step", type=int, default=0,
+                    help="capture the state after this many real model steps "
+                         "past the checkpoint (another time of day); 0 = first step")
     args = ap.parse_args(argv)
     t0 = time.time()
     out_dir = Path(args.out or (H.ROOT / "_tools" / "heating_budget"))
@@ -510,9 +513,18 @@ def main(argv=None):
         return real_make_physics(config, *a, **kw)
     cap: dict = {}
 
+    real_step = MPASPrimitiveEquationModel.step
+    n_calls = [0]
+
     def spy_step(self, state, dt, physics_fn=None, forcing=None, phys_state=None):
+        # --capture-step k: let the driver take k real steps first, so the
+        # captured state sits at another time of day (k*dt after the checkpoint).
+        if n_calls[0] < args.capture_step:
+            n_calls[0] += 1
+            return real_step(self, state, dt, physics_fn=physics_fn, forcing=forcing,
+                             phys_state=phys_state)
         cap.update(model=self, state=state, dt=dt, physics_fn=physics_fn,
-                   forcing=forcing, phys_state=phys_state)
+                   forcing=forcing, phys_state=phys_state, step=n_calls[0])
         raise H._Captured()
     combined.make_physics = spy_make_physics
     MPASPrimitiveEquationModel.step = spy_step
@@ -531,7 +543,8 @@ def main(argv=None):
     model, state, DT = cap["model"], cap["state"], float(cap["dt"])
     forcing, phys_state = cap["forcing"], cap["phys_state"]
     mesh, sig = model.mesh, model.sigma_coord
-    print(f"captured dt={DT} builds={len(builds)} ({time.time() - t0:.0f}s)", flush=True)
+    print(f"captured dt={DT} builds={len(builds)} at step {cap.get('step', 0)} "
+          f"({time.time() - t0:.0f}s)", flush=True)
 
     pf_full = real_make_physics(phys_cfg, *pargs, **pkw)
     T0 = np.asarray(state.T.data, dtype=np.float64)
