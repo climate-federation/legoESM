@@ -460,6 +460,11 @@ def main(argv=None):
         MPASPrimitiveEquationModel)
 
     rec: dict[str, np.ndarray] = {}
+    # Every eager call, in order: the CAM6 macro/micro sub-cycle calls the
+    # sub-stepped modules (CLUBB turbulence, microphysics) cld_macmic_num_steps
+    # times per step on the advancing sub-state, each weighted 1/N.
+    rec_calls: dict[str, list] = {}
+    rec_callers: dict[str, set] = {}
     fns: dict = {}
     rad_calls: list = []
 
@@ -474,6 +479,9 @@ def main(argv=None):
                 t = res if hasattr(res, "dT_dt") else res[0]   # tendencies are NamedTuples
                 if not isinstance(t.dT_dt.data, jax.core.Tracer):   # setup traces under jit
                     rec[name] = np.asarray(t.dT_dt.data, dtype=np.float64)
+                    rec_calls.setdefault(name, []).append(rec[name])
+                    import inspect
+                    rec_callers.setdefault(name, set()).add(inspect.stack()[2].function)
                 return res
             fns[name] = wrapped
             return wrapped
@@ -577,11 +585,18 @@ def main(argv=None):
             print("  " + " ".join(f"{pp[k]:6.1f}:{prof[k]:+6.2f}" for k in range(min(14, prof.size))))
         return 0
     rec.clear()
+    rec_calls.clear()
+    rec_callers.clear()
     pf_full(state, mesh, sig, phys_state=phys_state, forcing=forcing)
+    for _k, _v in rec_calls.items():
+        print(f"  module {_k}: {len(_v)} eager call(s) from {sorted(rec_callers[_k])}; "
+              f"max|dT/dt| per call {[f'{np.abs(a).max() * 86400:.2f}' for a in _v]} K/day")
     missing = [m for m in MODULES if m not in rec]
     if missing:
         raise SystemExit(f"modules never called: {missing}")
-    phys = {k: v.reshape(T0.shape) for k, v in rec.items()}
+    # Sub-stepped modules: the step applies the mean of their N calls (each
+    # weighted 1/N); a once-per-step module has one call, so the mean is itself.
+    phys = {k: np.mean(rec_calls[k], axis=0).reshape(T0.shape) for k in rec}
     print(f"physics eager ({time.time() - t0:.0f}s)", flush=True)
 
     target_mass = model._target_mass
