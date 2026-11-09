@@ -640,6 +640,7 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
             # step 1; the spectral filter damps the vor/div cascade that
             # otherwise NaNs the rollout by 72 h).
             clip_q=True,
+            clip_q_width_kg_kg=float(spec_cfg.sfno_clip_q_width_kg_kg),
             spectral_filter_strength=(
                 pe_config.spectral_filter_strength if sf_override is None
                 else float(sf_override)),

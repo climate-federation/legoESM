@@ -4,7 +4,8 @@
 Multi-node data-parallel: one MPI rank per GPU, each rank trains the SAME
 replicated model on a distinct ERA5 shard; gradients are averaged across ranks
 each step via ``legoesm.training.data_parallel`` (mpi4jax ``global_sum_mpi``).
-Supports both modes (``--mode physics|neural_gcm``) at 0.7 deg lat-lon.
+Modes ``--mode physics|neural_gcm|sfno_full``; ``sfno_full`` (an SFNO
+replacing the whole atmosphere, 6 h steps) runs on the spectral core only.
 
 Launch: ``scripts/cluster/{derecho/train_wb.pbs, levante/train_wb.slurm}``.
 Single-process (no MPI) also works (num_processes == 1 -> the serial path), for a
@@ -20,7 +21,7 @@ import argparse
 import os as _os
 from typing import NamedTuple
 
-VALID_MODES = ("physics", "neural_gcm")
+VALID_MODES = ("physics", "neural_gcm", "sfno_full")
 # Historical CLI defaults, now the LAST fallback behind the campaign YAML
 # (single source: parser help, resolver and tests all read these).
 _DEFAULT_LR = 3.0e-4
@@ -851,6 +852,11 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
                          f"{a.checkpoint_every_steps}")
     if a.adjoint_steps < 0:
         raise SystemExit(f"--adjoint-steps must be >= 0, got {a.adjoint_steps}")
+    if a.adjoint_steps and a.mode == "sfno_full":
+        raise SystemExit("--adjoint-steps (truncated adjoint) is not supported "
+                         "for --mode sfno_full; drop it and use the default "
+                         "full backprop, which recomputes every step "
+                         "(checkpointed).")
     if a.probe_scenes is not None and a.probe_scenes < 1:
         raise SystemExit(f"--probe-scenes must be >= 1, got {a.probe_scenes}")
     if a.column_devices < 0:
@@ -1613,6 +1619,18 @@ def _main(argv=None):
         log.info("training samples agree across processes (largest relative "
                  "difference %.3g)", _rel)
 
+    # sfno_full: the state channels' z-score stats, from every rank's training
+    # initial states, saved in --out; a resumed run reuses the saved file.
+    if cfg.mode == "sfno_full":
+        from legoesm.training.scale_build import wb_sfno_full_norm_stats
+        make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
+            local, grid, sigma, cfg.out_dir,
+            resuming=bool(start_epoch > 0 or start_step > 0),
+            rank=rank, nproc=nproc))
+        log.info("sfno_full: norm stats %s (%s)",
+                 "reused" if (start_epoch > 0 or start_step > 0) else "computed",
+                 _os.path.join(cfg.out_dir, "norm_stats.npz"))
+
     # --- NO INERT PARAMETERS: freeze what this configuration cannot reach ---
     # Unselected families' knobs, the option-unread spec fields and (ERA5
     # fluxes) the surface knobs are already OUT of the differentiated tree,
@@ -2077,6 +2095,10 @@ def _main(argv=None):
             make_lr_schedule(_train_cfg), optimizer_name=cfg.optimizer,
             num_processes=nproc,
             place=jax.device_put if column_mesh is None else place_sample,
+            # Elements zero by construction (sfno_full: the m = 0 imaginary
+            # spectral weights); None for every other mode.
+            excluded=(make_run_seg.gate_excluded(arr)
+                      if hasattr(make_run_seg, "gate_excluded") else None),
             log=log)
         if column_mesh is None:
             arr, opt_state = jax.device_put((arr, opt_state))

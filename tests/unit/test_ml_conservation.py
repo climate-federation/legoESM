@@ -125,7 +125,7 @@ class TestCorrectMoisture:
 class TestClipHumidity:
     def test_clips_negative_only(self):
         q = jnp.array([-1.0, -1e-9, 0.0, 1e-4, 5.0])
-        clipped = clip_humidity(q)
+        clipped = clip_humidity(q, width_kg_kg=0.0)
         assert jnp.all(clipped >= 0.0)
         # Non-negative entries are untouched.
         assert clipped[2] == 0.0

@@ -303,6 +303,9 @@ def _build_spectral_config(cfg: dict[str, Any]):
         sfno_mlp_expansion=sfno_mlp_expansion,
         sfno_dropout=sfno_dropout,
         sfno_history_steps=int(cfg.get("sfno_history_steps", 0)),
+        sfno_clip_q_width_kg_kg=float(cfg.get(
+            "sfno_clip_q_width_kg_kg",
+            NeuralGCMSpectralConfig._field_defaults["sfno_clip_q_width_kg_kg"])),
         crps_finetune_epochs=crps_ft_epochs,
         crps_ensemble_size=crps_ensemble_size,
         muon_lr_scale=float(cfg.get("muon_lr_scale", 1.0)),
@@ -921,6 +924,7 @@ def _evaluate_variant(
             # WB2 evaluator already read these off pe_config; this lane was
             # missed, so it scored a different model from the one trained.
             clip_q=True,
+            clip_q_width_kg_kg=float(spec_cfg.sfno_clip_q_width_kg_kg),
             spectral_filter_strength=(
                 spec_cfg.pe_config.spectral_filter_strength),
             spectral_filter_order=spec_cfg.pe_config.spectral_filter_order,

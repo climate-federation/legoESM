@@ -106,11 +106,12 @@ SFC_FLUX_STEP_UNIFIED_KEYS = (
     "sfc_shflx_override", "sfc_lhflx_override",
     "sfc_sw_up", "sfc_lw_up",
 )
-_NORM_SFC_FLUX_W_M2 = 100.0  # coeff-ok: input normalisation to O(1)
-_NORM_SFC_STRESS_PA = 0.1  # coeff-ok: input normalisation to O(1)
+# Public: the WB sfno_full mode scales its ERA5 flux inputs by the same two.
+NORM_SFC_FLUX_W_M2 = 100.0  # coeff-ok: input normalisation to O(1)
+NORM_SFC_STRESS_PA = 0.1  # coeff-ok: input normalisation to O(1)
 _M_PER_KM = 1000.0  # coeff-ok: unit conversion, metres per kilometre
-SFC_FLUX_INPUT_NORMS = ((_NORM_SFC_STRESS_PA, _NORM_SFC_STRESS_PA)
-                        + (_NORM_SFC_FLUX_W_M2,) * 4)
+SFC_FLUX_INPUT_NORMS = ((NORM_SFC_STRESS_PA, NORM_SFC_STRESS_PA)
+                        + (NORM_SFC_FLUX_W_M2,) * 4)
 _DEFAULT_HIDDEN_DIM = 256
 _DEFAULT_RESIDUAL_SCALE = 0.01
 # Radiation fluxes are O(100 W/m^2), not per-second tendencies, so the flux

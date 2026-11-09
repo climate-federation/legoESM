@@ -132,6 +132,11 @@ class NeuralGCMSpectralConfig(NamedTuple):
     # Number of PAST states fed alongside the current one (U-Cast / GraphCast
     # feed two inputs; we fed one). 0 = every existing arm, byte-identical.
     sfno_history_steps: int = 0
+    # Width [kg/kg] of the sfno_full emulator's smooth humidity clip
+    # (SFNOPrimitiveEquationConfig.clip_q_width_kg_kg; 0 = the old hard clip).
+    # Suite key ``sfno_clip_q_width_kg_kg``. Default 1e-7 (user 2026-11-09);
+    # runs before that used the hard clip and are not comparable.
+    sfno_clip_q_width_kg_kg: float = 1.0e-7
     crps_finetune_epochs: int = 0
     # Members drawn per optimizer step during stage 2.  U-Cast uses M=2 and
     # reports M=4 as "only marginal" — the cost is linear in M.
@@ -4353,7 +4358,31 @@ def _maybe_build_sample_forcings(surface_forcing_path, ic_times, grid,
 _SFNO_FULL_STD_FLOOR = 1.0e-6  # coeff-ok: div-by-zero guard for constant channels
 
 
-def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_STD_FLOOR):
+def combine_channel_moments(counts, means, m2s):
+    """Pool per-part ``(count, mean, M2)`` channel moments into one set.
+
+    ``M2`` is the sum of squared deviations about the part's OWN mean. The
+    pooled values use the parallel-variance formula (Chan et al. 1979,
+    generalised to P parts): ``n = sum n_p``, ``mean = sum n_p mean_p / n``,
+    ``M2 = sum M2_p + sum n_p (mean_p - mean)**2`` -- no ``E[x^2] - E[x]^2``
+    cancellation. Shapes: ``counts (P,)``, ``means``/``m2s`` ``(P, n_ch)``.
+    Computed in float64 numpy.
+    """
+    import numpy as np
+
+    n_p = np.asarray(counts, dtype=np.float64)
+    mu_p = np.asarray(means, dtype=np.float64)
+    m2_p = np.asarray(m2s, dtype=np.float64)
+    n = n_p.sum()
+    if not n > 0:
+        raise ValueError("combine_channel_moments: no samples in any part.")
+    mean = (n_p[:, None] * mu_p).sum(axis=0) / n
+    m2 = m2_p.sum(axis=0) + (n_p[:, None] * (mu_p - mean) ** 2).sum(axis=0)
+    return n, mean, m2
+
+
+def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_STD_FLOOR,
+                                 allgather=None):
     """Per-channel Z-score stats for the sfno_full emulator, in EMULATOR order.
 
     The emulator normalises the packed PE channel tensor produced by
@@ -4387,6 +4416,15 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         (packing is on the model sigma levels; the arg is otherwise unused).
     std_floor : float
         Minimum per-channel std (div-by-zero guard).
+    allgather : callable, optional
+        Multi-rank pooling (the WB sfno_full mode, whose ranks each hold a
+        shard of the training ICs): maps this rank's float64 vector
+        ``[count, mean(n_ch), M2(n_ch)]`` to the ``(n_ranks, 1 + 2 n_ch)``
+        stack of every rank's vector (e.g.
+        ``legoesm.parallel.reductions.allgather_mpi``); the parts are pooled
+        with :func:`combine_channel_moments`. ``None`` (AIMIP, every rank
+        holds the full set) = this process's samples only, unchanged.
+        ``ic_states`` is iterated twice, so pass a re-iterable.
 
     Returns
     -------
@@ -4417,6 +4455,10 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         contrib = jnp.sum(p, axis=tuple(range(p.ndim - 1)))   # (n_ch,)
         ch_sum = contrib if ch_sum is None else ch_sum + contrib
         cell_count += int(np.prod(p.shape[:-1]))
+    if ch_sum is None:   # an empty iterable (not caught by ``not ic_states``)
+        raise ValueError(
+            "compute_sfno_full_norm_stats: ic_states yielded no states; cannot "
+            "compute normalization statistics with no training data.")
     mean = ch_sum / cell_count
 
     # Pass 2: variance ABOUT THE MEAN (matches compute_normalization_stats'
@@ -4426,6 +4468,19 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         p = _packed_f64(s)
         contrib = jnp.sum((p - mean) ** 2, axis=tuple(range(p.ndim - 1)))
         ch_sqsum = contrib if ch_sqsum is None else ch_sqsum + contrib
+    if allgather is not None:
+        local = np.concatenate([[float(cell_count)], np.asarray(mean),
+                                np.asarray(ch_sqsum)]).astype(np.float64)
+        g = np.asarray(allgather(jnp.asarray(local, dtype=jnp.float64)),
+                       dtype=np.float64)
+        n_ch = mean.shape[-1]
+        if g.ndim != 2 or g.shape[1] != 1 + 2 * n_ch:
+            raise ValueError(f"allgather returned shape {g.shape}, expected "
+                             f"(n_ranks, {1 + 2 * n_ch}).")
+        cnt, mean_np, m2_np = combine_channel_moments(
+            g[:, 0], g[:, 1:1 + n_ch], g[:, 1 + n_ch:])
+        mean = jnp.asarray(mean_np, dtype=jnp.float64)
+        ch_sqsum, cell_count = jnp.asarray(m2_np, dtype=jnp.float64), cnt
     var = ch_sqsum / cell_count
 
     # Floor the VARIANCE before sqrt (identical convention to
@@ -4529,8 +4584,10 @@ def train_sfno_full_spectral(
         # synthesis/clip/re-analysis); previously silently ignored.
         correct_moisture_budget=False,
         # ACE2 corrector step 1 (arXiv:2411.11268 §4.3): negative moisture
-        # clamped to zero INSIDE the model, before the loss.
+        # clamped to zero INSIDE the model, before the loss; smooth C1 clip of
+        # width sfno_clip_q_width_kg_kg (0 = the hard clamp).
         clip_q=True,
+        clip_q_width_kg_kg=float(config.sfno_clip_q_width_kg_kg),
         # Post-step damping of the vor/div cascade that spectral
         # differentiation of the network's u,v feeds each macro step. Read
         # from the SAME pe_config the dycore rollout uses (never a private

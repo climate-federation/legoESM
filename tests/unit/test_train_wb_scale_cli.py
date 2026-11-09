@@ -30,7 +30,7 @@ def test_argparse_defaults_and_all_modes():
     # hard error (see test_resolution_yaml_check below).
     assert cfg.mode == "neural_gcm" and cfg.resolution_deg is None and cfg.grad_accum == 1
     assert cfg.training_core == "latlon"   # default core: byte-unchanged path
-    for m in ("physics", "neural_gcm"):
+    for m in ("physics", "neural_gcm", "sfno_full"):
         assert mod.build_scale_config_from_args(["--mode", m]).mode == m
 
 

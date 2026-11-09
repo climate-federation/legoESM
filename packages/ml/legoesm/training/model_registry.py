@@ -74,6 +74,18 @@ VARIANT_DEFAULTS: dict[str, dict[str, Any]] = {
         # requires it > 0; only the full emulator wires it today.
         "sfno_dropout": 0.0,
         "sfno_history_steps": 0,
+        # ACE2-style learned per-location embedding (SFNOConfig), and the
+        # number of prescribed forcing input channels (the WB sfno_full
+        # mode's seven ERA5 surface fluxes). Off / 0 here so AIMIP is
+        # unchanged; the WB builder sets them from its deck.
+        "learned_position_embedding": False,
+        "sfno_forcing_channels": 0,
+        # Whether the network has an output channel for the surface
+        # geopotential.  The emulator never reads it (the terrain is carried
+        # from the input state), so it is a dead output: its decoder row gets
+        # no gradient.  True keeps AIMIP's layout (its checkpoints); the WB
+        # sfno_full mode sets False (gradient-access gate, vote 2026-11-09).
+        "sfno_predict_phis": True,
     },
 }
 
@@ -112,11 +124,14 @@ def sfno_arch_config(variant: str, *, nlev: int,
     from legoesm.ml.sfno import SFNOConfig
 
     spec = PE3DChannelSpec(nlev=nlev)
-    # The emulator sees (1 + history) copies of the state.
-    in_channels = spec.n_channels * (1 + int(kw["sfno_history_steps"]))
+    # The emulator sees (1 + history) copies of the state, then the forcing.
+    in_channels = (spec.n_channels * (1 + int(kw["sfno_history_steps"]))
+                   + int(kw["sfno_forcing_channels"]))
     return SFNOConfig(
         in_channels=in_channels,
-        out_channels=spec.n_channels,
+        # phis is the LAST packed channel, so dropping it keeps every other
+        # channel's index (unpack_pe_output reads by slice).
+        out_channels=spec.n_channels - (0 if kw["sfno_predict_phis"] else 1),
         embed_dim=int(kw["sfno_embed_dim"]),
         n_blocks=int(kw["sfno_n_blocks"]),
         mlp_expansion=int(kw["sfno_mlp_expansion"]),
@@ -125,6 +140,7 @@ def sfno_arch_config(variant: str, *, nlev: int,
         # the output and destroy the rollout in one step.
         residual_prediction=False,
         dropout=float(kw["sfno_dropout"]),
+        learned_position_embedding=bool(kw["learned_position_embedding"]),
     )
 
 
