@@ -422,6 +422,11 @@ class DycoreConfig(NamedTuple):
     # Default ("q_v",) since 2026-10-15 (user decision after the 30/60-day pair
     # against the flux form); amip_production.yaml also pins it explicitly.
     mpas_vert4_log_form_tracers: tuple = ("q_v",)
+    # Move tracer mass with the MPAS surface-pressure hyperdiffusion (see
+    # MPASPrimitiveEquationConfig.ps_hyperdiff_moves_tracers).  False removed
+    # 0.0665 mm/day of water (2.4 % of evaporation) on the 2-degree AMIP.
+    # (appended last: positional ABI)
+    mpas_ps_hyperdiff_moves_tracers: bool = True
 
 
 class EvaluationConfig(NamedTuple):
@@ -4322,6 +4327,10 @@ class ExperimentConfig(NamedTuple):
         # dycore skips a valid name its state does not carry).  No inertness
         # error: the default is non-empty and, like mpas_nu_vert4_T, simply
         # unused off the MPAS lane or with the filter off.
+        if not isinstance(getattr(d, "mpas_ps_hyperdiff_moves_tracers", True), bool):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_moves_tracers must be true or false, got "
+                f"{d.mpas_ps_hyperdiff_moves_tracers!r}")
         _v4f = getattr(d, "mpas_vert4_flux_form_tracers", ())
         from legoesm.core.conservation import BORROW_ELIGIBLE_TRACERS
         if isinstance(_v4f, str):   # builders tuple() it into characters

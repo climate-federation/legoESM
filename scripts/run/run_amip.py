@@ -539,6 +539,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "decision 2026-08-16: conserving form always); "
                              "--no-mpas-conservative-tracer-clamp restores the "
                              "legacy clamp for bit-comparison runs.")
+    parser.add_argument("--mpas-ps-hyperdiff-moves-tracers",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.mpas_ps_hyperdiff_moves_tracers,
+                        help="MPAS: move tracer mass with the surface-pressure "
+                             "hyperdiffusion's air-mass flux so global water is "
+                             "conserved (--no-... restores the leaking form)")
     parser.add_argument("--mpas-vert-advection-scheme",
                         choices=("upwind", "van_leer", "sb"),
                         default=_DYCORE_DEFAULTS.mpas_vert_advection_scheme,
@@ -2955,6 +2961,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
             if isinstance(args.mpas_vert4_log_form_tracers, str)    # YAML scalar
             else tuple(args.mpas_vert4_log_form_tracers or ())),
         mpas_conservative_tracer_clamp=args.mpas_conservative_tracer_clamp,
+        mpas_ps_hyperdiff_moves_tracers=args.mpas_ps_hyperdiff_moves_tracers,
         mpas_vert_advection_scheme=args.mpas_vert_advection_scheme,
         mpas_sponge_del2_top_layers=(args.mpas_sponge_del2_top_layers
                                      if args.mpas_sponge_del2_top_layers is not None else 0),

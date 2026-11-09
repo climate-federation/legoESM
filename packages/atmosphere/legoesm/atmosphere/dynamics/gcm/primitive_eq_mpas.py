@@ -233,6 +233,14 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # (``vertical_del4_tracer_tendency_log``).  Must not overlap
     # ``vert4_flux_form_tracers``.  Empty = unused (bit-identical).
     vert4_log_form_tracers: tuple = ()
+    # Move tracer mass with the surface-pressure hyperdiffusion.  ``nu_del4_ps``
+    # changes every layer's air mass (dB_k of the p_s change) as the divergence
+    # of an edge mass flux; True moves each tracer's mass q*dp with that SAME
+    # flux (centred edge q, as the transport), so global tracer mass is
+    # conserved and a uniform q stays uniform.  False leaves q fixed while the
+    # air mass moves, which removed 0.0665 mm/day of water (2.4 % of
+    # evaporation) on the 2-degree AMIP.  Appended last: positional ABI.
+    ps_hyperdiff_moves_tracers: bool = True
 
 
 # ============================================================================
@@ -871,6 +879,10 @@ def mpas_hydrostatic_tendencies(
         del2_ps = divergence_cell(gradient_edge(p_s, mesh), mesh)
         del4_ps = divergence_cell(gradient_edge(del2_ps, mesh), mesh)
         dp_s_dt = dp_s_dt - config.nu_del4_ps * del4_ps
+        # The same change as an edge flux: -nu*del4(p_s) = -div(F), F = nu*grad(del2 p_s).
+        _ps4_edge_flux = config.nu_del4_ps * gradient_edge(del2_ps, mesh)  # (nEdges,)
+    else:
+        _ps4_edge_flux = None
 
     # Vertical advection of u: approximate via edge-averaged sigma-dot
     if _hybrid:
@@ -1003,6 +1015,21 @@ def mpas_hydrostatic_tendencies(
                      vertical_del4_T_tendency(
                          q[..., _i], config.nu_vert4_T, _filter_weight))
                     for _i, _n in enumerate(_tnames)], axis=-1)
+        if config.ps_hyperdiff_moves_tracers and _ps4_edge_flux is not None:
+            # Layer k carries dB_k of the p_s mass flux (d(dp_k)/dt = dB_k dp_s/dt);
+            # tracer mass moves with it:  dq/dt = -dB_k [div(q_e F) - q div(F)] / dp_k.
+            _nc, _nl, _nt = q.shape
+            _dB = (jnp.diff(sigma_coord.B_half) if _hybrid else sigma_coord.dsigma).astype(q.dtype)
+            _dp_cell = (dp if _hybrid else
+                        p_s[:, None] * sigma_coord.dsigma.astype(p_s.dtype)[None, :])
+            _q_e = cell_to_edge_avg_3d(q.reshape(_nc, _nl * _nt), mesh)
+            _ne = _q_e.shape[0]
+            _div = divergence_cell_3d(jnp.concatenate(
+                [_ps4_edge_flux[:, None], _q_e * _ps4_edge_flux[:, None]], axis=-1), mesh)
+            _div_F = _div[:, :1]                                       # (nCells, 1)
+            _div_qF = _div[:, 1:].reshape(_nc, _nl, _nt)
+            dq = dq - (_dB[None, :, None] * (_div_qF - q * _div_F[..., None])
+                       / jnp.clip(_dp_cell, 1e-10, None)[..., None])
         _phys_tt = (physics_tendency.tracer_tendencies
                     if physics_tendency is not None else None)
         for _i, k in enumerate(_tnames):

@@ -1164,6 +1164,7 @@ def create_atmosphere_dycore(
             nu_vert4_T=dc.mpas_nu_vert4_T,
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
+            ps_hyperdiff_moves_tracers=dc.mpas_ps_hyperdiff_moves_tracers,
             # Mass-conserving tracer positivity clamp (see DycoreConfig).
             conservative_tracer_clamp=dc.mpas_conservative_tracer_clamp,
             energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,  # #1354/#1515 (no-op under the borrow)
