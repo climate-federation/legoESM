@@ -261,6 +261,9 @@ validation:
   - 2014
   n_inits: 24
   init_stride_hours: 360
+  # User 2026-11-09: 24 windows on the 32-rank job score on 8 ranks (3 each),
+  # as in spectral_t63_ngcm_v9.yaml.
+  scoring_ranks: 8
 learned_position_embedding: true
 near_surface_head:
   seed: 0
