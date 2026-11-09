@@ -217,6 +217,9 @@ def test_builder_needs_train_leads_and_validation_times():
     mod = _builder()
     assert mod.build_parser().parse_args(
         ["--config", "x", "--mode", "neural_gcm", "--task", "1", "--n-tasks", "4"]).task == 1
+    # the sfno_full deck reads a state cache too, so the builder must take its mode
+    assert mod.build_parser().parse_args(
+        ["--config", "x", "--mode", "sfno_full", "--init"]).mode == "sfno_full"
     times = np.datetime64("2014-01-01") + np.arange(4 * 800) * np.timedelta64(6, "h")
     yml = {"train_windows": [[2015, 0, 1]], "eval_years": [2020],
            "loss": {"train_leads_hours": [6, 12]},

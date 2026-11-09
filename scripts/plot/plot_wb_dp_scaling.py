@@ -22,8 +22,8 @@ from pathlib import Path
 
 # Okabe-Ito (no red-green pair)
 LEAD_COLOR = {6: "#0072B2", 12: "#009E73", 24: "#E69F00", 72: "#CC79A7"}
-ARMS = ("ngcm",)
-_NAME = re.compile(r"timing_[^_]+_(ngcm)[a-z0-9]*_(\d+)h")
+ARMS = ("ngcm", "sfnofull")
+_NAME = re.compile(r"timing_[^_]+_(ngcm|sfnofull)[a-z0-9]*_(\d+)h")
 _STEP = re.compile(r"epoch (\d+) step (\d+)/\d+ loss=\S+ ([0-9.]+) s")
 _RANKS = re.compile(r"\[wb_dp\].* ranks=(\d+)")
 N_WARM = 3
