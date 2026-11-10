@@ -1809,6 +1809,14 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
             if redi_aht0 is not None:
                 _gm_kw["redi_aht0"] = redi_aht0
         _ovr["gm_redi"] = _gm_base._replace(**_gm_kw)
+    if _GM_IMPLICIT_K33[0]:
+        _gm_base = _ovr.get("gm_redi", config.flat_get("gm_redi"))
+        if _gm_base is None:
+            raise ValueError("--gm-implicit-k33 needs GM/Redi enabled; this run has it disabled (--no-gm-redi).")
+        if not _gm_base.implicit_K33:
+            _ovr["gm_redi"] = _gm_base._replace(implicit_K33=True)
+        print("[setup] GM/Redi K33 (kappa*S^2 vertical isoneutral diagonal) applied in the IMPLICIT vertical "
+              "solve (--gm-implicit-k33); explicit K33 is unstable for kappa*S^2*dt/dz^2 > 1/2", flush=True)
     # IMPLICIT vertical mixing (NEMO ln_zdf*, MOM6 CVMix, MPAS all do this; the
     # config default is True). _create_setup()'s arg default is False (explicit) --
     # at the NEMO 75-level grid the explicit KPP vertical-viscosity CFL blows the
@@ -5370,6 +5378,7 @@ def _ice_apply_ew_overlap(ice_pytree):
 
 
 _HOST_JIT_OFF = [False]   # set from args.no_host_jit in main()
+_GM_IMPLICIT_K33 = [False]   # set from args.gm_implicit_k33 in main()
 
 
 def _ice_apply_ew_overlap_eager(ice_pytree):
@@ -7775,6 +7784,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(drag removed afterwards -> free run).")
     from legoesm.ocean.biogeochemistry.omip_hooks import add_arguments as _bgc_add_args
     _bgc_add_args(p)
+    p.add_argument("--gm-implicit-k33", action="store_true",
+                   help="Fold the vertical isoneutral diagonal K33 = kappa*S^2 of GM/Redi into the implicit "
+                        "vertical-diffusion solve (GMRediConfig.implicit_K33=True). Default: explicit forward "
+                        "Euler, unstable where kappa*S^2*dt/dz^2 > 1/2 (thin thermocline layers under WBC fronts).")
     p.add_argument("--no-host-jit", action="store_true",
                    help="Alias of --host-jit none.")
     p.add_argument("--host-jit", default="all",
@@ -7796,6 +7809,7 @@ def main() -> int:
     p = _build_arg_parser()
     args = p.parse_args()
     _HOST_JIT_OFF[0] = bool(getattr(args, 'no_host_jit', False))
+    _GM_IMPLICIT_K33[0] = bool(getattr(args, 'gm_implicit_k33', False))
     _hj = "none" if args.no_host_jit else str(getattr(args, "host_jit", "all")).strip().lower()
     _HOST_JIT_SET.clear()
     _HOST_JIT_SET.update({"bbl", "ice", "overlap"} if _hj == "all" else
