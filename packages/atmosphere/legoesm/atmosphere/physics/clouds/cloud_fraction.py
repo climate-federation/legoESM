@@ -1064,6 +1064,52 @@ def cam6_deep_convective_fraction(
     return deepcu.at[:, -1].set(0.0)
 
 
+def add_snow_to_ice_optics(cloud_props: CloudProperties, q_s, N_s, dp, *,
+                           rho_snow: float, lams_min: float, lams_max: float,
+                           rho_cloud_ice: float) -> CloudProperties:
+    """Fold falling snow into the radiative ice (CAM6 ``do_snow_optics``).
+
+    CAM6 MG2 radiation sees snow as a second ice population: its path
+    ``icswp`` and solid-ice diameter ``des = 3 rho_snow / (rho_ice lams)``
+    go through the SAME ice-optics table as cloud ice and the two optical
+    depths add.  Here the snow path is added to the grid-mean ice path and the
+    two sizes are merged by the extinction-weighted (harmonic) mean in the
+    table's diameter coordinate -- the rule ``compute_cloud_properties``
+    already uses for its two ice populations -- so the summed extinction is
+    kept in the large-particle limit (extinction per mass ~ 1/diameter).
+
+    KNOWN DIFFERENCES from CAM6 (no local CAM6 source; from its documented
+    behaviour): (1) one merged size instead of two separately looked-up optical
+    depths, so single-scattering albedo and asymmetry are those of the merged
+    size; (2) snow shares the cloud fraction -- CAM's ``cldfprime =
+    max(cld, cldfsnow)`` with its 0.25 snow-fraction floor is not ported, so
+    snow below cloud base in clear layers is not seen; (3) the cloud
+    inhomogeneity factor applied inside ``compute_cloud_properties`` does not
+    thin the snow path.
+
+    ``r_eff_ice`` is in this pipeline's convention (the table reads
+    ``2 r rho_cloud_ice / rho_ice``), so snow enters as the radius
+    ``1.5/lams * rho_snow / rho_cloud_ice``.
+    """
+    if cloud_props.iwp_lw is not None:
+        raise ValueError(
+            "snow optics with cloud_partial_coverage_optics='two_column' is not "
+            "supported: its separate longwave ice path is coverage-scaled and "
+            "unscaled snow cannot be added to it consistently.")
+    from legoesm.atmosphere.physics.microphysics.morrison import snow_psd_slope
+    swp = jnp.clip(q_s, 0.0) * dp / constants.g
+    lams = snow_psd_slope(q_s, N_s, rho_snow, lams_min, lams_max)
+    r_snow = _R_EFF_ICE_PSD_COEFF / lams * (rho_snow / rho_cloud_ice)
+    iwp = cloud_props.iwp
+    # The 1e-12 kg/m2 seed keeps the merge smooth and returns r_eff_ice where
+    # both paths vanish (no where on traced state).
+    _seed = 1.0e-12
+    r_ice = jnp.maximum(cloud_props.r_eff_ice, 1.0e-30)
+    r_merged = ((iwp + swp + _seed)
+                / ((iwp + _seed) / r_ice + swp / r_snow))
+    return cloud_props._replace(iwp=iwp + swp, r_eff_ice=r_merged)
+
+
 def compute_cloud_properties(
     T: jnp.ndarray,
     p_full: jnp.ndarray,

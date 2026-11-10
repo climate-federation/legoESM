@@ -215,6 +215,19 @@ _NO_GSAM_SATADJ_COUNTERPART = (
     "hard_sat_adjust_threshold", "hard_sat_max_heating_K", "liquid_from_closure")
 
 
+def snow_psd_slope(q_s, N_s, rho_snow, lams_min, lams_max):
+    """Double-moment snow PSD slope LAMS [1/m] (SAM module_mp_graupel.f90:1719).
+
+    ``LAMS = (pi * rho_snow * N_s / q_s)^(1/3)`` with per-mass ``N_s`` [#/kg],
+    clamped to ``[lams_min, lams_max]`` as SAM does.  Shared by the snow fall
+    speeds and the radiation's snow optics so both see one snow size.
+    """
+    qs_pos = jnp.clip(q_s, 0.0)
+    lams = safe_pow(rho_snow * jnp.pi * jnp.clip(N_s, 0.0)
+                    / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+    return jnp.clip(lams, lams_min, lams_max)
+
+
 def _reject_fields_without_gsam_counterpart(config: MorrisonConfig) -> None:
     """Raise if a sam-flavour config sets a field gSAM's adjustment lacks."""
     bad = [f for f in _NO_GSAM_SATADJ_COUNTERPART
@@ -1992,10 +2005,8 @@ def morrison_microphysics(
             #   UMS = AS·Γ(4+BS)/6·LAMS^−BS·(ρ_su/ρ)^0.54  (mass), cap 1.2·dum;
             #   UNS = AS·Γ(1+BS)·LAMS^−BS·(ρ_su/ρ)^0.54     (number).
             qs_pos = jnp.clip(q_s, 0.0)
-            lams = safe_pow(
-                config.rho_snow * jnp.pi * jnp.clip(N_s, 0.0)
-                / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
-            lams = jnp.clip(lams, config.lams_min, config.lams_max)
+            lams = snow_psd_slope(q_s, N_s, config.rho_snow,
+                                  config.lams_min, config.lams_max)
             cons3_s = math.gamma(4.0 + config.fall_b_s) / 6.0
             cons5_s = math.gamma(1.0 + config.fall_b_s)
             V_t_s = config.fall_a_s * cons3_s * safe_pow(

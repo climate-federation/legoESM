@@ -989,6 +989,10 @@ class ExperimentConfig(NamedTuple):
     # coverage, so enabling both double-discounts the cloud.
     cloud_vertical_overlap_optics: str = "none"
     cloud_n_subcolumns: int = 8
+    # Snow seen by the radiation (CAM6 do_snow_optics; CloudConfig.cloud_snow_optics).
+    # MPAS lane with double-moment Morrison snow only; False = snow invisible
+    # to radiation (pre-2026-11-10 behaviour).
+    cloud_snow_optics: bool = False
     # Saturation curve for the cloud-fraction RH (CloudConfig.saturation_scheme):
     # "mixed_phase" (DEFAULT since 2026-09-17: RH against the
     # ice-fraction-blended liquid/ice curve, IFS alpha(T) convention — so
@@ -3088,6 +3092,22 @@ class ExperimentConfig(NamedTuple):
                 f"{self.cloud_partial_coverage_optics!r} and "
                 f"{self.cloud_vertical_overlap_optics!r}"
             )
+        if self.cloud_snow_optics:
+            # Wired only on the MPAS radiation lane, which reads the snow
+            # tracers; elsewhere the switch would be silently inert.
+            if normalize_grid_type(self.grid.grid_type) != "mpas":
+                errors.append("cloud_snow_optics=True is wired only on the "
+                              f"MPAS lane; got grid_type={self.grid.grid_type!r}")
+            if self.microphysics != "morrison":
+                errors.append("cloud_snow_optics=True needs morrison "
+                              "microphysics (prognostic snow mass and number); "
+                              f"got {self.microphysics!r}")
+            if self.radiation == "ecrad_ifs":
+                errors.append("cloud_snow_optics=True is for the RRTMGP lane; "
+                              "ecrad_ifs has its own snow handling")
+            if self.cloud_partial_coverage_optics == "two_column":
+                errors.append("cloud_snow_optics=True cannot be combined with "
+                              "cloud_partial_coverage_optics='two_column'")
         if not 1 <= int(self.cloud_n_subcolumns) <= 64:
             errors.append(
                 f"cloud_n_subcolumns must be in [1, 64], got "

@@ -603,6 +603,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cloud_vertical_overlap_optics=getattr(
             cfg, "cloud_vertical_overlap_optics", None),
         cloud_n_subcolumns=getattr(cfg, "cloud_n_subcolumns", None),
+        cloud_snow_optics=getattr(cfg, "cloud_snow_optics", None),
         diagnostic_condensate_scheme=getattr(
             cfg, "cloud_diagnostic_condensate_scheme", None),
         adiabatic_lwc_rate=getattr(cfg, "cloud_adiabatic_lwc_rate", None),

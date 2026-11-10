@@ -1084,6 +1084,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "one solve, sampling noise per g-point. "
                              "Mutually exclusive with "
                              "--cloud-partial-coverage-optics=two_column.")
+    parser.add_argument("--cloud-snow-optics", dest="cloud_snow_optics",
+                        action=_BoolOneSpelling, default=False,
+                        help="MPAS lane, double-moment Morrison snow: the "
+                             "radiation sees falling snow as extra ice (CAM6 "
+                             "do_snow_optics) -- snow path added to the ice "
+                             "path, sizes merged by extinction. Default off = "
+                             "snow invisible to radiation.")
     parser.add_argument("--cloud-n-subcolumns", dest="cloud_n_subcolumns",
                         type=int, default=8,
                         help="Subcolumns for --cloud-vertical-overlap-optics"
@@ -3138,6 +3145,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_saturation_scheme=args.cloud_saturation_scheme,
         cloud_vertical_overlap_optics=args.cloud_vertical_overlap_optics,
         cloud_n_subcolumns=args.cloud_n_subcolumns,
+        cloud_snow_optics=args.cloud_snow_optics,
         cloud_fsd=args.cloud_fsd,
         cloud_p_xr=args.cloud_p_xr,
         cloud_alpha_xr=args.cloud_alpha_xr,

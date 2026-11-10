@@ -413,6 +413,11 @@ class CloudConfig(NamedTuple):
     # smoothstep_quintic((CDF - (1 - cf))/width + 1/2), exactly CAM's 0/1
     # outside a band of that width.  Used by "max_random" and "mcica".
     cloud_subcolumn_mask_width: float = 1.0e-3
+    # Snow seen by the radiation (CAM6 do_snow_optics): the microphysics snow
+    # path and PSD size join the radiative ice (``add_snow_to_ice_optics``).
+    # False = snow invisible to radiation (the pre-2026-11-10 behaviour, which
+    # CAM6 does not have); the AGU prescribed-flux deck sets True.
+    cloud_snow_optics: bool = False
 
 
 def build_cloud_config(
@@ -444,6 +449,7 @@ def build_cloud_config(
     cap_floor_p_max_pa: float | None = None,
     cap_floor_cf: float | None = None,
     cap_floor_q_c: float | None = None,
+    cloud_snow_optics: bool | None = None,
     cam6_rhmini: float | None = None,
     cam6_rhmaxi: float | None = None,
     cam6_rhminis: float | None = None,
@@ -509,6 +515,8 @@ def build_cloud_config(
                         ("cap_floor_q_c", cap_floor_q_c)):
         if _val is not None:
             overrides[_name] = _val
+    if cloud_snow_optics is not None:
+        overrides["cloud_snow_optics"] = bool(cloud_snow_optics)
     return CloudConfig(
         scheme=scheme, convective_cloud=convective_cloud, **overrides
     )

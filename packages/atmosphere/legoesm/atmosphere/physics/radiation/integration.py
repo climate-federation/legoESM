@@ -877,6 +877,9 @@ def _call_radiation_backend(
     clubb_config=None,
     mg2_ice_dcs_m: float | None = None,
     mg2_ice_slope_log_width: float | None = None,
+    q_snow: jnp.ndarray | None = None,
+    n_snow: jnp.ndarray | None = None,
+    snow_psd_params: tuple | None = None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1074,6 +1077,19 @@ def _call_radiation_backend(
         if cloud_config.cap_floor_on:
             from legoesm.atmosphere.physics.clouds.cloud_fraction import apply_cap_cloud_floor
             cloud_props = apply_cap_cloud_floor(cloud_props, lat, p_full, dp, cloud_config)
+        if cloud_config.cloud_snow_optics:
+            # CAM6 do_snow_optics: snow joins the radiative ice.
+            if q_snow is None or n_snow is None or snow_psd_params is None:
+                raise ValueError(
+                    "cloud_snow_optics=True needs the snow mass and number "
+                    "columns (q_s, N_s tracers) and the microphysics snow PSD "
+                    "parameters; this radiation call received none.")
+            from legoesm.atmosphere.physics.clouds.cloud_fraction import add_snow_to_ice_optics
+            _rho_s, _lams_lo, _lams_hi = snow_psd_params
+            cloud_props = add_snow_to_ice_optics(
+                cloud_props, q_snow, n_snow, dp, rho_snow=_rho_s,
+                lams_min=_lams_lo, lams_max=_lams_hi,
+                rho_cloud_ice=cloud_config.rho_cloud_ice)
         # ``to_rrtmg_kwargs`` builds the kwargs without ``cloud_fraction``
         # (commit 4c9591bb, lost in AIMIP-#312 merge, restored iter-15
         # in ``physics_pipeline.py`` and iter-16 here) — see docstring
@@ -1553,6 +1569,22 @@ def _make_hydrostatic_radiation(
     # width from the microphysics leaf config (never a default).
     from legoesm.atmosphere.physics.microphysics.config import mg2_rel_ice_params
     _mg2_ice_dcs_m, _mg2_ice_slope_w = mg2_rel_ice_params(micro_leaf_config)
+    # Snow optics read the run's own snow PSD (bulk density, slope bounds)
+    # from the microphysics leaf config (never a default).
+    _snow_optics = bool(getattr(radiation_config.cloud_config,
+                                "cloud_snow_optics", False))
+    _snow_psd_params = None
+    if _snow_optics:
+        if micro_leaf_config is None or not all(
+                hasattr(micro_leaf_config, k)
+                for k in ("rho_snow", "lams_min", "lams_max")):
+            raise ValueError(
+                "cloud_snow_optics=True needs the Morrison microphysics config "
+                "(rho_snow, lams_min, lams_max) for the snow size; got "
+                f"{type(micro_leaf_config).__name__}.")
+        _snow_psd_params = (float(micro_leaf_config.rho_snow),
+                            float(micro_leaf_config.lams_min),
+                            float(micro_leaf_config.lams_max))
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
     # Static build-time gate for the Slingo-1987-inspired surrogate convective-cloud carry read:
@@ -1778,6 +1810,16 @@ def _make_hydrostatic_radiation(
                 rho_col=_rho_for_number_conversion(
                     state, ncol, nlev, T_col, p_full_col))
         )
+        q_snow_col = n_snow_col = None
+        if _snow_optics:
+            _trc = state.tracers or {}
+            if "q_s" not in _trc or "N_s" not in _trc:
+                raise ValueError(
+                    "cloud_snow_optics=True needs prognostic snow mass and "
+                    "number (tracers q_s and N_s); the state carries "
+                    f"{sorted(_trc)}.")
+            q_snow_col = _trc["q_s"].data.reshape(ncol, nlev)
+            n_snow_col = _trc["N_s"].data.reshape(ncol, nlev)
 
         # Aerosol-CCN droplet number for the cloud-optics PSD (Twomey first
         # indirect effect): override the (dead-zeros / constant-r_eff) N_c
@@ -1918,6 +1960,9 @@ def _make_hydrostatic_radiation(
                 n_cloud_col = shard_columns(n_cloud_col, column_mesh)
             if n_ice_col is not None:
                 n_ice_col = shard_columns(n_ice_col, column_mesh)
+            if q_snow_col is not None:
+                q_snow_col = shard_columns(q_snow_col, column_mesh)
+                n_snow_col = shard_columns(n_snow_col, column_mesh)
             if f_day_col is not None:
                 f_day_col = shard_columns(f_day_col, column_mesh)
             if _o3_ext is not None:
@@ -1980,6 +2025,9 @@ def _make_hydrostatic_radiation(
             clubb_config=clubb_config,
             mg2_ice_dcs_m=_mg2_ice_dcs_m,
             mg2_ice_slope_log_width=_mg2_ice_slope_w,
+            q_snow=q_snow_col,
+            n_snow=n_snow_col,
+            snow_psd_params=_snow_psd_params,
         )
 
         # #843 lean-lane clear-sky second pass: SAME column state and

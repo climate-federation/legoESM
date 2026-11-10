@@ -20,3 +20,4 @@ ocean_flux_on_ocean_surface: null
 land_stress_from_land: null
 land_dry_soil_albedo_boost: null
 mpas_ps_hyperdiff_moves_tracers: true   # water moves with the p_s hyperdiffusion (2026-11-09, user approved; UNREVIEWED)
+cloud_snow_optics: true   # radiation sees falling snow as extra ice, CAM6 do_snow_optics (2026-11-10, stage-2 structural fix; UNREVIEWED)
