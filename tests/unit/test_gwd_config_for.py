@@ -58,19 +58,19 @@ def test_mcfarlane_scalars_reach_the_leaf():
         gravity_wave_drag="mcfarlane",
         mcfarlane_k_wave=1.0e-4,
         mcfarlane_directional_spread=0.5,
+        mcfarlane_effgw_oro=0.3,
     ))
     assert got.mcfarlane.k_wave == 1.0e-4
     assert got.mcfarlane.directional_spread == 0.5
+    assert got.mcfarlane.effgw_oro == 0.3
 
 
 def test_hines_scalars_reach_the_leaf():
     got = gwd_config_for(_cfg(
         gravity_wave_drag="hines",
         hines_total_rms_wind=1.2,
-        hines_Fmax=0.05,
     ))
     assert got.hines.total_rms_wind == 1.2
-    assert got.hines.Fmax == 0.05
 
 
 def test_composite_scheme_carries_both_tuned_leaves():
@@ -126,16 +126,14 @@ def test_cli_round_trip():
     parser = build_arg_parser()
     d = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert d.hines_total_rms_wind == 2.0
-    assert d.hines_Fmax == 0.1
+    assert d.hines_total_rms_wind == 1.0
 
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical",
-        "--hines-total-rms-wind", "1.2", "--hines-fmax", "0.05",
+        "--hines-total-rms-wind", "1.2",
         "--mcfarlane-k-wave", "1.0e-4",
     ]), parser))
     assert cfg.hines_total_rms_wind == 1.2
-    assert cfg.hines_Fmax == 0.05
     assert cfg.mcfarlane_k_wave == 1.0e-4
     assert gwd_config_for(cfg).hines.total_rms_wind == 1.2
 
@@ -201,14 +199,12 @@ def test_physics_state_seed_honours_a_nested_override():
 @pytest.mark.parametrize("field,bad", [
     ("hines_total_rms_wind", -1.0),
     ("hines_total_rms_wind", 0.0),
-    ("hines_Fmax", -0.1),
     ("mcfarlane_k_wave", float("inf")),
     ("mcfarlane_directional_spread", -1.0),
 ])
 def test_validate_strict_rejects_nonpositive_or_nonfinite(field, bad):
-    """A negative Fmax makes clip(drag, 0, Fmax) return the NEGATIVE cap at
-    every level (constant spurious drag, no error); a non-positive launch rms
-    wind silently disables the scheme.  Neither may reach the kernel."""
+    """A non-positive launch rms wind silently disables the scheme; it may not
+    reach the kernel."""
     with pytest.raises(ValueError, match=field):
         _cfg(gravity_wave_drag="hines", **{field: bad}).validate_strict()
 
@@ -241,3 +237,40 @@ def test_kernel_buildable_for_every_wired_scheme(scheme):
         mcfarlane_directional_spread=0.6)))
     assert fn is not None
     assert name
+
+
+def test_effgw_oro_params_route_reaches_the_leaf():
+    """``atm.gwd.McFarlaneConfig.effgw_oro`` (#1712) is --params-reachable:
+    mapped onto the flat scalar that gwd_config_for overlays."""
+    from legoesm.driver.run_config_yaml import build_atm_scalar_param_map
+
+    amap = build_atm_scalar_param_map()
+    assert amap["atm.gwd.McFarlaneConfig.effgw_oro"] == "mcfarlane_effgw_oro"
+    assert (ExperimentConfig._field_defaults["mcfarlane_effgw_oro"]
+            == GravityWaveDragConfig().mcfarlane.effgw_oro == 0.125)
+
+
+@pytest.mark.parametrize("bad", [-0.1, float("nan"), float("inf"), 1.5])
+def test_validate_strict_effgw_oro_range_matches_spec(bad):
+    """mcfarlane_effgw_oro: one legal range, the __param_spec__ [0, 1]."""
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import (
+        __param_spec__ as spec,
+    )
+    assert spec["McFarlaneConfig"]["params"]["effgw_oro"]["bounds"] == (0.0, 1.0)
+    with pytest.raises(ValueError, match="mcfarlane_effgw_oro"):
+        _cfg(gravity_wave_drag="mcfarlane",
+             mcfarlane_effgw_oro=bad).validate_strict()
+    for ok in (0.0, 1.0):
+        _cfg(gravity_wave_drag="mcfarlane",
+             mcfarlane_effgw_oro=ok).validate_strict()
+
+
+def test_aimip_checkpoint_injection_keeps_run_effgw_oro():
+    """run_amip.main swaps in an AIMIP-checkpoint McFarlaneConfig after setup;
+    effgw_oro is not a trained leaf there, so the run's value must survive
+    (codex review r1, #1712).  Source check on the function that runs."""
+    from scripts.run import run_amip
+
+    src = inspect.getsource(run_amip.main)
+    assert ("_p.to_mcfarlane_config()._replace(\n"
+            "            effgw_oro=float(config.mcfarlane_effgw_oro))") in src

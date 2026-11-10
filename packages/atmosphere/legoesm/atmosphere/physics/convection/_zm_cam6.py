@@ -21,12 +21,10 @@ Departures from the oracle (all documented, measured where numeric):
 * ``ientropy`` Brent inversion (data-dependent iteration count) is replaced
   by the fixed-iteration Newton solve of ``_zm_dilute.invert_entropy``
   (converges to the same root; AD-safe).
-* Saturation: CAM ``qsat_water`` (Goff-Gratch) / ``qsat`` (mixed phase)
-  return the saturation SPECIFIC humidity ``ε·e/(p − (1−ε)·e)``
-  (``wv_sat_methods.F90`` ``wv_sat_svp_to_qsat``); the port uses the shared
-  ``legoesm.thermo.saturation_specific_humidity`` (same expression over the
-  shared Tetens curve, smooth cap) per CLAUDE.md.  The curve difference is
-  measured in ``tests/atmosphere/hydrostatic/unit/test_zm_cam6_oracle.py``.
+* Saturation: the plume (``qsat_hPa`` -> CAM ``qsat_water``, zm_conv.F90:
+  4702-4716) is Goff-Gratch over water with CAM's ``wv_sat_svp_to_qsat``
+  (``legoesm.thermo.saturation_specific_humidity_goff_gratch``; its q = 1
+  cap is smooth by default, RULE 5).
   ``zm_conv_evap`` uses CAM's own ``qsat``
   (``legoesm.thermo.saturation_specific_humidity_cam_table``): the 1-K table
   of the Goff-Gratch ``svp_trans`` water->ice blend (0 to -20 degC), linearly
@@ -38,10 +36,9 @@ Departures from the oracle (all documented, measured where numeric):
 * Divisions the Fortran performs only on gathered deep columns are guarded
   (``_safe_div``) so non-deep columns stay finite under reverse-mode AD;
   the guarded branch is never selected on a deep column.
-* The Fortran ``pblt`` needs ``pblh``; the hydrostatic/MPAS bridge passes
-  the turbulence scheme's lagged ``PhysicsState.pblh`` as CAM does.  A caller
-  without that carry (``pblh=None``) gets the launch-level search bounded by
-  ``pbl_top_pa`` instead (see ``zm_convr``).
+* The Fortran ``pblt`` needs ``pblh``; every ZM bridge passes the
+  turbulence scheme's lagged ``PhysicsState.pblh`` as CAM does.  A caller
+  without it (``pblh=None``) is refused (see ``zm_convr``).
 * ``limcnv``: CAM fixes the 40 hPa cap from the REFERENCE interface
   pressures once at init; hosts without a reference vertical coordinate
   (``pref_edge=None``) get it from each column's own interfaces instead.
@@ -65,9 +62,9 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.thermo import (
-    saturation_specific_humidity,
     saturation_specific_humidity_cam_table,
-    saturation_vapor_pressure,
+    saturation_specific_humidity_goff_gratch,
+    saturation_vapor_pressure_goff_gratch,
 )
 from legoesm.atmosphere.physics.convection._zm_dilute import (
     invert_entropy,
@@ -221,14 +218,15 @@ def _scan_levels(body, init, xs, *, descending):
 
 def _qsat_hpa(t, p_hpa):
     """Oracle ``qsat_hPa``: saturation specific humidity at ``p`` in hPa."""
-    return saturation_specific_humidity(t, p_hpa * 100.0)
+    return saturation_specific_humidity_goff_gratch(t, p_hpa * 100.0)
 
 
 def _qst_cldprp(t, p_hpa):
     """``cldprp``'s environment saturation: ``qst = 1`` where ``p - es <= 0``
     (zm_conv.F90:2937-2941; the only qsat call in the oracle with this guard)."""
     p_pa = p_hpa * 100.0
-    return jnp.where(p_pa - saturation_vapor_pressure(t) <= 0.0, 1.0, _qsat_hpa(t, p_hpa))
+    return jnp.where(p_pa - saturation_vapor_pressure_goff_gratch(t) <= 0.0, 1.0,
+                     _qsat_hpa(t, p_hpa))
 
 
 def _div_md_floor(num, md):
@@ -908,13 +906,10 @@ class ZMConvr(NamedTuple):
 
 def zm_convr(t, qh, p_full, p_half, z, zf, landfrac, dt, *, pblh, tpert,
              capelmt, tau, num_cin, dmpdz, tiedke_add, lwmax, c0_lnd, c0_ocn,
-             alfa, limcnv_p_pa, pbl_top_pa, pref_edge=None):
+             alfa, limcnv_p_pa, pref_edge=None):
     """Port of ``zm_convr`` (``delt = 0.5*dt`` as in ``zm_conv_tend``).
 
-    ``pblh`` is the PBL height [m] (``None`` -> the launch-level search is
-    bounded by ``pbl_top_pa`` [Pa] instead of the Fortran ``pblt``, a
-    documented departure for callers without the ``PhysicsState.pblh``
-    carry).
+    ``pblh`` is the PBL height [m] (``None`` raises: CAM always has one).
 
     ``pref_edge`` are the REFERENCE interface pressures [Pa] (``nlev+1``, top
     first): CAM caps deep convection at the interface where they cross
@@ -949,13 +944,16 @@ def zm_convr(t, qh, p_full, p_half, z, zf, landfrac, dt, *, pblh, tpert,
     dz = zf[:, :-1] - zf[:, 1:]
 
     if pblh is None:
-        in_pbl = (p_full >= pbl_top_pa) & (K >= msg1)
-        pblt = jnp.where(in_pbl.any(axis=1),
-                         jnp.min(jnp.where(in_pbl, K, nlev), axis=1), nlev)
-    else:
-        match = (jnp.abs(z - pblh[:, None]) < 0.5 * dz) & (K <= nlev - 1) & (K >= msg1)
-        pblt = jnp.where(match.any(axis=1),
-                         jnp.min(jnp.where(match, K, nlev), axis=1), nlev)
+        # CAM always hands ZM the pbuf PBL height (convect_deep.F90:266);
+        # there is no oracle launch bound without it (oracle row 50).
+        raise ValueError(
+            "zm_convr: no PBL height (pblh). CAM's zm_conv bounds the "
+            "launch-level search with the carried pbuf pblh "
+            "(zm_conv.F90:738-741); pass PhysicsState.pblh (the turbulence "
+            "scheme publishes it).")
+    match = (jnp.abs(z - pblh[:, None]) < 0.5 * dz) & (K <= nlev - 1) & (K >= msg1)
+    pblt = jnp.where(match.any(axis=1),
+                     jnp.min(jnp.where(match, K, nlev), axis=1), nlev)
     pblt = pblt.astype(jnp.int32)
 
     q = qh

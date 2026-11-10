@@ -56,12 +56,14 @@ References
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import jax.numpy as jnp
 from jax import lax, nn
 
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
+from legoesm.core.smooth import smooth_min
 from legoesm.thermo import (
     mixing_ratio_to_specific_humidity,
     saturation_mixing_ratio,
@@ -141,6 +143,7 @@ __physics_contract__ = {
 # Cloud-optics defaults (fixed): effective-radius bounds.
 _CLOUD_R_EFF_MAX_M = 60.0e-6     # max liquid effective radius for lamc clip [m]
 _R_EFF_ICE_PSD_COEFF = 1.5       # ice effective-radius PSD coefficient
+_MG2_ICE_QIC_MAX = 5.0e-3         # MG2 in-cloud ice cap [kg/kg] (micro_mg2_0.F90:2763)
 _RHO_CLOUD_ICE_DEFAULT = 500.0   # coeff-ok: CloudConfig.rho_cloud_ice default [kg/m^3]
 _R_EFF_ICE_DEFAULT_M = 25.0e-6   # fallback ice effective radius [m]
 
@@ -168,7 +171,15 @@ def initial_ice_number_from_mass(q_i, rho_cloud_ice: float = _RHO_CLOUD_ICE_DEFA
     lami = _R_EFF_ICE_PSD_COEFF / _R_EFF_ICE_DEFAULT_M
     return jnp.maximum(jnp.asarray(q_i), 0.0) * lami ** 3 / (
         jnp.pi * rho_cloud_ice)
-# --- two_region sub-grid cloud-optics inhomogeneity ---
+# Cloud schemes whose droplet radius has an oracle for an IN-CLOUD droplet
+# number (``n_cloud_in_cloud``): cam6_clubb = CAM6 MG2 REL; resolved = the
+# cloud-resolving M2005 convention (cell fully cloudy, WRF
+# module_mp_morr_two_moment.F EFFC on the cell q_c and N_c).  sundqvist /
+# xu_randall have no reference with this M2005 PSD (#2072 ask 2; ICON-AES pairs
+# q/cover with in-cloud CDNC but through its own ECHAM radius law), so an
+# in-cloud number there is refused until that choice is made.
+_IN_CLOUD_NUMBER_SCHEMES = ("cam6_clubb", "resolved")
+# --- sub-grid cloud-optics inhomogeneity / partial coverage ---
 _INHOM_CF_FLOOR = 1.0e-3         # min cloud fraction for the in-cloud water path
 _INHOM_R_EFF_FLOOR_M = 1.0e-6    # min effective radius in the tau estimate [m]
 _TAU_GEOMETRIC_COEFF = 1.5       # 3 Q_ext/4 with Q_ext≈2 (geometric-optics extinction)
@@ -530,52 +541,17 @@ def _adiabatic_incloud_condensate(cf, dp, T, p_full, config):
                        config.q_c_diagnostic)
 
 
-def _two_region_inhomogeneity_factor(
-    tau: jnp.ndarray, fsd, g,
-) -> jnp.ndarray:
-    r"""Tau-dependent sub-grid cloud-optics inhomogeneity factor (chi_eff).
-
-    Two-region (Shonk & Hogan 2008 "Tripleclouds") split of the in-cloud
-    optical depth ``tau`` into equal-area optically-THIN ``tau(1-fsd)`` and
-    optically-THICK ``tau(1+fsd)`` sub-columns.  Inverting the domain-mean
-    conservative two-stream reflectance
-    ``R_bar = 1/2[R(tau(1-fsd)) + R(tau(1+fsd))]``, ``R(t) = t/(t+gamma0)``,
-    ``gamma0 = 2/(1-g)``, to an effective optical depth ``tau_eff`` and taking
-    ``chi_eff = tau_eff/tau`` has the exact CLOSED FORM
-
-        chi_eff = 1 - fsd^2 * tau / (gamma0 + tau).
-
-    Written closed-form (not via ``gamma0 R_bar/(1-R_bar)``) so there is NO
-    ``1/(1-R_bar)`` division (fp32-unsafe as ``R_bar -> 1`` for a thick cloud),
-    NO overflow, and NO clip/zero-guard: the value is analytically bounded in
-    ``[1 - fsd^2, 1]``, monotone-decreasing in ``tau``, and smooth =>
-    ``jax.grad``-safe everywhere.
-
-    Behaviour: ``chi_eff = 1`` for a thin cloud (``tau -> 0``) or a homogeneous
-    one (``fsd -> 0``), and DECREASES with ``tau`` toward the asymptote
-    ``1 - fsd^2`` -- so a THICK cloud is reduced MORE than a thin one (unlike a
-    constant scalar).  Note the reduction is BOUNDED by ``1 - fsd^2``: for
-    ``fsd < 1`` the effective ``tau`` still grows without limit, so this
-    corrects the plane-parallel albedo bias by the physically-correct
-    inhomogeneity amount but does NOT drive a very thick cloud optically thin.
-    A genuine "clear sub-column" that caps a thick cloud's albedo (breaking the
-    saturation outright) is the ``fsd -> 1`` limit, where ``tau_eff -> gamma0``.
-    """
-    gamma0 = 2.0 / jnp.maximum(1.0 - g, 1.0e-6)   # g is a fixed numerics const
-    fsd2 = fsd * fsd
-    # Formed as (1 - fsd^2) + fsd^2 gamma0/(gamma0 + tau), NOT the equal
-    # 1 - fsd^2 tau/(gamma0 + tau): this builds the small residual DIRECTLY,
-    # avoiding the 1-minus-almost-1 fp32 cancellation for a thick cloud.
-    # 0 < gamma0/(gamma0 + tau) <= 1 (gamma0 > 0, tau >= 0) => chi_eff in
-    # [1 - fsd^2, 1], smooth and finite (no clip/where; caller validates
-    # fsd in [0, 1] via ExperimentConfig.validate_strict).
-    return (1.0 - fsd2) + fsd2 * gamma0 / (gamma0 + tau)
-
-
 def _partial_coverage_factor(
     tau_grid: jnp.ndarray, cf: jnp.ndarray, g,
 ) -> jnp.ndarray:
     r"""Partial-cloud-COVER optics factor (chi_cover) for the radiative path.
+
+    NOT YET FAITHFUL (tier-2 audit, 2026-10-19): ``two_column`` names no
+    oracle; against a maximum-random independent-column reference solved by
+    ecRad it captures 42% of the SW and 35% of the LW partial-coverage effect
+    (TOA reflected SW +16.2 W/m2, OLR -1.8 W/m2, sunlit mean).  No committed
+    configuration selects it; what it should become is a pending user
+    decision.
 
     ``tau_grid`` is the GRID-MEAN optical depth of the layer (``cf tau_ic``),
     summed over phases, and ``cf`` is the TRUE cloud fraction -- not the floored
@@ -590,8 +566,8 @@ def _partial_coverage_factor(
     ``R`` is CONCAVE, so ``R(cf tau_ic) >= R_ICA`` for every ``cf < 1``: the
     single-column form is ALWAYS too bright.  This is the partial-coverage
     plane-parallel albedo bias, and it is INDEPENDENT of the in-cloud (fsd)
-    variability that :func:`_two_region_inhomogeneity_factor` corrects -- that
-    one subdivides the CLOUDY region, this one accounts for the CLEAR fraction.
+    variability (the ``cloud_optics_inhomogeneity`` options) -- that one
+    subdivides the CLOUDY region, this one accounts for the CLEAR fraction.
 
     Solving ``R(tau_eff) = R_ICA`` for the effective optical depth gives the
     exact closed form ``tau_eff = gamma0 cf tau_ic/(gamma0 + (1-cf) tau_ic)``.
@@ -618,10 +594,7 @@ def _partial_coverage_factor(
     LAYER, and RRTMGP adds the phase optical depths into one layer total
     (rrtmgp/optics/cloud_optics.py), so inverting each phase separately and
     summing is not the same function and leaves the layer too bright whenever
-    both phases are present.  This is the one place the coverage factor
-    deliberately differs from the fsd factor, which IS per-phase because
-    in-cloud VARIABILITY genuinely differs between a patchy liquid deck and a
-    uniform ice layer.
+    both phases are present.
 
     Limits (each exercised in tests/unit/test_partial_coverage_optics.py):
       * ``cf -> 1``       => chi_cover -> 1 (overcast: nothing to correct).
@@ -633,16 +606,7 @@ def _partial_coverage_factor(
         the single-column form violates outright.
 
     SIGN: ``chi_cover <= 1`` always, so this can only DIM the cloud, never
-    brighten it -- the same one-way guarantee the fsd factor carries.
-
-    COMPOSITION WITH ``two_region``.  The three-region subcolumn is: fraction
-    ``(1-cf)`` clear, and the cloudy ``cf`` split into equal-area ``tau(1±fsd)``
-    halves.  Its ICA reflectance is ``cf * Rbar_fsd = cf * R(tau chi_fsd)``, so
-    the coverage inversion must be evaluated at ``C = tau * chi_fsd``, NOT at
-    the raw ``tau``.  Evaluating at ``tau`` OVER-thins (codex review: cf=0.4,
-    fsd=0.75, tau=100 gives tau_eff 3.66 against the correct 6.17, a reflectance
-    0.101 too DIM).  The caller therefore applies the factors SEQUENTIALLY,
-    recomputing tau between them.
+    brighten it.
 
     ACCURACY / SCOPE -- this factor is EXACT only for a SINGLE layer under a
     grey conservative two-stream.  Known, deliberate approximations:
@@ -663,9 +627,7 @@ def _partial_coverage_factor(
         separate emissivity-space inversion.  NOTE the bound
         ``cf(1-e^-t) <= 1-e^-x <= 1-e^-ct`` relies on ``gamma0 >= 2``, i.e.
         ``g >= 0``, NOT merely on ``chi_cover <= 1``; a negative
-        ``cloud_optics_asymmetry_g`` would break it.  The pre-existing fsd
-        factor shares the SW-surrogate-applied-to-LW flaw -- precedent, not
-        justification.
+        ``cloud_optics_asymmetry_g`` would break it.
       * VERTICAL OVERLAP: applied per layer independently, because the solver
         carries no overlap state.  For a multi-layer cloud that is between the
         maximum- and random-overlap ICA answers (codex review, two identical
@@ -1049,6 +1011,9 @@ def compute_cloud_properties(
     p_half: jnp.ndarray | None = None,
     clubb_config=None,
     n_cloud_in_cloud: bool = False,
+    mg2_ice_dcs_m: float | None = None,
+    mg2_ice_slope_log_width: float | None = None,
+    subcolumn_inhomogeneity: bool = False,
 ) -> CloudProperties:
     """Compute diagnostic cloud fraction and cloud optical properties.
 
@@ -1083,12 +1048,20 @@ def compute_cloud_properties(
         True when ``n_cloud`` is an IN-CLOUD droplet number (the aerosol/CCN
         activated number, CAM6 MG2 ``nccons`` convention ``ncic = ncnst/rho``),
         False (default) when it is the GRID-MEAN prognostic ``N_c`` tracer.
-        Under scheme ``cam6_clubb`` an in-cloud number is paired with the
-        in-cloud water ``q_c / max(ast, mincld)``, as CAM6 MG2 forms the
-        droplet effective radius it hands to radiation (micro_mg2_0.F90:2741,
-        2753, 2830-2838; lcldm = max(ast, mincld) with ast = max(alst, aist),
-        micro_mg_cam.F90:1810, :2009; mincld = 1e-4, micro_mg_utils.F90:123).
-        Other schemes keep the grid-mean pairing (#1521).
+        Under scheme ``cam6_clubb`` an in-cloud number gives CAM6's
+        radiation droplet radius REL (micro_mg_cam.F90:2296, 2534-2554): the
+        in-cloud water ``min(q_c / max(ast, mincld), 5e-3)`` (ast =
+        max(alst, aist), mincld = 1e-4, micro_mg_utils.F90:123), the MG2
+        droplet PSD ``size_dist_param_liq``, and 10 um where that water is
+        below qsmall = 1e-18.  Under ``resolved`` the cell is fully cloudy,
+        so the M2005 PSD on the cell q_c is the in-cloud pairing (WRF M2005).
+    mg2_ice_dcs_m, mg2_ice_slope_log_width : float or None
+        The run's microphysics MG2 ice size threshold dcs [m] and ice-slope
+        RULE 5 width (MorrisonConfig, resolved), read -- never defaulted -- by
+        the CAM6 REL path (``cam6_clubb`` with an in-cloud number), which
+        raises without them.
+        Any other scheme raises: no oracle pairs an in-cloud number with its
+        cloud fraction.
 
     Returns
     -------
@@ -1122,6 +1095,15 @@ def compute_cloud_properties(
     #     blend collapses to ``1.0*q_sat_liq + 0.0*q_sat_ice`` = q_sat_liq
     #     BIT-identically (the ice curve is bounded, never inf/NaN, so the
     #     0.0*x term is exactly 0.0) => warm cloud is unchanged.
+    if (n_cloud_in_cloud and n_cloud is not None
+            and config.scheme not in _IN_CLOUD_NUMBER_SCHEMES):
+        raise ValueError(
+            f"cloud scheme {config.scheme!r} with an in-cloud (aerosol/CCN) "
+            "droplet number: no reference pairs that number with this "
+            "scheme's cloud fraction and the M2005 droplet PSD, so the "
+            "radiation would run an unreferenced pairing. Use one of "
+            f"{_IN_CLOUD_NUMBER_SCHEMES} or drop the aerosol CCN coupling "
+            "(--aerosol-ccn).")
     q_sat = cover_saturation_specific_humidity(T, p_full, config)
     RH = q_v / jnp.maximum(q_sat, 1.0e-10)
 
@@ -1417,9 +1399,9 @@ def compute_cloud_properties(
     # These are grid-mean (not in-cloud) values, which is what RRTMGP expects
     # when treating each layer independently (no overlap assumption).
     # Grid-mean water/ice paths [kg/m^2].  The sub-grid inhomogeneity
-    # correction (Cahalan scalar OR the tau-dependent two_region optic) is
-    # applied AFTER the effective radii below, because the two_region scheme
-    # needs the in-cloud optical depth = f(water path, r_eff).
+    # correction (Cahalan scalar; two_region is applied per subcolumn by the
+    # radiation lane) comes AFTER the effective radii below, because the
+    # partial-coverage factor needs the in-cloud optical depth = f(path, r_eff).
     lwp = q_c * dp / constants.g
     iwp = q_i * dp / constants.g
 
@@ -1467,43 +1449,75 @@ def compute_cloud_properties(
         # paths, but the gate and the PSD do look at different condensate.
         _nc_is_specified = n_cloud <= 1.0
         n_cloud = jnp.where(n_cloud > 1.0, n_cloud, config.Nc_default)
-        _cf_psd = jnp.clip(cf, _INHOM_CF_FLOOR, 1.0)
-        q_c_psd = jnp.where(_nc_is_specified, q_c / _cf_psd, q_c)
-        if n_cloud_in_cloud and _ast_cam6 is not None:
-            # In-cloud number (CCN): pair it with the in-cloud water exactly as
-            # CAM6 MG2 does for REL, dumc = qc/lcldm with lcldm = max(ast,
-            # mincld) (micro_mg2_0.F90:878, :2741; ast, not the radiative cover
-            # that also holds deepcu).  The dead-number branch above is kept.
-            from legoesm.atmosphere.physics.microphysics._warm_rain import (
-                MG2_MINCLD,
-            )
-            q_c_psd = jnp.where(_nc_is_specified, q_c_psd,
-                                q_c / jnp.maximum(_ast_cam6, MG2_MINCLD))
         # MOIST density, same basis as the bridges that produced ``n_cloud``
         # from the per-mass tracer: a dry rho here un-does that conversion
         # with a different density and biases nc_permass — hence LAMC and
         # r_eff — by ~(1+0.61 q_v)^(1/3) systematically (codex P2).
         from legoesm.atmosphere.physics._shared import compute_rho
         rho_air = compute_rho(jnp.maximum(T, 1.0), p_full, q_v)
-        nc_cm3 = jnp.maximum(jnp.clip(n_cloud, 0.0), 0.0) / 1.0e6
-        pgam = config.martin_pgam_slope * nc_cm3 + config.martin_pgam_intercept
-        pgam = jnp.clip(
-            1.0 / jnp.maximum(pgam, 1.0e-12) ** 2 - 1.0,
-            config.pgam_min, config.pgam_max,
-        )
-        cons26 = jnp.pi * constants.rho_water / 6.0
-        q_c_pos = jnp.maximum(jnp.clip(q_c_psd, 0.0), 1.0e-15)
-        nc_permass = (jnp.maximum(jnp.clip(n_cloud, 0.0), 1.0e-15)
-                      / jnp.maximum(rho_air, 0.1))  # coeff-ok: density floor [kg/m^3]
-        lamc = (cons26 * nc_permass * (pgam + 1.0) * (pgam + 2.0) * (pgam + 3.0)
-                / q_c_pos) ** (1.0 / 3.0)
-        # SAM LAMMIN/LAMMAX (1-60 µm DIAMETER, :1697-1698) bound LAMC ⇒ reffc.
-        lamc = jnp.clip(lamc, (pgam + 1.0) / _CLOUD_R_EFF_MAX_M, (pgam + 1.0) / 1.0e-6)
-        r_eff_liq_psd = (pgam + 3.0) / (2.0 * lamc)
-        has_liq = jnp.clip(q_c, 0.0) > 1.0e-14            # SAM QSMALL
-        r_eff_liq = jnp.where(
-            has_liq, r_eff_liq_psd,
-            jnp.asarray(config.r_eff_liq, dtype=_scalar_dtype))
+        if n_cloud_in_cloud and _ast_cam6 is not None:
+            # CAM6 REL (micro_mg_cam.F90:2277, 2296, 2534-2554): in-cloud
+            # water icwmrst = min(q_c/max(ast, mincld), 5 g/kg) (ast, not the
+            # radiative cover that also holds deepcu), paired with the
+            # in-cloud number, MG2 droplet PSD size_dist_param_liq
+            # (exponential Martin pgam >= 2, mean diameter 2-50 um), REL =
+            # (pgam+3)/(2 lambda) where icwmrst >= qsmall, else 10 um.  The
+            # dead-number branch divides by ast too (micro_mg_cam.F90:2539
+            # divides by the liquid cloud fraction, not the radiative cover).
+            from legoesm.atmosphere.physics.microphysics._warm_rain import (
+                KK2000_CAM6_QC_MAX,
+                MG2_MINCLD,
+                mg2_droplet_effective_radius,
+            )
+            from legoesm.atmosphere.physics.microphysics._warm_rain import (
+                mg2_size_bounded_nc,
+            )
+            q_c_ic = jnp.minimum(q_c / jnp.maximum(_ast_cam6, MG2_MINCLD),
+                                 KK2000_CAM6_QC_MAX)
+            # CAM's REL density is dry, p/(rair t) (micro_mg_cam.F90:2507-2508);
+            # n_cloud is per volume at the moist density, so take it back to
+            # per kg with that density first (follow-up row 47, user decision).
+            rho_dry = compute_rho(jnp.maximum(T, 1.0), p_full)
+            n_vol = n_cloud / rho_air * rho_dry
+            # CAM's REL reads the number after MG2's mean-size re-adjust
+            # (micro_mg2_0.F90:2826-2834, applied before micro_mg_cam.F90:2534;
+            # follow-up row 48), both limits smooth at the RULE 5 widths.
+            # KNOWN DIFFERENCE (RULE 5): CAM runs the PSD clamp twice (MG2's
+            # re-adjust, then REL); the hard clamp is idempotent, the smooth one
+            # is not.  Where the raw slope saturates a bound, the second call
+            # moves ln(lambda) by a further ~w ln 2 (w = mg2_drop_slope_log_width),
+            # i.e. a radius ~0.69% larger at w = 0.01 than one smooth clamp; the
+            # fixture has no bound-saturated column, so its per-column gaps do
+            # not show this.  Width 0 recovers CAM exactly (codex + GLM chose to
+            # keep CAM's two-call structure, 2026-10-29).
+            psd_widths = dict(
+                number_cap_log_width=config.mg2_drop_number_cap_log_width,
+                slope_log_width=config.mg2_drop_slope_log_width)
+            n_vol = mg2_size_bounded_nc(q_c_ic, n_vol, rho_dry, **psd_widths)
+            r_eff_liq = mg2_droplet_effective_radius(q_c_ic, n_vol, rho_dry,
+                                                     **psd_widths)
+        else:
+            _cf_psd = jnp.clip(cf, _INHOM_CF_FLOOR, 1.0)
+            q_c_psd = jnp.where(_nc_is_specified, q_c / _cf_psd, q_c)
+            nc_cm3 = jnp.maximum(jnp.clip(n_cloud, 0.0), 0.0) / 1.0e6
+            pgam = config.martin_pgam_slope * nc_cm3 + config.martin_pgam_intercept
+            pgam = jnp.clip(
+                1.0 / jnp.maximum(pgam, 1.0e-12) ** 2 - 1.0,
+                config.pgam_min, config.pgam_max,
+            )
+            cons26 = jnp.pi * constants.rho_water / 6.0
+            q_c_pos = jnp.maximum(jnp.clip(q_c_psd, 0.0), 1.0e-15)
+            nc_permass = (jnp.maximum(jnp.clip(n_cloud, 0.0), 1.0e-15)
+                          / jnp.maximum(rho_air, 0.1))  # coeff-ok: density floor [kg/m^3]
+            lamc = (cons26 * nc_permass * (pgam + 1.0) * (pgam + 2.0) * (pgam + 3.0)
+                    / q_c_pos) ** (1.0 / 3.0)
+            # SAM LAMMIN/LAMMAX (1-60 µm DIAMETER, :1697-1698) bound LAMC ⇒ reffc.
+            lamc = jnp.clip(lamc, (pgam + 1.0) / _CLOUD_R_EFF_MAX_M, (pgam + 1.0) / 1.0e-6)
+            r_eff_liq_psd = (pgam + 3.0) / (2.0 * lamc)
+            has_liq = jnp.clip(q_c, 0.0) > 1.0e-14            # SAM QSMALL
+            r_eff_liq = jnp.where(
+                has_liq, r_eff_liq_psd,
+                jnp.asarray(config.r_eff_liq, dtype=_scalar_dtype))
     else:
         r_eff_liq = jnp.broadcast_to(
             jnp.asarray(config.r_eff_liq, dtype=_scalar_dtype), T.shape,
@@ -1548,7 +1562,32 @@ def compute_cloud_properties(
                    else jnp.zeros_like(T))
         q_i_pos = jnp.maximum(q_i_trc, 1.0e-15)
         n_i_pos = jnp.maximum(jnp.clip(n_ice, 0.0), 1.0e-15)
-        lami = (cons12 * n_i_pos / q_i_pos) ** (1.0 / 3.0)
+        if n_cloud_in_cloud and _ast_cam6 is not None:
+            # CAM6 MG2 effi (micro_mg2_0.F90:2742-2763, 2772-2786; follow-up
+            # row 52) on the tracer ice: in-cloud over ast floored at mincld,
+            # the 5 g/kg in-cloud cap and the ice slope bounds 1/[2 dcs, 1 um]
+            # (number re-adjusted), each smooth at its RULE 5 width.
+            if mg2_ice_dcs_m is None or mg2_ice_slope_log_width is None:
+                raise ValueError(
+                    "the CAM6 radiation ice radius reads the run's MG2 ice "
+                    "dcs and ice-slope width from the microphysics config; "
+                    "pass mg2_ice_dcs_m and mg2_ice_slope_log_width.")
+            from legoesm.atmosphere.physics.microphysics._warm_rain import (
+                MG2_MINCLD,
+                rule5_sharpness,
+                mg2_ice_slope,
+            )
+            _icldm = jnp.maximum(_ast_cam6, MG2_MINCLD)
+            _tiny = jnp.finfo(jnp.result_type(q_i_pos)).tiny
+            q_i_ic = jnp.exp(smooth_min(
+                jnp.log(jnp.maximum(q_i_pos / _icldm, _tiny)),
+                math.log(_MG2_ICE_QIC_MAX),
+                rule5_sharpness(config.mg2_ice_cap_log_width)))
+            _, lami = mg2_ice_slope(q_i_ic, n_i_pos / _icldm,
+                                    config.rho_cloud_ice, mg2_ice_dcs_m,
+                                    mg2_ice_slope_log_width)
+        else:
+            lami = (cons12 * n_i_pos / q_i_pos) ** (1.0 / 3.0)
         r_eff_ice_psd = _R_EFF_ICE_PSD_COEFF / jnp.clip(lami, 1.0e-30)
         has_trc_ice = q_i_trc > 1.0e-14                   # SAM QSMALL
         m_psd = jnp.where(has_trc_ice, q_i_trc, 0.0)
@@ -1556,12 +1595,15 @@ def compute_cloud_properties(
         r_const = jnp.asarray(config.r_eff_ice, dtype=_scalar_dtype)
         # Extinction sum: both denominators are strictly positive by the
         # clips above (r_psd ≥ 1.5e-30 via the lami clip; r_const a config
-        # float), so the untaken ``where`` branch stays finite (AD-safe).
+        # float), so the untaken ``where`` branch stays finite.
         _ext = (m_psd / jnp.maximum(r_eff_ice_psd, 1.0e-30)
                 + m_flr / jnp.maximum(r_const, 1.0e-30))
+        # The untaken branch's denominator is 1: at _ext = 0 the 1e-30 floor
+        # squares to 0 in fp32 and its 0/0 slope would NaN the gradient
+        # (forward unchanged).
         r_eff_ice_blend = jnp.where(
             m_flr > 0.0,
-            (m_psd + m_flr) / jnp.maximum(_ext, 1.0e-30),
+            (m_psd + m_flr) / jnp.where(m_flr > 0.0, jnp.maximum(_ext, 1.0e-30), 1.0),
             r_eff_ice_psd,
         )
         has_ice = jnp.clip(q_i, 0.0) > 1.0e-14            # SAM QSMALL
@@ -1598,20 +1640,18 @@ def compute_cloud_properties(
         _tau_liq = _tau_liq * _chi
         _tau_ice = _tau_ice * _chi
     elif _inhom_scheme == "two_region":
-        # Apply the inhomogeneity factor PER PHASE, each from its OWN optical
-        # depth (a patchy LIQUID cloud must not thin a horizontally-uniform ICE
-        # layer).  tau -> 0 => chi_eff -> 1 (no change).
-        _fsd = config.cloud_fsd
-        _chi_liq = _two_region_inhomogeneity_factor(_tau_liq, _fsd, _g)
-        _chi_ice = _two_region_inhomogeneity_factor(_tau_ice, _fsd, _g)
-        lwp = lwp * _chi_liq
-        iwp = iwp * _chi_ice
-        # SEQUENTIAL, not a product of two factors of the raw tau: the
-        # three-region ICA reflectance is cf*R(tau*chi_fsd), so the coverage
-        # inversion below must be evaluated at the fsd-THINNED optical depth.
-        # Evaluating both at the raw tau over-thins (codex review, 2026-07-31).
-        _tau_liq = _tau_liq * _chi_liq
-        _tau_ice = _tau_ice * _chi_ice
+        # ecRad McICA gamma-PDF scaling per subcolumn cell, applied by the
+        # radiation lane (subcolumns.ecrad_inhomogeneity_scaling); the paths
+        # leave here unscaled.  Any other caller would silently drop it.
+        if not (subcolumn_inhomogeneity
+                and getattr(config, "cloud_vertical_overlap_optics", "none") == "max_random"
+                and getattr(config, "cloud_partial_coverage_optics", "none") == "none"):
+            raise ValueError(
+                "cloud_optics_inhomogeneity='two_region' (ecRad McICA gamma "
+                "scaling) needs cloud_vertical_overlap_optics='max_random', "
+                "cloud_partial_coverage_optics='none' and a radiation lane that "
+                "applies the subcolumn scaling (subcolumn_inhomogeneity=True)"
+            )
     else:
         raise ValueError(
             f"unknown cloud_optics_inhomogeneity {_inhom_scheme!r}; "

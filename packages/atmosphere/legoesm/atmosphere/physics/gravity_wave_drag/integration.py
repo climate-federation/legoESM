@@ -42,8 +42,7 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
 )
 from legoesm.grids.gaussian import (
     sh_analysis_3d,
-    sh_analysis_oc2_3d,
-    sh_analysis_dmu_3d,
+    vordiv_from_uv_exact_3d,
 )
 from legoesm.atmosphere.physics.gravity_wave_drag.rayleigh import rayleigh_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.lindzen import lindzen_gwd
@@ -560,6 +559,8 @@ def _make_hydrostatic_gwd(
                                 _mfcc, u, v, T, p_full)
             if _has_e3sm else {}
         )
+        e3sm_kw.update(e3sm_reference_inputs(scheme_name, sigma_coord,
+                                             T_col.dtype))
 
         _tracers = state.tracers
         mcf_kw = mcfarlane_inputs(scheme_name, sigma_coord, grid, ncol, nlev,
@@ -676,6 +677,23 @@ def _extract_subgrid_topo_stddev(grid, ncol):
     return jnp.asarray(raw).reshape(-1)[:ncol]
 
 
+def reference_interface_pressures(sigma_coord, dtype=None):
+    """CAM/E3SM ``pref_edge``: the vertical coordinate's interface pressures
+    at surface pressure ``constants.p_ref`` (CAM ``psr`` / E3SM ``ps0``),
+    shape ``(nlev+1,)``."""
+    p_ref = jnp.asarray([constants.p_ref], dtype=dtype)
+    return jnp.asarray(sigma_coord.pressure_at_half(p_ref)).reshape(-1)
+
+
+def e3sm_reference_inputs(scheme_name, sigma_coord, dtype=None):
+    """``{"p_ref_half": pref_edge}`` for a scheme with an ``e3sm_cam`` part
+    (E3SM takes its spectral level indices and Newtonian alpha profile from
+    the reference interfaces, gw_drag.F90:313-346); ``{}`` otherwise."""
+    if "e3sm_cam" not in str(scheme_name).split("+"):
+        return {}
+    return {"p_ref_half": reference_interface_pressures(sigma_coord, dtype)}
+
+
 def mcfarlane_inputs(scheme_name, sigma_coord, grid, ncol, nlev,
                      tracers=None, dtype=None):
     """CAM6 ``gw_oro`` inputs for a ``mcfarlane`` (or composite-with-
@@ -686,10 +704,12 @@ def mcfarlane_inputs(scheme_name, sigma_coord, grid, ncol, nlev,
     None).  Empty dict for any other scheme."""
     if "mcfarlane" not in str(scheme_name).split("+"):
         return {}
-    p_ref = jnp.asarray([constants.p_ref], dtype=dtype)
+    # Evaluated at trace time when the coordinate is concrete, so the
+    # kernel's model-top check also runs under jit.
+    with jax.ensure_compile_time_eval():
+        p_ref_half = reference_interface_pressures(sigma_coord, dtype)
     kw = {
-        "p_ref_half": jnp.asarray(
-            sigma_coord.pressure_at_half(p_ref)).reshape(-1),
+        "p_ref_half": p_ref_half,
         "land_frac_col": _extract_land_frac(grid, ncol),
     }
     if tracers is not None:
@@ -839,6 +859,8 @@ def _make_mpas_gwd(
                                 _mfcc, u_col, v_col, T_col, p_full_col)
             if _has_e3sm else {}
         )
+        e3sm_kw.update(e3sm_reference_inputs(scheme_name, sigma_coord,
+                                             T_col.dtype))
 
         # mcfarlane (CAM6 gw_oro): reference interfaces, land fraction and
         # every state tracer (CAM diffuses all constituents) — see
@@ -1150,10 +1172,13 @@ def _make_spectral_pe_gwd(
 
         # Latitude from Gaussian grid
         lat = jnp.broadcast_to(grid.lat[:, None], (n_lat, n_lon)).reshape(ncol)
-        # mcfarlane: reference interfaces + land fraction; tracer diffusion is
-        # not threaded on this lane (tracers=None).
+        # mcfarlane: reference interfaces, land fraction and every state
+        # tracer (CAM diffuses all constituents) — see mcfarlane_inputs.
+        _tracers = getattr(state, "tracers", None)
         mcf_kw = mcfarlane_inputs(scheme_name, sigma_coord, grid, ncol, nlev,
-                                  None, T_col.dtype)
+                                  _tracers, T_col.dtype)
+        e3sm_ref_kw = e3sm_reference_inputs(scheme_name, sigma_coord,
+                                            T_col.dtype)
 
         if is_combined:
             # Composite GWD (#834): sum orographic + non-orographic; thread the
@@ -1168,7 +1193,7 @@ def _make_spectral_pe_gwd(
             gwd_out, spec_new = gwd_fn(
                 u_col, v_col, T_col, p_full_col, p_half_col,
                 z_full, z_half, rho, lat, dt, scheme_config, spec_in,
-                h_topo_col=h_topo_col, mcfarlane_kwargs=mcf_kw,
+                h_topo_col=h_topo_col, mcfarlane_kwargs=mcf_kw, **e3sm_ref_kw,
             )
             if combined_spectrum:
                 gwd_spectrum_out = spec_new
@@ -1211,6 +1236,7 @@ def _make_spectral_pe_gwd(
                 # -> None -> no scaling (legacy behaviour).
                 extra["land_frac_col"] = _extract_land_frac(grid, ncol)
             extra.update(mcf_kw)
+            extra.update(e3sm_ref_kw)
             gwd_out = gwd_fn(
                 u_col, v_col, T_col, p_full_col, p_half_col,
                 z_full, z_half, rho, lat, dt, scheme_config,
@@ -1227,23 +1253,10 @@ def _make_spectral_pe_gwd(
         dv_dt = gwd_out.dv_dt.reshape(n_lat, n_lon, nlev)
         dT_dt = gwd_out.dT_dt.reshape(n_lat, n_lon, nlev)
 
-        # Project wind tendencies to spectral vorticity/divergence
-        a = grid.radius
-        im_over_a = 1j * grid.ms.astype(jnp.float64) / a
-        one_over_a = 1.0 / a
-
-        cos_lat_3d = grid.cos_lat[:, None, None]
-        du_cos = du_dt * cos_lat_3d
-        dv_cos = dv_dt * cos_lat_3d
-
-        dvor_hat = (
-            im_over_a[:, None] * sh_analysis_oc2_3d(grid, dv_cos)
-            + one_over_a * sh_analysis_dmu_3d(grid, du_cos)
-        )
-        ddiv_hat = (
-            im_over_a[:, None] * sh_analysis_oc2_3d(grid, du_cos)
-            - one_over_a * sh_analysis_dmu_3d(grid, dv_cos)
-        )
+        # Exact left-inverse of the dycore's wind synthesis: the plain
+        # Bourke oc2/dmu analysis amplifies a pole-row tendency ~6x per
+        # pass, which the macmic sub-cycle compounds into a blow-up (#976).
+        dvor_hat, ddiv_hat = vordiv_from_uv_exact_3d(grid, du_dt, dv_dt)
 
         dT_hat = sh_analysis_3d(grid, dT_dt)
 
@@ -1253,6 +1266,7 @@ def _make_spectral_pe_gwd(
             T_hat=state.T_hat.replace(data=dT_hat),
             lnps_hat=state.lnps_hat.replace(data=zero_2d),
             phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
+            tracers=_gwd_tracer_tendencies(gwd_out, _tracers),
         )
         return tendencies, gwd_spectrum_out
 

@@ -117,7 +117,7 @@ def test_unstable_mixes_more_than_stable():
     assert float(jnp.mean(out_unstable.Km)) > float(jnp.mean(out_stable.Km))
 
 
-def test_diagnostic_clubb_conserves_column_with_no_sfc_flux():
+def test_diagnostic_clubb_conserves_column_with_no_sfc_flux(monkeypatch):
     """The DEFAULT diagnostic ``scheme="clubb"`` conserves column moisture AND heat
     under zero surface flux — the conservation contract of the path most users
     get (the prognostic triad covers the opt-in path).
@@ -130,6 +130,10 @@ def test_diagnostic_clubb_conserves_column_with_no_sfc_flux():
     round-off. Non-vacuous WITHOUT spin-up: unlike the prognostic rest state, the
     diagnostic eddy diffusion is driven directly by the initial gradient, so it
     moves a genuine ``max|dq·dt|``~1e-4 of moisture while still conserving."""
+    # theta TRANSPORT pin: the column energy fixer (closes the host c_pd*T
+    # budget, which theta diffusion does not; test_clubb_column_budget.py)
+    # is a separate closure, zeroed so it cannot mask a transport defect.
+    _zero_energy_fixer(monkeypatch)
     kw = _column(ncol=2, nlev=24, dtheta_dz=4e-3)
     kw["T_sfc"] = kw["T"][:, -1]        # zero surface sensible-heat flux
     kw["q_sfc"] = kw["q_v"][:, -1]      # zero surface moisture flux
@@ -268,6 +272,15 @@ def test_clubb_step_jit_and_grad():
     assert jnp.isfinite(jax.jit(loss)(kw["T"]))
     g = jax.grad(loss)(kw["T"])
     assert g.shape == kw["T"].shape and jnp.all(jnp.isfinite(g))
+
+
+# Sundqvist microphysics with the Zhao-Carr oracle's hard-coded constants
+# (m_r 3e-4, c2 0.5; zhaocarr_precpd.f:244,248), the GFS v16/v17 namelist
+# psautco (8e-4) and the oracle's commented operational evpco (2e-5,
+# zhaocarr_precpd.f:215), held at 8e-4 on any grid so the cold condensate of
+# these columns reaches the ground (the coupling tests need a precip sink).
+_SUNDQVIST_ZC = dict(qc_crit=3.0e-4, bergeron_enh_coeff=0.5, psautco_fine=8.0e-4,
+                     psautco_coarse=8.0e-4, evap_coeff=2.0e-5)
 
 
 def _scm_column(ncol=2, nlev=24, dtheta_dz=4e-3, seed=0):
@@ -742,7 +755,11 @@ def test_prognostic_clubb_couples_to_microphysics_total_water_budget():
     CLUBB conserves total water (``Σ mass·dq_v|clubb ≈ 0`` at zero surface flux),
     and ``sundqvist``'s column water budget closes to the surface precip sink, so
 
-        Σ mass·(dq_v|clubb + dq_v|μ + dq_c|μ + dq_r|μ) + precip ≈ 0 .
+        Σ (rho dz)·dq_v|clubb + Σ (dp/g)·(dq_v|μ + dq_c|μ + dq_r|μ) + precip ≈ 0 ,
+
+    each scheme in its own layer mass (CLUBB rho*dz, ``sundqvist`` dp/g since
+    R9).  Where rho*dz != dp/g this is the sum of two separate closures, not
+    the summed inventory in one coordinate.
 
     Scope: the spun-up column is supersaturated (independent of CLUBB), so the
     branch exercised is condensation → autoconversion → surface precip — exactly
@@ -752,11 +769,13 @@ def test_prognostic_clubb_couples_to_microphysics_total_water_budget():
     microphysics' own tests, not this coupling test.
 
     Asserted alongside: (a) real condensation (non-vacuous), and (b) the
-    condensation is enthalpy-consistent (``c_pd·dT + L_v·dq_v = 0``)."""
+    microphysics never creates enthalpy (``c_pd·dT + L_v·dq_v <= 0``: zero but
+    for Zhao-Carr's fusion cooling)."""
     from legoesm.atmosphere.physics._shared import virtual_temperature
     from legoesm.atmosphere.physics.microphysics.config import SundqvistConfig
     from legoesm.atmosphere.physics.microphysics.output import make_zero_hydrometeors
-    from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
+    from legoesm.atmosphere.physics.microphysics.sundqvist import (
+        diagnose_sundqvist_process_rates, sundqvist_microphysics)
     from legoesm.atmosphere.physics.turbulence.clubb import integrate_clubb_column
     from legoesm.atmosphere.physics.turbulence.clubb import pack_clubb_moments
 
@@ -775,25 +794,56 @@ def test_prognostic_clubb_couples_to_microphysics_total_water_budget():
         u_f, v_f, T_f, q_f, pack_clubb_moments(m_f), kw["p_full"], kw["p_half"],
         kw["z_full"], kw["z_half"], T_f[:, -1], q_f[:, -1], rho, dt, cfg)
     assert np.all(np.asarray(out.lhflx) == 0.0)          # zero sfc moisture flux
-    hyd = make_zero_hydrometeors(ncol, nlev, dtype=T_f.dtype)   # q_r == 0
+    # q_r == 0; a 5e-4 kg/kg cloud already present so Zhao-Carr's release
+    # fires (gscond condenses only the other-process forcing, not the whole
+    # supersaturation the pre-port surrogate removed in one step).
+    hyd = make_zero_hydrometeors(ncol, nlev, dtype=T_f.dtype)
+    hyd = hyd._replace(q_c=jnp.full_like(T_f, 5e-4))
+    # Sundqvist's gscond condenses what the other processes supplied since its
+    # previous call (CLUBB's own tendency here is ~1e-10 kg/kg per step in the
+    # cloud): a 1 % moistening since the previous step makes it condense.
+    prev = {"zc_T_prev": T_f, "zc_q_v_prev": 0.99 * q_f,
+            "zc_p_s_prev": kw["p_half"][:, -1]}
     mp = sundqvist_microphysics(
-        T_f, q_f, hyd, kw["p_full"], kw["p_half"], rho, dz, dt, SundqvistConfig())
+        T_f, q_f, hyd, kw["p_full"], kw["p_half"], rho, dz, dt,
+        SundqvistConfig(**_SUNDQVIST_ZC), cell_area=1.0e10, prev_state=prev)
 
-    mass = np.asarray(rho) * np.asarray(dz)              # kg/m^2
+    mass = np.asarray(rho) * np.asarray(dz)              # kg/m^2, CLUBB's weight
+    # sundqvist closes its budget in the Zhao-Carr layer mass dp/g (R9/C12)
+    mass_mu = np.asarray(kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g
     dqc = np.asarray(mp.dq_c_dt)
     dqv_m = np.asarray(mp.dq_v_dt)
     dqr = np.asarray(mp.dq_r_dt)
     dTm = np.asarray(mp.dT_dt)
     precip = np.asarray(mp.precipitation)                # kg/m^2/s
     assert float(np.max(np.abs(dqr))) == 0.0             # diagnostic-rain: no q_r tracer growth
-    # (a) Non-vacuous: the spun-up column is supersaturated → real condensation.
-    assert float(np.max(dqc)) > 1e-7
-    # (b) Condensation is enthalpy-consistent (latent heating balances vapor sink).
-    assert float(np.max(np.abs(constants.c_pd * dTm + constants.L_v * dqv_m))) < 1e-10
-    # (c) Headline: summed turbulence+microphysics tendencies close the column
-    # water budget to the surface precip sink (CLUBB conserves; sundqvist closes).
+    # (a) Non-vacuous: real condensation (vapour removed; the cloud's net
+    # change also carries the release, so q_v is the witness).
+    assert float(np.min(dqv_m)) < -1e-7
+    # (b) Enthalpy: liquid condensation and rain evaporation conserve
+    # c_pd*T + L_v*q_v; the residuals are Zhao-Carr's fusion terms: gscond
+    # deposition where its ice-water id is ice heats with L_v+L_f (bounded by
+    # L_f times the condensation); its ice-cloud evaporation, snow sublimation
+    # (L_v+L_f) and melting (L_f) cool.
+    resid_h = constants.c_pd * dTm + constants.L_v * dqv_m
+    rates = diagnose_sundqvist_process_rates(
+        T_f, q_f, hyd, kw["p_full"], kw["p_half"], rho, dz, dt,
+        SundqvistConfig(**_SUNDQVIST_ZC), cell_area=1.0e10, prev_state=prev)
+    dep_cap = constants.L_f * np.maximum(np.asarray(rates.condensation), 0.0)
+    assert float(np.max(resid_h - dep_cap * (1.0 + 1e-12))) < 1e-10
+    # cooling: snow sublimation/melting (<= L_f x converted condensate) and
+    # gscond's evaporation of ice-id cloud (<= L_f x the evaporated cloud)
+    fusion_cap = constants.L_f * np.sum(mass_mu * (
+        np.asarray(rates.autoconversion)
+        + np.maximum(-np.asarray(rates.condensation), 0.0)), axis=1)
+    assert np.all(-np.sum(mass_mu * resid_h, axis=1) <= fusion_cap * (1.0 + 1e-12))
+    # (c) Headline: on the same state, CLUBB conserves column water and
+    # Sundqvist closes its budget to the surface precip sink, EACH in its own
+    # layer mass (CLUBB rho*dz, Sundqvist dp/g since R9).  This is NOT a check
+    # of the summed inventory in one coordinate: where rho*dz != dp/g the two
+    # schemes' weights disagree and that sum is not tested here.
     clubb_col_dqv = np.sum(mass * np.asarray(out.dq_v_dt), axis=1)
-    micro_col = np.sum(mass * (dqv_m + dqc + dqr), axis=1)
+    micro_col = np.sum(mass_mu * (dqv_m + dqc + dqr), axis=1)
     col_water = np.sum(mass * np.asarray(q_f), axis=1)
     combined_resid = clubb_col_dqv + micro_col + precip  # kg/m^2/s, want ~0
     # precip is genuinely nonzero (autoconversion fires), so this is not a
@@ -839,6 +889,7 @@ def test_clubb_microphysics_chain_is_differentiable():
     dz = jnp.abs(kw["z_half"][:, :-1] - kw["z_half"][:, 1:])
     ncol, nlev = T_f.shape
     hyd = make_zero_hydrometeors(ncol, nlev, dtype=T_f.dtype)
+    hyd = hyd._replace(q_c=jnp.full_like(T_f, 5e-4))   # release fires (see above)
 
     def _run(q_in):
         out, _ = clubb_turbulence_prognostic(
@@ -846,14 +897,19 @@ def test_clubb_microphysics_chain_is_differentiable():
             kw["z_half"], T_f[:, -1], q_in[:, -1], rho, dt, cfg)
         t1 = T_f + dt * out.dT_dt
         q1 = q_in + dt * out.dq_v_dt
+        # gscond's previous-step state: the pre-CLUBB column 1 % drier (a
+        # moistening other-process forcing; CLUBB's own is ~1e-10 per step).
+        prev = {"zc_T_prev": T_f, "zc_q_v_prev": 0.99 * q_in,
+                "zc_p_s_prev": kw["p_half"][:, -1]}
         mp = sundqvist_microphysics(
-            t1, q1, hyd, kw["p_full"], kw["p_half"], rho, dz, dt, SundqvistConfig())
+            t1, q1, hyd, kw["p_full"], kw["p_half"], rho, dz, dt,
+            SundqvistConfig(**_SUNDQVIST_ZC), cell_area=1.0e10, prev_state=prev)
         return out, mp
 
     # Forward: the condensation branch is ACTIVE for this column (max on its
     # non-flat side), so a microphysics gradient is not zero-by-construction.
     out0, mp0 = _run(q_f)
-    assert float(jnp.max(mp0.dq_c_dt)) > 1e-7
+    assert float(jnp.min(mp0.dq_v_dt)) < -1e-7      # vapour condenses
     assert float(jnp.max(mp0.precipitation)) > 1e-4
 
     # (1) Aggregate end-to-end smoke check: finite value + finite gradient.

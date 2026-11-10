@@ -17,7 +17,7 @@ Algorithm (k = 0 model top; interface k sits above midpoint k)
    pressure is the arithmetic interface mean (CAM ``Coords1D(pint)``).
 2. Land scaling (``gw_lndscl_sgh``): ``effgw = effgw_oro*landfrac`` and
    ``sgh/sqrt(landfrac)`` where ``landfrac >= epsilon(1._r8)``, both zero
-   elsewhere (``effgw_oro = 0.125``).
+   elsewhere (``McFarlaneConfig.effgw_oro``, default 0.125).
 3. ``gw_oro_src``: displacement ``hdsp = 2*sgh``; dp-weighted source averages
    of ``rho = pmid/(R_d*T)``, ``u``, ``v``, ``nm`` over every midpoint the
    mountain penetrates (full column, shared ``depth_averaged_oro_source``);
@@ -42,18 +42,36 @@ Algorithm (k = 0 model top; interface k sits above midpoint k)
 Smoothing (differentiability).  The existing sharpness/width fields each
 reduce to the CAM hard switch at their limit: ``min_wind_sharpness`` (the
 ``U > 2 m/s`` launch gate, applied as ``sigmoid*U``), ``softmin_sharpness``
-(``min(taudmp, tausat)``), ``crit_level_sharpness`` / ``crit_level_floor``
-(the sign-agreement test of ``ubi`` across the layer; CAM's ``c = 0`` is
-``crit_level_floor -> 0``).  The ``hdsp > 10 m`` gate, ``n2min``, ``taumin``,
-``ubmc2mn`` and the limiters are hard, as in CAM (piecewise smooth; finite
-gradients).  The production smoothing values are NOT the hard limit; the
-oracle test reports that gap.
+(p of the p-norm smooth min ``(taudmp^-p + tausat^-p)^(-1/p)`` of
+``min(taudmp, tausat)``, the Lindzen form: C-infinity, never above either
+stress, ``2^(-1/50)`` = 0.986 of both where they are equal at the default
+p = 50), ``crit_level_sharpness`` / ``crit_level_floor``
+(the sign-agreement test of ``ubi`` across the layer).  ``crit_level_floor``
+defaults to CAM's ``c = 0``.  ``softmin_sharpness`` is also p of the same
+p-norm smooth min for the ``umcfac`` and ``tndmax`` tendency limiters (#2241,
+2026-11-07; one knob: GLM + Claude majority, codex preferred a separate field).  The ``hdsp > 10 m`` gate (static
+orography), ``n2min``, ``taumin`` (a 1e-10 Pa jump) and ``ubmc2mn`` are hard,
+as in CAM (piecewise smooth; finite gradients).  The production smoothing values are NOT the hard limit.
+KNOWN DIFFERENCE at the defaults (vs the CAM6 oracle, 14 columns, pinned per
+column in the oracle test): field max-norm relative 3.7e-3 in du/dt, 4.5e-3 in
+dT/dt, 3.4e-5 in dq/dt; per column up to 2.9e-2 in du/dt and 2.7e-2 in dT/dt
+(column 11).  Re-measured 2026-11-07 with the smooth limiters (#2241): only
+the limiter column 10 moved (du/dt 3.52e-3 -> 3.66e-3, dT/dt 4.23e-3 ->
+4.46e-3; field max-norm was 3.5e-3 / 4.2e-3).  Measured 2026-10-29 when the smooth min became the p-norm
+(#2241), re-measured on the #2238 merge (``crit_level_floor = 0`` among its
+changes; dq/dt was 1.3e-4 before it, du/dt and dT/dt unchanged); the earlier sigmoid blend, not C1 at taudmp = tausat, gave field
+max-norm 1.2e-2 in du/dt.  The hard limit is every sharpness -> inf (1e12)
+with ``crit_level_floor = 0``.
 
 Departures kept from the shared signature, not from the oracle:
 ``use_e3sm_hdsp`` / ``use_depth_averaged_source`` keep their
-legacy opt-outs (the production-resolved values are the CAM path).  Without a
-``land_frac_col`` the scheme runs CAM's ``gw_lndscl_sgh = .false.`` path
-(``effgw = effgw_oro``, unscaled ``sgh``).  ``gw_oro_south_fac = 1`` (CAM6
+legacy opt-outs (the production-resolved values are the CAM path).  A
+missing ``land_frac_col`` raises (CAM6 default ``gw_lndscl_sgh = .true.``
+always scales by ``cam_in%landfrac``; the unscaled path is not offered).  A
+non-positive model-top pressure raises (``log(pint)`` would be non-finite);
+the check runs on every concrete ``p_ref_half`` / ``p_half`` (callers build
+``p_ref_half`` at compile time, so it also runs under ``jit`` unless the
+vertical coordinate itself is traced).  ``gw_oro_south_fac = 1`` (CAM6
 default) is not modelled.
 
 References
@@ -86,6 +104,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.oro_source import (
     depth_averaged_oro_source,
 )
 from legoesm.atmosphere.physics.gravity_wave_drag.output import GWDOutput
+from legoesm.core.smooth import pnorm_smooth_min
 
 # Machine-checked scheme contract (see tests/test_physics_contracts.py).
 __physics_contract__ = {
@@ -102,7 +121,7 @@ __physics_contract__ = {
         "rho": "kg/m^3", "lat": "rad", "dt": "s",
         "h_topo_col": "m (optional per-column subgrid orographic stddev sgh)",
         "p_ref_half": "Pa (reference interface pressures, CAM pref_edge)",
-        "land_frac_col": "1 (optional per-column land fraction)",
+        "land_frac_col": "1 (per-column land fraction, required)",
         "tracers": "kg/kg or 1/kg (optional dict of per-mass mixing ratios)",
     },
     "outputs": {
@@ -139,7 +158,6 @@ __physics_contract__ = {
 }
 
 # --- CAM6 fixed gravity-wave parameters (ESCOMP/CAM cam_cesm2_1_rel_60) ---
-_EFFGW_ORO = 0.125        # namelist_defaults_cam.xml effgw_oro (non-WACCM L32) [1]
 _N2MIN = 5.0e-5           # gw_common.F90 gw_prof n2min [1/s^2]
 _OROHMIN_M = 10.0         # gw_oro.F90 orohmin: minimum displacement [m]
 _TAUMIN_PA = 1.0e-10      # gw_common.F90 taumin [Pa]
@@ -227,7 +245,8 @@ def mcfarlane_gwd(
     p_ref_half: jax.Array | None = None,
     land_frac_col: jax.Array | None = None,
     tracers: dict | None = None,
-) -> GWDOutput:
+    return_stress: bool = False,
+) -> GWDOutput | tuple[GWDOutput, jax.Array]:
     """CAM6 orographic gravity-wave drag tendencies.
 
     Parameters
@@ -245,12 +264,21 @@ def mcfarlane_gwd(
         REQUIRED reference interface pressures [Pa] (CAM ``pref_edge``: the
         vertical coordinate at surface pressure 1e5 Pa) on which the
         Newtonian-cooling profile is interpolated.
-    land_frac_col : (ncol,) or None
-        Land fraction (CAM ``cam_in%landfrac``).  None = CAM's
-        ``gw_lndscl_sgh = .false.`` path.
+    land_frac_col : (ncol,)
+        REQUIRED land fraction (CAM ``cam_in%landfrac``; CAM6
+        ``gw_lndscl_sgh = .true.``).  None raises.
     tracers : dict[str, (ncol, nlev)] or None
         Per-mass mixing ratios diffused by the gravity-wave eddy diffusion;
         their tendencies are returned in ``GWDOutput.dq_dt`` (same keys).
+    return_stress : bool
+        Static flag, default False.  True returns ``(GWDOutput, tau)`` where
+        ``tau`` (ncol, nlev+1) [Pa] is CAM's ``tau`` out of ``gw_drag_prof``
+        (``lapply_effgw``): the propagated profile times ``effgw``, with
+        each interface below the top redetermined from the limited
+        tendency.  Interface k = 0 is the model top; ``tau[:, -1]`` is the
+        bottom-interface stress, equal to the launch stress ``effgw*tau0``
+        whenever no limiter binds.  Diagnostic only: the tendencies are the
+        same either way.
     """
     _hdsp = config.use_e3sm_hdsp
     # Identity (not equality) for the bool arms: ``1 == True`` would otherwise
@@ -278,6 +306,30 @@ def mcfarlane_gwd(
             "interpolated on them.  The GWD factories pass "
             "sigma_coord.pressure_at_half(constants.p_ref)."
         )
+    if land_frac_col is None:
+        raise ValueError(
+            "mcfarlane_gwd needs land_frac_col (CAM cam_in%landfrac): CAM6 "
+            "(gw_lndscl_sgh = .true.) scales the orographic drag by the land "
+            "fraction.  Attach grid.land_frac (or the pipeline's f_land)."
+        )
+    # CAM gw_drag_prof damps with log(pint) (gw_common.F90:508); a zero model
+    # top makes it -inf and every reverse-mode gradient non-finite.  Python
+    # can only test a concrete value; a traced top is not checked here.
+    with jax.ensure_compile_time_eval():
+        _tops = (("p_ref_half", jnp.asarray(p_ref_half)[..., 0]),
+                 ("p_half", jnp.asarray(p_half)[..., 0]))
+    for _name, _top in _tops:
+        try:
+            _top = np.asarray(_top)
+        except jax.errors.TracerArrayConversionError:
+            continue
+        if not np.all(_top > 0.0):
+            raise ValueError(
+                f"mcfarlane_gwd: model-top {_name} = {_top.min()!r} Pa; the "
+                "CAM6 damping takes log(pint), which is non-finite at a zero "
+                "(or negative) model top.  Use a vertical coordinate with a "
+                "positive top pressure."
+            )
     config = config._replace(
         use_e3sm_hdsp=(_hdsp is True)
         or (_hdsp == "auto" and h_topo_col is not None),
@@ -299,13 +351,10 @@ def mcfarlane_gwd(
         sgh = jnp.full((ncol,), config.h_topo, dtype=u.dtype)
     else:
         sgh = jnp.clip(jnp.asarray(h_topo_col), 0.0, None).astype(u.dtype)
-    if land_frac_col is None:
-        effgw = jnp.full((ncol,), _EFFGW_ORO, dtype=u.dtype)
-    else:
-        lf = jnp.asarray(land_frac_col).astype(u.dtype)
-        on_land = lf >= _LANDFRAC_MIN
-        effgw = jnp.where(on_land, _EFFGW_ORO * lf, 0.0)
-        sgh = jnp.where(on_land, sgh / jnp.sqrt(jnp.where(on_land, lf, 1.0)), 0.0)
+    lf = jnp.asarray(land_frac_col).astype(u.dtype)
+    on_land = lf >= _LANDFRAC_MIN
+    effgw = jnp.where(on_land, config.effgw_oro * lf, 0.0)
+    sgh = jnp.where(on_land, sgh / jnp.sqrt(jnp.where(on_land, lf, 1.0)), 0.0)
     # ``is True``: flag already resolved above.
     hdsp = sgh * (2.0 if config.use_e3sm_hdsp is True else 1.0)
 
@@ -357,10 +406,9 @@ def mcfarlane_gwd(
             -2.0 * mi * (R_d / g) * T[:, j] * (piln[:, j + 1] - piln[:, j]))
         tausat = jnp.where(tausat <= _TAUMIN_PA, 0.0, tausat)
         taudmp = jnp.where(taudmp <= _TAUMIN_PA, 0.0, taudmp)
-        # Smooth min(taudmp, tausat) -> exact min at softmin_sharpness -> inf.
-        excess = safe_divide(taudmp, tausat, eps=_TAUMIN_PA) - 1.0
-        f_break = jax.nn.sigmoid(config.softmin_sharpness * excess)
-        tau_new = jnp.minimum(taudmp * (1.0 - f_break) + tausat * f_break, taudmp)
+        # Smooth min(taudmp, tausat): p-norm, p = softmin_sharpness (the
+        # Lindzen form, #2241); exact min at softmin_sharpness -> inf.
+        tau_new = pnorm_smooth_min(taudmp, tausat, config.softmin_sharpness, _TAUMIN_PA)
         tau_new = jnp.where(tausat > 0.0, tau_new, 0.0)
         # Interfaces at and below src_level hold tau0 (gw_oro.F90 source hold).
         tau_new = jnp.where(j < src_level, tau_new, tau_below)
@@ -375,14 +423,19 @@ def mcfarlane_gwd(
 
     def tend_step(tau_top, j):
         ubtl = g * (tau[:, j + 1] - tau_top) / dp[:, j]
-        ubtl = jnp.minimum(ubtl, config.umcfac * jnp.abs(0.0 - ubm[:, j]) / dt)
-        gwut = jnp.where((0.0 - ubm[:, j]) >= 0.0, jnp.abs(ubtl), -jnp.abs(ubtl))
-        over = jnp.abs(gwut) > tndmax
-        gwut = gwut * jnp.where(over, tndmax / jnp.where(over, jnp.abs(gwut), 1.0), 1.0)
-        # The limited stress divergence is carried to the layer below.
-        return tau_top + jnp.abs(gwut) * dp[:, j] / g, gwut
+        # umcfac and tndmax limiters: the same p-norm smooth min as the
+        # stress cap (#2241), exact min at softmin_sharpness -> inf.
+        ubtl = pnorm_smooth_min(jnp.abs(ubtl), config.umcfac * jnp.abs(0.0 - ubm[:, j]) / dt,
+                                config.softmin_sharpness, 0.0)
+        ubtl = pnorm_smooth_min(ubtl, jnp.full_like(ubtl, tndmax),
+                                config.softmin_sharpness, 0.0)
+        gwut = jnp.where((0.0 - ubm[:, j]) >= 0.0, ubtl, -ubtl)
+        # The limited stress divergence is carried to the layer below
+        # (CAM "redetermine the effective stress on the interface below").
+        tau_below = tau_top + jnp.abs(gwut) * dp[:, j] / g
+        return tau_below, (gwut, tau_below)
 
-    _, ubt = jax.lax.scan(tend_step, tau[:, 0], jnp.arange(nlev))
+    _, (ubt, tau_lim) = jax.lax.scan(tend_step, tau[:, 0], jnp.arange(nlev))
     ubt = ubt.T                                               # (ncol, nlev)
     du_dt = ubt * xv[:, None]
     dv_dt = ubt * yv[:, None]
@@ -407,5 +460,10 @@ def mcfarlane_gwd(
     dz = jnp.clip(jnp.abs(z_half[:, :-1] - z_half[:, 1:]), 1.0, None)
     eps_gwd = -jnp.sum(rho * (u * du_dt + v * dv_dt) * dz, axis=1)
 
-    return GWDOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, eps_gwd=eps_gwd,
-                     dq_dt=dq_dt)
+    out = GWDOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, eps_gwd=eps_gwd,
+                    dq_dt=dq_dt)
+    if not return_stress:
+        return out
+    # CAM's output tau: top interface as propagated, every interface below
+    # redetermined from the limited tendency (tend_level = pver for gw_oro).
+    return out, jnp.concatenate([tau[:, :1], tau_lim.T], axis=1)
