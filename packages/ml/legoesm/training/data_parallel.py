@@ -19,6 +19,7 @@ gradient must match a serial batch-mean gradient bit-closely.
 from __future__ import annotations
 
 import functools
+import os
 
 __all__ = [
     "mpi_rank_size",
@@ -206,8 +207,21 @@ _SKIP_ABORT_FRACTION = 0.25
 # (The pmap helper below is the multi-GPU-PER-PROCESS sub-case.)
 # ======================================================================
 
-def all_reduce_grad_mean(grad, num_processes, *, comm=None, bucket=True):
+def all_reduce_grad_mean(grad, num_processes, *, comm=None, bucket=True,
+                         grad_reduce="mpi"):
     """Cross-RANK (process) gradient MEAN via mpi4jax ``allreduce(SUM) / N``.
+
+    ``grad_reduce``: ``"mpi"`` (default) sums each packed buffer with
+    mpi4jax, staged through host memory.  ``"xla"`` sums it ON THE DEVICES
+    with an XLA collective over every ``jax.distributed`` process (NCCL on
+    GPU, gloo on CPU), same dtype; it needs ``jax.distributed`` initialised
+    with ``jax.process_count() == num_processes`` and one local device per
+    process, and raises otherwise (no fallback).  4 A100s, sfno_full, 2.2 GB
+    float64 gradient: the mpi path took 2.44 s of a 3.8 s step.  ``"xla"``
+    requires ``bucket=True``.  ``LEGOESM_DP_REDUCE_CROSSCHECK=1`` additionally
+    runs the mpi sum on the same buffer and logs the difference (see
+    :func:`_log_reduce_crosscheck`); it adds collectives, so every rank must
+    see the same value (a rank without it would hang the others).
 
     The primary multi-node data-parallel reduction: each rank (1 GPU) computes a
     local gradient on its ERA5 shard; this averages the gradient pytree across
@@ -237,6 +251,12 @@ def all_reduce_grad_mean(grad, num_processes, *, comm=None, bucket=True):
     ARE reduced (normalized to arrays, matching the legacy ``tree_map`` which
     also arrays them).
     """
+    if grad_reduce not in ("mpi", "xla"):
+        raise ValueError(f"grad_reduce must be 'mpi' or 'xla', got {grad_reduce!r}")
+    if grad_reduce == "xla":
+        if not bucket:
+            raise ValueError("grad_reduce='xla' requires bucket=True")
+        check_xla_grad_reduce(num_processes)
     if num_processes <= 1:
         return grad
     import jax
@@ -270,17 +290,110 @@ def all_reduce_grad_mean(grad, num_processes, *, comm=None, bucket=True):
             buckets.setdefault(arr.dtype, []).append(i)
 
     out = list(leaves)
+    clock = _phase_clock()
     for dtype, idxs in buckets.items():
         arrs = [normalized[i] for i in idxs]
         shapes = [a.shape for a in arrs]
         sizes = [int(a.size) for a in arrs]
         packed = jnp.concatenate([a.reshape(-1) for a in arrs], axis=0)
-        reduced = global_sum_mpi(packed, comm=comm) * inv   # ONE allreduce
+        clock(f"pack[{dtype},{packed.size}]", packed)
+        if clock.on:
+            import logging
+            paths = [jax.tree_util.keystr(k) for k, _ in
+                     jax.tree_util.tree_flatten_with_path(grad)[0]]
+            big = sorted(((sizes[j], paths[i], shapes[j])
+                          for j, i in enumerate(idxs)), reverse=True)[:8]
+            logging.getLogger(__name__).info("dp largest gradient leaves: %s", big)
+        if grad_reduce == "xla":
+            # Completed before returning, so no mpi4jax collective issued
+            # afterwards can interleave with this one (an XLA collective
+            # and an mpi4jax one in flight together deadlocked an MPAS run).
+            summed = jax.block_until_ready(_xla_process_sum(packed))
+            if os.environ.get("LEGOESM_DP_REDUCE_CROSSCHECK", "") == "1":
+                _log_reduce_crosscheck(packed, summed, num_processes, comm)
+            reduced = summed * inv
+        else:
+            reduced = global_sum_mpi(packed, comm=comm) * inv   # ONE allreduce
+        clock("allreduce", reduced)
         offset = 0
         for i, shape, size in zip(idxs, shapes, sizes):
             out[i] = reduced[offset:offset + size].reshape(shape)
             offset += size
+        clock(f"unpack[{len(idxs)} leaves]", [out[i] for i in idxs])
+    clock.report()
     return jax.tree_util.tree_unflatten(treedef, out)
+
+
+def check_xla_grad_reduce(num_processes):
+    """Raise unless the XLA path can sum over exactly ``num_processes``
+    processes, one device each."""
+    import jax
+    if jax.process_count() != num_processes:
+        raise RuntimeError(
+            f"grad_reduce='xla' needs jax.distributed over the {num_processes} "
+            f"data-parallel ranks, but jax.process_count() = "
+            f"{jax.process_count()} (jax.distributed not initialised: the WB "
+            f"trainer joins the processes only under srun, one task per GPU)")
+    if jax.local_device_count() != 1:
+        raise RuntimeError(
+            f"grad_reduce='xla' needs one device per process, this process "
+            f"has {jax.local_device_count()}")
+
+
+@functools.lru_cache(maxsize=None)
+def _xla_process_sum_fn():
+    """``(sharding, jitted sum)`` over a 1-D mesh of every process's device;
+    built once per process so the sum compiles once per buffer shape."""
+    import jax
+    import numpy as np
+    from jax.sharding import Mesh, NamedSharding
+    from jax.sharding import PartitionSpec as P
+    from legoesm.parallel.shard_map_compat import shard_map
+
+    mesh = Mesh(np.array(jax.devices()), ("proc",))
+    fn = jax.jit(shard_map(lambda b: jax.lax.psum(b, "proc"), mesh=mesh,
+                           in_specs=P("proc"), out_specs=P()))
+    return NamedSharding(mesh, P("proc")), fn
+
+
+def _xla_process_sum(x):
+    """Sum the 1-D per-process array ``x`` over every process with one XLA
+    all-reduce; returns this process's copy of the sum, on its device."""
+    import jax
+
+    sharding, fn = _xla_process_sum_fn()
+    n = jax.process_count()
+    row = jax.device_put(x[None], jax.local_devices()[0])
+    glob = jax.make_array_from_single_device_arrays(
+        (n,) + tuple(x.shape), sharding, [row])
+    return fn(glob).addressable_data(0)[0]
+
+
+def _log_reduce_crosscheck(packed, summed, num_processes, comm):
+    """Log how far the XLA sum ``summed`` is from the mpi4jax sum of the same
+    ``packed`` buffer, against the elementwise bound (VOTED 3-0, 2026-11-11)
+    ``|S_xla - S_mpi| <= 2 (n - 1) eps sum_r |g_r|``: each path's recursive
+    summation error is at most ``(n - 1) eps sum_r |g_r|``.  Numbers only."""
+    import logging
+
+    import jax.numpy as jnp
+    from legoesm.parallel.reductions import global_sum_mpi
+
+    s_mpi = global_sum_mpi(packed, comm=comm)
+    mag = global_sum_mpi(jnp.abs(packed), comm=comm)
+    d = jnp.abs(summed - s_mpi)
+    bound = 2.0 * (num_processes - 1) * jnp.finfo(packed.dtype).eps * mag
+    nz = jnp.abs(s_mpi) > 0
+    logging.getLogger(__name__).info(
+        "dp reduce crosscheck %s n=%d el=%d: max|xla-mpi|=%.3e "
+        "max rel (|S|>0)=%.3e max|S|=%.3e max diff/bound=%.3e "
+        "n over bound=%d", packed.dtype, num_processes, packed.size,
+        float(d.max()),
+        float(jnp.max(jnp.where(nz, d / jnp.where(nz, jnp.abs(s_mpi), 1), 0))),
+        float(jnp.abs(s_mpi).max()),
+        float(jnp.max(jnp.where(bound > 0, d / jnp.where(bound > 0, bound, 1),
+                                jnp.where(d > 0, jnp.inf, 0)))),
+        int(jnp.sum(d > bound)))
 
 
 def build_dp_value_and_grad(loss_fn):
@@ -360,7 +473,8 @@ def build_dp_value_and_grad(loss_fn):
 
 
 def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer,
-                                 sample, num_processes, *, comm=None):
+                                 sample, num_processes, *, comm=None,
+                                 grad_reduce="mpi"):
     """One data-parallel step: local value+grad on this rank's sample, mean the
     gradient across ranks, then ``optimizer.update`` + ``apply_updates``.
 
@@ -386,6 +500,8 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
     agreed across ranks (allreduce MIN on the flag, plain control flow
     outside jit) so replicas never diverge on whether an update happened.
 
+    ``grad_reduce``: how the gradient is summed, see :func:`all_reduce_grad_mean`.
+
     Because every rank applies the same cross-rank-averaged gradient, the
     replicas remain identical without any weight broadcast. Returns
     ``(params, opt_state, loss)`` — loss is NaN when the sample was skipped.
@@ -393,7 +509,12 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
     import jax
     import jax.numpy as jnp
 
+    # Opt-in per-phase timing (LEGOESM_DP_PHASE_TIMING=1): each phase is
+    # synchronised with block_until_ready so device work is charged to the
+    # phase that launched it; off by default (the syncs cost a little).
+    phases = _phase_clock()
     loss, grad = value_and_grad_fn(params, sample)
+    phases("value_and_grad", (loss, grad))
 
     # LOCAL finiteness as ONE device scalar (single host sync), agreed
     # across ranks BEFORE the gradient allreduce — a poisoned gradient is
@@ -419,14 +540,54 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
             "(per-sample scan: scripts/tmp/_probe_wb_grad_nan.py).",
             float(loss))
         return params, opt_state, jnp.asarray(float("nan"))
+    phases("finite_check", None)
 
-    grad = all_reduce_grad_mean(grad, num_processes, comm=comm)
+    grad = all_reduce_grad_mean(grad, num_processes, comm=comm,
+                                grad_reduce=grad_reduce)
+    phases("grad_allreduce", grad)
     updates, opt_state = optimizer.update(grad, opt_state, params)
     params = apply_param_updates(params, updates)
+    phases("optimizer_update", params)
     if num_processes > 1:
         from legoesm.parallel.reductions import global_sum_mpi
         loss = global_sum_mpi(loss, comm=comm) / float(num_processes)
+    phases("loss_allreduce", loss)
+    phases.report()
     return params, opt_state, loss
+
+
+def _phase_clock():
+    """``clock(name, tree)`` charges the time since the previous call to
+    ``name`` after ``block_until_ready(tree)``; ``clock.report()`` logs one
+    line.  A no-op unless ``LEGOESM_DP_PHASE_TIMING=1``."""
+    import os
+
+    if os.environ.get("LEGOESM_DP_PHASE_TIMING", "") != "1":
+        def clock(name, tree):
+            return None
+        clock.report = lambda: None
+        clock.on = False
+        return clock
+
+    import logging
+    import time
+
+    import jax
+
+    t = [time.perf_counter()]
+    rows = []
+
+    def clock(name, tree):
+        if tree is not None:
+            jax.block_until_ready(tree)
+        now = time.perf_counter()
+        rows.append(f"{name}={now - t[0]:.3f}")
+        t[0] = now
+
+    clock.report = lambda: logging.getLogger(__name__).info(
+        "dp phases (s): %s", " ".join(rows))
+    clock.on = True
+    return clock
 
 
 def apply_param_updates(params, updates):
@@ -486,7 +647,7 @@ def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
                                     start_step=0, start_losses=(),
                                     start_skipped=0, epoch_order=None,
                                     value_and_grad_fn=None, ema=None,
-                                    ema_decay=0.0):
+                                    ema_decay=0.0, grad_reduce="mpi"):
     """Per-rank loop over this rank's ERA5 shard, gradients averaged across ranks
     each step. All ranks run lockstep (balanced shards from ``shard_samples`` with
     ``drop_remainder``), so the per-step ``allreduce`` never deadlocks. Rank-0
@@ -527,6 +688,8 @@ def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
     params`` (training/ema.py); a skipped (non-finite) step leaves it alone.
     It is updated before ``on_step``/``on_epoch`` run, so those see the EMA of
     the same step.  None = no EMA.
+
+    ``grad_reduce``: passed to :func:`mpi_data_parallel_train_step`.
     """
     if not 0 <= start_epoch <= n_epochs:
         raise ValueError(
@@ -569,7 +732,7 @@ def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
             sample = place(sample)
             params, opt_state, loss = mpi_data_parallel_train_step(
                 value_and_grad_fn, params, opt_state, optimizer, sample,
-                num_processes, comm=comm)
+                num_processes, comm=comm, grad_reduce=grad_reduce)
             # Non-finite-guard contract: NaN loss = the step SKIPPED this
             # sample's update (see mpi_data_parallel_train_step). Excluded
             # from the epoch mean — one poisoned scene must not turn the

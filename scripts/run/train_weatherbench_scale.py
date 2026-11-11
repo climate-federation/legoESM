@@ -1105,6 +1105,13 @@ def _assert_processes_agree(values, what: str) -> None:
             f"column-sharded processes disagree on the {what}")
 
 
+def _grad_reduce_for(mode: str, nproc: int) -> str:
+    """How the data-parallel gradient mean runs: ``"xla"`` (on the GPUs,
+    NCCL) for multi-rank ``sfno_full`` (user decision 2026-11-10), else
+    ``"mpi"`` (host-staged mpi4jax)."""
+    return "xla" if mode == "sfno_full" and nproc > 1 else "mpi"
+
+
 def _mpi_rank_size():
     """(rank, num_processes) — shared impl in legoesm.training.data_parallel
     (one copy for both this driver and the AIMIP chunked DP loop)."""
@@ -1136,9 +1143,27 @@ def main(argv=None):
 
     # The training package's import initialises XLA, so the processes must
     # join before it (job 27736774 died on exactly this).
-    _cols = build_scale_config_from_args(argv).column_devices
+    _cfg0 = build_scale_config_from_args(argv)
+    _cols = _cfg0.column_devices
+    _ntasks = int(_os.environ.get("SLURM_NTASKS", "1"))
     if _cols:
         _init_distributed(_cols)
+    elif _cfg0.mode == "sfno_full" and _ntasks > 1:
+        # One process per rank, each owning its one GPU, joined so the
+        # gradient mean can run as an XLA collective (NCCL).  Decided on the
+        # MPI world size, the source _main's rank count comes from: a plain
+        # `python` in a multi-task allocation is ONE rank and must not wait
+        # for peers.  JAX takes each process's id from SLURM, so every rank
+        # must be its own srun task (an mpirun inside the allocation is not);
+        # agreed collectively, else nobody joins and _main's check refuses
+        # the run.
+        from mpi4py import MPI
+        _w = MPI.COMM_WORLD
+        _n = _w.Get_size()
+        _ok = (_n == _ntasks and _grad_reduce_for(_cfg0.mode, _n) == "xla"
+               and _os.environ.get("SLURM_PROCID") == str(_w.Get_rank()))
+        if all(_w.allgather(_ok)):
+            _init_distributed(_n)
     from legoesm.training.data_parallel import mpi_abort_on_uncaught
     return mpi_abort_on_uncaught(_main)(argv)
 
@@ -1235,6 +1260,11 @@ def _main(argv=None):
         rank, nproc = _mpi_rank_size()
     logging.basicConfig(level=logging.INFO if rank == 0 else logging.WARNING)
     log = logging.getLogger("wb_scale")
+    grad_reduce = _grad_reduce_for(cfg.mode, nproc)
+    if grad_reduce == "xla":
+        from legoesm.training.data_parallel import check_xla_grad_reduce
+        check_xla_grad_reduce(nproc)
+    log.info("gradient mean over %d ranks: %s", nproc, grad_reduce)
 
     yml = yaml.safe_load(open(cfg.config_path))
     from legoesm.training.scale_build import validate_wb_campaign_yaml
@@ -2090,6 +2120,10 @@ def _main(argv=None):
             _start = list(jax.device_put((arr, opt_state)))
         else:
             _start = [arr, opt_state]
+        for _path, _leaf in jax.tree_util.tree_flatten_with_path(arr)[0]:
+            if hasattr(_leaf, "size"):
+                log.info("trainable leaf %s: %d el",
+                         jax.tree_util.keystr(_path), int(_leaf.size))
         gradient_access_gate(
             _units_from(e_start, s_start), _start, optimizer,
             make_lr_schedule(_train_cfg), optimizer_name=cfg.optimizer,
@@ -2099,7 +2133,7 @@ def _main(argv=None):
             # spectral weights); None for every other mode.
             excluded=(make_run_seg.gate_excluded(arr)
                       if hasattr(make_run_seg, "gate_excluded") else None),
-            log=log)
+            log=log, grad_reduce=grad_reduce)
         if column_mesh is None:
             arr, opt_state = jax.device_put((arr, opt_state))
             if _ema is not None:
@@ -2146,7 +2180,7 @@ def _main(argv=None):
             start_losses=start_losses if _first else (),
             start_skipped=start_skipped if _first else 0,
             epoch_order=_epoch_order, value_and_grad_fn=_vg_of(_k),
-            ema=_ema, ema_decay=_ema_decay)
+            ema=_ema, ema_decay=_ema_decay, grad_reduce=grad_reduce)
         history += list(_hist)
     params = eqx.combine(arr, static)
     log.info("training done: final loss=%.6f", history[-1] if history else float("nan"))

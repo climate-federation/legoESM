@@ -34,6 +34,13 @@ def test_argparse_defaults_and_all_modes():
         assert mod.build_scale_config_from_args(["--mode", m]).mode == m
 
 
+def test_only_multirank_sfno_full_averages_gradients_with_xla():
+    assert mod._grad_reduce_for("sfno_full", 4) == "xla"
+    assert mod._grad_reduce_for("sfno_full", 1) == "mpi"
+    for mode in ("physics", "neural_gcm"):
+        assert mod._grad_reduce_for(mode, 4) == "mpi"
+
+
 def test_argparse_rejects_bad_mode():
     with pytest.raises(SystemExit):
         mod.build_scale_config_from_args(["--mode", "bogus"])

@@ -20,6 +20,7 @@ from legoesm.training.data_parallel import (
     data_parallel_training_loop,
     mpi_abort_on_uncaught,
     _abort_multirank_job,
+    _phase_clock,
 )
 
 
@@ -95,6 +96,41 @@ def test_all_reduce_grad_mean_single_process_identity():
     out = all_reduce_grad_mean(grad, 1)                  # num_processes=1 -> identity
     assert np.allclose(np.asarray(out["a"]), [1.0, 2.0])
     assert float(out["b"]) == 3.0
+
+
+def test_grad_reduce_rejects_an_unknown_name():
+    with pytest.raises(ValueError, match="grad_reduce"):
+        all_reduce_grad_mean({"a": jnp.ones(2)}, 1, grad_reduce="nccl")
+
+
+def test_xla_grad_reduce_without_jax_distributed_is_an_error():
+    # Two data-parallel ranks claimed, one JAX process: no silent MPI fallback.
+    with pytest.raises(RuntimeError, match="process_count"):
+        all_reduce_grad_mean({"a": jnp.ones(2)}, 2, grad_reduce="xla")
+    for n in (1, 2):
+        with pytest.raises(ValueError, match="bucket=True"):
+            all_reduce_grad_mean({"a": jnp.ones(2)}, n, grad_reduce="xla",
+                                 bucket=False)
+
+
+def test_phase_clock_is_off_by_default_and_logs_phases_when_on(
+        monkeypatch, caplog):
+    import logging
+    monkeypatch.delenv("LEGOESM_DP_PHASE_TIMING", raising=False)
+    off = _phase_clock()
+    assert off.on is False and off("x", jnp.ones(1)) is None
+    with caplog.at_level(logging.INFO):
+        off.report()
+    assert "dp phases" not in caplog.text
+    monkeypatch.setenv("LEGOESM_DP_PHASE_TIMING", "1")
+    on = _phase_clock()
+    on("first", jnp.ones(3))
+    on("second", None)
+    with caplog.at_level(logging.INFO):
+        on.report()
+    import re
+    assert re.search(r"dp phases \(s\): first=\d+\.\d{3} second=\d+\.\d{3}$",
+                     caplog.text.strip().splitlines()[-1]), caplog.text
 
 
 def test_grad_bucket_reconstructs_pytree(monkeypatch):
