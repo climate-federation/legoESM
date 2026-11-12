@@ -527,3 +527,90 @@ def test_mg2_ice_slope_zero_number_gradient_fp32():
     n = jnp.asarray([0.0, 1.0e5], dtype=jnp.float32)
     assert bool(jnp.isfinite(f(n)))
     assert bool(jnp.all(jnp.isfinite(jax.grad(f)(n))))
+
+
+# --- snow slope at a vanishing number: the lower bound is flat, so is its slope
+def _snow_cfg():
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+    from legoesm.atmosphere.physics.microphysics.morrison import resolve_morrison_flavor
+    return resolve_morrison_flavor(MorrisonConfig(morrison_flavor="mg"))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("sharpness", [37.0, 50.0, 100.0, 1.0e3, 1.0e9, float("inf")])
+def test_mg2_snow_slope_flat_guard_changes_no_value(monkeypatch, dtype, sharpness):
+    """The cube-root skip below the rounded lower bound is forward-identical:
+    number and slope are bitwise those of the unguarded form (flat exponent
+    = inf), from N = 0 through the guard's own threshold to the upper bound."""
+    from legoesm.atmosphere.physics.microphysics import _warm_rain as W
+    cfg = _snow_cfg()
+    shape = cfg.rho_snow * np.pi
+    q = np.array([3.0e-16, 1.0e-10, 1.0e-6, 1.0e-3])
+    n_edge = (cfg.lams_min * max(1.0 - W._MG2_CAP_FLAT_EXPONENT / sharpness, 0.0)) ** 3 / shape
+    fac = np.concatenate([
+        [0.0], np.logspace(-300.0, -20.0, 57), np.logspace(-12.0, 12.0, 97),
+        1.0 + np.array([-1.0e-3, -1.0e-8, -4.0e-16, -2.0e-16, 0.0, 2.0e-16, 4.0e-16,
+                        1.0e-8, 1.0e-3]),
+        np.linspace(0.2, 2.0, 181)])
+    qq = jnp.asarray(np.repeat(q, fac.size), dtype=dtype)
+    nn = jnp.asarray(np.tile(fac, q.size) * np.repeat(q, fac.size)
+                     * max(n_edge, cfg.lams_min ** 3 / shape * 1.0e-3), dtype=dtype)
+    new = W.mg2_snow_slope(qq, nn, cfg, sharpness)
+    lam_raw = np.cbrt(shape * np.asarray(nn, np.float64) / np.asarray(qq, np.float64))
+    if sharpness > W._MG2_CAP_FLAT_EXPONENT:
+        assert np.count_nonzero(lam_raw < 0.5 * cfg.lams_min * (
+            1.0 - W._MG2_CAP_FLAT_EXPONENT / sharpness)) > 100   # the guard is exercised
+    assert np.count_nonzero(lam_raw > cfg.lams_min) > 100
+    monkeypatch.setattr(W, "_MG2_CAP_FLAT_EXPONENT", float("inf"))
+    old = W.mg2_snow_slope(qq, nn, cfg, sharpness)
+    for a, b in zip(new, old):
+        assert a.dtype == b.dtype == dtype
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+def test_mg2_snow_slope_gradient_bounded_at_vanishing_number(monkeypatch):
+    """Snow mass 3e-16 with number 2.5e-275 (the production column that broke
+    the multi-step gradient, 2026-11-12): the slope sits on its lower bound
+    and its derivative to number is exactly 0, forward and reverse.  CONTROL:
+    without the guard the same derivative is > 1e100 (x**(-2/3) of a tiny
+    number leaking through the bound at exp(-sharpness))."""
+    from legoesm.atmosphere.physics.microphysics import _warm_rain as W
+    cfg = _snow_cfg()
+    q, n = jnp.asarray(3.0e-16), jnp.asarray(2.5e-275)
+
+    def lam(n_):
+        return W.mg2_snow_slope(q, n_, cfg)[1]
+
+    def speeds(n_):
+        return jnp.sum(jnp.stack(W.mg2_snow_fall_speeds(lam(n_), jnp.asarray(0.9), cfg)))
+    assert float(lam(n)) == cfg.lams_min
+    assert float(jax.grad(lam)(n)) == 0.0
+    assert float(jax.jvp(lam, (n,), (jnp.ones_like(n),))[1]) == 0.0
+    assert float(jax.grad(speeds)(n)) == 0.0
+    g_n, g_q = jax.grad(lambda q_, n_: jnp.sum(jnp.stack(
+        W.mg2_snow_slope(q_, n_, cfg))), argnums=(0, 1))(q, n)[::-1]
+    assert float(g_n) == 0.0 and np.isfinite(float(g_q))
+    monkeypatch.setattr(W, "_MG2_CAP_FLAT_EXPONENT", float("inf"))
+    assert float(lam(n)) == cfg.lams_min
+    assert abs(float(jax.grad(lam)(n))) > 1.0e100
+    assert abs(float(jax.grad(speeds)(n))) > 1.0e100
+
+
+def test_mg2_snow_slope_gradient_at_default():
+    """check_grads through the rounded bounds where the guard is off: between
+    the bounds, inside the lower rounding zone, and just above the guard's
+    own threshold (lam_raw = 0.61 lams_min, guard below 0.6)."""
+    from jax.test_util import check_grads
+    from legoesm.atmosphere.physics.microphysics import _warm_rain as W
+    cfg = _snow_cfg()
+    shape = cfg.rho_snow * np.pi
+
+    def f(lq, ln):
+        return jnp.sum(jnp.log(jnp.stack(
+            W.mg2_snow_slope(jnp.exp(lq), jnp.exp(ln), cfg))))
+    for lam_raw in (0.61 * cfg.lams_min, 0.95 * cfg.lams_min, 1.0 * cfg.lams_min,
+                    9.0e3, 1.0 * cfg.lams_max):
+        a = (jnp.log(1.0e-5), jnp.log(lam_raw ** 3 * 1.0e-5 / shape))
+        check_grads(f, a, order=2, modes=["fwd", "rev"], eps=1e-4, atol=1e-5, rtol=1e-4)
+    g = jax.grad(f, argnums=1)(jnp.log(1.0e-5), jnp.log(9.0e3 ** 3 * 1.0e-5 / shape))
+    assert abs(float(g) - 4.0 / 3.0) < 1.0e-6   # d ln(N lam)/d ln N = 1 + 1/3 between the bounds

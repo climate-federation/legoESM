@@ -974,6 +974,10 @@ RAMP_WIDTH_PER_SHARPNESS = 4.0
 # Sharpness of the rounded "all of it / all the heat" cap, smooth_min(1, r)
 # (core.smooth default; user decision 2026-10-20, 2b): -0.7 % at r = 1.
 MG2_CAP_SHARPNESS = 100.0
+# Rounded lower slope bound, smooth_max(1, lam/lam_min): once
+# sharpness*(1 - lam/lam_min) exceeds this, exp(-that) is lost against 1 in
+# fp64 (exp(-40) = 4e-18 < 1.1e-16) and the bound is returned bit for bit.
+_MG2_CAP_FLAT_EXPONENT = 40.0
 
 
 def mg2_incloud_warm_rain_inputs(q_c, q_r, N_c, cloud_fraction, rescale_nc,
@@ -1507,7 +1511,17 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
     if min_mean_mass is not None:
         N = jnp.minimum(N, q_safe / min_mean_mass)
     if ratio_sharpness is not None:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        arg = shape * N / q_safe
+        # Where the rounded lower bound already returns lam_min bit for bit the
+        # cube root is skipped: no value changes, and the x**(-2/3) slope of a
+        # tiny positive number no longer reaches the output through the
+        # bound's exp(-sharpness) leak (1e147 at N ~ 1e-275).  Off at the hard
+        # limit, whose bound passes no slope.
+        r_flat = jnp.where(jnp.isfinite(ratio_sharpness),
+                           1.0 - _MG2_CAP_FLAT_EXPONENT / ratio_sharpness, 0.0)
+        flat = arg < (lam_min * r_flat) ** 3
+        lam_raw = jnp.where(
+            flat, 0.0, safe_pow(jnp.where(flat, 1.0, arg), 1.0 / 3.0))
         one = jnp.ones_like(lam_raw)
         lam = lam_max * smooth_min(one, lam_raw / lam_max, ratio_sharpness)
         lam = lam_min * smooth_max(one, lam / lam_min, ratio_sharpness)
