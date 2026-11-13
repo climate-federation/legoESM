@@ -23,6 +23,8 @@ from legoesm.core.bulk_flux import (NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH)
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
+from legoesm.io.cmor_output import (DEFAULT_DAILY_PLEV_HPA,
+                                    validate_daily_plev_hpa)
 from legoesm.land import snow_column as _snow_column
 from legoesm.ice import shortwave as _ice_sw
 
@@ -496,6 +498,11 @@ class OutputConfig(NamedTuple):
     checkpoint_format: str = "npz"  # npz, zarr
     diagnostics_perf_mode: str = "auto"  # auto, always, never
     cmip_resolution_deg: float = 5.0  # lat-lon grid spacing for CMIP output [degrees]
+    # Pressure levels [hPa] of the daily (CMIP6 ``day`` table) ua / va / zg
+    # output; each must be a plev19 level.  More than one level writes one
+    # file per variable with exactly these levels on its pressure axis
+    # (CMIP6 plev8 = 1000 850 700 500 250 100 50 10).
+    daily_plev_hpa: tuple = DEFAULT_DAILY_PLEV_HPA
     # CMOR writer identity / layout (CFWriter's own defaults).  The
     # institution_id / source_id defaults are NOT registered in the CMIP6
     # CV (docs/validation/cmip6_publication_blockers.md); registration and
@@ -5097,6 +5104,10 @@ class ExperimentConfig(NamedTuple):
                 f"checkpoint_format must be one of {_valid_checkpoint_format}, "
                 f"got {self.output.checkpoint_format!r}"
             )
+        try:
+            validate_daily_plev_hpa(self.output.daily_plev_hpa)
+        except ValueError as exc:
+            errors.append(str(exc))
         _valid_ic = ("default", "standard", "era5")
         if self.ic not in _valid_ic:
             errors.append(f"ic must be one of {_valid_ic}, got {self.ic!r}")

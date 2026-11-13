@@ -5692,6 +5692,7 @@ class ModelDriver:
             n_days=self.config.days,
             output_dir=self._output_dir,
             cmip_resolution_deg=self.config.output.cmip_resolution_deg,
+            daily_plev_hpa=self.config.output.daily_plev_hpa,
             cmip_drs_tree=self.config.output.cmip_drs_tree,
             cmip_institution_id=self.config.output.cmip_institution_id,
             cmip_source_id=self.config.output.cmip_source_id,

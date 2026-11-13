@@ -720,24 +720,69 @@ class _DailyRemap(NamedTuple):
 # The DATA is unchanged -- this only puts it under the name and table
 # CMIP6 defines for it.
 #
-# CAVEAT (publication blocker, reported not hidden): ``day/ua`` and
-# ``day/va`` are declared on ``plev8`` (8 levels: 1000, 850, 700, 500,
-# 250, 100, 50, 10 hPa).  legoESM's daily accumulator carries only the
-# 850 hPa level, so the emitted files hold a 1-element pressure axis.
-# Filling the other seven with missing data would fabricate coverage;
-# producing them for real needs a change to the daily accumulator, which
-# is a DATA change and out of scope for this metadata fix.
+# CAVEAT (publication blocker, reported not hidden): ``day/ua``,
+# ``day/va`` and ``day/zg`` are declared on ``plev8`` (8 levels: 1000,
+# 850, 700, 500, 250, 100, 50, 10 hPa).  The daily accumulator carries
+# one 2-D field per REQUESTED level (``OutputConfig.daily_plev_hpa``,
+# default 850 hPa only), named by ``daily_plev_field_name``; the emitted
+# file's pressure axis holds exactly those levels.  Filling unrequested
+# levels with missing data would fabricate coverage, so a run that wants
+# the full ``plev8`` axis must request all eight.
 _DAILY_VARIABLE_REMAP: Dict[str, _DailyRemap] = {
     "rsut": _DailyRemap("rsut", "CFday"),
     # Daily rsdt is CFday-only as well.
     "rsdt": _DailyRemap("rsdt", "CFday"),
     # Daily ps is a CFday variable too (the day table has none).
     "ps": _DailyRemap("ps", "CFday"),
-    "ua850": _DailyRemap("ua", "day", plev_pa=85_000.0),
-    "va850": _DailyRemap("va", "day", plev_pa=85_000.0),
-    "zg850": _DailyRemap("zg", "day", plev_pa=85_000.0),
     "tos": _DailyRemap("tos", "Oday"),
 }
+
+# Daily ua / va / zg on single pressure levels.
+DAILY_PLEV_VARIABLES: Tuple[str, ...] = ("ua", "va", "zg")
+DEFAULT_DAILY_PLEV_HPA: Tuple[float, ...] = (850.0,)
+PA_PER_HPA = 100.0
+
+
+def daily_plev_field_name(var_name: str, plev_hpa: float) -> str:
+    """Daily-accumulator name of ``var_name`` at ``plev_hpa`` (``ua850``)."""
+    return f"{var_name}{float(plev_hpa):g}"
+
+
+def validate_daily_plev_hpa(levels: Any) -> Tuple[float, ...]:
+    """Return ``levels`` [hPa] as a tuple of floats, or raise ``ValueError``.
+
+    The daily fields are sliced from arrays already on the ``plev19``
+    axis, so every level must be one of those 19; duplicates and an
+    empty list are rejected.
+    """
+    legal = sorted((float(p) / PA_PER_HPA for p in CMIP6_PLEV19),
+                   reverse=True)
+    try:
+        out = tuple(float(p) for p in levels)
+    except TypeError as exc:
+        raise ValueError(
+            f"daily_plev_hpa must be a sequence of pressure levels [hPa], "
+            f"got {levels!r}") from exc
+    if not out:
+        raise ValueError(
+            f"daily_plev_hpa must name at least one level; legal levels "
+            f"[hPa]: {legal}")
+    unknown = [p for p in out if p not in legal]
+    if unknown:
+        raise ValueError(
+            f"daily_plev_hpa: {unknown} not on the plev19 axis; legal "
+            f"levels [hPa]: {legal}")
+    if len(set(out)) != len(out):
+        raise ValueError(f"daily_plev_hpa has duplicate levels: {list(out)}")
+    return out
+
+
+for _plev_pa in CMIP6_PLEV19:
+    for _var in DAILY_PLEV_VARIABLES:
+        _DAILY_VARIABLE_REMAP[
+            daily_plev_field_name(_var, _plev_pa / PA_PER_HPA)
+        ] = _DailyRemap(_var, "day", plev_pa=float(_plev_pa))
+del _plev_pa, _var
 
 
 def _format_drs_time_range(
@@ -1542,7 +1587,20 @@ class CFWriter:
                 _chk = _xr_guard.open_dataset(out_path, decode_times=False)
                 _existing_t = np.asarray(_chk["time"].values, dtype=np.float64)
                 _sampling = _chk.attrs.get("legoesm_lat_sampling")
+                _existing_plev = (
+                    np.asarray(_chk["plev"].values, dtype=np.float64)
+                    if "plev" in coords and "plev" in _chk.variables else None)
                 _chk.close()
+                if (_existing_plev is not None and not np.array_equal(
+                        _existing_plev, coords["plev"].values)):
+                    raise ValueError(
+                        f"{out_path}: pressure axis on disk "
+                        f"{_existing_plev.tolist()} Pa differs from the "
+                        f"levels being appended "
+                        f"{coords['plev'].values.tolist()} Pa (was "
+                        "daily_plev_hpa changed mid-run?). Continue with "
+                        "the levels that wrote it, or write to a new "
+                        "output directory.")
                 if (self.require_centre_sampling_on_append
                         and _sampling != LAT_SAMPLING_CENTRES):
                     raise LatSamplingMismatchError(
@@ -1985,8 +2043,11 @@ class CFWriter:
             else:
                 key_to_var[k] = inner
 
-        written: List[Path] = []
-        seen: set = set()
+        # One output series per (table, variable).  Accumulator fields
+        # that are single pressure levels of the same CMIP6 variable
+        # (``ua850``, ``ua500``, ...) share one series and are stacked
+        # onto its pressure axis.
+        series: Dict[Tuple[str, str], List[Tuple[Optional[float], str, Any]]] = {}
         for key, var_name in key_to_var.items():
             # Map the accumulator's name onto a REAL CMIP6 daily
             # variable (see _DAILY_VARIABLE_REMAP) and skip anything the
@@ -2003,18 +2064,33 @@ class CFWriter:
             field = _to_numpy(daily_data[key])
             if field.ndim != 3 or field.shape[0] != len(days):
                 continue
+            series.setdefault((out_table, out_var), []).append(
+                (out_plev, var_name, field))
 
+        written: List[Path] = []
+        seen: set = set()
+        for (out_table, out_var), members in series.items():
+            on_plev = members[0][0] is not None
+            if on_plev:
+                # ``write_field`` labels the vertical axis highest
+                # pressure first and does not reorder the data, so the
+                # levels are stacked in that order here.
+                members = sorted(members, key=lambda m: -m[0])
+            extra_attrs = next(
+                (a for a in ((extra_attrs_by_var or {}).get(m[1])
+                             for m in members) if a is not None), None)
             out_path: Optional[Path] = None
             for i, (yr, doy) in enumerate(days):
                 # ref_date corresponds to year {self._cmip_start_year}.
                 # Buckets store year relative to that, so simply:
                 #   day-offset = yr * 365 + (doy - 1)   (noleap)
                 d0 = float(yr * 365 + (doy - 1))
-                # A remapped single-level field arrives as (nlat, nlon)
-                # and must be written on a length-1 vertical axis.
-                slab = field[i]
-                if out_plev is not None:
-                    slab = slab[np.newaxis, ...]
+                # Single-level fields arrive as (nlat, nlon) and are
+                # written on a vertical axis of the levels present.
+                if on_plev:
+                    slab = np.stack([m[2][i] for m in members])
+                else:
+                    slab = members[0][2][i]
                 out_path = self.write_field(
                     var_name=out_var,
                     data=slab,
@@ -2023,11 +2099,11 @@ class CFWriter:
                     lat=lat,
                     lon=lon,
                     plev=(
-                        np.array([out_plev], dtype=np.float64)
-                        if out_plev is not None else None
+                        np.array([m[0] for m in members], dtype=np.float64)
+                        if on_plev else None
                     ),
                     table=out_table,
-                    extra_attrs=(extra_attrs_by_var or {}).get(var_name),
+                    extra_attrs=extra_attrs,
                 )
             if out_path is not None and out_path not in seen:
                 written.append(out_path)

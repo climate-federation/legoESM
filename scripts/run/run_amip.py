@@ -616,6 +616,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "refinement away, and the tropical rain band -- one "
                              "to two cells wide -- becomes unscorable. "
                              f"Default {_OUTPUT_DEFAULTS.cmip_resolution_deg}.")
+    parser.add_argument("--daily-plev-hpa", nargs="+", type=float,
+                        default=list(_OUTPUT_DEFAULTS.daily_plev_hpa),
+                        metavar="HPA",
+                        help="Pressure levels [hPa] of the daily (CMIP6 day "
+                             "table) ua/va/zg output; each must be a plev19 "
+                             "level. More than one level writes one file per "
+                             "variable with exactly these levels, e.g. the "
+                             "CMIP6 plev8 axis: 1000 850 700 500 250 100 50 "
+                             "10. Default "
+                             f"{list(_OUTPUT_DEFAULTS.daily_plev_hpa)}.")
     parser.add_argument("--cmip-drs-tree",
                         action=argparse.BooleanOptionalAction,
                         default=_OUTPUT_DEFAULTS.cmip_drs_tree,
@@ -2989,6 +2999,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         diag_days=args.diag_days,
         checkpoint_days=args.checkpoint_days,
         cmip_resolution_deg=args.cmip_resolution_deg,
+        daily_plev_hpa=tuple(args.daily_plev_hpa),
         cmip_drs_tree=args.cmip_drs_tree,
         cmip_institution_id=args.cmip_institution_id,
         cmip_source_id=args.cmip_source_id,

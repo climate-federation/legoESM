@@ -23,7 +23,10 @@ from legoesm.diagnostics.energy_budget import (
 from legoesm.diagnostics.monthly_means import MonthlyAccumulator
 from legoesm.forcing.surface_utils import blend_surface_temperature
 from legoesm.forcing.time_utils import day_to_calendar
-from legoesm.io.cmor_output import CMIP6_PLEV19
+from legoesm.io.cmor_output import (
+    CMIP6_PLEV19, DEFAULT_DAILY_PLEV_HPA, PA_PER_HPA, daily_plev_field_name,
+    validate_daily_plev_hpa,
+)
 
 
 def _frozen_condensate(state):
@@ -294,6 +297,7 @@ class DiagnosticCollector:
         n_days: int = 200,
         output_dir: str | Path = "",
         cmip_resolution_deg: float = 5.0,
+        daily_plev_hpa: tuple = DEFAULT_DAILY_PLEV_HPA,
         start_year: int = 1979,
         cloud_config=None,
         vcoord=None,
@@ -306,6 +310,7 @@ class DiagnosticCollector:
         cmip_variant_label: str = "r1i1p1f1",
     ):
         self.nlev = nlev
+        self._daily_plev_hpa = validate_daily_plev_hpa(daily_plev_hpa)
         self.sigma_full = sigma_full
         self.dsigma = dsigma
         # MOST selectors for the ``tas`` 2 m profile (``_tas_2m``): the SAME
@@ -743,6 +748,23 @@ class DiagnosticCollector:
             return self.vcoord.layer_thickness_dp(p_s)
         import jax.numpy as jnp
         return jnp.asarray(p_s)[..., None] * jnp.asarray(self.dsigma)
+
+    def _daily_plev_slices(self, fields_3d, names) -> dict[str, np.ndarray]:
+        """Slice the requested daily pressure levels out of regridded
+        ``(nlat, nlon, plev19)`` arrays, as 2-D daily fields (``ua850``...).
+
+        The vertical axis is the ascending-sorted PLEV19 axis written by
+        :meth:`_interp_to_plev19` (850 hPa is index 16).
+        """
+        plev_sorted = np.sort(CMIP6_PLEV19)
+        out: dict[str, np.ndarray] = {}
+        for hpa in self._daily_plev_hpa:
+            idx = int(np.argmin(np.abs(plev_sorted - PA_PER_HPA * hpa)))
+            for src in names:
+                if src in fields_3d and fields_3d[src].shape[2] > idx:
+                    out[daily_plev_field_name(src, hpa)] = (
+                        fields_3d[src][:, :, idx])
+        return out
 
     def _interp_to_plev19(self, field_3d, p_s) -> np.ndarray | None:
         """Interpolate a 3-D field from model levels to CMIP6 plev19.
@@ -1536,13 +1558,8 @@ class DiagnosticCollector:
                 for _name in ("tas", "pr", "psl"):
                     if _name in fields_2d:
                         daily_2d[_name] = fields_2d[_name]
-                # 850 hPa is index 16 in the ascending-sorted PLEV19 axis
-                # (same sort order used by ``_interp_to_plev19``).
-                _plev_sorted = np.sort(CMIP6_PLEV19)
-                _idx850 = int(np.argmin(np.abs(_plev_sorted - 85000.0)))
-                for _src, _dst in (("ua", "ua850"), ("va", "va850")):
-                    if _src in fields_3d and fields_3d[_src].shape[2] > _idx850:
-                        daily_2d[_dst] = fields_3d[_src][:, :, _idx850]
+                daily_2d.update(
+                    self._daily_plev_slices(fields_3d, ("ua", "va")))
                 if daily_2d:
                     self._spatial_daily.add_2d(doy, year, daily_2d)
 
@@ -2257,13 +2274,8 @@ class DiagnosticCollector:
                 for _name in _DAILY_2D:
                     if _name in fields_2d:
                         daily_2d[_name] = fields_2d[_name]
-                _plev_sorted = np.sort(CMIP6_PLEV19)
-                _idx850 = int(np.argmin(np.abs(_plev_sorted - 85000.0)))
-                for _src_name, _dst in (("ua", "ua850"), ("va", "va850"),
-                                        ("zg", "zg850")):
-                    if (_src_name in fields_3d
-                            and fields_3d[_src_name].shape[2] > _idx850):
-                        daily_2d[_dst] = fields_3d[_src_name][:, :, _idx850]
+                daily_2d.update(
+                    self._daily_plev_slices(fields_3d, ("ua", "va", "zg")))
 
         z2d: dict[str, np.ndarray] = {}
         z3d: dict[str, np.ndarray] = {}

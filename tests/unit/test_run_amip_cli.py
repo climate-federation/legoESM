@@ -6226,3 +6226,59 @@ def test_land_prescribed_channels_round_trip_and_membership():
         ["--dataset", "analytical"]), parser)).land_prescribed_channels == "ts_lh"
     with pytest.raises(ValueError, match="land_prescribed_channels"):
         cfg._replace(land_prescribed_channels="fluxes_only").validate_strict()
+
+
+def test_daily_plev_hpa_round_trips_and_is_validated():
+    """--daily-plev-hpa reaches OutputConfig.daily_plev_hpa; the default is
+    the 850 hPa level alone; a level off the plev19 axis or a duplicate is a
+    hard error at validate_strict."""
+    from legoesm.driver.config import OutputConfig
+
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--daily-plev-hpa", "1000", "850", "700", "500", "250",
+                "100", "50", "10"]), parser))
+    assert cfg.output.daily_plev_hpa == (
+        1000.0, 850.0, 700.0, 500.0, 250.0, 100.0, 50.0, 10.0)
+    cfg.validate_strict()
+
+    default = build_config_from_args(_postprocess_args(
+        parser.parse_args(base), parser))
+    assert default.output.daily_plev_hpa == (850.0,)
+    assert OutputConfig().daily_plev_hpa == (850.0,)
+
+    bad = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--daily-plev-hpa", "850", "860"]), parser))
+    with pytest.raises(ValueError, match="not on the plev19 axis"):
+        bad.validate_strict()
+    with pytest.raises(ValueError, match="duplicate"):
+        cfg._replace(output=cfg.output._replace(
+            daily_plev_hpa=(850.0, 850.0))).validate_strict()
+
+
+def test_daily_plev_hpa_reaches_the_diagnostics_collector(monkeypatch):
+    """ModelDriver hands OutputConfig.daily_plev_hpa to the collector."""
+    import types
+    import numpy as np
+    from legoesm.driver import model_driver as md
+    from legoesm.driver.config import ExperimentConfig, OutputConfig
+
+    class _Stop(Exception):
+        pass
+
+    seen = {}
+
+    def _capture(**kw):
+        seen.update(kw)
+        raise _Stop
+
+    monkeypatch.setattr(md, "DiagnosticCollector", _capture)
+    out = OutputConfig(cmip_output=True, daily_plev_hpa=(850.0, 500.0))
+    sig = types.SimpleNamespace(sigma_full=np.ones(2), dsigma=np.ones(2))
+    ns = types.SimpleNamespace(
+        config=ExperimentConfig(output=out, cloud_scheme="none"),
+        sigma=sig, _output_dir="")
+    with pytest.raises(_Stop):
+        md.ModelDriver._create_diagnostics(ns)
+    assert seen["daily_plev_hpa"] == (850.0, 500.0)

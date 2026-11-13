@@ -2262,3 +2262,110 @@ class TestHur:
         with xr.open_dataset(path) as ds:
             assert ds["hur"].attrs["units"] == "%"
             assert ds["hur"].sizes["plev"] == 19
+
+
+class TestDailyPressureLevels:
+    """Daily ua/va/zg on the requested pressure levels through the native
+    feed, the day-table files and a checkpoint sidecar round trip."""
+
+    LEVELS = (850.0, 500.0, 250.0)
+
+    def _collector(self, mesh, **kw):
+        sigma_full = np.linspace(0.05, 0.98, NLEV)
+        dc = DiagnosticCollector(
+            nlev=NLEV, sigma_full=sigma_full, dsigma=np.full(NLEV, 1.0 / NLEV),
+            experiment_id="amip", monthly_means=True, cmip_output=True,
+            n_days=30, output_dir=None, cmip_resolution_deg=10.0,
+            start_year=1979, **kw)
+        dc.set_cmip_grid_info(grid_type="mpas", grid=mesh, start_year=1979)
+        return dc, sigma_full
+
+    def _feed(self, dc, mesh, sigma_full, day):
+        f = _base_fields(mesh, sigma_full)
+        n = f["p_s"].shape[0]
+        zg = -8000.0 * np.log(sigma_full)[None, :] * np.ones((n, 1))
+        return dc.feed_cmip_accumulators_native(
+            day=day, **f, zg=zg, u_east=np.full((n, NLEV), 7.0),
+            v_north=np.full((n, NLEV), -3.0))
+
+    @staticmethod
+    def _plev_names(bucket):
+        return sorted(k for k in bucket if k[:2] in ("ua", "va", "zg"))
+
+    def test_default_feeds_850_only(self, mesh):
+        dc, sigma_full = self._collector(mesh)
+        self._feed(dc, mesh, sigma_full, 15.0)
+        assert self._plev_names(dc._spatial_daily._data[(0, 16)]) == [
+            "ua850", "va850", "zg850"]
+
+    def test_requested_levels_feed_and_write_one_file_each(self, mesh, tmp_path):
+        xr = pytest.importorskip("xarray")
+        from legoesm.io.cmor_output import CFWriter
+        dc, sigma_full = self._collector(mesh, daily_plev_hpa=self.LEVELS)
+        dc.cf_writer = CFWriter(output_dir=tmp_path, experiment_id="amip",
+                                model_id="legoESM", ref_date="1979-01-01")
+        for d in (15.0, 16.0):
+            self._feed(dc, mesh, sigma_full, d)
+        bucket = dc._spatial_daily._data[(0, 16)]
+        assert self._plev_names(bucket) == sorted(
+            f"{v}{int(h)}" for v in ("ua", "va", "zg") for h in self.LEVELS)
+        dc.finalize_cmip_daily(current_day=18.0)
+        for var in ("ua", "va", "zg"):
+            [path] = sorted(tmp_path.rglob(f"{var}_day_*.nc"))
+            with xr.open_dataset(path) as ds:
+                np.testing.assert_array_equal(
+                    ds["plev"].values, [85000.0, 50000.0, 25000.0])
+                vals = ds[var].values                 # (time, plev, lat, lon)
+            assert vals.shape[1] == 3
+            for k, hpa in enumerate(self.LEVELS):
+                want = {"ua": 7.0, "va": -3.0,
+                        "zg": -8000.0 * np.log(hpa / 1000.0)}[var]
+                tol = 300.0 if var == "zg" else 1.0e-3
+                assert np.nanmax(np.abs(vals[:, k] - want)) < tol, (var, hpa)
+
+    def test_levels_survive_a_checkpoint_sidecar(self, mesh, tmp_path):
+        """Save mid-day, restore into a fresh collector, keep feeding: the
+        per-level sums and counts are those of an uninterrupted run."""
+        from legoesm.io.cmor_output import CFWriter
+
+        def _new(sub):
+            dc, sigma_full = self._collector(mesh, daily_plev_hpa=self.LEVELS)
+            dc.cf_writer = CFWriter(
+                output_dir=tmp_path / sub, experiment_id="amip",
+                model_id="legoESM", ref_date="1979-01-01")
+            return dc, sigma_full
+
+        ref, sigma_full = _new("ref")
+        a, _ = _new("a")
+        for dc in (ref, a):
+            self._feed(dc, mesh, sigma_full, 15.0)
+        sidecar = tmp_path / "cmor_accum.npz"
+        a.save_cmor_accumulators(sidecar)
+        b, _ = _new("b")
+        assert b.load_cmor_accumulators(sidecar) is True
+        for dc in (ref, b):
+            self._feed(dc, mesh, sigma_full, 15.5)
+        want, got = ref._spatial_daily._data, b._spatial_daily._data
+        assert sorted(got) == sorted(want)
+        for key in want:
+            assert sorted(got[key]) == sorted(want[key])
+            for name in self._plev_names(want[key]):
+                assert got[key][name][1] == want[key][name][1] == 2
+                np.testing.assert_array_equal(
+                    got[key][name][0], want[key][name][0])
+
+    def test_sidecar_from_a_default_run_restores_into_a_default_run(
+            self, mesh, tmp_path):
+        from legoesm.io.cmor_output import CFWriter
+        a, sigma_full = self._collector(mesh)
+        b, _ = self._collector(mesh)
+        for dc in (a, b):
+            dc.cf_writer = CFWriter(
+                output_dir=tmp_path, experiment_id="amip",
+                model_id="legoESM", ref_date="1979-01-01")
+        self._feed(a, mesh, sigma_full, 15.0)
+        sidecar = tmp_path / "cmor_accum.npz"
+        a.save_cmor_accumulators(sidecar)
+        assert b.load_cmor_accumulators(sidecar) is True
+        assert self._plev_names(b._spatial_daily._data[(0, 16)]) == [
+            "ua850", "va850", "zg850"]
