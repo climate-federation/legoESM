@@ -214,7 +214,8 @@ def build_sss_restoring_config(*, sss_restore_tau_days,
                                sss_restore_normalization=None,
                                sss_restore_bound_mmday=None,
                                sss_ice_gate_nemo=False,
-                               sss_restore_regions=None):
+                               sss_restore_regions=None,
+                               sss_restore_under_ice=False):
     """Resolve the host-loop restoring config without changing its defaults.
 
     ``uniform`` removes the regional tau overrides (NEMO namsbc_ssr's
@@ -240,6 +241,8 @@ def build_sss_restoring_config(*, sss_restore_tau_days,
         kwargs["normalization"] = sss_restore_normalization
     if sss_ice_gate_nemo:
         kwargs["ice_gate_mode"] = "nemo_linear"
+    if sss_restore_under_ice:
+        kwargs["ice_gate"] = False          # NEMO nn_sssr_ice = 1: coefice = 1, restoring acts under ice too
     if sss_restore_bound_mmday is not None:
         if (not np.isfinite(sss_restore_bound_mmday)
                 or sss_restore_bound_mmday <= 0):
@@ -2654,7 +2657,7 @@ _FESOM_WIRED_DESTS = frozenset({
     # with_surface_salinity:
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
-    "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_regions",
+    "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_under_ice", "sss_restore_regions",
     # B4 — Dai-Trenberth runoff (node-adjacency coastal spread from
     # mesh.edges via FesomOceanGrid.cellsOnCell):
     "runoff", "runoff_spread_passes", "river_mouth_restoring_gate",
@@ -2678,7 +2681,7 @@ _FESOM_FORCED_ONLY_DESTS = (
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
-    "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_regions",
+    "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_under_ice", "sss_restore_regions",
     "runoff", "runoff_spread_passes", "river_mouth_restoring_gate",
     # NEMO zdfiwm (ln_zdfiwm=T in ORCA1): spliced additively onto the legoESM
     # closure by the FESOM TKE bridge, exactly as MPASOceanModel does.
@@ -3118,6 +3121,7 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             sss_restore_normalization=args.sss_restore_normalization,
             sss_restore_bound_mmday=args.sss_restore_bound_mmday,
             sss_ice_gate_nemo=args.sss_ice_gate_nemo,
+            sss_restore_under_ice=bool(getattr(args, 'sss_restore_under_ice', False)),
             sss_restore_regions=args.sss_restore_regions,
         )
         if args.sss_restore_file is not None:
@@ -7141,6 +7145,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--chl-file", type=str, default=None,
                    help="Override path to the monthly ESACCI chlorophyll NetCDF "
                         "(default: NEMO ORCA1 INPUTS merged_ESACCI...CHL_REG05.nc).")
+    p.add_argument("--sss-restore-under-ice", action="store_true",
+                   help="Apply SSS restoring under sea ice as well (SSSRestoringConfig.ice_gate=False; NEMO "
+                        "sbcssr nn_sssr_ice=1). Overrides the under-ice gate of --sss-ice-gate-nemo / the tanh "
+                        "cutoff. Requires --sss-restore.")
     p.add_argument("--sss-ice-gate-nemo", action="store_true",
                    help="Use NEMO's exact under-ice SSS-restoring law (sbcssr "
                         "nn_sssr_ice=0: coefice = 1 - fr_i, zero under full ice) "
@@ -8266,6 +8274,8 @@ def main() -> int:
             "(the gate masks RESTORING where the Dai-Trenberth runoff field is "
             "active; with either missing there is nothing to mask and the flag "
             "would silently do nothing — codex 9600951).")
+    if getattr(args, "sss_restore_under_ice", False) and not args.sss_restore:
+        raise SystemExit("--sss-restore-under-ice requires --sss-restore.")
     if args.sss_ice_gate_nemo and not args.sss_restore:
         raise ValueError(
             "--sss-ice-gate-nemo requires --sss-restore (it only changes the "
@@ -8979,6 +8989,7 @@ def main() -> int:
             sss_restore_normalization=args.sss_restore_normalization,
             sss_restore_bound_mmday=args.sss_restore_bound_mmday,
             sss_ice_gate_nemo=args.sss_ice_gate_nemo,
+            sss_restore_under_ice=bool(getattr(args, 'sss_restore_under_ice', False)),
             sss_restore_regions=args.sss_restore_regions,
         )
         _sss_water_flux = (args.sss_restore_channel == "water_flux")
