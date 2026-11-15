@@ -2651,7 +2651,7 @@ _FESOM_WIRED_DESTS = frozenset({
     "forcing_ramp_days",
     # B4 — prognostic sea ice (legoESM ice, free-drift, 1 category):
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
-    "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
+    "ice_ocean_heat_coeff", "ice_pack_drag", "ice_thermo_sw_trans", "ice_lead_freeze_source",
     # B4 — SSS restoring, both channels: water_flux (NEMO nn_sssr=2) enters
     # via fw.restoring, tracer is the post-step edit through
     # with_surface_salinity:
@@ -2678,7 +2678,7 @@ _FESOM_WIRED_DESTS = frozenset({
 _FESOM_FORCED_ONLY_DESTS = (
     "dm2dc", "sw_rgb_chl", "chl_file",
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
-    "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
+    "ice_ocean_heat_coeff", "ice_pack_drag", "ice_thermo_sw_trans", "ice_lead_freeze_source",
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
     "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_under_ice", "sss_restore_regions",
@@ -3067,6 +3067,10 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
         if args.ice_ocean_heat_coeff is not None:
             ice_config = ice_config._replace(
                 ocean_heat_transfer_coeff=float(args.ice_ocean_heat_coeff))
+        if getattr(args, "ice_pack_drag", None) is not None:
+            ice_config = ice_config._replace(pack_drag_factor=float(args.ice_pack_drag))
+            print(f"[setup] sea-ice free drift: pack drag factor K={float(args.ice_pack_drag):g} "
+                  f"(C_oi_eff = C_oi*(1+K*conc^8))", flush=True)
         ice_config = ice_config._replace(
             lead_freeze_source=str(args.ice_lead_freeze_source))
         # Gap 11: named oracle exchange-coefficient set. None = unchanged.
@@ -6876,6 +6880,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(namelist_cfg overrides the 1.4e-3 reference value) "
                         "and 5.0e-3 ocean-ice. Applied as ONE set because "
                         "that is how the oracle calibrates them.")
+    p.add_argument("--ice-pack-drag", type=float, default=None,
+                   help="Free-drift internal-stress stand-in: ice-ocean drag C_oi*(1 + K*conc^8) with this K "
+                        "(0/None = plain free drift). Slows the compact pack (conc > ~0.85) toward observed drift "
+                        "speeds and reduces ice export; the marginal ice zone is unaffected.")
     p.add_argument("--ice-ocean-heat-coeff", type=float, default=None,
                    help="Ocean->ice basal turbulent heat-transfer coefficient "
                         "[W/m^2/K] for --prognostic-sea-ice "
@@ -9360,6 +9368,10 @@ def main() -> int:
         if args.ice_ocean_heat_coeff is not None:
             ice_config = ice_config._replace(
                 ocean_heat_transfer_coeff=float(args.ice_ocean_heat_coeff))
+        if getattr(args, "ice_pack_drag", None) is not None:
+            ice_config = ice_config._replace(pack_drag_factor=float(args.ice_pack_drag))
+            print(f"[setup] sea-ice free drift: pack drag factor K={float(args.ice_pack_drag):g} "
+                  f"(C_oi_eff = C_oi*(1+K*conc^8))", flush=True)
         ice_config = ice_config._replace(
             lead_freeze_source=str(args.ice_lead_freeze_source))
         # Gap 11: named oracle exchange-coefficient set. None = unchanged.

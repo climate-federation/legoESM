@@ -499,6 +499,7 @@ class SeaIceConfig(NamedTuple):
     # Transport
     drag_ocean: float = 5.5e-3      # Ocean-ice drag coefficient
     drag_atm: float = 1.3e-3        # Air-ice drag coefficient
+    pack_drag_factor: float = 0.0   # free drift: C_oi_eff = C_oi*(1 + K*conc^8), internal-stress stand-in (0 = off)
     rho_air_ref: float = constants.rho_air
     rho_ocean_ref: float = constants.rho_ocean
     T_freeze_ocean: float = constants.T_freeze_ocean

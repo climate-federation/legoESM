@@ -1375,7 +1375,7 @@ def _step_slab(
     u_ice, v_ice = free_drift_velocity(
         ocean_u, ocean_v,
         forcing.u_lowest, forcing.v_lowest,
-        drag_ocean=config.drag_ocean,
+        drag_ocean=config.drag_ocean * (1.0 + config.pack_drag_factor * jnp.clip(conc, 0.0, 1.0) ** 8),
         drag_atm=config.drag_atm,
         rho_air=config.rho_air_ref,
         rho_ocean=config.rho_ocean_ref,
@@ -1622,7 +1622,7 @@ def _step_dynamic(
         u_ice, v_ice = free_drift_velocity(
             ocean_u, ocean_v,
             forcing.u_lowest, forcing.v_lowest,
-            drag_ocean=config.drag_ocean,
+            drag_ocean=config.drag_ocean * (1.0 + config.pack_drag_factor * jnp.clip(conc_agg, 0.0, 1.0) ** 8),
             drag_atm=config.drag_atm,
             rho_air=config.rho_air_ref,
             rho_ocean=config.rho_ocean_ref,
