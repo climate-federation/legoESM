@@ -922,12 +922,37 @@ def _check_resolution_matches_yaml(cfg: ScaleConfig, yml: dict) -> float:
     return cfg.resolution_deg
 
 
-def _init_distributed(n_devices: int) -> None:
+def _xla_rank_device_ids(environ) -> list[int]:
+    """The one GPU of a rank whose gradient mean is an XLA collective.
+
+    NCCL needs every process of a node to see ALL of the node's GPUs: under a
+    per-task binding (``--gpu-bind=map_gpu``, one visible GPU each) it fails
+    with ``Cuda failure 101 'invalid device ordinal'`` (job 28900184).  So the
+    launcher leaves the GPUs unbound and each rank takes the one at its
+    node-local task index.  No visible-GPU list (CPU runs): ``[0]``.
+    """
+    visible = [v for v in environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+               if v.strip()]
+    if not visible:
+        return [0]
+    local = int(environ["SLURM_LOCALID"])
+    if local >= len(visible):
+        raise SystemExit(
+            f"sfno_full averages the gradient on the GPUs (NCCL), which needs "
+            f"every rank to see all GPUs of its node: node-local task {local} "
+            f"sees only CUDA_VISIBLE_DEVICES={','.join(visible)}. Launch with "
+            f"srun --gpu-bind=none (scripts/cluster/levante/train_wb.slurm "
+            f"does for WB_MODE=sfno_full).")
+    return [local]
+
+
+def _init_distributed(n_devices: int, local_device_ids=None) -> None:
     """Join every process of the job; call BEFORE anything imports legoesm or
     touches a JAX backend (both can initialise XLA).
 
     One process per node: JAX's SLURM auto-detection would otherwise give each
-    process ONE local GPU.
+    process ONE local GPU.  ``local_device_ids`` overrides the default
+    first-``n_devices // n_proc`` GPUs of each process.
     """
     import os
 
@@ -939,7 +964,8 @@ def _init_distributed(n_devices: int) -> None:
                          f"the {n_proc} processes")
     if n_proc > 1:
         jax.distributed.initialize(
-            local_device_ids=list(range(n_devices // n_proc)))
+            local_device_ids=list(range(n_devices // n_proc))
+            if local_device_ids is None else local_device_ids)
 
 
 def _init_column_mesh(n_devices: int):
@@ -1163,7 +1189,7 @@ def main(argv=None):
         _ok = (_n == _ntasks and _grad_reduce_for(_cfg0.mode, _n) == "xla"
                and _os.environ.get("SLURM_PROCID") == str(_w.Get_rank()))
         if all(_w.allgather(_ok)):
-            _init_distributed(_n)
+            _init_distributed(_n, _xla_rank_device_ids(_os.environ))
     from legoesm.training.data_parallel import mpi_abort_on_uncaught
     return mpi_abort_on_uncaught(_main)(argv)
 

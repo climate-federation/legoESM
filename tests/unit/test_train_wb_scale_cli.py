@@ -41,6 +41,28 @@ def test_only_multirank_sfno_full_averages_gradients_with_xla():
         assert mod._grad_reduce_for(mode, 4) == "mpi"
 
 
+def test_xla_rank_takes_the_gpu_at_its_node_local_index():
+    """NCCL needs every rank to see all GPUs of its node (job 28900184:
+    'invalid device ordinal' under a per-task binding), so each rank uses the
+    GPU at SLURM_LOCALID and a rank that cannot see it is refused."""
+    env = {"CUDA_VISIBLE_DEVICES": "0,1,2,3"}
+    for local in range(4):
+        assert mod._xla_rank_device_ids({**env, "SLURM_LOCALID": str(local)}) == [local]
+    # Per-task binding (one visible GPU): refused, naming the launcher flag.
+    with pytest.raises(SystemExit, match="--gpu-bind=none"):
+        mod._xla_rank_device_ids({"CUDA_VISIBLE_DEVICES": "2", "SLURM_LOCALID": "2"})
+    # No GPU list (CPU runs): unchanged.
+    assert mod._xla_rank_device_ids({}) == [0]
+    assert mod._xla_rank_device_ids({"CUDA_VISIBLE_DEVICES": ""}) == [0]
+    # main() hands that id to the join, and the launcher unbinds only sfno_full.
+    import inspect
+    from pathlib import Path
+    assert "_init_distributed(_n, _xla_rank_device_ids(_os.environ))" in inspect.getsource(mod.main)
+    slurm = (Path(mod.__file__).parents[1] / "cluster/levante/train_wb.slurm").read_text()
+    assert 'GPU_BIND=map_gpu:0,1,2,3\n[ "$WB_MODE" = "sfno_full" ] && GPU_BIND=none' in slurm
+    assert '--gpu-bind="$GPU_BIND"' in slurm
+
+
 def test_argparse_rejects_bad_mode():
     with pytest.raises(SystemExit):
         mod.build_scale_config_from_args(["--mode", "bogus"])
