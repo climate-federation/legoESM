@@ -940,9 +940,9 @@ def _xla_rank_device_ids(environ) -> list[int]:
         raise SystemExit(
             f"sfno_full averages the gradient on the GPUs (NCCL), which needs "
             f"every rank to see all GPUs of its node: node-local task {local} "
-            f"sees only CUDA_VISIBLE_DEVICES={','.join(visible)}. Launch with "
-            f"srun --gpu-bind=none (scripts/cluster/levante/train_wb.slurm "
-            f"does for WB_MODE=sfno_full).")
+            f"sees only CUDA_VISIBLE_DEVICES={','.join(visible)}. Launch one "
+            f"task per GPU with srun --gpu-bind=none (scripts/cluster/levante/"
+            f"train_wb.slurm does for multi-rank WB_MODE=sfno_full).")
     return [local]
 
 

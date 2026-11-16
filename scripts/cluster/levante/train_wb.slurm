@@ -38,10 +38,11 @@ unset SLURM_CPUS_PER_TASK SLURM_TRES_PER_TASK
 RESUME=(--resume)
 [ "${WB_TIME_ONLY:-0}" = "1" ] && RESUME=()
 echo "[wb_dp] $(git -c safe.directory='*' rev-parse --short HEAD) ranks=${SLURM_NTASKS} deck=${WB_CONFIG:?} mode=${WB_MODE:?} start=$(date +%s)"
-# sfno_full averages the gradient on the GPUs (NCCL), which needs every rank to
-# see all GPUs of its node; the trainer picks each rank's own (SLURM_LOCALID).
+# Multi-rank sfno_full averages the gradient on the GPUs (NCCL), which needs
+# every rank to see all GPUs of its node; the trainer picks each rank's own
+# (SLURM_LOCALID).  The trainer's own condition: _grad_reduce_for.
 GPU_BIND=map_gpu:0,1,2,3
-[ "$WB_MODE" = "sfno_full" ] && GPU_BIND=none
+[ "$WB_MODE" = "sfno_full" ] && [ "${SLURM_NTASKS}" -gt 1 ] && GPU_BIND=none
 # shellcheck disable=SC2086
 srun --ntasks="${SLURM_NTASKS}" --ntasks-per-node=4 --gpus-per-node=4 \
      --gpu-bind="$GPU_BIND" --cpus-per-task=16 --kill-on-bad-exit=1 \

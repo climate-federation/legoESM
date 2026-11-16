@@ -59,8 +59,17 @@ def test_xla_rank_takes_the_gpu_at_its_node_local_index():
     from pathlib import Path
     assert "_init_distributed(_n, _xla_rank_device_ids(_os.environ))" in inspect.getsource(mod.main)
     slurm = (Path(mod.__file__).parents[1] / "cluster/levante/train_wb.slurm").read_text()
-    assert 'GPU_BIND=map_gpu:0,1,2,3\n[ "$WB_MODE" = "sfno_full" ] && GPU_BIND=none' in slurm
     assert '--gpu-bind="$GPU_BIND"' in slurm
+    pick = slurm[slurm.index("GPU_BIND=map_gpu:0,1,2,3"):slurm.index("# shellcheck")]
+    import subprocess
+    for wb_mode, ntasks, want in (("sfno_full", "4", "none"),
+                                  ("sfno_full", "1", "map_gpu:0,1,2,3"),
+                                  ("neural_gcm", "4", "map_gpu:0,1,2,3"),
+                                  ("physics", "32", "map_gpu:0,1,2,3")):
+        got = subprocess.run(
+            ["bash", "-c", pick + '\necho "$GPU_BIND"'], text=True,
+            capture_output=True, env={"WB_MODE": wb_mode, "SLURM_NTASKS": ntasks})
+        assert got.stdout.strip() == want, (wb_mode, ntasks, got)
 
 
 def test_argparse_rejects_bad_mode():
