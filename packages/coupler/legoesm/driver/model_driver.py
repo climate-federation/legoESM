@@ -13423,7 +13423,8 @@ class ModelDriver:
         self._land_presc = None
         if _land_presc_on:
             from legoesm.forcing.prescribed_land import load_prescribed_land
-            self._land_presc = load_prescribed_land(_land_presc_path, self.grid)
+            self._land_presc = load_prescribed_land(
+                _land_presc_path, self.grid, start_year=getattr(cfg, "start_year", None))
             logger.info(
                 "  Prescribed land: %s (%d anchors; mode %s; land fraction "
                 "blends the skin temperature%s%s; no land tile)",

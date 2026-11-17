@@ -319,6 +319,12 @@ def _time_coord_to_days(time_coord, epoch_year: int | None = None) -> np.ndarray
     return values - values[0]
 
 
+def time_coord_to_model_days(time_coord, epoch_year: int) -> np.ndarray:
+    """Days since ``epoch_year-01-01`` on the model's 365-day clock for a dated
+    time axis (public entry to the SST reader's by-calendar-date mapping)."""
+    return _time_coord_to_days(time_coord, epoch_year=epoch_year)
+
+
 def _validate_sst_sic_units(
     sst_data: np.ndarray,
     sic_data: np.ndarray,
