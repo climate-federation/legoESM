@@ -468,3 +468,7 @@ k_Boltzmann_eV = 8.617333262e-5
 lapse_rate_clmml = 0.0098       # [K/m] MLclm_varcon.F90:26 lapse_rate (CLM-ml v1);
                                 # NOT g/c_pd (0.00976): the oracle value is used for
                                 # the reference-height potential temperature.
+
+# Restored after the origin/main merge (dropped in the constants.py conflict): used by the MARBL NHx
+# surface-emission parameterisation (marbl/surface.py) via constants.kappa_vk.
+kappa_vk = 0.4                  # von Kármán constant
