@@ -1902,6 +1902,15 @@ class DiagnosticCollector:
               ``CloudProperties``; the NetCDF ``comment`` states the
               limitation.
 
+            * ``cl`` / ``cli`` / ``clw`` (plev19, like ``ta``) — from the
+              SAME ``compute_cloud_properties`` call as clwvi/clivi: the layer
+              cloud fraction in % (``cl``) and the per-layer grid-mean
+              ice / liquid paths divided by the layer air mass ``dp/g``
+              (``cli`` / ``clw``, kg/kg), so their model-level column sums
+              reproduce clivi and clwvi - clivi exactly.  Then the same
+              log-pressure interpolation (bounded, no below-ground masking)
+              and regrid as ``ta``.
+
         Returns
         -------
         bool
@@ -2079,6 +2088,9 @@ class DiagnosticCollector:
         fields_2d: dict[str, np.ndarray] = {}
         fields_3d: dict[str, np.ndarray] = {}
         daily_2d: dict[str, np.ndarray] = {}
+        # Model-level cloud profiles (cl %, cli/clw kg/kg) from the clwvi/clivi
+        # cloud call below; interpolated to plev19 with ta/hus.
+        cloud_3d: dict[str, np.ndarray] = {}
         if have_spatial:
             # evspsbl [kg/m2/s]: the water the column received (the evap_sfc
             # feed), fed by every lane beside hfls; never rebuilt from
@@ -2215,6 +2227,14 @@ class DiagnosticCollector:
                     r = self._regrid_to_latlon_2d(_src)
                     if r is not None:
                         fields_2d[_name] = r
+                # CMOR cl [%] / cli, clw [kg/kg, grid-box mean]: the SAME
+                # call's layer fraction and per-layer grid-mean paths over the
+                # layer air mass dp/g, so sum(cli * dp/g) == clivi and
+                # sum(clw * dp/g) == clwvi - clivi on model levels.
+                _air = np.asarray(_dp_cl) / _c.g
+                cloud_3d['cl'] = 100.0 * np.asarray(cloud_props.cloud_fraction)
+                cloud_3d['cli'] = np.asarray(cloud_props.iwp) / _air
+                cloud_3d['clw'] = np.asarray(cloud_props.lwp) / _air
 
             # hur [%] (CMIP6 Amon): "relative humidity with respect to
             # liquid water for T > 0 C, and with respect to ice for T < 0 C".
@@ -2251,6 +2271,9 @@ class DiagnosticCollector:
                 # continuity guess made downstream from monthly-mean winds.
                 ('wap', None if wap is None else np.asarray(wap)),
                 ('zg', zg_np),
+                ('cl', cloud_3d.get('cl')),
+                ('cli', cloud_3d.get('cli')),
+                ('clw', cloud_3d.get('clw')),
             ):
                 if _src is None or not include_state:
                     continue
