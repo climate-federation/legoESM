@@ -165,13 +165,13 @@ _DIM_ORDER = {"time": 0, "basin": 1, "plev": 2, "lev": 2, "depth": 2, "lat": 3, 
 # membership, in tests/unit/test_cmor_compliance.py so the list cannot
 # grow silently.
 #
-# ``cli``/``clw``: CMIP6 ``Amon`` defines them on ``alevel`` (native model
-# levels).  legoESM's CMOR pipeline interpolates all 3-D atmospheric
+# ``cl``/``cli``/``clw``: CMIP6 ``Amon`` defines them on ``alevel`` (native
+# model levels).  legoESM's CMOR pipeline interpolates all 3-D atmospheric
 # fields to ``plev19`` before writing, so the emitted files carry a
 # pressure axis.  Relabelling the axis would be a lie about the data and
 # emitting model levels would require new diagnostics, so the deviation
 # stands and is reported.
-ALEVEL_EMITTED_ON_PLEV: Tuple[str, ...] = ("cli", "clw")
+ALEVEL_EMITTED_ON_PLEV: Tuple[str, ...] = ("cl", "cli", "clw")
 
 # UNITS DEVIATIONS -- variables where adopting the official ``units``
 # string would MISREPRESENT the data currently produced, so the writer
