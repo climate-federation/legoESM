@@ -1613,6 +1613,16 @@ def _make_mpas_turbulence(
         _shf = getattr(turb_out, "shflx", None)
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
+        # CMOR tauu [Pa]: the eastward stress the kernel was HANDED (the
+        # cover-weighted ice/open-water bulk stress, or the land-blended one
+        # under land_stress_from_land).  ``_surface_flux[0]`` is the stress ON
+        # THE ATMOSPHERE (bulk laws: tau_x = -rho u*^2 u/|U|; CLUBB takes
+        # u'w'_sfc = tau_x/rho), so the stress ON THE SURFACE, CMOR's
+        # positive-down ``surface_downward_eastward_stress``, is its negative:
+        # a westerly wind gives tauu > 0.  u/v here are the geographic
+        # east/north cell winds, so this is the eastward component.  Absent
+        # (None) when the kernel computed its own flux.
+        _tauu = None if _surface_flux is None else -_surface_flux[0]
         tendencies = HydrostaticTendencies(
             du_dt=state.u.replace(data=du_edge_normal, name="du_dt_turb"),
             dv_dt=(None if _dv_leaf is None
@@ -1638,6 +1648,9 @@ def _make_mpas_turbulence(
             lhflx_ice=None if _lh_ice is None else state.p_s.replace(
                 data=_lh_ice.reshape(p_s.shape), name="lhflx_ice_turb",
                 units="W/m^2"),
+            tauu_sfc=None if _tauu is None else state.p_s.replace(
+                data=_tauu.reshape(p_s.shape), name="tauu_sfc_turb",
+                units="Pa"),
         )
         return tendencies, _carry_update_with_cloud_fraction(
             carry_field, tke_out, turb_out)

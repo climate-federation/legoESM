@@ -199,6 +199,14 @@ class HydrostaticTendencies(NamedTuple):
     # them.  shflx_sfc / lhflx_sfc stay the cell means.  Appended LAST.
     shflx_ice: Field | None = None
     lhflx_ice: Field | None = None
+    # Surface EASTWARD wind stress the boundary-layer scheme applied [Pa],
+    # in the CMOR ``tauu`` sign: the stress exerted BY the atmosphere ON the
+    # surface (``surface_downward_eastward_stress``, positive down), so a
+    # westerly surface wind gives a POSITIVE value.  This is the negative of
+    # the bulk laws' ``tau_x`` (stress on the atmosphere, opposing the wind).
+    # Published by the MPAS turbulence when it hands the kernel the blended
+    # surface flux; None otherwise.  Diagnostic only; appended LAST.
+    tauu_sfc: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
@@ -241,6 +249,10 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # [W/m2, +up] (sea_ice_flux_split), read by the prognostic ice skin.
     # Appended at the END, no index moves.
     "shflx_ice", "lhflx_ice",
+    # slot 17: the surface eastward wind stress [Pa, CMOR tauu sign: on the
+    # surface, positive down] the turbulence applied.  Appended at the END,
+    # no index moves.
+    "tauu_sfc",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

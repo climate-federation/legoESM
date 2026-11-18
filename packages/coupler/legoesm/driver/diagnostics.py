@@ -1738,6 +1738,7 @@ class DiagnosticCollector:
         hfls=None,
         evspsbl=None,
         prsn=None,
+        tauu=None,
         rsutcs=None,
         rlutcs=None,
         rsds=None,
@@ -1840,6 +1841,12 @@ class DiagnosticCollector:
             After a mid-window restart from a checkpoint written before
             prsn was accumulated, that one window's prsn averages the
             post-restart steps only (kept by user decision, PR #2204).
+        tauu : array, shape ``(nCells,)``, optional
+            Surface downward eastward wind stress [Pa] (CMOR Amon ``tauu``,
+            ``positive: down``): the stress the boundary-layer scheme applied,
+            exerted BY the atmosphere ON the surface, so westerlies give
+            tauu > 0.  An interval mean like ``hfss``; absent (None) keeps the
+            output byte-identical.  Same mid-window-restart caveat as prsn.
         rsds, rsus, rlds, rlus : array, shape ``(nCells,)``, optional
             Surface downwelling / upwelling SW and LW flux [W/m2, CMOR
             ``positive`` down for rsds/rlds, up for rsus/rlus], from the
@@ -1935,7 +1942,7 @@ class DiagnosticCollector:
             flux_doy, flux_year = doy, year
         # Flux-field name sets (Amon spatial / daily / zonal) used to split
         # the PHASE-2 commits between the two calendar bins.
-        _FLUX_2D = ("pr", "prsn", "rlut", "rsut", "rsdt", "hfss", "hfls",
+        _FLUX_2D = ("pr", "prsn", "tauu", "rlut", "rsut", "rsdt", "hfss", "hfls",
                     "evspsbl", "rsutcs", "rlutcs", "rsds", "rsus", "rlds", "rlus",
                     "rtmt")
         # Daily copies of fed 2-D fields (CMIP6 ``day``/``CFday``/``Oday``,
@@ -1987,6 +1994,7 @@ class DiagnosticCollector:
         hfls_np = None if hfls is None else np.asarray(hfls, dtype=_f64)
         evspsbl_np = None if evspsbl is None else np.asarray(evspsbl, dtype=_f64)
         prsn_np = None if prsn is None else np.asarray(prsn, dtype=_f64)
+        tauu_np = None if tauu is None else np.asarray(tauu, dtype=_f64)
         rsutcs_np = None if rsutcs is None else np.asarray(rsutcs, dtype=_f64)
         rlutcs_np = None if rlutcs is None else np.asarray(rlutcs, dtype=_f64)
         rsds_np = None if rsds is None else np.asarray(rsds, dtype=_f64)
@@ -2025,6 +2033,7 @@ class DiagnosticCollector:
             ("hfls", hfls_np, (_ncol,)),
             ("evspsbl", evspsbl_np, (_ncol,)),
             ("prsn", prsn_np, (_ncol,)),
+            ("tauu", tauu_np, (_ncol,)),
             ("rsutcs", rsutcs_np, (_ncol,)),
             ("rlutcs", rlutcs_np, (_ncol,)),
             ("rsds", rsds_np, (_ncol,)),
@@ -2082,6 +2091,7 @@ class DiagnosticCollector:
                 ('ps', p_s_np),
                 ('pr', precip_np),   # CMOR kg/m2/s — native, no conversion
                 ('prsn', prsn_np),   # CMOR kg/m2/s — the frozen part of pr
+                ('tauu', tauu_np),   # CMOR Pa, positive down (on the surface)
                 ('psl', psl),
                 ('rlut', rlut_np),
                 ('rsut', rsut_np),
