@@ -255,9 +255,13 @@ def test_bl_search_wet_only_ignores_dry_values(interp):
     zc = _partial([10.0, 12.0, 60.0, 3.0, 60.0])
     wet = np.asarray(zc.is_active)
     cfg = KPPConfig(bl_search_wet_only=True, crossing_linear_interp=interp)
+    T = columns()["T"]
+    # Well-mixed wet part (no wet crossing in the shelf columns), so a dry level
+    # would be the crossing if it carried weight; then perturb only dry T.
+    mixed = jnp.where(jnp.asarray(wet), T[:, :1] - T, 0.0)
     dry = jnp.asarray(np.where(wet, 0.0, 1.0)) * jnp.linspace(-3.0, 3.0, NLEV)
-    a = np.asarray(_bl_depth(cfg, zc))
-    b = np.asarray(_bl_depth(cfg, zc, dT=dry))
+    a = np.asarray(_bl_depth(cfg, zc, dT=mixed))
+    b = np.asarray(_bl_depth(cfg, zc, dT=mixed + dry))
     np.testing.assert_array_equal(a, b)
 
 
