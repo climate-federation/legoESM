@@ -258,6 +258,7 @@ def test_bl_search_wet_only_ignores_dry_values():
     zc = _partial([10.0, 12.0, 60.0, 3.0, 60.0])
     wet = np.asarray(zc.is_active)
     cfg = KPPConfig(bl_search_wet_only=True, crossing_linear_interp=interp)
+    assert wet[:, 0].all(), "the mixing below references level 0, which must be wet"
     T = columns()["T"]
     # Well-mixed wet part (no wet crossing in the shelf columns), so a dry level
     # would be the crossing if it carried weight; then perturb only dry T.
