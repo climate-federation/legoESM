@@ -457,7 +457,21 @@ def _boundary_layer_depth(
         w_norm = w_cross / jnp.maximum(w_sum, eps)
 
     # Crossing-based depth estimate
-    h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
+    if cfg.crossing_linear_interp:
+        # LMD94's own form: the crossing depth of bracket (k-1, k) is the linear
+        # interpolation of Ri_b = Ri_crit between the two level depths, so the
+        # depth moves continuously with the state instead of snapping to z_k.
+        # Adjacent brackets share z_k as an end point, so a change of the
+        # selected bracket is continuous too.  Level 0 keeps z_0.
+        Ri_prev = jnp.pad(Ri_b[..., :-1], (*pad_axes, (1, 0)), mode="edge")
+        z_prev = jnp.pad(z_depth[..., :-1], (*pad_axes, (1, 0)), mode="edge")
+        dRi = Ri_b - Ri_prev
+        ok = jnp.abs(dRi) > eps
+        frac = jnp.clip((cfg.Ri_crit - Ri_prev) / jnp.where(ok, dRi, 1.0), 0.0, 1.0)
+        z_cross = z_prev + jnp.where(ok, frac, 1.0) * (z_depth - z_prev)
+        h_crossing = jnp.sum(w_norm * z_cross, axis=-1)
+    else:
+        h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
 
     # Fallback for columns where Ri_b never crosses Ri_crit:
     # - If column is mostly unstable (sig ≈ 0): BL extends to full depth

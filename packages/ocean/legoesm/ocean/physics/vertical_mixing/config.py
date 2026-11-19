@@ -1011,6 +1011,9 @@ class KPPConfig(NamedTuple):
     # |B_f| floor of the Monin-Obukhov length [m^2/s^3]; 0.0 = float32 eps (1.19e-7),
     # the floor used so far.  97% of forced OceanBench columns sit under it.
     bf_floor: float = 0.0
+    # True: crossing depth linearly interpolated inside the selected level bracket
+    # (LMD94 form, continuous in the state); False: level depth z_k (current).
+    crossing_linear_interp: bool = False
     # Timestep [s] used to derive the explicit-diffusion CFL ceiling
     # A_v_max = 0.25 * min(dz_k, dz_k+1)^2 / cfl_cap_dt_s on the MPAS path.
     # MUST be set to the ocean dynamics dt for the cap to be correct: a

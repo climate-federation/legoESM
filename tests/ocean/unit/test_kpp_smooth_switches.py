@@ -1,5 +1,6 @@
 """Smooth forms of five KPP switches on model state, and two gradient-conditioning
-forms of the boundary-layer depth search (``n2_floor_width``, ``crossing_weight_floor``)
+forms of the boundary-layer depth search (``n2_floor_width``, ``crossing_weight_floor``,
+``crossing_linear_interp``: LMD94 linear interpolation of the crossing depth)
 (RULE 5).
 
 ``KPPConfig.conv_n2_width``, ``bl_edge_width``, ``nonlocal_gate_width``,
@@ -33,15 +34,15 @@ jax.config.update("jax_enable_x64", True)
 NLEV = 12
 FIELDS = ("K_v", "A_v", "dT_dt", "dS_dt")
 SWITCHES = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width",
-            "zeta_join_width", "n2_floor_width", "crossing_weight_floor")
+            "zeta_join_width", "n2_floor_width", "crossing_weight_floor", "crossing_linear_interp")
 # PROVISIONAL widths OceanBench selects (pending the vote / user default question).
 PROPOSED = {"conv_n2_width": 4e-6, "bl_edge_width": 0.3, "nonlocal_gate_width": 4e-8,
             "stability_branch_width": 4e-8, "zeta_join_width": 0.2,
-            "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01}
+            "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01, "crossing_linear_interp": True}
 # which input the switch reads: temperature profile (N^2, h_bl) or surface buoyancy flux
 DRIVER = {"conv_n2_width": "dT", "bl_edge_width": "dT", "nonlocal_gate_width": "dB",
           "stability_branch_width": "dB", "zeta_join_width": "dTau",
-          "n2_floor_width": "dT", "crossing_weight_floor": "dT"}
+          "n2_floor_width": "dT", "crossing_weight_floor": "dT", "crossing_linear_interp": "dT"}
 _RHO0, _ALPHA, _BETA = 1026.0, 2.0e-4, 7.6e-4
 _B_F = (4.0e-8, -6.0e-8, 3.0e-9, 5.0e-7, -3.0e-7)
 
@@ -182,4 +183,28 @@ def test_n2_floor_is_finite_for_strongly_unstable_n2_in_float32():
         return jnp.sum(_kpp(dict(c, T=T, rho=rho), cfg).K_v)
 
     v, g = jax.value_and_grad(f)(jnp.float32(1.0))   # strongly inverted columns (N^2 ~ -1e-2)
+    assert np.isfinite(float(v)) and np.isfinite(float(g))
+
+
+@pytest.mark.parametrize("smooth", (False, True))
+def test_low_buoyancy_flux_floor_is_finite_in_float32(smooth):
+    """bf_floor = 1e-12 m^2/s^3 under the float32 policy: no division by zero, no NaN or inf
+    in K_v/A_v/tendencies or in their gradient, for B_f exactly 0, under and above the floor,
+    and for (near-)zero wind stress."""
+    set_policy(PrecisionPolicy())
+    widths = {s: PROPOSED[s] for s in SWITCHES} if smooth else {}
+    cfg = KPPConfig(bf_floor=1e-12, **widths)
+    c = columns()
+    c = {k: (v.astype(jnp.float32) if hasattr(v, "dtype") and v.dtype == jnp.float64 else v)
+         for k, v in c.items()}
+    c["tau_x"] = jnp.array([0.0, 1e-6, 0.02, 0.01, 0.2], jnp.float32)
+    base = jnp.array([0.0, -1e-13, 1e-13, 1e-12, -1e-9], jnp.float32)
+
+    def f(scale):
+        out = _kpp(dict(c, B_f=base * scale), cfg)
+        return sum(jnp.sum(getattr(out, k) ** 2) for k in FIELDS), out
+
+    (v, out), g = jax.value_and_grad(f, has_aux=True)(jnp.float32(1.0))
+    for k in FIELDS:
+        assert np.all(np.isfinite(np.asarray(getattr(out, k)))), k
     assert np.isfinite(float(v)) and np.isfinite(float(g))

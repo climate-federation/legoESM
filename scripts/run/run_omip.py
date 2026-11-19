@@ -230,6 +230,9 @@ def build_vertical_mixing_config_from_args(
             nonlocal_gate_width=args.kpp_nonlocal_gate_width,
             stability_branch_width=args.kpp_stability_branch_width,
             zeta_join_width=args.kpp_zeta_join_width,
+            n2_floor_width=args.kpp_n2_floor_width,
+            crossing_weight_floor=args.kpp_crossing_weight_floor,
+            crossing_linear_interp=args.kpp_crossing_linear_interp,
         ),
         iwm=build_iwm_config_from_args(args),
         ddm=build_ddm_config_from_args(args),
@@ -870,6 +873,15 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-zeta-join-width", type=float,
                    default=_DEFAULT_KPP_CONFIG.zeta_join_width,
                    help="KPP weak-unstable/convective velocity-scale join: |zeta| width (0 = hard)")
+    p.add_argument("--kpp-n2-floor-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.n2_floor_width,
+                   help="KPP smooth positive part of N^2 in the unresolved shear: width [1/s^2] (0 = max(N^2, 1e-30))")
+    p.add_argument("--kpp-crossing-weight-floor", type=float,
+                   default=_DEFAULT_KPP_CONFIG.crossing_weight_floor,
+                   help="KPP boundary-layer crossing-weight normaliser floor (0 = max(w_sum, eps))")
+    p.add_argument("--kpp-crossing-linear-interp", action="store_true",
+                   default=_DEFAULT_KPP_CONFIG.crossing_linear_interp,
+                   help="KPP: interpolate the Ri_b crossing depth linearly between levels (LMD94)")
     # --- wide-halo split-explicit barotropic (scaling-audit item 3) ---
     p.add_argument("--mpas-k-zeta-bih", type=float, default=None,
                    dest="mpas_k_zeta_bih",
