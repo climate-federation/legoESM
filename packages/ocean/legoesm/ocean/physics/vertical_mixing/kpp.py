@@ -348,6 +348,7 @@ def _boundary_layer_depth(
     h_bl_prev: jnp.ndarray | None = None,
     eos_fn=None,
     ice_frac: jnp.ndarray | None = None,
+    return_intermediates: bool = False,
 ) -> jnp.ndarray:
     """Estimate boundary layer depth h via bulk Richardson number.
 
@@ -496,6 +497,10 @@ def _boundary_layer_depth(
     # At least one layer thick
     h = jnp.maximum(h, dz_actual[..., 0])
 
+    if return_intermediates:   # diagnostics only (probes); static flag
+        return h, {"Ri_b": Ri_b, "ri_denominator": delta_V2 + V_t2, "N": N_full,
+                   "w_sum": w_sum[..., 0], "z_depth": z_depth, "h_crossing": h_crossing,
+                   "blend": blend}
     return h
 
 
