@@ -222,8 +222,16 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
         jnp.maximum(cfg.a_s * ustar_e ** 3 + cfg.c_s * kappa * Bf_pos * d_eff, 1e-30),
         1.0 / 3.0,
     )
-    w_m_unstable = jnp.where(abs_zeta <= cfg.zeta_m_abs, w_m_weak, w_m_conv)
-    w_s_unstable = jnp.where(abs_zeta <= cfg.zeta_s_abs, w_s_weak, w_s_conv)
+    if cfg.zeta_join_width > 0.0:
+        # Smooth form of the weak-unstable / convective join: the LMD94 constants
+        # leave a small jump there (w_m 1.43156 vs 1.43175 at |zeta| = 0.2).
+        s_m = jax.nn.sigmoid((abs_zeta - cfg.zeta_m_abs) / cfg.zeta_join_width)
+        s_s = jax.nn.sigmoid((abs_zeta - cfg.zeta_s_abs) / cfg.zeta_join_width)
+        w_m_unstable = s_m * w_m_conv + (1.0 - s_m) * w_m_weak
+        w_s_unstable = s_s * w_s_conv + (1.0 - s_s) * w_s_weak
+    else:
+        w_m_unstable = jnp.where(abs_zeta <= cfg.zeta_m_abs, w_m_weak, w_m_conv)
+        w_s_unstable = jnp.where(abs_zeta <= cfg.zeta_s_abs, w_s_weak, w_s_conv)
     # Shared stable suppression: zeta < 0 for stable forcing under this sign
     # convention, so max(-zeta, 0) drives the suppression.
     w_stable = (kappa * ustar_e
