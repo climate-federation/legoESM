@@ -40,7 +40,14 @@ def store_path(root, tag) -> Path:
 def _flat(tree):
     import jax
     leaves, treedef = jax.tree.flatten(tree)
-    return [np.asarray(x) for x in leaves], str(treedef)
+    text = str(treedef)
+    if (getattr(tree, "_fields", ("",))[-1] == "N_s" and tree.N_s is None
+            and text.endswith(", None]))")):
+        # The snow-number field was appended to the carry after stores
+        # existed.  A carry without it holds exactly what it held before, so
+        # it keeps the structure text (hence the store name) it had then.
+        text = text[:-len(", None]))")] + "]))"
+    return [np.asarray(x) for x in leaves], text
 
 
 def record_arrays(carry, sfc, forcing) -> tuple[dict, dict]:

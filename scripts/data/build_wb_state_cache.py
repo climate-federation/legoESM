@@ -92,7 +92,8 @@ def main(argv=None):
 
     def record(i):
         return sb.wb_state_record(int(i), era5_cfg, sst_cfg, ds, cloud_ds,
-                                  flux_ds, grid, sigma, micro, times)
+                                  flux_ds, grid, sigma, micro, times,
+                                  sb.wb_ic_microphysics_config(cfg.mode, yml))
 
     template = record(idx[0])
     path = sb.wb_state_cache_path(cfg, yml, grid, sigma, template)

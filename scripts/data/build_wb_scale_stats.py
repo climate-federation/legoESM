@@ -171,7 +171,8 @@ def main(argv=None):
     from scripts.data.build_wb_state_cache import needed_indices
     template = sb.wb_state_record(int(needed_indices(cfg, yml, times)[0]),
                                   era5_cfg, sst_cfg, ds, cloud_ds, flux_ds,
-                                  grid, sigma, micro, times)
+                                  grid, sigma, micro, times,
+                                  sb.wb_ic_microphysics_config(cfg.mode, yml))
     path = sb.wb_state_cache_path(cfg, yml, grid, sigma, template)
     store_index = np.asarray(zarr.open_group(str(path), mode="r")["era5_index"])
     pairs = pairs_in_years(store_index, times)
@@ -179,7 +180,8 @@ def main(argv=None):
         raise SystemExit(f"{path} holds no 6 h pair of analyses in "
                          f"{YEARS[0]}-{YEARS[1]}")
     fresh = sb.wb_state_record(pairs[0][0], era5_cfg, sst_cfg, ds, cloud_ds,
-                               flux_ds, grid, sigma, micro, times)
+                               flux_ds, grid, sigma, micro, times,
+                               sb.wb_ic_microphysics_config(cfg.mode, yml))
     cache = wsc.StateCache(path, fresh)
     wsc.assert_cache_matches(fresh, cache.read(pairs[0][0]))
     need = [i for p in pairs for i in p if i is not None]

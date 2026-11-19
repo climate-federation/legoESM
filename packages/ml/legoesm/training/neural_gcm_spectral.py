@@ -553,7 +553,8 @@ def carry_to_spectral_state(
         # evaluation while the vapour and cloud sinks that produced them — and
         # the latent heat they released — were kept.  Neither water nor energy
         # closed, and nothing raised.
-        _units = {t.name: t.units for t in make_full_moisture_registry().tracers}
+        _units = {t.name: t.units for t in
+                  make_full_moisture_registry(snow_number=True).tracers}
         tracers = {
             name: Field(
                 getattr(carry, name).astype(jnp.float64),
@@ -626,7 +627,7 @@ def spectral_state_to_carry(
     _warm = set(make_moisture_registry().names)
     _extra = {
         name: _tracer(name)
-        for name in make_full_moisture_registry().names
+        for name in make_full_moisture_registry(snow_number=True).names
         if name not in _warm
         and state.tracers is not None and name in state.tracers
     }

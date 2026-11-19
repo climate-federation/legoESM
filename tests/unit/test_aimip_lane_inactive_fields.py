@@ -147,14 +147,15 @@ def test_the_wb_cam6_deck_excludes_the_option_unread_knobs():
 
 
 def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
-    """Ten of the knobs the gradient-access gate found dead on this deck
-    (2026-11-16/17) leave the trainable set by name: six structurally unread
-    ones through the shared rule, four held at their library default by a
-    deck pin.  The six two-moment-snow knobs and the McFarlane tendency clip
-    stay trainable (owner decision pending / voted to stay)."""
+    """Twelve of the knobs the gradient-access gate found dead on this deck
+    (2026-11-16/19) leave the trainable set by name: seven structurally unread
+    ones through the shared rule, five held at their library default by a
+    deck pin (incl. the McFarlane tendency clip).  The five two-moment-snow
+    knobs stay trainable (the lane now carries the snow number)."""
     import yaml
 
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import McFarlaneConfig
     from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
     from legoesm.training.param_collector import build_registry
     from legoesm.training.scale_build import _pinned_trainable_names
@@ -167,15 +168,18 @@ def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
     rule = ap.aimip_inactive_fields(**kw, param_fixed=fixed)
     mor = "atm.micro.MorrisonConfig."
     by_rule = _CAM6 | {_REFF_ICE, mor + "a_v_r", mor + "b_v_r",
+                       mor + "graupel_embryo_mass",
                        "atm.turb.CLUBBParams.bv_efold"}
     by_pin = {_CL + "pgam_max", _CL + "r_eff_liq",
-              mor + "koop_s_hom_max", mor + "melt_rate"}
+              mor + "koop_s_hom_max", mor + "melt_rate",
+              "atm.gwd.McFarlaneConfig.tndmax_per_day"}
     assert by_rule <= rule and not by_pin & rule
     assert by_pin <= _pinned_trainable_names(fixed)
     assert by_rule | by_pin <= {m.qualified_name for m in build_registry()}
     # a pin that moved the value would change the physics
     for key, cls in (("atm.clouds.CloudConfig", CloudConfig),
-                     ("atm.micro.MorrisonConfig", MorrisonConfig)):
+                     ("atm.micro.MorrisonConfig", MorrisonConfig),
+                     ("atm.gwd.McFarlaneConfig", McFarlaneConfig)):
         for name in by_pin:
             if name.startswith(key + "."):
                 f = name.rsplit(".", 1)[1]
@@ -184,10 +188,9 @@ def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
     dt_micro = float(deck["spectral"]["dt"]) / int(cl["cld_macmic_num_steps"])
     assert fixed["atm.micro.MorrisonConfig"]["melt_rate"] * dt_micro / 2 >= 1
     stay = {mor + f for f in ("fall_a_s", "lams_max", "snow_vent_f1",
-                              "snow_vent_f2", "snow_collect_eff",
-                              "graupel_embryo_mass")} | {
-        "atm.gwd.McFarlaneConfig.tndmax_per_day"}
+                              "snow_vent_f2", "snow_collect_eff")}
     assert not stay & (rule | _pinned_trainable_names(fixed))
+    assert stay <= {m.qualified_name for m in build_registry()}
 
     # each rule releases its knob under the option that reads it
     def alt(pins=None, **over):

@@ -1256,6 +1256,7 @@ def prognostic_carry_seeds(
     turbulence: str,
     shape_3d,
     convection: str = "none",
+    microphysics_config=None,
 ):
     """Extra ``pack_carry`` kwargs seeding the conditional prognostic carries.
 
@@ -1312,9 +1313,16 @@ def prognostic_carry_seeds(
     # [3]=q_i [4]=q_s [5]=q_g [6]=N_c [7]=N_r [8]=N_i.  ``>3`` is the
     # warm-rain guard: kessler / sundqvist (3 slots) and SDM's default
     # condensation-only path (2 slots) keep these ``None``.
-    if required_microphysics_tracer_slots(microphysics) > 3:
+    # ``microphysics_config`` (the run's scheme config) decides the tenth
+    # slot exactly as the driver's registry does (``moisture_registry_for``):
+    # Morrison's CAM6 MG2 mode carries the snow number N_s.  Zero like the
+    # snow mass beside it (ERA5 has neither): no snow, no flakes.
+    _need = required_microphysics_tracer_slots(microphysics, microphysics_config)
+    if _need > 3:
         for _name in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
             seeds[_name] = jnp.zeros(shape_3d)
+        if _need > 9:
+            seeds["N_s"] = jnp.zeros(shape_3d)
 
     # Stateful turbulence: seed the prognostic energy carry (tke or qke).
     # Diagnostic schemes (louis / smagorinsky / ysu / holtslag_boville /
@@ -1458,8 +1466,12 @@ def era5_to_spectral_carry(
     microphysics: str = "none",
     turbulence: str = "none",
     convection: str = "none",
+    microphysics_config=None,
 ):
     """Convert ERA5 slice to SegmentCarry on a spectral (Gaussian) grid.
+
+    ``microphysics_config``: the run's scheme config, forwarded to
+    :func:`prognostic_carry_seeds` (decides the snow-number slot).
 
     The ERA5 lat-lon data is directly analyzed into spherical harmonics
     (since the Gaussian grid is also lat-lon), then vertically
@@ -1567,7 +1579,7 @@ def era5_to_spectral_carry(
         held_sw_down_toa=jnp.zeros(shape_2d),
         step_index=0,
         **_with_ice(prognostic_carry_seeds(microphysics, turbulence, shape_3d,
-                                           convection),
+                                           convection, microphysics_config),
                     q_i_model),
     )
 

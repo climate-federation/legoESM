@@ -314,6 +314,13 @@ classical:
       # freezing; re-open it if the step drops under 400 s.
       koop_s_hom_max: 1.7
       melt_rate: 0.005
+    # Held at the library default, not trained: the hard clip on the
+    # gravity-wave tendency never binds in these forecasts (exactly zero
+    # gradient over the 6-step ERA5 gate, 2026-11-19), so it is inert here,
+    # not saturating.  Vote 3-0 (author/codex/GLM); the hard clip itself is a
+    # smoothness-rule defect reported to the owner, not changed here.
+    atm.gwd.McFarlaneConfig:
+      tndmax_per_day: 400.0
   clubb_top_press_hpa: 150.0
   clubb_liquid_partition: true
   cld_macmic_num_steps: 3

@@ -1880,7 +1880,8 @@ def era5_time_to_forcing_calendar(time_ns, year):
     return doy_1based, sod
 
 
-def validate_carry_holds_scheme(carry, microphysics: str, *, context: str) -> int:
+def validate_carry_holds_scheme(carry, microphysics: str, *, context: str,
+                                scheme_config=None) -> int:
     """Refuse a scheme whose species the BUILT carry cannot hold.
 
     Mirrors the production driver, which counts the leading non-None slots of
@@ -1900,11 +1901,12 @@ def validate_carry_holds_scheme(carry, microphysics: str, *, context: str) -> in
     from legoesm.driver.physics_pipeline import validate_microphysics_tracer_slots
 
     have = 0
-    for name in make_full_moisture_registry().names:
+    for name in make_full_moisture_registry(snow_number=True).names:
         if getattr(carry, name, None) is None:
             break
         have += 1
-    return validate_microphysics_tracer_slots(microphysics, have, context=context)
+    return validate_microphysics_tracer_slots(
+        microphysics, have, context=context, scheme_config=scheme_config)
 
 
 def wb_ic_microphysics(mode, yml):
@@ -1912,6 +1914,19 @@ def wb_ic_microphysics(mode, yml):
     ``classical.microphysics`` on the physics arm, ``"none"`` otherwise."""
     cl = dict(yml.get("classical", {})) if mode == "physics" else {}
     return str(cl.get("microphysics", "none"))
+
+
+def wb_ic_microphysics_config(mode, yml):
+    """The run's config of that scheme when it changes what the state must
+    carry: the deck-pinned ``MorrisonConfig`` (its CAM6 MG2 mode adds the snow
+    number, the driver registry's rule), else ``None``."""
+    if wb_ic_microphysics(mode, yml) != "morrison":
+        return None
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+    from legoesm.core.param_overrides import apply_param_overrides
+    pins = (yml["classical"].get("param_fixed") or {}).get(
+        "atm.micro.MorrisonConfig", {})
+    return apply_param_overrides(MorrisonConfig(), dict(pins))
 
 
 def wb_needs_surface_targets(yml) -> bool:
@@ -2241,7 +2256,7 @@ def wb_state_cache_path(cfg, yml, grid, sigma, template):
 
 
 def wb_state_record(i, era5_cfg, sst_cfg, ds, cloud_ds, flux_ds, grid, sigma,
-                    micro, times):
+                    micro, times, micro_config=None):
     """``(carry, near-surface fields, forcing)`` of ONE ERA5 analysis on the
     model grid, host numpy leaves: what the sample builder makes of index ``i``
     as an initial condition or as a target (the terrain is the store's static
@@ -2259,7 +2274,8 @@ def wb_state_record(i, era5_cfg, sst_cfg, ds, cloud_ds, flux_ds, grid, sigma,
     f = load_era5_slice(sst_cfg, i, ds=ds, flux_ds=flux_ds)
     tp = era5_terrain_product(s, grid)
     carry = era5_to_spectral_carry(s, grid, sigma, target_phis=tp,
-                                   microphysics=micro)
+                                   microphysics=micro,
+                                   microphysics_config=micro_config)
     sfc = _lead_target(s, carry, grid)[1]
     year = int(str(np.datetime64(times[i], "Y")))
     forcing = build_spectral_forcing(f, grid, times[i], year)
@@ -2350,6 +2366,7 @@ def _load_era5_samples_spectral(cfg, yml, grid, sigma, *,
     # structurally different from the initial condition it is scored against.
     # Carrying turbulence energy across steps on this path is separate work.
     _micro = wb_ic_microphysics(cfg.mode, yml)
+    _micro_cfg = wb_ic_microphysics_config(cfg.mode, yml)
     _aerosol = wb_aerosol_spec(yml) if cfg.mode == "physics" else None
     _clim = wb_flux_climatology(cfg, yml, grid)
     _sic_clim = wb_sea_ice_climatology(cfg, yml, grid)
@@ -2364,14 +2381,17 @@ def _load_era5_samples_spectral(cfg, yml, grid, sigma, *,
             s_tg = s_leads[-1]
         # ERA5-derived terrain (no elevation file on the training lane)
         tp = era5_terrain_product(s_ic, grid)
-        ic = era5_to_spectral_carry(s_ic, grid, sigma, target_phis=tp, microphysics=_micro)
-        target = era5_to_spectral_carry(s_tg, grid, sigma, target_phis=tp, microphysics=_micro)
+        ic = era5_to_spectral_carry(s_ic, grid, sigma, target_phis=tp,
+                                    microphysics=_micro, microphysics_config=_micro_cfg)
+        target = era5_to_spectral_carry(s_tg, grid, sigma, target_phis=tp,
+                                        microphysics=_micro, microphysics_config=_micro_cfg)
         if leads:
             # One (carry, near-surface fields) target per lead, on the SAME
             # ERA5 -> Gaussian regrid as the state targets.
             target = tuple(
                 _lead_target(sl, target if sl is s_tg else era5_to_spectral_carry(
-                    sl, grid, sigma, target_phis=tp, microphysics=_micro), grid)
+                    sl, grid, sigma, target_phis=tp, microphysics=_micro,
+                    microphysics_config=_micro_cfg), grid)
                 for sl in s_leads)
         # times stays the REMOTE calendar: i_ic is always a remote index
         forcing = build_spectral_forcing(sst_src, grid, times[i_ic], year,
@@ -2407,7 +2427,8 @@ def _load_era5_samples_spectral(cfg, yml, grid, sigma, *,
         sample = build(year, i_ic, i_tg, *src)
         if not samples:
             validate_carry_holds_scheme(
-                sample[0], _micro, context=f"WB {cfg.mode} arm initial condition")
+                sample[0], _micro, context=f"WB {cfg.mode} arm initial condition",
+                scheme_config=_micro_cfg)
         samples.append(_sample_to_host(sample) if host_resident else sample)
     return samples
 
@@ -2432,7 +2453,8 @@ def _state_cached_samples(cfg, yml, grid, sigma, mine, leads, lead_offsets,
 
     _, i0, t0 = mine[0]
     fresh = {i: wb_state_record(i, era5_cfg, sst_cfg, ds, cloud_ds, flux_ds,
-                                grid, sigma, micro, times)
+                                grid, sigma, micro, times,
+                                wb_ic_microphysics_config(cfg.mode, yml))
              for i in times_of(i0, t0)}
     cache = wsc.StateCache(wb_state_cache_path(cfg, yml, grid, sigma,
                                                fresh[i0]), fresh[i0])
@@ -2473,7 +2495,9 @@ def _state_cached_samples(cfg, yml, grid, sigma, mine, leads, lead_offsets,
                                                   for m in mine),
                            None if sic_clim is None else str(sic_clim.path))
     validate_carry_holds_scheme(samples[0][0], micro,
-                                context=f"WB {cfg.mode} arm initial condition")
+                                context=f"WB {cfg.mode} arm initial condition",
+                                scheme_config=wb_ic_microphysics_config(
+                                    cfg.mode, yml))
     return samples
 
 

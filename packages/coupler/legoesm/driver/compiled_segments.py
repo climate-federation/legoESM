@@ -358,6 +358,13 @@ class SegmentCarry(NamedTuple):
     # has such a consumer (the driver seeds zeros then) => byte-identical
     # legacy carry; a seeded carry with physics that publishes no frozen
     # flux refuses at trace time.
+    # Snow number [1/kg] (Morrison's CAM6 MG2 two-moment snow, registry slot
+    # [9]).  A CONTAINER field only: the spectral training lane converts the
+    # carry to named tracers and back (neural_gcm_spectral), and that lane
+    # alone seeds it.  The compiled kernels below neither read nor write it,
+    # and the driver config refuses the MG2 mode on them, so it is ``None``
+    # on every driver lane => byte-identical legacy carry.
+    N_s: jax.Array = None
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -381,7 +388,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                conv_prog_nlev=None, budget_ledger_accum=None,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
-               ice_T_skin=None):
+               ice_T_skin=None, N_s=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -555,6 +562,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                         else _promote(turb_dq_v_prev, storage)),
         evap_sfc_prev=(None if evap_sfc_prev is None
                        else _promote(evap_sfc_prev, storage)),
+        N_s=None if N_s is None else _promote(N_s, storage),
     )
 
 

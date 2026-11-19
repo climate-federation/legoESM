@@ -1262,6 +1262,12 @@ def resolved_inactive_fields(physics_config, *,
     * ``bergeron_rate``/``T_center``/``T_width``: only
       ``wbf_scheme == "bergeron_heuristic"``.
     * ``agg_coeff``: only ``ice_to_snow_scheme == "heuristic"``.
+    * ``graupel_embryo_mass``: never in the CAM6 MG2 mode
+      (``warm_rain_incloud``).  Its one reader is the snow-number sink of the
+      snow-to-graupel conversion; without a snow number it is not computed,
+      with one the MG2 snow-number budget omits it, and no tracer registry
+      carries the graupel number that would receive it (kernel-measured
+      inert on five column sets, 2026-11-19).
     * ``hard_sat_adjust_threshold``/``hard_sat_max_heating_K``: only with
       ``hard_saturation_adjustment`` (kept trainable whenever it is on: the
       MPAS driver's post-step drain reads them regardless of
@@ -1332,6 +1338,8 @@ def resolved_inactive_fields(physics_config, *,
             dead += ["agg_coeff"]
         if not m.hard_saturation_adjustment:
             dead += ["hard_sat_adjust_threshold", "hard_sat_max_heating_K"]
+        if m.warm_rain_incloud:
+            dead += ["graupel_embryo_mass"]
         out |= {mor + f for f in dead}
     cloud = getattr(getattr(physics_config, "radiation", None), "cloud_config", None)
     if cloud is not None:
