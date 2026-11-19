@@ -117,7 +117,9 @@ def _prod_wm_ws(ustar, Bf, d, h):
 @pytest.mark.parametrize("d", _DEPTHS)
 def test_velocity_scales_match_lmd94(ustar, Bf, h, d):
     wm, ws = _prod_wm_ws(ustar, Bf, d, h)
-    wm_o, ws_o = _wm_ws_oracle(ustar, Bf, d, h, _EPS)
+    # The oracle floors |B_f| at the configured KPPConfig.bf_floor (1e-12 since
+    # 2026-11-19; it was _EPS, so B_f = 1e-7 used to be floored).
+    wm_o, ws_o = _wm_ws_oracle(ustar, Bf, d, h, _CFG.bf_floor)
     assert wm == pytest.approx(wm_o, rel=1e-12, abs=0.0)
     assert ws == pytest.approx(ws_o, rel=1e-12, abs=0.0)
 
@@ -220,12 +222,14 @@ def test_scalar_exceeds_momentum_weakly_unstable():
 
 
 def test_near_zero_buoyancy_copysign_branch():
-    """|B_f| <= eps takes the copysign(eps, B_f) guard (issue #168); production
-    must match the oracle there too (finite, positive scales)."""
+    """|B_f| <= floor takes the copysign(floor, B_f) guard (issue #168); production
+    must match the oracle there too (finite, positive scales).  Floor =
+    KPPConfig.bf_floor (1e-12 since 2026-11-19, was _EPS)."""
     ustar, h = 0.01, 100.0
-    for Bf in (0.5 * _EPS, -0.5 * _EPS):
+    floor = _CFG.bf_floor
+    for Bf in (0.5 * floor, -0.5 * floor):
         wm, ws = _prod_wm_ws(ustar, Bf, 5.0, h)
-        wm_o, ws_o = _wm_ws_oracle(ustar, Bf, 5.0, h, _EPS)
+        wm_o, ws_o = _wm_ws_oracle(ustar, Bf, 5.0, h, floor)
         assert wm == pytest.approx(wm_o, rel=1e-12)
         assert ws == pytest.approx(ws_o, rel=1e-12)
 

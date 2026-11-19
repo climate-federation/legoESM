@@ -95,15 +95,27 @@ def _kpp(c, cfg):
 
 
 HARD = {s: 0.0 for s in SWITCHES}
+OLD_BF_FLOOR = float(np.finfo(np.float32).eps)   # the |B_f| floor before 2026-11-19
 
 
 def test_default_is_hard():
     assert all(getattr(KPPConfig(), s) == 0.0 for s in SWITCHES)
 
 
+def test_buoyancy_flux_floor_default_and_old_value():
+    """New default 1e-12; the old float32-eps floor is reproduced by the test below."""
+    assert KPPConfig().bf_floor == 1e-12
+    with pytest.raises(ValueError, match="bf_floor"):
+        run(KPPConfig(bf_floor=0.0))
+    old, _ = run(KPPConfig(bf_floor=OLD_BF_FLOOR))
+    new, _ = run(KPPConfig())
+    assert not np.allclose(np.asarray(old["K_v"]), np.asarray(new["K_v"]))   # the floor binds
+
+
 def test_hard_limit_reproduces_the_parent_commit():
+    """All switches hard and the old |B_f| floor reproduce c22831be3a."""
     from tests.ocean.unit._kpp_smooth_switch_reference import PARENT
-    out, _ = run(KPPConfig(**HARD))
+    out, _ = run(KPPConfig(**HARD, bf_floor=OLD_BF_FLOOR))
     for f in FIELDS:
         np.testing.assert_allclose(np.asarray(out[f]), np.asarray(PARENT[f]), rtol=1e-13,
                                    atol=1e-18, err_msg=f)

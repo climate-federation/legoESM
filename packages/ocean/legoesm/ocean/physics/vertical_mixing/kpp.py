@@ -67,9 +67,14 @@ steps): forward loss -0.062 % on forced sample 0, +0.0004 % unforced sample 1;
 global heat/salt drift unchanged to 4 digits (+0.2343 W/m2, -7.77e-10 psu m/s
 in the unforced 12-step budget).  The non-local term still sums to zero over
 each column for any width.  At B_f = 0 exactly the stability blend weights the
-two branches 1/2 each.  ``bf_floor`` (0 = the float32-eps floor 1.19e-7
-m^2/s^3 on |B_f| in L_MO, under which 97 % of forced column-steps sit) is a
-probe knob, not a smoothing.
+two branches 1/2 each.
+
+``bf_floor`` (|B_f| floor of L_MO) is 1e-12 m^2/s^3 since 2026-11-19 (user
+ruling "measure, then lower"); it was float32 eps, 1.19e-7 m^2/s^3 (~250
+W/m2 of surface heat flux), under which 97 % of forced OceanBench column-steps
+sat, so their similarity scales ignored the buoyancy flux.  Set
+``bf_floor=float(np.finfo(np.float32).eps)`` (1.1920928955078125e-07) for the
+old behaviour.
 
 References
 ----------
@@ -229,8 +234,10 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
     d_eff = jnp.minimum(d, cfg.epsilon_lmd * h_bl_col)
     B_f_e = B_f[..., jnp.newaxis]
     # copysign(eps, B_f) preserves the stability sign near zero (issue #168).
-    # bf_floor 0.0 = the float32-eps floor (1.19e-7 m^2/s^3) used so far.
-    bf_eps = cfg.bf_floor if cfg.bf_floor > 0.0 else eps
+    # |B_f| floor of L_MO (static config value; KPPConfig.bf_floor).
+    if not cfg.bf_floor > 0.0:
+        raise ValueError(f"KPPConfig.bf_floor must be > 0, got {cfg.bf_floor!r}")
+    bf_eps = cfg.bf_floor
     B_f_safe = jnp.where(
         jnp.abs(B_f_e) > bf_eps, B_f_e, jnp.copysign(bf_eps, B_f_e),
     )

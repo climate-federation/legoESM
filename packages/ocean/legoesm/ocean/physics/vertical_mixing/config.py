@@ -1008,9 +1008,10 @@ class KPPConfig(NamedTuple):
     # Two gradient-conditioning forms (0.0 = current behaviour exactly):
     n2_floor_width: float = 0.0       # [1/s^2] smooth positive part of N^2 in the V_t^2 N
     crossing_weight_floor: float = 0.0  # [-] additive floor of the BL-crossing weight normaliser
-    # |B_f| floor of the Monin-Obukhov length [m^2/s^3]; 0.0 = float32 eps (1.19e-7),
-    # the floor used so far.  97% of forced OceanBench columns sit under it.
-    bf_floor: float = 0.0
+    # |B_f| floor of the Monin-Obukhov length [m^2/s^3] (must be > 0).  Was float32
+    # eps (float(np.finfo(np.float32).eps) = 1.1920928955078125e-07, ~250 W/m2 of
+    # surface heat flux at alpha = 2e-4/K) until 2026-11-19; set it to reproduce.
+    bf_floor: float = 1e-12
     # True: crossing depth linearly interpolated inside the selected level bracket
     # (LMD94 form, continuous in the state); False: level depth z_k (current).
     crossing_linear_interp: bool = False
