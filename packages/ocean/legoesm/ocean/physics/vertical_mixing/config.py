@@ -994,8 +994,9 @@ class KPPConfig(NamedTuple):
     a_s: float = -28.86       # LMD94 scalar convective constant (slope = c_s)
     crossing_sharpness: float = 20.0  # Sigmoid sharpness for h_bl crossing-depth selector
     crossing_threshold: float = 0.1   # Crossing-strength threshold for h_bl blend
-    # Widths of the smooth forms of three switches on model state.  0.0 selects
-    # the hard switch (the behaviour before these fields existed).
+    # Half-widths of the C2 quintic smooth forms of five switches on model state
+    # (kpp._smooth_step).  0.0 selects the hard switch (the behaviour before
+    # these fields existed).
     conv_n2_width: float = 0.0        # [1/s^2] N^2 width of the interior convective switch
     bl_edge_width: float = 0.0        # [-] sigma width of the inside/outside boundary-layer blend
     nonlocal_gate_width: float = 0.0  # [m^2/s^3] surface-buoyancy-flux width of the non-local gate

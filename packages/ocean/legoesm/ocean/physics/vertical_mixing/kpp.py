@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.smooth import smoothstep_quintic
 from legoesm.ocean.eos import (
     compute_buoyancy_frequency,
 )
@@ -127,6 +128,13 @@ __physics_contract__ = {
 }
 
 _EPS = float(jnp.finfo(jnp.float32).eps)  # Float32 machine epsilon (~1.19e-7)
+
+
+def _smooth_step(x, width):
+    """Smooth form of the hard switch ``x > 0`` (RULE 5): C2 quintic ramp over
+    ``|x| < width``, exactly 0 below ``-width`` and exactly 1 above ``width``
+    (0.5 at ``x = 0``).  Callers keep the hard ``where`` for ``width == 0``."""
+    return smoothstep_quintic((x + width) / (2.0 * width))
 
 
 def _kpp_ice_attenuation(ice_frac, eice):
@@ -225,8 +233,8 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
     if cfg.zeta_join_width > 0.0:
         # Smooth form of the weak-unstable / convective join: the LMD94 constants
         # leave a small jump there (w_m 1.43156 vs 1.43175 at |zeta| = 0.2).
-        s_m = jax.nn.sigmoid((abs_zeta - cfg.zeta_m_abs) / cfg.zeta_join_width)
-        s_s = jax.nn.sigmoid((abs_zeta - cfg.zeta_s_abs) / cfg.zeta_join_width)
+        s_m = _smooth_step(abs_zeta - cfg.zeta_m_abs, cfg.zeta_join_width)
+        s_s = _smooth_step(abs_zeta - cfg.zeta_s_abs, cfg.zeta_join_width)
         w_m_unstable = s_m * w_m_conv + (1.0 - s_m) * w_m_weak
         w_s_unstable = s_s * w_s_conv + (1.0 - s_s) * w_s_weak
     else:
@@ -237,10 +245,11 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
     w_stable = (kappa * ustar_e
                 / jnp.maximum(1.0 + cfg.businger_stable_coeff * jnp.maximum(-zeta, 0.0), 1.0))
     if cfg.stability_branch_width > 0.0:
-        # Smooth form of the stable/unstable branch switch on the sign of B_f.
+        # Smooth form (quintic band of half-width stability_branch_width) of the
+        # stable/unstable branch switch on the sign of B_f.
         # The hard switch jumps (w_s by up to ~4x) at B_f = 0 because both
         # branches see |B_f| >= eps through B_f_safe above.
-        s_un = jax.nn.sigmoid(B_f_e / cfg.stability_branch_width)
+        s_un = _smooth_step(B_f_e, cfg.stability_branch_width)
         w_m = jnp.maximum(s_un * w_m_unstable + (1.0 - s_un) * w_stable, 1e-10)
         w_s = jnp.maximum(s_un * w_s_unstable + (1.0 - s_un) * w_stable, 1e-10)
     else:
@@ -586,7 +595,7 @@ def kpp_vertical_mixing(
 
     # Interior static instability: enhanced mixing where N2 < 0
     if cfg.conv_n2_width > 0.0:
-        K_conv = cfg.K_conv * jax.nn.sigmoid((cfg.Ri_conv - N2) / cfg.conv_n2_width)
+        K_conv = cfg.K_conv * _smooth_step(cfg.Ri_conv - N2, cfg.conv_n2_width)
     else:
         K_conv = jnp.where(N2 < cfg.Ri_conv, cfg.K_conv, 0.0)
 
@@ -613,7 +622,7 @@ def kpp_vertical_mixing(
     # honors the configured background levels in BOTH the BL and the
     # interior.
     if cfg.bl_edge_width > 0.0:
-        w_bl = jax.nn.sigmoid((1.0 - sigma_half) / cfg.bl_edge_width)
+        w_bl = _smooth_step(1.0 - sigma_half, cfg.bl_edge_width)
         K_v = w_bl * (K_bl_s_half + cfg.K_bg) + (1.0 - w_bl) * K_interior
         A_v = w_bl * (K_bl_m_half + cfg.A_bg) + (1.0 - w_bl) * A_interior
     else:
@@ -693,7 +702,7 @@ def kpp_vertical_mixing(
     # One weight per column multiplies the whole flux-divergence profile, so the
     # non-local term still sums to zero over the column for any gate value.
     if cfg.nonlocal_gate_width > 0.0:
-        nl_gate = jax.nn.sigmoid(B_f / cfg.nonlocal_gate_width)
+        nl_gate = _smooth_step(B_f, cfg.nonlocal_gate_width)
     else:
         nl_gate = jnp.where(B_f > 0.0, 1.0, 0.0)
 
