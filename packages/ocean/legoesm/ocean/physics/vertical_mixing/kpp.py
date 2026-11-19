@@ -420,7 +420,20 @@ def _boundary_layer_depth(
         N_full = jnp.sqrt(jnp.where(_neg, 0.5 * _w * _w / _den, 0.5 * (N2_full + _r)))
     else:
         N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
-    max_depth = z_depth[..., -1]
+    # Seabed-aware search (KPPConfig.bl_search_wet_only; static geometry, so
+    # ported as an exact mask, not smoothed): levels below the column's
+    # deepest active cell count as stable (no crossing there) and the full-
+    # depth fallback is the deepest WET level, not the grid's H_max.
+    wet = None
+    if cfg.bl_search_wet_only:
+        wet = getattr(z_coord, "is_active", None)
+        if wet is None:
+            raise ValueError("KPPConfig.bl_search_wet_only needs a z coordinate with "
+                             "is_active (partial-cell coordinate)")
+        wet = jnp.broadcast_to(wet, z_depth.shape)
+        max_depth = jnp.max(jnp.where(wet, z_depth, z_depth[..., :1]), axis=-1)
+    else:
+        max_depth = z_depth[..., -1]
     h_est = max_depth if h_bl_prev is None else h_bl_prev
     h_safe = jnp.maximum(h_est[..., jnp.newaxis], eps)
     _, w_s_vt = _kpp_velocity_scales(u_star, B_f, z_depth, h_safe, cfg, eps,
@@ -442,6 +455,8 @@ def _boundary_layer_depth(
     # This is ~1 at the crossing level and ~0 elsewhere.
     sharpness = cfg.crossing_sharpness
     sig = jax.nn.sigmoid(sharpness * (Ri_b - cfg.Ri_crit))  # (..., nlev)
+    if wet is not None:
+        sig = jnp.where(wet, sig, 1.0)
 
     # Crossing weight: difference of adjacent sigmoid values.  ``jnp.pad``
     # along the trailing axis is one HLO op; the previous
@@ -458,6 +473,9 @@ def _boundary_layer_depth(
     _stack_pair = jnp.sum(jnp.stack([w_cross, sig], axis=-1), axis=-2)
     w_sum = _stack_pair[..., 0:1]  # keepdims=True equivalent
     column_stability = _stack_pair[..., 1] / _nlev  # mean = sum / nlev
+    if wet is not None:   # mean over the wet levels only
+        _nwet = jnp.maximum(jnp.sum(wet, axis=-1), 1)
+        column_stability = (_stack_pair[..., 1] - (_nlev - _nwet)) / _nwet
     if cfg.crossing_weight_floor > 0.0:
         # Bounded normalisation when no level crosses (w_sum -> 0).
         w_norm = w_cross / (w_sum + cfg.crossing_weight_floor)
@@ -485,7 +503,8 @@ def _boundary_layer_depth(
     # - If column is mostly unstable (sig ≈ 0): BL extends to full depth
     # - If column is mostly stable (sig ≈ 1): BL is one layer
     # ``column_stability`` already computed above (~0 = all unstable, ~1 = all stable).
-    max_depth = z_depth[..., -1]
+    if wet is None:
+        max_depth = z_depth[..., -1]
     min_depth = dz_actual[..., 0]
     h_fallback = (1.0 - column_stability) * max_depth + column_stability * min_depth
 
@@ -496,6 +515,8 @@ def _boundary_layer_depth(
 
     # At least one layer thick
     h = jnp.maximum(h, dz_actual[..., 0])
+    if wet is not None:   # never below the deepest wet level centre
+        h = jnp.minimum(h, jnp.maximum(max_depth, dz_actual[..., 0]))
 
     if return_intermediates:   # diagnostics only (probes); static flag
         return h, {"Ri_b": Ri_b, "ri_denominator": delta_V2 + V_t2, "N": N_full,

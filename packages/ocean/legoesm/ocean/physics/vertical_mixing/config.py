@@ -1015,6 +1015,10 @@ class KPPConfig(NamedTuple):
     # True: crossing depth linearly interpolated inside the selected level bracket
     # (LMD94 form, continuous in the state); False: level depth z_k (current).
     crossing_linear_interp: bool = False
+    # True: the boundary-layer search ignores levels below the seabed (z_coord.
+    # is_active) and its full-depth fallback is the deepest wet level; False:
+    # all n_levels to H_max (current), so a 25 m shelf can get h_bl ~ 5 km.
+    bl_search_wet_only: bool = False
     # Timestep [s] used to derive the explicit-diffusion CFL ceiling
     # A_v_max = 0.25 * min(dz_k, dz_k+1)^2 / cfl_cap_dt_s on the MPAS path.
     # MUST be set to the ocean dynamics dt for the cap to be correct: a
