@@ -64,6 +64,12 @@ def test_kpp_smooth_switch_widths_flow_to_config():
     assert off.crossing_linear_interp is False
     assert build_config_from_args(parse_args(["--grid", "latlon", "--kpp-crossing-linear-interp"])
                                   ).vertical_mixing.kpp.crossing_linear_interp is True
+    assert off.bl_search_wet_only is True
+    assert build_config_from_args(parse_args(["--grid", "latlon", "--no-kpp-bl-search-wet-only"])
+                                  ).vertical_mixing.kpp.bl_search_wet_only is False
+    assert off.bf_floor == 1e-12
+    assert build_config_from_args(parse_args(["--grid", "latlon", "--kpp-bf-floor", "1.1920928955078125e-07"])
+                                  ).vertical_mixing.kpp.bf_floor == 1.1920928955078125e-07
 
 
 def test_default_nlev_is_40_for_climate_fidelity():

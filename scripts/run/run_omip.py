@@ -233,6 +233,8 @@ def build_vertical_mixing_config_from_args(
             n2_floor_width=args.kpp_n2_floor_width,
             crossing_weight_floor=args.kpp_crossing_weight_floor,
             crossing_linear_interp=args.kpp_crossing_linear_interp,
+            bl_search_wet_only=args.kpp_bl_search_wet_only,
+            bf_floor=args.kpp_bf_floor,
         ),
         iwm=build_iwm_config_from_args(args),
         ddm=build_ddm_config_from_args(args),
@@ -882,6 +884,13 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-crossing-linear-interp", action="store_true",
                    default=_DEFAULT_KPP_CONFIG.crossing_linear_interp,
                    help="KPP: interpolate the Ri_b crossing depth linearly between levels (LMD94)")
+    p.add_argument("--kpp-bf-floor", type=float, default=_DEFAULT_KPP_CONFIG.bf_floor,
+                   help="KPP |B_f| floor of the Monin-Obukhov length [m^2/s^3], > 0 "
+                        "(1.1920928955078125e-07 = the pre-2026-11-19 float32-eps floor)")
+    p.add_argument("--kpp-bl-search-wet-only", action=argparse.BooleanOptionalAction,
+                   default=_DEFAULT_KPP_CONFIG.bl_search_wet_only,
+                   help="KPP boundary-layer search over wet levels only (default on); "
+                        "--no-kpp-bl-search-wet-only = all levels to H_max (pre-2026-11-19)")
     # --- wide-halo split-explicit barotropic (scaling-audit item 3) ---
     p.add_argument("--mpas-k-zeta-bih", type=float, default=None,
                    dest="mpas_k_zeta_bih",

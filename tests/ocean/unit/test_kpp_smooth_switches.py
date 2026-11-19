@@ -115,7 +115,7 @@ def test_buoyancy_flux_floor_default_and_old_value():
 def test_hard_limit_reproduces_the_parent_commit():
     """All switches hard and the old |B_f| floor reproduce c22831be3a."""
     from tests.ocean.unit._kpp_smooth_switch_reference import PARENT
-    out, _ = run(KPPConfig(**HARD, bf_floor=OLD_BF_FLOOR))
+    out, _ = run(KPPConfig(**HARD, bf_floor=OLD_BF_FLOOR, bl_search_wet_only=False))
     for f in FIELDS:
         np.testing.assert_allclose(np.asarray(out[f]), np.asarray(PARENT[f]), rtol=1e-13,
                                    atol=1e-18, err_msg=f)
@@ -241,7 +241,7 @@ def test_bl_search_wet_only_keeps_the_boundary_layer_above_the_seabed():
     zc = _partial(H)
     z = np.asarray(jnp.cumsum(zc.dz_ref) - 0.5 * zc.dz_ref)
     deepest = np.array([z[np.asarray(zc.is_active)[i]].max() for i in range(5)])
-    old = np.asarray(_bl_depth(KPPConfig(), zc))
+    old = np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=False), zc))
     new = np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=True), zc))
     assert np.all(new <= deepest + 1e-12)
     assert np.any(old > deepest + 1.0), "fixture never puts the old boundary layer below the seabed"
@@ -249,15 +249,39 @@ def test_bl_search_wet_only_keeps_the_boundary_layer_above_the_seabed():
     np.testing.assert_array_equal(new[[2, 4]], old[[2, 4]])
 
 
+@pytest.mark.parametrize("interp", [False, True])
+def test_bl_search_wet_only_ignores_dry_values(interp):
+    """Changing T below the seabed must not move h (codex/GLM review, 2026-11-19)."""
+    zc = _partial([10.0, 12.0, 60.0, 3.0, 60.0])
+    wet = np.asarray(zc.is_active)
+    cfg = KPPConfig(bl_search_wet_only=True, crossing_linear_interp=interp)
+    dry = jnp.asarray(np.where(wet, 0.0, 1.0)) * jnp.linspace(-3.0, 3.0, NLEV)
+    a = np.asarray(_bl_depth(cfg, zc))
+    b = np.asarray(_bl_depth(cfg, zc, dT=dry))
+    np.testing.assert_array_equal(a, b)
+
+
 def test_bl_search_wet_only_is_exact_when_every_level_is_wet():
     zc = _partial([60.0] * 5)
     np.testing.assert_array_equal(np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=True), zc)),
-                                  np.asarray(_bl_depth(KPPConfig(), zc)))
+                                  np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=False), zc)))
 
 
-def test_bl_search_wet_only_needs_is_active():
-    with pytest.raises(ValueError, match="is_active"):
-        _bl_depth(KPPConfig(bl_search_wet_only=True), create_ocean_z_star(n_levels=NLEV, H_max=60.0))
+def test_bl_search_wet_only_is_the_default_and_the_old_search_is_reachable():
+    """Default ON since 2026-11-19 (user ruling); False reproduces the all-levels search."""
+    assert KPPConfig().bl_search_wet_only is True
+    zc = _partial([10.0, 12.0, 60.0, 3.0, 60.0])
+    np.testing.assert_array_equal(np.asarray(_bl_depth(KPPConfig(), zc)),
+                                  np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=True), zc)))
+    assert not np.array_equal(np.asarray(_bl_depth(KPPConfig(), zc)),
+                              np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=False), zc)))
+
+
+def test_bl_search_wet_only_without_is_active_is_all_wet():
+    """Plain z* (no is_active): every level is wet, so ON equals the all-levels search."""
+    zc = create_ocean_z_star(n_levels=NLEV, H_max=60.0)
+    np.testing.assert_array_equal(np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=True), zc)),
+                                  np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=False), zc)))
 
 
 def test_bl_search_wet_only_gradient():

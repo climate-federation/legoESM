@@ -421,15 +421,16 @@ def _boundary_layer_depth(
     else:
         N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
     # Seabed-aware search (KPPConfig.bl_search_wet_only; static geometry, so
-    # ported as an exact mask, not smoothed): levels below the column's
-    # deepest active cell count as stable (no crossing there) and the full-
-    # depth fallback is the deepest WET level, not the grid's H_max.
-    wet = None
-    if cfg.bl_search_wet_only:
-        wet = getattr(z_coord, "is_active", None)
-        if wet is None:
-            raise ValueError("KPPConfig.bl_search_wet_only needs a z coordinate with "
-                             "is_active (partial-cell coordinate)")
+    # ported as an exact mask, not smoothed): dry levels carry no crossing
+    # weight and are left out of the column-stability mean, and the full-depth
+    # fallback is the deepest WET level centre, not the grid's H_max.  h is a
+    # convex blend of wet crossing depths and that fallback, so it stays above
+    # the seabed without a cap, and no dry value reaches it.
+    # A coordinate without is_active (plain z*: levels stretched by
+    # J = (eta + H)/H_max, so every level is wet by construction) gets no mask,
+    # i.e. exactly the all-levels search.
+    wet = getattr(z_coord, "is_active", None) if cfg.bl_search_wet_only else None
+    if wet is not None:
         wet = jnp.broadcast_to(wet, z_depth.shape)
         max_depth = jnp.max(jnp.where(wet, z_depth, z_depth[..., :1]), axis=-1)
     else:
@@ -466,6 +467,8 @@ def _boundary_layer_depth(
     sig_prev = jnp.pad(sig[..., :-1], (*pad_axes, (1, 0)))
     w_cross = sig - sig_prev  # (..., nlev), peaks at crossing level
     w_cross = jnp.maximum(w_cross, 0.0)
+    if wet is not None:   # no crossing at or below a dry level: h never depends on dry values
+        w_cross = jnp.where(wet, w_cross, 0.0)
     # ``w_sum`` and the column-stability mean both reduce over the
     # level axis — fuse into one stacked sum so XLA fires a single
     # column-axis kernel.
@@ -515,8 +518,6 @@ def _boundary_layer_depth(
 
     # At least one layer thick
     h = jnp.maximum(h, dz_actual[..., 0])
-    if wet is not None:   # never below the deepest wet level centre
-        h = jnp.minimum(h, jnp.maximum(max_depth, dz_actual[..., 0]))
 
     if return_intermediates:   # diagnostics only (probes); static flag
         return h, {"Ri_b": Ri_b, "ri_denominator": delta_V2 + V_t2, "N": N_full,

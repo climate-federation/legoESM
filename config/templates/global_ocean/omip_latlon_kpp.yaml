@@ -48,6 +48,7 @@ ocean:
       scheme: kpp
       kpp:
         Ri_crit: 0.3          # critical bulk Richardson number (Large et al. 1994)
+        bl_search_wet_only: true   # boundary-layer search above the seabed only (default since 2026-11-19)
     lateral_mixing:
       scheme: none            # lat-lon: lateral mixing via A_h / gm_redi (see header)
     convection:

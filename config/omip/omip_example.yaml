@@ -17,3 +17,4 @@ precision: fp64
 vertical_mixing_scheme: kpp
 kpp_ri_crit: 0.3
 kpp_k_bg: 1.0e-5
+kpp_bl_search_wet_only: true   # boundary-layer search above the seabed only (default since 2026-11-19)
