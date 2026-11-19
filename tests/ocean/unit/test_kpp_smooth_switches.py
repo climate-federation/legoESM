@@ -1,4 +1,6 @@
-"""Smooth forms of five KPP switches on model state (RULE 5).
+"""Smooth forms of five KPP switches on model state, and two gradient-conditioning
+forms of the boundary-layer depth search (``n2_floor_width``, ``crossing_weight_floor``)
+(RULE 5).
 
 ``KPPConfig.conv_n2_width``, ``bl_edge_width``, ``nonlocal_gate_width``,
 ``stability_branch_width`` and ``zeta_join_width`` replace a hard ``where`` by a C2 quintic ramp of that half-width; width 0.0 is the
@@ -31,13 +33,15 @@ jax.config.update("jax_enable_x64", True)
 NLEV = 12
 FIELDS = ("K_v", "A_v", "dT_dt", "dS_dt")
 SWITCHES = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width",
-            "zeta_join_width")
+            "zeta_join_width", "n2_floor_width", "crossing_weight_floor")
 # PROVISIONAL widths OceanBench selects (pending the vote / user default question).
 PROPOSED = {"conv_n2_width": 4e-6, "bl_edge_width": 0.3, "nonlocal_gate_width": 4e-8,
-            "stability_branch_width": 4e-8, "zeta_join_width": 0.2}
+            "stability_branch_width": 4e-8, "zeta_join_width": 0.2,
+            "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01}
 # which input the switch reads: temperature profile (N^2, h_bl) or surface buoyancy flux
 DRIVER = {"conv_n2_width": "dT", "bl_edge_width": "dT", "nonlocal_gate_width": "dB",
-          "stability_branch_width": "dB", "zeta_join_width": "dTau"}
+          "stability_branch_width": "dB", "zeta_join_width": "dTau",
+          "n2_floor_width": "dT", "crossing_weight_floor": "dT"}
 _RHO0, _ALPHA, _BETA = 1026.0, 2.0e-4, 7.6e-4
 _B_F = (4.0e-8, -6.0e-8, 3.0e-9, 5.0e-7, -3.0e-7)
 
