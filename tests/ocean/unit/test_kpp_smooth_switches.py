@@ -156,3 +156,30 @@ def test_nonlocal_term_sums_to_zero_over_the_column(width):
         col = (t * dz).sum(-1)
         scale = (np.abs(t) * dz).sum(-1)
         assert np.all(np.abs(col) <= 1e-13 * scale + 1e-30), (f, width, col, scale)
+
+
+def test_stability_blend_is_continuous_at_zero_buoyancy_flux():
+    """The signed |B_f| floor flips zeta at B_f = 0; the smooth blend must not jump there."""
+    cfg = KPPConfig(stability_branch_width=PROPOSED["stability_branch_width"])
+    lo, _ = run(cfg, dB=-jnp.array(_B_F) - 1e-18)
+    hi, _ = run(cfg, dB=-jnp.array(_B_F) + 1e-18)
+    for f in ("K_v", "A_v"):
+        np.testing.assert_allclose(np.asarray(hi[f]), np.asarray(lo[f]), rtol=1e-9, atol=1e-15,
+                                   err_msg=f)
+
+
+def test_n2_floor_is_finite_for_strongly_unstable_n2_in_float32():
+    """No cancellation in the smooth positive part of N^2: finite value and gradient in fp32."""
+    set_policy(PrecisionPolicy())   # default (float32 compute) policy for this test
+    cfg = KPPConfig(n2_floor_width=PROPOSED["n2_floor_width"])
+    c = columns()
+    c = {k: (v.astype(jnp.float32) if hasattr(v, "dtype") and v.dtype == jnp.float64 else v)
+         for k, v in c.items()}
+
+    def f(d):
+        T = c["T"] + d * jnp.linspace(1.0, -1.0, NLEV, dtype=jnp.float32) * 50.0
+        rho = (_RHO0 * (1.0 - _ALPHA * (T - 20.0) + _BETA * (c["S"] - 35.0))).astype(jnp.float32)
+        return jnp.sum(_kpp(dict(c, T=T, rho=rho), cfg).K_v)
+
+    v, g = jax.value_and_grad(f)(jnp.float32(1.0))   # strongly inverted columns (N^2 ~ -1e-2)
+    assert np.isfinite(float(v)) and np.isfinite(float(g))

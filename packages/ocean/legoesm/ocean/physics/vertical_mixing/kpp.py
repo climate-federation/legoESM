@@ -272,9 +272,13 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
         # stable/unstable branch switch on the sign of B_f.
         # The hard switch jumps (w_s by up to ~4x) at B_f = 0 because both
         # branches see |B_f| >= eps through B_f_safe above.
+        # The stable form is evaluated on |zeta| (not max(-zeta, 0)): the signed
+        # floor flips zeta at B_f = 0, which would leave a jump of half the
+        # stable-branch change inside the blend.
         s_un = _smooth_step(B_f_e, cfg.stability_branch_width)
-        w_m = jnp.maximum(s_un * w_m_unstable + (1.0 - s_un) * w_stable, 1e-10)
-        w_s = jnp.maximum(s_un * w_s_unstable + (1.0 - s_un) * w_stable, 1e-10)
+        w_stable_even = kappa * ustar_e / (1.0 + cfg.businger_stable_coeff * abs_zeta)
+        w_m = jnp.maximum(s_un * w_m_unstable + (1.0 - s_un) * w_stable_even, 1e-10)
+        w_s = jnp.maximum(s_un * w_s_unstable + (1.0 - s_un) * w_stable_even, 1e-10)
     else:
         w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
         w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
@@ -400,8 +404,12 @@ def _boundary_layer_depth(
     if cfg.n2_floor_width > 0.0:
         # Smooth positive part of N^2 (RULE 5): bounds dN/dN^2 by
         # 1/sqrt(2*width) instead of 1/(2*sqrt(1e-30)) in near-neutral layers.
+        # 0.5*(N2 + r) written without cancellation for N2 < 0.
         _w = cfg.n2_floor_width
-        N_full = jnp.sqrt(0.5 * (N2_full + jnp.sqrt(N2_full * N2_full + _w * _w)))
+        _r = jnp.sqrt(N2_full * N2_full + _w * _w)
+        _neg = N2_full < 0.0
+        _den = jnp.where(_neg, _r - N2_full, 1.0)   # safe in the unselected branch
+        N_full = jnp.sqrt(jnp.where(_neg, 0.5 * _w * _w / _den, 0.5 * (N2_full + _r)))
     else:
         N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
     max_depth = z_depth[..., -1]
