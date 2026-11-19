@@ -220,3 +220,50 @@ def test_low_buoyancy_flux_floor_is_finite_in_float32(smooth):
     for k in FIELDS:
         assert np.all(np.isfinite(np.asarray(getattr(out, k)))), k
     assert np.isfinite(float(v)) and np.isfinite(float(g))
+
+
+def _bl_depth(cfg, z_coord, **over):
+    from legoesm.ocean.physics.vertical_mixing.kpp import _EPS, _boundary_layer_depth
+    c = columns(**over)
+    ust = jnp.sqrt(jnp.sqrt(c["tau_x"] ** 2 + c["tau_y"] ** 2 + _EPS) / 1026.0)
+    return _boundary_layer_depth(c["rho"], c["T"], c["S"], c["u"], c["v"], z_coord, c["jacobian"],
+                                 ust, c["B_f"], cfg)
+
+
+def _partial(H):
+    from legoesm.ocean.vertical import create_partial_cell_coordinate
+    return create_partial_cell_coordinate(create_ocean_z_star(n_levels=NLEV, H_max=60.0),
+                                          jnp.asarray(H, jnp.float64))
+
+
+def test_bl_search_wet_only_keeps_the_boundary_layer_above_the_seabed():
+    H = [10.0, 12.0, 60.0, 3.0, 60.0]
+    zc = _partial(H)
+    z = np.asarray(jnp.cumsum(zc.dz_ref) - 0.5 * zc.dz_ref)
+    deepest = np.array([z[np.asarray(zc.is_active)[i]].max() for i in range(5)])
+    old = np.asarray(_bl_depth(KPPConfig(), zc))
+    new = np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=True), zc))
+    assert np.all(new <= deepest + 1e-12)
+    assert np.any(old > deepest + 1.0), "fixture never puts the old boundary layer below the seabed"
+    # all-wet columns are unchanged
+    np.testing.assert_array_equal(new[[2, 4]], old[[2, 4]])
+
+
+def test_bl_search_wet_only_is_exact_when_every_level_is_wet():
+    zc = _partial([60.0] * 5)
+    np.testing.assert_array_equal(np.asarray(_bl_depth(KPPConfig(bl_search_wet_only=True), zc)),
+                                  np.asarray(_bl_depth(KPPConfig(), zc)))
+
+
+def test_bl_search_wet_only_needs_is_active():
+    with pytest.raises(ValueError, match="is_active"):
+        _bl_depth(KPPConfig(bl_search_wet_only=True), create_ocean_z_star(n_levels=NLEV, H_max=60.0))
+
+
+def test_bl_search_wet_only_gradient():
+    zc = _partial([60.0, 12.0, 60.0, 8.0, 60.0])
+    f = lambda d: jnp.sum(_bl_depth(KPPConfig(bl_search_wet_only=True), zc,
+                                    dT=d * jnp.linspace(1.0, -1.0, NLEV)))
+    g = float(jax.grad(f)(0.0))
+    assert np.isfinite(g)
+    check_grads(f, (0.0,), order=1, modes=("rev",), eps=1e-4, rtol=2e-3)
