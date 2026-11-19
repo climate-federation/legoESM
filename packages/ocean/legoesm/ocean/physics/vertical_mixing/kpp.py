@@ -50,6 +50,27 @@ DEPARTURES (documented, canaried in the test):
 - AD-safety floors/caps (d_eff cap, w >= 1e-10, N^2 >= 0, base clips) and the
   optional Langmuir-turbulence enhancement (off by default).
 
+KNOWN DIFFERENCE (RULE 5, smooth switches; all OFF by default, PROVISIONAL):
+LMD94 uses hard switches on model state.  Seven ``KPPConfig`` fields replace
+them by C2 forms (``_smooth_step``: quintic ramp of half-width w, exactly the
+hard switch outside the band); value 0.0 reproduces the hard scheme exactly
+(``tests/ocean/unit/test_kpp_smooth_switches.py``):
+``conv_n2_width`` (N^2 < Ri_conv), ``bl_edge_width`` (sigma < 1),
+``nonlocal_gate_width`` (B_f > 0 gate of the non-local term),
+``stability_branch_width`` (stable/unstable velocity scales on the sign of
+B_f), ``zeta_join_width`` (weak-unstable/convective join at zeta_m, zeta_s),
+``n2_floor_width`` (smooth positive part of N^2 in the V_t^2 N, bounding
+dN/dN^2) and ``crossing_weight_floor`` (additive floor of the crossing-weight
+normaliser).  Measured gap with conv 4e-6, edge 0.3, gate 4e-8, stability
+4e-8, zeta 0.2, N^2 1e-8, crossing 0.01 (2026-11-19, 1-degree OceanBench, 96
+steps): forward loss -0.062 % on forced sample 0, +0.0004 % unforced sample 1;
+global heat/salt drift unchanged to 4 digits (+0.2343 W/m2, -7.77e-10 psu m/s
+in the unforced 12-step budget).  The non-local term still sums to zero over
+each column for any width.  At B_f = 0 exactly the stability blend weights the
+two branches 1/2 each.  ``bf_floor`` (0 = the float32-eps floor 1.19e-7
+m^2/s^3 on |B_f| in L_MO, under which 97 % of forced column-steps sit) is a
+probe knob, not a smoothing.
+
 References
 ----------
 - Large, W. G., McWilliams, J. C., & Doney, S. C. (1994). Oceanic
