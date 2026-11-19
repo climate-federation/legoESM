@@ -174,6 +174,9 @@ __param_spec__ = {
             "cfl_cap_dt_s": "numerics: solver/CFL/smoothing parameter",
             "crossing_sharpness": "numerics: solver/CFL/smoothing parameter",
             "crossing_threshold": "numerics: solver/CFL/smoothing parameter",
+            "conv_n2_width": "numerics: smoothing width of a switch on model state",
+            "bl_edge_width": "numerics: smoothing width of a switch on model state",
+            "nonlocal_gate_width": "numerics: smoothing width of a switch on model state",
             "epsilon_lmd": "numerics: floor/cap",
             "gamma_S": "Large 1994 fixed nondim constant",
             "gamma_T": "Large 1994 fixed nondim constant",
@@ -989,6 +992,11 @@ class KPPConfig(NamedTuple):
     a_s: float = -28.86       # LMD94 scalar convective constant (slope = c_s)
     crossing_sharpness: float = 20.0  # Sigmoid sharpness for h_bl crossing-depth selector
     crossing_threshold: float = 0.1   # Crossing-strength threshold for h_bl blend
+    # Widths of the smooth forms of three switches on model state.  0.0 selects
+    # the hard switch (the behaviour before these fields existed).
+    conv_n2_width: float = 0.0        # [1/s^2] N^2 width of the interior convective switch
+    bl_edge_width: float = 0.0        # [-] sigma width of the inside/outside boundary-layer blend
+    nonlocal_gate_width: float = 0.0  # [m^2/s^3] surface-buoyancy-flux width of the non-local gate
     # Timestep [s] used to derive the explicit-diffusion CFL ceiling
     # A_v_max = 0.25 * min(dz_k, dz_k+1)^2 / cfl_cap_dt_s on the MPAS path.
     # MUST be set to the ocean dynamics dt for the cap to be correct: a

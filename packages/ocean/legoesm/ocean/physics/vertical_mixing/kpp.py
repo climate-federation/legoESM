@@ -569,7 +569,10 @@ def kpp_vertical_mixing(
     Ri_shear_curve = cfg.K_0_shear * (1.0 - Ri_ratio**2) ** 3
 
     # Interior static instability: enhanced mixing where N2 < 0
-    K_conv = jnp.where(N2 < cfg.Ri_conv, cfg.K_conv, 0.0)
+    if cfg.conv_n2_width > 0.0:
+        K_conv = cfg.K_conv * jax.nn.sigmoid((cfg.Ri_conv - N2) / cfg.conv_n2_width)
+    else:
+        K_conv = jnp.where(N2 < cfg.Ri_conv, cfg.K_conv, 0.0)
 
     # Build separate interior floors for tracer (K_v) and momentum (A_v).
     # The shear-instability + convective enhancement is shared, but the
@@ -593,8 +596,13 @@ def kpp_vertical_mixing(
     # floor (K_bg for tracers, A_bg for momentum) so the merged field
     # honors the configured background levels in BOTH the BL and the
     # interior.
-    K_v = jnp.where(in_bl, K_bl_s_half + cfg.K_bg, K_interior)   # scalar  ← w_s
-    A_v = jnp.where(in_bl, K_bl_m_half + cfg.A_bg, A_interior)   # momentum ← w_m
+    if cfg.bl_edge_width > 0.0:
+        w_bl = jax.nn.sigmoid((1.0 - sigma_half) / cfg.bl_edge_width)
+        K_v = w_bl * (K_bl_s_half + cfg.K_bg) + (1.0 - w_bl) * K_interior
+        A_v = w_bl * (K_bl_m_half + cfg.A_bg) + (1.0 - w_bl) * A_interior
+    else:
+        K_v = jnp.where(in_bl, K_bl_s_half + cfg.K_bg, K_interior)   # scalar  ← w_s
+        A_v = jnp.where(in_bl, K_bl_m_half + cfg.A_bg, A_interior)   # momentum ← w_m
     K_v = jnp.minimum(K_v, cfg.K_max)
     A_v = jnp.minimum(A_v, cfg.K_max)
 
@@ -666,7 +674,12 @@ def kpp_vertical_mixing(
         Q_S = K_sfc * dS_dz_sfc
 
     # Only apply non-local transport for unstable (convective) columns.
-    is_unstable_col = B_f > 0.0
+    # One weight per column multiplies the whole flux-divergence profile, so the
+    # non-local term still sums to zero over the column for any gate value.
+    if cfg.nonlocal_gate_width > 0.0:
+        nl_gate = jax.nn.sigmoid(B_f / cfg.nonlocal_gate_width)
+    else:
+        nl_gate = jnp.where(B_f > 0.0, 1.0, 0.0)
 
     # G(sigma) at interior interfaces (half levels between full levels)
     sigma_half_full = z_half_depth / jnp.maximum(h_bl[..., jnp.newaxis], eps)
@@ -699,9 +712,7 @@ def kpp_vertical_mixing(
         [dT_nonlocal_top, dT_nonlocal_int, dT_nonlocal_bot], axis=-1
     )  # (..., nlev)  [K/s]
     dT_nonlocal = jnp.where(
-        is_unstable_col[..., jnp.newaxis] & (dz_actual > 0.0),
-        dT_nonlocal, 0.0,
-    )
+        dz_actual > 0.0, nl_gate[..., jnp.newaxis] * dT_nonlocal, 0.0)
 
     # --- Salinity non-local tendency ---
     F_S = cfg.gamma_S * Q_S[..., jnp.newaxis] * G_half  # (..., nlev-1)
@@ -712,9 +723,7 @@ def kpp_vertical_mixing(
         [dS_nonlocal_top, dS_nonlocal_int, dS_nonlocal_bot], axis=-1
     )  # (..., nlev)  [psu/s]
     dS_nonlocal = jnp.where(
-        is_unstable_col[..., jnp.newaxis] & (dz_actual > 0.0),
-        dS_nonlocal, 0.0,
-    )
+        dz_actual > 0.0, nl_gate[..., jnp.newaxis] * dS_nonlocal, 0.0)
 
     return VerticalMixingOutput(
         du_dt=vel_tend[0],
