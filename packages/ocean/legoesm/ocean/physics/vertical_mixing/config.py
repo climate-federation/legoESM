@@ -179,6 +179,8 @@ __param_spec__ = {
             "nonlocal_gate_width": "numerics: smoothing width of a switch on model state",
             "stability_branch_width": "numerics: smoothing width of a switch on model state",
             "zeta_join_width": "numerics: smoothing width of a switch on model state",
+            "n2_floor_width": "numerics: smoothing width of a switch on model state",
+            "crossing_weight_floor": "numerics: floor/cap",
             "epsilon_lmd": "numerics: floor/cap",
             "gamma_S": "Large 1994 fixed nondim constant",
             "gamma_T": "Large 1994 fixed nondim constant",
@@ -1002,6 +1004,9 @@ class KPPConfig(NamedTuple):
     nonlocal_gate_width: float = 0.0  # [m^2/s^3] surface-buoyancy-flux width of the non-local gate
     stability_branch_width: float = 0.0  # [m^2/s^3] B_f width of the stable/unstable velocity-scale blend
     zeta_join_width: float = 0.0      # [-] |zeta| width of the weak-unstable/convective join
+    # Two gradient-conditioning forms (0.0 = current behaviour exactly):
+    n2_floor_width: float = 0.0       # [1/s^2] smooth positive part of N^2 in the V_t^2 N
+    crossing_weight_floor: float = 0.0  # [-] additive floor of the BL-crossing weight normaliser
     # Timestep [s] used to derive the explicit-diffusion CFL ceiling
     # A_v_max = 0.25 * min(dz_k, dz_k+1)^2 / cfl_cap_dt_s on the MPAS path.
     # MUST be set to the ocean dynamics dt for the cap to be correct: a

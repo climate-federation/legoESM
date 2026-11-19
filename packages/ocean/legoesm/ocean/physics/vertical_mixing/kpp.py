@@ -374,7 +374,13 @@ def _boundary_layer_depth(
     # N = sqrt(max(N^2, 0)): only STABLE stratification (N^2 > 0) contributes to
     # the unresolved-shear variance (LMD94 / CVMix); convective layers (N^2 < 0)
     # give V_t^2 = 0 there.  (Floored at 1e-30 for an AD-safe gradient.)
-    N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
+    if cfg.n2_floor_width > 0.0:
+        # Smooth positive part of N^2 (RULE 5): bounds dN/dN^2 by
+        # 1/sqrt(2*width) instead of 1/(2*sqrt(1e-30)) in near-neutral layers.
+        _w = cfg.n2_floor_width
+        N_full = jnp.sqrt(0.5 * (N2_full + jnp.sqrt(N2_full * N2_full + _w * _w)))
+    else:
+        N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
     max_depth = z_depth[..., -1]
     h_est = max_depth if h_bl_prev is None else h_bl_prev
     h_safe = jnp.maximum(h_est[..., jnp.newaxis], eps)
@@ -413,7 +419,11 @@ def _boundary_layer_depth(
     _stack_pair = jnp.sum(jnp.stack([w_cross, sig], axis=-1), axis=-2)
     w_sum = _stack_pair[..., 0:1]  # keepdims=True equivalent
     column_stability = _stack_pair[..., 1] / _nlev  # mean = sum / nlev
-    w_norm = w_cross / jnp.maximum(w_sum, eps)
+    if cfg.crossing_weight_floor > 0.0:
+        # Bounded normalisation when no level crosses (w_sum -> 0).
+        w_norm = w_cross / (w_sum + cfg.crossing_weight_floor)
+    else:
+        w_norm = w_cross / jnp.maximum(w_sum, eps)
 
     # Crossing-based depth estimate
     h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
