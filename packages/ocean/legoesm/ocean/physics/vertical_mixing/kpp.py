@@ -208,8 +208,10 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
     d_eff = jnp.minimum(d, cfg.epsilon_lmd * h_bl_col)
     B_f_e = B_f[..., jnp.newaxis]
     # copysign(eps, B_f) preserves the stability sign near zero (issue #168).
+    # bf_floor 0.0 = the float32-eps floor (1.19e-7 m^2/s^3) used so far.
+    bf_eps = cfg.bf_floor if cfg.bf_floor > 0.0 else eps
     B_f_safe = jnp.where(
-        jnp.abs(B_f_e) > eps, B_f_e, jnp.copysign(eps, B_f_e),
+        jnp.abs(B_f_e) > bf_eps, B_f_e, jnp.copysign(bf_eps, B_f_e),
     )
     ustar_e = u_star[..., jnp.newaxis]
     L_MO = ustar_e ** 3 / (kappa * B_f_safe)
