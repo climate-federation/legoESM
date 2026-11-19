@@ -1,7 +1,7 @@
 """Smooth forms of five KPP switches on model state (RULE 5).
 
 ``KPPConfig.conv_n2_width``, ``bl_edge_width``, ``nonlocal_gate_width``,
-``stability_branch_width`` and ``zeta_join_width`` replace a hard ``where`` by a sigmoid; width 0.0 is the
+``stability_branch_width`` and ``zeta_join_width`` replace a hard ``where`` by a C2 quintic ramp of that half-width; width 0.0 is the
 hard switch (the ``KPPConfig`` default).  Per switch:
 * the hard limit reproduces the scheme before these fields existed (reference
   arrays generated from commit c22831be3a by ``gen_kpp_ref``, stored in
@@ -33,16 +33,16 @@ FIELDS = ("K_v", "A_v", "dT_dt", "dS_dt")
 SWITCHES = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width",
             "zeta_join_width")
 # PROVISIONAL widths OceanBench selects (pending the vote / user default question).
-PROPOSED = {"conv_n2_width": 1e-6, "bl_edge_width": 0.1, "nonlocal_gate_width": 1e-8,
-            "stability_branch_width": 1e-8, "zeta_join_width": 0.05}
+PROPOSED = {"conv_n2_width": 4e-6, "bl_edge_width": 0.3, "nonlocal_gate_width": 4e-8,
+            "stability_branch_width": 4e-8, "zeta_join_width": 0.2}
 # which input the switch reads: temperature profile (N^2, h_bl) or surface buoyancy flux
 DRIVER = {"conv_n2_width": "dT", "bl_edge_width": "dT", "nonlocal_gate_width": "dB",
-          "stability_branch_width": "dB", "zeta_join_width": "dB"}
+          "stability_branch_width": "dB", "zeta_join_width": "dTau"}
 _RHO0, _ALPHA, _BETA = 1026.0, 2.0e-4, 7.6e-4
 _B_F = (4.0e-8, -6.0e-8, 3.0e-9, 5.0e-7, -3.0e-7)
 
 
-def columns(dT=0.0, dB=0.0):
+def columns(dT=0.0, dB=0.0, dTau=0.0):
     """Five columns: convecting with a deep inversion, stably forced, weakly forced, and
     one each above the |B_f| floor (strongly unstable / strongly stable)."""
     z_coord = create_ocean_z_star(n_levels=NLEV, H_max=60.0)
@@ -58,23 +58,27 @@ def columns(dT=0.0, dB=0.0):
     n = T.shape[0]
     return dict(
         u=u, v=v, T=T, S=S, rho=rho, eta=jnp.zeros(n), z_coord=z_coord, jacobian=jnp.ones(n),
-        tau_x=jnp.array([0.05, 0.10, 0.02, 0.01, 0.2]), tau_y=jnp.zeros(n),
+        tau_x=jnp.array([0.05, 0.10, 0.02, 0.01, 0.2]) + dTau, tau_y=jnp.zeros(n),
         B_f=jnp.array(_B_F) + dB,
         Q_sfc_T=jnp.array([-2.0e-5, 3.0e-5, -1.5e-6, -2.5e-4, 1.5e-4]),
         Q_sfc_S=jnp.array([1.0e-6, -2.0e-6, 1.0e-7, 2.0e-6, -1.0e-6]),
     )
 
 
-def run(cfg, **over):
-    """KPP on the fixture under the fp64 precision policy (the default policy runs the EOS in
-    float32, whose 1e-7 density quantum is a staircase finite differences cannot resolve)."""
-    c = columns(**over)
+@pytest.fixture(autouse=True)
+def _fp64_policy():
+    """The default precision policy evaluates the EOS in float32, whose 1e-7 density
+    quantum is a staircase finite differences cannot resolve: run under fp64."""
     prev = get_policy()
     set_policy(PrecisionPolicy.fp64())
-    try:
-        out = _kpp(c, cfg)
-    finally:
-        set_policy(prev)
+    yield
+    set_policy(prev)
+
+
+def run(cfg, **over):
+    assert get_policy() == PrecisionPolicy.fp64(), "run KPP fixtures under the fp64 policy"
+    c = columns(**over)
+    out = _kpp(c, cfg)
     return {f: getattr(out, f) for f in FIELDS}, c
 
 
@@ -117,13 +121,15 @@ def test_smooth_gap_is_the_recorded_one(switch):
 @pytest.mark.parametrize("switch", SWITCHES)
 def test_gradient_through_the_switch(switch):
     cfg = KPPConfig(**{**HARD, switch: PROPOSED[switch]})
-    # perturb what the switch reads: T profile [K] or B_f in units of 1e-8 m^2/s^3
+    # perturb what the switch reads: T profile [K], B_f [1e-8 m^2/s^3] or wind stress [1e-3 Pa]
     scale = {"dT": lambda d: dict(dT=d * jnp.linspace(1.0, -1.0, NLEV)),
-             "dB": lambda d: dict(dB=1e-8 * d)}[DRIVER[switch]]
+             "dB": lambda d: dict(dB=1e-8 * d),
+             "dTau": lambda d: dict(dTau=1e-3 * d)}[DRIVER[switch]]
 
     def loss(c, d):
         o, _ = run(c, **scale(d))
-        return jnp.sum(o["K_v"]) + 1e12 * jnp.sum(o["dT_dt"] ** 2 + o["dS_dt"] ** 2)
+        return (jnp.sum(o["K_v"]) + jnp.sum(o["A_v"])
+                + 1e12 * jnp.sum(o["dT_dt"] ** 2 + o["dS_dt"] ** 2))
 
     g_soft = float(jax.grad(lambda d: loss(cfg, d))(0.0))
     assert np.isfinite(g_soft) and g_soft != 0.0

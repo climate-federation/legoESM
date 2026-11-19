@@ -15,6 +15,9 @@ spec = importlib.util.spec_from_file_location("t", test_py)
 t = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(t)
 from legoesm.ocean.physics.vertical_mixing.config import KPPConfig  # noqa: E402
+from legoesm.core.precision import PrecisionPolicy, set_policy  # noqa: E402
+
+set_policy(PrecisionPolicy.fp64())
 
 if stage == "parent":
     out, _ = t.run(KPPConfig())
