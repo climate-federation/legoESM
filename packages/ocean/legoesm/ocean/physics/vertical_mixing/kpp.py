@@ -228,8 +228,16 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
     # convention, so max(-zeta, 0) drives the suppression.
     w_stable = (kappa * ustar_e
                 / jnp.maximum(1.0 + cfg.businger_stable_coeff * jnp.maximum(-zeta, 0.0), 1.0))
-    w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
-    w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
+    if cfg.stability_branch_width > 0.0:
+        # Smooth form of the stable/unstable branch switch on the sign of B_f.
+        # The hard switch jumps (w_s by up to ~4x) at B_f = 0 because both
+        # branches see |B_f| >= eps through B_f_safe above.
+        s_un = jax.nn.sigmoid(B_f_e / cfg.stability_branch_width)
+        w_m = jnp.maximum(s_un * w_m_unstable + (1.0 - s_un) * w_stable, 1e-10)
+        w_s = jnp.maximum(s_un * w_s_unstable + (1.0 - s_un) * w_stable, 1e-10)
+    else:
+        w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
+        w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
     # Under-ice attenuation (NEMO nn_eice; KPPConfig.eice) — applied to the
     # final scales so it flows into BOTH V_t^2 (BL depth) and the K profiles.
     # The 1e-10 floors above are re-imposed so a full-ice factor of 0 does not
