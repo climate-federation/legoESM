@@ -56,6 +56,7 @@ def _step_entry_helper_fixture(tke_cfg):
         eos_nemo_seos=NemoSEOSConfig())
     model = SimpleNamespace(
         config=cfg,
+        grid=None,  # no sill walls / seam rows on this toy grid
         z_coord=z_coord,
         _nemo_ws_test_hooks=SimpleNamespace(
             bn2_tracer_override=None,

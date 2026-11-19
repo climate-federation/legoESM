@@ -74,10 +74,16 @@ def test_driver_passes_the_call_site_symbols():
     assert "apply_shortwave_penetration(" in src and "penetrating_fraction(" in src
     src = inspect.getsource(PE._bc_external_surface_forcing)
     assert 'shortwave_scheme == "sweeney_2band"' in src
-    for fn in (R._build_jra55_block_fn, R._build_jra55_block_fn_interp):
-        s = inspect.getsource(fn)
-        assert "sw_down=sw_net if sw_net_to_forcing else atm.sw_down" in s
-        assert "chl=_chl" in s
+    from legoesm.coupler import ocean_forcing as OF
+    s = inspect.getsource(R._build_jra55_block_fn)
+    assert "open_water_bulk_forcing(" in s
+    assert "sw_net_to_forcing=sw_net_to_forcing, chl=_chl)" in s
+    s = inspect.getsource(OF.open_water_bulk_forcing)
+    assert "sw_down=sw_net if sw_net_to_forcing else atm.sw_down" in s
+    assert "chl=chl" in s
+    s = inspect.getsource(R._build_jra55_block_fn_interp)
+    assert "sw_down=sw_net if sw_net_to_forcing else atm.sw_down" in s
+    assert "chl=_chl" in s
     s = inspect.getsource(R._setup_jra55_forcing_state) if hasattr(R, "_setup_jra55_forcing_state") else inspect.getsource(R)
     assert "ocean_albedo=float(getattr(args, \"ocean_albedo\", 0.06))" in s
     assert 'state["chl_monthly"] = jnp.asarray(_load_monthly_clim_target(' in s
