@@ -424,8 +424,9 @@ def _boundary_layer_depth(
     # ported as an exact mask, not smoothed): dry levels carry no crossing
     # weight and are left out of the column-stability mean, and the full-depth
     # fallback is the deepest WET level centre, not the grid's H_max.  h is a
-    # convex blend of wet crossing depths and that fallback, so it stays above
-    # the seabed without a cap, and no dry value reaches it.
+    # convex blend of wet crossing depths, that fallback and dz_0, so
+    # h <= max(deepest wet centre, dz_0) without a cap (a one-wet-level column
+    # keeps the pre-existing one-layer floor dz_0), and no dry value reaches it.
     # A coordinate without is_active (plain z*: levels stretched by
     # J = (eta + H)/H_max, so every level is wet by construction) gets no mask,
     # i.e. exactly the all-levels search.

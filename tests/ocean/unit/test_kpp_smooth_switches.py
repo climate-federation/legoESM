@@ -249,9 +249,12 @@ def test_bl_search_wet_only_keeps_the_boundary_layer_above_the_seabed():
     np.testing.assert_array_equal(new[[2, 4]], old[[2, 4]])
 
 
-@pytest.mark.parametrize("interp", [False, True])
-def test_bl_search_wet_only_ignores_dry_values(interp):
-    """Changing T below the seabed must not move h (codex/GLM review, 2026-11-19)."""
+def test_bl_search_wet_only_ignores_dry_values():
+    """Changing T below the seabed must not move h (codex/GLM review, 2026-11-19).
+    With crossing_linear_interp, the only form in which dry values could enter h
+    (without it a dry weight moves h to a fixed level depth, caught by the
+    above-the-seabed test)."""
+    interp = True
     zc = _partial([10.0, 12.0, 60.0, 3.0, 60.0])
     wet = np.asarray(zc.is_active)
     cfg = KPPConfig(bl_search_wet_only=True, crossing_linear_interp=interp)
