@@ -1,0 +1,147 @@
+"""Smooth forms of four KPP switches on model state (RULE 5).
+
+``KPPConfig.conv_n2_width``, ``bl_edge_width``, ``nonlocal_gate_width`` and
+``stability_branch_width`` replace a hard ``where`` by a sigmoid; width 0.0 is the
+hard switch (the ``KPPConfig`` default).  Per switch:
+* the hard limit reproduces the scheme before these fields existed (reference
+  arrays generated from commit c22831be3a by ``gen_kpp_ref``, stored in
+  ``_kpp_smooth_switch_reference.py``);
+* the gap of the smooth form at the PROPOSED width to the hard limit is pinned per
+  fixture column (PROPOSED is what OceanBench selects; the KPPConfig default stays
+  hard until the default question is decided);
+* the derivative through the switch is finite, non-zero and passes ``check_grads``.
+Plus the budget: the non-local term sums to zero over each column for any width.
+"""
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm import constants
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.ocean.physics.vertical_mixing.config import KPPConfig
+from legoesm.ocean.physics.vertical_mixing.kpp import kpp_vertical_mixing
+from legoesm.ocean.vertical import create_ocean_z_star
+
+jax.config.update("jax_enable_x64", True)
+
+NLEV = 12
+FIELDS = ("K_v", "A_v", "dT_dt", "dS_dt")
+SWITCHES = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width")
+# PROVISIONAL widths OceanBench selects (pending the vote / user default question).
+PROPOSED = {"conv_n2_width": 1e-6, "bl_edge_width": 0.1, "nonlocal_gate_width": 1e-8,
+            "stability_branch_width": 1e-8}
+# which input the switch reads: temperature profile (N^2, h_bl) or surface buoyancy flux
+DRIVER = {"conv_n2_width": "dT", "bl_edge_width": "dT", "nonlocal_gate_width": "dB",
+          "stability_branch_width": "dB"}
+_RHO0, _ALPHA, _BETA = 1026.0, 2.0e-4, 7.6e-4
+_B_F = (4.0e-8, -6.0e-8, 3.0e-9, 5.0e-7, -3.0e-7)
+
+
+def columns(dT=0.0, dB=0.0):
+    """Five columns: convecting with a deep inversion, stably forced, weakly forced, and
+    one each above the |B_f| floor (strongly unstable / strongly stable)."""
+    z_coord = create_ocean_z_star(n_levels=NLEV, H_max=60.0)
+    k = jnp.arange(NLEV, dtype=jnp.float64)
+    T = jnp.stack([20.0 - 0.05 * k + 0.4 * (k > 7), 20.0 - 0.3 * k, 20.0 - 0.02 * k,
+                   20.0 - 0.01 * k, 20.0 - 0.2 * k]) + dT
+    S = jnp.stack([35.0 + 0.0 * k, 35.0 + 0.01 * k, 35.0 - 0.002 * k, 35.0 + 0.0 * k,
+                   35.0 + 0.005 * k])
+    u = jnp.stack([0.10 - 0.005 * k, 0.05 + 0.0 * k, 0.20 - 0.015 * k, 0.05 - 0.002 * k,
+                   0.15 - 0.01 * k])
+    v = jnp.zeros_like(u)
+    rho = _RHO0 * (1.0 - _ALPHA * (T - 20.0) + _BETA * (S - 35.0))
+    n = T.shape[0]
+    return dict(
+        u=u, v=v, T=T, S=S, rho=rho, eta=jnp.zeros(n), z_coord=z_coord, jacobian=jnp.ones(n),
+        tau_x=jnp.array([0.05, 0.10, 0.02, 0.01, 0.2]), tau_y=jnp.zeros(n),
+        B_f=jnp.array(_B_F) + dB,
+        Q_sfc_T=jnp.array([-2.0e-5, 3.0e-5, -1.5e-6, -2.5e-4, 1.5e-4]),
+        Q_sfc_S=jnp.array([1.0e-6, -2.0e-6, 1.0e-7, 2.0e-6, -1.0e-6]),
+    )
+
+
+def run(cfg, **over):
+    """KPP on the fixture under the fp64 precision policy (the default policy runs the EOS in
+    float32, whose 1e-7 density quantum is a staircase finite differences cannot resolve)."""
+    c = columns(**over)
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        out = _kpp(c, cfg)
+    finally:
+        set_policy(prev)
+    return {f: getattr(out, f) for f in FIELDS}, c
+
+
+def _kpp(c, cfg):
+    return kpp_vertical_mixing(c["u"], c["v"], c["T"], c["S"], c["rho"], c["eta"], c["z_coord"],
+                              c["jacobian"], cfg, g=constants.g, tau_x=c["tau_x"], tau_y=c["tau_y"],
+                              B_f=c["B_f"], Q_sfc_T=c["Q_sfc_T"], Q_sfc_S=c["Q_sfc_S"],
+                              apply_diffusion=False)
+
+
+HARD = {s: 0.0 for s in SWITCHES}
+
+
+def test_default_is_hard():
+    assert all(getattr(KPPConfig(), s) == 0.0 for s in SWITCHES)
+
+
+def test_hard_limit_reproduces_the_parent_commit():
+    from tests.ocean.unit._kpp_smooth_switch_reference import PARENT
+    out, _ = run(KPPConfig(**HARD))
+    for f in FIELDS:
+        np.testing.assert_allclose(np.asarray(out[f]), np.asarray(PARENT[f]), rtol=1e-13,
+                                   atol=1e-18, err_msg=f)
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_smooth_gap_is_the_recorded_one(switch):
+    from tests.ocean.unit._kpp_smooth_switch_reference import PROPOSED_GAP
+    hard, _ = run(KPPConfig(**HARD))
+    soft, _ = run(KPPConfig(**{**HARD, switch: PROPOSED[switch]}))
+    moved = False
+    for f in FIELDS:
+        gap = np.abs(np.asarray(soft[f]) - np.asarray(hard[f])).max(axis=-1)   # per column
+        want = np.asarray(PROPOSED_GAP[switch][f])
+        np.testing.assert_allclose(gap, want, rtol=1e-6, atol=1e-12, err_msg=f"{switch} {f}")
+        moved |= bool((want > 1e-12).any())
+    assert moved, f"{switch}: the fixture never crosses this switch"
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_gradient_through_the_switch(switch):
+    cfg = KPPConfig(**{**HARD, switch: PROPOSED[switch]})
+    # perturb what the switch reads: T profile [K] or B_f in units of 1e-8 m^2/s^3
+    scale = {"dT": lambda d: dict(dT=d * jnp.linspace(1.0, -1.0, NLEV)),
+             "dB": lambda d: dict(dB=1e-8 * d)}[DRIVER[switch]]
+
+    def loss(c, d):
+        o, _ = run(c, **scale(d))
+        return jnp.sum(o["K_v"]) + 1e12 * jnp.sum(o["dT_dt"] ** 2 + o["dS_dt"] ** 2)
+
+    g_soft = float(jax.grad(lambda d: loss(cfg, d))(0.0))
+    assert np.isfinite(g_soft) and g_soft != 0.0
+    check_grads(lambda d: loss(cfg, d), (0.0,), order=1, modes=("rev",), eps=1e-4, rtol=2e-3)
+    g_hard = float(jax.grad(lambda d: loss(KPPConfig(**HARD), d))(0.0))
+    assert g_soft != g_hard, switch   # the smooth form carries a derivative the hard one drops
+
+
+@pytest.mark.parametrize("width", (0.0, 1e-9, 1e-8, 1e-6))
+def test_nonlocal_term_sums_to_zero_over_the_column(width):
+    """RULE 0: the non-local term only redistributes heat and salt inside each column, for
+    any smoothing width (a weight applied per level instead of per column breaks this)."""
+    smooth = {s: (width if s in ("nonlocal_gate_width", "stability_branch_width") else
+                  PROPOSED[s] if width else 0.0) for s in SWITCHES}
+    out, c = run(KPPConfig(**smooth))
+    dz = np.asarray(c["z_coord"].dz_ref)
+    for f in ("dT_dt", "dS_dt"):
+        t = np.asarray(out[f])
+        assert np.abs(t).max() > 0.0
+        col = (t * dz).sum(-1)
+        scale = (np.abs(t) * dz).sum(-1)
+        assert np.all(np.abs(col) <= 1e-13 * scale + 1e-30), (f, width, col, scale)
