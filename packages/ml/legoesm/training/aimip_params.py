@@ -1255,7 +1255,9 @@ def resolved_inactive_fields(physics_config, *,
     * ``rain_breakup_d0``/``rain_breakup_steepness``/``rain_selfcoll_k``: only
       ``rain_selfcoll_scheme == "sb2001"``; ``D_eq``/``k_sc``: only ``"legacy"``.
     * ``evap_coeff``: only ``rain_evap_scheme == "bulk"``.
-    * ``a_v_i``/``b_v_i``: only ``fall_speed_scheme == "bulk_qpower"``.
+    * ``a_v_i``/``b_v_i``/``a_v_r``/``b_v_r``: only
+      ``fall_speed_scheme == "bulk_qpower"`` (both rain readers, the process
+      and the post-source sedimentation speed, are in that branch).
     * ``dep_coeff``: only ``ice_deposition_scheme == "heuristic"``.
     * ``bergeron_rate``/``T_center``/``T_width``: only
       ``wbf_scheme == "bergeron_heuristic"``.
@@ -1269,7 +1271,18 @@ def resolved_inactive_fields(physics_config, *,
     only ``scheme == "xu_randall"``; ``q_cloud_resolved_ref`` only
     ``"resolved"``; ``conv_cloud_coeff``/``conv_cloud_max``/
     ``conv_precip_scale`` only ``convective_cloud`` with a Sundqvist or
-    Xu-Randall scheme (cloud_fraction.py).
+    Xu-Randall scheme (cloud_fraction.py).  Under ``cam6_clubb`` (explicit
+    condensate required, cover from CLUBB + the ice-stratus function, no
+    diagnostic condensate floor): ``T_ice_only`` (read only by the floor's
+    liquid/ice split and the RH cover's mixed-phase saturation) and
+    ``adiabatic_lwc_rate`` (the floor's depth-scaled liquid value); with
+    Morrison as well (two-moment ice, so radiation takes the ice radius from
+    the size distribution) ``r_eff_ice``, which then only weights the floor's
+    mass.
+
+    CLUBB ``CLUBBParams.bv_efold``: shapes the mixed moist/dry stability, but
+    the only caller of ``calc_brunt_vaisala_freq_sqd`` (``clubb_step``) keeps
+    the dry form alone (CAM default ``l_brunt_vaisala_freq_moist = False``).
 
     CLUBB (``turbulence.clubb``): ``pdf_variance_scale`` only by the
     diagnostic closure, never with ``prognostic``.
@@ -1310,7 +1323,7 @@ def resolved_inactive_fields(physics_config, *,
         if m.rain_evap_scheme != "bulk":
             dead += ["evap_coeff"]
         if m.fall_speed_scheme != "bulk_qpower":
-            dead += ["a_v_i", "b_v_i"]
+            dead += ["a_v_i", "b_v_i", "a_v_r", "b_v_r"]
         if m.ice_deposition_scheme != "heuristic":
             dead += ["dep_coeff"]
         if m.wbf_scheme != "bergeron_heuristic":
@@ -1327,6 +1340,10 @@ def resolved_inactive_fields(physics_config, *,
             out |= {cl + f for f in ("alpha_xr", "gamma_xr", "p_xr")}
         if cloud.scheme != "resolved":
             out.add(cl + "q_cloud_resolved_ref")
+        if cloud.scheme == "cam6_clubb":
+            out |= {cl + "T_ice_only", cl + "adiabatic_lwc_rate"}
+            if getattr(micro, "scheme", None) == "morrison":
+                out.add(cl + "r_eff_ice")
         if not (cloud.convective_cloud
                 and cloud.scheme in ("sundqvist", "xu_randall")):
             out |= {cl + f for f in ("conv_cloud_coeff", "conv_cloud_max",
@@ -1334,6 +1351,9 @@ def resolved_inactive_fields(physics_config, *,
     clubb = getattr(getattr(physics_config, "turbulence", None), "clubb", None)
     if clubb is not None and clubb.prognostic:
         out.add("atm.turb.CLUBBConfig.pdf_variance_scale")
+    if getattr(getattr(physics_config, "turbulence", None),
+               "scheme", None) == "clubb":
+        out.add("atm.turb.CLUBBParams.bv_efold")
     conv = getattr(physics_config, "convection", None)
     if (getattr(conv, "scheme", None) == "emanuel"
             and not conv.emanuel.enable_cmt):

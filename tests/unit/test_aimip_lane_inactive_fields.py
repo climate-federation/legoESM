@@ -42,18 +42,22 @@ def _load(name, rel):
 _MOR_DEFAULT = {"atm.micro.MorrisonConfig." + f for f in (
     "lami_max", "rho_snow", "snow_aggregation_eii", "rain_breakup_d0",
     "rain_breakup_steepness", "rain_selfcoll_k", "D_eq", "k_sc", "evap_coeff",
-    "a_v_i", "b_v_i", "dep_coeff", "bergeron_rate", "T_center", "T_width",
-    "agg_coeff", "hard_sat_adjust_threshold", "hard_sat_max_heating_K")}
+    "a_v_i", "b_v_i", "a_v_r", "b_v_r", "dep_coeff", "bergeron_rate",
+    "T_center", "T_width", "agg_coeff", "hard_sat_adjust_threshold",
+    "hard_sat_max_heating_K")}
 _CL = "atm.clouds.CloudConfig."
 _CONV = {_CL + f for f in ("conv_cloud_coeff", "conv_cloud_max", "conv_precip_scale")}
 _XR = {_CL + f for f in ("alpha_xr", "gamma_xr", "p_xr")}
 _RES = {_CL + "q_cloud_resolved_ref"}
+_CAM6 = {_CL + "T_ice_only", _CL + "adiabatic_lwc_rate"}
+_REFF_ICE = _CL + "r_eff_ice"
 
 
 def test_helper_follows_scheme_pins_and_orography():
     kw = dict(cloud_scheme="cam6_clubb", microphysics="morrison",
               gwd="mcfarlane")
-    cloud = ap._INACTIVE_FIELDS_BY_CLOUD_SCHEME["cam6_clubb"] | _CONV | _XR | _RES
+    cloud = (ap._INACTIVE_FIELDS_BY_CLOUD_SCHEME["cam6_clubb"] | _CONV | _XR
+             | _RES | _CAM6 | {_REFF_ICE})
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=False) == (
         cloud | _SB | _MOR_DEFAULT)
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=True) == (
@@ -140,6 +144,61 @@ def test_the_wb_cam6_deck_excludes_the_option_unread_knobs():
                                    param_fixed=fixed)
     assert _MOR_DEFAULT | _CONV | _XR | _RES | {
         "atm.turb.CLUBBConfig.pdf_variance_scale"} <= got
+
+
+def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
+    """Ten of the knobs the gradient-access gate found dead on this deck
+    (2026-11-16/17) leave the trainable set by name: six structurally unread
+    ones through the shared rule, four held at their library default by a
+    deck pin.  The six two-moment-snow knobs and the McFarlane tendency clip
+    stay trainable (owner decision pending / voted to stay)."""
+    import yaml
+
+    from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+    from legoesm.training.param_collector import build_registry
+    from legoesm.training.scale_build import _pinned_trainable_names
+
+    deck = yaml.safe_load(open(ROOT / "config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml"))
+    cl = deck["classical"]
+    fixed = cl["param_fixed"]
+    kw = dict(cloud_scheme=cl["cloud"], microphysics=cl["microphysics"],
+              gwd=cl["gwd"], subgrid_orography=True, turbulence=cl["turbulence"])
+    rule = ap.aimip_inactive_fields(**kw, param_fixed=fixed)
+    mor = "atm.micro.MorrisonConfig."
+    by_rule = _CAM6 | {_REFF_ICE, mor + "a_v_r", mor + "b_v_r",
+                       "atm.turb.CLUBBParams.bv_efold"}
+    by_pin = {_CL + "pgam_max", _CL + "r_eff_liq",
+              mor + "koop_s_hom_max", mor + "melt_rate"}
+    assert by_rule <= rule and not by_pin & rule
+    assert by_pin <= _pinned_trainable_names(fixed)
+    assert by_rule | by_pin <= {m.qualified_name for m in build_registry()}
+    # a pin that moved the value would change the physics
+    for key, cls in (("atm.clouds.CloudConfig", CloudConfig),
+                     ("atm.micro.MorrisonConfig", MorrisonConfig)):
+        for name in by_pin:
+            if name.startswith(key + "."):
+                f = name.rsplit(".", 1)[1]
+                assert fixed[key][f] == getattr(cls(), f), name
+    # melt_rate is dead only while "melt all in one step" wins (its pin's reason)
+    dt_micro = float(deck["spectral"]["dt"]) / int(cl["cld_macmic_num_steps"])
+    assert fixed["atm.micro.MorrisonConfig"]["melt_rate"] * dt_micro / 2 >= 1
+    stay = {mor + f for f in ("fall_a_s", "lams_max", "snow_vent_f1",
+                              "snow_vent_f2", "snow_collect_eff",
+                              "graupel_embryo_mass")} | {
+        "atm.gwd.McFarlaneConfig.tndmax_per_day"}
+    assert not stay & (rule | _pinned_trainable_names(fixed))
+
+    # each rule releases its knob under the option that reads it
+    def alt(pins=None, **over):
+        f = {k: dict(v) for k, v in fixed.items()}
+        f.setdefault("atm.micro.MorrisonConfig", {}).update(pins or {})
+        return ap.aimip_inactive_fields(**{**kw, **over}, param_fixed=f)
+    assert not alt(pins={"fall_speed_scheme": "bulk_qpower"}) & {
+        mor + "a_v_r", mor + "b_v_r"}
+    assert _REFF_ICE not in alt(microphysics="sundqvist")
+    assert not alt(cloud_scheme="xu_randall") & (_CAM6 | {_REFF_ICE})
+    assert "atm.turb.CLUBBParams.bv_efold" not in alt(turbulence="smagorinsky")
 
 
 def _run_aimip_bundle(monkeypatch):

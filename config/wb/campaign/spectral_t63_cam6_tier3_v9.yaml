@@ -288,6 +288,13 @@ classical:
       cloud_n_subcolumns: 8
       cloud_fsd: 1.0
       convective_cloud: false
+      # Held at the library default, not trained (gradient-access gate
+      # 2026-11-16/17: no usable gradient on this deck; codex + GLM + author
+      # votes 2-1 each).  pgam_max: upper clip of the droplet shape
+      # parameter, binds only below ~53 droplets/cm3.  r_eff_liq: fallback
+      # radius used only where cloud water is below 1e-14 kg/kg.
+      pgam_max: 10.0
+      r_eff_liq: 1.0e-05
     atm.turb.CLUBBConfig:
       prognostic: true
     atm.micro.MorrisonConfig:
@@ -299,6 +306,14 @@ classical:
       sed_cfl_substeps: true
       sed_cfl_substeps_max: 256
       sed_cfl_substeps_strict: false
+      # Held at the library default, not trained (same gate and votes).
+      # koop_s_hom_max: upper clip of the homogeneous-freezing threshold,
+      # binds only below ~168 K.  melt_rate: with this deck's 600 s
+      # microphysics step the "melt all in one step" limit always wins
+      # (needs melt_rate * dt / 2 >= 1) and the heat cap is zero below
+      # freezing; re-open it if the step drops under 400 s.
+      koop_s_hom_max: 1.7
+      melt_rate: 0.005
   clubb_top_press_hpa: 150.0
   clubb_liquid_partition: true
   cld_macmic_num_steps: 3
