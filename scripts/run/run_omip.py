@@ -229,6 +229,7 @@ def build_vertical_mixing_config_from_args(
             bl_edge_width=args.kpp_bl_edge_width,
             nonlocal_gate_width=args.kpp_nonlocal_gate_width,
             stability_branch_width=args.kpp_stability_branch_width,
+            zeta_join_width=args.kpp_zeta_join_width,
         ),
         iwm=build_iwm_config_from_args(args),
         ddm=build_ddm_config_from_args(args),
@@ -852,7 +853,7 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-a-bg", type=float,
                    default=_DEFAULT_KPP_CONFIG.A_bg,
                    help="KPP background viscosity [m^2/s]")
-    # Smooth forms of four KPP switches on model state (RULE 5); 0 = hard switch.
+    # Smooth forms of five KPP switches on model state (RULE 5); 0 = hard switch.
     p.add_argument("--kpp-conv-n2-width", type=float,
                    default=_DEFAULT_KPP_CONFIG.conv_n2_width,
                    help="KPP interior convective switch: N^2 width [1/s^2] (0 = hard)")
@@ -866,6 +867,9 @@ def parse_args(argv: list[str] | None = None):
                    default=_DEFAULT_KPP_CONFIG.stability_branch_width,
                    help="KPP stable/unstable velocity-scale blend: surface buoyancy flux "
                         "width [m^2/s^3] (0 = hard)")
+    p.add_argument("--kpp-zeta-join-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.zeta_join_width,
+                   help="KPP weak-unstable/convective velocity-scale join: |zeta| width (0 = hard)")
     # --- wide-halo split-explicit barotropic (scaling-audit item 3) ---
     p.add_argument("--mpas-k-zeta-bih", type=float, default=None,
                    dest="mpas_k_zeta_bih",

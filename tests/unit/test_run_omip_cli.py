@@ -50,11 +50,12 @@ def test_langmuir_flag_flows_to_config():
 
 
 def test_kpp_smooth_switch_widths_flow_to_config():
-    """The four KPP smoothing widths default to the hard switches and round-trip."""
+    """The five KPP smoothing widths default to the hard switches and round-trip."""
     off = build_config_from_args(parse_args(["--grid", "latlon"])).vertical_mixing.kpp
-    names = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width")
+    names = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width",
+             "zeta_join_width")
     assert all(getattr(off, n) == 0.0 for n in names)
-    vals = (1e-6, 0.1, 1e-8, 2e-8)
+    vals = (1e-6, 0.1, 1e-8, 2e-8, 0.05)
     argv = ["--grid", "latlon"]
     for n, v in zip(names, vals):
         argv += ["--kpp-" + n.replace("_", "-"), str(v)]
