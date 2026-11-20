@@ -1204,9 +1204,11 @@ def parse_args(argv: list[str] | None = None):
                    help="Disable GPU-side forcing interpolation (use CPU path).")
     p.add_argument("--no-gm-redi", action="store_true",
                    help="Disable GM/Redi isopycnal mixing (for diagnostic experiments).")
-    p.add_argument("--polar-filter-tracers", action="store_true",
-                   help=("Also apply the lat-lon Fourier polar filter to T/S "
-                         "(default: momentum and eta only)."))
+    p.add_argument("--polar-filter-tracers", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help=("Apply the lat-lon Fourier polar filter to T/S as well as "
+                         "momentum and eta (default on; --no-polar-filter-tracers "
+                         "filters momentum and eta only)."))
     p.add_argument("--implicit-vertical-mixing", action="store_true",
                    dest="implicit_vertical_mixing",
                    help=("Use backward-Euler implicit vertical viscosity and "
@@ -1790,7 +1792,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   slope_foot_alpha: float = 0.0,
                   no_lat_scaling: bool = False,
                   no_gm_redi: bool = False,
-                  polar_filter_tracers: bool = False,
+                  polar_filter_tracers: bool = True,
                   gm_redi: GMRediConfig | None = None,
                   implicit_vertical_mixing: bool = False,
                   vertical_mixing: VerticalMixingConfig | None = None,
@@ -6299,7 +6301,7 @@ def run_omip_single(grid_type: str, args) -> dict:
         slope_foot_alpha=args.slope_foot_alpha,
         no_lat_scaling=args.no_lat_scaling,
         no_gm_redi=getattr(args, "no_gm_redi", False),
-        polar_filter_tracers=getattr(args, "polar_filter_tracers", False),
+        polar_filter_tracers=getattr(args, "polar_filter_tracers", True),
         gm_redi=run_config.gm_redi,
         implicit_vertical_mixing=getattr(
             args, "implicit_vertical_mixing", False),

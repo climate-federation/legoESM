@@ -184,11 +184,11 @@ def test_step_gating_off_vs_on():
     assert amp_on < 0.2 * amp_off  # filter ON strongly damps the poleward high-k
 
 
-def test_tracers_unfiltered_by_default_momentum_filtered():
-    """Default: T/S pass through the filter bit-unchanged while u is filtered;
-    polar_filter_tracers=True filters T."""
+def test_tracers_filtered_by_default_and_switch_turns_it_off():
+    """Default: T/S are filtered; polar_filter_tracers=False passes T/S through
+    bit-unchanged while u is still filtered."""
     from legoesm.ocean.state import LatLonCGridOceanConfig
-    assert LatLonCGridOceanConfig.from_flat().polar_filter.polar_filter_tracers is False
+    assert LatLonCGridOceanConfig.from_flat().polar_filter.polar_filter_tracers is True
     rng = np.random.default_rng(3)
     outs = {}
     for tracers in (False, True):
@@ -213,10 +213,11 @@ def test_tracers_unfiltered_by_default_momentum_filtered():
 
 def test_old_saved_config_replays_tracer_filtering():
     """A config saved before polar_filter_tracers existed replays with T/S
-    filtering on; a new one round-trips its own value."""
+    filtering on (the default); a new one round-trips its own value."""
     from legoesm.ocean.config import ocean_config_from_dict, ocean_config_to_dict
     from legoesm.ocean.state import LatLonCGridOceanConfig
-    new = LatLonCGridOceanConfig.from_flat(use_polar_filter=True)
+    new = LatLonCGridOceanConfig.from_flat(use_polar_filter=True,
+                                           polar_filter_tracers=False)
     d = ocean_config_to_dict(new)
     assert ocean_config_from_dict(d).polar_filter.polar_filter_tracers is False
     d["polar_filter"].pop("polar_filter_tracers")
@@ -226,7 +227,8 @@ def test_old_saved_config_replays_tracer_filtering():
     assert ocean_config_from_dict(flat).polar_filter.polar_filter_tracers is True
 
 
-def test_filter_conserves_volume_heat_and_salt():
+@pytest.mark.parametrize("tracers", [False, True])
+def test_filter_conserves_volume_heat_and_salt(tracers):
     """Budget: one filter application leaves sum(area*eta), sum(area*h*T) and
     sum(area*h*S) unchanged (in - out - d(storage) = 0, nothing in or out), on a
     grid with land, unequal partial bottom cells, non-uniform T/S and a rough sea
@@ -264,7 +266,7 @@ def test_filter_conserves_volume_heat_and_salt():
     model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
         barotropic_solver="implicit_cn", implicit_vertical_mixing=True,
         enable_runtime_checks=False, use_polar_filter=True,
-        polar_filter_cutoff_lat_deg=60.0))
+        polar_filter_cutoff_lat_deg=60.0, polar_filter_tracers=tracers))
     area = np.asarray(grid.area_T) * land
 
     def totals(st):
@@ -275,6 +277,8 @@ def test_filter_conserves_volume_heat_and_salt():
 
     out = model._apply_polar_filter(s, 1800.0)
     assert not np.array_equal(np.asarray(out.u.data), np.asarray(s.u.data))   # it filtered
+    wet3 = np.broadcast_to(wet, s.T.data.shape)          # ocean cells only: polarity check
+    assert np.array_equal(np.asarray(out.T.data)[wet3], np.asarray(s.T.data)[wet3]) != tracers
     t0, t1 = totals(s), totals(out)
     scale = np.array([np.abs(np.asarray(s.eta.data) * area).sum(), abs(t0[1]), abs(t0[2])])
     assert np.all(np.abs(t1 - t0) <= 1e-12 * scale), (t1 - t0) / scale

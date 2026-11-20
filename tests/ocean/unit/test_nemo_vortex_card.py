@@ -658,12 +658,13 @@ _CERTIFIED_CARD_DIGESTS = {
     # field (default "four_cell"); with that field dropped from the repr they
     # reproduce the previous pins 3f8ec523690fbe51 / a1fd1ae1b93dab73 exactly.
     # GYRE-zco is red on main too and is left as main has it.
-    # Re-pinned again for the appended polar_filter_tracers field (False; the
-    # cards run with the polar filter off). With that field dropped from the
-    # repr they reproduce main's pins 8f0f10523a1d4641 / be68a39f58cc44ee, and
-    # every state, grid and vertical-coordinate array hashes identically.
-    "LOCK_EXCHANGE-zco": "d6978a36aaccd9a0",
-    "OVERFLOW-zps": "e9bae99cb8c82025",
+    # Re-pinned for the appended polar_filter_tracers field, now default True
+    # (the cards run with the polar filter off). Setting only that field back to
+    # False reproduces the previous pins d6978a36aaccd9a0 / e9bae99cb8c82025;
+    # with it dropped from the repr they reproduce main's 8f0f10523a1d4641 /
+    # be68a39f58cc44ee, and every state, grid and z array hashes identically.
+    "LOCK_EXCHANGE-zco": "0e6f2945d47aa233",
+    "OVERFLOW-zps": "2e00d896bd7b6ec3",
 }
 
 

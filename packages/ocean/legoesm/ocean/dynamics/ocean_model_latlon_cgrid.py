@@ -16222,7 +16222,7 @@ class LatLonCGridOceanModel:
                 data=2.0 * new_state.eta.data - entry_state.eta.data))
 
     def _apply_polar_filter(self, state: LatLonCGridOceanState, dt: float,
-                            *, grid=None) -> LatLonCGridOceanState:
+                            *, grid=None, z_coord=None) -> LatLonCGridOceanState:
         """Apply the mask-aware Fourier polar filter to the prognostic fields.
 
         A global lat-lon ocean has ``dx = R*dlon*cos(lat) -> 0`` at the poles, so
@@ -16246,13 +16246,10 @@ class LatLonCGridOceanModel:
         exact per-latitude WET-CELL zonal MEAN.  For ``u`` it preserves the
         zonal-mean flow (no spurious net zonal current).  ``eta`` is never
         filtered, so volume, heat and salt are untouched when the tracers are not
-        filtered (the default).  For ``T``/``S`` (``polar_filter_tracers``) it conserves the per-row, per-level
-        unweighted wet-cell mean, which equals the area·thickness-weighted tracer
-        content EXACTLY only where the layer thickness is zonally uniform (full
-        cells, rigid lid); under partial cells / z* ``eta`` the per-row content is
-        conserved only approximately (residual bounded by the partial-cell/z*
-        thickness fraction).  This is a stability filter, not a flux operator, and
-        runs after the conservation fixer; the residual is small and acceptable.
+        filtered.  For ``T``/``S`` (``polar_filter_tracers``) the restored mean is
+        weighted by ``area_T * h`` (live layer thickness, partial cells and z*
+        included), so the per-row, per-level heat and salt content
+        ``sum(area * h * T)`` is conserved to round-off.
 
         Vertical masking: 2D ``land_mask``/``u_mask``/``v_mask`` are used at every
         level (not the partial-cell 3D wet mask).  Below-seafloor slots are inert
@@ -16309,16 +16306,20 @@ class LatLonCGridOceanModel:
         mask_c = compute_polar_filter_mask(pf_grid, is_v_face=False, **kw)
         mask_v = compute_polar_filter_mask(pf_grid, is_v_face=True, **kw)
 
-        def _masked_filter_3d(data, wet2d, fmask):
+        def _masked_filter_3d(data, wet2d, fmask, weight=None):
             # wet2d: (n_lat_f, n_lon_f) wet=1/land=0 on the field's stagger, or
             # per level (n_lat_f, n_lon_f, nlev) under depth-limited walls.
+            # weight: per-cell content weight (area * layer thickness for T/S); the
+            # restored per-row, per-level mean is weighted by it, so sum(w * field)
+            # is conserved exactly.  None = unweighted wet-cell mean (momentum).
             wet = wet2d[:, :, None] if wet2d.ndim == 2 else wet2d
-            ocean_cnt = jnp.maximum(jnp.sum(wet, axis=1, keepdims=True), 1.0)
-            zmean = jnp.sum(data * wet, axis=1, keepdims=True) / ocean_cnt
+            w = wet if weight is None else wet * weight
+            w_sum = jnp.sum(w, axis=1, keepdims=True)
+            w_den = jnp.where(w_sum > 0.0, w_sum, 1.0)   # all-land row: static, nothing to restore
+            zmean = jnp.sum(data * w, axis=1, keepdims=True) / w_den
             filled = jnp.where(wet > 0.0, data, zmean)
             filt = fourier_filter_3d(filled, _grid, fmask)
-            # restore exact per-latitude ocean zonal mean (conservation)
-            filt_mean = jnp.sum(filt * wet, axis=1, keepdims=True) / ocean_cnt
+            filt_mean = jnp.sum(filt * w, axis=1, keepdims=True) / w_den
             filt = filt + (zmean - filt_mean)
             return jnp.where(wet > 0.0, filt, data)
 
@@ -16327,8 +16328,13 @@ class LatLonCGridOceanModel:
         v_mask = state.v_mask.data     # (n_lat+1, n_lon)
 
         if cfg.polar_filter.polar_filter_tracers:
-            T = _masked_filter_3d(state.T.data, land, mask_c)
-            S = _masked_filter_3d(state.S.data, land, mask_c)
+            h = compute_layer_thickness(
+                state.eta.data, state.H_bathy.data,
+                self.z_coord if z_coord is None else z_coord,  # SPMD band override
+                min_water_column_m=cfg.min_water_column_m)
+            w_ts = jnp.asarray(_grid.area_T)[..., None] * h
+            T = _masked_filter_3d(state.T.data, land, mask_c, w_ts)
+            S = _masked_filter_3d(state.S.data, land, mask_c, w_ts)
         else:
             T, S = state.T.data, state.S.data
         # Prescribed-flow lever (STATIC config gate): never filter the pinned

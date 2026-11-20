@@ -90,6 +90,8 @@ def capture_model(argv):
         raise _Captured((model, state, grid, z_coord, dt))
 
     args = RO.parse_args(argv)
+    # T/S polar filtering off: every AD/FD gradient check so far ran without it.
+    args.polar_filter_tracers = False
     saved, RO._run_omip_loop = RO._run_omip_loop, _capture
     try:
         RO.run_omip_single("latlon", args)
@@ -505,6 +507,8 @@ def main(argv=None):
         visbeck=base_cfg.gm_redi.visbeck._replace(enabled=False)))
     print(f"[{label}] eddy mixing: constant coefficient kappa_GM {base_cfg.gm_redi.kappa_GM} "
           f"kappa_Redi {base_cfg.gm_redi.kappa_Redi} (Visbeck adaptive coefficient off)", flush=True)
+    print(f"[{label}] polar filter: use {base_cfg.polar_filter.use_polar_filter}, "
+          f"tracers {base_cfg.polar_filter.polar_filter_tracers}", flush=True)
     import os
     if os.environ.get("OWB_PCG_MAXITER"):   # PROBE ONLY: sea-level solver iteration cap
         base_cfg = base_cfg.replace_flat(

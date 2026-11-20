@@ -251,3 +251,9 @@ def test_sample_face_masks_close_levels_below_walls_and_seabed_steps():
     vm2[[0, -1]] = 0.0               # the pole rows are walls in the model's v-face masks
     f2, v2 = O.day_to_fields(_day(), wet3, np.ones(fu.shape), vm2)
     assert all(np.array_equal(f0[k], f2[k]) and np.array_equal(v0[k], v2[k]) for k in O.FIELDS)
+
+
+def test_trainer_pins_tracer_polar_filter_off():
+    import inspect
+    s = inspect.getsource(T.capture_model)
+    assert "args.polar_filter_tracers = False" in s
