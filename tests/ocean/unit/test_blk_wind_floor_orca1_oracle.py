@@ -57,7 +57,8 @@ def _coefficients(fx):
     theta_sst = bf.exner_potential_temperature(T_sfc, slp)
     return bf.ncar_transfer_coefficients(
         theta_air, q, theta_sst, ssq, jnp.asarray(fx["wndm"]),
-        zeta_cap_width=0.0)  # NEMO's hard clip
+        zeta_cap_width=0.0,  # NEMO's hard clip
+        dthv_width=0.0, neutral_width=0.0)  # NEMO's hard Stanton step (gap: test_ncar_bulk.py)
 
 
 @pytest.mark.parametrize("name, idx", [("Cd", 0), ("Ch", 1), ("Ce", 2)])

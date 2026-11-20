@@ -68,6 +68,11 @@ def test_kpp_smooth_switch_widths_flow_to_config():
     assert build_config_from_args(parse_args(["--grid", "latlon", "--no-kpp-bl-search-wet-only"])
                                   ).vertical_mixing.kpp.bl_search_wet_only is False
     assert off.bf_floor == 1e-12
+    a = parse_args(["--grid", "latlon"])
+    assert (a.large_yeager_dthv_width, a.large_yeager_neutral_width) == (0.3, 0.03)
+    a = parse_args(["--grid", "latlon", "--large-yeager-dthv-width", "0.01",
+                    "--large-yeager-neutral-width", "0.001"])
+    assert (a.large_yeager_dthv_width, a.large_yeager_neutral_width) == (0.01, 0.001)
     assert build_config_from_args(parse_args(["--grid", "latlon", "--kpp-bf-floor", "1.1920928955078125e-07"])
                                   ).vertical_mixing.kpp.bf_floor == 1.1920928955078125e-07
 

@@ -47,6 +47,11 @@ def _rel(a, b):
     return np.where(den > 0, np.abs(a - b) / np.where(den > 0, den, 1.0), 0.0)
 
 
+# NEMO's hard stable/unstable Stanton step: this file tests the humidity floor;
+# the Stanton blend's own gap at the ocean widths is pinned in test_ncar_bulk.py.
+_STANTON_HARD = dict(dthv_width=0.0, neutral_width=0.0)
+
+
 def _port(fx, **kw):
     T_sfc = jnp.asarray(fx["sst_m"] + fx["rt0"])
     q = jnp.asarray(fx["humi"])
@@ -56,11 +61,11 @@ def _port(fx, **kw):
         jnp.asarray(fx["tair"]), q, slp)
     Cd, Ch, Ce, _ = bf.ncar_transfer_coefficients(
         theta_air, q, bf.exner_potential_temperature(T_sfc, slp), ssq,
-        jnp.asarray(fx["wndm"]), zeta_cap_width=0.0, **kw)  # NEMO's hard clip
+        jnp.asarray(fx["wndm"]), zeta_cap_width=0.0, **_STANTON_HARD, **kw)  # NEMO's hard clip
     _, _, sh, _, ev = bf.air_sea_fluxes(
         jnp.asarray(fx["wndi"]), jnp.asarray(fx["wndj"]),
         jnp.asarray(fx["tair"]), q, T_sfc, rho_air=jnp.asarray(fx["rhoa"]),
-        slp_Pa=slp, zeta_cap_width=0.0, **kw)
+        slp_Pa=slp, zeta_cap_width=0.0, **_STANTON_HARD, **kw)
     return dict(Cd=Cd, Ch=Ch, Ce=Ce, psen=sh, pevp=ev,
                 theta_air_zt=theta_air, zpre_zt=p10)
 

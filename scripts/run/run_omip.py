@@ -84,7 +84,8 @@ import numpy as np
 # OMIP ran unconditional fp64).  x64 is enabled at import (above) so the
 # fp64/mixed accumulate+control roles stay exact regardless of mode;
 # apply_precision installs the per-module mixed overrides when requested.
-from legoesm.core.bulk_flux import VALID_UNSTABLE_SCHEMES  # noqa: E402
+from legoesm.core.bulk_flux import (NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH,  # noqa: E402
+                                    VALID_UNSTABLE_SCHEMES)
 from legoesm.ocean.physics.lateral_mixing.config import (
     GMRediConfig,
     VisbeckConfig,
@@ -565,6 +566,13 @@ def parse_args(argv: list[str] | None = None):
                         "'businger_dyer' or 'coare3' force that form (with "
                         "gryanik2020 an explicit choice scales the unstable "
                         "heat function by Pr0=0.98 so phi_h is continuous).")
+    p.add_argument("--large-yeager-dthv-width", type=float, default=NCAR_OCEAN_DTHV_WIDTH,
+                   help="Large-Yeager first-guess stability-switch half-width [K] of the "
+                        "air-sea fluxes (ocean default 0.3; 0 = AeroBulk's hard switch; "
+                        "0.01 = the shared default of the other components)")
+    p.add_argument("--large-yeager-neutral-width", type=float, default=NCAR_OCEAN_NEUTRAL_WIDTH,
+                   help="Large-Yeager in-loop neutral Stanton switch half-width in zeta "
+                        "(ocean default 0.03; 0 = hard; 0.001 = the shared default)")
     p.add_argument("--grid", type=str, default="all",
                    choices=GRID_TYPES + ["all"])
     p.add_argument("--resolution", type=str, default=None,
@@ -2779,6 +2787,8 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         stability_scheme=args.surface_stability_scheme,
         unstable_scheme=args.surface_unstable_scheme,
         ocean_albedo=float(getattr(args, "ocean_albedo", 0.06)),
+        large_yeager_dthv_width=args.large_yeager_dthv_width,
+        large_yeager_neutral_width=args.large_yeager_neutral_width,
     )
 
     state: dict = {

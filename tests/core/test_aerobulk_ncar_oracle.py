@@ -40,6 +40,8 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from jax.test_util import check_grads  # noqa: E402
 from legoesm.core.bulk_flux import (  # noqa: E402
+    NCAR_OCEAN_DTHV_WIDTH,
+    NCAR_OCEAN_NEUTRAL_WIDTH,
     MOST_ZETA_CAP_WIDTH,
     NCAR_CD_CUTOFF_WIDTH,
     NCAR_DTHV_WIDTH,
@@ -56,6 +58,7 @@ _FIXTURE = Path(__file__).parent / "oracle_fixtures" / "aerobulk_ncar.npz"
 _GAP_FILE = Path(__file__).parent / "oracle_fixtures" / "aerobulk_ncar_default_gap.npz"
 # |zeta| cap alone at its default (every other RULE 5 width hard).
 _CAP_GAP_FILE = Path(__file__).parent / "oracle_fixtures" / "aerobulk_ncar_zeta_cap_gap.npz"
+_OCEAN_GAP_FILE = Path(__file__).parent / "oracle_fixtures" / "aerobulk_ncar_ocean_width_gap.npz"
 _RTOL = 1e-10
 # The #2241 RULE 5 widths at their hard limit (AeroBulk's switches).
 _HARD = dict(large_yeager_neutral_width=0.0, large_yeager_dthv_width=0.0,
@@ -322,7 +325,33 @@ def test_check_grads_zeta_cap_scheme_level_at_default():
     assert float(jax.grad(f)(t0)) != 0.0
 
 
+# RULE 5 at the OCEAN widths (0.3 K / 0.03, user ruling 2026-11-19; the ocean
+# and coupler configs' defaults): hard limit = test_*hard* above; per-state gap
+# to AeroBulk stored here; gradients through both switches below.
+_OCEAN = dict(large_yeager_dthv_width=NCAR_OCEAN_DTHV_WIDTH,
+              large_yeager_neutral_width=NCAR_OCEAN_NEUTRAL_WIDTH)
+
+
+def test_ocean_width_gap_per_state():
+    stored = np.load(_OCEAN_GAP_FILE)
+    gaps = _default_gaps(_fixture(), **_OCEAN)
+    assert sorted(gaps) == sorted(stored.files)
+    for k, g in gaps.items():
+        np.testing.assert_allclose(g, stored[k], rtol=1e-6, atol=1e-12, err_msg=k)
+    base = _default_gaps(_fixture())
+    assert max(np.abs(gaps[k] - base[k]).max() for k in gaps) > 1e-6   # the widths bind
+
+
+@pytest.mark.parametrize("t0", [_ZETA0_TS, _DTHV0_TS], ids=["loop_neutral", "first_guess"])
+def test_check_grads_switches_at_ocean_widths(t0):
+    f = _one_state_flux("ts", dict(q=0.010, qs=0.012), **_OCEAN)
+    t0 = jnp.asarray(t0)
+    check_grads(f, (t0,), order=2, modes=("fwd", "rev"), eps=1e-6)
+    assert float(jax.grad(f)(t0)) != 0.0
+
+
 if __name__ == "__main__":
+    np.savez_compressed(_OCEAN_GAP_FILE, **_default_gaps(_fixture(), **_OCEAN))
     np.savez_compressed(_GAP_FILE, **_default_gaps(_fixture()))
     np.savez_compressed(_CAP_GAP_FILE, **_default_gaps(_fixture(), **_CAP_ONLY))
     print("wrote", _GAP_FILE, _CAP_GAP_FILE)
