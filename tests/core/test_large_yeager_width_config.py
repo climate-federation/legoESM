@@ -35,11 +35,13 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = (SurfaceLayerConfig, CouplerConfig, LakeConfig, SeaIceConfig, LandConfig,
            MultiLayerLandConfig, BulkFormulaConfig, SimpleOceanConfig)
 _HARD = dict.fromkeys(SURFACE_FLUX_WIDTH_DEFAULTS, 0.0)
-_OCEAN_CONFIGS = (CouplerConfig, BulkFormulaConfig, SimpleOceanConfig)
+# Ocean-only forcing config.  CouplerConfig and the slab ocean couple to an
+# atmosphere that computes its own flux, so they keep the shared widths.
+_OCEAN_CONFIGS = (BulkFormulaConfig,)
 
 
 def test_ocean_widths_are_ocean_only():
-    """0.3 K / 0.03 on the ocean configs; every other component keeps 1e-2 K / 1e-3."""
+    """0.3 K / 0.03 on the ocean-only forcing config; every other config keeps 1e-2 K / 1e-3."""
     assert (NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH) == (0.3, 0.03)
     assert (NCAR_DTHV_WIDTH, NCAR_NEUTRAL_WIDTH) == (1.0e-2, 1.0e-3)
     for cls in CONFIGS:

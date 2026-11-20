@@ -431,3 +431,19 @@ def test_gfs_join_width_compared_only_when_gfs_is_selected():
     validate_air_sea_consistency(
         atm_gfs, CouplerConfig(bulk_scheme="coare3", unstable_scheme="gfs",
                                gfs_unstable_join_width=0.0))
+
+
+def test_large_yeager_widths_must_match_across_the_interface():
+    """Both sides run large_yeager on one interface: the ocean-only widths
+    (0.3 K / 0.03) on the coupler tile against the atmosphere's shared ones
+    split the fluxes, and the gate must refuse it (codex review 2026-11-20)."""
+    from legoesm.core.bulk_flux import NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH
+    atm = ExperimentConfig(surface_bulk_scheme="large_yeager", turbulence="louis")
+    surf = resolve_effective_atm_surface(atm)
+    matched = CouplerConfig(bulk_scheme="large_yeager", z_t_atm=surf.z_ref, z_q_atm=surf.z_ref,
+                            z_ref=surf.z_ref)
+    validate_air_sea_consistency(atm, matched)   # shared defaults on both sides
+    for w in (dict(large_yeager_dthv_width=NCAR_OCEAN_DTHV_WIDTH),
+              dict(large_yeager_neutral_width=NCAR_OCEAN_NEUTRAL_WIDTH)):
+        with pytest.raises(ValueError, match="large_yeager_"):
+            validate_air_sea_consistency(atm, matched._replace(**w))

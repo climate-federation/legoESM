@@ -77,6 +77,12 @@ _MOST_ONLY_AXES = ("thermo_convention", "stability_scheme", "unstable_scheme", "
 # The |zeta| cap width is read by the MOST solver AND by the CESM
 # (large_yeager_cesm) solver on both sides.
 _ZETA_CAP_AXIS = "most_zeta_cap_width"
+# Read only by the Large-Yeager (AeroBulk TURB_NCAR) solver, on both sides:
+# compared when the atmosphere runs large_yeager.  The ocean-only forcing
+# widths (core.bulk_flux.NCAR_OCEAN_*) differ from the shared ones, so a
+# coupled tile built from an ocean-only config would split the interface.
+_LY_ONLY_AXES = ("large_yeager_neutral_width", "large_yeager_dthv_width",
+                 "large_yeager_cd_cutoff_width")
 # Read only by the GFS unstable form: compared only when a side selects it.
 _GFS_ONLY_AXES = ("gfs_unstable_join_width",)
 
@@ -186,6 +192,8 @@ def validate_air_sea_consistency(atm_config, coupler_config) -> None:
         axes.append(_ZETA_CAP_AXIS)
     if atm_scheme in _ATM_MOST_SCHEMES:
         axes += list(_MOST_ONLY_AXES)
+        if atm_scheme == "large_yeager":
+            axes += list(_LY_ONLY_AXES)
         if "gfs" in (getattr(surf, "unstable_scheme", None),
                      getattr(effective, "unstable_scheme", None)):
             axes += list(_GFS_ONLY_AXES)

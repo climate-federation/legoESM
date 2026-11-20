@@ -21,7 +21,7 @@ from legoesm.core.field import Field
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.bulk_flux import (MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH,
-                                      NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH, apply_gustiness,
+                                      NCAR_DTHV_WIDTH, NCAR_NEUTRAL_WIDTH, apply_gustiness,
                                       ocean_surface_q_sat)
 from legoesm.ocean.eos import FreezingPointConfig, slab_freeze_point_K
 
@@ -105,10 +105,12 @@ class SimpleOceanConfig(NamedTuple):
     # smooth-switch widths (#2241): in-loop neutral Stanton switch half-width
     # in zeta_u, first-guess switch half-width in dthv [K], 33 m/s drag-cutoff
     # band [m/s]; 0.0 = AeroBulk's hard switch.  Read only by that scheme.
-    # Ocean defaults NCAR_OCEAN_* (0.03, 0.3 K), not the shared 1e-3 / 1e-2 K
-    # (user ruling 2026-11-19; see core.bulk_flux).
-    large_yeager_neutral_width: float = NCAR_OCEAN_NEUTRAL_WIDTH
-    large_yeager_dthv_width: float = NCAR_OCEAN_DTHV_WIDTH
+    # Shared defaults (1e-3, 1e-2 K), as the atmosphere's: this flux and the
+    # atmosphere's own are computed independently on one interface, so they
+    # must match (air_sea_consistency gate).  Ocean-only forcing sets the
+    # ocean widths NCAR_OCEAN_* explicitly (run_omip, OceanBench).
+    large_yeager_neutral_width: float = NCAR_NEUTRAL_WIDTH
+    large_yeager_dthv_width: float = NCAR_DTHV_WIDTH
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
     # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
