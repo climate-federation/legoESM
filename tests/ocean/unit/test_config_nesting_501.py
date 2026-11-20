@@ -279,13 +279,14 @@ def test_replace_flat_distributes_grouped_overrides():
 # ------------------------------------------------------------- PolarFilterConfig
 
 _PF = ("use_polar_filter", "polar_filter_cutoff_lat_deg",
-       "polar_filter_max_wave_speed", "polar_filter_safety_factor")
+       "polar_filter_max_wave_speed", "polar_filter_safety_factor",
+       "polar_filter_tracers")
 
 
 def test_polar_filter_is_nested_not_flat():
     top = set(LatLonCGridOceanConfig._fields)
     assert "polar_filter" in top
-    assert len(PolarFilterConfig._fields) == 4
+    assert len(PolarFilterConfig._fields) == len(_PF)
     for f in _PF:
         assert f not in top and f in PolarFilterConfig._fields
     assert isinstance(LatLonCGridOceanConfig().polar_filter, PolarFilterConfig)
