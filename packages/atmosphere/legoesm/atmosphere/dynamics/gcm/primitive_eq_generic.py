@@ -203,6 +203,8 @@ def primitive_equation_tendencies(
     if q_v is not None and (not as83 or ops.cell_area is None):
         raise ValueError("virtual temperature in the dynamics needs an AS vertical "
                          "form and ops.cell_area (wired on MPAS only)")
+    if q_v is not None and q_v.shape != T.shape:
+        raise ValueError(f"q_v shape {q_v.shape} != T shape {T.shape}")
     gops = ops.grid_ops
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
     if hybrid:
@@ -892,8 +894,6 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
             raise ValueError("virtual_temperature=True needs a q_v tracer")
         _q = state.tracers["q_v"]
         q_v = _q.data if hasattr(_q, "data") else _q
-        if q_v.shape != state.T.data.shape:
-            raise ValueError(f"q_v shape {q_v.shape} != T shape {state.T.data.shape}")
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
         q_v=q_v)
