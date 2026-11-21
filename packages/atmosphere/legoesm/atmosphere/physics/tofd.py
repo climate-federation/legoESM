@@ -192,8 +192,10 @@ def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
         extra = {k: Field(data=x, name=k, dims=(state.T.dims if x.ndim == 2 else state.p_s.dims),
                           units=units[k]) for k, x in diag.items()}
         return HydrostaticTendencies(
-            du_dt=state.u.replace(data=de), dv_dt=None,
-            dT_dt=state.T.replace(data=heat),
-            dp_s_dt=state.p_s.replace(data=jnp.zeros_like(state.p_s.data)),
-            dphis_dt=state.phis.replace(data=jnp.zeros_like(state.phis.data)), **extra)
+            du_dt=state.u.replace(data=de, name="du_dt_tofd", units="m/s^2"), dv_dt=None,
+            dT_dt=state.T.replace(data=heat, name="dT_dt_tofd", units="K/s"),
+            dp_s_dt=state.p_s.replace(data=jnp.zeros_like(state.p_s.data),
+                                     name="dp_s_dt_tofd", units="Pa/s"),
+            dphis_dt=state.phis.replace(data=jnp.zeros_like(state.phis.data),
+                                      name="dphis_dt_tofd", units="m^2/s^3"), **extra)
     return physics

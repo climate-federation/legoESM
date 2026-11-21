@@ -102,3 +102,11 @@ on D1/D4/D5, NO on D2/D3, subsequently resolved in final PASS. D6–D8: author
 YES, independent Codex reviewers YES, GLM final source review approves the
 result (no separate numerical ballot claimed). Full choices and gates are in
 PREREG.md. **UNASKED choices: none.**
+
+Final metadata check, Slurm 29172062: **22 TOFD tests passed** again. The four
+main tendency Fields now carry derivative units (m/s^2, K/s, Pa/s, m^2/s^3)
+instead of inheriting state units. Independent review PASS; array expressions
+unchanged. Committed-code offline Slurm 29172044 passed both final schema/land
+controls and reproduced every value above with a clean tracked-tree stamp.
+The final-HEAD rerun overwrites the same `impl/offline_receipt.json` so its
+implementation commit identifies the final source, including this metadata fix.
