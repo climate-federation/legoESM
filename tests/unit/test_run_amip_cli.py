@@ -1142,6 +1142,34 @@ def test_sea_ice_flux_split_flag_flows_to_config():
         assert cfg.sea_ice_flux_split is want
 
 
+def test_dynamics_virtual_temperature_flag_flows_to_config():
+    """--dynamics-virtual-temperature round-trip; unset = off."""
+    parser = build_arg_parser()
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_default.dycore.dynamics_virtual_temperature is False
+    for flag, want in (("--dynamics-virtual-temperature", True),
+                       ("--no-dynamics-virtual-temperature", False)):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", flag]), parser))
+        assert cfg.dycore.dynamics_virtual_temperature is want
+
+
+def test_dynamics_virtual_temperature_refusals():
+    """validate_strict refuses the switch off MPAS/as83 and on distributed runs."""
+    import pytest
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--dynamics-virtual-temperature"]), parser))
+    with pytest.raises(ValueError, match="dynamics_virtual_temperature=True is wired"):
+        cfg.validate_strict()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--grid-type", "voronoi", "--discretization", "mpas",
+        "--vertical-form", "as83", "--dynamics-virtual-temperature"]), parser))
+    with pytest.raises(ValueError, match="single-device only"):
+        cfg._replace(distributed=True).validate_strict()
+
+
 def test_land_surface_scheme_validate_strict_rejects_unknown():
     """validate_strict() rejects an unknown surface scheme (dispatch hardening —
     a typo must fail early, not silently fall through in model_driver)."""

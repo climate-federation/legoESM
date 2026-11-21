@@ -1130,6 +1130,7 @@ def create_atmosphere_dycore(
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
             vertical_form=resolve_vertical_form(config),
+            virtual_temperature=bool(dc.dynamics_virtual_temperature),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The

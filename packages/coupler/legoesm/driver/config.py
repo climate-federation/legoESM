@@ -540,6 +540,10 @@ class DycoreConfig(NamedTuple):
     # carries its own SpectralPEConfig.frictional_heating, default on).
     # Appended at the tuple END (positional ABI).
     latlon_frictional_heating: bool = True
+    # Vapour buoyancy in the MPAS AS83 dynamics: virtual theta in the
+    # geopotential and PGF plus the matching moist pressure work (energy
+    # closes with dry c_p).  False = dry dynamics.  MPAS + as83* only.
+    dynamics_virtual_temperature: bool = False
 
 
 class EvaluationConfig(NamedTuple):
@@ -4994,6 +4998,19 @@ class ExperimentConfig(NamedTuple):
             width = getattr(d, name)
             if not math.isfinite(width) or width < 0.0:
                 errors.append(f"dycore.{name} must be finite and nonnegative")
+        if d.dynamics_virtual_temperature:
+            from legoesm.driver.component_factory import resolve_vertical_form
+            if (driver_solver_name(self) != "mpas_primitive_equations"
+                    or not resolve_vertical_form(self).startswith("as83")):
+                errors.append(
+                    "dycore.dynamics_virtual_temperature=True is wired into the MPAS "
+                    "hydrostatic dycore with an as83 vertical form only; elsewhere "
+                    "it would be silently inert.")
+            if self.distributed:
+                errors.append(
+                    "dycore.dynamics_virtual_temperature=True is single-device only: "
+                    "its moist work term reads one halo ring deeper than the dry core "
+                    "and has no multi-rank parity test yet.")
         if d.mpas_vert_advection_scheme not in _vert_adv_options:
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "

@@ -116,6 +116,9 @@ class PEOperators(NamedTuple):
     p_ceil: float
     vertical_form: str
     face_pairs: Callable[[jax.Array], tuple]      # cell -> ((f1, f2) per face family)
+    # Cell areas [m2], the weights of the global sums whose adjoint gives the
+    # moist work term (virtual temperature); None -> that option is refused.
+    cell_area: Any = None
 
 
 VERTICAL_FORMS = ("as83", "as83_logmean", "sb81_theta", "legacy")
@@ -171,10 +174,19 @@ def vertical_momentum_advection(vel: jax.Array, vv_face: jax.Array, ps_face: jax
 
 def primitive_equation_tendencies(
     T: jax.Array, vel: Edge, p_s: jax.Array, phis: jax.Array,
-    sigma_coord: Any, ops: PEOperators,
+    sigma_coord: Any, ops: PEOperators, q_v: jax.Array | None = None,
 ) -> tuple[Edge, jax.Array, jax.Array, Any, Ctx]:
     """``(dvel, dT, dp_s, tracer_tends, ctx)`` for any grid; ``vel`` is a tuple of
-    face families with the level axis last."""
+    face families with the level axis last.
+
+    ``q_v`` (specific humidity, AS forms only) adds vapour buoyancy: the
+    geopotential and the PGF use ``theta_v = theta (1 + (1/eps - 1) q_v)``
+    while the prognostic dry-theta transport is unchanged, and the moist
+    pressure work ``Q = (theta_v - theta) Dpi/Dt`` is added to dT with
+    ``Dpi/Dt`` the adjoint (area-weighted gradient) of the dry theta-work
+    map, so the dry AS83 energy identity applied to ``theta_v`` closes the
+    total energy (dry c_p, the fixer's invariant) to round-off.  ``None``
+    is the dry core, unchanged."""
     R_d, kappa = constants.R_d, constants.kappa
     hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     _check_vertical_form(ops.vertical_form)
@@ -188,6 +200,9 @@ def primitive_equation_tendencies(
     vert_scheme = ops.vert_scheme
     if vert_scheme == "auto":   # the lat-lon default, resolved on the coordinate
         vert_scheme = resolve_latlon_vert_scheme(vert_scheme, ops.vertical_form, hybrid)
+    if q_v is not None and (not as83 or ops.cell_area is None):
+        raise ValueError("virtual temperature in the dynamics needs an AS vertical "
+                         "form and ops.cell_area (wired on MPAS only)")
     gops = ops.grid_ops
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
     if hybrid:
@@ -197,7 +212,12 @@ def primitive_equation_tendencies(
             P_half, pi, dpi_dps = as83_layer_exner(sigma_coord, p_s)
             theta = T / pi
             theta_half = as83_interface_theta(theta, P_half, pi)
-            Phi = as83_geopotential(theta, theta_half, P_half, pi, phis)
+            # Hydrostatic/PGF scalar: virtual theta with vapour, else theta.
+            d_theta_v = None if q_v is None else theta * (
+                (1.0 / constants.epsilon - 1.0) * q_v)
+            theta_h = theta if q_v is None else theta + d_theta_v
+            Phi = as83_geopotential(theta_h, as83_interface_theta(theta_h, P_half, pi)
+                                    if q_v is not None else theta_half, P_half, pi, phis)
             L = pi
         else:
             Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
@@ -216,14 +236,16 @@ def primitive_equation_tendencies(
     dL = tuple(g[..., nlev:] for g in grads)
     T_face = ops.to_face(T)
     if as83:
-        if ops.vertical_form == "as83_logmean":
-            theta_f = tuple(
-                as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
-                for (t1, t2), (p1, p2) in zip(ops.face_pairs(theta), ops.face_pairs(pi)))
-        else:
-            theta_f = ops.to_face(theta)
+        def face_theta(th):
+            if ops.vertical_form == "as83_logmean":
+                return tuple(
+                    as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
+                    for (t1, t2), (p1, p2) in zip(ops.face_pairs(th), ops.face_pairs(pi)))
+            return ops.to_face(th)
+        theta_f = face_theta(theta)
+        theta_hf = theta_f if q_v is None else face_theta(theta_h)
     # PGF coefficient on faces: R_d T_f (ln p form) or c_p theta_f (Exner form)
-    pgf_coef = (tuple(constants.c_pd * f for f in theta_f) if as83
+    pgf_coef = (tuple(constants.c_pd * f for f in theta_hf) if as83
                 else tuple(R_d * f for f in T_face))
     dvel = tuple(-(db + c * dl) for db, c, dl in zip(dB, pgf_coef, dL))
 
@@ -273,11 +295,27 @@ def primitive_equation_tendencies(
     div_u = gops.divergence(*vel)
     ctx["div_u"] = div_u
     if as83:   # mass-weighted theta transport, same face theta as the PGF
+        def theta_work(th, th_f, th_half):   # dp * dT(th), the dry adiabatic T tendency
+            fl = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, th_f)))
+            return (pi * (-fl + th * div_dp) + pi * as83_vertical_theta_flux(th, th_half, vv)
+                    + dp * th * dpi_dps * dps[..., None])
         flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_f)))
         horiz_T = pi * (-flux + theta * div_dp) / dp
         vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
         conv_ps = theta * dpi_dps * dps[..., None]
         conv_vgl = jnp.zeros_like(T)
+        if q_v is not None:
+            # w(th) = theta_work + pi th ddp/dt is linear in th; sum(area w) is the
+            # enthalpy change it implies, and its gradient G is area*dp*Dpi/Dt.
+            ddp_dt = sigma_coord.dB.astype(dp.dtype) * dps[..., None]
+
+            def w(th):
+                return theta_work(th, face_theta(th), as83_interface_theta(th, P_half, pi)) \
+                    + pi * th * ddp_dt
+            _, vjp = jax.vjp(w, jnp.zeros_like(theta))
+            area = jnp.asarray(ops.cell_area, dp.dtype)[..., None]
+            (G,) = vjp(jnp.broadcast_to(area, theta.shape))
+            conv_vgl = d_theta_v * G / (area * dp)
     else:
         if ops.horizontal_T is None:
             horiz_T = -gops.divergence(*(tf * v for tf, v in zip(T_face, vel))) + T * div_u
@@ -813,7 +851,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         lambda vel: kinetic_energy_cell_3d(vel[0], mesh),
         vorticity_term, v_dot_grad_L, None, dissipation, tracer_fn, ps_post,
         lambda dvel: dvel, scheme, config.p_floor, config.p_ceil,
-        vertical_form, lambda f: ((f[c1], f[c2]),))
+        vertical_form, lambda f: ((f[c1], f[c2]),),
+        cell_area=mesh.areaCell)
 
 
 def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = None,
@@ -833,6 +872,9 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
     if config is None:
         config = MPASPrimitiveEquationConfig()
     vertical_form = _resolve_form(vertical_form, config)
+    if config.virtual_temperature and not vertical_form.startswith("as83"):
+        raise ValueError("virtual_temperature=True is implemented for the AS83 "
+                         f"forms only, not vertical_form={vertical_form!r}")
     if vertical_form == "legacy":
         return mpas_legacy_pe_tendencies(
             state, mesh, sigma_coord, config, physics_tendency, dt,
@@ -844,8 +886,17 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
                          "diagnostics (legacy only)")
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
                             fence_pv_flux=fence_pv_flux)
+    q_v = None
+    if config.virtual_temperature:
+        if state.tracers is None or "q_v" not in state.tracers:
+            raise ValueError("virtual_temperature=True needs a q_v tracer")
+        _q = state.tracers["q_v"]
+        q_v = _q.data if hasattr(_q, "data") else _q
+        if q_v.shape != state.T.data.shape:
+            raise ValueError(f"q_v shape {q_v.shape} != T shape {state.T.data.shape}")
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
-        state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops)
+        state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
+        q_v=q_v)
     return MPASHydrostaticTendencies(
         du_dt=Field(data=du, name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=dT, name="dT_dt", dims=("nCells", "nlev"), units="K/s"),
