@@ -1096,3 +1096,48 @@ def test_virtual_T_refusals():
     with pytest.raises(ValueError, match="AS83"):
         g.mpas_pe_tendencies(s, mesh, coord, cfg._replace(virtual_temperature=True),
                              vertical_form="sb81_theta")
+
+
+@pytest.mark.parametrize("n_ranks", [2, 4])
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_virtual_T_work_term_on_rank_local_mesh(form, n_ranks):
+    """The moist work term (an adjoint) computed on each rank's local mesh
+    (production halo depth 2) equals the global one on owned cells to
+    round-off; corrupting the halo surface pressure changes it on owned boundary cells
+    (so the comparison exercises the partition boundary); and the dry path
+    (no work term) fails the comparison (planted missing-work control)."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
+    from legoesm.parallel.voronoi_partition import (
+        build_local_mesh, partition_cells_geometric, partition_voronoi_mesh, scatter_to_local)
+    *_, (mesh, cfg, _) = _jw_case("mpas", form)
+    ops, T, vel, p_s, phis, area, coord, q = _humid_case(form)
+
+    def work(o, T_, u_, ps_, ph_, q_):
+        _, dT, _, _, ctx = g.primitive_equation_tendencies(T_, (u_,), ps_, ph_, coord, o, q_v=q_)
+        return ctx["terms"]["conv_vgl"], dT
+    Qg, dTg = work(ops, T, vel[0], p_s, phis, q)
+    scale = float(jnp.abs(Qg).max())
+    assert scale > 0.0
+    owner = partition_cells_geometric(mesh, n_ranks)
+    worst = worst_halo = worst_dry = 0.0
+    for rank in range(n_ranks):
+        part = partition_voronoi_mesh(mesh, n_ranks, rank, halo_depth=2, cell_owner=owner)
+        assert part.n_owned_cells < part.n_local_cells < mesh.nCells
+        lm = build_local_mesh(mesh, part)
+        lo = g.mpas_pe_operators(lm, cfg, None, 600.0, vertical_form=form)
+        c = lambda f: scatter_to_local(f, part, "cell")
+        no, gi = part.n_owned_cells, np.asarray(part.local_cells[:part.n_owned_cells])
+        Tl, ul = c(T), scatter_to_local(vel[0], part, "edge")
+        Ql, dTl = work(lo, Tl, ul, c(p_s), c(phis), c(q))
+        worst = max(worst, float(jnp.abs(Ql[:no] - Qg[gi]).max()) / scale)
+        psh = c(p_s).at[no:].add(100.0)       # corrupt halo pressure (Dpi/Dt reads it)
+        Qh, _ = work(lo, Tl, ul, psh, c(phis), c(q))
+        worst_halo = max(worst_halo, float(jnp.abs(Qh[:no] - Qg[gi]).max()) / scale)
+        _, dTd = g.primitive_equation_tendencies(Tl, (ul,), c(p_s), c(phis), coord, lo)[:2]
+        worst_dry = max(worst_dry, float(jnp.abs(dTd[:no] - dTg[gi]).max())
+                        / float(jnp.abs(dTg).max()))
+    print(f"\nwork term local vs global {form} {n_ranks} ranks: {worst:.2e}; "
+          f"halo corrupted {worst_halo:.2e}; dry path vs moist global dT {worst_dry:.2e}")
+    assert worst < 1e-10
+    assert worst_halo > 1e-6
+    assert worst_dry > 1e-6

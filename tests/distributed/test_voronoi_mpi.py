@@ -587,9 +587,9 @@ class TestTOFD:
 
 
 class TestVirtualTemperature:
-    """Vapour buoyancy in the AS83 core (its moist work term is an adjoint
-    reading one halo ring deeper than the dry core): the production MPI
-    route on N ranks reproduces the serial step, moist, hybrid."""
+    """Vapour buoyancy in the AS83 core on the production MPI route: over three
+    steps, the MPI virtual-T EFFECT (switch on minus off) matches the serial
+    effect to 1 % of its size, and the states match serial."""
 
     @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
     def test_step_matches_serial(self, mesh, form):
@@ -598,21 +598,31 @@ class TestVirtualTemperature:
         from legoesm.parallel.voronoi_partition import partition_cells_geometric
         rank, n_ranks = _get_mpi_info()
         sig = standard_hybrid_levels(NLEV)
-        cfg = MPASPrimitiveEquationConfig(nu_del4=0.0, nu_del4_ps=0.0, fix_mass=True,
-                                          time_integrator="ssp_rk3", vertical_form=form,
-                                          virtual_temperature=True)
         layout = make_voronoi_partition_layout(
             mesh, rank, n_ranks, cell_owner=partition_cells_geometric(mesh, n_ranks))
         g0 = baroclinic_wave_init_mpas(mesh, sig, perturbed=True, moist=True)
-        model = MPASPrimitiveEquationModel(mesh, sig, cfg)
-        serial = model.step(g0, DT)
-        dry = MPASPrimitiveEquationModel(mesh, sig, cfg._replace(virtual_temperature=False)).step(g0, DT)
-        out = gather_state_voronoi(
-            make_voronoi_mpi_step(model, layout, sig, cfg)(scatter_state_voronoi(g0, layout.partition), DT),
-            layout.partition)
+
+        def run(vt):
+            cfg = MPASPrimitiveEquationConfig(nu_del4=0.0, nu_del4_ps=0.0, fix_mass=True,
+                                              time_integrator="ssp_rk3", vertical_form=form,
+                                              virtual_temperature=vt)
+            model = MPASPrimitiveEquationModel(mesh, sig, cfg)
+            step = make_voronoi_mpi_step(model, layout, sig, cfg)
+            s, loc = g0, scatter_state_voronoi(g0, layout.partition)
+            for _ in range(3):
+                s, loc = model.step(s, DT), step(loc, DT)
+            return s, gather_state_voronoi(loc, layout.partition)
+        ser1, mpi1 = run(True)
+        ser0, mpi0 = run(False)
         if rank == 0:
-            assert float(np.max(np.abs(np.asarray(serial.T.data) - np.asarray(dry.T.data)))) > 1e-8
             for f in ("T", "u", "p_s"):
-                np.testing.assert_allclose(getattr(out, f).data, getattr(serial, f).data,
+                np.testing.assert_allclose(getattr(mpi1, f).data, getattr(ser1, f).data,
                                            rtol=1e-8, atol=1e-8,
                                            err_msg=f"virtual T {form}: MPI {f} vs serial")
+                eff_s = np.asarray(getattr(ser1, f).data) - np.asarray(getattr(ser0, f).data)
+                eff_m = np.asarray(getattr(mpi1, f).data) - np.asarray(getattr(mpi0, f).data)
+                size = float(np.abs(eff_s).max())
+                print(f"virtual T {form} {n_ranks} ranks {f}: effect {size:.3e}, "
+                      f"MPI-serial effect gap {float(np.abs(eff_m - eff_s).max()):.3e}")
+                assert size > 1e-6, f"{f}: virtual-T effect too small to test"
+                assert float(np.abs(eff_m - eff_s).max()) < 0.01 * size
