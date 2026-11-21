@@ -1920,10 +1920,10 @@ class PolarFilterConfig(NamedTuple):
     # tracer advection, and filtering T/S across coastlines created new local
     # extrema (+4 degC at 60N, WB 1deg, dt 1800 s).
     polar_filter_tracers: bool = True
-    # Also filter sea level (default on, as before this field existed).  NOT
-    # conserving: moving sea level between columns while T/S stay put changes
-    # heat and salt content (measured -2.39 W/m2, +2.98e-6 psu m/s per
-    # application, 1-degree model).  Off keeps volume, heat and salt untouched.
+    # Also filter sea level (default on, as before this field existed).  Row
+    # volume is kept, and T/S are rescaled by the old/new layer thickness so
+    # heat and salt content are kept too (without that, -2.39 W/m2 and
+    # +2.98e-6 psu m/s per application, 1-degree model).
     polar_filter_eta: bool = True
 
 

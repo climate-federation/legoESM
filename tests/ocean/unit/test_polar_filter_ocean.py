@@ -270,8 +270,9 @@ def test_eta_filtered_by_default_and_switch_turns_it_off():
     np.testing.assert_allclose(out1, np.where(wet > 0, f, eta1), rtol=0, atol=1e-13)
 
 
+@pytest.mark.parametrize("eta_on", [False, True])
 @pytest.mark.parametrize("tracers", [False, True])
-def test_filter_conserves_volume_heat_and_salt(tracers):
+def test_filter_conserves_volume_heat_and_salt(tracers, eta_on):
     """Budget: one filter application leaves sum(area*eta), sum(area*h*T) and
     sum(area*h*S) unchanged (in - out - d(storage) = 0, nothing in or out), on a
     grid with land, unequal partial bottom cells, non-uniform T/S and a rough sea
@@ -310,7 +311,7 @@ def test_filter_conserves_volume_heat_and_salt(tracers):
         barotropic_solver="implicit_cn", implicit_vertical_mixing=True,
         enable_runtime_checks=False, use_polar_filter=True,
         polar_filter_cutoff_lat_deg=60.0, polar_filter_tracers=tracers,
-        polar_filter_eta=False))
+        polar_filter_eta=eta_on))
     area = np.asarray(grid.area_T) * land
 
     def totals(st):
@@ -322,7 +323,9 @@ def test_filter_conserves_volume_heat_and_salt(tracers):
     out = model._apply_polar_filter(s, 1800.0)
     assert not np.array_equal(np.asarray(out.u.data), np.asarray(s.u.data))   # it filtered
     wet3 = np.broadcast_to(wet, s.T.data.shape)          # ocean cells only: polarity check
-    assert np.array_equal(np.asarray(out.T.data)[wet3], np.asarray(s.T.data)[wet3]) != tracers
+    assert np.array_equal(np.asarray(out.T.data)[wet3], np.asarray(s.T.data)[wet3]) != (
+        tracers or eta_on)
+    assert np.array_equal(np.asarray(out.eta.data), np.asarray(s.eta.data)) != eta_on
     t0, t1 = totals(s), totals(out)
     scale = np.array([np.abs(np.asarray(s.eta.data) * area).sum(), abs(t0[1]), abs(t0[2])])
     assert np.all(np.abs(t1 - t0) <= 1e-12 * scale), (t1 - t0) / scale

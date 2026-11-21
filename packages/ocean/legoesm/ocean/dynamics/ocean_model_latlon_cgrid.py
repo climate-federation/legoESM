@@ -16252,9 +16252,9 @@ class LatLonCGridOceanModel:
         mean, so we add back the per-latitude ocean-mean deficit, restoring the
         exact per-latitude WET-CELL zonal MEAN.  For ``u`` it preserves the
         zonal-mean flow (no spurious net zonal current).  ``eta``
-        (``polar_filter_eta``, default on) keeps each row's volume, but moves water
-        between columns while T/S stay put, so heat and salt content change; off,
-        volume, heat and salt are untouched by the filter.  For ``T``/``S``
+        (``polar_filter_eta``, default on) keeps each row's volume; T and S are
+        then rescaled by the old/new layer thickness so every cell keeps its heat
+        and salt content.  For ``T``/``S``
         (``polar_filter_tracers``) the restored mean is weighted by ``area_T * h``
         (live layer thickness, partial cells and z* included), so the per-row,
         per-level heat and salt content ``sum(area * h * T)`` is conserved to
@@ -16337,11 +16337,14 @@ class LatLonCGridOceanModel:
         u_mask = state.u_mask.data     # (n_lat, n_lon+1)
         v_mask = state.v_mask.data     # (n_lat+1, n_lon)
 
+        _z = self.z_coord if z_coord is None else z_coord  # SPMD band override
+
+        def _thickness(eta):
+            return compute_layer_thickness(eta, state.H_bathy.data, _z,
+                                           min_water_column_m=cfg.min_water_column_m)
+
         if cfg.polar_filter.polar_filter_tracers:
-            h = compute_layer_thickness(
-                state.eta.data, state.H_bathy.data,
-                self.z_coord if z_coord is None else z_coord,  # SPMD band override
-                min_water_column_m=cfg.min_water_column_m)
+            h = _thickness(state.eta.data)
             w_ts = jnp.asarray(_grid.area_T)[..., None] * h
             T = _masked_filter_3d(state.T.data, land, mask_c, w_ts)
             S = _masked_filter_3d(state.S.data, land, mask_c, w_ts)
@@ -16367,13 +16370,17 @@ class LatLonCGridOceanModel:
         # filter the n_lon-wide interior with the cell mask, then re-append col 0.
         u_int = _masked_filter_3d(state.u.data[:, :-1], u_mask[:, :-1], mask_c)
         u = jnp.concatenate([u_int, u_int[:, 0:1]], axis=1)
-        # eta (polar_filter_eta): moving sea level between columns while T and S
-        # stay put changes sum(area * h * T) and sum(area * h * S) (measured on
-        # the 1-degree model: -2.39 W/m2 and +2.98e-6 psu m/s in one application).
-        # The restored row mean is the unweighted wet mean: cell area is constant
-        # along a row, so row volume is conserved.
+        # eta (polar_filter_eta): the restored row mean is the unweighted wet mean;
+        # cell area is constant along a row, so row volume is conserved.  The new
+        # eta changes every cell's layer thickness h, so T and S are rescaled by
+        # h_old / h_new: each cell keeps its heat and salt content h * T, h * S.
+        # Without it a pass changed them by -2.39 W/m2 and +2.98e-6 psu m/s
+        # (1-degree model) wherever T/S vary along a row.
         if cfg.polar_filter.polar_filter_eta:
             eta = _masked_filter_3d(state.eta.data[..., None], land, mask_c)[..., 0]
+            h_old, h_new = _thickness(state.eta.data), _thickness(eta)
+            ratio = jnp.where(h_new > 0.0, h_old / jnp.where(h_new > 0.0, h_new, 1.0), 1.0)
+            T, S = T * ratio, S * ratio
             state = state._replace(eta=state.eta.replace(data=eta))
 
         return state._replace(

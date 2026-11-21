@@ -1212,7 +1212,7 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--polar-filter-eta", action=argparse.BooleanOptionalAction,
                    default=True,
                    help=("Apply the lat-lon Fourier polar filter to sea level "
-                         "(default on; not heat/salt conserving).  "
+                         "(default on; volume, heat and salt kept).  "
                          "--no-polar-filter-eta leaves sea level unfiltered."))
     p.add_argument("--implicit-vertical-mixing", action="store_true",
                    dest="implicit_vertical_mixing",
