@@ -1156,7 +1156,9 @@ def test_dynamics_virtual_temperature_flag_flows_to_config():
 
 
 def test_dynamics_virtual_temperature_refusals():
-    """validate_strict refuses the switch off MPAS/as83 and on distributed runs."""
+    """validate_strict refuses the switch off MPAS/as83 and accepts it there,
+    distributed included (MPI/native parity: tests/distributed/test_voronoi_mpi.py,
+    tests/parallel/test_mpas_atm_native_step.py)."""
     import pytest
     parser = build_arg_parser()
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([
@@ -1166,8 +1168,11 @@ def test_dynamics_virtual_temperature_refusals():
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--grid-type", "voronoi", "--discretization", "mpas",
         "--vertical-form", "as83", "--dynamics-virtual-temperature"]), parser))
-    with pytest.raises(ValueError, match="single-device only"):
-        cfg._replace(distributed=True).validate_strict()
+    for c in (cfg, cfg._replace(distributed=True)):
+        try:
+            c.validate_strict()
+        except ValueError as e:
+            assert "dynamics_virtual_temperature" not in str(e), e
 
 
 def test_land_surface_scheme_validate_strict_rejects_unknown():

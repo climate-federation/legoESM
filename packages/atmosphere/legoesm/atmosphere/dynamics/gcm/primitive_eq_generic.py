@@ -314,9 +314,10 @@ def primitive_equation_tendencies(
             def w(th):
                 return theta_work(th, face_theta(th), as83_interface_theta(th, P_half, pi)) \
                     + pi * th * ddp_dt
-            _, vjp = jax.vjp(w, jnp.zeros_like(theta))
-            area = jnp.asarray(ops.cell_area, dp.dtype)[..., None]
-            (G,) = vjp(jnp.broadcast_to(area, theta.shape))
+            w0, vjp = jax.vjp(w, jnp.zeros_like(theta))
+            # mesh areas may be stored fp32; the cotangent takes w's dtype
+            area = jnp.asarray(ops.cell_area, w0.dtype)[..., None]
+            (G,) = vjp(jnp.broadcast_to(area, w0.shape))
             conv_vgl = d_theta_v * G / (area * dp)
     else:
         if ops.horizontal_T is None:

@@ -5006,11 +5006,6 @@ class ExperimentConfig(NamedTuple):
                     "dycore.dynamics_virtual_temperature=True is wired into the MPAS "
                     "hydrostatic dycore with an as83 vertical form only; elsewhere "
                     "it would be silently inert.")
-            if self.distributed:
-                errors.append(
-                    "dycore.dynamics_virtual_temperature=True is single-device only: "
-                    "its moist work term reads one halo ring deeper than the dry core "
-                    "and has no multi-rank parity test yet.")
         if d.mpas_vert_advection_scheme not in _vert_adv_options:
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "

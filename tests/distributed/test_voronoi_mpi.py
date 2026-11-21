@@ -584,3 +584,35 @@ class TestTOFD:
                 if key in ('T','u'):
                     assert size>1e-6
                     assert gap<.01*size
+
+
+class TestVirtualTemperature:
+    """Vapour buoyancy in the AS83 core (its moist work term is an adjoint
+    reading one halo ring deeper than the dry core): the production MPI
+    route on N ranks reproduces the serial step, moist, hybrid."""
+
+    @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+    def test_step_matches_serial(self, mesh, form):
+        _skip_if_no_mpi()
+        from legoesm.grids.vertical import standard_hybrid_levels
+        from legoesm.parallel.voronoi_partition import partition_cells_geometric
+        rank, n_ranks = _get_mpi_info()
+        sig = standard_hybrid_levels(NLEV)
+        cfg = MPASPrimitiveEquationConfig(nu_del4=0.0, nu_del4_ps=0.0, fix_mass=True,
+                                          time_integrator="ssp_rk3", vertical_form=form,
+                                          virtual_temperature=True)
+        layout = make_voronoi_partition_layout(
+            mesh, rank, n_ranks, cell_owner=partition_cells_geometric(mesh, n_ranks))
+        g0 = baroclinic_wave_init_mpas(mesh, sig, perturbed=True, moist=True)
+        model = MPASPrimitiveEquationModel(mesh, sig, cfg)
+        serial = model.step(g0, DT)
+        dry = MPASPrimitiveEquationModel(mesh, sig, cfg._replace(virtual_temperature=False)).step(g0, DT)
+        out = gather_state_voronoi(
+            make_voronoi_mpi_step(model, layout, sig, cfg)(scatter_state_voronoi(g0, layout.partition), DT),
+            layout.partition)
+        if rank == 0:
+            assert float(np.max(np.abs(np.asarray(serial.T.data) - np.asarray(dry.T.data)))) > 1e-8
+            for f in ("T", "u", "p_s"):
+                np.testing.assert_allclose(getattr(out, f).data, getattr(serial, f).data,
+                                           rtol=1e-8, atol=1e-8,
+                                           err_msg=f"virtual T {form}: MPI {f} vs serial")
