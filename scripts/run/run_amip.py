@@ -1872,6 +1872,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Bechtold fields may differ from their defaults. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
+    parser.add_argument("--tofd-beljaars", action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.tofd_beljaars,
+                        help="CAM6 Beljaars form drag (default off)")
+    parser.add_argument("--tofd-sgh30-file", default="",
+                        help="Separate checksummed SGH30 MPAS asset")
+    parser.add_argument("--tofd-sgh30-sha256", default="")
+    parser.add_argument("--tofd-wind-width-ms", type=float,
+                        default=_EXPERIMENT_DEFAULTS.tofd.wind_width_ms)
     parser.add_argument("--ifs-methox",
                         dest="ifs_methox",
                         action=argparse.BooleanOptionalAction,
@@ -3327,7 +3335,7 @@ DRY_RUN_CONFIG_INPUTS = (
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
     "topography", "land_mask_path", "geography", "albedo_land_path",
-    "subgrid_orography_path", "land_ic_path", "clm_surfdata_path",
+    "subgrid_orography_path", "tofd_sgh30_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
 )
@@ -3710,6 +3718,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_land_path=args.albedo_land_file,
         albedo_land_month=args.albedo_land_month,
         subgrid_orography_path=args.subgrid_orography_file,
+        tofd_beljaars=args.tofd_beljaars,
+        tofd_sgh30_path=args.tofd_sgh30_file,
+        tofd_sgh30_sha256=args.tofd_sgh30_sha256,
+        tofd=_EXPERIMENT_DEFAULTS.tofd._replace(wind_width_ms=args.tofd_wind_width_ms),
         slab_land_active=args.slab_land_active,
         land_interface_flux=args.land_interface_flux,
         C_land=args.C_land,
