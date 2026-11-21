@@ -4711,7 +4711,7 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
         else:
             r_eff_u = config.bottom_drag.bottom_drag_r
             r_eff_v = config.bottom_drag.bottom_drag_r
-        if H_BBL > 0:
+        if is_active(H_BBL):
             # Distributed BBL drag (Killworth & Edwards 1999, MOM6 BBL_thick_min):
             # spread drag over a fixed Ekman thickness ``H_BBL`` near the
             # seafloor instead of applying ``r*u/h_partial_bot`` to a single
@@ -7062,8 +7062,8 @@ def _outside_shared_core(z_coord, config, kwargs=None) -> str | None:
         return f"pgf_scheme={config.pgf_scheme!r}"
     bd = config.bottom_drag
     if validate_bottom_drag_scheme(str(bd.bottom_drag_scheme)) != "legacy" or (
-            bd.bottom_drag_r > 0 and (bd.bottom_drag_bbl_thickness > 0
-                                      or bd.bottom_drag_bg_velocity > 0)):
+            is_active(bd.bottom_drag_r) and (is_active(bd.bottom_drag_bbl_thickness)
+                                             or is_active(bd.bottom_drag_bg_velocity))):
         return "bottom drag other than linear bottom-level drag"
     eke = getattr(config.gm_redi, "eke", None) if config.gm_redi is not None else None
     if eke is not None and getattr(eke, "source_kdiss_h", False):

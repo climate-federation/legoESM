@@ -49,6 +49,7 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.param_overrides import is_active
 from legoesm.ocean.dynamics.ocean_tendency_common import apply_sponge_tracer_relaxation
 from legoesm.ocean.physics.mixing import flux_divergence_zero_flux
 from legoesm.ocean.vertical import diagnose_w_from_flux_div
@@ -203,7 +204,7 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
     grad = ops.pgf_correction(grad, ctx)
     dvel = ops.momentum_terms(tuple(-g for g in grad), ctx)
     j_face = ops.cell_to_face(jacobian)
-    if c.bottom_drag_r > 0:
+    if is_active(c.bottom_drag_r):
         drag = bottom_drag(vel, j_face, ops.dz_ref[-1], c.bottom_drag_r, ops.face_masks_2d)
         dvel = tuple(d + b for d, b in zip(dvel, drag))
     dvel, extra = ops.finalize(dvel, ctx)
