@@ -28,6 +28,9 @@ import numpy as np
 
 NLEV, NLAT, NLON = 75, 180, 360
 LEVEL_TOL_M = 1.0
+# The store builder's horizontal remap; ``check_grid`` refuses any other (the earlier S2S block
+# remap sat 0.125 deg west and south of the centres it was stored at).
+REMAP = "legoesm.grids.regridding.conservative_regrid_latlon onto lat -89.5..89.5, lon 0..359"
 FIELDS = ("T", "S", "u", "v", "eta")
 
 
@@ -42,6 +45,18 @@ def check_levels(store, z_full_m) -> None:
         raise ValueError(f"model level centres differ from the ORAS5 store's by more than "
                          f"{LEVEL_TOL_M} m (max {np.abs(z - d).max() if z.shape == d.shape else 'n/a'};"
                          f" model {z.shape}, store {d.shape})")
+
+
+def check_grid(store, lat_c_deg, lon_c_deg) -> None:
+    """Refuse a store not remapped conservatively onto exactly these model cell centres."""
+    m = read_meta(store)
+    if m.get("remap") != REMAP:
+        raise ValueError(f"ORAS5 store {store} was remapped with {m.get('remap')!r}, not the "
+                         f"conservative remap onto the model centres; rebuild it")
+    for name, have, want in (("lat", m["lat_centres"], lat_c_deg), ("lon", m["lon_centres"], lon_c_deg)):
+        have, want = np.asarray(have, np.float64), np.asarray(want, np.float64)
+        if have.shape != want.shape or not np.allclose(have, want, rtol=0.0, atol=1e-6):
+            raise ValueError(f"ORAS5 store {name} centres differ from the model's")
 
 
 def load_day(store, date) -> np.ndarray:

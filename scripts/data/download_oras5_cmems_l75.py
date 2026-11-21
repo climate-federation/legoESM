@@ -5,16 +5,20 @@ One call = one month: eight ``copernicusmarine subset`` requests (one per variab
 into a transient raw directory, then one ``.npy`` per day on the model's tracer grid, then the raw
 month is deleted and a ``DONE`` marker is written once every day file of the month validates.
 
-Horizontal remap is the 14-depth S2S store's own ``_block_index``/``_remap`` (cos-lat weighted
-mean of the 0.25 deg points nearest each destination centre, NaN where no finite source),
-reused unchanged and pointed at the model's cell centres: lat -89.5..89.5 (S->N), lon 0..359.
+Horizontal remap: first-order conservative, NaN-aware
+(``legoesm.grids.regridding.conservative_regrid_latlon``: source-cell-area-weighted mean over
+the overlapping 0.25 deg cells, renormalised over the finite ones, NaN where none) onto the
+model's cell centres: lat -89.5..89.5 (S->N), lon 0..359.  The earlier S2S block remap averaged
+the four source points in [c - 0.5, c + 0.5) of each centre c, i.e. it placed each value 0.125
+deg west and south of the cell it was stored at; ``meta.json`` ``remap`` tells the two apart
+and the trainer refuses the old one.
 
 Day file: float32 (304, 180, 360) = thetao, so, uo, vo at 75 levels (variable axis slowest), then
 zos, mlotst, siconc, sithick.  NaN on land.  Velocities stay cell-centre means; C-grid faces are
 the loader's job.  ``meta.json`` in the store records depths, grid and channel names.
 
-Run inside the Copernicus client's venv (needs xarray + the ``copernicusmarine`` CLI):
-    python download_oras5_cmems_l75.py MONTH_INDEX --out DIR --raw DIR --s2s DIR
+Run with the repo's python (legoesm + xarray); ``--client`` is the ``copernicusmarine`` CLI:
+    python download_oras5_cmems_l75.py MONTH_INDEX --out DIR --raw DIR --client PATH
 MONTH_INDEX counts months from 1993-01.
 """
 import argparse
@@ -27,6 +31,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from legoesm.grids.regridding import conservative_regrid_latlon
+from legoesm.training.oras5_ocean import REMAP
 
 DATASET = "cmems_mod_glo_phy-all_my_0.25deg_P1D-m"
 MEMBER = "oras"
@@ -56,17 +62,29 @@ def fetch(var, start, end, raw, client):
     return out
 
 
-def day_stack(ds3, ds2, it, idx, w, remap):
+LAT_C = LAT0 + np.arange(NLAT, dtype=np.float64)
+LON_C = LON0 + np.arange(NLON, dtype=np.float64)
+
+
+def remap(x, src_lat, src_lon):
+    """``(..., lat, lon)`` native -> ``(..., 180, 360)`` on the model centres (conservative)."""
+    x = np.asarray(x, np.float64)
+    flat = np.moveaxis(x.reshape(-1, *x.shape[-2:]), 0, -1)          # (lat, lon, L)
+    out = conservative_regrid_latlon(flat, src_lat, src_lon, LAT_C, LON_C)
+    return np.moveaxis(out, -1, 0).reshape(*x.shape[:-2], NLAT, NLON)
+
+
+def day_stack(ds3, ds2, it, src_lat, src_lon):
     """One day of the raw month -> (304, 180, 360) float32 on the model grid."""
     out = []
     for v in VARS_3D:
         x = ds3[v][f"{v}_{MEMBER}"].isel(time=it).transpose("depth", "latitude", "longitude").values
         assert x.shape[0] == NLEV, (v, x.shape)
-        out.append(remap(x, idx, w, NLAT, NLON))
+        out.append(remap(x, src_lat, src_lon))
     for v in VARS_2D:
         x = ds2[v][f"{v}_{MEMBER}"].isel(time=it)
         x = x.isel(depth=0) if "depth" in x.dims else x
-        out.append(remap(x.transpose("latitude", "longitude").values, idx, w, NLAT, NLON)[None])
+        out.append(remap(x.transpose("latitude", "longitude").values, src_lat, src_lon)[None])
     a = np.concatenate(out, 0).astype(np.float32)
     assert a.shape == (NCHAN, NLAT, NLON), a.shape
     return a
@@ -87,19 +105,27 @@ def main(argv=None):
     p.add_argument("month", type=int)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--raw", required=True, type=Path)
-    p.add_argument("--s2s", required=True, type=Path, help="S2S_model checkout (s2s.cmems remap)")
     p.add_argument("--client", default="copernicusmarine")
     a = p.parse_args(argv)
 
     import pandas as pd
     import xarray as xr
-    sys.path.insert(0, str(a.s2s))
-    from s2s.cmems import _block_index, _remap
-
+    sha = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(__file__).parent),
+                          "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = bool(subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(__file__).parent),
+                                 "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
+    built_by = {"git_sha": sha, "git_dirty": dirty, "script": "scripts/data/download_oras5_cmems_l75.py",
+                "argv": list(sys.argv[1:] if argv is None else argv), "dataset": DATASET, "member": MEMBER}
     start, end = month_span(a.month)
     days = pd.date_range(start, end, freq="D")
     a.out.mkdir(parents=True, exist_ok=True)
     marker = a.out / "done" / f"{start[:7]}.DONE"
+    meta = a.out / "meta.json"
+    if meta.exists():
+        if json.loads(meta.read_text()).get("remap") != REMAP:
+            raise SystemExit(f"{a.out} was built with another remap; use a new --out")
+    elif any(a.out.glob("*.npy")):
+        raise SystemExit(f"{a.out} holds day files but no meta.json; use a new --out")
     if marker.exists():
         if (a.out / "meta.json").exists() and all(
                 done_ok(a.out / f"{t.date()}.npy") for t in days):
@@ -112,7 +138,6 @@ def main(argv=None):
     ds2 = {v: xr.open_dataset(fetch(v, start, end, raw, a.client)) for v in VARS_2D}
     d0 = ds3["thetao"]
     depths = [float(z) for z in d0.depth.values]
-    meta = a.out / "meta.json"
     if not meta.exists():
         tmp = meta.with_name(f"meta.{os.getpid()}.tmp")   # array tasks race here
         tmp.write_text(json.dumps({
@@ -120,7 +145,7 @@ def main(argv=None):
             "lat_centres": [LAT0 + j for j in range(NLAT)],
             "lon_centres": [LON0 + i for i in range(NLON)],
             "channels": channel_names(depths), "dtype": "float32", "land": "NaN",
-            "remap": "S2S_model s2s.cmems._block_index/_remap, lat0=-89.5 lon0=0.0"}, indent=1))
+            "remap": REMAP, "built_by": built_by}, indent=1))
         tmp.replace(meta)
     elif json.loads(meta.read_text())["depths_m"] != depths:
         raise SystemExit(f"{start[:7]}: depth axis differs from {meta}")
@@ -130,7 +155,8 @@ def main(argv=None):
             raise SystemExit(f"{start[:7]}: {v} horizontal axes differ from thetao")
         if v in VARS_3D and not np.array_equal(d.depth.values, d0.depth.values):
             raise SystemExit(f"{start[:7]}: {v} depth axis differs from thetao")
-    idx, w = _block_index(d0.latitude.values, d0.longitude.values, NLAT, NLON, LAT0, LON0)
+    src_lat = d0.latitude.values.astype(np.float64)
+    src_lon = d0.longitude.values.astype(np.float64)
     stamps = {v: pd.to_datetime(d.time.values).normalize() for v, d in {**ds3, **ds2}.items()}
     for t in days:
         dst = a.out / f"{t.date()}.npy"
@@ -145,7 +171,7 @@ def main(argv=None):
             raise SystemExit(f"{t.date()}: variables disagree on the time index")
         tmp = dst.with_name(dst.name + ".tmp")
         with open(tmp, "wb") as fh:          # np.save appends .npy to a bare name
-            np.save(fh, day_stack(ds3, ds2, it, idx, w, _remap))
+            np.save(fh, day_stack(ds3, ds2, it, src_lat, src_lon))
         tmp.replace(dst)
         print(f"{t.date()} ok", flush=True)
     bad = [str(t.date()) for t in days if not done_ok(a.out / f"{t.date()}.npy")]

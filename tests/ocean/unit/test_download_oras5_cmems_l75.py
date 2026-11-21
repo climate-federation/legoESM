@@ -1,7 +1,9 @@
 """Direct test of ``scripts/data/download_oras5_cmems_l75.py`` (no network).
 
-Synthetic 0.25-degree month through the real S2S remap: channel order, the model-grid alignment
-(row 0 = 89.5S, column i centred on i degrees E), NaN on land, and the day-file validator.
+Synthetic 0.25-degree month through the builder's conservative remap: channel order, the
+model-grid alignment (row 0 = 89.5S, column i centred on i degrees E -- the value stored at a
+centre is the source mean ABOUT that centre, not 0.125 deg west/south of it), NaN on land,
+the store/loader remap contract, and the day-file validator.
 """
 import sys
 from pathlib import Path
@@ -11,13 +13,8 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 REPO = Path(__file__).resolve().parents[3]
-S2S = Path("/work/bd1083/b309178/diffESM/S2S_model")
-if not (S2S / "s2s" / "cmems.py").exists():
-    pytest.skip("S2S_model checkout (s2s.cmems remap) not available", allow_module_level=True)
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(S2S))
-from s2s.cmems import _block_index, _remap  # noqa: E402
-
+from legoesm.training import oras5_ocean as O  # noqa: E402
 from scripts.data import download_oras5_cmems_l75 as dl  # noqa: E402
 
 LAT = np.arange(-80.0, 90.001, 0.25)
@@ -47,22 +44,46 @@ def _month():
 
 def test_day_stack_layout_and_alignment():
     ds3, ds2 = _month()
-    idx, w = _block_index(LAT, LON, dl.NLAT, dl.NLON, dl.LAT0, dl.LON0)
-    a = dl.day_stack(ds3, ds2, 1, idx, w, _remap)
+    a = dl.day_stack(ds3, ds2, 1, LAT, LON)
     assert a.shape == (304, 180, 360) and a.dtype == np.float32
     t = a[:75]                                    # thetao block: lon + 1000*k
-    # column i collects the points at i-0.5, i-0.25, i, i+0.25 (east longitude)
-    assert np.allclose(t[0, 100, 200], 200 - 0.125, atol=1e-4)
-    assert np.allclose(t[7, 100, 200], 7000 + 200 - 0.125, atol=1e-3)
+    # column i = area mean over [i-0.5, i+0.5]: points i-0.5 and i+0.5 half each, so exactly i
+    # (the old block remap gave i - 0.125)
+    assert np.allclose(t[0, 100, 200], 200.0, atol=1e-4)
+    assert np.allclose(t[7, 100, 200], 7000 + 200.0, atol=1e-3)
     s = a[75:150]                                 # so block: lat; row 100 = 10.5N
-    assert np.allclose(s[0, 100, 200], 10.5 - 0.125, atol=1e-3)
+    assert np.allclose(s[0, 100, 200], 10.5, atol=1e-3)
     assert np.allclose(a[150, 100, 200], 2.0) and np.allclose(a[225, 100, 200], 3.0)
     assert np.allclose(a[300:, 100, 200], [10, 11, 12, 13])
     assert np.isnan(a[:, 105, 35]).all()          # inside the island
     assert np.isnan(a[:, 5, 200]).all()           # south of 80S: no source
     assert np.isfinite(a[:, 95, 200]).all()
     assert np.allclose(a[150, 100, [0, 359]], 2.0)          # seam columns wrap, both filled
-    assert np.allclose(s[0, 100, [0, 359]], 10.5 - 0.125, atol=1e-3)
+    assert np.allclose(s[0, 100, [0, 359]], 10.5, atol=1e-3)
+    # conservative, sin(lat) area: row 100 = [10, 11] overlaps the 0.25-degree cells centred at
+    # 10.0 and 11.0 by an eighth of a degree each and 10.25..10.75 fully
+    edges = [(10.0, 10.125), (10.125, 10.375), (10.375, 10.625), (10.625, 10.875), (10.875, 11.0)]
+    wts = np.array([np.sin(np.deg2rad(e1)) - np.sin(np.deg2rad(e0)) for e0, e1 in edges])
+    want = np.sum(wts * np.array([10.0, 10.25, 10.5, 10.75, 11.0])) / wts.sum()
+    assert abs(float(s[0, 100, 200]) - want) < 2e-6, (s[0, 100, 200], want)
+    # partial land: column 30 at 15.5N = [29.5, 30.5]; the island is lon > 30, so the source
+    # cells at 30.25 and 30.5 are NaN and the mean is over 29.5 (half), 29.75 and 30 -- the old
+    # block remap gave 29.75
+    assert abs(float(t[0, 105, 30]) - (0.5 * 29.5 + 29.75 + 30.0) / 2.5) < 1e-5, t[0, 105, 30]
+
+
+def test_loader_refuses_a_store_not_remapped_onto_the_model_centres(tmp_path):
+    lat_c, lon_c = dl.LAT_C, dl.LON_C
+    meta = {"depths_m": [1.0], "lat_centres": list(lat_c), "lon_centres": list(lon_c),
+            "remap": O.REMAP}
+    (tmp_path / "meta.json").write_text(__import__("json").dumps(meta))
+    O.check_grid(tmp_path, lat_c, lon_c)
+    with pytest.raises(ValueError, match="centres differ"):
+        O.check_grid(tmp_path, lat_c, lon_c + 0.5)
+    meta["remap"] = "S2S_model s2s.cmems._block_index/_remap, lat0=-89.5 lon0=0.0"  # old store
+    (tmp_path / "meta.json").write_text(__import__("json").dumps(meta))
+    with pytest.raises(ValueError, match="rebuild it"):
+        O.check_grid(tmp_path, lat_c, lon_c)
 
 
 def test_month_span_and_validator(tmp_path):

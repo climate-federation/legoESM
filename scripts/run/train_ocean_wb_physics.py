@@ -484,6 +484,7 @@ def main(argv=None):
     assert float(dt_run) == a.dt, dt_run
     O.check_levels(a.store, z_coord.z_full_ref)
     lat_c = np.rad2deg(np.asarray(grid.lat)).ravel()
+    O.check_grid(a.store, lat_c, np.rad2deg(np.asarray(grid.lon)).ravel())
     # the model's own wet geometry: partial bottom cells, nothing below its seabed
     zc = model.z_coord
     wet3 = (np.asarray(state0.land_mask.data)[..., None] > 0) & np.asarray(zc.is_active)
