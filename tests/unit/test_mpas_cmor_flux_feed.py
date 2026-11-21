@@ -185,7 +185,11 @@ def _tend_with_extras():
             data=np.full(3, 13, dtype=np.int32), name="sed_substeps_required",
             dims=("cell",), units="1"),
         evap_sfc=Field(data=np.full(3, 14.0e-5), name="evap_sfc",
-                       dims=("cell",), units="kg/m^2/s"))
+                       dims=("cell",), units="kg/m^2/s"),
+        tauu_tofd=_f("tauu_tofd",17.), tauv_tofd=_f("tauv_tofd",18.),
+        tofd_ke_heat=_f("tofd_ke_heat",19.),tofd_energy_residual=_f("tofd_energy_residual",20.),
+        tofd_momentum_u_residual=_f("tofd_momentum_u_residual",21.),
+        tofd_momentum_v_residual=_f("tofd_momentum_v_residual",22.))
 
 
 # The ONE slot contract both producers build from (core.state).  Spelled out
@@ -214,7 +218,10 @@ _EXTRA_ORDER = ("lw_up_toa", "sw_up_toa", "sw_down_toa",
                 "shflx_ice", "lhflx_ice",
                 # slots 22-24: surface stress (CMOR tauu/tauv) and the
                 # convective precip (CMOR prc).
-                "taux_sfc", "tauy_sfc", "precip_conv_sfc")
+                "taux_sfc", "tauy_sfc", "precip_conv_sfc",
+                # slots 25-30: TOFD diagnostics (tofd_beljaars), None when off.
+                "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
+                "tofd_momentum_u_residual", "tofd_momentum_v_residual")
 
 
 class TestSfcDiagContract:
@@ -273,7 +280,8 @@ class TestSfcDiagContract:
             else getattr(_pt, _k, None)
             for _k in MPAS_SFC_DIAG_EXTRA_KEYS)
         sfc = (_pt.sw_net_sfc, _pt.lw_net_sfc, _pt.precip) + _extras
-        assert len(sfc) == 25
+        assert len(sfc) == 31
+        assert sfc[25].name == "tauu_tofd" and sfc[27].name == "tofd_ke_heat"
         assert sfc[10].name == "sw_up_toa_clr"   # rsutcs
         assert sfc[11].name == "lw_up_toa_clr"   # rlutcs
         # the MPI producer publishes the sub-step count at the same slot the
@@ -296,7 +304,7 @@ class TestSfcDiagContract:
         _pt = _tend_with_extras()
         _extras = tuple(getattr(_pt, _k, None) for _k in _EXTRA_ORDER)
         sfc_diag = (_pt.sw_net_sfc, _pt.lw_net_sfc, _pt.precip) + _extras
-        assert len(sfc_diag) == 25
+        assert len(sfc_diag) == 31
         # Consumer (_feed_mpas_cmip_accumulators): slot 3->rlut, 4->rsut,
         # 5->rsdt, 6->hfss, 7->hfls, 10->rsutcs, 11->rlutcs; slots 8/9 are
         # the _marshal_land_forcing downwelling pair.

@@ -217,6 +217,22 @@ class HydrostaticTendencies(NamedTuple):
     # by the hydrostatic convection bridge.  Appended LAST.
     precip_conv_sfc: Field | None = None
 
+    # TOFD explicit solid-Earth sink and native energy-adjoint heat diagnostics.
+    tauu_tofd: Field | None = None
+    tauv_tofd: Field | None = None
+    tofd_ke_heat: Field | None = None
+    drag_tofd: Field | None = None
+    du_tofd: Field | None = None
+    dv_tofd: Field | None = None
+    dT_tofd: Field | None = None
+    tofd_energy_residual: Field | None = None
+    tofd_momentum_u_residual: Field | None = None
+    tofd_momentum_v_residual: Field | None = None
+    tauu_tofd_cam_old: Field | None = None
+    tauv_tofd_cam_old: Field | None = None
+    tauu_tofd_source: Field | None = None
+    tauv_tofd_source: Field | None = None
+
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
 # producers — the serial ``MPASPrimitiveEquationModel._step_jit`` and the MPI
@@ -263,6 +279,11 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # slots 22-24: surface stress (CMOR tauu/tauv) and convective precip
     # (CMOR prc).  Appended at the END, no index moves.
     "taux_sfc", "tauy_sfc", "precip_conv_sfc",
+    # Applied solid-Earth sink: tauu/tauv [Pa], positive SURFACE gain (unlike
+    # taux_ow/tauy_ow atmospheric sign). Never reapplied as a boundary stress.
+    # CAM old-wind atmospheric-sign diagnostics are NOT exported in this tuple.
+    "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
+    "tofd_momentum_u_residual", "tofd_momentum_v_residual",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

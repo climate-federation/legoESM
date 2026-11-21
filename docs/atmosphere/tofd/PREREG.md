@@ -45,3 +45,11 @@ D3 optional driver-injected halo exchange: refresh inputs and intended/projectio
 increments; no new prognostic state. D4 exact canonical fp64 asset validation.
 D5 oracle/budget thresholds above. GLM receipt in requested impl/ directory;
 majority already author+codex, GLM recorded independently when available.
+
+Review follow-up detail votes D6–D8 (before edits): author YES, independent
+codex reviewers YES; GLM findings recorded separately in impl/ review receipts.
+D6 refuses TOFD with CLOUDSC's incompatible original-state turbulence split.
+D7 shared validation requires nonnegative prefactors (zero allowed), positive
+formula denominator scales and nonnegative wind width. D8 retains refreshed
+complete intermediate MPI states (all sorted tracers), enabled path only,
+so subsequent radiation/GWD sees owner-computed post-TOFD inputs.
