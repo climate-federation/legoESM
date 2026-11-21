@@ -1209,6 +1209,11 @@ def parse_args(argv: list[str] | None = None):
                    help=("Apply the lat-lon Fourier polar filter to T/S as well as "
                          "momentum and eta (default on; --no-polar-filter-tracers "
                          "filters momentum and eta only)."))
+    p.add_argument("--polar-filter-eta", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help=("Apply the lat-lon Fourier polar filter to sea level "
+                         "(default on; not heat/salt conserving).  "
+                         "--no-polar-filter-eta leaves sea level unfiltered."))
     p.add_argument("--implicit-vertical-mixing", action="store_true",
                    dest="implicit_vertical_mixing",
                    help=("Use backward-Euler implicit vertical viscosity and "
@@ -1793,6 +1798,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   no_lat_scaling: bool = False,
                   no_gm_redi: bool = False,
                   polar_filter_tracers: bool = True,
+                  polar_filter_eta: bool = True,
                   gm_redi: GMRediConfig | None = None,
                   implicit_vertical_mixing: bool = False,
                   vertical_mixing: VerticalMixingConfig | None = None,
@@ -2076,6 +2082,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                 use_polar_filter=True,
                 polar_filter_cutoff_lat_deg=60.0,
                 polar_filter_tracers=polar_filter_tracers,
+                polar_filter_eta=polar_filter_eta,
                 # MOM6 MAXVEL: clip barotropic velocities to prevent
                 # blowup from WBC intensification at coarse resolution.
                 # MOM6 default is 6.0 m/s; we use 3.0 since realistic
@@ -6313,6 +6320,7 @@ def run_omip_single(grid_type: str, args) -> dict:
         no_lat_scaling=args.no_lat_scaling,
         no_gm_redi=getattr(args, "no_gm_redi", False),
         polar_filter_tracers=getattr(args, "polar_filter_tracers", True),
+        polar_filter_eta=getattr(args, "polar_filter_eta", True),
         gm_redi=run_config.gm_redi,
         implicit_vertical_mixing=getattr(
             args, "implicit_vertical_mixing", False),

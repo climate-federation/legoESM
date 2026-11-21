@@ -257,6 +257,7 @@ def test_trainer_pins_tracer_polar_filter_off():
     import inspect
     s = inspect.getsource(T.capture_model)
     assert "args.polar_filter_tracers = False" in s
+    assert "args.polar_filter_eta = False" in s
 
 
 @pytest.mark.parametrize("dt", ("2000", "0", "-1800"))

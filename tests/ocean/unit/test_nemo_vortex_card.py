@@ -663,8 +663,11 @@ _CERTIFIED_CARD_DIGESTS = {
     # False reproduces the previous pins d6978a36aaccd9a0 / e9bae99cb8c82025;
     # with it dropped from the repr they reproduce main's 8f0f10523a1d4641 /
     # be68a39f58cc44ee, and every state, grid and z array hashes identically.
-    "LOCK_EXCHANGE-zco": "0e6f2945d47aa233",
-    "OVERFLOW-zps": "2e00d896bd7b6ec3",
+    # Re-pinned for the appended polar_filter_eta field (default True; the cards
+    # run with the polar filter off).  With it dropped from the repr they
+    # reproduce the previous pins 0e6f2945d47aa233 / 2e00d896bd7b6ec3 exactly.
+    "LOCK_EXCHANGE-zco": "3c6c033fc0c8d759",
+    "OVERFLOW-zps": "2f6387c9dbf157b7",
 }
 
 

@@ -16251,12 +16251,14 @@ class LatLonCGridOceanModel:
         filtered values that landed on land positions perturbs the OCEAN-only zonal
         mean, so we add back the per-latitude ocean-mean deficit, restoring the
         exact per-latitude WET-CELL zonal MEAN.  For ``u`` it preserves the
-        zonal-mean flow (no spurious net zonal current).  ``eta`` is never
-        filtered, so volume, heat and salt are untouched when the tracers are not
-        filtered.  For ``T``/``S`` (``polar_filter_tracers``) the restored mean is
-        weighted by ``area_T * h`` (live layer thickness, partial cells and z*
-        included), so the per-row, per-level heat and salt content
-        ``sum(area * h * T)`` is conserved to round-off.
+        zonal-mean flow (no spurious net zonal current).  ``eta``
+        (``polar_filter_eta``, default on) keeps each row's volume, but moves water
+        between columns while T/S stay put, so heat and salt content change; off,
+        volume, heat and salt are untouched by the filter.  For ``T``/``S``
+        (``polar_filter_tracers``) the restored mean is weighted by ``area_T * h``
+        (live layer thickness, partial cells and z* included), so the per-row,
+        per-level heat and salt content ``sum(area * h * T)`` is conserved to
+        round-off.
 
         Vertical masking: 2D ``land_mask``/``u_mask``/``v_mask`` are used at every
         level (not the partial-cell 3D wet mask).  Below-seafloor slots are inert
@@ -16274,7 +16276,8 @@ class LatLonCGridOceanModel:
           * ``v`` v-face       (n_lat+1, n_lon, nlev)        -> v-face mask, v_mask
           * ``u`` u-face       (n_lat, n_lon+1, nlev)        -> cell mask on the
             periodic interior ``u[:, :-1]`` (last col == first), then re-wrapped
-          * ``eta`` 2D cell-centered (n_lat, n_lon)          -> not filtered
+          * ``eta`` 2D cell-centered (n_lat, n_lon)          -> cell mask, land_mask
+            (only with ``polar_filter_eta``)
 
         LIMITATION: even mask-aware, a lat-lon grid cannot be fully faithful in
         the land-locked Arctic (residual cross-pole basin coupling); the faithful
@@ -16364,9 +16367,14 @@ class LatLonCGridOceanModel:
         # filter the n_lon-wide interior with the cell mask, then re-append col 0.
         u_int = _masked_filter_3d(state.u.data[:, :-1], u_mask[:, :-1], mask_c)
         u = jnp.concatenate([u_int, u_int[:, 0:1]], axis=1)
-        # eta is NOT filtered: moving sea level between columns while T and S stay
-        # put changes sum(area * h * T) and sum(area * h * S) (measured on the
-        # 1-degree model: -2.39 W/m2 and +2.98e-6 psu m/s in one application).
+        # eta (polar_filter_eta): moving sea level between columns while T and S
+        # stay put changes sum(area * h * T) and sum(area * h * S) (measured on
+        # the 1-degree model: -2.39 W/m2 and +2.98e-6 psu m/s in one application).
+        # The restored row mean is the unweighted wet mean: cell area is constant
+        # along a row, so row volume is conserved.
+        if cfg.polar_filter.polar_filter_eta:
+            eta = _masked_filter_3d(state.eta.data[..., None], land, mask_c)[..., 0]
+            state = state._replace(eta=state.eta.replace(data=eta))
 
         return state._replace(
             T=state.T.replace(data=T), S=state.S.replace(data=S),

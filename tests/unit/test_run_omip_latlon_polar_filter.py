@@ -85,3 +85,14 @@ def test_polar_filter_tracers_on_by_default_and_flag_reaches_config():
         "latlon", _RES, _NLEV, _H_MAX, physics_preset="full", water_type="II",
         use_bathymetry=True, polar_filter_tracers=False)
     assert cfg.polar_filter.polar_filter_tracers is False
+
+
+def test_polar_filter_eta_on_by_default_and_flag_reaches_config():
+    from scripts.run.run_omip import parse_args
+    assert parse_args([]).polar_filter_eta is True
+    assert parse_args(["--no-polar-filter-eta"]).polar_filter_eta is False
+    assert _latlon_config(True).polar_filter.polar_filter_eta is True
+    _, _, cfg, _, _ = _create_setup(
+        "latlon", _RES, _NLEV, _H_MAX, physics_preset="full", water_type="II",
+        use_bathymetry=True, polar_filter_eta=False)
+    assert cfg.polar_filter.polar_filter_eta is False

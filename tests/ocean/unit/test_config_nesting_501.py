@@ -280,7 +280,7 @@ def test_replace_flat_distributes_grouped_overrides():
 
 _PF = ("use_polar_filter", "polar_filter_cutoff_lat_deg",
        "polar_filter_max_wave_speed", "polar_filter_safety_factor",
-       "polar_filter_tracers")
+       "polar_filter_tracers", "polar_filter_eta")
 
 
 def test_polar_filter_is_nested_not_flat():

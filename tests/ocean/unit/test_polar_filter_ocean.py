@@ -227,6 +227,49 @@ def test_old_saved_config_replays_tracer_filtering():
     assert ocean_config_from_dict(flat).polar_filter.polar_filter_tracers is True
 
 
+def test_eta_filtered_by_default_and_switch_turns_it_off():
+    """Default: sea level is filtered, keeping each row's ocean volume
+    sum(area*eta); polar_filter_eta=False passes eta through bit-unchanged."""
+    from legoesm.grids.latlon import ensure_geometry
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    assert LatLonCGridOceanConfig.from_flat().polar_filter.polar_filter_eta is True
+    rng = np.random.default_rng(5)
+    outs = {}
+    for flag in (False, True):
+        grid, state, model = _model(land_lat_threshold=89.0, polar_filter_eta=flag)
+        land = np.asarray(state.land_mask.data)
+        eta = 0.5 * rng.standard_normal(state.eta.data.shape) * land
+        state = state._replace(eta=state.eta.replace(data=jnp.asarray(eta)))
+        outs[flag] = (eta, np.asarray(model._apply_polar_filter(state, 900.0).eta.data),
+                      np.asarray(ensure_geometry(grid).area_T) * land)
+    eta0, out0, _ = outs[False]
+    assert np.array_equal(out0, eta0)
+    eta1, out1, area = outs[True]
+    hi = slice(eta1.shape[1] // 4, None)           # upper half of the rfft spectrum
+    for j in (0, -1):                                # the two most poleward rows
+        assert (np.abs(np.fft.rfft(out1[j]))[hi].sum()
+                < 0.5 * np.abs(np.fft.rfft(eta1[j]))[hi].sum())
+    row0, row1 = (eta1 * area).sum(axis=1), (out1 * area).sum(axis=1)
+    assert np.allclose(row1, row0, rtol=0.0, atol=1e-12 * np.abs(eta1 * area).sum())
+    # Same numbers as main's 2-D eta filter (fill land with the wet row mean,
+    # 2-D Fourier filter, restore the wet row mean, write wet cells only).
+    from legoesm.grids.polar_filter import compute_polar_filter_mask, fourier_filter
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import compute_v_face_coords
+    from types import SimpleNamespace
+    g = ensure_geometry(grid)
+    lat_v, cos_lat_v = compute_v_face_coords(g.lat, float(g.dlat))
+    mask = compute_polar_filter_mask(
+        SimpleNamespace(radius=g.radius, n_lon=g.n_lon, lat=g.lat, cos_lat=g.cos_lat,
+                        lat_v=lat_v, cos_lat_v=cos_lat_v), is_v_face=False, dt=900.0,
+        max_wave_speed=300.0, cutoff_lat_deg=60.0, safety_factor=0.85)
+    wet = (area > 0).astype(float)
+    cnt = np.maximum(wet.sum(axis=1, keepdims=True), 1.0)
+    zm = (eta1 * wet).sum(axis=1, keepdims=True) / cnt
+    f = np.asarray(fourier_filter(jnp.asarray(np.where(wet > 0, eta1, zm)), g, mask))
+    f = f + (zm - (f * wet).sum(axis=1, keepdims=True) / cnt)
+    np.testing.assert_allclose(out1, np.where(wet > 0, f, eta1), rtol=0, atol=1e-13)
+
+
 @pytest.mark.parametrize("tracers", [False, True])
 def test_filter_conserves_volume_heat_and_salt(tracers):
     """Budget: one filter application leaves sum(area*eta), sum(area*h*T) and
@@ -266,7 +309,8 @@ def test_filter_conserves_volume_heat_and_salt(tracers):
     model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
         barotropic_solver="implicit_cn", implicit_vertical_mixing=True,
         enable_runtime_checks=False, use_polar_filter=True,
-        polar_filter_cutoff_lat_deg=60.0, polar_filter_tracers=tracers))
+        polar_filter_cutoff_lat_deg=60.0, polar_filter_tracers=tracers,
+        polar_filter_eta=False))
     area = np.asarray(grid.area_T) * land
 
     def totals(st):
