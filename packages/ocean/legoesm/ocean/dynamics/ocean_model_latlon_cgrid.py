@@ -3957,6 +3957,13 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "depth-limited face walls need both grid.face_nlev_u and face_nlev_v; "
                 "exactly one is set")
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and self.config.polar_filter.use_polar_filter
+                and self.config.polar_filter.polar_filter_tracers):
+            raise ValueError(
+                "depth-limited face walls with polar_filter_tracers=True: the zonal "
+                "Fourier filter mixes T/S across closed wall faces (heat and salt move "
+                "between basins); set polar_filter_tracers=False with walls.")
         _gm_init = getattr(self.config, "gm_redi", None)
         if (_gm_init is not None and getattr(_gm_init, "implicit_K33", False)
                 and not getattr(self.config, "implicit_vertical_mixing", False)):

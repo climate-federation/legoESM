@@ -63,7 +63,16 @@ def parse_args(argv=None):
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--ema-decay", type=float, default=0.99)
     p.add_argument("--dt", type=float, default=1800.0)
-    return p.parse_args(argv)
+    a = p.parse_args(argv)
+    n = round(86400.0 / a.dt) if a.dt > 0 else 0
+    if n < 1 or abs(n * a.dt - 86400.0) > 1e-9 * 86400.0:
+        p.error(f"--dt {a.dt} s must divide a day; each scored day is 86400 s")
+    return a
+
+
+def fd_agrees(ad, fd, tol=0.02):
+    """Pass rule of the AD/FD check: |AD/FD - 1| <= tol; an exact zero needs AD == 0."""
+    return ad == 0.0 if fd == 0.0 else abs(ad / fd - 1.0) <= tol
 
 
 def write_dz_file(mesh_mask, path):
@@ -529,7 +538,7 @@ def main(argv=None):
             return None, None
         return surface_forcing(a.forcing, f["era5"], c.T.data[..., 0], f["runoff"], f["ice"],
                                ocean2, cos_zenith=f["cos_z"], coupler_cfg=coupler_cfg)
-    spd = int(round(86400.0 / a.dt))
+    spd = round(86400.0 / a.dt)
 
     def run_day(c, cfg, f):
         """One model day; forcing (if any) recomputed every step from the current SST."""
@@ -580,6 +589,7 @@ def main(argv=None):
         lf = jax.jit(loss_fn)
         l0, g = vg(params, x)
         print(f"[{label}] FD check, sample {js} ({dates[js]}), loss {float(l0):.10f}", flush=True)
+        bad = []
         for n in os.environ["OWB_FD_CHECK"].split(","):
             i = kn.index(n)
             for eps in (1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
@@ -588,6 +598,10 @@ def main(argv=None):
                 fd = (lp - lm) / (2 * eps)
                 print(f"[{label}] FD {n}: eps {eps:g} raw-space AD {float(g.raw[i]):+.6e} "
                       f"FD {fd:+.6e} ratio {float(g.raw[i]) / fd if fd else float('nan'):.4f}", flush=True)
+                if eps == 1e-4 and not fd_agrees(float(g.raw[i]), fd):
+                    bad.append(n)   # pass rule of the six-case AD/FD table: eps 1e-4, +-2%
+        if bad:
+            raise SystemExit(f"[{label}] FD check FAILED (eps 1e-4, |AD/FD - 1| > 0.02): {bad}")
         raise SystemExit(0)
     for j, x in enumerate(samples):
         l0, g = vg(params, x)

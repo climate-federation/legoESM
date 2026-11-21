@@ -257,3 +257,18 @@ def test_trainer_pins_tracer_polar_filter_off():
     import inspect
     s = inspect.getsource(T.capture_model)
     assert "args.polar_filter_tracers = False" in s
+
+
+@pytest.mark.parametrize("dt", ("2000", "0", "-1800"))
+def test_trainer_refuses_a_dt_that_does_not_divide_a_day(dt):
+    with pytest.raises(SystemExit):
+        T.parse_args(["--store", "s", "--out", "o", "--forcing", "none", "--dt", dt])
+    for ok in ("3600", "86.4"):     # 86.4 s: 1000 steps, not an exact binary divisor
+        assert T.parse_args(["--store", "s", "--out", "o", "--forcing", "none",
+                             "--dt", ok]).dt == float(ok)
+
+
+def test_fd_check_pass_rule():
+    assert T.fd_agrees(1.01, 1.0) and T.fd_agrees(-0.99, -1.0) and T.fd_agrees(0.0, 0.0)
+    assert not T.fd_agrees(1.03, 1.0) and not T.fd_agrees(-0.35, 1.0)
+    assert not T.fd_agrees(1e-6, 0.0) and not T.fd_agrees(float("nan"), 1.0)

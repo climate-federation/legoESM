@@ -297,7 +297,8 @@ def test_polar_filter_keeps_open_face_momentum_and_closed_levels_at_rest():
     grid, z, s = _setup()
     u, v, gu, gv = _open_velocity(s, grid, 4)
     s = s._replace(u=s.u.replace(data=jnp.asarray(u)), v=s.v.replace(data=jnp.asarray(v)))
-    model = _model(grid, z, use_polar_filter=True, polar_filter_cutoff_lat_deg=50.0)
+    model = _model(grid, z, use_polar_filter=True, polar_filter_cutoff_lat_deg=50.0,
+                   polar_filter_tracers=False)
     n = model._apply_polar_filter(s, 7200.0)
     un, vn = np.asarray(n.u.data), np.asarray(n.v.data)
     for old, new, g, rows in ((u[:, :-1], un[:, :-1], gu[:, :-1], [0, N_LAT - 1]),
@@ -309,8 +310,32 @@ def test_polar_filter_keeps_open_face_momentum_and_closed_levels_at_rest():
 
 # ---------------------------------------------------------------- configuration
 
+def test_walls_refuse_polar_tracer_filtering():
+    """Budget: heat and salt per basin.  The zonal T/S filter would mix across closed
+    wall faces, so walls refuse it; momentum-only filtering stays allowed."""
+    grid, z, _ = _setup()
+    with pytest.raises(ValueError, match="polar_filter_tracers"):
+        _model(grid, z, use_polar_filter=True, polar_filter_tracers=True)
+    _model(grid, z, use_polar_filter=True, polar_filter_tracers=False)
+    grid0, z0, _ = _setup(False)
+    _model(grid0, z0, use_polar_filter=True, polar_filter_tracers=True)   # no walls: unaffected
+
+
 def test_half_configured_walls_are_refused():
     grid, z, _ = _setup()
     for half in (grid._replace(face_nlev_v=None), grid._replace(face_nlev_u=None)):
         with pytest.raises(ValueError, match="face_nlev_u and face_nlev_v"):
             _model(half, z)
+
+
+@pytest.mark.parametrize("which", ("face_nlev_u", "face_nlev_v"))
+def test_sharded_geometry_refuses_either_wall_array(which):
+    """Walls are single-device only: band slicing/widening refuse a geometry carrying
+    either per-face count array (each is checked first, before any layout use)."""
+    from legoesm.grids.halo_latlon import widen_cgrid_geometry_band
+    from legoesm.parallel.latlon_mpi import slice_cgrid_geometry_to_band
+    g = _geom()._replace(**{("face_nlev_v" if which == "face_nlev_u" else "face_nlev_u"): None})
+    for fn in (lambda: widen_cgrid_geometry_band(g, 1),
+               lambda: slice_cgrid_geometry_to_band(g, None)):
+        with pytest.raises(NotImplementedError, match="single-device"):
+            fn()

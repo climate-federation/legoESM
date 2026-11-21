@@ -4731,6 +4731,14 @@ def _extract_scalars(state, grid_type, grid, z_coord):
 _PARTIAL_CELL_THIN_THRESHOLD = 0.3
 
 
+def check_geometry_file_flags(args):
+    """Depth-cap and face-wall files are consumed only on the lat-lon bathymetry path."""
+    if ((args.depth_cap_file or args.face_wall_file)
+            and (args.bathymetry is None or args.grid != "latlon")):
+        raise SystemExit("--depth-cap-file/--face-wall-file apply only to --grid latlon "
+                         "with --bathymetry")
+
+
 def attach_face_walls(grid, walls, config, *, dz_ref, H_min):
     """Lat-lon geometry carrying depth-limited face walls (open-level counts).
 
@@ -4746,12 +4754,15 @@ def attach_face_walls(grid, walls, config, *, dz_ref, H_min):
                          f"{grid.n_lat}x{grid.n_lon} grid's u/v faces")
     if not np.array_equal(fu[:, 0], fu[:, -1]):
         raise ValueError("face_nlev_u columns 0 and n_lon are the same periodic face and must agree")
-    if min(fu.min(), fv.min()) < 0:
-        raise ValueError("face wall open-level counts must be >= 0")
+    if not (np.issubdtype(fu.dtype, np.integer) and np.issubdtype(fv.dtype, np.integer)):
+        raise ValueError("face wall open-level counts must be integers")
+    if min(fu.min(), fv.min()) < 0 or max(fu.max(), fv.max()) > len(dz_ref):
+        raise ValueError(f"face wall open-level counts must lie in [0, {len(dz_ref)}] "
+                         "(the run's level count)")
     open_depth = np.concatenate([[0.0], np.cumsum(np.asarray(dz_ref, np.float64))])
     n_closed = []
     for f in (fu, fv):
-        thin = (f > 0) & (open_depth[np.minimum(f, open_depth.size - 1)] < H_min)
+        thin = (f > 0) & (open_depth[f] < H_min)
         f[thin] = 0
         n_closed.append(int(thin.sum()))
     print(f"  Face walls: {n_closed[0]} u-faces and {n_closed[1]} v-faces with an open depth "
@@ -7680,6 +7691,7 @@ def main():
     args = parse_args()
     if (getattr(args, "iwm_n2_mode", None) or getattr(args, "iwm_n2_eos_form", None)) and not args.iwm:
         raise SystemExit("--iwm-n2-mode/--iwm-n2-eos-form need --iwm")
+    check_geometry_file_flags(args)
 
     # Route-B multicontroller (jax.distributed cross-process NCCL): initialize
     # the federation BEFORE any device work (model build / device query), or

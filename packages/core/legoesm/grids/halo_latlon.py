@@ -974,7 +974,8 @@ def widen_cgrid_geometry_band(geom, halo: int):
 
     Traced (per-step) op: two fused exchanges (cell group + v-face group).
     """
-    if getattr(geom, "face_nlev_u", None) is not None:
+    if (getattr(geom, "face_nlev_u", None) is not None
+            or getattr(geom, "face_nlev_v", None) is not None):
         raise NotImplementedError(
             "depth-limited face walls (face_nlev_u/v) are single-device only; "
             "band slicing would misalign them")

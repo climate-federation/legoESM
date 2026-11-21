@@ -106,3 +106,37 @@ def test_arm_c_gate_every_raw_leaf_has_gradient(problem):
     g = np.asarray(jax.jit(jax.grad(loss))(p0.raw))
     dead = [s.constraint.name for s, gi in zip(p0.specs, g) if not (np.isfinite(gi) and gi != 0)]
     assert not dead, f"no gradient for {dead}: {dict(zip([s.constraint.name for s in p0.specs], g))}"
+
+
+@pytest.mark.parametrize("name", ("K_h", "bottom_drag_r"))
+def test_shared_core_knob_gradient_finite_nonzero(name):
+    """A plain z-star config (linear drag, no background speed) takes main's shared
+    baroclinic core, whose drag and diffusion gates must be trace-safe too."""
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _outside_shared_core
+    from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.vertical import create_ocean_z_star
+
+    grid = create_latlon_grid(n_lat=8, n_lon=16)
+    z_coord = create_ocean_z_star(3, H_max=500.0)
+    config = LatLonCGridOceanConfig.from_flat(
+        use_conservation_fixer=False, enable_runtime_checks=False, n_barotropic_substeps=2,
+        differentiable_barotropic=True, K_h=1e3, bottom_drag_r=2.5e-3)
+    assert _outside_shared_core(z_coord, config) is None   # really on the shared core
+    model = LatLonCGridOceanModel(grid, z_coord, config)
+    state = rest_state_latlon_cgrid_ocean(grid, z_coord, land_lat_threshold=90.0)
+    rng = np.random.default_rng(1)
+    state = state._replace(
+        T=state.T.replace(data=state.T.data + jnp.asarray(rng.normal(0, 1, state.T.data.shape))),
+        u=state.u.replace(data=jnp.asarray(rng.normal(0, .2, state.u.data.shape))))
+    model.prime_step_caches(state)
+
+    def loss(x):
+        cfg = config.replace_flat(**{name: x})
+        s = model._step_impl(state, 600.0, config=cfg)
+        return jnp.sum(s.u.data ** 2) + jnp.sum(s.T.data ** 2)
+
+    g = float(jax.jit(jax.grad(loss))(jnp.asarray(float(config.flat_get(name)))))
+    assert np.isfinite(g) and g != 0.0, (name, g)

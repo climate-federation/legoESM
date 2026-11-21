@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from scripts.run.run_omip import attach_face_walls, parse_args
+from scripts.run.run_omip import attach_face_walls, check_geometry_file_flags, parse_args
 
 
 def test_flag_round_trip():
@@ -54,3 +54,28 @@ def test_attach_closes_faces_shallower_than_the_minimum_depth():
     assert gu[2, 3] == 3 and gv[3, 5] == 3                        # 7 m, just above: unchanged
     assert (gu == 4).sum() == fu.size - 3 and (gv == 4).sum() == fv.size - 2
     assert fu[1, 2] == 1                                          # the caller's array is not edited
+
+
+@pytest.mark.parametrize("argv", (["--face-wall-file", "w.npz"],
+                                  ["--depth-cap-file", "c.npy", "--grid", "latlon"],
+                                  ["--face-wall-file", "w.npz", "--grid", "mpas",
+                                   "--bathymetry", "etopo.nc"]))
+def test_geometry_files_refused_off_the_latlon_bathymetry_path(argv):
+    with pytest.raises(SystemExit, match="apply only"):
+        check_geometry_file_flags(parse_args(argv))
+
+
+def test_geometry_files_accepted_on_the_latlon_bathymetry_path():
+    check_geometry_file_flags(parse_args(["--face-wall-file", "w.npz", "--grid", "latlon",
+                                          "--bathymetry", "etopo.nc"]))
+
+
+@pytest.mark.parametrize("bad", ("over", "float"))
+def test_attach_refuses_out_of_range_or_float_counts(bad):
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    grid, cfg = create_latlon_grid(4, 6), LatLonCGridOceanConfig.from_flat()
+    fu, fv = np.full((4, 7), 3), np.full((5, 6), 3)
+    fu = fu + 1 if bad == "over" else fu.astype(float)
+    with pytest.raises(ValueError, match="integers|level count"):
+        attach_face_walls(grid, {"face_nlev_u": fu, "face_nlev_v": fv}, cfg, **Z)
