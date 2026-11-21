@@ -115,6 +115,8 @@ def test_native_budget_jit_and_planted_failures(native):
     dt = 1800.
     fn = make_tofd_physics(dt)
     t = fn(s, mesh, sig)
+    assert t.du_dt.units == "m/s^2" and t.dT_dt.units == "K/s"
+    assert t.dp_s_dt.units == "Pa/s" and t.dphis_dt.units == "m^2/s^3"
     tj = jax.jit(fn)(s, mesh, sig)
     np.testing.assert_allclose(t.du_dt.data, tj.du_dt.data, rtol=1e-12, atol=1e-15)
     mass = jnp.diff(sig.pressure_at_half(s.p_s.data), axis=-1)/constants.g
