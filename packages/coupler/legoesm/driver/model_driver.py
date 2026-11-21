@@ -4203,8 +4203,24 @@ class ModelDriver:
         if getattr(self.config, "turbulence", "none") == "ifs_vdf":
             self._attach_ifs_vdf_sigflt(sso_path, _sd)
 
+        if self.config.tofd_beljaars:
+            self._attach_tofd_sgh30()
+
         self._assert_vertical_coordinate_supports_this_orography()
         self._check_zm_land_fraction()
+
+    def _attach_tofd_sgh30(self) -> None:
+        """Validate the global asset, then slice exactly the MPI local cell IDs."""
+        from legoesm.grids.topography import load_tofd_sgh30
+        _target = self._grid_global if self._grid_global is not None else self.grid
+        _sgh = load_tofd_sgh30(_target, self.config.tofd_sgh30_path,
+                                self.config.tofd_sgh30_sha256)
+        if self._voronoi_layout is not None:
+            _sgh = _sgh[self._voronoi_layout.partition.local_cells]
+        self.grid = self.grid._replace(tofd_sgh30=_sgh)
+        if self._voronoi_layout is not None:
+            self._voronoi_layout = self._voronoi_layout._replace(
+                local_mesh=self._voronoi_layout.local_mesh._replace(tofd_sgh30=_sgh))
 
     def _attach_ifs_vdf_sigflt(self, sso_path, dtype) -> None:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
@@ -6855,6 +6871,13 @@ class ModelDriver:
             for name in dataset_path_fields
             if name in config_fields and getattr(self._input_config, name)
         ]
+        if getattr(self._input_config, "tofd_beljaars", False):
+            from legoesm.grids.topography import TOFD_SGH30_METHOD
+            _tofd_data = dataset_provenance_entry(
+                self._input_config.tofd_sgh30_path, dataset_id="tofd_sgh30_path",
+                sha256=self._input_config.tofd_sgh30_sha256)
+            _tofd_data["remap_method"] = TOFD_SGH30_METHOD
+            datasets.append(_tofd_data)
         # Atomic-exclusive create: wins the race against a concurrent start into
         # the same directory.  The winner creates the manifest; everyone else
         # (this run on retry/resume, or a racing process) takes the validate path.
@@ -13913,6 +13936,7 @@ class ModelDriver:
         from legoesm.driver.orbit import experiment_orbit
         _orbit_params = experiment_orbit(cfg)
         phys_cfg = PhysicsConfig(
+            tofd_beljaars=cfg.tofd_beljaars, tofd=cfg.tofd,
             radiation=RadiationConfig(
                 scheme=_rad_scheme if _rad_scheme != "none" else "none",
                 # cfg.S_0 (--solar-s0) is the constant-solar TSI on every lane;
@@ -14244,6 +14268,8 @@ class ModelDriver:
             ``mynn_initflag``: turbulence='mynn25' only; True builds the
             peeled cold-start step (votes M3/R3a)."""
             return make_physics(_cfg, model_type="mpas", dt=DT_PHYS,
+                                tofd_halo_exchange=(self._voronoi_layout.halo_exchange
+                                    if self._voronoi_layout is not None else None),
                                 mynn_initflag=mynn_initflag,
                                 cam6_activation=_cam6_act,
                                 cirrus_aerosol=_cirrus_setup,
