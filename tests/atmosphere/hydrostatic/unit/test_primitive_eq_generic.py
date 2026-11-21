@@ -1130,6 +1130,7 @@ def test_virtual_T_work_term_on_rank_local_mesh(form, n_ranks):
         Tl, ul = c(T), scatter_to_local(vel[0], part, "edge")
         Ql, dTl = work(lo, Tl, ul, c(p_s), c(phis), c(q))
         worst = max(worst, float(jnp.abs(Ql[:no] - Qg[gi]).max()) / scale)
+        worst = max(worst, float(jnp.abs(dTl[:no] - dTg[gi]).max()) / float(jnp.abs(dTg).max()))
         psh = c(p_s).at[no:].add(100.0)       # corrupt halo pressure (Dpi/Dt reads it)
         Qh, _ = work(lo, Tl, ul, psh, c(phis), c(q))
         worst_halo = max(worst_halo, float(jnp.abs(Qh[:no] - Qg[gi]).max()) / scale)
