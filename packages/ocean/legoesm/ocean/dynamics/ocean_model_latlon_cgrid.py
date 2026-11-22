@@ -109,7 +109,7 @@ from legoesm.ocean.freshwater import (
     net_freshwater_flux,
     virtual_salt_flux,
 )
-from legoesm.core.source_rounding import nemo_source_round
+from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
 from legoesm.ocean.physics.combined import make_ocean_physics
 from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     compute_eke_step_kappa,
@@ -130,7 +130,7 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
 from legoesm.ocean.physics.lateral_mixing.mle_latlon_cgrid import (
     mle_tracer_tendency_latlon_cgrid,
 )
-from legoesm.ocean.physics.lateral_mixing.eke import eke_apply_local_source
+from legoesm.ocean.physics.lateral_mixing.eke import eke_apply_local_source, eke_floor
 # Public symbol from the blessed shared "_gm_redi_common" module pattern (see
 # tests/test_no_private_cross_imports.py): the SAME Hallberg f_res definition
 # the GM/Redi tracer tendencies apply to kappa_GM, reused for the EKE-budget
@@ -4733,6 +4733,7 @@ class LatLonCGridOceanModel:
             VALID_LATERAL_VISCOSITY_OPERATOR,
             VALID_LATERAL_VISCOSITY_E3_WEIGHTING,
             VALID_LATERAL_VISCOSITY_COEFFICIENT_SOURCE,
+            VALID_LATERAL_VISCOSITY_FILE_COASTAL,
             VALID_CORIOLIS_SCHEME,
             VALID_AB2_SCOPE,
             VALID_WENO_SMOOTHNESS,
@@ -4858,6 +4859,19 @@ class LatLonCGridOceanModel:
                 "selects where THAT operator's ahmt/ahmf come from); got "
                 f"lateral_viscosity_operator={config.lateral_viscosity_operator!r}",
             )
+        _file_coastal = getattr(config, "lateral_viscosity_file_coastal", "four_cell")
+        if _file_coastal not in VALID_LATERAL_VISCOSITY_FILE_COASTAL:
+            raise ValueError(
+                f"lateral_viscosity_file_coastal must be one of "
+                f"{sorted(VALID_LATERAL_VISCOSITY_FILE_COASTAL)}, "
+                f"got {_file_coastal!r}",
+            )
+        if _file_coastal != "four_cell" and _ahm_src != "nemo_ahm_3d_file":
+            raise ValueError(
+                "lateral_viscosity_file_coastal != 'four_cell' requires "
+                "lateral_viscosity_coefficient_source='nemo_ahm_3d_file'; got "
+                f"{_ahm_src!r}",
+            )
         _vert_mom_scheme = getattr(
             config, "vertical_momentum_scheme", "upwind_perturbation")
         if _vert_mom_scheme not in VALID_VERTICAL_MOMENTUM_SCHEME:
@@ -4927,7 +4941,17 @@ class LatLonCGridOceanModel:
         # in-tendency vertical momentum advection ENTIRELY with an upwind
         # backward-Euler solve at the step level, so an explicit-stage
         # option here would be a silent no-op.  Fail fast rather than mislead.
-        if (_vert_mom_scheme in ("centered_full", "nemo_advective")
+        # nemo_advective IS supported: the step-level adaptive stage takes it
+        # as its explicit part (NEMO ln_dynadv_vec + ln_zad_Aimp).
+        if (_vert_mom_scheme == "nemo_advective"
+                and getattr(config, "adaptive_implicit_vertadv", False)
+                and config.barotropic.barotropic_solver == "implicit_unsplit"):
+            raise ValueError(
+                "vertical_momentum_scheme='nemo_advective' with "
+                "adaptive_implicit_vertadv=True is not threaded through the "
+                "implicit_unsplit step (it skips the adaptive stage), so dynzad "
+                "would never be applied. Use barotropic_solver='implicit_cn'.")
+        if (_vert_mom_scheme == "centered_full"
                 and getattr(config, "adaptive_implicit_vertadv", False)):
             raise ValueError(
                 f"vertical_momentum_scheme={_vert_mom_scheme!r} is "
@@ -5235,8 +5259,8 @@ class LatLonCGridOceanModel:
                     'barotropic_solver="explicit_substep" or leave the flag '
                     "False.")
         # ORCA2 G5's ln_drgice_imp path: the four consumers form one atomic
-        # composition (no cavity).  With bottom drag too (G7) only NEMO's
-        # linear law is transcribed: the substeps take the one combined
+        # composition (no cavity).  With bottom drag too (G7) NEMO's linear or
+        # non-linear law (ORCA1) is transcribed: the substeps take the one combined
         # coefficient (dynspg_ts.f90:1431-1432), the residual and dyn_zdf run
         # bottom then top (:1462/:1487; dynzdf.f90:166/:175, :306/:312).
         # nn_ice=0 decks: zdfdrg.f90:380 forces ln_drgice_imp=F, so only G7's
@@ -5269,15 +5293,21 @@ class LatLonCGridOceanModel:
                     "frozen top-drag consumer")
             _bot_matrix = getattr(config, "zdf_drag_in_matrix", False)
             _bot_substep = getattr(config, "barotropic_drag_substep", False)
+            # Every consumer reads the bottom law only through the cell rate
+            # of nemo_bottom_drag_rate_faces (rCdU_bot), so NEMO's non-linear
+            # law (ORCA1: ln_non_lin + ln_drgimp + ln_drgice_imp) composes the
+            # same way as the linear one; the log-layer law is not oracle-tested
+            # with the top drag and stays refused.
             if (_bot_matrix or _bot_substep) and not (
                     _bot_matrix and _bot_substep
-                    and config.bottom_drag.bottom_drag_scheme == "nemo_linear"):
+                    and config.bottom_drag.bottom_drag_scheme in (
+                        "nemo_linear", "nemo_quadratic")):
                 raise ValueError(
                     "implicit_ice_ocean_top_drag transcribes no bottom drag "
-                    "(G5) or the full linear bundle (G7: bottom_drag_scheme="
-                    "'nemo_linear' with zdf_drag_in_matrix and "
-                    "barotropic_drag_substep); bottom and top face pairs must "
-                    "not be independently reassociated")
+                    "(G5) or the full bundle (G7: bottom_drag_scheme="
+                    "'nemo_linear' or 'nemo_quadratic' with zdf_drag_in_matrix "
+                    "and barotropic_drag_substep); bottom and top face pairs "
+                    "must not be independently reassociated")
             if getattr(config.barotropic, "barotropic_wide_halo", False):
                 raise ValueError(
                     "implicit_ice_ocean_top_drag is not wired into the "
@@ -10434,6 +10464,35 @@ class LatLonCGridOceanModel:
                 v_adv = adaptive_implicit_vertical_momentum_advection(
                     v_3d, w_v_half, h_v_old, dt,
                     face_active=v_face_active, explicit_scheme="nemo_up3")
+            elif _vertical_scheme == "nemo_advective":
+                # NEMO dynzad on the FULL velocity with e1e2t-weighted w at the
+                # faces (same construction as the in-tendency nemo_advective
+                # branch); Courant split from the plain face w.
+                _area_w = _grid.area_T[..., jnp.newaxis] * w_baro
+                _zad_mask = getattr(_cfg_b, "zad_bottom_face_mask", "min_rule")
+                u_adv = adaptive_implicit_vertical_momentum_advection(
+                    u_3d, w_u_half, h_u_old, dt,
+                    face_active=u_face_active, explicit_scheme="nemo_advective",
+                    bottom_face_mask_mode=_zad_mask,
+                    w_area_half=interp_cell_to_uface(_area_w),
+                    face_area=(_grid.dx_u * _grid.dy_u)[..., jnp.newaxis])
+                v_adv = adaptive_implicit_vertical_momentum_advection(
+                    v_3d, w_v_half, h_v_old, dt,
+                    face_active=v_face_active, explicit_scheme="nemo_advective",
+                    bottom_face_mask_mode=_zad_mask,
+                    w_area_half=interp_cell_to_vface(_area_w, _grid),
+                    face_area=(_grid.dx_v * _grid.dy_v)[..., jnp.newaxis])
+                # The advective form has a non-zero column integral, and this
+                # stage runs AFTER the barotropic solve (NEMO feeds dynzad's
+                # depth mean to dynspg_ts). Remove the stage's depth-mean
+                # change so transport stays consistent with eta.
+                def _keep_depth_mean(new, old, h, act):
+                    hw = h * act
+                    d = jnp.sum((new - old) * hw, -1, keepdims=True) / jnp.maximum(
+                        jnp.sum(hw, -1, keepdims=True), 1e-10)
+                    return new - d * act
+                u_adv = _keep_depth_mean(u_adv, u_3d, h_u_old, u_face_active)
+                v_adv = _keep_depth_mean(v_adv, v_3d, h_v_old, v_face_active)
             else:
                 u_adv = adaptive_implicit_vertical_momentum_advection(
                     u_3d - U_bar, w_u_half, h_u_old, dt,
@@ -10993,12 +11052,21 @@ class LatLonCGridOceanModel:
             # rebuilds pFw before stage-3 FCT.  nn_conv=0 on ORCA2, so rn2 is
             # not an operand; provide the correctly shaped inert value.
             from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
-            _mle_rhop = _make_mle_eos(
+            _mle_eos = _make_mle_eos(
                 eos=_cfg_b.eos,
                 eos_linear=_cfg_b.eos_linear,
                 eos_nemo_seos=_cfg_b.eos_nemo_seos,
                 rho0=_cfg_b.constants.rho_0,
-            )(_T_stage2, _S_stage2, jnp.zeros_like(_T_stage2))
+            )
+            # Stored once: otherwise XLA CPU re-evaluates this density inside
+            # each of the MLE depth/buoyancy reductions (5 grid copies, M10).
+            # Only the source-rounded NEMO polynomials keep their bits stored.
+            def _mle_rhop_fn(t, s):
+                return _mle_eos(t, s, jnp.zeros_like(t))
+            _mle_rhop = (
+                nemo_source_store(_mle_rhop_fn, _T_stage2, _S_stage2)
+                if _cfg_b.eos in ("nemo_eos80", "nemo_teos10")
+                else _mle_rhop_fn(_T_stage2, _S_stage2))
             _mle_n2 = jnp.zeros(
                 (*_T_stage2.shape[:-1], _T_stage2.shape[-1] - 1),
                 dtype=_T_stage2.dtype,
@@ -11936,7 +12004,9 @@ class LatLonCGridOceanModel:
                     nemo_tracer_content_rhs=_nemo_ws_tracer_content_rhs,
                     nemo_aimp_momentum_w_u=_nemo_ws_aimp_momentum_w_u,
                     nemo_aimp_momentum_w_v=_nemo_ws_aimp_momentum_w_v,
-                    z_coord=z_coord, config=config, iwm_fields=iwm_fields)
+                    z_coord=z_coord, config=config, iwm_fields=iwm_fields,
+                    trd_callback=getattr(self, "_trd_callback", None),
+                    col_callback=getattr(self, "_col_callback", None))
                 if _return_live_stage_operands:
                     (state_new, tke_new,
                      _nemo_ws_live_tke_entry,
@@ -13741,7 +13811,8 @@ class LatLonCGridOceanModel:
             production_scale=_scale_w,
         )
 
-        # Floor at e_min on wet columns, zero on land (kappa_gm_override is
+        # Floor at e_min on wet columns (C1 over e_pos_width, RULE 5; 0 = hard
+        # max), zero on land (kappa_gm_override is
         # already wet-masked by compute_eke_kappa_gm).  Cast back to the field
         # dtype: the source/sink promotes through the f64 sigma(z)/L(z), but the
         # stored eke must keep the storage-policy dtype so the scan-carry pytree
@@ -13753,7 +13824,7 @@ class LatLonCGridOceanModel:
         # not .astype) so the scan-carry pytree stays dtype-stable WITHOUT JAX's
         # implicit-downcast FutureWarning (which a future JAX makes an error).
         E_new = jax.lax.convert_element_type(
-            jnp.where(lm3 > 0.5, jnp.maximum(E, eke_cfg.e_min), 0.0), dtype,
+            jnp.where(lm3 > 0.5, eke_floor(E, eke_cfg), 0.0), dtype,
         )
         if _wet_if_eke is not None:
             # Keep the eddy energy off dry interfaces (Veros maskW) on
@@ -13812,6 +13883,8 @@ class LatLonCGridOceanModel:
         nemo_aimp_momentum_w_u=None,
         nemo_aimp_momentum_w_v=None,
         z_coord=None, config=None, iwm_fields=None,
+        trd_callback=None,
+        col_callback=None,
     ) -> LatLonCGridOceanState:
         """Backward-Euler vertical diffusion for ``u, v, T, S``.
 
@@ -13929,6 +14002,7 @@ class LatLonCGridOceanModel:
                 "momentum-only call (return_tke must be False).")
         tke_new = None
         _tke_coeff_new = None
+        _tke_budget_box = [] if col_callback is not None else None
         _tke_entry_used = None
         _tke_statement_trace_used = None
         _tke_shear_face_metrics_used = None
@@ -14221,6 +14295,7 @@ class LatLonCGridOceanModel:
                         self._nemo_ws_test_hooks.tke_rhs_intermediate),
                     seos_cfg=_cfg_b.eos_nemo_seos,
                     return_salt_K=_salt_literal_here,
+                    tke_budget_out=_tke_budget_box,
                 )
                 if _salt_literal_here:
                     K_v_cell, A_v_cell, tke_new, K_s_literal = _kprof
@@ -14473,6 +14548,7 @@ class LatLonCGridOceanModel:
                     jnp.zeros_like(_trace_heat_K) if K33_iso is None
                     else K33_iso.astype(state.T.data.dtype))
             K_v_cell = K_v_cell.astype(state.T.data.dtype)
+            _K_trd = K_v_cell   # pre-K33/ddm/mask: NEMO avt minus avt_evd
             if K33_iso is not None:
                 # Fold the vertical isoneutral diffusivity K_33 into the implicit
                 # tracer solve (Veros core/isoneutral/diffusion.py:154). K_33 ≥ 0 at
@@ -15280,6 +15356,15 @@ class LatLonCGridOceanModel:
                                   else mask_3d > 0.5)
             T_new = jnp.where(_tracer_apply_mask, T_new, state.T.data)
             S_new = jnp.where(_tracer_apply_mask, S_new, state.S.data)
+            if trd_callback is not None:
+                # Read-only diagnostic: this solve's own temperature change,
+                # NEMO's ttrd_zdf (implicit vertical diffusion incl. the K33
+                # diagonal); handed to a host accumulator, state untouched.
+                from jax.experimental import io_callback
+                # stop_gradient: io_callback has no JVP rule; the hook must not
+                # make the step non-differentiable.
+                io_callback(trd_callback, None, *jax.lax.stop_gradient(
+                    ((T_new - T_solve_in) / dt, _K_trd)), ordered=True)
         if do_momentum:
             if _zdf_momentum_observer is not None:
                 jax.debug.callback(
@@ -15306,6 +15391,21 @@ class LatLonCGridOceanModel:
             if return_momentum_budget_split:
                 v_no_stress = jnp.where(
                     _v_apply_mask, v_no_stress, state.v.data)
+            if col_callback is not None and do_tracers:
+                # Read-only diagnostic: post-solve column state, assembled
+                # solve coefficients, and the updated TKE (NaN in Mode B and in
+                # the post-mixing lane, whose TKE is solved after this point).
+                from jax.experimental import io_callback
+                _e_col = (tke_new.tke_new if hasattr(tke_new, "tke_new")
+                          else tke_new)
+                if _e_col is None:
+                    _e_col = jnp.full_like(A_v_cell, jnp.nan)
+                _bud = _tke_budget_box[0] if _tke_budget_box else None
+                if _bud is None:
+                    _bud = (jnp.full_like(A_v_cell, jnp.nan),) * 4
+                io_callback(col_callback, None, *jax.lax.stop_gradient(
+                    (T_new, S_new, u_new, v_new, _K_trd, A_v_cell, _e_col, *_bud)),
+                    ordered=True)
             if self._tke_realized_kdiss_active() and (
                     return_K_diss_v or (K_diss_v_w is None and do_tracers)):
                 # Realized implicit-friction dissipation K_diss_v (Veros
@@ -16344,13 +16444,26 @@ class LatLonCGridOceanModel:
         # "frozen" still crosses the seam.  Chosen over re-pinning after the
         # call because the pin values are locals of _step_impl — recomputing
         # them at the _step_jitted call site would duplicate the pin logic.
+        # The TKE closure's carried state (en, avm_k/avt_k, dissl, surface avm)
+        # is column-local, but the seam face u[:,1] and the face-summed avm of
+        # zdf_sh2 read the halo column, so an unslaved halo carries its own
+        # TKE history into the physical seam column (measured: halo-vs-twin
+        # en differed by up to 7e-2 m2/s2 after 2 days).
+        tke_fields = {
+            name: f.replace(data=_ovl_cell(f.data))
+            for name in ("tke", "tke_avm", "tke_avt", "tke_dissl",
+                         "tke_avm_surface")
+            if (f := getattr(state, name, None)) is not None
+        }
         if getattr(self.config, "prescribed_flow", None) is not None:
             return state._replace(
                 T=state.T.replace(data=_ovl_cell(state.T.data)),
                 S=state.S.replace(data=_ovl_cell(state.S.data)),
+                **tke_fields,
             )
 
         return state._replace(
+            **tke_fields,
             T=state.T.replace(data=_ovl_cell(state.T.data)),
             S=state.S.replace(data=_ovl_cell(state.S.data)),
             eta=state.eta.replace(data=_ovl_cell(state.eta.data)),

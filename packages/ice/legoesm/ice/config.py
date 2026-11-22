@@ -10,7 +10,8 @@ from legoesm.ice.constants_config import (
     NEMO_SI3_CONSTANTS_CONFIG,
     IceConstantsConfig,
 )
-from legoesm.core.bulk_flux import (NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
+from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
+                                      NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH)
 
 __param_spec__ = {
@@ -23,7 +24,10 @@ __param_spec__ = {
             "ice_switch_scale": "numerics: ramp width scale",
             "cut_fraction_scale": "numerics: ramp width scale",
             "full_cover_scale": "numerics: ramp width scale",
-            "snow_ramp_width_m": "numerics: ramp width; held hard pending a user decision",
+            "snow_ramp_width_m": "numerics: surrogate-gradient width; forward value stays NEMO's hard test",
+            "thickness_scale_m": "numerics: ramp width scale",
+            "salinity_scale": "numerics: ramp width scale",
+            "melt_point_scale_K": "numerics: ramp width scale",
         },
         "params": {},
     },
@@ -129,6 +133,8 @@ __param_spec__ = {
             "large_yeager_neutral_width": "numerics: RULE 5 smoothing width of the Large-Yeager neutral Stanton switch (zeta_u)",
             "large_yeager_dthv_width": "numerics: RULE 5 smoothing width of the Large-Yeager first-guess stability switch [K]",
             "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
+            "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
+            "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
             "h_ice_min": "numerics: min ice thickness for smooth ops",
             "T_ice_min": "numerics: lower temperature bound for stability",
             "z_ref": "convention: MOST reference height (10 m standard)",
@@ -136,6 +142,7 @@ __param_spec__ = {
             "alpha_mevp": "numerics: mEVP stress relaxation (stability-coupled to N_mevp)",
             "beta_mevp": "numerics: mEVP velocity relaxation (stability-coupled to N_mevp)",
             "T_evp": "numerics: EVP damping ratio coupled to the N_evp subcycle count (E_factor = 1/(2*T_evp*N_evp))",
+            "ocean_heat_ch_nemo": "fixed oracle constant: NEMO SI3 zch PARAMETER (icesbc.F90:321); active only under ocean_heat_flux_scheme='nemo_ustar', so a trainable leaf would be inert under the default scheme",
             "sw_transmittance_const": "constant-scheme SW transmittance, default 0.0 (off — delta_eddington computes its own) = the physical floor; not a well-posed sigmoid tunable (default on the bound)",
         },
         "params": {
@@ -330,7 +337,7 @@ def validate_si3_thermo_config(config: "SeaIceConfig") -> None:
     """Reject unsupported SI3 selector mixtures before any tendency runs."""
 
     if config.thermo_scheme != "si3_bl99":
-        return _validate_si3_orca2_o1_config(config) or _validate_si3_orca2_o4_config(config) or _validate_si3_lev_pond_config(config)
+        return _validate_si3_orca2_o1_config(config) or _validate_si3_lev_pond_config(config)
     wanted = SI3ThermoConfig()
     if config.si3 != wanted:
         raise ValueError(
@@ -424,7 +431,7 @@ def validate_si3_bulk_config(config: "SeaIceConfig") -> None:
 
 
 class SI3SwitchConfig(NamedTuple):
-    """C1 ramp widths of the SI3 surface ports (RULE 5; ``sea_ice._nemo_si3_*``).
+    """C1 ramp widths of the SI3 surface ports (RULE 5; ``sea_ice._nemo_si3_*``, ``si3_surface``).
 
     Each ramp is ``relative_width x scale`` wide; ``relative_width = 0.0`` is
     NEMO's hard form.  The ports have no driver lane yet, so only the Goff
@@ -444,9 +451,17 @@ class SI3SwitchConfig(NamedTuple):
     ice_switch_scale: float = 1.0e-10    # [-] epsi10
     cut_fraction_scale: float = 1.0e-3   # [-] qlead landfast "packed" cut
     full_cover_scale: float = 1.0e-10    # [-] epsi10
-    # Snow-free test h_s == 0 [m]: 0.0 = NEMO's hard test in every mode.  Held
-    # at 0.0 pending a user decision (vote X4; PR 2376 width table).
-    snow_ramp_width_m: float = 0.0
+    # Snow-free test h_s == 0 [m]: the forward value is NEMO's hard test in
+    # every mode (user ruling 3a); in smooth mode the gradient is that of the
+    # surrogate 1 - C1(h_s / width) (straight-through).  0.0 = no surrogate
+    # (zero gradient).  2e-4 m = 0.01 x snow_cover_depth_nemo (vote Y1).
+    snow_ramp_width_m: float = 2.0e-4
+    # SI3 column port (bitz_lipscomb, sweep votes Z1-Z20): thickness floors and
+    # the BL99 minimum conduction thickness, salinity bounds, and the
+    # melting-point bounds of ice temperature (vote Z17: 1e-3 K at 0.01).
+    thickness_scale_m: float = 1.0e-3    # [m]
+    salinity_scale: float = 1.0          # [g/kg]
+    melt_point_scale_K: float = 0.1      # [K]
 
 
 SI3_HARD_SWITCHES = SI3SwitchConfig(relative_width=0.0)
@@ -595,6 +610,15 @@ class SeaIceConfig(NamedTuple):
     #    to Tf (frazil).  Needs q_open_top + ocean_dz_top_m from the
     #    caller (step_sea_ice kwargs); the OMIP driver passes them.
     lead_freeze_source: str = "ice_skin"
+    # Ocean-to-ice basal sensible heat flux (new-physics path only):
+    #  * "constant" (default, unchanged): ocean_heat_transfer_coeff*max(SST-Tf,0).
+    #  * "nemo_ustar": NEMO SI3 icesbc.F90:327-386, rho0*rcp*zch*u_star*(SST-Tf)
+    #    with u_star^2 = drag_ocean*|u_ice-u_oce|^2 (|tau|/rho0 when
+    #    dynamics="none"), capped so the top cell cannot cool below Tf within
+    #    one ice step.  Needs ocean_dz_top_m (step_sea_ice kwarg).
+    ocean_heat_flux_scheme: str = "constant"
+    # NEMO zch, ocean-ice heat transfer coefficient (icesbc.F90:321 PARAMETER).
+    ocean_heat_ch_nemo: float = constants.ice_ocean_heat_transfer_nemo
     # Layered SI3 is an option inside this existing model.
     # ORDER, decided at the 2026-09-25 merge: both sides appended fields at
     # the tail claiming to preserve positional SeaIceConfig constructors, and
@@ -624,6 +648,18 @@ class SeaIceConfig(NamedTuple):
     # snowfall, and the post-thermo cover reported to the coupler).  Disable
     # only in a NEMO-comparison config that requires the legacy paths.
     core2_precipitation_closure: bool = True
+    # Frozen O17 full-deck composition card.  Kept opaque here to avoid a
+    # config -> dynamics -> config import cycle; the dispatcher checks its
+    # concrete SI3O17Card contract before use.
+    si3_o17: object | None = None
+    # Unstable-regime (zeta<0) MOST form, chosen independently of
+    # stability_scheme: "native" (default, byte-identical: each bulk path's own
+    # form) | "businger_dyer" | "coare3".  Unknown -> ValueError at dispatch.
+    unstable_scheme: str = "native"
+    # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10) and the GFS
+    # unstable smooth-join width (0 = the exact GFS step); bulk_flux constants.
+    most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
+    gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH
 
 
 from legoesm.ice.si3_orca2_state import SI3ORCA2StateConfig  # noqa: E402,F401
@@ -665,7 +701,11 @@ def _validate_si3_orca2_o1_config(config: "SeaIceConfig") -> None:
             "ln_icedyn and ln_icethd must both be False at rung O1 "
             "(icestp.F90:167,199; active dynamics/thermo enter at rungs O4-O16 and O17/C0-C4)"
         )
-    if config.thermo_scheme == "si3_orca2_o2" and orca2_cfg.ln_icedyn:
+    if (
+        config.thermo_scheme == "si3_orca2_o2"
+        and orca2_cfg.ln_icedyn
+        and config.si3_o17 is None
+    ):
         conflicts.append(
             "ln_icedyn must be False on the O2/O15/O16 state-and-finalization entry"
         )
@@ -703,6 +743,28 @@ def build_si3_orca2_o2_config(
     )
 
 
+def build_si3_orca2_o17_config(card: object) -> SeaIceConfig:
+    """Return the frozen full-production O17 config; no selector is inferred."""
+    from legoesm.ice.si3_o17 import SI3O17Card
+
+    if not isinstance(card, SI3O17Card):
+        raise TypeError("O17 requires an explicit SI3O17Card")
+    if card.core2_precipitation_closure is not False:
+        raise ValueError("O17 freezes core2_precipitation_closure=False")
+    cfg = SeaIceConfig(
+        dynamics="none",
+        transport="none",
+        thermo_scheme="si3_orca2_o2",
+        si3_switches=card.surface.switches,  # one source: the step computes with card.surface
+        ice_constants=card.constants,
+        si3_orca2=card.state,
+        core2_precipitation_closure=False,
+        si3_o17=card,
+    )
+    _validate_si3_orca2_o1_config(cfg)
+    return cfg
+
+
 class SI3LateralMeltConfig(NamedTuple):
     """Resolved ``&namthd_da`` values read by ``ice_thd_da``."""
 
@@ -714,55 +776,6 @@ _SI3_NAMELIST_ICE_REF_DEFAULTS = {
     # NEMO 5.0.2 cfgs/SHARED/namelist_ice_ref:179,183.
     "namthd_da": SI3LateralMeltConfig(rn_beta=1.0, rn_dmin=8.0),
 }
-
-
-def _validate_si3_orca2_o4_config(config: "SeaIceConfig") -> None:
-    """Validate rung-O4 ORCA2 SI3 Prather advection configuration (`thermo_scheme='si3_orca2_o4'`)."""
-    if config.thermo_scheme != "si3_orca2_o4":
-        return
-    orca2_cfg = config.si3_orca2
-    if not isinstance(orca2_cfg, SI3ORCA2StateConfig):
-        raise ValueError(
-            "thermo_scheme='si3_orca2_o4' requires config.si3_orca2 to be "
-            "an explicit SI3ORCA2StateConfig"
-        )
-    if (
-        config.ice_constants != NEMO_SI3_CONSTANTS_CONFIG
-        or orca2_cfg.ice_constants != NEMO_SI3_CONSTANTS_CONFIG
-    ):
-        raise ValueError(
-            "thermo_scheme='si3_orca2_o4' requires the NEMO 5.0.2 phycst/EOS "
-            "constant set on both SeaIceConfig.ice_constants and "
-            "SI3ORCA2StateConfig.ice_constants"
-        )
-    conflicts = []
-    if not orca2_cfg.ln_icedyn or not orca2_cfg.ln_dynadv_pra or orca2_cfg.ln_icethd:
-        conflicts.append(
-            "ln_icedyn and ln_dynadv_pra must be True and ln_icethd must be False at rung O4 "
-            "(icestp.f90:211,235; icedyn_adv.f90:124-129)"
-        )
-    if config.dynamics != "none" or config.transport != "none":
-        conflicts.append("native dynamics and transport must both be 'none' at rung O4")
-    if conflicts:
-        raise ValueError("invalid SI3 ORCA2 O4 identity: " + "; ".join(conflicts))
-
-
-def build_si3_orca2_o4_config(
-    si3_orca2: SI3ORCA2StateConfig,
-) -> SeaIceConfig:
-    """Return the rung-O4 ORCA2 SI3 Prather advection `SeaIceConfig`."""
-    if not isinstance(si3_orca2, SI3ORCA2StateConfig):
-        raise ValueError(
-            "build_si3_orca2_o4_config requires an explicit SI3ORCA2StateConfig"
-        )
-    cfg = SeaIceConfig(
-        thermo_scheme="si3_orca2_o4",
-        si3_switches=SI3_HARD_SWITCHES,
-        ice_constants=si3_orca2.ice_constants,
-        si3_orca2=si3_orca2,
-    )
-    _validate_si3_orca2_o4_config(cfg)
-    return cfg
 
 
 class SI3PondConfig(NamedTuple):

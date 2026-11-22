@@ -109,6 +109,9 @@ class VoronoiMesh(NamedTuple):
     # ``_f_land``); ``None`` = legacy behaviour, byte-identical.
     subgrid_topo_stddev: jnp.ndarray | None = None   # (nCells,) [m]
     land_frac: jnp.ndarray | None = None             # (nCells,) [0-1]
+    # filtered subgrid-orography std (IFS sigflt, ERA5 SSO_STDH_FILT) for the
+    # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
+    subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
 
     # ------------------------------------------------------------------
     # GridProtocol properties
@@ -1126,7 +1129,9 @@ _BIG_MESH_LOCK_STALE_S = 7200.0   # lloyd=50 at subdiv-9 ~ 5 h; lloyd=0 ~ min
 # unchanged args (e.g. edits to _lloyd_relaxation / _build_mesh_from_generators).
 # The schema check below only catches FIELD changes; a value-changing algorithm
 # edit must invalidate old caches via this token.
-_MESH_CACHE_VERSION = 1
+# v2: geometry stored float64, rounded once to the run dtype (#2381/#2382).
+# Bumping this also requires updating test_cache_version_in_name_separates_formats.
+_MESH_CACHE_VERSION = 2
 
 
 def _voronoi_cache_disabled() -> bool:

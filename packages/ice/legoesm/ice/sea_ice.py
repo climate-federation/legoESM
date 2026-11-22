@@ -36,13 +36,13 @@ from legoesm.thermo import (
 from legoesm.core.bulk_flux import (
     simple_bulk_fluxes,
     compute_most_fluxes,
-    large_yeager_widths,
+    surface_flux_widths,
     surface_reference_state,
     nemo_si3_constant_fluxes,
     validate_bulk_scheme,
 )
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
-from legoesm.core.smooth import max_c1, min_c1, smoothstep_cubic
+from legoesm.core.smooth import max_c1, min_c1
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.latlon import LatLonCGridGeometry, LatLonGrid
 from legoesm.grids.voronoi import VoronoiMesh
@@ -93,53 +93,116 @@ from legoesm.surface_albedo import ice_albedo as compute_ice_albedo
 # Historical helper default: convergence only unless the caller supplies Cs.
 _NO_SHEAR_RIDGING = 0.0
 
-
-def _sharp(w):
-    """Sharpness ``1/w`` for the core.smooth helpers; ``inf`` (hard) at ``w = 0``."""
-    return jnp.inf if w == 0.0 else 1.0 / w
-
-
-def _si3_ge(x, c, w):
-    """``x >= c`` as 0/1; smooth: C1 ramp over ``[c - w, c]`` (exact 1 at and above ``c``)."""
-    if w == 0.0:
-        return (x >= c).astype(jnp.result_type(x, float))
-    return smoothstep_cubic((x - c + w) / w)
+# --- NEMO SI3 ocean-to-ice sensible heat (icesbc.F90 ice_flx_other, 5.0.1) ---
+# epsi10: SI3's "no ice" concentration threshold (ice.F90 / par_ice).
+_NEMO_EPSI10 = 1.0e-10
+# Supercooled-cell cutoff: qsb_ice_bot = 0 once the cell holds >= 20 m of ice
+# volume per unit area (icesbc.F90:381, "arbitrary" in the source).
+_NEMO_SUPERCOOL_VT_MAX_M = constants.ice_supercool_volume_stop_nemo
 
 
-def _si3_gt(x, c, w):
-    """``x > c`` as 0/1; smooth: C1 ramp over ``[c, c + w]`` (exact 0 at and below ``c``)."""
-    if w == 0.0:
-        return (x > c).astype(jnp.result_type(x, float))
-    return smoothstep_cubic((x - c) / w)
+def _ocean_to_ice_heat_flux(
+    ocean_sst,
+    config: SeaIceConfig,
+    *,
+    du_ice_ocean=None,
+    dv_ice_ocean=None,
+    tau_x=None,
+    tau_y=None,
+    ice_area_total=None,
+    ice_volume_total=None,
+    ocean_dz_top_m=None,
+    dt=None,
+):
+    """Ocean-to-ice turbulent sensible heat flux per ICE area [W/m2].
 
+    Sign: POSITIVE = heat leaves the ocean into the ice base (melts ice, cools
+    the ocean); the caller charges ``F * conc`` to the ocean.
 
-def _si3_mix(weight, a, b, w):
-    """``where(weight, a, b)`` for the hard 0/1 weight (bitwise), linear blend when smooth."""
-    if w == 0.0:
-        return jnp.where(weight == 1.0, a, b)
-    return b + (a - b) * weight
+    Schemes (``config.ocean_heat_flux_scheme``, static):
+      * ``"constant"``: ``ocean_heat_transfer_coeff * max(SST - Tf, 0)``.
+      * ``"nemo_ustar"``: NEMO SI3 icesbc.F90:327-386 (5.0.1)::
 
+            zfric   = Cd_io*|u_ice - u_oce|^2      (ice dynamics on, :330-341)
+                    = |tau|/rho0                   (ice dynamics off, :343-347)
+            qsb     = zswitch*rho0*rcp*zch*sqrt(zfric)*(SST - Tf)        (:371)
+            qsb     = zswitch*MIN(qsb, -MIN(zqfr,0)/Dt/MAX(at_i,epsi10)) (:377)
+            zqfr    = rho0*rcp*e3t*(Tf - SST)                            (:363)
+            qsb     = 0 if SST < Tf and vt_i >= 20 m                     (:381)
 
-def _si3_snow_free(h_snow, w, preserve_subnormal):
-    """1 where ``h_snow == 0`` (NEMO's IEEE test); ramp ``1 - C1(h_snow / w)`` if ``w > 0``.
-
-    ``w = snow_ramp_width_m`` when the ports are smooth, else 0; held at 0.0
-    (hard) pending a user decision (vote X4): the ORCA1 record holds trace
-    snow down to 1.2e-30 m in 355 ice cells, so any ramp width >= 1e-15 m
-    changes their through-ice sunlight by up to 218 W/m2.
+        ``zswitch = 0`` where ``at_i < epsi10``.  Cd_io is ``config.drag_ocean``
+        (NEMO uses the one ``rn_Cd_io`` for rheology AND this flux).  The
+        relative velocity arrives at the ice T points (the caller's
+        ``u_ice - ocean_u``), not NEMO's average of squared face differences.
+        ``tau_x/tau_y`` [Pa] are used only when ``config.dynamics == "none"``;
+        they are the per-category AIR-ICE bulk stress, not NEMO's ocean
+        surface stress utau/vtau (not matched).  rho0 is ``constants.rho_ocean``
+        (1025, the value our ocean's heat content uses) rather than NEMO's 1026.
+        Negative under supercooling, exactly as in NEMO.
     """
-    if w != 0.0:
-        return 1.0 - smoothstep_cubic(h_snow / w)
-    if preserve_subnormal:
-        # XLA CPU flushes the smallest positive fp64 snow thickness to zero in
-        # floating comparisons.  NEMO's scalar IEEE comparison does not.  A
-        # left shift discards the sign bit and preserves every nonzero payload,
-        # including subnormals; both +0 and -0 remain zero.
-        snow_bits = jax.lax.bitcast_convert_type(h_snow, jnp.uint64)
-        zero = (snow_bits << jnp.uint64(1)) == jnp.uint64(0)
-    else:  # private one-variable ablation; never exposed in SeaIceConfig
-        zero = h_snow == 0.0
-    return zero.astype(jnp.result_type(h_snow, float))
+    scheme = config.ocean_heat_flux_scheme
+    if scheme == "constant":
+        return config.ocean_heat_transfer_coeff * jnp.maximum(
+            ocean_sst - config.T_freeze_ocean, 0.0,
+        )
+    if scheme != "nemo_ustar":
+        raise ValueError(
+            f"Unknown SeaIceConfig.ocean_heat_flux_scheme={scheme!r}; expected "
+            "one of: 'constant', 'nemo_ustar'.")
+    if ocean_dz_top_m is None or dt is None or ice_area_total is None \
+            or ice_volume_total is None:
+        raise ValueError(
+            "ocean_heat_flux_scheme='nemo_ustar' needs ocean_dz_top_m, dt, "
+            "ice_area_total and ice_volume_total (the freezing cap).")
+    # rho0 * rcp: same pair as the nemo_qlead zqfr so the cap and the lead
+    # budget agree on the top cell's heat content.
+    rho_cp = constants.rho_ocean * constants.c_p_seawater
+    if config.dynamics != "none":
+        if du_ice_ocean is None or dv_ice_ocean is None:
+            raise ValueError(
+                "ocean_heat_flux_scheme='nemo_ustar' with ice dynamics needs "
+                "the ice-ocean relative velocity (du_ice_ocean, dv_ice_ocean).")
+        zfric = config.drag_ocean * (du_ice_ocean ** 2 + dv_ice_ocean ** 2)
+    else:
+        if tau_x is None or tau_y is None:
+            raise ValueError(
+                "ocean_heat_flux_scheme='nemo_ustar' without ice dynamics needs "
+                "the surface stress (tau_x, tau_y).")
+        _t2 = tau_x ** 2 + tau_y ** 2
+        _tpos = _t2 > 0.0
+        zfric = jnp.where(_tpos, jnp.sqrt(jnp.where(_tpos, _t2, 1.0)), 0.0) \
+            / constants.rho_ocean
+    # AD-safe sqrt (zfric_umin = 0 in NEMO, so no floor).
+    _fpos = zfric > 0.0
+    ustar = jnp.where(_fpos, jnp.sqrt(jnp.where(_fpos, zfric, 1.0)), 0.0)
+    dT = ocean_sst - config.T_freeze_ocean
+    zqfr = rho_cp * jnp.asarray(ocean_dz_top_m) * (-dT)
+    cap = -jnp.minimum(zqfr, 0.0) / dt / jnp.maximum(ice_area_total,
+                                                     _NEMO_EPSI10)
+    zswitch = ice_area_total >= _NEMO_EPSI10
+    stop = si3_gt(-dT, 0.0, 0.0) * si3_ge(
+        ice_volume_total, _NEMO_SUPERCOOL_VT_MAX_M, 0.0)
+    # The outer where keeps an ice-free cell an exact +0.0 even when its
+    # SST/cap is non-finite, as before the helper was shared (GLM review).
+    return jnp.where(zswitch, _nemo_si3_qsb(
+        1.0, constants.rho_ocean, constants.c_p_seawater,
+        config.ocean_heat_ch_nemo, ustar, dT, cap, stop, 0.0, 0.0), 0.0)
+
+
+def _nemo_si3_qsb(switch, rho, c, ch, ustar, dT, cap, stop_supercool, r, flux_w):
+    """SI3 basal sensible heat ``qsb_ice_bot`` (``icesbc.F90:371-381``, 5.0.1).
+
+    ``qsb = zswitch*rho0*rcp*zch*ustar*(SST - Tf)`` (:371), capped by the heat
+    the top cell can give up before freezing, ``cap = -MIN(zqfr,0)/Dt/
+    MAX(at_i,epsi10)`` (:377), and zeroed where the cell is supercooled under
+    >= 20 m of ice (:381, ``stop_supercool``).  One implementation for the
+    production ``nemo_ustar`` flux (hard, ``r = 0``) and the oracle
+    transcription :func:`_nemo_si3_ice_flx_other` (C1 ramps of width ``r``,
+    flux width ``flux_w``) -- #2525.
+    """
+    qsb = switch * rho * c * ch * ustar * dT
+    qsb = switch * min_c1(qsb, cap, si3_sharp(flux_w))
+    return si3_mix(stop_supercool, 0.0, qsb, r)
 
 
 def grid_supports_ice_dynamics(grid) -> bool:
@@ -511,6 +574,18 @@ def step_sea_ice(
                 "use n_categories=1."
             )
 
+    if config.ocean_heat_flux_scheme not in ("constant", "nemo_ustar"):
+        raise ValueError(
+            f"Unknown SeaIceConfig.ocean_heat_flux_scheme="
+            f"{config.ocean_heat_flux_scheme!r}; expected one of: 'constant', "
+            "'nemo_ustar'.")
+    if config.ocean_heat_flux_scheme != "constant" and not uses_new_physics(config):
+        raise ValueError(
+            f"SeaIceConfig.ocean_heat_flux_scheme="
+            f"{config.ocean_heat_flux_scheme!r} is implemented on the "
+            "new-physics (v2) thermodynamics only; the legacy dynamic/slab "
+            "paths run 'constant'.")
+
     if config.dynamics == "none" and config.n_categories == 1 and not uses_new_physics(config):
         # Original slab path — fully backward compatible
         if isinstance(state, DynamicSeaIceState):
@@ -577,7 +652,8 @@ def _si3_step_with_trace(state: SI3ColumnState,
         state.S_layers.data,
         state.age_volume.data,
     )
-    trace = si3_column_step_arrays(arrays, forcing, dt, config.ice_constants)
+    trace = si3_column_step_arrays(arrays, forcing, dt, config.ice_constants,
+                                   switches=config.si3_switches)
     out = trace.exit
     new_state = SI3ColumnState(
         concentration=state.concentration.replace(data=out.concentration),
@@ -789,6 +865,13 @@ def _si3_orca2_o1_step_with_trace(
 from legoesm.ice.si3_orca2_state import (  # noqa: E402
     SI3ORCA2O2Forcing,
 )
+from legoesm.ice.si3_surface import (  # noqa: E402
+    si3_ge,
+    si3_gt,
+    si3_mix,
+    si3_sharp,
+    si3_snow_free,
+)
 from legoesm.ice.si3_finalize import (  # noqa: E402
     SI3FinalizeForcing,
     SI3FinalizeResponse,
@@ -796,25 +879,35 @@ from legoesm.ice.si3_finalize import (  # noqa: E402
     si3_o15_step,
     si3_o16_step,
 )
+from legoesm.ice.si3_o17 import (  # noqa: E402
+    SI3O17LiveForcing,
+    SI3O17StepState,
+    SI3O17Trace,
+    si3_icethd_tail,
+    si3_o17_step,
+)
 
 
 def _si3_orca2_o2_step_with_trace(
-    state: SI3State,
-    forcing: SI3ORCA2O2Forcing | SI3FinalizeForcing,
+    state: SI3State | SI3O17StepState,
+    forcing: SI3ORCA2O2Forcing | SI3FinalizeForcing | SI3O17LiveForcing,
     config: SeaIceConfig,
     dt: float,
-) -> tuple[SI3State, TileResponse | SI3FinalizeResponse]:
+) -> tuple[
+    SI3State | SI3O17StepState,
+    TileResponse | SI3FinalizeResponse | SI3O17Trace,
+]:
     """Execute the ORCA2 SI3 production entry, including its O15/O16 tail."""
 
-    if not isinstance(state, SI3State):
+    if not isinstance(state, (SI3State, SI3O17StepState)):
         raise ValueError(
             "thermo_scheme='si3_orca2_o2' requires SI3State with full ORCA2 "
             "5-category 10+5-layer enthalpies/salinities and Prather moments"
         )
-    if not isinstance(forcing, (SI3ORCA2O2Forcing, SI3FinalizeForcing)):
+    if not isinstance(forcing, (SI3ORCA2O2Forcing, SI3FinalizeForcing, SI3O17LiveForcing)):
         raise ValueError(
             "thermo_scheme='si3_orca2_o2' requires SI3ORCA2O2Forcing or "
-            "SI3FinalizeForcing"
+            "SI3FinalizeForcing, or SI3O17LiveForcing"
         )
     if config.si3_orca2 is None:
         raise ValueError(
@@ -826,6 +919,17 @@ def _si3_orca2_o2_step_with_trace(
             "thermo_scheme='si3_orca2_o2' requires dt == si3_orca2.rDt_ice "
             f"({float(dt)!r} != {float(config.si3_orca2.rDt_ice)!r})"
         )
+
+    if isinstance(forcing, SI3O17LiveForcing):
+        if not isinstance(state, SI3O17StepState):
+            raise ValueError("SI3O17LiveForcing requires typed SI3O17StepState")
+        card = getattr(config, "si3_o17", None)
+        if card is None:
+            raise ValueError("O17 production stepping requires the explicit config.si3_o17 card")
+        return si3_o17_step(state, forcing, card)
+
+    if not isinstance(state, SI3State):
+        raise ValueError("O2/finalize forcing requires SI3State, not SI3O17StepState")
 
     if isinstance(forcing, SI3FinalizeForcing):
         correction = si3_o15_step(
@@ -839,13 +943,21 @@ def _si3_orca2_o2_step_with_trace(
             _plant_skip_rebin=forcing.plant_skip_rebin,
             _plant_strip_transfer_barriers=forcing.plant_strip_transfer_barriers,
         )
+        correction = correction._replace(
+            state=si3_icethd_tail(
+                correction.state,
+                rDt_ice=config.si3_orca2.rDt_ice,
+                nn_hls=config.si3_orca2.nn_hls,
+                ldfull=True,
+            )
+        )
         h = int(config.si3_orca2.nn_hls)
         owned = (slice(h, -h), slice(h, -h)) if h else (slice(None), slice(None))
         update_fluxes = correction.fluxes.__class__(
             *(field[owned] for field in correction.fluxes)
         )
         final = si3_o16_step(
-            forcing.update_state,
+            correction.state,
             update_fluxes,
             forcing.update,
             sss_m=forcing.sss_m,
@@ -854,7 +966,7 @@ def _si3_orca2_o2_step_with_trace(
             _plant_omit_hfx_res=forcing.plant_omit_hfx_res,
         )
         stress = si3_ice_update_tau(
-            forcing.stress,
+            forcing.stress._replace(at_i=final.state.aggregated.at_i),
             config=config.si3_orca2,
             ln_drgice_imp=forcing.ln_drgice_imp,
         )
@@ -864,13 +976,11 @@ def _si3_orca2_o2_step_with_trace(
             stress=stress,
         )
 
-    # The earlier O2 initialization contract still has no heat/freshwater/salt
-    # response and remains fail-closed.  The typed late-stage forcing above is
-    # the only production continuation that owns that response.
     raise NotImplementedError(
-        "SI3 ORCA2 O2 initialization is available through si3_o2_step, but "
-        "step_sea_ice is refused until the NEMO ice_update_flx forcing and "
-        "heat/freshwater/salt TileResponse contract is implemented"
+        "ice_update_flx: SI3ORCA2O2Forcing is the initialization acquisition "
+        "boundary; use si3_o2_step directly. Production step_sea_ice requires "
+        "the complete typed SI3O17LiveForcing so no heat/freshwater/salt field "
+        "is invented."
     )
 
 
@@ -898,16 +1008,17 @@ def _nemo_si3_ice_albedo(
     two sites as ``icealb.F90:179-182``, so land albedo is 0 as in NEMO.
     Switches (melt flag, thickness pieces) are C1 ramps of width
     ``switches.relative_width x scale``; ``relative_width=0.0`` is NEMO's hard
-    form.  The snow-free test stays hard unless ``snow_ramp_width_m > 0``.
+    form.  The snow-free test is hard in the forward pass; ``snow_ramp_width_m``
+    sets its straight-through surrogate gradient.
     """
     r = switches.relative_width
     t_freeze = constants.T_freeze
-    snow_free = _si3_snow_free(
+    snow_free = si3_snow_free(
         h_snow, switches.snow_ramp_width_m if r > 0.0 else 0.0, _preserve_subnormal_snow
     )
-    melting = _si3_ge(T_surface, t_freeze, r * switches.temperature_scale_K)
+    melting = si3_ge(T_surface, t_freeze, r * switches.temperature_scale_K)
     snow_fraction = h_snow / (h_snow + constants.snow_cover_depth_nemo)
-    bare_thick = _si3_mix(
+    bare_thick = si3_mix(
         snow_free * melting,
         constants.albedo_ice_melt_orca1,
         constants.albedo_ice_dry_orca1,
@@ -926,16 +1037,16 @@ def _nemo_si3_ice_albedo(
     bare_thin = constants.albedo_ocean_nemo + (
         constants.albedo_ice_thin_nemo - constants.albedo_ocean_nemo
     ) * inv_thin_break * h_ice
-    is_thin = _si3_ge(-h_ice, -thin_break, r * thin_break)      # h <= thin_break
-    is_mid = _si3_ge(-h_ice, -pivot, r * pivot)                  # h <= pivot
-    bare = _si3_mix(is_thin, bare_thin, _si3_mix(is_mid, bare_mid, bare_thick, r), r)
+    is_thin = si3_ge(-h_ice, -thin_break, r * thin_break)      # h <= thin_break
+    is_mid = si3_ge(-h_ice, -pivot, r * pivot)                  # h <= pivot
+    bare = si3_mix(is_thin, bare_thin, si3_mix(is_mid, bare_mid, bare_thick, r), r)
     snow_dry = constants.albedo_snow_dry_orca1 - (
         constants.albedo_snow_dry_orca1 - bare
     ) * jnp.exp(-h_snow * (1.0 / constants.albedo_snow_decay_dry_nemo))
     snow_melt = constants.albedo_snow_melt_orca1 - (
         constants.albedo_snow_melt_orca1 - bare
     ) * jnp.exp(-h_snow * (1.0 / constants.albedo_snow_decay_melt_nemo))
-    snow = _si3_mix(melting, snow_melt, snow_dry, r)
+    snow = si3_mix(melting, snow_melt, snow_dry, r)
     overcast = (snow_fraction * snow + (1.0 - snow_fraction) * bare) * land_mask
     clear = overcast - (
         constants.albedo_cloud_quad_nemo * overcast * overcast
@@ -1049,7 +1160,7 @@ def _nemo_si3_blk_ice_2(
     emp_total = emp_ocean + emp_ice
     rain_heat = (theta_air - ice_constants.T0) * ice_constants.c_ocean * land_mask
     snow_heat = (
-        (min_c1(theta_air, ice_constants.T0, _sharp(r * switches.temperature_scale_K)) - ice_constants.T0)
+        (min_c1(theta_air, ice_constants.T0, si3_sharp(r * switches.temperature_scale_K)) - ice_constants.T0)
         * ice_constants.c_ice * land_mask
     )
     ocean_heat = sst_celsius * ice_constants.c_ocean * land_mask
@@ -1080,8 +1191,8 @@ def _nemo_si3_blk_ice_2(
         + constants.ice_sw_cloudy_nemo * cloud_fraction
     )
     thin_sw = constants.ice_sw_thin_threshold_nemo
-    is_thin = 1.0 - _si3_ge(h_ice, thin_sw, r * thin_sw)          # h < thin_sw
-    transmission = _si3_mix(
+    is_thin = 1.0 - si3_ge(h_ice, thin_sw, r * thin_sw)          # h < thin_sw
+    transmission = si3_mix(
         is_thin,
         transmission + (1.0 - transmission) * (
             1.0 - h_ice * constants.ice_sw_thin_inverse_nemo
@@ -1089,10 +1200,10 @@ def _nemo_si3_blk_ice_2(
         transmission,
         r,
     )
-    snow_free = _si3_snow_free(
+    snow_free = si3_snow_free(
         h_snow, switches.snow_ramp_width_m if r > 0.0 else 0.0, _preserve_subnormal_snow
     )
-    qtr_ice_top = _si3_mix(snow_free, qsr_ice * transmission, 0.0, r)
+    qtr_ice_top = si3_mix(snow_free, qsr_ice * transmission, 0.0, r)
     return {
         "albedo": albedo,
         "qsr_ice": qsr_ice,
@@ -1200,10 +1311,10 @@ def _nemo_si3_ice_flx_other(
     if hard:
         switch = jnp.where(ice_fraction >= ice_epsilon, land_mask, 0.0)
     else:   # ramp on [epsi10 - w, epsi10]: exact NEMO outside it (X1 scale; GLM review)
-        switch = _si3_ge(
+        switch = si3_ge(
             ice_fraction, ice_epsilon, r * switches.ice_switch_scale
         ) * land_mask
-    ice_floor = max_c1(ice_fraction, ice_epsilon, _sharp(r * switches.ice_switch_scale))
+    ice_floor = max_c1(ice_fraction, ice_epsilon, si3_sharp(r * switches.ice_switch_scale))
     lead_energy = land_mask * dt * (
         (1.0 - ice_fraction_before) * qsr_ocean * frq
         + (1.0 - ice_fraction_before) * qns_ocean
@@ -1213,27 +1324,24 @@ def _nemo_si3_ice_flx_other(
         rho_ocean * c_ocean * ocean_layer_thickness
         * (T_bottom - (sst_celsius + T0))
     ) * land_mask
-    freeze_negative = min_c1(freeze_energy, 0.0, _sharp(energy_w))
-    freeze_positive = max_c1(freeze_energy, 0.0, _sharp(energy_w))
+    freeze_negative = min_c1(freeze_energy, 0.0, si3_sharp(energy_w))
+    freeze_positive = max_c1(freeze_energy, 0.0, si3_sharp(energy_w))
     # sqrt(0) = 0 on land (friction masked) and at zero relative velocity;
     # the inner where keeps the gradient there 0 instead of 0*inf = NaN (V15).
     friction_positive = friction > 0.0
     friction_velocity = jnp.where(
         friction_positive, jnp.sqrt(jnp.where(friction_positive, friction, 1.0)), 0.0
     )
-    qsb = (
-        switch * rho_ocean * c_ocean
-        * constants.ice_ocean_heat_transfer_nemo * friction_velocity
-        * ((sst_celsius + T0) - T_bottom)
-    )
-    qsb = switch * min_c1(qsb, -freeze_negative / dt / ice_floor, _sharp(flux_w))
-    supercool = _si3_gt(T_bottom - (sst_celsius + T0), 0.0, r * switches.temperature_scale_K)
+    supercool = si3_gt(T_bottom - (sst_celsius + T0), 0.0, r * switches.temperature_scale_K)
     stop_volume = constants.ice_supercool_volume_stop_nemo
-    thick = _si3_ge(ice_volume, stop_volume, r * stop_volume)
+    thick = si3_ge(ice_volume, stop_volume, r * stop_volume)
     stop_supercool = supercool * thick
-    freeze_energy = _si3_mix(stop_supercool, 0.0, freeze_energy, r)
-    freeze_positive = _si3_mix(stop_supercool, 0.0, freeze_positive, r)
-    qsb = _si3_mix(stop_supercool, 0.0, qsb, r)
+    qsb = _nemo_si3_qsb(
+        switch, rho_ocean, c_ocean, constants.ice_ocean_heat_transfer_nemo,
+        friction_velocity, (sst_celsius + T0) - T_bottom,
+        -freeze_negative / dt / ice_floor, stop_supercool, r, flux_w)
+    freeze_energy = si3_mix(stop_supercool, 0.0, freeze_energy, r)
+    freeze_positive = si3_mix(stop_supercool, 0.0, freeze_positive, r)
     if hard:   # NEMO's branch, kept verbatim so hard mode is bitwise (+0.0; codex review)
         cooling = lead_energy - freeze_energy < 0.0
         fhld = jnp.where(
@@ -1243,9 +1351,9 @@ def _nemo_si3_ice_flx_other(
         qlead = jnp.where(cooling, jnp.minimum(0.0, lead_energy - freeze_energy), 0.0)
     else:
         fhld = switch * max_c1(
-            (lead_energy - freeze_positive) / dt / ice_floor, 0.0, _sharp(flux_w)
+            (lead_energy - freeze_positive) / dt / ice_floor, 0.0, si3_sharp(flux_w)
         )
-        qlead = min_c1(lead_energy - freeze_energy, 0.0, _sharp(energy_w))
+        qlead = min_c1(lead_energy - freeze_energy, 0.0, si3_sharp(energy_w))
     if hard:
         ice_speed = 0.5 * jnp.sqrt(
             (u_ice_west + u_ice) * (u_ice_west + u_ice)
@@ -1258,24 +1366,24 @@ def _nemo_si3_ice_flx_other(
             + (v_ice_south + v_ice) * (v_ice_south + v_ice)
         )
         stop_sq = constants.ice_landfast_speed_stop_nemo ** 2
-        slow = _si3_ge(-speed_sq, -stop_sq, r * stop_sq)          # speed <= 5 mm/s
-    full = _si3_ge(ice_fraction, 1.0 - ice_epsilon, r * switches.full_cover_scale)
+        slow = si3_ge(-speed_sq, -stop_sq, r * stop_sq)          # speed <= 5 mm/s
+    full = si3_ge(ice_fraction, 1.0 - ice_epsilon, r * switches.full_cover_scale)
     if lead_cut_version == "5.0.1":
-        packed = _si3_ge(
+        packed = si3_ge(
             ice_fraction, max_ice_fraction - constants.ice_landfast_margin_nemo501,
             r * switches.cut_fraction_scale,
         )
         cut = 1.0 - (1.0 - slow * packed) * (1.0 - full)
     else:
         thick_v = constants.ice_growth_thickness_stop_nemo
-        grown = _si3_ge(ice_volume, thick_v, r * thick_v)
-        packed = _si3_ge(
+        grown = si3_ge(ice_volume, thick_v, r * thick_v)
+        packed = si3_ge(
             ice_fraction, max_ice_fraction - constants.ice_full_cover_margin_nemo,
             r * switches.cut_fraction_scale,
         )
         cut = 1.0 - (1.0 - slow * packed * grown) * (1.0 - full * grown)
     # hard mode assigns +0.0 as NEMO (qlead * 0 would give -0.0)
-    qlead = _si3_mix(cut, 0.0, qlead, r)
+    qlead = si3_mix(cut, 0.0, qlead, r)
     return {"qsb_ice_bot": qsb, "fhld": fhld, "qlead": qlead}
 
 def _bulk_flux_dispatch(
@@ -1340,8 +1448,9 @@ def _bulk_flux_dispatch(
             scheme=config.bulk_scheme,
             n_iter=config.bulk_n_iter,
             L_latent=latent_heat_sublimation(T_ice),
-            **large_yeager_widths(config),
+            **surface_flux_widths(config),
             stability_scheme=config.stability_scheme,
+            unstable_scheme=config.unstable_scheme,
         )
     else:
         q_sfc = saturation_mixing_ratio_ice(T_ice, forcing.p_surface)
@@ -1902,6 +2011,16 @@ def _step_dynamic(
 # Thermodynamics for a single thickness class
 # ==============================================================================
 
+def slab_surface_albedo(h, T_ice, config: SeaIceConfig):
+    """Albedo the single-category slab thermodynamics applies to shortwave:
+    ice albedo where ice exists (h > 0), open-ocean albedo elsewhere."""
+    if config.temp_dependent_albedo:
+        alpha_ice = compute_ice_albedo(T_ice, config.ice_albedo)
+    else:
+        alpha_ice = jnp.full(h.shape, config.albedo_ice, dtype=h.dtype)
+    return jnp.where(h > 0.0, alpha_ice, config.albedo_ocean)
+
+
 def _thermo_single(
     h: jnp.ndarray,
     T_ice: jnp.ndarray,
@@ -1959,12 +2078,7 @@ def _thermo_single(
             L_latent=latent_heat_sublimation(T_ice),  # sublimation over ice, at the skin T that set q_sfc
         )
 
-    # Albedo: use ice albedo over ice, ocean albedo over open water
-    if config.temp_dependent_albedo:
-        alpha_ice = compute_ice_albedo(T_ice, config.ice_albedo)
-    else:
-        alpha_ice = jnp.full(h.shape, config.albedo_ice, dtype=h.dtype)
-    alpha = jnp.where(ice_mask, alpha_ice, config.albedo_ocean)
+    alpha = slab_surface_albedo(h, T_ice, config)
 
     # Radiation
     sw_net, lw_net, lw_up = surface_radiation_fluxes(
@@ -2663,6 +2777,10 @@ def _thermo_v2(
     ocean_dz_top_m=None,
     h_il: jnp.ndarray | None = None,
     at_i: jnp.ndarray | None = None,
+    du_ice_ocean=None,
+    dv_ice_ocean=None,
+    ice_area_total=None,
+    ice_volume_total=None,
 ) -> dict:
     """Extended thermodynamics: snow + brine + SW scheme + ponds aware.
 
@@ -2802,8 +2920,14 @@ def _thermo_v2(
     # 6. Basal exchange (ocean side).  After clipping ``h`` at zero
     #    we recover the *actual* basal mass change so the FW + salt
     #    budgets don't ship more ice than the column held.
-    F_ocean = config.ocean_heat_transfer_coeff * jnp.maximum(
-        ocean_sst - config.T_freeze_ocean, 0.0,
+    F_ocean = _ocean_to_ice_heat_flux(
+        ocean_sst, config,
+        du_ice_ocean=du_ice_ocean, dv_ice_ocean=dv_ice_ocean,
+        tau_x=tau_x, tau_y=tau_y,
+        ice_area_total=conc if ice_area_total is None else ice_area_total,
+        ice_volume_total=(h * conc if ice_volume_total is None
+                          else ice_volume_total),
+        ocean_dz_top_m=ocean_dz_top_m, dt=dt,
     )
     dh_dt_basal = (F_cond - F_ocean) / (config.rho_ice * config.L_f)
     h_after_basal = jnp.maximum(h_after_melt + dt * dh_dt_basal, 0.0)
@@ -3284,6 +3408,11 @@ def _thermo_v2(
          - basal_growth_m * config.rho_ice)
         * conc / dt
     )
+    # ``precip_total - precip_snow`` is the rain MASS flux [kg/m^2/s]; gated by
+    # ``has_precipitation`` like the snow path, so no phantom rain is injected.
+    rain_rate = jnp.maximum(
+        forcing.precip_total - forcing.precip_snow, 0.0,
+    ) * jnp.asarray(forcing.has_precipitation, dtype=h_new.dtype)
     if config.ponds.enabled:
         # ``pond_captured_melt_m_liquid`` and ``pond_drain_to_ocean_kg_s``
         # are per-ice-area quantities (pond state is stored relative to
@@ -3293,7 +3422,11 @@ def _thermo_v2(
             pond_captured_melt_m_liquid * constants.rho_water * conc_new / dt
         )
         pond_drain_per_cell = pond_drain_to_ocean_kg_s * conc_new
-        if config.core2_precipitation_closure:
+        if config.ponds.scheme == "si3_lev":
+            # pnd_LEV fills from melt only (icethd_pnd.f90:454); ln_pnd_rain
+            # belongs to the TOPO scheme, so all the rain runs off.
+            rain_runoff_per_cell = rain_rate * conc_new
+        elif config.core2_precipitation_closure:
             # Rain over the ice fraction is collected by the ponds where they
             # can form; the rest runs off (per-ice-area -> per-cell).
             rain_runoff_per_cell = (
@@ -3309,13 +3442,8 @@ def _thermo_v2(
         # ``accumulate_snowfall`` and returns on melt).  Without this the f_ice
         # share of rain vanished from the water budget — the ocean tile only
         # delivers the OPEN-water (f_ocean) precip share (audit HIGH:
-        # precip-on-ice leak).  ``precip_total - precip_snow`` is the rain MASS
-        # flux [kg/m^2/s]; gate by ``has_precipitation`` (like the snow path) so
-        # no phantom rain is injected, and weight by ``conc_new`` so only the
-        # ice-fraction rain is delivered (× f_water in ``blend_tiles`` = f_ice).
-        rain_rate = jnp.maximum(
-            forcing.precip_total - forcing.precip_snow, 0.0,
-        ) * jnp.asarray(forcing.has_precipitation, dtype=h_new.dtype)
+        # precip-on-ice leak).  Weight by ``conc_new`` so only the ice-fraction
+        # rain is delivered (× f_water in ``blend_tiles`` = f_ice).
         rain_runoff_per_cell = rain_rate * conc_new
     # Snow off: snowfall on the ice fraction has no pack to enter, so it goes
     # straight to the ocean (+ve into ocean) and the ocean pays its latent heat
@@ -3664,6 +3792,12 @@ def _step_dynamic_v2(
     conc_old = conc
 
     # ---- 4. Thermodynamics per category ----
+    # Ice-ocean relative velocity (post-dynamics, as SI3 calls ice_flx_other
+    # after ice_dyn) and cell totals for the nemo_ustar basal heat flux.
+    du_io = u_ice - ocean_u
+    dv_io = v_ice - ocean_v
+    at_i_tot = jnp.sum(conc, axis=-1) if is_multicat else conc
+    vt_i_tot = jnp.sum(h * conc, axis=-1) if is_multicat else h * conc
     if is_multicat:
         n_cat = h.shape[-1]
         open_water_agg = jnp.clip(1.0 - jnp.sum(conc, axis=-1), 0.0, 1.0)
@@ -3706,6 +3840,8 @@ def _step_dynamic_v2(
                 ocean_dz_top_m=ocean_dz_top_m,
                 h_il=h_il[..., k] if h_il is not None else None,
                 at_i=at_i_agg,
+                du_ice_ocean=du_io, dv_ice_ocean=dv_io,
+                ice_area_total=at_i_tot, ice_volume_total=vt_i_tot,
             )
             h_list.append(result["h"])
             T_list.append(result["T"])
@@ -3815,6 +3951,8 @@ def _step_dynamic_v2(
             q_open_top=q_open_top,
             ocean_dz_top_m=ocean_dz_top_m,
             h_il=h_il,
+            du_ice_ocean=du_io, dv_ice_ocean=dv_io,
+            ice_area_total=at_i_tot, ice_volume_total=vt_i_tot,
         )
         h = result["h"]
         T_ice = result["T"]

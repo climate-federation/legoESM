@@ -210,7 +210,9 @@ def build_latlon_config(args):
         parsed.slab_land_active, parsed.use_multilayer_land,
         getattr(parsed, "land_mask_file", "") or "<none>")
     from legoesm.training.scale_build import resolve_training_ice_skin
-    return resolve_training_ice_skin(ra.build_config_from_args(parsed))
+    # an ML/AIMIP entry point: the compiled pipeline is its lane (P6)
+    return resolve_training_ice_skin(
+        ra.build_config_from_args(parsed)._replace(ml_pipeline=True))
 
 
 # ---------------------------------------------------------------------------
@@ -613,6 +615,8 @@ def train_variant(variant, model, grid, sigma, physics_pipeline, config,
     vdir.mkdir(parents=True, exist_ok=True)
     ckpt = vdir / "params.eqx"
     eqx.tree_serialise_leaves(str(ckpt), trained)
+    from legoesm.ml.checkpoint_io import write_knob_record
+    write_knob_record(trained, ckpt)
 
     return {
         "variant": variant,
