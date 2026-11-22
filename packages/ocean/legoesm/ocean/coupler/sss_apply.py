@@ -137,6 +137,10 @@ def apply_sss_restoring_step(
     )
 
     dS_dt = np.asarray(out["dS_dt_top"], dtype=np.float64)
+    if getattr(config, "apply_to_actual_top_cell", False):
+        # The flux was converted with the nominal z1_m layer; the update goes into the real top cell.
+        _dz_top = float(np.asarray(z_coord.dz_ref)[0])
+        dS_dt = dS_dt * (float(config.z1_m) / _dz_top)
     land_mask = np.asarray(state.land_mask.data, dtype=np.float64)
 
     S_top_new = S_top + dt * dS_dt * land_mask

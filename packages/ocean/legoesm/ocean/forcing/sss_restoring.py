@@ -160,6 +160,7 @@ class SSSRestoringConfig(NamedTuple):
     z1_m: float = 10.0
     ice_gate: bool = True
     ice_gate_mode: str = "tanh"      # "tanh" | "nemo_linear"
+    apply_to_actual_top_cell: bool = False   # tracer channel: scale dS/dt by z1_m / dz_top (NEMO applies the flux to the real top cell)
     ice_gate_threshold: float = 0.9
     ice_gate_softness: float = 0.1   # tanh width around threshold
     regions: tuple[RegionMaskSpec, ...] = DEFAULT_OMIP2_REGIONS
