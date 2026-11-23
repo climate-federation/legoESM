@@ -77,6 +77,8 @@ from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
     update_physics_state,
 )
+from legoesm.atmosphere.physics.tofd import (TOFDParameters, TOFD_DIAGNOSTICS, make_tofd_physics,
+    validate_tofd_parameters)
 from legoesm.atmosphere.physics._shared import zero_like_tracers
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
@@ -117,6 +119,8 @@ class PhysicsConfig(NamedTuple):
     turbulence: TurbulenceConfig = TurbulenceConfig()
     microphysics: MicrophysicsConfig = MicrophysicsConfig()
     gravity_wave_drag: GravityWaveDragConfig = GravityWaveDragConfig()
+    tofd_beljaars: bool = False
+    tofd: TOFDParameters = TOFDParameters()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -175,6 +179,7 @@ def make_physics(
     cam6_activation=None,
     ecrad_ifs_sources=None,
     mynn_initflag=None,
+    tofd_halo_exchange=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
 
@@ -263,6 +268,13 @@ def make_physics(
             or isinstance(cld_macmic_num_steps, bool) or cld_macmic_num_steps < 1):
         raise ValueError(
             f"cld_macmic_num_steps must be an int >= 1, got {cld_macmic_num_steps!r}")
+    if not isinstance(config.tofd_beljaars, bool):
+        raise ValueError("tofd_beljaars must be bool")
+    validate_tofd_parameters(config.tofd)
+    if config.tofd_beljaars and config.microphysics.scheme == "ifs_cloudsc":
+        raise ValueError("tofd_beljaars cannot use ifs_cloudsc's prior-state turbulence split")
+    if config.tofd_beljaars and model_type != "mpas":
+        raise ValueError("tofd_beljaars requires the native MPAS physics lane")
     if cld_macmic_num_steps != 1 and model_type not in (
             "hydrostatic", "mpas", "spectral_pe"):
         raise ValueError(
@@ -381,6 +393,7 @@ def make_physics(
             surface_bulk_coeffs=surface_bulk_coeffs,
             cam6_activation=cam6_activation,
             ecrad_ifs_sources=ecrad_ifs_sources,
+            tofd_halo_exchange=tofd_halo_exchange,
             mynn_initflag=mynn_initflag)
     else:
         raise ValueError(
@@ -727,7 +740,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                surface_bulk_coeffs=None,
                                cam6_activation=None,
                                ecrad_ifs_sources=None,
-                               mynn_initflag=None) -> Callable:
+                               mynn_initflag=None,
+                               tofd_halo_exchange=None) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``surface_bulk_coeffs`` ``(C_H, C_E, latent)``: the constant-coefficient surface
@@ -1504,6 +1518,42 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             combined = combined._replace(ledger_rows=_led)
         phys_state_out = update_physics_state(phys_state, phys_updates)
         return combined, phys_state_out
+
+    if config.tofd_beljaars:
+        # CAM6 applies TOFD inside vertical diffusion in tphysac, after macmic
+        # AND radiation.  This tree evaluates its "once" modules (radiation,
+        # GWD) in parallel on the start-of-step state, so TOFD is ONE
+        # sequential update at the END of the physics step: on the state
+        # advanced by every other tendency of this step (CAM physics_update),
+        # add the isolated TOFD tendency.  KNOWN DIFFERENCE from Gentine's
+        # main-branch port (after macmic, before radiation/GWD) and from CAM
+        # (before the rest of vertical diffusion); see
+        # docs/atmosphere/tofd/CONFIG.md.  Off: this block is never built.
+        _tofd_fn = make_tofd_physics(dt, config.tofd, tofd_halo_exchange)
+        _physics_fn_no_tofd = physics_fn
+
+        def physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None):
+            combined, phys_state_out = _physics_fn_no_tofd(
+                state, grid, sigma_coord, phys_state=phys_state, forcing=forcing)
+            tr = ({k: v.data for k, v in combined.tracer_tendencies.items()}
+                  if combined.tracer_tendencies else {})
+            post = _advance_state(
+                state, combined.du_dt.data,
+                combined.dv_dt.data if combined.dv_dt is not None else None,
+                combined.dT_dt.data, combined.dp_s_dt.data, tr, dt)
+            t = _tofd_fn(post, grid, sigma_coord)
+            kw = {k: getattr(t, k) for k in TOFD_DIAGNOSTICS}
+            kw["du_dt"] = combined.du_dt.replace(
+                data=combined.du_dt.data + t.du_dt.data)
+            kw["dT_dt"] = combined.dT_dt.replace(
+                data=combined.dT_dt.data + t.dT_dt.data)
+            if getattr(combined, "ledger_rows", None) is not None:
+                from legoesm.diagnostics.process_ledger import ROW_OTHER
+                _led = combined.ledger_rows
+                kw["ledger_rows"] = _led.at[:, ROW_OTHER, :].add(
+                    _module_ledger_row(t, post.p_s.data, sigma_coord.dsigma)
+                    .astype(_led.dtype))
+            return combined._replace(**kw), phys_state_out
 
     physics_fn = _attach_lifecycle_hooks(physics_fn, tagged_fns)
     if physics_cadence == "write":

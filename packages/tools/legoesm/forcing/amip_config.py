@@ -117,6 +117,10 @@ class AMIPExperimentConfig(NamedTuple):
     # Faithful CUMASTRN path (BechtoldConfig.use_ifs_ascent); flat schema so
     # the AMIP round-trip carries it across a restart.
     bechtold_use_ifs_ascent: bool = False
+    tofd_beljaars: bool = False
+    tofd_sgh30_path: str = ""
+    tofd_sgh30_sha256: str = ""
+    tofd: dict | None = None
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90; default ON
     # 2026-07-16) — in the flat schema so round-trips cannot drop it.
     bechtold_use_ifs_subcloud_evap: bool = True
