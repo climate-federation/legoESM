@@ -1621,3 +1621,34 @@ def test_ice_sheet_bulk_flag_refused_where_inert(kw, why):
         _strict_errors(bad))
     assert "land_prescribed_ice_sheet_bulk_sensible" not in "\n".join(
         _strict_errors(bad._replace(land_prescribed_ice_sheet_bulk_sensible=False)))
+
+
+def test_land_canopy_stress_plus_tofd_once(mpas_mesh,sigma_coord,mpas_state):
+    from legoesm.atmosphere.physics.combined import PhysicsConfig,make_physics
+    from legoesm.atmosphere.physics.radiation import RadiationConfig
+    from legoesm.atmosphere.physics.convection import ConvectionConfig
+    from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
+    from legoesm.atmosphere.physics.tofd import make_tofd_physics
+    st=_windy(mpas_state)
+    # Combined physics uses the production Field-valued tracer contract.
+    st=st._replace(tracers={k:st.T.replace(data=x,name=k,units="kg/kg")
+                           for k,x in st.tracers.items()})
+    ncell=st.T.data.shape[0]
+    grid=mpas_mesh._replace(tofd_sgh30=jnp.full((ncell,),160.))
+    cfg=PhysicsConfig(radiation=RadiationConfig(scheme='none'),convection=ConvectionConfig(scheme='none'),
+        microphysics=MicrophysicsConfig(scheme='none'),turbulence=TurbulenceConfig(scheme='louis'))
+    dt=300.
+    fn=make_physics(cfg,model_type='mpas',dt=dt,f_land=jnp.ones(ncell))
+    forcing=_stress_forcing(ncell,5.)
+    base=fn(st,grid,sigma_coord,forcing=forcing)
+    if type(base) is tuple: base=base[0]
+    post=st._replace(u=st.u.replace(data=st.u.data+dt*base.du_dt.data),
+                     T=st.T.replace(data=st.T.data+dt*base.dT_dt.data))
+    extra=make_tofd_physics(dt)(post,grid,sigma_coord)
+    on=make_physics(cfg._replace(tofd_beljaars=True),model_type='mpas',dt=dt,f_land=jnp.ones(ncell))(
+        st,grid,sigma_coord,forcing=forcing)
+    if type(on) is tuple: on=on[0]
+    np.testing.assert_allclose(on.du_dt.data,base.du_dt.data+extra.du_dt.data,rtol=1e-12,atol=1e-15)
+    assert np.any(np.asarray(extra.du_dt.data)!=0)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(on.du_dt.data,base.du_dt.data+2*extra.du_dt.data,rtol=1e-12,atol=1e-15)
