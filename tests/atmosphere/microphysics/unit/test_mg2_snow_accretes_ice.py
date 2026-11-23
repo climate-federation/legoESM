@@ -253,6 +253,8 @@ def test_whole_call_gradient_through_the_sink():
 
 
 def test_needs_the_mg_ferrier_ice_slope():
+    """The sink reads MG2's ice slope (mg_ferrier); the CAM6 MG2 mode refuses
+    any other ice-to-snow scheme at entry (pre-existing guard, pinned here)."""
     g = _columns(ncol=1, nlev=4)
     with pytest.raises(ValueError, match="mg_ferrier"):
         _run(g, _cfg(mg2_snow_accretes_ice=True,
