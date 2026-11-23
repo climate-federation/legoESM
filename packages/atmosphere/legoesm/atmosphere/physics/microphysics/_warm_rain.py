@@ -2690,6 +2690,41 @@ def ice_autoconversion_mg2(q_i, N_i, lami, dcs, T, cold_width_K):
     return jnp.where(on, cold * prci, 0.0), jnp.where(on, cold * nprci, 0.0)
 
 
+def mg2_accrete_cloud_ice_snow(T, rho, q_iic, N_iic, q_sic, lams, n0s, config,
+                               cold_width_K, presence_top):
+    """MG2 ``accrete_cloud_ice_snow`` (micro_mg_utils.F90:1356-1414): cloud ice
+    collected by snow, in-cloud ``(prai [kg/kg/s], nprai)``::
+
+        rate = pi/4 eii asn rho n0s Gamma(bs+3)/lams^(bs+3)
+        prai = rate qiic,  nprai = rate niic
+
+    where ``qsic >= qsmall`` and ``qiic >= qsmall`` and ``T <= T_freeze``;
+    ``eii`` (:186) is ``config.snow_aggregation_eii``, the one MG2 constant
+    shared with :func:`mg2_snow_self_aggregation`.  ``N_iic`` in whatever
+    units the caller wants ``nprai`` in.
+
+    RULE 5 (no hard switch on traced state): the two presence tests are
+    :func:`mg2_presence` (C2 step, 0 at qsmall, 1 from ``presence_top``; CAM's
+    hard test at ``presence_top <= qsmall``), and MG2's ``T <= T_freeze`` is
+    the C2 cold step of the other MG2 snow collection
+    (:func:`mg2_accrete_cloud_water_snow`), 0 at 0 C and full by
+    -``cold_width_K``.  KNOWN DIFFERENCE: the cold step is exactly 0 AT
+    T_freeze at every width, where MG2 collects, and within ``cold_width_K``
+    below 0 C the rate is reduced (2 K in production); ``melt_sharpness ->
+    inf`` recovers MG2 below T_freeze.  The slope ``lams`` is replaced by 1 only
+    where the snow presence factor is already exactly 0 (a value guard, not a
+    switch), so the rate is continuous and finite in value and gradient."""
+    on = mg2_presence(q_sic, presence_top) * mg2_presence(q_iic, presence_top)
+    cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    ls = jnp.where(q_sic > MG2_QSMALL, lams, 1.0)
+    _, asn = mg2_snow_rhof_asn(rho, config)
+    bs = config.fall_b_s
+    rate = (jnp.pi / 4.0 * config.snow_aggregation_eii * asn * rho * n0s
+            * math.gamma(bs + 3.0) / ls ** (bs + 3.0))
+    w = on * cold * rate
+    return w * jnp.clip(q_iic, 0.0), w * jnp.clip(N_iic, 0.0)
+
+
 def bigg_cold_step(T, config):
     """How much of the Bigg rain-freezing rate is on: SAM and CAM6 MG2 freeze
     rain only where ``T < 269.15 K`` (hard).  Here the C2 step, 0 at 269.15 K

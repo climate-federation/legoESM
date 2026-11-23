@@ -1230,6 +1230,13 @@ class MorrisonConfig(NamedTuple):
     # 0.11): smoothstep width in cloud fraction; 0 = the published hard jump
     # (KNOWN DIFFERENCE in _warm_rain.boutle2014_fsd).
     boutle_overcast_ramp_width: float = 0.01
+    # CAM6 MG2 accrete_cloud_ice_snow (micro_mg_utils.F90:1356-1414,
+    # prai/nprai; APPENDED AT THE TUPLE END, positional ABI): snow collects
+    # cloud ice (mass to snow, the collected crystals lost), collection
+    # efficiency snow_aggregation_eii.  Read ONLY in the CAM6 MG2 mode
+    # (warm_rain_incloud=True with a prognostic snow number).  False (default)
+    # = no such sink (byte-identical); True = MG2.
+    mg2_snow_accretes_ice: bool = False
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1414,6 +1421,7 @@ def apply_microphysics_experiment_flags(
     morrison_specified_nc_droplet_sedimentation: bool | None = None,
     morrison_cirrus_nucleation: str | None = None,
     morrison_relvar_scheme: str | None = None,
+    morrison_mg2_snow_accretes_ice: bool | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1616,6 +1624,16 @@ def apply_microphysics_experiment_flags(
                 f"morrison scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             specified_nc_droplet_sedimentation=morrison_specified_nc_droplet_sedimentation)
+    if morrison_mg2_snow_accretes_ice is not None:
+        if not isinstance(morrison_mg2_snow_accretes_ice, bool):
+            raise TypeError("morrison_mg2_snow_accretes_ice must be a bool, got "
+                            f"{morrison_mg2_snow_accretes_ice!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_snow_accretes_ice is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            mg2_snow_accretes_ice=morrison_mg2_snow_accretes_ice)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

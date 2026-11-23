@@ -21,6 +21,9 @@ include: amip_prescribed_land.yaml
 # --morrison-ice-snow-d-auto 0.00040.
 morrison_ice_snow_d_auto: 250.0e-6
 clubb_c8: 6.0
+# CAM6 MG2 snow collects cloud ice (accrete_cloud_ice_snow): on in the
+# campaign tree's baseline (its code default there); off by default on main.
+morrison_mg2_snow_accretes_ice: true
 
 # ---- turbulent orographic form drag (Beljaars 2004, CAM6 do_tms) -----------
 # OFF in the campaign baseline (named, equals the code default).  To switch it
