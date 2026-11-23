@@ -1590,6 +1590,41 @@ def _make_mpas_turbulence(
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
+            # ``forcing["z0m_land_presc"]`` (prescribed land,
+            # land_prescribed_z0m_from_file; per-cell momentum roughness [m],
+            # ERA5 fsr): the land fraction's stress is the fixed-roughness
+            # LAND-tile Monin-Obukhov law at that roughness against the
+            # land-blended T_sfc/q_sfc (the prescribed skin over land, as the
+            # ice-sheet sensible heat above), laid along the lowest-level wind
+            # opposing it, instead of the non-land (ocean, Charnock) bulk
+            # stress over the whole cell.  Magnitude rho u*^2 of that law;
+            # u* rebuilt from the blended stress.  Momentum only: the heat and
+            # water fluxes above are untouched.  No fallback: needs land.
+            _z0m_presc = forcing.get("z0m_land_presc")
+            if _z0m_presc is not None:
+                if forcing.get("taumag_land") is not None:
+                    raise ValueError(
+                        "forcing['z0m_land_presc'] (prescribed-land roughness) "
+                        "and forcing['taumag_land'] (land-model stress) both "
+                        "claim the land fraction's stress; select one.")
+                from legoesm.atmosphere.physics.turbulence.surface_layer import (
+                    land_stress_into_surface_flux, land_tile_surface_cfg,
+                )
+                _z0m_c = jnp.asarray(_z0m_presc, dtype=q_sfc.dtype).reshape(nCells)
+                _has_l = _fl > 0.0
+                # Columns with no land never read the file value (fill there).
+                _z0m_c = jnp.where(_has_l, _z0m_c, _surface_cfg_bulk.z0)
+                _us_l = surface_fluxes_at_lowest_level(
+                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
+                    T_sfc, q_sfc, rho[:, -1],
+                    land_tile_surface_cfg(_surface_cfg_bulk, _z0m_c),
+                    z_full[:, -1] - z_half[:, -1],
+                )[4]
+                _surface_flux = land_stress_into_surface_flux(
+                    _surface_flux, rho[:, -1] * _us_l * _us_l,
+                    jnp.ones_like(_has_l), _z0m_c, jnp.zeros_like(_z0m_c),
+                    u_col[:, -1], v_col[:, -1],
+                    z_full[:, -1] - z_half[:, -1], _fl, rho[:, -1])
             # ``forcing["taumag_land"]`` (land_stress_from_land): the land
             # model's stress replaces the bulk (ocean-roughness) stress over the
             # land fraction, with ``taumag_land_valid`` (a land step has
@@ -1646,6 +1681,11 @@ def _make_mpas_turbulence(
                 "are only consumed together with the land's own sensible "
                 "heat (forcing['shflx_land']); without it they would be "
                 "ignored.")
+        elif forcing is not None and forcing.get("z0m_land_presc") is not None:
+            raise ValueError(
+                "forcing['z0m_land_presc'] (prescribed-land roughness) is only "
+                "consumed together with the land's own heat fluxes "
+                "(forcing['lhflx_land']); without them it would be ignored.")
         elif forcing is not None and forcing.get("taumag_land") is not None:
             raise ValueError(
                 "forcing['taumag_land'] (land-model surface stress) is only "

@@ -57,3 +57,11 @@ land_canopy_fallback_from_last_iterate: null
 # model's own stress; neither exists without a land model, so the
 # production row (true) cannot run here.
 sea_ice_flux_split: false
+
+# ---- land momentum roughness under prescribed land ----------------------------
+# OFF (named, equals the code default): the land fraction's stress is the
+# ocean (Charnock) bulk law.  On: the land-tile Monin-Obukhov law at the ERA5
+# fsr climatology z0m, which needs the flux file WITH z0m:
+# data/prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg.nc
+# (ts/hfss/hfls/albedo bitwise equal to the file without z0m).
+land_prescribed_z0m_from_file: false

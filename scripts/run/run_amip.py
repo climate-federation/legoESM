@@ -2244,6 +2244,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Roughness length [m] of the land-tile law used "
                              "for the ice-sheet sensible heat (default 0.0024, "
                              "CLM5 snow roughness).")
+    parser.add_argument("--land-prescribed-z0m-from-file",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_z0m_from_file,
+                        dest="land_prescribed_z0m_from_file",
+                        help="Prescribed land 'ts_lh'/'ts_fluxes': the land "
+                             "fraction's surface stress from the land-tile "
+                             "Monin-Obukhov law at the file's momentum "
+                             "roughness z0m (ERA5 fsr) instead of the ocean "
+                             "bulk law. Default off.")
     parser.add_argument("--use-multilayer-land", default=False,
                         action=argparse.BooleanOptionalAction,
                         help="Replace the slab land tile with the differentiable "
@@ -3678,6 +3687,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_prescribed_ice_sheet_bulk_sensible=(
             args.land_prescribed_ice_sheet_bulk_sensible),
         land_prescribed_ice_sheet_z0_m=args.land_prescribed_ice_sheet_z0_m,
+        land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_emissivity=args.land_snow_emissivity,

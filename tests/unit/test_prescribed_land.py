@@ -196,3 +196,43 @@ def test_regrid_to_mesh_keeps_the_land_mean_of_a_smooth_field(tmp_path):
         want = (want_cells[sel] * a[sel]).sum() / a[sel].sum()
         assert abs(got - want) < 5e-3, (got, want)
     assert np.abs(ts - want_cells).max() < 2e-2
+
+
+# --------------------------------------------------------------------------
+# optional momentum roughness z0m (ERA5 fsr; land_prescribed_z0m_from_file)
+# --------------------------------------------------------------------------
+def _with_z0m(path, *, units="m", value=None):
+    ds = xr.load_dataset(path, decode_times=False)
+    nt = ds.sizes["time"]
+    z = (np.broadcast_to(0.05 + 0.01 * np.arange(nt)[:, None, None],
+                         (nt, _LAT.size, _LON.size)).copy()
+         if value is None else np.full((nt, _LAT.size, _LON.size), value))
+    ds["z0m"] = (("time", "lat", "lon"), z, {"units": units})
+    out = path.replace(".nc", "_z0m.nc")
+    ds.to_netcdf(out)
+    return out
+
+
+def test_z0m_is_optional_read_and_interpolated(tmp_path):
+    from legoesm.forcing.prescribed_land import prescribed_land_z0m_at_day
+    pl0 = load_prescribed_land(_write(tmp_path), _Grid())
+    assert pl0.z0m is None
+    with pytest.raises(ValueError, match="no z0m"):
+        prescribed_land_z0m_at_day(pl0, 10.0)
+    pl = load_prescribed_land(_with_z0m(_write(tmp_path, name="z.nc")), _Grid())
+    assert pl.z0m.shape == (12, 4)
+    np.testing.assert_allclose(prescribed_land_z0m_at_day(pl, _MID[3]),
+                               0.05 + 0.03, rtol=1e-12)
+    mid = 0.5 * (_MID[3] + _MID[4])
+    np.testing.assert_allclose(prescribed_land_z0m_at_day(pl, mid),
+                               0.05 + 0.035, rtol=1e-12)
+    # the four other channels are read exactly as without z0m
+    for k in ("ts", "hfss", "hfls", "albedo"):
+        np.testing.assert_array_equal(getattr(pl, k), getattr(pl0, k))
+
+
+@pytest.mark.parametrize("kw,match", [(dict(units="cm"), "units='m'"),
+                                      (dict(value=0.0), "must be > 0")])
+def test_z0m_refused_when_malformed(tmp_path, kw, match):
+    with pytest.raises(ValueError, match=match):
+        load_prescribed_land(_with_z0m(_write(tmp_path), **kw), _Grid())
