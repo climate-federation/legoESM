@@ -19,16 +19,6 @@ land_canopy_most_n_iters: null
 ocean_flux_on_ocean_surface: null
 land_stress_from_land: null
 land_dry_soil_albedo_boost: null
-# Non-orographic gravity-wave drag (user decision 2026-11-19: in EVERY baseline run;
-# restored 2026-11-23 after the baselines of 20-23 Nov silently fell back to the
-# production default `mcfarlane` = orographic only).  User 2026-11-23: use the
-# CAM/E3SM spectral scheme, not Hines, with the values pinned in
-# amip_sundqvist_l36.yaml (adopted there 2026-09-17): uniform background source.
-gravity_wave_drag: mcfarlane+e3sm_cam
-e3sm_cam_source: background
-e3sm_cam_pgwv: 32
-e3sm_cam_effgw: 1.0
-e3sm_cam_taubgnd: 0.7e-3
-e3sm_cam_c0: 30.0
-e3sm_cam_launch_p: 50000.0
-e3sm_cam_latitude_taper: false
+# Gravity-wave drag: strictly CAM6 (user decision 2026-11-23, superseding the
+# 2026-11-19 non-orographic adoption): CAM6 f09 L32 runs OROGRAPHIC drag only, so
+# this deck inherits the production `mcfarlane` row unchanged.
