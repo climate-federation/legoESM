@@ -13951,6 +13951,19 @@ class ModelDriver:
                     "all-zero globally.")
             self._land_presc = load_prescribed_land(
                 str(cfg.land_prescribed_flux_file), self._surface_data_grid())
+            if cfg.land_prescribed_z0m_from_file:
+                if self._land_presc.z0m is None:
+                    raise ValueError(
+                        "land_prescribed_z0m_from_file is on but "
+                        f"{cfg.land_prescribed_flux_file} has no z0m variable "
+                        "(rebuild it with scripts/data/"
+                        "build_era5_prescribed_land.py, ERA5 fsr).")
+                logger.info(
+                    "  Prescribed land: land-fraction surface stress from the "
+                    "land-tile Monin-Obukhov law at the file's z0m (range "
+                    "%.3g-%.3g m on this rank)",
+                    float(self._land_presc.z0m.min()),
+                    float(self._land_presc.z0m.max()))
             logger.info(
                 "  Prescribed land: %s (%d anchors; mode %s: skin temperature%s"
                 "; albedo %s; no land model)",
@@ -16416,6 +16429,18 @@ class ModelDriver:
                     _lh, _lh / latent_heat_vaporization(_ts), _alb)
 
         _land_presc_day = None
+        _land_presc_z0m_cells = None   # (nCells,) file momentum roughness [m]
+        _land_presc_z0m_on = bool(cfg.land_prescribed_z0m_from_file)
+
+        def _presc_z0m(_day):
+            """The file's momentum roughness z0m [m] at day ``_day`` (ERA5
+            fsr climatology; land_prescribed_z0m_from_file), lane dtype."""
+            from legoesm.forcing.prescribed_land import (
+                prescribed_land_z0m_at_day)
+            return jnp.asarray(
+                prescribed_land_z0m_at_day(self._land_presc, float(_day)),
+                dtype=self.state.p_s.data.dtype)
+
         if _land_presc_on:
             # Refreshed ONCE PER SIMULATED DAY at the day's start (a monthly
             # climatology resolves nothing finer; a per-step host refresh
@@ -16429,6 +16454,8 @@ class ModelDriver:
             # The published ts / tas read the land skin from here; without it
             # they fall back to the ocean anchor over land.
             self._land_T_skin_last = _land_T_skin
+            if _land_presc_z0m_on:
+                _land_presc_z0m_cells = _presc_z0m(float(_land_presc_day))
 
         for step in range(n_steps_total):
             if _land_presc_on:
@@ -16444,6 +16471,9 @@ class ModelDriver:
                      _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
                         float(_land_presc_day))
                     self._land_T_skin_last = _land_T_skin
+                    if _land_presc_z0m_on:
+                        _land_presc_z0m_cells = _presc_z0m(
+                            float(_land_presc_day))
             if step in _trace_edges:
                 jax.block_until_ready(self.state)
                 if _trace_on:
@@ -16830,6 +16860,10 @@ class ModelDriver:
                     # turbulence keeps its bulk sensible heat over land.
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
+                if _land_presc_z0m_cells is not None:
+                    # Prescribed land: the land fraction's stress from the
+                    # land-tile law at the file's momentum roughness.
+                    _forcing["z0m_land_presc"] = _land_presc_z0m_cells
                 if _land_taumag_cells is not None:
                     # Land-model stress over the land fraction: last valid
                     # solved value, else the neutral drag of the column's

@@ -31,5 +31,13 @@ morrison_mg2_snow_accretes_ice: true
 # --tofd-sgh30-sha256 764e9f87932312b59375af0e3d4f971a7ed3137e25f8ca15114027f288b42324
 tofd_beljaars: false
 
+# ---- land momentum roughness under prescribed land ----------------------------
+# OFF (named, equals the code default): the land fraction's stress is the
+# ocean (Charnock) bulk law.  On: the land-tile Monin-Obukhov law at the ERA5
+# fsr climatology z0m, which needs the flux file WITH z0m:
+# data/prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg.nc
+# (ts/hfss/hfls/albedo bitwise equal to the file without z0m).
+land_prescribed_z0m_from_file: false
+
 # Gravity-wave drag: strictly CAM6 (user decision 2026-11-23): orographic only,
 # the production `mcfarlane` row inherited unchanged; no non-orographic member.
