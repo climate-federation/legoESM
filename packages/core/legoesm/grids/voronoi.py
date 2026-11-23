@@ -109,6 +109,7 @@ class VoronoiMesh(NamedTuple):
     # ``_f_land``); ``None`` = legacy behaviour, byte-identical.
     subgrid_topo_stddev: jnp.ndarray | None = None   # (nCells,) [m]
     land_frac: jnp.ndarray | None = None             # (nCells,) [0-1]
+    tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
 
     # ------------------------------------------------------------------
     # GridProtocol properties
