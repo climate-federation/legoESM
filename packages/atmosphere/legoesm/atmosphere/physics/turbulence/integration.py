@@ -1459,10 +1459,6 @@ def _make_mpas_turbulence(
                     raise ValueError(
                         "sea_ice_flux_split forcing needs all of "
                         f"{_split_keys}; missing {_miss}.")
-                if _T_oc is None:
-                    raise ValueError(
-                        "sea_ice_flux_split needs forcing['T_sfc_ocean'] "
-                        "(the non-land surface the split replaces).")
                 if forcing.get("shflx_hb") is not None:
                     raise ValueError(
                         "sea_ice_flux_split and the coupler ice/lake handback "
@@ -1476,10 +1472,32 @@ def _make_mpas_turbulence(
                     forcing[k], dtype=T_sfc.dtype).reshape(nCells)
                 _sic_c = _cells_t("sea_ice_frac")
                 _T_ice_t, _T_wat_t = _cells_t("T_sfc_ice"), _cells_t("T_sfc_water")
-                _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i = _bulk(
-                    _T_ice_t, _q_non_land(_T_ice_t))
-                _tx_w, _ty_w, _sh_w, _lh_w, _us_w = _bulk(
-                    _T_wat_t, _q_non_land(_T_wat_t))
+                if _T_oc is not None:
+                    # Ocean/ice-surface anchor: the tiles ARE the ice skin
+                    # and the open water.
+                    _q_ice_t = _q_non_land(_T_ice_t)
+                    _q_wat_t = _q_non_land(_T_wat_t)
+                else:
+                    # No ocean/ice-surface anchor (prescribed land: the
+                    # anchor needs the land model's own stress, which a
+                    # prescribed land does not supply).  The bulk call sees
+                    # the land-blended T_sfc/q_sfc, so the tiles are taken
+                    # as offsets from THAT anchor whose sic-weighted mean is
+                    # the anchor: the ice-minus-water contrast enters with
+                    # the non-land weight (1 - f_land) it has in the blend,
+                    # and each tile's humidity is the anchor's plus the
+                    # change of the non-land humidity law between the anchor
+                    # and the tile temperature (campaign tree aa70bb3bc6,
+                    # b344f158d2, same construction).  Pure-ocean cells
+                    # (f_land = 0): the ice skin and the open water exactly.
+                    _dT_c = (1.0 - _fl) * (_T_ice_t - _T_wat_t)
+                    _T_ice_t = _T_bulk + (1.0 - _sic_c) * _dT_c
+                    _T_wat_t = _T_bulk - _sic_c * _dT_c
+                    _q_anc = _q_non_land(_T_bulk)
+                    _q_ice_t = _q_bulk + (_q_non_land(_T_ice_t) - _q_anc)
+                    _q_wat_t = _q_bulk + (_q_non_land(_T_wat_t) - _q_anc)
+                _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i = _bulk(_T_ice_t, _q_ice_t)
+                _tx_w, _ty_w, _sh_w, _lh_w, _us_w = _bulk(_T_wat_t, _q_wat_t)
                 _mix = lambda _i, _w: _sic_c * _i + (1.0 - _sic_c) * _w  # noqa: E731
                 _tx, _ty = _mix(_tx_i, _tx_w), _mix(_ty_i, _ty_w)
                 _sh, _lh = _mix(_sh_ice, _sh_w), _mix(_lh_ice, _lh_w)
@@ -1539,6 +1557,13 @@ def _make_mpas_turbulence(
                     "land sensible heat from the bulk call, which "
                     "forcing['T_sfc_ocean'] moves onto the ocean surface; the "
                     "land share would get the ocean's sensible heat.")
+            if _lhf_only and _sic_split is not None:
+                raise ValueError(
+                    "forcing['lhflx_land'] without ['shflx_land'] takes the "
+                    "land sensible heat from the bulk call, which "
+                    "sea_ice_flux_split replaces by the ice/open-water tile "
+                    "mix; the land share would get the sea-ice tiles' "
+                    "sensible heat.")
             _sh_land = (_sh if _lhf_only else _zero_land if _hb_only else jnp.where(
                 _fl > 0.0, jnp.asarray(_shf_land, dtype=q_sfc.dtype).reshape(nCells), 0.0))
             # ``forcing["shflx_land_bulk_weight"]`` (static, [0, 1] per cell)
