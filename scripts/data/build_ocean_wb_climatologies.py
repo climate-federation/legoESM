@@ -8,10 +8,15 @@
   averaged to daily means.  The cache's cells are centred at lon 0.5..359.5 while the model's are
   at 0..359, so the runoff is remapped conservatively onto the model centres.
 
+The ORAS5 store must be the conservative one (``oras5_ocean.check_grid``); ``meta.json``
+records its remap so the trainer can refuse climatologies built from the offset store.
+
     python build_ocean_wb_climatologies.py --oras5 DIR --jra55 ZARR --out DIR
 """
 import argparse
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -68,6 +73,14 @@ def runoff_climatology(zarr_path):
     return fr
 
 
+def _git(*args):
+    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(__file__).parent), *args],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -75,6 +88,8 @@ def main(argv=None):
     p.add_argument("--jra55", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
     a = p.parse_args(argv)
+    from legoesm.training import oras5_ocean as O
+    O.check_grid(a.oras5, np.arange(-89.5, 90.0), np.arange(360.0))   # no offset store
     a.out.mkdir(parents=True, exist_ok=True)
     np.save(a.out / "siconc_oras5_1993_2017_daily.npy", siconc_climatology(a.oras5).astype(np.float32))
     np.save(a.out / "runoff_jra55do_daily.npy", runoff_climatology(a.jra55).astype(np.float32))
@@ -82,7 +97,10 @@ def main(argv=None):
         "siconc": f"ORAS5 store {a.oras5}, channel {SICONC_CHANNEL}, 1993-2017, noleap doy, "
                   "Feb 29 pooled with Feb 28, NaN->0",
         "runoff": f"friver daily mean of {a.jra55} [kg m-2 s-1]",
-        "grid": "lat -89.5..89.5 S->N, lon 0..359"}, indent=1))
+        "grid": "lat -89.5..89.5 S->N, lon 0..359",
+        "oras5_remap": O.read_meta(a.oras5)["remap"],
+        "built_by": {"git_sha": _git("rev-parse", "HEAD"), "git_dirty": bool(_git("status", "--porcelain")),
+                     "argv": list(sys.argv[1:] if argv is None else argv)}}, indent=1))
     print("CLIMATOLOGIES_DONE", flush=True)
 
 

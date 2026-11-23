@@ -47,7 +47,7 @@ def parse_args(argv=None):
     p.add_argument("--era5-store", type=Path,
                    default=Path("/work/bb1596/b309178/diffESM/ocean_wb/era5_daily"))
     p.add_argument("--clim-dir", type=Path,
-                   default=Path("/work/bb1596/b309178/diffESM/ocean_wb/climatology"))
+                   default=Path("/work/bb1596/b309178/diffESM/ocean_wb/climatology_cons"))
     p.add_argument("--mesh-mask", type=Path, default=MESH_MASK)
     p.add_argument("--native-mask", type=Path, default=NATIVE_MASK,
                    help="one day of native 0.25-degree ORAS5 thetao: its NaNs define the face walls")
@@ -392,6 +392,8 @@ def forcing_arrays(a, date, days, lat_rad, lon_rad):
     """Per rollout day k (ERA5 of date+k): ERA5 channels, ice climatology, runoff climatology."""
     from legoesm.forcing.jra55_do import jra55_cos_zenith
     from legoesm.training.era5_ocean_forcing import load_era5_day
+    from legoesm.training.oras5_ocean import check_climatology
+    check_climatology(a.clim_dir, a.store)
     ice = np.load(a.clim_dir / "siconc_oras5_1993_2017_daily.npy", mmap_mode="r")
     ro = np.load(a.clim_dir / "runoff_jra55do_daily.npy", mmap_mode="r")
     ds = [date + np.timedelta64(k, "D") for k in range(days)]

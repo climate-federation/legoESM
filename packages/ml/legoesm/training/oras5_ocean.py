@@ -59,6 +59,16 @@ def check_grid(store, lat_c_deg, lon_c_deg) -> None:
             raise ValueError(f"ORAS5 store {name} centres differ from the model's")
 
 
+def check_climatology(clim_dir, store) -> None:
+    """Refuse climatologies not built from a store with the conservative remap, or built with a
+    remap other than the training store's."""
+    m = json.loads((Path(clim_dir) / "meta.json").read_text())
+    if m.get("oras5_remap") != REMAP or read_meta(store).get("remap") != REMAP:
+        raise ValueError(f"climatologies in {clim_dir} come from an ORAS5 store remapped with "
+                         f"{m.get('oras5_remap')!r}, not the conservative remap onto the model "
+                         f"centres; rebuild them from the new store")
+
+
 def load_day(store, date) -> np.ndarray:
     """One stored day, ``(304, 180, 360)`` float32 (memory-mapped)."""
     a = np.load(Path(store) / f"{np.datetime64(date, 'D')}.npy", mmap_mode="r")

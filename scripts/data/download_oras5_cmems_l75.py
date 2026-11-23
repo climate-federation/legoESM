@@ -110,10 +110,13 @@ def main(argv=None):
 
     import pandas as pd
     import xarray as xr
-    sha = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(__file__).parent),
-                          "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    dirty = bool(subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(__file__).parent),
-                                 "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
+    def git(*args):
+        r = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(__file__).parent), *args],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+        return r.stdout.strip()
+    sha, dirty = git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
     built_by = {"git_sha": sha, "git_dirty": dirty, "script": "scripts/data/download_oras5_cmems_l75.py",
                 "argv": list(sys.argv[1:] if argv is None else argv), "dataset": DATASET, "member": MEMBER}
     start, end = month_span(a.month)
