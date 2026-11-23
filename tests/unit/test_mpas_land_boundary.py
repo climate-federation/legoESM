@@ -1403,7 +1403,7 @@ def test_ice_split_latent_only_land_is_refused(mpas_mesh, sigma_coord,
     ncell, f_land, sic, fn = _split_setup(state64)
     f = _blend_split_forcing(ncell, f_land, sic)
     del f["shflx_land"]
-    with pytest.raises(ValueError, match="sea_ice_flux_split"):
+    with pytest.raises(ValueError, match="ice/open-water tile mix"):
         fn(state64, mpas_mesh, sigma_coord, forcing=f)
 
 
