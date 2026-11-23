@@ -110,3 +110,32 @@ unchanged. Committed-code offline Slurm 29172044 passed both final schema/land
 controls and reproduced every value above with a clean tracked-tree stamp.
 The final-HEAD rerun overwrites the same `impl/offline_receipt.json` so its
 implementation commit identifies the final source, including this metadata fix.
+
+## AGU-tree port (branch agu2026/snow-tv-tofd, 2026-11-23) — UNREVIEWED
+
+Hand-port of the TOFD-only parts onto baseline 84e04070a1 with the end-of-step
+placement recorded in CONFIG.md. No codex/GLM reviewer was reachable.
+
+* Subdivision-5 SGH30 asset (Gentine's builder, same source and method; the
+  subdivision-6 asset refuses this mesh with "mesh checksum mismatch"; the
+  driver's res-6 mesh reproduces the pinned res-6 fingerprint):
+  `/work/bb1596/b309178/diffESM/legoesm_ap/data/orography/cam6_mpas5/sgh30_cam_a03b84b7c4_7141bda5c0227c584c8027d1d5b1f1f52e99005a61ce522a02d6517a8b73a51a_bilinear_variance.nc`,
+  SHA256 `764e9f87932312b59375af0e3d4f971a7ed3137e25f8ca15114027f288b42324`,
+  mesh SHA256 `7141bda5c0227c584c8027d1d5b1f1f52e99005a61ce522a02d6517a8b73a51a`
+  (`create_grid('mpas', 5, lloyd_iterations=50)`, fp64), provenance JSON beside
+  it (Slurm 29208537). Written to a sibling directory because `cam6/` is not
+  writable by this account.
+* Tests (Slurm 29208531, CPU, x64): test_tofd 22 passed; test_mpas_land_boundary
+  126 passed; test_mpas_cmor_flux_feed 108 passed; test_mpas_virtual_temperature
+  6 passed; test_run_amip_cli 380 passed, 1 failed (Slurm 29209005). The
+  failure (amip_ifs49r1.yaml strict validation, zm_* knobs with bechtold) is
+  pre-existing: identical in wt-agu-snowtv (378 passed, 1 failed; the two extra
+  passes here are the new TOFD deck). Adapted: the off-path bitwise reference (now 84e04070a1) and the
+  order test (radiation/GWD see the start-of-step state here).
+* Default-off identity: 1-day RES=5 runs of the campaign deck + baseline flags
+  from this tree and from wt-agu-snowtv (same pinned deck copy): all 45
+  checkpoint arrays bit-identical (Slurm 29208539/29208540, compare 29208926).
+* TOFD on, same 1-day run (Slurm 29208585): runs to completion. Instantaneous
+  TOFD diagnostics on its day-1 state (dt 1800 s, width 0.1 m/s): land-weighted
+  (area x sftlf) applied surface stress 0.0831 Pa (CAM old-wind 0.104 Pa);
+  global native energy residual/heat 1.33e-15.
