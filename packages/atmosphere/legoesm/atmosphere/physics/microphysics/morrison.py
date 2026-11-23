@@ -1413,11 +1413,8 @@ def morrison_microphysics(
     #     mass moves to snow; the collected crystals are lost (nprai is an N_i
     #     sink only, snow number unchanged).  Static gate on the config.
     if mg2_snow and config.mg2_snow_accretes_ice:
-        if _ice_to_snow != "mg_ferrier":
-            raise ValueError(
-                "mg2_snow_accretes_ice needs ice_to_snow_scheme='mg_ferrier' "
-                "(MG2's in-cloud ice slope); got "
-                f"{config.ice_to_snow_scheme!r}.")
+        # (_ni_mg2: the CAM6 MG2 mode always runs ice_to_snow_scheme=
+        # "mg_ferrier", refused otherwise at entry; test_needs_the_mg_ferrier_*)
         prai, nprai = mg2_accrete_cloud_ice_snow(
             T, rho, q_iic, _ni_mg2, q_sic, lams_ic, n0s_ic, config,
             RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
