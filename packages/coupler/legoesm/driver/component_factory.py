@@ -1069,6 +1069,7 @@ def create_atmosphere_dycore(
             conservative_tracer_clamp=dc.mpas_conservative_tracer_clamp,
             energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,  # #1354/#1515 (no-op under the borrow)
             positivity_condensate_from_vapour=dc.positivity_condensate_from_vapour,
+            virtual_temperature=bool(getattr(config, "mpas_virtual_temperature", False)),
             # Sigma-lane vertical advection scheme (see DycoreConfig).
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
