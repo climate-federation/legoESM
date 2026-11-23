@@ -1294,9 +1294,8 @@ def test_ice_split_refusals(mpas_mesh, sigma_coord, state64):
     with pytest.raises(ValueError, match="missing"):
         fn(state64, mpas_mesh, sigma_coord,
            forcing={k: v for k, v in f.items() if k != "T_sfc_water"})
-    with pytest.raises(ValueError, match="T_sfc_ocean"):
-        fn(state64, mpas_mesh, sigma_coord,
-           forcing={k: v for k, v in f.items() if k != "T_sfc_ocean"})
+    # Without T_sfc_ocean the split runs on the land-blended anchor
+    # (prescribed land; test_ice_split_on_the_blended_anchor_* below).
     with pytest.raises(ValueError, match="handback"):
         fn(state64, mpas_mesh, sigma_coord,
            forcing=dict(f, shflx_hb=jnp.zeros((ncell,))))
@@ -1304,6 +1303,124 @@ def test_ice_split_refusals(mpas_mesh, sigma_coord, state64):
                                  "T_sfc_water")}
     with pytest.raises(ValueError, match="sea_ice_frac"):
         fn(state64, mpas_mesh, sigma_coord, forcing=no_land)
+
+
+# The split WITHOUT an ocean/ice-surface anchor (prescribed land: that
+# anchor needs the land model's own stress).  The tiles are offsets from the
+# land-blended T_sfc/q_sfc whose sic-weighted mean is the anchor, the
+# ice-minus-water contrast scaled by (1 - f_land) (campaign tree b344f158d2).
+def _blend_split_forcing(ncell, f_land, sic, *, split=True):
+    T_ice = jnp.full((ncell,), _T_ICE)
+    T_w = jnp.full((ncell,), _T_OCEAN)
+    f = _ocean_sfc_forcing(
+        ncell, f_land, with_key=False,
+        T_blend=(1.0 - f_land) * (sic * T_ice + (1.0 - sic) * T_w)
+        + f_land * _T_SKIN)
+    if split:
+        f.update(sea_ice_frac=sic, T_sfc_ice=T_ice, T_sfc_water=T_w)
+    return f
+
+
+@pytest.mark.parametrize("cover", [0.0, 1.0])
+def test_ice_split_on_the_blended_anchor_end_members(mpas_mesh, sigma_coord,
+                                                     state64, cover):
+    """No ice / full ice: the one tile left IS the anchor (offset x 0), so the
+    split equals the unsplit run on the same blended surface, fluxes and
+    tendencies; the exported ice tile is the cell's non-land flux."""
+    ncell, f_land, _, fn = _split_setup(state64)
+    sic = jnp.full((ncell,), cover)
+    on, t_on = _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                          forcing=_blend_split_forcing(ncell, f_land, sic)))
+    off, t_off = _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                            forcing=_blend_split_forcing(ncell, f_land, sic,
+                                                         split=False)))
+    for k in on:
+        np.testing.assert_allclose(on[k], off[k], rtol=1e-12, atol=0,
+                                   err_msg=k)
+    np.testing.assert_allclose(np.asarray(t_on.dT_dt.data),
+                               np.asarray(t_off.dT_dt.data), rtol=1e-12, atol=0)
+    assert getattr(t_on, "shflx_ice", None) is not None
+
+
+def test_ice_split_on_the_blended_anchor_pure_ocean_equals_ocean_anchor(
+        mpas_mesh, sigma_coord, state64):
+    """On cells with no land (f_land = 0) the blended anchor is the
+    ocean/ice surface, so the offset tiles are exactly the ice skin and the
+    open water: same fluxes and same exported ice tile as the ocean-anchor
+    split.  With land present they differ (land skin in the anchor)."""
+    ncell = state64.T.data.shape[0]
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    f0 = jnp.zeros((ncell,))
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=f0)
+    blend, t_b = _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                            forcing=_blend_split_forcing(ncell, f0, sic)))
+    f_oc = _blend_split_forcing(ncell, f0, sic)
+    f_oc["T_sfc_ocean"] = f_oc["T_sfc"]
+    ocean, t_o = _fluxes(fn(state64, mpas_mesh, sigma_coord, forcing=f_oc))
+    for k in blend:
+        np.testing.assert_allclose(blend[k], ocean[k], rtol=1e-10, atol=0,
+                                   err_msg=k)
+    np.testing.assert_allclose(np.asarray(t_b.shflx_ice.data),
+                               np.asarray(t_o.shflx_ice.data), rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(t_b.lhflx_ice.data),
+                               np.asarray(t_o.lhflx_ice.data), rtol=1e-10)
+    # Interior cover: the split moves the latent heat off the unsplit blend
+    # (nonlinear humidity law), and the cold ice skin takes heat from the air.
+    _, f_land, _, fn_l = _split_setup(state64)
+    on, t_on = _fluxes(fn_l(state64, mpas_mesh, sigma_coord,
+                            forcing=_blend_split_forcing(ncell, f_land, sic)))
+    off, _ = _fluxes(fn_l(state64, mpas_mesh, sigma_coord,
+                          forcing=_blend_split_forcing(ncell, f_land, sic,
+                                                       split=False)))
+    assert not np.allclose(on["lhflx_sfc"], off["lhflx_sfc"], rtol=1e-6)
+    assert (np.asarray(t_b.shflx_ice.data) < 0.0).all()
+
+
+def test_ice_split_on_the_blended_anchor_gradient(mpas_mesh, sigma_coord,
+                                                  state64):
+    ncell, f_land, sic, fn = _split_setup(state64)
+    base = _blend_split_forcing(ncell, f_land, sic)
+
+    def loss(T_ice):
+        out = fn(state64, mpas_mesh, sigma_coord,
+                 forcing=dict(base, T_sfc_ice=T_ice))
+        out = out[0] if isinstance(out, tuple) else out
+        return (jnp.sum(out.dT_dt.data[:, -1] ** 2)
+                + jnp.sum(out.shflx_ice.data))
+
+    from jax.test_util import check_grads
+    check_grads(loss, (base["T_sfc_ice"],), order=1, modes=["rev"],
+                rtol=1e-5)
+    g = np.asarray(jax.grad(loss)(base["T_sfc_ice"]))
+    assert np.isfinite(g).all() and np.abs(g).max() > 0
+
+
+def test_ice_split_latent_only_land_is_refused(mpas_mesh, sigma_coord,
+                                               state64):
+    """Prescribed 'ts_lh' takes the land sensible heat from the bulk call,
+    which the split replaces by the tile mix: refused."""
+    ncell, f_land, sic, fn = _split_setup(state64)
+    f = _blend_split_forcing(ncell, f_land, sic)
+    del f["shflx_land"]
+    with pytest.raises(ValueError, match="sea_ice_flux_split"):
+        fn(state64, mpas_mesh, sigma_coord, forcing=f)
+
+
+@pytest.mark.parametrize("kw,want", [
+    (dict(), True),
+    (dict(land_prescribed_channels="ts_lh"), False),
+    (dict(land_prescribed_channels="ts"), False),
+], ids=["ts_fluxes", "ts_lh", "ts"])
+def test_ice_split_eligible_under_prescribed_land_fluxes(kw, want):
+    from legoesm.driver.config import (
+        resolve_sea_ice_flux_split as res, sea_ice_flux_split_eligibility)
+    cfg = _presc_cfg(**kw)
+    assert sea_ice_flux_split_eligibility(cfg)[0] is want
+    assert res(cfg) is want
+    errs = "\n".join(e for e in _strict_errors(
+        cfg._replace(sea_ice_flux_split=True)) if "sea_ice_flux_split" in e)
+    assert (errs == "") is want
 
 
 @pytest.mark.parametrize("kw,want", [
