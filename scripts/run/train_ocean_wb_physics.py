@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -355,6 +356,20 @@ def first_nonfinite(step, cfg, s, x, day_forcing, spd, days, forcing, O, lat_c, 
                     if bad.any():
                         msg += f"; at worst-T cell {cw[j]:.3g}, column max {cw[j[:2]].max():.3g}"
                     print(msg, flush=True)
+                if os.environ.get("OWB_LOCATE_UMAX"):   # PROBE ONLY: where |u|,|v| peak; mask window there
+                    for k in ("u", "v"):
+                        A = np.abs(sfd[k]); jm = np.unravel_index(np.nanargmax(A), A.shape)
+                        print(f"  locator step {i + 1} max|{k}| {A[jm]:.3g} at {tuple(int(q) for q in jm)} "
+                              f"(lat {lat_c[jm[0]]:.1f}); |u|,|v| at (95,125,5): "
+                              f"{abs(sfd['u'][95, 125, 5]):.3g},{abs(sfd['v'][95, 125, 5]):.3g}", flush=True)
+                    if i == 0:
+                        um_, vm_ = np.asarray(s.u_mask.data), np.asarray(s.v_mask.data)
+                        for nm, M in (("wet levels", wet3.sum(-1)),
+                                      ("u_mask", um_.sum(-1) if um_.ndim == 3 else um_),
+                                      ("v_mask", vm_.sum(-1) if vm_.ndim == 3 else vm_)):
+                            print(f"  locator {nm} rows 98..92 (N->S) cols 122..129:\n" + "\n".join(
+                                "    " + " ".join(f"{int(M[r, c]):3d}" for c in range(122, 130))
+                                for r in range(98, 91, -1)), flush=True)
             # EVERY carried float leaf, every step (not only the five scored fields)
             leaves = jax.tree_util.tree_flatten_with_path(s)[0]
             for kp, arr in leaves:
