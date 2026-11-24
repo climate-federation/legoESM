@@ -273,3 +273,12 @@ def test_fd_check_pass_rule():
     assert T.fd_agrees(1.01, 1.0) and T.fd_agrees(-0.99, -1.0) and T.fd_agrees(0.0, 0.0)
     assert not T.fd_agrees(1.03, 1.0) and not T.fd_agrees(-0.35, 1.0)
     assert not T.fd_agrees(1e-6, 0.0) and not T.fd_agrees(float("nan"), 1.0)
+
+
+def test_trainer_kpp_flags_reach_the_kpp_config():
+    """The smooth KPP widths the AD/FD check passed with reach the model's KPP config."""
+    from scripts.run import run_omip
+    kpp = run_omip.build_vertical_mixing_config_from_args(
+        run_omip.parse_args(["--grid", "latlon", *T.KPP_TRAIN_ARGV])).kpp
+    assert {k: getattr(kpp, k) for k in T.KPP_TRAIN_WIDTHS} == T.KPP_TRAIN_WIDTHS
+    assert kpp.crossing_linear_interp

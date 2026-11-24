@@ -34,6 +34,12 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 NATIVE_MASK = Path("/work/bb1596/b309178/diffESM/ocean_wb/oras5_native_mask/thetao_oras_1993-01-01.nc")
 MESH_MASK = Path("/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/data/grids/eORCA1.2_mesh_mask.nc")
+# KPP smooth-switch widths of the six-case AD/FD check (AD/FD 0.98-1.01 for K_v, K_h, A_h)
+KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "conv_n2_width": 4e-6, "zeta_join_width": 0.2,
+                    "nonlocal_gate_width": 4e-8, "stability_branch_width": 4e-8,
+                    "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01}
+KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WIDTHS.items()),
+                  "--kpp-crossing-linear-interp"]
 
 
 def parse_args(argv=None):
@@ -458,6 +464,9 @@ def main(argv=None):
                  # is forced with.  Off here; the model's own drift is the budget probe's
                  # number (unforced: +0.23 W/m2, -7.8e-10 psu m/s, volume to round-off).
                  "--no-conservation-fixer",
+                 # Smooth KPP switches (RULE 5) at the widths the six-case AD/FD check passed
+                 # with; the KPP defaults are the hard switches, whose gradients are erratic.
+                 *KPP_TRAIN_ARGV,
                  "--output", str(a.out / "omip_setup")]
     import os
     if os.environ.get("OWB_WOA_NC"):   # PROBE ONLY: setup T,S placed by the OMIP driver from this file
@@ -511,6 +520,17 @@ def main(argv=None):
     if a.forcing != "none":
         for x, d in zip(samples, dates):
             x["frc"] = forcing_arrays(a, d, a.days, lat_rad, lon_rad)
+    # Convective trigger on the true (adiabatic) static stability, as in the AD/FD check;
+    # read at model construction, so the model is rebuilt from the changed config.
+    _ph = model.config.physics
+    _ph = _ph._replace(convection=_ph.convection._replace(
+        enhanced_diffusion=_ph.convection.enhanced_diffusion._replace(n2_mode="adiabatic")))
+    model = type(model)(model.grid, model.z_coord, model.config.replace_flat(physics=_ph),
+                        iwm_forcing=getattr(model, "_iwm_forcing", None))
+    kpp = model.config.physics.vertical_mixing.kpp
+    assert all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
+    assert model.config.physics.convection.enhanced_diffusion.n2_mode == "adiabatic"
+    print(f"[{label}] resolved KPP config: {kpp}; convective trigger N2 adiabatic", flush=True)
     model.prime_step_caches(O.set_state_fields(state0, samples[0]["ic"]))
     base_cfg = model.config
     # Constant eddy coefficient (kappa_GM = kappa_Redi as configured), Visbeck adaptive
@@ -534,8 +554,14 @@ def main(argv=None):
     from legoesm.coupler.config import CouplerConfig
     from legoesm.training.era5_ocean_forcing import surface_forcing
     # OMIP's LY09 bulk config, with ERA5's reference heights: wind 10 m, T/q 2 m
+    from legoesm.core.bulk_flux import NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH
     coupler_cfg = CouplerConfig(bulk_scheme="large_yeager", z_ref=10.0, z_t_atm=2.0,
-                                z_q_atm=2.0, ocean_albedo=0.06)
+                                z_q_atm=2.0, ocean_albedo=0.06,
+                                # ocean-only forcing: the ocean Large-Yeager widths (ruling 2026-11-20)
+                                large_yeager_dthv_width=NCAR_OCEAN_DTHV_WIDTH,
+                                large_yeager_neutral_width=NCAR_OCEAN_NEUTRAL_WIDTH)
+    print(f"[{label}] Large-Yeager widths dthv {coupler_cfg.large_yeager_dthv_width} K, neutral "
+          f"{coupler_cfg.large_yeager_neutral_width}", flush=True)
     ocean2 = jnp.asarray(wet3[..., 0])
 
     def day_forcing(c, f):
@@ -636,8 +662,12 @@ def main(argv=None):
     (a.out / "run_meta.json").write_text(json.dumps({
         "label": label, "forcing": a.forcing, "commit": commit, "dates": [str(d) for d in dates],
         "args": {k: str(v) for k, v in vars(a).items()}, "omip_argv": argv_omip,
+        "kpp": dict(kpp._asdict()), "convective_trigger_n2_mode":
+            base_cfg.physics.convection.enhanced_diffusion.n2_mode,
+        "large_yeager_widths": [coupler_cfg.large_yeager_dthv_width,
+                                coupler_cfg.large_yeager_neutral_width],
         "gate_abs_grad_max": gate, "start_values": {n: float(v) for n, v in params.as_dict().items()}},
-        indent=1))
+        indent=1, default=str))
     hist_path.write_text("")
     for ep in range(a.epochs):
         losses = []
