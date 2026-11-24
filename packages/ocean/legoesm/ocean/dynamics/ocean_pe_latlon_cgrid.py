@@ -87,7 +87,6 @@ from legoesm.ocean.dynamics.ocean_pe_generic import (
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     apply_sponge_tracer_relaxation,
     bbl_distributed_drag_face_column,
-    implicit_bottom_drag_factor,
     iterate_eos_and_pressure_anomaly,
     nemo_effective_bottom_drag_r,
     validate_bottom_drag_scheme,
@@ -4635,7 +4634,7 @@ def nemo_bottom_drag_rate_faces(
 
 
 def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
-                    h_k=None, *, dt_mom):
+                    h_k=None):
     """Bottom drag: linear or quadratic-with-floor (DRAG_BG_VEL), NEMO
     zdfdrg drag laws (``bottom_drag_scheme`` = "nemo_quadratic" /
     "nemo_loglayer"), distributed over a BBL thickness or applied at the
@@ -4779,21 +4778,6 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
             # Partial-cell h at faces (already partial-aware via h_k dispatch).
             h_u_drag = jnp.maximum(h_u, 1e-10)
             h_v_drag = jnp.maximum(h_v, 1e-10)
-            if not _nemo_drag:
-                # Explicit drag on a face whose open water column is shallow (a
-                # depth-limited wall) drives the column-mean mode at rate
-                # r_eff/H_face; at r_eff dt/H_face ~ 2 it flips sign every step and
-                # grows (5.5N 126E, 9 open levels, 2008-11-23).  Backward-Euler
-                # factor 1/(1 + r_eff dt/H_face) on the coefficient: the column-mean
-                # drag rate per step stays below 1; ~no change where H_face >> r_eff dt.
-                below_u = (level_idx[jnp.newaxis, jnp.newaxis, :]
-                           <= bot_lev_u[..., jnp.newaxis]).astype(u.dtype)
-                below_v = (level_idx[jnp.newaxis, jnp.newaxis, :]
-                           <= bot_lev_v[..., jnp.newaxis]).astype(v.dtype)
-                H_face_u = jnp.sum(h_u * below_u, axis=-1, keepdims=True)
-                H_face_v = jnp.sum(h_v * below_v, axis=-1, keepdims=True)
-                r_eff_u = r_eff_u * implicit_bottom_drag_factor(dt_mom, r_eff_u, H_face_u)
-                r_eff_v = r_eff_v * implicit_bottom_drag_factor(dt_mom, r_eff_v, H_face_v)
             diag_botdrag_u = (
                 -r_eff_u * u / h_u_drag * is_bot_u_3d
             )
@@ -6573,7 +6557,6 @@ def _latlon_tendencies_outside_core(
     else:
         du_dt, dv_dt, diag_botdrag_u, diag_botdrag_v = _bc_bottom_drag(
             du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid, h_k=h_k,
-            dt_mom=dt / config.dt_mom_ratio,
         )
 
     # --- Explicit background vertical viscosity (A_v). ---
