@@ -1,0 +1,10 @@
+# Opt-in comparison deck: the AGU prescribed-land campaign deck with ONE change,
+# CAM6's orographic drag -- the anisotropic beta-ridge scheme
+# (use_gw_rdg_beta = .true., use_gw_oro = .false.; build-namelist cam6,
+# ESCOMP/CAM cam_cesm2_1_rel_60) in place of the isotropic McFarlane gw_oro.
+# Ridge parameters: CESM2 1.9x2.5 FV topography (inputdata atm/cam/topo, the
+# cam6 bnd_topo at that resolution), each MPAS cell copying its nearest FV box.
+include: agu2026_prescribed_land.yaml
+gravity_wave_drag: ridge_beta
+gwd_ridge_file: /work/bb1596/b309178/diffESM/wt-agu-ridge/data/orography/cam6/fv_1.9x2.5_nc3000_Nsw084_Nrs016_Co120_Fi001_ZR_GRNL_031819.nc
+gwd_ridge_sha256: eab6b7ba73ddbfdbdfa9f9c77bfe69adc53a7acda22e709386df5041f59155ae

@@ -1114,6 +1114,10 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
                    else pad1(mesh.land_frac, pad_c, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad1(mesh.subgrid_topo_filt_stddev, pad_c, fill=0.0)),
+        # ghost cells: zero ridges (no drag; the kernel zeroes effgw where GBXAR = 0)
+        ridge_beta=(None if mesh.ridge_beta is None else jnp.concatenate(
+            [mesh.ridge_beta, jnp.zeros((max(pad_c, 0),) + mesh.ridge_beta.shape[1:],
+                                        dtype=mesh.ridge_beta.dtype)])),
     )
 
 

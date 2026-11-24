@@ -168,6 +168,30 @@ __param_spec__ = {
             "umcfac": {"units": "1", "bounds": (0.1, 0.9), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "E3SM gw_common umcfac no-reversal limiter", "shape": None},
         },
     },
+    "RidgeBetaConfig": {
+        "scheme_key": "atm.gwd.RidgeBetaConfig",
+        "excluded": {
+            "effgw_rdg_beta": "CAM6 namelist value (build-namelist effgw_rdg_beta = 1.0), pinned to the oracle; calibration bounds/tier not chosen (user/vote decision)",
+            "effgw_rdg_beta_max": "CAM6 namelist value (effgw_rdg_beta_max = 1.0), pinned to the oracle; calibration bounds/tier not chosen",
+            "rdg_beta_cd_llb": "CAM6 namelist value (rdg_beta_cd_llb = 1.0) of the low-level blocking drag, pinned to the oracle; calibration bounds/tier not chosen",
+            "c_gammamax": "CAM6 gw_rdg_C_GammaMax = 2.0, pinned to the oracle; calibration bounds/tier not chosen",
+            "frx0": "CAM6 gw_rdg_Frx0 = 2.0 (divided-streamline regime bound), pinned to the oracle",
+            "frx1": "CAM6 gw_rdg_Frx1 = 3.0 (divided-streamline regime bound), pinned to the oracle",
+            "fr_c": "CAM6 gw_rdg_Fr_c = 1.0 (critical Froude number), pinned to the oracle",
+            "orohmin_m": "CAM6 gw_rdg_orohmin = 0.01 m; tested only against the static ridge height (exact mask), so gradient-free",
+            "orom2min": "CAM6 gw_rdg_orom2min = 0.1 wave/blocked regime threshold, pinned to the oracle",
+            "prndl": "CAM6 gw_prndl = 0.5 with the ridge scheme (build-namelist), pinned to the oracle",
+            "height_width_m": "numerics: RULE 5 width [m] of the smooth height comparisons (source layer, profile regions, positive parts); 0 = CAM",
+            "wind_width_ms": "numerics: RULE 5 width [m/s] of the smooth wind sign/abs/floor and critical-level tests; 0 = CAM",
+            "m2_width": "numerics: RULE 5 width [1] of the m2src > orom2min regime ramp; 0 = CAM",
+            "froude_width": "numerics: RULE 5 width [1] of the smooth clip of the Frx0..Frx1 divided-streamline ramp; 0 = CAM",
+            "phase_width_rad": "numerics: RULE 5 width [rad] of the WKB-phase >= 3pi/2 wave-breaking test; 0 = CAM",
+            "softmin_sharpness": "numerics: p of the p-norm smooth min of the stress caps and tendency limiters (RULE 5); inf = CAM",
+            "taumin_ramp_width_pa": "numerics: RULE 5 width [Pa] of the smooth taumin stress zeroing; 0 = CAM",
+        },
+        "params": {
+        },
+    },
     "McFarlaneConfig": {
         "scheme_key": "atm.gwd.McFarlaneConfig",
         "excluded": {
@@ -481,6 +505,42 @@ class McFarlaneConfig(NamedTuple):
     umcfac_abs_width: float = 0.01
     umcfac_sign_width: float = 1.0e-3
     taumin_ramp_width: float = 1.0e-10
+
+
+class RidgeBetaConfig(NamedTuple):
+    """CAM6 anisotropic beta-ridge orographic GWD (``ridge_beta``).
+
+    The CAM6 cam6-physics default orographic drag (``use_gw_oro = .false.``,
+    ``use_gw_rdg_beta = .true.``; Bacmeister et al.): ``ridge_beta.py``.
+    Defaults are the values ``bld/build-namelist`` resolves for cam6 at
+    ESCOMP/CAM cam_cesm2_1_rel_60 (a03b84b7): ``effgw_rdg_beta``,
+    ``effgw_rdg_beta_max``, ``rdg_beta_cd_llb`` (:3315-3319), ``gw_prndl``
+    0.5 (:3322-3323), ``gw_rdg_Fr_c`` 1.0 (divstream, :3343-3344) and the
+    ``gw_rdg_*`` values of namelist_defaults_cam.xml:528-539.  The RULE 5
+    widths below are 0 (``softmin_sharpness`` inf) at CAM's hard switches;
+    their defaults are smoothing choices recorded in ``ridge_beta.py``.
+    """
+    # --- efficiency and low-level blocking (gw_drag_nl) ---
+    effgw_rdg_beta: float = 1.0
+    effgw_rdg_beta_max: float = 1.0
+    rdg_beta_cd_llb: float = 1.0
+    # --- divided-streamline regimes (gw_rdg_nl) ---
+    c_gammamax: float = 2.0
+    frx0: float = 2.0
+    frx1: float = 3.0
+    fr_c: float = 1.0
+    orohmin_m: float = 0.01
+    orom2min: float = 0.1
+    # --- gravity-wave eddy diffusion (gw_prndl with the ridge scheme) ---
+    prndl: float = 0.5
+    # --- RULE 5 smoothing widths (0 / inf = CAM) ---
+    height_width_m: float = 1.0
+    wind_width_ms: float = 0.01
+    m2_width: float = 0.01
+    froude_width: float = 0.01
+    phase_width_rad: float = 0.01
+    softmin_sharpness: float = 50.0
+    taumin_ramp_width_pa: float = 1.0e-10
 
 
 class HinesConfig(NamedTuple):
@@ -1073,7 +1133,7 @@ class GravityWaveDragConfig(NamedTuple):
     scheme : str
         Active GWD scheme: "rayleigh", "lindzen", "mcfarlane",
         "hines", "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms",
-        or "none".
+        "ridge_beta", or "none".
     rayleigh : RayleighConfig
         Configuration for Rayleigh friction scheme.
     lindzen : LindzenConfig
@@ -1090,6 +1150,8 @@ class GravityWaveDragConfig(NamedTuple):
         Configuration for ML emulator scheme.
     ifs_wms : IFSWMSConfig
         Configuration for the OpenIFS 49r1 WMS non-orographic scheme.
+    ridge_beta : RidgeBetaConfig
+        Configuration for the CAM6 anisotropic beta-ridge orographic scheme.
     """
     scheme: str = "none"
     rayleigh: RayleighConfig = RayleighConfig()
@@ -1100,3 +1162,4 @@ class GravityWaveDragConfig(NamedTuple):
     e3sm_cam: E3SMCAMConfig = E3SMCAMConfig()
     ml_emulator: GWDMLEmulatorConfig = GWDMLEmulatorConfig()
     ifs_wms: IFSWMSConfig = IFSWMSConfig()
+    ridge_beta: RidgeBetaConfig = RidgeBetaConfig()

@@ -121,6 +121,8 @@ class AMIPExperimentConfig(NamedTuple):
     tofd_beljaars: bool = False
     tofd_sgh30_path: str = ""
     tofd_sgh30_sha256: str = ""
+    gwd_ridge_path: str = ""      # CAM topo file with ridge fields (gravity_wave_drag='ridge_beta')
+    gwd_ridge_sha256: str = ""
     tofd: dict | None = None
     ifs_methox: bool = False
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).

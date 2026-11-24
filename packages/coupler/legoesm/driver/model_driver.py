@@ -4152,6 +4152,9 @@ class ModelDriver:
         if self.config.tofd_beljaars:
             self._attach_tofd_sgh30()
 
+        if "ridge_beta" in str(getattr(self.config, "gravity_wave_drag", "none")).split("+"):
+            self._attach_ridge_beta()
+
         self._assert_vertical_coordinate_supports_this_orography()
         self._check_zm_land_fraction()
 
@@ -4167,6 +4170,29 @@ class ModelDriver:
         if self._voronoi_layout is not None:
             self._voronoi_layout = self._voronoi_layout._replace(
                 local_mesh=self._voronoi_layout.local_mesh._replace(tofd_sgh30=_sgh))
+
+    def _attach_ridge_beta(self) -> None:
+        """gravity_wave_drag='ridge_beta': CAM's beta-ridge parameters per cell
+        (nearest FV box of the checksummed topo file, on the GLOBAL mesh), then
+        exactly the MPI local cell IDs -- the TOFD SGH30 pattern."""
+        from legoesm.grids.topography import load_ridge_beta
+        _target = self._grid_global if self._grid_global is not None else self.grid
+        _rdg = load_ridge_beta(_target, self.config.gwd_ridge_path,
+                               self.config.gwd_ridge_sha256)
+        if self._voronoi_layout is not None:
+            _rdg = _rdg[self._voronoi_layout.partition.local_cells]
+        try:
+            self.grid = self.grid._replace(ridge_beta=_rdg)
+        except (TypeError, ValueError, AttributeError) as e:
+            raise ValueError(
+                "gravity_wave_drag='ridge_beta' runs on the MPAS lane only; grid "
+                f"type {type(self.grid).__name__} has no ridge_beta field") from e
+        if self._voronoi_layout is not None:
+            self._voronoi_layout = self._voronoi_layout._replace(
+                local_mesh=self._voronoi_layout.local_mesh._replace(ridge_beta=_rdg))
+        logger.info("  CAM6 beta ridges: %s (%d cells x %d ridges, max MXDIS %.0f m)",
+                    self.config.gwd_ridge_path, _rdg.shape[0], _rdg.shape[2],
+                    float(jnp.max(_rdg[:, 0])))
 
     def _attach_ifs_vdf_sigflt(self, sso_path, dtype) -> None:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
@@ -6795,6 +6821,14 @@ class ModelDriver:
                 sha256=self._input_config.tofd_sgh30_sha256)
             _tofd_data["remap_method"] = TOFD_SGH30_METHOD
             datasets.append(_tofd_data)
+        if "ridge_beta" in str(getattr(self._input_config, "gravity_wave_drag",
+                                       "none")).split("+"):
+            from legoesm.grids.topography import RIDGE_BETA_METHOD
+            _rdg_data = dataset_provenance_entry(
+                self._input_config.gwd_ridge_path, dataset_id="gwd_ridge_path",
+                sha256=self._input_config.gwd_ridge_sha256)
+            _rdg_data["remap_method"] = RIDGE_BETA_METHOD
+            datasets.append(_rdg_data)
         # Atomic-exclusive create: wins the race against a concurrent start into
         # the same directory.  The winner creates the manifest; everyone else
         # (this run on retry/resume, or a racing process) takes the validate path.

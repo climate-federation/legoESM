@@ -1660,3 +1660,67 @@ def load_tofd_sgh30(mesh, path, expected_sha256):
         if not np.all(np.isfinite(a)) or np.any(a < 0):
             raise ValueError("TOFD SGH30 must be finite nonnegative metres")
         return jnp.asarray(a)
+
+
+RIDGE_BETA_VARS = ("MXDIS", "ANGLL", "ANIXY", "HWDTH", "CLNGT")
+RIDGE_BETA_METHOD = "nearest_fv_box"
+
+
+def load_ridge_beta(mesh, path, expected_sha256):
+    """CAM6 beta-ridge parameters per MPAS cell from a CAM topography file.
+
+    ``path`` is a CAM ``bnd_topo`` file with the ridge fields (e.g. the CESM2
+    ``fv_1.9x2.5_nc3000_Nsw084_Nrs016_Co120_Fi001_ZR_GRNL_031819.nc``),
+    checked against ``expected_sha256``.  Each cell takes the complete ridge
+    set of the NEAREST FV box (great-circle nearest centre: the shared KD-tree
+    core ``legoesm.grids.regridding.inverse_distance_weights`` with one
+    neighbour): ridges are sorted per box and carry angles, so they are copied,
+    never averaged across boxes.  GBXAR (steradian on the file) is converted to
+    km^2 with ``constants.R_earth``, as CAM's gw_init does with ``rearth``.
+
+    Returns ``(nCells, 6, nrdg)`` float64 rows MXDIS [m], ANGLL [deg], ANIXY
+    [1], HWDTH [km], CLNGT [km], GBXAR [km^2] (GBXAR repeated per ridge), in
+    the order of ``mesh.latCell`` (pass the GLOBAL mesh, then slice local
+    cells).  ``mesh = None`` only validates the file.
+    """
+    import hashlib
+    from pathlib import Path
+    import xarray as xr
+    from legoesm.grids.regridding import inverse_distance_weights, latlon_to_xyz
+    if not path or not Path(path).is_file():
+        raise ValueError("gravity_wave_drag='ridge_beta' requires an existing gwd_ridge_path")
+    if (len(expected_sha256) != 64
+            or any(x not in "0123456789abcdef" for x in expected_sha256)):
+        raise ValueError("gravity_wave_drag='ridge_beta' requires a lowercase SHA256 "
+                         "gwd_ridge_sha256")
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError("ridge topography file checksum mismatch")
+    with xr.open_dataset(path) as ds:
+        missing = [v for v in RIDGE_BETA_VARS + ("GBXAR",) if v not in ds.variables]
+        if missing:
+            raise ValueError(f"ridge topography file lacks {missing} (needs a CAM "
+                             "bnd_topo file with the ridge fields)")
+        for v in RIDGE_BETA_VARS:
+            if ds[v].dims != ("nrdg", "lat", "lon"):
+                raise ValueError(f"{v} must be (nrdg, lat, lon); got {ds[v].dims}")
+        if ds.GBXAR.dims != ("lat", "lon"):
+            raise ValueError(f"GBXAR must be (lat, lon); got {ds.GBXAR.dims}")
+        lat, lon = np.asarray(ds.lat, np.float64), np.asarray(ds.lon, np.float64)
+        fields = np.stack([np.asarray(ds[v], np.float64) for v in RIDGE_BETA_VARS])
+        gbxar = np.asarray(ds.GBXAR, np.float64)
+    if not (np.all(np.isfinite(fields)) and np.all(np.isfinite(gbxar))
+            and np.all(gbxar > 0.0)):
+        raise ValueError("ridge fields must be finite and GBXAR positive")
+    if mesh is None:
+        return None
+    lat2, lon2 = np.meshgrid(np.deg2rad(lat), np.deg2rad(lon), indexing="ij")
+    idx, _ = inverse_distance_weights(
+        latlon_to_xyz(lat2.ravel(), lon2.ravel()),               # flat (lat, lon) C-order
+        latlon_to_xyz(np.asarray(mesh.latCell, np.float64),
+                      np.asarray(mesh.lonCell, np.float64)), 1)
+    idx = idx[:, 0]
+    nrdg = fields.shape[1]
+    flat = fields.reshape(5, nrdg, -1)[:, :, idx]             # (5, nrdg, nCells)
+    gbx = gbxar.reshape(-1)[idx] * (constants.R_earth / 1000.0) ** 2
+    out = np.concatenate([flat, np.broadcast_to(gbx, (1, nrdg, gbx.size))], axis=0)
+    return jnp.asarray(np.transpose(out, (2, 0, 1)))           # (nCells, 6, nrdg)

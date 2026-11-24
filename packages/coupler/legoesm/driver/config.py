@@ -624,7 +624,8 @@ VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_club
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
 VALID_GWD = (
     "rayleigh", "lindzen", "mcfarlane", "hines",
-    "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "none",
+    "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "ridge_beta",
+    "none",
 )
 
 def parse_gwd_spec(value: str) -> str:
@@ -1514,6 +1515,11 @@ class ExperimentConfig(NamedTuple):
     tofd_sgh30_path: str = ""
     tofd_sgh30_sha256: str = ""
     tofd: TOFDParameters = TOFDParameters()
+    # CAM topography file with the beta-ridge fields (MXDIS/ANGLL/ANIXY/HWDTH/
+    # CLNGT/GBXAR) and its SHA-256, read only by gravity_wave_drag='ridge_beta'
+    # (CAM6 use_gw_rdg_beta); required there, unused otherwise.
+    gwd_ridge_path: str = ""
+    gwd_ridge_sha256: str = ""
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -2624,6 +2630,22 @@ class ExperimentConfig(NamedTuple):
                     "advects its cloud_fraction_ifs tracer; the compiled "
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
+        if "ridge_beta" in self.gravity_wave_drag.split("+"):
+            if not self.column_loop_lane:
+                errors.append(
+                    "ridge_beta drag runs only on the MPAS column lane, whose "
+                    "mesh carries the per-cell ridge parameters")
+            if not self.gwd_ridge_path or not os.path.isfile(self.gwd_ridge_path):
+                errors.append("ridge_beta requires an existing gwd_ridge_path")
+            elif (len(self.gwd_ridge_sha256) != 64 or any(
+                    x not in "0123456789abcdef" for x in self.gwd_ridge_sha256)):
+                errors.append("ridge_beta requires gwd_ridge_sha256")
+            else:
+                from legoesm.grids.topography import load_ridge_beta
+                try:
+                    load_ridge_beta(None, self.gwd_ridge_path, self.gwd_ridge_sha256)
+                except (ValueError, OSError) as exc:
+                    errors.append(f"gwd_ridge_path: {exc}")
         if not self.column_loop_lane:
             if "ifs_wms" in self.gravity_wave_drag.split("+"):
                 # Worded without the field name: the lane depends on other
@@ -6074,6 +6096,8 @@ class ExperimentConfig(NamedTuple):
             tofd_beljaars=getattr(amip_cfg, 'tofd_beljaars', False),
             tofd_sgh30_path=getattr(amip_cfg, 'tofd_sgh30_path', ''),
             tofd_sgh30_sha256=getattr(amip_cfg, 'tofd_sgh30_sha256', ''),
+            gwd_ridge_path=getattr(amip_cfg, 'gwd_ridge_path', ''),
+            gwd_ridge_sha256=getattr(amip_cfg, 'gwd_ridge_sha256', ''),
             tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
@@ -6264,6 +6288,8 @@ class ExperimentConfig(NamedTuple):
             tofd_beljaars=self.tofd_beljaars,
             tofd_sgh30_path=self.tofd_sgh30_path,
             tofd_sgh30_sha256=self.tofd_sgh30_sha256,
+            gwd_ridge_path=self.gwd_ridge_path,
+            gwd_ridge_sha256=self.gwd_ridge_sha256,
             tofd=self.tofd._asdict(),
             ifs_methox=self.ifs_methox,
             ifs_ozone_chem=self.ifs_ozone_chem,

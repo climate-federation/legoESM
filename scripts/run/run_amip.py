@@ -1090,7 +1090,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "member) prognostic_spectral — e.g. "
                              "'mcfarlane+prognostic_spectral' to run orographic "
                              "+ non-orographic GWD together (issue #834), or "
-                             "'hines+mcfarlane'. Validated in ExperimentConfig.")
+                             "'hines+mcfarlane'. 'ridge_beta' = CAM6's "
+                             "anisotropic ridge drag (use_gw_rdg_beta; needs "
+                             "--gwd-ridge-file/--gwd-ridge-sha256; not "
+                             "composable). Validated in ExperimentConfig.")
     # Tuned air-sea + cloud knobs (the CMIP-realism calibration) — mirror
     # run_coupled so AMIP can run with the SAME tuned slab parameters. Defaults
     # (constant / 0 / None / off) keep the prior AMIP behaviour byte-identical.
@@ -1797,6 +1800,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tofd-sgh30-file", default="",
                         help="Separate checksummed SGH30 MPAS asset")
     parser.add_argument("--tofd-sgh30-sha256", default="")
+    parser.add_argument("--gwd-ridge-file", dest="gwd_ridge_file",
+                        default=_EXPERIMENT_DEFAULTS.gwd_ridge_path,
+                        help="CAM topography file with the beta-ridge fields "
+                             "(MXDIS/ANGLL/ANIXY/HWDTH/CLNGT/GBXAR), read only by "
+                             "--gravity-wave-drag ridge_beta (CAM6 use_gw_rdg_beta)")
+    parser.add_argument("--gwd-ridge-sha256", dest="gwd_ridge_sha256",
+                        default=_EXPERIMENT_DEFAULTS.gwd_ridge_sha256,
+                        help="SHA-256 of --gwd-ridge-file (required with ridge_beta)")
     parser.add_argument("--tofd-wind-width-ms", type=float,
                         default=_EXPERIMENT_DEFAULTS.tofd.wind_width_ms)
     parser.add_argument("--ifs-methox",
@@ -3240,7 +3251,7 @@ DRY_RUN_CONFIG_INPUTS = (
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
     "topography", "land_mask_path", "albedo_land_path",
-    "subgrid_orography_path", "tofd_sgh30_path", "land_ic_path", "clm_surfdata_path",
+    "subgrid_orography_path", "tofd_sgh30_path", "gwd_ridge_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
     "land_prescribed_flux_file",
@@ -3622,6 +3633,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
+        gwd_ridge_path=args.gwd_ridge_file,
+        gwd_ridge_sha256=args.gwd_ridge_sha256,
         tofd=_EXPERIMENT_DEFAULTS.tofd._replace(wind_width_ms=args.tofd_wind_width_ms),
         slab_land_active=args.slab_land_active,
         land_interface_flux=args.land_interface_flux,

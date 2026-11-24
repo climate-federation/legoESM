@@ -52,6 +52,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.prognostic_spectral import (
     prognostic_spectral_gwd,
 )
 from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import e3sm_cam_gwd
+from legoesm.atmosphere.physics.gravity_wave_drag.ridge_beta import ridge_beta_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import (
     ifs_wms_gwd, wms_carry_seed, wms_carry_shape,
 )
@@ -85,6 +86,8 @@ def get_gwd_fn(config: GravityWaveDragConfig):
         return "ml_emulator", ml_gwd, config.ml_emulator
     elif config.scheme == "ifs_wms":
         return "ifs_wms", ifs_wms_gwd, config.ifs_wms
+    elif config.scheme == "ridge_beta":
+        return "ridge_beta", ridge_beta_gwd, config.ridge_beta
     elif config.scheme == "none":
         return "none", None, None
     elif "+" in config.scheme:
@@ -398,6 +401,11 @@ def make_gwd_physics(
             "gravity_wave_drag 'ifs_wms' runs only on the MPAS column lane "
             "(it needs the per-cell area and threads its retained-tendency "
             f"carry there); got model_type={model_type!r}.")
+    if "ridge_beta" in gwd_config.scheme.split("+") and model_type != "mpas":
+        raise ValueError(
+            "gravity_wave_drag 'ridge_beta' runs only on the MPAS column lane "
+            "(its per-cell ridge parameters ride on the Voronoi mesh); got "
+            f"model_type={model_type!r}.")
     if model_type == "hydrostatic":
         return _make_hydrostatic_gwd(gwd_config, dt)
     elif model_type == "nonhydrostatic":
@@ -939,6 +947,25 @@ def _make_mpas_gwd(
                 u_col, v_col, T_col, p_full_col, p_half_col,
                 z_full, z_half, rho, lat, dt, scheme_config, None,
                 h_topo_col=h_topo_col, mcfarlane_kwargs=mcf_kw, **e3sm_kw,
+            )
+        elif scheme_name == "ridge_beta":
+            # CAM6 beta ridges: the per-cell CAM topography ridge set on the
+            # mesh (load_ridge_beta) and every state tracer (CAM diffuses all
+            # constituents, gw_rdg_calc -> gw_drag_prof).
+            ridge = getattr(mesh, "ridge_beta", None)
+            if ridge is None:
+                raise ValueError(
+                    "gravity_wave_drag='ridge_beta' needs the per-cell ridge "
+                    "parameters on the mesh (mesh.ridge_beta); set "
+                    "gwd_ridge_path / --gwd-ridge-file.")
+            _trc = None
+            if state.tracers is not None:
+                _trc = {k: (q.data if hasattr(q, "data") else q).reshape(nCells, nlev)
+                        for k, q in state.tracers.items()}
+            gwd_out = gwd_fn(
+                u_col, v_col, T_col, p_full_col, p_half_col,
+                z_full, z_half, rho, lat, dt, scheme_config,
+                ridge=ridge, tracers=_trc,
             )
         elif is_orographic:
             h_topo_col = _extract_subgrid_topo_stddev(mesh, nCells)
