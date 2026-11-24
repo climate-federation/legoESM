@@ -84,7 +84,8 @@ import numpy as np
 # OMIP ran unconditional fp64).  x64 is enabled at import (above) so the
 # fp64/mixed accumulate+control roles stay exact regardless of mode;
 # apply_precision installs the per-module mixed overrides when requested.
-from legoesm.core.bulk_flux import VALID_UNSTABLE_SCHEMES  # noqa: E402
+from legoesm.core.bulk_flux import (NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH,  # noqa: E402
+                                    VALID_UNSTABLE_SCHEMES)
 from legoesm.ocean.physics.lateral_mixing.config import (
     GMRediConfig,
     VisbeckConfig,
@@ -225,6 +226,16 @@ def build_vertical_mixing_config_from_args(
             enable_langmuir=args.langmuir,
             langmuir_coeff=args.langmuir_coeff,
             langmuir_number_default=args.langmuir_number_default,
+            conv_n2_width=args.kpp_conv_n2_width,
+            bl_edge_width=args.kpp_bl_edge_width,
+            nonlocal_gate_width=args.kpp_nonlocal_gate_width,
+            stability_branch_width=args.kpp_stability_branch_width,
+            zeta_join_width=args.kpp_zeta_join_width,
+            n2_floor_width=args.kpp_n2_floor_width,
+            crossing_weight_floor=args.kpp_crossing_weight_floor,
+            crossing_linear_interp=args.kpp_crossing_linear_interp,
+            bl_search_wet_only=args.kpp_bl_search_wet_only,
+            bf_floor=args.kpp_bf_floor,
         ),
         iwm=build_iwm_config_from_args(args),
         ddm=build_ddm_config_from_args(args),
@@ -555,6 +566,13 @@ def parse_args(argv: list[str] | None = None):
                         "'businger_dyer' or 'coare3' force that form (with "
                         "gryanik2020 an explicit choice scales the unstable "
                         "heat function by Pr0=0.98 so phi_h is continuous).")
+    p.add_argument("--large-yeager-dthv-width", type=float, default=NCAR_OCEAN_DTHV_WIDTH,
+                   help="Large-Yeager first-guess stability-switch half-width [K] of the "
+                        "air-sea fluxes (ocean default 0.3; 0 = AeroBulk's hard switch; "
+                        "0.01 = the shared default of the other components)")
+    p.add_argument("--large-yeager-neutral-width", type=float, default=NCAR_OCEAN_NEUTRAL_WIDTH,
+                   help="Large-Yeager in-loop neutral Stanton switch half-width in zeta "
+                        "(ocean default 0.03; 0 = hard; 0.001 = the shared default)")
     p.add_argument("--grid", type=str, default="all",
                    choices=GRID_TYPES + ["all"])
     p.add_argument("--resolution", type=str, default=None,
@@ -848,6 +866,39 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-a-bg", type=float,
                    default=_DEFAULT_KPP_CONFIG.A_bg,
                    help="KPP background viscosity [m^2/s]")
+    # Smooth forms of five KPP switches on model state (RULE 5); 0 = hard switch.
+    p.add_argument("--kpp-conv-n2-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.conv_n2_width,
+                   help="KPP interior convective switch: N^2 width [1/s^2] (0 = hard)")
+    p.add_argument("--kpp-bl-edge-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.bl_edge_width,
+                   help="KPP inside/outside boundary-layer blend: sigma width (0 = hard)")
+    p.add_argument("--kpp-nonlocal-gate-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.nonlocal_gate_width,
+                   help="KPP non-local term gate: surface buoyancy flux width [m^2/s^3] (0 = hard)")
+    p.add_argument("--kpp-stability-branch-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.stability_branch_width,
+                   help="KPP stable/unstable velocity-scale blend: surface buoyancy flux "
+                        "width [m^2/s^3] (0 = hard)")
+    p.add_argument("--kpp-zeta-join-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.zeta_join_width,
+                   help="KPP weak-unstable/convective velocity-scale join: |zeta| width (0 = hard)")
+    p.add_argument("--kpp-n2-floor-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.n2_floor_width,
+                   help="KPP smooth positive part of N^2 in the unresolved shear: width [1/s^2] (0 = max(N^2, 1e-30))")
+    p.add_argument("--kpp-crossing-weight-floor", type=float,
+                   default=_DEFAULT_KPP_CONFIG.crossing_weight_floor,
+                   help="KPP boundary-layer crossing-weight normaliser floor (0 = max(w_sum, eps))")
+    p.add_argument("--kpp-crossing-linear-interp", action="store_true",
+                   default=_DEFAULT_KPP_CONFIG.crossing_linear_interp,
+                   help="KPP: interpolate the Ri_b crossing depth linearly between levels (LMD94)")
+    p.add_argument("--kpp-bf-floor", type=float, default=_DEFAULT_KPP_CONFIG.bf_floor,
+                   help="KPP |B_f| floor of the Monin-Obukhov length [m^2/s^3], > 0 "
+                        "(1.1920928955078125e-07 = the pre-2026-11-19 float32-eps floor)")
+    p.add_argument("--kpp-bl-search-wet-only", action=argparse.BooleanOptionalAction,
+                   default=_DEFAULT_KPP_CONFIG.bl_search_wet_only,
+                   help="KPP boundary-layer search over wet levels only (default on); "
+                        "--no-kpp-bl-search-wet-only = all levels to H_max (pre-2026-11-19)")
     # --- wide-halo split-explicit barotropic (scaling-audit item 3) ---
     p.add_argument("--mpas-k-zeta-bih", type=float, default=None,
                    dest="mpas_k_zeta_bih",
@@ -2745,6 +2796,8 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         stability_scheme=args.surface_stability_scheme,
         unstable_scheme=args.surface_unstable_scheme,
         ocean_albedo=float(getattr(args, "ocean_albedo", 0.06)),
+        large_yeager_dthv_width=args.large_yeager_dthv_width,
+        large_yeager_neutral_width=args.large_yeager_neutral_width,
     )
 
     state: dict = {

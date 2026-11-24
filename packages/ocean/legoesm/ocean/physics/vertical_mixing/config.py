@@ -174,6 +174,14 @@ __param_spec__ = {
             "cfl_cap_dt_s": "numerics: solver/CFL/smoothing parameter",
             "crossing_sharpness": "numerics: solver/CFL/smoothing parameter",
             "crossing_threshold": "numerics: solver/CFL/smoothing parameter",
+            "conv_n2_width": "numerics: smoothing width of a switch on model state",
+            "bl_edge_width": "numerics: smoothing width of a switch on model state",
+            "nonlocal_gate_width": "numerics: smoothing width of a switch on model state",
+            "stability_branch_width": "numerics: smoothing width of a switch on model state",
+            "zeta_join_width": "numerics: smoothing width of a switch on model state",
+            "n2_floor_width": "numerics: smoothing width of a switch on model state",
+            "crossing_weight_floor": "numerics: floor/cap",
+            "bf_floor": "numerics: floor/cap",
             "epsilon_lmd": "numerics: floor/cap",
             "gamma_S": "Large 1994 fixed nondim constant",
             "gamma_T": "Large 1994 fixed nondim constant",
@@ -989,6 +997,30 @@ class KPPConfig(NamedTuple):
     a_s: float = -28.86       # LMD94 scalar convective constant (slope = c_s)
     crossing_sharpness: float = 20.0  # Sigmoid sharpness for h_bl crossing-depth selector
     crossing_threshold: float = 0.1   # Crossing-strength threshold for h_bl blend
+    # Half-widths of the C2 quintic smooth forms of five switches on model state
+    # (kpp._smooth_step).  0.0 selects the hard switch (the behaviour before
+    # these fields existed).
+    conv_n2_width: float = 0.0        # [1/s^2] N^2 width of the interior convective switch
+    bl_edge_width: float = 0.0        # [-] sigma width of the inside/outside boundary-layer blend
+    nonlocal_gate_width: float = 0.0  # [m^2/s^3] surface-buoyancy-flux width of the non-local gate
+    stability_branch_width: float = 0.0  # [m^2/s^3] B_f width of the stable/unstable velocity-scale blend
+    zeta_join_width: float = 0.0      # [-] |zeta| width of the weak-unstable/convective join
+    # Two gradient-conditioning forms (0.0 = current behaviour exactly):
+    n2_floor_width: float = 0.0       # [1/s^2] smooth positive part of N^2 in the V_t^2 N
+    crossing_weight_floor: float = 0.0  # [-] additive floor of the BL-crossing weight normaliser
+    # |B_f| floor of the Monin-Obukhov length [m^2/s^3] (must be > 0).  Was float32
+    # eps (float(np.finfo(np.float32).eps) = 1.1920928955078125e-07, ~250 W/m2 of
+    # surface heat flux at alpha = 2e-4/K) until 2026-11-19; set it to reproduce.
+    bf_floor: float = 1e-12
+    # True: crossing depth linearly interpolated inside the selected level bracket
+    # (LMD94 form, continuous in the state); False: level depth z_k (current).
+    crossing_linear_interp: bool = False
+    # True (default since 2026-11-19, user ruling): the boundary-layer search
+    # ignores levels below the seabed (z_coord.is_active) and its full-depth
+    # fallback is the deepest wet level.  False: all n_levels to H_max (the
+    # pre-2026-11-19 behaviour), where a 25 m shelf column got h_bl ~ 5 km.
+    # A coordinate without is_active (plain z*) is all-wet: no change there.
+    bl_search_wet_only: bool = True
     # Timestep [s] used to derive the explicit-diffusion CFL ceiling
     # A_v_max = 0.25 * min(dz_k, dz_k+1)^2 / cfl_cap_dt_s on the MPAS path.
     # MUST be set to the ocean dynamics dt for the cap to be correct: a

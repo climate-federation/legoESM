@@ -566,17 +566,18 @@ def ncar_transfer_coefficients(theta_air_K, q_air, theta_sst_K, q_sfc,
 
     RULE 5 (#2241): the stable/unstable neutral Stanton select (18 vs 32.7)
     is the core TURB_NCAR blend :func:`ncar_stable_weight`, half-width
-    ``dthv_width`` [K] on the first-guess ``dTv`` (None = ``NCAR_DTHV_WIDTH``,
-    1e-2) and ``neutral_width`` on ``zeta`` in the iteration (None =
-    ``NCAR_NEUTRAL_WIDTH``, 1e-3).  ``0.0`` is NEMO's hard ``> 0`` step,
+    ``dthv_width`` [K] on the first-guess ``dTv`` (None = the ocean default
+    ``NCAR_OCEAN_DTHV_WIDTH``, 0.3 K) and ``neutral_width`` on ``zeta`` in the
+    iteration (None = ``NCAR_OCEAN_NEUTRAL_WIDTH``, 0.03; user ruling
+    2026-11-19, was the shared 1e-2 K / 1e-3).  ``0.0`` is NEMO's hard ``> 0`` step,
     kept local: the core helper's width-0 branch is AeroBulk's ``>= 0``, which
     differs at exactly 0.  Widths are static Python floats.
-    KNOWN DIFFERENCE (measured 2026-11-12, SST 290 K, q_air = q_sfc,
-    theta_air - SST in [-0.03, 0.03] K, wind 3/8/15 m/s): only states with
-    ``|dTv| < dthv_width`` or ``|zeta| < neutral_width`` move; Ch by up to
-    +39 % / -22 % (exactly neutral: the blend's midpoint vs NEMO's unstable
-    32.7), Cd and Ce by at most 6e-5 relative; per-state gaps are pinned in
-    ``test_ncar_bulk.py``.  The Cx floors, the wind floors and the psi_m/psi_h
+    KNOWN DIFFERENCE (re-measured 2026-11-20 at the ocean widths, SST 290 K,
+    q_air = q_sfc, theta_air - SST in [-0.03, 0.03] K, wind 3/8/15 m/s): only
+    states with ``|dTv| < dthv_width`` or ``|zeta| < neutral_width`` move; Ch
+    by up to +41 % / -22 % (exactly neutral: the blend's midpoint vs NEMO's
+    unstable 32.7), Cd and Ce by at most 1.1e-3 relative (6e-5 at the former
+    1e-2 K / 1e-3); per-state gaps are pinned in ``test_ncar_bulk.py``.  The Cx floors, the wind floors and the psi_m/psi_h
     zeta = 0 switch stay hard, as in the core port.
 
     NEMO clips zeta to +-10 before psi; here that clip is psi's smooth |zeta|
@@ -586,7 +587,7 @@ def ncar_transfer_coefficients(theta_air_K, q_air, theta_sst_K, q_sfc,
     of a (wind, SST) scan never settle inside the cap's ramp (per-case gaps:
     tests/ocean/unit/fixtures/omip_ncar_zeta_cap_gap.npz)."""
     from legoesm.core.bulk_flux import (
-        NCAR_DTHV_WIDTH, NCAR_NEUTRAL_WIDTH, large_yeager_neutral_cd,
+        NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH, large_yeager_neutral_cd,
         ncar_stable_weight, psi_m, psi_h,
     )
 
@@ -595,8 +596,8 @@ def ncar_transfer_coefficients(theta_air_K, q_air, theta_sst_K, q_sfc,
             return jnp.where(x > 0.0, 1.0, 0.0)
         return ncar_stable_weight(x, width)
 
-    dthv_width = NCAR_DTHV_WIDTH if dthv_width is None else dthv_width
-    neutral_width = NCAR_NEUTRAL_WIDTH if neutral_width is None else neutral_width
+    dthv_width = NCAR_OCEAN_DTHV_WIDTH if dthv_width is None else dthv_width
+    neutral_width = NCAR_OCEAN_NEUTRAL_WIDTH if neutral_width is None else neutral_width
 
     k = constants.kappa_von_karman
     theta = jnp.asarray(theta_air_K, dtype=jnp.float64)

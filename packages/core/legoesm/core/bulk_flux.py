@@ -1677,6 +1677,16 @@ NCAR_DTHV_WIDTH = 1.0e-2
 # Width [m/s] of the one-sided quintic blend of the LY09 polynomial into the
 # 2.34e-3 plateau over [33 - w, 33] m/s (the plateau stays exact from 33 m/s).
 NCAR_CD_CUTOFF_WIDTH = 0.5
+# Ocean-side defaults of the two stability-switch widths (user ruling 2026-11-19,
+# "ocean only"): the coupler ocean tile, the ocean bulk-formula and slab-ocean
+# configs and the NEMO-faithful OMIP path.  At the shared 1e-2 K / 1e-3 the
+# forced OceanBench adjoint disagreed with finite differences (AD/FD K_v -0.35
+# on sample 0); 0.3 K / 0.03 is the narrowest scanned pair that passes, and
+# moves the open-ocean area-mean SH+LH by -0.03 to -0.07 W/m2 (ERA5, three
+# dates; scripts/validate/probe_ly_width_lanes.py).  Sea ice would move by up
+# to -0.17 W/m2, so atmosphere/land/ice/lake keep the shared values above.
+NCAR_OCEAN_DTHV_WIDTH = 0.3
+NCAR_OCEAN_NEUTRAL_WIDTH = 0.03
 # Config-field name -> default of the three widths above (#2241).
 LARGE_YEAGER_WIDTH_DEFAULTS = {
     "large_yeager_neutral_width": NCAR_NEUTRAL_WIDTH,

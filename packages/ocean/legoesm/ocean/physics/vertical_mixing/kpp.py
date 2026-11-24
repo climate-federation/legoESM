@@ -50,6 +50,32 @@ DEPARTURES (documented, canaried in the test):
 - AD-safety floors/caps (d_eff cap, w >= 1e-10, N^2 >= 0, base clips) and the
   optional Langmuir-turbulence enhancement (off by default).
 
+KNOWN DIFFERENCE (RULE 5, smooth switches; all OFF by default, PROVISIONAL):
+LMD94 uses hard switches on model state.  Seven ``KPPConfig`` fields replace
+them by C2 forms (``_smooth_step``: quintic ramp of half-width w, exactly the
+hard switch outside the band); value 0.0 reproduces the hard scheme exactly
+(``tests/ocean/unit/test_kpp_smooth_switches.py``):
+``conv_n2_width`` (N^2 < Ri_conv), ``bl_edge_width`` (sigma < 1),
+``nonlocal_gate_width`` (B_f > 0 gate of the non-local term),
+``stability_branch_width`` (stable/unstable velocity scales on the sign of
+B_f), ``zeta_join_width`` (weak-unstable/convective join at zeta_m, zeta_s),
+``n2_floor_width`` (smooth positive part of N^2 in the V_t^2 N, bounding
+dN/dN^2) and ``crossing_weight_floor`` (additive floor of the crossing-weight
+normaliser).  Measured gap with conv 4e-6, edge 0.3, gate 4e-8, stability
+4e-8, zeta 0.2, N^2 1e-8, crossing 0.01 (2026-11-19, 1-degree OceanBench, 96
+steps): forward loss -0.062 % on forced sample 0, +0.0004 % unforced sample 1;
+global heat/salt drift unchanged to 4 digits (+0.2343 W/m2, -7.77e-10 psu m/s
+in the unforced 12-step budget).  The non-local term still sums to zero over
+each column for any width.  At B_f = 0 exactly the stability blend weights the
+two branches 1/2 each.
+
+``bf_floor`` (|B_f| floor of L_MO) is 1e-12 m^2/s^3 since 2026-11-19 (user
+ruling "measure, then lower"); it was float32 eps, 1.19e-7 m^2/s^3 (~250
+W/m2 of surface heat flux), under which 97 % of forced OceanBench column-steps
+sat, so their similarity scales ignored the buoyancy flux.  Set
+``bf_floor=float(np.finfo(np.float32).eps)`` (1.1920928955078125e-07) for the
+old behaviour.
+
 References
 ----------
 - Large, W. G., McWilliams, J. C., & Doney, S. C. (1994). Oceanic
@@ -61,6 +87,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.smooth import smoothstep_quintic
 from legoesm.ocean.eos import (
     compute_buoyancy_frequency,
 )
@@ -127,6 +154,13 @@ __physics_contract__ = {
 }
 
 _EPS = float(jnp.finfo(jnp.float32).eps)  # Float32 machine epsilon (~1.19e-7)
+
+
+def _smooth_step(x, width):
+    """Smooth form of the hard switch ``x > 0`` (RULE 5): C2 quintic ramp over
+    ``|x| < width``, exactly 0 below ``-width`` and exactly 1 above ``width``
+    (0.5 at ``x = 0``).  Callers keep the hard ``where`` for ``width == 0``."""
+    return smoothstep_quintic((x + width) / (2.0 * width))
 
 
 def _kpp_ice_attenuation(ice_frac, eice):
@@ -200,8 +234,12 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
     d_eff = jnp.minimum(d, cfg.epsilon_lmd * h_bl_col)
     B_f_e = B_f[..., jnp.newaxis]
     # copysign(eps, B_f) preserves the stability sign near zero (issue #168).
+    # |B_f| floor of L_MO (static config value; KPPConfig.bf_floor).
+    if not cfg.bf_floor > 0.0:
+        raise ValueError(f"KPPConfig.bf_floor must be > 0, got {cfg.bf_floor!r}")
+    bf_eps = cfg.bf_floor
     B_f_safe = jnp.where(
-        jnp.abs(B_f_e) > eps, B_f_e, jnp.copysign(eps, B_f_e),
+        jnp.abs(B_f_e) > bf_eps, B_f_e, jnp.copysign(bf_eps, B_f_e),
     )
     ustar_e = u_star[..., jnp.newaxis]
     L_MO = ustar_e ** 3 / (kappa * B_f_safe)
@@ -222,14 +260,35 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
         jnp.maximum(cfg.a_s * ustar_e ** 3 + cfg.c_s * kappa * Bf_pos * d_eff, 1e-30),
         1.0 / 3.0,
     )
-    w_m_unstable = jnp.where(abs_zeta <= cfg.zeta_m_abs, w_m_weak, w_m_conv)
-    w_s_unstable = jnp.where(abs_zeta <= cfg.zeta_s_abs, w_s_weak, w_s_conv)
+    if cfg.zeta_join_width > 0.0:
+        # Smooth form of the weak-unstable / convective join: the LMD94 constants
+        # leave a small jump there (w_m 1.43156 vs 1.43175 at |zeta| = 0.2).
+        s_m = _smooth_step(abs_zeta - cfg.zeta_m_abs, cfg.zeta_join_width)
+        s_s = _smooth_step(abs_zeta - cfg.zeta_s_abs, cfg.zeta_join_width)
+        w_m_unstable = s_m * w_m_conv + (1.0 - s_m) * w_m_weak
+        w_s_unstable = s_s * w_s_conv + (1.0 - s_s) * w_s_weak
+    else:
+        w_m_unstable = jnp.where(abs_zeta <= cfg.zeta_m_abs, w_m_weak, w_m_conv)
+        w_s_unstable = jnp.where(abs_zeta <= cfg.zeta_s_abs, w_s_weak, w_s_conv)
     # Shared stable suppression: zeta < 0 for stable forcing under this sign
     # convention, so max(-zeta, 0) drives the suppression.
     w_stable = (kappa * ustar_e
                 / jnp.maximum(1.0 + cfg.businger_stable_coeff * jnp.maximum(-zeta, 0.0), 1.0))
-    w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
-    w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
+    if cfg.stability_branch_width > 0.0:
+        # Smooth form (quintic band of half-width stability_branch_width) of the
+        # stable/unstable branch switch on the sign of B_f.
+        # The hard switch jumps (w_s by up to ~4x) at B_f = 0 because both
+        # branches see |B_f| >= eps through B_f_safe above.
+        # The stable form is evaluated on |zeta| (not max(-zeta, 0)): the signed
+        # floor flips zeta at B_f = 0, which would leave a jump of half the
+        # stable-branch change inside the blend.
+        s_un = _smooth_step(B_f_e, cfg.stability_branch_width)
+        w_stable_even = kappa * ustar_e / (1.0 + cfg.businger_stable_coeff * abs_zeta)
+        w_m = jnp.maximum(s_un * w_m_unstable + (1.0 - s_un) * w_stable_even, 1e-10)
+        w_s = jnp.maximum(s_un * w_s_unstable + (1.0 - s_un) * w_stable_even, 1e-10)
+    else:
+        w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
+        w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
     # Under-ice attenuation (NEMO nn_eice; KPPConfig.eice) — applied to the
     # final scales so it flows into BOTH V_t^2 (BL depth) and the K profiles.
     # The 1e-10 floors above are re-imposed so a full-ice factor of 0 does not
@@ -289,6 +348,7 @@ def _boundary_layer_depth(
     h_bl_prev: jnp.ndarray | None = None,
     eos_fn=None,
     ice_frac: jnp.ndarray | None = None,
+    return_intermediates: bool = False,
 ) -> jnp.ndarray:
     """Estimate boundary layer depth h via bulk Richardson number.
 
@@ -349,8 +409,33 @@ def _boundary_layer_depth(
     # N = sqrt(max(N^2, 0)): only STABLE stratification (N^2 > 0) contributes to
     # the unresolved-shear variance (LMD94 / CVMix); convective layers (N^2 < 0)
     # give V_t^2 = 0 there.  (Floored at 1e-30 for an AD-safe gradient.)
-    N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
-    max_depth = z_depth[..., -1]
+    if cfg.n2_floor_width > 0.0:
+        # Smooth positive part of N^2 (RULE 5): bounds dN/dN^2 by
+        # 1/sqrt(2*width) instead of 1/(2*sqrt(1e-30)) in near-neutral layers.
+        # 0.5*(N2 + r) written without cancellation for N2 < 0.
+        _w = cfg.n2_floor_width
+        _r = jnp.sqrt(N2_full * N2_full + _w * _w)
+        _neg = N2_full < 0.0
+        _den = jnp.where(_neg, _r - N2_full, 1.0)   # safe in the unselected branch
+        N_full = jnp.sqrt(jnp.where(_neg, 0.5 * _w * _w / _den, 0.5 * (N2_full + _r)))
+    else:
+        N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
+    # Seabed-aware search (KPPConfig.bl_search_wet_only; static geometry, so
+    # ported as an exact mask, not smoothed): dry levels carry no crossing
+    # weight and are left out of the column-stability mean, and the full-depth
+    # fallback is the deepest WET level centre, not the grid's H_max.  h is a
+    # convex blend of wet crossing depths, that fallback and dz_0, so
+    # h <= max(deepest wet centre, dz_0) without a cap (a one-wet-level column
+    # keeps the pre-existing one-layer floor dz_0), and no dry value reaches it.
+    # A coordinate without is_active (plain z*: levels stretched by
+    # J = (eta + H)/H_max, so every level is wet by construction) gets no mask,
+    # i.e. exactly the all-levels search.
+    wet = getattr(z_coord, "is_active", None) if cfg.bl_search_wet_only else None
+    if wet is not None:
+        wet = jnp.broadcast_to(wet, z_depth.shape)
+        max_depth = jnp.max(jnp.where(wet, z_depth, z_depth[..., :1]), axis=-1)
+    else:
+        max_depth = z_depth[..., -1]
     h_est = max_depth if h_bl_prev is None else h_bl_prev
     h_safe = jnp.maximum(h_est[..., jnp.newaxis], eps)
     _, w_s_vt = _kpp_velocity_scales(u_star, B_f, z_depth, h_safe, cfg, eps,
@@ -372,6 +457,8 @@ def _boundary_layer_depth(
     # This is ~1 at the crossing level and ~0 elsewhere.
     sharpness = cfg.crossing_sharpness
     sig = jax.nn.sigmoid(sharpness * (Ri_b - cfg.Ri_crit))  # (..., nlev)
+    if wet is not None:
+        sig = jnp.where(wet, sig, 1.0)
 
     # Crossing weight: difference of adjacent sigmoid values.  ``jnp.pad``
     # along the trailing axis is one HLO op; the previous
@@ -381,6 +468,8 @@ def _boundary_layer_depth(
     sig_prev = jnp.pad(sig[..., :-1], (*pad_axes, (1, 0)))
     w_cross = sig - sig_prev  # (..., nlev), peaks at crossing level
     w_cross = jnp.maximum(w_cross, 0.0)
+    if wet is not None:   # no crossing at or below a dry level: h never depends on dry values
+        w_cross = jnp.where(wet, w_cross, 0.0)
     # ``w_sum`` and the column-stability mean both reduce over the
     # level axis — fuse into one stacked sum so XLA fires a single
     # column-axis kernel.
@@ -388,16 +477,38 @@ def _boundary_layer_depth(
     _stack_pair = jnp.sum(jnp.stack([w_cross, sig], axis=-1), axis=-2)
     w_sum = _stack_pair[..., 0:1]  # keepdims=True equivalent
     column_stability = _stack_pair[..., 1] / _nlev  # mean = sum / nlev
-    w_norm = w_cross / jnp.maximum(w_sum, eps)
+    if wet is not None:   # mean over the wet levels only
+        _nwet = jnp.maximum(jnp.sum(wet, axis=-1), 1)
+        column_stability = (_stack_pair[..., 1] - (_nlev - _nwet)) / _nwet
+    if cfg.crossing_weight_floor > 0.0:
+        # Bounded normalisation when no level crosses (w_sum -> 0).
+        w_norm = w_cross / (w_sum + cfg.crossing_weight_floor)
+    else:
+        w_norm = w_cross / jnp.maximum(w_sum, eps)
 
     # Crossing-based depth estimate
-    h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
+    if cfg.crossing_linear_interp:
+        # LMD94's own form: the crossing depth of bracket (k-1, k) is the linear
+        # interpolation of Ri_b = Ri_crit between the two level depths, so the
+        # depth moves continuously with the state instead of snapping to z_k.
+        # Adjacent brackets share z_k as an end point, so a change of the
+        # selected bracket is continuous too.  Level 0 keeps z_0.
+        Ri_prev = jnp.pad(Ri_b[..., :-1], (*pad_axes, (1, 0)), mode="edge")
+        z_prev = jnp.pad(z_depth[..., :-1], (*pad_axes, (1, 0)), mode="edge")
+        dRi = Ri_b - Ri_prev
+        ok = jnp.abs(dRi) > eps
+        frac = jnp.clip((cfg.Ri_crit - Ri_prev) / jnp.where(ok, dRi, 1.0), 0.0, 1.0)
+        z_cross = z_prev + jnp.where(ok, frac, 1.0) * (z_depth - z_prev)
+        h_crossing = jnp.sum(w_norm * z_cross, axis=-1)
+    else:
+        h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
 
     # Fallback for columns where Ri_b never crosses Ri_crit:
     # - If column is mostly unstable (sig ≈ 0): BL extends to full depth
     # - If column is mostly stable (sig ≈ 1): BL is one layer
     # ``column_stability`` already computed above (~0 = all unstable, ~1 = all stable).
-    max_depth = z_depth[..., -1]
+    if wet is None:
+        max_depth = z_depth[..., -1]
     min_depth = dz_actual[..., 0]
     h_fallback = (1.0 - column_stability) * max_depth + column_stability * min_depth
 
@@ -409,6 +520,10 @@ def _boundary_layer_depth(
     # At least one layer thick
     h = jnp.maximum(h, dz_actual[..., 0])
 
+    if return_intermediates:   # diagnostics only (probes); static flag
+        return h, {"Ri_b": Ri_b, "ri_denominator": delta_V2 + V_t2, "N": N_full,
+                   "w_sum": w_sum[..., 0], "z_depth": z_depth, "h_crossing": h_crossing,
+                   "blend": blend}
     return h
 
 
@@ -569,7 +684,10 @@ def kpp_vertical_mixing(
     Ri_shear_curve = cfg.K_0_shear * (1.0 - Ri_ratio**2) ** 3
 
     # Interior static instability: enhanced mixing where N2 < 0
-    K_conv = jnp.where(N2 < cfg.Ri_conv, cfg.K_conv, 0.0)
+    if cfg.conv_n2_width > 0.0:
+        K_conv = cfg.K_conv * _smooth_step(cfg.Ri_conv - N2, cfg.conv_n2_width)
+    else:
+        K_conv = jnp.where(N2 < cfg.Ri_conv, cfg.K_conv, 0.0)
 
     # Build separate interior floors for tracer (K_v) and momentum (A_v).
     # The shear-instability + convective enhancement is shared, but the
@@ -593,8 +711,13 @@ def kpp_vertical_mixing(
     # floor (K_bg for tracers, A_bg for momentum) so the merged field
     # honors the configured background levels in BOTH the BL and the
     # interior.
-    K_v = jnp.where(in_bl, K_bl_s_half + cfg.K_bg, K_interior)   # scalar  ← w_s
-    A_v = jnp.where(in_bl, K_bl_m_half + cfg.A_bg, A_interior)   # momentum ← w_m
+    if cfg.bl_edge_width > 0.0:
+        w_bl = _smooth_step(1.0 - sigma_half, cfg.bl_edge_width)
+        K_v = w_bl * (K_bl_s_half + cfg.K_bg) + (1.0 - w_bl) * K_interior
+        A_v = w_bl * (K_bl_m_half + cfg.A_bg) + (1.0 - w_bl) * A_interior
+    else:
+        K_v = jnp.where(in_bl, K_bl_s_half + cfg.K_bg, K_interior)   # scalar  ← w_s
+        A_v = jnp.where(in_bl, K_bl_m_half + cfg.A_bg, A_interior)   # momentum ← w_m
     K_v = jnp.minimum(K_v, cfg.K_max)
     A_v = jnp.minimum(A_v, cfg.K_max)
 
@@ -666,7 +789,12 @@ def kpp_vertical_mixing(
         Q_S = K_sfc * dS_dz_sfc
 
     # Only apply non-local transport for unstable (convective) columns.
-    is_unstable_col = B_f > 0.0
+    # One weight per column multiplies the whole flux-divergence profile, so the
+    # non-local term still sums to zero over the column for any gate value.
+    if cfg.nonlocal_gate_width > 0.0:
+        nl_gate = _smooth_step(B_f, cfg.nonlocal_gate_width)
+    else:
+        nl_gate = jnp.where(B_f > 0.0, 1.0, 0.0)
 
     # G(sigma) at interior interfaces (half levels between full levels)
     sigma_half_full = z_half_depth / jnp.maximum(h_bl[..., jnp.newaxis], eps)
@@ -699,9 +827,7 @@ def kpp_vertical_mixing(
         [dT_nonlocal_top, dT_nonlocal_int, dT_nonlocal_bot], axis=-1
     )  # (..., nlev)  [K/s]
     dT_nonlocal = jnp.where(
-        is_unstable_col[..., jnp.newaxis] & (dz_actual > 0.0),
-        dT_nonlocal, 0.0,
-    )
+        dz_actual > 0.0, nl_gate[..., jnp.newaxis] * dT_nonlocal, 0.0)
 
     # --- Salinity non-local tendency ---
     F_S = cfg.gamma_S * Q_S[..., jnp.newaxis] * G_half  # (..., nlev-1)
@@ -712,9 +838,7 @@ def kpp_vertical_mixing(
         [dS_nonlocal_top, dS_nonlocal_int, dS_nonlocal_bot], axis=-1
     )  # (..., nlev)  [psu/s]
     dS_nonlocal = jnp.where(
-        is_unstable_col[..., jnp.newaxis] & (dz_actual > 0.0),
-        dS_nonlocal, 0.0,
-    )
+        dz_actual > 0.0, nl_gate[..., jnp.newaxis] * dS_nonlocal, 0.0)
 
     return VerticalMixingOutput(
         du_dt=vel_tend[0],

@@ -8,8 +8,8 @@ import jax
 
 from legoesm.surface_albedo import OceanAlbedoConfig
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
-                                      NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
-                                      NCAR_NEUTRAL_WIDTH)
+                                      NCAR_CD_CUTOFF_WIDTH,
+                                      NCAR_DTHV_WIDTH, NCAR_NEUTRAL_WIDTH)
 
 __param_spec__ = {
     "CouplerConfig": {
@@ -144,6 +144,10 @@ class CouplerConfig(NamedTuple):
     # smooth-switch widths (#2241): in-loop neutral Stanton switch half-width
     # in zeta_u, first-guess switch half-width in dthv [K], 33 m/s drag-cutoff
     # band [m/s]; 0.0 = AeroBulk's hard switch.  Read only by that scheme.
+    # Shared defaults (1e-3, 1e-2 K), as the atmosphere's: this flux and the
+    # atmosphere's own are computed independently on one interface, so they
+    # must match (air_sea_consistency gate).  Ocean-only forcing sets the
+    # ocean widths NCAR_OCEAN_* explicitly (run_omip, OceanBench).
     large_yeager_neutral_width: float = NCAR_NEUTRAL_WIDTH
     large_yeager_dthv_width: float = NCAR_DTHV_WIDTH
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH

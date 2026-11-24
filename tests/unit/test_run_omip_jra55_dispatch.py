@@ -134,6 +134,20 @@ def _argparse_namespace(**kwargs):
 # _setup_jra55_forcing_state
 # ============================================================================
 
+def test_setup_carries_the_large_yeager_widths_into_the_coupler(tmp_path):
+    """The OMIP coupler gets the ocean Large-Yeager widths (0.3 K / 0.03 by
+    default) and the --large-yeager-* flags reach it (GLM review)."""
+    cache = _make_synthetic_cache(tmp_path, n_lat=4, n_lon=8)
+    grid, *_ = _make_tiny_latlon_setup(n_lat=4, n_lon=8)
+    for want in ((0.3, 0.03), (0.01, 0.001)):
+        args = _argparse_namespace(jra55_cache=str(cache), large_yeager_dthv_width=want[0],
+                                   large_yeager_neutral_width=want[1])
+        c = run_omip._setup_jra55_forcing_state(args, grid, "latlon")["coupler_cfg"]
+        assert (c.large_yeager_dthv_width, c.large_yeager_neutral_width) == want
+    assert (run_omip.parse_args(["--grid", "latlon"]).large_yeager_dthv_width,
+            run_omip.parse_args(["--grid", "latlon"]).large_yeager_neutral_width) == (0.3, 0.03)
+
+
 def test_setup_rejects_non_latlon_grid(tmp_path):
     cache = _make_synthetic_cache(tmp_path, n_lat=4, n_lon=8)
     args = _argparse_namespace(jra55_cache=str(cache))

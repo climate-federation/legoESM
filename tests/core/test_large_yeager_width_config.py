@@ -20,6 +20,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import compute_surface_
 from legoesm.core.bulk_flux import (LARGE_YEAGER_WIDTH_DEFAULTS, NCAR_CD_CUTOFF_WIDTH,
                                     SURFACE_FLUX_WIDTH_DEFAULTS,
                                     NCAR_DTHV_WIDTH, NCAR_NEUTRAL_WIDTH,
+                                    NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH,
                                     compute_most_fluxes, surface_flux_widths)
 from legoesm.coupler.config import CouplerConfig
 from legoesm.coupler.lake.config import LakeConfig
@@ -34,6 +35,20 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = (SurfaceLayerConfig, CouplerConfig, LakeConfig, SeaIceConfig, LandConfig,
            MultiLayerLandConfig, BulkFormulaConfig, SimpleOceanConfig)
 _HARD = dict.fromkeys(SURFACE_FLUX_WIDTH_DEFAULTS, 0.0)
+# Ocean-only forcing config.  CouplerConfig and the slab ocean couple to an
+# atmosphere that computes its own flux, so they keep the shared widths.
+_OCEAN_CONFIGS = (BulkFormulaConfig,)
+
+
+def test_ocean_widths_are_ocean_only():
+    """0.3 K / 0.03 on the ocean-only forcing config; every other config keeps 1e-2 K / 1e-3."""
+    assert (NCAR_OCEAN_DTHV_WIDTH, NCAR_OCEAN_NEUTRAL_WIDTH) == (0.3, 0.03)
+    assert (NCAR_DTHV_WIDTH, NCAR_NEUTRAL_WIDTH) == (1.0e-2, 1.0e-3)
+    for cls in CONFIGS:
+        c = cls()
+        ocean = cls in _OCEAN_CONFIGS
+        assert c.large_yeager_dthv_width == (NCAR_OCEAN_DTHV_WIDTH if ocean else NCAR_DTHV_WIDTH), cls
+        assert c.large_yeager_neutral_width == (NCAR_OCEAN_NEUTRAL_WIDTH if ocean else NCAR_NEUTRAL_WIDTH), cls
 # The 2 m temperature diagnostic takes its scheme from a diagnostics argument,
 # not a component config; threading it is an open question on #2241.
 _UNTHREADED = {"packages/coupler/legoesm/driver/diagnostics.py"}
@@ -52,7 +67,11 @@ def test_every_bulk_config_carries_the_widths(cls):
     # the GFS join width only on configs that can select unstable_scheme
     keys = [k for k in SURFACE_FLUX_WIDTH_DEFAULTS
             if k != "gfs_unstable_join_width" or "unstable_scheme" in cls._fields]
-    assert surface_flux_widths(cls()) == {k: SURFACE_FLUX_WIDTH_DEFAULTS[k] for k in keys}
+    want = {k: SURFACE_FLUX_WIDTH_DEFAULTS[k] for k in keys}
+    if cls in _OCEAN_CONFIGS:   # ocean-only stability-switch widths (user ruling 2026-11-19)
+        want |= {"large_yeager_dthv_width": NCAR_OCEAN_DTHV_WIDTH,
+                 "large_yeager_neutral_width": NCAR_OCEAN_NEUTRAL_WIDTH}
+    assert surface_flux_widths(cls()) == want
     hard = {k: 0.0 for k in keys}
     assert surface_flux_widths(cls()._replace(**hard)) == hard
 
