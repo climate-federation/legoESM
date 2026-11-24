@@ -389,8 +389,12 @@ def plane_compressible_euler_slow_tendencies_halo(
     config: CompressibleEulerConfig,
     layout: PlanePencilLayout,
     f_pad_cached: jax.Array | None = None,
+    conservative_tracers: bool = False,
 ) -> PlaneNonHydrostaticTendencies:
     """Halo-aware slow-tendency for the plane NH dycore.
+
+    ``conservative_tracers`` as in the serial
+    :func:`plane_compressible_euler_slow_tendencies` (#2641).
 
     Inputs: rank-local slabs. Output: rank-local interior-shape
     tendencies. Single packed MPI round per call covers all
@@ -621,9 +625,14 @@ def plane_compressible_euler_slow_tendencies_halo(
             f"Unknown vertical_tracer_advection: {_vert_tracer_scheme!r}. "
             f"Expected 'centered' or 'van_leer'."
         )
+    # Advect θ′ (not θ_ref + θ′), exactly as the serial dycore does: the
+    # horizontal operators are invariant to the horizontally uniform θ_ref,
+    # but differencing ~300 K totals throws away ~9 bits of θ′ in float32
+    # (halo-vs-serial dθ′/dt gap was 4.8e-5 relative vs a 1.4e-5 fp32
+    # truncation gap; 9e-14 vs 2e-16 in float64).
     dtheta_p_dt = (
-        adv_x(theta_total_pad, u_center_pad, grid.dx, h)
-        + adv_y(theta_total_pad, v_center_pad, grid.dy, h)
+        adv_x(theta_p_pad, u_center_pad, grid.dx, h)
+        + adv_y(theta_p_pad, v_center_pad, grid.dy, h)
     )
 
     # 6. Horizontal momentum advection — u advected by (u, v_at_xface),
@@ -835,7 +844,28 @@ def plane_compressible_euler_slow_tendencies_halo(
 
     # 12. Tracer advection.
     tracers = state.tracers.data
-    if tracers.shape[-1] > 0:
+    if tracers.shape[-1] > 0 and conservative_tracers:
+        # Advection moves to plane_conservative_tracer_stage; the SGS legs
+        # conserve sum(rho_ref * tend * dV), so hand back rho_ref*tend/rho.
+        dtracers_dt = jnp.zeros_like(tracers)
+        if _use_smag or _use_mol:
+            ny_l, nx_l, nlev, n_tr = tracers.shape
+            tracers_pad, = packed_exchange_halo_plane_yxz(
+                tracers.reshape(ny_l, nx_l, nlev * n_tr), layout=layout)
+            tracers_pad = tracers_pad.reshape(
+                tracers_pad.shape[:2] + (nlev, n_tr))
+            tracer_sgs = jax.vmap(
+                lambda q_pad: oh.variable_K_diffusion_vlast_halo(
+                    q_pad, K_h_pad, grid, h),
+                in_axes=-1, out_axes=-1,
+            )(tracers_pad)
+            if _sgs_vert:
+                tracer_sgs = tracer_sgs + vertical_K_diffusion_full(
+                    tracers, K_h_int, height_coord,
+                )
+            dtracers_dt = (tracer_sgs * rho_0[:, None]
+                           / (rho_0 + rho_p)[..., None])
+    elif tracers.shape[-1] > 0:
         # Pad each tracer slot via packed exchange (one MPI round).
         # tracers.shape = (ny_local, nx_local, nlev, n_tracers)
         n_tr = tracers.shape[-1]
@@ -1004,7 +1034,6 @@ def _slow_tendency_phase2_jit(
     cfg = config
     u_pad = state_pad["u_pad"]
     v_pad = state_pad["v_pad"]
-    theta_total_pad = state_pad["theta_total_pad"]
     w = state_pad["w"]
     u = state_pad["u"]
     v = state_pad["v"]
@@ -1017,13 +1046,13 @@ def _slow_tendency_phase2_jit(
         inter_pad["flux_u_pad"], inter_pad["flux_v_pad"], grid, h,
     )
 
-    # Theta advection (cell-centred).
+    # Theta advection (cell-centred): θ′, as serial (see the main path).
     dtheta_p_dt = (
         oh.upwind_advection_x_halo(
-            theta_total_pad, inter_pad["u_center_pad"], grid.dx, h,
+            state_pad["theta_p_pad"], inter_pad["u_center_pad"], grid.dx, h,
         )
         + oh.upwind_advection_y_halo(
-            theta_total_pad, inter_pad["v_center_pad"], grid.dy, h,
+            state_pad["theta_p_pad"], inter_pad["v_center_pad"], grid.dy, h,
         )
     )
 
