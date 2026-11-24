@@ -2729,6 +2729,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "cloud ice (prai/nprai). Read only in the CAM6 MG2 "
                              "mode (in-cloud warm rain + prognostic snow "
                              "number). Default off = no such sink.")
+    parser.add_argument("--morrison-mg2-nimax-cap",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_nimax_cap"],
+                        dest="morrison_mg2_nimax_cap",
+                        help="CAM6 MG2 cap of the ice-number tendency at "
+                             "nimax = naai*icldm (micro_mg2_0.F90:1974). Needs "
+                             "--morrison-cirrus-nucleation cam6_liu_penner. "
+                             "Default off = no cap.")
+    parser.add_argument("--morrison-mg2-nimax-cap-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_nimax_cap_width"],
+                        dest="morrison_mg2_nimax_cap_width",
+                        help="RULE 5 width [1/kg] of the MG2 nimax cap "
+                             "(--morrison-mg2-nimax-cap only); 0 = MG2's hard "
+                             "cap.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3696,6 +3712,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
+        morrison_mg2_nimax_cap=args.morrison_mg2_nimax_cap,
+        morrison_mg2_nimax_cap_width=args.morrison_mg2_nimax_cap_width,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,

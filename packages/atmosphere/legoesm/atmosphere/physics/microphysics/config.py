@@ -235,6 +235,7 @@ __param_spec__ = {
             "qsfm_freeze_ramp_K": "numerics: smoothing width of the qsfm freezing switch (RULE 5), not a closure",
             "cirrus_T_width_K": "numerics: smoothing width of the cirrus nucleation temperature switches (RULE 5), not a closure",
             "cirrus_rel_width": "numerics: relative smoothing width of the cirrus nucleation switches (RULE 5), not a closure",
+            "mg2_nimax_cap_width": "numerics: smoothing width of MG2's nimax ice-number cap (RULE 5), not a closure",
             "nuc_T_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "nuc_rh_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -1237,6 +1238,16 @@ class MorrisonConfig(NamedTuple):
     # (warm_rain_incloud=True with a prognostic snow number).  False (default)
     # = no such sink (byte-identical); True = MG2.
     mg2_snow_accretes_ice: bool = False
+    # CAM6 MG2 cap on the ice-number tendency (micro_mg2_0.F90:1974-1976,
+    # nimax = naai*icldm where the nucleation switches hold, else 0, :1124,
+    # :1133; APPENDED AT THE TUPLE END, positional ABI).  Read ONLY with
+    # cirrus_nucleation="cam6_liu_penner" (the source of naai).  False
+    # (default) = no cap (byte-identical); True = MG2.
+    mg2_nimax_cap: bool = False
+    # RULE 5 width [1/kg] of the two limits of that cap (C1 min/max in
+    # number space, exact outside half a width); 0 = MG2's hard cap.  KNOWN
+    # DIFFERENCE in morrison.mg2_nimax_cap.
+    mg2_nimax_cap_width: float = 1.0
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1422,6 +1433,7 @@ def apply_microphysics_experiment_flags(
     morrison_cirrus_nucleation: str | None = None,
     morrison_relvar_scheme: str | None = None,
     morrison_mg2_snow_accretes_ice: bool | None = None,
+    morrison_mg2_nimax_cap: bool | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1634,6 +1646,15 @@ def apply_microphysics_experiment_flags(
                 f"scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             mg2_snow_accretes_ice=morrison_mg2_snow_accretes_ice)
+    if morrison_mg2_nimax_cap is not None:
+        if not isinstance(morrison_mg2_nimax_cap, bool):
+            raise TypeError("morrison_mg2_nimax_cap must be a bool, got "
+                            f"{morrison_mg2_nimax_cap!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_nimax_cap is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(mg2_nimax_cap=morrison_mg2_nimax_cap)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

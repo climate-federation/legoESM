@@ -2382,6 +2382,12 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.mg2_snow_accretes_ice: CAM6 MG2 snow collects cloud ice
     # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (off).
     morrison_mg2_snow_accretes_ice: bool = False
+    # MorrisonConfig.mg2_nimax_cap / mg2_nimax_cap_width: CAM6 MG2's cap of
+    # the ice number at nimax = naai*icldm (needs morrison_cirrus_nucleation=
+    # 'cam6_liu_penner'); default = the leaf (off).  Width [1/kg], RULE 5,
+    # 0 = MG2's hard cap; range [0, 1], checked in validate_strict.
+    morrison_mg2_nimax_cap: bool = False
+    morrison_mg2_nimax_cap_width: float = 1.0
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
@@ -5194,7 +5200,7 @@ class ExperimentConfig(NamedTuple):
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
-                    "morrison_mg2_snow_accretes_ice"):
+                    "morrison_mg2_snow_accretes_ice", "morrison_mg2_nimax_cap"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")
@@ -5310,6 +5316,9 @@ class ExperimentConfig(NamedTuple):
             "morrison_cirrus_rel_width": (
                 lambda: _morr and self.morrison_cirrus_nucleation == "cam6_liu_penner",
                 "microphysics='morrison' and morrison_cirrus_nucleation='cam6_liu_penner'"),
+            "morrison_mg2_nimax_cap_width": (
+                lambda: _morr and self.morrison_mg2_nimax_cap is True,
+                "microphysics='morrison' and morrison_mg2_nimax_cap=True"),
         }
         for _rn, (_read, _where) in _reads.items():
             _rw = getattr(self, _rn)
@@ -5339,6 +5348,11 @@ class ExperimentConfig(NamedTuple):
         if self.cirrus_aerosol_file and self.morrison_cirrus_nucleation != "cam6_liu_penner":
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        if (self.morrison_mg2_nimax_cap is True
+                and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_mg2_nimax_cap=True needs "
+                          "morrison_cirrus_nucleation='cam6_liu_penner' "
+                          "(MG2 nimax = naai*icldm).")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):
             errors.append(

@@ -77,6 +77,7 @@ from legoesm.thermo import latent_heat_fusion, latent_heat_vaporization
 from legoesm.thermo import saturation_specific_humidity as _saturation_specific_humidity
 from legoesm.thermo import saturation_specific_humidity_goff_gratch as _qsat_water_goff_gratch
 from legoesm.core.smooth import smooth_min
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1, validate_smoothing_width
 from legoesm.thermo import saturation_specific_humidity_ice as _saturation_specific_humidity_ice
 from legoesm.thermo import saturation_specific_humidity_ice_goff_gratch as _qsat_ice_goff_gratch
 from legoesm.thermo import homogeneous_freezing_rh_factor as _homogeneous_freezing_rh_factor
@@ -418,6 +419,38 @@ def mg2_qsfm(T, q_v, q_sat, qsatfac_ramp, freeze_ramp_K):
     return 1.0 + s * (qsatfac - 1.0)
 
 
+def mg2_nimax_cap(nitend, ni, nimax, dt, width):
+    """CAM6 MG2 cap on the ice-number tendency (micro_mg2_0.F90:1971-1976).
+
+    MG2::
+
+        if (do_cldice .and. nitend(i,k).gt.0._r8.and.ni(i,k)+nitend(i,k)*deltat.gt.nimax(i,k)) then
+           nitend(i,k)=max(0._r8,(nimax(i,k)-ni(i,k))/deltat)
+        end if
+
+    with ``nimax = naai*icldm`` where MG2's nucleation switches hold and 0
+    elsewhere (:1117-1134), all grid-mean per kg.  The test is the same as
+    ``nitend = min(nitend, max(0, (nimax - ni)/deltat))``: where ``nitend <= 0``
+    the min returns it unchanged, and where it is positive and the sum stays
+    at or below ``nimax`` the min returns it too.  ``width = 0`` evaluates that
+    form.
+
+    KNOWN DIFFERENCE (RULE 5): for ``width > 0`` [1/kg] both limits are C1
+    (:func:`legoesm.core.smooth.smooth_max_c1` on the room ``nimax - ni``,
+    then :func:`smooth_min_c1` against ``nitend*dt``), each exact where its two
+    arguments differ by at least ``width/2``.  Inside a band the room is at
+    most ``width/8`` above MG2's and the capped increment at most ``width/8``
+    below its own min, so the post-step number differs from MG2's by at most
+    ``width/8`` per kg (0.125 /kg at the default 1 /kg); in particular with
+    ``nimax = ni = 0`` a positive source keeps up to ``width/8``.
+    ``MorrisonConfig.mg2_nimax_cap_width = 0`` recovers MG2.
+    """
+    if width == 0:
+        return jnp.minimum(nitend, jnp.maximum(0.0, (nimax - ni) / dt))
+    room = smooth_max_c1(0.0, nimax - ni, width)
+    return smooth_min_c1(nitend * dt, room, width) / dt
+
+
 def morrison_microphysics(
     T: jax.Array,
     q_v: jax.Array,
@@ -540,6 +573,13 @@ def morrison_microphysics(
     elif naai is not None:
         raise ValueError('naai= is read only under MorrisonConfig.cirrus_nucleation='
                          '"cam6_liu_penner".')
+    if config.mg2_nimax_cap:
+        # MG2's nimax is naai*icldm (micro_mg2_0.F90:1124): no naai, no cap.
+        if not _cirrus_lp:
+            raise ValueError('MorrisonConfig.mg2_nimax_cap=True needs '
+                             'cirrus_nucleation="cam6_liu_penner" (MG2 nimax = naai*icldm).')
+        validate_smoothing_width("MorrisonConfig.mg2_nimax_cap_width",
+                                 config.mg2_nimax_cap_width)
     # sam flavour: gSAM's micro_proc puts the state on the liquid saturation
     # curve (satadj_liquid, condensing OR evaporating cloud) BEFORE the M2005
     # process rates (microphysics.f90:743), so every rate below sees the
@@ -1029,7 +1069,8 @@ def morrison_microphysics(
             # cirrus_rel_width, 0 = MG2's hard switches); naai > 0 is dropped,
             # the target naai*icldm is 0 there.  KNOWN DIFFERENCES: Cooper's crystals of this step
             # are counted as already present (legoESM keeps Cooper as the stand-in
-            # for CAM6's hetfrz_classnuc), and MG2's nimax cap is not applied.
+            # for CAM6's hetfrz_classnuc), and MG2's nimax cap is applied only with
+            # MorrisonConfig.mg2_nimax_cap (default off; mg2_nimax_cap below).
             _esl = saturation_vapor_pressure_goff_gratch(T)
             _esi = saturation_vapor_pressure_ice_goff_gratch(T)
             # relhum = q/qvl on the qsfm-scaled qvl (:933, :1109-1112)
@@ -1040,6 +1081,8 @@ def morrison_microphysics(
                           _MG2_ICENUC_RHI, config.cirrus_rel_width, _MG2_ICENUC_RHI,
                           strict=True))
             n_hom_target = naai * jnp.maximum(cloud_fraction, _MG2_MINCLD)
+            # MG2 nimax (:1124, :1133): naai*icldm where the switches hold, else 0
+            nimax_mg2 = n_hom_target * hom_gate
         # Top up to n_hom_target counting the COOPER crystals nucleated in this
         # SAME step (dN_i_nuc*dt), not just the pre-existing N_i.  Cooper's
         # ``gate_ice`` opens at RH_ice >= 1.08, which is ALWAYS satisfied when the
@@ -2382,6 +2425,11 @@ def morrison_microphysics(
         if mg2_snow:
             dq_i_src = dq_i_src + msacwi
             dN_i_src = dN_i_src + nsacwi
+        if config.mg2_nimax_cap:
+            # MG2 sediments the capped number (nitend capped at :1974-1976,
+            # sedimentation from :2232); the same cap on dN_i_dt below
+            dN_i_src = mg2_nimax_cap(dN_i_src, N_i, nimax_mg2, dt,
+                                     config.mg2_nimax_cap_width)
         _q_i_post = q_i + dq_i_src * dt
         (sed_i, sed_N_i, sed_qv_i, sed_T_i, precip_i,
          _req_i) = mg2_ice_sedimentation(
@@ -2600,7 +2648,13 @@ def morrison_microphysics(
                - dN_i_melt - dN_i_subl
                + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
     if mg2_snow:
-        dN_i_dt = dN_i_dt + nsacwi      # unscaled source, no nimax cap (decision 4a)
+        dN_i_dt = dN_i_dt + nsacwi      # unscaled source (decision 4a)
+    if config.mg2_nimax_cap:
+        # MG2 (micro_mg2_0.F90:1971-1976) caps nitend after the process terms
+        # (nsacwi included) and before the sedimentation (:2232 on), so the
+        # sedimentation divergence is taken out, capped around, added back.
+        dN_i_dt = mg2_nimax_cap(dN_i_dt - sed_N_i, N_i, nimax_mg2, dt,
+                                config.mg2_nimax_cap_width) + sed_N_i
 
     # MG2 order (micro_mg2_0.F90:2232-2377, then :2536-2700): the heating of
     # the ice and droplet sedimentation (the sublimated / evaporated inflow
