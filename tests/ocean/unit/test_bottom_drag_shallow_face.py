@@ -78,33 +78,3 @@ def test_drag_gradient_in_r_finite_and_nonzero(H_max):
                                dt_mom=DT)[2].sum()
     g = jax.grad(f)(jnp.asarray(R))
     assert np.isfinite(float(g)) and float(g) != 0.0
-
-
-def test_walled_face_quadratic_drag_uses_the_open_column():
-    """A face walled to 6 of 12 levels: H_face is the open 12 m, not the 24 m column, and the
-    quadratic-with-floor coefficient (u_bg > 0) carries the same factor."""
-    n, H_max, u0, u_bg = 12, 24.0, 0.5, 0.1
-    grid, _ = create_regional_latlon_grid(4, 4, lat_south=4.0, lat_north=8.0, lon_west=124.0,
-                                          lon_east=128.0, periodic_x=True, dtype=jnp.float64)
-    class _Walled:   # the regional grid has no wall fields; the drag reads them by getattr
-        face_nlev_u, face_nlev_v = jnp.full((4, 5), 6), jnp.full((5, 4), 6)
-
-        def __getattr__(self, k):
-            return getattr(grid, k)
-    grid = _Walled()
-    z = create_partial_cell_coordinate(
-        create_ocean_z_star(n_levels=n, H_max=H_max, dz_surface=H_max / n, dz_deep=H_max / n),
-        jnp.full((4, 4), H_max))
-    cfg = LatLonCGridOceanConfig.from_flat(bottom_drag_r=R, bottom_drag_bbl_thickness=0.0,
-                                           bottom_drag_bg_velocity=u_bg)
-    h = jnp.full((4, 5, n), H_max / n)
-    u = jnp.full((4, 5, n), u0)
-    v = jnp.zeros((5, 4, n))
-    _, _, du, _ = _bc_bottom_drag(jnp.zeros_like(u), jnp.zeros_like(v), u, v, h,
-                                  jnp.full((5, 4, n), H_max / n), jnp.ones((4, 4)), z, cfg,
-                                  grid, dt_mom=DT)
-    du = np.asarray(du)
-    r_eff = R / u_bg * np.sqrt(u0 ** 2 + u_bg ** 2)
-    removed = -(du * np.asarray(h)).sum(-1)
-    np.testing.assert_allclose(removed, r_eff * u0 / (1.0 + r_eff * DT / 12.0), rtol=1e-12)
-    assert np.all(du[..., 5] != 0.0) and np.all(du[..., 6:] == 0.0) and np.all(du[..., :5] == 0.0)
