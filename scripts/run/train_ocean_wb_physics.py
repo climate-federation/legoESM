@@ -626,6 +626,21 @@ def main(argv=None):
         x = samples[int(os.environ.get("OWB_LOCATE_SAMPLE", "0"))]
         lcfg = base_cfg.replace_flat(**{k: float(v) for k, v in (   # "name=value,..." overrides
             kv.split("=") for kv in os.environ.get("OWB_LOCATE_PARAMS", "").split(",") if kv)})
+        if os.environ.get("OWB_LOCATE_TERMS"):   # PROBE ONLY: per-term du/dt at the u face (95,126)
+            st = O.set_state_fields(state0, x["ic"])
+            f0 = jax.tree.map(lambda v: v[0], x["frc"]) if a.forcing != "none" else None
+            for i in range(5):
+                fw, sf = day_forcing(st, f0) if f0 is not None else (None, None)
+                _, dg = model.tendencies_with_diagnostics(st, surface_forcing=sf, dt=a.dt,
+                                                          config=lcfg)
+                for fld in dg._fields:
+                    arr = getattr(dg, fld)
+                    if fld.endswith("_u") and arr is not None and np.ndim(arr) == 3:
+                        print(f"  terms step {i} {fld} at (95,126) lev 0/8: "
+                              f"{float(arr[95, 126, 0]):+.3e} {float(arr[95, 126, 8]):+.3e}", flush=True)
+                print(f"  terms step {i} u lev 0/8 {float(st.u.data[95, 126, 0]):+.4f} "
+                      f"{float(st.u.data[95, 126, 8]):+.4f}", flush=True)
+                st = step(st, lcfg, fw, sf)
         print(f"[{label}] first non-finite forward state: "
               f"{first_nonfinite(step, lcfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
               flush=True)
