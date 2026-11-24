@@ -605,9 +605,11 @@ def main(argv=None):
     per = []
     import os
     if os.environ.get("OWB_LOCATE_ONLY"):   # PROBE ONLY: forward locator, no gradient
-        x = samples[0]
+        x = samples[int(os.environ.get("OWB_LOCATE_SAMPLE", "0"))]
+        lcfg = base_cfg.replace_flat(**{k: float(v) for k, v in (   # "name=value,..." overrides
+            kv.split("=") for kv in os.environ.get("OWB_LOCATE_PARAMS", "").split(",") if kv)})
         print(f"[{label}] first non-finite forward state: "
-              f"{first_nonfinite(step, base_cfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
+              f"{first_nonfinite(step, lcfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
               flush=True)
         raise SystemExit(0)
     if os.environ.get("OWB_FD_CHECK"):   # PROBE ONLY: AD gradient vs central finite difference
@@ -673,8 +675,17 @@ def main(argv=None):
         losses = []
         for i in np.random.default_rng(a.seed + 1 + ep).permutation(len(samples)):
             loss, g = vg(params, samples[i])         # one sample per update, one device
+            gd = {n: float(g.raw[k]) for k, n in enumerate(kn)}
+            print(f"[{label}] epoch {ep} step {len(losses)} sample {i} ({dates[i]}) loss "
+                  f"{float(loss):.6f} raw-space grad {gd}", flush=True)
+            if not (np.isfinite(float(loss)) and np.all(np.isfinite(list(gd.values())))):
+                raise SystemExit(f"[{label}] non-finite loss or gradient at epoch {ep} sample {i} "
+                                 f"({dates[i]}), parameters {params.as_dict()}")
             upd, opt_state = opt.update(g, opt_state, params)
             params = optax.apply_updates(params, upd)
+            if not np.all(np.isfinite(np.asarray(params.raw))):
+                raise SystemExit(f"[{label}] non-finite parameters after the update at epoch {ep} "
+                                 f"sample {i}: update {upd.raw}")
             ema = ema_update(ema, params, a.ema_decay)
             losses.append(float(loss))
         row = {"epoch": ep, "train_loss": float(np.mean(losses)), "label": label,
