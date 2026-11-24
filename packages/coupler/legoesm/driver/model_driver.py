@@ -5911,6 +5911,8 @@ class ModelDriver:
             # being collapsed onto a 12-month cycle.
             start_year=cfg.start_year,
             hold_outside_file_years=cfg.forcing_hold_outside_file_years,
+            # The file's own per-band ssa/asy (default OFF = grey optics).
+            sw_band_optics=bool(cfg.aerosol_sw_band_optics),
         )
 
         # Solar init

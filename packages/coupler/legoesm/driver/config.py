@@ -977,6 +977,12 @@ class ExperimentConfig(NamedTuple):
     # thread it into RRTMGP as the LW absorption optical depth.  Default
     # OFF ⇒ no LW aerosol (byte-identical; zeros LW od is a solver no-op).
     volcanic_aerosol_lw: bool = False
+    # Radiate the tropospheric aerosol with ``aerosol_file``'s OWN per-band,
+    # monthly, lon-lat single-scattering albedo ``ssa`` and asymmetry ``asy``
+    # (14 RRTMG-SW bands mapped 1:1 onto RRTMGP's) instead of the scalar
+    # RRTMGPConfig aerosol_ssa / aerosol_g; the optical depth is unchanged.
+    # RRTMGP only.  False (default) = grey optics, unchanged.
+    aerosol_sw_band_optics: bool = False
 
     # Clouds & Microphysics
     cloud_scheme: str = "none"
@@ -3484,6 +3490,21 @@ class ExperimentConfig(NamedTuple):
                 f"aerosol_forcing must be one of {_valid_aerosol_forcing}, "
                 f"got {self.aerosol_forcing!r}"
             )
+        if self.aerosol_sw_band_optics and (
+                self.radiation not in ("rrtmgp", "rrtmg")
+                or self.aerosol_forcing != "external"
+                or not self.aerosol_file
+                or self.nc_from_aerosol):
+            errors.append(
+                "aerosol_sw_band_optics=True needs RRTMGP radiation ('rrtmgp' "
+                "or its alias 'rrtmg'), "
+                "aerosol_forcing='external' with an aerosol_file carrying "
+                "per-band ssa/asy, and aerosol_ccn (nc_from_aerosol) off (the "
+                "grey aerosol_od it would read is zero under the per-band "
+                f"optics); got radiation={self.radiation!r}, "
+                f"aerosol_forcing={self.aerosol_forcing!r}, "
+                f"aerosol_file={self.aerosol_file!r}, "
+                f"nc_from_aerosol={self.nc_from_aerosol!r}.")
         _valid_solar_source = ("constant", "file", "spectral_file")
         if self.solar_source not in _valid_solar_source:
             errors.append(

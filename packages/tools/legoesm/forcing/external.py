@@ -1059,6 +1059,17 @@ def _load_volcanic_sw_optics_profile(path: str):
     ssa = np.clip(omega, 0.0, 1.0)
     moments = np.stack([tau, tau * ssa, tau * ssa * np.clip(g, -1.0, 1.0)],
                        axis=-2)                       # (t, lat, alt, 3, band)
+    srt, band_wn = _sw_bands_to_rrtmgp_order(wl1, wl2, path)
+    moments = moments[..., srt][:, :, ::-1].astype(np.float32)
+    return mid_days, first_date, lat, moments, p_edges, band_wn
+
+
+def _sw_bands_to_rrtmgp_order(wl1, wl2, path):
+    """Map a file's 14 RRTMG-SW bands (edges ``wl1``/``wl2`` [um], any order)
+    1:1 onto the RRTMGP shortwave bands.  Returns ``(srt, band_wn)``: the
+    file-band index of each RRTMGP band in ASCENDING wavenumber order and the
+    sorted edges ``(nband, 2)`` [cm-1].  Raises when the edges do not match
+    :data:`_RRTMGP_SW_BAND_LIMITS_CM1` (RRTMG's 2600 cm-1 edge allowed)."""
     # um -> cm-1: wn = 1e4 / wl.
     band_wn = np.stack([1.0e4 / np.maximum(wl1, wl2),
                         1.0e4 / np.minimum(wl1, wl2)], axis=-1)
@@ -1070,10 +1081,108 @@ def _load_volcanic_sw_optics_profile(path: str):
     if band_wn.shape != ref.shape or not np.allclose(
             1.0e4 / band_wn, 1.0e4 / ref, rtol=0.0, atol=_VOLC_SW_EDGE_ATOL_UM):
         raise ValueError(
-            f"Volcanic file {path!r} solar bands {band_wn.tolist()} [cm-1] do "
+            f"File {path!r} solar bands {band_wn.tolist()} [cm-1] do "
             "not map 1:1 onto the RRTMGP shortwave bands.")
-    moments = moments[..., srt][:, :, ::-1].astype(np.float32)
-    return mid_days, first_date, lat, moments, p_edges, band_wn
+    return srt, band_wn
+
+
+# Per-band single-scattering variables of a (time, band, lat, lon) SW aerosol
+# file (MACv2-SP / Kinne, built by scripts/data/adapt_cmip6_aerosol.py).
+_SW_BAND_OPTICS_VARS = ("ssa", "asy")
+
+
+@lru_cache(maxsize=4)
+def _sw_band_optics_axes(path: str):
+    """Axes of the per-band ``ssa``/``asy`` of a (time, band, lat, lon) file:
+    ``(mid_days, first_date, lat, lon_sorted, lon_order, srt)`` with ``lon``
+    mapped to [0, 360) and sorted (as :func:`_load_monthly_latlon_anchored`)
+    and ``srt`` from :func:`_sw_bands_to_rrtmgp_order`.  Raises when a
+    variable is missing or not laid out (time, band, lat, lon)."""
+    ds = _open_forcing_dataset(path)
+    try:
+        band_dim = ds["wl1_sun"].dims[0] if "wl1_sun" in ds else None
+        for v in _SW_BAND_OPTICS_VARS:
+            if v not in ds.data_vars:
+                raise ValueError(
+                    f"{path!r} has no {v!r}: the per-band aerosol optics "
+                    "(aerosol_sw_band_optics) read ssa and asy from the file.")
+            dims = tuple(ds[v].dims)
+            if (band_dim is None or len(dims) != 4 or dims[0] != "time"
+                    or dims[1] != band_dim
+                    or dims[2] not in ("lat", "latitude")
+                    or dims[3] not in ("lon", "longitude")):
+                raise ValueError(
+                    f"{path!r}: {v} dims {dims} are not (time, band, lat, lon) "
+                    "with wl1_sun/wl2_sun edges on the band axis.")
+        srt, _ = _sw_bands_to_rrtmgp_order(
+            np.asarray(ds["wl1_sun"].values, dtype=np.float64),
+            np.asarray(ds["wl2_sun"].values, dtype=np.float64), path)
+        lat = np.asarray(ds[dims[2]].values, dtype=np.float64)
+        lon = np.asarray(ds[dims[3]].values, dtype=np.float64) % 360.0
+        mid_days, first_date = _read_time_axis(ds)
+    finally:
+        ds.close()
+    order = np.argsort(lon)
+    return mid_days, first_date, lat, lon[order], order, srt
+
+
+@lru_cache(maxsize=8)
+def _sw_band_optics_record(path: str, varname: str, i: int) -> np.ndarray:
+    """One time record of ``varname`` as ``(nband, nlat, nlon)`` float64,
+    bands in RRTMGP ascending-wavenumber order, lon sorted.  Non-finite
+    values are refused."""
+    *_, order, srt = _sw_band_optics_axes(path)
+    ds = _open_forcing_dataset(path)
+    try:
+        rec = np.asarray(ds[varname].isel(time=i).values, dtype=np.float64)
+    finally:
+        ds.close()
+    if not np.all(np.isfinite(rec)):
+        raise ValueError(f"{path!r}: non-finite {varname} in time record {i}.")
+    return rec[srt][:, :, order]
+
+
+class _SWBandOpticsRecords:
+    """Lazy ``(ntime, nband, nlat, nlon)`` view of one per-band variable for
+    :func:`_interp_monthly_noncyclic`, which reads only the two bracketing
+    records (the full 1850-2014 14-band field is ~14 GB in float64)."""
+
+    def __init__(self, path, varname, ntime):
+        self._path, self._var = path, varname
+        first = _sw_band_optics_record(path, varname, 0)
+        self.shape = (ntime,) + first.shape
+        self.ndim = len(self.shape)
+
+    def __getitem__(self, i):
+        return _sw_band_optics_record(self._path, self._var,
+                                      int(i) % self.shape[0])
+
+
+def get_aerosol_sw_band_optics_at_time(config: AerosolConfig, day: float,
+                                       lat_grid, lon_grid):
+    """The aerosol file's OWN per-band single-scattering albedo and asymmetry
+    at each column on ``day``: ``(ssa, g)``, each ``(ncol, nband)`` float64 in
+    RRTMGP ascending-wavenumber band order.  Read with the time interpolation
+    (non-cyclic for a multi-year file) and the bilinear AMIP regridder that
+    :func:`get_aerosol_at_time` applies to the file's ``aod``; ssa is clipped
+    to [0, 1] and g to [-1, 1] as the volcanic loader does."""
+    mid_days, first_date, lat, lon, _, _ = _sw_band_optics_axes(config.path)
+    cols = SimpleNamespace(grid_lat=np.asarray(lat_grid).ravel(),
+                           grid_lon=np.asarray(lon_grid).ravel())
+    out = []
+    for v in _SW_BAND_OPTICS_VARS:
+        if len(mid_days) > 12:
+            field = _interp_monthly_noncyclic(
+                mid_days, _SWBandOpticsRecords(config.path, v, len(mid_days)),
+                _simday_to_file_day(day, config.start_year, first_date),
+                config.path, config.hold_outside_file_years)
+        else:
+            data = np.stack([_sw_band_optics_record(config.path, v, i)
+                             for i in range(len(mid_days))])
+            mid_a, data_a = _cyclic_phase_anchor(mid_days, data, first_date)
+            field = _interp_monthly_cyclic(mid_a, data_a, day)
+        out.append(regrid_monthly_latlon_to_grid(field, lat, lon, cols).T)
+    return np.clip(out[0], 0.0, 1.0), np.clip(out[1], -1.0, 1.0)
 
 
 @lru_cache(maxsize=16)
@@ -2227,6 +2336,11 @@ class AerosolConfig(NamedTuple):
     # Opt-in: hold a multi-year file's end record outside its years instead
     # of raising (see _interp_monthly_noncyclic).  Mirrors OzoneConfig.
     hold_outside_file_years: bool = False
+    # Opt-in: radiate the tropospheric aerosol with the ``path`` file's OWN
+    # per-band, monthly, lon-lat ``ssa``/``asy`` (RRTMGP SW bands) instead of
+    # the radiation's grey aerosol ssa/g; the optical depth is unchanged.
+    # False (default) = grey optics, unchanged.
+    sw_band_optics: bool = False
 
 
 def _reference_aerosol_profile(lat_grid: jnp.ndarray, config: AerosolConfig) -> jnp.ndarray:

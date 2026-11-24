@@ -1044,6 +1044,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=False,
                         help="Load and apply volcanic longwave aerosol optical depth")
     parser.add_argument(
+        "--aerosol-sw-band-optics", action=argparse.BooleanOptionalAction,
+        default=_EXPERIMENT_DEFAULTS.aerosol_sw_band_optics,
+        dest="aerosol_sw_band_optics",
+        help="RRTMGP: radiate the tropospheric aerosol with the aerosol "
+             "file's own per-band, monthly, lon-lat ssa/asy instead of the "
+             "scalar aerosol SSA/g (optical depth unchanged). Default off.")
+    parser.add_argument(
         "--forcing-hold-outside-file-years", action="store_true", default=False,
         help="Hold a multi-year ozone/aerosol/volcanic file's end record for "
              "run dates outside its years (default: raise).")
@@ -3506,6 +3513,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         volcanic_aerosol_file=args.volcanic_aerosol_file,
         volcanic_aerosol_scale=args.volcanic_aerosol_scale,
         volcanic_aerosol_lw=args.volcanic_aerosol_lw,
+        aerosol_sw_band_optics=args.aerosol_sw_band_optics,
         forcing_hold_outside_file_years=args.forcing_hold_outside_file_years,
         cloud_scheme=args.clouds,
         use_clubb_cloud_fraction=args.use_clubb_cloud_fraction,

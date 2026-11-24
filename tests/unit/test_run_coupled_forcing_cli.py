@@ -19,6 +19,7 @@ _FORCING_DESTS = (
     "ghg_forcing", "ghg_file",
     "aerosol_forcing", "aerosol_file", "aerosol_ccn_file", "aerosol_reference_aod",
     "volcanic_aerosol_file", "volcanic_aerosol_scale", "volcanic_aerosol_lw",
+    "aerosol_sw_band_optics",
 )
 # Not forcing inputs: solar_s0 (gray-radiation constant), aerosol_ccn (a
 # physics switch).  Both parsers carry them (shared parser since P5a).

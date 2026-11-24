@@ -821,12 +821,15 @@ def aerosol_layer_fields(acfg, day, lat_col, p_half_col, w_strat, *,
     tau*omega*g)`` in ascending-wavenumber band order, kept out of
     ``aerosol_od``; None when volcanic forcing is off or the volcanic file is a
     legacy column ``aod`` file (which then stays in ``aerosol_od`` with the
-    grey aerosol SSA/g).  ``lon_col`` [rad] reads the
+    grey aerosol SSA/g).  With ``acfg.sw_band_optics`` the tropospheric
+    aerosol is added to ``aerosol_sw_volc`` as moments with the file's own
+    per-band ssa/asy and ``aerosol_od`` is zero.  ``lon_col`` [rad] reads the
     SW and CCN aerosol at each column's longitude; None reads their zonal
     mean."""
     from legoesm.forcing.external import (
         get_aerosol_at_time,
         get_aerosol_lw_at_time,
+        get_aerosol_sw_band_optics_at_time,
         get_aerosol_sw_volcanic_optics_at_time,
     )
 
@@ -878,6 +881,31 @@ def aerosol_layer_fields(acfg, day, lat_col, p_half_col, w_strat, *,
             _trop_cfg._replace(path=_acfg.ccn_path or _acfg.path),
             day, lat_grid=lat_col, band="vis", lon_grid=lon_col,
         )).reshape(ncol).astype(dtype)
+        if _acfg.sw_band_optics:
+            # The file's own per-band ssa/asy: the grey layer optical depth
+            # moves into the per-band moments (tau, tau*ssa_b, tau*ssa_b*g_b),
+            # the same tau in every band, so ``aerosol_od`` (radiation's grey
+            # aerosol) becomes zero and the optical depth is unchanged.
+            if lon_col is None:
+                raise ValueError(
+                    "sw_band_optics reads the aerosol file at each column's "
+                    "longitude; lon_col is required.")
+            if _acfg.volcanic_enabled and aerosol_sw_volc is None:
+                raise ValueError(
+                    "sw_band_optics with a column-only volcanic file: the "
+                    "volcanic AOD sits in the grey column and would be given "
+                    "the tropospheric file's ssa/asy.  Use a volcanic file "
+                    "with its own solar-band optics (ext_sun).")
+            ssa_b, g_b = get_aerosol_sw_band_optics_at_time(
+                _acfg, day, lat_col, lon_col)
+            ssa_b = jnp.asarray(ssa_b, dtype=dtype)[:, None, :]
+            g_b = jnp.asarray(g_b, dtype=dtype)[:, None, :]
+            tau = aerosol_od.astype(dtype)[:, :, None]
+            trop = jnp.stack([jnp.broadcast_to(tau, tau.shape[:2] + ssa_b.shape[-1:]),
+                              tau * ssa_b, tau * ssa_b * g_b], axis=2)
+            aerosol_sw_volc = (trop if aerosol_sw_volc is None
+                               else aerosol_sw_volc + trop)
+            aerosol_od = jnp.zeros((ncol, nlev), dtype=dtype)
 
     # Volcanic stratospheric LONGWAVE aerosol (gap #9): same (ncol,
     # nlev) shape as ``aerosol_od``, default zeros so the SegmentForcing

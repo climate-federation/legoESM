@@ -39,5 +39,11 @@ tofd_beljaars: false
 # (ts/hfss/hfls/albedo bitwise equal to the file without z0m).
 land_prescribed_z0m_from_file: false
 
+# ---- tropospheric aerosol shortwave optics -----------------------------------
+# OFF (named, equals the code default): the aerosol file's optical depth with
+# the scalar RRTMGP aerosol ssa 0.93 / g 0.70.  On (--aerosol-sw-band-optics):
+# the file's own per-band, monthly, lon-lat ssa/asy, optical depth unchanged.
+aerosol_sw_band_optics: false
+
 # Gravity-wave drag: strictly CAM6 (user decision 2026-11-23): orographic only,
 # the production `mcfarlane` row inherited unchanged; no non-orographic member.
