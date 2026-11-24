@@ -635,6 +635,7 @@ def main(argv=None):
                                                           config=lcfg)
                 for fld in dg._fields:
                     arr = getattr(dg, fld)
+                    arr = getattr(arr, "data", arr)
                     if fld.endswith("_u") and arr is not None and np.ndim(arr) == 3:
                         print(f"  terms step {i} {fld} at (95,126) lev 0/8: "
                               f"{float(arr[95, 126, 0]):+.3e} {float(arr[95, 126, 8]):+.3e}", flush=True)
