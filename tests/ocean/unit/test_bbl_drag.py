@@ -251,3 +251,47 @@ def test_mpas_bbl_keeps_thin_partial_cell_run_stable():
     mu = float(jnp.max(jnp.abs(s.u.data)))
     assert np.isfinite(mu), f"BBL run went non-finite (mu={mu})"
     assert mu < 1.0, f"BBL run unphysically large at 5 steps: mu={mu:.3e}"
+
+
+# ---------------------------------------------------------------------------
+# 7. Backward-Euler factor (dt given): a shallow band no longer flips sign
+# ---------------------------------------------------------------------------
+
+_DT = 1800.0
+
+
+def _shallow_band(r, dt, depth=12.8, n=9, u0=0.5):
+    h = jnp.full((n,), depth / n)
+    u = jnp.full((n,), u0)
+    return np.asarray(bbl_distributed_drag_face_column(u, h, r, 100.0, dt=dt)), np.asarray(h), u0
+
+
+def test_shallow_band_does_not_flip_sign_with_dt():
+    """A 12.8 m open column inside a 100 m BBL: explicit band-mean rate r dt / 12.8 = 2.1
+    flips u each step (OceanBench 2008-11-23, 5.5N 126E); the factor keeps the sign."""
+    drag, h, u0 = _shallow_band(0.015, _DT)
+    assert u0 + _DT * (drag * h).sum() / h.sum() > 0.0
+
+
+def test_factor_stress_equals_momentum_removed():
+    for depth in (12.8, 50.0):
+        r = 0.015
+        drag, h, u0 = _shallow_band(r, _DT, depth=depth)
+        a = r * _DT / depth
+        np.testing.assert_allclose(-(drag * h).sum(), r * u0 / (1.0 + a), rtol=1e-12)
+
+
+def test_dt_none_is_the_explicit_form_and_deep_band_nearly_unchanged():
+    h = jnp.asarray([50.0] * 79 + [10.0])     # 4 km column, BBL fully inside
+    u = jnp.full((80,), 0.3)
+    ex = np.asarray(bbl_distributed_drag_face_column(u, h, 2.5e-3, 100.0))
+    im = np.asarray(bbl_distributed_drag_face_column(u, h, 2.5e-3, 100.0, dt=_DT))
+    np.testing.assert_allclose(im, ex / (1.0 + 2.5e-3 * _DT / 100.0), rtol=1e-12)
+    assert abs(im.sum() / ex.sum() - 1.0) < 0.05
+
+
+def test_factor_gradient_in_r_finite_nonzero():
+    h = jnp.full((9,), 12.8 / 9)
+    u = jnp.full((9,), 0.5)
+    g = jax.grad(lambda r: bbl_distributed_drag_face_column(u, h, r, 100.0, dt=_DT).sum())(0.015)
+    assert np.isfinite(float(g)) and float(g) != 0.0

@@ -4634,7 +4634,7 @@ def nemo_bottom_drag_rate_faces(
 
 
 def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
-                    h_k=None):
+                    h_k=None, *, dt_mom):
     """Bottom drag: linear or quadratic-with-floor (DRAG_BG_VEL), NEMO
     zdfdrg drag laws (``bottom_drag_scheme`` = "nemo_quadratic" /
     "nemo_loglayer"), distributed over a BBL thickness or applied at the
@@ -4740,9 +4740,9 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
             # of re-deriving the cumsum/overlap/h_bbl_eff math (was
             # bit-identical to the helper).
             diag_botdrag_u = bbl_distributed_drag_face_column(
-                u, h_u, r_eff_u, H_BBL)
+                u, h_u, r_eff_u, H_BBL, dt=dt_mom)
             diag_botdrag_v = bbl_distributed_drag_face_column(
-                v, h_v, r_eff_v, H_BBL)
+                v, h_v, r_eff_v, H_BBL, dt=dt_mom)
         elif isinstance(z_coord, OceanPartialCellCoordinate):
             # Partial cells: apply drag at each column's actual seafloor
             # (the lowest active level, ``bottom_level[i,j]``), using the
@@ -6557,6 +6557,7 @@ def _latlon_tendencies_outside_core(
     else:
         du_dt, dv_dt, diag_botdrag_u, diag_botdrag_v = _bc_bottom_drag(
             du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid, h_k=h_k,
+            dt_mom=dt / config.dt_mom_ratio,
         )
 
     # --- Explicit background vertical viscosity (A_v). ---

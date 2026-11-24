@@ -852,6 +852,7 @@ def bbl_distributed_drag_face_column(
     H_BBL: float,
     *,
     eps: float = 1e-10,
+    dt: float | None = None,
 ) -> jnp.ndarray:
     """Killworth & Edwards (1999) / MOM6 ``BBL_thick_min`` distributed
     bottom drag, per face-column.
@@ -909,6 +910,12 @@ def bbl_distributed_drag_face_column(
         Safety floor on ``h_face`` to keep the divide finite at fully
         dry cells; ``h = 0`` inactive cells get ``overlap = 0`` so the
         choice of ``eps`` does not affect the answer.
+    dt : float or None
+        Momentum step [s].  Given, the rate carries the backward-Euler factor
+        ``1 / (1 + drag_r dt / h_bbl_eff)``: the explicit band-mean drag flips
+        sign every step once ``drag_r dt / h_bbl_eff > 2`` (a face walled to a
+        12.8 m open column, OceanBench 2008-11-23).  ``None``: explicit (the
+        MPAS and cubed-sphere callers, not yet changed).
 
     Returns
     -------
@@ -949,6 +956,8 @@ def bbl_distributed_drag_face_column(
     # weak by ``total_wet_depth / H_BBL`` (codex iter-39 #2).
     total_overlap = jnp.sum(overlap, axis=-1, keepdims=True)
     h_bbl_eff = jnp.minimum(jnp.maximum(total_overlap, eps), H_BBL)
+    if dt is not None:
+        drag_r = drag_r * implicit_bottom_drag_factor(dt, drag_r, h_bbl_eff, eps=eps)
     return -drag_r * u_field * overlap / (h_safe * h_bbl_eff)
 
 
