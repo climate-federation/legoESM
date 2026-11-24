@@ -295,3 +295,36 @@ def test_factor_gradient_in_r_finite_nonzero():
     u = jnp.full((9,), 0.5)
     g = jax.grad(lambda r: bbl_distributed_drag_face_column(u, h, r, 100.0, dt=_DT).sum())(0.015)
     assert np.isfinite(float(g)) and float(g) != 0.0
+
+
+def test_latlon_bottom_drag_wires_dt_into_the_distributed_band():
+    """Through the lat-lon drag stage: a face walled to 6 of 12 levels (12 m open) inside a
+    100 m BBL, quadratic-with-floor drag; the column momentum removed is
+    r_eff u / (1 + r_eff dt / 12 m), so the step's dt reaches the band factor."""
+    from legoesm.grids.latlon import create_regional_latlon_grid
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _bc_bottom_drag
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    n, H_max, u0, u_bg, r = 12, 24.0, 0.5, 0.1, 0.0145
+    base, _ = create_regional_latlon_grid(4, 4, lat_south=4.0, lat_north=8.0, lon_west=124.0,
+                                          lon_east=128.0, periodic_x=True, dtype=jnp.float64)
+
+    class _Walled:   # the regional grid has no wall fields; the drag reads them by getattr
+        face_nlev_u, face_nlev_v = jnp.full((4, 5), 6), jnp.full((5, 4), 6)
+
+        def __getattr__(self, k):
+            return getattr(base, k)
+    z = create_partial_cell_coordinate(
+        create_ocean_z_star(n_levels=n, H_max=H_max, dz_surface=H_max / n, dz_deep=H_max / n),
+        jnp.full((4, 4), H_max))
+    cfg = LatLonCGridOceanConfig.from_flat(bottom_drag_r=r, bottom_drag_bbl_thickness=100.0,
+                                           bottom_drag_bg_velocity=u_bg)
+    lev = np.arange(n)
+    h = jnp.asarray(np.where(lev < 6, H_max / n, 0.0) * np.ones((4, 5, n)))   # open to the wall
+    hv = jnp.asarray(np.where(lev < 6, H_max / n, 0.0) * np.ones((5, 4, n)))
+    u = jnp.full((4, 5, n), u0)
+    v = jnp.zeros((5, 4, n))
+    _, _, du, _ = _bc_bottom_drag(jnp.zeros_like(u), jnp.zeros_like(v), u, v, h, hv,
+                                  jnp.ones((4, 4)), z, cfg, _Walled(), dt_mom=1800.0)
+    r_eff = r / u_bg * np.sqrt(u0 ** 2 + u_bg ** 2)
+    removed = -(np.asarray(du) * np.asarray(h)).sum(-1)
+    np.testing.assert_allclose(removed, r_eff * u0 / (1.0 + r_eff * 1800.0 / 12.0), rtol=1e-12)
