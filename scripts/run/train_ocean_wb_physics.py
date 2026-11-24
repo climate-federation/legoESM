@@ -362,6 +362,9 @@ def first_nonfinite(step, cfg, s, x, day_forcing, spd, days, forcing, O, lat_c, 
                         print(f"  locator step {i + 1} max|{k}| {A[jm]:.3g} at {tuple(int(q) for q in jm)} "
                               f"(lat {lat_c[jm[0]]:.1f}); |u|,|v| at (95,125,5): "
                               f"{abs(sfd['u'][95, 125, 5]):.3g},{abs(sfd['v'][95, 125, 5]):.3g}", flush=True)
+                    print(f"  locator step {i + 1} u at face (95,126) levels 0-9: "
+                          f"{np.round(np.asarray(s.u.data)[95, 126, :10], 3).tolist()}; eta (95,125/126) "
+                          f"{np.round(np.asarray(s.eta.data)[95, 125:127], 3).tolist()}", flush=True)
                     if i == 0:
                         um_, vm_ = np.asarray(s.u_mask.data), np.asarray(s.v_mask.data)
                         for nm, M in (("wet levels", wet3.sum(-1)),
