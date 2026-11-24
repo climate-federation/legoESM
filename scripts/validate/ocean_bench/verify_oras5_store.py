@@ -7,6 +7,7 @@ Checks (each prints PASS/FAIL with its count; exit 1 on any FAIL):
   * on N days spread over the record, every cell finite in the OLD store is finite in the new.
 
     python verify_oras5_store.py NEW_STORE --old OLD_STORE [--n-sample 24]
+        [--first 1993-01-01 --last 2022-12-31]
 """
 import argparse
 import sys
@@ -23,6 +24,8 @@ def main(argv=None):
     p.add_argument("store", type=Path)
     p.add_argument("--old", type=Path, required=True)
     p.add_argument("--n-sample", type=int, default=24)
+    p.add_argument("--first", default="1993-01-01")
+    p.add_argument("--last", default="2022-12-31")
     a = p.parse_args(argv)
     if a.n_sample < 2 or a.old.resolve() == a.store.resolve():
         raise SystemExit("need --n-sample >= 2 and an --old store other than the one verified")
@@ -33,7 +36,9 @@ def main(argv=None):
         if not ok:
             fails.append(name)
 
-    days = np.arange(np.datetime64("1993-01-01"), np.datetime64("2023-01-01"))
+    days = np.arange(np.datetime64(a.first, "D"), np.datetime64(a.last, "D") + 1)
+    if days.size < a.n_sample:
+        raise SystemExit(f"--first..--last holds {days.size} days, fewer than --n-sample")
     meta = O.read_meta(a.store)
     bb = meta.get("built_by", {})
     report("meta", meta.get("remap") == O.REMAP and bool(bb.get("git_sha")) and bb.get("git_dirty") is False,
@@ -41,8 +46,8 @@ def main(argv=None):
     O.check_grid(a.store, np.arange(-89.5, 90.0), np.arange(360.0))
     want = {f"{m}.DONE" for m in np.unique(days.astype("datetime64[M]")).astype(str)}
     have = {f.name for f in (a.store / "done").glob("*.DONE")}
-    report("done markers", have == want, f"{len(have & want)} of {len(want)}; missing "
-           f"{sorted(want - have)[:3]}, unexpected {sorted(have - want)[:3]}")
+    report("done markers", want <= have, f"{len(have & want)} of {len(want)}; missing "
+           f"{sorted(want - have)[:3]}; outside the range {len(have - want)}")
 
     mask0, bad, mask_diff = None, [], []
     for d in days:
