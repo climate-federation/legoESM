@@ -3880,8 +3880,12 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         def _dyn_step(st, d, aux=None, **kw):
             return spmd_step(st, d, aux=aux, **kw)
     else:
+        # A raw ``_step_impl`` skips the completed-step projections (polar
+        # filter, freeze floor, cyclic overlap) ``model.step`` applies.
+        _post = model.apply_post_step
+
         def _dyn_step(st, d, aux=None, **kw):
-            return model._step_impl(st, d, **kw)
+            return _post(model._step_impl(st, d, **kw), d)
 
     @jax.jit
     def block_fn(state, atm_stack, runoff_stack, block_start_step,
@@ -4168,8 +4172,12 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         def _dyn_step(st, d, aux=None, **kw):
             return spmd_step(st, d, aux=aux, **kw)
     else:
+        # A raw ``_step_impl`` skips the completed-step projections (polar
+        # filter, freeze floor, cyclic overlap) ``model.step`` applies.
+        _post = model.apply_post_step
+
         def _dyn_step(st, d, aux=None, **kw):
-            return model._step_impl(st, d, **kw)
+            return _post(model._step_impl(st, d, **kw), d)
 
     lat_2d = jra55_state["lat_2d"]
     lon_2d = jra55_state["lon_2d"]

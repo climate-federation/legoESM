@@ -1450,6 +1450,10 @@ class MPASOceanModel(IntegrationMixin):
             tke=Field(data=tke0, name="tke", dims=("nCells", "level"),
                       units="m^2/s^2"))
 
+    def apply_post_step(self, new_state: MPASOceanState, dt: float, **_):
+        """No completed-step projections: ``step`` is ``_step_impl`` alone."""
+        return new_state
+
     def step(
         self,
         state: MPASOceanState,

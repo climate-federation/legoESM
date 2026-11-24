@@ -746,6 +746,7 @@ def _make_forcing_probe_model():
             barotropic=types.SimpleNamespace(maxvel_barotropic=0.0),
         ),
         _step_impl=_step_impl,
+        apply_post_step=lambda st, dt, **_: st,   # probe: no post-step projections
     )
 
 
@@ -1132,6 +1133,7 @@ def _make_zenith_probe_model():
         config=types.SimpleNamespace(
             barotropic=types.SimpleNamespace(maxvel_barotropic=0.0)),
         _step_impl=_step_impl,
+        apply_post_step=lambda st, dt, **_: st,   # probe: no post-step projections
     )
 
 

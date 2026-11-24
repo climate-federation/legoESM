@@ -16004,13 +16004,7 @@ class LatLonCGridOceanModel:
             _vertical_K_test_override=_vertical_K_test_override,
             _nemo_stage1_zad_eta_after_override=(
                 _nemo_stage1_zad_eta_after_override))
-        if self.config.polar_filter.use_polar_filter:
-            new_state = self._apply_polar_filter(new_state, dt, grid=grid)
-        if self.config.freeze_floor:
-            new_state = self._apply_freeze_floor(new_state)
-        if getattr(self.config, "ew_cyclic_overlap", False):
-            new_state = self._apply_ew_cyclic_overlap(new_state)
-        return new_state
+        return self.apply_post_step(new_state, dt, grid=grid)
 
     @partial(jax.jit, static_argnums=(0,))
     def _step_jitted(self, state: LatLonCGridOceanState, dt: float,
@@ -16185,22 +16179,26 @@ class LatLonCGridOceanModel:
                                             _vertical_K_test_override),
                                         _nemo_stage1_zad_eta_after_override=(
                                             _nemo_stage1_zad_eta_after_override))
-        # Feature-gated on a STATIC config bool (CLAUDE.md feature-gating
-        # exception): a Python ``if`` selects the branch at trace time, so
-        # the freeze-floor clamp is only traced when enabled — no jnp.where
-        # double-trace, bit-exact for legacy configs.
-        # Fourier polar filter (STATIC config-bool gate): truncate the zonal modes
-        # that exceed the per-latitude CFL near the converging-meridian poles.
-        # After the prognostic update so it damps whatever the step produced, and
-        # BEFORE the freeze floor so the surface temperature cap is the final word
-        # (the zonal filter can otherwise pull a surface cell back below freezing).
+        return self.apply_post_step(new_state, dt, grid=grid)
+
+    def apply_post_step(self, new_state: LatLonCGridOceanState, dt: float, *,
+                        grid=None, z_coord=None) -> LatLonCGridOceanState:
+        """Post-step projections every completed step must get, in this order.
+
+        Any driver that calls ``_step_impl`` (or another integrator core)
+        directly must finish each step with this, or the configured polar
+        filter, freeze floor and cyclic overlap silently never run.  Not jitted
+        (traced inside the caller's jit/scan); STATIC config-bool gates.
+        """
+        # Polar filter after the prognostic update, BEFORE the freeze floor so
+        # the surface temperature cap is the final word.
         if self.config.polar_filter.use_polar_filter:
-            new_state = self._apply_polar_filter(new_state, dt, grid=grid)
+            new_state = self._apply_polar_filter(new_state, dt, grid=grid,
+                                                 z_coord=z_coord)
         if self.config.freeze_floor:
             new_state = self._apply_freeze_floor(new_state)
-        # ORCA east-west cyclic-overlap (tripole seam) — LAST, so the halo
-        # columns exactly mirror their overlap partners after every other
-        # post-step projection (static config-bool gate; default off).
+        # ORCA east-west cyclic overlap LAST, so the halo columns mirror their
+        # overlap partners after every other projection.
         if getattr(self.config, "ew_cyclic_overlap", False):
             new_state = self._apply_ew_cyclic_overlap(new_state)
         return new_state

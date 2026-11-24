@@ -35,6 +35,7 @@ def test_block_fn_builds_for_mpas_config():
     full regrid state to build and is refused under --enable-mpas-spmd."""
     from legoesm.ocean.mpas_config import MPASOceanConfig
     from scripts.run import run_omip
-    model = SimpleNamespace(config=MPASOceanConfig(), _step_impl=lambda *a, **k: None)
+    model = SimpleNamespace(config=MPASOceanConfig(), _step_impl=lambda *a, **k: None,
+                            apply_post_step=lambda st, dt, **k: st)
     fn = run_omip._build_jra55_block_fn(model, _jra55_state(), 300.0)
     assert callable(fn)

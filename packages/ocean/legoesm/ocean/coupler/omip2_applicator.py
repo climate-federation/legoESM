@@ -1408,15 +1408,13 @@ def build_omip2_scan_block_fn(
                     tau_x=sf.tau_x * ramp, tau_y=sf.tau_y * ramp,
                     q_net=sf.q_net * ramp, sw_down=sf.sw_down * ramp,
                 )
-            st = model._step_impl(st, dt, surface_forcing=sf)
-            # The scan body calls ``_step_impl`` directly (no nested JIT), so it
-            # bypasses ``model.step``'s post-step freezing-point floor.  Re-apply
-            # it here under the same STATIC config gate so ``--scan-block`` and
-            # the default Python loop are physically identical (issue #354 +
-            # freeze_floor). ``_step_impl`` returns a plain state here
+            # ``_step_impl`` directly (no nested JIT) bypasses ``model.step``'s
+            # post-step projections; apply the same ones so ``--scan-block`` and
+            # the default Python loop are physically identical (issue #354).
+            # ``_step_impl`` returns a plain state here
             # (outer_integrator='forward_euler'; scan does not support ab2).
-            if getattr(model.config, "freeze_floor", False):
-                st = model._apply_freeze_floor(st)
+            st = model.apply_post_step(
+                model._step_impl(st, dt, surface_forcing=sf), dt)
             return (st, step + 1), None
 
         # store_mass_flux (#1442, codex round-6 RED 2): ``_step_impl`` turns
