@@ -667,6 +667,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_sponge_del2_top_factor",
                         help="top-layer del2 viscosity multiplier of the sponge, ramping "
                              "geometrically to 1 below the sponge layers (1.0 = off)")
+    parser.add_argument("--mpas-sponge-del2-base-scale", type=float, default=None,
+                        dest="mpas_sponge_del2_base_scale",
+                        help="give the MPAS top sponge its own base del2 coefficient, "
+                             "scale * 3e-3 * dx^2/dt (same formula as --a-h-scale): the "
+                             "sponge layers get base x profile, so --a-h-scale 0 is allowed. "
+                             "Equal to the a_h_scale of a run = that run's sponge (0 = off)")
     parser.add_argument("--mpas-div-damp4-scale", type=float, default=None,
                         dest="mpas_div_damp4_scale",
                         help="Divergence-SELECTIVE biharmonic damping on the MPAS "
@@ -3372,6 +3378,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                      if args.mpas_sponge_del2_top_layers is not None else 0),
         mpas_sponge_del2_top_factor=(args.mpas_sponge_del2_top_factor
                                      if args.mpas_sponge_del2_top_factor is not None else 1.0),
+        mpas_sponge_del2_base_scale=(args.mpas_sponge_del2_base_scale
+                                     if args.mpas_sponge_del2_base_scale is not None else 0.0),
         mpas_div_damp4_scale=(args.mpas_div_damp4_scale
                               if args.mpas_div_damp4_scale is not None else 0.0),
         mpas_ps_hyperdiff_scale=(
