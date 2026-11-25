@@ -28,6 +28,7 @@ import sys
 import time
 from pathlib import Path
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -70,6 +71,13 @@ def parse_args(argv=None):
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--ema-decay", type=float, default=0.99)
     p.add_argument("--dt", type=float, default=1800.0)
+    p.add_argument("--resume-history", type=Path, default=None,
+                   help="continue from the last row (raw params + EMA) of a training_history.jsonl "
+                        "written before checkpoints existed; fresh Adam moments, the schedule over "
+                        "this run's --epochs, epochs numbered on")
+    p.add_argument("--resume-checkpoint", type=Path, default=None,
+                   help="exact resume from a checkpoint.pkl (params, EMA, Adam state, epoch); "
+                        "pass the interrupted run's --epochs and other flags unchanged")
     a = p.parse_args(argv)
     n = round(86400.0 / a.dt) if a.dt > 0 else 0
     if n < 1 or abs(n * a.dt - 86400.0) > 1e-9 * 86400.0:
@@ -388,6 +396,50 @@ def first_nonfinite(step, cfg, s, x, day_forcing, spd, days, forcing, O, lat_c, 
     return "none: the forward state stays finite"
 
 
+def save_checkpoint(path, ep, params, ema, opt_state, meta):
+    """Full resumable state after epoch ``ep`` (written every epoch, atomically)."""
+    import pickle
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "wb") as fh:
+        pickle.dump({"epoch": ep, "raw": np.asarray(params.raw), "ema_raw": np.asarray(ema.raw),
+                     "opt_state": jax.tree.map(np.asarray, opt_state), **meta}, fh)
+    tmp.replace(path)
+
+
+def load_checkpoint(path):
+    import pickle
+    with open(path, "rb") as fh:
+        return pickle.load(fh)
+
+
+def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay, on_step=None,
+               on_epoch=None):
+    """Adam over ``epochs`` (an iterable of epoch numbers), one sample per update in the order
+    ``default_rng(seed + 1 + epoch).permutation``; stops on a non-finite loss, gradient or
+    parameter.  ``on_epoch(ep, mean_loss, params, ema, opt_state)`` after each epoch."""
+    import optax
+    from legoesm.training.ema import ema_update
+    for ep in epochs:
+        losses = []
+        for i in np.random.default_rng(seed + 1 + ep).permutation(len(samples)):
+            loss, g = vg(params, samples[i])
+            if on_step is not None:
+                on_step(ep, len(losses), i, loss, g)
+            if not (np.isfinite(float(loss)) and np.all(np.isfinite(np.asarray(g.raw)))):
+                raise SystemExit(f"non-finite loss or gradient at epoch {ep} sample {i}, "
+                                 f"parameters {params.as_dict()}")
+            upd, opt_state = opt.update(g, opt_state, params)
+            params = optax.apply_updates(params, upd)
+            if not np.all(np.isfinite(np.asarray(params.raw))):
+                raise SystemExit(f"non-finite parameters after the update at epoch {ep} "
+                                 f"sample {i}: update {upd.raw}")
+            ema = ema_update(ema, params, ema_decay)
+            losses.append(float(loss))
+        if on_epoch is not None:
+            on_epoch(ep, float(np.mean(losses)), params, ema, opt_state)
+    return params, ema, opt_state
+
+
 def d20_mae(model, oras5, keep, cosw):
     """Area-weighted mean |model - ORAS5| D20 per lead over the scored cells; arrays
     (sample, lead, lat, lon), ``cosw`` (lat, lon).  Unscored (incl. dry, NaN) cells drop out."""
@@ -616,6 +668,13 @@ def main(argv=None):
         {n: float(base_cfg.flat_get(n)) for n in names(LATLON_DYNAMICS_TRAINABLE)},
         LATLON_DYNAMICS_TRAINABLE)
     kn = names(LATLON_DYNAMICS_TRAINABLE)
+    ep0, resume_row = 0, None
+    if a.resume_history is not None:
+        resume_row = [json.loads(ln) for ln in a.resume_history.read_text().splitlines() if ln.strip()][-1]
+        params = TrainableOceanParams.from_values(resume_row["params"], LATLON_DYNAMICS_TRAINABLE)
+        ep0 = resume_row["epoch"] + 1
+        print(f"[{label}] resumed from {a.resume_history} epoch {resume_row['epoch']}: "
+              f"{resume_row['params']}", flush=True)
 
     # gate: every trained knob carries a finite nonzero gradient on the samples (any sample)
     vg = jax.jit(jax.value_and_grad(loss_fn))
@@ -647,7 +706,6 @@ def main(argv=None):
               flush=True)
         raise SystemExit(0)
     if os.environ.get("OWB_FD_CHECK"):   # PROBE ONLY: AD gradient vs central finite difference
-        import equinox as eqx
         for j, xs in enumerate(samples):
             ls, gs = vg(params, xs)
             print(f"[{label}] sample {j} ({dates[j]}) loss {float(ls):.6f} raw-space grad "
@@ -691,7 +749,24 @@ def main(argv=None):
                                           total_steps=steps, optimizer="adam",
                                           grad_clip_norm=1.0))
     opt_state = opt.init(params)
-    ema = init_ema(params)
+    ema = init_ema(params) if resume_row is None else TrainableOceanParams.from_values(
+        resume_row["ema_params"], LATLON_DYNAMICS_TRAINABLE)
+    ck_meta = {"total_steps": steps, "warmup": a.warmup, "lr": a.lr, "seed": a.seed,
+               "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn)}
+    end_epoch = ep0 + a.epochs
+    if a.resume_checkpoint is not None:
+        if a.resume_history is not None:
+            raise SystemExit("--resume-checkpoint and --resume-history are exclusive")
+        ck = load_checkpoint(a.resume_checkpoint)
+        bad = {k: (ck.get(k), v) for k, v in ck_meta.items() if ck.get(k) != v}
+        if bad:
+            raise SystemExit(f"[{label}] checkpoint does not match this run: {bad}")
+        params = eqx.tree_at(lambda q: q.raw, params, jnp.asarray(ck["raw"]))
+        ema = eqx.tree_at(lambda q: q.raw, ema, jnp.asarray(ck["ema_raw"]))
+        opt_state = jax.tree.map(jnp.asarray, ck["opt_state"])
+        ep0, end_epoch = ck["epoch"] + 1, ck["end_epoch"]
+        print(f"[{label}] resumed exactly from {a.resume_checkpoint} after epoch {ck['epoch']}",
+              flush=True)
     hist_path = a.out / "training_history.jsonl"
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
@@ -702,32 +777,30 @@ def main(argv=None):
             base_cfg.physics.convection.enhanced_diffusion.n2_mode,
         "large_yeager_widths": [coupler_cfg.large_yeager_dthv_width,
                                 coupler_cfg.large_yeager_neutral_width],
+        "resumed_from": None if resume_row is None else {"history": str(a.resume_history),
+                                                         "epoch": resume_row["epoch"]},
+        "resumed_from_checkpoint": None if a.resume_checkpoint is None else str(a.resume_checkpoint),
         "gate_abs_grad_max": gate, "start_values": {n: float(v) for n, v in params.as_dict().items()}},
         indent=1, default=str))
-    hist_path.write_text("")
-    for ep in range(a.epochs):
-        losses = []
-        for i in np.random.default_rng(a.seed + 1 + ep).permutation(len(samples)):
-            loss, g = vg(params, samples[i])         # one sample per update, one device
-            gd = {n: float(g.raw[k]) for k, n in enumerate(kn)}
-            print(f"[{label}] epoch {ep} step {len(losses)} sample {i} ({dates[i]}) loss "
-                  f"{float(loss):.6f} raw-space grad {gd}", flush=True)
-            if not (np.isfinite(float(loss)) and np.all(np.isfinite(list(gd.values())))):
-                raise SystemExit(f"[{label}] non-finite loss or gradient at epoch {ep} sample {i} "
-                                 f"({dates[i]}), parameters {params.as_dict()}")
-            upd, opt_state = opt.update(g, opt_state, params)
-            params = optax.apply_updates(params, upd)
-            if not np.all(np.isfinite(np.asarray(params.raw))):
-                raise SystemExit(f"[{label}] non-finite parameters after the update at epoch {ep} "
-                                 f"sample {i}: update {upd.raw}")
-            ema = ema_update(ema, params, a.ema_decay)
-            losses.append(float(loss))
-        row = {"epoch": ep, "train_loss": float(np.mean(losses)), "label": label,
-               "params": {n: float(v) for n, v in params.as_dict().items()},
-               "ema_params": {n: float(v) for n, v in ema.as_dict().items()}}
+    if a.resume_checkpoint is None:
+        hist_path.write_text("")
+
+    def on_step(ep, k, i, loss, g):
+        print(f"[{label}] epoch {ep} step {k} sample {i} ({dates[i]}) loss {float(loss):.6f} "
+              f"raw-space grad { {n: float(g.raw[j]) for j, n in enumerate(kn)} }", flush=True)
+
+    def on_epoch(ep, mean_loss, p_, e_, o_):
+        row = {"epoch": ep, "train_loss": mean_loss, "label": label,
+               "params": {n: float(v) for n, v in p_.as_dict().items()},
+               "ema_params": {n: float(v) for n, v in e_.as_dict().items()}}
         with open(hist_path, "a") as fh:
             fh.write(json.dumps(row) + "\n")
-        print(f"[{label}] epoch {ep} mean loss {row['train_loss']:.6f}", flush=True)
+        save_checkpoint(a.out / "checkpoint.pkl", ep, p_, e_, o_,
+                        {**ck_meta, "end_epoch": end_epoch})
+        print(f"[{label}] epoch {ep} mean loss {mean_loss:.6f} (checkpoint saved)", flush=True)
+
+    params, ema, opt_state = run_epochs(vg, params, ema, opt, opt_state, samples,
+                                        range(ep0, end_epoch), a.seed, a.ema_decay, on_step, on_epoch)
     # D20 DIAGNOSTIC (not in the loss): ORAS5 vs model, same isotherm_depth on both, scored where
     # ORAS5 crosses 20 C; EMA parameters, every sample and lead day.
     from legoesm.ocean.diagnostics import isotherm_depth

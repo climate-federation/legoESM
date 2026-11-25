@@ -282,3 +282,45 @@ def test_trainer_kpp_flags_reach_the_kpp_config():
         run_omip.parse_args(["--grid", "latlon", *T.KPP_TRAIN_ARGV])).kpp
     assert {k: getattr(kpp, k) for k in T.KPP_TRAIN_WIDTHS} == T.KPP_TRAIN_WIDTHS
     assert kpp.crossing_linear_interp
+
+
+def test_resume_history_round_trips_the_last_row(tmp_path):
+    """--resume-history restarts from the last row's physical values exactly."""
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    row = {"A_h": 95759.05, "B_h": 2.4386e9, "C_smag_lap": 0.0983, "K_h": 1180.24, "A_v": 3.7077e-4,
+           "K_v": 8.6403e-5, "bottom_drag_r": 3.4737e-3, "bottom_drag_bg_velocity": 0.051359}
+    p = TrainableOceanParams.from_values(row, LATLON_DYNAMICS_TRAINABLE)
+    for k, v in p.as_dict().items():
+        assert abs(float(v) / row[k] - 1.0) < 1e-10, k
+    a = T.parse_args(["--store", str(tmp_path), "--out", str(tmp_path), "--forcing", "bulk",
+                      "--resume-history", str(tmp_path / "h.jsonl")])
+    assert a.resume_history == tmp_path / "h.jsonl"
+
+
+def test_checkpoint_resume_reproduces_an_uninterrupted_run(tmp_path):
+    """Two epochs straight == one epoch, checkpoint, reload, one more epoch (same Adam
+    schedule, sample order and EMA), to round-off."""
+    import equinox as eqx
+    import jax
+    from legoesm.ml.training import TrainingConfig, create_optimizer
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+
+    p0 = TrainableOceanParams.from_defaults(LATLON_DYNAMICS_TRAINABLE)
+    samples = [jnp.linspace(-1.0, 1.0, p0.raw.size) * (k + 1) for k in range(3)]
+    vg = jax.jit(jax.value_and_grad(lambda p, x: jnp.sum((p.raw - x) ** 2 * jnp.arange(1, x.size + 1))))
+    opt = create_optimizer(TrainingConfig(lr=1e-2, warmup_steps=2, total_steps=6, optimizer="adam",
+                                          grad_clip_norm=1.0))
+    meta = {"total_steps": 6}
+    pa, ea, _ = T.run_epochs(vg, p0, p0, opt, opt.init(p0), samples, range(2), 0, 0.99)
+
+    def save(ep, loss, p, e, o):
+        T.save_checkpoint(tmp_path / "ck.pkl", ep, p, e, o, meta)
+    T.run_epochs(vg, p0, p0, opt, opt.init(p0), samples, range(1), 0, 0.99, on_epoch=save)
+    ck = T.load_checkpoint(tmp_path / "ck.pkl")
+    p1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["raw"]))
+    e1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["ema_raw"]))
+    pb, eb, _ = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), samples,
+                             range(ck["epoch"] + 1, 2), 0, 0.99)
+    np.testing.assert_allclose(np.asarray(pb.raw), np.asarray(pa.raw), rtol=0, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(eb.raw), np.asarray(ea.raw), rtol=0, atol=1e-14)
+    assert not np.allclose(np.asarray(pa.raw), np.asarray(p0.raw))   # it trained
