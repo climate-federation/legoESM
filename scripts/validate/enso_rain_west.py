@@ -284,6 +284,12 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
 
     # ---- spin-up
     print("## spin-up, model Y: days 12-20 | 21-30")
+    s_ew = _bm(yd["psl"] * 1e-2, lat5, lon5, (-5, 5, 240, 280), ocean) - _bm(yd["psl"] * 1e-2, lat5, lon5, _WEST, ocean)
+    print(f"  SLP east-west {s_ew[:9].mean():8.3f} | {s_ew[9:].mean():8.3f} hPa")
+    for bn, b in (("135-140E", (-5, 5, 135, 140)), ("145-200E", (-5, 5, 145, 200))):
+        s = _bm(Y["pr"], lat5, lon5, b, ocean)
+        ex97 = np.mean([_bm(E[y]["pr"], lat5, lon5, b, ocean).mean() for y in yrs if y != 1997])
+        print(f"  rain {bn} {s[:9].mean():8.3f} | {s[9:].mean():8.3f}  (ERA5 w/o 1997 {ex97:.3f}) mm/day")
     for bn, b in (("Nino3.4", _NINO34), ("west", _WEST)):
         for k in ("pr", "cwv", "w500"):
             s = _bm(Y[k], lat5, lon5, b, ocean)
