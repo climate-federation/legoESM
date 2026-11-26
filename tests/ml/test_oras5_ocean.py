@@ -350,3 +350,96 @@ def test_restart_schedule_keeps_adam_moments_and_resets_the_lr_clock():
     assert int(sched(r)[0].count) == 0
     np.testing.assert_array_equal(np.asarray(adam(r)[0].mu.raw), np.asarray(adam(st)[0].mu.raw))
     assert int(adam(r)[0].count) == 4
+
+
+def _fields(rng, shape=(4, 6)):
+    return {k: jnp.asarray(rng.standard_normal(shape)) for k in O.FIELDS}
+
+
+def test_crps_loss_one_member_is_l1_loss():
+    """One member: the ensemble loss is exactly the deterministic L1 loss (shared units)."""
+    rng = np.random.default_rng(0)
+    p, t = _fields(rng), _fields(rng)
+    w = {k: jnp.asarray(rng.uniform(0.1, 1.0, (4, 6))) for k in O.FIELDS}
+    std = {k: 0.5 + i for i, k in enumerate(O.FIELDS)}
+    np.testing.assert_allclose(float(O.crps_loss([p], t, w, std)), float(O.l1_loss(p, t, w, std)),
+                               rtol=1e-14)
+
+
+def test_crps_loss_fair_estimator_matches_gaussian_crps():
+    """alpha = 1 (fair CRPS) on a large Gaussian ensemble -> the analytic Gaussian CRPS
+    sigma * (z (2 Phi(z) - 1) + 2 phi(z) - 1/sqrt(pi)), z = (y - mu) / sigma."""
+    from math import erf, exp, pi, sqrt
+    rng = np.random.default_rng(1)
+    mu, sigma, y, m, n = 0.3, 1.7, 1.1, 200, 20
+    ens = [{k: jnp.asarray(mu + sigma * rng.standard_normal((n, n))) for k in O.FIELDS}
+           for _ in range(m)]
+    t = {k: jnp.full((n, n), y) for k in O.FIELDS}
+    w = {k: jnp.ones((n, n)) for k in O.FIELDS}
+    std = {k: 1.0 for k in O.FIELDS}
+    z = (y - mu) / sigma
+    phi, Phi = exp(-z * z / 2) / sqrt(2 * pi), 0.5 * (1 + erf(z / sqrt(2)))
+    exact = sigma * (z * (2 * Phi - 1) + 2 * phi - 1 / sqrt(pi))
+    got = float(O.crps_loss(ens, t, w, std, alpha=1.0, demean_eta=False))
+    assert abs(got - exact) / exact < 0.01, (got, exact)
+
+
+def test_crps_loss_rewards_a_calibrated_spread():
+    """Truth drawn from N(0,1): an ensemble with spread 1 beats one with spread 0 (CRPS is proper)."""
+    rng = np.random.default_rng(2)
+    t = {k: jnp.asarray(rng.standard_normal((60, 60))) for k in O.FIELDS}
+    w = {k: jnp.ones((60, 60)) for k in O.FIELDS}
+    std = {k: 1.0 for k in O.FIELDS}
+    spread = lambda s: [{k: jnp.asarray(s * rng.standard_normal((60, 60))) for k in O.FIELDS}
+                        for _ in range(8)]
+    assert float(O.crps_loss(spread(1.0), t, w, std)) < float(O.crps_loss(spread(0.0), t, w, std))
+
+
+def test_window_stats_match_numpy():
+    rng = np.random.default_rng(3)
+    days = [_fields(rng) for _ in range(5)]
+    s1 = {k: sum(d[k] for d in days) for k in O.FIELDS}
+    s2 = {k: sum(d[k] ** 2 for d in days) for k in O.FIELDS}
+    m, v = O.window_stats(s1, s2, 5)
+    x = np.stack([np.asarray(d["S"]) for d in days])
+    np.testing.assert_allclose(np.asarray(m["S"]), x.mean(0), rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(v["S"]), x.var(0), rtol=1e-10, atol=1e-14)
+
+
+def test_curriculum_days_schedule():
+    st = [(2, 3), (5, 2), (10, 1)]
+    assert [O.curriculum_days(e, st) for e in range(6)] == [2, 2, 2, 5, 5, 10]
+    with pytest.raises(ValueError):
+        O.curriculum_days(6, st)
+
+
+def test_curriculum_and_stat_flags_parse(tmp_path):
+    a = T.parse_args(["--store", str(tmp_path), "--out", str(tmp_path), "--forcing", "bulk",
+                      "--curriculum", "2:4,5:4", "--stat-epochs", "3", "--stat-window-days", "20",
+                      "--stat-spinup-days", "40", "--stat-members", "4", "--stat-ic-noise-K", "1e-3"])
+    assert a.curriculum == "2:4,5:4" and a.stat_epochs == 3 and a.stat_window_days == 20
+    assert a.stat_spinup_days == 40 and a.stat_members == 4 and a.crps_alpha == 0.95
+
+
+def test_run_epochs_takes_per_epoch_samples_and_resumes_exactly(tmp_path):
+    """A per-epoch sample provider (curriculum) still resumes exactly from a checkpoint."""
+    import equinox as eqx
+    import jax
+    from legoesm.ml.training import TrainingConfig, create_optimizer
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    p0 = TrainableOceanParams.from_defaults(LATLON_DYNAMICS_TRAINABLE)
+    n = p0.raw.size
+    sets = {d: [jnp.linspace(-1.0, 1.0, n) * (k + 1) * d for k in range(3)] for d in (1, 2)}
+    prov = lambda ep: sets[O.curriculum_days(ep, [(1, 1), (2, 2)])]
+    vg = jax.jit(jax.value_and_grad(lambda p, x: jnp.sum((p.raw - x) ** 2)))
+    opt = create_optimizer(TrainingConfig(lr=1e-2, warmup_steps=2, total_steps=9, optimizer="adam",
+                                          grad_clip_norm=1.0))
+    pa, _, _ = T.run_epochs(vg, p0, p0, opt, opt.init(p0), prov, range(3), 0, 0.99)
+    T.run_epochs(vg, p0, p0, opt, opt.init(p0), prov, range(2), 0, 0.99,
+                 on_epoch=lambda ep, l, p, e, o: T.save_checkpoint(tmp_path / "c.pkl", ep, p, e, o, {}))
+    ck = T.load_checkpoint(tmp_path / "c.pkl")
+    p1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["raw"]))
+    e1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["ema_raw"]))
+    pb, _, _ = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), prov,
+                            range(ck["epoch"] + 1, 3), 0, 0.99)
+    np.testing.assert_allclose(np.asarray(pb.raw), np.asarray(pa.raw), rtol=0, atol=1e-14)

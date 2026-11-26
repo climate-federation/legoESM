@@ -267,6 +267,51 @@ def l1_loss(pred, target, w, std):
     return sum(m[k] / std[k] for k in FIELDS) / len(FIELDS)
 
 
+def _demean_eta(f, wk):
+    return f - jnp.sum(wk * f, axis=(-2, -1), keepdims=True) / jnp.sum(wk)
+
+
+def crps_loss(members, target, w, std, alpha=0.95, demean_eta=True):
+    """Almost-fair CRPS (AIFS-CRPS) of an ensemble, weighted and normalised as :func:`l1_loss`.
+
+    ``members``: list of FIELDS dicts (one per member); one member gives exactly
+    :func:`l1_loss`, so the deterministic and ensemble phases share units.  ``demean_eta``
+    False for fields that are not sea level itself (e.g. its window standard deviation)."""
+    from legoesm.ml.loss import almost_fair_crps
+    tot = 0.0
+    for k in FIELDS:
+        wk = w[k]
+        ens = jnp.stack([m[k] for m in members])
+        t = target[k]
+        if k == "eta" and demean_eta:
+            ens, t = _demean_eta(ens, wk), _demean_eta(t, wk)
+        tot = tot + jnp.sum(wk * almost_fair_crps(ens, t, alpha=alpha)) / jnp.sum(wk) / std[k]
+    return tot / len(FIELDS)
+
+
+def stats_fields(f, w_eta):
+    """Fields entering window statistics: sea level with its weighted mean removed (as the loss)."""
+    return dict(f, eta=_demean_eta(f["eta"], w_eta))
+
+
+def window_stats(s1, s2, n):
+    """Window mean and variance per cell from running sums ``s1`` = sum x and ``s2`` = sum x^2
+    over ``n`` days (FIELDS dicts).  Variance, not standard deviation: sqrt has an unbounded
+    derivative where a field barely varies over the window (deep cells)."""
+    mean = {k: s1[k] / n for k in FIELDS}
+    return mean, {k: s2[k] / n - mean[k] ** 2 for k in FIELDS}
+
+
+def curriculum_days(epoch, stages):
+    """Rollout length for ``epoch`` from ``stages`` = [(days, epochs), ...] in order."""
+    e = 0
+    for days, n in stages:
+        e += n
+        if epoch < e:
+            return days
+    raise ValueError(f"epoch {epoch} is past the curriculum's {e} epochs")
+
+
 def state_fields(state):
     return {"T": state.T.data, "S": state.S.data, "u": state.u.data, "v": state.v.data,
             "eta": state.eta.data}

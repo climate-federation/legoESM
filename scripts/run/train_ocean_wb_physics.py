@@ -71,6 +71,20 @@ def parse_args(argv=None):
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--ema-decay", type=float, default=0.99)
     p.add_argument("--dt", type=float, default=1800.0)
+    p.add_argument("--curriculum", type=str, default=None,
+                   help="deterministic rollout curriculum 'days:epochs,...' (replaces --days/--epochs "
+                        "for that phase), e.g. '2:4,5:4,10:4'")
+    p.add_argument("--stat-epochs", type=int, default=0,
+                   help="statistical-phase epochs after the deterministic ones: almost-fair CRPS of "
+                        "an IC-perturbed ensemble's window mean and variance against ORAS5's")
+    p.add_argument("--stat-spinup-days", type=int, default=0,
+                   help="days run without gradient before the statistics window")
+    p.add_argument("--stat-window-days", type=int, default=10,
+                   help="statistics window [days]; gradients flow through it")
+    p.add_argument("--stat-members", type=int, default=4)
+    p.add_argument("--stat-ic-noise-K", type=float, default=1e-3,
+                   help="white initial-temperature noise per member [K]")
+    p.add_argument("--crps-alpha", type=float, default=0.95)
     p.add_argument("--resume-history", type=Path, default=None,
                    help="continue from the last row (raw params + EMA) of a training_history.jsonl "
                         "written before checkpoints existed; fresh Adam moments, the schedule over "
@@ -438,8 +452,9 @@ def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay
     from legoesm.training.ema import ema_update
     for ep in epochs:
         losses = []
-        for i in np.random.default_rng(seed + 1 + ep).permutation(len(samples)):
-            loss, g = vg(params, samples[i])
+        ss = samples(ep) if callable(samples) else samples   # callable: curriculum / phases
+        for i in np.random.default_rng(seed + 1 + ep).permutation(len(ss)):
+            loss, g = vg(params, ss[i])
             if on_step is not None:
                 on_step(ep, len(losses), i, loss, g)
             if not (np.isfinite(float(loss)) and np.all(np.isfinite(np.asarray(g.raw)))):
@@ -520,11 +535,38 @@ def build_sample(O, store, date, days, wet3, um, vm, base, place):
     tgts, ws = [], []
     for k in range(1, days + 1):
         t, tv = O.day_to_fields(O.load_day(store, date + np.timedelta64(k, "D")), wet3, um, vm)
-        tgts.append({f: jnp.asarray(t[f]) for f in O.FIELDS})
-        ws.append(O.weights(base, {f: tv[f] & ic_val[f] for f in O.FIELDS}))
-    stack = lambda xs: {f: jnp.stack([x[f] for x in xs]) for f in O.FIELDS}
+        tgts.append({f: np.asarray(t[f]) for f in O.FIELDS})
+        ws.append({f: np.asarray(v) for f, v in
+                   O.weights(base, {f: tv[f] & ic_val[f] for f in O.FIELDS}).items()})
+    # host arrays: a curriculum's long rollouts would not fit on the device for every sample
+    stack = lambda xs: {f: np.stack([x[f] for x in xs]) for f in O.FIELDS}
     return ({"ic": {f: jnp.asarray(x_ic[f]) for f in O.FIELDS}, "tgt": stack(tgts),
              "w": stack(ws)}, ic, O.weights(base, ic_val))
+
+
+def build_stat_sample(O, store, date, spinup, window, wet3, um, vm, base, place):
+    """Statistical-phase sample: IC on ``date``; ORAS5 window mean and variance per cell over
+    days ``date + spinup + 1 .. + window`` (sea level with each day's weighted mean removed);
+    weights where ORAS5 is valid on the IC day and every window day."""
+    a0 = O.load_day(store, date)
+    ic, ic_val = O.day_to_fields(a0, wet3, um, vm)
+    ic["T"], ic["S"] = place(a0)
+    valid = dict(ic_val)
+    s1 = s2 = None
+    etas = []
+    for k in range(spinup + 1, spinup + window + 1):
+        t, tv = O.day_to_fields(O.load_day(store, date + np.timedelta64(k, "D")), wet3, um, vm)
+        valid = {f: valid[f] & tv[f] for f in O.FIELDS}
+        etas.append(t["eta"])
+        s1 = dict(t) if s1 is None else {f: s1[f] + t[f] for f in O.FIELDS}
+        s2 = {f: t[f] ** 2 for f in O.FIELDS} if s2 is None else {f: s2[f] + t[f] ** 2 for f in O.FIELDS}
+    w = {f: np.asarray(v) for f, v in O.weights(base, valid).items()}
+    etas = [np.asarray(O.stats_fields({"eta": e}, w["eta"])["eta"]) for e in etas]  # as the model side
+    s1["eta"], s2["eta"] = sum(etas), sum(e ** 2 for e in etas)
+    mean, var = O.window_stats(s1, s2, window)
+    return {"ic": {f: jnp.asarray(ic[f]) for f in O.FIELDS}, "w": w,
+            "tmean": {f: np.asarray(v) for f, v in mean.items()},
+            "tvar": {f: np.asarray(v) for f, v in var.items()}}
 
 
 def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place, lat_rad, lon_rad,
@@ -576,6 +618,11 @@ def main(argv=None):
     import optax
 
     label = "PLUMBING ONLY (unforced)" if a.forcing == "none" else a.forcing
+    stages = ([tuple(int(v) for v in st.split(":")) for st in a.curriculum.split(",")]
+              if a.curriculum else [(a.days, a.epochs)])
+    a.days, det_epochs = stages[0][0], sum(n for _, n in stages)
+    span = max([d for d, _ in stages] + ([a.stat_spinup_days + a.stat_window_days]
+                                        if a.stat_epochs else []))
     a.out.mkdir(parents=True, exist_ok=True)
     dz = write_dz_file(a.mesh_mask, a.dz_file)
     argv_omip = ["--grid", "latlon", "--resolution", "180x360", "--nlev", str(dz.size),
@@ -596,7 +643,7 @@ def main(argv=None):
     if os.environ.get("OWB_WOA_NC"):   # PROBE ONLY: setup T,S placed by the OMIP driver from this file
         argv_omip += ["--woa-init", "--woa-t", os.environ["OWB_WOA_NC"], "--woa-s", os.environ["OWB_WOA_NC"],
                       "--woa-t-var", "thetao", "--woa-s-var", "so"]
-    dates = sample_dates(a.first_year, a.last_year, a.days, a.n_samples, a.seed)
+    dates = sample_dates(a.first_year, a.last_year, span, a.n_samples, a.seed)
     cap, n_gap = O.depth_cap([O.load_day(a.store, d) for d in dates], dz)
     cap_file = a.dz_file.with_name("oras5_depth_cap.npy")
     np.save(cap_file, cap)
@@ -705,7 +752,7 @@ def main(argv=None):
         return jax.lax.scan(stp, c, None, length=spd)[0]
 
     def day_inputs(x):
-        return x["frc"] if a.forcing != "none" else jnp.zeros(a.days)
+        return x["frc"] if a.forcing != "none" else jnp.zeros(x["tgt"]["T"].shape[0])
 
     def loss_fn(params, x):
         cfg = params.to_latlon_config(base_cfg)
@@ -717,6 +764,41 @@ def main(argv=None):
 
         s = O.set_state_fields(state0, x["ic"])
         return jnp.mean(jax.lax.scan(day, s, (x["tgt"], x["w"], day_inputs(x)))[1])
+
+    def stat_loss_fn(params, x):
+        """Almost-fair CRPS of an IC-perturbed ensemble's window mean and variance vs ORAS5's;
+        the spin-up runs without gradient, the window with it."""
+        cfg = params.to_latlon_config(base_cfg)
+        S, W = a.stat_spinup_days, a.stat_window_days
+        frc = day_inputs_n(x, S + W)
+        means, vars_ = [], []
+        for m in range(a.stat_members):
+            noise = jax.random.normal(jax.random.fold_in(x["key"], m), wet3.shape) * a.stat_ic_noise_K
+            c = O.set_state_fields(state0, dict(x["ic"], T=x["ic"]["T"] + noise * jnp.asarray(wet3)))
+            if S:
+                c = jax.lax.stop_gradient(jax.lax.scan(
+                    lambda cc, f: (run_day(cc, cfg, f), None), c, jax.tree.map(lambda v: v[:S], frc))[0])
+
+            @jax.checkpoint
+            def day(carry, f):
+                cc, s1, s2 = carry
+                cc = run_day(cc, cfg, f)
+                q = O.stats_fields(O.state_fields(cc), x["w"]["eta"])
+                return (cc, {k: s1[k] + q[k] for k in O.FIELDS},
+                        {k: s2[k] + q[k] ** 2 for k in O.FIELDS}), None
+            z = {k: jnp.zeros_like(v) for k, v in O.state_fields(c).items()}
+            (_, s1, s2), _ = jax.lax.scan(day, (c, z, z), jax.tree.map(lambda v: v[S:], frc))
+            mean, var = O.window_stats(s1, s2, W)
+            means.append(mean); vars_.append(var)
+        std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
+        return 0.5 * (O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha)
+                      + O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False))
+
+    def day_inputs_n(x, n):
+        return x["frc"] if a.forcing != "none" else jnp.zeros(n)
+
+    def loss_any(params, x):   # the sample's keys pick the phase (static under jit)
+        return stat_loss_fn(params, x) if "tmean" in x else loss_fn(params, x)
 
     params = TrainableOceanParams.from_values(
         {n: float(base_cfg.flat_get(n)) for n in names(LATLON_DYNAMICS_TRAINABLE)},
@@ -731,7 +813,7 @@ def main(argv=None):
               f"{resume_row['params']}", flush=True)
 
     # gate: every trained knob carries a finite nonzero gradient on the samples (any sample)
-    vg = jax.jit(jax.value_and_grad(loss_fn))
+    vg = jax.jit(jax.value_and_grad(loss_any))
 
     @jax.jit
     def lead_mae(p_, x):
@@ -866,7 +948,7 @@ def main(argv=None):
     assert_no_inert_over(per)
     print(f"[{label}] GATE PASSED ({time.time() - t0:.0f} s)", flush=True)
 
-    steps = a.epochs * len(samples)
+    steps = (det_epochs + a.stat_epochs) * len(samples)
     opt = create_optimizer(TrainingConfig(lr=a.lr, warmup_steps=min(a.warmup, steps - 1),
                                           total_steps=steps, optimizer="adam",
                                           grad_clip_norm=1.0))
@@ -875,7 +957,10 @@ def main(argv=None):
         resume_row["ema_params"], LATLON_DYNAMICS_TRAINABLE)
     ck_meta = {"total_steps": steps, "warmup": a.warmup, "lr": a.lr, "seed": a.seed,
                "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn)}
-    end_epoch = ep0 + a.epochs
+    if a.curriculum or a.stat_epochs:
+        ck_meta.update(curriculum=stages, stat=[a.stat_epochs, a.stat_spinup_days, a.stat_window_days,
+                                                a.stat_members, a.stat_ic_noise_K, a.crps_alpha])
+    first_epoch, end_epoch = ep0, ep0 + det_epochs + a.stat_epochs
     if a.resume_checkpoint is not None:
         if a.resume_history is not None:
             raise SystemExit("--resume-checkpoint and --resume-history are exclusive")
@@ -887,6 +972,7 @@ def main(argv=None):
         ema = eqx.tree_at(lambda q: q.raw, ema, jnp.asarray(ck["ema_raw"]))
         opt_state = jax.tree.map(jnp.asarray, ck["opt_state"])
         ep0, end_epoch = ck["epoch"] + 1, ck["end_epoch"]
+        first_epoch = ck.get("first_epoch", first_epoch)
         print(f"[{label}] resumed exactly from {a.resume_checkpoint} after epoch {ck['epoch']}",
               flush=True)
     if a.continue_checkpoint is not None:
@@ -901,7 +987,7 @@ def main(argv=None):
         ema = eqx.tree_at(lambda q: q.raw, ema, jnp.asarray(ck["ema_raw"]))
         opt_state = restart_schedule(jax.tree.map(jnp.asarray, ck["opt_state"]))
         ep0 = ck["epoch"] + 1
-        end_epoch = ep0 + a.epochs
+        first_epoch, end_epoch = ep0, ep0 + det_epochs + a.stat_epochs
         print(f"[{label}] continued from {a.continue_checkpoint} after epoch {ck['epoch']}: Adam "
               f"moments kept, new schedule over {a.epochs} epochs", flush=True)
     hist_path = a.out / "training_history.jsonl"
@@ -935,10 +1021,37 @@ def main(argv=None):
         with open(hist_path, "a") as fh:
             fh.write(json.dumps(row) + "\n")
         save_checkpoint(a.out / "checkpoint.pkl", ep, p_, e_, o_,
-                        {**ck_meta, "end_epoch": end_epoch})
+                        {**ck_meta, "end_epoch": end_epoch, "first_epoch": first_epoch})
         print(f"[{label}] epoch {ep} mean loss {mean_loss:.6f} (checkpoint saved)", flush=True)
 
-    params, ema, opt_state = run_epochs(vg, params, ema, opt, opt_state, samples,
+    cache = {}
+
+    def samples_for(ep):
+        """This epoch's samples: the curriculum stage's rollout length, then the statistical
+        phase; built once per stage (the previous stage's are dropped)."""
+        r = ep - first_epoch
+        key = ("stat",) if r >= det_epochs else ("det", O.curriculum_days(r, stages))
+        if key not in cache:
+            cache.clear()
+            if key[0] == "det" and key[1] == a.days:
+                cache[key] = samples
+            elif key[0] == "det":
+                cache[key] = [dict(build_sample(O, a.store, d, key[1], wet3, um, vm, base, place)[0],
+                                   std=x["std"], **({"frc": forcing_arrays(a, d, key[1], lat_rad, lon_rad)}
+                                                    if a.forcing != "none" else {}))
+                              for d, x in zip(dates, samples)]
+            else:
+                n = a.stat_spinup_days + a.stat_window_days
+                cache[key] = [dict(build_stat_sample(O, a.store, d, a.stat_spinup_days,
+                                                     a.stat_window_days, wet3, um, vm, base, place),
+                                   std=x["std"], key=jax.random.PRNGKey(a.seed * 1000 + j),
+                                   **({"frc": forcing_arrays(a, d, n, lat_rad, lon_rad)}
+                                      if a.forcing != "none" else {}))
+                              for j, (d, x) in enumerate(zip(dates, samples))]
+            print(f"[{label}] epoch {ep}: samples {key}", flush=True)
+        return cache[key]
+
+    params, ema, opt_state = run_epochs(vg, params, ema, opt, opt_state, samples_for,
                                         range(ep0, end_epoch), a.seed, a.ema_decay, on_step, on_epoch)
     # D20 DIAGNOSTIC (not in the loss): ORAS5 vs model, same isotherm_depth on both, scored where
     # ORAS5 crosses 20 C; EMA parameters, every sample and lead day.
