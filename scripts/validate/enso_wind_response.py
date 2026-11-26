@@ -174,7 +174,8 @@ def cmor(x_run, y_run, era5_dir):
     eclim = {k: np.mean([_era5_5deg(e[yy][0][k], elat, elon, lat, lon) for yy in _REF_YEARS], 0)
              for k in ("psl", "pr", "u10")}
     print(f"  ERA5 clim rain 145-200E {_boxmean(eclim['pr'], lat, lon, rb).mean():.3f} mm/day; "
-          f"centroid {centroid(eclim['pr']).mean():.2f} deg E (same cells, model units mm/day)")
+          f"centroid {np.mean([centroid(_era5_5deg(e[yy][0]['pr'], elat, elon, lat, lon)).mean() for yy in _REF_YEARS]):.2f} "
+          f"deg E (per year-day, then averaged; same cells)")
     ew = lambda a, b1, b2: float(np.mean(_boxmean(a, lat, lon, b1) - _boxmean(a, lat, lon, b2)))  # noqa: E731
     E, W = (-5, 5, 240, 280), (-5, 5, 120, 160)
     print(f"  mean state, Y vs ERA5 clim: Nino3.4 pr {_boxmean(y['pr'] * 86400, lat, lon).mean():.2f} "
