@@ -163,37 +163,48 @@ def report(*npz):
 # ------------------------------------------------------------ ERA5 columns
 # Same ZM call on ERA5 normal-December columns (same calendar days, 00 UTC), to
 # separate "model state less unstable than ERA5" from "ZM too stingy at a given
-# state".  ERA5: WB2 1.5 deg conservative, 13 pressure levels.
-_PLEV_HPA = (50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000)
-_ERA5_ZM = "era5_dec{y}_zm00.npz"
-_ERA5_BOX = dict(latitude=slice(-12.01, 12.01), longitude=slice(124.99, 210.01))
-_P_SPLIT_PA = float(os.environ.get("ZM_P_SPLIT_HPA", "850")) * 100.0  # boundary layer = p >= split
+# state".  Two ERA5 sources (``ZM_ERA5_SET``): "wb13" = WB2 1.5 deg conservative,
+# 13 pressure levels; "arco37" = ARCO 0.25 deg, 37 levels (cross-check, denser
+# boundary layer).  Files keep ascending latitude.
+_ERA5_SETS = {
+    "wb13": ("gs://weatherbench2/datasets/era5/"
+             "1959-2023_01_10-6h-240x121_equiangular_with_poles_conservative.zarr",
+             "era5_dec{y}_zm00.npz"),
+    "arco37": ("gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3",
+               "era5_dec{y}_zm00_arco37.npz"),
+}
+_ERA5_SET = os.environ.get("ZM_ERA5_SET", "wb13")
+_ERA5_BOX = ((-12.01, 12.01), (124.99, 210.01))
+_P_SPLIT_PA = 85000.0          # sensitivity split; primary = the column's model PBL top
 
 
 def fetch_era5(era5_dir):
-    """T, q (13 levels), surface pressure, boundary-layer height; Dec 21-30 00 UTC, 1991-2000."""
+    """T, q (all levels), surface pressure, boundary-layer height; Dec 21-30 00 UTC, 1991-2000."""
     import gcsfs
     import pandas as pd
     import xarray as xr
-    import enso_bulk_flux_anomaly as e
-    ds = xr.open_zarr(gcsfs.GCSFileSystem(token="anon").get_mapper(e._WB2), chunks=None)
+    store, pat = _ERA5_SETS[_ERA5_SET]
+    ds = xr.open_zarr(gcsfs.GCSFileSystem(token="anon").get_mapper(store), chunks=None)
+    lat = ds.latitude.values
+    la = (lat >= _ERA5_BOX[0][0]) & (lat <= _ERA5_BOX[0][1])
+    lo = (ds.longitude.values >= _ERA5_BOX[1][0]) & (ds.longitude.values <= _ERA5_BOX[1][1])
     nbytes = 0
     for y in range(1991, 2001):
-        f = os.path.join(era5_dir, _ERA5_ZM.format(y=y))
+        f = os.path.join(era5_dir, pat.format(y=y))
         if not os.path.exists(f):
             t = pd.date_range(f"{y}-12-21 00:00", f"{y}-12-30 00:00", freq="1D")
-            b = ds.sel(time=t).sel(**_ERA5_BOX)
-            plev = b["temperature"].sel(level=list(_PLEV_HPA))
-            assert list(plev.level.values) == list(_PLEV_HPA)
-            out = {k: b[v].sel(level=list(_PLEV_HPA)).transpose("time", "level", "latitude", "longitude").values
+            b = ds.sel(time=t).isel(latitude=np.flatnonzero(la), longitude=np.flatnonzero(lo))
+            b = b.sortby("latitude").sortby("level")
+            out = {k: b[v].transpose("time", "level", "latitude", "longitude").values
                    for k, v in (("T", "temperature"), ("q", "specific_humidity"))}
             out.update({k: b[v].transpose("time", "latitude", "longitude").values
                         for k, v in (("ps", "surface_pressure"), ("blh", "boundary_layer_height"))})
-            np.savez(f, time=t.values.astype("datetime64[s]").astype(np.int64), src=e._WB2,
-                     level=np.asarray(_PLEV_HPA), lat=b.latitude.values, lon=b.longitude.values, **out)
+            assert all(np.isfinite(v).all() for v in out.values()), y
+            np.savez(f, time=t.values.astype("datetime64[s]").astype(np.int64), src=store,
+                     level=b.level.values.astype(float), lat=b.latitude.values, lon=b.longitude.values, **out)
             print(f"# saved {f}", flush=True)
         nbytes += os.path.getsize(f)
-    print(f"# ERA5 ZM inputs on disk: {nbytes / 1e6:.1f} MB")
+    print(f"# ERA5 ZM inputs ({_ERA5_SET}) on disk: {nbytes / 1e6:.1f} MB")
 
 
 def _col_weights(clat, clon, elat, elon):
@@ -207,20 +218,20 @@ def _col_weights(clat, clon, elat, elon):
     return W / np.where(W.sum(1, keepdims=True) > 0, W.sum(1, keepdims=True), 1.0)
 
 
-def _to_model_levels(fp, ps, sig):
+def _to_model_levels(fp, ps, sig, plev_hpa):
     """pressure levels (ascending) -> model full levels, the ERA5 IC builder's
     log-p interpolation (hold constant outside the source range)."""
     import jax.numpy as jnp
     from legoesm.training.vertical_interp import interp_pressure_to_sigma
     ps = jnp.asarray(ps)
     pf = sig.pressure_at_full(ps)
-    return np.asarray(interp_pressure_to_sigma(jnp.asarray(fp), jnp.asarray(_PLEV_HPA, float) * 100.0,
+    return np.asarray(interp_pressure_to_sigma(jnp.asarray(fp), jnp.asarray(plev_hpa) * 100.0,
                                                ps, None, p_full=pf))
 
 
-def _to_plev(f, p_full):
-    """model full levels -> the 13 ERA5 levels (log-p, hold constant outside), per column."""
-    lp, lq = np.log(p_full), np.log(np.asarray(_PLEV_HPA, float) * 100.0)
+def _to_plev(f, p_full, plev_hpa):
+    """model full levels -> the ERA5 levels (log-p, hold constant outside), per column."""
+    lp, lq = np.log(p_full), np.log(np.asarray(plev_hpa) * 100.0)
     return np.stack([np.interp(lq, lp[i], f[i]) for i in range(f.shape[0])])
 
 
@@ -232,13 +243,15 @@ def era5(run_dir, land_mask, era5_dir, out):
     from enso_model_flux_inputs import _col_model
     from legoesm import constants
     from legoesm.atmosphere.physics.convection.integration import _convective_surface_precip
+    from legoesm.atmosphere.physics.convection.mass_flux import compute_column_geometry
     from legoesm.atmosphere.physics.convection.zhang_mcfarlane import zhang_mcfarlane_convection
     from legoesm.grids.topography import load_land_fraction, snap_land_fraction_roundoff
     zm_jit = jax.jit(zhang_mcfarlane_convection, static_argnums=(7, 8))
     cfg, c = _zm_config(run_dir)
     dt_phys = float(c["dycore"]["dt"]) * int(c["physics_update_steps"])
-    E = {y: np.load(os.path.join(era5_dir, _ERA5_ZM.format(y=y))) for y in range(1991, 2001)}
-    elat, elon = E[1991]["lat"], E[1991]["lon"]
+    E = {y: np.load(os.path.join(era5_dir, _ERA5_SETS[_ERA5_SET][1].format(y=y))) for y in range(1991, 2001)}
+    elat, elon, plev = E[1991]["lat"], E[1991]["lon"], E[1991]["level"]
+    assert (np.diff(plev) > 0).all()
     assert elat[0] < elat[-1], "ERA5 latitude must ascend"
     col = sel = W = None
     rec = {}
@@ -273,60 +286,71 @@ def era5(run_dir, land_mask, era5_dir, out):
         ps, T, q = ck["p_s"][sel], ck["T"][sel], ck["trc_q_v"][sel]
         pblh = ck["physstate_pblh"][sel]
         pf = np.asarray(sig.pressure_at_full(jnp.asarray(ps)))
+        ph = np.asarray(sig.pressure_at_half(jnp.asarray(ps)))
         put("model", *zm(T, q, ps, pblh))
-        # instrument: model columns through the ERA5 path (13 levels, IC interpolation)
-        Tm, qm = (_to_model_levels(_to_plev(f, pf), ps, sig) for f in (T, q))
-        put("model_13lev", *zm(Tm, qm, ps, pblh))
+        # instrument: model columns through the ERA5 path (same levels, IC interpolation)
+        Tm, qm = (_to_model_levels(_to_plev(f, pf, plev), ps, sig, plev) for f in (T, q))
+        # boundary layer: levels whose mid-point lies below the column's model PBL top
+        z = np.asarray(compute_column_geometry(jnp.asarray(T), jnp.asarray(pf), jnp.asarray(ph),
+                                               q_v=jnp.asarray(q))[2])
+        splits = {"pbl": z <= pblh[:, None], "850": pf >= _P_SPLIT_PA}
+        put("model_lev", *zm(Tm, qm, ps, pblh))
         # ERA5, same calendar day, each year; columns from 1.5 deg by area overlap
         i = d - DAYS[0]
         for y, e in E.items():
             flat2 = lambda a: a.reshape(a.shape[:-2] + (-1,))  # noqa: E731
             eps, eblh = flat2(e["ps"][i]) @ W.T, flat2(e["blh"][i]) @ W.T
             eT, eq = ((flat2(e[k][i]) @ W.T).T for k in ("T", "q"))   # (ncol, 13 levels)
-            Te, qe = _to_model_levels(eT, eps, sig), _to_model_levels(eq, eps, sig)
+            Te, qe = _to_model_levels(eT, eps, sig, plev), _to_model_levels(eq, eps, sig, plev)
             put(f"era5_{y}", *zm(Te, qe, eps, pblh))
             put(f"era5blh_{y}", *zm(Te, qe, eps, eblh))
             # swaps on the MODEL surface pressure (both profiles on the same levels)
-            Tx, qx = _to_model_levels(eT, ps, sig), _to_model_levels(eq, ps, sig)
-            bl = pf >= _P_SPLIT_PA
+            Tx, qx = _to_model_levels(eT, ps, sig, plev), _to_model_levels(eq, ps, sig, plev)
             put(f"era5ps_{y}", *zm(Tx, qx, ps, pblh))
-            for nm, TT, qq in (("Tall", Tx, qm), ("qall", Tm, qx),
-                               ("Tbl", np.where(bl, Tx, Tm), qm), ("qbl", Tm, np.where(bl, qx, qm)),
-                               ("Tft", np.where(bl, Tm, Tx), qm), ("qft", Tm, np.where(bl, qm, qx))):
-                put(f"swap_{nm}_{y}", *zm(TT, qq, ps, pblh))
+            put(f"swap_Tall_{y}", *zm(Tx, qm, ps, pblh))
+            put(f"swap_qall_{y}", *zm(Tm, qx, ps, pblh))
+            for sn, bl in splits.items():
+                for nm, TT, qq in (("Tbl", np.where(bl, Tx, Tm), qm), ("qbl", Tm, np.where(bl, qx, qm)),
+                                   ("Tft", np.where(bl, Tm, Tx), qm), ("qft", Tm, np.where(bl, qm, qx))):
+                    put(f"swap_{nm}{sn}_{y}", *zm(TT, qq, ps, pblh))
         print(f"  day {d} done", flush=True)
     flat = {f"{a}__{k}": np.asarray(v) for a, r in rec.items() for k, v in r.items()}
     np.savez(out, lat=lat[sel], lon=lon[sel], land=lf, elat=elat, elon=elon, days=np.asarray(list(DAYS)),
-             p_split=_P_SPLIT_PA, git_sha=str(ck["_git_sha"]), **flat)
+             p_split=_P_SPLIT_PA, era5_set=_ERA5_SET, plev=plev, git_sha=str(ck["_git_sha"]), **flat)
     print(f"saved {out}")
 
 
 def era5_report(npz):
+    """box means: dilute CAPE, P(CAPE > capelmt), mean closure excess max(CAPE - capelmt, 0),
+    one-call ZM rain (zero cloud fraction).  ERA5 rows: mean over years (1997 excluded;
+    included in brackets) and the spread of the per-year box means."""
     z = np.load(npz)
     lat, lon, ocean = z["lat"], z["lon"], z["land"] == 0.0
+    cl = 70.0
     yrs_ex = [y for y in range(1991, 2001) if y != 1997]
-    print(f"# {npz} sha {z['git_sha']} days {z['days'][0]}..{z['days'][-1]} (Dec 21-30, 00 UTC); "
-          f"BL/FT split {z['p_split'] / 100:.0f} hPa; ERA5 ref = 1991-2000 excl. 1997 (incl. in brackets)")
-    boxes = {"west 135-140E": _BOXES["west 135-140E"], "east 145-170E": _BOXES["east 145-170E"],
-             "east 170-200E": _BOXES["east 170-200E"]}
-    names = ["model", "model_13lev"] + ["era5", "era5blh", "era5ps"] \
-        + [f"swap_{n}" for n in ("Tall", "qall", "Tbl", "qbl", "Tft", "qft")]
+    print(f"# {npz} ({z['era5_set']}, {len(z['plev'])} levels) sha {z['git_sha']} days "
+          f"{z['days'][0]}..{z['days'][-1]} (Dec 21-30, 00 UTC); splits: model PBL top, "
+          f"{z['p_split'] / 100:.0f} hPa; ERA5 ref = 1991-2000 excl. 1997 [incl.]; cloud fraction 0")
+    boxes = {k: _BOXES[k] for k in ("west 135-140E", "east 145-170E", "east 170-200E")}
+    sw = [f"swap_{n}" for n in ("Tall", "qall")] + [f"swap_{n}{s}" for s in ("pbl", "850")
+                                                    for n in ("Tbl", "qbl", "Tft", "qft")]
     for bn, b in boxes.items():
         m = (lat >= b[0]) & (lat <= b[1]) & (lon >= b[2]) & (lon <= b[3]) & ocean
         # every box column's cell (C24, ~4 deg) lies wholly inside the fetched ERA5 box
         assert m.any() and (np.abs(lat[m]) <= z["elat"].max() - 5).all() \
             and (lon[m] >= z["elon"].min() + 5).all() and (lon[m] <= z["elon"].max() - 5).all(), bn
-        print(f"## {bn}: {int(m.sum())} ocean columns")
-        for n in names:
-            if n.startswith("model"):
-                cp, pr = z[f"{n}__cape"][:, m], z[f"{n}__prc"][:, m]
-                print(f"  {n:14s} CAPE {cp.mean():7.1f}  ZM rain {pr.mean():6.2f} mm/day")
-                continue
-            def mean(k, ys):
-                return np.mean([z[f"{n}_{y}__{k}"][:, m].mean() for y in ys])
-            ys_sd = np.std([z[f"{n}_{y}__cape"][:, m].mean() for y in yrs_ex])
-            print(f"  {n:14s} CAPE {mean('cape', yrs_ex):7.1f} [{mean('cape', range(1991, 2001)):7.1f}]"
-                  f" (yr sd {ys_sd:5.1f})  ZM rain {mean('prc', yrs_ex):6.2f} [{mean('prc', range(1991, 2001)):6.2f}]")
+        print(f"## {bn}: {int(m.sum())} ocean columns x {len(z['days'])} days")
+        print(f"  {'row':16s} {'CAPE':>7s} {'P>70':>5s} {'excess':>7s} {'ZM rain':>7s}")
+
+        def stats(c, p):
+            return c.mean(), (c > cl).mean(), np.maximum(c - cl, 0).mean(), p.mean()
+        for n in ("model", "model_lev"):
+            print(f"  {n:16s} " + " ".join(f"{v:7.2f}" for v in stats(z[f"{n}__cape"][:, m], z[f"{n}__prc"][:, m])))
+        for n in ["era5", "era5blh", "era5ps"] + sw:
+            ex = np.array([stats(z[f"{n}_{y}__cape"][:, m], z[f"{n}_{y}__prc"][:, m]) for y in yrs_ex])
+            inc = np.array([stats(z[f"{n}_{y}__cape"][:, m], z[f"{n}_{y}__prc"][:, m]) for y in range(1991, 2001)])
+            print(f"  {n:16s} " + " ".join(f"{v:7.2f}" for v in ex.mean(0))
+                  + f"  [CAPE {inc.mean(0)[0]:6.1f}]  yr sd CAPE {ex[:, 0].std():5.1f}")
 
 
 if __name__ == "__main__":
