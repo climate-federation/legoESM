@@ -276,6 +276,7 @@ def era5(era5_dir):
         assert np.array_equal(t[ks[yy]], want), (yy, t[ks[yy]])
     assert len({tuple(np.flatnonzero(v)) for v in ks.values()}) == 1, "stamp layout differs"
     k = ks[1997]
+    ref = list(e._REF_YEARS)
     ocean = st["lsm"] < 0.5
     la, lo = np.meshgrid(lat, lon, indexing="ij")
     w = np.where(ocean & (la >= _NINO34[0]) & (la <= _NINO34[1]) & (lo >= _NINO34[2])
@@ -299,11 +300,11 @@ def era5(era5_dir):
     # SE from the daily anomaly series (same N_eff method as the model), not across years
     pm = lambda series: "{:7.2f}+-{:4.2f}".format(*_se_neff(series)[:2])  # noqa: E731
     obs = np.mean([bm(-d[1997]["mean_surface_latent_heat_flux"][k])
-                   - bm(-d[yy]["mean_surface_latent_heat_flux"][k]) for yy in yrs], 0)
-    print(f"ERA5 00 UTC Dec 12-31 (1997 minus 1991..2000 mean): ERA5 own LHF anom {pm(obs)} W/m2")
+                   - bm(-d[yy]["mean_surface_latent_heat_flux"][k]) for yy in ref], 0)
+    print(f"ERA5 00 UTC Dec 12-31 (1997 minus mean of {ref}): ERA5 own LHF anom {pm(obs)} W/m2")
     for groups in (("wind", "sst", "air"), ("wind", "sea-air")):
         per = []
-        for yy in yrs:
+        for yy in ref:
             pick = lambda S, g: 1997 if g in S else yy  # noqa: E731
             if len(groups) == 3:
                 f = lambda S: run(pick(S, "wind"), pick(S, "sst"), pick(S, "air"))  # noqa: E731
@@ -313,16 +314,16 @@ def era5(era5_dir):
         tot = np.mean([p[1] for p in per], 0)
         txt = " ".join(f"{g} {pm(np.mean([p[0][g] for p in per], 0))}" for g in groups)
         print(f"ERA5 law anom {pm(tot)} | Shapley {txt} W/m2")
-    clim = lambda key: np.mean([d[yy][key][k].mean(0) for yy in yrs], 0)  # noqa: E731
+    clim = lambda key: np.mean([d[yy][key][k].mean(0) for yy in ref], 0)  # noqa: E731
     sp = lambda yy: np.hypot(d[yy]["10m_u_component_of_wind"][k],  # noqa: E731
                              d[yy]["10m_v_component_of_wind"][k]).mean(0)
     q2 = lambda yy: saturation_specific_humidity(d[yy]["2m_dewpoint_temperature"][k],  # noqa: E731
                                                  d[yy]["surface_pressure"][k]).mean(0)
     an = lambda key: float(bm(d[1997][key][k].mean(0) - clim(key)))  # noqa: E731
     print(f"ERA5 anoms: SST {an('sea_surface_temperature'):6.3f} K  |U10| "
-          f"{float(bm(sp(1997) - np.mean([sp(yy) for yy in yrs], 0))):6.3f} m/s  u10 "
+          f"{float(bm(sp(1997) - np.mean([sp(yy) for yy in ref], 0))):6.3f} m/s  u10 "
           f"{an('10m_u_component_of_wind'):6.3f}  q2 "
-          f"{1e3 * float(bm(q2(1997) - np.mean([q2(yy) for yy in yrs], 0))):6.3f} g/kg  T2 "
+          f"{1e3 * float(bm(q2(1997) - np.mean([q2(yy) for yy in ref], 0))):6.3f} g/kg  T2 "
           f"{an('2m_temperature'):6.3f} K")
 
 

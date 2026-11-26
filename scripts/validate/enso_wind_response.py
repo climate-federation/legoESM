@@ -112,7 +112,8 @@ def _boxmean(a, lat, lon, box=_NINO34):
 def cmor(x_run, y_run, era5_dir):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from enso_model_flux_inputs import _se_neff
-    from enso_bulk_flux_anomaly import _YEARS
+    from enso_bulk_flux_anomaly import _REF_YEARS, _YEARS
+    print(f"# ERA5 reference years {list(_REF_YEARS)}")
     x, lat, lon, fx = _cmor_daily(x_run)
     y, lat2, lon2, fy = _cmor_daily(y_run)
     assert np.array_equal(lat, lat2) and np.array_equal(lon, lon2)
@@ -136,7 +137,7 @@ def cmor(x_run, y_run, era5_dir):
     era = {}
     for k in ("psl", "pr", "u10", "sst"):
         f97 = _era5_5deg(e[1997][0][k], elat, elon, lat, lon)
-        clim = np.mean([_era5_5deg(e[yy][0][k], elat, elon, lat, lon) for yy in _YEARS], 0)
+        clim = np.mean([_era5_5deg(e[yy][0][k], elat, elon, lat, lon) for yy in _REF_YEARS], 0)
         era[k] = (f97 - clim)[sl] * (1e-2 if k == "psl" else 1.0)
     for k, u in (("psl", "hPa"), ("pr", "mm/day"), ("u10", "m/s"), ("sst", "K")):
         print(f"  ERA5  Nino3.4 {k:6s} anom 1997-clim {pm(_boxmean(era[k], lat, lon))} {u}")
@@ -157,7 +158,7 @@ def cmor(x_run, y_run, era5_dir):
         print(f"  {lon[j]:5.1f} {f(an['psl']):9.3f} {f(era['psl']):9.3f} {f(an['pr']):9.3f} "
               f"{f(era['pr']):8.3f} {f(an['ua850']):11.3f} {f(era['u10']):9.3f}")
     # mean state: arm Y (normal-December SST) vs the ERA5 1991-2000 December mean
-    eclim = {k: np.mean([_era5_5deg(e[yy][0][k], elat, elon, lat, lon) for yy in _YEARS], 0)
+    eclim = {k: np.mean([_era5_5deg(e[yy][0][k], elat, elon, lat, lon) for yy in _REF_YEARS], 0)
              for k in ("psl", "pr", "u10")}
     ew = lambda a, b1, b2: float(np.mean(_boxmean(a, lat, lon, b1) - _boxmean(a, lat, lon, b2)))  # noqa: E731
     E, W = (-5, 5, 240, 280), (-5, 5, 120, 160)
@@ -425,9 +426,10 @@ def era5prof(era5_dir):
         for i, lev in enumerate(_LEVELS):
             rec[f"u{lev}"] = bm(g["u"][:, i])
         out[y] = rec
-    print("# ERA5 Nino3.4 ocean, 00 UTC Dec 12-31: clim 1991-2000 | 1997 | anomaly (+- 1 SE daily N_eff)")
+    print(f"# ERA5 ref {list(e._REF_YEARS)}")
+    print("# ERA5 Nino3.4 ocean, 00 UTC Dec 12-31: clim | 1997 | anomaly (+- 1 SE daily N_eff)")
     for key in ["taux", "u10"] + [f"u{lev}" for lev in _LEVELS]:
-        clim = np.mean([out[y][key] for y in e._YEARS], 0)
+        clim = np.mean([out[y][key] for y in e._REF_YEARS], 0)
         mu, se, _ = _se_neff(out[1997][key] - clim)
         print(f"  {key:6s} {clim.mean():9.4f} {out[1997][key].mean():9.4f} {mu:9.4f} +- {se:6.4f}"
               + ("  Pa (on atmosphere, law at 10 m)" if key == "taux" else "  m/s"))

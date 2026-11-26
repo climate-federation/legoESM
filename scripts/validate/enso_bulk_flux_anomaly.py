@@ -49,6 +49,8 @@ _WB2_1H = _WB2.replace("-6h-", "-1h-")
 _HOURLY = ["2m_dewpoint_temperature", "sea_surface_temperature"]  # override the 6h store's
 _ALIGN_TOL_K = 1e-3
 _YEARS = range(1991, 2001)
+# climatology years; ENSO_REF_EXCLUDE="1997" drops the target year from the reference mean
+_REF_YEARS = [y for y in _YEARS if str(y) not in os.environ.get("ENSO_REF_EXCLUDE", "").split(",")]
 _BOX = dict(latitude=slice(-30.01, 30.01), longitude=slice(119.99, 280.0))  # float32 grid
 _NINO34 = (-5.0, 5.0, 190.0, 240.0)
 _MAX_BYTES = 1_000_000_000  # user cap on the login-node transfer
