@@ -175,7 +175,7 @@ def cmor(x_run, y_run, era5_dir):
              for k in ("psl", "pr", "u10")}
     print(f"  ERA5 clim rain 145-200E {_boxmean(eclim['pr'], lat, lon, rb).mean():.3f} mm/day; "
           f"centroid {centroid(eclim['pr']).mean():.2f} deg E (same cells, model units mm/day)")
-    ew = lambda a, b1, b2:float(np.mean(_boxmean(a, lat, lon, b1) - _boxmean(a, lat, lon, b2)))  # noqa: E731
+    ew = lambda a, b1, b2: float(np.mean(_boxmean(a, lat, lon, b1) - _boxmean(a, lat, lon, b2)))  # noqa: E731
     E, W = (-5, 5, 240, 280), (-5, 5, 120, 160)
     print(f"  mean state, Y vs ERA5 clim: Nino3.4 pr {_boxmean(y['pr'] * 86400, lat, lon).mean():.2f} "
           f"vs {_boxmean(eclim['pr'], lat, lon).mean():.2f} mm/day; SLP east(240-280E)-west(120-160E) "
