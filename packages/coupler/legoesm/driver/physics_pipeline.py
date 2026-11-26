@@ -5076,6 +5076,18 @@ def apply_surface_flux_config(tc, config):
     }
     lyw = {k: v for k, v in lyw.items() if v != SURFACE_FLUX_WIDTH_DEFAULTS[k]}
 
+    # Diagnostic open-ocean sensible/latent exchange multiplier (1.0 = off).
+    # Honoured only by the MPAS turbulence's ice/open-water split, which
+    # refuses it on every other branch; a non-MPAS lane would drop it, so it
+    # is refused here instead.
+    oxs = float(getattr(config, "surface_ocean_exchange_scale", 1.0))
+    if oxs != 1.0 and not (_is_mpas_grid(config)
+                           or bool(getattr(config, "column_loop_lane", False))):
+        raise ValueError(
+            "surface_ocean_exchange_scale is honoured only on the MPAS "
+            "turbulence lane (ice/open-water split with the land's own "
+            f"fluxes); got {oxs!r} on grid "
+            f"{getattr(getattr(config, 'grid', None), 'grid_type', '?')!r}")
     _qsal_req = getattr(config, "surface_ocean_q_sfc_saline", None)
     # None = "on wherever the lane can honour it".  CAPABILITY, not grid: the
     # sea-water surface humidity needs a path that separates the ocean from
@@ -5104,7 +5116,7 @@ def apply_surface_flux_config(tc, config):
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw):
+            and not qsal and not lyw and oxs == 1.0):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5137,8 +5149,14 @@ def apply_surface_flux_config(tc, config):
     tc = materialize_sub_config(tc)
     sub = getattr(tc, tc.scheme, None)  # e.g. tc.louis; "none" => None, safe
     if sub is None or getattr(sub, "surface", None) is None:
+        if oxs != 1.0:
+            raise ValueError(
+                "surface_ocean_exchange_scale needs a turbulence scheme with a "
+                f"surface layer; turbulence={tc.scheme!r} has none.")
         return tc
     surf = sub.surface
+    if oxs != 1.0:
+        surf = surf._replace(ocean_exchange_scale=oxs)
     if sbs != "constant":
         surf = surf._replace(bulk_scheme=sbs)
     if gzi is not None:

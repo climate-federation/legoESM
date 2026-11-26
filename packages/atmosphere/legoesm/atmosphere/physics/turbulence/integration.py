@@ -1334,6 +1334,16 @@ def _make_mpas_turbulence(
         _surface_flux = None
         _ow_flux = None
         _ice_flux = None
+        # Diagnostic open-ocean sensible/latent exchange multiplier
+        # (SurfaceLayerConfig.ocean_exchange_scale; static, 1.0 = off).
+        # Applied on the open-water tile of the ice/open-water split below,
+        # the only place the ocean part is separated from land and ice; every
+        # other branch refuses a non-default value after this block.
+        # A concrete Python 1.0 keeps the multiply out of the trace; any
+        # other value (including a traced one, for a gradient check) applies.
+        _oxs = getattr(_surf, "ocean_exchange_scale", 1.0)
+        _oxs_on = not (isinstance(_oxs, (int, float)) and _oxs == 1.0)
+        _oxs_applied = False
         if _shf_land is not None or _lhf_only:
             if f_land is None:
                 raise ValueError(
@@ -1454,6 +1464,15 @@ def _make_mpas_turbulence(
                     _q_wat_t = _q_bulk + (_q_non_land(_T_wat_t) - _q_anc)
                 _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i = _bulk(_T_ice_t, _q_ice_t)
                 _tx_w, _ty_w, _sh_w, _lh_w, _us_w = _bulk(_T_wat_t, _q_wat_t)
+                if _oxs_on:
+                    # Open-water sensible and latent heat only (positive
+                    # UPWARD; a positive factor keeps the sign).  Stress and
+                    # u* untouched; the water flux follows below as
+                    # _lh_w / L(T_water), so evaporation and latent heat
+                    # stay each other's exact inverse.
+                    _sh_w = _oxs * _sh_w
+                    _lh_w = _oxs * _lh_w
+                    _oxs_applied = True
                 _mix = lambda _i, _w: _sic_c * _i + (1.0 - _sic_c) * _w  # noqa: E731
                 _tx, _ty = _mix(_tx_i, _tx_w), _mix(_ty_i, _ty_w)
                 _sh, _lh = _mix(_sh_ice, _sh_w), _mix(_lh_ice, _lh_w)
@@ -1671,6 +1690,14 @@ def _make_mpas_turbulence(
                 "forcing['taumag_land'] (land-model surface stress) is only "
                 "consumed together with the land's own heat fluxes "
                 "(forcing['shflx_land']); without them it would be ignored.")
+
+        if _oxs_on and not _oxs_applied:
+            raise ValueError(
+                "SurfaceLayerConfig.ocean_exchange_scale (surface_ocean_"
+                "exchange_scale) is applied only on the open-water tile of the "
+                "ice/open-water split (sea_ice_flux_split with the land's own "
+                "fluxes, forcing['shflx_land']); this step has no such split, "
+                "so the ocean part cannot be separated from land and ice.")
 
         # Forwarded on BOTH branches: clubb and clubb_lite carry a prognostic
         # energy field and still accept the flux, so gating this on the carry

@@ -1171,6 +1171,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Width in z/L of the smooth join of the GFS unstable "
                              "branches at z/L = -0.5. 0 = the exact GFS step. "
                              "Read only with --surface-unstable-scheme gfs.")
+    parser.add_argument("--surface-ocean-exchange-scale",
+                        dest="surface_ocean_exchange_scale", type=float,
+                        default=_EXPERIMENT_DEFAULTS.surface_ocean_exchange_scale,
+                        help="DIAGNOSTIC multiplier on the open-ocean sensible "
+                             "and latent heat exchange (and so evaporation); "
+                             "momentum (surface stress) unchanged, land and "
+                             "sea ice unchanged. Default 1.0 = off. Not a "
+                             "tuning parameter. MPAS lane with prescribed or "
+                             "interactive land fluxes and "
+                             "--sea-ice-flux-split; must be finite and > 0.")
     parser.add_argument("--hb-kvf-min", dest="hb_kvf_min", type=float,
                         default=None,
                         help="Free-atmosphere diffusivity floor override "
@@ -3552,6 +3562,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         surface_large_yeager_cd_cutoff_width=args.surface_large_yeager_cd_cutoff_width,
         surface_most_zeta_cap_width=args.surface_most_zeta_cap_width,
         surface_gfs_unstable_join_width=args.surface_gfs_unstable_join_width,
+        surface_ocean_exchange_scale=args.surface_ocean_exchange_scale,
         surface_z_ref_model_level=args.surface_z_ref_model_level,
         surface_ocean_q_sfc_saline=args.surface_ocean_q_sfc_saline,
         hb_kvf_min=args.hb_kvf_min,

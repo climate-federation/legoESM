@@ -2494,6 +2494,12 @@ class ExperimentConfig(NamedTuple):
     morrison_relvar_scheme: str = "cam6_clubb"
     morrison_boutle_fsd_factor: float = 1.0
     morrison_boutle_overcast_ramp_width: float = 0.01
+    # APPENDED LAST.  SurfaceLayerConfig.ocean_exchange_scale: DIAGNOSTIC
+    # multiplier on the open-ocean sensible and latent heat exchange (and so
+    # evaporation); momentum, land and sea ice unchanged.  1.0 (default) = off,
+    # byte-identical.  Not a tuning parameter.  MPAS lane with the land's own
+    # fluxes and sea_ice_flux_split; other paths refuse a non-default value.
+    surface_ocean_exchange_scale: float = 1.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4455,6 +4461,13 @@ class ExperimentConfig(NamedTuple):
                 f"land_lapse_K_per_km must be finite in [0, 20] "
                 f"(0=off, 6.5=ICAO standard); got "
                 f"{self.land_lapse_K_per_km!r}."
+            )
+        if not (math.isfinite(self.surface_ocean_exchange_scale)
+                and self.surface_ocean_exchange_scale > 0.0):
+            errors.append(
+                f"surface_ocean_exchange_scale (diagnostic multiplier on the "
+                f"ocean sensible/latent exchange) must be finite and > 0; got "
+                f"{self.surface_ocean_exchange_scale!r}."
             )
         if not (math.isfinite(self.land_beta)
                 and 0.0 <= self.land_beta <= 1.0):

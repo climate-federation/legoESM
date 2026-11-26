@@ -89,6 +89,25 @@ def test_land_update_seconds_flows_to_config_and_validates():
         cfg_on._replace(land_update_seconds=-1.0).validate_strict()
 
 
+def test_surface_ocean_exchange_scale_flag_flows_to_config():
+    """Diagnostic ocean exchange multiplier: CLI -> ExperimentConfig, default
+    1.0 (off), non-positive / non-finite refused by validate_strict."""
+    parser = build_arg_parser()
+    cfg_off = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_off.surface_ocean_exchange_scale == 1.0
+    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--surface-ocean-exchange-scale", "1.1",
+    ]), parser))
+    assert cfg_on.surface_ocean_exchange_scale == 1.1
+    for bad in ("0", "-0.5", "nan", "inf"):
+        cfg_bad = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", "--surface-ocean-exchange-scale", bad,
+        ]), parser))
+        with pytest.raises(ValueError, match="surface_ocean_exchange_scale"):
+            cfg_bad.validate_strict()
+
+
 def test_hard_saturation_adjustment_flag_flows_to_config():
     """--hard-saturation-adjustment round-trips to ExperimentConfig (opt-in
     warm-rain hard saturation-adjustment guard; default OFF)."""

@@ -138,6 +138,7 @@ __param_spec__ = {
             "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
+            "ocean_exchange_scale": "diagnostic probe: uniform multiplier on open-ocean sensible/latent exchange (1.0 = off), never trained",
             # gustiness_w_zi is no longer spec-eligible: annotated
             # ``float | None`` (None = scheme-native default), and a
             # scheme-enable / BL-depth convention was never trainable anyway.
@@ -371,6 +372,15 @@ class SurfaceLayerConfig(NamedTuple):
     # unstable smooth-join width (0 = the exact GFS step); bulk_flux constants.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
     gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH
+    # DIAGNOSTIC PROBE, not a tuning parameter: uniform multiplier on the
+    # OPEN-OCEAN sensible and latent heat exchange (and therefore evaporation,
+    # which is the latent heat over the latent heat the law charged).  Momentum
+    # (stress, u*), land and sea ice are untouched.  1.0 (default) = off: the
+    # consumer gates on a static ``!= 1.0`` so a default run traces nothing
+    # extra.  Honoured only by the MPAS turbulence's ice/open-water split
+    # (sea_ice_flux_split with the land's own fluxes); any other path refuses a
+    # non-default value.  Appended last (positional order).
+    ocean_exchange_scale: float = 1.0
 
 
 class SmagorinskyConfig(NamedTuple):

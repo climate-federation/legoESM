@@ -1992,3 +1992,157 @@ def test_presc_z0m_cli_flag_round_trip():
         ["--dataset", "analytical", "--land-prescribed-z0m-from-file"]), p))
     assert off.land_prescribed_z0m_from_file is False
     assert on.land_prescribed_z0m_from_file is True
+
+
+# ---------------------------------------------------------------------------
+# Diagnostic open-ocean exchange multiplier
+# (SurfaceLayerConfig.ocean_exchange_scale / surface_ocean_exchange_scale)
+# ---------------------------------------------------------------------------
+
+_OXS_KEYS = ("shflx_sfc", "lhflx_sfc", "evap_sfc")
+
+
+def _oxs_fn(f_land, scale=None):
+    tc = TurbulenceConfig(scheme="louis")
+    if scale is not None:
+        tc = tc._replace(louis=tc.louis._replace(
+            surface=tc.louis.surface._replace(ocean_exchange_scale=scale)))
+    return _make_mpas_turbulence(tc, 300.0, f_land=f_land)
+
+
+def _oxs_run(fn, state64, mesh, sigma, f_land, sic):
+    """The baseline AMIP path: prescribed land fluxes + ice/open-water split
+    on the land-blended anchor (no T_sfc_ocean)."""
+    ncell = state64.T.data.shape[0]
+    flux, out = _fluxes(fn(state64, mesh, sigma,
+                           forcing=_blend_split_forcing(ncell, f_land, sic)))
+    for k in ("taux_sfc", "tauy_sfc", "shflx_ice", "lhflx_ice"):
+        flux[k] = np.asarray(getattr(out, k).data)
+    flux["dT_dt"] = np.asarray(out.dT_dt.data)
+    flux["dq_dt"] = np.asarray(out.tracer_tendencies["q_v"])
+    return flux
+
+
+@pytest.fixture(scope="module")
+def oxs_case(state64):
+    ncell = state64.T.data.shape[0]
+    # Pure ocean, mixed and pure land cells; ice from 0 to 1.
+    f_land = jnp.asarray(np.linspace(0.0, 1.0, ncell))
+    sic = jnp.asarray(np.linspace(0.6, 0.0, ncell))
+    return ncell, f_land, sic
+
+
+def test_ocean_exchange_scale_default_is_identity(mpas_mesh, sigma_coord,
+                                                  state64, oxs_case):
+    """An explicit 1.0 is the default config, array for array."""
+    _, f_land, sic = oxs_case
+    ref = _oxs_run(_oxs_fn(f_land), state64, mpas_mesh, sigma_coord,
+                   f_land, sic)
+    one = _oxs_run(_oxs_fn(f_land, 1.0), state64, mpas_mesh, sigma_coord,
+                   f_land, sic)
+    for k in ref:
+        np.testing.assert_array_equal(one[k], ref[k], err_msg=k)
+
+
+def test_ocean_exchange_scale_scales_open_water_only(mpas_mesh, sigma_coord,
+                                                     state64, oxs_case):
+    """1.1 multiplies the open-water sensible heat, latent heat and
+    evaporation by 1.1; land, the ice tile and the stress are unchanged.
+    Cell flux = f_land * land + (1 - f_land) * (sic * ice + (1 - sic) * water),
+    so the change is 0.1 x the open-water term and nothing else."""
+    ncell, f_land, sic = oxs_case
+    fl, s = np.asarray(f_land), np.asarray(sic)
+    land = {"shflx_sfc": _SH_LAND, "lhflx_sfc": 90.0,
+            "evap_sfc": 90.0 / constants.L_v}
+    pure_land = fl == 1.0
+    assert pure_land.any() and (fl == 0.0).any()
+
+    # (a) No ice: every non-land flux IS the open water, so the non-land part
+    # of heat, latent heat AND water scales by exactly 1.1.
+    no_ice = jnp.zeros((ncell,))
+    ref0 = _oxs_run(_oxs_fn(f_land), state64, mpas_mesh, sigma_coord,
+                    f_land, no_ice)
+    up0 = _oxs_run(_oxs_fn(f_land, 1.1), state64, mpas_mesh, sigma_coord,
+                   f_land, no_ice)
+    wet = ~pure_land
+    for k in _OXS_KEYS:
+        np.testing.assert_array_equal(up0[k][pure_land], ref0[k][pure_land],
+                                      err_msg=k)
+        ratio = (up0[k] - fl * land[k])[wet] / (ref0[k] - fl * land[k])[wet]
+        np.testing.assert_allclose(ratio, 1.1, rtol=1e-9, err_msg=k)
+    for k in ("taux_sfc", "tauy_sfc"):
+        np.testing.assert_array_equal(up0[k], ref0[k], err_msg=k)
+
+    # (b) With ice: the ice tile and the stress are bit-identical, and the
+    # heat change is 0.1 x the open-water term (cell minus land minus ice).
+    ref = _oxs_run(_oxs_fn(f_land), state64, mpas_mesh, sigma_coord,
+                   f_land, sic)
+    up = _oxs_run(_oxs_fn(f_land, 1.1), state64, mpas_mesh, sigma_coord,
+                  f_land, sic)
+    for k in ("taux_sfc", "tauy_sfc", "shflx_ice", "lhflx_ice"):
+        np.testing.assert_array_equal(up[k], ref[k], err_msg=k)
+    for k in ("shflx_sfc", "lhflx_sfc"):
+        water = (ref[k] - fl * land[k]
+                 - (1.0 - fl) * s * ref[k.replace("_sfc", "_ice")])
+        np.testing.assert_allclose(up[k] - ref[k], 0.1 * water, rtol=1e-9,
+                                   atol=1e-9 * np.abs(ref[k]).max(),
+                                   err_msg=k)
+        np.testing.assert_array_equal(up[k][pure_land], ref[k][pure_land])
+    # ... and the column feels it: the moisture tendency moved somewhere.
+    assert not np.array_equal(up["dq_dt"], ref["dq_dt"])
+
+
+def test_ocean_exchange_scale_gradient(mpas_mesh, sigma_coord, state64,
+                                       oxs_case):
+    """d(ocean latent heat)/d(scale) is finite, non-zero and matches finite
+    differences (the multiplier is linear in the open-water term)."""
+    ncell, f_land, _ = oxs_case
+    no_ice = jnp.zeros((ncell,))
+    forcing = _blend_split_forcing(ncell, f_land, no_ice)
+
+    def loss(scale):
+        out = _oxs_fn(f_land, scale)(state64, mpas_mesh, sigma_coord,
+                                     forcing=forcing)
+        out = out[0] if isinstance(out, tuple) else out
+        return (jnp.sum(out.lhflx_sfc.data) + jnp.sum(out.shflx_sfc.data)
+                + 1e6 * jnp.sum(out.evap_sfc.data))
+
+    x = jnp.asarray(1.1)
+    check_grads(loss, (x,), order=1, modes=["rev", "fwd"], rtol=1e-6)
+    g = float(jax.grad(loss)(x))
+    assert np.isfinite(g) and g != 0.0
+
+
+def test_ocean_exchange_scale_refused_without_the_split(mpas_mesh,
+                                                        sigma_coord, state64,
+                                                        oxs_case):
+    """No ice/open-water split (or no land fluxes) = no separate ocean term:
+    a non-default scale is refused rather than silently dropped."""
+    ncell, f_land, sic = oxs_case
+    fn = _oxs_fn(f_land, 1.1)
+    with pytest.raises(ValueError, match="ocean_exchange_scale"):
+        fn(state64, mpas_mesh, sigma_coord,
+           forcing=_blend_split_forcing(ncell, f_land, sic, split=False))
+    with pytest.raises(ValueError, match="ocean_exchange_scale"):
+        fn(state64, mpas_mesh, sigma_coord,
+           forcing={"T_sfc": jnp.full((ncell,), 300.0)})
+
+
+def test_surface_ocean_exchange_scale_config_and_validation():
+    """ExperimentConfig -> SurfaceLayerConfig injection; default leaves the
+    turbulence config the same object; invalid values are refused."""
+    from legoesm.driver.physics_pipeline import apply_surface_flux_config
+    cfg = _mpas_cfg(turbulence="louis")
+    tc = TurbulenceConfig(scheme="louis")
+    on = apply_surface_flux_config(
+        tc, cfg._replace(surface_ocean_exchange_scale=1.1))
+    assert on.louis.surface.ocean_exchange_scale == 1.1
+    off = apply_surface_flux_config(tc, cfg)
+    assert off.louis.surface.ocean_exchange_scale == 1.0
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="surface_ocean_exchange_scale"):
+            cfg._replace(surface_ocean_exchange_scale=bad).validate_strict()
+    with pytest.raises(ValueError, match="surface_ocean_exchange_scale"):
+        apply_surface_flux_config(
+            tc, _cdgrid_cfg(turbulence="louis")._replace(
+                surface_ocean_exchange_scale=1.1))
