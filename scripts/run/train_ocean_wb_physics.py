@@ -527,6 +527,43 @@ def build_sample(O, store, date, days, wet3, um, vm, base, place):
              "w": stack(ws)}, ic, O.weights(base, ic_val))
 
 
+def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place, lat_rad, lon_rad,
+              z_full, lat_c):
+    """PROBE ONLY: members ``OWB_ENS_MEMBERS`` ("i-j") of an ``OWB_ENSEMBLE``-member ensemble from
+    ORAS5 on ``OWB_ENS_DATE``, each with white T noise ``OWB_ENS_SIGMA`` K (seed = member) on every
+    wet cell, run ``OWB_ENS_DAYS`` days under identical ERA5 forcing at ``params``; daily surface
+    T/S/u/v/eta and T near 100 m saved per member (float32) for the predictability analysis."""
+    import os
+    date = np.datetime64(os.environ["OWB_ENS_DATE"])
+    n_days = int(os.environ.get("OWB_ENS_DAYS", "365"))
+    sigma = float(os.environ.get("OWB_ENS_SIGMA", "1e-3"))
+    lo, hi = (int(s) for s in os.environ["OWB_ENS_MEMBERS"].split("-"))
+    k100 = int(np.argmin(np.abs(np.abs(z_full) - 100.0)))
+    ic = build_sample(O, a.store, date, 1, wet3, um, vm, base, place)[0]["ic"]
+    cfg = params.to_latlon_config(base_cfg)
+    one_day = jax.jit(lambda c, f: run_day(c, cfg, f))
+    frc = [jax.tree.map(lambda v: v[0], forcing_arrays(a, date + np.timedelta64(k, "D"), 1,
+                                                        lat_rad, lon_rad)) for k in range(n_days)]
+    for m in range(lo, hi + 1):
+        noise = np.random.default_rng(m).standard_normal(wet3.shape) * sigma * wet3
+        c = O.set_state_fields(state0, dict(ic, T=ic["T"] + jnp.asarray(noise)))
+        out = {k: [] for k in ("T0", "S0", "u0", "v0", "eta", "T100")}
+        t0 = time.time()
+        for k in range(n_days):
+            c = one_day(c, frc[k])
+            f = O.state_fields(c)
+            for key, arr in (("T0", f["T"][..., 0]), ("S0", f["S"][..., 0]), ("u0", f["u"][..., 0]),
+                             ("v0", f["v"][..., 0]), ("eta", f["eta"]), ("T100", f["T"][..., k100])):
+                out[key].append(np.asarray(arr, np.float32))
+            if not np.isfinite(out["T0"][-1]).all():
+                print(f"[ens] member {m} non-finite at day {k + 1}", flush=True)
+                break
+        np.savez(a.out / f"ens_{date}_m{m:02d}.npz", lat=lat_c, k100=k100, z100=float(z_full[k100]),
+                 sigma=sigma, params=json.dumps(params.as_dict()), wet0=wet3[..., 0],
+                 wet100=wet3[..., k100], **{k: np.stack(v) for k, v in out.items()})
+        print(f"[ens] member {m} {len(out['T0'])} days in {time.time() - t0:.0f} s", flush=True)
+
+
 def main(argv=None):
     a = parse_args(argv)
     jax.config.update("jax_enable_x64", True)
@@ -760,6 +797,10 @@ def main(argv=None):
               f"({100 * (1 - trn.mean() / ini.mean()):.1f}% lower), trained better on "
               f"{int((trn < ini).sum())}/{len(res)} dates", flush=True)
         raise SystemExit(0)
+    if os.environ.get("OWB_ENSEMBLE"):   # PROBE ONLY: IC-perturbed ensemble spread (predictability)
+        ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place, lat_rad, lon_rad,
+                  np.asarray(z_coord.z_full_ref), lat_c)
+        raise SystemExit(0)
     if os.environ.get("OWB_LOCATE_ONLY"):   # PROBE ONLY: forward locator, no gradient
         x = samples[int(os.environ.get("OWB_LOCATE_SAMPLE", "0"))]
         lcfg = base_cfg.replace_flat(**{k: float(v) for k, v in (   # "name=value,..." overrides
@@ -784,11 +825,13 @@ def main(argv=None):
               f"{first_nonfinite(step, lcfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
               flush=True)
         raise SystemExit(0)
-    if os.environ.get("OWB_FD_CHECK"):   # PROBE ONLY: AD gradient vs central finite difference
+    if os.environ.get("OWB_FD_CHECK") or os.environ.get("OWB_GRAD_ONLY"):   # PROBE ONLY
         for j, xs in enumerate(samples):
             ls, gs = vg(params, xs)
-            print(f"[{label}] sample {j} ({dates[j]}) loss {float(ls):.6f} raw-space grad "
+            print(f"[{label}] sample {j} ({dates[j]}) days {a.days} loss {float(ls):.6f} raw-space grad "
                   f"{ {n: float(gs.raw[i]) for i, n in enumerate(kn)} }", flush=True)
+        if os.environ.get("OWB_GRAD_ONLY"):   # gradient size vs rollout length only
+            raise SystemExit(0)
         js = int(os.environ.get("OWB_FD_SAMPLE", "0"))
         x = samples[js]
         lf = jax.jit(loss_fn)
