@@ -149,6 +149,19 @@ def cmor(x_run, y_run, era5_dir):
         wide_w = _boxmean(a, lat, lon, (-5, 5, 120, 160))
         print(f"  {nm:5s} SLP anom east-west within Nino3.4 {pm(east - west)} hPa; "
               f"east Pacific (240-280E) - west Pacific (120-160E) {pm(wide_e - wide_w)} hPa")
+    # paired-run scores: 145-200E rain and the equatorial rain centroid, per day
+    rb = (-5, 5, 145, 200)
+    print(f"  model rain 145-200E 5S-5N    X {_boxmean(x['pr'] * 86400, lat, lon, rb).mean():7.3f} "
+          f"Y {_boxmean(y['pr'] * 86400, lat, lon, rb).mean():7.3f} X-Y {pm(_boxmean(an['pr'], lat, lon, rb))} mm/day")
+    cm = _box_mask(lat, lon, (-5, 5, 120, 280))
+    cw = np.cos(np.deg2rad(lat))[:, None] * np.ones(lon.size)[None, :]
+    lo2 = np.broadcast_to(lon[None, :], cw.shape)
+
+    def centroid(p):
+        p = np.asarray(p)[..., cm] * cw[cm]
+        return (p * lo2[cm]).sum(-1) / p.sum(-1)
+    cx, cy = centroid(x["pr"]), centroid(y["pr"])
+    print(f"  model rain centroid 5S-5N 120-280E  X {cx.mean():7.2f} Y {cy.mean():7.2f} X-Y {pm(cx - cy)} deg E")
     # equatorial longitude profiles (5S-5N), mean of the window
     row = (lat >= -5) & (lat <= 5)
     cols = (lon >= 120) & (lon <= 280)
@@ -160,7 +173,9 @@ def cmor(x_run, y_run, era5_dir):
     # mean state: arm Y (normal-December SST) vs the ERA5 1991-2000 December mean
     eclim = {k: np.mean([_era5_5deg(e[yy][0][k], elat, elon, lat, lon) for yy in _REF_YEARS], 0)
              for k in ("psl", "pr", "u10")}
-    ew = lambda a, b1, b2: float(np.mean(_boxmean(a, lat, lon, b1) - _boxmean(a, lat, lon, b2)))  # noqa: E731
+    print(f"  ERA5 clim rain 145-200E {_boxmean(eclim['pr'], lat, lon, rb).mean():.3f} mm/day; "
+          f"centroid {centroid(eclim['pr']).mean():.2f} deg E (same cells, model units mm/day)")
+    ew = lambda a, b1, b2:float(np.mean(_boxmean(a, lat, lon, b1) - _boxmean(a, lat, lon, b2)))  # noqa: E731
     E, W = (-5, 5, 240, 280), (-5, 5, 120, 160)
     print(f"  mean state, Y vs ERA5 clim: Nino3.4 pr {_boxmean(y['pr'] * 86400, lat, lon).mean():.2f} "
           f"vs {_boxmean(eclim['pr'], lat, lon).mean():.2f} mm/day; SLP east(240-280E)-west(120-160E) "
