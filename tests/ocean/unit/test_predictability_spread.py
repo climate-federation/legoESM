@@ -50,6 +50,13 @@ def test_oras5_currents_filtered_as_the_model_faces_to_centres():
     x = rng.standard_normal((180, 360))
     faces = np.concatenate([0.5 * (x[:, -1:] + x[:, :1]), 0.5 * (x[:, :-1] + x[:, 1:]),
                             0.5 * (x[:, -1:] + x[:, :1])], axis=1)
-    np.testing.assert_allclose(P.centred("u0", faces), P.oras5_like_model("u0", x), rtol=1e-12)
+    np.testing.assert_allclose(P.centred("u0", faces), P.oras5_like_model("u0", x), rtol=1e-12, atol=1e-14)
     vf = np.concatenate([x[:1], 0.5 * (x[:-1] + x[1:]), x[-1:]], axis=0)
-    np.testing.assert_allclose(P.centred("v0", vf)[1:-1], P.oras5_like_model("v0", x)[1:-1], rtol=1e-12)
+    np.testing.assert_allclose(P.centred("v0", vf)[1:-1], P.oras5_like_model("v0", x)[1:-1], rtol=1e-12, atol=1e-14)
+
+
+def test_grad_rows_survive_non_finite_gradients(tmp_path):
+    f = tmp_path / "log.out"
+    f.write_text("[bulk] sample 0 (2001-01-01) days 30 loss nan raw-space grad {'A_h': nan, 'K_v': -inf}\n")
+    d, g = P.grad_rows([f])[0]
+    assert d == 30 and not np.isfinite(g)

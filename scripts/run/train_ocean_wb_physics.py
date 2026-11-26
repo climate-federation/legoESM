@@ -924,6 +924,8 @@ def main(argv=None):
         js = int(os.environ.get("OWB_FD_SAMPLE", "0"))
         x = samples[js]
         if os.environ.get("OWB_FD_STAT"):   # check the statistical phase's gradient instead
+            if a.stat_spinup_days:   # AD detaches the spin-up by design; FD would not
+                raise SystemExit("OWB_FD_STAT needs --stat-spinup-days 0")
             n = a.stat_spinup_days + a.stat_window_days
             x = dict(build_stat_sample(O, a.store, dates[js], a.stat_spinup_days, a.stat_window_days,
                                        wet3, um, vm, base, place), std=x["std"],

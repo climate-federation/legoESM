@@ -82,6 +82,8 @@ def oras5_interannual_var(store, date0, days, field_index, w, name, years=range(
     """Area-weighted mean over the region of ORAS5's per-cell interannual variance at the same
     calendar days as the trajectory (sampled every ``every`` days; saved index k is day k + 1),
     processed as the model side: currents filtered as faces -> centres, sea level demeaned."""
+    if days < every:
+        raise SystemExit(f"{date0}: {days} days is shorter than the {every}-day ORAS5 sampling")
     out = []
     md0 = np.datetime64(date0, "D")
     for k in range(every - 1, days, every):
@@ -94,6 +96,9 @@ def oras5_interannual_var(store, date0, days, field_index, w, name, years=range(
                 xs.append(np.load(f, mmap_mode="r")[field_index].astype(np.float64))
         x = np.stack(xs)
         ok = np.isfinite(x).all(axis=0) & (w > 0)
+        if name in ("u0", "v0"):   # the 1-2-1 filter reads neighbours: they must be ocean too
+            ax_ = -1 if name == "u0" else -2
+            ok &= np.roll(ok, 1, ax_) & np.roll(ok, -1, ax_)
         x = oras5_like_model(name, np.where(np.isfinite(x), x, 0.0))
         if name == "eta":
             x = demean(x, w * ok)
@@ -107,9 +112,10 @@ def grad_rows(logs):
     rows = {}
     for f in logs:
         for m in re.finditer(r"days (\d+) loss ([-0-9.eEnaif]+) raw-space grad (\{.*?\})", Path(f).read_text()):
-            g = json.loads(m[3].replace("'", '"'))
+            g = json.loads(re.sub(r"\b(-?)inf\b", r"\1Infinity", m[3].replace("'", '"')).replace("nan", "NaN"))
             d = int(m[1])
-            rows[d] = max(rows.get(d, 0.0), max(abs(v) for v in g.values()))
+            gm = max(abs(v) for v in g.values()) if all(np.isfinite(v) for v in g.values()) else np.inf
+            rows[d] = max(rows.get(d, 0.0), gm)     # a diverged gradient reports inf
     return sorted(rows.items())
 
 
@@ -120,6 +126,7 @@ def main(argv=None):
     p.add_argument("--grad-logs", type=Path, nargs="*", default=[])
     p.add_argument("--plateau-days", type=int, default=60)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--allow-truncated", action="store_true")
     a = p.parse_args(argv)
     import matplotlib
     matplotlib.use("Agg")
@@ -137,7 +144,11 @@ def main(argv=None):
         zs = [np.load(f) for f in files]
         if len({float(z["sigma"]) for z in zs}) != 1 or len({str(z["params"]) for z in zs}) != 1:
             raise SystemExit(f"{date0}: members differ in noise or parameters")
-        print(f"{date0}: {len(zs)} members, days {[z['T0'].shape[0] for z in zs]}")
+        lens = [z["T0"].shape[0] for z in zs]
+        print(f"{date0}: {len(zs)} members, days {lens}")
+        if len(set(lens)) != 1 and not a.allow_truncated:
+            raise SystemExit(f"{date0}: members of unequal length {lens} (a member went non-finite); "
+                             f"--allow-truncated to analyse the common days")
         n = min(z["T0"].shape[0] for z in zs)
         lat = zs[0]["lat"]
         lon = np.arange(360.0)   # model centres 0..359, as the store
