@@ -449,8 +449,20 @@ def test_zonal_log_spectra_find_the_wavenumber_and_ignore_dry_rows():
     lon = np.arange(O.NLON)
     f = jnp.asarray(np.cos(2 * np.pi * 7 * lon / O.NLON)[None].repeat(O.NLAT, 0))
     w = jnp.ones((O.NLAT, O.NLON)).at[0].set(0.0)
-    sp, rw = O.zonal_log_spectra(f, w)
-    assert int(np.argmax(np.asarray(sp[5]))) == 6 and float(rw[0]) == 0.0 and np.isfinite(np.asarray(sp)).all()
+    sp, rw = O.zonal_power(f, w)
+    assert int(np.argmax(np.asarray(sp[5]))) == 6 and float(rw[0]) == 0.0 and float(sp[0].max()) == 0.0
+
+
+def test_spectra_crps_gradient_bounded_where_model_power_vanishes():
+    """A model field with no small-scale power at all: the spectra term's gradient stays finite
+    and modest (the data-based log floor), not ~1/p."""
+    import jax
+    rng = np.random.default_rng(5)
+    t = {k: jnp.asarray(rng.standard_normal((O.NLAT, O.NLON))) for k in O.FIELDS}
+    w = {k: jnp.ones((O.NLAT, O.NLON)) for k in O.FIELDS}
+    flat = {k: jnp.zeros((O.NLAT, O.NLON)) + 1e-9 * jnp.cos(jnp.arange(O.NLON) * 0.1)[None] for k in O.FIELDS}
+    g = jax.grad(lambda m: O.spectra_crps_loss([m, m], t, w))(flat)
+    assert all(np.isfinite(np.asarray(v)).all() and float(jnp.abs(v).max()) < 1e3 for v in g.values())
 
 
 def test_spectra_crps_loss_zero_for_identical_and_positive_for_shifted_scale():

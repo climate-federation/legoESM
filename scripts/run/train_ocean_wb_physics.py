@@ -918,7 +918,13 @@ def main(argv=None):
             raise SystemExit(0)
         js = int(os.environ.get("OWB_FD_SAMPLE", "0"))
         x = samples[js]
-        lf = jax.jit(loss_fn)
+        if os.environ.get("OWB_FD_STAT"):   # check the statistical phase's gradient instead
+            n = a.stat_spinup_days + a.stat_window_days
+            x = dict(build_stat_sample(O, a.store, dates[js], a.stat_spinup_days, a.stat_window_days,
+                                       wet3, um, vm, base, place), std=x["std"],
+                     key=jax.random.PRNGKey(js), **({"frc": forcing_arrays(a, dates[js], n, lat_rad, lon_rad)}
+                                                    if a.forcing != "none" else {}))
+        lf = jax.jit(loss_any)
         l0, g = vg(params, x)
         print(f"[{label}] FD check, sample {js} ({dates[js]}), loss {float(l0):.10f}", flush=True)
         bad = []
@@ -991,7 +997,8 @@ def main(argv=None):
         ep0 = ck["epoch"] + 1
         first_epoch, end_epoch = ep0, ep0 + det_epochs + a.stat_epochs
         print(f"[{label}] continued from {a.continue_checkpoint} after epoch {ck['epoch']}: Adam "
-              f"moments kept, new schedule over {a.epochs} epochs", flush=True)
+              f"moments kept, new schedule (and curriculum, if any) over {end_epoch - ep0} epochs",
+              flush=True)
     hist_path = a.out / "training_history.jsonl"
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
@@ -1051,6 +1058,9 @@ def main(argv=None):
                                       if a.forcing != "none" else {}))
                               for j, (d, x) in enumerate(zip(dates, samples))]
             print(f"[{label}] epoch {ep}: samples {key}", flush=True)
+        if key[0] == "stat":   # fresh IC perturbations every epoch
+            for j, x in enumerate(cache[key]):
+                x["key"] = jax.random.fold_in(jax.random.PRNGKey(a.seed * 1000 + j), ep)
         return cache[key]
 
     params, ema, opt_state = run_epochs(vg, params, ema, opt, opt_state, samples_for,

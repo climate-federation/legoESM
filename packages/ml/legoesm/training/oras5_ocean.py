@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -308,14 +309,16 @@ def _surface(f):
     return f[:NLAT, :NLON]
 
 
-def zonal_log_spectra(f, w, kmax=60):
-    """log10 zonal power, wavenumbers 1..kmax, of the surface of ``f`` per latitude row, with dry /
+def zonal_power(f, w, kmax=60):
+    """Zonal power, wavenumbers 1..kmax, of the surface of ``f`` per latitude row, with dry /
     unscored cells zeroed (the same mask on model and ORAS5); row weights cos(lat) x wet fraction
     come from ``w``'s surface."""
     ws = _surface(w)
     x = _surface(f) * (ws > 0)
-    p = jnp.abs(jnp.fft.rfft(x, axis=-1)[..., 1:kmax + 1]) ** 2 / NLON ** 2
-    return jnp.log10(p + 1e-30), jnp.sum(ws, axis=-1)   # floor: all-dry rows (weight 0) stay finite
+    return jnp.abs(jnp.fft.rfft(x, axis=-1)[..., 1:kmax + 1]) ** 2 / NLON ** 2, jnp.sum(ws, axis=-1)
+
+
+SPECTRUM_FLOOR_FRAC = 1e-3   # log floor = this x the target row's mean power: bounds d log p / dp
 
 
 def spectra_crps_loss(members, target, w, alpha=0.95, kmax=60):
@@ -324,8 +327,12 @@ def spectra_crps_loss(members, target, w, alpha=0.95, kmax=60):
     from legoesm.ml.loss import almost_fair_crps
     tot = 0.0
     for k in FIELDS:
-        sp = [zonal_log_spectra(m[k], w[k], kmax)[0] for m in members]
-        t, rw = zonal_log_spectra(target[k], w[k], kmax)
+        pt, rw = zonal_power(target[k], w[k], kmax)
+        # floor from the data only, the same on both sides: without it the log's slope 1/p is
+        # unbounded where the model's high-wavenumber power is tiny
+        floor = jax.lax.stop_gradient(SPECTRUM_FLOOR_FRAC * jnp.mean(pt, axis=-1, keepdims=True) + 1e-30)
+        sp = [jnp.log10(zonal_power(m[k], w[k], kmax)[0] + floor) for m in members]
+        t = jnp.log10(pt + floor)
         c = jnp.mean(almost_fair_crps(jnp.stack(sp), t, alpha=alpha), axis=-1)
         tot = tot + jnp.sum(rw * c) / jnp.sum(rw)
     return tot / len(FIELDS)
