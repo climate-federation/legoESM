@@ -695,6 +695,27 @@ def main(argv=None):
 
     # gate: every trained knob carries a finite nonzero gradient on the samples (any sample)
     vg = jax.jit(jax.value_and_grad(loss_fn))
+
+    @jax.jit
+    def lead_mae(p_, x):
+        """Per lead day, each field's weighted MAE in its own units (T K, S psu, u/v/eta m)."""
+        cfg = p_.to_latlon_config(base_cfg)
+
+        def day(c, tw):
+            c = run_day(c, cfg, tw[2])
+            return c, O.field_mae(O.state_fields(c), tw[0], tw[1])
+        return jax.lax.scan(day, O.set_state_fields(state0, x["ic"]),
+                            (x["tgt"], x["w"], day_inputs(x)))[1]
+
+    def mae_table(p_, tag):
+        """Sample-mean MAE per lead day; u, v, eta printed in cm/s and cm."""
+        m = {k: np.mean([np.asarray(lead_mae(p_, x)[k]) for x in samples], axis=0) for k in O.FIELDS}
+        scale = {"T": 1.0, "S": 1.0, "u": 100.0, "v": 100.0, "eta": 100.0}
+        for d in range(a.days):
+            print(f"[{label}] MAE {tag} lead day {d + 1}: " + " ".join(
+                f"{k} {m[k][d] * scale[k]:.4g}" for k in O.FIELDS) + "  (T K, S psu, u v cm/s, eta cm)",
+                flush=True)
+        return {k: (m[k] * scale[k]).tolist() for k in O.FIELDS}
     t0 = time.time()
     per = []
     import os
@@ -725,7 +746,10 @@ def main(argv=None):
             print(f"[{label}] eval {r_['date']} initial {r_['initial']:.6f} trained {r_['trained']:.6f}",
                   flush=True)
         ini, trn = np.array([r_["initial"] for r_ in res]), np.array([r_["trained"] for r_ in res])
-        summ = {"history": str(a.eval_history), "epoch": row["epoch"], "which": a.eval_which,
+        mae_i, mae_t = mae_table(params, "initial"), mae_table(trained, "trained")
+        summ = {"mae_initial_by_lead": mae_i, "mae_trained_by_lead": mae_t,
+                "mae_units": "T K, S psu, u v cm/s, eta cm (weighted mean removed)",
+                "history": str(a.eval_history), "epoch": row["epoch"], "which": a.eval_which,
                 "n": len(res), "initial_mean": float(ini.mean()), "trained_mean": float(trn.mean()),
                 "improved_fraction": float((trn < ini).mean()),
                 "trained_ema_mean": float(np.mean([r_["trained_ema"] for r_ in res])),
@@ -864,6 +888,7 @@ def main(argv=None):
         row = {"epoch": ep, "train_loss": mean_loss, "label": label,
                "params": {n: float(v) for n, v in p_.as_dict().items()},
                "ema_params": {n: float(v) for n, v in e_.as_dict().items()}}
+        row["mae_by_lead"] = mae_table(p_, f"epoch {ep}")
         with open(hist_path, "a") as fh:
             fh.write(json.dumps(row) + "\n")
         save_checkpoint(a.out / "checkpoint.pkl", ep, p_, e_, o_,

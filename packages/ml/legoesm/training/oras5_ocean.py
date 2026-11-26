@@ -247,17 +247,24 @@ def field_std(fields_list, w_list):
     return out
 
 
-def l1_loss(pred, target, w, std):
-    """Neptune-style L1; ``pred``/``target`` dicts of FIELDS arrays, ``w`` from :func:`weights`."""
-    tot = 0.0
+def field_mae(pred, target, w):
+    """Weighted mean |pred - target| per field in the field's own units (T K, S psu, u/v m/s,
+    eta m with each side's weighted mean removed); the weights are :func:`weights`'s."""
+    out = {}
     for k in FIELDS:
         p, t, wk = pred[k], target[k], w[k]
         sw = jnp.sum(wk)
         if k == "eta":
             p = p - jnp.sum(wk * p) / sw
             t = t - jnp.sum(wk * t) / sw
-        tot = tot + jnp.sum(wk * jnp.abs(p - t)) / sw / std[k]
-    return tot / len(FIELDS)
+        out[k] = jnp.sum(wk * jnp.abs(p - t)) / sw
+    return out
+
+
+def l1_loss(pred, target, w, std):
+    """Neptune-style L1; ``pred``/``target`` dicts of FIELDS arrays, ``w`` from :func:`weights`."""
+    m = field_mae(pred, target, w)
+    return sum(m[k] / std[k] for k in FIELDS) / len(FIELDS)
 
 
 def state_fields(state):

@@ -50,6 +50,9 @@ def test_loss_zero_at_truth_and_std_scaled():
     assert np.isclose(float(O.l1_loss(p, t, w, std)), 0.5 / 5)
     p = dict(t, eta=t["eta"] + 1.0)                 # uniform eta offset is removed
     assert np.isclose(float(O.l1_loss(p, t, w, std)), 0.0)
+    m = O.field_mae(dict(t, T=t["T"] + 0.3, u=t["u"] - 0.02), t, w)   # physical units
+    assert np.isclose(float(m["T"]), 0.3) and np.isclose(float(m["u"]), 0.02)
+    assert float(m["S"]) == 0.0 and float(m["eta"]) == 0.0
 
 
 def test_check_levels(tmp_path):
