@@ -17,10 +17,9 @@ Candidate causes and the measurement that separates them:
   analyze Y_RUN EX_Y ERA5_DIR
 
 Model columns -> 5 degrees: area overlap (each 5-degree cell sampled at 0.25 deg,
-each sample given to the nearest column centre), plus the CMOR writer's own
-face-aware bilinear weights as a sensitivity (the model's rain is bilinear).
-Instrument control: the held SST pushed through both maps must reproduce the CMOR
-``tos`` written by the run.
+each sample given to the nearest column centre).
+Instrument control: the held SST pushed through that map must reproduce the CMOR
+``tos`` written by the run (a bilinear sensitivity was dropped: its control failed).
 """
 import os
 import sys
@@ -133,16 +132,11 @@ def _overlap_matrix(lat, lon, lat5, lon5, sub=0.25):
 
 
 def _to5(field, M, shape):
-    return (np.asarray(field) @ M.T).reshape(np.shape(field)[:-1] + shape)
-
-
-def _bilinear(field, lat5):
-    from legoesm.grids.regridding import apply_cubedsphere_to_latlon, get_cubedsphere_to_latlon_weights
+    """area-overlap average; a 5-degree cell is NaN unless all its overlap weight is finite."""
     f = np.asarray(field)
-    n = int(round(np.sqrt(f.shape[-1] / 6)))
-    wts = get_cubedsphere_to_latlon_weights(n, n_lon=72, n_lat=36, lat_cent=lat5)
-    return np.stack([apply_cubedsphere_to_latlon(x.reshape(6, n, n), wts) for x in f.reshape(-1, f.shape[-1])]
-                    ).reshape(f.shape[:-1] + (36, 72))
+    ok = np.isfinite(f)
+    num, den = np.where(ok, f, 0.0) @ M.T, ok.astype(float) @ M.T
+    return np.where(den > 1 - 1e-9, num / np.where(den > 0, den, 1.0), np.nan).reshape(f.shape[:-1] + shape)
 
 
 def _box(lat, lon, b):
@@ -194,9 +188,8 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
 
     # ---- control: held SST through both maps vs the run's own CMOR tos
     tos = yd["tos"].mean(0)
-    for nm, s in (("overlap", _to5(ex["sst"], M, shape)), ("bilinear", _bilinear(ex["sst"][None], lat5)[0])):
-        d = np.abs(s - tos)[ocean]
-        print(f"  control SST->5deg ({nm}) vs CMOR tos: max {d.max():.3f} K, mean {d.mean():.3f} K")
+    d = np.abs(_to5(ex["sst"], M, shape) - tos)[ocean]
+    print(f"  control SST->5deg (overlap) vs CMOR tos: max {d.max():.3f} K, mean {d.mean():.3f} K")
 
     # ---- ERA5 per year, same days
     yrs = _years()
@@ -212,7 +205,7 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
             k = (t > s) & (t <= s + pd.Timedelta("1D"))
             assert k.sum() == 4, (y, d)
             rec["pr"].append(g["total_precipitation_6hr"][k].sum(0) * 1e3)
-            rec["sst"].append(np.nanmean(f["sea_surface_temperature"][k], 0))
+            rec["sst"].append(f["sea_surface_temperature"][k].mean(0))
             rec["lhf"].append(-f["mean_surface_latent_heat_flux"][k].mean(0))
         th = pd.to_datetime(h["time"], unit="s")
         assert th[0] == pd.Timestamp(f"{y}-12-12") and len(th) == DAY1 - DAY0 + 2, y
@@ -229,7 +222,6 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
          "lhf": yd["hfls"]}
     for k in ("cwv", "q925", "q1000", "w500"):
         Y[k] = _to5(mid(rw[k]), M, shape)
-    Y["cwv_bilin"] = _bilinear(mid(rw["cwv"]), lat5)
 
     # ---- (a) SST and (d) reference, box summaries
     print("## box means, Dec 12-30: model Y | ERA5 clim | ERA5 w/o 1997 | ERA5 median-year")
@@ -259,12 +251,11 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
     flat = lambda a: np.asarray(a)[:, ocean]  # noqa: E731
     cat = lambda k: np.concatenate([flat(E[y][k]) for y in yrs], 0)  # noqa: E731
     for title, xk, yk, bins, sc in (("rain vs CWV (b)", "cwv", "pr", _CWV_BINS, 1.0),
-                                    ("rain vs CWV, bilinear CWV", "cwv_bilin", "pr", _CWV_BINS, 1.0),
                                     ("CWV vs SST (c)", "sst", "cwv", _SST_BINS, 1.0),
                                     ("q925 vs SST (c)", "sst", "q925", _SST_BINS, 1e3),
                                     ("rain vs SST", "sst", "pr", _SST_BINS, 1.0),
                                     ("w500 vs SST (e)", "sst", "w500", _SST_BINS, 1.0)):
-        xe = cat("cwv" if xk == "cwv_bilin" else xk)
+        xe = cat(xk)
         rows = _binned(flat(Y[xk]), flat(Y[yk]) * sc, bins, xe, cat(yk) * sc)
         print(f"## {title}: bin | model n mean se | ERA5 n mean se (bins with >= {_MIN_COUNT} in both)")
         for r in rows:
