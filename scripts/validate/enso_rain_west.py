@@ -199,7 +199,7 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
         g = np.load(os.path.join(era5_dir, f"era5_dec{y}_extra.npz"))
         h = np.load(os.path.join(era5_dir, _ERA5_Q.format(y=y)))
         t = pd.to_datetime(f["time"], unit="s")
-        rec = {k: [] for k in ("pr", "sst", "lhf")}
+        rec = {k: [] for k in ("pr", "sst", "lhf", "psl", "u10")}
         for d in range(12, 12 + DAY1 - DAY0 + 1):
             s = pd.Timestamp(f"{y}-12-{d:02d} 00:00")
             k = (t > s) & (t <= s + pd.Timedelta("1D"))
@@ -207,6 +207,8 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
             rec["pr"].append(g["total_precipitation_6hr"][k].sum(0) * 1e3)
             rec["sst"].append(f["sea_surface_temperature"][k].mean(0))
             rec["lhf"].append(-f["mean_surface_latent_heat_flux"][k].mean(0))
+            rec["psl"].append(g["mean_sea_level_pressure"][k].mean(0) * 1e-2)
+            rec["u10"].append(f["10m_u_component_of_wind"][k].mean(0))
         th = pd.to_datetime(h["time"], unit="s")
         assert th[0] == pd.Timestamp(f"{y}-12-12") and len(th) == DAY1 - DAY0 + 2, y
         mid = lambda a: 0.5 * (a[:-1] + a[1:])  # noqa: E731  day d = mean of 00Z d and d+1
@@ -237,6 +239,15 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
     pe = lambda d, b: _bm(d["pr"] - d["lhf"] * 86400 / constants.L_v, lat5, lon5, b, ocean).mean()  # noqa: E731
     for bn, b in (("Nino3.4", _NINO34), ("west 120-160E", _WEST)):
         print(f"  {bn:14s} P-E    {pe(Y, b):9.3f} | {np.mean([pe(E[y], b) for y in yrs]):9.3f} mm/day")
+    ew = lambda a: (_bm(a, lat5, lon5, (-5, 5, 240, 280), ocean) - _bm(a, lat5, lon5, _WEST, ocean)).mean()  # noqa: E731
+    per = np.array([ew(E[y]["psl"]) for y in yrs])
+    print(f"  SLP east(240-280E)-west(120-160E) {ew(yd['psl'] * 1e-2):9.3f} | {per.mean():9.3f} | "
+          f"{np.delete(per, yrs.index(1997)).mean():9.3f} | {np.median(per):9.3f} hPa")
+    per = np.array([_bm(E[y]["u10"], lat5, lon5, _NINO34, ocean).mean() for y in yrs])
+    print(f"  ERA5 Nino3.4 u10 by year {np.round(per, 2).tolist()} m/s; clim {per.mean():.2f} "
+          f"w/o 1997 {np.delete(per, yrs.index(1997)).mean():.2f} median {np.median(per):.2f}")
+    per = np.array([_bm(E[y]["pr"], lat5, lon5, _NINO34, ocean).mean() for y in yrs])
+    print(f"  ERA5 Nino3.4 rain by year {np.round(per, 2).tolist()} mm/day")
     print("## equatorial 5S-5N, model Y vs ERA5 clim: lon SST_Y SST_E pr_Y pr_E cwv_Y cwv_E w500_Y w500_E")
     row = (lat5 >= -5) & (lat5 <= 5)
     for j in np.flatnonzero((lon5 >= 120) & (lon5 <= 280)):
