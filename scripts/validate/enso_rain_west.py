@@ -248,7 +248,9 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
           f"w/o 1997 {np.delete(per, yrs.index(1997)).mean():.2f} median {np.median(per):.2f}")
     per = np.array([_bm(E[y]["pr"], lat5, lon5, _NINO34, ocean).mean() for y in yrs])
     print(f"  ERA5 Nino3.4 rain by year {np.round(per, 2).tolist()} mm/day")
-    print("## equatorial 5S-5N, model Y vs ERA5 clim: lon SST_Y SST_E pr_Y pr_E cwv_Y cwv_E w500_Y w500_E")
+    climx = {k: np.mean([E[y][k] for y in yrs if y != 1997], 0) for k in ("pr", "cwv")}
+    print("## equatorial 5S-5N, model Y vs ERA5 clim: lon SST_Y SST_E pr_Y pr_E pr_E(w/o 1997) "
+          "cwv_Y cwv_E w500_Y w500_E  (model w500 = checkpoint omga; all-zero means not stored)")
     row = (lat5 >= -5) & (lat5 <= 5)
     for j in np.flatnonzero((lon5 >= 120) & (lon5 <= 280)):
         m = row & ocean[:, j]
@@ -256,11 +258,19 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
             continue
         f = lambda a: float(np.mean(np.asarray(a).mean(0)[m, j]))  # noqa: E731
         print(f"  {lon5[j]:5.1f} {f(Y['sst']):7.2f} {f(clim['sst']):7.2f} {f(Y['pr']):6.2f} {f(clim['pr']):6.2f}"
+              f" {f(climx['pr']):6.2f}"
               f" {f(Y['cwv']):6.1f} {f(clim['cwv']):6.1f} {f(Y['w500']):7.3f} {f(clim['w500']):7.3f}")
 
     # ---- (b) pickup and (c) supply, region ocean cells
     flat = lambda a: np.asarray(a)[:, ocean]  # noqa: E731
     cat = lambda k: np.concatenate([flat(E[y][k]) for y in yrs], 0)  # noqa: E731
+    late = slice(9, None)   # model days 21-30: CWV still drying from the El Nino start before that
+    for title, xk, yk, bins, sc in (("rain vs CWV, model days 21-30 only", "cwv", "pr", _CWV_BINS, 1.0),
+                                    ("CWV vs SST, model days 21-30 only", "sst", "cwv", _SST_BINS, 1.0)):
+        rows = _binned(flat(Y[xk])[late], flat(Y[yk])[late] * sc, bins, cat(xk), cat(yk) * sc)
+        print(f"## {title}: bin | model n mean se | ERA5 n mean se")
+        for r in rows:
+            print(f"  {r[0]:6.1f}-{r[1]:6.1f} | {r[2]:5d} {r[3]:8.3f} {r[4]:7.3f} | {r[5]:6d} {r[6]:8.3f} {r[7]:7.3f}")
     for title, xk, yk, bins, sc in (("rain vs CWV (b)", "cwv", "pr", _CWV_BINS, 1.0),
                                     ("CWV vs SST (c)", "sst", "cwv", _SST_BINS, 1.0),
                                     ("q925 vs SST (c)", "sst", "q925", _SST_BINS, 1e3),
