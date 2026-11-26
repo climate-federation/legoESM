@@ -2108,7 +2108,8 @@ def test_ocean_exchange_scale_gradient(mpas_mesh, sigma_coord, state64,
                 + 1e6 * jnp.sum(out.evap_sfc.data))
 
     x = jnp.asarray(1.1)
-    check_grads(loss, (x,), order=1, modes=["rev", "fwd"], rtol=1e-6)
+    # rev only: the MPAS turbulence path has custom_vjp pieces (no jvp).
+    check_grads(loss, (x,), order=1, modes=["rev"], rtol=1e-6)
     g = float(jax.grad(loss)(x))
     assert np.isfinite(g) and g != 0.0
 
