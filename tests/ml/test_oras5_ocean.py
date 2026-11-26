@@ -443,3 +443,20 @@ def test_run_epochs_takes_per_epoch_samples_and_resumes_exactly(tmp_path):
     pb, _, _ = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), prov,
                             range(ck["epoch"] + 1, 3), 0, 0.99)
     np.testing.assert_allclose(np.asarray(pb.raw), np.asarray(pa.raw), rtol=0, atol=1e-14)
+
+
+def test_zonal_log_spectra_find_the_wavenumber_and_ignore_dry_rows():
+    lon = np.arange(O.NLON)
+    f = jnp.asarray(np.cos(2 * np.pi * 7 * lon / O.NLON)[None].repeat(O.NLAT, 0))
+    w = jnp.ones((O.NLAT, O.NLON)).at[0].set(0.0)
+    sp, rw = O.zonal_log_spectra(f, w)
+    assert int(np.argmax(np.asarray(sp[5]))) == 6 and float(rw[0]) == 0.0 and np.isfinite(np.asarray(sp)).all()
+
+
+def test_spectra_crps_loss_zero_for_identical_and_positive_for_shifted_scale():
+    rng = np.random.default_rng(4)
+    t = {k: jnp.asarray(rng.standard_normal((O.NLAT, O.NLON))) for k in O.FIELDS}
+    w = {k: jnp.ones((O.NLAT, O.NLON)) for k in O.FIELDS}
+    assert abs(float(O.spectra_crps_loss([t, t], t, w))) < 1e-12
+    big = {k: 3.0 * v for k, v in t.items()}
+    assert float(O.spectra_crps_loss([big, big], t, w)) > 0.9   # log10(9) ~ 0.95 per wavenumber

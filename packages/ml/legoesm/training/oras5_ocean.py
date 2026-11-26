@@ -302,6 +302,35 @@ def window_stats(s1, s2, n):
     return mean, {k: s2[k] / n - mean[k] ** 2 for k in FIELDS}
 
 
+def _surface(f):
+    """Surface level on the 360 tracer columns / 180 rows (u seam face and v north face dropped)."""
+    f = f[..., 0] if f.ndim == 3 else f
+    return f[:NLAT, :NLON]
+
+
+def zonal_log_spectra(f, w, kmax=60):
+    """log10 zonal power, wavenumbers 1..kmax, of the surface of ``f`` per latitude row, with dry /
+    unscored cells zeroed (the same mask on model and ORAS5); row weights cos(lat) x wet fraction
+    come from ``w``'s surface."""
+    ws = _surface(w)
+    x = _surface(f) * (ws > 0)
+    p = jnp.abs(jnp.fft.rfft(x, axis=-1)[..., 1:kmax + 1]) ** 2 / NLON ** 2
+    return jnp.log10(p + 1e-30), jnp.sum(ws, axis=-1)   # floor: all-dry rows (weight 0) stay finite
+
+
+def spectra_crps_loss(members, target, w, alpha=0.95, kmax=60):
+    """Almost-fair CRPS of the members' zonal log spectra (surface, each field) against the
+    target's, row-weighted, averaged over FIELDS; units log10 power."""
+    from legoesm.ml.loss import almost_fair_crps
+    tot = 0.0
+    for k in FIELDS:
+        sp = [zonal_log_spectra(m[k], w[k], kmax)[0] for m in members]
+        t, rw = zonal_log_spectra(target[k], w[k], kmax)
+        c = jnp.mean(almost_fair_crps(jnp.stack(sp), t, alpha=alpha), axis=-1)
+        tot = tot + jnp.sum(rw * c) / jnp.sum(rw)
+    return tot / len(FIELDS)
+
+
 def curriculum_days(epoch, stages):
     """Rollout length for ``epoch`` from ``stages`` = [(days, epochs), ...] in order."""
     e = 0

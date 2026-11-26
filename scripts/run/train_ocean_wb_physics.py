@@ -766,8 +766,8 @@ def main(argv=None):
         return jnp.mean(jax.lax.scan(day, s, (x["tgt"], x["w"], day_inputs(x)))[1])
 
     def stat_loss_fn(params, x):
-        """Almost-fair CRPS of an IC-perturbed ensemble's window mean and variance vs ORAS5's;
-        the spin-up runs without gradient, the window with it."""
+        """Almost-fair CRPS of an IC-perturbed ensemble's window mean, variance and the window
+        mean's zonal spectra vs ORAS5's; the spin-up runs without gradient, the window with it."""
         cfg = params.to_latlon_config(base_cfg)
         S, W = a.stat_spinup_days, a.stat_window_days
         frc = day_inputs_n(x, S + W)
@@ -791,8 +791,10 @@ def main(argv=None):
             mean, var = O.window_stats(s1, s2, W)
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
-        return 0.5 * (O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha)
-                      + O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False))
+        # equal thirds: window mean, window variance (both / pooled std, std^2), zonal log spectra
+        return (O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha)
+                + O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False)
+                + O.spectra_crps_loss(means, x["tmean"], x["w"], a.crps_alpha)) / 3.0
 
     def day_inputs_n(x, n):
         return x["frc"] if a.forcing != "none" else jnp.zeros(n)
