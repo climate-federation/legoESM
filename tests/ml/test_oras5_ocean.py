@@ -324,3 +324,26 @@ def test_checkpoint_resume_reproduces_an_uninterrupted_run(tmp_path):
     np.testing.assert_allclose(np.asarray(pb.raw), np.asarray(pa.raw), rtol=0, atol=1e-14)
     np.testing.assert_allclose(np.asarray(eb.raw), np.asarray(ea.raw), rtol=0, atol=1e-14)
     assert not np.allclose(np.asarray(pa.raw), np.asarray(p0.raw))   # it trained
+
+
+def test_restart_schedule_keeps_adam_moments_and_resets_the_lr_clock():
+    import jax
+    import optax
+    from legoesm.ml.training import TrainingConfig, create_optimizer
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    p = TrainableOceanParams.from_defaults(LATLON_DYNAMICS_TRAINABLE)
+    opt = create_optimizer(TrainingConfig(lr=1e-2, warmup_steps=2, total_steps=4, optimizer="adam",
+                                          grad_clip_norm=1.0))
+    st = opt.init(p)
+    for _ in range(4):
+        g = jax.tree.map(jnp.ones_like, p)
+        _, st = opt.update(g, st, p)
+    sched = lambda s: [x for x in jax.tree.leaves(s, is_leaf=lambda x: isinstance(x, optax.ScaleByScheduleState))
+                       if isinstance(x, optax.ScaleByScheduleState)]
+    adam = lambda s: [x for x in jax.tree.leaves(s, is_leaf=lambda x: isinstance(x, optax.ScaleByAdamState))
+                      if isinstance(x, optax.ScaleByAdamState)]
+    assert sched(st) and int(sched(st)[0].count) == 4
+    r = T.restart_schedule(st)
+    assert int(sched(r)[0].count) == 0
+    np.testing.assert_array_equal(np.asarray(adam(r)[0].mu.raw), np.asarray(adam(st)[0].mu.raw))
+    assert int(adam(r)[0].count) == 4

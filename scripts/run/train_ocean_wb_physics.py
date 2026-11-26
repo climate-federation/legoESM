@@ -75,6 +75,13 @@ def parse_args(argv=None):
                    help="continue from the last row (raw params + EMA) of a training_history.jsonl "
                         "written before checkpoints existed; fresh Adam moments, the schedule over "
                         "this run's --epochs, epochs numbered on")
+    p.add_argument("--eval-history", type=Path, default=None,
+                   help="score only (no training): the last row of this training_history.jsonl vs "
+                        "the initial parameters, same loss, on this run's sample dates")
+    p.add_argument("--eval-which", choices=("params", "ema_params"), default="params")
+    p.add_argument("--continue-checkpoint", type=Path, default=None,
+                   help="continue past a finished run: params, EMA and Adam moments from the "
+                        "checkpoint, a NEW warmup+cosine schedule over --epochs, epochs numbered on")
     p.add_argument("--resume-checkpoint", type=Path, default=None,
                    help="exact resume from a checkpoint.pkl (params, EMA, Adam state, epoch); "
                         "pass the interrupted run's --epochs and other flags unchanged")
@@ -412,6 +419,16 @@ def load_checkpoint(path):
         return pickle.load(fh)
 
 
+def restart_schedule(opt_state):
+    """Adam moments and bias-correction count kept; the learning-rate schedule's step count
+    reset to 0 so a new warmup + cosine runs over the continued epochs."""
+    import optax
+    return jax.tree.map(
+        lambda x: x._replace(count=jnp.zeros_like(x.count))
+        if isinstance(x, optax.ScaleByScheduleState) else x,
+        opt_state, is_leaf=lambda x: isinstance(x, optax.ScaleByScheduleState))
+
+
 def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay, on_step=None,
                on_epoch=None):
     """Adam over ``epochs`` (an iterable of epoch numbers), one sample per update in the order
@@ -681,6 +698,44 @@ def main(argv=None):
     t0 = time.time()
     per = []
     import os
+    if a.eval_history is not None:
+        row = [json.loads(ln) for ln in a.eval_history.read_text().splitlines() if ln.strip()][-1]
+        trained = TrainableOceanParams.from_values(row[a.eval_which], LATLON_DYNAMICS_TRAINABLE)
+        lf = jax.jit(loss_fn)
+        ema_p = TrainableOceanParams.from_values(row["ema_params"], LATLON_DYNAMICS_TRAINABLE)
+
+        @jax.jit
+        def final_fields(p_, x):   # model state at the end of the rollout (last scored day)
+            cfg = p_.to_latlon_config(base_cfg)
+            c = jax.lax.scan(lambda c, f: (run_day(c, cfg, f), None),
+                             O.set_state_fields(state0, x["ic"]), day_inputs(x))[0]
+            return O.state_fields(c)
+        acc = {}
+        for x in samples:
+            for tag, f in (("initial", final_fields(params, x)), ("trained", final_fields(trained, x)),
+                           ("oras5", {k: v[-1] for k, v in x["tgt"].items()}),
+                           ("weight", {k: v[-1] for k, v in x["w"].items()})):
+                for k, v in f.items():
+                    acc[f"{tag}_{k}"] = acc.get(f"{tag}_{k}", 0.0) + np.asarray(v) / len(samples)
+        np.savez(a.out / "eval_fields.npz", lat=lat_c, z=np.asarray(z_coord.z_full_ref),
+                 wet3=wet3, **acc)
+        res = [{"date": str(dates[j]), "initial": float(lf(params, x)), "trained": float(lf(trained, x)),
+                "trained_ema": float(lf(ema_p, x))} for j, x in enumerate(samples)]
+        for r_ in res:
+            print(f"[{label}] eval {r_['date']} initial {r_['initial']:.6f} trained {r_['trained']:.6f}",
+                  flush=True)
+        ini, trn = np.array([r_["initial"] for r_ in res]), np.array([r_["trained"] for r_ in res])
+        summ = {"history": str(a.eval_history), "epoch": row["epoch"], "which": a.eval_which,
+                "n": len(res), "initial_mean": float(ini.mean()), "trained_mean": float(trn.mean()),
+                "improved_fraction": float((trn < ini).mean()),
+                "trained_ema_mean": float(np.mean([r_["trained_ema"] for r_ in res])),
+                "normaliser": "pooled std of these held-out samples (same for both parameter sets)",
+                "per_date": res}
+        (a.out / "eval.json").write_text(json.dumps(summ, indent=1))
+        print(f"[{label}] EVAL mean initial {ini.mean():.6f} trained {trn.mean():.6f} "
+              f"({100 * (1 - trn.mean() / ini.mean()):.1f}% lower), trained better on "
+              f"{int((trn < ini).sum())}/{len(res)} dates", flush=True)
+        raise SystemExit(0)
     if os.environ.get("OWB_LOCATE_ONLY"):   # PROBE ONLY: forward locator, no gradient
         x = samples[int(os.environ.get("OWB_LOCATE_SAMPLE", "0"))]
         lcfg = base_cfg.replace_flat(**{k: float(v) for k, v in (   # "name=value,..." overrides
@@ -767,6 +822,21 @@ def main(argv=None):
         ep0, end_epoch = ck["epoch"] + 1, ck["end_epoch"]
         print(f"[{label}] resumed exactly from {a.resume_checkpoint} after epoch {ck['epoch']}",
               flush=True)
+    if a.continue_checkpoint is not None:
+        if a.resume_checkpoint is not None or a.resume_history is not None:
+            raise SystemExit("--continue-checkpoint excludes the other resume flags")
+        ck = load_checkpoint(a.continue_checkpoint)
+        bad = {k: (ck.get(k), ck_meta[k]) for k in ("dates", "names", "seed")
+               if ck.get(k) != ck_meta[k]}
+        if bad:
+            raise SystemExit(f"[{label}] checkpoint does not match this run's samples: {bad}")
+        params = eqx.tree_at(lambda q: q.raw, params, jnp.asarray(ck["raw"]))
+        ema = eqx.tree_at(lambda q: q.raw, ema, jnp.asarray(ck["ema_raw"]))
+        opt_state = restart_schedule(jax.tree.map(jnp.asarray, ck["opt_state"]))
+        ep0 = ck["epoch"] + 1
+        end_epoch = ep0 + a.epochs
+        print(f"[{label}] continued from {a.continue_checkpoint} after epoch {ck['epoch']}: Adam "
+              f"moments kept, new schedule over {a.epochs} epochs", flush=True)
     hist_path = a.out / "training_history.jsonl"
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
@@ -780,9 +850,10 @@ def main(argv=None):
         "resumed_from": None if resume_row is None else {"history": str(a.resume_history),
                                                          "epoch": resume_row["epoch"]},
         "resumed_from_checkpoint": None if a.resume_checkpoint is None else str(a.resume_checkpoint),
+        "continued_from_checkpoint": None if a.continue_checkpoint is None else str(a.continue_checkpoint),
         "gate_abs_grad_max": gate, "start_values": {n: float(v) for n, v in params.as_dict().items()}},
         indent=1, default=str))
-    if a.resume_checkpoint is None:
+    if a.resume_checkpoint is None and a.continue_checkpoint is None:
         hist_path.write_text("")
 
     def on_step(ep, k, i, loss, g):
