@@ -41,3 +41,15 @@ def test_grad_rows_parse_the_trainer_log(tmp_path):
     f.write_text("[bulk] sample 0 (2001-01-01) days 10 loss 0.2 raw-space grad {'A_h': -0.5, 'K_v': 2.0}\n"
                  "[bulk] sample 1 (2002-01-01) days 10 loss 0.3 raw-space grad {'A_h': 3.0, 'K_v': 1.0}\n")
     assert P.grad_rows([f]) == [(10, 3.0)]
+
+
+def test_oras5_currents_filtered_as_the_model_faces_to_centres():
+    """Model u: ORAS5 centres -> faces (mean of neighbours) -> centres; the ORAS5-side filter
+    must give the same field."""
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal((180, 360))
+    faces = np.concatenate([0.5 * (x[:, -1:] + x[:, :1]), 0.5 * (x[:, :-1] + x[:, 1:]),
+                            0.5 * (x[:, -1:] + x[:, :1])], axis=1)
+    np.testing.assert_allclose(P.centred("u0", faces), P.oras5_like_model("u0", x), rtol=1e-12)
+    vf = np.concatenate([x[:1], 0.5 * (x[:-1] + x[1:]), x[-1:]], axis=0)
+    np.testing.assert_allclose(P.centred("v0", vf)[1:-1], P.oras5_like_model("v0", x)[1:-1], rtol=1e-12)

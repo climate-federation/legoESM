@@ -594,12 +594,14 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
         for k in range(n_days):
             c = one_day(c, frc[k])
             f = O.state_fields(c)
-            for key, arr in (("T0", f["T"][..., 0]), ("S0", f["S"][..., 0]), ("u0", f["u"][..., 0]),
-                             ("v0", f["v"][..., 0]), ("eta", f["eta"]), ("T100", f["T"][..., k100])):
-                out[key].append(np.asarray(arr, np.float32))
-            if not np.isfinite(out["T0"][-1]).all():
-                print(f"[ens] member {m} non-finite at day {k + 1}", flush=True)
+            day = {"T0": f["T"][..., 0], "S0": f["S"][..., 0], "u0": f["u"][..., 0],
+                   "v0": f["v"][..., 0], "eta": f["eta"], "T100": f["T"][..., k100]}
+            day = {key: np.asarray(arr, np.float32) for key, arr in day.items()}
+            if not all(np.isfinite(v).all() for v in day.values()):   # never save a non-finite day
+                print(f"[ens] member {m} non-finite at day {k + 1}: TRUNCATED", flush=True)
                 break
+            for key, arr in day.items():
+                out[key].append(arr)
         np.savez(a.out / f"ens_{date}_m{m:02d}.npz", lat=lat_c, k100=k100, z100=float(z_full[k100]),
                  sigma=sigma, params=json.dumps(params.as_dict()), wet0=wet3[..., 0],
                  wet100=wet3[..., k100], **{k: np.stack(v) for k, v in out.items()})
@@ -881,6 +883,9 @@ def main(argv=None):
               f"({100 * (1 - trn.mean() / ini.mean()):.1f}% lower), trained better on "
               f"{int((trn < ini).sum())}/{len(res)} dates", flush=True)
         raise SystemExit(0)
+    if (os.environ.get("OWB_ENSEMBLE") or os.environ.get("OWB_GRAD_ONLY")) and (
+            a.resume_checkpoint or a.continue_checkpoint):
+        raise SystemExit("the probes read parameters from --resume-history only")
     if os.environ.get("OWB_ENSEMBLE"):   # PROBE ONLY: IC-perturbed ensemble spread (predictability)
         ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place, lat_rad, lon_rad,
                   np.asarray(z_coord.z_full_ref), lat_c)
@@ -974,13 +979,15 @@ def main(argv=None):
             raise SystemExit("--resume-checkpoint and --resume-history are exclusive")
         ck = load_checkpoint(a.resume_checkpoint)
         bad = {k: (ck.get(k), v) for k, v in ck_meta.items() if ck.get(k) != v}
+        bad.update({k: (ck[k], None) for k in ("curriculum", "stat") if k in ck and k not in ck_meta})
         if bad:
             raise SystemExit(f"[{label}] checkpoint does not match this run: {bad}")
         params = eqx.tree_at(lambda q: q.raw, params, jnp.asarray(ck["raw"]))
         ema = eqx.tree_at(lambda q: q.raw, ema, jnp.asarray(ck["ema_raw"]))
         opt_state = jax.tree.map(jnp.asarray, ck["opt_state"])
         ep0, end_epoch = ck["epoch"] + 1, ck["end_epoch"]
-        first_epoch = ck.get("first_epoch", first_epoch)
+        # checkpoints written before the curriculum: the run started end_epoch - its epochs
+        first_epoch = ck.get("first_epoch", end_epoch - (det_epochs + a.stat_epochs))
         print(f"[{label}] resumed exactly from {a.resume_checkpoint} after epoch {ck['epoch']}",
               flush=True)
     if a.continue_checkpoint is not None:
@@ -1038,6 +1045,8 @@ def main(argv=None):
     def samples_for(ep):
         """This epoch's samples: the curriculum stage's rollout length, then the statistical
         phase; built once per stage (the previous stage's are dropped)."""
+        if not (a.curriculum or a.stat_epochs):
+            return samples
         r = ep - first_epoch
         key = ("stat",) if r >= det_epochs else ("det", O.curriculum_days(r, stages))
         if key not in cache:
