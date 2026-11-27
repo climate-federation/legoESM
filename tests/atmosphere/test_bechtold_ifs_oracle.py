@@ -203,7 +203,7 @@ def test_wrapper_matches_openifs(fix):
         out, mu = ifs_faithful_convection(
             a("T"), a("q"), a("p_full"), a("p_half"), a("u"), a("v"), float(fix["dt"]),
             BechtoldConfig(use_ifs_ascent=True, dx_m=_DX, ifs_shallow_nosupply="first_guess",
-                           ifs_hard_switches=True),
+                           ifs_hard_switches=True, ifs_enthalpy_correction="off"),
             a("shf_up"), a("lhf_up"),
             a("land"), a("dT_adv"), a("dq_adv"), a("dT_other"), a("dq_other"), a("omega"),
             ConvectionOutput)
@@ -249,9 +249,11 @@ def test_wrapper_tunable_defaults_are_sucumf():
     # main #2253 (user 2026-10-28): the run's default no-supply shallow mode
     # is "zero", a recorded departure; the default smooth switches (RULE 5,
     # #2281) another; the corrected cloud-top humidity fixer (#2594, owner
-    # 2026-11-24) a third; everything else is sucumf's.
+    # 2026-11-24) a third; the exact enthalpy correction (#2571, owner
+    # 2026-11-26) a fourth; everything else is sucumf's.
     assert tun == IfsTunables()._replace(shallow_nosupply="zero", hard_switches=False,
-                                         openifs_cloud_top_fixer=False)
+                                         openifs_cloud_top_fixer=False,
+                                         enthalpy_correction="exact")
 
 
 def _wrapper_out(fix, cfg, g="L32"):
@@ -502,6 +504,9 @@ def test_clamped_square_roots_pass_nan_through(fix, monkeypatch):
 def _wrapper_cols(fix, g, **cfg_kw):
     from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 
+    # oracle comparisons: the enthalpy correction held at the source's "off"
+    # (#2571), so only the field under test differs
+    cfg_kw.setdefault("ifs_enthalpy_correction", "off")
     out, mu = _wrapper_out(fix, BechtoldConfig(use_ifs_ascent=True, dx_m=_DX, **cfg_kw), g)
     return np.asarray(out.dT_dt), np.asarray(out.dq_v_dt), np.asarray(mu)
 
@@ -662,7 +667,8 @@ def _switch_cols(fix, g, hard):
 
     out, mu = _wrapper_out(fix, BechtoldConfig(use_ifs_ascent=True, dx_m=_DX,
                                                ifs_shallow_nosupply="first_guess",
-                                               ifs_hard_switches=hard), g)
+                                               ifs_hard_switches=hard,
+                                               ifs_enthalpy_correction="off"), g)
     return (np.asarray(out.dT_dt), np.asarray(out.dq_v_dt), np.asarray(mu),
             np.asarray(out.dq_r_conv_dt), out)
 
@@ -1658,7 +1664,7 @@ def _run_enth(fix_enth, g, hard):
 
     from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
 
-    tun = IfsTunables(enthalpy_conservation=True, hard_switches=hard)
+    tun = IfsTunables(enthalpy_correction="openifs", hard_switches=hard)
     return _run(fix_enth, "LE", g, fn=functools.partial(cumastrn, tun=tun))
 
 
@@ -1744,14 +1750,180 @@ def test_enthcons_factor_gradient_inside_the_smooth_windows(z, z2):
     assert all(np.isfinite(float(x)) for x in g) and any(float(x) != 0.0 for x in g)
 
 
-def test_enthcons_is_off_by_default_and_reaches_the_scheme():
+def test_enthalpy_correction_defaults_and_validation():
+    """#2571 (owner 2026-11-26, option 2): the host default is the exact form,
+    the direct-call default sucumf's "off"; the selector reaches the scheme
+    and an unknown form raises."""
     from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
     from legoesm.atmosphere.physics.convection._ifs_faithful import _tunables
     from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 
-    assert IfsTunables().enthalpy_conservation is False   # sucumf
-    assert BechtoldConfig().ifs_enthalpy_conservation is False
-    on = BechtoldConfig(use_ifs_ascent=True, dx_m=_DX, ifs_enthalpy_conservation=True)
-    assert _tunables(on).enthalpy_conservation is True
-    with pytest.raises(ValueError, match="enthalpy_conservation"):
-        cumastrn(None, 1.0, *([None] * 22), tun=IfsTunables(enthalpy_conservation=1))
+    assert IfsTunables().enthalpy_correction == "off"   # sucumf, direct oracle calls
+    assert BechtoldConfig().ifs_enthalpy_correction == "exact"
+    assert _tunables(BechtoldConfig(use_ifs_ascent=True, dx_m=_DX)).enthalpy_correction == "exact"
+    on = BechtoldConfig(use_ifs_ascent=True, dx_m=_DX, ifs_enthalpy_correction="openifs")
+    assert _tunables(on).enthalpy_correction == "openifs"
+    with pytest.raises(ValueError, match="enthalpy_correction"):
+        cumastrn(None, 1.0, *([None] * 22), tun=IfsTunables(enthalpy_correction="typo"))
+
+
+# --- #2571 option 2: the "exact" form (host default) ------------------------
+
+def _mse_mode(fix, g, mode, hard, jit=True):
+    from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
+
+    th, x = _thermo(fix, "L"), _inputs(fix, g, jnp.float64)
+    out = (_CUM_JIT if jit else cumastrn)(
+        th, float(fix["dt"]), qsat=satur_qsat(th, x["T"], x["p_full"]),
+        tun=IfsTunables(hard_switches=hard, enthalpy_correction=mode), **x)
+    res = _mse_residual(fix, g, out.ptent, out.ptenq, np.asarray(out.pmflxs)[:, -1],
+                        np.asarray(out.pludeli)[:, 1].sum(1),
+                        np.asarray(out.psnde)[:, 1].sum(1), out.pvdiscu)
+    dp = np.diff(fix[f"{g}_p_half"], axis=1)
+    heat = th.RCPD * np.sum((np.asarray(out.ptent) - fix[f"{g}_dT_other"]) * dp, axis=1) / th.RG
+    return res, float(np.max(np.abs(heat))), out
+
+
+@pytest.mark.parametrize("hard", [True, False])
+@pytest.mark.parametrize("g", _GROUPS)
+def test_enthalpy_exact_closes_column_mse(fix, g, hard):
+    """RULE 0 (#2571): with the "exact" form the column frozen moist static
+    energy closes on every fixture column to the oracle tolerance (max
+    |residual| / max(group heating, 1 W m-2), fp64), smooth default and hard
+    limit; "off" leaves up to -228 W m-2 and "openifs" up to 4.3e-5 W m-2."""
+    res, heat, _ = _mse_mode(fix, g, "exact", hard)
+    off, heat_off, _ = _mse_mode(fix, g, "off", hard)
+    opn, _, _ = _mse_mode(fix, g, "openifs", hard)
+    print(g, "hard", hard, "max |MSE residual| exact / openifs / off [W m-2]",
+          np.max(np.abs(res)), np.max(np.abs(opn)), np.max(np.abs(off)))
+    assert np.max(np.abs(res)) / max(heat, _MSE_HEAT_FLOOR) <= _TOL
+    if g != "L137":   # L137 columns barely convect: "off" residual <= 4.6e-7 W m-2
+        assert np.max(np.abs(off)) / max(heat_off, _MSE_HEAT_FLOOR) > 1.0e-3
+        assert np.max(np.abs(opn)) / max(heat, _MSE_HEAT_FLOOR) > 1.0e-3 * _TOL
+
+
+def test_enthalpy_exact_closure_identity_and_bounds():
+    """enthalpy_exact: (1 - ZINT) Z - R equals the surface enthalpy Z - ZINT2
+    for every Z (0 and both signs near it included); w = 0 is ZINT2/Z for
+    Z != 0 and all-additive at Z = 0; at the default width |ZINT| <=
+    |ZINT2|/(2w) and both outputs have finite derivatives."""
+    from legoesm.atmosphere.physics.convection._ifs_cumastrn import (
+        _W_ENTH_EXACT, enthalpy_exact)
+
+    def f(z, z2, w):
+        zint, rem = enthalpy_exact(jnp.asarray(z), jnp.asarray(z2), w)
+        return float(zint), float(rem)
+
+    assert f(10.0, 30.0, 0.0) == (pytest.approx(3.0, rel=1e-15), 0.0)
+    assert f(0.0, -5.0, 0.0) == (0.0, -5.0)
+    for w in (0.0, _W_ENTH_EXACT):
+        for z, z2 in ((3000.0, 50.0), (0.0, -5.0), (1e-12, -5.0), (-1e-12, -5.0),
+                      (0.03, -5.0), (-0.03, 5.0), (10.0, 30.0)):
+            zint, rem = f(z, z2, w)
+            assert (1.0 - zint) * z - rem == pytest.approx(z - z2, rel=1e-13, abs=1e-12)
+            if w > 0.0:
+                assert abs(zint) <= abs(z2) / (2.0 * w) * (1.0 + 1e-12)
+                for k in (0, 1):
+                    d = jax.grad(lambda a: enthalpy_exact(a, jnp.asarray(z2), w)[k])(
+                        jnp.asarray(z))
+                    assert np.isfinite(float(d)), (z, k)
+
+
+def test_enthalpy_correction_moves_only_temperature(fix):
+    """Both forms rescale only CUDTDQN's latent heating: humidity,
+    precipitation, detrainment and momentum are identical to "off"."""
+    _, _, off = _mse_mode(fix, "L32", "off", True)
+    for mode in ("exact", "openifs"):
+        _, _, ex = _mse_mode(fix, "L32", mode, True)
+        for k in ("ptenq", "ptenu", "ptenv", "pmflxr", "pmflxs", "plude", "pludeli", "pmfu"):
+            np.testing.assert_array_equal(np.asarray(getattr(ex, k)),
+                                          np.asarray(getattr(off, k)), (mode, k))
+        assert np.max(np.abs(np.asarray(ex.ptent) - np.asarray(off.ptent))) > 0.0
+
+
+def test_enthalpy_exact_gradient_at_default(fix):
+    """RULE 5 (d): reverse-mode derivative through the exact form at the
+    smooth default agrees with finite differences (check_grads) on the
+    deepest L32 column, differs from "off", and stays finite on L32 column 15
+    (latent sum Z = 7e-15 W m-2, inside the width; the hard ZINT2/Z form
+    amplifies it ~1e14)."""
+    from jax.test_util import check_grads
+    from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
+
+    th = _thermo(fix, "L")
+
+    def make(col):
+        x = {k: v[col:col + 1] for k, v in _inputs(fix, "L32").items()}
+
+        def f(s, mode):
+            y = {**x, "T": x["T"] * s}
+            o = _CUM_JIT(th, float(fix["dt"]), qsat=satur_qsat(th, y["T"], y["p_full"]),
+                         tun=IfsTunables(hard_switches=False, enthalpy_correction=mode), **y)
+            return jnp.sum(o.ptent)
+        return f
+
+    one = jnp.asarray(1.0)
+    f = make(10)
+    g = float(jax.grad(lambda s: f(s, "exact"))(one))
+    g_off = float(jax.grad(lambda s: f(s, "off"))(one))
+    assert np.isfinite(g) and g != 0.0 and g != g_off
+    check_grads(lambda s: f(s, "exact"), (one,), order=1, modes=("rev",), eps=1e-7,
+                atol=1e-3 * abs(g), rtol=1e-3)
+    f15 = make(15)
+    assert np.isfinite(float(jax.grad(lambda s: f15(s, "exact"))(one)))
+
+
+# RULE 5 per-case gap of the default width (_W_ENTH_EXACT) against its hard
+# limit w = 0, everything else at the smooth default: per fixture column
+# max|dT/dt(w) - dT/dt(0)| / max|dT/dt(0)|, measured 2026-11-26 (x64).
+# <= 1.4e-9 except L32 columns 12 (0.72) and 15 (0.39) and L137 column 0
+# (7.9e-4), whose latent sums Z (-6.5e-20, 7e-15, ~0 W m-2) lie inside the
+# width: there the correction is the additive removal instead of a ~100 %
+# rescaling of noise-level heating.
+_ENTH_EXACT_SMOOTH_GAP = {'L32': [3.829972145069232e-11, 0.0, 8.811209891080235e-10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.388316580696566e-13, 0.0, 0.7246444375588609, 1.3922628246165503e-09, 3.940321097824177e-11, 0.39468625265568574], 'L137': [0.000785139008697172, 0.0, 0.0, 0.0, 0.0], 'STRESS': [2.9250850292028525e-10, 6.929523594155592e-13, 7.327236130887217e-10]}
+
+
+def enthalpy_smooth_gaps(fix, g, monkeypatch):
+    from legoesm.atmosphere.physics.convection import _ifs_cumastrn as M
+
+    w0 = M._W_ENTH_EXACT
+    out = {}
+    for w in (w0, 0.0):
+        monkeypatch.setattr(M, "_W_ENTH_EXACT", w)
+        _, _, o = _mse_mode(fix, g, "exact", False, jit=False)
+        out[w] = np.asarray(o.ptent) - fix[f"{g}_dT_other"]
+    monkeypatch.undo()
+    return _per_column_gap(out[w0], out[0.0])
+
+
+@pytest.mark.parametrize("g", _GROUPS)
+def test_enthalpy_exact_smooth_gap_per_case(fix, g, monkeypatch):
+    np.testing.assert_allclose(enthalpy_smooth_gaps(fix, g, monkeypatch),
+                               np.asarray(_ENTH_EXACT_SMOOTH_GAP[g]), rtol=1e-6, atol=1e-12)
+
+
+# KNOWN DIFFERENCE, per case: the exact form's hard limit (ZINT2/Z, no 1e-3,
+# no fallbacks) against OpenIFS's LMFENTHCONS oracle (arm LE), (PTENT, PTENQ)
+# per fixture column, measured 2026-11-27 (x64).  PTENQ is untouched.  Heating
+# <= 5.2e-8 where OpenIFS corrects (its 1e-3 regularizer); L32 column 12
+# 2.6e-4, L32 column 15 0.63 and L137 column 0 8.7e-4: |Z| <= 0.1 W m-2, where
+# OpenIFS's fallback skips the correction and the exact form applies it.
+_ENTH_EXACT_ORACLE_GAP = {'L32': ([9.46799872773958e-09, 6.447549107078843e-13, 4.262913697225036e-08, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.756019338739682e-16, 8.214622283864206e-10, 0.0, 0.00026105206379933794, 5.18792224508495e-08, 8.540281278394133e-09, 0.6348349222074501], [1.943124015210201e-14, 8.964804996727085e-14, 5.044203468662946e-13, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.798107552262816e-15, 0.0, 0.0, 5.725545543074033e-13, 1.8535518542798295e-13, 1.3103158528321544e-13]), 'L137': ([0.0008668655558301175, 0.0, 0.0, 0.0, 0.0], [6.834335159164536e-14, 0.0, 0.0, 0.0, 0.0]), 'STRESS': ([3.0231215932476264e-08, 1.0175544282709495e-09, 5.163588828195565e-08], [9.386856443322579e-14, 7.687640440709215e-15, 4.2999786347338753e-13])}
+
+
+def enthalpy_exact_oracle_gaps(fix_enth, g):
+    import functools
+
+    from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
+
+    tun = IfsTunables(enthalpy_correction="exact", hard_switches=True)
+    out = _run(fix_enth, "LE", g, fn=functools.partial(cumastrn, tun=tun))
+    o = lambda t: fix_enth[f"LE_{g}_{t}"]  # noqa: E731
+    return (_per_column_gap(np.asarray(out.ptent), o("PTENT")),
+            _per_column_gap(np.asarray(out.ptenq), o("PTENQ")))
+
+
+@pytest.mark.parametrize("g", _GROUPS)
+def test_enthalpy_exact_oracle_gap_per_case(fix_enth, g):
+    for a, want in zip(enthalpy_exact_oracle_gaps(fix_enth, g), _ENTH_EXACT_ORACLE_GAP[g]):
+        np.testing.assert_allclose(a, np.asarray(want), rtol=1e-6, atol=1e-12)

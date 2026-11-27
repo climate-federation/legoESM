@@ -1617,10 +1617,14 @@ class BechtoldConfig(NamedTuple):
     # (cumastrn.F90:1171 adds it, driving q more negative).  KNOWN DIFFERENCE
     # in _ifs_cumastrn.cumastrn_column.
     ifs_openifs_cloud_top_fixer: bool = False
-    # Faithful chain only (#2571, user decision 2026-11-26: an option):
-    # OpenIFS's column enthalpy-conservation correction LMFENTHCONS
-    # (cudtdqn.F90:278-305).  False (default) = off, as sucumf.
-    ifs_enthalpy_conservation: bool = False
+    # Faithful chain only (#2571, owner decision 2026-11-26, option 2):
+    # CUDTDQN's column enthalpy correction LMFENTHCONS (cudtdqn.F90:278-305).
+    # "exact" (default) = the column latent heating equals Lv x surface rain +
+    # Ls x surface snow exactly (frozen moist static energy closes); "openifs"
+    # = the source's form (1e-3 regularizer, two fallbacks); "off" = sucumf
+    # (up to -228 W m-2 open on deep columns).  KNOWN DIFFERENCE in
+    # _ifs_cumastrn.cudtdqn.
+    ifs_enthalpy_correction: str = "exact"
     # IFS RCAPDCYCL=2 diurnal-cycle CAPE correction (cumastrn.F90:780-833;
     # see bechtold._ifs_capdcycl): subtracts the sub-cloud CAPE production
     # over a BL timescale so land deep convection peaks late afternoon.
