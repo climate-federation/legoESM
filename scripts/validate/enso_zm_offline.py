@@ -35,6 +35,7 @@ ARMS = {
     "base": {},
     "A_capelmt0": {"capelmt": 0.0},
     "A_capelmt35": {"capelmt": 35.0},
+    "A_capelmt70": {"capelmt": 70.0},
     "B_dmpdz_half": {"dmpdz": -0.5e-3},
     "C_tau1800": {"tau": 1800.0},
     "D_num_cin5": {"num_cin": 5},
@@ -93,9 +94,11 @@ def run(run_dir, land_mask, out, *arms):
             "coordinate protocol vs checkpoint A/B"
         T, q = ck["T"][sel], ck["trc_q_v"][sel]
         dp = np.diff(p_half, axis=1)
-        r = rec.setdefault("ck", {k: [] for k in ("day", "cwv", "model_prc", "pblh", "model_trig")})
+        r = rec.setdefault("ck", {k: [] for k in ("day", "cwv", "q850", "model_prc", "pblh", "model_trig")})
         r["day"].append(d)
         r["cwv"].append((q * dp).sum(1) / constants.g)
+        bl = p_full >= _P_SPLIT_PA
+        r["q850"].append((q * dp * bl).sum(1) / (dp * bl).sum(1))
         r["model_prc"].append(ck["physstate_conv_precip"][sel])
         r["pblh"].append(ck["physstate_pblh"][sel])
         r["model_trig"].append((np.abs(ck["physstate_conv_mass_flux_up"][sel]) > 0).any(1).astype(float))
@@ -115,7 +118,7 @@ def run(run_dir, land_mask, out, *arms):
             ra["trig"].append(np.asarray(o.convective_mask))
         print(f"  day {d} done", flush=True)
     flat = {f"{a}__{k}": np.asarray(v) for a, r in rec.items() for k, v in r.items()}
-    np.savez(out, lat=lat[sel], lon=lon[sel], land=lf[sel], arms=np.asarray(arms),
+    np.savez(out, lat=lat[sel], lon=lon[sel], land=lf[sel], arms=np.asarray(arms), capelmt=cfg0.capelmt,
              git_sha=str(ck["_git_sha"]), **flat)
     print(f"saved {out}")
 
@@ -353,7 +356,40 @@ def era5_report(npz):
                   + f"  [CAPE {inc.mean(0)[0]:6.1f}]  yr sd CAPE {ex[:, 0].std():5.1f}")
 
 
+def pair_report(c_npz, t_npz):
+    """T - C per box over identical days: one physics call per checkpoint, each arm
+    at its own capelmt ("base") and both at the other arm's threshold; noise = SE of
+    the daily box-mean T - C differences."""
+    S = 86400.0
+    c, t = np.load(c_npz), np.load(t_npz)
+    assert float(c["capelmt"]) == 70.0 and float(t["capelmt"]) == 35.0
+    assert (c["ck__day"] == t["ck__day"]).all() and (c["lat"] == t["lat"]).all() and (c["lon"] == t["lon"]).all()
+    lat, lon, ocean = c["lat"], c["lon"], c["land"] == 0.0
+    print(f"# C {c_npz} sha {c['git_sha']}; T {t_npz} sha {t['git_sha']}; days {c['ck__day'][0]}..{c['ck__day'][-1]}")
+    for bn in ("west 135-140E", "east 145-170E", "east 170-200E", "east 145-200E"):
+        b = _BOXES[bn]
+        m = (lat >= b[0]) & (lat <= b[1]) & (lon >= b[2]) & (lon <= b[3]) & ocean
+        print(f"## {bn}: {int(m.sum())} ocean columns   {'C':>8s} {'T':>8s} {'T-C':>8s} {'2SE':>7s}")
+
+        def row(name, xc, xt):
+            dc, dt_ = xc[:, m].mean(1), xt[:, m].mean(1)
+            d = dt_ - dc
+            print(f"  {name:28s} {dc.mean():8.2f} {dt_.mean():8.2f} {d.mean():8.2f} {2 * d.std(ddof=1) / np.sqrt(d.size):7.2f}")
+        row("CAPE (own threshold)", c["base__cape"], t["base__cape"])
+        row("excess (own threshold)", np.maximum(c["base__cape"] - c["capelmt"], 0),
+            np.maximum(t["base__cape"] - t["capelmt"], 0))
+        row("ZM rain ckpt, own thr", c["ck__model_prc"] * S, t["ck__model_prc"] * S)
+        row("ZM rain offline, own thr", c["base__prc"] * S, t["base__prc"] * S)
+        row("ZM rain offline, thr 35", c["A_capelmt35__prc"] * S, t["base__prc"] * S)
+        row("ZM rain offline, thr 70", c["base__prc"] * S, t["A_capelmt70__prc"] * S)
+        row("CWV mm", c["ck__cwv"], t["ck__cwv"])
+        row("q p>=850 hPa g/kg", c["ck__q850"] * 1e3, t["ck__q850"] * 1e3)
+        row("pblh m", c["ck__pblh"], t["ck__pblh"])
+        for a, z in (("C", c), ("T", t)):
+            print(f"  instrument {a}: offline/ckpt rain {z['base__prc'][:, m].mean() / z['ck__model_prc'][:, m].mean():5.2f}")
+
+
 if __name__ == "__main__":
     cmd, *a = sys.argv[1:]
     {"run": run, "report": report, "fetch_era5": fetch_era5, "era5": era5,
-     "era5_report": era5_report}[cmd](*a)
+     "era5_report": era5_report, "pair_report": pair_report}[cmd](*a)
