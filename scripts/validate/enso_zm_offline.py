@@ -389,7 +389,146 @@ def pair_report(c_npz, t_npz):
             print(f"  instrument {a}: offline/ckpt rain {z['base__prc'][:, m].mean() / z['ck__model_prc'][:, m].mean():5.2f}")
 
 
+# ------------------------------------------------------------ T/q swap between arms
+_SWAP = ("T_bl", "T_ft", "q_bl", "q_ft", "ps", "pblh")
+_SWAP_BOXES = ("east 145-170E", "east 170-200E")
+
+
+def _zm_convr_diag(T, q, ps, pblh, lf, sig, pref, dt_phys, cfg):
+    """zm_convr on one column set with the same preamble as
+    ``zhang_mcfarlane_convection`` (q floor, column geometry); returns CAPE,
+    launch level maxg and cloud top jt (1-based).  Gate:
+    CAPE must equal the production call's ``o.cape`` bitwise (pair_swap)."""
+    import jax.numpy as jnp
+    from legoesm.atmosphere.physics.convection._zm_cam6 import Q_MIN_VAPOR, zm_convr
+    from legoesm.atmosphere.physics.convection._zm_dilute import LWMAX
+    from legoesm.atmosphere.physics.convection.mass_flux import compute_column_geometry
+    T = jnp.asarray(T)
+    pf, ph = sig.pressure_at_full(jnp.asarray(ps)), sig.pressure_at_half(jnp.asarray(ps))
+    q = jnp.maximum(jnp.asarray(q), Q_MIN_VAPOR)
+    dz, _, z = compute_column_geometry(T, pf, ph, q_v=q)
+    zf = jnp.concatenate([jnp.cumsum(dz[:, ::-1], axis=1)[:, ::-1], jnp.zeros((T.shape[0], 1), T.dtype)], axis=1)
+    c = zm_convr(T, q, pf, ph, z, zf, jnp.asarray(lf), dt_phys, pblh=jnp.asarray(pblh),
+                 tpert=cfg.parcel_tpert, capelmt=cfg.capelmt, tau=cfg.tau, num_cin=int(cfg.num_cin),
+                 dmpdz=cfg.dmpdz, tiedke_add=cfg.tiedke_add, lwmax=LWMAX, c0_lnd=cfg.c0_lnd,
+                 c0_ocn=cfg.c0_ocn, alfa=cfg.alfa, limcnv_p_pa=cfg.limcnv_p_pa,
+                 trigger_width=cfg.trigger_width_J_kg, pref_edge=jnp.asarray(pref))
+    return c.cape, c.maxg, c.jt
+
+
+def pair_swap(c_run, t_run, land_mask, out):
+    """one-at-a-time swaps of T/q (below/above a fixed 850 hPa split taken from C),
+    surface pressure and pblh between the two arms' columns, from both bases."""
+    import jax
+    import jax.numpy as jnp
+    from enso_model_flux_inputs import _col_model
+    from legoesm import constants
+    from legoesm.grids.topography import load_land_fraction, snap_land_fraction_roundoff
+    cfg, c = _zm_config(c_run)
+    cfg_t, _ = _zm_config(t_run)
+    assert cfg_t._replace(capelmt=cfg.capelmt) == cfg, "arms differ beyond capelmt"
+    dt_phys = float(c["dycore"]["dt"]) * int(c["physics_update_steps"])
+    f = jax.jit(lambda T, q, ps, pblh, lf: _zm_convr_diag(T, q, ps, pblh, lf, sig, pref, dt_phys, cfg))
+    rec, col = {}, None
+    for d in DAYS:
+        ck = {a: np.load(os.path.join(r, f"checkpoint_day_{d:04d}.npz"), allow_pickle=False)
+              for a, r in (("C", c_run), ("T", t_run))}
+        if col is None:
+            col = _col_model(ck["C"])
+            lat = np.degrees(np.asarray(col.mesh.latCell))
+            lon = np.degrees(np.asarray(col.mesh.lonCell)) % 360.0
+            sel = (lat >= _REGION[0] - 5) & (lat <= _REGION[1] + 5) \
+                & (lon >= _REGION[2] - 5) & (lon <= _REGION[3] + 5)
+            lf = np.asarray(snap_land_fraction_roundoff(load_land_fraction(col.mesh, land_mask))).reshape(-1)[sel]
+            sig = col.sigma_coord
+            pref = np.asarray(sig.pressure_at_half(jnp.asarray(constants.p_ref)))
+        X = {a: {"T": k["T"][sel], "q": k["trc_q_v"][sel], "ps": k["p_s"][sel], "pblh": k["physstate_pblh"][sel]}
+             for a, k in ck.items()}
+        bl = np.asarray(sig.pressure_at_full(jnp.asarray(X["C"]["ps"]))) >= _P_SPLIT_PA
+
+        def build(base, other, comps):
+            b, o = X[base], X[other]
+            T = np.where(bl, o["T"], b["T"]) if "T_bl" in comps else b["T"]
+            T = np.where(~bl, o["T"], T) if "T_ft" in comps else T
+            q = np.where(bl, o["q"], b["q"]) if "q_bl" in comps else b["q"]
+            q = np.where(~bl, o["q"], q) if "q_ft" in comps else q
+            return (T, q, o["ps"] if "ps" in comps else b["ps"], o["pblh"] if "pblh" in comps else b["pblh"])
+
+        def put(name, args):
+            cape, mx, jt = f(*args, lf)
+            r = rec.setdefault(name, {"cape": [], "maxg": [], "jt": []})
+            r["cape"].append(np.asarray(cape))
+            r["maxg"].append(np.asarray(mx))
+            r["jt"].append(np.asarray(jt))
+        for a, o in (("C", "T"), ("T", "C")):
+            put(f"own_{a}", build(a, o, ()))
+            put(f"all_{a}", build(a, o, _SWAP))
+            for comp in _SWAP:
+                put(f"{a}_with_{comp}", build(a, o, (comp,)))
+            pf = np.asarray(sig.pressure_at_full(jnp.asarray(X[a]["ps"])))
+            r = rec.setdefault(f"state_{a}", {"T": [], "q": [], "pf": []})
+            r["T"].append(X[a]["T"])
+            r["q"].append(X[a]["q"])
+            r["pf"].append(pf)
+        print(f"  day {d} done", flush=True)
+    flat = {f"{a}__{k}": np.asarray(v) for a, r in rec.items() for k, v in r.items()}
+    np.savez(out, lat=lat[sel], lon=lon[sel], land=lf, days=np.asarray(list(DAYS)), p_split=_P_SPLIT_PA,
+             git_sha=str(ck["C"]["_git_sha"]), **flat)
+    print(f"saved {out}")
+
+
+def pair_swap_report(npz, c_npz, t_npz):
+    """gates, then per-box swap attribution (both-base average), launch/top levels
+    and the mean T-C temperature profile."""
+    z, zc, zt = np.load(npz), np.load(c_npz), np.load(t_npz)
+    lat, lon, ocean = z["lat"], z["lon"], z["land"] == 0.0
+    g1 = [np.array_equal(z["own_C__cape"], zc["base__cape"]), np.array_equal(z["own_T__cape"], zt["base__cape"])]
+    g2 = [np.array_equal(z["all_C__cape"], z["own_T__cape"]), np.array_equal(z["all_T__cape"], z["own_C__cape"])]
+    print(f"# gate 1 own == production call (C, T): {g1}; gate 2 all-swapped == other arm (C, T): {g2}")
+    if not (all(g1) and all(g2)):
+        print("# GATE FAILED: no attribution reported")
+        return
+    from legoesm import constants
+    cp, Lv = constants.c_pd, constants.L_v
+    for bn in _SWAP_BOXES:
+        b = _BOXES[bn]
+        m = (lat >= b[0]) & (lat <= b[1]) & (lon >= b[2]) & (lon <= b[3]) & ocean
+        bm = lambda a: a[:, m].mean(1)  # noqa: E731
+        C, T = bm(z["own_C__cape"]), bm(z["own_T__cape"])
+        tot = T - C
+        se2 = lambda d: 2 * d.std(ddof=1) / np.sqrt(d.size)  # noqa: E731
+        print(f"## {bn}: {int(m.sum())} ocean columns; CAPE C {C.mean():.2f} T {T.mean():.2f} "
+              f"T-C {tot.mean():.2f} +- {se2(tot):.2f}")
+        s = np.zeros_like(tot)
+        for comp in _SWAP:
+            eC = bm(z[f"C_with_{comp}__cape"]) - C
+            eT = T - bm(z[f"T_with_{comp}__cape"])
+            e = 0.5 * (eC + eT)
+            s = s + e
+            expl = (np.sign(e.mean()) == np.sign(tot.mean())) and abs(e.mean()) >= 0.5 * abs(tot.mean()) \
+                and abs(e.mean()) > se2(e)
+            print(f"  {comp:5s} effect {e.mean():7.2f} +- {se2(e):5.2f} (C base {eC.mean():7.2f}, T base {eT.mean():7.2f})"
+                  f"{'  EXPLAINS' if expl else ''}")
+        res = tot - s
+        print(f"  sum {s.mean():7.2f}; residual (interaction) {res.mean():7.2f} +- {se2(res):5.2f}")
+        for a in ("C", "T"):
+            pf, Tt, q = z[f"state_{a}__pf"], z[f"state_{a}__T"], z[f"state_{a}__q"]
+            mx, jt = z[f"own_{a}__maxg"], z[f"own_{a}__jt"]
+            at = lambda f, k: np.take_along_axis(f, (k - 1)[..., None], axis=2)[..., 0]  # noqa: E731
+            pm, pt = at(pf, mx)[:, m] / 100, at(pf, jt)[:, m] / 100
+            tm, qm = at(Tt, mx)[:, m], at(q, mx)[:, m]
+            print(f"  {a}: launch p {pm.mean():6.1f} hPa, T {tm.mean():6.2f} K, q {qm.mean() * 1e3:5.2f} g/kg, "
+                  f"(cpT+Lq)/cp {(tm + Lv * qm / cp).mean():6.2f} K; cloud top p {pt.mean():6.1f} hPa")
+        dT = (z["state_T__T"] - z["state_C__T"])[:, m]
+        d = dT.mean(1)
+        pfm = z["state_C__pf"][:, m].mean((0, 1)) / 100
+        print("  T-C temperature by level (hPa: K +- 2SE), surface to 100 hPa:")
+        print("   " + "; ".join(f"{p:.0f}: {d[:, k].mean():+.2f}+-{se2(d[:, k]):.2f}"
+                                for k, p in reversed(list(enumerate(pfm))) if p >= 100))
+
+
 if __name__ == "__main__":
     cmd, *a = sys.argv[1:]
     {"run": run, "report": report, "fetch_era5": fetch_era5, "era5": era5,
-     "era5_report": era5_report, "pair_report": pair_report}[cmd](*a)
+     "era5_report": era5_report, "pair_report": pair_report,
+     "pair_swap": pair_swap, "pair_swap_report": pair_swap_report}[cmd](*a)
