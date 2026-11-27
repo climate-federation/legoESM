@@ -604,7 +604,8 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
                 out[key].append(arr)
         np.savez(a.out / f"ens_{date}_m{m:02d}.npz", lat=lat_c, k100=k100, z100=float(z_full[k100]),
                  sigma=sigma, params=json.dumps(params.as_dict()), wet0=wet3[..., 0],
-                 wet100=wet3[..., k100], **{k: np.stack(v) for k, v in out.items()})
+                 wet100=wet3[..., k100], um0=np.asarray(um)[..., 0], vm0=np.asarray(vm)[..., 0],
+                 requested_days=n_days, **{k: np.stack(v) for k, v in out.items()})
         print(f"[ens] member {m} {len(out['T0'])} days in {time.time() - t0:.0f} s", flush=True)
 
 

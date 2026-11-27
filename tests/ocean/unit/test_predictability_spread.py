@@ -43,16 +43,55 @@ def test_grad_rows_parse_the_trainer_log(tmp_path):
     assert P.grad_rows([f]) == [(10, 3.0)]
 
 
-def test_oras5_currents_filtered_as_the_model_faces_to_centres():
-    """Model u: ORAS5 centres -> faces (mean of neighbours) -> centres; the ORAS5-side filter
-    must give the same field."""
+def _land_grid():
+    """6x8 grid, one land cell, faces open only between two wet cells (v pole faces closed)."""
+    wet = np.ones((6, 8), bool); wet[2, 3] = False
+    um = np.concatenate([wet[:, -1:] & wet[:, :1], wet[:, :-1] & wet[:, 1:], wet[:, -1:] & wet[:, :1]], 1)
+    vm = np.concatenate([np.zeros((1, 8), bool), wet[:-1] & wet[1:], np.zeros((1, 8), bool)], 0)
+    return wet, um.astype(float), vm.astype(float)
+
+
+def test_oras5_currents_match_the_trainer_faces_to_centres():
+    """The ORAS5 side must equal the trainer's own centres -> faces (``day_to_fields``, closed faces
+    zero) -> centres on every cell it keeps, and keep every wet cell when ORAS5 is complete."""
+    from legoesm.training.oras5_ocean import NLEV, day_to_fields
+    wet, um, vm = _land_grid()
     rng = np.random.default_rng(1)
-    x = rng.standard_normal((180, 360))
-    faces = np.concatenate([0.5 * (x[:, -1:] + x[:, :1]), 0.5 * (x[:, :-1] + x[:, 1:]),
-                            0.5 * (x[:, -1:] + x[:, :1])], axis=1)
-    np.testing.assert_allclose(P.centred("u0", faces), P.oras5_like_model("u0", x), rtol=1e-12, atol=1e-14)
-    vf = np.concatenate([x[:1], 0.5 * (x[:-1] + x[1:]), x[-1:]], axis=0)
-    np.testing.assert_allclose(P.centred("v0", vf)[1:-1], P.oras5_like_model("v0", x)[1:-1], rtol=1e-12, atol=1e-14)
+    a = rng.standard_normal((4 * NLEV + 1, 6, 8))
+    a[:, ~wet] = np.nan
+    out, _ = day_to_fields(a, np.repeat(wet[..., None], NLEV, -1), um, vm)
+    for name, k in (("u0", 2), ("v0", 3)):
+        got, ok = P.oras5_faces_centred(name, a[k * NLEV], um, vm)
+        want = P.centred(name, out[name[0]][..., 0])
+        assert ok[wet].all()
+        np.testing.assert_allclose(got[ok & wet], want[ok & wet], rtol=1e-12, atol=1e-14)
+
+
+def test_oras5_currents_drop_cells_next_to_missing_data_across_open_faces_only():
+    wet, um, vm = _land_grid()
+    x = np.ones((6, 8)); x[~wet] = np.nan
+    x[4, 5] = np.nan                       # wet cell without ORAS5 data
+    _, ok = P.oras5_faces_centred("u0", x, um, vm)
+    assert not ok[4, 4] and not ok[4, 6] and ok[2, 2]   # [2,2] borders land across a closed face
+    c, _ = P.oras5_faces_centred("u0", np.ones((6, 8)), um, vm)
+    assert c[2, 2] == 0.5                  # closed face counts as zero, as in the model
+
+
+def _member(path, days, requested):
+    z = np.zeros((days, 2, 2), np.float32)
+    np.savez(path, lat=np.zeros(2), sigma=1e-3, params="{}", requested_days=requested,
+             T0=z, S0=z, u0=z, v0=z, eta=z, T100=z)
+
+
+def test_analysis_refuses_single_member_and_incomplete_ensembles(tmp_path):
+    import pytest
+    _member(tmp_path / "ens_2010-01-01_m00.npz", 40, 40)
+    with pytest.raises(SystemExit, match=">= 2 distinct members"):
+        P.main(["--ens-dir", str(tmp_path), "--store", str(tmp_path), "--out", str(tmp_path / "o")])
+    _member(tmp_path / "ens_2010-01-01_m01.npz", 30, 40)
+    _member(tmp_path / "ens_2010-01-01_m00.npz", 30, 40)   # equally truncated still refused
+    with pytest.raises(SystemExit, match="incomplete"):
+        P.main(["--ens-dir", str(tmp_path), "--store", str(tmp_path), "--out", str(tmp_path / "o")])
 
 
 def test_grad_rows_survive_non_finite_gradients(tmp_path):

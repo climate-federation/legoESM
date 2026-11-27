@@ -46,17 +46,23 @@ def centred(name, x):
     return x
 
 
-def oras5_like_model(name, x):
-    """ORAS5 cell-centre currents filtered as the model's: centres -> C-grid faces (as the trainer's
-    day_to_fields) -> back to centres, i.e. a 1-2-1 average along longitude (u, periodic) or
-    latitude (v, edge rows kept)."""
+def oras5_faces_centred(name, x, um0, vm0):
+    """ORAS5 cell-centre currents processed as the model's: centres -> C-grid faces exactly as the
+    trainer's ``day_to_fields`` (mean of the two neighbours, edge v faces copy the edge row, times
+    the model's surface face masks ``um0`` (lat, lon+1) / ``vm0`` (lat+1, lon)) -> back to centres.
+    Returns (centres, ok): a closed face is 0 as in the model; a centre is ok only where every
+    open face next to it has finite ORAS5 on both sides. Other fields: (x, finite)."""
+    if name not in ("u0", "v0"):
+        return x, np.isfinite(x)
     if name == "u0":
-        return 0.25 * np.roll(x, 1, -1) + 0.5 * x + 0.25 * np.roll(x, -1, -1)
-    if name == "v0":
-        y = x.copy()
-        y[..., 1:-1, :] = 0.25 * x[..., :-2, :] + 0.5 * x[..., 1:-1, :] + 0.25 * x[..., 2:, :]
-        return y
-    return x
+        lo, hi = np.concatenate([x[..., -1:], x], -1), np.concatenate([x, x[..., :1]], -1)
+        m = um0 > 0
+    else:
+        lo, hi = np.concatenate([x[..., :1, :], x], -2), np.concatenate([x, x[..., -1:, :]], -2)
+        m = vm0 > 0
+    face_ok = ~m | (np.isfinite(lo) & np.isfinite(hi))
+    face = np.where(m & face_ok, 0.5 * (lo + hi), 0.0)
+    return centred(name, face), centred(name, face_ok.astype(float)) == 1.0
 
 
 def demean(x, w):
@@ -78,33 +84,35 @@ def tau_half_plateau(curve, plateau_days):
     return (int(hit[0]) + 1 if hit.size else None), plateau
 
 
-def oras5_interannual_var(store, date0, days, field_index, w, name, years=range(1993, 2018), every=30):
-    """Area-weighted mean over the region of ORAS5's per-cell interannual variance at the same
-    calendar days as the trajectory (sampled every ``every`` days; saved index k is day k + 1),
-    processed as the model side: currents filtered as faces -> centres, sea level demeaned."""
+def oras5_samples(store, date0, days, field_index, name, wet, um0, vm0, years=range(1993, 2018),
+                  every=30):
+    """ORAS5 at the trajectory's calendar days (sampled every ``every`` days; saved index k is
+    day k + 1) for ``years``, processed as the model side. Returns (ok, samples): ``ok`` (lat, lon)
+    = wet and valid in every year and sample (the shared scoring mask), ``samples`` a list of
+    (years, lat, lon) arrays, zero where not ok."""
     if days < every:
         raise SystemExit(f"{date0}: {days} days is shorter than the {every}-day ORAS5 sampling")
-    out = []
     md0 = np.datetime64(date0, "D")
+    ok, out = wet > 0, []
     for k in range(every - 1, days, every):
-        d = md0 + np.timedelta64(k + 1, "D")
-        mmdd = str(d)[4:]
-        xs = []
-        for y in years:
-            f = Path(store) / f"{y}{mmdd}.npy"
-            if f.exists():
-                xs.append(np.load(f, mmap_mode="r")[field_index].astype(np.float64))
-        x = np.stack(xs)
-        ok = np.isfinite(x).all(axis=0) & (w > 0)
-        if name in ("u0", "v0"):   # the 1-2-1 filter reads neighbours: they must be ocean too
-            ax_ = -1 if name == "u0" else -2
-            ok &= np.roll(ok, 1, ax_) & np.roll(ok, -1, ax_)
-        x = oras5_like_model(name, np.where(np.isfinite(x), x, 0.0))
+        mmdd = str(md0 + np.timedelta64(k + 1, "D"))[4:]
+        fs = [Path(store) / f"{y}{mmdd}.npy" for y in years]
+        x = np.stack([np.load(f, mmap_mode="r")[field_index].astype(np.float64) for f in fs if f.exists()])
+        x, good = oras5_faces_centred(name, x, um0, vm0)
+        ok &= good.all(axis=0)
+        out.append(x)
+    return ok, [np.where(ok, x, 0.0) for x in out]
+
+
+def interannual_var(samples, w, name):
+    """Area-weighted (``w``) regional mean of the per-cell interannual variance, averaged over the
+    samples; sea level demeaned per year over the same weights as the model side."""
+    vals = []
+    for x in samples:
         if name == "eta":
-            x = demean(x, w * ok)
-        v = np.where(ok, np.nanvar(x, axis=0, ddof=1), 0.0)
-        out.append((v * w * ok).sum() / (w * ok).sum())
-    return float(np.mean(out))
+            x = demean(x, w)
+        vals.append((np.var(x, axis=0, ddof=1) * w).sum() / w.sum())
+    return float(np.mean(vals))
 
 
 def grad_rows(logs):
@@ -141,40 +149,47 @@ def main(argv=None):
         for f in sorted(d.glob("ens_*_m*.npz")):
             groups.setdefault(re.search(r"ens_(\d{4}-\d{2}-\d{2})_m", f.name)[1], []).append(f)
     for di, (date0, files) in enumerate(sorted(groups.items())):
+        names = [f.name for f in files]
+        if len(set(names)) != len(names) or len(files) < 2:
+            raise SystemExit(f"{date0}: need >= 2 distinct members, got {names}")
         zs = [np.load(f) for f in files]
         if len({float(z["sigma"]) for z in zs}) != 1 or len({str(z["params"]) for z in zs}) != 1:
             raise SystemExit(f"{date0}: members differ in noise or parameters")
         lens = [z["T0"].shape[0] for z in zs]
-        print(f"{date0}: {len(zs)} members, days {lens}")
-        if len(set(lens)) != 1 and not a.allow_truncated:
-            raise SystemExit(f"{date0}: members of unequal length {lens} (a member went non-finite); "
-                             f"--allow-truncated to analyse the common days")
-        n = min(z["T0"].shape[0] for z in zs)
+        req = {int(z["requested_days"]) for z in zs}
+        print(f"{date0}: {len(zs)} members, days {lens}, requested {sorted(req)}")
+        if (len(req) != 1 or set(lens) != req) and not a.allow_truncated:
+            raise SystemExit(f"{date0}: members incomplete ({lens} of {sorted(req)} days; a member went "
+                             f"non-finite); --allow-truncated to analyse the common days")
+        n = min(lens)
         lat = zs[0]["lat"]
         lon = np.arange(360.0)   # model centres 0..359, as the store
         cosw = np.cos(np.deg2rad(lat))[:, None] * np.ones((1, 360))
-        for ri, rname in enumerate(REGIONS):
-            rm = region_mask(lat, lon, rname)
-            for fname in FIELDS:
-                wet = zs[0]["wet100"] if fname == "T100" else zs[0]["wet0"]
-                w = cosw * rm * wet
-                x = np.stack([centred(fname, z[fname][:n].astype(np.float64)) for z in zs])
-                if fname == "eta":
-                    x = demean(x, w)
+        for fname in FIELDS:
+            wet = zs[0]["wet100"] if fname == "T100" else zs[0]["wet0"]
+            idx = int(zs[0]["k100"]) if fname == "T100" else store_index[fname]
+            ok, samples = oras5_samples(a.store, date0, n, idx, fname, wet, zs[0]["um0"], zs[0]["vm0"])
+            xm = np.stack([centred(fname, z[fname][:n].astype(np.float64)) for z in zs])
+            for ri, rname in enumerate(REGIONS):
+                w = cosw * region_mask(lat, lon, rname) * ok   # one scoring mask, both sides
+                x = demean(xm, w) if fname == "eta" else xm
                 c = spread_curve(x, w)
                 tau, plat = tau_half_plateau(c, a.plateau_days)
-                idx = int(zs[0]["k100"]) if fname == "T100" else store_index[fname]
-                clim = oras5_interannual_var(a.store, date0, n, idx, w, fname)
+                clim = interannual_var(samples, w, fname)
                 hit = np.nonzero(c >= 0.5 * clim)[0] if clim else np.array([])
+                if tau is None:
+                    print(f"WARNING {date0} {rname} {fname}: never reaches half its plateau {plat:.3g}")
                 res[f"{date0} {rname} {fname}"] = {"tau50_days": tau, "plateau_var": plat,
                                                    "tau_half_oras5_days": int(hit[0]) + 1 if hit.size else None,
                                                    "oras5_interannual_var": clim,
-                                                   "plateau_over_oras5": None if not clim else plat / clim}
+                                                   "plateau_over_oras5": None if not clim else plat / clim,
+                                                   "scored_cells": int((w > 0).sum())}
                 axx = ax.flat[ri]
                 axx.semilogy(np.arange(1, n + 1), c / (clim or plat), "-" if di == 0 else "--",
                              color=cols[fname], label=f"{fname}" if di == 0 else None)
                 if tau:
                     axx.plot(tau, c[tau - 1] / (clim or plat), "o", color=cols[fname], ms=4)
+        for ri, rname in enumerate(REGIONS):
             ax.flat[ri].set_title(f"{rname} (solid {sorted(groups)[0]}, dashed later starts)", fontsize=9)
             ax.flat[ri].set_xlabel("days"); ax.flat[ri].set_ylabel("spread variance / ORAS5 interannual")
             ax.flat[ri].grid(alpha=.3, which="both")
