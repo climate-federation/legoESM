@@ -483,6 +483,7 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     energy-conserving PV flux, as the legacy body does."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         edge_damping_scales,
+        k_h_cutoff_profile,
         mpas_momentum_dissipation,
         mpas_tracer_tendencies,
         validate_vert4_flux_form_tracers,
@@ -556,8 +557,15 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     def dissipation(ctx, dvel, dT):
         du = mpas_momentum_dissipation(dvel[0], ctx["vel"][0], mesh, config, scales)
         T = ctx["T"]
+        # Thermal diffusivity: the scalar K_h, or K_h times the static
+        # per-level cut-off profile (static Python gate; None = scalar path).
+        K_h = config.K_h
+        if config.K_h_cutoff_pressure_pa is not None:
+            K_h = config.K_h * k_h_cutoff_profile(
+                ctx["sigma_coord"], config.K_h_cutoff_pressure_pa,
+                config.K_h_cutoff_width_lnp, dtype=T.dtype)[None, :]
         if config.K_h > 0:
-            dT = dT + config.K_h * gops.divergence(s2(gops.gradient(T)))
+            dT = dT + K_h * gops.divergence(s2(gops.gradient(T)))
         if config.K_h_pressure_surfaces:
             # lap_p T = lap_eta T - (dT/dp) lap_eta p, lap_eta p = B lap(p_s)
             # (sigma: B = sigma); dT/dp centred, one-sided at top and bottom.
@@ -569,7 +577,7 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             sc = ctx["sigma_coord"]
             Bk = sc.B_full if ctx["hybrid"] else sc.sigma_full
             lap_ps = gops.divergence(s2(gops.gradient(ctx["p_s"][:, None])))
-            dT = dT - config.K_h * dTdp * (Bk[None, :] * lap_ps)
+            dT = dT - K_h * dTdp * (Bk[None, :] * lap_ps)
         if config.nu_vert4_T > 0.0 and T.shape[-1] > 2:
             w = ctx["dp"] if ctx["hybrid"] else ctx["sigma_coord"].dsigma
             dT = dT + vertical_del4_T_tendency(T, config.nu_vert4_T, w)

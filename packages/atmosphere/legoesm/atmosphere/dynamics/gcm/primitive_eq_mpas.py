@@ -302,6 +302,16 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # sponge_del2_base == nu_del2 the tendency is identical to the default.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     sponge_del2_base: float = 0.0
+    # Vertical profile on the horizontal THERMAL diffusivity K_h (diagnostic
+    # option): K_h(k) = K_h * k_h_cutoff_profile(k), 1 below the cut-off
+    # pressure [Pa] and 0 above it, on each level's STATIC reference pressure
+    # (``pressure_at_full(constants.p_ref)``), with a C1 smoothstep over
+    # ``K_h_cutoff_width_lnp`` in ln p centred on ln(cut-off).  None = off,
+    # byte-identical.  Shared PE core only (the legacy form refuses it).
+    # One cut-off for all latitudes; a tropopause-following cut-off would
+    # depend on traced state (possible follow-up).  Appended at the tuple END.
+    K_h_cutoff_pressure_pa: float | None = None
+    K_h_cutoff_width_lnp: float = 0.5
 
 
 # ============================================================================
@@ -571,6 +581,27 @@ def sponge_del2_profile(nlev: int, n_layers: int, factor) -> jnp.ndarray:
     return fac ** exponent
 
 
+def k_h_cutoff_profile(sigma_coord, cutoff_pa: float, width_lnp: float,
+                       dtype=None) -> jnp.ndarray:
+    """Per-level factor (nlev,) on the horizontal thermal diffusivity K_h:
+    ``smoothstep_cubic((ln p_k - ln cutoff_pa) / width_lnp + 1/2)`` with
+    ``p_k = sigma_coord.pressure_at_full(constants.p_ref)`` the level's static
+    reference pressure (CAM ``pref_mid``).  Exactly 1 for
+    ``p_k >= cutoff * exp(width/2)``, exactly 0 for
+    ``p_k <= cutoff * exp(-width/2)``, 1/2 at the cut-off.  State-independent:
+    constant-folded under jit, no gradient path through it.  ``dtype`` (e.g.
+    the temperature's) is the precision the ramp is evaluated in; None = the
+    coordinate's own dtype."""
+    if not (cutoff_pa > 0.0 and width_lnp > 0.0):
+        raise ValueError(f"k_h_cutoff_profile needs cutoff_pa > 0 and width_lnp > 0 "
+                         f"(got {cutoff_pa!r}, {width_lnp!r})")
+    from legoesm.core.smooth import smoothstep_cubic
+    p_ref_k = jnp.asarray(sigma_coord.pressure_at_full(jnp.asarray(constants.p_ref)),
+                          dtype=dtype)
+    t = (jnp.log(p_ref_k) - math.log(cutoff_pa)) / width_lnp + 0.5
+    return smoothstep_cubic(t)
+
+
 def edge_damping_scales(mesh, config):
     """Per-edge multipliers ``(f2, f4)`` of the del2 and del4 damping
     coefficients (``MPASPrimitiveEquationConfig.edge_scaled_damping``), or
@@ -815,9 +846,10 @@ def mpas_legacy_pe_tendencies(
     """
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     if (config.tracer_horizontal_scheme != "advective" or config.K_h_pressure_surfaces
-            or config.edge_scaled_damping):
+            or config.edge_scaled_damping or config.K_h_cutoff_pressure_pa is not None):
         raise ValueError(
-            "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping "
+            "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping / "
+            "K_h_cutoff_pressure_pa "
             "are wired into the shared PE core only; the legacy vertical form "
             "would run them silently inert")
     # Typo guard on the static tracer-form selection, whether or not the

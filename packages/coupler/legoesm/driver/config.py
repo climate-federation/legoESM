@@ -506,6 +506,15 @@ class DycoreConfig(NamedTuple):
     # sponge).  Equal to a_h_scale = the same tendency as the default.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_sponge_del2_base_scale: float = 0.0
+    # Diagnostic option: scale the MPAS horizontal THERMAL diffusion K_h to
+    # zero above this pressure [Pa] (static reference pressure of each level,
+    # pressure_at_full(p_ref)), full below, C1 smoothstep over
+    # mpas_k_h_cutoff_width_lnp in ln p centred on the cut-off.  None = off,
+    # byte-identical.  Winds, tracers and the sponge are untouched.  Shared PE
+    # core (vertical_form != "legacy") of the hydrostatic MPAS dycore only.
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    mpas_k_h_cutoff_pressure_pa: float | None = None
+    mpas_k_h_cutoff_width_lnp: float = 0.5
 
 
 class EvaluationConfig(NamedTuple):
@@ -4734,6 +4743,31 @@ class ExperimentConfig(NamedTuple):
                 f"a_h_scale={d.a_h_scale!r} turns the del2 viscosity off; use a_h_scale > 0, "
                 "give the sponge its own base (mpas_sponge_del2_base_scale > 0), "
                 "or set mpas_sponge_del2_top_layers=0")
+        # K_h cut-off profile (diagnostic option; None = off).
+        _khc, _khw = d.mpas_k_h_cutoff_pressure_pa, d.mpas_k_h_cutoff_width_lnp
+        if not (isinstance(_khw, (int, float)) and not isinstance(_khw, bool)
+                and math.isfinite(_khw) and _khw > 0.0):
+            errors.append(
+                f"dycore.mpas_k_h_cutoff_width_lnp must be a finite number > 0 (got {_khw!r})")
+        if _khc is not None:
+            if not (isinstance(_khc, (int, float)) and not isinstance(_khc, bool)
+                    and math.isfinite(_khc) and 0.0 < _khc < constants.p_ref):
+                errors.append(
+                    "dycore.mpas_k_h_cutoff_pressure_pa must be None or a finite pressure "
+                    f"in (0, {constants.p_ref}) Pa (got {_khc!r})")
+            if (d.discretization != "mpas" or d.model_type != "hydrostatic"
+                    or d.vertical_form == "legacy"):
+                errors.append(
+                    "dycore.mpas_k_h_cutoff_pressure_pa is wired into the shared PE core "
+                    "of the hydrostatic MPAS dycore only (vertical_form != 'legacy'); on "
+                    f"discretization={d.discretization!r}/model_type={d.model_type!r}/"
+                    f"vertical_form={d.vertical_form!r} it would be silently inert")
+            _khs_eff = d.a_h_scale if d.k_h_scale is None else d.k_h_scale
+            if isinstance(_khs_eff, (int, float)) and _khs_eff <= 0:
+                errors.append(
+                    "dycore.mpas_k_h_cutoff_pressure_pa is silently inert when the "
+                    "horizontal thermal diffusion is off (k_h_scale, or a_h_scale when "
+                    f"k_h_scale is unset, = {_khs_eff!r})")
         _dd4s = getattr(d, "mpas_div_damp4_scale", 0.0)
         # Consumers: the hydrostatic MPAS dycore and the lat-lon C-grid PE
         # (which builds its own per-row CAM coefficient from the scale).  The

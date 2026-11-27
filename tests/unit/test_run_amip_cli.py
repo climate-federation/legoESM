@@ -6856,3 +6856,23 @@ def test_mpas_ps_hyperdiff_scale_reaches_the_dycore_and_only_surface_pressure():
     assert off.nu_del4_ps == 0.0 and off.nu_del4 == nu4
     assert half.nu_del4_ps == pytest.approx(0.5 * nu4, rel=1e-12)
     assert half.nu_del4 == nu4
+
+
+def test_mpas_k_h_cutoff_flags_round_trip():
+    """--mpas-k-h-cutoff-pressure / --mpas-k-h-cutoff-width reach DycoreConfig
+    (unset = off, width default) and validate on the MPAS as83 lane."""
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([]), parser))
+    assert cfg.dycore.mpas_k_h_cutoff_pressure_pa is None
+    assert cfg.dycore.mpas_k_h_cutoff_width_lnp == 0.5
+    argv = ["--grid-type", "mpas", "--discretization", "mpas", "--resolution", "5", "--vertical-coord", "cam_l32",
+            "--nlev", "32", "--vertical-form", "as83", "--k-h-scale", "0.375",
+            "--mpas-k-h-cutoff-pressure", "15000", "--mpas-k-h-cutoff-width", "0.7"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    assert cfg.dycore.mpas_k_h_cutoff_pressure_pa == 15000.0
+    assert cfg.dycore.mpas_k_h_cutoff_width_lnp == 0.7
+    cfg.validate_strict()
+    bad = build_config_from_args(_postprocess_args(parser.parse_args(
+        argv[:-4] + ["--mpas-k-h-cutoff-pressure", "-5"]), parser))
+    with pytest.raises(ValueError, match="mpas_k_h_cutoff_pressure_pa"):
+        bad.validate_strict()

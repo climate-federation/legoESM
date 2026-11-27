@@ -26,6 +26,8 @@ from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
+from legoesm import constants
+
 from legoesm.driver.config import ExperimentConfig, DycoreConfig
 
 logger = logging.getLogger("legoesm.driver.factory")
@@ -164,6 +166,22 @@ def mpas_sponge_del2_base(grid, dc: DycoreConfig) -> float:
     in place of ``a_h_scale`` (same operation order, so equal scales give the
     bit-identical coefficient).  0.0 when the scale is 0 (off)."""
     return float(dc.mpas_sponge_del2_base_scale * 3.0e-3 * _grid_min_dx(grid) ** 2 / dc.dt)
+
+
+def _mpas_k_h_cutoff(dc: DycoreConfig, sigma):
+    """``mpas_k_h_cutoff_pressure_pa`` as a float (None = off), refused unless
+    it lies strictly inside the column's static reference pressure range
+    (model-top interface to ``constants.p_ref``)."""
+    p_c = dc.mpas_k_h_cutoff_pressure_pa
+    if p_c is None:
+        return None
+    p_half = jnp.asarray(sigma.pressure_at_half(jnp.asarray(constants.p_ref)))
+    p_top, p_bot = float(p_half[0]), float(p_half[-1])
+    if not (p_top < float(p_c) < p_bot):
+        raise ValueError(
+            f"dycore.mpas_k_h_cutoff_pressure_pa={p_c!r} Pa lies outside the model's "
+            f"reference pressure range ({p_top:.6g}, {p_bot:.6g}) Pa")
+    return float(p_c)
 
 
 def compute_diffusion(grid, dc: DycoreConfig) -> DiffusionCoeffs:
@@ -1089,6 +1107,10 @@ def create_atmosphere_dycore(
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
             # The sponge's own base del2 [m2/s] (0 = off, byte-identical).
             sponge_del2_base=mpas_sponge_del2_base(coeff_grid, dc),
+            # Static per-level cut-off of the thermal diffusivity K_h
+            # (None = off, byte-identical).
+            K_h_cutoff_pressure_pa=_mpas_k_h_cutoff(dc, sigma),
+            K_h_cutoff_width_lnp=float(dc.mpas_k_h_cutoff_width_lnp),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
             # vector del2/del4 above damp rotational and divergent modes
             # alike; this one is the piece CAM applies at every level and we
