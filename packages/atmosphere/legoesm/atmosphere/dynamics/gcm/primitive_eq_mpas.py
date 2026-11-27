@@ -302,6 +302,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # sponge_del2_base == nu_del2 the tendency is identical to the default.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     sponge_del2_base: float = 0.0
+    # Appended last (positional ABI).
+    # Where the refilling vapour comes from: "column" (default) | "local"
+    # (``apply_water_positivity(vapour_borrow=...)``).
+    positivity_vapour_borrow: str = "column"
 
 
 # ============================================================================
@@ -1727,7 +1731,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=self.mesh.areaCell,
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                vapour_borrow=self.config.positivity_vapour_borrow)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 

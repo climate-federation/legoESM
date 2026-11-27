@@ -4713,7 +4713,9 @@ def make_voronoi_sharded_step(
                         cfg, "energy_consistent_moisture_clip", False),
                     area=area_arg,
                     condensate_from_vapour=getattr(
-                        cfg, "positivity_condensate_from_vapour", True))
+                        cfg, "positivity_condensate_from_vapour", True),
+                    vapour_borrow=getattr(
+                        cfg, "positivity_vapour_borrow", "column"))
                 state_new = state_new._replace(
                     tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 

@@ -597,6 +597,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "ON by default; --no-positivity-condensate-from-"
                              "vapour restores the legacy borrow, which creates "
                              "water when the globe cannot repay the deficit.")
+    parser.add_argument("--positivity-vapour-borrow", choices=("column", "local"),
+                        default=_DYCORE_DEFAULTS.positivity_vapour_borrow,
+                        help="Positivity stage (MPAS, lat-lon): where the vapour "
+                             "that refills a negative value comes from. 'column' "
+                             "(default): one fraction of every level of the "
+                             "column, so stratospheric vapour pays for "
+                             "tropospheric holes. 'local': the adjacent levels "
+                             "(vapour holes) and the hole's own level "
+                             "(condensate holes) first, column-wide only for "
+                             "the remainder.")
     parser.add_argument("--mpas-vert-ppm-limiter-sharpness", type=float,
                         default=_DYCORE_DEFAULTS.mpas_vert_ppm_limiter_sharpness,
                         dest="mpas_vert_ppm_limiter_sharpness",
@@ -3360,6 +3370,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
             else tuple(args.mpas_vert4_log_form_tracers or ())),
         mpas_conservative_tracer_clamp=args.mpas_conservative_tracer_clamp,
         positivity_condensate_from_vapour=args.positivity_condensate_from_vapour,
+        positivity_vapour_borrow=args.positivity_vapour_borrow,
         mpas_vert_advection_scheme=args.mpas_vert_advection_scheme,
         mpas_vert_ppm_limiter_sharpness=args.mpas_vert_ppm_limiter_sharpness,
         mpas_tracer_horizontal_scheme=args.mpas_tracer_horizontal_scheme,

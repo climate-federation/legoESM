@@ -6856,3 +6856,22 @@ def test_mpas_ps_hyperdiff_scale_reaches_the_dycore_and_only_surface_pressure():
     assert off.nu_del4_ps == 0.0 and off.nu_del4 == nu4
     assert half.nu_del4_ps == pytest.approx(0.5 * nu4, rel=1e-12)
     assert half.nu_del4 == nu4
+
+
+def test_positivity_vapour_borrow_flag_flows_to_config():
+    """--positivity-vapour-borrow round-trips to DycoreConfig (default
+    'column', the unchanged form); an unknown value is refused by argparse
+    and by validate_strict."""
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg.dycore.positivity_vapour_borrow == "column"
+    cfg_loc = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--positivity-vapour-borrow", "local",
+    ]), parser))
+    assert cfg_loc.dycore.positivity_vapour_borrow == "local"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "analytical", "--positivity-vapour-borrow", "nearest"])
+    bad = cfg._replace(dycore=cfg.dycore._replace(positivity_vapour_borrow="nearest"))
+    with pytest.raises(ValueError, match="positivity_vapour_borrow"):
+        bad.validate_strict()

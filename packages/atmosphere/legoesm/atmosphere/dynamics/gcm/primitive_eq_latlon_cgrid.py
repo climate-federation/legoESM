@@ -274,6 +274,10 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # Hybrid only; sigma retains its existing upwind tracer operator.
     tracer_vertical_scheme: Literal["sb", "van_leer"] = "sb"
     tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
+    # Appended last (positional ABI).
+    # Where the refilling vapour comes from: "column" (default) | "local"
+    # (``apply_water_positivity(vapour_borrow=...)``).
+    positivity_vapour_borrow: str = "column"
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -1767,7 +1771,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=grid.area,
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                vapour_borrow=self.config.positivity_vapour_borrow)
             state = state._replace(tracers=_tr_out, T=_T_out)
 
         # #1675: the mass fixer's accumulate-dtype correction promotes ``p_s``

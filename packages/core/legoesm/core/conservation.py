@@ -164,7 +164,7 @@ def energy_consistent_water_floor(tracers, T):
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
 
 
-def pay_condensate_deficit_from_vapour(tracers, T, dp):
+def pay_condensate_deficit_from_vapour(tracers, T, dp, *, local=False):
     """Pay a column's net-negative condensate from the same column's vapour.
 
     The column borrow cannot repay a condensate whose column total is
@@ -201,6 +201,15 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp):
     Ported from I. Di Carlo's ENSO fork (iadicarlo/legoESM-enso e9120c2034,
     0ed16a720d) without its isotope-passenger branch.
 
+    ``local=True`` (``positivity_vapour_borrow="local"``): the vapour is
+    taken AT the levels where the negative condensate sits (the level's
+    share of the payment, capped by that level's vapour), and only the part
+    the hole levels cannot pay is taken column-wide as above; the latent heat
+    is booked where the vapour is removed.  Condensate output, total water
+    and column frozen MSE are the same as ``local=False``; only the levels
+    the vapour (and the heat) comes from change.  ``local=False`` is the
+    unchanged code path.
+
     ``dp`` (..., nlev) layer masses.  Returns ``(tracers, T)``.
     """
     def raw(f):
@@ -233,18 +242,85 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp):
         # D_x > 0 implies N_x > 0; guard the division before it happens
         has_n = N > 0.0
         out[x] = put(tracers[x], q + jnp.where(has_n, pay[x] / jnp.where(has_n, N, 1.0), 0.0) * neg)
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
+    T_data = raw(T)
+    if local:
+        # Per level k: the condensate this payment adds there (mixing ratio,
+        # need_k) and its latent heat (hneed_k), taken from the vapour of the
+        # SAME level up to what it holds; the rest (R) column-wide from the
+        # vapour left.  Mixing-ratio units, so a zero-mass level needs no
+        # division by dp.
+        rate = {}
+        for x in cond:
+            N = jnp.sum(jnp.maximum(-raw(tracers[x]), 0.0) * w, axis=-1, keepdims=True)
+            has_n = N > 0.0
+            rate[x] = jnp.where(has_n, pay[x] / jnp.where(has_n, N, 1.0), 0.0)
+        need = sum(rate[x] * jnp.maximum(-raw(tracers[x]), 0.0) for x in cond)
+        hneed = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * rate[x]
+                    * jnp.maximum(-raw(tracers[x]), 0.0) for x in cond)
+        take = jnp.minimum(need, vpos)
+        has_need = need > 0.0
+        r = jnp.where(has_need, take / jnp.where(has_need, need, 1.0), 0.0)
+        vrem = vpos - take
+        Vrem = jnp.sum(vrem * w, axis=-1, keepdims=True)
+        # Remainders summed per level, so a column whose hole levels pay in
+        # full has R = H_rem = 0 exactly (no round-off reaches other levels).
+        R = jnp.sum((need - take) * w, axis=-1, keepdims=True)
+        h_loc = r * hneed
+        H_rem = jnp.sum((hneed - h_loc) * w, axis=-1, keepdims=True)
+        has_vr = Vrem > 0.0
+        Vr_s = jnp.where(has_vr, Vrem, 1.0)
+        out["q_v"] = put(tracers["q_v"], qv - take - vrem * (R / Vr_s))
+        dT = (h_loc + vrem / Vr_s * H_rem) / constants.c_pd
+        return out, put(T, T_data + dT.astype(T_data.dtype))
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
     out["q_v"] = put(tracers["q_v"], qv - vpos * (sum(pay.values()) / V_s))
-    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
-    T_data = raw(T)
     dT = vpos / V_s * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))
 
 
+#: ``positivity_vapour_borrow`` values: ``column`` = the column-wide forms
+#: above (default); ``local`` = vapour holes filled from the adjacent levels
+#: first (:func:`neighbour_borrow`) and condensate paid from the hole level's
+#: vapour first (``pay_condensate_deficit_from_vapour(local=True)``).
+POSITIVITY_VAPOUR_BORROW = ("column", "local")
+
+
+def neighbour_borrow(q, dp):
+    """Fill negative values from the ADJACENT levels first, conserving each
+    column's ``sum(dp*q)`` exactly: FV3's ``fillz`` (fv_fill.F90; JAX twin
+    :func:`legoesm.core.fv3_mapz.fillz`) reused unchanged -- the top layer
+    pushes its deficit down, an interior hole borrows from the layer above
+    then below (mass-weighted), the bottom from above; a column still holding
+    a hole gets fillz's column rescale of layers 2..nlev when its sum is
+    positive.  What is left (net-negative columns) is for the column/global
+    borrow that follows.  T untouched: vapour moved between levels conserves
+    the column frozen MSE, as the column borrow.
+
+    ``q`` (..., nlev), top-down; ``dp`` broadcastable to it.  A non-positive
+    layer mass (the MPAS stage clips dp at 0) enters as the dtype's smallest
+    normal, so fillz's divisions stay finite; such a layer carries no water.
+    Continuous in ``q`` (kinks only).  Column local: identical serial/MPI.
+    """
+    from legoesm.core.fv3_mapz import fillz
+    nlev = q.shape[-1]
+    if nlev < 2:
+        raise ValueError(f"neighbour_borrow needs >= 2 levels, got {nlev}")
+    shape = q.shape
+    q2 = q.reshape(-1, nlev)
+    dp2 = jnp.broadcast_to(jnp.asarray(dp, dtype=q.dtype), shape).reshape(-1, nlev)
+    dp2 = jnp.where(dp2 > 0.0, dp2, jnp.finfo(q.dtype).tiny)
+    pad = jnp.zeros((q2.shape[0], 1), q.dtype)   # fillz's 1-based layout
+    out = fillz(jnp.concatenate([pad, q2], axis=1),
+                jnp.concatenate([pad + 1.0, dp2], axis=1), nlev)
+    return out[:, 1:].reshape(shape)
+
+
 def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                            area, area_ref=None, sum_fn=None,
-                           condensate_from_vapour=True):
+                           condensate_from_vapour=True,
+                           vapour_borrow="column"):
     """Single positivity stage for every atmospheric dycore (MPAS/cube/spectral/
     lat-lon), so the three grids stay bit-equivalent by construction.
 
@@ -274,15 +350,33 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
     temperature is not grid-point, e.g. spectral, the FV3 duo column) keep
     the legacy borrow.
 
+    ``vapour_borrow`` (``conservative`` only; :data:`POSITIVITY_VAPOUR_BORROW`):
+    ``"column"`` (default, unchanged) takes the vapour that pays for a hole
+    as one fraction of every level of the column, so stratospheric vapour
+    pays for tropospheric holes.  ``"local"`` pays locally first: the
+    condensate payment from the hole level's vapour
+    (``pay_condensate_deficit_from_vapour(local=True)``) and vapour holes
+    from the adjacent levels (:func:`neighbour_borrow`) before the
+    column/global borrow, which then sees only the remainder.  Unknown values
+    raise.
+
     Returns ``(tracers_out, T_out)``.
     """
+    if vapour_borrow not in POSITIVITY_VAPOUR_BORROW:
+        raise ValueError(
+            f"apply_water_positivity: vapour_borrow must be one of "
+            f"{POSITIVITY_VAPOUR_BORROW}, got {vapour_borrow!r}")
+    local = vapour_borrow == "local"
     if condensate_from_vapour and conservative and T is not None:
-        tracers, T = pay_condensate_deficit_from_vapour(tracers, T, dp)
+        tracers, T = (pay_condensate_deficit_from_vapour(tracers, T, dp, local=True)
+                      if local else pay_condensate_deficit_from_vapour(tracers, T, dp))
     if conservative:
         out = {}
         for name in sorted(tracers):
             f = tracers[name]
             data = f.data if hasattr(f, "data") else f
+            if local and str(name).removeprefix("trc_") == "q_v":
+                data = neighbour_borrow(data, dp)
             if is_borrow_eligible_tracer(name):
                 clipped = conservative_positive_clip_global(
                     data, dp, axis=-1, sum_fn=sum_fn, area=area,

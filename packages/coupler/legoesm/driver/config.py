@@ -506,6 +506,14 @@ class DycoreConfig(NamedTuple):
     # sponge).  Equal to a_h_scale = the same tendency as the default.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_sponge_del2_base_scale: float = 0.0
+    # Appended last (positional ABI).
+    # Positivity stage (lanes of positivity_condensate_from_vapour): where
+    # the vapour that refills a hole comes from.  "column"
+    # (default) = one fraction of every level of the column (stratospheric
+    # vapour pays for tropospheric holes); "local" = adjacent levels / the
+    # hole's own level first, column-wide only for the remainder
+    # (``apply_water_positivity(vapour_borrow=...)``).
+    positivity_vapour_borrow: str = "column"
 
 
 class EvaluationConfig(NamedTuple):
@@ -4841,6 +4849,11 @@ class ExperimentConfig(NamedTuple):
             width = getattr(d, name)
             if not math.isfinite(width) or width < 0.0:
                 errors.append(f"dycore.{name} must be finite and nonnegative")
+        from legoesm.core.conservation import POSITIVITY_VAPOUR_BORROW
+        if d.positivity_vapour_borrow not in POSITIVITY_VAPOUR_BORROW:
+            errors.append(
+                f"dycore.positivity_vapour_borrow must be one of "
+                f"{POSITIVITY_VAPOUR_BORROW}, got {d.positivity_vapour_borrow!r}")
         if d.mpas_vert_advection_scheme not in _vert_adv_options:
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "
