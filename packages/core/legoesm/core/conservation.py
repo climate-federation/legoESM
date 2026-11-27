@@ -242,8 +242,6 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, local=False):
         # D_x > 0 implies N_x > 0; guard the division before it happens
         has_n = N > 0.0
         out[x] = put(tracers[x], q + jnp.where(has_n, pay[x] / jnp.where(has_n, N, 1.0), 0.0) * neg)
-    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
-    T_data = raw(T)
     if local:
         # Per level k: the condensate this payment adds there (mixing ratio,
         # need_k) and its latent heat (hneed_k), taken from the vapour of the
@@ -267,6 +265,7 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, local=False):
         # full has R = H_rem = 0 exactly (no round-off reaches other levels).
         R = jnp.sum((need - take) * w, axis=-1, keepdims=True)
         h_loc = r * hneed
+        T_data = raw(T)
         H_rem = jnp.sum((hneed - h_loc) * w, axis=-1, keepdims=True)
         has_vr = Vrem > 0.0
         Vr_s = jnp.where(has_vr, Vrem, 1.0)
@@ -276,6 +275,8 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, local=False):
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
     out["q_v"] = put(tracers["q_v"], qv - vpos * (sum(pay.values()) / V_s))
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
+    T_data = raw(T)
     dT = vpos / V_s * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))
 

@@ -198,3 +198,12 @@ def test_every_lane_forwarding_the_payment_forwards_the_borrow():
             if p.read_text().count("condensate_from_vapour=")
             > p.read_text().count("vapour_borrow=")]
     assert not miss, miss
+
+
+def test_column_default_traces_the_unchanged_program():
+    """Stronger than equal outputs: the default traces to the same jaxpr as
+    the unchanged code, so XLA compiles the same program inside the step."""
+    base = _base_module()
+    tr, T, dp, area = _random()
+    jx = lambda mod: str(jax.make_jaxpr(lambda *a: _run(mod, *a))(tr, T, dp, area))  # noqa: E731
+    assert jx(C) == jx(base)
