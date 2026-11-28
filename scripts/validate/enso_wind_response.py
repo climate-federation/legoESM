@@ -863,6 +863,10 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         assert int(z["n_steps"]) == 288, (d, int(z["n_steps"]))
         assert abs(float(z["day"]) - d) < 1e-9 and float(z["dt"]) == 300.0, (d, float(z["day"]), float(z["dt"]))
         assert list(z["processes"]) == P, list(z["processes"])
+        # bind the sidecar to the commit-checked checkpoint written in the same block (seconds apart)
+        dt_w = abs(os.path.getmtime(os.path.join(run, f"momdiag_day_{d:04d}.npz"))
+                   - os.path.getmtime(os.path.join(run, f"checkpoint_day_{d:04d}.npz")))
+        assert dt_w < 120.0, (d, dt_w)
         ph = A[None, :] * constants.p_ref + B[None, :] * z["p_s"][:, None]
         lay = lambda x: _band_int(x, ph, 85000.0, 100000.0, g0)  # noqa: E731
         abv = lambda x: _band_int(x, ph, 0.0, 85000.0, g0)  # noqa: E731
