@@ -953,8 +953,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         # only if the Lagrangian term matches the snapshot pgf + cor + hadv to 0.015 Pa;
         # (6) the convective flux inversion needs a column-conserving scheme: |COL_convection|
         # <= 10% of max(|F850_convection|, 0.005 Pa)
-        old = float(np.mean(sum(bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV)))) * 15000.0 / g0
-                                for t_ in ("pgf", "cor", "hadv"))))
+        # the pinned snapshot terms of the control (bitwise the same trajectory, gate 1)
+        old = float(np.mean(sum(bE(M[f"Y_{t_}"]) for t_ in ("I_pgf", "I_cor", "I_hadv"))))
         g5 = abs(stats["I_lag"][0] - old) <= 0.015
         # per column-day magnitudes: no cancellation across days or columns
         ic = P.index("convection")
