@@ -3538,6 +3538,14 @@ def _state_run_precision(state):
 
 #: The SW lanes' name for :func:`_state_run_precision` (same function).
 _sw_state_run_precision = _state_run_precision
+def _sw_mass_fixer_kw() -> dict:
+    """SW-lane mass-fixer fields: none under x64 (fp64 ICs; flux-form
+    continuity conserves to roundoff), the previous anchored fixer under fp32
+    (fp32 ICs do not conserve) -- the same gating as ``_pe_mass_fixer_kw``."""
+    on = not jax.config.jax_enable_x64
+    return dict(fix_mass=on, anchor_mass_to_initial=on)
+
+
 def _latlon_sw_config(n_lat: int, test_num: int):
     """Lat-lon C-grid SW lane config.
 
@@ -3547,8 +3555,8 @@ def _latlon_sw_config(n_lat: int, test_num: int):
     visibly lag and smear them vs the ico/spectral panels.  The Williamson
     cases (<=15 d, forced/steady) keep the 9 h default.
 
-    NO mass fixer (user directive 2026-11-28: limit fixers, be conservative by
-    construction): the flux-form continuity equation telescopes, so without
+    NO mass fixer under x64 (user directive 2026-11-28: limit fixers, be conservative by
+    construction; fp32 keeps it): the flux-form continuity equation telescopes, so without
     it mass drifts only by SSP-RK3 stage-combination roundoff, measured
     1.8e-13 (W5) / 2.0e-13 (W6) / 3.3e-13 (modons) per day at 72x144 fp64
     (pinned <= 1e-12/day by tests/matrix/test_sw_mass_energy_conservation.py).
@@ -3558,7 +3566,7 @@ def _latlon_sw_config(n_lat: int, test_num: int):
     return CGridLatLonShallowWaterConfig(
         nu_del4=_biharmonic_visc_latlon(
             n_lat, efold_hours=36.0 if test_num == 8 else 9.0),
-        fix_mass=False,
+        **_sw_mass_fixer_kw(),
     )
 
 
@@ -3568,7 +3576,8 @@ def _ico_sw_config(mesh):
     changes by 0 / 1.6e-16 over a day at ico5 fp64."""
     from legoesm.atmosphere.dynamics.gcm.shallow_water_mpas import (
         MPASShallowWaterConfig)
-    return MPASShallowWaterConfig(nu_del4=_hyperdiff_ico(mesh), fix_mass=False)
+    return MPASShallowWaterConfig(nu_del4=_hyperdiff_ico(mesh),
+                                 **_sw_mass_fixer_kw())
 
 
 def _latlon_sw_initial_state(grid, test_num: int):

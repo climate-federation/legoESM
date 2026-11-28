@@ -225,3 +225,18 @@ def test_latlon_lane_mass_drift_without_fixer_below_1e12_per_day(M, x64, test_nu
     m0 = float(jnp.sum(state.h * area))
     m1 = float(jnp.sum(run(state).h * area))
     assert abs(m1 / m0 - 1.0) <= 1e-12, m1 / m0 - 1.0
+
+
+def test_sw_lanes_keep_fixer_only_under_fp32(M):
+    """The SW lanes drop the mass fixer under x64 only; fp32 ICs do not
+    conserve, so fp32 keeps the anchored fixer (the 3D rows' gating)."""
+    prev = jax.config.jax_enable_x64
+    try:
+        for x64_on, want in ((True, False), (False, True)):
+            jax.config.update("jax_enable_x64", x64_on)
+            assert M._sw_mass_fixer_kw() == dict(
+                fix_mass=want, anchor_mass_to_initial=want)
+            cfg = M._latlon_sw_config(36, 8)
+            assert (cfg.fix_mass, cfg.anchor_mass_to_initial) == (want, want)
+    finally:
+        jax.config.update("jax_enable_x64", prev)
