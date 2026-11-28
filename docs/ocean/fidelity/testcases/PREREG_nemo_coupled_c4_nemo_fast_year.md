@@ -10,13 +10,22 @@
 
 Run the coupled ORCA2 + SI3 C4 year once under the run-wide `nemo_fast`
 numerics mode (ocean and ice), selected by `c4_year_runner.py --math
-nemo-fast`.  Relative to the verified round-344 fast-literal year (run
-`phase3/work/c4_gpu_e9d9`, `PASS_C4_12_OF_12`), the only change is the
-numerics mode: `coupled_math_scope("nemo-fast")` holds
+nemo-fast`.  `coupled_math_scope("nemo-fast")` holds
 `numerics_scope("nemo_fast")` over the recipe build, cold start, AOT compile,
 every pair and every observer, and the card carries `numerics="nemo_fast"`.
 Precision policy (fp64, native transcendentals), reference, forcing, timestep,
-masks, observers, scorer and envelope files are those of the fast-literal year.
+masks, scorer and envelope files are those of the verified round-344
+fast-literal year (run `phase3/work/c4_gpu_e9d9`, `PASS_C4_12_OF_12`).
+
+That year ran code at `e9d9b55d3`.  This run's code also carries the 836 later
+main commits up to `dd4449c69d` (35 ocean and 11 coupler files changed; the
+ocean state gained one
+empty trailing field, so this tree's scorer refuses the e9d9 checkpoints by
+treedef while `e9d9b55d3`'s scorer still scores them `PASS_C4_12_OF_12`) and
+the two loop early exits, which were measured bit-identical.  The verdict is
+therefore about this commit.  A `FAIL_C4` alone does not say whether
+`nemo_fast` or a later change is responsible; separating them would need a
+fast-literal year on this commit, which is not committed to here.
 
 `nemo_fast` removes NEMO source rounding and makes the transcendentals native.
 It keeps the `nemo_source_store` buffers, the uncontracted products, the IEEE
@@ -53,7 +62,9 @@ The coupled year scorer is used unchanged.  Its status is the only verdict:
 A run that stops before month 12 or a scorer error gives no verdict; it is
 rerun, never reinterpreted.  Candidate-to-twin ratios, mean pair wall seconds
 and compile seconds are reported as diagnostics only, beside the fast-literal
-year's 1.458 s/pair and 890 s compile; they cannot change the verdict.
+year's 1.458 s/pair and 890 s compile; they cannot change the verdict, and
+the timing difference mixes `nemo_fast` with the two early exits and the
+later main changes.
 
 ## Why a GPU year
 
