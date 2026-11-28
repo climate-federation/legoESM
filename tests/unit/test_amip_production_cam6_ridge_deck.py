@@ -21,6 +21,16 @@ def _cfg(deck):
     return run_amip.build_config_from_args(p.parse_args([]))
 
 
+def _strict_errors(cfg):
+    # The decks alone lack the launcher's forcing paths, so validate_strict
+    # reports those (as test_amip_ifs49r1_deck): compare the error sets.
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return set(str(e).splitlines()[1:])
+    return set()
+
+
 def _flat(x, prefix=""):
     if hasattr(x, "_asdict"):
         out = {}
@@ -44,4 +54,5 @@ def test_arm_names_every_cam6_namelist_row_at_the_cam6_value():
     for f in CAM6_RIDGE_DECK_FIELDS:
         assert rows[f"cam6_ridge_{f}"] == getattr(ref, f), f
     assert gwd_config_for(_cfg(_ARM)).cam6_ridge == ref
-    _cfg(_ARM).validate_strict()
+    # the arm adds no strict-validation error to production's
+    assert _strict_errors(_cfg(_ARM)) == _strict_errors(_cfg(_PROD))

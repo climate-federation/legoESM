@@ -36,6 +36,10 @@ _FX = Path(__file__).resolve().parents[2] / "oracle_fixtures"
 FIXTURE = _FX / "gw_rdg_cam6.npz"
 GAPS = _FX / "gw_rdg_cam6_default_gap.npz"
 _HARD = 1.0e12   # p-norm / sigmoid sharpness at the hard-switch limit
+# Fixture columns whose stress redetermination amplifies round-off (measured
+# 2026-11-28 against the oracle and by +-1 ulp input perturbations, on either
+# operation order of the tendency; votes author/codex/GLM B/B/B).
+_AMPLIFYING = (1, 4, 6, 7, 10)
 _PAIRS = (("du_dt", "utgw"), ("dv_dt", "vtgw"), ("dT_dt", "ttgw"),
           ("dq_v_dt", "qtgw1"), ("tau_x", "taux"), ("tau_y", "tauy"))
 
@@ -98,23 +102,64 @@ def test_fixture_exercises_every_regime(fx):
     assert (fx["oracle_tlb"] > 0).any() and (fx["oracle_bwv"] > 0).any()
 
 
-def test_matches_cam6_oracle_at_hard_limit(fx):
-    out, dg = _run(fx, _hard_config())
-    mine = _fields(out, dg)
-    errs = {k: float(_col_err(mine[k], fx[f"oracle_{o}"]).max())
+def _hard_tolerance(nlev):
+    """Per-column tolerance of the hard-limit match: 1e-10, except the columns
+    of ``_AMPLIFYING`` at the recursion's worst case ``2**nlev * eps``."""
+    tol = np.full(14, 1e-10)
+    tol[list(_AMPLIFYING)] = 2.0 ** nlev * np.finfo(float).eps
+    return tol
+
+
+def _hard_errors(mine, ref):
+    """Per-column errors against ``ref`` (oracle_* keys): column max norm for
+    momentum and stress, field max norm for heating and tracer."""
+    errs = {k: _col_err(mine[k], ref[f"oracle_{o}"])
             for k, o in _PAIRS if k not in ("dT_dt", "dq_v_dt")}
     for k, o in (("dT_dt", "ttgw"), ("dq_v_dt", "qtgw1")):
-        ora = fx[f"oracle_{o}"]
-        errs[k] = float(np.abs(np.asarray(mine[k]) - ora).max() / np.abs(ora).max())
+        ora = ref[f"oracle_{o}"]
+        errs[k] = np.abs(np.asarray(mine[k]) - ora).max(axis=1) / np.abs(ora).max()
+    return errs
+
+
+def test_matches_cam6_oracle_at_hard_limit(fx):
+    out, dg = _run(fx, _hard_config())
+    errs = _hard_errors(_fields(out, dg), fx)
     scale = np.abs(fx["oracle_flx_heat"]).max()
-    errs["flx_heat"] = float(
-        np.abs(np.asarray(dg["flx_heat"]) - fx["oracle_flx_heat"]).max() / scale)
-    print("max rel err vs CAM6 ridge oracle (hard limit):", errs)
+    flx = float(np.abs(np.asarray(dg["flx_heat"]) - fx["oracle_flx_heat"]).max() / scale)
+    print("max rel err vs CAM6 ridge oracle (hard limit), per column:",
+          {k: np.array2string(v, precision=1) for k, v in errs.items()}, "flx_heat", flx)
     print("oracle flx_heat [W/m2] per column:", fx["oracle_flx_heat"])
-    assert max(v for k, v in errs.items() if k != "flx_heat") <= 1e-10, errs
+    tol = _hard_tolerance(fx["u"].shape[1])
+    for k, e in errs.items():
+        assert (e <= tol).all(), (k, e)
     # flx_heat is a column sum of terms that cancel to second order in dt:
     # its round-off floor is eps*sum|terms|, not eps*|flx_heat|.
-    assert errs["flx_heat"] <= 1e-6, errs
+    assert flx <= 1e-6, flx
+
+
+def test_stress_redetermination_amplifies_round_off_in_the_listed_columns(fx):
+    """Why ``_AMPLIFYING`` columns get the looser bound.  CAM redetermines the
+    stress below each layer as ``tau(k+1) = tau(k) + |g*(tau(k+1) - tau(k))/dp|
+    *dp/g``; through a zone of constant source stress (``tauoro`` between the
+    wave-layer bottom and the ridge top) a positive round-off error in
+    ``tau(k)`` doubles per level (a negative one is absorbed).  A 1-ulp input
+    perturbation therefore moves the port's own answer by ~1e-8 there, and by
+    round-off elsewhere."""
+    cfg, eps = _hard_config(), np.finfo(float).eps
+    out, dg = _run(fx, cfg)
+    base = {f"oracle_{o}": np.asarray(_fields(out, dg)[k]) for k, o in _PAIRS}
+    rng = np.random.default_rng(0)
+    sens = np.zeros(14)
+    for _ in range(16):
+        g = dict(fx)
+        for k in ("u", "v", "T"):
+            g[k] = fx[k] * (1.0 + eps * rng.choice([-1.0, 1.0], size=fx[k].shape))
+        o2, d2 = _run(g, cfg)
+        sens = np.maximum(sens, np.max(list(_hard_errors(_fields(o2, d2), base).values()), axis=0))
+    print("port response to +-1 ulp inputs, per column:", np.array2string(sens, precision=1))
+    well = [c for c in range(14) if c not in _AMPLIFYING]
+    assert sens[list(_AMPLIFYING)].max() > 1e-10, sens
+    assert sens[well].max() < 1e-11, sens
 
 
 def test_default_gaps_are_the_recorded_ones(fx):
@@ -205,7 +250,11 @@ def test_jit_matches_eager(fx):
     eager, _ = _run(fx, CAM6RidgeConfig())
     jitted = jax.jit(lambda u: _run(fx, CAM6RidgeConfig(), u=u, diag=False))(jnp.asarray(fx["u"]))
     np.testing.assert_allclose(np.asarray(jitted.du_dt), np.asarray(eager.du_dt), rtol=1e-12, atol=1e-18)
-    np.testing.assert_allclose(np.asarray(jitted.dT_dt), np.asarray(eager.dT_dt), rtol=1e-12, atol=1e-20)
+    # dT_dt carries (dse_new - dse)/dt/c_pd from the implicit diffusion: its
+    # round-off floor is absolute, a few ulp of dse (measured 2; votes A/A/A).
+    dse = constants.c_pd * fx["T"] + constants.g * fx["z_full"]
+    atol = 8.0 * np.finfo(float).eps * np.abs(dse).max() / (float(fx["dt"]) * constants.c_pd)
+    np.testing.assert_allclose(np.asarray(jitted.dT_dt), np.asarray(eager.dT_dt), rtol=1e-12, atol=atol)
 
 
 def test_missing_or_malformed_ridges_and_bad_froude_raise(fx):
