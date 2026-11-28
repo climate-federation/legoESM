@@ -962,15 +962,23 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         # <= 10% of max(|F850_convection|, 0.005 Pa)
         # the pinned snapshot terms of the control (bitwise the same trajectory, gate 1)
         old = float(np.mean(sum(bE(M[f"Y_{t_}"]) for t_ in ("I_pgf", "I_cor", "I_hadv"))))
-        g5 = abs(stats["I_lag"][0] - old) <= 0.015
+        # (2b, GLM) the time-mean box closure must be small against the 0.015 Pa signal
+        clo_m = abs(stats["closure"][0])
+        g2b = clo_m <= 0.005
+        g5 = abs(stats["I_lag"][0] - old) <= 0.015 and abs(old) > 0.015 and g2b
         # per column-day magnitudes: no cancellation across days or columns
         ic = P.index("convection")
-        col_abs = float(bm(np.abs(r["colint"][:, :, ic])).mean())
-        f_abs = float(bm(np.abs(r["F850"][:, :, ic])).mean())
-        g6 = col_abs <= 0.1 * max(f_abs, 0.005)
+        # per column-day bound, met on >= 90% of the box's column-days
+        cc = np.abs(r["colint"][:, tgt][:, m, ic])
+        ff = np.abs(r["F850"][:, tgt][:, m, ic])
+        frac6 = float((cc <= 0.1 * np.maximum(ff, 0.005)).mean())
+        col_abs, f_abs = float(cc.mean()), float(ff.mean())
+        g6 = frac6 >= 0.9 and g2b
         gl = (f"# (5) {bn}: I_lag {stats['I_lag'][0]:.4f} vs snapshot pgf+cor+hadv {old:.4f} (tol 0.015 Pa) -> "
               f"{'PASS' if g5 else 'FAIL'};  (6) mean |column convection| {col_abs:.4f} vs mean "
-              f"|F850_convection| {f_abs:.4f} (tol 10%, floor 0.005 Pa) -> {'PASS' if g6 else 'FAIL'}")
+              f"|F850_convection| {f_abs:.4f}, column-days within 10% (floor 0.005 Pa) {frac6:.3f} (need 0.9)"
+              f" -> {'PASS' if g6 else 'FAIL'};  (2b) |mean closure| {clo_m:.4f} Pa (need <= 0.005) -> "
+              f"{'PASS' if g2b else 'FAIL'}")
         taux_y = float(bE(M["Y_taux"]).mean())
         assert np.isfinite(taux_y), bn
         boxes[bn] = (bm, bE, stats, cmp_, g5, g6, gl, taux_y)
