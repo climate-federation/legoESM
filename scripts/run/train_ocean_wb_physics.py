@@ -515,6 +515,15 @@ def forcing_arrays(a, date, days, lat_rad, lon_rad):
                                 for k in doy]).astype(jnp.float64)}
 
 
+
+def scan_days(f, c, xs):
+    """``jax.lax.scan`` over days; a single day is applied directly, because a length-1 scan of
+    the model day hits CUDA_ERROR_ILLEGAL_ADDRESS on the A100s (XLA; 2-day scans run)."""
+    if jax.tree.leaves(xs)[0].shape[0] != 1:
+        return jax.lax.scan(f, c, xs)
+    c, y = f(c, jax.tree.map(lambda v: v[0], xs))
+    return c, jax.tree.map(lambda v: v[None], y)
+
 def sample_face_masks(state0, grid, wet3):
     """u/v-face masks for the samples: the model's own per-level face closure, i.e. the
     2-D state masks times the level masks from ``wet3`` (closed below a shallower
@@ -766,7 +775,7 @@ def main(argv=None):
             return c, O.l1_loss(O.state_fields(c), tw[0], tw[1], x["std"])
 
         s = O.set_state_fields(state0, x["ic"])
-        return jnp.mean(jax.lax.scan(day, s, (x["tgt"], x["w"], day_inputs(x)))[1])
+        return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x)))[1])
 
     def stat_loss_fn(params, x):
         """Almost-fair CRPS of an IC-perturbed ensemble's window mean, variance and the window
@@ -779,7 +788,7 @@ def main(argv=None):
             noise = jax.random.normal(jax.random.fold_in(x["key"], m), wet3.shape) * a.stat_ic_noise_K
             c = O.set_state_fields(state0, dict(x["ic"], T=x["ic"]["T"] + noise * jnp.asarray(wet3)))
             if S:
-                c = jax.lax.stop_gradient(jax.lax.scan(
+                c = jax.lax.stop_gradient(scan_days(
                     lambda cc, f: (run_day(cc, cfg, f), None), c, jax.tree.map(lambda v: v[:S], frc))[0])
 
             @jax.checkpoint
@@ -790,7 +799,7 @@ def main(argv=None):
                 return (cc, {k: s1[k] + q[k] for k in O.FIELDS},
                         {k: s2[k] + q[k] ** 2 for k in O.FIELDS}), None
             z = {k: jnp.zeros_like(v) for k, v in O.state_fields(c).items()}
-            (_, s1, s2), _ = jax.lax.scan(day, (c, z, z), jax.tree.map(lambda v: v[S:], frc))
+            (_, s1, s2), _ = scan_days(day, (c, z, z), jax.tree.map(lambda v: v[S:], frc))
             mean, var = O.window_stats(s1, s2, W)
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
@@ -832,8 +841,8 @@ def main(argv=None):
         def day(c, tw):
             c = run_day(c, cfg, tw[2])
             return c, O.field_mae(O.state_fields(c), tw[0], tw[1])
-        return jax.lax.scan(day, O.set_state_fields(state0, x["ic"]),
-                            (x["tgt"], x["w"], day_inputs(x)))[1]
+        return scan_days(day, O.set_state_fields(state0, x["ic"]),
+                         (x["tgt"], x["w"], day_inputs(x)))[1]
 
     def mae_table(p_, tag):
         """Sample-mean MAE per lead day; u, v, eta printed in cm/s and cm."""
@@ -856,7 +865,7 @@ def main(argv=None):
         @jax.jit
         def final_fields(p_, x):   # model state at the end of the rollout (last scored day)
             cfg = p_.to_latlon_config(base_cfg)
-            c = jax.lax.scan(lambda c, f: (run_day(c, cfg, f), None),
+            c = scan_days(lambda c, f: (run_day(c, cfg, f), None),
                              O.set_state_fields(state0, x["ic"]), day_inputs(x))[0]
             return O.state_fields(c)
         acc = {}
@@ -1094,7 +1103,7 @@ def main(argv=None):
         def day(c, f):
             c = run_day(c, cfg, f)
             return c, c.T.data
-        return jax.lax.scan(day, O.set_state_fields(state0, x["ic"]), day_inputs(x))[1]
+        return scan_days(day, O.set_state_fields(state0, x["ic"]), day_inputs(x))[1]
 
     d20_o, d20_m, keep = [], [], []
     for x in samples:

@@ -472,3 +472,17 @@ def test_spectra_crps_loss_zero_for_identical_and_positive_for_shifted_scale():
     assert abs(float(O.spectra_crps_loss([t, t], t, w))) < 1e-12
     big = {k: 3.0 * v for k, v in t.items()}
     assert float(O.spectra_crps_loss([big, big], t, w)) > 0.9   # log10(9) ~ 0.95 per wavenumber
+
+
+def test_scan_days_matches_scan_including_a_single_day():
+    import jax
+    import jax.numpy as jnp
+
+    def f(c, x):
+        return c * 2.0 + x["a"], {"y": c + x["a"]}
+    for n in (1, 3):
+        xs = {"a": jnp.arange(n, dtype=jnp.float64) + 1.0}
+        got, want = T.scan_days(f, jnp.float64(0.5), xs), jax.lax.scan(f, jnp.float64(0.5), xs)
+        assert jax.tree.all(jax.tree.map(lambda g, w: g.shape == w.shape and bool(jnp.allclose(g, w)), got, want))
+    c, y = T.scan_days(lambda c, x: (c + x, None), jnp.float64(0.0), jnp.ones(1))
+    assert y is None and float(c) == 1.0
