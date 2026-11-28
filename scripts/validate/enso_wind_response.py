@@ -824,6 +824,10 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     sha_ctl = str(np.load(os.path.join(ctl_run, f"checkpoint_day_{int(DAY0):04d}.npz"))["_git_sha"])
     print(f"# (0) commits: run {sha_run} control {sha_ctl}")
     assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
+    for d in range(int(DAY0) - 1, int(DAY1) + 1):     # every checkpoint the budget reads
+        assert str(np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_run, d
+    for y in ref:
+        assert M[f"{y}_I_pgf"].shape[0] == 20, (y, M[f"{y}_I_pgf"].shape)   # 00 UTC Dec 12-31
 
     def _flat(d, p_=""):
         return ({k2: v2 for k, v in d.items() for k2, v2 in _flat(v, f"{p_}.{k}" if p_ else k).items()}
@@ -944,17 +948,22 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         old = float(np.mean(sum(bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV)))) * 15000.0 / g0
                                 for t_ in ("pgf", "cor", "hadv"))))
         g5 = abs(stats["I_lag"][0] - old) <= 0.015
-        g6 = ("COL_convection" not in stats) or (
-            abs(stats["COL_convection"][0]) <= 0.1 * max(abs(stats["F850_convection"][0]), 0.005))
-        print(f"# (5) {bn}: I_lag {stats['I_lag'][0]:.4f} vs snapshot pgf+cor+hadv {old:.4f} -> "
-              f"{'PASS' if g5 else 'FAIL'};  (6) column-integrated convection "
-              f"{stats.get('COL_convection', (0.0,))[0]:.4f} -> {'PASS' if g6 else 'FAIL'}")
-        boxes[bn] = (bm, bE, stats, cmp_, g5, g6)
+        # per column-day magnitudes: no cancellation across days or columns
+        ic = P.index("convection")
+        col_abs = float(bm(np.abs(r["colint"][:, :, ic])).mean())
+        f_abs = float(bm(np.abs(r["F850"][:, :, ic])).mean())
+        g6 = col_abs <= 0.1 * max(f_abs, 0.005)
+        gl = (f"# (5) {bn}: I_lag {stats['I_lag'][0]:.4f} vs snapshot pgf+cor+hadv {old:.4f} (tol 0.015 Pa) -> "
+              f"{'PASS' if g5 else 'FAIL'};  (6) mean |column convection| {col_abs:.4f} vs mean "
+              f"|F850_convection| {f_abs:.4f} (tol 10%, floor 0.005 Pa) -> {'PASS' if g6 else 'FAIL'}")
+        boxes[bn] = (bm, bE, stats, cmp_, g5, g6, gl)
     print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
     print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
     print("# ERA5: 00 UTC snapshots, own omega; its residual includes analysis increments (caveat)")
     res = {}
-    for bn, (bm, bE, stats, cmp_, g5, g6) in boxes.items():        # pass 2: numbers
+    for v in boxes.values():
+        print(v[-1])
+    for bn, (bm, bE, stats, cmp_, g5, g6, _) in boxes.items():        # pass 2: numbers
         print(f"## box {bn} {_MB_BOXES[bn]}")
         for rn in rows_out:
             my, sy = stats[rn]
