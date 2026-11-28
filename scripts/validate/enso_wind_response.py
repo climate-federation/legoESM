@@ -814,6 +814,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     ref = list(e._REF_YEARS)
     assert ref == [y for y in range(1991, 2001) if y != 1997], f"pre-registered ERA5 years, got {ref}"
     P = list(LEDGER_PROCESSES)
+    import hashlib
+    # the registered ERA5/snapshot budget (mombud, probe a37c1dc860, job 11421861)
+    assert hashlib.md5(open(mombud_npz, "rb").read()).hexdigest() == "08f1f79f964d9bced8865a2a25f5e0f6", "unregistered mombud.npz"
     M = dict(np.load(mombud_npz))
     tgt_lat, tgt_lon, tgt_area, ok = M["tgt_lat"], M["tgt_lon"], M["tgt_area"], M["ok"]
     ck0 = np.load(os.path.join(run, f"checkpoint_day_{int(DAY0):04d}.npz"))
@@ -824,7 +827,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     sha_ctl = str(np.load(os.path.join(ctl_run, f"checkpoint_day_{int(DAY0):04d}.npz"))["_git_sha"])
     print(f"# (0) commits: run {sha_run} control {sha_ctl}")
     assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
-    for d in range(int(DAY0) - 1, int(DAY1) + 1):     # every checkpoint the budget reads
+    for d in [335] + list(range(int(DAY0) - 1, int(DAY1) + 1)):     # every checkpoint read
         assert str(np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_run, d
     for y in ref:                                   # 00 UTC Dec 12-31, every ERA5 term the probe reads
         for k in ("I_pgf", "I_cor", "I_hadv", "I_vadv_own", "top_own"):
@@ -961,14 +964,16 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         gl = (f"# (5) {bn}: I_lag {stats['I_lag'][0]:.4f} vs snapshot pgf+cor+hadv {old:.4f} (tol 0.015 Pa) -> "
               f"{'PASS' if g5 else 'FAIL'};  (6) mean |column convection| {col_abs:.4f} vs mean "
               f"|F850_convection| {f_abs:.4f} (tol 10%, floor 0.005 Pa) -> {'PASS' if g6 else 'FAIL'}")
-        boxes[bn] = (bm, bE, stats, cmp_, g5, g6, gl)
+        taux_y = float(bE(M["Y_taux"]).mean())
+        assert np.isfinite(taux_y), bn
+        boxes[bn] = (bm, bE, stats, cmp_, g5, g6, gl, taux_y)
     print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
     print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
     print("# ERA5: 00 UTC snapshots, own omega; its residual includes analysis increments (caveat)")
     res = {}
     for v in boxes.values():
-        print(v[-1])
-    for bn, (bm, bE, stats, cmp_, g5, g6, _) in boxes.items():        # pass 2: numbers
+        print(v[-2])
+    for bn, (bm, bE, stats, cmp_, g5, g6, _, taux_y) in boxes.items():        # pass 2: numbers
         print(f"## box {bn} {_MB_BOXES[bn]}")
         for rn in rows_out:
             my, sy = stats[rn]
@@ -988,7 +993,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
                     line += "  [post-hoc]"
             print(line)
         print(f"  I_phys {stats['I_phys'][0]:9.4f} vs law taux (00Z, mombud) + F850_mix "
-              f"{bE(M['Y_taux']).mean() + stats['F850_mix'][0]:9.4f}")
+              f"{taux_y + stats['F850_mix'][0]:9.4f}")
     for bn in boxes:
         rb = {k[1]: v for k, v in res.items() if k[0] == bn}
         conf = [k for k, v in rb.items() if v[2]]
