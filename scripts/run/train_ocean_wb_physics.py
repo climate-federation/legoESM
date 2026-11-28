@@ -795,9 +795,13 @@ def main(argv=None):
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
         # equal thirds: window mean, window variance (both / pooled std, std^2), zonal log spectra
-        return (O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha)
-                + O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False)
-                + O.spectra_crps_loss(means, x["tmean"], x["w"], a.crps_alpha)) / 3.0
+        terms = {"mean": lambda: O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha),
+                 "var": lambda: O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False),
+                 "spec": lambda: O.spectra_crps_loss(means, x["tmean"], x["w"], a.crps_alpha)}
+        only = os.environ.get("OWB_STAT_TERM")   # PROBE ONLY: one term alone (gradient checks)
+        if only is not None and only not in terms:
+            raise SystemExit(f"OWB_STAT_TERM={only!r}: expected one of {sorted(terms)}")
+        return terms[only]() if only else sum(t() for t in terms.values()) / 3.0
 
     def day_inputs_n(x, n):
         return x["frc"] if a.forcing != "none" else jnp.zeros(n)
