@@ -17964,6 +17964,7 @@ class ModelDriver:
                 logger.warning(_msg)
                 print(f"WARNING: {_msg}", file=sys.stderr)
             else:
+                self._write_momentum_budget(_final_day)
                 (getattr(self, "_checkpoint_callback", None)
                  or self.save_checkpoint)(start_step + n_steps_total,
                                           _final_day)

@@ -558,11 +558,6 @@ class OutputConfig(NamedTuple):
     # table answer "which process supplies THIS layer", without changing the
     # shape of the accumulator carried through the jitted step.
     budget_ledger_sigma_band: tuple | None = None
-    # FV3 duo column lane only: window means of the low-level momentum
-    # budget terms (dynamics before/after the remap, applied physics, the
-    # per-process physics rows, hydrostatic omega) written with every
-    # checkpoint as momdiag_day_NNNN.npz.  Default OFF = the same programs.
-    momentum_budget_diag: bool = False
     checkpoint_format: str = "npz"  # npz, zarr
     diagnostics_perf_mode: str = "auto"  # auto, always, never
     cmip_resolution_deg: float = 5.0  # lat-lon grid spacing for CMIP output [degrees]
@@ -582,6 +577,12 @@ class OutputConfig(NamedTuple):
     max_wallclock_seconds: float = 0.0
     restart_buffer_seconds: float = 600.0
     evaluation: EvaluationConfig = EvaluationConfig()
+    # FV3 duo column lane only: window means of the low-level momentum
+    # budget terms (dynamics before/after the remap, applied physics, the
+    # per-process physics rows, hydrostatic omega) written with every
+    # checkpoint as momdiag_day_NNNN.npz.  Default OFF = the same programs.
+    # Appended LAST so no positional OutputConfig argument moves.
+    momentum_budget_diag: bool = False
 
 
 # Single source of truth for the valid column-physics scheme literals — consumed

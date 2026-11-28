@@ -1435,6 +1435,19 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             data=precip_accum, name="precip",
             dims=first.dp_s_dt.dims, units="kg/m^2/s"))
 
+    def _zero_mom_rows(t):
+        """``t`` with all-zero momentum rows when they are on: every variant
+        of the physics step must publish the same tendency structure (the
+        cadence cache and the column model's running sum need it)."""
+        if not _mom_rows:
+            return t
+        from legoesm.diagnostics.process_ledger import N_LEDGER
+        du = t.du_dt.data
+        z = jnp.zeros(du.shape[:-1] + (N_LEDGER, 2, du.shape[-1]), du.dtype)
+        return t._replace(momentum_rows=Field(
+            data=z, name="momentum_rows",
+            dims=("nCells", "process", "component", "nlev"), units="m/s^2"))
+
     def _attach_sfc_diag_extras(combined, extras):
         """Carry the per-module surface/TOA diagnostic Fields (TOA trio from
         radiation, shflx/lhflx from turbulence) on the combined tendency —
@@ -1682,7 +1695,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                           if phys_state is not None else None)
             if not _non_rad_fns:
                 # Radiation was the only active module: held heating only.
-                zt = _zero_tendencies(state, has_v)
+                zt = _zero_mom_rows(_zero_tendencies(state, has_v))
                 dT = zt.dT_dt.data
                 if cached_rad is not None:
                     # cached_rad is column-shaped (ncol, nlev); restore the
@@ -1736,7 +1749,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
         # ---- Full-physics variant (radiation solved this step) ----
         if not tagged_fns:
-            return _zero_tendencies(state, has_v), None
+            return _zero_mom_rows(_zero_tendencies(state, has_v)), None
         (du_dt, dv_dt, dT_dt, dp_s_dt, dphis_dt,
          combined_tracer_tends, phys_updates, first,
          precip_accum, sfc_diag_extras, _led) = _accumulate_step(

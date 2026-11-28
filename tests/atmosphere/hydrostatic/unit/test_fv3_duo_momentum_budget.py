@@ -112,7 +112,7 @@ def test_column_budget_closes_and_the_run_is_unchanged(cols):
     fn_off, fn_on = _rayleigh()
     ic = off.dyn.dcmip16_initial_state(n_tracers=3)
     s_off, s_on = off.from_bundle(ic), on.from_bundle(ic)
-    u0 = np.asarray(s_on.u.data)
+    u0, v0 = np.asarray(s_on.u.data), np.asarray(s_on.v.data)
     for _ in range(2):
         s_off = off.step(s_off, DT, physics_fn=fn_off)
         s_on = on.step(s_on, DT, physics_fn=fn_on)
@@ -122,9 +122,11 @@ def test_column_budget_closes_and_the_run_is_unchanged(cols):
     assert np.isfinite(np.asarray(s_on.native["state"]["pt"])[:, CI, CI]).all()
     m = on.pop_momentum_budget()
     assert int(m["n_steps"]) == 2 and on.pop_momentum_budget() is None
-    du = m["du_lag"] + m["du_remap"] + m["du_phys"]
-    want = (np.asarray(s_on.u.data) - u0) / (2 * DT)
-    np.testing.assert_allclose(du, want, rtol=0, atol=1e-12 * np.abs(want).max())
+    for c, x0, x1 in (("u", u0, s_on.u.data), ("v", v0, s_on.v.data)):
+        tot = m[f"d{c}_lag"] + m[f"d{c}_remap"] + m[f"d{c}_phys"]
+        want = (np.asarray(x1) - x0) / (2 * DT)
+        np.testing.assert_allclose(tot, want, rtol=0,
+                                   atol=1e-12 * np.abs(want).max(), err_msg=c)
     for k in ("du_lag", "du_remap", "du_phys", "dv_phys", "wap"):
         assert np.abs(m[k]).max() > 0.0, k
     rows = m["momentum_rows"]
@@ -133,6 +135,29 @@ def test_column_budget_closes_and_the_run_is_unchanged(cols):
     from legoesm.diagnostics.process_ledger import ROW_OTHER
     assert np.abs(rows[:, ROW_OTHER]).max() > 0.0
     assert np.abs(np.delete(rows, ROW_OTHER, axis=1)).max() == 0.0
+
+
+def test_every_physics_variant_publishes_the_rows(cols):
+    """A step with no active module still carries (zero) rows: the cadence
+    cache and the column model's running sum need one structure."""
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig)
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    off = PhysicsConfig(radiation=RadiationConfig(scheme="none"),
+                        convection=ConvectionConfig(scheme="none"),
+                        turbulence=TurbulenceConfig(scheme="none"),
+                        microphysics=MicrophysicsConfig(scheme="none"))
+    _, on = cols
+    st = on.from_bundle(on.dyn.dcmip16_initial_state(n_tracers=3))
+    fn = make_physics(off, model_type="mpas", dt=DT, surface_bulk_coeffs=None,
+                      momentum_rows=True)
+    t = fn(st, on.mesh, on.sigma_coord)
+    t = t[0] if isinstance(t, tuple) else t
+    assert t.momentum_rows.data.shape == (6 * N * N, 7, 2, KM)
+    assert float(jnp.abs(t.momentum_rows.data).max()) == 0.0
 
 
 def test_refusals(grid):
@@ -170,6 +195,9 @@ def _strict_errors(cfg):
     return []
 
 
+@pytest.mark.skipif(jax.device_count() != 1,
+                    reason="the diagnostic is single-device (refused on a "
+                           "face-sharded layout)")
 def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
