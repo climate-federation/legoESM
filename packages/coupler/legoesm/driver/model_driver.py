@@ -4214,6 +4214,7 @@ class ModelDriver:
 
         if getattr(self.config, "turbulence", "none") == "ifs_vdf":
             self._attach_ifs_vdf_sigflt(sso_path, _sd)
+        self._attach_cam6_ridges(_sd)
 
         if self.config.tofd_beljaars:
             self._attach_tofd_sgh30()
@@ -4233,6 +4234,39 @@ class ModelDriver:
         if self._voronoi_layout is not None:
             self._voronoi_layout = self._voronoi_layout._replace(
                 local_mesh=self._voronoi_layout.local_mesh._replace(tofd_sgh30=_sgh))
+
+    def _attach_cam6_ridges(self, dtype) -> None:
+        """gravity_wave_drag=cam6_ridge: CAM's ridge table from
+        ``oro_ridge_path`` at this (rank-local) mesh's cell centres."""
+        path = getattr(self.config, "oro_ridge_path", "")
+        if str(getattr(self.config, "gravity_wave_drag", "none")) != "cam6_ridge":
+            if path:
+                logger.warning(
+                    "  oro_ridge_path=%s set but gravity_wave_drag is not "
+                    "cam6_ridge: file NOT loaded", path)
+            return
+        if not path:
+            raise ValueError(
+                "gravity_wave_drag=cam6_ridge needs oro_ridge_path (the ridge "
+                "table built by scripts/data/build_cam6_ridges.py)")
+        if not hasattr(self.grid, "oro_ridges"):
+            raise ValueError(
+                "gravity_wave_drag=cam6_ridge runs on the MPAS lane only; grid "
+                f"type {type(self.grid).__name__} has no oro_ridges field")
+        from legoesm.grids.topography import load_cam6_ridges
+        rdg = jnp.asarray(load_cam6_ridges(
+            self.grid.latCell, self.grid.lonCell, path), dtype=dtype)
+        self.grid = self.grid._replace(oro_ridges=rdg)
+        if self._voronoi_layout is not None:
+            _lm = self._voronoi_layout.local_mesh
+            if rdg.shape[0] != int(_lm.nCells):
+                raise ValueError(
+                    f"ridge table has {rdg.shape[0]} columns but the "
+                    f"rank-local mesh has {int(_lm.nCells)}")
+            self._voronoi_layout = self._voronoi_layout._replace(
+                local_mesh=_lm._replace(oro_ridges=rdg))
+        logger.info("  CAM6 ridges: %s (%d per cell, max height %.0f m)",
+                    path, rdg.shape[1], float(jnp.max(rdg[..., 0])))
 
     def _attach_ifs_vdf_sigflt(self, sso_path, dtype) -> None:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,

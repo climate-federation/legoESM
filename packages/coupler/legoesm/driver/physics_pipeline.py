@@ -5621,6 +5621,7 @@ def gwd_config_for(config):
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
     )
+    from legoesm.driver.config import CAM6_RIDGE_DECK_FIELDS
 
     scheme = getattr(config, "gravity_wave_drag", "none")
     override = getattr(config, "gravity_wave_drag_override", None)
@@ -5638,6 +5639,10 @@ def gwd_config_for(config):
         effgw_oro=float(getattr(config, "mcfarlane_effgw_oro",
                                 gc.mcfarlane.effgw_oro)),
     )
+    # CAM6 ridge scheme: every deck row cam6_ridge_<field>.
+    rd = gc.cam6_ridge._replace(**{
+        f: type(getattr(gc.cam6_ridge, f))(getattr(config, f"cam6_ridge_{f}"))
+        for f in CAM6_RIDGE_DECK_FIELDS if hasattr(config, f"cam6_ridge_{f}")})
     # Hines (non-orographic) launch rms wind + launch pressure.
     hn = gc.hines._replace(
         total_rms_wind=float(getattr(config, "hines_total_rms_wind",
@@ -5697,7 +5702,7 @@ def gwd_config_for(config):
         frontal=fr,
         beres=br,
     )
-    return gc._replace(mcfarlane=mc, hines=hn, e3sm_cam=ec)
+    return gc._replace(mcfarlane=mc, hines=hn, e3sm_cam=ec, cam6_ridge=rd)
 
 
 def _resolve_gwd(config):

@@ -47,6 +47,7 @@ from legoesm.grids.gaussian import (
 from legoesm.atmosphere.physics.gravity_wave_drag.rayleigh import rayleigh_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.lindzen import lindzen_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.mcfarlane import mcfarlane_gwd
+from legoesm.atmosphere.physics.gravity_wave_drag.cam6_ridge import cam6_ridge_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.hines import hines_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.prognostic_spectral import (
     prognostic_spectral_gwd,
@@ -75,6 +76,8 @@ def get_gwd_fn(config: GravityWaveDragConfig):
         return "lindzen", lindzen_gwd, config.lindzen
     elif config.scheme == "mcfarlane":
         return "mcfarlane", mcfarlane_gwd, config.mcfarlane
+    elif config.scheme == "cam6_ridge":
+        return "cam6_ridge", cam6_ridge_gwd, config.cam6_ridge
     elif config.scheme == "hines":
         return "hines", hines_gwd, config.hines
     elif config.scheme == "prognostic_spectral":
@@ -759,6 +762,31 @@ def mcfarlane_inputs(scheme_name, sigma_coord, grid, ncol, nlev,
     return kw
 
 
+def ridge_inputs(scheme_name, grid, ncol, nlev, tracers=None):
+    """CAM6 ridge inputs for a ``cam6_ridge`` call: the grid's per-cell ridge
+    table ``oro_ridges`` (ncol, nrdg, 5) and the ``tracers`` to diffuse (as
+    :func:`mcfarlane_inputs`).  Empty dict for any other scheme; a grid
+    without ridge data raises."""
+    if scheme_name != "cam6_ridge":
+        return {}
+    ridges = getattr(grid, "oro_ridges", None)
+    if ridges is None:
+        raise ValueError(
+            f"gravity_wave_drag='cam6_ridge' but {type(grid).__name__} carries "
+            "no ridge data (oro_ridges): set oro_ridge_path to the file built "
+            "by scripts/data/build_cam6_ridges.py (MPAS/Voronoi mesh only).")
+    ridges = jnp.asarray(ridges)
+    if ridges.shape[0] != ncol:
+        raise ValueError(
+            f"cam6_ridge: ridge table has {ridges.shape[0]} rows for {ncol} columns")
+    kw = {"ridges": ridges}
+    if tracers is not None:
+        kw["tracers"] = {
+            k: (q.data if hasattr(q, "data") else q).reshape(ncol, nlev)
+            for k, q in tracers.items()}
+    return kw
+
+
 def _gwd_tracer_tendencies(gwd_out, tracers, suffix="_gwd"):
     """``GWDOutput.dq_dt`` as a ``tracer_tendencies`` dict shaped like the
     state tracers (Field leaves keep the tracer's dims/units template)."""
@@ -961,6 +989,12 @@ def _make_mpas_gwd(
                 z_full, z_half, rho, lat, dt, scheme_config,
                 h_topo_col=h_topo_col,
                 **e3sm_kw, **mcf_kw,
+            )
+        elif scheme_name == "cam6_ridge":
+            gwd_out = gwd_fn(
+                u_col, v_col, T_col, p_full_col, p_half_col,
+                z_full, z_half, rho, lat, dt, scheme_config,
+                **ridge_inputs(scheme_name, mesh, nCells, nlev, state.tracers),
             )
         else:
             gwd_out = gwd_fn(

@@ -137,6 +137,7 @@ if "--multicontroller" not in sys.argv:
 
 from legoesm.atmosphere.physics.turbulence.config import refuse_retired_turbulence
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
     CLUBB_SCALAR_FIELDS,
     VALID_RADIATION,
     ZM_SCALAR_FIELDS,
@@ -2337,6 +2338,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "per-column launch height comes from this field "
                              "(real mountains, ~0 over ocean) instead of the "
                              "scalar 500 m default.")
+    parser.add_argument("--oro-ridge-file", type=str, default="",
+                        help="CAM6 ridge table (scripts/data/"
+                             "build_cam6_ridges.py) for --gravity-wave-drag "
+                             "cam6_ridge; required by that scheme.")
     parser.add_argument("--default-subgrid-orography-file", type=str,
                         default="",
                         help="Machine default for --subgrid-orography-file, "
@@ -2730,6 +2735,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "effgw_oro (default 0.125, namelist_defaults_cam "
                              "non-WACCM L32); per-column efficiency is "
                              "effgw_oro*landfrac. Legal range [0, 1] (#1712).")
+    for _f in CAM6_RIDGE_DECK_FIELDS:
+        _d = getattr(_EXPERIMENT_DEFAULTS, f"cam6_ridge_{_f}")
+        parser.add_argument(
+            f"--cam6-ridge-{_f.replace('_', '-')}", type=type(_d), default=_d,
+            dest=f"cam6_ridge_{_f}",
+            help=f"CAM6 ridge GWD CAM6RidgeConfig.{_f} (default {_d}, the "
+                 "CAM6 f09 namelist value).")
     parser.add_argument("--homogeneous-ice-nucleation",
                         action=argparse.BooleanOptionalAction, default=False,
                         dest="homogeneous_ice_nucleation",
@@ -3390,7 +3402,7 @@ DRY_RUN_CONFIG_INPUTS = (
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
     "topography", "land_mask_path", "geography", "albedo_land_path",
-    "subgrid_orography_path", "tofd_sgh30_path", "land_ic_path", "clm_surfdata_path",
+    "subgrid_orography_path", "tofd_sgh30_path", "oro_ridge_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
 )
@@ -3782,6 +3794,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
         tofd=_EXPERIMENT_DEFAULTS.tofd._replace(wind_width_ms=args.tofd_wind_width_ms),
+        oro_ridge_path=args.oro_ridge_file,
+        **{f"cam6_ridge_{f}": getattr(args, f"cam6_ridge_{f}")
+           for f in CAM6_RIDGE_DECK_FIELDS},
         slab_land_active=args.slab_land_active,
         land_interface_flux=args.land_interface_flux,
         C_land=args.C_land,

@@ -255,6 +255,147 @@ def _mcfarlane_launch_stress(
     return config.G_0 * rho_sfc * N_sfc * config.k_wave * h_eff_sq * U_activated
 
 
+def cam6_c0_drag_prof(
+    tau_init: jax.Array,
+    src_level: jax.Array,
+    effgw: jax.Array,
+    ubm: jax.Array,
+    ubi: jax.Array,
+    T: jax.Array,
+    rhoi: jax.Array,
+    nm: jax.Array,
+    ni: jax.Array,
+    piln: jax.Array,
+    pmid: jax.Array,
+    dp: jax.Array,
+    dse: jax.Array,
+    tracers: dict | None,
+    dt: float,
+    *,
+    sat_num,
+    sat_den,
+    damp: tuple | None,
+    softmin_sharpness: float,
+    crit_level_sharpness: float,
+    crit_level_floor: float,
+    umcfac: float,
+    tndmax: float,
+    prndl: float,
+    prop_weight: jax.Array | None = None,
+    taumin_ramp_width: float = 0.0,
+    umcfac_abs_width: float = 0.0,
+    umcfac_sign_width: float = 0.0,
+):
+    """CAM6 ``gw_drag_prof`` for one stationary wave (``c = 0``), shared by
+    ``gw_oro`` (``mcfarlane``) and the ridge scheme (``cam6_ridge``).
+
+    ``tau_init`` (ncol, nlev+1) [Pa] is the source's stress on every
+    interface (k = 0 top); interfaces ``j < src_level`` (CAM ``src_level >=
+    k``, ``src_level`` = CAM's 1-based value) are recomputed bottom-up as
+    ``min(taudmp, tausat)``, the others keep ``tau_init``.  ``tausat =
+    sat_num*rhoi*|ubi|^3/(ni*sat_den)`` times the critical-level sign test
+    (``sat_num``/``sat_den``: scalar or (ncol,)).  ``damp = (kwv, alpha)``
+    applies the Newtonian/background damping to ``taudmp``; ``None`` leaves
+    ``taudmp = tau(k+1)`` (CAM's ``kwvrdg`` branch, gw_common.F90:509, has no
+    ``exp(wrk)``).  ``prop_weight`` (ncol,) in [0, 1] blends the recomputed
+    stress with ``tau_init`` (1 = propagate, 0 = hold; ``None`` = 1).
+    ``taumin_ramp_width`` [Pa], ``umcfac_abs_width`` and ``umcfac_sign_width``
+    [m/s] are the RULE 5 widths of the taumin zeroing and of the |0 - ubm| and
+    sign of the umcfac limit (#2546; 0 = CAM's hard forms).  The
+    stress is then scaled by ``effgw`` (ncol,), the tendency limited
+    (``umcfac``, ``tndmax`` [m/s^2]) and the interface below redetermined,
+    and dse and ``tracers`` diffused (``prndl``).
+
+    Returns ``(ubt, tau, tau_lim, dttdf, dq_dt)``: tendency along the wave
+    direction (ncol, nlev) [m/s^2]; the propagated stress times ``effgw``
+    (ncol, nlev+1); the redetermined stress on interfaces 1..nlev (nlev,
+    ncol); the dse diffusion tendency [J/kg/s]; tracer tendencies or None.
+    """
+    ncol, nlev = ubm.shape
+    g = constants.g
+    R_d = constants.R_d
+    floor = crit_level_floor
+    cap_eps = _TAUMIN_PA if taumin_ramp_width == 0.0 else 0.0
+
+    def stress_step(tau_below, xs):
+        j, tau_hold = xs
+        ub = ubi[:, j]
+        # Critical level: tausat = 0 unless ubi has the same sign at the top
+        # and bottom of the layer (gw_common.F90:485, c = 0).  Smooth XNOR of
+        # the two sign tests, exact at the hard limit with floor -> 0.
+        s_top = jax.nn.sigmoid(crit_level_sharpness * (ub - floor))
+        s_bot = jax.nn.sigmoid(crit_level_sharpness * (ubi[:, j + 1] - floor))
+        agree = s_top * s_bot + (1.0 - s_top) * (1.0 - s_bot)
+        tausat = (sat_num * rhoi[:, j]
+                  * jnp.abs(ub) ** 3 / (ni[:, j] * sat_den)) * agree
+        if damp is None:
+            taudmp = tau_below
+        else:
+            kwv, alpha = damp
+            ubmc2 = jnp.maximum(ub ** 2, _UBMC2MN)
+            mi = ni[:, j] / (2.0 * kwv * ubmc2) * (alpha[j] + ni[:, j] ** 2 / ubmc2 * _DBACK)
+            taudmp = tau_below * jnp.exp(
+                -2.0 * mi * (R_d / g) * T[:, j] * (piln[:, j + 1] - piln[:, j]))
+        tausat = zero_at_or_below(tausat, _TAUMIN_PA, taumin_ramp_width)
+        taudmp = zero_at_or_below(taudmp, _TAUMIN_PA, taumin_ramp_width)
+        # Smooth min(taudmp, tausat): p-norm, p = softmin_sharpness (the
+        # Lindzen form, #2241); exact min at softmin_sharpness -> inf.  The
+        # taumin ramp leaves stresses in (0, taumin], so the cap's eps
+        # contract (inputs <= eps zeroed) takes eps 0 there (as e3sm_cam).
+        tau_new = pnorm_smooth_min(taudmp, tausat, softmin_sharpness, cap_eps)
+        tau_new = jnp.where(tausat > 0.0, tau_new, 0.0)
+        if prop_weight is not None:
+            tau_new = prop_weight * tau_new + (1.0 - prop_weight) * tau_hold
+        # Interfaces at and below src_level keep the source's stress.
+        tau_new = jnp.where(j < src_level, tau_new, tau_hold)
+        return tau_new, tau_new
+
+    js = jnp.arange(nlev - 1, -1, -1)
+    _, tau_up = jax.lax.scan(stress_step, tau_init[:, -1], (js, tau_init.T[js]))
+    tau = jnp.concatenate([tau_up[::-1].T, tau_init[:, -1:]], axis=1)  # (ncol, nlev+1)
+    tau = tau * effgw[:, None]
+
+    # ---- gw_drag_prof tendency, top -> bottom (lapply_effgw = .true.) ----
+    def tend_step(tau_top, j):
+        ubtl = g * (tau[:, j + 1] - tau_top) / dp[:, j]
+        # umcfac and tndmax limiters: the same p-norm smooth min as the
+        # stress cap (#2241), exact min at softmin_sharpness -> inf.
+        # RULE 5 (#2546): |0 - ubm| -> x*tanh(x/w) and its sign -> tanh(x/ws)
+        # (the E3SM forms of #2241); widths 0 are CAM's abs and sign.
+        cmu = 0.0 - ubm[:, j]
+        ubtl = pnorm_smooth_min(jnp.abs(ubtl), umcfac * abs_tanh(cmu, umcfac_abs_width) / dt,
+                                softmin_sharpness, 0.0)
+        ubtl = pnorm_smooth_min(ubtl, jnp.full_like(ubtl, tndmax),
+                                softmin_sharpness, 0.0)
+        if umcfac_sign_width == 0.0:
+            gwut = jnp.where(cmu >= 0.0, ubtl, -ubtl)
+        else:
+            gwut = sign_tanh(cmu, umcfac_sign_width) * ubtl
+        # The limited stress divergence is carried to the layer below
+        # (CAM "redetermine the effective stress on the interface below").
+        # |gwut|, not ubtl: under the smooth sign |gwut| = |tanh|*ubtl, and
+        # carrying ubtl would drop (1-|tanh|)*ubtl of momentum (#2546 review,
+        # 24% of the layer's deposit at column 9's switch); C2 (~|ubm|^3).
+        tau_below = tau_top + jnp.abs(gwut) * dp[:, j] / g
+        return tau_below, (gwut, tau_below)
+
+    _, (ubt, tau_lim) = jax.lax.scan(tend_step, tau[:, 0], jnp.arange(nlev))
+    ubt = ubt.T                                               # (ncol, nlev)
+
+    # ---- gw_ediff + gw_diff_tend (gw_diffusion.F90), ktop..kbot = all ----
+    egwdffi = gw_ediff(
+        ubt[:, :, None], ubm, nm, jnp.zeros((ncol, 1), dtype=ubm.dtype), rhoi,
+        pmid, 1.0 / dp, jnp.full((ncol,), nlev, dtype=jnp.int32), dt, g, R_d,
+        0, nlev, prndl, jnp.inf,
+    )
+    a, b, c = gw_diff_tridiag_coeffs(egwdffi, rhoi, pmid, 1.0 / dp, dt, g, 0, nlev)
+    dttdf = gw_diff_tend(dse, a, b, c, dt)
+    dq_dt = None
+    if tracers is not None:
+        dq_dt = {k: gw_diff_tend(q, a, b, c, dt) for k, q in tracers.items()}
+    return ubt, tau, tau_lim, dttdf, dq_dt
+
+
 def mcfarlane_gwd(
     u: jax.Array,
     v: jax.Array,
@@ -416,85 +557,23 @@ def mcfarlane_gwd(
         jnp.asarray(p_ref_half, dtype=u.dtype)[None, :],
         alpha0_per_day=_ALPHA0_CAM6_PER_DAY, palph_hpa=_PALPH_CAM6_HPA,
     )[0]
-    kwv = config.k_wave
-    floor = config.crit_level_floor
-    cap_eps = _TAUMIN_PA if config.taumin_ramp_width == 0.0 else 0.0
-
-    def stress_step(tau_below, j):
-        ub = ubi[:, j]
-        # Critical level: tausat = 0 unless ubi has the same sign at the top
-        # and bottom of the layer (gw_common.F90:485, c = 0).  Smooth XNOR of
-        # the two sign tests, exact at the hard limit with floor -> 0.
-        s_top = jax.nn.sigmoid(config.crit_level_sharpness * (ub - floor))
-        s_bot = jax.nn.sigmoid(config.crit_level_sharpness * (ubi[:, j + 1] - floor))
-        agree = s_top * s_bot + (1.0 - s_top) * (1.0 - s_bot)
-        tausat = (config.efficiency * config.fcrit2 * kwv * rhoi[:, j]
-                  * jnp.abs(ub) ** 3 / (ni[:, j] * config.envelope_scale)) * agree
-        ubmc2 = jnp.maximum(ub ** 2, _UBMC2MN)
-        mi = ni[:, j] / (2.0 * kwv * ubmc2) * (alpha[j] + ni[:, j] ** 2 / ubmc2 * _DBACK)
-        taudmp = tau_below * jnp.exp(
-            -2.0 * mi * (R_d / g) * T[:, j] * (piln[:, j + 1] - piln[:, j]))
-        tausat = zero_at_or_below(tausat, _TAUMIN_PA, config.taumin_ramp_width)
-        taudmp = zero_at_or_below(taudmp, _TAUMIN_PA, config.taumin_ramp_width)
-        # Smooth min(taudmp, tausat): p-norm, p = softmin_sharpness (the
-        # Lindzen form, #2241); exact min at softmin_sharpness -> inf.  The
-        # taumin ramp leaves stresses in (0, taumin], so the cap's eps
-        # contract (inputs <= eps zeroed) takes eps 0 there (as e3sm_cam).
-        tau_new = pnorm_smooth_min(taudmp, tausat, config.softmin_sharpness, cap_eps)
-        tau_new = jnp.where(tausat > 0.0, tau_new, 0.0)
-        # Interfaces at and below src_level hold tau0 (gw_oro.F90 source hold).
-        tau_new = jnp.where(j < src_level, tau_new, tau_below)
-        return tau_new, tau_new
-
-    _, tau_up = jax.lax.scan(stress_step, tau0, jnp.arange(nlev - 1, -1, -1))
-    tau = jnp.concatenate([tau_up[::-1].T, tau0[:, None]], axis=1)  # (ncol, nlev+1)
-    tau = tau * effgw[:, None]
-
-    # ---- gw_drag_prof tendency, top -> bottom (lapply_effgw = .true.) ----
-    tndmax = config.tndmax_per_day / 86400.0
-
-    def tend_step(tau_top, j):
-        ubtl = g * (tau[:, j + 1] - tau_top) / dp[:, j]
-        # umcfac and tndmax limiters: the same p-norm smooth min as the
-        # stress cap (#2241), exact min at softmin_sharpness -> inf.
-        # RULE 5 (#2546): |0 - ubm| -> x*tanh(x/w) and its sign -> tanh(x/ws)
-        # (the E3SM forms of #2241); widths 0 are CAM's abs and sign.
-        cmu = 0.0 - ubm[:, j]
-        ubtl = pnorm_smooth_min(jnp.abs(ubtl),
-                                config.umcfac * abs_tanh(cmu, config.umcfac_abs_width) / dt,
-                                config.softmin_sharpness, 0.0)
-        ubtl = pnorm_smooth_min(ubtl, jnp.full_like(ubtl, tndmax),
-                                config.softmin_sharpness, 0.0)
-        if config.umcfac_sign_width == 0.0:
-            gwut = jnp.where(cmu >= 0.0, ubtl, -ubtl)
-        else:
-            gwut = sign_tanh(cmu, config.umcfac_sign_width) * ubtl
-        # The limited stress divergence is carried to the layer below
-        # (CAM "redetermine the effective stress on the interface below").
-        # |gwut|, not ubtl: under the smooth sign |gwut| = |tanh|*ubtl, and
-        # carrying ubtl would drop (1-|tanh|)*ubtl of momentum (#2546 review,
-        # 24% of the layer's deposit at column 9's switch); C2 (~|ubm|^3).
-        tau_below = tau_top + jnp.abs(gwut) * dp[:, j] / g
-        return tau_below, (gwut, tau_below)
-
-    _, (ubt, tau_lim) = jax.lax.scan(tend_step, tau[:, 0], jnp.arange(nlev))
-    ubt = ubt.T                                               # (ncol, nlev)
+    dse = c_pd * T + g * z_full
+    ubt, tau, tau_lim, dttdf, dq_dt = cam6_c0_drag_prof(
+        jnp.broadcast_to(tau0[:, None], (ncol, nlev + 1)), src_level, effgw,
+        ubm, ubi, T, rhoi, nm, ni, piln, pmid, dp, dse, tracers, dt,
+        sat_num=config.efficiency * config.fcrit2 * config.k_wave,
+        sat_den=config.envelope_scale, damp=(config.k_wave, alpha),
+        softmin_sharpness=config.softmin_sharpness,
+        crit_level_sharpness=config.crit_level_sharpness,
+        crit_level_floor=config.crit_level_floor, umcfac=config.umcfac,
+        tndmax=config.tndmax_per_day / 86400.0, prndl=_PRNDL,
+        taumin_ramp_width=config.taumin_ramp_width,
+        umcfac_abs_width=config.umcfac_abs_width,
+        umcfac_sign_width=config.umcfac_sign_width,
+    )
     du_dt = ubt * xv[:, None]
     dv_dt = ubt * yv[:, None]
     dttke = -(ubm - 0.0) * ubt                                # [J/kg/s]
-
-    # ---- gw_ediff + gw_diff_tend (gw_diffusion.F90), ktop..kbot = all ----
-    egwdffi = gw_ediff(
-        ubt[:, :, None], ubm, nm, jnp.zeros((ncol, 1), dtype=u.dtype), rhoi,
-        pmid, 1.0 / dp, jnp.full((ncol,), nlev, dtype=jnp.int32), dt, g, R_d,
-        0, nlev, _PRNDL, jnp.inf,
-    )
-    a, b, c = gw_diff_tridiag_coeffs(egwdffi, rhoi, pmid, 1.0 / dp, dt, g, 0, nlev)
-    dse = c_pd * T + g * z_full
-    dttdf = gw_diff_tend(dse, a, b, c, dt)
-    dq_dt = None
-    if tracers is not None:
-        dq_dt = {k: gw_diff_tend(q, a, b, c, dt) for k, q in tracers.items()}
 
     dT_dt = (dttke + dttdf) / c_pd
 

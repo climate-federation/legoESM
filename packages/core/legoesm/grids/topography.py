@@ -1691,3 +1691,43 @@ def load_tofd_sgh30(mesh, path, expected_sha256):
         if not np.all(np.isfinite(a)) or np.any(a < 0):
             raise ValueError("TOFD SGH30 must be finite nonnegative metres")
         return jnp.asarray(a)
+
+
+CAM6_RIDGE_FIELDS = ("mxdis", "angll", "anixy", "hwdth", "area_frac")
+
+
+def load_cam6_ridges(lat_rad, lon_rad, path: str) -> np.ndarray:
+    """CAM6 ridge table at cell centres: (ncol, nrdg, 5), columns
+    :data:`CAM6_RIDGE_FIELDS`.
+
+    ``path`` is the npz written by ``scripts/data/build_cam6_ridges.py`` (the
+    CAM topography file's ridge fields on its own FV grid, with the area
+    fraction ``hwdth*clngt/gbxar`` precomputed) next to its
+    ``<path>.manifest.json``, whose sha256 must match the file.  Each cell
+    takes the ridges of the FV box containing its centre: nearest FV latitude
+    centre and nearest longitude centre modulo 360 (no averaging: ridge
+    angles and anisotropies do not average).  Works on any set of cell
+    centres, so a rank-local mesh loads its own cells.
+    """
+    import hashlib
+    import json
+
+    with open(f"{path}.manifest.json") as fh:
+        want = json.load(fh)["npz_sha256"]
+    with open(path, "rb") as fh:
+        got = hashlib.sha256(fh.read()).hexdigest()
+    if got != want:
+        raise ValueError(
+            f"{path}: sha256 {got} does not match its manifest ({want}); "
+            "rebuild with scripts/data/build_cam6_ridges.py")
+    with np.load(path) as d:
+        lat, lon, table = d["lat"], d["lon"], d["ridges"]
+    dlat, dlon = lat[1] - lat[0], lon[1] - lon[0]
+    if not (np.allclose(np.diff(lat), dlat) and np.allclose(np.diff(lon), dlon)
+            and np.isclose(lon[0], 0.0) and np.isclose(lon[-1] + dlon, 360.0)):
+        raise ValueError(f"{path}: expected a regular global lat-lon grid starting at 0E")
+    latd = np.rad2deg(np.asarray(lat_rad, dtype=np.float64)).reshape(-1)
+    lond = np.rad2deg(np.asarray(lon_rad, dtype=np.float64)).reshape(-1) % 360.0
+    j = np.clip(np.rint((latd - lat[0]) / dlat).astype(int), 0, lat.size - 1)
+    i = np.rint(lond / dlon).astype(int) % lon.size
+    return np.ascontiguousarray(table[j, i])

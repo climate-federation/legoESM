@@ -369,6 +369,13 @@ _ATM_SCALAR_PARAM_MAP: dict[str, str] = {
     "atm.gwd.HinesConfig.total_rms_wind": "hines_total_rms_wind",
     "atm.gwd.McFarlaneConfig.directional_spread": "mcfarlane_directional_spread",
     "atm.gwd.McFarlaneConfig.effgw_oro": "mcfarlane_effgw_oro",
+    "atm.gwd.CAM6RidgeConfig.effgw_rdg": "cam6_ridge_effgw_rdg",
+    "atm.gwd.CAM6RidgeConfig.cd_llb": "cam6_ridge_cd_llb",
+    "atm.gwd.CAM6RidgeConfig.c_gammamax": "cam6_ridge_c_gammamax",
+    "atm.gwd.CAM6RidgeConfig.frx0": "cam6_ridge_frx0",
+    "atm.gwd.CAM6RidgeConfig.frx1": "cam6_ridge_frx1",
+    "atm.gwd.CAM6RidgeConfig.fr_c": "cam6_ridge_fr_c",
+    "atm.gwd.CAM6RidgeConfig.prndl": "cam6_ridge_prndl",
     # NOTE: ``mcfarlane_k_wave`` is threaded too but has NO ``__param_spec__``
     # entry (its computed 2*pi/100e3 default is not a float literal, so the
     # AST-based spec gate never required one) — there is no qualified name to
