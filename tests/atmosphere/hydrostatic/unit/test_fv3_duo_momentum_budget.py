@@ -167,8 +167,12 @@ def test_refusals(grid):
         FV3DuoColumnModel(_dyn(grid), momentum_budget_diag=True)
     on = FV3DuoColumnModel(_dyn(grid, omega_diag=True),
                            momentum_budget_diag=True)
+    st = on.from_bundle(on.dyn.dcmip16_initial_state(n_tracers=3))
     with pytest.raises(ValueError, match="needs a physics_fn"):
-        on.step(on.from_bundle(on.dyn.dcmip16_initial_state(n_tracers=3)), DT)
+        on.step(st, DT)
+    fn_rowless, _ = _rayleigh()
+    with pytest.raises(ValueError, match="published no momentum_rows"):
+        on.step(st, DT, physics_fn=fn_rowless)
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
     with pytest.raises(ValueError, match="momentum_rows"):
         make_physics(PhysicsConfig(), model_type="hydrostatic",

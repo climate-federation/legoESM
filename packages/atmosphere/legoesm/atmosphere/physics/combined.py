@@ -1443,6 +1443,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         cadence cache and the column model's running sum need it)."""
         if not _mom_rows:
             return t
+        if t.dv_dt is None:
+            raise ValueError(
+                "momentum_rows needs cell winds (u, v); this state carries "
+                "edge-normal winds (native MPAS)")
         from legoesm.diagnostics.process_ledger import N_LEDGER
         du = t.du_dt.data
         z = jnp.zeros(du.shape[:-1] + (N_LEDGER, 2, du.shape[-1]), du.dtype)

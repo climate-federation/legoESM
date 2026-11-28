@@ -780,6 +780,10 @@ class FV3DuoColumnModel:
             "p_s": d(dyn_end.p_s.data),
         }
         mr = getattr(tend, "momentum_rows", None)
-        if mr is not None:
-            mdiag["momentum_rows"] = d(mr)
+        if mr is None:
+            raise ValueError(
+                "FV3DuoColumnModel(momentum_budget_diag=True): the physics "
+                "published no momentum_rows; build it with make_physics("
+                "momentum_rows=True)")
+        mdiag["momentum_rows"] = d(mr)
         return out_cols, phys_out, sfc_diag, mdiag
