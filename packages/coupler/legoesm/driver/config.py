@@ -2792,6 +2792,11 @@ class ExperimentConfig(NamedTuple):
                 "fv3_duo column lane (dycore.column_lane); got "
                 f"discretization={d.discretization!r}, column_lane="
                 f"{d.column_lane!r}")
+        if self.output.momentum_budget_diag and self.output.checkpoint_days <= 0:
+            errors.append(
+                "output.momentum_budget_diag writes its files with the "
+                "checkpoints; output.checkpoint_days must be > 0, got "
+                f"{self.output.checkpoint_days}")
         if d.fv3_duo_windows is not None:
             if d.discretization != "fv3_duo":
                 errors.append(

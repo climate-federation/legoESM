@@ -17889,9 +17889,11 @@ class ModelDriver:
                     self._write_blowup_state(start_step + step + 1, _bad_day)
                     break
                 _ckpt_day = START_DAY + (step + 1) * DT / 86400.0
-                self._write_momentum_budget(_ckpt_day)
                 _ckpt = getattr(self, "_checkpoint_callback", None) or self.save_checkpoint
                 _ckpt(start_step + step + 1, _ckpt_day)
+                # after the restart file: a failing diagnostic write never
+                # costs the checkpoint
+                self._write_momentum_budget(_ckpt_day)
                 # Wallclock-aware clean exit for long HPC dependency chains --
                 # only on a physics-window boundary (see the restart guard).
                 if (start_step + step + 1) % PHYS_UPDATE_STEPS == 0:
@@ -17964,10 +17966,10 @@ class ModelDriver:
                 logger.warning(_msg)
                 print(f"WARNING: {_msg}", file=sys.stderr)
             else:
-                self._write_momentum_budget(_final_day)
                 (getattr(self, "_checkpoint_callback", None)
                  or self.save_checkpoint)(start_step + n_steps_total,
                                           _final_day)
+                self._write_momentum_budget(_final_day)
 
         elapsed = time.time() - t_start
         logger.info(f"MPAS run {run_status} in {elapsed:.1f}s")

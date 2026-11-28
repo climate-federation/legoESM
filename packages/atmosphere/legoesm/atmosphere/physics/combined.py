@@ -1286,10 +1286,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             from legoesm.diagnostics.process_ledger import N_LEDGER
 
             def _uv(t):
-                du = t.du_dt.data
-                dv = (t.dv_dt.data if t.dv_dt is not None
-                      else jnp.zeros_like(du))
-                return jnp.stack([du, dv], axis=-2)        # (ncol, 2, nlev)
+                if t.dv_dt is None:
+                    raise ValueError(
+                        "momentum_rows needs cell winds (u, v); this state "
+                        "carries edge-normal winds (native MPAS)")
+                return jnp.stack([t.du_dt.data, t.dv_dt.data],
+                                 axis=-2)                  # (ncol, 2, nlev)
             _u0 = _uv(first)
             _mom = jnp.zeros(_u0.shape[:-2] + (N_LEDGER,) + _u0.shape[-2:],
                              dtype=_u0.dtype)

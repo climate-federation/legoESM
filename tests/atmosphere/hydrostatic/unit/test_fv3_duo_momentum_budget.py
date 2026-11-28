@@ -185,6 +185,10 @@ def test_config_refuses_other_lanes(tmp_path):
         output=OutputConfig(output_dir=str(tmp_path), momentum_budget_diag=True))
     errs = " ".join(str(e) for e in _strict_errors(cfg))
     assert "momentum_budget_diag" in errs
+    cfg2 = cfg._replace(dycore=cfg.dycore._replace(column_lane=True),
+                        output=cfg.output._replace(checkpoint_days=0))
+    assert "checkpoint_days must be > 0" in " ".join(
+        str(e) for e in _strict_errors(cfg2))
 
 
 def _strict_errors(cfg):
@@ -203,13 +207,13 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
     from legoesm.driver.model_driver import ModelDriver
 
-    def run(d, on):
+    def run(d, on, days=1.0):
         cfg = ExperimentConfig(
             grid=GridConfig(grid_type="cubed_sphere", resolution=N, nlev=KM),
             dycore=DycoreConfig(model_type="hydrostatic",
                                 discretization="fv3_duo", dt=600.0,
                                 column_lane=True, energy_fixer=False),
-            days=1.0, radiation="none", convection="none",
+            days=days, radiation="none", convection="none",
             microphysics="none", turbulence="none",
             gravity_wave_drag="rayleigh", precision="fp64",
             output=OutputConfig(diag_days=0, checkpoint_days=1,
@@ -229,3 +233,8 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
     assert int(z["n_steps"]) == 144          # 1 day at 600 s
     assert z["momentum_rows"].shape == (6 * N * N, 7, 2, KM)
     assert z["wap"].shape == (6 * N * N, KM)
+    # a run ending between checkpoints writes its trailing window with the
+    # final checkpoint (1.5 days: day 1, then 72 steps to day 1.5 -> "0002")
+    run(tmp_path / "tail", True, days=1.5)
+    tail = np.load(tmp_path / "tail" / "momdiag_day_0002.npz")
+    assert int(tail["n_steps"]) == 72
