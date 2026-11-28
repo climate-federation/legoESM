@@ -812,7 +812,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
     g0, R = constants.g, constants.R_earth
     ref = list(e._REF_YEARS)
-    assert 1997 not in ref, "set ENSO_REF_EXCLUDE=1997"
+    assert ref == [y for y in range(1991, 2001) if y != 1997], f"pre-registered ERA5 years, got {ref}"
     P = list(LEDGER_PROCESSES)
     M = dict(np.load(mombud_npz))
     tgt_lat, tgt_lon, tgt_area, ok = M["tgt_lat"], M["tgt_lon"], M["tgt_area"], M["ok"]
@@ -822,8 +822,10 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     for d in (335, int(DAY1)):
         a_ = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
         b_ = np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))
-        same = all(np.array_equal(a_[k], b_[k]) for k in ("u", "T", "p_s", "trc_q_v", "state_u", "state_pt"))
+        same = all(a_[k].dtype == b_[k].dtype and a_[k].tobytes() == b_[k].tobytes()
+                   for k in ("u", "T", "p_s", "trc_q_v", "state_u", "state_v", "state_pt", "state_delp"))
         print(f"# (1) checkpoint day {d} prognostics bitwise == control: {same}")
+        assert same, "GATE (1) FAIL: the diagnostic run is not the control"
     # ---- daily terms
     rec = {k: [] for k in ("lag", "remap", "phys", "ret", "rows", "F850", "tend", "rowerr")}
     for d in _MB2_FILES:
@@ -846,6 +848,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         rec["rowerr"].append(rel)
     r = {k: np.asarray(v) for k, v in rec.items()}
     print(f"# (4) rows vs returned physics, worst daily max rel err: {r['rowerr'].max():.2e} (gate 1e-9)")
+    assert r["rowerr"].max() <= 1e-9, "GATE (4) FAIL"
     # target columns = mombud's (same mesh order); the ok mask drops below-ground stencils as before
     ckc = np.load(os.path.join(run, f"momdiag_day_{_MB2_FILES[0]:04d}.npz"))
     lat_all = np.degrees(ckc["lat"])
@@ -866,7 +869,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         n = int(ck["_resolution"])
         om = ck["omga"][:, 3:3 + n, 3:3 + n].reshape(6 * n * n, -1)
         ph = A[None, :] * constants.p_ref + B[None, :] * ck["p_s"][:, None]
-        pf = 0.5 * (ph[:, :-1] + ph[:, 1:])
+        # fv_mapz interpolates omga to the log-pressure layer midpoints
+        pf = np.exp(0.5 * (np.log(ph[:, :-1]) + np.log(ph[:, 1:])))
         om_m.append(_to_plev(om[tgt], pf[tgt], np.asarray(_MB_LEV)))     # (tgt, 3)
     om_m = np.asarray(om_m)                                               # (t, tgt, 3)
     for j, pl in ((0, 850), (1, 925)):
@@ -878,7 +882,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     # ---- box statistics
     rows_out = {"I_lag": r["lag"], "I_remap": r["remap"], "I_phys": r["phys"], "I_tend": r["tend"]}
     for i, nm in enumerate(P):
-        if np.abs(r["rows"][:, :, i]).max() > 0:
+        if np.abs(r["rows"][:, :, i]).max() > 0 or np.abs(r["F850"][:, :, i]).max() > 0:
             rows_out[f"I_{nm}"] = r["rows"][:, :, i]
             rows_out[f"F850_{nm}"] = r["F850"][:, :, i]
     rows_out["F850_mix"] = r["F850"][:, :, P.index("turbulence")] + r["F850"][:, :, P.index("convection")]
@@ -900,14 +904,33 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
                 ym = np.array([bE(M[f"{y}_{era[rn]}"]).mean() for y in ref])
                 mc, sc = ym.mean(), ym.std(ddof=1) / np.sqrt(ym.size)
                 dd, sd = my - mc, np.hypot(sy, sc)
-                verdict = ("CONFIRMED" if (dd <= -0.015 and abs(dd) / sd >= 2) else "not confirmed")
-                line += f" | {mc:9.4f} +- {sc:7.4f} | {dd:9.4f} +- {sd:7.4f}  [{verdict}]"
-                res[(bn, rn)] = (dd, sd)
+                line += f" | {mc:9.4f} +- {sc:7.4f} | {dd:9.4f} +- {sd:7.4f}"
+                if bn == "w145_200":          # the pre-registered box only
+                    ok_ = dd <= -0.015 and abs(dd) / sd >= 2
+                    line += f"  [{'CONFIRMED' if ok_ else 'not confirmed'}]"
+                    res[rn] = (dd, sd, ok_)
             print(line)
+        # gate (2): box-mean closure within 5% of the largest box-mean term
+        terms = {k: bm(rows_out[k]).mean() for k in ("I_lag", "I_remap", "I_phys", "I_tend")}
+        clo = bm(rows_out["closure"]).mean()
+        big = max(abs(v) for v in terms.values())
+        print(f"  (2) closure {clo:.5f} vs largest term {big:.5f}: "
+              f"{'PASS' if abs(clo) <= 0.05 * big else 'FAIL'}")
+        assert abs(clo) <= 0.05 * big, f"GATE (2) FAIL in {bn}"
+        # reported, not ruled: physics layer integral vs the stress + the flux through 850 hPa
+        print(f"  I_phys {bm(r['phys']).mean():9.4f} vs law taux (00Z, mombud) + F850_mix "
+              f"{bE(M['Y_taux']).mean() + bm(rows_out['F850_mix']).mean():9.4f}")
         # the old snapshot instrument on the same run: pgf + cor + hadv vs the direct Lagrangian term
         old = np.asarray([bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV))) * 15000.0 / g0)
                           for t_ in ("pgf", "cor", "hadv")])
         print(f"  snapshot pgf+cor+hadv (00Z, this run) {old.sum(0).mean():9.4f} vs I_lag {bm(r['lag']).mean():9.4f}")
+    conf = [k for k, v in res.items() if v[2]]
+    if conf:
+        print(f"# VERDICT (145-200E): CONFIRMED {conf}")
+    else:
+        big = max(res, key=lambda k: -res[k][0])
+        print(f"# VERDICT (145-200E): residual not carried by either; largest westward D: {big} "
+              f"{res[big][0]:.4f} +- {res[big][1]:.4f}")
     np.savez(out, **{k: v for k, v in rows_out.items()}, tgt=tgt, om_model=om_m, om_cont=S["omega"])
 
 
