@@ -74,8 +74,15 @@ returned as heat where it is removed and the dse/tracer diffusion is
 zero-flux; the remaining column energy change ``de`` (CAM ``energy_change``,
 second order in ``dt``: ``sum dp/g*dt/2*|du|^2``) is what CAM hands its
 energy checker as ``flx_heat``.  It is returned in the diagnostics, NOT
-corrected.  Momentum goes to the solid Earth through the bottom-interface
-stress and leaves through the model top where ``tau(top) != 0``.
+corrected: a KNOWN energy SOURCE of this scheme (and of ``mcfarlane``, same
+heating), ``de >= 0``.  Measured on the oracle columns (CAM's own numbers):
+0.02-5 W/m^2 in eleven of the fourteen fixture columns, 14-54 W/m^2 in the
+three strongest-drag ones (columns 8-10; it grows as ``dt/2*|du|^2``).  Momentum goes to the solid Earth through the
+bottom-interface stress and leaves through the model top where ``tau(top)
+!= 0``.  Each layer's tendency opposes the LOCAL projected wind (CAM
+``sign(ubtl, -ubm)``), so where that projection reverses with height the
+column's signed momentum change is not ``(xv, yv)*(tau_bottom - tau_top)``;
+the per-level relation in ``__physics_contract__`` is the one that holds.
 
 References
 ----------

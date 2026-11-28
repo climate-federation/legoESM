@@ -323,6 +323,10 @@ def cam6_c0_drag_prof(
         # Critical level: tausat = 0 unless ubi has the same sign at the top
         # and bottom of the layer (gw_common.F90:485, c = 0).  Smooth XNOR of
         # the two sign tests, exact at the hard limit with floor -> 0.
+        # KNOWN DIFFERENCE: at an interface wind of exactly 0.0 the sigmoid
+        # is 0.5 at any sharpness, so the factor is 0.5 where CAM's step
+        # gives 1 (other wind <= 0) or 0 (other wind > 0); a measure-zero
+        # set (votes author/codex/GLM a/a/a, 2026-11-28: no special case).
         s_top = jax.nn.sigmoid(crit_level_sharpness * (ub - floor))
         s_bot = jax.nn.sigmoid(crit_level_sharpness * (ubi[:, j + 1] - floor))
         agree = s_top * s_bot + (1.0 - s_top) * (1.0 - s_bot)
