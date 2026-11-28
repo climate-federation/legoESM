@@ -12933,6 +12933,26 @@ class ModelDriver:
         self.tracers = {nm: f.data for nm, f in (self.state.tracers or {}).items()}
         self._state_template = self.state
 
+    def _write_momentum_budget(self, day) -> None:
+        """``momdiag_day_NNNN.npz``: the duo column model's momentum-budget
+        window means since the last checkpoint (``--momentum-budget-diag``;
+        no-op otherwise).  ``n_steps`` is in the file: a window shortened
+        by a restart is written as such, never padded."""
+        pop = getattr(self.model, "pop_momentum_budget", None)
+        if pop is None or not getattr(self.model, "momentum_budget_diag", False):
+            return
+        out = pop()
+        if out is None:
+            return
+        from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+        path = self._output_dir / f"momdiag_day_{int(round(day)):04d}.npz"
+        np.savez(path, day=np.float64(day), dt=np.float64(self.config.dycore.dt),
+                 lat=np.asarray(self.model.mesh.latCell),
+                 lon=np.asarray(self.model.mesh.lonCell),
+                 area=np.asarray(self.model.mesh.areaCell),
+                 processes=np.asarray(LEDGER_PROCESSES), **out)
+        logger.info(f"  Momentum budget: {path.name} ({int(out['n_steps'])} steps)")
+
     def _fv3_duo_column_rewrap(self, grid):
         """Re-wrap the column model on *grid* (same deck, same tracer
         names); the factory's model is discarded.  The state the driver
@@ -12956,7 +12976,8 @@ class ModelDriver:
             tracer_names=old.tracer_names,
             conservative_tracer_clamp=old.conservative_tracer_clamp,
             energy_consistent_moisture_clip=old.energy_consistent_moisture_clip,
-            energy_fixer=old.energy_fixer)
+            energy_fixer=old.energy_fixer,
+            momentum_budget_diag=old.momentum_budget_diag)
         # a rebuild changes terrain only: the geometry every setup-time
         # regrid was placed on must be unchanged (asserted, not assumed)
         for k in ("latCell", "lonCell", "areaCell"):
@@ -14191,7 +14212,10 @@ class ModelDriver:
                                 physics_cadence=_phys_cadence_write,
                                 physics_cadence_steps=PHYS_UPDATE_STEPS,
                                 cld_macmic_num_steps=cfg.cld_macmic_num_steps,
-                                surface_bulk_coeffs=_sfc_bulk_coeffs)
+                                surface_bulk_coeffs=_sfc_bulk_coeffs,
+                                momentum_rows=bool(getattr(
+                                    cfg.output, "momentum_budget_diag",
+                                    False)))
 
         physics_fn = _build_physics(phys_cfg)
         if _hold_phys:
@@ -17865,6 +17889,7 @@ class ModelDriver:
                     self._write_blowup_state(start_step + step + 1, _bad_day)
                     break
                 _ckpt_day = START_DAY + (step + 1) * DT / 86400.0
+                self._write_momentum_budget(_ckpt_day)
                 _ckpt = getattr(self, "_checkpoint_callback", None) or self.save_checkpoint
                 _ckpt(start_step + step + 1, _ckpt_day)
                 # Wallclock-aware clean exit for long HPC dependency chains --

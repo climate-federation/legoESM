@@ -3391,6 +3391,18 @@ def test_budget_ledger_flag_flows_to_output_config():
     assert cfg_neg.output.budget_ledger is False
 
 
+def test_momentum_budget_diag_flag_flows_to_output_config():
+    """--momentum-budget-diag round-trips into OutputConfig; default OFF."""
+    parser = build_arg_parser()
+    cfg_off = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_off.output.momentum_budget_diag is False
+    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--momentum-budget-diag",
+    ]), parser))
+    assert cfg_on.output.momentum_budget_diag is True
+
+
 def test_convective_precip_efficiency_allows_bechtold():
     """--convective-precip-efficiency now round-trips for bechtold (shared
     split_convective_rain), not just tiedtke; a non-supporting scheme still

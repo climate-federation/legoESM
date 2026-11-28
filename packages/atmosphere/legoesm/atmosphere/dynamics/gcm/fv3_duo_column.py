@@ -113,7 +113,8 @@ class FV3DuoColumnModel:
     def __init__(self, dyn: FV3DuoDynamicsModel, *, tracer_names=None,
                  conservative_tracer_clamp: bool = True,
                  energy_consistent_moisture_clip: bool = False,
-                 energy_fixer: bool = False):
+                 energy_fixer: bool = False,
+                 momentum_budget_diag: bool = False):
         if dyn.window_layout is not None and dyn.window_layout.nb == 6:
             raise NotImplementedError(
                 "FV3DuoColumnModel: kt=1 windows stack like six faces, so a "
@@ -168,6 +169,26 @@ class FV3DuoColumnModel:
         # pt increment on the post-dynamics state, before physics.  False on
         # the raw model; the driver passes DycoreConfig.energy_fixer.
         self.energy_fixer = bool(energy_fixer)
+        # Momentum-budget diagnostic (default False = the same program):
+        # per-step wind changes of the Lagrangian dynamics, the remap (the
+        # model's vertical advection) and the applied physics, the
+        # physics' per-process rows, and the dycore's hydrostatic omega,
+        # summed on device; ``pop_momentum_budget`` returns the means.
+        self.momentum_budget_diag = bool(momentum_budget_diag)
+        if self.momentum_budget_diag and not (
+                dyn.config.omega_diag and dyn.config.k_split == 1
+                and dyn.window_layout is None
+                and dyn.step_spmd_mesh is None):
+            raise ValueError(
+                "FV3DuoColumnModel(momentum_budget_diag=True) needs the "
+                "dynamics built with FV3DuoConfig(omega_diag=True, "
+                "k_split=1) on one device (no window layout, no step "
+                f"mesh); got omega_diag={dyn.config.omega_diag}, "
+                f"k_split={dyn.config.k_split}, windows="
+                f"{dyn.window_layout is not None}, mesh="
+                f"{dyn.step_spmd_mesh is not None}")
+        self._mom_sum = None
+        self._mom_n = 0
         self._state_type = FV3DuoColumnState
         self._phys_state = None
         self._sfc_diag = None
@@ -508,6 +529,10 @@ class FV3DuoColumnModel:
             timers["dynamics"] += t1 - t0
         # the fixer's window start rides into the jit only when it is on
         pre = bundle_pre if self.energy_fixer else None
+        if physics_fn is None and self.momentum_budget_diag:
+            raise ValueError(
+                "FV3DuoColumnModel: momentum_budget_diag needs a physics_fn "
+                "(the budget's physics rows)")
         if physics_fn is None:
             fn = self._post_fns.get(None)
             if fn is None:
@@ -522,14 +547,31 @@ class FV3DuoColumnModel:
                 fn = jax.jit(_pos)
                 self._post_fns[None] = fn
             return self.from_bundle(fn(bundle, pre))
-        fn = self._post_fns.get(physics_fn)
-        if fn is None:
-            fn = jax.jit(lambda b, dt_, fo, ps, b_pre, b0: self._physics_and_apply(
-                b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0))
-            self._post_fns[physics_fn] = fn
-        state_new, phys_out, sfc_diag = fn(
-            bundle, float(dt), forcing, phys_state, pre,
-            bundle_pre if phys_state is not None else None)
+        if self.momentum_budget_diag:
+            key = (physics_fn, "momentum_budget")
+            fn = self._post_fns.get(key)
+            if fn is None:
+                fn = jax.jit(lambda b, dt_, fo, ps, b_pre, b0, mom: self._physics_and_apply(
+                    b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0,
+                    mom_in=mom))
+                self._post_fns[key] = fn
+            state_new, phys_out, sfc_diag, mdiag = fn(
+                bundle, float(dt), forcing, phys_state, pre,
+                bundle_pre if phys_state is not None else None,
+                (bundle_pre, self.dyn.last_pre_remap))
+            self._mom_sum = (mdiag if self._mom_sum is None else
+                             jax.tree_util.tree_map(jnp.add, self._mom_sum,
+                                                    mdiag))
+            self._mom_n += 1
+        else:
+            fn = self._post_fns.get(physics_fn)
+            if fn is None:
+                fn = jax.jit(lambda b, dt_, fo, ps, b_pre, b0: self._physics_and_apply(
+                    b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0))
+                self._post_fns[physics_fn] = fn
+            state_new, phys_out, sfc_diag = fn(
+                bundle, float(dt), forcing, phys_state, pre,
+                bundle_pre if phys_state is not None else None)
         if timers is not None:
             jax.block_until_ready(state_new.T.data)
             timers["physics"] += time.perf_counter() - t1
@@ -634,8 +676,27 @@ class FV3DuoColumnModel:
             dT.astype(st["pt"].dtype))
         return st, dT
 
+    def pop_momentum_budget(self):
+        """Window means of the momentum-budget diagnostic since the last
+        call (host float64 arrays on the columns, plus ``n_steps``), then
+        reset; None when nothing was accumulated.  Keys: ``du_lag``/
+        ``dv_lag`` (dynamics before the remap), ``du_remap``/``dv_remap``
+        (the remap = vertical advection), ``du_phys``/``dv_phys`` (the
+        applied physics increment), ``du_phys_ret``/``dv_phys_ret`` (the
+        tendency physics returned), ``momentum_rows`` (ncol, N_LEDGER, 2,
+        nlev) per-process unscaled rates [m/s^2], ``wap`` [Pa/s] on the
+        Eulerian full levels, ``p_s`` [Pa]."""
+        if self._mom_sum is None:
+            return None
+        n = self._mom_n
+        out = {k: np.asarray(v, dtype=np.float64) / n
+               for k, v in self._mom_sum.items()}
+        out["n_steps"] = np.int64(n)
+        self._mom_sum, self._mom_n = None, 0
+        return out
+
     def _physics_and_apply(self, bundle, dt, physics_fn, forcing, phys_state,
-                           bundle_pre=None, bundle_dyn0=None):
+                           bundle_pre=None, bundle_dyn0=None, mom_in=None):
         from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, with_dyn_tendencies
         cols, view, faces = self._view3(bundle)
         st_in = faces["state"]
@@ -692,4 +753,33 @@ class FV3DuoColumnModel:
                getattr(tend, "precip", None)) + tuple(
             getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
         sfc_diag = sfc if any(s is not None for s in sfc) else None
-        return self.column_view(new_bundle)[0], phys_out, sfc_diag
+        out_cols = self.column_view(new_bundle)[0]
+        if mom_in is None:
+            return out_cols, phys_out, sfc_diag
+        # momentum budget: every term a wind change over THIS step / dt
+        # on the same A-grid columns (the lane's c2l view, linear in the
+        # D winds), so lag + remap + phys is the step's whole change
+        b_start, pre = mom_in
+        u0 = self._view3(b_start)[0]
+        lag = self._view3({**bundle, "state": {**bundle["state"],
+                                               "u": pre["u"],
+                                               "v": pre["v"]}})[0]
+        dyn_end = self.column_view(bundle)[0]
+        rate = lambda a, b: (d(a.data) - d(b.data)) / dt  # noqa: E731
+        ci = slice(self.ng, self.ng + self.n)
+        mdiag = {
+            "du_lag": rate(lag.u, u0.u), "dv_lag": rate(lag.v, u0.v),
+            "du_remap": rate(dyn_end.u, lag.u),
+            "dv_remap": rate(dyn_end.v, lag.v),
+            "du_phys": rate(out_cols.u, dyn_end.u),
+            "dv_phys": rate(out_cols.v, dyn_end.v),
+            "du_phys_ret": d(tend.du_dt), "dv_phys_ret": d(tend.dv_dt),
+            "wap": jnp.reshape(jnp.asarray(bundle["omga"])[:, ci, ci],
+                               (self.mesh.nCells, self.km)),
+            # the window-mean surface pressure the layer weights are taken on
+            "p_s": d(dyn_end.p_s.data),
+        }
+        mr = getattr(tend, "momentum_rows", None)
+        if mr is not None:
+            mdiag["momentum_rows"] = d(mr)
+        return out_cols, phys_out, sfc_diag, mdiag

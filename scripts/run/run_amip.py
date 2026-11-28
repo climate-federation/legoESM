@@ -2976,6 +2976,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Writes segment-mean rates to budget_ledger.npz. "
                              "Single-rank only; default off = byte-identical "
                              "model.")
+    parser.add_argument("--momentum-budget-diag",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        dest="momentum_budget_diag",
+                        help="FV3 duo column lane: window means of the "
+                             "momentum budget terms (dynamics before/after "
+                             "the remap, applied physics, per-process "
+                             "physics rows, hydrostatic omega) written as "
+                             "momdiag_day_NNNN.npz with each checkpoint. "
+                             "Default off = the same model.")
     parser.add_argument("--budget-ledger-sigma-band", nargs=2, type=float,
                         default=None, metavar=("SIGMA_LO", "SIGMA_HI"),
                         dest="budget_ledger_sigma_band",
@@ -3409,6 +3418,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         budget_ledger=args.budget_ledger,
         budget_ledger_sigma_band=(tuple(args.budget_ledger_sigma_band)
                                   if args.budget_ledger_sigma_band else None),
+        momentum_budget_diag=args.momentum_budget_diag,
         checkpoint_format=args.checkpoint_format,
         restart_buffer_seconds=args.restart_buffer_seconds,
         evaluation=EvaluationConfig(
