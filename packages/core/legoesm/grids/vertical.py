@@ -1391,12 +1391,21 @@ def vertical_advection_theta(
     scheme : str
         Vertical advection scheme for the θ transport, forwarded verbatim to
         :func:`vertical_advection` (``"upwind"`` default = bit-identical).
+        ``"sb"`` = the conservative Simmons-Burridge flux form: a sigma
+        coordinate IS the hybrid one with A = 0, B = σ (:func:`sigma_as_hybrid`)
+        and its interface mass flux is ``p_s·σ̇``, so this runs
+        :func:`vertical_advection_theta_hybrid` (``conservative=True``) on that
+        view -- the hybrid lane's code, not a sigma copy.
 
     Returns
     -------
     jax.Array
         Combined tendency: -σ̇·∂T/∂σ + κ·T·σ̇/σ, shape (..., nlev).
     """
+    if scheme == "sb":
+        return vertical_advection_theta_hybrid(
+            T, p_s[..., None] * sigma_dot, p_s, sigma_as_hybrid(sigma_coord),
+            conservative=True)
     kappa = constants.kappa
     sigma_full = sigma_coord.sigma_full  # (nlev,)
     P_0 = constants.p_ref
@@ -2136,6 +2145,29 @@ def hybrid_from_sigma(
     B_half = np.array(sigma_coord.sigma_half)
 
     return create_hybrid_coordinate(sigma_coord.n_levels, A_half, B_half, p_ref)
+
+
+def sigma_as_hybrid(sigma_coord: SigmaCoordinate) -> HybridSigmaPressureCoordinate:
+    """The sigma coordinate AS the hybrid one, A = 0, B = σ: a field-for-field
+    view of the coordinate's own arrays (no new numerics, nothing recomputed,
+    so it is trace-safe whether the coordinate is a jit constant or a traced
+    argument).  Same table as :func:`hybrid_from_sigma`: ``B_full = σ_full``
+    (both the interface midpoint), ``dB = Δσ``, ``B_range = 1 - σ_top``; at
+    any ``p_s`` ``pressure_from_hybrid``/``dp_from_hybrid`` give ``σ·p_s`` and
+    ``Δσ·p_s``.  ``ln_ratio_ref``/``alpha_ref`` are the sigma ``ln_ratio``/
+    ``alpha`` (p_ref cancels in the ratio).  Used by the sigma lane's
+    ``"sb"`` vertical transport (:func:`vertical_advection_theta`, MPAS)."""
+    zeros_h = jnp.zeros_like(sigma_coord.sigma_half)
+    zeros_f = jnp.zeros_like(sigma_coord.sigma_full)
+    return HybridSigmaPressureCoordinate(
+        n_levels=sigma_coord.n_levels,
+        A_half=zeros_h, B_half=sigma_coord.sigma_half,
+        A_full=zeros_f, B_full=sigma_coord.sigma_full,
+        p_ref=constants.p_ref,
+        dA=jnp.zeros_like(sigma_coord.dsigma), dB=sigma_coord.dsigma,
+        B_range=1.0 - sigma_coord.sigma_half[0],
+        ln_ratio_ref=sigma_coord.ln_ratio, alpha_ref=sigma_coord.alpha,
+        dsigma_eff=sigma_coord.dsigma)
 
 
 def fv3_sigma_eta_table(sigma_half, p_ref: float = constants.p_ref):

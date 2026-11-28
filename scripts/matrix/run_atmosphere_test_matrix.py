@@ -1453,14 +1453,13 @@ def _mpas_hydro_config(mesh, sigma):
     """
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig)
-    from legoesm.grids.vertical import HybridSigmaPressureCoordinate
-    # sb is hybrid-only (the model refuses it on sigma); sigma rows keep the
-    # model default, exactly as before
-    hybrid = isinstance(sigma, HybridSigmaPressureCoordinate)
+    # sb on sigma AND hybrid rows (user decision 2026-11-28: sigma = hybrid
+    # with A = 0, the model runs the hybrid SB code on that twin).  The sigma
+    # rows' upwind T transport GAINED energy: JW 2 d +0.30 W/m^2, steady +0.10.
     return MPASPrimitiveEquationConfig(
         nu_del4=_hyperdiff_ico(mesh), fix_mass=True,
         anchor_mass_to_initial=True, time_integrator=_mpas_integrator(),
-        vert_advection_scheme="sb" if hybrid else "upwind")
+        vert_advection_scheme="sb")
 
 
 # ---------------------------------------------------------------------------

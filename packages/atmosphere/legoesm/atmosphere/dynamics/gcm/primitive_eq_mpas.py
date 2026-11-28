@@ -73,6 +73,7 @@ from legoesm.grids.vertical import (
     compute_geopotential_hybrid,
     compute_sigma_dot_from_cumsum,
     compute_mass_flux_from_cumsum,
+    sigma_as_hybrid,
     VERTICAL_ADVECTION_SCHEMES,
     vertical_advection,
     vertical_advection_hybrid,
@@ -204,6 +205,11 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # (theta form, upwind or 'sb') — selecting it there RAISES rather than
     # running silently inert.  Hybrid-lane TRACERS always take the conservative
     # limited ``vertical_advection_hybrid_van_leer``, independent of this field.
+    # "sb" on SIGMA (user decision 2026-11-28; sigma = hybrid with A = 0) runs
+    # the hybrid lane's vertical numerics on the A = 0 view (sigma_as_hybrid):
+    # conservative SB theta-form T, the hybrid upwind edge-wind operator, the
+    # limited conservative tracer operator
+    # (ico JW 2 d energy rate +0.30 W/m^2 with upwind -> see the matrix notes).
     # Appended at the tuple END: this preserves POSITIONAL CONSTRUCTION by
     # existing callers, not full tuple ABI (exact unpacking / len() / _make
     # with a short tuple still break; no such caller exists in-repo).
@@ -684,6 +690,17 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                     flux_smoothing_width=config.tracer_van_leer_flux_width,
                     smoothing_width=config.tracer_van_leer_width),
                 in_axes=-1, out_axes=-1)(q)
+        elif _vert_scheme == "sb":
+            # sigma + 'sb': the hybrid lane's tracer operator on the A = 0
+            # twin, interface mass flux p_s * sigma_dot.
+            _twin = sigma_as_hybrid(sigma_coord)
+            _mf = p_s[:, None] * sigma_dot
+            dq = dq + jax.vmap(
+                lambda qk: vertical_advection_hybrid_van_leer(
+                    qk, _mf, p_s, _twin,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width,
+                    smoothing_width=config.tracer_van_leer_width),
+                in_axes=-1, out_axes=-1)(q)
         else:
             dq = dq + jax.vmap(
                 lambda qk: vertical_advection(
@@ -819,11 +836,17 @@ def mpas_legacy_pe_tendencies(
             "limited operator), so it would be silently inert. "
             "Use vertical_coord='sigma', or 'upwind'/'sb' on the hybrid lane."
         )
-    if not _hybrid and _vert_scheme in ("sb", "ppm"):
+    # 'sb' on sigma (user decision 2026-11-28): sigma is the hybrid
+    # coordinate with A = 0, so the sigma lane takes the hybrid lane's
+    # vertical numerics on that twin (``sigma_as_hybrid``): SB theta-form T
+    # (``vertical_advection_theta(scheme="sb")``), the hybrid upwind
+    # edge-wind operator, the conservative limited tracer operator.  'ppm' stays hybrid-only.
+    if not _hybrid and _vert_scheme == "ppm":
         raise ValueError(
             f"vert_advection_scheme={_vert_scheme!r} is wired into the HYBRID "
             "lane only; on the sigma lane it would be silently inert. Use "
-            "vertical_coord='cam_l32'/'hybrid', or 'upwind'/'van_leer' on sigma."
+            "vertical_coord='cam_l32'/'hybrid', or 'upwind'/'van_leer'/'sb' "
+            "on sigma."
         )
 
     if _vert_scheme == "ppm" and isinstance(dt, (int, float)) and not dt > 0:
@@ -1142,6 +1165,13 @@ def mpas_legacy_pe_tendencies(
     # Vertical advection of u: approximate via edge-averaged sigma-dot
     if _hybrid:
         vert_adv_u = _vertical_advection_edge(u_3d, mass_flux, sigma_coord, mesh, hybrid=True, p_s=p_s)
+    elif _vert_scheme == "sb":
+        # sigma + 'sb': the hybrid lane's edge-wind operator (upwind
+        # ``vertical_advection_hybrid``, edge-averaged mass flux) on the A = 0
+        # view, interface mass flux p_s * sigma_dot.
+        vert_adv_u = _vertical_advection_edge(
+            u_3d, p_s[:, None] * sigma_dot, sigma_as_hybrid(sigma_coord), mesh,
+            hybrid=True, p_s=p_s)
     else:
         vert_adv_u = _vertical_advection_edge(
             u_3d, sigma_dot, sigma_coord, mesh, hybrid=False,
