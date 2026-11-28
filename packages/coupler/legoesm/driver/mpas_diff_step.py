@@ -182,8 +182,10 @@ def stack_windows(exps, n_steps: int):
     Refused: an export without forcing, cadence or time-step settings that
     differ between exports, states / forcing whose pytree structure, shapes
     or dtypes differ, distinct exports stacked inside a jax transformation
-    (a traced value captured by a closure is invisible to the check), and an
-    export whose program differs from export 0's."""
+    (a traced value captured by a closure is invisible to the check), distinct
+    exports under ``jax_use_simplified_jaxpr_constants`` (captured arrays are
+    then hoisted out of the lowered text the digest reads), and an export
+    whose program differs from export 0's."""
     exps = list(exps)
     if not exps:
         raise ValueError("stack_windows: no exports")
@@ -218,6 +220,14 @@ def stack_windows(exps, n_steps: int):
             raise ValueError(
                 "stack_windows: call it outside jit/grad/vmap; whether the "
                 "exports share their physics cannot be checked under a trace")
+        if jax.config.jax_use_simplified_jaxpr_constants:
+            raise ValueError(
+                "stack_windows: jax_use_simplified_jaxpr_constants is on; it "
+                "hoists the arrays the closures captured out of the lowered "
+                "program text, so two exports with different coefficient "
+                "tables would digest the same.  Turn it off "
+                "(JAX_USE_SIMPLIFIED_JAXPR_CONSTANTS=0) to batch distinct "
+                "exports")
         ref_program = _step_program(exps[0], trees[0], n_steps)
         for b in others:
             if _step_program(exps[b], trees[0], n_steps) != ref_program:
@@ -272,6 +282,14 @@ def mpas_segment(exp: dict, state, phys_state, n_steps: int, forcing=None,
         if schedule is None:
             raise ValueError("mpas_segment: clock= feeds the scheduled loop's "
                              "clock tables; the unrolled loop builds its own")
+        if step0 != 0:
+            raise ValueError(
+                f"mpas_segment: clock= with step0={step0}: the tables index "
+                "steps 0..n_steps-1 of their window (stack_windows builds "
+                "them from job-local step 0), so the cadence would run step "
+                f"{step0} while the forcing reads the window's step 0; pass "
+                "step0=0, or no clock= and let the segment build its tables "
+                "from step0")
         if forcing is None:
             raise ValueError("mpas_segment: clock= without forcing (no "
                              "forcing dict carries a clock)")

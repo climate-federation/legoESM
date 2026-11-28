@@ -540,6 +540,26 @@ def test_segment_refuses_a_malformed_clock(runs):
     with pytest.raises(ValueError, match=r"shape \(n_steps,\)"):
         mpas_segment(exp, s0, ps0, 3, forcing=forcing, schedule="uniform",
                      clock=stack_windows([exp] * 3, 3)[3])
+    # clock tables index the window's steps 0..n-1; a non-zero step0 would run
+    # the cadence of step0+i against the clock of step i
+    with pytest.raises(ValueError, match="clock= with step0=1"):
+        mpas_segment(exp, s0, ps0, 3, forcing=forcing, schedule="uniform",
+                     step0=1, clock=c)
+
+
+def test_stack_windows_refuses_distinct_exports_with_hoisted_constants(
+        two_windows):
+    """Under jax_use_simplified_jaxpr_constants the captured coefficient
+    arrays leave the lowered text, so the program digest could not tell two
+    exports apart; stacking distinct exports is refused, one export is not."""
+    e0, e1 = two_windows
+    jax.config.update("jax_use_simplified_jaxpr_constants", True)
+    try:
+        with pytest.raises(ValueError, match="simplified_jaxpr_constants"):
+            stack_windows([e0, e1], 3)
+        stack_windows([e0, e0], 3)
+    finally:
+        jax.config.update("jax_use_simplified_jaxpr_constants", False)
 
 
 def _n_checkpoints(jaxpr):

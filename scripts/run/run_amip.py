@@ -851,12 +851,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="physics_module_checkpoint",
                         action="store_false",
                         default=_EXPERIMENT_DEFAULTS.physics_module_checkpoint,
-                        help="Disable jax.checkpoint around each hydrostatic "
-                             "physics module call.  True (default) = reverse "
-                             "mode recomputes each module instead of storing "
-                             "its intermediates (gradient memory); forward "
-                             "values are identical either way.  False = faster "
-                             "gradients where memory is not the limit.")
+                        help="Disable jax.checkpoint around each physics "
+                             "module call (hydrostatic and MPAS lanes; the "
+                             "spectral lane does not read it).  True (default) "
+                             "= reverse mode recomputes each module instead of "
+                             "storing its intermediates (gradient memory); "
+                             "forward values are identical either way.  False "
+                             "= faster gradients where memory is not the limit.")
     parser.add_argument("--no-mpas-rrtmgp-fp32",
                         dest="mpas_rrtmgp_fp32",
                         action="store_false",

@@ -128,10 +128,11 @@ class PhysicsConfig(NamedTuple):
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
-    # Hydrostatic combined physics: each module call under jax.checkpoint
-    # (reverse mode stores the module's inputs and recomputes it -- one extra
-    # module forward per gradient step, a fraction of the residual memory).
-    # Forward values are the same either way.
+    # Hydrostatic combined physics (the hydrostatic and MPAS lanes): each
+    # module call under jax.checkpoint (reverse mode stores the module's
+    # inputs and recomputes it -- one extra module forward per gradient step,
+    # a fraction of the residual memory).  Forward values are the same either
+    # way.  The spectral and nonhydrostatic builders do not read it.
     module_checkpoint: bool = True
 
 
@@ -784,12 +785,20 @@ def _remat_module(fn):
     it, so one physics call's gradient holds one module's residuals at a time
     instead of every module's.  Forward-only lowering inlines the same
     operations (no barrier: ``differentiated=False``).  The mesh and vertical
-    coordinate are closed over (not JAX arrays); the module markers
+    coordinate are closed over (not JAX arrays), and so is every keyword leaf
+    that is not an array (a Python flag, a callable, a string in a forcing
+    dict): only array leaves pass through ``jax.checkpoint``, so a module
+    that branches in Python on such a leaf still can.  The module markers
     (``_wants_forcing`` ...) are kept."""
+    import equinox as eqx
+
     @functools.wraps(fn)
     def call(state, grid, sigma_coord, **kw):
-        return jax.checkpoint(
-            lambda s, k: fn(s, grid, sigma_coord, **k))(state, kw)
+        arrays, static = eqx.partition(kw, eqx.is_array)
+
+        def body(s, a):
+            return fn(s, grid, sigma_coord, **eqx.combine(a, static))
+        return jax.checkpoint(body)(state, arrays)
     return call
 
 

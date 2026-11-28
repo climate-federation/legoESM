@@ -920,15 +920,6 @@ class ExperimentConfig(NamedTuple):
     # smaller compiled footprint / faster cold compile for FORWARD/inference
     # runs, used to relieve the XLA-CPU LLVM-JIT code-region pressure.
     rrtmgp_gpoint_checkpoint: bool = True
-    # ``PhysicsConfig.module_checkpoint``: each hydrostatic physics module call
-    # under ``jax.checkpoint`` (gradient memory; forward values unchanged).
-    # False = no module remat: faster gradients where memory is not the limit.
-    physics_module_checkpoint: bool = True
-    # MPAS lane only: RRTMGP optics + RTE solve in float32 under x64 (the
-    # dycore stays fp64; ~2x faster forward).  The other lanes solve RRTMGP in
-    # the run precision.  False = fp64 radiation, for gradient runs (fp32
-    # rounding dominates a multi-step gradient).
-    mpas_rrtmgp_fp32: bool = True
     # Column-chunk the rrtmgp solve to cap the XLA compile time at higher
     # horizontal resolution (see ``RRTMGPConfig.column_chunk_size``).  0 =
     # off (byte-identical). >0 = jax.lax.map the solve over fixed-size column
@@ -2481,6 +2472,17 @@ class ExperimentConfig(NamedTuple):
     clubb_mf_alphturb: float | None = None
     # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
     clubb_c6rtb: float | None = None
+    # APPENDED LAST.  ``PhysicsConfig.module_checkpoint``: each physics module
+    # call under ``jax.checkpoint`` on the hydrostatic and MPAS lanes (gradient
+    # memory; forward values unchanged).  False = no module remat: faster
+    # gradients where memory is not the limit.  The spectral lane's physics
+    # builder does not read it.
+    physics_module_checkpoint: bool = True
+    # APPENDED LAST.  MPAS lane only: RRTMGP optics + RTE solve in float32
+    # under x64 (the dycore stays fp64; ~2x faster forward).  The other lanes
+    # solve RRTMGP in the run precision.  False = fp64 radiation, for gradient
+    # runs (fp32 rounding dominates a multi-step gradient).
+    mpas_rrtmgp_fp32: bool = True
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3263,6 +3265,11 @@ class ExperimentConfig(NamedTuple):
                 f"zm_transport_cloud_tracers must be a bool, got "
                 f"{self.zm_transport_cloud_tracers!r}"
             )
+        for _name in ("physics_module_checkpoint", "mpas_rrtmgp_fp32"):
+            if not isinstance(getattr(self, _name), bool):
+                errors.append(
+                    f"{_name} must be a bool, got {getattr(self, _name)!r} "
+                    "(a quoted YAML string is truthy, not a switch)")
         if not isinstance(self.positivity_after_zm, bool):
             errors.append(
                 f"positivity_after_zm must be a bool, got "

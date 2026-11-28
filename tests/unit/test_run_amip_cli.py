@@ -6945,6 +6945,9 @@ def test_physics_module_checkpoint_flag_flows_to_config():
         ["--dataset", "analytical", "--no-physics-module-checkpoint"]), parser))
     assert on.physics_module_checkpoint is True
     assert off.physics_module_checkpoint is False
+    # a quoted YAML "false" reaches the config as a str (truthy); refuse it
+    with pytest.raises(ValueError, match="physics_module_checkpoint must be a bool"):
+        on._replace(physics_module_checkpoint="false").validate_strict()
 
 
 def test_mpas_rrtmgp_fp32_flag_flows_to_config():
@@ -6955,3 +6958,13 @@ def test_mpas_rrtmgp_fp32_flag_flows_to_config():
         ["--dataset", "analytical", "--no-mpas-rrtmgp-fp32"]), parser))
     assert on.mpas_rrtmgp_fp32 is True
     assert off.mpas_rrtmgp_fp32 is False
+    with pytest.raises(ValueError, match="mpas_rrtmgp_fp32 must be a bool"):
+        on._replace(mpas_rrtmgp_fp32="false").validate_strict()
+
+
+def test_batched_gradient_switches_are_appended_last():
+    """The two switches sit at the end of ExperimentConfig, so positional
+    construction of every field before them is unchanged."""
+    from legoesm.driver.config import ExperimentConfig
+    assert ExperimentConfig._fields[-2:] == ("physics_module_checkpoint",
+                                             "mpas_rrtmgp_fp32")
