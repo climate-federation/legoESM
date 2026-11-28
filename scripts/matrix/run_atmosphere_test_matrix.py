@@ -1391,8 +1391,13 @@ def _laplacian_visc_cube_v2(n: int) -> float:
 # records the setting in results.txt notes.  Without it DCMIP 2012 2-0-0 is
 # heated ~140 K/day along the sloping eta surfaces and spins up 3.6 m/s/day.
 _LATLON_A_H_PRESSURE_SURFACES = True
+# Form of the lat-lon A_h T diffusion (``A_h_T_form``), selected explicitly
+# on the same rows: the layer-mass-weighted flux form (conserves
+# sum(c_p T dp/g); user decision 2026-11-28).
+_LATLON_A_H_T_FORM = "mass_flux"
 _LATLON_A_H_PRESSURE_SURFACES_NOTE = (
-    "A_h T diffusion on pressure surfaces (CAM3 eq. 3.80): "
+    f"A_h T diffusion form {_LATLON_A_H_T_FORM}, pressure-surface gradient "
+    "(CAM3 eq. 3.80 coefficient): "
     + ("on" if _LATLON_A_H_PRESSURE_SURFACES else "off"))
 
 
@@ -4844,6 +4849,7 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
                     f"this grid.")
         config = CGridLatLonPrimitiveEquationConfig(
             A_h=ah, A_h_pressure_surfaces=_LATLON_A_H_PRESSURE_SURFACES,
+            A_h_T_form=_LATLON_A_H_T_FORM,
             use_polar_filter=_latlon_polar_filter_on(tc.case),
             sb81_omega_conversion=True,
             # no mass fixer under x64 on gray (see _hs_mass_fixer_kw)
@@ -5556,6 +5562,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
                      if _gw31 is not None else {})
         config = CGridLatLonPrimitiveEquationConfig(
             A_h=ah, A_h_pressure_surfaces=_LATLON_A_H_PRESSURE_SURFACES,
+            A_h_T_form=_LATLON_A_H_T_FORM,
             use_polar_filter=_latlon_polar_filter_on(tc.case),
             sb81_omega_conversion=True,
             **_ll_vform,
@@ -6889,6 +6896,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
         config = CGridLatLonPrimitiveEquationConfig(
             A_h=ah, fix_mass=True, anchor_mass_to_initial=True,
             A_h_pressure_surfaces=_LATLON_A_H_PRESSURE_SURFACES,
+            A_h_T_form=_LATLON_A_H_T_FORM,
             use_polar_filter=_latlon_polar_filter_on(tc.case),
             sb81_omega_conversion=True,
         )

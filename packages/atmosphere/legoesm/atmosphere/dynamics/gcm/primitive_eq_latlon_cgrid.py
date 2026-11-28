@@ -311,6 +311,24 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # (as on the ico lane).  "sb" on sigma or as83 raises (it would be
     # inert).  Appended after ``tracer_mass_weighted_rk`` (positional ABI).
     vert_advection_scheme: str = "auto"
+    # Form of the A_h (del-2) TEMPERATURE diffusion (user decision
+    # 2026-11-28; u, v unchanged).  "mass_flux" (DEFAULT) is the layer-mass-
+    # weighted flux form on model levels
+    #     dT/dt = (1/dp) div(dp_face * A_h * G),
+    # dp_face the 2-point face average of the layer thickness, G the face
+    # gradient of T: along the eta surface, or with
+    # ``A_h_pressure_surfaces`` the CAM3 pressure-surface gradient
+    # G = grad_eta T - (pi B dT/dp)_face grad(ln pi) (the flux-form
+    # counterpart of eq. 3.80, the same eq. 3.194-3.196 coefficient).  The
+    # area- and dp-weighted global sum of the tendency telescopes to zero
+    # (flux divergence, wall at the poles): the diffusion conserves
+    # sum(c_p T dp/g) exactly.  "cam3" is the pre-2026-11-28 form, kept to
+    # reproduce older runs: A_h lap_eta T (plus the CAM3 correction with
+    # ``A_h_pressure_surfaces``); neither variant is mass-weighted, so it
+    # creates / destroys column enthalpy over terrain (DCMIP 2012 2-0-0 at
+    # 72x144: +0.17 W/m^2 corrected, -0.59 W/m^2 eta-surface; CAM3 relies on
+    # its energy fixer).  Appended LAST (positional ABI).
+    A_h_T_form: Literal["mass_flux", "cam3"] = "mass_flux"
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -586,23 +604,65 @@ def latlon_tracer_tendencies(tracers, u, v, u_c, v_c, dp_u, dp_v, div_dp, dp,
     return tracer_tends
 
 
+def latlon_mass_flux_T_diffusion(T, p_s, grid, sigma_coord, hybrid, A_h, *,
+                                 pressure_surfaces: bool, lat_pad=None):
+    """Layer-mass-weighted flux-form del-2 temperature diffusion [K/s]:
+
+        (1/dp) div(dp_face * A_h * G)
+
+    on the model levels (``CGridLatLonPrimitiveEquationConfig.A_h_T_form``
+    "mass_flux").  ``dp_face`` is the 2-point face average of the layer
+    thickness (the continuity equation's ``dp_u`` / ``dp_v``); ``G`` the
+    compact face gradient of ``T``, or with ``pressure_surfaces`` the CAM3
+    pressure-surface gradient ``grad T - (pi B dT/dp)_face grad(ln pi)``
+    (Collins et al. 2004 eq. 3.80 with the eq. 3.194-3.196 coefficient
+    :func:`cam_pi_B_dT_dp`, averaged to the faces).  The ``G`` at the pole
+    v-faces is zero (wall), so ``sum(area * dp * tendency) = 0`` to roundoff
+    per level: the operator conserves ``sum(c_p T dp/g)``.
+    """
+    dp = dp_from_hybrid(sigma_coord, p_s) if hybrid else (
+        p_s[..., None] * sigma_coord.dsigma.astype(p_s.dtype))
+    g_x = gradient_x_cgrid(T, grid)
+    g_y = gradient_y_cgrid(T, grid)
+    if pressure_surfaces:
+        c = cam_pi_B_dT_dp(T, p_s, sigma_coord)          # (.., nlev) cells
+        ln_ps = jnp.log(p_s)[..., jnp.newaxis]
+        g_x = g_x - interp_cell_to_uface(c) * gradient_x_cgrid(ln_ps, grid)
+        g_y = g_y - interp_cell_to_vface_halo(c) * gradient_y_cgrid(ln_ps,
+                                                                    grid)
+    f_x = A_h * interp_cell_to_uface(dp) * g_x
+    f_y = A_h * interp_cell_to_vface_halo(dp) * g_y
+    return divergence_cgrid(f_x, f_y, grid, lat_pad=lat_pad) / dp
+
+
 def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
                         config, dt, _hybrid, lat_pad=None):
     """Add the optional del-2 / del-4 / div-4 damping and the top sponge."""
     _lat_pad = lat_pad
+    if config.A_h_T_form not in ("mass_flux", "cam3"):
+        raise ValueError(
+            f"A_h_T_form must be 'mass_flux' or 'cam3', got "
+            f"{config.A_h_T_form!r}")
     # --- 13. Diffusion (optional) ---
     if config.A_h > 0.0:
         lap_u, lap_v = vector_laplacian_cgrid(u, v, grid)
         du_dt = du_dt + config.A_h * lap_u
         dv_dt = dv_dt + config.A_h * lap_v
-        lap_T = laplacian_cgrid(T, grid)
-        if config.A_h_pressure_surfaces:
-            # Opt-in partial correction to pressure surfaces (CAM3 eq. 3.80,
-            # see the config field): lap_p T = lap_eta T - (pi B dT/dp)
-            # lap(ln pi).  Isothermal columns: dT/dp = 0, unchanged.
-            lap_lnps = laplacian_cgrid(jnp.log(p_s)[..., jnp.newaxis], grid)
-            lap_T = lap_T - cam_pi_B_dT_dp(T, p_s, sigma_coord) * lap_lnps
-        dT_dt = dT_dt + config.A_h * lap_T
+        if config.A_h_T_form == "mass_flux":
+            dT_dt = dT_dt + latlon_mass_flux_T_diffusion(
+                T, p_s, grid, sigma_coord, _hybrid, config.A_h,
+                pressure_surfaces=config.A_h_pressure_surfaces,
+                lat_pad=_lat_pad)
+        else:   # "cam3" (validated above)
+            lap_T = laplacian_cgrid(T, grid)
+            if config.A_h_pressure_surfaces:
+                # Opt-in partial correction to pressure surfaces (CAM3 eq.
+                # 3.80, see the config field): lap_p T = lap_eta T
+                # - (pi B dT/dp) lap(ln pi).  Isothermal columns: dT/dp = 0.
+                lap_lnps = laplacian_cgrid(
+                    jnp.log(p_s)[..., jnp.newaxis], grid)
+                lap_T = lap_T - cam_pi_B_dT_dp(T, p_s, sigma_coord) * lap_lnps
+            dT_dt = dT_dt + config.A_h * lap_T
 
     # --- 13a. Biharmonic hyperdiffusion (optional) ---
     # SIGN: lap(lap) of a Fourier mode is +k^4, so -nu*lap(lap(f)) decays it.

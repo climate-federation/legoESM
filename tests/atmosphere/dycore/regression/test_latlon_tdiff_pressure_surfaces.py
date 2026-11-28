@@ -12,7 +12,11 @@ The fix applies CAM3's partial correction to pressure surfaces (Collins et al.
 2004, NCAR/TN-464+STR, eq. 3.80 with the vertical differences of eqs.
 3.194-3.196): ``lap_p T = lap_eta T - (pi B dT/dp) lap(ln pi)``.  It is
 OPT-IN (``A_h_pressure_surfaces``, user decision 2026-11-24): the default keeps
-the eta-surface Laplacian unchanged.
+the eta-surface gradient.
+
+These tests pin the CAM3 (non-flux) form, ``A_h_T_form="cam3"``; the default
+mass-weighted flux form (2026-11-28) is tested in
+``test_latlon_mass_flux_tdiff.py``.
 """
 from __future__ import annotations
 
@@ -36,7 +40,8 @@ _N_LAT, _N_LON, _NLEV = 36, 72, 20
 _DAY = 86400.0
 
 
-def _dT_dt(stratified: bool, A_h: float, coord, pressure_surfaces: bool = True):
+def _dT_dt(stratified: bool, A_h: float, coord, pressure_surfaces: bool = True,
+           form: str = "cam3"):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
@@ -50,7 +55,7 @@ def _dT_dt(stratified: bool, A_h: float, coord, pressure_surfaces: bool = True):
     st = hydrostatic_to_cgrid(init, grid)
     cfg = CGridLatLonPrimitiveEquationConfig(
         A_h=A_h, fix_mass=True, anchor_mass_to_initial=True,
-        A_h_pressure_surfaces=pressure_surfaces)
+        A_h_pressure_surfaces=pressure_surfaces, A_h_T_form=form)
     _du, _dv, dT, dps, _ = cgrid_latlon_pe_tendencies(st, grid, coord, cfg,
                                                      vertical_form="legacy")
     return np.asarray(dT), np.asarray(dps)
@@ -96,7 +101,7 @@ def test_stratified_rest_state_diffusion_heating_is_corrected(coord_name):
 
 
 def test_default_off_is_the_eta_surface_laplacian():
-    """Default (opt-out): over terrain with a stratified T the A_h tendency is
+    """CAM3 form, correction off: over terrain with a stratified T the A_h tendency is
     exactly A_h lap_eta T, i.e. the operator of commit 97ddee4056 (the
     bitwise check against the base commit is out-of-tree, see the commit)."""
     from legoesm.grids.latlon import create_latlon_grid
@@ -186,7 +191,7 @@ def test_flat_surface_diffusion_is_the_eta_laplacian():
     st = hydrostatic_to_cgrid(init._replace(T=init.T.replace(data=T)), grid)
     out = []
     for A_h in (0.0, _matrix_A_h()):
-        cfg = CGridLatLonPrimitiveEquationConfig(A_h=A_h)
+        cfg = CGridLatLonPrimitiveEquationConfig(A_h=A_h, A_h_T_form="cam3")
         out.append(np.asarray(cgrid_latlon_pe_tendencies(
             st, grid, coord, cfg, vertical_form="legacy")[2]))
     want = _matrix_A_h() * np.asarray(laplacian_cgrid(T, grid))
