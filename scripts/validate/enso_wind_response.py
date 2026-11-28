@@ -917,6 +917,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     dx = dict(np.load(ex_run))
     kd = (dx["day"] >= DAY0) & (dx["day"] <= DAY1)
     assert np.array_equal(dx["day"][kd], np.arange(DAY0, DAY1 + 1))
+    assert str(dx["git_sha"]) == sha_run, ("extract not from this run", str(dx["git_sha"]))
+    for i_, d_ in zip(np.flatnonzero(kd), range(int(DAY0), int(DAY1) + 1)):     # the extract IS this run
+        assert np.array_equal(dx["ps"][i_], np.load(os.path.join(run, f"checkpoint_day_{d_:04d}.npz"))["p_s"]), d_
     S["taux"] = np.asarray([_law_taux(dx, i)[0] for i in np.flatnonzero(kd)])[:, tgt]
     for t_ in ("pgf", "hadv", "cor", "vadv"):
         S[f"I_{t_}"] = lay_p(S[t_])
@@ -927,6 +930,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     # ---- (1s) statistical gate, 145-200E 5S-5N (pre-registered box): daily paired differences
     # diag - control, lag-1 autocorrelation-adjusted SE; |mean| <= 2 SE for every quantity, else no verdict
     import xarray as xr
+    # stencils above ground in BOTH runs (control's mombud mask and this run's own)
+    ok = ok & np.array([(rm["ps"][:, op[0]] >= 1.0e5).all() for op in ops])
+    print(f"# targets kept, both runs above ground: {ok.sum()}/{ok.size}")
     bx = _MB_BOXES["w145_200"]
     m1 = ok & (tgt_lat >= bx[0]) & (tgt_lat <= bx[1]) & (tgt_lon >= bx[2]) & (tgt_lon <= bx[3])
     b1 = lambda a: (a[:, m1] * tgt_area[m1]).sum(-1) / tgt_area[m1].sum()  # noqa: E731
@@ -943,8 +949,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
         return np.asarray(x.weighted(wl).mean(("lat", "lon")))
 
     g1 = {}
-    for k in ("I_u", "taux", "top"):
-        g1[k] = b1(S[k]) - b1(M[f"Y_{k}"])
+    for k in ("I_u", "taux", "top"):          # 00Z Dec 12..30 snapshots, the CMOR days' span
+        g1[k] = (b1(S[k]) - b1(M[f"Y_{k}"]))[:-1]
     for v in ("psl", "pr"):
         g1[v] = _cmor_box(run, v) - _cmor_box(ctl_run, v)
     ok1 = True
