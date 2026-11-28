@@ -499,8 +499,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     KNOWN DIFFERENCES from the Fortran: ``pem`` is the interface pressure
     at the start of the remap interval (``mdt``), not of the last acoustic
     substep, so omga is the interval-mean Lagrangian rate; ``adv_pe``
-    (:1650, the V.grad(p) term) is not ported (about 1% of omega over open
-    ocean, where grad(p_s) is small).  Also returns ``pre_remap``, the
+    (:1650, the V.grad(p) term) is not ported, so omga is the pressure
+    tendency of the Lagrangian surfaces, not the full omega (the gap grows
+    where winds cross pressure gradients, e.g. over orography).  Also returns ``pre_remap``, the
     D-grid ``u``/``v`` handed to the last remap, so a caller can split the
     dynamics' wind change into the Lagrangian step and the remap (the
     model's vertical advection).  Prognostic fields are unchanged: omga is

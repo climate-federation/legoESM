@@ -12937,7 +12937,11 @@ class ModelDriver:
         """``momdiag_day_NNNN.npz``: the duo column model's momentum-budget
         window means since the last checkpoint (``--momentum-budget-diag``;
         no-op otherwise).  ``n_steps`` is in the file: a window shortened
-        by a restart is written as such, never padded."""
+        by a restart is written as such, never padded.  ``wap`` is the
+        Lagrangian-surface pressure tendency (V.grad(p) not included), not
+        the full omega.  A window ending off a whole day (a fractional final
+        checkpoint) is named with the fractional day so it never overwrites
+        the whole-day window."""
         pop = getattr(self.model, "pop_momentum_budget", None)
         if pop is None or not getattr(self.model, "momentum_budget_diag", False):
             return
@@ -12945,7 +12949,9 @@ class ModelDriver:
         if out is None:
             return
         from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
-        path = self._output_dir / f"momdiag_day_{int(round(day)):04d}.npz"
+        tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
+               else f"{float(day):09.4f}")
+        path = self._output_dir / f"momdiag_day_{tag}.npz"
         np.savez(path, day=np.float64(day), dt=np.float64(self.config.dycore.dt),
                  lat=np.asarray(self.model.mesh.latCell),
                  lon=np.asarray(self.model.mesh.lonCell),
@@ -13593,6 +13599,10 @@ class ModelDriver:
             int(cfg.output.checkpoint_days * 86400.0 / DT)
             if cfg.output.checkpoint_days > 0 else 0
         )
+        if cfg.output.momentum_budget_diag and CHECKPOINT_INTERVAL < 1:
+            raise ValueError(
+                f"momentum_budget_diag: checkpoint_days={cfg.output.checkpoint_days} "
+                f"is shorter than one timestep (dt={DT} s); no budget would be written")
         START_DAY = start_day if start_day is not None else cfg.start_day
 
         # Whether to feed the CMOR spatial/zonal accumulators at diag cadence.

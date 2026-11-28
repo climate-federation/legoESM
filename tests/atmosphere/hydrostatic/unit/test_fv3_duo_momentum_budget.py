@@ -211,7 +211,7 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
     from legoesm.driver.model_driver import ModelDriver
 
-    def run(d, on, days=1.0):
+    def run(d, on, days=1.0, ckpt=1.0):
         cfg = ExperimentConfig(
             grid=GridConfig(grid_type="cubed_sphere", resolution=N, nlev=KM),
             dycore=DycoreConfig(model_type="hydrostatic",
@@ -220,7 +220,7 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
             days=days, radiation="none", convection="none",
             microphysics="none", turbulence="none",
             gravity_wave_drag="rayleigh", precision="fp64",
-            output=OutputConfig(diag_days=0, checkpoint_days=1,
+            output=OutputConfig(diag_days=0, checkpoint_days=ckpt,
                                 output_dir=str(d), momentum_budget_diag=on))
         drv = ModelDriver(cfg, output_dir=d)
         drv.setup()
@@ -238,7 +238,10 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
     assert z["momentum_rows"].shape == (6 * N * N, 7, 2, KM)
     assert z["wap"].shape == (6 * N * N, KM)
     # a run ending between checkpoints writes its trailing window with the
-    # final checkpoint (1.5 days: day 1, then 72 steps to day 1.5 -> "0002")
+    # final checkpoint (1.5 days: day 1, then 72 steps to day 1.5, its own file)
     run(tmp_path / "tail", True, days=1.5)
-    tail = np.load(tmp_path / "tail" / "momdiag_day_0002.npz")
+    assert (tmp_path / "tail" / "momdiag_day_0001.npz").exists()
+    tail = np.load(tmp_path / "tail" / "momdiag_day_0001.5000.npz")
     assert int(tail["n_steps"]) == 72
+    with pytest.raises(ValueError, match="shorter than one timestep"):
+        run(tmp_path / "tiny", True, ckpt=1e-3)    # 86.4 s < dt
