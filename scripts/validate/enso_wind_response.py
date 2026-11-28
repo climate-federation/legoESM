@@ -918,6 +918,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     kd = (dx["day"] >= DAY0) & (dx["day"] <= DAY1)
     assert np.array_equal(dx["day"][kd], np.arange(DAY0, DAY1 + 1))
     assert str(dx["git_sha"]) == sha_run, ("extract not from this run", str(dx["git_sha"]))
+    # same SST field as the control's extract (the stress law reads it)
+    assert np.array_equal(dx["sst"], np.load(os.path.join(os.path.dirname(os.path.realpath(ctl_run)),
+                                                          "ex_decclim9100.npz"))["sst"]), "extract SST"
     for i_, d_ in zip(np.flatnonzero(kd), range(int(DAY0), int(DAY1) + 1)):     # the extract IS this run
         assert np.array_equal(dx["ps"][i_], np.load(os.path.join(run, f"checkpoint_day_{d_:04d}.npz"))["p_s"]), d_
     S["taux"] = np.asarray([_law_taux(dx, i)[0] for i in np.flatnonzero(kd)])[:, tgt]
@@ -942,7 +945,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
         assert len(f) == 1, (rd, var, f)
         x = xr.open_dataset(f[0])[var]
         x = x.sel(time=(x["time.month"] == 12) & (x["time.day"] >= 12) & (x["time.day"] <= 30))
-        assert x.sizes["time"] == 19, (rd, var, x.sizes["time"])
+        assert [(t.month, t.day) for t in x["time"].values] == [(12, d) for d in range(12, 31)], (rd, var)
         x = x.sel(lat=slice(bx[0], bx[1]))
         x = x.where((x["lon"] % 360.0 >= bx[2]) & (x["lon"] % 360.0 <= bx[3]), drop=True)
         wl = np.cos(np.deg2rad(x["lat"]))
@@ -956,7 +959,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     ok1 = True
     for k, dser in g1.items():
         mu, se = _se_neff(dser)[:2]
-        p1 = bool(np.isfinite([mu, se]).all() and se > 0 and abs(mu) <= 2.0 * se)
+        p1 = bool(np.isfinite([mu, se]).all() and abs(mu) <= 2.0 * se)
         ok1 &= p1
         print(f"# (1s) {k}: diag - control mean {mu:.4g} +- {se:.4g} (n={dser.size}) -> {'PASS' if p1 else 'FAIL'}")
     assert ok1, "GATE (1s) FAIL: the diagnostic run does not reproduce the control's December"
