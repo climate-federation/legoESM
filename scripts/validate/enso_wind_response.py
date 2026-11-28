@@ -826,6 +826,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     sha_run = str(ck0["_git_sha"])
     sha_ctl = str(np.load(os.path.join(ctl_run, f"checkpoint_day_{int(DAY0):04d}.npz"))["_git_sha"])
     print(f"# (0) commits: run {sha_run} control {sha_ctl}")
+    # the registered control is the normal-December arm the pinned mombud.npz was made from
+    assert os.path.realpath(ctl_run) == os.path.realpath(
+        "/burg/glab/users/pg2328/enso_logs/dec97/run_decclim9100"), f"unregistered control {ctl_run}"
     assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
     for d in [335] + list(range(int(DAY0) - 1, int(DAY1) + 1)):     # every checkpoint read
         assert str(np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_run, d
