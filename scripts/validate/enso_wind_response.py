@@ -831,6 +831,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     for d in _MB2_FILES:
         z = np.load(os.path.join(run, f"momdiag_day_{d:04d}.npz"))
         assert int(z["n_steps"]) == 288, (d, int(z["n_steps"]))
+        assert abs(float(z["day"]) - d) < 1e-9 and float(z["dt"]) == 300.0, (d, float(z["day"]), float(z["dt"]))
+        assert list(z["processes"]) == P, list(z["processes"])
         ph = A[None, :] * constants.p_ref + B[None, :] * z["p_s"][:, None]
         lay = lambda x: _band_int(x, ph, 85000.0, 100000.0, g0)  # noqa: E731
         abv = lambda x: _band_int(x, ph, 0.0, 85000.0, g0)  # noqa: E731
@@ -868,6 +870,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         ck = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
         n = int(ck["_resolution"])
         om = ck["omga"][:, 3:3 + n, 3:3 + n].reshape(6 * n * n, -1)
+        # post-physics p_s (the physics moves layer mass by its water only, ~0.1 Pa/step)
         ph = A[None, :] * constants.p_ref + B[None, :] * ck["p_s"][:, None]
         # fv_mapz interpolates omga to the log-pressure layer midpoints
         pf = np.exp(0.5 * (np.log(ph[:, :-1]) + np.log(ph[:, 1:])))
@@ -895,7 +898,14 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         w = tgt_area[m]
         bm = lambda a: (a[:, tgt][:, m] * w).sum(-1) / w.sum()  # noqa: E731
         bE = lambda a: (a[:, m] * w).sum(-1) / w.sum()  # noqa: E731
-        print(f"## box {bn} {box}: {m.sum()} targets")
+        # gate (2) BEFORE any number: each day's box-mean closure within 5% of that day's
+        # largest box-mean term
+        dterm = np.abs(np.stack([bm(rows_out[k]) for k in ("I_lag", "I_remap", "I_phys", "I_tend")])).max(0)
+        dclo = np.abs(bm(rows_out["closure"]))
+        worst = float((dclo / dterm).max())
+        print(f"## box {bn} {box}: {m.sum()} targets; (2) worst daily closure / largest term {worst:.4f} "
+              f"-> {'PASS' if worst <= 0.05 else 'FAIL'}")
+        assert worst <= 0.05, f"GATE (2) FAIL in {bn}"
         era = {"I_remap": "I_vadv_own", "F850_mix": "top_own"}
         for rn, arr in rows_out.items():
             my, sy, _ = _se_neff(bm(arr))
@@ -904,19 +914,13 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
                 ym = np.array([bE(M[f"{y}_{era[rn]}"]).mean() for y in ref])
                 mc, sc = ym.mean(), ym.std(ddof=1) / np.sqrt(ym.size)
                 dd, sd = my - mc, np.hypot(sy, sc)
+                assert np.isfinite([my, sy, mc, sc]).all(), (bn, rn, my, sy, mc, sc)
                 line += f" | {mc:9.4f} +- {sc:7.4f} | {dd:9.4f} +- {sd:7.4f}"
                 if bn == "w145_200":          # the pre-registered box only
                     ok_ = dd <= -0.015 and abs(dd) / sd >= 2
                     line += f"  [{'CONFIRMED' if ok_ else 'not confirmed'}]"
                     res[rn] = (dd, sd, ok_)
             print(line)
-        # gate (2): box-mean closure within 5% of the largest box-mean term
-        terms = {k: bm(rows_out[k]).mean() for k in ("I_lag", "I_remap", "I_phys", "I_tend")}
-        clo = bm(rows_out["closure"]).mean()
-        big = max(abs(v) for v in terms.values())
-        print(f"  (2) closure {clo:.5f} vs largest term {big:.5f}: "
-              f"{'PASS' if abs(clo) <= 0.05 * big else 'FAIL'}")
-        assert abs(clo) <= 0.05 * big, f"GATE (2) FAIL in {bn}"
         # reported, not ruled: physics layer integral vs the stress + the flux through 850 hPa
         print(f"  I_phys {bm(r['phys']).mean():9.4f} vs law taux (00Z, mombud) + F850_mix "
               f"{bE(M['Y_taux']).mean() + bm(rows_out['F850_mix']).mean():9.4f}")
@@ -928,9 +932,13 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     if conf:
         print(f"# VERDICT (145-200E): CONFIRMED {conf}")
     else:
-        big = max(res, key=lambda k: -res[k][0])
-        print(f"# VERDICT (145-200E): residual not carried by either; largest westward D: {big} "
-              f"{res[big][0]:.4f} +- {res[big][1]:.4f}")
+        west = {k: v for k, v in res.items() if v[0] < 0}
+        if west:
+            big = min(west, key=lambda k: west[k][0])
+            tail = f"largest westward D: {big} {west[big][0]:.4f} +- {west[big][1]:.4f}"
+        else:
+            tail = "no westward D"
+        print(f"# VERDICT (145-200E): residual not carried by either; {tail}")
     np.savez(out, **{k: v for k, v in rows_out.items()}, tgt=tgt, om_model=om_m, om_cont=S["omega"])
 
 
