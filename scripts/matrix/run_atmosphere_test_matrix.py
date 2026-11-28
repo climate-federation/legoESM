@@ -4651,6 +4651,15 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
         print(f"  #1029 LEGOESM_TOPO_SEED override: IC perturbation seed = "
               f"{_topo_seed} (init default otherwise)")
 
+    def _hs_mass_fixer_kw(lane):
+        """Gray HS: no mass fixer under x64 (``_pe_mass_fixer_kw``; the HS
+        forcing has a zero p_s tendency).  RRTMGP HS keeps the anchored
+        fixer: its physics wrapper passes the radiation's own p_s and tracer
+        tendencies through, and that variant was not measured fixer-off."""
+        if radiation == "gray":
+            return _pe_mass_fixer_kw(lane)
+        return dict(fix_mass=True, anchor_mass_to_initial=True)
+
     def _topo_init_kwargs():
         """h_0 plus, when an ensemble is being run, the perturbation seed."""
         kw = {"h_0": _topo_h0}
@@ -4814,10 +4823,11 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
                     f"align at L40; re-calibrate the sponge width/shape for "
                     f"this grid.")
         config = CGridLatLonPrimitiveEquationConfig(
-            A_h=ah, fix_mass=True, anchor_mass_to_initial=True,
-            A_h_pressure_surfaces=_LATLON_A_H_PRESSURE_SURFACES,
+            A_h=ah, A_h_pressure_surfaces=_LATLON_A_H_PRESSURE_SURFACES,
             use_polar_filter=_latlon_polar_filter_on(tc.case),
             sb81_omega_conversion=True,
+            # no mass fixer under x64 on gray (see _hs_mass_fixer_kw)
+            **_hs_mass_fixer_kw("latlon"),
             # del-4 on u, v, T (lat-lon shallow-water lane's law and per-row
             # pole cap); set explicitly for both lat-lon HS cases.
             nu_del4=_biharmonic_visc_latlon(n_lat),
@@ -4932,6 +4942,8 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
         sigma = _create_vertical(nlev, tc.vertical_coord)
         dt = 200.0
         config = _mpas_hydro_config(mesh, sigma)
+        # no mass fixer under x64 on gray (see _hs_mass_fixer_kw)
+        config = config._replace(**_hs_mass_fixer_kw("mpas"))
         model = MPASPrimitiveEquationModel(mesh, sigma, config)
         if _topo:
             from legoesm.atmosphere.idealized.held_suarez_topo import (
@@ -5075,6 +5087,12 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
     mass_drift = _compute_drift(diag.get("mass", []))
     max_wind = diag["max_wind"][-1] if diag.get("max_wind") else 0
     notes = f"mass drift={mass_drift:.2e}, max|v|={max_wind:.1f}"
+    if tc.grid_type in ("latlon", "icosahedral"):
+        # no total_energy series here: the note carries the mass rate only
+        _cons_note = _pe_conservation_note(diag, 1.0)
+        if _cons_note:
+            notes += f", {_cons_note}"
+        notes += ", mass fixer " + ("on" if config.fix_mass else "off")
 
     # iter-117 (codex iter-114 HIGH-5 followup): apply a
     # mass-drift tolerance to the HS PASS criteria.  Pre-iter-117
@@ -5200,14 +5218,22 @@ def dcmip_omega_override(case: str) -> float | None:
 # 3-D hydrostatic dycore rows: intrinsic mass conservation + total energy
 # ---------------------------------------------------------------------------
 
-#: The lat-lon / ico ``run_baroclinic`` rows run WITHOUT a mass fixer under
-#: the x64 matrix (user directive 2026-11-28: fixers only as a last resort).
+#: The lat-lon / ico ``run_baroclinic`` and HS rows run WITHOUT a mass
+#: fixer under the x64 matrix (user directive 2026-11-28: fixers only as a
+#: last resort).
 #: Measured 2026-11-28, fp64, fixers off, flux-form continuity alone:
 #: DCMIP16 JW wave 2 d and DCMIP 2012 2-0-0 rest-over-terrain 1 d, -1.8e-14
 #: .. -2.1e-14 of the air mass per day on 72x144 and ico5 (stage-combination
 #: roundoff, < 1e-16 per step) once the ICs are fp64
 #: (``_state_run_precision``); every other hydro-family row of the two lanes
-#: is in the commit record.  The lat-lon ``zero_mean_ps_tendency`` is the
+#: is in the commit record.  The Held-Suarez rows (``run_held_suarez``,
+#: flat sigma/hybrid 3 d and held_suarez_topo 2 d, both lanes) follow the
+#: same rule: their forcing returns a zero p_s tendency and the drift is
+#: -1.8e-14 .. -2.1e-14 per day (-4.3e-17 .. -4.9e-17 per 200 s step, the
+#: same on the two lanes; consistent with roundoff: below the fp64 relative
+#: spacing of p_s, 1.5e-16, per step).  Gray radiation only: RRTMGP HS keeps
+#: its fixer (not measured).  The lat-lon
+#: ``zero_mean_ps_tendency`` is the
 #: same kind of global projection (it activates exactly when ``fix_mass`` is
 #: off) and goes with it.  With x64 OFF (fp32 matrix) the ICs stay fp32 and
 #: an fp32 ``p_s`` does not conserve mass (ico +9.8e-6/day on 2-0-0), so the
@@ -5216,7 +5242,8 @@ def dcmip_omega_override(case: str) -> float | None:
 #: without the fixer, unchanged with hyperdiffusion and filter off; CAM-EUL
 #: has the same fixer).
 def _pe_mass_fixer_kw(lane: str) -> dict:
-    """Mass-fixer fields of a ``run_baroclinic`` lat-lon (``lane="latlon"``)
+    """Mass-fixer fields of a ``run_baroclinic`` / ``run_held_suarez``
+    lat-lon (``lane="latlon"``)
     or ico (``"mpas"``) config: none under x64, the previous anchored fixer
     otherwise (see the comment above)."""
     if lane not in ("latlon", "mpas"):

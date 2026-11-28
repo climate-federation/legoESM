@@ -92,6 +92,63 @@ def test_rest_state_topo_conserves_mass_without_fixer(M, tmp_path,
     assert "mass fixer off" in notes
 
 
+@pytest.mark.parametrize("case", ["held_suarez", "held_suarez_topo"])
+@pytest.mark.parametrize("grid_type,res", [("icosahedral", "ico5"),
+                                           ("latlon", "72x144")])
+def test_held_suarez_conserves_mass_without_fixer(M, tmp_path, monkeypatch,
+                                                   grid_type, res, case):
+    """Held-Suarez rows (flat and over the 2 km mountain), hybrid, 0.25 d,
+    fixer off under x64: |dM/M| per day at roundoff.  The HS forcing returns
+    a zero p_s tendency, so continuity alone sets the mass (measured fixer
+    off over 2-3 d: ~-2e-14/day on both lanes, flat and topo)."""
+    if grid_type == "icosahedral":
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+            MPASPrimitiveEquationModel as cls)
+    else:
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+            CGridLatLonPrimitiveEquationModel as cls)
+    configs = _capture_configs(monkeypatch, cls)
+    kw = {"h_0": 2000.0} if case == "held_suarez_topo" else {}
+    tc = M.TestCase("hydrostatic", case, grid_type, res, "hybrid", 200, 2, kw)
+    status, _, notes = M.run_held_suarez(tc, tmp_path, 0.25)
+    assert status == "PASS", notes
+    assert configs and all(not c.fix_mass for c in configs)
+    if grid_type == "latlon":
+        assert all(not c.zero_mean_ps_tendency for c in configs)
+    assert abs(_rate(notes, "dM/M/day")) < 1e-12, notes
+    assert "mass fixer off" in notes
+
+
+@pytest.mark.parametrize("grid_type,res", [("icosahedral", "ico4"),
+                                           ("latlon", "12x24")])
+def test_held_suarez_rrtmgp_keeps_fixer(M, tmp_path, monkeypatch, grid_type,
+                                        res):
+    """RRTMGP HS (radiation p_s / tracer tendencies, not measured fixer-off)
+    keeps the anchored fixer under x64; the config is read at model
+    construction and the run stopped there."""
+    if grid_type == "icosahedral":
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+            MPASPrimitiveEquationModel as cls)
+    else:
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+            CGridLatLonPrimitiveEquationModel as cls)
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def init(self, *a, **kw):
+        seen.append(next(x for x in list(a) + list(kw.values())
+                         if hasattr(x, "fix_mass")))
+        raise _Stop
+    monkeypatch.setattr(cls, "__init__", init)
+    tc = M.TestCase("hydrostatic", "held_suarez", grid_type, res, "hybrid",
+                    200, 30)
+    with pytest.raises(_Stop):
+        M.run_held_suarez(tc, tmp_path, 0.25, radiation="rrtmgp")
+    assert seen and seen[0].fix_mass and seen[0].anchor_mass_to_initial
+
+
 def test_pe_ics_promoted_to_fp64(M):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from tests.test_cases.dcmip2012.rest_state_topography import (
