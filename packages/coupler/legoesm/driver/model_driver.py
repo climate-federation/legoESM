@@ -12933,15 +12933,15 @@ class ModelDriver:
         self.tracers = {nm: f.data for nm, f in (self.state.tracers or {}).items()}
         self._state_template = self.state
 
-    def _write_momentum_budget(self, day) -> None:
+    def _write_momentum_budget(self, day, step) -> None:
         """``momdiag_day_NNNN.npz``: the duo column model's momentum-budget
         window means since the last checkpoint (``--momentum-budget-diag``;
         no-op otherwise).  ``n_steps`` is in the file: a window shortened
         by a restart is written as such, never padded.  ``wap`` is the
         Lagrangian-surface pressure tendency (V.grad(p) not included), not
         the full omega.  A window ending off a whole day (a fractional final
-        checkpoint) is named with the fractional day so it never overwrites
-        the whole-day window."""
+        checkpoint) is named by its absolute step so it never overwrites
+        another window."""
         pop = getattr(self.model, "pop_momentum_budget", None)
         if pop is None or not getattr(self.model, "momentum_budget_diag", False):
             return
@@ -12950,7 +12950,7 @@ class ModelDriver:
             return
         from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
         tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
-               else f"{float(day):09.4f}")
+               else f"{int(day):04d}_step{int(step)}")
         path = self._output_dir / f"momdiag_day_{tag}.npz"
         np.savez(path, day=np.float64(day), dt=np.float64(self.config.dycore.dt),
                  lat=np.asarray(self.model.mesh.latCell),
@@ -17903,7 +17903,7 @@ class ModelDriver:
                 _ckpt(start_step + step + 1, _ckpt_day)
                 # after the restart file: a failing diagnostic write never
                 # costs the checkpoint
-                self._write_momentum_budget(_ckpt_day)
+                self._write_momentum_budget(_ckpt_day, start_step + step + 1)
                 # Wallclock-aware clean exit for long HPC dependency chains --
                 # only on a physics-window boundary (see the restart guard).
                 if (start_step + step + 1) % PHYS_UPDATE_STEPS == 0:
@@ -17979,7 +17979,7 @@ class ModelDriver:
                 (getattr(self, "_checkpoint_callback", None)
                  or self.save_checkpoint)(start_step + n_steps_total,
                                           _final_day)
-                self._write_momentum_budget(_final_day)
+                self._write_momentum_budget(_final_day, start_step + n_steps_total)
 
         elapsed = time.time() - t_start
         logger.info(f"MPAS run {run_status} in {elapsed:.1f}s")

@@ -211,6 +211,19 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
     from legoesm.driver.model_driver import ModelDriver
 
+    from legoesm.core.precision import (
+        clear_module_overrides, get_policy, set_policy)
+    policy = get_policy()
+    try:
+        _driver_runs(tmp_path, DycoreConfig, ExperimentConfig, GridConfig,
+                     OutputConfig, ModelDriver)
+    finally:        # the driver sets the process-wide precision policy
+        set_policy(policy)
+        clear_module_overrides()
+
+
+def _driver_runs(tmp_path, DycoreConfig, ExperimentConfig, GridConfig,
+                 OutputConfig, ModelDriver):
     def run(d, on, days=1.0, ckpt=1.0):
         cfg = ExperimentConfig(
             grid=GridConfig(grid_type="cubed_sphere", resolution=N, nlev=KM),
@@ -241,7 +254,7 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
     # final checkpoint (1.5 days: day 1, then 72 steps to day 1.5, its own file)
     run(tmp_path / "tail", True, days=1.5)
     assert (tmp_path / "tail" / "momdiag_day_0001.npz").exists()
-    tail = np.load(tmp_path / "tail" / "momdiag_day_0001.5000.npz")
+    tail = np.load(tmp_path / "tail" / "momdiag_day_0001_step216.npz")
     assert int(tail["n_steps"]) == 72
     with pytest.raises(ValueError, match="shorter than one timestep"):
         run(tmp_path / "tiny", True, ckpt=1e-3)    # 86.4 s < dt
