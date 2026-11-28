@@ -522,62 +522,79 @@ def _layer_mean(a, plev, p_lo=850.0, p_hi=1000.0):
     return np.tensordot(a[:, k], w / w.sum(), axes=([1], [0]))
 
 
-def pgf(x_run, y_run, t_run, era5_dir, out):
+def _model_plev(run, plev, elat, elon, ctx):
+    """model checkpoints DAY0..DAY1 -> ERA5 pressure levels on the fit-neighbour columns:
+    {Phi, u, v: (t, lev, col), ps, plow: (t, col), below}.  First call fills ``ctx`` with
+    the mesh, the target band, the fit operator and the ERA5->column weights."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from enso_model_flux_inputs import _bundle, _col_model, _se_neff
+    from enso_model_flux_inputs import _bundle, _col_model
     from enso_zm_offline import _col_weights, _to_plev
-    import enso_bulk_flux_anomaly as e
     from legoesm import constants
     from legoesm.atmosphere.physics._shared import compute_heights_from_sigma
+    R = constants.R_earth
+    rec = {"Phi": [], "u": [], "v": [], "plow": [], "ps": []}
+    for d in range(DAY0, DAY1 + 1):
+        ck = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"), allow_pickle=False)
+        if "col" not in ctx:
+            col = _col_model(ck)
+            lat = np.degrees(np.asarray(col.mesh.latCell))
+            lon = np.degrees(np.asarray(col.mesh.lonCell)) % 360.0
+            area = np.asarray(col.mesh.areaCell)
+            b = _TARGET_BAND
+            tgt = np.flatnonzero((lat >= b[0]) & (lat <= b[1]) & (lon >= b[2]) & (lon <= b[3]))
+            ops = selftest(lat, lon, tgt, R)
+            nbr = np.unique(np.concatenate([op[0] for op in ops]))
+            W = _col_weights(lat, lon, elat, elon)
+            # _col_weights normalises rows, so check coverage by geometry: every fit
+            # neighbour's cell (C24 ~4 deg) lies inside the fetched ERA5 box
+            assert (np.abs(lat[nbr]) <= _PLEV_BOX[0][1] - 3).all() and \
+                (lon[nbr] >= _PLEV_BOX[1][0] + 3).all() and (lon[nbr] <= _PLEV_BOX[1][1] - 3).all(), \
+                "ERA5 box does not cover the fit neighbours"
+            ctx.update(col=col, lat=lat, lon=lon, area=area, tgt=tgt, ops=ops, nbr=nbr, W=W)
+        col, lat, nbr = ctx["col"], ctx["lat"], ctx["nbr"]
+        state, _ = col.column_view(_bundle(ck))
+        u, v = np.asarray(state.u.data), np.asarray(state.v.data)
+        T, qv, ps = ck["T"], ck["trc_q_v"], ck["p_s"]
+        A, B = ck["meta_vgrid"]
+        p_half = A[None, :] * constants.p_ref + B[None, :] * ps[:, None]
+        p_full = 0.5 * (p_half[:, :-1] + p_half[:, 1:])
+        z_full, _ = compute_heights_from_sigma(T, p_half, q_v=qv)
+        phis = np.asarray(ck["phis"]).reshape(-1) if np.size(ck["phis"]) == lat.size else 0.0
+        Phi = constants.g * np.asarray(z_full) + np.reshape(phis, (-1, 1))
+        for k, f in (("Phi", Phi), ("u", u), ("v", v)):
+            g = np.zeros((lat.size, plev.size))
+            g[nbr] = _to_plev(f[nbr], p_full[nbr], plev)
+            if k == "Phi":
+                # below the lowest full level: hydrostatic extrapolation with that level's Tv
+                Tv = T[nbr, -1] * (1 + (constants.R_v / constants.R_d - 1) * qv[nbr, -1])
+                pl = p_full[nbr, -1][:, None]
+                ext = Phi[nbr, -1][:, None] - constants.R_d * Tv[:, None] * np.log(plev[None, :] * 100.0 / pl)
+                g[nbr] = np.where(plev[None, :] * 100.0 > pl, ext, g[nbr])
+            rec[k].append(g.T)                       # (lev, col)
+        rec["plow"].append(p_full[:, -1])
+        rec["ps"].append(np.asarray(ps))
+    r = {k: np.asarray(val) for k, val in rec.items()}
+    r["below"] = (r["plow"][:, nbr] < plev.max() * 100.0).mean()
+    return r
+
+
+def pgf(x_run, y_run, t_run, era5_dir, out):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from enso_model_flux_inputs import _se_neff
+    import enso_bulk_flux_anomaly as e
+    from legoesm import constants
     R = constants.R_earth
     ref = list(e._REF_YEARS)
     assert 1997 not in ref, "set ENSO_REF_EXCLUDE=1997"
     E = {y: np.load(os.path.join(era5_dir, f"era5_dec{y}_plev00.npz")) for y in e._YEARS}
     plev = E[1991]["level"]
     elat, elon = E[1991]["lat"], E[1991]["lon"]
-    res, col = {}, None
+    ctx, res = {}, {}
     for nm, run in (("X", x_run), ("Y", y_run), ("T", t_run)):
-        rec = {"Phi": [], "u": [], "v": [], "plow": []}
-        for d in range(DAY0, DAY1 + 1):
-            ck = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"), allow_pickle=False)
-            if col is None:
-                col = _col_model(ck)
-                lat = np.degrees(np.asarray(col.mesh.latCell))
-                lon = np.degrees(np.asarray(col.mesh.lonCell)) % 360.0
-                area = np.asarray(col.mesh.areaCell)
-                b = _TARGET_BAND
-                tgt = np.flatnonzero((lat >= b[0]) & (lat <= b[1]) & (lon >= b[2]) & (lon <= b[3]))
-                ops = selftest(lat, lon, tgt, R)
-                nbr = np.unique(np.concatenate([op[0] for op in ops]))
-                W = _col_weights(lat, lon, elat, elon)
-                # _col_weights normalises rows, so check coverage by geometry: every fit
-                # neighbour's cell (C24 ~4 deg) lies inside the fetched ERA5 box
-                assert (np.abs(lat[nbr]) <= _PLEV_BOX[0][1] - 3).all() and \
-                    (lon[nbr] >= _PLEV_BOX[1][0] + 3).all() and (lon[nbr] <= _PLEV_BOX[1][1] - 3).all(), \
-                    "ERA5 box does not cover the fit neighbours"
-            state, _ = col.column_view(_bundle(ck))
-            u, v = np.asarray(state.u.data), np.asarray(state.v.data)
-            T, qv, ps = ck["T"], ck["trc_q_v"], ck["p_s"]
-            A, B = ck["meta_vgrid"]
-            p_half = A[None, :] * constants.p_ref + B[None, :] * ps[:, None]
-            p_full = 0.5 * (p_half[:, :-1] + p_half[:, 1:])
-            z_full, _ = compute_heights_from_sigma(T, p_half, q_v=qv)
-            phis = np.asarray(ck["phis"]).reshape(-1) if np.size(ck["phis"]) == lat.size else 0.0
-            Phi = constants.g * np.asarray(z_full) + np.reshape(phis, (-1, 1))
-            for k, f in (("Phi", Phi), ("u", u), ("v", v)):
-                g = np.zeros((lat.size, plev.size))
-                g[nbr] = _to_plev(f[nbr], p_full[nbr], plev)
-                if k == "Phi":
-                    # below the lowest full level: hydrostatic extrapolation with that level's Tv
-                    Tv = T[nbr, -1] * (1 + (constants.R_v / constants.R_d - 1) * qv[nbr, -1])
-                    pl = p_full[nbr, -1][:, None]
-                    ext = Phi[nbr, -1][:, None] - constants.R_d * Tv[:, None] * np.log(plev[None, :] * 100.0 / pl)
-                    g[nbr] = np.where(plev[None, :] * 100.0 > pl, ext, g[nbr])
-                rec[k].append(g.T)                       # (lev, col)
-            rec.setdefault("plow", []).append(p_full[:, -1])
-        r = {k: np.asarray(val) for k, val in rec.items()}
-        r["below"] = (r["plow"][:, nbr] < plev.max() * 100.0).mean()
-        res[nm] = {**_plev_fields(lat, tgt, plev, ops, r["Phi"], r["u"], r["v"], R), "below": r["below"]}
+        r = _model_plev(run, plev, elat, elon, ctx)
+        res[nm] = {**_plev_fields(ctx["lat"], ctx["tgt"], plev, ctx["ops"], r["Phi"], r["u"], r["v"], R),
+                   "below": r["below"]}
+    lat, lon, area, tgt, ops, W = (ctx[k] for k in ("lat", "lon", "area", "tgt", "ops", "W"))
     # ERA5 on model columns
     for y in e._YEARS:
         g = E[y]
@@ -636,7 +653,139 @@ def pgf(x_run, y_run, t_run, era5_dir, out):
              **{f"E{y}_{q}": res[y][q] for y in e._YEARS for q in ("pgf", "thick", "omega", "u", "w_era5")})
 
 
+# ---------------------------------------------------------------- low-level zonal momentum budget
+# 1000-850 hPa layer (ERA5 levels 1000/925/850), same instrument as ``pgf`` on both sides.
+# Integrated terms, Pa (= N/m2, positive eastward): I_x = (layer mean of x) * 150 hPa / g.
+# Balance: I_pgf + I_cor + I_hadv + I_vadv + taux + top = I_tend, so ``top`` (momentum
+# entering through 850 hPa by turbulence and convective transport, plus instrument error)
+# is the residual.  taux = production bulk law, stress ON the atmosphere, both sides.
+# Omega: continuity integrated BOTTOM-UP from omega(1000 hPa) = 0, gated at 850 hPa vs
+# ERA5's own omega on the ERA5 states.  Samples dropped: every day of every target whose
+# fit stencil holds a model column with surface pressure < 1000 hPa (Phi below ground).
+_MB_LEV = (850.0, 925.0, 1000.0)
+_MB_BOXES = {"w145_200": (-5.0, 5.0, 145.0, 200.0), "nino34": (-5.0, 5.0, 190.0, 240.0)}
+
+
+def _mb_terms(lat_t, tgt, plev, ops, Phi, u, v, R, Omega):
+    """(t, lev, col) on the 13 levels -> per-target (t, 3 lev) terms on 850/925/1000."""
+    k = [list(plev).index(p) for p in _MB_LEV]
+    pa = np.asarray(_MB_LEV) * 100.0
+    ut = u[:, k][:, :, tgt]
+    dudx = np.stack([_ddx(ops, u[:, i]) for i in k], 1)
+    dudy = np.stack([_ddy(ops, u[:, i]) for i in k], 1)
+    div = np.stack([_ddx(ops, u[:, i]) + _ddy(ops, v[:, i])
+                    - v[:, i][:, tgt] * np.tan(np.deg2rad(lat_t))[None, :] / R for i in k], 1)
+    om = np.zeros_like(div)                     # omega(p) = int_p^1000 div dp'
+    om[:, 1] = 0.5 * (div[:, 1] + div[:, 2]) * (pa[2] - pa[1])
+    om[:, 0] = om[:, 1] + 0.5 * (div[:, 0] + div[:, 1]) * (pa[1] - pa[0])
+    dudp = np.gradient(ut, pa, axis=1)
+    return {"pgf": -np.stack([_ddx(ops, Phi[:, i]) for i in k], 1),
+            "hadv": -(ut * dudx + v[:, k][:, :, tgt] * dudy),
+            "cor": 2 * Omega * np.sin(np.deg2rad(lat_t))[None, None, :] * v[:, k][:, :, tgt],
+            "omega": om, "dudp": dudp, "vadv": -om * dudp, "u": ut}
+
+
+def mombud(y_run, ex_y, era5_dir, out):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from enso_model_flux_inputs import _se_neff
+    from enso_zm_offline import _col_weights
+    import enso_bulk_flux_anomaly as e
+    import pandas as pd
+    from legoesm import constants
+    R, g0 = constants.R_earth, constants.g
+    ref = list(e._REF_YEARS)
+    assert 1997 not in ref, "set ENSO_REF_EXCLUDE=1997"
+    E = {y: np.load(os.path.join(era5_dir, f"era5_dec{y}_plev00.npz")) for y in ref}
+    plev = E[ref[0]]["level"]
+    ctx = {}
+    r = _model_plev(y_run, plev, E[ref[0]]["lat"], E[ref[0]]["lon"], ctx)
+    lat, lon, area, tgt, ops, W = (ctx[k] for k in ("lat", "lon", "area", "tgt", "ops", "W"))
+    lt = lat[tgt]
+    ok = np.array([(r["ps"][:, op[0]] >= 1.0e5).all() for op in ops])
+    print(f"# targets kept (no stencil column with model ps < 1000 hPa on any day): {ok.sum()}/{ok.size}")
+    lay = lambda a: _layer_mean(a, np.asarray(_MB_LEV)) * 15000.0 / g0  # noqa: E731  Pa
+    S = {"Y": _mb_terms(lt, tgt, plev, ops, r["Phi"], r["u"], r["v"], R, constants.Omega)}
+    # surface stress, model: production law on the saved lowest-level extract
+    d = dict(np.load(ex_y))
+    kd = (d["day"] >= DAY0) & (d["day"] <= DAY1)
+    assert np.array_equal(d["day"][kd], np.arange(DAY0, DAY1 + 1))
+    S["Y"]["taux"] = np.asarray([_law_taux(d, i)[0] for i in np.flatnonzero(kd)])[:, tgt]
+    # ERA5: states on the model columns, own omega kept for the gate, law stress at 10 m
+    st = np.load(os.path.join(era5_dir, "static.npz"))
+    ocean = st["lsm"] < 0.5
+    Ws = _col_weights(lat, lon, st["lat"], st["lon"])[tgt]
+    wo = Ws @ ocean.ravel().astype(float)
+    for y in ref:
+        gE = E[y]
+        m = {k: gE[k].reshape(gE[k].shape[:2] + (-1,)) @ W.T for k, _ in _PLEV_VARS}
+        S[y] = _mb_terms(lt, tgt, plev, ops, m["Phi"], m["u"], m["v"], R, constants.Omega)
+        S[y]["w_era5"] = m["w"][:, [list(plev).index(p) for p in _MB_LEV]][:, :, tgt]
+        dd = e.load_year(era5_dir, y)
+        t = pd.to_datetime(dd["time"], unit="s")
+        kk = np.asarray((t.hour == 0) & (t.month == 12) & (t.day >= 12) & (t.year == y))
+        assert kk.sum() == 20 and np.array_equal(dd["time"][kk], gE["time"]), y
+        sst = np.where(ocean, dd["sea_surface_temperature"][kk], 300.0)
+        _, tau = e.model_fluxes(dd["10m_u_component_of_wind"][kk], dd["10m_v_component_of_wind"][kk],
+                                dd["2m_temperature"][kk], dd["2m_dewpoint_temperature"][kk],
+                                sst, dd["surface_pressure"][kk])
+        tau = np.where(ocean, -np.asarray(tau), 0.0).reshape(kk.sum(), -1)   # on the atmosphere
+        S[y]["taux"] = (tau @ Ws.T) / np.where(wo > 0, wo, np.nan)
+    # gate: bottom-up continuity omega850 vs ERA5 own, pooled over the band, ERA5 states
+    a = np.concatenate([S[y]["omega"][:, 0].ravel() for y in ref])
+    o = np.concatenate([S[y]["w_era5"][:, 0].ravel() for y in ref])
+    corr, slope = float(np.corrcoef(a, o)[0, 1]), float(np.polyfit(o, a, 1)[0])
+    gate = corr >= 0.8 and 0.75 <= slope <= 1.25
+    print(f"# GATE omega850 bottom-up continuity vs ERA5 own, 5S-5N 120-280E, n={a.size}: "
+          f"corr {corr:.3f} slope {slope:.3f} -> {'PASS' if gate else 'FAIL'}")
+    a9 = np.concatenate([S[y]["omega"][:, 1].ravel() for y in ref])
+    o9 = np.concatenate([S[y]["w_era5"][:, 1].ravel() for y in ref])
+    print(f"#   omega925 (not gated): corr {np.corrcoef(a9, o9)[0, 1]:.3f} slope {np.polyfit(o9, a9, 1)[0]:.3f}")
+    for nm in S:
+        q = S[nm]
+        for t_ in ("pgf", "hadv", "cor", "vadv", "u"):
+            q[f"I_{t_}"] = lay(q[t_]) if t_ != "u" else _layer_mean(q["u"], np.asarray(_MB_LEV))
+        q["I_tend"] = np.broadcast_to((q["I_u"][-1] - q["I_u"][0]) / ((DAY1 - DAY0) * 86400.0)
+                                      * 15000.0 / g0, q["I_u"].shape)
+        q["top"] = q["I_tend"] - (q["I_pgf"] + q["I_cor"] + q["I_hadv"] + q["I_vadv"] + q["taux"])
+        if nm != "Y":
+            q["I_vadv_own"] = lay(-q["w_era5"] * q["dudp"])
+            q["top_own"] = q["I_tend"] - (q["I_pgf"] + q["I_cor"] + q["I_hadv"] + q["I_vadv_own"]
+                                          + q["taux"])
+    # vertical-advection bound for the model: |ERA5-own omega, clim per target/level| x |model du/dp|
+    wc = np.mean([np.abs(S[y]["w_era5"]).mean(0) for y in ref], 0)
+    S["Y"]["I_vadv_bound"] = lay(wc[None] * np.abs(S["Y"]["dudp"]))
+    print("# 1000-850 hPa layer, 00 UTC Dec 12-31; Pa (=N/m2) positive eastward; u_layer m/s")
+    print("# columns: model Y (normal Dec) +- SE | ERA5 clim +- SE | Y - ERA5 +- SE")
+    print(f"# ERA5 ref {ref}; SE: model daily N_eff, ERA5 std of {len(ref)} year-means / sqrt(n)")
+    rows = ["I_pgf", "I_cor", "I_hadv", "I_vadv", "I_vadv_bound", "I_vadv_own", "taux", "I_tend",
+            "top", "top_own", "I_u"]
+    for bn, box in _MB_BOXES.items():
+        m = ok & (lt >= box[0]) & (lt <= box[1]) & (lon[tgt] >= box[2]) & (lon[tgt] <= box[3])
+        w = area[tgt][m]
+        bm = lambda a: (a[:, m] * w).sum(-1) / w.sum()  # noqa: E731
+        print(f"## box {bn} {box}: {m.sum()} targets kept of "
+              f"{((lt >= box[0]) & (lt <= box[1]) & (lon[tgt] >= box[2]) & (lon[tgt] <= box[3])).sum()}")
+        for rn in rows:
+            if rn in S["Y"]:
+                my, sy, _ = _se_neff(bm(S["Y"][rn]))
+            else:
+                my, sy = np.nan, np.nan
+            if rn in S[ref[0]]:
+                ym = np.array([bm(S[y][rn]).mean() for y in ref])
+                mc, sc = ym.mean(), ym.std(ddof=1) / np.sqrt(ym.size)
+            else:
+                mc, sc = np.nan, np.nan
+            print(f"  {rn:13s} {my:9.4f} +- {sy:7.4f} | {mc:9.4f} +- {sc:7.4f} | "
+                  f"{my - mc:9.4f} +- {np.hypot(sy, sc):7.4f}")
+        dpu = lambda q: bm(q["taux"]).mean() / abs(bm(q["I_u"]).mean())  # noqa: E731
+        ce = np.mean([dpu(S[y]) for y in ref])
+        print(f"  drag per unit layer wind taux/|u_layer| (Pa s/m): model {dpu(S['Y']):.5f} "
+              f"ERA5 {ce:.5f} ratio {dpu(S['Y']) / ce:.3f}")
+    np.savez(out, corr=corr, slope=slope, ok=ok, tgt_lat=lt, tgt_lon=lon[tgt], tgt_area=area[tgt],
+             **{f"{nm}_{k}": v for nm in S for k, v in S[nm].items()})
+
+
 if __name__ == "__main__":
     cmd, *a = sys.argv[1:]
     {"cmor": cmor, "fetch": fetch, "budget": budget, "era5prof": era5prof,
-     "fetch_plev": fetch_plev, "pgf": pgf}[cmd](*a)
+     "fetch_plev": fetch_plev, "pgf": pgf, "mombud": mombud}[cmd](*a)
