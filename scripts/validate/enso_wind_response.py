@@ -818,6 +818,21 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     tgt_lat, tgt_lon, tgt_area, ok = M["tgt_lat"], M["tgt_lon"], M["tgt_area"], M["ok"]
     ck0 = np.load(os.path.join(run, f"checkpoint_day_{int(DAY0):04d}.npz"))
     A, B = ck0["meta_vgrid"]
+    # ---- (0) provenance: registered commits, config differs from the control only in output rows
+    import json
+    sha_run = str(ck0["_git_sha"])
+    sha_ctl = str(np.load(os.path.join(ctl_run, f"checkpoint_day_{int(DAY0):04d}.npz"))["_git_sha"])
+    print(f"# (0) commits: run {sha_run} control {sha_ctl}")
+    assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
+
+    def _flat(d, p_=""):
+        return ({k2: v2 for k, v in d.items() for k2, v2 in _flat(v, f"{p_}.{k}" if p_ else k).items()}
+                if isinstance(d, dict) else {p_: d})
+    ca = _flat(json.load(open(os.path.join(run, "experiment_config.json"))))
+    cb = _flat(json.load(open(os.path.join(ctl_run, "experiment_config.json"))))
+    diff = sorted(k for k in set(ca) | set(cb) if ca.get(k, "<absent>") != cb.get(k, "<absent>"))
+    print(f"# (0) resolved-config rows that differ: {diff}")
+    assert set(diff) <= {"output.momentum_budget_diag", "output.output_dir"}, "GATE (0) FAIL: config"
     # ---- (1) prognostics bitwise vs the control on the first and last checkpoints
     for d in (335, int(DAY1)):
         a_ = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
@@ -880,8 +895,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         om_m.append(_to_plev(om[tgt], pf[tgt], np.asarray(_MB_LEV)))     # (tgt, 3)
     om_m = np.asarray(om_m)                                               # (t, tgt, 3)
     for j, pl in ((0, 850), (1, 925)):
-        a_ = S["omega"][:, j].ravel()
-        o_ = om_m[:, :, j].ravel()
+        a_ = S["omega"][:, j][:, ok].ravel()          # above-ground stencils only (mombud's ok)
+        o_ = om_m[:, :, j][:, ok].ravel()
         if not (np.isfinite(a_).all() and np.isfinite(o_).all() and o_.std() > 0 and a_.std() > 0):
             print(f"# (3) omega{pl}: FAIL (non-finite or constant field)")
             continue
@@ -914,46 +929,65 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         assert worst <= 0.05, f"GATE (2) FAIL in {bn}"
         stats = {rn: _se_neff(bm(arr))[:2] for rn, arr in rows_out.items()}
         assert all(np.isfinite(v).all() for v in stats.values()), (bn, stats)
-        boxes[bn] = (bm, bE, stats)
-    print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
-    print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
-    print("# ERA5: 00 UTC snapshots, own omega; its residual includes analysis increments (caveat)")
-    res = {}
-    for bn, (bm, bE, stats) in boxes.items():        # pass 2: numbers
-        print(f"## box {bn} {_MB_BOXES[bn]}")
+        cmp_ = {}
         for rn in rows_out:
-            my, sy = stats[rn]
-            line = f"  {rn:18s} {my:9.4f} +- {sy:7.4f}"
             keys = (era[rn],) if rn in era else era_sum.get(rn)
             if keys:
                 ym = np.array([sum(bE(M[f"{y}_{k}"]).mean() for k in keys) for y in ref])
                 mc, sc = ym.mean(), ym.std(ddof=1) / np.sqrt(ym.size)
-                dd, sd = my - mc, np.hypot(sy, sc)
                 assert np.isfinite([mc, sc]).all(), (bn, rn, mc, sc)
+                cmp_[rn] = (mc, sc)
+        # interpretation gates (codex/GLM): (5) the remap reads as Eulerian vertical advection
+        # only if the Lagrangian term matches the snapshot pgf + cor + hadv to 0.015 Pa;
+        # (6) the convective flux inversion needs a column-conserving scheme: |COL_convection|
+        # <= 10% of max(|F850_convection|, 0.005 Pa)
+        old = float(np.mean(sum(bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV)))) * 15000.0 / g0
+                                for t_ in ("pgf", "cor", "hadv"))))
+        g5 = abs(stats["I_lag"][0] - old) <= 0.015
+        g6 = ("COL_convection" not in stats) or (
+            abs(stats["COL_convection"][0]) <= 0.1 * max(abs(stats["F850_convection"][0]), 0.005))
+        print(f"# (5) {bn}: I_lag {stats['I_lag'][0]:.4f} vs snapshot pgf+cor+hadv {old:.4f} -> "
+              f"{'PASS' if g5 else 'FAIL'};  (6) column-integrated convection "
+              f"{stats.get('COL_convection', (0.0,))[0]:.4f} -> {'PASS' if g6 else 'FAIL'}")
+        boxes[bn] = (bm, bE, stats, cmp_, g5, g6)
+    print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
+    print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
+    print("# ERA5: 00 UTC snapshots, own omega; its residual includes analysis increments (caveat)")
+    res = {}
+    for bn, (bm, bE, stats, cmp_, g5, g6) in boxes.items():        # pass 2: numbers
+        print(f"## box {bn} {_MB_BOXES[bn]}")
+        for rn in rows_out:
+            my, sy = stats[rn]
+            line = f"  {rn:18s} {my:9.4f} +- {sy:7.4f}"
+            if rn in cmp_:
+                mc, sc = cmp_[rn]
+                dd, sd = my - mc, np.hypot(sy, sc)
                 line += f" | {mc:9.4f} +- {sc:7.4f} | {dd:9.4f} +- {sd:7.4f}"
-                if bn == "w145_200" and rn in era:          # the pre-registered rule only
+                if rn in era:
                     ok_ = dd <= -0.015 and abs(dd) / sd >= 2
-                    line += f"  [{'CONFIRMED' if ok_ else 'not confirmed'}]"
-                    res[rn] = (dd, sd, ok_)
-                elif rn in era_sum:
+                    valid = g5 if rn == "I_remap" else g6
+                    tag = ("CONFIRMED" if ok_ else "not confirmed") if valid else "UNDECIDED (gate)"
+                    # the pre-registered rule is the 145-200E box; Nino3.4 is reference
+                    line += f"  [{tag}{'' if bn == 'w145_200' else ', reference'}]"
+                    res[(bn, rn)] = (dd, sd, ok_ and valid, valid)
+                else:
                     line += "  [post-hoc]"
             print(line)
         print(f"  I_phys {stats['I_phys'][0]:9.4f} vs law taux (00Z, mombud) + F850_mix "
               f"{bE(M['Y_taux']).mean() + stats['F850_mix'][0]:9.4f}")
-        old = np.asarray([bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV))) * 15000.0 / g0)
-                          for t_ in ("pgf", "cor", "hadv")])
-        print(f"  snapshot pgf+cor+hadv (00Z, this run) {old.sum(0).mean():9.4f} vs I_lag {stats['I_lag'][0]:9.4f}")
-    conf = [k for k, v in res.items() if v[2]]
-    if conf:
-        print(f"# VERDICT (145-200E): CONFIRMED {conf}")
-    else:
-        west = {k: v for k, v in res.items() if v[0] < 0}
-        if west:
-            big = min(west, key=lambda k: west[k][0])
-            tail = f"largest westward D: {big} {west[big][0]:.4f} +- {west[big][1]:.4f}"
+    for bn in boxes:
+        rb = {k[1]: v for k, v in res.items() if k[0] == bn}
+        conf = [k for k, v in rb.items() if v[2]]
+        und = [k for k, v in rb.items() if not v[3]]
+        lab = "VERDICT" if bn == "w145_200" else "reference (not pre-registered)"
+        if conf:
+            msg = f"CONFIRMED {conf}"
         else:
-            tail = "no westward D"
-        print(f"# VERDICT (145-200E): residual not carried by either; {tail}")
+            west = {k: v for k, v in rb.items() if v[0] < 0 and v[3]}
+            msg = ("residual not carried by either; " + (
+                f"largest westward D: {min(west, key=lambda k: west[k][0])} "
+                f"{min(v[0] for v in west.values()):.4f}" if west else "no westward D"))
+        print(f"# {lab} {bn}: {msg}" + (f"; UNDECIDED by gate: {und}" if und else ""))
     np.savez(out, **{k: v for k, v in rows_out.items()}, tgt=tgt, om_model=om_m, om_cont=S["omega"])
 
 
