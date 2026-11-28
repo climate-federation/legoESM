@@ -786,7 +786,132 @@ def mombud(y_run, ex_y, era5_dir, out):
              **{f"{nm}_{k}": v for nm in S for k, v in S[nm].items()})
 
 
+# ---------------------------------------------------------------- the model's own momentum budget
+# momdiag_day_NNNN.npz (--momentum-budget-diag): daily means of every step's wind change split into
+# the Lagrangian dynamics (lag), the remap (= vertical advection) and the applied physics, plus the
+# physics' per-process rows.  Integrated over [850, 1000] hPa with fractional layer weights
+# (process_ledger.pressure_band_weight) on the window-mean p_s; Pa (= N/m2), positive eastward.
+# F850_x = -(row x integrated above 850 hPa): the momentum process x moves down through 850 hPa
+# (valid for a process with no flux through the model top).  ERA5 terms come from mombud's npz.
+_MB2_FILES = range(int(DAY0) + 1, int(DAY1) + 1)        # windows [d-1, d): Dec 12 00Z .. Dec 31 00Z
+
+
+def _band_int(x, p_half, lo, hi, g0):
+    """sum_k x_k dp_k w_k / g over the pressure band [lo, hi) Pa; x (..., col, lev)."""
+    from legoesm.diagnostics.process_ledger import pressure_band_weight
+    w = np.asarray(pressure_band_weight(p_half, lo, hi))
+    return (x * w * np.diff(p_half, axis=-1)).sum(-1) / g0
+
+
+def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from enso_model_flux_inputs import _se_neff
+    from enso_zm_offline import _to_plev
+    import enso_bulk_flux_anomaly as e
+    from legoesm import constants
+    from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+    g0, R = constants.g, constants.R_earth
+    ref = list(e._REF_YEARS)
+    assert 1997 not in ref, "set ENSO_REF_EXCLUDE=1997"
+    P = list(LEDGER_PROCESSES)
+    M = dict(np.load(mombud_npz))
+    tgt_lat, tgt_lon, tgt_area, ok = M["tgt_lat"], M["tgt_lon"], M["tgt_area"], M["ok"]
+    ck0 = np.load(os.path.join(run, f"checkpoint_day_{int(DAY0):04d}.npz"))
+    A, B = ck0["meta_vgrid"]
+    # ---- (1) prognostics bitwise vs the control on the first and last checkpoints
+    for d in (335, int(DAY1)):
+        a_ = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
+        b_ = np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))
+        same = all(np.array_equal(a_[k], b_[k]) for k in ("u", "T", "p_s", "trc_q_v", "state_u", "state_pt"))
+        print(f"# (1) checkpoint day {d} prognostics bitwise == control: {same}")
+    # ---- daily terms
+    rec = {k: [] for k in ("lag", "remap", "phys", "ret", "rows", "F850", "tend", "rowerr")}
+    for d in _MB2_FILES:
+        z = np.load(os.path.join(run, f"momdiag_day_{d:04d}.npz"))
+        assert int(z["n_steps"]) == 288, (d, int(z["n_steps"]))
+        ph = A[None, :] * constants.p_ref + B[None, :] * z["p_s"][:, None]
+        lay = lambda x: _band_int(x, ph, 85000.0, 100000.0, g0)  # noqa: E731
+        abv = lambda x: _band_int(x, ph, 0.0, 85000.0, g0)  # noqa: E731
+        rows = z["momentum_rows"][:, :, 0, :]                     # (col, proc, lev), du only
+        rec["lag"].append(lay(z["du_lag"]))
+        rec["remap"].append(lay(z["du_remap"]))
+        rec["phys"].append(lay(z["du_phys"]))
+        rec["ret"].append(lay(z["du_phys_ret"]))
+        rec["rows"].append(np.stack([lay(rows[:, i]) for i in range(len(P))], 1))
+        rec["F850"].append(np.stack([-abv(rows[:, i]) for i in range(len(P))], 1))
+        u0 = np.load(os.path.join(run, f"checkpoint_day_{d - 1:04d}.npz"))["u"]
+        u1 = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["u"]
+        rec["tend"].append(lay((u1 - u0) / 86400.0))
+        rel = np.abs(rows.sum(1) - z["du_phys_ret"]).max() / max(np.abs(z["du_phys_ret"]).max(), 1e-30)
+        rec["rowerr"].append(rel)
+    r = {k: np.asarray(v) for k, v in rec.items()}
+    print(f"# (4) rows vs returned physics, worst daily max rel err: {r['rowerr'].max():.2e} (gate 1e-9)")
+    # target columns = mombud's (same mesh order); the ok mask drops below-ground stencils as before
+    ckc = np.load(os.path.join(run, f"momdiag_day_{_MB2_FILES[0]:04d}.npz"))
+    lat_all = np.degrees(ckc["lat"])
+    lon_all = np.degrees(ckc["lon"]) % 360.0
+    b = _TARGET_BAND
+    tgt = np.flatnonzero((lat_all >= b[0]) & (lat_all <= b[1]) & (lon_all >= b[2]) & (lon_all <= b[3]))
+    assert np.allclose(lat_all[tgt], tgt_lat) and np.allclose(lon_all[tgt], tgt_lon), "target mismatch"
+    # ---- (3) omega gate on the SAME checkpoint states: model omga vs bottom-up continuity
+    E0 = np.load(os.path.join(era5_dir, f"era5_dec{ref[0]}_plev00.npz"))
+    plev = E0["level"]
+    ctx = {}
+    rm = _model_plev(run, plev, E0["lat"], E0["lon"], ctx)
+    ops = ctx["ops"]
+    S = _mb_terms(tgt_lat, tgt, plev, ops, rm["Phi"], rm["u"], rm["v"], R, constants.Omega)
+    om_m = []
+    for d in range(int(DAY0), int(DAY1) + 1):
+        ck = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
+        n = int(ck["_resolution"])
+        om = ck["omga"][:, 3:3 + n, 3:3 + n].reshape(6 * n * n, -1)
+        ph = A[None, :] * constants.p_ref + B[None, :] * ck["p_s"][:, None]
+        pf = 0.5 * (ph[:, :-1] + ph[:, 1:])
+        om_m.append(_to_plev(om[tgt], pf[tgt], np.asarray(_MB_LEV)))     # (tgt, 3)
+    om_m = np.asarray(om_m)                                               # (t, tgt, 3)
+    for j, pl in ((0, 850), (1, 925)):
+        a_ = S["omega"][:, j].ravel()
+        o_ = om_m[:, :, j].ravel()
+        c_, s_ = float(np.corrcoef(a_, o_)[0, 1]), float(np.polyfit(o_, a_, 1)[0])
+        tag = (" -> " + ("PASS" if (c_ >= 0.8 and 0.75 <= s_ <= 1.25) else "FAIL")) if pl == 850 else ""
+        print(f"# (3) omega{pl} continuity vs model omga, same states, n={a_.size}: corr {c_:.3f} slope {s_:.3f}{tag}")
+    # ---- box statistics
+    rows_out = {"I_lag": r["lag"], "I_remap": r["remap"], "I_phys": r["phys"], "I_tend": r["tend"]}
+    for i, nm in enumerate(P):
+        if np.abs(r["rows"][:, :, i]).max() > 0:
+            rows_out[f"I_{nm}"] = r["rows"][:, :, i]
+            rows_out[f"F850_{nm}"] = r["F850"][:, :, i]
+    rows_out["F850_mix"] = r["F850"][:, :, P.index("turbulence")] + r["F850"][:, :, P.index("convection")]
+    rows_out["closure"] = r["lag"] + r["remap"] + r["phys"] - r["tend"]
+    print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
+    print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
+    res = {}
+    for bn, box in _MB_BOXES.items():
+        m = ok & (tgt_lat >= box[0]) & (tgt_lat <= box[1]) & (tgt_lon >= box[2]) & (tgt_lon <= box[3])
+        w = tgt_area[m]
+        bm = lambda a: (a[:, tgt][:, m] * w).sum(-1) / w.sum()  # noqa: E731
+        bE = lambda a: (a[:, m] * w).sum(-1) / w.sum()  # noqa: E731
+        print(f"## box {bn} {box}: {m.sum()} targets")
+        era = {"I_remap": "I_vadv_own", "F850_mix": "top_own"}
+        for rn, arr in rows_out.items():
+            my, sy, _ = _se_neff(bm(arr))
+            line = f"  {rn:18s} {my:9.4f} +- {sy:7.4f}"
+            if rn in era:
+                ym = np.array([bE(M[f"{y}_{era[rn]}"]).mean() for y in ref])
+                mc, sc = ym.mean(), ym.std(ddof=1) / np.sqrt(ym.size)
+                dd, sd = my - mc, np.hypot(sy, sc)
+                verdict = ("CONFIRMED" if (dd <= -0.015 and abs(dd) / sd >= 2) else "not confirmed")
+                line += f" | {mc:9.4f} +- {sc:7.4f} | {dd:9.4f} +- {sd:7.4f}  [{verdict}]"
+                res[(bn, rn)] = (dd, sd)
+            print(line)
+        # the old snapshot instrument on the same run: pgf + cor + hadv vs the direct Lagrangian term
+        old = np.asarray([bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV))) * 15000.0 / g0)
+                          for t_ in ("pgf", "cor", "hadv")])
+        print(f"  snapshot pgf+cor+hadv (00Z, this run) {old.sum(0).mean():9.4f} vs I_lag {bm(r['lag']).mean():9.4f}")
+    np.savez(out, **{k: v for k, v in rows_out.items()}, tgt=tgt, om_model=om_m, om_cont=S["omega"])
+
+
 if __name__ == "__main__":
     cmd, *a = sys.argv[1:]
     {"cmor": cmor, "fetch": fetch, "budget": budget, "era5prof": era5prof,
-     "fetch_plev": fetch_plev, "pgf": pgf, "mombud": mombud}[cmd](*a)
+     "fetch_plev": fetch_plev, "pgf": pgf, "mombud": mombud, "mombud2": mombud2}[cmd](*a)
