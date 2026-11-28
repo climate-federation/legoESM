@@ -777,10 +777,11 @@ def mombud(y_run, ex_y, era5_dir, out):
                 mc, sc = np.nan, np.nan
             print(f"  {rn:13s} {my:9.4f} +- {sy:7.4f} | {mc:9.4f} +- {sc:7.4f} | "
                   f"{my - mc:9.4f} +- {np.hypot(sy, sc):7.4f}")
-        dpu = lambda q: bm(q["taux"]).mean() / abs(bm(q["I_u"]).mean())  # noqa: E731
-        ce = np.mean([dpu(S[y]) for y in ref])
-        print(f"  drag per unit layer wind taux/|u_layer| (Pa s/m): model {dpu(S['Y']):.5f} "
-              f"ERA5 {ce:.5f} ratio {dpu(S['Y']) / ce:.3f}")
+        # signed ratio of means: a per-year mean of ratios lets a westerly year flip sign
+        cy = -bm(S["Y"]["taux"]).mean() / bm(S["Y"]["I_u"]).mean()
+        ce = -np.mean([bm(S[y]["taux"]).mean() for y in ref]) / np.mean([bm(S[y]["I_u"]).mean() for y in ref])
+        print(f"  drag per unit layer wind -taux/u_layer (Pa s/m): model {cy:.5f} "
+              f"ERA5 {ce:.5f} ratio {cy / ce:.3f}")
     np.savez(out, corr=corr, slope=slope, ok=ok, tgt_lat=lt, tgt_lon=lon[tgt], tgt_area=area[tgt],
              **{f"{nm}_{k}": v for nm in S for k, v in S[nm].items()})
 
