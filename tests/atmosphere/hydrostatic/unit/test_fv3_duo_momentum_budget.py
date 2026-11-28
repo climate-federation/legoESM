@@ -212,14 +212,18 @@ def test_driver_writes_momdiag_and_the_run_is_unchanged(tmp_path):
     from legoesm.driver.model_driver import ModelDriver
 
     from legoesm.core.precision import (
-        clear_module_overrides, get_policy, set_policy)
-    policy = get_policy()
+        clear_module_overrides, get_module_overrides, get_policy,
+        set_module_override, set_policy)
+    policy, overrides = get_policy(), get_module_overrides()
     try:
         _driver_runs(tmp_path, DycoreConfig, ExperimentConfig, GridConfig,
                      OutputConfig, ModelDriver)
     finally:        # the driver sets the process-wide precision policy
         set_policy(policy)
         clear_module_overrides()
+        for mod, roles in overrides.items():
+            set_module_override(
+                mod, **{r: jnp.dtype(v).name for r, v in roles.items()})
 
 
 def _driver_runs(tmp_path, DycoreConfig, ExperimentConfig, GridConfig,

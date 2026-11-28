@@ -9621,6 +9621,10 @@ class ModelDriver:
                     {"state": _st, "press": _pr, "q": _q, "omga": _om,
                      "nh": _nh})
                 self._fv3_duo_column_restored = True
+                # a restored state starts a fresh budget window: samples of a
+                # discarded tail must not enter the next one
+                if getattr(_col, "momentum_budget_diag", False):
+                    _col.pop_momentum_budget()
             elif self._latlon_column_model() is not None:
                 _llc = self._latlon_column_model()
                 if ("latloncol_schema" in d.files
