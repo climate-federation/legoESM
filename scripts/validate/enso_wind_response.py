@@ -826,8 +826,13 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
     for d in range(int(DAY0) - 1, int(DAY1) + 1):     # every checkpoint the budget reads
         assert str(np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_run, d
-    for y in ref:
-        assert M[f"{y}_I_pgf"].shape[0] == 20, (y, M[f"{y}_I_pgf"].shape)   # 00 UTC Dec 12-31
+    for y in ref:                                   # 00 UTC Dec 12-31, every ERA5 term the probe reads
+        for k in ("I_pgf", "I_cor", "I_hadv", "I_vadv_own", "top_own"):
+            assert M[f"{y}_{k}"].shape == (20, tgt_lat.size), (y, k, M[f"{y}_{k}"].shape)
+    for d in (335, int(DAY1)):                      # the control checkpoints gate (1) compares against
+        assert str(np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_ctl, d
+    # the momdiag sidecars carry no commit: they are accepted only from the run directory whose
+    # every checkpoint passed above, each with its own day / dt / process order (asserted below)
 
     def _flat(d, p_=""):
         return ({k2: v2 for k, v in d.items() for k2, v2 in _flat(v, f"{p_}.{k}" if p_ else k).items()}
@@ -991,6 +996,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         lab = "VERDICT" if bn == "w145_200" else "reference (not pre-registered)"
         if conf:
             msg = f"CONFIRMED {conf}"
+        elif und:
+            msg = "not confirmed among the decidable hypotheses"
         else:
             west = {k: v for k, v in rb.items() if v[0] < 0 and v[3]}
             msg = ("residual not carried by either; " + (
