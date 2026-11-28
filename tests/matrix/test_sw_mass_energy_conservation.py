@@ -188,3 +188,40 @@ def test_latlon_trisk_ke_matches_pe_closure_shapes(x64):
                + A_v[1:, None] * v3[1:, :, k] ** 2) / (4 * area)
         np.testing.assert_allclose(np.asarray(k2), ref, rtol=1e-14)
         np.testing.assert_array_equal(np.asarray(k3[..., k]), np.asarray(k2))
+
+
+def test_sw_matrix_lanes_run_without_mass_fixer(M, x64):
+    """User directive 2026-11-28 (limit fixers): the lat-lon and ico SW lanes
+    run with the mass fixer OFF, on the energy-neutral lat-lon forms."""
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    for test_num in (2, 5, 6, 8):
+        cfg = M._latlon_sw_config(72, test_num)
+        assert cfg.fix_mass is False
+        assert (cfg.vorticity_form, cfg.kinetic_energy_form) == ("energy", "trisk")
+    assert M._ico_sw_config(create_voronoi_mesh(5, omega=0.0)).fix_mass is False
+
+
+@pytest.mark.parametrize("test_num", [2, 5, 6, 8])
+def test_latlon_lane_mass_drift_without_fixer_below_1e12_per_day(M, x64, test_num):
+    """The lat-lon lane (PPM + del-4, no fixer) over ONE simulated day (the
+    matrix quick length) drifts by SSP-RK3 stage roundoff only: |M1/M0 - 1|
+    <= 1e-12 (measured 1.8-3.3e-13)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
+        CGridLatLonShallowWaterModel)
+    from legoesm.grids.latlon import create_latlon_grid
+    from tests.test_cases.colliding_modons import _MODON_H0
+    grid = (create_latlon_grid(72, 144, omega=0.0) if test_num == 8
+            else create_latlon_grid(72, 144))
+    dx_pole = float(grid.radius) * grid.dlon * math.cos(math.pi / 2 - grid.dlat / 2)
+    c = math.sqrt(constants.g * (_MODON_H0 if test_num == 8 else 3000.0))
+    dt = min(300.0, 0.5 * dx_pole / c)           # the lane's dt
+    model = CGridLatLonShallowWaterModel(grid, M._latlon_sw_config(72, test_num), dt=dt)
+    state = M._latlon_sw_initial_state(grid, test_num)
+    n = int(math.ceil(86400.0 / dt))
+    run = jax.jit(lambda s: jax.lax.fori_loop(
+        0, n, lambda i, x: model._step_jit(x, dt, None), s))
+    area = jnp.asarray(grid.area, jnp.float64)
+    m0 = float(jnp.sum(state.h * area))
+    m1 = float(jnp.sum(run(state).h * area))
+    assert abs(m1 / m0 - 1.0) <= 1e-12, m1 / m0 - 1.0

@@ -240,7 +240,8 @@ def test_cell_ke_pole_rows_value():
 @pytest.mark.parametrize("path", ["pe_legacy", "pe_sb81_theta", "sw"])
 def test_every_latlon_ke_path_uses_shared_pole_ke(monkeypatch, path):
     """Enforcement: each lat-lon KE call site (legacy PE, generic PE
-    sb81_theta, SW) routes through the shared ``latlon_cell_ke``."""
+    sb81_theta, SW ``kinetic_energy_form="cell"``) routes through the shared
+    ``latlon_cell_ke``."""
     import legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid as swl
     import legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid as pel
     from legoesm.grids.latlon import create_latlon_grid
@@ -256,10 +257,13 @@ def test_every_latlon_ke_path_uses_shared_pole_ke(monkeypatch, path):
     g = create_latlon_grid(8, 16)
     if path == "sw":
         from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
-            williamson_test2_cgrid)
+            CGridLatLonShallowWaterConfig, williamson_test2_cgrid)
         from legoesm.atmosphere.dynamics.gcm.shallow_water_generic import (
             cgrid_latlon_sw_tendencies)
-        cgrid_latlon_sw_tendencies(williamson_test2_cgrid(g), g)
+        # The SW default KE is the TRiSK form since 2026-11-28 (energy-neutral
+        # pair); its cell-wind option must still use the shared pole KE.
+        cgrid_latlon_sw_tendencies(williamson_test2_cgrid(g), g,
+                                   CGridLatLonShallowWaterConfig(kinetic_energy_form="cell"))
     else:
         from legoesm.grids.vertical import create_sigma_coordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (

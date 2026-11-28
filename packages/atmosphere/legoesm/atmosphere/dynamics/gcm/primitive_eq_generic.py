@@ -276,7 +276,7 @@ def latlon_face_metrics(grid: Any, gops: Any) -> tuple[jax.Array, ...]:
     ``(n_lat,)`` and v faces ``(n_lat+1,)``, read off the divergence and gradient
     operators themselves so ``A_f = l_f d_f`` is exactly their summation-by-parts
     weight.  Pole v faces have ``l_v = d_v = 0``."""
-    nj, ni = grid.n_lat, grid.n_lon
+    nj, ni = jnp.shape(grid.area)[:2]   # static even when the grid is traced
     area = jnp.asarray(grid.area)[:, 0]
     col = jnp.broadcast_to(jnp.arange(ni + 1.0), (nj, ni + 1))
     l_u = area * gops.divergence(col, jnp.zeros((nj + 1, ni)))[:, 0]
@@ -307,6 +307,71 @@ def latlon_trisk_kinetic_energy(u, v, A_u, A_v, area):
           + A_v_[(slice(1, None),) + ex] * v[1:] ** 2)
     a = area.astype(u.dtype)[(Ellipsis,) + (None,) * (u.ndim - 2)]
     return (ku + kv) / (4.0 * a)
+
+
+def latlon_energy_vorticity_flux(grid: Any, gops: Any = None) -> Callable:
+    """Energy-neutral lat-lon C-grid vorticity (PV-flux) term (Sadourny 1975
+    energy form, Arakawa & Lamb 1981 eq. 3.5 on the C grid).
+
+    Returns ``cor(u, v, h_u, h_v, h) -> (cor_u, cor_v)`` with ``u (n_lat,
+    n_lon+1, ...)``, ``v (n_lat+1, n_lon, ...)``, the face thicknesses ``h_u``,
+    ``h_v`` (the ones the centred mass flux uses) and the cell thickness ``h``
+    (``(n_lat, n_lon, ...)``; any trailing axes, e.g. levels).  Vertex PV
+    ``Q = (zeta + f) / h_vertex`` multiplies the face mass transports
+    ``U = l_u h_u u``, ``V = l_v h_v v``::
+
+        cor_u = (1 / 4 d_u) sum Q V,   cor_v = -(1 / 4 d_v) sum Q U
+
+    over the four (face, vertex) pairs.  Each (u-face, vertex, v-face) triple
+    enters ``cor_u`` and ``cor_v`` with opposite sign and the summation-by-
+    parts weights ``A_f = l_f d_f`` (:func:`latlon_face_metrics`), so
+    ``sum_f A_f hbar_f u_f cor_f = 0`` for ANY state (no kinetic-energy work).
+    Pole v faces have zero length (``V = 0``) and their tendency is removed by
+    the wall, so the pole-vertex PV never enters.  Serial grids only (the face
+    metrics are built over the full latitude range).
+
+    The neutrality holds for ANY vertex PV; ``h_vertex`` is the plain mean of
+    the four cells (measured, W2 72x144 day 1: the TRiSK kite-area weighting
+    lowers the alpha = 0 error 5.3e-5 -> 3.1e-5 but raises alpha = 45 / 90 deg
+    2.3e-4 -> 2.5e-4 / 6.9e-5 -> 7.7e-5, so the as83 core's mean is kept)."""
+    if gops is None:
+        from legoesm.grids.operator_adapters import latlon_sw_grid_operators
+        gops = latlon_sw_grid_operators(grid)
+    from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
+        latlon_coriolis_is_rotated,
+        latlon_vertex_coriolis,
+    )
+    ni = jnp.shape(grid.area)[1]   # static even when the grid is traced
+    west = (jnp.arange(ni + 1) - 1) % ni      # cell west of u face i (periodic)
+    east = jnp.arange(ni + 1) % ni            # cell east of u face i
+    l_u, d_u, l_v, d_v = latlon_face_metrics(grid, gops)
+    inv_dv = jnp.where(d_v > 0, 1.0 / jnp.where(d_v > 0, d_v, 1.0), 0.0)
+    lat = jnp.asarray(grid.lat)
+    two_omega = 2.0 * grid.omega
+    f_vert = jnp.pad(two_omega * jnp.sin(0.5 * (lat[:-1] + lat[1:])), (1, 1),
+                     constant_values=(-two_omega, two_omega))     # (n_lat+1,)
+    f_vert = f_vert[:, None]                                        # (n_lat+1, 1)
+    if latlon_coriolis_is_rotated(grid):
+        f_vert = latlon_vertex_coriolis(grid)                       # (n_lat+1, n_lon+1)
+
+    def cor(u, v, h_u, h_v, h):
+        ex = (None,) * (u.ndim - 2)               # trailing (level) axes
+        col = (slice(None), None) + ex            # (n,) -> (n, 1, ...)
+        dt_ = u.dtype  # metrics -> wind dtype (no-op for fp64 states)
+        U = l_u.astype(dt_)[col] * h_u * u
+        V = l_v.astype(dt_)[col] * h_v * v
+        zeta = gops.vorticity(u, v)                               # (n_lat+1, n_lon+1, ...)
+        hx = 0.5 * (h[:, west] + h[:, east])                      # (n_lat, n_lon+1, ...)
+        hv = jnp.concatenate([hx[:1], 0.5 * (hx[:-1] + hx[1:]), hx[-1:]], axis=0)
+        Q = (zeta + f_vert.astype(dt_)[(Ellipsis,) + ex]) / hv
+        sV = V[:, west] + V[:, east]                              # (n_lat+1, n_lon+1, ...)
+        cor_u = (Q[:-1] * sV[:-1] + Q[1:] * sV[1:]) / (4.0 * d_u.astype(dt_)[col])
+        Up = jnp.pad(U, ((1, 1),) + ((0, 0),) * (U.ndim - 1))
+        sU = Up[:-1] + Up[1:]                                     # (n_lat+1, n_lon+1, ...)
+        cor_v = -(Q[:, :-1] * sU[:, :-1] + Q[:, 1:] * sU[:, 1:]) * (inv_dv.astype(dt_)[col] / 4.0)
+        return cor_u, cor_v
+
+    return cor
 
 
 def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = None, *,
@@ -356,38 +421,16 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
     l_u, d_u, l_v, d_v = latlon_face_metrics(grid, gops_ll)
     A_u, A_v = l_u * d_u, l_v * d_v
     area = jnp.asarray(grid.area)
-    inv_dv = jnp.where(d_v > 0, 1.0 / jnp.where(d_v > 0, d_v, 1.0), 0.0)
-    lat = jnp.asarray(grid.lat)
-    two_omega = 2.0 * grid.omega
-    f_vert = jnp.pad(two_omega * jnp.sin(0.5 * (lat[:-1] + lat[1:])), (1, 1),
-                     constant_values=(-two_omega, two_omega))     # (n_lat+1,)
-    f_vert = f_vert[:, None]                                        # (n_lat+1, 1)
-    if latlon_coriolis_is_rotated(grid):
-        f_vert = latlon_vertex_coriolis(grid)                       # (n_lat+1, n_lon+1)
+    energy_cor = latlon_energy_vorticity_flux(grid, gops_ll)
 
     def kinetic_energy_dual(vel):
         """K_c = sum_f A_f u_f^2 / (4 A_c) (the TRiSK form)."""
         return latlon_trisk_kinetic_energy(vel[0], vel[1], A_u, A_v, area)
 
     def vorticity_term_energy(ctx, dvel):
-        """Vertex-PV Coriolis on mass transports U = l dp u, V = l dp v:
-        cor_u = (1/4 d_u) sum Q V, cor_v = -(1/4 d_v) sum Q U over the four
-        (face, vertex) pairs -> zero kinetic-energy work for any state."""
-        u, v = ctx["vel"]
-        dp_u, dp_v = ctx["dp_face"]
-        dp = ctx["dp"]
-        dt_ = u.dtype  # metrics -> wind dtype (no-op for fp64 states)
-        U = l_u.astype(dt_)[:, None, None] * dp_u * u
-        V = l_v.astype(dt_)[:, None, None] * dp_v * v
-        zeta = gops_ll.vorticity(u, v)                            # (n_lat+1, n_lon+1, nlev)
-        dpx = 0.5 * (dp[:, west] + dp[:, east])                   # (n_lat, n_lon+1, nlev)
-        dpv = jnp.concatenate([dpx[:1], 0.5 * (dpx[:-1] + dpx[1:]), dpx[-1:]], axis=0)
-        Q = (zeta + f_vert.astype(dt_)[..., None]) / dpv
-        sV = V[:, west] + V[:, east]                              # (n_lat+1, n_lon+1, nlev)
-        cor_u = (Q[:-1] * sV[:-1] + Q[1:] * sV[1:]) / (4.0 * d_u.astype(dt_)[:, None, None])
-        Up = jnp.pad(U, ((1, 1), (0, 0), (0, 0)))
-        sU = Up[:-1] + Up[1:]                                     # (n_lat+1, n_lon+1, nlev)
-        cor_v = -(Q[:, :-1] * sU[:, :-1] + Q[:, 1:] * sU[:, 1:]) * (inv_dv.astype(dt_)[:, None, None] / 4.0)
+        """Vertex-PV Coriolis on the layer mass transports
+        (:func:`latlon_energy_vorticity_flux`): zero kinetic-energy work."""
+        cor_u, cor_v = energy_cor(*ctx["vel"], *ctx["dp_face"], ctx["dp"])
         return (dvel[0] + cor_u, dvel[1] + cor_v)
 
     as83 = vertical_form != "sb81_theta"
