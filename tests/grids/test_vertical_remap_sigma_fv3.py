@@ -652,9 +652,16 @@ def test_matrix_runner_selects_scheme_and_audits_mass(
 # backend (array_equal True for all three models).  The positional moment
 # catches permutations; no full-array binary fixture is committed (size, and
 # bit patterns differ across XLA backends).
+# RE-PINNED 2026-11-28 (work/rk3-increment): the shared SSP-RK3 stage blends
+# moved to increment form ``x + b*(y - x)`` (weights sum to 1 exactly).  The
+# lat-lon and MPAS tracers are float32, so their moments moved by the expected
+# float32 roundoff only (rel 4.5e-8 / 4.0e-8 on sum q, ~eps32); the float64
+# spectral lane is unchanged at 1e-16.  Pre-rewrite values: latlon
+# (2428.8721675741117, 1730.3078113610798, 2428.8709307728004), mpas
+# (607.3954534877439, 430.1170642353832, 599.0134423828337).
 _BASE_UPWIND_REF = {
-    "latlon": (2428.8721675741117, 1730.3078113610798, 2428.8709307728004),
-    "mpas": (607.3954534877439, 430.1170642353832, 599.0134423828337),
+    "latlon": (2428.872059104099, 1730.3076596156739, 2428.870822873608),
+    "mpas": (607.3954290368588, 430.11703242276815, 599.013418099576),
     "spectral": (1921.0238201319662, 1370.6325274893175, 1918.8867773510988),
 }
 
