@@ -86,9 +86,14 @@ def test_rest_state_topo_conserves_mass_without_fixer(M, tmp_path,
     if grid_type == "latlon":
         assert all(not c.zero_mean_ps_tendency for c in configs)
     assert abs(_rate(notes, "dM/M/day")) < 1e-12, notes
-    # the energy column is reported (no assertion on its sign here: the
-    # lat-lon A_h T diffusion on pressure surfaces is a known heat source)
     assert np.isfinite(_rate(notes, "dE/E/day"))
+    if grid_type == "latlon":
+        # mass-weighted flux-form A_h T diffusion (default, 2026-11-28),
+        # measured over this 0.25 d: -2.4e-7/day (-0.0069 W/m^2, the u,v
+        # del-2 KE sink + adjustment); the former CAM3 form +6.5e-6/day
+        # (+0.19 W/m^2), which this bound rejects.
+        assert all(c.A_h_T_form == "mass_flux" for c in configs)
+        assert abs(_rate(notes, "dE/E/day")) < 1e-6, notes
     assert "mass fixer off" in notes
 
 

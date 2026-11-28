@@ -78,7 +78,8 @@ def _mesh():
     return jax.sharding.Mesh(np.array(jax.devices()[:N_DEV]), axis_names=("lat",))
 
 
-def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy"):
+def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy",
+                     cfg_extra=None, ps_amp: float = 10.0):
     grid = create_latlon_grid(
         n_lat=N_LAT, n_lon=N_LON, radius=constants.R_earth,
         omega=constants.Omega)
@@ -89,6 +90,7 @@ def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy"):
         use_ppm_transport=True,
         time_integrator="ssp_rk3",
         vertical_form=vertical_form,
+        **(cfg_extra or {}),
     )
     model = CGridLatLonPrimitiveEquationModel(grid, sigma, cfg)
     rng = np.random.default_rng(31337)
@@ -97,7 +99,7 @@ def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy"):
         u=jnp.asarray(eps * rng.standard_normal((N_LAT, N_LON + 1, NLEV))),
         v=jnp.asarray(eps * rng.standard_normal((N_LAT + 1, N_LON, NLEV))),
         T=jnp.asarray(300.0 + eps * rng.standard_normal((N_LAT, N_LON, NLEV))),
-        p_s=jnp.asarray(1.0e5 + 10.0 * rng.standard_normal((N_LAT, N_LON))),
+        p_s=jnp.asarray(1.0e5 + ps_amp * rng.standard_normal((N_LAT, N_LON))),
         phis=jnp.zeros((N_LAT, N_LON)),
     )
     # Pole-wall v (the state the model maintains: v == 0 at both poles), so the
@@ -121,7 +123,8 @@ def _cut_adjacent_lat_rows():
     return rows
 
 
-def _serial_and_band_tendency(use_polar_filter, form="legacy"):
+def _serial_and_band_tendency(use_polar_filter, form="legacy", cfg_extra=None,
+                              ps_amp=10.0):
     """Serial ``cgrid_latlon_pe_tendencies`` (legacy form) and the N-band shard_map
     body's tendency, gathered to global. Returns ((du,dv,dT,dps)_serial,
     (du,dv,dT,dps)_band) with dv/band-dv as full-length v-face arrays."""
@@ -133,7 +136,7 @@ def _serial_and_band_tendency(use_polar_filter, form="legacy"):
     from legoesm.parallel.shard_map_compat import shard_map
 
     mesh = _mesh()
-    model, state = _model_and_state(use_polar_filter, form)
+    model, state = _model_and_state(use_polar_filter, form, cfg_extra, ps_amp)
     grid, sigma, cfg = model.grid, model.sigma_coord, model.config
 
     du_s, dv_s, dT_s, dps_s, _ = cgrid_latlon_pe_tendencies(
@@ -216,6 +219,27 @@ def test_atm_latlon_spmd_tendency_matches_serial(use_polar_filter, form):
     np.testing.assert_allclose(
         dT_b, dT_s, rtol=1e-10, atol=1e-12,
         err_msg="dT_dt diverged from serial — a band-cut PPM or decomposition bug.")
+
+
+@pytest.mark.parametrize("pressure_surfaces", [False, True])
+def test_atm_latlon_spmd_mass_flux_T_diffusion_matches_serial(
+        pressure_surfaces):
+    """A_h > 0 with the default mass-flux T diffusion over a rough p_s
+    (+-5 kPa): the band tendency matches serial on every row, including the
+    v-faces at the band cuts (dp_face and grad ln p_s cross the cut)."""
+    extra = {"A_h": 1.0e6, "A_h_pressure_surfaces": pressure_surfaces}
+    assert CGridLatLonPrimitiveEquationConfig().A_h_T_form == "mass_flux"
+    (du_s, dv_s, dT_s, dps_s), (du_b, dv_b, dT_b, dps_b) = \
+        _serial_and_band_tendency(False, cfg_extra=extra, ps_amp=5.0e3)
+    (_, _, dT_0, _), _ = _serial_and_band_tendency(
+        False, cfg_extra={"A_h": 0.0}, ps_amp=5.0e3)
+    # non-vacuity: the diffusion contributes at the cut-adjacent rows
+    rows = sorted(_cut_adjacent_lat_rows())
+    # (T noise is 1e-3 K: the diffusion is ~1e-9 K/s, 1e3x the atol below)
+    assert np.abs(dT_s - dT_0)[rows].max() > 1e-10
+    np.testing.assert_allclose(dT_b, dT_s, rtol=1e-10, atol=1e-12)
+    for a, b in ((du_b, du_s), (dv_b, dv_s), (dps_b, dps_s)):
+        np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
 
 
 @pytest.mark.parametrize("form", ["legacy", "sb81_theta"])
