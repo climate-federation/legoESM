@@ -918,9 +918,10 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     kd = (dx["day"] >= DAY0) & (dx["day"] <= DAY1)
     assert np.array_equal(dx["day"][kd], np.arange(DAY0, DAY1 + 1))
     assert str(dx["git_sha"]) == sha_run, ("extract not from this run", str(dx["git_sha"]))
-    # same SST field as the control's extract (the stress law reads it)
-    assert np.array_equal(dx["sst"], np.load(os.path.join(os.path.dirname(os.path.realpath(ctl_run)),
-                                                          "ex_decclim9100.npz"))["sst"]), "extract SST"
+    # same SST field as the control's registered extract (the one mombud.npz was built from)
+    ex_ctl = os.path.join(os.path.dirname(os.path.realpath(ctl_run)), "ex_decclim9100.npz")
+    assert hashlib.md5(open(ex_ctl, "rb").read()).hexdigest() == "83477e24cb6ccdad1fb0c0ca0f013f53", ex_ctl
+    assert np.array_equal(dx["sst"], np.load(ex_ctl)["sst"]), "extract SST"
     for i_, d_ in zip(np.flatnonzero(kd), range(int(DAY0), int(DAY1) + 1)):     # the extract IS this run
         assert np.array_equal(dx["ps"][i_], np.load(os.path.join(run, f"checkpoint_day_{d_:04d}.npz"))["p_s"]), d_
     S["taux"] = np.asarray([_law_taux(dx, i)[0] for i in np.flatnonzero(kd)])[:, tgt]
@@ -945,7 +946,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
         assert len(f) == 1, (rd, var, f)
         x = xr.open_dataset(f[0])[var]
         x = x.sel(time=(x["time.month"] == 12) & (x["time.day"] >= 12) & (x["time.day"] <= 30))
-        assert [(t.month, t.day) for t in x["time"].values] == [(12, d) for d in range(12, 31)], (rd, var)
+        assert [(t.year, t.month, t.day) for t in x["time"].values] == [(1997, 12, d) for d in range(12, 31)], (rd, var)
         x = x.sel(lat=slice(bx[0], bx[1]))
         x = x.where((x["lon"] % 360.0 >= bx[2]) & (x["lon"] % 360.0 <= bx[3]), drop=True)
         wl = np.cos(np.deg2rad(x["lat"]))
