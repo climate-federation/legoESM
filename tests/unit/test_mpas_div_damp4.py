@@ -250,7 +250,8 @@ def test_conservative_hybrid_transport_is_selectable_and_conserves():
     assert product_rule_residual(vertical_advection_hybrid) > 1e-3   # non-vacuous
 
     # Reachable from the MPAS hybrid lane, and it changes the temperature
-    # tendency there; sigma refuses it rather than running it inert.
+    # tendency there.  Sigma takes it too (user decision 2026-11-28), on the
+    # A = 0 hybrid twin: see test_sigma_sb_is_the_hybrid_twin below.
     h = _helpers()
     mesh = h._make_mesh(level=2)
     state = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev), mesh, nlev)
@@ -262,11 +263,59 @@ def test_conservative_hybrid_transport_is_selectable_and_conserves():
 
     assert not np.array_equal(dT("upwind", coord), dT("sb", coord))
     assert MPASPrimitiveEquationConfig().vert_advection_scheme == "upwind"
-    with pytest.raises(ValueError, match="sb"):
-        s8 = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, 8), mesh, 8)
-        mpas_pe_tendencies(
-            s8, mesh, create_sigma_coordinate(8, dtype=jnp.float64),
-            base._replace(vert_advection_scheme="sb"), vertical_form="legacy")
+
+
+def test_sigma_sb_is_the_hybrid_twin():
+    """Sigma IS the hybrid coordinate with A = 0, B = sigma, so 'sb' on the
+    sigma lane (user decision 2026-11-28; refused before as 'hybrid-only')
+    runs the hybrid lane's vertical numerics on that twin: every tendency
+    (T, edge u, p_s, tracer) matches the twin's 'sb' tendency to round-off
+    (measured 1e-15 relative; upwind sigma vs its twin likewise), and T and
+    the tracer differ from sigma 'upwind'.  'ppm' stays hybrid-only."""
+    with jax.enable_x64(True):
+        from legoesm.core.field import Field
+        from legoesm.grids.vertical import create_hybrid_coordinate
+        h = _helpers()
+        mesh = h._make_mesh(level=2)
+        nlev = 8
+        st = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev),
+                                       mesh, nlev)
+        nc = st.T.data.shape[0]
+        # unequal neighbouring surface pressures: the edge-wind operator must
+        # average the mass flux, as the hybrid lane does, not sigma_dot
+        st = st._replace(p_s=st.p_s.replace(
+            data=st.p_s.data * (1.0 + 0.03 * jnp.sin(1.7 * jnp.arange(nc)))))
+        qd = (1e-3 * jnp.exp(-jnp.arange(nlev)[None, ::-1] / 3.0)
+              * (1.0 + 0.1 * jnp.cos(jnp.arange(nc))[:, None]))
+        st = st._replace(tracers={"q_v": Field(data=qd, name="q_v",
+                                               dims=("nCells", "nlev"),
+                                               units="kg/kg")})
+        sig = create_sigma_coordinate(nlev, dtype=jnp.float64)
+        # hybrid_from_sigma's A = 0, B = sigma table, built independently
+        twin = create_hybrid_coordinate(nlev, np.zeros(nlev + 1),
+                                        np.asarray(sig.sigma_half),
+                                        dtype=jnp.float64)
+        base = MPASPrimitiveEquationConfig(nu_del2=1.0e5)
+
+        def tend(crd, scheme):
+            t = mpas_pe_tendencies(st, mesh, crd,
+                                   base._replace(vert_advection_scheme=scheme),
+                                   vertical_form="legacy")
+            return {"T": t.dT_dt.data, "u": t.du_dt.data, "ps": t.dp_s_dt.data,
+                    "q": t.tracer_tendencies["q_v"].data}
+
+        s_sb, h_sb, s_up = tend(sig, "sb"), tend(twin, "sb"), tend(sig, "upwind")
+        for k in s_sb:
+            ref = np.asarray(h_sb[k])
+            np.testing.assert_allclose(np.asarray(s_sb[k]), ref, rtol=0,
+                                       atol=1e-12 * np.abs(ref).max())
+        for k in ("T", "q"):
+            assert np.abs(np.asarray(s_sb[k] - s_up[k])).max() > 1e-3 * np.abs(
+                np.asarray(s_up[k])).max(), k
+        with pytest.raises(ValueError, match="ppm"):
+            mpas_pe_tendencies(st, mesh, sig,
+                               base._replace(vert_advection_scheme="ppm"),
+                               vertical_form="legacy", dt=60.0)
 
 
 def test_production_deck_selects_both_levers_and_no_other_deck_does():

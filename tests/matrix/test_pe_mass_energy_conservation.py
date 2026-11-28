@@ -289,3 +289,25 @@ def test_duo_energy_step_zero(M, jw_latlon_energy):
                           **M._duo_vertical_kw("hybrid", M.DEFAULT_NLEV))
     e = M._duo_pe_energy_fn(duo)(duo.state)
     assert 0.990 < e / jw_latlon_energy < 0.999
+
+
+def test_ico_sigma_jw_energy_with_sb(M, tmp_path, monkeypatch):
+    """Ico SIGMA rows run the conservative Simmons-Burridge vertical T
+    transport (user decision 2026-11-28: sigma = hybrid with A = 0; the model
+    refused 'sb' on sigma before).  JW baroclinic wave, ico4, 1 d, x64, no
+    fixer: energy flux measured -0.0016 W/m^2 with 'sb' vs +0.28 W/m^2 with
+    the former first-order upwind (ico5 2 d: +0.30), mass at roundoff.
+    Reverting either the model wiring (raises) or the row setting (upwind
+    gain) fails this."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+        MPASPrimitiveEquationModel)
+    configs = _capture_configs(monkeypatch, MPASPrimitiveEquationModel)
+    tc = M.TestCase("hydrostatic", "baroclinic", "icosahedral", "ico4",
+                    "sigma", 10, 2, {})
+    status, _, notes = M.run_baroclinic(tc, tmp_path, 1.0)
+    assert status == "PASS", notes
+    assert configs and all(c.vert_advection_scheme == "sb" for c in configs)
+    assert abs(_rate(notes, "dM/M/day")) < 1e-12, notes
+    m = re.search(r"\(([-+0-9.e]+) W/m\^2\)", notes)
+    assert m, notes
+    assert abs(float(m.group(1))) < 0.02, notes
