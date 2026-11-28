@@ -12941,7 +12941,7 @@ class ModelDriver:
         """``momdiag_day_NNNN.npz``: the duo column model's momentum-budget
         window means since the last checkpoint (``--momentum-budget-diag``;
         no-op otherwise).  ``n_steps`` is in the file: a window shortened
-        by a restart is written as such, never padded.  ``wap`` is the
+        by a restart is written as such, never padded.  ``dpdt_lagrangian`` is the
         Lagrangian-surface pressure tendency (V.grad(p) not included), not
         the full omega.  A window ending off a whole day (a fractional final
         checkpoint) is named by its absolute step so it never overwrites

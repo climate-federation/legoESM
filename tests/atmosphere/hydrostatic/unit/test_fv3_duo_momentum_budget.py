@@ -127,7 +127,7 @@ def test_column_budget_closes_and_the_run_is_unchanged(cols):
         want = (np.asarray(x1) - x0) / (2 * DT)
         np.testing.assert_allclose(tot, want, rtol=0,
                                    atol=1e-12 * np.abs(want).max(), err_msg=c)
-    for k in ("du_lag", "du_remap", "du_phys", "dv_phys", "wap"):
+    for k in ("du_lag", "du_remap", "du_phys", "dv_phys", "dpdt_lagrangian"):
         assert np.abs(m[k]).max() > 0.0, k
     rows = m["momentum_rows"]
     np.testing.assert_allclose(rows[:, :, 0].sum(axis=1), m["du_phys_ret"],
@@ -253,7 +253,7 @@ def _driver_runs(tmp_path, DycoreConfig, ExperimentConfig, GridConfig,
     z = np.load(files[0])
     assert int(z["n_steps"]) == 144          # 1 day at 600 s
     assert z["momentum_rows"].shape == (6 * N * N, 7, 2, KM)
-    assert z["wap"].shape == (6 * N * N, KM)
+    assert z["dpdt_lagrangian"].shape == (6 * N * N, KM)
     # a run ending between checkpoints writes its trailing window with the
     # final checkpoint (1.5 days: day 1, then 72 steps to day 1.5, its own file)
     run(tmp_path / "tail", True, days=1.5)

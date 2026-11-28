@@ -684,8 +684,9 @@ class FV3DuoColumnModel:
         (the remap = vertical advection), ``du_phys``/``dv_phys`` (the
         applied physics increment), ``du_phys_ret``/``dv_phys_ret`` (the
         tendency physics returned), ``momentum_rows`` (ncol, N_LEDGER, 2,
-        nlev) per-process unscaled rates [m/s^2], ``wap`` [Pa/s] on the
-        Eulerian full levels, ``p_s`` [Pa]."""
+        nlev) per-process unscaled rates [m/s^2], ``dpdt_lagrangian``
+        [Pa/s] on the Eulerian full levels (pressure tendency of the
+        Lagrangian layers, no V.grad(p): not omega), ``p_s`` [Pa]."""
         if self._mom_sum is None:
             return None
         n = self._mom_n
@@ -774,7 +775,7 @@ class FV3DuoColumnModel:
             "du_phys": rate(out_cols.u, dyn_end.u),
             "dv_phys": rate(out_cols.v, dyn_end.v),
             "du_phys_ret": d(tend.du_dt), "dv_phys_ret": d(tend.dv_dt),
-            "wap": jnp.reshape(jnp.asarray(bundle["omga"])[:, ci, ci],
+            "dpdt_lagrangian": jnp.reshape(jnp.asarray(bundle["omga"])[:, ci, ci],
                                (self.mesh.nCells, self.km)),
             # the window-mean surface pressure the layer weights are taken on
             "p_s": d(dyn_end.p_s.data),
