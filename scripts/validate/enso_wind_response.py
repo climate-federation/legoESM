@@ -826,16 +826,16 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     sha_run = str(ck0["_git_sha"])
     sha_ctl = str(np.load(os.path.join(ctl_run, f"checkpoint_day_{int(DAY0):04d}.npz"))["_git_sha"])
     print(f"# (0) commits: run {sha_run} control {sha_ctl}")
-    # the registered control is the normal-December arm the pinned mombud.npz was made from
+    # the registered control: the CPU normal-December arm, matched pair of this run (amendment 4)
     assert os.path.realpath(ctl_run) == os.path.realpath(
-        "/burg/glab/users/pg2328/enso_logs/dec97/run_decclim9100"), f"unregistered control {ctl_run}"
+        "/burg/glab/users/pg2328/enso_logs/dec97/omcmt/cpu30_ctl"), f"unregistered control {ctl_run}"
     assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
     for d in [335] + list(range(int(DAY0) - 1, int(DAY1) + 1)):     # every checkpoint read
         assert str(np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_run, d
     for y in ref:                                   # 00 UTC Dec 12-31, every ERA5 term the probe reads
         for k in ("I_pgf", "I_cor", "I_hadv", "I_vadv_own", "top_own"):
             assert M[f"{y}_{k}"].shape == (20, tgt_lat.size), (y, k, M[f"{y}_{k}"].shape)
-    for d in (335, int(DAY1)):                      # the control checkpoints gate (1) compares against
+    for d in range(335, int(DAY1) + 1):             # the control checkpoints gate (1) compares against
         assert str(np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_ctl, d
     # the momdiag sidecars carry no commit: they are accepted only from the run directory whose
     # every checkpoint passed above, each with its own day / dt / process order (asserted below)
@@ -848,8 +848,14 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     diff = sorted(k for k in set(ca) | set(cb) if ca.get(k, "<absent>") != cb.get(k, "<absent>"))
     print(f"# (0) resolved-config rows that differ: {diff}")
     assert set(diff) <= {"output.momentum_budget_diag", "output.output_dir"}, "GATE (0) FAIL: config"
-    # ---- (1) replaced (vote 2026-11-28): the GPU rerun is not bitwise; it is scored ALONE, and the
-    # statistical gate (1s) below checks it reproduces the control's normal-December climate
+    # ---- (1) prognostics bitwise vs the CPU control on every checkpoint (the matched pair)
+    for d in range(335, int(DAY1) + 1):
+        a_ = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
+        b_ = np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))
+        same = all(a_[k].dtype == b_[k].dtype and a_[k].tobytes() == b_[k].tobytes()
+                   for k in ("u", "T", "p_s", "trc_q_v", "state_u", "state_v", "state_pt", "state_delp"))
+        assert same, f"GATE (1) FAIL: day {d} prognostics differ from the control"
+    print(f"# (1) prognostics bitwise == control on every checkpoint day 335..{int(DAY1)}: True")
     # ---- daily terms
     rec = {k: [] for k in ("lag", "remap", "phys", "ret", "rows", "F850", "tend", "rowerr", "colint")}
     for d in _MB2_FILES:
@@ -919,7 +925,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     assert np.array_equal(dx["day"][kd], np.arange(DAY0, DAY1 + 1))
     assert str(dx["git_sha"]) == sha_run, ("extract not from this run", str(dx["git_sha"]))
     # same SST field as the control's registered extract (the one mombud.npz was built from)
-    ex_ctl = os.path.join(os.path.dirname(os.path.realpath(ctl_run)), "ex_decclim9100.npz")
+    ex_ctl = "/burg/glab/users/pg2328/enso_logs/dec97/ex_decclim9100.npz"
     assert hashlib.md5(open(ex_ctl, "rb").read()).hexdigest() == "83477e24cb6ccdad1fb0c0ca0f013f53", ex_ctl
     assert np.array_equal(dx["sst"], np.load(ex_ctl)["sst"]), "extract SST"
     for i_, d_ in zip(np.flatnonzero(kd), range(int(DAY0), int(DAY1) + 1)):     # the extract IS this run
@@ -931,39 +937,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     S["I_tend"] = np.broadcast_to((S["I_u"][-1] - S["I_u"][0]) / ((DAY1 - DAY0) * 86400.0)
                                   * 15000.0 / g0, S["I_u"].shape)
     S["top"] = S["I_tend"] - (S["I_pgf"] + S["I_cor"] + S["I_hadv"] + S["I_vadv"] + S["taux"])
-    # ---- (1s) statistical gate, 145-200E 5S-5N (pre-registered box): daily paired differences
-    # diag - control, lag-1 autocorrelation-adjusted SE; |mean| <= 2 SE for every quantity, else no verdict
-    import xarray as xr
-    # stencils above ground in BOTH runs (control's mombud mask and this run's own)
+    # stencils above ground in this run too (mombud's ok mask is from the GPU control)
     ok = ok & np.array([(rm["ps"][:, op[0]] >= 1.0e5).all() for op in ops])
-    print(f"# targets kept, both runs above ground: {ok.sum()}/{ok.size}")
-    bx = _MB_BOXES["w145_200"]
-    m1 = ok & (tgt_lat >= bx[0]) & (tgt_lat <= bx[1]) & (tgt_lon >= bx[2]) & (tgt_lon <= bx[3])
-    b1 = lambda a: (a[:, m1] * tgt_area[m1]).sum(-1) / tgt_area[m1].sum()  # noqa: E731
-
-    def _cmor_box(rd, var):
-        f = sorted(glob.glob(os.path.join(rd, "cmor", "day", f"{var}_day_*.nc")))
-        assert len(f) == 1, (rd, var, f)
-        x = xr.open_dataset(f[0])[var]
-        x = x.sel(time=(x["time.month"] == 12) & (x["time.day"] >= 12) & (x["time.day"] <= 30))
-        assert [(t.year, t.month, t.day) for t in x["time"].values] == [(1997, 12, d) for d in range(12, 31)], (rd, var)
-        x = x.sel(lat=slice(bx[0], bx[1]))
-        x = x.where((x["lon"] % 360.0 >= bx[2]) & (x["lon"] % 360.0 <= bx[3]), drop=True)
-        wl = np.cos(np.deg2rad(x["lat"]))
-        return np.asarray(x.weighted(wl).mean(("lat", "lon")))
-
-    g1 = {}
-    for k in ("I_u", "taux", "top"):          # 00Z Dec 12..30 snapshots, the CMOR days' span
-        g1[k] = (b1(S[k]) - b1(M[f"Y_{k}"]))[:-1]
-    for v in ("psl", "pr"):
-        g1[v] = _cmor_box(run, v) - _cmor_box(ctl_run, v)
-    ok1 = True
-    for k, dser in g1.items():
-        mu, se = _se_neff(dser)[:2]
-        p1 = bool(np.isfinite([mu, se]).all() and abs(mu) <= 2.0 * se)
-        ok1 &= p1
-        print(f"# (1s) {k}: diag - control mean {mu:.4g} +- {se:.4g} (n={dser.size}) -> {'PASS' if p1 else 'FAIL'}")
-    assert ok1, "GATE (1s) FAIL: the diagnostic run does not reproduce the control's December"
+    print(f"# targets kept, above ground in both: {ok.sum()}/{ok.size}")
     # ---- box statistics
     rows_out = {"I_lag": r["lag"], "I_remap": r["remap"], "I_phys": r["phys"], "I_tend": r["tend"]}
     for i, nm in enumerate(P):
