@@ -220,6 +220,12 @@ class HydrostaticTendencies(NamedTuple):
     # layer, heating discarded as in CAM): the energy budget's explicit sink.
     # Set by the radiation bridge only; None otherwise.  Appended LAST.
     rad_absorbed_above_top: Field | None = None
+    # Per-level wind tendency of each physics process [m/s^2], data shape
+    # (ncol, N_LEDGER, 2, nlev): rows ``process_ledger.LEDGER_PROCESSES``
+    # (physics rows only), components (du, dv).  UNSCALED rates, as the
+    # cache keeps them under a physics cadence.  ``make_physics(
+    # momentum_rows=True)`` only; None = off.  Appended LAST.
+    momentum_rows: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
