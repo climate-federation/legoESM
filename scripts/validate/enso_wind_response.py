@@ -829,8 +829,10 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     # the registered control: the CPU normal-December arm, matched pair of this run (amendment 4)
     assert os.path.realpath(ctl_run) == os.path.realpath(
         "/burg/glab/users/pg2328/enso_logs/dec97/omcmt/cpu30_ctl"), f"unregistered control {ctl_run}"
+    assert os.path.realpath(run) == os.path.realpath(
+        "/burg/glab/users/pg2328/enso_logs/dec97/omcmt/cpu30_diag"), f"unregistered diagnostic arm {run}"
     assert sha_run.startswith("438f18a8e1") and sha_ctl.startswith("b58586c9f8"), "GATE (0) FAIL: commits"
-    for d in [335] + list(range(int(DAY0) - 1, int(DAY1) + 1)):     # every checkpoint read
+    for d in range(335, int(DAY1) + 1):     # every checkpoint read, incl. every gate (1) day
         assert str(np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["_git_sha"]) == sha_run, d
     for y in ref:                                   # 00 UTC Dec 12-31, every ERA5 term the probe reads
         for k in ("I_pgf", "I_cor", "I_hadv", "I_vadv_own", "top_own"):
@@ -848,10 +850,13 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     diff = sorted(k for k in set(ca) | set(cb) if ca.get(k, "<absent>") != cb.get(k, "<absent>"))
     print(f"# (0) resolved-config rows that differ: {diff}")
     assert set(diff) <= {"output.momentum_budget_diag", "output.output_dir"}, "GATE (0) FAIL: config"
+    assert ca.get("output.momentum_budget_diag") is True and cb.get("output.momentum_budget_diag", False) is False, \
+        "GATE (0) FAIL: flag must be on in the run and off in the control"
     # ---- (1) prognostics bitwise vs the CPU control on every checkpoint (the matched pair)
     for d in range(335, int(DAY1) + 1):
         a_ = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
         b_ = np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))
+        assert float(a_["day"]) == d and float(b_["day"]) == d and int(a_["step"]) == int(b_["step"]), d
         same = all(a_[k].dtype == b_[k].dtype and a_[k].tobytes() == b_[k].tobytes()
                    for k in ("u", "T", "p_s", "trc_q_v", "state_u", "state_v", "state_pt", "state_delp"))
         assert same, f"GATE (1) FAIL: day {d} prognostics differ from the control"
