@@ -3525,6 +3525,39 @@ def _sw_state_run_precision(state):
     return jax.tree.map(_up, state)
 
 
+def _latlon_sw_config(n_lat: int, test_num: int):
+    """Lat-lon C-grid SW lane config.
+
+    Modons run 4x weaker del-4 (36 h checkerboard e-fold vs the 9 h default):
+    at the pole-CFL dt (~13.7 s) the 100-day run is ~630k steps, and the
+    accumulated explicit+PPM dissipation weakens the vortices enough to
+    visibly lag and smear them vs the ico/spectral panels.  The Williamson
+    cases (<=15 d, forced/steady) keep the 9 h default.
+
+    NO mass fixer (user directive 2026-11-28: limit fixers, be conservative by
+    construction): the flux-form continuity equation telescopes, so without
+    it mass drifts only by SSP-RK3 stage-combination roundoff, measured
+    1.8e-13 (W5) / 2.0e-13 (W6) / 3.3e-13 (modons) per day at 72x144 fp64
+    (pinned <= 1e-12/day by tests/matrix/test_sw_mass_energy_conservation.py).
+    Default vorticity / KE forms: the energy-neutral pair."""
+    from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
+        CGridLatLonShallowWaterConfig)
+    return CGridLatLonShallowWaterConfig(
+        nu_del4=_biharmonic_visc_latlon(
+            n_lat, efold_hours=36.0 if test_num == 8 else 9.0),
+        fix_mass=False,
+    )
+
+
+def _ico_sw_config(mesh):
+    """MPAS ico SW lane config.  NO mass fixer (user directive 2026-11-28):
+    the TRiSK thickness-flux divergence telescopes; without the fixer mass
+    changes by 0 / 1.6e-16 over a day at ico5 fp64."""
+    from legoesm.atmosphere.dynamics.gcm.shallow_water_mpas import (
+        MPASShallowWaterConfig)
+    return MPASShallowWaterConfig(nu_del4=_hyperdiff_ico(mesh), fix_mass=False)
+
+
 def _latlon_sw_initial_state(grid, test_num: int):
     """Lat-lon C-grid SW initial state for the matrix lanes, at run precision
     (see :func:`_sw_state_run_precision`)."""
@@ -3708,17 +3741,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         # rows are stability-capped inside the model
         # (``nu_del4_cfl_frac`` row profile), so no dx_pole clamp is
         # needed here.
-        config = CGridLatLonShallowWaterConfig(
-            # Modons run 4x weaker del-4 (36 h checkerboard e-fold vs
-            # the 9 h default): at the pole-CFL dt (~13.7 s) the 100-day
-            # run is ~630k steps, and the accumulated explicit+PPM
-            # dissipation weakens the vortices enough to visibly lag
-            # and smear them vs the ico/spectral panels.  The Williamson
-            # cases (<=15 d, forced/steady) keep the 9 h default.
-            nu_del4=_biharmonic_visc_latlon(
-                n_lat, efold_hours=36.0 if test_num == 8 else 9.0),
-            anchor_mass_to_initial=True,
-        )
+        config = _latlon_sw_config(n_lat, test_num)
         model = CGridLatLonShallowWaterModel(grid, config, dt=dt)
         state = _latlon_sw_initial_state(grid, test_num)
 
@@ -3780,9 +3803,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         mesh = (create_voronoi_mesh(level, omega=0.0) if test_num == 8
                 else create_voronoi_mesh(level))
         dt = 300.0
-        config = MPASShallowWaterConfig(
-            nu_del4=_hyperdiff_ico(mesh), anchor_mass_to_initial=True,
-        )
+        config = _ico_sw_config(mesh)
         model = MPASShallowWaterModel(mesh, config)
         state = _ico_sw_initial_state(mesh, test_num)
         grid = mesh  # for consistent naming
@@ -4010,7 +4031,8 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         norms = compute_error_norms_cgrid(state, exact, grid)
         notes = f"L2={norms['l2']:.2e}, Linf={norms['linf']:.2e}"
     elif test_num == 2 and tc.grid_type == "icosahedral":
-        norms = compute_error_norms_mpas(state.h.data, init_fns[2](mesh).h.data, mesh)
+        norms = compute_error_norms_mpas(
+            state.h.data, _ico_sw_initial_state(mesh, 2).h.data, mesh)
         notes = f"L2={norms['l2']:.2e}, Linf={norms['linf']:.2e}"
     elif test_num == 2 and tc.grid_type == "spectral":
         # iter-116 (codex iter-114 HIGH-5): pre-iter-116, the

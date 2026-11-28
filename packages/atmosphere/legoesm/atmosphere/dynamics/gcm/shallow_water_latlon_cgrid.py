@@ -116,6 +116,25 @@ class CGridLatLonShallowWaterConfig(NamedTuple):
     # Numerics safety cap fraction for the del-4 diffusive CFL (SSP-RK3
     # real-axis stability ~ 2.5; 0.25 gives 10x margin).  Not a tunable.
     nu_del4_cfl_frac: float = 0.25
+    # Vorticity (PV-flux) term of the vector-invariant momentum equation.
+    # "energy" (default, user-approved 2026-11-28): the Sadourny (1975) /
+    # Arakawa-Lamb energy-neutral vertex-PV flux on the face mass transports
+    # (``primitive_eq_generic.latlon_energy_vorticity_flux``, the hydrostatic
+    # as83 core's term) -- zero kinetic-energy work for any state.
+    # "absolute_vorticity": the former ``absolute_vorticity_coriolis``
+    # product-of-averages form (not energy-neutral: the inviscid centred
+    # core lost 0.54 %/day of KE+APE on the colliding modons through it).
+    vorticity_form: str = "energy"
+    # Kinetic energy in the Bernoulli function.  "trisk" (default with the
+    # energy vorticity form): K_c = sum_f A_f u_f^2 / (4 A_c)
+    # (``latlon_trisk_kinetic_energy`` on the operators' summation-by-parts
+    # face weights), the KE whose gradient work cancels the centred mass
+    # flux's KE source -> with vorticity_form="energy" the inviscid centred
+    # core conserves sum_f A_f hbar_f u_f^2/2 + sum_c A_c g h^2/2 to the
+    # time-truncation level.  "cell": the former |face-mean wind|^2/2
+    # (``latlon_cell_ke``, pole rows extrapolated) -- leaves a spatial
+    # energy residual (~3.5e-5 of KE+APE per day on the colliding modons).
+    kinetic_energy_form: str = "trisk"
 
 
 # ==============================================================================
