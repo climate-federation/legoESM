@@ -827,7 +827,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         print(f"# (1) checkpoint day {d} prognostics bitwise == control: {same}")
         assert same, "GATE (1) FAIL: the diagnostic run is not the control"
     # ---- daily terms
-    rec = {k: [] for k in ("lag", "remap", "phys", "ret", "rows", "F850", "tend", "rowerr")}
+    rec = {k: [] for k in ("lag", "remap", "phys", "ret", "rows", "F850", "tend", "rowerr", "colint")}
     for d in _MB2_FILES:
         z = np.load(os.path.join(run, f"momdiag_day_{d:04d}.npz"))
         assert int(z["n_steps"]) == 288, (d, int(z["n_steps"]))
@@ -843,6 +843,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         rec["ret"].append(lay(z["du_phys_ret"]))
         rec["rows"].append(np.stack([lay(rows[:, i]) for i in range(len(P))], 1))
         rec["F850"].append(np.stack([-abv(rows[:, i]) for i in range(len(P))], 1))
+        rec["colint"].append(np.stack([_band_int(rows[:, i], ph, 0.0, 2.0e5, g0)
+                                       for i in range(len(P))], 1))
         u0 = np.load(os.path.join(run, f"checkpoint_day_{d - 1:04d}.npz"))["u"]
         u1 = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))["u"]
         rec["tend"].append(lay((u1 - u0) / 86400.0))
@@ -859,6 +861,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     tgt = np.flatnonzero((lat_all >= b[0]) & (lat_all <= b[1]) & (lon_all >= b[2]) & (lon_all <= b[3]))
     assert np.allclose(lat_all[tgt], tgt_lat) and np.allclose(lon_all[tgt], tgt_lon), "target mismatch"
     # ---- (3) omega gate on the SAME checkpoint states: model omga vs bottom-up continuity
+    # (reported, never fatal: the budget does not use omega)
     E0 = np.load(os.path.join(era5_dir, f"era5_dec{ref[0]}_plev00.npz"))
     plev = E0["level"]
     ctx = {}
@@ -879,6 +882,9 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     for j, pl in ((0, 850), (1, 925)):
         a_ = S["omega"][:, j].ravel()
         o_ = om_m[:, :, j].ravel()
+        if not (np.isfinite(a_).all() and np.isfinite(o_).all() and o_.std() > 0 and a_.std() > 0):
+            print(f"# (3) omega{pl}: FAIL (non-finite or constant field)")
+            continue
         c_, s_ = float(np.corrcoef(a_, o_)[0, 1]), float(np.polyfit(o_, a_, 1)[0])
         tag = (" -> " + ("PASS" if (c_ >= 0.8 and 0.75 <= s_ <= 1.25) else "FAIL")) if pl == 850 else ""
         print(f"# (3) omega{pl} continuity vs model omga, same states, n={a_.size}: corr {c_:.3f} slope {s_:.3f}{tag}")
@@ -888,46 +894,55 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         if np.abs(r["rows"][:, :, i]).max() > 0 or np.abs(r["F850"][:, :, i]).max() > 0:
             rows_out[f"I_{nm}"] = r["rows"][:, :, i]
             rows_out[f"F850_{nm}"] = r["F850"][:, :, i]
+            rows_out[f"COL_{nm}"] = r["colint"][:, :, i]     # whole column: 0 for a pure flux divergence
     rows_out["F850_mix"] = r["F850"][:, :, P.index("turbulence")] + r["F850"][:, :, P.index("convection")]
+    rows_out["I_dyn"] = r["lag"] + r["remap"]
     rows_out["closure"] = r["lag"] + r["remap"] + r["phys"] - r["tend"]
-    print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
-    print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
-    res = {}
-    for bn, box in _MB_BOXES.items():
+    era = {"I_remap": "I_vadv_own", "F850_mix": "top_own"}
+    era_sum = {"I_dyn": ("I_pgf", "I_cor", "I_hadv", "I_vadv_own")}   # post-hoc, not pre-registered
+    boxes = {}
+    for bn, box in _MB_BOXES.items():                # pass 1: every gate, every box, before any number
         m = ok & (tgt_lat >= box[0]) & (tgt_lat <= box[1]) & (tgt_lon >= box[2]) & (tgt_lon <= box[3])
         w = tgt_area[m]
-        bm = lambda a: (a[:, tgt][:, m] * w).sum(-1) / w.sum()  # noqa: E731
-        bE = lambda a: (a[:, m] * w).sum(-1) / w.sum()  # noqa: E731
-        # gate (2) BEFORE any number: each day's box-mean closure within 5% of that day's
-        # largest box-mean term
+        bm = (lambda m, w: lambda a: (a[:, tgt][:, m] * w).sum(-1) / w.sum())(m, w)
+        bE = (lambda m, w: lambda a: (a[:, m] * w).sum(-1) / w.sum())(m, w)
         dterm = np.abs(np.stack([bm(rows_out[k]) for k in ("I_lag", "I_remap", "I_phys", "I_tend")])).max(0)
         dclo = np.abs(bm(rows_out["closure"]))
-        worst = float((dclo / dterm).max())
-        print(f"## box {bn} {box}: {m.sum()} targets; (2) worst daily closure / largest term {worst:.4f} "
+        worst = float((dclo / np.maximum(dterm, 1e-30)).max())
+        print(f"# (2) {bn}: {m.sum()} targets, worst daily closure / largest term {worst:.4f} "
               f"-> {'PASS' if worst <= 0.05 else 'FAIL'}")
         assert worst <= 0.05, f"GATE (2) FAIL in {bn}"
-        era = {"I_remap": "I_vadv_own", "F850_mix": "top_own"}
-        for rn, arr in rows_out.items():
-            my, sy, _ = _se_neff(bm(arr))
+        stats = {rn: _se_neff(bm(arr))[:2] for rn, arr in rows_out.items()}
+        assert all(np.isfinite(v).all() for v in stats.values()), (bn, stats)
+        boxes[bn] = (bm, bE, stats)
+    print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
+    print("# columns: model +- SE(daily N_eff) | ERA5 clim +- SE | model - ERA5 +- SE (ERA5 only where defined)")
+    print("# ERA5: 00 UTC snapshots, own omega; its residual includes analysis increments (caveat)")
+    res = {}
+    for bn, (bm, bE, stats) in boxes.items():        # pass 2: numbers
+        print(f"## box {bn} {_MB_BOXES[bn]}")
+        for rn in rows_out:
+            my, sy = stats[rn]
             line = f"  {rn:18s} {my:9.4f} +- {sy:7.4f}"
-            if rn in era:
-                ym = np.array([bE(M[f"{y}_{era[rn]}"]).mean() for y in ref])
+            keys = (era[rn],) if rn in era else era_sum.get(rn)
+            if keys:
+                ym = np.array([sum(bE(M[f"{y}_{k}"]).mean() for k in keys) for y in ref])
                 mc, sc = ym.mean(), ym.std(ddof=1) / np.sqrt(ym.size)
                 dd, sd = my - mc, np.hypot(sy, sc)
-                assert np.isfinite([my, sy, mc, sc]).all(), (bn, rn, my, sy, mc, sc)
+                assert np.isfinite([mc, sc]).all(), (bn, rn, mc, sc)
                 line += f" | {mc:9.4f} +- {sc:7.4f} | {dd:9.4f} +- {sd:7.4f}"
-                if bn == "w145_200":          # the pre-registered box only
+                if bn == "w145_200" and rn in era:          # the pre-registered rule only
                     ok_ = dd <= -0.015 and abs(dd) / sd >= 2
                     line += f"  [{'CONFIRMED' if ok_ else 'not confirmed'}]"
                     res[rn] = (dd, sd, ok_)
+                elif rn in era_sum:
+                    line += "  [post-hoc]"
             print(line)
-        # reported, not ruled: physics layer integral vs the stress + the flux through 850 hPa
-        print(f"  I_phys {bm(r['phys']).mean():9.4f} vs law taux (00Z, mombud) + F850_mix "
-              f"{bE(M['Y_taux']).mean() + bm(rows_out['F850_mix']).mean():9.4f}")
-        # the old snapshot instrument on the same run: pgf + cor + hadv vs the direct Lagrangian term
+        print(f"  I_phys {stats['I_phys'][0]:9.4f} vs law taux (00Z, mombud) + F850_mix "
+              f"{bE(M['Y_taux']).mean() + stats['F850_mix'][0]:9.4f}")
         old = np.asarray([bE(np.asarray(_layer_mean(S[t_], np.asarray(_MB_LEV))) * 15000.0 / g0)
                           for t_ in ("pgf", "cor", "hadv")])
-        print(f"  snapshot pgf+cor+hadv (00Z, this run) {old.sum(0).mean():9.4f} vs I_lag {bm(r['lag']).mean():9.4f}")
+        print(f"  snapshot pgf+cor+hadv (00Z, this run) {old.sum(0).mean():9.4f} vs I_lag {stats['I_lag'][0]:9.4f}")
     conf = [k for k, v in res.items() if v[2]]
     if conf:
         print(f"# VERDICT (145-200E): CONFIRMED {conf}")
