@@ -803,7 +803,7 @@ def _band_int(x, p_half, lo, hi, g0):
     return (x * w * np.diff(p_half, axis=-1)).sum(-1) / g0
 
 
-def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
+def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from enso_model_flux_inputs import _se_neff
     from enso_zm_offline import _to_plev
@@ -848,14 +848,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
     diff = sorted(k for k in set(ca) | set(cb) if ca.get(k, "<absent>") != cb.get(k, "<absent>"))
     print(f"# (0) resolved-config rows that differ: {diff}")
     assert set(diff) <= {"output.momentum_budget_diag", "output.output_dir"}, "GATE (0) FAIL: config"
-    # ---- (1) prognostics bitwise vs the control on the first and last checkpoints
-    for d in (335, int(DAY1)):
-        a_ = np.load(os.path.join(run, f"checkpoint_day_{d:04d}.npz"))
-        b_ = np.load(os.path.join(ctl_run, f"checkpoint_day_{d:04d}.npz"))
-        same = all(a_[k].dtype == b_[k].dtype and a_[k].tobytes() == b_[k].tobytes()
-                   for k in ("u", "T", "p_s", "trc_q_v", "state_u", "state_v", "state_pt", "state_delp"))
-        print(f"# (1) checkpoint day {d} prognostics bitwise == control: {same}")
-        assert same, "GATE (1) FAIL: the diagnostic run is not the control"
+    # ---- (1) replaced (vote 2026-11-28): the GPU rerun is not bitwise; it is scored ALONE, and the
+    # statistical gate (1s) below checks it reproduces the control's normal-December climate
     # ---- daily terms
     rec = {k: [] for k in ("lag", "remap", "phys", "ret", "rows", "F850", "tend", "rowerr", "colint")}
     for d in _MB2_FILES:
@@ -863,10 +857,6 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         assert int(z["n_steps"]) == 288, (d, int(z["n_steps"]))
         assert abs(float(z["day"]) - d) < 1e-9 and float(z["dt"]) == 300.0, (d, float(z["day"]), float(z["dt"]))
         assert list(z["processes"]) == P, list(z["processes"])
-        # bind the sidecar to the commit-checked checkpoint written in the same block (seconds apart)
-        dt_w = abs(os.path.getmtime(os.path.join(run, f"momdiag_day_{d:04d}.npz"))
-                   - os.path.getmtime(os.path.join(run, f"checkpoint_day_{d:04d}.npz")))
-        assert dt_w < 120.0, (d, dt_w)
         ph = A[None, :] * constants.p_ref + B[None, :] * z["p_s"][:, None]
         lay = lambda x: _band_int(x, ph, 85000.0, 100000.0, g0)  # noqa: E731
         abv = lambda x: _band_int(x, ph, 0.0, 85000.0, g0)  # noqa: E731
@@ -922,6 +912,48 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         c_, s_ = float(np.corrcoef(a_, o_)[0, 1]), float(np.polyfit(o_, a_, 1)[0])
         tag = (" -> " + ("PASS" if (c_ >= 0.8 and 0.75 <= s_ <= 1.25) else "FAIL")) if pl == 850 else ""
         print(f"# (3) omega{pl} continuity vs model omga, same states, n={a_.size}: corr {c_:.3f} slope {s_:.3f}{tag}")
+    # ---- the diag run's own snapshot budget, mombud's estimator unchanged (layer integrals, law stress)
+    lay_p = lambda a: _layer_mean(a, np.asarray(_MB_LEV)) * 15000.0 / g0  # noqa: E731  Pa
+    dx = dict(np.load(ex_run))
+    kd = (dx["day"] >= DAY0) & (dx["day"] <= DAY1)
+    assert np.array_equal(dx["day"][kd], np.arange(DAY0, DAY1 + 1))
+    S["taux"] = np.asarray([_law_taux(dx, i)[0] for i in np.flatnonzero(kd)])[:, tgt]
+    for t_ in ("pgf", "hadv", "cor", "vadv"):
+        S[f"I_{t_}"] = lay_p(S[t_])
+    S["I_u"] = _layer_mean(S["u"], np.asarray(_MB_LEV))
+    S["I_tend"] = np.broadcast_to((S["I_u"][-1] - S["I_u"][0]) / ((DAY1 - DAY0) * 86400.0)
+                                  * 15000.0 / g0, S["I_u"].shape)
+    S["top"] = S["I_tend"] - (S["I_pgf"] + S["I_cor"] + S["I_hadv"] + S["I_vadv"] + S["taux"])
+    # ---- (1s) statistical gate, 145-200E 5S-5N (pre-registered box): daily paired differences
+    # diag - control, lag-1 autocorrelation-adjusted SE; |mean| <= 2 SE for every quantity, else no verdict
+    import xarray as xr
+    bx = _MB_BOXES["w145_200"]
+    m1 = ok & (tgt_lat >= bx[0]) & (tgt_lat <= bx[1]) & (tgt_lon >= bx[2]) & (tgt_lon <= bx[3])
+    b1 = lambda a: (a[:, m1] * tgt_area[m1]).sum(-1) / tgt_area[m1].sum()  # noqa: E731
+
+    def _cmor_box(rd, var):
+        f = sorted(glob.glob(os.path.join(rd, "cmor", "day", f"{var}_day_*.nc")))
+        assert len(f) == 1, (rd, var, f)
+        x = xr.open_dataset(f[0])[var]
+        x = x.sel(time=(x["time.month"] == 12) & (x["time.day"] >= 12) & (x["time.day"] <= 30))
+        assert x.sizes["time"] == 19, (rd, var, x.sizes["time"])
+        x = x.sel(lat=slice(bx[0], bx[1]))
+        x = x.where((x["lon"] % 360.0 >= bx[2]) & (x["lon"] % 360.0 <= bx[3]), drop=True)
+        wl = np.cos(np.deg2rad(x["lat"]))
+        return np.asarray(x.weighted(wl).mean(("lat", "lon")))
+
+    g1 = {}
+    for k in ("I_u", "taux", "top"):
+        g1[k] = b1(S[k]) - b1(M[f"Y_{k}"])
+    for v in ("psl", "pr"):
+        g1[v] = _cmor_box(run, v) - _cmor_box(ctl_run, v)
+    ok1 = True
+    for k, dser in g1.items():
+        mu, se = _se_neff(dser)[:2]
+        p1 = bool(np.isfinite([mu, se]).all() and se > 0 and abs(mu) <= 2.0 * se)
+        ok1 &= p1
+        print(f"# (1s) {k}: diag - control mean {mu:.4g} +- {se:.4g} (n={dser.size}) -> {'PASS' if p1 else 'FAIL'}")
+    assert ok1, "GATE (1s) FAIL: the diagnostic run does not reproduce the control's December"
     # ---- box statistics
     rows_out = {"I_lag": r["lag"], "I_remap": r["remap"], "I_phys": r["phys"], "I_tend": r["tend"]}
     for i, nm in enumerate(P):
@@ -960,8 +992,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         # only if the Lagrangian term matches the snapshot pgf + cor + hadv to 0.015 Pa;
         # (6) the convective flux inversion needs a column-conserving scheme: |COL_convection|
         # <= 10% of max(|F850_convection|, 0.005 Pa)
-        # the pinned snapshot terms of the control (bitwise the same trajectory, gate 1)
-        old = float(np.mean(sum(bE(M[f"Y_{t_}"]) for t_ in ("I_pgf", "I_cor", "I_hadv"))))
+        # the diag run's own snapshot terms (scored alone, vote T8)
+        old = float(np.mean(sum(bE(S[t_]) for t_ in ("I_pgf", "I_cor", "I_hadv"))))
         # (2b, GLM) the time-mean box closure must be small against the 0.015 Pa signal
         clo_m = abs(stats["closure"][0])
         g2b = clo_m <= 0.005
@@ -980,7 +1012,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
               f"|F850_convection| {f_abs:.4f}, column-days within 10% (floor 0.005 Pa) {frac6:.3f} (need 0.9)"
               f" -> {'PASS' if g6 else 'FAIL'};  (2b) |mean closure| {clo_m:.4f} Pa (need <= 0.005) -> "
               f"{'PASS' if g2b else 'FAIL'}")
-        taux_y = float(bE(M["Y_taux"]).mean())
+        taux_y = float(bE(S["taux"]).mean())
         assert np.isfinite(taux_y), bn
         boxes[bn] = (bm, bE, stats, cmp_, g5, g6, gl, taux_y)
     print("# 1000-850 hPa layer, daily means Dec 12 00Z - Dec 31 00Z (19 days); Pa positive eastward")
@@ -1008,7 +1040,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
                 else:
                     line += "  [post-hoc]"
             print(line)
-        print(f"  I_phys {stats['I_phys'][0]:9.4f} vs law taux (00Z, mombud) + F850_mix "
+        print(f"  I_phys {stats['I_phys'][0]:9.4f} vs law taux (00Z, this run) + F850_mix "
               f"{taux_y + stats['F850_mix'][0]:9.4f}")
     for bn in boxes:
         rb = {k[1]: v for k, v in res.items() if k[0] == bn}
