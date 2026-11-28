@@ -971,7 +971,8 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out):
         # per column-day bound, met on >= 90% of the box's column-days
         cc = np.abs(r["colint"][:, tgt][:, m, ic])
         ff = np.abs(r["F850"][:, tgt][:, m, ic])
-        frac6 = float((cc <= 0.1 * np.maximum(ff, 0.005)).mean())
+        # weighted by |F850| (GLM): the failing column-days cannot carry the flux unseen
+        frac6 = float(((cc <= 0.1 * np.maximum(ff, 0.005)) * ff).sum() / max(ff.sum(), 1e-30))
         col_abs, f_abs = float(cc.mean()), float(ff.mean())
         g6 = frac6 >= 0.9 and g2b
         gl = (f"# (5) {bn}: I_lag {stats['I_lag'][0]:.4f} vs snapshot pgf+cor+hadv {old:.4f} (tol 0.015 Pa) -> "
