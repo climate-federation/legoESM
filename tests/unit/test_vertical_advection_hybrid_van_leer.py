@@ -321,3 +321,49 @@ def test_independent_widths_conserve_and_preserve_constants(q_width, flux_width)
     hard = vertical_advection_hybrid_van_leer(
         q, F, ps, coord, smoothing_width=0.0, flux_smoothing_width=0.0)
     assert bool(jnp.any(op(q, F, ps, coord) != hard))
+
+
+def _number_tracer_column_batch(coord_kind, ncol=642):
+    """fp32 batch of the column that NaN'd a 2026-11-28 sigma AMIP run: rain
+    number N_r = 1.365 /kg in the bottom layer only, ascent everywhere."""
+    from legoesm.grids.vertical import create_sigma_coordinate, sigma_as_hybrid
+    if coord_kind == "sigma_twin":
+        coord = sigma_as_hybrid(create_sigma_coordinate(20, dtype=jnp.float32))
+        mf = np.array([0., -2.9873548e-4, -4.6483302e-4, -4.8308074e-4, -4.690288e-4,
+                       -4.4416514e-4, -4.1605034e-4, -3.8858972e-4, -3.625237e-4,
+                       -3.3782842e-4, -3.144698e-4, -2.9266026e-4, -2.7294052e-4,
+                       -2.567648e-4, -2.4650438e-4, -2.4466647e-4, -2.5249732e-4,
+                       -2.6878997e-4, -2.845399e-4, -2.4015411e-4, 0.], np.float32)
+        p_s = 100097.61
+    else:
+        coord = jax.tree_util.tree_map(
+            lambda x: jnp.asarray(x, jnp.float32) if hasattr(x, "dtype") else x,
+            make_cam6_l32_levels())
+        nl = coord.A_full.shape[0]
+        mf = np.zeros(nl + 1, np.float32)
+        mf[1:-1] = -3e-4 * np.sin(np.pi * np.arange(1, nl) / nl)
+        p_s = 1.0e5
+    nlev = mf.size - 1
+    N = np.zeros((ncol, nlev), np.float32)
+    N[:, -1] = 1.365202
+    return (coord, jnp.asarray(N), jnp.asarray(np.tile(mf, (ncol, 1))),
+            jnp.full(ncol, p_s, jnp.float32))
+
+
+@pytest.mark.parametrize("coord_kind", ["sigma_twin", "cam_l32"])
+def test_number_tracer_is_finite_in_fp32_batched_jit(coord_kind):
+    """The default limiter's smooth median runs smooth_max at sharpness 1e10;
+    on an O(1) number concentration its old logsumexp form overflowed in the
+    batched fp32 XLA-CPU kernel (+inf face, 0 * inf = NaN at the zero-flux
+    surface face) on the sigma A = 0 twin AND the hybrid CAM L32 lane.  Red if
+    smooth_max reverts to logsumexp([s a, s b]) / s."""
+    coord, N, mf, p_s = _number_tracer_column_batch(coord_kind)
+    t = jax.jit(lambda N, mf, p_s: vertical_advection_hybrid_van_leer(
+        N, mf, p_s, coord))(N, mf, p_s)
+    assert t.dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(t)))
+    # paired column conservation (product rule with the continuity's dF):
+    # sum_k dp_k t_k - N_k (F_{k+1/2} - F_{k-1/2}) = 0 to fp32 round-off
+    dp = dp_from_hybrid(coord, p_s)
+    col = jnp.sum(dp * t - N * (mf[..., 1:] - mf[..., :-1]), axis=-1)
+    assert float(jnp.max(jnp.abs(col))) <= 1e-5 * float(jnp.max(jnp.abs(mf * 1.365202)))
