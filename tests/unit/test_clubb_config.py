@@ -85,6 +85,7 @@ _CLUBB_CONFIG_SCALAR_FIELDS = frozenset({
     "mf_trig_lts_sharpness", "mf_wstar_sharpness", "mf_convh_sharpness", "mf_kspan_sharpness",
     "mf_conv_sharpness", "mf_cfl_sharpness",
     "mf_alphturb",
+    "saturation_formula", "sat_gfdl_floor_sharpness_per_K",
 })
 
 

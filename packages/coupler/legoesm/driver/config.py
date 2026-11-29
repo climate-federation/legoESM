@@ -791,6 +791,9 @@ ZM_TRIGGER_FIELDS = {
 # Flat ExperimentConfig name -> ZhangMcFarlaneConfig string choice, read
 # wherever convection == zhang_mcfarlane.  The legal names are
 # zhang_mcfarlane.PARCEL_HEAT_CAPACITIES.  None = the scheme default.
+# cam_saturation_curves name -> CLUBBConfig.saturation_formula (the same name
+# is CloudConfig.cam6_saturation_curves).
+CAM_SATURATION_CURVES = {"legoesm": "flatau", "goff_gratch": "gfdl"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -1586,6 +1589,12 @@ class ExperimentConfig(NamedTuple):
     # full levels midway between interfaces) or "cam_fv" (CAM finite-volume
     # geopotential_t: log-pressure interfaces, pressure-weighted mid height).
     physics_height_form: str = "pressure_thickness"
+    # Saturation curves of the CAM6 physics where they are not CAM's already:
+    # CLUBB's liquid curve (CLUBBConfig.saturation_formula: "legoesm" = flatau,
+    # "goff_gratch" = gfdl) and the cldfrc2m ice-stratus fraction's three
+    # curves (CloudConfig.cam6_saturation_curves).  None = the scheme defaults
+    # ("legoesm").  ZM and MG2 use CAM's Goff-Gratch regardless.
+    cam_saturation_curves: str | None = None
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -2652,6 +2661,18 @@ class ExperimentConfig(NamedTuple):
                               f"{self.geography_barrier_width_cells}")
         elif self.geography_regrid or self.geography_barrier_width_cells != 1:
             errors.append("geography_regrid / geography_barrier_width_cells need geography")
+        if self.cam_saturation_curves is not None:
+            if self.cam_saturation_curves not in CAM_SATURATION_CURVES:
+                errors.append(
+                    "cam_saturation_curves must be one of "
+                    f"{tuple(CAM_SATURATION_CURVES)}; got "
+                    f"{self.cam_saturation_curves!r}")
+            elif self.turbulence != "clubb" or self.cloud_scheme != "cam6_clubb":
+                errors.append(
+                    "cam_saturation_curves selects the curves of CLUBB and of "
+                    "the cam6_clubb ice-stratus fraction; got turbulence="
+                    f"{self.turbulence!r}, cloud_scheme={self.cloud_scheme!r} "
+                    "(it would be partly or wholly inert)")
         if self.physics_height_form not in ("pressure_thickness", "cam_fv"):
             errors.append(
                 "physics_height_form must be one of ('pressure_thickness', "

@@ -1889,6 +1889,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Bechtold fields may differ from their defaults. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
+    parser.add_argument("--cam-saturation-curves", type=str, default=None,
+                        choices=("legoesm", "goff_gratch"),
+                        dest="cam_saturation_curves",
+                        help="Saturation curves of CLUBB (liquid) and of the "
+                             "cam6_clubb ice-stratus fraction: goff_gratch = "
+                             "CAM6's (CLUBB gfdl; qsat_water/svp_water/svp_ice)."
+                             " Default: the schemes' own (legoesm: Flatau; "
+                             "shared Goff + Flatau ice).")
     parser.add_argument("--physics-height-form",
                         choices=("pressure_thickness", "cam_fv"),
                         default=_EXPERIMENT_DEFAULTS.physics_height_form,
@@ -3751,6 +3759,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_land_month=args.albedo_land_month,
         subgrid_orography_path=args.subgrid_orography_file,
         physics_height_form=args.physics_height_form,
+        cam_saturation_curves=args.cam_saturation_curves,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,

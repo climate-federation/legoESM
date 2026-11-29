@@ -72,8 +72,11 @@ from legoesm.thermo import (
     saturation_mixing_ratio_goff,
     saturation_mixing_ratio_ice,
     saturation_specific_humidity,
+    saturation_specific_humidity_goff_gratch,
     saturation_vapor_pressure_goff,
+    saturation_vapor_pressure_goff_gratch,
     saturation_vapor_pressure_ice_flatau,
+    saturation_vapor_pressure_ice_goff_gratch,
 )
 from legoesm import constants
 
@@ -934,10 +937,12 @@ def cam6_ice_stratus_fraction(
     (clubb_intr.F90:2536); legoESM's MG2 runs on every level, so there the
     term is blended to 1 (qsfm = 1) by the same top taper as aist.
 
-    DEPARTURE (curves): CAM's ``qs`` is Goff-Gratch liquid (``qsat_water``)
-    and ``esi`` Goff-Gratch ice; here ``qs``/``esl`` are the shared Goff
-    liquid curve and ``esi`` the Flatau (1992) ice polynomial (< 0.5 % apart
-    over 200-273 K).  Shapes (ncol, nlev); ``lat_rad`` (ncol,) [rad];
+    DEPARTURE (curves) at the default ``config.cam6_saturation_curves =
+    "legoesm"``: CAM's ``qs`` is Goff-Gratch liquid (``qsat_water``) and
+    ``esi`` Goff-Gratch ice; here ``qs``/``esl`` are the shared Goff liquid
+    curve and ``esi`` the Flatau (1992) ice polynomial (< 0.5 % apart over
+    200-273 K).  ``"goff_gratch"`` uses CAM's three curves (``qs`` with its
+    ``q = 1`` cap, smooth by the thermo default).  Shapes (ncol, nlev); ``lat_rad`` (ncol,) [rad];
     ``p_top`` (ncol, nlev) is each layer's top-interface pressure [Pa].
 
     Top cutoff: clubb_intr.F90:2535 ``aist(:,:top_lev-1) = 0`` above CLUBB's
@@ -958,9 +963,19 @@ def cam6_ice_stratus_fraction(
     the cut level can differ by one layer and a layer exactly at the top
     pressure keeps weight 0.5.
     """
-    q_s = mixing_ratio_to_specific_humidity(saturation_mixing_ratio_goff(T, p_full))
-    esl = saturation_vapor_pressure_goff(T)
-    esi = saturation_vapor_pressure_ice_flatau(T)
+    if config.cam6_saturation_curves == "goff_gratch":
+        # CAM's own: qsat_water, svp_water, svp_ice (cldfrc2m.F90:1010, :1023-1024)
+        q_s = saturation_specific_humidity_goff_gratch(T, p_full)
+        esl = saturation_vapor_pressure_goff_gratch(T)
+        esi = saturation_vapor_pressure_ice_goff_gratch(T)
+    elif config.cam6_saturation_curves == "legoesm":
+        q_s = mixing_ratio_to_specific_humidity(saturation_mixing_ratio_goff(T, p_full))
+        esl = saturation_vapor_pressure_goff(T)
+        esi = saturation_vapor_pressure_ice_flatau(T)
+    else:
+        raise ValueError(
+            "CloudConfig cam6_saturation_curves must be one of ('legoesm', "
+            f"'goff_gratch'); got {config.cam6_saturation_curves!r}")
     rhi = (q_v + q_i) / jnp.maximum(q_s, 1.0e-30) * (esl / jnp.maximum(esi, 1.0e-30))
     strat = p_top <= cam6_tropopause_analytic(lat_rad)[:, None]
     rhmini = jnp.where(strat, config.cam6_rhminis, config.cam6_rhmini)

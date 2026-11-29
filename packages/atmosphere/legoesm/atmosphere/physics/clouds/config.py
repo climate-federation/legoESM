@@ -412,6 +412,10 @@ class CloudConfig(NamedTuple):
     cam6_deepcu_max: float = 0.6
     cam6_deepcu_frac_limit: float = 0.01
     cam6_deepcu_ic_limit: float = 1.0e-12
+    # Saturation curves of the cldfrc2m ice-stratus fraction: "legoesm" (shared
+    # Goff liquid + Flatau ice) or "goff_gratch" (CAM's qsat_water, svp_water,
+    # svp_ice; cloud_fraction.cam6_ice_stratus_fraction).
+    cam6_saturation_curves: str = "legoesm"
     # RULE 5 widths (ln space) of the CAM6 REL limits on the radiation droplet
     # and ice radius (0 = MG2's hard form; 0.01 approved by user 2026-10-27,
     # follow-up rows 48, 52): the droplet number cap N <= q/1e-20 kg and slope
@@ -524,6 +528,7 @@ def build_cloud_config(
     cam6_rad_gate_log_width: float | None = None,
     clubb_mf_cloud: bool | None = None,
     mf_cldfrac_fac: float | None = None,
+    cam6_saturation_curves: str | None = None,
 ) -> "CloudConfig":
     """Assemble a ``CloudConfig`` from the ``ExperimentConfig``-level cloud
     fields (``cloud_scheme`` + the optional ``cloud_rh_crit`` /
@@ -586,7 +591,8 @@ def build_cloud_config(
                         ("cam6_rad_specified_nc", cam6_rad_specified_nc),
                         ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
                         ("clubb_mf_cloud", clubb_mf_cloud),
-                        ("mf_cldfrac_fac", mf_cldfrac_fac)):
+                        ("mf_cldfrac_fac", mf_cldfrac_fac),
+                        ("cam6_saturation_curves", cam6_saturation_curves)):
         if _val is not None:
             overrides[_name] = _val
     for _name, _val in (("cap_floor_on", cap_floor_on), ("cap_floor_lat_deg", cap_floor_lat_deg),

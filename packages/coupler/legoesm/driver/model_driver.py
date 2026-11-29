@@ -669,6 +669,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_snow_optics_file=getattr(cfg, "cloud_cam6_snow_optics_file", None),
         cam6_rad_specified_nc=getattr(cfg, "cloud_cam6_rad_specified_nc", None),
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
+        cam6_saturation_curves=getattr(cfg, "cam_saturation_curves", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
         cap_floor_p_max_pa=getattr(cfg, "cloud_cap_floor_p_max_pa", None),
@@ -6391,6 +6392,8 @@ class ModelDriver:
                 cam6_rhmaxi=getattr(self.config, "cloud_cam6_rhmaxi", None),
                 cam6_rhminis=getattr(self.config, "cloud_cam6_rhminis", None),
                 cam6_rhmaxis=getattr(self.config, "cloud_cam6_rhmaxis", None),
+                cam6_saturation_curves=getattr(
+                    self.config, "cam_saturation_curves", None),
             )
         self.diagnostics = DiagnosticCollector(
             nlev=self.config.grid.nlev,

@@ -5288,6 +5288,25 @@ def turbulence_config_for(config):
             )
             tc = materialize_sub_config(tc)
             tc = tc._replace(clubb=tc.clubb._replace(prognostic=True))
+        # CAM6's liquid saturation curve in CLUBB (cam_saturation_curves):
+        # same threading and refusal.  None => CLUBBConfig's own formula.
+        _sc = getattr(config, "cam_saturation_curves", None)
+        if _sc is not None:
+            from legoesm.driver.config import CAM_SATURATION_CURVES
+            if _sc not in CAM_SATURATION_CURVES:
+                raise ValueError(
+                    "cam_saturation_curves must be one of "
+                    f"{tuple(CAM_SATURATION_CURVES)}; got {_sc!r}")
+            if tc.scheme != "clubb":
+                raise ValueError(
+                    "cam_saturation_curves selects CLUBB's liquid saturation "
+                    f"curve; got turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(
+                saturation_formula=CAM_SATURATION_CURVES[_sc]))
         # CLUBB's two-sided cloud-liquid exchange with the host (CAM
         # clubb_intr.F90).  Same threading and the same refusal as the flag
         # above, plus a prognostic requirement: the liquid the closure writes
@@ -5490,6 +5509,11 @@ def turbulence_config_for(config):
                 f"and does not select it (override scheme={tc.scheme!r}, "
                 f"clubb_mf={getattr(tc, 'clubb_mf', None)!r}). Set "
                 "TurbulenceConfig(clubb_mf=True) on the override.")
+    if getattr(config, "cam_saturation_curves", None) is not None:
+        raise ValueError(
+            "cam_saturation_curves is set but an explicit turbulence_override "
+            "is in force; the override is authoritative, so set "
+            "CLUBBConfig(saturation_formula=...) on it instead.")
     if getattr(config, "clubb_q_flux_scale", None) is not None:
         # Same reason as the prognostic refusal above, and the same rule as
         # validate_strict: the override is authoritative, so the

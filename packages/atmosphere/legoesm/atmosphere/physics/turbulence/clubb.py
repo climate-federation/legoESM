@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7599)
+Table of contents (sections, in order; flag reference table at line 7667)
 -----------------------------------------------------------------------------
-  1. [line  372] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
-  2. [line  493] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
+  1. [line  375] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
+  2. [line  497] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  827] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  837] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1158] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1168] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1214] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1278] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1388] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1453] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  1836] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  1948] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  1901] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2013] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2129] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2194] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2317] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2398] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2382] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2463] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2720] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2787] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3081] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3148] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4046] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4113] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4111] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4178] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4783] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4850] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5077] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5144] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5492] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5559] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6294] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6362] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -116,6 +116,7 @@ the modules.)
 
 from __future__ import annotations
 
+import functools
 import math
 import sys
 from typing import NamedTuple
@@ -148,9 +149,10 @@ from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
     implicit_vertical_diffusion_theta,
 )
-from legoesm.core.smooth import smooth_min
+from legoesm.core.smooth import smooth_max as _smooth_max_lse, smooth_min
 from legoesm.thermo import (
     saturation_vapor_pressure_flatau,
+    saturation_vapor_pressure_goff_gratch,
     saturation_vapor_pressure_ice_flatau,
 )
 from legoesm.timestepping.banded import lapack_band_solve
@@ -348,6 +350,7 @@ __param_spec__ = {
             "w_tol": "numerics: w-moment tolerance/floor [m/s]",
             "wp2_max": "numerics: wp2 upper clip [m^2/s^2]",
             "up2_vp2_cap_width_m2s2": "numerics: smoothing width of the up2/vp2 <= 1000 m^2/s^2 cap (0 = the oracle's hard cap) [m^2/s^2]",
+            "sat_gfdl_floor_sharpness_per_K": "numerics: RULE 5 sharpness [1/K] of the smooth max(T, 203.15 K) clip of the gfdl liquid saturation curve (inf = the oracle's hard clip)",
         },
         "params": {
             "q_flux_scale": {"units": "1", "bounds": (0.1, 10.0), "tunable_tier": 0, "transform": "none", "category": "mechanism_probe", "reference": "moisture-only multiplier on Kh for q_v inside a sigma band of faces; 1.0 = byte-identical (cloud-base mixing arm, 2026-09-20)", "shape": None},
@@ -445,7 +448,8 @@ def diagnose_cloud_and_buoyancy(thlm, rtm, wp2, exner, p_in_Pa, thv_ds, Kh, Lsca
         z, rtm, thlm, z, z, wp2, rtp2, thlp2, up2, vp2, z,
         wprtp, wpthlp, z, z, sqrt_wp2, sigma_sqd_w, params.beta, mfmm)
 
-    rcm, cloud_frac = calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa)
+    rcm, cloud_frac = calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
+                                                 sat_liq=liquid_saturation(config))
 
     # D9 cloud-source dispatch (static config value; raises on unknown — dispatch hardening).
     # "native" keeps the ADG1 assumed-PDF rcm/cloud_frac above; "shared" REPLACES them with a
@@ -468,7 +472,7 @@ def diagnose_cloud_and_buoyancy(thlm, rtm, wp2, exner, p_in_Pa, thv_ds, Kh, Lsca
         # (1 where condensate forms, 0 else — the non-PDF limit; NaN-free, no 0/0). This
         # OVERRIDES the ADG1 rcm/cloud_frac for this arm.
         t_gridscale = thlm * exner
-        rsat_gridscale = sat_mixrat_liq(p_in_Pa, t_gridscale)
+        rsat_gridscale = liquid_saturation(config)(p_in_Pa, t_gridscale)
         rcm = jnp.maximum(rtm - rsat_gridscale, 0.0)
         cloud_frac = jnp.where(rcm > 0.0, 1.0, 0.0)
 
@@ -785,6 +789,12 @@ class CLUBBConfig(NamedTuple):
     # CAM7 CLUBB-MF TKE-enhanced entrainment clubb_mf_alphturb (eturb = 1 +
     # alphturb*sqrt(tke)/w); 0 = off (default, vote 2026-11-24), CAM7 = 3.
     mf_alphturb: float = 0.0
+    # Liquid saturation curve of the closure (SATURATION_FORMULAS): "flatau"
+    # (the clubb_release default) or "gfdl" (CAM6: Goff-Gratch water, clipped
+    # at 203.15 K).  The clip is smooth with this sharpness [1/K]; math.inf is
+    # the reference's hard max (sat_mixrat_liq_gfdl).
+    saturation_formula: str = "flatau"
+    sat_gfdl_floor_sharpness_per_K: float = 10.0
 
 
 # Derived parameters (recomputed from base config, never stored as magic
@@ -1192,6 +1202,60 @@ def sat_mixrat_liq(p: jax.Array, T: jax.Array) -> jax.Array:
     return _mixrat_from_esat(p, saturation_vapor_pressure_flatau(T))
 
 
+# --- CAM6's CLUBB liquid saturation (saturation.F90 sat_vapor_press_liq_gfdl) ---
+# CAM6 runs CLUBB with saturation_equation = "gfdl" (clubb_intr.F90:66): the
+# Goff & Gratch (1946) water curve (legoesm.thermo, CAM's own transcription)
+# evaluated at max(T, 203.15 K).  Selected by CLUBBConfig.saturation_formula.
+SATURATION_FORMULAS = ("flatau", "gfdl")
+_GFDL_LIQ_T_FLOOR_K = 203.15   # min_T_in_K of sat_vapor_press_liq_gfdl [K]
+
+
+def sat_mixrat_liq_gfdl(p: jax.Array, T: jax.Array, floor_sharpness: float) -> jax.Array:
+    """Saturation mixing ratio over liquid water [kg/kg], CAM6's CLUBB choice
+    (``sat_mixrat_liq`` with ``sat_vapor_press_liq_gfdl``).
+
+    KNOWN DIFFERENCE (RULE 5): the reference clips the temperature with a hard
+    ``max(203.15 K, T)``; here the clip is the log-sum-exp ``smooth_max`` of
+    sharpness ``floor_sharpness`` [1/K] (``CLUBBConfig.
+    sat_gfdl_floor_sharpness_per_K``, default 10), which evaluates the curve
+    at most ``ln 2 / floor_sharpness`` (0.069 K) too warm, at ``T = 203.15 K``,
+    and about ``exp(-floor_sharpness |T - 203.15|) / floor_sharpness`` kelvin
+    elsewhere.  Measured in the mixing ratio at 2e4 Pa: +1.0 % at the floor,
+    +0.29 % at 203.15 +- 0.15 K, 2.9e-6 at 204 K, 1.3e-10 at 205 K, nil at and
+    below 200 K and from 207 K up.
+    ``math.inf`` is the reference's hard clip.  Per-case gaps are pinned in
+    tests/unit/test_cam_saturation_curves.py.
+    """
+    T_c = _smooth_max_lse(T, _GFDL_LIQ_T_FLOOR_K, floor_sharpness)
+    return _mixrat_from_esat(p, saturation_vapor_pressure_goff_gratch(T_c))
+
+
+def liquid_saturation(config):
+    """The ``sat_mixrat_liq(p, T)`` function ``config.saturation_formula``
+    selects (static dispatch; raises on an unknown formula)."""
+    formula = config.saturation_formula
+    if formula == "flatau":
+        return sat_mixrat_liq
+    if formula == "gfdl":
+        return functools.partial(
+            sat_mixrat_liq_gfdl,
+            floor_sharpness=validate_sat_floor_sharpness(
+                config.sat_gfdl_floor_sharpness_per_K))
+    raise ValueError(
+        f"CLUBBConfig saturation_formula must be one of {SATURATION_FORMULAS}; "
+        f"got {formula!r}")
+
+
+def validate_sat_floor_sharpness(s) -> float:
+    """The one legal range of ``sat_gfdl_floor_sharpness_per_K``: a real
+    number >= 1 per kelvin, or ``math.inf`` (the reference's hard clip)."""
+    if isinstance(s, bool) or not isinstance(s, (int, float)) or not s >= 1.0:
+        raise ValueError(
+            "CLUBBConfig sat_gfdl_floor_sharpness_per_K must be >= 1 [1/K] "
+            f"(math.inf = hard clip); got {s!r}")
+    return float(s)
+
+
 def sat_mixrat_ice(p: jax.Array, T: jax.Array) -> jax.Array:
     """Saturation mixing ratio over ice (Flatau), [kg/kg].
 
@@ -1297,6 +1361,7 @@ def calc_brunt_vaisala_freq_sqd(
     bv_efold: jax.Array | float,
     T0: float,
     gr: CLUBBGrid,
+    sat_liq=sat_mixrat_liq,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Brunt-Vaisala frequency squared (CAM-default branch).
 
@@ -1351,7 +1416,7 @@ def calc_brunt_vaisala_freq_sqd(
     T_in_K = thlm * exner + (lv / cp) * rcm
     T_in_K_zm = zt2zm(T_in_K, gr, zm_min=_ZERO_THRESHOLD)
 
-    rsat = sat_mixrat_liq(p_in_Pa, T_in_K)
+    rsat = sat_liq(p_in_Pa, T_in_K)
     rsat_zm = zt2zm(rsat, gr, zm_min=_ZERO_THRESHOLD)
     ddzt_rsat = ddzt(rsat, gr)
 
@@ -1436,10 +1501,10 @@ def set_Lscale_max(l_implemented: bool, host_dx, host_dy, ngrdcol: int) -> jax.A
     return jnp.full((ngrdcol,), 1.0e5)
 
 
-def _parcel_thv(thl_par, rt_par, exner_j, p_j, thv_ds_j, Lv_coef_j):
+def _parcel_thv(thl_par, rt_par, exner_j, p_j, thv_ds_j, Lv_coef_j, sat_liq=sat_mixrat_liq):
     """Virtual potential temperature of the parcel at one level (Lewellen-Yoh 1993)."""
     tl_j = thl_par * exner_j
-    rsat_j = sat_mixrat_liq(p_j, tl_j)
+    rsat_j = sat_liq(p_j, tl_j)
     tl_sqd = tl_j ** 2
     s_j = (rt_par - rsat_j) * tl_sqd / (tl_sqd + _LV2_COEF * rsat_j)
     rc_j = jnp.maximum(s_j, _ZERO)
@@ -1450,7 +1515,7 @@ def _upward_inner_while(
     k_py, tke_0, thl_init, rt_init, dCAPE_init,
     thl_precalc_up, rt_precalc_up, exp_mu_dzm,
     grav_on_thvm, Lv_coef, thv_ds, exner, p, thvm,
-    dzm, invrs_dzm, zt, k_ub_zt_py,
+    dzm, invrs_dzm, zt, k_ub_zt_py, sat_liq=sat_mixrat_liq,
 ):
     """Upward parcel trajectory from ``k_py+2`` (ascending). See module docstring."""
     init_state = (
@@ -1467,7 +1532,7 @@ def _upward_inner_while(
         j, tke, thl, rt, dCAPE_prev, done, j_last, tke_exit, dep, dej = state
         thl_new = thl_precalc_up[j] + thl * exp_mu_dzm[j]
         rt_new = rt_precalc_up[j] + rt * exp_mu_dzm[j]
-        thv_new = _parcel_thv(thl_new, rt_new, exner[j], p[j], thv_ds[j], Lv_coef[j])
+        thv_new = _parcel_thv(thl_new, rt_new, exner[j], p[j], thv_ds[j], Lv_coef[j], sat_liq)
         dCAPE_j = grav_on_thvm[j] * (thv_new - thvm[j])
         CAPE_incr = 0.5 * (dCAPE_j + dCAPE_prev) * dzm[j]
 
@@ -1498,7 +1563,7 @@ def _compute_lscale_up_col(
     tke_i_col, thl_par_1_up, rt_par_1_up, dCAPE_dz_1_up, CAPE_incr_1_up,
     thl_precalc_up, rt_precalc_up, exp_mu_dzm,
     grav_on_thvm, Lv_coef, thv_ds, exner, p, thvm,
-    dzm, invrs_dzm, zt, k_ub_zt_py, nzt,
+    dzm, invrs_dzm, zt, k_ub_zt_py, nzt, sat_liq=sat_mixrat_liq,
 ):
     """``Lscale_up`` for a single column.
 
@@ -1520,7 +1585,7 @@ def _compute_lscale_up_col(
                 k_py, tke_0, thl_par_1_up[k_py + 1], rt_par_1_up[k_py + 1],
                 dCAPE_dz_1_up[k_py + 1], thl_precalc_up, rt_precalc_up, exp_mu_dzm,
                 grav_on_thvm, Lv_coef, thv_ds, exner, p, thvm,
-                dzm, invrs_dzm, zt, k_ub_zt_py,
+                dzm, invrs_dzm, zt, k_ub_zt_py, sat_liq,
             )
         )
 
@@ -1557,7 +1622,7 @@ def _downward_inner_while(
     k_py, tke_0, thl_init, rt_init, dCAPE_init,
     thl_precalc_down, rt_precalc_down, exp_mu_dzm,
     grav_on_thvm, Lv_coef, thv_ds, exner, p, thvm,
-    dzm, invrs_dzm, zt, k_lb_zt_py, max_iters,
+    dzm, invrs_dzm, zt, k_lb_zt_py, max_iters, sat_liq=sat_mixrat_liq,
 ):
     """Downward parcel trajectory from ``k_py-2`` (ascending). See module docstring."""
     init_state = (
@@ -1574,7 +1639,7 @@ def _downward_inner_while(
         j, tke, thl, rt, dCAPE_plus1, done, j_last, tex, dep1, dej = state
         thl_new = thl_precalc_down[j] + thl * exp_mu_dzm[j + 1]
         rt_new = rt_precalc_down[j] + rt * exp_mu_dzm[j + 1]
-        thv_new = _parcel_thv(thl_new, rt_new, exner[j], p[j], thv_ds[j], Lv_coef[j])
+        thv_new = _parcel_thv(thl_new, rt_new, exner[j], p[j], thv_ds[j], Lv_coef[j], sat_liq)
         dCAPE_j = grav_on_thvm[j] * (thv_new - thvm[j])
         CAPE_incr = 0.5 * (dCAPE_j + dCAPE_plus1) * dzm[j + 1]
 
@@ -1605,7 +1670,7 @@ def _compute_lscale_down_col(
     tke_i_col, thl_par_1_down, rt_par_1_down, dCAPE_dz_1_down, CAPE_incr_1_down,
     thl_precalc_down, rt_precalc_down, exp_mu_dzm,
     grav_on_thvm, Lv_coef, thv_ds, exner, p, thvm,
-    dzm, invrs_dzm, zt, k_ub_zt_py, k_lb_zt_py, nzt,
+    dzm, invrs_dzm, zt, k_ub_zt_py, k_lb_zt_py, nzt, sat_liq=sat_mixrat_liq,
 ):
     """``Lscale_down`` for a single column.
 
@@ -1625,7 +1690,7 @@ def _compute_lscale_down_col(
                 k_py, tke_0, thl_par_1_down[k_py - 1], rt_par_1_down[k_py - 1],
                 dCAPE_dz_1_down[k_py - 1], thl_precalc_down, rt_precalc_down, exp_mu_dzm,
                 grav_on_thvm, Lv_coef, thv_ds, exner, p, thvm,
-                dzm, invrs_dzm, zt, k_lb_zt_py, k_ub_zt_py,
+                dzm, invrs_dzm, zt, k_lb_zt_py, k_ub_zt_py, sat_liq,
             )
         )
 
@@ -1662,7 +1727,7 @@ def _compute_lscale_down_col(
 
 def compute_mixing_length(
     thvm, thlm, rtm, em, Lscale_max, p_in_Pa, exner, thv_ds,
-    mu, lmin, l_implemented, gr: CLUBBGrid,
+    mu, lmin, l_implemented, gr: CLUBBGrid, sat_liq=sat_mixrat_liq,
 ):
     """Nonlocal parcel mixing length (``mixing_length.F90:compute_mixing_length``).
 
@@ -1743,7 +1808,7 @@ def compute_mixing_length(
     thl_par_1_up_int = thlm[:, 1:] - (thlm[:, 1:] - thlm[:, :-1]) * ec_init_up
     rt_par_1_up_int = rtm[:, 1:] - (rtm[:, 1:] - rtm[:, :-1]) * ec_init_up
     tl_par_1_up_int = thl_par_1_up_int * exner[:, 1:]
-    rsat_1_up_int = sat_mixrat_liq(p_in_Pa[:, 1:], tl_par_1_up_int)
+    rsat_1_up_int = sat_liq(p_in_Pa[:, 1:], tl_par_1_up_int)
     tl_sqd_up = tl_par_1_up_int ** 2
     s_1_up = (rt_par_1_up_int - rsat_1_up_int) * tl_sqd_up / (tl_sqd_up + _LV2_COEF * rsat_1_up_int)
     rc_1_up = jnp.maximum(s_1_up, _ZERO)
@@ -1770,7 +1835,7 @@ def compute_mixing_length(
     thl_par_1_dn_int = thlm[:, :-1] - (thlm[:, :-1] - thlm[:, 1:]) * ec_init_dn
     rt_par_1_dn_int = rtm[:, :-1] - (rtm[:, :-1] - rtm[:, 1:]) * ec_init_dn
     tl_par_1_dn_int = thl_par_1_dn_int * exner[:, :-1]
-    rsat_1_dn_int = sat_mixrat_liq(p_in_Pa[:, :-1], tl_par_1_dn_int)
+    rsat_1_dn_int = sat_liq(p_in_Pa[:, :-1], tl_par_1_dn_int)
     tl_sqd_dn = tl_par_1_dn_int ** 2
     s_1_dn = (rt_par_1_dn_int - rsat_1_dn_int) * tl_sqd_dn / (tl_sqd_dn + _LV2_COEF * rsat_1_dn_int)
     rc_1_dn = jnp.maximum(s_1_dn, _ZERO)
@@ -1791,7 +1856,7 @@ def compute_mixing_length(
         return _compute_lscale_up_col(
             tke_i_c, thl1_c, rt1_c, dcap1_c, cap1_c, thlpc_c, rtpc_c, emu_c,
             got_c, lvc_c, thvds_c, exner_c, p_c, thvm_c, dzm_c, idzm_c, zt_c,
-            k_ub_zt_py, nzt)
+            k_ub_zt_py, nzt, sat_liq)
 
     def down_col(args):
         (tke_i_c, thl1_c, rt1_c, dcap1_c, cap1_c, thlpc_c, rtpc_c, emu_c,
@@ -1799,7 +1864,7 @@ def compute_mixing_length(
         return _compute_lscale_down_col(
             tke_i_c, thl1_c, rt1_c, dcap1_c, cap1_c, thlpc_c, rtpc_c, emu_c,
             got_c, lvc_c, thvds_c, exner_c, p_c, thvm_c, dzm_c, idzm_c, zt_c,
-            k_ub_zt_py, k_lb_zt_py, nzt)
+            k_ub_zt_py, k_lb_zt_py, nzt, sat_liq)
 
     up_args = (tke_i, thl_par_1_up, rt_par_1_up, dCAPE_dz_1_up, CAPE_incr_1_up,
                thl_precalc_up, rt_precalc_up, exp_mu_dzm,
@@ -2646,7 +2711,8 @@ def calc_liquid_cloud_frac_component(mean_chi, stdev_chi):
     return cf, rc
 
 
-def calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa):
+def calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
+                               sat_liq=sat_mixrat_liq):
     """Liquid cloud fraction and cloud water from the ADG1 PDF components.
 
     Derives the bi-normal rt-thl component correlation from the resolved
@@ -2670,11 +2736,12 @@ def calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa):
         cloud fraction [-].
     """
     comp = calc_pdf_liquid_cloud_frac_components(
-        adg1, rtpthlp, rtm, thlm, exner, p_in_Pa)
+        adg1, rtpthlp, rtm, thlm, exner, p_in_Pa, sat_liq=sat_liq)
     return comp["rcm"], comp["cloud_frac"]
 
 
-def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa):
+def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
+                                          sat_liq=sat_mixrat_liq):
     """Per-component liquid cloud-fraction PDF closure (the full intermediates).
 
     Like :func:`calc_pdf_liquid_cloud_frac` but returns every per-component
@@ -2692,8 +2759,8 @@ def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_
     mf = adg1["mixt_frac"]
     tl_1 = adg1["thl_1"] * exner
     tl_2 = adg1["thl_2"] * exner
-    rsatl_1 = sat_mixrat_liq(p_in_Pa, tl_1)
-    rsatl_2 = sat_mixrat_liq(p_in_Pa, tl_2)
+    rsatl_1 = sat_liq(p_in_Pa, tl_1)
+    rsatl_2 = sat_liq(p_in_Pa, tl_2)
 
     (chi_1, crt_1, cthl_1, schi_1, seta_1, _, corr_ce_1) = transform_pdf_chi_eta_component(
         tl_1, rsatl_1, adg1["rt_1"], exner, adg1["varnce_rt_1"], adg1["varnce_thl_1"], corr_1)
@@ -5703,7 +5770,8 @@ def _pdf_closure_on_grid(wm, rtm, thlm, um, vm, wp2, rtp2, thlp2,
         adg1["thl_2"], adg1["varnce_rt_1"], adg1["varnce_rt_2"],
         adg1["varnce_thl_1"], adg1["varnce_thl_2"], adg1["mixt_frac"])
     comp = calc_pdf_liquid_cloud_frac_components(
-        adg1, rtpthlp, rtm, thlm, exner, p_in_Pa)
+        adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
+        sat_liq=liquid_saturation(config))
 
     xprcp = calc_pdf_xprcp_fluxes(adg1, comp, wm, rtm, thlm, um, vm, comp["rcm"])
     hom = calc_pdf_higher_order_moments(
@@ -6401,7 +6469,7 @@ def clubb_turbulence(
     Lscale_max = set_Lscale_max(False, None, None, ncol)
     Lscale_a, _, _ = compute_mixing_length(
         thvm, thlm, rtm, em_zm, Lscale_max, p_a, exner_a, thv_ds,
-        mu, lmin, False, gr,
+        mu, lmin, False, gr, sat_liq=liquid_saturation(config),
     )
     Lscale = flip_vertical(Lscale_a)                          # back to top-down (ncol, nlev)
     Lscale = jnp.clip(Lscale, 1.0, None)
@@ -6844,7 +6912,7 @@ def clubb_step(
     zeros_zt = jnp.zeros((ncol, nlev), dtype=T.dtype)
     brunt = calc_brunt_vaisala_freq_sqd(
         thlm, exner_zt, rtm, zeros_zt, p_zt, zeros_zt,
-        params.bv_efold, config.T0, gr)[0]
+        params.bv_efold, config.T0, gr, sat_liq=liquid_saturation(config))[0]
 
     # ---- Parcel buoyant-sorting mixing length ----
     em_zm = jnp.maximum(
@@ -6862,7 +6930,7 @@ def clubb_step(
     # 500 m up; the reference has no Lscale >= lmin floor.
     Lscale, _, _ = compute_mixing_length(
         thv_zt, thlm, rtm, em_zm, Lscale_max, p_zt, exner_zt, thv_ds_zt,
-        mu, lmin, False, gr)
+        mu, lmin, False, gr, sat_liq=liquid_saturation(config))
 
     # ---- Surface turbulent-flux lower boundary conditions (kinematic) ----
     rho_sfc = rho[:, -1]
