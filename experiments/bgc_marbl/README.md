@@ -12,8 +12,8 @@ is not changed.
 | `coupled.py` | physics step + tracer transport + MARBL as one differentiable function of the MARBL parameters | tested here on CPU |
 | `gradcheck_coupled.py` | reverse-mode gradients against centred finite differences, and the cost of a gradient | tested here on CPU |
 | `reference/gradcheck_16x32_L10_24blocks.json` | reference output of the check below | produced here |
-| `spinup/submit_gradcheck_levante.sbatch` | the same check on a GPU, larger box, longer window | not yet run |
-| `spinup/submit_spinup_levante.sbatch` | coupled spin-up on the eORCA1 tripole card, self-extending chain | not yet run, paths to fill in |
+| `spinup/submit_gradcheck_levante.sh` | the same check on a GPU, larger box, longer window | not yet run |
+| `spinup/submit_spinup_levante.sh` | coupled spin-up on the eORCA1 tripole card, self-extending chain | not yet run, paths to fill in |
 | `cesm_offline/` | MARBL driven offline by archived CESM2 circulation (`jax_offline`): spin-up, control run, ensembles, simulation-based inference, figures | ran on Levante from `/work/bb1596/b384036/b384036/jax_marbl/jax_offline` |
 | `legacy/` | scripts of `ggn/bgc-omip-legacy-2026-11`, copied unchanged for reference | written for the May 2026 core; not ported |
 
@@ -46,7 +46,7 @@ What this does and does not show:
   is verified is the path parameters -> sources and sinks -> transported tracers, with the physics
   supplying the fluxes and the diffusivity inside the differentiated function.
 * It is a small box with the `minimal` physics preset, not the eORCA1 card. The tripole card adds
-  TKE, sea ice and the RK3 momentum step. `spinup/submit_gradcheck_levante.sbatch` is the next
+  TKE, sea ice and the RK3 momentum step. `spinup/submit_gradcheck_levante.sh` is the next
   size up. The production grid still has to be checked.
 * Forward mode is not available through the coupled step: the core's implicit vertical solver
   defines reverse mode only (`custom_vjp`). The script reports this instead of failing.
@@ -88,7 +88,7 @@ So a multi-decade coupled spin-up is not affordable at this time step. The reali
   `cesm_offline/` does this for CESM2 circulation at 0.16 GPU-hours per model year), then continue
   online. This is the route the UQ-OCEAN proposal describes (T3.3).
 
-`spinup/submit_spinup_levante.sbatch` therefore defaults to ONE model year. It needs the input
+`spinup/submit_spinup_levante.sh` therefore defaults to ONE model year. It needs the input
 paths of an earlier coupled run on Levante (mesh, NEMO inputs, initial fields); it refuses to start
 until they are set, and it refuses to start if `LEGOESM_KV` or `LEGOESM_KPP` are exported (the
 30-year legacy spin-up ran with a vertical diffusivity about 100 times too small because of them).
