@@ -58,7 +58,7 @@ def nhx_surface_emission(
     ustar_div_u10 = jnp.sqrt(6.1e-4 + 6.3e-5 * u10)
     ustar = ustar_div_u10 * u10
     kg = 1.0e-3 + ustar / (13.3 * jnp.sqrt(sc_air) + 1.0 / ustar_div_u10 - 5.0
-                           + jnp.log(sc_air) / (2.0 * constants.kappa_vk))
+                           + jnp.log(sc_air) / (2.0 * constants.kappa_von_karman))
     # effective Henry constant of NHx (Bell et al. 2008 pKa)
     pKa = 10.0423 - 0.0315536 * sst + 0.003071 * sss
     inv_T = 1.0 / (sst + constants.T_freeze)

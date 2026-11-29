@@ -108,7 +108,8 @@ def marbl_interior_tendencies(
     # --- in-situ temperature, carbonate chemistry --------------------------------------
     S = forcing.salinity
     p_bar = forcing.pressure_bar
-    T = potential_temperature(S, forcing.potemp, jnp.zeros_like(p_bar), p_bar)
+    # legoesm.ocean.eos works in dbar on this core (the port was written against a per-bar version)
+    T = potential_temperature(S, forcing.potemp, jnp.zeros_like(p_bar), 10.0 * p_bar)
     coeffs = carbonate_coefficients(T, S, p_bar)
     to_kg = 1.0 / MASS_TO_VOL
     spec = carbonate_speciation(t.DIC * to_kg, t.ALK * to_kg, t.PO4 * to_kg, t.SiO3 * to_kg,
