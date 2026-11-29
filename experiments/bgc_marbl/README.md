@@ -12,6 +12,7 @@ is not changed.
 | `coupled.py` | physics step + tracer transport + MARBL as one differentiable function of the MARBL parameters | tested here on CPU |
 | `gradcheck_coupled.py` | reverse-mode gradients against centred finite differences, and the cost of a gradient | tested here on CPU |
 | `reference/gradcheck_16x32_L10_24blocks.json` | reference output of the check below | produced here |
+| `_checkout.py`, `run_here.py` | make `import legoesm` resolve to this checkout when an older one is installed in the environment | tested here against a stand-in |
 | `spinup/submit_gradcheck_levante.sh` | the same check on a GPU, larger box, longer window | not yet run |
 | `spinup/submit_spinup_levante.sh` | coupled spin-up on the eORCA1 tripole card, self-extending chain | not yet run, paths to fill in |
 | `cesm_offline/` | MARBL driven offline by archived CESM2 circulation (`jax_offline`): spin-up, control run, ensembles, simulation-based inference, figures | ran on Levante from `/work/bb1596/b384036/b384036/jax_marbl/jax_offline` |
@@ -19,6 +20,16 @@ is not changed.
 
 Unit tests: `tests/ocean/unit/test_marbl.py` (the port, 17 tests) and
 `tests/ocean/unit/test_marbl_coupled_gradient.py` (the coupled gradient, 4 tests, two marked `slow`).
+
+## If an older legoesm is installed in the environment
+
+On this core `legoesm` is a namespace package (no top-level `__init__.py`). Python prefers a regular
+package of the same name found anywhere on the path, so an editable install of an older checkout
+(as in `/work/bb1596/b384036/b384036/envs/legoesm_cuda`, which points at `legoesm_ggn_newcopy`)
+shadows this checkout even when `PYTHONPATH` is set, and the first module that exists only here
+fails with `ModuleNotFoundError`. The scripts in this folder call `_checkout.use_this_checkout()`
+before importing `legoesm`; other scripts can be started through
+`python experiments/bgc_marbl/run_here.py <script> <arguments>`. The environment is not modified.
 
 ## The coupled gradient check
 

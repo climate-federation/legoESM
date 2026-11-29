@@ -31,6 +31,10 @@ for p in (ROOT, HERE):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from _checkout import use_this_checkout   # noqa: E402
+
+use_this_checkout(verbose=True)
+
 import jax                      # noqa: E402
 import jax.numpy as jnp         # noqa: E402
 import numpy as np              # noqa: E402

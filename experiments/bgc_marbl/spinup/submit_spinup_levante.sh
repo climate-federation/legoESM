@@ -73,7 +73,8 @@ DEP=""
 [ -n "$MARBL_FORCING" ] && DEP="--marbl-forcing $MARBL_FORCING"
 
 $PY -c "import jax; print('JAX', jax.__version__, jax.devices())"
-$PY -u scripts/run/run_omip_core2.py --grid tripole \
+# run_here.py makes ``import legoesm`` resolve to this checkout even if an older one is installed
+$PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py --grid tripole \
   --mesh "$MESH" --dt "$DT" --min-levels 2 \
   --C-smag-lap 3.0 --smag-cfl-safety 0.125 \
   --ew-cyclic-overlap --nemo-vertical --partial-cell --pgf-scheme smc03 \

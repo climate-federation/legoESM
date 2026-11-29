@@ -19,16 +19,22 @@ Nothing here changes the ocean core or the MARBL port; everything is imported.
 from __future__ import annotations
 
 import os
+import sys
 from typing import NamedTuple
 
-import jax
-import jax.numpy as jnp
-import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _checkout import use_this_checkout   # noqa: E402
 
-from legoesm.ocean.biogeochemistry.marbl.config import TRACER_NAMES, MarblConfig, MarblTracers
-from legoesm.ocean.biogeochemistry.marbl.driver3d import Marbl2DForcing, marbl_step_3d
-from legoesm.ocean.biogeochemistry.omip_hooks import _C_D, _RHO_A, _to_centre
-from legoesm.ocean.biogeochemistry.transport import TracerTransporter
+use_this_checkout()                       # an installed older legoesm must not shadow this checkout
+
+import jax                                # noqa: E402
+import jax.numpy as jnp                   # noqa: E402
+import numpy as np                        # noqa: E402
+
+from legoesm.ocean.biogeochemistry.marbl.config import TRACER_NAMES, MarblConfig, MarblTracers   # noqa: E402
+from legoesm.ocean.biogeochemistry.marbl.driver3d import Marbl2DForcing, marbl_step_3d          # noqa: E402
+from legoesm.ocean.biogeochemistry.omip_hooks import _C_D, _RHO_A, _to_centre                   # noqa: E402
+from legoesm.ocean.biogeochemistry.transport import TracerTransporter                           # noqa: E402
 
 # (name, lower, upper, target).  ``target`` None: a scalar field of MarblConfig.  Otherwise the
 # parameter is a MULTIPLIER on that field, applied to every autotroph at once when the field is a
