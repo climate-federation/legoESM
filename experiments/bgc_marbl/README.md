@@ -14,7 +14,7 @@ is not changed.
 | `reference/gradcheck_16x32_L10_24blocks.json` | reference output of the check below | produced here |
 | `_checkout.py`, `run_here.py` | make `import legoesm` resolve to this checkout when an older one is installed in the environment | tested here against a stand-in |
 | `spinup/submit_gradcheck_levante.sh` | the same check on a GPU, larger box, longer window | not yet run |
-| `spinup/submit_spinup_levante.sh` | coupled spin-up on the eORCA1 tripole card, self-extending chain | not yet run, paths to fill in |
+| `spinup/submit_spinup_levante.sh` | coupled run on the eORCA1 tripole card, self-extending chain | not yet run on this branch |
 | `cesm_offline/` | MARBL driven offline by archived CESM2 circulation (`jax_offline`): spin-up, control run, ensembles, simulation-based inference, figures | ran on Levante from `/work/bb1596/b384036/b384036/jax_marbl/jax_offline` |
 | `legacy/` | scripts of `ggn/bgc-omip-legacy-2026-11`, copied unchanged for reference | written for the May 2026 core; not ported |
 
@@ -103,10 +103,13 @@ So a multi-decade coupled spin-up is not affordable at this time step. The reali
   `cesm_offline/` does this for CESM2 circulation at 0.16 GPU-hours per model year), then continue
   online. This is the route the UQ-OCEAN proposal describes (T3.3).
 
-`spinup/submit_spinup_levante.sh` therefore defaults to ONE model year. It needs the input
-paths of an earlier coupled run on Levante (mesh, NEMO inputs, initial fields); it refuses to start
-until they are set, and it refuses to start if `LEGOESM_KV` or `LEGOESM_KPP` are exported (the
-30-year legacy spin-up ran with a vertical diffusivity about 100 times too small because of them).
+`spinup/submit_spinup_levante.sh` therefore defaults to ONE model month (`TARGET_DAYS=30`). Its
+physics card and input paths are those of the earlier chain on Levante
+(`/work/bb1596/b384036/diffESM/runs/step3c/env.sh`), flag for flag. It checks that every input
+file exists before it starts, keeps one restart and one full 32-tracer state per link, and refuses
+to start if `LEGOESM_KV` or `LEGOESM_KPP` are exported (the 30-year legacy spin-up ran with a
+vertical diffusivity about 100 times too small because of them). The header gives the two-day test
+and the one-year command.
 
 ## Comparison with CESM2
 
