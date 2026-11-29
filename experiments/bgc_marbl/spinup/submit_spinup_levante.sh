@@ -19,11 +19,13 @@
 # link), and queues its successor until TARGET_DAYS is reached.
 #
 #   two-day test (about an hour):
-#     OUT=/work/bb1596/b384036/diffESM/runs/marbl_nov2026_test TARGET_DAYS=2 DAYS_PER_LINK=2 \
-#       sbatch --time=02:00:00 /work/bb1596/b384036/diffESM/legoesm_withcesm/experiments/bgc_marbl/spinup/submit_spinup_levante.sh
+#     mkdir -p /work/bb1596/b384036/diffESM/runs/marbl_nov2026_test
+#     OUT=/work/bb1596/b384036/diffESM/runs/marbl_nov2026_test TARGET_DAYS=2 DAYS_PER_LINK=2 DIAG_DAYS=0.5 \
+#       sbatch --time=02:00:00 --output=/work/bb1596/b384036/diffESM/runs/marbl_nov2026_test/marbl_spinup_%j.log /work/bb1596/b384036/diffESM/legoesm_withcesm/experiments/bgc_marbl/spinup/submit_spinup_levante.sh
 #   one model year in twelve links:
+#     mkdir -p /work/bb1596/b384036/diffESM/runs/marbl_nov2026
 #     OUT=/work/bb1596/b384036/diffESM/runs/marbl_nov2026 TARGET_DAYS=360 \
-#       sbatch /work/bb1596/b384036/diffESM/legoesm_withcesm/experiments/bgc_marbl/spinup/submit_spinup_levante.sh
+#       sbatch --output=/work/bb1596/b384036/diffESM/runs/marbl_nov2026/marbl_spinup_%j.log /work/bb1596/b384036/diffESM/legoesm_withcesm/experiments/bgc_marbl/spinup/submit_spinup_levante.sh
 #
 # Cost (measured on ggn/bgc-tripole, one A100, dt = 150 s): about 0.56 steps per second with MARBL
 # every 4 steps, so 30 model days take about 8.5 hours and one model year about 100 GPU-hours.
@@ -47,6 +49,7 @@ DAYS_PER_LINK=${DAYS_PER_LINK:-30}     # must fit in the wall time above
 DT=${DT:-150}
 BGC_EVERY=${BGC_EVERY:-4}
 PCO2=${PCO2:-284.0}
+DIAG_DAYS=${DIAG_DAYS:-5}             # cadence of the printed physics and BGC diagnostics
 
 IN="$NEMOIN/orca1_inputs/data_repository"
 for f in "$ROOT/scripts/run/run_omip_core2.py" "$PY" "$MESH" "$WOA_T" "$WOA_S" "$BGC_INIT" \
@@ -115,8 +118,8 @@ $PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py \
   --tke-kappa-convention veros_sqrte --sw-rgb-chl --ice-ocean-heat-coeff 70 \
   --gateway-transports --mle --mle-ce 0.06 \
   --biogeo marbl --pco2-atm "$PCO2" --bgc-init-dir "$BGC_INIT" ${DEP[@]+"${DEP[@]}"} \
-  --bgc-every "$BGC_EVERY" --bgc-diag-every-days 5 \
-  --days "$UNTIL" --diag-every-days 5 --snapshot-every-days 10 \
+  --bgc-every "$BGC_EVERY" --bgc-diag-every-days "$DIAG_DAYS" \
+  --days "$UNTIL" --diag-every-days "$DIAG_DAYS" --snapshot-every-days 10 \
   --restart-save "$THIS" --restart-every-days 10 ${RESTART[@]+"${RESTART[@]}"} \
   --output "$OUT/output"
 rc=$?
@@ -125,7 +128,7 @@ echo "run exit code $rc; $(date)"
 [ -f "$THIS" ] || { echo "FATAL: $THIS was not written; the chain stops here"; exit 1; }
 echo $((N + 1)) > "$STATE"
 if [ "$UNTIL" -lt "$TARGET_DAYS" ]; then
-    sbatch --export=ALL "$ROOT/experiments/bgc_marbl/spinup/submit_spinup_levante.sh"
+    sbatch --export=ALL --output="$OUT/marbl_spinup_%j.log" "$ROOT/experiments/bgc_marbl/spinup/submit_spinup_levante.sh"
 else
     echo "target of $TARGET_DAYS model days reached"
 fi
