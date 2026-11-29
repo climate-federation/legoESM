@@ -169,6 +169,7 @@ _STRING_ALTS = {
     "bechtold_subsidence_solve": "advective",
     "morrison_flavor": "sam",
     "zm_land_fraction": "none",
+    "zm_parcel_heat_capacities": "cam6",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)
@@ -337,6 +338,9 @@ def _candidates(field, value) -> list:
         # yields a value.  Substring matching on the annotation string would
         # read "float" out of ``dict[str, float] | None`` and invent 1.5.
         args = typing.get_args(_HINTS.get(field))
+        if set(args) == {str, type(None)}:        # an opt-in string choice
+            alt = _STRING_ALTS.get(field)
+            return [alt] if alt is not None else []
         scalars = [a for a in args if a in _SCALARS]
         other = [a for a in args if a not in _SCALARS and a is not type(None)]
         if len(scalars) != 1 or other:
