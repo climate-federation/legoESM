@@ -78,43 +78,52 @@ def main():
           flush=True)
 
     results, th0 = {}, par.theta0
-    for what in [w for w in a.objectives.split(",") if w]:
-        f = jax.jit(lambda th, what=what: cp.objective(par, th, state, c0, sf, a.blocks, what))
-        vg = jax.jit(jax.value_and_grad(lambda th, what=what: cp.objective(par, th, state, c0, sf, a.blocks, what)))
-        _, t_fc = timed(f, th0)
-        v0, t_f = timed(f, th0)
+    names = tuple(w for w in a.objectives.split(",") if w)
+    n_par = len(par.names)
+    # every objective comes out of the same run, so the finite differences cost 2 runs per parameter in total
+    f_all = jax.jit(lambda th: cp.objectives(par, th, state, c0, sf, a.blocks, names))
+    _, t_fc = timed(f_all, th0)
+    v_all, t_f = timed(f_all, th0)
+    v_all = np.asarray(v_all)
+    print(f"forward run: {t_f:.2f} s (first call with compilation {t_fc:.0f} s); values "
+          + ", ".join(f"{n} {v:.6g}" for n, v in zip(names, v_all)), flush=True)
+    fd = np.zeros((len(names), n_par))
+    for i in range(n_par):
+        h = a.fd_step * max(abs(float(th0[i])), 1e-12)
+        e = jnp.zeros(n_par).at[i].set(h)
+        fd[:, i] = (np.asarray(f_all(th0 + e)) - np.asarray(f_all(th0 - e))) / (2.0 * h)
+    print(f"finite differences done ({2 * n_par} runs)", flush=True)
+    d = jnp.asarray(np.random.default_rng(0).standard_normal(n_par)) * th0
+    try:                                    # forward mode along a random direction, where the core allows it
+        jv = np.asarray(jax.jit(lambda th: jax.jvp(lambda t_: cp.objectives(par, t_, state, c0, sf, a.blocks, names),
+                                                  (th,), (d,))[1])(th0))
+        fwd_ok = True
+    except TypeError as exc:                # the core's implicit vertical solver defines reverse mode only (custom_vjp)
+        jv, fwd_ok = np.full(len(names), np.nan), False
+        print(f"forward mode is not available on this core ({str(exc).splitlines()[0][:80]})", flush=True)
+
+    for k, what in enumerate(names):
+        vg = jax.jit(jax.value_and_grad(lambda th, k=k: cp.objectives(par, th, state, c0, sf, a.blocks, names)[k]))
         _, t_gc = timed(vg, th0)
         (v1, g), t_g = timed(vg, th0)
-        g = np.asarray(g)
-        fd = np.zeros(len(par.names))
-        for i in range(len(par.names)):
-            h = a.fd_step * max(abs(float(th0[i])), 1e-12)
-            e = jnp.zeros(len(par.names)).at[i].set(h)
-            fd[i] = (float(f(th0 + e)) - float(f(th0 - e))) / (2.0 * h)
-        # forward mode along a random direction, against the reverse-mode gradient
-        d = jnp.asarray(np.random.default_rng(0).standard_normal(len(par.names))) * th0
-        try:
-            jv = float(jax.jit(lambda th: jax.jvp(
-                lambda t_: cp.objective(par, t_, state, c0, sf, a.blocks, what), (th,), (d,))[1])(th0))
-            fwd = f"{abs(jv - float(g @ np.asarray(d))) / max(abs(jv), 1e-300):.1e}"
-        except TypeError as exc:            # the core's implicit vertical solver defines reverse mode only (custom_vjp)
-            jv, fwd = float("nan"), f"not available ({str(exc).splitlines()[0][:70]})"
-        scale = np.maximum(np.maximum(np.abs(g), np.abs(fd)), 1e-300)
-        rel = np.abs(g - fd) / scale
-        small = np.maximum(np.abs(g), np.abs(fd)) < 1e-12 * max(abs(float(v0)), 1e-300) / np.maximum(np.abs(np.asarray(th0)), 1e-12)
+        g, v0 = np.asarray(g), v_all[k]
+        scale = np.maximum(np.maximum(np.abs(g), np.abs(fd[k])), 1e-300)
+        rel = np.abs(g - fd[k]) / scale
+        small = np.maximum(np.abs(g), np.abs(fd[k])) < 1e-12 * max(abs(float(v0)), 1e-300) / np.maximum(np.abs(np.asarray(th0)), 1e-12)
         ok = (rel <= a.tol) | small
-        print(f"\nobjective {what}: value {float(v0):.8g}   forward {t_f:.2f} s, value+gradient {t_g:.2f} s "
-              f"(ratio {t_g / max(t_f, 1e-9):.1f}; compile {t_fc:.0f} s and {t_gc:.0f} s)")
+        print(f"\nobjective {what}: value {float(v0):.8g}   value+gradient {t_g:.2f} s = {t_g / max(t_f, 1e-9):.1f} forward runs "
+              f"(first call with compilation {t_gc:.0f} s)")
         print(f"{'parameter':<20s}{'theta0':>10s}{'AD':>16s}{'finite diff.':>16s}{'rel. error':>12s}")
         for i, n in enumerate(par.names):
             flag = "zero" if small[i] else ("" if ok[i] else "  <-- DISAGREES")
-            print(f"{n:<20s}{float(th0[i]):>10.4g}{g[i]:>16.6e}{fd[i]:>16.6e}{rel[i]:>12.1e}  {flag}")
+            print(f"{n:<20s}{float(th0[i]):>10.4g}{g[i]:>16.6e}{fd[k, i]:>16.6e}{rel[i]:>12.1e}  {flag}")
         nz = ~small
+        fwd = f"; forward against reverse mode along a random direction: {abs(jv[k] - float(g @ np.asarray(d))) / max(abs(jv[k]), 1e-300):.1e}" if fwd_ok else ""
         print(f"agreement within {a.tol:g}: {int(ok.sum())} of {len(ok)}"
-              + (f"; relative errors {rel[nz].min():.1e} .. {rel[nz].max():.1e}" if nz.any() else "")
-              + f"; forward mode vs reverse mode along a random direction: {fwd}")
-        results[what] = dict(value=float(v0), ad=g.tolist(), fd=fd.tolist(), rel=rel.tolist(), zero=small.tolist(),
-                             agree=int(ok.sum()), n=len(ok), t_forward=t_f, t_grad=t_g, jvp=jv, vjp_dot=float(g @ np.asarray(d)))
+              + (f"; relative errors {rel[nz].min():.1e} .. {rel[nz].max():.1e}" if nz.any() else "") + fwd, flush=True)
+        results[what] = dict(value=float(v0), ad=g.tolist(), fd=fd[k].tolist(), rel=rel.tolist(), zero=small.tolist(),
+                             agree=int(ok.sum()), n=len(ok), t_forward=t_f, t_grad=t_g, jvp=float(jv[k]),
+                             vjp_dot=float(g @ np.asarray(d)))
 
     meta = dict(resolution=a.resolution, nlev=a.nlev, dt=a.dt, every=a.every, blocks=a.blocks, hours=hours,
                 physics=a.physics, n_wet=n_wet, params=list(par.names), theta0=np.asarray(th0).tolist(),

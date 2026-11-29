@@ -59,6 +59,10 @@ What this does and does not show:
 * It is a small box with the `minimal` physics preset, not the eORCA1 card. The tripole card adds
   TKE, sea ice and the RK3 momentum step. `spinup/submit_gradcheck_levante.sh` is the next
   size up. The production grid still has to be checked.
+* Memory. A plain reverse pass keeps the ocean state and the 32 tracers of every block: the first
+  GPU job (90 x 180 x 30, 240 blocks) asked for 47 GiB and stopped. `Coupled.run` now cuts the window
+  into about sqrt(n) chunks of sqrt(n) blocks and rematerialises both levels, so about 2 sqrt(n)
+  states are kept instead of n. Values and gradients are identical to the plain pass to 1e-16.
 * Forward mode is not available through the coupled step: the core's implicit vertical solver
   defines reverse mode only (`custom_vjp`). The script reports this instead of failing.
 * The cost ratio is measured on CPU at a size where compilation overheads matter. The legacy branch

@@ -155,37 +155,72 @@ class Coupled:
 
     # ------------------------------------------------------------------ a window
     def run(self, par: Params, theta, state, c, sf, n_blocks: int):
-        """Integrate ``n_blocks`` blocks.  Returns (state, tracers, window-mean diagnostics)."""
+        """Integrate ``n_blocks`` blocks.  Returns (state, tracers, window-mean diagnostics).
+
+        Memory of the backward pass.  A plain scan keeps the full carry (ocean state and 32 tracers)
+        of every block: 240 blocks at 90 x 180 x 30 asked for 47 GiB.  With ``remat`` the window is
+        cut into about sqrt(n) chunks of about sqrt(n) blocks, both levels rematerialised, so the
+        backward pass keeps about 2 sqrt(n) carries instead of n and recomputes each block twice.
+        """
         cfg = build_cfg(self.cfg0, par, theta)
+        n = int(n_blocks)
 
         def body(carry, _):
             st, cc = carry
             st, cc, diag = self.block(cfg, st, cc, sf)
             return (st, cc), diag
 
-        if self.remat:                       # recompute the block on the backward pass: memory O(1) in its length
-            body = jax.checkpoint(body)
-        (state, c), diags = jax.lax.scan(body, (state, c), None, length=int(n_blocks))
-        return state, c, jax.tree_util.tree_map(lambda x: jnp.mean(x, axis=0), diags)
+        add = lambda a, b: jax.tree_util.tree_map(jnp.add, a, b)              # noqa: E731
+        total = lambda d: jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), d)   # noqa: E731
+
+        if not self.remat:
+            (state, c), diags = jax.lax.scan(body, (state, c), None, length=n)
+            return state, c, jax.tree_util.tree_map(lambda x: x / n, total(diags))
+
+        body = jax.checkpoint(body)
+        inner = max(1, int(round(n ** 0.5)))
+        outer, rest = divmod(n, inner)
+
+        @jax.checkpoint
+        def chunk(carry, _):
+            carry, diags = jax.lax.scan(body, carry, None, length=inner)
+            return carry, total(diags)
+
+        sums = None
+        if outer:
+            (state, c), d = jax.lax.scan(chunk, (state, c), None, length=outer)
+            sums = total(d)
+        if rest:
+            (state, c), d = jax.lax.scan(body, (state, c), None, length=rest)
+            sums = total(d) if sums is None else add(sums, total(d))
+        return state, c, jax.tree_util.tree_map(lambda x: x / n, sums)
 
     # ------------------------------------------------------------------ objectives
     def mean_surface(self, field2d):
         return jnp.sum(field2d * self.area) / jnp.sum(self.area)
 
-    def objective(self, par: Params, theta, state, c, sf, n_blocks: int, what: str = "chl"):
-        """A scalar of the window: mean surface chlorophyll, NPP, export at 100 m or surface oxygen."""
+    def objectives(self, par: Params, theta, state, c, sf, n_blocks: int, names=("chl",)):
+        """Scalars of ONE window, stacked: mean surface chlorophyll (chl), NPP (npp), export at 100 m
+        (export), surface oxygen (o2) and surface nitrate (no3)."""
         _, c1, diag = self.run(par, theta, state, c, sf, n_blocks)
-        if what == "chl":
-            return self.mean_surface(diag.Chl_surf)
-        if what == "npp":
-            return self.mean_surface(jnp.sum(diag.NPP, axis=0)) * 86400.0            # mmol C m-2 d-1
-        if what == "export":
-            return self.mean_surface(diag.POC_flux_100m) * 86400.0
-        if what == "o2":
-            return self.mean_surface(c1[TRACER_NAMES.index("O2"), ..., 0])
-        if what == "no3":
-            return self.mean_surface(c1[TRACER_NAMES.index("NO3"), ..., 0])
-        raise ValueError(what)
+        out = []
+        for what in names:
+            if what == "chl":
+                out.append(self.mean_surface(diag.Chl_surf))
+            elif what == "npp":
+                out.append(self.mean_surface(jnp.sum(diag.NPP, axis=0)) * 86400.0)      # mmol C m-2 d-1
+            elif what == "export":
+                out.append(self.mean_surface(diag.POC_flux_100m) * 86400.0)
+            elif what == "o2":
+                out.append(self.mean_surface(c1[TRACER_NAMES.index("O2"), ..., 0]))
+            elif what == "no3":
+                out.append(self.mean_surface(c1[TRACER_NAMES.index("NO3"), ..., 0]))
+            else:
+                raise ValueError(what)
+        return jnp.stack(out)
+
+    def objective(self, par: Params, theta, state, c, sf, n_blocks: int, what: str = "chl"):
+        return self.objectives(par, theta, state, c, sf, n_blocks, (what,))[0]
 
 
 # ------------------------------------------------------------------------------------ a small test ocean
