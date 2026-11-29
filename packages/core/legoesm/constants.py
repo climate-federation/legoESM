@@ -118,6 +118,13 @@ epsilon = R_d / R_v              # Molecular weight ratio (~0.622)
 # cam_cesm2_1_rel_60, used by thermo.saturation_*_goff_gratch).
 T_triple_cam = 273.16           # [K] h2otrip = shr_const_mod.F90:37 SHR_CONST_TKTRIP
 T_boil_cam = 373.16             # [K] tboil, wv_saturation.F90:71
+# CAM6 water heat capacities (shr_const_mod.F90; physconst cpliq / cpwv).  In
+# CAM6's ZM/CLUBB/MG2/cldfrc2m/drag physics only zm_conv.F90's parcel entropy
+# reads them (:4507, :4576, :4583); selected there by
+# ZhangMcFarlaneConfig.parcel_heat_capacities = "cam6".  Ours: c_pw 4218,
+# c_pv 1846.  CAM's cpice (2117.27; ours c_pi 2106) has no reader in that suite.
+c_pw_cam = 4188.0               # [J/(kg*K)] cpliq = SHR_CONST_CPFW (:50)
+c_pv_cam = 1810.0               # [J/(kg*K)] cpwv = SHR_CONST_CPWV (:48)
 
 # ==============================================================================
 # Cloud-microphysics material properties

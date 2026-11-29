@@ -4356,10 +4356,11 @@ def _zm_overrides(config):
     """ZM leaf overrides from the flat zm_* scalars; refuses them when the run
     does not select zhang_mcfarlane (they would be silently inert)."""
     from legoesm.driver.config import (
-        ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
+        ZM_CHOICE_FIELDS, ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
     )
 
-    table = {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS}
+    table = {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS,
+             **ZM_CHOICE_FIELDS}
     given = [f for f in table if getattr(config, f, None) is not None]
     if given and config.convection != "zhang_mcfarlane":
         raise ValueError(
@@ -4392,6 +4393,13 @@ def _zm_overrides(config):
             v = getattr(config, f)
             validate_trigger_width(v)
             out[ZM_TRIGGER_FIELDS[f]] = float(v)
+        if f in ZM_CHOICE_FIELDS:
+            from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+                parcel_heat_capacities,
+            )
+            v = getattr(config, f)
+            parcel_heat_capacities(v)
+            out[ZM_CHOICE_FIELDS[f]] = v
     return out
 
 

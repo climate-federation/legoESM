@@ -69,6 +69,7 @@ from legoesm.driver.config import (
     DycoreConfig,
     GridConfig,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     ExperimentConfig,
@@ -229,6 +230,7 @@ _CFG_NAMES = ("config", "cfg")
 _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_WIDTH_FIELDS": ZM_WIDTH_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
+                 "ZM_CHOICE_FIELDS": ZM_CHOICE_FIELDS,
                  "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS}
 
 

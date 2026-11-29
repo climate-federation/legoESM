@@ -788,6 +788,12 @@ ZM_WIDTH_FIELDS = {
 ZM_TRIGGER_FIELDS = {
     "zm_trigger_width_J_kg": "trigger_width_J_kg",
 }
+# Flat ExperimentConfig name -> ZhangMcFarlaneConfig string choice, read
+# wherever convection == zhang_mcfarlane.  The legal names are
+# zhang_mcfarlane.PARCEL_HEAT_CAPACITIES.  None = the scheme default.
+ZM_CHOICE_FIELDS = {
+    "zm_parcel_heat_capacities": "parcel_heat_capacities",
+}
 CLUBB_SCALAR_FIELDS = {
     "clubb_c14": "C14",
     "clubb_c8": "C8",
@@ -2507,6 +2513,10 @@ class ExperimentConfig(NamedTuple):
     # of the deep-convection trigger [J/kg]; 0 = CAM's hard switch.  None = the
     # scheme default; the production deck names it.
     zm_trigger_width_J_kg: float | None = None
+    # ZhangMcFarlaneConfig.parcel_heat_capacities (ZM_CHOICE_FIELDS): "legoesm"
+    # or "cam6" (CAM's cpliq / cpwv in the parcel entropy).  None = the scheme
+    # default.
+    zm_parcel_heat_capacities: str | None = None
     # BechtoldConfig.snow_refill_width_kg_m2_s: RULE 5 width of the legacy
     # Bechtold sub-cloud snow refill [kg/m^2/s]; 0 = the oracle's hard switch.
     # None = the scheme default; decks running legacy Bechtold name it.
@@ -3853,6 +3863,20 @@ class ExperimentConfig(NamedTuple):
                                          self.bechtold_snow_refill_width_kg_m2_s)
             except ValueError as exc:
                 errors.append(str(exc))
+        for _f in ZM_CHOICE_FIELDS:
+            _v = getattr(self, _f)
+            if _v is None:
+                continue
+            if self.convection != "zhang_mcfarlane":
+                errors.append(f"{_f} is a Zhang-McFarlane field; got "
+                              f"convection={self.convection!r}")
+            from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+                parcel_heat_capacities,
+            )
+            try:
+                parcel_heat_capacities(_v)
+            except ValueError as exc:
+                errors.append(f"{_f}: {exc}")
         for _f in ZM_TRIGGER_FIELDS:
             _v = getattr(self, _f)
             if _v is None:

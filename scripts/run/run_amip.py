@@ -140,6 +140,7 @@ from legoesm.driver.config import (
     CLUBB_SCALAR_FIELDS,
     VALID_RADIATION,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     VALID_TURBULENCE,
@@ -1369,6 +1370,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                                  "[J/kg] of the cape > capelmt deep-convection "
                                  "trigger (0 = CAM's hard switch). Default: the "
                                  "scheme's own value.")
+    parser.add_argument("--zm-parcel-heat-capacities", type=str, default=None,
+                        choices=["legoesm", "cam6"],
+                        dest="zm_parcel_heat_capacities",
+                        help="ZhangMcFarlaneConfig.parcel_heat_capacities: "
+                             "liquid-water / vapour heat capacities of the "
+                             "parcel entropy; cam6 = CAM's cpliq / cpwv "
+                             "(4188 / 1810). Default: the scheme's own value "
+                             "(legoesm, 4218 / 1846).")
     parser.add_argument("--clubb-q-flux-scale", type=float, default=None,
                         dest="clubb_q_flux_scale",
                         help="Moisture-only multiplier on CLUBB's q_v eddy "
@@ -3635,7 +3644,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_trop_cloud_top_press=args.clubb_trop_cloud_top_press,
         **{_f: getattr(args, _f)
            for _f in {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS,
-                      **CLUBB_SCALAR_FIELDS}},
+                      **ZM_CHOICE_FIELDS, **CLUBB_SCALAR_FIELDS}},
         clubb_q_flux_scale=args.clubb_q_flux_scale,
         clubb_q_flux_scale_sigma_band=(tuple(args.clubb_q_flux_scale_sigma_band)
                                        if args.clubb_q_flux_scale_sigma_band
