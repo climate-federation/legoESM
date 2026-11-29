@@ -83,3 +83,29 @@ is built from; a CPU year takes many hours.  About 40 minutes on one V100S.
 - Exact (`libm-cpu`) and fast-literal arms unchanged: lowered fixture programs
   and REC_C2 cold-start state bit-identical before and after (both reviewers).
 - Receipt citation map: 0 status changes over 4,618 entries.
+
+## Result (measured 2026-11-28 and 2026-11-29)
+
+- **Verdict: CONFIRM.** `PASS_C4_12_OF_12` under `--math nemo-fast` on
+  `a37462a4bf`, one V100S (`phase3/work/c4_gpu_nemofast/score.json`, sha256
+  prefix `d74678f2d888da98`).
+- Closest quantity: December barotropic-streamfunction RMS difference
+  0.190 Sv against its bar of 0.202 Sv (3x the twin's 0.067 Sv), 0.94 of the
+  bar; September to November 0.82-0.83.  The error is still growing at year
+  end (the remaining margin shrinks from 17% to 6%), so this verdict covers
+  one year only.
+- December SST RMS difference 0.022 K against the twin's 0.010 K (bar
+  0.030 K); fast-literal on the same commit 0.0092 K.
+- Attribution, run afterwards on request: the same commit with `--math
+  fast-literal` scores `PASS_C4_12_OF_12`, and its score file is
+  byte-identical to the verified e9d9 year's
+  (`phase3/work/c4_gpu_e9d9/score_d238.json`: all 2,052 numeric month
+  entries, 756 of which depend on the run), as are all 12 monthly saved
+  model states; its closest quantity is at 0.47 of its bar (February SSS).
+  The later main changes and the early exits therefore leave the
+  fast-literal trajectory unchanged, and the wider gap comes from
+  `nemo_fast` itself.  Fast-literal already uses native transcendentals, so
+  the part of `nemo_fast` that differs between the two runs is the removal
+  of the source-rounding guards.
+- Diagnostics: mean pair wall 0.375 s (fast-literal on the same commit
+  0.771 s; e9d9 fast-literal 1.458 s); compile 454 s (1,017 s; 890 s).
