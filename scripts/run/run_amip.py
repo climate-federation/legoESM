@@ -447,10 +447,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vertical-form", default=_DYCORE_DEFAULTS.vertical_form,
         help="Vertical form of the shared hydrostatic PE core on the lat-lon "
-             "C-grid and MPAS lanes.  'legacy' (default) is each lane's pre-core "
+             "C-grid and MPAS lanes.  'auto' (default): 'as83' on the lat-lon "
+             "dycore on every decomposition ('legacy' when "
+             "--latlon-vert-advection-scheme is set explicitly), 'legacy' "
+             "elsewhere.  'legacy' is each lane's pre-core "
              "tendency, unchanged (temporary; carries #930 on lat-lon, #1029 on "
-             "MPAS and the lat-lon 50 K floor); 'as83' is Arakawa-Suarez 1983 "
-             "(energy-conserving, hybrid only); 'sb81_theta' the SB81 theta form.  "
+             "MPAS and the lat-lon 50 K floor; not energy-conserving); 'as83' is "
+             "Arakawa-Suarez 1983 (energy-conserving; hybrid only on MPAS); "
+             "'sb81_theta' the SB81 theta form.  "
              "Checked against the core's list by validate_strict.",
     )
     # Task #25: JIT compile bloat at production scale.  The inline

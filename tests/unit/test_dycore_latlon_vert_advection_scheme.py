@@ -61,7 +61,10 @@ def test_threaded_into_the_latlon_dycore(scheme):
     on, default = _build(_cfg(**{_F: scheme})), _build(_cfg())
     assert on.config.vert_advection_scheme == scheme
     assert default.config.vert_advection_scheme == "auto"
-    assert on.config._replace(vert_advection_scheme="auto") == default.config
+    # an explicit scheme keeps the legacy form it selects (vote 2026-11-29)
+    assert on.config.vertical_form == ("as83" if scheme == "auto" else "legacy")
+    assert on.config._replace(vert_advection_scheme="auto",
+                              vertical_form="as83") == default.config
 
 
 @pytest.mark.parametrize("kw, match", [
@@ -84,11 +87,13 @@ def test_validate_strict_accepts(kw):
     assert _errors(_cfg(**kw)) == _errors(_cfg(**base))
 
 
-def test_driver_built_model_runs_centred_sb_by_default():
+def test_driver_built_model_explicit_schemes_keep_legacy():
     """Through the driver factory and the model's own entry points (the
     ``tendencies`` method and one ``step``, which share the tendency dispatch
-    of every lat-lon lane) on a CAM L32 hybrid coordinate: the default equals
-    explicit "sb" bit for bit and differs from the "upwind" opt-out."""
+    of every lat-lon lane) on a CAM L32 hybrid coordinate: an explicit "sb" /
+    "upwind" keeps the legacy form it selected before the default moved to
+    Arakawa-Suarez (vote 2026-11-29), and the two transports differ; the
+    default ("auto") runs as83, which differs from both."""
     import jax.numpy as jnp
     import numpy as np
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -112,14 +117,50 @@ def test_driver_built_model_runs_centred_sb_by_default():
         cfg = cfg._replace(grid=cfg.grid._replace(nlev=nk))
         model = create_atmosphere_dycore(cfg, grid, coord)
         assert model.config.vert_advection_scheme == s
+        assert model.config.vertical_form == ("as83" if s == "auto" else "legacy")
         dT = np.asarray(model.tendencies(st)[2])
         T1 = np.asarray(model.step(st, 60.0).T)
         assert np.all(np.isfinite(dT)) and np.all(np.isfinite(T1))
         out[s] = (dT, T1)
-    for a, b in zip(out["auto"], out["sb"]):
-        np.testing.assert_array_equal(a, b)
-    for a, b in zip(out["sb"], out["upwind"]):
-        assert not np.allclose(a, b, rtol=0.0, atol=1e-12)
+    for x, y in (("sb", "upwind"), ("auto", "sb"), ("auto", "upwind")):
+        for a, b in zip(out[x], out[y]):
+            assert not np.allclose(a, b, rtol=0.0, atol=1e-12), (x, y)
+
+
+@pytest.mark.parametrize("lane", [
+    {}, {"enable_latlon_spmd": True}, {"distributed": True}])
+@pytest.mark.parametrize("coord", ["hybrid", "sigma"])
+def test_auto_vertical_form_is_decomposition_independent(lane, coord):
+    """``vertical_form="auto"`` resolves per solver, never per decomposition:
+    the lat-lon C-grid dycore runs as83 serial, lat-band SPMD (1-D bands or a
+    2-D lat x lon mesh) and MPI alike (codex 2026-11-29 HIGH: it used to pick legacy off serial)."""
+    from legoesm.driver.component_factory import resolve_vertical_form
+    cfg = _cfg(vertical_coord=coord)._replace(**lane)
+    assert cfg.dycore.vertical_form == "auto"
+    assert resolve_vertical_form(cfg) == "as83"
+    for scheme in ("sb", "upwind"):       # explicit legacy-form knob: legacy
+        c = cfg._replace(dycore=cfg.dycore._replace(**{_F: scheme}))
+        assert resolve_vertical_form(c) == "legacy"
+    explicit = cfg._replace(dycore=cfg.dycore._replace(vertical_form="sb81_theta"))
+    assert resolve_vertical_form(explicit) == "sb81_theta"
+
+
+def test_auto_vertical_form_off_latlon_is_legacy():
+    from legoesm.driver.component_factory import resolve_vertical_form
+    assert resolve_vertical_form(_cfg(grid_type="gaussian", resolution=21)) == "legacy"
+
+
+def test_serial_driver_built_model_runs_as83_by_default():
+    """The default driver config builds the lat-lon dycore on as83 (serial)."""
+    assert _build(_cfg()).config.vertical_form == "as83"
+    assert _build(_cfg(vertical_coord="sigma")).config.vertical_form == "as83"
+
+
+@pytest.mark.parametrize("scheme", ["sb", "upwind"])
+def test_validate_strict_refuses_scheme_under_explicit_as83(scheme):
+    """An explicit legacy-form transport with an explicit as83 form is inert
+    there and refused (sb was already; upwind now too)."""
+    assert "inert" in _errors(_cfg(vertical_form="as83", **{_F: scheme}))
 
 
 def test_cli_and_yaml_round_trip(tmp_path):
@@ -139,3 +180,11 @@ def test_cli_and_yaml_round_trip(tmp_path):
         assert getattr(cfg.dycore, _F) == "upwind"
         assert resolved_config_record(cfg)["dycore"][_F] == "upwind"
     assert getattr(off.dycore, _F) == "auto"
+
+
+def test_validate_strict_reports_non_string_vertical_form():
+    """A malformed vertical_form with an explicit scheme reports the form
+    error instead of crashing in the scheme check."""
+    cfg = _cfg(**{_F: "upwind"})
+    cfg = cfg._replace(dycore=cfg.dycore._replace(vertical_form=3))
+    assert "vertical_form must be 'auto' or one of" in _errors(cfg)

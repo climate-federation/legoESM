@@ -747,6 +747,32 @@ def driver_solver_name(config: ExperimentConfig) -> str | None:
         normalize_grid_type(config.grid.grid_type)))
 
 
+def resolve_vertical_form(config: ExperimentConfig) -> str:
+    """The shared PE core vertical form ``config`` runs.  An explicit
+    ``DycoreConfig.vertical_form`` is returned verbatim; ``"auto"`` (the
+    default) resolves per SOLVER, never per decomposition:
+
+    * the lat-lon C-grid dycore runs ``"as83"`` (the energy-conserving form,
+      its own model default since 2026-11-28) on every lane -- serial,
+      lat-band SPMD, MPI and 2-D tiled alike (the form is band-aware) --
+      except that an explicit ``latlon_vert_advection_scheme`` ("sb" /
+      "upwind"), which selects the vertical temperature transport of the
+      legacy form only, keeps ``"legacy"``: exactly what such a config ran
+      before the default moved (vote 2026-11-29: codex A, author A);
+    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
+    form = config.dycore.vertical_form
+    if form != "auto":
+        return form
+    try:
+        solver = driver_solver_name(config)
+    except ValueError:   # unsupported grid/core pair: refused by its own gate
+        solver = None
+    if (solver == "latlon_cgrid_primitive_equations"
+            and config.dycore.latlon_vert_advection_scheme == "auto"):
+        return "as83"
+    return "legacy"
+
+
 def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
     """Whether the dycore ``solver_name`` runs ``DycoreConfig.energy_fixer``
     (the CAM-style global total-energy fixer, review 2026-10-10 F15): the
@@ -1097,7 +1123,7 @@ def create_atmosphere_dycore(
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
-            vertical_form=dc.vertical_form,
+            vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
@@ -1555,7 +1581,7 @@ def create_atmosphere_dycore(
             # own per-row 0.01*area_row^2/dt (NOT diff.div_damp4, whose
             # smallest-cell / dx_min^2 value is wrong on a lat-lon grid).
             nu_div4_scale=dc.mpas_div_damp4_scale,
-            vertical_form=dc.vertical_form,
+            vertical_form=resolve_vertical_form(config),
             A_h_pressure_surfaces=bool(dc.latlon_ah_pressure_surfaces),
             # vertical T transport: "auto" = centred SB on hybrid (user
             # decision 2026-11-26), "upwind" = the pre-decision donor cell

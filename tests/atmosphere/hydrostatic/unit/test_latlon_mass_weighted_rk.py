@@ -50,7 +50,7 @@ _GAP = {
 }
 
 
-def _run(coord, mass_weighted):
+def _run(coord, mass_weighted, form="legacy"):
     from legoesm.atmosphere.forcing.idealized.held_suarez import (
         held_suarez_init_latlon)
     from legoesm.grids.factory import create_grid
@@ -65,8 +65,11 @@ def _run(coord, mass_weighted):
                  * jnp.ones_like(nat.T),
                  "q_c": 1e-4 * (1.0 + 0.5 * jnp.sin(11.0 * lon))[..., None]
                  * jnp.ones_like(nat.T)})
+    # pins measured on the legacy form (the model default since 2026-11-28 is
+    # Arakawa-Suarez, which changes the flow and hence every pin)
     cfg = CGridLatLonPrimitiveEquationConfig(
-        use_polar_filter=True, tracer_mass_weighted_rk=mass_weighted)
+        use_polar_filter=True, tracer_mass_weighted_rk=mass_weighted,
+        vertical_form=form)
     model = CGridLatLonPrimitiveEquationModel(g, s, cfg, dt=DT)
     area = jnp.asarray(g.area)
     m0 = _tracer_mass(nat, s, area)

@@ -77,6 +77,8 @@ from legoesm.grids.polar_filter import (
     fourier_filter,
 )
 from legoesm.grids.vertical import (
+    as83_lid_moves,
+    as83_lid_window_work,
     SigmaCoordinate,
     HybridSigmaPressureCoordinate,
     pressure_from_sigma,
@@ -271,10 +273,26 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # (default) is OFF and byte-identical; needs ``dt`` in the tendency.
     nu_div4_scale: float = 0.0
     # Shared PE core vertical form (``primitive_eq_generic.VERTICAL_FORMS``).
-    # "legacy" (default) runs :func:`latlon_legacy_pe_tendencies`, this lane's
-    # pre-core body, unchanged; the driver fills it from
-    # ``DycoreConfig.vertical_form``.  Appended at the tuple END.
-    vertical_form: str = "legacy"
+    # "as83" (default since 2026-11-28, user directive "never lose or gain
+    # energy"): Arakawa-Suarez, semi-discrete total energy conserved to
+    # round-off on a fixed lid; sigma runs it on the A = 0 hybrid view, whose
+    # moving lid p_top = sigma_top p_s exchanges exactly the lid work
+    # ``grids.vertical.as83_lid_energy_flux``), on every decomposition (the
+    # form is band-aware).  "legacy" runs :func:`latlon_legacy_pe_tendencies`,
+    # this lane's pre-core body (the only form of the opt-in packed-exchange
+    # lane); it does NOT conserve energy (undamped, 72x144, 2 d:
+    # JW sigma L40 -0.069 W/m^2 from the upwind vertical T transport, JW
+    # hybrid L32 -0.0016 from the upwind vertical momentum transport,
+    # mountain Rossby +0.0124 from the advective horizontal T transport and
+    # the cell-averaged kappa T v.grad(ln p) conversion; as83 on the same
+    # cases: <= 2e-6 W/m^2).  The driver fills it from
+    # ``DycoreConfig.vertical_form``.  "auto" (the default) resolves to "as83",
+    # or to "legacy" when ``vert_advection_scheme`` is set explicitly (a
+    # legacy-form transport switch: such direct callers keep what they ran
+    # before; ``primitive_eq_generic.resolve_latlon_vertical_form``, the
+    # driver's rule too); the model resolves it at construction.  Appended at
+    # the tuple END.
+    vertical_form: str = "auto"
     # ASKED(user), 2026-11-15: smooth hybrid tracer reconstruction.
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     # Hybrid only; sigma retains its existing upwind tracer operator.
@@ -657,34 +675,57 @@ def latlon_mass_flux_T_diffusion(T, p_s, grid, sigma_coord, hybrid, A_h, *,
     return divergence_cgrid(f_x, f_y, grid, lat_pad=lat_pad) / dp
 
 
-def latlon_face_ke_weights(grid, *, lat_pad=None):
-    """Face summation-by-parts weights ``(A_u (n_lat,), A_v (n_lat+1,))``,
-    ``A_f = l_f d_f`` (face length x centre distance), from the SAME metric
-    expressions the C-grid operators use (``divergence_cgrid`` face lengths,
-    ``gradient_x_cgrid`` / ``gradient_y_cgrid`` centre distances), so they
-    equal :func:`primitive_eq_generic.latlon_face_metrics` (tested) but are
-    band-local: an interior lat-band cut face gets its true metric through
-    ``lat_pad`` / the backend-aware pad, where ``latlon_face_metrics``'
-    cumulative sum would start from zero.  Pole v faces: 0 (wall).
-    Regular lat-lon geometry only (no tripolar / stored 2-D v-face metric).
-    """
+def latlon_face_metrics_local(grid, *, lat_pad=None, dtype=None):
+    """Band-local face metrics ``(l_u, d_u, l_v, d_v)``: face length and
+    centre distance of the u faces ``(n_lat,)`` and v faces ``(n_lat+1,)``,
+    in closed form from the SAME expressions the C-grid operators use
+    (``divergence_cgrid``: ``l_u = dy / 2``, ``l_v = R cos(lat_v) dlon`` with
+    ``cos`` zeroed at the physical poles; ``gradient_x_cgrid`` /
+    ``gradient_y_cgrid``: ``d_u = R dlon cos(lat)``, ``d_v`` the edge-padded
+    mean half-cell ``dy``), so ``A_f = l_f d_f`` is exactly their
+    summation-by-parts weight on any decomposition: an interior lat-band cut
+    face gets its true metric through ``lat_pad`` / the backend-aware pad
+    (MPI sendrecv / SPMD ppermute), where
+    :func:`primitive_eq_generic.latlon_face_metrics`' cumulative sum would
+    start from zero.  Pole v faces: ``l_v = d_v = 0`` (wall).  Regular
+    lat-lon geometry only (no tripolar / stored 2-D v-face metric).
+    ``lat_pad``: optional precomputed ``pad_with_pole_bc_lat(grid.lat, 1, 0,
+    0)``.  ``dtype``: arithmetic dtype (``None`` = the grid's own); the
+    energy-identity callers pass the widest float (fp64 under x64) so
+    ``A_f = l_f d_f`` and ``l_f``, ``d_f`` agree to fp64 round-off even on an
+    fp32 grid (as the former operator probe did)."""
     from legoesm.grids.halo_latlon import (pad_with_pole_bc_lat,
                                            zero_polar_lat_ends)
+    if is_tripolar(grid) or reads_stored_vface_metric(grid):
+        raise NotImplementedError(
+            "latlon_face_metrics_local: regular lat-lon geometry only "
+            "(tripolar / stored 2-D v-face metrics are not supported).")
+    cast = (lambda x: x) if dtype is None else (lambda x: jnp.asarray(x, dtype))
+    dy_h = cast(grid.dy) * 0.5                              # (n_lat,)
+    d_u = grid.radius * grid.dlon * cast(grid.cos_lat)
+    if lat_pad is None:     # the divergence's own v-face latitude pad
+        lat_pad = pad_with_pole_bc_lat(cast(grid.lat), halo=1, south_value=0.0,
+                                       north_value=0.0)
+    lat_pad = cast(lat_pad)
+    cos_v = jnp.cos(0.5 * (lat_pad[:-1] + lat_pad[1:]))
+    l_v = grid.radius * grid.dlon * zero_polar_lat_ends(cos_v)  # (n_lat+1,)
+    dy_hp = jnp.pad(dy_h, (1, 1), mode="edge")
+    d_v = zero_polar_lat_ends(0.5 * (dy_hp[1:] + dy_hp[:-1]))  # (n_lat+1,)
+    return dy_h, d_u, l_v, d_v
+
+
+def latlon_face_ke_weights(grid, *, lat_pad=None):
+    """Face summation-by-parts weights ``(A_u (n_lat,), A_v (n_lat+1,))``,
+    ``A_f = l_f d_f`` from :func:`latlon_face_metrics_local` (band-local,
+    equal to :func:`primitive_eq_generic.latlon_face_metrics`, tested).  Pole
+    v faces: 0 (wall).  Regular lat-lon geometry only."""
     if is_tripolar(grid) or reads_stored_vface_metric(grid):
         raise NotImplementedError(
             "latlon_face_ke_weights: regular lat-lon geometry only (tripolar "
             "/ stored 2-D v-face metrics are not supported); set "
             "frictional_heating=False on such a grid.")
-    dy_h = grid.dy * 0.5                                    # (n_lat,)
-    A_u = dy_h * (grid.radius * grid.dlon * grid.cos_lat)
-    if lat_pad is None:     # the divergence's own v-face latitude pad
-        lat_pad = pad_with_pole_bc_lat(grid.lat, halo=1, south_value=0.0,
-                                       north_value=0.0)
-    cos_v = jnp.cos(0.5 * (lat_pad[:-1] + lat_pad[1:]))
-    l_v = grid.radius * grid.dlon * zero_polar_lat_ends(cos_v)  # (n_lat+1,)
-    dy_hp = jnp.pad(dy_h, (1, 1), mode="edge")
-    d_v = 0.5 * (dy_hp[1:] + dy_hp[:-1])                    # (n_lat+1,)
-    return A_u, l_v * d_v
+    l_u, d_u, l_v, d_v = latlon_face_metrics_local(grid, lat_pad=lat_pad)
+    return l_u * d_u, l_v * d_v
 
 
 def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None):
@@ -1341,6 +1382,19 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         self.grid = grid
         self.sigma_coord = sigma_coord
         self.config = config or CGridLatLonPrimitiveEquationConfig()
+        if self.config.vertical_form == "auto":
+            from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+                resolve_latlon_vertical_form)
+            self.config = self.config._replace(
+                vertical_form=resolve_latlon_vertical_form(self.config))
+        if (self.config.vertical_form.startswith("as83")
+                and self.config.vert_advection_scheme in ("sb", "upwind")):
+            raise ValueError(
+                f"vert_advection_scheme={self.config.vert_advection_scheme!r} "
+                "selects the legacy / sb81_theta vertical T transport; "
+                f"vertical_form={self.config.vertical_form!r} carries its own "
+                "centred transport, so it would be inert (leave the scheme at "
+                "'auto', or vertical_form='auto' keeps 'legacy' for it)")
         if self.config.nu_div4_scale > 0.0 and not self.config.use_polar_filter:
             # Measured (Fourier-block eigen check of the damping on the 96x48
             # grid): worst eigenvalue x dt -149.6 with no filter, against the
@@ -1834,9 +1888,32 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             def _cc(s):
                 return (s.T, _face_to_cell_u(s.u), _face_to_cell_v(s.v),
                         s.p_s, s.phis)
+            _pre = _cc(state_c) if energy_pre is None else energy_pre
+            _as83 = self.config.vertical_form.startswith("as83")
+            _ke = None
+            if _as83 and energy_pre is None:
+                # The Arakawa-Suarez core conserves the TRiSK face-weighted KE:
+                # target that energy, not the cell-centre one (else the fixer
+                # injects the step change of K_TRiSK - K_cell as heat; codex
+                # 2026-11-29).  A cell-centre caller (energy_pre given) keeps
+                # the cell-centre window, which covers its own cell -> face
+                # projection.
+                # the as83 core's own (widest-float) face metrics
+                _l_u, _d_u, _l_v, _d_v = latlon_face_metrics_local(
+                    grid, dtype=jnp.result_type(float))
+                _A_u, _A_v = _l_u * _d_u, _l_v * _d_v
+                _area = jnp.asarray(grid.area)
+                _ke = tuple(latlon_trisk_kinetic_energy(x.u, x.v, _A_u, _A_v, _area)
+                            for x in (state_c, state_new))
+            _lid = None
+            if _as83 and as83_lid_moves(sigma_coord):
+                # Moving lid (as83 on sigma): the lid work of the window is a
+                # physical exchange, kept by the fixer target (E(pre) + W).
+                _lid = as83_lid_window_work(
+                    sigma_coord, _pre[0], _pre[3], state_new.T, state_new.p_s,
+                    state_new.phis)
             _dT_fix = gridded_energy_fixer_dT(
-                _cc(state_c) if energy_pre is None else energy_pre,
-                _cc(state_new), grid, sigma_coord)
+                _pre, _cc(state_new), grid, sigma_coord, lid_work=_lid, ke=_ke)
             state_new = state_new._replace(
                 T=state_new.T + _dT_fix.astype(state_new.T.dtype))
 
