@@ -1981,7 +1981,8 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   gm_slope_scheme=None, gm_bolus_advection=None,
                   gm_msc_stabilize=None, eos=None,
                   redi_coefficient=None, redi_aht0=None, gm_slope_positions=None,
-                  store_mass_flux=False, store_salt_flux=False):
+                  store_mass_flux=False, store_salt_flux=False,
+                  store_vmix_K=False):
     """Build the eORCA1 tripole grid + model + initial state with NEMO's mask/bathy.
 
     Reuses run_omip's validated tripole setup. ``forcing_mode='jra55_do_tropical'``
@@ -2365,6 +2366,10 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         # instead of reconstructing h*u from the post-barotropic velocity.
         # Pure diagnostic -- the trajectory is unchanged.
         _ovr["store_mass_flux"] = True
+    if store_vmix_K:
+        # Operator-split BGC (biogeochemistry/transport.py) mixes its tracers
+        # with the SAME composed K_v the step applied to T. Pure diagnostic.
+        _ovr["store_vmix_K"] = True
     if store_salt_flux:
         # Salt analogue: keep the column-integrated advective SALT flux so the
         # gateway accumulator integrates the model's own limited fluxes
@@ -2542,7 +2547,8 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   bottom_drag_ke0=None, iwm=None, iwm_forcing_file=None,
                   ddm=None, vertical_mixing=None,
                   prescribed_flow=None, no_gm_redi=False,
-                  store_mass_flux=False, store_salt_flux=False):
+                  store_mass_flux=False, store_salt_flux=False,
+                  store_vmix_K=False):
     """Build a regular lat-lon C-grid with REALISTIC bathymetry + the run_omip
     production config (smc03 PGF, biharmonic, implicit-CN barotropic, GM/Redi,
     KPP) -- documented to run STABLE 50+ yr with real geometry, unlike the
@@ -2639,6 +2645,10 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
         # the tripole left every supported latlon run silently reconstructing
         # (codex RED 6).
         _ovr["store_mass_flux"] = True
+    if store_vmix_K:
+        # Operator-split BGC (biogeochemistry/transport.py) mixes its tracers
+        # with the SAME composed K_v the step applied to T. Pure diagnostic.
+        _ovr["store_vmix_K"] = True
     if store_salt_flux:
         # Salt analogue, threaded in BOTH builders for the same RED-6 reason.
         _ovr["store_salt_flux"] = True
@@ -5182,6 +5192,9 @@ _RESTART_ENV_EXCLUDE_EXACT: frozenset[str] = frozenset({
     "LEGOESM_SCALING_KIND", "LEGOESM_DEBUG_HELD", "LEGOESM_DUMP_RAD",
     "LEGOESM_JAX_DISTRIBUTED_TEST", "LEGOESM_RUN_AMIP_INTEGRATION",
     "LEGOESM_RUN_SLOW_RCE",
+    # resume-gate switch: waives the source-revision check, never touches
+    # the state; hashing it made the bypassed leg un-resumable by the next one
+    "LEGOESM_ALLOW_VERSION_DRIFT",
 })
 
 
@@ -5995,7 +6008,22 @@ def _build_atm_to_surface_core2(forc, ramp=1.0, with_precip=True):
     )
 
 
+_HOST_JIT = {}   # patch 7: jitted call-site wrappers (bbl, ice step), keyed by name / ice dt
+_HOST_JIT_SET = {"bbl", "ice", "overlap"}   # resolved from --host-jit in main()
+
+
+def _host_jit_on(name):
+    return name in _HOST_JIT_SET
+
+
 def _ice_apply_ew_overlap(ice_pytree):
+    return (_ice_apply_ew_overlap_jit if _host_jit_on('overlap') else _ice_apply_ew_overlap_eager)(ice_pytree)
+
+
+_HOST_JIT_OFF = [False]   # set from args.no_host_jit in main()
+
+
+def _ice_apply_ew_overlap_eager(ice_pytree):
     """Slave a sea-ice pytree's two longitude HALO columns to their ORCA
     2-point cyclic-overlap partners (``--ew-cyclic-overlap``): every ice
     state field AND every TileResponse array is CELL-CENTRED, so the cell
@@ -6016,6 +6044,9 @@ def _ice_apply_ew_overlap(ice_pytree):
         return a.at[:, nx - 1].set(a[:, 1])
     return jax.tree.map(_ovl, ice_pytree)
 
+
+
+_ice_apply_ew_overlap_jit = jax.jit(_ice_apply_ew_overlap_eager)
 
 def _validate_kpp_freshwater_contract(app_grid_type: str, sf_scheme: str):
     """Fail fast if routing the physical net freshwater through
@@ -8826,6 +8857,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--spinup-drag-days", type=float, default=0.0,
                    help="Duration [days] of the spin-up velocity-damping phase "
                         "(drag removed afterwards -> free run).")
+    from legoesm.ocean.biogeochemistry.omip_hooks import add_arguments as _bgc_add_args
+    _bgc_add_args(p)
+    p.add_argument("--no-host-jit", action="store_true",
+                   help="Alias of --host-jit none.")
+    p.add_argument("--host-jit", default="all",
+                   help="Which host-side call sites to jax.jit: 'all' (default), 'none', or a comma list "
+                        "of bbl,ice,overlap.")
+    p.add_argument("--ice-substeps", type=int, default=1,
+                   help="Sub-step the prognostic sea ice: call step_sea_ice N times with dt/N per ocean "
+                        "step (ocean-side inputs held fixed; fluxes averaged). Default 1.")
     return p
 
 
@@ -8903,6 +8944,12 @@ def main() -> int:
     if args.nemo_een_coriolis and args.grid != "tripole":
         raise SystemExit("--nemo-een-coriolis is wired on --grid tripole only "
                          f"(got {args.grid!r}); it would be silently ignored.")
+    _HOST_JIT_OFF[0] = bool(getattr(args, 'no_host_jit', False))
+    _hj = "none" if args.no_host_jit else str(getattr(args, "host_jit", "all")).strip().lower()
+    _HOST_JIT_SET.clear()
+    _HOST_JIT_SET.update({"bbl", "ice", "overlap"} if _hj == "all" else
+                         set() if _hj == "none" else {x.strip() for x in _hj.split(",") if x.strip()})
+    print(f"[host-jit] jitted call sites: {sorted(_HOST_JIT_SET) or 'none'}", flush=True)
     _validate_omip_redi_selection(
         args.redi_coefficient, args.gm_slope_positions, args.gm_slope_scheme,
         args.gm_treguier, args.gm_kappa_min, args.no_gm_redi, args.redi_aht0,
@@ -9609,10 +9656,11 @@ def main() -> int:
             gm_bolus_advection=args.gm_bolus_advection,
             gm_msc_stabilize=args.gm_msc_stabilize,
             eos=args.eos,
-            store_mass_flux=bool(getattr(args, "gateway_transports",
-                                         False)),
+            store_mass_flux=bool(getattr(args, "gateway_transports", False)
+                                 or getattr(args, "biogeo", "none") != "none"),
             store_salt_flux=bool(getattr(args, "gateway_transports",
                                          False)),
+            store_vmix_K=bool(getattr(args, "biogeo", "none") != "none"),
         )
         app_grid_type = "tripole"
     elif args.grid == "cubed_sphere":
@@ -9842,10 +9890,11 @@ def main() -> int:
             # passes.  "latlon" IS in SUPPORTED_APP_GRIDS, so leaving it out
             # made every supported latlon gateway run fall back to the h*u
             # reconstruction the flag exists to replace (codex RED 6).
-            store_mass_flux=bool(getattr(args, "gateway_transports",
-                                         False)),
+            store_mass_flux=bool(getattr(args, "gateway_transports", False)
+                                 or getattr(args, "biogeo", "none") != "none"),
             store_salt_flux=bool(getattr(args, "gateway_transports",
                                          False)),
+            store_vmix_K=bool(getattr(args, "biogeo", "none") != "none"),
         )
         app_grid_type = "latlon"
 
@@ -10626,7 +10675,7 @@ def main() -> int:
         _cat_str = (f" n_categories={_n_cat} itd={_itd_remap!r}"
                     f" ridging={'ON' if _ridging_on else 'off'}"
                     if _n_cat > 1 else "")
-        print(f"[setup] PROGNOSTIC SEA ICE: step_sea_ice dynamics={_ice_dyn!r} "
+        print(f"[setup] PROGNOSTIC SEA ICE (ice-substeps={getattr(args, 'ice_substeps', 1)}): step_sea_ice dynamics={_ice_dyn!r} "
               f"transport={_transport!r} brine=ON (S_ice_new="
               f"{_brine.S_ice_new:.1f} PSU) on {app_grid_type} shape {ice_shape}"
               f"{_cat_str}; "
@@ -10721,6 +10770,10 @@ def main() -> int:
         "flux_accumulate", "mld_accumulate", "state_accumulate",
         "trd_accumulate", "trd_columns",
         "restart_branch_from_different_config",
+        # operator-split BGC (omip_hooks): outside the ocean state; its own sidecar
+        "biogeo", "pco2_atm", "bgc_init_dir", "bgc_k_bg", "bgc_diag_every_days", "bgc_every",
+        "no_host_jit", "host_jit",
+        "marbl_ic", "marbl_forcing", "marbl_batch_size", "marbl_n_iter",
     })
     # Path-valued args are normalised before hashing so an equivalent relative
     # path or symlink cannot false-abort a legitimate chained leg.
@@ -11199,6 +11252,9 @@ def main() -> int:
                 make_sharded_ocean_step,
                 shard_state_latlon,
             )
+            # Same step-stable carry seeding as the non-persistent lane: without it
+            # None->Field fields break shard_map out_specs.  [seed_persistent]
+            state = model.seed_scan_carry(state, dt)
             _spmd_inner = make_sharded_ocean_step(model, _spmd_mesh)
             _ocean_step = (lambda st, sf, fw, t_sec=None:
                            _spmd_inner(st, dt, surface_forcing=sf,
@@ -11746,6 +11802,18 @@ def main() -> int:
     # Device-resident bathymetry for the per-step thickness (codex: the
     # tripole builder returns NumPy; converting it every step is an upload).
     _Hb_dev = jnp.asarray(H_bathy) if args.state_accumulate else None
+    # ---- operator-split ocean biogeochemistry (--biogeo) ------------------
+    from legoesm.ocean.biogeochemistry.omip_hooks import BGCRunner as _BGCRunner
+    _bgc = _BGCRunner.from_args(
+        args, state, grid, z_coord, model,
+        np.asarray(grid.areaCell if hasattr(grid, 'areaCell') else grid.area))
+    if _bgc is not None and args.restart_from and start_step > 0:
+        _par_scheme = _bgc.sidecar_scheme(args.restart_from)
+        if getattr(args, "restart_branch_from_different_config", False) and _par_scheme != _bgc.scheme:
+            print(f"[bgc] BRANCH: parent sidecar scheme {_par_scheme!r} != {_bgc.scheme!r}; "
+                  f"BGC starts fresh from --bgc-init-dir at ocean step {start_step}", flush=True)
+        else:
+            _bgc.load(args.restart_from, start_step)
     for step in range(start_step + 1, n_steps + 1):
         it = _idx_t(step, dt, n_rec)
         _t_sec = jnp.asarray((step - 1) * dt) if _tide_on else None
@@ -11973,13 +12041,52 @@ def main() -> int:
             # the OPEN-water non-solar flux the coupler will hand the ocean
             # over leads (sf is the unmasked raw_core2 bulk: q_net =
             # q_non_sw + sw_down) and the top-cell thickness for zqfr.
-            ice_state, ice_resp = step_sea_ice(
-                ice_state, atm_ice, sst_K, ocn_u, ocn_v,
-                ice_config, U_min=0.0, dt=dt, grid=grid,
+            _ice_kw = dict(
                 ocean_freezing_temperature_K=_ice_freezing_temperature_K(
                     jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme),
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
+            _n_ice = max(1, int(getattr(args, "ice_substeps", 1)))
+            _dt_ice = float(dt) / _n_ice
+            if ("ice", _dt_ice) not in _HOST_JIT:
+                def _ice_eager(st, atm, sst, uo, vo, tfreeze, qopen, _dt=_dt_ice, _cfg=ice_config,
+                               _grid=grid, _dz=float(np.asarray(z_coord.dz_ref)[0])):
+                    return step_sea_ice(st, atm, sst, uo, vo, _cfg, U_min=0.0, dt=_dt, grid=_grid,
+                                        ocean_freezing_temperature_K=tfreeze, q_open_top=qopen,
+                                        ocean_dz_top_m=_dz)
+                _HOST_JIT[("ice", _dt_ice)] = jax.jit(_ice_eager) if _host_jit_on("ice") else _ice_eager
+                print(f"[host-jit] sea-ice step {'jitted' if _host_jit_on('ice') else 'EAGER'} "
+                      f"(dt_ice={_dt_ice:.0f} s)", flush=True)
+            _ice_fn = _HOST_JIT[("ice", _dt_ice)]
+            _ice_args = (_ice_kw["ocean_freezing_temperature_K"], _ice_kw["q_open_top"])
+            if _n_ice == 1:
+                ice_state, ice_resp = _ice_fn(ice_state, atm_ice, sst_K, ocn_u, ocn_v, *_ice_args)
+            else:
+                # Sub-stepped ice: ocean inputs fixed over the ocean step; the response handed
+                # to the ocean is the sub-step mean of the (step-averaged) flux fields and the
+                # last value of the end-of-step state fields, so ice-ocean exchange stays
+                # conservative over the ocean step.
+                _end_state_fields = {"T_sfc", "albedo", "emissivity", "z0", "q_surface", "lw_up"}
+                _acc = None
+                for _k in range(_n_ice):
+                    ice_state, _r = _ice_fn(ice_state, atm_ice, sst_K, ocn_u, ocn_v, *_ice_args)
+                    if args.ew_cyclic_overlap and app_grid_type == "tripole":
+                        # re-slave the duplicated ORCA seam columns after EVERY transport
+                        # sub-step (see the note below the single-step call)
+                        ice_state = _ice_apply_ew_overlap(ice_state)
+                        _r = _ice_apply_ew_overlap(_r)
+                    if _acc is None:
+                        _acc = _r
+                    else:
+                        _acc = type(_r)(**{
+                            f: (getattr(_r, f) if (f in _end_state_fields or getattr(_r, f) is None
+                                                   or getattr(_acc, f) is None)
+                                else getattr(_acc, f) + getattr(_r, f))
+                            for f in _r._fields})
+                ice_resp = type(_acc)(**{
+                    f: (getattr(_acc, f) if (f in _end_state_fields or getattr(_acc, f) is None)
+                        else getattr(_acc, f) / _n_ice)
+                    for f in _acc._fields})
             if args.ew_cyclic_overlap and app_grid_type == "tripole":
                 # Re-slave the duplicated ORCA halo columns after transport
                 # (codex: the C-grid ice advection wraps with period nx, off
@@ -12297,7 +12404,10 @@ def main() -> int:
             # Accumulated from the forcing HANDED TO THE STEP, so on the ice
             # lane this is the post-blend, ice-partitioned flux. MLD rides
             # the same window and the same single count.
+            _h_old_bgc = _bgc.before_step(state) if _bgc is not None else None
             state = _ocean_step(state, sf, fw, _t_sec)
+        if _bgc is not None:
+            _bgc.after_step(_h_old_bgc, _ensure_global_state(state), sf, ice_state, dt, step)
         if _gw_acc is not None:
             # READ-ONLY: `state` is never reassigned here, so the trajectory
             # is bit-identical to a run without the flag.
@@ -12481,9 +12591,13 @@ def main() -> int:
                     nlev=int(bbl_geom.h_ref.shape[-1]))
             else:
                 from legoesm.ocean.physics.bbl_adv import apply_bbl_adv_step
-                state = apply_bbl_adv_step(
-                    state, bbl_geom, dt,
-                    gamma_s=args.bbl_gamma_s,
+                if "bbl" not in _HOST_JIT:
+                    _HOST_JIT["bbl"] = (jax.jit(apply_bbl_adv_step,
+                                                static_argnames=("dt", "gamma_s", "rho_0", "nlev"))
+                                        if _host_jit_on("bbl") else apply_bbl_adv_step)
+                state = _HOST_JIT["bbl"](
+                    state, bbl_geom, float(dt),
+                    gamma_s=float(args.bbl_gamma_s),
                     rho_0=float(model.config.rho_0),
                     area_2d=jnp.asarray(grid.area),
                     dy_u_faces=bbl_face_widths[0],
@@ -12643,6 +12757,8 @@ def main() -> int:
             # when the snapshot block above already did).
             state = _ensure_global_state(state)
             _write_run_restart(step, step * dt / _SEC_PER_DAY, state, ice_state)
+            if _bgc is not None and args.restart_save and _is_io_proc():
+                _bgc.save(args.restart_save, step)
         # The final step is written after the loop, together with
         # snapshot_final, so the window means are drained once and land in
         # both files (#2525: draining here left snapshot_final without them).
@@ -12679,6 +12795,8 @@ def main() -> int:
                        extra=_final_extra)
         print(f"[snapshot] year {n_steps // steps_per_year} saved", flush=True)
     _write_run_restart(n_steps, n_steps * dt / _SEC_PER_DAY, state, ice_state)
+    if _bgc is not None and args.restart_save and _is_io_proc():
+        _bgc.save(args.restart_save, n_steps)
     _amoc26n_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)
     _acc_drake_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)
     _save_bsf_amoc_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)

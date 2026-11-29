@@ -102,6 +102,7 @@ _SLOT_KIND = {
     # therefore not persisted -- listed here so the "every slot is decided"
     # ratchet stays closed over them.
     "mass_flux_u": "field", "mass_flux_v": "field", "mass_flux_w": "field",
+    "vmix_K_v": "field",
     "salt_flux_u_int": "field", "salt_flux_v_int": "field",
     # optional Field carries
     "T_som": "field", "S_som": "field",
@@ -321,7 +322,9 @@ def _fill_all_slots(state):
         # not written, so a filled one comes back empty and the round-trip
         # would be comparing a state against a different pytree rather than
         # against a lost carry.
-        if name in _CAPTURED_FLUX_SLOTS or name == "tbudget":
+        # ``vmix_K_v`` (the stored tracer diffusivity the BGC transport reads) is
+        # DIAGNOSTIC for the same reason: recomputed every step, never written.
+        if name in _CAPTURED_FLUX_SLOTS or name in ("tbudget", "vmix_K_v"):
             continue
         kind = _SLOT_KIND[name]
         if kind == "field":
