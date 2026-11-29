@@ -1560,6 +1560,9 @@ def create_atmosphere_dycore(
             # vertical T transport: "auto" = centred SB on hybrid (user
             # decision 2026-11-26), "upwind" = the pre-decision donor cell
             vert_advection_scheme=dc.latlon_vert_advection_scheme,
+            # frictional heating of the momentum damping (default on, user
+            # decision 2026-11-28)
+            frictional_heating=bool(dc.latlon_frictional_heating),
         )
         if cfg.A_h_pressure_surfaces and not _A_h > 0:
             raise ValueError(
