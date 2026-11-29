@@ -5327,6 +5327,29 @@ def _latlon_pe_energy_fn(grid, sigma):
     return energy
 
 
+def _latlon_as83_lid_step_work_fn(grid, sigma, config):
+    """``(s0, s1) -> lid work [J]`` of one step of the lat-lon Arakawa-Suarez
+    core on a moving-lid coordinate (B_top != 0, e.g. sigma with sigma_top >
+    0), else ``None``: the global sum of ``grids.vertical.as83_lid_window_work``
+    over the step (trapezoidal in the lid geopotential: second order in dt).
+    The semi-discrete core closes ``dE/dt = lid work`` to round-off, so
+    ``E(t) - E(0) - W(t)`` is the run's energy budget residual (the matrix
+    runs the dycore energy fixer off, so W is not also fixed away)."""
+    from legoesm.grids.vertical import as83_lid_moves, as83_lid_window_work
+    if not (config.vertical_form.startswith("as83") and as83_lid_moves(sigma)):
+        return None
+    if config.energy_fixer:
+        raise ValueError("matrix lid-work budget assumes the energy fixer is off")
+    area = jnp.asarray(grid.area, jnp.float64)
+
+    @jax.jit
+    def work(s0, s1):
+        f64 = lambda x: jnp.asarray(x, jnp.float64)
+        return jnp.sum(area * as83_lid_window_work(
+            sigma, f64(s0.T), f64(s0.p_s), f64(s1.T), f64(s1.p_s), f64(s0.phis)))
+    return work
+
+
 def _mpas_pe_energy_fn(mesh, sigma):
     """Voronoi total energy with the TRiSK cell kinetic energy the core
     conserves (``kinetic_energy_cell_3d``, as ``voronoi_energy_fixer_dT``)."""
@@ -5401,6 +5424,12 @@ def _pe_conservation_note(diag: dict, total_area: float) -> str:
         flux = (e[-1] - e[0]) / (days * 86400.0) / float(total_area)
         out.append(f"energy dE/E/day={(e[-1] - e[0]) / e[0] / days:+.2e} "
                    f"({flux:+.3g} W/m^2)")
+        w = np.asarray(diag.get("lid_work", []), dtype=np.float64)
+        if w.size == e.size:
+            # moving lid (as83 on sigma): the core's budget is dE = lid work
+            lid = (w[-1] - w[0]) / (days * 86400.0) / float(total_area)
+            out.append(f"lid work {lid:+.3g} W/m^2, budget residual "
+                       f"{flux - lid:+.3g} W/m^2")
     return ", ".join(out)
 
 
@@ -5597,9 +5626,14 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             state_cc = baroclinic_wave_init_latlon(
                 grid, sigma, perturbed=_perturbed)
         state = _state_run_precision(hydrostatic_to_cgrid(state_cc, grid))
+        _lid_step = _latlon_as83_lid_step_work_fn(grid, sigma, model.config)
+        _lid_acc = [0.0]
 
         def step_fn(s, dt_):
-            return model.step(s, dt_)
+            s1 = model.step(s, dt_)
+            if _lid_step is not None:
+                _lid_acc[0] += float(_lid_step(s, s1))
+            return s1
 
         mass_fn = lambda s: _area_weighted_sum(s.p_s, grid.area)
         energy_fn = _latlon_pe_energy_fn(grid, sigma)
@@ -5620,6 +5654,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
                 "max_wind": float(jnp.max(jnp.sqrt(u_c ** 2 + v_c ** 2))),
                 "ps_perturbation": float(jnp.max(jnp.abs(s.p_s - ps_init))),
             }
+            if _lid_step is not None and not _matched:
+                out["lid_work"] = _lid_acc[0]
             if _matched:
                 out["lee_box_wind"] = _lee_box_wind(
                     np.hypot(np.asarray(u_c[..., -1]),
@@ -5953,8 +5989,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         notes = f"{notes}; {_vertical_table_label(tc.vertical_coord, sigma)}"
         if tc.grid_type == "latlon":
             notes = f"{notes}; {_LATLON_A_H_PRESSURE_SURFACES_NOTE}"
-            if config.vertical_form != "legacy":
-                notes = (f"{notes}; vertical form {config.vertical_form} "
+            if model.config.vertical_form != "legacy":
+                notes = (f"{notes}; vertical form {model.config.vertical_form} "
                          f"(vert_advection_scheme "
                          f"{config.vert_advection_scheme})")
         elif tc.grid_type == "spectral":

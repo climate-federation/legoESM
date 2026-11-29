@@ -750,10 +750,16 @@ def driver_solver_name(config: ExperimentConfig) -> str | None:
 def resolve_vertical_form(config: ExperimentConfig) -> str:
     """The shared PE core vertical form ``config`` runs.  An explicit
     ``DycoreConfig.vertical_form`` is returned verbatim; ``"auto"`` (the
-    default) resolves per lane: the serial lat-lon C-grid dycore runs
-    ``"as83"`` (the energy-conserving form, its own model default since
-    2026-11-28); the lat-lon lat-band SPMD, MPI and 2-D tiled lanes, where
-    as83 is not band-aware, and every other solver run ``"legacy"``."""
+    default) resolves per SOLVER, never per decomposition:
+
+    * the lat-lon C-grid dycore runs ``"as83"`` (the energy-conserving form,
+      its own model default since 2026-11-28) on every lane -- serial,
+      lat-band SPMD, MPI and 2-D tiled alike (the form is band-aware) --
+      except that an explicit ``latlon_vert_advection_scheme`` ("sb" /
+      "upwind"), which selects the vertical temperature transport of the
+      legacy form only, keeps ``"legacy"``: exactly what such a config ran
+      before the default moved (vote 2026-11-29: codex A, author A);
+    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
     form = config.dycore.vertical_form
     if form != "auto":
         return form
@@ -762,8 +768,7 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
     except ValueError:   # unsupported grid/core pair: refused by its own gate
         solver = None
     if (solver == "latlon_cgrid_primitive_equations"
-            and not (config.enable_latlon_spmd or config.distributed
-                     or config.enable_tiled_dycore)):
+            and config.dycore.latlon_vert_advection_scheme == "auto"):
         return "as83"
     return "legacy"
 

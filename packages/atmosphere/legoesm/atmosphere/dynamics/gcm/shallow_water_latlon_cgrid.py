@@ -350,6 +350,93 @@ def _pole_cap_vorticity(zeta, u, grid):
         pole_n, jnp.broadcast_to(z_n, zeta[-1].shape).astype(zeta.dtype), zeta[-1]))
 
 
+def latlon_vertex_planetary_vorticity(grid: LatLonGrid, *, lat_pad=None):
+    """Planetary vorticity at the C-grid vertex rows, decomposition-aware:
+    ``(f_vert (n_lat+1,), f_vert_2d (n_lat+1, n_lon+1) or None)`` --
+    ``f_vert_2d`` is the rotated-planet field (``None`` unless
+    :func:`latlon_coriolis_is_rotated`).  Interior vertex rows (including
+    lat-band cuts under MPI / SPMD) at the mid latitude of the two cells they
+    separate; the PHYSICAL pole rows the exact scalars ``-+2 omega`` (rotated:
+    ``-+2 omega cos(alpha)``).  Serial: bit-identical to the historical
+    in-line construction of :func:`absolute_vorticity_coriolis` (moved here
+    unchanged so the energy-neutral Coriolis of the Arakawa-Suarez core shares
+    it).  ``lat_pad``: optional precomputed
+    ``pad_with_pole_bc_lat(grid.lat, halo=1, 0, 0)``."""
+    _band = get_band_mpi_cut_layout()
+    _spmd_pm = spmd_pole_end_masks()
+    _rotated = latlon_coriolis_is_rotated(grid)
+    f_vert_2d = None
+    lat = grid.lat  # cell-center latitudes
+    # Rotation rate from the GRID, not constants.Omega: a non-rotating
+    # grid (create_latlon_grid(..., omega=0.0) — the colliding-modons
+    # case, #521) must yield f_vert = 0, but the hardcoded
+    # constants.Omega silently kept the planet rotating regardless of
+    # the grid omega (codex 2026-07-03 HIGH).  ``grid.omega`` is the
+    # stored construction scalar (appended NamedTuple field), so this
+    # is exact on any MPI band (no recovery from local ``f`` rows —
+    # a band owning only the equator row has sin(lat) = 0), stays in
+    # JAX space if the grid is ever passed as a dynamic pytree, and is
+    # bit-identical for every rotating caller (grids built with the
+    # default omega = constants.Omega).
+    twoOmega = 2.0 * grid.omega
+    if _band is None and _spmd_pm is None:
+        # Serial / single-rank: sin(±π/2) = ±1 exactly, so build f_vert directly
+        # from the interior sin via Pad with constant_values = ±2Ω.  Single
+        # Pad HLO op replaces alloc-2-singletons + concatenate-of-three + sin.
+        lat_int = 0.5 * (lat[:-1] + lat[1:])
+        f_vert = jnp.pad(
+            twoOmega * jnp.sin(lat_int),
+            (1, 1), constant_values=(-twoOmega, twoOmega),
+        )  # (n_lat+1,)
+        if _rotated:
+            f_vert_2d = latlon_vertex_coriolis(grid)
+    else:
+        # Band-decomposed (MPI or single-program SPMD): end vertex rows at
+        # interior cuts sit at the midpoint latitude ACROSS the cut.  Pad
+        # ``lat`` one row (backend-aware: MPI 1-D sendrecv / SPMD lat-band
+        # ppermute at cuts; the constant ghost at a pole-touching end never
+        # reaches the output — overwritten below), midpoint to vertex rows,
+        # then restore the exact ±2Ω pole values at PHYSICAL pole ends only.
+        # Interior vertex rows evaluate the identical
+        # ``2Ω·sin(0.5·(lat[j-1]+lat[j]))`` chain — bit-identical to serial.
+        from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+        if lat_pad is None:
+            lat_pad = pad_with_pole_bc_lat(
+                lat, halo=1, south_value=0.0, north_value=0.0,
+            )
+        lat_vert = 0.5 * (lat_pad[:-1] + lat_pad[1:])  # (n_lat_local+1,)
+        f_vert = twoOmega * jnp.sin(lat_vert)
+        if _spmd_pm is not None:
+            # SPMD: select the ±2Ω clamp DATA-dependently per band (a static
+            # ``if`` would clamp every interior cut). south then north,
+            # sequenced like the MPI path so a single band clamps both ends.
+            _south_m, _north_m = _spmd_pm
+            f_vert = jnp.where(_south_m, f_vert.at[0].set(-twoOmega), f_vert)
+            f_vert = jnp.where(_north_m, f_vert.at[-1].set(twoOmega), f_vert)
+        else:
+            # MPI: static per-rank pole answer (None ⟺ this rank owns the pole).
+            if _band.south_rank is None:
+                f_vert = f_vert.at[0].set(-twoOmega)
+            if _band.north_rank is None:
+                f_vert = f_vert.at[-1].set(twoOmega)
+        if _rotated:
+            # Rotated planet on a band: the formula on THIS band's vertex rows
+            # (interior cuts are not poles), with the exact pole scalars
+            # restored under the same physical-pole conditions as above.
+            f_vert_2d = latlon_rotated_rows(grid, lat_vert)
+            _fp = latlon_coriolis_pole_value(grid).astype(f_vert_2d.dtype)
+            if _spmd_pm is not None:
+                f_vert_2d = jnp.where(_south_m, f_vert_2d.at[0].set(-_fp), f_vert_2d)
+                f_vert_2d = jnp.where(_north_m, f_vert_2d.at[-1].set(_fp), f_vert_2d)
+            else:
+                if _band.south_rank is None:
+                    f_vert_2d = f_vert_2d.at[0].set(-_fp)
+                if _band.north_rank is None:
+                    f_vert_2d = f_vert_2d.at[-1].set(_fp)
+
+    return f_vert, f_vert_2d
+
+
 def absolute_vorticity_coriolis(
     u: jnp.ndarray,
     v: jnp.ndarray,
@@ -422,73 +509,8 @@ def absolute_vorticity_coriolis(
     zeta = _pole_cap_vorticity(zeta, u, grid)
 
     # --- Planetary vorticity at vertices ---
-    lat = grid.lat  # cell-center latitudes
-    # Rotation rate from the GRID, not constants.Omega: a non-rotating
-    # grid (create_latlon_grid(..., omega=0.0) — the colliding-modons
-    # case, #521) must yield f_vert = 0, but the hardcoded
-    # constants.Omega silently kept the planet rotating regardless of
-    # the grid omega (codex 2026-07-03 HIGH).  ``grid.omega`` is the
-    # stored construction scalar (appended NamedTuple field), so this
-    # is exact on any MPI band (no recovery from local ``f`` rows —
-    # a band owning only the equator row has sin(lat) = 0), stays in
-    # JAX space if the grid is ever passed as a dynamic pytree, and is
-    # bit-identical for every rotating caller (grids built with the
-    # default omega = constants.Omega).
-    twoOmega = 2.0 * grid.omega
-    if _band is None and _spmd_pm is None:
-        # Serial / single-rank: sin(±π/2) = ±1 exactly, so build f_vert directly
-        # from the interior sin via Pad with constant_values = ±2Ω.  Single
-        # Pad HLO op replaces alloc-2-singletons + concatenate-of-three + sin.
-        lat_int = 0.5 * (lat[:-1] + lat[1:])
-        f_vert = jnp.pad(
-            twoOmega * jnp.sin(lat_int),
-            (1, 1), constant_values=(-twoOmega, twoOmega),
-        )  # (n_lat+1,)
-        if _rotated:
-            f_vert_2d = latlon_vertex_coriolis(grid)
-    else:
-        # Band-decomposed (MPI or single-program SPMD): end vertex rows at
-        # interior cuts sit at the midpoint latitude ACROSS the cut.  Pad
-        # ``lat`` one row (backend-aware: MPI 1-D sendrecv / SPMD lat-band
-        # ppermute at cuts; the constant ghost at a pole-touching end never
-        # reaches the output — overwritten below), midpoint to vertex rows,
-        # then restore the exact ±2Ω pole values at PHYSICAL pole ends only.
-        # Interior vertex rows evaluate the identical
-        # ``2Ω·sin(0.5·(lat[j-1]+lat[j]))`` chain — bit-identical to serial.
-        from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
-        if lat_pad is None:
-            lat_pad = pad_with_pole_bc_lat(
-                lat, halo=1, south_value=0.0, north_value=0.0,
-            )
-        lat_vert = 0.5 * (lat_pad[:-1] + lat_pad[1:])  # (n_lat_local+1,)
-        f_vert = twoOmega * jnp.sin(lat_vert)
-        if _spmd_pm is not None:
-            # SPMD: select the ±2Ω clamp DATA-dependently per band (a static
-            # ``if`` would clamp every interior cut). south then north,
-            # sequenced like the MPI path so a single band clamps both ends.
-            _south_m, _north_m = _spmd_pm
-            f_vert = jnp.where(_south_m, f_vert.at[0].set(-twoOmega), f_vert)
-            f_vert = jnp.where(_north_m, f_vert.at[-1].set(twoOmega), f_vert)
-        else:
-            # MPI: static per-rank pole answer (None ⟺ this rank owns the pole).
-            if _band.south_rank is None:
-                f_vert = f_vert.at[0].set(-twoOmega)
-            if _band.north_rank is None:
-                f_vert = f_vert.at[-1].set(twoOmega)
-        if _rotated:
-            # Rotated planet on a band: the formula on THIS band's vertex rows
-            # (interior cuts are not poles), with the exact pole scalars
-            # restored under the same physical-pole conditions as above.
-            f_vert_2d = latlon_rotated_rows(grid, lat_vert)
-            _fp = latlon_coriolis_pole_value(grid).astype(f_vert_2d.dtype)
-            if _spmd_pm is not None:
-                f_vert_2d = jnp.where(_south_m, f_vert_2d.at[0].set(-_fp), f_vert_2d)
-                f_vert_2d = jnp.where(_north_m, f_vert_2d.at[-1].set(_fp), f_vert_2d)
-            else:
-                if _band.south_rank is None:
-                    f_vert_2d = f_vert_2d.at[0].set(-_fp)
-                if _band.north_rank is None:
-                    f_vert_2d = f_vert_2d.at[-1].set(_fp)
+    f_vert, f_vert_2d = latlon_vertex_planetary_vorticity(
+        grid, lat_pad=lat_pad)
 
     # Absolute vorticity at vertices
     if is_3d:

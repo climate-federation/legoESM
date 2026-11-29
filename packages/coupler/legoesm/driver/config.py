@@ -450,8 +450,11 @@ class DycoreConfig(NamedTuple):
     # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``), or "auto"
     # (default since 2026-11-28, user directive "never lose or gain energy"):
     # ``component_factory.resolve_vertical_form`` -> "as83" (energy-conserving)
-    # on the serial lat-lon C-grid dycore, "legacy" elsewhere (MPAS keeps its
-    # model default; the lat-lon SPMD / MPI / tiled lanes cannot run as83).
+    # on the lat-lon C-grid dycore on EVERY decomposition (serial, lat-band
+    # SPMD, MPI, 2-D tiled), except "legacy" when latlon_vert_advection_scheme
+    # is set explicitly (that knob is a legacy-form switch: such configs keep
+    # what they ran before); "legacy" on every other solver (MPAS keeps its
+    # model default).
     # "legacy" is each lane's pre-core tendency, unchanged: TEMPORARY, retired
     # after the A/B; it carries #930 (lat-lon), #1029 (MPAS), the lat-lon 50 K
     # floor and the lat-lon energy leaks (see CGridLatLonPrimitiveEquation-
@@ -4720,6 +4723,15 @@ class ExperimentConfig(NamedTuple):
                     f"'sb81_theta'; with vertical_coord={g.vertical_coord!r}, "
                     f"vertical_form={d.vertical_form!r} (runs {_resolved_vf!r}) "
                     "it would be inert.")
+            elif isinstance(_resolved_vf, str) and _resolved_vf.startswith("as83"):
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme selects the vertical "
+                    "temperature transport of the 'legacy' / 'sb81_theta' forms; "
+                    f"vertical_form={d.vertical_form!r} runs {_resolved_vf!r}, "
+                    "which carries its own centred transport, so "
+                    f"{d.latlon_vert_advection_scheme!r} would be inert.  Leave it "
+                    "at 'auto' (or vertical_form='auto' keeps 'legacy' for an "
+                    "explicit scheme).")
         if d.latlon_ah_pressure_surfaces is True:
             if (d.model_type != "hydrostatic"
                     or d.discretization not in ("finite_volume", "centered", "latlon_cgrid")
@@ -4842,18 +4854,15 @@ class ExperimentConfig(NamedTuple):
                         f"dycore.vertical_form={d.vertical_form!r} needs a hybrid "
                         "vertical coordinate on MPAS (the sigma lid moves); use "
                         "'sb81_theta' or 'legacy' on vertical_coord='sigma'.")
-                if (_solver == "latlon_cgrid_primitive_equations"
-                        and self.enable_latlon_spmd):
-                    errors.append(
-                        f"dycore.vertical_form={d.vertical_form!r} is not band-aware "
-                        "on lat-lon: the lat-band SPMD lane takes 'legacy' or "
-                        "'sb81_theta'.")
-            # no serial-parity test of a shared-core form on these two lanes yet
+            # serial-parity tests on these two lanes exist for the
+            # Arakawa-Suarez forms only (MPI np=2 step, (2,2) tiled tendency)
             if (_solver == "latlon_cgrid_primitive_equations"
+                    and not d.vertical_form.startswith("as83")
                     and (self.distributed or self.enable_tiled_dycore)):
                 errors.append(
                     f"dycore.vertical_form={d.vertical_form!r} is untested on the "
-                    "lat-lon MPI and 2-D tiled lanes; they take 'legacy'.")
+                    "lat-lon MPI and 2-D tiled lanes; they take 'legacy' or "
+                    "'as83'.")
         from legoesm.driver.component_factory import driver_solver_name
         if d.tracer_vertical_scheme not in (None, "sb", "van_leer"):
             errors.append("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")

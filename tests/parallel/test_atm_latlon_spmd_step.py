@@ -80,11 +80,15 @@ def _mesh():
 
 def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy",
                      cfg_extra=None, ps_amp: float = 10.0,
-                     wind_amp: float = 1.0e-3):
+                     wind_amp: float = 1.0e-3, hybrid: bool = False):
     grid = create_latlon_grid(
         n_lat=N_LAT, n_lon=N_LON, radius=constants.R_earth,
         omega=constants.Omega)
-    sigma = create_sigma_coordinate(n_levels=NLEV)
+    if hybrid:
+        from legoesm.grids.vertical import standard_hybrid_levels
+        sigma = standard_hybrid_levels(NLEV)
+    else:
+        sigma = create_sigma_coordinate(n_levels=NLEV)
     cfg = CGridLatLonPrimitiveEquationConfig(
         fix_mass=True,                 # exercises batch_global_area_sums psum
         use_polar_filter=use_polar_filter,
@@ -125,7 +129,8 @@ def _cut_adjacent_lat_rows():
 
 
 def _serial_and_band_tendency(use_polar_filter, form="legacy", cfg_extra=None,
-                              ps_amp=10.0, wind_amp=1.0e-3):
+                              ps_amp=10.0, wind_amp=1.0e-3, hybrid=False,
+                              state_dtype=None):
     """Serial ``cgrid_latlon_pe_tendencies`` (legacy form) and the N-band shard_map
     body's tendency, gathered to global. Returns ((du,dv,dT,dps)_serial,
     (du,dv,dT,dps)_band) with dv/band-dv as full-length v-face arrays."""
@@ -138,7 +143,9 @@ def _serial_and_band_tendency(use_polar_filter, form="legacy", cfg_extra=None,
 
     mesh = _mesh()
     model, state = _model_and_state(use_polar_filter, form, cfg_extra, ps_amp,
-                                    wind_amp)
+                                    wind_amp, hybrid)
+    if state_dtype is not None:
+        state = jax.tree.map(lambda x: x.astype(state_dtype), state)
     grid, sigma, cfg = model.grid, model.sigma_coord, model.config
 
     du_s, dv_s, dT_s, dps_s, _ = cgrid_latlon_pe_tendencies(
@@ -182,7 +189,7 @@ def _serial_and_band_tendency(use_polar_filter, form="legacy", cfg_extra=None,
     return serial, (du_b, dv_b, dT_b, dps_b)
 
 
-@pytest.mark.parametrize("form", ["legacy", "sb81_theta"])
+@pytest.mark.parametrize("form", ["legacy", "sb81_theta", "as83", "as83_logmean"])
 @pytest.mark.parametrize("use_polar_filter", [False, True])
 def test_atm_latlon_spmd_tendency_matches_serial(use_polar_filter, form):
     """RIGOROUS decomposition gate: the single-tendency band reconstruction is
@@ -244,7 +251,7 @@ def test_atm_latlon_spmd_mass_flux_T_diffusion_matches_serial(
         np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.parametrize("form", ["legacy", "sb81_theta"])
+@pytest.mark.parametrize("form", ["legacy", "sb81_theta", "as83"])
 def test_atm_latlon_spmd_frictional_heating_matches_serial(form):
     """Frictional heating of the momentum damping (default on): the band
     tendency matches serial on every row, incl. the cells next to the cuts
@@ -288,7 +295,7 @@ def test_atm_latlon_spmd_step_frictional_heating_matches_serial(
                                    rtol=1e-10, atol=1e-12, err_msg=field)
 
 
-@pytest.mark.parametrize("form", ["legacy", "sb81_theta"])
+@pytest.mark.parametrize("form", ["legacy", "sb81_theta", "as83"])
 @pytest.mark.parametrize("use_polar_filter", [False, True])
 def test_atm_latlon_spmd_step_matches_serial(use_polar_filter, form):
     """Integrated full-step gate through the PUBLIC make_sharded interface. Over
@@ -327,23 +334,75 @@ def test_atm_latlon_spmd_step_matches_serial(use_polar_filter, form):
                 f"denominator, or v-face reconstruction)."))
 
 
+@pytest.mark.parametrize("hybrid", [False, True])
 @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
-def test_atm_latlon_spmd_refuses_non_band_aware_forms(form):
-    """The Arakawa-Suarez lat-lon plug-ins are not band-aware: under the
-    lat-band halo backend the core refuses them instead of running wrong."""
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
-    from legoesm.grids.vertical import standard_hybrid_levels
-    from legoesm.parallel.latlon_spmd import (
-        activate_latlon_spmd_halo, deactivate_latlon_spmd_halo)
+def test_atm_latlon_spmd_as83_tendency_matches_serial(form, hybrid):
+    """The Arakawa-Suarez lat-lon plug-ins (TRiSK KE, energy-neutral vertex-PV
+    Coriolis, face metrics, log-mean face pairs) are band-aware: at O(10 m/s)
+    winds and O(5 hPa) p_s noise the 4-band tendency equals serial on every
+    row, the cut rows included, on sigma (moving-lid view) and hybrid levels.
+    Fails with the pre-band operators (cut faces read zero / edge rows)."""
+    (du_s, dv_s, dT_s, dps_s), (du_b, dv_b, dT_b, dps_b) = \
+        _serial_and_band_tendency(False, form, ps_amp=500.0, wind_amp=10.0,
+                                  hybrid=hybrid)
+    rows = sorted(_cut_adjacent_lat_rows())
+    assert np.abs(du_s[rows]).max() > 1e-4          # non-vacuity at the cuts
+    for name, a, b in (("du_dt", du_b, du_s), ("dv_dt", dv_b, dv_s),
+                       ("dT_dt", dT_b, dT_s), ("dp_s_dt", dps_b, dps_s)):
+        scale = np.abs(b).max()
+        np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12 * scale,
+                                   err_msg=name)
+
+
+def test_atm_latlon_spmd_as83_sigma_tracer_step_matches_serial():
+    """Default form on sigma with a non-uniform tracer: 2 public SPMD steps
+    equal serial in every field and the tracer (the tracer keeps the sigma
+    lane on the decomposed path too)."""
     mesh = _mesh()
-    model, state = _model_and_state(False)
-    activate_latlon_spmd_halo(mesh)
-    try:
-        with pytest.raises(ValueError, match="not band-aware"):
-            cgrid_latlon_pe_tendencies(state, model.grid, standard_hybrid_levels(NLEV),
-                                       model.config, vertical_form=form)
-    finally:
-        deactivate_latlon_spmd_halo()
+    model, state = _model_and_state(False, "as83", wind_amp=10.0, ps_amp=500.0)
+    rng = np.random.default_rng(5)
+    state = state._replace(tracers={"q_v": jnp.asarray(
+        1e-3 * (1.0 + 0.5 * rng.random((N_LAT, N_LON, NLEV))))})
+    dt = 100.0
+    s = state
+    for _ in range(2):
+        s, _ = model._step_cgrid(s, dt, target_mass=None, physics_fn=None)
+    sharded_step = make_sharded_atm_latlon_step(model, mesh)
+    sc = shard_state_atm_latlon(state, mesh)
+    for _ in range(2):
+        sc = sharded_step(sc, dt)
+    out = gather_state_atm_latlon(sc, mesh)
+    for name, a, b in [(f, getattr(out, f), getattr(s, f)) for f in ("u", "v", "T", "p_s")] + [
+            ("q_v", out.tracers["q_v"], s.tracers["q_v"])]:
+        b = np.asarray(b)
+        np.testing.assert_allclose(np.asarray(a), b, rtol=1e-10,
+                                   atol=1e-12 * np.abs(b).max(), err_msg=name)
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_atm_latlon_spmd_as83_tendency_matches_serial_fp32(hybrid):
+    """fp32 state on the (fp32, default-policy) grid at production amplitude:
+    the 4-band as83 tendency equals serial to a few fp32 ulps (measured
+    bit-exact) on every row --
+    cut faces, cut-adjacent cells, pole rows (the closed-form metrics are the
+    same expressions on both lanes).  Rows checked explicitly at the cuts."""
+    (du_s, dv_s, dT_s, dps_s), (du_b, dv_b, dT_b, dps_b) = \
+        _serial_and_band_tendency(False, "as83", ps_amp=500.0, wind_amp=10.0,
+                                  hybrid=hybrid, state_dtype=jnp.float32)
+    assert du_s.dtype == dT_s.dtype == dps_s.dtype == np.float32
+    model, _ = _model_and_state(False, "as83", hybrid=hybrid)
+    assert model.grid.area.dtype == model.grid.lat.dtype == np.float32
+    eps = float(np.finfo(np.float32).eps)
+    rows = sorted(_cut_adjacent_lat_rows())
+    nl = N_LAT // N_DEV
+    vrows = [r * nl for r in range(1, N_DEV)]
+    for name, a, b, cut in (("du_dt", du_b, du_s, rows), ("dv_dt", dv_b, dv_s, vrows),
+                            ("dT_dt", dT_b, dT_s, rows), ("dp_s_dt", dps_b, dps_s, rows)):
+        scale = float(np.abs(b).max())
+        np.testing.assert_allclose(a, b, rtol=0.0, atol=4.0 * eps * scale,
+                                   err_msg=name)
+        np.testing.assert_allclose(a[cut], b[cut], rtol=0.0,
+                                   atol=4.0 * eps * scale, err_msg=name + " cuts")
 
 
 def test_atm_latlon_packed_exchange_refused_off_legacy(monkeypatch):
@@ -362,6 +421,18 @@ def test_atm_latlon_packed_exchange_refused_off_legacy(monkeypatch):
                                        model.config, vertical_form="sb81_theta")
     finally:
         deactivate_latlon_spmd_halo()
+
+
+def test_make_sharded_atm_step_refuses_packed_exchange_off_legacy(monkeypatch):
+    """The packed exchange is refused at SPMD setup for the default (as83)
+    form, before any compile; legacy builds."""
+    mesh = _mesh()
+    model, _ = _model_and_state(False, "as83")
+    monkeypatch.setenv("LEGOESM_LATLON_PACKED_EXCHANGE", "1")
+    with pytest.raises(NotImplementedError, match="vertical_form='legacy'"):
+        make_sharded_atm_latlon_step(model, mesh)
+    legacy, _ = _model_and_state(False, "legacy")
+    make_sharded_atm_latlon_step(legacy, mesh)
 
 
 def test_replicate_leaf_multiprocess_branch_matches_device_put():

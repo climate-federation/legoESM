@@ -2815,6 +2815,59 @@ def as83_vertical_theta_flux(theta, theta_half, mass_flux):
     return -(lower + upper)
 
 
+def as83_lid_energy_flux(coord, T, p_s, phis, dp_s_dt):
+    """Lid work [W/m^2] the moving model top does on an Arakawa-Suarez (1983)
+    column: ``Phi_T (dp_T/dt) / g`` with ``p_T = A_top p_ref + B_top p_s``,
+    so ``dp_T/dt = B_top dp_s/dt``, and ``Phi_T`` the AS83 top-interface
+    geopotential ``Phi_0 + c_p theta_0 (pi_0 - P_{1/2})`` (the top-layer
+    analogue of :func:`as83_geopotential`'s bottom closure).
+
+    AS83 (their eqs. 11-15) take ``sigma = (p - p_T)/(p_s - p_T)`` with a
+    CONSTANT ``p_T``: the enthalpy-form energy ``sum_k (c_p T_k + K_k) dp_k / g
+    + Phi_s p_s / g`` is then conserved exactly.  A sigma coordinate with
+    ``sigma_top > 0`` (``B_top = sigma_top``) has a moving lid, and the same
+    discrete identity closes with this boundary term instead:
+    ``dE/dt = sum_columns area * as83_lid_energy_flux`` to round-off
+    (the continuous result ``dE/dt = int Phi_T dp_T/dt dA / g``: the pressure
+    work of the excluded overlying air on the lid; vote 2026-11-29, codex C,
+    author C).  Exactly zero on a fixed-lid hybrid coordinate (``B_top = 0``).
+    Positive = energy gained by the model column.  ``coord``: hybrid, or a
+    sigma coordinate (its ``A = 0, B = sigma`` view, :func:`sigma_as_hybrid`).
+    """
+    if not isinstance(coord, HybridSigmaPressureCoordinate):
+        coord = sigma_as_hybrid(coord)
+    P, pi, _ = as83_layer_exner(coord, p_s)
+    theta = T / pi
+    theta_half = as83_interface_theta(theta, P, pi)
+    Phi = as83_geopotential(theta, theta_half, P, pi, phis)
+    phi_top = Phi[..., 0] + constants.c_pd * theta[..., 0] * (pi[..., 0] - P[..., 0])
+    B_top = coord.B_half[0].astype(p_s.dtype)
+    return phi_top * B_top * dp_s_dt / constants.g
+
+
+def as83_lid_window_work(coord, T0, p_s0, T1, p_s1, phis):
+    """Lid work [J/m^2] over a window ``(T0, p_s0) -> (T1, p_s1)``: the
+    time integral of :func:`as83_lid_energy_flux`, trapezoidal in the lid
+    geopotential (second order in the window length),
+    ``(Phi_T(0) + Phi_T(1)) / 2 * B_top (p_s1 - p_s0) / g``.  Exactly zero on
+    a fixed lid (``B_top = 0``)."""
+    dps = p_s1 - p_s0
+    return 0.5 * (as83_lid_energy_flux(coord, T0, p_s0, phis, dps)
+                  + as83_lid_energy_flux(coord, T1, p_s1, phis, dps))
+
+
+def as83_lid_moves(coord) -> bool:
+    """Static: whether ``coord``'s lid pressure depends on ``p_s``
+    (``B_top != 0``, e.g. sigma with ``sigma_top > 0``).  A traced coordinate
+    answers ``True`` (callers then compute the lid term, which is exactly
+    zero where ``B_top = 0``)."""
+    b = coord.B_half if isinstance(coord, HybridSigmaPressureCoordinate) else coord.sigma_half
+    try:
+        return float(b[0]) != 0.0
+    except jax.errors.ConcretizationTypeError:
+        return True
+
+
 def sb81_full_level_ln_p(
     coord: HybridSigmaPressureCoordinate,
     p_s: jax.Array,

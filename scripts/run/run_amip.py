@@ -447,8 +447,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vertical-form", default=_DYCORE_DEFAULTS.vertical_form,
         help="Vertical form of the shared hydrostatic PE core on the lat-lon "
-             "C-grid and MPAS lanes.  'auto' (default): 'as83' on the serial "
-             "lat-lon dycore, 'legacy' elsewhere.  'legacy' is each lane's pre-core "
+             "C-grid and MPAS lanes.  'auto' (default): 'as83' on the lat-lon "
+             "dycore on every decomposition ('legacy' when "
+             "--latlon-vert-advection-scheme is set explicitly), 'legacy' "
+             "elsewhere.  'legacy' is each lane's pre-core "
              "tendency, unchanged (temporary; carries #930 on lat-lon, #1029 on "
              "MPAS and the lat-lon 50 K floor; not energy-conserving); 'as83' is "
              "Arakawa-Suarez 1983 (energy-conserving; hybrid only on MPAS); "
