@@ -79,7 +79,8 @@ def _mesh():
 
 
 def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy",
-                     cfg_extra=None, ps_amp: float = 10.0):
+                     cfg_extra=None, ps_amp: float = 10.0,
+                     wind_amp: float = 1.0e-3):
     grid = create_latlon_grid(
         n_lat=N_LAT, n_lon=N_LON, radius=constants.R_earth,
         omega=constants.Omega)
@@ -96,8 +97,8 @@ def _model_and_state(use_polar_filter: bool, vertical_form: str = "legacy",
     rng = np.random.default_rng(31337)
     eps = 1.0e-3
     state = CGridLatLonHydrostaticState(
-        u=jnp.asarray(eps * rng.standard_normal((N_LAT, N_LON + 1, NLEV))),
-        v=jnp.asarray(eps * rng.standard_normal((N_LAT + 1, N_LON, NLEV))),
+        u=jnp.asarray(wind_amp * rng.standard_normal((N_LAT, N_LON + 1, NLEV))),
+        v=jnp.asarray(wind_amp * rng.standard_normal((N_LAT + 1, N_LON, NLEV))),
         T=jnp.asarray(300.0 + eps * rng.standard_normal((N_LAT, N_LON, NLEV))),
         p_s=jnp.asarray(1.0e5 + ps_amp * rng.standard_normal((N_LAT, N_LON))),
         phis=jnp.zeros((N_LAT, N_LON)),
@@ -124,7 +125,7 @@ def _cut_adjacent_lat_rows():
 
 
 def _serial_and_band_tendency(use_polar_filter, form="legacy", cfg_extra=None,
-                              ps_amp=10.0):
+                              ps_amp=10.0, wind_amp=1.0e-3):
     """Serial ``cgrid_latlon_pe_tendencies`` (legacy form) and the N-band shard_map
     body's tendency, gathered to global. Returns ((du,dv,dT,dps)_serial,
     (du,dv,dT,dps)_band) with dv/band-dv as full-length v-face arrays."""
@@ -136,7 +137,8 @@ def _serial_and_band_tendency(use_polar_filter, form="legacy", cfg_extra=None,
     from legoesm.parallel.shard_map_compat import shard_map
 
     mesh = _mesh()
-    model, state = _model_and_state(use_polar_filter, form, cfg_extra, ps_amp)
+    model, state = _model_and_state(use_polar_filter, form, cfg_extra, ps_amp,
+                                    wind_amp)
     grid, sigma, cfg = model.grid, model.sigma_coord, model.config
 
     du_s, dv_s, dT_s, dps_s, _ = cgrid_latlon_pe_tendencies(
@@ -240,6 +242,50 @@ def test_atm_latlon_spmd_mass_flux_T_diffusion_matches_serial(
     np.testing.assert_allclose(dT_b, dT_s, rtol=1e-10, atol=1e-12)
     for a, b in ((du_b, du_s), (dv_b, dv_s), (dps_b, dps_s)):
         np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("form", ["legacy", "sb81_theta"])
+def test_atm_latlon_spmd_frictional_heating_matches_serial(form):
+    """Frictional heating of the momentum damping (default on): the band
+    tendency matches serial on every row, incl. the cells next to the cuts
+    (each band heats its own cells from the cut v-face it holds)."""
+    extra = {"A_h": 1.0e6, "sponge_coeff": 1.0e-4}
+    assert CGridLatLonPrimitiveEquationConfig().frictional_heating is True
+    (du_s, dv_s, dT_s, dps_s), (du_b, dv_b, dT_b, dps_b) = \
+        _serial_and_band_tendency(False, form, cfg_extra=extra, wind_amp=20.0)
+    (_, _, dT_0, _), _ = _serial_and_band_tendency(
+        False, form, cfg_extra={**extra, "frictional_heating": False},
+        wind_amp=20.0)
+    rows = sorted(_cut_adjacent_lat_rows())
+    assert np.abs(dT_s - dT_0)[rows].max() > 1e-6     # non-vacuity
+    np.testing.assert_allclose(dT_b, dT_s, rtol=1e-10, atol=1e-12)
+    for a, b in ((du_b, du_s), (dv_b, dv_s), (dps_b, dps_s)):
+        np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("use_polar_filter", [False, True])
+def test_atm_latlon_spmd_step_frictional_heating_matches_serial(
+        use_polar_filter):
+    """Full steps with A_h + sponge and the default frictional heating (with
+    the polar filter: the post-filter heat path of the step): band == serial."""
+    mesh = _mesh()
+    model, state = _model_and_state(
+        use_polar_filter, cfg_extra={"A_h": 1.0e6, "sponge_coeff": 1.0e-4},
+        wind_amp=5.0)
+    assert model.config.frictional_heating is True
+    dt = 100.0
+    s = state
+    for _ in range(2):
+        s, _ = model._step_cgrid(s, dt, target_mass=None, physics_fn=None)
+    sharded_step = make_sharded_atm_latlon_step(model, mesh)
+    sc = shard_state_atm_latlon(state, mesh)
+    for _ in range(2):
+        sc = sharded_step(sc, dt)
+    out = gather_state_atm_latlon(sc, mesh)
+    for field in ("u", "v", "T", "p_s"):
+        np.testing.assert_allclose(np.asarray(getattr(out, field)),
+                                   np.asarray(getattr(s, field)),
+                                   rtol=1e-10, atol=1e-12, err_msg=field)
 
 
 @pytest.mark.parametrize("form", ["legacy", "sb81_theta"])

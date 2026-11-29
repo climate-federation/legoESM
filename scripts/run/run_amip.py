@@ -632,6 +632,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="latlon_ah_pressure_surfaces",
                         help="lat-lon PE: A_h T diffusion partially corrected to "
                              "pressure surfaces (CAM3 eq. 3.80); default off")
+    parser.add_argument("--latlon-frictional-heating",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.latlon_frictional_heating,
+                        dest="latlon_frictional_heating",
+                        help="lat-lon PE: return the KE removed by the momentum "
+                             "damping as local heat (default on, user decision "
+                             "2026-11-28); --no-latlon-frictional-heating "
+                             "reproduces earlier runs")
     parser.add_argument("--latlon-vert-advection-scheme",
                         choices=("auto", "upwind", "sb"),
                         default=_DYCORE_DEFAULTS.latlon_vert_advection_scheme,
@@ -3369,6 +3377,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         mpas_kh_pressure_surfaces=args.mpas_kh_pressure_surfaces,
         latlon_ah_pressure_surfaces=args.latlon_ah_pressure_surfaces,
         latlon_vert_advection_scheme=args.latlon_vert_advection_scheme,
+        latlon_frictional_heating=args.latlon_frictional_heating,
         spectral_t_damping_pressure_surfaces=args.spectral_t_damping_pressure_surfaces,
         mpas_edge_scaled_damping=args.mpas_edge_scaled_damping,
         mpas_damping_exp_del2=args.mpas_damping_exp_del2,

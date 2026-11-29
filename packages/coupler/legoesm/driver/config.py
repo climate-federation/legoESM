@@ -517,6 +517,16 @@ class DycoreConfig(NamedTuple):
     # nord_v = min(2, fv3_duo_nord), as in FV3 (dyn_core.F90:757).
     # Appended at the tuple END (positional ABI).
     fv3_duo_vtdm4: float | None = None
+    # Lat-lon C-grid PE frictional heating
+    # (CGridLatLonPrimitiveEquationConfig.frictional_heating): the KE removed
+    # by the explicit momentum damping (A_h del-2, del-4, div-4, top sponge)
+    # returns as local heat, so the damping/heat pair leaves the total-energy
+    # TENDENCY unchanged to roundoff (semi-discrete).  True
+    # (default, user decision 2026-11-28); False = the open-budget runs
+    # before it.  Read by the lat-lon C-grid PE lane only (the spectral lane
+    # carries its own SpectralPEConfig.frictional_heating, default on).
+    # Appended at the tuple END (positional ABI).
+    latlon_frictional_heating: bool = True
 
 
 class EvaluationConfig(NamedTuple):
@@ -4680,7 +4690,8 @@ class ExperimentConfig(NamedTuple):
                 "dycore.spectral_sponge_nu_top_m2s needs dycore.column_lane and "
                 "dycore.energy_fixer: only the column-lane ssp_rk54 step returns the "
                 "sponge's energy loss (global energy fixer); legacy/leapfrog steps do not.")
-        for _pk in ("latlon_ah_pressure_surfaces", "spectral_t_damping_pressure_surfaces"):
+        for _pk in ("latlon_ah_pressure_surfaces", "spectral_t_damping_pressure_surfaces",
+                    "latlon_frictional_heating"):
             if not isinstance(getattr(d, _pk), bool):
                 errors.append(f"dycore.{_pk} must be a bool (got {getattr(d, _pk)!r})")
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (

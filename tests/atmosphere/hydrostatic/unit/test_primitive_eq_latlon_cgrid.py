@@ -1386,7 +1386,10 @@ class TestHyperdiffusion:
         return st._replace(u=u, T=T)
 
     def _del4_part(self, state, grid, sigma, nu=None):
-        on = CGridLatLonPrimitiveEquationConfig(nu_del4=nu or self.NU4)
+        # The del-4 T OPERATOR alone: the frictional heating of the del-4
+        # u, v damping (default on) is tested in test_latlon_frictional_heating.
+        on = CGridLatLonPrimitiveEquationConfig(nu_del4=nu or self.NU4,
+                                                frictional_heating=False)
         off = CGridLatLonPrimitiveEquationConfig()
         t_on = cgrid_latlon_pe_tendencies(
             state, grid, sigma, on, dt=self.DT, vertical_form="legacy")
