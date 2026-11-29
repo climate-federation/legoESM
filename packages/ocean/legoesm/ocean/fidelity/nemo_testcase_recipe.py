@@ -1829,7 +1829,7 @@ def build_orca2_ts_at_step(
     if not np.isfinite(dt_s) or dt_s <= 0.0:
         raise ValueError(f"dt_s must be finite and positive, got {dt_s!r}")
 
-    import netCDF4  # noqa: N813
+    from legoesm.ocean.forcing.nemo_fld_read import read_netcdf_variable_cached
 
     # fldread.f90:200-246 uses the half-step date of the current call.  The
     # no-leap ORCA2 records are centred in each calendar month; extend the
@@ -1852,16 +1852,16 @@ def build_orca2_ts_at_step(
     after_weight = np.float64(
         (year_day - before_day) / (after_day - before_day))
     before_weight = np.float64(1.0) - after_weight
-    with netCDF4.Dataset(temperature_path, "r") as ds:
-        t_before = np.asarray(
-            ds.variables["votemper"][before_index, :30], dtype=np.float64)
-        t_after = np.asarray(
-            ds.variables["votemper"][after_index, :30], dtype=np.float64)
-    with netCDF4.Dataset(salinity_path, "r") as ds:
-        s_before = np.asarray(
-            ds.variables["vosaline"][before_index, :30], dtype=np.float64)
-        s_after = np.asarray(
-            ds.variables["vosaline"][after_index, :30], dtype=np.float64)
+    variables = {
+        "votemper": read_netcdf_variable_cached(
+            temperature_path, "votemper", auto_maskandscale=True),
+        "vosaline": read_netcdf_variable_cached(
+            salinity_path, "vosaline", auto_maskandscale=True),
+    }
+    t_before = variables["votemper"][before_index, :30]
+    t_after = variables["votemper"][after_index, :30]
+    s_before = variables["vosaline"][before_index, :30]
+    s_after = variables["vosaline"][after_index, :30]
     temperature = np.moveaxis(
         before_weight * t_before + after_weight * t_after, 0, -1)
     salinity = np.moveaxis(
@@ -2035,7 +2035,7 @@ def build_orca2_damping_for_step(
 ) -> SpongeForcing:
     """Build ORCA2 ``tra_dmp`` inputs from the SHA-pinned local products."""
 
-    import netCDF4  # noqa: N813
+    from legoesm.ocean.forcing.nemo_fld_read import read_netcdf_variable_cached
 
     root = Path(deck_root)
     resto_path = root / "resto.nc"
@@ -2043,9 +2043,9 @@ def build_orca2_damping_for_step(
         raise FileNotFoundError(f"missing ORCA2 damping file: {resto_path}")
     if hashlib.sha256(resto_path.read_bytes()).hexdigest() != _ORCA2_RESTO_SHA256:
         raise ValueError(f"ORCA2 damping file has wrong SHA-256: {resto_path}")
-    with netCDF4.Dataset(resto_path, "r") as ds:
-        ds.set_auto_maskandscale(False)
-        raw = np.asarray(ds.variables["resto"][:30], dtype=np.float64)
+    raw = read_netcdf_variable_cached(
+        resto_path, "resto", auto_maskandscale=False,
+    )[:30]
     rate = np.moveaxis(raw, 0, -1)
     if rate.shape != np.asarray(tmask).shape:
         raise ValueError(

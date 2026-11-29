@@ -96,7 +96,7 @@ def test_exact_terminal_row_is_valid_and_refutes_all_non_bit_prediction() -> Non
     assert result["prediction_ledger"]["all_five_non_bit"]["status"] == "REFUTED"
 
 
-def test_chlorophyll_clock_switches_month_pair_at_step_125(tmp_path) -> None:
+def test_chlorophyll_clock_switches_month_pair_at_step_125(tmp_path, monkeypatch) -> None:
     path = tmp_path / "chlorophyll.nc"
     with Dataset(path, "w") as dataset:
         dataset.createDimension("time", 12)
@@ -113,6 +113,13 @@ def test_chlorophyll_clock_switches_month_pair_at_step_125(tmp_path) -> None:
     step240 = gate.ladder.chlorophyll_at_step(path.parent, 240, wet, dt_s=10800.0)
     expected240 = np.float64(231) / np.float64(472)
     assert np.array_equal(step240, np.full((148, 180), expected240))
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("NetCDF file opened again")
+
+    monkeypatch.setattr("netCDF4.Dataset", refuse)
+    assert np.array_equal(gate.ladder.chlorophyll_at_step(path.parent, 240, wet, dt_s=10800.0),
+                          step240)
 
     # The certified year extension admits the complete 2920-step no-leap
     # cycle; the original independent-month gate ended at step 240.
