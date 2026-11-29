@@ -314,3 +314,169 @@ def jax_tree_f64(st):
     import jax
     import jax.numpy as jnp
     return jax.tree.map(lambda x: jnp.asarray(x, jnp.float64), st)
+
+
+# ---------------------------------------------------------------------------
+# Finite-step closure (codex HIGH 1, 2026-11-29): the heat is the ACTUAL
+# discrete KE change of the step's damping increment, not only the stage-wise
+# instantaneous work (RK-truncation budget error, KE is quadratic).
+# ---------------------------------------------------------------------------
+
+_FINITE = {
+    # isolated linear sponge, rate 1e-3 /s at the lid, dt = 300 s
+    "sponge": dict(A_h=0.0, sponge_coeff=1.0e-3, sponge_width_m=60000.0),
+    "del2": dict(A_h=2.0e6),
+    "del4+sponge+polar": dict(A_h=0.0, nu_del4=1.0e15, sponge_coeff=1.0e-3,
+                              sponge_width_m=60000.0, use_polar_filter=True),
+}
+
+
+def _isolated_damping_step(monkeypatch, kw, heat, coord_name, *, seed=3,
+                           dt=300.0, state_dtype=None, integrator="ssp_rk3",
+                           accel=0.0, n_steps=1):
+    """One real model step (``_step_cgrid_impl``, the production step) with
+    the dynamics' own tendencies zeroed, so the step is damping (+ heating)
+    alone: p_s fixed, total energy must be invariant with the heating.
+    Returns (E0, E1, KE0, KE1, mass) [J, J, J, J, kg]."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as M
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_face_metrics, latlon_trisk_kinetic_energy)
+    from legoesm.grids.operator_adapters import latlon_sw_grid_operators
+    from legoesm import constants
+    grid, u, v, T, p_s, phis = _random_state(seed)
+    coord = _coord(coord_name)
+
+    def dissipation_only(s, grid_, sc, cfg, *, geom_pads=None, dt=None,
+                         vertical_form=None):
+        z = jnp.zeros_like
+        def diss(c):
+            return M.latlon_dissipation(
+                z(s.u), z(s.v), z(s.T), s.u, s.v, s.T, s.p_s, grid_, sc, c,
+                dt, coord_name == "hybrid")
+        du, dv, dT = diss(cfg)
+        # momentum damping (+ any tendency-level heating cfg carries) only:
+        # the T diffusion is energy-neutral but its polar-filtered form is
+        # not over terrain (dp varies zonally), a separate budget
+        dT = dT - diss(cfg._replace(frictional_heating=False))[2]
+        # optional constant non-damping acceleration on u (forced case)
+        return (du + accel, M.latlon_pole_bc(dv, cfg), dT, z(s.p_s),
+                {k: z(q) for k, q in s.tracers.items()})
+    monkeypatch.setattr(M, "cgrid_latlon_pe_tendencies", dissipation_only)
+    cfg = _cfg(heat, fix_mass=False, energy_fixer=False,
+               time_integrator=integrator, **kw)
+    m = M.CGridLatLonPrimitiveEquationModel(grid, coord, cfg, dt=dt)
+    st = M.CGridLatLonHydrostaticState(u=u, v=v, T=T, p_s=p_s, phis=phis,
+                                       tracers={})
+    if state_dtype is not None:
+        st = jax.tree.map(lambda x: x.astype(state_dtype), st)
+    st1 = st
+    for _ in range(n_steps):
+        st1, _ = m._step_cgrid_impl(st1, dt)
+    l_u, d_u, l_v, d_v = latlon_face_metrics(grid,
+                                             latlon_sw_grid_operators(grid))
+    area = jnp.asarray(grid.area)
+    ph = coord.pressure_at_half(p_s)
+    w = area[..., None] * (ph[..., 1:] - ph[..., :-1]) / constants.g
+
+    def parts(s):
+        f = jax.tree.map(lambda x: jnp.asarray(x, jnp.float64), s)
+        ke = jnp.sum(w * latlon_trisk_kinetic_energy(
+            f.u, f.v, l_u * d_u, l_v * d_v, area))
+        return float(ke), f.T
+
+    ke0, T0 = parts(st)
+    ke1, T1 = parts(st1)
+    heat = constants.c_pd * float(jnp.sum(w * (T1 - T0)))
+    if accel != 0.0:
+        return heat, ke1 - ke0, float(jnp.sum(w))
+    # energy change as a field difference (no cancellation against c_pd*T)
+    return (ke1 - ke0) + heat, ke1 - ke0, float(jnp.sum(w))
+
+
+@pytest.mark.parametrize("coord_name", ["hybrid", "sigma"])
+@pytest.mark.parametrize("damping", sorted(_FINITE))
+def test_finite_step_damping_conserves_total_energy(monkeypatch, damping,
+                                                    coord_name):
+    """A full SSP-RK3 step at dt = 300 s of strong damping alone keeps the
+    discrete total energy to round-off.  The stage-wise heat alone (the
+    pre-fix code) left |dE/W| 2e-4 - 3e-3 here (W the KE the step removes;
+    0.45-0.54 J/kg for the sponge: RK truncation of the quadratic KE),
+    so this fails on it."""
+    dE, W, mass = _isolated_damping_step(monkeypatch, _FINITE[damping], True,
+                                         coord_name)
+    assert W < 0.0
+    assert abs(dE) / abs(W) < 1e-11, (dE / abs(W), dE / mass)
+    dE_off, W_off, _ = _isolated_damping_step(
+        monkeypatch, _FINITE[damping], False, coord_name)
+    assert abs(dE_off / W_off - 1.0) < 1e-12   # off: the whole KE is lost
+
+
+@pytest.mark.parametrize("integrator", ["ssp_rk3_scan", "rk4", "ssp_rk54"])
+def test_finite_step_closure_any_integrator(monkeypatch, integrator):
+    """The closure is integrator-agnostic (aux leaves are blended exactly
+    like the state)."""
+    dE, W, _ = _isolated_damping_step(monkeypatch, _FINITE["sponge"], True,
+                                      "hybrid", integrator=integrator)
+    assert W < 0.0
+    assert abs(dE) / abs(W) < 1e-11, dE / abs(W)
+
+
+@pytest.mark.parametrize("rate", [1.0e-6, 1.0e-3])
+def test_fp32_storage_loss_bound(monkeypatch, rate):
+    """Pure fp32 STORAGE (codex HIGH 2; author + codex vote: accept the
+    intrinsic loss, no new prognostic leaf, no fixer): every rounding of the
+    absolute T in the SSP-RK3 update (axpy + increment blend per stage, the
+    closure add; ~3.7 half-ulps with the blend weights) can drop heat below
+    an ulp of T, so a step's energy error is bounded by the c_pd*T fp32
+    resolution, |dE|/M <= 2 c_pd ulp(T) (+ the fp32 KE rounding; ulp at the
+    largest T any stage rounds), and
+    NOT by the heat itself (a weak sponge's whole heat is far below it, a
+    strong one's far above).  ``mixed_fp64_storage`` (fp64 state, fp32
+    kernels -- the existing remedy) closes the same step to round-off."""
+    import jax.numpy as jnp
+    from legoesm import constants
+    kw = dict(A_h=0.0, sponge_coeff=rate, sponge_width_m=60000.0)
+    _, _, _, T, _, _ = _random_state(3)
+    # spacing bound over every rounded stage value (a stage may cross a
+    # power of two; the heat here is << 1 % of T, codex r3)
+    ulp = float(np.spacing(np.float32(1.01 * np.max(np.asarray(T)))))
+    set_policy(PrecisionPolicy.fp32())
+    dE, W, mass = _isolated_damping_step(monkeypatch, kw, True, "hybrid",
+                                         state_dtype=jnp.float32)
+    assert abs(dE) / mass <= 2.0 * constants.c_pd * ulp + 1e-6 * abs(W) / mass
+    set_policy(PrecisionPolicy.mixed_fp64_storage())
+    dE64, W64, mass = _isolated_damping_step(monkeypatch, kw, True, "hybrid")
+    assert abs(dE64) < 1e-9 * abs(W64), dE64 / abs(W64)
+
+
+@pytest.mark.parametrize("damping", ["sponge", "del4+sponge+polar"])
+def test_forced_damping_heat_matches_coupled_work(monkeypatch, damping):
+    """Damping WITH a non-damping forcing (codex r2 HIGH): the step's heat
+    must converge to the coupled damping work -int D.u dt at second order.
+    The endpoint KE gap K(u1) - K(u1 - dD) charges the damping the whole
+    forcing x damping cross term (first order); the trapezoidal partition
+    dD . (u0 + u1)/2 splits it (second order; in a face whose wind reverses
+    within the step its share can still be ~0 or slightly negative: that
+    is the damping's share of the discrete KE change there, codex r4).
+    Reference: the same model at dt = 10 s (30 steps).  Measured (sponge):
+    A = -0.01 m/s^2 (A dt = 3 m/s): trapezoid |rel| 2.2e-4, endpoint
+    3.3e-3; A = -0.1 m/s^2 (A dt = 30 m/s, reverses part of the 20 m/s
+    winds): error ratio dt 300 / 150 s = 4.0 trapezoid, 1.6 endpoint
+    (del4+sponge+polar: 4.2 vs 1.6)."""
+    kw = _FINITE[damping]
+
+    def rel(accel, dt):
+        H, _, _ = _isolated_damping_step(monkeypatch, kw, True, "hybrid",
+                                         accel=accel, dt=dt,
+                                         n_steps=int(300.0 / dt))
+        H_ref, _, _ = _isolated_damping_step(monkeypatch, kw, True, "hybrid",
+                                             accel=accel, dt=10.0,
+                                             n_steps=30)
+        assert H_ref > 0.0
+        return H / H_ref - 1.0
+    if damping == "sponge":   # (del4 near its stability cap: stiff)
+        assert abs(rel(-0.01, 300.0)) < 1e-3
+    e300, e150 = rel(-0.1, 300.0), rel(-0.1, 150.0)
+    assert abs(e300 / e150) > 3.0, (e300, e150)    # second order
