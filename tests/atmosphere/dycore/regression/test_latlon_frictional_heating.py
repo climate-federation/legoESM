@@ -480,3 +480,110 @@ def test_forced_damping_heat_matches_coupled_work(monkeypatch, damping):
         assert abs(rel(-0.01, 300.0)) < 1e-3
     e300, e150 = rel(-0.1, 300.0), rel(-0.1, 150.0)
     assert abs(e300 / e150) > 3.0, (e300, e150)    # second order
+
+
+# ---------------------------------------------------------------------------
+# Energy fixer x frictional heating (codex merge review MEDIUM, 2026-11-29):
+# with a native face carry the fixer measures the window in the TRiSK norm
+# the heating returns, so a damping-only step's local heat survives it.
+# ---------------------------------------------------------------------------
+
+def _damping_only_fixer_step(monkeypatch, energy_pre_mode, fixer=True):
+    """One real model step (as83 default, hybrid = fixed lid, del-2 damping
+    alone) on random grid-scale face winds.  ``energy_pre_mode``: "none" (the
+    face carry's TRiSK window) or "cell" (the cell-centre view of the face
+    carry as energy_pre, the pre-fix driver behaviour).  Returns (T0, T1)."""
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as M
+    grid, u, v, T, p_s, phis = _random_state(5)
+    coord = _coord("hybrid")
+
+    def dissipation_only(s, grid_, sc, cfg, *, geom_pads=None, dt=None,
+                         vertical_form=None):
+        z = jnp.zeros_like
+        def diss(c):
+            return M.latlon_dissipation(
+                z(s.u), z(s.v), z(s.T), s.u, s.v, s.T, s.p_s, grid_, sc, c,
+                dt, True)
+        du, dv, dT = diss(cfg)
+        dT = dT - diss(cfg._replace(frictional_heating=False))[2]
+        return (du, M.latlon_pole_bc(dv, cfg), dT, z(s.p_s),
+                {k: z(q) for k, q in s.tracers.items()})
+    monkeypatch.setattr(M, "cgrid_latlon_pe_tendencies", dissipation_only)
+    cfg = _cfg(True, fix_mass=False, energy_fixer=fixer, A_h=2.0e6)
+    m = M.CGridLatLonPrimitiveEquationModel(grid, coord, cfg, dt=300.0)
+    assert m.config.vertical_form.startswith("as83")
+    st = M.CGridLatLonHydrostaticState(u=u, v=v, T=T, p_s=p_s, phis=phis,
+                                       tracers={})
+    ep = None
+    if energy_pre_mode == "cell":
+        ep = (T, M._face_to_cell_u(u), M._face_to_cell_v(v), p_s, phis)
+    st1, _ = m._step_cgrid_impl(st, 300.0, energy_pre=ep)
+    return np.asarray(T), np.asarray(st1.T)
+
+
+def test_damping_heat_survives_the_energy_fixer(monkeypatch):
+    """Face-norm window (energy_pre=None): the fixer adds ~nothing on top of
+    the heating (the damping+heating step already closes the TRiSK energy).
+    Non-vacuity: the former cell-centre window of the same face carry cools
+    a sizeable fraction of the heat back out globally."""
+    T0, T_nofix = _damping_only_fixer_step(monkeypatch, "none", fixer=False)
+    _, T_none = _damping_only_fixer_step(monkeypatch, "none")
+    _, T_cell = _damping_only_fixer_step(monkeypatch, "cell")
+    heat = np.abs(T_nofix - T0).mean()
+    assert heat > 0.0
+    assert np.abs(T_none - T_nofix).max() < 1e-9 * heat, (
+        np.abs(T_none - T_nofix).max() / heat)
+    assert np.abs(T_cell - T_nofix).mean() > 0.05 * heat, (
+        np.abs(T_cell - T_nofix).mean() / heat)
+
+
+def test_driver_fixer_window_is_the_face_norm_for_a_face_carry():
+    """The operator-split driver hands the fixer ``energy_pre=None`` (TRiSK
+    window) for a native face carry under as83, and keeps the cell-centre
+    window for a cell-centre carry and for the legacy form."""
+    import types
+    from legoesm.driver.sharded_operator_split_step import _fixer_energy_pre
+    carry = types.SimpleNamespace(T=1, p_s=2, phis=3)
+    def model(form):
+        return types.SimpleNamespace(config=types.SimpleNamespace(
+            vertical_form=form))
+    assert _fixer_energy_pre(model("as83"), True, carry, 4, 5) is None
+    assert _fixer_energy_pre(model("as83_logmean"), True, carry, 4, 5) is None
+    assert _fixer_energy_pre(model("as83"), False, carry, 4, 5) == (1, 4, 5, 2, 3)
+    assert _fixer_energy_pre(model("legacy"), True, carry, 4, 5) == (1, 4, 5, 2, 3)
+
+
+@pytest.mark.parametrize("form, heating, match", [
+    ("auto", True, "vertical_form='legacy'.*frictional_heating=False"),
+    ("legacy", True, "frictional heating.*frictional_heating=False"),
+    ("as83", False, "Arakawa-Suarez.*vertical_form='legacy'"),
+])
+def test_rich_geometry_refused_at_construction(form, heating, match):
+    """A real stored-metric grid (Cartesian beta-plane): the model refuses at
+    construction with the explicit opt-outs it needs (codex merge review
+    MEDIUM) instead of failing in the first tendency / heating call; the full
+    fallback (legacy + heating off) builds and steps; the heating flag is
+    accepted when no damping is active (inert)."""
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as M
+    from legoesm.grids.latlon import create_beta_plane_cgrid_geometry
+    from legoesm.grids.operators_latlon_cgrid import reads_stored_vface_metric
+    nj, ni, nl = 12, 16, 6
+    grid = create_beta_plane_cgrid_geometry(nj, ni, dx_m=1.0e5, f0=1.0e-4,
+                                            beta=1.0e-11)
+    assert reads_stored_vface_metric(grid)
+    coord = _coord("hybrid", nl)
+    with pytest.raises(ValueError, match=match):
+        M.CGridLatLonPrimitiveEquationModel(
+            grid, coord, _cfg(heating, vertical_form=form, A_h=1.0e5))
+    M.CGridLatLonPrimitiveEquationModel(
+        grid, coord, _cfg(True, vertical_form="legacy", A_h=0.0))
+    m = M.CGridLatLonPrimitiveEquationModel(
+        grid, coord, _cfg(False, vertical_form="legacy", A_h=1.0e5))
+    st = M.CGridLatLonHydrostaticState(
+        u=jnp.ones((nj, ni + 1, nl)), v=jnp.zeros((nj + 1, ni, nl)),
+        T=jnp.full((nj, ni, nl), 260.0), p_s=jnp.full((nj, ni), 1.0e5),
+        phis=jnp.zeros((nj, ni)), tracers={})
+    st1, _ = m._step_cgrid_impl(st, 60.0)
+    assert bool(jnp.all(jnp.isfinite(st1.T)))

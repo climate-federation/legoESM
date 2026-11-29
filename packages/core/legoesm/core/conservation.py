@@ -2030,7 +2030,7 @@ def energy_fixer_dT(e_before, e_after, mass) -> jax.Array:
 
 def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
                             owned_mask=None, area=None, lid_work=None,
-                            ke=None) -> jax.Array:
+                            ke=None, extra_deficit=None) -> jax.Array:
     """:func:`energy_fixer_dT` for the structured lanes (lat-lon C-grid, cube
     C-D grid), serial and distributed.
 
@@ -2050,6 +2050,10 @@ def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
     replacing ``0.5*(u^2+v^2)`` -- the lane's own conserved form (the lat-lon
     Arakawa-Suarez core's TRiSK face-weighted KE), so the fixer targets the
     energy the dynamics conserves; ``None`` = the cell-centre form.
+    ``extra_deficit`` [J/m^2, per column]: energy the window lost outside
+    ``pre -> post`` (e.g. a KE change formed directly as
+    ``sum (K_a - K_b) dp/g``), added to the per-column deficit before the
+    global reduction so it is not rounded against the total E.
     """
     acc = conservation_accumulator()
 
@@ -2063,15 +2067,19 @@ def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
     k0, k1 = (None, None) if ke is None else ke
     e0, _ = _col(*pre, k=k0)
     e1, m1 = _col(*post, k=k1)
-    if lid_work is None:
+    if lid_work is None and extra_deficit is None:
         s0, s1, sm = batch_global_area_sums([e0, e1, m1], grid,
                                             owned_mask=owned_mask, area=area)
         return energy_fixer_dT(s0, s1, sm)
     # per-column deficit + lid work BEFORE the global reduction, so a lid
     # work below one ulp of the global E is not rounded away
+    d = e0 - e1
+    if lid_work is not None:
+        d = d + lid_work.astype(acc)
+    if extra_deficit is not None:
+        d = d + extra_deficit.astype(acc)
     sd, sm = batch_global_area_sums(
-        [(e0 - e1) + lid_work.astype(acc), m1], grid, owned_mask=owned_mask,
-        area=area)
+        [d, m1], grid, owned_mask=owned_mask, area=area)
     return energy_fixer_dT(sd, 0.0, sm)
 
 

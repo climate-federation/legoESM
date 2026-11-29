@@ -718,13 +718,18 @@ def latlon_face_ke_weights(grid, *, lat_pad=None):
     """Face summation-by-parts weights ``(A_u (n_lat,), A_v (n_lat+1,))``,
     ``A_f = l_f d_f`` from :func:`latlon_face_metrics_local` (band-local,
     equal to :func:`primitive_eq_generic.latlon_face_metrics`, tested).  Pole
-    v faces: 0 (wall).  Regular lat-lon geometry only."""
+    v faces: 0 (wall).  Regular lat-lon geometry only.  Evaluated in the
+    widest float (fp64 under x64), the precision of the Arakawa-Suarez core's
+    own face metrics and of its energy fixer, so heating, core and fixer
+    share one KE norm also on an fp32 grid under x64 (codex merge review
+    LOW); without x64 this is the fp32 grid dtype, unchanged."""
     if is_tripolar(grid) or reads_stored_vface_metric(grid):
         raise NotImplementedError(
             "latlon_face_ke_weights: regular lat-lon geometry only (tripolar "
             "/ stored 2-D v-face metrics are not supported); set "
             "frictional_heating=False on such a grid.")
-    l_u, d_u, l_v, d_v = latlon_face_metrics_local(grid, lat_pad=lat_pad)
+    l_u, d_u, l_v, d_v = latlon_face_metrics_local(
+        grid, lat_pad=lat_pad, dtype=jnp.result_type(float))
     return l_u * d_u, l_v * d_v
 
 
@@ -1395,6 +1400,24 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 f"vertical_form={self.config.vertical_form!r} carries its own "
                 "centred transport, so it would be inert (leave the scheme at "
                 "'auto', or vertical_form='auto' keeps 'legacy' for it)")
+        if is_tripolar(grid) or reads_stored_vface_metric(grid):
+            # Setup-time refusal (codex merge review): both the AS83 core and
+            # the frictional heating need the regular 1-D face metrics, and
+            # used to fail only at the first tendency / heating call.  No
+            # silent fallback (vote 2026-11-29: codex + author, refuse): the
+            # user opts out of each energy-closing piece explicitly.
+            _need = []
+            if self.config.vertical_form.startswith("as83"):
+                _need.append("vertical_form='legacy' (or 'sb81_theta')")
+            if frictional_heating_active(self.config):
+                _need.append("frictional_heating=False (the momentum "
+                             "damping's KE loss is then not returned as heat)")
+            if _need:
+                raise ValueError(
+                    "tripolar / stored 2-D v-face metric grid: the "
+                    f"{'Arakawa-Suarez core' if self.config.vertical_form.startswith('as83') else 'frictional heating'}"
+                    " needs the regular lat-lon face metrics; set "
+                    + " and ".join(_need) + ".")
         if self.config.nu_div4_scale > 0.0 and not self.config.use_polar_filter:
             # Measured (Fourier-block eigen check of the damping on the 96x48
             # grid): worst eigenvalue x dt -149.6 with no filter, against the
@@ -1898,10 +1921,9 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # 2026-11-29).  A cell-centre caller (energy_pre given) keeps
                 # the cell-centre window, which covers its own cell -> face
                 # projection.
-                # the as83 core's own (widest-float) face metrics
-                _l_u, _d_u, _l_v, _d_v = latlon_face_metrics_local(
-                    grid, dtype=jnp.result_type(float))
-                _A_u, _A_v = _l_u * _d_u, _l_v * _d_v
+                # the as83 core's own (widest-float) face metrics, the
+                # weights the frictional heating also uses
+                _A_u, _A_v = latlon_face_ke_weights(grid)
                 _area = jnp.asarray(grid.area)
                 _ke = tuple(latlon_trisk_kinetic_energy(x.u, x.v, _A_u, _A_v, _area)
                             for x in (state_c, state_new))
@@ -1942,7 +1964,12 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # Safety rails: T floor, p_s floor, DRY-mass fixer (band grid +
         # global area denominator under SPMD).
         state_new = self._apply_safety_rails(
-            state_new, target_mass, state, grid=grid, sigma_coord=sigma_coord)
+            state_new, target_mass, state, grid=grid, sigma_coord=sigma_coord,
+            # a face-state caller (no cell-centre energy_pre) under as83: the
+            # mass fixer's energy return in the TRiSK norm the core's fixer
+            # closes (codex merge review MEDIUM); else the cell-centre view
+            face_ke=(energy_pre is None
+                     and self.config.vertical_form.startswith("as83")))
 
         # #1675: ``cast_pytree`` skips DOWNCASTS, so in ``mixed`` it never
         # rounded the mass fixer's float64 back out of the bulk state.
@@ -2069,6 +2096,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         *,
         grid=None,
         sigma_coord=None,
+        face_ke=False,
     ) -> CGridLatLonHydrostaticState:
         """Apply T_min floor, p_floor clamp, and mass fixer.
 
@@ -2176,8 +2204,17 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 def _cc(s):
                     return (s.T, _face_to_cell_u(s.u), _face_to_cell_v(s.v),
                             s.p_s, s.phis)
+                _ke_mf = None
+                if face_ke:
+                    # TRiSK KE of the (unchanged) faces: the norm the as83
+                    # core's fixer closes; a +U/-U face mode has zero
+                    # cell-centre wind but carries layer-mass KE
+                    _A_u, _A_v = latlon_face_ke_weights(grid)
+                    _K = latlon_trisk_kinetic_energy(
+                        state.u, state.v, _A_u, _A_v, jnp.asarray(grid.area))
+                    _ke_mf = (_K, _K)
                 _dT_mf = gridded_energy_fixer_dT(
-                    _cc(_pre_mf), _cc(state), grid, sigma_coord)
+                    _cc(_pre_mf), _cc(state), grid, sigma_coord, ke=_ke_mf)
                 state = state._replace(
                     T=state.T + _dT_mf.astype(state.T.dtype))
 
