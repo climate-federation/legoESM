@@ -4703,8 +4703,8 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
     """--mpas-vert-advection-scheme round-trips into DycoreConfig and is
     rejected outside the MPAS sigma lane rather than running silently inert.
 
-    Default "upwind" = the first-order donor-cell path, bit-identical to
-    before; "van_leer" is the monotone 2nd-order TVD option that removes the
+    Default "sb" (since 2026-11-28) = the conservative Simmons-Burridge
+    flux form; "upwind" is the first-order donor cell; "van_leer" is the monotone 2nd-order TVD option that removes the
     K_sigma = |sigma_dot|*dsigma/2 implicit diffusion measured at +0.822 K/day
     at the tropical UTLS (91.4 hPa, cldF_fsd, N=37)."""
     parser = build_arg_parser()
@@ -4713,7 +4713,7 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
 
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(mpas), parser))
-    assert cfg_default.dycore.mpas_vert_advection_scheme == "upwind"
+    assert cfg_default.dycore.mpas_vert_advection_scheme == "sb"
     cfg_default.validate_strict()
 
     cfg_vl = build_config_from_args(_postprocess_args(parser.parse_args(

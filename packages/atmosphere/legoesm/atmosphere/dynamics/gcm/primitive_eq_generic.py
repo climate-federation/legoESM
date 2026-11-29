@@ -81,6 +81,7 @@ from legoesm.grids.vertical import (
     pressure_from_hybrid,
     pressure_from_sigma,
     sb81_full_level_ln_p,
+    sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
     vertical_advection_hybrid_sb,
@@ -234,10 +235,19 @@ def primitive_equation_tendencies(
         omega_ps = sigma_coord.sigma_full * dps[..., None]
     ctx.update(div_dp=div_dp, vert_vel=vv, dps_raw=dps)
 
-    vv_face = ops.to_face(vv)
     ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
+    mom_coord, mom_hybrid = sigma_coord, hybrid
+    if not hybrid and vert_scheme == "sb":
+        # sigma + 'sb' (MPAS; sigma IS hybrid with A = 0): the hybrid lane's
+        # upwind face-wind operator on the A = 0 view, face-averaged interface
+        # mass flux p_s * sigma_dot -- the legacy lane's routing.
+        mom_coord, mom_hybrid = sigma_as_hybrid(sigma_coord), True
+        vv_face = ops.to_face(p_s[..., None] * vv)
+    else:
+        vv_face = ops.to_face(vv)
     terms["vert_mom"] = tuple(
-        vertical_momentum_advection(v, vf, pf, sigma_coord, hybrid, vert_scheme, centred=as83)
+        vertical_momentum_advection(v, vf, pf, mom_coord, mom_hybrid, vert_scheme,
+                                    centred=as83)
         for v, vf, pf in zip(vel, vv_face, ps_face))
     dvel = tuple(d + a for d, a in zip(dvel, terms["vert_mom"]))
 
@@ -434,7 +444,14 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
         return (dvel[0] + cor_u, dvel[1] + cor_v)
 
     as83 = vertical_form != "sb81_theta"
-    vorticity_term = vorticity_term_energy if as83 else vorticity_term_current
+    _vort = vorticity_term_energy if as83 else vorticity_term_current
+
+    def vorticity_term(ctx, dvel):
+        # The coordinate is known only here: the lat-lon lane keeps refusing
+        # "sb" on sigma (the shared core would now run it, as the ico lane does).
+        _check_latlon_vert_scheme(config.vert_advection_scheme, vertical_form,
+                                  ctx["hybrid"])
+        return _vort(ctx, dvel)
     kinetic_energy = (kinetic_energy_dual if as83
                       else (lambda vel: latlon_cell_ke(*cell_winds_cgrid(*vel), vel[1], grid)))
 
@@ -610,8 +627,6 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         if hybrid and scheme not in ("upwind", "sb"):
             raise ValueError(f"vert_advection_scheme={scheme!r} is sigma-only; "
                              "the hybrid lane takes 'upwind' or 'sb'.")
-        if not hybrid and scheme == "sb":
-            raise ValueError("vert_advection_scheme='sb' is hybrid-only.")
 
     def vorticity_term(ctx, dvel):
         check_scheme(ctx["hybrid"])

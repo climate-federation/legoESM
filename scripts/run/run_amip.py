@@ -664,9 +664,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mpas-vert-advection-scheme",
                         choices=("upwind", "van_leer", "sb", "ppm"),
                         default=_DYCORE_DEFAULTS.mpas_vert_advection_scheme,
-                        help="Vertical advection scheme on the MPAS sigma lane "
-                             "(theta, tracers, edge winds).  'upwind' (default) "
-                             "is first-order donor cell, whose implicit "
+                        help="Vertical advection scheme on the MPAS lane "
+                             "(theta, tracers, edge winds).  'sb' (default "
+                             "since 2026-11-28, sigma and hybrid) is the "
+                             "conservative Simmons-Burridge flux form.  "
+                             "'upwind' is first-order donor cell, whose implicit "
                              "diffusion K_sigma=|sigma_dot|*dsigma/2 warms the "
                              "tropical UTLS by +0.822 K/day (measured, 91.4 hPa). "
                              "'van_leer' is the 2nd-order TVD alternative "
@@ -674,7 +676,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "under a Courant condition nu_k+nu_k+1<=1, "
                              "derived for a UNIFORM grid -- measured max "
                              "0.0642 on that run, 15.6x inside it; needs "
-                             "nlev>=4).  Default = bit-identical.")
+                             "nlev>=4; sigma only).  'ppm' is hybrid only.  "
+                             "Under vertical_form as83/as83_logmean (the "
+                             "production deck) the selector is inert: that "
+                             "form's own conservative transport runs, and "
+                             "'upwind' is refused.")
     parser.add_argument("--spectral-sponge-nu-top-m2s", type=float, default=None,
                         dest="spectral_sponge_nu_top_m2s",
                         help="spectral lane CAM-SE top sponge: del2 viscosity [m2/s] "

@@ -343,7 +343,12 @@ class DycoreConfig(NamedTuple):
     # guard, same pattern as hard_sat_ice_curve).  Appended at the tuple END
     # to preserve the positional ABI (codex review).
     k_h_scale: float | None = None
-    # Vertical advection scheme on the MPAS SIGMA lane ("upwind" | "van_leer").
+    # Vertical advection scheme of the MPAS lane ("sb" | "upwind" | "van_leer"
+    # | "ppm").  DEFAULT "sb" since 2026-11-28 (user approved): the
+    # conservative Simmons-Burridge flux-form T transport, on sigma (run on the
+    # A = 0 hybrid view, ``sigma_as_hybrid``) and hybrid alike; JW energy rate
+    # ~-0.002 W/m^2 vs +0.30 (sigma) / +0.52 (hybrid) W/m^2 with "upwind".
+    # The notes below describe the sigma-only "upwind"/"van_leer" options.
     # First-order upwind's implicit diffusion K_σ = |σ̇|·Δσ/2 is +0.822 K/day at
     # the tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd, N=37) — larger
     # than the whole production temperature tendency there and 2.1x the
@@ -356,10 +361,10 @@ class DycoreConfig(NamedTuple):
     # Requires nlev >= 4.
     # WIRED ONLY into the MPAS sigma lane; validate_strict refuses it on other
     # discretizations / vertical coordinates rather than let it run silently
-    # inert.  Default "upwind" keeps every existing result bit-identical.
+    # inert ("upwind" and "sb" are accepted, and ignored, off the MPAS lane).
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION by existing
     # callers, not full tuple ABI (exact unpacking / len() still break).
-    mpas_vert_advection_scheme: str = "upwind"
+    mpas_vert_advection_scheme: str = "sb"
     # MPAS lane, CAM-style top diffusion sponge: del2 viscosity x factor**((n-k)/n)
     # in the top n layers (raised-lid experiment); 0 / 1.0 = off.
     mpas_sponge_del2_top_layers: int = 0
@@ -4850,33 +4855,47 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "
                 f"{_vert_adv_options}, got {d.mpas_vert_advection_scheme!r}")
-        elif d.mpas_vert_advection_scheme != "upwind":
+        elif (d.mpas_vert_advection_scheme == "upwind"
+              and d.discretization == "mpas"
+              and d.vertical_form.startswith("as83")):
+            # The Arakawa-Suarez forms own the whole vertical transport (AS83
+            # theta flux for T, centred SB winds, limited van Leer tracers):
+            # the selector is inert there, and 'upwind' would claim a
+            # first-order transport the run does not have (codex 2026-11-28).
+            errors.append(
+                "dycore.mpas_vert_advection_scheme='upwind' is inert under "
+                f"dycore.vertical_form={d.vertical_form!r} (the Arakawa-Suarez "
+                "form's own conservative theta flux, centred winds and "
+                "limited tracers run regardless). Leave it at 'sb' (default) "
+                "or use vertical_form 'legacy'/'sb81_theta'.")
+        elif d.mpas_vert_advection_scheme not in ("upwind", "sb"):
+            # "upwind" and "sb" (the default since 2026-11-28) run on both
+            # MPAS coordinates and are accepted, ignored, off the MPAS lane.
             if d.discretization != "mpas":
                 errors.append(
                     "dycore.mpas_vert_advection_scheme is only wired into the "
                     "MPAS dycore; on discretization="
                     f"{d.discretization!r} it would be silently inert. "
-                    "Leave it at 'upwind' or use the MPAS lane.")
-            # 'van_leer' is sigma-only; 'sb' (conservative Simmons-Burridge
-            # flux form) is HYBRID-only.  Each lane refuses the other's scheme
-            # rather than run it silently inert.
-            # 'ppm' (CAM-FV parabolas in that flux form) is hybrid-only too.
-            _sb = d.mpas_vert_advection_scheme in ("sb", "ppm")
-            if _sb and g.vertical_coord == "sigma":
+                    "Leave it at 'sb' (default) or use the MPAS lane.")
+            # 'van_leer' is sigma-only; 'ppm' (CAM-FV parabolas in the
+            # conservative SB flux form) is HYBRID-only.  Each lane refuses
+            # the other's scheme rather than run it silently inert.
+            if (d.mpas_vert_advection_scheme == "ppm"
+                    and g.vertical_coord == "sigma"):
                 errors.append(
-                    f"dycore.mpas_vert_advection_scheme="
-                    f"{d.mpas_vert_advection_scheme!r} is a conservative "
-                    "flux form of the HYBRID vertical transport; on "
+                    "dycore.mpas_vert_advection_scheme='ppm' is wired into "
+                    "the HYBRID vertical transport only; on "
                     "vertical_coord='sigma' it would be silently inert. "
-                    "Use a hybrid vertical_coord, or 'upwind'/'van_leer'.")
-            if not _sb and g.vertical_coord != "sigma":
+                    "Use a hybrid vertical_coord, or 'sb'/'upwind'/'van_leer'.")
+            if (d.mpas_vert_advection_scheme == "van_leer"
+                    and g.vertical_coord != "sigma"):
                 errors.append(
-                    "dycore.mpas_vert_advection_scheme is implemented for the "
-                    "sigma vertical coordinate only; on vertical_coord="
-                    f"{g.vertical_coord!r} it would be silently inert. "
-                    "Leave it at 'upwind' or use vertical_coord='sigma'.")
-            # The van-Leer stencil is 4 cells wide.  Reject here rather than
-            # deep inside the traced kernel (codex round 3).
+                    "dycore.mpas_vert_advection_scheme='van_leer' is "
+                    "implemented for the sigma vertical coordinate only; on "
+                    f"vertical_coord={g.vertical_coord!r} it would be silently "
+                    "inert. Use 'sb' (default) or vertical_coord='sigma'.")
+            # The van-Leer / PPM stencils are 4 cells wide.  Reject here
+            # rather than deep inside the traced kernel (codex round 3).
             if g.nlev < 4:
                 errors.append(
                     f"dycore.mpas_vert_advection_scheme="

@@ -188,7 +188,7 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # Vertical advection scheme for the SIGMA lane (``vertical_coord="sigma"``),
     # applied to the θ thermodynamic transport, the tracers and the edge winds
     # — one selector for the one shared operator they all call.
-    # "upwind" (default) is first-order donor cell; its leading truncation
+    # "upwind" (the default until 2026-11-28; now "sb", below) is first-order donor cell; its leading truncation
     # error is a diffusion K_σ = |σ̇|·Δσ/2, measured at +0.822 K/day at the
     # tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd N=37 checkpoints) —
     # larger than the entire production temperature tendency there.
@@ -200,8 +200,7 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # is regression evidence, not a guarantee (see the kernel docstring).
     # Measured global max of that pair on the target run (raw interface
     # velocities, 37 checkpoint snapshots, uniform grid): 0.0642, 15.6x inside
-    # the uniform-grid bound.  Requires nlev >= 4.  Default keeps every
-    # existing MPAS result bit-identical.  NOT wired to the hybrid lane's temperature
+    # the uniform-grid bound.  Requires nlev >= 4.  NOT wired to the hybrid lane's temperature
     # (theta form, upwind or 'sb') — selecting it there RAISES rather than
     # running silently inert.  Hybrid-lane TRACERS always take the conservative
     # limited ``vertical_advection_hybrid_van_leer``, independent of this field.
@@ -209,11 +208,14 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # the hybrid lane's vertical numerics on the A = 0 view (sigma_as_hybrid):
     # conservative SB theta-form T, the hybrid upwind edge-wind operator, the
     # limited conservative tracer operator
-    # (ico JW 2 d energy rate +0.30 W/m^2 with upwind -> see the matrix notes).
+    # (ico JW 2 d energy rate +0.30 W/m^2 sigma / +0.52 hybrid with upwind,
+    # ~-0.002 W/m^2 with 'sb').  DEFAULT "sb" since 2026-11-28 (user
+    # approved): the conservative transport is the production default on both
+    # coordinates; "upwind" (first-order donor cell) stays selectable.
     # Appended at the tuple END: this preserves POSITIONAL CONSTRUCTION by
     # existing callers, not full tuple ABI (exact unpacking / len() / _make
     # with a short tuple still break; no such caller exists in-repo).
-    vert_advection_scheme: str = "upwind"
+    vert_advection_scheme: str = "sb"
     # CAM-style top diffusion sponge: the del2 viscosity in the top n layers
     # is multiplied by factor**((n-k)/n) (k = 0 the model top, so the top
     # layer gets the full factor), 1 below.  0 / 1.0 = off, byte-identical.
