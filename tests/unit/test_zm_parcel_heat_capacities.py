@@ -49,7 +49,7 @@ def _entropy_cam_formula(T, p, qtot, cpliq, cpwv):
             + L * qv / T - qv * constants.R_v * np.log(qv / qs))
 
 
-_T = np.array([230.0, 255.0, 273.15, 285.0, 300.0, 300.0])
+_T = np.array([230.0, 255.0, constants.T_freeze, 285.0, 300.0, 300.0])
 _P = np.array([3.0e4, 5.0e4, 7.0e4, 8.5e4, 1.0e5, 1.0e5])
 _Q = np.array([2.0e-4, 1.5e-3, 6.0e-3, 9.0e-3, 2.6e-2, 1.2e-2])   # saturated and not
 
