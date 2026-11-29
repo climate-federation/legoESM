@@ -21,7 +21,7 @@ from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticTendencies
 from legoesm.atmosphere.physics._shared import (
-    compute_heights_from_sigma, ke_dissipation_heating,
+    compute_heights_from_sigma, ke_dissipation_heating, validate_height_form,
 )
 from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
 from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
@@ -131,7 +131,8 @@ def tofd_column_step(u, v, z, sgh30, dt, params=TOFDParameters()):
     return du, dv, heat, drag
 
 
-def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
+def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None,
+                      height_form="pressure_thickness"):
     """MPAS bridge. Horizontally coupled R->P->R; exchanges are AD-safe.
 
     The driver passes the existing MPI halo object. Refresh post-macmic inputs,
@@ -139,6 +140,7 @@ def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
     None is the serial path. No halo data is integrated twice in a global budget.
     """
     validate_tofd_parameters(params)
+    validate_height_form(height_form)
 
     def physics(state, mesh, sigma_coord):
         if state.v is not None or not hasattr(mesh, "edgesOnCell"):
@@ -152,7 +154,7 @@ def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
              else jnp.zeros_like(T))
         ph = sigma_coord.pressure_at_half(ps)
         mass = jnp.diff(ph, axis=-1) / constants.g
-        z, _ = compute_heights_from_sigma(T, ph, q)
+        z, _ = compute_heights_from_sigma(T, ph, q, form=height_form)
         u, v = reconstruct_cell_velocity(ue, mesh)
         du, dv, _, drag = tofd_column_step(u, v, z, mesh.tofd_sgh30, dt, params)
         if halo_exchange is not None:

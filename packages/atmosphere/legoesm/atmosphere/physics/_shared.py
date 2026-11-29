@@ -79,7 +79,85 @@ def safe_divide(
 # Height / thickness from hydrostatic balance
 # ---------------------------------------------------------------------------
 
-def compute_heights_from_sigma(T, p_half, q_v=None):
+HEIGHT_FORMS = ("pressure_thickness", "cam_fv")
+
+
+def validate_height_form(form):
+    """Raise on an unknown hydrostatic height form; return it otherwise."""
+    if form not in HEIGHT_FORMS:
+        raise ValueError(
+            f"height form must be one of {HEIGHT_FORMS}; got {form!r}")
+    return form
+
+
+def require_height_form(form, model_type, scheme=None, audited=None):
+    """Factory-entry check of a height form: known, on a wired lane, and (when
+    ``audited`` is given) with a scheme whose host was audited for it."""
+    if validate_height_form(form) == "pressure_thickness":
+        return form
+    if model_type != "mpas":
+        raise ValueError(
+            f"height_form={form!r} is wired on the MPAS lane only; "
+            f"got model_type={model_type!r}.")
+    if audited is not None and scheme not in audited:
+        raise ValueError(
+            f"height_form={form!r} is audited for {audited} only; got "
+            f"scheme={scheme!r}.")
+    return form
+
+
+def require_positive_top_pressure(sigma_coord):
+    """Refuse a vertical coordinate whose top interface sits at 0 Pa (the
+    ``cam_fv`` heights take its log).  A closed-over coordinate is evaluated at
+    compile time, so the refusal also fires inside ``jit``; one passed in as a
+    traced argument cannot be inspected and passes (``validate_strict``
+    restricts production to the CAM L32 table)."""
+    with jax.ensure_compile_time_eval():
+        top = sigma_coord.pressure_at_half(jnp.asarray(constants.p_ref))[..., 0]
+    if isinstance(top, jax.core.Tracer):
+        return
+    if not float(top) > 0.0:
+        raise ValueError(
+            "height_form='cam_fv' needs a positive top interface pressure; this "
+            f"vertical coordinate's top is {float(top)} Pa.")
+
+
+def cam_fv_heights(T, p_half, q_v=None):
+    """Heights as CAM's finite-volume ``geopotential_t`` builds them.
+
+    CAM ``geopotential.F90::geopotential_t``, ``dycore_is('LR')`` branch:
+    ``hkl = ln(pint(k+1)) - ln(pint(k))``, ``hkk = 1 - pint(k)*hkl/pdel(k)``,
+    ``zi(k) = zi(k+1) + (R/g)*Tv*hkl``, ``zm(k) = zi(k+1) + (R/g)*Tv*hkk``.
+    The interface heights are the exact hypsometric integral of an isothermal
+    layer and ``zm`` is its pressure-weighted mean height, where the default
+    form uses ``dp/p_mid`` and the midpoint of the two interfaces.
+
+    Arrays are TOA-first; ``p_half`` must be positive at the model top (the
+    log of a 0 Pa top interface is undefined; no floor is applied here).
+    Returns ``(z_full, z_half)`` [m] above the local surface.
+    """
+    T_eff = T if q_v is None else virtual_temperature(T, q_v)
+    rog_tv = constants.R_d * T_eff / constants.g
+    hkl = jnp.log(p_half[:, 1:]) - jnp.log(p_half[:, :-1])
+    hkk = 1.0 - p_half[:, :-1] * hkl / (p_half[:, 1:] - p_half[:, :-1])
+    z_half = jnp.pad(
+        jnp.cumsum((rog_tv * hkl)[:, ::-1], axis=1)[:, ::-1], ((0, 0), (0, 1)))
+    return z_half[:, 1:] + rog_tv * hkk, z_half
+
+
+def layer_mass_density(p_half, z_half):
+    """Density whose product with the layer depth is the layer mass ``dp/g``.
+
+    CAM's CLUBB host uses it (``clubb_intr.F90``: ``rho_ds_zt = pdel/(g*dz)``).
+    On ``cam_fv`` depths the equation-of-state density misses the layer mass
+    by 0.2 % in the troposphere and 5 % in the top layer (measured on the
+    production L32 columns); on the default depths the two agree.
+    """
+    return ((p_half[:, 1:] - p_half[:, :-1])
+            / (constants.g * (z_half[:, :-1] - z_half[:, 1:])))
+
+
+def compute_heights_from_sigma(T, p_half, q_v=None, form="pressure_thickness"):
     """Approximate full- and half-level heights from hydrostatic balance.
 
     Parameters
@@ -95,6 +173,10 @@ def compute_heights_from_sigma(T, p_half, q_v=None):
         tropical moist columns.  Default ``None`` keeps the legacy
         dry-T behaviour for callers that don't have q_v handy.
         Audit cycle iter-35 finding F2.
+    form : str
+        ``"pressure_thickness"`` (default): ``dz = R_d*T_v*dp/(g*p_mid)``,
+        full levels midway between their interfaces (CAM's spectral-element
+        / Eulerian form).  ``"cam_fv"``: :func:`cam_fv_heights`.
 
     Returns
     -------
@@ -103,6 +185,8 @@ def compute_heights_from_sigma(T, p_half, q_v=None):
     z_half : array (ncol, nlev+1)
         Height at half levels [m] (surface = 0).
     """
+    if validate_height_form(form) == "cam_fv":
+        return cam_fv_heights(T, p_half, q_v)
     return heights_from_layer_dz(compute_layer_dz(T, p_half, q_v))
 
 

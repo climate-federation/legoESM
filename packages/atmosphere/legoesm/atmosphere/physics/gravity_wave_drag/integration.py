@@ -369,6 +369,8 @@ def _combined_spec_in(config, phys_state, ncol):
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma as _compute_heights_from_sigma,
     compute_rho as _compute_rho,
+    layer_mass_density as _layer_mass_density,
+    require_height_form as _require_height_form,
 )
 
 
@@ -376,6 +378,7 @@ def make_gwd_physics(
     gwd_config: GravityWaveDragConfig,
     model_type: str = "hydrostatic",
     dt: float = 300.0,  # coeff-ok: default physics timestep [s]
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create a physics function for GWD matching a model's signature.
 
@@ -398,6 +401,8 @@ def make_gwd_physics(
             "gravity_wave_drag 'ifs_wms' runs only on the MPAS column lane "
             "(it needs the per-cell area and threads its retained-tendency "
             f"carry there); got model_type={model_type!r}.")
+    _require_height_form(height_form, model_type, gwd_config.scheme,
+                         ("mcfarlane", "none"))
     if model_type == "hydrostatic":
         return _make_hydrostatic_gwd(gwd_config, dt)
     elif model_type == "nonhydrostatic":
@@ -405,7 +410,7 @@ def make_gwd_physics(
     elif model_type == "spectral_pe":
         return _make_spectral_pe_gwd(gwd_config, dt)
     elif model_type == "mpas":
-        return _make_mpas_gwd(gwd_config, dt)
+        return _make_mpas_gwd(gwd_config, dt, height_form)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -791,6 +796,7 @@ def _extract_land_frac(grid, ncol):
 def _make_mpas_gwd(
     gwd_config: GravityWaveDragConfig,
     dt: float,
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create GWD physics_fn for MPASPrimitiveEquationModel.
 
@@ -898,8 +904,14 @@ def _make_mpas_gwd(
             _qv_data = _qv_raw.data if hasattr(_qv_raw, "data") else _qv_raw
             q_v_col = _qv_data.reshape(nCells, nlev)
 
-        z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
-        rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
+        z_full, z_half = _compute_heights_from_sigma(
+            T_col, p_half_col, q_v=q_v_col, form=height_form)
+        if height_form == "cam_fv":
+            # mcfarlane (the one scheme audited here) takes rho for its
+            # column dissipation diagnostic only: weight it by the layer mass.
+            rho = _layer_mass_density(p_half_col, z_half)
+        else:
+            rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
         lat = jnp.asarray(mesh.latCell)
         e3sm_kw = (

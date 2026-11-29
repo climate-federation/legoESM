@@ -1575,6 +1575,11 @@ class ExperimentConfig(NamedTuple):
     tofd_sgh30_path: str = ""
     tofd_sgh30_sha256: str = ""
     tofd: TOFDParameters = TOFDParameters()
+    # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
+    # the form drag on the MPAS lane: "pressure_thickness" (dz from dp/p_mid,
+    # full levels midway between interfaces) or "cam_fv" (CAM finite-volume
+    # geopotential_t: log-pressure interfaces, pressure-weighted mid height).
+    physics_height_form: str = "pressure_thickness"
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -2637,6 +2642,29 @@ class ExperimentConfig(NamedTuple):
                               f"{self.geography_barrier_width_cells}")
         elif self.geography_regrid or self.geography_barrier_width_cells != 1:
             errors.append("geography_regrid / geography_barrier_width_cells need geography")
+        if self.physics_height_form not in ("pressure_thickness", "cam_fv"):
+            errors.append(
+                "physics_height_form must be one of ('pressure_thickness', "
+                f"'cam_fv'); got {self.physics_height_form!r}")
+        elif self.physics_height_form == "cam_fv":
+            if (g.grid_type != "mpas" or d.discretization != "mpas"
+                    or d.model_type != "hydrostatic" or d.column_lane):
+                errors.append("physics_height_form='cam_fv' requires native "
+                              "hydrostatic MPAS physics (the only lane wired)")
+            if g.vertical_coord != "cam_l32":
+                errors.append(
+                    "physics_height_form='cam_fv' takes the log of the top "
+                    "interface pressure and is audited on vertical_coord="
+                    "'cam_l32' only (top 225.5 Pa); got "
+                    f"{g.vertical_coord!r}")
+            if (self.convection != "zhang_mcfarlane" or self.turbulence != "clubb"
+                    or self.gravity_wave_drag not in ("mcfarlane", "none")):
+                errors.append(
+                    "physics_height_form='cam_fv' is audited for convection="
+                    "'zhang_mcfarlane', turbulence='clubb' and gravity_wave_drag="
+                    "'mcfarlane' only; got "
+                    f"convection={self.convection!r}, turbulence={self.turbulence!r}, "
+                    f"gravity_wave_drag={self.gravity_wave_drag!r}")
         if not isinstance(self.tofd_beljaars, bool):
             errors.append("tofd_beljaars must be bool")
         if self.tofd_beljaars:

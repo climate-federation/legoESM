@@ -1880,6 +1880,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Bechtold fields may differ from their defaults. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
+    parser.add_argument("--physics-height-form",
+                        choices=("pressure_thickness", "cam_fv"),
+                        default=_EXPERIMENT_DEFAULTS.physics_height_form,
+                        help="Hydrostatic heights handed to ZM, CLUBB and the "
+                             "orographic/form drag on the MPAS lane: "
+                             "pressure_thickness (default) or cam_fv (CAM "
+                             "finite-volume geopotential)")
     parser.add_argument("--tofd-beljaars", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.tofd_beljaars,
                         help="CAM6 Beljaars form drag (default off)")
@@ -3734,6 +3741,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_land_path=args.albedo_land_file,
         albedo_land_month=args.albedo_land_month,
         subgrid_orography_path=args.subgrid_orography_file,
+        physics_height_form=args.physics_height_form,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
