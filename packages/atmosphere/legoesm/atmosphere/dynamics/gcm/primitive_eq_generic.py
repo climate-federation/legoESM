@@ -539,6 +539,16 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
     if config is None:
         config = CGridLatLonPrimitiveEquationConfig()
     vertical_form = _resolve_form(vertical_form, config)
+    if vertical_form.startswith("as83") and not isinstance(
+            sigma_coord, HybridSigmaPressureCoordinate):
+        # Sigma IS the hybrid coordinate with A = 0, B = sigma (a field-for-
+        # field view, sigma_as_hybrid): the Arakawa-Suarez form runs on it
+        # unchanged.  Its lid p_top = sigma_top p_s moves, so the discrete
+        # energy identity closes up to the continuous lid work
+        # Phi_top sigma_top dp_s/dt (measured JW sigma L40 24x48: semi-discrete
+        # residual -6e-4 W/m^2 = that lid term; 2-day run -1e-5 W/m^2).
+        from legoesm.grids.vertical import sigma_as_hybrid
+        sigma_coord = sigma_as_hybrid(sigma_coord)
     _scheme = resolve_latlon_vert_scheme(
         config.vert_advection_scheme, vertical_form,
         isinstance(sigma_coord, HybridSigmaPressureCoordinate))

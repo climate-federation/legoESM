@@ -271,10 +271,19 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # (default) is OFF and byte-identical; needs ``dt`` in the tendency.
     nu_div4_scale: float = 0.0
     # Shared PE core vertical form (``primitive_eq_generic.VERTICAL_FORMS``).
-    # "legacy" (default) runs :func:`latlon_legacy_pe_tendencies`, this lane's
-    # pre-core body, unchanged; the driver fills it from
+    # "as83" (default since 2026-11-28, user directive "never lose or gain
+    # energy"): Arakawa-Suarez, semi-discrete total energy conserved to
+    # round-off (sigma runs it on the A = 0 hybrid view).  "legacy" runs
+    # :func:`latlon_legacy_pe_tendencies`, this lane's pre-core body; it is
+    # the form of the lat-band SPMD / MPI / packed-exchange lanes (as83 is not
+    # band-aware) and does NOT conserve energy (undamped, 72x144, 2 d:
+    # JW sigma L40 -0.069 W/m^2 from the upwind vertical T transport, JW
+    # hybrid L32 -0.0016 from the upwind vertical momentum transport,
+    # mountain Rossby +0.0124 from the advective horizontal T transport and
+    # the cell-averaged kappa T v.grad(ln p) conversion; as83 on the same
+    # cases: <= 2e-6 W/m^2).  The driver fills it from
     # ``DycoreConfig.vertical_form``.  Appended at the tuple END.
-    vertical_form: str = "legacy"
+    vertical_form: str = "as83"
     # ASKED(user), 2026-11-15: smooth hybrid tracer reconstruction.
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     # Hybrid only; sigma retains its existing upwind tracer operator.

@@ -447,11 +447,17 @@ class DycoreConfig(NamedTuple):
     # against the flux form); amip_production.yaml also pins it explicitly.
     mpas_vert4_log_form_tracers: tuple = ("q_v",)
     # Vertical form of the shared hydrostatic PE core on the lat-lon C-grid and
-    # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``).  "legacy" (default)
-    # is each lane's pre-core tendency, unchanged: TEMPORARY, retired after the
-    # A/B; it carries #930 (lat-lon), #1029 (MPAS) and the lat-lon 50 K floor.
-    # validate_strict refuses any other form off those two lanes.
-    vertical_form: str = "legacy"
+    # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``), or "auto"
+    # (default since 2026-11-28, user directive "never lose or gain energy"):
+    # ``component_factory.resolve_vertical_form`` -> "as83" (energy-conserving)
+    # on the serial lat-lon C-grid dycore, "legacy" elsewhere (MPAS keeps its
+    # model default; the lat-lon SPMD / MPI / tiled lanes cannot run as83).
+    # "legacy" is each lane's pre-core tendency, unchanged: TEMPORARY, retired
+    # after the A/B; it carries #930 (lat-lon), #1029 (MPAS), the lat-lon 50 K
+    # floor and the lat-lon energy leaks (see CGridLatLonPrimitiveEquation-
+    # Config.vertical_form).  validate_strict refuses any explicit non-legacy
+    # form off those two lanes.
+    vertical_form: str = "auto"
     # Spectral lane, CAM-SE top Laplacian sponge (dyn_comp.F90 nu_top): del2
     # viscosity [m2/s] x (4, 2, 1) on vor, div and T of the top three levels.
     # 0.0 = off (bit-identical).  (appended after vertical_form: positional ABI)
@@ -4696,7 +4702,9 @@ class ExperimentConfig(NamedTuple):
                 f"dycore.latlon_vert_advection_scheme must be one of "
                 f"{LATLON_VERT_SCHEMES}, got {d.latlon_vert_advection_scheme!r}")
         elif d.latlon_vert_advection_scheme != "auto":
-            from legoesm.driver.component_factory import driver_solver_name
+            from legoesm.driver.component_factory import (
+                driver_solver_name, resolve_vertical_form)
+            _resolved_vf = resolve_vertical_form(self)
             if driver_solver_name(self) != "latlon_cgrid_primitive_equations":
                 errors.append(
                     "dycore.latlon_vert_advection_scheme is wired into the "
@@ -4705,12 +4713,13 @@ class ExperimentConfig(NamedTuple):
                     "Leave it at 'auto'.")
             elif d.latlon_vert_advection_scheme == "sb" and (
                     g.vertical_coord == "sigma"
-                    or d.vertical_form not in ("legacy", "sb81_theta")):
+                    or _resolved_vf not in ("legacy", "sb81_theta")):
                 errors.append(
                     "dycore.latlon_vert_advection_scheme='sb' acts only on a "
                     "hybrid vertical coordinate in vertical_form 'legacy' or "
                     f"'sb81_theta'; with vertical_coord={g.vertical_coord!r}, "
-                    f"vertical_form={d.vertical_form!r} it would be inert.")
+                    f"vertical_form={d.vertical_form!r} (runs {_resolved_vf!r}) "
+                    "it would be inert.")
         if d.latlon_ah_pressure_surfaces is True:
             if (d.model_type != "hydrostatic"
                     or d.discretization not in ("finite_volume", "centered", "latlon_cgrid")
@@ -4813,10 +4822,10 @@ class ExperimentConfig(NamedTuple):
                 "them (CLI: --mpas-vert4-log-form-tracers with no names; YAML: "
                 "mpas_vert4_log_form_tracers: [])")
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import VERTICAL_FORMS
-        if d.vertical_form not in VERTICAL_FORMS:
-            errors.append(f"dycore.vertical_form must be one of {VERTICAL_FORMS}, "
-                          f"got {d.vertical_form!r}")
-        elif d.vertical_form != "legacy":
+        if d.vertical_form not in VERTICAL_FORMS + ("auto",):
+            errors.append(f"dycore.vertical_form must be 'auto' or one of "
+                          f"{VERTICAL_FORMS}, got {d.vertical_form!r}")
+        elif d.vertical_form not in ("legacy", "auto"):
             from legoesm.driver.component_factory import driver_solver_name
             _solver = driver_solver_name(self)
             if _solver not in ("latlon_cgrid_primitive_equations",
@@ -4826,11 +4835,13 @@ class ExperimentConfig(NamedTuple):
                     "the lat-lon C-grid and MPAS hydrostatic dycores; on solver "
                     f"{_solver!r} it would be silently inert.  Leave it at 'legacy'.")
             if d.vertical_form.startswith("as83"):
-                if g.vertical_coord == "sigma":
+                # lat-lon runs as83 on sigma through the A = 0 hybrid view
+                if (g.vertical_coord == "sigma"
+                        and _solver != "latlon_cgrid_primitive_equations"):
                     errors.append(
                         f"dycore.vertical_form={d.vertical_form!r} needs a hybrid "
-                        "vertical coordinate (the sigma lid moves); use 'sb81_theta' "
-                        "or 'legacy' on vertical_coord='sigma'.")
+                        "vertical coordinate on MPAS (the sigma lid moves); use "
+                        "'sb81_theta' or 'legacy' on vertical_coord='sigma'.")
                 if (_solver == "latlon_cgrid_primitive_equations"
                         and self.enable_latlon_spmd):
                     errors.append(
@@ -4901,7 +4912,9 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_nu_vert4_tracer must be None or a finite number "
                 f">= 0 [1/s]; got {_nu4t!r}.")
-        if d.mpas_vert_advection_scheme == "ppm" and d.vertical_form != "legacy":
+        from legoesm.driver.component_factory import resolve_vertical_form
+        _run_vf = resolve_vertical_form(self)
+        if d.mpas_vert_advection_scheme == "ppm" and _run_vf != "legacy":
             errors.append(
                 "dycore.mpas_vert_advection_scheme='ppm' is wired into the MPAS "
                 "legacy vertical form only; with dycore.vertical_form="
@@ -4933,7 +4946,7 @@ class ExperimentConfig(NamedTuple):
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
             ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping))) if on]
         if _terrain and (d.discretization != "mpas" or d.model_type != "hydrostatic"
-                         or d.vertical_form == "legacy"):
+                         or _run_vf == "legacy"):
             errors.append(
                 f"dycore.{', '.join(_terrain)} is wired into the hydrostatic MPAS "
                 "dycore's shared PE core only; with discretization="
