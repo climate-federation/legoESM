@@ -6455,7 +6455,8 @@ class ModelDriver:
         q_v_col = jnp.asarray(q_v).reshape(ncol, nlev)
         p_full = self.sigma.pressure_at_full(p_s).reshape(ncol, nlev)
         p_half = self.sigma.pressure_at_half(p_s).reshape(ncol, nlev + 1)
-        pmid, pint, rpdel, zm = cam6_activation_columns(T_col, q_v_col, p_full, p_half)
+        pmid, pint, rpdel, zm = cam6_activation_columns(
+            T_col, q_v_col, p_full, p_half, phys_cfg.height_form)
         n_max = nsubmix_upper_bound(T_col, pmid, pint, rpdel, zm, dt_micro, top_lev)
         with read_pinned_netcdf(Path(data_dir) / PPE_RAW_FILE, PPE_SHA256) as d:
             file_lat = np.asarray(d["lat"][:], dtype=np.float64)
@@ -14779,6 +14780,7 @@ class ModelDriver:
         phys_cfg = PhysicsConfig(
             tofd_beljaars=cfg.tofd_beljaars, tofd=cfg.tofd,
             module_checkpoint=cfg.physics_module_checkpoint,
+            height_form=cfg.physics_height_form,
             radiation=RadiationConfig(
                 scheme=_rad_scheme if _rad_scheme != "none" else "none",
                 # cfg.S_0 (--solar-s0) is the constant-solar TSI on every lane;

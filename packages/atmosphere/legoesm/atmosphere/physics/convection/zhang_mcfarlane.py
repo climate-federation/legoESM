@@ -166,6 +166,7 @@ def zhang_mcfarlane_convection(
     pblh: jax.Array | None = None,
     pref_edge: jax.Array | None = None,
     tracers: dict | None = None,
+    height_form: str = "pressure_thickness",
 ) -> tuple[ConvectionOutput, jax.Array]:
     """CAM6 Zhang-McFarlane deep convection tendencies for one step.
 
@@ -193,6 +194,9 @@ def zhang_mcfarlane_convection(
     tracers : dict, optional
         ``{name: (ncol, nlev)}`` moist tracers to transport with ``convtran``
         (the host passes the ``CONVTRAN1_TRACERS`` it carries).
+    height_form : str
+        Hydrostatic height form for ``z``/``zf`` (``_shared.HEIGHT_FORMS``);
+        ``"cam_fv"`` is CAM finite-volume's ``geopotential_t``.
     """
     validate_trigger_width(config.trigger_width_J_kg)
     ncol, nlev = T.shape
@@ -203,7 +207,8 @@ def zhang_mcfarlane_convection(
     # the host hands exact zeros, on which the Fortran itself would NaN.
     q_v = jnp.maximum(q_v, Q_MIN_VAPOR)
 
-    dz, _, z = compute_column_geometry(T, p_full, p_half, q_v=q_v)
+    dz, _, z = compute_column_geometry(T, p_full, p_half, q_v=q_v,
+                                       height_form=height_form)
     zf = jnp.concatenate(
         [jnp.cumsum(dz[:, ::-1], axis=1)[:, ::-1], jnp.zeros((ncol, 1), dtype)], axis=1)
     if config.land_fraction == "required":
