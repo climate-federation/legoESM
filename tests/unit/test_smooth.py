@@ -308,14 +308,14 @@ def test_smooth_max_large_sharpness_is_finite_in_fp32_batched_jit():
     assert np.isfinite(r).all()
 
 
-@pytest.mark.parametrize("s", [1.0, 100.0, 1.0e4])
+@pytest.mark.parametrize("s", [1.0, 100.0, 1.0e4, -1.0, -100.0])  # s < 0: soft min
 def test_smooth_max_equals_logsumexp_with_its_derivatives(s):
     from jax.test_util import check_grads
     with jax.enable_x64(True):
         ref = lambda a, b: jax.nn.logsumexp(jnp.stack([a * s, b * s]), axis=0) / s
         rng = np.random.default_rng(0)
-        x = jnp.asarray(rng.normal(size=64)) / np.sqrt(s)
-        y = jnp.asarray(rng.normal(size=64)) / np.sqrt(s)
+        x = jnp.asarray(rng.normal(size=64)) / np.sqrt(abs(s))
+        y = jnp.asarray(rng.normal(size=64)) / np.sqrt(abs(s))
         x = x.at[:4].set(y[:4])                    # exact ties
         np.testing.assert_allclose(smooth_max(x, y, s), ref(x, y), rtol=1e-14, atol=1e-15)
         g = jax.grad(lambda a: smooth_max(a, y, s).sum())(x)
@@ -323,12 +323,12 @@ def test_smooth_max_equals_logsumexp_with_its_derivatives(s):
         np.testing.assert_allclose(g[:4], 0.5)
         h = jax.vmap(jax.grad(jax.grad(lambda a, b: smooth_max(a, b, s))))(x, y)
         h_ref = jax.vmap(jax.grad(jax.grad(lambda a, b: ref(a, b))))(x, y)
-        np.testing.assert_allclose(h, h_ref, rtol=1e-8, atol=1e-12 * s)
+        np.testing.assert_allclose(h, h_ref, rtol=1e-8, atol=1e-12 * abs(s))
         gs = jax.grad(lambda s_: smooth_max(x, y, s_).sum())(s)
         gs_ref = jax.grad(lambda s_: (jax.nn.logsumexp(jnp.stack([x * s_, y * s_]), axis=0) / s_).sum())(s)
         np.testing.assert_allclose(gs, gs_ref, rtol=1e-9)
         check_grads(lambda a, b: smooth_max(a, b, s), (x[:6], y[:6]), order=2,
-                    modes=["fwd", "rev"], eps=1e-4 / s)
+                    modes=["fwd", "rev"], eps=1e-4 / abs(s))
     assert float(smooth_max(jnp.inf, jnp.inf, 10.0)) == np.inf
     assert float(smooth_max(-jnp.inf, -jnp.inf, 10.0)) == -np.inf
 
@@ -365,3 +365,12 @@ def test_smooth_max_tail_symmetry_and_overflowed_gap():
     np.testing.assert_allclose(float(wb), 0.00669, rtol=1e-2)
     m = jax.grad(lambda a: jax.grad(lambda s: smooth_max(a, f16(0), s))(f16(1000)))(f16(100))
     assert np.isfinite(float(m))
+
+
+def test_smooth_max_negative_sharpness_saturates_to_min():
+    """s < 0 is a soft min; a saturated gap gives min and full weight to it."""
+    a, b = jnp.float32(3.0e38), jnp.float32(-3.0e38)   # a - b overflows
+    assert float(smooth_max(a, b, -1.0)) == float(b)
+    ga, gb = jax.grad(lambda x, y: smooth_max(x, y, -1.0), argnums=(0, 1))(a, b)
+    assert (float(ga), float(gb)) == (0.0, 1.0)
+    assert float(smooth_max(2.0, 1.0, -1e6)) == 1.0

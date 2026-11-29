@@ -118,15 +118,18 @@ def _scaled_gap(a, b, s):
 @jax.custom_jvp
 def _smooth_max_lse(a, b, s):
     """``logsumexp([s*a, s*b]) / s`` written without the large arguments:
-    ``max(a, b) + log1p(exp(-s|a-b|)) / s``.  The logsumexp form feeds
+    ``max(a, b) + log1p(exp(-|s (a-b)|)) / s`` for ``s > 0`` (``min(a, b)``
+    in place of ``max`` for ``s < 0``, where logsumexp is a soft min).  The logsumexp form feeds
     ``s*a`` (~1e10 in the van Leer tracer limiter, s = 1e10, N_r ~ 1 /kg) to
     ``exp``; in fp32 the batched XLA-CPU kernel returned +inf there
     (2026-11-28).  ``|a-b|`` has a kink at a tie that the function itself does
     not, so the derivatives come from the custom JVP below (the logsumexp
-    ones, every order).  An infinite gap gives max(a, b) (logsumexp's answer)."""
+    ones, every order).  An infinite gap gives max(a, b) (min for s < 0; logsumexp's answer)."""
     t, fin = _scaled_gap(a, b, s)
     corr = jnp.where(fin, jnp.log1p(jnp.exp(-jnp.abs(t))) / s, jnp.zeros_like(t))
-    return jnp.maximum(a, b) + corr
+    # max(s a, s b) / s is max(a, b) for s > 0 but min(a, b) for s < 0
+    # (logsumexp with negative sharpness is a soft min).
+    return jnp.where(s >= 0, jnp.maximum(a, b), jnp.minimum(a, b)) + corr
 
 
 def _smooth_max_lse_jvp(primals, tangents):
@@ -141,7 +144,7 @@ def _smooth_max_lse_jvp(primals, tangents):
     pos = t >= 0
     wa = jnp.where(pos, 1 - jax.nn.sigmoid(-t), jax.nn.sigmoid(t))
     wb = jnp.where(pos, jax.nn.sigmoid(-t), 1 - jax.nn.sigmoid(t))
-    sat = (a > b).astype(t.dtype)
+    sat = jnp.where(s >= 0, a > b, a < b).astype(t.dtype)
     wa = jnp.where(fin, wa, sat)
     wb = jnp.where(fin, wb, 1 - sat)
     # d f / d s = (a wa + b wb - f) / s = -(x p + log1p(exp(-x))) / s**2 with
