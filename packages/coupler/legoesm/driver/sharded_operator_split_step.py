@@ -313,6 +313,68 @@ def _agree_opsplit_spmd_entry(model, mesh, statics, *, fix_mass,
             f"mid-build instead of here.")
 
 
+def _native_face_energy_return(model, grid, u, v_own, v_kept, p_s):
+    """``(ke, cut)`` for the post-dynamics energy return of a native face
+    carry under the Arakawa-Suarez core (codex merge review MEDIUMs):
+
+    * ``ke = (K_kept, K_kept)``: the TRiSK cell KE of the faces the carry
+      will hold (``v_kept``: lower faces + the upper face reconstructed
+      through the next step's halo exchange), so the dry-mass correction's
+      energy is returned in the norm the core's fixer closes;
+    * ``cut`` [J/m^2 per column] ``= sum_k (K_own - K_kept) dp/g`` at ``p_s``
+      (``v_own``: this band's own post-step faces): the KE of the dropped
+      cut-face copy, formed as a difference per column so it is not rounded
+      against the total energy (exactly 0 serially).  Applying it to an fp32
+      T is subject to the fp32-storage resolution of c_pd*T shared by every
+      small T increment (documented with the frictional heating; budgets
+      closed below it use ``PrecisionPolicy.mixed_fp64_storage``)."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        latlon_face_ke_weights)
+    from legoesm.core.conservation import conservation_accumulator
+    from legoesm import constants
+    acc = conservation_accumulator()
+    A_u, A_v = latlon_face_ke_weights(grid)
+    area = jnp.asarray(grid.area)
+    k_kept = latlon_trisk_kinetic_energy(u, v_kept, A_u, A_v, area)
+    # K_own - K_kept differs only in the v faces: form the squared-speed
+    # difference per face, (a - b)(a + b), so it does not cancel against the
+    # unchanged KE (codex merge review LOW; same weights / layout as
+    # latlon_trisk_kinetic_energy)
+    a, b = v_own.astype(acc), v_kept.astype(acc)
+    dv2 = (a - b) * (a + b)
+    ex = (None,) * (dv2.ndim - 1)
+    A_v_ = A_v.astype(acc)
+    dk = ((A_v_[(slice(-1),) + ex] * dv2[:-1]
+           + A_v_[(slice(1, None),) + ex] * dv2[1:])
+          / (4.0 * area.astype(acc)[(Ellipsis,) + (None,) * (dv2.ndim - 2)]))
+    ph = model.sigma_coord.pressure_at_half(p_s)
+    dp = (ph[..., 1:] - ph[..., :-1]).astype(acc)
+    cut = jnp.sum(dk * dp, axis=-1) / constants.g
+    return (k_kept, k_kept), cut
+
+
+def _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in):
+    """The dycore energy fixer's window start for one operator-split step.
+
+    Cell-centre carry (``persistent_cgrid=False``): the caller's own
+    cell-centre state, so the cell -> face -> cell projection of its winds is
+    inside the closed window (F15b); equivalently the core's face-norm budget
+    plus the two projection terms.  Native face carry with the
+    Arakawa-Suarez core: ``None``, i.e. the fixer measures pre AND post in
+    the TRiSK face norm the core conserves and the frictional heating
+    returns -- the cell-centre view of a face carry is not the caller's
+    energy, and in it a damped near-grid-scale face mode's returned heat
+    reads as a gain that the fixer would cool out globally (codex merge
+    review MEDIUM).  Legacy forms keep the cell-centre window (bit-for-bit
+    unchanged)."""
+    if (persistent_cgrid
+            and model.config.vertical_form.startswith("as83")):
+        return None
+    return (carry.T, u_in, v_in, carry.p_s, carry.phis)
+
+
 def make_sharded_operator_split_step(
     model, mesh, statics, *, fix_mass, rad_update_steps, start_day,
     ghg_keys=None, persistent_cgrid=False,
@@ -376,6 +438,9 @@ def make_sharded_operator_split_step(
         return reconstruct_vface_lower(v_lower, mesh.axis_names[0],
                                        _perm_north)
 
+    def _energy_pre(carry, u_in, v_in):
+        return _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in)
+
     def _one_step(carry, band_geom, forcing_band,
                   polar_mask=None, polar_mask_v=None):
         """Dynamics -> mass fixer -> column-local physics -> finalize, on the
@@ -405,9 +470,7 @@ def make_sharded_operator_split_step(
             grid=band_geom, sigma_coord=sigma_coord,
             polar_mask=polar_mask, polar_mask_v=polar_mask_v,
             pole_v_bc_masks=spmd_pole_end_masks(),
-            # energy fixer window starts at the cell-centre view of the
-            # step-input winds (F15b)
-            energy_pre=(carry.T, _u_in, _v_in, carry.p_s, carry.phis),
+            energy_pre=_energy_pre(carry, _u_in, _v_in),
         )
         hs_out = cgrid_to_hydrostatic(out_cgrid, band_geom)
         T_new, p_s_new = hs_out.T.data, hs_out.p_s.data
@@ -428,6 +491,23 @@ def make_sharded_operator_split_step(
         else:
             u_new, v_new, _lift = u_cc, v_cc, None
 
+        # --- Native face carry under the Arakawa-Suarez core with the energy
+        # fixer: the post-dynamics energy outside the dycore window is the
+        # TRiSK one (codex merge review MEDIUMs).  (a) The carry keeps only
+        # each band's LOWER v faces, so the next step sees the northern
+        # band's copy of a cut face, not the copy this band's fixer closed:
+        # K_pre is this band's own faces, K_post the faces the carry will
+        # hold (upper face reconstructed through the same halo exchange the
+        # next step uses).  (b) The dry-mass correction below moves layer
+        # mass carrying that TRiSK KE (a +U/-U face mode has zero cell-centre
+        # wind).  Both are returned by the one uniform dT below. ---
+        _ke_out = _cut = None
+        if (persistent_cgrid and model.config.energy_fixer
+                and model.config.vertical_form.startswith("as83")):
+            _ke_out, _cut = _native_face_energy_return(
+                model, band_geom, out_cgrid.u, out_cgrid.v, _v_faces(v_new),
+                p_s_new)
+
         # --- Dry mass fixer (global_area_sum is lat-band-psum-aware): the
         # DRY integral, moisture re-weighted so the correction is dry air
         # (F13; same shared fixer as the compiled segment) ---
@@ -441,9 +521,13 @@ def make_sharded_operator_split_step(
             # outside the dycore energy window: return its energy as heat
             _dT_mf = mass_fixer_energy_dT(
                 model, T_new, u_cc, v_cc, carry.phis, _p_s_pre_mf, p_s_new,
-                band_geom)
+                band_geom, ke=_ke_out, extra_deficit=_cut)
             if _dT_mf is not None:
                 T_new = T_new + _dT_mf.astype(T_new.dtype)
+        elif _ke_out is not None:
+            T_new = T_new + mass_fixer_energy_dT(
+                model, T_new, u_cc, v_cc, carry.phis, p_s_new, p_s_new,
+                band_geom, ke=_ke_out, extra_deficit=_cut).astype(T_new.dtype)
 
         # --- Physics (column-local) + shared finalize tail ---
         need_rad, doy, sod = _need_rad_and_time(
