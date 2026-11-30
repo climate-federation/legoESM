@@ -1316,7 +1316,7 @@ def run_c4(
     pair_limit: int | None = None,
     profile_only: bool = False,
 ) -> dict[str, Any]:
-    """Run C4 under exact CPU or round-344 fast-literal math."""
+    """Run C4 under exact CPU, round-344 fast-literal or nemo-fast math."""
 
     with c_ladder_scorer.coupled_math_scope(math_mode):
         return _run_c4(

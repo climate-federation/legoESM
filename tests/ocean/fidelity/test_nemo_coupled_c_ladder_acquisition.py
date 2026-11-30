@@ -14,6 +14,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from legoesm.core.numerics_mode import current_numerics
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ice.si3_finalize import SI3StressInputs, si3_ice_update_tau
 from legoesm.ice.si3_orca2_state import SI3ORCA2StateConfig
@@ -618,17 +619,60 @@ def test_scorer_main_requires_math(monkeypatch, tmp_path: Path) -> None:
     assert raised.value.code == 2
 
 
+@pytest.mark.parametrize("math_mode", ("fast-literal", "nemo-fast"))
 def test_scorer_main_refuses_fast_literal_under_c0_c2_exactness_bar(
-    monkeypatch, tmp_path: Path, capsys
+    monkeypatch, tmp_path: Path, capsys, math_mode: str
 ) -> None:
     monkeypatch.setattr(
         sys,
         "argv",
         ["scorer.py", "--evidence", str(tmp_path),
          "--ppsrc", str(tmp_path / "ppsrc"), "--mode", "C0-C2",
-         "--math", "fast-literal"],
+         "--math", math_mode],
     )
     with pytest.raises(SystemExit) as raised:
         scorer.main()
     assert raised.value.code == 2
     assert "C1 alb_ice is not 0 ULP; the exactness bar is unchanged" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("math_mode", "numerics"),
+    (("libm-cpu", None), ("fast-literal", None), ("nemo-fast", "nemo_fast")),
+)
+def test_coupled_math_scope_holds_only_nemo_fast_open(
+    math_mode: str, numerics: str | None
+) -> None:
+    saved = get_policy()
+    # Start from fp32 so each arm's own switch to fp64 is observable.
+    set_policy(PrecisionPolicy())
+    try:
+        with scorer.coupled_math_scope(math_mode):
+            assert current_numerics() == numerics
+            assert get_policy() == PrecisionPolicy.fp64(
+                transcendentals="libm" if math_mode == "libm-cpu" else "native"
+            )
+        assert current_numerics() is None
+        assert get_policy() == PrecisionPolicy()
+    finally:
+        set_policy(saved)
+
+
+def test_c_scorers_refuse_nemo_fast_outside_its_scope(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="built for numerics mode 'nemo_fast'"):
+        scorer.score_c0(tmp_path, math_mode="nemo-fast")
+    with pytest.raises(RuntimeError, match="built for numerics mode 'nemo_fast'"):
+        scorer.score_c1(tmp_path, math_mode="nemo-fast")
+
+
+def test_c2_cold_start_stamps_the_nemo_fast_card() -> None:
+    *_, card, _model = scorer._c2_cold_start(
+        Path(
+            "/data/abyssal/dbalwada/nemo-testcases-l2/phase3/si3_rounds/"
+            "round31/oracle_coupled_c_ladder/REC_C2"
+        ),
+        n_steps=2,
+        math_mode="nemo-fast",
+    )
+    assert card.numerics == "nemo_fast"
+    assert card.ocean.transcendentals == "native"
