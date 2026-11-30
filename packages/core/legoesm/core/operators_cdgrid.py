@@ -568,12 +568,19 @@ def cgrid_gradient_2d_local(eta_pad, rdxc, rdyc):
     return deta_dx, deta_dy
 
 
-def cgrid_gradient_2d(eta, cdgrid):
+def cgrid_gradient_2d(eta, cdgrid, exact_halo: bool = False):
     """Compact C-grid gradient cc → edge midpoints (FV3 Bernoulli stencil using dxc/dyc). 2D and 3D.
+
+    ``exact_halo``: seam faces difference the true face-adjacent cell
+    (nearest-index halo copy, a two-point flux) instead of the interpolated
+    halo, which reaches cells along the neighbouring panel's edge.
 
     Thin wrapper over :func:`cgrid_gradient_2d_local` (one shared body —
     the tiled stage calls the local core with per-tile metrics)."""
-    eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2[, nlev])
+    if exact_halo:
+        eta_pad = (pad_halo if eta.ndim == 3 else pad_halo_4d)(eta)
+    else:
+        eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2[, nlev])
     return cgrid_gradient_2d_local(eta_pad, _broadcast_metric(cdgrid.rdxc, eta),
                                    _broadcast_metric(cdgrid.rdyc, eta))
 

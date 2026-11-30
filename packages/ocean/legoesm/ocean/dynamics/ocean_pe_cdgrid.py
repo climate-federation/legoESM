@@ -671,17 +671,19 @@ def ocean_baroclinic_tendencies_cdgrid(
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
         # C-grid compact thickness-weighted Laplacian div(h_f m_f grad q)/h with
-        # land/seafloor faces closed (m_f = 0): no flux into dry cells.  The
-        # gradient reads the land-filled tracer: the interpolated cube-seam halo
-        # mixes cells along the edge, so raw land values reached wet-wet seam
-        # faces (uniform 35 psu next to a seam-crossing strip: 3.5e-9 psu/s on
-        # C8).  Seam fluxes go through the same synchronised divergence as the
-        # mass flux, so sum(area h L) telescopes to round-off on duogrid.
+        # land/seafloor faces closed (m_f = 0): no flux into dry cells.  Seam
+        # faces use a two-point flux with the true face-adjacent cell
+        # (exact_halo): the interpolated seam halo reaches cells along the
+        # neighbouring panel's edge, so a land strip ending at a seam leaked
+        # 1-4% of the direct coupling and some couplings were negative.  Open
+        # faces then read only wet cells, so the raw tracer is used.  Seam fluxes
+        # go through the same synchronised divergence as the mass flux, so
+        # sum(area h L) telescopes to round-off on duogrid.
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
         rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
         m_u, m_v = cgrid_wet_face_masks(wet_tr, cdgrid, exact_halo=True)
         h_u, h_v = cgrid_interp_cc_to_faces_local(pad_halo_auto(h_k, cdgrid))
-        g_u, g_v = cgrid_gradient_2d(fill_TS(tracer_flat), cdgrid)
+        g_u, g_v = cgrid_gradient_2d(tracer_flat, cdgrid, exact_halo=True)
         lap = cgrid_flux_divergence_sync(rep(h_u * m_u), rep(h_v * m_v), g_u, g_v, cdgrid)
         horiz_flat = horiz_flat + config.K_h * (
             lap / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M) * rep(wet_tr))

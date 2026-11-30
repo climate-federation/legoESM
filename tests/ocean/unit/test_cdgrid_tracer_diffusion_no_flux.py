@@ -158,3 +158,20 @@ def test_corner_land_cell_gets_no_flux_and_content_conserved():
     h = compute_layer_thickness(st.eta.data, st.H_bathy.data, z)
     A = jnp.asarray(grid.area, jnp.float64)[..., None] * wet
     assert abs(float(jnp.sum(A * h * d))) <= 1e-12 * float(jnp.sum(A * h * jnp.abs(d)))
+
+
+@pytest.mark.parametrize("duogrid", [False, True])
+def test_strip_ending_at_seam_does_not_leak_and_is_monotone(duogrid):
+    """+1 psu on one side of the strip's seam end never reaches the other side's
+    cells across the seam, and every off-diagonal response is >= 0."""
+    grid, z, st, face0, i, strip = _setup(duogrid=duogrid)
+    wet = st.land_mask.data[..., None]
+    base = 35.0 * wet * jnp.ones_like(st.S.data, dtype=jnp.float64)
+    for pi in (3, 5):
+        pert = base.at[0, pi, 0, :].add(1.0)
+        r = (_tend(grid, z, st, pert, True) - _tend(grid, z, st, base, True))[..., 0]
+        off = r.at[0, pi, 0].set(0.0)
+        assert float(jnp.min(off)) >= 0.0
+        hit = [(f, a, b) for f in range(1, 6) for a in range(N) for b in range(N)
+               if float(r[f, a, b]) != 0.0]
+        assert len(hit) == 1, hit  # only the face-adjacent cell across the seam
