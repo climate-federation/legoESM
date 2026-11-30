@@ -222,7 +222,8 @@ def build_cost_fn(
 
     ``n_steps=0`` is 3D-Var: J_o is evaluated on the analysis state itself, the
     model is never called (``model`` may be None) and every observation must
-    have ``time_index == 0``.
+    have ``time_index == 0``.  Note the label differs from ``n_steps > 0``, where
+    ``time_index`` t is the state AFTER t + 1 steps (0 is never the initial state).
 
     Parameters
     ----------

@@ -144,11 +144,14 @@ def test_3dvar_check_grads_second_order(twin):
 @pytest.mark.parametrize("schedule", ["none", "uniform", "binomial"])
 def test_3dvar_never_calls_model_and_is_schedule_independent(twin, schedule):
     t = twin
-    ref = float(_cost(t)(t["x_t"]))
+    # At the background every observation residual is non-zero, so a schedule
+    # that dropped J_o would change both the value and the gradient.
+    ref_val, ref_grad = jax.value_and_grad(_cost(t))(t["x_b"])
     J = _cost(t, model=_ExplodingModel(), checkpoint_schedule=schedule)
-    val, grad = jax.jit(jax.value_and_grad(J))(t["x_t"])
-    assert float(val) == ref
-    assert bool(jnp.all(jnp.isfinite(grad)))
+    val, grad = jax.jit(jax.value_and_grad(J))(t["x_b"])
+    assert float(ref_val) > 1.0  # J_b = 0 at x_b: this is pure J_o
+    assert float(val) == pytest.approx(float(ref_val), rel=1e-12)
+    np.testing.assert_allclose(np.asarray(grad), np.asarray(ref_grad), rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("bad", [1, -1, True, jnp.asarray(0)])
