@@ -821,8 +821,12 @@ _SITE_POINTS = {
         ('L32', 1, 'inject', None, 0.0, 0.0001, ()),
     ('zkedke = sm.pos(sm.min(zkedke, 1.0, _W_ONE), _W_ONE)', 'pos'):
         ('L32', 1, 'inject', None, 0.0, 0.0001, ()),
+    # fd step 1e-2: at the "exact" enthalpy default this derivative is 3.7e-6
+    # against a 1e-11 output noise floor, so 1e-4 is noise-bound (FD -2.4e-2
+    # vs AD); a cubic fit over +-1e-2 matches AD to 2.4e-4 (#2571, vote
+    # 2026-11-30: author a, codex a, GLM unavailable)
     ('zwu = sm.min(jnp.sqrt(2.0 * sm.max(kget(s["pkineu"], jk), ZKE_RAIN_MIN, _W_KE)),', 'min'):
-        ('L32', 0, 'inject', None, 0.0, 0.0001, ()),
+        ('L32', 0, 'inject', None, 0.0, 0.01, ()),
     ('zxtau_c = sm.max(sm.min(zxtau, ZXTAU_MAX, _W_TIME), ZXTAU_MIN, _W_TIME)', 'min'):
         ('L32', 0, 'inject', None, 0.0, 0.0001, ()),
     # part 3 (CUDDRAFN, CUFLXN, post-fixers): injection for every site (vote
