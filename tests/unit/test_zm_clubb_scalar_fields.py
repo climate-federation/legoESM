@@ -355,3 +355,31 @@ def test_trigger_width_refused_without_zm_and_zero_accepted():
 def test_trigger_width_has_no_params_route():
     from legoesm.driver.run_config_yaml import build_atm_scalar_param_map
     assert not set(ZM_TRIGGER_FIELDS) & set(build_atm_scalar_param_map().values())
+
+
+@pytest.mark.parametrize("field", sorted({**_ZM, **_CLUBB}))
+@pytest.mark.parametrize("value", [False, True])
+def test_scalar_bool_refused(field, value):
+    """#2708: a YAML true/false is a bool (an int subclass); it must not pass
+    the __param_spec__ bounds check as 1.0/0.0 (e.g. clubb_c11 bounds
+    (0.1, 1.0) contain True)."""
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 turbulence="clubb", clubb_prognostic=True,
+                                 **{field: value}))
+    with pytest.raises(ValueError, match=f"{field} must be a number"):
+        cfg.validate_strict()
+    # The resolvers refuse it too (a caller that skips validate_strict).
+    resolve = convection_config_for if field in _ZM else turbulence_config_for
+    with pytest.raises(ValueError, match=f"{field}.*must be numbers"):
+        resolve(cfg)
+
+
+def test_scalar_int_still_accepted():
+    _mpas(ExperimentConfig(convection="zhang_mcfarlane", turbulence="clubb",
+                           clubb_prognostic=True, clubb_beta=2,
+                           zm_tau=5400)).validate_strict()
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 turbulence="clubb", clubb_prognostic=True,
+                                 clubb_beta=2, zm_tau=5400))
+    assert convection_config_for(cfg).zhang_mcfarlane.tau == 5400.0
+    assert turbulence_config_for(cfg).clubb.params.beta == 2.0
