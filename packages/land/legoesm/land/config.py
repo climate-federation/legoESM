@@ -44,6 +44,8 @@ __param_spec__ = {
             "d_soil": {"units": "m", "bounds": (0.33, 3.0), "tunable_tier": 2, "transform": "sigmoid", "category": "material", "reference": "legoESM land surface", "shape": None},
             "emissivity_land": {"units": "1", "bounds": (0.3168, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "radiation", "reference": "legoESM land surface", "shape": None},
             "z0_land": {"units": "m", "bounds": (0.0165, 0.15), "tunable_tier": 2, "transform": "sigmoid", "category": "surface", "reference": "legoESM land surface", "shape": None},
+            "d_top": {"units": "m", "bounds": (0.02, 0.2), "tunable_tier": 2, "transform": "sigmoid", "category": "material", "reference": "Hillel 1982 (Introduction to Soil Physics: diurnal damping depth sqrt(2 kappa/omega) ~0.1 m in moist soil); two-node conduction, not force-restore; read only when two_layer_soil", "shape": None},
+            "k_soil": {"units": "W m-1 K-1", "bounds": (0.25, 2.5), "tunable_tier": 2, "transform": "sigmoid", "category": "material", "reference": "Farouki 1981 (CRREL Monograph 81-1, moist mineral soil thermal conductivity 0.8-2 W/m/K; dry 0.25); read only when two_layer_soil", "shape": None},
         },
     },
     "MultiLayerLandConfig": {
@@ -137,6 +139,20 @@ class LandConfig(NamedTuple):
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
     # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
+    # --- Two-layer slab soil (appended for positional-ABI stability) ---
+    # False: one slab of depth d_soil (heat capacity C_soil*d_soil) is both the
+    # ground the surface scheme sees and the whole soil heat store, so a 1 m
+    # slab cannot cool at night and the night sensible heat stays positive.
+    # True: the surface scheme sees a TOP layer of depth d_top over a LOWER
+    # layer of depth d_soil - d_top (prognostic LandState.T_soil_low;
+    # LandState.T_soil is then the top layer), exchanging
+    # k_soil (T_top - T_low) / (d_soil / 2), implicit (backward Euler) over the
+    # step (slab_land.two_layer_soil_update).
+    # Static Python feature gate.  0 < d_top < d_soil and k_soil > 0 are
+    # checked (ValueError) at step entry on concrete values.
+    two_layer_soil: bool = False
+    d_top: float = 0.05     # Top-layer depth [m] (two_layer_soil only)
+    k_soil: float = 1.2     # Soil thermal conductivity [W/m/K], moist mineral soil (two_layer_soil only)
 
 
 class MultiLayerLandConfig(NamedTuple):
@@ -288,13 +304,18 @@ def resolve_land_config(land_mode: str, land_config=None):
     return land_config if isinstance(land_config, LandConfig) else LandConfig()
 
 
-def inactive_land_param_names(config: MultiLayerLandConfig) -> frozenset:
+def inactive_land_param_names(config) -> frozenset:
     """Registry-qualified land tunables that carry no gradient in ``config``.
 
-    A trainable-parameter collector over the multilayer land must drop these
-    (no inert parameters): the ice impedance exponent is read only when soil
-    freeze/thaw is on.
+    A trainable-parameter collector over the land must drop these (no inert
+    parameters): the multilayer ice impedance exponent is read only when soil
+    freeze/thaw is on; the slab ``d_top`` / ``k_soil`` only with
+    ``two_layer_soil``.
     """
+    if isinstance(config, LandConfig):
+        if config.two_layer_soil:
+            return frozenset()
+        return frozenset({"land.slab.d_top", "land.slab.k_soil"})
     if config.thermal.enable_freeze_thaw:
         return frozenset()
     return frozenset({"land.richards.ice_impedance_exponent"})
