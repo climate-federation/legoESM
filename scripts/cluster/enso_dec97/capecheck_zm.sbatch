@@ -14,6 +14,6 @@ PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
 export PYTHONPATH="$WT/src:$(ls -d $WT/packages/*/ | sed 's:/$::' | tr '\n' ':')$WT" JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
 echo "probe md5 $(md5sum $P | cut -c1-12) diag $(git -C $DG rev-parse --short HEAD) wt $(git -C $WT rev-parse --short HEAD)"
 F() { $PY -u $P "$@" 2>&1 | grep -v -i -E "cuda|plugin|tpu|FutureWarning|warnings.warn"; }
-F run $D/run_decclim9100 $LM $D/capecheck/C.npz base A_capelmt35
-F run $D/capelmt/run_cape35 $LM $D/capecheck/T.npz base A_capelmt70
-F pair_report $D/capecheck/C.npz $D/capecheck/T.npz
+F run $D/run_decclim9100 $LM $D/capecheck/C.npz base A_capelmt35 || exit 1
+F run $D/capelmt/run_cape35 $LM $D/capecheck/T.npz base A_capelmt70 || exit 1
+F pair_report $D/capecheck/C.npz $D/capecheck/T.npz || exit 1

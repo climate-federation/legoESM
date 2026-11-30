@@ -18,8 +18,8 @@ export PYTHONPATH="$WT/src:$(ls -d $WT/packages/*/ | sed 's:/$::' | tr '\n' ':')
 echo "probe md5 $(md5sum $P | cut -c1-12) diag $(git -C $DG rev-parse --short HEAD) wt $(git -C $WT rev-parse --short HEAD)"
 F() { $PY -u $P "$@" 2>&1 | grep -v -i -E "cuda|plugin|tpu|FutureWarning|warnings.warn|aiohttp|asyncio|weakref|fsspec|gcsfs|Task|^ +\^|Traceback \(most recent call last\):$"; }
 if [ "${2:-pgf}" = mombud ]; then
-  F mombud $D/run_decclim9100 $D/ex_decclim9100.npz $E $D/mombud/mombud.npz
+  F mombud $D/run_decclim9100 $D/ex_decclim9100.npz $E $D/mombud/mombud.npz || exit 1
 else
-  F fetch_plev $E
-  F pgf $D/run_dec1997 $D/run_decclim9100 $D/capelmt/run_cape35 $E ${3:-$D/pgf/pgf.npz}
+  F fetch_plev $E || exit 1
+  F pgf $D/run_dec1997 $D/run_decclim9100 $D/capelmt/run_cape35 $E ${3:-$D/pgf/pgf.npz} || exit 1
 fi

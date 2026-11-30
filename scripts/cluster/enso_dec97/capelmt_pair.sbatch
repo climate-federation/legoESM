@@ -28,7 +28,8 @@ OUT=$C/run_${ARM}; mkdir -p "$OUT"
 cd "$WT"
 HEAD=$(git rev-parse --short=10 HEAD); DIRTY=$(git status --porcelain | grep -v '^??' | wc -l)
 [ "$HEAD" = "$WANT" ] && [ "$DIRTY" = 0 ] || { echo "PREFLIGHT FAIL head=$HEAD dirty=$DIRTY"; exit 1; }
-if grep -q -E "COMPLETED|BLOWUP" "$OUT/fv3duo_status.txt" 2>/dev/null; then echo "terminal: $(cat $OUT/fv3duo_status.txt)"; exit 0; fi
+grep -q BLOWUP "$OUT/fv3duo_status.txt" 2>/dev/null && { echo "terminal: $(cat $OUT/fv3duo_status.txt)"; exit 1; }
+grep -q COMPLETED "$OUT/fv3duo_status.txt" 2>/dev/null && { echo "terminal: $(cat $OUT/fv3duo_status.txt)"; exit 0; }
 LAST=$(ls "$OUT"/checkpoint_day_*.npz 2>/dev/null | sort | tail -1)
 RST=(); [ -n "$LAST" ] && RST=(--restart-from "$LAST") && echo "resume from $LAST"
 echo "sha $HEAD dirty $DIRTY host $(hostname) $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1) arm=$ARM extra=${EXTRA[*]:-none}"
@@ -37,4 +38,6 @@ source "$WT/config/amip/amip_production.ginsburg.sh"
 "$PY" -u scripts/run/run_amip.py --config config/amip/amip_production_fv3duo_c24.yaml \
   "${AMIP_PATH_FLAGS[@]}" --land-ic $D/in/soil_ic_fv3duo24_era5T_19971201_v3.npz \
   --start-year 1997 --start-day 334 --days 30 --checkpoint-days 1 --diag-days 1 "${EXTRA[@]}" "${RST[@]}" --output "$OUT"
-echo "rc=$?"
+rc=$?; echo "rc=$rc"
+grep -q BLOWUP "$OUT/fv3duo_status.txt" 2>/dev/null && { echo "status BLOWUP"; exit 1; }
+exit $rc
