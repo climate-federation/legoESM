@@ -20,7 +20,6 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 DAYS = range(354, 364)                     # Dec 21..30, model days 21-30
 _REGION = (-15.0, 15.0, 120.0, 280.0)

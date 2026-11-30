@@ -26,7 +26,6 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 DAY0, DAY1 = 345, 363            # CMOR rain days = Dec 12..30; CWV needs checkpoints 345..364
 _REGION = (-15.0, 15.0, 120.0, 280.0)

@@ -17,12 +17,13 @@ VARS = {"soil_temperature_level_1": ("var139", "stl1.nc"),
         "soil_temperature_level_4": ("var236", "stl4.nc"),
         "land_sea_mask": ("var172", "lsm.nc")}
 
+
 def main(out, when, ds=None):
     out = pathlib.Path(out)
     when = np.datetime64(when)
+    out.mkdir(parents=True, exist_ok=True)
     if ds is None:
         ds = xr.open_zarr(ARCO, storage_options={"token": "anon"}, chunks=None)
-    out.mkdir(parents=True, exist_ok=True)
     print("store:", ARCO)
     for arco, (cdo, fname) in VARS.items():
         a = ds[arco].sel(time=[when])                      # exact instant; KeyError if absent
