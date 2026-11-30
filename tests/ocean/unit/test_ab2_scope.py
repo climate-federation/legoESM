@@ -288,9 +288,10 @@ def test_scopes_agree_on_pure_dissipation_at_rest():
     """With no advective increment the two scopes differ only in how the
     explicit lateral diffusion is weighted (AB2-extrapolated for "total",
     weight 1.0 for "advective"; vertical mixing is implicit in both).  On a
-    steady increment the AB2 weights collapse to 1, so the only difference is
-    AB2's documented bootstrap (prior increment 0, a 1.6x first step):
-    measured dT = 3.376e-7 K at step 1 and 3.375e-7 K at step 500.  The
+    nearly steady increment the AB2 weights nearly collapse to 1, so the
+    difference is dominated by AB2's documented bootstrap (prior increment
+    0, a 1.6x first step): measured dT = 3.376e-7 K at step 1 and 3.375e-7 K
+    at step 500.  The
     diffusive fixed point itself is not reached (diffusion time across a
     2500 km cell at K_h = 500 m2/s is ~1e10 s, against 9e5 s run).
 
@@ -317,16 +318,20 @@ def test_scopes_agree_on_pure_dissipation_at_rest():
     assert dT_lat > bound, f"lateral diffusion inert: dT={dT_lat}"
 
 
+class _NonFiniteState(Exception):
+    pass
+
+
 @pytest.mark.xfail(
-    strict=True, raises=AssertionError,
+    strict=True, raises=_NonFiniteState,
     reason="KNOWN OPEN: an ACTIVE thermal front in this channel, started at "
            "rest, drives a flow that grows until the model blows up -- AB2 "
            "max|u| 0.84 m/s at step 100, 74 at step 500, NaN by 600, far "
            "above the rough ~7.9 m/s scale of its available potential "
            "energy (sqrt(g alpha dT H); no energy budget measured).  Forward "
-           "Euler is similar (69 m/s at step 500) and halving the time step "
-           "gives a similar speed at the same simulated time, so it is not "
-           "specific to AB2 or to the time step.  Booking the eta damping "
+           "Euler is similar (69 m/s at step 500) and it persists at half the "
+           "time step (72 m/s at the same simulated time), so it is not "
+           "specific to AB2 and not removed by a smaller time step.  Booking the eta damping "
            "into the tracer transport speeds it up (booking off: 8.6 m/s at "
            "step 500, NaN by 900).")
 def test_active_front_channel_stays_finite():
@@ -335,8 +340,9 @@ def test_active_front_channel_stays_finite():
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
     s = _run(model, state, 1000)
-    for name in ("u", "v", "T", "eta"):
-        assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), name
+    for name in ("u", "v", "T", "S", "eta"):
+        if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
+            raise _NonFiniteState(name)
 
 
 # ------------------------------------------- composition with additive friction
