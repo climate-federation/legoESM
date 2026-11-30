@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 from functools import partial
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -76,9 +76,9 @@ from legoesm.grids.vertical import (
     sigma_as_hybrid,
     VERTICAL_ADVECTION_SCHEMES,
     vertical_advection,
+    vertical_advection_tracer,
     vertical_advection_hybrid,
     vertical_advection_hybrid_ppm,
-    vertical_advection_hybrid_van_leer,
     vertical_advection_theta,
     vertical_advection_theta_hybrid,
     vertical_advection_tv_hybrid_ppm,
@@ -186,8 +186,8 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # coupled/AMIP path sets a small value.
     nu_vert4_T: float = 0.0
     # Vertical advection scheme for the SIGMA lane (``vertical_coord="sigma"``),
-    # applied to the θ thermodynamic transport, the tracers and the edge winds
-    # — one selector for the one shared operator they all call.
+    # applied to the θ thermodynamic transport and the edge winds (tracers
+    # take ``tracer_vertical_scheme``, below, except hybrid 'ppm').
     # "upwind" (the default until 2026-11-28; now "sb", below) is first-order donor cell; its leading truncation
     # error is a diffusion K_σ = |σ̇|·Δσ/2, measured at +0.822 K/day at the
     # tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd N=37 checkpoints) —
@@ -202,12 +202,11 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # velocities, 37 checkpoint snapshots, uniform grid): 0.0642, 15.6x inside
     # the uniform-grid bound.  Requires nlev >= 4.  NOT wired to the hybrid lane's temperature
     # (theta form, upwind or 'sb') — selecting it there RAISES rather than
-    # running silently inert.  Hybrid-lane TRACERS always take the conservative
-    # limited ``vertical_advection_hybrid_van_leer``, independent of this field.
+    # running silently inert. Tracers select their conservative reconstruction
+    # independently via tracer_vertical_scheme on both pressure coordinates.
     # "sb" on SIGMA (user decision 2026-11-28; sigma = hybrid with A = 0) runs
     # the hybrid lane's vertical numerics on the A = 0 view (sigma_as_hybrid):
-    # conservative SB theta-form T, the hybrid upwind edge-wind operator, the
-    # limited conservative tracer operator
+    # conservative SB theta-form T and the hybrid upwind edge-wind operator
     # (ico JW 2 d energy rate +0.30 W/m^2 sigma / +0.52 hybrid with upwind,
     # ~-0.002 W/m^2 with 'sb').  DEFAULT "sb" since 2026-11-28 (user
     # approved): the conservative transport is the production default on both
@@ -292,6 +291,8 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_exp_del2: float = 2.0
     damping_exp_del4: float = 4.0
     damping_ref_stiffness: float = 0.0
+    # Appended after existing fields to preserve positional construction.
+    tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
 
 
 # ============================================================================
@@ -652,13 +653,15 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     the continuity's layer thicknesses, read by ``tracer_horizontal_scheme
     = "flux_fct"``."""
     _vert_scheme = config.vert_advection_scheme
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
     # --- 7. Tracer transport (moisture etc.) ---
     # Advect prognostic tracers with the dycore's OWN edge wind (u_3d) and
     # vertical mass flux (mass_flux for hybrid / sigma_dot for σ), so moisture
     # transport is MASS-CONSISTENT with the thermodynamics — same horizontal
     # operator (shared ``tracer_horizontal_advection``) and the SAME vertical
-    # operator the dycore uses for T (on the hybrid lane: the conservative
-    # limited tracer operator, T takes its theta form).  Physics (microphysics/convection)
+    # mass flux (continuity-paired ``vertical_advection_tracer`` selected by
+    # ``tracer_vertical_scheme``; hybrid 'ppm' takes CAM-FV PPM).  Physics (microphysics/convection)
     # tracer tendencies add on.  ``tracers=None`` ⇒ dry, no extra work.
     tracer_tends_out = None
     if tracers is not None and len(tracers) > 0:
@@ -685,28 +688,13 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                     qk, mass_flux, p_s, sigma_coord, dt, kord=7, iv=0,
                     sharpness=config.vert_ppm_limiter_sharpness),
                 in_axes=-1, out_axes=-1)(q)
-        elif _hybrid:
-            dq = dq + jax.vmap(
-                lambda qk: vertical_advection_hybrid_van_leer(
-                    qk, mass_flux, p_s, sigma_coord,
-                    flux_smoothing_width=config.tracer_van_leer_flux_width,
-                    smoothing_width=config.tracer_van_leer_width),
-                in_axes=-1, out_axes=-1)(q)
-        elif _vert_scheme == "sb":
-            # sigma + 'sb': the hybrid lane's tracer operator on the A = 0
-            # twin, interface mass flux p_s * sigma_dot.
-            _twin = sigma_as_hybrid(sigma_coord)
-            _mf = p_s[:, None] * sigma_dot
-            dq = dq + jax.vmap(
-                lambda qk: vertical_advection_hybrid_van_leer(
-                    qk, _mf, p_s, _twin,
-                    flux_smoothing_width=config.tracer_van_leer_flux_width,
-                    smoothing_width=config.tracer_van_leer_width),
-                in_axes=-1, out_axes=-1)(q)
         else:
             dq = dq + jax.vmap(
-                lambda qk: vertical_advection(
-                    qk, sigma_dot, sigma_coord, scheme=_vert_scheme),
+                lambda qk: vertical_advection_tracer(
+                    qk, mass_flux if _hybrid else sigma_dot, sigma_coord, p_s,
+                    scheme=config.tracer_vertical_scheme,
+                    smoothing_width=config.tracer_van_leer_width,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width),
                 in_axes=-1, out_axes=-1)(q)
         if _dps_del4 is not None:
             # The p_s hyperdiffusion moves layer mass dB_k * _dps_del4 that no

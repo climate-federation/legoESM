@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 from functools import partial
-from typing import Callable, NamedTuple
+from typing import Literal, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -45,7 +45,7 @@ from legoesm.core.operators_voronoi import (
 )
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
-    SigmaCoordinate, check_tracer_vertical_scheme, vertical_advection,
+    SigmaCoordinate, check_tracer_vertical_scheme, vertical_advection_tracer,
     vertical_remap_sigma_fv3)
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import IntegrationMixin
@@ -65,7 +65,15 @@ class TracerTransportMPASConfig(NamedTuple):
     """Configuration for MPAS tracer transport model."""
     hyperdiff_coeff: float = 0.0
     time_integrator: str = "ssp_rk3"  # "ssp_rk3" | "ssp_rk34"/"ssp34" | "ssp_rk54"/"ssp45" | "mpas_rk3"
-    #: "upwind" (in-tendency) | "fv3_remap": the horizontal SSP-RK step runs
+    # main's T24a tracer fields first, then this branch's additions: keeps main's positional order.
+    #: In-tendency vertical operator (``vertical_scheme="upwind"``, the
+    #: legacy name of the in-tendency path; ignored by "fv3_remap" and by
+    #: ``horizontal_scheme="mpas_fct"``): continuity-paired
+    #: ``grids.vertical.vertical_advection_tracer``.
+    tracer_vertical_scheme: Literal["sb", "van_leer"] = "sb"
+    tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
+    tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
+    #: "upwind" (in-tendency, operator chosen by ``tracer_vertical_scheme``) | "fv3_remap": the horizontal SSP-RK step runs
     #: alone, then a split FV3 Lagrangian vertical remap
     #: (``grids.vertical.vertical_remap_sigma_fv3``, sigma_dot at mid-step).
     #: ``horizontal_scheme="mpas_fct"`` takes "mpas_flux" (MPAS-A flux-form
@@ -100,8 +108,24 @@ MPAS_MONO_EPS = 1.0e-20
 FCT_ROUNDOFF_MARGIN = 16
 
 
+def check_tracer_vertical_selection(config: TracerTransportMPASConfig) -> None:
+    """Raise on an unknown ``tracer_vertical_scheme``, or on a non-default one
+    that the selected path would silently ignore (only the in-tendency path,
+    ``horizontal_scheme="centred2"`` with ``vertical_scheme="upwind"``, reads it)."""
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
+    in_tendency = (config.horizontal_scheme == "centred2"
+                   and config.vertical_scheme == "upwind")
+    if not in_tendency and config.tracer_vertical_scheme != "sb":
+        raise ValueError(
+            f"tracer_vertical_scheme={config.tracer_vertical_scheme!r} is inert under "
+            f"horizontal_scheme={config.horizontal_scheme!r} / vertical_scheme="
+            f"{config.vertical_scheme!r}; only the in-tendency path reads it")
+
+
 def validate_tracer_transport_mpas_config(config: TracerTransportMPASConfig) -> None:
     """Raise on an unknown horizontal scheme or an integrator it cannot use."""
+    check_tracer_vertical_selection(config)
     if config.horizontal_scheme == "mpas_fct":
         if config.vertical_scheme not in MPAS_FCT_VERTICAL_SCHEMES:
             raise ValueError("horizontal_scheme='mpas_fct' takes vertical_scheme in "
@@ -185,8 +209,7 @@ def tracer_horizontal_advection(q, u_edge, mesh):
     SHARED, vertical-coordinate-INDEPENDENT kernel: reused by BOTH the sigma
     standalone ``tracer_advection_tendency`` AND the hybrid coupled PE
     (``primitive_eq_mpas.mpas_legacy_pe_tendencies``), each of which then
-    adds its OWN matching vertical advection (``vertical_advection`` for
-    sigma, ``vertical_advection_hybrid_van_leer`` for the hybrid dycore).  Keeping the
+    adds its OWN matching selected continuity-paired vertical advection.  Keeping the
     horizontal numerics in one place avoids duplicating the gather +
     divergence across the two paths.
 
@@ -230,23 +253,31 @@ def tracer_horizontal_advection(q, u_edge, mesh):
     return -(div_qu - q * div_u_3d[..., None])
 
 
-def tracer_advection_tendency(q, u_edge, sigma_dot, mesh, sigma_coord):
+def tracer_advection_tendency(q, u_edge, sigma_dot, mesh, sigma_coord,
+                               config=TracerTransportMPASConfig()):
     """Full sigma-coordinate advective tracer tendency = shared horizontal
     (:func:`tracer_horizontal_advection`) + sigma vertical advection.  Used by
     the standalone prescribed-wind model; the hybrid PE builds its own
-    (horizontal + ``vertical_advection_hybrid_van_leer``)."""
+    (horizontal + ``vertical_advection_tracer`` on its mass flux)."""
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
     horiz_adv = tracer_horizontal_advection(q, u_edge, mesh)
-    vert_adv = tracer_vertical_advection(q, sigma_dot, sigma_coord)
+    vert_adv = tracer_vertical_advection(q, sigma_dot, sigma_coord, config)
     return horiz_adv + vert_adv
 
 
-def tracer_vertical_advection(q, sigma_dot, sigma_coord):
-    """Sigma vertical advective tendency of (nCells, nlev, ntr) tracers."""
+def tracer_vertical_advection(q, sigma_dot, sigma_coord,
+                              config=TracerTransportMPASConfig()):
+    """Sigma vertical tendency of (nCells, nlev, ntr) tracers by the
+    continuity-paired ``config.tracer_vertical_scheme`` operator."""
     # Vertical advection — local stencil along axis -1, no halo cost.
-    # ``vertical_advection`` hard-codes axis -1 as nlev, so vmap over
+    # ``vertical_advection_tracer`` uses axis -1 as nlev, so vmap over
     # the trailing tracer axis (with sigma_dot/sigma_coord captured).
     def _vert_one(q_one):
-        return vertical_advection(q_one, sigma_dot, sigma_coord)
+        return vertical_advection_tracer(
+            q_one, sigma_dot, sigma_coord, scheme=config.tracer_vertical_scheme,
+            smoothing_width=config.tracer_van_leer_width,
+            flux_smoothing_width=config.tracer_van_leer_flux_width)
 
     return jax.vmap(_vert_one, in_axes=-1, out_axes=-1)(q)
 
@@ -289,6 +320,7 @@ def tracer_tendencies_mpas(
                          f"horizontal_scheme={config.horizontal_scheme!r} steps with "
                          "mpas_rk3_fct_step")
     check_tracer_vertical_scheme(config.vertical_scheme)
+    check_tracer_vertical_selection(config)
     t = state.time.data  # scalar time
     q = state.tracers.data  # (nCells, nlev, n_tracers)
 
@@ -299,7 +331,7 @@ def tracer_tendencies_mpas(
         dq_dt = tracer_horizontal_advection(q, u_edge, mesh)
     else:
         dq_dt = tracer_advection_tendency(q, u_edge, sigma_dot, mesh,
-                                          sigma_coord)
+                                          sigma_coord, config)
 
     # Hyperdiffusion placeholder — MPAS scalar hyperdiffusion is not yet
     # available in operators_voronoi; tendency contribution is zero.
@@ -837,6 +869,7 @@ def mpas_rk3_fct_step(state: TracerAirMassState, dt, mesh, sigma_coord, wind_fn,
     if config.vertical_scheme not in MPAS_FCT_VERTICAL_SCHEMES:
         raise ValueError(f"mpas_rk3_fct_step: vertical_scheme {config.vertical_scheme!r}; "
                          f"expected one of {MPAS_FCT_VERTICAL_SCHEMES}")
+    check_tracer_vertical_selection(config)
     flux_vertical = config.vertical_scheme == "mpas_flux"
     if mass_flux is not None and not flux_vertical:
         raise ValueError("mass_flux needs vertical_scheme='mpas_flux'")

@@ -129,6 +129,43 @@ def test_unknown_scheme_raises():
             lambda *a: None, TracerTransportLatLonConfig(vertical_scheme="x"))
 
 
+def test_inert_tracer_vertical_scheme_refused_latlon_spectral():
+    """tracer_vertical_scheme is read only by the in-tendency ("upwind") path:
+    a non-default value under fv3_remap or a prescribed mass_flux would run
+    identical numerics silently, so the model constructors AND the tendency
+    functions refuse it (same rule as the MPAS sibling); an unknown value is
+    refused on every path.  The default "sb" stays accepted under fv3_remap."""
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral import (
+        TracerTransportSpectralConfig, tracer_tendencies_spectral)
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon import (
+        check_tracer_operator_selection, tracer_tendencies_latlon)
+    g, sc = create_latlon_grid(8, 16), create_sigma_coordinate(NLEV)
+    for cfg_cls, tend in ((TracerTransportLatLonConfig, tracer_tendencies_latlon),
+                          (TracerTransportSpectralConfig, tracer_tendencies_spectral)):
+        inert = cfg_cls(vertical_scheme="fv3_remap", tracer_vertical_scheme="van_leer")
+        with pytest.raises(ValueError, match="inert"):
+            tend(None, None, None, None, inert)
+        with pytest.raises(ValueError, match="unknown tracer vertical scheme"):
+            tend(None, None, None, None, cfg_cls(tracer_vertical_scheme="ppm"))
+        with pytest.raises(ValueError, match="inert"):
+            check_tracer_operator_selection(
+                cfg_cls(tracer_vertical_scheme="van_leer"), mass_flux=object())
+        check_tracer_operator_selection(cfg_cls(vertical_scheme="fv3_remap"))
+        check_tracer_operator_selection(cfg_cls(tracer_vertical_scheme="van_leer"))
+    with pytest.raises(ValueError, match="inert"):
+        TracerTransportLatLonModel(
+            g, sc, lambda *a: None, TracerTransportLatLonConfig(
+                vertical_scheme="fv3_remap", tracer_vertical_scheme="van_leer"))
+    with pytest.raises(ValueError, match="unknown tracer vertical scheme"):
+        TracerTransportLatLonModel(
+            g, sc, lambda *a: None, TracerTransportLatLonConfig(
+                tracer_vertical_scheme="ppm"), mass_flux=object())
+    with pytest.raises(ValueError, match="inert"):
+        TracerTransportLatLonModel(
+            g, sc, lambda *a: None, TracerTransportLatLonConfig(
+                tracer_vertical_scheme="van_leer"), mass_flux=object())
+
+
 @x64
 def test_latlon_model_step_conserves_column_with_pure_vertical_wind():
     """Model path: u=v=0, so the step is the remap alone and the column
@@ -642,39 +679,39 @@ def test_matrix_runner_selects_scheme_and_audits_mass(
 
 
 
-# Base-revision (97ddee4056) default-"upwind" outputs, DCMIP 1-2 winds WITH
-# their nonzero sigma_dot, 2 x 600 s steps: (sum q, sum q^2, sum w*q) with a
-# fixed positional weight w ~ U(0.5, 1.5) (rng seed 0, shape of q), generated
-# from the base-revision module copies.  A NUMERICAL REGRESSION check of the
-# default path (in-tendency upwind vertical advection), rtol 1e-12 -- not a
-# bit-identity proof: bit identity of the default path was verified
-# separately by running the base and new modules side by side on the same
-# backend (array_equal True for all three models).  The positional moment
-# catches permutations; no full-array binary fixture is committed (size, and
-# bit patterns differ across XLA backends).
-# RE-PINNED 2026-11-28 (work/rk3-increment): the shared SSP-RK3 stage blends
-# moved to increment form ``x + b*(y - x)`` (weights sum to 1 exactly).  The
-# lat-lon and MPAS tracers are float32, so their moments moved by the expected
-# float32 roundoff only (rel 4.5e-8 / 4.0e-8 on sum q, ~eps32); the float64
-# spectral lane is unchanged at 1e-16.  Pre-rewrite values: latlon
-# (2428.8721675741117, 1730.3078113610798, 2428.8709307728004), mpas
-# (607.3954534877439, 430.1170642353832, 599.0134423828337).
-_BASE_UPWIND_REF = {
-    "latlon": (2428.872059104099, 1730.3076596156739, 2428.870822873608),
-    "mpas": (607.3954290368588, 430.11703242276815, 599.013418099576),
-    "spectral": (1921.0238201319662, 1370.6325274893175, 1918.8867773510988),
+# Default-"upwind" (in-tendency) path outputs, DCMIP 1-2 winds WITH their
+# nonzero sigma_dot, 2 x 600 s steps: (sum q, sum q^2, sum w*q) with a fixed
+# positional weight w ~ U(0.5, 1.5) (rng seed 0, shape of q).  A NUMERICAL
+# REGRESSION check of the default path, rtol 1e-12, plus a bitwise check that
+# the default equals an EXPLICIT tracer_vertical_scheme="sb" run (the default
+# operator is the one the config names).  The positional moment catches
+# permutations; no full-array binary fixture is committed (size, and bit
+# patterns differ across XLA backends).
+# RE-PINNED 2026-11-30 (merge of upstream/main into work/dycore-integration):
+# main's e653714c16 ("Conserve pressure-coordinate atmospheric tracers with
+# selectable SB and van Leer") replaced the in-tendency donor-cell operator
+# with the continuity-paired vertical_advection_tracer, default "sb", in all
+# three prescribed-wind models, so the pins moved by design.  Previous
+# donor-cell pins (base 97ddee4056, increment-form RK3): latlon
+# (2428.872059104099, 1730.3076596156739, 2428.870822873608), mpas
+# (607.3954290368588, 430.11703242276815, 599.013418099576), spectral
+# (1921.0238201319662, 1370.6325274893175, 1918.8867773510988).
+_DEFAULT_INTENDENCY_REF = {
+    "latlon": (2431.135715784415, 1823.2744089924663, 2430.6826524541675),
+    "mpas": (608.0348064970964, 456.0020591257668, 599.3229647669541),
+    "spectral": (1922.7097500748573, 1441.881309944597, 1919.9208590440605),
 }
 
 
 @x64
 @pytest.mark.parametrize("which", ["latlon", "mpas", "spectral"])
-def test_default_upwind_path_matches_base_revision(which):
+def test_default_intendency_path_pinned_and_explicit_sb(which):
     from tests.test_cases.dcmip_transport import (
         create_dcmip_sigma, dcmip12_wind_geo, dcmip12_init_latlon,
         dcmip12_init_mpas)
     sc = create_dcmip_sigma(30)
 
-    def run(vert_on):
+    def run(vert_on, **cfg):
         def geo(t, lon, lat, s_):
             u, v, sd = dcmip12_wind_geo(t, lon, lat, s_)
             return u, v, sd if vert_on else 0.0 * sd
@@ -682,7 +719,7 @@ def test_default_upwind_path_matches_base_revision(which):
             g = create_latlon_grid(18, 36)
             s = dcmip12_init_latlon(g, sc)
             m = TracerTransportLatLonModel(g, sc, geo,
-                                           TracerTransportLatLonConfig())
+                                           TracerTransportLatLonConfig(**cfg))
             for _ in range(2):
                 s = m.step(s, 600.0)
             return s.tracers.data
@@ -701,7 +738,7 @@ def test_default_upwind_path_matches_base_revision(which):
                 return 0.5 * (u[c1] * ca + v[c1] * sa
                               + u[c2] * ca + v[c2] * sa), sd
             m = TracerTransportMPASModel(me, sc, mw,
-                                         TracerTransportMPASConfig())
+                                         TracerTransportMPASConfig(**cfg))
             for _ in range(2):
                 s = m.step(s, 600.0)
             return s.tracers.data
@@ -712,15 +749,20 @@ def test_default_upwind_path_matches_base_revision(which):
         m = SpectralTracerTransportModel(
             create_gaussian_grid(10), sc,
             lambda t, gr, s_: geo(t, gr.lon2d, gr.lat2d, s_),
-            TracerTransportSpectralConfig())
+            TracerTransportSpectralConfig(**cfg))
         s = m._truncate(spectral_tracer_state(
             m.grid, dcmip12_init_latlon(m.grid, sc).tracers.data))
         for _ in range(2):
             s = m.step(s, 600.0)
         return spectral_tracer_grid_values(m.grid, s)
 
-    q = np.asarray(run(True), np.float64)
-    ref = _BASE_UPWIND_REF[which]
+    q_raw = np.asarray(run(True))
+    # the default operator is exactly the explicitly named one (bitwise, in
+    # the model's own dtype)
+    q_sb = np.asarray(run(True, tracer_vertical_scheme="sb"))
+    assert q_raw.dtype == q_sb.dtype and q_raw.tobytes() == q_sb.tobytes()
+    q = q_raw.astype(np.float64)
+    ref = _DEFAULT_INTENDENCY_REF[which]
     w = np.random.default_rng(0).uniform(0.5, 1.5, q.shape)
     np.testing.assert_allclose([q.sum(), (q * q).sum(), (w * q).sum()], ref,
                                rtol=1e-12)

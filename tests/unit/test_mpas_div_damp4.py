@@ -271,8 +271,8 @@ def test_sigma_sb_is_the_hybrid_twin():
     sigma lane (user decision 2026-11-28; refused before as 'hybrid-only')
     runs the hybrid lane's vertical numerics on that twin: every tendency
     (T, edge u, p_s, tracer) matches the twin's 'sb' tendency to round-off
-    (measured 1e-15 relative; upwind sigma vs its twin likewise), and T and
-    the tracer differ from sigma 'upwind'.  'ppm' stays hybrid-only."""
+    (measured 1e-15 relative; upwind sigma vs its twin likewise), and T
+    differs from sigma 'upwind' (the tracer follows tracer_vertical_scheme).  'ppm' stays hybrid-only."""
     with jax.enable_x64(True):
         from legoesm.core.field import Field
         from legoesm.grids.vertical import create_hybrid_coordinate
@@ -310,9 +310,11 @@ def test_sigma_sb_is_the_hybrid_twin():
             ref = np.asarray(h_sb[k])
             np.testing.assert_allclose(np.asarray(s_sb[k]), ref, rtol=0,
                                        atol=1e-12 * np.abs(ref).max())
-        for k in ("T", "q"):
-            assert np.abs(np.asarray(s_sb[k] - s_up[k])).max() > 1e-3 * np.abs(
-                np.asarray(s_up[k])).max(), k
+        assert np.abs(np.asarray(s_sb["T"] - s_up["T"])).max() > 1e-3 * np.abs(
+            np.asarray(s_up["T"])).max()
+        # tracers take tracer_vertical_scheme on both coordinates (unified
+        # dispatch, upstream T24a), independent of vert_advection_scheme
+        np.testing.assert_array_equal(np.asarray(s_sb["q"]), np.asarray(s_up["q"]))
         with pytest.raises(ValueError, match="ppm"):
             mpas_pe_tendencies(st, mesh, sig,
                                base._replace(vert_advection_scheme="ppm"),
@@ -360,9 +362,11 @@ def test_shared_core_sigma_sb_is_the_hybrid_twin():
             ref = np.asarray(h_sb[k])
             np.testing.assert_allclose(np.asarray(s_sb[k]), ref, rtol=0,
                                        atol=1e-12 * np.abs(ref).max())
-        for k in ("T", "u", "q"):
+        for k in ("T", "u"):
             assert np.abs(np.asarray(s_sb[k] - s_up[k])).max() > 1e-6 * np.abs(
                 np.asarray(s_up[k])).max(), k
+        # tracers: tracer_vertical_scheme, independent of vert_advection_scheme
+        np.testing.assert_array_equal(np.asarray(s_sb["q"]), np.asarray(s_up["q"]))
 
 
 def test_sb_is_the_production_default_on_both_coordinates():

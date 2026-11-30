@@ -10,12 +10,14 @@ Horizontal advection uses the C-grid PPM operator
 advective form is correct for prescribed-wind transport because there
 is no companion continuity equation to be mass-consistent with, and
 it preserves uniform tracers exactly regardless of wind divergence.
-Vertical advection uses the shared upwind operator from
-grids.vertical (``vertical_scheme="upwind"``, default), or -- with
-``vertical_scheme="fv3_remap"`` -- the FV3 way: the horizontal SSP-RK step
-runs alone, then the layer interfaces are displaced by ``dt * sigma_dot``
-(sigma_dot at the step mid-time) and the tracer is remapped back to the
-fixed levels with the certified duo remap
+Vertical advection (``vertical_scheme="upwind"``, default: the in-tendency
+path -- the legacy name is kept for the selector, the operator is no longer
+donor cell) selects the shared continuity-paired SB or van Leer operator
+``grids.vertical.vertical_advection_tracer`` via ``tracer_vertical_scheme``.
+With ``vertical_scheme="fv3_remap"`` -- the FV3 way -- the horizontal SSP-RK
+step runs alone, then the layer interfaces are displaced by
+``dt * sigma_dot`` (sigma_dot at the step mid-time) and the tracer is
+remapped back to the fixed levels with the certified duo remap
 (``grids.vertical.vertical_remap_sigma_fv3``).  Lie splitting, horizontal
 then vertical, as FV3 does within each remap step.
 
@@ -32,7 +34,7 @@ each Runge-Kutta stage.
 from __future__ import annotations
 
 from functools import partial
-from typing import Callable, NamedTuple
+from typing import Literal, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -42,7 +44,7 @@ from legoesm.core.operators_fv_latlon_3d import (
     cgrid_fv_flux_divergence_latlon_3d, cgrid_fv_scalar_advection_latlon_3d)
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.vertical import (
-    SigmaCoordinate, check_tracer_vertical_scheme, vertical_advection,
+    SigmaCoordinate, check_tracer_vertical_scheme, vertical_advection_tracer,
     vertical_remap_sigma_fv3)
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import IntegrationMixin
@@ -62,9 +64,33 @@ WindFnLatLon = Callable[
 class TracerTransportLatLonConfig(NamedTuple):
     """Configuration for lat-lon C-grid tracer transport model."""
     time_integrator: str = "ssp_rk3"
-    #: "upwind" (in-tendency donor cell) | "fv3_remap" (split Lagrangian
-    #: remap after the horizontal step; see module docstring).
+    # main's T24a tracer fields first, then this branch's additions: keeps main's positional order.
+    tracer_vertical_scheme: Literal["sb", "van_leer"] = "sb"
+    tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
+    tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
+    #: "upwind" (in-tendency vertical transport by ``tracer_vertical_scheme``;
+    #: legacy name) | "fv3_remap" (split Lagrangian remap after the horizontal
+    #: step; see module docstring).
     vertical_scheme: str = "upwind"
+
+
+def check_tracer_operator_selection(config, *, mass_flux=None) -> None:
+    """Raise on an unknown ``tracer_vertical_scheme``, or on a non-default one
+    that the selected path would silently ignore: only the in-tendency path
+    (``vertical_scheme="upwind"``, legacy name, without a prescribed
+    ``mass_flux``) reads it; ``"fv3_remap"`` and ``mass_flux`` do not.  Same
+    rule as the MPAS sibling's ``check_tracer_vertical_selection``; shared by
+    the lat-lon and spectral prescribed-wind tracer models."""
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(
+            f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
+    in_tendency = mass_flux is None and config.vertical_scheme == "upwind"
+    if not in_tendency and config.tracer_vertical_scheme != "sb":
+        raise ValueError(
+            f"tracer_vertical_scheme={config.tracer_vertical_scheme!r} is inert "
+            f"under vertical_scheme={config.vertical_scheme!r}"
+            f"{' with a prescribed mass_flux' if mass_flux is not None else ''}; "
+            "only the in-tendency path reads it")
 
 
 def uface_coords(grid: LatLonGrid):
@@ -140,6 +166,9 @@ def tracer_tendencies_latlon(
     TracerState  — tendency pytree (dtracers_dt, dtime_dt=1).
     """
     check_tracer_vertical_scheme(config.vertical_scheme)
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
+    check_tracer_operator_selection(config)
     t = state.time.data
     q = state.tracers.data  # (n_lat, n_lon, nlev, n_tracers)
     n_lat, n_lon, nlev, n_tracers = q.shape
@@ -181,11 +210,14 @@ def tracer_tendencies_latlon(
     horiz_adv = horiz_adv_flat.reshape(n_lat, n_lon, nlev, n_tracers)
 
     # Vertical advection — local stencil along axis -1, no halo cost.
-    # ``vertical_advection`` hard-codes axis -1 as nlev, so vmap over
+    # ``vertical_advection_tracer`` uses axis -1 as nlev, so vmap over
     # the trailing tracer axis (with sigma_dot/sigma_coord captured in
     # the closure) so JAX produces one batched kernel.
     def _vert_one(q_one):
-        return vertical_advection(q_one, sigma_dot, sigma_coord)
+        return vertical_advection_tracer(
+            q_one, sigma_dot, sigma_coord, scheme=config.tracer_vertical_scheme,
+            smoothing_width=config.tracer_van_leer_width,
+            flux_smoothing_width=config.tracer_van_leer_flux_width)
 
     if config.vertical_scheme == "fv3_remap":
         dq_dt = horiz_adv           # vertical done by the split remap
@@ -264,6 +296,7 @@ class TracerTransportLatLonModel(IntegrationMixin):
         self.wind_fn = wind_fn
         self.config = config or TracerTransportLatLonConfig()
         check_tracer_vertical_scheme(self.config.vertical_scheme)
+        check_tracer_operator_selection(self.config, mass_flux=mass_flux)
         if mass_flux is not None and self.config.vertical_scheme != "upwind":
             raise ValueError("mass_flux runs the flux-form (van Leer) vertical "
                              "transport: vertical_scheme must be 'upwind'")

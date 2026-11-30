@@ -25,8 +25,8 @@ preserves a uniform tracer exactly even for divergent winds (the
 sibling makes the same choice).  For a NON-divergent wind the two forms
 coincide and the global mean (the ``(n=0, m=0)`` coefficient) is invariant.
 
-Vertical advection (optional): the shared upwind advective-form operator
-``grids.vertical.vertical_advection`` (``-sigma_dot dq/dsigma``), evaluated
+Vertical advection (optional): shared continuity-paired SB or van Leer
+``grids.vertical.vertical_advection_tracer``, evaluated
 in grid space and transformed back — identical operator to the lat-lon
 sibling.  ``vertical_scheme="fv3_remap"`` instead runs the horizontal
 step alone and then the split FV3 Lagrangian remap
@@ -38,7 +38,7 @@ truncated band keeps only the GLOBAL integral exactly (the (0,0)
 coefficient is the Gaussian-quadrature mean; tested), not each column's:
 the column budget misses by the field's out-of-band content (measured
 7.6e-12 absolute on 0.117 column integrals, DCMIP 1-2 at T21 L30, one
-600 s step, vertical wind only).  The same projection follows the upwind
+600 s step, vertical wind only).  The same projection follows the in-tendency
 path's grid-space vertical tendency.
 Pass ``sigma_dot=None`` from the wind function for pure
 horizontal transport (the classic solid-body / Williamson-1 protocols).
@@ -63,7 +63,7 @@ spectral-requires-x64 policy.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -79,8 +79,10 @@ from legoesm.grids.gaussian import (
     spectral_hyperdiffusion_3d,
 )
 from legoesm.grids.vertical import (
-    SigmaCoordinate, check_tracer_vertical_scheme, vertical_advection,
+    SigmaCoordinate, check_tracer_vertical_scheme, vertical_advection_tracer,
     vertical_remap_sigma_fv3)
+from legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon import (
+    check_tracer_operator_selection)
 from legoesm.parallel.metal import place_spectral_grid
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import IntegrationMixin
@@ -115,14 +117,22 @@ class TracerTransportSpectralConfig(NamedTuple):
         Orszag-rule fraction for the quadratic advection products
         (default 0.667, matching the spectral dycores).
     vertical_scheme : str
-        "upwind" (default, in-tendency) or "fv3_remap" (split remap after
-        the horizontal step; see module docstring).
+        "upwind" (default, in-tendency vertical transport by
+        ``tracer_vertical_scheme``; legacy name, the operator is no longer
+        donor cell) or "fv3_remap" (split remap after the horizontal step;
+        see module docstring).
+    tracer_vertical_scheme : {"sb", "van_leer"}
+        Continuity-paired in-tendency vertical operator (default "sb").
     """
 
     time_integrator: str = "ssp_rk3"
     hyperdiff_coeff: float = 0.0
     hyperdiff_order: int = 2
     dealiasing_fraction: float = 0.667
+    # main's T24a tracer fields first, then this branch's additions: keeps main's positional order.
+    tracer_vertical_scheme: Literal["sb", "van_leer"] = "sb"
+    tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
+    tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
     vertical_scheme: str = "upwind"
 
 
@@ -176,6 +186,9 @@ def tracer_tendencies_spectral(
     Returns a ``TracerState`` tendency pytree (``dq_hat_dt``, ``dtime_dt=1``).
     """
     check_tracer_vertical_scheme(config.vertical_scheme)
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
+    check_tracer_operator_selection(config)
     t = state.time.data
     q_hat = state.tracers.data                     # (n_sh, nlev, n_tracers)
     n_sh, nlev, n_tracers = q_hat.shape
@@ -226,7 +239,10 @@ def tracer_tendencies_spectral(
         q4 = q                                      # (n_lat, n_lon, nlev, ntr)
 
         def _vert_one(q_one):
-            return vertical_advection(q_one, sigma_dot, sigma_coord)
+            return vertical_advection_tracer(
+                q_one, sigma_dot, sigma_coord, scheme=config.tracer_vertical_scheme,
+                smoothing_width=config.tracer_van_leer_width,
+                flux_smoothing_width=config.tracer_van_leer_flux_width)
 
         vert = jax.vmap(_vert_one, in_axes=-1, out_axes=-1)(q4)
         corr_grid = corr_grid + vert.reshape(
@@ -348,6 +364,7 @@ class SpectralTracerTransportModel(IntegrationMixin):
     ):
         self.config = config or TracerTransportSpectralConfig()
         check_tracer_vertical_scheme(self.config.vertical_scheme)
+        check_tracer_operator_selection(self.config, mass_flux=mass_flux)
         if mass_flux is not None and (self.config.vertical_scheme != "upwind"
                                       or self.config.hyperdiff_coeff != 0.0
                                       or self.config.dealiasing_fraction <= 0.0):

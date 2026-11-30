@@ -411,37 +411,341 @@ def test_driver_column_lane_on_windows_is_the_single_device_run(tmp_path, phys):
                   - np.asarray(ic["state"]["pt"])).max() > 0.0
 
 
-@pytest.mark.parametrize("resume_windows", [True, False],
-                         ids=["resume-on-windows", "resume-on-one-device"])
-def test_driver_column_lane_restart_across_layouts(tmp_path, resume_windows):
-    """G3 at the driver level: a checkpoint written on the window layout
-    (six host faces through ``_fv3_duo_host_faces``) resumes on the same
-    layout or on one device and lands on the uninterrupted window run at
-    the parity gate; the file carries the duo bundle + the column stamps."""
+# ---------------------------------------------------------------------
+# restart across layouts.  The day-2 one-device-vs-window comparison on
+# the production deck (beta 0.4) is NOT a restart test: replaying resumed
+# step 60 (2026-11-30) showed the two layouts agree to 5.6e-16 on an
+# IDENTICAL input, while their accumulated 2.7e-13 round-off difference
+# straddles the switching surface of the reference hord_mt=6 PPM
+# smoothness test (sw_core.F90 ytp_v ``3*|b0| < |bl-br|``, cell npy-2 of
+# face 2 level 2: margin -5.3e-13 vs +1.4e-12) and flips it -> 1.35e-7
+# in one step, 6.7e-8 at day 2.  Evidence: merge2 scratch replay/,
+# codex rounds 3-4 (symmetryclean reference checked).  So the restart
+# claims are split (codex+author vote D): the round trip, the first
+# resumed step and the resumed day are asserted strictly; the day-2
+# cross-layout number is a smoke bound on this deck and keeps its 1e-8
+# gate on a deck pinned to beta=0.
+# ---------------------------------------------------------------------
+
+def _host_tree(tree):
+    """A host COPY of every array leaf (None / structure kept)."""
+    return jax.tree_util.tree_map(lambda a: np.array(a, copy=True), tree)
+
+
+def _bitwise_mismatches(x, y):
+    """Every difference between two bundles: tree structure (keys, list
+    lengths -- no zip truncation), then per leaf shape, dtype and bytes."""
+    tx, ty = (jax.tree_util.tree_structure(x),
+              jax.tree_util.tree_structure(y))
+    if tx != ty:
+        return [f"tree structure {tx} != {ty}"]
+    out = []
+    for (path, a), b in zip(jax.tree_util.tree_flatten_with_path(x)[0],
+                            jax.tree_util.tree_leaves(y)):
+        a, b = np.asarray(a), np.asarray(b)
+        name = jax.tree_util.keystr(path)
+        if a.shape != b.shape or a.dtype != b.dtype:
+            out.append(f"{name}: {a.shape}/{a.dtype} != {b.shape}/{b.dtype}")
+        elif a.tobytes() != b.tobytes():
+            out.append(f"{name}: bytes differ (max |d| "
+                       f"{np.nanmax(np.abs(a - b)):.3e})")
+    return out
+
+
+def _rel_mismatches(x, y, rel):
+    """Leaves of ``x`` farther than ``rel`` of ``y``'s peak; same coverage
+    as ``_bitwise_mismatches`` (every leaf, halos included).  NaN and +-inf
+    must sit in the same cells (same sign) on both sides; the error and
+    the peak are taken over the finite cells; a leaf whose finite
+    reference peak is zero must be exactly equal there."""
+    if jax.tree_util.tree_structure(x) != jax.tree_util.tree_structure(y):
+        return ["tree structure differs"]
+    out = []
+    for (path, a), b in zip(jax.tree_util.tree_flatten_with_path(x)[0],
+                            jax.tree_util.tree_leaves(y)):
+        a, b = np.asarray(a), np.asarray(b)
+        name = jax.tree_util.keystr(path)
+        if a.shape != b.shape or a.dtype != b.dtype:
+            out.append(f"{name}: shape/dtype"); continue
+        if a.dtype.kind not in "fc":
+            if not np.array_equal(a, b):
+                out.append(f"{name}: non-float leaf differs")
+            continue
+        if not (np.array_equal(np.isnan(a), np.isnan(b))
+                and np.array_equal(np.isposinf(a), np.isposinf(b))
+                and np.array_equal(np.isneginf(a), np.isneginf(b))):
+            out.append(f"{name}: non-finite masks differ"); continue
+        fin = np.isfinite(b)
+        d = float(np.abs(a[fin] - b[fin]).max(initial=0.0))
+        pk = float(np.abs(b[fin]).max(initial=0.0))
+        if (d != 0.0) if pk == 0.0 else (d > rel * pk):
+            out.append(f"{name}: max |d| {d:.3e} of peak {pk:.3e}")
+    return out
+
+
+class _RestartProbe:
+    """Test-local probes (pass-through, change nothing).  At every
+    ``save_checkpoint`` call, BEFORE serialisation, the RAW live state: the
+    native bundle as the model holds it (window-stacked on the window
+    layout) and the driver's column T / tracers, host copies -- none of it
+    through the writer's ``to_bundle`` / ``to_flat``.  At the ENTRY of the
+    column steps numbered in ``counts`` (per model) the raw state the
+    driver hands in, i.e. the state after the driver FINISHED the previous
+    iteration (post-step edits included).  Every beta the FV3 model
+    constructor resolves.  Every driver / model seen is kept alive so
+    ``id`` keys cannot be reused."""
+
+    def __init__(self, mp, counts):
+        import legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics as fdyn
+        from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import (
+            FV3DuoColumnModel)
+        from legoesm.driver.model_driver import ModelDriver
+        self.saves, self.steps, self._n, self._keep = {}, {}, {}, []
+        self.betas = []
+        o_beta = fdyn.resolve_pgrad_beta
+
+        def beta(config):
+            b = o_beta(config)
+            self.betas.append(b)
+            return b
+        mp.setattr(fdyn, "resolve_pgrad_beta", beta)
+        self.counts = set(counts)
+        probe, o_save, o_step = self, ModelDriver.save_checkpoint, \
+            FV3DuoColumnModel.step
+
+        def save(drv, step, day):
+            m, st = drv.model, drv.state
+            if not isinstance(m, FV3DuoColumnModel):
+                return o_save(drv, step, day)      # not a restart probe
+            probe._keep.append(drv)
+            probe.saves.setdefault(id(drv), []).append(dict(
+                step=int(step), day=float(day), lay=m.window_layout,
+                native=_host_tree(st.native), cols=_column_leaves(st),
+                names=tuple(m.tracer_names)))
+            return o_save(drv, step, day)
+
+        def step(m, state, dt, *a, **k):
+            probe._keep.append(m)
+            n = probe._n[id(m)] = probe._n.get(id(m), 0) + 1
+            if n in probe.counts:
+                probe.steps.setdefault(id(m), {})[n] = (
+                    _owned_faces(m.window_layout, _host_tree(state.native)),
+                    _column_leaves(state))
+            return o_step(m, state, dt, *a, **k)
+        mp.setattr(ModelDriver, "save_checkpoint", save)
+        mp.setattr(FV3DuoColumnModel, "step", step)
+
+
+def _column_leaves(st):
+    """The raw column fields of a column state (host copies), tracers in
+    sorted-key order so an extra or missing entry changes the tree."""
+    return {"u": np.array(st.u.data, copy=True),
+            "v": np.array(st.v.data, copy=True),
+            "T": np.array(st.T.data, copy=True),
+            "p_s": np.array(st.p_s.data, copy=True),
+            "tracers": {nm: np.array(st.tracers[nm].data, copy=True)
+                        for nm in sorted(st.tracers)}}
+
+
+def _owned_faces(lay, tree):
+    """Window-stacked native bundle -> six faces by the layout primitive
+    alone (``scatter_owned``: each face cell from its owner window);
+    identity copy on the face layouts (``lay`` None)."""
+    from legoesm.grids.fv3_duo_windows import horizontal_axes, scatter_owned
+
+    def own(a):
+        if (lay is not None and hasattr(a, "ndim")
+                and horizontal_axes(lay, a.shape, lay.nb) is not None):
+            return scatter_owned(lay, np.asarray(a), np)
+        return np.array(a, copy=True)
+    return jax.tree_util.tree_map(own, tree)
+
+
+def _view_mismatches(faces, cols, names, n=DN, ng=3):
+    """The column fields as a VIEW of a six-face bundle: ``T`` and every
+    tracer must be the bundle's compute window, bitwise (a driver edit not
+    yet written back into the native bundle would show here)."""
+    ci = slice(ng, ng + n)
+    sh = lambda a: a[:, ci, ci].reshape((6 * n * n,) + a.shape[3:])  # noqa: E731
+    got = [sh(np.asarray(faces["state"]["pt"]))] + [
+        sh(np.asarray(faces["q"][i])) for i in range(len(names))]
+    want = [cols["T"]] + [cols["tracers"][nm] for nm in names]
+    assert sorted(cols["tracers"]) == sorted(names)
+    return _bitwise_mismatches(got, want)
+
+
+@pytest.fixture(scope="module")
+def restart_window_run(tmp_path_factory):
+    """The uninterrupted 2-day window run (Kessler, checkpoint each day),
+    shared by the restart tests, with the restart probe installed for the
+    rest of the module."""
+    with pytest.MonkeyPatch.context() as mp:
+        root = tmp_path_factory.mktemp("restart")
+        # counts: the state after the first resumed iteration enters the
+        # window run's step N+2 (N = steps per day, 288 at the CFL dt of
+        # 300 s) and a resumed run's step 2; recorded for every model,
+        # read selectively below
+        probe = _RestartProbe(mp, counts=(2, 290))
+        a = _driver(root / "a", windows=True, days=2, checkpoint_days=1,
+                    microphysics="kessler")
+        mid = root / "a" / "checkpoint_day_0001.npz"
+        assert mid.is_file()
+        with np.load(mid) as d:
+            assert str(d["_schema"]) == "fv3duo_ckpt_v1"
+            assert d["state_pt"].shape[0] == 6    # six faces, not windows
+            file_names = tuple(str(n) for n in d["fv3duo_tracer_names"])
+        yield dict(root=root, probe=probe, a=a, mid=mid,
+                   file_names=file_names, final=_driver_faces(a))
+
+
+def _resume(root, name, *, windows, ckpt=None, seed=None, step=None,
+            day=None, **over):
+    """A 1-day continuation (checkpointing at its end): from ``ckpt``
+    through the loader, or seeded with the host bundle ``seed`` at the
+    given (step, day), bypassing the loader."""
     from legoesm.driver.model_driver import ModelDriver
+    d = root / name
+    d.mkdir()
+    drv = ModelDriver(_driver_cfg(d, windows=windows, days=1,
+                                  checkpoint_days=1, microphysics="kessler",
+                                  **over), output_dir=d)
+    drv.setup()
+    if ckpt is not None:
+        loaded = drv.load_checkpoint(ckpt)
+    else:
+        drv.state = drv.model.from_bundle(_host_tree(seed))
+        loaded = (step, day)
+    return drv, loaded
+
+
+def test_driver_column_lane_restart_on_windows_is_bitwise(
+        restart_window_run):
+    """G3, same layout: a checkpoint written on the window layout (six host
+    faces) resumes on the window layout BITWISE with the uninterrupted run
+    (the SAME jitted programs from the same faces)."""
+    r = restart_window_run
+    b, (step, day) = _resume(r["root"], "b_win", windows=True, ckpt=r["mid"])
+    assert (step, day) == (int(round(86400.0 / b.config.dycore.dt)), 1.0)
+    assert b.run(start_step=step, start_day=day) == "COMPLETED"
+    assert _bitwise_mismatches(_driver_faces(b), r["final"]) == []
+
+
+def test_driver_column_lane_restart_on_one_device(restart_window_run):
+    """G3 across layouts on the production deck (vote D): window
+    checkpoint -> one device.  (1) the loaded state IS the live day-1
+    window state, bitwise, with names / order / clock checked against
+    independently known values; (2) the first resumed step is the window
+    run's step within 1e-12 on every leaf; (3) the resumed day is BITWISE a
+    one-device continuation seeded from the live snapshot WITHOUT the
+    loader, and that comparison catches a planted tracer-slot swap and a
+    one-step clock error; (4) day 2 vs the window run is a smoke bound."""
+    r = restart_window_run
+    a, probe = r["a"], r["probe"]
+    n_beta = len(probe.betas)
+    assert n_beta >= 1 and set(probe.betas) == {0.4}   # production deck
+    dt = float(a.config.dycore.dt)
+    n_day = int(round(86400.0 / dt))
+    assert n_day * dt == 86400.0, dt
+    assert n_day == 288      # the probe's capture counts (2, 290) assume it
+    # -- the live day-1 window state (taken before serialisation) --------
+    saves_a = probe.saves[id(a)]
+    assert [(v["step"], v["day"]) for v in saves_a] == [(n_day, 1.0),
+                                                        (2 * n_day, 2.0)]
+    assert saves_a[0]["lay"] is a.model.window_layout is not None
+    names = saves_a[0]["names"]
+    assert names == tuple(a.model.tracer_names) == r["file_names"]
+    # the raw native bundle, projected to faces by the layout primitive
+    # alone; the live columns must be its view (no pending driver edit), so
+    # the native bundle IS the whole restart state on this deck
+    snap = _owned_faces(saves_a[0]["lay"], saves_a[0]["native"])
+    assert len(snap["q"]) == len(names) == 3            # q_v, q_c, q_r
+    assert _view_mismatches(snap, saves_a[0]["cols"], names) == []
+    # -- (1) checkpoint round trip, bitwise -------------------------------
+    b, (step, day) = _resume(r["root"], "b_one", windows=False,
+                             ckpt=r["mid"])
+    assert b.model.window_layout is None
+    assert (step, day) == (n_day, 1.0)
+    assert tuple(b.model.tracer_names) == names
+    # the RAW loaded state: the native bundle and every column field
+    # (tracer KEY SET included: _column_leaves keys by the raw mapping)
+    assert _bitwise_mismatches(_host_tree(b.state.native), snap) == []
+    assert _bitwise_mismatches(_column_leaves(b.state),
+                               saves_a[0]["cols"]) == []
+    assert b.run(start_step=step, start_day=day) == "COMPLETED"
+    # -- (2) the first resumed iteration vs the window run's iteration N+1
+    # (each the state the driver hands to the NEXT step: post-step edits in)
+    first_b = probe.steps[id(b.model)][2]
+    first_a = probe.steps[id(a.model)][n_day + 2]
+    assert _rel_mismatches(first_b, first_a, 1e-12) == []   # native+cols
+    # the active cells are finite (the column fields, and the compute
+    # window of every native state leaf): matching non-finite values are
+    # tolerated only in the native bundle's padding
+    ci = slice(3, 3 + DN)
+    assert all(np.isfinite(x).all()
+               for x in jax.tree_util.tree_leaves((first_b[1], first_a[1])))
+    assert all(np.isfinite(np.asarray(f["state"][k])[:, ci, ci]).all()
+               for f in (first_b[0], first_a[0]) for k in f["state"])
+    # -- (3) the resumed day vs a loader-free continuation, bitwise ---------
+    # the end state is the one run() returns (after every post-step edit);
+    # the clock is the stamp of the run's own end-of-day save
+    end_b = ((probe.saves[id(b)][-1]["step"], probe.saves[id(b)][-1]["day"]),
+             (_host_tree(b.state.native), _column_leaves(b.state)))
+    assert end_b[0] == (2 * n_day, 2.0)
+
+    def continuation(name, seed, step0, day0):
+        c, _ = _resume(r["root"], name, windows=False, seed=seed,
+                       step=step0, day=day0)
+        assert c.run(start_step=step0, start_day=day0) == "COMPLETED"
+        last = probe.saves[id(c)][-1]
+        return ((last["step"], last["day"]),
+                (_host_tree(c.state.native), _column_leaves(c.state)))
+
+    def compare(end):
+        out = [] if end[0] == end_b[0] else [f"clock {end[0]} != {end_b[0]}"]
+        return out + _bitwise_mismatches(end[1], end_b[1])
+
+    assert compare(continuation("c_seed", snap, n_day, 1.0)) == []
+    # negative controls: the comparison must catch a restart defect
+    swapped = {**snap, "q": [snap["q"][0], snap["q"][2], snap["q"][1]]}
+    bad_slot = compare(continuation("c_slot", swapped, n_day, 1.0))
+    assert any(m.startswith("[0]['q']") for m in bad_slot), bad_slot
+    bad_clock = compare(continuation("c_clock", snap, n_day - 1,
+                                     1.0 - dt / 86400.0))
+    assert any(m.startswith("clock") for m in bad_clock), bad_clock
+    # every model built here (b + three continuations) resolved beta 0.4
+    assert len(probe.betas) >= n_beta + 4 and set(probe.betas) == {0.4}
+    # -- (4) day 2 vs the uninterrupted window run: SMOKE bound only -------
+    # (the hord6 limiter flip above makes 6.7e-8 a property of this deck's
+    # trajectory, not of the restart; no general ceiling follows from it)
+    _assert_driver_faces_close(_driver_faces(b), r["final"],
+                               "restart on one device, day 2 (smoke)",
+                               rel=1e-5)
+
+
+def test_driver_column_lane_restart_on_one_device_beta0_gate(
+        tmp_path, monkeypatch):
+    """The original day-2 cross-layout gate (1e-8; MEASURED 5.2e-10 before
+    beta, 2.5e-12 after the fixer's per-column deficit) on a deck PINNED
+    to beta=0, so the trajectory regression check survives the production
+    default's limiter-sensitive trajectory."""
+    import legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics as fdyn
+    calls = []
+
+    def beta0(config):
+        calls.append(config)
+        return 0.0
+    monkeypatch.setattr(fdyn, "resolve_pgrad_beta", beta0)
     a = _driver(tmp_path / "a", windows=True, days=2, checkpoint_days=1,
                 microphysics="kessler")
-    mid = tmp_path / "a" / "checkpoint_day_0001.npz"
-    assert mid.is_file()
-    with np.load(mid) as d:
-        assert str(d["_schema"]) == "fv3duo_ckpt_v1"
-        assert d["state_pt"].shape[0] == 6        # six faces, not windows
-        assert "fv3duo_tracer_names" in d.files
-    b_dir = tmp_path / "b"
-    b_dir.mkdir()
-    b = ModelDriver(_driver_cfg(b_dir, windows=resume_windows, days=1,
-                                microphysics="kessler"), output_dir=b_dir)
-    b.setup()
-    step, day = b.load_checkpoint(mid)
-    assert day == pytest.approx(1.0)
+    assert calls, "beta pin never consulted: the deck is not beta=0"
+    b, (step, day) = _resume(tmp_path, "b", windows=False,
+                             ckpt=tmp_path / "a" / "checkpoint_day_0001.npz")
+    assert (step, day) == (int(round(86400.0 / b.config.dycore.dt)), 1.0)
     assert b.run(start_step=step, start_day=day) == "COMPLETED"
-    # same layout: the SAME jitted programs resume from the six host faces
-    # -> BITWISE with the uninterrupted run (the layout-free file claim);
-    # one device: the layouts' own 1e-10 difference at day 1 grows through
-    # a day of dynamics (MEASURED 5.2e-10 of peak on u) -- bounded, not tight
+    assert len(calls) >= 2       # both models built under the pin
     _assert_driver_faces_close(_driver_faces(b), _driver_faces(a),
-                               f"restart resume_windows={resume_windows}",
-                               rel=0.0 if resume_windows else 1e-8)
+                               "restart on one device, beta=0 deck",
+                               rel=1e-8)
 
 
 def test_driver_terrain_rewrap_keeps_the_layout_and_the_knobs(tmp_path):
