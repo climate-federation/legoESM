@@ -577,6 +577,12 @@ class OutputConfig(NamedTuple):
     max_wallclock_seconds: float = 0.0
     restart_buffer_seconds: float = 600.0
     evaluation: EvaluationConfig = EvaluationConfig()
+    # FV3 duo column lane only: window means of the low-level momentum
+    # budget terms (dynamics before/after the remap, applied physics, the
+    # per-process physics rows, hydrostatic omega) written with every
+    # checkpoint as momdiag_day_NNNN.npz.  Default OFF = the same programs.
+    # Appended LAST so no positional OutputConfig argument moves.
+    momentum_budget_diag: bool = False
 
 
 # Single source of truth for the valid column-physics scheme literals — consumed
@@ -2784,6 +2790,18 @@ class ExperimentConfig(NamedTuple):
                 "silently ignore it.")
         if d.dt <= 0:
             errors.append(f"dycore.dt must be > 0, got {d.dt}")
+        if self.output.momentum_budget_diag and not (
+                d.discretization == "fv3_duo" and d.column_lane):
+            errors.append(
+                "output.momentum_budget_diag is published only by the "
+                "fv3_duo column lane (dycore.column_lane); got "
+                f"discretization={d.discretization!r}, column_lane="
+                f"{d.column_lane!r}")
+        if self.output.momentum_budget_diag and self.output.checkpoint_days <= 0:
+            errors.append(
+                "output.momentum_budget_diag writes its files with the "
+                "checkpoints; output.checkpoint_days must be > 0, got "
+                f"{self.output.checkpoint_days}")
         if d.fv3_duo_windows is not None:
             if d.discretization != "fv3_duo":
                 errors.append(
@@ -5926,6 +5944,8 @@ class ExperimentConfig(NamedTuple):
             budget_ledger=getattr(amip_cfg, 'budget_ledger', False),
             budget_ledger_sigma_band=getattr(
                 amip_cfg, 'budget_ledger_sigma_band', None),
+            momentum_budget_diag=getattr(amip_cfg, 'momentum_budget_diag',
+                                         False),
         )
         return ExperimentConfig(
             grid=grid,

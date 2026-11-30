@@ -614,12 +614,14 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      d4_bg=config.dycore.fv3_duo_d4_bg,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
-                     sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top))
+                     sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
+                     omega_diag=config.output.momentum_budget_diag))
     return FV3DuoColumnModel(
         dyn, tracer_names=registry.names,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
-        energy_fixer=config.dycore.energy_fixer)
+        energy_fixer=config.dycore.energy_fixer,
+        momentum_budget_diag=config.output.momentum_budget_diag)
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):

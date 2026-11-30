@@ -152,6 +152,11 @@ class FV3DuoConfig(NamedTuple):
     sponge_del2_top_layers: int = 2
     sponge_del2_top_factor: float = 8.0
     sponge_d2_top: float = 0.0016
+    #: DIAGNOSTIC (default False = the certified program): fill ``omga``
+    #: with the hydrostatic Lagrangian omega before the remap and keep the
+    #: pre-remap D-grid winds as ``last_pre_remap`` (``fv_dynamics_step``
+    #: ``omega_diag``).  Prognostic fields are unchanged.
+    omega_diag: bool = False
 
 
 def duo_sw_deck(*, nord: int, d4_bg: float, sponge_del2_top_layers: int = 0,
@@ -449,8 +454,11 @@ class FV3DuoDynamicsModel:
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
-            fill=config.fill,
+            fill=config.fill, omega_diag=config.omega_diag,
         )
+        #: the D-grid ``u``/``v`` the last step handed its remap
+        #: (``omega_diag`` only; None otherwise)
+        self.last_pre_remap = None
         self.step_face_batched = bool(step_face_batched)
 
     @property
@@ -532,6 +540,7 @@ class FV3DuoDynamicsModel:
         # instruments (the rank ladder prints it per rank: under
         # jax.distributed it must be identical on every process)
         self.last_nsplt = np.asarray(out["nsplt"])
+        self.last_pre_remap = out.get("pre_remap")
         if out["pt_units"] != "K":
             # unreachable while km in {5,10} (> REMAP_MIN_NPZ = 4), but a
             # future km table below 5 would hand back theta_v — fail loudly.

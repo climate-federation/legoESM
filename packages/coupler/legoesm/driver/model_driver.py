@@ -9621,6 +9621,10 @@ class ModelDriver:
                     {"state": _st, "press": _pr, "q": _q, "omga": _om,
                      "nh": _nh})
                 self._fv3_duo_column_restored = True
+                # a restored state starts a fresh budget window: samples of a
+                # discarded tail must not enter the next one
+                if getattr(_col, "momentum_budget_diag", False):
+                    _col.pop_momentum_budget()
             elif self._latlon_column_model() is not None:
                 _llc = self._latlon_column_model()
                 if ("latloncol_schema" in d.files
@@ -12933,6 +12937,32 @@ class ModelDriver:
         self.tracers = {nm: f.data for nm, f in (self.state.tracers or {}).items()}
         self._state_template = self.state
 
+    def _write_momentum_budget(self, day, step) -> None:
+        """``momdiag_day_NNNN.npz``: the duo column model's momentum-budget
+        window means since the last checkpoint (``--momentum-budget-diag``;
+        no-op otherwise).  ``n_steps`` is in the file: a window shortened
+        by a restart is written as such, never padded.  ``dpdt_lagrangian`` is the
+        Lagrangian-surface pressure tendency (V.grad(p) not included), not
+        the full omega.  A window ending off a whole day (a fractional final
+        checkpoint) is named by its absolute step so it never overwrites
+        another window."""
+        pop = getattr(self.model, "pop_momentum_budget", None)
+        if pop is None or not getattr(self.model, "momentum_budget_diag", False):
+            return
+        out = pop()
+        if out is None:
+            return
+        from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+        tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
+               else f"{int(day):04d}_step{int(step)}")
+        path = self._output_dir / f"momdiag_day_{tag}.npz"
+        np.savez(path, day=np.float64(day), dt=np.float64(self.config.dycore.dt),
+                 lat=np.asarray(self.model.mesh.latCell),
+                 lon=np.asarray(self.model.mesh.lonCell),
+                 area=np.asarray(self.model.mesh.areaCell),
+                 processes=np.asarray(LEDGER_PROCESSES), **out)
+        logger.info(f"  Momentum budget: {path.name} ({int(out['n_steps'])} steps)")
+
     def _fv3_duo_column_rewrap(self, grid):
         """Re-wrap the column model on *grid* (same deck, same tracer
         names); the factory's model is discarded.  The state the driver
@@ -12956,7 +12986,8 @@ class ModelDriver:
             tracer_names=old.tracer_names,
             conservative_tracer_clamp=old.conservative_tracer_clamp,
             energy_consistent_moisture_clip=old.energy_consistent_moisture_clip,
-            energy_fixer=old.energy_fixer)
+            energy_fixer=old.energy_fixer,
+            momentum_budget_diag=old.momentum_budget_diag)
         # a rebuild changes terrain only: the geometry every setup-time
         # regrid was placed on must be unchanged (asserted, not assumed)
         for k in ("latCell", "lonCell", "areaCell"):
@@ -13572,6 +13603,10 @@ class ModelDriver:
             int(cfg.output.checkpoint_days * 86400.0 / DT)
             if cfg.output.checkpoint_days > 0 else 0
         )
+        if cfg.output.momentum_budget_diag and CHECKPOINT_INTERVAL < 1:
+            raise ValueError(
+                f"momentum_budget_diag: checkpoint_days={cfg.output.checkpoint_days} "
+                f"is shorter than one timestep (dt={DT} s); no budget would be written")
         START_DAY = start_day if start_day is not None else cfg.start_day
 
         # Whether to feed the CMOR spatial/zonal accumulators at diag cadence.
@@ -14191,7 +14226,10 @@ class ModelDriver:
                                 physics_cadence=_phys_cadence_write,
                                 physics_cadence_steps=PHYS_UPDATE_STEPS,
                                 cld_macmic_num_steps=cfg.cld_macmic_num_steps,
-                                surface_bulk_coeffs=_sfc_bulk_coeffs)
+                                surface_bulk_coeffs=_sfc_bulk_coeffs,
+                                momentum_rows=bool(getattr(
+                                    cfg.output, "momentum_budget_diag",
+                                    False)))
 
         physics_fn = _build_physics(phys_cfg)
         if _hold_phys:
@@ -17867,6 +17905,9 @@ class ModelDriver:
                 _ckpt_day = START_DAY + (step + 1) * DT / 86400.0
                 _ckpt = getattr(self, "_checkpoint_callback", None) or self.save_checkpoint
                 _ckpt(start_step + step + 1, _ckpt_day)
+                # after the restart file: a failing diagnostic write never
+                # costs the checkpoint
+                self._write_momentum_budget(_ckpt_day, start_step + step + 1)
                 # Wallclock-aware clean exit for long HPC dependency chains --
                 # only on a physics-window boundary (see the restart guard).
                 if (start_step + step + 1) % PHYS_UPDATE_STEPS == 0:
@@ -17942,6 +17983,7 @@ class ModelDriver:
                 (getattr(self, "_checkpoint_callback", None)
                  or self.save_checkpoint)(start_step + n_steps_total,
                                           _final_day)
+                self._write_momentum_budget(_final_day, start_step + n_steps_total)
 
         elapsed = time.time() - t_start
         logger.info(f"MPAS run {run_status} in {elapsed:.1f}s")
