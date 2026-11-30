@@ -84,3 +84,43 @@ def test_cube_tracer_constant_preserving_flag() -> None:
         ["--cube-tracer-constant-preserving"]).cube_tracer_constant_preserving is True
     assert parser.parse_args(
         ["--no-cube-tracer-constant-preserving"]).cube_tracer_constant_preserving is False
+
+
+def test_coriolis_energy_conserving_flags_parse() -> None:
+    """None keeps the config default; each flag selects its value."""
+    parser = _parser()
+    a = parser.parse_args([])
+    assert a.coriolis_baroclinic_operator is None and a.coriolis_energy_conserving is None
+    a = parser.parse_args(["--coriolis-baroclinic-operator", "energy_conserving",
+                           "--coriolis-energy-conserving"])
+    assert a.coriolis_baroclinic_operator == "energy_conserving"
+    assert a.coriolis_energy_conserving is True
+    a = parser.parse_args(["--coriolis-baroclinic-operator", "four_point",
+                           "--no-coriolis-energy-conserving"])
+    assert a.coriolis_baroclinic_operator == "four_point"
+    assert a.coriolis_energy_conserving is False
+
+
+def test_coriolis_energy_conserving_flags_reach_both_builders() -> None:
+    """Both the tripole and lat-lon builder calls pass the two flags, and each
+    builder puts them in its config override map."""
+    import ast
+    import inspect
+    src = _SCRIPT.read_text()
+    tree = ast.parse(src)
+    wanted = {"coriolis_baroclinic_operator", "coriolis_energy_conserving"}
+    for builder in ("build_tripole", "build_latlon_bathy"):
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", None) == builder]
+        assert calls, builder
+        for c in calls:
+            kw = {k.arg: ast.unparse(k.value) for k in c.keywords}
+            for w in wanted:
+                assert kw.get(w) == f"args.{w}", (builder, w)
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == builder)
+        body = ast.unparse(fn)
+        params = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
+        for w in wanted:
+            assert w in params, (builder, w)
+            assert f"('{w}', {w})" in body, (builder, w)
