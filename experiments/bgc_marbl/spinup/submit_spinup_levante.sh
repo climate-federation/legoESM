@@ -12,7 +12,12 @@
 #
 # Coupled run: 32-tracer MARBL on the legoESM ocean (November 2026 core), eORCA1 tripole with sea
 # ice.  The physics card and the input paths are those of the earlier chain on Levante
-# (/work/bb1596/b384036/diffESM/runs/step3c/env.sh), flag for flag; only the code is this branch.
+# (/work/bb1596/b384036/diffESM/runs/step3c/env.sh), flag for flag, plus ONE option that the
+# November 2026 core requires and the 10 November code did not:
+#   --barotropic-slow-forcing-depth-evaluation min_rule_live
+# (an RK3 momentum card must now state it; min_rule_live is the method the model used before the
+# option existed and the one the developers' production card
+# scripts/cluster/omip_nemo/orca1_faithful_card.sbatch sets).
 #
 # A self-extending chain: each link advances DAYS_PER_LINK model days, saves a restart with its BGC
 # sidecar (restart_linkNNNN.npz and restart_linkNNNN.bgc.npz, kept: one full 32-tracer state per
@@ -50,6 +55,7 @@ DT=${DT:-150}
 BGC_EVERY=${BGC_EVERY:-4}
 PCO2=${PCO2:-284.0}
 DIAG_DAYS=${DIAG_DAYS:-5}             # cadence of the printed physics and BGC diagnostics
+EXTRA_FLAGS=${EXTRA_FLAGS:-}           # further driver options, appended to the card (later options win)
 
 IN="$NEMOIN/orca1_inputs/data_repository"
 for f in "$ROOT/scripts/run/run_omip_core2.py" "$PY" "$MESH" "$WOA_T" "$WOA_S" "$BGC_INIT/bgc_init.npz" \
@@ -115,6 +121,7 @@ $PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py \
   --C-smag-lap 3.0 --smag-cfl-safety 0.125 \
   --ew-cyclic-overlap --nemo-vertical --partial-cell --pgf-scheme smc03 \
   --adaptive-implicit-vertadv --momentum-rk3 --geothermal --runoff \
+  --barotropic-slow-forcing-depth-evaluation min_rule_live \
   --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 \
   --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
   --runoff-depth-nemo-ini --river-mouth-restoring-gate \
@@ -134,6 +141,7 @@ $PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py \
   --bgc-every "$BGC_EVERY" --bgc-diag-every-days "$DIAG_DAYS" \
   --days "$UNTIL" --diag-every-days "$DIAG_DAYS" --snapshot-every-days 10 \
   --restart-save "$THIS" --restart-every-days 10 ${RESTART[@]+"${RESTART[@]}"} \
+  $EXTRA_FLAGS \
   --output "$OUT/output"
 rc=$?
 echo "run exit code $rc; $(date)"
