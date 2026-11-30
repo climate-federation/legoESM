@@ -116,3 +116,45 @@ def test_gradient_3d_matches_2d_per_level():
         gx, gy = cgrid_gradient_2d(f[..., k], cd)
         np.testing.assert_array_equal(np.asarray(gx3[..., k]), np.asarray(gx))
         np.testing.assert_array_equal(np.asarray(gy3[..., k]), np.asarray(gy))
+
+
+def _seam_land_setup(duogrid):
+    """Strip crossing face-0 seams plus a land cell in a cube corner."""
+    grid, z, st, face0, i, strip = _setup(duogrid=duogrid)
+    j = jnp.arange(N)[None, None, :] * jnp.ones((6, N, N), int)
+    corner = (jnp.arange(6)[:, None, None] == 2) & (i == 0) & (j == 0)
+    mask = jnp.where(strip | corner, 0.0, 1.0)
+    st = st._replace(land_mask=st.land_mask.replace(data=mask))
+    return grid, z, st, face0, i, j
+
+
+@pytest.mark.parametrize("duogrid", [False, True])
+def test_uniform_tracer_next_to_seam_land_has_no_diffusion(duogrid):
+    grid, z, st, *_ = _seam_land_setup(duogrid)
+    wet = st.land_mask.data[..., None]
+    d = _tend(grid, z, st, 35.0 * wet * jnp.ones_like(st.S.data, dtype=jnp.float64), True)
+    assert float(jnp.max(jnp.abs(d * wet))) <= 1e-22
+
+
+def test_diffusion_crosses_wet_seam():
+    grid, z, st, face0, i, j = _seam_land_setup(True)
+    wet = st.land_mask.data[..., None]
+    base = 35.0 * wet * jnp.ones_like(st.S.data, dtype=jnp.float64)
+    pert = base + jnp.where(face0 & (i == 0) & (j == 3), 1.0, 0.0)[..., None]
+    resp = (_tend(grid, z, st, pert, True) - _tend(grid, z, st, base, True))[..., 0]
+    other = jnp.where(jnp.arange(6)[:, None, None] != 0, resp, 0.0)
+    assert float(jnp.max(other)) > 0.0
+    assert float(jnp.min(other)) >= 0.0
+
+
+def test_corner_land_cell_gets_no_flux_and_content_conserved():
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    grid, z, st, *_ = _seam_land_setup(True)
+    wet = st.land_mask.data[..., None]
+    S = (35.0 + jnp.asarray(np.random.default_rng(0).standard_normal(st.S.data.shape))) * wet
+    d = _tend(grid, z, st, S, True)
+    assert float(jnp.max(jnp.abs(d[2, 0, 0]))) == 0.0
+    h = compute_layer_thickness(st.eta.data, st.H_bathy.data, z)
+    A = jnp.asarray(grid.area, jnp.float64)[..., None] * wet
+    assert abs(float(jnp.sum(A * h * d))) <= 1e-12 * float(jnp.sum(A * h * jnp.abs(d)))
