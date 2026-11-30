@@ -495,7 +495,10 @@ class OceanConfig(NamedTuple):
     # Laplacian with land/seafloor faces closed (no flux), so basins split by a
     # one-cell land strip do not exchange tracer (the A-grid centred Laplacian
     # reads two cells away: 2.0e-10 psu/s across the strip per psu on C8 at
-    # K_h=1e3) and diffusion conserves h-weighted content.  False = old operator.
+    # K_h=1e3) and diffusion conserves h-weighted content (round-off on duogrid;
+    # the plain cube keeps its seam imbalance).  Subcycled to a static, monotone
+    # substep count from K_h, dt and the grid, so it is stable at any K_h*dt.
+    # False = old operator.
     tracer_diffusion_no_flux_coast: bool = True
 
 

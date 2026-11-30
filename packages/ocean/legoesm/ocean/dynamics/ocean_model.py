@@ -345,7 +345,8 @@ class OceanModel:
             dt=dt,
         )
 
-    @partial(jax.jit, static_argnums=(0,))
+    # dt is static: the no-flux tracer diffusion derives its substep count from it.
+    @partial(jax.jit, static_argnums=(0, 2))
     def step(self, state: OceanState, dt: float,
              surface_forcing=None) -> OceanState:
         """Advance one time step using split-explicit stepping.

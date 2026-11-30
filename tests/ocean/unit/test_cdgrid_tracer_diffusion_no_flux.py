@@ -175,3 +175,24 @@ def test_strip_ending_at_seam_does_not_leak_and_is_monotone(duogrid):
         hit = [(f, a, b) for f in range(1, 6) for a in range(N) for b in range(N)
                if float(r[f, a, b]) != 0.0]
         assert len(hit) == 1, hit  # only the face-adjacent cell across the seam
+
+
+def test_subcycled_diffusion_is_monotone_at_large_k_dt():
+    """At K_h*dt far beyond the single-step bound the subcycled step stays inside
+    the initial range (each substep is an M-matrix update)."""
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
+    from legoesm.ocean.dynamics.ocean_pe_cdgrid import (
+        _no_flux_tracer_diffusion, no_flux_diffusion_substeps)
+
+    cd = create_cubed_sphere_cdgrid(create_cubed_sphere(N))
+    K, dt = 5e8, 3600.0
+    assert no_flux_diffusion_substeps(cd, K, dt) > 1
+    h = jnp.ones((6, N, N, 2)) * jnp.array([50.0, 950.0])
+    q0 = jnp.asarray(np.random.default_rng(2).standard_normal((6, N, N, 4)))
+    one = _no_flux_tracer_diffusion(q0, h, jnp.ones_like(h), 2, K, None, cd)
+    assert float(jnp.max(jnp.abs(q0 + dt * one))) > 10.0 * float(jnp.max(jnp.abs(q0)))  # unsubcycled blows up
+    q = q0
+    for _ in range(30):
+        q = q + dt * _no_flux_tracer_diffusion(q, h, jnp.ones_like(h), 2, K, dt, cd)
+    assert float(jnp.max(q)) <= float(jnp.max(q0)) and float(jnp.min(q)) >= float(jnp.min(q0))

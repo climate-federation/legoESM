@@ -36,10 +36,8 @@ from legoesm.core.operators_cdgrid import (
     cgrid_mass_flux_divergence,
     cgrid_tracer_advection_fct,
     cgrid_wet_face_masks,
-    cgrid_interp_cc_to_faces_local,
     cgrid_gradient_2d,
     cgrid_flux_divergence_sync,
-    pad_halo_auto,
     cgrid_corner_min,
     arakawa_lamb_gradient,
     interp_center_to_corner,
@@ -107,6 +105,56 @@ def _fill_inactive_per_level(
     out = jax.vmap(fill_land_cells, in_axes=(0, 0, None))(fld, wet, grid)
     return jnp.moveaxis(out, 0, -1)
 
+
+
+def no_flux_diffusion_substeps(cdgrid, K_h: float, dt: float) -> int:
+    """Static substep count keeping each explicit substep of the no-flux
+    diffusion monotone: dt_s * K * max_i sum_f (h_f/h_i) len_f/(dxc_f area_i) <= 1
+    with the harmonic face thickness (h_f/h_i <= 2).  A loop count, never config."""
+    import math
+    import numpy as np
+    lx = np.asarray(cdgrid.dy_edge_x) * np.asarray(cdgrid.rdxc)
+    ly = np.asarray(cdgrid.dx_edge_y) * np.asarray(cdgrid.rdyc)
+    s = (lx[:, :-1] + lx[:, 1:] + ly[:, :, :-1] + ly[:, :, 1:]) / np.asarray(cdgrid.base.area)
+    return max(1, math.ceil(float(dt) * float(K_h) * 2.0 * float(s.max())))
+
+
+def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, cdgrid):
+    """Horizontal tracer diffusion tendency, no flux through dry faces.
+
+    Two-point fluxes between face-adjacent cells, ``div(h_f m_f grad q)/h``:
+    the gradient, the wet face mask and the face thickness all read the true
+    face-adjacent cell (nearest-index seam halo; the interpolated halo reaches
+    cells along the neighbouring panel's edge, leaking 1-4% across a land
+    strip ending at a seam and making some couplings negative, and its
+    Lagrange weights could make h_f negative).  h_f is the harmonic mean, so
+    h_f/h_i <= 2.  Seam fluxes go through the synchronised divergence, so
+    sum(area h L) telescopes to round-off on duogrid (the plain cube keeps the
+    seam imbalance of every cube flux).  With ``dt`` the tendency is the mean
+    of ``no_flux_diffusion_substeps`` forward-Euler substeps, each monotone, so
+    the step is stable at any K_h*dt (C48, K_h=5e6, dt=3600 needs 7).
+    ``q``/``h_k``/``wet`` are ``(6, n, n, nlev*n_tracers)`` / ``(6, n, n, nlev)``.
+    """
+    rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
+    m_u, m_v = cgrid_wet_face_masks(wet, cdgrid, exact_halo=True)
+    hp = pad_halo_4d(h_k)
+    hm = lambda a, b: jnp.where(a + b > 0.0, 2.0 * a * b / jnp.where(a + b > 0.0, a + b, 1.0), 0.0)
+    t_u = rep(hm(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]) * m_u)
+    t_v = rep(hm(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]) * m_v)
+    scale = rep(wet) / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M)
+
+    def lap(x):
+        g_u, g_v = cgrid_gradient_2d(x, cdgrid, exact_halo=True)
+        return K_h * cgrid_flux_divergence_sync(t_u, t_v, g_u, g_v, cdgrid) * scale
+
+    if dt is None:
+        return lap(q)
+    n_sub = no_flux_diffusion_substeps(cdgrid, K_h, dt)
+    if n_sub == 1:
+        return lap(q)
+    dt_s = dt / n_sub
+    q_end = jax.lax.fori_loop(0, n_sub, lambda _, x: x + dt_s * lap(x), q)
+    return (q_end - q) / dt
 
 def _bc_bottom_drag_cdgrid(du_dt, dv_dt, u_a, v_a, h_k, z_coord, config):
     """Bottom drag on the cd-grid cell-centre velocity.
@@ -670,23 +718,9 @@ def ocean_baroclinic_tendencies_cdgrid(
                      if config.tracer_advection_constant_preserving else tracer_flat)
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
-        # C-grid compact thickness-weighted Laplacian div(h_f m_f grad q)/h with
-        # land/seafloor faces closed (m_f = 0): no flux into dry cells.  Seam
-        # faces use a two-point flux with the true face-adjacent cell
-        # (exact_halo): the interpolated seam halo reaches cells along the
-        # neighbouring panel's edge, so a land strip ending at a seam leaked
-        # 1-4% of the direct coupling and some couplings were negative.  Open
-        # faces then read only wet cells, so the raw tracer is used.  Seam fluxes
-        # go through the same synchronised divergence as the mass flux, so
-        # sum(area h L) telescopes to round-off on duogrid.
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
-        rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
-        m_u, m_v = cgrid_wet_face_masks(wet_tr, cdgrid, exact_halo=True)
-        h_u, h_v = cgrid_interp_cc_to_faces_local(pad_halo_auto(h_k, cdgrid))
-        g_u, g_v = cgrid_gradient_2d(tracer_flat, cdgrid, exact_halo=True)
-        lap = cgrid_flux_divergence_sync(rep(h_u * m_u), rep(h_v * m_v), g_u, g_v, cdgrid)
-        horiz_flat = horiz_flat + config.K_h * (
-            lap / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M) * rep(wet_tr))
+        horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
+            tracer_flat, h_k, wet_tr, n_tracers, config.K_h, dt, cdgrid)
     elif config.K_h > 0:
         # Same filled input: the Laplacian otherwise read raw land values too
         # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is
