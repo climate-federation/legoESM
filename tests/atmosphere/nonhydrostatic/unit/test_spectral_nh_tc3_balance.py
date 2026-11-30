@@ -100,7 +100,7 @@ def test_legacy_encoding_state_is_refused():
     model = SpectralCompressibleEulerModel(
         create_gaussian_grid(21, radius=c.R_earth / x), hc, tm,
         SpectralNHConfig(small_earth_factor=x, rotating=False))
-    old = state._replace(rho_prime_hat=state.rho_prime_hat.replace(name="rho_prime_hat"))
+    old = state._replace(jrho_prime_hat=state.jrho_prime_hat.replace(name="rho_prime_hat"))
     with pytest.raises(ValueError, match="J-weighted"):
         model.compute_dry_mass(old)
     with pytest.raises(ValueError, match="J-weighted"):
@@ -108,7 +108,7 @@ def test_legacy_encoding_state_is_refused():
     kgkg = state._replace(tracers_hat=state.tracers_hat.replace(units="kg/kg"))
     with pytest.raises(ValueError):
         model.step(kgkg, 1.0)
-    bad_rho = state._replace(rho_prime_hat=state.rho_prime_hat.replace(units="kg/kg"))
+    bad_rho = state._replace(jrho_prime_hat=state.jrho_prime_hat.replace(units="kg/kg"))
     with pytest.raises(ValueError):
         model.compute_dry_mass(bad_rho)
 

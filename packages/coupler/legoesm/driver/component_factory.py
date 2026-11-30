@@ -560,8 +560,9 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
     # orog only.  Under the analytic baroclinic-wave IC (flat-terrain
     # balanced) a mountain would be placed in the diagnostics and never
     # reach dynamics -- refused rather than silently flat (codex M6 r1).
-    if config.topography != "flat" and config.ic != "era5":
-        refused.append(f"topography={config.topography!r} with ic="
+    if (config.topography != "flat" or config.geography) and config.ic != "era5":
+        refused.append(f"topography={config.topography!r} / geography="
+                       f"{config.geography!r} with ic="
                        f"{config.ic!r} (only ic='era5' carries a dynamics "
                        "terrain on this lane; the file/mountain would be "
                        "diagnostic-only while dynamics stayed flat)")
@@ -617,12 +618,14 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      vtdm4=config.dycore.fv3_duo_vtdm4,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
-                     sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top))
+                     sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
+                     omega_diag=config.output.momentum_budget_diag))
     return FV3DuoColumnModel(
         dyn, tracer_names=registry.names,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
-        energy_fixer=config.dycore.energy_fixer)
+        energy_fixer=config.dycore.energy_fixer,
+        momentum_budget_diag=config.output.momentum_budget_diag)
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):

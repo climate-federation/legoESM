@@ -184,7 +184,7 @@ class FV3DuoConfig(NamedTuple):
     #: (production, AMIP, oracle); only the matrix's cube held_suarez_topo
     #: row turns it on.  The C-grid p_grad_c stays p**kappa either way.
     hydrostatic_logp: bool = False
-    #: FV3 namelist ``beta`` (appended last; USER APPROVED 2026-11-28): the
+    #: FV3 namelist ``beta`` (appended after the original fields; USER APPROVED 2026-11-28): the
     #: hydrostatic D-grid PG off-centering, dyn_core.F90:1528
     #: ``grad1_p_update`` -- each acoustic sub-step's PG is
     #: ``(1-beta)*new + beta*previous`` (beta_d = 0 on ``it == 1``).
@@ -198,6 +198,11 @@ class FV3DuoConfig(NamedTuple):
     #: NH beta > 0 arm is split_p_grad, not ported -- an explicit beta > 0
     #: with hydrostatic=False raises).  ``ORACLE_DAMPING`` pins 0.0.
     beta: float | None = None
+    #: DIAGNOSTIC (default False = the certified program): fill ``omga``
+    #: with the hydrostatic Lagrangian omega before the remap and keep the
+    #: pre-remap D-grid winds as ``last_pre_remap`` (``fv_dynamics_step``
+    #: ``omega_diag``).  Prognostic fields are unchanged.
+    omega_diag: bool = False
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -580,10 +585,13 @@ class FV3DuoDynamicsModel:
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
-            fill=config.fill,
+            fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
         )
+        #: the D-grid ``u``/``v`` the last step handed its remap
+        #: (``omega_diag`` only; None otherwise)
+        self.last_pre_remap = None
         self.step_face_batched = bool(step_face_batched)
 
     @property
@@ -665,6 +673,7 @@ class FV3DuoDynamicsModel:
         # instruments (the rank ladder prints it per rank: under
         # jax.distributed it must be identical on every process)
         self.last_nsplt = np.asarray(out["nsplt"])
+        self.last_pre_remap = out.get("pre_remap")
         if out["pt_units"] != "K":
             # unreachable while km in {5,10} (> REMAP_MIN_NPZ = 4), but a
             # future km table below 5 would hand back theta_v — fail loudly.

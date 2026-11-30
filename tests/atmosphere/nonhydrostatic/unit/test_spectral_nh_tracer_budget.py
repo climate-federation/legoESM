@@ -76,11 +76,11 @@ def test_tc3_uniform_mixing_ratio_stays_uniform():
     g, hc = model.grid, model.height_coord
     q0s = (0.01, 0.002, 0.0005)          # every tracer, distinct values
     # Total rho of the (balanced, rho' != 0) IC; flat, so J = 1.
-    rq = hc.rho_ref + sh_synthesis_3d(g, state.rho_prime_hat.data)
+    rq = hc.rho_ref + sh_synthesis_3d(g, state.jrho_prime_hat.data)
     tr = jnp.stack([sh_analysis_3d(g, q0 * rq) for q0 in q0s], axis=-1)
     state = state._replace(tracers_hat=state.tracers_hat.replace(data=tr))
     end = _run(model, state)
-    rho = hc.rho_ref + sh_synthesis_3d(g, end.rho_prime_hat.data)
+    rho = hc.rho_ref + sh_synthesis_3d(g, end.jrho_prime_hat.data)
     w = sh_synthesis_3d(g, end.w_hat.data)
     assert float(jnp.max(jnp.abs(w))) > 1e-2    # vertical mass flux is live
     # ... and the tracer density itself moved (a frozen tracer cannot pass).
@@ -98,7 +98,7 @@ def test_vertical_transport_takes_the_donor_cell():
     (distinct rho, q, J, and flux patterns), two tracers, distinct dz, so a
     column-, tracer- or level-broadcast mix-up changes the answer."""
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-        _tracer_vertical_transport,
+        _tracer_vertical_flux_divergence,
     )
     rho = np.array([[1.0, 2.0, 4.0], [1.5, 2.5, 3.0]])          # (col, nlev)
     qs = np.stack([np.array([[0.1, 0.2, 0.3], [0.4, 0.15, 0.6]]),
@@ -114,9 +114,12 @@ def test_vertical_transport_takes_the_donor_cell():
     donors = ((1, 1), (0, 2))
     dz = np.array([10.0, 20.0, 40.0])
     J = np.array([2.0, 0.8])
-    out = np.asarray(_tracer_vertical_transport(
+    # The helper returns the J-weighted increment d(J rho q); the updated
+    # rho*q of column c is rq + increment / J.
+    incr = np.asarray(_tracer_vertical_flux_divergence(
         jnp.asarray(rq), jnp.asarray(rho), jnp.asarray(flux),
-        jnp.asarray(dz), jnp.asarray(J)))
+        jnp.asarray(dz)))
+    out = rq + incr / J[:, None, None]
     for c in range(2):
         for t in range(2):
             f1 = flux[c, 1] * qs[c, donors[c][0], t]
@@ -157,7 +160,8 @@ def test_acoustic_mass_flux_reconstructs_rho_increment(semi_implicit):
     th = jnp.asarray(rng.normal(0.0, 0.5, (2, 3, nlev)))
     rho = jnp.asarray(rng.normal(0.0, 1e-3, (2, 3, nlev)))
     fn = _acoustic_substeps_grid_semi_implicit if semi_implicit else _acoustic_substeps_grid
-    _, _, rho_new, mflux = fn(w, th, rho, 0.2, 5, hc, tm, SpectralNHConfig())
+    (_, _, rho_new), mflux = fn(w, th, rho, 0.2, 5, hc, tm, SpectralNHConfig(),
+                                return_mass_flux=True)
     assert float(jnp.max(jnp.abs(mflux))) > 1e-3
     assert float(jnp.max(jnp.abs(rho_new - rho))) > 1e-6   # rho' really moved
     np.testing.assert_allclose(mflux[..., 0], 0.0, atol=0)
@@ -265,7 +269,7 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     for _ in range(5):
         end = model.step(end, 6.0)
     # Non-vacuous: the flow over the terrain really moves mass around.
-    d_jrho = sh_synthesis_3d(g, end.rho_prime_hat.data - state.rho_prime_hat.data)
+    d_jrho = sh_synthesis_3d(g, end.jrho_prime_hat.data - state.jrho_prime_hat.data)
     assert float(jnp.max(jnp.abs(d_jrho))) > 1e-6
     rel = float(model.compute_tracer_mass(end)[0]) / t0 - 1.0
     dry = float(model.compute_dry_mass(end)) / m0 - 1.0
@@ -277,7 +281,7 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     # 8.8e-13.  With the untruncated grid terrain (before) it was 3.8e-3 at
     # t=0, and 1.2e-2 once the state is truncated to the 2/3 band.
     def _q(s):
-        rho = hc.rho_ref + sh_synthesis_3d(g, s.rho_prime_hat.data) / J[..., None]
+        rho = hc.rho_ref + sh_synthesis_3d(g, s.jrho_prime_hat.data) / J[..., None]
         return sh_synthesis_3d(g, s.tracers_hat.data[..., 0]) / J[..., None] / rho
     q_start, q_end = _q(state), _q(end)
     assert float(jnp.max(jnp.abs(q_start / q0 - 1.0))) < 1e-10

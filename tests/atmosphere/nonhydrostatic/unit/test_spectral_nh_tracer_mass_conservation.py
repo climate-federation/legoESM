@@ -3,17 +3,20 @@
 #2641 recorded a tracer-mass leak (+1.883e-7 relative after 20 steps) when
 ``tracers_hat`` carried the mixing ratio q with an advective-form tendency.
 The core now carries the Jacobian-weighted tracer DENSITY J*rho*q in flux
-form (same spectral flux divergence as rho', vertical flux with the
+form (same spectral flux divergence as J*rho', vertical flux with the
 substep-integrated mass flux), so the tracer mass is sum(w dz J*rho*q) and is
 conserved like the dry mass: measured -8.0e-15 relative after 20 steps on the
 case below (T21, 10 levels, 0.2 K theta perturbation, dt 5 s, fp64, flat
 terrain so J = 1).
+Main's paired-mass path held the same fixture at a 1e-12 bar; the bound
+here is the tighter 1e-13 (measured value two orders below it).
 """
 import jax
 
 jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
+import pytest
 
 from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
     SpectralCompressibleEulerModel, SpectralNHConfig, nh_rest_state_spectral)
@@ -23,8 +26,18 @@ from legoesm.grids.vertical import (
     compute_terrain_metric, create_height_coordinate)
 
 
+@pytest.fixture(autouse=True)
+def fp64_policy():
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    previous = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        yield
+    finally:
+        set_policy(previous)
 
-def test_spectral_nh_conserves_dry_and_tracer_mass():
+
+def test_spectral_tracer_mass_conserves_20_steps():
     grid = create_gaussian_grid(n_max=21)
     hc = create_height_coordinate(10, 30000.0)
     tm = compute_terrain_metric(jnp.zeros((grid.n_lat, grid.n_lon)), hc)
@@ -49,7 +62,7 @@ def test_spectral_nh_conserves_dry_and_tracer_mass():
     wgt = grid.weights[:, None, None] * hc.dz[None, None, :]
 
     def masses(st):
-        rho = hc.rho_ref + sh_synthesis_3d(grid, st.rho_prime_hat.data)
+        rho = hc.rho_ref + sh_synthesis_3d(grid, st.jrho_prime_hat.data)
         rq = sh_synthesis_3d(grid, st.tracers_hat.data[..., 0])  # J*rho*q, J = 1
         return float(jnp.sum(wgt * rho)), float(jnp.sum(wgt * rq))
 

@@ -70,7 +70,7 @@ def test_kessler_physics_fn_changes_step(tc3):
     tend = phys(state, model.grid, model.height_coord, model.terrain_metric)
     assert float(jnp.max(jnp.abs(tend.theta_prime_hat.data))) > 0.0
     assert float(jnp.max(jnp.abs(tend.tracers_hat.data))) > 0.0
-    for f in ("vor_hat", "div_hat", "w_hat", "rho_prime_hat", "phis_hat"):
+    for f in ("vor_hat", "div_hat", "w_hat", "jrho_prime_hat", "phis_hat"):
         assert float(jnp.max(jnp.abs(getattr(tend, f).data))) == 0.0
 
     plain = model.step(state, _DT)
@@ -113,7 +113,7 @@ def _terrain_metric(model, hcoord):
 
 
 def test_kessler_adapter_returns_tracer_density_tendency(tc3):
-    """tracers_hat is J*rho*q and rho_prime_hat is J*rho': the adapter must
+    """tracers_hat is J*rho*q and jrho_prime_hat is J*rho': the adapter must
     hand Kessler q = (J rho q)/(J rho) and rho' = (J rho')/J, and return
     J * rho * dq/dt (rho varies 1.2 -> 0.09 kg/m^3 with height, so a missing
     rho is a factor-of-ten error; J != 1 here so a missing J shows too)."""
@@ -129,7 +129,7 @@ def test_kessler_adapter_returns_tracer_density_tendency(tc3):
     tend = _make_kessler_spectral_nh_physics_fn(hcoord, _DT)(
         state, g, model.height_coord, tm)
     theta_p = sh_synthesis_3d(g, state.theta_prime_hat.data)
-    rho_p = sh_synthesis_3d(g, state.rho_prime_hat.data) / J[..., None]
+    rho_p = sh_synthesis_3d(g, state.jrho_prime_hat.data) / J[..., None]
     rho = (hcoord.rho_ref + rho_p)[..., None]
     rq = sh_synthesis_3d(g, state.tracers_hat.data.reshape(n_sh, nlev * n_tr)
                          ).reshape(g.n_lat, g.n_lon, nlev, n_tr) / J[..., None, None]
@@ -141,10 +141,10 @@ def test_kessler_adapter_returns_tracer_density_tendency(tc3):
     np.testing.assert_allclose(np.asarray(tend.tracers_hat.data),
                                np.asarray(expect), rtol=0, atol=1e-18)
     # J-weighted tendency metadata.
-    assert (tend.tracers_hat.units, tend.rho_prime_hat.units) == (
+    assert (tend.tracers_hat.units, tend.jrho_prime_hat.units) == (
         "kg/m^3/s", "kg/m^3/s")
-    assert (tend.tracers_hat.name, tend.rho_prime_hat.name) == (
-        state.tracers_hat.name, state.rho_prime_hat.name)
+    assert (tend.tracers_hat.name, tend.jrho_prime_hat.name) == (
+        state.tracers_hat.name, state.jrho_prime_hat.name)
     assert float(rho.max() / rho.min()) > 5.0
 
 
@@ -167,7 +167,7 @@ def test_mixing_ratio_physics_adapter_converts_legacy_convention(tc3):
     n_sh, nlev, n_tr = state.tracers_hat.data.shape
     # Non-trivial rho' so the q * drho' term and rho != rho_ref matter.
     rho_p_in = 0.01 * hcoord.rho_ref * jnp.cos(g.lon2d)[..., None]
-    state = state._replace(rho_prime_hat=state.rho_prime_hat.replace(
+    state = state._replace(jrho_prime_hat=state.jrho_prime_hat.replace(
         data=sh_analysis_3d(g, J[..., None] * rho_p_in)))
     zs = hcoord.z_full[None, None, :] / 10000.0
     dq_grid = jnp.stack([1e-6 * jnp.sin(g.lon2d)[..., None] * zs
@@ -184,9 +184,9 @@ def test_mixing_ratio_physics_adapter_converts_legacy_convention(tc3):
         tend = tend._replace(
             theta_prime_hat=tend.theta_prime_hat.replace(
                 data=jnp.ones_like(s.theta_prime_hat.data)),
-            rho_prime_hat=Field(
+            jrho_prime_hat=Field(
                 data=sh_analysis_3d(grid, drho_grid), name="rho_prime_hat",
-                dims=s.rho_prime_hat.dims, units="kg/m^3/s"),
+                dims=s.jrho_prime_hat.dims, units="kg/m^3/s"),
             tracers_hat=Field(data=sh_analysis_3d(
                 grid, dq_grid.reshape(g.n_lat, g.n_lon, nlev * n_tr)
             ).reshape(n_sh, nlev, n_tr), name="tracers_hat",
@@ -198,7 +198,7 @@ def test_mixing_ratio_physics_adapter_converts_legacy_convention(tc3):
     assert physics_requires_phys_state(wrapped)
     # A legacy-encoded state is refused, not decoded as J-weighted.
     with pytest.raises(ValueError):
-        wrapped(state._replace(rho_prime_hat=state.rho_prime_hat.replace(
+        wrapped(state._replace(jrho_prime_hat=state.jrho_prime_hat.replace(
             name="rho_prime_hat")), g, hcoord, tm)
     # The spectral NH step threads no PhysicsState: a stateful legacy
     # callback must be refused loudly through the adapter too.
@@ -208,17 +208,17 @@ def test_mixing_ratio_physics_adapter_converts_legacy_convention(tc3):
     assert diag == {"diag": 1}
     # What the legacy function saw: unweighted rho', q in kg/kg.
     theta_p = sh_synthesis_3d(g, state.theta_prime_hat.data)
-    rho_p = sh_synthesis_3d(g, state.rho_prime_hat.data) / J[..., None]
+    rho_p = sh_synthesis_3d(g, state.jrho_prime_hat.data) / J[..., None]
     _, rho = sanitize_theta_rho(hcoord.theta_ref + theta_p, hcoord.rho_ref + rho_p)
     q = (sh_synthesis_3d(g, state.tracers_hat.data.reshape(n_sh, nlev * n_tr)
                          ).reshape(g.n_lat, g.n_lon, nlev, n_tr)
          / J[..., None, None] / rho[..., None])
     v = seen["state"]
     assert v.tracers_hat.units == "kg/kg"
-    assert (v.rho_prime_hat.name, v.tracers_hat.name) == (
+    assert (v.jrho_prime_hat.name, v.tracers_hat.name) == (
         "rho_prime_hat", "tracers_hat")                 # legacy metadata in
     np.testing.assert_allclose(
-        np.asarray(v.rho_prime_hat.data), np.asarray(sh_analysis_3d(g, rho_p)),
+        np.asarray(v.jrho_prime_hat.data), np.asarray(sh_analysis_3d(g, rho_p)),
         rtol=0, atol=1e-18)
     np.testing.assert_allclose(
         np.asarray(v.tracers_hat.data),
@@ -240,13 +240,13 @@ def test_mixing_ratio_physics_adapter_converts_legacy_convention(tc3):
     np.testing.assert_allclose(np.asarray(tend.tracers_hat.data),
                                np.asarray(exp_tr), rtol=0,
                                atol=1e-12 * float(jnp.max(jnp.abs(exp_tr))))
-    np.testing.assert_allclose(np.asarray(tend.rho_prime_hat.data),
+    np.testing.assert_allclose(np.asarray(tend.jrho_prime_hat.data),
                                np.asarray(exp_rho), rtol=0,
                                atol=1e-12 * float(jnp.max(jnp.abs(exp_rho))))
-    assert (tend.tracers_hat.units, tend.rho_prime_hat.units) == (
+    assert (tend.tracers_hat.units, tend.jrho_prime_hat.units) == (
         "kg/m^3/s", "kg/m^3/s")
-    assert (tend.rho_prime_hat.name, tend.tracers_hat.name) == (
-        state.rho_prime_hat.name, state.tracers_hat.name)  # J-weighted out
+    assert (tend.jrho_prime_hat.name, tend.tracers_hat.name) == (
+        state.jrho_prime_hat.name, state.tracers_hat.name)  # J-weighted out
     np.testing.assert_array_equal(np.asarray(tend.theta_prime_hat.data),
                                   np.ones_like(state.theta_prime_hat.data))
     # The q * drho' term is not negligible here (it would hide a dropped term).
@@ -424,7 +424,7 @@ def test_adapter_tracer_budget(tc3):
     # rho' with a NONZERO mean, so the conversion must use rho_ref + rho'
     # (rho_ref alone would miss its contribution to the dry mass).
     rho_p_in = hcoord.rho_ref * (0.02 + 0.01 * jnp.cos(g.lon2d)[..., None])
-    st = state._replace(rho_prime_hat=state.rho_prime_hat.replace(
+    st = state._replace(jrho_prime_hat=state.jrho_prime_hat.replace(
         data=sh_analysis_3d(g, J[..., None] * rho_p_in)))
     S = 1e-7
     src = jnp.zeros((n_sh, nlev, n_tr), dtype=state.tracers_hat.data.dtype)
@@ -438,7 +438,7 @@ def test_adapter_tracer_budget(tc3):
     dz, dA = hcoord.dz, g.grid_area
     rate = jnp.einsum("ijk,k,ij->", sh_synthesis_3d(g, tend.tracers_hat.data[..., 0]), dz, dA)
     air = jnp.einsum("ijk,k,ij->", J[..., None] * hcoord.rho_ref
-                     + sh_synthesis_3d(g, st.rho_prime_hat.data), dz, dA)
+                     + sh_synthesis_3d(g, st.jrho_prime_hat.data), dz, dA)
     assert abs(float(rate / (S * air)) - 1.0) < 1e-12
     air_ref = jnp.einsum("ijk,k,ij->", J[..., None] * hcoord.rho_ref, dz, dA)
     assert abs(float(air / air_ref) - 1.0) > 1e-2     # rho' matters measurably

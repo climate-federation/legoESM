@@ -169,6 +169,7 @@ def _clubb_liquid_partition_on(turbulence_config) -> bool:
 def make_physics(
     config: PhysicsConfig,
     model_type: str = "hydrostatic",
+    *,
     dt: float = 300.0,  # coeff-ok: default physics timestep [s]
     column_mesh=None,
     sfc_albedo_override=None,
@@ -182,6 +183,7 @@ def make_physics(
     physics_cadence_steps: int = 1,
     cld_macmic_num_steps: int = 1,
     surface_bulk_coeffs="default",
+    momentum_rows: bool = False,
     cam6_activation=None,
     mynn_initflag=None,
     cirrus_aerosol=None,
@@ -189,6 +191,11 @@ def make_physics(
     five_host_coord=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
+
+    ``momentum_rows`` (MPAS-type columns only; default False = the same
+    program): every module's per-level wind tendency is also published on
+    the combined tendency as ``momentum_rows`` (one row per budget-ledger
+    process), the unscaled rates a momentum budget needs.
 
     ``five``: a :class:`~legoesm.atmosphere.physics.five.FiveConfig`; None or
     ``enabled=False`` (default) returns exactly the function built without it.
@@ -401,8 +408,8 @@ def make_physics(
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
                              "grid replays the host ZM tendency)")
-        if getattr(config.microphysics.morrison, "cirrus_nucleation",
-                   "fixed") != "fixed":
+        # Direct access: a config without the field must fail, not pass as "fixed".
+        if config.microphysics.morrison.cirrus_nucleation != "fixed":
             raise ValueError("FIVE is not built with cirrus_nucleation="
                              f"{config.microphysics.morrison.cirrus_nucleation!r} "
                              "(the cirrus aerosol is on the host levels)")
@@ -435,7 +442,8 @@ def make_physics(
             surface_bulk_coeffs=surface_bulk_coeffs,
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
-            cirrus_aerosol=cirrus_aerosol)
+            cirrus_aerosol=cirrus_aerosol,
+            momentum_rows=momentum_rows)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -446,6 +454,12 @@ def make_physics(
     fn._mynn_initflag = mynn_initflag
     fn._requires_phys_state = (physics_config_requires_phys_state(config)
                                or physics_cadence != "off")
+    if momentum_rows and (model_type != "mpas"
+                          or (five is not None and five.enabled)):
+        raise ValueError(
+            "momentum_rows is built for MPAS-type column physics without "
+            f"FIVE; got model_type={model_type!r}, five enabled="
+            f"{bool(five is not None and five.enabled)}")
     if five is not None and five.enabled:
         fn = _wrap_five(fn, config, five, model_type, dt, column_mesh, need_rad,
                         f_land, land_beta, budget_ledger, physics_cadence,
@@ -831,7 +845,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                cam6_activation=None,
                                mynn_initflag=None,
                                convection_override=None,
-                               cirrus_aerosol=None) -> Callable:
+                               cirrus_aerosol=None,
+                               momentum_rows: bool = False) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -881,6 +896,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # is byte-identical.  This is the documented feature-gating exception --
     # jnp.where would trace BOTH branches.
     _budget_ledger = bool(budget_ledger)
+    # Same static gating for the per-level momentum rows, which reuse the
+    # ledger's module -> row map.
+    _mom_rows = bool(momentum_rows)
     # Optional (nlev,) per-layer weight restricting every ledger row to a
     # vertical band.  The column ledger cannot see a vertical-REDISTRIBUTION
     # bias: convection's column water row is exactly zero by construction, so a
@@ -1120,7 +1138,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # GWD maps to ``other_physics``, matching the FV pipeline, where GWD is
     # part of the other_physics residual.
     _ledger_row_of = []
-    if _budget_ledger:
+    if _budget_ledger or _mom_rows:
         from legoesm.diagnostics.process_ledger import (
             ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER, ROW_RADIATION,
             ROW_TURBULENCE,
@@ -1263,6 +1281,22 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "rad_absorbed_above_top")
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
+        _mom = None
+        if _mom_rows and ledger_rows is not None:
+            from legoesm.diagnostics.process_ledger import N_LEDGER
+
+            def _uv(t):
+                if t.dv_dt is None:
+                    raise ValueError(
+                        "momentum_rows needs cell winds (u, v); this state "
+                        "carries edge-normal winds (native MPAS)")
+                return jnp.stack([t.du_dt.data, t.dv_dt.data],
+                                 axis=-2)                  # (ncol, 2, nlev)
+            _u0 = _uv(first)
+            _mom = jnp.zeros(_u0.shape[:-2] + (N_LEDGER,) + _u0.shape[-2:],
+                             dtype=_u0.dtype)
+            _mom = _mom.at[..., ledger_rows[0], :, :].add(_u0)
+
         # Per-process ledger: capture each module's row from its OWN complete
         # tendency, before the sum below fuses them.  ``ledger_rows`` is the
         # parallel row-index list; None (default) keeps this out of the graph.
@@ -1331,6 +1365,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 _led = _led.at[:, ledger_rows[_i_mod], :].add(
                     _module_ledger_row(t, _bl_ps, _bl_dsigma, _bl_dp)
                     .astype(_led.dtype))
+            if _mom is not None:
+                _mom = _mom.at[..., ledger_rows[_i_mod], :, :].add(_uv(t))
             du_dt = du_dt + t.du_dt.data
             if dv_dt is not None and t.dv_dt is not None:
                 dv_dt = dv_dt + t.dv_dt.data
@@ -1354,6 +1390,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 if sfc_diag_extras[_k] is None:
                     sfc_diag_extras[_k] = getattr(t, _k, None)
 
+        if _mom is not None:
+            # summed like the flux extras across macmic sub-steps
+            # (_add_scaled weights it), attached by name on the tendency
+            sfc_diag_extras["momentum_rows"] = Field(
+                data=_mom, name="momentum_rows",
+                dims=("nCells", "process", "component", "nlev"),
+                units="m/s^2")
         sfc_diag_extras["precip_frozen"] = (
             frozen_accum if frozen_accum is None or frozen_accum is _FROZEN_UNKNOWN
             else Field(data=frozen_accum, name="precip_frozen",
@@ -1393,6 +1436,23 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return combined._replace(precip=Field(
             data=precip_accum, name="precip",
             dims=first.dp_s_dt.dims, units="kg/m^2/s"))
+
+    def _zero_mom_rows(t):
+        """``t`` with all-zero momentum rows when they are on: every variant
+        of the physics step must publish the same tendency structure (the
+        cadence cache and the column model's running sum need it)."""
+        if not _mom_rows:
+            return t
+        if t.dv_dt is None:
+            raise ValueError(
+                "momentum_rows needs cell winds (u, v); this state carries "
+                "edge-normal winds (native MPAS)")
+        from legoesm.diagnostics.process_ledger import N_LEDGER
+        du = t.du_dt.data
+        z = jnp.zeros(du.shape[:-1] + (N_LEDGER, 2, du.shape[-1]), du.dtype)
+        return t._replace(momentum_rows=Field(
+            data=z, name="momentum_rows",
+            dims=("nCells", "process", "component", "nlev"), units="m/s^2"))
 
     def _attach_sfc_diag_extras(combined, extras):
         """Carry the per-module surface/TOA diagnostic Fields (TOA trio from
@@ -1641,7 +1701,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                           if phys_state is not None else None)
             if not _non_rad_fns:
                 # Radiation was the only active module: held heating only.
-                zt = _zero_tendencies(state, has_v)
+                zt = _zero_mom_rows(_zero_tendencies(state, has_v))
                 dT = zt.dT_dt.data
                 if cached_rad is not None:
                     # cached_rad is column-shaped (ncol, nlev); restore the
@@ -1653,7 +1713,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
              precip_accum, sfc_diag_extras, _led) = _accumulate_step(
                 _non_rad_fns, _non_rad_groups, state, grid, sigma_coord,
                 phys_state, forcing,
-                ledger_rows=(_non_rad_rows if _budget_ledger else None),
+                ledger_rows=(_non_rad_rows if (_budget_ledger or _mom_rows)
+                             else None),
                 held_rad=cached_rad)
             if cached_rad is not None:
                 # cached_rad is column-shaped (ncol, nlev); restore native layout.
@@ -1694,12 +1755,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
         # ---- Full-physics variant (radiation solved this step) ----
         if not tagged_fns:
-            return _zero_tendencies(state, has_v), None
+            return _zero_mom_rows(_zero_tendencies(state, has_v)), None
         (du_dt, dv_dt, dT_dt, dp_s_dt, dphis_dt,
          combined_tracer_tends, phys_updates, first,
          precip_accum, sfc_diag_extras, _led) = _accumulate_step(
             tagged_fns, _macmic_group, state, grid, sigma_coord, phys_state,
-            forcing, ledger_rows=(_ledger_row_of if _budget_ledger else None))
+            forcing, ledger_rows=(_ledger_row_of if (_budget_ledger or _mom_rows)
+                                  else None))
         # Cache the radiative heating contribution for the held sub-cycle
         # steps.  Radiation is tagged_fns[0], so ``first.dT_dt`` is exactly
         # its contribution before any other module is summed.

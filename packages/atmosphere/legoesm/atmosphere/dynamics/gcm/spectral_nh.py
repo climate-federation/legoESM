@@ -9,45 +9,41 @@ Prognostic variables (spectral):
     div_hat         : Spectral divergence, (n_sh, nlev)
     w_hat           : Spectral vertical velocity, (n_sh, nlev+1)
     theta_prime_hat : Spectral pot. temp. perturbation, (n_sh, nlev)
-    rho_prime_hat   : Spectral JACOBIAN-WEIGHTED density perturbation
-                      J*rho' [kg/m^3], (n_sh, nlev)
+    jrho_prime_hat  : Spectral J*rho' (Jacobian-weighted density
+                      perturbation) [kg/m^3], (n_sh, nlev)
     tracers_hat     : Spectral JACOBIAN-WEIGHTED tracer density
                       J*rho*q [kg/m^3], (n_sh, nlev, n_tracers)
 
-The two mass variables are carried J-weighted (J = terrain Jacobian
-dz/dz*) so that their global integrals, ``sum (J rho_ref + J rho') dz dA``
-and ``sum (J rho q) dz dA``, are the UNWEIGHTED integrals of spectral
-fields: the spectral projection preserves those exactly and the n=0 mode
-of a spectral flux divergence vanishes, so dry and tracer mass close to
-round-off over terrain too (Rule 0).  Carrying rho' and rho*q unweighted
-needed a grid-space 1/J before the projection, which does not preserve the
-J-weighted integral (TC2a T21: +4.5e-11 of the dry mass per 6 s step).
-Grid-space rho' and rho*q are recovered by dividing by J; for flat terrain
-(J = 1) everything is bit-identical to the unweighted form.
+J*rho' (not rho') is the prognostic density (#2682) and the tracers are the
+J-weighted densities J*rho*q, so their global integrals,
+``sum (J rho_ref + J rho') dz dA`` and ``sum (J rho q) dz dA``, are the
+UNWEIGHTED integrals of spectral fields.  Both are advanced by the same
+operators: minus the spectral horizontal flux divergence (no grid 1/J round
+trip; the n=0 mode of a spectral divergence vanishes) and, vertically, the
+analysis of the substep-integrated acoustic mass-flux divergence (tracers:
+that flux times the donor-cell q).  Dry and tracer mass therefore close to
+round-off over terrain too (Rule 0), and a uniform mixing ratio stays
+uniform.  Grid rho' and rho*q are recovered by dividing by J; for flat
+terrain (J = 1) the weighting is the identity.
 
-Known representation limit (user decision: kept, documented): J is the
-untruncated grid terrain, so J*rho_ref*q is not band-limited and a UNIFORM
-mixing ratio q0 over terrain is represented only to the spectral projection
-of J*rho_ref*q0 -- measured max|q/q0 - 1| = 3.8e-3 at t = 0 on TC2a T21
-(transport then changes that q by 7.8e-7 in 5 steps).  Any terrain-tracer
-diagnostic must therefore report errors against the t = 0 (projected) q
-baseline, not against the analytic q0, or it will book this initialization
-error as transport error (see test_tc2a_terrain_dry_and_tracer_mass_close_
-without_fixer).
+The terrain is band-limited to the de-aliased band (the model refuses an
+off-band Jacobian; build it with :func:`band_limited_orography`), so J*rho_ref*q0
+is representable and a uniform q0 over terrain is held to round-off
+(TC2a T21: 1.8e-13 at t = 0).  KNOWN DIFFERENCE vs main's paired-mass path
+(which accepted any terrain and recovered q against P(J*rho)): terrain off
+the active band is refused rather than admitted, and with
+``dealiasing_fraction = 0`` (band check off) a Jacobian outside the native SH
+span represents a uniform q0 only as q0 * P(J)/J.  Mass stays conserved
+either way.
 
 Time integration: split-explicit RK3.
     Slow mode  : spectral horizontal operators (SSP-RK3 outer)
     Fast mode  : forward-backward acoustic substeps in grid space
                  (purely vertical -- no horizontal derivatives)
 
-Tracer mass (#2641, RULE 0): conserved.  ``tracers_hat`` is the
-Jacobian-weighted tracer DENSITY J*rho*q, advanced in flux form with the same
-spectral flux divergence as rho' and, vertically, the substep-integrated mass
-flux, so its integral closes like the dry mass (the earlier advective-form q
-leaked ~1e-8 per step).  Measured with
-``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels, 0.2 K theta
-perturbation, dt 5 s, fp64, flat terrain): dry mass 4.9e-15, tracer mass
--8.0e-15 relative after 20 steps.
+Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
+with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
+0.2 K theta perturbation, dt 5 s, fp64, flat terrain).
 
 References
 ----------
@@ -119,15 +115,30 @@ class SpectralNHState(NamedTuple):
     2D spectral:            (n_sh,) complex128
     Tracers:                (n_sh, nlev, n_tracers) complex128,
                             J-weighted tracer density J*rho*q [kg/m^3]
-    ``rho_prime_hat`` is J*rho' (J-weighted); see the module docstring.
+    ``jrho_prime_hat`` holds J*rho' (#2682): grid rho' = synth / J.
     """
     vor_hat: Field
     div_hat: Field
     w_hat: Field
     theta_prime_hat: Field
-    rho_prime_hat: Field
+    jrho_prime_hat: Field
     phis_hat: Field
     tracers_hat: Field
+
+    # Read by legoesm.io.state_checkpoint: refuse pre-#2682 checkpoints.
+    checkpoint_legacy_fields = {
+        "rho_prime_hat": "replaced by jrho_prime_hat = J*rho' (#2682); "
+                         "converting needs the terrain Jacobian, regenerate "
+                         "the checkpoint",
+    }
+    # Read by legoesm.io.state_checkpoint: the tracer array of a mixing-ratio
+    # (q) checkpoint has the same key and shape as J*rho*q, so the saved
+    # Field.name must be the J-weighted marker (values = _JRHO_NAME /
+    # _JRQ_NAME below; a file without its metadata sidecar is refused).
+    checkpoint_field_encodings = {
+        "jrho_prime_hat": "jrho_prime_hat",
+        "tracers_hat": "J_rho_q_hat",
+    }
 
 
 class SpectralNHConfig(NamedTuple):
@@ -195,7 +206,7 @@ def spectral_nh_slow_tendencies(
 
     Horizontal operations use spectral transforms; vertical operations
     are done in grid space. Returns tendencies in the same pytree
-    structure as state.  ``state.rho_prime_hat`` / ``state.tracers_hat``
+    structure as state.  ``state.jrho_prime_hat`` / ``state.tracers_hat``
     are the J-weighted J*rho' / J*rho*q (units ``kg/m^3``); so are the
     returned tendencies.
     """
@@ -226,7 +237,7 @@ def spectral_nh_slow_tendencies(
             state.vor_hat.data,
             state.div_hat.data,
             state.theta_prime_hat.data,
-            state.rho_prime_hat.data,
+            state.jrho_prime_hat.data,
         ],
         axis=-1,
     )  # (n_sh, nlev, 4)
@@ -376,29 +387,13 @@ def spectral_nh_slow_tendencies(
     # acoustic substeps (forward-backward scheme) to avoid double counting
     # in the split-explicit time integration (Skamarock & Klemp 2008).
     flux_theta_div = im_over_a[:, None] * theta_u_oc2 - one_over_a * theta_v_dmu
-    # Continuity equation (rho'): horizontal only — vertical mass flux
-    # divergence handled by acoustic step.
+    # Continuity for the prognostic J*rho': minus the spectral divergence
+    # of the J*rho*v flux, kept in spectral space (no /J round trip, #2682).
+    # Vertical mass-flux divergence is handled by the acoustic step.
     flux_rho_div = im_over_a[:, None] * rho_u_oc2 - one_over_a * rho_v_dmu
+    drho_p_hat = -flux_rho_div
 
-    # Sum theta_total*div in grid first, transform once: ``theta_div_hat``
-    # and ``rho_horiz_tend_grid`` both feed into a single sh_analysis_3d
-    # but rho_horiz needs a sh_synthesis_3d on flux_rho_div first; batch
-    # the two analyses into one stacked call.
-    #
-    # Loop 187 — when ``n_tracers > 0`` the tracer block (section 15)
-    # also runs an ``sh_analysis_3d(dq_grid_sum_flat)`` whose trailing
-    # axis is ``nlev*n_tracers``.  Defer the (theta_div, rho_horiz)
-    # analysis past the tracer block and ``jnp.concatenate`` all three
-    # grid inputs along the trailing axis, then run a single
-    # ``sh_analysis_3d`` — different trailing-axis sizes
-    # (``nlev*2 + nlev*n_tracers``) all flow through the same
-    # ``segment_sum + projection`` machinery.  2 SH analyses → 1 when
-    # tracers are active.  Same exploit as Loops 184/185.
-    # Tendency of the J-weighted J*rho': -div_h(rho v J), NO 1/J before
-    # the projection (that 1/J broke the J-weighted mass integral).
-    rho_horiz_tend_grid = -sh_synthesis_3d(grid, flux_rho_div)
     _theta_div_grid = theta_total * div
-    n_lat_p2, n_lon_p2, nlev_p2 = _theta_div_grid.shape
 
     # --- 14. w tendency (slow part) ---
     # Slow w tendency is zero: vertical PGF, buoyancy, and w-divergence are
@@ -408,13 +403,13 @@ def spectral_nh_slow_tendencies(
     # --- 15. Tracer transport (horizontal, flux form) ---
     # ``tracers_hat`` carries the J-weighted tracer density J*rho*q
     # [kg/m^3] (Rule 0): its horizontal tendency is -div_h(rho q v J),
-    # built with the SAME spectral flux-divergence, synthesis and analysis
-    # path as the J*rho' continuity tendency above, so the global integral of the
-    # tendency is zero (the n=0 mode of a spectral divergence vanishes)
+    # built with the SAME spectral flux-divergence operator as the J*rho'
+    # continuity tendency above (kept in spectral space), so the global
+    # integral of the tendency is zero (the n=0 mode of a spectral divergence vanishes)
     # and a uniform mixing ratio q gives exactly q times the rho'
     # tendency.  The VERTICAL tracer flux is applied in the acoustic
     # update with the substep-integrated mass flux that moves rho'
-    # (``_tracer_vertical_transport``), as in WRF/MPAS.  The former
+    # (``_tracer_vertical_flux_divergence``), as in WRF/MPAS.  The former
     # advective form (q prognostic, -v.grad q, upwind -w dq/dz) is not
     # conservative: it lost 3.4e-4 of the TC3 total water in 4 min.
     if n_tracers > 0:
@@ -443,31 +438,14 @@ def spectral_nh_slow_tendencies(
             im_over_a[:, None] * sh_analysis_oc2_3d(grid, rq_u_cos_flat)
             - one_over_a * sh_analysis_dmu_3d(grid, rq_v_cos_flat)
         )
-        dq_grid_sum_flat = -sh_synthesis_3d(grid, flux_q_div_flat)
-        # One analysis serves (theta_div, rho_horiz, tracers): concatenate
-        # along the trailing axis (Loop 187).
-        _all_an_input = jnp.concatenate(
-            [_theta_div_grid, rho_horiz_tend_grid, dq_grid_sum_flat],
-            axis=-1,
-        )  # (n_lat, n_lon, nlev*(2 + n_tracers))
-        _all_an_hat = sh_analysis_3d(grid, _all_an_input)
-        theta_div_hat = _all_an_hat[:, :nlev_p2]
-        drho_p_hat = _all_an_hat[:, nlev_p2:nlev_p2 * 2]
-        dq_hat_flat = _all_an_hat[:, nlev_p2 * 2:]
+        theta_div_hat = sh_analysis_3d(grid, _theta_div_grid)
+        dq_hat_flat = -flux_q_div_flat
 
         # Restore the (n_sh, nlev, n_tracers) layout that matches
         # ``state.tracers_hat.data``.
         dtracers_hat = dq_hat_flat.reshape(n_sh_t, nlev_tr, n_tracers)
     else:
-        # No tracers — keep the (theta_div, rho_horiz) 2-batch analysis.
-        _theta_rho_pair = jnp.stack(
-            [_theta_div_grid, rho_horiz_tend_grid], axis=-1,
-        )
-        _theta_rho_hat = sh_analysis_3d(
-            grid, _theta_rho_pair.reshape(n_lat_p2, n_lon_p2, nlev_p2 * 2),
-        ).reshape(-1, nlev_p2, 2)
-        theta_div_hat = _theta_rho_hat[..., 0]
-        drho_p_hat = _theta_rho_hat[..., 1]
+        theta_div_hat = sh_analysis_3d(grid, _theta_div_grid)
         dtracers_hat = jnp.zeros_like(state.tracers_hat.data)
 
     dtheta_p_hat = -flux_theta_div + theta_div_hat
@@ -517,7 +495,7 @@ def spectral_nh_slow_tendencies(
         dvor_hat = dvor_hat + physics_tendency.vor_hat.data
         ddiv_hat = ddiv_hat + physics_tendency.div_hat.data
         dtheta_p_hat = dtheta_p_hat + physics_tendency.theta_prime_hat.data
-        drho_p_hat = drho_p_hat + physics_tendency.rho_prime_hat.data
+        drho_p_hat = drho_p_hat + physics_tendency.jrho_prime_hat.data
         dtracers_hat = dtracers_hat + physics_tendency.tracers_hat.data
 
     # --- 19. Orszag 2/3-rule de-aliasing of the nonlinear slow tendencies ---
@@ -553,7 +531,7 @@ def spectral_nh_slow_tendencies(
         div_hat=state.div_hat.replace(data=ddiv_hat),
         w_hat=state.w_hat.replace(data=dw_hat),
         theta_prime_hat=state.theta_prime_hat.replace(data=dtheta_p_hat),
-        rho_prime_hat=state.rho_prime_hat.replace(data=drho_p_hat),
+        jrho_prime_hat=state.jrho_prime_hat.replace(data=drho_p_hat),
         phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
         tracers_hat=state.tracers_hat.replace(data=dtracers_hat),
     )
@@ -567,16 +545,19 @@ def _acoustic_substeps_grid(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
+    *, return_mass_flux=False,
 ):
     """Run acoustic substeps in grid space.
 
     Same vertical-only operations as compressible_euler.acoustic_substeps,
     but working on Gaussian grid arrays (n_lat, n_lon, ...) shapes.
 
-    Returns ``(w, theta', rho', mass_flux)``; ``mass_flux`` (half levels,
-    zero at top and bottom) is the substep-integrated vertical mass flux
-    ``sum_s dt_s * rho_half * w`` [kg/m^2] that moved rho', reused by
-    :func:`_tracer_vertical_transport` so tracer mass rides the same flux.
+    Returns ``(w, theta', rho')``; with ``return_mass_flux=True``
+    ``((w, theta', rho'), mass_flux)`` where ``mass_flux`` (half levels,
+    positive upward, zero at top and bottom) is the substep-integrated
+    vertical mass flux ``sum_s dt_s * rho_half * w`` [kg/m^2] that moved
+    rho'.  The model advances J*rho' and the tracer densities with its
+    divergence (:func:`_tracer_vertical_flux_divergence`).
     """
     g = config.g
     c_p = constants.c_pd
@@ -586,7 +567,7 @@ def _acoustic_substeps_grid(
     J = terrain_metric.jacobian  # (n_lat, n_lon)
 
     def substep_body(i, carry):
-        w_c, theta_p_c, rho_p_c, mflux_c = carry
+        w_c, theta_p_c, rho_p_c = carry[:3]
 
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p_c,
@@ -622,7 +603,6 @@ def _acoustic_substeps_grid(
         vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
         vert_div = vert_div / J[..., None]
         rho_p_new = rho_p_c - dt_s * vert_div
-        mflux_new = mflux_c + dt_s * rho_w
 
         # --- Backward: update theta' ---
         w_full = 0.5 * (w_new[..., :-1] + w_new[..., 1:])
@@ -639,18 +619,26 @@ def _acoustic_substeps_grid(
             dtheta_dz = jnp.zeros_like(theta_total)
         theta_p_new = theta_p_c - dt_s * w_full / J[..., None] * dtheta_dz
 
-        return (w_new, theta_p_new, rho_p_new, mflux_new)
+        if return_mass_flux:
+            # Positive upward, indexed top to bottom: density uses
+            # -(F_top - F_bottom)/(J*dz) at this exact backward update.
+            return (w_new, theta_p_new, rho_p_new, carry[3] + dt_s * rho_w)
+        return (w_new, theta_p_new, rho_p_new)
 
-    return jax.lax.fori_loop(
-        0, n_substeps, substep_body,
-        (w_grid, theta_p_grid, rho_p_grid, jnp.zeros_like(w_grid)),
-    )
+    initial = (w_grid, theta_p_grid, rho_p_grid)
+    if return_mass_flux:
+        initial = (*initial, jnp.zeros_like(w_grid))
+    result = jax.lax.fori_loop(0, n_substeps, substep_body, initial)
+    if return_mass_flux:
+        return result[:3], result[3]
+    return result
 
 
 def _acoustic_substeps_grid_semi_implicit(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
+    *, return_mass_flux=False,
 ):
     """Semi-implicit acoustic substeps in grid space (tridiagonal w solve).
 
@@ -661,8 +649,7 @@ def _acoustic_substeps_grid_semi_implicit(
     (stretched-grid metric, both couplings on the boundary diagonal).  The
     substep body is not delegated to ``semi_implicit_acoustic_column_kernel``
     because this model's θ' update zeroes ``∂θ/∂z`` on the top and bottom
-    levels where the shared kernel uses one-sided differences.  Returns the
-    same 4-tuple as :func:`_acoustic_substeps_grid`.
+    levels where the shared kernel uses one-sided differences.
     """
     g = config.g
     c_p = constants.c_pd
@@ -679,7 +666,7 @@ def _acoustic_substeps_grid_semi_implicit(
     )
 
     def substep_body(i, carry):
-        w_c, theta_p_c, rho_p_c, mflux_c = carry
+        w_c, theta_p_c, rho_p_c = carry[:3]
 
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p_c,
@@ -711,7 +698,6 @@ def _acoustic_substeps_grid_semi_implicit(
         vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
         vert_div = vert_div / J[..., None]
         rho_p_new = rho_p_c - dt_s * vert_div
-        mflux_new = mflux_c + dt_s * rho_w
 
         # --- Backward: update theta' ---
         w_full = 0.5 * (w_new[..., :-1] + w_new[..., 1:])
@@ -724,48 +710,58 @@ def _acoustic_substeps_grid_semi_implicit(
             dtheta_dz = jnp.zeros_like(theta_total)
         theta_p_new = theta_p_c - dt_s * w_full / J[..., None] * dtheta_dz
 
-        return (w_new, theta_p_new, rho_p_new, mflux_new)
+        if return_mass_flux:
+            # Positive upward, indexed top to bottom: density uses
+            # -(F_top - F_bottom)/(J*dz) at this exact backward update.
+            return (w_new, theta_p_new, rho_p_new, carry[3] + dt_s * rho_w)
+        return (w_new, theta_p_new, rho_p_new)
 
-    return jax.lax.fori_loop(
-        0, n_substeps, substep_body,
-        (w_grid, theta_p_grid, rho_p_grid, jnp.zeros_like(w_grid)),
-    )
+    initial = (w_grid, theta_p_grid, rho_p_grid)
+    if return_mass_flux:
+        initial = (*initial, jnp.zeros_like(w_grid))
+    result = jax.lax.fori_loop(0, n_substeps, substep_body, initial)
+    if return_mass_flux:
+        return result[:3], result[3]
+    return result
 
 
 # Encoding markers (Field.name) of the J-weighted mass prognostics.  States
 # from the former encodings -- mixing ratio q (units kg/kg), or unweighted
 # rho' / rho*q (Field names "rho_prime_hat" / "tracers_hat") -- carry the
-# same shapes and units, so the name is what tells them apart.
-_JRHO_NAME = "J_rho_prime_hat"
+# same shapes and units, so the name is what tells them apart.  The density
+# marker equals the field name since #2682 (main's J*rho' states carry it;
+# their mixing-ratio tracers are refused by the tracer check).
+_JRHO_NAME = "jrho_prime_hat"
 _JRQ_NAME = "J_rho_q_hat"
 
 
 def _require_tracer_density(state) -> None:
-    """Refuse a state not in the current mass encoding: ``rho_prime_hat`` =
+    """Refuse a state not in the current mass encoding: ``jrho_prime_hat`` =
     J*rho' and ``tracers_hat`` = J*rho*q (units ``kg/m^3``), marked by their
     Field names.  A state from an older encoding is refused rather than
     silently mis-read (over terrain an unweighted rho' would be divided by J
     again); migrate it by synthesizing rho' and rho*q to the grid,
     multiplying by J and analysing back."""
-    if state.rho_prime_hat.units != "kg/m^3":
+    if state.jrho_prime_hat.units != "kg/m^3":
         raise ValueError(
-            "spectral NH rho_prime_hat must be J*rho' in 'kg/m^3', got "
-            f"units {state.rho_prime_hat.units!r}")
+            "spectral NH jrho_prime_hat must be J*rho' in 'kg/m^3', got "
+            f"units {state.jrho_prime_hat.units!r}")
     if state.tracers_hat.units != "kg/m^3":
         raise ValueError(
             "spectral NH tracers_hat must be the J-weighted tracer density "
             f"J*rho*q (units 'kg/m^3'), got units {state.tracers_hat.units!r}")
-    if (state.rho_prime_hat.name != _JRHO_NAME
+    if (state.jrho_prime_hat.name != _JRHO_NAME
             or state.tracers_hat.name != _JRQ_NAME):
         raise ValueError(
             "spectral NH state is not in the J-weighted mass encoding "
             f"(Field names {_JRHO_NAME!r}, {_JRQ_NAME!r}); got "
-            f"{state.rho_prime_hat.name!r}, {state.tracers_hat.name!r}.  "
+            f"{state.jrho_prime_hat.name!r}, {state.tracers_hat.name!r}.  "
             "Migrate: grid rho' and rho*q times J, analysed back.")
 
 
-def _tracer_vertical_transport(rq, rho_total, mass_flux, dz, jacobian):
-    """Vertical flux-form transport of tracer density ``rq = rho*q``.
+def _tracer_vertical_flux_divergence(rq, rho_total, mass_flux, dz):
+    """Stage increment of the J-weighted tracer density J*rho*q from the
+    vertical flux-form transport of ``rq = rho*q``.
 
     ``mass_flux`` is the substep-integrated interface mass flux returned by
     the acoustic kernels (the exact flux that changed rho' this stage).
@@ -788,7 +784,11 @@ def _tracer_vertical_transport(rq, rho_total, mass_flux, dz, jacobian):
     mass, not on the per-substep flux.
 
     ``rq``: (..., nlev, n_tr); ``rho_total``: (..., nlev);
-    ``mass_flux``: (..., nlev+1); returns the updated ``rq``.
+    ``mass_flux``: (..., nlev+1) positive upward, levels indexed top to
+    bottom; returns ``(F_q[bottom face] - F_q[top face]) / dz`` per level, no
+    /J (the carried density already includes J) -- the same formula the
+    model applies to J*rho' with the bare mass flux, so for a uniform q the
+    tracer increment is exactly q times the J*rho' increment.
     """
     q = rq / rho_total[..., None]
     f = mass_flux[..., 1:-1, None]                     # interior interfaces
@@ -796,12 +796,11 @@ def _tracer_vertical_transport(rq, rho_total, mass_flux, dz, jacobian):
     q_up = jnp.where(f > 0, q[..., 1:, :], q[..., :-1, :])
     pad = ((0, 0),) * (rq.ndim - 2)
     fq = jnp.pad(f * q_up, (*pad, (1, 1), (0, 0)))
-    return rq - (fq[..., :-1, :] - fq[..., 1:, :]) / (
-        dz[:, None] * jacobian[..., None, None])
+    return (fq[..., 1:, :] - fq[..., :-1, :]) / dz[:, None]
 
 
 #: Tracer-tendency encoding a spectral-NH ``physics_fn`` must declare: its
-#: ``tracers_hat`` tendency is d(J rho q)/dt (and its ``rho_prime_hat``
+#: ``tracers_hat`` tendency is d(J rho q)/dt (and its ``jrho_prime_hat``
 #: tendency d(J rho')/dt).  A mixing-ratio tendency has the same shape, so
 #: the encoding cannot be inferred -- it is an explicit attribute, checked
 #: by :meth:`SpectralCompressibleEulerModel.step`.
@@ -919,9 +918,13 @@ def _require_physics_encoding(physics_fn) -> None:
 
 def mixing_ratio_physics_adapter(legacy_physics_fn):
     """Explicit opt-in wrapper for a ``physics_fn`` written for the former
-    spectral-NH convention: it receives a state whose ``rho_prime_hat`` is
-    the UNWEIGHTED rho' and whose ``tracers_hat`` are mixing ratios q
-    (units ``kg/kg``), and returns ``drho'/dt`` and ``dq/dt``.
+    spectral-NH convention: it receives a state whose ``jrho_prime_hat`` SLOT
+    holds the UNWEIGHTED rho' (Field name ``"rho_prime_hat"``) and whose
+    ``tracers_hat`` are mixing ratios q (units ``kg/kg``), and returns
+    ``drho'/dt`` (in the ``jrho_prime_hat`` slot) and ``dq/dt``.  The slot
+    keeps the state's attribute name, so a callback written against the
+    pre-#2682 attribute ``rho_prime_hat`` fails loudly (AttributeError) and
+    must be renamed; the values it sees are unchanged.
 
     The wrapper builds that view from the J-weighted prognostics
     (rho' = (J rho')/J, q = (J rho q)/(J rho) on the Gaussian grid, analysed
@@ -968,7 +971,7 @@ def mixing_ratio_physics_adapter(legacy_physics_fn):
         J = terrain_metric.jacobian
         n_sh, nlev, n_tr = state.tracers_hat.data.shape
         theta_p = sh_synthesis_3d(grid, state.theta_prime_hat.data)
-        rho_p = sh_synthesis_3d(grid, state.rho_prime_hat.data) / J[..., None]
+        rho_p = sh_synthesis_3d(grid, state.jrho_prime_hat.data) / J[..., None]
         _, rho = sanitize_theta_rho(height_coord.theta_ref + theta_p,
                                     height_coord.rho_ref + rho_p)
         rq = sh_synthesis_3d(
@@ -976,7 +979,7 @@ def mixing_ratio_physics_adapter(legacy_physics_fn):
         ).reshape(grid.n_lat, grid.n_lon, nlev, n_tr) / J[..., None, None]
         q = rq / rho[..., None]
         view = state._replace(           # legacy encoding + metadata
-            rho_prime_hat=state.rho_prime_hat.replace(
+            jrho_prime_hat=state.jrho_prime_hat.replace(
                 data=sh_analysis_3d(grid, rho_p), name="rho_prime_hat"),
             tracers_hat=state.tracers_hat.replace(
                 data=sh_analysis_3d(
@@ -988,7 +991,7 @@ def mixing_ratio_physics_adapter(legacy_physics_fn):
         is_tuple = (not isinstance(result, SpectralNHState)
                     and isinstance(result, tuple))
         tend = result[0] if is_tuple else result
-        drho = sh_synthesis_3d(grid, tend.rho_prime_hat.data)
+        drho = sh_synthesis_3d(grid, tend.jrho_prime_hat.data)
         dq = sh_synthesis_3d(
             grid, tend.tracers_hat.data.reshape(n_sh, nlev * n_tr),
         ).reshape(grid.n_lat, grid.n_lon, nlev, n_tr)
@@ -1004,7 +1007,7 @@ def mixing_ratio_physics_adapter(legacy_physics_fn):
         d_jrq = J[..., None, None] * (rho_raw[..., None] * dq
                                       + q_raw * drho[..., None])
         tend = tend._replace(            # back to the J-weighted encoding
-            rho_prime_hat=tend.rho_prime_hat.replace(
+            jrho_prime_hat=tend.jrho_prime_hat.replace(
                 data=sh_analysis_3d(grid, J[..., None] * drho),
                 name=_JRHO_NAME, units="kg/m^3/s"),
             tracers_hat=tend.tracers_hat.replace(
@@ -1157,9 +1160,9 @@ class SpectralCompressibleEulerModel:
 
     def compute_dry_mass(self, state) -> jax.Array:
         """Global dry mass ``∫ (J · rho_ref + J rho') · dz · dA`` (fp64);
-        ``rho_prime_hat`` is the J-weighted J*rho'."""
+        ``jrho_prime_hat`` is the J-weighted J*rho'."""
         _require_tracer_density(state)
-        jrho_p_grid = sh_synthesis_3d(self.grid, state.rho_prime_hat.data)
+        jrho_p_grid = sh_synthesis_3d(self.grid, state.jrho_prime_hat.data)
         J = self.terrain_metric.jacobian                    # (n_lat, n_lon)
         dz = self.height_coord.dz                           # (nlev,)
         col_mass = jnp.sum(
@@ -1213,7 +1216,7 @@ class SpectralCompressibleEulerModel:
             div_hat=_cut(state.div_hat),
             w_hat=_cut(state.w_hat),
             theta_prime_hat=_cut(state.theta_prime_hat),
-            rho_prime_hat=_cut(state.rho_prime_hat),
+            jrho_prime_hat=_cut(state.jrho_prime_hat),
             tracers_hat=_cut(state.tracers_hat),
         )
 
@@ -1221,41 +1224,38 @@ class SpectralCompressibleEulerModel:
         """Anchor ``∫ (J · rho_ref + J rho') · dz · dA`` to ``target_mass``
         (falls back to ``self._target_mass`` for the eager call sites).
 
-        Uniform additive correction of the J-weighted prognostic J*rho':
-        ``Δ = (target − current) / (∫ dz · dA)``.  Adding ``Δ`` to J*rho'
-        in physical space is equivalent to adding ``Δ · sqrt(4π)`` to
-        ``rho_prime_hat[0, :]`` (the (n=0,m=0) row), broadcast across all
-        vertical levels (rho' itself changes by Δ/J; flat terrain: the
-        former cubed-sphere / MPAS ``fix_mass_nonhydrostatic`` convention,
-        bit-identically).
+        Additive correction (cubed-sphere / MPAS ``fix_mass_nonhydrostatic``
+        convention): ``Δρ = (target − current) / (∫ J · dz · dA)``, applied
+        as ``Δρ · analysis(J)`` on every level of ``jrho_prime_hat``.  Its
+        global integral is exactly ``Δρ · ∫ J dz dA``; the physical rho'
+        change is ``Δρ · P(J) / J``: uniform wherever P(J) = J, which the
+        model enforces (to round-off) by refusing off-band terrain when
+        ``dealiasing_fraction > 0``; with the band check off (fraction 0) a
+        Jacobian outside the native SH span makes it vary as P(J)/J.
+        With J·rho' prognostic the dry mass already closes to round-off
+        without this opt-in fixer.
 
         Only rho' is corrected: the tracer DENSITY (tracer mass) is left
         untouched, so tracer mass stays conserved and the recovered mixing
-        ratio q = (rho q) / rho is rescaled by rho / (rho + delta_rho) wherever the
-        fixer applies a finite correction (rescaling rho*q with it would
-        create or destroy tracer mass).
+        ratio q = (rho q) / rho is rescaled by rho / (rho + delta_rho)
+        wherever the fixer applies a finite correction (rescaling rho*q with
+        it would create or destroy tracer mass).
         """
-        jrho_p_grid = sh_synthesis_3d(self.grid, state.rho_prime_hat.data)
-        J = self.terrain_metric.jacobian
-        dz = self.height_coord.dz
-        col_mass = jnp.sum(
-            (J[..., None] * self.height_coord.rho_ref + jrho_p_grid)
-            * dz[None, None, :], axis=-1,
-        )
+        current_mass = self.compute_dry_mass(state)
         if target_mass is None:
             target_mass = self._target_mass
+        J = self.terrain_metric.jacobian
+        dz = self.height_coord.dz
         acc = jnp.float64
         area_acc = self.grid.grid_area.astype(acc)
-        current_mass = jnp.sum(col_mass.astype(acc) * area_acc)
-        total_vol = jnp.sum(area_acc) * jnp.sum(dz.astype(acc))
+        total_vol = jnp.sum(J.astype(acc) * area_acc) * jnp.sum(dz.astype(acc))
         delta_rho = (target_mass - current_mass) / total_vol
-        sqrt_4pi = jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=acc))
-        rho_hat = state.rho_prime_hat.data
-        rho_hat_new = rho_hat.at[0, :].add(
-            (delta_rho * sqrt_4pi).astype(rho_hat.dtype),
-        )
+        jrho_hat = state.jrho_prime_hat.data
+        j_hat = sh_analysis(self.grid, J.astype(acc))      # (n_sh,)
+        jrho_hat_new = jrho_hat + (delta_rho * j_hat)[:, None].astype(
+            jrho_hat.dtype)
         return state._replace(
-            rho_prime_hat=state.rho_prime_hat.replace(data=rho_hat_new),
+            jrho_prime_hat=state.jrho_prime_hat.replace(data=jrho_hat_new),
         )
 
     def _build_se_functions(self, physics_fn=None):
@@ -1268,10 +1268,10 @@ class SpectralCompressibleEulerModel:
         Orszag de-aliasing mask applies to it too).  Same contract as the
         MPAS NH ``step(physics_fn=...)``, including the plain
         ``(tendencies, diagnostics)`` tuple return.  Only the ``vor_hat``,
-        ``div_hat``, ``theta_prime_hat``, ``rho_prime_hat`` and
+        ``div_hat``, ``theta_prime_hat``, ``jrho_prime_hat`` and
         ``tracers_hat`` tendencies are applied; ``w_hat`` and ``phis_hat``
         of the returned state are not read.  Tendencies are for the
-        PROGNOSTIC variables: ``rho_prime_hat`` -> ``d(J rho')/dt`` and
+        PROGNOSTIC variables: ``jrho_prime_hat`` -> ``d(J rho')/dt`` and
         ``tracers_hat`` -> ``d(J rho q)/dt`` [kg/m^3/s] (for physics that
         leaves rho unchanged, ``J * rho * dq/dt``), not ``dq/dt``; the
         state it receives is J-weighted too.  The callable must declare
@@ -1305,7 +1305,7 @@ class SpectralCompressibleEulerModel:
             n_sh_a, nlev_a = s.theta_prime_hat.data.shape
             s.w_hat.data.shape[-1]  # nlev + 1
             theta_rho_w_hat = jnp.concatenate(
-                [s.theta_prime_hat.data, s.rho_prime_hat.data, s.w_hat.data],
+                [s.theta_prime_hat.data, s.jrho_prime_hat.data, s.w_hat.data],
                 axis=-1,
             )  # (n_sh, 2*nlev + (nlev+1))
             theta_rho_w_grid = sh_synthesis_3d(self.grid, theta_rho_w_hat)
@@ -1321,47 +1321,58 @@ class SpectralCompressibleEulerModel:
                 if self.config.semi_implicit_acoustic
                 else _acoustic_substeps_grid
             )
-            w_new, theta_p_new, rho_p_new, mass_flux = acoustic_fn(
+            (w_new, theta_p_new, _), mass_flux = acoustic_fn(
                 w_grid, theta_p_grid, rho_p_grid,
                 dt_s, n_sub,
                 self.height_coord, self.terrain_metric, self.config,
+                return_mass_flux=True,
             )
+            # J*rho' increment from the stage-integrated vertical mass flux
+            # (positive upward, top-to-bottom index): bottom minus top over
+            # dz, no /J (#2682).  The tracer increment below is the same
+            # formula with the donor-cell q times that flux.
+            jrho_incr = (
+                mass_flux[..., 1:] - mass_flux[..., :-1]
+            ) / self.height_coord.dz
 
             # Vertical tracer-mass transport with the SAME substep-integrated
             # mass flux that just moved rho' (Rule 0; WRF/MPAS practice).
-            # q_up uses the stage's pre-acoustic rho (the denominator of the
-            # tracer it was advected with), floored by the same
-            # sanitize_theta_rho policy the acoustic solver applies.
+            # q_up uses the stage's pre-acoustic PROGNOSTIC rho (the density
+            # the carried J*rho*q is weighted with), so a uniform q gives a
+            # tracer increment exactly q times the J*rho' increment; only
+            # where that density is not positive does it fall back to the
+            # sanitize_theta_rho floor the acoustic solver applies.
             tr_hat = s.tracers_hat.data
             n_tr = tr_hat.shape[-1]
             rq = sh_synthesis_3d(
                 self.grid, tr_hat.reshape(n_sh_a, nlev_a * n_tr),
             ).reshape(self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr) / J[
                 ..., None, None]                               # rho*q
-            _, rho_stage = sanitize_theta_rho(
-                self.height_coord.theta_ref + theta_p_grid,
-                self.height_coord.rho_ref + rho_p_grid,
+            rho_raw = self.height_coord.rho_ref + rho_p_grid
+            _, rho_floor = sanitize_theta_rho(
+                self.height_coord.theta_ref + theta_p_grid, rho_raw,
             )
-            rq_new = _tracer_vertical_transport(
-                rq, rho_stage, mass_flux,
-                self.height_coord.dz, self.terrain_metric.jacobian,
+            rho_stage = jnp.where(rho_raw > 0.0, rho_raw, rho_floor)
+            jrq_incr = _tracer_vertical_flux_divergence(
+                rq, rho_stage, mass_flux, self.height_coord.dz,
             )
-            tr_hat_new = sh_analysis_3d(
-                self.grid,
-                (rq_new * J[..., None, None]).reshape(
-                    self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr),
-            ).reshape(n_sh_a, nlev_a, n_tr)
 
-            # Convert back to spectral via the same concat trick — 3 SH
-            # analyses → 1.  Slot order matches the synthesis so we can
-            # slice the result back into (theta_hat, rho_hat, w_hat).
+            # Convert back to spectral via the same concat trick (theta',
+            # the J*rho' increment, w and the tracer-density increments in
+            # ONE SH analysis).  The mass prognostics are advanced by the
+            # analysed increments, not re-analysed from the grid (#2682).
             theta_rho_w_new = jnp.concatenate(
-                [theta_p_new, rho_p_new * J[..., None], w_new], axis=-1,
-            )  # (n_lat, n_lon, 2*nlev + (nlev+1))
+                [theta_p_new, jrho_incr, w_new,
+                 jrq_incr.reshape(self.grid.n_lat, self.grid.n_lon,
+                                  nlev_a * n_tr)], axis=-1,
+            )  # (n_lat, n_lon, 2*nlev + (nlev+1) + nlev*n_tr)
             theta_rho_w_new_hat = sh_analysis_3d(self.grid, theta_rho_w_new)
             theta_p_new_hat = theta_rho_w_new_hat[..., :nlev_a]
-            rho_p_new_hat = theta_rho_w_new_hat[..., nlev_a:2 * nlev_a]
-            w_new_hat = theta_rho_w_new_hat[..., 2 * nlev_a:]
+            rho_p_new_hat = (s.jrho_prime_hat.data
+                             + theta_rho_w_new_hat[..., nlev_a:2 * nlev_a])
+            w_new_hat = theta_rho_w_new_hat[..., 2 * nlev_a:3 * nlev_a + 1]
+            tr_hat_new = tr_hat + theta_rho_w_new_hat[
+                ..., 3 * nlev_a + 1:].reshape(n_sh_a, nlev_a, n_tr)
             # The grid-space vertical update re-creates upper-band power in
             # w/theta'/J rho'/tracers; project back to the active band so
             # every stage (not only the step's end) stays band-limited.
@@ -1372,7 +1383,7 @@ class SpectralCompressibleEulerModel:
                 theta_prime_hat=s.theta_prime_hat.replace(
                     data=theta_p_new_hat,
                 ),
-                rho_prime_hat=s.rho_prime_hat.replace(
+                jrho_prime_hat=s.jrho_prime_hat.replace(
                     data=rho_p_new_hat,
                 ),
                 phis_hat=s.phis_hat,
@@ -1683,7 +1694,7 @@ def dcmip25_tc1_init_spectral(
         theta_prime_hat=Field(
             data=theta_p_hat, name="theta_prime_hat", dims=dims_3d, units="K",
         ),
-        rho_prime_hat=Field(
+        jrho_prime_hat=Field(
             data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3",
         ),
         phis_hat=Field(data=phis_hat, name="phis_hat", dims=dims_2d, units="m^2/s^2"),
@@ -1727,7 +1738,7 @@ def nh_rest_state_spectral(
         theta_prime_hat=Field(
             data=theta_p_hat, name="theta_prime_hat", dims=dims_3d, units="K",
         ),
-        rho_prime_hat=Field(
+        jrho_prime_hat=Field(
             data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3",
         ),
         phis_hat=Field(data=phis_hat, name="phis_hat", dims=dims_2d, units="m^2/s^2"),
@@ -1848,7 +1859,7 @@ def dcmip25_tc2_init_spectral(
         div_hat=Field(data=div_hat, name="div_hat", dims=dims_3d, units="1/s"),
         w_hat=Field(data=w_hat, name="w_hat", dims=dims_w, units="m/s"),
         theta_prime_hat=Field(data=theta_p_hat, name="theta_prime_hat", dims=dims_3d, units="K"),
-        rho_prime_hat=Field(data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3"),
+        jrho_prime_hat=Field(data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3"),
         phis_hat=Field(data=phis_hat, name="phis_hat", dims=dims_2d, units="m^2/s^2"),
         tracers_hat=Field(data=tracers_hat, name=_JRQ_NAME, dims=dims_tr, units="kg/m^3"),
     ), height_coord, terrain_metric
@@ -1998,7 +2009,7 @@ def dcmip25_tc3_init_spectral(
         div_hat=Field(data=div_hat, name="div_hat", dims=dims_3d, units="1/s"),
         w_hat=Field(data=w_hat, name="w_hat", dims=dims_w, units="m/s"),
         theta_prime_hat=Field(data=theta_p_hat, name="theta_prime_hat", dims=dims_3d, units="K"),
-        rho_prime_hat=Field(data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3"),
+        jrho_prime_hat=Field(data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3"),
         phis_hat=Field(data=phis_hat, name="phis_hat", dims=dims_2d, units="m^2/s^2"),
         tracers_hat=Field(data=tracers_hat, name=_JRQ_NAME, dims=dims_tr, units="kg/m^3"),
     ), height_coord, terrain_metric

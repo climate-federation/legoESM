@@ -106,7 +106,7 @@ class TestSpectralNHState:
         assert rest_state.div_hat.data.shape == (n_sh, nlev)
         assert rest_state.w_hat.data.shape == (n_sh, nlev + 1)
         assert rest_state.theta_prime_hat.data.shape == (n_sh, nlev)
-        assert rest_state.rho_prime_hat.data.shape == (n_sh, nlev)
+        assert rest_state.jrho_prime_hat.data.shape == (n_sh, nlev)
         assert rest_state.phis_hat.data.shape == (n_sh,)
         assert rest_state.tracers_hat.data.ndim >= 2
 
@@ -128,7 +128,7 @@ class TestSpectralNHState:
         assert float(jnp.max(jnp.abs(rest_state.div_hat.data))) == 0.0
         assert float(jnp.max(jnp.abs(rest_state.w_hat.data))) == 0.0
         assert float(jnp.max(jnp.abs(rest_state.theta_prime_hat.data))) == 0.0
-        assert float(jnp.max(jnp.abs(rest_state.rho_prime_hat.data))) == 0.0
+        assert float(jnp.max(jnp.abs(rest_state.jrho_prime_hat.data))) == 0.0
 
 
 # =============================================================================
@@ -149,7 +149,7 @@ class TestSpectralNHTendencies:
         vor_max = float(jnp.max(jnp.abs(tend.vor_hat.data)))
         div_max = float(jnp.max(jnp.abs(tend.div_hat.data)))
         theta_max = float(jnp.max(jnp.abs(tend.theta_prime_hat.data)))
-        rho_max = float(jnp.max(jnp.abs(tend.rho_prime_hat.data)))
+        rho_max = float(jnp.max(jnp.abs(tend.jrho_prime_hat.data)))
 
         assert vor_max < 1e-10, f"Rest state vor tendency too large: {vor_max}"
         assert div_max < 1e-10, f"Rest state div tendency too large: {div_max}"
@@ -168,7 +168,7 @@ class TestSpectralNHTendencies:
         assert tend.div_hat.data.shape == rest_state.div_hat.data.shape
         assert tend.w_hat.data.shape == rest_state.w_hat.data.shape
         assert tend.theta_prime_hat.data.shape == rest_state.theta_prime_hat.data.shape
-        assert tend.rho_prime_hat.data.shape == rest_state.rho_prime_hat.data.shape
+        assert tend.jrho_prime_hat.data.shape == rest_state.jrho_prime_hat.data.shape
         assert tend.tracers_hat.data.shape == rest_state.tracers_hat.data.shape
 
     def test_tendencies_finite(
@@ -181,7 +181,7 @@ class TestSpectralNHTendencies:
 
         for field_name in [
             'vor_hat', 'div_hat', 'w_hat',
-            'theta_prime_hat', 'rho_prime_hat', 'tracers_hat',
+            'theta_prime_hat', 'jrho_prime_hat', 'tracers_hat',
         ]:
             data = getattr(tend, field_name).data
             assert jnp.all(jnp.isfinite(data)), \
@@ -214,7 +214,7 @@ class TestSpectralNHAcoustic:
         theta_p = jnp.zeros(shape_3d, dtype=jnp.float64)
         rho_p = jnp.zeros(shape_3d, dtype=jnp.float64)
 
-        w_new, theta_new, rho_new, _ = _acoustic_substeps_grid(
+        w_new, theta_new, rho_new = _acoustic_substeps_grid(
             w, theta_p, rho_p, 1.0, 4,
             height_coord, terrain_metric, config,
         )
@@ -232,7 +232,7 @@ class TestSpectralNHAcoustic:
         theta_p = jnp.zeros((grid.n_lat, grid.n_lon, nlev), dtype=jnp.float64)
         rho_p = jnp.zeros((grid.n_lat, grid.n_lon, nlev), dtype=jnp.float64)
 
-        w_new, theta_new, rho_new, _ = _acoustic_substeps_grid(
+        w_new, theta_new, rho_new = _acoustic_substeps_grid(
             w, theta_p, rho_p, 1.0, 10,
             height_coord, terrain_metric, config,
         )
@@ -260,7 +260,7 @@ class TestSpectralNHAcoustic:
         rho_p_grid = sh_synthesis_3d(grid, rho_p_hat)
 
         # Run acoustic substeps
-        w_new, theta_new, rho_new, _ = _acoustic_substeps_grid(
+        w_new, theta_new, rho_new = _acoustic_substeps_grid(
             w_grid, theta_p_grid, rho_p_grid, 0.5, 4,
             height_coord, terrain_metric, config,
         )
@@ -345,7 +345,7 @@ class TestSpectralNHModel:
 
         for field_name in [
             'vor_hat', 'div_hat', 'w_hat',
-            'theta_prime_hat', 'rho_prime_hat',
+            'theta_prime_hat', 'jrho_prime_hat',
         ]:
             data = getattr(new_state, field_name).data
             assert jnp.all(jnp.isfinite(data)), \
@@ -365,7 +365,7 @@ class TestSpectralNHModel:
 
         for field_name in [
             'vor_hat', 'div_hat', 'w_hat',
-            'theta_prime_hat', 'rho_prime_hat',
+            'theta_prime_hat', 'jrho_prime_hat',
         ]:
             data = getattr(state, field_name).data
             assert jnp.all(jnp.isfinite(data)), \
@@ -547,7 +547,7 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
     cfg = SpectralNHConfig()
     dt_s = 2.0
 
-    w_s, th_s, rho_s, _ = _acoustic_substeps_grid_semi_implicit(
+    w_s, th_s, rho_s = _acoustic_substeps_grid_semi_implicit(
         w, theta_p, rho_p, dt_s, 1, hc, tm, cfg)
     w_k, th_k, rho_k = semi_implicit_acoustic_column_kernel(
         w, theta_p, rho_p, hc, tm.jacobian, dt_s, 0.0, cfg.g)
@@ -555,3 +555,292 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
     np.testing.assert_allclose(np.asarray(rho_s), np.asarray(rho_k), rtol=1e-12, atol=1e-16)
     np.testing.assert_allclose(np.asarray(th_s[..., 1:-1]), np.asarray(th_k[..., 1:-1]),
                                rtol=1e-12, atol=1e-14)
+
+
+# T29 (main #2641/#2682) guarantees, ported to the J-weighted tracer
+# encoding (tracers_hat = J*rho*q): full-step inventory, a uniform tracer
+# staying uniform over terrain, the acoustic mass-flux export, entry-point
+# parity and gradients.  Main's paired-mass internals (TracerMassHooks
+# dispatch, RK-blend/recovery spies) are not used by this encoding.
+def t29_spectral_fixture(semi_implicit, *, nonflat=False):
+    """Existing rough seed1 state on the census grid, with positive packed q,
+    encoded as the J-weighted tracer density J*rho*q."""
+    from tests.unit.test_spectral_dealiasing import TestAliasingStabilityNH
+    from legoesm.atmosphere.dynamics.gcm.spectral_nh import dcmip25_tc2_init_spectral
+
+    grid = create_gaussian_grid(10)
+    hc = create_height_coordinate(10, 30000.0)
+    state = TestAliasingStabilityNH()._rough_nh_state(grid, hc, n_tracers=1, seed=1)
+    q = sh_synthesis_3d(grid, state.tracers_hat.data[..., 0]) + 0.01
+    assert np.all(np.asarray(q) > 0)
+    w = jnp.broadcast_to(
+        jnp.sin(jnp.linspace(0, jnp.pi, 11)).at[-1].set(0.0),
+        (grid.n_lat, grid.n_lon, 11),
+    )
+    metric = (dcmip25_tc2_init_spectral(grid, n_levels=10, subcase="a")[2]
+              if nonflat else compute_terrain_metric(jnp.zeros_like(grid.grid_area), hc))
+    jac = np.asarray(metric.jacobian)
+    assert np.isfinite(jac).all() and np.all(jac > 0)
+    if nonflat:
+        assert np.max(np.abs(jac - 1)) > 1e-12 and np.ptp(jac) > 1e-12
+    state = state._replace(
+        w_hat=state.w_hat.replace(data=sh_analysis_3d(grid, w)),
+    )
+    state = t29_with_mixing_ratio(grid, hc, metric, state, jnp.stack([q, 2 * q], axis=-1))
+    cfg = SpectralNHConfig(
+        g=constants.g, hyperdiff_coeff=0.0, hyperdiff_order=2,
+        sponge_coeff=0.0, sponge_width=10000.0, n_acoustic_substeps=6,
+        small_earth_factor=1.0, semi_implicit_acoustic=semi_implicit,
+        dealiasing_fraction=0.667, fix_mass=False, anchor_mass_to_initial=False,
+        rotating=True,
+    )
+    model = SpectralCompressibleEulerModel(grid, hc, metric, cfg)
+    rho, _ = t29_spectral_grid_state(model, state)
+    assert np.all(np.asarray(rho) > 0) and np.ptp(np.asarray(rho), axis=(0, 1)).max() > 0
+    assert np.any(np.asarray(state.vor_hat.data) != 0)
+    assert np.any(np.asarray(state.div_hat.data) != 0) and np.any(np.asarray(w) != 0)
+    return model, state
+
+
+def t29_with_mixing_ratio(grid, hc, metric, state, q):
+    """Encode grid mixing ratios q (n_lat, n_lon, nlev, n_tr) as J*rho*q."""
+    jrho = (metric.jacobian[..., None] * hc.rho_ref
+            + sh_synthesis_3d(grid, state.jrho_prime_hat.data))
+    nlat, nlon, nz, nt = q.shape
+    jrq = (jrho[..., None] * q).reshape(nlat, nlon, nz * nt)
+    return state._replace(tracers_hat=state.tracers_hat.replace(
+        data=sh_analysis_3d(grid, jrq).reshape(grid.n_sh, nz, nt)))
+
+
+def t29_spectral_grid_state(model, state):
+    """Actual represented density and mixing ratios q = (J rho q)/(J rho)."""
+    nsh, nz, nt = state.tracers_hat.data.shape
+    jrq = sh_synthesis_3d(model.grid, state.tracers_hat.data.reshape(nsh, nz * nt))
+    jrq = jrq.reshape(model.grid.n_lat, model.grid.n_lon, nz, nt)
+    jac = model.terrain_metric.jacobian[..., None]
+    rho = model.height_coord.rho_ref + sh_synthesis_3d(
+        model.grid, state.jrho_prime_hat.data) / jac
+    return rho, jrq / (jac * rho)[..., None]
+
+
+class TestT29SpectralMass:
+    @pytest.fixture(autouse=True)
+    def fp64_policy(self):
+        from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+        previous = get_policy()
+        set_policy(PrecisionPolicy.fp64())
+        try:
+            yield
+        finally:
+            set_policy(previous)
+
+    @pytest.mark.parametrize("semi_implicit", [False, True])
+    @pytest.mark.parametrize("nonflat", [False, True])
+    def test_full_step_inventory_and_constant(self, semi_implicit, nonflat):
+        # Reversion selects this node only: no new production-helper import.
+        from scripts.validate.diag_hybrid_tracer_smoothing import global_inventory_budget
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+        grid, hc, metric = model.grid, model.height_coord, model.terrain_metric
+        volume = np.asarray(grid.grid_area[..., None] * metric.jacobian[..., None] * hc.dz)
+        rho0, q0 = t29_spectral_grid_state(model, state)
+        final = model.step(state, 1.0)
+        rho1, q1 = t29_spectral_grid_state(model, final)
+        row = global_inventory_budget(volume, rho0, q0, rho1, q1, np.zeros(2))
+        assert row["verdicts"] == ["CONSERVES", "CONSERVES"], row
+        constant = t29_with_mixing_ratio(
+            grid, hc, metric, state, jnp.full(q0.shape, 0.01))
+        rc0, qc0 = t29_spectral_grid_state(model, constant)
+        np.testing.assert_allclose(qc0, 0.01, rtol=0, atol=1e-12)
+        constant1 = model.step(constant, 1.0)
+        rc1, qc1 = t29_spectral_grid_state(model, constant1)
+        # J*rho' and J*rho*q advanced by the same operators: a uniform
+        # tracer stays uniform on terrain too.
+        drift = np.max(np.abs(np.asarray(qc1) - 0.01), axis=(0, 1, 2)) / 0.01
+        print("spectral constant drift", nonflat, semi_implicit, drift.tolist())
+        np.testing.assert_allclose(qc1, 0.01, rtol=0, atol=1e-12)
+        # Dry mass closes without the (opt-in, here off) fixer.
+        m0 = float(model.compute_dry_mass(constant))
+        m1 = float(model.compute_dry_mass(constant1))
+        print("spectral dry mass drift", nonflat, semi_implicit, m1 / m0 - 1.0)
+        assert abs(m1 / m0 - 1.0) < 1e-13
+        row = global_inventory_budget(volume, rc0, qc0, rc1, qc1, np.zeros(2))
+        print("T29 spectral constant budget", nonflat, semi_implicit, row)
+        assert row["verdicts"] == ["CONSERVES", "CONSERVES"], row
+
+    def test_native_projection_orthogonality_and_planted_violation(self):
+        model, state = t29_spectral_fixture(False)
+        grid = model.grid
+        rho, q = t29_spectral_grid_state(model, state)
+        mass = model.terrain_metric.jacobian[..., None, None] * rho[..., None] * q
+        area = np.asarray(grid.grid_area)[..., None]
+
+        def project(a):
+            return np.asarray(sh_synthesis_3d(grid, sh_analysis_3d(grid, a)))
+
+        for f, outside_span in ((np.asarray(rho), False), (np.asarray(mass[..., 0] ** 2), True)):
+            pf = project(f)
+            if outside_span:
+                assert np.max(np.abs(f - pf)) > 1e-12
+            for tracer in range(2):
+                pg = project(mass[..., tracer])
+                lhs = np.sum(area * f * pg, axis=(0, 1))
+                rhs = np.sum(area * pf * pg, axis=(0, 1))
+                norm = np.sum(area * np.abs(f * pg), axis=(0, 1))
+                assert np.all(np.isfinite(norm)) and np.all(norm > 0)
+                assert np.all(np.abs(lhs - rhs) / norm <= 1e-12)
+                offset = 0.01 * np.max(np.abs(pg), axis=(0, 1))
+                assert np.all(offset > 0)
+                planted_lhs = np.sum(area * f * (pg + offset), axis=(0, 1))
+                # SAME norm and predicate, changed only the left operand.
+                assert np.all(np.abs(planted_lhs - rhs) / norm > 1e-12)
+
+    @pytest.mark.parametrize("semi_implicit", [False, True])
+    def test_acoustic_export_pairs_density(self, semi_implicit):
+        from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
+        model, state = t29_spectral_fixture(semi_implicit)
+        grid, hc, metric = model.grid, model.height_coord, model.terrain_metric
+        w = sh_synthesis_3d(grid, state.w_hat.data)
+        theta = sh_synthesis_3d(grid, state.theta_prime_hat.data)
+        rho = sh_synthesis_3d(grid, state.jrho_prime_hat.data) / metric.jacobian[..., None]
+        acoustic = (sn._acoustic_substeps_grid_semi_implicit if semi_implicit
+                    else sn._acoustic_substeps_grid)
+        (_, _, final_rho), flux = acoustic(
+            w, theta, rho, 1.0 / 6, 6, hc, metric, model.config, return_mass_flux=True)
+        rhs = (flux[..., 1:] - flux[..., :-1]) / (hc.dz * metric.jacobian[..., None])
+        np.testing.assert_allclose(final_rho - rho, rhs, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(flux[..., (0, -1)], 0.0)
+        assert np.max(np.abs(np.asarray(flux[..., 1:-1]))) > 0
+
+    @pytest.mark.parametrize("semi_implicit", [False, True])
+    @pytest.mark.parametrize("nonflat", [False, True])
+    @pytest.mark.parametrize("plant", [False, True])
+    def test_every_stage_conserves_inventory(self, semi_implicit, nonflat, plant,
+                                             monkeypatch):
+        """Per RK stage (not only end of step): the slow tracer / J*rho'
+        tendencies have zero global integral, and every acoustic update keeps
+        the tracer and dry inventories.  The generic SSP-RK3 blends are linear
+        in these leaves, so stage conservation implies blend conservation.
+        ``plant`` corrupts one acoustic output by 1e-10 of the inventory and
+        must be caught (non-vacuity)."""
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+        original_build = model._build_se_functions
+        rows = {"slow": [], "acoustic": []}
+
+        def tracer_integral_rate(tend):
+            # The tendency's global integral, same quadrature as the mass.
+            return np.asarray(model.compute_tracer_mass(tend))
+
+        def build(physics_fn=None):
+            slow, acoustic = original_build(physics_fn)
+
+            def observed_slow(s):
+                tend = slow(s)
+                inv = np.asarray(model.compute_tracer_mass(s))
+                rate = tracer_integral_rate(tend)
+                drate = float(model.compute_dry_mass(tend)) - float(
+                    model.compute_dry_mass(tend._replace(
+                        jrho_prime_hat=tend.jrho_prime_hat.replace(
+                            data=jnp.zeros_like(tend.jrho_prime_hat.data)))))
+                rows["slow"].append((rate / inv, drate / float(model.compute_dry_mass(s)),
+                                     float(jnp.max(jnp.abs(tend.tracers_hat.data)))))
+                return tend
+
+            def observed_acoustic(s, *args):
+                out = acoustic(s, *args)
+                if plant and not rows["acoustic"]:
+                    bump = 1e-10 * np.asarray(model.compute_tracer_mass(s))
+                    vol = float(jnp.sum(model.grid.grid_area) * jnp.sum(model.height_coord.dz))
+                    out = out._replace(tracers_hat=out.tracers_hat.replace(
+                        data=out.tracers_hat.data.at[0, :, :].add(
+                            jnp.sqrt(4 * jnp.pi) * bump / vol)))
+                rows["acoustic"].append((
+                    np.asarray(model.compute_tracer_mass(out))
+                    / np.asarray(model.compute_tracer_mass(s)) - 1.0,
+                    float(model.compute_dry_mass(out)) / float(model.compute_dry_mass(s)) - 1.0,
+                    float(jnp.max(jnp.abs(out.tracers_hat.data - s.tracers_hat.data)))))
+                return out
+
+            return observed_slow, observed_acoustic
+
+        from legoesm.timestepping import split_explicit as se
+        original_blend = se._blend
+        blends = []
+
+        def blend(x, y, a, b, tracer_mass, increment=False):
+            out = original_blend(x, y, a, b, tracer_mass, increment)
+            assert tracer_mass is None            # generic linear blend
+            for leaf in ("jrho_prime_hat", "tracers_hat"):
+                np.testing.assert_allclose(
+                    getattr(out, leaf).data,
+                    a * getattr(x, leaf).data + b * getattr(y, leaf).data,
+                    rtol=0, atol=1e-15 * float(jnp.max(jnp.abs(getattr(x, leaf).data))))
+            blends.append((a, b))
+            return out
+
+        monkeypatch.setattr(model, "_build_se_functions", build)
+        monkeypatch.setattr(se, "_blend", blend)
+        with jax.disable_jit():
+            model.step(state, 1.0)
+        assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
+        assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
+        for tr_rate, dry_rate, size in rows["slow"]:
+            assert size > 0                           # tracers really advected
+            assert np.all(np.abs(tr_rate) < 1e-13), tr_rate
+            assert abs(dry_rate) < 1e-13, dry_rate
+        bad = [np.max(np.abs(tr)) for tr, _, _ in rows["acoustic"]]
+        for (tr, dry, size) in rows["acoustic"]:
+            assert size > 0                           # vertical transport acted
+            assert abs(dry) < 1e-13, dry
+        if plant:
+            assert bad[0] > 1e-11, bad
+            assert max(bad[1:]) < 1e-13, bad
+        else:
+            assert max(bad) < 1e-13, bad
+
+    @pytest.mark.parametrize("semi_implicit", [False, True])
+    @pytest.mark.parametrize("nonflat", [False, True])
+    def test_jit_eager_and_cpu_entry_parity(self, semi_implicit, nonflat):
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+        compiled = model.step(state, 1.0)
+        cpu_entry = model._step_on_cpu(state, 1.0)
+        with jax.disable_jit():
+            eager = model.step(state, 1.0)
+        for other in (cpu_entry, eager):
+            for a, b in zip(t29_spectral_grid_state(model, compiled), t29_spectral_grid_state(model, other)):
+                np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+
+    @pytest.mark.parametrize("semi_implicit", [False, True])
+    @pytest.mark.parametrize("nonflat", [False, True])
+    def test_fp32_input_gradients_q_and_w(self, semi_implicit, nonflat):
+        """FP32 input gradients; spectral transforms retain native fp64."""
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+
+        def loss(q_scale, w_scale):
+            initial = state._replace(
+                tracers_hat=state.tracers_hat.replace(data=q_scale * state.tracers_hat.data),
+                w_hat=state.w_hat.replace(data=w_scale * state.w_hat.data))
+            _, q = t29_spectral_grid_state(model, model.step(initial, 1.0))
+            return jnp.sum(q ** 2)
+
+        one = jnp.asarray(1.0, dtype=jnp.float32)
+        for grad in jax.grad(loss, argnums=(0, 1))(one, one):
+            assert grad.dtype == jnp.float32
+            assert np.isfinite(grad).all() and np.any(np.asarray(grad) != 0)
+
+    @pytest.mark.parametrize("semi_implicit", [False, True])
+    @pytest.mark.parametrize("nonflat", [False, True])
+    def test_fp64_check_grads_q_w_and_jrho(self, semi_implicit, nonflat):
+        from jax.test_util import check_grads
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+
+        def loss(q_scale, w_scale, jrho_scale):
+            initial = state._replace(
+                tracers_hat=state.tracers_hat.replace(data=q_scale * state.tracers_hat.data),
+                w_hat=state.w_hat.replace(data=w_scale * state.w_hat.data),
+                jrho_prime_hat=state.jrho_prime_hat.replace(
+                    data=jrho_scale * state.jrho_prime_hat.data))
+            rho, q = t29_spectral_grid_state(model, model.step(initial, 1.0))
+            return jnp.sum(q ** 2) + jnp.sum((rho - model.height_coord.rho_ref) ** 2)
+
+        one = jnp.asarray(1.0, dtype=jnp.float64)
+        check_grads(loss, (one, one, one), order=1, modes=["rev"], rtol=1e-3, atol=1e-6)

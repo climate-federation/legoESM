@@ -7317,7 +7317,7 @@ def _make_kessler_spectral_nh_physics_fn(height_coord, dt_phys):
         n_sh, nlev, n_tr = state.tracers_hat.data.shape
         theta_p = sh_synthesis_3d(grid, state.theta_prime_hat.data)
         J = tmetric.jacobian
-        rho_p = sh_synthesis_3d(grid, state.rho_prime_hat.data) / J[..., None]
+        rho_p = sh_synthesis_3d(grid, state.jrho_prime_hat.data) / J[..., None]
         rq = sh_synthesis_3d(
             grid, state.tracers_hat.data.reshape(n_sh, nlev * n_tr),
         ).reshape(grid.n_lat, grid.n_lon, nlev, n_tr) / J[..., None, None]
@@ -7345,7 +7345,7 @@ def _make_kessler_spectral_nh_physics_fn(height_coord, dt_phys):
             div_hat=_zero(state.div_hat),
             w_hat=_zero(state.w_hat),
             theta_prime_hat=state.theta_prime_hat.replace(data=dtheta_hat),
-            rho_prime_hat=_zero(state.rho_prime_hat).replace(units="kg/m^3/s"),
+            jrho_prime_hat=_zero(state.jrho_prime_hat).replace(units="kg/m^3/s"),
             phis_hat=_zero(state.phis_hat),
             tracers_hat=state.tracers_hat.replace(data=dtr_hat,
                                                   units="kg/m^3/s"),
@@ -7731,8 +7731,8 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         def scalar_fn(s):
             w = sh_synthesis_3d(grid, s.w_hat.data)
             theta_p = sh_synthesis_3d(grid, s.theta_prime_hat.data)
-            # rho_prime_hat is the J-weighted J*rho' (spectral_nh docstring).
-            jrho_p = sh_synthesis_3d(grid, s.rho_prime_hat.data)
+            # jrho_prime_hat is the J-weighted J*rho' (spectral_nh docstring).
+            jrho_p = sh_synthesis_3d(grid, s.jrho_prime_hat.data)
             rho_p = jrho_p / tmetric.jacobian[..., None]
             # iter-9: report dry mass alongside |w|_max for spectral NH
             # (parallel to iter-7 cube / iter-8 ico instrumentation).
@@ -7778,7 +7778,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
                     sh_synthesis_3d(grid, s.theta_prime_hat.data),
                     dtype=np.float64),
                 "rho_prime_3d": np.asarray(
-                    sh_synthesis_3d(grid, s.rho_prime_hat.data)
+                    sh_synthesis_3d(grid, s.jrho_prime_hat.data)
                     / tmetric.jacobian[..., None],
                     dtype=np.float64),
             }
