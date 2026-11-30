@@ -324,25 +324,60 @@ class _NonFiniteState(Exception):
 
 @pytest.mark.xfail(
     strict=True, raises=_NonFiniteState,
-    reason="KNOWN OPEN: an ACTIVE thermal front in this channel, started at "
-           "rest, drives a flow that grows until the model blows up -- AB2 "
-           "max|u| 0.84 m/s at step 100, 74 at step 500, NaN by 600, far "
-           "above the rough ~7.9 m/s scale of its available potential "
-           "energy (sqrt(g alpha dT H); no energy budget measured).  Forward "
-           "Euler is similar (69 m/s at step 500) and it persists at half the "
-           "time step (72 m/s at the same simulated time), so it is not "
-           "specific to AB2 and not removed by a smaller time step.  Booking the eta damping "
-           "into the tracer transport speeds it up (booking off: 8.6 m/s at "
-           "step 500, NaN by 900).")
+    reason="KNOWN DEFECT of the DEFAULT Coriolis operators on this coarse "
+           "grid (22.5 deg rows, dt 1800 s): an ACTIVE thermal front in this "
+           "channel, started at rest, reaches max|u| 74 "
+           "m/s at step 500 and NaN by 600.  In the linear-EOS copy (where the "
+           "energy budget is exact) the potential energy does not fall -- the "
+           "kinetic energy (1e23 J) is created, not converted "
+           "(probes scripts/tmp/latlon_front_energy.py and "
+           "latlon_front_work.py at commit 36a31c52ab, branch "
+           "diag/latlon-front-blowup; logs with SHA stamps in "
+           "enso_logs/llblow on Ginsburg); all ablations below are linear-EOS.  The explicit baroclinic tendencies "
+           "do negative work; with omega = 0 there is no runaway.  Still "
+           "blows up with forward Euler, half dt, eta damping off, 30 "
+           "barotropic substeps, implicit_cn, trapezoidal Coriolis time "
+           "schemes, or either energy-conserving Coriolis option alone.  "
+           "With BOTH, this Wright-EOS config peaked at 0.57 m/s over 1000 "
+           "steps (measured; the test below asserts < 1.0 m/s).  Which stage "
+           "injects the energy (rotation sub-step or barotropic Coriolis) is "
+           "inferred from the ablations, not budgeted term by term.")
 def test_active_front_channel_stays_finite():
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
-    s = _run(model, state, 1000)
-    for name in ("u", "v", "T", "S", "eta"):
-        if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
-            raise _NonFiniteState(name)
+    s = state
+    for step in range(1, 1001):
+        s = model.step(s, _DT)
+        if step % 50 == 0:
+            for name in ("u", "v", "T", "S", "eta"):
+                if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
+                    raise _NonFiniteState(name, step)
+
+
+def test_active_front_channel_bounded_with_energy_conserving_coriolis():
+    """The xfail above with both energy-conserving Coriolis operators
+    (coriolis_baroclinic_operator="energy_conserving" + barotropic_coriolis=
+    "een_metric"; default explicit_substep solver and forward_backward time
+    scheme): finite every step for 1000 steps, peak |u| below 1.0 m/s
+    (measured 0.57; the baroclinic fix alone reached 2.25 m/s by step 700)."""
+    state, model = _channel(outer_integrator="ab2", ab2_scope="total",
+                            bottom_drag_r=0.0,
+                            coriolis_baroclinic_operator="energy_conserving",
+                            barotropic_coriolis="een_metric",
+                            barotropic_solver="explicit_substep",
+                            coriolis_time_scheme="forward_backward")
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    s = state
+    peak = 0.0
+    for step in range(1, 1001):
+        s = model.step(s, _DT)
+        for name in ("u", "v", "T", "S", "eta"):
+            assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), (name, step)
+        peak = max(peak, float(jnp.max(jnp.abs(s.u.data))))
+    assert peak < 1.0, peak
 
 
 # ------------------------------------------- composition with additive friction
