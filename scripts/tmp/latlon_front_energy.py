@@ -44,6 +44,16 @@ ARMS = {
     "lin_rigid_eab2": dict(LIN, barotropic_solver="rigid_lid", coriolis_scheme="explicit_ab2"),
     "lin_fluxform": dict(LIN, momentum_advection="flux_form"),
     "lin_Ah0": dict(LIN, A_h=0.0),
+    "lin_trap": dict(LIN, coriolis_time_scheme="trapezoidal"),
+    "lin_trapstep": dict(LIN, coriolis_time_scheme="trapezoidal_step"),
+    "lin_ecop": dict(LIN, coriolis_baroclinic_operator="energy_conserving"),
+    "lin_trap_ecop": dict(LIN, coriolis_time_scheme="trapezoidal",
+                          coriolis_baroclinic_operator="energy_conserving"),
+    "lin_trapstep_ecop": dict(LIN, coriolis_time_scheme="trapezoidal_step",
+                              coriolis_baroclinic_operator="energy_conserving"),
+    "test_trapstep_ecop": dict(coriolis_time_scheme="trapezoidal_step",
+                               coriolis_baroclinic_operator="energy_conserving"),
+    "test_trap": dict(coriolis_time_scheme="trapezoidal"),
 }
 
 
