@@ -324,8 +324,9 @@ class _NonFiniteState(Exception):
 
 @pytest.mark.xfail(
     strict=True, raises=_NonFiniteState,
-    reason="KNOWN DEFECT of the DEFAULT Coriolis operators: an ACTIVE "
-           "thermal front in this channel, started at rest, reaches max|u| 74 "
+    reason="KNOWN DEFECT of the DEFAULT Coriolis operators on this coarse "
+           "grid (22.5 deg rows, dt 1800 s): an ACTIVE thermal front in this "
+           "channel, started at rest, reaches max|u| 74 "
            "m/s at step 500 and NaN by 600.  In the linear-EOS copy (where the "
            "energy budget is exact) the potential energy does not fall -- the "
            "kinetic energy (1e23 J) is created, not converted "
@@ -336,22 +337,29 @@ class _NonFiniteState(Exception):
            "barotropic substeps, implicit_cn, trapezoidal Coriolis time "
            "schemes, or either energy-conserving Coriolis option alone.  "
            "With BOTH, this Wright-EOS config peaked at 0.57 m/s over 1000 "
-           "steps (measured; the test below asserts < 7.9 m/s).")
+           "steps (measured; the test below asserts < 1.0 m/s).  Which stage "
+           "injects the energy (rotation sub-step or barotropic Coriolis) is "
+           "inferred from the ablations, not budgeted term by term.")
 def test_active_front_channel_stays_finite():
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
-    s = _run(model, state, 1000)
-    for name in ("u", "v", "T", "S", "eta"):
-        if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
-            raise _NonFiniteState(name)
+    s = state
+    for step in range(1, 1001):
+        s = model.step(s, _DT)
+        if step % 50 == 0:
+            for name in ("u", "v", "T", "S", "eta"):
+                if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
+                    raise _NonFiniteState(name, step)
 
 
 def test_active_front_channel_bounded_with_energy_conserving_coriolis():
     """The xfail above with both energy-conserving Coriolis operators
-    (baroclinic pair form + barotropic EEN): finite for 1000 steps and below
-    the ~7.9 m/s APE velocity scale (measured peak 0.57 m/s)."""
+    (coriolis_baroclinic_operator="energy_conserving" + barotropic_coriolis=
+    "een_metric"; default explicit_substep solver and forward_backward time
+    scheme): finite every step for 1000 steps, peak |u| below 1.0 m/s
+    (measured 0.57; the baroclinic fix alone reached 2.25 m/s by step 700)."""
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0,
                             coriolis_baroclinic_operator="energy_conserving",
@@ -365,7 +373,7 @@ def test_active_front_channel_bounded_with_energy_conserving_coriolis():
         for name in ("u", "v", "T", "S", "eta"):
             assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), (name, step)
         peak = max(peak, float(jnp.max(jnp.abs(s.u.data))))
-    assert peak < 7.9, peak
+    assert peak < 1.0, peak
 
 
 # ------------------------------------------- composition with additive friction
