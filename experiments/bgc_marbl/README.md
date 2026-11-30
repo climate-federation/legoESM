@@ -94,6 +94,9 @@ total-scale value (-6.09) while the solver returns -5.80; it is kept as an expec
 `ggn/bgc-tripole` measured, on one A100 at eORCA1 L75 with dt = 150 s: physics 0.65 steps/s
 (0.28 simulated years per day), MARBL at `--bgc-every 4` about 15% on top. That is roughly
 **100 GPU-hours per model year**. An 8-hour job advances about one model month.
+Measured on this branch on Levante (gpu partition, fp64, this card, job 29368720): **0.44 steps/s**,
+so 22 minutes per model day and about **130 GPU-hours per model year**; a 20-day link takes about
+7.5 hours.
 
 So a multi-decade coupled spin-up is not affordable at this time step. The realistic options are:
 
@@ -103,7 +106,7 @@ So a multi-decade coupled spin-up is not affordable at this time step. The reali
   `cesm_offline/` does this for CESM2 circulation at 0.16 GPU-hours per model year), then continue
   online. This is the route the UQ-OCEAN proposal describes (T3.3).
 
-`spinup/submit_spinup_levante.sh` therefore defaults to ONE model month (`TARGET_DAYS=30`). Its
+`spinup/submit_spinup_levante.sh` therefore defaults to one link of 20 model days (`TARGET_DAYS=20`). Its
 physics card and input paths are those of the earlier chain on Levante
 (`/work/bb1596/b384036/diffESM/runs/step3c/env.sh`), flag for flag. It checks that every input
 file exists before it starts, keeps one restart and one full 32-tracer state per link, and refuses

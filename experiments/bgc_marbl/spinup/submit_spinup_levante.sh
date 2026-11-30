@@ -27,13 +27,14 @@
 #     mkdir -p /work/bb1596/b384036/diffESM/runs/marbl_nov2026_test
 #     OUT=/work/bb1596/b384036/diffESM/runs/marbl_nov2026_test TARGET_DAYS=2 DAYS_PER_LINK=2 DIAG_DAYS=0.5 \
 #       sbatch --time=02:00:00 --output=/work/bb1596/b384036/diffESM/runs/marbl_nov2026_test/marbl_spinup_%j.log /work/bb1596/b384036/diffESM/legoesm_withcesm/experiments/bgc_marbl/spinup/submit_spinup_levante.sh
-#   one model year in twelve links:
+#   one model year in eighteen links:
 #     mkdir -p /work/bb1596/b384036/diffESM/runs/marbl_nov2026
 #     OUT=/work/bb1596/b384036/diffESM/runs/marbl_nov2026 TARGET_DAYS=360 \
 #       sbatch --output=/work/bb1596/b384036/diffESM/runs/marbl_nov2026/marbl_spinup_%j.log /work/bb1596/b384036/diffESM/legoesm_withcesm/experiments/bgc_marbl/spinup/submit_spinup_levante.sh
 #
-# Cost (measured on ggn/bgc-tripole, one A100, dt = 150 s): about 0.56 steps per second with MARBL
-# every 4 steps, so 30 model days take about 8.5 hours and one model year about 100 GPU-hours.
+# Cost (measured on this branch, Levante gpu partition, dt = 150 s, fp64, MARBL every 4 steps, job
+# 29368720): 0.44 steps per second, so one model day takes 22 minutes, 20 days about 7.5 hours and
+# one model year about 130 GPU-hours.  Each link keeps about 1 GB (ocean restart + 32 tracers).
 #
 # Lesson from the 30-year legacy spin-up: it exported LEGOESM_KV=0.0 and KPP K_bg=1e-6 and ended
 # with 23 m mixed layers.  This card mixes with the TKE closure; the job refuses to start if
@@ -49,8 +50,8 @@ WOA_S=${WOA_S:-/work/bb1596/b384036/diffESM/data/woce_gouretski/woce_s_woa57_ann
 BGC_INIT=${BGC_INIT:-/work/bb1596/b384036/diffESM/data/bgc_init}
 MARBL_FORCING=${MARBL_FORCING:-}       # deposition file (scripts/data/build_marbl_forcing_eorca1.py); empty = none
 OUT=${OUT:?set OUT to the output directory of this run}
-TARGET_DAYS=${TARGET_DAYS:-30}         # the run stops here; 30 = a one-month run
-DAYS_PER_LINK=${DAYS_PER_LINK:-30}     # must fit in the wall time above
+TARGET_DAYS=${TARGET_DAYS:-20}         # the run stops here
+DAYS_PER_LINK=${DAYS_PER_LINK:-20}     # must fit in the wall time above: 20 days take about 7.5 hours
 DT=${DT:-150}
 BGC_EVERY=${BGC_EVERY:-4}
 PCO2=${PCO2:-284.0}
@@ -101,15 +102,20 @@ echo "link $((N + 1)): $DONE of $TARGET_DAYS model days done; host $(hostname); 
 UNTIL=$((DONE + DAYS_PER_LINK)); [ "$UNTIL" -le "$TARGET_DAYS" ] || UNTIL=$TARGET_DAYS
 PREV="$OUT/restart_link$(printf %04d $N).npz"
 THIS="$OUT/restart_link$(printf %04d $((N + 1))).npz"
+# The driver refuses to resume from the file it writes (a failed link must not destroy its parent),
+# so a link reads the previous link's restart and writes its own.  If an earlier attempt at THIS
+# link was cut short, its last 10-day mark is set aside as ..._partial and the link resumes there.
+PARTIAL="${THIS%.npz}_partial.npz"
 RESTART=()
 if [ -f "$THIS" ] && [ -f "${THIS%.npz}.bgc.npz" ]; then
-    echo "resuming this link from its own last 10-day mark ($THIS)"      # an earlier attempt was cut short
-    RESTART=(--restart-from "$THIS")
+    mv -f "$THIS" "$PARTIAL" && mv -f "${THIS%.npz}.bgc.npz" "${PARTIAL%.npz}.bgc.npz" || exit 1
+fi
+if [ -f "$PARTIAL" ] && [ -f "${PARTIAL%.npz}.bgc.npz" ]; then
+    echo "an earlier attempt at this link was cut short; resuming from its last mark ($PARTIAL)"
+    RESTART=(--restart-from "$PARTIAL")
 elif [ "$N" -gt 0 ]; then
     [ -f "$PREV" ] && [ -f "${PREV%.npz}.bgc.npz" ] || { echo "FATAL: $PREV or its .bgc.npz is missing"; exit 1; }
-    cp -p "$PREV" "$THIS"                                   # the driver resumes from, and overwrites, one file
-    cp -p "${PREV%.npz}.bgc.npz" "${THIS%.npz}.bgc.npz"
-    RESTART=(--restart-from "$THIS")
+    RESTART=(--restart-from "$PREV")
 fi
 DEP=()
 [ -n "$MARBL_FORCING" ] && DEP=(--marbl-forcing "$MARBL_FORCING")
@@ -145,8 +151,9 @@ $PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py \
   --output "$OUT/output"
 rc=$?
 echo "run exit code $rc; $(date)"
-[ $rc -eq 0 ] || { echo "FATAL: link failed; the chain stops here (restart of the last 10-day mark: $THIS)"; exit $rc; }
-[ -f "$THIS" ] || { echo "FATAL: $THIS was not written; the chain stops here"; exit 1; }
+[ $rc -eq 0 ] || { echo "FATAL: link failed; the chain stops here (if it got past a 10-day mark, resubmitting resumes from $THIS)"; exit $rc; }
+[ -f "$THIS" ] && [ -f "${THIS%.npz}.bgc.npz" ] || { echo "FATAL: $THIS or its .bgc.npz was not written; the chain stops here"; exit 1; }
+rm -f "$PARTIAL" "${PARTIAL%.npz}.bgc.npz"
 echo $((N + 1)) > "$STATE"
 if [ "$UNTIL" -lt "$TARGET_DAYS" ]; then
     sbatch --export=ALL --output="$OUT/marbl_spinup_%j.log" "$ROOT/experiments/bgc_marbl/spinup/submit_spinup_levante.sh"
