@@ -37,7 +37,6 @@ from legoesm.core.operators_cdgrid import (
     cgrid_tracer_advection_fct,
     cgrid_wet_face_masks,
     cgrid_gradient_2d,
-    cgrid_flux_divergence_sync,
     cgrid_corner_min,
     arakawa_lamb_gradient,
     interp_center_to_corner,
@@ -76,7 +75,7 @@ from legoesm.ocean.vertical import (
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.dynamics.ocean_pe_generic import THICKNESS_FLOOR_M
 from legoesm.ocean.physics.mixing import laplacian_viscosity_3d, vertical_diffusion
-from legoesm.grids.halo import pad_halo_4d
+from legoesm.grids.halo import pad_halo_4d, synchronize_cgrid_fluxes
 
 
 # ==============================================================================
@@ -131,9 +130,8 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
     cells along the neighbouring panel's edge, leaking 1-4% across a land
     strip ending at a seam and making some couplings negative, and its
     Lagrange weights could make h_f negative).  h_f is the harmonic mean, so
-    h_f/h_i <= 2.  Seam fluxes go through the synchronised divergence, so
-    sum(area h L) telescopes to round-off on duogrid (the plain cube keeps the
-    seam imbalance of every cube flux).  With ``n_sub`` (static, from
+    h_f/h_i <= 2.  Seam fluxes are averaged on every cube, so sum(area h L)
+    telescopes to round-off.  With ``n_sub`` (static, from
     :func:`no_flux_diffusion_substeps`) the tendency is the mean of ``n_sub``
     forward-Euler substeps of the traced ``dt``, each monotone, so the step is
     stable at any K_h*dt.
@@ -147,9 +145,19 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
     t_v = rep(hm(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]) * m_v)
     scale = rep(wet) / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M)
 
+    len_u = cdgrid.dy_edge_x[..., None]
+    len_v = cdgrid.dx_edge_y[..., None]
+    area = cdgrid.base.area[..., None]
+    wet_q = rep(wet) > 0.5
+
     def lap(x):
-        g_u, g_v = cgrid_gradient_2d(x, cdgrid, exact_halo=True)
-        return K_h * cgrid_flux_divergence_sync(t_u, t_v, g_u, g_v, cdgrid) * scale
+        # Dry cells zeroed (NaN-safe; closed faces never use them).  Seam fluxes
+        # are averaged on every cube, not only duogrid: both panels compute the
+        # same two-point flux, so the average is exact and content telescopes.
+        g_u, g_v = cgrid_gradient_2d(jnp.where(wet_q, x, 0.0), cdgrid, exact_halo=True)
+        fx, fy = synchronize_cgrid_fluxes(t_u * g_u * len_u, t_v * g_v * len_v, cdgrid.n)
+        div = (fx[:, 1:] - fx[:, :-1] + fy[:, :, 1:] - fy[:, :, :-1]) / area
+        return K_h * div * scale
 
     if dt is None or n_sub == 1:
         return lap(q)

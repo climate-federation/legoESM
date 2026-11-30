@@ -87,11 +87,11 @@ def test_old_operator_still_crosses_strip():
     assert float(jnp.max(jnp.abs(d[face0 & (i == 3)]))) > 1e-11
 
 
-def test_diffusion_conserves_content_on_duogrid():
-    """Seam fluxes are synchronised only on duogrid (as for the mass flux)."""
+@pytest.mark.parametrize("duogrid", [False, True])
+def test_diffusion_conserves_content(duogrid):
     from legoesm.ocean.vertical import compute_layer_thickness
 
-    grid, z, st, face0, i, strip = _setup(duogrid=True)
+    grid, z, st, face0, i, strip = _setup(duogrid=duogrid)
     rng = np.random.default_rng(0)
     wet = st.land_mask.data[..., None]
     S = (35.0 + jnp.asarray(rng.standard_normal(st.S.data.shape))) * wet
@@ -147,10 +147,11 @@ def test_diffusion_crosses_wet_seam():
     assert float(jnp.min(other)) >= 0.0
 
 
-def test_corner_land_cell_gets_no_flux_and_content_conserved():
+@pytest.mark.parametrize("duogrid", [False, True])
+def test_corner_land_cell_gets_no_flux_and_content_conserved(duogrid):
     from legoesm.ocean.vertical import compute_layer_thickness
 
-    grid, z, st, *_ = _seam_land_setup(True)
+    grid, z, st, *_ = _seam_land_setup(duogrid)
     wet = st.land_mask.data[..., None]
     S = (35.0 + jnp.asarray(np.random.default_rng(0).standard_normal(st.S.data.shape))) * wet
     d = _tend(grid, z, st, S, True)
@@ -208,3 +209,17 @@ def test_traced_dt_with_no_flux_diffusion_raises_and_concrete_dt_runs():
     assert np.isfinite(np.asarray(m.tendencies(st, None, 300.0).dS_dt.data)).all()
     with pytest.raises(ValueError, match="concrete dt"):
         jax.jit(lambda d: m.tendencies(st, None, d).dS_dt.data)(300.0)
+
+
+def test_nan_on_land_does_not_leak():
+    from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
+    from legoesm.ocean.dynamics.ocean_pe_cdgrid import _no_flux_tracer_diffusion
+
+    grid, z, st, face0, i, strip = _setup()
+    cd = create_cubed_sphere_cdgrid(grid)
+    wet = jnp.broadcast_to(st.land_mask.data[..., None], (6, N, N, 2))
+    h = jnp.ones((6, N, N, 2)) * jnp.array([50.0, 950.0])
+    q = jnp.asarray(np.random.default_rng(3).standard_normal((6, N, N, 4)))
+    q = jnp.where(jnp.repeat(wet, 2, axis=-1) > 0.5, q, jnp.nan)
+    d = _no_flux_tracer_diffusion(q, h, wet, 2, 1e3, None, None, cd)
+    assert np.isfinite(np.asarray(d)).all()
