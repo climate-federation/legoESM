@@ -341,13 +341,19 @@ def test_both_choices_together_close_the_budgets_and_compose(monkeypatch):
     both = _fields(out)
     for k in one:                                                        # neither choice is masked by the other
         assert np.abs(both["dT_dt"] - one[k]["dT_dt"]).max() > 1e-9, k
-    calls, ml = [], clubb_mod.compute_mixing_length
+    calls, pdfs, ml, pdf = [], [], clubb_mod.compute_mixing_length, clubb_mod.compute_pdf_closure
 
     def ml_spy(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k):
-        calls.append((np.asarray(thvm), np.asarray(thlm), np.asarray(exner)))
+        calls.append(tuple(np.asarray(x) for x in (thvm, thlm, exner, rtm, thv_ds)))
         return ml(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k)
 
+    def pdf_spy(*a, **k):
+        out = pdf(*a, **k)
+        pdfs.append(np.asarray(out["rcm"]))
+        return out
+
     monkeypatch.setattr(clubb_mod, "compute_mixing_length", ml_spy)
+    monkeypatch.setattr(clubb_mod, "compute_pdf_closure", pdf_spy)
     jax.clear_caches()
     try:
         _step(kw, _bare(mixing_length_thvm="clubb", host_thetal_form="cam22"))
@@ -358,6 +364,10 @@ def test_both_choices_together_close_the_budgets_and_compose(monkeypatch):
     T, q_c = np.asarray(kw["T"]), np.asarray(kw["q_c"])
     lc = constants.L_v / constants.c_pd
     np.testing.assert_allclose(calls[1][1][:, ::-1], (T - lc * q_c) / calls[1][2][:, ::-1], rtol=1e-14)
+    thvm, thlm, exner, rtm, thv_ds = calls[1]
+    want = thlm + EP1 * thv_ds * rtm + (constants.L_v / (constants.c_pd * exner) - EP2 * thv_ds) * pdfs[0]
+    np.testing.assert_allclose(thvm, want, rtol=1e-14)
+    assert (pdfs[0] > 1e-5).sum() >= 3
 
 
 @pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
