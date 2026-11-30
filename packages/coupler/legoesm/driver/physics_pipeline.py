@@ -4365,6 +4365,10 @@ def _zm_overrides(config):
         raise ValueError(
             f"{given} are Zhang-McFarlane parameters; got "
             f"convection={config.convection!r}, which does not read them.")
+    _bools = [f for f in given if f in ZM_SCALAR_FIELDS
+              and isinstance(getattr(config, f), bool)]
+    if _bools:  # float() would read YAML true/false as 1.0/0.0 (#2708)
+        raise ValueError(f"{_bools} must be numbers, not booleans.")
     out = {table[f]: float(getattr(config, f)) for f in given
            if f in ZM_SCALAR_FIELDS}
     widths = {ZM_WIDTH_FIELDS[f]: getattr(config, f) for f in given
@@ -5348,6 +5352,10 @@ def turbulence_config_for(config):
         )
         _cp_given = [f for f in CLUBB_SCALAR_FIELDS
                      if getattr(config, f, None) is not None]
+        _cp_bools = [f for f in _cp_given
+                     if isinstance(getattr(config, f), bool)]
+        if _cp_bools:  # float() would read YAML true/false as 1.0/0.0 (#2708)
+            raise ValueError(f"{_cp_bools} must be numbers, not booleans.")
         _cp = {CLUBB_SCALAR_FIELDS[f]: float(getattr(config, f))
                for f in _cp_given}
         if _cp:

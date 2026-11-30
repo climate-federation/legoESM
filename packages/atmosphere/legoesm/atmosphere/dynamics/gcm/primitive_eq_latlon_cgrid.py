@@ -1701,6 +1701,10 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         def tendency_aux(s):
             """``(tendency, aux)``; aux = (D_u, D_v, H) [m/s^2, K/s], the
             delivered damping increment and its heat (``None`` if off)."""
+            # ``phis`` is static (#2704): the RK stage combinations
+            # (e.g. SSP-RK3's (1/3)x + (2/3)x) move it by 1 ULP, so every
+            # stage sees the step's input terrain, never a combined copy.
+            s = s._replace(phis=state_c.phis)
             du, dv, dT, dps, dq = cgrid_latlon_pe_tendencies(
                 s, grid, sigma_coord, _cfg_tend, geom_pads=geom_pads,
                 dt=dt, vertical_form=self.config.vertical_form,
@@ -1875,7 +1879,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 north=self.config.pole_v_bc[1],
                 offset=self.config.pole_v_bc_offset,
             )
-        state_new = state_new._replace(v=v_new)
+        # static terrain (#2704): drop the integrator's stage-combined phis
+        state_new = state_new._replace(v=v_new, phis=state_c.phis)
 
         if _heat:
             # Finite-step closure of the frictional heating (see above): the
@@ -1982,6 +1987,9 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # storage == accumulate, i.e. every mode except mixed.
         state_out = finalize_to_storage(
             cast_pytree(state_new, None, "storage"))
+        # #2704: the returned terrain IS the input terrain, bit for bit and
+        # in its own dtype (the checkpoint restart compares it exactly).
+        state_out = state_out._replace(phis=state.phis)
 
         # The physics carry-out is the second return of the ONE physics
         # evaluation above (issue #413 semantics: prognostic fields and
