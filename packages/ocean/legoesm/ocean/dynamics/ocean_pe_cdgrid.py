@@ -265,6 +265,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     physics_fn=None,
     surface_forcing=None,
     dt: float | None = None,
+    diffusion_dt: float | None = None,
 ) -> OceanTendencies:
     """Compute 3D baroclinic tendencies using C-D grid operators.
 
@@ -719,8 +720,12 @@ def ocean_baroclinic_tendencies_cdgrid(
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
+        if dt is not None and diffusion_dt is None:
+            raise ValueError(
+                "no-flux tracer diffusion needs a concrete dt for its substep count "
+                "(got a traced dt); call OceanModel.step/tendencies with a Python float")
         horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
-            tracer_flat, h_k, wet_tr, n_tracers, config.K_h, dt, cdgrid)
+            tracer_flat, h_k, wet_tr, n_tracers, config.K_h, diffusion_dt, cdgrid)
     elif config.K_h > 0:
         # Same filled input: the Laplacian otherwise read raw land values too
         # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is

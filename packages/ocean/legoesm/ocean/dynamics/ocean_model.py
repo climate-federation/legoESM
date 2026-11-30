@@ -57,6 +57,13 @@ _LEGACY_DISCRETIZATION_MAP = {
 }
 
 
+def _static_dt(dt):
+    """Concrete ``dt`` as a Python float, ``None`` if absent or traced."""
+    if dt is None or isinstance(dt, jax.core.Tracer):
+        return None
+    return float(dt)
+
+
 class OceanModel:
     """Boussinesq hydrostatic ocean model on the cubed-sphere.
 
@@ -332,10 +339,10 @@ class OceanModel:
 
     def tendencies(self, state: OceanState, surface_forcing=None, dt=None):
         """Compute baroclinic tendencies (pure function wrapper)."""
-        return self._compute_tendencies(state, surface_forcing, dt)
+        return self._compute_tendencies(state, surface_forcing, dt, _static_dt(dt))
 
     def _compute_tendencies(self, state: OceanState, surface_forcing=None,
-                            dt=None):
+                            dt=None, diffusion_dt=None):
         """Compute baroclinic tendencies on the C-D grid backend."""
         return ocean_baroclinic_tendencies_cdgrid(
             state, self.grid, self.z_coord,
@@ -343,12 +350,19 @@ class OceanModel:
             physics_fn=self._physics_fn,
             surface_forcing=surface_forcing,
             dt=dt,
+            diffusion_dt=diffusion_dt,
         )
 
-    # dt is static: the no-flux tracer diffusion derives its substep count from it.
-    @partial(jax.jit, static_argnums=(0, 2))
     def step(self, state: OceanState, dt: float,
              surface_forcing=None) -> OceanState:
+        """Advance one time step (see :meth:`_step`).  A concrete ``dt`` is also
+        passed as a static copy: the no-flux tracer diffusion derives its
+        substep count from it, while ``dt`` itself stays traced."""
+        return self._step(state, dt, surface_forcing, _static_dt(dt))
+
+    @partial(jax.jit, static_argnums=(0, 4))
+    def _step(self, state: OceanState, dt: float,
+              surface_forcing=None, diffusion_dt=None) -> OceanState:
         """Advance one time step using split-explicit stepping.
 
         1. Compute baroclinic (slow) tendencies at current state.
@@ -380,7 +394,7 @@ class OceanModel:
             # tripole RK3 fix). eta is held fixed through the stages — updated ONLY
             # by the barotropic substeps below, exactly as the Euler path. 3x cost.
             def _bc(st):
-                return self._compute_tendencies(st, surface_forcing, dt)
+                return self._compute_tendencies(st, surface_forcing, dt, diffusion_dt)
 
             def _upd(st, k, a):  # st + a*dt*k for u,v,T,S
                 return st._replace(
@@ -404,7 +418,7 @@ class OceanModel:
                               1.0 / 3.0, 2.0 / 3.0)
         else:
             # --- 1. Baroclinic tendencies ---
-            tend = self._compute_tendencies(state, surface_forcing, dt)
+            tend = self._compute_tendencies(state, surface_forcing, dt, diffusion_dt)
 
             # --- 2. Update tracers (forward Euler) ---
             T_new = state.T.data + dt * tend.dT_dt.data

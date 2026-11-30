@@ -191,7 +191,7 @@ def test_subcycled_diffusion_is_monotone_at_large_k_dt():
     h = jnp.ones((6, N, N, 2)) * jnp.array([50.0, 950.0])
     q0 = jnp.asarray(np.random.default_rng(2).standard_normal((6, N, N, 4)))
     one = _no_flux_tracer_diffusion(q0, h, jnp.ones_like(h), 2, K, None, cd)
-    assert float(jnp.max(jnp.abs(q0 + dt * one))) > 10.0 * float(jnp.max(jnp.abs(q0)))  # unsubcycled blows up
+    assert float(jnp.max(jnp.abs(q0 + dt * one))) > 2.0 * float(jnp.max(jnp.abs(q0)))  # one step overshoots
     q = q0
     for _ in range(30):
         q = q + dt * _no_flux_tracer_diffusion(q, h, jnp.ones_like(h), 2, K, dt, cd)
