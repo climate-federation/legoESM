@@ -269,51 +269,80 @@ def test_advective_momentum_diss_is_nonzero_and_withheld():
     assert np.max(np.abs(du_diss)) > 0.0
 
 
-# --------------------------------------- steady-state fixed-point invariance
+# ------------------------------------- dissipative agreement at exact rest
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="KNOWN OPEN: the channel is not motionless -- the thermal front "
-           "drives a flow (max|u| at step 500: 8.6 m/s before the eta "
-           "damping was booked into the barotropic transport, 74 after, 102 "
-           "with the damping off) and every arm is NaN by 1000 steps, so "
-           "there is no fixed point to compare.  The old pass (dT 9.8e-5) "
-           "relied on the unbooked damping diluting tracers; booked dT is "
-           "1.56e-3 > 1.3e-3.  Redesign around a truly resting state once "
-           "the AB2 channel instability is fixed.")
-def test_steady_state_invariance_linear_column():
-    """Both scopes converge to the SAME fixed point of a linear dissipative
-    system.
+def _passive_front_rest(scope, **kw):
+    """The channel with a PASSIVE thermal front (linear EOS, alpha_T = beta_S
+    = 0) and u = v = 0: no density gradient, so the state stays exactly at
+    rest and the only active dynamics is tracer diffusion."""
+    from legoesm.ocean.eos import LinearEOSConfig
+    state, model = _channel(
+        outer_integrator="ab2", ab2_scope=scope, bottom_drag_r=0.0,
+        eos="linear", eos_linear=LinearEOSConfig(alpha_T=0.0, beta_S=0.0), **kw)
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    return state, model
 
-    AB2 and forward-Euler-on-dissipation share the steady balance: at a fixed
-    point ΔX^n = ΔX^{n-1}, so the AB2 advective weights collapse (a_n − a_p = 1)
-    and the dissipative term (weight 1.0 either way) is unchanged — the two
-    scopes have the SAME fixed point.
 
-    Realize it with a MOTIONLESS tracer-diffusion column (u=v=0, no GM/Redi):
-    the only active dynamics is lateral K_h diffusion smoothing the meridional
-    thermal front. The fixed point is the diffusive equilibrium (a uniform T at
-    the conserved domain mean). Both scopes must converge to it identically.
+def test_scopes_agree_on_pure_dissipation_at_rest():
+    """With no advective increment the two scopes differ only in how the
+    explicit lateral diffusion is weighted (AB2-extrapolated for "total",
+    weight 1.0 for "advective"; vertical mixing is implicit in both).  On a
+    nearly steady increment the AB2 weights nearly collapse to 1, so the
+    difference is dominated by AB2's documented bootstrap (prior increment
+    0, a 1.6x first step): measured dT = 3.376e-7 K at step 1 and 3.375e-7 K
+    at step 500.  The
+    diffusive fixed point itself is not reached (diffusion time across a
+    2500 km cell at K_h = 500 m2/s is ~1e10 s, against 9e5 s run).
+
+    Upper bound 1e-6 * scale (1.27e-5 K): fails if the advective arm drops
+    lateral diffusion (dT 2.8e-4), halves it (1.4e-4) or drops vertical
+    diffusion (1.3e-2).  Floor 1e-9 K: fails if "total" collapses to
+    forward-Euler weights (dT 6e-14, round-off).  The K_h = 0 control fails
+    if BOTH arms lose lateral diffusion.
     """
-    state, m_total = _channel(outer_integrator="ab2", ab2_scope="total",
-                              bottom_drag_r=0.0)
-    _, m_adv = _channel(outer_integrator="ab2", ab2_scope="advective",
-                        bottom_drag_r=0.0)
-    # Zero the velocity so there is no advection / Coriolis dynamics — pure
-    # tracer lateral diffusion toward the diffusive fixed point.
-    zero_u = jnp.zeros_like(state.u.data)
-    zero_v = jnp.zeros_like(state.v.data)
-    state = state._replace(u=state.u.replace(data=zero_u),
-                           v=state.v.replace(data=zero_v))
+    state, m_total = _passive_front_rest("total")
+    _, m_adv = _passive_front_rest("advective")
+    _, m_nokh = _passive_front_rest("total", K_h=0.0)
     s_t = _run(m_total, state, 500)
     s_a = _run(m_adv, state, 500)
-    # The transient differs (AB2 vs weight-1.0 dissipation) but the equilibrium
-    # must agree to a tight tolerance: same forward-Euler-stable diffusive
-    # balance of the same operator.
-    dT = np.max(np.abs(np.asarray(s_t.T.data) - np.asarray(s_a.T.data)))
-    scaleT = np.max(np.abs(np.asarray(s_t.T.data)
-                          - np.mean(np.asarray(s_t.T.data))))
-    assert dT <= 1e-4 * max(scaleT, 1.0), f"equilibria diverge: dT={dT}"
+    for s in (s_t, s_a):
+        assert np.max(np.abs(np.asarray(s.u.data))) == 0.0
+        assert np.max(np.abs(np.asarray(s.v.data))) == 0.0
+    T_t = np.asarray(s_t.T.data)
+    scaleT = np.max(np.abs(T_t - np.mean(T_t)))
+    bound = 1e-6 * max(scaleT, 1.0)
+    dT = np.max(np.abs(T_t - np.asarray(s_a.T.data)))
+    assert 1e-9 <= dT <= bound, f"scopes: dT={dT}, bound={bound}"
+    dT_lat = np.max(np.abs(T_t - np.asarray(_run(m_nokh, state, 500).T.data)))
+    assert dT_lat > bound, f"lateral diffusion inert: dT={dT_lat}"
+
+
+class _NonFiniteState(Exception):
+    pass
+
+
+@pytest.mark.xfail(
+    strict=True, raises=_NonFiniteState,
+    reason="KNOWN OPEN: an ACTIVE thermal front in this channel, started at "
+           "rest, drives a flow that grows until the model blows up -- AB2 "
+           "max|u| 0.84 m/s at step 100, 74 at step 500, NaN by 600, far "
+           "above the rough ~7.9 m/s scale of its available potential "
+           "energy (sqrt(g alpha dT H); no energy budget measured).  Forward "
+           "Euler is similar (69 m/s at step 500) and it persists at half the "
+           "time step (72 m/s at the same simulated time), so it is not "
+           "specific to AB2 and not removed by a smaller time step.  Booking the eta damping "
+           "into the tracer transport speeds it up (booking off: 8.6 m/s at "
+           "step 500, NaN by 900).")
+def test_active_front_channel_stays_finite():
+    state, model = _channel(outer_integrator="ab2", ab2_scope="total",
+                            bottom_drag_r=0.0)
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    s = _run(model, state, 1000)
+    for name in ("u", "v", "T", "S", "eta"):
+        if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
+            raise _NonFiniteState(name)
 
 
 # ------------------------------------------- composition with additive friction
