@@ -106,6 +106,19 @@ def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypa
     assert np.isfinite(np.asarray(out.dT_dt)).all()
 
 
+def test_diagnostic_clubb_refuses_the_prognostic_only_choice():
+    kw = budget_t._column()
+    ncol, nlev = kw["T"].shape
+    args = (kw["u"], kw["v"], kw["T"], kw["q_v"], jnp.full((ncol, nlev + 1), 0.1), kw["p_full"], kw["p_half"],
+            kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"], kw["rho"], budget_t.DT)
+    out, _ = clubb_mod.clubb_turbulence(*args, CLUBBConfig())                      # the default still runs
+    assert np.isfinite(np.asarray(out.dT_dt)).all()
+    with pytest.raises(ValueError, match="mixing_length_thvm.*prognostic"):
+        clubb_mod.clubb_turbulence(*args, CLUBBConfig(mixing_length_thvm="clubb"))
+    with pytest.raises(ValueError, match="mixing_length_thvm must be one of"):
+        clubb_mod.clubb_turbulence(*args, CLUBBConfig(mixing_length_thvm="pdf"))
+
+
 @pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
 def test_mixing_length_clubb_closes_column_water_momentum_and_energy(p_top):
     kw = budget_t._column(p_top=p_top)

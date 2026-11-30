@@ -65,6 +65,7 @@ from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
+    CLUBB_HOST_CHOICES,
     CLUBB_SCALAR_FIELDS,
     DycoreConfig,
     GridConfig,
@@ -87,7 +88,13 @@ _RESOLVERS = {
         lambda c: pp.turbulence_config_for(c),
         [{"turbulence": "louis"}, {"turbulence": "tke"},
          {"turbulence": "holtslag_boville"},
-         {"turbulence": "clubb", "clubb_prognostic": True}],
+         {"turbulence": "clubb", "clubb_prognostic": True},
+         # CLUBB_HOST_CHOICES are legal only with the liquid partition, which
+         # needs the MPAS macro/micro sub-cycle (validate_strict).
+         {"turbulence": "clubb", "clubb_prognostic": True,
+          "clubb_liquid_partition": True, "cld_macmic_num_steps": 3,
+          "grid": GridConfig(grid_type="mpas"),
+          "dycore": DycoreConfig(discretization="mpas")}],
     ),
     "convection_config_for": (
         lambda c: pp.convection_config_for(c),
@@ -234,7 +241,8 @@ _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_WIDTH_FIELDS": ZM_WIDTH_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
                  "ZM_CHOICE_FIELDS": ZM_CHOICE_FIELDS,
-                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS}
+                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS,
+                 "CLUBB_HOST_CHOICES": CLUBB_HOST_CHOICES}
 
 
 def _spec_midpoint(field):

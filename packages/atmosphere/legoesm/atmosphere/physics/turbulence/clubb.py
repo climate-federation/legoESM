@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7715)
+Table of contents (sections, in order; flag reference table at line 7727)
 -----------------------------------------------------------------------------
   1. [line  375] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  497] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -17,40 +17,40 @@ Table of contents (sections, in order; flag reference table at line 7715)
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
   4. [line  1173] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1296] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1305] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1471] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1480] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  1919] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2031] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  1928] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2040] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2212] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2221] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2400] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2481] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2409] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2490] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2805] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2814] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3166] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3175] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4131] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4140] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4196] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4205] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4868] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4877] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5162] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5171] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5577] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5586] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6401] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6412] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -1246,6 +1246,15 @@ def mixing_length_thvm_form(config) -> str:
             f"CLUBBConfig mixing_length_thvm must be one of {MIXING_LENGTH_THVM}; "
             f"got {form!r}")
     return form
+
+
+def refuse_prognostic_only_choices(config, where: str) -> None:
+    """Raise if ``config`` selects a host-interface choice only the prognostic
+    path (:func:`clubb_step`) reads: ``where`` would silently ignore it."""
+    if mixing_length_thvm_form(config) != "host":
+        raise ValueError(
+            f"CLUBBConfig mixing_length_thvm={config.mixing_length_thvm!r} is read "
+            f"only by prognostic CLUBB; {where} would ignore it")
 
 
 def liquid_saturation(config):
@@ -6174,6 +6183,8 @@ def advance_clubb_core(state: CLUBBMomentState, forcing: CLUBBForcing, *,
         # diagnostics again (tau family, Kh, C6/C7) on the same start-of-step
         # moments.  The closure above read only wp2_zt, Skw and sigma_sqd_w.
         # ponytail: the diagnostics run twice; split them if it shows in a profile.
+    # The callable is a trace-time Python closure of clubb_step: it cannot
+    # cross a jit boundary placed around this function alone.
         thvm = (state.thlm + _EP1 * thv_ds_zt * state.rtm
                 + (constants.L_v / (constants.c_pd * exner_zt)
                    - _EP2 * thv_ds_zt) * pdf["rcm"])
@@ -6477,6 +6488,7 @@ def clubb_turbulence(
         Updated ``w'^2`` [m^2/s^2], ``(ncol, nlev)``, carried to the next step.
     """
     ncol, nlev = T.shape
+    refuse_prognostic_only_choices(config, "clubb_turbulence (diagnostic CLUBB)")
     params = config.params
 
     wp2 = jnp.maximum(tke, config.tke_min)
