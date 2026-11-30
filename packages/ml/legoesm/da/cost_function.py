@@ -61,6 +61,18 @@ def _resolve_and_validate_dispatch(
     # silently drop it.  numbers.Integral covers Python int AND numpy integer
     # scalars (np.int64 from data pipelines); a traced/array time_index is dynamic
     # and skipped here (the trajectory path cannot statically validate it either).
+    if n_steps == 0:
+        # 3D-Var: no model, every observation is valid at the analysis time.  Only
+        # a static integer 0 is accepted; a traced/array time cannot be checked.
+        for _obs in observations:
+            _ti = _obs.time_index
+            if (not isinstance(_ti, numbers.Integral) or isinstance(_ti, bool)
+                    or int(_ti) != 0):
+                raise ValueError(
+                    f"n_steps=0 (3D-Var) requires every observation time_index to be "
+                    f"the static integer 0 (the analysis time); got {_ti!r}"
+                )
+        return checkpoint_schedule
     for _obs in observations:
         _ti = _obs.time_index
         if isinstance(_ti, numbers.Integral) and not (-n_steps <= int(_ti) < n_steps):
@@ -69,6 +81,12 @@ def _resolve_and_validate_dispatch(
                 "expected within [-n_steps, n_steps)"
             )
     return checkpoint_schedule
+
+
+def _obs_misfit(obs, state, dtype):
+    """1/2 (y - H(x))^T R^-1 (y - H(x)) for one observation batch, cast to dtype."""
+    d = obs.values - obs.operator(state)
+    return (0.5 * jnp.sum(d * (d / (obs.errors ** 2)))).astype(dtype)
 
 
 def _obs_cost_rollout(
@@ -91,6 +109,14 @@ def _obs_cost_rollout(
     """
     jo_dtype = J_b.dtype
 
+    if n_steps == 0:
+        # 3D-Var: observations at the analysis (initial) state; the model is
+        # never called, so ``indexed_step`` is not traced (model may be None).
+        J_o = jnp.zeros((), dtype=jo_dtype)
+        for obs in observations:
+            J_o = J_o + _obs_misfit(obs, state_0, jo_dtype)
+        return J_o
+
     if checkpoint_schedule == "binomial":
         # In-loop observation accumulation: the O(n_steps) trajectory is never
         # materialised, so square-root checkpointing applies.
@@ -105,8 +131,7 @@ def _obs_cost_rollout(
                 t = jnp.where(t < 0, t + n_steps, t)
 
                 def _misfit(s, obs=obs):
-                    d = obs.values - obs.operator(s)
-                    return (0.5 * jnp.sum(d * (d / (obs.errors ** 2)))).astype(jo_dtype)
+                    return _obs_misfit(obs, s, jo_dtype)
 
                 def _zero(s):
                     return jnp.zeros((), dtype=jo_dtype)
@@ -153,8 +178,7 @@ def _obs_cost_rollout(
     J_o = jnp.zeros((), dtype=jo_dtype)
     for obs in observations:
         state_t = jax.tree.map(lambda arr: arr[obs.time_index], trajectory)
-        d = obs.values - obs.operator(state_t)
-        J_o = J_o + (0.5 * jnp.sum(d * (d / (obs.errors ** 2)))).astype(jo_dtype)
+        J_o = J_o + _obs_misfit(obs, state_t, jo_dtype)
     return J_o
 
 
@@ -196,10 +220,14 @@ def build_cost_fn(
     J(x) = 1/2 (x - x_b)^T B^{-1} (x - x_b)
           + 1/2 sum_i (y_i - H_i(M_i(x)))^T R_i^{-1} (y_i - H_i(M_i(x)))
 
+    ``n_steps=0`` is 3D-Var: J_o is evaluated on the analysis state itself, the
+    model is never called (``model`` may be None) and every observation must
+    have ``time_index == 0``.
+
     Parameters
     ----------
-    model : object
-        Model with .step(state, dt) method.
+    model : object or None
+        Model with .step(state, dt) method (unused when ``n_steps == 0``).
     background : jax.Array
         Background state in control space.
     observations : tuple of Observation
@@ -212,7 +240,7 @@ def build_cost_fn(
     dt : float
         Model time step [s].
     n_steps : int
-        Number of time steps in assimilation window.
+        Number of time steps in assimilation window (0 = 3D-Var).
     checkpoint : bool
         Back-compat toggle mapping to ``checkpoint_schedule`` when the latter is
         not given: ``True`` -> ``"uniform"``, ``False`` -> ``"none"``.
@@ -261,7 +289,7 @@ def build_vspace_cost_fn(
     For B = U U^T with U invertible this equals the x-space cost of
     :func:`build_cost_fn` at x = x_b + U v; it needs only ``B.sqrt_multiply``,
     so it is also defined where B^{-1} is not (GEN_BE on MPAS meshes, #1819).
-    Arguments as in :func:`build_cost_fn`.
+    Arguments as in :func:`build_cost_fn`, including ``n_steps=0`` (3D-Var).
     """
     checkpoint_schedule = _resolve_and_validate_dispatch(
         checkpoint, checkpoint_schedule, storage, observations, n_steps
