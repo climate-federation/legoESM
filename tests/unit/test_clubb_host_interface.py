@@ -109,7 +109,7 @@ def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypa
 def test_diagnostic_clubb_refuses_the_prognostic_only_choice():
     kw = budget_t._column()
     ncol, nlev = kw["T"].shape
-    args = (kw["u"], kw["v"], kw["T"], kw["q_v"], jnp.full((ncol, nlev + 1), 0.1), kw["p_full"], kw["p_half"],
+    args = (kw["u"], kw["v"], kw["T"], kw["q_v"], jnp.full((ncol, nlev), 0.1), kw["p_full"], kw["p_half"],
             kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"], kw["rho"], budget_t.DT)
     out, _ = clubb_mod.clubb_turbulence(*args, CLUBBConfig())                      # the default still runs
     assert np.isfinite(np.asarray(out.dT_dt)).all()
@@ -117,6 +117,14 @@ def test_diagnostic_clubb_refuses_the_prognostic_only_choice():
         clubb_mod.clubb_turbulence(*args, CLUBBConfig(mixing_length_thvm="clubb"))
     with pytest.raises(ValueError, match="mixing_length_thvm must be one of"):
         clubb_mod.clubb_turbulence(*args, CLUBBConfig(mixing_length_thvm="pdf"))
+    with pytest.raises(ValueError, match="host_thetal_form.*prognostic"):
+        clubb_mod.clubb_turbulence(*args, CLUBBConfig(host_thetal_form="cam22"))
+    # the form is the host map of the LIQUID exchange: without it the choice would be inert
+    cfg = _bare(host_thetal_form="cam22")
+    with pytest.raises(ValueError, match="host_thetal_form.*liquid partition"):
+        clubb_mod.clubb_step(kw["u"], kw["v"], kw["T"], kw["q_v"], clubb_mod.init_clubb_moments(ncol, nlev, cfg),
+                             kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"],
+                             kw["rho"], budget_t.CLUBB_DT, cfg)
 
 
 @pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
@@ -177,6 +185,142 @@ def test_mixing_length_clubb_is_differentiable():
     np.testing.assert_allclose(float(jnp.sum(g * dT)), float(fd), rtol=2e-3)
 
 
+# --- host_thetal_form ------------------------------------------------------------
+def _step(kw, cfg, dt=budget_t.CLUBB_DT):
+    """One clubb_step (no cutoff, no sub-cycle, no fixer): the bare host maps."""
+    ncol, nlev = kw["T"].shape
+    return clubb_mod.clubb_step(
+        kw["u"], kw["v"], kw["T"], kw["q_v"], clubb_mod.init_clubb_moments(ncol, nlev, cfg),
+        kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"], kw["rho"], dt, cfg,
+        q_c=kw["q_c"])
+
+
+def _bare(**kw):
+    return CLUBBConfig(prognostic=True, clubb_dt=budget_t.CLUBB_DT, trop_cloud_top_press=0.0, **kw)
+
+
+def test_thetal_form_default_is_cam21_and_unchanged():
+    assert clubb_mod.HOST_THETAL_FORMS == ("cam21", "cam22")
+    assert CLUBBConfig().host_thetal_form == "cam21"
+    kw = budget_t._column()
+    ref = _fields(budget_t._run(kw, cfg=_cfg()))
+    same = _fields(budget_t._run(kw, cfg=_cfg(host_thetal_form="cam21")))
+    new = _fields(budget_t._run(kw, cfg=_cfg(host_thetal_form="cam22")))
+    for f in ref:
+        assert np.array_equal(ref[f], same[f]), f
+    d = {f: np.abs(new[f] - ref[f]).max() / np.abs(ref[f]).max() for f in ref}
+    print("host_thetal_form cam22 vs cam21, max-norm relative:", d)
+    assert d["dT_dt"] > 1e-3 and d["dq_c_dt"] > 1e-4, d
+    for bad in ("cam2.2", "CAM22", "", None, True):
+        with pytest.raises(ValueError, match="host_thetal_form"):
+            budget_t._run(kw, cfg=_cfg(host_thetal_form=bad))
+
+
+@pytest.mark.parametrize("form", ["cam21", "cam22"])
+def test_thetal_maps_are_the_cam_interface_lines(monkeypatch, form):
+    """Inbound thlm and outbound T are the two clubb_intr.F90 lines of the named
+    release, evaluated here in numpy from the core's own input and output."""
+    seen = {}
+    core = clubb_mod.advance_clubb_core
+
+    def spy(state, forcing, **k):
+        new_state, diags = core(state, forcing, **k)
+        seen.update(thlm_in=np.asarray(state.thlm), rtm_in=np.asarray(state.rtm),
+                    thlm_out=np.asarray(new_state.thlm), rtm_out=np.asarray(new_state.rtm),
+                    rcm_out=np.asarray(diags["rcm_out"]))
+        return new_state, diags
+
+    monkeypatch.setattr(clubb_mod, "advance_clubb_core", spy)
+    jax.clear_caches()
+    kw = budget_t._column()
+    try:
+        du, dv, dT, dq, _, diags = _step(kw, _bare(host_thetal_form=form))
+    finally:
+        monkeypatch.undo()
+        jax.clear_caches()
+    T, q_v, q_c = (np.asarray(kw[k]) for k in ("T", "q_v", "q_c"))
+    pi = (np.asarray(kw["p_full"]) / constants.p_ref) ** constants.kappa
+    lc = constants.L_v / constants.c_pd
+    up = lambda x: x[:, ::-1]                                           # top-down <-> ascending
+    assert (q_c > 0).sum() >= 3
+    thlm_want = T / pi - lc * q_c if form == "cam21" else (T - lc * q_c) / pi
+    np.testing.assert_allclose(up(seen["thlm_in"]), thlm_want, rtol=1e-14)
+    np.testing.assert_allclose(up(seen["rtm_in"]), q_v + q_c, rtol=1e-14)
+    thl, rc = up(seen["thlm_out"]), up(seen["rcm_out"])
+    T_want = (thl + lc * rc) * pi if form == "cam21" else thl * pi + lc * rc
+    dt = budget_t.CLUBB_DT
+    ke = np.asarray(clubb_mod.ke_dissipation_heating(kw["u"], kw["v"], du, dv, dt))
+    np.testing.assert_allclose(np.asarray(dT) - ke, (T_want - T) / dt, rtol=1e-9, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(dq), (up(seen["rtm_out"]) - rc - q_v) / dt, rtol=1e-9, atol=1e-18)
+    assert rc.max() > 1e-5                                              # the two forms differ where there is liquid
+    other = (thl + lc * rc) * pi if form == "cam22" else thl * pi + lc * rc
+    assert np.abs(other - T_want).max() > 0.01                          # K: the test can tell them apart
+
+
+@pytest.mark.parametrize("form", ["cam21", "cam22"])
+def test_thetal_maps_round_trip(monkeypatch, form):
+    """A core that changes nothing must leave T and q_v unchanged: the inbound
+    and outbound maps are inverses (a mixed pair is off by (1 - exner) L_v/c_pd q_c)."""
+    def identity(state, forcing, **k):
+        return state, {"rcm_out": state.rtm - jnp.maximum(state.rtm - _QC[0], 0.0)}
+
+    kw = budget_t._column()
+    _QC = [clubb_mod.flip_vertical(kw["q_c"])]
+    monkeypatch.setattr(clubb_mod, "advance_clubb_core", identity)
+    jax.clear_caches()
+    try:
+        du, dv, dT, dq, _, diags = _step(kw, _bare(host_thetal_form=form))
+    finally:
+        monkeypatch.undo()
+        jax.clear_caches()
+    assert float(jnp.abs(dT).max()) * budget_t.CLUBB_DT < 1e-10, float(jnp.abs(dT).max())     # K
+    assert float(jnp.abs(dq).max()) * budget_t.CLUBB_DT < 1e-17
+    assert float(jnp.abs(diags["dq_c_dt"]).max()) * budget_t.CLUBB_DT < 1e-17
+
+
+@pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
+def test_thetal_cam22_closes_column_water_and_energy(monkeypatch, p_top):
+    kw = budget_t._column(p_top=p_top)
+    cfg = _cfg(host_thetal_form="cam22")
+    out = budget_t._run(kw, cfg=cfg)
+    m = np.asarray((kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g)
+    dW = np.sum(m * np.asarray(out.dq_v_dt + out.dq_c_dt), axis=1)
+    evap = np.asarray(out.evap_sfc)
+    assert np.all(evap > 1e-6), evap
+    np.testing.assert_allclose(dW, evap, rtol=1e-9, atol=0.0)
+    res = budget_t._energy_residual(kw, out)
+    assert np.all(np.abs(res) < 1e-7), res
+    # what the fixer removes, per form (reported; no sign or size is required)
+    monkeypatch.setattr(clubb_mod, "column_energy_fixer_heating", lambda r, mm, w: jnp.zeros_like(w * r[..., None]))
+    jax.clear_caches()
+    try:
+        off22 = budget_t._energy_residual(kw, budget_t._run(kw, cfg=cfg))
+        off21 = budget_t._energy_residual(kw, budget_t._run(kw, cfg=_cfg()))
+    finally:
+        monkeypatch.undo()
+        jax.clear_caches()
+    print("energy residual W/m2 without the fixer: cam22", off22, "cam21", off21, "p_top", p_top)
+    assert np.max(np.abs(off22)) > 1e-6                                 # the fixer is doing real work
+
+
+def test_thetal_cam22_is_differentiable():
+    kw = budget_t._column(ncol=1)
+    cfg = _cfg(host_thetal_form="cam22")
+    rng = np.random.default_rng(4)
+    dT = jnp.asarray(rng.standard_normal(kw["T"].shape))
+
+    def f(T):
+        out = budget_t._run(dict(kw, T=T), dt=budget_t.CLUBB_DT, cfg=cfg)
+        return 1.0e6 * jnp.sum(out.dT_dt ** 2) + 1.0e12 * jnp.sum(out.dq_c_dt ** 2)
+
+    g = jax.grad(f)(kw["T"])
+    eps = 1.0e-4
+    fd = (f(kw["T"] + eps * dT) - f(kw["T"] - eps * dT)) / (2.0 * eps)
+    print("fd", float(fd), "vjp", float(jnp.sum(g * dT)))
+    assert np.isfinite(np.asarray(g)).all() and float(jnp.abs(g).max()) > 0.0
+    np.testing.assert_allclose(float(jnp.sum(g * dT)), float(fd), rtol=2e-3)
+
+
 # --- the flat switches reach CLUBBConfig, or are refused -------------------------
 _BASE = ["--convection", "zhang_mcfarlane", "--turbulence", "clubb", "--clubb-prognostic",
          "--clubb-liquid-partition", "--clouds", "cam6_clubb"]
@@ -197,6 +341,7 @@ def _errors(cfg, name):
 
 @pytest.mark.parametrize("flag,field,leaf,value,default", [
     ("--clubb-mixing-length-thvm", "clubb_mixing_length_thvm", "mixing_length_thvm", "clubb", "host"),
+    ("--clubb-host-thetal-form", "clubb_host_thetal_form", "host_thetal_form", "cam22", "cam21"),
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
