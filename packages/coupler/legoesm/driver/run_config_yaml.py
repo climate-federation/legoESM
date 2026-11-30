@@ -482,6 +482,8 @@ def apply_params_to_pipeline(physics, params: dict, *, driver: str = "run_amip")
             )
         if meta.shape_key is None:
             try:
+                if isinstance(value, bool):  # YAML true/false != 1.0/0.0 (#2708)
+                    raise TypeError(value)
                 value = float(value)
             except (TypeError, ValueError):
                 raise SystemExit(
@@ -628,6 +630,8 @@ def apply_params_to_config(config, params: dict, *, driver: str = "run",
         # keep their list value (per-element tuple bounds are not range-checked).
         if meta.shape_key is None:
             try:
+                if isinstance(value, bool):  # YAML true/false != 1.0/0.0 (#2708)
+                    raise TypeError(value)
                 value = float(value)
             except (TypeError, ValueError):
                 raise SystemExit(

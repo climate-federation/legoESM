@@ -3692,7 +3692,10 @@ class ExperimentConfig(NamedTuple):
                                   "set clubb_prognostic=True")
                 _lo, _hi = _spec[_leaf]["bounds"]
                 try:
-                    _ok = _lo <= float(_v) <= _hi
+                    # A YAML true/false is a bool, and bool is an int:
+                    # refuse it, else it reads as 1.0/0.0 (#2708).
+                    _ok = (not isinstance(_v, bool)
+                           and _lo <= float(_v) <= _hi)
                 except (TypeError, ValueError):
                     _ok = False
                 if not _ok:
