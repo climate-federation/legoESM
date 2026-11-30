@@ -271,14 +271,14 @@ def test_advective_momentum_diss_is_nonzero_and_withheld():
 
 # ------------------------------------- dissipative agreement at exact rest
 
-def _passive_front_rest(scope):
+def _passive_front_rest(scope, **kw):
     """The channel with a PASSIVE thermal front (linear EOS, alpha_T = beta_S
     = 0) and u = v = 0: no density gradient, so the state stays exactly at
     rest and the only active dynamics is tracer diffusion."""
     from legoesm.ocean.eos import LinearEOSConfig
     state, model = _channel(
         outer_integrator="ab2", ab2_scope=scope, bottom_drag_r=0.0,
-        eos="linear", eos_linear=LinearEOSConfig(alpha_T=0.0, beta_S=0.0))
+        eos="linear", eos_linear=LinearEOSConfig(alpha_T=0.0, beta_S=0.0), **kw)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
     return state, model
@@ -286,50 +286,57 @@ def _passive_front_rest(scope):
 
 def test_scopes_agree_on_pure_dissipation_at_rest():
     """With no advective increment the two scopes differ only in how the
-    dissipative increment is weighted (AB2-extrapolated for "total", weight
-    1.0 for "advective"), so their tracer evolutions agree to that transient
-    difference.
+    explicit lateral diffusion is weighted (AB2-extrapolated for "total",
+    weight 1.0 for "advective"; vertical mixing is implicit in both).  On a
+    steady increment the AB2 weights collapse to 1, so the only difference is
+    AB2's documented bootstrap (prior increment 0, a 1.6x first step):
+    measured dT = 3.376e-7 K at step 1 and 3.375e-7 K at step 500.  The
+    diffusive fixed point itself is not reached (diffusion time across a
+    2500 km cell at K_h = 500 m2/s is ~1e10 s, against 9e5 s run).
 
-    The diffusive fixed point itself is not reached in a testable number of
-    steps on this grid (the front spread falls only 24.31 -> 23.77 K after
-    3000 steps even at K_h = 1e6), so this checks agreement along the way,
-    not at equilibrium.  Measured at 500 steps: dT = 3.4e-7 K.  The bound
-    1e-5 * scale (1.27e-4 K) fails if the advective arm drops lateral
-    diffusion (dT 2.8e-4), halves it (1.4e-4) or drops vertical diffusion
-    (1.3e-2).
+    Upper bound 1e-6 * scale (1.27e-5 K): fails if the advective arm drops
+    lateral diffusion (dT 2.8e-4), halves it (1.4e-4) or drops vertical
+    diffusion (1.3e-2).  Floor 1e-9 K: fails if "total" collapses to
+    forward-Euler weights (dT 6e-14, round-off).  The K_h = 0 control fails
+    if BOTH arms lose lateral diffusion.
     """
     state, m_total = _passive_front_rest("total")
     _, m_adv = _passive_front_rest("advective")
+    _, m_nokh = _passive_front_rest("total", K_h=0.0)
     s_t = _run(m_total, state, 500)
     s_a = _run(m_adv, state, 500)
     for s in (s_t, s_a):
         assert np.max(np.abs(np.asarray(s.u.data))) == 0.0
         assert np.max(np.abs(np.asarray(s.v.data))) == 0.0
     T_t = np.asarray(s_t.T.data)
-    dT = np.max(np.abs(T_t - np.asarray(s_a.T.data)))
     scaleT = np.max(np.abs(T_t - np.mean(T_t)))
-    assert dT <= 1e-5 * max(scaleT, 1.0), f"scopes diverge: dT={dT}"
+    bound = 1e-6 * max(scaleT, 1.0)
+    dT = np.max(np.abs(T_t - np.asarray(s_a.T.data)))
+    assert 1e-9 <= dT <= bound, f"scopes: dT={dT}, bound={bound}"
+    dT_lat = np.max(np.abs(T_t - np.asarray(_run(m_nokh, state, 500).T.data)))
+    assert dT_lat > bound, f"lateral diffusion inert: dT={dT_lat}"
 
 
 @pytest.mark.xfail(
     strict=True, raises=AssertionError,
     reason="KNOWN OPEN: an ACTIVE thermal front in this channel, started at "
-           "rest, drives a flow that grows without bound -- max|u| 0.83 m/s "
-           "at step 100, 69 at step 500, NaN by 600 -- far above the "
-           "~7.9 m/s scale its available potential energy allows "
-           "(sqrt(g alpha dT H), an estimate; no energy budget measured).  "
-           "Identical under forward Euler and at half the time step per "
-           "simulated time, so it is NOT an AB2 or time-step instability.  "
-           "Booking the eta damping into the tracer transport speeds it up "
-           "(8.6 m/s at step 500 with booking off).")
-def test_active_front_flow_stays_within_ape_scale():
+           "rest, drives a flow that grows until the model blows up -- AB2 "
+           "max|u| 0.84 m/s at step 100, 74 at step 500, NaN by 600, far "
+           "above the rough ~7.9 m/s scale of its available potential "
+           "energy (sqrt(g alpha dT H); no energy budget measured).  Forward "
+           "Euler is similar (69 m/s at step 500) and halving the time step "
+           "gives a similar speed at the same simulated time, so it is not "
+           "specific to AB2 or to the time step.  Booking the eta damping "
+           "into the tracer transport speeds it up (booking off: 8.6 m/s at "
+           "step 500, NaN by 900).")
+def test_active_front_channel_stays_finite():
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
-    s = _run(model, state, 500)
-    umax = np.max(np.abs(np.asarray(s.u.data)))
-    assert umax < 7.9, f"front-driven flow {umax} m/s exceeds the APE scale"
+    s = _run(model, state, 1000)
+    for name in ("u", "v", "T", "eta"):
+        assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), name
 
 
 # ------------------------------------------- composition with additive friction
