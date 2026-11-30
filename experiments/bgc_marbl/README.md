@@ -13,8 +13,10 @@ is not changed.
 | `gradcheck_coupled.py` | reverse-mode gradients against centred finite differences, and the cost of a gradient | tested here on CPU |
 | `reference/gradcheck_16x32_L10_24blocks.json` | reference output of the check below | produced here |
 | `_checkout.py`, `run_here.py` | make `import legoesm` resolve to this checkout when an older one is installed in the environment | tested here against a stand-in |
-| `spinup/submit_gradcheck_levante.sh` | the same check on a GPU, larger box, longer window | not yet run |
-| `spinup/submit_spinup_levante.sh` | coupled run on the eORCA1 tripole card, self-extending chain | not yet run on this branch |
+| `spinup/submit_gradcheck_levante.sh` | the same check on a GPU, larger box, longer window | run on Levante (job 29367127), 12 of 12 parameters agree for four objectives; result in `reference/` |
+| `spinup/submit_spinup_levante.sh` | coupled run on the eORCA1 tripole card, self-extending chain | two-link test passed on Levante (jobs 29369199 and 29369381): restart with 32 tracers accepted, 0.45 steps/s |
+| `_inputs.py` | maps the NEMO input paths hard-coded in the core to `NEMO_ORCA1_INPUTS`; lists them | used by every run on Levante |
+| `fig_run.py` | figures of a coupled run: global time series, maps, mean vertical profiles, zonal sections, each against the initial state | tested on synthetic files of the run's layout, not yet on a real run |
 | `cesm_offline/` | MARBL driven offline by archived CESM2 circulation (`jax_offline`): spin-up, control run, ensembles, simulation-based inference, figures | ran on Levante from `/work/bb1596/b384036/b384036/jax_marbl/jax_offline` |
 | `legacy/` | scripts of `ggn/bgc-omip-legacy-2026-11`, copied unchanged for reference | written for the May 2026 core; not ported |
 
