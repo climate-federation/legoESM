@@ -52,7 +52,7 @@ PCO2=${PCO2:-284.0}
 DIAG_DAYS=${DIAG_DAYS:-5}             # cadence of the printed physics and BGC diagnostics
 
 IN="$NEMOIN/orca1_inputs/data_repository"
-for f in "$ROOT/scripts/run/run_omip_core2.py" "$PY" "$MESH" "$WOA_T" "$WOA_S" "$BGC_INIT" \
+for f in "$ROOT/scripts/run/run_omip_core2.py" "$PY" "$MESH" "$WOA_T" "$WOA_S" "$BGC_INIT/bgc_init.npz" \
          "$IN/input_fields/domain_cfg.nc" \
          "$IN/input_fields/zdfiwm_forcing_TRA.nc" "$IN/input_fields/runoff-icb_DaiTrenberth_Depoorter.nc" \
          "$IN/initial_conditions/woce_temp_monthly_init_4p2.nc" "$IN/initial_conditions/woce_salt_monthly_init_4p2.nc" \
@@ -66,6 +66,14 @@ done
 
 export PATH=/sw/spack-levante/git-2.43.7-2ofazl/bin:$PATH
 cd "$ROOT" || exit 1
+# The driver builds the grid from data/grids/<mesh name> below the working directory and insists
+# that it is the same file as --mesh.  data/ is not in git, so link the mesh into this checkout.
+LOCAL_MESH="$ROOT/data/grids/$(basename "$MESH")"
+if [ ! -e "$LOCAL_MESH" ]; then
+    mkdir -p "$ROOT/data/grids" && ln -s "$MESH" "$LOCAL_MESH" && echo "linked $LOCAL_MESH -> $MESH"
+fi
+[ "$(readlink -f "$LOCAL_MESH")" = "$(readlink -f "$MESH")" ] || {
+    echo "FATAL: $LOCAL_MESH is a different file from MESH=$MESH; remove it or set MESH to it"; exit 1; }
 echo "code: $(git log --oneline -1) on $(git rev-parse --abbrev-ref HEAD)"
 export PYTHONPATH="$ROOT/src:$(ls -d $ROOT/packages/*/ | sed 's:/$::' | tr '\n' ':')$ROOT:$ROOT/scripts/validate"
 export JAX_ENABLE_X64=1                 # the production card is fp64
