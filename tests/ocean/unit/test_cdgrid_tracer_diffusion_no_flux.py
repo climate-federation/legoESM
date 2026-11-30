@@ -221,5 +221,6 @@ def test_nan_on_land_does_not_leak():
     h = jnp.ones((6, N, N, 2)) * jnp.array([50.0, 950.0])
     q = jnp.asarray(np.random.default_rng(3).standard_normal((6, N, N, 4)))
     q = jnp.where(jnp.repeat(wet, 2, axis=-1) > 0.5, q, jnp.nan)
-    d = _no_flux_tracer_diffusion(q, h, wet, 2, 1e3, None, None, cd)
-    assert np.isfinite(np.asarray(d)).all()
+    for dt, n_sub in ((None, None), (3600.0, 3)):
+        d = _no_flux_tracer_diffusion(q, h, wet, 2, 1e3, dt, n_sub, cd)
+        assert np.isfinite(np.asarray(d)).all()

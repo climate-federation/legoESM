@@ -163,7 +163,7 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
         return lap(q)
     dt_s = dt / n_sub
     q_end = jax.lax.fori_loop(0, n_sub, lambda _, x: x + dt_s * lap(x), q)
-    return (q_end - q) / dt
+    return jnp.where(wet_q, (q_end - q) / dt, 0.0)
 
 def _bc_bottom_drag_cdgrid(du_dt, dv_dt, u_a, v_a, h_k, z_coord, config):
     """Bottom drag on the cd-grid cell-centre velocity.
