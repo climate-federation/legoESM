@@ -121,7 +121,12 @@ DEP=()
 [ -n "$MARBL_FORCING" ] && DEP=(--marbl-forcing "$MARBL_FORCING")
 
 # run_here.py makes ``import legoesm`` resolve to this checkout even if an older one is installed.
-# --days is the ABSOLUTE target of the run, not the length of this link.
+# --years is the ABSOLUTE target of the run, not the length of this link.  It must be --years and
+# not --days: the driver hashes its options into every restart and refuses to resume when the hash
+# differs; --years is exempt from the hash because it grows link by link, --days is not.  The
+# 1e-6 day keeps the driver's int(years * 365 * 86400 / dt) from rounding one step short.
+YEARS=$(awk -v d="$UNTIL" 'BEGIN { printf "%.12f", (d + 1e-6) / 365.0 }')
+echo "this link runs to model day $UNTIL (--years $YEARS)"
 $PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py \
   --grid tripole --mesh "$MESH" --dt "$DT" --min-levels 2 \
   --C-smag-lap 3.0 --smag-cfl-safety 0.125 \
@@ -145,7 +150,7 @@ $PY -u experiments/bgc_marbl/run_here.py scripts/run/run_omip_core2.py \
   --gateway-transports --mle --mle-ce 0.06 \
   --biogeo marbl --pco2-atm "$PCO2" --bgc-init-dir "$BGC_INIT" ${DEP[@]+"${DEP[@]}"} \
   --bgc-every "$BGC_EVERY" --bgc-diag-every-days "$DIAG_DAYS" \
-  --days "$UNTIL" --diag-every-days "$DIAG_DAYS" --snapshot-every-days 10 \
+  --years "$YEARS" --diag-every-days "$DIAG_DAYS" --snapshot-every-days 10 \
   --restart-save "$THIS" --restart-every-days 10 ${RESTART[@]+"${RESTART[@]}"} \
   $EXTRA_FLAGS \
   --output "$OUT/output"
