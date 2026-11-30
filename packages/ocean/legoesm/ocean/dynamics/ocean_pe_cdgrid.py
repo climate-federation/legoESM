@@ -721,12 +721,12 @@ def ocean_baroclinic_tendencies_cdgrid(
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
-        if diffusion_dt is None and dt is not None:
-            if isinstance(dt, jax.core.Tracer):
-                raise ValueError(
-                    "no-flux tracer diffusion needs a concrete dt for its substep "
-                    "count; pass diffusion_dt (OceanModel.step does)")
-            diffusion_dt = float(dt)
+        if dt is not None and not isinstance(dt, jax.core.Tracer):
+            diffusion_dt = float(dt)  # a concrete dt always sets the count
+        elif dt is not None and diffusion_dt is None:
+            raise ValueError(
+                "no-flux tracer diffusion needs a concrete dt for its substep "
+                "count; pass diffusion_dt (OceanModel.step does)")
         n_sub = (None if dt is None
                  else no_flux_diffusion_substeps(cdgrid, config.K_h, diffusion_dt))
         horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
