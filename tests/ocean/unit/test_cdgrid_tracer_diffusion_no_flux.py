@@ -190,9 +190,21 @@ def test_subcycled_diffusion_is_monotone_at_large_k_dt():
     assert no_flux_diffusion_substeps(cd, K, dt) > 1
     h = jnp.ones((6, N, N, 2)) * jnp.array([50.0, 950.0])
     q0 = jnp.asarray(np.random.default_rng(2).standard_normal((6, N, N, 4)))
-    one = _no_flux_tracer_diffusion(q0, h, jnp.ones_like(h), 2, K, None, cd)
+    one = _no_flux_tracer_diffusion(q0, h, jnp.ones_like(h), 2, K, None, None, cd)
     assert float(jnp.max(jnp.abs(q0 + dt * one))) > 2.0 * float(jnp.max(jnp.abs(q0)))  # one step overshoots
     q = q0
     for _ in range(30):
-        q = q + dt * _no_flux_tracer_diffusion(q, h, jnp.ones_like(h), 2, K, dt, cd)
+        n_sub = no_flux_diffusion_substeps(cd, K, dt)
+        q = q + dt * _no_flux_tracer_diffusion(q, h, jnp.ones_like(h), 2, K, dt, n_sub, cd)
     assert float(jnp.max(q)) <= float(jnp.max(q0)) and float(jnp.min(q)) >= float(jnp.min(q0))
+
+
+def test_traced_dt_with_no_flux_diffusion_raises_and_concrete_dt_runs():
+    grid, z, st, *_ = _setup()
+    from legoesm.ocean.state import OceanConfig
+    from legoesm.ocean.dynamics.ocean_model import OceanModel
+
+    m = OceanModel(grid, z, OceanConfig(A_h=0.0, K_h=1e3, A_v=0.0, K_v=0.0))
+    assert np.isfinite(np.asarray(m.tendencies(st, None, 300.0).dS_dt.data)).all()
+    with pytest.raises(ValueError, match="concrete dt"):
+        jax.jit(lambda d: m.tendencies(st, None, d).dS_dt.data)(300.0)

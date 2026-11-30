@@ -339,7 +339,7 @@ class OceanModel:
 
     def tendencies(self, state: OceanState, surface_forcing=None, dt=None):
         """Compute baroclinic tendencies (pure function wrapper)."""
-        return self._compute_tendencies(state, surface_forcing, dt, _static_dt(dt))
+        return self._compute_tendencies(state, surface_forcing, dt)
 
     def _compute_tendencies(self, state: OceanState, surface_forcing=None,
                             dt=None, diffusion_dt=None):
@@ -358,7 +358,9 @@ class OceanModel:
         """Advance one time step (see :meth:`_step`).  A concrete ``dt`` is also
         passed as a static copy: the no-flux tracer diffusion derives its
         substep count from it, while ``dt`` itself stays traced."""
-        return self._step(state, dt, surface_forcing, _static_dt(dt))
+        needs_dt = self.config.K_h > 0 and self.config.tracer_diffusion_no_flux_coast
+        return self._step(state, dt, surface_forcing,
+                          _static_dt(dt) if needs_dt else None)
 
     @partial(jax.jit, static_argnums=(0, 4))
     def _step(self, state: OceanState, dt: float,

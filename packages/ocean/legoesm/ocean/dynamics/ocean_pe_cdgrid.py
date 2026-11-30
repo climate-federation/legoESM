@@ -109,17 +109,20 @@ def _fill_inactive_per_level(
 
 def no_flux_diffusion_substeps(cdgrid, K_h: float, dt: float) -> int:
     """Static substep count keeping each explicit substep of the no-flux
-    diffusion monotone: dt_s * K * max_i sum_f (h_f/h_i) len_f/(dxc_f area_i) <= 1
-    with the harmonic face thickness (h_f/h_i <= 2).  A loop count, never config."""
+    diffusion monotone.  Gershgorin with h_f/h_i <= 2 (harmonic face thickness)
+    and every face conductance len/dxc bounded by its maximum over the grid, so
+    the bound also holds for the seam-averaged conductances:
+    dt_s * K * 2 * 4 * max_f(len_f/dxc_f) / min_i(area_i) <= 1.
+    A loop count, never config."""
     import math
     import numpy as np
-    lx = np.asarray(cdgrid.dy_edge_x) * np.asarray(cdgrid.rdxc)
-    ly = np.asarray(cdgrid.dx_edge_y) * np.asarray(cdgrid.rdyc)
-    s = (lx[:, :-1] + lx[:, 1:] + ly[:, :, :-1] + ly[:, :, 1:]) / np.asarray(cdgrid.base.area)
-    return max(1, math.ceil(float(dt) * float(K_h) * 2.0 * float(s.max())))
+    c = max(float(np.max(np.asarray(cdgrid.dy_edge_x) * np.asarray(cdgrid.rdxc))),
+            float(np.max(np.asarray(cdgrid.dx_edge_y) * np.asarray(cdgrid.rdyc))))
+    a_min = float(np.min(np.asarray(cdgrid.base.area)))
+    return max(1, math.ceil(float(dt) * float(K_h) * 8.0 * c / a_min))
 
 
-def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, cdgrid):
+def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
     """Horizontal tracer diffusion tendency, no flux through dry faces.
 
     Two-point fluxes between face-adjacent cells, ``div(h_f m_f grad q)/h``:
@@ -130,9 +133,10 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, cdgrid):
     Lagrange weights could make h_f negative).  h_f is the harmonic mean, so
     h_f/h_i <= 2.  Seam fluxes go through the synchronised divergence, so
     sum(area h L) telescopes to round-off on duogrid (the plain cube keeps the
-    seam imbalance of every cube flux).  With ``dt`` the tendency is the mean
-    of ``no_flux_diffusion_substeps`` forward-Euler substeps, each monotone, so
-    the step is stable at any K_h*dt (C48, K_h=5e6, dt=3600 needs 7).
+    seam imbalance of every cube flux).  With ``n_sub`` (static, from
+    :func:`no_flux_diffusion_substeps`) the tendency is the mean of ``n_sub``
+    forward-Euler substeps of the traced ``dt``, each monotone, so the step is
+    stable at any K_h*dt.
     ``q``/``h_k``/``wet`` are ``(6, n, n, nlev*n_tracers)`` / ``(6, n, n, nlev)``.
     """
     rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
@@ -147,10 +151,7 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, cdgrid):
         g_u, g_v = cgrid_gradient_2d(x, cdgrid, exact_halo=True)
         return K_h * cgrid_flux_divergence_sync(t_u, t_v, g_u, g_v, cdgrid) * scale
 
-    if dt is None:
-        return lap(q)
-    n_sub = no_flux_diffusion_substeps(cdgrid, K_h, dt)
-    if n_sub == 1:
+    if dt is None or n_sub == 1:
         return lap(q)
     dt_s = dt / n_sub
     q_end = jax.lax.fori_loop(0, n_sub, lambda _, x: x + dt_s * lap(x), q)
@@ -720,12 +721,16 @@ def ocean_baroclinic_tendencies_cdgrid(
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
-        if dt is not None and diffusion_dt is None:
-            raise ValueError(
-                "no-flux tracer diffusion needs a concrete dt for its substep count "
-                "(got a traced dt); call OceanModel.step/tendencies with a Python float")
+        if diffusion_dt is None and dt is not None:
+            if isinstance(dt, jax.core.Tracer):
+                raise ValueError(
+                    "no-flux tracer diffusion needs a concrete dt for its substep "
+                    "count; pass diffusion_dt (OceanModel.step does)")
+            diffusion_dt = float(dt)
+        n_sub = (None if dt is None
+                 else no_flux_diffusion_substeps(cdgrid, config.K_h, diffusion_dt))
         horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
-            tracer_flat, h_k, wet_tr, n_tracers, config.K_h, diffusion_dt, cdgrid)
+            tracer_flat, h_k, wet_tr, n_tracers, config.K_h, dt, n_sub, cdgrid)
     elif config.K_h > 0:
         # Same filled input: the Laplacian otherwise read raw land values too
         # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is
