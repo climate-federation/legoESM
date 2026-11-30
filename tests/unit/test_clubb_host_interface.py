@@ -278,6 +278,88 @@ def test_thetal_maps_round_trip(monkeypatch, form):
     assert float(jnp.abs(diags["dq_c_dt"]).max()) * budget_t.CLUBB_DT < 1e-17
 
 
+@pytest.mark.parametrize("form", ["cam21", "cam22"])
+def test_thetal_maps_hold_on_every_sub_step(monkeypatch, form):
+    """Two sub-steps (the production sub-cycle), run eagerly: each sub-step's
+    inbound thlm is the named map of THAT sub-step's carried T and liquid, and
+    its outbound T the named map of its own core output."""
+    steps, cores = [], []
+    step, core = clubb_mod.clubb_step, clubb_mod.advance_clubb_core
+
+    def step_spy(u, v, T, q_v, *a, **k):
+        out = step(u, v, T, q_v, *a, **k)
+        steps.append(dict(T=np.asarray(T), q_v=np.asarray(q_v), q_c=np.asarray(k["q_c"]), u=u, v=v,
+                          du=out[0], dv=out[1], dT=np.asarray(out[2]), dt=a[8]))
+        return out
+
+    def core_spy(state, forcing, **k):
+        new_state, diags = core(state, forcing, **k)
+        cores.append(dict(thlm_in=np.asarray(state.thlm), thlm_out=np.asarray(new_state.thlm),
+                          rcm_out=np.asarray(diags["rcm_out"])))
+        return new_state, diags
+
+    monkeypatch.setattr(clubb_mod, "clubb_step", step_spy)
+    monkeypatch.setattr(clubb_mod, "advance_clubb_core", core_spy)
+    jax.clear_caches()
+    kw = budget_t._column()
+    try:
+        with jax.disable_jit():
+            budget_t._run(kw, dt=budget_t.DT, cfg=_bare(host_thetal_form=form))
+    finally:
+        monkeypatch.undo()
+        jax.clear_caches()
+    assert len(steps) == 2 and len(cores) == 2, (len(steps), len(cores))
+    pi = (np.asarray(kw["p_full"]) / constants.p_ref) ** constants.kappa
+    lc = constants.L_v / constants.c_pd
+    up = lambda x: x[:, ::-1]
+    for st, co in zip(steps, cores):
+        dt = float(st["dt"])
+        assert dt == budget_t.CLUBB_DT
+        want = st["T"] / pi - lc * st["q_c"] if form == "cam21" else (st["T"] - lc * st["q_c"]) / pi
+        np.testing.assert_allclose(up(co["thlm_in"]), want, rtol=1e-14)
+        thl, rc = up(co["thlm_out"]), up(co["rcm_out"])
+        T_want = (thl + lc * rc) * pi if form == "cam21" else thl * pi + lc * rc
+        ke = np.asarray(clubb_mod.ke_dissipation_heating(st["u"], st["v"], st["du"], st["dv"], dt))
+        np.testing.assert_allclose(st["dT"] - ke, (T_want - st["T"]) / dt, rtol=1e-9, atol=1e-13)
+    # the second sub-step really starts from the first one's result
+    np.testing.assert_allclose(steps[1]["T"], steps[0]["T"] + budget_t.CLUBB_DT * steps[0]["dT"], rtol=1e-14)
+    assert np.abs(steps[1]["T"] - steps[0]["T"]).max() > 1e-3 and np.abs(steps[1]["q_c"] - steps[0]["q_c"]).max() > 1e-7
+
+
+def test_both_choices_together_close_the_budgets_and_compose(monkeypatch):
+    """mixing_length_thvm=clubb with host_thetal_form=cam22 (the CESM 2.2 pair):
+    budgets close, and CLUBB's thvm is built from the cam22 thlm."""
+    kw = budget_t._column()
+    cfg = _cfg(mixing_length_thvm="clubb", host_thetal_form="cam22")
+    out = budget_t._run(kw, cfg=cfg)
+    m = np.asarray((kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g)
+    np.testing.assert_allclose(np.sum(m * np.asarray(out.dq_v_dt + out.dq_c_dt), axis=1), np.asarray(out.evap_sfc),
+                               rtol=1e-9, atol=0.0)
+    assert np.all(np.abs(budget_t._energy_residual(kw, out)) < 1e-7)
+    one = {k: _fields(budget_t._run(kw, cfg=_cfg(**c))) for k, c in
+           (("M", dict(mixing_length_thvm="clubb")), ("T", dict(host_thetal_form="cam22")))}
+    both = _fields(out)
+    for k in one:                                                        # neither choice is masked by the other
+        assert np.abs(both["dT_dt"] - one[k]["dT_dt"]).max() > 1e-9, k
+    calls, ml = [], clubb_mod.compute_mixing_length
+
+    def ml_spy(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k):
+        calls.append((np.asarray(thvm), np.asarray(thlm), np.asarray(exner)))
+        return ml(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k)
+
+    monkeypatch.setattr(clubb_mod, "compute_mixing_length", ml_spy)
+    jax.clear_caches()
+    try:
+        _step(kw, _bare(mixing_length_thvm="clubb", host_thetal_form="cam22"))
+    finally:
+        monkeypatch.undo()
+        jax.clear_caches()
+    assert len(calls) == 2
+    T, q_c = np.asarray(kw["T"]), np.asarray(kw["q_c"])
+    lc = constants.L_v / constants.c_pd
+    np.testing.assert_allclose(calls[1][1][:, ::-1], (T - lc * q_c) / calls[1][2][:, ::-1], rtol=1e-14)
+
+
 @pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
 def test_thetal_cam22_closes_column_water_and_energy(monkeypatch, p_top):
     kw = budget_t._column(p_top=p_top)
