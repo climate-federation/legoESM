@@ -326,15 +326,17 @@ class _NonFiniteState(Exception):
     strict=True, raises=_NonFiniteState,
     reason="KNOWN DEFECT of the DEFAULT Coriolis operators: an ACTIVE "
            "thermal front in this channel, started at rest, reaches max|u| 74 "
-           "m/s at step 500 and NaN by 600, while its potential energy does "
-           "not fall -- the kinetic energy (1e23 J) is created, not converted "
-           "(energy budget, scripts/tmp/latlon_front_energy.py on branch "
-           "diag/latlon-front-blowup).  The explicit baroclinic tendencies "
+           "m/s at step 500 and NaN by 600.  In the linear-EOS copy (where the "
+           "energy budget is exact) the potential energy does not fall -- the "
+           "kinetic energy (1e23 J) is created, not converted "
+           "(scripts/tmp/latlon_front_energy.py on branch "
+           "diag/latlon-front-blowup); all ablations below are linear-EOS.  The explicit baroclinic tendencies "
            "do negative work; with omega = 0 there is no runaway.  Still "
            "blows up with forward Euler, half dt, eta damping off, 30 "
            "barotropic substeps, implicit_cn, trapezoidal Coriolis time "
-           "schemes, or either energy-conserving Coriolis option alone; "
-           "stays below 0.6 m/s with BOTH (see the test below).")
+           "schemes, or either energy-conserving Coriolis option alone.  "
+           "With BOTH, this Wright-EOS config peaked at 0.57 m/s over 1000 "
+           "steps (measured; the test below asserts < 7.9 m/s).")
 def test_active_front_channel_stays_finite():
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0)
@@ -358,11 +360,11 @@ def test_active_front_channel_bounded_with_energy_conserving_coriolis():
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
     s = state
     peak = 0.0
-    for _ in range(1000):
+    for step in range(1, 1001):
         s = model.step(s, _DT)
+        for name in ("u", "v", "T", "S", "eta"):
+            assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), (name, step)
         peak = max(peak, float(jnp.max(jnp.abs(s.u.data))))
-    for name in ("u", "v", "T", "S", "eta"):
-        assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), name
     assert peak < 7.9, peak
 
 
