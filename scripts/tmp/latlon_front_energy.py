@@ -37,7 +37,31 @@ ARMS = {
     "lin_upwind": dict(LIN, tracer_advection="upwind"),
     "lin_fe": dict(LIN, outer_integrator="forward_euler", ab2_scope="total"),
     "lin_passive": dict(eos="linear", eos_linear=LinearEOSConfig(alpha_T=0.0, beta_S=0.0)),
+    "lin_f0": dict(LIN, _omega=0.0),
+    "lin_bt30": dict(LIN, _nbt=30),
+    "lin_bticn": dict(LIN, barotropic_solver="implicit_cn"),
+    "lin_rigid": dict(LIN, barotropic_solver="rigid_lid"),
+    "lin_rigid_eab2": dict(LIN, barotropic_solver="rigid_lid", coriolis_scheme="explicit_ab2"),
+    "lin_fluxform": dict(LIN, momentum_advection="flux_form"),
+    "lin_Ah0": dict(LIN, A_h=0.0),
 }
+
+
+def channel(_omega=None, _nbt=None, **kw):
+    """test_ab2_scope._channel with the grid rotation / barotropic substep
+    count exposed (the test helper hard-codes both)."""
+    import legoesm.grids.latlon as gl
+    from legoesm.ocean.state import LatLonCGridOceanConfig as C
+    orig_grid, orig_ff = gl.create_latlon_grid, C.from_flat
+    try:
+        if _omega is not None:
+            gl.create_latlon_grid = lambda *a, **k: orig_grid(*a, omega=_omega, **k)
+        if _nbt is not None:
+            C.from_flat = classmethod(lambda cls, **k: orig_ff(**dict(k, n_barotropic_substeps=_nbt)))
+        return T._channel(**kw)
+    finally:
+        gl.create_latlon_grid = orig_grid
+        C.from_flat = classmethod(orig_ff.__func__)
 
 
 def energy(s, model):
@@ -74,7 +98,7 @@ def main():
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 700
     every = int(sys.argv[3]) if len(sys.argv) > 3 else 25
     kw = dict(BASE, **ARMS[arm])
-    state, model = T._channel(**kw)
+    state, model = channel(**kw)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
