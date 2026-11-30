@@ -1,0 +1,214 @@
+"""Host-interface choices of prognostic CLUBB (CLUBBConfig / CLUBB_HOST_CHOICES).
+
+``mixing_length_thvm``: the environment theta_v of the parcel mixing length.
+CLUBB builds it itself between the pre-advance PDF closure and the mixing
+length (advance_clubb_core_module.F90: calculate_thvm, calc_pressure.F90);
+"host" keeps the historical host theta_v.  Run with JAX_ENABLE_X64=1.
+"""
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm import constants
+from legoesm.atmosphere.physics.turbulence import clubb as clubb_mod
+from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+from tests.unit import test_clubb_column_budget as budget_t
+
+pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
+
+EP1 = (1.0 - constants.epsilon) / constants.epsilon
+EP2 = 1.0 / constants.epsilon
+
+
+def _cfg(**kw):
+    return CLUBBConfig(prognostic=True, clubb_dt=budget_t.CLUBB_DT, trop_cloud_top_press=15000.0, **kw)
+
+
+def _fields(out):
+    return {f: np.asarray(getattr(out, f)) for f in ("dT_dt", "dq_v_dt", "dq_c_dt", "du_dt", "Kh")}
+
+
+# --- mixing_length_thvm --------------------------------------------------------
+def test_mixing_length_default_is_host_and_unchanged():
+    assert clubb_mod.MIXING_LENGTH_THVM == ("host", "clubb")
+    assert CLUBBConfig().mixing_length_thvm == "host"
+    kw = budget_t._column()
+    ref = _fields(budget_t._run(kw, cfg=_cfg()))
+    same = _fields(budget_t._run(kw, cfg=_cfg(mixing_length_thvm="host")))
+    new = _fields(budget_t._run(kw, cfg=_cfg(mixing_length_thvm="clubb")))
+    for f in ref:
+        assert np.array_equal(ref[f], same[f]), f
+    d = {f: np.abs(new[f] - ref[f]).max() / np.abs(ref[f]).max() for f in ref}
+    print("mixing_length_thvm clubb vs host, max-norm relative:", d)
+    assert d["Kh"] > 1e-3 and d["dT_dt"] > 1e-4, d
+    for bad in ("pdf", "CLUBB", "", None, True):
+        with pytest.raises(ValueError, match="mixing_length_thvm"):
+            budget_t._run(kw, cfg=_cfg(mixing_length_thvm=bad))
+
+
+def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypatch):
+    """The second mixing-length evaluation gets calculate_thvm of the glue's
+    thlm, rtm, thv_ds and the PRE-advance closure's in-layer rcm; the core's
+    diffusivity is the one of that mixing length."""
+    calls, pdfs, diags = [], [], []
+    ml, pdf, dg = clubb_mod.compute_mixing_length, clubb_mod.compute_pdf_closure, clubb_mod.compute_clubb_diagnostics
+
+    def ml_spy(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k):
+        out = ml(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k)
+        calls.append(dict(thvm=thvm, thlm=thlm, rtm=rtm, exner=exner, thv_ds=thv_ds, L=out[0]))
+        return out
+
+    def pdf_spy(*a, **k):
+        out = pdf(*a, **k)
+        pdfs.append(out["rcm"])
+        return out
+
+    def dg_spy(*a, **k):
+        out = dg(*a, **k)
+        diags.append((a[8], out["Kh_zt"]))
+        return out
+
+    monkeypatch.setattr(clubb_mod, "compute_mixing_length", ml_spy)
+    monkeypatch.setattr(clubb_mod, "compute_pdf_closure", pdf_spy)
+    monkeypatch.setattr(clubb_mod, "compute_clubb_diagnostics", dg_spy)
+    jax.clear_caches()
+    kw = budget_t._column()
+    try:
+        out = budget_t._run(kw, dt=budget_t.CLUBB_DT, cfg=_cfg(mixing_length_thvm="clubb"))   # one sub-step, no scan
+        n_clubb = (len(calls), len(pdfs), len(diags))
+        c0, c1 = (dict((k, np.asarray(v)) for k, v in c.items()) for c in calls)
+        rcm = np.asarray(pdfs[0])
+        L_used = [np.asarray(d[0]) for d in diags]
+        calls.clear(); pdfs.clear(); diags.clear()
+        budget_t._run(kw, dt=budget_t.CLUBB_DT, cfg=_cfg())
+        n_host = (len(calls), len(pdfs), len(diags))
+    finally:
+        monkeypatch.undo()
+        jax.clear_caches()
+    assert n_clubb == (2, 2, 3) and n_host == (1, 2, 2), (n_clubb, n_host)
+    want = (c1["thlm"] + EP1 * c1["thv_ds"] * c1["rtm"]
+            + (constants.L_v / (constants.c_pd * c1["exner"]) - EP2 * c1["thv_ds"]) * rcm)
+    np.testing.assert_allclose(c1["thvm"], want, rtol=1e-14)
+    # first evaluation: the host theta_v, which is also the reference profile
+    np.testing.assert_array_equal(c0["thvm"], c0["thv_ds"])
+    clear = rcm == 0.0
+    assert clear.sum() >= 3 and (rcm > 1e-5).sum() >= 3, (clear.sum(), (rcm > 1e-5).sum())
+    # clear air: the two differ only at second order in the vapour (ep1^2 theta q^2)
+    assert np.abs(c1["thvm"] / c0["thvm"] - 1.0)[clear].max() < 2e-4
+    # with PDF liquid the two differ by its latent heat and loading
+    assert np.abs(c1["thvm"] - c0["thvm"]).max() > 0.05
+    # the diagnostics are rebuilt with the new length before the advances, and reused after them
+    np.testing.assert_array_equal(L_used[0], c0["L"])
+    np.testing.assert_array_equal(L_used[1], c1["L"])
+    np.testing.assert_array_equal(L_used[2], c1["L"])
+    assert np.abs(c1["L"] - c0["L"]).max() > 1.0                       # metres
+    assert np.isfinite(np.asarray(out.dT_dt)).all()
+
+
+@pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
+def test_mixing_length_clubb_closes_column_water_momentum_and_energy(p_top):
+    kw = budget_t._column(p_top=p_top)
+    out = budget_t._run(kw, cfg=_cfg(mixing_length_thvm="clubb"))
+    m = np.asarray((kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g)
+    dW = np.sum(m * np.asarray(out.dq_v_dt + out.dq_c_dt), axis=1)
+    evap = np.asarray(out.evap_sfc)
+    assert np.all(evap > 1e-6), evap
+    np.testing.assert_allclose(dW, evap, rtol=1e-9, atol=0.0)
+    res = budget_t._energy_residual(kw, out)
+    print("mixing_length_thvm=clubb energy residual W/m2:", res, "surface supply", np.asarray(out.shflx + out.lhflx))
+    assert np.all(np.abs(res) < 1e-7), res
+
+
+def _run_no_stress(kw, cfg, dt=budget_t.DT):
+    """The kernel with a prescribed tile flux of zero stress (heat and water kept)."""
+    ncol, nlev = kw["T"].shape
+    z = jnp.zeros((ncol,))
+    carry = clubb_mod.pack_clubb_moments(clubb_mod.init_clubb_moments(ncol, nlev, cfg))
+    out, _ = clubb_mod.clubb_turbulence_prognostic(
+        kw["u"], kw["v"], kw["T"], kw["q_v"], carry, kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"],
+        kw["T_sfc"], kw["q_sfc"], kw["rho"], dt, cfg, q_c=kw["q_c"], lat=kw["lat"],
+        surface_flux=(z, z, z + 30.0, z + 80.0, z + 0.2))
+    return out
+
+
+@pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
+def test_mixing_length_clubb_conserves_column_momentum(p_top):
+    """With no surface stress the column momentum is unchanged to round-off."""
+    kw = budget_t._column(p_top=p_top)
+    out = _run_no_stress(kw, _cfg(mixing_length_thvm="clubb"))
+    m = np.asarray((kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g)
+    for d, w in ((out.du_dt, kw["u"]), (out.dv_dt, kw["v"])):
+        assert np.abs(np.asarray(d)).max() > 1e-6                       # the winds do mix
+        total = np.sum(m * np.asarray(d), axis=1)
+        scale = np.sum(m * np.abs(np.asarray(d)), axis=1)
+        assert np.all(np.abs(total) < 1e-11 * scale), (total, scale)
+
+
+def test_mixing_length_clubb_is_differentiable():
+    kw = budget_t._column(ncol=1)
+    cfg = _cfg(mixing_length_thvm="clubb")
+    rng = np.random.default_rng(3)
+    dT = jnp.asarray(rng.standard_normal(kw["T"].shape))
+
+    def f(T):
+        out = budget_t._run(dict(kw, T=T), dt=budget_t.CLUBB_DT, cfg=cfg)
+        return jnp.sum(out.Kh ** 2) + 1.0e6 * jnp.sum(out.dT_dt ** 2)
+
+    # reverse mode only: the band solves are custom_vjp (no jvp), as on the default path
+    g = jax.grad(f)(kw["T"])
+    eps = 1.0e-4
+    fd = (f(kw["T"] + eps * dT) - f(kw["T"] - eps * dT)) / (2.0 * eps)
+    print("fd", float(fd), "vjp", float(jnp.sum(g * dT)))
+    assert np.isfinite(np.asarray(g)).all() and float(jnp.abs(g).max()) > 0.0
+    np.testing.assert_allclose(float(jnp.sum(g * dT)), float(fd), rtol=2e-3)
+
+
+# --- the flat switches reach CLUBBConfig, or are refused -------------------------
+_BASE = ["--convection", "zhang_mcfarlane", "--turbulence", "clubb", "--clubb-prognostic",
+         "--clubb-liquid-partition", "--clouds", "cam6_clubb"]
+
+
+def _exp(argv, base=_BASE):
+    from tests.unit.test_zm_clubb_scalar_fields import _mpas, _parse
+    return _mpas(_parse(base + argv))
+
+
+def _errors(cfg, name):
+    try:
+        cfg.validate_strict()
+    except ValueError as exc:
+        return [e for e in str(exc).split("\n") if name in e]
+    return []
+
+
+@pytest.mark.parametrize("flag,field,leaf,value,default", [
+    ("--clubb-mixing-length-thvm", "clubb_mixing_length_thvm", "mixing_length_thvm", "clubb", "host"),
+])
+def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
+    from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+    from legoesm.driver.config import CLUBB_HOST_CHOICES
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    assert CLUBB_HOST_CHOICES[field] == (leaf, (default, value))
+    cfg = _exp([flag, value])
+    assert getattr(cfg, field) == value and not _errors(cfg, field)
+    assert getattr(turbulence_config_for(cfg).clubb, leaf) == value
+    unset = _exp([])
+    assert getattr(unset, field) is None
+    assert getattr(materialize_sub_config(turbulence_config_for(unset)).clubb, leaf) == default
+    assert getattr(turbulence_config_for(_exp([flag, default])).clubb, leaf) == default
+    with pytest.raises(SystemExit):
+        _exp([flag, "nonsense"])
+    for bad in (cfg._replace(**{field: "nonsense"}),
+                cfg._replace(turbulence="louis", clubb_prognostic=False, clubb_liquid_partition=False),
+                cfg._replace(clubb_liquid_partition=False),
+                cfg._replace(clubb_prognostic=False, clubb_liquid_partition=False)):
+        assert _errors(bad, field), bad
+    with pytest.raises(ValueError, match=field):
+        turbulence_config_for(cfg._replace(**{field: "nonsense"}))
+    with pytest.raises(ValueError, match=field):
+        turbulence_config_for(cfg._replace(clubb_liquid_partition=False))
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    with pytest.raises(ValueError, match=field):
+        turbulence_config_for(cfg._replace(turbulence_override=TurbulenceConfig(
+            scheme="clubb", clubb=CLUBBConfig(prognostic=True), liquid_partition=True)))

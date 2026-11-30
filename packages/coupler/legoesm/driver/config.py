@@ -794,6 +794,11 @@ ZM_TRIGGER_FIELDS = {
 # cam_saturation_curves name -> CLUBBConfig.saturation_formula (the same name
 # is CloudConfig.cam6_saturation_curves).
 CAM_SATURATION_CURVES = {"legoesm": "flatau", "goff_gratch": "gfdl"}
+# Flat ExperimentConfig name -> (CLUBBConfig string field, legal values): the
+# host-interface choices of prognostic CLUBB.  None = the scheme default.
+CLUBB_HOST_CHOICES = {
+    "clubb_mixing_length_thvm": ("mixing_length_thvm", ("host", "clubb")),
+}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -1595,6 +1600,10 @@ class ExperimentConfig(NamedTuple):
     # curves (CloudConfig.cam6_saturation_curves).  None = the scheme defaults
     # ("legoesm").  ZM and MG2 use CAM's Goff-Gratch regardless.
     cam_saturation_curves: str | None = None
+    # CLUBBConfig.mixing_length_thvm: "host" | "clubb" (CLUBB's own
+    # calculate_thvm from the pre-advance PDF liquid).  None = the scheme
+    # default ("host").  Prognostic CLUBB with the liquid partition only.
+    clubb_mixing_length_thvm: str | None = None
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -2673,6 +2682,24 @@ class ExperimentConfig(NamedTuple):
                     "the cam6_clubb ice-stratus fraction; got turbulence="
                     f"{self.turbulence!r}, cloud_scheme={self.cloud_scheme!r} "
                     "(it would be partly or wholly inert)")
+        for _f in CLUBB_HOST_CHOICES:
+            _v = getattr(self, _f)
+            if _v is None:
+                continue
+            if _v not in CLUBB_HOST_CHOICES[_f][1]:
+                errors.append(f"{_f} must be one of {CLUBB_HOST_CHOICES[_f][1]}; "
+                              f"got {_v!r}")
+            elif (self.turbulence != "clubb" or not self.clubb_prognostic
+                    or not self.clubb_liquid_partition
+                    or self.turbulence_override is not None):
+                errors.append(
+                    f"{_f} is read only by prognostic CLUBB with the liquid "
+                    f"partition; got turbulence={self.turbulence!r}, "
+                    f"clubb_prognostic={self.clubb_prognostic!r}, "
+                    f"clubb_liquid_partition={self.clubb_liquid_partition!r}"
+                    + (" and a turbulence_override, which bypasses the "
+                       "threading" if self.turbulence_override is not None else "")
+                    + " (it would be inert)")
         if self.physics_height_form not in ("pressure_thickness", "cam_fv"):
             errors.append(
                 "physics_height_form must be one of ('pressure_thickness', "

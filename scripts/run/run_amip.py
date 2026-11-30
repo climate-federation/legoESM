@@ -1897,6 +1897,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "CAM6's (CLUBB gfdl; qsat_water/svp_water/svp_ice)."
                              " Default: the schemes' own (legoesm: Flatau; "
                              "shared Goff + Flatau ice).")
+    parser.add_argument("--clubb-mixing-length-thvm", type=str, default=None,
+                        choices=("host", "clubb"),
+                        dest="clubb_mixing_length_thvm",
+                        help="CLUBBConfig.mixing_length_thvm: environment "
+                             "theta_v of the parcel mixing length; clubb = "
+                             "CLUBB's own thvm from the pre-advance PDF liquid "
+                             "(prognostic CLUBB with the liquid partition). "
+                             "Default: the scheme's own (host theta_v).")
     parser.add_argument("--physics-height-form",
                         choices=("pressure_thickness", "cam_fv"),
                         default=_EXPERIMENT_DEFAULTS.physics_height_form,
@@ -3760,6 +3768,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         subgrid_orography_path=args.subgrid_orography_file,
         physics_height_form=args.physics_height_form,
         cam_saturation_curves=args.cam_saturation_curves,
+        clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,

@@ -171,6 +171,7 @@ _STRING_ALTS = {
     "zm_land_fraction": "none",
     "zm_parcel_heat_capacities": "cam6",
     "cam_saturation_curves": "goff_gratch",
+    "clubb_mixing_length_thvm": "clubb",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)

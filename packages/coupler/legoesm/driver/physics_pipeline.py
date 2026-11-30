@@ -5307,6 +5307,27 @@ def turbulence_config_for(config):
             tc = materialize_sub_config(tc)
             tc = tc._replace(clubb=tc.clubb._replace(
                 saturation_formula=CAM_SATURATION_CURVES[_sc]))
+        # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
+        # same threading and refusal.  None => CLUBBConfig's own value.
+        from legoesm.driver.config import CLUBB_HOST_CHOICES
+        _hc_given = [f for f in CLUBB_HOST_CHOICES
+                     if getattr(config, f, None) is not None]
+        _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
+        if _hc:
+            for f in _hc_given:
+                leaf, legal = CLUBB_HOST_CHOICES[f]
+                if _hc[leaf] not in legal:
+                    raise ValueError(f"{f} must be one of {legal}; got {_hc[leaf]!r}")
+            if (tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False)
+                    or not getattr(config, "clubb_liquid_partition", False)):
+                raise ValueError(
+                    f"{_hc_given} are read only by prognostic CLUBB with the "
+                    f"liquid partition; got turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(**_hc))
         # CLUBB's two-sided cloud-liquid exchange with the host (CAM
         # clubb_intr.F90).  Same threading and the same refusal as the flag
         # above, plus a prognostic requirement: the liquid the closure writes
@@ -5514,6 +5535,13 @@ def turbulence_config_for(config):
             "cam_saturation_curves is set but an explicit turbulence_override "
             "is in force; the override is authoritative, so set "
             "CLUBBConfig(saturation_formula=...) on it instead.")
+    from legoesm.driver.config import CLUBB_HOST_CHOICES
+    _hc_set = sorted(f for f in CLUBB_HOST_CHOICES
+                     if getattr(config, f, None) is not None)
+    if _hc_set:
+        raise ValueError(
+            f"{_hc_set} are set but an explicit turbulence_override is in "
+            "force; set them in the override's CLUBBConfig instead.")
     if getattr(config, "clubb_q_flux_scale", None) is not None:
         # Same reason as the prognostic refusal above, and the same rule as
         # validate_strict: the override is authoritative, so the
