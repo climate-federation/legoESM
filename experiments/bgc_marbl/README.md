@@ -111,6 +111,14 @@ to start if `LEGOESM_KV` or `LEGOESM_KPP` are exported (the 30-year legacy spin-
 vertical diffusivity about 100 times too small because of them). The header gives the two-day test
 and the one-year command.
 
+The core names several NEMO input files (`domain_cfg.nc`, runoff, chlorophyll climatology,
+geothermal heat flux, remapping weights) by their absolute path on the developers' cluster, and
+only some have a command-line option. The job sets `NEMO_ORCA1_INPUTS` and `run_here.py` maps that
+directory to it without editing the core (`_inputs.py`). To see every such file and whether it
+exists, on a login node:
+
+    NEMO_ORCA1_INPUTS=/work/bb1596/b384036/diffESM/data/nemo_orca1_inputs python3 experiments/bgc_marbl/_inputs.py
+
 ## Comparison with CESM2
 
 `cesm_offline/` holds the offline model and its results pipeline. What it established (November

@@ -53,6 +53,7 @@ DIAG_DAYS=${DIAG_DAYS:-5}             # cadence of the printed physics and BGC d
 
 IN="$NEMOIN/orca1_inputs/data_repository"
 for f in "$ROOT/scripts/run/run_omip_core2.py" "$PY" "$MESH" "$WOA_T" "$WOA_S" "$BGC_INIT" \
+         "$IN/input_fields/domain_cfg.nc" \
          "$IN/input_fields/zdfiwm_forcing_TRA.nc" "$IN/input_fields/runoff-icb_DaiTrenberth_Depoorter.nc" \
          "$IN/initial_conditions/woce_temp_monthly_init_4p2.nc" "$IN/initial_conditions/woce_salt_monthly_init_4p2.nc" \
          "$IN/input_fields/sss_climatology_for_restoring.nc" "$NEMOIN/siconc_from_ice_init_eORCA1.nc" \
@@ -71,6 +72,10 @@ export JAX_ENABLE_X64=1                 # the production card is fp64
 export PYTHONNOUSERSITE=1               # ~/.local has a stale legoesm
 export LEGOESM_CACHE_DIR=${LEGOESM_CACHE_DIR:-/work/bb1596/b384036/diffESM/cache/legoesm}
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
+# The core names several NEMO input files by their path on the developers' cluster; the launcher
+# (run_here.py, see experiments/bgc_marbl/_inputs.py) maps that directory to this one and prints,
+# before the model starts, every such file and whether it exists.
+export NEMO_ORCA1_INPUTS="$NEMOIN"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
 mkdir -p "$OUT"
