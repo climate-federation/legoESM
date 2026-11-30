@@ -1905,6 +1905,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "CLUBB's own thvm from the pre-advance PDF liquid "
                              "(prognostic CLUBB with the liquid partition). "
                              "Default: the scheme's own (host theta_v).")
+    parser.add_argument("--clubb-host-thetal-form", type=str, default=None,
+                        choices=("cam21", "cam22"),
+                        dest="clubb_host_thetal_form",
+                        help="CLUBBConfig.host_thetal_form: host map between T "
+                             "and liquid-water potential temperature; cam22 = "
+                             "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
+                             "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
+                             "scheme's own (cam21).")
     parser.add_argument("--physics-height-form",
                         choices=("pressure_thickness", "cam_fv"),
                         default=_EXPERIMENT_DEFAULTS.physics_height_form,
@@ -3769,6 +3777,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         physics_height_form=args.physics_height_form,
         cam_saturation_curves=args.cam_saturation_curves,
         clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
+        clubb_host_thetal_form=args.clubb_host_thetal_form,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,

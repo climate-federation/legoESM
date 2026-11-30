@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7727)
+Table of contents (sections, in order; flag reference table at line 7763)
 -----------------------------------------------------------------------------
   1. [line  375] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  497] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  842] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  848] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1173] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1179] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1305] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1327] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1480] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1502] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  1928] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2040] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  1950] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2062] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2221] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2243] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2409] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2490] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2431] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2512] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2814] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2836] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3175] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3197] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4140] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4162] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4205] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4227] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4877] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4899] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5171] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5193] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5586] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5608] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6412] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6434] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -800,6 +800,12 @@ class CLUBBConfig(NamedTuple):
     # "clubb" = CLUBB's own calculate_thvm from thlm, rtm and the pre-advance
     # PDF liquid, rebuilt inside advance_clubb_core (prognostic path only).
     mixing_length_thvm: str = "host"
+    # Host map between temperature and liquid-water potential temperature
+    # (HOST_THETAL_FORMS), with the liquid partition: "cam21" = T/exner -
+    # (L_v/c_pd) q_c (cam_cesm2_1_rel_60 clubb_intr.F90:1550, :2049);
+    # "cam22" = (T - (L_v/c_pd) q_c)/exner (cam_cesm2_2_rel_09 :1993, :2565),
+    # CLUBB's own definition.  Inbound and outbound maps switch together.
+    host_thetal_form: str = "cam21"
 
 
 # Derived parameters (recomputed from base config, never stored as magic
@@ -1236,6 +1242,17 @@ def sat_mixrat_liq_gfdl(p: jax.Array, T: jax.Array, floor_sharpness: float) -> j
 
 
 MIXING_LENGTH_THVM = ("host", "clubb")
+HOST_THETAL_FORMS = ("cam21", "cam22")
+
+
+def host_thetal_form(config) -> str:
+    """``config.host_thetal_form`` (static dispatch; raises on an unknown name)."""
+    form = config.host_thetal_form
+    if form not in HOST_THETAL_FORMS:
+        raise ValueError(
+            f"CLUBBConfig host_thetal_form must be one of {HOST_THETAL_FORMS}; "
+            f"got {form!r}")
+    return form
 
 
 def mixing_length_thvm_form(config) -> str:
@@ -1255,6 +1272,11 @@ def refuse_prognostic_only_choices(config, where: str) -> None:
         raise ValueError(
             f"CLUBBConfig mixing_length_thvm={config.mixing_length_thvm!r} is read "
             f"only by prognostic CLUBB; {where} would ignore it")
+    if host_thetal_form(config) != "cam21":
+        raise ValueError(
+            f"CLUBBConfig host_thetal_form={config.host_thetal_form!r} is read "
+            f"only by prognostic CLUBB with the liquid partition; {where} would "
+            "ignore it")
 
 
 def liquid_saturation(config):
@@ -6931,9 +6953,18 @@ def clubb_step(
     # thlm = T*exner_clubb - (latvap/cpair)*qc, i.e. theta_l = theta -
     # (L_v/c_pd) q_c with NO 1/exner on the latent term (CLUBB's own internal
     # thl uses L_v/(c_pd exner); the host does not -- matched to the host).
+    # CAM 2.2 puts the latent term inside the exner division (thl = theta -
+    # L_v/(c_pd exner) q_c, CLUBB's own definition): c_pd T - L_v q_c =
+    # c_pd exner thl per level.  Selected by CLUBBConfig.host_thetal_form.
+    thl_cam22 = host_thetal_form(config) == "cam22"
+    if thl_cam22 and not liquid_partition:
+        refuse_prognostic_only_choices(config, "clubb_step without the liquid partition")
     if liquid_partition:
         q_t = q_v + q_c
-        T_l = T - exner * (constants.L_v / constants.c_pd) * q_c
+        if thl_cam22:
+            T_l = T - (constants.L_v / constants.c_pd) * q_c
+        else:
+            T_l = T - exner * (constants.L_v / constants.c_pd) * q_c
         thv = virtual_potential_temperature_with_liquid(T, q_v, q_c, exner)
     else:
         q_t = q_v
@@ -7165,8 +7196,13 @@ def clubb_step(
         q_new = flip_vertical(new_state.rtm) - rcm_new
         # Inverse of the inbound host map (clubb_intr.F90:2048-2051:
         # clubb_s = cpair*((thlm + (latvap/cpair)*rcm)/exner_clubb)).
-        T_new = (flip_vertical(new_state.thlm)
-                 + (constants.L_v / constants.c_pd) * rcm_new) * exner
+        if thl_cam22:
+            # cam_cesm2_2_rel_09 clubb_intr.F90:2565: s = cp thlm exner + L_v rcm
+            T_new = (flip_vertical(new_state.thlm) * exner
+                     + (constants.L_v / constants.c_pd) * rcm_new)
+        else:
+            T_new = (flip_vertical(new_state.thlm)
+                     + (constants.L_v / constants.c_pd) * rcm_new) * exner
         # REPLACES the host liquid, matching the reference; the seeding above is
         # what makes that reversible rather than a one-way ratchet.
         dq_c_dt = (rcm_new - q_c) / dt

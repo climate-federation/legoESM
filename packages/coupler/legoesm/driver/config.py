@@ -798,6 +798,7 @@ CAM_SATURATION_CURVES = {"legoesm": "flatau", "goff_gratch": "gfdl"}
 # host-interface choices of prognostic CLUBB.  None = the scheme default.
 CLUBB_HOST_CHOICES = {
     "clubb_mixing_length_thvm": ("mixing_length_thvm", ("host", "clubb")),
+    "clubb_host_thetal_form": ("host_thetal_form", ("cam21", "cam22")),
 }
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
@@ -1604,6 +1605,10 @@ class ExperimentConfig(NamedTuple):
     # calculate_thvm from the pre-advance PDF liquid).  None = the scheme
     # default ("host").  Prognostic CLUBB with the liquid partition only.
     clubb_mixing_length_thvm: str | None = None
+    # CLUBBConfig.host_thetal_form: "cam21" | "cam22" (the host map between T
+    # and liquid-water potential temperature).  None = the scheme default
+    # ("cam21").  Prognostic CLUBB with the liquid partition only.
+    clubb_host_thetal_form: str | None = None
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
