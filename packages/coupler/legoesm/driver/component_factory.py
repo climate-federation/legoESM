@@ -328,8 +328,11 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     # divergence damping and the B1 top del-2 sponge are CONSUMED by this
     # lane (FV3DuoConfig nord/d4_bg/sponge_*), so an oracle-deck
     # Held-Suarez run (--fv3-duo-nord 2 --fv3-duo-d4-bg 0.12
-    # --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
+    # --fv3-duo-vtdm4 0.12 --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
     "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
+    # vtdm4 (user decision 2026-11-27): None = FV3 rule d4_bg/3; the
+    # oracle deck adds --fv3-duo-vtdm4 0.12.
+    "dycore.fv3_duo_vtdm4",
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top",
     # Output cadence + destination -- the OutputConfig fields the lane's
@@ -612,6 +615,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      fill=config.dycore.fv3_duo_fill,
                      nord=config.dycore.fv3_duo_nord,
                      d4_bg=config.dycore.fv3_duo_d4_bg,
+                     vtdm4=config.dycore.fv3_duo_vtdm4,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
                      sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
@@ -744,6 +748,32 @@ def driver_solver_name(config: ExperimentConfig) -> str | None:
     return _DRIVER_SUPPORTED.get((
         config.dycore.model_type, config.dycore.discretization,
         normalize_grid_type(config.grid.grid_type)))
+
+
+def resolve_vertical_form(config: ExperimentConfig) -> str:
+    """The shared PE core vertical form ``config`` runs.  An explicit
+    ``DycoreConfig.vertical_form`` is returned verbatim; ``"auto"`` (the
+    default) resolves per SOLVER, never per decomposition:
+
+    * the lat-lon C-grid dycore runs ``"as83"`` (the energy-conserving form,
+      its own model default since 2026-11-28) on every lane -- serial,
+      lat-band SPMD, MPI and 2-D tiled alike (the form is band-aware) --
+      except that an explicit ``latlon_vert_advection_scheme`` ("sb" /
+      "upwind"), which selects the vertical temperature transport of the
+      legacy form only, keeps ``"legacy"``: exactly what such a config ran
+      before the default moved (vote 2026-11-29: codex A, author A);
+    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
+    form = config.dycore.vertical_form
+    if form != "auto":
+        return form
+    try:
+        solver = driver_solver_name(config)
+    except ValueError:   # unsupported grid/core pair: refused by its own gate
+        solver = None
+    if (solver == "latlon_cgrid_primitive_equations"
+            and config.dycore.latlon_vert_advection_scheme == "auto"):
+        return "as83"
+    return "legacy"
 
 
 def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
@@ -882,6 +912,17 @@ def create_atmosphere_dycore(
     logger.info("Tracer vertical scheme: %s", tracer_scheme or "lane existing operator")
     refuse_unwired_energy_fixer(config, solver_name)
     warn_if_vapour_floor_creates_water(config, solver_name)
+    # Pressure-surface T-damping options: each only on its own core (also
+    # checked by validate_strict; repeated here for paths that skip it).
+    for _flag, _core in (("latlon_ah_pressure_surfaces", "latlon_cgrid_primitive_equations"),
+                         ("spectral_t_damping_pressure_surfaces",
+                          "spectral_primitive_equations")):
+        if not isinstance(getattr(dc, _flag), bool):
+            raise ValueError(f"dycore.{_flag} must be a bool, got {getattr(dc, _flag)!r}")
+        if getattr(dc, _flag) and solver_name != _core:
+            raise ValueError(
+                f"dycore.{_flag} is wired into the {_core} dycore only; this run "
+                f"builds {solver_name!r}, where it would be silently inert.")
     if coeff_grid is None:
         coeff_grid = grid
     diff = compute_diffusion(coeff_grid, dc)
@@ -969,7 +1010,11 @@ def create_atmosphere_dycore(
             # euler/leapfrog SI steps consume); ssp_rk54 stays explicit.
             semi_implicit=_spectral_leapfrog,
             p_floor=200.0,
-            dealiasing_fraction=0.667,
+            # Full band n <= N, as CAM-EUL (user decision 2026-11-27; vote
+            # 2026-11-27 Q4: the truncation axis follows the decision, the
+            # del4 stays the deck's explicit hyperdiff_scale -- T31 has no
+            # DCMIP 2008 Table 4 row).  Was the Orszag 2/3 cut (0.667).
+            dealiasing_fraction=1.0,
             # Forward the driver-level mass fixer (mirrors the plane / NH
             # branches).  Previously dropped: DycoreConfig.fix_mass=True was
             # silently ignored on the spectral hydrostatic path.
@@ -982,7 +1027,12 @@ def create_atmosphere_dycore(
             # legacy step does not and is refused above with it on
             energy_fixer=bool(dc.energy_fixer and dc.column_lane),
             sponge_del2_nu_top_m2s=float(dc.spectral_sponge_nu_top_m2s),
+            T_damping_pressure_surfaces=bool(dc.spectral_t_damping_pressure_surfaces),
         )
+        if pe_config.T_damping_pressure_surfaces and not hyperdiff > 0:
+            raise ValueError(
+                "dycore.spectral_t_damping_pressure_surfaces: this run has no T "
+                "hyperdiffusion to correct (hyperdiff_scale <= 0); it would be inert.")
         model = SpectralPrimitiveEquationModel(
             grid=grid, sigma_coord=sigma, config=pe_config,
         )
@@ -1079,7 +1129,7 @@ def create_atmosphere_dycore(
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
-            vertical_form=dc.vertical_form,
+            vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
@@ -1310,6 +1360,7 @@ def create_atmosphere_dycore(
             moist=(config.microphysics == "kessler"),
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
+            vtdm4=config.dycore.fv3_duo_vtdm4,
             sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
             sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
             sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
@@ -1536,8 +1587,19 @@ def create_atmosphere_dycore(
             # own per-row 0.01*area_row^2/dt (NOT diff.div_damp4, whose
             # smallest-cell / dx_min^2 value is wrong on a lat-lon grid).
             nu_div4_scale=dc.mpas_div_damp4_scale,
-            vertical_form=dc.vertical_form,
+            vertical_form=resolve_vertical_form(config),
+            A_h_pressure_surfaces=bool(dc.latlon_ah_pressure_surfaces),
+            # vertical T transport: "auto" = centred SB on hybrid (user
+            # decision 2026-11-26), "upwind" = the pre-decision donor cell
+            vert_advection_scheme=dc.latlon_vert_advection_scheme,
+            # frictional heating of the momentum damping (default on, user
+            # decision 2026-11-28)
+            frictional_heating=bool(dc.latlon_frictional_heating),
         )
+        if cfg.A_h_pressure_surfaces and not _A_h > 0:
+            raise ValueError(
+                "dycore.latlon_ah_pressure_surfaces: this run has A_h = 0 (no "
+                "Laplacian T diffusion to correct); it would be inert.")
         model = CGridLatLonPrimitiveEquationModel(
             grid, sigma, cfg, dt=_effective_dt)
         model.effective_dt = _effective_dt

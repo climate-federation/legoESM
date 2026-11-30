@@ -773,30 +773,31 @@ def height_vertical_paths(out, rows, provenance, record):
     ss = sn.nh_rest_state_spectral(gg, hcg, n_tracers=1)
     qh = jnp.broadcast_to(profile, (gg.n_lat, gg.n_lon, 10))
     wh = jnp.broadcast_to(ww, (gg.n_lat, gg.n_lon, 11))
+    # tracers_hat is the J-weighted density J*rho*q (flat, rho' = 0 here).
     ss = ss._replace(w_hat=ss.w_hat.replace(data=sh_analysis_3d(gg, wh)),
-                     tracers_hat=ss.tracers_hat.replace(data=sh_analysis_3d(gg, qh)[..., None]))
+                     tracers_hat=ss.tracers_hat.replace(data=sh_analysis_3d(
+                         gg, gm.jacobian[..., None] * hcg.rho_ref * qh)[..., None]))
     objects.update(spectral_grid=gg, spectral_hc=hcg, spectral_metric=gm, spectral_initial=ss)
     rh = jnp.broadcast_to(hcg.rho_ref, qh.shape)
     def native_acoustic_sp(dt):
         return sn._acoustic_substeps_grid(wh, jnp.zeros_like(qh), jnp.zeros_like(qh),
                                          dt, 1, hcg, gm, sn.SpectralNHConfig())
-    drho = jax.jvp(lambda dt: native_acoustic_sp(dt)[2],
-                   (jnp.array(0.0),), (jnp.array(1.0),))[1]
-    dm_sn = drho * hcg.dz * gm.jacobian[..., None]
-    with observe(sn, "vertical_advection_height", "spectral NH/height", "height", rh, dm_sn, True):
-        sn.spectral_nh_slow_tendencies(ss, gg, hcg, gm, sn.SpectralNHConfig())
+    # No slow-tendency tracer vertical-advection route to census: the J*rho*q
+    # tracers ride the acoustic mass flux (covered by the full split step).
     record("spectral NH/height", "acoustic-only step; tracers unchanged", 1.0, qh,
            native_acoustic_sp(jnp.array(1.0))[2] * hcg.dz * gm.jacobian[..., None] * qh, 0.0, "finite product increment")
     nsn = sn.SpectralCompressibleEulerModel(gg, hcg, gm, sn.SpectralNHConfig()).step(ss, 1.0)
-    qn = sh_synthesis_3d(gg, nsn.tracers_hat.data[..., 0]).real
     rn = hcg.rho_ref + sh_synthesis_3d(gg, nsn.jrho_prime_hat.data).real / gm.jacobian[..., None]
+    qn = (sh_synthesis_3d(gg, nsn.tracers_hat.data[..., 0]).real
+          / (gm.jacobian[..., None] * rn))
     record("spectral NH/height", "full split step", 1.0, qh,
            (rn * hcg.dz * qn - rh * hcg.dz * qh) * gm.jacobian[..., None], 0.0, "finite product increment")
 
     objects["spectral_final"] = nsn
     configs["spectral"] = sn.SpectralNHConfig()
-    initial_q = sh_synthesis_3d(gg, ss.tracers_hat.data[..., 0]).real[..., None]
     initial_rho = hcg.rho_ref + sh_synthesis_3d(gg, ss.jrho_prime_hat.data).real / gm.jacobian[..., None]
+    initial_q = (sh_synthesis_3d(gg, ss.tracers_hat.data[..., 0]).real
+                 / (gm.jacobian[..., None] * initial_rho))[..., None]
     record_height_inventory(rows, "spectral NH/height", gg.grid_area, hcg, gm,
                             initial_rho, initial_q, rn, qn[..., None], datasets)
 
@@ -827,9 +828,9 @@ def height_vertical_paths(out, rows, provenance, record):
                        "bench_spectral_nh TC1 mountain (existing flat fallback on initialization error)",
                        "factory with supplied nonflat terrain metric"],
         inactive_lane="matrix spectral TC3 skipped before initialization",
-        dispatch="nonempty tracers: paired; empty axes: legacy; exact J == 1 selects unchanged flat recovery, otherwise projected J*rho denominator",
+        dispatch="tracers_hat is the J-weighted density J*rho*q, advanced by the same operators as J*rho' (no recovery step)",
         acceptance_scope="flat and nonflat global inventory conservation required",
-        known_difference="historical, not measured by this probe: with rho' prognostic a uniform tracer drifted 9.59e-7 explicit / 9.55e-7 semi-implicit per dt=1 s step on this metric; J*rho' prognostic (#2682) removes the drift (asserted to 1e-12 by test_full_step_inventory_and_constant); recovery denominator positivity is still not guaranteed",
+        known_difference="historical, not measured by this probe: with rho' prognostic a uniform tracer drifted 9.59e-7 explicit / 9.55e-7 semi-implicit per dt=1 s step on this metric; J*rho' prognostic (#2682) removes the drift (asserted to 1e-12 by test_full_step_inventory_and_constant)",
     )
     for nonflat in (False, True):
         for semi_implicit in (False, True):
@@ -847,7 +848,7 @@ def height_vertical_paths(out, rows, provenance, record):
             rows[budget_index].update(
                 acceptance_scope=("required_nonflat_conservation" if nonflat
                                   else "required_flat_conservation"),
-                method="paired_projected_density" if nonflat else "paired",
+                method="j_weighted_density",
             )
             objects[label + "/initial"] = supplemental_state
             objects[label + "/final"] = supplemental_final
@@ -911,7 +912,8 @@ def height_vertical_paths(out, rows, provenance, record):
     expected = {
         ("MPAS NH/height", "_vertical_advection_height_1d"): 2.6e-2,
         ("MPAS NH/height", "acoustic-only step; tracers unchanged"): 4.5e-1,
-        ("spectral NH/height", "vertical_advection_height"): 4.9e-2,
+        # (spectral NH "vertical_advection_height" 4.9e-2 retired: the
+        # J*rho*q tracers have no slow advective vertical route.)
         ("spectral NH/height", "acoustic-only step; tracers unchanged"): 4.5e-1,
         ("LES serial", "_vertical_advection_plane"): 2.9e-2,
         ("LES serial", "vertical_advection_van_leer_plane"): 1.7e-3,

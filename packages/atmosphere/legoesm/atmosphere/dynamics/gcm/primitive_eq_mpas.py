@@ -73,6 +73,7 @@ from legoesm.grids.vertical import (
     compute_geopotential_hybrid,
     compute_sigma_dot_from_cumsum,
     compute_mass_flux_from_cumsum,
+    sigma_as_hybrid,
     VERTICAL_ADVECTION_SCHEMES,
     vertical_advection,
     vertical_advection_tracer,
@@ -185,9 +186,9 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # coupled/AMIP path sets a small value.
     nu_vert4_T: float = 0.0
     # Vertical advection scheme for the SIGMA lane (``vertical_coord="sigma"``),
-    # applied to the θ thermodynamic transport, the tracers and the edge winds
-    # — one selector for the one shared operator they all call.
-    # "upwind" (default) is first-order donor cell; its leading truncation
+    # applied to the θ thermodynamic transport and the edge winds (tracers
+    # take ``tracer_vertical_scheme``, below, except hybrid 'ppm').
+    # "upwind" (the default until 2026-11-28; now "sb", below) is first-order donor cell; its leading truncation
     # error is a diffusion K_σ = |σ̇|·Δσ/2, measured at +0.822 K/day at the
     # tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd N=37 checkpoints) —
     # larger than the entire production temperature tendency there.
@@ -199,15 +200,21 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # is regression evidence, not a guarantee (see the kernel docstring).
     # Measured global max of that pair on the target run (raw interface
     # velocities, 37 checkpoint snapshots, uniform grid): 0.0642, 15.6x inside
-    # the uniform-grid bound.  Requires nlev >= 4.  Default keeps every
-    # existing MPAS result bit-identical.  NOT wired to the hybrid lane's temperature
+    # the uniform-grid bound.  Requires nlev >= 4.  NOT wired to the hybrid lane's temperature
     # (theta form, upwind or 'sb') — selecting it there RAISES rather than
     # running silently inert. Tracers select their conservative reconstruction
     # independently via tracer_vertical_scheme on both pressure coordinates.
+    # "sb" on SIGMA (user decision 2026-11-28; sigma = hybrid with A = 0) runs
+    # the hybrid lane's vertical numerics on the A = 0 view (sigma_as_hybrid):
+    # conservative SB theta-form T and the hybrid upwind edge-wind operator
+    # (ico JW 2 d energy rate +0.30 W/m^2 sigma / +0.52 hybrid with upwind,
+    # ~-0.002 W/m^2 with 'sb').  DEFAULT "sb" since 2026-11-28 (user
+    # approved): the conservative transport is the production default on both
+    # coordinates; "upwind" (first-order donor cell) stays selectable.
     # Appended at the tuple END: this preserves POSITIONAL CONSTRUCTION by
     # existing callers, not full tuple ABI (exact unpacking / len() / _make
     # with a short tuple still break; no such caller exists in-repo).
-    vert_advection_scheme: str = "upwind"
+    vert_advection_scheme: str = "sb"
     # CAM-style top diffusion sponge: the del2 viscosity in the top n layers
     # is multiplied by factor**((n-k)/n) (k = 0 the model top, so the top
     # layer gets the full factor), 1 below.  0 / 1.0 = off, byte-identical.
@@ -653,8 +660,8 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     # vertical mass flux (mass_flux for hybrid / sigma_dot for σ), so moisture
     # transport is MASS-CONSISTENT with the thermodynamics — same horizontal
     # operator (shared ``tracer_horizontal_advection``) and the SAME vertical
-    # operator the dycore uses for T (on the hybrid lane: the conservative
-    # limited tracer operator, T takes its theta form).  Physics (microphysics/convection)
+    # mass flux (continuity-paired ``vertical_advection_tracer`` selected by
+    # ``tracer_vertical_scheme``; hybrid 'ppm' takes CAM-FV PPM).  Physics (microphysics/convection)
     # tracer tendencies add on.  ``tracers=None`` ⇒ dry, no extra work.
     tracer_tends_out = None
     if tracers is not None and len(tracers) > 0:
@@ -819,11 +826,17 @@ def mpas_legacy_pe_tendencies(
             "limited operator), so it would be silently inert. "
             "Use vertical_coord='sigma', or 'upwind'/'sb' on the hybrid lane."
         )
-    if not _hybrid and _vert_scheme in ("sb", "ppm"):
+    # 'sb' on sigma (user decision 2026-11-28): sigma is the hybrid
+    # coordinate with A = 0, so the sigma lane takes the hybrid lane's
+    # vertical numerics on that twin (``sigma_as_hybrid``): SB theta-form T
+    # (``vertical_advection_theta(scheme="sb")``), the hybrid upwind
+    # edge-wind operator, the conservative limited tracer operator.  'ppm' stays hybrid-only.
+    if not _hybrid and _vert_scheme == "ppm":
         raise ValueError(
             f"vert_advection_scheme={_vert_scheme!r} is wired into the HYBRID "
             "lane only; on the sigma lane it would be silently inert. Use "
-            "vertical_coord='cam_l32'/'hybrid', or 'upwind'/'van_leer' on sigma."
+            "vertical_coord='cam_l32'/'hybrid', or 'upwind'/'van_leer'/'sb' "
+            "on sigma."
         )
 
     if _vert_scheme == "ppm" and isinstance(dt, (int, float)) and not dt > 0:
@@ -1142,6 +1155,13 @@ def mpas_legacy_pe_tendencies(
     # Vertical advection of u: approximate via edge-averaged sigma-dot
     if _hybrid:
         vert_adv_u = _vertical_advection_edge(u_3d, mass_flux, sigma_coord, mesh, hybrid=True, p_s=p_s)
+    elif _vert_scheme == "sb":
+        # sigma + 'sb': the hybrid lane's edge-wind operator (upwind
+        # ``vertical_advection_hybrid``, edge-averaged mass flux) on the A = 0
+        # view, interface mass flux p_s * sigma_dot.
+        vert_adv_u = _vertical_advection_edge(
+            u_3d, p_s[:, None] * sigma_dot, sigma_as_hybrid(sigma_coord), mesh,
+            hybrid=True, p_s=p_s)
     else:
         vert_adv_u = _vertical_advection_edge(
             u_3d, sigma_dot, sigma_coord, mesh, hybrid=False,

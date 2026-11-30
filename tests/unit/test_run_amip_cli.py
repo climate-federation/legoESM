@@ -3305,14 +3305,14 @@ def test_vertical_form_flag_flows_to_dycore_config():
     parser = build_arg_parser()
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert cfg_default.dycore.vertical_form == "legacy"
+    assert cfg_default.dycore.vertical_form == "auto"
     cfg_as83 = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--grid-type", "mpas", "--discretization",
         "mpas", "--vertical-form", "as83",
     ]), parser))
     assert cfg_as83.dycore.vertical_form == "as83"
     cfg_as83.validate_strict()
-    with pytest.raises(ValueError, match="vertical_form must be one of"):
+    with pytest.raises(ValueError, match="vertical_form must be 'auto' or one of"):
         cfg_as83._replace(dycore=cfg_as83.dycore._replace(
             vertical_form="bogus")).validate_strict()
     cube = build_config_from_args(_postprocess_args(parser.parse_args([
@@ -3329,8 +3329,8 @@ def test_vertical_form_flag_flows_to_dycore_config():
         "latlon_cgrid", "--vertical-form", "as83",
     ]), parser))
     band.validate_strict()
-    with pytest.raises(ValueError, match="not band-aware"):
-        band._replace(enable_latlon_spmd=True).validate_strict()
+    # as83 is band-aware (serial-parity tests: lat-band SPMD, MPI, 2-D tiles)
+    band._replace(enable_latlon_spmd=True).validate_strict()
     with pytest.raises(ValueError, match="untested on the lat-lon MPI"):
         band._replace(dycore=band.dycore._replace(vertical_form="sb81_theta"),
                       enable_tiled_dycore=True).validate_strict()
@@ -4750,8 +4750,8 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
     """--mpas-vert-advection-scheme round-trips into DycoreConfig and is
     rejected outside the MPAS sigma lane rather than running silently inert.
 
-    Default "upwind" = the first-order donor-cell path, bit-identical to
-    before; "van_leer" is the monotone 2nd-order TVD option that removes the
+    Default "sb" (since 2026-11-28) = the conservative Simmons-Burridge
+    flux form; "upwind" is the first-order donor cell; "van_leer" is the monotone 2nd-order TVD option that removes the
     K_sigma = |sigma_dot|*dsigma/2 implicit diffusion measured at +0.822 K/day
     at the tropical UTLS (91.4 hPa, cldF_fsd, N=37)."""
     parser = build_arg_parser()
@@ -4760,7 +4760,7 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
 
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(mpas), parser))
-    assert cfg_default.dycore.mpas_vert_advection_scheme == "upwind"
+    assert cfg_default.dycore.mpas_vert_advection_scheme == "sb"
     cfg_default.validate_strict()
 
     cfg_vl = build_config_from_args(_postprocess_args(parser.parse_args(
@@ -5495,6 +5495,20 @@ def test_fv3_duo_div_damp_flags_round_trip_and_validate():
     with pytest.raises(ValueError, match="fv3_duo_nord/fv3_duo_d4_bg"):
         cfg._replace(dycore=cfg.dycore._replace(discretization="cdgrid")).validate_strict()
     _fv3_duo_cfg([]).validate_strict()
+
+
+def test_fv3_duo_vtdm4_flag_round_trip_and_validate():
+    """--fv3-duo-vtdm4 (user decision 2026-11-27): default None = the FV3
+    rule d4_bg/3 resolved by the duo deck; an explicit value (the oracle
+    deck's 0.12) reaches DycoreConfig; negative / off-lane is refused."""
+    assert _fv3_duo_cfg([]).dycore.fv3_duo_vtdm4 is None
+    cfg = _fv3_duo_cfg(["--fv3-duo-vtdm4", "0.12"])
+    assert cfg.dycore.fv3_duo_vtdm4 == 0.12
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="fv3_duo_vtdm4"):
+        cfg._replace(dycore=cfg.dycore._replace(fv3_duo_vtdm4=-0.1)).validate_strict()
+    with pytest.raises(ValueError, match="fv3_duo_vtdm4"):
+        cfg._replace(dycore=cfg.dycore._replace(discretization="cdgrid")).validate_strict()
 
 
 def test_fv3_duo_sponge_flags_round_trip_and_validate():

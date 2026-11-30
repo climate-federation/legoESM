@@ -447,10 +447,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vertical-form", default=_DYCORE_DEFAULTS.vertical_form,
         help="Vertical form of the shared hydrostatic PE core on the lat-lon "
-             "C-grid and MPAS lanes.  'legacy' (default) is each lane's pre-core "
+             "C-grid and MPAS lanes.  'auto' (default): 'as83' on the lat-lon "
+             "dycore on every decomposition ('legacy' when "
+             "--latlon-vert-advection-scheme is set explicitly), 'legacy' "
+             "elsewhere.  'legacy' is each lane's pre-core "
              "tendency, unchanged (temporary; carries #930 on lat-lon, #1029 on "
-             "MPAS and the lat-lon 50 K floor); 'as83' is Arakawa-Suarez 1983 "
-             "(energy-conserving, hybrid only); 'sb81_theta' the SB81 theta form.  "
+             "MPAS and the lat-lon 50 K floor; not energy-conserving); 'as83' is "
+             "Arakawa-Suarez 1983 (energy-conserving; hybrid only on MPAS); "
+             "'sb81_theta' the SB81 theta form.  "
              "Checked against the core's list by validate_strict.",
     )
     # Task #25: JIT compile bloat at production scale.  The inline
@@ -580,7 +584,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tracer-vertical-scheme", choices=("sb", "van_leer"),
                         default=_DYCORE_DEFAULTS.tracer_vertical_scheme,
                         help="Pressure-coordinate tracer scheme; omitted = lane default (lat-lon/spectral SB, MPAS van Leer). "
-                             "Height and FV3 lanes require omission.")
+                             "Height and FV3 lanes, and MPAS under --mpas-vert-advection-scheme ppm "
+                             "(PPM transports tracers), require omission.")
     parser.add_argument("--tracer-van-leer-width", type=float,
                         default=_DYCORE_DEFAULTS.tracer_van_leer_width,
                         help="Tracer van Leer mixing-ratio increment width [kg/kg]; zero = hard faces.")
@@ -626,6 +631,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_kh_pressure_surfaces",
                         help="MPAS K_h temperature diffusion on pressure surfaces "
                              "(CAM3 leading-term terrain correction)")
+    parser.add_argument("--latlon-ah-pressure-surfaces",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.latlon_ah_pressure_surfaces,
+                        dest="latlon_ah_pressure_surfaces",
+                        help="lat-lon PE: A_h T diffusion partially corrected to "
+                             "pressure surfaces (CAM3 eq. 3.80); default off")
+    parser.add_argument("--latlon-frictional-heating",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.latlon_frictional_heating,
+                        dest="latlon_frictional_heating",
+                        help="lat-lon PE: return the KE removed by the momentum "
+                             "damping as local heat (default on, user decision "
+                             "2026-11-28); --no-latlon-frictional-heating "
+                             "reproduces earlier runs")
+    parser.add_argument("--latlon-vert-advection-scheme",
+                        choices=("auto", "upwind", "sb"),
+                        default=_DYCORE_DEFAULTS.latlon_vert_advection_scheme,
+                        dest="latlon_vert_advection_scheme",
+                        help="lat-lon PE vertical temperature transport: 'auto' "
+                             "(default) = centred Simmons-Burridge on hybrid "
+                             "levels, upwind on sigma (user decision "
+                             "2026-11-26); 'upwind' reproduces earlier runs")
+    parser.add_argument("--spectral-t-damping-pressure-surfaces",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.spectral_t_damping_pressure_surfaces,
+                        dest="spectral_t_damping_pressure_surfaces",
+                        help="spectral PE: T hyperdiffusion/filter corrected to "
+                             "pressure surfaces (area-mean quadratic); default off")
     parser.add_argument("--mpas-edge-scaled-damping",
                         action=argparse.BooleanOptionalAction,
                         default=_DYCORE_DEFAULTS.mpas_edge_scaled_damping,
@@ -644,9 +677,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mpas-vert-advection-scheme",
                         choices=("upwind", "van_leer", "sb", "ppm"),
                         default=_DYCORE_DEFAULTS.mpas_vert_advection_scheme,
-                        help="Vertical advection scheme on the MPAS sigma lane "
-                             "(theta and edge winds; tracers have their own selector).  'upwind' (default) "
-                             "is first-order donor cell, whose implicit "
+                        help="Vertical advection scheme on the MPAS lane "
+                             "(theta and edge winds; tracers have their own "
+                             "selector, --tracer-vertical-scheme, except under "
+                             "'ppm').  'sb' (default since 2026-11-28, sigma "
+                             "and hybrid) is the conservative Simmons-Burridge "
+                             "flux form.  "
+                             "'upwind' is first-order donor cell, whose implicit "
                              "diffusion K_sigma=|sigma_dot|*dsigma/2 warms the "
                              "tropical UTLS by +0.822 K/day (measured, 91.4 hPa). "
                              "'van_leer' is the 2nd-order TVD alternative "
@@ -654,7 +691,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "under a Courant condition nu_k+nu_k+1<=1, "
                              "derived for a UNIFORM grid -- measured max "
                              "0.0642 on that run, 15.6x inside it; needs "
-                             "nlev>=4).  Default = bit-identical.")
+                             "nlev>=4; sigma only).  'ppm' is hybrid only.  "
+                             "Under vertical_form as83/as83_logmean (the "
+                             "production deck) the selector is inert: that "
+                             "form's own conservative transport runs, and "
+                             "'upwind' is refused.")
     parser.add_argument("--spectral-sponge-nu-top-m2s", type=float, default=None,
                         dest="spectral_sponge_nu_top_m2s",
                         help="spectral lane CAM-SE top sponge: del2 viscosity [m2/s] "
@@ -1667,13 +1708,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=("fv3_duo: d_sw5 divergence-damping order (1 = del-4, the CAM6 "
               "ldiv4 class and FV3's default; 2 = del-6, the certified "
               "oracle deck). Default 1 = production (decision B2); oracle-"
-              "parity runs pass 2 with --fv3-duo-d4-bg 0.12."))
+              "parity runs pass 2 with --fv3-duo-d4-bg 0.12 "
+              "--fv3-duo-vtdm4 0.12."))
     parser.add_argument(
         "--fv3-duo-d4-bg", type=float, default=0.05,
         help=("fv3_duo: d_sw5 divergence-damping coefficient d4_bg "
               "(sw_core dd8 = (da_min_c*d4_bg)**(nord+1)). Default 0.05 = "
               "MATCHED to MPAS ldiv4 by measurement (decision B2); the "
               "oracle deck is 0.12."))
+    parser.add_argument(
+        "--fv3-duo-vtdm4", type=float, default=None,
+        help=("fv3_duo: vorticity/delp/pt damping coefficient (FV3 vtdm4; "
+              "order nord_v = min(2, nord)). Default None = the FV3 rule "
+              "d4_bg/3 (user decision 2026-11-27); the oracle deck is 0.12."))
     parser.add_argument(
         "--fv3-duo-sponge-layers", type=int, default=2,
         help=("fv3_duo: top-of-model del-2 momentum sponge depth in levels "
@@ -3338,6 +3385,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         fv3_duo_fill=args.fv3_duo_fill,
         fv3_duo_nord=args.fv3_duo_nord,
         fv3_duo_d4_bg=args.fv3_duo_d4_bg,
+        fv3_duo_vtdm4=args.fv3_duo_vtdm4,
         fv3_duo_sponge_layers=args.fv3_duo_sponge_layers,
         fv3_duo_sponge_factor=args.fv3_duo_sponge_factor,
         fv3_duo_sponge_d2_top=args.fv3_duo_sponge_d2_top,
@@ -3365,6 +3413,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         mpas_fct_smoothing_width=args.mpas_fct_smoothing_width,
         mpas_fct_upwind_width_ms=args.mpas_fct_upwind_width_ms,
         mpas_kh_pressure_surfaces=args.mpas_kh_pressure_surfaces,
+        latlon_ah_pressure_surfaces=args.latlon_ah_pressure_surfaces,
+        latlon_vert_advection_scheme=args.latlon_vert_advection_scheme,
+        latlon_frictional_heating=args.latlon_frictional_heating,
+        spectral_t_damping_pressure_surfaces=args.spectral_t_damping_pressure_surfaces,
         mpas_edge_scaled_damping=args.mpas_edge_scaled_damping,
         mpas_damping_exp_del2=args.mpas_damping_exp_del2,
         mpas_damping_exp_del4=args.mpas_damping_exp_del4,

@@ -1451,19 +1451,44 @@ def fix_segment_dry_mass(p_s, moist, target_dry_mass, grid, dsigma,
 
 
 def mass_fixer_energy_dT(model, T, u_cc, v_cc, phis, p_s_pre, p_s_post,
-                         grid, owned_mask=None):
+                         grid, owned_mask=None, ke=None, extra_deficit=None):
     """Uniform ``dT`` [K, +warming] that returns the energy a segment lane's
     dry-mass fixer changed (``p_s_pre -> p_s_post`` at fixed T and cell
     winds): that fixer runs after the dycore step, OUTSIDE the dycore
     energy-fixer window (review 2026-10-14 F15 V8, vote B).  ``None`` when
     ``model`` runs no energy fixer.  Same energy, layer masses
-    (``model.sigma_coord``) and reduction as the dycore's own fixer."""
+    (``model.sigma_coord``) and reduction as the dycore's own fixer.
+    ``ke``: optional ``(K_pre, K_post)`` cell KE overriding the cell-centre
+    one (a native face carry under the Arakawa-Suarez core passes its TRiSK
+    KE, the norm that core's own fixer closes).  ``extra_deficit``: as for
+    :func:`gridded_energy_fixer_dT` (a KE change formed per column)."""
     if not getattr(getattr(model, "config", None), "energy_fixer", False):
         return None
     from legoesm.core.conservation import gridded_energy_fixer_dT
     return gridded_energy_fixer_dT(
         (T, u_cc, v_cc, p_s_pre, phis), (T, u_cc, v_cc, p_s_post, phis),
-        grid, model.sigma_coord, owned_mask=owned_mask)
+        grid, model.sigma_coord, owned_mask=owned_mask, ke=ke,
+        extra_deficit=extra_deficit)
+
+
+def native_face_trisk_ke(model, dyn_state, grid):
+    """``(K, K)`` TRiSK cell KE of a lat-lon native face-wind state (``u_f``,
+    ``v_f``) under the Arakawa-Suarez core with its energy fixer on, else
+    ``None``: the norm that core's fixer closes, for the dry-mass fixer's
+    energy return (a +U/-U face mode has zero cell-centre wind but TRiSK KE
+    that the mass correction moves; codex merge review MEDIUM)."""
+    cfg = getattr(model, "config", None)
+    if not (hasattr(dyn_state, "u_f") and getattr(cfg, "energy_fixer", False)
+            and str(getattr(cfg, "vertical_form", "")).startswith("as83")):
+        return None
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        latlon_face_ke_weights)
+    A_u, A_v = latlon_face_ke_weights(grid)
+    K = latlon_trisk_kinetic_energy(dyn_state.u_f.data, dyn_state.v_f.data,
+                                    A_u, A_v, jnp.asarray(grid.area))
+    return (K, K)
 
 
 def dycore_without_inner_mass_fixer(model):
@@ -2512,7 +2537,8 @@ def build_segment_fn(
                     _fxm["N_c"], _fxm["N_r"], _fxm["N_i"])
                 _dT_mf = mass_fixer_energy_dT(
                     _dynamics_model, T_new, u_cc, v_cc, carry.phis,
-                    _p_s_pre_mf, p_s_new, grid, owned_mask=_owned_mask)
+                    _p_s_pre_mf, p_s_new, grid, owned_mask=_owned_mask,
+                    ke=native_face_trisk_ke(_dynamics_model, dyn_state, grid))
                 if _dT_mf is not None:
                     T_new = T_new + _dT_mf.astype(T_new.dtype)
 
