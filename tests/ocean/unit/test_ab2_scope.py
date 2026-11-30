@@ -269,51 +269,67 @@ def test_advective_momentum_diss_is_nonzero_and_withheld():
     assert np.max(np.abs(du_diss)) > 0.0
 
 
-# --------------------------------------- steady-state fixed-point invariance
+# ------------------------------------- dissipative agreement at exact rest
+
+def _passive_front_rest(scope):
+    """The channel with a PASSIVE thermal front (linear EOS, alpha_T = beta_S
+    = 0) and u = v = 0: no density gradient, so the state stays exactly at
+    rest and the only active dynamics is tracer diffusion."""
+    from legoesm.ocean.eos import LinearEOSConfig
+    state, model = _channel(
+        outer_integrator="ab2", ab2_scope=scope, bottom_drag_r=0.0,
+        eos="linear", eos_linear=LinearEOSConfig(alpha_T=0.0, beta_S=0.0))
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    return state, model
+
+
+def test_scopes_agree_on_pure_dissipation_at_rest():
+    """With no advective increment the two scopes differ only in how the
+    dissipative increment is weighted (AB2-extrapolated for "total", weight
+    1.0 for "advective"), so their tracer evolutions agree to that transient
+    difference.
+
+    The diffusive fixed point itself is not reached in a testable number of
+    steps on this grid (the front spread falls only 24.31 -> 23.77 K after
+    3000 steps even at K_h = 1e6), so this checks agreement along the way,
+    not at equilibrium.  Measured at 500 steps: dT = 3.4e-7 K.  The bound
+    1e-5 * scale (1.27e-4 K) fails if the advective arm drops lateral
+    diffusion (dT 2.8e-4), halves it (1.4e-4) or drops vertical diffusion
+    (1.3e-2).
+    """
+    state, m_total = _passive_front_rest("total")
+    _, m_adv = _passive_front_rest("advective")
+    s_t = _run(m_total, state, 500)
+    s_a = _run(m_adv, state, 500)
+    for s in (s_t, s_a):
+        assert np.max(np.abs(np.asarray(s.u.data))) == 0.0
+        assert np.max(np.abs(np.asarray(s.v.data))) == 0.0
+    T_t = np.asarray(s_t.T.data)
+    dT = np.max(np.abs(T_t - np.asarray(s_a.T.data)))
+    scaleT = np.max(np.abs(T_t - np.mean(T_t)))
+    assert dT <= 1e-5 * max(scaleT, 1.0), f"scopes diverge: dT={dT}"
+
 
 @pytest.mark.xfail(
     strict=True, raises=AssertionError,
-    reason="KNOWN OPEN: the channel is not motionless -- the thermal front "
-           "drives a flow (max|u| at step 500: 8.6 m/s before the eta "
-           "damping was booked into the barotropic transport, 74 after, 102 "
-           "with the damping off) and every arm is NaN by 1000 steps, so "
-           "there is no fixed point to compare.  The old pass (dT 9.8e-5) "
-           "relied on the unbooked damping diluting tracers; booked dT is "
-           "1.56e-3 > 1.3e-3.  Redesign around a truly resting state once "
-           "the AB2 channel instability is fixed.")
-def test_steady_state_invariance_linear_column():
-    """Both scopes converge to the SAME fixed point of a linear dissipative
-    system.
-
-    AB2 and forward-Euler-on-dissipation share the steady balance: at a fixed
-    point ΔX^n = ΔX^{n-1}, so the AB2 advective weights collapse (a_n − a_p = 1)
-    and the dissipative term (weight 1.0 either way) is unchanged — the two
-    scopes have the SAME fixed point.
-
-    Realize it with a MOTIONLESS tracer-diffusion column (u=v=0, no GM/Redi):
-    the only active dynamics is lateral K_h diffusion smoothing the meridional
-    thermal front. The fixed point is the diffusive equilibrium (a uniform T at
-    the conserved domain mean). Both scopes must converge to it identically.
-    """
-    state, m_total = _channel(outer_integrator="ab2", ab2_scope="total",
-                              bottom_drag_r=0.0)
-    _, m_adv = _channel(outer_integrator="ab2", ab2_scope="advective",
-                        bottom_drag_r=0.0)
-    # Zero the velocity so there is no advection / Coriolis dynamics — pure
-    # tracer lateral diffusion toward the diffusive fixed point.
-    zero_u = jnp.zeros_like(state.u.data)
-    zero_v = jnp.zeros_like(state.v.data)
-    state = state._replace(u=state.u.replace(data=zero_u),
-                           v=state.v.replace(data=zero_v))
-    s_t = _run(m_total, state, 500)
-    s_a = _run(m_adv, state, 500)
-    # The transient differs (AB2 vs weight-1.0 dissipation) but the equilibrium
-    # must agree to a tight tolerance: same forward-Euler-stable diffusive
-    # balance of the same operator.
-    dT = np.max(np.abs(np.asarray(s_t.T.data) - np.asarray(s_a.T.data)))
-    scaleT = np.max(np.abs(np.asarray(s_t.T.data)
-                          - np.mean(np.asarray(s_t.T.data))))
-    assert dT <= 1e-4 * max(scaleT, 1.0), f"equilibria diverge: dT={dT}"
+    reason="KNOWN OPEN: an ACTIVE thermal front in this channel, started at "
+           "rest, drives a flow that grows without bound -- max|u| 0.83 m/s "
+           "at step 100, 69 at step 500, NaN by 600 -- far above the "
+           "~7.9 m/s scale its available potential energy allows "
+           "(sqrt(g alpha dT H), an estimate; no energy budget measured).  "
+           "Identical under forward Euler and at half the time step per "
+           "simulated time, so it is NOT an AB2 or time-step instability.  "
+           "Booking the eta damping into the tracer transport speeds it up "
+           "(8.6 m/s at step 500 with booking off).")
+def test_active_front_flow_stays_within_ape_scale():
+    state, model = _channel(outer_integrator="ab2", ab2_scope="total",
+                            bottom_drag_r=0.0)
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    s = _run(model, state, 500)
+    umax = np.max(np.abs(np.asarray(s.u.data)))
+    assert umax < 7.9, f"front-driven flow {umax} m/s exceeds the APE scale"
 
 
 # ------------------------------------------- composition with additive friction
