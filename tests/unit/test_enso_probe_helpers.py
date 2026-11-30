@@ -132,7 +132,7 @@ def test_col_weights_follow_nearest_columns(monkeypatch):
 
 def test_dec_mean_weights():
     import xarray as xr
-    t = xr.cftime_range("1997-01-01", periods=24, freq="MS", calendar="noleap")
+    t = xr.date_range("1997-01-01", periods=24, freq="MS", calendar="noleap", use_cftime=True)
     da = xr.DataArray(np.arange(24.0) ** 2, dims="time", coords={"time": t})
     assert float(bd.dec_mean(da, 1997)) == pytest.approx((100 + 6 * 121 + 144) / 8.0)
 

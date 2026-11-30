@@ -155,7 +155,6 @@ def _provenance(out):
 
 def model_fluxes(u, v, t2, td2, sst, ps):
     """(LHF up [W/m2], zonal stress on the surface [Pa]) from the production law."""
-    import jax.numpy as jnp
     from legoesm import constants
     from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
     from legoesm.atmosphere.physics.turbulence.surface_layer import compute_surface_fluxes

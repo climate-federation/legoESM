@@ -70,7 +70,7 @@ def fetch(era5_dir):
 
 # ---------------------------------------------------------------- model
 def extract(run_dir, out):
-    from enso_model_flux_inputs import _bundle, _col_model
+    from enso_model_flux_inputs import _col_model
     from legoesm import constants
     rec = {k: [] for k in ("day", "cwv", "q925", "q1000", "w500")}
     col = None
