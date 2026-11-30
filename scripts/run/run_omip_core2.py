@@ -2871,7 +2871,8 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                        smc03_bottom_2nd_order=None,
                        barotropic_sw_div_damp_factor=None,
                        barotropic_sw_damp_v=None,
-                       tracer_advection_constant_preserving=None):
+                       tracer_advection_constant_preserving=None,
+                       tracer_diffusion_no_flux_coast=None):
     """Build a cubed-sphere ocean (FV3 C-D grid baroclinic backend) with NEMO's
     OWN eORCA1 bathymetry/land-mask regridded onto the cube cell centres, for the
     faithful CORE-II comparison. The 3rd grid; reuses run_omip._create_setup (FC +
@@ -2940,6 +2941,8 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                               ("velocity_ceiling", velocity_ceiling),
                               ("tracer_advection_constant_preserving",
                                tracer_advection_constant_preserving),
+                              ("tracer_diffusion_no_flux_coast",
+                               tracer_diffusion_no_flux_coast),
                               ("pgf_scheme", pgf_scheme),
                               ("bottom_drag_r", bottom_drag_r),
                               ("bottom_drag_bbl_thickness",
@@ -7420,6 +7423,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "tracer stays uniform (config default True). --no-... selects the "
                         "pre-2026-11-26 operator, where uniform salinity drifts wherever "
                         "the flow is divergent.")
+    p.add_argument("--cube-tracer-diffusion-no-flux",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="cube: horizontal tracer diffusion with land/seafloor faces closed "
+                        "(C-grid, thickness-weighted; config default True). --no-... selects "
+                        "the pre-2026-11-30 A-grid Laplacian, which diffuses across one-cell "
+                        "land strips.")
     p.add_argument("--cube-mask-marginal-seas", action="store_true",
                    help="cube: mask poorly-resolved semi-enclosed marginal seas "
                         "(Med/Black/Red/Gulf/Baltic/Hudson) to land — their sub-grid "
@@ -9628,6 +9637,7 @@ def main() -> int:
             dt=args.dt,
             velocity_ceiling=args.cube_velocity_ceiling,
             tracer_advection_constant_preserving=args.cube_tracer_constant_preserving,
+            tracer_diffusion_no_flux_coast=args.cube_tracer_diffusion_no_flux,
             partial_cell=args.partial_cell,
             pgf_scheme=args.cube_pgf_scheme,
             bottom_drag_r=args.cube_bottom_drag_r,

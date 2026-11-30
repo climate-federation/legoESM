@@ -84,3 +84,13 @@ def test_cube_tracer_constant_preserving_flag() -> None:
         ["--cube-tracer-constant-preserving"]).cube_tracer_constant_preserving is True
     assert parser.parse_args(
         ["--no-cube-tracer-constant-preserving"]).cube_tracer_constant_preserving is False
+
+
+def test_cube_tracer_diffusion_no_flux_flag() -> None:
+    """None keeps the config default (no-flux coast); --no-... selects the old Laplacian."""
+    parser = _parser()
+    assert parser.parse_args([]).cube_tracer_diffusion_no_flux is None
+    assert parser.parse_args(
+        ["--cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is True
+    assert parser.parse_args(
+        ["--no-cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is False

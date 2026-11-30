@@ -491,6 +491,12 @@ class OceanConfig(NamedTuple):
     # coastal faces carried land tracer into wet cells).  False = old operator
     # (uniform 35 psu drifted ~3e-2 psu in 10 x 300 s on C8).
     tracer_advection_constant_preserving: bool = True
+    # cd-grid horizontal tracer diffusion: C-grid compact, thickness-weighted
+    # Laplacian with land/seafloor faces closed (no flux), so basins split by a
+    # one-cell land strip do not exchange tracer (the A-grid centred Laplacian
+    # reads two cells away: 2.0e-10 psu/s across the strip per psu on C8 at
+    # K_h=1e3) and diffusion conserves h-weighted content.  False = old operator.
+    tracer_diffusion_no_flux_coast: bool = True
 
 
 # ==============================================================================

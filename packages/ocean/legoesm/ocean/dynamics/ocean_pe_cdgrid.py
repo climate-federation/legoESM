@@ -36,6 +36,10 @@ from legoesm.core.operators_cdgrid import (
     cgrid_mass_flux_divergence,
     cgrid_tracer_advection_fct,
     cgrid_wet_face_masks,
+    cgrid_interp_cc_to_faces_local,
+    cgrid_gradient_2d,
+    cgrid_flux_divergence_sync,
+    pad_halo_auto,
     cgrid_corner_min,
     arakawa_lamb_gradient,
     interp_center_to_corner,
@@ -72,6 +76,7 @@ from legoesm.ocean.vertical import (
     vertical_advection_ocean as _vertical_advection_ocean,
 )
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
+from legoesm.ocean.dynamics.ocean_pe_generic import THICKNESS_FLOOR_M
 from legoesm.ocean.physics.mixing import laplacian_viscosity_3d, vertical_diffusion
 from legoesm.grids.halo import pad_halo_4d
 
@@ -664,7 +669,20 @@ def ocean_baroclinic_tendencies_cdgrid(
     tracer_adv_in = (fill_TS(tracer_flat)
                      if config.tracer_advection_constant_preserving else tracer_flat)
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
-    if config.K_h > 0:
+    if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
+        # C-grid compact thickness-weighted Laplacian div(h_f m_f grad q)/h with
+        # land/seafloor faces closed (m_f = 0): no flux into dry cells, so the raw
+        # tracer is fine.  Seam fluxes go through the same synchronised divergence
+        # as the mass flux, so sum(area h L) telescopes to round-off on duogrid.
+        wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
+        rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
+        m_u, m_v = cgrid_wet_face_masks(wet_tr, cdgrid, exact_halo=True)
+        h_u, h_v = cgrid_interp_cc_to_faces_local(pad_halo_auto(h_k, cdgrid))
+        g_u, g_v = cgrid_gradient_2d(tracer_flat, cdgrid)
+        lap = cgrid_flux_divergence_sync(rep(h_u * m_u), rep(h_v * m_v), g_u, g_v, cdgrid)
+        horiz_flat = horiz_flat + config.K_h * (
+            lap / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M) * rep(wet_tr))
+    elif config.K_h > 0:
         # Same filled input: the Laplacian otherwise read raw land values too
         # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is
         # a zero-gradient coastal BC, exact for uniform tracers only.
