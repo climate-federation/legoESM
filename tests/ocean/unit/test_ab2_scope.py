@@ -365,7 +365,9 @@ def test_active_front_channel_bounded_with_energy_conserving_coriolis():
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0,
                             coriolis_baroclinic_operator="energy_conserving",
-                            barotropic_coriolis="een_metric")
+                            barotropic_coriolis="een_metric",
+                            barotropic_solver="explicit_substep",
+                            coriolis_time_scheme="forward_backward")
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
     s = state
