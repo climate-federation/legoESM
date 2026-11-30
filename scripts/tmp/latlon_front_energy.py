@@ -54,6 +54,14 @@ ARMS = {
     "test_trapstep_ecop": dict(coriolis_time_scheme="trapezoidal_step",
                                coriolis_baroclinic_operator="energy_conserving"),
     "test_trap": dict(coriolis_time_scheme="trapezoidal"),
+    "lin_ecop_bteen": dict(LIN, coriolis_baroclinic_operator="energy_conserving",
+                           barotropic_coriolis="een_metric"),
+    "lin_ecop_icn_ec": dict(LIN, coriolis_baroclinic_operator="energy_conserving",
+                            barotropic_solver="implicit_cn", coriolis_energy_conserving=True),
+    "lin_ecop_f0": dict(LIN, coriolis_baroclinic_operator="energy_conserving", _omega=0.0),
+    "lin_ecop_trap_icn_ec": dict(LIN, coriolis_baroclinic_operator="energy_conserving",
+                                 coriolis_time_scheme="trapezoidal",
+                                 barotropic_solver="implicit_cn", coriolis_energy_conserving=True),
 }
 
 
