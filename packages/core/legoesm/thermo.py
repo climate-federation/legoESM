@@ -1013,6 +1013,21 @@ def virtual_temperature(
     return T * (1.0 + (1.0 / constants.epsilon - 1.0) * q)
 
 
+def modified_moist_potential_temperature(
+    theta: jax.Array,
+    r_v: jax.Array,
+) -> jax.Array:
+    """MPAS modified moist potential temperature ``theta_m`` [K].
+
+    ``theta_m = theta (1 + (R_v/R_d) r_v)`` with ``r_v`` the water-vapour
+    MIXING ratio (per kg of dry air); the MPAS nonhydrostatic equation of
+    state is ``p = p_0 (R_d rho_d theta_m / p_0)^(c_p/c_v)`` with the DRY
+    density ``rho_d`` (Skamarock et al. 2012, MWR 140, eqs. 4-5).  With
+    ``r_v = 0`` the result is ``theta`` bit for bit.
+    """
+    return theta * (1.0 + (constants.R_v / constants.R_d) * r_v)
+
+
 def moist_air_density(
     T: jax.Array,
     p: jax.Array,
