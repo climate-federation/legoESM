@@ -40,10 +40,11 @@ def solver_id(obj) -> str:
 
 
 def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
-                dissipative_heating: bool = True):
+                dissipative_heating: bool = False):
     """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain.
-    ``dissipative_heating`` (legoESM addition) is ON for the gate probe (user
-    decision 2026-12-01; vote codex on / author off, user's call)."""
+    ``dissipative_heating`` (legoESM addition) is OFF for the gate probe:
+    reference ICON (user decision 2026-12-01, second round: the closure is
+    exact per operator but raised the measured total drift)."""
     from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
     from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
     from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (

@@ -7981,8 +7981,8 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
             grid, metrics, T0=T0_MR, u0=20.0,
             p_zonal=lambda la: np.asarray(eq83_zonal_surface_pressure(
                 la, radius, omega=omega, T_0=T0_MR, u_0=20.0)))
-    # dissipative heating (legoESM addition to ICON) ON in the matrix: user decision
-    model = nh.ICONNonhydrostaticModel(grid, metrics, nh.ICONNHConfig(dissipative_heating=True))
+    # reference ICON: dissipative heating (legoESM addition) OFF (user decision)
+    model = nh.ICONNonhydrostaticModel(grid, metrics, nh.ICONNHConfig(dissipative_heating=False))
     dt = cs["dt"]
     nlev = metrics.nlev
     area = np.asarray(grid.cell_area)

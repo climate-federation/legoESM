@@ -121,10 +121,11 @@ oracle was run (see the report's oracle proposal).
 ```json
 "nh_icon": {
   "kind": "target",
+  "pending_improvement": true,
   "mass_rel_max": 1e-12,
   "energy_rel_max": 1.8e-06,
   "energy_diagnostic": "exact",
-  "source_sink": "ICON-NH is not energy-conserving by design: measured max |dE/E| over 12 x 900 s (icon3L20, JW + 2 km mountain) 1.38e-6 with diffusion (Smagorinsky + 4th order, dissipative), 2.9e-7 without diffusion, 8.1e-7 without diffusion and divergence damping (off-centred implicit solve, Exner extrapolation, Miura upwinding, non-conservative vector-invariant momentum form). Exceeds the 1e-8 target: explained, not forced."
+  "source_sink": "Scheme-specific budget, PENDING IMPROVEMENT (above the 1e-8 target). Reference ICON-NH (dissipative_heating off), probe icon3L20 (JW + 2 km mountain, 12 x 900 s): measured max |dE/E| 1.38e-6 (x1.25 -> 1.8e-6). Signed attribution per 3 h: dynamics alone (no diffusion, no divergence damping) -8.0e-7, unchanged with off-centring 0, Exner extrapolation 0, rho/theta and velocity off-centring 0 and half dt (spatial discretization of the triangular C-grid); divergence damping net +5.1e-7; horizontal diffusion -1.09e-6 (temperature diffusion about -3e-8 per call, momentum diffusion the rest)."
 }
 ```
 
@@ -152,7 +153,10 @@ width 0.
 
 Default False = reference ICON.  On: the KE removed by vn / w diffusion,
 4th-order divergence damping and Rayleigh damping of w returns as heat at
-fixed density (exact for the ICON equation of state).  ON in the gate probe
-and the matrix (user decision 2026-12-01).  Exact per operator; it does not
+fixed density (exact for the ICON equation of state).  OFF in the gate probe
+and the matrix (user decision 2026-12-01, second round): measured on the
+probe it raised the total drift from -1.38e-6 to -2.29e-6 (gravity-wave case
+2.4e-7 -> 1.76e-5) because the divergence damping's net energy effect is
+positive (+5.1e-7 per 3 h).  Exact per operator; it does not
 bring the total drift to 1e-8: the core's dynamics drift (-8.0e-7 per 3 h in
 the probe, independent of off-centring, Exner extrapolation and dt) dominates.
