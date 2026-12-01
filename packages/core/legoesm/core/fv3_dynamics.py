@@ -40,10 +40,10 @@ never a callback; C7 the deck is the spec's own duo configuration.
 WHAT THIS MODULE DOES NOT DO: it introduces no numerics beyond its own
 pressure diagnostics (p_var_hydrostatic / p_var_nonhydrostatic /
 pt_to_theta_v, ported literally with the oracle's operation order); the
-barrier and exchange extents are the halo module's; d_con = 0.0 throughout
-and is NOT a parameter of this module -- the KE-to-heat pathway and its
-heat_source allocation (dyn_core.F90:322-325, gated on d_con > 1.0E-5) are
-inactive on the shipped duo decks; the moist path is supported on BOTH arms
+barrier and exchange extents are the halo module's; FV3 d_con rides the
+deck (``cfg.d_con``) into the acoustic loop, which owns the KE-to-heat
+pathway (dyn_core.F90:318-321, :1280-1286, :1754-1777; 0.0 on the oracle
+decks); the moist path is supported on BOTH arms
 (zvir != 0 couples dp1 into pt_to_theta_v and r_vir into the remap, and
 on the NH arm also into the pkz this module recomputes at :299-322;
 consv_te > CONSV_MIN runs the total-energy fixer through the
@@ -311,7 +311,8 @@ def _hs_face_jax(ctx, t: int, n: int, ng: int):
     hs6 = getattr(ctx, "hs6", None)
     if hs6 is None:
         return np.zeros((n + 2 * ng, n + 2 * ng), dtype=np.float64)
-    return np.asarray(hs6[t], dtype=np.float64)
+    # jnp: hs6 is a traced leaf on the jitted (dynamic-ctx) lane
+    return jnp.asarray(hs6[t], dtype=jnp.float64)
 
 
 def pt_to_theta_v(pt, pkz, *, n: int, ng: int, dp1=None):
@@ -702,12 +703,15 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     te0_2d = None
     if abs(consv_te) > _CONSV_MIN:
         _gs = ctx.gs6
-        _stack = lambda k: jnp.asarray(  # noqa: E731
-            np.stack([np.asarray(_gs[t][k]) for t in range(nb)]))
+        # jnp, not np: on the jitted production ctx the gridstruct and
+        # hs6 leaves can be TRACED (a dynamic ctx), and np.asarray of a
+        # tracer raises; on the numpy ctx this is the same values.
+        _stack = lambda k: jnp.stack(  # noqa: E731
+            [jnp.asarray(_gs[t][k]) for t in range(nb)])
         _rsin2, _cosa_s = _stack("rsin2"), _stack("cosa_s")
         _area = _stack("area")
-        _hs = jnp.asarray(np.stack([_hs_face_jax(ctx, t, n, ng)
-                                    for t in range(nb)]))
+        _hs = jnp.stack([_hs_face_jax(ctx, t, n, ng)
+                         for t in range(nb)])
         qc = (zvir * q[sphum_index][:, ia:ia + n, ia:ia + n, :]
               if zvir != 0.0 else None)
         te0_2d = total_energy_2d_hydrostatic_jax(

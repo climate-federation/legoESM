@@ -119,8 +119,10 @@ def test_fv3duoconfig_beta_resolution():
     assert resolve_pgrad_beta(FV3DuoConfig(hydrostatic=False)) == 0.0
     assert resolve_pgrad_beta(FV3DuoConfig(**ORACLE_DAMPING)) == 0.0
     # Appended after the existing fields (positional construction of the
-    # older fields unchanged); main's diagnostic omega_diag follows it.
-    assert FV3DuoConfig._fields[-3:] == ("hydrostatic_logp", "beta", "omega_diag")
+    # older fields unchanged); main's diagnostic omega_diag follows it,
+    # then FV3 d_con (appended 2026-12-01).
+    assert FV3DuoConfig._fields[-4:] == ("hydrostatic_logp", "beta",
+                                         "omega_diag", "d_con")
 
 
 def test_nh_refuses_explicit_beta():

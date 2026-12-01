@@ -203,6 +203,14 @@ class FV3DuoConfig(NamedTuple):
     #: pre-remap D-grid winds as ``last_pre_remap`` (``fv_dynamics_step``
     #: ``omega_diag``).  Prognostic fields are unchanged.
     omega_diag: bool = False
+    #: FV3 namelist ``d_con`` (appended last): dissipative heating -- the
+    #: KE the explicit divergence / vorticity damping (and the additive B1
+    #: top sponge) removes is returned to ``pt`` locally (sw_core.F90
+    #: d_sw6 heat_source, dyn_core.F90:1754-1777).  0.0 (DEFAULT) = the
+    #: certified oracle decks (d_con = 0), bitwise the pre-port step; GFDL
+    #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
+    #: (dyn_core's n_con = npz arm); both checked at construction.
+    d_con: float = 0.0
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -220,7 +228,8 @@ def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
 
 def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
                 sponge_del2_top_layers: int = 0,
-                sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0):
+                sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0,
+                d_con: float = 0.0):
     """The duo's ``SWConfig`` deck with the B2 knobs applied: the union of
     the transport deck (``DUO_DECK_CFG``) and the tail deck
     (``DUO_TAIL_CFG``) -- disjoint except for the three keys they share
@@ -273,7 +282,7 @@ def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
         "nord_v": nord_v, "damp_v": float(vtdm4),
         "sponge_del2_top_layers": int(sponge_del2_top_layers),
         "sponge_del2_top_factor": float(sponge_del2_top_factor),
-        "sponge_d2_top": float(sponge_d2_top)})
+        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con)})
     if deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0 and deck.dddmp != 0.0:
         # d_sw5 takes max(d2_bg, dddmp*|vort|): a Smagorinsky del-2 would
         # swallow the sponge increment unevenly; the duo deck runs dddmp=0.
@@ -458,6 +467,24 @@ class FV3DuoDynamicsModel:
                     f"FV3DuoDynamicsModel: grid must be an FV3DuoGridBundle "
                     f"(legoesm.grids.factory.create_fv3_duo_grid), got "
                     f"{type(grid).__name__} without {attr!r}")
+        _dc = config.d_con
+        if isinstance(_dc, bool) or not isinstance(_dc, (int, float)) \
+                or not 0.0 <= float(_dc) <= 1.0:
+            raise ValueError(f"FV3DuoConfig.d_con must be a float in "
+                             f"[0, 1], got {_dc!r}")
+        if float(_dc) > 1.0e-5:
+            # dyn_core's n_con = npz needs vtdm4 > 1e-4 (:323-324); the
+            # d2_bg_k1/k2 arms and the NH heating are not ported
+            _vt = (config.d4_bg / 3.0 if config.vtdm4 is None
+                   else config.vtdm4)
+            if not config.hydrostatic:
+                raise NotImplementedError(
+                    "FV3DuoConfig.d_con > 0 is ported on the hydrostatic "
+                    "arm only")
+            if not _vt > 1.0e-4:
+                raise NotImplementedError(
+                    f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
+                    f"npz, dyn_core.F90:323-324), got {_vt}")
         if config.kord_tm >= 0:
             raise ValueError(
                 f"kord_tm={config.kord_tm} must be NEGATIVE: a positive "
@@ -575,7 +602,7 @@ class FV3DuoDynamicsModel:
                 nord=config.nord, d4_bg=config.d4_bg, vtdm4=config.vtdm4,
                 sponge_del2_top_layers=config.sponge_del2_top_layers,
                 sponge_del2_top_factor=config.sponge_del2_top_factor,
-                sponge_d2_top=config.sponge_d2_top),
+                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con),
             ptop=self._ptop, ak=self._ak, bk=self._bk,
             akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
             kord_mt=config.kord_mt, kord_tm=config.kord_tm,
