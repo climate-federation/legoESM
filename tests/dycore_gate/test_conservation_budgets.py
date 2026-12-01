@@ -1185,3 +1185,54 @@ def test_round22_planted():
          "measured": {"solver": r.solver, "variant": r.variant + "x"}}
     errs = check_probe_result(r, b, {}, {})
     assert any("target budget was reviewed for" in e for e in errs), errs
+
+
+def test_round23_planted():
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix import conservation_probes as cp
+
+    # 1 a step_fn trampoline into a captured adapter object: the adapter's
+    #   step is scanned (a fixer argument inside it fails the probe)
+    def advance(s, dt, fix_mass=False):
+        return s * 2.0
+
+    class Adapter:
+        def step(self, s, dt):
+            return advance(s, dt, fix_mass=True)
+    Adapter.step.__module__ = "tests.dycore_gate.fake_adapter"
+    duo = Adapter()
+
+    def step_fn(s, dt):
+        return duo.step(s, dt)
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        cp.integrate("toy", step_fn=step_fn, solver="tests.x.Y",
+                     config={"k": 1}, variant="",
+                     state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                     diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+    # 2 a shared config passed by module reference
+    options = types.ModuleType("tests.dycore_gate.fake_opts2")
+    options.DEFAULT_CONFIG = _RemapConfig()
+
+    def remap(s, dt, config=None):
+        return s * 2.0
+
+    class Shared(_Toy):
+        def step(self, s, dt):
+            return remap(s, dt, config=options.DEFAULT_CONFIG)
+
+    def run():
+        return cp.integrate("toy", model=Shared([2.0, 2.0]), variant="T21",
+                            state=jnp.ones(3, jnp.float64),
+                            evolving=lambda s: (s,),
+                            diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                            dt=1.0)
+    v3 = run().variant
+    options.DEFAULT_CONFIG = _RemapConfig(5)         # scheme-only change
+    assert run().variant != v3
+    options.DEFAULT_CONFIG = _HotConfig()            # fixer ON
+    with pytest.raises(RuntimeError, match="DEFAULT_CONFIG with fixers ON"):
+        run()

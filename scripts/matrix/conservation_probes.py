@@ -332,6 +332,20 @@ def reachable_functions(fn, owner=None) -> list:
             cv = None
         if cv is not None:
             nxt += [v for v in cv.nonlocals.values() if callable(v)]
+            # methods of captured OBJECTS the function calls (a probe
+            # trampoline ``lambda: duo.step(...)`` captures ``duo``)
+            for obj in cv.nonlocals.values():
+                if inspect.isfunction(obj) or inspect.ismodule(obj) or \
+                        inspect.isclass(obj) or callable(obj) or \
+                        isinstance(obj, (bool, int, float, str, bytes,
+                                         type(None))):
+                    continue
+                for name in f.__code__.co_names:
+                    attr = _self_attr(obj, name)
+                    if inspect.isfunction(attr) or inspect.ismethod(attr) or \
+                            isinstance(attr, functools.partial) or \
+                            getattr(attr, "__wrapped__", None) is not None:
+                        nxt.append(attr)
             nxt += [v for v in cv.globals.values()
                     if inspect.isfunction(v) or isinstance(v, functools.partial)
                     or getattr(v, "__wrapped__", None) is not None]
@@ -567,6 +581,34 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False,
                                    f"has fixers ON {hot}")
             if field is None:
                 for arg, vnode in named:
+                    # a SHARED config object passed by name
+                    # (``config=options.DEFAULT_CONFIG``): scan + fingerprint
+                    if isinstance(vnode, (ast.Attribute, ast.Name)):
+                        okv, obj = value(vnode)
+                        if not okv or (isinstance(obj, tuple)
+                                       and obj[:1] == ("self",)):
+                            continue        # self.config: the scanned one
+                        if callable(obj) or inspect.ismodule(obj) or \
+                                not (type(obj).__module__ or "").startswith(
+                                    _OWN_CODE):
+                            continue
+                        try:
+                            hot = active_fixers(obj)
+                        except Exception:
+                            hot = []
+                        if hot:
+                            out.append(f"{f.__module__}.{f.__qualname__}: "
+                                       f"call to {cname} passes {arg}="
+                                       f"{ast.unparse(vnode)} with fixers "
+                                       f"ON {hot}")
+                        if built_configs is not None:
+                            try:
+                                built_configs.append(
+                                    (ast.unparse(vnode),
+                                     repr(_canonical(obj))))
+                            except ValueError:
+                                built_configs.append((ast.unparse(vnode), "?"))
+                        continue
                     # a config BUILT at the call (``config=OceanConfig()``)
                     # instead of forwarding the scanned one: build it (a
                     # project class with literal arguments) and scan it

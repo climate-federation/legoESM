@@ -126,6 +126,23 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
 - **Single-column drivers** (atmosphere, ocean, land and ice SCMs, and the
   gray-RCE column) are EXEMPT under the `single_column` category: they have
   no horizontal grid and no dycore.
+- **Classification votes** (author + codex, 2026-12-01, all AGREE), for the
+  classes the whole-namespace discovery found:
+  - `SpectralPlaneCompressibleEulerModel` is GATED with its own probe,
+    `nh_plane_spectral`. It adds dealiasing and spectral hyperdiffusion to
+    the plane core, so it is not an unchanged wrapper. It pre-dates the
+    gate, so it is frozen as legacy debt at mass 3.7e-6, the plane core's
+    debt. Energy is ungated, as for `nh_plane`.
+  - The five single-column drivers are EXEMPT under the new frozen,
+    shrink-only `single_column` category.
+  - Discovery skips `typing.Protocol` contracts and classes whose `step` is
+    abstract (they define interfaces). Concrete subclasses are still
+    discovered.
+- **Captured adapter objects**: the delegate walk follows methods of
+  objects a step closure captures (a probe trampoline
+  `lambda s, dt: duo.step(s, dt)` scans `duo.step`).
+- **Shared configs passed by reference** (`config=options.DEFAULT_CONFIG`)
+  are resolved, scanned for fixers, and enter the variant digest.
 - **A config built at a call site** (`config=OceanConfig()`) from a
   project class with literal arguments is constructed and scanned. A
   fixer-ON default fails the probe, and its canonical value enters the variant digest.
