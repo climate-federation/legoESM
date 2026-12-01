@@ -108,6 +108,11 @@ def compute_vct_a(cfg: ICONVerticalConfig) -> np.ndarray:
                     vct_a[2:k_unmod + 1] = 0.5 * (mod[1:k_unmod] + mod[3:k_unmod + 2])
     else:
         vct_a = H * (float(n) - np.arange(n + 1, dtype=np.float64)) / float(n)
+    if abs(vct_a[0] - H) > 1e-6 * H:
+        # icon4py only warns; a moved lid silently changes the SLEVE decay
+        # and the damping layer, so it is refused here
+        raise ValueError(f"vertical grid: max_lay_thckn cap moved the model top from {H} m to "
+                         f"{vct_a[0]:.1f} m; change maximal_layer_thickness / num_levels")
     return vct_a
 
 
@@ -364,7 +369,14 @@ def build_icon_metrics(grid, vcfg: ICONVerticalConfig, topography=None,
     ddxn_half = inv_dual[:, None] * (z_ifc[e2c[:, 1]] - z_ifc[e2c[:, 0]])
     v2c = np.asarray(grid.v2c)
     c_intp = np.asarray(grid.c_intp)
-    z_ifv = np.sum(c_intp[:, :, None] * z_ifc[np.maximum(v2c, 0)], axis=1)
+    # c_intp rows sum to 1 - O(h^2) here (planar kites over the spherical dual
+    # area): interpolating z_ifc with them would put spurious tangential slopes
+    # (~z * 6e-4) on any horizontal surface, so the weights are renormalised
+    # for this metric (identical to icon4py when the rows sum to 1)
+    # (applied to departures from vct_a, so flat ground is exactly slope-free)
+    c_intp_n = c_intp / np.sum(c_intp, axis=1, keepdims=True)
+    dz_ifc = z_ifc - vct_a[None, :]
+    z_ifv = vct_a[None, :] + np.sum(c_intp_n[:, :, None] * dz_ifc[np.maximum(v2c, 0)], axis=1)
     e2v = np.asarray(grid.e2v)
     tor = np.asarray(grid.tangent_orientation) * np.asarray(grid.inv_primal_edge_length)
     ddxt_half = tor[:, None] * (z_ifv[e2v[:, 1]] - z_ifv[e2v[:, 0]])

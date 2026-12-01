@@ -79,14 +79,31 @@ oracle was run (see the report's oracle proposal).
 * RULE 5 smooth defaults: Miura upwind side (gap at exact ties vn = 0 recorded
   in the test: 0.014 kg m⁻³ / 1.23 K on the fixture; the flux rho_e·vn is
   unaffected), CFL clip / extra diffusion, Smagorinsky limiter, cold-pool gates.
-  Width 0 is the reference switch.
+  Width 0 is the reference switch.  The clips (`smooth_min_c1/max_c1`) are exact
+  outside a band of half-width W/2 and deviate by at most W/8 inside it (CFL
+  1.25e-3, Smagorinsky 1.25e-6); the steps are exact outside |x| < W/2.  The
+  cold-pool blend is activity-weighted: an edge with no cold-pool cell keeps
+  kh exactly.  Tests: hard limit == reference (Miura, limiter, cold pool,
+  clip/step primitives), recorded smooth gaps, check_grads in the bands.
+* Smagorinsky |deformation|: exact sqrt with a finite gradient at zero strain
+  (`sqrt_c1(x, 0)`); the norm's cusp at zero strain is not smoothed (open).
+* Terrain-slope metric `ddxt_z`: interpolated to vertices as departures from
+  the flat `vct_a` (icon4py interpolates `z_ifc` itself), because `c_intp`
+  rows sum to 1 − O(h²) here and would put ~6e-4·z spurious slopes on flat
+  ground.  Identical when the rows sum to 1.
+* `compute_vct_a`: the max-layer-thickness cap is skipped when no layer
+  exceeds it (icon4py aborts on an empty max) and a moved lid is refused.
+* JW (jabw) is run over its eq.-(9) surface mountain
+  (`jablonowski_williamson_topography`), as ICON does.
 * Not ported: physics coupling, IAU, limited area / nesting / nudging, vertical
   nesting, deep atmosphere, adaptive ndyn_substeps (CFL watch mode), the extra
   initial diffusion call of real-data runs, tracer transport (prep-adv fluxes
   are returned by `step_with_fluxes`), multi-device.
-* Driver branch: flat ground and ICON `sleve_nml` defaults (top 23.5 km) with
-  the run's level count; the state is ICON's, not the MPAS `Field` state, so
-  the coupled driver loop does not run it yet.
+* Driver: the factory builds the model (flat ground, ICON `sleve_nml` defaults,
+  the run's level count) and refuses settings it would ignore (mass / energy
+  fixers, `hyperdiff_scale`, `div_damp_scale`, `a_h_scale`).  The ModelDriver
+  experiment loop is NOT wired (ICON state, initialization, physics coupling):
+  it raises `NotImplementedError` right after building the dycore.
 
 ## Gate entries (to apply when PR #2750 lands)
 

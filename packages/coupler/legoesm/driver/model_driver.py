@@ -4325,6 +4325,8 @@ class ModelDriver:
             self.config, self.grid, self.sigma, coeff_grid=coeff_grid,
             fv3_duo_bundle=getattr(self, "_fv3_duo_bundle", None),
             latlon_native_grid=getattr(self, "_latlon_native_grid", None))
+        from legoesm.driver.component_factory import refuse_unwired_driver_lane
+        refuse_unwired_driver_lane(self.model)
         if self._column_model() is not None:
             # the model's own mesh (same values as the grid built in
             # _create_grid, by construction -- asserted) and the hybrid

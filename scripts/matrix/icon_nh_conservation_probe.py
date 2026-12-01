@@ -65,10 +65,14 @@ def probe_nh_icon(n_steps: int = PROBE_STEPS, dt: float = PROBE_DT, **variant) -
     """Run the probe; returns the gate's ProbeResult fields as a dict."""
     if not jax.config.read("jax_enable_x64"):
         raise RuntimeError("probe needs JAX_ENABLE_X64=1")
+    if not (type(n_steps) is int and n_steps >= 1 and math.isfinite(dt) and dt > 0):
+        raise ValueError(f"need n_steps >= 1 (int) and finite dt > 0, got {n_steps!r}, {dt!r}")
     model, state = build_probe(**variant)
     evolving = ("vn", "w", "rho", "exner", "theta_v")
     m0 = float(model.compute_dry_mass(state))
     e0 = float(model.compute_total_energy(state))
+    if not (math.isfinite(m0) and math.isfinite(e0) and m0 > 0 and e0 > 0):
+        raise ValueError(f"non-finite / non-positive initial integrals: mass {m0}, energy {e0}")
     m_max = e_max = 0.0
     changed = True
     finite = True
@@ -84,8 +88,12 @@ def probe_nh_icon(n_steps: int = PROBE_STEPS, dt: float = PROBE_DT, **variant) -
             if not bool(jnp.all(jnp.isfinite(b))):
                 finite = False
         state = new
-        m_max = max(m_max, abs(float(model.compute_dry_mass(state)) / m0 - 1.0))
-        e_max = max(e_max, abs(float(model.compute_total_energy(state)) / e0 - 1.0))
+        dm = abs(float(model.compute_dry_mass(state)) / m0 - 1.0)
+        de = abs(float(model.compute_total_energy(state)) / e0 - 1.0)
+        if not (math.isfinite(dm) and math.isfinite(de)):
+            finite = False          # latched: max() would keep the last finite value
+            dm = de = math.inf
+        m_max, e_max = max(m_max, dm), max(e_max, de)
     return dict(name="nh_icon", solver=solver_id(model),
                 variant=f"icon{PROBE_LEVEL}L{PROBE_NLEV}"
                         + "".join(f" {k}={v}" for k, v in variant.items()),
@@ -93,7 +101,7 @@ def probe_nh_icon(n_steps: int = PROBE_STEPS, dt: float = PROBE_DT, **variant) -
                 mass_rel_end=abs(float(model.compute_dry_mass(state)) / m0 - 1.0),
                 energy_rel_end=abs(float(model.compute_total_energy(state)) / e0 - 1.0),
                 n_steps=n_steps, dt=dt, wall=time.time() - t0,
-                status="OK" if (finite and changed and math.isfinite(e_max)) else "FAIL",
+                status="OK" if (finite and changed) else "FAIL",
                 state_changed=changed, energy_diagnostic="exact", mass0=m0, energy0=e0)
 
 

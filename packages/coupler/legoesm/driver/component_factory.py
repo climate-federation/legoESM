@@ -1205,6 +1205,16 @@ def create_atmosphere_dycore(
             raise ValueError(
                 "icon_nh has no mass fixer (mass is conserved to round-off); set "
                 "dycore.fix_mass=False or dycore.conservation_fixer=False")
+        _defaults = type(dc)()
+        _unused = [k for k in ("hyperdiff_scale", "div_damp_scale",
+                               "a_h_scale") if getattr(dc, k) != getattr(_defaults, k)]
+        if dc.energy_fixer:
+            _unused.append("energy_fixer")
+        if _unused:
+            raise ValueError(
+                "icon_nh runs ICON's own diffusion / divergence damping (ICONNHConfig) and "
+                f"has no energy fixer; these dycore settings would be ignored: "
+                f"{sorted(set(_unused))}")
         from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
         from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
             ICONVerticalConfig, build_icon_metrics)
@@ -2070,3 +2080,16 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
         land_config=rungs.land,
         ice_config=ice_complexity_config(rungs.ice),
     )
+
+
+def refuse_unwired_driver_lane(model) -> None:
+    """Raise for a dycore the factory builds but the ModelDriver experiment loop
+    cannot run (ICON-NH: its state is ICON's, not the MPAS ``Field`` state, and
+    initialization / physics coupling are not wired)."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+    if isinstance(model, ICONNonhydrostaticModel):
+        raise NotImplementedError(
+            "icon_nh is selectable in the config and built by the factory, but the "
+            "ModelDriver experiment loop (state initialization, physics coupling) is not "
+            "wired for it; step ICONNonhydrostaticModel directly (see docs/icon_nh.md) or "
+            "use scripts/matrix/run_atmosphere_test_matrix.py --grid icon")

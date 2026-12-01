@@ -35,3 +35,20 @@ def test_icon_lane_only_under_grid_icon(mm):
     for case in ICON_CASES:
         assert mm.RUNNERS[case] is mm.run_icon_nh
         assert case in mm._ICON_CASES
+
+
+def test_case_checks_reject_a_frozen_step(mm):
+    """Every ICON case gate fails when the state did not move."""
+    import numpy as np
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (ICONVerticalConfig,
+                                                                build_icon_metrics)
+    from legoesm.grids.icon_grid import create_icon_grid
+    g = create_icon_grid(2)
+    m = build_icon_metrics(g, ICONVerticalConfig(num_levels=12, model_top_height=20000.0,
+                                                 rayleigh_damping_height=15000.0))
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    for case in ICON_CASES:
+        ok, _ = mm._icon_case_check(case, st, st, g, m, 9.0, 9.0)
+        assert not ok, case
+    np.testing.assert_equal(mm._ICON_MASS_DRIFT_TOL, 1e-12)

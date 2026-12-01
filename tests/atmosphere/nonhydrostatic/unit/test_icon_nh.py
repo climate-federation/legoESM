@@ -270,3 +270,38 @@ def test_cold_pool_hard_limit_and_neutral_when_inactive(setup):
     steep = np.asarray(m.zd_diffcoef) != 0
     np.testing.assert_allclose(np.asarray(th_h)[~steep], ref[~steep], rtol=1e-14, atol=0)
     assert np.abs(np.asarray(th_h) - tc).max() > 1e-6     # the boost acts
+
+
+def test_flat_ground_has_zero_terrain_slopes(setup):
+    """No spurious contravariant correction on flat ground (ddxt from vertex
+    departures, not from c_intp-interpolated heights)."""
+    _, m, _ = setup
+    assert float(jnp.max(jnp.abs(m.ddxn_z_full))) == 0.0
+    assert float(jnp.max(jnp.abs(m.ddxt_z_full))) == 0.0
+
+
+@pytest.mark.parametrize("width", [0.01, 1e-5])
+def test_rule5_switch_primitives(width):
+    """Hard limit (width 0) == reference clip / step exactly; smooth default
+    deviates only inside the band, by at most width/8 (clip) and is C1 with a
+    finite, nonzero gradient through the transition (check_grads)."""
+    from jax.test_util import check_grads
+    band_pts = jnp.linspace(-2 * width, 2 * width, 801)      # resolves each band
+    x = jnp.concatenate([band_pts, jnp.linspace(0.0, 1.0, 1001), 1.0 + band_pts])
+    hard = nh._clip(x, 0.0, 1.0, 0.0)  # noqa: SLF001
+    np.testing.assert_array_equal(np.asarray(hard), np.clip(np.asarray(x), 0.0, 1.0))
+    np.testing.assert_array_equal(np.asarray(nh._step(x - 0.5, 0.0)),  # noqa: SLF001
+                                  (np.asarray(x) >= 0.5).astype(float))
+    np.testing.assert_array_equal(np.asarray(nh._step(x - 0.5, 0.0, True)),  # noqa: SLF001
+                                  (np.asarray(x) > 0.5).astype(float))
+    soft = nh._clip(x, 0.0, 1.0, width)  # noqa: SLF001
+    gap = np.abs(np.asarray(soft - hard))
+    band = (np.abs(np.asarray(x)) < width / 2) | (np.abs(np.asarray(x) - 1.0) < width / 2)
+    assert np.all(gap[~band] == 0.0)
+    assert gap.max() <= width / 8 * (1 + 1e-12)
+    assert gap.max() >= width / 8 * (1 - 1e-6)           # the band was sampled
+    xin = jnp.asarray([0.1 * width, 1.0 - 0.1 * width])
+    check_grads(lambda y: nh._clip(y, 0.0, 1.0, width), (xin,), order=1, eps=width * 1e-3)  # noqa: SLF001
+    check_grads(lambda y: nh._step(y, width), (jnp.asarray([0.1 * width]),), order=1,
+                eps=width * 1e-3)  # noqa: SLF001
+    assert float(jax.grad(lambda y: nh._step(y, width))(0.1 * width)) > 0.0  # noqa: SLF001

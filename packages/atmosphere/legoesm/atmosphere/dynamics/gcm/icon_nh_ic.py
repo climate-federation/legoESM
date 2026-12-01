@@ -110,6 +110,20 @@ def uv_to_normal(u, v, grid):
 # Jablonowski-Williamson (2006) on height levels -- icon4py port
 # --------------------------------------------------------------------------- #
 
+def jablonowski_williamson_topography(grid, *, u0: float = 35.0, eta_0: float = 0.252,
+                                      omega: float = constants.Omega):
+    """JW (2006) eq. (9) surface height [m] on cells (icon4py
+    ``topography/analytical/jablonowski_williamson.py``): the mountain that
+    makes ``p_s = p_sfc`` everywhere in the balanced JW state.  Build the
+    metrics with it before calling :func:`jablonowski_williamson`."""
+    lat = _np(grid.cell_lat)
+    sl, cl = np.sin(lat), np.cos(lat)
+    fac1 = u0 * math.cos((1.0 - eta_0) * (math.pi / 2)) ** 1.5
+    fac2 = (-2.0 * sl ** 6 * (cl ** 2 + 1.0 / 3.0) + 1.0 / 6.3) * fac1
+    fac3 = (1.6 * cl ** 3 * (sl ** 2 + 2.0 / 3.0) - 0.5 * (math.pi / 2)) * grid.radius * omega
+    return fac1 * (fac2 + fac3) / constants.g
+
+
 def jablonowski_williamson(grid, metrics, *, perturbed: bool = True, u0: float = 35.0,
                            temp0: float = 288.0, eta_0: float = 0.252, eta_t: float = 0.2,
                            gamma: float = 0.005, dtemp: float = 4.8e5, p_sfc: float = 1.0e5,

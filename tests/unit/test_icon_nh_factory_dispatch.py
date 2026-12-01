@@ -38,3 +38,16 @@ def test_factory_builds_icon_model_and_refuses_fixer():
     assert model.metrics.nlev == 10 and model.grid.n_cells == 320
     with pytest.raises(ValueError, match="no mass fixer"):
         create_atmosphere_dycore(_config(energy_fixer=False), mesh, sigma)
+    with pytest.raises(ValueError, match="energy_fixer"):
+        create_atmosphere_dycore(_config(fix_mass=False), mesh, sigma)
+    with pytest.raises(ValueError, match="div_damp_scale"):
+        create_atmosphere_dycore(_config(fix_mass=False, energy_fixer=False,
+                                         div_damp_scale=0.0), mesh, sigma)
+
+
+def test_driver_loop_refuses_unwired_icon_model():
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+    from legoesm.driver.component_factory import refuse_unwired_driver_lane
+    refuse_unwired_driver_lane(object())            # other dycores pass
+    with pytest.raises(NotImplementedError, match="ModelDriver"):
+        refuse_unwired_driver_lane(ICONNonhydrostaticModel.__new__(ICONNonhydrostaticModel))

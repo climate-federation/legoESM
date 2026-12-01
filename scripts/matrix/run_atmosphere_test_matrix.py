@@ -7933,9 +7933,17 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
     from legoesm.core import operators_icon as iop
     from legoesm.grids.icon_grid import create_icon_grid
 
-    cs = _ICON_CASES[tc.case]
+    cs = dict(_ICON_CASES[tc.case])
+    m_res = re.fullmatch(r"icon(\d+)", tc.resolution)
+    if m_res is None:
+        raise ValueError(f"ICON-NH lane resolution must be 'icon<level>', got {tc.resolution!r}")
+    cs["level"] = int(m_res.group(1))
+    if tc.vertical_coord != "height":
+        raise ValueError(f"ICON-NH lane runs the SLEVE height coordinate only; got "
+                         f"vertical_coord={tc.vertical_coord!r} (LEGOESM_MATRIX_VCOORD?)")
     radius = constants.R_earth / cs["X"]
-    omega = 0.0 if tc.case == "icon_gravity_wave" else constants.Omega
+    # DCMIP 2012 2-0-0 and 3-1 are non-rotating
+    omega = 0.0 if tc.case in ("icon_gravity_wave", "icon_rest_topo") else constants.Omega
     grid = create_icon_grid(cs["level"], radius=radius, omega=omega)
     lon, lat = np.asarray(grid.cell_lon), np.asarray(grid.cell_lat)
     topo = None
@@ -7944,12 +7952,15 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
         topo = np.asarray(dcmip_2_0_0_mountain(lon, lat, radius))
         flat_h, lowest = cs["top"], 0.0
     elif tc.case == "icon_mountain_rossby":
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
-            H0, LAT_C, LON_C, SIGMA_M, T0_MR, eq83_zonal_surface_pressure)
+        from tests.test_cases.dcmip2008 import mountain_rossby_5_0 as _mr
+        H0, LAT_C, LON_C, SIGMA_M, T0_MR = _mr.H0, _mr.LAT_C, _mr.LON_C, _mr.SIGMA_M, _mr.T0_MR
+        eq83_zonal_surface_pressure = _mr.eq83_zonal_surface_pressure
         topo = np.asarray(gaussian_mountain(lon, lat, radius, h_0=H0, lon_c=float(LON_C),
                                             lat_c=float(LAT_C), sigma=SIGMA_M))
     elif tc.case == "icon_gravity_wave":
         flat_h, lowest, damp_h = cs["top"], 0.0, 2.0 * cs["top"]
+    elif tc.case in ("icon_jw_steady", "icon_jw_baroclinic"):
+        topo = ic.jablonowski_williamson_topography(grid, omega=omega)
     vcfg = ICONVerticalConfig(num_levels=cs["nlev"], model_top_height=cs["top"],
                               lowest_layer_thickness=lowest, flat_height=flat_h,
                               rayleigh_damping_height=damp_h)
@@ -7977,12 +7988,14 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
     lon_d, lat_d = np.degrees(lon), np.degrees(lat)
     elon, elat = np.degrees(np.asarray(grid.edge_lon)), np.degrees(np.asarray(grid.edge_lat))
     th0 = state.theta_v if tc.case != "icon_gravity_wave" else background.theta_v
+    state0 = state
 
     def step_fn(s, dt_):
         return model.step(s, dt_)
 
     def check_fn(s):
-        ok = check_finite({"vn": s.vn, "w": s.w, "rho": s.rho, "theta_v": s.theta_v})
+        ok = check_finite({"vn": s.vn, "w": s.w, "rho": s.rho, "theta_v": s.theta_v,
+                           "exner": s.exner})
         return ok, float(jnp.max(jnp.abs(s.vn)))
 
     def scalar_fn(s):
@@ -8012,16 +8025,28 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
         step_fn, state, dt, n_steps, check_fn, scalar_fn, extract_fn, diag_every,
         lambda s: s.vn, label=f"ICON-NH {tc.case}", total_days=days,
         blowup_check_interval=25)
-    mass_series = diag.get("mass") if isinstance(diag, dict) else None
     notes = f"dt={dt:.1f}s, L{cs['level']}, nlev={nlev}"
-    if ok and mass_series and len(mass_series) >= 2:
-        drift = _compute_drift(mass_series)
-        e_series = diag.get("total_energy")
-        notes += (f", mass_drift={drift:.2e}, energy_drift="
-                  f"{_compute_drift(e_series):.2e}, |vn|max={max(diag['max_abs_vn']):.3f}, "
-                  f"|w|max={max(diag['max_abs_w']):.4f}")
+    if ok:
+        # max |relative drift| over every sample AND the returned final state
+        # (the sampled series may stop before the last step)
+        m0 = float(model.compute_dry_mass(state0))
+        e0 = float(model.compute_total_energy(state0))
+        masses = list(diag.get("mass", [])) + [float(model.compute_dry_mass(state))]
+        energies = list(diag.get("total_energy", [])) + [
+            float(model.compute_total_energy(state))]
+        vals = np.asarray(masses + energies + [m0, e0], dtype=np.float64)
+        if not np.all(np.isfinite(vals)):            # max() would drop a NaN sample
+            ok = False
+            notes += ", non-finite mass/energy diagnostic"
+        drift = float(np.max(np.abs(np.asarray(masses) / m0 - 1.0)))
+        e_drift = float(np.max(np.abs(np.asarray(energies) / e0 - 1.0)))
+        notes += f", mass_drift={drift:.2e}, energy_drift={e_drift:.2e}"
         ok, notes = _apply_mass_drift_tolerance(ok, notes, drift, _ICON_MASS_DRIFT_TOL,
-                                                n_samples=len(mass_series))
+                                                n_samples=len(masses))
+        ok_case, case_note = _icon_case_check(tc.case, state, state0, grid, metrics, days,
+                                              tc.duration_days, diag=diag)
+        notes += f", {case_note}"
+        ok = ok and ok_case
     _write_results_txt(output_dir, {
         "test": tc.case, "grid": tc.grid_type, "resolution": tc.resolution, "levels": nlev,
         "duration_hours": days * 24.0, "dt": dt, "status": "PASS" if ok else "FAIL",
@@ -8043,6 +8068,68 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
 
 #: ICON-NH mass tolerance: flux-form rho conserves mass to round-off (fp64).
 _ICON_MASS_DRIFT_TOL = 1e-12
+
+
+def _icon_case_check(case, state, state0, grid, metrics, days, full_days, diag=None):
+    """Case-specific response gate (a frozen or identity step fails every case).
+
+    Bounds (measured at level 5 unless noted; see docs/icon_nh.md):
+      rest_topo     max|vn| <= 1 m/s (spurious; 0.083 at 6 h), max|w| <= 0.1 m/s
+                    and state moved;
+      gravity_wave  max|w| >= 0.02 m/s and the bubble-centre theta' at 5 km
+                    fell below half its initial 1 K (propagated away);
+      jw_steady     rms(vn - vn0) <= 1 m/s (0.05 at day 1), max|w| <= 0.1 m/s,
+                    state moved;
+      jw_baroclinic rms(vn - vn0) > 0 always; at the full 9 days min p_s
+                    < 990 hPa (wave grew; JW 2006 converged ~ 950 hPa);
+      mountain_rossby  max|vn - vn0| >= 1 m/s (mountain forces a response).
+    """
+    from legoesm import constants
+    dvn = np.asarray(state.vn - state0.vn)
+    moved = bool(np.any(dvn != 0.0)) and bool(np.any(np.asarray(state.w - state0.w) != 0.0))
+    rms = float(np.sqrt(np.mean(dvn ** 2)))
+    # rest / steady bounds apply to the peak over the sampled series and the end
+    d = diag if isinstance(diag, dict) else {}
+    wmax = max([float(np.max(np.abs(np.asarray(state.w))))] + list(d.get("max_abs_w", [])))
+    vmax = max([float(np.max(np.abs(np.asarray(state.vn))))] + list(d.get("max_abs_vn", [])))
+    if case == "icon_rest_topo":
+        v = vmax
+        return (moved and v <= 1.0 and wmax <= 0.1,
+                f"max|vn|={v:.3f} (<=1), max|w|={wmax:.4f} (<=0.1)")
+    if case == "icon_gravity_wave":
+        w = float(np.max(np.abs(np.asarray(state.w))))
+        z = np.asarray(metrics.z_mc)
+        k = int(np.argmin(np.abs(z[0] - 5000.0)))
+        lat, lon = np.asarray(grid.cell_lat), np.asarray(grid.cell_lon)
+        r = np.arccos(np.clip(np.cos(lat) * np.cos(lon - 2.0 * np.pi / 3.0), -1.0, 1.0))
+        c = int(np.argmin(r))
+        # initial bubble theta' at that cell/level (DCMIP 3-1: d = 5 km, Lz = 20 km)
+        rr = r[c] * grid.radius
+        init = _ICON_GW_BUBBLE * 5000.0 ** 2 / (5000.0 ** 2 + rr ** 2) * np.sin(
+            2.0 * np.pi * z[c, k] / 20000.0)
+        now = init + float(np.asarray(state.theta_v - state0.theta_v)[c, k])
+        return (moved and w >= 0.02 and abs(now) < 0.5 * init,
+                f"max|w|={w:.3f} (>=0.02), centre theta' {init:.3f} -> {now:+.3f} K")
+    if case == "icon_jw_steady":
+        return (moved and rms <= 1.0 and wmax <= 0.1,
+                f"rms dvn={rms:.3f} (<=1), max|w|={wmax:.4f} (<=0.1)")
+    if case == "icon_jw_baroclinic":
+        ex, th, zz = (np.asarray(state.exner)[:, -1], np.asarray(state.theta_v)[:, -1],
+                      np.asarray(metrics.z_mc)[:, -1] - np.asarray(metrics.z_ifc)[:, -1])
+        p = constants.p_ref * ex ** (constants.c_pd / constants.R_d)
+        ps = p * np.exp(constants.g * zz / (constants.R_d * th * ex))
+        ok = moved and rms > 0.0
+        if days >= full_days:
+            ok = ok and ps.min() < 99000.0
+        return ok, f"rms dvn={rms:.3f}, min p_s={ps.min() / 100:.1f} hPa"
+    if case == "icon_mountain_rossby":
+        d = float(np.max(np.abs(dvn)))
+        return moved and d >= 1.0, f"max|dvn|={d:.2f} (>=1)"
+    raise ValueError(f"unknown ICON-NH case {case!r}")
+
+
+#: DCMIP 3-1 bubble amplitude [K] (icon_nh_ic.dcmip31_gravity_wave default)
+_ICON_GW_BUBBLE = 1.0
 
 # ===========================================================================
 # Runner dispatch
