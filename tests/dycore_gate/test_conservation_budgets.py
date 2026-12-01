@@ -226,17 +226,18 @@ def test_integrate_flags_an_auxiliary_only_update():
     assert r.state_changed is False
 
 
-def test_integrate_steps_the_class_step_not_an_instance_override():
-    """An instance attribute named ``step`` cannot replace the core."""
+def test_integrate_refuses_an_instance_step_override():
+    """An instance attribute named ``step`` (production would run it, the
+    probe runs the class step) is refused outright."""
     core = _Toy([2.0])
     core.step = lambda s, dt: s                      # spoofed no-op
     import jax.numpy as jnp
 
     from scripts.matrix.conservation_probes import integrate
-    r = integrate("toy", model=core, variant="",
+    with pytest.raises(RuntimeError, match="instance-level step"):
+        integrate("toy", model=core, variant="",
                   state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
                   diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
-    assert r.state_changed and r.mass_rel_max == pytest.approx(1.0)
 
 
 def test_integrate_refuses_ambiguous_solver():
@@ -852,3 +853,30 @@ def test_positional_partial_and_named_switch_fixers_are_rejected():
             return advance(s, dt, True)
     with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
         run(PositionalCall)
+
+
+def test_self_method_positional_fixer_and_instance_step_are_rejected():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def run(model):
+        return integrate("toy", model=model, variant="",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                         dt=1.0)
+
+    class SelfPositional(_Toy):
+        def step(self, s, dt):
+            return self._advance(s, dt, True)
+
+        def _advance(self, s, dt, fix_mass=False):
+            return _Toy.step(self, s, dt)
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        run(SelfPositional([2.0, 2.0]))
+
+    m = _Toy([2.0, 2.0])
+    m.step = lambda s, dt: _Toy.step(m, s, dt) + 1.0
+    with pytest.raises(RuntimeError, match="instance-level step"):
+        run(m)

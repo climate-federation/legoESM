@@ -268,6 +268,18 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
     return errs
 
 
+def _has_nonfinite(artifacts: dict) -> bool:
+    """Any non-finite allowance in an artifact schema (npz ``nbad`` or a
+    CSV column's non-finite rows)."""
+    for name, sch in artifacts.items():
+        if name.endswith(".npz"):
+            if any(v[1] for v in sch.values()):
+                return True
+        elif any(sch.get("nonfinite", {}).values()):
+            return True
+    return False
+
+
 def check_ratchet(base: dict, head: dict, what: str,
                   reviewed_new_cases: dict | None = None) -> list[str]:
     """Nothing loosens against the protected base branch: every numeric
@@ -336,23 +348,37 @@ def check_ratchet(base: dict, head: dict, what: str,
                 errs.append(f"{what}{path}: was a mapping, now {type(h).__name__}")
                 return
             if path.startswith("/grids/") and path.endswith("/cases"):
-                # a NEW matrix case's conservation limit comes from the run
-                # that must pass it: it needs an independently reviewed limit
+                # a case that gains its FIRST conservation budget (new case,
+                # SKIP -> PASS, no_conservation -> budget) set that limit
+                # from the run that must pass it: it needs a reviewed entry
+                # (limits, minimum samples, non-finite approval)
                 grid = path.split("/")[2]
                 rev = reviewed_new_cases or {}
-                for k in sorted(set(h) - set(b)):
-                    cons = (h[k] or {}).get("conservation")
-                    if not cons:
+                for k in sorted(h):
+                    hc = h[k] or {}
+                    cons = hc.get("conservation")
+                    if not cons or (b.get(k) or {}).get("conservation"):
                         continue
                     lim = rev.get(f"{grid}:{k}")
+                    if lim is None:
+                        errs.append(f"{what}{path}/{k}: first conservation "
+                                    f"budget has no reviewed entry in "
+                                    f"FROZEN_NEW_CASE_LIMITS")
+                        continue
                     for q in ("mass", "energy"):
                         hm = (cons.get(q) or {}).get("max")
-                        if lim is None or not isinstance(hm, (int, float)) \
-                                or hm > lim.get(q, -math.inf):
-                            errs.append(f"{what}{path}/{k}: new case {q} "
-                                        f"limit {hm!r} has no reviewed limit "
-                                        f"in FROZEN_NEW_CASE_LIMITS or exceeds "
-                                        f"it")
+                        if not isinstance(hm, (int, float)) or \
+                                hm > lim.get(q, -math.inf):
+                            errs.append(f"{what}{path}/{k}: {q} limit {hm!r} "
+                                        f"exceeds the reviewed limit")
+                    if cons.get("n_samples_baseline", 0) < \
+                            lim.get("min_samples", math.inf):
+                        errs.append(f"{what}{path}/{k}: run shorter than the "
+                                    f"reviewed minimum schedule")
+                    if not lim.get("nonfinite_ok") and \
+                            _has_nonfinite(hc.get("artifacts") or {}):
+                        errs.append(f"{what}{path}/{k}: baseline non-finite "
+                                    f"artifact values need explicit approval")
             if path == "/probes":
                 for k in sorted(set(h) - set(b)):
                     if (h[k] or {}).get("kind") == "legacy":

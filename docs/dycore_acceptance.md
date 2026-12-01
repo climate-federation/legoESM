@@ -123,9 +123,15 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   module) and each column wrapper's own methods are frozen by source hash
   (`test_retired.py`, `test_registry.py`). An edit there is a reviewed gate
   change.
-- **New matrix cases** need a reviewed conservation limit in
-  `FROZEN_NEW_CASE_LIMITS` (`test_budget_freeze.py`). The ratchet rejects a
-  new case whose manifest limit, derived from its own run, exceeds it.
+- **A case's first conservation budget** (a new case, SKIP to PASS, or
+  `no_conservation` to a budget) needs a reviewed entry in
+  `FROZEN_NEW_CASE_LIMITS` (`test_budget_freeze.py`). The entry gives the
+  mass and energy limits, `min_samples` (the minimum run schedule) and
+  `nonfinite_ok`. The ratchet rejects a limit above the reviewed one, a
+  shorter run, and unapproved baseline non-finite artifact values.
+- **Instance-level steps**: the probe refuses a model carrying an
+  instance-level `step`. The matrix shim records such a receiver under an
+  unregistered `#instance-step` key, which the validator rejects.
 - **Factory products** (`test_factory_products.py`): every driver-supported
   row is built through the production factory. The class and variant it
   returns must be the ones the registry row names. The product must not carry an instance-level `step` (the probes run

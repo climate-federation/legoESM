@@ -115,6 +115,11 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
                 STEPPED[f"{_k}|{_variant(self) if own == _k else ''}"] += 1
                 if _impl is not None and _impl != _k:
                     STEPPED[f"{_impl}|"] += 1
+                if "step" in getattr(self, "__dict__", {}):
+                    # an INSTANCE-installed step around the class step: its
+                    # extra work runs unprobed; recorded under an
+                    # unregistered key so the validator rejects it
+                    STEPPED[f"{own}#instance-step|"] += 1
                 if own != _k and own not in _WRAPPED:
                     # an UNINSTRUMENTED receiver (an out-of-root subclass
                     # inheriting this step, overriding its tendencies) is

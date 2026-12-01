@@ -297,3 +297,23 @@ def test_uninstrumented_subclass_inheriting_a_step_is_recorded(tmp_path,
     shim.STEPPED.clear()
     for m in ("gate_outside", "gate_sub_pkg.m", "gate_sub_pkg"):
         sys.modules.pop(m, None)
+
+
+def test_instance_installed_step_is_recorded(tmp_path, monkeypatch):
+    pkg = tmp_path / "gate_inst_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Approved:\n    def __init__(self):\n"
+        "        cls_step = self.step\n"
+        "        self.step = lambda s, dt: cls_step(s, dt) + 1\n"
+        "    def step(self, s, dt):\n        return s\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shim.STEPPED.clear()
+    shim.instrument(sorted(shim.all_step_classes(("gate_inst_pkg",))))
+    from gate_inst_pkg.m import Approved
+    Approved().step(0, 1.0)
+    assert any("#instance-step" in k for k in shim.STEPPED), dict(shim.STEPPED)
+    shim.STEPPED.clear()
+    for m in ("gate_inst_pkg.m", "gate_inst_pkg"):
+        sys.modules.pop(m, None)

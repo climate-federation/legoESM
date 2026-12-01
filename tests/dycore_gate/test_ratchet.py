@@ -154,12 +154,25 @@ def test_planted_new_probe_cannot_be_legacy():
 
 
 def test_planted_new_matrix_case_needs_a_reviewed_limit():
-    base = {"grids": {"g": {"cases": {}}}}
-    case = {"conservation": {"mass": {"mode": "rel", "max": 1e-12},
-                             "energy": {"mode": "rel", "max": 0.5}}}
-    head = {"grids": {"g": {"cases": {"sw/new/none": case}}}}
-    assert any("no reviewed limit" in e for e in check_ratchet(base, head, "x"))
-    rev = {"g:sw/new/none": {"mass": 1e-12, "energy": 0.01}}
-    assert any("exceeds" in e for e in check_ratchet(base, head, "x", rev))
-    rev["g:sw/new/none"]["energy"] = 0.5
-    assert check_ratchet(base, head, "x", rev) == []
+    base = {"grids": {"g": {"cases": {"sw/skip/none": {"allowed_skip": "x"}}}}}
+    case = {"conservation": {"n_samples_baseline": 25,
+                             "mass": {"mode": "rel", "max": 1e-12},
+                             "energy": {"mode": "rel", "max": 0.5}},
+            "artifacts": {"s.npz": {"h": [[4], 0, "float64", "x"]}}}
+    for key in ("sw/new/none", "sw/skip/none"):     # new case; SKIP -> PASS
+        head = {"grids": {"g": {"cases": {"sw/skip/none": {"allowed_skip": "x"},
+                                          key: case}}}}
+        assert any("no reviewed entry" in e
+                   for e in check_ratchet(base, head, "x")), key
+        rev = {f"g:{key}": {"mass": 1e-12, "energy": 0.01, "min_samples": 25}}
+        assert any("exceeds" in e for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["energy"] = 0.5
+        assert check_ratchet(base, head, "x", rev) == [], key
+        rev[f"g:{key}"]["min_samples"] = 100          # one-transition smoke
+        assert any("minimum schedule" in e
+                   for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["min_samples"] = 25
+        bad = json.loads(json.dumps(case))
+        bad["artifacts"]["s.npz"]["h"][1] = 3           # non-finite cells
+        head["grids"]["g"]["cases"][key] = bad
+        assert any("non-finite" in e for e in check_ratchet(base, head, "x", rev))

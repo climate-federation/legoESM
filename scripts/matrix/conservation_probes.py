@@ -346,7 +346,7 @@ def _code_constants(code) -> list:
     return out
 
 
-def callsite_fixers(fns) -> list[str]:
+def callsite_fixers(fns, owner=None) -> list[str]:
     """Fixer-like keyword arguments passed as a truthy LITERAL at a call
     site inside any of ``fns`` (``advance(s, dt, fix_mass=True)``)."""
     import ast
@@ -372,6 +372,10 @@ def callsite_fixers(fns) -> list[str]:
                 return True, node.value
             if isinstance(node, ast.Name) and node.id in scope:
                 return True, scope[node.id]
+            if isinstance(node, ast.Attribute) and owner is not None and \
+                    isinstance(node.value, ast.Name) and \
+                    node.value.id == "self" and hasattr(owner, node.attr):
+                return True, ("self", getattr(owner, node.attr))
             if isinstance(node, ast.Attribute):
                 ok, base = value(node.value)
                 if ok and hasattr(base, node.attr):
@@ -389,9 +393,12 @@ def callsite_fixers(fns) -> list[str]:
                 continue
             named = [(kw.arg, kw.value) for kw in node.keywords if kw.arg]
             ok, callee = value(node.func)
+            drop = 0
+            if ok and isinstance(callee, tuple) and callee[:1] == ("self",):
+                callee, drop = callee[1], 1         # self.method(...): skip self
             if ok and callable(callee):     # positional args by parameter
                 try:
-                    params = list(inspect.signature(callee).parameters)
+                    params = list(inspect.signature(callee).parameters)[drop:]
                 except (TypeError, ValueError):
                     params = []
                 named += list(zip(params, node.args))
@@ -399,6 +406,8 @@ def callsite_fixers(fns) -> list[str]:
                 if not _FIXER_FIELD.search(arg):
                     continue
                 ok, v = value(vnode)
+                if isinstance(v, tuple) and v[:1] == ("self",):
+                    v = v[1]
                 if ok and truthy(v):
                     out.append(f"{f.__qualname__}: call passes {arg}={v!r}")
     return out
@@ -591,7 +600,11 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
             on += [f"partial-bound {k}" for k in active_fixers(bound)]
             continue
         on += [f"step default {k}" for k in active_fixers(f)]
-    on += callsite_fixers(reach)
+    on += callsite_fixers(reach, owner)
+    if model is not None and "step" in getattr(model, "__dict__", {}):
+        raise RuntimeError(f"{name}: the model carries an instance-level "
+                           f"step; the probe runs the class step, so the "
+                           f"instance one would run unprobed")
     if model is None and (calls is None
                           or getattr(calls, "target", None) != solver):
         if on:
