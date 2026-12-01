@@ -187,13 +187,14 @@ def test_integrate_latches_a_recovered_nan_in_an_unobserved_leaf():
 
         def step(self, s, dt):
             self.n += 1
-            bad = jnp.float64(jnp.nan) if self.n == 1 else jnp.float64(1.0)
-            return (s[0] * 1.0000001, s[1] * 0 + bad)
+            leaf = jnp.full(2, jnp.nan) if self.n == 1 else jnp.ones(2)
+            return (s[0] * 1.0000001, leaf.astype(jnp.float64))
     r = integrate("toy", model=Recovering(), variant="",
                   state=(jnp.ones(2, jnp.float64), jnp.ones(2, jnp.float64)),
                   evolving=lambda s: (s[0],),
                   diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=3, dt=1.0)
     assert math.isnan(r.mass_rel_max)
+    assert Recovering().step((jnp.ones(2), jnp.ones(2)), 1.0)[1][0] != 1.0
 
 
 def test_integrate_flags_a_noop_step():

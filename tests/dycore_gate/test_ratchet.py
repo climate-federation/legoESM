@@ -45,8 +45,23 @@ def test_no_loosening_against_base(name):
 
 BASE = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13,
                          "energy_rel_max": 1e-9, "energy_diagnostic": "exact"}},
-        "grids": {"g": {"cases": {"c": {"resolution": "T21", "conservation": {
-            "mass": {"mode": "rel", "max": 1e-12, "measured": 0.0}}}}}}}
+        "grids": {"g": {"cases": {"c": {
+            "resolution": "T21",
+            "conservation": {"mass": {"mode": "rel", "max": 1e-12,
+                                      "measured": 0.0}},
+            "identity": {"legoesm.x.Core|": 40},
+            "artifacts": {
+                "snapshots_latlon.npz": {"T_3d": [[2, 4, 8], 0, "<f8"]},
+                "mean_timeseries.csv": {"columns": ["step", "T"], "rows": 9,
+                                        "nonfinite": {}, "ragged_rows": 0}},
+            "range_waivers": {"snapshots_latlon.npz:T_3d": {
+                "min": 99.7, "max": 292.0, "frac": 0.125,
+                "bounds": [150.0, 350.0]}}}}}}}
+_C = ("grids", "g", "cases", "c")
+
+
+def _case(d):
+    return d["grids"]["g"]["cases"]["c"]
 
 
 @pytest.mark.parametrize("mutate,expect", [
@@ -60,6 +75,27 @@ BASE = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13,
         allowed_skip={"reason": "x", "note_prefix": "y"}), "new SKIP"),
     (lambda d: d["grids"]["g"]["cases"]["c"].update(resolution="T10"),
      "changed contract"),
+    (lambda d: _case(d)["identity"].update({"legoesm.x.Core|": 1}),
+     "identity changed"),
+    (lambda d: _case(d)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        frac=0.5), "waiver widened"),
+    (lambda d: _case(d)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        min=50.0), "waiver widened"),
+    (lambda d: _case(d)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        bounds=[100.0, 350.0]), "waiver widened"),
+    (lambda d: _case(d)["range_waivers"].update(
+        {"snapshots_native.npz:u": {"min": 0, "max": 900, "frac": 1,
+                                    "bounds": [-200, 200]}}), "new range"),
+    (lambda d: _case(d)["artifacts"]["snapshots_latlon.npz"].update(
+        T_3d=[[2, 4, 8], 5, "<f8"]), "schema loosened"),
+    (lambda d: _case(d)["artifacts"]["snapshots_latlon.npz"].update(
+        T_3d=[[1, 4, 8], 0, "<f8"]), "schema loosened"),
+    (lambda d: _case(d)["artifacts"].pop("mean_timeseries.csv"),
+     "no longer required"),
+    (lambda d: _case(d)["artifacts"]["mean_timeseries.csv"].update(rows=1),
+     "columns/rows changed"),
+    (lambda d: _case(d)["artifacts"]["mean_timeseries.csv"].update(
+        nonfinite={"T": 3}), "allowance raised"),
 ])
 def test_planted_ratchet_failures(mutate, expect):
     head = json.loads(json.dumps(BASE))
@@ -72,4 +108,24 @@ def test_tightening_passes():
     head = json.loads(json.dumps(BASE))
     head["probes"]["p"]["mass_rel_max"] = 1e-14
     head["probes"]["q"] = {"kind": "target", "mass_rel_max": 1e-13}
+    _case(head)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        min=120.0, frac=0.05)
     assert check_ratchet(BASE, head, "x") == []
+    _case(head).pop("range_waivers")                 # waiver fixed away
+    assert check_ratchet(BASE, head, "x") == []
+
+
+def test_legacy_to_target_and_skip_to_pass_are_tightening():
+    base = {"probes": {"p": {"kind": "legacy", "mass_rel_max": 1e-9,
+                             "energy_rel_max": None,
+                             "energy_diagnostic": "none"}},
+            "grids": {"g": {"cases": {"s": {"resolution": "C36",
+                                            "allowed_skip": {"reason": "r",
+                                                             "skip_note": "n"}}}}}}
+    head = json.loads(json.dumps(base))
+    head["probes"]["p"].update(kind="target", mass_rel_max=1e-13,
+                               energy_rel_max=1e-9, energy_diagnostic="exact")
+    head["grids"]["g"]["cases"]["s"] = {
+        "resolution": "C36", "artifacts": {"mean_timeseries.csv": {
+            "columns": ["step"], "rows": 2, "nonfinite": {}, "ragged_rows": 0}}}
+    assert check_ratchet(base, head, "x") == []

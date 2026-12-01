@@ -233,7 +233,56 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
     not limits, and are skipped."""
     errs: list[str] = []
 
+    def waivers(b, h, path):
+        if not isinstance(h, dict):
+            errs.append(f"{what}{path}: malformed range waivers")
+            return
+        for k in sorted(set(h) - set(b)):
+            errs.append(f"{what}{path}/{k}: new range waiver")
+        for k in sorted(set(b) & set(h)):
+            bw, hw = b[k], h[k]
+            if hw.get("bounds") != bw["bounds"] or not (
+                    hw.get("min", -math.inf) >= bw["min"]
+                    and hw.get("max", math.inf) <= bw["max"]
+                    and hw.get("frac", math.inf) <= bw["frac"]):
+                errs.append(f"{what}{path}/{k}: waiver widened {bw} -> {hw}")
+
+    def artifacts(b, h, path):
+        if not isinstance(h, dict):
+            errs.append(f"{what}{path}: malformed artifact schemas")
+            return
+        for name, bs in b.items():
+            hs = h.get(name)
+            if hs is None:
+                errs.append(f"{what}{path}/{name}: artifact no longer required")
+            elif name.endswith(".npz"):
+                if set(hs) != set(bs):
+                    errs.append(f"{what}{path}/{name}: array set changed")
+                for arr, (shape, nbad, *dt) in bs.items():
+                    if arr in hs and (hs[arr][0] != shape
+                                      or hs[arr][2:] != dt
+                                      or hs[arr][1] > nbad):
+                        errs.append(f"{what}{path}/{name}/{arr}: schema "
+                                    f"loosened {bs[arr]} -> {hs[arr]}")
+            else:
+                if hs.get("columns") != bs["columns"] or \
+                        hs.get("rows") != bs["rows"] or \
+                        hs.get("ragged_rows", 0) > bs.get("ragged_rows", 0):
+                    errs.append(f"{what}{path}/{name}: columns/rows changed")
+                for c, n in hs.get("nonfinite", {}).items():
+                    if n > bs["nonfinite"].get(c, 0):
+                        errs.append(f"{what}{path}/{name}: column {c} "
+                                    f"non-finite allowance raised")
+
     def walk(b, h, path):
+        if path.endswith("/range_waivers") and isinstance(b, dict):
+            return waivers(b, h, path)
+        if path.endswith("/artifacts") and isinstance(b, dict):
+            return artifacts(b, h, path)
+        if path.endswith("/identity"):
+            if h != b:
+                errs.append(f"{what}{path}: frozen solver identity changed")
+            return
         if isinstance(b, dict):
             if not isinstance(h, dict):
                 errs.append(f"{what}{path}: was a mapping, now {type(h).__name__}")
@@ -261,14 +310,6 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                 pass                    # an ungated limit may become gated
             elif not (isinstance(h, (int, float)) and h <= b):
                 errs.append(f"{what}{path}: {b!r} -> {h!r} (raised)")
-        elif isinstance(b, list) and path.endswith("/artifacts"):
-            lost = sorted(set(b) - set(h if isinstance(h, list) else []))
-            if lost:
-                errs.append(f"{what}{path}: artifacts no longer required {lost}")
-        elif isinstance(b, list) and path.endswith("/range_waivers"):
-            extra = sorted(set(h if isinstance(h, list) else ["?"]) - set(b))
-            if extra:
-                errs.append(f"{what}{path}: new range waivers {extra}")
         elif path.endswith("/energy_diagnostic"):
             rank = {"none": 0, "proxy": 1, "content": 1, "exact": 2}
             if rank.get(h, -1) < rank.get(b, 0):

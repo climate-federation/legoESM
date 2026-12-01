@@ -40,7 +40,8 @@ def test_manifest_budgets_follow_the_legacy_rule():
 def test_manifest_skips_have_reasons():
     skips = {(g, k) for g, e in MANIFEST["grids"].items()
              for k, c in e["cases"].items() if "allowed_skip" in c}
-    assert skips == {("cubed_sphere", "hydrostatic/amip/hybrid"),
+    # the frozen SKIP debt may only shrink
+    assert skips <= {("cubed_sphere", "hydrostatic/amip/hybrid"),
                      ("cubed_sphere", "nonhydrostatic/dcmip_tc1/height"),
                      ("cubed_sphere", "nonhydrostatic/dcmip_tc2/height"),
                      ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height")}
@@ -72,7 +73,9 @@ def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0, solvers=None):
     return {"test": test, "grid": GRID, "equation_set": eq,
             "resolution": "72x144", "vertical_coord": vert,
             "status": status, "wall_time": wall, "notes": notes,
-            "solvers": _SOLVERS.get(test, []) if solvers is None else solvers}
+            "solvers": _SOLVERS.get(test, []) if solvers is None else solvers,
+            "solver_steps": {k: 40 for k in (_SOLVERS.get(test, [])
+                                             if solvers is None else solvers)}}
 
 
 def _write(run_dir: Path, records, series=None):
@@ -106,6 +109,7 @@ def baseline(tmp_path):
     _write(tmp_path / "base", BASE, SERIES)
     manifest = {"grids": {GRID: dg.build_grid_entry(tmp_path / "base", GRID,
                                                     SKIPS)}}
+    dg.freeze_identity(tmp_path / "base", GRID, manifest)
     return tmp_path, manifest
 
 
@@ -216,7 +220,8 @@ def test_planted_artifact_schema_failures(tmp_path):
          extra=np.zeros(3))
     (run / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n")
     fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
-    assert "array v missing" in fails and "shape [1, 4, 8]" in fails
+    assert "['extra', 'v'] missing or unexpected" in fails
+    assert "u [1, 4, 8] <f8 != baseline [2, 4, 8] <f8" in fails
     assert "columns/rows changed" in fails
     _npz(run / "snapshots_latlon.npz", u=np.full((2, 4, 8), np.nan),
          v=np.zeros((2, 4, 8)))
@@ -250,7 +255,7 @@ def test_planted_identity_failures():
     # no identity recorded
     errs = dg.identity_failures([dict(recs[0], solvers=[])] + recs[1:], GRID,
                                 REGISTRY)
-    assert any("no registered solver identity" in e for e in errs)
+    assert any("no solver identity recorded" in e for e in errs)
     # the PE case now steps another grid's core: wrong grid + PE uncovered
     swapped = [recs[0], dict(recs[1], solvers=[
         _LL + "primitive_eq_mpas.MPASPrimitiveEquationModel|"])]
@@ -261,6 +266,37 @@ def test_planted_identity_failures():
         [recs[0], dict(recs[1], solvers=["legoesm.x.NewCore|"])], GRID,
         REGISTRY)
     assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
+    # a registered core plus an unregistered one in the same case
+    errs = dg.identity_failures(
+        [recs[0], dict(recs[1], solvers=recs[1]["solvers"]
+                       + ["legoesm.x.NewCore|"])], GRID, REGISTRY)
+    assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
+    # a retired solver stepped, then the case SKIPs
+    retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")
+    errs = dg.identity_failures(
+        recs + [_case("nonhydrostatic", "dcmip_tc1", "height", "SKIP",
+                      solvers=[retired])], GRID, REGISTRY)
+    assert any("RETIRED atmosphere solver" in e for e in errs)
+
+
+def test_planted_frozen_identity_failures(baseline):
+    """Same-grid substitution and a short run (fewer step calls) fail
+    against the frozen per-case identity."""
+    from tests.dycore_gate.registry import REGISTRY
+    _, manifest = baseline
+    cases = manifest["grids"][GRID]["cases"]
+    recs = [dict(r) for r in BASE[:2]]
+    assert dg.identity_failures(recs, GRID, REGISTRY, cases) == []
+    sw, pe = recs[0]["solvers"][0], recs[1]["solvers"][0]
+    swapped = [dict(recs[0], solvers=[pe], solver_steps={pe: 40}), recs[1]]
+    errs = dg.identity_failures(swapped, GRID, REGISTRY, cases)
+    assert any("frozen identity" in e for e in errs), errs
+    short = [dict(recs[0], solver_steps={sw: 3}), recs[1]]
+    errs = dg.identity_failures(short, GRID, REGISTRY, cases)
+    assert any("frozen identity" in e for e in errs), errs
+    cases["shallow_water/williamson2/none"].pop("identity")
+    errs = dg.identity_failures(recs, GRID, REGISTRY, cases)
+    assert any("no frozen identity" in e for e in errs), errs
 
 
 def test_no_summary_fails(tmp_path, baseline):

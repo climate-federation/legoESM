@@ -99,13 +99,15 @@ FROZEN_NO_MATRIX: set[tuple[str, str]] = {
 def test_registry_exemptions_are_the_frozen_ones():
     from tests.dycore_gate.registry import EXEMPT, REGISTRY
     got = {k: e.category for k, e in REGISTRY.items() if e.status == EXEMPT}
-    assert got == FROZEN_EXEMPT, set(got.items()) ^ set(FROZEN_EXEMPT.items())
+    # exemptions may only shrink (a new one is a gate change)
+    assert set(got.items()) <= set(FROZEN_EXEMPT.items()), (
+        set(got.items()) - set(FROZEN_EXEMPT.items()))
 
 
 def test_matrix_exceptions_are_the_frozen_ones():
     from tests.dycore_gate.registry import REGISTRY
     got = {(k, v) for k, e in REGISTRY.items() for v in e.no_matrix}
-    assert got == FROZEN_NO_MATRIX, got ^ FROZEN_NO_MATRIX
+    assert got <= FROZEN_NO_MATRIX, got - FROZEN_NO_MATRIX
 
 
 def test_frozen_values_are_under_the_ceiling():
@@ -127,5 +129,5 @@ def test_budgets_json_legacy_entries_match_the_freeze():
         m, e = FROZEN_LEGACY[name][:2]
         assert b["mass_rel_max"] <= m, name
         be = b["energy_rel_max"]
-        assert (be is None) == (e is None), name
-        assert be is None or be <= e, name
+        if e is not None:               # an ungated energy may become gated
+            assert be is not None and be <= e, name

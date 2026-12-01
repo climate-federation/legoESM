@@ -122,8 +122,9 @@ ARTIFACTS = ("snapshots_latlon.npz", "snapshots_native.npz",
 def artifact_schema(cdir: Path) -> dict:
     """Schema of each artifact present WITH data (the runner writes a
     ``# No data produced`` placeholder for a CSV it did not fill):
-    npz -> {array: [shape, n_nonfinite]}; csv -> {columns, rows,
-    nonfinite: {column: count}}.  An unreadable file is ``{"error": ...}``."""
+    npz -> {array: [shape, n_nonfinite, dtype]}; csv -> {columns, rows,
+    nonfinite: {column: count}, ragged_rows}.  An unreadable file is
+    ``{"error": ...}``."""
     import numpy as np
     out: dict = {}
     for name in ARTIFACTS:
@@ -136,7 +137,8 @@ def artifact_schema(cdir: Path) -> dict:
                     out[name] = {
                         k: [list(d[k].shape),
                             int(np.size(d[k]) - np.isfinite(d[k]).sum())
-                            if d[k].dtype.kind in "fc" else 0]
+                            if d[k].dtype.kind in "fc" else 0,
+                            d[k].dtype.str]
                         for k in d.files}
             except Exception as exc:  # noqa: BLE001 -- reported as a failure
                 out[name] = {"error": str(exc)[:120]}
@@ -158,34 +160,42 @@ def artifact_schema(cdir: Path) -> dict:
                     n += 1
             if n:
                 nonfinite[c] = n
-        out[name] = {"columns": cols, "rows": len(body), "nonfinite": nonfinite}
+        out[name] = {"columns": cols, "rows": len(body), "nonfinite": nonfinite,
+                     "ragged_rows": sum(len(r) != len(cols) for r in body)}
     return out
 
 
 def schema_failures(base: dict, got: dict) -> list[str]:
-    """Artifacts / arrays / columns / sizes lost or changed, or more
-    non-finite values than the baseline."""
-    fails = []
+    """Artifacts, arrays, columns, shapes, dtypes or sizes that differ from
+    the baseline (exact key sets), more non-finite values than the
+    baseline, ragged CSV rows, or ANY unreadable artifact."""
+    fails = [f"{n} unreadable: {g['error']}" for n, g in got.items()
+             if "error" in g]
     for name, bs in base.items():
         gs = got.get(name)
         if gs is None:
             fails.append(f"missing artifact {name}")
             continue
         if "error" in gs:
-            fails.append(f"{name} unreadable: {gs['error']}")
             continue
         if name.endswith(".npz"):
-            for arr, (shape, nbad) in bs.items():
+            if set(gs) != set(bs):
+                fails.append(f"{name}: arrays {sorted(set(gs) ^ set(bs))} "
+                             f"missing or unexpected")
+            for arr, (shape, nbad, dtype) in bs.items():
                 if arr not in gs:
-                    fails.append(f"{name}: array {arr} missing")
-                elif gs[arr][0] != shape:
-                    fails.append(f"{name}: {arr} shape {gs[arr][0]} != {shape}")
-                elif gs[arr][1] > nbad:
-                    fails.append(f"{name}: {arr} has {gs[arr][1]} non-finite "
+                    continue
+                gshape, gbad, gdtype = gs[arr]
+                if gshape != shape or gdtype != dtype:
+                    fails.append(f"{name}: {arr} {gshape} {gdtype} != "
+                                 f"baseline {shape} {dtype}")
+                elif gbad > nbad:
+                    fails.append(f"{name}: {arr} has {gbad} non-finite "
                                  f"values (baseline {nbad})")
         else:
-            if gs["columns"] != bs["columns"] or gs["rows"] != bs["rows"]:
-                fails.append(f"{name}: columns/rows changed "
+            if gs["columns"] != bs["columns"] or gs["rows"] != bs["rows"] \
+                    or gs["ragged_rows"]:
+                fails.append(f"{name}: columns/rows changed or ragged "
                              f"({gs['rows']} rows, baseline {bs['rows']})")
             for c in gs["columns"]:
                 if gs["nonfinite"].get(c, 0) > bs["nonfinite"].get(c, 0):
@@ -245,33 +255,49 @@ def waiver_failures(waivers: dict, got: dict) -> list[str]:
     return fails
 
 
-def identity_failures(records: list[dict], grid: str, registry) -> list[str]:
-    """Each PASS case names the registered cores it stepped (``solvers``,
-    written by _gate_matrix_shim.py); every core stepped on this grid is
-    registered for it; every GATED variant registered for this grid (and not
-    a reviewed no_matrix exception) is stepped by at least one PASS case."""
+def identity_failures(records: list[dict], grid: str, registry,
+                      cases: dict | None = None) -> list[str]:
+    """Solver identity of the run (``solvers`` / ``solver_steps``, written
+    by _gate_matrix_shim.py):
+
+    * no record (SKIPs included) may step an unregistered or RETIRED core,
+      and a PASS case may step a GATED core only of this grid;
+    * a PASS case must record its identity, and when the manifest case has a
+      frozen ``identity`` the recorded ``solver_steps`` must equal it (the
+      case steps exactly the frozen cores/variants, the frozen number of
+      times); a case without one fails (freeze it with --freeze-identity);
+    * every GATED variant registered for this grid (and not a reviewed
+      no_matrix exception) is stepped by at least one PASS case."""
     fails = []
     stepped: set[str] = set()
     for rec in records:
-        if rec.get("status") != "PASS":
-            continue
         key = case_key(rec)
-        sol = rec.get("solvers")
-        if not sol:
-            fails.append(f"{key}: no registered solver identity recorded "
-                         f"(run through _gate_matrix_shim.py)")
-            continue
-        for item in sol:
+        for item in rec.get("solvers") or ():
             cls, _, variant = item.partition("|")
             e = registry.get(cls)
             if e is None:
                 fails.append(f"{key}: stepped unregistered core {cls}")
             elif e.status == "RETIRED_ATMOSPHERE":
                 fails.append(f"{key}: stepped RETIRED atmosphere solver {cls}")
-            elif e.status == "GATED" and e.matrix_grid != grid:
+            elif e.status == "GATED" and e.matrix_grid != grid \
+                    and rec.get("status") == "PASS":
                 fails.append(f"{key}: stepped {cls}, registered for matrix "
                              f"grid {e.matrix_grid!r}, not {grid!r}")
-            stepped.add(item)
+        if rec.get("status") != "PASS":
+            continue
+        if not rec.get("solvers"):
+            fails.append(f"{key}: no solver identity recorded "
+                         f"(run through _gate_matrix_shim.py)")
+            continue
+        stepped.update(rec["solvers"])
+        if cases is not None and key in cases:
+            frozen = cases[key].get("identity")
+            if frozen is None:
+                fails.append(f"{key}: no frozen identity in the manifest "
+                             f"(record it with --freeze-identity)")
+            elif rec.get("solver_steps") != frozen:
+                fails.append(f"{key}: stepped {rec.get('solver_steps')}, "
+                             f"frozen identity {frozen}")
     for cls, e in registry.items():
         if e.status != "GATED" or e.matrix_grid != grid:
             continue
@@ -284,6 +310,20 @@ def identity_failures(records: list[dict], grid: str, registry) -> list[str]:
                 fails.append(f"{cls} [{variant or 'any'}] is registered for "
                              f"the {grid} matrix but no PASS case stepped it")
     return fails
+
+
+def freeze_identity(run_dir: Path, grid: str, manifest: dict) -> dict:
+    """Copy each PASS case's recorded ``solver_steps`` into the manifest as
+    its frozen ``identity`` (only for a run that passes every other check)."""
+    summary = json.loads((run_dir / "summary.json").read_text())
+    cases = manifest["grids"][grid]["cases"]
+    for rec in summary["results"]:
+        key = case_key(rec)
+        if rec.get("status") == "PASS" and key in cases:
+            if not rec.get("solver_steps"):
+                raise ValueError(f"{key}: no solver_steps recorded")
+            cases[key]["identity"] = rec["solver_steps"]
+    return manifest
 
 
 def validate(run_dir: Path, grid: str, manifest: dict,
@@ -320,7 +360,7 @@ def validate(run_dir: Path, grid: str, manifest: dict,
                                  check_artifacts)]
     if require_identity:
         from tests.dycore_gate.registry import REGISTRY
-        fails += identity_failures(records, grid, REGISTRY)
+        fails += identity_failures(records, grid, REGISTRY, cases)
     return fails
 
 
@@ -417,8 +457,9 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
                 entry["range_waivers"] = ranges
         got = read_conservation(cdir / "conservation_timeseries.csv")
         if got is not None:
-            if not got["times_ok"]:
-                raise ValueError(f"{key}: bad baseline conservation times")
+            if not got["times_ok"] or got["n_samples"] < 2:
+                raise ValueError(f"{key}: baseline conservation series needs "
+                                 f">= 2 increasing samples")
             cons = {"n_samples_baseline": got["n_samples"],
                     "t_end_days": got["t_end_days"],
                     "times_days": got["times"]}
@@ -510,6 +551,10 @@ def main(argv=None) -> int:
                    help="skip the run; validate an existing matrix output")
     p.add_argument("--manifest", default=str(MANIFEST))
     p.add_argument("--timeout-min", type=float, default=330.0)
+    p.add_argument("--freeze-identity", action="store_true",
+                   help="with --validate-only on a shim run that passes every "
+                        "other check: write each case's recorded solver "
+                        "identity into --manifest as its frozen identity")
     p.add_argument("--legacy-output", action="store_true",
                    help="--validate-only of output written WITHOUT the "
                         "identity shim (the committed baselines): skips the "
@@ -522,6 +567,10 @@ def main(argv=None) -> int:
         return 0
     if args.grid is None:
         p.error("--grid is required")
+    if args.legacy_output and not args.validate_only:
+        p.error("--legacy-output only applies to --validate-only")
+    if args.freeze_identity and (not args.validate_only or args.legacy_output):
+        p.error("--freeze-identity needs --validate-only of a shim run")
     manifest = json.loads(Path(args.manifest).read_text())
     if args.validate_only:
         run_dir = Path(args.validate_only)
@@ -534,10 +583,17 @@ def main(argv=None) -> int:
                 for f in validate(run_dir, args.grid, manifest):
                     print(f"FAIL {args.grid}: {f}")
             return 1
-    if args.legacy_output and not args.validate_only:
-        p.error("--legacy-output only applies to --validate-only")
-    fails = validate(run_dir, args.grid, manifest,
-                     require_identity=not args.legacy_output)
+    if args.freeze_identity:
+        fails = [f for f in validate(run_dir, args.grid, manifest)
+                 if "no frozen identity" not in f]
+        if not fails:
+            freeze_identity(run_dir, args.grid, manifest)
+            Path(args.manifest).write_text(json.dumps(manifest, indent=1))
+            print(f"froze solver identities for {args.grid} into "
+                  f"{args.manifest}")
+    else:
+        fails = validate(run_dir, args.grid, manifest,
+                         require_identity=not args.legacy_output)
     for f in fails:
         print(f"FAIL {args.grid}: {f}")
     n = len(manifest["grids"][args.grid]["cases"]) if args.grid in \

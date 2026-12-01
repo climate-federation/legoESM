@@ -4,15 +4,18 @@
 
 The matrix records no solver identity, so this shim wraps the ``step`` of
 every registry class (``tests/dycore_gate/registry.py``) and the FV3 duo SW
-stepper function before the matrix runs.  Each ``summary.json`` record then
-carries ``solvers``: the sorted ``"module.Class|variant"`` of every
-registered core stepped since the previous record (variant = the FV3 duo
-``hydrostatic`` switch, else empty).  ``scripts/matrix/dycore_gate.py``
+stepper function before the matrix runs.  Every class with a callable ``step`` under the atmosphere and ocean
+dynamics packages is wrapped too, so an unregistered core is recorded.  Each
+``summary.json`` record then carries ``solvers`` (the sorted
+``"module.Class|variant"`` of every core stepped since the previous record;
+variant = the FV3 duo ``hydrostatic`` switch, else empty) and
+``solver_steps`` (the step-call count per identity).  ``scripts/matrix/dycore_gate.py``
 checks those against the registry.  The wrappers only observe: each calls
 the original unchanged.
 """
 from __future__ import annotations
 
+import collections
 import functools
 import importlib
 import inspect
@@ -23,8 +26,11 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-#: identities stepped since the last ``record`` call
-STEPPED: set[str] = set()
+#: identity -> step-call count since the last ``record`` call
+STEPPED: collections.Counter = collections.Counter()
+#: packages whose every class with a callable ``step`` is instrumented, so
+#: an UNREGISTERED core stepped by the matrix is recorded too
+INSTRUMENT_ROOTS = ("legoesm.atmosphere.dynamics", "legoesm.ocean.dynamics")
 FUNCTION_CORES = ("legoesm.core.fv3_duo_stepper.advance_duo_outer_step",)
 
 
@@ -51,7 +57,7 @@ def instrument(keys) -> list[str]:
 
             @functools.wraps(orig_fn)
             def fn_wrapper(*a, _k=key, _f=orig_fn, **kw):
-                STEPPED.add(f"{_k}|")
+                STEPPED[f"{_k}|"] += 1
                 return _f(*a, **kw)
             setattr(importlib.import_module(mod_name), name, fn_wrapper)
         elif inspect.isclass(obj):
@@ -62,24 +68,46 @@ def instrument(keys) -> list[str]:
             @functools.wraps(orig_step)
             def step_wrapper(self, *a, _k=key, _s=orig_step, **kw):
                 if type(self).__module__ + "." + type(self).__qualname__ == _k:
-                    STEPPED.add(f"{_k}|{_variant(self)}")
+                    STEPPED[f"{_k}|{_variant(self)}"] += 1
                 return _s(self, *a, **kw)
             obj.step = step_wrapper
         done.append(key)
     return done
 
 
+def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
+    """``module.Class`` of every class with a callable ``step`` defined under
+    ``roots`` (modules that fail to import are skipped: they cannot run)."""
+    import pkgutil
+    found = set()
+    for root in roots:
+        pkg = importlib.import_module(root)
+        for info in [None] + list(pkgutil.walk_packages(pkg.__path__,
+                                                        root + ".")):
+            name = root if info is None else info.name
+            try:
+                mod = importlib.import_module(name)
+            except Exception:  # noqa: BLE001 -- optional-dependency modules
+                continue
+            for attr, obj in vars(mod).items():
+                if inspect.isclass(obj) and obj.__module__ == name and \
+                        callable(getattr(obj, "step", None)):
+                    found.add(f"{name}.{attr}")
+    return found
+
+
 def main(argv=None) -> None:
     import scripts.matrix.run_atmosphere_test_matrix as matrix
     from tests.dycore_gate.registry import REGISTRY
 
-    instrument(list(REGISTRY))
+    instrument(sorted(set(REGISTRY) | all_step_classes()))
     orig_record = matrix.record
 
     @functools.wraps(orig_record)
     def record(*a, **kw):
         out = orig_record(*a, **kw)
         matrix.ALL_RESULTS[-1]["solvers"] = sorted(STEPPED)
+        matrix.ALL_RESULTS[-1]["solver_steps"] = dict(sorted(STEPPED.items()))
         STEPPED.clear()
         return out
     matrix.record = record

@@ -147,6 +147,8 @@ def _latch_max(current: float, new: float) -> float:
 
 
 def _differs(a, b) -> bool:
+    if jax.tree_util.tree_structure(a) != jax.tree_util.tree_structure(b):
+        return True
     return any(not np.array_equal(np.asarray(x), np.asarray(y))
                for x, y in zip(jax.tree_util.tree_leaves(a),
                                jax.tree_util.tree_leaves(b))
@@ -195,6 +197,10 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     else:
         raise ValueError(f"{name}: no solver to step")
     assert_fp64_state(state, f"{name} initial state")
+    if not _state_ok(state):
+        raise ValueError(f"{name}: non-finite initial state")
+    if not evolving(state):
+        raise ValueError(f"{name}: evolving() names no prognostic field")
     state0 = state
     m0, *_ = _components(diags(state)[0])
     e0 = _components(diags(state)[1])
