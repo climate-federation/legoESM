@@ -147,6 +147,12 @@ class SpeedyDycoreConfig(NamedTuple):
     # n = 0 tendency of -vbar.grad(ln p_s) - Dbar; True = faithful SPEEDY.
     speedy_mean_lnps_invariant: bool = False
 
+    @property
+    def time_integrator(self) -> str:
+        """SPEEDY's time scheme for the driver's integrator checks: a
+        semi-implicit leapfrog that evaluates the physics once per step."""
+        return "leapfrog_si"
+
 
 # =============================================================================
 # Vertical coordinate and reference profiles
@@ -212,6 +218,7 @@ class SpeedyOperators(NamedTuple):
     zonal: jax.Array      # (n_sh,) 1.0 on m = 0 modes
     ls: jax.Array         # (n_sh,) total wavenumber
     sdrag: float          # zonal-mean drag rate [1/s]
+    sigma: object = None  # the SigmaCoordinate (layer masses for physics water)
 
 
 def speedy_reference_temperature(fsg, cfg: SpeedyDycoreConfig) -> jax.Array:
@@ -324,7 +331,8 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
         eig_l=f64(l_all * (l_all + 1.0) / a ** 2),
         zonal=f64(np.asarray(grid.ms) == 0),
         ls=jnp.asarray(ls),
-        sdrag=1.0 / (cfg.tdrs * 3600.0))
+        sdrag=1.0 / (cfg.tdrs * 3600.0),
+        sigma=sigma_coord)
 
 
 def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
@@ -601,28 +609,52 @@ def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
     t = speedy_explicit_tendencies(
         state_nl, state_nl if cfg.alph == 0 else state_lin, grid, ops, cfg)
     if physics_tend is not None:
-        # SPEEDY physics tendencies are u, v, T (and tracers) only: the
-        # physics carries no surface-pressure tendency, so the lnps leaf of
-        # ``physics_tend`` is not read.
+        # SPEEDY's own physics has no surface-pressure tendency; legoESM
+        # physics can (water mass sources/sinks), so its lnps leaf is added:
+        # dropping it would leave the column water/mass budget open.
         tr = t.tr
         unknown = set(physics_tend.tracers or {}) - set(tr or {})
         if unknown:
             raise ValueError(
                 f"physics returned tendencies for tracers {sorted(unknown)} the "
                 f"state does not carry; declare them in the initial state")
-        if tr and physics_tend.tracers:
-            # grid dq/dt of the physics (at n-1) -> tracer-mass tendency
-            ps_l = _surface_pressure(state_lin, grid)[..., None]
-            tr = {k: v + (sh_analysis_3d(grid, ps_l * _tr_data(physics_tend.tracers[k]))
-                          if k in physics_tend.tracers else 0.0)
+        dlnps_phys = physics_tend.lnps_hat.data
+        if tr:
+            # Tracer masses W = p_s q (physics at n-1).  The spectral PE's
+            # convention: a physics dq/dt (per total mass) moves the tracer
+            # mass by p_s dq/dt, and the WATER species' net dq/dt moves p_s
+            # (shared physics_water_lnps_tendency_hat); an explicit physics
+            # ln p_s tendency keeps the mixing ratios (W += q p_s dlnps).
+            from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+                physics_water_lnps_tendency_hat)
+            ps_l = _surface_pressure(state_lin, grid)
+            dl = sh_synthesis(grid, dlnps_phys)[..., None]
+            ptr = physics_tend.tracers or {}
+            tr = {k: v + sh_analysis_3d(grid, ps_l[..., None] * (
+                      (_tr_data(ptr[k]) if k in ptr else 0.0)
+                      + _tr_data(state_lin.tracers[k]) * dl))
                   for k, v in tr.items()}
+            if ptr:
+                water = physics_water_lnps_tendency_hat(
+                    grid, ops.sigma, ps_l, state_lin.tracers, ptr)
+                if water is not None:
+                    dlnps_phys = dlnps_phys + water
         t = _Tend(t.vor + physics_tend.vor_hat.data,
                   t.div + physics_tend.div_hat.data,
                   t.T + physics_tend.T_hat.data,
                   t.lnps, tr)
+    else:
+        dlnps_phys = None
     if cfg.alph > 0:
         div, tdt, psdt = speedy_implicit_terms(t.div, t.T, t.lnps, ops, cfg, dt)
         t = _Tend(t.vor, div, tdt, psdt, t.tr)
+    if dlnps_phys is not None:
+        # The physics surface-pressure source (legoESM water physics; SPEEDY's
+        # physics has none) is added AFTER the semi-implicit solve: inside it,
+        # the solve would turn part of it into gravity-wave adjustment and
+        # the column-mass change would no longer equal the physics water
+        # (measured 4.2e-4 of the source at a 5 % ln p_s anomaly).
+        t = t._replace(lnps=t.lnps + dlnps_phys)
     return speedy_diffuse(t, state_lin, ops, cfg, dt, grid, W_lin)
 
 
@@ -703,7 +735,10 @@ class SpeedyCarry(NamedTuple):
 
 
 def _physics(physics_fn, state, grid, sigma_coord):
-    return None if physics_fn is None else physics_fn(state, grid, sigma_coord)
+    if physics_fn is None:
+        return None
+    r = physics_fn(state, grid, sigma_coord)
+    return r[0] if type(r) is tuple else r
 
 
 def speedy_carry(prev, curr, grid) -> SpeedyCarry:
@@ -714,11 +749,14 @@ def speedy_carry(prev, curr, grid) -> SpeedyCarry:
 
 
 def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
-                   physics_fn=None) -> SpeedyCarry:
+                   physics_fn=None, physics_tend=None) -> SpeedyCarry:
     """SPEEDY ``first_step``: forward ``dt/2`` (all terms at level 0), then a
     centred ``dt`` step (nonlinear at the half level, linear / physics /
     diffusion at level 0); no time filter.  Returns ``(prev=X0, curr=X1)``."""
-    ph0 = _physics(physics_fn, state0, grid, sigma_coord)
+    # physics (at level 0, once for both stages): a precomputed
+    # ``physics_tend`` (driver path: forcing / prognostic carry) wins
+    ph0 = (physics_tend if physics_tend is not None
+           else _physics(physics_fn, state0, grid, sigma_coord))
     W0 = speedy_tracer_mass(state0, grid)
     half, _ = _advance_w(state0, W0, speedy_step_tendency(
         state0, state0, grid, ops, cfg, 0.5 * dt, ph0, W0), 0.5 * dt, grid)
@@ -728,7 +766,7 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
 
 
 def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
-                         physics_fn=None) -> SpeedyCarry:
+                         physics_fn=None, physics_tend=None) -> SpeedyCarry:
     """One SPEEDY leapfrog step ``2 dt`` with SPEEDY's RAW filter."""
     prev, curr, w_prev, w_curr = carry
     if sorted(prev.tracers or {}) != sorted(curr.tracers or {}):
@@ -737,7 +775,8 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         w_prev = speedy_tracer_mass(prev, grid)
     if curr.tracers and not w_curr:
         w_curr = speedy_tracer_mass(curr, grid)
-    ph = _physics(physics_fn, prev, grid, sigma_coord)
+    ph = (physics_tend if physics_tend is not None
+          else _physics(physics_fn, prev, grid, sigma_coord))
     new, w_new = _advance_w(prev, w_prev, speedy_step_tendency(
         curr, prev, grid, ops, cfg, 2.0 * dt, ph, w_prev), 2.0 * dt, grid)
     if cfg.rob > 0:
@@ -781,6 +820,10 @@ class SpeedyPrimitiveEquationModel:
         self.ops = speedy_operators(grid, sigma_coord, cfg)
         self._carry = None
         self._dt = None
+        # driver side channels (the spectral lane's contract): the advanced
+        # prognostic physics carry and the applied physics' surface precip
+        self._phys_state = None
+        self._sfc_precip = None
 
     # -- jitted pure steps (self static: the operators are fixed) ----------
     @partial(jax.jit, static_argnums=(0, 3))
@@ -802,10 +845,6 @@ class SpeedyPrimitiveEquationModel:
              physics_fn: Callable | None = None, forcing_data=None,
              phys_state=None) -> SpectralHydrostaticState:
         """Advance ``state`` (level n) by ``dt``; returns level n+1."""
-        if forcing_data is not None or phys_state is not None:
-            raise NotImplementedError(
-                "the SPEEDY dycore takes a 3-argument physics_fn(state, grid, "
-                "sigma_coord); forcing_data / phys_state are not wired")
         dt = float(dt)
         if self._carry is not None and dt != self._dt:
             raise ValueError(f"SPEEDY leapfrog step changed dt {self._dt} -> "
@@ -815,12 +854,90 @@ class SpeedyPrimitiveEquationModel:
                 "SPEEDY leapfrog step got a state that is not the level this "
                 "model last returned (its n-1 level belongs to that one); "
                 "call reset() to restart from this state")
-        if self._carry is None:
+        self._phys_state = phys_state
+        self._sfc_precip = None
+        lag = state if self._carry is None else self._carry.prev
+        emits = bool(getattr(physics_fn, "_emits_sfc_precip", False))
+        if physics_fn is not None and (forcing_data is not None
+                                       or phys_state is not None or emits):
+            # Driver physics (the spectral lane's calling conventions): the
+            # physics is evaluated ONCE per step at SPEEDY's physics level
+            # (n-1; level 0 in the startup) and its tendency enters the step.
+            ptend = self._eval_physics(physics_fn, lag, forcing_data,
+                                       phys_state, emits)
+            if self._carry is None:
+                carry = self._startup_ph_jit(state, dt, ptend)
+            else:
+                carry = self._leapfrog_ph_jit(self._carry, dt, ptend)
+        elif self._carry is None:
             carry = self._startup_jit(state, dt, physics_fn)
         else:
             carry = self._leapfrog_jit(self._carry, dt, physics_fn)
         self._carry, self._dt = carry, dt
         return carry.curr
+
+    def _eval_physics(self, physics_fn, lag, forcing_data, phys_state, emits):
+        """Physics tendency at ``lag``; publishes ``self._phys_state`` (the
+        advanced prognostic carry) and ``self._sfc_precip`` (eager values
+        only).  Conventions of the spectral PE lane: stateless
+        ``physics_fn(state, grid, sigma[, forcing_data])``, prognostic
+        ``physics_fn(state, grid, sigma, phys_state=, forcing=)`` returning
+        ``(tendency, new carry[, sfc precip])``."""
+        kw = {"return_sfc_precip": True} if emits else {}
+        if phys_state is not None:
+            if lag.tracers and "q_v" in lag.tracers:
+                dT, dq = self._dyn_tendency_grid_jit(lag)
+                phys_state = phys_state._replace(dyn_tendency_T=dT,
+                                                 dyn_tendency_qv=dq)
+            r = physics_fn(lag, self.grid, self.sigma_coord,
+                           phys_state=phys_state, forcing=forcing_data, **kw)
+            tend, self._phys_state = r[0], r[1]
+            sfc = r[2] if emits else None
+        else:
+            tend, sfc = self._physics_jit(physics_fn, lag, forcing_data, emits)
+        if sfc is not None and not any(isinstance(x, jax.core.Tracer)
+                                       for x in jax.tree.leaves(sfc)):
+            self._sfc_precip = sfc
+        return tend
+
+    @partial(jax.jit, static_argnums=(0, 1, 4))
+    def _physics_jit(self, physics_fn, state, forcing_data, emits):
+        kw = {"return_sfc_precip": True} if emits else {}
+        if forcing_data is None:
+            r = physics_fn(state, self.grid, self.sigma_coord, **kw)
+        else:
+            r = physics_fn(state, self.grid, self.sigma_coord, forcing_data, **kw)
+        if emits:
+            return r[0], r[-1]
+        return (r[0] if type(r) is tuple else r), None
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _dyn_tendency_grid_jit(self, state):
+        """Dynamics-only ``(dT/dt, dq_v/dt)`` at ``state``, grid space (what
+        the physics' process-coupled consumers read), as the spectral PE
+        supplies it: the explicit dynamics tendency evaluated entirely at the
+        physics level (``state`` = n-1), without the semi-implicit correction
+        or diffusion (the leapfrog applies those across n-1 -> n+1).  q_v from
+        the flux-form tracer mass: ``dq/dt = (dW/dt - q dp_s/dt) / p_s``."""
+        t = speedy_explicit_tendencies(state, state, self.grid, self.ops,
+                                       self.config)
+        ps = _surface_pressure(state, self.grid)
+        q = _tr_data(state.tracers["q_v"])
+        dlnps = sh_synthesis(self.grid, t.lnps)
+        dq = (sh_synthesis_3d(self.grid, t.tr["q_v"]) / ps[..., None]
+              - q * dlnps[..., None])
+        return sh_synthesis_3d(self.grid, t.T), dq
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _startup_ph_jit(self, state, dt, ptend):
+        return speedy_startup(state, self.grid, self.sigma_coord, self.ops,
+                              self.config, dt, physics_tend=ptend)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _leapfrog_ph_jit(self, carry, dt, ptend):
+        return speedy_leapfrog_step(carry, self.grid, self.sigma_coord,
+                                    self.ops, self.config, dt,
+                                    physics_tend=ptend)
 
     @property
     def carry(self) -> SpeedyCarry | None:

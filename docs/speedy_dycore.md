@@ -64,9 +64,7 @@ Gaps (not implemented):
 
 - SPEEDY's humidity orographic diffusion correction (`qcorh`, built from
   SST and land temperature, which the dycore does not have);
-- the ModelDriver time loop (two-level restart, SPEEDY levels in
-  `GridConfig`, physics `forcing_data`/`phys_state`). The factory builds the
-  model; `ModelDriver` refuses `speedy` with a clear error;
+- ERA5 initial conditions on the SPEEDY lane (the driver refuses them);
 - SPEEDY physics (out of scope: dycore only).
 
 ## Known differences and properties
@@ -175,6 +173,57 @@ and a `q = 1` tracer):
 - A run carrying q_v = 0 evolves the dynamics bit for bit as a dry run.
 - Restart: `model.carry` (both levels and both tracer masses) +
   `set_carry` continue bit for bit (`test_moist_restart_is_bitwise`).
+
+## ModelDriver integration
+
+`dycore.discretization="speedy"` with `grid.vertical_coord="speedy"` (nlev 5,
+7 or 8; `validate_strict` requires the pair) runs through the driver's
+spectral lane (`_run_spectral`).
+
+- `run_amip`: `--discretization speedy --truncation 30 --nlev 8
+  --vertical-coord speedy --dt 2400 --no-fix-mass --no-energy-fixer`.
+- Grid: SPEEDY's (`create_speedy_grid`: T30 on 96 x 48, SPEEDY radius and
+  Omega).
+- Start: SPEEDY's rest atmosphere over the run's terrain. `T_init` is refused
+  if set: an isothermal start is unstable for SPEEDY's semi-implicit Tref.
+- Moist runs: the driver attaches q_v, q_c and q_r exactly as on the
+  spectral lane, and the dycore transports them (flux form, above).
+- Physics: the spectral lane's conventions.
+  - Stateless `physics_fn(state, grid, sigma[, forcing_data])`, and prognostic
+    `physics_fn(..., phys_state=, forcing=)`, with the dynamics tendencies
+    `dyn_tendency_T/qv` supplied.
+  - The physics is evaluated once per step at SPEEDY's physics level (n-1;
+    level 0 in the startup).
+  - It publishes `_phys_state` and `_sfc_precip`.
+  - Water mass (legoESM departure; SPEEDY's own physics has no ln p_s
+    tendency). It follows the spectral PE's convention through the helper
+    shared with it (`physics_water_lnps_tendency_hat`, extracted verbatim;
+    spectral PE tendencies are bitwise identical):
+    - a physics dq/dt moves the tracer mass by p_s dq/dt;
+    - the water species' net dq/dt moves p_s;
+    - an explicit physics ln p_s tendency keeps the mixing ratios.
+  - The physics p_s source is added after the semi-implicit solve. Inside
+    the solve, 4.2e-4 of it turned into gravity-wave adjustment, and the
+    column-mass change no longer equalled the water. After the solve, the
+    global mass TENDENCY matches the water to 1e-12 (test). A finite step
+    still carries the exp nonlinearity of the ln p_s increment: about
+    1/2 dt S relative, 2.4e-5 of the source at S = 1e-8 /s, dt = 4800 s. It
+    is the same limit as the dynamics' mass (above).
+- Time step: the driver's generic advective + 340 m/s acoustic CFL clamp is
+  skipped for SPEEDY, which is semi-implicit for gravity waves. The clamp cut
+  2400 s to 600 s.
+- Restart: the checkpoint adds SPEEDY's leapfrog history:
+  - `speedy_prev_*`: the filtered n-1 level;
+  - `speedy_wprev_*` and `speedy_wcurr_*`: the tracer masses;
+  - `speedy_dt`.
+  `load_checkpoint` restores it with `model.set_carry`.
+- Tests:
+  - `test_model_driver_speedy_bitexact_restart`: a 1+1-day chain equals the
+    2-day straight run bitwise. The same resume without the restored history
+    differs (non-vacuous).
+  - A 2-day moist (SBM convection) driver smoke run.
+  - Measured (not in CI): 10-day moist runs with SBM, and with SBM + Louis +
+    Kessler, finish stable and precipitate.
 
 ## Results (fp64, CPU, T30L8, dt 2400 s)
 
@@ -299,7 +348,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
 Measured with the #2750 harness (`integrate` from the branch), legoESM
 default:
 - solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
-- variant: `T30L8 cfg=a346b483d4` (the digest moves with any code change)
+- variant: `T30L8 cfg=0c5df5ce74` (the digest moves with any code change)
 - mass_rel_max 1.181e-9, energy_rel_max 6.786e-10
 - liveness true, fixer scan clean
 - mass0 5.267026605959354e18, energy0 1.3279854979770653e24
@@ -331,7 +380,7 @@ returning zero), so the oracle is dycore-only. Compare vor/div/T/ps after 1,
 ## Open items
 
 1. The gate budget class for SPEEDY: mass 1.2e-9 on the deck, above target (structural limits are listed above).
-2. The ModelDriver run loop for `speedy`.
+2. ERA5 initial conditions on the SPEEDY lane.
 3. Tracer positivity (no-fixer option to be decided) and the q = 1
    consistency error of the flux-form transport.
 4. The Fortran oracle above (would also settle the speedy.f90 all-level

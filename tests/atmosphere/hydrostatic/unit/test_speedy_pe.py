@@ -239,7 +239,7 @@ def test_rest_state_stays_at_rest(setup):
 def test_global_mean_lnps_tendency(setup):
     """n = 0 ln p_s tendency: legoESM default keeps it (= the n = 0 coefficient
     of -vbar.grad(ln p_s) - Dbar, nonzero here); ``speedy_mean_lnps_invariant``
-    zeroes it exactly as SPEEDY.  A physics lnps tendency is never read."""
+    zeroes it exactly as SPEEDY.  A physics lnps tendency is added."""
     grid, sigma, cfg, ops = setup
     s = sp.speedy_rest_state(grid, sigma)
     rng = np.random.default_rng(1)
@@ -264,7 +264,9 @@ def test_global_mean_lnps_tendency(setup):
     dt = 2 * sp.SPEEDY_T30_DT
     t = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt, ph)
     t0 = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt)
-    np.testing.assert_array_equal(np.asarray(t.lnps), np.asarray(t0.lnps))
+    # a physics ln p_s tendency (legoESM water physics) is applied: its n = 0
+    # part passes the implicit solve unchanged (no l = 0 divergence)
+    np.testing.assert_allclose(complex(t.lnps[0] - t0.lnps[0]), 1.0, rtol=1e-12)
     dbar0 = complex((s.div_hat.data @ ops.dhs)[0])
     np.testing.assert_allclose(complex(t0.lnps[0]), adv0 - dbar0, rtol=1e-12)
     cf = cfg._replace(speedy_mean_lnps_invariant=True)
@@ -325,9 +327,9 @@ def test_step_matches_pure_carry_and_scan(setup):
 
 def test_refusals(setup):
     grid, sigma, cfg, ops = setup
-    from legoesm.grids.vertical import create_sigma_coordinate
     with pytest.raises(ValueError, match="midpoints"):
-        sp.SpeedyPrimitiveEquationModel(grid, create_sigma_coordinate(8), cfg)
+        sp.SpeedyPrimitiveEquationModel(
+            grid, sigma._replace(sigma_full=sigma.sigma_full * 1.01), cfg)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     s0 = sp.speedy_rest_state(grid, sigma)
     wet = s0._replace(tracers={"q_v": jnp.zeros((48, 96, 8))})
@@ -571,7 +573,9 @@ def test_physics_tracer_tendency_weighting_and_unknown_keys(setup):
     dq = jnp.asarray(np.random.default_rng(3).standard_normal((48, 96, 8)) * 1e-8)
     ph = s._replace(vor_hat=s.vor_hat.replace(data=zeros),
                     div_hat=s.div_hat.replace(data=zeros),
-                    T_hat=s.T_hat.replace(data=zeros), tracers={"q_v": dq})
+                    T_hat=s.T_hat.replace(data=zeros),
+                    lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)),
+                    tracers={"q_v": dq})
     a = sp.speedy_explicit_tendencies(s, lin, grid, ops, cfg)
     t_ph = sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0, ph)
     t_no = sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0)
@@ -637,3 +641,51 @@ def test_scan_from_state_carry_and_tracer_gradient(setup):
     fd = float((loss(0.1 + 1e-4) - loss(0.1 - 1e-4)) / 2e-4)
     assert g != 0.0
     np.testing.assert_allclose(g, fd, rtol=1e-6)
+
+
+def test_physics_water_moves_mass_and_keeps_passive_tracer_mass(setup):
+    """Physics water (the spectral PE's convention, shared helper): a q_v sink
+    lowers the global air mass by exactly the water removed; a passive tracer
+    with dq = 0 keeps its mass; an explicit physics ln p_s tendency with
+    dq = 0 keeps the mixing ratio (W changes by q p_s dlnps)."""
+    grid, sigma, cfg, ops = setup
+    s = _wet_state(grid, sigma)
+    zeros = jnp.zeros_like(s.vor_hat.data)
+    sink = -1e-8 * jnp.asarray(s.tracers["q_v"]) / 0.015
+    base = s._replace(vor_hat=s.vor_hat.replace(data=zeros),
+                      div_hat=s.div_hat.replace(data=zeros),
+                      T_hat=s.T_hat.replace(data=zeros),
+                      lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)))
+    ph = base._replace(tracers={"q_v": sink})
+    dt = 4800.0
+    t0 = sp.speedy_explicit_tendencies(s, s, grid, ops, cfg)
+    cfg0 = cfg._replace(alph=0.0)   # isolate: no implicit coupling of the extra psdt
+    ta = sp.speedy_step_tendency(s, s, grid, ops, cfg0, dt, ph)
+    tb = sp.speedy_step_tendency(s, s, grid, ops, cfg0, dt)
+    area = np.asarray(grid.grid_area)
+    ps = np.exp(np.asarray(sh_synthesis(grid, s.lnps_hat.data)))
+    dps = ps * np.asarray(sh_synthesis(grid, ta.lnps - tb.lnps))
+    water = (ps[..., None] * np.asarray(sigma.dsigma) * np.asarray(sink)).sum(-1)
+    np.testing.assert_allclose((dps * area).sum(), (water * area).sum(), rtol=1e-12)
+    # also through the semi-implicit solve, on a non-uniform p_s
+    lowl = (np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 6)
+    s2 = s._replace(lnps_hat=s.lnps_hat.replace(
+        data=s.lnps_hat.data + 0.05 * jnp.asarray(lowl, float)))
+    ps2 = np.exp(np.asarray(sh_synthesis(grid, s2.lnps_hat.data)))
+    w2 = ((ps2[..., None] * np.asarray(sigma.dsigma) * np.asarray(sink)).sum(-1) * area).sum()
+    ta2 = sp.speedy_step_tendency(s2, s2, grid, ops, cfg, dt, ph)
+    tb2 = sp.speedy_step_tendency(s2, s2, grid, ops, cfg, dt)
+    d2 = (ps2 * np.asarray(sh_synthesis(grid, ta2.lnps - tb2.lnps)) * area).sum()
+    np.testing.assert_allclose(d2, w2, rtol=1e-12)
+    one = np.real(np.asarray(ta.tr["one"] - tb.tr["one"])[0] @ np.asarray(sigma.dsigma))
+    assert abs(one) < 1e-16 * abs((water * area).sum())
+    # explicit ln p_s source, dq = 0: W_one changes by p_s * 1 * dlnps
+    dl = 1e-9
+    ph2 = base._replace(lnps_hat=base.lnps_hat.replace(
+        data=sh_analysis(grid, jnp.full((48, 96), dl))), tracers={})
+    tc = sp.speedy_step_tendency(s, s, grid, ops, cfg0, dt, ph2)
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    got = np.asarray(sh_synthesis_3d(grid, tc.tr["one"] - tb.tr["one"]))
+    np.testing.assert_allclose(got, np.broadcast_to(ps[..., None] * dl, got.shape),
+                               rtol=1e-9, atol=1e-12 * ps.max() * dl)
+    del t0

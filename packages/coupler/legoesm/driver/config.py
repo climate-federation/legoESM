@@ -80,7 +80,7 @@ class GridConfig(NamedTuple):
     grid_type: str = "cubed_sphere"  # cubed_sphere, gaussian, latlon, mpas
     resolution: int = 16             # N for CS, n_max for spectral
     nlev: int = 40
-    vertical_coord: str = "hybrid"   # sigma, hybrid, cam_l32 (CAM6 32-level table)
+    vertical_coord: str = "hybrid"   # sigma, hybrid, cam_l32 (CAM6 32-level table), speedy (SPEEDY kx 5/7/8)
     p_top_Pa: float = 200.0
     stretching: float = 2.0
     # B(eta) = eta**transition_exponent on the hybrid lane.  Default 3 is
@@ -168,6 +168,16 @@ def normalize_grid_type(name: str) -> str:
         Canonical grid-type name.
     """
     return _GRID_TYPE_ALIASES.get(name, name)
+
+
+#: discretizations that run the ModelDriver's spectral lane (_run_spectral):
+#: the legoESM spectral PE and the SPEEDY dycore (speedy_pe.py)
+SPECTRAL_LANE_DISCRETIZATIONS = ("spectral", "speedy")
+
+
+def runs_spectral_lane(discretization: str) -> bool:
+    """True for a discretization the driver runs through its spectral lane."""
+    return discretization in SPECTRAL_LANE_DISCRETIZATIONS
 
 
 class DycoreConfig(NamedTuple):
@@ -860,7 +870,7 @@ def resolve_ice_skin_prognostic(cfg, *, latlon_mpi: bool = False,
                 "Leave it unset (auto) or false.")
         return bool(value), "explicit"
     d, out = cfg.dycore, cfg.output
-    if d.discretization == "spectral":
+    if runs_spectral_lane(d.discretization):
         return False, "the spectral lane does not carry the skin yet"
     if d.discretization == "fv3_duo" and not d.column_lane:
         return False, "the closed fv3_duo lane has no radiation or surface fluxes"
@@ -2811,9 +2821,30 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     "grid.p_top_Pa/stretching/sigma_top/sigma_layout/tropopause_refine are inert "
                     "on vertical_coord='cam_l32' (the table fixes them); leave them at their defaults")
+        elif g.vertical_coord == "speedy":
+            # SPEEDY's own sigma tables (speedy_pe.SPEEDY_HALF_LEVELS): only
+            # the SPEEDY dycore runs them, and the tables fix every interface.
+            if g.nlev not in (5, 7, 8):
+                errors.append(
+                    f"grid.vertical_coord='speedy' has the kx 5/7/8 tables; got nlev={g.nlev}")
+            if self.dycore.discretization != "speedy":
+                errors.append(
+                    "grid.vertical_coord='speedy' is the SPEEDY dycore's level table; "
+                    f"dycore.discretization is {self.dycore.discretization!r}")
+            if (g.p_top_Pa != 200.0 or g.stretching != 2.0 or g.sigma_top != 0.01
+                    or g.sigma_layout != "standard" or g.tropopause_refine != 1.0
+                    or g.transition_exponent != 3):
+                errors.append(
+                    "grid.p_top_Pa/stretching/sigma_top/sigma_layout/tropopause_refine/"
+                    "transition_exponent are inert on vertical_coord='speedy' (the table "
+                    "fixes them); leave them at their defaults")
         elif g.vertical_coord not in ("sigma", "hybrid"):
             errors.append(
-                f"grid.vertical_coord must be one of ('sigma', 'hybrid', 'cam_l32'); got {g.vertical_coord!r}")
+                f"grid.vertical_coord must be one of ('sigma', 'hybrid', 'cam_l32', 'speedy'); got {g.vertical_coord!r}")
+        if self.dycore.discretization == "speedy" and g.vertical_coord != "speedy":
+            errors.append(
+                "dycore.discretization='speedy' runs SPEEDY's sigma levels: set "
+                f"grid.vertical_coord='speedy' (got {g.vertical_coord!r})")
         # Tropopause refinement: 1.0 = uniform.  The upper bound is NOT a
         # vertical-CFL limit — the first-order-upwind vertical advective CFL
         # is only 0.26 at refine=3 / dt=75 s / omega=5 Pa/s and 0.39 at
@@ -3598,7 +3629,7 @@ class ExperimentConfig(NamedTuple):
         # ONLY those genuinely-bypassing backends (dispatch-hardening — a silent
         # no-op is a hard error), so a cd-grid alias is not falsely blocked
         # (codex/review).
-        _NO_CLOUD_THREAD_DISCRETIZATIONS = ("mpas", "spectral")
+        _NO_CLOUD_THREAD_DISCRETIZATIONS = ("mpas",) + SPECTRAL_LANE_DISCRETIZATIONS
         if (self.cloud_diagnostic_condensate_scheme != "constant"
                 and self.dycore.discretization
                 in _NO_CLOUD_THREAD_DISCRETIZATIONS):
@@ -3616,7 +3647,7 @@ class ExperimentConfig(NamedTuple):
         # opt-in would silently no-op there.  Reject it loudly on that backend
         # (dispatch-hardening, mirrors the condensate-scheme guard above).
         if (self.use_clubb_cloud_fraction
-                and self.dycore.discretization == "spectral"
+                and runs_spectral_lane(self.dycore.discretization)
                 and not self.dycore.column_lane):
             errors.append(
                 "use_clubb_cloud_fraction=True is not wired into the "
@@ -4460,7 +4491,7 @@ class ExperimentConfig(NamedTuple):
         # NON-CONSERVING notices above) instead of refusing the
         # default command. ponytail: flip those to errors.append once the
         # pipeline is retired from production (design P6).
-        if not (_is_mpas or d.discretization == "spectral"):
+        if not (_is_mpas or runs_spectral_lane(d.discretization)):
             _where = (f"the PhysicsPipeline lane (discretization="
                       f"{d.discretization!r}, grid_type={g.grid_type!r})")
             _cmt = (f"convection={self.convection!r} computes convective "
@@ -5111,7 +5142,7 @@ class ExperimentConfig(NamedTuple):
             # PhysicsPipeline slab never steps there, so 'unified' would be
             # silently inert (codex R2: land_mask_path satisfied the tile
             # gate on MPAS without tripping the slab-flag rejection).
-            if _is_mpas or d.discretization == "spectral":
+            if _is_mpas or runs_spectral_lane(d.discretization):
                 errors.append(
                     "land_interface_flux='unified' is consumed only by the "
                     "driver PhysicsPipeline slab (the compiled/per-step "

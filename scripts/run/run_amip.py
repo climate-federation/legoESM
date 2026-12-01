@@ -289,8 +289,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resolution", type=int, default=16)
     parser.add_argument("--nlev", type=int, default=40)
     parser.add_argument("--vertical-coord", type=str, default="hybrid",
-                        choices=["sigma", "hybrid", "cam_l32"],
-                        help="cam_l32 = CAM6's 32-level hybrid table (nlev must be 32)")
+                        choices=["sigma", "hybrid", "cam_l32", "speedy"],
+                        help="cam_l32 = CAM6's 32-level hybrid table (nlev must be 32); "
+                             "speedy = SPEEDY's sigma tables (nlev 5/7/8, --discretization speedy)")
     parser.add_argument("--p-top", type=float, default=None)
     parser.add_argument("--stretching", type=float, default=None)
     parser.add_argument("--transition-exponent", type=int, default=None,
@@ -354,7 +355,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discretization", type=str, default=None,
                         choices=["centered", "finite_volume", "cgrid",
                                   "latlon_cgrid", "cdgrid", "mpas", "spectral",
-                                  "fv3_duo"])
+                                  "speedy", "fv3_duo"])
     parser.add_argument("--truncation", type=int, default=None,
                         help="Spectral truncation (T21, T42, etc.). Sets grid_type=gaussian.")
 
@@ -4197,20 +4198,21 @@ def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 f"--truncation implies --grid-type gaussian but "
                 f"--grid-type {args.grid_type} was given; drop one of them"
             )
-        if args.discretization not in (None, "spectral"):
+        if args.discretization not in (None, "spectral", "speedy"):
             parser.error(
-                f"--truncation implies --discretization spectral but "
-                f"--discretization {args.discretization} was given; "
+                f"--truncation implies --discretization spectral (or speedy) "
+                f"but --discretization {args.discretization} was given; "
                 "drop one of them"
             )
-    if args.discretization == "spectral" and args.grid_type not in (
+    if args.discretization in ("spectral", "speedy") and args.grid_type not in (
             None, "gaussian"):
         parser.error(
-            f"--discretization spectral implies --grid-type gaussian but "
-            f"--grid-type {args.grid_type} was given; drop one of them"
+            f"--discretization {args.discretization} implies --grid-type "
+            f"gaussian but --grid-type {args.grid_type} was given; drop one of them"
         )
-    if args.discretization == "spectral" or args.truncation is not None:
-        args.discretization = "spectral"
+    if (args.discretization in ("spectral", "speedy")
+            or args.truncation is not None):
+        args.discretization = args.discretization or "spectral"
         args.grid_type = "gaussian"
         if args.truncation is not None:
             args.resolution = args.truncation
