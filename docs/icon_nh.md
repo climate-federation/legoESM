@@ -204,3 +204,40 @@ probe it raised the total drift from -1.38e-6 to -2.29e-6 (gravity-wave case
 positive (+5.1e-7 per 3 h).  Exact per operator; it does not
 bring the total drift to 1e-8: the core's dynamics drift (-8.0e-7 per 3 h in
 the probe, independent of off-centring, Exner extrapolation and dt) dominates.
+
+## Dynamics energy drift investigation (2026-12-01, time-boxed)
+
+Gate probe (JW + 2 km mountain, level 3, 20 levels, 12 x 900 s, fp64), relative
+total-energy drift over 3 h.  KA = the gate's ICON cell KE (`e_bln_c_s`
+average of `0.5 (vn^2 + vt^2)`); KB = C-grid edge KE `sum l_e d_e rho_e dz_e
+vn^2/2`.  Probe scripts: `scratchpad/probes/energy_exp.py`, `ke_defs.py`.
+
+| run (dynamics only = no diffusion, no divergence damping) | dE (KA) | dE (KB) |
+|---|---|---|
+| reference | -8.04e-7 | +2.66e-7 |
+| `divavg_cntrwgt = 1.0` (ICON `interpol_nml`; `e_flx_avg` -> identity) | -2.61e-7 | -0.88e-7 |
+| centred KE gradient instead of `coeff_gradekin` | -7.44e-7 | +3.28e-7 |
+| flat terrain | -6.05e-7 | +2.49e-7 |
+| flat terrain, `divavg_cntrwgt = 1.0` | -2.53e-7 | -0.87e-7 |
+| Coriolis/vorticity term, integrated instantaneous `sum m_e vn . cor` | -1.9e-8 | |
+| FULL config (diffusion + div damping), reference | -1.381e-6 | -1.152e-6 |
+| FULL config, `divavg_cntrwgt = 1.0` | -1.333e-6 | -1.198e-6 |
+
+These are SENSITIVITIES (each toggle changes the trajectory), not an additive
+budget: the largest dynamics-only lever is the flux/velocity averaging
+(`e_flx_avg`, which makes the mass flux use an averaged vn while the pressure
+gradient acts on vn), then a terrain x averaging interaction; the KE-gradient
+form and the RBF `vt` in the Coriolis term are minor; the sign and size of
+what remains depend on the discrete KE definition.  In the full configuration
+the averaging toggle moves the drift by under 5e-8 (either KE definition):
+the gate drift is dominated by horizontal diffusion (-1.09e-6) and divergence
+damping (+5.1e-7), i.e. by dissipation, not by the dynamics' discretization.
+
+Decision (vote codex A / author A): keep reference ICON (`divavg_cntrwgt
+0.5`), no code change; `nh_icon` energy budget stays 1.8e-6, pending
+improvement.  Reaching the 1e-8 target needs a dissipation closure (the
+`dissipative_heating` flag, off by user decision) or an energy-consistent
+discretization proven by a closed discrete budget under a stated KE
+definition -- not attempted in this time box.  Codex caveat recorded: the
+`divavg_cntrwgt = 1.0` run is not an upper bound on what an energy-consistent
+variant could achieve.
