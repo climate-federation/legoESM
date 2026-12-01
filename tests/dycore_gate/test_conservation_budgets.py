@@ -1129,3 +1129,59 @@ def test_freshly_built_config_argument_is_scanned():
         def step(self, s, dt):
             return tendencies(s, dt, config=self.config)
     run(Forwards([2.0, 2.0]))
+
+
+class _RemapConfig:
+    def __init__(self, order=3):
+        self.order = order
+
+
+def test_round22_planted():
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix import conservation_probes as cp
+    from tests.dycore_gate.checks import check_probe_result
+
+    def run(model, variant="T21"):
+        return cp.integrate("toy", model=model, variant=variant,
+                            state=jnp.ones(3, jnp.float64),
+                            evolving=lambda s: (s,),
+                            diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                            dt=1.0)
+
+    # 2 a constructor default inside a call-site-built config is identity
+    def remap(s, dt, config=None):
+        return s * 2.0
+
+    class Core(_Toy):
+        def step(self, s, dt):
+            return remap(s, dt, config=_RemapConfig())
+    v3 = run(Core([2.0, 2.0])).variant
+    _RemapConfig.__init__.__defaults__ = (5,)
+    try:
+        v5 = run(Core([2.0, 2.0])).variant
+    finally:
+        _RemapConfig.__init__.__defaults__ = (3,)
+    assert v3 != v5
+
+    # 3 a module-qualified fixer switch read as a branch condition
+    options = types.ModuleType("tests.dycore_gate.fake_options")
+    options.fix_mass = True
+
+    class Branch(_Toy):
+        def step(self, s, dt):
+            return s * 2.0 if options.fix_mass else s
+    with pytest.raises(RuntimeError, match="fix_mass"):
+        run(Branch([2.0, 2.0]))
+
+    # 1 a target budget is bound to its full measured identity
+    r = run(_Toy([2.0, 2.0]), variant="")
+    b = {"kind": "target", "mass_rel_max": 10.0, "energy_rel_max": 10.0,
+         "energy_diagnostic": r.energy_diagnostic,
+         "deck": {"n_steps": r.n_steps, "dt": r.dt, "mass0": r.mass0,
+                  "energy0": list(r.energy0)},
+         "measured": {"solver": r.solver, "variant": r.variant + "x"}}
+    errs = check_probe_result(r, b, {}, {})
+    assert any("target budget was reviewed for" in e for e in errs), errs

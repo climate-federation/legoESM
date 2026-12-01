@@ -440,7 +440,24 @@ def _delegate_fixers(f) -> list[str]:
     read = {k: v for k, v in read.items()
             if not (inspect.isfunction(v) or isinstance(v, functools.partial)
                     or getattr(v, "__wrapped__", None) is not None)}
-    return out + active_fixers(read)
+    return out + active_fixers(read) + module_attr_fixers(f)
+
+
+def module_attr_fixers(f) -> list[str]:
+    """Fixer switches read as ``module.attr`` (``if options.fix_mass:``)."""
+    try:
+        cv = inspect.getclosurevars(f)
+    except (TypeError, ValueError):
+        return []
+    out = []
+    for mname, mod in (*cv.globals.items(), *cv.nonlocals.items()):
+        if not inspect.ismodule(mod):
+            continue
+        for n in f.__code__.co_names:
+            v = getattr(mod, n, None) if hasattr(mod, n) else None
+            if _FIXER_FIELD.search(n) and _is_switch_on(v):
+                out.append(f"{mname}.{n}")
+    return out
 
 
 def _scalar_defaults(f) -> dict:
@@ -458,7 +475,8 @@ def _scalar_defaults(f) -> dict:
             or (isinstance(v, (np.ndarray, jax.Array)) and np.ndim(v) == 0)}
 
 
-def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
+def callsite_fixers(fns, owner=None, field=None, nonzero=False,
+                    built_configs: list | None = None) -> list[str]:
     """Fixer-like keyword arguments passed as a truthy LITERAL at a call
     site inside any of ``fns`` (``advance(s, dt, fix_mass=True)``)."""
     import ast
@@ -570,6 +588,12 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
                         hot = active_fixers(built)
                     except Exception:
                         continue
+                    if built_configs is not None:
+                        try:
+                            built_configs.append(
+                                (ctor.__qualname__, repr(_canonical(built))))
+                        except ValueError:
+                            built_configs.append((ctor.__qualname__, "?"))
                     if hot:
                         out.append(f"{f.__module__}.{f.__qualname__}: call "
                                    f"to {cname} builds {arg}="
@@ -790,13 +814,16 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         if f in top:
             # the stepping callable's own layers: deep (config defaults too)
             on += [f"step default {k}" for k in active_fixers(f)]
+            on += [f"module switch {k}" for k in module_attr_fixers(f)]
         else:
             # a reached delegate: its SCALAR switches (defaults, captured
             # and module values). A config-object default is overridden by
             # the caller's config, which is scanned at the call/config level
             on += [f"delegate {f.__qualname__} {k}"
                    for k in _delegate_fixers(f)]
-    on += [c for c in callsite_fixers(reach, owner)
+    built_configs: list = []
+    on += [c for c in callsite_fixers(reach, owner,
+                                      built_configs=built_configs)
            if not _guarded_exempt(c)]
     on += guarded_call_failures(reach, owner)
     if model is not None:
@@ -826,7 +853,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # defaults of every delegate the step can reach (self.<method>, module
     # helpers, closures, the counted core): a scheme selector flipped in
     # a helper is a new variant
-    defaults = _defaults_fingerprint(reach)
+    defaults = _defaults_fingerprint(reach) + sorted(built_configs)
     # the class/function that DEFINED the stepping code: a borrowed
     # implementation (``Approved.step = Other.step``) is a different scheme
     raw = inspect.unwrap(step_callable)

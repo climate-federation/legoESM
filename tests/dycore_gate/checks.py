@@ -161,6 +161,16 @@ def check_probe_result(result, budget: dict | None,
     if result.energy_diagnostic != budget.get("energy_diagnostic"):
         errs.append(f"{name}: energy diagnostic {result.energy_diagnostic!r} "
                     f"!= budgeted {budget.get('energy_diagnostic')!r}")
+    if budget.get("kind") == "target":
+        # a target budget is bound to the reviewed full identity too: a
+        # scheme switch under the same label is a reviewed re-freeze
+        meas = budget.get("measured") or {}
+        if (result.solver, result.variant) != \
+                (meas.get("solver"), meas.get("variant")):
+            errs.append(f"{name}: target budget was reviewed for "
+                        f"{meas.get('solver')} [{meas.get('variant')}], this "
+                        f"run stepped {result.solver} [{result.variant}]: "
+                        f"update the budget's measured identity in review")
     if budget.get("kind") == "legacy" and frozen_legacy is not None:
         frz = frozen_legacy.get(name)
         meas = budget.get("measured") or {}

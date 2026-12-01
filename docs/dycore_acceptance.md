@@ -128,7 +128,15 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   no horizontal grid and no dycore.
 - **A config built at a call site** (`config=OceanConfig()`) from a
   project class with literal arguments is constructed and scanned. A
-  fixer-ON default fails the probe.
+  fixer-ON default fails the probe, and its canonical value enters the variant digest.
+- **Module switches** read as `module.attr` (`if options.fix_mass:`) are
+  scanned.
+- **Target budgets** are bound to their reviewed full identity (solver and
+  `cfg=` variant): a scheme switch under the same label needs the budget's
+  `measured` identity updated in review.
+- **Driver fixer defaults**: the production defaults of `DycoreConfig`'s
+  fixer inputs are frozen (`FROZEN_DYCORECONFIG_FIXER_DEFAULTS`), because
+  the product checks pass them explicitly.
 - **Frozen routing code**: the scheme-selection path of
   `create_atmosphere_dycore` (the function and the helpers it reaches in its
   module) and each column wrapper's own methods are frozen by source hash

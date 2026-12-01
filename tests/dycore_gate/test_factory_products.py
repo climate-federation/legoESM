@@ -160,3 +160,24 @@ def test_planted_instance_step_on_factory_product_fails():
     model.step = lambda s, dt: s
     assert any("instance-level step" in e
                for e in product_failures(row, model))
+
+
+#: the reviewed PRODUCTION defaults of the driver's fixer inputs: the
+#: product checks pass them explicitly, so a flipped default would not
+#: show there; changing one is a reviewed gate change
+FROZEN_DYCORECONFIG_FIXER_DEFAULTS = {
+    "conservation_fixer": True, "fix_mass": True, "energy_fixer": True,
+}
+
+
+def test_driver_fixer_defaults_are_the_reviewed_ones():
+    import dataclasses
+
+    from legoesm.driver.config import DycoreConfig
+
+    from scripts.matrix.conservation_probes import _FIXER_FIELD
+    d = DycoreConfig()
+    names = (d._fields if hasattr(d, "_fields")
+             else [f.name for f in dataclasses.fields(d)])
+    got = {n: getattr(d, n) for n in names if _FIXER_FIELD.search(n)}
+    assert got == FROZEN_DYCORECONFIG_FIXER_DEFAULTS, got
