@@ -8124,11 +8124,12 @@ def _icon_case_check(case, state, state0, grid, metrics, days, full_days, diag=N
         u0, t_end = 20.0, days * 86400.0
         lon_adv = 2.0 * np.pi / 3.0 + u0 * t_end / grid.radius
         r_adv = np.arccos(np.clip(np.cos(lat) * np.cos(lon - lon_adv), -1.0, 1.0))
-        far = (np.abs(lat) < 0.1) & (r_adv > np.pi / 3.0)
+        # far from BOTH the advected centre and the launch site
+        far = (np.abs(lat) < 0.1) & (r_adv > np.pi / 3.0) & (r > np.pi / 3.0)
         off = float(np.max(np.abs(thp[far]))) if far.any() else 0.0
         return (moved and w >= 0.02 and abs(now) < 0.5 * init and off >= 0.05,
                 f"max|w|={w:.3f} (>=0.02), centre theta' {init:.3f} -> {now:+.3f} K, "
-                f"far-field (60-180 deg) max|theta'|={off:.3f} K (>=0.05)")
+                f"far-field (>60 deg from launch and advected centre) max|theta'|={off:.3f} K (>=0.05)")
     if case == "icon_jw_steady":
         return (moved and rms <= 1.0 and wmax <= 0.1,
                 f"rms dvn={rms:.3f} (<=1), max|w|={wmax:.4f} (<=0.1)")
