@@ -37,7 +37,8 @@ def test_no_loosening_against_base(name):
     if base is None:
         pytest.skip(f"{name} not on {ref} yet (introducing commit)")
     head = json.loads((HERE / name).read_text())
-    errs = check_ratchet(base, head, name)
+    from tests.dycore_gate.test_budget_freeze import FROZEN_NEW_CASE_LIMITS
+    errs = check_ratchet(base, head, name, FROZEN_NEW_CASE_LIMITS)
     assert not errs, "\n".join(errs)
 
 
@@ -150,3 +151,15 @@ def test_planted_new_probe_cannot_be_legacy():
     head["probes"]["q"] = {"kind": "legacy", "mass_rel_max": 1e-6}
     assert any("NEW probe cannot be legacy" in e
                for e in check_ratchet(base, head, "x"))
+
+
+def test_planted_new_matrix_case_needs_a_reviewed_limit():
+    base = {"grids": {"g": {"cases": {}}}}
+    case = {"conservation": {"mass": {"mode": "rel", "max": 1e-12},
+                             "energy": {"mode": "rel", "max": 0.5}}}
+    head = {"grids": {"g": {"cases": {"sw/new/none": case}}}}
+    assert any("no reviewed limit" in e for e in check_ratchet(base, head, "x"))
+    rev = {"g:sw/new/none": {"mass": 1e-12, "energy": 0.01}}
+    assert any("exceeds" in e for e in check_ratchet(base, head, "x", rev))
+    rev["g:sw/new/none"]["energy"] = 0.5
+    assert check_ratchet(base, head, "x", rev) == []

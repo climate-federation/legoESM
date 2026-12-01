@@ -75,6 +75,15 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - The arguments bound in a `functools.partial` and the plain module
       values a delegate reads (`REMAP_ORDER`, `mod.REMAP_ORDER`) enter the
       digest, and a fixer bound in a partial fails the probe.
+    - Call sites are scanned by parameter name: a fixer passed as a
+      literal, by position, or as a module/closure switch
+      (`fix_mass=options.FIX_MASS`) fails the probe, and so does one bound
+      positionally in a `partial`.
+    - The digest does NOT hash the code's operations (an inverted branch
+      between two existing remappers keeps the digest). Hashing all
+      reachable code would turn every edit of a legacy dycore into a loss
+      of its legacy allowance. That is a policy choice left to the
+      maintainers; code-owner review covers it today.
 - A NEW target probe needs a deck at least as long as the reviewed
   `TARGET_MIN_DECK` for its family (`checks.py`), so a candidate cannot
   qualify on a shortened run. Fields hidden from `repr` are included,
@@ -109,6 +118,14 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - a weaker energy diagnostic.
     Tightening is allowed: legacy to target, a SKIP that becomes a registered
     PASS, a waiver that is dropped, or an ungated limit that becomes gated.
+- **Frozen routing code**: the scheme-selection path of
+  `create_atmosphere_dycore` (the function and the helpers it reaches in its
+  module) and each column wrapper's own methods are frozen by source hash
+  (`test_retired.py`, `test_registry.py`). An edit there is a reviewed gate
+  change.
+- **New matrix cases** need a reviewed conservation limit in
+  `FROZEN_NEW_CASE_LIMITS` (`test_budget_freeze.py`). The ratchet rejects a
+  new case whose manifest limit, derived from its own run, exceeds it.
 - **Factory products** (`test_factory_products.py`): every driver-supported
   row is built through the production factory. The class and variant it
   returns must be the ones the registry row names. The product must not carry an instance-level `step` (the probes run

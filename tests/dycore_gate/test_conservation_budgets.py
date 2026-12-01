@@ -812,3 +812,43 @@ def test_partial_bound_fixer_and_module_selector_values():
     with pytest.raises(RuntimeError, match="partial-bound fix_mass"):
         run(make(True, 1))
     assert run(make(False, 1)).variant != run(make(False, 2)).variant
+
+
+def test_positional_partial_and_named_switch_fixers_are_rejected():
+    import functools
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def advance(s, dt, fix_mass=False):
+        return s * 2.0
+
+    def run(cls):
+        return integrate("toy", model=cls([2.0, 2.0]), variant="",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                         dt=1.0)
+    bound = functools.partial(advance, 1.0, 2.0, True)   # fix_mass by position
+
+    class Positional(_Toy):
+        def step(self, s, dt):
+            return bound()
+    with pytest.raises(RuntimeError, match="partial-bound fix_mass"):
+        run(Positional)
+
+    options = types.SimpleNamespace(FIX_MASS=True)
+
+    class NamedSwitch(_Toy):
+        def step(self, s, dt):
+            return advance(s, dt, fix_mass=options.FIX_MASS)
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        run(NamedSwitch)
+
+    class PositionalCall(_Toy):
+        def step(self, s, dt):
+            return advance(s, dt, True)
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        run(PositionalCall)

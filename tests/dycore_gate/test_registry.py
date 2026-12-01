@@ -139,6 +139,52 @@ def test_gated_cores_have_matrix_coverage_or_a_frozen_exception():
         assert any("allowed_skip" not in c for c in cases.values()), key
 
 
+#: sha256[:16] over each wrapper class's own methods: a wrapper that adds
+#: its own dynamics update next to the delegated core call is a reviewed
+#: change, not a silent expansion of the exemption
+FROZEN_WRAPPER_SOURCE = {
+    "legoesm.atmosphere.dynamics.gcm.spectral_column.SpectralColumnModel":
+        "a05e19dabb2a2f0c",
+    "legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column."
+    "LatLonCGridColumnModel": "cd3b46de8d4856f8",
+    "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
+        "025f29150d81450f",
+}
+
+
+def wrapper_source_hash(cls) -> str:
+    import hashlib
+    import inspect
+    fns = [v for v in vars(cls).values() if inspect.isfunction(v)]
+    src = "".join(sorted(f"{g.__qualname__}\n{inspect.getsource(g)}"
+                         for g in fns))
+    return hashlib.sha256(src.encode()).hexdigest()[:16]
+
+
+def test_wrapper_code_is_the_reviewed_one():
+    keys = {k for k, e in REGISTRY.items() if e.category == "wrapper"}
+    assert keys == set(FROZEN_WRAPPER_SOURCE)
+    for key in sorted(keys):
+        mod, name = key.rsplit(".", 1)
+        cls = getattr(importlib.import_module(mod), name)
+        assert wrapper_source_hash(cls) == FROZEN_WRAPPER_SOURCE[key], (
+            f"{key}: wrapper code changed; confirm it still only delegates "
+            f"the dynamics to its core, then update the freeze")
+
+
+def test_planted_wrapper_adding_dynamics_changes_the_hash():
+    class W:
+        def step(self, s, dt):
+            return self.dyn.step(s, dt)
+
+    class W2:
+        def step(self, s, dt):
+            s = self.dyn.step(s, dt)
+            return self._horizontal_update(s, dt)
+    W2.step.__qualname__ = W.step.__qualname__
+    assert wrapper_source_hash(W) != wrapper_source_hash(W2)
+
+
 def test_wrappers_delegate_to_their_core():
     """A wrapper's ``__init__`` takes the wrapped core and its ``step``
     goes through ``self.dyn`` (static tripwire; lane conservation of the

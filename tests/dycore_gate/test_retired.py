@@ -86,6 +86,32 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 }
 
 
+#: sha256[:16] over the source of ``create_atmosphere_dycore`` and every
+#: helper in its module it reaches (the production scheme-selection path:
+#: a new resolution- or coordinate-dependent dispatch is a reviewed change)
+FROZEN_DRIVER_FACTORY_SOURCE = "4cc2f585bb607203"
+
+
+def driver_factory_source_hash() -> str:
+    import hashlib
+    import inspect as _inspect
+
+    from legoesm.driver.component_factory import create_atmosphere_dycore as f
+
+    from scripts.matrix.conservation_probes import reachable_functions
+    fns = [g for g in reachable_functions(f) if g.__module__ == f.__module__]
+    src = "".join(sorted(f"{g.__qualname__}\n{_inspect.getsource(g)}"
+                         for g in fns))
+    return hashlib.sha256(src.encode()).hexdigest()[:16]
+
+
+def test_driver_factory_selection_path_is_the_reviewed_one():
+    got = driver_factory_source_hash()
+    assert got == FROZEN_DRIVER_FACTORY_SOURCE, (
+        f"create_atmosphere_dycore's scheme-selection path changed ({got}): "
+        f"verify the products (test_factory_products), then update the freeze")
+
+
 def test_public_factory_routing_code_is_the_reviewed_one():
     import hashlib
     import inspect as _inspect

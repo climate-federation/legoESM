@@ -268,7 +268,8 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
     return errs
 
 
-def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
+def check_ratchet(base: dict, head: dict, what: str,
+                  reviewed_new_cases: dict | None = None) -> list[str]:
     """Nothing loosens against the protected base branch: every numeric
     ``*max*`` leaf of ``head`` <= the same leaf in ``base``, and no base key
     (probe / grid / case / budget) disappears.  New keys are allowed (they
@@ -334,6 +335,24 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
             if not isinstance(h, dict):
                 errs.append(f"{what}{path}: was a mapping, now {type(h).__name__}")
                 return
+            if path.startswith("/grids/") and path.endswith("/cases"):
+                # a NEW matrix case's conservation limit comes from the run
+                # that must pass it: it needs an independently reviewed limit
+                grid = path.split("/")[2]
+                rev = reviewed_new_cases or {}
+                for k in sorted(set(h) - set(b)):
+                    cons = (h[k] or {}).get("conservation")
+                    if not cons:
+                        continue
+                    lim = rev.get(f"{grid}:{k}")
+                    for q in ("mass", "energy"):
+                        hm = (cons.get(q) or {}).get("max")
+                        if lim is None or not isinstance(hm, (int, float)) \
+                                or hm > lim.get(q, -math.inf):
+                            errs.append(f"{what}{path}/{k}: new case {q} "
+                                        f"limit {hm!r} has no reviewed limit "
+                                        f"in FROZEN_NEW_CASE_LIMITS or exceeds "
+                                        f"it")
             if path == "/probes":
                 for k in sorted(set(h) - set(b)):
                     if (h[k] or {}).get("kind") == "legacy":

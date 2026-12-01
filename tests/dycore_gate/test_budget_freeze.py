@@ -190,6 +190,13 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 }
 
 
+#: reviewed conservation limits for matrix cases ADDED after the frozen
+#: baseline, ``"grid:case_key" -> {"mass": max, "energy": max}``: a new
+#: case's manifest limit (derived from the candidate's own run) may not
+#: exceed the limit reviewed here
+FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {}
+
+
 def test_registry_exemptions_are_the_frozen_ones():
     from tests.dycore_gate.registry import EXEMPT, REGISTRY
     got = {k: e.category for k, e in REGISTRY.items() if e.status == EXEMPT}

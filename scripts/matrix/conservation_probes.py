@@ -359,14 +359,48 @@ def callsite_fixers(fns) -> list[str]:
             tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
         except (OSError, TypeError, SyntaxError):
             continue
+        try:
+            nonlocal_vals = inspect.getclosurevars(f).nonlocals
+        except (TypeError, ValueError):
+            nonlocal_vals = {}
+        scope = {**getattr(f, "__globals__", {}), **nonlocal_vals}
+
+        def value(node):
+            """A literal, or a (dotted) name resolved in the function's
+            module/closure scope (``options.FIX_MASS``); else unknown."""
+            if isinstance(node, ast.Constant):
+                return True, node.value
+            if isinstance(node, ast.Name) and node.id in scope:
+                return True, scope[node.id]
+            if isinstance(node, ast.Attribute):
+                ok, base = value(node.value)
+                if ok and hasattr(base, node.attr):
+                    return True, getattr(base, node.attr)
+            return False, None
+
+        def truthy(v):
+            try:
+                return bool(v) and v is not None and \
+                    isinstance(v, (bool, int, float, np.bool_, np.integer))
+            except Exception:
+                return False
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                for kw in node.keywords:
-                    if kw.arg and _FIXER_FIELD.search(kw.arg) and \
-                            isinstance(kw.value, ast.Constant) and \
-                            kw.value.value not in (False, 0, None):
-                        out.append(f"{f.__qualname__}: call passes "
-                                   f"{kw.arg}={kw.value.value!r}")
+            if not isinstance(node, ast.Call):
+                continue
+            named = [(kw.arg, kw.value) for kw in node.keywords if kw.arg]
+            ok, callee = value(node.func)
+            if ok and callable(callee):     # positional args by parameter
+                try:
+                    params = list(inspect.signature(callee).parameters)
+                except (TypeError, ValueError):
+                    params = []
+                named += list(zip(params, node.args))
+            for arg, vnode in named:
+                if not _FIXER_FIELD.search(arg):
+                    continue
+                ok, v = value(vnode)
+                if ok and truthy(v):
+                    out.append(f"{f.__qualname__}: call passes {arg}={v!r}")
     return out
 
 
@@ -549,8 +583,12 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         reach += reachable_functions(calls.core)
     for f in reach:
         if isinstance(f, functools.partial):
-            on += [f"partial-bound {k}" for k in
-                   active_fixers(dict(f.keywords))]
+            try:                       # positional bindings by NAME too
+                bound = dict(inspect.signature(f.func).bind_partial(
+                    *f.args, **f.keywords).arguments)
+            except (TypeError, ValueError):
+                bound = dict(f.keywords)
+            on += [f"partial-bound {k}" for k in active_fixers(bound)]
             continue
         on += [f"step default {k}" for k in active_fixers(f)]
     on += callsite_fixers(reach)
