@@ -1,0 +1,112 @@
+# ICON-NH dycore (pure JAX)
+
+Port of the ICON nonhydrostatic dynamical core (Zängl et al. 2015, QJRMS 141;
+operators Wan et al. 2013, GMD 6) from the icon4py reference implementation
+(C2SM, BSD-3, read-only; no gt4py / icon4py dependency).
+
+| piece | module |
+|---|---|
+| ICON grid (dual of the icosahedral SCVT mesh), geometry, all stencil coefficients | `packages/core/legoesm/grids/icon_grid.py` |
+| gather operators; generic `EdgeOperators` contract adapter `ICONEdgeOperators` | `packages/core/legoesm/core/operators_icon.py`, `grids/operator_adapters.py` |
+| SLEVE vertical grid + static metrics | `.../dynamics/gcm/icon_nh_metrics.py` |
+| solve_nonhydro (predictor/corrector), diffusion, `ICONNonhydrostaticModel` | `.../dynamics/gcm/icon_nh.py` |
+| initial conditions (ICON JW, DCMIP 3-1, rest / zonal-flow states, ICON hydrostatic adjustment) | `.../dynamics/gcm/icon_nh_ic.py` |
+| gate probe | `scripts/matrix/icon_nh_conservation_probe.py` |
+| matrix lane | `scripts/matrix/run_atmosphere_test_matrix.py --grid icon` |
+
+Driver: `dycore.model_type = "nonhydrostatic"`, `dycore.discretization = "icon"`,
+`grid.grid_type = "mpas"` → solver `icon_nh` (factory branch; existing defaults
+unchanged).  The factory refuses `fix_mass`/`conservation_fixer` (the core has
+no fixer; mass is conserved to round-off).
+
+## Design vote (codex + author, 2026-12-01)
+
+| item | decision | codex | author |
+|---|---|---|---|
+| D1 layout: grid+coeffs in core/grids, operators in core, dycore in atmosphere | A | A | A |
+| D2 mesh: reuse create_voronoi_mesh, ICON triangles = its Delaunay dual, disclose | A | A | A |
+| D3 option set = icon4py's validated set only, others refused | A | A | A |
+| D4 constants from legoesm.constants (+ ICON reference-atmosphere constants added) | A | A | A |
+| D5 traced switches: smooth default + width field + 3 tests (RULE 5) | B | B | A (tie → repo rule) |
+| D6 mass: exact flux form, zero lid/surface vertical mass flux, no fixer | A | A | A |
+| D7 energy: exact total-energy diagnostic, measured + attributed, not forced | A | A | A |
+| D8 itime_scheme 4 time levels carried explicitly; ndyn_substeps 5; diffusion once/step | A | A | A |
+| D9 tracers out of scope; substep-averaged prep-adv fluxes returned | A | A | A |
+| D10 single device only | A | A | A |
+| D11 matrix: new `--grid icon` option, not part of `--grid all` | A | A | A |
+| D12 gate: local probe mirroring the contract + registry/budget snippet below | A | A | A |
+
+RULE 5 widths (vote 2, codex ACCEPT all, author proposed): Miura upwind side
+1e-3 m/s; vertical-CFL clip / extra-diffusion ramps 0.01 (CFL units);
+Smagorinsky limiter 1e-5; cold-pool gates 0.1 K and max 1e-5; sqrt in the
+deformation = exact sqrt with a finite gradient at 0 (`sqrt_c1(x, 0)`).
+GLM was not available in this session (dual review = codex only).
+
+## Stencil map (icon4py → port)
+
+| icon4py | port |
+|---|---|
+| `velocity_advection_terms._compute_advection_in_vertical_momentum` (+ CFL clip, extra diffusion) | `icon_nh.w_advection` |
+| `velocity_advection_terms._compute_advection_in_horizontal_momentum` | `icon_nh.vn_advection` |
+| `_compute_diagnostics_from_normal_wind`, `compute_horizontal_velocity_quantities` | `icon_nh.diagnostics_from_vn` |
+| `_interpolate_contravariant_correction_from_edges_..._half_levels` | `icon_nh.w_concorr_cells` |
+| `_compute_perturbed_quantities_and_interpolation` | `icon_nh.predictor_perturbations` |
+| `_compute_hydrostatic_correction_term` | `icon_nh.hydrostatic_correction` |
+| `_compute_horizontal_advection_of_rho_and_theta` (Miura) | `icon_nh.miura_rho_theta_e` |
+| `_compute_horizontal_pressure_gradient` (igradp 3) | `icon_nh.pressure_gradient` |
+| `_vertically_implicit_solver_at_{predictor,corrector}_step`, `tridiagonal.py` | `icon_nh.implicit_solve`, `_thomas` |
+| `_compute_interpolation_and_nonhydro_buoy` | `icon_nh.corrector_interpolation` |
+| `_apply_divergence_damping_and_update_vn` (combined 24, 3-D) | `solve_nonhydro_substep` |
+| `diffusion.py` + stencils (hdiff_order 5) | `icon_nh.apply_diffusion` |
+| `driver._update_time_levels_for_velocity_tendencies` | `icon_nh_step` carry |
+| `interpolation_fields.py`, `rbf_interpolation.py`, geometry | `icon_grid.build_icon_grid` |
+| `metric_fields.py`, `compute_weight_factors.py`, `reference_atmosphere.py`, `compute_zdiff_gradp.py`, `compute_diffusion_metrics.py`, `grid/vertical.py` | `icon_nh_metrics` |
+| `initial_condition/analytical/{utils,jablonowski_williamson}.py` | `icon_nh_ic` |
+
+Stencil-level checks: explicit ICON coefficient arrays (`geofac_grdiv`,
+`geofac_n2s`, `geofac_grg`) equal the operator compositions they encode to
+1e-13; Miura at width 0 equals a literal transcription of the icon4py stencil
+to 1e-14 (`tests/atmosphere/nonhydrostatic/unit/`).  No executable icon4py
+oracle was run (see the report's oracle proposal).
+
+## KNOWN DIFFERENCES
+
+* Mesh: SCVT (Lloyd) icosahedral bisection dual, not a spring-optimised ICON
+  grid file; coefficients are therefore not bit-comparable with ICON runs.
+* Constants: R_d = 287.05 (ICON 287.04), g = 9.80616 (ICON 9.80665).
+* `c_intp` rows sum to 1 − O(h²) (planar kite areas over spherical dual area),
+  as in ICON.
+* RULE 5 smooth defaults: Miura upwind side (gap at exact ties vn = 0 recorded
+  in the test: 0.014 kg m⁻³ / 1.23 K on the fixture; the flux rho_e·vn is
+  unaffected), CFL clip / extra diffusion, Smagorinsky limiter, cold-pool gates.
+  Width 0 is the reference switch.
+* Not ported: physics coupling, IAU, limited area / nesting / nudging, vertical
+  nesting, deep atmosphere, adaptive ndyn_substeps (CFL watch mode), the extra
+  initial diffusion call of real-data runs, tracer transport (prep-adv fluxes
+  are returned by `step_with_fluxes`), multi-device.
+* Driver branch: flat ground and ICON `sleve_nml` defaults (top 23.5 km) with
+  the run's level count; the state is ICON's, not the MPAS `Field` state, so
+  the coupled driver loop does not run it yet.
+
+## Gate entries (to apply when PR #2750 lands)
+
+`tests/dycore_gate/registry.py`:
+
+```python
+    _G + "icon_nh.ICONNonhydrostaticModel":
+        Entry(GATED, {"": ("nh_icon",)}, "icon", no_matrix=None),
+    # supported-table row
+    ("nonhydrostatic", "icon", "mpas"): (_G + "icon_nh.ICONNonhydrostaticModel", ""),
+```
+
+`tests/dycore_gate/budgets.json` (`kind: "target"`; deck = probe constants):
+
+```json
+"nh_icon": {
+  "kind": "target",
+  "mass_rel_max": 1e-12,
+  "energy_rel_max": 1.8e-06,
+  "energy_diagnostic": "exact",
+  "source_sink": "ICON-NH is not energy-conserving by design: measured max |dE/E| over 12 x 900 s (icon3L20, JW + 2 km mountain) 1.38e-6 with diffusion (Smagorinsky + 4th order, dissipative), 2.9e-7 without diffusion, 8.1e-7 without diffusion and divergence damping (off-centred implicit solve, Exner extrapolation, Miura upwinding, non-conservative vector-invariant momentum form). Exceeds the 1e-8 target: explained, not forced."
+}
+```
