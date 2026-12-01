@@ -290,3 +290,18 @@ def test_active_fixers_sees_mappings_and_namespaces():
     assert active_fixers(SimpleNamespace(cfg={"energy_fixer": 1})) == [
         "cfg.energy_fixer"]
     assert active_fixers(SimpleNamespace(cfg={"fix_mass": False})) == []
+
+
+def test_integrate_flags_a_float_to_int_prognostic():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class Demotes:
+        def step(self, s, dt):
+            return (s[0] * 1.0000001, jnp.round(s[1] + 1).astype(jnp.int64))
+    r = integrate("toy", model=Demotes(), variant="",
+                  state=(jnp.ones(2, jnp.float64), jnp.ones(2, jnp.float64)),
+                  evolving=lambda s: (s[0],),
+                  diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=2, dt=1.0)
+    assert math.isnan(r.mass_rel_max)

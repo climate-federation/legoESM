@@ -16,3 +16,4 @@
 /scripts/matrix/validate_matrix_report.py     @gentine
 /tests/test_cases/                            @gentine
 /scripts/matrix/_gate_matrix_shim.py          @gentine
+/tests/atmosphere/shallow_water/test_cases/      @gentine

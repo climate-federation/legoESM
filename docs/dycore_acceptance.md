@@ -5,7 +5,7 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
 
 | tier | what | where | when |
 |---|---|---|---|
-| 1 | registry exhaustiveness, fp64 conservation probes vs budgets, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~6 min) |
+| 1 | registry exhaustiveness, fp64 conservation probes vs budgets, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
 | 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only docs prose/images changed |
 | 3 | protection | `.github/CODEOWNERS` | always |
 
@@ -237,3 +237,16 @@ the classifier fails, or if tier 2 was needed and any grid did not succeed.
   launcher's `JAX_ENABLE_X64=1` and the snapshot dtypes.
 - Initial-condition fingerprints are global integrals and field mean/std;
   a spatial permutation that preserves them is not detected.
+- Open review findings (codex round 8, not yet fixed):
+  - Some probes check only part of the prognostic set for liveness: the
+    ocean probes omit salinity, and the FV3 PE/NH probes check only `u`.
+  - The fixer scan cannot inspect plain config classes, NumPy-bool switches,
+    or switches passed through adapter default arguments. Cores have no
+    explicit fixer declaration.
+  - Some variant labels are written by the probe instead of being read from
+    the stepped config (for example `semi_implicit` on `nh_spectral`).
+  - A new matrix case can be frozen without any snapshot evolution coverage
+    (a CSV-only or one-frame output).
+  - Non-finite values are compared by count, not by location.
+  - Tier 1 rejects a trajectory that legitimately returns exactly to its
+    initial state.

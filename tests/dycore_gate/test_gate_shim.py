@@ -101,3 +101,23 @@ def test_real_packages_discover_every_gated_class():
     gated = {k for k, e in REGISTRY.items()
              if e.status == GATED and k not in shim.FUNCTION_CORES}
     assert gated <= found, sorted(gated - found)
+
+
+def test_alias_binding_records_the_canonical_class(tmp_path, monkeypatch):
+    pkg = tmp_path / "gate_alias_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text("class ZCore:\n    def step(self, s, dt):\n"
+                              "        return s\nAlias = ZCore\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    found = shim.all_step_classes(("gate_alias_pkg",))
+    assert found == {"gate_alias_pkg.m.ZCore"}
+    shim.STEPPED.clear()
+    shim.instrument(sorted(found))
+    from gate_alias_pkg.m import Alias, ZCore
+    Alias().step(0, 1.0)
+    ZCore().step(0, 1.0)
+    assert dict(shim.STEPPED) == {"gate_alias_pkg.m.ZCore|": 2}
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_alias_pkg.m", None)
+    sys.modules.pop("gate_alias_pkg", None)

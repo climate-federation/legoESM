@@ -262,6 +262,14 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     m_max = e_max = 0.0
     m_rel = e_rel = 0.0
     bad_state = False
+    def _schema(st):
+        return {jax.tree_util.keystr(p): (np.shape(x), getattr(x, "dtype", None))
+                for p, x in jax.tree_util.tree_leaves_with_path(st)}
+    # reference = the schema after the FIRST step (a lane may normalise its
+    # carry once, e.g. the km=1 duo SW stepper drops the unused `w`); every
+    # leaf it shares with the initial state must keep its shape and dtype
+    schema_ref = None
+    schema0 = _schema(state)
     t0 = time.time()
     steps_changed = 0
     for _ in range(n_steps):
@@ -270,7 +278,14 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         if all(_differs(x, y) for x, y in
                zip(evolving(prev), evolving(state), strict=True)):
             steps_changed += 1
-        bad_state = bad_state or not _state_ok(state)     # latched
+        # latched: non-finite, non-fp64, or any leaf whose dtype/shape
+        # changed (e.g. a float prognostic replaced by an int array)
+        sch = _schema(state)
+        if schema_ref is None:
+            schema_ref = sch
+            bad_state = bad_state or any(
+                schema0[k] != v for k, v in sch.items() if k in schema0)
+        bad_state = bad_state or not _state_ok(state) or sch != schema_ref
         m_d, e_d = diags(state)
         m_rel = rel_drift(m0, _components(m_d)[0])
         e_rel = 0.0

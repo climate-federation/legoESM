@@ -54,7 +54,13 @@ jobs:
           JAX_PLATFORMS: "cpu"
           # the ratchet test compares budgets/manifest against this commit
           DYCORE_GATE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: python -m pytest tests/dycore_gate/ --timeout=1800 --tb=short -q
+        # two processes: one session holding every probe AND factory build
+        # peaks at ~6.5 GB (2026-12-01); split, each stays well below
+        run: |
+          python -m pytest tests/dycore_gate/ --timeout=1800 --tb=short -q \
+            --ignore=tests/dycore_gate/test_factory_products.py
+          python -m pytest tests/dycore_gate/test_factory_products.py \
+            --timeout=1800 --tb=short -q
 
   classify:
     name: dycore-gate tier-2 path classifier

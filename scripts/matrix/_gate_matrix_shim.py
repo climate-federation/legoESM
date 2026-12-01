@@ -99,10 +99,12 @@ def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
                 pkg.__path__, root + ".", onerror=_fail)):
             name = root if info is None else info.name
             mod = importlib.import_module(name)   # failure is fatal
-            for attr, obj in vars(mod).items():
+            for obj in vars(mod).values():
+                # canonical key from the class itself: an alias binding
+                # (``Alias = Core``) resolves to the same, single key
                 if inspect.isclass(obj) and obj.__module__ == name and \
                         callable(getattr(obj, "step", None)):
-                    found.add(f"{name}.{attr}")
+                    found.add(f"{obj.__module__}.{obj.__qualname__}")
     return found
 
 
