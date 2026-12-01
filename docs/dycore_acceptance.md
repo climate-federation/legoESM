@@ -361,6 +361,24 @@ at most):
 - Dynamic dispatch through registries, `getattr` strings, or `eval`/`exec`
   is not followed.
 - The target-deck family is read from the probe name.
+- **Stage-object `self.config` aliasing** (round 26, open). When the walk
+  reaches a method through a captured stage object, a call passing
+  `config=self.config` is skipped as if it were the model's own config,
+  which the probe already scans. That stage's class-level config is then
+  neither scanned nor fingerprinted.
+  - Proposed fix: skip only the exact config object that `integrate`
+    scans and fingerprints (the root model's config, or the explicit
+    function-core config), not each receiver's `config`.
+  - Rationale: a digest-fidelity refinement beyond the tier-1
+    honest-mistake floor.
+- **Pre/post binding missing from cached-setting digest keys** (round 26,
+  open). Scalar settings cached on receivers are keyed by class and
+  attribute name, then sorted. Swapping two instances' settings (pre=3,
+  post=5 to pre=5, post=3) therefore keeps the digest.
+  - Proposed fix: key each cached setting by its binding path from the
+    step (e.g. `step_fn.pre.remap_order`), not by class name.
+  - Rationale: a digest-fidelity refinement beyond the tier-1
+    honest-mistake floor.
 
 **Residuals** (need a full matrix run, repository settings, or new model
 diagnostics; see "Known debt"):
