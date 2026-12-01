@@ -380,7 +380,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
 Measured with the #2750 harness (`integrate` from the branch), legoESM
 default:
 - solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
-- variant: `T30L8 cfg=0c5df5ce74` (the digest moves with any code change)
+- variant: `T30L8 cfg=7db0ab6f33` (measured at 074f1e6f42+; the digest moves with any code change)
 - mass_rel_max 1.181e-9, energy_rel_max 6.786e-10
 - liveness true, fixer scan clean
 - mass0 5.267026605959354e18, energy0 1.3279854979770653e24
