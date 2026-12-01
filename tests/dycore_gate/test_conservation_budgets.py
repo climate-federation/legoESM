@@ -408,3 +408,112 @@ def test_integrate_allows_a_driven_field_to_start_on_step_two():
                   evolving=lambda s: (s[0], s[1]),
                   diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=4, dt=1.0)
     assert r.state_changed is True
+
+
+def test_integrate_scans_the_stepping_callables_defaults():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class DefaultFixer:
+        config = {"scheme": "toy"}
+
+        def step(self, s, dt, fix_mass=True):
+            return s * 2.0
+    with pytest.raises(RuntimeError, match="step default fix_mass"):
+        integrate("toy", model=DefaultFixer(), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+    def fn_step(s, dt, anchor_mass_to_initial=True):
+        return s * 2.0
+    with pytest.raises(RuntimeError, match="step default"):
+        integrate("toy", step_fn=fn_step, solver="legoesm.x.fn",
+                  config={"scheme": "toy"}, variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+
+def test_config_digest_sees_repr_hidden_fields():
+    import dataclasses
+
+    from scripts.matrix.conservation_probes import config_digest
+
+    @dataclasses.dataclass
+    class Cfg:
+        order: int = 3
+        semi_implicit: bool = dataclasses.field(default=True, repr=False)
+    assert repr(Cfg()) == repr(Cfg(semi_implicit=False))
+    assert config_digest(Cfg()) != config_digest(Cfg(semi_implicit=False))
+
+
+def test_integrate_latches_a_python_scalar_nan():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class ScalarNaN:
+        config = {"scheme": "toy"}
+        n = 0
+
+        def step(self, s, dt):
+            self.n += 1
+            return (s[0] * 1.001, float("nan") if self.n == 1 else 1.0)
+    r = integrate("toy", model=ScalarNaN(), variant="",
+                  state=(jnp.ones(2, jnp.float64), 1.0),
+                  evolving=lambda s: (s[0],),
+                  diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=3, dt=1.0)
+    assert math.isnan(r.mass_rel_max)
+
+
+def test_budget_policy_needs_two_steps():
+    t = {k: dict(v) for k, v in BUDGETS.items()}
+    t["pe_latlon"] = {**t["pe_latlon"],
+                      "deck": {**t["pe_latlon"]["deck"], "n_steps": 1}}
+    errs = check_budget_table(t, FROZEN_LEGACY, set(t))
+    assert any("n_steps >= 2" in e for e in errs)
+
+
+def test_integrate_sees_fixers_in_lists_wrappers_and_delegated_cores():
+    import functools
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def run(**kw):
+        return integrate("toy", variant="", state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                         dt=1.0, **kw)
+
+    class ListCfg(_Toy):
+        config = {"schemes": [{"fix_mass": True}]}
+    with pytest.raises(RuntimeError, match="schemes.0.fix_mass"):
+        run(model=ListCfg([2.0, 2.0]))
+
+    def core(s, dt, energy_fixer=True):            # delegated core default
+        return s * 2.0
+
+    def delegating(s, dt):
+        return core(s, dt)
+    with pytest.raises(RuntimeError, match="energy_fixer"):
+        run(step_fn=delegating, solver="legoesm.x.fn", config={"k": 1})
+
+    def inner(s, dt):
+        return s * 2.0
+
+    @functools.wraps(inner)
+    def wrapper(s, dt, fix_mass=True):             # wrapper's own default
+        return inner(s, dt)
+    with pytest.raises(RuntimeError, match="fix_mass"):
+        run(step_fn=wrapper, solver="legoesm.x.fn", config={"k": 1})
+
+
+def test_config_digest_preserves_key_types_and_refuses_object_arrays():
+    import numpy as np
+
+    from scripts.matrix.conservation_probes import config_digest
+    assert config_digest({1: "x"}) != config_digest({"1": "x"})
+    with pytest.raises(ValueError, match="object-dtype"):
+        config_digest({"a": np.array([object()], dtype=object)})

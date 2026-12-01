@@ -88,7 +88,15 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0      # fail-closed
           fi
           echo "$files"
-          run=$(printf '%s\n' "$files" | python -m scripts.matrix.dycore_gate --classify) || run=true
+          # classify with the BASE revision's classifier, never the
+          # candidate's: a PR cannot weaken the rule that decides whether
+          # its own tier 2 runs.  No classifier on the base -> run.
+          if ! git show "$base:scripts/matrix/dycore_gate.py" \
+                > "$RUNNER_TEMP/base_dycore_gate.py" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          run=$(printf '%s\n' "$files" | \
+                python -I "$RUNNER_TEMP/base_dycore_gate.py" --classify) || run=true
           [ "$run" = "false" ] || run=true
           echo "run=$run" >> "$GITHUB_OUTPUT"
 

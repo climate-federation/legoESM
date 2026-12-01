@@ -6,7 +6,6 @@ with synthetic inputs (no monkeypatching of the model code).
 from __future__ import annotations
 
 import importlib
-import inspect
 import math
 import pkgutil
 
@@ -33,11 +32,14 @@ def discover_dycores(roots) -> set[str]:
             pkg.__path__, root + ".", onerror=_fail)]
         for mod_name in names:
             mod = importlib.import_module(mod_name)
-            for name, obj in vars(mod).items():
-                if (inspect.isclass(obj) and not name.startswith("_")
-                        and obj.__module__ == mod_name
-                        and callable(getattr(obj, "step", None))):
-                    found.add(f"{mod_name}.{name}")
+            from scripts.matrix._gate_matrix_shim import module_classes
+            for obj in module_classes(mod):
+                # canonical key from the class itself (an alias binding
+                # ``Alias = Core`` does not demand a second entry); nested
+                # classes (``Outer.Core``) included; private names skipped
+                if not obj.__qualname__.split(".")[-1].startswith("_") and \
+                        callable(getattr(obj, "step", None)):
+                    found.add(f"{obj.__module__}.{obj.__qualname__}")
     return found
 
 
@@ -186,10 +188,12 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
                         f"{ENERGY_DIAGNOSTICS}")
         deck = b.get("deck")
         if not (isinstance(deck, dict) and type(deck.get("n_steps")) is int
-                and deck["n_steps"] >= 1
+                and deck["n_steps"] >= 2
                 and isinstance(deck.get("dt"), (int, float))
                 and math.isfinite(deck["dt"]) and deck["dt"] > 0):
-            errs.append(f"{name}: budget needs deck {{n_steps >= 1, dt > 0}}")
+            errs.append(f"{name}: budget needs deck {{n_steps >= 2, dt > 0}} "
+                        f"(a 1-step run never reaches the all-fields "
+                        f"liveness check)")
         for q in ("mass", "energy"):
             v = b.get(f"{q}_rel_max")
             if q == "energy" and b.get("energy_diagnostic") == "none" \

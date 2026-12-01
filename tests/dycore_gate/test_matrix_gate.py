@@ -71,7 +71,10 @@ def test_manifest_pass_cases_are_fully_specified():
             if "allowed_skip" in case:
                 continue
             assert case.get("artifacts"), (grid, key)
-            assert "snapshot_checks" in case, (grid, key)
+            # the builder's evolution requirement, enforced on the committed
+            # entry itself (a hand-written CSV-only case cannot bypass it)
+            assert any(v.get("evolves") for v in
+                       case.get("snapshot_checks", {}).values()), (grid, key)
             cons = case.get("conservation")
             assert (cons is None) != ("no_conservation" not in case), (grid, key)
             if cons is not None:
@@ -531,7 +534,7 @@ def test_cli_exit_code(baseline, tmp_path):
                   "--manifest", str(mpath)])
     assert rc == 1
     _write(tmp_path / "ok", BASE, SERIES)
-    # the CLI checks artifacts; the synthetic baseline recorded only the CSVs
+    # the CLI checks artifacts against the synthetic baseline's own schema
     assert dg.main(["--grid", GRID, "--validate-only", str(tmp_path / "ok"),
                     "--manifest", str(mpath)]) == 0
 

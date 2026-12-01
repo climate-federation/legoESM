@@ -45,7 +45,7 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact
     return to the initial state is allowed.
-  - The budget's `deck` freezes the step count, the time step, and the
+  - The budget's `deck` freezes the step count (at least 2), the time step, and the
     initial mass and energy integrals, which fingerprint the grid and the
     initial condition.
   - The stepped core must expose its config: the model's `config`, or for
@@ -53,8 +53,9 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     config must show no conservation fixer switched on. The scan covers
     NamedTuples, dataclasses, dicts, namespaces, plain objects, NumPy
     bool/int switches and function default arguments.
-  - The variant ends with `cfg=<digest>`, a digest of the stepped config's
-    repr. Flipping any scheme switch under an unchanged probe label makes a
+  - The variant ends with `cfg=<digest>`, a digest of a field-complete
+    canonical serialization of the stepped config. Fields hidden from
+    `repr` are included, and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
@@ -110,8 +111,9 @@ The gate fails on any of these:
   manifest, or that has no frozen identity;
 - a GATED variant of this grid that no PASS case stepped;
 - an artifact schema change:
-  - a lost or unexpected array, a lost column, or an unexpected
-    data-bearing file;
+  - a lost or unexpected array, or a lost column. The gate's scope is the
+    four per-case files the matrix writes: both snapshot npz files, the
+    mean CSV and the conservation CSV. Other files are outside its contract;
   - a changed shape, dtype or row count, or ragged rows;
   - a non-finite value at a location (array mask or CSV row) where the
     baseline was finite;
@@ -198,7 +200,8 @@ On `main`:
 
 Make `dycore-gate-matrix-verdict` the required tier-2 check, not the
 per-grid jobs: GitHub counts a skipped job as passing. The verdict fails if
-the classifier fails, or if tier 2 was needed and any grid did not succeed.
+the classifier fails, or if tier 2 was needed and any grid did not succeed. The classifier that decides whether a PR's tier 2 runs is the BASE
+revision's, never the candidate's, so a PR cannot weaken that rule for itself.
 
 ## Known debt (open)
 

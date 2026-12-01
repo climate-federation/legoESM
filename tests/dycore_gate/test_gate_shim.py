@@ -121,3 +121,88 @@ def test_alias_binding_records_the_canonical_class(tmp_path, monkeypatch):
     shim.STEPPED.clear()
     sys.modules.pop("gate_alias_pkg.m", None)
     sys.modules.pop("gate_alias_pkg", None)
+
+
+def test_nested_alias_class_is_wrapped_through_its_object(tmp_path,
+                                                         monkeypatch):
+    """A nested class exposed only through a module alias is discovered as
+    `mod.Outer.Core`; it must be wrapped via the class object (the dotted
+    path `mod.Outer` is not importable)."""
+    pkg = tmp_path / "gate_nested_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Outer:\n    class Core:\n        def step(self, s, dt):\n"
+        "            return s\nCore = Outer.Core\ndel Outer\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    found = shim.all_step_classes(("gate_nested_pkg",))
+    assert found == {"gate_nested_pkg.m.Outer.Core"}
+    shim.STEPPED.clear()
+    shim.instrument(sorted(found))
+    from gate_nested_pkg.m import Core
+    Core().step(0, 1.0)
+    assert dict(shim.STEPPED) == {"gate_nested_pkg.m.Outer.Core|": 1}
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_nested_pkg.m", None)
+    sys.modules.pop("gate_nested_pkg", None)
+
+
+def test_unresolvable_key_is_an_error():
+    import pytest
+    with pytest.raises(RuntimeError, match="cannot instrument"):
+        shim.instrument(["legoesm.nowhere.Missing"])
+    shim.instrument(["legoesm.nowhere.Missing"],
+                    missing_ok={"legoesm.nowhere.Missing"})
+
+
+def test_nested_class_without_alias_is_discovered(tmp_path, monkeypatch):
+    pkg = tmp_path / "gate_nested2_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Outer:\n    class Core:\n        def step(self, s, dt):\n"
+        "            return s\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert shim.all_step_classes(("gate_nested2_pkg",)) == {
+        "gate_nested2_pkg.m.Outer.Core"}
+    from tests.dycore_gate.checks import discover_dycores
+    assert discover_dycores(("gate_nested2_pkg",)) == {
+        "gate_nested2_pkg.m.Outer.Core"}
+    sys.modules.pop("gate_nested2_pkg.m", None)
+    sys.modules.pop("gate_nested2_pkg", None)
+
+
+def test_retired_base_reached_through_super_is_recorded(tmp_path,
+                                                        monkeypatch):
+    """A registered subclass delegating to a RETIRED base's step via super()
+    records the retired implementation, and the validator rejects it."""
+    pkg = tmp_path / "gate_super_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class OldCore:\n    def step(self, s, dt):\n        return s\n"
+        "class NewCore(OldCore):\n    def step(self, s, dt):\n"
+        "        return super().step(s, dt)\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shim.STEPPED.clear()
+    found = shim.all_step_classes(("gate_super_pkg",))
+    shim.instrument(sorted(found), always_record={"gate_super_pkg.m.OldCore"})
+    from gate_super_pkg.m import NewCore
+    NewCore().step(0, 1.0)
+    assert dict(shim.STEPPED) == {"gate_super_pkg.m.NewCore|": 1,
+                                  "gate_super_pkg.m.OldCore|": 1}
+    from scripts.matrix import dycore_gate as dg
+    from tests.dycore_gate.registry import RETIRED, Entry
+    reg = {"gate_super_pkg.m.NewCore": Entry("GATED", {"": ("x",)}, "latlon"),
+           "gate_super_pkg.m.OldCore": Entry(RETIRED, reason="r")}
+    rec = {"test": "williamson2", "grid": "latlon",
+           "equation_set": "shallow_water", "resolution": "x",
+           "vertical_coord": "none", "status": "PASS",
+           "solvers": sorted(shim.STEPPED),
+           "solver_steps": dict(shim.STEPPED)}
+    errs = dg.identity_failures([rec], "latlon", reg)
+    assert any("RETIRED atmosphere solver gate_super_pkg.m.OldCore" in e
+               for e in errs), errs
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_super_pkg.m", None)
+    sys.modules.pop("gate_super_pkg", None)

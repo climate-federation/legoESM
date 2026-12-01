@@ -131,6 +131,10 @@ def read_conservation(csv_path: Path) -> dict | None:
 #: per-case artifacts whose schema the manifest records from the baseline
 ARTIFACTS = ("snapshots_latlon.npz", "snapshots_native.npz",
              "mean_timeseries.csv", "conservation_timeseries.csv")
+#: SCOPE: the gate validates exactly these four per-case files (the ones
+#: every matrix runner writes through the shared output path).  Other files
+#: a runner may add (plots, matched_timeseries.csv, namelists) are outside
+#: the gate's contract and are neither required nor checked.
 
 
 def _array_schema(a) -> list:
@@ -289,8 +293,8 @@ def snapshot_checks(cdir: Path) -> dict:
                                          float(np.nanstd(first))]
                 # frame-to-frame change pattern: the RMS change over paired
                 # finite cells must exceed EVOLUTION_ULPS storage-dtype ulps
-                # of the field scale (a repeated frame, a one-ULP change or
-                # one changed cell is "no change")
+                # of the field scale (a repeated frame or a one-ULP change
+                # is "no change"; a large change, even in one cell, counts)
                 pattern = [_frame_changed(a[i - 1], a[i])
                            for i in range(1, n_t)]
                 if any(pattern):

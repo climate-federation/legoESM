@@ -42,17 +42,29 @@ def _variant(obj) -> str:
     return ""
 
 
-def instrument(keys) -> list[str]:
+#: canonical key -> class object, filled by ``all_step_classes`` (a nested
+#: or alias-exposed class is wrapped through its OBJECT, never re-imported
+#: by dotted path)
+CLASS_OBJECTS: dict = {}
+
+
+def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
     """Wrap ``step`` of every class key (and the function cores); returns
-    the keys instrumented."""
+    the keys instrumented.  A key that cannot be resolved is an error,
+    except for ``missing_ok`` keys (deleted RETIRED solvers)."""
     done = []
     for key in keys:
-        mod_name, name = key.rsplit(".", 1)
-        try:
-            obj = getattr(importlib.import_module(mod_name), name)
-        except (ImportError, AttributeError):
-            continue    # a deleted (retired) solver; the registry tests
-            #             fail for a missing GATED one
+        if key in CLASS_OBJECTS:
+            obj = CLASS_OBJECTS[key]
+            mod_name, name = key.rsplit(".", 1)
+        else:
+            mod_name, name = key.rsplit(".", 1)
+            try:
+                obj = getattr(importlib.import_module(mod_name), name)
+            except (ImportError, AttributeError):
+                if key in missing_ok:
+                    continue
+                raise RuntimeError(f"shim cannot instrument {key}")
         if key in FUNCTION_CORES:
             orig_fn = obj
 
@@ -75,14 +87,34 @@ def instrument(keys) -> list[str]:
                 orig_step = obj.step
 
             @functools.wraps(orig_step)
-            def step_wrapper(self, *a, _k=key, _s=orig_step, **kw):
-                if type(self).__module__ + "." + type(self).__qualname__ == _k:
+            def step_wrapper(self, *a, _k=key, _s=orig_step,
+                             _always=key in always_record, **kw):
+                # a core is recorded when it is the receiver's own class;
+                # an ALWAYS-recorded (retired) implementation is recorded on
+                # every entry, e.g. reached through super() from a subclass
+                if _always or \
+                        type(self).__module__ + "." + type(self).__qualname__ == _k:
                     STEPPED[f"{_k}|{_variant(self)}"] += 1
                 return _s(self, *a, **kw)
             step_wrapper._gate_wrapped = True
             obj.step = step_wrapper
         done.append(key)
     return done
+
+
+def module_classes(mod) -> list:
+    """Every class DEFINED in ``mod``: module-level bindings and, recursively,
+    classes nested in those classes' namespaces (``Outer.Core``)."""
+    out, stack, seen = [], list(vars(mod).values()), set()
+    while stack:
+        obj = stack.pop()
+        if not inspect.isclass(obj) or id(obj) in seen or \
+                obj.__module__ != mod.__name__:
+            continue
+        seen.add(id(obj))
+        out.append(obj)
+        stack.extend(vars(obj).values())
+    return out
 
 
 def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
@@ -99,12 +131,13 @@ def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
                 pkg.__path__, root + ".", onerror=_fail)):
             name = root if info is None else info.name
             mod = importlib.import_module(name)   # failure is fatal
-            for obj in vars(mod).values():
+            for obj in module_classes(mod):
                 # canonical key from the class itself: an alias binding
                 # (``Alias = Core``) resolves to the same, single key
-                if inspect.isclass(obj) and obj.__module__ == name and \
-                        callable(getattr(obj, "step", None)):
-                    found.add(f"{obj.__module__}.{obj.__qualname__}")
+                if callable(getattr(obj, "step", None)):
+                    key = f"{obj.__module__}.{obj.__qualname__}"
+                    found.add(key)
+                    CLASS_OBJECTS[key] = obj
     return found
 
 
@@ -114,7 +147,10 @@ def main(argv=None) -> None:
     # instrument BEFORE the matrix module (and its adapters) import anything,
     # so no early `from ... import <core>` binding can bypass a wrapper
     instrument(list(FUNCTION_CORES))      # before discovery imports anything
-    instrument(sorted(set(REGISTRY) | all_step_classes()))
+    retired = {k for k, e in REGISTRY.items()
+               if e.status == "RETIRED_ATMOSPHERE"}
+    instrument(sorted(set(REGISTRY) | all_step_classes()), missing_ok=retired,
+               always_record=retired)
     import scripts.matrix.run_atmosphere_test_matrix as matrix
     orig_record = matrix.record
 

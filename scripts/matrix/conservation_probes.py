@@ -166,8 +166,11 @@ def _differs(a, b) -> bool:
 
 
 def _state_ok(state) -> bool:
-    """Every inexact leaf finite and at fp64 / complex128."""
+    """Every inexact leaf finite and at fp64 / complex128 (Python float /
+    complex scalar leaves must be finite too)."""
     for x in jax.tree_util.tree_leaves(state):
+        if isinstance(x, (float, complex)) and not np.isfinite(x):
+            return False
         if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact):
             if x.dtype not in (jnp.float64, jnp.complex128):
                 return False
@@ -188,17 +191,29 @@ def _is_switch_on(v) -> bool:
     return False
 
 
+#: depth bound of the fixer scan; a STRICT scan (the stepped config) that
+#: cannot reach every value within it fails closed
+FIXER_SCAN_DEPTH = 8
+
+
 def active_fixers(config, prefix: str = "", _depth: int = 0,
-                  _seen=None) -> list[str]:
+                  _seen=None, strict: bool = False) -> list[str]:
     """Names of every truthy fixer-like field (``fix_*``, ``*fixer*``,
-    ``anchor_*``) in a (nested) config: NamedTuple, dataclass, dict,
-    SimpleNamespace, any plain object with a ``__dict__``, and the default
-    arguments of a function (Python or NumPy bool/int switches)."""
+    ``anchor_*``) in a (nested) config: NamedTuple, dataclass, dict, list /
+    tuple, SimpleNamespace, any plain object with a ``__dict__``, and a
+    function's own default arguments (no ``__wrapped__`` following) and
+    closure values (Python or NumPy bool/int switches).  ``strict``: raise
+    instead of stopping at the depth bound."""
     import dataclasses
     _seen = set() if _seen is None else _seen
-    if _depth > 4 or id(config) in _seen or config is None or \
+    if config is None or id(config) in _seen or \
             isinstance(config, (str, bytes, float, int, np.ndarray, jax.Array,
                                 type)) or inspect.ismodule(config):
+        return []
+    if _depth > FIXER_SCAN_DEPTH:
+        if strict:
+            raise ValueError(f"fixer scan cannot reach {prefix!r} (deeper "
+                             f"than {FIXER_SCAN_DEPTH})")
         return []
     _seen.add(id(config))
     if hasattr(config, "_asdict"):
@@ -208,10 +223,13 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
                  for f in dataclasses.fields(config))
     elif isinstance(config, dict):
         items = config.items()
+    elif isinstance(config, (list, tuple)):
+        items = ((str(i), v) for i, v in enumerate(config))
     elif inspect.isfunction(config):
-        sig = inspect.signature(config)
-        items = ((k, p.default) for k, p in sig.parameters.items()
-                 if p.default is not inspect.Parameter.empty)
+        sig = inspect.signature(config, follow_wrapped=False)
+        items = [(k, p.default) for k, p in sig.parameters.items()
+                 if p.default is not inspect.Parameter.empty]
+        items += list(inspect.getclosurevars(config).nonlocals.items())
     elif hasattr(config, "__dict__") and not callable(config):
         items = vars(config).items()
     else:
@@ -222,19 +240,65 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
         if _is_switch_on(v) and _FIXER_FIELD.search(k):
             out.append(prefix + k)
         elif not _is_switch_on(v):
-            out += active_fixers(v, prefix + k + ".", _depth + 1, _seen)
+            out += active_fixers(v, prefix + k + ".", _depth + 1, _seen,
+                                 strict)
     return out
 
 
-def config_digest(config) -> str:
-    """Short digest of a config's repr: the stepped scheme's identity (any
-    scheme-defining field change changes it).  A repr carrying an object
-    address is not deterministic and is refused."""
+def _wrapper_chain(fn) -> list:
+    """``fn`` and every function it wraps (``__wrapped__``), outermost first."""
+    chain = []
+    while fn is not None and fn not in chain:
+        chain.append(fn)
+        fn = getattr(fn, "__wrapped__", None)
+    return chain
+
+
+def _canonical(obj, _depth: int = 0):
+    """A repr-independent, field-complete serialisation of a config: every
+    NamedTuple / dataclass field (``repr=False`` included), dict items,
+    namespace / plain-object attributes, array shape+dtype+bytes digest;
+    an object whose identity cannot be established is refused."""
+    import dataclasses
     import hashlib
-    text = repr(config)
-    if re.search(r" at 0x[0-9a-f]+", text):
-        raise ValueError("config repr is not deterministic (object address)")
-    return hashlib.sha256(text.encode()).hexdigest()[:10]
+    if _depth > 8:
+        raise ValueError("config too deep to fingerprint")
+    if obj is None or isinstance(obj, (bool, int, float, complex, str,
+                                       np.bool_, np.integer, np.floating)):
+        return repr(obj)
+    if isinstance(obj, (np.ndarray, jax.Array)):
+        a = np.asarray(obj)
+        if a.dtype.kind == "O":
+            raise ValueError("object-dtype array in a config: no stable "
+                             "fingerprint")
+        return ("array", a.shape, a.dtype.str,
+                hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest())
+    if isinstance(obj, (list, tuple)) and not hasattr(obj, "_asdict"):
+        return (type(obj).__name__, [_canonical(v, _depth + 1) for v in obj])
+    if hasattr(obj, "_asdict"):
+        items = obj._asdict().items()
+    elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        items = ((f.name, getattr(obj, f.name))
+                 for f in dataclasses.fields(obj))
+    elif isinstance(obj, dict):
+        items = obj.items()
+    elif inspect.isfunction(obj) or inspect.isclass(obj):
+        return ("callable", f"{obj.__module__}.{obj.__qualname__}")
+    elif hasattr(obj, "__dict__") and not callable(obj):
+        items = vars(obj).items()
+    else:
+        raise ValueError(f"cannot fingerprint config value of type "
+                         f"{type(obj).__name__}")
+    return (type(obj).__qualname__,
+            sorted((repr(k), _canonical(v, _depth + 1)) for k, v in items))
+
+
+def config_digest(config) -> str:
+    """Digest of the stepped config's canonical serialisation: the stepped
+    scheme's identity (any field change -- repr-hidden ones included --
+    changes it)."""
+    import hashlib
+    return hashlib.sha256(repr(_canonical(config)).encode()).hexdigest()[:10]
 
 
 def integrate(name: str, *, variant: str, state, diags: Callable,
@@ -265,10 +329,12 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         solver = solver_id(model)
         step = type(model).step.__get__(model)
         step_config = getattr(model, "config", None)
+        step_callable = type(model).step
 
     elif step_fn is not None and solver is not None:
         step = step_fn
         step_config = config
+        step_callable = step_fn
         # the configs a function core closes over must show no fixer
         cv = inspect.getclosurevars(step_fn)
         for v in list(cv.nonlocals.values()):
@@ -284,7 +350,11 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     if step_config is None:
         raise ValueError(f"{name}: the stepped core exposes no config; the "
                          f"gate cannot attest its scheme or fixers")
-    on = active_fixers(step_config)
+    # the stepped config (strict: fail closed) AND every layer of the callable
+    # that actually steps (its own defaults and closure values)
+    on = active_fixers(step_config, strict=True)
+    for layer in _wrapper_chain(step_callable):
+        on += [f"step default {k}" for k in active_fixers(layer)]
     if on:
         raise RuntimeError(f"{name}: conservation fixers ON in the stepped "
                            f"config: {on}")
@@ -678,8 +748,8 @@ def _fp64_policy():
 def _ocean_diags(state, z, area):
     """Total volume (mass) and, SEPARATELY, the heat (sum T h A) and salt
     (sum S h A) contents (the "energy" components: drift is the max of the
-    two, so heat and salt errors cannot cancel).  Rest-state ocean probes
-    measure only the dynamics' at-rest conservation; KE/PE are not tracked."""
+    two, so heat and salt errors cannot cancel).  KE/PE are not tracked:
+    this is a content check, not total energy."""
     from legoesm.ocean.vertical import compute_layer_thickness
     eta, temp, salt = state.eta.data, state.T.data, state.S.data
     mask = state.land_mask.data
