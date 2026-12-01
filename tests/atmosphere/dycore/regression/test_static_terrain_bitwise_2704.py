@@ -243,6 +243,8 @@ STAGE_TENDENCY = {
                     lambda s: s.phis_hat.data),
     "spectral_sw": ("spectral_sw", "spectral_sw_tendencies",
                     lambda s: s.phis_hat.data),
+    "spectral_nh": ("spectral_nh", "spectral_nh_slow_tendencies",
+                    lambda s: s.phis_hat.data),
 }
 STAGE_CASES = [pytest.param(lane, integ, prec, id=f"{lane}-{integ}-{prec}")
                for lane in STAGE_TENDENCY
