@@ -3734,10 +3734,6 @@ def _seed_mass_flux_for_scan(model, state):
     has no such slots) returns unchanged, and so does any lat-lon run with the
     flag off.  Called for its structure, never for its values.
     """
-    if hasattr(model, "seed_carries"):
-        # cube OceanModel: the carried duo barotropic D winds (None -> arrays
-        # on the first step, the same carry-structure mismatch)
-        state = model.seed_carries(state)
     _mass = getattr(model.config, "store_mass_flux", False)
     _salt = getattr(model.config, "store_salt_flux", False)
     if not (_mass or _salt):

@@ -174,14 +174,6 @@ class OceanState(NamedTuple):
         Bathymetry depth [m]. Static (positive downward). Shape (6, n, n).
     land_mask : Field
         Ocean mask. Static. 1=ocean, 0=land. Shape (6, n, n).
-    baro_ud, baro_vd : Field or None
-        Prognostic barotropic D-grid winds of the FV3 duo core, in the duo
-        tile layout with halos: ``(6, n+2ng, n+2ng+1)`` / ``(6, n+2ng+1,
-        n+2ng)`` [m/s].  ``None`` = cold start (the first barotropic step
-        lifts the full depth mean).  Carried so each step lifts only the
-        depth-mean INCREMENT since the last barotropic step (FV3's
-        ``update_dwinds_phys`` pattern) instead of re-lifting the whole
-        field.  Seed with ``OceanModel.seed_carries`` before a ``lax.scan``.
     """
     u: Field
     v: Field
@@ -190,8 +182,6 @@ class OceanState(NamedTuple):
     eta: Field
     H_bathy: Field
     land_mask: Field
-    baro_ud: object = None
-    baro_vd: object = None
 
 
 class OceanTendencies(NamedTuple):

@@ -34,7 +34,7 @@ from legoesm.core.precision import (  # noqa: E402
 )
 from legoesm.grids.cubed_sphere import create_cubed_sphere  # noqa: E402
 from legoesm.ocean.dynamics.barotropic_duo import (  # noqa: E402
-    DuoBarotropicCore, barotropic_substeps_fv3duo, seed_barotropic_dwinds,
+    DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
 from legoesm.ocean.dynamics.ocean_model import OceanModel  # noqa: E402
 from legoesm.ocean.init import rest_state_ocean  # noqa: E402
@@ -361,11 +361,14 @@ def test_open_face_fluxes_never_read_dry_cells(setup):
     zx, zy = jnp.zeros((npx, N)), jnp.zeros((N, npx))
     zcx, zcy = jnp.zeros((npx, m)), jnp.zeros((m, npx))
 
-    def fluxes(h_dry, use_wet):
+    ptw = 1.0 + 0.2 * jnp.cos(0.8 * I + 0.3 * J)
+
+    def fluxes(h_dry, use_wet, pt_dry=1.0):
         out = []
         for t in range(6):
             delp = g * jnp.where(dry[t], h_dry, 4000.0 + eta)
-            r = d_sw1_duo(delp, jnp.ones((m, m)), jnp.zeros((m, m)),
+            pt = jnp.where(dry[t], pt_dry, ptw)
+            r = d_sw1_duo(delp, pt, jnp.zeros((m, m)),
                           uc * bnd.cmask_x[t], vc * bnd.cmask_y[t],
                           zx, zy, zcx, zcy, ctx.gs6[t], ctx.flags6[t],
                           ctx.bd, npx, npx, dt=10.0, hord_tr=8, hord_vt=8,
@@ -377,81 +380,39 @@ def test_open_face_fluxes_never_read_dry_cells(setup):
                         np.asarray(r["allflux_y"])[..., (0, 3)]))
         return out
 
-    a, b = fluxes(4000.0, True), fluxes(1500.0, True)
-    for (ax, ay), (bx, by) in zip(a, b):
-        assert np.array_equal(ax, bx) and np.array_equal(ay, by)
-    a0, b0 = fluxes(4000.0, False), fluxes(1500.0, False)
-    assert any(not np.array_equal(x[0], y[0]) for x, y in zip(a0, b0))
+    a = fluxes(4000.0, True)
+    for b in (fluxes(1500.0, True), fluxes(4000.0, True, pt_dry=7.0)):
+        for (ax, ay), (bx, by) in zip(a, b):
+            assert np.array_equal(ax, bx) and np.array_equal(ay, by)
+    # non-vacuous, per field (slot 0 delp, slot 1 pt) and per sweep axis
+    a0 = fluxes(4000.0, False)
+    for b0, k in ((fluxes(1500.0, False), 0), (fluxes(4000.0, False, 7.0), 1)):
+        assert any(not np.array_equal(x[0][..., k], y[0][..., k])
+                   for x, y in zip(a0, b0))
+        assert any(not np.array_equal(x[1][..., k], y[1][..., k])
+                   for x, y in zip(a0, b0))
 
 
-def _wn4_state(grid, z):
-    """A smooth wavenumber-4 depth-mean flow (ocean grid-aligned basis), no
-    land, flat free surface."""
-    st = rest_state_ocean(grid, z, land_lat_threshold=90.0)
+def test_wet_solution_never_reads_dry_bathymetry(setup):
+    """Full barotropic call (c_sw, PG-C, d_sw transport, D-grid PGF, all
+    substeps) with a coastal free-surface slope and moving water: the wet
+    eta and velocity are bit-identical when only the DRY cells' bathymetry
+    changes -- the dry cells near a coast take the wet side's depth and
+    surface (zero-gradient fills), so neither the PPM transport nor the
+    corner pressure-gradient stencils see the dry value."""
+    grid, z, core = setup
+    st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+    wet = np.asarray(st.land_mask.data)
     lat, lon = np.asarray(grid.lat), np.asarray(grid.lon)
-    ue = 0.5 * np.cos(lat) * np.sin(lat) * np.cos(4.0 * lon)
-    vn = 0.5 * np.cos(lat) * np.sin(2.0 * lon)
-    ca, sa = np.asarray(grid.cos_angle), np.asarray(grid.sin_angle)
-    nz = st.u.data.shape[-1]
-    u = np.repeat((ca * ue + sa * vn)[..., None], nz, -1)
-    v = np.repeat((-sa * ue + ca * vn)[..., None], nz, -1)
-    return st._replace(u=st.u.replace(data=jnp.asarray(u)),
-                       v=st.v.replace(data=jnp.asarray(v)))
-
-
-def _ke(st, grid):
-    return float(jnp.sum((st.u.data[..., 0] ** 2 + st.v.data[..., 0] ** 2)
-                         * grid.area))
-
-
-def test_carried_dwinds_remove_the_per_step_round_trip(setup):
-    """With the D winds carried (OceanState.baro_ud/_vd), a barotropic call
-    with a vanishing time step leaves the depth mean unchanged: no A->D->A
-    round trip per step.  The retired stateless form re-lifted the whole
-    field every call and lost 2.4 % of this wavenumber-4 KE per call at C12
-    (test_lift_and_reconstruction_round_trip); here 5 calls lose < 1e-9."""
-    grid, z, _ = setup
-    # FV3's del-6 divergence damping acts once per ACOUSTIC SUBSTEP (not per
-    # unit time), so it is switched off here to isolate the coupling
-    cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
-    core = DuoBarotropicCore(grid, cfg)
-    st = _wn4_state(grid, z)
-    st = seed_barotropic_dwinds(st, grid, z, cfg, core)
+    eta = 0.4 * np.exp(-((lat - 0.9) ** 2 + np.angle(
+        np.exp(1j * (lon - 1.0))) ** 2) / 0.05) * wet
+    st = st._replace(eta=st.eta.replace(data=jnp.asarray(eta)))
     f = jax.jit(lambda s: barotropic_substeps_fv3duo(
-        s, 1.0e-6, 1, grid, z, cfg, core))
-    st = f(st)                       # first call: depth mean -> c2l(D)
-    ke0 = _ke(st, grid)
-    for _ in range(5):
-        st = f(st)
-    assert abs(_ke(st, grid) / ke0 - 1.0) < 1e-9
-
-
-def test_scan_matches_python_loop_and_restart_continues(setup, tmp_path):
-    """The carried slots: (i) a lax.scan over OceanModel.step (after
-    seed_carries) equals the Python loop; (ii) a run interrupted after 2
-    steps, written with save_run_restart and resumed with load_run_restart
-    into a cold (slot-less) template, continues bit-identically."""
-    from legoesm.ocean.restart import load_run_restart, save_run_restart
-    grid, z, _ = setup
-    st0 = _wn4_state(grid, z)
-    m = OceanModel(grid, z, _CFG)
-    seeded = m.seed_carries(st0)
-    assert seeded.baro_ud is not None and m.seed_carries(seeded) is seeded
-
-    loop = seeded
-    for _ in range(3):
-        loop = m.step(loop, 600.0)
-    scanned, _ = jax.lax.scan(lambda s, _: (m.step(s, 600.0), None),
-                              seeded, None, length=3)
-    for a, b in zip(jax.tree.leaves(loop), jax.tree.leaves(scanned)):
-        np.testing.assert_allclose(np.asarray(b), np.asarray(a),
-                                   rtol=1e-12, atol=1e-15)
-
-    s2 = m.step(m.step(seeded, 600.0), 600.0)
-    path = save_run_restart(tmp_path / "r.npz", s2, step=2, time_days=0.0,
-                            grid_type="cubed_sphere")
-    resumed, _, _ = load_run_restart(path, st0, grid_type="cubed_sphere")
-    assert resumed.baro_ud is not None
-    a, b = m.step(s2, 600.0), m.step(resumed, 600.0)
-    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b)):
+        s, 600.0, 30, grid, z, _CFG, core))
+    a = f(f(st))
+    H2 = jnp.where(wet > 0.5, st.H_bathy.data, 777.0)
+    b = f(f(st._replace(H_bathy=st.H_bathy.replace(data=H2))))
+    for x, y in ((a.eta.data, b.eta.data), (a.u.data, b.u.data),
+                 (a.v.data, b.v.data)):
         assert np.array_equal(np.asarray(x), np.asarray(y))
+    assert float(jnp.max(jnp.abs(a.u.data))) > 1e-4

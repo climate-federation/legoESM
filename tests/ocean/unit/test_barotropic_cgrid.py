@@ -35,6 +35,17 @@ from legoesm.ocean.state import OceanConfig  # noqa: E402
 from legoesm.ocean.vertical import create_ocean_z_star  # noqa: E402
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _fp64_policy():
+    """Volume to round-off is an fp64 statement (fp32 storage rounds eta at
+    ~1e-8 relative); restore the process policy afterwards."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(old)
+
+
 @pytest.fixture(scope="module")
 def z_coord():
     return create_ocean_z_star(n_levels=2, H_max=1000.0)
@@ -75,7 +86,7 @@ class TestDuoBarotropicIGW:
     below check on their solvers)."""
 
     def test_ten_steps_finite_conserving_undamped(self, z_coord):
-        grid = create_cubed_sphere(8, gnomonic="ed")
+        grid = create_cubed_sphere(8, gnomonic="ed", dtype=jnp.float64)
         model = OceanModel(grid, z_coord, _config("fv3_duo"))
         state = _igw(grid, z_coord)
         area = grid.area * state.land_mask.data
@@ -85,6 +96,10 @@ class TestDuoBarotropicIGW:
             state = model.step(state, 300.0)
         assert jnp.all(jnp.isfinite(state.eta.data))
         assert jnp.all(jnp.isfinite(state.u.data))
+        assert jnp.all(jnp.isfinite(state.v.data))
+        # the wave moved (a frozen state would pass the other checks)
+        eta_i = _igw(grid, z_coord).eta.data
+        assert float(jnp.max(jnp.abs(state.eta.data - eta_i))) > 0.05 * eta_0
         vol_f = float(jnp.sum(state.eta.data * area))
         assert abs(vol_f - vol_0) <= 1e-12 * float(jnp.sum(area)) * eta_0
         assert float(jnp.max(jnp.abs(state.eta.data))) > 0.1 * eta_0

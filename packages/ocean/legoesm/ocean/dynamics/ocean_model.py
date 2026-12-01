@@ -38,7 +38,7 @@ from legoesm.core.precision import cast_pytree
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
-    DuoBarotropicCore, barotropic_substeps_fv3duo, seed_barotropic_dwinds,
+    DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
 from legoesm.ocean.conservation import ocean_conservation_fixer
 from legoesm.ocean.physics.combined import make_ocean_physics
@@ -145,13 +145,6 @@ class OceanModel:
                 eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear))
         else:
             self._physics_fn = None
-
-    def seed_carries(self, state: OceanState) -> OceanState:
-        """Fill the optional carried slots (the duo barotropic D winds) so
-        the state's pytree structure is the one ``step`` returns -- required
-        before a ``lax.scan`` over ``step``.  Idempotent."""
-        return seed_barotropic_dwinds(state, self.grid, self.z_coord,
-                                      self.config, self._duo_baro)
 
     @staticmethod
     def _validate_config(config: OceanConfig) -> None:
