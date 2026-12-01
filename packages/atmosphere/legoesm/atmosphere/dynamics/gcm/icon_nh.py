@@ -99,6 +99,12 @@ class ICONNHConfig(NamedTuple):
     hdiff_efdt_ratio: float = 36.0
     hdiff_w_efdt_ratio: float = 15.0
     apply_zdiffusion_t: bool = True
+    # legoESM ADDITION (not in ICON; user decision 2026-12-01): return the
+    # kinetic energy removed by divergence damping, Rayleigh damping of w and
+    # the horizontal diffusion of vn and w as local heat at fixed density
+    # (finite-step closure, the lat-lon ``latlon_frictional_heating`` / FV3
+    # ``d_con`` pattern).  False reproduces reference ICON.
+    dissipative_heating: bool = False
     # RULE 5 smoothing widths (0 = reference hard switch)
     upwind_width: float = 1e-3            # [m/s]  Miura upwind side
     cfl_width: float = 0.01               # [-]    vertical CFL clip / extra diffusion
@@ -556,6 +562,7 @@ def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, firs
     if o2 <= 4.0 * m.divdamp_fac:   # divdamp_order 24: 4th order when o2 <= 4 * divdamp_fac
         fac = jnp.maximum(0.0, m.enh_divdamp_fac - 0.25 * o2)
         scal = -fac * grid.mean_cell_area ** 2
+        vn_dd_pre = vn_c
         vn_c = vn_c + scal[None, :] * op.graddiv(graddiv_tot, grid)
 
     vn_avg_c = op.flux_average(vn_c, grid)
@@ -566,6 +573,13 @@ def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, firs
     w_c, rho_c, ex_c, th_c, contr = implicit_solve(
         c.w, c.rho, c.exner, c.theta_v, p["exner_pr"], w_expl, wcc_c, rho_ic, th_ic,
         mass_fl_c, theta_fl_c, grid, m, dt, rayl)
+    if cfg.dissipative_heating:
+        # KE removed by the 4th-order divergence damping (vn) and by the
+        # Rayleigh damping of w, returned as heat at the new density
+        dE = cell_kinetic_energy_w(w_c / rayl[None, :]) - cell_kinetic_energy_w(w_c)
+        if o2 <= 4.0 * m.divdamp_fac:
+            dE = dE + cell_kinetic_energy_h(vn_dd_pre, grid) - cell_kinetic_energy_h(vn_c, grid)
+        th_c, ex_c = add_heat_at_fixed_density(th_c, ex_c, dE)
     mass_flx_ic = contr + rho_ic * (jnp.arange(nlev + 1) < nlev) * m.vwind_impl_wgt[:, None] * w_c
 
     new = _SubCarry(vn=vn_c, w=w_c, rho=rho_c, exner=ex_c, theta_v=th_c, exner_pr=p["exner_pr"],
@@ -666,6 +680,10 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig):
         z_temp = jnp.where(m.zd_diffcoef != 0.0, z_temp + m.zd_diffcoef * tsum, z_temp)
     th_new = theta_v + area[:, :1] * z_temp
     ex_new = exner * (1.0 + constants.R_d / constants.c_vd * (th_new / theta_v - 1.0))
+    if cfg.dissipative_heating:
+        dE = (cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_new, grid)
+              + cell_kinetic_energy_w(w) - cell_kinetic_energy_w(w_new))
+        th_new, ex_new = add_heat_at_fixed_density(th_new, ex_new, dE)
     return vn_new, w_new, th_new, ex_new
 
 
@@ -751,6 +769,28 @@ class ICONNonhydrostaticModel:
 
     def compute_total_energy(self, state: ICONNHState) -> jax.Array:
         return total_energy(state, self.grid, self.metrics)
+
+
+def cell_kinetic_energy_h(vn, grid):
+    """Horizontal KE per mass at cells: ``e_bln_c_s`` average of the ICON edge
+    KE ``0.5 (vn^2 + vt^2)`` (the energy diagnostic's form)."""
+    vt = op.tangential_wind(vn, grid)
+    return op.edge_to_cell(0.5 * (vn * vn + vt * vt), grid)
+
+
+def cell_kinetic_energy_w(w):
+    """Vertical KE per mass at cells from the two bounding half levels."""
+    return 0.25 * (w[:, :-1] ** 2 + w[:, 1:] ** 2)
+
+
+def add_heat_at_fixed_density(theta_v, exner, dE):
+    """Raise the internal energy ``c_v T`` (``T = theta_v exner``) by ``dE``
+    [J/kg] at fixed density: exact for the ICON equation of state
+    (``exner ~ theta_v^(R/c_v)`` at fixed rho, so ``T ~ theta_v^(c_p/c_v)``)."""
+    cvd, cpd, rd = constants.c_vd, constants.c_pd, constants.R_d
+    T = theta_v * exner
+    th_new = theta_v * ((T + dE / cvd) / T) ** (cvd / cpd)
+    return th_new, exner * (th_new / theta_v) ** (rd / cvd)
 
 
 def total_mass(state, grid, m):

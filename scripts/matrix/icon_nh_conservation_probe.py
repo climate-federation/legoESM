@@ -39,8 +39,11 @@ def solver_id(obj) -> str:
     return f"{t.__module__}.{t.__qualname__}"
 
 
-def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True):
-    """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain."""
+def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
+                dissipative_heating: bool = True):
+    """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain.
+    ``dissipative_heating`` (legoESM addition) is ON for the gate probe (user
+    decision 2026-12-01; vote codex on / author off, user's call)."""
     from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
     from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
     from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
@@ -57,7 +60,8 @@ def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True):
         divdamp_fac=0.0, divdamp_fac2=0.0, divdamp_fac3=0.0, divdamp_fac4=0.0)
     metrics = build_icon_metrics(grid, vcfg, topography=topo, mcfg=mcfg)
     model = nh.ICONNonhydrostaticModel(grid, metrics,
-                                       nh.ICONNHConfig(apply_diffusion=apply_diffusion))
+                                       nh.ICONNHConfig(apply_diffusion=apply_diffusion,
+                                                     dissipative_heating=dissipative_heating))
     return model, ic.jablonowski_williamson(grid, metrics, perturbed=True)
 
 

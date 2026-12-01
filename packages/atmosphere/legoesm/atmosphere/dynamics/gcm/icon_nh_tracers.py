@@ -139,18 +139,17 @@ def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
     s = _step(vn_traj, cfg.upwind_width)          # 1: upwind cell is e2c[0]
     flux = (s * vals[0] + (1.0 - s) * vals[1]) * mass_flx_me
     if cfg.horizontal_limiter == "positive_definite":
-        # icon4py compute/apply_positive_definite_horizontal_multiplicative_flux_factor.
-        # Outflow of cell c through edge j: geofac_div * flux > 0, i.e. the edge's
-        # upwind side is c; the same upwind weight s selects it.
-        e_of_c = grid.c2e
-        orient = grid.edge_orientation                             # +1: c == e2c[0]
-        s_c = jnp.where((orient > 0)[:, :, None], s[e_of_c], 1.0 - s[e_of_c])
-        out = s_c * flux[e_of_c] * grid.geofac_div[:, :, None] * dt
-        p_m = jnp.sum(out, axis=1)
+        # icon4py compute/apply_positive_definite_horizontal_multiplicative_flux_factor:
+        # outflow = positive part of the SIGNED tracer flux leaving the cell; the
+        # factor of the donor identified by the tracer flux's sign.  max(0, .)
+        # and the sign selection are kept exact (continuous; the flux is zero
+        # where the selection switches); min(1, ratio) is the RULE 5 switch.
+        p_m = jnp.sum(jnp.maximum(0.0, flux[grid.c2e] * grid.geofac_div[:, :, None] * dt),
+                      axis=1)
         ratio = q * rhodz_now / (p_m + _WP_EPS)
         r_m = smooth_min_c1(ratio, 1.0, cfg.limiter_width)
         e2c = grid.e2c
-        flux = flux * (s * r_m[e2c[:, 0]] + (1.0 - s) * r_m[e2c[:, 1]])
+        flux = jnp.where(flux >= 0.0, flux * r_m[e2c[:, 0]], flux * r_m[e2c[:, 1]])
     return flux
 
 
@@ -181,7 +180,8 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     w = cfg.limiter_width
     # mixing-ratio switches are smoothed relative to the column's magnitude
     # (widths in q units would depend on the tracer's units)
-    qscale = jax.lax.stop_gradient(jnp.max(jnp.abs(q), axis=1, keepdims=True)) + 1e-300
+    qscale = jax.lax.stop_gradient(jnp.max(jnp.abs(q), axis=1, keepdims=True))
+    qscale = jnp.where(qscale > 0, qscale, 1.0)      # all-zero column: any positive scale
     # ---- slope (k = 1..nlev-1; bottom uses the one-sided form)
     hm1, hp1 = _shift_up(dz, 1, 1.0), _shift_down(dz, 1, 1.0)
     qm1, qp1 = _shift_up(q, 1), _shift_down(q, 1)
@@ -245,7 +245,9 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
                for j in range(_PPM_MAX_SWEEP + 1)]
     m_above = [jnp.concatenate([jnp.zeros((nC, 1), q.dtype), _shift_up(rhodz_now, j)], 1)
                for j in range(_PPM_MAX_SWEEP + 1)]
-    pos = z_mass > 0.0
+    # zero mass flux is assigned to the upward branch (value-neutral: its flux
+    # is 0), so the derivative at rest is the donor's mixing ratio
+    pos = z_mass >= 0.0
     zm = z_mass
     cfl = jnp.zeros_like(z_mass)
     flag = jnp.ones_like(pos)
@@ -278,11 +280,15 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     z_cfl = jnp.where(inner, z_cfl, 0.0)
 
     # ---- fractional flux (icon4py _compute_ppm4gpu_fractional_flux)
-    js = jnp.floor(jnp.abs(z_cfl))
-    cfrac = jnp.abs(z_cfl) - js
-    wsign = jnp.where(z_cfl > 0.0, 1.0, -1.0)
-    m1 = (z_cfl > 0.0) & (cfrac != 0.0)
-    m2 = (z_cfl < 0.0) & (cfrac != 0.0)
+    wsign = jnp.where(pos, 1.0, -1.0)
+    abs_cfl = wsign * z_cfl                 # = |z_cfl|, with a nonzero slope at 0
+    js = jnp.floor(abs_cfl)
+    cfrac = abs_cfl - js
+    # icon4py masks cfrac == 0; its contribution is then exactly 0 in value, so
+    # the donor is kept active there (a nonzero derivative at zero / integer
+    # Courant numbers, e.g. for AD from a state at rest)
+    m1 = pos
+    m2 = ~pos
 
     def gather(f, mb, ma, jsel):
         fb = [jnp.concatenate([_shift_down(f, j), jnp.zeros((nC, 1), f.dtype)], 1)
@@ -301,13 +307,17 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     a1_j = gather(a1, m1, m2, eq)
     q_int = cc_j + wsign * (dq_j * (1.0 - cfrac)) - a1_j * (1.0 - 3.0 * cfrac
                                                              + 2.0 * cfrac * cfrac)
-    in_slev = kk.astype(q.dtype) - js >= 0.0
+    # donor index bound: upward donors kk + js are bounded by the Courant
+    # count; downward donors kk - 1 - js must be >= 0.  (icon4py tests
+    # ``kk - js >= slev`` for both directions, which drops valid upward donors
+    # below the second half level -- a deviation recorded in docs/icon_nh.md.)
+    in_slev = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - js >= 0.0)
     upflux = jnp.where(in_slev, wsign * mass_j * cfrac * q_int / dt, 0.0)
     # ---- integer flux (icon4py _compute_ppm4gpu_integer_flux)
-    jsi = jnp.floor(jnp.abs(z_cfl)) - 1.0
+    jsi = js - 1.0
     ge = lambda j: jsi >= j       # noqa: E731
-    qm = gather(q * rhodz_now, z_cfl > 0.0, z_cfl < 0.0, ge)
-    in_slev_i = kk.astype(q.dtype) - jsi >= 0.0
+    qm = gather(q * rhodz_now, pos, ~pos, ge)
+    in_slev_i = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - jsi >= 0.0)
     upflux = upflux + jnp.where(in_slev_i, wsign * qm / dt, 0.0)
     # no-flux lid and surface
     return jnp.where(inner, upflux, 0.0)
