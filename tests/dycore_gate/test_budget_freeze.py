@@ -33,7 +33,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "T21L8 cfg=81af9ed421"),
     "pe_cubed_sphere": (1e-13, 1.7e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=5bad49de26"),
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=f8d82e8708"),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
         "36x72L8 cfg=c832a87058"),
@@ -42,7 +42,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "ico4L8 cfg=6afedf4504"),
     "nh_cubed_sphere": (1e-13, 1.6e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=063e12aa7f"),
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=6a4cc4bcf2"),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
         "C12L8 cfg=d64d42c643"),
@@ -190,10 +190,11 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 }
 
 
-#: reviewed conservation limits for matrix cases ADDED after the frozen
-#: baseline, ``"grid:case_key" -> {"mass": max, "energy": max}``: a new
-#: case's manifest limit (derived from the candidate's own run) may not
-#: exceed the limit reviewed here
+#: reviewed entry for a matrix case's FIRST conservation budget,
+#: ``"grid:case_key" -> {"mass": max, "energy": max, "mode": {"mass": "rel",
+#: "energy": "rel"}, "min_samples": n, "min_days": d, "nonfinite_ok": bool}``:
+#: the manifest limit (derived from the candidate's own run) may not exceed
+#: it, and the run may not be shorter or use another drift mode
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {}
 
 

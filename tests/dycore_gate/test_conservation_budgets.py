@@ -880,3 +880,26 @@ def test_self_method_positional_fixer_and_instance_step_are_rejected():
     m.step = lambda s, dt: _Toy.step(m, s, dt) + 1.0
     with pytest.raises(RuntimeError, match="instance-level step"):
         run(m)
+
+
+def test_constructor_cached_partial_fixer_is_rejected():
+    import functools
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class Cached(_Toy):
+        def __init__(self, schedule):
+            super().__init__(schedule)
+            self._advance = functools.partial(self._advance, fix_mass=True)
+
+        def step(self, s, dt):
+            return self._advance(s, dt)
+
+        def _advance(self, s, dt, fix_mass=False):
+            return _Toy.step(self, s, dt)
+    with pytest.raises(RuntimeError, match="partial-bound fix_mass"):
+        integrate("toy", model=Cached([2.0, 2.0]), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)

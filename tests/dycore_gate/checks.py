@@ -371,6 +371,15 @@ def check_ratchet(base: dict, head: dict, what: str,
                                 hm > lim.get(q, -math.inf):
                             errs.append(f"{what}{path}/{k}: {q} limit {hm!r} "
                                         f"exceeds the reviewed limit")
+                    for q in ("mass", "energy"):
+                        if (cons.get(q) or {}).get("mode") != \
+                                (lim.get("mode") or {}).get(q):
+                            errs.append(f"{what}{path}/{k}: {q} drift mode "
+                                        f"differs from the reviewed mode")
+                    if cons.get("t_end_days", 0) < \
+                            lim.get("min_days", math.inf):
+                        errs.append(f"{what}{path}/{k}: run shorter (model "
+                                    f"time) than the reviewed minimum")
                     if cons.get("n_samples_baseline", 0) < \
                             lim.get("min_samples", math.inf):
                         errs.append(f"{what}{path}/{k}: run shorter than the "

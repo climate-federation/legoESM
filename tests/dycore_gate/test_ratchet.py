@@ -155,7 +155,7 @@ def test_planted_new_probe_cannot_be_legacy():
 
 def test_planted_new_matrix_case_needs_a_reviewed_limit():
     base = {"grids": {"g": {"cases": {"sw/skip/none": {"allowed_skip": "x"}}}}}
-    case = {"conservation": {"n_samples_baseline": 25,
+    case = {"conservation": {"n_samples_baseline": 25, "t_end_days": 1.0,
                              "mass": {"mode": "rel", "max": 1e-12},
                              "energy": {"mode": "rel", "max": 0.5}},
             "artifacts": {"s.npz": {"h": [[4], 0, "float64", "x"]}}}
@@ -164,7 +164,9 @@ def test_planted_new_matrix_case_needs_a_reviewed_limit():
                                           key: case}}}}
         assert any("no reviewed entry" in e
                    for e in check_ratchet(base, head, "x")), key
-        rev = {f"g:{key}": {"mass": 1e-12, "energy": 0.01, "min_samples": 25}}
+        rev = {f"g:{key}": {"mass": 1e-12, "energy": 0.01, "min_samples": 25,
+                            "min_days": 1.0,
+                            "mode": {"mass": "rel", "energy": "rel"}}}
         assert any("exceeds" in e for e in check_ratchet(base, head, "x", rev))
         rev[f"g:{key}"]["energy"] = 0.5
         assert check_ratchet(base, head, "x", rev) == [], key
@@ -172,6 +174,12 @@ def test_planted_new_matrix_case_needs_a_reviewed_limit():
         assert any("minimum schedule" in e
                    for e in check_ratchet(base, head, "x", rev))
         rev[f"g:{key}"]["min_samples"] = 25
+        rev[f"g:{key}"]["min_days"] = 2.0              # same samples, shorter
+        assert any("model time" in e for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["min_days"] = 1.0
+        rev[f"g:{key}"]["mode"] = {"mass": "rel", "energy": "abs"}
+        assert any("drift mode" in e for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["mode"] = {"mass": "rel", "energy": "rel"}
         bad = json.loads(json.dumps(case))
         bad["artifacts"]["s.npz"]["h"][1] = 3           # non-finite cells
         head["grids"]["g"]["cases"][key] = bad

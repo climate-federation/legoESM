@@ -123,7 +123,7 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 1.2880113400840255e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=5bad49de26"
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=f8d82e8708"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -186,7 +186,7 @@
     "mass_rel_max": 3.2192013617977865e-16,
     "energy_rel_max": 1.2769071499750496e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=063e12aa7f"
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=6a4cc4bcf2"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
   },

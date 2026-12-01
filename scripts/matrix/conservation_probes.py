@@ -281,6 +281,19 @@ REACH_MAX_DEPTH = 4
 _OWN_CODE = ("legoesm", "scripts", "tests")
 
 
+def _self_attr(owner, name):
+    """``owner.<name>`` as the step would see it -- the INSTANCE's own
+    binding first (a constructor-cached ``partial``), then the class --
+    without running properties (static lookup)."""
+    try:
+        attr = inspect.getattr_static(owner, name)
+    except AttributeError:
+        return None
+    if isinstance(attr, (staticmethod, classmethod)):
+        attr = attr.__func__
+    return attr
+
+
 def reachable_functions(fn, owner=None) -> list:
     """Functions reachable from ``fn``: its ``__wrapped__`` layers, closure
     values, referenced module globals, and ``self.<name>`` methods looked up
@@ -324,8 +337,9 @@ def reachable_functions(fn, owner=None) -> list:
                         nxt.append(attr)
         if owner is not None:
             for name in f.__code__.co_names:
-                attr = getattr(owner, name, None)
-                if inspect.isfunction(attr) or inspect.ismethod(attr):
+                attr = _self_attr(owner, name)
+                if inspect.isfunction(attr) or inspect.ismethod(attr) or \
+                        isinstance(attr, functools.partial):
                     nxt.append(attr)
         frontier += [(g, d + 1) for g in nxt]
     return out
@@ -374,8 +388,12 @@ def callsite_fixers(fns, owner=None) -> list[str]:
                 return True, scope[node.id]
             if isinstance(node, ast.Attribute) and owner is not None and \
                     isinstance(node.value, ast.Name) and \
-                    node.value.id == "self" and hasattr(owner, node.attr):
-                return True, ("self", getattr(owner, node.attr))
+                    node.value.id == "self" and \
+                    _self_attr(owner, node.attr) is not None:
+                attr = _self_attr(owner, node.attr)
+                if isinstance(attr, functools.partial):
+                    return True, attr               # bound args scanned
+                return True, ("self", attr)
             if isinstance(node, ast.Attribute):
                 ok, base = value(node.value)
                 if ok and hasattr(base, node.attr):
@@ -586,7 +604,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # the stepped config (strict: fail closed) AND every layer of the callable
     # that actually steps (its own defaults and closure values)
     on = active_fixers(step_config, strict=True)
-    owner = type(model) if model is not None else None
+    # the INSTANCE: its own bindings (constructor-cached partials) win
+    owner = model
     reach = reachable_functions(step_callable, owner)
     if model is None and getattr(calls, "core", None) is not None:
         reach += reachable_functions(calls.core)

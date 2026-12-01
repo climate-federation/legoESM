@@ -126,9 +126,12 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
 - **A case's first conservation budget** (a new case, SKIP to PASS, or
   `no_conservation` to a budget) needs a reviewed entry in
   `FROZEN_NEW_CASE_LIMITS` (`test_budget_freeze.py`). The entry gives the
-  mass and energy limits, `min_samples` (the minimum run schedule) and
-  `nonfinite_ok`. The ratchet rejects a limit above the reviewed one, a
-  shorter run, and unapproved baseline non-finite artifact values.
+  mass and energy limits, the drift `mode` (rel/abs) of each, `min_samples`,
+  `min_days` (model time) and `nonfinite_ok`. The ratchet rejects a limit
+  above the reviewed one, another drift mode, a run with fewer samples or
+  less model time, and unapproved baseline non-finite artifact values.
+- Delegates are resolved on the probe INSTANCE first (static lookup), so a
+  constructor-cached `partial` binding a fixer is seen.
 - **Instance-level steps**: the probe refuses a model carrying an
   instance-level `step`. The matrix shim records such a receiver under an
   unregistered `#instance-step` key, which the validator rejects.
