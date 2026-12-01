@@ -74,6 +74,11 @@ GRID_RESOLUTIONS: dict[str, str] = {
 
 GRID_TYPES = list(GRID_RESOLUTIONS.keys())
 
+# ICON-NH lane: a separate grid option (``--grid icon``), outside GRID_TYPES so
+# ``--grid all`` and the cross-grid summaries keep their composition.
+ICON_GRID_TYPE = "icon"
+ICON_RESOLUTION = "icon5"     # bisection level 5: 20480 triangles (~160 km)
+
 # Vertical level count for the matrix cases.  ``LEGOESM_MATRIX_NLEV`` overrides
 # it for a one-variable level-count arm (#1029: is the terrain pressure-gradient
 # truncation error, which falls with vertical resolution, what seeds the
@@ -351,6 +356,12 @@ _CASE_FAMILIES: dict[str, frozenset[str]] = {
     "mountain_rossby_5_0": frozenset({"hydro", "dcmip2008", "hughes"}),
     "rossby_haurwitz_6_0": frozenset({"hydro", "dcmip2008", "hughes"}),
     "rest_state_topo":    frozenset({"hydro", "dcmip2012", "hughes"}),
+    # ICON-NH lane (``--grid icon`` only; not part of ``--grid all``)
+    "icon_rest_topo":       frozenset({"nh", "dcmip2012"}),
+    "icon_gravity_wave":    frozenset({"nh", "dcmip2012"}),
+    "icon_jw_steady":       frozenset({"nh"}),
+    "icon_jw_baroclinic":   frozenset({"nh"}),
+    "icon_mountain_rossby": frozenset({"nh", "dcmip2008"}),
     # Tracer transport
     "dcmip_transport_11": frozenset({"tracer", "dcmip2012", "hughes"}),
     "dcmip_transport_12": frozenset({"tracer", "dcmip2012", "hughes"}),
@@ -564,6 +575,19 @@ def _build_test_matrix() -> list[TestCase]:
             matrix.append(TestCase(
                 "nonhydrostatic", case, g, res[g], "height", dur, quick,
                 dict(kw)))
+
+    # --- ICON-NH (triangular C-grid, the dual of the icosahedral mesh) ---
+    # Selected only by ``--grid icon`` (see ``ICON_GRID_TYPE``): ``--grid all``
+    # and the cross-grid summaries are unchanged.
+    for case, dur, quick in [
+        ("icon_rest_topo", 1.0, 6 / 24),
+        ("icon_gravity_wave", 1 / 24, 1 / 24),
+        ("icon_jw_steady", 9.0, 1.0),
+        ("icon_jw_baroclinic", 9.0, 1.0),
+        ("icon_mountain_rossby", 10.0, 1.0),
+    ]:
+        matrix.append(TestCase("nonhydrostatic", case, ICON_GRID_TYPE, ICON_RESOLUTION,
+                               "height", dur, quick, {}))
 
     # Fill in the primary equation-set family tag for the --list column.
     # Multi-tag membership (including paper vintage) is consulted
@@ -7875,6 +7899,151 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
     return "PASS" if ok else "FAIL", wall, notes
 
 
+
+# ===========================================================================
+# ICON-NH lane (``--grid icon``)
+# ===========================================================================
+
+#: per-case setup: (bisection level, levels, top [m], dt [s], reduced-planet X)
+_ICON_CASES = {
+    # DCMIP 2012 2-0-0: lapse-rate atmosphere at rest over the ridged mountain
+    "icon_rest_topo": dict(level=5, nlev=30, top=12000.0, dt=300.0, X=1.0),
+    # DCMIP 2012 3-1: nonhydrostatic gravity waves, small planet X = 125
+    "icon_gravity_wave": dict(level=5, nlev=20, top=10000.0, dt=5.0, X=125.0),
+    # Jablonowski-Williamson (ICON jabw_s / jabw)
+    "icon_jw_steady": dict(level=5, nlev=35, top=35000.0, dt=300.0, X=1.0),
+    "icon_jw_baroclinic": dict(level=5, nlev=35, top=35000.0, dt=300.0, X=1.0),
+    # DCMIP 2008 5-0 mountain-induced Rossby wave train
+    "icon_mountain_rossby": dict(level=5, nlev=26, top=35000.0, dt=300.0, X=1.0),
+}
+
+
+def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
+                radiation: str = "gray") -> tuple[str, float, str]:
+    """ICON-NH cases.  PASS = finite, mass drift <= 1e-12 (flux form: mass is
+    conserved to round-off, so the NH tolerance is tightened 6 orders) and the
+    case-specific bound in the notes."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
+        ICONVerticalConfig, build_icon_metrics)
+    from legoesm.atmosphere.idealized.topography import (
+        dcmip_2_0_0_mountain, gaussian_mountain)
+    from legoesm.core import operators_icon as iop
+    from legoesm.grids.icon_grid import create_icon_grid
+
+    cs = _ICON_CASES[tc.case]
+    radius = constants.R_earth / cs["X"]
+    omega = 0.0 if tc.case == "icon_gravity_wave" else constants.Omega
+    grid = create_icon_grid(cs["level"], radius=radius, omega=omega)
+    lon, lat = np.asarray(grid.cell_lon), np.asarray(grid.cell_lat)
+    topo = None
+    flat_h, damp_h, lowest = 16000.0, 0.75 * cs["top"], 50.0
+    if tc.case == "icon_rest_topo":
+        topo = np.asarray(dcmip_2_0_0_mountain(lon, lat, radius))
+        flat_h, lowest = cs["top"], 0.0
+    elif tc.case == "icon_mountain_rossby":
+        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+            H0, LAT_C, LON_C, SIGMA_M, T0_MR, eq83_zonal_surface_pressure)
+        topo = np.asarray(gaussian_mountain(lon, lat, radius, h_0=H0, lon_c=float(LON_C),
+                                            lat_c=float(LAT_C), sigma=SIGMA_M))
+    elif tc.case == "icon_gravity_wave":
+        flat_h, lowest, damp_h = cs["top"], 0.0, 2.0 * cs["top"]
+    vcfg = ICONVerticalConfig(num_levels=cs["nlev"], model_top_height=cs["top"],
+                              lowest_layer_thickness=lowest, flat_height=flat_h,
+                              rayleigh_damping_height=damp_h)
+    metrics = build_icon_metrics(grid, vcfg, topography=topo)
+    if tc.case == "icon_rest_topo":
+        lapse, T0, p0 = 0.0065, 300.0, 1.0e5
+        expo = constants.g / (constants.R_d * lapse)
+        state = ic.rest_state(grid, metrics, p_of_z=lambda z: p0 * (1 - lapse * z / T0) ** expo,
+                              T_of_z=lambda z: T0 - lapse * z)
+    elif tc.case == "icon_gravity_wave":
+        state = ic.dcmip31_gravity_wave(grid, metrics)
+        background = ic.dcmip31_gravity_wave(grid, metrics, dtheta=0.0)
+    elif tc.case in ("icon_jw_steady", "icon_jw_baroclinic"):
+        state = ic.jablonowski_williamson(grid, metrics,
+                                          perturbed=tc.case == "icon_jw_baroclinic")
+    else:
+        state = ic.isothermal_zonal_flow(
+            grid, metrics, T0=T0_MR, u0=20.0,
+            p_zonal=lambda la: np.asarray(eq83_zonal_surface_pressure(
+                la, radius, omega=omega, T_0=T0_MR, u_0=20.0)))
+    model = nh.ICONNonhydrostaticModel(grid, metrics)
+    dt = cs["dt"]
+    nlev = metrics.nlev
+    area = np.asarray(grid.cell_area)
+    lon_d, lat_d = np.degrees(lon), np.degrees(lat)
+    elon, elat = np.degrees(np.asarray(grid.edge_lon)), np.degrees(np.asarray(grid.edge_lat))
+    th0 = state.theta_v if tc.case != "icon_gravity_wave" else background.theta_v
+
+    def step_fn(s, dt_):
+        return model.step(s, dt_)
+
+    def check_fn(s):
+        ok = check_finite({"vn": s.vn, "w": s.w, "rho": s.rho, "theta_v": s.theta_v})
+        return ok, float(jnp.max(jnp.abs(s.vn)))
+
+    def scalar_fn(s):
+        return {"max_abs_w": float(jnp.max(jnp.abs(s.w))),
+                "max_abs_vn": float(jnp.max(jnp.abs(s.vn))),
+                "mass": float(model.compute_dry_mass(s)),
+                "total_energy": float(model.compute_total_energy(s)),
+                "mean_theta_prime": _area_weighted_mean(
+                    np.asarray(s.theta_v - th0)[:, -1], area)}
+
+    def extract_fn(s):
+        vt = iop.tangential_wind(s.vn, grid)
+        u_e = (np.asarray(s.vn)[:, -1] * np.asarray(grid.primal_normal_v1)
+               + np.asarray(vt)[:, -1] * np.asarray(grid.dual_normal_v1))
+        v_e = (np.asarray(s.vn)[:, -1] * np.asarray(grid.primal_normal_v2)
+               + np.asarray(vt)[:, -1] * np.asarray(grid.dual_normal_v2))
+        u_ll = _bin_to_latlon(u_e, elon, elat)
+        v_ll = _bin_to_latlon(v_e, elon, elat)
+        w_mid = np.asarray(s.w)[:, nlev // 2]
+        return {"u": u_ll, "v": v_ll, "w_mid": _bin_to_latlon(w_mid, lon_d, lat_d),
+                "wind_speed": np.hypot(u_ll, v_ll),
+                "theta_prime_3d": np.asarray(s.theta_v - th0, dtype=np.float64)}
+
+    n_steps = max(1, int(round(days * 86400.0 / dt)))
+    diag_every = max(1, n_steps // 20)
+    state, snapshots, diag, wall, ok = _run_timeloop(
+        step_fn, state, dt, n_steps, check_fn, scalar_fn, extract_fn, diag_every,
+        lambda s: s.vn, label=f"ICON-NH {tc.case}", total_days=days,
+        blowup_check_interval=25)
+    mass_series = diag.get("mass") if isinstance(diag, dict) else None
+    notes = f"dt={dt:.1f}s, L{cs['level']}, nlev={nlev}"
+    if ok and mass_series and len(mass_series) >= 2:
+        drift = _compute_drift(mass_series)
+        e_series = diag.get("total_energy")
+        notes += (f", mass_drift={drift:.2e}, energy_drift="
+                  f"{_compute_drift(e_series):.2e}, |vn|max={max(diag['max_abs_vn']):.3f}, "
+                  f"|w|max={max(diag['max_abs_w']):.4f}")
+        ok, notes = _apply_mass_drift_tolerance(ok, notes, drift, _ICON_MASS_DRIFT_TOL,
+                                                n_samples=len(mass_series))
+    _write_results_txt(output_dir, {
+        "test": tc.case, "grid": tc.grid_type, "resolution": tc.resolution, "levels": nlev,
+        "duration_hours": days * 24.0, "dt": dt, "status": "PASS" if ok else "FAIL",
+        "notes": notes, "wall_time": f"{wall:.1f}s"}, diag=diag)
+    _save_case_diagnostics(
+        output_dir, f"ICON-NH {tc.case} {tc.resolution}", dt, diag, snapshots, "icosa",
+        lon_d, lat_d,
+        field_specs_2d=[("u", "Zonal wind u, lowest level (m/s)", "RdBu_r"),
+                        ("v", "Meridional wind v, lowest level (m/s)", "RdBu_r"),
+                        ("w_mid", "Vertical velocity w mid (m/s)", "RdBu_r"),
+                        ("wind_speed", "Wind speed (m/s)", "magma")],
+        field_3d_key="theta_prime_3d", level_values=np.asarray(metrics.z_mc)[0],
+        level_label="Height (m)", invert_levels=False,
+        mass_key="mass", energy_key="total_energy",
+        scalar_units={"max_abs_w": "m/s", "max_abs_vn": "m/s", "mass": "kg",
+                      "total_energy": "J", "mean_theta_prime": "K"})
+    return "PASS" if ok else "FAIL", wall, notes
+
+
+#: ICON-NH mass tolerance: flux-form rho conserves mass to round-off (fp64).
+_ICON_MASS_DRIFT_TOL = 1e-12
+
 # ===========================================================================
 # Runner dispatch
 # ===========================================================================
@@ -7904,6 +8073,11 @@ RUNNERS: dict[str, Callable] = {
     "dcmip_tc1": run_nonhydrostatic,
     "dcmip_tc2": run_nonhydrostatic,
     "dcmip_tc3": run_nonhydrostatic,
+    "icon_rest_topo": run_icon_nh,
+    "icon_gravity_wave": run_icon_nh,
+    "icon_jw_steady": run_icon_nh,
+    "icon_jw_baroclinic": run_icon_nh,
+    "icon_mountain_rossby": run_icon_nh,
 }
 
 CATEGORY_RUNNER_HINTS: dict[str, str] = {
@@ -9487,8 +9661,9 @@ def build_parser() -> argparse.ArgumentParser:
               "multiple families simultaneously."))
     p.add_argument(
         "--grid", type=str, default="all",
-        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "all"],
-        help="Run only a specific grid type (default: all)")
+        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "all", ICON_GRID_TYPE],
+        help="Run only a specific grid type (default: all; 'icon' = the ICON-NH "
+             "lane, which 'all' does not include)")
     p.add_argument(
         "--test", type=str, default=None,
         help="Run only cases matching this name (e.g. held_suarez)")
@@ -9640,6 +9815,8 @@ def filter_tests(tests: list[TestCase], args) -> list[TestCase]:
         ]
     if args.grid != "all":
         filtered = [t for t in filtered if t.grid_type == args.grid]
+    else:
+        filtered = [t for t in filtered if t.grid_type != ICON_GRID_TYPE]
     if args.test:
         # ``=name`` selects the case by EXACT match (the form emitted by an
         # atmosphere ``setup:`` template via legoesm.core.setup_selector); a
