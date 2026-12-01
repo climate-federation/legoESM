@@ -96,6 +96,12 @@ def test_builds_on_a_float32_grid():
 def test_cell_map_is_exact(setup):
     grid, _, core = setup
     assert core.map_max_area_rel < 1e-10
+    # mapped legoESM centres sit on the duo's own A-grid centres
+    ng = core.ng
+    dlat = np.stack([np.asarray(gs["agrid_lat"])[ng:ng + N, ng:ng + N]
+                     for gs in core.ctx.gs6])
+    mlat = np.asarray(core.lego_to_duo(jnp.asarray(grid.lat)))
+    assert np.max(np.abs(mlat - dlat)) < 0.05 * (0.5 * np.pi / N)
     f = jnp.asarray(np.random.default_rng(0).normal(size=(6, N, N)))
     assert bool(jnp.all(core.duo_to_lego(core.lego_to_duo(f)) == f))
 
@@ -279,7 +285,37 @@ def test_geostrophic_adjustment_stable_and_zonal():
         st = m.step(st, 300.0)
     eta = np.asarray(st.eta.data)
     assert np.all(np.isfinite(eta)), "fv3_duo barotropic unstable"
-    assert np.abs(eta).max() < 1.0
+    # amplitude window: the lat-lon 36x72 reference peaks at 0.34 m (4.7 h)
+    # and is 0.18 m at 11 h; this core gives 0.36 m at 12 h; the retired
+    # over-damped legacy core gave 0.115 m and a dead core gives 0
+    assert 0.15 < np.abs(eta).max() < 1.0
     lat = np.asarray(grid.lat)
     mid = np.abs(lat) < np.radians(60.0)
     assert _nonzonal_fraction(eta[mid], lat[mid]) < 0.05
+
+
+def test_wind_driven_gyre_has_no_seam_mass_pileup(tmp_path):
+    """stommel_gyre_tracer (C24, wind-driven basin crossing a cube seam),
+    1 day through the matrix: max|eta| stays at the lat-lon level.  The
+    refuted INCREMENT coupling (U + c2l(D1) - c2l(D0)) re-lifted the part of
+    U the D lift turns into divergence every step and piled water up at a
+    seam cell: 0.045 m at day 0.9 and growing linearly (0.46 m at day 5);
+    the replace coupling gives 0.014 m (lat-lon 36x72: 0.026 m at day 5)."""
+    import csv
+    import sys
+    root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(root / "scripts" / "matrix"))
+    from ocean_test_matrix import main
+    argv = sys.argv
+    sys.argv = ["m", "--only", "=stommel_gyre_tracer", "--grid",
+                "cubed_sphere", "--days", "1", "--output", str(tmp_path)]
+    try:
+        main()
+    finally:
+        sys.argv = argv
+    f = tmp_path / "stommel_gyre_tracer" / "cubed_sphere" / "C24" / \
+        "mean_timeseries.csv"
+    rows = list(csv.DictReader(open(f)))
+    eta = [float(r["max_abs_eta"]) for r in rows]
+    assert all(np.isfinite(eta))
+    assert max(eta) < 0.03, max(eta)

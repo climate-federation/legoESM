@@ -1264,7 +1264,9 @@ def advance_duo_outer_step(ctx: DuoStepperContext, states: dict,
     run many substeps inside an outer ``jit`` (the ocean barotropic):
     the trace holds two step bodies instead of ``n_split``.  Every inner
     step sees the same arguments as on the Python arm; only XLA's fusion
-    of the loop body may differ at round-off.
+    of the loop body may differ at round-off.  The step's output pytree
+    (keys, shapes, dtypes) must be the same on every substep, as
+    ``fori_loop`` requires.
     """
     if n_split < 1:
         raise ValueError(f"n_split must be >= 1, got {n_split}")
@@ -1278,16 +1280,20 @@ def advance_duo_outer_step(ctx: DuoStepperContext, states: dict,
             # except the beta increment it pops (du/dv ride in the carry)
             return {k: v for k, v in st.items() if k not in ("du", "dv")}
         if beta == 0.0:
-            states = _four(step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
-                                entry_ascalar=True, **bkw))
+            states = step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                          entry_ascalar=True, **bkw)
+            if n_split == 1:
+                return states
 
             def body0(_, st):
-                return _four(step(ctx, st, dt, d_ext=d_ext, sw_cfg=sw_cfg,
-                                  entry_ascalar=False, **bkw))
+                return step(ctx, st, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                            entry_ascalar=False, **bkw)
             return jax.lax.fori_loop(1, n_split, body0, states)
         out = dict(step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
                         entry_ascalar=True, beta=beta, beta_d=0.0,
                         pg_prev=None, **bkw))
+        if n_split == 1:
+            return _four(out)
         carry = (_four(out), (out["du"], out["dv"]))
 
         def body(_, c):

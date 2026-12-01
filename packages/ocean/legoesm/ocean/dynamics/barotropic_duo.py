@@ -33,10 +33,18 @@ Mapping (codex + author design votes recorded in the introducing commit):
 * WINDS.  Depth-mean ``(U, V)`` (ocean grid-aligned basis) -> geographic with
   the grid angle -> A-grid increment lifted to D winds by FV3's
   ``update_dwinds_phys`` (from zero) -> substeps -> D winds back to the A grid
-  by FV3's ``c2l_ord4`` (``column_view_sixface_jax``).  The ocean receives the
-  INCREMENT ``c2l(D1) - c2l(D0)``: the lift/c2l round trip cancels exactly, a
-  state at rest stays at rest, and the baroclinic shear is untouched.
-* NO FIXER, NO CLAMP: eta is ``delp/g - H`` exactly.
+  by FV3's ``c2l_ord4`` (``column_view_sixface_jax``).  The depth mean is
+  REPLACED by ``c2l(D1)`` (the baroclinic shear ``u - U`` is untouched; a
+  state at rest stays at rest).  The increment form ``U + c2l(D1) -
+  c2l(D0)`` was voted first and REFUTED by measurement: the part of ``U``
+  the lift turns into D-grid divergence (largest at cube seams) is never
+  removed from ``U`` and is re-lifted every step, so eta grew linearly at
+  a seam (stommel_gyre_tracer C24: max|eta| 0.46 m at day 5 vs 0.018 m
+  replaced, 0.026 m on lat-lon 36x72).
+* NO FIXER, NO CLAMP: eta is ``delp/g - H`` exactly.  A wet column must
+  stay above ``min_water_column_m`` (the depth-mean uses the floored layer
+  thicknesses; a non-positive column would divide by zero in ``d_sw``);
+  ``OceanConfig.enable_runtime_checks`` asserts it on host every step.
 """
 
 from __future__ import annotations
@@ -112,6 +120,12 @@ class DuoBarotropicCore:
         # symmetries of a square, so the map is found per face (O(n^2)): the
         # tile holding the face's centre cell, then the symmetry with the
         # closest centres; every centre is then checked below.
+        for nm, a in (("lon", grid.lon), ("lat", grid.lat),
+                      ("area", grid.area)):
+            if not np.all(np.isfinite(np.asarray(a))):
+                raise ValueError(f"barotropic_duo: grid.{nm} is not finite")
+        if not (np.all(np.isfinite(darea)) and np.all(darea > 0.0)):
+            raise ValueError("barotropic_duo: duo cell areas not finite/positive")
         X = _unit_xyz(grid.lon, grid.lat).reshape(6, n, n, 3)
         Y = _unit_xyz(dlon, dlat).reshape(6, n, n, 3)
         to_duo = np.full(6 * n * n, -1, dtype=np.int64)
@@ -131,7 +145,8 @@ class DuoBarotropicCore:
                         best = (ang, T)
             worst = max(worst, best[0])
             to_duo[t * n * n:(t + 1) * n * n] = best[1].ravel()
-        if np.unique(to_duo).size != to_duo.size:
+        if (to_duo.min() < 0 or to_duo.max() >= to_duo.size
+                or np.unique(to_duo).size != to_duo.size):
             raise ValueError("barotropic_duo: the ed-grid -> duo-tile cell map "
                              "is not a bijection")
         spacing = 0.5 * np.pi / n
@@ -261,7 +276,7 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
 
     ``state`` already carries the slow (baroclinic) momentum/tracer update.
     Returns ``state`` with ``eta`` (= duo ``delp/g - H``) and the 3-D
-    velocity shifted by the depth-mean increment (baroclinic shear kept).
+    velocity's depth mean replaced by the duo's (baroclinic shear kept).
     """
     from legoesm.core.fv3_duo_stepper import (
         advance_duo_outer_step, full_acoustic_step_sixface)
@@ -307,10 +322,12 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
         sw_cfg=core.sw_cfg, step_fn=full_acoustic_step_sixface,
         beta=core.beta, boundary=bnd, fori=True)
 
-    ue0, vn0 = core.to_geo(u0, v0)
     ue1, vn1 = core.to_geo(out["u"], out["v"])
-    due = core.duo_to_lego(ue1 - ue0)
-    dvn = core.duo_to_lego(vn1 - vn0)
+    # REPLACE the depth mean by the duo's (see module docstring): the
+    # increment c2l(D1) - c2l(D0) would leave any part of U the lift
+    # turns into D-grid divergence in U, to be re-lifted every step
+    due = core.duo_to_lego(ue1 - ue)
+    dvn = core.duo_to_lego(vn1 - vn)
     dU = (ca * due + sa * dvn) * wet
     dV = (-sa * due + ca * dvn) * wet
 
