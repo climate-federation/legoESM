@@ -12,8 +12,9 @@ Prognostic variables (in spectral space):
 
 Equations (vorticity-divergence form, Bourke 1972):
     d(vor)/dt  = -div((vor+f)*v) + curl(vert_adv)
-    d(div)/dt  = curl((vor+f)*v) - lap(K + Phi + R_d*T*lnps) + div(vert_adv)
-    d(T)/dt    = -div(T*v) + T*div(v) - sigma_dot*dT/dsigma + kappa*T*omega/p
+    d(div)/dt  = curl((vor+f)*v) - lap(K + Phi + R_d*T_v*lnps) + div(vert_adv)
+    d(T)/dt    = -div(T*v) + T*div(v) - sigma_dot*dT/dsigma + kappa*T_v*omega/p
+    (T_v = T (1 + (R_v/R_d - 1) q_v), CAM-EUL; Phi integrated with T_v)
     d(lnps)/dt = -integral((div + v·grad(lnps))*dsigma)   [flux form,
                  Hoskins & Simmons 1975; equals -(1/p_s)·integral(div(v·dp))]
 
@@ -38,6 +39,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
+from legoesm.thermo import virtual_temperature
 from legoesm.parallel.metal import place_spectral_grid
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -642,6 +644,33 @@ def _tracer_advection_gaussian(
 # Tendency computation
 # =============================================================================
 
+def moist_virtual_temperature(T, tracers):
+    """Virtual temperature the dynamics' hydrostatics and PGF use (CAM-EUL).
+
+    CAM 3.0 Eulerian spectral core (Collins et al. 2004, NCAR/TN-464, sec.
+    3.1: conversion eq. 3.5, PGF eqs. 3.8-3.9, hydrostatic integral eq.
+    3.14): the hydrostatic geopotential, the pressure-gradient
+    term ``R T_v grad ln p`` and the energy-conversion term
+    ``(R/c_p) T_v omega / p`` of the thermodynamic equation all carry
+    ``T_v = T (1 + (R_v/R_d - 1) q)`` with ``q`` the specific humidity of
+    the MOIST air (``p_s`` is the total surface pressure).  CAM-EUL carries
+    no condensate loading.  The conversion term keeps the DRY ``c_p`` (the
+    tech note's ``c_p^* = c_p (1 + (c_pv/c_p - 1) q)`` is NOT taken): the
+    model's internal energy, physics MSE budgets and energy fixer are all
+    ``c_pd T``, and with ``c_pd`` the SB81 energy identity is exact with
+    ``T -> T_v`` in the geopotential, PGF and omega-alpha alike (recorded
+    vote, docs/moist_buoyancy.md).  ``T`` is returned UNCHANGED (the same array)
+    when the state carries no ``q_v`` tracer, so a dry run is bitwise the
+    dry path; with ``q_v = 0`` the factor is exactly ``1.0`` (bitwise).
+    Shared ``legoesm.thermo.virtual_temperature`` (never re-derived).
+    """
+    if not tracers or "q_v" not in tracers:
+        return T
+    q = tracers["q_v"]
+    q = q.data if isinstance(q, Field) else q
+    return virtual_temperature(T, jnp.asarray(q, dtype=T.dtype))
+
+
 def spectral_pe_tendencies(
     state: SpectralHydrostaticState,
     grid: GaussianGrid,
@@ -761,10 +790,14 @@ def spectral_pe_tendencies(
         p_full = p_s[..., None] * sigma_coord.sigma_full  # (n_lat, n_lon, nlev)
 
     # --- 4. Geopotential ---
+    # Moisture enters buoyancy (CAM-EUL): the hydrostatic integral, the PGF
+    # and the omega-alpha conversion use the virtual temperature T_v
+    # (identical array to T for a dry state).
+    Tv = moist_virtual_temperature(T, state.tracers)
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     # --- 5. Kinetic energy (pole-safe via oc2 transform) ---
     # KE = (u²+v²)/2 = (u_cos²+v_cos²)/(2·cos²φ).  Computing KE on the
@@ -894,11 +927,11 @@ def spectral_pe_tendencies(
         # ∇ln p_s at rest.
         _dlnp_dx, _dlnp_dy = spectral_gradient_3d(
             grid, sh_analysis_3d(grid, sb81_full_level_ln_p(sigma_coord, p_s)))
-        T_prime_pgf = T
+        T_prime_pgf = Tv
         _pgf_dlnps_dx = _dlnp_dx
         _pgf_dlnps_dy = _dlnp_dy
     else:
-        T_prime_pgf = T - T_ref
+        T_prime_pgf = Tv - T_ref
         _pgf_dlnps_dx = dlnps_dx[..., None]
         _pgf_dlnps_dy = dlnps_dy[..., None]
     pgf_Fx_cos = R_d * T_prime_pgf * _pgf_dlnps_dx * cos_lat_3d
@@ -990,14 +1023,17 @@ def spectral_pe_tendencies(
     else:
         omega = _compute_omega_gaussian(sigma_dot, p_s, dp_s_dt_grid, sigma_coord)
     p_adiab = jnp.maximum(p_full, config.p_floor) if config.p_floor > 0 else p_full
-    adiabatic = kappa * T * omega / p_adiab
+    # omega*alpha with the moist specific volume alpha = R_d T_v / p: the
+    # conversion that pairs with the T_v PGF + geopotential (SB81 energy
+    # identity unchanged with T -> T_v in all three; c_p dry, CAM-EUL).
+    adiabatic = kappa * Tv * omega / p_adiab
 
     # Material derivative correction: kappa * T * v . grad_eta(ln p)
     # Sigma reuses the v·∇lnps hoisted to step 7; hybrid uses the SB81 ∇ln p_k.
     v_dot_grad_lnps = v_grad_lnps
     if _hybrid:
         v_dot_grad_lnps = u * _dlnp_dx + v * _dlnp_dy  # same SB81 ∇ln p as the PGF
-    adiabatic = adiabatic + kappa * T * v_dot_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
 
     # Combine the three grid-space contributions to dT/dt before the SH
     # forward transform.  ``sh_analysis_3d`` is linear, so
