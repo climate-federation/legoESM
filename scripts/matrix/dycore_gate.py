@@ -532,7 +532,10 @@ def validate(run_dir: Path, grid: str, manifest: dict,
         if key in seen:
             fails.append(f"{key}: duplicate case")
         seen[key] = rec
-        d = case_dir(run_dir, rec)
+        d = case_dir(run_dir, rec).resolve()
+        if run_dir.resolve() not in d.parents:
+            fails.append(f"{key}: artifact directory escapes the run "
+                         f"directory")
         if d in dirs and dirs[d] != key:
             fails.append(f"{key}: shares its artifact directory with "
                          f"{dirs[d]}")

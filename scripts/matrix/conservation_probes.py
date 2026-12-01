@@ -253,9 +253,9 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
                  if p.default is not inspect.Parameter.empty]
         cv = inspect.getclosurevars(config)
         items += list(cv.nonlocals.items())
-        # module-level helpers the function calls (delegated defaults)
+        # module-level helpers, switches and configs the function reads
         items += [(k, v) for k, v in cv.globals.items()
-                  if inspect.isfunction(v)]
+                  if not (inspect.ismodule(v) or inspect.isclass(v))]
     elif hasattr(config, "__dict__") and not callable(config):
         items = vars(config).items()
     else:
@@ -404,12 +404,21 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                            f"config: {on}")
     # the variant ends with the digest of the ACTUAL stepped config: a
     # scheme switch flipped under an unchanged probe label is a new variant
+    layers = _wrapper_chain(step_callable)
+    if model is None:
+        # the counted registered function and its own wrapper layers
+        layers += _wrapper_chain(getattr(calls, "core", None))
     defaults = [
         {k: p.default for k, p in
          inspect.signature(layer, follow_wrapped=False).parameters.items()
          if p.default is not inspect.Parameter.empty}
-        for layer in _wrapper_chain(step_callable)]
-    variant = f"{variant} cfg={config_digest((step_config, defaults))}"
+        for layer in layers if layer is not None]
+    # the class/function that DEFINED the stepping code: a borrowed
+    # implementation (``Approved.step = Other.step``) is a different scheme
+    raw = inspect.unwrap(step_callable)
+    impl = f"{raw.__module__}.{raw.__qualname__}"
+    variant = (f"{variant} "
+               f"cfg={config_digest((step_config, defaults, impl))}")
     assert_fp64_state(state, f"{name} initial state")
     if not _state_ok(state):
         raise ValueError(f"{name}: non-finite initial state")
@@ -488,6 +497,7 @@ def count_calls(module, name: str):
     def counter():
         return n[0]
     counter.target = solver_id(core)
+    counter.core = core
     try:
         yield counter
     finally:
@@ -854,8 +864,11 @@ _OCEAN_FIXERS_OFF = dict(use_conservation_fixer=False, fix_volume=False,
 def _ocean_evolving(st):
     """Every ocean prognostic (eta, velocities, T, S); masks and bathymetry
     are stationary by construction."""
-    return tuple(getattr(st, f) for f in ("eta", "u", "v", "T", "S")
-                 if hasattr(st, f))
+    # mandatory on every layout (a missing one is an error, not a skip);
+    # `v` exists on the cell-vector layouts (cube, lat-lon), not on MPAS
+    # edge-normal velocity
+    fields = ("eta", "u", "T", "S") + (("v",) if hasattr(st, "v") else ())
+    return tuple(getattr(st, f) for f in fields)
 
 
 _OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "

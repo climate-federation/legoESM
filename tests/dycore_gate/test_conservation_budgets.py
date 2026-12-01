@@ -607,3 +607,87 @@ def test_variant_digest_covers_step_defaults():
 def test_roundoff_only_update_is_not_evolution():
     r = _toy_run([1.0 + 2e-16, 1.0 + 2e-16])
     assert r.state_changed is False
+
+
+def test_frozen_identity_must_match_the_budgets_measured_identity():
+    b = {**BUDGETS["pe_latlon"],
+         "measured": {**BUDGETS["pe_latlon"]["measured"],
+                      "solver": "legoesm.x.Replacement"}}
+    errs = check_probe_result(_ok(), b, REGISTRY, FROZEN_LEGACY)
+    assert any("disagrees with the budget's measured identity" in e
+               for e in errs)
+    t = {k: dict(v) for k, v in BUDGETS.items()}
+    t["pe_latlon"] = b
+    assert any("measured identity" in e
+               for e in check_budget_table(t, FROZEN_LEGACY, set(t)))
+
+
+def test_borrowed_step_implementation_changes_the_variant():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class Other(_Toy):
+        def step(self, s, dt):
+            return s * 2.0
+
+    class Approved(_Toy):
+        pass
+
+    class Borrowing(_Toy):
+        step = Other.step
+
+    def run(cls):
+        return integrate("toy", model=cls([2.0, 2.0]), variant="T21",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+    assert run(Approved).variant != run(Borrowing).variant
+
+
+_GLOBAL_FIX = {"energy_fixer": True}
+
+
+def _helper_reading_global(s):
+    return s * 2.0 if _GLOBAL_FIX["energy_fixer"] else s
+
+
+def test_integrate_sees_global_switches_a_step_reads():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class ReadsGlobal:
+        config = {"scheme": "toy"}
+
+        def step(self, s, dt):
+            return _helper_reading_global(s)
+    with pytest.raises(RuntimeError, match="energy_fixer"):
+        integrate("toy", model=ReadsGlobal(), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+
+def test_counted_core_defaults_enter_the_variant():
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import count_calls, integrate
+
+    def variant_for(order):
+        mod = types.ModuleType("fake_cores2")
+
+        def core(s, dt, order=order):
+            return s * 2.0
+        core.__module__, core.__qualname__ = "fake_cores2", "core"
+        mod.core = core
+        with count_calls(mod, "core") as calls:
+            return integrate("toy", step_fn=lambda s, dt: mod.core(s, dt),
+                             solver="fake_cores2.core", calls=calls,
+                             config={"k": 1}, variant="",
+                             state=jnp.ones(3, jnp.float64),
+                             evolving=lambda s: (s,),
+                             diags=lambda s: (s.sum(), s.sum()),
+                             n_steps=2, dt=1.0).variant
+    assert variant_for(3) != variant_for(5)

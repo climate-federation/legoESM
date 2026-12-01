@@ -573,3 +573,13 @@ def test_planted_case_directory_collision(tmp_path, baseline):
     errs = dg.validate(tmp_path / "run", GRID, manifest,
                        check_artifacts=False)
     assert any("duplicate case" in e for e in errs), errs
+
+
+def test_planted_resolved_directory_collision(tmp_path, baseline):
+    """Two distinct case keys whose artifact paths resolve to one directory."""
+    _, manifest = baseline
+    alias = dict(BASE[0], test="williamson2/../williamson2")
+    errs = dg.validate(_write(tmp_path / "run", BASE + [alias], SERIES)
+                       or tmp_path / "run", GRID, manifest,
+                       check_artifacts=False)
+    assert any("shares its artifact directory" in e for e in errs), errs

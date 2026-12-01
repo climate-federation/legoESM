@@ -250,8 +250,8 @@ revision's, never the candidate's, so a PR cannot weaken that rule for itself.
   override factories are not exercised.
 - The FV3 duo NH arm has no matrix coverage (it is SKIPped).
 - Ocean cores have no tier-2 matrix. The ocean matrix is not gated.
-- The spectral-ocean probe starts from a rest aquaplanet and evolves through
-  its own density structure; it has no imposed perturbation.
+- The spectral-ocean probe is an aquaplanet with the same SSH bump and
+  salinity anomaly as the other ocean probes, applied in spectral space.
 - `check_conservation_all.py` lost its `--with-fixers` mode, and its probe
   names changed (old row labels such as `sw_spectral_w2` became
   `sw_spectral`). The probes hard-code every fixer off.

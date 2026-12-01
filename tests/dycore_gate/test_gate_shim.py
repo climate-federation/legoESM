@@ -250,3 +250,26 @@ def test_borrowed_retired_implementation_is_recorded(tmp_path, monkeypatch):
     shim.STEPPED.clear()
     sys.modules.pop("gate_borrow_pkg.m", None)
     sys.modules.pop("gate_borrow_pkg", None)
+
+
+def test_retired_code_borrowed_by_a_bridge_and_reached_via_super(tmp_path,
+                                                                 monkeypatch):
+    pkg = tmp_path / "gate_bridge_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Retired:\n    def step(self, s, dt):\n        return s\n"
+        "class Bridge:\n    pass\nBridge.step = Retired.step\n"
+        "class Approved(Bridge):\n    def step(self, s, dt):\n"
+        "        return super().step(s, dt)\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shim.STEPPED.clear()
+    found = shim.all_step_classes(("gate_bridge_pkg",))
+    shim.instrument(sorted(found),
+                    always_record={"gate_bridge_pkg.m.Retired"})
+    from gate_bridge_pkg.m import Approved
+    Approved().step(0, 1.0)
+    assert "gate_bridge_pkg.m.Retired|" in shim.STEPPED, dict(shim.STEPPED)
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_bridge_pkg.m", None)
+    sys.modules.pop("gate_bridge_pkg", None)

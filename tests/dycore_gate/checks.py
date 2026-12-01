@@ -149,8 +149,12 @@ def check_probe_result(result, budget: dict | None,
                     f"!= budgeted {budget.get('energy_diagnostic')!r}")
     if budget.get("kind") == "legacy" and frozen_legacy is not None:
         frz = frozen_legacy.get(name)
+        meas = budget.get("measured") or {}
         if frz is None:
             errs.append(f"{name}: legacy budget without a frozen entry")
+        elif (frz[2], frz[3]) != (meas.get("solver"), meas.get("variant")):
+            errs.append(f"{name}: the frozen legacy identity disagrees with "
+                        f"the budget's measured identity")
         elif (result.solver, result.variant) != (frz[2], frz[3]):
             errs.append(f"{name}: legacy debt was frozen for {frz[2]} "
                         f"[{frz[3]}], this run stepped {result.solver} "
@@ -225,6 +229,11 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
                 errs.append(f"{name}: new legacy entry -- legacy debt is "
                             f"frozen; a new core must be kind='target'")
                 continue
+            meas = b.get("measured") or {}
+            if tuple(frozen_legacy[name][2:4]) != (meas.get("solver"),
+                                                   meas.get("variant")):
+                errs.append(f"{name}: frozen legacy identity != the budget's "
+                            f"measured identity")
             fm, fe = frozen_legacy[name][:2]
             bm, be = b.get("mass_rel_max"), b.get("energy_rel_max")
             raised = not isinstance(bm, (int, float)) or bm > fm
@@ -305,6 +314,11 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
             if not isinstance(h, dict):
                 errs.append(f"{what}{path}: was a mapping, now {type(h).__name__}")
                 return
+            if path == "/probes":
+                for k in sorted(set(h) - set(b)):
+                    if (h[k] or {}).get("kind") == "legacy":
+                        errs.append(f"{what}/probes/{k}: a NEW probe cannot be "
+                                    f"legacy (kind='target')")
             for k in h:
                 if k == "allowed_skip" and k not in b:
                     errs.append(f"{what}{path}/{k}: new SKIP allowance "

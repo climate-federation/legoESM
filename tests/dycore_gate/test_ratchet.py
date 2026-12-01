@@ -142,3 +142,11 @@ def test_planted_legacy_identity_transfer():
     head["probes"]["p"]["kind"] = "target"           # a new core: allowed
     head["probes"]["p"]["mass_rel_max"] = 1e-13
     assert check_ratchet(base, head, "x") == []
+
+
+def test_planted_new_probe_cannot_be_legacy():
+    base = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13}}}
+    head = json.loads(json.dumps(base))
+    head["probes"]["q"] = {"kind": "legacy", "mass_rel_max": 1e-6}
+    assert any("NEW probe cannot be legacy" in e
+               for e in check_ratchet(base, head, "x"))

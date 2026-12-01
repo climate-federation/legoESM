@@ -96,7 +96,8 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
             @functools.wraps(orig_step)
             def step_wrapper(self, *a, _k=key, _s=orig_step,
                              _always=key in always_record,
-                             _impl=impl_owner, **kw):
+                             _impl=impl_owner,
+                             always_record=frozenset(always_record), **kw):
                 # a core is recorded when it is the receiver's own class;
                 # an ALWAYS-recorded (retired) implementation is recorded on
                 # every entry, e.g. reached through super() from a subclass;
@@ -107,6 +108,11 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
                     STEPPED[f"{_k}|{_variant(self)}"] += 1
                     if _impl is not None and _impl != _k:
                         STEPPED[f"{_impl}|"] += 1
+                elif _impl is not None and _impl != _k and \
+                        _impl in always_record:
+                    # a borrowed RETIRED implementation reached through
+                    # another receiver (super() into a bridge) still records
+                    STEPPED[f"{_impl}|"] += 1
                 return _s(self, *a, **kw)
             step_wrapper._gate_wrapped = True
             obj.step = step_wrapper
