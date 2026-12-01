@@ -48,6 +48,10 @@ def _variant(obj) -> str:
 CLASS_OBJECTS: dict = {}
 
 
+#: class keys whose ``step`` is wrapped (their own entries record themselves)
+_WRAPPED: set[str] = set()
+
+
 def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
     # ``always_record`` is kept for callers: every entry is now recorded
     """Wrap ``step`` of every class key (and the function cores); returns
@@ -82,6 +86,7 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
         elif inspect.isclass(obj):
             orig_step = obj.__dict__.get("step")
             if getattr(orig_step, "_gate_wrapped", False):
+                _WRAPPED.add(key)
                 done.append(key)            # idempotent: wrap once
                 continue
             if orig_step is None:          # inherited step: wrap on the class
@@ -110,9 +115,15 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
                 STEPPED[f"{_k}|{_variant(self) if own == _k else ''}"] += 1
                 if _impl is not None and _impl != _k:
                     STEPPED[f"{_impl}|"] += 1
+                if own != _k and own not in _WRAPPED:
+                    # an UNINSTRUMENTED receiver (an out-of-root subclass
+                    # inheriting this step, overriding its tendencies) is
+                    # recorded too: the validator rejects it as unregistered
+                    STEPPED[f"{own}|"] += 1
                 return _s(self, *a, **kw)
             step_wrapper._gate_wrapped = True
             obj.step = step_wrapper
+            _WRAPPED.add(key)
         done.append(key)
     return done
 

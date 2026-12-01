@@ -36,6 +36,11 @@ def product_failures(row, model) -> list[str]:
     e = REGISTRY.get(got_key)
     if e is None or e.status == RETIRED:
         errs.append(f"{row}: factory built {got_key}, unregistered or RETIRED")
+    # the probes call ``type(model).step``: a factory-installed INSTANCE
+    # step (a different compiled path) would run unprobed code
+    if "step" in getattr(model, "__dict__", {}):
+        errs.append(f"{row}: factory product carries an instance-level step "
+                    f"that bypasses the class step the probes exercise")
     return errs
 
 
@@ -145,3 +150,13 @@ def test_planted_factory_scheme_flip_fails():
                    for e in config_failures(row, model))
     finally:
         tbf.FROZEN_FACTORY_CONFIGS[row] = saved
+
+
+def test_planted_instance_step_on_factory_product_fails():
+    row = ("hydrostatic", "spectral", "gaussian")
+    key, variant = DRIVER_ROWS[row]
+    mod, cls = key.rsplit(".", 1)
+    model = _fake(cls, mod)
+    model.step = lambda s, dt: s
+    assert any("instance-level step" in e
+               for e in product_failures(row, model))

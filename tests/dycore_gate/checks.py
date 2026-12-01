@@ -172,6 +172,15 @@ def check_probe_result(result, budget: dict | None,
     return errs
 
 
+#: reviewed minimum deck for a NEW target probe, per probe family (the
+#: name prefix): at least ``n_steps`` steps covering ``duration`` model
+#: seconds, so a candidate cannot qualify on a shortened, negligible run
+TARGET_MIN_DECK = {
+    "sw": (20, 6000.0), "pe": (20, 6000.0), "nh": (20, 600.0),
+    "ocean": (20, 12000.0),
+}
+
+
 def check_budget_table(budgets: dict, frozen_legacy: dict,
                        probes: set[str]) -> list[str]:
     """Budget-policy failures: kinds, ceiling, targets, the legacy freeze."""
@@ -198,6 +207,17 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
             errs.append(f"{name}: budget needs deck {{n_steps >= 2, dt > 0}} "
                         f"(a 1-step run never reaches the all-fields "
                         f"liveness check)")
+        elif kind == "target":
+            fam = name.split("_", 1)[0]
+            n_min, t_min = TARGET_MIN_DECK.get(fam, (None, None))
+            if n_min is None:
+                errs.append(f"{name}: no reviewed TARGET_MIN_DECK for "
+                            f"family {fam!r}")
+            elif deck["n_steps"] < n_min or \
+                    deck["n_steps"] * deck["dt"] < t_min:
+                errs.append(f"{name}: target deck {deck['n_steps']} x "
+                            f"{deck['dt']} s is shorter than the reviewed "
+                            f"minimum ({n_min} steps, {t_min} s)")
         for q in ("mass", "energy"):
             v = b.get(f"{q}_rel_max")
             if q == "energy" and b.get("energy_diagnostic") == "none" \

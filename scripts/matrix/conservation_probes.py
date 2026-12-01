@@ -292,7 +292,10 @@ def reachable_functions(fn, owner=None) -> list:
         f, d = frontier.pop()
         f = getattr(f, "__func__", f)            # bound method -> function
         if isinstance(f, functools.partial):
-            frontier.append((f.func, d))
+            if id(f) not in seen:
+                seen.add(id(f))
+                out.append(f)           # its bound arguments are scanned
+                frontier.append((f.func, d))
             continue
         if not inspect.isfunction(f) or id(f) in seen or \
                 not (f.__module__ or "").startswith(_OWN_CODE):
@@ -311,10 +314,13 @@ def reachable_functions(fn, owner=None) -> list:
             nxt += [v for v in cv.globals.values()
                     if inspect.isfunction(v) or isinstance(v, functools.partial)]
             # module-qualified helpers (``mod.helper(...)``)
-            for mod in (v for v in cv.globals.values() if inspect.ismodule(v)):
+            for mod in (v for v in (*cv.globals.values(),
+                                    *cv.nonlocals.values())
+                        if inspect.ismodule(v)):
                 for name in f.__code__.co_names:
                     attr = getattr(mod, name, None)
-                    if inspect.isfunction(attr):
+                    if inspect.isfunction(attr) or \
+                            isinstance(attr, functools.partial):
                         nxt.append(attr)
         if owner is not None:
             for name in f.__code__.co_names:
@@ -347,6 +353,8 @@ def callsite_fixers(fns) -> list[str]:
     import textwrap
     out = []
     for f in fns:
+        if isinstance(f, functools.partial):
+            continue
         try:
             tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
         except (OSError, TypeError, SyntaxError):
@@ -362,12 +370,41 @@ def callsite_fixers(fns) -> list[str]:
     return out
 
 
+def _selector_globals(f) -> dict:
+    """Module-level plain values a function reads (``REMAP_ORDER = 3``)."""
+    try:
+        cv = inspect.getclosurevars(f)
+    except (TypeError, ValueError):
+        return {}
+    g = dict(cv.globals)
+    # ``mod.REMAP_ORDER``: plain attributes of modules the function reads
+    for mname, mod in (*cv.globals.items(), *cv.nonlocals.items()):
+        if inspect.ismodule(mod):
+            for n in f.__code__.co_names:
+                if hasattr(mod, n):
+                    g[f"{mname}.{n}"] = getattr(mod, n)
+    out = {}
+    for k, v in g.items():
+        if isinstance(v, (bool, int, float, complex, str, bytes, tuple,
+                          frozenset, type(None))):
+            try:
+                out[k] = _canonical(v)
+            except ValueError:
+                out[k] = ("unfingerprintable", type(v).__qualname__)
+    return out
+
+
 def _defaults_fingerprint(fns) -> list:
     """(qualname, defaults, literal constants) of each function, for the
     variant digest: a scheme selector in a default OR hard-coded in a
     delegate body changes the digest."""
     out = []
     for f in fns:
+        if isinstance(f, functools.partial):
+            out.append(("partial", f"{f.func.__module__}.{f.func.__qualname__}",
+                        repr(_canonical(f.args)),
+                        repr(_canonical(dict(f.keywords)))))
+            continue
         try:
             params = inspect.signature(f, follow_wrapped=False).parameters
         except (TypeError, ValueError):
@@ -383,7 +420,7 @@ def _defaults_fingerprint(fns) -> list:
         doc = f.__doc__
         consts = [c for c in _code_constants(f.__code__) if c != repr(doc)]
         out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items()),
-                    consts))
+                    consts, sorted(_selector_globals(f).items())))
     return sorted(out, key=repr)
 
 
@@ -511,6 +548,10 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     if model is None and getattr(calls, "core", None) is not None:
         reach += reachable_functions(calls.core)
     for f in reach:
+        if isinstance(f, functools.partial):
+            on += [f"partial-bound {k}" for k in
+                   active_fixers(dict(f.keywords))]
+            continue
         on += [f"step default {k}" for k in active_fixers(f)]
     on += callsite_fixers(reach)
     if model is None and (calls is None

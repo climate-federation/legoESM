@@ -766,3 +766,49 @@ def test_hardcoded_selector_in_a_delegate_changes_the_variant():
                          evolving=lambda s: (s,),
                          diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
     assert run(make("3")).variant != run(make("5")).variant
+
+
+def test_planted_short_target_deck_fails():
+    base = {"kind": "target", "mass_rel_max": 1e-13, "energy_rel_max": 1e-9,
+            "note": "x", "source_sink": "none", "energy_diagnostic": "exact",
+            "measured": {"solver": "legoesm.x.Y", "variant": ""}}
+    t = {k: dict(v) for k, v in BUDGETS.items()}
+    t["sw_new"] = {**base, "deck": {"n_steps": 20, "dt": 1.0}}
+    errs = check_budget_table(t, FROZEN_LEGACY, set(t))
+    assert any("shorter than the reviewed minimum" in e for e in errs), errs
+    t["sw_new"] = {**base, "deck": {"n_steps": 20, "dt": 600.0}}
+    errs = check_budget_table(t, FROZEN_LEGACY, set(t))
+    assert not any("reviewed minimum" in e for e in errs), errs
+
+
+def test_partial_bound_fixer_and_module_selector_values():
+    import functools
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def run(mod):
+        class Core(_Toy):
+            def step(self, s, dt):
+                return mod.advance(s, dt) * mod.REMAP_ORDER
+        Core.step.__module__ = "tests.dycore_gate.fake_sel"
+        return integrate("toy", model=Core([2.0, 2.0]), variant="T21",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                         dt=1.0)
+
+    def advance_impl(s, dt, fix_mass=False):
+        return s * 2.0
+    advance_impl.__module__ = "tests.dycore_gate.fake_sel"
+
+    def make(fix, order):
+        mod = types.ModuleType("tests.dycore_gate.fake_sel")
+        mod.advance = functools.partial(advance_impl, fix_mass=fix)
+        mod.REMAP_ORDER = order
+        return mod
+    with pytest.raises(RuntimeError, match="partial-bound fix_mass"):
+        run(make(True, 1))
+    assert run(make(False, 1)).variant != run(make(False, 2)).variant

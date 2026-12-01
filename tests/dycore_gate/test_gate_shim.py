@@ -273,3 +273,27 @@ def test_retired_code_borrowed_by_a_bridge_and_reached_via_super(tmp_path,
     shim.STEPPED.clear()
     sys.modules.pop("gate_bridge_pkg.m", None)
     sys.modules.pop("gate_bridge_pkg", None)
+
+
+def test_uninstrumented_subclass_inheriting_a_step_is_recorded(tmp_path,
+                                                              monkeypatch):
+    pkg = tmp_path / "gate_sub_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Approved:\n    def step(self, s, dt):\n"
+        "        return self._tendency(s)\n"
+        "    def _tendency(self, s):\n        return s\n")
+    (tmp_path / "gate_outside.py").write_text(
+        "from gate_sub_pkg.m import Approved\n"
+        "class New(Approved):\n    def _tendency(self, s):\n"
+        "        return s + 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shim.STEPPED.clear()
+    shim.instrument(sorted(shim.all_step_classes(("gate_sub_pkg",))))
+    from gate_outside import New
+    New().step(0, 1.0)
+    assert "gate_outside.New|" in shim.STEPPED, dict(shim.STEPPED)
+    shim.STEPPED.clear()
+    for m in ("gate_outside", "gate_sub_pkg.m", "gate_sub_pkg"):
+        sys.modules.pop(m, None)

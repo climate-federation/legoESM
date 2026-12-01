@@ -77,6 +77,30 @@ def test_every_public_factory_solver_is_registered():
         assert e is not None and e.status in (GATED, "EXEMPT"), (name, key)
 
 
+#: sha256[:16] of the public factory's routing code: a new construction
+#: branch in ``create_dycore`` / ``get_solver_class`` (another class, a
+#: specialised product for some name) is a reviewed gate change
+FROZEN_PUBLIC_FACTORY_SOURCE = {
+    "legoesm.dycore_factory.create_dycore": "35f03a707310d4f1",
+    "legoesm.atmosphere.dynamics.get_solver_class": "2f9014a4f4e524ee",
+}
+
+
+def test_public_factory_routing_code_is_the_reviewed_one():
+    import hashlib
+    import inspect as _inspect
+
+    from legoesm.atmosphere.dynamics import get_solver_class
+
+    from legoesm.dycore_factory import create_dycore
+    for f in (create_dycore, get_solver_class):
+        key = f"{f.__module__}.{f.__qualname__}"
+        got = hashlib.sha256(_inspect.getsource(f).encode()).hexdigest()[:16]
+        assert got == FROZEN_PUBLIC_FACTORY_SOURCE[key], (
+            f"{key} routing changed ({got}): verify every advertised name "
+            f"still builds the registered class, then update the freeze")
+
+
 def test_public_factory_routes_are_plain_classes():
     """``create_dycore(name)`` builds ``factory(*args)``: for every advertised
     built-in name the factory is the registered CLASS itself (no routing

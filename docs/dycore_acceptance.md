@@ -71,7 +71,13 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
       reviewed gate edit.
   - The same delegates are scanned for fixer switches in defaults,
     closures and globals. A fixer keyword passed as a truthy literal at a
-    call site inside them also fails the probe. Fields hidden from `repr` are included,
+    call site inside them also fails the probe.
+    - The arguments bound in a `functools.partial` and the plain module
+      values a delegate reads (`REMAP_ORDER`, `mod.REMAP_ORDER`) enter the
+      digest, and a fixer bound in a partial fails the probe.
+- A NEW target probe needs a deck at least as long as the reviewed
+  `TARGET_MIN_DECK` for its family (`checks.py`), so a candidate cannot
+  qualify on a shortened run. Fields hidden from `repr` are included,
     and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
@@ -105,7 +111,9 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     PASS, a waiver that is dropped, or an ungated limit that becomes gated.
 - **Factory products** (`test_factory_products.py`): every driver-supported
   row is built through the production factory. The class and variant it
-  returns must be the ones the registry row names. The product's config
+  returns must be the ones the registry row names. The product must not carry an instance-level `step` (the probes run
+  the class step). The routing code of `create_dycore` and
+  `get_solver_class` is frozen by source hash in `test_retired.py`. The product's config
   digest must match the reviewed `FROZEN_FACTORY_CONFIGS`, so a factory
   change that selects another scheme under the same class is a gate change.
 
@@ -264,6 +272,9 @@ revision's, never the candidate's, so a PR cannot weaken that rule for itself.
   `create_dycore` names, it checks only that no registry override shadows a
   built-in name and that each name resolves to a plain class. Plugin
   factories are not exercised.
+- The shim records an uninstrumented receiver (a subclass outside the
+  discovery roots inheriting a registered `step`) under its own key, which
+  the validator rejects as unregistered.
 - RESIDUAL: the matrix shim records only the FV3 hydrostatic switch as a
   variant. A changed scheme inside an unchanged class is caught by tier 1's
   config/code digest, but not by tier 2's frozen identity. Closing this
