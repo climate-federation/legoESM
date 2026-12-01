@@ -32,10 +32,13 @@ from tests.dycore_gate.checks import (
     check_moist_legs,
     check_moist_pending_ratchet,
     check_moist_result,
+    driver_route_selection_failures,
+    driver_route_verdict_failures,
     moist_gate_verdict,
     moist_probe_owner,
+    route_pending,
 )
-from tests.dycore_gate.registry import GATED, REGISTRY, Entry
+from tests.dycore_gate.registry import DRIVER_ROWS, GATED, REGISTRY, Entry
 
 HERE = Path(__file__).parent
 REPO = HERE.parents[1]
@@ -126,11 +129,21 @@ def test_moist_exemptions_are_frozen():
     assert got == FROZEN_MOIST_EXEMPT
 
 
+#: the driver routes' extra held classes as introduced (shrink only)
+FROZEN_ROUTE_PENDING = {
+    "moist_pe_spectral": ("dry_bitwise",),
+    "moist_pe_mpas": ("dry_bitwise",),
+}
+
+
 def test_moist_pending_within_frozen():
     for p, item in PENDING.items():
         assert p in FROZEN_MOIST_PENDING, f"new MOIST_PENDING entry {p!r}"
         extra = set(item["fails"]) - set(FROZEN_MOIST_PENDING[p])
         assert not extra, f"MOIST_PENDING {p}: new classes {sorted(extra)}"
+        dr = set((item.get("driver_route") or {}).get("fails", []))
+        extra = dr - set(FROZEN_ROUTE_PENDING.get(p, ()))
+        assert not extra, f"MOIST_PENDING {p} route: new {sorted(extra)}"
 
 
 def _base_pending(ref: str):
@@ -178,6 +191,105 @@ def test_moist_probe(name):
     if verdict == "xfail":
         raise MoistPending("\n".join(msgs))
     assert verdict == "pass", "\n".join(msgs)
+
+
+# ---- driver route ------------------------------------------------------------
+
+#: every driver-supported row of an in-scope core -> (its direct moist
+#: probe, the reviewed ``{field: (dry deck value, moist deck value)}`` of
+#: the factory's dry and moist (Kessler) decks; the two products' configs
+#: may differ in NO other field).  Reviewed: FV3 duo flips ``moist``
+#: (component_factory: ``moist=(microphysics == "kessler")``); the plane's
+#: moist buoyancy is on in both decks (production default); the other
+#: cores have no moist switch (moisture handling is intrinsic to the step).
+DRIVER_MOIST_ROUTES = {
+    ("hydrostatic", "spectral", "gaussian"): ("moist_pe_spectral", {}),
+    ("hydrostatic", "finite_volume", "latlon"): ("moist_pe_latlon", {}),
+    ("hydrostatic", "centered", "latlon"): ("moist_pe_latlon", {}),
+    ("hydrostatic", "latlon_cgrid", "latlon"): ("moist_pe_latlon", {}),
+    ("hydrostatic", "mpas", "mpas"): ("moist_pe_mpas", {}),
+    ("hydrostatic", "fv3_duo", "cubed_sphere"):
+        ("moist_pe_cubed_sphere", {"moist": (False, True)}),
+    ("nonhydrostatic", "spectral", "gaussian"): ("moist_nh_spectral", {}),
+    ("nonhydrostatic", "mpas", "mpas"): ("moist_nh_mpas", {}),
+    ("nonhydrostatic", "plane", "plane"):
+        ("moist_nh_plane", {"moist_buoyancy": (True, True)}),
+}
+#: rows whose moist (Kessler) driver deck carries a different tracer layout
+#: than the direct probe: the route re-runs the probe in the driver's
+#: layout (the plane's direct probe uses the six bulk slots; Kessler runs
+#: three)
+DRIVER_ROUTE_LAYOUT = {("nonhydrostatic", "plane", "plane"): "kessler"}
+
+#: in-scope rows the driver REFUSES to run moist (no moist driver route):
+#: row -> the refusal text.  If the driver starts accepting one, this test
+#: fails and a driver-route probe must be added.
+DRIVER_MOIST_REFUSED = {
+    ("nonhydrostatic", "fv3_duo", "cubed_sphere"): "hydrostatic-only",
+}
+
+
+def test_every_in_scope_driver_row_has_a_moist_route():
+    want = {row for row, (key, _) in DRIVER_ROWS.items()
+            if REGISTRY[key].moist}
+    assert set(DRIVER_MOIST_ROUTES) | set(DRIVER_MOIST_REFUSED) == want
+    assert not set(DRIVER_MOIST_ROUTES) & set(DRIVER_MOIST_REFUSED)
+    for row, (probe, _) in DRIVER_MOIST_ROUTES.items():
+        key, variant = DRIVER_ROWS[row]
+        assert moist_probe_owner(REGISTRY, probe) == (key, variant), row
+
+
+@pytest.mark.parametrize("row", sorted(DRIVER_MOIST_REFUSED),
+                         ids=lambda r: "-".join(r))
+def test_driver_refuses_uncovered_moist_rows(row):
+    from tests.dycore_gate.test_factory_products import _build
+    with pytest.raises(ValueError, match=DRIVER_MOIST_REFUSED[row]):
+        _build(row, "kessler")
+
+
+@pytest.mark.parametrize("row", sorted(DRIVER_MOIST_ROUTES),
+                         ids=lambda r: "-".join(r))
+def test_driver_route_selects_the_moist_arm(row):
+    """The production factory, given a moist physics deck (Kessler),
+    builds the registered core with the moist arm selected; that config
+    (and the dry deck's, for the zero-moisture parity) run through the
+    FULL direct probe on its deck must get the direct probe's verdict
+    (pass, or the same held failure signatures)."""
+    from tests.dycore_gate.test_factory_products import _build, product_failures
+    assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    probe, selection = DRIVER_MOIST_ROUTES[row]
+    dry, moist = _build(row, "none"), _build(row, "kessler")
+    errs = product_failures(row, moist)
+    errs += driver_route_selection_failures(row, dry, moist, selection)
+    assert not errs, "\n".join(errs)
+    kw, fields = {}, FROZEN_MOIST_FIELDS[probe]
+    if row in DRIVER_ROUTE_LAYOUT:
+        assert DRIVER_ROUTE_LAYOUT[row] == "kessler" and probe not in PENDING
+        kw = {"layout": "kessler"}
+        fields = _all(_KESSLER, *fields["vapour"])
+    result = MOIST_PROBES[probe](cfg=moist.config, dry_cfg=dry.config, **kw)
+    print(json.dumps(result.as_dict(), default=str))
+    verdict, msgs = moist_gate_verdict(
+        check_moist_result(result, REGISTRY, fields),
+        route_pending(PENDING.get(probe)), result)
+    errs = driver_route_verdict_failures(verdict, PENDING.get(probe), msgs)
+    assert not errs, "\n".join(errs)
+
+
+def test_probe_tracer_layouts_are_the_drivers():
+    """The probes' moisture slot layouts are the production driver's
+    tracer registries (a probe on the wrong slot would certify nothing)."""
+    from legoesm.driver.physics_pipeline import moisture_registry_for
+
+    from scripts.matrix.moist_buoyancy_probes import (
+        bulk_species,
+        kessler_species,
+    )
+    assert ("q_v",) + kessler_species() == tuple(
+        moisture_registry_for("kessler").names)
+    for scheme in ("morrison", "thompson"):
+        names = tuple(moisture_registry_for(scheme).names)
+        assert names[:1 + len(bulk_species())] == ("q_v",) + bulk_species()
 
 
 # ---- planted failures ---------------------------------------------------------
@@ -427,6 +539,26 @@ def test_planted_pending_dry_bitwise_signature():
         assert moist_gate_verdict(f, {**held, "held_dry": hd}, nb)[0] == "fail"
 
 
+def test_planted_route_pending_merge_and_ratchet():
+    item = {"fails": ["vapour"], "held_ratio": {"vapour": 0.0},
+            "driver_route": {"fails": ["dry_bitwise"],
+                             "held_dry": {"p_s": [1e-10, 1e-10]}}}
+    m = route_pending(item)
+    assert m["fails"] == ["vapour", "dry_bitwise"]
+    assert m["held_dry"] == {"p_s": [1e-10, 1e-10]}
+    assert "driver_route" not in m
+    base = {"a": item}
+    grown = {"a": {**item, "driver_route": {
+        "fails": ["dry_bitwise", "mixed"], "held_dry": {"p_s": [1e-10, 1e-10]}}}}
+    assert any("driver route" in e
+               for e in check_moist_pending_ratchet(base, grown))
+    raised = {"a": {**item, "driver_route": {
+        "fails": ["dry_bitwise"], "held_dry": {"p_s": [1e-9, 1e-10]}}}}
+    assert check_moist_pending_ratchet(base, raised)
+    assert check_moist_pending_ratchet(base, {"a": {
+        "fails": ["vapour"], "held_ratio": {"vapour": 0.0}}}) == []
+
+
 def test_planted_pending_ratchet():
     base = {"a": {"fails": ["vapour", "mixed", "dry_bitwise"],
                   "held_ratio": {"vapour": 0.0, "mixed": {"u": [-1.5, -1.0]}},
@@ -474,3 +606,48 @@ def test_planted_bad_pending_entry_fails():
                           "held_ratio": {}, "held_dry": {"w": [1e-12, 1e-13]}}},
         _PROBE_LEGS)
     assert ok == []
+
+
+class _SelCfg(NamedTuple):
+    moist: bool = False
+    nord: int = 2
+
+
+class _Product:
+    def __init__(self, cfg):
+        self.config = cfg
+
+
+def test_planted_factory_that_stops_selecting_the_moist_arm_fails():
+    row = ("hydrostatic", "fv3_duo", "cubed_sphere")
+    sel = {"moist": (False, True)}
+    dry = _Product(_SelCfg())
+    assert driver_route_selection_failures(
+        row, dry, _Product(_SelCfg(moist=True)), sel) == []
+    # the moist deck no longer flips the switch
+    errs = driver_route_selection_failures(row, dry, _Product(_SelCfg()), sel)
+    assert any("does not select the moist arm" in e for e in errs)
+    # ... or flips something else as well
+    errs = driver_route_selection_failures(
+        row, dry, _Product(_SelCfg(moist=True, nord=3)), sel)
+    assert any("also changed ['nord']" in e for e in errs)
+    # ... or the dry deck already runs moist
+    errs = driver_route_selection_failures(
+        row, _Product(_SelCfg(moist=True)), _Product(_SelCfg(moist=True)), sel)
+    assert any("dry deck has moist=True" in e for e in errs)
+    # ... or a core with no moist switch suddenly changes config
+    errs = driver_route_selection_failures(
+        row, dry, _Product(_SelCfg(moist=True)), {})
+    assert any("also changed ['moist']" in e for e in errs)
+
+
+def test_planted_driver_route_verdict_mismatch_fails():
+    held = {"fails": ["vapour"]}
+    assert driver_route_verdict_failures("pass", None, []) == []
+    assert driver_route_verdict_failures("xfail", held, []) == []
+    # direct passes, route fails (or is merely held): fail
+    assert driver_route_verdict_failures("fail", None, ["x"])
+    assert driver_route_verdict_failures("xfail", None, ["x"])
+    # direct held, route passes or fails differently: fail
+    assert driver_route_verdict_failures("pass", held, [])
+    assert driver_route_verdict_failures("fail", held, ["x"])

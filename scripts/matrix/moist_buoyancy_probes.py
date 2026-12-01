@@ -362,12 +362,12 @@ def density_temperature_rel(qd: dict, condensate: tuple):
 #: the production condensate species: the bulk-microphysics water set
 #: (spectral/lat-lon/MPAS PE dicts; plane tracer slots 1..5 in this order)
 #: and the Kessler slot layout (FV3 duo, spectral NH, MPAS NH)
-def _bulk_species():
+def bulk_species():
     from legoesm.core.conservation import CONDENSATE_TRACERS
     return tuple(CONDENSATE_TRACERS)
 
 
-def _kessler_species():
+def kessler_species():
     from legoesm.atmosphere.forcing.idealized.kessler_forcing import (
         KESSLER_TRACER_SLOTS,
     )
@@ -383,7 +383,7 @@ _PE_FIELDS = {kind: ("u", "v") for kind in LEG_KINDS}
 # hydrostatic PE (T and total p_s fixed)
 # ---------------------------------------------------------------------------
 
-def probe_moist_pe_spectral():
+def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig,
         SpectralPrimitiveEquationModel,
@@ -397,11 +397,11 @@ def probe_moist_pe_spectral():
     T0 = 300.0
     dry = isothermal_rest_state_spectral(grid, sigma, T_init=T0,
                                          perturbation_amplitude=0.0)
-    model = SpectralPrimitiveEquationModel(grid, sigma, SpectralPEConfig(
+    model = SpectralPrimitiveEquationModel(grid, sigma, cfg or SpectralPEConfig(
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
            * level_profile(sigma.n_levels))
-    cond = _bulk_species()
+    cond = bulk_species()
 
     def tr(qd):
         return {n: Field(data=jnp.asarray(a), name=n,
@@ -415,7 +415,9 @@ def probe_moist_pe_spectral():
             data=st.T_hat.data + sh_analysis_3d(grid, jnp.asarray(dT))))
 
     return measure(
-        "moist_pe_spectral", model=model, dry_model=model, base=base,
+        "moist_pe_spectral", model=model, base=base,
+        dry_model=(model if dry_cfg is None else
+                   SpectralPrimitiveEquationModel(grid, sigma, dry_cfg)),
         dry_base=dry, dt=600.0,
         add_moisture=lambda st, leg: st._replace(
             tracers=tr(leg_q(leg, pat, cond))),
@@ -430,7 +432,7 @@ def probe_moist_pe_spectral():
               "q_c/q_r/q_i/q_s/q_g")
 
 
-def probe_moist_pe_latlon():
+def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig,
         CGridLatLonPrimitiveEquationModel,
@@ -448,11 +450,11 @@ def probe_moist_pe_latlon():
         grid, sigma, T_init=280.0, perturbation_amplitude=0.0), grid))
     dry = dry._replace(tracers={})
     model = CGridLatLonPrimitiveEquationModel(
-        grid, sigma, CGridLatLonPrimitiveEquationConfig(
+        grid, sigma, cfg or CGridLatLonPrimitiveEquationConfig(
             fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
            * level_profile(sigma.n_levels))
-    cond = _bulk_species()
+    cond = bulk_species()
 
     def tr(qd):
         return {n: jnp.asarray(a) for n, a in qd.items()}
@@ -463,7 +465,9 @@ def probe_moist_pe_latlon():
             density_temperature_rel(leg_q(leg, pat, cond, amp), cond))))
 
     return measure(
-        "moist_pe_latlon", model=model, dry_model=model, base=base,
+        "moist_pe_latlon", model=model, base=base,
+        dry_model=(model if dry_cfg is None else
+                   CGridLatLonPrimitiveEquationModel(grid, sigma, dry_cfg)),
         dry_base=dry, dt=30.0,
         add_moisture=lambda st, leg: st._replace(
             tracers=tr(leg_q(leg, pat, cond))),
@@ -475,7 +479,7 @@ def probe_moist_pe_latlon():
               "q_c/q_r/q_i/q_s/q_g")
 
 
-def probe_moist_pe_mpas():
+def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig,
         MPASPrimitiveEquationModel,
@@ -491,11 +495,11 @@ def probe_moist_pe_mpas():
     dry = promote_fp64(held_suarez_init_mpas(mesh, sigma, T_init=280.0,
                                              perturbation_amplitude=0.0))
     dry = dry._replace(tracers=None)
-    model = MPASPrimitiveEquationModel(mesh, sigma, MPASPrimitiveEquationConfig(
+    model = MPASPrimitiveEquationModel(mesh, sigma, cfg or MPASPrimitiveEquationConfig(
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
            [:, None] * level_profile(sigma.n_levels))
-    cond = _bulk_species()
+    cond = bulk_species()
 
     def tr(qd):
         return {n: Field(data=jnp.asarray(a), name=n, units="kg/kg")
@@ -508,7 +512,9 @@ def probe_moist_pe_mpas():
         return st._replace(T=st.T.replace(data=st.T.data * (1.0 + rel)))
 
     return measure(
-        "moist_pe_mpas", model=model, dry_model=model, base=base,
+        "moist_pe_mpas", model=model, base=base,
+        dry_model=(model if dry_cfg is None else
+                   MPASPrimitiveEquationModel(mesh, sigma, dry_cfg)),
         dry_base=dry, dt=300.0,
         add_moisture=lambda st, leg: st._replace(
             tracers=tr(leg_q(leg, pat, cond))),
@@ -527,7 +533,7 @@ def probe_moist_pe_mpas():
 _DUO_N, _DUO_KM, _DUO_DT = 12, 10, 1800.0
 
 
-def _duo_moist(name: str, *, hydrostatic: bool):
+def _duo_moist(name: str, *, hydrostatic: bool, cfg=None, dry_cfg=None):
     """FV3 duo on C12 / analytic L10, the balanced (unperturbed) DCMIP16
     wave with sphum zeroed.  Moisture rides the driver's Kessler tracer
     layout ``KESSLER_TRACER_SLOTS`` (``[q_v, q_c, q_r]``).  The moist arm is
@@ -539,14 +545,17 @@ def _duo_moist(name: str, *, hydrostatic: bool):
     )
     from legoesm.grids.factory import create_fv3_duo_grid
     grid = create_fv3_duo_grid(_DUO_N)
-    cfg = FV3DuoConfig(km=_DUO_KM, eta="analytic", hydrostatic=hydrostatic)
-    dry_model = FV3DuoDynamicsModel(grid, cfg)
-    model = FV3DuoDynamicsModel(grid, cfg._replace(moist=True))
+    if cfg is None:
+        cfg = FV3DuoConfig(km=_DUO_KM, eta="analytic",
+                           hydrostatic=hydrostatic, moist=True)
+    dry_model = FV3DuoDynamicsModel(
+        grid, cfg._replace(moist=False) if dry_cfg is None else dry_cfg)
+    model = FV3DuoDynamicsModel(grid, cfg)
     mc = model.config
     if not (mc.moist and bool(mc.hydrostatic) == hydrostatic
             and not dry_model.config.moist):
         raise RuntimeError(f"{name}: built {mc}, dry {dry_model.config}")
-    cond = _kessler_species()
+    cond = kessler_species()
     b = dry_model.dcmip16_initial_state(do_pert=False)
     q0 = jnp.zeros_like(b["q"][0])
     dry = {**b, "q": [q0]}
@@ -555,7 +564,7 @@ def _duo_moist(name: str, *, hydrostatic: bool):
     pat = np.zeros(q0.shape, np.float64)          # (6, ni, nj, km) w/ halos
     if pat.shape[1:3] != (n + 2 * ng, n + 2 * ng):
         raise RuntimeError(f"{name}: unexpected duo tracer layout {pat.shape}")
-    prof = level_profile(_DUO_KM)
+    prof = level_profile(int(mc.km))
     for t in range(6):
         gs = grid.ctx_np["gs6"][t]
         lat = np.asarray(gs["agrid_lat"])[ng:ng + n, ng:ng + n]
@@ -593,19 +602,21 @@ def _duo_moist(name: str, *, hydrostatic: bool):
                "moist=False dry configuration; Kessler slots [q_v, q_c, q_r]"))
 
 
-def probe_moist_pe_cubed_sphere():
-    return _duo_moist("moist_pe_cubed_sphere", hydrostatic=True)
+def probe_moist_pe_cubed_sphere(*, cfg=None, dry_cfg=None):
+    return _duo_moist("moist_pe_cubed_sphere", hydrostatic=True, cfg=cfg,
+                      dry_cfg=dry_cfg)
 
 
-def probe_moist_nh_cubed_sphere():
-    return _duo_moist("moist_nh_cubed_sphere", hydrostatic=False)
+def probe_moist_nh_cubed_sphere(*, cfg=None, dry_cfg=None):
+    return _duo_moist("moist_nh_cubed_sphere", hydrostatic=False, cfg=cfg,
+                      dry_cfg=dry_cfg)
 
 
 # ---------------------------------------------------------------------------
 # global NH (spectral, MPAS)
 # ---------------------------------------------------------------------------
 
-def probe_moist_nh_spectral(n_max=21, nlev=20):
+def probe_moist_nh_spectral(n_max=21, nlev=20, *, cfg=None, dry_cfg=None):
     """Spectral NH on the DCMIP25 TC1 flat deck (as ``nh_spectral``).
     ``tracers_hat`` = J rho q with the TOTAL rho (the moist DCMIP16 IC's
     convention, Kessler slots ``[q_v, q_c, q_r]``); the dry configuration
@@ -626,6 +637,7 @@ def probe_moist_nh_spectral(n_max=21, nlev=20):
         grid, n_levels=nlev, params={"mountain_height": 0.0},
         dealiasing_fraction=df)
     dt = max(0.5, 6.0 * (21.0 / n_max))
+    driver_cfg = cfg
     cfg = SpectralNHConfig(
         n_acoustic_substeps=10, semi_implicit_acoustic=True,
         sponge_width=10000.0, sponge_coeff=0.05,
@@ -633,7 +645,8 @@ def probe_moist_nh_spectral(n_max=21, nlev=20):
         small_earth_factor=1.0, rotating=True,
         fix_mass=False, anchor_mass_to_initial=False,
         dealiasing_fraction=df)
-    model = SpectralCompressibleEulerModel(grid, hc, tm, cfg)
+    model = SpectralCompressibleEulerModel(grid, hc, tm, cfg if driver_cfg is None
+                                           else driver_cfg)
     g = model.grid
     jac = np.asarray(tm.jacobian)
     rho_tot = (np.asarray(hc.rho_ref)[None, None, :]
@@ -643,7 +656,7 @@ def probe_moist_nh_spectral(n_max=21, nlev=20):
                  + np.asarray(sh_synthesis_3d(g, state.theta_prime_hat.data)))
     pat = (sphere_bump(np.asarray(g.lat2d), np.asarray(g.lon2d))[..., None]
            * level_profile(nlev))
-    cond = _kessler_species()
+    cond = kessler_species()
     tr0 = state.tracers_hat.data
     dry = promote_fp64(state._replace(tracers_hat=state.tracers_hat.replace(
         data=jnp.zeros(tr0.shape[:-1] + (1,), tr0.dtype))))
@@ -665,7 +678,9 @@ def probe_moist_nh_spectral(n_max=21, nlev=20):
             data=st.theta_prime_hat.data + sh_analysis_3d(g, jnp.asarray(dth))))
 
     return measure(
-        "moist_nh_spectral", model=model, dry_model=model, base=base,
+        "moist_nh_spectral", model=model, base=base,
+        dry_model=(model if dry_cfg is None else
+                   SpectralCompressibleEulerModel(grid, hc, tm, dry_cfg)),
         dry_base=dry, dt=dt, add_moisture=add, dry_equivalent=dry_eq,
         dynamics=lambda s: {"vor_hat": s.vor_hat, "div_hat": s.div_hat,
                             "w_hat": s.w_hat,
@@ -676,7 +691,7 @@ def probe_moist_nh_spectral(n_max=21, nlev=20):
         notes="DCMIP25 TC1 flat; tracers J*rho*q (total rho) [q_v,q_c,q_r]")
 
 
-def probe_moist_nh_mpas(level=4, nlev=20):
+def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
     """MPAS NH on the DCMIP25 TC1 flat deck (as ``nh_mpas``).  The state's
     ``rho_prime`` is DRY density (``MPASNonHydrostaticState``) and tracers
     are mixing ratios in the Kessler layout ``[q_v, q_c, q_r]``: the
@@ -696,7 +711,7 @@ def probe_moist_nh_mpas(level=4, nlev=20):
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     dt = min(max(0.2, 6.0 * (200.0 / (dx_mean / 1000.0))), 6.0)
-    cfg = MPASCompressibleEulerConfig(
+    cfg = cfg or MPASCompressibleEulerConfig(
         n_acoustic_substeps=10, sponge_width=10000.0, sponge_coeff=0.05,
         nu_del4=dx_mean ** 4 / (48.0 * 3600.0),
         fix_mass=False, anchor_mass_to_initial=False)
@@ -706,7 +721,7 @@ def probe_moist_nh_mpas(level=4, nlev=20):
                  + np.asarray(state.theta_prime.data))
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
            [:, None] * level_profile(nlev))
-    cond = _kessler_species()
+    cond = kessler_species()
     dry = promote_fp64(state._replace(tracers=state.tracers.replace(
         data=jnp.zeros(pat.shape + (0,)))))
     base = promote_fp64(state._replace(tracers=state.tracers.replace(
@@ -729,7 +744,9 @@ def probe_moist_nh_mpas(level=4, nlev=20):
                 data=st.theta_prime.data + jnp.asarray(th_new - theta_tot)))
 
     return measure(
-        "moist_nh_mpas", model=model, dry_model=model, base=base,
+        "moist_nh_mpas", model=model, base=base,
+        dry_model=(model if dry_cfg is None else
+                   MPASCompressibleEulerModel(mesh, hc, tm, dry_cfg)),
         dry_base=dry, dt=dt, add_moisture=add, dry_equivalent=dry_eq,
         dynamics=lambda s: {"u": s.u, "w": s.w, "theta_prime": s.theta_prime,
                             "rho_prime": s.rho_prime},
@@ -745,7 +762,8 @@ def probe_moist_nh_mpas(level=4, nlev=20):
 # plane CRM/LES
 # ---------------------------------------------------------------------------
 
-def _plane_moist(name: str, *, spectral: bool):
+def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
+                 layout: str = "bulk"):
     """Plane NH core on a small rest deck (the ``nh_plane`` settings).
     Moisture: tracer slots ``[q_v, q_c, q_r, q_i, q_s, q_g]`` (``q_v`` +
     the bulk condensate set in slot order).  SAM-form buoyancy is relative
@@ -780,8 +798,11 @@ def _plane_moist(name: str, *, spectral: bool):
     if base_cfg.moist_buoyancy is not True:
         raise RuntimeError(f"{name}: CompressibleEulerConfig no longer "
                            f"defaults moist_buoyancy on")
+    if cfg is not None:
+        base_cfg = cfg
     model = cls(grid, hc, tm, base_cfg)
-    dry_model = cls(grid, hc, tm, base_cfg._replace(moist_buoyancy=False))
+    dry_model = cls(grid, hc, tm, base_cfg._replace(moist_buoyancy=False)
+                    if dry_cfg is None else dry_cfg)
     rest = promote_fp64(make_rest_state(grid, hc, dtype=jnp.float64))
     # independent x AND y structure (a row-broadcast or y-averaging bug
     # changes the response)
@@ -793,7 +814,14 @@ def _plane_moist(name: str, *, spectral: bool):
            * level_profile(grid.nlev)[None, None, :]) / 1.5
     th_ref = np.asarray(hc.theta_ref)[None, None, :]
     rho_ref = np.asarray(hc.rho_ref)[None, None, :]
-    cond = _bulk_species()
+    # "bulk": the full bulk-microphysics slots; "kessler": the driver's
+    # Kessler layout (three slots), the driver route's moist deck
+    if layout == "bulk":
+        cond = bulk_species()
+    elif layout == "kessler":
+        cond = kessler_species()
+    else:
+        raise ValueError(f"{name}: tracer layout {layout!r}")
     slots = ("q_v",) + cond
     base_ph = rest._replace(tracers=rest.tracers.replace(
         data=jnp.zeros(pat.shape + (len(slots),))))
@@ -834,19 +862,21 @@ def _plane_moist(name: str, *, spectral: bool):
         dry_base=to_state(rest), dt=0.5, add_moisture=add,
         dry_equivalent=dry_eq, dynamics=dyn,
         response_fields={leg: ("w",) for leg in LEG_KINDS}, condensate=cond,
-        convention="anelastic_buoyancy", variant="16x4x16",
+        convention="anelastic_buoyancy", variant=f"16x4x16 {layout}",
         notes=("rest state; non-negative x-and-y-structured anomaly; "
                "moist_buoyancy=True vs the dry configuration "
                "(moist_buoyancy=False, no tracer slots); slots "
                "[q_v, q_c, q_r, q_i, q_s, q_g]"))
 
 
-def probe_moist_nh_plane():
-    return _plane_moist("moist_nh_plane", spectral=False)
+def probe_moist_nh_plane(*, cfg=None, dry_cfg=None, layout="bulk"):
+    return _plane_moist("moist_nh_plane", spectral=False, cfg=cfg,
+                        dry_cfg=dry_cfg, layout=layout)
 
 
-def probe_moist_nh_plane_spectral():
-    return _plane_moist("moist_nh_plane_spectral", spectral=True)
+def probe_moist_nh_plane_spectral(*, cfg=None, dry_cfg=None, layout="bulk"):
+    return _plane_moist("moist_nh_plane_spectral", spectral=True, cfg=cfg,
+                        dry_cfg=dry_cfg, layout=layout)
 
 
 MOIST_PROBES: dict[str, Callable[[], MoistProbeResult]] = {

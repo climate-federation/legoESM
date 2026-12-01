@@ -583,12 +583,17 @@ def check_moist_coverage(registry: dict[str, Entry], moist_probes: set,
                     errs.append(f"{key}: unknown moist probe {p!r}")
     for p, legs in probe_legs.items():
         errs += check_moist_legs(p, legs)
+    views = []
     for p, item in pending.items():
+        views.append((p, item))
+        if item.get("driver_route") is not None:
+            views.append((f"{p} (driver route)", route_pending(item)))
+    for p, item in views:
         try:
-            moist_probe_owner(registry, p)
+            moist_probe_owner(registry, p.split(" ")[0])
         except KeyError as exc:
             errs.append(f"MOIST_PENDING {p}: {exc}")
-        legs = set(probe_legs.get(p, ()))
+        legs = set(probe_legs.get(p.split(" ")[0], ()))
         classes = list(item.get("fails", []))
         if not classes or set(classes) - legs - {"dry_bitwise"}:
             errs.append(f"MOIST_PENDING {p}: fails {classes!r} must be a "
@@ -675,35 +680,63 @@ def check_moist_result(result, registry: dict[str, Entry],
     return out
 
 
+def _ratchet_entry(p: str, b: dict, item: dict) -> list[str]:
+    errs = []
+    extra = set(item.get("fails", [])) - set(b.get("fails", []))
+    if extra:
+        errs.append(f"MOIST_PENDING {p}: new failure classes "
+                    f"{sorted(extra)} (the list may only shrink)")
+    bh = b.get("held_ratio", {})
+    for leg, sig in item.get("held_ratio", {}).items():
+        if leg in bh and sig != bh[leg]:
+            errs.append(f"MOIST_PENDING {p}: held_ratio[{leg!r}] "
+                        f"changed {bh[leg]!r} -> {sig!r} (re-baselining "
+                        f"a held signature is not a shrink)")
+    bd = b.get("held_dry") or {}
+    for f, v in (item.get("held_dry") or {}).items():
+        old = bd.get(f)
+        if old is not None and not isinstance(old, (list, tuple)):
+            old = [old, math.inf]       # a max-only base value
+        if old is None or any(x > y for x, y in zip(v, old)):
+            errs.append(f"MOIST_PENDING {p}: held_dry[{f!r}] {v!r} "
+                        f"added or raised over {bd.get(f)!r}")
+    return errs
+
+
+def route_pending(item: dict | None) -> dict | None:
+    """The MOIST_PENDING entry the DRIVER-ROUTE probe is held to: the
+    direct entry plus its ``driver_route`` additions (extra failure
+    classes the production factory config shows, its own signatures)."""
+    if item is None:
+        return None
+    dr = item.get("driver_route") or {}
+    out = {k: v for k, v in item.items() if k != "driver_route"}
+    out["fails"] = list(dict.fromkeys(list(item.get("fails", []))
+                                      + list(dr.get("fails", []))))
+    out["held_ratio"] = {**item.get("held_ratio", {}),
+                         **dr.get("held_ratio", {})}
+    hd = {**(item.get("held_dry") or {}), **(dr.get("held_dry") or {})}
+    if hd:
+        out["held_dry"] = hd
+    return out
+
+
 def check_moist_pending_ratchet(base: dict, head: dict) -> list[str]:
-    """MOIST_PENDING may only SHRINK: no new probe, no new failure class,
-    no changed held_ratio signature of a retained leg, no held_dry value
-    raised or added."""
+    """MOIST_PENDING may only SHRINK, for the direct probes AND their
+    driver routes: no new probe, no new failure class, no changed
+    held_ratio signature of a retained leg, no held_dry value raised or
+    added."""
     errs = []
     for p, item in head.items():
         if p not in base:
             errs.append(f"MOIST_PENDING: new entry {p!r} (the list may only "
                         f"shrink)")
             continue
-        b = base[p]
-        extra = set(item.get("fails", [])) - set(b.get("fails", []))
-        if extra:
-            errs.append(f"MOIST_PENDING {p}: new failure classes "
-                        f"{sorted(extra)} (the list may only shrink)")
-        bh = b.get("held_ratio", {})
-        for leg, sig in item.get("held_ratio", {}).items():
-            if leg in bh and sig != bh[leg]:
-                errs.append(f"MOIST_PENDING {p}: held_ratio[{leg!r}] "
-                            f"changed {bh[leg]!r} -> {sig!r} (re-baselining "
-                            f"a held signature is not a shrink)")
-        bd = b.get("held_dry") or {}
-        for f, v in (item.get("held_dry") or {}).items():
-            old = bd.get(f)
-            if old is not None and not isinstance(old, (list, tuple)):
-                old = [old, math.inf]       # a max-only base value
-            if old is None or any(x > y for x, y in zip(v, old)):
-                errs.append(f"MOIST_PENDING {p}: held_dry[{f!r}] {v!r} "
-                            f"added or raised over {bd.get(f)!r}")
+        errs += _ratchet_entry(p, base[p], item)
+        errs += [e.replace(f"MOIST_PENDING {p}:",
+                           f"MOIST_PENDING {p} (driver route):")
+                 for e in _ratchet_entry(p, route_pending(base[p]),
+                                         route_pending(item))]
     return errs
 
 
@@ -768,3 +801,64 @@ def moist_gate_verdict(failures: dict, pending: dict | None, result):
     if fixed:
         return "pass", []
     return "xfail", [m for c in sorted(held) for m in failures[c]]
+
+
+# ---- driver route: the production factory's moist selection ---------------
+
+def _config_fields(cfg) -> dict:
+    names = getattr(cfg, "_fields", None)
+    if names is None:
+        raise TypeError(f"factory product config {type(cfg).__name__} is "
+                        f"not a NamedTuple")
+    return {n: getattr(cfg, n) for n in names}
+
+
+def driver_route_selection_failures(row, dry_product, moist_product,
+                                    selection: dict) -> list[str]:
+    """The factory's MOIST product selects the moist arm: every reviewed
+    ``selection`` field holds its reviewed ``(dry value, moist value)`` in
+    the dry and moist products, and the two configs differ in NO other
+    field (a moist physics choice that flips anything else, or stops
+    flipping the switch, fails)."""
+    errs = []
+    if type(dry_product) is not type(moist_product):
+        return [f"{row}: dry and moist factory products differ in class "
+                f"({type(dry_product).__name__} vs "
+                f"{type(moist_product).__name__})"]
+    try:
+        d = _config_fields(dry_product.config)
+        m = _config_fields(moist_product.config)
+    except (AttributeError, TypeError) as exc:
+        return [f"{row}: {exc}"]
+    for f, (vd, vm) in selection.items():
+        if f not in m or f not in d:
+            errs.append(f"{row}: product config has no {f!r}")
+            continue
+        if m[f] != vm:
+            errs.append(f"{row}: the factory's moist deck does not select "
+                        f"the moist arm ({f}={m[f]!r}, reviewed {vm!r})")
+        if d[f] != vd:
+            errs.append(f"{row}: the factory's dry deck has {f}={d[f]!r}, "
+                        f"reviewed {vd!r}")
+    diff = sorted(k for k in set(d) | set(m)
+                  if repr(d.get(k)) != repr(m.get(k)))
+    extra = [k for k in diff if k not in selection]
+    if extra:
+        errs.append(f"{row}: the moist selection also changed {extra} "
+                    f"(reviewed: only {sorted(selection)})")
+    return errs
+
+
+def driver_route_verdict_failures(route_verdict: str,
+                                  direct_pending: dict | None,
+                                  msgs: list) -> list[str]:
+    """The driver-route probe (the factory's moist AND dry configs on the
+    direct probe's deck, every leg, zero-moisture parity against the dry
+    factory config) must get the verdict the direct probe is held to:
+    ``pass`` for a core not in MOIST_PENDING, ``xfail`` (the same held
+    failure signatures) for a pending one."""
+    want = "xfail" if direct_pending else "pass"
+    if route_verdict == want:
+        return []
+    return [f"driver route verdict {route_verdict!r} != the direct probe's "
+            f"{want!r}: " + "; ".join(msgs)]

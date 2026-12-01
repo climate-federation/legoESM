@@ -304,13 +304,40 @@ tier 1.
   | `moist_nh_plane_spectral` | 1.0032 | 1.0032 | 1.0037 | yes | PASS |
 
   Tier-1 cost: see the commit message (FV3 duo C12 dominates).
-- **Known gap**: the probe certifies the core's moist-capable
-  configuration as the probe builds it (plane: the production default
-  `moist_buoyancy=True`; FV3 duo: `moist=True`, which the driver selects
-  for Kessler; tracer layouts from the shared `CONDENSATE_TRACERS` /
-  `KESSLER_TRACER_SLOTS`). It does not build the moist arm through the
-  production driver route, so a driver that stops selecting it is not
-  caught here (codex round 2, HIGH, open).
+- **Driver route** (`test_driver_route_selects_the_moist_arm`). Every
+  driver-supported row of an in-scope core is built through the production
+  factory (`create_atmosphere_dycore`, smallest grids) twice: a dry deck
+  and a moist deck (Kessler microphysics).
+  - The moist product must be the registered class and select the moist
+    arm: the reviewed `DRIVER_MOIST_ROUTES` `(dry, moist)` values hold in
+    both decks (FV3 duo `moist` False/True, the plane `moist_buoyancy`
+    True/True), and the two configs differ in no other field.
+  - The moist and dry factory configs then run the FULL direct probe on its
+    deck (every leg, zero moisture against the dry factory config) and must
+    get the direct probe's verdict: pass, or xfail on the same held failure
+    signatures.
+  - The plane route runs the probe in the driver's Kessler layout (three
+    slots), not the direct probe's six bulk slots.
+  - The probes' tracer layouts must equal the driver's tracer registries
+    (`moisture_registry_for`: Kessler `q_v, q_c, q_r`; Morrison/Thompson
+    `q_v, q_c, q_r, q_i, q_s, q_g, ...`).
+  - Found by the driver route (held in `MOIST_PENDING` `driver_route`): the
+    production MPAS PE and spectral PE configs break the zero-moisture
+    parity (p_s 5.8e-11 Pa, lnps_hat 7.1e-15 after one step). On MPAS
+    the cause is confirmed: the production mass fixer (`fix_mass=True`);
+    with it off the step is bit-identical. FV3 duo's factory deck (km=5)
+    holds its own mixed-leg signature.
+  - Residual (codex, open): the factory product itself is not stepped from
+    a driver-initialized state; the probe steps the same class with the
+    factory's configs on its own deck and state.
+  - Rows the driver refuses to run moist are listed with the refusal text
+    (`DRIVER_MOIST_REFUSED`: FV3 duo NH, "Kessler is hydrostatic-only"); if
+    the driver starts accepting one, the test fails until a route is added.
+    The spectral plane core has no driver row.
+  - Planted: a moist deck that stops flipping the switch, a dry deck that
+    already runs moist, or one flipping another field, fails; a
+    driver-route verdict that disagrees with the direct probe (either
+    way) fails.
 - **Votes** (author + codex, 2026-12-01; codex round-1 votes):
   - pass band `0.9 <= ratio <= 1.1`, `cos >= 0.98`: author A, codex AGREE.
   - 2 g/kg, `sin^2` level profile, 15-degree sphere bump: AGREE; plane
