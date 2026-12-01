@@ -127,3 +127,32 @@ oracle was run (see the report's oracle proposal).
   "source_sink": "ICON-NH is not energy-conserving by design: measured max |dE/E| over 12 x 900 s (icon3L20, JW + 2 km mountain) 1.38e-6 with diffusion (Smagorinsky + 4th order, dissipative), 2.9e-7 without diffusion, 8.1e-7 without diffusion and divergence damping (off-centred implicit solve, Exner extrapolation, Miura upwinding, non-conservative vector-invariant momentum form). Exceeds the 1e-8 target: explained, not forced."
 }
 ```
+
+## Tracer transport (`icon_nh_tracers.py`)
+
+Port of icon4py `tracer_advection`: Miura 2nd-order horizontal (SVD
+least-squares linear reconstruction, `lsq_wgt_exp = 2`) on the
+substep-averaged dycore mass flux `mass_flx_me`, positive-definite flux
+limiter; vertical PPM ("ppm4gpu") with the semi-monotonic limiter; Godunov
+splitting alternating every step with the intermediate air mass from the same
+fluxes, so a constant mixing ratio is kept and tracer mass closes to round-off.
+Tracers ride in `ICONNHState.tracers` `(nCells, nlev, ntr)`.
+
+Deviations: the PPM Courant split sweeps the whole column (icon4py: at most 4
+cells, truncating the tracer flux while the air update keeps the full flux);
+downward-donor bound per direction (icon4py's `k - js >= slev` drops valid
+upward donors near the top); the zero-flux face takes the upward branch so the
+derivative at rest is the donor's mixing ratio.  RULE 5: upwind side (width
+`upwind_width`), `min(1, ratio)` of the limiter and the PPM slope / parabola
+limiters (width `limiter_width`, relative); `max(0, outflow)` and the
+flux-sign donor selection are kept exact (continuous).  Positivity is exact at
+width 0.
+
+## Dissipative heating (legoESM addition, `ICONNHConfig.dissipative_heating`)
+
+Default False = reference ICON.  On: the KE removed by vn / w diffusion,
+4th-order divergence damping and Rayleigh damping of w returns as heat at
+fixed density (exact for the ICON equation of state).  ON in the gate probe
+and the matrix (user decision 2026-12-01).  Exact per operator; it does not
+bring the total drift to 1e-8: the core's dynamics drift (-8.0e-7 per 3 h in
+the probe, independent of off-centring, Exner extrapolation and dt) dominates.
