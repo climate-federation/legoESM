@@ -124,6 +124,7 @@ def read_conservation(csv_path: Path) -> dict | None:
                 drift /= abs(x0)
         out[f"{label}_mode"] = mode
         out[f"{label}_max"] = drift
+        out[f"{label}_x0"] = x0
     return out
 
 
@@ -218,6 +219,72 @@ def schema_failures(base: dict, got: dict) -> list[str]:
     return fails
 
 
+#: relative tolerance for initial-condition fingerprints (the IC and its
+#: integrals are deterministic fp64; only round-off may differ)
+IC_RTOL = 1e-9
+
+
+def snapshot_checks(cdir: Path) -> dict:
+    """Per snapshot file: the saved ``steps`` / ``times_days`` schedule, the
+    first frame's (nan)mean and (nan)std of every time-major float array
+    (an initial-condition fingerprint), and which arrays evolve (last frame
+    != first frame)."""
+    import numpy as np
+    out = {}
+    for name in ("snapshots_latlon.npz", "snapshots_native.npz"):
+        f = cdir / name
+        if not f.is_file():
+            continue
+        try:
+            d = np.load(f, allow_pickle=False)
+        except Exception:  # noqa: BLE001 -- schema_failures reports it
+            continue
+        with d:
+            n_t = int(d["steps"].shape[0]) if "steps" in d.files else None
+            entry = {"steps": d["steps"].tolist() if n_t else None,
+                     "times_days": d["times_days"].tolist()
+                     if "times_days" in d.files else None,
+                     "first": {}, "evolves": []}
+            for k in d.files:
+                a = d[k]
+                if k in ("steps", "times_days") or a.dtype.kind != "f" or \
+                        not n_t or a.ndim < 2 or a.shape[0] != n_t:
+                    continue
+                first = a[0].astype(np.float64)
+                if np.isfinite(first).any():
+                    entry["first"][k] = [float(np.nanmean(first)),
+                                         float(np.nanstd(first))]
+                if not np.array_equal(a[0], a[-1], equal_nan=True):
+                    entry["evolves"].append(k)
+            out[name] = entry
+    return out
+
+
+def snapshot_failures(base: dict, got: dict) -> list[str]:
+    """Schedule, initial-condition fingerprint and evolution vs baseline."""
+    fails = []
+    for name, b in base.items():
+        g = got.get(name)
+        if g is None:
+            fails.append(f"{name}: no snapshot checks (missing/unreadable)")
+            continue
+        for k in ("steps", "times_days"):
+            if g[k] != b[k]:
+                fails.append(f"{name}: saved {k} differ from the baseline")
+        for arr, (mean, std) in b["first"].items():
+            gm = g["first"].get(arr)
+            if gm is None or not all(
+                    math.isclose(x, y, rel_tol=IC_RTOL, abs_tol=1e-12)
+                    for x, y in zip(gm, (mean, std))):
+                fails.append(f"{name}: {arr} first frame {gm} != baseline "
+                             f"{[mean, std]} (initial condition changed)")
+        for arr in b["evolves"]:
+            if arr not in g["evolves"]:
+                fails.append(f"{name}: {arr} no longer evolves (last frame "
+                             f"== first frame)")
+    return fails
+
+
 def range_fails(cdir: Path, rec: dict) -> dict:
     """Physical-range FAILs of validate_matrix_report (reused) over every
     snapshot form: ``"<file>:<field>" -> {min, max, frac, bounds}``."""
@@ -300,7 +367,7 @@ def identity_failures(records: list[dict], grid: str, registry,
                          f"solver_steps {sorted(steps)}")
         for item, n in steps.items():
             cls, sep, variant = item.partition("|")
-            if not sep or not (isinstance(n, int) and n >= 1):
+            if not sep or type(n) is not int or n < 1:
                 fails.append(f"{key}: malformed identity {item!r}: {n!r}")
                 continue
             e = registry.get(cls)
@@ -314,9 +381,20 @@ def identity_failures(records: list[dict], grid: str, registry,
                              f"grid {e.matrix_grid!r}, not {grid!r}")
         if rec.get("status") != "PASS":
             continue
-        if not steps:
-            fails.append(f"{key}: PASS case stepped no core")
+        from tests.dycore_gate.registry import CASE_FAMILIES, OPTIONAL_FAMILIES, case_family
+        fam_name = case_family(rec["equation_set"], rec["test"])
+        family = CASE_FAMILIES.get(grid, {}).get(fam_name)
+        if family is None:
+            fails.append(f"{key}: no reviewed solver family for this case")
             continue
+        stray = sorted(set(steps) - family)
+        if stray:
+            fails.append(f"{key}: stepped {stray} outside its reviewed "
+                         f"family {sorted(family)}")
+        if family and not set(steps) & family and \
+                (grid, fam_name) not in OPTIONAL_FAMILIES:
+            fails.append(f"{key}: PASS case stepped none of its family "
+                         f"{sorted(family)}")
         stepped.update(steps)
         if cases is not None and key in cases:
             frozen = cases[key].get("identity")
@@ -349,7 +427,8 @@ def freeze_identity(run_dir: Path, grid: str, manifest: dict) -> dict:
         key = case_key(rec)
         if rec.get("status") == "PASS" and key in cases:
             steps = rec.get("solver_steps")
-            if not steps or sorted(steps) != list(rec.get("solvers") or []):
+            if not isinstance(steps, dict) or \
+                    sorted(steps) != list(rec.get("solvers") or []):
                 raise ValueError(f"{key}: missing/inconsistent solver_steps")
             cases[key]["identity"] = steps
     return manifest
@@ -425,6 +504,8 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                                  artifact_schema(cdir))
         fails += waiver_failures(exp.get("range_waivers", {}),
                                  range_fails(cdir, rec))
+        fails += snapshot_failures(exp.get("snapshot_checks", {}),
+                                   snapshot_checks(cdir))
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
     if budget is None and "no_conservation" not in exp:
@@ -450,6 +531,10 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                      f"baseline end {budget['t_end_days']} d)")
     for q in ("mass", "energy"):
         b = budget[q]
+        if not math.isclose(got[f"{q}_x0"], b["x0"], rel_tol=IC_RTOL,
+                            abs_tol=1e-300):
+            fails.append(f"{q} initial integral {got[f'{q}_x0']!r} != "
+                         f"baseline {b['x0']!r} (initial condition changed)")
         if got[f"{q}_mode"] != b["mode"]:
             fails.append(f"{q} drift mode {got[f'{q}_mode']} != manifest "
                          f"{b['mode']}")
@@ -491,6 +576,7 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             ranges = range_fails(cdir, rec)
             if ranges:
                 entry["range_waivers"] = ranges
+            entry["snapshot_checks"] = snapshot_checks(cdir)
         got = read_conservation(cdir / "conservation_timeseries.csv")
         if got is not None:
             if not got["times_ok"] or got["n_samples"] < 2:
@@ -504,7 +590,8 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
                 if not math.isfinite(m):
                     raise ValueError(f"{key}: non-finite baseline {q} drift")
                 cons[q] = {"mode": got[f"{q}_mode"], "measured": m,
-                           "max": legacy_budget(m), "min": evolution_floor(m)}
+                           "max": legacy_budget(m), "min": evolution_floor(m),
+                           "x0": got[f"{q}_x0"]}
             entry["conservation"] = cons
         elif rec["status"] == "PASS":
             entry["no_conservation"] = (

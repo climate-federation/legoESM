@@ -132,6 +132,12 @@ def check_probe_result(result, budget: dict | None,
         errs.append(f"{name}: ran {result.n_steps} x {result.dt} s, the "
                     f"budget's deck is {deck.get('n_steps')} x "
                     f"{deck.get('dt')} s")
+    for f0, got in (("mass0", result.mass0), ("energy0", result.energy0)):
+        want = deck.get(f0)
+        if not (isinstance(want, (int, float)) and math.isfinite(got)
+                and math.isclose(got, want, rel_tol=1e-9)):
+            errs.append(f"{name}: initial integral {f0}={got!r}, the "
+                        f"budget's deck has {want!r} (grid/IC changed)")
     if result.energy_diagnostic != budget.get("energy_diagnostic"):
         errs.append(f"{name}: energy diagnostic {result.energy_diagnostic!r} "
                     f"!= budgeted {budget.get('energy_diagnostic')!r}")
@@ -279,9 +285,11 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
             return waivers(b, h, path)
         if path.endswith("/artifacts") and isinstance(b, dict):
             return artifacts(b, h, path)
-        if path.endswith("/identity"):
+        if path.endswith(("/identity", "/snapshot_checks")) or \
+                path.endswith("/x0"):
             if h != b:
-                errs.append(f"{what}{path}: frozen solver identity changed")
+                errs.append(f"{what}{path}: frozen {path.rsplit('/', 1)[-1]} "
+                            f"changed")
             return
         if isinstance(b, dict):
             if not isinstance(h, dict):
@@ -301,6 +309,8 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                         continue        # SKIP -> registered PASS: tightening
                     if k == "range_waivers":
                         continue        # waivers dropped: tightening
+                    if k == "no_conservation" and "conservation" in h:
+                        continue        # exception -> real budget
                     errs.append(f"{what}{path}/{k}: removed (relaxation)")
                     continue
                 walk(bv, h[k], f"{path}/{k}")
@@ -321,7 +331,8 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
         elif path.endswith("/kind"):
             if b == "target" and h != "target":
                 errs.append(f"{what}{path}: target -> {h!r} (weaker)")
-        elif path.endswith(("/deck/n_steps", "/deck/dt", "/t_end_days",
+        elif path.endswith(("/deck/n_steps", "/deck/dt", "/deck/mass0",
+                            "/deck/energy0", "/t_end_days",
                             "/n_samples_baseline")) and h != b:
             errs.append(f"{what}{path}: {b!r} -> {h!r} (changed schedule)")
         elif isinstance(b, list) and path.endswith("/times_days") and h != b:

@@ -8,7 +8,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 1.2053789484699587e+18,
+    "energy0": 1.5436030642394176e+22
    },
    "measured": {
     "mass_rel_max": 5.097152233991521e-15,
@@ -25,7 +27,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
-    "dt": 300.0
+    "dt": 300.0,
+    "mass0": 1.2053275017411072e+18,
+    "energy0": 1.5435095008847036e+22
    },
    "measured": {
     "mass_rel_max": 7.858445100039288e-15,
@@ -42,7 +46,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 6,
-    "dt": 3600.0
+    "dt": 3600.0,
+    "mass0": 1.2053064316983578e+18,
+    "energy0": 1.5434373005414876e+22
    },
    "measured": {
     "mass_rel_max": 2.123941209201703e-16,
@@ -59,7 +65,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 1.205378931521655e+18,
+    "energy0": 1.5435937629631167e+22
    },
    "measured": {
     "mass_rel_max": 2.123813460691808e-16,
@@ -76,7 +84,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 5.201843945109886e+18,
+    "energy0": 1.552119050250064e+24
    },
    "measured": {
     "mass_rel_max": 5.923708655075593e-12,
@@ -93,7 +103,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 12,
-    "dt": 1920.0
+    "dt": 1920.0,
+    "mass0": 5.089461067713464e+19,
+    "energy0": 1.2941659997155587e+24
    },
    "measured": {
     "mass_rel_max": 1.6096006808988932e-16,
@@ -110,7 +122,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
-    "dt": 30.0
+    "dt": 30.0,
+    "mass0": 5.201843920902616e+18,
+    "energy0": 1.448642474877881e+24
    },
    "measured": {
     "mass_rel_max": 5.905598181552035e-16,
@@ -127,7 +141,9 @@
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
-    "dt": 300.0
+    "dt": 300.0,
+    "mass0": 5.201843944627785e+18,
+    "energy0": 1.4486377639394815e+24
    },
    "measured": {
     "mass_rel_max": 1.889791409477473e-14,
@@ -144,7 +160,9 @@
    "energy_diagnostic": "proxy",
    "deck": {
     "n_steps": 12,
-    "dt": 1920.0
+    "dt": 1920.0,
+    "mass0": 5.089461067713464e+19,
+    "energy0": 1.2941659997155587e+24
    },
    "measured": {
     "mass_rel_max": 3.2192013617977865e-16,
@@ -161,7 +179,9 @@
    "energy_diagnostic": "content",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 2.7751264457034665e+18,
+    "energy0": 1.7688303867525155e+19
    },
    "measured": {
     "mass_rel_max": 2.6651876036319237e-08,
@@ -178,7 +198,9 @@
    "energy_diagnostic": "content",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 2.762934689169492e+18,
+    "energy0": 1.761059515822075e+19
    },
    "measured": {
     "mass_rel_max": 2.9649633167631717e-15,
@@ -195,7 +217,9 @@
    "energy_diagnostic": "content",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 2.743293481222204e+18,
+    "energy0": 1.748540459076583e+19
    },
    "measured": {
     "mass_rel_max": 3.732739522800831e-16,
@@ -212,7 +236,9 @@
    "energy_diagnostic": "proxy",
    "deck": {
     "n_steps": 20,
-    "dt": 6.0
+    "dt": 6.0,
+    "mass0": 5.276444090093079e+18,
+    "energy0": 1.4088054313534228e+24
    },
    "measured": {
     "mass_rel_max": 3.493261690123367e-15,
@@ -229,7 +255,9 @@
    "energy_diagnostic": "proxy",
    "deck": {
     "n_steps": 20,
-    "dt": 2.689321114384813
+    "dt": 2.689321114384813,
+    "mass0": 5.276444089604028e+18,
+    "energy0": 1.4088053193839196e+24
    },
    "measured": {
     "mass_rel_max": 3.8814018782746025e-16,
@@ -246,7 +274,9 @@
    "energy_diagnostic": "content",
    "deck": {
     "n_steps": 20,
-    "dt": 600.0
+    "dt": 600.0,
+    "mass0": 2.0404045608311644e+18,
+    "energy0": 1.3005279792040927e+19
    },
    "measured": {
     "mass_rel_max": 6.273265726668385e-16,
@@ -263,7 +293,9 @@
    "energy_diagnostic": "none",
    "deck": {
     "n_steps": 20,
-    "dt": 0.5
+    "dt": 0.5,
+    "mass0": 12118982150.93695,
+    "energy0": 2636354471450911.5
    },
    "measured": {
     "mass_rel_max": 2.8948929827920183e-06,

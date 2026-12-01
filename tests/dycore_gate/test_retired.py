@@ -97,6 +97,10 @@ def test_cube_atmosphere_gate_is_duo_only():
     cube = {k for k, e in REGISTRY.items()
             if e.status == GATED and e.matrix_grid == "cubed_sphere"}
     assert cube == duo, cube
+    # and every cube driver row builds the duo core
+    for row, (key, _) in DRIVER_ROWS.items():
+        if row[2] == "cubed_sphere":
+            assert key == FV3_DUO, (row, key)
     for k, e in REGISTRY.items():
         if e.status != GATED:
             continue

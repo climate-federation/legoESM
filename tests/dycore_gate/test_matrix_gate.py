@@ -71,12 +71,16 @@ def test_manifest_pass_cases_are_fully_specified():
             if "allowed_skip" in case:
                 continue
             assert case.get("artifacts"), (grid, key)
+            assert "snapshot_checks" in case, (grid, key)
             cons = case.get("conservation")
             assert (cons is None) != ("no_conservation" not in case), (grid, key)
             if cons is not None:
                 assert len(cons["times_days"]) == cons["n_samples_baseline"] >= 2
                 assert cons["times_days"][-1] == cons["t_end_days"]
                 for q in ("mass", "energy"):
+                    assert isinstance(cons[q]["x0"], float), (grid, key, q)
+                    assert cons[q]["min"] == dg.evolution_floor(
+                        cons[q]["measured"]), (grid, key, q)
                     assert 0.0 <= cons[q]["min"] <= cons[q]["measured"] \
                         <= cons[q]["max"], (grid, key, q)
 
@@ -208,6 +212,10 @@ def test_planted_status_failures(baseline, mutate, expect):
      "conservation_timeseries.csv missing"),
     # truncated to the initial sample: zero drift, but not the baseline run
     ({**SERIES, "hydrostatic/baroclinic/sigma": [(5.0, 2.0)]}, "samples"),
+    # the same drift from a scaled initial integral (wrong IC)
+    ({**SERIES, "shallow_water/williamson2/none": [(2.0, 20.0),
+                                                   (2.0, 20.0 + 2e-6)]},
+     "initial integral"),
     # the right timestamps but a frozen (non-integrated) series
     ({**SERIES, "shallow_water/williamson2/none": [(1.0, 10.0), (1.0, 10.0)]},
      "below the evolution floor"),
@@ -305,7 +313,7 @@ def test_planted_identity_failures():
     # no identity recorded
     errs = dg.identity_failures(
         [dict(recs[0], solvers=[], solver_steps={})] + recs[1:], GRID, REGISTRY)
-    assert any("PASS case stepped no core" in e for e in errs)
+    assert any("stepped none of its family" in e for e in errs)
     errs = dg.identity_failures(
         [{k: v for k, v in recs[0].items() if k != "solver_steps"}] + recs[1:],
         GRID, REGISTRY)
@@ -339,6 +347,47 @@ def test_planted_identity_failures():
         recs + [_case("nonhydrostatic", "dcmip_tc1", "height", "SKIP",
                       solvers=[retired])], GRID, REGISTRY)
     assert any("RETIRED atmosphere solver" in e for e in errs)
+
+
+def test_planted_same_grid_swap_without_frozen_identity():
+    """Before any identity is frozen, the reviewed case families still catch
+    a SW case stepping the PE core (and vice versa)."""
+    from tests.dycore_gate.registry import REGISTRY
+    recs = [dict(r) for r in BASE[:2]]
+    sw, pe = recs[0]["solvers"], recs[1]["solvers"]
+    swapped = [dict(recs[0], **_ids(pe)), dict(recs[1], **_ids(sw))]
+    errs = "\n".join(dg.identity_failures(swapped, GRID, REGISTRY))
+    assert "outside its reviewed family" in errs
+    # a legitimate core plus an extra registered one
+    extra = [dict(recs[0], **_ids(sw + pe)), recs[1]]
+    errs = "\n".join(dg.identity_failures(extra, GRID, REGISTRY))
+    assert "outside its reviewed family" in errs
+
+
+def test_planted_snapshot_and_ic_failures(tmp_path):
+    import numpy as np
+    base, run = tmp_path / "b", tmp_path / "r"
+    base.mkdir()
+    run.mkdir()
+    t = np.arange(3.0)
+    u = np.stack([np.full((4, 8), 1.0), np.full((4, 8), 2.0),
+                  np.full((4, 8), 3.0)])
+    _npz(base / "snapshots_latlon.npz", steps=t, times_days=t / 2, u=u)
+    ref = dg.snapshot_checks(base)
+    assert dg.snapshot_failures(ref, ref) == []
+    # a repeated initial snapshot: right schema, no evolution
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
+         u=np.stack([u[0]] * 3))
+    assert any("no longer evolves" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # a different initial condition
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2, u=u * 1.01)
+    assert any("initial condition changed" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # a shifted save schedule
+    _npz(run / "snapshots_latlon.npz", steps=t + 1, times_days=t / 2, u=u)
+    assert any("saved steps differ" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
 
 
 def test_planted_frozen_identity_failures(baseline):

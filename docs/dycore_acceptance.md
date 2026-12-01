@@ -40,7 +40,10 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   - Every returned state must be finite and fp64. A NaN latches.
   - The declared prognostic fields must all change over the run, or the
     probe fails.
-  - The step count and time step are frozen in the budget's `deck`.
+  - The budget's `deck` freezes the step count, the time step, and the
+    initial mass and energy integrals, which fingerprint the grid and the
+    initial condition.
+  - The stepped model's config must show no conservation fixer switched on.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
     moves. They check heat and salt content separately, so their errors
@@ -89,7 +92,8 @@ The gate fails on any of these:
   allow-listed case that starts passing must be registered;
 - a missing, extra or duplicate case, or a changed resolution;
 - any case, SKIPs included, that steps an unregistered or retired core;
-- a PASS case that steps a core registered for another grid;
+- a PASS case that steps a core registered for another grid, or a core
+  outside its reviewed solver family (`CASE_FAMILIES` in `registry.py`);
 - a PASS case whose step-call map differs from the frozen `identity` in the
   manifest, or that has no frozen identity;
 - a GATED variant of this grid that no PASS case stepped;
@@ -101,7 +105,10 @@ The gate fails on any of these:
 - a physical-range FAIL with no field waiver, or worse than its waiver allows
   (1.25× the baseline excursion and out-of-range fraction). A test also
   freezes the range policy itself;
-- a conservation series whose sample times differ from the baseline;
+- a conservation series whose sample times or initial integrals differ
+  from the baseline;
+- snapshots whose saved schedule or initial-frame mean and std differ from
+  the baseline, or whose fields no longer evolve;
 - a PASS case with neither budgets nor a recorded `no_conservation`
   exception;
 - mass or energy drift above the per-case budget in

@@ -78,7 +78,8 @@ def instrument(keys) -> list[str]:
 
 def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
     """``module.Class`` of every class with a callable ``step`` defined under
-    ``roots`` (modules that fail to import are skipped: they cannot run)."""
+    ``roots``.  An import failure is FATAL: a module the shim cannot see is
+    a core it cannot record."""
     import pkgutil
     found = set()
     for root in roots:
@@ -86,10 +87,7 @@ def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
         for info in [None] + list(pkgutil.walk_packages(pkg.__path__,
                                                         root + ".")):
             name = root if info is None else info.name
-            try:
-                mod = importlib.import_module(name)
-            except Exception:  # noqa: BLE001 -- optional-dependency modules
-                continue
+            mod = importlib.import_module(name)   # failure is fatal
             for attr, obj in vars(mod).items():
                 if inspect.isclass(obj) and obj.__module__ == name and \
                         callable(getattr(obj, "step", None)):
@@ -98,10 +96,12 @@ def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
 
 
 def main(argv=None) -> None:
-    import scripts.matrix.run_atmosphere_test_matrix as matrix
     from tests.dycore_gate.registry import REGISTRY
 
+    # instrument BEFORE the matrix module (and its adapters) import anything,
+    # so no early `from ... import <core>` binding can bypass a wrapper
     instrument(sorted(set(REGISTRY) | all_step_classes()))
+    import scripts.matrix.run_atmosphere_test_matrix as matrix
     orig_record = matrix.record
 
     @functools.wraps(orig_record)

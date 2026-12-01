@@ -46,7 +46,8 @@ def _ok(name="pe_latlon", **kw):
         variant="36x72L8", mass_rel_max=0.5 * b["mass_rel_max"],
         energy_rel_max=0.5 * b["energy_rel_max"], mass_rel_end=0.0,
         energy_rel_end=0.0, n_steps=b["deck"]["n_steps"], wall=1.0, x64=True,
-        energy_diagnostic=b["energy_diagnostic"], dt=b["deck"]["dt"])
+        energy_diagnostic=b["energy_diagnostic"], dt=b["deck"]["dt"],
+        mass0=b["deck"]["mass0"], energy0=b["deck"]["energy0"])
     return dataclasses.replace(base, **kw)
 
 
@@ -69,6 +70,8 @@ def test_planted_baseline_result_passes():
     ({"n_steps": 0}, "n_steps"),
     ({"n_steps": 5}, "the budget's deck"),          # a shorter run
     ({"dt": 1.0}, "the budget's deck"),
+    # same label and step, a different grid/IC
+    ({"mass0": 1.5 * BUDGETS["pe_latlon"]["deck"]["mass0"]}, "grid/IC changed"),
     ({"energy_diagnostic": "proxy"}, "energy diagnostic"),
     # same registered class, different variant: loses its frozen legacy debt
     ({"variant": "36x72L8 new-vertical-scheme"}, "legacy debt was frozen"),
@@ -253,3 +256,22 @@ def test_integrate_energy_components_cannot_cancel():
     r = _toy_run([1.0 + 1e-6], state=jnp.ones(2, jnp.float64),
                  diags=lambda s: (s.sum(), (s[0], 2.0 - s[1])))
     assert r.energy_rel_max == pytest.approx(1e-6, rel=1e-6)
+
+
+def test_integrate_refuses_an_active_fixer():
+    from typing import NamedTuple
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class Cfg(NamedTuple):
+        fix_mass: bool = True
+        dt: float = 1.0
+
+    class Fixed(_Toy):
+        config = Cfg()
+    with pytest.raises(RuntimeError, match="fixers ON"):
+        integrate("toy", model=Fixed([1.0]), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)

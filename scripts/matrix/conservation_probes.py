@@ -34,6 +34,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import math
+import re
 import time
 import traceback
 from collections.abc import Callable
@@ -76,6 +77,10 @@ class ProbeResult:
     state_changed: bool = True
     #: the probe's time step [s] (the frozen deck: n_steps x dt)
     dt: float = math.nan
+    #: initial mass and (first) energy integral: the frozen deck's
+    #: initial-condition / grid fingerprint
+    mass0: float = math.nan
+    energy0: float = math.nan
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -170,6 +175,29 @@ def _state_ok(state) -> bool:
     return True
 
 
+_FIXER_FIELD = re.compile(r"(^|_)(fix|fixer|anchor)(_|$)|fixer")
+
+
+def active_fixers(config, prefix: str = "") -> list[str]:
+    """Names of every truthy fixer-like field (``fix_*``, ``*fixer*``,
+    ``anchor_*``) in a (nested) NamedTuple / dataclass config."""
+    import dataclasses
+    if hasattr(config, "_asdict"):
+        items = config._asdict().items()
+    elif dataclasses.is_dataclass(config) and not isinstance(config, type):
+        items = ((f.name, getattr(config, f.name))
+                 for f in dataclasses.fields(config))
+    else:
+        return []
+    out = []
+    for k, v in items:
+        if isinstance(v, bool) and v and _FIXER_FIELD.search(k):
+            out.append(prefix + k)
+        elif hasattr(v, "_asdict") or dataclasses.is_dataclass(v):
+            out += active_fixers(v, prefix + k + ".")
+    return out
+
+
 def integrate(name: str, *, variant: str, state, diags: Callable,
               evolving: Callable, n_steps: int, dt: float, model=None,
               step_fn: Callable | None = None, solver: str | None = None,
@@ -196,6 +224,10 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
             raise ValueError(f"{name}: pass model OR step_fn+solver")
         solver = solver_id(model)
         step = type(model).step.__get__(model)
+        on = active_fixers(getattr(model, "config", None))
+        if on:
+            raise RuntimeError(f"{name}: conservation fixers ON in the "
+                               f"stepped model's config: {on}")
     elif step_fn is not None and solver is not None:
         step = step_fn
     else:
@@ -235,7 +267,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                        mass_rel_end=m_rel, energy_rel_end=e_rel,
                        n_steps=n_steps, wall=wall, x64=True, notes=notes,
                        energy_diagnostic=energy_diagnostic,
-                       state_changed=changed, dt=float(dt))
+                       state_changed=changed, dt=float(dt),
+                       mass0=m0, energy0=e0[0])
 
 
 def _matrix():
@@ -581,6 +614,13 @@ def _ssh_bump(state, lat, lon):
     return state._replace(eta=state.eta.replace(data=eta))
 
 
+#: every ocean conservation fixer OFF, explicitly (the fix_* sub-switches
+#: are inert without the master switch; set anyway so the stepped config
+#: shows no fixer)
+_OCEAN_FIXERS_OFF = dict(use_conservation_fixer=False, fix_volume=False,
+                         fix_heat=False, fix_salt=False)
+
+
 def _ocean_evolving(st):
     return (st.eta, st.u, st.T)
 
@@ -606,7 +646,7 @@ def _probe_ocean_cubed_sphere(n_steps, dt):
     z = create_ocean_z_star(8, H_max=4000.0)
     state = promote_fp64(_ssh_bump(rest_state_ocean(grid, z),
                                    grid.lat, grid.lon))
-    model = OceanModel(grid, z, OceanConfig(use_conservation_fixer=False))
+    model = OceanModel(grid, z, OceanConfig(**_OCEAN_FIXERS_OFF))
     return integrate("ocean_cubed_sphere", model=model, variant="C12L8",
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area),
@@ -633,7 +673,7 @@ def _probe_ocean_latlon(n_steps, dt):
     state = promote_fp64(_ssh_bump(rest_state_latlon_cgrid_ocean(grid, z),
                                    lat2, lon2))
     model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
-        use_conservation_fixer=False))
+        **_OCEAN_FIXERS_OFF, fix_eta_drift=False))
     return integrate("ocean_latlon", model=model, variant="36x72L8",
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area),
@@ -657,8 +697,7 @@ def _probe_ocean_mpas(n_steps, dt):
     z = create_ocean_z_star(8, H_max=4000.0)
     state = promote_fp64(_ssh_bump(rest_state_mpas_ocean(mesh, z),
                                    mesh.latCell, mesh.lonCell))
-    model = MPASOceanModel(mesh, z, MPASOceanConfig(
-        use_conservation_fixer=False))
+    model = MPASOceanModel(mesh, z, MPASOceanConfig(**_OCEAN_FIXERS_OFF))
     return integrate("ocean_mpas", model=model, variant="ico3L8",
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, mesh.areaCell),

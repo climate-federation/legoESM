@@ -220,6 +220,68 @@ DRIVER_ROWS: dict[tuple[str, str, str], tuple[str, str]] = {
 }
 
 
+#: reviewed per-(grid, case family) cores the atmosphere matrix may step,
+#: read off the runners (run_shallow_water / run_cosine_bell / run_baroclinic
+#: / run_held_suarez / run_amip / run_dcmip_transport / run_nonhydrostatic
+#: and the cube duo adapters).  A PASS case may step ONLY its family's
+#: cores, and a family with any core must step one.  An empty family = the
+#: runner steps operators directly (no dycore class): its case records none.
+_DUO_SW = "legoesm.core.fv3_duo_stepper.advance_duo_outer_step|"
+_FV3H = _FV3 + "|hydrostatic=True"
+CASE_FAMILIES: dict[str, dict[str, frozenset]] = {
+    "spectral": {
+        "sw": frozenset({_G + "spectral_sw.SpectralShallowWaterModel|"}),
+        "cosine_bell": frozenset({_G + "spectral_sw.SpectralShallowWaterModel|"}),
+        "pe": frozenset({_SPE + "|"}),
+        "transport": frozenset({_G + "tracer_transport_spectral."
+                                     "SpectralTracerTransportModel|"}),
+        "nh": frozenset({_G + "spectral_nh.SpectralCompressibleEulerModel|"}),
+    },
+    "latlon": {
+        "sw": frozenset({_LLSW + "|"}),
+        "cosine_bell": frozenset(),    # frozen-wind FV flux divergence ops
+        "pe": frozenset({_LLPE + "|"}),
+        "transport": frozenset({_G + "tracer_transport_latlon."
+                                     "TracerTransportLatLonModel|"}),
+        "nh": frozenset(),
+    },
+    "icosahedral": {
+        "sw": frozenset({_G + "shallow_water_mpas.MPASShallowWaterModel|"}),
+        "cosine_bell": frozenset({_G + "shallow_water_mpas."
+                                       "MPASShallowWaterModel|"}),
+        "pe": frozenset({_G + "primitive_eq_mpas.MPASPrimitiveEquationModel|"}),
+        "transport": frozenset({_G + "tracer_transport_mpas."
+                                     "TracerTransportMPASModel|"}),
+        "nh": frozenset({_G + "compressible_euler_mpas."
+                              "MPASCompressibleEulerModel|"}),
+    },
+    "cubed_sphere": {
+        "sw": frozenset({_DUO_SW}),
+        "cosine_bell": frozenset(),    # duo d_sw1/d_sw2 delp transport fns
+        "pe": frozenset({_FV3H}),
+        # 1-1/1-2: the duo tracer_2d functions (no class); 1-3: the cube
+        # prescribed-wind TracerTransportModel
+        "transport": frozenset({"legoesm.atmosphere.dynamics.shared."
+                                "tracer_transport.TracerTransportModel|"}),
+        "nh": frozenset(),             # SKIPped (no duo NH adapter)
+    },
+}
+
+
+#: (grid, family) whose cases may step NONE of the family's cores (some of
+#: the family's cases run operator functions only)
+OPTIONAL_FAMILIES = {("cubed_sphere", "transport")}
+
+
+def case_family(equation_set: str, test: str) -> str:
+    if test.startswith("cosine_bell"):
+        return "cosine_bell"
+    if test.startswith("dcmip_transport"):
+        return "transport"
+    return {"shallow_water": "sw", "hydrostatic": "pe",
+            "nonhydrostatic": "nh"}[equation_set]
+
+
 def short_names() -> dict[str, str]:
     """Class short name -> registry key (short names must be unique)."""
     out: dict[str, str] = {}
