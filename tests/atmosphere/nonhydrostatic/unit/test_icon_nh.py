@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
 from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
 from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
@@ -334,3 +335,26 @@ def test_dissipative_heating_closes_diffusion_ke_exactly(setup):
     off_b = nh.ICONNonhydrostaticModel(g, m, nh.ICONNHConfig(dissipative_heating=False)).step(
         st, 900.0)
     np.testing.assert_array_equal(np.asarray(off_a.theta_v), np.asarray(off_b.theta_v))
+
+
+def test_dcmip31_background_is_constant_n_from_the_specified_surface_temperature():
+    """DCMIP 3-1 background (dtheta = 0, u0 = 0): T = G + (T_s - G) exp(N^2 z/g),
+    so the lowest level sits near T_eq = 300 K and the Brunt-Vaisala
+    frequency is N = 0.01 (planted bug, icon4py-oracle review 2026-12-01:
+    T = G T_s / (G + (T_s - G) exp(N^2 z/g)) gave ~1000 K and N ~ 0.0185, a
+    63 m/s first-mode front instead of 31.8 m/s)."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+    g = create_icon_grid(2, radius=constants.R_earth / 125.0, omega=0.0)
+    m = build_icon_metrics(g, ICONVerticalConfig(num_levels=20, model_top_height=10000.0,
+                                                 lowest_layer_thickness=0.0,
+                                                 flat_height=10000.0,
+                                                 rayleigh_damping_height=2e4))
+    st = ic.dcmip31_gravity_wave(g, m, dtheta=0.0, u0=0.0)
+    T = np.asarray(st.theta_v * st.exner)
+    z = np.asarray(m.z_mc)
+    G = constants.g ** 2 / (0.01 ** 2 * constants.c_pd)
+    T_an = G + (300.0 - G) * np.exp(0.01 ** 2 * z / constants.g)
+    assert np.abs(T - T_an).max() < 0.5, np.abs(T - T_an).max()
+    th = np.asarray(st.theta_v)
+    n2 = constants.g * np.diff(np.log(th), axis=1) / np.diff(z, axis=1)
+    np.testing.assert_allclose(np.sqrt(n2), 0.01, rtol=2e-3)

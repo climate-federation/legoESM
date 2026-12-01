@@ -250,7 +250,9 @@ def dcmip31_gravity_wave(grid, metrics, *, u0: float = 20.0, N: float = 0.01,
     ps = p_eq * np.exp(u0 / (4.0 * G * rd) * (u0 + 0.0) * (np.cos(2 * lat) - 1.0)) * (
         Ts / T_eq) ** (1.0 / kappa)
     p = ps * ((G / Ts) * np.exp(-N * N * z / g) + 1.0 - G / Ts) ** (1.0 / kappa)
-    T = G * Ts / (G + (Ts - G) * np.exp(N * N * z / g))
+    # DCMIP 2012 test 3-1, eq. (91): T = G + (T_s - G) exp(N^2 z / g), hydrostatic
+    # with p (eq. 94) above
+    T = G + (Ts - G) * np.exp(N * N * z / g)
     exner = (p / constants.p_ref) ** kappa
     theta = T / exner
     rho, exner, theta = hydrostatic_adjustment(exner, theta, metrics)

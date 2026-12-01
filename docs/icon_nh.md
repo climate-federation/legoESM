@@ -149,6 +149,43 @@ column lanes:
   MPAS-NH A/A.  Codex r9 HIGHs (pressure pair, wind frames, tracers) fixed;
   r10 NO HIGH.
 
+## icon4py oracle stencil diff (2026-12-01)
+
+icon4py commit 2f7d1a852 (installed by the coordinator in a separate venv;
+scratch scripts only, never imported by legoESM).  Same inputs (ICON level 3,
+20 levels, 30 km top, 2 km mountain, JW + noise, smoothing widths 0, every
+clip / extrapolation / cold-pool / steep-terrain branch active) through
+icon4py's numpy factories, gt4py metric programs (pure-Python backend) and
+stencil-test `reference()` functions:
+
+* grid coefficients (c_lin_e, geofac_*, c_bln_avg, e_flx_avg, c_intp,
+  e_bln_c_s, pos_on_tplane, lsq pseudo-inverse, coeff_gradekin): bitwise;
+  rbf_vec_coeff_e 3.9e-14, rbf vertex 1.1e-12 (condition number ~2.6e3; we use
+  atan2 arc lengths, icon4py arccos);
+* metrics (ddqz, wgtfac, coeff_dwdz, rayleigh_w, ddxn, zdiff/vertidx_gradp,
+  zd_* diffusion indices, exner_exfac): bitwise; ddxt 1.4e-3 = the documented
+  departure above (icon4py 1.2e-6 on flat levels, ours exactly 0);
+* operators: bitwise (laplacian_on_edge 1.7e-16);
+* dynamics: diagnostics_from_vn, predictor_perturbations, Miura (independent
+  back-trajectory check), pressure gradient + vn update, corrector
+  interpolation, 4th-order divergence damping, diffusion (vn, w, theta_v,
+  Smagorinsky): bitwise to 4.5e-16; implicit solve / hydrostatic correction /
+  reference atmosphere / exner diffusion differ by 1e-8..1.2e-4 ONLY through
+  the constants and match to <=1e-15 with legoESM's g, R_d in icon4py.
+* Constants (vote codex A / author A): the dycore keeps legoESM's shared
+  g = 9.80616, R_d = 287.05 (ICON: 9.80665, 287.04), consistent with the
+  coupled physics.
+* Not compared: corrector implicit solve (same function), tracer transport
+  stencils, 2nd-order divergence damping, full JW IC.
+* Bug found and fixed: the DCMIP 3-1 background temperature (see the matrix
+  section): `T = G T_s / (G + (T_s - G) e^{N^2 z/g})` gave ~1000 K and
+  N ~ 0.0185, hence the 63 m/s gravity-wave front; now
+  `T = G + (T_s - G) e^{N^2 z/g}` (N = 0.01, front ~31 m/s, linear first-mode
+  theory correlation 0.98 / 0.97 / 0.91 at 600 / 1200 / 2400 s, level 4).
+  Matrix `icon_gravity_wave` re-baselined (L5, 1 h, heating off): PASS,
+  centre theta' 0.964 -> -0.002 K, far field 0.091 K, max|w| 0.074 m/s, mass
+  drift 4.4e-16, energy drift 5.19e-7.
+
 ## Gate entries (to apply when PR #2750 lands)
 
 `tests/dycore_gate/registry.py`:
@@ -200,7 +237,7 @@ Default False = reference ICON.  On: the KE removed by vn / w diffusion,
 fixed density (exact for the ICON equation of state).  OFF in the gate probe
 and the matrix (user decision 2026-12-01, second round): measured on the
 probe it raised the total drift from -1.38e-6 to -2.29e-6 (gravity-wave case
-2.4e-7 -> 1.76e-5) because the divergence damping's net energy effect is
+2.4e-7 -> 1.76e-5, measured with the pre-fix DCMIP 3-1 IC) because the divergence damping's net energy effect is
 positive (+5.1e-7 per 3 h).  Exact per operator; it does not
 bring the total drift to 1e-8: the core's dynamics drift (-8.0e-7 per 3 h in
 the probe, independent of off-centring, Exner extrapolation and dt) dominates.
