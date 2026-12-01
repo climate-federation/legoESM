@@ -51,7 +51,7 @@ BASE = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13,
                                       "measured": 0.0}},
             "identity": {"legoesm.x.Core|": 40},
             "artifacts": {
-                "snapshots_latlon.npz": {"T_3d": [[2, 4, 8], 0, "<f8"]},
+                "snapshots_latlon.npz": {"T_3d": [[2, 4, 8], 0, "<f8", None]},
                 "mean_timeseries.csv": {"columns": ["step", "T"], "rows": 9,
                                         "nonfinite": {}, "ragged_rows": 0}},
             "range_waivers": {"snapshots_latlon.npz:T_3d": {
@@ -87,15 +87,15 @@ def _case(d):
         {"snapshots_native.npz:u": {"min": 0, "max": 900, "frac": 1,
                                     "bounds": [-200, 200]}}), "new range"),
     (lambda d: _case(d)["artifacts"]["snapshots_latlon.npz"].update(
-        T_3d=[[2, 4, 8], 5, "<f8"]), "schema loosened"),
+        T_3d=[[2, 4, 8], 5, "<f8", "abc"]), "schema loosened"),
     (lambda d: _case(d)["artifacts"]["snapshots_latlon.npz"].update(
-        T_3d=[[1, 4, 8], 0, "<f8"]), "schema loosened"),
+        T_3d=[[1, 4, 8], 0, "<f8", None]), "schema loosened"),
     (lambda d: _case(d)["artifacts"].pop("mean_timeseries.csv"),
      "no longer required"),
     (lambda d: _case(d)["artifacts"]["mean_timeseries.csv"].update(rows=1),
      "columns/rows changed"),
     (lambda d: _case(d)["artifacts"]["mean_timeseries.csv"].update(
-        nonfinite={"T": 3}), "allowance raised"),
+        nonfinite={"T": [0, 1, 2]}), "allowance raised"),
 ])
 def test_planted_ratchet_failures(mutate, expect):
     head = json.loads(json.dumps(BASE))

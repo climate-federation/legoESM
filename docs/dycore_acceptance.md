@@ -38,14 +38,24 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     so the probe counts its calls through the registered stepper.
   - It reports the MAX |relative drift| of mass and energy over all steps.
   - Every returned state must be finite and fp64. A NaN latches.
-  - Every step must change every declared prognostic field, or the probe
-    fails. A core that advances once and then stalls is caught.
+  - The declared prognostic set is complete per core: for the ocean, eta,
+    velocities, T and S, with a salinity anomaly in the initial condition;
+    for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
+  - Liveness: the first step must move some prognostic. Every later step
+    must move every declared prognostic. A field driven from rest may start
+    on step 2. A core that stalls, entirely or in one field, fails. An exact
+    return to the initial state is allowed.
   - The budget's `deck` freezes the step count, the time step, and the
     initial mass and energy integrals, which fingerprint the grid and the
     initial condition.
-  - The stepped model's config must show no conservation fixer switched on.
-    For the cube shallow-water function lane, the adapter's closed-over SW
-    config is checked instead.
+  - The stepped core must expose its config: the model's `config`, or for
+    the cube shallow-water function lane, the adapter's SW config. That
+    config must show no conservation fixer switched on. The scan covers
+    NamedTuples, dataclasses, dicts, namespaces, plain objects, NumPy
+    bool/int switches and function default arguments.
+  - The variant ends with `cfg=<digest>`, a digest of the stepped config's
+    repr. Flipping any scheme switch under an unchanged probe label makes a
+    new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
     moves. They check heat and salt content separately, so their errors
@@ -103,6 +113,8 @@ The gate fails on any of these:
   - a lost or unexpected array, a lost column, or an unexpected
     data-bearing file;
   - a changed shape, dtype or row count, or ragged rows;
+  - a non-finite value at a location (array mask or CSV row) where the
+    baseline was finite;
   - an unreadable file;
   - more non-finite values than the baseline;
 - a physical-range FAIL (more than 1e-4 of finite values outside the gate's
@@ -122,6 +134,9 @@ The gate fails on any of these:
   1e-10. This catches a run that did not integrate. The floor is not
   ratchet-protected: lowering it after a genuine conservation improvement
   needs a reviewed baseline measurement.
+
+`build_grid_entry` refuses a PASS case with no snapshot evolution coverage,
+such as CSV-only output or a single saved frame.
 
 Every per-case exception (SKIP allowance, range waiver, `no_conservation`) is
 listed in `FROZEN_CASE_EXCEPTIONS`, so the builder cannot grant a new case an
@@ -237,16 +252,3 @@ the classifier fails, or if tier 2 was needed and any grid did not succeed.
   launcher's `JAX_ENABLE_X64=1` and the snapshot dtypes.
 - Initial-condition fingerprints are global integrals and field mean/std;
   a spatial permutation that preserves them is not detected.
-- Open review findings (codex round 8, not yet fixed):
-  - Some probes check only part of the prognostic set for liveness: the
-    ocean probes omit salinity, and the FV3 PE/NH probes check only `u`.
-  - The fixer scan cannot inspect plain config classes, NumPy-bool switches,
-    or switches passed through adapter default arguments. Cores have no
-    explicit fixer declaration.
-  - Some variant labels are written by the probe instead of being read from
-    the stepped config (for example `semi_implicit` on `nh_spectral`).
-  - A new matrix case can be frozen without any snapshot evolution coverage
-    (a CSV-only or one-frame output).
-  - Non-finite values are compared by count, not by location.
-  - Tier 1 rejects a trajectory that legitimately returns exactly to its
-    initial state.

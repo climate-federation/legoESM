@@ -179,36 +179,69 @@ def _state_ok(state) -> bool:
 _FIXER_FIELD = re.compile(r"(^|_)(fix|fixer|anchor)(_|$)|fixer")
 
 
-def active_fixers(config, prefix: str = "") -> list[str]:
+def _is_switch_on(v) -> bool:
+    """A truthy bool / integer switch (Python or NumPy scalar)."""
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, np.integer)) and not isinstance(v, float):
+        return int(v) != 0
+    return False
+
+
+def active_fixers(config, prefix: str = "", _depth: int = 0,
+                  _seen=None) -> list[str]:
     """Names of every truthy fixer-like field (``fix_*``, ``*fixer*``,
-    ``anchor_*``) in a (nested) NamedTuple / dataclass config."""
+    ``anchor_*``) in a (nested) config: NamedTuple, dataclass, dict,
+    SimpleNamespace, any plain object with a ``__dict__``, and the default
+    arguments of a function (Python or NumPy bool/int switches)."""
     import dataclasses
+    _seen = set() if _seen is None else _seen
+    if _depth > 4 or id(config) in _seen or config is None or \
+            isinstance(config, (str, bytes, float, int, np.ndarray, jax.Array,
+                                type)) or inspect.ismodule(config):
+        return []
+    _seen.add(id(config))
     if hasattr(config, "_asdict"):
         items = config._asdict().items()
-    elif dataclasses.is_dataclass(config) and not isinstance(config, type):
+    elif dataclasses.is_dataclass(config):
         items = ((f.name, getattr(config, f.name))
                  for f in dataclasses.fields(config))
     elif isinstance(config, dict):
         items = config.items()
-    elif isinstance(config, SimpleNamespace):
+    elif inspect.isfunction(config):
+        sig = inspect.signature(config)
+        items = ((k, p.default) for k, p in sig.parameters.items()
+                 if p.default is not inspect.Parameter.empty)
+    elif hasattr(config, "__dict__") and not callable(config):
         items = vars(config).items()
     else:
         return []
     out = []
-    for k, v in items:
-        if isinstance(v, (bool, int)) and not isinstance(v, float) and v \
-                and _FIXER_FIELD.search(k):
+    for k, v in list(items):
+        k = str(k)
+        if _is_switch_on(v) and _FIXER_FIELD.search(k):
             out.append(prefix + k)
-        elif hasattr(v, "_asdict") or dataclasses.is_dataclass(v) or \
-                isinstance(v, (dict, SimpleNamespace)):
-            out += active_fixers(v, prefix + k + ".")
+        elif not _is_switch_on(v):
+            out += active_fixers(v, prefix + k + ".", _depth + 1, _seen)
     return out
+
+
+def config_digest(config) -> str:
+    """Short digest of a config's repr: the stepped scheme's identity (any
+    scheme-defining field change changes it).  A repr carrying an object
+    address is not deterministic and is refused."""
+    import hashlib
+    text = repr(config)
+    if re.search(r" at 0x[0-9a-f]+", text):
+        raise ValueError("config repr is not deterministic (object address)")
+    return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
 def integrate(name: str, *, variant: str, state, diags: Callable,
               evolving: Callable, n_steps: int, dt: float, model=None,
               step_fn: Callable | None = None, solver: str | None = None,
-              notes: str = "", energy_diagnostic: str = "exact") -> ProbeResult:
+              config=None, notes: str = "",
+              energy_diagnostic: str = "exact") -> ProbeResult:
     """Step ``n_steps`` times, tracking the max relative mass/energy drift
     over EVERY step.  ``diags(state) -> (mass, energy)``; ``energy`` may be a
     tuple of separately conserved quantities (e.g. ocean heat, salt): its
@@ -231,12 +264,11 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
             raise ValueError(f"{name}: pass model OR step_fn+solver")
         solver = solver_id(model)
         step = type(model).step.__get__(model)
-        on = active_fixers(getattr(model, "config", None))
-        if on:
-            raise RuntimeError(f"{name}: conservation fixers ON in the "
-                               f"stepped model's config: {on}")
+        step_config = getattr(model, "config", None)
+
     elif step_fn is not None and solver is not None:
         step = step_fn
+        step_config = config
         # the configs a function core closes over must show no fixer
         cv = inspect.getclosurevars(step_fn)
         for v in list(cv.nonlocals.values()):
@@ -249,12 +281,21 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                                        f"the function core's config: {on}")
     else:
         raise ValueError(f"{name}: no solver to step")
+    if step_config is None:
+        raise ValueError(f"{name}: the stepped core exposes no config; the "
+                         f"gate cannot attest its scheme or fixers")
+    on = active_fixers(step_config)
+    if on:
+        raise RuntimeError(f"{name}: conservation fixers ON in the stepped "
+                           f"config: {on}")
+    # the variant ends with the digest of the ACTUAL stepped config: a
+    # scheme switch flipped under an unchanged probe label is a new variant
+    variant = f"{variant} cfg={config_digest(step_config)}"
     assert_fp64_state(state, f"{name} initial state")
     if not _state_ok(state):
         raise ValueError(f"{name}: non-finite initial state")
     if not evolving(state):
         raise ValueError(f"{name}: evolving() names no prognostic field")
-    state0 = state
     m0, *_ = _components(diags(state)[0])
     e0 = _components(diags(state)[1])
     if not e0:
@@ -271,13 +312,17 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     schema_ref = None
     schema0 = _schema(state)
     t0 = time.time()
-    steps_changed = 0
-    for _ in range(n_steps):
+    # liveness: step 1 must move SOME declared prognostic (from rest, a
+    # field driven by another -- e.g. salt advected by a flow that starts
+    # at zero -- may only start on step 2); every later step must move
+    # EVERY declared prognostic
+    live = True
+    for i in range(n_steps):
         prev = state
         state = step(state, dt)
-        if all(_differs(x, y) for x, y in
-               zip(evolving(prev), evolving(state), strict=True)):
-            steps_changed += 1
+        moved = [_differs(x, y) for x, y in
+                 zip(evolving(prev), evolving(state), strict=True)]
+        live = live and (any(moved) if i == 0 else all(moved))
         # latched: non-finite, non-fp64, or any leaf whose dtype/shape
         # changed (e.g. a float prognostic replaced by an int array)
         sch = _schema(state)
@@ -297,11 +342,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     wall = time.time() - t0
     if bad_state:
         m_max = e_max = math.nan       # a non-finite / non-fp64 state fails
-    # EVERY step must move every declared prognostic (a core that advances
-    # once and then returns its input fails)
-    changed = steps_changed == n_steps and all(
-        _differs(a, b) for a, b in
-        zip(evolving(state0), evolving(state), strict=True))
+    changed = live            # an exact periodic return is not a stall
     return ProbeResult(name=name, solver=solver, variant=variant,
                        mass_rel_max=m_max, energy_rel_max=e_max,
                        mass_rel_end=m_rel, energy_rel_end=e_rel,
@@ -446,8 +487,11 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
         d = m._modon_energy_enstrophy_cube(st, duo)
         return float(np.sum(h * duo.area)), d["energy_total_E"]
 
+    nl = inspect.getclosurevars(duo.step).nonlocals
     return integrate("sw_cubed_sphere", step_fn=step_fn,
                      solver=solver_id(core), variant="km=1 C24", state=state,
+                     config={"sw_cfg": nl["sw_cfg"], "n_split": nl["n_split"],
+                             "beta": nl["CUBE_PGRAD_BETA"]},
                      evolving=lambda st: (st["delp"], st["u"], st["v"]),
                      diags=diags, n_steps=n_steps,
                      dt=duo.dt if dt is None else dt,
@@ -593,8 +637,11 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
         note += ("; energy = FV3 hydrostatic te0_2d form (no NH energy "
                  "diagnostic is ported: w KE and delz PE are not counted)")
     return integrate(name, model=model, variant=variant,
-                     evolving=lambda b: (b["state"]["delp"], b["state"]["u"],
-                                         b["state"]["pt"])
+                     # every prognostic: delp, pt, u, v, the tracer; NH adds
+                     # w and delz (hydrostatic w is unused and stationary)
+                     evolving=lambda b: (b["state"]["delp"], b["state"]["pt"],
+                                         b["state"]["u"], b["state"]["v"],
+                                         b["q"][0])
                      + (() if hydrostatic else (b["state"]["w"],
                                                 b["state"]["delz"])),
                      state=promote_fp64(state), diags=diags,
@@ -649,18 +696,23 @@ def _ocean_diags(state, z, area):
 
 #: ocean probe IC: a 0.1 m Gaussian sea-surface bump (e-folding 0.3 rad) at
 #: (0N, 180E) on the rest state, so the barotropic/baroclinic dynamics move
-#: (from rest only the tracers evolve)
+#: (from rest only the tracers evolve), plus a 0.01 psu salinity anomaly
 _SSH_BUMP_M = 0.1
 _SSH_BUMP_WIDTH_RAD = 0.3
+_SALT_BUMP_PSU = 0.01
 
 
 def _ssh_bump(state, lat, lon):
     lat = jnp.asarray(lat, jnp.float64)
     lon = jnp.asarray(lon, jnp.float64)
     d2 = lat ** 2 + jnp.angle(jnp.exp(1j * (lon - jnp.pi))) ** 2
-    bump = _SSH_BUMP_M * jnp.exp(-d2 / _SSH_BUMP_WIDTH_RAD ** 2)
-    eta = state.eta.data + bump * state.land_mask.data
-    return state._replace(eta=state.eta.replace(data=eta))
+    shape = jnp.exp(-d2 / _SSH_BUMP_WIDTH_RAD ** 2) * state.land_mask.data
+    eta = state.eta.data + _SSH_BUMP_M * shape
+    # and a salinity anomaly of the same footprint, so salt is advected (a
+    # uniform salinity would legitimately never change)
+    salt = state.S.data + _SALT_BUMP_PSU * shape[..., None]
+    return state._replace(eta=state.eta.replace(data=eta),
+                          S=state.S.replace(data=salt))
 
 
 #: every ocean conservation fixer OFF, explicitly (the fix_* sub-switches
@@ -671,7 +723,10 @@ _OCEAN_FIXERS_OFF = dict(use_conservation_fixer=False, fix_volume=False,
 
 
 def _ocean_evolving(st):
-    return (st.eta, st.u, st.T)
+    """Every ocean prognostic (eta, velocities, T, S); masks and bathymetry
+    are stationary by construction."""
+    return tuple(getattr(st, f) for f in ("eta", "u", "v", "T", "S")
+                 if hasattr(st, f))
 
 
 _OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "
@@ -831,7 +886,7 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
                      evolving=lambda st: (st.vor_hat, st.div_hat, st.w_hat,
                                           st.theta_prime_hat,
                                           st.jrho_prime_hat),
-                     model=model, variant=f"T{n_max}L{nlev} semi_implicit",
+                     model=model, variant=f"T{n_max}L{nlev}",
                      state=promote_fp64(state),
                      diags=diags, n_steps=n_steps, dt=dt,
                      notes=f"DCMIP25 TC1 flat, fixers off; {_NH_NOTE}",
@@ -927,7 +982,8 @@ def probe_nh_plane(n_steps=20, dt=0.5):
         return compute_dry_mass_plane(st, grid, hc, tm), e
 
     return integrate("nh_plane",
-                     evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime),
+                     evolving=lambda st: (st.u, st.v, st.w, st.theta_prime,
+                                          st.rho_prime),
                      model=model, variant="20x4x20",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt, energy_diagnostic="none",
@@ -985,7 +1041,7 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
 
     return integrate("ocean_spectral", model=model,
                      evolving=lambda st: (st.eta_hat, st.vor_hat, st.div_hat,
-                                          st.T_hat),
+                                          st.T_hat, st.S_hat),
                      variant=f"T{n_max}L8 aquaplanet", state=state,
                      diags=diags, n_steps=n_steps, dt=dt,
                      energy_diagnostic="content",

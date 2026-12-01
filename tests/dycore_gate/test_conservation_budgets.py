@@ -43,7 +43,7 @@ def _ok(name="pe_latlon", **kw):
         name=name,
         solver="legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid."
                "CGridLatLonPrimitiveEquationModel",
-        variant="36x72L8", mass_rel_max=0.5 * b["mass_rel_max"],
+        variant=b["measured"]["variant"], mass_rel_max=0.5 * b["mass_rel_max"],
         energy_rel_max=0.5 * b["energy_rel_max"], mass_rel_end=0.0,
         energy_rel_end=0.0, n_steps=b["deck"]["n_steps"], wall=1.0, x64=True,
         energy_diagnostic=b["energy_diagnostic"], dt=b["deck"]["dt"],
@@ -147,6 +147,8 @@ def test_planted_budget_table_failures(override, expect):
 class _Toy:
     """A toy 'core': step multiplies the state by the next schedule value."""
 
+    config = {"scheme": "toy"}
+
     def __init__(self, schedule):
         self.schedule = list(schedule)
 
@@ -186,6 +188,8 @@ def test_integrate_latches_a_recovered_nan_in_an_unobserved_leaf():
     from scripts.matrix.conservation_probes import integrate
 
     class Recovering:
+        config = {'scheme': 'toy'}
+
         n = 0
 
         def step(self, s, dt):
@@ -211,6 +215,8 @@ def test_integrate_flags_an_auxiliary_only_update():
     from scripts.matrix.conservation_probes import integrate
 
     class AuxOnly:
+        config = {'scheme': 'toy'}
+
         def step(self, s, dt):
             return (s[0], s[1] + 1.0)
     r = integrate("toy", model=AuxOnly(), variant="",
@@ -277,6 +283,59 @@ def test_integrate_refuses_an_active_fixer():
                   diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
 
 
+def test_integrate_accepts_an_exact_periodic_return():
+    """Advance then return exactly to the initial state: every step moved,
+    so it is not a stall (round-8 false positive)."""
+    r = _toy_run([2.0, 0.5])
+    assert r.state_changed is True
+
+
+def test_integrate_needs_a_config_and_digests_it():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class NoCfg:
+        def step(self, s, dt):
+            return s * 2.0
+    with pytest.raises(ValueError, match="exposes no config"):
+        integrate("toy", model=NoCfg(), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+
+    class A(_Toy):
+        config = {"semi_implicit": True}
+
+    class B(_Toy):
+        config = {"semi_implicit": False}
+
+    def run(cls):
+        return integrate("toy", model=cls([2.0]), variant="T21",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+    va, vb = run(A).variant, run(B).variant
+    assert va.startswith("T21 cfg=") and va != vb   # flipped scheme switch
+
+
+def test_active_fixers_sees_plain_classes_numpy_and_defaults():
+    import numpy as np
+
+    from scripts.matrix.conservation_probes import active_fixers
+
+    class Plain:
+        def __init__(self):
+            self.fix_mass = True
+    assert active_fixers(Plain()) == ["fix_mass"]
+    assert active_fixers({"energy_fixer": np.bool_(True)}) == ["energy_fixer"]
+    assert active_fixers({"fix_mass": np.int64(1)}) == ["fix_mass"]
+
+    def adapter(state, dt, fix_mass=True):
+        return state
+    assert active_fixers(adapter) == ["fix_mass"]
+    assert active_fixers({"fix_mass": np.bool_(False)}) == []
+
+
 def test_integrate_flags_a_core_that_advances_once_then_stalls():
     r = _toy_run([1.0 + 1e-6] + [1.0] * 19)
     assert r.state_changed is False
@@ -298,6 +357,8 @@ def test_integrate_flags_a_float_to_int_prognostic():
     from scripts.matrix.conservation_probes import integrate
 
     class Demotes:
+        config = {'scheme': 'toy'}
+
         def step(self, s, dt):
             return (s[0] * 1.0000001, jnp.round(s[1] + 1).astype(jnp.int64))
     r = integrate("toy", model=Demotes(), variant="",
@@ -305,3 +366,45 @@ def test_integrate_flags_a_float_to_int_prognostic():
                   evolving=lambda s: (s[0],),
                   diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=2, dt=1.0)
     assert math.isnan(r.mass_rel_max)
+
+
+def test_integrate_flags_one_field_stalling_while_others_advance():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class OneStalls:
+        config = {"scheme": "toy"}
+        n = 0
+
+        def step(self, s, dt):
+            self.n += 1
+            salt = s[1] * 1.001 if self.n <= 2 else s[1]     # stalls at 3
+            return (s[0] * 1.001, salt)
+    r = integrate("toy", model=OneStalls(), variant="",
+                  state=(jnp.ones(2, jnp.float64), jnp.ones(2, jnp.float64)),
+                  evolving=lambda s: (s[0], s[1]),
+                  diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=5, dt=1.0)
+    assert r.state_changed is False
+
+
+def test_integrate_allows_a_driven_field_to_start_on_step_two():
+    """From rest, salt advected by a flow that starts at zero first moves on
+    step 2 (the cube ocean probe); that is not a stall."""
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class Driven:
+        config = {"scheme": "toy"}
+        n = 0
+
+        def step(self, s, dt):
+            self.n += 1
+            salt = s[1] if self.n == 1 else s[1] * 1.001
+            return (s[0] * 1.001, salt)
+    r = integrate("toy", model=Driven(), variant="",
+                  state=(jnp.ones(2, jnp.float64), jnp.ones(2, jnp.float64)),
+                  evolving=lambda s: (s[0], s[1]),
+                  diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=4, dt=1.0)
+    assert r.state_changed is True

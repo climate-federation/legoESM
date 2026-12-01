@@ -133,6 +133,22 @@ ARTIFACTS = ("snapshots_latlon.npz", "snapshots_native.npz",
              "mean_timeseries.csv", "conservation_timeseries.csv")
 
 
+def _array_schema(a) -> list:
+    """[shape, n_nonfinite, dtype, sha of the non-finite mask or None]: the
+    mask digest pins WHERE values are non-finite, not just how many."""
+    import hashlib
+
+    import numpy as np
+    if a.dtype.kind in "fc":
+        bad = ~np.isfinite(a)
+        n = int(bad.sum())
+        sha = hashlib.sha256(np.packbits(bad.ravel()).tobytes()).hexdigest()[
+            :16] if n else None
+    else:
+        n, sha = 0, None
+    return [list(a.shape), n, a.dtype.str, sha]
+
+
 def artifact_schema(cdir: Path) -> dict:
     """Schema of each artifact present WITH data (the runner writes a
     ``# No data produced`` placeholder for a CSV it did not fill):
@@ -148,12 +164,7 @@ def artifact_schema(cdir: Path) -> dict:
         if name.endswith(".npz"):
             try:
                 with np.load(f, allow_pickle=False) as d:
-                    out[name] = {
-                        k: [list(d[k].shape),
-                            int(np.size(d[k]) - np.isfinite(d[k]).sum())
-                            if d[k].dtype.kind in "fc" else 0,
-                            d[k].dtype.str]
-                        for k in d.files}
+                    out[name] = {k: _array_schema(d[k]) for k in d.files}
             except Exception as exc:  # noqa: BLE001 -- reported as a failure
                 out[name] = {"error": str(exc)[:120]}
             continue
@@ -166,14 +177,16 @@ def artifact_schema(cdir: Path) -> dict:
         cols, body = rows[0], rows[1:]
         nonfinite = {}
         for j, c in enumerate(cols):
-            n = 0
-            for r in body:
+            rows_bad = []
+            for i, r in enumerate(body):
                 try:
-                    n += not math.isfinite(float(r[j]))
+                    ok = math.isfinite(float(r[j]))
                 except (ValueError, IndexError):
-                    n += 1
-            if n:
-                nonfinite[c] = n
+                    ok = False
+                if not ok:
+                    rows_bad.append(i)
+            if rows_bad:
+                nonfinite[c] = rows_bad      # WHERE, not how many
         out[name] = {"columns": cols, "rows": len(body), "nonfinite": nonfinite,
                      "ragged_rows": sum(len(r) != len(cols) for r in body)}
     return out
@@ -198,26 +211,28 @@ def schema_failures(base: dict, got: dict) -> list[str]:
             if set(gs) != set(bs):
                 fails.append(f"{name}: arrays {sorted(set(gs) ^ set(bs))} "
                              f"missing or unexpected")
-            for arr, (shape, nbad, dtype) in bs.items():
+            for arr, (shape, nbad, dtype, sha) in bs.items():
                 if arr not in gs:
                     continue
-                gshape, gbad, gdtype = gs[arr]
+                gshape, gbad, gdtype, gsha = gs[arr]
                 if gshape != shape or gdtype != dtype:
                     fails.append(f"{name}: {arr} {gshape} {gdtype} != "
                                  f"baseline {shape} {dtype}")
-                elif gbad > nbad:
+                elif gbad and (gbad > nbad or gsha != sha):
                     fails.append(f"{name}: {arr} has {gbad} non-finite "
-                                 f"values (baseline {nbad})")
+                                 f"values at locations the baseline does "
+                                 f"not ({nbad} baseline)")
         else:
             if gs["columns"] != bs["columns"] or gs["rows"] != bs["rows"] \
                     or gs["ragged_rows"]:
                 fails.append(f"{name}: columns/rows changed or ragged "
                              f"({gs['rows']} rows, baseline {bs['rows']})")
             for c in gs["columns"]:
-                if gs["nonfinite"].get(c, 0) > bs["nonfinite"].get(c, 0):
-                    fails.append(f"{name}: column {c} has "
-                                 f"{gs['nonfinite'][c]} non-finite values "
-                                 f"(baseline {bs['nonfinite'].get(c, 0)})")
+                new = sorted(set(gs["nonfinite"].get(c, []))
+                             - set(bs["nonfinite"].get(c, [])))
+                if new:
+                    fails.append(f"{name}: column {c} non-finite at rows "
+                                 f"{new[:10]} where the baseline is finite")
     return fails
 
 
@@ -627,6 +642,10 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             if ranges:
                 entry["range_waivers"] = ranges
             entry["snapshot_checks"] = snapshot_checks(cdir)
+            if not any(v["evolves"] for v in entry["snapshot_checks"].values()):
+                raise ValueError(f"{key}: PASS case without snapshot evolution "
+                                 f"coverage (no saved frames, or no field "
+                                 f"that changes between frames)")
         got = read_conservation(cdir / "conservation_timeseries.csv")
         if got is not None:
             if not got["times_ok"] or got["n_samples"] < 2:

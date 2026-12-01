@@ -268,10 +268,12 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
             elif name.endswith(".npz"):
                 if set(hs) != set(bs):
                     errs.append(f"{what}{path}/{name}: array set changed")
-                for arr, (shape, nbad, *dt) in bs.items():
-                    if arr in hs and (hs[arr][0] != shape
-                                      or hs[arr][2:] != dt
-                                      or hs[arr][1] > nbad):
+                for arr, (shape, nbad, dtype, sha) in bs.items():
+                    if arr not in hs:
+                        continue
+                    hshape, hbad, hdtype, hsha = hs[arr]
+                    if hshape != shape or hdtype != dtype or hbad > nbad \
+                            or (hbad and hsha != sha):
                         errs.append(f"{what}{path}/{name}/{arr}: schema "
                                     f"loosened {bs[arr]} -> {hs[arr]}")
             else:
@@ -279,8 +281,8 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                         hs.get("rows") != bs["rows"] or \
                         hs.get("ragged_rows", 0) > bs.get("ragged_rows", 0):
                     errs.append(f"{what}{path}/{name}: columns/rows changed")
-                for c, n in hs.get("nonfinite", {}).items():
-                    if n > bs["nonfinite"].get(c, 0):
+                for c, rows in hs.get("nonfinite", {}).items():
+                    if set(rows) - set(bs["nonfinite"].get(c, [])):
                         errs.append(f"{what}{path}/{name}: column {c} "
                                     f"non-finite allowance raised")
 

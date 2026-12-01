@@ -118,7 +118,8 @@ def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0, solvers=None):
                                              if solvers is None else solvers)}}
 
 
-def _write(run_dir: Path, records, series=None):
+def _write(run_dir: Path, records, series=None, snapshots=True):
+    import numpy as np
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "summary.json").write_text(json.dumps(
         {"results": records, "quick_mode": True}))
@@ -126,6 +127,10 @@ def _write(run_dir: Path, records, series=None):
     for rec in records:
         d = dg.case_dir(run_dir, rec)
         d.mkdir(parents=True, exist_ok=True)
+        if snapshots and rec.get("status") == "PASS":
+            t = np.arange(3.0)
+            np.savez(d / "snapshots_latlon.npz", steps=t, times_days=t / 4,
+                     u=np.stack([np.full((4, 8), 1.0 + i) for i in range(3)]))
         rows = series.get(dg.case_key(rec))
         if rows is None:
             (d / "conservation_timeseries.csv").write_text("# No data produced\n")
@@ -280,7 +285,43 @@ def test_planted_artifact_schema_failures(tmp_path):
          v=np.zeros((2, 4, 8)))
     (run / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n1,nan\n")
     fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
-    assert "u has 64 non-finite" in fails and "column mean_T" in fails
+    assert "u has 64 non-finite" in fails and "column mean_T non-finite" in fails
+
+
+def test_planted_nonfinite_location_change(tmp_path):
+    """Same NaN COUNT at a different location fails (round-8)."""
+    import numpy as np
+    base, run = tmp_path / "b", tmp_path / "r"
+    base.mkdir()
+    run.mkdir()
+    a = np.zeros((2, 4, 8))
+    a[0, 0, 0] = np.nan
+    _npz(base / "snapshots_latlon.npz", u=a)
+    (base / "mean_timeseries.csv").write_text("step,x\n0,nan\n1,1.0\n")
+    schema = dg.artifact_schema(base)
+    b = np.zeros((2, 4, 8))
+    b[1, 3, 7] = np.nan
+    _npz(run / "snapshots_latlon.npz", u=b)
+    (run / "mean_timeseries.csv").write_text("step,x\n0,1.0\n1,nan\n")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "locations the baseline does not" in fails
+    assert "non-finite at rows [1]" in fails
+    _npz(run / "snapshots_latlon.npz", u=a)
+    (run / "mean_timeseries.csv").write_text("step,x\n0,nan\n1,1.0\n")
+    assert dg.schema_failures(schema, dg.artifact_schema(run)) == []
+
+
+def test_builder_requires_snapshot_evolution_coverage(tmp_path):
+    import numpy as np
+    _write(tmp_path / "base", BASE, SERIES, snapshots=False)
+    with pytest.raises(ValueError, match="snapshot evolution coverage"):
+        dg.build_grid_entry(tmp_path / "base", GRID, SKIPS)   # CSV-only
+    for rec in BASE[:2]:
+        t = np.arange(1.0)                                    # one frame
+        _npz(dg.case_dir(tmp_path / "base", rec) / "snapshots_latlon.npz",
+             steps=t, times_days=t, u=np.ones((1, 4, 8)))
+    with pytest.raises(ValueError, match="snapshot evolution coverage"):
+        dg.build_grid_entry(tmp_path / "base", GRID, SKIPS)
 
 
 def test_planted_range_policy_change(tmp_path):
