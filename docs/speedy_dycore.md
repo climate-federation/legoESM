@@ -92,6 +92,44 @@ Gaps (not implemented):
   constants, so those runs set `rgas/akap/grav`, radius and Omega to the
   legoESM values. SPEEDY's numerics are unchanged.
 
+## legoESM departure: moisture in buoyancy (project rule)
+
+Project rule: moisture always enters buoyancy in every dycore. SPEEDY
+integrates the hydrostatic equation and the `R T' grad ln p_s` pressure
+gradient with the dry T. This dycore uses the density temperature instead:
+
+    T_rho = T (1 + (1/eps - 1) q_v) - T sum q_cond
+
+- Vapour goes through the shared `legoesm.thermo.virtual_temperature`.
+- Condensate covers every `legoesm.core.conservation.CONDENSATE_TRACERS`
+  species the state carries.
+- It enters the geopotential at level n-1, through a grid-space increment
+  added to the spectral T (lapse-rate correction included). It also enters
+  the `R (T_rho - Tref) grad ln p_s` term at level n.
+- The thermodynamic equation, the semi-implicit reference and the diffusion
+  keep T.
+
+**Finding:** legoESM's `spectral_pe.py` has no virtual-temperature path; its
+geopotential and pressure gradient use dry T. There was therefore nothing to
+reuse there, and the shared `thermo.virtual_temperature` is used instead.
+`spectral_pe` itself does not satisfy the rule (not changed here).
+
+**Reachability:** the state's water species are read when present, but
+`step()` / `speedy_startup` / `speedy_leapfrog_step` still refuse tracers,
+because SPEEDY's humidity transport is not implemented yet. So the moist
+path is exercised at the tendency level (`speedy_step_tendency`) only, until
+the transport lands (open item 3).
+
+Tests:
+- A moist anomaly at equal T moves the divergence tendency exactly as the
+  dry tendency of T_rho does (to transform round-off).
+- The pressure-gradient change equals curl/div of `-R (T_rho - T) grad ln p_s`,
+  and leaves the T and ln p_s tendencies untouched.
+- With every water species equal to 0, the result is bitwise the dry one.
+- Each of the first two tests fails when the moist path is reverted.
+- `speedy_total_energy` is a dry diagnostic: c_p T + K + phis. The moist
+  energy budget is not evaluated (open, with the transport).
+
 ## Results (fp64, CPU, T30L8, dt 2400 s)
 
 | test | result | reference |
@@ -172,7 +210,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
 ```
 
 Measured with the #2750 harness (`integrate` from the branch): solver
-`...speedy_pe.SpeedyPrimitiveEquationModel`, variant `T30L8 cfg=0e9a1861bd`
+`...speedy_pe.SpeedyPrimitiveEquationModel`, variant `T30L8 cfg=279ce496fa` (before the moist-buoyancy commit)
 (the digest moves with any code change), mass_rel_max 3.111e-10,
 energy_rel_max 7.509e-10, liveness true, fixer scan clean, mass0
 5.267026605959354e18, energy0 1.3279854979770653e24.

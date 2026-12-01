@@ -335,6 +335,8 @@ def test_refusals(setup):
         sp.speedy_leapfrog_step(sp.SpeedyCarry(wet, s0), grid, sigma, ops, cfg, 2400.0)
     with pytest.raises(ValueError, match="alph"):
         sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg._replace(alph=0.25))
+    with pytest.raises(ValueError, match="alph"):
+        sp.speedy_startup(s0, grid, sigma, ops, cfg._replace(alph=0.25), 2400.0)
     s1 = m.step(s0, 2400.0)
     with pytest.raises(ValueError, match="last returned"):     # foreign trajectory
         m.step(s0, 2400.0)
@@ -395,3 +397,90 @@ def test_validation_script_smoke(tmp_path):
     out = json.loads((tmp_path / "jw_steady.json").read_text())
     assert out["final"][0] == 1.0 and np.isfinite(out["final"][1])
     assert out["config"]["rgas"] != sp.SPEEDY_RGAS      # JW runs the case's constants
+
+
+def _moist_pair(grid, sigma, rng):
+    """A non-trivial state with ln p_s gradients and flow, and a grid-space
+    moist anomaly (q_v + q_c) in a mid-latitude patch, levels 4-7."""
+    s = sp.speedy_rest_state(grid, sigma)
+    lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 6))[:, None]
+    pert = jnp.asarray(1e-6 * rng.standard_normal((grid.n_sh, 8)) * lowl) + 0j
+    s = s._replace(vor_hat=s.vor_hat.replace(data=pert),
+                   div_hat=s.div_hat.replace(data=0.3 * pert),
+                   lnps_hat=s.lnps_hat.replace(
+                       data=s.lnps_hat.data + 1e-2 * jnp.asarray(lowl[:, 0], float)))
+    lat = np.asarray(grid.lat2d)[..., None]
+    patch = np.exp(-((np.degrees(lat) - 40) / 10) ** 2) * (np.arange(8) >= 4)
+    q_v = jnp.asarray(0.012 * patch)
+    q_c = jnp.asarray(0.001 * patch)
+    return s, {"q_v": q_v, "q_c": q_c}
+
+
+def test_moist_buoyancy_geopotential_matches_density_temperature(setup):
+    """Moist anomaly at equal T: the geopotential (gravity-wave/linear term at
+    n-1) equals the dry geopotential of T_rho = T (1 + (1/eps-1) q_v - q_c)."""
+    from legoesm import constants
+    grid, sigma, cfg, ops = setup
+    s, tr = _moist_pair(grid, sigma, np.random.default_rng(11))
+    moist = s._replace(tracers=tr)
+    T = sh_synthesis_3d_(grid, s.T_hat.data)
+    T_rho = T * (1 + (1 / constants.epsilon - 1) * np.asarray(tr["q_v"])
+                 - np.asarray(tr["q_c"]))
+    from legoesm.grids.gaussian import sh_analysis_3d
+    dry_rho = s._replace(T_hat=s.T_hat.replace(data=sh_analysis_3d(grid, jnp.asarray(T_rho))))
+    # moisture only at n-1 (state_lin): compare the divergence tendency, whose
+    # only T(n-1) dependence is -lap(Phi); the vor / T / lnps tendencies do not
+    # read T(n-1)
+    a = sp.speedy_explicit_tendencies(s, moist, grid, ops, cfg)
+    b = sp.speedy_explicit_tendencies(s, dry_rho, grid, ops, cfg)
+    d = sp.speedy_explicit_tendencies(s, s, grid, ops, cfg)
+    scale = np.max(np.abs(np.asarray(a.div - d.div)))
+    assert scale > 1e-7 * np.max(np.abs(np.asarray(d.div)))   # it does act
+    # equal to the transform round-off of T -> grid -> T (relative to the field)
+    np.testing.assert_allclose(np.asarray(a.div), np.asarray(b.div), rtol=0,
+                               atol=1e-8 * np.max(np.abs(np.asarray(d.div))))
+    # sign: a warm-virtual (lighter) column has a higher geopotential aloft
+    phi_m = sp.speedy_geopotential(dry_rho.T_hat.data, s.phis_hat.data, ops, cfg)
+    phi_d = sp.speedy_geopotential(s.T_hat.data, s.phis_hat.data, ops, cfg)
+    dphi = sh_synthesis_3d_(grid, phi_m - phi_d)
+    j = np.argmin(np.abs(np.degrees(np.asarray(grid.lat)) - 40))
+    assert np.all(dphi[j, :, :4] > 0)
+
+
+def test_moist_buoyancy_pressure_gradient(setup):
+    """At level n the moist anomaly changes ONLY the pressure-gradient term:
+    the vor/div tendency difference is curl/div of -R (T_rho - T) grad ln p_s."""
+    from legoesm.grids.gaussian import spectral_gradient_3d, vordiv_from_uv_3d
+    grid, sigma, cfg, ops = setup
+    s, tr = _moist_pair(grid, sigma, np.random.default_rng(12))
+    moist = s._replace(tracers=tr)
+    a = sp.speedy_explicit_tendencies(moist, s, grid, ops, cfg)
+    d = sp.speedy_explicit_tendencies(s, s, grid, ops, cfg)
+    T = jnp.asarray(sh_synthesis_3d_(grid, s.T_hat.data))
+    dT = sp.speedy_density_temperature_increment(T, tr)
+    px, py = spectral_gradient_3d(grid, s.lnps_hat.data[:, None])
+    ev, ed = vordiv_from_uv_3d(grid, -cfg.rgas * dT * px, -cfg.rgas * dT * py)
+    for got, exp in ((a.vor - d.vor, ev), (a.div - d.div, ed)):
+        sc = np.max(np.abs(np.asarray(exp)))
+        assert sc > 0
+        np.testing.assert_allclose(np.asarray(got), np.asarray(exp), rtol=0, atol=1e-8 * sc)
+    np.testing.assert_array_equal(np.asarray(a.T), np.asarray(d.T))
+    np.testing.assert_array_equal(np.asarray(a.lnps), np.asarray(d.lnps))
+
+
+def test_moist_buoyancy_zero_water_is_bitwise_dry(setup):
+    grid, sigma, cfg, ops = setup
+    s, tr = _moist_pair(grid, sigma, np.random.default_rng(13))
+    zero = s._replace(tracers={k: jnp.zeros_like(v) for k, v in tr.items()})
+    a = sp.speedy_step_tendency(zero, zero, grid, ops, cfg, 4800.0)
+    d = sp.speedy_step_tendency(s, s, grid, ops, cfg, 4800.0)
+    for f in ("vor", "div", "T", "lnps"):
+        x, y = np.asarray(getattr(a, f)), np.asarray(getattr(d, f))
+        assert x.dtype == y.dtype
+        # raw bits: also distinguishes +0.0 from -0.0
+        np.testing.assert_array_equal(x.view(np.uint64), y.view(np.uint64))
+
+
+def sh_synthesis_3d_(grid, x):
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    return np.asarray(sh_synthesis_3d(grid, x))

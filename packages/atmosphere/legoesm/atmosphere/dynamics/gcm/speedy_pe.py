@@ -351,6 +351,37 @@ def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
 # Tendencies
 # =============================================================================
 
+def speedy_density_temperature_increment(T, tracers):
+    """``T_rho - T`` [K] on the grid: vapour through the shared
+    :func:`legoesm.thermo.virtual_temperature` (specific-humidity form
+    ``T (1 + (1/eps - 1) q_v)``) minus the condensate loading
+    ``T sum q_cond`` over :data:`legoesm.core.conservation.CONDENSATE_TRACERS`
+    present in ``tracers``.  ``None`` for a state without tracers (the dry
+    path, untouched).  With every water species exactly 0 the increment is
+    exactly 0.
+
+    LEGOESM DEPARTURE from SPEEDY (project rule: moisture always enters
+    buoyancy in every dycore): SPEEDY integrates the hydrostatic equation and
+    the ``R T' grad ln p_s`` pressure gradient with the dry T; this dycore
+    uses T_rho in both.  The thermodynamic equation, the semi-implicit
+    reference (Tref) and the diffusion keep T."""
+    if not tracers:
+        return None
+    from legoesm.core.conservation import CONDENSATE_TRACERS
+    from legoesm.thermo import virtual_temperature
+
+    def get(name):
+        x = tracers[name]
+        return getattr(x, "data", x)
+
+    q_v = get("q_v") if "q_v" in tracers else jnp.zeros_like(T)
+    dT = virtual_temperature(T, q_v) - T
+    for name in CONDENSATE_TRACERS:
+        if name in tracers:
+            dT = dT - T * get(name)
+    return dT
+
+
 class _Tend(NamedTuple):
     vor: jax.Array
     div: jax.Array
@@ -390,9 +421,14 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
         dhs * (puv + div - dmean[..., None]), axis=-1)], axis=-1)
     sigm = jnp.concatenate([zero, -jnp.cumsum(dhs * puv, axis=-1)], axis=-1)
     Tp = T - tref
-    utend = (v * absvor - Tp * rgas * px[..., None]
+    # Buoyancy (pressure-gradient) temperature: T_rho = T_v - T q_cond when
+    # the state carries water (legoESM departure from SPEEDY's dry T, see
+    # speedy_density_temperature_increment); exactly Tp for a dry state.
+    dT_rho = speedy_density_temperature_increment(T, state_nl.tracers)
+    Tp_pgf = Tp if dT_rho is None else Tp + dT_rho.astype(Tp.dtype)
+    utend = (v * absvor - Tp_pgf * rgas * px[..., None]
              - _layer_sum(_half_level_terms(sigdt, u), dhs))
-    vtend = (-u * absvor - Tp * rgas * py[..., None]
+    vtend = (-u * absvor - Tp_pgf * rgas * py[..., None]
              - _layer_sum(_half_level_terms(sigdt, v), dhs))
     temp = (_half_level_terms(sigdt, Tp)
             + _half_level_terms(sigm, jnp.broadcast_to(tref, Tp.shape)))
@@ -416,7 +452,12 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     psdt = psdt - dmeanc
     psdt = jnp.where(ops.ls == 0, 0.0, psdt)
     tdt = tdt + speedy_linear_T_tendency(div_l, (dhs, ops.fsg, tref, akap))
-    phi = speedy_geopotential(state_lin.T_hat.data, state_lin.phis_hat.data,
+    T_geo = state_lin.T_hat.data
+    if state_lin.tracers:   # hydrostatic integral of T_rho (moist departure)
+        dT_lin = speedy_density_temperature_increment(
+            sh_synthesis_3d(grid, T_geo), state_lin.tracers)
+        T_geo = T_geo + sh_analysis_3d(grid, dT_lin).astype(T_geo.dtype)
+    phi = speedy_geopotential(T_geo, state_lin.phis_hat.data,
                               ops, cfg, zonal=ops.zonal)
     divdt = divdt - grid.lap[:, None] * (
         phi + rgas * tref * state_lin.lnps_hat.data[:, None])
@@ -455,6 +496,14 @@ def speedy_diffuse(tend: _Tend, state_lin: SpectralHydrostaticState,
     return _Tend(vordt, divdt, tdt, tend.lnps)
 
 
+def _check_alph(cfg: SpeedyDycoreConfig) -> None:
+    """0 < alph < 0.5: SPEEDY v41 runs it implicit (explicit only at
+    alph == 0), speedy.f90 explicit (alph < 0.5) -- the references
+    disagree, so it is refused (static config check)."""
+    if not (cfg.alph == 0.0 or 0.5 <= cfg.alph <= 1.0):
+        raise ValueError(f"alph must be 0 or in [0.5, 1], got {cfg.alph!r}")
+
+
 def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
                          physics_tend=None) -> _Tend:
     """Full SPEEDY tendency of one step of length ``dt`` (SPEEDY ``step``
@@ -462,6 +511,7 @@ def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
     implicit correction, horizontal diffusion.  ``grid``, ``ops`` and
     ``cfg`` are static: close over them (or mark them static) under
     ``jax.jit`` -- the config drives Python branches."""
+    _check_alph(cfg)
     # alph = 0: explicit gravity waves, linear terms at level n (SPEEDY
     # ``get_spectral_tendencies(..., j2)``); else at n-1 + implicit solve.
     t = speedy_explicit_tendencies(
@@ -596,11 +646,7 @@ class SpeedyPrimitiveEquationModel:
         self.sigma_coord = sigma_coord
         self.config = config or SpeedyDycoreConfig()
         cfg = self.config
-        if not (cfg.alph == 0.0 or 0.5 <= cfg.alph <= 1.0):
-            # 0 < alph < 0.5: SPEEDY v41 runs it implicit (explicit only at
-            # alph == 0), speedy.f90 explicit (alph < 0.5) -- the references
-            # disagree, so it is refused.
-            raise ValueError(f"alph must be 0 or in [0.5, 1], got {cfg.alph!r}")
+        _check_alph(cfg)
         if cfg.strat_diffusion_levels is not None and not (
                 0 <= cfg.strat_diffusion_levels <= sigma_coord.n_levels):
             raise ValueError("strat_diffusion_levels out of range")

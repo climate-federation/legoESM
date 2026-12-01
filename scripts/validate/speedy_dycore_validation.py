@@ -54,6 +54,8 @@ def run_held_suarez(days, spinup, out, n_max=30):
     s = s._replace(T_hat=s.T_hat.replace(data=s.T_hat.data + noise.T_hat.data))
     n = int(round(days * 86400 / dt))
     every = int(round(86400 / dt))
+    if not any(i * dt / 86400 > spinup for i in range(every, n + 1, every)):
+        raise ValueError(f"no daily sample after spinup={spinup} d in {days} d")
     acc, n_acc, series = None, 0, []
     t0 = time.time()
     m0 = float(sp.speedy_global_mass(s, grid))
