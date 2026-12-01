@@ -671,7 +671,7 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     ps_u = 0.5 * (psm + jnp.roll(psm, 1, axis=1))
     ps_v = jnp.concatenate([psm[:1], 0.5 * (psm[1:] + psm[:-1]), psm[-1:]], axis=0)
     A = (ps1 - ps0)[..., None] * ds / dt
-    src, S = None, None
+    src, S, S_expl = None, None, None
     if physics_tend is not None:
         # Physics, evaluated at ``lag`` (the spectral PE's convention):
         # * a tracer dq/dt (per total mass) is a tracer-mass source
@@ -684,16 +684,14 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
         water = [src[k] for k in WATER_MASS_SPECIES if k in src]
         S = sum(water) if water else jnp.zeros_like(A)
         S_expl = ps_l * sh_synthesis(grid, physics_tend.lnps_hat.data)[..., None]
-        S = S + S_expl
-        for k in W0:
-            src[k] = src.get(k, 0.0) + _tr_data(lag.tracers[k]) * S_expl
+        S = S + S_expl          # S_expl carries every tracer at its current q
     air = fv.consistent_air_fluxes(m, uf, vf, ps_u, ps_v, ds, A, S)
     Pi0 = ps0[..., None] * ds
     width = float(cfg.tracer_limiter_width)
-    need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width, S)
+    need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width, S_expl)
     W1 = fv.transport_step(W0, Pi0, air, m, ops.sigma, dt,
                            int(cfg.tracer_substeps), width,
-                           source=src, air_source=S)
+                           source=src, air_source=S, composition_source=S_expl)
     return W1, _with_tracer_mass(end, W1, grid, ds), need
 
 
@@ -879,7 +877,7 @@ class SpeedyPrimitiveEquationModel:
             carry = self._leapfrog_jit(self._carry, dt, physics_fn)
         need = carry.tracer_substeps_needed
         if (carry.curr.tracers and not isinstance(need, jax.core.Tracer)
-                and float(need) > self.config.tracer_substeps):
+                and not (float(need) <= self.config.tracer_substeps)):   # NaN too
             raise RuntimeError(
                 f"SPEEDY tracer transport needed {int(float(need))} sub-steps "
                 f"this step (tracer_substeps={self.config.tracer_substeps}): a "

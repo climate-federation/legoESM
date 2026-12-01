@@ -218,7 +218,9 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
     ``sink`` (>= 0, Pa/s): a physics loss of the cell this sub-step, reserved
     from the donor budget first (so W stays >= 0 whenever the physics' own
     sink fits in W)."""
-    fu, fv, fw = _tracer_face_fluxes(q, air, sigma_coord)
+    # reconstruct from q >= 0: a deficit left by an infeasible sink must not
+    # reverse a face flux against the air (W keeps its signed deficit)
+    fu, fv, fw = _tracer_face_fluxes(jnp.maximum(q, 0.0), air, sigma_coord)
     out = _outflow(fu, fv, fw, m) * dt_sub
     avail = W if sink is None else W - sink * dt_sub
     # a physics sink larger than the mass left is infeasible input: the cell
@@ -252,13 +254,17 @@ def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
 
 def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                    sigma_coord, dt: float, n_sub: int, width: float,
-                   source: dict | None = None, air_source=None) -> dict:
+                   source: dict | None = None, air_source=None,
+                   composition_source=None) -> dict:
     """Advance tracer masses ``W`` [Pa] (name -> (n_lat, n_lon, nlev)) over
     ``dt`` in ``n_sub`` forward sub-steps on the air fluxes ``air``; the air
     of sub-step s is ``Pi0`` advanced by the same fluxes (so q = W / Pi).
     ``source``: per-tracer mass source [Pa/s] (physics), added each sub-step
     (its negative part reserved from the limiter's donor budget);
-    ``air_source`` the air's [Pa/s]."""
+    ``air_source`` the air's [Pa/s] (all of it); ``composition_source``
+    [Pa/s] the part of it that carries every tracer at its CURRENT mixing
+    ratio (an explicit air source of local composition), applied as
+    ``q * composition_source`` each sub-step."""
     if int(n_sub) != n_sub or n_sub < 1:
         raise ValueError(f"n_sub must be an int >= 1, got {n_sub!r}")
     dts = dt / n_sub
@@ -273,6 +279,9 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
         for k, Wk in zip(names, Ws):
             q = Wk / Pi
             src = None if source is None else source.get(k)
+            if composition_source is not None:
+                c = q * composition_source
+                src = c if src is None else src + c
             sink = None if src is None else jnp.maximum(-src, 0.0)
             dW = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width, sink)
             if src is not None:
@@ -285,14 +294,15 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
 
 
 def required_substeps(Pi0, Pi1, air: AirFluxes, m: GaussianFVMetrics, dt: float,
-                      width: float, air_source=None):
+                      width: float, composition_source=None):
     """Smallest sub-step count keeping every cell's air export per sub-step,
-    plus its share of a local-composition air sink, below its smallest air
+    plus a local-composition air sink (which a uniform tracer pays), below its
+    smallest air
     over the step divided by ``1 + width/2`` (the bound under which a uniform
     tracer never meets the limiter)."""
     out = _outflow(air.hu, air.hv, air.g, m) * (1.0 + 0.5 * width)
-    if air_source is not None:
-        out = out + jnp.maximum(-air_source, 0.0)
+    if composition_source is not None:
+        out = out + jnp.maximum(-composition_source, 0.0)
     return jnp.ceil(jnp.max(out * dt / jnp.minimum(Pi0, Pi1)))
 
 

@@ -177,3 +177,25 @@ def test_required_substeps_matches_the_outflow_bound(case):
     if n > 1:
         assert float(fv.max_air_outflow_fraction(jnp.minimum(Pi0, Pi1), air, m, dt,
                                                  n - 1)) * (1 + 0.025) > 1.0
+
+
+def test_composition_sink_uses_the_current_mixing_ratio(case):
+    """An explicit air sink of local composition removes tracer at the
+    sub-step's own q: a cell holding no tracer loses none (no negative mass),
+    and a uniform tracer stays uniform."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 2400.0
+    Pi0 = ps0[..., None] * ds
+    Sc = -1e-5 * Pi0 / dt                                   # air sink
+    A = Sc                                                 # the air loses it
+    ps_v = jnp.concatenate([ps0[:1], 0.5 * (ps0[1:] + ps0[:-1]), ps0[-1:]], axis=0)
+    air = fv.consistent_air_fluxes(m, *fv.face_winds(0 * u, 0 * v), ps0, ps_v,
+                                   ds, A, Sc)
+    lat = np.asarray(grid.lat2d)[..., None]
+    q = jnp.asarray((np.degrees(lat) > 0) * np.ones((1, 1, 8)), float)   # empty south
+    W1 = fv.transport_step({"q": Pi0 * q, "one": Pi0}, Pi0, air, m, sigma, dt, 2,
+                           0.05, air_source=Sc, composition_source=Sc)
+    Pi1 = Pi0 + dt * Sc
+    assert float(jnp.min(W1["q"])) >= 0.0
+    np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, atol=1e-13)
