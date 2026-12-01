@@ -343,6 +343,7 @@ def create_gaussian_grid(
     legoesm_config=None,
     run_dtype=jnp.float64,
     coriolis_alpha: float = 0.0,
+    n_lat: int | None = None,
 ) -> GaussianGrid:
     """Create a Gaussian grid with precomputed SH transform matrices.
 
@@ -370,6 +371,12 @@ def create_gaussian_grid(
         - ``"cubic"``: n_lat = 2*(n_max+1).
           Exact for products of 3 spectral fields (primitive equations).
         - ``"linear"``: n_lat = n_max + 1. No dealiasing.
+    n_lat : int, optional
+        Explicit (even) number of Gaussian latitudes, overriding the
+        ``dealiasing`` rule (``n_lon = 2 * n_lat`` as always).  Must be at
+        least the quadratic-rule count (alias-free quadratic products).
+        Used by the SPEEDY dycore (T30 on its 96 x 48 grid).  Default
+        ``None`` keeps the rule above (bit-identical).
     allow_unsupported_backend : bool
         If True, bypass the backend compatibility check (expert only).
         Default False.
@@ -441,6 +448,7 @@ def create_gaussian_grid(
     # runtimes — the float32 runtime keeps its reductions in float64).
     check_spectral_backend(allow_unsupported=allow_unsupported_backend)
 
+    _n_lat_override = n_lat
     # Grid dimensions based on dealiasing rule
     if dealiasing == "cubic":
         n_lat = 2 * (n_max + 1)
@@ -456,6 +464,14 @@ def create_gaussian_grid(
     # Make n_lat even for FFT efficiency
     if n_lat % 2 != 0:
         n_lat += 1
+    if _n_lat_override is not None:
+        if (int(_n_lat_override) != _n_lat_override or _n_lat_override % 2
+                or _n_lat_override < 3 * (n_max + 1) // 2):
+            raise ValueError(
+                f"create_gaussian_grid: n_lat={_n_lat_override!r} must be an "
+                f"even integer >= the quadratic-rule count "
+                f"{3 * (n_max + 1) // 2} for T{n_max}")
+        n_lat = int(_n_lat_override)
     n_lon = 2 * n_lat
 
     # Gaussian quadrature points and weights on [-1, 1]

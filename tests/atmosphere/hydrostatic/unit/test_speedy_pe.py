@@ -1,0 +1,384 @@
+"""Unit tests of the SPEEDY dynamical core (speedy_pe.py), fp64.
+
+Independent references: SPEEDY's own matrix construction (implicit.f90
+xa/xb/xc/xd, re-derived here from Molteni 2003 / the speedy.f90 recipe), the
+analytic trapezoid amplification of the semi-implicit scheme, closed-form
+diffusion response, isothermal hydrostatics.
+"""
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("JAX_ENABLE_X64", "1")
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+jax.config.update("jax_enable_x64", True)
+
+from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp  # noqa: E402
+from legoesm.grids.gaussian import sh_analysis, sh_synthesis  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def setup():
+    grid = sp.create_speedy_grid(30)
+    sigma = sp.speedy_sigma_coordinate(8)
+    cfg = sp.SpeedyDycoreConfig()
+    return grid, sigma, cfg, sp.speedy_operators(grid, sigma, cfg)
+
+
+def test_speedy_grid_is_96x48(setup):
+    grid = setup[0]
+    assert (grid.n_lon, grid.n_lat, grid.n_max) == (96, 48, 30)
+    assert grid.radius == sp.SPEEDY_REARTH
+
+
+def test_sigma_levels_are_speedy(setup):
+    sigma = setup[1]
+    hsg = np.array(sp.SPEEDY_HALF_LEVELS[8])
+    np.testing.assert_allclose(sigma.sigma_half, hsg, atol=0)
+    np.testing.assert_allclose(sigma.sigma_full, 0.5 * (hsg[1:] + hsg[:-1]))
+    assert np.all(np.isfinite(np.asarray(sigma.ln_ratio)))
+
+
+def _speedy_xc(ops, cfg):
+    """SPEEDY implicit.f90 construction of the linear T(D) matrix (xc / xi)."""
+    tref, fsg, dhs = (np.asarray(x) for x in (ops.tref, ops.fsg, ops.dhs))
+    kx = tref.size
+    ak = cfg.akap
+    ya = -ak * tref[:, None] * dhs[None, :]
+    xa = np.zeros((kx, kx - 1))
+    for k in range(1, kx):
+        xa[k, k - 1] = 0.5 * (ak * tref[k] / fsg[k] - (tref[k] - tref[k - 1]) / dhs[k])
+    for k in range(kx - 1):
+        xa[k, k] = 0.5 * (ak * tref[k] / fsg[k] - (tref[k + 1] - tref[k]) / dhs[k])
+    dsum = np.cumsum(dhs)
+    xb = np.zeros((kx - 1, kx))
+    for k in range(kx - 1):
+        for k1 in range(kx):
+            xb[k, k1] = dhs[k1] * dsum[k] - (dhs[k1] if k1 <= k else 0.0)
+    return ya + xa @ xb
+
+
+def test_linear_T_matrix_matches_speedy_construction(setup):
+    _, _, cfg, ops = setup
+    np.testing.assert_allclose(np.asarray(ops.C), _speedy_xc(ops, cfg),
+                               rtol=1e-13, atol=1e-11)
+
+
+def test_hydrostatic_matrix_matches_speedy_xd(setup):
+    _, _, cfg, ops = setup
+    hsg, fsg = np.asarray(ops.hsg), np.asarray(ops.fsg)
+    kx = fsg.size
+    xd = np.zeros((kx, kx))
+    for k in range(kx):
+        xd[k, k] = cfg.rgas * np.log(hsg[k + 1] / fsg[k])
+        for k1 in range(k + 1, kx):
+            xd[k, k1] = cfg.rgas * np.log(hsg[k1 + 1] / hsg[k1])
+    np.testing.assert_allclose(np.asarray(ops.XD), xd, rtol=1e-13)
+
+
+def test_geopotential_isothermal_exact_and_zonal_correction(setup):
+    grid, sigma, cfg, ops = setup
+    T0 = 250.0
+    T = sh_analysis(grid, jnp.full((grid.n_lat, grid.n_lon), T0))
+    T3 = jnp.stack([T] * 8, -1)
+    phi = sp.speedy_geopotential(T3, jnp.zeros_like(T), ops, cfg, zonal=ops.zonal)
+    phi_g = np.stack([np.asarray(sh_synthesis(grid, phi[:, k])) for k in range(8)], -1)
+    expect = cfg.rgas * T0 * np.log(1.0 / np.asarray(ops.fsg))
+    np.testing.assert_allclose(phi_g, np.broadcast_to(expect, phi_g.shape), rtol=1e-11)
+    # the lapse-rate correction acts on m = 0 modes only, levels 2..kx-1
+    rng = np.random.default_rng(0)
+    Tr = jnp.asarray(rng.standard_normal((grid.n_sh, 8)) + 1j * rng.standard_normal((grid.n_sh, 8)))
+    d = (sp.speedy_geopotential(Tr, jnp.zeros(grid.n_sh, complex), ops, cfg, zonal=ops.zonal)
+         - sp.speedy_geopotential(Tr, jnp.zeros(grid.n_sh, complex), ops, cfg))
+    d = np.asarray(d)
+    zonal = np.asarray(grid.ms) == 0
+    assert np.all(d[~zonal] == 0) and np.all(d[:, [0, 7]] == 0)
+    k = 3
+    np.testing.assert_allclose(d[zonal, k], np.asarray(ops.corf)[k] * (
+        np.asarray(Tr)[zonal, k + 1] - np.asarray(Tr)[zonal, k - 1]), rtol=1e-13)
+
+
+def _linear_operator(ops, cfg, l, a):
+    """Continuous-time linear (gravity-wave) operator of one total wavenumber l
+    on x = (D[kx], T[kx], lnps): dD = lam (XD T + R tref lnps), dT = C D,
+    dlnps = -dhs.D."""
+    kx = ops.fsg.shape[0]
+    lam = l * (l + 1) / a ** 2
+    L = np.zeros((2 * kx + 1, 2 * kx + 1))
+    L[:kx, kx:2 * kx] = lam * np.asarray(ops.XD)
+    L[:kx, -1] = lam * cfg.rgas * np.asarray(ops.tref)
+    L[kx:2 * kx, :kx] = np.asarray(ops.C)
+    L[-1, :kx] = -np.asarray(ops.dhs)
+    return L
+
+
+@pytest.mark.parametrize("l", [1, 5, 30])
+def test_implicit_terms_solve_the_trapezoid(setup, l):
+    grid, _, cfg, ops = setup
+    dt = 2.0 * sp.SPEEDY_T30_DT
+    kx = 8
+    idx = int(np.flatnonzero((np.asarray(grid.ls) == l))[0])
+    rng = np.random.default_rng(l)
+    E = rng.standard_normal(2 * kx + 1)
+    n_sh = grid.n_sh
+    divdt = jnp.zeros((n_sh, kx), complex).at[idx].set(E[:kx])
+    tdt = jnp.zeros((n_sh, kx), complex).at[idx].set(E[kx:2 * kx])
+    psdt = jnp.zeros(n_sh, complex).at[idx].set(E[-1])
+    d, t, p = sp.speedy_implicit_terms(divdt, tdt, psdt, ops, cfg, dt)
+    delta = np.concatenate([np.asarray(d[idx]).real, np.asarray(t[idx]).real,
+                            [np.asarray(p[idx]).real]])
+    L = _linear_operator(ops, cfg, l, grid.radius)
+    # delta = E + alph*dt*L delta  (trapezoid between n-1 and n+1)
+    np.testing.assert_allclose(delta, E + cfg.alph * dt * L @ delta, rtol=1e-10,
+                               atol=1e-12 * np.abs(E).max())
+
+
+@pytest.mark.parametrize("l", [1, 10, 30])
+def test_semi_implicit_amplification_is_analytic(setup, l):
+    """Pure linear dynamics: X+ = X- + dt (L X- + alph dt L delta) has
+    eigenvalues (1 + i w dt/2)/(1 - i w dt/2) per gravity mode w (alph=0.5):
+    modulus 1, phase 2 atan(w dt/2), w^2 = eigenvalues of -L restricted."""
+    grid, _, cfg, ops = setup
+    dt = 2.0 * sp.SPEEDY_T30_DT
+    L = _linear_operator(ops, cfg, l, grid.radius)
+    n = L.shape[0]
+    I = np.eye(n)
+    amp = np.linalg.solve(I - 0.5 * dt * L, I + 0.5 * dt * L)
+    ev = np.linalg.eigvals(amp)
+    w = np.sqrt(np.clip(-np.linalg.eigvals(L @ L).real, 0, None))
+    np.testing.assert_allclose(np.abs(ev), 1.0, atol=1e-10)
+    np.testing.assert_allclose(np.sort(np.abs(np.angle(ev))),
+                               np.sort(2 * np.arctan(0.5 * w * dt)), atol=1e-7)
+    # (the one zero mode: w = sqrt(round-off eigenvalue of L^2) ~ 1e-8)
+    # and our operator realises exactly that map
+    idx = int(np.flatnonzero(np.asarray(grid.ls) == l)[0])
+    kx = 8
+    cols = []
+    for j in range(n):
+        x = I[j]
+        E = L @ x
+        z = lambda v, s: jnp.zeros((grid.n_sh, kx), complex).at[idx].set(v) if s else \
+            jnp.zeros(grid.n_sh, complex).at[idx].set(v)
+        d, t, p = sp.speedy_implicit_terms(z(E[:kx], 1), z(E[kx:2 * kx], 1),
+                                           z(E[-1], 0), ops, cfg, dt)
+        cols.append(x + dt * np.concatenate([np.asarray(d[idx]).real,
+                                             np.asarray(t[idx]).real,
+                                             [np.asarray(p[idx]).real]]))
+    np.testing.assert_allclose(np.stack(cols, 1), amp, atol=1e-10)
+
+
+def test_raw_filter_is_speedy_sequential_form():
+    rob, wil = 0.05, 0.53
+    fm, fn, fp = (np.array([1.0, 2.0]), np.array([1.5, -1.0]), np.array([0.7, 3.0]))
+    fn_f, fp_f = sp.speedy_raw_filter((fm,), (fn,), (fp,), rob, wil)
+    # speedy.f90 step_field_2d, line by line on arrays
+    out1 = fn + wil * rob * (fm - 2 * fn + fp)
+    out2 = fp - (1 - wil) * rob * (out1 - 2 * fn + fp)
+    np.testing.assert_allclose(fn_f[0], out1, rtol=0)
+    np.testing.assert_allclose(fp_f[0], out2, rtol=0)
+    # it is NOT the textbook RAW (Williams 2009) n+1 update
+    textbook = fp - (1 - wil) * rob * (fm - 2 * fn + fp)
+    assert np.max(np.abs(fp_f[0] - textbook)) > 1e-3
+
+
+def test_diffusion_response_closed_form(setup):
+    grid, sigma, cfg, ops = setup
+    dt = 2.0 * sp.SPEEDY_T30_DT
+    kx = 8
+    rng = np.random.default_rng(3)
+    F = jnp.asarray(rng.standard_normal((grid.n_sh, kx)) + 0j)
+    st = sp.speedy_rest_state(grid, sigma)
+    st = st._replace(vor_hat=st.vor_hat.replace(data=F))
+    z = jnp.zeros_like(F)
+    out = sp.speedy_diffuse(sp._Tend(z, z, z, jnp.zeros(grid.n_sh, complex)), st,
+                            ops, cfg, dt)
+    new = np.asarray(F + dt * out.vor)
+    dmp, dmps = np.asarray(ops.dmp)[:, None], np.asarray(ops.dmps)[:, None]
+    zon = (np.asarray(grid.ms) == 0)[:, None] * ops.sdrag
+    # del^8 on all levels, then on the top level (SPEEDY v41) drag and del^2
+    t1 = -dmp * np.asarray(F) / (1 + dmp * dt)
+    t1[:, :1] = t1[:, :1] - zon * np.asarray(F)[:, :1]
+    t2 = t1.copy()
+    t2[:, :1] = (t1[:, :1] - dmps * np.asarray(F)[:, :1]) / (1 + dmps * dt)
+    np.testing.assert_allclose(new, np.asarray(F) + dt * t2, rtol=1e-13, atol=1e-15)
+    # speedy.f90 variant: del^2 on every level
+    out_all = sp.speedy_diffuse(sp._Tend(z, z, z, jnp.zeros(grid.n_sh, complex)), st,
+                                ops, cfg._replace(strat_diffusion_levels=None), dt)
+    t3 = (t1 - dmps * np.asarray(F)) / (1 + dmps * dt)
+    np.testing.assert_allclose(np.asarray(F + dt * out_all.vor), np.asarray(F) + dt * t3,
+                               rtol=1e-13, atol=1e-15)
+    # e-folding rate of del^8 at n = N is 1 / 2.4 h
+    nmax = np.asarray(grid.ls) == 30
+    np.testing.assert_allclose(np.asarray(ops.dmp)[nmax], 1 / (2.4 * 3600), rtol=1e-14)
+
+
+def test_rest_state_stays_at_rest(setup):
+    grid, sigma, cfg, _ = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s0 = sp.speedy_rest_state(grid, sigma)
+    s = s0
+    for _ in range(6):
+        s = m.step(s, sp.SPEEDY_T30_DT)
+    assert float(jnp.abs(s.vor_hat.data).max()) < 1e-14
+    assert float(jnp.abs(s.div_hat.data).max()) < 1e-14
+    assert float(jnp.abs(s.T_hat.data - s0.T_hat.data).max()) < 1e-8
+    assert float(jnp.abs(s.lnps_hat.data - s0.lnps_hat.data).max()) < 1e-12
+
+
+def test_global_mean_lnps_tendency_is_zero(setup):
+    """psdt(n=0) is zeroed (SPEEDY): with non-flat ln p_s and a divergent,
+    rotational flow the UNMASKED advective mean -vbar.grad(ln p_s) is nonzero
+    (checked), the returned one is exactly 0, and a physics lnps tendency is
+    not read (SPEEDY physics has none)."""
+    grid, sigma, cfg, ops = setup
+    s = sp.speedy_rest_state(grid, sigma)
+    rng = np.random.default_rng(1)
+    lowl = (np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 6)
+    pert = jnp.asarray(1e-5 * rng.standard_normal((grid.n_sh, 8)) * lowl[:, None]) + 0j
+    s = s._replace(div_hat=s.div_hat.replace(data=pert),
+                   vor_hat=s.vor_hat.replace(data=2 * pert),
+                   lnps_hat=s.lnps_hat.replace(
+                       data=s.lnps_hat.data + 1e-2 * jnp.asarray(lowl, float)))
+    from legoesm.grids.gaussian import uv_from_vordiv_3d, spectral_gradient_3d
+    uc, vc = uv_from_vordiv_3d(grid, s.vor_hat.data, s.div_hat.data)
+    c = grid.cos_lat[:, None, None]
+    px, py = spectral_gradient_3d(grid, s.lnps_hat.data[:, None])
+    dhs = ops.dhs
+    adv = -(jnp.sum(uc / c * dhs, -1) * px[..., 0] + jnp.sum(vc / c * dhs, -1) * py[..., 0])
+    assert abs(complex(sh_analysis(grid, adv)[0])) > 1e-9
+    ph = s._replace(lnps_hat=s.lnps_hat.replace(data=jnp.ones(grid.n_sh, complex)),
+                    vor_hat=s.vor_hat.replace(data=jnp.zeros_like(pert)),
+                    div_hat=s.div_hat.replace(data=jnp.zeros_like(pert)),
+                    T_hat=s.T_hat.replace(data=jnp.zeros_like(pert)))
+    t = sp.speedy_step_tendency(s, s, grid, ops, cfg, 2 * sp.SPEEDY_T30_DT, ph)
+    t0 = sp.speedy_step_tendency(s, s, grid, ops, cfg, 2 * sp.SPEEDY_T30_DT)
+    assert abs(complex(t.lnps[0])) == 0.0
+    np.testing.assert_array_equal(np.asarray(t.lnps), np.asarray(t0.lnps))
+
+
+def test_explicit_alph0_runs_linear_terms_at_level_n(setup):
+    """alph = 0 (SPEEDY's explicit branch): the gravity-wave terms read level
+    n, no implicit solve; physics and diffusion still read n-1."""
+    grid, sigma, cfg, ops = setup
+    s0 = sp.speedy_rest_state(grid, sigma)
+    rng = np.random.default_rng(7)
+    lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 8))[:, None]
+    s1 = s0._replace(T_hat=s0.T_hat.replace(
+        data=s0.T_hat.data + jnp.asarray(rng.standard_normal((grid.n_sh, 8)) * lowl)))
+    c0 = cfg._replace(alph=0.0)
+    a = sp.speedy_step_tendency(s1, s0, grid, ops, c0, 600.0)
+    at_n = sp.speedy_diffuse(sp.speedy_explicit_tendencies(s1, s1, grid, ops, c0),
+                             s0, ops, c0, 600.0)
+    at_nm1 = sp.speedy_diffuse(sp.speedy_explicit_tendencies(s1, s0, grid, ops, c0),
+                               s0, ops, c0, 600.0)
+    for f in ("vor", "div", "T", "lnps"):
+        np.testing.assert_array_equal(np.asarray(getattr(a, f)), np.asarray(getattr(at_n, f)))
+    assert np.max(np.abs(np.asarray(a.div - at_nm1.div))) > 0.1 * np.max(np.abs(np.asarray(a.div)))
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, c0)
+    out = m.step(s1, 300.0)
+    assert np.all(np.isfinite(np.asarray(out.T_hat.data)))
+
+
+def test_rest_state_isothermal_limit(setup):
+    grid, sigma, cfg, _ = setup
+    phis = 9.81 * 1000.0 * np.cos(np.asarray(grid.lat2d)) ** 2
+    s = sp.speedy_rest_state(grid, sigma, phis, cfg._replace(gamma=0.0))
+    lnps = np.asarray(sh_synthesis(grid, s.lnps_hat.data))
+    assert np.all(np.isfinite(lnps))
+    s6 = sp.speedy_rest_state(grid, sigma, phis, cfg._replace(gamma=1e-4))
+    np.testing.assert_allclose(lnps, np.asarray(sh_synthesis(grid, s6.lnps_hat.data)),
+                               atol=1e-7)
+
+
+def test_step_matches_pure_carry_and_scan(setup):
+    grid, sigma, cfg, _ = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s0 = sp.speedy_rest_state(grid, sigma)
+    rng = np.random.default_rng(2)
+    s0 = s0._replace(vor_hat=s0.vor_hat.replace(
+        data=jnp.asarray(1e-6 * rng.standard_normal((grid.n_sh, 8)) + 0j)
+        * (np.asarray(grid.ls) > 0)[:, None]))
+    s = s0
+    for _ in range(4):
+        s = m.step(s, sp.SPEEDY_T30_DT)
+    c = m.integrate_carry(s0, 4, sp.SPEEDY_T30_DT)
+    np.testing.assert_allclose(np.asarray(c.curr.vor_hat.data),
+                               np.asarray(s.vor_hat.data), rtol=1e-12, atol=1e-20)
+
+
+def test_refusals(setup):
+    grid, sigma, cfg, ops = setup
+    from legoesm.grids.vertical import create_sigma_coordinate
+    with pytest.raises(ValueError, match="midpoints"):
+        sp.SpeedyPrimitiveEquationModel(grid, create_sigma_coordinate(8), cfg)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s0 = sp.speedy_rest_state(grid, sigma)
+    wet = s0._replace(tracers={"q_v": jnp.zeros((48, 96, 8))})
+    with pytest.raises(NotImplementedError, match="dry"):
+        m.step(wet, 2400.0)
+    with pytest.raises(NotImplementedError, match="dry"):
+        sp.speedy_startup(wet, grid, sigma, ops, cfg, 2400.0)
+    with pytest.raises(NotImplementedError, match="dry"):
+        sp.speedy_leapfrog_step(sp.SpeedyCarry(wet, wet), grid, sigma, ops, cfg, 2400.0)
+    m.step(s0, 2400.0)
+    with pytest.raises(ValueError, match="changed dt"):
+        m.step(s0, 1200.0)
+    with pytest.raises(ValueError):
+        sp.speedy_sigma_coordinate(6)
+    c = m.integrate_carry(s0, 0, 2400.0)
+    assert c.prev is s0 and c.curr is s0
+    with pytest.raises(ValueError):
+        m.integrate_carry(s0, -1, 2400.0)
+
+
+def test_jit_and_grad_through_integration(setup):
+    """Pure path differentiable end to end: grad of a scalar of the state
+    after startup + 2 leapfrog steps w.r.t. the initial T, checked against a
+    central finite difference."""
+    grid, sigma, cfg, _ = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s0 = sp.speedy_rest_state(grid, sigma)
+    rng = np.random.default_rng(5)
+    dT = jnp.asarray(rng.standard_normal((grid.n_sh, 8)) * (np.asarray(grid.ls) > 0)[:, None]) + 0j
+
+    @jax.jit
+    def loss(eps):
+        st = s0._replace(T_hat=s0.T_hat.replace(data=s0.T_hat.data + eps * dT))
+        c = m.integrate_carry(st, 3, sp.SPEEDY_T30_DT)
+        return jnp.sum(jnp.abs(c.curr.div_hat.data) ** 2)
+
+    e = 0.3
+    g = jax.grad(loss)(e)
+    h = 1e-3
+    fd = (loss(e + h) - loss(e - h)) / (2 * h)
+    assert float(g) != 0.0
+    np.testing.assert_allclose(float(g), float(fd), rtol=1e-5)
+
+
+def test_gaussian_n_lat_override_validated():
+    from legoesm.grids.gaussian import create_gaussian_grid
+    assert create_gaussian_grid(21).n_lat == 34          # default rule unchanged
+    with pytest.raises(ValueError, match="n_lat"):
+        create_gaussian_grid(30, n_lat=44)               # below the quadratic rule
+    with pytest.raises(ValueError, match="n_lat"):
+        create_gaussian_grid(30, n_lat=49)               # odd
+
+
+def test_validation_script_smoke(tmp_path):
+    import importlib.util
+    import json
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[4]
+    spec = importlib.util.spec_from_file_location(
+        "speedy_val", root / "scripts/validate/speedy_dycore_validation.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.main(["jw_steady", "--days", "1", "--out", str(tmp_path)])
+    out = json.loads((tmp_path / "jw_steady.json").read_text())
+    assert out["final"][0] == 1.0 and np.isfinite(out["final"][1])
+    assert out["config"]["rgas"] != sp.SPEEDY_RGAS      # JW runs the case's constants
