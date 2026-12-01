@@ -417,6 +417,9 @@ def first_nonfinite(step, cfg, s, x, day_forcing, spd, days, forcing, O, lat_c, 
     return "none: the forward state stays finite"
 
 
+STAT_TERMS = ("mean", "var", "spec")
+
+
 def save_checkpoint(path, ep, params, ema, opt_state, meta):
     """Full resumable state after epoch ``ep`` (written every epoch, atomically)."""
     import pickle
@@ -591,8 +594,8 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
     lo, hi = (int(s) for s in os.environ["OWB_ENS_MEMBERS"].split("-"))
     k100 = int(np.argmin(np.abs(np.abs(z_full) - 100.0)))
     ic = build_sample(O, a.store, date, 1, wet3, um, vm, base, place)[0]["ic"]
-    cfg = params.to_latlon_config(base_cfg)
-    one_day = jax.jit(lambda c, f: run_day(c, cfg, f))
+    # params traced, as in training: the trained-knob gates take the active branch
+    one_day = jax.jit(lambda c, p, f: run_day(c, p.to_latlon_config(base_cfg), f))
     frc = [jax.tree.map(lambda v: v[0], forcing_arrays(a, date + np.timedelta64(k, "D"), 1,
                                                         lat_rad, lon_rad)) for k in range(n_days)]
     for m in range(lo, hi + 1):
@@ -601,7 +604,7 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
         out = {k: [] for k in ("T0", "S0", "u0", "v0", "eta", "T100")}
         t0 = time.time()
         for k in range(n_days):
-            c = one_day(c, frc[k])
+            c = one_day(c, params, frc[k])
             f = O.state_fields(c)
             day = {"T0": f["T"][..., 0], "S0": f["S"][..., 0], "u0": f["u"][..., 0],
                    "v0": f["v"][..., 0], "eta": f["eta"], "T100": f["T"][..., k100]}
@@ -612,7 +615,7 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
             for key, arr in day.items():
                 out[key].append(arr)
         np.savez(a.out / f"ens_{date}_m{m:02d}.npz", lat=lat_c, k100=k100, z100=float(z_full[k100]),
-                 sigma=sigma, params=json.dumps(params.as_dict()), wet0=wet3[..., 0],
+                 sigma=sigma, params=json.dumps({k: float(v) for k, v in params.as_dict().items()}), wet0=wet3[..., 0],
                  wet100=wet3[..., k100], um0=np.asarray(um)[..., 0], vm0=np.asarray(vm)[..., 0],
                  requested_days=n_days, **{k: np.stack(v) for k, v in out.items()})
         print(f"[ens] member {m} {len(out['T0'])} days in {time.time() - t0:.0f} s", flush=True)
@@ -652,6 +655,13 @@ def main(argv=None):
                  *KPP_TRAIN_ARGV,
                  "--output", str(a.out / "omip_setup")]
     import os
+    extra = os.environ.get("OWB_EXTRA_OMIP_ARGV", "").split()   # PROBE ONLY: overrides the argv above
+    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM")
+                     if os.environ.get(v)]
+    if probe_physics and not any(os.environ.get(v) for v in ("OWB_FD_CHECK", "OWB_GRAD_ONLY", "OWB_ENSEMBLE")):
+        raise SystemExit(f"{probe_physics} change the physics or the loss and are for probes only "
+                         "(OWB_FD_CHECK / OWB_GRAD_ONLY / OWB_ENSEMBLE); refusing a training run")
+    argv_omip += extra
     if os.environ.get("OWB_WOA_NC"):   # PROBE ONLY: setup T,S placed by the OMIP driver from this file
         argv_omip += ["--woa-init", "--woa-t", os.environ["OWB_WOA_NC"], "--woa-s", os.environ["OWB_WOA_NC"],
                       "--woa-t-var", "thetao", "--woa-s-var", "so"]
@@ -707,13 +717,17 @@ def main(argv=None):
     # read at model construction, so the model is rebuilt from the changed config.
     _ph = model.config.physics
     _ph = _ph._replace(convection=_ph.convection._replace(
-        enhanced_diffusion=_ph.convection.enhanced_diffusion._replace(n2_mode="adiabatic")))
+        enhanced_diffusion=_ph.convection.enhanced_diffusion._replace(
+            n2_mode="adiabatic", **({"sigmoid_sharpness": float(os.environ["OWB_CONV_SHARPNESS"])}
+                                    if os.environ.get("OWB_CONV_SHARPNESS") else {}))))   # PROBE ONLY
     model = type(model)(model.grid, model.z_coord, model.config.replace_flat(physics=_ph),
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
     kpp = model.config.physics.vertical_mixing.kpp
-    assert all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
+    assert extra or all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
     assert model.config.physics.convection.enhanced_diffusion.n2_mode == "adiabatic"
-    print(f"[{label}] resolved KPP config: {kpp}; convective trigger N2 adiabatic", flush=True)
+    print(f"[{label}] resolved KPP config: {kpp}; convective trigger N2 adiabatic; vertical mixing "
+          f"{model.config.physics.vertical_mixing.scheme}; convection "
+          f"{model.config.physics.convection.enhanced_diffusion}; probe argv {extra}", flush=True)
     model.prime_step_caches(O.set_state_fields(state0, samples[0]["ic"]))
     base_cfg = model.config
     # Constant eddy coefficient (kappa_GM = kappa_Redi as configured), Visbeck adaptive
@@ -777,7 +791,7 @@ def main(argv=None):
         s = O.set_state_fields(state0, x["ic"])
         return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x)))[1])
 
-    def stat_loss_fn(params, x):
+    def stat_terms(params, x, which=None):
         """Almost-fair CRPS of an IC-perturbed ensemble's window mean, variance and the window
         mean's zonal spectra vs ORAS5's; the spin-up runs without gradient, the window with it."""
         cfg = params.to_latlon_config(base_cfg)
@@ -803,14 +817,21 @@ def main(argv=None):
             mean, var = O.window_stats(s1, s2, W)
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
-        # equal thirds: window mean, window variance (both / pooled std, std^2), zonal log spectra
         terms = {"mean": lambda: O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha),
                  "var": lambda: O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False),
                  "spec": lambda: O.spectra_crps_loss(means, x["tmean"], x["w"], a.crps_alpha)}
-        only = os.environ.get("OWB_STAT_TERM")   # PROBE ONLY: one term alone (gradient checks)
-        if only is not None and only not in terms:
-            raise SystemExit(f"OWB_STAT_TERM={only!r}: expected one of {sorted(terms)}")
-        return terms[only]() if only else sum(t() for t in terms.values()) / 3.0
+        return {k: terms[k]() for k in (which or STAT_TERMS)}
+
+    def stat_loss_fn(params, x):
+        """Equal thirds of the three terms, each divided by its sample-mean value at the start of
+        the statistical phase (``x["scale"]``), so each contributes ~1/3 there."""
+        only = os.environ.get("OWB_STAT_TERM")   # PROBE ONLY: one unscaled term alone (gradient checks)
+        if only is not None and only not in STAT_TERMS:
+            raise SystemExit(f"OWB_STAT_TERM={only!r}: expected one of {STAT_TERMS}")
+        if only:
+            return stat_terms(params, x, (only,))[only]
+        t = stat_terms(params, x)
+        return sum(t[k] / x["scale"][k] for k in STAT_TERMS) / 3.0
 
     def day_inputs_n(x, n):
         return x["frc"] if a.forcing != "none" else jnp.zeros(n)
@@ -943,7 +964,8 @@ def main(argv=None):
             n = a.stat_spinup_days + a.stat_window_days
             x = dict(build_stat_sample(O, a.store, dates[js], a.stat_spinup_days, a.stat_window_days,
                                        wet3, um, vm, base, place), std=x["std"],
-                     key=jax.random.PRNGKey(js), **({"frc": forcing_arrays(a, dates[js], n, lat_rad, lon_rad)}
+                     key=jax.random.PRNGKey(js), scale={k: jnp.asarray(1.0) for k in STAT_TERMS},
+                     **({"frc": forcing_arrays(a, dates[js], n, lat_rad, lon_rad)}
                                                     if a.forcing != "none" else {}))
         lf = jax.jit(loss_any)
         l0, g = vg(params, x)
@@ -990,6 +1012,7 @@ def main(argv=None):
         ck_meta.update(curriculum=stages, stat=[a.stat_epochs, a.stat_spinup_days, a.stat_window_days,
                                                 a.stat_members, a.stat_ic_noise_K, a.crps_alpha])
     first_epoch, end_epoch = ep0, ep0 + det_epochs + a.stat_epochs
+    ck_scale = None
     if a.resume_checkpoint is not None:
         if a.resume_history is not None:
             raise SystemExit("--resume-checkpoint and --resume-history are exclusive")
@@ -1002,8 +1025,12 @@ def main(argv=None):
         ema = eqx.tree_at(lambda q: q.raw, ema, jnp.asarray(ck["ema_raw"]))
         opt_state = jax.tree.map(jnp.asarray, ck["opt_state"])
         ep0, end_epoch = ck["epoch"] + 1, ck["end_epoch"]
+        ck_scale = ck.get("stat_scale")
         # checkpoints written before the curriculum: the run started end_epoch - its epochs
         first_epoch = ck.get("first_epoch", end_epoch - (det_epochs + a.stat_epochs))
+        if ck_scale is None and ck["epoch"] + 1 - first_epoch > det_epochs:
+            raise SystemExit(f"[{label}] {a.resume_checkpoint} is inside the statistical phase but "
+                             "holds no term scales; an exact resume is impossible")
         print(f"[{label}] resumed exactly from {a.resume_checkpoint} after epoch {ck['epoch']}",
               flush=True)
     if a.continue_checkpoint is not None:
@@ -1052,15 +1079,29 @@ def main(argv=None):
         row["mae_by_lead"] = mae_table(p_, f"epoch {ep}")
         with open(hist_path, "a") as fh:
             fh.write(json.dumps(row) + "\n")
+        latest["p"] = p_
         save_checkpoint(a.out / "checkpoint.pkl", ep, p_, e_, o_,
-                        {**ck_meta, "end_epoch": end_epoch, "first_epoch": first_epoch})
+                        {**ck_meta, "end_epoch": end_epoch, "first_epoch": first_epoch,
+                         "stat_scale": stat_scale})
         print(f"[{label}] epoch {ep} mean loss {mean_loss:.6f} (checkpoint saved)", flush=True)
 
-    cache = {}
+    cache, latest = {}, {"p": params}
+    stat_scale = ck_scale
+
+    def scale_terms(xs):
+        """Sample-mean value of each statistical term at the current parameters (fixed for the
+        run: checkpointed, and read back on an exact resume)."""
+        tf = jax.jit(stat_terms)
+        vals = [{k: float(v) for k, v in tf(latest["p"], x).items()} for x in xs]
+        sc = {k: float(np.mean([v[k] for v in vals])) for k in STAT_TERMS}
+        if not all(np.isfinite(v) and v > 0 for v in sc.values()):
+            raise SystemExit(f"[{label}] statistical term scales must be finite and > 0: {sc}")
+        return sc
 
     def samples_for(ep):
         """This epoch's samples: the curriculum stage's rollout length, then the statistical
         phase; built once per stage (the previous stage's are dropped)."""
+        nonlocal stat_scale
         if not (a.curriculum or a.stat_epochs):
             return samples
         r = ep - first_epoch
@@ -1086,6 +1127,12 @@ def main(argv=None):
         if key[0] == "stat":   # fresh IC perturbations every epoch
             for j, x in enumerate(cache[key]):
                 x["key"] = jax.random.fold_in(jax.random.PRNGKey(a.seed * 1000 + j), ep)
+            if stat_scale is None:
+                stat_scale = scale_terms(cache[key])
+                print(f"[{label}] statistical term scales at epoch {ep} parameters: {stat_scale}",
+                      flush=True)
+            for x in cache[key]:
+                x["scale"] = {k: jnp.asarray(v) for k, v in stat_scale.items()}
         return cache[key]
 
     params, ema, opt_state = run_epochs(vg, params, ema, opt, opt_state, samples_for,
