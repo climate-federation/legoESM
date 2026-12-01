@@ -265,6 +265,10 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
         k = str(k)
         if _is_switch_on(v) and _FIXER_FIELD.search(k):
             out.append(prefix + k)
+        elif inspect.isfunction(config) and (
+                inspect.isfunction(v) or isinstance(v, functools.partial)
+                or getattr(v, "__wrapped__", None) is not None):
+            continue    # a referenced function: the delegate walk scans it
         elif not _is_switch_on(v):
             out += active_fixers(v, prefix + k + ".", _depth + 1, _seen,
                                  strict)
@@ -373,14 +377,22 @@ def _code_constants(code) -> list:
 #: dead, reviewed: ``"<module>.<qualname>"`` -> the guarding config switch
 #: (itself checked by the strict config scan)
 _GUARDED_FIXER_CALLS = {
-    # (guard parameter of that function, reviewed reason); the guard is
-    # ENFORCED: its default must be 0 and no reached call may pass it
-    # non-zero
+    # (guard parameter of that function, the ONE callee whose fixer call is
+    # exempt, reviewed reason); the guard is ENFORCED: its default must be
+    # 0 and no reached call or partial may bind it non-zero
     "legoesm.core.fv3_dynamics.fv_dynamics_step": (
-        "consv_te",
+        "consv_te", "close_out_pt",
         "close_out_pt(fixer_on=True) runs only under |consv_te| > "
         "consv_min (FV3's total-energy fixer)"),
 }
+
+
+def _guarded_exempt(finding: str) -> bool:
+    """A call-site finding that is the reviewed guarded call (same caller,
+    same callee)."""
+    caller, _, rest = finding.partition(": call passes ")
+    entry = _GUARDED_FIXER_CALLS.get(caller)
+    return entry is not None and rest.endswith(f"(to {entry[1]})")
 
 
 def guarded_call_failures(reach, owner) -> list[str]:
@@ -393,6 +405,17 @@ def guarded_call_failures(reach, owner) -> list[str]:
         if key not in _GUARDED_FIXER_CALLS:
             continue
         guard = _GUARDED_FIXER_CALLS[key][0]
+        for g in reach:                  # partials binding the guard
+            if isinstance(g, functools.partial) and \
+                    inspect.unwrap(getattr(g.func, "__func__", g.func)) is f:
+                try:
+                    b = inspect.signature(f).bind_partial(
+                        *g.args, **g.keywords).arguments
+                except TypeError:
+                    b = dict(g.keywords)
+                if b.get(guard, 0) != 0:
+                    errs.append(f"{key}: a partial binds {guard}="
+                                f"{b[guard]!r}")
         p = inspect.signature(f).parameters.get(guard)
         if p is None or p.default != 0:
             errs.append(f"{key}: guard {guard} default is not 0")
@@ -401,8 +424,27 @@ def guarded_call_failures(reach, owner) -> list[str]:
     return errs
 
 
-def _scalar_switches(f) -> dict:
-    """Scalar defaults, captured values and module values of ``f``."""
+def _delegate_fixers(f) -> list[str]:
+    """Fixer switches of a reached delegate: its SCALAR defaults (a
+    config-object default is the caller's to override -- an omitted
+    argument is caught at the call site), and every value it reads from its
+    closure or module (deep)."""
+    out = active_fixers(_scalar_defaults(f))
+    try:
+        cv = inspect.getclosurevars(f)
+    except (TypeError, ValueError):
+        return out
+    read = {**cv.nonlocals,
+            **{k: v for k, v in cv.globals.items()
+               if not (inspect.ismodule(v) or inspect.isclass(v))}}
+    read = {k: v for k, v in read.items()
+            if not (inspect.isfunction(v) or isinstance(v, functools.partial)
+                    or getattr(v, "__wrapped__", None) is not None)}
+    return out + active_fixers(read)
+
+
+def _scalar_defaults(f) -> dict:
+    """Scalar default arguments of ``f``."""
     out = {}
     try:
         for k, p in inspect.signature(f, follow_wrapped=False) \
@@ -411,15 +453,9 @@ def _scalar_switches(f) -> dict:
                 out[k] = p.default
     except (TypeError, ValueError):
         pass
-    try:
-        cv = inspect.getclosurevars(f)
-        out.update(cv.nonlocals)
-        out.update(cv.globals)
-    except (TypeError, ValueError):
-        pass
     return {k: v for k, v in out.items()
             if isinstance(v, (bool, int, np.bool_, np.integer))
-            or (isinstance(v, np.ndarray) and v.ndim == 0)}
+            or (isinstance(v, (np.ndarray, jax.Array)) and np.ndim(v) == 0)}
 
 
 def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
@@ -482,12 +518,35 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
             drop = 0
             if ok and isinstance(callee, tuple) and callee[:1] == ("self",):
                 callee, drop = callee[1], 1         # self.method(...): skip self
+            sig = None
             if ok and callable(callee):     # positional args by parameter
                 try:
-                    params = list(inspect.signature(callee).parameters)[drop:]
+                    sig = inspect.signature(callee)
+                    params = list(sig.parameters)[drop:]
                 except (TypeError, ValueError):
                     params = []
                 named += list(zip(params, node.args))
+            cname = getattr(callee, "__name__", type(callee).__name__) \
+                if ok else "?"
+            if field is None and sig is not None and not any(
+                    isinstance(a, ast.Starred) for a in node.args) and \
+                    not any(kw.arg is None for kw in node.keywords):
+                # an OMITTED argument falls back to the callee's default:
+                # a fixer-enabled config default then runs in the probe
+                bound = {n for n, _ in named}
+                for pname, prm in list(sig.parameters.items())[drop:]:
+                    if pname in bound or \
+                            prm.default is inspect.Parameter.empty or \
+                            prm.kind in (prm.VAR_POSITIONAL, prm.VAR_KEYWORD):
+                        continue
+                    try:
+                        hot = active_fixers(prm.default)
+                    except Exception:
+                        hot = []
+                    if hot and not _is_switch_on(prm.default):
+                        out.append(f"{f.__module__}.{f.__qualname__}: call "
+                                   f"to {cname} omits {pname}, whose default "
+                                   f"has fixers ON {hot}")
             for arg, vnode in named:
                 if not (field or _FIXER_FIELD).search(arg):
                     continue
@@ -497,7 +556,7 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
                 if ok and (truthy(v) or (nonzero and isinstance(
                         v, (float, np.floating)) and v != 0.0)):
                     out.append(f"{f.__module__}.{f.__qualname__}: call "
-                               f"passes {arg}={v!r}")
+                               f"passes {arg}={v!r} (to {cname})")
     return out
 
 
@@ -708,15 +767,16 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
             # and module values). A config-object default is overridden by
             # the caller's config, which is scanned at the call/config level
             on += [f"delegate {f.__qualname__} {k}"
-                   for k in active_fixers(_scalar_switches(f))]
+                   for k in _delegate_fixers(f)]
     on += [c for c in callsite_fixers(reach, owner)
-           if c.split(": call passes ")[0] not in _GUARDED_FIXER_CALLS]
+           if not _guarded_exempt(c)]
     on += guarded_call_failures(reach, owner)
     if model is not None:
         # switches cached on the INSTANCE (``self._fix_mass = True``)
         flags = {k: v for k, v in vars(model).items()
                  if isinstance(v, (bool, int, np.bool_, np.integer))
-                 or (isinstance(v, np.ndarray) and v.ndim == 0)} \
+                 or (isinstance(v, (np.ndarray, jax.Array))
+                     and np.ndim(v) == 0)} \
             if hasattr(model, "__dict__") else {}
         on += [f"instance attribute {k}" for k in active_fixers(flags)]
     if model is not None and "step" in getattr(model, "__dict__", {}):

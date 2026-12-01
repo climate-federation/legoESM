@@ -138,14 +138,18 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   (`self._fix_mass`).
 - The first-budget duration check uses the sampled span (last minus first
   sample time), not the end timestamp.
-- Reached delegates (beyond the step's own layers) are scanned for SCALAR
-  fixer switches only. A config-object default such as
-  `config: OceanConfig = OceanConfig()` is overridden by the caller's
-  config, which the strict config scan covers.
+- Reached delegates (beyond the step's own layers) are scanned for scalar
+  fixer defaults and for every value they read from closures and modules.
+  A config-object default such as `config: OceanConfig = OceanConfig()` is
+  the caller's to override. A reached call that OMITS such an argument
+  while its default has fixers on fails the probe.
+- Scalar switches cached on the instance are scanned, NumPy and JAX 0-d
+  arrays included.
 - `_GUARDED_FIXER_CALLS` (`conservation_probes.py`) is the reviewed list of
   call sites that pass a fixer on inside a branch the probe keeps dead.
-  Each entry names its guard parameter, and the guard is enforced: its
-  default must be 0, and no reached call may pass it non-zero. Today it
+  Each entry names its guard parameter and the ONE callee whose fixer call
+  is exempt. The guard is enforced: its default must be 0, and no reached
+  call or constructor-cached `partial` may bind it non-zero. Today it
   holds one entry: FV3 `fv_dynamics_step`'s `close_out_pt(fixer_on=True)`,
   guarded by `consv_te`.
 - **Instance-level steps**: the probe refuses a model carrying an

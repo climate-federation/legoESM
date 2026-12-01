@@ -983,7 +983,7 @@ def test_guarded_fixer_call_needs_its_guard_off(monkeypatch):
     guarded.__module__ = "tests.dycore_gate.fake_guard"
     monkeypatch.setitem(cp._GUARDED_FIXER_CALLS,
                         f"tests.dycore_gate.fake_guard.{guarded.__qualname__}",
-                        ("consv_te", "planted"))
+                        ("consv_te", "close", "planted"))
 
     def run(step):
         class Core(_Toy):
@@ -1004,3 +1004,92 @@ def test_guarded_fixer_call_needs_its_guard_off(monkeypatch):
         return guarded(s, consv_te=1.0)
     with pytest.raises(RuntimeError, match="consv_te"):
         run(on)
+
+
+def test_round20_planted_evasions(monkeypatch):
+    import functools
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix import conservation_probes as cp
+
+    def run(model):
+        return cp.integrate("toy", model=model, variant="",
+                            state=jnp.ones(3, jnp.float64),
+                            evolving=lambda s: (s,),
+                            diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                            dt=1.0)
+
+    # 1 an omitted config argument falls back to a fixer-ON default
+    hot = types.SimpleNamespace(fix_mass=True)
+
+    def tendencies(s, dt, config=hot):
+        return s * 2.0
+    tendencies.__module__ = "tests.dycore_gate.fake_omit"
+
+    class Omits(_Toy):
+        config = types.SimpleNamespace(fix_mass=False)
+
+        def step(self, s, dt):
+            return tendencies(s, dt)
+    with pytest.raises(RuntimeError, match="omits config"):
+        run(Omits([2.0, 2.0]))
+
+    class Passes(Omits):
+        def step(self, s, dt):
+            return tendencies(s, dt, self.config)
+    run(Passes([2.0, 2.0]))
+
+    # 2 the guard bound by a constructor partial; exemption scoped to callee
+    def close(s, fixer_on=False):
+        return s
+
+    def other(s, fixer_on=False):
+        return s
+
+    def guarded(s, consv_te=0.0):
+        if consv_te:
+            s = close(s, fixer_on=True)
+        return s * 2.0
+    guarded.__module__ = "tests.dycore_gate.fake_guard2"
+    monkeypatch.setitem(cp._GUARDED_FIXER_CALLS,
+                        f"tests.dycore_gate.fake_guard2.{guarded.__qualname__}",
+                        ("consv_te", "close", "planted"))
+
+    class BindsGuard(_Toy):
+        def __init__(self, schedule):
+            super().__init__(schedule)
+            self._dyn = functools.partial(guarded, consv_te=1.0)
+
+        def step(self, s, dt):
+            return self._dyn(s)
+    with pytest.raises(RuntimeError, match="binds consv_te"):
+        run(BindsGuard([2.0, 2.0]))
+
+    def guarded_plus(s, consv_te=0.0):
+        if consv_te:
+            s = close(s, fixer_on=True)
+        return other(s, fixer_on=True) * 2.0     # NOT the reviewed call
+    guarded_plus.__module__ = "tests.dycore_gate.fake_guard2"
+    monkeypatch.setitem(
+        cp._GUARDED_FIXER_CALLS,
+        f"tests.dycore_gate.fake_guard2.{guarded_plus.__qualname__}",
+        ("consv_te", "close", "planted"))
+
+    class Extra(_Toy):
+        def step(self, s, dt):
+            return guarded_plus(s)
+    with pytest.raises(RuntimeError, match=r"fixer_on=True \(to other\)"):
+        run(Extra([2.0, 2.0]))
+
+    # 3 a JAX scalar switch cached on the instance
+    class JaxFlag(_Toy):
+        def __init__(self, schedule):
+            super().__init__(schedule)
+            self._fix_mass = jnp.asarray(True)
+
+        def step(self, s, dt):
+            return s * 2.0
+    with pytest.raises(RuntimeError, match="instance attribute _fix_mass"):
+        run(JaxFlag([2.0, 2.0]))
