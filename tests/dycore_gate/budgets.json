@@ -340,6 +340,27 @@
     "variant": "20x4x20 cfg=c94ec7e008"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy NOT gated: no valid energy diagnostic for this core (open debt)"
+  },
+  "nh_plane_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 3.7e-06,
+   "energy_rel_max": null,
+   "energy_diagnostic": "none",
+   "deck": {
+    "n_steps": 20,
+    "dt": 0.5,
+    "mass0": 12118982150.93695,
+    "energy0": [
+     0.0
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.8937294537150025e-06,
+    "energy_rel_max": null,
+    "solver": "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
+    "variant": "20x4x20 cfg=f6d82065b7"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy NOT gated: no valid energy diagnostic for this core (open debt)"
   }
  }
 }

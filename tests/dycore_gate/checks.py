@@ -38,9 +38,21 @@ def discover_dycores(roots) -> set[str]:
                 # ``Alias = Core`` does not demand a second entry); nested
                 # classes (``Outer.Core``) included; private names skipped
                 if not obj.__qualname__.split(".")[-1].startswith("_") and \
-                        callable(getattr(obj, "step", None)):
+                        callable(getattr(obj, "step", None)) and \
+                        not getattr(obj, "_is_protocol", False) and \
+                        not getattr(obj.step, "__isabstractmethod__", False):
                     found.add(f"{obj.__module__}.{obj.__qualname__}")
     return found
+
+
+def _is_function_core(key: str) -> bool:
+    import inspect
+
+    from tests.dycore_gate.registry import resolve
+    try:
+        return inspect.isfunction(resolve(key))
+    except LookupError:
+        return False
 
 
 def check_registry(discovered: set[str], registry: dict[str, Entry],
@@ -53,6 +65,8 @@ def check_registry(discovered: set[str], registry: dict[str, Entry],
     for key in sorted(set(registry) - discovered):
         if registry[key].status == RETIRED:
             continue                    # deleting a retired class is the goal
+        if registry[key].status == GATED and _is_function_core(key):
+            continue                    # a function core, not a class
         if any(key.startswith(r + ".") for r in roots):
             errs.append(f"stale registry entry {key}: not found under the "
                         f"discovery roots")

@@ -64,6 +64,9 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "nh_plane": (3.7e-06, None,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
         "20x4x20 cfg=c94ec7e008"),
+    "nh_plane_spectral": (3.7e-06, None,
+        "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
+        "20x4x20 cfg=f6d82065b7"),
 }
 
 #: the reviewed exemptions (registry key -> category); a new exemption is a
@@ -83,12 +86,19 @@ FROZEN_EXEMPT: dict[str, str] = {
     "legoesm.atmosphere.dynamics.neural.ucast_pe.UCastPrimitiveEquationModel": "ml_emulator",
     "legoesm.ocean.dynamics.ocean_model_fesom.FesomOceanModel": "external_adapter",
     "legoesm.ocean.dynamics.sfno_ocean.SFNOOceanModel": "ml_emulator",
+    "legoesm.atmosphere.forcing.scm.scm.SingleColumnModel": "single_column",
+    "legoesm.atmosphere.idealized.radiative_convective_column."
+    "RadiativeConvectiveColumn": "single_column",
+    "legoesm.ocean.scm.OceanColumnModel": "single_column",
+    "legoesm.land.scm.LandColumnModel": "single_column",
+    "legoesm.ice.scm.IceColumnModel": "single_column",
 }
 
 #: the reviewed matrix-coverage exceptions (registry key, variant prefix)
 FROZEN_NO_MATRIX: set[tuple[str, str]] = {
     ("legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel", "hydrostatic=False"),
     ("legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel", ""),
+    ("legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel", ""),
     ("legoesm.ocean.dynamics.ocean_model.OceanModel", ""),
     ("legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel", ""),
     ("legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel", ""),

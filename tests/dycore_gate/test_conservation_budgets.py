@@ -1093,3 +1093,39 @@ def test_round20_planted_evasions(monkeypatch):
             return s * 2.0
     with pytest.raises(RuntimeError, match="instance attribute _fix_mass"):
         run(JaxFlag([2.0, 2.0]))
+
+
+class _HotConfig:
+    """A project config class whose defaults turn a fixer on."""
+
+    def __init__(self, fix_mass=True):
+        self.fix_mass = fix_mass
+
+
+def test_freshly_built_config_argument_is_scanned():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def tendencies(s, dt, config=None):
+        return s * 2.0
+
+    def run(model):
+        return integrate("toy", model=model, variant="",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                         dt=1.0)
+
+    class Builds(_Toy):
+        config = _HotConfig(False)
+
+        def step(self, s, dt):
+            return tendencies(s, dt, config=_HotConfig())
+    with pytest.raises(RuntimeError, match="builds config=_HotConfig"):
+        run(Builds([2.0, 2.0]))
+
+    class Forwards(Builds):
+        def step(self, s, dt):
+            return tendencies(s, dt, config=self.config)
+    run(Forwards([2.0, 2.0]))

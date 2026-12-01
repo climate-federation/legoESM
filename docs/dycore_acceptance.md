@@ -118,6 +118,17 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - a weaker energy diagnostic.
     Tightening is allowed: legacy to target, a SKIP that becomes a registered
     PASS, a waiver that is dropped, or an ungated limit that becomes gated.
+- **Tracer-only exemptions** are bound to their reviewed step path: the
+  class's own methods plus every function its step reaches in its module,
+  frozen by source hash in `FROZEN_TRACER_SOURCE` (`test_registry.py`).
+  Adding flow feedback is a reviewed change, and needs a GATED entry if
+  the flow then evolves.
+- **Single-column drivers** (atmosphere, ocean, land and ice SCMs, and the
+  gray-RCE column) are EXEMPT under the `single_column` category: they have
+  no horizontal grid and no dycore.
+- **A config built at a call site** (`config=OceanConfig()`) from a
+  project class with literal arguments is constructed and scanned. A
+  fixer-ON default fails the probe.
 - **Frozen routing code**: the scheme-selection path of
   `create_atmosphere_dycore` (the function and the helpers it reaches in its
   module) and each column wrapper's own methods are frozen by source hash
@@ -276,6 +287,56 @@ Make `dycore-gate-matrix-verdict` the required tier-2 check, not the
 per-grid jobs: GitHub counts a skipped job as passing. The verdict fails if
 the classifier fails, or if tier 2 was needed and any grid did not succeed. The classifier that decides whether a PR's tier 2 runs is the BASE
 revision's, never the candidate's, so a PR cannot weaken that rule for itself.
+
+## Threat model and limits
+
+**Scope: honest mistakes.** The gate is built to catch what a careful
+contributor can still get wrong:
+- a new core that was never registered or probed. Discovery walks the
+  whole `legoesm` namespace for classes with a callable `step`;
+  `typing.Protocol` contracts and abstract bases are skipped.
+- a conservation fixer left on, by default or by wiring;
+- a scheme change slipped in under an unchanged label;
+- drift, NaNs, or a skipped or shortened matrix case.
+
+**The static scan is a bounded tripwire, not a proof.** The fixer and
+identity scan of the step's reachable code is bounded: depth 4, at most 400
+functions, project code only. It reads defaults, call sites, closures,
+module values and instance switches. Code written to hide a fixer or a
+scheme change from it is out of scope.
+
+**Adversarial defense: CODEOWNERS.** Every gate file, the registry, the
+freezes, the matrix runner and the adapters are code-owned. A deliberate
+evasion must pass that review.
+
+**Known scan gaps** (accepted; a finding that needs one of these is MEDIUM
+at most):
+- Operations are not hashed. An inverted branch between two existing
+  schemes keeps the digest (a policy choice; see Tier 1).
+- `_GUARDED_FIXER_CALLS` checks the guard parameter's value and the callee
+  name. It does not check that the guarded branch actually encloses the
+  exempt call, so hoisting that call out of its `if consv_te` branch is not
+  caught. (Open, round-21 finding #2.)
+- A config built at a call site is scanned only when it is a project class
+  called with literal arguments. Configs built from variables are not
+  evaluated.
+- Arguments the scan cannot resolve statically (computed values, `*args`,
+  `**kwargs`) are not checked.
+- Dynamic dispatch through registries, `getattr` strings, or `eval`/`exec`
+  is not followed.
+- The target-deck family is read from the probe name.
+
+**Residuals** (need a full matrix run, repository settings, or new model
+diagnostics; see "Known debt"):
+- Repository settings: required checks, CODEOWNERS enforcement, runner
+  capacity.
+- Tier-2 identities need full shim runs to freeze; tier 2 fails closed until
+  then.
+- The tier-2 shim records only FV3's hydrostatic switch as a variant.
+- Executed-transition counting inside compiled loops.
+- NH and ocean total-energy diagnostics; ocean tier 2; the cube NH matrix
+  adapter.
+- No identity migration path for a replacement solver.
 
 ## Known debt (open)
 

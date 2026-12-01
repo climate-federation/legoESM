@@ -161,6 +161,75 @@ def wrapper_source_hash(cls) -> str:
     return hashlib.sha256(src.encode()).hexdigest()[:16]
 
 
+def exempt_step_path_hash(cls) -> str:
+    """sha256[:16] over an exempt class's own methods and every function
+    its step reaches in the class's own module (the step path)."""
+    import hashlib
+    import inspect
+
+    from scripts.matrix.conservation_probes import reachable_functions
+    fns = {id(v): v for v in vars(cls).values() if inspect.isfunction(v)}
+    for g in reachable_functions(cls.step, cls):
+        if inspect.isfunction(g) and g.__module__ == cls.__module__:
+            fns[id(g)] = g
+    src = "".join(sorted(f"{g.__qualname__}\n{inspect.getsource(g)}"
+                         for g in fns.values()))
+    return hashlib.sha256(src.encode()).hexdigest()[:16]
+
+
+#: tracer_only exemptions are bound to the reviewed prescribed-wind code:
+#: a change on the step path (e.g. adding flow feedback) needs re-review
+#: (and, if the flow now evolves, a GATED entry)
+FROZEN_TRACER_SOURCE: dict[str, str] = {
+    "legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral.SpectralTracerTransportModel":
+        "95273b5296e140d4",
+    "legoesm.atmosphere.dynamics.shared.tracer_transport.TracerTransportModel":
+        "d6ee0d378ee118d1",
+    "legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon.TracerTransportLatLonModel":
+        "9830ffc4ecd97d20",
+    "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel":
+        "a7a5047f3704c7e4",
+}
+
+
+def test_tracer_only_code_is_the_reviewed_one():
+    keys = {k for k, e in REGISTRY.items() if e.category == "tracer_only"}
+    assert keys == set(FROZEN_TRACER_SOURCE), sorted(
+        keys ^ set(FROZEN_TRACER_SOURCE))
+    for key in sorted(keys):
+        mod, name = key.rsplit(".", 1)
+        cls = getattr(importlib.import_module(mod), name)
+        got = exempt_step_path_hash(cls)
+        assert got == FROZEN_TRACER_SOURCE[key], (
+            f"{key}: tracer-only step path changed ({got}); confirm it still "
+            f"only transports tracers in a prescribed wind, then update the "
+            f"freeze")
+
+
+def test_planted_tracer_flow_feedback_changes_the_hash():
+    class T:
+        def step(self, s, dt):
+            return self._advect(s, dt)
+
+        def _advect(self, s, dt):
+            return s
+
+    class T2:
+        def step(self, s, dt):
+            return self._advect(s, dt)
+
+        def _advect(self, s, dt):
+            return s + self._wind_feedback(s)
+
+        def _wind_feedback(self, s):
+            return s
+    for c in (T2,):
+        c.__qualname__ = T.__qualname__
+        for n in ("step", "_advect"):
+            getattr(c, n).__qualname__ = getattr(T, n).__qualname__
+    assert exempt_step_path_hash(T) != exempt_step_path_hash(T2)
+
+
 def test_wrapper_code_is_the_reviewed_one():
     keys = {k for k, e in REGISTRY.items() if e.category == "wrapper"}
     assert keys == set(FROZEN_WRAPPER_SOURCE)

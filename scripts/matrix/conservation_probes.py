@@ -547,6 +547,34 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
                         out.append(f"{f.__module__}.{f.__qualname__}: call "
                                    f"to {cname} omits {pname}, whose default "
                                    f"has fixers ON {hot}")
+            if field is None:
+                for arg, vnode in named:
+                    # a config BUILT at the call (``config=OceanConfig()``)
+                    # instead of forwarding the scanned one: build it (a
+                    # project class with literal arguments) and scan it
+                    if not isinstance(vnode, ast.Call):
+                        continue
+                    okc, ctor = value(vnode.func)
+                    if not (okc and inspect.isclass(ctor) and
+                            (ctor.__module__ or "").startswith(_OWN_CODE)):
+                        continue
+                    if not all(isinstance(x, ast.Constant) for x in
+                               (*vnode.args,
+                                *(k.value for k in vnode.keywords))) or \
+                            any(k.arg is None for k in vnode.keywords):
+                        continue
+                    try:
+                        built = ctor(*(x.value for x in vnode.args),
+                                     **{k.arg: k.value.value
+                                        for k in vnode.keywords})
+                        hot = active_fixers(built)
+                    except Exception:
+                        continue
+                    if hot:
+                        out.append(f"{f.__module__}.{f.__qualname__}: call "
+                                   f"to {cname} builds {arg}="
+                                   f"{ctor.__name__}(...) with fixers ON "
+                                   f"{hot}")
             for arg, vnode in named:
                 if not (field or _FIXER_FIELD).search(arg):
                     continue
@@ -1522,6 +1550,59 @@ def probe_nh_plane(n_steps=20, dt=0.5):
                             "diagnostic exists; open debt)"))
 
 
+def probe_nh_plane_spectral(n_steps=20, dt=0.5):
+    """The spectral-state plane NH core (``SpectralPlaneCompressibleEuler
+    Model``: the FD plane step between rfft2 transforms, plus the 2/3-rule
+    dealias filter it adds by default) on the nh_plane warm-bubble deck,
+    fixers off."""
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import CompressibleEulerConfig
+    from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
+        compute_dry_mass_plane,
+        make_flat_plane_terrain_metric,
+        make_rest_state,
+    )
+    from legoesm.atmosphere.dynamics.les.spectral_plane import (
+        SpectralPlaneCompressibleEulerModel,
+    )
+    from legoesm.grids.plane import create_plane_grid
+    from legoesm.grids.vertical import create_height_coordinate
+
+    grid = create_plane_grid(nx=20, ny=4, nlev=20, dx=200.0, dy=200.0,
+                             dtype=jnp.float64)
+    hc = create_height_coordinate(grid.nlev, H=4000.0)
+    tm = make_flat_plane_terrain_metric(grid, hc)
+    model = SpectralPlaneCompressibleEulerModel(
+        grid, hc, tm, CompressibleEulerConfig(
+            sponge_coeff=0.05, sponge_width=1000.0, hyperdiff_coeff=0.0,
+            hyperdiff_rho_coeff=0.0, hyperdiff_w_coeff=0.0,
+            semi_implicit_acoustic=False, use_coriolis=False,
+            fix_mass=False, anchor_mass_to_initial=False))
+    r = jnp.sqrt(((grid.xc[None, :, None] - 2000.0) / 1000.0) ** 2
+                 + ((hc.z_full[None, None, :] - 2000.0) / 1000.0) ** 2)
+    th = jnp.broadcast_to(2.0 * jnp.cos(0.5 * jnp.pi * r) ** 2 * (r < 1.0),
+                          (grid.ny, grid.nx, grid.nlev))
+    base = make_rest_state(grid, hc, dtype=jnp.float64)
+    phys = promote_fp64(base._replace(
+        theta_prime=base.theta_prime.replace(data=th),
+        rho_prime=base.rho_prime.replace(data=-hc.rho_ref * th / hc.theta_ref)))
+    state = promote_fp64(model.to_spectral(phys))
+
+    def diags(st):
+        ph = model.to_physical(st)
+        return compute_dry_mass_plane(ph, grid, hc, tm), jnp.float64(0.0)
+
+    return integrate("nh_plane_spectral",
+                     evolving=lambda st: (st.u_hat, st.v_hat, st.w_hat,
+                                          st.theta_prime_hat,
+                                          st.rho_prime_hat),
+                     model=model, variant="20x4x20",
+                     state=state, diags=diags,
+                     n_steps=n_steps, dt=dt, energy_diagnostic="none",
+                     notes=("warm bubble through the spectral wrapper, "
+                            "fixers off; energy NOT gated (no plane energy "
+                            "diagnostic, as nh_plane)"))
+
+
 # ---------------------------------------------------------------------------
 # Ocean
 # ---------------------------------------------------------------------------
@@ -1619,6 +1700,7 @@ PROBES: dict[str, Callable[[], ProbeResult]] = {
     "nh_mpas": probe_nh_mpas,
     "ocean_spectral": probe_ocean_spectral,
     "nh_plane": probe_nh_plane,
+    "nh_plane_spectral": probe_nh_plane_spectral,
 }
 
 

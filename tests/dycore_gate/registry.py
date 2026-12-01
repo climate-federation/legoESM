@@ -38,10 +38,17 @@ EXEMPT_CATEGORIES = {
     "external_adapter": "adapter to an OPTIONAL external dycore package that "
                         "legoESM does not ship or install (cannot be probed "
                         "in CI)",
+    "single_column": "standalone single-column driver (atmosphere/ocean/"
+                     "land/ice SCM, gray-RCE column): no horizontal grid and "
+                     "no dynamical core; its column physics is gated by the "
+                     "physics suites, not by this dycore gate",
 }
 
 #: the discovery backstop's roots
-DISCOVERY_ROOTS = ("legoesm.atmosphere.dynamics.gcm", "legoesm.ocean.dynamics")
+#: the WHOLE legoesm namespace: a class with a callable ``step`` anywhere
+#: (atmosphere gcm/les/crm/neural/shared, ocean, land, ice, forcing, ...)
+#: must be registered; typing.Protocol contracts are skipped
+DISCOVERY_ROOTS = ("legoesm",)
 
 
 class Entry(NamedTuple):
@@ -160,6 +167,32 @@ REGISTRY: dict[str, Entry] = {
               no_matrix={"": "doubly-periodic plane core: the global "
                          "atmosphere matrix has no plane grid; the LES suite "
                          "is not gated (open debt)"}),
+    "legoesm.atmosphere.dynamics.les.spectral_plane."
+    "SpectralPlaneCompressibleEulerModel":
+        Entry(GATED, {"": ("nh_plane_spectral",)}, None,
+              reason="spectral-state wrapper of the plane core that ADDS a "
+                     "dealias filter / spectral hyperdiffusion: probed on its "
+                     "own, not exempt as a wrapper",
+              no_matrix={"": "doubly-periodic plane core: the global "
+                         "atmosphere matrix has no plane grid; the LES suite "
+                         "is not gated (open debt)"}),
+    # ---- single-column drivers (no dycore) ------------------------------
+    "legoesm.atmosphere.forcing.scm.scm.SingleColumnModel":
+        Entry(EXEMPT, category="single_column",
+              reason="atmosphere SCM physics driver (no horizontal dynamics)"),
+    "legoesm.atmosphere.idealized.radiative_convective_column."
+    "RadiativeConvectiveColumn":
+        Entry(EXEMPT, category="single_column",
+              reason="gray-RCE column harness (no grid, no dynamics)"),
+    "legoesm.ocean.scm.OceanColumnModel":
+        Entry(EXEMPT, category="single_column",
+              reason="ocean SCM physics driver (vertical mixing only)"),
+    "legoesm.land.scm.LandColumnModel":
+        Entry(EXEMPT, category="single_column",
+              reason="standalone land column driver"),
+    "legoesm.ice.scm.IceColumnModel":
+        Entry(EXEMPT, category="single_column",
+              reason="standalone thermodynamic sea-ice column driver"),
     # ---- ocean ---------------------------------------------------------
     _O + "ocean_model.OceanModel":
         Entry(GATED, {"": ("ocean_cubed_sphere",)}, None, no_matrix=_OCEAN_NO_MATRIX),
