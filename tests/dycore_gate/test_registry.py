@@ -1,0 +1,220 @@
+"""Tier 1 (a): every dycore class is registered; registry is exhaustive
+against the discovery backstop AND the production driver/factories."""
+from __future__ import annotations
+
+import ast
+import importlib
+from pathlib import Path
+
+import pytest
+
+from scripts.matrix.conservation_probes import PROBES
+from tests.dycore_gate.checks import check_registry, discover_dycores
+from tests.dycore_gate.registry import (
+    DISCOVERY_ROOTS,
+    DRIVER_SOLVERS,
+    GATED,
+    REGISTRY,
+    Entry,
+    short_names,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+#: production construction sites scanned for ``<Name>Model(`` calls
+DRIVER_SOURCES = sorted((REPO / "packages/coupler/legoesm").rglob("*.py")) \
+    + [REPO / "src/legoesm/dycore_factory.py"]
+
+
+def test_registry_covers_discovered_dycores():
+    found = discover_dycores(DISCOVERY_ROOTS)
+    assert len(found) >= 24, sorted(found)   # backstop found 24 on 2026-12-01
+    errs = check_registry(found, REGISTRY, set(PROBES), DISCOVERY_ROOTS)
+    assert not errs, "\n".join(errs)
+
+
+def test_every_registry_key_imports():
+    for key in REGISTRY:
+        mod, name = key.rsplit(".", 1)
+        assert hasattr(importlib.import_module(mod), name), key
+
+
+def test_every_probe_is_owned_by_one_gated_entry():
+    owners = {}
+    for key, e in REGISTRY.items():
+        for names in e.probes.values():
+            for p in names:
+                owners.setdefault(p, []).append(key)
+    assert set(owners) == set(PROBES), set(owners) ^ set(PROBES)
+    assert all(len(v) == 1 for v in owners.values()), owners
+
+
+def test_driver_solver_table_is_exhaustive():
+    from legoesm.driver.component_factory import supported_matrix
+    solvers = {row["solver"] for row in supported_matrix()}
+    assert solvers == set(DRIVER_SOLVERS), (
+        "driver solver names without a registry mapping (or stale): "
+        f"{sorted(solvers ^ set(DRIVER_SOLVERS))}")
+    for solver, key in DRIVER_SOLVERS.items():
+        assert key in REGISTRY, (solver, key)
+
+
+def test_supported_matrix_is_registered():
+    """``legoesm.supported_matrix`` (the solver catalogue) maps into the
+    registry, class for class."""
+    from legoesm.supported_matrix import SUPPORTED_MATRIX
+    missing = sorted({f"{e.module}.{e.class_name}" for e in SUPPORTED_MATRIX}
+                     - set(REGISTRY))
+    assert not missing, f"catalogue solvers without a registry entry: {missing}"
+
+
+def _constructed_model_names(paths) -> set[str]:
+    names = set()
+    for path in paths:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call):
+                f = node.func
+                n = f.id if isinstance(f, ast.Name) else (
+                    f.attr if isinstance(f, ast.Attribute) else None)
+                if n and n[0].isupper() and n.endswith("Model"):
+                    names.add(n)
+    return names
+
+
+#: ``*Model(`` constructions in the driver that are not dycores
+NON_DYCORE_CONSTRUCTIONS: dict[str, str] = {}
+
+
+def test_driver_constructions_are_registered():
+    """Fail-closed: any ``SomethingModel(`` the driver/coupler builds must be
+    a registry class (or an explicitly listed non-dycore)."""
+    shorts = short_names()
+    built = _constructed_model_names(DRIVER_SOURCES)
+    assert "FV3DuoDynamicsModel" in built       # the scan sees the factory
+    missing = sorted(n for n in built
+                     if n not in shorts and n not in NON_DYCORE_CONSTRUCTIONS)
+    assert not missing, f"driver builds unregistered models: {missing}"
+
+
+MATRIX_SOURCES = (REPO / "scripts/matrix/run_atmosphere_test_matrix.py",
+                  REPO / "scripts/matrix/_cube_duo_adapters.py")
+
+
+def test_gated_cores_have_matrix_coverage_or_a_frozen_exception():
+    """Each GATED variant is run by the atmosphere matrix on its grid (the
+    matrix runners construct/call it by name and the manifest has PASS
+    cases on that grid) or is a reviewed, frozen exception."""
+    import json
+    manifest = json.loads(
+        (REPO / "tests/dycore_gate/matrix_manifest.json").read_text())
+    src = "\n".join(p.read_text() for p in MATRIX_SOURCES)
+    for key, e in REGISTRY.items():
+        if e.status != GATED:
+            continue
+        uncovered = [v for v in e.probes if v not in e.no_matrix]
+        assert all(v in e.probes or v == "" for v in e.no_matrix), key
+        if e.matrix_grid is None:
+            assert "" in e.no_matrix or not uncovered, (
+                f"{key}: no matrix grid and no reviewed exception")
+            continue
+        if not uncovered:
+            continue
+        short = key.rsplit(".", 1)[1]
+        assert f"{short}(" in src or f"{short}," in src or \
+            f"import {short}" in src, (
+            f"{key}: the {e.matrix_grid} matrix never references {short}")
+        cases = manifest["grids"][e.matrix_grid]["cases"]
+        assert any("allowed_skip" not in c for c in cases.values()), key
+
+
+def test_wrappers_delegate_to_their_core():
+    """A wrapper's ``__init__`` takes the wrapped core and its ``step``
+    goes through ``self.dyn`` (static tripwire; lane conservation of the
+    wrapper itself is an open item)."""
+    import inspect
+    for key, e in REGISTRY.items():
+        if e.category != "wrapper":
+            continue
+        mod, name = key.rsplit(".", 1)
+        cls = getattr(importlib.import_module(mod), name)
+        inner = e.wraps.rsplit(".", 1)[1]
+        params = list(inspect.signature(cls.__init__).parameters.values())
+        assert inner in str(params[1].annotation), (key, params[1])
+        assert "self.dyn." in inspect.getsource(cls.step), key
+
+
+def _driver_imported_dycores(paths) -> set[str]:
+    """``module.Class`` of every class with a callable ``step`` that the
+    driver sources import from legoesm.atmosphere / legoesm.ocean (aliases
+    and indirect factories resolve to the defining class)."""
+    import inspect
+    found = set()
+    for path in paths:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.ImportFrom) and node.module and
+                    node.module.startswith(("legoesm.atmosphere",
+                                            "legoesm.ocean"))):
+                continue
+            mod = importlib.import_module(node.module)
+            for alias in node.names:
+                obj = getattr(mod, alias.name, None)
+                if inspect.isclass(obj) and callable(getattr(obj, "step", None)):
+                    found.add(f"{obj.__module__}.{obj.__qualname__}")
+    return found
+
+
+def test_driver_imported_dycores_are_registered():
+    found = _driver_imported_dycores(DRIVER_SOURCES)
+    assert any(k.endswith("FV3DuoDynamicsModel") for k in found)
+    missing = sorted(found - set(REGISTRY))
+    assert not missing, f"driver imports unregistered dycores: {missing}"
+
+
+# ---- planted failures (checker functions driven directly) ---------------
+
+def test_planted_unregistered_class_fails():
+    fake = "legoesm.atmosphere.dynamics.gcm.fake_core.FakeNewDycore"
+    found = set(REGISTRY) | {fake}
+    errs = check_registry(found, REGISTRY, set(PROBES), DISCOVERY_ROOTS)
+    assert any("unregistered dycore class " + fake in e for e in errs), errs
+
+
+def test_planted_stale_and_bad_exemption_fail():
+    reg = dict(REGISTRY)
+    stale = "legoesm.ocean.dynamics.gone.GoneModel"
+    reg[stale] = Entry(GATED, {"": ("ocean_mpas",)})
+    reg["legoesm.ocean.dynamics.x.Sneaky"] = Entry(
+        "EXEMPT", category="too_slow", reason="takes too long")
+    reg["legoesm.ocean.dynamics.x.Wrap"] = Entry(
+        "EXEMPT", category="wrapper", wraps="legoesm.nope.Core", reason="w")
+    found = set(REGISTRY) | {"legoesm.ocean.dynamics.x.Sneaky",
+                             "legoesm.ocean.dynamics.x.Wrap"}
+    errs = "\n".join(check_registry(found, reg, set(PROBES), DISCOVERY_ROOTS))
+    assert "stale registry entry " + stale in errs
+    assert "'too_slow' is not one of" in errs
+    assert "not a GATED registry entry" in errs
+
+
+def test_planted_gated_without_probe_fails():
+    reg = {"legoesm.x.Core": Entry(GATED, {})}
+    errs = check_registry({"legoesm.x.Core"}, reg, set(PROBES), ("legoesm.x",))
+    assert any("GATED without conservation probes" in e for e in errs)
+
+
+@pytest.mark.parametrize("src,expect", [
+    ("m = BrandNewDycoreModel(grid)", {"BrandNewDycoreModel"}),
+    ("m = pkg.OtherModel(grid)", {"OtherModel"}),
+])
+def test_planted_driver_construction_is_seen(tmp_path, src, expect):
+    p = tmp_path / "f.py"
+    p.write_text(src)
+    assert _constructed_model_names([p]) == expect
+
+
+def test_planted_aliased_driver_import_is_seen(tmp_path):
+    p = tmp_path / "f.py"
+    p.write_text("from legoesm.atmosphere.dynamics.gcm.spectral_pe import "
+                 "SpectralPrimitiveEquationModel as Renamed\n"
+                 "m = Renamed(grid)\n")
+    assert _driver_imported_dycores([p]) == {
+        "legoesm.atmosphere.dynamics.gcm.spectral_pe."
+        "SpectralPrimitiveEquationModel"}

@@ -1,0 +1,252 @@
+"""Pure checker functions of the dycore acceptance gate.
+
+Kept free of the real packages so the planted-failure tests can drive them
+with synthetic inputs (no monkeypatching of the model code).
+"""
+from __future__ import annotations
+
+import importlib
+import inspect
+import math
+import pkgutil
+
+from tests.dycore_gate.registry import EXEMPT, EXEMPT_CATEGORIES, GATED, Entry
+
+#: backstop: no budget (legacy or target) may exceed this
+CEILING = 1e-5
+#: a NEW core's acceptance targets
+TARGET_MASS_MAX = 1e-12
+TARGET_ENERGY_MAX = 1e-8
+KINDS = ("legacy", "target")
+
+
+def discover_dycores(roots) -> set[str]:
+    """``module.Class`` of every public class with a callable ``step``
+    DEFINED in a module under ``roots`` (import errors are fatal)."""
+    found: set[str] = set()
+    for root in roots:
+        pkg = importlib.import_module(root)
+        names = [root] + [m.name for m in pkgutil.walk_packages(
+            pkg.__path__, root + ".")]
+        for mod_name in names:
+            mod = importlib.import_module(mod_name)
+            for name, obj in vars(mod).items():
+                if (inspect.isclass(obj) and not name.startswith("_")
+                        and obj.__module__ == mod_name
+                        and callable(getattr(obj, "step", None))):
+                    found.add(f"{mod_name}.{name}")
+    return found
+
+
+def check_registry(discovered: set[str], registry: dict[str, Entry],
+                   probes: set[str], roots) -> list[str]:
+    """Registry failures: unregistered or stale classes, malformed entries."""
+    errs = []
+    for cls in sorted(discovered - set(registry)):
+        errs.append(f"unregistered dycore class {cls}: add a GATED entry "
+                    f"(probe + target budgets) to tests/dycore_gate/registry.py")
+    for key in sorted(set(registry) - discovered):
+        if any(key.startswith(r + ".") for r in roots):
+            errs.append(f"stale registry entry {key}: not found under the "
+                        f"discovery roots")
+    for key, e in registry.items():
+        if e.status == GATED:
+            if not e.probes or not all(e.probes.values()):
+                errs.append(f"{key}: GATED without conservation probes")
+            for names in e.probes.values():
+                for p in names:
+                    if p not in probes:
+                        errs.append(f"{key}: unknown probe {p!r}")
+            if e.category is not None or e.wraps is not None:
+                errs.append(f"{key}: GATED entry carries an exemption field")
+        elif e.status == EXEMPT:
+            if e.category not in EXEMPT_CATEGORIES:
+                errs.append(f"{key}: exemption category {e.category!r} is "
+                            f"not one of {sorted(EXEMPT_CATEGORIES)}")
+            if not e.reason.strip():
+                errs.append(f"{key}: EXEMPT without a reason")
+            if e.probes:
+                errs.append(f"{key}: EXEMPT entry lists probes")
+            if e.category == "wrapper":
+                inner = registry.get(e.wraps or "")
+                if inner is None or inner.status != GATED:
+                    errs.append(f"{key}: wrapper of {e.wraps!r}, which is "
+                                f"not a GATED registry entry")
+            elif e.wraps is not None:
+                errs.append(f"{key}: `wraps` set on a non-wrapper exemption")
+        else:
+            errs.append(f"{key}: unknown status {e.status!r}")
+    return errs
+
+
+def probe_owner(registry: dict[str, Entry], probe: str):
+    """(registry key, variant prefix) of the entry that lists ``probe``."""
+    owners = [(k, v) for k, e in registry.items() if e.status == GATED
+              for v, names in e.probes.items() if probe in names]
+    if len(owners) != 1:
+        raise KeyError(f"probe {probe!r} is listed by {len(owners)} entries")
+    return owners[0]
+
+
+def check_probe_result(result, budget: dict | None,
+                       registry: dict[str, Entry],
+                       frozen_legacy: dict | None = None) -> list[str]:
+    """Failures of one probe run: status, fp64, a real (state-changing) run,
+    solver identity (registry AND, for legacy debt, the frozen identity the
+    debt was granted to), energy-diagnostic kind, budgets."""
+    errs = []
+    name = result.name
+    if result.status != "OK":
+        return [f"{name}: probe status {result.status}: {result.notes}"]
+    if not result.x64:
+        errs.append(f"{name}: did not run in fp64")
+    if not (isinstance(result.n_steps, int) and result.n_steps >= 1):
+        errs.append(f"{name}: n_steps={result.n_steps!r}, need >= 1")
+    if not result.state_changed:
+        errs.append(f"{name}: the step left the state unchanged (no-op)")
+    try:
+        key, variant = probe_owner(registry, name)
+    except KeyError as exc:
+        errs.append(str(exc))
+    else:
+        if result.solver != key:
+            errs.append(f"{name}: stepped {result.solver}, registry says {key}")
+        if not result.variant.startswith(variant):
+            errs.append(f"{name}: variant {result.variant!r} is not the "
+                        f"registered {variant!r}")
+    if budget is None:
+        errs.append(f"{name}: no budget in budgets.json")
+        return errs
+    if result.energy_diagnostic != budget.get("energy_diagnostic"):
+        errs.append(f"{name}: energy diagnostic {result.energy_diagnostic!r} "
+                    f"!= budgeted {budget.get('energy_diagnostic')!r}")
+    if budget.get("kind") == "legacy" and frozen_legacy is not None:
+        frz = frozen_legacy.get(name)
+        if frz is None:
+            errs.append(f"{name}: legacy budget without a frozen entry")
+        elif (result.solver, result.variant) != (frz[2], frz[3]):
+            errs.append(f"{name}: legacy debt was frozen for {frz[2]} "
+                        f"[{frz[3]}], this run stepped {result.solver} "
+                        f"[{result.variant}]: a changed core is a new core "
+                        f"(kind='target')")
+    for q in ("mass", "energy"):
+        if q == "energy" and budget.get("energy_diagnostic") == "none":
+            continue                    # no valid diagnostic: not gated
+        val = getattr(result, f"{q}_rel_max")
+        lim = budget[f"{q}_rel_max"]
+        if not (math.isfinite(val) and val <= lim):
+            errs.append(f"{name}: max {q} drift {val:.3e} > budget {lim:.3e} "
+                        f"({budget['kind']})")
+    return errs
+
+
+def check_budget_table(budgets: dict, frozen_legacy: dict,
+                       probes: set[str]) -> list[str]:
+    """Budget-policy failures: kinds, ceiling, targets, the legacy freeze."""
+    errs = []
+    for name in sorted(set(budgets) - probes):
+        errs.append(f"budget for unknown probe {name!r}")
+    for name in sorted(probes - set(budgets)):
+        errs.append(f"probe {name!r} has no budget")
+    for name, b in budgets.items():
+        kind = b.get("kind")
+        if kind not in KINDS:
+            errs.append(f"{name}: kind {kind!r} not in {KINDS}")
+            continue
+        if not isinstance(b.get("note"), str) or not b["note"].strip():
+            errs.append(f"{name}: budget without a note")
+        if b.get("energy_diagnostic") not in ("exact", "proxy", "none"):
+            errs.append(f"{name}: energy_diagnostic must be 'exact', "
+                        f"'proxy' or 'none'")
+        for q in ("mass", "energy"):
+            v = b.get(f"{q}_rel_max")
+            if q == "energy" and b.get("energy_diagnostic") == "none":
+                if v is not None:
+                    errs.append(f"{name}: energy_diagnostic 'none' needs "
+                                f"energy_rel_max null")
+                continue
+            if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                errs.append(f"{name}: {q}_rel_max {v!r} is not a positive "
+                            f"finite number")
+                continue
+            if v > CEILING:
+                errs.append(f"{name}: {q}_rel_max {v:.3e} above the "
+                            f"{CEILING:g} ceiling")
+        if kind == "target":
+            if b.get("mass_rel_max", math.inf) > TARGET_MASS_MAX:
+                errs.append(f"{name}: target mass budget above "
+                            f"{TARGET_MASS_MAX:g}")
+            if b.get("energy_rel_max", math.inf) > TARGET_ENERGY_MAX:
+                errs.append(f"{name}: target energy budget above "
+                            f"{TARGET_ENERGY_MAX:g}")
+            ss = b.get("source_sink")
+            if not isinstance(ss, str) or not ss.strip():
+                errs.append(f"{name}: target energy budget needs a "
+                            f"`source_sink` accounting statement")
+            if b.get("energy_diagnostic") != "exact":
+                errs.append(f"{name}: a target core needs an exact energy "
+                            f"diagnostic, not a proxy")
+        if kind == "legacy":
+            if name not in frozen_legacy:
+                errs.append(f"{name}: new legacy entry -- legacy debt is "
+                            f"frozen; a new core must be kind='target'")
+                continue
+            fm, fe = frozen_legacy[name][:2]
+            be = b["energy_rel_max"]
+            if b["mass_rel_max"] > fm or (be is None) != (fe is None) \
+                    or (be is not None and be > fe):
+                errs.append(f"{name}: legacy limit raised above the frozen "
+                            f"({fm:g}, {fe:g}); legacy limits may only "
+                            f"decrease")
+    return errs
+
+
+def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
+    """Nothing loosens against the protected base branch: every numeric
+    ``*max*`` leaf of ``head`` <= the same leaf in ``base``, and no base key
+    (probe / grid / case / budget) disappears.  New keys are allowed (they
+    are checked by the policy tests).  ``measured`` sub-trees are records,
+    not limits, and are skipped."""
+    errs: list[str] = []
+
+    def walk(b, h, path):
+        if isinstance(b, dict):
+            if not isinstance(h, dict):
+                errs.append(f"{what}{path}: was a mapping, now {type(h).__name__}")
+                return
+            for k in h:
+                if k == "allowed_skip" and k not in b:
+                    errs.append(f"{what}{path}/{k}: new SKIP allowance "
+                                f"(relaxation)")
+                if k == "range_waivers" and k not in b:
+                    errs.append(f"{what}{path}/{k}: new range waivers")
+            for k, bv in b.items():
+                if k in ("measured",):
+                    continue
+                if k not in h:
+                    errs.append(f"{what}{path}/{k}: removed (relaxation)")
+                    continue
+                walk(bv, h[k], f"{path}/{k}")
+        elif (b is None or isinstance(b, (int, float))) \
+                and not isinstance(b, bool) and "max" in path.rsplit("/", 1)[-1]:
+            if b is None:
+                pass                    # an ungated limit may become gated
+            elif not (isinstance(h, (int, float)) and h <= b):
+                errs.append(f"{what}{path}: {b!r} -> {h!r} (raised)")
+        elif isinstance(b, list) and path.endswith("/artifacts"):
+            lost = sorted(set(b) - set(h if isinstance(h, list) else []))
+            if lost:
+                errs.append(f"{what}{path}: artifacts no longer required {lost}")
+        elif isinstance(b, list) and path.endswith("/range_waivers"):
+            extra = sorted(set(h if isinstance(h, list) else ["?"]) - set(b))
+            if extra:
+                errs.append(f"{what}{path}: new range waivers {extra}")
+        elif path.endswith("/energy_diagnostic"):
+            rank = {"none": 0, "proxy": 1, "exact": 2}
+            if rank.get(h, -1) < rank.get(b, 0):
+                errs.append(f"{what}{path}: {b!r} -> {h!r} (weaker)")
+        elif isinstance(b, str) and path.rsplit("/", 1)[-1] in (
+                "kind", "mode", "note_prefix", "resolution") and h != b:
+            errs.append(f"{what}{path}: {b!r} -> {h!r} (changed contract)")
+    walk(base, head, "")
+    return errs

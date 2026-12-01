@@ -1,0 +1,212 @@
+"""Tier 1 (b, c): every conservation probe runs in fp64, steps the solver
+the registry says, and stays within its committed budget (max drift over
+the run); the budget table obeys the policy; planted failures are caught."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+from pathlib import Path
+
+import jax
+import pytest
+
+from scripts.matrix.conservation_probes import PROBES, ProbeResult, run_probe
+from tests.dycore_gate.checks import CEILING, check_budget_table, check_probe_result
+from tests.dycore_gate.registry import REGISTRY
+from tests.dycore_gate.test_budget_freeze import FROZEN_LEGACY
+
+BUDGETS = json.loads(
+    (Path(__file__).with_name("budgets.json")).read_text())["probes"]
+
+
+def test_budget_table_policy():
+    errs = check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES))
+    assert not errs, "\n".join(errs)
+
+
+@pytest.mark.parametrize("name", sorted(PROBES))
+def test_probe_within_budget(name):
+    assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    result = run_probe(name)
+    print(result)
+    errs = check_probe_result(result, BUDGETS.get(name), REGISTRY,
+                              FROZEN_LEGACY)
+    assert not errs, "\n".join(errs)
+
+
+# ---- planted failures -----------------------------------------------------
+
+def _ok(name="pe_latlon", **kw):
+    b = BUDGETS[name]
+    base = ProbeResult(
+        name=name,
+        solver="legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid."
+               "CGridLatLonPrimitiveEquationModel",
+        variant="36x72L8", mass_rel_max=0.5 * b["mass_rel_max"],
+        energy_rel_max=0.5 * b["energy_rel_max"], mass_rel_end=0.0,
+        energy_rel_end=0.0, n_steps=20, wall=1.0, x64=True,
+        energy_diagnostic=b["energy_diagnostic"])
+    return dataclasses.replace(base, **kw)
+
+
+def test_planted_baseline_result_passes():
+    assert check_probe_result(_ok(), BUDGETS["pe_latlon"], REGISTRY,
+                              FROZEN_LEGACY) == []
+
+
+@pytest.mark.parametrize("kw,expect", [
+    ({"mass_rel_max": 2.0 * BUDGETS["pe_latlon"]["mass_rel_max"]},
+     "max mass drift"),
+    ({"energy_rel_max": 2.0 * BUDGETS["pe_latlon"]["energy_rel_max"]},
+     "max energy drift"),
+    ({"energy_rel_max": math.nan}, "max energy drift nan"),
+    ({"solver": "legoesm.atmosphere.dynamics.gcm.other.SomeOtherCore"},
+     "registry says"),
+    ({"x64": False}, "fp64"),
+    ({"status": "ERROR", "notes": "boom"}, "probe status ERROR"),
+    ({"state_changed": False}, "no-op"),
+    ({"n_steps": 0}, "n_steps"),
+    ({"energy_diagnostic": "proxy"}, "energy diagnostic"),
+    # same registered class, different variant: loses its frozen legacy debt
+    ({"variant": "36x72L8 new-vertical-scheme"}, "legacy debt was frozen"),
+])
+def test_planted_probe_failures(kw, expect):
+    errs = check_probe_result(_ok(**kw), BUDGETS["pe_latlon"], REGISTRY,
+                              FROZEN_LEGACY)
+    assert any(expect in e for e in errs), errs
+
+
+def test_planted_wrong_duo_variant_fails():
+    r = _ok("pe_cubed_sphere",
+            solver="legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics."
+                   "FV3DuoDynamicsModel",
+            variant="hydrostatic=False km=32 eta=cam6_l32 C36")
+    errs = check_probe_result(r, BUDGETS["pe_cubed_sphere"], REGISTRY,
+                              FROZEN_LEGACY)
+    assert any("not the registered 'hydrostatic=True'" in e for e in errs)
+
+
+def test_planted_unbudgeted_probe_fails():
+    errs = check_probe_result(_ok(), None, REGISTRY)
+    assert any("no budget" in e for e in errs)
+
+
+def _table(**override):
+    t = {k: dict(v) for k, v in BUDGETS.items()}
+    t.update(override)
+    return t
+
+
+@pytest.mark.parametrize("override,expect", [
+    # a legacy limit raised above its frozen value
+    ({"pe_latlon": {**BUDGETS["pe_latlon"],
+                    "energy_rel_max": 10 * FROZEN_LEGACY["pe_latlon"][1]}},
+     "legacy limit raised"),
+    # a new core declared legacy
+    ({"new_core": {"kind": "legacy", "mass_rel_max": 1e-14,
+                   "energy_rel_max": 1e-10, "note": "x"}},
+     "new legacy entry"),
+    # a new core with a loose target
+    ({"new_core": {"kind": "target", "mass_rel_max": 1e-10,
+                   "energy_rel_max": 1e-9, "note": "x", "source_sink": "none",
+                   "energy_diagnostic": "exact"}},
+     "target mass budget above"),
+    ({"new_core": {"kind": "target", "mass_rel_max": 1e-13,
+                   "energy_rel_max": 5e-8, "note": "x", "source_sink": "none",
+                   "energy_diagnostic": "exact"}},
+     "target energy budget above"),
+    ({"new_core": {"kind": "target", "mass_rel_max": 1e-13,
+                   "energy_rel_max": 1e-9, "note": "x",
+                   "energy_diagnostic": "exact"}}, "source_sink"),
+    ({"new_core": {"kind": "target", "mass_rel_max": 1e-13,
+                   "energy_rel_max": 1e-9, "note": "x", "source_sink": None,
+                   "energy_diagnostic": "exact"}}, "source_sink"),
+    ({"new_core": {"kind": "target", "mass_rel_max": 1e-13,
+                   "energy_rel_max": 1e-9, "note": "x", "source_sink": "none",
+                   "energy_diagnostic": "proxy"}}, "exact energy diagnostic"),
+    ({"new_core": {"kind": "target", "mass_rel_max": 1e-13,
+                   "energy_rel_max": 2 * CEILING, "note": "x",
+                   "source_sink": "none"}}, "ceiling"),
+    ({"new_core": {"kind": "whatever", "mass_rel_max": 1e-13,
+                   "energy_rel_max": 1e-9, "note": "x"}}, "kind"),
+])
+def test_planted_budget_table_failures(override, expect):
+    probes = set(PROBES) | {"new_core"}
+    errs = check_budget_table(_table(**override), FROZEN_LEGACY, probes)
+    assert any(expect in e for e in errs), errs
+
+
+# ---- the integration loop itself (driven with a toy core) -----------------
+
+class _Toy:
+    """A toy 'core': the state is (a, k); step multiplies a by the schedule."""
+
+    def __init__(self, schedule):
+        self.schedule = list(schedule)
+
+    def step(self, state, dt):
+        import jax.numpy as jnp
+        f = self.schedule.pop(0)
+        return state * jnp.float64(f)
+
+
+def _toy_run(schedule, **kw):
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate, solver_id
+    core = _Toy(schedule)
+    return integrate("toy", solver=solver_id(core), variant="",
+                     state=jnp.ones(3, jnp.float64), step=core.step,
+                     diags=lambda s: (s.sum(), s.sum()),
+                     n_steps=len(schedule), dt=1.0, **kw)
+
+
+def test_integrate_tracks_the_max_not_the_end():
+    r = _toy_run([1.0 + 1e-6, 1.0 / (1.0 + 1e-6)])
+    assert r.mass_rel_max == pytest.approx(1e-6, rel=1e-6)
+    assert r.mass_rel_end < 1e-12
+
+
+def test_integrate_latches_a_transient_nan():
+    r = _toy_run([float("nan"), 1.0, 1.0])
+    assert math.isnan(r.mass_rel_max) and math.isnan(r.energy_rel_max)
+
+
+def test_integrate_flags_a_noop_step():
+    assert _toy_run([1.0, 1.0]).state_changed is False
+
+
+def test_integrate_rejects_a_step_of_another_solver():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+    core = _Toy([1.0])
+    with pytest.raises(RuntimeError, match="step is bound to"):
+        integrate("toy", solver="legoesm.x.Claimed", variant="",
+                  state=jnp.ones(3, jnp.float64), step=core.step,
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+
+
+def test_integrate_rejects_fp32_state():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate, solver_id
+    core = _Toy([1.0])
+    with pytest.raises(TypeError, match="non-fp64"):
+        integrate("toy", solver=solver_id(core), variant="",
+                  state=jnp.ones(3, jnp.float32), step=core.step,
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+
+
+def test_integrate_energy_components_cannot_cancel():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate, solver_id
+    core = _Toy([1.0 + 1e-6])
+    # heat gains what salt loses: a summed proxy would read 0
+    r = integrate("toy", solver=solver_id(core), variant="",
+                  state=jnp.ones(2, jnp.float64), step=core.step,
+                  diags=lambda s: (s.sum(), (s[0], 2.0 - s[1])),
+                  n_steps=1, dt=1.0)
+    assert r.energy_rel_max == pytest.approx(1e-6, rel=1e-6)

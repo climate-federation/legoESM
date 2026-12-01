@@ -1,414 +1,53 @@
-"""Conservation harness — exercise every (equation set × grid × dycore)
-combination for a short integration and print mass + energy drift.
+"""Conservation harness CLI -- run every dycore conservation probe for a short
+fp64 integration (fixers off) and print the MAX relative mass and energy drift
+over the run.
 
-Default run: ``JAX_ENABLE_X64=1 PYTHONPATH=. .venv/bin/python scripts/check_conservation_all.py``
+The probes live in ``scripts/matrix/conservation_probes.py`` (importable; the
+dycore acceptance gate ``tests/dycore_gate/`` runs them against committed
+budgets, see ``docs/dycore_acceptance.md``).
 
-Use ``--probe NAME`` to exercise just one cell.  Use ``--with-fixers`` to
-re-run with the on-by-default conservation fixers active (the harness
-otherwise disables them so that intrinsic dycore drift is measured).
+Run: ``JAX_ENABLE_X64=1 PYTHONPATH=. python scripts/matrix/check_conservation_all.py``
+(``--probe NAME`` for one probe, ``--json`` for machine-readable rows).
 """
 
 from __future__ import annotations
 
 import argparse
-import time
-import traceback
-
-import jax
-import jax.numpy as jnp
-
-from legoesm import constants
+import json
+import sys
 
 
-# ---------------------------------------------------------------------------
-# Common helpers
-# ---------------------------------------------------------------------------
-
-
-def _rel_drift(initial: float, final: float) -> float:
-    if abs(initial) < 1e-30:
-        return abs(final - initial)
-    return abs(final - initial) / abs(initial)
-
-
-def _row(name, mass_drift, energy_drift, wall, status, notes=""):
-    return dict(name=name, mass_drift=mass_drift, energy_drift=energy_drift,
-                wall=wall, status=status, notes=notes)
-
-
-# ---------------------------------------------------------------------------
-# Atmosphere shallow water
-# ---------------------------------------------------------------------------
-
-def probe_sw_spectral(n_steps=20, dt=600.0, with_fixers=False):
-    from legoesm.grids.gaussian import create_gaussian_grid
-    from legoesm.atmosphere.dynamics.gcm.spectral_sw import (
-        SpectralShallowWaterModel, SpectralSWConfig,
-        williamson_test2_spectral, spectral_to_grid,
-    )
-    grid = create_gaussian_grid(n_max=21)
-    state = williamson_test2_spectral(grid)
-    model = SpectralShallowWaterModel(grid, SpectralSWConfig())
-    area = grid.grid_area
-
-    def diags(st):
-        gp = spectral_to_grid(st, grid)
-        h = gp['h']; u = gp['u']; v = gp['v']
-        mass = float(jnp.sum(h * area))
-        E = float(jnp.sum(0.5 * (u**2 + v**2) * h * area)
-                  + 0.5 * constants.g * jnp.sum(h**2 * area))
-        return mass, E
-
-    m0, e0 = diags(state)
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    m1, e1 = diags(state)
-    return _row("sw_spectral_w2", _rel_drift(m0, m1), _rel_drift(e0, e1),
-                wall, "OK", f"T21, n_steps={n_steps}")
-
-
-def probe_sw_latlon(n_steps=20, dt=300.0, with_fixers=False):
-    from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
-        CGridLatLonShallowWaterModel, CGridLatLonShallowWaterConfig,
-        williamson_test2_cgrid,
-    )
-    grid = create_latlon_grid(n_lat=72, radius=constants.R_earth, omega=constants.Omega)
-    state = williamson_test2_cgrid(grid)
-    config = CGridLatLonShallowWaterConfig(fix_mass=with_fixers)
-    model = CGridLatLonShallowWaterModel(grid, config)
-    area = grid.area
-
-    def diags(st):
-        h = st.h; u = st.u; v = st.v
-        mass = float(jnp.sum(h * area))
-        u_h = 0.5 * (u[:, :-1] + u[:, 1:])
-        v_h = 0.5 * (v[:-1, :] + v[1:, :])
-        E = float(jnp.sum(0.5 * (u_h**2 + v_h**2) * h * area)
-                  + 0.5 * constants.g * jnp.sum(h**2 * area))
-        return mass, E
-
-    m0, e0 = diags(state)
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    m1, e1 = diags(state)
-    return _row("sw_latlon_w2", _rel_drift(m0, m1), _rel_drift(e0, e1),
-                wall, "OK", f"72x144, n_steps={n_steps}, fixers={with_fixers}")
-
-
-def probe_sw_cubed_sphere(n_steps=20, dt=300.0, with_fixers=False):
-    raise ValueError("fv3_duo replaces this retired cube atmosphere adapter; no duo equivalent is wired here.")
-
-
-def probe_sw_mpas(n_steps=20, dt=600.0, with_fixers=False):
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_mpas import (
-        MPASShallowWaterModel, MPASShallowWaterConfig,
-    )
-    from legoesm.core.operators_voronoi import kinetic_energy_cell
-    from tests.atmosphere.shallow_water.test_cases.williamson_mpas import (
-        williamson_test2_mpas,
-    )
-    mesh = create_voronoi_mesh(subdivision_level=4)
-    state = williamson_test2_mpas(mesh)
-    model = MPASShallowWaterModel(mesh, MPASShallowWaterConfig(
-        fix_mass=with_fixers, fix_energy=with_fixers))
-    area = mesh.areaCell
-
-    def diags(st):
-        h = st.h.data; u = st.u.data; h_s = st.h_s.data
-        mass = float(jnp.sum(h * area))
-        ke_cell = kinetic_energy_cell(u, mesh)
-        KE = jnp.sum(ke_cell * h * area)
-        PE = 0.5 * constants.g * jnp.sum((h + h_s)**2 * area)
-        return mass, float(KE + PE)
-
-    m0, e0 = diags(state)
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    m1, e1 = diags(state)
-    return _row("sw_mpas_w2", _rel_drift(m0, m1), _rel_drift(e0, e1),
-                wall, "OK", f"subdiv-4, fixers={with_fixers}")
-
-
-# ---------------------------------------------------------------------------
-# Atmosphere hydrostatic 3D PE
-# ---------------------------------------------------------------------------
-
-def probe_pe_spectral(n_steps=20, dt=600.0, with_fixers=False):
-    from legoesm.grids.gaussian import create_gaussian_grid
-    from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-        SpectralPrimitiveEquationModel, SpectralPEConfig,
-        isothermal_rest_state_spectral, spectral_pe_to_grid,
-    )
-    grid = create_gaussian_grid(n_max=21)
-    sigma = create_sigma_coordinate(8)
-    state = isothermal_rest_state_spectral(grid, sigma, perturbation_amplitude=0.1)
-    model = SpectralPrimitiveEquationModel(grid, sigma, SpectralPEConfig())
-    area = grid.grid_area
-    dsigma = sigma.dsigma
-
-    def diags(st):
-        gp = spectral_pe_to_grid(st, grid, sigma)
-        ps = gp['p_s']; u = gp['u']; v = gp['v']; T = gp['T']
-        mass = float(jnp.sum(ps * area) / constants.g)
-        dp = ps[..., None] * dsigma
-        KE = 0.5 * (u**2 + v**2)
-        IE = constants.c_vd * T
-        E = float(jnp.sum(jnp.sum((KE + IE) * dp / constants.g, axis=-1) * area))
-        return mass, E
-
-    m0, e0 = diags(state)
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    m1, e1 = diags(state)
-    return _row("pe_spectral_iso", _rel_drift(m0, m1), _rel_drift(e0, e1),
-                wall, "OK", f"T21/8L")
-
-
-def probe_pe_cubed_sphere(n_steps=20, dt=300.0, with_fixers=False):
-    raise ValueError("fv3_duo replaces this retired cube atmosphere adapter; no duo equivalent is wired here.")
-
-
-def probe_pe_latlon(n_steps=20, dt=30.0, with_fixers=False):
-    # Lat-lon C-grid PE is CFL-limited at poles where dx → 0;
-    # at 36×72 with the default polar filter dt=30 s is the stable bound.
-    from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-        CGridLatLonPrimitiveEquationModel,
-        CGridLatLonPrimitiveEquationConfig,
-    )
-    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
-
-    grid = create_latlon_grid(n_lat=36, radius=constants.R_earth, omega=constants.Omega)
-    sigma = create_sigma_coordinate(8)
-    state = held_suarez_init_latlon(grid, sigma, T_init=280.0)
-    config = CGridLatLonPrimitiveEquationConfig(fix_mass=with_fixers)
-    model = CGridLatLonPrimitiveEquationModel(grid, sigma, config)
-    area = grid.area
-    dsigma = sigma.dsigma
-
-    def diags(st):
-        ps = st.p_s.data; u = st.u.data; v = st.v.data; T = st.T.data
-        mass = float(jnp.sum(ps * area) / constants.g)
-        dp = ps[..., None] * dsigma
-        u_h = 0.5 * (u[:, :-1] + u[:, 1:]) if u.shape[1] == ps.shape[1] + 1 else u
-        v_h = 0.5 * (v[:-1, :] + v[1:, :]) if v.shape[0] == ps.shape[0] + 1 else v
-        KE = 0.5 * (u_h**2 + v_h**2)
-        IE = constants.c_vd * T
-        E = float(jnp.sum(jnp.sum((KE + IE) * dp / constants.g, axis=-1) * area))
-        return mass, E
-
-    m0, e0 = diags(state)
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    m1, e1 = diags(state)
-    return _row("pe_latlon_hs", _rel_drift(m0, m1), _rel_drift(e0, e1),
-                wall, "OK", f"36x72/8L, fixers={with_fixers}")
-
-
-def probe_pe_mpas(n_steps=20, dt=300.0, with_fixers=False):
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
-        MPASPrimitiveEquationModel, MPASPrimitiveEquationConfig,
-    )
-    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
-    mesh = create_voronoi_mesh(subdivision_level=4)
-    sigma = create_sigma_coordinate(8)
-    state = held_suarez_init_mpas(mesh, sigma, T_init=280.0)
-    model = MPASPrimitiveEquationModel(
-        mesh, sigma, MPASPrimitiveEquationConfig(fix_mass=with_fixers))
-    area = mesh.areaCell
-    dsigma = sigma.dsigma
-
-    def diags(st):
-        ps = st.p_s.data; T = st.T.data
-        mass = float(jnp.sum(ps * area) / constants.g)
-        dp = ps[..., None] * dsigma
-        IE = constants.c_vd * T
-        E = float(jnp.sum(jnp.sum(IE * dp / constants.g, axis=-1) * area))
-        return mass, E
-
-    m0, e0 = diags(state)
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    m1, e1 = diags(state)
-    return _row("pe_mpas_hs", _rel_drift(m0, m1), _rel_drift(e0, e1),
-                wall, "OK", f"subdiv-4/8L, fixers={with_fixers}")
-
-
-# ---------------------------------------------------------------------------
-# Atmosphere non-hydrostatic
-# ---------------------------------------------------------------------------
-
-def probe_nh_cubed_sphere(n_steps=10, dt=10.0, with_fixers=False):
-    raise ValueError("fv3_duo replaces this retired cube atmosphere adapter; no duo equivalent is wired here.")
-
-
-# ---------------------------------------------------------------------------
-# Ocean 3D
-# ---------------------------------------------------------------------------
-
-def _ocean_diags_cell(state, mesh, z, area, mask_attr):
-    from legoesm.ocean.vertical import compute_layer_thickness
-    eta = state.eta.data; T = state.T.data; S = state.S.data
-    mask = getattr(state, mask_attr).data
-    H_bathy = state.H_bathy.data
-    h_k = compute_layer_thickness(eta, H_bathy, z, min_water_column_m=1.0)
-    if mask.ndim == 1:
-        m_col = mask[:, None]; a_col = area[:, None]
-    else:
-        m_col = mask[..., None]; a_col = area[..., None]
-    # Total volume (well-defined nonzero baseline) instead of eta-only,
-    # so a rest-state divisor doesn't hit the zero-baseline branch in
-    # ``_rel_drift`` and report misleading absolute m^3 numbers.
-    vol = float(jnp.sum(h_k * m_col * a_col))
-    heat = float(jnp.sum(T * h_k * m_col * a_col))
-    salt = float(jnp.sum(S * h_k * m_col * a_col))
-    return vol, heat + salt
-
-
-def probe_ocean_cubed_sphere(n_steps=20, dt=600.0, with_fixers=False):
-    from legoesm.grids.cubed_sphere import create_cubed_sphere
-    from legoesm.ocean.vertical import create_ocean_z_star
-    from legoesm.ocean.init import rest_state_ocean
-    from legoesm.ocean.dynamics.ocean_model import OceanModel
-    from legoesm.ocean.state import OceanConfig
-
-    grid = create_cubed_sphere(12)
-    z = create_ocean_z_star(8, H_max=4000.0)
-    state = rest_state_ocean(grid, z)
-    config = OceanConfig(use_conservation_fixer=with_fixers)
-    model = OceanModel(grid, z, config)
-    area = grid.area
-
-    v0, hs0 = _ocean_diags_cell(state, grid, z, area, "land_mask")
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    v1, hs1 = _ocean_diags_cell(state, grid, z, area, "land_mask")
-    return _row("ocean_cubed_sphere_rest", _rel_drift(v0, v1),
-                _rel_drift(hs0, hs1), wall, "OK",
-                f"C12/8L, fixers={with_fixers}; mass=vol, energy=heat+salt")
-
-
-def probe_ocean_latlon(n_steps=20, dt=600.0, with_fixers=False):
-    from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.ocean.vertical import create_ocean_z_star
-    from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
-    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
-        LatLonCGridOceanModel,
-    )
-    from legoesm.ocean.state import LatLonCGridOceanConfig
-
-    grid = create_latlon_grid(n_lat=36, radius=constants.R_earth, omega=constants.Omega)
-    z = create_ocean_z_star(8, H_max=4000.0)
-    state = rest_state_latlon_cgrid_ocean(grid, z)
-    config = LatLonCGridOceanConfig.from_flat(use_conservation_fixer=with_fixers)
-    model = LatLonCGridOceanModel(grid, z, config)
-    area = grid.area
-
-    v0, hs0 = _ocean_diags_cell(state, grid, z, area, "land_mask")
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    v1, hs1 = _ocean_diags_cell(state, grid, z, area, "land_mask")
-    return _row("ocean_latlon_rest", _rel_drift(v0, v1),
-                _rel_drift(hs0, hs1), wall, "OK",
-                f"36x72/8L, fixers={with_fixers}")
-
-
-def probe_ocean_mpas(n_steps=20, dt=600.0, with_fixers=False):
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    from legoesm.ocean.vertical import create_ocean_z_star
-    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
-    from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
-    from legoesm.ocean.mpas_config import MPASOceanConfig
-
-    mesh = create_voronoi_mesh(subdivision_level=3)
-    z = create_ocean_z_star(8, H_max=4000.0)
-    state = rest_state_mpas_ocean(mesh, z)
-    config = MPASOceanConfig(use_conservation_fixer=with_fixers)
-    model = MPASOceanModel(mesh, z, config)
-    area = mesh.areaCell
-
-    v0, hs0 = _ocean_diags_cell(state, mesh, z, area, "land_mask")
-    t0 = time.time()
-    for _ in range(n_steps):
-        state = model.step(state, dt)
-    jax.block_until_ready(jax.tree.leaves(state))
-    wall = time.time() - t0
-    v1, hs1 = _ocean_diags_cell(state, mesh, z, area, "land_mask")
-    return _row("ocean_mpas_rest", _rel_drift(v0, v1),
-                _rel_drift(hs0, hs1), wall, "OK",
-                f"subdiv-3/8L, fixers={with_fixers}")
-
-
-# ---------------------------------------------------------------------------
-# Driver
-# ---------------------------------------------------------------------------
-
-PROBES = [
-    ("sw_spectral", probe_sw_spectral),
-    ("sw_latlon", probe_sw_latlon),
-    ("sw_cubed_sphere", probe_sw_cubed_sphere),
-    ("sw_mpas", probe_sw_mpas),
-    ("pe_spectral", probe_pe_spectral),
-    ("pe_cubed_sphere", probe_pe_cubed_sphere),
-    ("pe_latlon", probe_pe_latlon),
-    ("pe_mpas", probe_pe_mpas),
-    ("nh_cubed_sphere", probe_nh_cubed_sphere),
-    ("ocean_cubed_sphere", probe_ocean_cubed_sphere),
-    ("ocean_latlon", probe_ocean_latlon),
-    ("ocean_mpas", probe_ocean_mpas),
-]
-
-
-def main():
-    parser = argparse.ArgumentParser()
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--probe", default=None)
-    parser.add_argument("--with-fixers", action="store_true")
-    args = parser.parse_args()
-    print(f"{'name':28s}  {'mass_drift':>13s}  {'energy_drift':>13s}  "
-          f"{'wall_s':>7s}  status   notes")
-    print("-" * 110)
-    for name, fn in PROBES:
-        if args.probe is not None and args.probe != name:
-            continue
-        try:
-            row = fn(with_fixers=args.with_fixers)
-            print(f"{row['name']:28s}  {row['mass_drift']:13.3e}  "
-                  f"{row['energy_drift']:13.3e}  {row['wall']:7.2f}  "
-                  f"{row['status']:6s}   {row['notes']}")
-        except Exception as exc:
-            tb = traceback.format_exc().strip().splitlines()[-1]
-            print(f"{name:28s}  {'-':>13s}  {'-':>13s}  {'-':>7s}  ERROR    {tb[:140]}")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    from scripts.matrix.conservation_probes import PROBES, require_x64, run_probe
+    require_x64()
+    names = list(PROBES) if args.probe is None else [args.probe]
+    if args.probe is not None and args.probe not in PROBES:
+        raise SystemExit(f"unknown probe {args.probe!r}; known: {sorted(PROBES)}")
+    rows = []
+    if not args.json:
+        print(f"{'name':20s}  {'mass_max':>10s}  {'energy_max':>10s}  "
+              f"{'mass_end':>10s}  {'energy_end':>10s}  {'wall_s':>7s}  "
+              f"status  solver [variant]")
+        print("-" * 130)
+    for name in names:
+        r = run_probe(name)
+        rows.append(r.as_dict())
+        if not args.json:
+            print(f"{r.name:20s}  {r.mass_rel_max:10.3e}  {r.energy_rel_max:10.3e}  "
+                  f"{r.mass_rel_end:10.3e}  {r.energy_rel_end:10.3e}  "
+                  f"{r.wall:7.2f}  {r.status:6s}  {r.solver} [{r.variant}]"
+                  f" E:{r.energy_diagnostic}"
+                  + ("" if r.state_changed else " STATE-UNCHANGED")
+                  + (f"  {r.notes}" if r.status != "OK" else ""), flush=True)
+    if args.json:
+        json.dump(rows, sys.stdout, indent=1)
+        print()
+    return 0 if all(r["status"] == "OK" for r in rows) else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

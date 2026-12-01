@@ -1,0 +1,2186 @@
+{
+ "schema": 1,
+ "provenance": "fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts)",
+ "budget_rule": "legacy: max over the run of |X(t)-X(0)|/|X(0)| (abs mode |X(t)-X(0)| when |X(0)|<1e-10) of the matrix mass_proxy/energy_proxy, x1.25, rounded up to 2 significant digits, floored at 1e-12 (the CSV's 13-digit resolution); frozen legacy debt, may only decrease. Many energy_proxy rows are forced or dissipative cases (Held-Suarez, W5, modons, AMIP): there the budget freezes the run's energy change, it is not a conservation claim.",
+ "grids": {
+  "cubed_sphere": {
+   "cases": {
+    "shallow_water/williamson2/none": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.000866396596457896,
+       "max": 0.0011
+      }
+     }
+    },
+    "shallow_water/williamson5/none": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 1.7785501159769152e-13,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.32621223288976403,
+       "max": 0.41
+      }
+     }
+    },
+    "shallow_water/cosine_bell/none": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.05304264269606245,
+       "max": 0.067
+      }
+     }
+    },
+    "shallow_water/cosine_bell_a0/none": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.030992406991446307,
+       "max": 0.039
+      }
+     }
+    },
+    "shallow_water/williamson6/none": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.0132785273678451,
+       "max": 0.017
+      }
+     }
+    },
+    "shallow_water/colliding_modons/none": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.6758516788178651,
+       "max": 0.85
+      }
+     }
+    },
+    "hydrostatic/held_suarez/sigma": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 123,
+      "t_end_days": 29.82222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.10000183311309019,
+       "max": 0.13
+      }
+     }
+    },
+    "hydrostatic/baroclinic/sigma": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.3456319871791475e-07,
+       "max": 3e-07
+      }
+     }
+    },
+    "hydrostatic/held_suarez/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 123,
+      "t_end_days": 29.82222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.11849336297955852,
+       "max": 0.15
+      }
+     }
+    },
+    "hydrostatic/baroclinic/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.8961354264626374e-07,
+       "max": 3.7e-07
+      }
+     }
+    },
+    "hydrostatic/baroclinic_steady/sigma": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.3400189603136023e-07,
+       "max": 3e-07
+      }
+     }
+    },
+    "hydrostatic/dcmip_transport_11/sigma": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_12/sigma": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_13/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/amip/hybrid": {
+     "resolution": "C36",
+     "allowed_skip": {
+      "reason": "the closed FV3 duo lane has no radiation/surface physics adapter in the matrix (run_amip raises NotImplementedError on the cube; cube_duo_only_retirement.md)",
+      "note_prefix": "amip on cube: no fv3_duo matrix adapter (the closed duo lane has no radiation/surface physics; see cube_duo_only_retirem"
+     }
+    },
+    "hydrostatic/rotated_baroclinic/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 3.91714749889914e-07,
+       "max": 4.9e-07
+      }
+     }
+    },
+    "hydrostatic/rotated_steady/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 3.893519344905507e-07,
+       "max": 4.9e-07
+      }
+     }
+    },
+    "hydrostatic/rest_state_topo/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 5,
+      "t_end_days": 0.97777778,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.9315292651306585e-06,
+       "max": 2.5e-06
+      }
+     }
+    },
+    "hydrostatic/held_suarez_topo/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.011132024798671885,
+       "max": 0.014
+      }
+     }
+    },
+    "hydrostatic/gravity_wave_3_1/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 49,
+      "t_end_days": 0.04166667,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 6.901210526700971e-07,
+       "max": 8.7e-07
+      }
+     }
+    },
+    "hydrostatic/inertio_gravity_3_2/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 3,
+      "t_end_days": 0.48888889,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 3.941400626125474e-08,
+       "max": 5e-08
+      }
+     }
+    },
+    "hydrostatic/mountain_rossby_5_0/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.0372007563040342e-07,
+       "max": 1.3e-07
+      }
+     }
+    },
+    "hydrostatic/rossby_haurwitz_6_0/hybrid": {
+     "resolution": "C36",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.95555556,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.369029462870459e-06,
+       "max": 1.8e-06
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc1/height": {
+     "resolution": "C36",
+     "allowed_skip": {
+      "reason": "the matrix has no fv3_duo adapter for the nonhydrostatic DCMIP 2025 cases (run_nonhydrostatic raises NotImplementedError on the cube; docs/architecture/cube_duo_only_retirement.md); the duo NH arm is covered only by the tier-1 nh_cubed_sphere probe",
+      "note_prefix": "dcmip_tc1 on cube: no fv3_duo matrix adapter for the nonhydrostatic DCMIP cases (see cube_duo_only_retirement.md)"
+     }
+    },
+    "nonhydrostatic/dcmip_tc2/height": {
+     "resolution": "C36",
+     "allowed_skip": {
+      "reason": "the matrix has no fv3_duo adapter for the nonhydrostatic DCMIP 2025 cases (run_nonhydrostatic raises NotImplementedError on the cube; docs/architecture/cube_duo_only_retirement.md); the duo NH arm is covered only by the tier-1 nh_cubed_sphere probe",
+      "note_prefix": "dcmip_tc2 on cube: no fv3_duo matrix adapter for the nonhydrostatic DCMIP cases (see cube_duo_only_retirement.md)"
+     }
+    },
+    "nonhydrostatic/dcmip_tc3/height": {
+     "resolution": "C36",
+     "allowed_skip": {
+      "reason": "the matrix has no fv3_duo adapter for the nonhydrostatic DCMIP 2025 cases (run_nonhydrostatic raises NotImplementedError on the cube; docs/architecture/cube_duo_only_retirement.md); the duo NH arm is covered only by the tier-1 nh_cubed_sphere probe",
+      "note_prefix": "dcmip_tc3 on cube: no fv3_duo matrix adapter for the nonhydrostatic DCMIP cases (see cube_duo_only_retirement.md)"
+     }
+    }
+   },
+   "source": "mx_m2/cubed_sphere"
+  },
+  "latlon": {
+   "cases": {
+    "shallow_water/williamson2/none": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.99852626,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.6309929848874396e-06,
+       "max": 3.3e-06
+      }
+     }
+    },
+    "shallow_water/williamson5/none": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.99852626,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.3161766075527534,
+       "max": 0.4
+      }
+     }
+    },
+    "shallow_water/cosine_bell/none": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.98894145,
+      "mass": {
+       "mode": "rel",
+       "measured": 3.0956185537529853e-08,
+       "max": 3.9e-08
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.028586705283079536,
+       "max": 0.036
+      }
+     }
+    },
+    "shallow_water/cosine_bell_a0/none": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.98894145,
+      "mass": {
+       "mode": "rel",
+       "measured": 3.608000061467506e-08,
+       "max": 4.6e-08
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.022815032146738485,
+       "max": 0.029
+      }
+     }
+    },
+    "shallow_water/williamson6/none": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.99852626,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.007230506657021704,
+       "max": 0.0091
+      }
+     }
+    },
+    "shallow_water/colliding_modons/none": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.99968954,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.5872489089153454,
+       "max": 0.74
+      }
+     }
+    },
+    "hydrostatic/held_suarez/sigma": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.10046552389903403,
+       "max": 0.13
+      }
+     }
+    },
+    "hydrostatic/baroclinic/sigma": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.3365505255668843e-10,
+       "max": 3e-10
+      }
+     }
+    },
+    "hydrostatic/held_suarez/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.11895653341083211,
+       "max": 0.15
+      }
+     }
+    },
+    "hydrostatic/baroclinic/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 3.61875203642751e-11,
+       "max": 4.6e-11
+      }
+     }
+    },
+    "hydrostatic/baroclinic_steady/sigma": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.7852923621887206e-10,
+       "max": 3.5e-10
+      }
+     }
+    },
+    "hydrostatic/dcmip_transport_11/sigma": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_12/sigma": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_13/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/amip/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 31,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.08305640098747258,
+       "max": 0.11
+      }
+     }
+    },
+    "hydrostatic/rotated_baroclinic/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.99996795,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      }
+     }
+    },
+    "hydrostatic/rotated_steady/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 1.99996795,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      }
+     }
+    },
+    "hydrostatic/rest_state_topo/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 5,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 7.840044308680951e-13,
+       "max": 1e-12
+      }
+     }
+    },
+    "hydrostatic/held_suarez_topo/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.011424670166515136,
+       "max": 0.015
+      }
+     }
+    },
+    "hydrostatic/gravity_wave_3_1/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 91,
+      "t_end_days": 0.04166667,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 4.839776832397333e-10,
+       "max": 6.1e-10
+      }
+     }
+    },
+    "hydrostatic/inertio_gravity_3_2/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 3,
+      "t_end_days": 0.5,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.2784559216821268e-10,
+       "max": 1.6e-10
+      }
+     }
+    },
+    "hydrostatic/mountain_rossby_5_0/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.3016059604160775e-10,
+       "max": 1.7e-10
+      }
+     }
+    },
+    "hydrostatic/rossby_haurwitz_6_0/hybrid": {
+     "resolution": "72x144",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.2726890482929787e-11,
+       "max": 2.9e-11
+      }
+     }
+    }
+   },
+   "source": "mx_m4/latlon"
+  },
+  "icosahedral": {
+   "cases": {
+    "shallow_water/williamson2/none": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.0004434775115565082,
+       "max": 0.00056
+      }
+     }
+    },
+    "shallow_water/williamson5/none": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.28117249989023846,
+       "max": 0.36
+      }
+     }
+    },
+    "shallow_water/cosine_bell/none": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 1.0042132302552265e-06,
+       "max": 1.3e-06
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.0159517211914,
+       "max": 0.02
+      }
+     }
+    },
+    "shallow_water/cosine_bell_a0/none": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 6.394455384477993e-07,
+       "max": 8e-07
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.012574401855500014,
+       "max": 0.016
+      }
+     }
+    },
+    "shallow_water/williamson6/none": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.007343468364245242,
+       "max": 0.0092
+      }
+     }
+    },
+    "shallow_water/colliding_modons/none": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.5920889140268277,
+       "max": 0.75
+      }
+     }
+    },
+    "hydrostatic/held_suarez/sigma": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.10047784960449718,
+       "max": 0.13
+      }
+     }
+    },
+    "hydrostatic/baroclinic/sigma": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 5.112211808664064e-08,
+       "max": 6.4e-08
+      }
+     }
+    },
+    "hydrostatic/held_suarez/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.11897280891938443,
+       "max": 0.15
+      }
+     }
+    },
+    "hydrostatic/baroclinic/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.1594762990701726e-07,
+       "max": 1.5e-07
+      }
+     }
+    },
+    "hydrostatic/baroclinic_steady/sigma": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.0217980265327575e-08,
+       "max": 2.6e-08
+      }
+     }
+    },
+    "hydrostatic/dcmip_transport_11/sigma": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_12/sigma": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_13/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/amip/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 31,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 3.7738790249010035e-08,
+       "max": 4.8e-08
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.08309802606529171,
+       "max": 0.11
+      }
+     }
+    },
+    "hydrostatic/rotated_baroclinic/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.1556032044598072e-07,
+       "max": 1.5e-07
+      }
+     }
+    },
+    "hydrostatic/rotated_steady/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 6.974965367440619e-08,
+       "max": 8.8e-08
+      }
+     }
+    },
+    "hydrostatic/rest_state_topo/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 5,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 8.433398585865214e-09,
+       "max": 1.1e-08
+      }
+     }
+    },
+    "hydrostatic/held_suarez_topo/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.011419084153685645,
+       "max": 0.015
+      }
+     }
+    },
+    "hydrostatic/gravity_wave_3_1/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 91,
+      "t_end_days": 0.04166667,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 9.448649913865037e-10,
+       "max": 1.2e-09
+      }
+     }
+    },
+    "hydrostatic/inertio_gravity_3_2/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 3,
+      "t_end_days": 0.5,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.7953439523849747e-09,
+       "max": 3.5e-09
+      }
+     }
+    },
+    "hydrostatic/mountain_rossby_5_0/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.1898348010543454e-08,
+       "max": 1.5e-08
+      }
+     }
+    },
+    "hydrostatic/rossby_haurwitz_6_0/hybrid": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 9.256011316548406e-09,
+       "max": 1.2e-08
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc1/height": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.01991506,
+      "mass": {
+       "mode": "abs",
+       "measured": 3.933441955481e-10,
+       "max": 5e-10
+      },
+      "energy": {
+       "mode": "abs",
+       "measured": 3.360089999237e-05,
+       "max": 4.3e-05
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc2/height": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 26,
+      "t_end_days": 0.00347222,
+      "mass": {
+       "mode": "abs",
+       "measured": 3.866290001559e-06,
+       "max": 4.9e-06
+      },
+      "energy": {
+       "mode": "abs",
+       "measured": 0.002403186491482,
+       "max": 0.0031
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc3/height": {
+     "resolution": "ico5",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.00277778,
+      "mass": {
+       "mode": "rel",
+       "measured": 1.0692024274225855e-12,
+       "max": 1.4e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.2040800965379916,
+       "max": 1.6
+      }
+     }
+    }
+   },
+   "source": "mx_m2/icosahedral"
+  },
+  "spectral": {
+   "cases": {
+    "shallow_water/williamson2/none": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 4.74304709074002e-07,
+       "max": 6e-07
+      }
+     }
+    },
+    "shallow_water/williamson5/none": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.2871225513360588,
+       "max": 0.36
+      }
+     }
+    },
+    "shallow_water/cosine_bell/none": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.09186873904533761,
+       "max": 0.12
+      }
+     }
+    },
+    "shallow_water/cosine_bell_a0/none": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 25,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.12839610614393257,
+       "max": 0.17
+      }
+     }
+    },
+    "shallow_water/williamson6/none": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97222222,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.015285520609330638,
+       "max": 0.02
+      }
+     }
+    },
+    "shallow_water/colliding_modons/none": {
+     "resolution": "T63",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.97183555,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.5498595717355975,
+       "max": 0.69
+      }
+     }
+    },
+    "hydrostatic/held_suarez/sigma": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.10047885140272246,
+       "max": 0.13
+      }
+     }
+    },
+    "hydrostatic/baroclinic/sigma": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 7.59760188166085e-10,
+       "max": 9.5e-10
+      }
+     }
+    },
+    "hydrostatic/held_suarez/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.11898137900435589,
+       "max": 0.15
+      }
+     }
+    },
+    "hydrostatic/baroclinic/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.5492722589555124e-09,
+       "max": 3.2e-09
+      }
+     }
+    },
+    "hydrostatic/baroclinic_steady/sigma": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 7.30360143186765e-10,
+       "max": 9.2e-10
+      }
+     }
+    },
+    "hydrostatic/dcmip_transport_11/sigma": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_12/sigma": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/dcmip_transport_13/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv"
+     ]
+    },
+    "hydrostatic/amip/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 31,
+      "t_end_days": 30.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.08318837458558966,
+       "max": 0.11
+      }
+     }
+    },
+    "hydrostatic/rotated_baroclinic/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.546962590209782e-09,
+       "max": 3.2e-09
+      }
+     }
+    },
+    "hydrostatic/rotated_steady/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.506155549265627e-09,
+       "max": 3.2e-09
+      }
+     }
+    },
+    "hydrostatic/rest_state_topo/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 5,
+      "t_end_days": 1.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 6.408812653298507e-09,
+       "max": 8.1e-09
+      }
+     }
+    },
+    "hydrostatic/held_suarez_topo/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.011452552221844497,
+       "max": 0.015
+      }
+     }
+    },
+    "hydrostatic/gravity_wave_3_1/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 151,
+      "t_end_days": 0.04166667,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 9.87399123235727e-11,
+       "max": 1.3e-10
+      }
+     }
+    },
+    "hydrostatic/inertio_gravity_3_2/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 3,
+      "t_end_days": 0.5,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 7.785797717994097e-10,
+       "max": 9.8e-10
+      }
+     }
+    },
+    "hydrostatic/mountain_rossby_5_0/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 4.653685190107519e-08,
+       "max": 5.9e-08
+      }
+     }
+    },
+    "hydrostatic/rossby_haurwitz_6_0/hybrid": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "range_waivers": [
+      "snapshots_latlon.npz:T_3d",
+      "snapshots_native.npz:T_3d"
+     ],
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "mass": {
+       "mode": "rel",
+       "measured": 0.0,
+       "max": 1e-12
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 2.26717952926416e-08,
+       "max": 2.9e-08
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc1/height": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.02083333,
+      "mass": {
+       "mode": "abs",
+       "measured": 3.131240474352e-12,
+       "max": 4e-12
+      },
+      "energy": {
+       "mode": "abs",
+       "measured": 4.04029649451e-05,
+       "max": 5.1e-05
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc2/height": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 26,
+      "t_end_days": 0.00347222,
+      "mass": {
+       "mode": "abs",
+       "measured": 3.859332457249e-06,
+       "max": 4.9e-06
+      },
+      "energy": {
+       "mode": "abs",
+       "measured": 0.002337377444827,
+       "max": 0.003
+      }
+     }
+    },
+    "nonhydrostatic/dcmip_tc3/height": {
+     "resolution": "T21",
+     "artifacts": [
+      "snapshots_latlon.npz",
+      "snapshots_native.npz",
+      "mean_timeseries.csv",
+      "conservation_timeseries.csv"
+     ],
+     "conservation": {
+      "n_samples_baseline": 21,
+      "t_end_days": 0.00277778,
+      "mass": {
+       "mode": "rel",
+       "measured": 9.38502451995131e-12,
+       "max": 1.2e-11
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.0357817313176294,
+       "max": 1.3
+      }
+     }
+    }
+   },
+   "source": "mx_m2/spectral"
+  }
+ }
+}
