@@ -4746,6 +4746,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
     on Morrison and silent on every other scheme.  Shared by the FV
     (``_resolve_microphysics``) and MPAS (``model_driver``) lanes.
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     import math
 
     from legoesm.driver.config import ExperimentConfig as _ExpCfg
@@ -5200,6 +5202,8 @@ def turbulence_config_for(config):
     (``apply_surface_flux_config``) so every backend gets the same surface
     layer (#870).
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 
     override = getattr(config, "turbulence_override", None)
@@ -5530,6 +5534,8 @@ def gwd_config_for(config):
     is applied per-leaf independently of which names appear in the string.
     Static Python floats — trace-time constants, no retrace.
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
     )
@@ -5732,6 +5738,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
     -------
     PhysicsPipeline
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     # Build grid-agnostic column adapter
     adapter = make_adapter(grid)
 

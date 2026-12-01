@@ -16,7 +16,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, get_type_hints
 
 from legoesm import constants
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
@@ -2584,6 +2584,8 @@ class ExperimentConfig(NamedTuple):
         """
         g = self.grid
         d = self.dycore
+        # First, so no later check reads a bool as 1.0/0.0 (#2708).
+        refuse_bool_floats(self)
         errors: list[str] = []
         from legoesm.driver.orbit import validate_orbit_fields
         try:
@@ -6474,6 +6476,27 @@ class ExperimentConfig(NamedTuple):
         return AMIPExperimentConfig(**{
             k: v for k, v in _amip_kwargs.items()
             if k in AMIPExperimentConfig._fields})
+
+
+# Fields annotated ``float`` / ``float | None`` (resolved hints: under Python
+# 3.14 the raw ``__annotations__`` are ForwardRefs, not strings).
+FLOAT_FIELDS = tuple(
+    f for f, h in get_type_hints(ExperimentConfig).items()
+    if h is float or h == (float | None))
+
+
+def refuse_bool_floats(config) -> None:
+    """Raise if a float-annotated ExperimentConfig field holds a bool.
+
+    bool is an int, so ``float(True) == 1.0``: a YAML true/false on a float
+    field would otherwise reach the physics as 1.0/0.0 (#2708).  Called by
+    ``validate_strict`` and by the physics-pipeline resolvers that read these
+    fields with ``float()`` (for callers that skip ``validate_strict``).
+    """
+    bad = [f for f in FLOAT_FIELDS
+           if isinstance(getattr(config, f, None), bool)]
+    if bad:
+        raise ValueError(f"{bad} must be numbers, not booleans.")
 
 
 # ======================================================================
