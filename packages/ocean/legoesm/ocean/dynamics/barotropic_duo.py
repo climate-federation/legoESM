@@ -315,6 +315,23 @@ def _depth_mean(state, grid, z_coord, config, core):
     return U, V, ue, vn, ca, sa, wet
 
 
+def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
+                         beta=0.0, beta_d=0.0, pg_prev=None, boundary=None):
+    """``full_acoustic_step_sixface`` under ``jax.checkpoint``: the forward
+    values are the step's own; reverse mode stores only each substep's
+    inputs and recomputes the rest, so a gradient through the 30-60
+    acoustic substeps of an ocean step fits in memory.  The static
+    (Python-branching) arguments are bound outside the checkpoint."""
+    from legoesm.core.fv3_duo_stepper import full_acoustic_step_sixface
+
+    def f(st, pg, bnd, dt_):
+        return full_acoustic_step_sixface(
+            ctx, st, dt_, d_ext=d_ext, sw_cfg=sw_cfg,
+            entry_ascalar=entry_ascalar, beta=beta, beta_d=beta_d,
+            pg_prev=pg, boundary=bnd)
+    return jax.checkpoint(f)(states, pg_prev, boundary, dt)
+
+
 def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
                                config, core: DuoBarotropicCore):
     """One ocean step's barotropic mode: ``n_substeps`` FV3 duo acoustic
@@ -326,8 +343,7 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     velocity's depth mean replaced by the duo's ``c2l(D1)`` (baroclinic
     shear kept).
     """
-    from legoesm.core.fv3_duo_stepper import (
-        advance_duo_outer_step, full_acoustic_step_sixface)
+    from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
 
     f64 = jnp.float64
     g = jnp.asarray(config.g, f64)
@@ -364,7 +380,7 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
 
     out = advance_duo_outer_step(
         core.ctx, states, dt, int(n_substeps), d_ext=core.d_ext,
-        sw_cfg=core.sw_cfg, step_fn=full_acoustic_step_sixface,
+        sw_cfg=core.sw_cfg, step_fn=_rematerialised_step,
         beta=core.beta, boundary=bnd, fori=True)
 
     ue1, vn1 = core.to_geo(out["u"], out["v"])

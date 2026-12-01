@@ -959,7 +959,13 @@ def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     # Double-where safe denominators: jnp.where evaluates both branches, and a
     # discarded room/eps with eps=1e-30 can overflow the reverse pass in fp32
     # (y**-2 -> inf, 0*inf = NaN).  Selected-branch values are unchanged.
-    eps = 1.0e-30
+    # The threshold is also floored at sqrt(tiny) of the working dtype: JAX's
+    # div JVP forms ad**-2, which overflows fp32 for |ad| < ~1.1e-19 (e.g.
+    # round-off winds of a resting ocean, |ad| ~ 1e-20) and turns the
+    # discarded minimum branch into 0*inf = NaN.  fp64 keeps 1e-30 (forward
+    # bit-identical); fp32 cells with |ad| below the floor take alpha = 1,
+    # an overshoot bounded by that |ad|.  (codex A / author A)
+    eps = max(1.0e-30, float(jnp.finfo(ad.dtype).tiny) ** 0.5)
     safe_ad_pos = jnp.where(ad > eps, ad, 1.0)
     safe_ad_neg = jnp.where(ad < -eps, ad, -1.0)
     alpha = jnp.where(

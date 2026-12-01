@@ -71,3 +71,21 @@ def test_ad_matches_central_difference_wrt_velocity(case):
     fd = float((loss(u + h * du) - loss(u - h * du)) / (2 * h))
     assert abs(ad - fd) <= 1e-6 * max(abs(fd), 1e-30), (ad, fd)
 
+
+
+def test_fp32_reverse_pass_finite_at_roundoff_winds(case):
+    """fp32 state with round-off winds (|u| ~ 1e-15 m/s, what a resting
+    ocean's barotropic solver leaves) puts the anti-diffusive tendency at
+    |ad| ~ 1e-20: above a 1e-30 threshold, so ``room / ad`` is formed, but
+    its reverse pass ``-g * room * ad**-2`` overflows fp32 to inf and the
+    discarded branch turns it into NaN.  The gradient must stay finite."""
+    cdgrid, q, u, v, _, w = case
+    q32, w32 = q.astype(jnp.float32), w.astype(jnp.float32)
+    u32 = (1e-15 * u / 10.0).astype(jnp.float32)
+    v32 = (1e-15 * v / 10.0).astype(jnp.float32)
+
+    def loss(q_, u_):
+        return jnp.sum(w32 * cgrid_tracer_advection_fct(q_, u_, v32, cdgrid))
+
+    gq, gu = jax.jit(jax.grad(loss, argnums=(0, 1)))(q32, u32)
+    assert bool(jnp.all(jnp.isfinite(gq))) and bool(jnp.all(jnp.isfinite(gu)))
