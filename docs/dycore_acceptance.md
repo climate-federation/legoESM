@@ -5,7 +5,7 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
 
 | tier | what | where | when |
 |---|---|---|---|
-| 1 | registry exhaustiveness, fp64 conservation probes vs budgets, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
+| 1 | registry exhaustiveness, fp64 conservation probes vs budgets, STRICT moist-buoyancy probes, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
 | 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only docs prose/images changed |
 | 3 | protection | `.github/CODEOWNERS` | always |
 
@@ -210,6 +210,123 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   digest must match the reviewed `FROZEN_FACTORY_CONFIGS`, so a factory
   change that selects another scheme under the same class is a gate change.
 
+### STRICT moist-buoyancy rule
+
+User rule (2026-12-01): *"We should have virtual temperature or water in
+buoyancy as strict rules."* Every GATED atmosphere core with thermodynamics
+must let moisture enter its dynamics: virtual or density temperature (or a
+moist theta_m / moist EOS) in the pressure gradient, buoyancy, geopotential
+or EOS, plus condensate loading. A core on which moisture is passive fails
+tier 1.
+
+- **Scope** (`registry.py`). Every GATED entry either lists, per
+  conservation-probe variant, its moist probes (`moist`) or carries a
+  `moist_exempt` category from `MOIST_SCOPE_EXEMPT`: `no_thermodynamics`
+  (shallow-water cores, probed only as `sw_*`) or `ocean` (keys under
+  `legoesm.ocean`). The exemptions are frozen (`FROZEN_MOIST_EXEMPT`). A
+  new in-scope core without a passing moist probe fails
+  `test_moist_buoyancy.py`.
+- **Probes** (`scripts/matrix/moist_buoyancy_probes.py`). Behavioural, not
+  a source grep. From a dry resting or balanced state that carries the
+  core's moisture slots at zero:
+  - legs: `vapour` (q_v); one `condensate:<species>` leg per production
+    condensate species (the bulk set q_c/q_r/q_i/q_s/q_g for the PE dicts
+    and the plane slots, the Kessler q_c/q_r for FV3 duo and the global NH
+    cores), so a skipped or mis-indexed species fails its leg; and `mixed`
+    (q_v plus every species at distinct weights 1:2:...:n), so a branch
+    that drops loading when vapour is present fails. Each leg puts a
+    localized, non-negative 2 g/kg anomaly into the moisture slots, all dry
+    prognostics bit-unchanged (checked), and takes ONE step; every step's
+    dry prognostics must be finite (else a hard probe error);
+  - one step from the dry-equivalent state (same pressure and total
+    density): the temperature-like prognostic raised by the
+    density-temperature increment `dT/T = (1/eps - 1) q_v - sum q_cond`.
+    The core's `convention` says how its prognostics read when moisture is
+    added: `hydrostatic` (T, total p_s fixed), `total_density` (theta,
+    total rho fixed), `dry_density` (theta, dry rho fixed: the dry
+    equivalent also gets the moist mass, MPAS-A theta_m form) or
+    `anelastic_buoyancy` (SAM buoyancy relative to the level mean: the dry
+    equivalent heats by the level-mean-removed increment at fixed
+    pressure);
+  - per directly excited response field (frozen per probe and leg,
+    `FROZEN_MOIST_FIELDS`) project the moist response on the
+    dry-equivalent one: `ratio` and `cos`. Pass: `0.9 <= ratio <= 1.1` and
+    `cos >= 0.98`. Passive moisture reads ratio 0, a sign error -1,
+    `R_v/R_d` in place of `R_v/R_d - 1` reads 2.65, a core loading only
+    cloud water 1/n;
+  - the dry-equivalent response must be resolvable: above round-off, and
+    scaling with the anomaly (half the anomaly: full residual within 50 %
+    of half the response; round-off reads about 2.2; measured at most
+    0.007, except FV3 NH w 0.27, a weak 4e-6 m/s response);
+  - `dry_bitwise`: the moist-capable step with zero moisture equals the
+    core's dry configuration (no moisture slots; moisture switch off where
+    the core has one) byte for byte, and finite, on every dry prognostic.
+  - The probe steps `type(model).step` and reports `solver_id(model)` and a
+    variant built from the stepped config (plus its digest), which must
+    match the registry entry.
+- **MOIST_PENDING** (`moist_pending.json`). Open violations, being fixed on
+  `work/moist-buoyancy`. Each entry names the failure classes it holds
+  open (its legs, `dry_bitwise`), a reason, and the failure signatures:
+  `held_ratio` per held leg (0.0 = passive: moisture leaves the gated
+  fields bit-unchanged; else `[ratio, cos]` per field, kept within 0.02,
+  so a perpendicular spurious response also fails) and, for a held
+  `dry_bitwise`, `held_dry` (max |diff| per field: no new field, no growth
+  beyond 10x).
+  - The list may only shrink: a frozen copy in the test, and a ratchet
+    against `DYCORE_GATE_BASE_REF` in CI.
+  - Pending probes still run, `xfail(strict=True)` only on the held
+    failures with their recorded signature. A fix makes the probe XPASS,
+    which fails until the entry is removed; a partly fixed core fails until
+    the fixed class is removed; a held leg whose response changes in any
+    other way (sign flip, half a fix) fails hard. A probe error, an
+    identity mismatch or a failure outside the entry is a hard failure.
+- **Measured 2026-12-01** (one step; ratio = moist response / predicted
+  density-temperature response, first gated field):
+
+  | probe | vapour | each condensate species | mixed | q=0 bitwise | status |
+  |---|---|---|---|---|---|
+  | `moist_pe_spectral` | 0 | 0 | 0 | yes | PENDING |
+  | `moist_pe_latlon` | 0 | 0 | 0 | yes | PENDING |
+  | `moist_pe_mpas` | 0 | 0 | 0 | yes | PENDING |
+  | `moist_pe_cubed_sphere` (FV3 duo, moist=True) | 0.99994 | 0 | -1.55 | yes | PENDING (condensate, mixed) |
+  | `moist_nh_cubed_sphere` (FV3 duo, moist=True) | 0.99994 | 0 | -1.55 (w -1.43) | no (6e-11 Pa) | PENDING (condensate, mixed, bitwise) |
+  | `moist_nh_spectral` | 0 | 0 | 0 | yes | PENDING |
+  | `moist_nh_mpas` | 0 | 0 | 0 | yes | PENDING |
+  | `moist_nh_plane` | 1.0034 | 1.0034 | 1.0034 | yes | PASS |
+  | `moist_nh_plane_spectral` | 1.0034 | 1.0034 | 1.0034 | yes | PASS |
+
+  Tier-1 cost: see the commit message (FV3 duo C12 dominates).
+- **Known gap**: the probe certifies the core's moist-capable
+  configuration as the probe builds it (plane: the production default
+  `moist_buoyancy=True`; FV3 duo: `moist=True`, which the driver selects
+  for Kessler; tracer layouts from the shared `CONDENSATE_TRACERS` /
+  `KESSLER_TRACER_SLOTS`). It does not build the moist arm through the
+  production driver route, so a driver that stops selecting it is not
+  caught here (codex round 2, HIGH, open).
+- **Votes** (author + codex, 2026-12-01; codex round-1 votes):
+  - pass band `0.9 <= ratio <= 1.1`, `cos >= 0.98`: author A, codex AGREE.
+  - 2 g/kg, `sin^2` level profile, 15-degree sphere bump: AGREE; plane
+    anomaly: codex asked for a non-negative bump with the buoyancy
+    centred by level (adopted; author agrees).
+  - condensate required for every in-scope core: AGREE; codex asked to
+    cover every production species and a mixed case (adopted).
+  - FV3 NH q=0 not bitwise held as pending `dry_bitwise`, byte equality
+    kept: AGREE.
+  - MPAS NH `dry_density` convention: AGREE.
+  - plane `anelastic_buoyancy`, compare w: AGREE with an exact isobaric
+    density adjustment (adopted).
+  - gated fields: codex asked for the directly excited fields per leg
+    (adopted: spectral PE divergence only; MPAS NH condensate w only).
+  - partial fix = hard fail, full fix = strict XPASS: AGREE.
+  - frozen copy + base ratchet (skip when the base ref is unset): AGREE.
+  - round 2 (codex findings adopted, author agrees): per-species condensate
+    legs and distinct mixed weights; failure signatures (ratio and cosine,
+    held dry mismatch, 10x growth bound); finiteness of every step;
+    linearity on the full residual. Linearity tolerance 0.5 (author; FV3
+    NH w measured 0.27): to vote in round 3.
+  - two scope categories, frozen, `sw_*`-only for `no_thermodynamics`:
+    AGREE.
+
 ## Tier 2
 
 `dycore_gate.py` runs the quick matrix through `_gate_matrix_shim.py`.
@@ -283,10 +400,16 @@ for them:
    the matrix grid.
 3. Add a `kind: "target"` budget to `budgets.json`, with
    `energy_diagnostic: "exact"` and a `source_sink` note.
-4. Atmosphere: wire the core into `run_atmosphere_test_matrix.py` for its
+4. Atmosphere core with thermodynamics (STRICT moist-buoyancy rule): add a
+   moist probe to `moist_buoyancy_probes.py` (vapour and condensate legs,
+   zero moisture bitwise the dry configuration) and list it under the
+   entry's `moist`, one per conservation-probe variant. It must pass; a new
+   core cannot enter `MOIST_PENDING`. A shallow-water or ocean core instead
+   carries `moist_exempt` (a frozen, code-owner-reviewed list).
+5. Atmosphere: wire the core into `run_atmosphere_test_matrix.py` for its
    grid. Run tier 2, then commit its cases and budgets to the manifest using
    `dycore_gate.build_grid_entry`.
-5. Open the PR. Code owners review every gate file.
+6. Open the PR. Code owners review every gate file.
 
 ## Run locally
 
@@ -394,6 +517,11 @@ diagnostics; see "Known debt"):
 
 ## Known debt (open)
 
+- STRICT moist-buoyancy rule: 7 of the 9 in-scope probes are
+  `MOIST_PENDING` (tracking branch `work/moist-buoyancy`). Moisture is
+  passive in the spectral, lat-lon and MPAS PE cores and in the spectral and
+  MPAS NH cores. FV3 duo has virtual temperature but no condensate loading,
+  and its NH arm with zero moisture is not bit-identical to the dry arm.
 - The retired cube shallow-water classes, measured as the cube-ocean
   barotropic core, with fixers off over 20 steps:
   - CDGrid loses 3.2e-7 of its mass;
