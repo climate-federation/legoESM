@@ -8044,8 +8044,14 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
         notes += f", mass_drift={drift:.2e}, energy_drift={e_drift:.2e}"
         ok, notes = _apply_mass_drift_tolerance(ok, notes, drift, _ICON_MASS_DRIFT_TOL,
                                                 n_samples=len(masses))
+        bg_end = None
+        if tc.case == "icon_gravity_wave":
+            # matched run without the bubble: theta' is measured against it
+            bg_end = background
+            for _ in range(n_steps):
+                bg_end = model.step(bg_end, dt)
         ok_case, case_note = _icon_case_check(tc.case, state, state0, grid, metrics, days,
-                                              tc.duration_days, diag=diag)
+                                              tc.duration_days, diag=diag, background=bg_end)
         notes += f", {case_note}"
         ok = ok and ok_case
     _write_results_txt(output_dir, {
@@ -8071,7 +8077,8 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
 _ICON_MASS_DRIFT_TOL = 1e-12
 
 
-def _icon_case_check(case, state, state0, grid, metrics, days, full_days, diag=None):
+def _icon_case_check(case, state, state0, grid, metrics, days, full_days, diag=None,
+                     background=None):
     """Case-specific response gate (a frozen or identity step fails every case).
 
     Bounds (measured at level 5 unless noted; see docs/icon_nh.md):
@@ -8108,22 +8115,20 @@ def _icon_case_check(case, state, state0, grid, metrics, days, full_days, diag=N
         rr = r[c] * grid.radius
         init = _ICON_GW_BUBBLE * 5000.0 ** 2 / (5000.0 ** 2 + rr ** 2) * np.sin(
             2.0 * np.pi * z[c, k] / 20000.0)
-        dth = np.asarray(state.theta_v - state0.theta_v)[:, k]
-        now = init + float(dth[c])
-        # off-centre propagation: theta' (= change + initial bubble) on the
-        # equator band more than 60 deg from the ADVECTED bubble centre
+        if background is None:
+            return False, "gravity wave: matched background run missing"
+        thp = np.asarray(state.theta_v - background.theta_v)[:, k]      # theta' vs matched run
+        now = float(thp[c])
+        # off-centre propagation: theta' in the equatorial far field, 60-180 deg
+        # from the ADVECTED bubble centre at the actual elapsed time
         u0, t_end = 20.0, days * 86400.0
         lon_adv = 2.0 * np.pi / 3.0 + u0 * t_end / grid.radius
         r_adv = np.arccos(np.clip(np.cos(lat) * np.cos(lon - lon_adv), -1.0, 1.0))
-        rr_all = r * grid.radius
-        bubble0 = _ICON_GW_BUBBLE * 5000.0 ** 2 / (5000.0 ** 2 + rr_all ** 2) * np.sin(
-            2.0 * np.pi * z[:, k] / 20000.0)
-        thp = bubble0 + dth
         far = (np.abs(lat) < 0.1) & (r_adv > np.pi / 3.0)
         off = float(np.max(np.abs(thp[far]))) if far.any() else 0.0
         return (moved and w >= 0.02 and abs(now) < 0.5 * init and off >= 0.05,
                 f"max|w|={w:.3f} (>=0.02), centre theta' {init:.3f} -> {now:+.3f} K, "
-                f"off-centre (>60 deg) max|theta'|={off:.3f} K (>=0.05)")
+                f"far-field (60-180 deg) max|theta'|={off:.3f} K (>=0.05)")
     if case == "icon_jw_steady":
         return (moved and rms <= 1.0 and wmax <= 0.1,
                 f"rms dvn={rms:.3f} (<=1), max|w|={wmax:.4f} (<=0.1)")

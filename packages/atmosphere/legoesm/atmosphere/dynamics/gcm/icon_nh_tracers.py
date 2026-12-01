@@ -41,8 +41,11 @@ from legoesm.core.smooth import smooth_min_c1, smoothstep_cubic, validate_smooth
 
 #: ICON lsq_lin_set (mo_interpol_config): linear fit, 3 neighbours, weights 1/d^2
 LSQ_WGT_EXP = 2
-#: icon4py ppm4gpu: number of fully swept cells handled by the Courant split
-_PPM_MAX_SWEEP = 4
+#: icon4py ppm4gpu handles at most 4 fully swept cells and silently truncates
+#: beyond (the air-mass update keeps the full flux, so q is no longer kept);
+#: legoESM sweeps the whole column instead (identical for Courant < 5).
+def _max_sweep(nlev: int) -> int:
+    return max(1, nlev - 1)
 _WP_EPS = float(np.finfo(np.float64).eps)
 
 
@@ -177,6 +180,7 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     """Upward tracer mass flux at half levels ``(nC, nlev+1)`` (icon4py
     ``PiecewiseParabolicMethod._compute_numerical_flux``)."""
     nC, nlev = q.shape
+    _PPM_MAX_SWEEP = _max_sweep(nlev)
     w = cfg.limiter_width
     # mixing-ratio switches are smoothed relative to the column's magnitude
     # (widths in q units would depend on the tracer's units)
@@ -259,7 +263,9 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         cfl = cfl + hit.astype(q.dtype)
         jks_mass_b = jnp.where(hit, m_below[j + 1], jks_mass_b)
         flag = hit
-    frac_b = jnp.where(pos, zm / jnp.where(pos, jks_mass_b, 1.0), 0.0)
+    # guarded denominators (the wall faces have zero-padded donors): no 0/0,
+    # so reverse mode stays finite at the lid and the surface
+    frac_b = jnp.where(pos, zm / jnp.where(pos & (jks_mass_b > 0), jks_mass_b, 1.0), 0.0)
     cfl_b = cfl + jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
     neg = ~pos
     zm = z_mass
@@ -273,7 +279,7 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         cfl = cfl - hit.astype(q.dtype)
         jks_mass_a = jnp.where(hit, m_above[j + 1], jks_mass_a)
         flag = hit
-    frac_a = jnp.where(neg, zm / jnp.where(neg & (jks_mass_a != 0), jks_mass_a, 1.0), 0.0)
+    frac_a = jnp.where(neg, zm / jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0), 0.0)
     cfl_a = cfl + jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
     z_cfl = jnp.where(pos, cfl_b, 0.0) + jnp.where(neg, cfl_a, 0.0)
     inner = (kk >= 1) & (kk <= nlev - 1)

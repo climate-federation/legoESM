@@ -96,7 +96,20 @@ def test_gradient_through_transport_at_rest(dcmip11):
         return jnp.sum(tr.vertical_tracer_flux(2.0 * jnp.ones_like(m0), F, m0, 900.0,
                                                m.ddqz_z_full, tr.ICONTracerConfig()))
     gr = jax.grad(f)(zero)
+    assert bool(jnp.all(jnp.isfinite(gr)))
+    np.testing.assert_array_equal(gr[:, 0], 0.0)
+    np.testing.assert_array_equal(gr[:, -1], 0.0)
     np.testing.assert_allclose(gr[:, 1:-1], 2.0, rtol=1e-12)
+
+
+def test_ppm_sweeps_more_than_four_cells():
+    """Codex counter-example: masses [10,1,1,1,1,1,10], upward flux 6 per face,
+    q = 1 -- icon4py's 4-cell sweep would carry only 5; the column sweep keeps q."""
+    m = jnp.asarray([[10.0, 1, 1, 1, 1, 1, 10]])
+    F = jnp.asarray([[0.0, 6, 6, 6, 6, 6, 6, 0]])
+    dz = jnp.ones_like(m)
+    fl = tr.vertical_tracer_flux(jnp.ones_like(m), F, m, 1.0, dz, tr.ICONTracerConfig())
+    np.testing.assert_allclose(fl, F, rtol=1e-14)
 
 
 def test_coupled_dycore_free_stream():

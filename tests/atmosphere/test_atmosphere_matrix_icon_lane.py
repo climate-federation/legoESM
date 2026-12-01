@@ -49,6 +49,6 @@ def test_case_checks_reject_a_frozen_step(mm):
                                                  rayleigh_damping_height=15000.0))
     st = ic.jablonowski_williamson(g, m, perturbed=True)
     for case in ICON_CASES:
-        ok, _ = mm._icon_case_check(case, st, st, g, m, 9.0, 9.0)
+        ok, _ = mm._icon_case_check(case, st, st, g, m, 9.0, 9.0, background=st)
         assert not ok, case
     np.testing.assert_equal(mm._ICON_MASS_DRIFT_TOL, 1e-12)
