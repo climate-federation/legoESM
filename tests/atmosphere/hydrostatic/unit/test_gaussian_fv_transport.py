@@ -198,4 +198,17 @@ def test_composition_sink_uses_the_current_mixing_ratio(case):
                            0.05, air_source=Sc, composition_source=Sc)
     Pi1 = Pi0 + dt * Sc
     assert float(jnp.min(W1["q"])) >= 0.0
-    np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-13)
+    # the sink reads the SUB-STEP's q: a tracer source changes q in sub-step 1
+    # and sub-step 2 removes at the updated ratio (hand reference, no winds)
+    src = 1e-6 * Pi0 / dt
+    W0 = 0.3 * Pi0
+    W2 = fv.transport_step({"q": W0}, Pi0, air, m, sigma, dt, 2, 0.05,
+                           source={"q": src}, air_source=Sc, composition_source=Sc)
+    h = dt / 2
+    Wa = W0 + h * (src + (W0 / Pi0) * Sc)
+    Pa = Pi0 + h * Sc
+    Wb = Wa + h * (src + (Wa / Pa) * Sc)
+    np.testing.assert_allclose(np.asarray(W2["q"]), np.asarray(Wb), rtol=1e-13)
+    frozen = Wa + h * (src + (W0 / Pi0) * Sc)
+    assert float(jnp.max(jnp.abs(Wb - frozen))) > 1e-6 * float(jnp.max(jnp.abs(Wb - Wa)))

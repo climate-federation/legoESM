@@ -879,7 +879,7 @@ class SpeedyPrimitiveEquationModel:
         if (carry.curr.tracers and not isinstance(need, jax.core.Tracer)
                 and not (float(need) <= self.config.tracer_substeps)):   # NaN too
             raise RuntimeError(
-                f"SPEEDY tracer transport needed {int(float(need))} sub-steps "
+                f"SPEEDY tracer transport needed {float(need)} sub-steps "
                 f"this step (tracer_substeps={self.config.tracer_substeps}): a "
                 "cell exported more air than the uniform-tracer bound allows, "
                 "so q = 1 is no longer kept exactly; raise "
