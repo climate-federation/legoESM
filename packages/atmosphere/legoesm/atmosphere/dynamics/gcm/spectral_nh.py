@@ -182,7 +182,7 @@ class SpectralNHConfig(NamedTuple):
         # arms already honour.  Without this the spectral TC3 arm ran at
         # f*60 while its cube/MPAS siblings ran at f=0 (codex r3 P1).
     # Water slots of the tracer array (moisture in the EOS / PGF / buoyancy,
-    # Skamarock-Klemp / MPAS theta_m formulation): the microphysics layout by
+    # total-density theta_rho EOS): the microphysics layout by
     # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
@@ -279,9 +279,11 @@ def spectral_nh_slow_tendencies(
     )
 
     # --- 4. Exner perturbation ---
-    # Moisture enters the EOS and the PGF (Skamarock & Klemp 2008 / MPAS):
-    # pi from rho_d theta_m, PGF -c_p theta_m/(1+q_t) grad pi, the mixing
-    # ratios q = (J rho q)/(J rho) of the water slots (shared NH layout).
+    # Moisture enters the EOS and the PGF.  This core's rho is the TOTAL
+    # (moist) density -- its moist ICs weight the tracers J rho q with the
+    # total rho -- so q = (J rho q)/(J rho) are mass fractions and the moist
+    # EOS is p = rho R_d T_rho: pi from rho theta_rho, PGF -c_p theta_rho
+    # grad pi, theta_rho = theta (1 + (R_v/R_d - 1) q_v - q_cond).
     rq_grid_flat = None
     _moist = None
     if n_tracers > 0:
@@ -293,7 +295,7 @@ def spectral_nh_slow_tendencies(
         _q = (rq_grid_flat.reshape(grid.n_lat, grid.n_lon, nlev_tr, n_tracers)
               / rho_total[..., None])
         _moist = moist_theta_factors(theta_total, _q, config.water_vapour_slot,
-                                     config.condensate_slots)
+                                     config.condensate_slots, density="total")
     if _moist is None:
         pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord)
         theta_pgf = theta_total
@@ -565,13 +567,15 @@ def spectral_nh_slow_tendencies(
 def _moist_acoustic_terms(rho_p, theta_p, theta_total, water, height_coord, config):
     """``(pi', theta_pgf, theta_b)`` of the acoustic w equation
     ``dw/dt = -c_p theta_pgf dpi'/dz / J + g theta_b_half / theta_0_half``.
-    Moist (Skamarock & Klemp 2008 / MPAS): pi' from rho_d theta_m,
-    ``theta_pgf = theta_m/(1+q_t)`` and ``theta_b = theta' + theta_pgf - theta``
+    Moist (total-density EOS ``p = rho R_d T_rho``): pi' from rho theta_rho,
+    ``theta_pgf = theta_rho`` and ``theta_b = theta' + theta_rho - theta``
     (the dry hydrostatic reference has ``dpi_0/dz = -g/(c_p theta_0)``).
-    ``water`` (mixing ratios, held over the acoustic loop) ``None`` or no
+    ``water`` (mass fractions of the total density, held over the acoustic
+    loop) ``None`` or no
     slots: the dry terms, bit for bit."""
     moist = (None if water is None else moist_theta_factors(
-        theta_total, water, config.water_vapour_slot, config.condensate_slots))
+        theta_total, water, config.water_vapour_slot, config.condensate_slots,
+        density="total"))
     if moist is None:
         return (compute_exner_perturbation(rho_p, theta_p, height_coord),
                 theta_total, theta_p)

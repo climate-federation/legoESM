@@ -104,7 +104,7 @@ from legoesm.atmosphere.physics.turbulence.amd import (AMD_DENOM_FLOOR_WIDTH,
                                                         AMD_FLOOR_WIDTH)
 from legoesm.atmosphere.physics.turbulence.vreman import VREMAN_BBETA_GUARD_WIDTH
 from legoesm import constants
-from legoesm.thermo import modified_moist_potential_temperature
+from legoesm.thermo import density_temperature, modified_moist_potential_temperature
 
 
 class CompressibleEulerConfig(NamedTuple):
@@ -508,13 +508,21 @@ NH_CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
 
 
 def moist_theta_factors(theta_total, tracers, vapour_slot=NH_VAPOUR_SLOT,
-                        condensate_slots=NH_CONDENSATE_SLOTS):
-    """``(theta_m - theta, theta_m / (1 + q_t))`` of the MPAS moist
-    formulation (Skamarock et al. 2012, MWR 140, eqs. 2-5): the equation of
-    state takes ``theta_m = theta (1 + (R_v/R_d) q_v)`` with the dry density,
-    and the pressure gradient ``-(rho_d/rho_m) grad p`` is
-    ``-c_p theta_m / (1 + q_t) grad pi`` with ``q_t`` vapour + all condensate.
-    ``tracers`` (..., n_tr) are mixing ratios; ``vapour_slot`` /
+                        condensate_slots=NH_CONDENSATE_SLOTS, density="dry"):
+    """``(theta_eos - theta, theta_pgf)``: the potential temperature the
+    equation of state takes (``pi`` from ``rho theta_eos``) and the one the
+    pressure-gradient coefficient ``-c_p theta_pgf grad pi`` takes.
+
+    ``density="dry"`` -- the MPAS form (Skamarock et al. 2012, MWR 140,
+    eqs. 2-5): the core's density is DRY air, ``tracers`` are MIXING
+    ratios; ``theta_eos = theta_m = theta (1 + (R_v/R_d) q_v)`` and
+    ``-(rho_d/rho_m) grad p`` gives ``theta_pgf = theta_m / (1 + q_t)``,
+    ``q_t`` vapour + all condensate.
+    ``density="total"`` -- the core's density is the TOTAL (moist) density,
+    ``tracers`` mass fractions: ``p = rho R_d T_rho``, so ``theta_eos =
+    theta_pgf = theta_rho = theta (1 + (R_v/R_d - 1) q_v - q_cond)``
+    (``legoesm.thermo.density_temperature``).
+    ``tracers`` (..., n_tr); ``vapour_slot`` /
     ``condensate_slots`` name the water slots (condensate slots past
     ``n_tr`` are absent species).  ``None`` when the state carries no
     tracers or ``vapour_slot is None`` (the dry path, bit for bit); with
@@ -533,9 +541,16 @@ def moist_theta_factors(theta_total, tracers, vapour_slot=NH_VAPOUR_SLOT,
                          f"non-negative and exclude the vapour slot {vapour_slot}")
     q_v = tracers[..., vapour_slot]
     q_t = q_v
+    q_cond = 0.0
     for k in condensate_slots:
         if k < n_tr:                       # absent trailing species
             q_t = q_t + tracers[..., k]
+            q_cond = q_cond + tracers[..., k]
+    if density == "total":
+        theta_rho = density_temperature(theta_total, q_v, q_cond)
+        return theta_rho - theta_total, theta_rho
+    if density != "dry":
+        raise ValueError(f"density must be 'dry' or 'total', got {density!r}")
     theta_m = modified_moist_potential_temperature(theta_total, q_v)
     return theta_m - theta_total, theta_m / (1.0 + q_t)
 

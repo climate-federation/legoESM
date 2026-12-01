@@ -1,14 +1,15 @@
 """Moisture enters the spectral NH core's EOS, PGF and buoyancy.
 
-User rule: moisture always enters buoyancy.  Skamarock & Klemp (2008) /
-MPAS: ``pi`` from ``rho_d theta_m``, ``theta_m = theta (1 + (R_v/R_d) q_v)``,
-pressure gradient ``-c_p theta_m / (1 + q_t) grad pi``.
+User rule: moisture always enters buoyancy.  This core's density is the
+TOTAL (moist) density (its moist ICs weight J rho q with the total rho), so
+the moist EOS is ``p = rho R_d T_rho``: ``pi`` from ``rho theta_rho``, PGF
+``-c_p theta_rho grad pi``, ``theta_rho = theta (1 + (R_v/R_d-1) q_v - q_cond)``.
 
 1. Water all zero is BITWISE the dry path (one model step), and a run that
    declares its tracers passive (``water_vapour_slot=None``) is bitwise the
    dry dynamics whatever the tracer values.
 2. A moist column at EQUAL p and T accelerates upward at the
-   density-temperature buoyancy ``g ((1 + q_v R_v/R_d)/(1 + q_t) - 1)``
+   density-temperature buoyancy ``g ((R_v/R_d - 1) q_v - q_c)``
    (explicit and semi-implicit acoustic solvers); fails if reverted.
 """
 from __future__ import annotations
@@ -95,15 +96,15 @@ def test_moist_column_equal_p_T_density_buoyancy(si, q_c):
     water = np.zeros(shp + (3,))
     water[..., 0] = q_v
     water[..., 1] = q_c
-    eps_inv = constants.R_v / constants.R_d
+    eps_v = constants.R_v / constants.R_d - 1.0
     rho0 = np.asarray(hc.rho_ref)
-    rho_p = np.broadcast_to(rho0 / (1.0 + eps_inv * q_v) - rho0, shp)
+    ratio = eps_v * q_v - q_c                      # T_rho / T - 1
+    rho_p = np.broadcast_to(rho0 / (1.0 + ratio) - rho0, shp)   # equal p, T
     dt = 1.0e-3
     fn = _acoustic_substeps_grid_semi_implicit if si else _acoustic_substeps_grid
     w, _, _ = fn(jnp.zeros(shp[:-1] + (NLEV + 1,)), jnp.zeros(shp), jnp.asarray(rho_p),
                  dt, 1, hc, tm, m.config, water=jnp.asarray(water))
     dwdt = np.asarray(w[..., 1:-1]) / dt
-    ratio = (1.0 + eps_inv * q_v) / (1.0 + q_v + q_c) - 1.0
     expect = constants.g * 0.5 * (ratio[:-1] + ratio[1:])
     # the implicit solve couples w through the dry tridiagonal: compare the
     # explicit forcing exactly, the implicit response to its leading order
