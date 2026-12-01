@@ -137,3 +137,26 @@ def test_conversion_term_uses_tv():
     assert scale > 1e-12
     np.testing.assert_allclose(np.asarray(got), np.asarray(expect),
                                atol=1e-6 * scale, rtol=0)
+
+
+def test_condensate_loading_in_geopotential():
+    """q_c loads: d(div)/dt moist - dry = -lap(dPhi), dPhi the SB81 integral
+    of R_d (T_rho - T), T_rho = T (1 - q_c) (density temperature)."""
+    grid = create_gaussian_grid(21)
+    nlev = 8
+    coord = create_sigma_coordinate(nlev)
+    st = _state(grid, coord, flow=False, topo=False)
+    qc = 0.2 * _qv(grid, nlev)
+    z = 0.0 * qc
+    dry = spectral_pe_tendencies(st._replace(tracers={"q_v": z, "q_c": z}), grid, coord, _CFG)
+    wet = spectral_pe_tendencies(st._replace(tracers={"q_v": z, "q_c": qc}), grid, coord, _CFG)
+    T = sh_synthesis_3d(grid, st.T_hat.data)
+    dT = -T * qc
+    d = constants.R_d * dT * coord.ln_ratio
+    below = jnp.cumsum(d[..., ::-1], axis=-1)[..., ::-1] - d
+    dPhi = below + coord.alpha * constants.R_d * dT
+    expect = -grid.lap[:, None] * sh_analysis_3d(grid, dPhi)
+    scale = float(jnp.max(jnp.abs(expect)))
+    assert scale > 1e-12 and float(jnp.min(dPhi)) < -1.0
+    np.testing.assert_allclose(np.asarray(wet.div_hat.data - dry.div_hat.data),
+                               np.asarray(expect), atol=1e-9 * scale, rtol=0)

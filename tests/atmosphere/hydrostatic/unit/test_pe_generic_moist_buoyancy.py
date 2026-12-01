@@ -285,3 +285,49 @@ def test_mpas_ppm_carries_the_moist_vertical_conversion():
     scale = float(jnp.max(jnp.abs(d_sb)))
     assert scale > 0.0
     np.testing.assert_allclose(np.asarray(d_ppm), np.asarray(d_sb), atol=1e-9 * scale)
+
+
+@pytest.mark.parametrize("species", ["q_c", "q_r", "q_i", "q_s", "q_g"])
+def test_condensate_loads_the_geopotential(species):
+    """Condensate (each CONDENSATE_TRACERS species) loads the column:
+    T_rho = T (1 + 0.608 q_v - q_cond); at rest the momentum change is
+    -grad(Phi(T_rho) - Phi(T)) (lat-lon sb81_theta, sigma); a negative,
+    i.e. heavier, geopotential increment."""
+    import legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid as pl
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import compute_geopotential, create_sigma_coordinate
+    from legoesm.grids.operators_latlon_cgrid import gradient_x_cgrid
+    from legoesm.thermo import density_temperature
+    grid = create_latlon_grid(24, 48)
+    coord = create_sigma_coordinate(10)
+    nj, ni, nk = 24, 48, 10
+    T = jnp.broadcast_to(jnp.linspace(220.0, 290.0, nk), (nj, ni, nk))
+    s = pl.CGridLatLonHydrostaticState(
+        u=jnp.zeros((nj, ni + 1, nk)), v=jnp.zeros((nj + 1, ni, nk)), T=T,
+        p_s=jnp.full((nj, ni), 1.0e5), phis=jnp.zeros((nj, ni)), tracers={})
+    qc = (2e-3 * jnp.cos(jnp.asarray(grid.lat2d)) ** 2
+          * (1.0 + 0.3 * jnp.sin(jnp.asarray(grid.lon2d))))[..., None] \
+        * jnp.linspace(0.0, 1.0, nk) ** 2
+    z = 0.0 * qc
+    cfg = _cfg("sb81_theta")
+    dry = cgrid_latlon_pe_tendencies(s._replace(tracers={"q_v": z, species: z}), grid, coord, cfg)
+    wet = cgrid_latlon_pe_tendencies(s._replace(tracers={"q_v": z, species: qc}), grid, coord, cfg)
+    dPhi = (compute_geopotential(density_temperature(T, z, qc), s.p_s, coord, s.phis)
+            - compute_geopotential(T, s.p_s, coord, s.phis))
+    assert float(jnp.max(dPhi)) <= 0.0 and float(jnp.min(dPhi)) < -1.0
+    du_exp = -gradient_x_cgrid(dPhi, grid)
+    scale = float(jnp.max(jnp.abs(du_exp)))
+    np.testing.assert_allclose(np.asarray(wet[0] - dry[0]), np.asarray(du_exp),
+                               atol=1e-9 * scale)
+
+
+def test_condensate_without_vapour_key_still_loads():
+    """A state carrying condensate but no q_v key is moist (q_v = 0)."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import moist_density_temperature
+    T = jnp.full((3, 4), 280.0)
+    qc = jnp.full((3, 4), 1e-3)
+    np.testing.assert_allclose(np.asarray(moist_density_temperature(T, {"q_c": qc})),
+                               280.0 * (1.0 - 1e-3), rtol=1e-15)
+    assert moist_density_temperature(T, {}) is T
+    assert moist_density_temperature(T, {"o3": qc}) is T

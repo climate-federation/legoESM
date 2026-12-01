@@ -63,10 +63,9 @@ from legoesm.core.operators_voronoi import (
 )
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
     mpas_pe_tendencies,
+    moist_density_temperature,
     theta_form_vertical_conversion,
-    water_vapour,
 )
-from legoesm.thermo import virtual_temperature
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
     SigmaCoordinate,
@@ -866,8 +865,8 @@ def mpas_legacy_pe_tendencies(
     # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
     # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
     # advected variable stays T.  No q_v: Tv IS T_3d (the dry path, bitwise).
-    _q_v = water_vapour(state.tracers)
-    Tv = T_3d if _q_v is None else virtual_temperature(T_3d, _q_v.astype(T_3d.dtype))
+    Tv = moist_density_temperature(T_3d, state.tracers)
+    _is_moist = Tv is not T_3d
 
     # --- 1. Pressure at full levels ---
     if _hybrid:
@@ -950,7 +949,7 @@ def mpas_legacy_pe_tendencies(
         ln_ps_edge_pre = _Tpd_pl_edge[:, -1]   # (nEdges,) — reused below
         B_full = sigma_coord.B_full  # (nlev,)
         hybrid_factor_edge = B_full * p_s_edge_scalar[:, None] / jnp.maximum(p_full_edge, 1e-10)
-        Tv_edge_3d = T_edge_3d if _q_v is None else cell_to_edge_avg_3d(Tv, mesh)
+        Tv_edge_3d = T_edge_3d if not _is_moist else cell_to_edge_avg_3d(Tv, mesh)
         pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
     else:
         # Batch (T_3d, p_s, ln_ps) into a single cell_to_edge_avg_3d call.
@@ -971,7 +970,7 @@ def mpas_legacy_pe_tendencies(
             p_s_edge_scalar[:, None]
             * sigma_coord.dsigma.astype(p_s.dtype)[None, :]
         )  # (nEdges, nlev)
-        Tv_edge_3d = T_edge_3d if _q_v is None else cell_to_edge_avg_3d(Tv, mesh)
+        Tv_edge_3d = T_edge_3d if not _is_moist else cell_to_edge_avg_3d(Tv, mesh)
         pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
 
     # PV flux: h_proxy = dp/g (pressure thickness).  For the hybrid
@@ -1206,7 +1205,7 @@ def mpas_legacy_pe_tendencies(
     if _hybrid:
         v_grad_lnps = v_grad_lnps * (sigma_coord.B_full * p_s[:, None] / p_adiab)
     adiabatic = adiabatic + kappa * Tv * v_grad_lnps
-    if _q_v is not None:
+    if _is_moist:
         # vert_thermo_T carries kappa T F/p (theta form, and the ppm T_v
         # remap too: measured, wet - dry = 0 at constant q_v); the moist
         # vertical conversion adds kappa (T_v - T) F/p, on ppm via the

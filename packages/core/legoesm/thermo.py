@@ -1013,6 +1013,23 @@ def virtual_temperature(
     return T * (1.0 + (1.0 / constants.epsilon - 1.0) * q)
 
 
+def density_temperature(
+    T: jax.Array,
+    q_v: jax.Array,
+    q_cond: jax.Array | float = 0.0,
+) -> jax.Array:
+    """Density temperature [K]: ``T_rho = T (1 + (R_v/R_d - 1) q_v - q_cond)``.
+
+    ``q_v`` and ``q_cond`` (total condensate) are MASS FRACTIONS of the moist
+    air (specific humidity / specific condensate).  Exact for that
+    convention: the moist gas constant is ``R = (1 - q_v - q_cond) R_d +
+    q_v R_v`` so ``p = rho R_d T_rho`` with the TOTAL density.  Vapour
+    lightens, condensate loads; ``q_cond = 0`` is :func:`virtual_temperature`
+    and all water zero returns ``T`` bit for bit.
+    """
+    return T * (1.0 + (1.0 / constants.epsilon - 1.0) * q_v - q_cond)
+
+
 def modified_moist_potential_temperature(
     theta: jax.Array,
     r_v: jax.Array,

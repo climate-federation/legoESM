@@ -996,13 +996,10 @@ def latlon_legacy_pe_tendencies(
     # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
     # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
     # advected variable stays T.  No q_v: Tv IS T (the dry path, bitwise).
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import water_vapour
-    _q_v = water_vapour(tracers)
-    if _q_v is None:
-        Tv = T
-    else:
-        from legoesm.thermo import virtual_temperature
-        Tv = virtual_temperature(T, _q_v.astype(T.dtype))
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        moist_density_temperature)
+    Tv = moist_density_temperature(T, tracers)
+    _is_moist = Tv is not T
 
     # --- 2. Geopotential via hydrostatic integration ---
     if _hybrid:
@@ -1161,7 +1158,7 @@ def latlon_legacy_pe_tendencies(
 
     # PGF face temperatures: T_v (the halo pad is T's; a moist T_v pads itself)
     T_u = interp_cell_to_uface(Tv)
-    T_v = (interp_cell_to_vface_halo(T, f_pad=_T_lat_pad) if _q_v is None
+    T_v = (interp_cell_to_vface_halo(T, f_pad=_T_lat_pad) if not _is_moist
            else interp_cell_to_vface_halo(Tv))
 
     # Momentum pressure-gradient correction ``-R_d T grad_eta(ln p)``:
@@ -1956,12 +1953,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # moist: the lid geopotential is that of the T_v column (the
                 # core's hydrostatics), so the window work takes T_v.
                 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
-                    water_vapour)
-                from legoesm.thermo import virtual_temperature
-
-                def _tv(T, tr):
-                    q = water_vapour(tr)
-                    return T if q is None else virtual_temperature(T, q.astype(T.dtype))
+                    moist_density_temperature as _tv)
                 _lid = as83_lid_window_work(
                     sigma_coord, _tv(_pre[0], state_c.tracers), _pre[3],
                     _tv(state_new.T, state_new.tracers), state_new.p_s,

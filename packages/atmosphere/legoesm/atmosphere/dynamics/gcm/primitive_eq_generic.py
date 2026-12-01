@@ -90,7 +90,7 @@ from legoesm.grids.vertical import (
 )
 
 from legoesm import constants
-from legoesm.thermo import virtual_temperature
+from legoesm.thermo import density_temperature
 
 Edge = tuple[jax.Array, ...]
 Ctx = dict[str, Any]
@@ -190,28 +190,46 @@ def theta_form_vertical_conversion(f, vert_vel, p_s, coord, hybrid, scheme):
     return vertical_advection_theta(f, vert_vel, p_s, coord, scheme=scheme) - plain
 
 
-def water_vapour(tracers: Any) -> jax.Array | None:
-    """The ``q_v`` array of a state's tracer dict (Field or raw), or ``None``
-    when the state carries no water vapour (the dry path, bit for bit)."""
-    if not tracers or "q_v" not in tracers:
-        return None
+def _tracer_array(t):
     from legoesm.core.field import Field
-    q = tracers["q_v"]
-    return q.data if isinstance(q, Field) else q
+    return t.data if isinstance(t, Field) else t
+
+
+def moist_density_temperature(T: jax.Array, tracers: Any) -> jax.Array:
+    """The temperature the hydrostatics, PGF and omega-alpha conversion use:
+    the density temperature ``T_rho = T (1 + (R_v/R_d - 1) q_v - q_cond)``
+    (``legoesm.thermo.density_temperature``) with ``q_v`` and the condensate
+    ``q_cond`` = sum of the ``CONDENSATE_TRACERS`` the state carries, all
+    mass fractions of the moist air (``p_s`` is the total surface pressure:
+    exact); an absent species is zero.  Returns ``T`` itself (the same array)
+    when the state carries no water species at all: the dry path bit for
+    bit; all water zero is exact too."""
+    from legoesm.core.conservation import CONDENSATE_TRACERS
+    if not tracers or not any(nm in tracers for nm in ("q_v",) + tuple(CONDENSATE_TRACERS)):
+        return T
+    q_v = (jnp.asarray(_tracer_array(tracers["q_v"]), dtype=T.dtype)
+           if "q_v" in tracers else 0.0)
+    q_c = 0.0
+    for nm in CONDENSATE_TRACERS:
+        if nm in tracers:
+            q_c = q_c + jnp.asarray(_tracer_array(tracers[nm]), dtype=T.dtype)
+    return density_temperature(T, q_v, q_c)
 
 
 def primitive_equation_tendencies(
     T: jax.Array, vel: Edge, p_s: jax.Array, phis: jax.Array,
-    sigma_coord: Any, ops: PEOperators, q_v: jax.Array | None = None,
+    sigma_coord: Any, ops: PEOperators, tracers: Any = None,
 ) -> tuple[Edge, jax.Array, jax.Array, Any, Ctx]:
     """``(dvel, dT, dp_s, tracer_tends, ctx)`` for any grid; ``vel`` is a tuple of
     face families with the level axis last.
 
     Moisture enters buoyancy (user rule; CAM-EUL/CAM-FV, Collins et al. 2004
-    sec. 3.1): with specific humidity ``q_v`` (``p_s`` total) the hydrostatic
-    geopotential, the PGF and the omega-alpha conversion use the virtual
-    temperature ``T_v = T (1 + (R_v/R_d - 1) q_v)`` (as83: ``theta_v = T_v/pi``
-    in the hydrostatic relation and the PGF), with the DRY ``c_p``.  The
+    sec. 3.1, with the condensate loading of the user rule): with the water
+    mass fractions in ``tracers`` (``p_s`` total) the hydrostatic geopotential,
+    the PGF and the omega-alpha conversion use the density temperature
+    ``T_v = T (1 + (R_v/R_d - 1) q_v - q_cond)`` (:func:`moist_density_temperature`;
+    as83: ``theta_v = T_v/pi`` in the hydrostatic relation and the PGF), with
+    the DRY ``c_p``.  The
     transported variable stays ``T`` (``theta``).  On the Arakawa-Suarez form
     the moist conversion is added as the ``delta = theta_v - theta`` part of
     each AS83 energy pair -- horizontal ``div(X pi_bar) - pi div(X)``,
@@ -219,7 +237,7 @@ def primitive_equation_tendencies(
     interface ``F delta_{k+1/2} (pi_{k+1} - pi_k)`` split at the interface
     Exner ``P_{k+1/2}`` between the two layers, and ``delta dpi/dp_s dp_s/dt`` -- so the semi-discrete energy
     ``sum (c_pd T + K) dp/g + phis p_s/g`` stays conserved to round-off.
-    ``q_v=None`` is the dry path bit for bit."""
+    No ``q_v`` tracer is the dry path bit for bit."""
     R_d, kappa = constants.R_d, constants.kappa
     hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     _check_vertical_form(ops.vertical_form)
@@ -235,8 +253,8 @@ def primitive_equation_tendencies(
         vert_scheme = resolve_latlon_vert_scheme(vert_scheme, ops.vertical_form, hybrid)
     gops = ops.grid_ops
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
-    moist = q_v is not None
-    Tv = virtual_temperature(T, q_v.astype(T.dtype)) if moist else T
+    Tv = moist_density_temperature(T, tracers)
+    moist = Tv is not T
     if hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)
         dp = dp_from_hybrid(sigma_coord, p_s)
@@ -762,7 +780,7 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                               sigma_lane=sigma_lane)
     (du, dv), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops,
-        q_v=water_vapour(state.tracers))
+        tracers=state.tracers)
     return du, dv, dT, dps, tt
 
 
@@ -928,7 +946,7 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
                             fence_pv_flux=fence_pv_flux)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
-        q_v=water_vapour(state.tracers))
+        tracers=state.tracers)
     return MPASHydrostaticTendencies(
         du_dt=Field(data=du, name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=dT, name="dT_dt", dims=("nCells", "nlev"), units="K/s"),

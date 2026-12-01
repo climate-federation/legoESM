@@ -39,7 +39,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
-from legoesm.thermo import virtual_temperature
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+    moist_density_temperature)
 from legoesm.parallel.metal import place_spectral_grid
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -644,33 +645,6 @@ def _tracer_advection_gaussian(
 # Tendency computation
 # =============================================================================
 
-def moist_virtual_temperature(T, tracers):
-    """Virtual temperature the dynamics' hydrostatics and PGF use (CAM-EUL).
-
-    CAM 3.0 Eulerian spectral core (Collins et al. 2004, NCAR/TN-464, sec.
-    3.1: conversion eq. 3.5, PGF eqs. 3.8-3.9, hydrostatic integral eq.
-    3.14): the hydrostatic geopotential, the pressure-gradient
-    term ``R T_v grad ln p`` and the energy-conversion term
-    ``(R/c_p) T_v omega / p`` of the thermodynamic equation all carry
-    ``T_v = T (1 + (R_v/R_d - 1) q)`` with ``q`` the specific humidity of
-    the MOIST air (``p_s`` is the total surface pressure).  CAM-EUL carries
-    no condensate loading.  The conversion term keeps the DRY ``c_p`` (the
-    tech note's ``c_p^* = c_p (1 + (c_pv/c_p - 1) q)`` is NOT taken): the
-    model's internal energy, physics MSE budgets and energy fixer are all
-    ``c_pd T``, and with ``c_pd`` the SB81 energy identity is exact with
-    ``T -> T_v`` in the geopotential, PGF and omega-alpha alike (recorded
-    vote, docs/moist_buoyancy.md).  ``T`` is returned UNCHANGED (the same array)
-    when the state carries no ``q_v`` tracer, so a dry run is bitwise the
-    dry path; with ``q_v = 0`` the factor is exactly ``1.0`` (bitwise).
-    Shared ``legoesm.thermo.virtual_temperature`` (never re-derived).
-    """
-    if not tracers or "q_v" not in tracers:
-        return T
-    q = tracers["q_v"]
-    q = q.data if isinstance(q, Field) else q
-    return virtual_temperature(T, jnp.asarray(q, dtype=T.dtype))
-
-
 def spectral_pe_tendencies(
     state: SpectralHydrostaticState,
     grid: GaussianGrid,
@@ -790,10 +764,11 @@ def spectral_pe_tendencies(
         p_full = p_s[..., None] * sigma_coord.sigma_full  # (n_lat, n_lon, nlev)
 
     # --- 4. Geopotential ---
-    # Moisture enters buoyancy (CAM-EUL): the hydrostatic integral, the PGF
-    # and the omega-alpha conversion use the virtual temperature T_v
-    # (identical array to T for a dry state).
-    Tv = moist_virtual_temperature(T, state.tracers)
+    # Moisture enters buoyancy (CAM-EUL, with the user rule's condensate
+    # loading): the hydrostatic integral, the PGF and the omega-alpha
+    # conversion use the density temperature T_v = T(1 + 0.608 q_v - q_cond)
+    # (identical array to T for a dry state).  Dry c_p (vote D1).
+    Tv = moist_density_temperature(T, state.tracers)
     if _hybrid:
         Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
