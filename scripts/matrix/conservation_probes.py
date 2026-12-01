@@ -147,8 +147,12 @@ def _latch_max(current: float, new: float) -> float:
 
 
 def _differs(a, b) -> bool:
-    if jax.tree_util.tree_structure(a) != jax.tree_util.tree_structure(b):
-        return True
+    """Values differ; a changed tree structure or leaf shape is an error
+    (a metadata/structure change is not evolution)."""
+    if jax.tree_util.tree_structure(a) != jax.tree_util.tree_structure(b) or \
+            [np.shape(x) for x in jax.tree_util.tree_leaves(a)] != \
+            [np.shape(x) for x in jax.tree_util.tree_leaves(b)]:
+        raise ValueError("the step changed the prognostic tree/shapes")
     return any(not np.array_equal(np.asarray(x), np.asarray(y))
                for x, y in zip(jax.tree_util.tree_leaves(a),
                                jax.tree_util.tree_leaves(b))
@@ -204,6 +208,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     state0 = state
     m0, *_ = _components(diags(state)[0])
     e0 = _components(diags(state)[1])
+    if not e0:
+        raise ValueError(f"{name}: empty energy diagnostic")
     m_max = e_max = 0.0
     m_rel = e_rel = 0.0
     bad_state = False

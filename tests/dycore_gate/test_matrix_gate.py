@@ -50,6 +50,37 @@ def test_manifest_skips_have_reasons():
         assert s["reason"].strip() and s["skip_note"].strip()
 
 
+#: the physical-range policy the committed waivers were measured under
+FROZEN_ATMO_RANGES = {
+    "T": (150.0, 350.0), "T_3d": (150.0, 350.0),
+    "temperature": (150.0, 350.0), "p_s": (7.5e4, 1.1e5),
+    "surface_pressure": (7.5e4, 1.1e5), "u": (-200.0, 200.0),
+    "v": (-200.0, 200.0), "wind_speed": (0.0, 250.0), "q_v": (0.0, 0.04)}
+
+
+def test_runtime_range_policy_is_the_frozen_one():
+    """Widening a bound in validate_matrix_report would make a range FAIL
+    vanish without a manifest change."""
+    from scripts.matrix import validate_matrix_report as vmr
+    assert vmr.ATMO_RANGES == FROZEN_ATMO_RANGES
+
+
+def test_manifest_pass_cases_are_fully_specified():
+    for grid, entry in MANIFEST["grids"].items():
+        for key, case in entry["cases"].items():
+            if "allowed_skip" in case:
+                continue
+            assert case.get("artifacts"), (grid, key)
+            cons = case.get("conservation")
+            assert (cons is None) != ("no_conservation" not in case), (grid, key)
+            if cons is not None:
+                assert len(cons["times_days"]) == cons["n_samples_baseline"] >= 2
+                assert cons["times_days"][-1] == cons["t_end_days"]
+                for q in ("mass", "energy"):
+                    assert 0.0 <= cons[q]["min"] <= cons[q]["measured"] \
+                        <= cons[q]["max"], (grid, key, q)
+
+
 def test_round_up_2sig():
     assert dg.round_up_2sig(1.2345e-7) == 1.3e-7
     assert dg.round_up_2sig(1.2e-7) == 1.2e-7
@@ -67,6 +98,11 @@ _SOLVERS = {"williamson2": [_LL + "shallow_water_latlon_cgrid."
                             "CGridLatLonShallowWaterModel|"],
             "baroclinic": [_LL + "primitive_eq_latlon_cgrid."
                            "CGridLatLonPrimitiveEquationModel|"]}
+
+
+def _ids(solvers):
+    return {"solvers": sorted(solvers),
+            "solver_steps": {k: 40 for k in solvers}}
 
 
 def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0, solvers=None):
@@ -172,6 +208,9 @@ def test_planted_status_failures(baseline, mutate, expect):
      "conservation_timeseries.csv missing"),
     # truncated to the initial sample: zero drift, but not the baseline run
     ({**SERIES, "hydrostatic/baroclinic/sigma": [(5.0, 2.0)]}, "samples"),
+    # the right timestamps but a frozen (non-integrated) series
+    ({**SERIES, "shallow_water/williamson2/none": [(1.0, 10.0), (1.0, 10.0)]},
+     "below the evolution floor"),
     # a series where the baseline had none: unbudgeted, nonfinite
     ({**SERIES, "nonhydrostatic/dcmip_tc1/height": [(1.0, float("nan"))]},
      None),
@@ -180,8 +219,9 @@ def test_planted_conservation_failures(baseline, series, expect):
     tmp_path, manifest = baseline
     recs = list(BASE)
     if expect is None:      # the unbudgeted-series case runs dcmip_tc1 as PASS
-        manifest["grids"][GRID]["cases"]["nonhydrostatic/dcmip_tc1/height"]\
-            .pop("allowed_skip")
+        case = manifest["grids"][GRID]["cases"]["nonhydrostatic/dcmip_tc1/height"]
+        case.pop("allowed_skip")
+        case["no_conservation"] = "x"
         recs = BASE[:2] + [_case("nonhydrostatic", "dcmip_tc1", "height")]
         expect = "not budgeted"
     errs = _validate(tmp_path, manifest, recs, series)
@@ -230,6 +270,16 @@ def test_planted_artifact_schema_failures(tmp_path):
     assert "u has 64 non-finite" in fails and "column mean_T" in fails
 
 
+def test_planted_range_policy_change(tmp_path):
+    import numpy as np
+    rec = _case("hydrostatic", "baroclinic", "sigma")
+    _npz(tmp_path / "snapshots_latlon.npz",
+         T_3d=np.r_[np.full(99, 250.0), 120.0])
+    got = dg.range_fails(tmp_path, rec)
+    waivers = {k: dict(v, bounds=[100.0, 350.0]) for k, v in got.items()}
+    assert any("range policy" in f for f in dg.waiver_failures(waivers, got))
+
+
 def test_planted_range_waiver_failures(tmp_path):
     import numpy as np
     rec = _case("hydrostatic", "baroclinic", "sigma")
@@ -253,23 +303,35 @@ def test_planted_identity_failures():
     recs = [dict(r) for r in BASE[:2]]
     assert dg.identity_failures(recs, GRID, REGISTRY) == []
     # no identity recorded
-    errs = dg.identity_failures([dict(recs[0], solvers=[])] + recs[1:], GRID,
-                                REGISTRY)
-    assert any("no solver identity recorded" in e for e in errs)
+    errs = dg.identity_failures(
+        [dict(recs[0], solvers=[], solver_steps={})] + recs[1:], GRID, REGISTRY)
+    assert any("PASS case stepped no core" in e for e in errs)
+    errs = dg.identity_failures(
+        [{k: v for k, v in recs[0].items() if k != "solver_steps"}] + recs[1:],
+        GRID, REGISTRY)
+    assert any("no solver_steps recorded" in e for e in errs)
+    # `solvers` lists an approved core while the count map hides another one
+    retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")
+    errs = dg.identity_failures(
+        [dict(recs[0], solver_steps={**recs[0]["solver_steps"], retired: 5})]
+        + recs[1:], GRID, REGISTRY)
+    assert any("disagree with solver_steps" in e for e in errs)
+    assert any("RETIRED atmosphere solver" in e for e in errs)
     # the PE case now steps another grid's core: wrong grid + PE uncovered
-    swapped = [recs[0], dict(recs[1], solvers=[
-        _LL + "primitive_eq_mpas.MPASPrimitiveEquationModel|"])]
+    swapped = [recs[0], dict(recs[1], **_ids([
+        _LL + "primitive_eq_mpas.MPASPrimitiveEquationModel|"]))]
     errs = "\n".join(dg.identity_failures(swapped, GRID, REGISTRY))
     assert "registered for matrix grid 'icosahedral'" in errs
     assert "CGridLatLonPrimitiveEquationModel [any] is registered" in errs
     errs = dg.identity_failures(
-        [recs[0], dict(recs[1], solvers=["legoesm.x.NewCore|"])], GRID,
+        [recs[0], dict(recs[1], **_ids(["legoesm.x.NewCore|"]))], GRID,
         REGISTRY)
     assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
     # a registered core plus an unregistered one in the same case
     errs = dg.identity_failures(
-        [recs[0], dict(recs[1], solvers=recs[1]["solvers"]
-                       + ["legoesm.x.NewCore|"])], GRID, REGISTRY)
+        [recs[0], dict(recs[1], **_ids(recs[1]["solvers"]
+                                       + ["legoesm.x.NewCore|"]))],
+        GRID, REGISTRY)
     assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
     # a retired solver stepped, then the case SKIPs
     retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")

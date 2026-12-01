@@ -61,32 +61,53 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     statement accounting for any dissipation or forcing.
   - No budget may exceed 1e-5.
   - **Ratchet:** in CI, no limit in `budgets.json` or the manifest may loosen
-    against the base commit. This covers raising a limit, removing a case,
-    adding a SKIP or range waiver, dropping an artifact, and weakening the
-    energy diagnostic.
+    against the base commit. It catches:
+    - a raised limit, a lowered drift floor, or a removed case;
+    - a new SKIP, or a new or widened range waiver;
+    - a dropped artifact, or a loosened artifact schema;
+    - a changed frozen identity, schedule or deck;
+    - a weaker energy diagnostic.
+    Tightening is allowed: legacy to target, a SKIP that becomes a registered
+    PASS, a waiver that is dropped, or an ungated limit that becomes gated.
+- **Factory products** (`test_factory_products.py`): every driver-supported
+  row is built through the production factory. The class and variant it
+  returns must be the ones the registry row names.
 
 ## Tier 2
 
-`dycore_gate.py` runs the quick matrix through `_gate_matrix_shim.py`. The shim
-wraps every registered core's `step` so each case records the solver and
-variant it stepped. The run goes into a new directory, and the gate fails on any
-of these:
+`dycore_gate.py` runs the quick matrix through `_gate_matrix_shim.py`.
+- The shim wraps the `step` of every class in the atmosphere and ocean
+  dynamics packages, registered or not, plus the FV3 duo stepper function.
+- Each case records the step calls per solver and variant
+  (`solver_steps`). Every identity check reads that map.
+- The run goes into a new directory.
+
+The gate fails on any of these:
 - a timeout, a nonzero exit, or a stale summary;
 - a case that is not PASS, unless it is an allow-listed SKIP whose note
-  matches exactly (an allow-listed case that starts passing must be
-  registered);
+  (truncated by the runner to 120 characters) matches exactly. An
+  allow-listed case that starts passing must be registered;
 - a missing, extra or duplicate case, or a changed resolution;
-- a PASS case that steps an unregistered core or a core registered for
-  another grid;
+- any case, SKIPs included, that steps an unregistered or retired core;
+- a PASS case that steps a core registered for another grid;
+- a PASS case whose step-call map differs from the frozen `identity` in the
+  manifest, or that has no frozen identity;
 - a GATED variant of this grid that no PASS case stepped;
-- artifact schemas that change: a lost artifact, array or column, a changed
-  shape or row count, or more non-finite values than the baseline;
-- a physical-range FAIL that has no field waiver, or is worse than its waiver
-  allows (beyond 1.25× the baseline excursion and out-of-range fraction);
-- a conservation series whose sample times differ from the baseline, or that
-  has no budget;
+- an artifact schema change:
+  - a lost or unexpected array, or a lost column;
+  - a changed shape, dtype or row count, or ragged rows;
+  - an unreadable file;
+  - more non-finite values than the baseline;
+- a physical-range FAIL with no field waiver, or worse than its waiver allows
+  (1.25× the baseline excursion and out-of-range fraction). A test also
+  freezes the range policy itself;
+- a conservation series whose sample times differ from the baseline;
+- a PASS case with neither budgets nor a recorded `no_conservation`
+  exception;
 - mass or energy drift above the per-case budget in
-  `tests/dycore_gate/matrix_manifest.json`.
+  `tests/dycore_gate/matrix_manifest.json`;
+- drift below half the baseline drift, where the baseline drift is above
+  1e-10. This catches a run that did not integrate.
 
 The per-case budgets apply the same legacy rule, floored at 1e-12, which is the
 resolution of the matrix CSV. Energy rows of forced or dissipative cases
@@ -118,6 +139,9 @@ export PYTHONPATH=$PWD:$(ls -d $PWD/packages/*/ | tr '\n' ':') JAX_PLATFORMS=cpu
 python -m pytest tests/dycore_gate/ -q                       # tier 1
 python scripts/matrix/check_conservation_all.py              # probe table
 python -m scripts.matrix.dycore_gate --grid latlon --output /tmp/gate_latlon   # tier 2 (1-3 h)
+# first run per grid: it fails with "no frozen identity" until you record it:
+python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon --freeze-identity
+# then commit the manifest and re-validate strictly:
 python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon
 # outputs written without the shim (the committed baselines): add --legacy-output
 ```
@@ -170,11 +194,21 @@ the classifier fails, or if tier 2 was needed and any grid did not succeed.
   of its volume in 20 steps. This is PLAUSIBLE either scheme drift or an area
   mismatch between the probe's diagnostic and the model's operators; it is
   frozen as legacy debt until resolved.
-- The matrix baselines did not stamp a commit SHA. Exact SKIP notes are
-  compared after the runner truncates them to 120 characters.
-- The gate shim is NOT yet verified on a full matrix run; only single cases
-  were run through it.
+- The matrix baselines did not stamp a commit SHA.
+- **Tier 2 cannot pass yet.** The committed baselines predate the shim, so
+  no case has a frozen solver identity, and tier 2 fails closed. For each
+  grid, freeze one with the steps under "Run locally", from a reviewed
+  revision. This has been tried only on single cases (spectral W2 recorded
+  144 step calls of `SpectralShallowWaterModel`); no full shim run exists.
+- Step counts are Python `step` calls. A step traced once inside a
+  compiled loop counts once, and a discarded result is invisible to the
+  shim. The frozen sample times and the drift floor are a guard, not a
+  loop-level proof.
+- The factory-product test covers the built-in driver rows only. Plugin or
+  override factories are not exercised.
 - The FV3 duo NH arm has no matrix coverage (it is SKIPped).
 - Ocean cores have no tier-2 matrix. The ocean matrix is not gated.
-- The matrix summary records no solver identity, so tier 2 ties cores to a
-  grid through the registry's `matrix_grid`.
+- The spectral-ocean probe starts from a rest aquaplanet and evolves through
+  its own density structure; it has no imposed perturbation.
+- `check_conservation_all.py` lost its `--with-fixers` mode. The probes
+  hard-code every fixer off.

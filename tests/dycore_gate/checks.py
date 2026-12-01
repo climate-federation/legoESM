@@ -310,6 +310,10 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                 pass                    # an ungated limit may become gated
             elif not (isinstance(h, (int, float)) and h <= b):
                 errs.append(f"{what}{path}: {b!r} -> {h!r} (raised)")
+        elif isinstance(b, (int, float)) and not isinstance(b, bool) \
+                and path.rsplit("/", 1)[-1] == "min":
+            if not (isinstance(h, (int, float)) and h >= b):
+                errs.append(f"{what}{path}: {b!r} -> {h!r} (lowered floor)")
         elif path.endswith("/energy_diagnostic"):
             rank = {"none": 0, "proxy": 1, "content": 1, "exact": 2}
             if rank.get(h, -1) < rank.get(b, 0):

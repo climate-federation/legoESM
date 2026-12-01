@@ -240,12 +240,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.000866396596457896,
-       "max": 0.0011
+       "max": 0.0011,
+       "min": 0.000433198298228948
       }
      }
     },
@@ -484,12 +486,14 @@
       "mass": {
        "mode": "rel",
        "measured": 1.7785501159769152e-13,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.32621223288976403,
-       "max": 0.41
+       "max": 0.41,
+       "min": 0.16310611644488202
       }
      }
     },
@@ -618,12 +622,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.05304264269606245,
-       "max": 0.067
+       "max": 0.067,
+       "min": 0.026521321348031226
       }
      }
     },
@@ -752,12 +758,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.030992406991446307,
-       "max": 0.039
+       "max": 0.039,
+       "min": 0.015496203495723154
       }
      }
     },
@@ -1015,12 +1023,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.0132785273678451,
-       "max": 0.017
+       "max": 0.017,
+       "min": 0.00663926368392255
       }
      }
     },
@@ -1259,12 +1269,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.6758516788178651,
-       "max": 0.85
+       "max": 0.85,
+       "min": 0.33792583940893256
       }
      }
     },
@@ -1570,12 +1582,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.10000183311309019,
-       "max": 0.13
+       "max": 0.13,
+       "min": 0.050000916556545094
       }
      }
     },
@@ -1768,12 +1782,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.3456319871791475e-07,
-       "max": 3e-07
+       "max": 3e-07,
+       "min": 1.1728159935895737e-07
       }
      }
     },
@@ -2079,12 +2095,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.11849336297955852,
-       "max": 0.15
+       "max": 0.15,
+       "min": 0.05924668148977926
       }
      }
     },
@@ -2297,12 +2315,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.8961354264626374e-07,
-       "max": 3.7e-07
+       "max": 3.7e-07,
+       "min": 1.4480677132313187e-07
       }
      }
     },
@@ -2495,12 +2515,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.3400189603136023e-07,
-       "max": 3e-07
+       "max": 3e-07,
+       "min": 1.1700094801568012e-07
       }
      }
     },
@@ -2662,7 +2684,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "C36",
@@ -2765,7 +2788,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "C36",
@@ -2946,7 +2970,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "C36",
@@ -3164,12 +3189,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 3.91714749889914e-07,
-       "max": 4.9e-07
+       "max": 4.9e-07,
+       "min": 1.95857374944957e-07
       }
      }
     },
@@ -3382,12 +3409,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 3.893519344905507e-07,
-       "max": 4.9e-07
+       "max": 4.9e-07,
+       "min": 1.9467596724527536e-07
       }
      }
     },
@@ -3596,12 +3625,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.9315292651306585e-06,
-       "max": 2.5e-06
+       "max": 2.5e-06,
+       "min": 9.657646325653292e-07
       }
      }
     },
@@ -3793,12 +3824,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.011132024798671885,
-       "max": 0.014
+       "max": 0.014,
+       "min": 0.005566012399335942
       }
      }
     },
@@ -4031,12 +4064,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 6.901210526700971e-07,
-       "max": 8.7e-07
+       "max": 8.7e-07,
+       "min": 3.4506052633504854e-07
       }
      }
     },
@@ -4223,12 +4258,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 3.941400626125474e-08,
-       "max": 5e-08
+       "max": 5e-08,
+       "min": 1.970700313062737e-08
       }
      }
     },
@@ -4421,12 +4458,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.0372007563040342e-07,
-       "max": 1.3e-07
+       "max": 1.3e-07,
+       "min": 5.186003781520171e-08
       }
      }
     },
@@ -4639,12 +4678,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.369029462870459e-06,
-       "max": 1.8e-06
+       "max": 1.8e-06,
+       "min": 6.845147314352295e-07
       }
      }
     },
@@ -4866,12 +4907,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.6309929848874396e-06,
-       "max": 3.3e-06
+       "max": 3.3e-06,
+       "min": 1.3154964924437198e-06
       }
      }
     },
@@ -5067,12 +5110,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.3161766075527534,
-       "max": 0.4
+       "max": 0.4,
+       "min": 0.1580883037763767
       }
      }
     },
@@ -5196,12 +5241,14 @@
       "mass": {
        "mode": "rel",
        "measured": 3.0956185537529853e-08,
-       "max": 3.9e-08
+       "max": 3.9e-08,
+       "min": 1.5478092768764927e-08
       },
       "energy": {
        "mode": "rel",
        "measured": 0.028586705283079536,
-       "max": 0.036
+       "max": 0.036,
+       "min": 0.014293352641539768
       }
      }
     },
@@ -5325,12 +5372,14 @@
       "mass": {
        "mode": "rel",
        "measured": 3.608000061467506e-08,
-       "max": 4.6e-08
+       "max": 4.6e-08,
+       "min": 1.804000030733753e-08
       },
       "energy": {
        "mode": "rel",
        "measured": 0.022815032146738485,
-       "max": 0.029
+       "max": 0.029,
+       "min": 0.011407516073369242
       }
      }
     },
@@ -5544,12 +5593,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.007230506657021704,
-       "max": 0.0091
+       "max": 0.0091,
+       "min": 0.003615253328510852
       }
      }
     },
@@ -5745,12 +5796,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.5872489089153454,
-       "max": 0.74
+       "max": 0.74,
+       "min": 0.2936244544576727
       }
      }
     },
@@ -6060,12 +6113,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.10046552389903403,
-       "max": 0.13
+       "max": 0.13,
+       "min": 0.050232761949517014
       }
      }
     },
@@ -6254,12 +6309,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.3365505255668843e-10,
-       "max": 3e-10
+       "max": 3e-10,
+       "min": 1.1682752627834421e-10
       }
      }
     },
@@ -6569,12 +6626,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.11895653341083211,
-       "max": 0.15
+       "max": 0.15,
+       "min": 0.059478266705416054
       }
      }
     },
@@ -6782,12 +6841,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 3.61875203642751e-11,
-       "max": 4.6e-11
+       "max": 4.6e-11,
+       "min": 0.0
       }
      }
     },
@@ -6976,12 +7037,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.7852923621887206e-10,
-       "max": 3.5e-10
+       "max": 3.5e-10,
+       "min": 1.3926461810943603e-10
       }
      }
     },
@@ -7138,7 +7201,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "72x144",
@@ -7239,7 +7303,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "72x144",
@@ -7394,7 +7459,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "72x144",
@@ -7602,12 +7668,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.08305640098747258,
-       "max": 0.11
+       "max": 0.11,
+       "min": 0.04152820049373629
       }
      }
     },
@@ -7815,12 +7883,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       }
      }
     },
@@ -8028,12 +8098,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       }
      }
     },
@@ -8237,12 +8309,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 7.840044308680951e-13,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       }
      }
     },
@@ -8440,12 +8514,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.011424670166515136,
-       "max": 0.015
+       "max": 0.015,
+       "min": 0.005712335083257568
       }
      }
     },
@@ -8715,12 +8791,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 4.839776832397333e-10,
-       "max": 6.1e-10
+       "max": 6.1e-10,
+       "min": 2.4198884161986667e-10
       }
      }
     },
@@ -8902,12 +8980,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.2784559216821268e-10,
-       "max": 1.6e-10
+       "max": 1.6e-10,
+       "min": 6.392279608410634e-11
       }
      }
     },
@@ -9095,12 +9175,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.3016059604160775e-10,
-       "max": 1.7e-10
+       "max": 1.7e-10,
+       "min": 6.508029802080388e-11
       }
      }
     },
@@ -9308,12 +9390,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.2726890482929787e-11,
-       "max": 2.9e-11
+       "max": 2.9e-11,
+       "min": 0.0
       }
      }
     }
@@ -9515,12 +9599,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.0004434775115565082,
-       "max": 0.00056
+       "max": 0.00056,
+       "min": 0.0002217387557782541
       }
      }
     },
@@ -9717,12 +9803,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.28117249989023846,
-       "max": 0.36
+       "max": 0.36,
+       "min": 0.14058624994511923
       }
      }
     },
@@ -9850,12 +9938,14 @@
       "mass": {
        "mode": "rel",
        "measured": 1.0042132302552265e-06,
-       "max": 1.3e-06
+       "max": 1.3e-06,
+       "min": 5.021066151276132e-07
       },
       "energy": {
        "mode": "rel",
        "measured": 0.0159517211914,
-       "max": 0.02
+       "max": 0.02,
+       "min": 0.0079758605957
       }
      }
     },
@@ -9983,12 +10073,14 @@
       "mass": {
        "mode": "rel",
        "measured": 6.394455384477993e-07,
-       "max": 8e-07
+       "max": 8e-07,
+       "min": 3.1972276922389965e-07
       },
       "energy": {
        "mode": "rel",
        "measured": 0.012574401855500014,
-       "max": 0.016
+       "max": 0.016,
+       "min": 0.006287200927750007
       }
      }
     },
@@ -10203,12 +10295,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.007343468364245242,
-       "max": 0.0092
+       "max": 0.0092,
+       "min": 0.003671734182122621
       }
      }
     },
@@ -10405,12 +10499,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.5920889140268277,
-       "max": 0.75
+       "max": 0.75,
+       "min": 0.29604445701341386
       }
      }
     },
@@ -10709,12 +10805,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.10047784960449718,
-       "max": 0.13
+       "max": 0.13,
+       "min": 0.05023892480224859
       }
      }
     },
@@ -10902,12 +11000,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 5.112211808664064e-08,
-       "max": 6.4e-08
+       "max": 6.4e-08,
+       "min": 2.556105904332032e-08
       }
      }
     },
@@ -11206,12 +11306,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.11897280891938443,
-       "max": 0.15
+       "max": 0.15,
+       "min": 0.059486404459692215
       }
      }
     },
@@ -11419,12 +11521,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.1594762990701726e-07,
-       "max": 1.5e-07
+       "max": 1.5e-07,
+       "min": 5.797381495350863e-08
       }
      }
     },
@@ -11612,12 +11716,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.0217980265327575e-08,
-       "max": 2.6e-08
+       "max": 2.6e-08,
+       "min": 1.0108990132663787e-08
       }
      }
     },
@@ -11769,7 +11875,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "ico5",
@@ -11868,7 +11975,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "ico5",
@@ -12018,7 +12126,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "ico5",
@@ -12226,12 +12335,14 @@
       "mass": {
        "mode": "rel",
        "measured": 3.7738790249010035e-08,
-       "max": 4.8e-08
+       "max": 4.8e-08,
+       "min": 1.8869395124505017e-08
       },
       "energy": {
        "mode": "rel",
        "measured": 0.08309802606529171,
-       "max": 0.11
+       "max": 0.11,
+       "min": 0.041549013032645854
       }
      }
     },
@@ -12439,12 +12550,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.1556032044598072e-07,
-       "max": 1.5e-07
+       "max": 1.5e-07,
+       "min": 5.778016022299036e-08
       }
      }
     },
@@ -12652,12 +12765,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 6.974965367440619e-08,
-       "max": 8.8e-08
+       "max": 8.8e-08,
+       "min": 3.4874826837203094e-08
       }
      }
     },
@@ -12861,12 +12976,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 8.433398585865214e-09,
-       "max": 1.1e-08
+       "max": 1.1e-08,
+       "min": 4.216699292932607e-09
       }
      }
     },
@@ -13053,12 +13170,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.011419084153685645,
-       "max": 0.015
+       "max": 0.015,
+       "min": 0.005709542076842823
       }
      }
     },
@@ -13328,12 +13447,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 9.448649913865037e-10,
-       "max": 1.2e-09
+       "max": 1.2e-09,
+       "min": 4.724324956932518e-10
       }
      }
     },
@@ -13515,12 +13636,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.7953439523849747e-09,
-       "max": 3.5e-09
+       "max": 3.5e-09,
+       "min": 1.3976719761924874e-09
       }
      }
     },
@@ -13708,12 +13831,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.1898348010543454e-08,
-       "max": 1.5e-08
+       "max": 1.5e-08,
+       "min": 5.949174005271727e-09
       }
      }
     },
@@ -13921,12 +14046,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 9.256011316548406e-09,
-       "max": 1.2e-08
+       "max": 1.2e-08,
+       "min": 4.628005658274203e-09
       }
      }
     },
@@ -14125,12 +14252,14 @@
       "mass": {
        "mode": "abs",
        "measured": 3.933441955481e-10,
-       "max": 5e-10
+       "max": 5e-10,
+       "min": 1.9667209777405e-10
       },
       "energy": {
        "mode": "abs",
        "measured": 3.360089999237e-05,
-       "max": 4.3e-05
+       "max": 4.3e-05,
+       "min": 1.6800449996185e-05
       }
      }
     },
@@ -14334,12 +14463,14 @@
       "mass": {
        "mode": "abs",
        "measured": 3.866290001559e-06,
-       "max": 4.9e-06
+       "max": 4.9e-06,
+       "min": 1.9331450007795e-06
       },
       "energy": {
        "mode": "abs",
        "measured": 0.002403186491482,
-       "max": 0.0031
+       "max": 0.0031,
+       "min": 0.001201593245741
       }
      }
     },
@@ -14539,12 +14670,14 @@
       "mass": {
        "mode": "rel",
        "measured": 1.0692024274225855e-12,
-       "max": 1.4e-12
+       "max": 1.4e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.2040800965379916,
-       "max": 1.6
+       "max": 1.6,
+       "min": 0.6020400482689958
       }
      }
     }
@@ -14745,12 +14878,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 4.74304709074002e-07,
-       "max": 6e-07
+       "max": 6e-07,
+       "min": 2.37152354537001e-07
       }
      }
     },
@@ -14946,12 +15081,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.2871225513360588,
-       "max": 0.36
+       "max": 0.36,
+       "min": 0.1435612756680294
       }
      }
     },
@@ -15079,12 +15216,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.09186873904533761,
-       "max": 0.12
+       "max": 0.12,
+       "min": 0.04593436952266881
       }
      }
     },
@@ -15212,12 +15351,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.12839610614393257,
-       "max": 0.17
+       "max": 0.17,
+       "min": 0.06419805307196629
       }
      }
     },
@@ -15431,12 +15572,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.015285520609330638,
-       "max": 0.02
+       "max": 0.02,
+       "min": 0.007642760304665319
       }
      }
     },
@@ -15632,12 +15775,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.5498595717355975,
-       "max": 0.69
+       "max": 0.69,
+       "min": 0.27492978586779876
       }
      }
     },
@@ -15936,12 +16081,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.10047885140272246,
-       "max": 0.13
+       "max": 0.13,
+       "min": 0.05023942570136123
       }
      }
     },
@@ -16129,12 +16276,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 7.59760188166085e-10,
-       "max": 9.5e-10
+       "max": 9.5e-10,
+       "min": 3.798800940830425e-10
       }
      }
     },
@@ -16433,12 +16582,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.11898137900435589,
-       "max": 0.15
+       "max": 0.15,
+       "min": 0.059490689502177944
       }
      }
     },
@@ -16646,12 +16797,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.5492722589555124e-09,
-       "max": 3.2e-09
+       "max": 3.2e-09,
+       "min": 1.2746361294777562e-09
       }
      }
     },
@@ -16839,12 +16992,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 7.30360143186765e-10,
-       "max": 9.2e-10
+       "max": 9.2e-10,
+       "min": 3.651800715933825e-10
       }
      }
     },
@@ -17001,7 +17156,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "T21",
@@ -17102,7 +17258,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "T21",
@@ -17257,7 +17414,8 @@
        "nonfinite": {},
        "ragged_rows": 0
       }
-     }
+     },
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "T21",
@@ -17465,12 +17623,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.08318837458558966,
-       "max": 0.11
+       "max": 0.11,
+       "min": 0.04159418729279483
       }
      }
     },
@@ -17678,12 +17838,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.546962590209782e-09,
-       "max": 3.2e-09
+       "max": 3.2e-09,
+       "min": 1.273481295104891e-09
       }
      }
     },
@@ -17891,12 +18053,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.506155549265627e-09,
-       "max": 3.2e-09
+       "max": 3.2e-09,
+       "min": 1.2530777746328136e-09
       }
      }
     },
@@ -18100,12 +18264,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 6.408812653298507e-09,
-       "max": 8.1e-09
+       "max": 8.1e-09,
+       "min": 3.2044063266492536e-09
       }
      }
     },
@@ -18292,12 +18458,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 0.011452552221844497,
-       "max": 0.015
+       "max": 0.015,
+       "min": 0.005726276110922249
       }
      }
     },
@@ -18627,12 +18795,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 9.87399123235727e-11,
-       "max": 1.3e-10
+       "max": 1.3e-10,
+       "min": 0.0
       }
      }
     },
@@ -18814,12 +18984,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 7.785797717994097e-10,
-       "max": 9.8e-10
+       "max": 9.8e-10,
+       "min": 3.8928988589970487e-10
       }
      }
     },
@@ -19007,12 +19179,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 4.653685190107519e-08,
-       "max": 5.9e-08
+       "max": 5.9e-08,
+       "min": 2.3268425950537594e-08
       }
      }
     },
@@ -19220,12 +19394,14 @@
       "mass": {
        "mode": "rel",
        "measured": 0.0,
-       "max": 1e-12
+       "max": 1e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 2.26717952926416e-08,
-       "max": 2.9e-08
+       "max": 2.9e-08,
+       "min": 1.13358976463208e-08
       }
      }
     },
@@ -19463,12 +19639,14 @@
       "mass": {
        "mode": "abs",
        "measured": 3.131240474352e-12,
-       "max": 4e-12
+       "max": 4e-12,
+       "min": 0.0
       },
       "energy": {
        "mode": "abs",
        "measured": 4.04029649451e-05,
-       "max": 5.1e-05
+       "max": 5.1e-05,
+       "min": 2.020148247255e-05
       }
      }
     },
@@ -19711,12 +19889,14 @@
       "mass": {
        "mode": "abs",
        "measured": 3.859332457249e-06,
-       "max": 4.9e-06
+       "max": 4.9e-06,
+       "min": 1.9296662286245e-06
       },
       "energy": {
        "mode": "abs",
        "measured": 0.002337377444827,
-       "max": 0.003
+       "max": 0.003,
+       "min": 0.0011686887224135
       }
      }
     },
@@ -19955,12 +20135,14 @@
       "mass": {
        "mode": "rel",
        "measured": 9.38502451995131e-12,
-       "max": 1.2e-11
+       "max": 1.2e-11,
+       "min": 0.0
       },
       "energy": {
        "mode": "rel",
        "measured": 1.0357817313176294,
-       "max": 1.3
+       "max": 1.3,
+       "min": 0.5178908656588147
       }
      }
     }

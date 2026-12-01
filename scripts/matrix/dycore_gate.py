@@ -11,7 +11,8 @@ on ANY of:
 
 * the matrix run timing out (``--timeout-min``) or leaving no summary;
 * a case whose status is not PASS, unless the manifest allow-lists it as a
-  SKIP with a reason AND the run's skip note starts with the recorded note
+  SKIP with a reason AND the run's (120-character truncated) skip note
+  equals the recorded one exactly
   (any ``NotImplementedError`` inside a runner becomes a SKIP, so an
   allow-list keyed on the case alone would excuse a new, unrelated one);
 * a missing, unexpected or duplicate case versus the manifest (keyed
@@ -81,6 +82,18 @@ def round_up_2sig(x: float) -> float:
 
 def legacy_budget(measured: float) -> float:
     return max(round_up_2sig(measured * LEGACY_HEADROOM), CSV_RESOLUTION_FLOOR)
+
+
+#: a baseline drift above this is resolved dynamics, not round-off: the run
+#: must then show at least EVOLUTION_FRACTION of it (a run that did not
+#: integrate -- a frozen series on the right timestamps -- fails)
+EVOLUTION_THRESHOLD = 100 * CSV_RESOLUTION_FLOOR
+EVOLUTION_FRACTION = 0.5
+
+
+def evolution_floor(measured: float) -> float:
+    return EVOLUTION_FRACTION * measured if measured > EVOLUTION_THRESHOLD \
+        else 0.0
 
 
 def read_conservation(csv_path: Path) -> dict | None:
@@ -243,6 +256,10 @@ def waiver_failures(waivers: dict, got: dict) -> list[str]:
             fails.append(f"physical-range FAIL not waived by the baseline: "
                          f"{key} [{g['min']:.4g}, {g['max']:.4g}]")
             continue
+        if g["bounds"] != w["bounds"]:
+            fails.append(f"{key}: physical range policy {g['bounds']} != "
+                         f"the waiver's {w['bounds']}")
+            continue
         lo, hi = w["bounds"]
         min_ok = lo - LEGACY_HEADROOM * max(lo - w["min"], 0.0)
         max_ok = hi + LEGACY_HEADROOM * max(w["max"] - hi, 0.0)
@@ -272,8 +289,20 @@ def identity_failures(records: list[dict], grid: str, registry,
     stepped: set[str] = set()
     for rec in records:
         key = case_key(rec)
-        for item in rec.get("solvers") or ():
-            cls, _, variant = item.partition("|")
+        steps = rec.get("solver_steps")
+        # ONE source of truth: the shim's step-count map, on EVERY record
+        if not isinstance(steps, dict):
+            fails.append(f"{key}: no solver_steps recorded "
+                         f"(run through _gate_matrix_shim.py)")
+            continue
+        if sorted(steps) != list(rec.get("solvers") or []):
+            fails.append(f"{key}: solvers {rec.get('solvers')} disagree with "
+                         f"solver_steps {sorted(steps)}")
+        for item, n in steps.items():
+            cls, sep, variant = item.partition("|")
+            if not sep or not (isinstance(n, int) and n >= 1):
+                fails.append(f"{key}: malformed identity {item!r}: {n!r}")
+                continue
             e = registry.get(cls)
             if e is None:
                 fails.append(f"{key}: stepped unregistered core {cls}")
@@ -285,19 +314,18 @@ def identity_failures(records: list[dict], grid: str, registry,
                              f"grid {e.matrix_grid!r}, not {grid!r}")
         if rec.get("status") != "PASS":
             continue
-        if not rec.get("solvers"):
-            fails.append(f"{key}: no solver identity recorded "
-                         f"(run through _gate_matrix_shim.py)")
+        if not steps:
+            fails.append(f"{key}: PASS case stepped no core")
             continue
-        stepped.update(rec["solvers"])
+        stepped.update(steps)
         if cases is not None and key in cases:
             frozen = cases[key].get("identity")
             if frozen is None:
                 fails.append(f"{key}: no frozen identity in the manifest "
                              f"(record it with --freeze-identity)")
-            elif rec.get("solver_steps") != frozen:
-                fails.append(f"{key}: stepped {rec.get('solver_steps')}, "
-                             f"frozen identity {frozen}")
+            elif steps != frozen:
+                fails.append(f"{key}: stepped {steps}, frozen identity "
+                             f"{frozen}")
     for cls, e in registry.items():
         if e.status != "GATED" or e.matrix_grid != grid:
             continue
@@ -320,9 +348,10 @@ def freeze_identity(run_dir: Path, grid: str, manifest: dict) -> dict:
     for rec in summary["results"]:
         key = case_key(rec)
         if rec.get("status") == "PASS" and key in cases:
-            if not rec.get("solver_steps"):
-                raise ValueError(f"{key}: no solver_steps recorded")
-            cases[key]["identity"] = rec["solver_steps"]
+            steps = rec.get("solver_steps")
+            if not steps or sorted(steps) != list(rec.get("solvers") or []):
+                raise ValueError(f"{key}: missing/inconsistent solver_steps")
+            cases[key]["identity"] = steps
     return manifest
 
 
@@ -398,6 +427,9 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                                  range_fails(cdir, rec))
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
+    if budget is None and "no_conservation" not in exp:
+        return fails + ["manifest case has neither conservation budgets nor "
+                        "a no_conservation exception"]
     if budget is None:
         if got is not None:
             fails.append("conservation series present but not budgeted in "
@@ -425,6 +457,10 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
         if not (val <= b["max"]):          # NaN fails
             fails.append(f"{q} max drift {val:.3e} ({b['mode']}) exceeds "
                          f"budget {b['max']:.3e}")
+        if not (val >= b.get("min", 0.0)):
+            fails.append(f"{q} max drift {val:.3e} below the evolution floor "
+                         f"{b['min']:.3e}: the case did not integrate like "
+                         f"its baseline")
     return fails
 
 
@@ -468,8 +504,12 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
                 if not math.isfinite(m):
                     raise ValueError(f"{key}: non-finite baseline {q} drift")
                 cons[q] = {"mode": got[f"{q}_mode"], "measured": m,
-                           "max": legacy_budget(m)}
+                           "max": legacy_budget(m), "min": evolution_floor(m)}
             entry["conservation"] = cons
+        elif rec["status"] == "PASS":
+            entry["no_conservation"] = (
+                "the matrix writes no conservation series for this case "
+                "(baseline); conservation is not gated for it")
         cases[key] = entry
     return {"cases": cases}
 
