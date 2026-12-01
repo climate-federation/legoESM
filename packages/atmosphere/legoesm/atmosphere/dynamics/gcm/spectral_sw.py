@@ -398,19 +398,26 @@ class SpectralShallowWaterModel:
         If a spectral filter is enabled, it is applied after each step
         to suppress Gibbs ringing from topography or other discontinuities.
         """
-        def tendency_fn(s):
-            return spectral_sw_tendencies(s, self.grid, self.config)
-
         integrator = self.config.time_integrator
 
         if self._use_cpu_for_spectral:
             state_cpu = jax.device_put(state, self._cpu_device)
-            result_cpu = dispatch_integrator(state_cpu, tendency_fn, dt, integrator)
+            result_cpu = self._integrate_static_terrain(state_cpu, dt, integrator)
             result_cpu = self._apply_filter(result_cpu)
             return jax.device_put(result_cpu, self._default_device)
 
-        result = dispatch_integrator(state, tendency_fn, dt, integrator)
+        result = self._integrate_static_terrain(state, dt, integrator)
         return self._apply_filter(result)
+
+    def _integrate_static_terrain(self, state, dt, integrator):
+        """The RK step with ``phis_hat`` held at the input bytes (#2704):
+        SSP-RK stage combinations move a zero-tendency leaf by ULPs, so
+        every stage sees, and the step returns, the input terrain."""
+        def tendency_fn(s):
+            return spectral_sw_tendencies(
+                s._replace(phis_hat=state.phis_hat), self.grid, self.config)
+        return dispatch_integrator(state, tendency_fn, dt, integrator)._replace(
+            phis_hat=state.phis_hat)
 
     def _apply_filter(self, state: SpectralSWState) -> SpectralSWState:
         """Apply the 2/3-rule state truncation + optional exponential filter.
@@ -492,9 +499,8 @@ class SpectralShallowWaterModel:
         this path previously skipped ``_apply_filter`` entirely, so the
         batched-Metal integration silently ran unfiltered.
         """
-        def tendency_fn(s):
-            return spectral_sw_tendencies(s, self.grid, self.config)
-        result = dispatch_integrator(state, tendency_fn, dt, self.config.time_integrator)
+        result = self._integrate_static_terrain(
+            state, dt, self.config.time_integrator)
         return self._apply_filter(result)
 
     def integrate(

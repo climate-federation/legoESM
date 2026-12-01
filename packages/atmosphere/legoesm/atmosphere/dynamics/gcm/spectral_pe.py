@@ -2263,6 +2263,18 @@ class SpectralPrimitiveEquationModel:
         if si_data is None:
             si_data = self._si_data
 
+        # ``phis_hat`` is static (#2704): the SSP-RK stage combinations (and
+        # the semi-implicit RK3's) move a zero-tendency leaf by ULPs, so every
+        # stage sees, and the step returns, the input terrain bytes.
+        phis_in = state.phis_hat
+        _tend_fn = tendency_fn
+        if sfc:
+            def tendency_fn(pair):
+                return _tend_fn((pair[0]._replace(phis_hat=phis_in), pair[1]))
+        else:
+            def tendency_fn(s):
+                return _tend_fn(s._replace(phis_hat=phis_in))
+
         # ``sfc`` (#2277): ``tendency_fn`` is the pair closure of
         # ``_make_sfc_tendency_fn``; returns ``(state, surface precip rate)``.
         # The explicit RK integrates the precip as a 2-D accumulator with the
@@ -2301,7 +2313,7 @@ class SpectralPrimitiveEquationModel:
             result = dispatch_integrator(
                 state, tendency_fn, dt, self.config.time_integrator,
             )
-        return result, sfc_rate
+        return result._replace(phis_hat=phis_in), sfc_rate
 
     def _post_step(self, result, target_mass=None):
         """Sponge, spectral filter, 2/3 state truncation, implicit

@@ -709,6 +709,27 @@ def test_checkpoint_carries_the_coefficients_and_refuses_a_file_without_them(tmp
         drv_d.load_checkpoint(wide)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_restart_over_terrain_keeps_phis_hat_static(tmp_path, precision):
+    """#2704: over nonzero terrain the SSP-RK54 stage combinations moved the
+    static ``phis_hat`` by ULPs, so a fresh driver refused the run's own
+    checkpoint (the restart compares ``phis_hat`` exactly).  The checkpointed
+    terrain must be the run's terrain bytes and the restart must load."""
+    from legoesm.driver.model_driver import ModelDriver
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    over = dict(topography="gaussian", precision=precision)
+    drv = _run_driver(a, days=1.0, checkpoint_days=1, **over)
+    phis0 = np.asarray(drv._state_template.native.phis_hat.data)
+    assert np.max(np.abs(phis0)) > 0.0
+    assert np.asarray(drv.state.native.phis_hat.data).tobytes() == phis0.tobytes()
+    drv_b = ModelDriver(_driver_cfg(b, days=1.0, **over), output_dir=b)
+    drv_b.setup()
+    drv_b.load_checkpoint(a / "checkpoint_day_0001.npz")
+    _assert_native_equal(drv_b.state.native, drv.state.native)
+
+
 def test_checkpoint_round_trip_keeps_a_pending_T_edit_bitwise(tmp_path):
     """A post-step column T edit the driver made (not yet stepped): the
     checkpoint's coefficients carry it written back and the saved T cells
