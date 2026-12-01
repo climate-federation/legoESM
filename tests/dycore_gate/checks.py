@@ -376,10 +376,13 @@ def check_ratchet(base: dict, head: dict, what: str,
                                 (lim.get("mode") or {}).get(q):
                             errs.append(f"{what}{path}/{k}: {q} drift mode "
                                         f"differs from the reviewed mode")
-                    if cons.get("t_end_days", 0) < \
-                            lim.get("min_days", math.inf):
-                        errs.append(f"{what}{path}/{k}: run shorter (model "
-                                    f"time) than the reviewed minimum")
+                    ts = cons.get("times_days") or [0.0]
+                    span = (ts[-1] - ts[0]) if isinstance(ts, list) and \
+                        all(isinstance(t, (int, float)) for t in ts) else 0.0
+                    if span < lim.get("min_days", math.inf):
+                        errs.append(f"{what}{path}/{k}: sampled span (model "
+                                    f"time) shorter than the reviewed "
+                                    f"minimum")
                     if cons.get("n_samples_baseline", 0) < \
                             lim.get("min_samples", math.inf):
                         errs.append(f"{what}{path}/{k}: run shorter than the "

@@ -156,6 +156,7 @@ def test_planted_new_probe_cannot_be_legacy():
 def test_planted_new_matrix_case_needs_a_reviewed_limit():
     base = {"grids": {"g": {"cases": {"sw/skip/none": {"allowed_skip": "x"}}}}}
     case = {"conservation": {"n_samples_baseline": 25, "t_end_days": 1.0,
+                             "times_days": [i / 24 for i in range(25)],
                              "mass": {"mode": "rel", "max": 1e-12},
                              "energy": {"mode": "rel", "max": 0.5}},
             "artifacts": {"s.npz": {"h": [[4], 0, "float64", "x"]}}}
@@ -177,6 +178,12 @@ def test_planted_new_matrix_case_needs_a_reviewed_limit():
         rev[f"g:{key}"]["min_days"] = 2.0              # same samples, shorter
         assert any("model time" in e for e in check_ratchet(base, head, "x", rev))
         rev[f"g:{key}"]["min_days"] = 1.0
+        late = json.loads(json.dumps(case))          # late start, short span
+        late["conservation"]["times_days"] = [9.0 + i / 240 for i in range(25)]
+        late["conservation"]["t_end_days"] = 10.0
+        head["grids"]["g"]["cases"][key] = late
+        assert any("model time" in e for e in check_ratchet(base, head, "x", rev))
+        head["grids"]["g"]["cases"][key] = case
         rev[f"g:{key}"]["mode"] = {"mass": "rel", "energy": "abs"}
         assert any("drift mode" in e for e in check_ratchet(base, head, "x", rev))
         rev[f"g:{key}"]["mode"] = {"mass": "rel", "energy": "rel"}

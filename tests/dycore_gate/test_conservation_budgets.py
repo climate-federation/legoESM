@@ -903,3 +903,104 @@ def test_constructor_cached_partial_fixer_is_rejected():
         integrate("toy", model=Cached([2.0, 2.0]), variant="",
                   state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
                   diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+
+def test_round19_planted_evasions():
+    import jax
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def run(model, variant=""):
+        return integrate("toy", model=model, variant=variant,
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                         dt=1.0)
+
+    @jax.jit
+    def jitted(s, fix_mass=True):
+        return s * 2.0
+    jitted.__wrapped__.__module__ = "tests.dycore_gate.fake_jit"
+
+    class Jit(_Toy):
+        def step(self, s, dt):
+            return jitted(s)
+    with pytest.raises(RuntimeError, match="fix_mass"):
+        run(Jit([2.0, 2.0]))
+
+    class Static(_Toy):
+        def step(self, s, dt):
+            return self._advance(s, dt, True)
+
+        @staticmethod
+        def _advance(s, dt, fix_mass=False):
+            return s * 2.0
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        run(Static([2.0, 2.0]))
+
+    class CachedFlag(_Toy):
+        def __init__(self, schedule):
+            super().__init__(schedule)
+            self._fix_mass = True
+
+        def step(self, s, dt):
+            return s * 2.0 if self._fix_mass else s
+    with pytest.raises(RuntimeError, match="instance attribute _fix_mass"):
+        run(CachedFlag([2.0, 2.0]))
+
+    def make_advance(order):
+        def advance(s, dt):
+            return s * (1.0 + 0 * order) * 2.0
+        advance.__module__ = "tests.dycore_gate.fake_fac"
+        return advance
+
+    def factory_core(order):
+        class FromFactory(_Toy):
+            def __init__(self, schedule):
+                super().__init__(schedule)
+                self._advance = make_advance(order)
+
+            def step(self, s, dt):
+                return self._advance(s, dt)
+        return FromFactory([2.0, 2.0])
+    assert run(factory_core(3), "T21").variant != \
+        run(factory_core(5), "T21").variant
+
+
+def test_guarded_fixer_call_needs_its_guard_off(monkeypatch):
+    import jax.numpy as jnp
+
+    from scripts.matrix import conservation_probes as cp
+
+    def close(s, fixer_on=False):
+        return s
+
+    def guarded(s, consv_te=0.0):
+        if consv_te:
+            s = close(s, fixer_on=True)
+        return s * 2.0
+    guarded.__module__ = "tests.dycore_gate.fake_guard"
+    monkeypatch.setitem(cp._GUARDED_FIXER_CALLS,
+                        f"tests.dycore_gate.fake_guard.{guarded.__qualname__}",
+                        ("consv_te", "planted"))
+
+    def run(step):
+        class Core(_Toy):
+            pass
+        Core.step = step
+        Core.step.__module__ = "tests.dycore_gate.fake_guard"
+        return cp.integrate("toy", model=Core([2.0, 2.0]), variant="",
+                            state=jnp.ones(3, jnp.float64),
+                            evolving=lambda s: (s,),
+                            diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                            dt=1.0)
+
+    def off(self, s, dt):
+        return guarded(s)
+    run(off)                                  # guard off: allowed
+
+    def on(self, s, dt):
+        return guarded(s, consv_te=1.0)
+    with pytest.raises(RuntimeError, match="consv_te"):
+        run(on)

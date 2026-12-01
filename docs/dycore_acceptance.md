@@ -131,7 +131,23 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   above the reviewed one, another drift mode, a run with fewer samples or
   less model time, and unapproved baseline non-finite artifact values.
 - Delegates are resolved on the probe INSTANCE first (static lookup), so a
-  constructor-cached `partial` binding a fixer is seen.
+  constructor-cached `partial` binding a fixer is seen. The walk follows
+  `__wrapped__` on callable wrappers (`jax.jit`), binds static methods
+  without an implicit `self`, fingerprints values captured from an
+  enclosing factory, and scans scalar switches cached on the instance
+  (`self._fix_mass`).
+- The first-budget duration check uses the sampled span (last minus first
+  sample time), not the end timestamp.
+- Reached delegates (beyond the step's own layers) are scanned for SCALAR
+  fixer switches only. A config-object default such as
+  `config: OceanConfig = OceanConfig()` is overridden by the caller's
+  config, which the strict config scan covers.
+- `_GUARDED_FIXER_CALLS` (`conservation_probes.py`) is the reviewed list of
+  call sites that pass a fixer on inside a branch the probe keeps dead.
+  Each entry names its guard parameter, and the guard is enforced: its
+  default must be 0, and no reached call may pass it non-zero. Today it
+  holds one entry: FV3 `fv_dynamics_step`'s `close_out_pt(fixer_on=True)`,
+  guarded by `consv_te`.
 - **Instance-level steps**: the probe refuses a model carrying an
   instance-level `step`. The matrix shim records such a receiver under an
   unregistered `#instance-step` key, which the validator rejects.

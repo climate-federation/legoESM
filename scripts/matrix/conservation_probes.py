@@ -304,6 +304,10 @@ def reachable_functions(fn, owner=None) -> list:
     while frontier and len(out) < REACH_MAX_FUNCTIONS:
         f, d = frontier.pop()
         f = getattr(f, "__func__", f)            # bound method -> function
+        if not inspect.isfunction(f) and not isinstance(f, functools.partial) \
+                and getattr(f, "__wrapped__", None) is not None:
+            frontier.append((f.__wrapped__, d))  # jax.jit & co. wrappers
+            continue
         if isinstance(f, functools.partial):
             if id(f) not in seen:
                 seen.add(id(f))
@@ -325,7 +329,8 @@ def reachable_functions(fn, owner=None) -> list:
         if cv is not None:
             nxt += [v for v in cv.nonlocals.values() if callable(v)]
             nxt += [v for v in cv.globals.values()
-                    if inspect.isfunction(v) or isinstance(v, functools.partial)]
+                    if inspect.isfunction(v) or isinstance(v, functools.partial)
+                    or getattr(v, "__wrapped__", None) is not None]
             # module-qualified helpers (``mod.helper(...)``)
             for mod in (v for v in (*cv.globals.values(),
                                     *cv.nonlocals.values())
@@ -333,13 +338,15 @@ def reachable_functions(fn, owner=None) -> list:
                 for name in f.__code__.co_names:
                     attr = getattr(mod, name, None)
                     if inspect.isfunction(attr) or \
-                            isinstance(attr, functools.partial):
+                            isinstance(attr, functools.partial) or \
+                            getattr(attr, "__wrapped__", None) is not None:
                         nxt.append(attr)
         if owner is not None:
             for name in f.__code__.co_names:
                 attr = _self_attr(owner, name)
                 if inspect.isfunction(attr) or inspect.ismethod(attr) or \
-                        isinstance(attr, functools.partial):
+                        isinstance(attr, functools.partial) or \
+                        getattr(attr, "__wrapped__", None) is not None:
                     nxt.append(attr)
         frontier += [(g, d + 1) for g in nxt]
     return out
@@ -355,12 +362,67 @@ def _code_constants(code) -> list:
         elif isinstance(c, (bool, int, float, complex, str, bytes,
                             type(None))):
             out.append(repr(c))
-        elif isinstance(c, (tuple, frozenset)):
+        elif isinstance(c, frozenset):          # hash-seed independent
+            out.append(("frozenset", sorted(repr(x) for x in c)))
+        elif isinstance(c, tuple):
             out.append(repr(c))
     return out
 
 
-def callsite_fixers(fns, owner=None) -> list[str]:
+#: call sites that pass a fixer ON inside a branch the probe config keeps
+#: dead, reviewed: ``"<module>.<qualname>"`` -> the guarding config switch
+#: (itself checked by the strict config scan)
+_GUARDED_FIXER_CALLS = {
+    # (guard parameter of that function, reviewed reason); the guard is
+    # ENFORCED: its default must be 0 and no reached call may pass it
+    # non-zero
+    "legoesm.core.fv3_dynamics.fv_dynamics_step": (
+        "consv_te",
+        "close_out_pt(fixer_on=True) runs only under |consv_te| > "
+        "consv_min (FV3's total-energy fixer)"),
+}
+
+
+def guarded_call_failures(reach, owner) -> list[str]:
+    """Each allow-listed guarded fixer call: its guard stays OFF."""
+    errs = []
+    for f in reach:
+        if isinstance(f, functools.partial):
+            continue
+        key = f"{f.__module__}.{f.__qualname__}"
+        if key not in _GUARDED_FIXER_CALLS:
+            continue
+        guard = _GUARDED_FIXER_CALLS[key][0]
+        p = inspect.signature(f).parameters.get(guard)
+        if p is None or p.default != 0:
+            errs.append(f"{key}: guard {guard} default is not 0")
+        errs += callsite_fixers(reach, owner,
+                                field=re.compile(rf"^{guard}$"), nonzero=True)
+    return errs
+
+
+def _scalar_switches(f) -> dict:
+    """Scalar defaults, captured values and module values of ``f``."""
+    out = {}
+    try:
+        for k, p in inspect.signature(f, follow_wrapped=False) \
+                .parameters.items():
+            if p.default is not inspect.Parameter.empty:
+                out[k] = p.default
+    except (TypeError, ValueError):
+        pass
+    try:
+        cv = inspect.getclosurevars(f)
+        out.update(cv.nonlocals)
+        out.update(cv.globals)
+    except (TypeError, ValueError):
+        pass
+    return {k: v for k, v in out.items()
+            if isinstance(v, (bool, int, np.bool_, np.integer))
+            or (isinstance(v, np.ndarray) and v.ndim == 0)}
+
+
+def callsite_fixers(fns, owner=None, field=None, nonzero=False) -> list[str]:
     """Fixer-like keyword arguments passed as a truthy LITERAL at a call
     site inside any of ``fns`` (``advance(s, dt, fix_mass=True)``)."""
     import ast
@@ -391,8 +453,14 @@ def callsite_fixers(fns, owner=None) -> list[str]:
                     node.value.id == "self" and \
                     _self_attr(owner, node.attr) is not None:
                 attr = _self_attr(owner, node.attr)
-                if isinstance(attr, functools.partial):
-                    return True, attr               # bound args scanned
+                try:
+                    raw = inspect.getattr_static(owner, node.attr)
+                except AttributeError:
+                    raw = None
+                if isinstance(attr, functools.partial) or \
+                        isinstance(raw, staticmethod) or \
+                        node.attr in getattr(owner, "__dict__", {}):
+                    return True, attr       # no implicit self argument
                 return True, ("self", attr)
             if isinstance(node, ast.Attribute):
                 ok, base = value(node.value)
@@ -421,13 +489,15 @@ def callsite_fixers(fns, owner=None) -> list[str]:
                     params = []
                 named += list(zip(params, node.args))
             for arg, vnode in named:
-                if not _FIXER_FIELD.search(arg):
+                if not (field or _FIXER_FIELD).search(arg):
                     continue
                 ok, v = value(vnode)
                 if isinstance(v, tuple) and v[:1] == ("self",):
                     v = v[1]
-                if ok and truthy(v):
-                    out.append(f"{f.__qualname__}: call passes {arg}={v!r}")
+                if ok and (truthy(v) or (nonzero and isinstance(
+                        v, (float, np.floating)) and v != 0.0)):
+                    out.append(f"{f.__module__}.{f.__qualname__}: call "
+                               f"passes {arg}={v!r}")
     return out
 
 
@@ -438,6 +508,8 @@ def _selector_globals(f) -> dict:
     except (TypeError, ValueError):
         return {}
     g = dict(cv.globals)
+    # values captured from an enclosing factory (``make_advance(order)``)
+    g.update({f"<closure>.{k}": v for k, v in cv.nonlocals.items()})
     # ``mod.REMAP_ORDER``: plain attributes of modules the function reads
     for mname, mod in (*cv.globals.items(), *cv.nonlocals.items()):
         if inspect.ismodule(mod):
@@ -462,9 +534,16 @@ def _defaults_fingerprint(fns) -> list:
     out = []
     for f in fns:
         if isinstance(f, functools.partial):
-            out.append(("partial", f"{f.func.__module__}.{f.func.__qualname__}",
-                        repr(_canonical(f.args)),
-                        repr(_canonical(dict(f.keywords)))))
+            def canon(v):
+                try:
+                    return repr(_canonical(v))
+                except ValueError:      # bound grids/meshes: type only
+                    return ("unfingerprintable", type(v).__qualname__)
+            out.append(("partial",
+                        f"{getattr(f.func, '__module__', '')}."
+                        f"{getattr(f.func, '__qualname__', '')}",
+                        [canon(a) for a in f.args],
+                        sorted((k, canon(v)) for k, v in f.keywords.items())))
             continue
         try:
             params = inspect.signature(f, follow_wrapped=False).parameters
@@ -609,6 +688,9 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     reach = reachable_functions(step_callable, owner)
     if model is None and getattr(calls, "core", None) is not None:
         reach += reachable_functions(calls.core)
+    top = set(_wrapper_chain(step_callable))
+    if model is None:
+        top |= set(_wrapper_chain(getattr(calls, "core", None)))
     for f in reach:
         if isinstance(f, functools.partial):
             try:                       # positional bindings by NAME too
@@ -618,8 +700,25 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                 bound = dict(f.keywords)
             on += [f"partial-bound {k}" for k in active_fixers(bound)]
             continue
-        on += [f"step default {k}" for k in active_fixers(f)]
-    on += callsite_fixers(reach, owner)
+        if f in top:
+            # the stepping callable's own layers: deep (config defaults too)
+            on += [f"step default {k}" for k in active_fixers(f)]
+        else:
+            # a reached delegate: its SCALAR switches (defaults, captured
+            # and module values). A config-object default is overridden by
+            # the caller's config, which is scanned at the call/config level
+            on += [f"delegate {f.__qualname__} {k}"
+                   for k in active_fixers(_scalar_switches(f))]
+    on += [c for c in callsite_fixers(reach, owner)
+           if c.split(": call passes ")[0] not in _GUARDED_FIXER_CALLS]
+    on += guarded_call_failures(reach, owner)
+    if model is not None:
+        # switches cached on the INSTANCE (``self._fix_mass = True``)
+        flags = {k: v for k, v in vars(model).items()
+                 if isinstance(v, (bool, int, np.bool_, np.integer))
+                 or (isinstance(v, np.ndarray) and v.ndim == 0)} \
+            if hasattr(model, "__dict__") else {}
+        on += [f"instance attribute {k}" for k in active_fixers(flags)]
     if model is not None and "step" in getattr(model, "__dict__", {}):
         raise RuntimeError(f"{name}: the model carries an instance-level "
                            f"step; the probe runs the class step, so the "
@@ -645,7 +744,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     raw = inspect.unwrap(step_callable)
     impl = f"{raw.__module__}.{raw.__qualname__}"
     variant = (f"{variant} "
-               f"cfg={config_digest((step_config, defaults, impl))}")
+               f"cfg={config_digest((step_config, repr(defaults), impl))}")
     assert_fp64_state(state, f"{name} initial state")
     if not _state_ok(state):
         raise ValueError(f"{name}: non-finite initial state")
