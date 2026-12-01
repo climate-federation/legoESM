@@ -4671,7 +4671,12 @@ def _speedy_lane(tc: "TestCase"):
 
     def check_fn(s):
         T = sh_synthesis_3d(grid, s.T_hat.data)
-        return check_finite({"T": T}), float(jnp.max(jnp.abs(T)))
+        f = spectral_pe_to_grid(s, grid, sigma)
+        return (check_finite({"T": T, "vor": f["vor"], "div": f["div"],
+                              "lnps": sh_synthesis_3d(grid, s.lnps_hat.data[:, None]),
+                              "p_s": jnp.exp(sh_synthesis_3d(
+                                  grid, s.lnps_hat.data[:, None]))}),
+                float(jnp.max(jnp.abs(T))))
 
     def scalar_fn(s, _matched=False):
         f = spectral_pe_to_grid(s, grid, sigma)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -89,35 +90,36 @@ def run_held_suarez(days, spinup, out, n_max=30):
     return summary
 
 
-def run_jw(out, baroclinic, days, n_max=30):
+def run_jw(out, baroclinic, days):
     """The repo's Jablonowski-Williamson-family case: the DCMIP-2016
     (Ullrich et al. 2014) balanced jet, unperturbed (steady) or perturbed
-    (baroclinic wave) -- the atmosphere matrix's ``baroclinic_steady`` /
-    ``baroclinic`` initial state.  The analytic state is balanced in the
-    legoESM constants, so the dycore runs with them (R, kappa, g, radius,
-    Omega) here; the SPEEDY numerics are unchanged."""
-    from legoesm import constants
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
-    grid = sp.create_speedy_grid(n_max, radius=constants.R_earth,
-                                 omega=constants.Omega)
-    sigma = sp.speedy_sigma_coordinate(8)
-    cfg = sp.SpeedyDycoreConfig(rgas=constants.R_d, akap=constants.kappa,
-                                grav=constants.g)
-    model = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
-    dt = sp.SPEEDY_T30_DT
-    s0 = baroclinic_wave_init_spectral(grid, sigma, perturbed=baroclinic)
+    (baroclinic wave), built by the atmosphere matrix's SPEEDY lane
+    (``_speedy_lane``: legoESM constants, in which the analytic state is
+    balanced; SPEEDY numerics unchanged)."""
+    import importlib.util
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "_atm_matrix", root / "scripts/matrix/run_atmosphere_test_matrix.py")
+    mx = importlib.util.module_from_spec(spec)
+    sys.modules["_atm_matrix"] = mx       # dataclasses resolve their module
+    spec.loader.exec_module(mx)
+    case = "baroclinic" if baroclinic else "baroclinic_steady"
+    tc = next(t for t in mx._build_test_matrix()
+              if t.grid_type == "speedy" and t.case == case)
+    (grid, sigma, dt, model, s0, step_fn, _, _, _) = mx._speedy_lane(tc)
+    cfg = model.config
     s = s0
     n = int(round(days * 86400 / dt))
     every = int(round(86400 / dt))
     g0 = spectral_pe_to_grid(s0, grid, sigma)
     rows = []
     for i in range(1, n + 1):
-        s = model.step(s, dt)
+        s = step_fn(s, dt)
         if i % every == 0:
             gp = spectral_pe_to_grid(s, grid, sigma)
             w = np.asarray(grid.weights)[:, None] / 2 / grid.n_lon
             du = np.asarray(gp["u"] - g0["u"])
-            l2u = float(np.sqrt((w[..., None] * du ** 2).sum() / 8))
+            l2u = float(np.sqrt((w[..., None] * du ** 2).sum() / sigma.n_levels))
             ps = np.asarray(gp["p_s"])
             rows.append((i * dt / 86400, l2u, float(ps.min()), float(ps.max()),
                          float(np.asarray(gp["u"]).max())))
@@ -138,6 +140,8 @@ def main(argv=None):
     p.add_argument("--spinup", type=float, default=200.0)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
+    if a.case == "held_suarez" and not a.days > a.spinup:
+        p.error("held_suarez needs --days > --spinup (empty averaging window)")
     a.out.mkdir(parents=True, exist_ok=True)
     if a.case == "held_suarez":
         summ = run_held_suarez(a.days, a.spinup, a.out)

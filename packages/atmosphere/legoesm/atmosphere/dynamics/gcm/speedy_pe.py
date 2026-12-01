@@ -560,6 +560,7 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
                          physics_fn=None) -> SpeedyCarry:
     """One SPEEDY leapfrog step ``2 dt`` with SPEEDY's RAW filter."""
     prev, curr = carry
+    _refuse_tracers(prev)
     _refuse_tracers(curr)
     ph = _physics(physics_fn, prev, grid, sigma_coord)
     new = _advance(prev, speedy_step_tendency(
@@ -595,14 +596,18 @@ class SpeedyPrimitiveEquationModel:
         self.sigma_coord = sigma_coord
         self.config = config or SpeedyDycoreConfig()
         cfg = self.config
-        if not (0.0 <= cfg.alph <= 1.0):
-            raise ValueError(f"alph must lie in [0, 1], got {cfg.alph!r}")
+        if not (cfg.alph == 0.0 or 0.5 <= cfg.alph <= 1.0):
+            # 0 < alph < 0.5: SPEEDY v41 runs it implicit (explicit only at
+            # alph == 0), speedy.f90 explicit (alph < 0.5) -- the references
+            # disagree, so it is refused.
+            raise ValueError(f"alph must be 0 or in [0.5, 1], got {cfg.alph!r}")
         if cfg.strat_diffusion_levels is not None and not (
                 0 <= cfg.strat_diffusion_levels <= sigma_coord.n_levels):
             raise ValueError("strat_diffusion_levels out of range")
         self.ops = speedy_operators(grid, sigma_coord, cfg)
         self._prev = None
         self._dt = None
+        self._last = None
 
     # -- jitted pure steps (self static: the operators are fixed) ----------
     @partial(jax.jit, static_argnums=(0, 3))
@@ -619,6 +624,7 @@ class SpeedyPrimitiveEquationModel:
         """Forget the n-1 level: the next step re-runs SPEEDY's startup."""
         self._prev = None
         self._dt = None
+        self._last = None
 
     def step(self, state: SpectralHydrostaticState, dt: float,
              physics_fn: Callable | None = None, forcing_data=None,
@@ -633,12 +639,17 @@ class SpeedyPrimitiveEquationModel:
         if self._prev is not None and dt != self._dt:
             raise ValueError(f"SPEEDY leapfrog step changed dt {self._dt} -> "
                              f"{dt}; call reset() to restart from this level")
+        if self._prev is not None and state is not self._last:
+            raise ValueError(
+                "SPEEDY leapfrog step got a state that is not the level this "
+                "model last returned (its n-1 level belongs to that one); "
+                "call reset() to restart from this state")
         if self._prev is None:
             carry = self._startup_jit(state, dt, physics_fn)
         else:
             carry = self._leapfrog_jit(SpeedyCarry(self._prev, state), dt,
                                        physics_fn)
-        self._prev, self._dt = carry.prev, dt
+        self._prev, self._dt, self._last = carry.prev, dt, carry.curr
         return carry.curr
 
     def integrate_carry(self, state0, n_steps: int, dt: float,

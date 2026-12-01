@@ -38,7 +38,13 @@ def test_speedy_grid_is_96x48(setup):
 
 def test_sigma_levels_are_speedy(setup):
     sigma = setup[1]
-    hsg = np.array(sp.SPEEDY_HALF_LEVELS[8])
+    # speedy.f90 geometry.f90 / v41 ini_indyns.f90 tables, typed independently
+    fortran = {5: [0.0, 0.15, 0.35, 0.65, 0.9, 1.0],
+               7: [0.02, 0.14, 0.26, 0.42, 0.6, 0.77, 0.9, 1.0],
+               8: [0.0, 0.05, 0.14, 0.26, 0.42, 0.6, 0.77, 0.9, 1.0]}
+    for kx, h in fortran.items():
+        np.testing.assert_array_equal(np.asarray(sp.speedy_sigma_coordinate(kx).sigma_half), h)
+    hsg = np.array(fortran[8])
     np.testing.assert_allclose(sigma.sigma_half, hsg, atol=0)
     np.testing.assert_allclose(sigma.sigma_full, 0.5 * (hsg[1:] + hsg[:-1]))
     assert np.all(np.isfinite(np.asarray(sigma.ln_ratio)))
@@ -325,7 +331,14 @@ def test_refusals(setup):
         sp.speedy_startup(wet, grid, sigma, ops, cfg, 2400.0)
     with pytest.raises(NotImplementedError, match="dry"):
         sp.speedy_leapfrog_step(sp.SpeedyCarry(wet, wet), grid, sigma, ops, cfg, 2400.0)
-    m.step(s0, 2400.0)
+    with pytest.raises(NotImplementedError, match="dry"):      # wet n-1 only
+        sp.speedy_leapfrog_step(sp.SpeedyCarry(wet, s0), grid, sigma, ops, cfg, 2400.0)
+    with pytest.raises(ValueError, match="alph"):
+        sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg._replace(alph=0.25))
+    s1 = m.step(s0, 2400.0)
+    with pytest.raises(ValueError, match="last returned"):     # foreign trajectory
+        m.step(s0, 2400.0)
+    m.step(s1, 2400.0)
     with pytest.raises(ValueError, match="changed dt"):
         m.step(s0, 1200.0)
     with pytest.raises(ValueError):
