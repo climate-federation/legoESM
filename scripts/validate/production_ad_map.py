@@ -737,11 +737,50 @@ def fd_sweep(f, x, v, h):
             for m in H_SWEEP}
 
 
-def one_ulp(x):
-    """``x`` with every entry moved one rounding unit, random sign."""
+def one_ulp(x, seed=0):
+    """``x`` with every entry moved one rounding unit, random sign; ``seed``
+    picks the sign pattern (fixed seeds: the draws are reproducible)."""
     return {k: a * (1.0 + jnp.finfo(a.dtype).eps * jax.random.rademacher(
-        jax.random.PRNGKey(j), a.shape, a.dtype))
+        jax.random.fold_in(jax.random.PRNGKey(j), seed), a.shape, a.dtype))
         for j, (k, a) in enumerate(sorted(x.items()))}
+
+
+FAMILY_FALSE_FAIL = 0.05   # #2679 vote: family-wise false-fail rate of the verdict
+
+
+def ulp_draws_for(n_tests):
+    """K one-ulp draws per test so that a rank test at K + 1 = n_tests /
+    FAMILY_FALSE_FAIL keeps the family-wise false-fail rate <= 5 %
+    (Bonferroni over the checked windows x variables)."""
+    return int(round(n_tests / FAMILY_FALSE_FAIL)) - 1
+
+
+def window_verdict(window, d0, draws):
+    """#2679 criterion, per variable: the batched-vs-standalone relative L2
+    gradient difference ``d0`` against the standalone gradient's own
+    response to ``K`` independent one-ulp input perturbations ``draws``
+    (relative L2 each).  PASS iff ``d0 <= max(draws)`` (and finite).
+
+    Rationale: batching may only change floating-point evaluation order, so
+    a correct batched gradient should differ from the standalone one no more
+    than a rounding-level perturbation moves it.  If ``d0`` were exchangeable
+    with the draws, a correct batch would fail with probability 1/(K+1).
+    That exchangeability is NOT proven (the batch reorders roundoff at every
+    reduction of every step, the draws perturb the input once), so this is
+    a tolerance calibrated on the gradient's own rounding floor, not a
+    distribution-free test.  It certifies "within the ulp noise floor", not
+    accuracy below it."""
+    rows = []
+    for var, d in d0.items():
+        ds = np.asarray([x[var] for x in draws], np.float64)
+        floor = float(np.max(ds))
+        ok = bool(np.isfinite(d) and np.all(np.isfinite(ds)) and d <= floor)
+        rows.append(dict(window=window, var=var, batched_vs_alone=float(d),
+                         ulp_floor_max=floor, ulp_median=float(np.median(ds)),
+                         ulp_draws=int(ds.size),
+                         verdict="PASS" if ok else "FAIL"))
+        print("WINDOW_VERDICT " + json.dumps(rows[-1]), flush=True)
+    return rows
 
 
 def print_fd_check(path, window, direction, ad, ad_other, fds, loss_rounding):
@@ -779,8 +818,10 @@ def window_check(exps, g_batch, losses_batch, n, kw, ids, fwd_batch=None,
     over a batch of one, same export): the gap between the two is the
     rounding noise of the gradient itself, the floor any batched-vs-alone
     difference is read against.  Each standalone gradient is also repeated
-    (same executable: determinism) and taken again one rounding unit away in
-    x (same executable: conditioning).  Numbers only, no tolerance.
+    (same executable: determinism) and taken again at ``ulp_draws(n_tests)``
+    independent one-rounding-unit moves of x (same executable:
+    conditioning); :func:`window_verdict` turns those into the PASS/FAIL
+    verdict (#2679).  Returns every verdict row.
 
     With ``fwd_batch`` (stacked x -> one loss per window) each path is held
     against its OWN central difference (FD_CHECK lines, steps ``H_SWEEP *
@@ -789,6 +830,7 @@ def window_check(exps, g_batch, losses_batch, n, kw, ids, fwd_batch=None,
     the batched-minus-standalone gradient gap (:func:`gap_direction`)."""
     from legoesm.driver.mpas_diff_step import mpas_segment
     tm = jax.tree_util.tree_map
+    verdicts = []
     if fwd_batch is not None:
         xs = [_state_x(e["state"]) for e in exps]
         dirs = [check_directions(x_) for x_ in xs]
@@ -825,7 +867,13 @@ def window_check(exps, g_batch, losses_batch, n, kw, ids, fwd_batch=None,
         row["gap_top10"] = gap_concentration(gap)
         row["repeat_vs_alone"] = grad_diff(vg(x)[1], gb)
         x_ulp = one_ulp(x)
-        row["ulp_vs_alone"] = grad_diff(vg(x_ulp)[1], gb)
+        n_draws = ulp_draws_for(len(ids) * len(gb))
+        draws = [grad_diff(vg(one_ulp(x, seed))[1], gb)
+                 for seed in range(n_draws)]
+        row["ulp_vs_alone"] = draws[0]      # seed 0 = x_ulp
+        verdicts += window_verdict(
+            b, {k: v["norm_rel"] for k, v in row["batched_vs_alone"].items()},
+            [{k: v["norm_rel"] for k, v in d.items()} for d in draws])
         if fwd_batch is not None:
             f1 = jax.jit(one)
             row["loss_alone_fwd"] = float(f1(x))
@@ -850,6 +898,7 @@ def window_check(exps, g_batch, losses_batch, n, kw, ids, fwd_batch=None,
             row["vmap1_vs_alone"] = grad_diff(
                 {k: v[0] for k, v in g1.items()}, gb)
         print("WINDOW_CHECK " + json.dumps(row), flush=True)
+    return verdicts
 
 
 def memory_report(label, fn, args, ncol):
@@ -958,7 +1007,9 @@ def build_parser():
                          "last window's gradient from a standalone run and "
                          "print its difference from the batched slice; "
                          "hold both paths against their own central "
-                         "differences (--h, --h-sweep)")
+                         "differences (--h, --h-sweep); verdict per window "
+                         "and variable vs the standalone gradient's one-ulp "
+                         "floor (window_verdict), exit 1 on any FAIL")
     ap.add_argument("--repeats", type=int, default=3,
                     help="timing stage: steady-state calls timed per window")
     ap.add_argument("--stash-modules", action="store_true",
@@ -990,6 +1041,7 @@ def main(argv=None):
     if a.stash_grads and a.stage != "step":
         raise SystemExit("--stash-grads applies to --stage step only")
     rec = {}
+    failed = []   # --check-windows verdict rows that did not PASS
     if a.stage == "eqns":
         global ALL_CALLS
         ALL_CALLS = {}
@@ -1136,9 +1188,10 @@ def main(argv=None):
                 losses = np.asarray(losses_fn(*args))
                 ids = ([int(t) for t in a.check_window_ids.split(",")]
                        if a.check_window_ids else sorted({0, nb - 1}))
-                window_check(exps, g, losses, n, kw, ids,
+                failed += [v for v in window_check(exps, g, losses, n, kw, ids,
                              fwd_batch=lambda x: losses_fn(x, *args[1:]),
                              h=a.h)
+                           if v["verdict"] != "PASS"]
     elif a.stage == "loops":
         # trace-only: which loops stack per-iteration residuals in the
         # gradient of one full-physics step (no compile, no device run)
@@ -1391,8 +1444,11 @@ def main(argv=None):
         dq = float(jnp.max(jnp.abs(drv2.state.tracers['q_v'].data
                                    - s_seg.tracers['q_v'].data)))
         print(f"EAGER_VS_SEGMENT q_v max|diff| = {dq:.3e}", flush=True)
+    if failed:
+        print(f"CHECK_WINDOWS FAIL {len(failed)} (window, variable) test(s) "
+              "above the one-ulp floor", flush=True)
     print("PROBE_DONE", flush=True)
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

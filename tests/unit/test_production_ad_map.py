@@ -387,9 +387,15 @@ def test_window_check_compares_chosen_windows_with_their_own_export(
     fac = jnp.arange(1.0, 4.0)[:, None] * 4
     g = {"T": (2 * xs * fac ** 2).at[2, 1].multiply(1.5)}
     losses = np.asarray(jnp.sum((xs * fac) ** 2, axis=1))
-    pam.window_check(exps, g, losses, 4, {}, [2, 0])
+    verdicts = pam.window_check(exps, g, losses, 4, {}, [2, 0])
+    out = capsys.readouterr().out.splitlines()
     rows = [json.loads(line[len("WINDOW_CHECK "):])
-            for line in capsys.readouterr().out.splitlines()]
+            for line in out if line.startswith("WINDOW_CHECK ")]
+    # the corrupted window fails its one-ulp floor, the clean one passes;
+    # 2 windows x 1 variable -> 39 draws each
+    assert [(v["window"], v["verdict"], v["ulp_draws"]) for v in verdicts] \
+        == [(2, "FAIL", 39), (0, "PASS", 39)]
+    assert sum(ln.startswith("WINDOW_VERDICT ") for ln in out) == 2
     assert [r["window"] for r in rows] == [2, 0]
     for r in rows:
         np.testing.assert_allclose(r["loss_alone"], r["loss_batched"], rtol=1e-12)
@@ -482,3 +488,35 @@ def test_parser_window_spacing_days():
 def test_parser_check_window_ids():
     a = pam.build_parser().parse_args(["--stage", "timing", "--check-window-ids", "0,5,7"])
     assert a.check_window_ids == "0,5,7"
+
+
+def test_ulp_draws_bound_the_family_wise_false_fail_rate():
+    # #2679 vote: K + 1 = n_tests / 5 %  (2 windows x {T, q_v} -> K = 79)
+    assert pam.ulp_draws_for(4) == 79
+    assert pam.ulp_draws_for(1) == 19
+    assert pam.ulp_draws_for(16) == 319
+
+
+def test_window_verdict_passes_at_and_below_the_ulp_floor(capsys):
+    import json
+    draws = [{"T": 1e-3, "q_v": 2e-3}, {"T": 3e-3, "q_v": 1e-3}]
+    rows = pam.window_verdict(5, {"T": 3e-3, "q_v": 2.5e-3}, draws)
+    got = {r["var"]: r for r in rows}
+    assert got["T"]["verdict"] == "PASS"          # d0 == max draw passes
+    assert got["q_v"]["verdict"] == "FAIL"        # above every draw
+    assert got["q_v"]["ulp_floor_max"] == 2e-3 and got["T"]["ulp_draws"] == 2
+    nan = pam.window_verdict(0, {"T": float("nan")}, [{"T": 1.0}])
+    assert nan[0]["verdict"] == "FAIL"            # non-finite never passes
+    lines = [json.loads(ln[len("WINDOW_VERDICT "):])
+             for ln in capsys.readouterr().out.splitlines()]
+    assert [r["verdict"] for r in lines] == ["PASS", "FAIL", "FAIL"]
+
+
+def test_one_ulp_seeds_are_distinct_and_reproducible():
+    import numpy as np
+    x = {"T": jnp.full(64, 280.0), "q_v": jnp.full(64, 1e-2)}
+    a, b = pam.one_ulp(x, 0), pam.one_ulp(x, 1)
+    assert not np.array_equal(np.asarray(a["T"]), np.asarray(b["T"]))
+    np.testing.assert_array_equal(np.asarray(a["T"]),
+                                  np.asarray(pam.one_ulp(x, 0)["T"]))
+    np.testing.assert_allclose(np.asarray(a["T"]), 280.0, rtol=3e-16)
