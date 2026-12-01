@@ -195,7 +195,8 @@ def test_land_cells_untouched_by_the_acoustic_steps(setup):
                      for gs in core.ctx.gs6])
     m0, m1 = np.sum((d0 * area)[wet6]), np.sum((d1 * area)[wet6])
     assert abs(m1 / m0 - 1.0) < 1e-14
-    assert np.abs(d1 - d0).max() > 1e-3 * g      # the flow did move water
+    # the WET solution moved (dry depths are refilled by design)
+    assert np.abs(d1[wet6] - d0[wet6]).max() > 1e-3 * g
 
 
 def test_rest_stays_at_rest_with_coasts(setup):

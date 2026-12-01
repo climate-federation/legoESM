@@ -22,8 +22,12 @@ Mapping (codex + author design votes recorded in the introducing commit):
   passed as the dynamic :class:`~legoesm.core.fv3_duo_stepper.DuoSWBoundary`
   (its halos by the duo's own ``ext_scalar``).  Land cells near a coast
   take the wet side's depth and surface by zero-gradient fills, so no duo
-  stencil depends on dry bathymetry; every face of a land cell is closed,
-  so its depth never changes during the substeps.
+  stencil depends on dry bathymetry, and their surface is re-set from the
+  CURRENT wet surface at the start of every acoustic substep
+  (``fv3_duo_stepper.refill_dry_surface``); every face of a land cell is
+  closed, so this moves no wet water.  KNOWN LIMIT: a one-cell land strip
+  takes the mean of both sides' surfaces, which the B-grid corner pressure
+  stencils of open faces next to it can sample.
 * COASTS (no FV3 counterpart).  C faces / D edges are wet iff both flanking
   cells are wet (mask exchanged by the index-copy
   ``exchange_agrid_scalar_halos`` so both sides of a cube edge agree).  The
