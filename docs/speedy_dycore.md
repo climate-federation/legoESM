@@ -32,13 +32,13 @@ conservation, never fixers).
 | 2c | ModelDriver loop | factory-only + clear refusal OK | same | refused; open item |
 | 2d | matrix HS start | SPEEDY rest + 1 K noise | same | (isothermal 300 K is SI-unstable for SPEEDY's Tref) |
 | 2e | JW-family constants | legoESM (the case's) | same | HS keeps SPEEDY's |
-| 2f | HS matrix mass gate | leave FAIL, report | same | no waiver, no fixer |
+| 2f | HS matrix mass gate | leave FAIL, report | same | superseded by the user decision below: HS now passes with the n = 0 tendency kept |
 | 3 | leapfrog's two time levels | model keeps n-1, pure carry API for jit/AD | same | `step(state, dt)` keeps the filtered n-1 level; `speedy_startup` / `speedy_leapfrog_step` / `integrate_carry` are pure and scan/grad-friendly. |
 | 4 | RAW filter | SPEEDY's sequential in-place form, not the shared textbook filter (HIGH) | agreed after reading v41 | `speedy_raw_filter`: `F(n)' = F(n) + wil rob (F(n-1) - 2F(n) + F(n+1))`, `F(n+1)' = F(n+1) - (1-wil) rob (F(n)' - 2F(n) + F(n+1))`; rob 0.05, wil 0.53 |
 | 5 | stratospheric del2 levels | round 1: all levels (speedy.f90); round 2, with the evidence: top level | top level (v41) | top level. v41 (`hordif(1, ...)`) and v32 diffuse the top level only; speedy.f90 applies it to all 8. Measured: all levels erode the steady JW-family jet 27.3 -> 22.6 m/s in 10 days (u-error L2 2.24 vs 0.25 m/s). Default 1 (v41); `strat_diffusion_levels=None` selects speedy.f90. |
 | 6 | constants | SPEEDY's | SPEEDY's | `constants.*_speedy` (R = 2/7 * 1004, g 9.81, a 6.371e6) |
 | 7 | grid | add `n_lat` override | same | `create_gaussian_grid(..., n_lat=48)`: T30 on 96 x 48; default `None` is bit-identical |
-| 8 | global-mean ln p_s tendency zeroed | keep, measure | keep | kept; measured and attributed below |
+| 8 | global-mean ln p_s tendency zeroed | keep, measure | keep | **superseded (user, 2026-12-01)**: kept by default, so mass is conserved; SPEEDY's zeroing is behind `speedy_mean_lnps_invariant` |
 | 9 | tracers | refuse | refuse | dry only; tracers raise on every entry point |
 | 10 | geopotential lapse-rate correction on m = 0 modes | keep, not in SI matrices | same | kept |
 
@@ -149,21 +149,60 @@ Tests:
 No executable SPEEDY oracle was run (no installs allowed). The comparison to
 the published climatology is qualitative.
 
+## legoESM departure: the global-mean ln p_s tendency (user decision 2026-12-01)
+
+SPEEDY zeroes the n = 0 coefficient of the ln p_s tendency
+(`psdt(1,1) = 0`). That makes the area-mean ln p_s, not the mass
+int p_s dA, the scheme's invariant. The user's decision is that the dycore
+must conserve mass. The legoESM default therefore keeps the n = 0
+coefficient of `-vbar.grad(ln p_s) - Dbar`, the continuity equation as
+written. SPEEDY's behaviour is `SpeedyDycoreConfig(speedy_mean_lnps_invariant=True)`
+(default off).
+
 ## Conservation
 
-| quantity | value | attribution |
-|---|---|---|
-| int ln p_s dA | invariant to round-off (|d mean| < 1e-14) | n = 0 tendency zeroed |
-| mass, HS 30 d | +2.683e-5 | **CONFIRMED** = the Jensen term of the fixed ln p_s mean (prediction 2.6830e-5). Probe-only arm with the n = 0 advective term restored: -1.4e-7. |
-| mass, HS 1200 d | max 5.7e-5, end 3.8e-5 | same mechanism (PLAUSIBLE: same probe not rerun at 1200 d) |
-| mass, gate deck (20 steps, rest + 0.1 K) | 3.11e-10 | Jensen prediction 3.11e-10 (CONFIRMED) |
-| energy, gate deck | 7.5e-10 (diagnostic: proxy) | not diffusion (8.5e-10 without it), not the RAW filter (8.6e-10 without either): SPEEDY's T equation and vertical scheme are not energy-conserving (not the SB81 form), plus leapfrog |
-| matrix quick | baroclinic 5.6e-10, steady 3.5e-10 (PASS); held_suarez 2.68e-5 (FAIL at the 1e-6 gate) | as above |
+| quantity | default (n = 0 kept) | faithful flag | attribution |
+|---|---|---|---|
+| mass, HS 30 d | -1.38e-7 | +2.683e-5 | faithful: **CONFIRMED** = the Jensen term of the fixed ln p_s mean (prediction 2.6830e-5); `scripts/validate/speedy_mass_attribution.py` |
+| area-mean ln p_s, HS 30 d | -2.7e-5 | 0 (round-off) | the flag's invariant |
+| mass, gate deck (20 steps, rest + 0.1 K) | 1.18e-9 | 3.11e-10 (Jensen prediction 3.11e-10) | see limits below |
+| energy, gate deck (proxy) | 6.8e-10 | 7.5e-10 | not diffusion (8.5e-10 without it) and not the RAW filter (8.6e-10 without either; measured on the faithful arm): SPEEDY's T equation and vertical scheme are not energy-conserving (not the SB81 form), plus leapfrog |
+| matrix quick | HS 1.38e-7, baroclinic 8.6e-9, steady 8.3e-9: all PASS | HS 2.68e-5 FAIL; baroclinic 5.6e-10, steady 3.5e-10 | |
+| mass, HS 1200 d | not rerun | max 5.7e-5, end 3.8e-5 | |
 
-A faithful SPEEDY cannot meet the gate's `target` mass budget (1e-12) or the
-matrix's 1e-6 HS gate. That is SPEEDY's design (int ln p_s, not mass, is the
-invariant). No fixer or waiver was added. Restoring the n = 0 term is not
-SPEEDY, and it does not reach 1e-12 either (1.4e-7 at 30 d).
+**Why the default does not reach 1e-12 on the gate deck** (measured with
+`scripts/validate/speedy_mass_budget_terms.py`, per leapfrog step, as a
+fraction of M0):
+
+| term | size | meaning |
+|---|---|---|
+| spatial | ~1e-19 | `2 dt int p_s(n) psdt_n` with the all-at-level-n tendency: the spatial discretisation (transforms, truncation) conserves mass to round-off |
+| si | up to 1.05e-9 | `-2 dt int p_s(n) (Dbar_applied - Dbar(n))`: the semi-implicit update applies the trapezoid of Dbar at n-1 and n+1, while the advective term and the p_s weight sit at level n. This carries the first-order (`lin`) term. |
+| nonlin | 0.7-3e-10, positive | the exponential (convex) map from the ln p_s increment to p_s |
+| raw | 0.6-3e-11 | the RAW filter (on levels n and n+1) |
+| startup (step 1) | -1.4e-10 | half-step + centred step |
+
+Max |dM/M| over the same 48000 s of model time:
+
+| dt [s] | max \|dM/M\| |
+|---|---|
+| 2400 | 1.18e-9 |
+| 1200 | 2.78e-10 |
+| 600 | 6.82e-11 |
+
+That is second order in dt (ratios 4.25 and 4.08). The limit is therefore
+the time discretisation (SPEEDY's semi-implicit leapfrog), not the space
+discretisation.
+
+Reaching 1e-12 at 2400 s would need a continuity update whose ln p_s
+increment has zero p_s-weighted mean at every step. That means a different
+time scheme for the pressure equation; it is not a coefficient change.
+Codex proposed centring the flux with the SI-implied velocity, which is
+unverified and would depart further from SPEEDY. Not done.
+
+On this quiet deck the faithful flag drifts less (3.1e-10, pure Jensen of a
+tiny ln p_s variance). On Held-Suarez the default is 190x better. No fixer
+and no waiver were added.
 
 ## Dycore-gate snippet (apply after PR #2750 merges)
 
@@ -172,8 +211,10 @@ SPEEDY, and it does not reach 1e-12 either (1.4e-7 at 30 d).
 ```python
     _G + "speedy_pe.SpeedyPrimitiveEquationModel":
         Entry(GATED, {"": ("pe_speedy",)}, "speedy",
-              reason="SPEEDY dycore (Molteni 2003); dry; integral ln p_s is the "
-                     "scheme's invariant, not mass (docs/speedy_dycore.md)"),
+              reason="SPEEDY dycore (Molteni 2003) with the n = 0 ln p_s "
+                     "tendency kept (mass-conserving continuity, legoESM "
+                     "departure); ln p_s prognostic: mass to O(dt) "
+                     "(docs/speedy_dycore.md)"),
 # DRIVER_ROWS:
     ("hydrostatic", "speedy", "gaussian"):
         (_G + "speedy_pe.SpeedyPrimitiveEquationModel", ""),
@@ -209,18 +250,20 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
                      notes="SPEEDY rest atmosphere + 0.1 K noise, T30L8 96x48")
 ```
 
-Measured with the #2750 harness (`integrate` from the branch): solver
-`...speedy_pe.SpeedyPrimitiveEquationModel`, variant `T30L8 cfg=279ce496fa` (measured at 3ec4eef473)
-(the digest moves with any code change), mass_rel_max 3.111e-10,
-energy_rel_max 7.509e-10, liveness true, fixer scan clean, mass0
-5.267026605959354e18, energy0 1.3279854979770653e24.
+Measured with the #2750 harness (`integrate` from the branch), legoESM
+default:
+- solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
+- variant: `T30L8 cfg=ab7007eb55` (the digest moves with any code change)
+- mass_rel_max 1.181e-9, energy_rel_max 6.786e-10
+- liveness true, fixer scan clean
+- mass0 5.267026605959354e18, energy0 1.3279854979770653e24
 
-`budgets.json`: the entry cannot be `target` (mass > 1e-12) and SPEEDY did
-not exist on 2026-12-01 for `legacy`. This is a decision for the maintainers
-(user): accept SPEEDY as a documented exception, or keep it ungated. The
-measured numbers are above. Also note that the #2750 freeze hashes
-`create_atmosphere_dycore`'s routing source, and this branch adds a branch
-there.
+`budgets.json`: the entry cannot be `target` (mass 1.2e-9 > 1e-12, for the
+reasons above). SPEEDY did not exist on 2026-12-01, so it cannot be
+`legacy` either. It needs a maintainer decision.
+
+The #2750 freeze hashes `create_atmosphere_dycore`'s routing source, and
+this branch adds a branch there.
 
 ## Oracle proposal (not run: needs the user's go-ahead)
 
@@ -241,7 +284,7 @@ returning zero), so the oracle is dycore-only. Compare vor/div/T/ps after 1,
 
 ## Open items
 
-1. The gate / matrix mass budgets versus SPEEDY's invariant (user decision).
+1. The gate budget class for SPEEDY: mass 1.2e-9 on the deck, above target (structural limits are listed above).
 2. The ModelDriver run loop for `speedy`.
 3. Spectral humidity transport.
 4. The Fortran oracle above (would also settle the speedy.f90 all-level

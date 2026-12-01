@@ -236,11 +236,10 @@ def test_rest_state_stays_at_rest(setup):
     assert float(jnp.abs(s.lnps_hat.data - s0.lnps_hat.data).max()) < 1e-12
 
 
-def test_global_mean_lnps_tendency_is_zero(setup):
-    """psdt(n=0) is zeroed (SPEEDY): with non-flat ln p_s and a divergent,
-    rotational flow the UNMASKED advective mean -vbar.grad(ln p_s) is nonzero
-    (checked), the returned one is exactly 0, and a physics lnps tendency is
-    not read (SPEEDY physics has none)."""
+def test_global_mean_lnps_tendency(setup):
+    """n = 0 ln p_s tendency: legoESM default keeps it (= the n = 0 coefficient
+    of -vbar.grad(ln p_s) - Dbar, nonzero here); ``speedy_mean_lnps_invariant``
+    zeroes it exactly as SPEEDY.  A physics lnps tendency is never read."""
     grid, sigma, cfg, ops = setup
     s = sp.speedy_rest_state(grid, sigma)
     rng = np.random.default_rng(1)
@@ -256,15 +255,22 @@ def test_global_mean_lnps_tendency_is_zero(setup):
     px, py = spectral_gradient_3d(grid, s.lnps_hat.data[:, None])
     dhs = ops.dhs
     adv = -(jnp.sum(uc / c * dhs, -1) * px[..., 0] + jnp.sum(vc / c * dhs, -1) * py[..., 0])
-    assert abs(complex(sh_analysis(grid, adv)[0])) > 1e-9
+    adv0 = complex(sh_analysis(grid, adv)[0])
+    assert abs(adv0) > 1e-9
     ph = s._replace(lnps_hat=s.lnps_hat.replace(data=jnp.ones(grid.n_sh, complex)),
                     vor_hat=s.vor_hat.replace(data=jnp.zeros_like(pert)),
                     div_hat=s.div_hat.replace(data=jnp.zeros_like(pert)),
                     T_hat=s.T_hat.replace(data=jnp.zeros_like(pert)))
-    t = sp.speedy_step_tendency(s, s, grid, ops, cfg, 2 * sp.SPEEDY_T30_DT, ph)
-    t0 = sp.speedy_step_tendency(s, s, grid, ops, cfg, 2 * sp.SPEEDY_T30_DT)
-    assert abs(complex(t.lnps[0])) == 0.0
+    dt = 2 * sp.SPEEDY_T30_DT
+    t = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt, ph)
+    t0 = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt)
     np.testing.assert_array_equal(np.asarray(t.lnps), np.asarray(t0.lnps))
+    dbar0 = complex((s.div_hat.data @ ops.dhs)[0])
+    np.testing.assert_allclose(complex(t0.lnps[0]), adv0 - dbar0, rtol=1e-12)
+    cf = cfg._replace(speedy_mean_lnps_invariant=True)
+    tf = sp.speedy_step_tendency(s, s, grid, ops, cf, dt)
+    assert abs(complex(tf.lnps[0])) == 0.0
+    np.testing.assert_array_equal(np.asarray(tf.lnps[1:]), np.asarray(t0.lnps[1:]))
 
 
 def test_explicit_alph0_runs_linear_terms_at_level_n(setup):

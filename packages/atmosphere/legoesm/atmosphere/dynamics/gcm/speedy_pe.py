@@ -31,9 +31,10 @@ Everything that defines SPEEDY's numerics is SPEEDY's own, term by term:
   discrete linear operators;
 * the geopotential (hydrostatic half-layer integration + the lapse-rate
   correction of the zonal modes, levels 2 .. kx-1);
-* ``d ln p_s / dt = -vbar.grad(ln p_s) - Dbar`` with the global-mean
-  (n = 0) tendency set to zero (no mass fixer: ``int p_s dA`` is not an
-  exact invariant of this scheme -- measured, see docs/speedy_dycore.md);
+* ``d ln p_s / dt = -vbar.grad(ln p_s) - Dbar``; SPEEDY sets its global-mean
+  (n = 0) part to zero, which conserves int ln p_s instead of the mass.
+  legoESM keeps it by default (mass conservation; departure documented in
+  docs/speedy_dycore.md); ``speedy_mean_lnps_invariant=True`` is SPEEDY;
 * horizontal diffusion of the tendencies against the ``n - 1`` fields,
   backward-implicit over the step: del^(2 npowhd) on vor / T (``thd``) and div
   (``thdd``), T diffused with SPEEDY's orographic correction; the
@@ -136,6 +137,12 @@ class SpeedyDycoreConfig(NamedTuple):
     rgas: float = SPEEDY_RGAS
     akap: float = SPEEDY_AKAP
     grav: float = SPEEDY_GRAV
+    # (appended last: positional ABI)
+    # SPEEDY zeroes the global-mean (n = 0) ln p_s tendency, which makes
+    # int ln p_s dA -- not the mass -- the invariant.  legoESM DEPARTURE (user
+    # decision 2026-12-01, mass must be conserved): default False keeps the
+    # n = 0 tendency of -vbar.grad(ln p_s) - Dbar; True = faithful SPEEDY.
+    speedy_mean_lnps_invariant: bool = False
 
 
 # =============================================================================
@@ -450,7 +457,8 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     div_l = state_lin.div_hat.data
     dmeanc = div_l @ dhs
     psdt = psdt - dmeanc
-    psdt = jnp.where(ops.ls == 0, 0.0, psdt)
+    if cfg.speedy_mean_lnps_invariant:   # faithful SPEEDY: psdt(1,1) = 0
+        psdt = jnp.where(ops.ls == 0, 0.0, psdt)
     tdt = tdt + speedy_linear_T_tendency(div_l, (dhs, ops.fsg, tref, akap))
     T_geo = state_lin.T_hat.data
     if state_lin.tracers:   # hydrostatic integral of T_rho (moist departure)

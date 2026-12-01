@@ -47,8 +47,21 @@ def test_mass_attribution_probe_smoke(tmp_path):
     mod.main(["--days", "1", "--out", str(tmp_path)])
     r = json.loads((tmp_path / "speedy_mass_attribution.json").read_text())
     f = r["faithful"][-1]
-    assert abs(f["mean_lnps_abs"]) < 1e-13          # int ln p_s is the invariant
+    assert abs(f["mean_lnps_abs"]) < 1e-13          # int ln p_s is SPEEDY's invariant
     # the faithful drift IS the Jensen term of the fixed ln p_s mean (to
     # round-off), and is not round-off itself
     assert abs(f["mass_rel"]) > 1e-8
     assert abs(f["mass_rel"] - f["jensen_pred"]) < 1e-13
+    # the legoESM default (n = 0 tendency kept) drifts far less
+    d = r["default"][-1]
+    assert abs(d["mass_rel"]) < 0.5 * abs(f["mass_rel"])
+
+
+def test_mass_budget_terms_probe_smoke(tmp_path):
+    """The per-step decomposition closes: total change of a step = previous
+    total + lin + nonlin + raw (to round-off); spatial residual is round-off."""
+    mod = _load("scripts/validate/speedy_mass_budget_terms.py", "_speedy_mass_terms")
+    rows = mod.decompose(4, 2400.0)
+    for r in rows[1:]:
+        assert abs(r["total"] - (r["base"] + r["lin"] + r["nonlin"] + r["raw_np1"])) < 1e-14
+        assert abs(r["spatial"]) < 1e-15

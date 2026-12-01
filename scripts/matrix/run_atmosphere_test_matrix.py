@@ -6051,7 +6051,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     if _cons_note:
         notes += f", {_cons_note}"
     notes += ", mass fixer " + (
-        "none (SPEEDY: global-mean ln p_s tendency zeroed)"
+        "none (SPEEDY lane: n=0 ln p_s tendency kept, legoESM default)"
         if tc.grid_type == "speedy" else
         "on (ln p_s core)" if tc.grid_type == "spectral"
         else "none (FV3 flux-form)" if tc.grid_type == "cubed_sphere"
