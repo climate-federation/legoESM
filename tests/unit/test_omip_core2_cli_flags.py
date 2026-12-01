@@ -124,3 +124,5 @@ def test_coriolis_energy_conserving_flags_reach_both_builders() -> None:
         for w in wanted:
             assert w in params, (builder, w)
             assert f"('{w}', {w})" in body, (builder, w)
+        # --no-coriolis-energy-conserving (False) must survive the override filter
+        assert "if v is not None}" in body, builder

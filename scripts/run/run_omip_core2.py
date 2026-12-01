@@ -7697,15 +7697,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    choices=["four_point", "energy_conserving"],
                    help="Tripole and lat-lon grids: spatial operator of the 3-D "
                         "(Matsuno-split) Coriolis rotation. 'energy_conserving' is the "
-                        "CROCO cell-centre pair form, energy neutral to round-off; "
-                        "'four_point' is the 4-point face average. Default (None) "
-                        "keeps the config.")
+                        "CROCO cell-centre pair form, whose spatial operator is energy "
+                        "neutral to round-off (the forward-backward time update can "
+                        "still change energy). It does not support the tripolar fold "
+                        "and raises when the rotation first runs on --grid tripole, so "
+                        "it is lat-lon only in practice. 'four_point' is the 4-point "
+                        "face average. Default (None) keeps the config.")
     p.add_argument("--coriolis-energy-conserving",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="Tripole and lat-lon grids: energy-conserving (shared vertex f) "
-                        "barotropic Coriolis in the implicit_cn solver. Inert on "
-                        "explicit_substep (use --barotropic-coriolis een_metric there) "
-                        "and refused under explicit_ab2 Coriolis. Default (None) keeps "
+                        "barotropic Coriolis in the implicit_cn solver. Raises on the "
+                        "tripolar fold, so lat-lon only in practice. Inert on "
+                        "explicit_substep (its knob is barotropic_coriolis=een_metric; "
+                        "--barotropic-coriolis reaches --grid tripole only); True is "
+                        "refused under explicit_ab2 Coriolis. Default (None) keeps "
                         "the config.")
     p.add_argument("--n-barotropic-substeps", type=int, default=None,
                    help="Number of barotropic substeps (explicit_substep).")
