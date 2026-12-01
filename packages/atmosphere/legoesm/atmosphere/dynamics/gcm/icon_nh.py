@@ -135,6 +135,8 @@ class ICONNHState(NamedTuple):
     exner_pr: jax.Array  # (nC, nlev)
     ddt_w_adv: jax.Array  # (nC, nlev+1)
     initial: jax.Array   # scalar
+    tracers: jax.Array | None = None      # (nC, nlev, ntr) mixing ratios [kg/kg]
+    marchuk_even: jax.Array | None = None  # scalar 0/1: tracer splitting order
 
 
 class ICONPrepAdv(NamedTuple):
@@ -145,11 +147,14 @@ class ICONPrepAdv(NamedTuple):
     mass_flx_ic: jax.Array   # (nC, nlev+1) [kg m-2 s-1]
 
 
-def make_state(vn, w, rho, exner, theta_v, metrics) -> ICONNHState:
-    """Initial :class:`ICONNHState` (ICON init: ``exner_pr = exner - exner_ref``)."""
+def make_state(vn, w, rho, exner, theta_v, metrics, tracers=None) -> ICONNHState:
+    """Initial :class:`ICONNHState` (ICON init: ``exner_pr = exner - exner_ref``;
+    ICON's tracer splitting starts horizontal-first, ``marchuk_even = 0``)."""
     return ICONNHState(vn=vn, w=w, rho=rho, exner=exner, theta_v=theta_v,
                        exner_pr=exner - metrics.exner_ref_mc,
-                       ddt_w_adv=jnp.zeros_like(w), initial=jnp.asarray(1.0, rho.dtype))
+                       ddt_w_adv=jnp.zeros_like(w), initial=jnp.asarray(1.0, rho.dtype),
+                       tracers=tracers,
+                       marchuk_even=None if tracers is None else jnp.asarray(0.0, rho.dtype))
 
 
 # =========================================================================== #
@@ -668,7 +673,8 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig):
 # full model step
 # =========================================================================== #
 
-def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig):
+def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
+                 tracer_cfg=None, lsq_pinv=None):
     """One ICON-NH step of length ``dt`` (``ndyn_substeps`` dynamics substeps of
     ``dt / ndyn_substeps``, then diffusion with ``dt``).  Returns
     ``(new_state, ICONPrepAdv)``."""
@@ -695,8 +701,17 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig):
     vn, w, th, ex = c.vn, c.w, c.theta_v, c.exner
     if cfg.apply_diffusion:
         vn, w, th, ex = apply_diffusion(vn, w, th, ex, grid, m, dt, cfg)
+    tracers, even = state.tracers, state.marchuk_even
+    if tracers is not None:
+        # ICON transport: substep-averaged dycore fluxes, air mass before/after
+        # the step (diffusion does not change rho), Marchuk order alternating
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import advect_tracers
+        tracers = advect_tracers(tracers, prep, state.rho * m.ddqz_z_full,
+                                 c.rho * m.ddqz_z_full, dt, even, grid, m, lsq_pinv, tracer_cfg)
+        even = 1.0 - even
     new = ICONNHState(vn=vn, w=w, rho=c.rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
-                      ddt_w_adv=c.ddt_w_corr, initial=jnp.zeros_like(state.initial))
+                      ddt_w_adv=c.ddt_w_corr, initial=jnp.zeros_like(state.initial),
+                      tracers=tracers, marchuk_even=even)
     return new, prep
 
 
@@ -706,14 +721,23 @@ class ICONNonhydrostaticModel:
     ``step(state, dt)`` advances one ICON step (``ndyn_substeps`` dynamics
     substeps + one diffusion call).  Serial / single-device only."""
 
-    def __init__(self, grid, metrics, config: ICONNHConfig | None = None):
+    def __init__(self, grid, metrics, config: ICONNHConfig | None = None,
+                 tracer_config=None):
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import (
+            ICONTracerConfig, lsq_pseudoinverse, validate_tracer_config)
         cfg = ICONNHConfig() if config is None else config
+        tcfg = ICONTracerConfig(upwind_width=cfg.upwind_width) if tracer_config is None \
+            else tracer_config
         validate_icon_nh_config(cfg)
+        validate_tracer_config(tcfg)
         self.grid = grid
         self.metrics = metrics
         self.config = cfg
+        self.tracer_config = tcfg
+        self.lsq_pinv = lsq_pseudoinverse(grid)
         self._step = jax.jit(functools.partial(icon_nh_step, grid=grid, metrics=metrics,
-                                               cfg=cfg))
+                                               cfg=cfg, tracer_cfg=tcfg,
+                                               lsq_pinv=self.lsq_pinv))
 
     def step(self, state: ICONNHState, dt):
         return self._step(state, jnp.asarray(dt, state.rho.dtype))[0]
@@ -731,6 +755,12 @@ class ICONNonhydrostaticModel:
 
 def total_mass(state, grid, m):
     return jnp.sum(grid.cell_area[:, None] * m.ddqz_z_full * state.rho)
+
+
+def tracer_mass(state, grid, m):
+    """Per-tracer total mass ``sum(area * dz * rho * q)`` [kg] (``(ntr,)``)."""
+    return jnp.sum((grid.cell_area[:, None] * m.ddqz_z_full * state.rho)[:, :, None]
+                   * state.tracers, axis=(0, 1))
 
 
 def total_energy(state, grid, m):

@@ -1,0 +1,352 @@
+"""ICON tracer transport (pure JAX port of icon4py ``tracer_advection``).
+
+ICON ``mo_advection_stepping`` with the configuration icon4py implements:
+
+* horizontal: 2nd-order Miura (``ihadv_tracer = 2``) -- linear least-squares
+  reconstruction (SVD pseudo-inverse over the 3 edge neighbours,
+  ``lsq_wgt_exp = 2``) evaluated at the barycentre of the backward trajectory
+  of the edge, times the substep-averaged dycore mass flux ``mass_flx_me``;
+  positive-definite flux limiter (``itype_hlimit = 4``);
+* vertical: PPM (``ivadv_tracer = 3``, "ppm4gpu" form: integer + fractional
+  Courant number, up to 4 fully swept cells) with the semi-monotonic limiter
+  (``itype_vlimit = 1``) and no-flux top / bottom;
+* Godunov (Marchuk) splitting whose order alternates every step; the
+  intermediate air mass is built from the same dycore fluxes
+  (``apply_density_increment``), so ``airmass_new = rho_new * dz`` closes the
+  continuity equation and a constant mixing ratio is kept to round-off.
+
+Tracer mass ``sum(area * q * rho dz)`` is conserved to round-off (flux form,
+antisymmetric ``geofac_div * area``, zero boundary fluxes).
+
+RULE 5 (traced switches): the upwind side of the reconstruction and of the
+limiter's outflow selection use the dycore's ``upwind_width``; the limiter's
+``min(1, .)`` and the PPM slope / parabola limiters use ``limiter_width``
+(0 = reference).  The Courant-number integer split (``floor``) is kept exact:
+the swept flux is continuous across integer Courant numbers, and it is a
+static-shape selection.  KNOWN DIFFERENCES: exact positivity (and the
+semi-monotonicity of PPM) hold at width 0; with the smooth default an
+undershoot is bounded by the band (see ``docs/icon_nh.md``).
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm.core import operators_icon as op
+from legoesm.core.smooth import smooth_min_c1, smoothstep_cubic, validate_smoothing_width
+
+#: ICON lsq_lin_set (mo_interpol_config): linear fit, 3 neighbours, weights 1/d^2
+LSQ_WGT_EXP = 2
+#: icon4py ppm4gpu: number of fully swept cells handled by the Courant split
+_PPM_MAX_SWEEP = 4
+_WP_EPS = float(np.finfo(np.float64).eps)
+
+
+class ICONTracerConfig(NamedTuple):
+    """Tracer transport options (ICON defaults, the set icon4py implements)."""
+
+    horizontal: str = "miura"            # ihadv_tracer = 2
+    horizontal_limiter: str = "positive_definite"   # itype_hlimit = 4
+    vertical: str = "ppm"                # ivadv_tracer = 3
+    vertical_limiter: str = "semi_monotonic"        # itype_vlimit = 1
+    upwind_width: float = 1e-3           # [m/s] RULE 5 (same as the dycore)
+    limiter_width: float = 1e-3          # [-]   RULE 5 (ratios / mixing-ratio units)
+
+
+def validate_tracer_config(cfg: ICONTracerConfig) -> None:
+    if cfg.horizontal != "miura":
+        raise ValueError(f"horizontal tracer scheme {cfg.horizontal!r}: only 'miura'")
+    if cfg.horizontal_limiter not in ("positive_definite", "none"):
+        raise ValueError(f"horizontal_limiter {cfg.horizontal_limiter!r}")
+    if cfg.vertical != "ppm":
+        raise ValueError(f"vertical tracer scheme {cfg.vertical!r}: only 'ppm'")
+    if cfg.vertical_limiter not in ("semi_monotonic", "none"):
+        raise ValueError(f"vertical_limiter {cfg.vertical_limiter!r}")
+    validate_smoothing_width("upwind_width", cfg.upwind_width)
+    validate_smoothing_width("limiter_width", cfg.limiter_width)
+
+
+def lsq_pseudoinverse(grid) -> jnp.ndarray:
+    """icon4py ``compute_lsq_coeffs`` (icosahedron): ``(nCells, 2, 3)``
+    weighted SVD pseudo-inverse of the gnomonic neighbour distances."""
+    from legoesm.grids.icon_grid import gnomonic_projection
+
+    lat = np.asarray(grid.cell_lat)
+    lon = np.asarray(grid.cell_lon)
+    c2e2c = np.asarray(grid.c2e2c)
+    d = np.zeros((grid.n_cells, 3, 2))
+    for j in range(3):
+        d[:, j, 0], d[:, j, 1] = gnomonic_projection(lon, lat, lon[c2e2c[:, j]],
+                                                     lat[c2e2c[:, j]], grid.radius)
+    w = 1.0 / np.sqrt(np.sum(d ** 2, axis=2)) ** LSQ_WGT_EXP
+    w = w / np.max(w, axis=1, keepdims=True)
+    mat = w[:, :, None] * d                                  # (nC, 3, 2)
+    u, s, vt = np.linalg.svd(mat, full_matrices=False)       # u (3,2), s (2), vt (2,2)
+    pinv = np.einsum("nji,nj,nkj->nik", vt, 1.0 / s, u)      # V S^-1 U^T: (nC, 2, 3)
+    return jnp.asarray(pinv * w[:, None, :])
+
+
+def _step(x, width, strict=False):
+    """C1 Heaviside; width 0 = the reference ``x >= 0`` (``x > 0`` if strict)."""
+    if width == 0:
+        return ((x > 0) if strict else (x >= 0)).astype(x.dtype)
+    return smoothstep_cubic(x / width + 0.5)
+
+
+def _min_nonneg(a, b, width):
+    """min(a, b) of two NON-NEGATIVE arguments, C1, band relative to ``a + b``:
+    exactly 0 when both are 0 (keeps a constant field's zero slope -- the
+    free-stream property), at most ``width/8 (a + b)`` below the min inside the
+    band, exact outside; width 0 is ``jnp.minimum``."""
+    if width == 0:
+        return jnp.minimum(a, b)
+    s = a + b
+    safe = jnp.where(s > 0, s, 1.0)
+    return jnp.where(s > 0, smooth_min_c1(a / safe, b / safe, width) * s, 0.0)
+
+
+def _col(x, f):
+    return x.reshape((-1,) + (1,) * (f.ndim - 1)).astype(f.dtype)
+
+
+# --------------------------------------------------------------------------- #
+# horizontal: Miura 2nd order + positive-definite limiter
+# --------------------------------------------------------------------------- #
+
+def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
+                           cfg: ICONTracerConfig):
+    """Edge tracer mass flux ``(nE, nlev)`` [kg m-1 s-1 (x q)]."""
+    vt = op.tangential_wind(vn_traj, grid)
+    half = 0.5 * dt
+    c2e2c = grid.c2e2c
+    dq = q[c2e2c] - q[:, None]                                    # (nC, 3, nlev)
+    gx = jnp.einsum("nj,njk->nk", pinv[:, 0], dq)
+    gy = jnp.einsum("nj,njk->nk", pinv[:, 1], dq)
+    vals = []
+    for side in (0, 1):
+        c = grid.e2c[:, side]
+        d1 = -(vn_traj * half + _col(grid.pos_on_tplane_e_x[:, side], vn_traj))
+        d2 = -(vt * half + _col(grid.pos_on_tplane_e_y[:, side], vn_traj))
+        b1 = d1 * _col(grid.primal_normal_cell_x[:, side], vn_traj) + d2 * _col(
+            grid.dual_normal_cell_x[:, side], vn_traj)
+        b2 = d1 * _col(grid.primal_normal_cell_y[:, side], vn_traj) + d2 * _col(
+            grid.dual_normal_cell_y[:, side], vn_traj)
+        vals.append(q[c] + b1 * gx[c] + b2 * gy[c])
+    s = _step(vn_traj, cfg.upwind_width)          # 1: upwind cell is e2c[0]
+    flux = (s * vals[0] + (1.0 - s) * vals[1]) * mass_flx_me
+    if cfg.horizontal_limiter == "positive_definite":
+        # icon4py compute/apply_positive_definite_horizontal_multiplicative_flux_factor.
+        # Outflow of cell c through edge j: geofac_div * flux > 0, i.e. the edge's
+        # upwind side is c; the same upwind weight s selects it.
+        e_of_c = grid.c2e
+        orient = grid.edge_orientation                             # +1: c == e2c[0]
+        s_c = jnp.where((orient > 0)[:, :, None], s[e_of_c], 1.0 - s[e_of_c])
+        out = s_c * flux[e_of_c] * grid.geofac_div[:, :, None] * dt
+        p_m = jnp.sum(out, axis=1)
+        ratio = q * rhodz_now / (p_m + _WP_EPS)
+        r_m = smooth_min_c1(ratio, 1.0, cfg.limiter_width)
+        e2c = grid.e2c
+        flux = flux * (s * r_m[e2c[:, 0]] + (1.0 - s) * r_m[e2c[:, 1]])
+    return flux
+
+
+# --------------------------------------------------------------------------- #
+# vertical: PPM (ppm4gpu) + semi-monotonic limiter
+# --------------------------------------------------------------------------- #
+
+def _shift_down(x, j, fill=0.0):
+    """y[:, k] = x[:, k + j] (zero-filled past the bottom)."""
+    if j == 0:
+        return x
+    pad = jnp.full(x.shape[:1] + (j,) + x.shape[2:], fill, x.dtype)
+    return jnp.concatenate([x[:, j:], pad], axis=1)
+
+
+def _shift_up(x, j, fill=0.0):
+    """y[:, k] = x[:, k - j] (zero-filled above the top)."""
+    if j == 0:
+        return x
+    pad = jnp.full(x.shape[:1] + (j,) + x.shape[2:], fill, x.dtype)
+    return jnp.concatenate([pad, x[:, :-j]], axis=1)
+
+
+def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfig):
+    """Upward tracer mass flux at half levels ``(nC, nlev+1)`` (icon4py
+    ``PiecewiseParabolicMethod._compute_numerical_flux``)."""
+    nC, nlev = q.shape
+    w = cfg.limiter_width
+    # mixing-ratio switches are smoothed relative to the column's magnitude
+    # (widths in q units would depend on the tracer's units)
+    qscale = jax.lax.stop_gradient(jnp.max(jnp.abs(q), axis=1, keepdims=True)) + 1e-300
+    # ---- slope (k = 1..nlev-1; bottom uses the one-sided form)
+    hm1, hp1 = _shift_up(dz, 1, 1.0), _shift_down(dz, 1, 1.0)
+    qm1, qp1 = _shift_up(q, 1), _shift_down(q, 1)
+    zfac_m1 = (q - qm1) / (dz + hm1)
+    zfac = (qp1 - q) / (hp1 + dz)
+    slope_a = dz / (hm1 + dz + hp1) * ((2 * hm1 + dz) * zfac + (dz + 2 * hp1) * zfac_m1)
+    slope_b = dz / (hm1 + dz + dz) * (dz + 2 * dz) * zfac_m1
+    k = jnp.arange(nlev)
+    slope = jnp.where(k == nlev - 1, slope_b, slope_a)
+    slope = jnp.where(k == 0, 0.0, slope)
+    if cfg.vertical_limiter == "semi_monotonic":
+        cmin_last = jnp.minimum(qm1, q)
+        cmin = jnp.where(k == nlev - 1, cmin_last, jnp.minimum(cmin_last, qp1))
+        sl = _min_nonneg(jnp.abs(slope), 2.0 * (q - cmin), w)
+        sl = jnp.where(k == 0, slope, jnp.where(slope >= 0.0, sl, -sl))
+        slope = sl
+    # ---- face values at half levels (0..nlev)
+    face = jnp.zeros((nC, nlev + 1), q.dtype)
+    face = face.at[:, 0].set(q[:, 0]).at[:, nlev].set(q[:, nlev - 1])
+
+    def quad(kh):    # face kh between cells kh-1 (m1) and kh
+        h, h_m1 = dz[:, kh], dz[:, kh - 1]
+        c, c_m1 = q[:, kh], q[:, kh - 1]
+        return c * (1.0 - h / h_m1) + h / (h_m1 + h) * (h / h_m1 * c + c_m1)
+    face = face.at[:, 1].set(quad(1)).at[:, nlev - 1].set(quad(nlev - 1))
+    kh = np.arange(2, nlev - 1)
+    if kh.size:
+        hm2, hm1_, h, hp1_ = dz[:, kh - 2], dz[:, kh - 1], dz[:, kh], dz[:, kh + 1]
+        cm1, c = q[:, kh - 1], q[:, kh]
+        s_above, s_below = slope[:, kh - 1], slope[:, kh]
+        g1 = hm1_ / (hm1_ + h)
+        g2 = 1.0 / (hm2 + hm1_ + h + hp1_)
+        g3 = (hm2 + hm1_) / (2.0 * hm1_ + h)
+        g4 = (hp1_ + h) / (2.0 * h + hm1_)
+        f = cm1 + g1 * (c - cm1) + g2 * ((2.0 * h * g1) * (g3 - g4) * (c - cm1)
+                                         - g3 * hm1_ * s_below + g4 * h * s_above)
+        face = face.at[:, kh].set(f)
+    f_up, f_low = face[:, :-1], face[:, 1:]
+    if cfg.vertical_limiter == "semi_monotonic":
+        delta = f_up - f_low
+        a6 = 6.0 * (q - 0.5 * (f_up + f_low))
+        # icon4py: l_limit = |delta| < -a6; q < min(faces); f_up > f_low
+        lim = _step((-a6 - jnp.abs(delta)) / qscale, w, True)
+        under = _step((jnp.minimum(f_up, f_low) - q) / qscale, w, True)
+        upper = _step((f_up - f_low) / qscale, w, True)
+        lu_a, ll_a = q, q
+        lu_b, ll_b = 3.0 * q - 2.0 * f_low, f_low
+        lu_c, ll_c = f_up, 3.0 * q - 2.0 * f_up
+        lu = under * lu_a + (1 - under) * (upper * lu_b + (1 - upper) * lu_c)
+        ll = under * ll_a + (1 - under) * (upper * ll_b + (1 - upper) * ll_c)
+        f_up = lim * lu + (1 - lim) * f_up
+        f_low = lim * ll + (1 - lim) * f_low
+    dq = 0.5 * (f_up - f_low)
+    a1 = q - 0.5 * (f_up + f_low)
+
+    # ---- Courant number at half levels (icon4py _compute_ppm4gpu_courant_number)
+    z_mass = dt * mass_flx_ic                                   # (nC, nlev+1)
+    kk = jnp.arange(nlev + 1)
+    # cells below half level kh: index kh + j ; above: kh - 1 - j
+    m_below = [jnp.concatenate([_shift_down(rhodz_now, j), jnp.zeros((nC, 1), q.dtype)], 1)
+               for j in range(_PPM_MAX_SWEEP + 1)]
+    m_above = [jnp.concatenate([jnp.zeros((nC, 1), q.dtype), _shift_up(rhodz_now, j)], 1)
+               for j in range(_PPM_MAX_SWEEP + 1)]
+    pos = z_mass > 0.0
+    zm = z_mass
+    cfl = jnp.zeros_like(z_mass)
+    flag = jnp.ones_like(pos)
+    jks_mass_b = m_below[0]
+    for j in range(_PPM_MAX_SWEEP):
+        inb = kk <= nlev - 1 - j
+        hit = flag & pos & inb & (zm >= m_below[j])
+        zm = zm - jnp.where(hit, m_below[j], 0.0)
+        cfl = cfl + hit.astype(q.dtype)
+        jks_mass_b = jnp.where(hit, m_below[j + 1], jks_mass_b)
+        flag = hit
+    frac_b = jnp.where(pos, zm / jnp.where(pos, jks_mass_b, 1.0), 0.0)
+    cfl_b = cfl + jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
+    neg = ~pos
+    zm = z_mass
+    cfl = jnp.zeros_like(z_mass)
+    flag = jnp.ones_like(neg)
+    jks_mass_a = m_above[0]
+    for j in range(_PPM_MAX_SWEEP):
+        inb = kk >= 2 + j               # slevp1_ti + 1 + j with slevp1_ti = 1
+        hit = flag & neg & inb & (jnp.abs(zm) >= m_above[j])
+        zm = zm + jnp.where(hit, m_above[j], 0.0)
+        cfl = cfl - hit.astype(q.dtype)
+        jks_mass_a = jnp.where(hit, m_above[j + 1], jks_mass_a)
+        flag = hit
+    frac_a = jnp.where(neg, zm / jnp.where(neg & (jks_mass_a != 0), jks_mass_a, 1.0), 0.0)
+    cfl_a = cfl + jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
+    z_cfl = jnp.where(pos, cfl_b, 0.0) + jnp.where(neg, cfl_a, 0.0)
+    inner = (kk >= 1) & (kk <= nlev - 1)
+    z_cfl = jnp.where(inner, z_cfl, 0.0)
+
+    # ---- fractional flux (icon4py _compute_ppm4gpu_fractional_flux)
+    js = jnp.floor(jnp.abs(z_cfl))
+    cfrac = jnp.abs(z_cfl) - js
+    wsign = jnp.where(z_cfl > 0.0, 1.0, -1.0)
+    m1 = (z_cfl > 0.0) & (cfrac != 0.0)
+    m2 = (z_cfl < 0.0) & (cfrac != 0.0)
+
+    def gather(f, mb, ma, jsel):
+        fb = [jnp.concatenate([_shift_down(f, j), jnp.zeros((nC, 1), f.dtype)], 1)
+              for j in range(_PPM_MAX_SWEEP + 1)]
+        fa = [jnp.concatenate([jnp.zeros((nC, 1), f.dtype), _shift_up(f, j)], 1)
+              for j in range(_PPM_MAX_SWEEP + 1)]
+        out = jnp.zeros((nC, nlev + 1), f.dtype)
+        for j in range(_PPM_MAX_SWEEP + 1):
+            out = out + jnp.where(mb & jsel(j), fb[j], 0.0) + jnp.where(ma & jsel(j), fa[j], 0.0)
+        return out
+
+    eq = lambda j: js == j        # noqa: E731
+    cc_j = gather(q, m1, m2, eq)
+    mass_j = gather(rhodz_now, m1, m2, eq)
+    dq_j = gather(dq, m1, m2, eq)
+    a1_j = gather(a1, m1, m2, eq)
+    q_int = cc_j + wsign * (dq_j * (1.0 - cfrac)) - a1_j * (1.0 - 3.0 * cfrac
+                                                             + 2.0 * cfrac * cfrac)
+    in_slev = kk.astype(q.dtype) - js >= 0.0
+    upflux = jnp.where(in_slev, wsign * mass_j * cfrac * q_int / dt, 0.0)
+    # ---- integer flux (icon4py _compute_ppm4gpu_integer_flux)
+    jsi = jnp.floor(jnp.abs(z_cfl)) - 1.0
+    ge = lambda j: jsi >= j       # noqa: E731
+    qm = gather(q * rhodz_now, z_cfl > 0.0, z_cfl < 0.0, ge)
+    in_slev_i = kk.astype(q.dtype) - jsi >= 0.0
+    upflux = upflux + jnp.where(in_slev_i, wsign * qm / dt, 0.0)
+    # no-flux lid and surface
+    return jnp.where(inner, upflux, 0.0)
+
+
+# --------------------------------------------------------------------------- #
+# 3-D step (Godunov / Marchuk splitting)
+# --------------------------------------------------------------------------- #
+
+def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new, dt,
+                  even, grid, dz, pinv, cfg: ICONTracerConfig):
+    """One tracer step (icon4py ``GodunovSplittingAdvection._advect``).
+    ``even`` (traced 0/1): vertical first when 1, horizontal first when 0."""
+    vinc = dt * (mass_flx_ic[:, 1:] - mass_flx_ic[:, :-1])    # bottom minus top
+    div_h = lambda f: op.divergence(f, grid)                  # noqa: E731
+
+    def h_step(qq, m_now, m_new):
+        fl = horizontal_tracer_flux(qq, vn_traj, mass_flx_me, m_now, dt, grid, pinv, cfg)
+        return (qq * m_now - dt * div_h(fl)) / m_new
+
+    def v_step(qq, m_now, m_new):
+        fl = vertical_tracer_flux(qq, mass_flx_ic, m_now, dt, dz, cfg)
+        return (qq * m_now + dt * (fl[:, 1:] - fl[:, :-1])) / m_new
+
+    def vert_first(_):
+        m_ast = airmass_now + vinc
+        return h_step(v_step(q, airmass_now, m_ast), m_ast, airmass_new)
+
+    def horiz_first(_):
+        m_ast = jnp.maximum(0.1 * airmass_new, airmass_new) - vinc
+        return v_step(h_step(q, airmass_now, m_ast), m_ast, airmass_new)
+
+    return jax.lax.cond(even > 0.5, vert_first, horiz_first, None)
+
+
+def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metrics, pinv,
+                   cfg: ICONTracerConfig):
+    """All tracers ``(nC, nlev, ntr)`` (vmapped over the tracer axis)."""
+    f = lambda qq: advect_tracer(qq, prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic,  # noqa: E731
+                                 airmass_now, airmass_new, dt, even, grid,
+                                 metrics.ddqz_z_full, pinv, cfg)
+    return jax.vmap(f, in_axes=2, out_axes=2)(tracers)

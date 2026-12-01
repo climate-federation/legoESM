@@ -174,7 +174,7 @@ def _zonal_meridional(lat, lon, v):
     return u / nrm, w / nrm
 
 
-def _gnomonic(lon_c, lat_c, lon, lat, radius):
+def gnomonic_projection(lon_c, lat_c, lon, lat, radius):
     """icon4py ``math.projection.gnomonic_proj`` (Snyder 1987 p. 165)."""
     cosc = np.sin(lat_c) * np.sin(lat) + np.cos(lat_c) * np.cos(lat) * np.cos(lon - lon_c)
     zk = 1.0 / cosc
@@ -565,7 +565,7 @@ def build_icon_grid(mesh, *, omega: float = constants.Omega,
     pos_x = np.zeros((nE, 2))
     pos_y = np.zeros((nE, 2))
     for k in range(2):
-        gx, gy = _gnomonic(elon, elat, clon[e2c[:, k]], clat[e2c[:, k]], radius)
+        gx, gy = gnomonic_projection(elon, elat, clon[e2c[:, k]], clat[e2c[:, k]], radius)
         pos_x[:, k] = gx * pn_v1 + gy * pn_v2
         pos_y[:, k] = gx * dn_v1 + gy * dn_v2
 
