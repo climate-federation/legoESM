@@ -96,6 +96,73 @@ FROZEN_NO_MATRIX: set[tuple[str, str]] = {
 }
 
 
+#: the reviewed per-case matrix exceptions (grid, case, kind): SKIP
+#: allowances, physical-range waivers, and cases without a conservation
+#: series.  A new one (e.g. auto-generated for a new case by
+#: build_grid_entry) is a gate change needing code-owner review.
+FROZEN_CASE_EXCEPTIONS: set[tuple[str, str, str]] = {
+    ("cubed_sphere", "hydrostatic/amip/hybrid", "allowed_skip"),
+    ("cubed_sphere", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("cubed_sphere", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("cubed_sphere", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("cubed_sphere", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+    ("cubed_sphere", "nonhydrostatic/dcmip_tc1/height", "allowed_skip"),
+    ("cubed_sphere", "nonhydrostatic/dcmip_tc2/height", "allowed_skip"),
+    ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height", "allowed_skip"),
+    ("icosahedral", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("icosahedral", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("icosahedral", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("icosahedral", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("latlon", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("latlon", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("latlon", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("spectral", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("spectral", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("spectral", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+}
+
+
+def manifest_case_exceptions(manifest) -> set[tuple[str, str, str]]:
+    return {(g, k, kind) for g, e in manifest["grids"].items()
+            for k, c in e["cases"].items()
+            for kind in ("allowed_skip", "range_waivers", "no_conservation")
+            if kind in c}
+
+
+def test_manifest_case_exceptions_are_the_frozen_ones():
+    manifest = json.loads(
+        Path(__file__).with_name("matrix_manifest.json").read_text())
+    got = manifest_case_exceptions(manifest)
+    assert got <= FROZEN_CASE_EXCEPTIONS, sorted(got - FROZEN_CASE_EXCEPTIONS)
+
+
+def test_planted_new_case_exception_fails():
+    manifest = {"grids": {"latlon": {"cases": {
+        "hydrostatic/new_case/sigma": {"range_waivers": {}},
+        "hydrostatic/clean/sigma": {"conservation": {}}}}}}
+    got = manifest_case_exceptions(manifest)
+    assert got - FROZEN_CASE_EXCEPTIONS == {
+        ("latlon", "hydrostatic/new_case/sigma", "range_waivers")}
+
+
 def test_registry_exemptions_are_the_frozen_ones():
     from tests.dycore_gate.registry import EXEMPT, REGISTRY
     got = {k: e.category for k, e in REGISTRY.items() if e.status == EXEMPT}

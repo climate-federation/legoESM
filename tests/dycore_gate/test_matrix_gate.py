@@ -263,6 +263,11 @@ def test_planted_artifact_schema_failures(tmp_path):
     assert dg.schema_failures(schema, dg.artifact_schema(base)) == []
     fails = dg.schema_failures(schema, dg.artifact_schema(run))
     assert any("missing artifact snapshots_latlon.npz" in f for f in fails)
+    # an unexpected data-bearing artifact
+    (run / "snapshots_native.npz").write_bytes(b"")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "unexpected artifact snapshots_native.npz" in fails
+    (run / "snapshots_native.npz").unlink()
     # an empty npz / a dropped array / a changed shape / a new NaN
     _npz(run / "snapshots_latlon.npz", u=np.zeros((1, 4, 8)),
          extra=np.zeros(3))
@@ -378,7 +383,17 @@ def test_planted_snapshot_and_ic_failures(tmp_path):
     # a repeated initial snapshot: right schema, no evolution
     _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
          u=np.stack([u[0]] * 3))
-    assert any("no longer evolves" in f
+    assert any("stopped evolving" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # one advanced frame repeated (first != last, but a stalled trajectory)
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
+         u=np.stack([u[0], u[1], u[1]]))
+    assert any("stopped evolving" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # a one-ULP change is not evolution
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
+         u=np.stack([u[0], u[0], np.nextafter(u[0], 9.0)]))
+    assert any("stopped evolving" in f
                for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
     # a different initial condition
     _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2, u=u * 1.01)

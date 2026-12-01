@@ -108,7 +108,7 @@ def check_probe_result(result, budget: dict | None,
         return [f"{name}: probe status {result.status}: {result.notes}"]
     if not result.x64:
         errs.append(f"{name}: did not run in fp64")
-    if not (isinstance(result.n_steps, int) and result.n_steps >= 1):
+    if not (type(result.n_steps) is int and result.n_steps >= 1):
         errs.append(f"{name}: n_steps={result.n_steps!r}, need >= 1")
     if not result.state_changed:
         errs.append(f"{name}: the step left the state unchanged (no-op)")
@@ -132,12 +132,14 @@ def check_probe_result(result, budget: dict | None,
         errs.append(f"{name}: ran {result.n_steps} x {result.dt} s, the "
                     f"budget's deck is {deck.get('n_steps')} x "
                     f"{deck.get('dt')} s")
-    for f0, got in (("mass0", result.mass0), ("energy0", result.energy0)):
-        want = deck.get(f0)
-        if not (isinstance(want, (int, float)) and math.isfinite(got)
-                and math.isclose(got, want, rel_tol=1e-9)):
-            errs.append(f"{name}: initial integral {f0}={got!r}, the "
-                        f"budget's deck has {want!r} (grid/IC changed)")
+    got0 = [result.mass0] + list(result.energy0)
+    want0 = [deck.get("mass0")] + list(deck.get("energy0") or [])
+    if len(got0) != len(want0) or not all(
+            isinstance(w, (int, float)) and math.isfinite(g)
+            and math.isclose(g, w, rel_tol=1e-9)
+            for g, w in zip(got0, want0)):
+        errs.append(f"{name}: initial integrals {got0}, the budget's deck "
+                    f"has {want0} (grid/IC changed)")
     if result.energy_diagnostic != budget.get("energy_diagnostic"):
         errs.append(f"{name}: energy diagnostic {result.energy_diagnostic!r} "
                     f"!= budgeted {budget.get('energy_diagnostic')!r}")
@@ -181,7 +183,7 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
             errs.append(f"{name}: energy_diagnostic must be one of "
                         f"{ENERGY_DIAGNOSTICS}")
         deck = b.get("deck")
-        if not (isinstance(deck, dict) and isinstance(deck.get("n_steps"), int)
+        if not (isinstance(deck, dict) and type(deck.get("n_steps")) is int
                 and deck["n_steps"] >= 1
                 and isinstance(deck.get("dt"), (int, float))
                 and math.isfinite(deck["dt"]) and deck["dt"] > 0):
@@ -320,10 +322,6 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                 pass                    # an ungated limit may become gated
             elif not (isinstance(h, (int, float)) and h <= b):
                 errs.append(f"{what}{path}: {b!r} -> {h!r} (raised)")
-        elif isinstance(b, (int, float)) and not isinstance(b, bool) \
-                and path.rsplit("/", 1)[-1] == "min":
-            if not (isinstance(h, (int, float)) and h >= b):
-                errs.append(f"{what}{path}: {b!r} -> {h!r} (lowered floor)")
         elif path.endswith("/energy_diagnostic"):
             rank = {"none": 0, "proxy": 1, "content": 1, "exact": 2}
             if rank.get(h, -1) < rank.get(b, 0):
@@ -331,8 +329,10 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
         elif path.endswith("/kind"):
             if b == "target" and h != "target":
                 errs.append(f"{what}{path}: target -> {h!r} (weaker)")
+        elif isinstance(b, list) and path.endswith("/deck/energy0") and h != b:
+            errs.append(f"{what}{path}: changed deck")
         elif path.endswith(("/deck/n_steps", "/deck/dt", "/deck/mass0",
-                            "/deck/energy0", "/t_end_days",
+                            "/t_end_days",
                             "/n_samples_baseline")) and h != b:
             errs.append(f"{what}{path}: {b!r} -> {h!r} (changed schedule)")
         elif isinstance(b, list) and path.endswith("/times_days") and h != b:

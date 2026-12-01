@@ -84,8 +84,10 @@ def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
     found = set()
     for root in roots:
         pkg = importlib.import_module(root)
-        for info in [None] + list(pkgutil.walk_packages(pkg.__path__,
-                                                        root + ".")):
+        def _fail(name):
+            raise ImportError(f"shim discovery could not import {name}")
+        for info in [None] + list(pkgutil.walk_packages(
+                pkg.__path__, root + ".", onerror=_fail)):
             name = root if info is None else info.name
             mod = importlib.import_module(name)   # failure is fatal
             for attr, obj in vars(mod).items():
@@ -100,6 +102,7 @@ def main(argv=None) -> None:
 
     # instrument BEFORE the matrix module (and its adapters) import anything,
     # so no early `from ... import <core>` binding can bypass a wrapper
+    instrument(list(FUNCTION_CORES))      # before discovery imports anything
     instrument(sorted(set(REGISTRY) | all_step_classes()))
     import scripts.matrix.run_atmosphere_test_matrix as matrix
     orig_record = matrix.record

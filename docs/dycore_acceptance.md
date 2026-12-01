@@ -44,6 +44,8 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     initial mass and energy integrals, which fingerprint the grid and the
     initial condition.
   - The stepped model's config must show no conservation fixer switched on.
+    For the cube shallow-water function lane, the adapter's closed-over SW
+    config is checked instead.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
     moves. They check heat and salt content separately, so their errors
@@ -98,23 +100,30 @@ The gate fails on any of these:
   manifest, or that has no frozen identity;
 - a GATED variant of this grid that no PASS case stepped;
 - an artifact schema change:
-  - a lost or unexpected array, or a lost column;
+  - a lost or unexpected array, a lost column, or an unexpected
+    data-bearing file;
   - a changed shape, dtype or row count, or ragged rows;
   - an unreadable file;
   - more non-finite values than the baseline;
-- a physical-range FAIL with no field waiver, or worse than its waiver allows
-  (1.25× the baseline excursion and out-of-range fraction). A test also
-  freezes the range policy itself;
+- a physical-range FAIL (more than 1e-4 of finite values outside the gate's
+  own frozen bounds) with no field waiver, or a waived field worse than its
+  waiver allows (1.25× the baseline excursion and out-of-range fraction);
 - a conservation series whose sample times or initial integrals differ
   from the baseline;
 - snapshots whose saved schedule or initial-frame mean and std differ from
-  the baseline, or whose fields no longer evolve;
+  the baseline, or a field that stops changing between saved frames where
+  the baseline changed. A change smaller than 1e-12 of the field's scale
+  does not count as a change;
 - a PASS case with neither budgets nor a recorded `no_conservation`
   exception;
 - mass or energy drift above the per-case budget in
   `tests/dycore_gate/matrix_manifest.json`;
 - drift below half the baseline drift, where the baseline drift is above
   1e-10. This catches a run that did not integrate.
+
+Every per-case exception (SKIP allowance, range waiver, `no_conservation`) is
+listed in `FROZEN_CASE_EXCEPTIONS`, so the builder cannot grant a new case an
+exception silently.
 
 The per-case budgets apply the same legacy rule, floored at 1e-12, which is the
 resolution of the matrix CSV. Energy rows of forced or dissipative cases

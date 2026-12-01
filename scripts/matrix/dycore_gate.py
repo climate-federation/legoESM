@@ -185,6 +185,8 @@ def schema_failures(base: dict, got: dict) -> list[str]:
     baseline, ragged CSV rows, or ANY unreadable artifact."""
     fails = [f"{n} unreadable: {g['error']}" for n, g in got.items()
              if "error" in g]
+    fails += [f"unexpected artifact {n} (no baseline schema)"
+              for n in sorted(set(got) - set(base))]
     for name, bs in base.items():
         gs = got.get(name)
         if gs is None:
@@ -254,8 +256,18 @@ def snapshot_checks(cdir: Path) -> dict:
                 if np.isfinite(first).any():
                     entry["first"][k] = [float(np.nanmean(first)),
                                          float(np.nanstd(first))]
-                if not np.array_equal(a[0], a[-1], equal_nan=True):
+                # frame-to-frame change pattern, beyond round-off of the
+                # field's scale (a repeated or one-ULP frame is "no change")
+                scale = float(np.nanmax(np.abs(a))) if np.isfinite(a).any() \
+                    else 0.0
+                tol = 1e-12 * max(scale, 1e-300)
+                with np.errstate(invalid="ignore"):
+                    pattern = [bool(np.nanmax(np.abs(a[i] - a[i - 1])) > tol)
+                               if np.isfinite(a[i] - a[i - 1]).any() else False
+                               for i in range(1, n_t)]
+                if any(pattern):
                     entry["evolves"].append(k)
+                    entry.setdefault("changes", {})[k] = pattern
             out[name] = entry
     return out
 
@@ -279,37 +291,59 @@ def snapshot_failures(base: dict, got: dict) -> list[str]:
                 fails.append(f"{name}: {arr} first frame {gm} != baseline "
                              f"{[mean, std]} (initial condition changed)")
         for arr in b["evolves"]:
-            if arr not in g["evolves"]:
-                fails.append(f"{name}: {arr} no longer evolves (last frame "
-                             f"== first frame)")
+            want = b.get("changes", {}).get(arr, [])
+            have = g.get("changes", {}).get(arr, [])
+            if arr not in g["evolves"] or len(have) != len(want) or any(
+                    w and not h for w, h in zip(want, have)):
+                fails.append(f"{name}: {arr} stopped evolving between saved "
+                             f"frames where the baseline changed")
     return fails
 
 
-def range_fails(cdir: Path, rec: dict) -> dict:
-    """Physical-range FAILs of validate_matrix_report (reused) over every
-    snapshot form: ``"<file>:<field>" -> {min, max, frac, bounds}``."""
-    import numpy as np
+#: the gate's own physical-range policy (frozen copy of the matrix report's
+#: ATMO_RANGES on 2026-12-01) and its FAIL threshold (out-of-range fraction
+#: of finite values, the report's rule); computed here directly so a
+#: change to the report's severity or wording cannot hide a violation
+GATE_RANGES = {
+    "T": (150.0, 350.0), "T_3d": (150.0, 350.0),
+    "temperature": (150.0, 350.0), "p_s": (7.5e4, 1.1e5),
+    "surface_pressure": (7.5e4, 1.1e5), "u": (-200.0, 200.0),
+    "v": (-200.0, 200.0), "wind_speed": (0.0, 250.0), "q_v": (0.0, 0.04)}
+RANGE_FAIL_FRACTION = 1e-4
 
-    from scripts.matrix import validate_matrix_report as vmr
+
+def range_fails(cdir: Path, rec: dict, waived=()) -> dict:
+    """Range measurements ``"<file>:<field>" -> {min, max, frac, bounds}``
+    for every snapshot field that violates GATE_RANGES above
+    RANGE_FAIL_FRACTION, and for every field named in ``waived`` (so a
+    waiver's caps apply even below the FAIL threshold).  Shallow-water
+    ``p_s`` is a plotting-only derived field (the report skips it too)."""
+    import numpy as np
     out = {}
     for npz in ("snapshots_latlon.npz", "snapshots_native.npz"):
         path = cdir / npz
-        arrays = vmr._load_npz_safely(path) if path.is_file() else None
-        if arrays is None:
+        if not path.is_file():
             continue
-        findings: list = []
-        vmr._range_check(findings, "atmosphere", rec["test"], rec["grid"],
-                         arrays, vmr.ATMO_RANGES, rec.get("equation_set", ""))
-        for f in findings:
-            if " range [" not in f.message or f.severity != "FAIL":
-                continue
-            field = f.message.split()[0]
-            a = np.asarray(arrays[field], dtype=np.float64)
-            lo, hi = vmr.ATMO_RANGES[field]
-            out[f"{npz}:{field}"] = {
-                "min": float(np.nanmin(a)), "max": float(np.nanmax(a)),
-                "frac": float(vmr._fraction_out_of_range(a, lo, hi)),
-                "bounds": [lo, hi]}
+        try:
+            d = np.load(path, allow_pickle=False)
+        except Exception:  # noqa: BLE001 -- schema_failures reports it
+            continue
+        with d:
+            for field, (lo, hi) in GATE_RANGES.items():
+                if field not in d.files or (
+                        rec.get("equation_set") == "shallow_water"
+                        and field in ("p_s", "surface_pressure")):
+                    continue
+                a = np.asarray(d[field], dtype=np.float64)
+                fin = a[np.isfinite(a)]
+                if fin.size == 0:
+                    continue
+                frac = float(((fin < lo) | (fin > hi)).mean())
+                key = f"{npz}:{field}"
+                if frac > RANGE_FAIL_FRACTION or key in waived:
+                    out[key] = {"min": float(fin.min()),
+                                "max": float(fin.max()), "frac": frac,
+                                "bounds": [lo, hi]}
     return out
 
 
@@ -340,7 +374,8 @@ def waiver_failures(waivers: dict, got: dict) -> list[str]:
 
 
 def identity_failures(records: list[dict], grid: str, registry,
-                      cases: dict | None = None) -> list[str]:
+                      cases: dict | None = None,
+                      allow_missing: bool = False) -> list[str]:
     """Solver identity of the run (``solvers`` / ``solver_steps``, written
     by _gate_matrix_shim.py):
 
@@ -381,7 +416,7 @@ def identity_failures(records: list[dict], grid: str, registry,
                              f"grid {e.matrix_grid!r}, not {grid!r}")
         if rec.get("status") != "PASS":
             continue
-        from tests.dycore_gate.registry import CASE_FAMILIES, OPTIONAL_FAMILIES, case_family
+        from tests.dycore_gate.registry import CASE_FAMILIES, case_family
         fam_name = case_family(rec["equation_set"], rec["test"])
         family = CASE_FAMILIES.get(grid, {}).get(fam_name)
         if family is None:
@@ -391,16 +426,16 @@ def identity_failures(records: list[dict], grid: str, registry,
         if stray:
             fails.append(f"{key}: stepped {stray} outside its reviewed "
                          f"family {sorted(family)}")
-        if family and not set(steps) & family and \
-                (grid, fam_name) not in OPTIONAL_FAMILIES:
+        if family and not set(steps) & family:
             fails.append(f"{key}: PASS case stepped none of its family "
                          f"{sorted(family)}")
         stepped.update(steps)
         if cases is not None and key in cases:
             frozen = cases[key].get("identity")
             if frozen is None:
-                fails.append(f"{key}: no frozen identity in the manifest "
-                             f"(record it with --freeze-identity)")
+                if not allow_missing:
+                    fails.append(f"{key}: no frozen identity in the manifest "
+                                 f"(record it with --freeze-identity)")
             elif steps != frozen:
                 fails.append(f"{key}: stepped {steps}, frozen identity "
                              f"{frozen}")
@@ -436,7 +471,8 @@ def freeze_identity(run_dir: Path, grid: str, manifest: dict) -> dict:
 
 def validate(run_dir: Path, grid: str, manifest: dict,
              *, check_artifacts: bool = True,
-             require_identity: bool = True) -> list[str]:
+             require_identity: bool = True,
+             allow_missing_identity: bool = False) -> list[str]:
     """All gate failures for one grid's matrix output (empty = pass)."""
     fails: list[str] = []
     expected = manifest["grids"].get(grid)
@@ -468,7 +504,8 @@ def validate(run_dir: Path, grid: str, manifest: dict,
                                  check_artifacts)]
     if require_identity:
         from tests.dycore_gate.registry import REGISTRY
-        fails += identity_failures(records, grid, REGISTRY, cases)
+        fails += identity_failures(records, grid, REGISTRY, cases,
+                                   allow_missing=allow_missing_identity)
     return fails
 
 
@@ -502,8 +539,8 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
     if check_artifacts:
         fails += schema_failures(exp.get("artifacts", {}),
                                  artifact_schema(cdir))
-        fails += waiver_failures(exp.get("range_waivers", {}),
-                                 range_fails(cdir, rec))
+        waivers = exp.get("range_waivers", {})
+        fails += waiver_failures(waivers, range_fails(cdir, rec, waivers))
         fails += snapshot_failures(exp.get("snapshot_checks", {}),
                                    snapshot_checks(cdir))
     budget = exp.get("conservation")
@@ -711,8 +748,8 @@ def main(argv=None) -> int:
                     print(f"FAIL {args.grid}: {f}")
             return 1
     if args.freeze_identity:
-        fails = [f for f in validate(run_dir, args.grid, manifest)
-                 if "no frozen identity" not in f]
+        fails = validate(run_dir, args.grid, manifest,
+                         allow_missing_identity=True)
         if not fails:
             freeze_identity(run_dir, args.grid, manifest)
             Path(args.manifest).write_text(json.dumps(manifest, indent=1))

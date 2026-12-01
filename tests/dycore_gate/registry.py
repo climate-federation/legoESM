@@ -259,18 +259,12 @@ CASE_FAMILIES: dict[str, dict[str, frozenset]] = {
         "sw": frozenset({_DUO_SW}),
         "cosine_bell": frozenset(),    # duo d_sw1/d_sw2 delp transport fns
         "pe": frozenset({_FV3H}),
-        # 1-1/1-2: the duo tracer_2d functions (no class); 1-3: the cube
-        # prescribed-wind TracerTransportModel
-        "transport": frozenset({"legoesm.atmosphere.dynamics.shared."
-                                "tracer_transport.TracerTransportModel|"}),
+        # all three DCMIP 2012 rows take the duo transport adapter (1-1/1-2
+        # by number, 1-3 by its hybrid coordinate): tracer_2d functions
+        "transport": frozenset(),
         "nh": frozenset(),             # SKIPped (no duo NH adapter)
     },
 }
-
-
-#: (grid, family) whose cases may step NONE of the family's cores (some of
-#: the family's cases run operator functions only)
-OPTIONAL_FAMILIES = {("cubed_sphere", "transport")}
 
 
 def case_family(equation_set: str, test: str) -> str:

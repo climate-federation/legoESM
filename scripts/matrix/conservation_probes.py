@@ -32,6 +32,7 @@ adapters (``scripts/matrix/_cube_duo_adapters.py``).
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import inspect
 import math
 import re
@@ -80,7 +81,7 @@ class ProbeResult:
     #: initial mass and (first) energy integral: the frozen deck's
     #: initial-condition / grid fingerprint
     mass0: float = math.nan
-    energy0: float = math.nan
+    energy0: list = dataclasses.field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -191,7 +192,8 @@ def active_fixers(config, prefix: str = "") -> list[str]:
         return []
     out = []
     for k, v in items:
-        if isinstance(v, bool) and v and _FIXER_FIELD.search(k):
+        if isinstance(v, (bool, int)) and not isinstance(v, float) and v \
+                and _FIXER_FIELD.search(k):
             out.append(prefix + k)
         elif hasattr(v, "_asdict") or dataclasses.is_dataclass(v):
             out += active_fixers(v, prefix + k + ".")
@@ -214,7 +216,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     fp64 (latched), and each item of ``evolving(state)`` -- the prognostic
     fields -- must change over the run (a no-op step fails)."""
     require_x64()
-    if not (isinstance(n_steps, int) and n_steps >= 1
+    if not (type(n_steps) is int and n_steps >= 1
             and math.isfinite(dt) and dt > 0):
         raise ValueError(f"{name}: need n_steps >= 1 and finite dt > 0")
     if energy_diagnostic not in ENERGY_DIAGNOSTICS:
@@ -230,6 +232,16 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                                f"stepped model's config: {on}")
     elif step_fn is not None and solver is not None:
         step = step_fn
+        # the configs a function core closes over must show no fixer
+        cv = inspect.getclosurevars(step_fn)
+        for v in list(cv.nonlocals.values()):
+            for inner in ([v] + list(inspect.getclosurevars(v).nonlocals
+                                     .values()) if callable(v)
+                          and hasattr(v, "__code__") else [v]):
+                on = active_fixers(inner)
+                if on:
+                    raise RuntimeError(f"{name}: conservation fixers ON in "
+                                       f"the function core's config: {on}")
     else:
         raise ValueError(f"{name}: no solver to step")
     assert_fp64_state(state, f"{name} initial state")
@@ -268,7 +280,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                        n_steps=n_steps, wall=wall, x64=True, notes=notes,
                        energy_diagnostic=energy_diagnostic,
                        state_changed=changed, dt=float(dt),
-                       mass0=m0, energy0=e0[0])
+                       mass0=m0, energy0=list(e0))
 
 
 def _matrix():
@@ -385,6 +397,12 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
     finally:
         stepper_mod.advance_duo_outer_step = core
     state = promote_fp64(duo.state)
+    # the adapter's step closes over its SW config (SWConfig): no fixer
+    for v in inspect.getclosurevars(duo.step).nonlocals.values():
+        on = active_fixers(v)
+        if on:
+            raise RuntimeError(f"sw_cubed_sphere: fixers ON in the duo SW "
+                               f"adapter config: {on}")
 
     def step_fn(st, dt_):
         before = calls[0]
@@ -547,7 +565,9 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
                  "diagnostic is ported: w KE and delz PE are not counted)")
     return integrate(name, model=model, variant=variant,
                      evolving=lambda b: (b["state"]["delp"], b["state"]["u"],
-                                         b["state"]["pt"]),
+                                         b["state"]["pt"])
+                     + (() if hydrostatic else (b["state"]["w"],
+                                                b["state"]["delz"])),
                      state=promote_fp64(state), diags=diags,
                      n_steps=n_steps, dt=dt, notes=note,
                      energy_diagnostic="exact" if hydrostatic else "proxy")
