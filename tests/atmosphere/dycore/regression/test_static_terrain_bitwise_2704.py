@@ -226,3 +226,83 @@ def test_gradient_wrt_input_terrain_still_flows(lane):
 
     g = np.asarray(jax.grad(loss)(get_t(s0)))
     assert np.all(np.isfinite(g)) and np.max(np.abs(g)) > 0.0
+
+
+# lane -> (module, module-level tendency function every RK stage calls,
+#          terrain array of its first (state) argument)
+STAGE_TENDENCY = {
+    "latlon_sw": ("shallow_water_latlon_cgrid", "cgrid_latlon_sw_tendencies",
+                  lambda s: s.h_s),
+    "mpas_sw": ("shallow_water_mpas", "mpas_shallow_water_tendencies",
+                lambda s: s.h_s.data),
+    "mpas_pe": ("primitive_eq_mpas", "mpas_model_tendencies",
+                lambda s: s.phis.data),
+    "mpas_nh": ("compressible_euler_mpas",
+                "mpas_compressible_euler_slow_tendencies", lambda s: s.phis.data),
+    "spectral_pe": ("spectral_pe", "spectral_pe_tendencies",
+                    lambda s: s.phis_hat.data),
+    "spectral_sw": ("spectral_sw", "spectral_sw_tendencies",
+                    lambda s: s.phis_hat.data),
+}
+STAGE_CASES = [pytest.param(lane, integ, prec, id=f"{lane}-{integ}-{prec}")
+               for lane in STAGE_TENDENCY
+               for integ in LANES[lane][1] if integ != "rk4"
+               for prec in ("fp64", "fp32")]
+
+
+def _spy_stage_terrain(monkeypatch, lane):
+    """Record, at run time, the terrain every stage tendency receives."""
+    import importlib
+    mod_name, fn_name, terrain = STAGE_TENDENCY[lane]
+    mod = importlib.import_module(
+        f"legoesm.atmosphere.dynamics.gcm.{mod_name}")
+    real, seen = getattr(mod, fn_name), []
+
+    def spy(s, *a, **k):
+        jax.debug.callback(lambda t: seen.append(np.asarray(t)), terrain(s))
+        return real(s, *a, **k)
+    monkeypatch.setattr(mod, fn_name, spy)
+    return seen
+
+
+def _assert_all_input_terrain(seen, t0, what):
+    jax.effects_barrier()
+    assert seen, f"{what}: the spy saw no stage tendency"
+    moved = [i for i, t in enumerate(seen)
+             if t.dtype != t0.dtype or t.tobytes() != t0.tobytes()]
+    assert not moved, (f"{what}: stages {moved} of {len(seen)} saw a terrain "
+                       "other than the step's input")
+
+
+@pytest.mark.parametrize("lane,integ,prec", STAGE_CASES)
+def test_every_stage_sees_the_input_terrain(monkeypatch, lane, integ, prec):
+    """The returned terrain alone could be restored after the fact; the stage
+    pin is what keeps the drift out of the dynamics (#2704)."""
+    if not jax.config.jax_enable_x64:
+        pytest.skip("needs JAX_ENABLE_X64=1")
+    if prec == "fp32" and lane.startswith("spectral") and integ == "ssp_rk54_scan":
+        pytest.skip("spectral fp32 + ssp_rk54_scan refused upstream of #2704")
+    seen = _spy_stage_terrain(monkeypatch, lane)
+    step, s0, get_t, _, _ = LANES[lane][0](integ)
+    if prec == "fp32":
+        s0 = _to32(s0)
+    jax.block_until_ready(step(s0))
+    _assert_all_input_terrain(seen, np.asarray(get_t(s0)), f"{lane}/{integ}/{prec}")
+
+
+def test_spectral_pe_precip_pair_path_sees_the_input_terrain(monkeypatch):
+    """The surface-precip pair integration (#2277) is its own branch of the
+    spectral PE integrator: its stages must see the input terrain too."""
+    if not jax.config.jax_enable_x64:
+        pytest.skip("needs JAX_ENABLE_X64=1")
+    seen = _spy_stage_terrain(monkeypatch, "spectral_pe")
+    from legoesm.atmosphere.dynamics.gcm import spectral_pe as spe
+    _, s0, get_t, _, m = _spectral_pe("ssp_rk3")
+    sfc0 = jnp.zeros(m.grid.lat2d.shape)
+
+    def pair_fn(pair):   # zero precip; the state tendency is the dynamics'
+        return (spe.spectral_pe_tendencies(pair[0], m.grid, m.sigma_coord,
+                                           m.config, None), sfc0)
+    out, _ = m._advance_dynamics(s0, 300.0, pair_fn, sfc=True)
+    assert np.asarray(get_t(out)).tobytes() == np.asarray(get_t(s0)).tobytes()
+    _assert_all_input_terrain(seen, np.asarray(get_t(s0)), "spectral_pe/sfc pair")
