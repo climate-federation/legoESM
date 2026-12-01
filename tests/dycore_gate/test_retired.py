@@ -54,6 +54,7 @@ def test_driver_rows_never_build_a_retired_solver():
 
 def test_solver_catalogues_never_list_a_retired_solver():
     from legoesm.atmosphere import dynamics
+
     from legoesm.supported_matrix import SUPPORTED_MATRIX
     listed = {f"{e.module}.{e.class_name}" for e in SUPPORTED_MATRIX}
     assert not listed & RETIRED_KEYS
@@ -66,8 +67,8 @@ def test_solver_catalogues_never_list_a_retired_solver():
 
 def test_create_dycore_refuses_every_retired_solver():
     import pytest
-
     from legoesm.atmosphere.dynamics import AVAILABLE_SOLVERS
+
     from legoesm.dycore_factory import create_dycore
     for name in AVAILABLE_SOLVERS:
         mod = importlib.import_module("legoesm.atmosphere.dynamics")
