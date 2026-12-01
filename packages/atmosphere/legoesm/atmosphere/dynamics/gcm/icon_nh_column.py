@@ -8,7 +8,8 @@ lat-lon column lanes:
 * the columns are the ICON triangles (``build_icon_column_mesh``); the driver's
   grid IS this mesh, so every setup-time regrid lands on the model's cells;
 * the native state is :class:`~.icon_nh.ICONNHState` (``vn, w, rho, exner,
-  theta_v`` + tracers); the column view is ``T = theta_v * exner``, cell
+  theta_v`` + tracers); the column view is ``T = theta_v exner`` (dry) or
+  ``theta_v exner / (1 + (R_v/R_d - 1) q_v - q_cond)`` (moist), cell
   winds reconstructed from ``(vn, vt)``, the surface pressure the bottom
   hydrostatic half level (``ICONPressureCoord``), ``phis = g z_sfc`` and the tracers
   as a name -> field dict (moisture slots by NAME, the driver's registry);
@@ -25,10 +26,13 @@ density (energy-exact; the physics' heating rates are isobaric-defined),
 tracer tendencies added to the named tracers.  The physics sees ICON's own
 column through :class:`ICONPressureCoord` (half levels from the exact layer
 masses ``g rho dz`` below a top anchored on the top level's Exner pressure,
-full levels the mass midpoints).  Dry lane: a dry deck stores no tracers, the
-moist schemes are refused at the factory (ICON's ``theta_v`` moisture coupling
-is not wired), and the physics' ``dp_s_dt`` (water mass) is not applied --
-zero on a dry deck.  Single device.
+full levels the mass midpoints).  Moist runs (any moist scheme on) carry the
+registry's specific tracers: moisture enters ``theta_v`` (virtual
+temperature) and the total density; physics water moves ``rho`` (precipitation
+leaves the air, dry mass exact) -- the mass tendency the hydrostatic lanes
+apply through ``dp_s_dt``.  KNOWN GAP: the momentum and enthalpy carried by the
+water transferred between layers are not accounted (winds are kept, as on the
+MPAS / spectral / FV3 lanes).  Single device.
 """
 
 from __future__ import annotations
@@ -41,10 +45,12 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core import operators_icon as op
+from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.core.field import Field
 from legoesm.grids.column_mesh import ColumnMesh
 
-from .icon_nh import ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density
+from .icon_nh import (ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density,
+                      make_state)
 
 
 def _pressures(nat, m):
@@ -60,6 +66,43 @@ def _pressures(nat, m):
     dp = constants.g * nat.rho * m.ddqz_z_full
     p_half = jnp.concatenate([top, top + jnp.cumsum(dp, axis=1)], axis=1)
     return p_half[:, :-1] + 0.5 * dp, p_half
+
+
+def tv_factor(tracers, names):
+    """ICON's ``T_v / T = 1 + (R_v/R_d - 1) q_v - sum(condensate)`` (icon4py
+    ``compute_virtual_temperature_and_temperature``; condensate = the water
+    species other than vapour) of a ``(nC, nlev, ntr)`` tracer array."""
+    f = 1.0
+    for i, nm in enumerate(names):
+        if nm == "q_v":
+            f = f + (constants.R_v / constants.R_d - 1.0) * tracers[:, :, i]
+        elif nm in WATER_MASS_SPECIES:
+            f = f - tracers[:, :, i]
+    return f
+
+
+def cv_moist(tracers, names):
+    """Isochoric heat capacity of moist air [J kg-1 K-1] (specific species):
+    ``c_vd (1 - q_t) + (c_pv - R_v) q_v + c_pw q_liquid + c_pi q_ice``."""
+    liquid, ice = ("q_c", "q_r"), ("q_i", "q_s", "q_g")
+    cv = constants.c_vd
+    for i, nm in enumerate(names):
+        q = tracers[:, :, i]
+        if nm == "q_v":
+            cv = cv + (constants.c_pv - constants.R_v - constants.c_vd) * q
+        elif nm in liquid:
+            cv = cv + (constants.c_pw - constants.c_vd) * q
+        elif nm in ice:
+            cv = cv + (constants.c_pi - constants.c_vd) * q
+    return cv
+
+
+def eos_exner_theta(rho, Tv):
+    """``(exner, theta_v)`` of density and virtual temperature from ICON's
+    equation of state (icon4py ``update_exner_and_theta_v``):
+    ``exner = (R_d rho T_v / p0)^(R_d/c_pd)``, ``theta_v = T_v / exner``."""
+    ex = (constants.R_d / constants.p_ref * rho * Tv) ** (constants.R_d / constants.c_pd)
+    return ex, Tv / ex
 
 
 class ICONPressureCoord:
@@ -173,6 +216,10 @@ class ICONColumnModel:
         self.sigma_coord = sigma_coord
         self.mesh = mesh
         self.tracer_names = tuple(tracer_names)
+        #: moist thermodynamics (theta_v carries q, rho carries water): set by
+        #: init_state from the run's physics, never from the tracer list (a dry
+        #: run may carry passive tracers)
+        self.moist = False
         self.T_init = float(T_init)
         self._state_type = ICONColumnState
         self._phys_state = None
@@ -184,7 +231,9 @@ class ICONColumnModel:
     # ------------------------------------------------------------------ view
     def _view(self, nat: ICONNHState) -> ICONColumnState:
         g, m = self.grid, self.dyn.metrics
-        T = nat.theta_v * nat.exner
+        T = nat.theta_v * nat.exner                       # virtual temperature
+        if self.moist:
+            T = T / tv_factor(nat.tracers, self.tracer_names)
         u, v = cell_wind(nat.vn, g)
         ps = _pressures(nat, m)[1][:, -1]
         tr = None
@@ -204,6 +253,8 @@ class ICONColumnModel:
             raise ValueError("ICONColumnModel: column state without its native state "
                              "(build states with from_bundle and thread step's output)")
         dT = state.T.data - state.T_view.data
+        if self.moist:
+            return self._native_of_moist(nat, state, dT)
         th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner, constants.c_vd * dT)
         nat = nat._replace(theta_v=jnp.where(dT != 0.0, th, nat.theta_v),
                            exner=jnp.where(dT != 0.0, ex, nat.exner))
@@ -215,6 +266,36 @@ class ICONColumnModel:
             nat = nat._replace(tracers=jnp.stack(
                 [state.tracers[nm].data for nm in self.tracer_names], axis=2))
         return nat
+
+    def _native_of_moist(self, nat, state, dT):
+        """Driver post-step edits on the moist lane.  A tracer edit is a
+        source/sink of that tracer's mass at the current total density
+        (``rho dq_edit``); water edits move the total density exactly as a
+        physics water tendency (``rho' = rho (1 + D)``, ``D = sum_water
+        dq_edit``, ``q' = q_edit / (1 + D)``: dry mass and every tracer's
+        edited mass exact); the edited T and q give the new virtual
+        temperature, exner / theta_v from the equation of state at ``rho'``.
+        Unedited cells keep the native state bitwise."""
+        if state.tracers is None or set(state.tracers) != set(self.tracer_names):
+            raise ValueError(f"ICONColumnModel: tracers "
+                             f"{None if state.tracers is None else sorted(state.tracers)}"
+                             f" != the model's {sorted(self.tracer_names)}")
+        q_e = jnp.stack([state.tracers[nm].data for nm in self.tracer_names], axis=2)
+        dq = q_e - nat.tracers
+        D = sum((dq[:, :, i] for i, nm in enumerate(self.tracer_names)
+                 if nm in WATER_MASS_SPECIES), jnp.zeros_like(nat.rho))
+        water = jnp.stack([dq[:, :, i] != 0.0 for i, nm in enumerate(self.tracer_names)
+                           if nm in WATER_MASS_SPECIES] or [dT != dT], axis=2)
+        thermo = (dT != 0.0) | jnp.any(water, axis=2)     # T or water edited
+        rho = nat.rho * (1.0 + D)
+        q = q_e / (1.0 + D)[:, :, None]
+        ex, th = eos_exner_theta(rho, state.T.data * tv_factor(q, self.tracer_names))
+        keep = lambda new, old: jnp.where(thermo, new, old)  # noqa: E731
+        return nat._replace(
+            rho=keep(rho, nat.rho), theta_v=keep(th, nat.theta_v), exner=keep(ex, nat.exner),
+            exner_pr=keep(nat.exner_pr + (ex - nat.exner), nat.exner_pr),
+            # passive-only edits change the tracer, never the thermodynamics
+            tracers=jnp.where(jnp.any(dq != 0.0, axis=2)[:, :, None], q, nat.tracers))
 
     # ------------------------------------------------------- ColumnModel API
     def column_view(self, native):
@@ -235,13 +316,48 @@ class ICONColumnModel:
         # factory, and a tracer tendency the lane does not carry raises at
         # the first physics trace (apply_tendencies)
         nat = isothermal_rest(self.grid, self.dyn.metrics, T0=self.T_init)
-        if self.tracer_names:
+        cfg = driver.config
+        if (cfg.microphysics != "none" or cfg.convection != "none"
+                or cfg.turbulence != "none"):
+            # moist: the dycore carries the registry's tracers (the MPAS lane's
+            # rule); all must be specific (kg/kg): mass fractions of total air
+            bad = [t.name for t in driver.tracer_registry.tracers if t.units != "kg/kg"]
+            if bad:
+                raise NotImplementedError(
+                    f"ICON-NH column lane carries specific (kg/kg) tracers only; "
+                    f"{bad} are not (number concentrations are not wired)")
+            self.tracer_names = tuple(driver.tracer_registry.names)
+            self.moist = True
+            self._fns = {}
+            nat = self._moist_ic(nat, driver)
+        elif self.tracer_names:
             nat = nat._replace(
                 tracers=jnp.zeros(nat.rho.shape + (len(self.tracer_names),), nat.rho.dtype),
                 marchuk_even=jnp.asarray(0.0, nat.rho.dtype))
         driver.state = self._view(nat)
         driver.tracers = {nm: f.data for nm, f in (driver.state.tracers or {}).items()}
         driver._state_template = driver.state
+
+    def _moist_ic(self, nat, driver):
+        """Moist IC: the driver's humidity rule on this column (``q_v = rh_init
+        q_sat(T, p) (p/p_s)^2``, capped at saturation; the driver uses
+        ``sigma_full = p/p_s``), the other species zero; then ICON's
+        hydrostatic adjustment of the moist ``theta_v`` (``T_v`` kept)."""
+        from legoesm.thermo import saturation_mixing_ratio
+        from .icon_nh_ic import hydrostatic_adjustment
+        m = self.dyn.metrics
+        p_full, p_half = _pressures(nat, m)
+        T = nat.theta_v * nat.exner
+        qsat = saturation_mixing_ratio(T, p_full)
+        qv = jnp.minimum(driver.config.rh_init * qsat * (p_full / p_half[:, -1:]) ** 2, qsat)
+        trc = jnp.zeros(nat.rho.shape + (len(self.tracer_names),), nat.rho.dtype)
+        if "q_v" in self.tracer_names:
+            trc = trc.at[:, :, self.tracer_names.index("q_v")].set(qv)
+        theta_v = nat.theta_v * tv_factor(trc, self.tracer_names)
+        rho, exner, theta_v = hydrostatic_adjustment(np.asarray(nat.exner),
+                                                     np.asarray(theta_v), m)
+        return make_state(nat.vn, nat.w, jnp.asarray(rho), jnp.asarray(exner),
+                          jnp.asarray(theta_v), m, tracers=trc)
 
     def pressure_coord(self, nat):
         return ICONPressureCoord(self.sigma_coord, *_pressures(nat, self.dyn.metrics))
@@ -257,11 +373,13 @@ class ICONColumnModel:
             raise ValueError("ICONColumnModel: physics returned one wind component only")
         if du is not None:
             nat = nat._replace(vn=nat.vn + dt * edge_normal_tendency(du, dv, g))
+        tt = getattr(tend, "tracer_tendencies", None) or {}
+        if self.moist:
+            return self._apply_moist(nat, dT, tt, dt, d)
         if dT is not None:
             th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner,
                                                constants.c_pd * dT * dt)
             nat = nat._replace(theta_v=th, exner=ex)
-        tt = getattr(tend, "tracer_tendencies", None) or {}
         extra = set(tt) - set(self.tracer_names)
         if extra:
             raise ValueError(f"ICONColumnModel: tendencies for tracers {sorted(extra)} "
@@ -271,6 +389,48 @@ class ICONColumnModel:
                 [nat.tracers[:, :, i] + (dt * d(tt[nm]) if nm in tt else 0.0)
                  for i, nm in enumerate(self.tracer_names)], axis=2))
         return nat
+
+    def _apply_moist(self, nat, dT, tt, dt, d):
+        """Moist slow-physics increments, at fixed volume:
+
+        * water mass (specific on total air; the driver's physics convention,
+          ``conservation.apply_physics_water_mass``): ``D = dt sum_water dq``;
+          the layer's total density carries it, ``rho' = rho (1 + D)``, and
+          every tracer's mass is kept exactly, ``q' = (q + dt dq)/(1 + D)``
+          (on a HEIGHT coordinate the layer volume is fixed, so this layer-local
+          form is exact; dry mass ``rho (1 - q_t) dz`` is untouched);
+        * heat: ``Q = c_pd dt dT/dt`` (the physics' isobaric-defined rate)
+          added at fixed volume with the moist isochoric heat capacity,
+          ``T' = T + Q / c_v,moist(q)`` (vote V6: codex B, author B);
+        * ICON's phy2dyn: ``T_v' = T' (1 + (R_v/R_d - 1) q_v' - q_cond')``,
+          exner / theta_v from the equation of state at ``rho'``."""
+        # a tendency for a species the state does not carry adds no mass and is
+        # dropped (the shared rule of conservation.apply_physics_water_mass)
+        q0 = nat.tracers
+        T = nat.theta_v * nat.exner / tv_factor(q0, self.tracer_names)
+        heat = jnp.zeros_like(T) if dT is None else constants.c_pd * dt * dT   # J/kg
+        dq = [dt * d(tt[nm]) if nm in tt else jnp.zeros_like(q0[:, :, 0])
+              for nm in self.tracer_names]
+        D = sum((dq[i] for i, nm in enumerate(self.tracer_names) if nm in WATER_MASS_SPECIES),
+                jnp.zeros_like(nat.rho))
+        rho = nat.rho * (1.0 + D)
+        q = jnp.stack([(q0[:, :, i] + dq[i]) / (1.0 + D)
+                       for i in range(len(self.tracer_names))], axis=2)
+        # heat at fixed volume with the moist air's isochoric heat capacity
+        T = T + heat / cv_moist(q0, self.tracer_names)
+        ex, th = eos_exner_theta(rho, T * tv_factor(q, self.tracer_names))
+        wat = [dq[i] != 0.0 for i, nm in enumerate(self.tracer_names)
+               if nm in WATER_MASS_SPECIES]
+        thermo = (heat != 0.0) | (jnp.any(jnp.stack(wat, axis=2), axis=2) if wat
+                                  else jnp.zeros_like(heat, dtype=bool))
+        keep = lambda new, old: jnp.where(thermo, new, old)  # noqa: E731
+        # icon4py update_exner_theta_v_and_perturbed_exner: exner_pr moves with exner
+        return nat._replace(
+            rho=keep(rho, nat.rho), exner=keep(ex, nat.exner), theta_v=keep(th, nat.theta_v),
+            exner_pr=keep(nat.exner_pr + (ex - nat.exner), nat.exner_pr),
+            # passive-only tendencies change the tracer, never the thermodynamics
+            tracers=jnp.where(jnp.any(jnp.stack(dq, axis=2) != 0.0, axis=2)[:, :, None],
+                              q, q0))
 
     def step(self, state, dt, physics_fn=None, forcing=None, phys_state=None):
         """ICON dynamics step, then one physics evaluation on the column view

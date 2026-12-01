@@ -165,8 +165,7 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
 
 
 @pytest.mark.parametrize("over, frag", [
-    (dict(convection="sbm"), "convection"),
-    (dict(microphysics="kessler"), "microphysics"),
+    (dict(microphysics="morrison"), "specific"),
     (dict(topography="gaussian"), "topography"),
     (dict(column=False), "column_lane=True"),
 ])
@@ -214,3 +213,146 @@ def test_restart_is_bitwise(tmp_path):
                            "iconcol_grid_digest": np.asarray("0" * 64)})
     with pytest.raises(ValueError, match="digest"):
         drv_x.load_checkpoint(other)
+
+
+# --------------------------------------------------------------------------- #
+# moist lane
+# --------------------------------------------------------------------------- #
+
+def _masses(col, nat):
+    g, m = col.grid, col.dyn.metrics
+    dm = np.asarray(g.cell_area[:, None] * m.ddqz_z_full * nat.rho)
+    idx = [i for i, nm in enumerate(col.tracer_names) if nm.startswith("q_")]
+    qt = np.asarray(nat.tracers)[:, :, idx].sum(axis=2)
+    return dm, dm * (1.0 - qt)
+
+
+def test_moist_water_mass_increment_closes_to_round_off(tmp_path):
+    """Synthetic physics: rain falls out of a layer (dq_r < 0), vapour
+    condenses (dq_v < 0, dq_c > 0).  Each tracer's mass changes by exactly
+    rho dz dt dq, the total mass by the water change only (precipitation
+    leaves the air), the dry mass not at all; T_v from the new T and q is
+    the EOS value at the new density.  Planted violation: the same increment
+    applied at fixed density (q += dt dq) changes the dry mass."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import tv_factor
+    from legoesm.core.state import HydrostaticTendencies
+    drv = _driver(tmp_path, microphysics="kessler")
+    col, nat = drv.model, drv.state.native
+    assert col.moist and col.tracer_names == ("q_v", "q_c", "q_r")
+    nat = nat._replace(tracers=nat.tracers.at[:, :, 2].set(1e-4).at[:, :, 1].set(2e-4))
+    shp = nat.rho.shape
+    tt = {"q_v": jnp.full(shp, -1e-8), "q_c": jnp.full(shp, 1e-8),
+          "q_r": jnp.full(shp, -5e-8), "q_i": jnp.full(shp, 3e-8)}   # q_i not carried
+    tend = HydrostaticTendencies(du_dt=None, dv_dt=None, dT_dt=jnp.full(shp, 1e-5),
+                                 dp_s_dt=None, dphis_dt=None, tracer_tendencies=tt)
+    new = col.apply_tendencies(nat, tend, DT)
+    dm0, dry0 = _masses(col, nat)
+    dm1, dry1 = _masses(col, new)
+    np.testing.assert_allclose(dry1, dry0, rtol=1e-14)
+    dz_a = np.asarray(col.grid.cell_area[:, None] * col.dyn.metrics.ddqz_z_full)
+    for i, nm in enumerate(col.tracer_names):
+        np.testing.assert_allclose(
+            dz_a * np.asarray(new.rho * new.tracers[:, :, i]),
+            dz_a * np.asarray(nat.rho * (nat.tracers[:, :, i] + DT * tt[nm])),
+            rtol=1e-13, atol=1e-20, err_msg=nm)
+    water = DT * (-1e-8 + 1e-8 - 5e-8)
+    np.testing.assert_allclose(dm1.sum() - dm0.sum(), water * dm0.sum(), rtol=1e-9)
+    Tv = np.asarray(new.theta_v * new.exner)
+    np.testing.assert_allclose(Tv, constants.p_ref / constants.R_d * np.asarray(
+        new.exner ** (constants.c_pd / constants.R_d) / new.rho), rtol=1e-13)
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import cv_moist
+    T0 = np.asarray(nat.theta_v * nat.exner / tv_factor(nat.tracers, col.tracer_names))
+    T1 = Tv / np.asarray(tv_factor(new.tracers, col.tracer_names))
+    np.testing.assert_allclose(T1 - T0, constants.c_pd * 1e-5 * DT
+                               / np.asarray(cv_moist(nat.tracers, col.tracer_names)),
+                               rtol=1e-8)
+    # a zero increment leaves the native state bitwise
+    zero = HydrostaticTendencies(du_dt=None, dv_dt=None, dT_dt=jnp.zeros(shp),
+                                 dp_s_dt=None, dphis_dt=None,
+                                 tracer_tendencies={"q_i": jnp.full(shp, 1e-6)})
+    same = col.apply_tendencies(nat, zero, DT)
+    for k in ("rho", "exner", "theta_v", "exner_pr", "tracers"):
+        np.testing.assert_array_equal(np.asarray(getattr(same, k)).view(np.int64),
+                                      np.asarray(getattr(nat, k)).view(np.int64))
+    # mixed: one heated cell; every other cell bit-identical (signed zeros too)
+    one = HydrostaticTendencies(du_dt=None, dv_dt=None,
+                                dT_dt=jnp.zeros(shp).at[3, 4].set(1e-5),
+                                dp_s_dt=None, dphis_dt=None, tracer_tendencies={})
+    mixed = col.apply_tendencies(nat, one, DT)
+    mask = np.ones(shp, bool)
+    mask[3, 4] = False
+    for k in ("rho", "exner", "theta_v", "exner_pr"):
+        a_, b_ = np.asarray(getattr(mixed, k)), np.asarray(getattr(nat, k))
+        np.testing.assert_array_equal(a_[mask].view(np.int64), b_[mask].view(np.int64))
+    assert np.asarray(mixed.exner)[3, 4] != np.asarray(nat.exner)[3, 4]
+    # planted violation: fixed-density update creates/destroys dry air
+    bad = nat._replace(tracers=nat.tracers + DT * jnp.stack(
+        [tt[nm] for nm in col.tracer_names], axis=2))
+    assert np.abs(_masses(col, bad)[1].sum() / dry0.sum() - 1) > 1e-9
+
+
+def test_moist_view_water_edit_moves_total_density(tmp_path):
+    """A driver post-step water edit through the column view (rain removed
+    from one cell) leaves the air with its mass: dry mass exact, total mass
+    down by exactly the removed water; unedited cells bitwise."""
+    drv = _driver(tmp_path, microphysics="kessler")
+    col = drv.model
+    nat = drv.state.native
+    nat = nat._replace(tracers=nat.tracers.at[:, :, 2].set(1e-4))
+    view = col.column_view(nat)
+    q_r = view.tracers["q_r"].data.at[7, 3].set(0.0)
+    edited = view._replace(tracers={**view.tracers, "q_r": view.tracers["q_r"].replace(data=q_r)})
+    new = col.to_bundle(edited)
+    dm0, dry0 = _masses(col, nat)
+    dm1, dry1 = _masses(col, new)
+    np.testing.assert_allclose(dry1, dry0, rtol=1e-14)
+    np.testing.assert_allclose(dm0[7, 3] - dm1[7, 3], dm0[7, 3] * 1e-4, rtol=1e-10)
+    mask = np.ones(nat.rho.shape, bool)
+    mask[7, 3] = False
+    for k in ("rho", "exner", "theta_v"):
+        np.testing.assert_array_equal(np.asarray(getattr(new, k))[mask],
+                                      np.asarray(getattr(nat, k))[mask])
+
+
+def test_passive_tracers_keep_the_dry_thermodynamics(tmp_path):
+    """A column model built with a passive tracer list on a dry run stays on
+    the dry path (moist thermodynamics are selected by the run's physics,
+    not by the tracer list)."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
+    drv = _driver(tmp_path)
+    col = ICONColumnModel(drv.model.dyn, drv.model.sigma_coord, drv.model.mesh,
+                          tracer_names=("passive",))
+    assert not col.moist
+    col.init_state(drv)                    # the dry run's physics
+    assert not col.moist
+    st = drv.state
+    np.testing.assert_array_equal(np.asarray(st.T.data),
+                                  np.asarray(st.native.theta_v * st.native.exner))
+
+
+def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
+    """Kessler + gray radiation, 2 days straight vs 1 + checkpoint + 1:
+    dry air mass exact to round-off over the run (water comes and goes with
+    the surface fluxes and rain), native state and tracers bitwise."""
+    runs = {}
+    for name, days in (("c", 2.0), ("a", 1.0)):
+        d = tmp_path / name
+        d.mkdir()
+        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler")
+        dm0, dry0 = _masses(drv.model, drv.state.native)
+        assert drv.run() == "COMPLETED"
+        runs[name] = drv
+        if name == "c":
+            dm1, dry1 = _masses(drv.model, drv.state.native)
+            assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
+            assert abs(dm1.sum() / dm0.sum() - 1.0) > 1e-9      # water moved mass
+    b = tmp_path / "b"
+    b.mkdir()
+    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler")
+    step, day = drv_b.load_checkpoint(tmp_path / "a" / "checkpoint_day_0001.npz")
+    assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
+    nc, nb = runs["c"].state.native, drv_b.state.native
+    for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "tracers"):
+        np.testing.assert_array_equal(np.asarray(getattr(nb, k)),
+                                      np.asarray(getattr(nc, k)), err_msg=k)

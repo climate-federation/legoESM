@@ -135,10 +135,41 @@ column lanes:
   `iconcol_ckpt_v1`) + a sha256 of the ordered ICON geometry and `z_ifc`; a
   checkpoint without the state or of another grid is refused; restart is bitwise
   (test `test_icon_nh_driver_lane.py::test_restart_is_bitwise`);
-* scope (vote below): DRY, single device, flat terrain.  `convection`,
-  `microphysics`, `turbulence` != none, terrain, MPI are refused by name
-  (ICON's `theta_v` moisture coupling and total-density water sinks are not
-  wired).  Radiation, surface exchange and gravity-wave drag run.
+* moist (any of `convection`, `microphysics`, `turbulence` on): the dycore
+  carries the registry's tracers (specific, kg/kg; number concentrations are
+  refused by name).  Moisture enters ICON's virtual temperature,
+  `T_v = T (1 + (R_v/R_d - 1) q_v - q_cond)` (icon4py
+  `compute_virtual_temperature_and_temperature`); the view's T divides it
+  out.  Physics water (specific on total air, the driver convention of
+  `conservation.apply_physics_water_mass`) moves the layer's total density,
+  `rho' = rho (1 + D)`, `D = dt sum_water dq`, and each tracer keeps its mass,
+  `q' = (q + dt dq)/(1 + D)` (exact on a height coordinate: fixed volume);
+  precipitation therefore leaves the air and the dry mass `rho (1 - q_t) dz`
+  is untouched; tendencies of species not carried are dropped (shared rule).
+  Heat `Q = c_pd dt dT/dt` added at fixed volume with the moist isochoric
+  heat capacity, `T' = T + Q / c_v,moist(q)` (vote V6: codex B, author B
+  after review); driver post-step tracer edits follow the same mass rule
+  (a water edit moves `rho`; unedited cells bitwise); a zero increment leaves
+  the native state bitwise; moist thermodynamics are selected by the run's
+  physics, never by the tracer list.  Then icon4py's phy2dyn: exner from
+  the equation of state at `rho'` and the new `T_v`, `theta_v = T_v/exner`,
+  `exner_pr` moved with exner (`update_exner_theta_v_and_perturbed_exner`).
+  DEPARTURE from icon4py's physics driver, which keeps `rho` fixed during
+  physics: the water mass sink in the total density is the coordinator/user
+  decision (2026-12-01); its exactness is tested (tracer masses, dry mass,
+  total = water change, round-off).  Moist IC: the driver's humidity rule
+  (`rh_init q_sat (p/p_s)^2`, capped) on the isothermal rest column, then
+  ICON's hydrostatic adjustment of the moist `theta_v`.
+  KNOWN GAP (RULE 0, reported): the momentum and enthalpy carried by the
+  water mass moved are not accounted -- winds are kept while `rho` changes
+  (the MPAS / spectral / FV3 lanes' convention).  Measured (res 2, 8 levels,
+  Kessler + gray radiation, 1 day): momentum of the moved mass at the cell
+  winds, per step at most 3.3e-6 of the column-integrated |momentum|, net
+  2.1e-6 over the day.
+  Measured (res 2, 8 levels, Kessler + gray radiation, dt 1800 s, 2 days):
+  dry mass rel change < 1e-13; restart 1 + 1 day bitwise (incl. tracers).
+  The dry path is bitwise unchanged (6-step dry run vs the previous HEAD).
+* scope: single device, flat terrain; terrain and MPI are refused by name.
 * Hydrostatic lanes unchanged: MPAS, spectral-column and lat-lon decks (4
   steps, gray radiation, fp64) end bitwise identical to the pre-change HEAD.
 * MPAS-NH is NOT wired into the driver (it needs its own adapter; not
@@ -185,6 +216,30 @@ stencil-test `reference()` functions:
   Matrix `icon_gravity_wave` re-baselined (L5, 1 h, heating off): PASS,
   centre theta' 0.964 -> -0.002 K, far field 0.091 K, max|w| 0.074 m/s, mass
   drift 4.4e-16, energy drift 5.19e-7.
+
+## icon4py oracle: tracer transport (2026-12-01)
+
+icon4py's own `GodunovSplittingAdvection` (Miura 2nd order + positive-definite
+limiter, PPM `ppm4gpu` + semi-monotonic limiter), run on OUR grid and inputs
+(gt4py gtfn CPU backend; scratch scripts only), vs `advect_tracer` with
+smoothing widths 0.  Level 3, 20 levels, 2 km mountain, positive tracer with
+exact zeros (limiter active), mixed-sign vertical mass flux with exact zeros
+at one half level (zero-flux branch), both Marchuk orders:
+
+| case | max vertical Courant | q_new (h first / v first) | horizontal flux | vertical flux |
+|---|---|---|---|---|
+| base | 0.28 | 2.3e-16 / 2.3e-16 | 1.2e-16 | 0 |
+| cfl3 | 1.03 (integer + fractional flux) | 2.2e-17 / 2.4e-16 | 1.9e-16 | 3.4e-17 |
+| cfl6 | 2.03 | 1.4e-16 / 2.3e-16 | 1.4e-16 | 9.7e-17 |
+| top2: upward Courant 2.4 at half level 1 | 4.27 | 3.8e-16 / 2.7e-1 | 1.2e-16 | 4.6e-1, ONLY half level 1, 32 of 60 columns |
+| cfl5: upward Courant 5.5 at half level 10 | 5.20 | 2.4e-16 / 1.1e-1 | 1.9e-16 | 1.3e-1, ONLY half level 10, 28 of 40 columns |
+
+The zero-flux branch is value-identical (base/cfl3/cfl6 bitwise to
+round-off with exact zeros present).  The two mismatches are exactly the two
+documented deviations and nothing else: (1) the per-direction donor bound
+(icon4py tests `k - js >= slev` for upward donors too and drops valid donors
+below the second half level), (2) the full-column PPM sweep (icon4py's
+`ppm4gpu` sweeps at most 4 cells and truncates beyond).
 
 ## Gate entries (to apply when PR #2750 lands)
 

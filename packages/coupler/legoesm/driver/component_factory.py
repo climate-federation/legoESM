@@ -1232,15 +1232,13 @@ def create_atmosphere_dycore(
             return ICONNonhydrostaticModel(icon_grid, metrics)
         # ICON-NH COLUMN lane (the driver's nonhydrostatic lane): built on the
         # ICON grid the driver made at grid creation (``grid`` is its column
-        # mesh).  DRY lane: the column physics (radiation, surface exchange,
-        # gravity-wave drag) is coupled through ICON's own pressures
-        # (ICONColumnModel); the water / TKE schemes are refused by name
-        # (ICON's theta_v moisture coupling is not wired), as is terrain.
+        # mesh).  The column physics is coupled through ICON's own pressures
+        # (ICONColumnModel); moist schemes carry the registry's specific
+        # tracers (moisture in theta_v and rho); terrain and MPI are refused.
         if icon_native_grid is None:
             raise ValueError("icon_nh column lane: the driver built no ICON grid "
                              "(grid_type must be 'mpas')")
-        _active = [k for k in ("convection", "microphysics", "turbulence")
-                   if str(getattr(config, k, "none")) != "none"]
+        _active = []
         if str(getattr(config, "topography", "flat")) != "flat":
             _active.append("topography")
         if getattr(config, "held_suarez_forcing", False):
@@ -1249,7 +1247,7 @@ def create_atmosphere_dycore(
             _active.append("distributed")
         if _active:
             raise NotImplementedError(
-                "icon_nh column lane is dry, single device, flat terrain; not wired: "
+                "icon_nh column lane is single device, flat terrain; not wired: "
                 f"{sorted(_active)}")
         from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
         metrics = build_icon_metrics(icon_native_grid,
