@@ -148,6 +148,17 @@ def test_lift_and_reconstruction_round_trip(setup):
     rel = float(jnp.sqrt(jnp.mean((ue2 - ue) ** 2) / jnp.mean(ue ** 2)))
     assert rel < 0.01
     assert float(jnp.sqrt(jnp.mean(vn2 ** 2))) < 0.01 * 30.0
+    # the replace coupling applies this round trip once per ocean step:
+    # its kinetic-energy loss on a wavenumber-4 field stays below the
+    # retired legacy core's own round trip (C24: duo 0.6 %, legacy 2.3 %)
+    if N == 12:
+        lon = core.lego_to_duo(jnp.asarray(grid.lon))
+        ue = 20.0 * jnp.cos(lat) * jnp.sin(lat) * jnp.cos(4.0 * lon)
+        vn = 20.0 * jnp.cos(lat) * jnp.sin(2.0 * lon)
+        ue2, vn2 = core.to_geo(*core.lift(ue, vn))
+        loss = 1.0 - float(jnp.sum(ue2 ** 2 + vn2 ** 2)
+                           / jnp.sum(ue ** 2 + vn ** 2))
+        assert 0.0 <= loss < 0.083 / 2.0   # legacy C12: 8.3 %; duo: 2.4 %
 
 
 def test_land_cells_untouched_by_the_acoustic_steps(setup):
@@ -317,5 +328,7 @@ def test_wind_driven_gyre_has_no_seam_mass_pileup(tmp_path):
         "mean_timeseries.csv"
     rows = list(csv.DictReader(open(f)))
     eta = [float(r["max_abs_eta"]) for r in rows]
+    assert float(rows[-1]["time_days"]) == pytest.approx(1.0, abs=0.01)
     assert all(np.isfinite(eta))
     assert max(eta) < 0.03, max(eta)
+    assert max(eta) > 0.005, max(eta)       # a forced response exists

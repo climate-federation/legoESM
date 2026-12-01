@@ -40,7 +40,12 @@ Mapping (codex + author design votes recorded in the introducing commit):
   the lift turns into D-grid divergence (largest at cube seams) is never
   removed from ``U`` and is re-lifted every step, so eta grew linearly at
   a seam (stommel_gyre_tracer C24: max|eta| 0.46 m at day 5 vs 0.018 m
-  replaced, 0.026 m on lat-lon 36x72).
+  replaced, 0.026 m on lat-lon 36x72).  KNOWN COST of the stateless replace
+  form: the lift/c2l round trip is applied once per OCEAN step (not per
+  unit time), a kinetic-energy loss of 0.09 % (solid body) / 0.6 %
+  (wavenumber-4) per step at C24 -- 2.8x / 3.8x SMALLER than the legacy
+  core's own cc<->D round trip (0.25 % / 2.3 %).  Removing it needs the
+  D winds carried in the ocean state (open item, not done here).
 * NO FIXER, NO CLAMP: eta is ``delp/g - H`` exactly.  A wet column must
   stay above ``min_water_column_m`` (the depth-mean uses the floored layer
   thicknesses; a non-positive column would divide by zero in ``d_sw``);
@@ -124,6 +129,8 @@ class DuoBarotropicCore:
                       ("area", grid.area)):
             if not np.all(np.isfinite(np.asarray(a))):
                 raise ValueError(f"barotropic_duo: grid.{nm} is not finite")
+        if not (np.all(np.isfinite(dlon)) and np.all(np.isfinite(dlat))):
+            raise ValueError("barotropic_duo: duo cell centres not finite")
         if not (np.all(np.isfinite(darea)) and np.all(darea > 0.0)):
             raise ValueError("barotropic_duo: duo cell areas not finite/positive")
         X = _unit_xyz(grid.lon, grid.lat).reshape(6, n, n, 3)
