@@ -846,6 +846,7 @@ def create_atmosphere_dycore(
     coeff_grid=None,
     fv3_duo_bundle=None,
     latlon_native_grid=None,
+    icon_native_grid=None,
 ) -> Any:
     """Resolve and instantiate the configured atmosphere dynamical core.
 
@@ -1222,12 +1223,39 @@ def create_atmosphere_dycore(
         # The ICON grid is the dual of the MPAS Voronoi mesh the driver built;
         # vertical grid = ICON sleve_nml defaults with the run's level count;
         # flat ground (as the MPAS non-hydrostatic branch).
-        icon_grid = build_icon_grid(grid)
         nlev = sigma.sigma_full.shape[0] if hasattr(sigma, "sigma_full") else None
         if nlev is None:
             raise ValueError("icon_nh needs the run's level count (sigma.sigma_full)")
-        metrics = build_icon_metrics(icon_grid, ICONVerticalConfig(num_levels=int(nlev)))
-        return ICONNonhydrostaticModel(icon_grid, metrics)
+        if not dc.column_lane:
+            icon_grid = build_icon_grid(grid)
+            metrics = build_icon_metrics(icon_grid, ICONVerticalConfig(num_levels=int(nlev)))
+            return ICONNonhydrostaticModel(icon_grid, metrics)
+        # ICON-NH COLUMN lane (the driver's nonhydrostatic lane): built on the
+        # ICON grid the driver made at grid creation (``grid`` is its column
+        # mesh).  DRY lane: the column physics (radiation, surface exchange,
+        # gravity-wave drag) is coupled through ICON's own pressures
+        # (ICONColumnModel); the water / TKE schemes are refused by name
+        # (ICON's theta_v moisture coupling is not wired), as is terrain.
+        if icon_native_grid is None:
+            raise ValueError("icon_nh column lane: the driver built no ICON grid "
+                             "(grid_type must be 'mpas')")
+        _active = [k for k in ("convection", "microphysics", "turbulence")
+                   if str(getattr(config, k, "none")) != "none"]
+        if str(getattr(config, "topography", "flat")) != "flat":
+            _active.append("topography")
+        if getattr(config, "held_suarez_forcing", False):
+            _active.append("held_suarez_forcing")
+        if config.distributed:
+            _active.append("distributed")
+        if _active:
+            raise NotImplementedError(
+                "icon_nh column lane is dry, single device, flat terrain; not wired: "
+                f"{sorted(_active)}")
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
+        metrics = build_icon_metrics(icon_native_grid,
+                                     ICONVerticalConfig(num_levels=int(nlev)))
+        return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
+                               sigma, grid)
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":
@@ -2089,7 +2117,7 @@ def refuse_unwired_driver_lane(model) -> None:
     from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
     if isinstance(model, ICONNonhydrostaticModel):
         raise NotImplementedError(
-            "icon_nh is selectable in the config and built by the factory, but the "
-            "ModelDriver experiment loop (state initialization, physics coupling) is not "
-            "wired for it; step ICONNonhydrostaticModel directly (see docs/icon_nh.md) or "
-            "use scripts/matrix/run_atmosphere_test_matrix.py --grid icon")
+            "icon_nh runs in the ModelDriver only on its column lane "
+            "(dycore.column_lane=True; dry dynamics); step ICONNonhydrostaticModel "
+            "directly (see docs/icon_nh.md) or use "
+            "scripts/matrix/run_atmosphere_test_matrix.py --grid icon")

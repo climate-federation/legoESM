@@ -95,15 +95,59 @@ oracle was run (see the report's oracle proposal).
   exceeds it (icon4py aborts on an empty max) and a moved lid is refused.
 * JW (jabw) is run over its eq.-(9) surface mountain
   (`jablonowski_williamson_topography`), as ICON does.
-* Not ported: physics coupling, IAU, limited area / nesting / nudging, vertical
-  nesting, deep atmosphere, adaptive ndyn_substeps (CFL watch mode), the extra
-  initial diffusion call of real-data runs, tracer transport (prep-adv fluxes
-  are returned by `step_with_fluxes`), multi-device.
+* Not ported: moist physics coupling, IAU, limited area / nesting / nudging,
+  vertical nesting, deep atmosphere, adaptive ndyn_substeps (CFL watch mode),
+  the extra initial diffusion call of real-data runs, multi-device.
 * Driver: the factory builds the model (flat ground, ICON `sleve_nml` defaults,
   the run's level count) and refuses settings it would ignore (mass / energy
   fixers, `hyperdiff_scale`, `div_damp_scale`, `a_h_scale`).  The ModelDriver
-  experiment loop is NOT wired (ICON state, initialization, physics coupling):
-  it raises `NotImplementedError` right after building the dycore.
+  runs it on the nonhydrostatic COLUMN lane only (next section); without
+  `dycore.column_lane` it raises `NotImplementedError` after building it.
+
+## ModelDriver lane (`icon_nh_column.py`)
+
+Select with `grid_type="mpas"`, `model_type="nonhydrostatic"`,
+`discretization="icon"`, `dycore.column_lane=True`.  `ICONColumnModel`
+presents the model to the shared column loop (`ModelDriver._run_column`)
+through the `ColumnModel` contract, like the spectral / lat-lon / FV3-duo
+column lanes:
+
+* columns = the ICON triangles (`build_icon_column_mesh`); the driver builds
+  the ICON grid at grid creation, so every setup-time regrid lands on them;
+* IC: isothermal 300 K rest state, discretely balanced (`isothermal_rest`);
+* view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
+  half level of the exact layer masses;
+* view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)
+  and projected on the cell's east/north (solid-body test, level 2: max error
+  0.106 m/s of 20 m/s; the frame-mixing average it replaced: 0.553 m/s);
+* physics: ICON order, dynamics then one physics evaluation on the view; the
+  physics sees ICON's own column through `ICONPressureCoord` (half levels from
+  the exact layer masses `g rho dz` below a top anchored on the top level's
+  Exner pressure, full levels the mass midpoints, scaled by `p_s/p_s_view`;
+  the reference sigma views are refused); wind tendencies go onto the edges
+  in ICON's `ddt_vn_phy` form (each cell's tendency on the normal in that
+  cell's frame, `c_lin_e` weights; exact for a rigid rotation, 1.2e-14),
+  heating `c_p dT/dt` is added as internal energy at fixed density
+  (energy-exact), tracer tendencies to the named tracers; the physics'
+  `dp_s_dt` is not applied (zero on a dry deck); driver post-step T edits are
+  written back keeping T exact;
+* checkpoint: the full native `ICONNHState` (`iconcol_*`, schema
+  `iconcol_ckpt_v1`) + a sha256 of the ordered ICON geometry and `z_ifc`; a
+  checkpoint without the state or of another grid is refused; restart is bitwise
+  (test `test_icon_nh_driver_lane.py::test_restart_is_bitwise`);
+* scope (vote below): DRY, single device, flat terrain.  `convection`,
+  `microphysics`, `turbulence` != none, terrain, MPI are refused by name
+  (ICON's `theta_v` moisture coupling and total-density water sinks are not
+  wired).  Radiation, surface exchange and gravity-wave drag run.
+* Hydrostatic lanes unchanged: MPAS, spectral-column and lat-lon decks (4
+  steps, gray radiation, fp64) end bitwise identical to the pre-change HEAD.
+* MPAS-NH is NOT wired into the driver (it needs its own adapter; not
+  attempted in this time box).
+* Design vote (codex + author, 2026-12-01): V1 dynamics-then-physics A/A;
+  V2 heating as `c_p dT dt` internal energy at fixed density A/A; V3
+  per-column ICON pressures for physics A/A; V4 dry lane now A/A; V5 defer
+  MPAS-NH A/A.  Codex r9 HIGHs (pressure pair, wind frames, tracers) fixed;
+  r10 NO HIGH.
 
 ## Gate entries (to apply when PR #2750 lands)
 
