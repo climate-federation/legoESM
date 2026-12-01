@@ -827,8 +827,10 @@ class TestCDGridOceanPE(unittest.TestCase):
         """OceanModel with discretization='cdgrid' should work."""
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        # the cube ocean barotropic (FV3 duo) needs an ed cube with n > 6
         model = OceanModel(
-            self.grid, self.z_coord, self.config,
+            create_cubed_sphere(8, gnomonic="ed"), self.z_coord, self.config,
             discretization="cdgrid",
         )
         self.assertEqual(model.discretization, "cdgrid")

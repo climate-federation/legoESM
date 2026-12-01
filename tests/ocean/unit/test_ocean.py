@@ -429,7 +429,7 @@ class TestOceanZStar:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.init import rest_state_ocean
 
-        grid = create_cubed_sphere(6, gnomonic="ed")  # duo halo ng=3 needs n >= 6
+        grid = create_cubed_sphere(8, gnomonic="ed")  # duo halo ng=3 needs n > 6
         z = create_ocean_z_star(n_levels=1, H_max=5000.0)
         config = OceanConfig(
             A_v=0.0, K_v=0.0, n_barotropic_substeps=5,

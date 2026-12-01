@@ -255,10 +255,13 @@ class TestConservationParity:
             rel_change = abs(eta_f - eta_0) / abs(eta_0)
             assert rel_change < 0.01, f"Volume drift={rel_change}"
         else:
-            # Initial volume near zero (rest state).
-            # Float32 rounding on a C8 grid can produce O(10) drift in the
-            # area-weighted eta sum; use a generous tolerance.
-            assert abs(eta_f) < 100.0, f"Volume grew from zero to {eta_f}"
+            # Initial volume near zero (rest state).  The cube barotropic
+            # (FV3 duo) carries the full column delp = g*(H + eta), so the
+            # eta integral's round-off floor is ~eps * sum(H*area) (C8,
+            # H=4000 m: ~2e2 m^3) -- the bound is volume conservation to
+            # 1e-14 of the total water volume.
+            tot = float(jnp.sum(cube_state.H_bathy.data * area))
+            assert abs(eta_f) < 1e-14 * tot, f"Volume grew from zero to {eta_f}"
 
 
 # ==============================================================================

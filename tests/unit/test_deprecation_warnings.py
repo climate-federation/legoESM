@@ -45,7 +45,7 @@ class TestOceanDiscretizationAliases:
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.vertical import create_ocean_z_star
 
-        grid = create_cubed_sphere(6, gnomonic="ed")
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(3)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -59,7 +59,7 @@ class TestOceanDiscretizationAliases:
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.vertical import create_ocean_z_star
 
-        grid = create_cubed_sphere(6, gnomonic="ed")
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(3)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
