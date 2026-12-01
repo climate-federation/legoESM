@@ -113,6 +113,10 @@ class DuoBarotropicCore:
                 "on the six-face FV3 duo core; a single regional cube panel "
                 "(create_cubed_sphere_panel) has no duo barotropic and is "
                 "not supported by OceanModel")
+        if n < 6:
+            raise ValueError(
+                f"barotropic_duo: C{n} is too coarse for the FV3 duo core "
+                "(its 3-cell halos need n >= 6)")
         if getattr(grid, "gnomonic_form", None) != "ed":
             raise ValueError(
                 "barotropic_staggering='fv3_duo' runs the ocean barotropic on "
