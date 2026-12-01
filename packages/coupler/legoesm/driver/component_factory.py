@@ -1799,6 +1799,14 @@ def create_ocean_component(
                 f"{_gt!r}. Lat-lon and MPAS full ocean require their grid-specific "
                 f"models/configs — that wiring is not yet implemented here."
             )
+        if getattr(grid, "gnomonic_form", None) != "ed":
+            # validated HERE, before any model construction: the cube
+            # ocean's barotropic runs on the FV3 duo core (gnomonic_ed cells)
+            raise ValueError(
+                "full_3d (OceanConfig) cube ocean needs the FV3 gnomonic_ed "
+                "cube: build the grid with create_grid('cubed_sphere', n, "
+                "gnomonic='ed') (ModelComplexitySpec.ocean_grid_kwargs); got "
+                f"gnomonic_form={getattr(grid, 'gnomonic_form', None)!r}")
         if vertical_coord is None:
             raise ValueError(
                 "full OceanModel needs a vertical_coord (an ocean z-star "
@@ -1976,6 +1984,12 @@ class ModelComplexitySpec(NamedTuple):
     ocean_config: object  # create_ocean_component accepts: OceanComplexity rung | OceanConfig
     land_config: object  # create_land_component accepts: LandComplexity rung
     ice_config: object  # the resolved SeaIceConfig (pass to step_sea_ice)
+    #: kwargs the ocean's grid MUST be built with:
+    #: ``create_grid(grid_type, n, **ocean_grid_kwargs)``.  The full_3d cube
+    #: ocean's barotropic runs on the FV3 duo core, whose cells are FV3's
+    #: gnomonic_ed cube -> ``{"gnomonic": "ed"}``; empty for the simple
+    #: (grid-agnostic) ocean rungs.
+    ocean_grid_kwargs: dict = {}
 
 
 #: Grid families whose full-3-D ocean is wired through ``create_ocean_component``
@@ -2037,11 +2051,14 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
         # (forbidden by the never-A-grid / FV3-faithfulness directive).  The
         # ocean grid must be the gnomonic_ed cube (OceanModel refuses others).
         ocean_config = OceanConfig(barotropic_staggering="fv3_duo")
+        ocean_grid_kwargs = {"gnomonic": "ed"}
     else:
         ocean_config = rungs.ocean  # simple rung — grid-agnostic, factory resolves
+        ocean_grid_kwargs = {}
     return ModelComplexitySpec(
         atmosphere_model_type=atmosphere_model_type(rungs.atmosphere),
         ocean_config=ocean_config,
         land_config=rungs.land,
         ice_config=ice_complexity_config(rungs.ice),
+        ocean_grid_kwargs=ocean_grid_kwargs,
     )

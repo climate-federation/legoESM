@@ -1114,7 +1114,7 @@ def test_cube_model_hands_its_eos_to_the_physics(monkeypatch):
 
     monkeypatch.setattr(mod, "make_ocean_physics", spy)
     lin = LinearEOSConfig()
-    mod.OceanModel(create_cubed_sphere(8),
+    mod.OceanModel(create_cubed_sphere(8, gnomonic="ed"),
                    create_ocean_z_star(n_levels=4, H_max=400.0),
                    OceanConfig(eos="linear", eos_linear=lin,
                                physics=OceanPhysicsConfig(),

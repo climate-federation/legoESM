@@ -745,7 +745,7 @@ class TestCDGridOceanPE(unittest.TestCase):
 
         self.n = 6
         self.nlev = 5
-        self.grid = create_cubed_sphere(self.n)
+        self.grid = create_cubed_sphere(self.n, gnomonic="ed")
         self.cdgrid = create_cubed_sphere_cdgrid(self.grid)
         self.z_coord = create_ocean_z_star(self.nlev)
         self.config = OceanConfig(A_h=1e4, K_h=1e3, A_v=1e-3, K_v=1e-4)

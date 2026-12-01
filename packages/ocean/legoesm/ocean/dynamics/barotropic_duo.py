@@ -40,12 +40,12 @@ Mapping (codex + author design votes recorded in the introducing commit):
   the lift turns into D-grid divergence (largest at cube seams) is never
   removed from ``U`` and is re-lifted every step, so eta grew linearly at
   a seam (stommel_gyre_tracer C24: max|eta| 0.46 m at day 5 vs 0.018 m
-  replaced, 0.026 m on lat-lon 36x72).  KNOWN COST of the stateless replace
-  form: the lift/c2l round trip is applied once per OCEAN step (not per
-  unit time), a kinetic-energy loss of 0.09 % (solid body) / 0.6 %
-  (wavenumber-4) per step at C24 -- 2.8x / 3.8x SMALLER than the legacy
-  core's own cc<->D round trip (0.25 % / 2.3 %).  Removing it needs the
-  D winds carried in the ocean state (open item, not done here).
+  replaced, 0.026 m on lat-lon 36x72).  The D winds are carried in the
+  state (``OceanState.baro_ud/_vd``) and only the depth-mean change since
+  the last barotropic step is lifted onto them, so the lift/c2l round trip
+  (a 0.09 % / 0.6 % KE loss per step at C24 for solid-body / wavenumber-4
+  flow when the whole field was re-lifted every step) is no longer applied
+  each step.
 * NO FIXER, NO CLAMP: eta is ``delp/g - H`` exactly.  A wet column must
   stay above ``min_water_column_m`` (the depth-mean uses the floored layer
   thicknesses; a non-positive column would divide by zero in ``d_sw``);
@@ -58,10 +58,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.field import Field
 from legoesm.core.precision import cast
 from legoesm.ocean.vertical import compute_layer_thickness
 
-__all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo"]
+__all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo",
+           "seed_barotropic_dwinds"]
 
 
 def _unit_xyz(lon, lat):
@@ -98,6 +100,14 @@ class DuoBarotropicCore:
             stack_held_suarez_metrics)
         from legoesm.grids.factory import create_fv3_duo_grid
 
+        n = int(np.asarray(grid.lat).shape[-1])
+        if np.asarray(grid.lat).shape != (6, n, n):
+            raise ValueError(
+                f"barotropic_duo: grid.lat {np.shape(grid.lat)} is not a "
+                "six-face (6, n, n) cube.  The cube ocean's barotropic runs "
+                "on the six-face FV3 duo core; a single regional cube panel "
+                "(create_cubed_sphere_panel) has no duo barotropic and is "
+                "not supported by OceanModel")
         if getattr(grid, "gnomonic_form", None) != "ed":
             raise ValueError(
                 "barotropic_staggering='fv3_duo' runs the ocean barotropic on "
@@ -105,10 +115,6 @@ class DuoBarotropicCore:
                 "build the ocean grid with create_cubed_sphere(n, "
                 "gnomonic='ed') (or create_fv3_native_cubed_sphere(n)); got "
                 f"gnomonic_form={getattr(grid, 'gnomonic_form', None)!r}")
-        n = int(np.asarray(grid.lat).shape[-1])
-        if np.asarray(grid.lat).shape != (6, n, n):
-            raise ValueError(f"barotropic_duo: grid.lat {np.shape(grid.lat)} "
-                             f"is not a six-face (6, n, n) cube")
         radius = float(grid.radius)
         omega = _grid_omega(grid)
         bundle = create_fv3_duo_grid(n, radius=radius, omega=omega)
@@ -275,6 +281,52 @@ class DuoBarotropicCore:
         return self.window(ua[..., 0]), self.window(va[..., 0])
 
 
+def _depth_mean(state, grid, z_coord, config, core):
+    """Depth-mean velocity of ``state`` in the ocean's grid-aligned basis
+    ``(U, V)`` and as geographic duo-layout ``(ue, vn)``, plus the grid
+    angle ``(ca, sa)`` and the wet mask."""
+    f64 = jnp.float64
+    H = jnp.asarray(state.H_bathy.data, f64)
+    wet = jnp.asarray(state.land_mask.data, f64)
+    u = jnp.asarray(state.u.data, f64)
+    v = jnp.asarray(state.v.data, f64)
+    eta = jnp.asarray(state.eta.data, f64) * wet
+    min_col = jnp.asarray(config.min_water_column_m, f64)
+    h_k = compute_layer_thickness(
+        eta, H, z_coord, min_water_column_m=config.min_water_column_m)
+    tri = jnp.sum(jnp.stack([h_k, u * h_k, v * h_k], axis=-1), axis=-2)
+    H_tot = jnp.maximum(tri[..., 0], min_col)
+    U = tri[..., 1] / H_tot * wet
+    V = tri[..., 2] / H_tot * wet
+    # grid-aligned -> geographic (the ocean's own pad_halo_vector rotation)
+    ca = jnp.asarray(grid.cos_angle, f64)
+    sa = jnp.asarray(grid.sin_angle, f64)
+    ue = core.lego_to_duo(ca * U - sa * V)
+    vn = core.lego_to_duo(sa * U + ca * V)
+    return U, V, ue, vn, ca, sa, wet
+
+
+def _dwind_masks(core, wet):
+    """No-slip D-edge masks (duo layout) of the wet mask."""
+    bnd = core.boundary(core.lego_to_duo(wet), jnp.zeros_like(wet))
+    return bnd.dmask_u, bnd.dmask_v
+
+
+def seed_barotropic_dwinds(state, grid, z_coord, config, core):
+    """Cold-start the carried duo D winds (``OceanState.baro_ud/_vd``):
+    the full depth mean lifted by FV3's ``update_dwinds_phys``.  A state
+    that already carries them is returned unchanged.  Call before a
+    ``lax.scan`` over ``OceanModel.step`` (the step turns a ``None`` slot
+    into arrays, which a scan carry cannot do)."""
+    if state.baro_ud is not None:
+        return state
+    _, _, ue, vn, _, _, wet = _depth_mean(state, grid, z_coord, config, core)
+    mu, mv = _dwind_masks(core, wet)
+    ud, vd = core.lift(ue, vn)
+    return state._replace(baro_ud=Field(data=ud * mu, name="baro_ud"),
+                          baro_vd=Field(data=vd * mv, name="baro_vd"))
+
+
 def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
                                config, core: DuoBarotropicCore):
     """One ocean step's barotropic mode: ``n_substeps`` FV3 duo acoustic
@@ -282,8 +334,14 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     the duo ``n_split`` IS the ocean's barotropic substep count).
 
     ``state`` already carries the slow (baroclinic) momentum/tracer update.
-    Returns ``state`` with ``eta`` (= duo ``delp/g - H``) and the 3-D
-    velocity's depth mean replaced by the duo's (baroclinic shear kept).
+    The duo D winds are PROGNOSTIC (``state.baro_ud/_vd``): the depth-mean
+    change since the last barotropic step, ``U - c2l(D_prev)`` (slow
+    tendency, fixers, ...), is lifted onto ``D_prev`` with FV3's
+    ``update_dwinds_phys`` (the physics-increment path), so a zero change
+    leaves ``D`` untouched (no A->D->A round trip per step).  ``None`` =
+    cold start (full lift).  Returns ``state`` with ``eta`` (= duo
+    ``delp/g - H``), the 3-D velocity's depth mean set to ``c2l(D1)``
+    (baroclinic shear kept) and ``D1`` carried.
     """
     from legoesm.core.fv3_duo_stepper import (
         advance_duo_outer_step, full_acoustic_step_sixface)
@@ -291,25 +349,11 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     f64 = jnp.float64
     g = jnp.asarray(config.g, f64)
     H = jnp.asarray(state.H_bathy.data, f64)
-    wet = jnp.asarray(state.land_mask.data, f64)
     u = jnp.asarray(state.u.data, f64)
     v = jnp.asarray(state.v.data, f64)
-    eta = jnp.asarray(state.eta.data, f64) * wet
     min_col = jnp.asarray(config.min_water_column_m, f64)
-
-    # depth-mean velocity (ocean grid-aligned basis), as every barotropic arm
-    h_k = compute_layer_thickness(
-        eta, H, z_coord, min_water_column_m=config.min_water_column_m)
-    tri = jnp.sum(jnp.stack([h_k, u * h_k, v * h_k], axis=-1), axis=-2)
-    H_tot = jnp.maximum(tri[..., 0], min_col)
-    U = tri[..., 1] / H_tot * wet
-    V = tri[..., 2] / H_tot * wet
-
-    # grid-aligned -> geographic (the ocean's own pad_halo_vector rotation)
-    ca = jnp.asarray(grid.cos_angle, f64)
-    sa = jnp.asarray(grid.sin_angle, f64)
-    ue = core.lego_to_duo(ca * U - sa * V)
-    vn = core.lego_to_duo(sa * U + ca * V)
+    U, V, ue, vn, ca, sa, wet = _depth_mean(state, grid, z_coord, config, core)
+    eta = jnp.asarray(state.eta.data, f64) * wet
 
     # column depth (land: positive dummy at eta = 0) and bottom geopotential
     h_land = jnp.maximum(H, min_col)
@@ -318,7 +362,14 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     wet6 = core.lego_to_duo(wet)
     bnd = core.boundary(wet6, core.lego_to_duo(hs))
 
-    u0, v0 = core.lift(ue, vn)
+    if state.baro_ud is None:                       # cold start: full lift
+        u0, v0 = core.lift(ue, vn)
+    else:                                           # increment onto D_prev
+        up = jnp.asarray(state.baro_ud.data, f64)
+        vp = jnp.asarray(state.baro_vd.data, f64)
+        ue_p, vn_p = core.to_geo(up, vp)
+        du, dv = core.lift(ue - ue_p, vn - vn_p)
+        u0, v0 = up + du, vp + dv
     u0 = u0 * bnd.dmask_u
     v0 = v0 * bnd.dmask_v
     delp0 = core.pad(g * core.lego_to_duo(h_col))
@@ -330,9 +381,7 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
         beta=core.beta, boundary=bnd, fori=True)
 
     ue1, vn1 = core.to_geo(out["u"], out["v"])
-    # REPLACE the depth mean by the duo's (see module docstring): the
-    # increment c2l(D1) - c2l(D0) would leave any part of U the lift
-    # turns into D-grid divergence in U, to be re-lifted every step
+    # the depth mean becomes the duo's c2l(D1)
     due = core.duo_to_lego(ue1 - ue)
     dvn = core.duo_to_lego(vn1 - vn)
     dU = (ca * due + sa * dvn) * wet
@@ -349,4 +398,6 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
         eta=state.eta.replace(data=cast(eta_new, _M, "storage")),
         u=state.u.replace(data=cast(u_new, _M, "storage")),
         v=state.v.replace(data=cast(v_new, _M, "storage")),
+        baro_ud=Field(data=cast(out["u"], _M, "storage"), name="baro_ud"),
+        baro_vd=Field(data=cast(out["v"], _M, "storage"), name="baro_vd"),
     )

@@ -31,7 +31,7 @@ _SKIP_NO_X64 = pytest.mark.skipif(
 @pytest.fixture
 def cube_grid():
     from legoesm.grids.cubed_sphere import create_cubed_sphere
-    return create_cubed_sphere(8)
+    return create_cubed_sphere(8, gnomonic="ed")
 
 
 @pytest.fixture

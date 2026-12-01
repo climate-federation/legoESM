@@ -34,7 +34,7 @@ from legoesm.core.precision import (  # noqa: E402
 )
 from legoesm.grids.cubed_sphere import create_cubed_sphere  # noqa: E402
 from legoesm.ocean.dynamics.barotropic_duo import (  # noqa: E402
-    DuoBarotropicCore, barotropic_substeps_fv3duo,
+    DuoBarotropicCore, barotropic_substeps_fv3duo, seed_barotropic_dwinds,
 )
 from legoesm.ocean.dynamics.ocean_model import OceanModel  # noqa: E402
 from legoesm.ocean.init import rest_state_ocean  # noqa: E402
@@ -382,3 +382,76 @@ def test_open_face_fluxes_never_read_dry_cells(setup):
         assert np.array_equal(ax, bx) and np.array_equal(ay, by)
     a0, b0 = fluxes(4000.0, False), fluxes(1500.0, False)
     assert any(not np.array_equal(x[0], y[0]) for x, y in zip(a0, b0))
+
+
+def _wn4_state(grid, z):
+    """A smooth wavenumber-4 depth-mean flow (ocean grid-aligned basis), no
+    land, flat free surface."""
+    st = rest_state_ocean(grid, z, land_lat_threshold=90.0)
+    lat, lon = np.asarray(grid.lat), np.asarray(grid.lon)
+    ue = 0.5 * np.cos(lat) * np.sin(lat) * np.cos(4.0 * lon)
+    vn = 0.5 * np.cos(lat) * np.sin(2.0 * lon)
+    ca, sa = np.asarray(grid.cos_angle), np.asarray(grid.sin_angle)
+    nz = st.u.data.shape[-1]
+    u = np.repeat((ca * ue + sa * vn)[..., None], nz, -1)
+    v = np.repeat((-sa * ue + ca * vn)[..., None], nz, -1)
+    return st._replace(u=st.u.replace(data=jnp.asarray(u)),
+                       v=st.v.replace(data=jnp.asarray(v)))
+
+
+def _ke(st, grid):
+    return float(jnp.sum((st.u.data[..., 0] ** 2 + st.v.data[..., 0] ** 2)
+                         * grid.area))
+
+
+def test_carried_dwinds_remove_the_per_step_round_trip(setup):
+    """With the D winds carried (OceanState.baro_ud/_vd), a barotropic call
+    with a vanishing time step leaves the depth mean unchanged: no A->D->A
+    round trip per step.  The retired stateless form re-lifted the whole
+    field every call and lost 2.4 % of this wavenumber-4 KE per call at C12
+    (test_lift_and_reconstruction_round_trip); here 5 calls lose < 1e-9."""
+    grid, z, _ = setup
+    # FV3's del-6 divergence damping acts once per ACOUSTIC SUBSTEP (not per
+    # unit time), so it is switched off here to isolate the coupling
+    cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
+    core = DuoBarotropicCore(grid, cfg)
+    st = _wn4_state(grid, z)
+    st = seed_barotropic_dwinds(st, grid, z, cfg, core)
+    f = jax.jit(lambda s: barotropic_substeps_fv3duo(
+        s, 1.0e-6, 1, grid, z, cfg, core))
+    st = f(st)                       # first call: depth mean -> c2l(D)
+    ke0 = _ke(st, grid)
+    for _ in range(5):
+        st = f(st)
+    assert abs(_ke(st, grid) / ke0 - 1.0) < 1e-9
+
+
+def test_scan_matches_python_loop_and_restart_continues(setup, tmp_path):
+    """The carried slots: (i) a lax.scan over OceanModel.step (after
+    seed_carries) equals the Python loop; (ii) a run interrupted after 2
+    steps, written with save_run_restart and resumed with load_run_restart
+    into a cold (slot-less) template, continues bit-identically."""
+    from legoesm.ocean.restart import load_run_restart, save_run_restart
+    grid, z, _ = setup
+    st0 = _wn4_state(grid, z)
+    m = OceanModel(grid, z, _CFG)
+    seeded = m.seed_carries(st0)
+    assert seeded.baro_ud is not None and m.seed_carries(seeded) is seeded
+
+    loop = seeded
+    for _ in range(3):
+        loop = m.step(loop, 600.0)
+    scanned, _ = jax.lax.scan(lambda s, _: (m.step(s, 600.0), None),
+                              seeded, None, length=3)
+    for a, b in zip(jax.tree.leaves(loop), jax.tree.leaves(scanned)):
+        np.testing.assert_allclose(np.asarray(b), np.asarray(a),
+                                   rtol=1e-12, atol=1e-15)
+
+    s2 = m.step(m.step(seeded, 600.0), 600.0)
+    path = save_run_restart(tmp_path / "r.npz", s2, step=2, time_days=0.0,
+                            grid_type="cubed_sphere")
+    resumed, _, _ = load_run_restart(path, st0, grid_type="cubed_sphere")
+    assert resumed.baro_ud is not None
+    a, b = m.step(s2, 600.0), m.step(resumed, 600.0)
+    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b)):
+        assert np.array_equal(np.asarray(x), np.asarray(y))

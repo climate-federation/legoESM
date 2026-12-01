@@ -289,6 +289,9 @@ _SLOT_POLICY: dict[str, str] = {
     "T_flux_div_prev": _SLOT_PROGNOSTIC, "S_flux_div_prev": _SLOT_PROGNOSTIC,
     # Prognostic eddy / turbulent kinetic energy + their histories.
     "eke": _SLOT_PROGNOSTIC, "tke": _SLOT_PROGNOSTIC,
+    # cube ocean: the FV3 duo barotropic D winds (OceanState.baro_ud/_vd),
+    # carried step to step; a dropped carry would cold-start (re-lift).
+    "baro_ud": _SLOT_PROGNOSTIC, "baro_vd": _SLOT_PROGNOSTIC,
     "tke_avm": _SLOT_PROGNOSTIC, "tke_avt": _SLOT_PROGNOSTIC,
     "tke_dissl": _SLOT_PROGNOSTIC, "tke_avm_surface": _SLOT_PROGNOSTIC,
     "dtke": _SLOT_PROGNOSTIC, "eke_diss": _SLOT_PROGNOSTIC,

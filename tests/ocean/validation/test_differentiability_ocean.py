@@ -28,7 +28,7 @@ DISCRETIZATIONS = ["cdgrid"]
 @pytest.fixture(scope="module")
 def ocean_setup():
     """Create grid, z_coord, state, and config once per module."""
-    grid = create_cubed_sphere(N)
+    grid = create_cubed_sphere(N, gnomonic="ed")
     z_coord = create_ocean_z_star(n_levels=5, H_max=5500.0)
     state = rest_state_ocean(grid, z_coord)
     # Add small velocity perturbation so tendencies are non-trivial
@@ -62,7 +62,7 @@ def test_differentiability(disc_name, ocean_setup):
 
 if __name__ == "__main__":
     # Script-style execution for standalone use
-    grid = create_cubed_sphere(N)
+    grid = create_cubed_sphere(N, gnomonic="ed")
     z_coord = create_ocean_z_star(n_levels=5, H_max=5500.0)
     state = rest_state_ocean(grid, z_coord)
     u_pert = 0.01 * jnp.sin(grid.lon[..., jnp.newaxis] * 3)
