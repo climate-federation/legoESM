@@ -276,6 +276,11 @@ REACH_MAX_FUNCTIONS = 400
 REACH_MAX_DEPTH = 4
 
 
+#: only the project's own code is walked and fingerprinted (a third-party
+#: helper's defaults/constants change with its version, not with a scheme)
+_OWN_CODE = ("legoesm", "scripts", "tests")
+
+
 def reachable_functions(fn, owner=None) -> list:
     """Functions reachable from ``fn``: its ``__wrapped__`` layers, closure
     values, referenced module globals, and ``self.<name>`` methods looked up
@@ -286,7 +291,11 @@ def reachable_functions(fn, owner=None) -> list:
     while frontier and len(out) < REACH_MAX_FUNCTIONS:
         f, d = frontier.pop()
         f = getattr(f, "__func__", f)            # bound method -> function
-        if not inspect.isfunction(f) or id(f) in seen:
+        if isinstance(f, functools.partial):
+            frontier.append((f.func, d))
+            continue
+        if not inspect.isfunction(f) or id(f) in seen or \
+                not (f.__module__ or "").startswith(_OWN_CODE):
             continue
         seen.add(id(f))
         out.append(f)
@@ -299,7 +308,14 @@ def reachable_functions(fn, owner=None) -> list:
             cv = None
         if cv is not None:
             nxt += [v for v in cv.nonlocals.values() if callable(v)]
-            nxt += [v for v in cv.globals.values() if inspect.isfunction(v)]
+            nxt += [v for v in cv.globals.values()
+                    if inspect.isfunction(v) or isinstance(v, functools.partial)]
+            # module-qualified helpers (``mod.helper(...)``)
+            for mod in (v for v in cv.globals.values() if inspect.ismodule(v)):
+                for name in f.__code__.co_names:
+                    attr = getattr(mod, name, None)
+                    if inspect.isfunction(attr):
+                        nxt.append(attr)
         if owner is not None:
             for name in f.__code__.co_names:
                 attr = getattr(owner, name, None)
@@ -309,8 +325,47 @@ def reachable_functions(fn, owner=None) -> list:
     return out
 
 
+def _code_constants(code) -> list:
+    """Literal constants of a code object and its nested code (docstrings
+    excluded): the hard-coded scheme selectors (``remap_order=5``)."""
+    out = []
+    for c in code.co_consts:
+        if hasattr(c, "co_consts"):
+            out.append(("code", c.co_name, _code_constants(c)))
+        elif isinstance(c, (bool, int, float, complex, str, bytes,
+                            type(None))):
+            out.append(repr(c))
+        elif isinstance(c, (tuple, frozenset)):
+            out.append(repr(c))
+    return out
+
+
+def callsite_fixers(fns) -> list[str]:
+    """Fixer-like keyword arguments passed as a truthy LITERAL at a call
+    site inside any of ``fns`` (``advance(s, dt, fix_mass=True)``)."""
+    import ast
+    import textwrap
+    out = []
+    for f in fns:
+        try:
+            tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
+        except (OSError, TypeError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg and _FIXER_FIELD.search(kw.arg) and \
+                            isinstance(kw.value, ast.Constant) and \
+                            kw.value.value not in (False, 0, None):
+                        out.append(f"{f.__qualname__}: call passes "
+                                   f"{kw.arg}={kw.value.value!r}")
+    return out
+
+
 def _defaults_fingerprint(fns) -> list:
-    """(qualname, defaults) of each function, for the variant digest."""
+    """(qualname, defaults, literal constants) of each function, for the
+    variant digest: a scheme selector in a default OR hard-coded in a
+    delegate body changes the digest."""
     out = []
     for f in fns:
         try:
@@ -325,8 +380,11 @@ def _defaults_fingerprint(fns) -> list:
                 d[k] = _canonical(p.default)
             except ValueError:
                 d[k] = ("unfingerprintable", type(p.default).__qualname__)
-        out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items())))
-    return sorted(out)
+        doc = f.__doc__
+        consts = [c for c in _code_constants(f.__code__) if c != repr(doc)]
+        out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items()),
+                    consts))
+    return sorted(out, key=repr)
 
 
 def _wrapper_chain(fn) -> list:
@@ -454,6 +512,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         reach += reachable_functions(calls.core)
     for f in reach:
         on += [f"step default {k}" for k in active_fixers(f)]
+    on += callsite_fixers(reach)
     if model is None and (calls is None
                           or getattr(calls, "target", None) != solver):
         if on:

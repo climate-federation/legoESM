@@ -57,11 +57,21 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     config must show no conservation fixer switched on. The scan covers
     NamedTuples, dataclasses, dicts, namespaces, plain objects, NumPy
     bool/int switches and function default arguments.
-  - The variant ends with `cfg=<digest>`, a digest of a field-complete
-    canonical serialization of the stepped config, of the code that
-    defines the step, and of the default arguments of every delegate the
-    step can reach (`self.<method>`, module helpers, closures, the counted
-    function core). The same reachable delegates are scanned for fixers. Fields hidden from `repr` are included,
+  - The variant ends with `cfg=<digest>`. It digests a field-complete
+    canonical serialization of the stepped config, the code that defines
+    the step, and the default arguments and literal constants of the
+    project's own delegates the step can reach.
+    - The delegates are found through `self.<method>`, module helpers
+      (plain or module-qualified), closures, `functools.partial` and the
+      counted function core.
+    - The walk is bounded (depth 4, at most 400 functions), so it is a
+      bounded candidate set, not a proof of completeness.
+    - A changed hard-coded literal in a delegate body therefore changes
+      the variant. Its legacy allowance must then be re-frozen through a
+      reviewed gate edit.
+  - The same delegates are scanned for fixer switches in defaults,
+    closures and globals. A fixer keyword passed as a truthy literal at a
+    call site inside them also fails the probe. Fields hidden from `repr` are included,
     and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
@@ -250,8 +260,15 @@ revision's, never the candidate's, so a PR cannot weaken that rule for itself.
   compiled loop counts once, and a discarded result is invisible to the
   shim. The frozen sample times and the drift floor are a guard, not a
   loop-level proof.
-- The factory-product test covers the built-in driver rows only. Plugin or
-  override factories are not exercised.
+- The factory-product test covers the built-in driver rows. For the public
+  `create_dycore` names, it checks only that no registry override shadows a
+  built-in name and that each name resolves to a plain class. Plugin
+  factories are not exercised.
+- RESIDUAL: the matrix shim records only the FV3 hydrostatic switch as a
+  variant. A changed scheme inside an unchanged class is caught by tier 1's
+  config/code digest, but not by tier 2's frozen identity. Closing this
+  needs the effective scheme recorded at matrix step entry, and reviewed
+  per-case identities from a full run.
 - The FV3 duo NH arm has no matrix coverage (it is SKIPped).
 - Ocean cores have no tier-2 matrix. The ocean matrix is not gated.
 - The spectral-ocean probe is an aquaplanet with the same SSH bump and

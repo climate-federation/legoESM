@@ -77,6 +77,28 @@ def test_every_public_factory_solver_is_registered():
         assert e is not None and e.status in (GATED, "EXEMPT"), (name, key)
 
 
+def test_public_factory_routes_are_plain_classes():
+    """``create_dycore(name)`` builds ``factory(*args)``: for every advertised
+    built-in name the factory is the registered CLASS itself (no routing
+    function that could return another solver), and no registry/plugin
+    override shadows a built-in name."""
+    import inspect as _inspect
+
+    from legoesm.atmosphere import dynamics
+    from legoesm.registry import DYCORE_REGISTRY, UnknownRegistryEntryError
+    for name in dynamics.AVAILABLE_SOLVERS:
+        try:
+            DYCORE_REGISTRY.get(name)
+        except UnknownRegistryEntryError:
+            pass
+        else:
+            raise AssertionError(f"{name}: a registry override shadows the "
+                                 f"built-in solver")
+        cls = dynamics.get_solver_class(name)
+        assert _inspect.isclass(cls), (name, cls)
+        assert "__new__" not in vars(cls), (name, "custom __new__ can re-route")
+
+
 def test_create_dycore_refuses_every_retired_solver():
     import pytest
     from legoesm.atmosphere.dynamics import AVAILABLE_SOLVERS

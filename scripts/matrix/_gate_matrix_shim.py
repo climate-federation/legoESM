@@ -49,6 +49,7 @@ CLASS_OBJECTS: dict = {}
 
 
 def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
+    # ``always_record`` is kept for callers: every entry is now recorded
     """Wrap ``step`` of every class key (and the function cores); returns
     the keys instrumented.  A key that cannot be resolved is an error,
     except for ``missing_ok`` keys (deleted RETIRED solvers)."""
@@ -95,9 +96,7 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
 
             @functools.wraps(orig_step)
             def step_wrapper(self, *a, _k=key, _s=orig_step,
-                             _always=key in always_record,
-                             _impl=impl_owner,
-                             always_record=frozenset(always_record), **kw):
+                             _impl=impl_owner, **kw):
                 # a core is recorded when it is the receiver's own class;
                 # an ALWAYS-recorded (retired) implementation is recorded on
                 # every entry, e.g. reached through super() from a subclass;

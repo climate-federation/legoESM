@@ -681,11 +681,11 @@ def test_counted_core_defaults_enter_the_variant():
 
         def core(s, dt, order=order):
             return s * 2.0
-        core.__module__, core.__qualname__ = "fake_cores2", "core"
+        core.__module__, core.__qualname__ = "tests.fake_cores2", "core"
         mod.core = core
         with count_calls(mod, "core") as calls:
             return integrate("toy", step_fn=lambda s, dt: mod.core(s, dt),
-                             solver="fake_cores2.core", calls=calls,
+                             solver="tests.fake_cores2.core", calls=calls,
                              config={"k": 1}, variant="",
                              state=jnp.ones(3, jnp.float64),
                              evolving=lambda s: (s,),
@@ -723,3 +723,46 @@ def test_fixer_and_scheme_defaults_in_self_delegates():
                 return _Toy.step(self, s, dt)
         return Delegating
     assert run(make(1)).variant != run(make(2)).variant
+
+
+def test_callsite_fixer_keyword_is_rejected():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def advance(s, dt, fix_mass=False):
+        return s * 2.0
+
+    class PassesFixer(_Toy):
+        def step(self, s, dt):
+            return advance(s, dt, fix_mass=True)
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        integrate("toy", model=PassesFixer([2.0, 2.0]), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+
+def test_hardcoded_selector_in_a_delegate_changes_the_variant():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def make(order_src):
+        ns = {"_Toy": _Toy}
+        exec("class Core(_Toy):\n"
+             "    def step(self, s, dt):\n"
+             "        return self._remap(s, dt)\n"
+             "    def _remap(self, s, dt):\n"
+             f"        order = {order_src}\n"
+             "        return _Toy.step(self, s, dt)\n", ns)
+        ns["Core"].__module__ = "tests.dycore_gate.fake"
+        ns["Core"].step.__module__ = "tests.dycore_gate.fake"
+        ns["Core"]._remap.__module__ = "tests.dycore_gate.fake"
+        return ns["Core"]
+
+    def run(cls):
+        return integrate("toy", model=cls([2.0, 2.0]), variant="T21",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+    assert run(make("3")).variant != run(make("5")).variant
