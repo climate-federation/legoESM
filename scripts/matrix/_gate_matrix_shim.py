@@ -4,9 +4,10 @@
 
 The matrix records no solver identity, so this shim wraps the ``step`` of
 every registry class (``tests/dycore_gate/registry.py``) and the FV3 duo SW
-stepper function before the matrix runs.  Every class with a callable ``step`` under the atmosphere and ocean
-dynamics packages is wrapped too, so an unregistered core is recorded.  Each
-``summary.json`` record then carries ``solvers`` (the sorted
+stepper function before the matrix runs.  Every class with a callable
+``step`` under the atmosphere and ocean dynamics packages is wrapped too,
+so an unregistered core is recorded.  Each ``summary.json`` record then
+carries ``solvers`` (the sorted
 ``"module.Class|variant"`` of every core stepped since the previous record;
 variant = the FV3 duo ``hydrostatic`` switch, else empty) and
 ``solver_steps`` (the step-call count per identity).  ``scripts/matrix/dycore_gate.py``
