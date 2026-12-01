@@ -1236,3 +1236,70 @@ def test_round23_planted():
     options.DEFAULT_CONFIG = _HotConfig()            # fixer ON
     with pytest.raises(RuntimeError, match="DEFAULT_CONFIG with fixers ON"):
         run()
+
+
+def test_round24_planted():
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix import conservation_probes as cp
+
+    def remap(s, dt, config=None):
+        return s * 2.0
+
+    def model_run(model):
+        return cp.integrate("toy", model=model, variant="T21",
+                            state=jnp.ones(3, jnp.float64),
+                            evolving=lambda s: (s,),
+                            diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                            dt=1.0)
+
+    # 1 shared dict / SimpleNamespace configs by module reference
+    for make in (dict, types.SimpleNamespace):
+        options = types.ModuleType("tests.dycore_gate.fake_opts3")
+        options.DEFAULT_CONFIG = make(order=3)
+
+        class Shared(_Toy):
+            def step(self, s, dt):
+                return remap(s, dt, config=options.DEFAULT_CONFIG)
+        v3 = model_run(Shared([2.0, 2.0])).variant
+        options.DEFAULT_CONFIG = make(order=5)
+        assert model_run(Shared([2.0, 2.0])).variant != v3, make
+        options.DEFAULT_CONFIG = make(fix_mass=True)
+        with pytest.raises(RuntimeError, match="fixers ON"):
+            model_run(Shared([2.0, 2.0]))
+
+    # 2 the captured adapter is the receiver of what it reaches
+    def advance(s, dt, fix_mass=False):
+        return s * 2.0
+
+    class Adapter:
+        def step(self, s, dt):
+            return self._advance(s, dt)
+
+        def _advance(self, s, dt):
+            return advance(s, dt, fix_mass=True)
+    for n in ("step", "_advance"):
+        getattr(Adapter, n).__module__ = "tests.dycore_gate.fake_adapter2"
+    duo = Adapter()
+
+    def step_fn(s, dt):
+        return duo.step(s, dt)
+    with pytest.raises(RuntimeError, match="call passes fix_mass=True"):
+        cp.integrate("toy", step_fn=step_fn, solver="tests.x.Y",
+                     config={"k": 1}, variant="",
+                     state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                     diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+    # 3 a constructor-cached scheme selector read by the step
+    def cached(order):
+        class Cached(_Toy):
+            def __init__(self, schedule):
+                super().__init__(schedule)
+                self.remap_order = order
+
+            def step(self, s, dt):
+                return s * (2.0 + 0 * self.remap_order)
+        return Cached([2.0, 2.0])
+    assert model_run(cached(3)).variant != model_run(cached(5)).variant

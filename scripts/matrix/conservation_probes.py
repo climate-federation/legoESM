@@ -298,42 +298,51 @@ def _self_attr(owner, name):
     return attr
 
 
-def reachable_functions(fn, owner=None) -> list:
+def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     """Functions reachable from ``fn``: its ``__wrapped__`` layers, closure
     values, referenced module globals, and ``self.<name>`` methods looked up
-    on ``owner`` (the model's class) -- the delegates a step can run
-    (``self._advance``, module helpers), to a bounded depth."""
+    on the receiver -- the model for its own methods, the captured object
+    for a method reached through it (``duo.step`` -> ``self._advance``) --
+    to a bounded depth.  ``owners`` (optional) receives ``id(f) -> receiver``
+    for every reached method."""
     out, seen = [], set()
-    frontier = [(f, 0) for f in _wrapper_chain(fn)]
+    frontier = [(f, 0, owner) for f in _wrapper_chain(fn)]
     while frontier and len(out) < REACH_MAX_FUNCTIONS:
-        f, d = frontier.pop()
+        f, d, own = frontier.pop()
+        bound_self = getattr(f, "__self__", None)
+        if inspect.ismethod(f) and not inspect.isclass(bound_self):
+            own = bound_self                     # bound method: its receiver
         f = getattr(f, "__func__", f)            # bound method -> function
         if not inspect.isfunction(f) and not isinstance(f, functools.partial) \
                 and getattr(f, "__wrapped__", None) is not None:
-            frontier.append((f.__wrapped__, d))  # jax.jit & co. wrappers
+            frontier.append((f.__wrapped__, d, own))  # jax.jit & co.
             continue
         if isinstance(f, functools.partial):
             if id(f) not in seen:
                 seen.add(id(f))
                 out.append(f)           # its bound arguments are scanned
-                frontier.append((f.func, d))
+                frontier.append((f.func, d, own))
             continue
         if not inspect.isfunction(f) or id(f) in seen or \
                 not (f.__module__ or "").startswith(_OWN_CODE):
             continue
         seen.add(id(f))
         out.append(f)
+        if owners is not None and own is not None:
+            owners[id(f)] = own
         if d >= REACH_MAX_DEPTH:
             continue
-        nxt = list(_wrapper_chain(getattr(f, "__wrapped__", None)) or [])
+        nxt = [(g, own) for g in
+               (_wrapper_chain(getattr(f, "__wrapped__", None)) or [])]
         try:
             cv = inspect.getclosurevars(f)
         except (TypeError, ValueError):
             cv = None
         if cv is not None:
-            nxt += [v for v in cv.nonlocals.values() if callable(v)]
+            nxt += [(v, None) for v in cv.nonlocals.values() if callable(v)]
             # methods of captured OBJECTS the function calls (a probe
-            # trampoline ``lambda: duo.step(...)`` captures ``duo``)
+            # trampoline ``lambda: duo.step(...)`` captures ``duo``); the
+            # object is the receiver of what they reach in turn
             for obj in cv.nonlocals.values():
                 if inspect.isfunction(obj) or inspect.ismodule(obj) or \
                         inspect.isclass(obj) or callable(obj) or \
@@ -345,8 +354,8 @@ def reachable_functions(fn, owner=None) -> list:
                     if inspect.isfunction(attr) or inspect.ismethod(attr) or \
                             isinstance(attr, functools.partial) or \
                             getattr(attr, "__wrapped__", None) is not None:
-                        nxt.append(attr)
-            nxt += [v for v in cv.globals.values()
+                        nxt.append((attr, obj))
+            nxt += [(v, None) for v in cv.globals.values()
                     if inspect.isfunction(v) or isinstance(v, functools.partial)
                     or getattr(v, "__wrapped__", None) is not None]
             # module-qualified helpers (``mod.helper(...)``)
@@ -358,15 +367,15 @@ def reachable_functions(fn, owner=None) -> list:
                     if inspect.isfunction(attr) or \
                             isinstance(attr, functools.partial) or \
                             getattr(attr, "__wrapped__", None) is not None:
-                        nxt.append(attr)
-        if owner is not None:
+                        nxt.append((attr, None))
+        if own is not None:
             for name in f.__code__.co_names:
-                attr = _self_attr(owner, name)
+                attr = _self_attr(own, name)
                 if inspect.isfunction(attr) or inspect.ismethod(attr) or \
                         isinstance(attr, functools.partial) or \
                         getattr(attr, "__wrapped__", None) is not None:
-                    nxt.append(attr)
-        frontier += [(g, d + 1) for g in nxt]
+                    nxt.append((attr, own))
+        frontier += [(g, d + 1, o) for g, o in nxt]
     return out
 
 
@@ -490,15 +499,19 @@ def _scalar_defaults(f) -> dict:
 
 
 def callsite_fixers(fns, owner=None, field=None, nonzero=False,
-                    built_configs: list | None = None) -> list[str]:
+                    built_configs: list | None = None,
+                    owners: dict | None = None) -> list[str]:
     """Fixer-like keyword arguments passed as a truthy LITERAL at a call
     site inside any of ``fns`` (``advance(s, dt, fix_mass=True)``)."""
     import ast
     import textwrap
     out = []
+    default_owner = owner
     for f in fns:
         if isinstance(f, functools.partial):
             continue
+        # the receiver this method was reached through (a captured adapter)
+        owner = (owners or {}).get(id(f), default_owner)
         try:
             tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
         except (OSError, TypeError, SyntaxError):
@@ -588,9 +601,13 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False,
                         if not okv or (isinstance(obj, tuple)
                                        and obj[:1] == ("self",)):
                             continue        # self.config: the scanned one
-                        if callable(obj) or inspect.ismodule(obj) or \
-                                not (type(obj).__module__ or "").startswith(
-                                    _OWN_CODE):
+                        if callable(obj) or inspect.ismodule(obj) or not (
+                                (type(obj).__module__ or "").startswith(
+                                    _OWN_CODE)
+                                or isinstance(obj, (dict, SimpleNamespace))
+                                or hasattr(obj, "_asdict")
+                                or (dataclasses.is_dataclass(obj)
+                                    and not isinstance(obj, type))):
                             continue
                         try:
                             hot = active_fixers(obj)
@@ -838,9 +855,10 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     on = active_fixers(step_config, strict=True)
     # the INSTANCE: its own bindings (constructor-cached partials) win
     owner = model
-    reach = reachable_functions(step_callable, owner)
+    owners: dict = {}
+    reach = reachable_functions(step_callable, owner, owners)
     if model is None and getattr(calls, "core", None) is not None:
-        reach += reachable_functions(calls.core)
+        reach += reachable_functions(calls.core, None, owners)
     top = set(_wrapper_chain(step_callable))
     if model is None:
         top |= set(_wrapper_chain(getattr(calls, "core", None)))
@@ -865,8 +883,22 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                    for k in _delegate_fixers(f)]
     built_configs: list = []
     on += [c for c in callsite_fixers(reach, owner,
-                                      built_configs=built_configs)
+                                      built_configs=built_configs,
+                                      owners=owners)
            if not _guarded_exempt(c)]
+    # 3 scalar selectors cached on a receiver (``self.remap_order = 3``)
+    #   and read by a reached method enter the digest
+    for f in reach:
+        rcv = owners.get(id(f))
+        if rcv is None or not hasattr(rcv, "__dict__") or \
+                isinstance(f, functools.partial):
+            continue
+        for n in f.__code__.co_names:
+            v = vars(rcv).get(n)
+            if isinstance(v, (bool, int, float, str, np.bool_, np.integer,
+                              np.floating)):
+                built_configs.append((f"{type(rcv).__qualname__}.{n}",
+                                      repr(v)))
     on += guarded_call_failures(reach, owner)
     if model is not None:
         # switches cached on the INSTANCE (``self._fix_mass = True``)

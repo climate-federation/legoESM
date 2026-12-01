@@ -142,7 +142,13 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   objects a step closure captures (a probe trampoline
   `lambda s, dt: duo.step(s, dt)` scans `duo.step`).
 - **Shared configs passed by reference** (`config=options.DEFAULT_CONFIG`)
-  are resolved, scanned for fixers, and enter the variant digest.
+  are resolved, scanned for fixers, and enter the variant digest. This
+  covers project classes, `dict`, `SimpleNamespace`, NamedTuples and
+  dataclasses.
+- A method reached through a captured object keeps that object as its
+  receiver, so `duo.step` -> `self._advance` is followed.
+- Scalar selectors cached on a receiver (`self.remap_order = 3`) and read by
+  a reached method enter the variant digest.
 - **A config built at a call site** (`config=OceanConfig()`) from a
   project class with literal arguments is constructed and scanned. A
   fixer-ON default fails the probe, and its canonical value enters the variant digest.
