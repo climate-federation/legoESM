@@ -162,10 +162,12 @@ def test_lift_and_reconstruction_round_trip(setup):
 
 
 def test_land_cells_untouched_by_the_acoustic_steps(setup):
-    """Cellwise: under moving coastal flow (a bump next to the lat=60 coast,
-    which crosses cube seams) every land cell's duo delp is bit-unchanged
-    and the total duo mass is conserved to round-off.  Fails without the
-    contravariant-wind closure in d_sw1 (land gained ~1e-11/step)."""
+    """Under moving coastal flow (a bump next to the lat=60 coast, which
+    crosses cube seams) the WET duo mass is conserved to round-off: no water
+    crosses a coast.  (Dry cells' depth is re-set every substep from the wet
+    surface by refill_dry_surface, so it is not itself invariant.)  Fails
+    without the contravariant-wind closure in d_sw1 (land gained
+    ~1e-11/step)."""
     from legoesm.core.fv3_duo_stepper import (
         advance_duo_outer_step, full_acoustic_step_sixface)
     grid, _, core = setup
@@ -187,12 +189,12 @@ def test_land_cells_untouched_by_the_acoustic_steps(setup):
         fori=True))(st)
     d0 = np.asarray(core.window(delp))
     d1 = np.asarray(core.window(out["delp"]))
-    land6 = np.asarray(core.lego_to_duo(jnp.asarray(1.0 - wet))) > 0
-    assert np.array_equal(d1[land6], d0[land6])
+    wet6 = np.asarray(core.lego_to_duo(jnp.asarray(wet))) > 0
     ng = core.ng
     area = np.stack([np.asarray(gs["area"])[ng:ng + N, ng:ng + N]
                      for gs in core.ctx.gs6])
-    assert abs(np.sum(d1 * area) / np.sum(d0 * area) - 1.0) < 1e-14
+    m0, m1 = np.sum((d0 * area)[wet6]), np.sum((d1 * area)[wet6])
+    assert abs(m1 / m0 - 1.0) < 1e-14
     assert np.abs(d1 - d0).max() > 1e-3 * g      # the flow did move water
 
 
@@ -416,3 +418,44 @@ def test_wet_solution_never_reads_dry_bathymetry(setup):
                  (a.v.data, b.v.data)):
         assert np.array_equal(np.asarray(x), np.asarray(y))
     assert float(jnp.max(jnp.abs(a.u.data))) > 1e-4
+
+
+def test_dry_surface_refill_tracks_the_wet_surface(setup):
+    """refill_dry_surface (run before every acoustic substep): a dry cell
+    next to the coast takes the mean surface gz = hs + delp of its wet
+    neighbours (current values, not the ones from the start of the ocean
+    step), wet cells are bit-unchanged, and an all-wet mask is a no-op."""
+    from legoesm.core.fv3_duo_stepper import refill_dry_surface
+    grid, _, core = setup
+    g = _CFG.g
+    lat = np.asarray(grid.lat)
+    wet = (np.abs(lat) < np.radians(60.0)).astype(np.float64)
+    hs_c = core.lego_to_duo(jnp.full((6, N, N), -g * 4000.0))
+    bnd = core.boundary(core.lego_to_duo(jnp.asarray(wet)), hs_c)
+    m = core.m
+    I = jnp.arange(m)[:, None]
+    J = jnp.arange(m)[None, :]
+    surf = 0.3 * jnp.sin(0.9 * I) * jnp.cos(0.6 * J)
+    delp = jnp.broadcast_to(g * (4000.0 + surf), (6, m, m))
+    out = refill_dry_surface(delp, bnd, core.tab)
+    w = np.asarray(bnd.wet6) > 0.5
+    assert np.array_equal(np.asarray(out)[w], np.asarray(delp)[w])
+    gz = np.asarray(bnd.hs6 + out)
+    gz_in = np.asarray(bnd.hs6 + delp)
+    ng = core.ng
+    checked = 0
+    for t in range(6):
+        for i in range(ng, ng + N):
+            for j in range(ng, ng + N):
+                if w[t, i, j]:
+                    continue
+                nb = [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+                vals = [gz_in[t, a, b] for a, b in nb if w[t, a, b]]
+                if vals:
+                    assert abs(gz[t, i, j] - np.mean(vals)) <= 1e-9 * g
+                    checked += 1
+    assert checked > 0
+    allwet = bnd._replace(wet6=jnp.ones_like(bnd.wet6))
+    assert np.array_equal(np.asarray(refill_dry_surface(delp, allwet,
+                                                        core.tab)),
+                          np.asarray(delp))

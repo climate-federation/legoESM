@@ -176,6 +176,7 @@ from legoesm.grids.fv3_duo_halos import (
     average_allflux_shared_edges,
     average_shared_edge_bgrid,
     build_jax_duo_halo_tables,
+    exchange_agrid_scalar_halos,
     ext_scalar_sixface,
     ext_scalar_sixface_allk,
     ext_vector_cgrid_sixface,
@@ -240,6 +241,42 @@ _STATE_KEYS = ("delp", "pt", "u", "v")
 _STEPPER_NQ = 1
 
 
+#: zero-gradient fill passes of the ocean dry-cell surface refill (deeper
+#: than any duo stencil reaches from a wet cell: PPM 2, a2b corners 2)
+_DRY_REFILL_PASSES = 4
+
+
+def refill_dry_surface(delp6, boundary, tab):
+    """OCEAN-ONLY (no FV3 counterpart): set the depth of DRY cells near a
+    coast so their surface ``gz = hs + delp`` is the zero-gradient extension
+    of the CURRENT wet surface (``_DRY_REFILL_PASSES`` passes of the
+    4-neighbour mean of already-set neighbours, A-grid halos by the
+    index-copy exchange).  Wet cells are returned bit-unchanged; dry cells
+    out of reach keep their depth.  Every face of a dry cell is closed, so
+    this moves no wet water; it only keeps the corner pressure-gradient
+    stencils of open faces near a coast from sampling a stale dry surface.
+    """
+    wet = boundary.wet6 > 0.5
+    gz = boundary.hs6 + delp6
+    f = jnp.where(wet, gz, 0.0)
+    m = wet.astype(delp6.dtype)
+    filled = wet
+    for _ in range(_DRY_REFILL_PASSES):
+        fx = exchange_agrid_scalar_halos(f * m, tab)
+        mx = exchange_agrid_scalar_halos(m, tab)
+        s_f = jnp.zeros_like(fx)
+        s_m = jnp.zeros_like(mx)
+        s_f = s_f.at[:, 1:-1, :].add(fx[:, :-2, :] + fx[:, 2:, :])
+        s_f = s_f.at[:, :, 1:-1].add(fx[:, :, :-2] + fx[:, :, 2:])
+        s_m = s_m.at[:, 1:-1, :].add(mx[:, :-2, :] + mx[:, 2:, :])
+        s_m = s_m.at[:, :, 1:-1].add(mx[:, :, :-2] + mx[:, :, 2:])
+        new = (~filled) & (s_m > 0.0)
+        f = jnp.where(new, s_f / jnp.maximum(s_m, 1.0), f)
+        m = jnp.where(new, 1.0, m)
+        filled = filled | new
+    return jnp.where(filled & ~wet, f - boundary.hs6, delp6)
+
+
 class DuoSWBoundary(NamedTuple):
     """OCEAN-ONLY lower boundary of the km=1 SW step (no FV3 counterpart:
     FV3 is an atmosphere and has neither land nor a state-dependent
@@ -253,7 +290,9 @@ class DuoSWBoundary(NamedTuple):
       compile-time context constant).  Halos must already be filled.
     * ``wet6`` ``(6, ma, ma)``: 0/1 wet-cell mask (halos by the index-copy
       exchange); the delp/pt hord-8 reconstructions of ``d_sw1`` read wet
-      cells only (zero-gradient at the wall).
+      cells only (zero-gradient at the wall), and every acoustic step first
+      refills the dry cells' surface from the current wet one
+      (:func:`refill_dry_surface`).
     * ``cmask_x`` ``(6, ma+1, ma)`` / ``cmask_y`` ``(6, ma, ma+1)``: 0/1
       wet-face weights for the C winds ``uc``/``vc`` (a face is wet iff
       both flanking cells are wet).  Applied inside ``c_sw`` after
@@ -1141,6 +1180,9 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                      {k: states[k] for k in _STATE_KEYS})
     beta, beta_d = _check_pgrad_beta(beta, beta_d)
     bd, npx, ng, tab = ctx.bd, ctx.npx, ctx.ng, ctx.tab
+    if boundary is not None:      # ocean: dry surface = current wet one
+        states = {**states,
+                  "delp": refill_dry_surface(states["delp"], boundary, tab)}
 
     stage = acoustic_step_sixface(ctx, states, dt, sw_cfg=sw_cfg,
                                   entry_ascalar=entry_ascalar,

@@ -276,7 +276,7 @@ def test_resolve_model_complexity_builds_every_component(level) -> None:
     # needs a real ocean z-star coordinate; the simple rungs ignore it).
     # the grid is built exactly as the spec says (full_3d: the FV3
     # gnomonic_ed cube the duo barotropic runs on) -- no manual override
-    grid = create_grid("cubed_sphere", 8, **(spec.ocean_grid_kwargs or {}))
+    grid = create_grid("cubed_sphere", 8, **spec.ocean_grid_kwargs)
     z_coord = create_ocean_z_star(n_levels=4)
     ocean = create_ocean_component(
         config=None, grid=grid, vertical_coord=z_coord, ocean_config=spec.ocean_config

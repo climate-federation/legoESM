@@ -100,6 +100,10 @@ class TestDuoBarotropicIGW:
         # the wave moved (a frozen state would pass the other checks)
         eta_i = _igw(grid, z_coord).eta.data
         assert float(jnp.max(jnp.abs(state.eta.data - eta_i))) > 0.05 * eta_0
+        # bounded: no growing mode (an IGW on a resting ocean cannot exceed
+        # its initial amplitude), and the velocity responded
+        assert float(jnp.max(jnp.abs(state.eta.data))) <= 1.05 * eta_0
+        assert float(jnp.max(jnp.abs(state.u.data))) > 0.0
         vol_f = float(jnp.sum(state.eta.data * area))
         assert abs(vol_f - vol_0) <= 1e-12 * float(jnp.sum(area)) * eta_0
         assert float(jnp.max(jnp.abs(state.eta.data))) > 0.1 * eta_0

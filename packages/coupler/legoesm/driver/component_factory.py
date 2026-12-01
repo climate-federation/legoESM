@@ -1989,7 +1989,7 @@ class ModelComplexitySpec(NamedTuple):
     #: ocean's barotropic runs on the FV3 duo core, whose cells are FV3's
     #: gnomonic_ed cube -> ``{"gnomonic": "ed"}``; empty for the simple
     #: (grid-agnostic) ocean rungs.
-    ocean_grid_kwargs: object = None  # dict or None (no requirement)
+    ocean_grid_kwargs: object = None  # dict ({} = no requirement)
 
 
 #: Grid families whose full-3-D ocean is wired through ``create_ocean_component``
@@ -2054,7 +2054,7 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
         ocean_grid_kwargs = {"gnomonic": "ed"}
     else:
         ocean_config = rungs.ocean  # simple rung — grid-agnostic, factory resolves
-        ocean_grid_kwargs = None
+        ocean_grid_kwargs = {}
     return ModelComplexitySpec(
         atmosphere_model_type=atmosphere_model_type(rungs.atmosphere),
         ocean_config=ocean_config,
