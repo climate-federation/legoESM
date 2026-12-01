@@ -65,6 +65,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -81,13 +82,12 @@ from legoesm.grids.vertical import HybridSigmaPressureCoordinate, SigmaCoordinat
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralHydrostaticState
 
 # --- SPEEDY constants (speedy.f90 physical_constants / ICTP indyns) ---------
-SPEEDY_REARTH = 6.371e6        # [m]
-SPEEDY_OMEGA = 7.292e-5        # [1/s]
-SPEEDY_GRAV = 9.81             # [m/s^2]
-SPEEDY_AKAP = 2.0 / 7.0        # R/c_p
-SPEEDY_CP = 1004.0             # [J/kg/K]
-SPEEDY_RGAS = SPEEDY_AKAP * SPEEDY_CP   # [J/kg/K] = 286.857...
-SPEEDY_P0 = 1.0e5              # [Pa]
+SPEEDY_REARTH = constants.R_earth_speedy    # [m]
+SPEEDY_OMEGA = constants.Omega               # [1/s] (SPEEDY's equals ours)
+SPEEDY_GRAV = constants.g_speedy             # [m/s^2]
+SPEEDY_AKAP = constants.kappa_speedy         # R/c_p
+SPEEDY_CP = constants.c_p_speedy             # [J/kg/K]
+SPEEDY_RGAS = SPEEDY_AKAP * SPEEDY_CP        # [J/kg/K] = 286.857...
 
 #: SPEEDY half (sigma-dot) levels, top to bottom, per level count.
 SPEEDY_HALF_LEVELS = {
@@ -99,6 +99,10 @@ SPEEDY_HALF_LEVELS = {
 #: SPEEDY reference T30 transform grid (ix = 96, il = 48) and time step.
 SPEEDY_T30_NLAT = 48
 SPEEDY_T30_DT = 86400.0 / 36.0
+
+# --- SPEEDY rest atmosphere (speedy.f90 prognostics initialize_from_rest_state)
+_SPEEDY_REST_T_STRAT = 216.0     # [K] two top levels
+_SPEEDY_REST_P_SEA = 1013.0e2    # [Pa] sea-level pressure (rlog0 = log 1.013)
 
 
 class SpeedyDycoreConfig(NamedTuple):
@@ -708,14 +712,14 @@ def speedy_rest_state(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
     phis_grid = jnp.asarray(phis_grid, jnp.float64)
     phis_hat = sh_analysis(grid, phis_grid)
     surfs = sh_analysis(grid, jnp.full_like(phis_grid, cfg.tref_surface)) - gam1 * phis_hat
-    T_top = sh_analysis(grid, jnp.full_like(phis_grid, 216.0))
+    T_top = sh_analysis(grid, jnp.full_like(phis_grid, _SPEEDY_REST_T_STRAT))
     cols = [T_top if k < 2 else surfs * fsg[k] ** rgam for k in range(kx)]
     T_hat = jnp.stack(cols, axis=-1)
     gam2 = gam1 / cfg.tref_surface
     if cfg.gamma == 0.0:   # isothermal limit of the lapse-rate profile
-        lnps = jnp.log(1013.0e2) - phis_grid / (cfg.rgas * cfg.tref_surface)
+        lnps = jnp.log(_SPEEDY_REST_P_SEA) - phis_grid / (cfg.rgas * cfg.tref_surface)
     else:
-        lnps = (jnp.log(1013.0e2) + (1.0 / rgam) * jnp.log(1.0 - gam2 * phis_grid))
+        lnps = (jnp.log(_SPEEDY_REST_P_SEA) + (1.0 / rgam) * jnp.log(1.0 - gam2 * phis_grid))
     lnps_hat = sh_analysis(grid, lnps)
     zeros = jnp.zeros((grid.n_sh, kx), jnp.complex128)
     return SpectralHydrostaticState(

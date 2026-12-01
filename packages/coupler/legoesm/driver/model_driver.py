@@ -2654,6 +2654,15 @@ class ModelDriver:
         # only the canonical ``mpas`` — normalise once here so every
         # downstream branch is consistent.
         from legoesm.driver.config import normalize_grid_type
+        if config.dycore.discretization == "speedy":
+            # The SPEEDY dycore is built by create_atmosphere_dycore (the
+            # driver's solver factory); the ModelDriver time loop does not run
+            # it yet: two-level (leapfrog) restart, SPEEDY sigma levels in
+            # GridConfig, physics forcing_data / phys_state (docs/speedy_dycore.md).
+            raise NotImplementedError(
+                "dycore.discretization='speedy' is built through "
+                "component_factory.create_atmosphere_dycore; the ModelDriver run "
+                "loop is not wired for it (open item, docs/speedy_dycore.md)")
         canonical_grid_type = normalize_grid_type(config.grid.grid_type)
         if canonical_grid_type != config.grid.grid_type:
             config = config._replace(

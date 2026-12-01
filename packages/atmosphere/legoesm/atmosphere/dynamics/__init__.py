@@ -22,6 +22,8 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "spectral_sw_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_sw", "spectral_sw_tendencies"),
     "SpectralPrimitiveEquationModel": ("legoesm.atmosphere.dynamics.gcm.spectral_pe", "SpectralPrimitiveEquationModel"),
     "spectral_pe_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_pe", "spectral_pe_tendencies"),
+    "SpeedyPrimitiveEquationModel": ("legoesm.atmosphere.dynamics.gcm.speedy_pe", "SpeedyPrimitiveEquationModel"),
+    "SpeedyDycoreConfig": ("legoesm.atmosphere.dynamics.gcm.speedy_pe", "SpeedyDycoreConfig"),
     "SpectralCompressibleEulerModel": ("legoesm.atmosphere.dynamics.gcm.spectral_nh", "SpectralCompressibleEulerModel"),
     "spectral_nh_slow_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_nh", "spectral_nh_slow_tendencies"),
     # --- SFNO (data-driven) ---
@@ -129,6 +131,7 @@ AVAILABLE_SOLVERS = [
     "spectral_shallow_water",
     "spectral_primitive_equations",
     "spectral_compressible_euler",
+    "speedy_primitive_equations",
     "sfno_shallow_water",
     "sfno_primitive_equations",
     "ucast_primitive_equations",
@@ -154,7 +157,7 @@ _ALL_SOLVER_NAMES = AVAILABLE_SOLVERS + list(_DEPRECATED_SOLVER_NAMES)
 # Valid values for the two-axis config keys
 DYNAMICS_OPTIONS = ["shallow_water", "hydrostatic", "nonhydrostatic"]
 DISCRETIZATION_OPTIONS = [
-    "spectral", "sfno", "u_cast", "mpas", "latlon_cgrid", "plane",
+    "spectral", "speedy", "sfno", "u_cast", "mpas", "latlon_cgrid", "plane",
     "fv3_duo",
     # Grid-aware lat-lon aliases; rejected without that grid context.
     "finite_volume", "centered",
@@ -168,6 +171,7 @@ _AXIS_TO_SOLVER = {
     ("shallow_water", "spectral"): "spectral_shallow_water",
     ("shallow_water", "sfno"): "sfno_shallow_water",
     ("hydrostatic", "spectral"): "spectral_primitive_equations",
+    ("hydrostatic", "speedy"): "speedy_primitive_equations",
     ("hydrostatic", "sfno"): "sfno_primitive_equations",
     ("hydrostatic", "u_cast"): "ucast_primitive_equations",
     ("hydrostatic", "mpas"): "mpas_primitive_equations",
@@ -302,6 +306,7 @@ _SOLVER_TO_CLASS = {
     "spectral_shallow_water": "SpectralShallowWaterModel",
     "spectral_primitive_equations": "SpectralPrimitiveEquationModel",
     "spectral_compressible_euler": "SpectralCompressibleEulerModel",
+    "speedy_primitive_equations": "SpeedyPrimitiveEquationModel",
     "sfno_shallow_water": "SFNOShallowWaterModel",
     "sfno_primitive_equations": "SFNOPrimitiveEquationModel",
     "ucast_primitive_equations": "UCastPrimitiveEquationModel",
