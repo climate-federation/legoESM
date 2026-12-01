@@ -127,13 +127,20 @@ class SpectralLESConfig(NamedTuple):
     #                                 self-starting, 3rd-order, and stable to a ~2-3×
     #                                 larger advective CFL than AB2 → supports the
     #                                 larger time steps a CFL-adaptive controller picks.
-    moist: bool = False             # moist θ_v buoyancy from the water tracers:
+    moist: bool | None = None       # moist θ_v buoyancy from the water tracers:
     #                                 b = (g/θ_ref0)·(θ_v − ⟨θ_v⟩) with
-    #                                 θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r) (vapour
-    #                                 buoyancy + liquid condensate loading). Requires
-    #                                 buoyancy=True and a state with tracers. θ stays
-    #                                 the FULL potential temperature (the microphysics
-    #                                 coupling applies the latent heating to it).
+    #                                 θ_v = θ·(1 + (1/ε−1)·q_v − Σ q_cond) (vapour
+    #                                 buoyancy + condensate loading, slots 1-5 of the
+    #                                 standard layout). None (default, user rule
+    #                                 "moisture always enters buoyancy"): moist
+    #                                 whenever the state carries water tracers, dry
+    #                                 when it carries none. True: REQUIRE tracers
+    #                                 (raise otherwise). False: dry only — a state
+    #                                 carrying (water-layout) tracers is REFUSED
+    #                                 (moisture never passive). Acts with
+    #                                 buoyancy=True. θ stays the FULL potential
+    #                                 temperature (the microphysics coupling applies
+    #                                 the latent heating to it).
     scalar_advection: str = "van_leer"  # face reconstruction for the monotone
     #                                 flux-form scalar transport: "van_leer" (2nd
     #                                 order TVD, robust but diffusive) or "weno5"
@@ -1127,17 +1134,23 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
 
 
 def virtual_theta(theta, tracers):
-    """Virtual potential temperature with liquid-water loading:
-    ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r)``.
+    """Virtual potential temperature with condensate loading:
+    ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r − q_i − q_s − q_g)`` (slots 0-5 of
+    the standard microphysics layout; absent slots are absent species, slots
+    >= 6 are number concentrations and carry no mass).
 
     ``(1/ε−1) ≈ 0.608`` from the shared ``constants.epsilon`` (R_d/R_v) — no
-    re-derived 0.61 literal. Ice slots are ignored (warm-cloud LES); extend with
-    ``− q_i − q_s − q_g`` if a mixed-phase case is ever run on this core."""
+    re-derived 0.61 literal. A warm (≤ 3-slot) state is bit-identical to the
+    former liquid-only form."""
     eps_v = 1.0 / constants.epsilon - 1.0
     q_v = tracers[..., 0]
     q_c = tracers[..., 1] if tracers.shape[-1] > 1 else 0.0
     q_r = tracers[..., 2] if tracers.shape[-1] > 2 else 0.0
-    return theta * (1.0 + eps_v * q_v - q_c - q_r)
+    factor = 1.0 + eps_v * q_v - q_c - q_r
+    for k in (3, 4, 5):                       # q_i, q_s, q_g when carried
+        if tracers.shape[-1] > k:
+            factor = factor - tracers[..., k]
+    return theta * factor
 
 
 def buoyancy_w_moist(theta, tracers, g: SpectralLESGrid):
@@ -1330,6 +1343,12 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         dRu, dRv, dRw = _divergence_damping(u, v, w, g, hg)
         Ru = Ru + dRu; Rv = Rv + dRv; Rw = Rw + dRw
     scalar_fn = scalar_rhs_monotone if g.cfg.monotone_scalars else scalar_rhs
+    _has_water = tracers is not None and tracers.shape[-1] >= 1
+    if _has_water and (theta is None or not g.cfg.buoyancy):
+        # water carried without a buoyancy (no theta / buoyancy off) would be
+        # passive (codex r5 HIGH)
+        raise ValueError("water tracers need theta and buoyancy=True: "
+                         "moisture must enter the buoyancy.")
     Rtheta = None
     if theta is not None:
         Rtheta = scalar_fn(theta, u, v, w, nu_t, g, sfc_flux)
@@ -1340,11 +1359,18 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
             Rtheta = Rtheta + _horizontal_hyperdiff(
                 theta, g.cfg.theta_hyperdiff_coeff, g)
         if g.cfg.buoyancy:
-            if g.cfg.moist:
+            if g.cfg.moist is not None and not g.cfg.moist and _has_water:
+                # the tracer slots are the standard WATER layout: water
+                # carried passively would violate "moisture always enters
+                # buoyancy" (codex r4 HIGH)
+                raise ValueError(
+                    "cfg.moist=False with water tracers: moisture must enter "
+                    "the buoyancy (leave moist=None or set True).")
+            if g.cfg.moist or (g.cfg.moist is None and _has_water):
                 # moist=True with no tracers would silently fall back to DRY
                 # buoyancy — a mis-assembled moist case must fail loudly
                 # (codex 2026-06-11 #2).
-                if tracers is None or tracers.shape[-1] < 1:
+                if not _has_water:
                     raise ValueError(
                         "cfg.moist=True needs a state with >=1 water tracer "
                         "(slot 0 = q_v) for the theta_v buoyancy; got "
