@@ -275,3 +275,18 @@ def test_integrate_refuses_an_active_fixer():
         integrate("toy", model=Fixed([1.0]), variant="",
                   state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
                   diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+
+
+def test_integrate_flags_a_core_that_advances_once_then_stalls():
+    r = _toy_run([1.0 + 1e-6] + [1.0] * 19)
+    assert r.state_changed is False
+
+
+def test_active_fixers_sees_mappings_and_namespaces():
+    from types import SimpleNamespace
+
+    from scripts.matrix.conservation_probes import active_fixers
+    assert active_fixers({"fix_mass": True}) == ["fix_mass"]
+    assert active_fixers(SimpleNamespace(cfg={"energy_fixer": 1})) == [
+        "cfg.energy_fixer"]
+    assert active_fixers(SimpleNamespace(cfg={"fix_mass": False})) == []

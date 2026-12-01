@@ -38,8 +38,8 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     so the probe counts its calls through the registered stepper.
   - It reports the MAX |relative drift| of mass and energy over all steps.
   - Every returned state must be finite and fp64. A NaN latches.
-  - The declared prognostic fields must all change over the run, or the
-    probe fails.
+  - Every step must change every declared prognostic field, or the probe
+    fails. A core that advances once and then stalls is caught.
   - The budget's `deck` freezes the step count, the time step, and the
     initial mass and energy integrals, which fingerprint the grid and the
     initial condition.
@@ -67,7 +67,7 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   - No budget may exceed 1e-5.
   - **Ratchet:** in CI, no limit in `budgets.json` or the manifest may loosen
     against the base commit. It catches:
-    - a raised limit, a lowered drift floor, or a removed case;
+    - a raised limit or a removed case;
     - a new SKIP, or a new or widened range waiver;
     - a dropped artifact, or a loosened artifact schema;
     - a changed frozen identity, schedule or deck;
@@ -112,14 +112,16 @@ The gate fails on any of these:
   from the baseline;
 - snapshots whose saved schedule or initial-frame mean and std differ from
   the baseline, or a field that stops changing between saved frames where
-  the baseline changed. A change smaller than 1e-12 of the field's scale
-  does not count as a change;
+  the baseline changed. A frame-to-frame RMS change below 64 storage-dtype
+  ulps of the field's scale does not count as a change;
 - a PASS case with neither budgets nor a recorded `no_conservation`
   exception;
 - mass or energy drift above the per-case budget in
   `tests/dycore_gate/matrix_manifest.json`;
 - drift below half the baseline drift, where the baseline drift is above
-  1e-10. This catches a run that did not integrate.
+  1e-10. This catches a run that did not integrate. The floor is not
+  ratchet-protected: lowering it after a genuine conservation improvement
+  needs a reviewed baseline measurement.
 
 Every per-case exception (SKIP allowance, range waiver, `no_conservation`) is
 listed in `FROZEN_CASE_EXCEPTIONS`, so the builder cannot grant a new case an
@@ -226,5 +228,12 @@ the classifier fails, or if tier 2 was needed and any grid did not succeed.
 - Ocean cores have no tier-2 matrix. The ocean matrix is not gated.
 - The spectral-ocean probe starts from a rest aquaplanet and evolves through
   its own density structure; it has no imposed perturbation.
-- `check_conservation_all.py` lost its `--with-fixers` mode. The probes
-  hard-code every fixer off.
+- `check_conservation_all.py` lost its `--with-fixers` mode, and its probe
+  names changed (old row labels such as `sw_spectral_w2` became
+  `sw_spectral`). The probes hard-code every fixer off.
+- New matrix cases take their budgets from their own first run (the legacy
+  rule). A new conservation claim needs a reviewed limit.
+- Tier 2 does not attest the stepped state's precision beyond the
+  launcher's `JAX_ENABLE_X64=1` and the snapshot dtypes.
+- Initial-condition fingerprints are global integrals and field mean/std;
+  a spatial permutation that preserves them is not detected.

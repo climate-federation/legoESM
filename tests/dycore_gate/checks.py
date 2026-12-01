@@ -27,8 +27,10 @@ def discover_dycores(roots) -> set[str]:
     found: set[str] = set()
     for root in roots:
         pkg = importlib.import_module(root)
+        def _fail(name):
+            raise ImportError(f"discovery could not import {name}")
         names = [root] + [m.name for m in pkgutil.walk_packages(
-            pkg.__path__, root + ".")]
+            pkg.__path__, root + ".", onerror=_fail)]
         for mod_name in names:
             mod = importlib.import_module(mod_name)
             for name, obj in vars(mod).items():

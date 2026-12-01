@@ -188,6 +188,10 @@ def active_fixers(config, prefix: str = "") -> list[str]:
     elif dataclasses.is_dataclass(config) and not isinstance(config, type):
         items = ((f.name, getattr(config, f.name))
                  for f in dataclasses.fields(config))
+    elif isinstance(config, dict):
+        items = config.items()
+    elif isinstance(config, SimpleNamespace):
+        items = vars(config).items()
     else:
         return []
     out = []
@@ -195,7 +199,8 @@ def active_fixers(config, prefix: str = "") -> list[str]:
         if isinstance(v, (bool, int)) and not isinstance(v, float) and v \
                 and _FIXER_FIELD.search(k):
             out.append(prefix + k)
-        elif hasattr(v, "_asdict") or dataclasses.is_dataclass(v):
+        elif hasattr(v, "_asdict") or dataclasses.is_dataclass(v) or \
+                isinstance(v, (dict, SimpleNamespace)):
             out += active_fixers(v, prefix + k + ".")
     return out
 
@@ -258,8 +263,13 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     m_rel = e_rel = 0.0
     bad_state = False
     t0 = time.time()
+    steps_changed = 0
     for _ in range(n_steps):
+        prev = state
         state = step(state, dt)
+        if all(_differs(x, y) for x, y in
+               zip(evolving(prev), evolving(state), strict=True)):
+            steps_changed += 1
         bad_state = bad_state or not _state_ok(state)     # latched
         m_d, e_d = diags(state)
         m_rel = rel_drift(m0, _components(m_d)[0])
@@ -272,8 +282,11 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     wall = time.time() - t0
     if bad_state:
         m_max = e_max = math.nan       # a non-finite / non-fp64 state fails
-    changed = all(_differs(a, b) for a, b in
-                  zip(evolving(state0), evolving(state), strict=True))
+    # EVERY step must move every declared prognostic (a core that advances
+    # once and then returns its input fails)
+    changed = steps_changed == n_steps and all(
+        _differs(a, b) for a, b in
+        zip(evolving(state0), evolving(state), strict=True))
     return ProbeResult(name=name, solver=solver, variant=variant,
                        mass_rel_max=m_max, energy_rel_max=e_max,
                        mass_rel_end=m_rel, energy_rel_end=e_rel,
@@ -398,7 +411,8 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
         stepper_mod.advance_duo_outer_step = core
     state = promote_fp64(duo.state)
     # the adapter's step closes over its SW config (SWConfig): no fixer
-    for v in inspect.getclosurevars(duo.step).nonlocals.values():
+    for v in list(inspect.getclosurevars(duo.step).nonlocals.values()) \
+            + [duo]:
         on = active_fixers(v)
         if on:
             raise RuntimeError(f"sw_cubed_sphere: fixers ON in the duo SW "

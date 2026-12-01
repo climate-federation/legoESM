@@ -56,13 +56,21 @@ def instrument(keys) -> list[str]:
         if key in FUNCTION_CORES:
             orig_fn = obj
 
+            if getattr(orig_fn, "_gate_wrapped", False):
+                done.append(key)            # idempotent: wrap once
+                continue
+
             @functools.wraps(orig_fn)
             def fn_wrapper(*a, _k=key, _f=orig_fn, **kw):
                 STEPPED[f"{_k}|"] += 1
                 return _f(*a, **kw)
+            fn_wrapper._gate_wrapped = True
             setattr(importlib.import_module(mod_name), name, fn_wrapper)
         elif inspect.isclass(obj):
             orig_step = obj.__dict__.get("step")
+            if getattr(orig_step, "_gate_wrapped", False):
+                done.append(key)            # idempotent: wrap once
+                continue
             if orig_step is None:          # inherited step: wrap on the class
                 orig_step = obj.step
 
@@ -71,6 +79,7 @@ def instrument(keys) -> list[str]:
                 if type(self).__module__ + "." + type(self).__qualname__ == _k:
                     STEPPED[f"{_k}|{_variant(self)}"] += 1
                 return _s(self, *a, **kw)
+            step_wrapper._gate_wrapped = True
             obj.step = step_wrapper
         done.append(key)
     return done

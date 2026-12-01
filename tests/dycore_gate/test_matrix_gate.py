@@ -58,11 +58,11 @@ FROZEN_ATMO_RANGES = {
     "v": (-200.0, 200.0), "wind_speed": (0.0, 250.0), "q_v": (0.0, 0.04)}
 
 
-def test_runtime_range_policy_is_the_frozen_one():
-    """Widening a bound in validate_matrix_report would make a range FAIL
-    vanish without a manifest change."""
-    from scripts.matrix import validate_matrix_report as vmr
-    assert vmr.ATMO_RANGES == FROZEN_ATMO_RANGES
+def test_gate_range_policy_is_the_frozen_one():
+    """Widening a bound or raising the FAIL fraction would make a range
+    violation vanish without a manifest change."""
+    assert dg.GATE_RANGES == FROZEN_ATMO_RANGES
+    assert dg.RANGE_FAIL_FRACTION == 1e-4
 
 
 def test_manifest_pass_cases_are_fully_specified():
@@ -403,6 +403,31 @@ def test_planted_snapshot_and_ic_failures(tmp_path):
     _npz(run / "snapshots_latlon.npz", steps=t + 1, times_days=t / 2, u=u)
     assert any("saved steps differ" in f
                for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+
+
+def test_planted_fp32_roundoff_is_not_evolution(tmp_path):
+    import numpy as np
+    t = np.arange(3.0)
+    base = np.ones((4, 8), dtype=np.float32)
+    real = np.stack([base, base * 1.01, base * 1.02]).astype(np.float32)
+    np.savez(tmp_path / "snapshots_latlon.npz", steps=t, times_days=t, u=real)
+    ref = dg.snapshot_checks(tmp_path)
+    assert ref["snapshots_latlon.npz"]["changes"]["u"] == [True, True]
+    ulp = np.stack([base, np.nextafter(base, 2.0, dtype=np.float32),
+                    np.nextafter(np.nextafter(base, 2.0, dtype=np.float32),
+                                 2.0, dtype=np.float32)])
+    np.savez(tmp_path / "snapshots_latlon.npz", steps=t, times_days=t, u=ulp)
+    got = dg.snapshot_checks(tmp_path)
+    assert any("stopped evolving" in f for f in dg.snapshot_failures(ref, got))
+    one_cell = np.stack([base] * 3)
+    one_cell[1, 0, 0] = 1.5
+    one_cell[2, 0, 0] = 2.0
+    np.savez(tmp_path / "snapshots_latlon.npz", steps=t, times_days=t,
+             u=one_cell.astype(np.float32))
+    got = dg.snapshot_checks(tmp_path)
+    # a large change in one cell is a real change (above the round-off
+    # floor); only sub-round-off changes are rejected
+    assert got["snapshots_latlon.npz"]["changes"]["u"] == [True, True]
 
 
 def test_planted_frozen_identity_failures(baseline):

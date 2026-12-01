@@ -65,6 +65,18 @@ def test_solver_catalogues_never_list_a_retired_solver():
         "legoesm.atmosphere.dynamics still exports a retired solver")
 
 
+def test_every_public_factory_solver_is_registered():
+    """Every name ``create_dycore`` / ``get_solver_class`` resolves maps to a
+    GATED or EXEMPT registry entry (a factory-only solver outside the
+    discovery roots cannot slip past the gate)."""
+    from legoesm.atmosphere import dynamics
+    for name in dynamics.AVAILABLE_SOLVERS:
+        cls = dynamics.get_solver_class(name)
+        key = f"{cls.__module__}.{cls.__qualname__}"
+        e = REGISTRY.get(key)
+        assert e is not None and e.status in (GATED, "EXEMPT"), (name, key)
+
+
 def test_create_dycore_refuses_every_retired_solver():
     import pytest
     from legoesm.atmosphere.dynamics import AVAILABLE_SOLVERS

@@ -226,11 +226,27 @@ def schema_failures(base: dict, got: dict) -> list[str]:
 IC_RTOL = 1e-9
 
 
+#: an inter-frame RMS change must exceed this many storage-dtype ulps of
+#: the field's scale to count as evolution
+EVOLUTION_ULPS = 64
+
+
+def _frame_changed(prev, cur) -> bool:
+    import numpy as np
+    ok = np.isfinite(prev) & np.isfinite(cur)
+    if not ok.any():
+        return False
+    p, c = prev[ok].astype(np.float64), cur[ok].astype(np.float64)
+    scale = max(float(np.max(np.abs(p))), float(np.max(np.abs(c))), 1e-300)
+    tol = EVOLUTION_ULPS * float(np.finfo(prev.dtype).eps) * scale
+    return bool(np.sqrt(np.mean((c - p) ** 2)) > tol)
+
+
 def snapshot_checks(cdir: Path) -> dict:
     """Per snapshot file: the saved ``steps`` / ``times_days`` schedule, the
     first frame's (nan)mean and (nan)std of every time-major float array
-    (an initial-condition fingerprint), and which arrays evolve (last frame
-    != first frame)."""
+    (an initial-condition fingerprint), and each evolving array's
+    frame-to-frame change pattern (``_frame_changed``)."""
     import numpy as np
     out = {}
     for name in ("snapshots_latlon.npz", "snapshots_native.npz"):
@@ -256,15 +272,12 @@ def snapshot_checks(cdir: Path) -> dict:
                 if np.isfinite(first).any():
                     entry["first"][k] = [float(np.nanmean(first)),
                                          float(np.nanstd(first))]
-                # frame-to-frame change pattern, beyond round-off of the
-                # field's scale (a repeated or one-ULP frame is "no change")
-                scale = float(np.nanmax(np.abs(a))) if np.isfinite(a).any() \
-                    else 0.0
-                tol = 1e-12 * max(scale, 1e-300)
-                with np.errstate(invalid="ignore"):
-                    pattern = [bool(np.nanmax(np.abs(a[i] - a[i - 1])) > tol)
-                               if np.isfinite(a[i] - a[i - 1]).any() else False
-                               for i in range(1, n_t)]
+                # frame-to-frame change pattern: the RMS change over paired
+                # finite cells must exceed EVOLUTION_ULPS storage-dtype ulps
+                # of the field scale (a repeated frame, a one-ULP change or
+                # one changed cell is "no change")
+                pattern = [_frame_changed(a[i - 1], a[i])
+                           for i in range(1, n_t)]
                 if any(pattern):
                     entry["evolves"].append(k)
                     entry.setdefault("changes", {})[k] = pattern

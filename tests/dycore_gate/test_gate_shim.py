@@ -37,6 +37,52 @@ def test_instrument_records_class_and_function_cores(tmp_path, monkeypatch):
     sys.modules.pop("gate_fake_pkg", None)
 
 
+def test_instrument_is_idempotent(tmp_path, monkeypatch):
+    """The shim's two passes (function cores first, then the registry, which
+    lists them again) wrap once: one increment per call whatever the
+    consumer bound."""
+    pkg = tmp_path / "gate_twice_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "def stepper(s, dt):\n    return s\n"
+        "class Core:\n    def step(self, s, dt):\n        return s\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(shim, "FUNCTION_CORES", ("gate_twice_pkg.m.stepper",))
+    shim.STEPPED.clear()
+    shim.instrument(["gate_twice_pkg.m.stepper"])
+    from gate_twice_pkg.m import stepper as first  # bound between passes
+    shim.instrument(["gate_twice_pkg.m.stepper", "gate_twice_pkg.m.Core"])
+    shim.instrument(["gate_twice_pkg.m.Core"])
+    from gate_twice_pkg.m import Core
+    from gate_twice_pkg.m import stepper as second
+    first(0, 1.0)
+    second(0, 1.0)
+    Core().step(0, 1.0)
+    assert dict(shim.STEPPED) == {"gate_twice_pkg.m.stepper|": 2,
+                                  "gate_twice_pkg.m.Core|": 1}
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_twice_pkg.m", None)
+    sys.modules.pop("gate_twice_pkg", None)
+
+
+def test_broken_subpackage_init_is_fatal(tmp_path, monkeypatch):
+    import pytest
+    pkg = tmp_path / "gate_subpkg_root"
+    (pkg / "sub").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "sub" / "__init__.py").write_text("raise ImportError('boom')\n")
+    (pkg / "sub" / "leaf.py").write_text("class C:\n    def step(self):\n"
+                                         "        pass\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with pytest.raises(ImportError):
+        shim.all_step_classes(("gate_subpkg_root",))
+    from tests.dycore_gate.checks import discover_dycores
+    with pytest.raises(ImportError):
+        discover_dycores(("gate_subpkg_root",))
+    sys.modules.pop("gate_subpkg_root", None)
+
+
 def test_discovery_failure_is_fatal(tmp_path, monkeypatch):
     import pytest
     pkg = tmp_path / "gate_broken_pkg"
