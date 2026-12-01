@@ -323,13 +323,15 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
                 out.append(f)           # its bound arguments are scanned
                 frontier.append((f.func, d, own))
             continue
-        if not inspect.isfunction(f) or id(f) in seen or \
+        # one visit per (function, receiver): two instances sharing a
+        # method (split-step pre/post stages) are both walked
+        if not inspect.isfunction(f) or (id(f), id(own)) in seen or \
                 not (f.__module__ or "").startswith(_OWN_CODE):
             continue
-        seen.add(id(f))
+        seen.add((id(f), id(own)))
         out.append(f)
-        if owners is not None and own is not None:
-            owners[id(f)] = own
+        if owners is not None:
+            owners.setdefault(id(f), []).append(own)
         if d >= REACH_MAX_DEPTH:
             continue
         nxt = [(g, own) for g in
@@ -507,11 +509,17 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False,
     import textwrap
     out = []
     default_owner = owner
+    visits: dict = {}
     for f in fns:
         if isinstance(f, functools.partial):
             continue
-        # the receiver this method was reached through (a captured adapter)
-        owner = (owners or {}).get(id(f), default_owner)
+        # the receiver this visit of the method was reached through (a
+        # captured adapter; one entry per receiver)
+        k = visits.get(id(f), 0)
+        visits[id(f)] = k + 1
+        rcvs = (owners or {}).get(id(f)) or []
+        owner = rcvs[k] if k < len(rcvs) and rcvs[k] is not None \
+            else default_owner
         try:
             tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
         except (OSError, TypeError, SyntaxError):
@@ -598,8 +606,12 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False,
                     # (``config=options.DEFAULT_CONFIG``): scan + fingerprint
                     if isinstance(vnode, (ast.Attribute, ast.Name)):
                         okv, obj = value(vnode)
-                        if not okv or (isinstance(obj, tuple)
-                                       and obj[:1] == ("self",)):
+                        if not okv:
+                            continue
+                        if isinstance(obj, tuple) and obj[:1] == ("self",):
+                            obj = obj[1]
+                        if owner is not None and \
+                                obj is getattr(owner, "config", None):
                             continue        # self.config: the scanned one
                         if callable(obj) or inspect.ismodule(obj) or not (
                                 (type(obj).__module__ or "").startswith(
@@ -888,10 +900,15 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
            if not _guarded_exempt(c)]
     # 3 scalar selectors cached on a receiver (``self.remap_order = 3``)
     #   and read by a reached method enter the digest
+    visits: dict = {}
     for f in reach:
-        rcv = owners.get(id(f))
-        if rcv is None or not hasattr(rcv, "__dict__") or \
-                isinstance(f, functools.partial):
+        if isinstance(f, functools.partial):
+            continue
+        k = visits.get(id(f), 0)
+        visits[id(f)] = k + 1
+        rcvs = owners.get(id(f)) or []
+        rcv = rcvs[k] if k < len(rcvs) else None
+        if rcv is None or not hasattr(rcv, "__dict__"):
             continue
         for n in f.__code__.co_names:
             v = vars(rcv).get(n)

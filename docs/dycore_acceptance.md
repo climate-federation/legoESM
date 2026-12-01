@@ -146,7 +146,12 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   covers project classes, `dict`, `SimpleNamespace`, NamedTuples and
   dataclasses.
 - A method reached through a captured object keeps that object as its
-  receiver, so `duo.step` -> `self._advance` is followed.
+  receiver, so `duo.step` -> `self._advance` is followed. A method shared
+  by two receivers (split-step `pre.step` / `post.step`) is walked once
+  per receiver.
+- A class-level shared config read through `self`
+  (`config=self.remap_config`) is scanned and fingerprinted like a module
+  one. Only `self.config`, which is already scanned, is skipped.
 - Scalar selectors cached on a receiver (`self.remap_order = 3`) and read by
   a reached method enter the variant digest.
 - **A config built at a call site** (`config=OceanConfig()`) from a

@@ -1303,3 +1303,62 @@ def test_round24_planted():
                 return s * (2.0 + 0 * self.remap_order)
         return Cached([2.0, 2.0])
     assert model_run(cached(3)).variant != model_run(cached(5)).variant
+
+
+def test_round25_planted():
+    import jax.numpy as jnp
+
+    from scripts.matrix import conservation_probes as cp
+
+    def remap(s, dt, config=None):
+        return s * 2.0
+
+    def model_run(model):
+        return cp.integrate("toy", model=model, variant="T21",
+                            state=jnp.ones(3, jnp.float64),
+                            evolving=lambda s: (s,),
+                            diags=lambda s: (s.sum(), s.sum()), n_steps=2,
+                            dt=1.0)
+
+    # 1 a class-level shared config separate from self.config
+    def with_remap(cfg):
+        class Core(_Toy):
+            remap_config = cfg
+
+            def step(self, s, dt):
+                return remap(s, dt, config=self.remap_config)
+        return Core([2.0, 2.0])
+    assert model_run(with_remap(_RemapConfig(3))).variant != \
+        model_run(with_remap(_RemapConfig(5))).variant
+    with pytest.raises(RuntimeError, match="fixers ON"):
+        model_run(with_remap(_HotConfig()))
+
+    # 2 two receivers of one method: each stage's selector is fingerprinted
+    class Stage:
+        def __init__(self, order):
+            self.remap_order = order
+
+        def step(self, s, dt):
+            return s * (1.0 + 0 * self.remap_order)
+    Stage.step.__module__ = "tests.dycore_gate.fake_stage"
+
+    def split(pre_order, post_order):
+        import types
+        pre, post = Stage(pre_order), Stage(post_order)
+        mod = types.ModuleType("tests.fake_split")
+
+        def core(s, dt):
+            return post.step(pre.step(s, dt), dt) * 2.0
+        core.__module__, core.__qualname__ = "tests.fake_split", "core"
+        mod.core = core
+        with cp.count_calls(mod, "core") as calls:
+            return cp.integrate("toy", step_fn=lambda s, dt: mod.core(s, dt),
+                                solver="tests.fake_split.core", calls=calls,
+                                config={"k": 1}, variant="",
+                                state=jnp.ones(3, jnp.float64),
+                                evolving=lambda s: (s,),
+                                diags=lambda s: (s.sum(), s.sum()),
+                                n_steps=2, dt=1.0).variant
+    base = split(3, 3)
+    assert split(5, 3) != base
+    assert split(3, 5) != base
