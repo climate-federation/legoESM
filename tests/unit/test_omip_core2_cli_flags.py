@@ -126,3 +126,13 @@ def test_coriolis_energy_conserving_flags_reach_both_builders() -> None:
             assert f"('{w}', {w})" in body, (builder, w)
         # --no-coriolis-energy-conserving (False) must survive the override filter
         assert "if v is not None}" in body, builder
+
+
+def test_cube_tracer_diffusion_no_flux_flag() -> None:
+    """None keeps the config default (no-flux coast); --no-... selects the old Laplacian."""
+    parser = _parser()
+    assert parser.parse_args([]).cube_tracer_diffusion_no_flux is None
+    assert parser.parse_args(
+        ["--cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is True
+    assert parser.parse_args(
+        ["--no-cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is False

@@ -343,7 +343,15 @@ class DycoreConfig(NamedTuple):
     # guard, same pattern as hard_sat_ice_curve).  Appended at the tuple END
     # to preserve the positional ABI (codex review).
     k_h_scale: float | None = None
-    # Thermal/wind vertical advection on MPAS SIGMA (tracers select separately).
+    # Vertical advection scheme of the MPAS lane for THETA and EDGE WINDS
+    # ("sb" | "upwind" | "van_leer" | "ppm"); tracers select separately via
+    # ``tracer_vertical_scheme`` (except "ppm", which also transports tracers
+    # and refuses an explicit tracer selection).  DEFAULT "sb" since
+    # 2026-11-28 (user approved): the conservative Simmons-Burridge flux-form
+    # T transport, on sigma (run on the A = 0 hybrid view, ``sigma_as_hybrid``)
+    # and hybrid alike; JW energy rate ~-0.002 W/m^2 vs +0.30 (sigma) /
+    # +0.52 (hybrid) W/m^2 with "upwind".
+    # The notes below describe the sigma-only "upwind"/"van_leer" options.
     # First-order upwind's implicit diffusion K_σ = |σ̇|·Δσ/2 is +0.822 K/day at
     # the tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd, N=37) — larger
     # than the whole production temperature tendency there and 2.1x the
@@ -356,10 +364,10 @@ class DycoreConfig(NamedTuple):
     # Requires nlev >= 4.
     # WIRED ONLY into the MPAS sigma lane; validate_strict refuses it on other
     # discretizations / vertical coordinates rather than let it run silently
-    # inert.  Default "upwind" keeps every existing result bit-identical.
+    # inert ("upwind" and "sb" are accepted, and ignored, off the MPAS lane).
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION by existing
     # callers, not full tuple ABI (exact unpacking / len() still break).
-    mpas_vert_advection_scheme: str = "upwind"
+    mpas_vert_advection_scheme: str = "sb"
     # MPAS lane, CAM-style top diffusion sponge: del2 viscosity x factor**((n-k)/n)
     # in the top n layers (raised-lid experiment); 0 / 1.0 = off.
     mpas_sponge_del2_top_layers: int = 0
@@ -447,11 +455,20 @@ class DycoreConfig(NamedTuple):
     # against the flux form); amip_production.yaml also pins it explicitly.
     mpas_vert4_log_form_tracers: tuple = ("q_v",)
     # Vertical form of the shared hydrostatic PE core on the lat-lon C-grid and
-    # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``).  "legacy" (default)
-    # is each lane's pre-core tendency, unchanged: TEMPORARY, retired after the
-    # A/B; it carries #930 (lat-lon), #1029 (MPAS) and the lat-lon 50 K floor.
-    # validate_strict refuses any other form off those two lanes.
-    vertical_form: str = "legacy"
+    # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``), or "auto"
+    # (default since 2026-11-28, user directive "never lose or gain energy"):
+    # ``component_factory.resolve_vertical_form`` -> "as83" (energy-conserving)
+    # on the lat-lon C-grid dycore on EVERY decomposition (serial, lat-band
+    # SPMD, MPI, 2-D tiled), except "legacy" when latlon_vert_advection_scheme
+    # is set explicitly (that knob is a legacy-form switch: such configs keep
+    # what they ran before); "legacy" on every other solver (MPAS keeps its
+    # model default).
+    # "legacy" is each lane's pre-core tendency, unchanged: TEMPORARY, retired
+    # after the A/B; it carries #930 (lat-lon), #1029 (MPAS), the lat-lon 50 K
+    # floor and the lat-lon energy leaks (see CGridLatLonPrimitiveEquation-
+    # Config.vertical_form).  validate_strict refuses any explicit non-legacy
+    # form off those two lanes.
+    vertical_form: str = "auto"
     # Spectral lane, CAM-SE top Laplacian sponge (dyn_comp.F90 nu_top): del2
     # viscosity [m2/s] x (4, 2, 1) on vor, div and T of the top three levels.
     # 0.0 = off (bit-identical).  (appended after vertical_form: positional ABI)
@@ -487,6 +504,41 @@ class DycoreConfig(NamedTuple):
     mpas_edge_scaled_damping: bool = False
     mpas_damping_exp_del2: float = 2.0
     mpas_damping_exp_del4: float = 4.0
+    # T damping corrected to pressure surfaces, one opt-in per core (user
+    # decision 2026-11-24; both default OFF = bit-identical to 97ddee4056):
+    # lat-lon C-grid PE A_h Laplacian on T, CAM3 eq. 3.80 partial correction
+    # (CGridLatLonPrimitiveEquationConfig.A_h_pressure_surfaces); spectral PE
+    # hyperdiffusion / filter on T, quadratic correction on the area-mean
+    # profile (SpectralPEConfig.T_damping_pressure_surfaces).  Each is refused
+    # on any other core (validate_strict and the dycore factory).
+    latlon_ah_pressure_surfaces: bool = False
+    spectral_t_damping_pressure_surfaces: bool = False
+    # Lat-lon C-grid PE vertical TEMPERATURE transport
+    # (CGridLatLonPrimitiveEquationConfig.vert_advection_scheme).  "auto"
+    # (default, user decision 2026-11-26) = the centred Simmons-Burridge form
+    # on a hybrid coordinate (legacy / sb81_theta forms) and upwind on sigma;
+    # "upwind" = the first-order donor cell of runs before 2026-11-26 (the
+    # opt-out that reproduces them); "sb" = centred, hybrid legacy/sb81_theta
+    # only.  The as83 forms carry their own centred transport (inert there).
+    # Appended at the tuple END (positional ABI).
+    latlon_vert_advection_scheme: str = "auto"
+    # fv3_duo vorticity / delp / pt damping coefficient (FV3 namelist
+    # vtdm4).  None = FV3 rule vtdm4 = d4_bg / 3 (user decision
+    # 2026-11-27, see fv3_duo_dynamics.duo_sw_deck); oracle-parity runs
+    # pass the oracle deck's 0.12 explicitly.  Its order is not a knob:
+    # nord_v = min(2, fv3_duo_nord), as in FV3 (dyn_core.F90:757).
+    # Appended at the tuple END (positional ABI).
+    fv3_duo_vtdm4: float | None = None
+    # Lat-lon C-grid PE frictional heating
+    # (CGridLatLonPrimitiveEquationConfig.frictional_heating): the KE removed
+    # by the explicit momentum damping (A_h del-2, del-4, div-4, top sponge)
+    # returns as local heat, so the damping/heat pair leaves the total-energy
+    # TENDENCY unchanged to roundoff (semi-discrete).  True
+    # (default, user decision 2026-11-28); False = the open-budget runs
+    # before it.  Read by the lat-lon C-grid PE lane only (the spectral lane
+    # carries its own SpectralPEConfig.frictional_heating, default on).
+    # Appended at the tuple END (positional ABI).
+    latlon_frictional_heating: bool = True
 
 
 class EvaluationConfig(NamedTuple):
@@ -2897,11 +2949,17 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.fv3_duo_d4_bg must be a finite number >= 0, got "
                 f"{d.fv3_duo_d4_bg!r}")
-        if ((d.fv3_duo_nord, d.fv3_duo_d4_bg) != (1, 0.05)
+        if d.fv3_duo_vtdm4 is not None and not (
+                isinstance(d.fv3_duo_vtdm4, (int, float))
+                and math.isfinite(d.fv3_duo_vtdm4) and d.fv3_duo_vtdm4 >= 0):
+            errors.append(
+                "dycore.fv3_duo_vtdm4 must be None or a finite number >= 0, "
+                f"got {d.fv3_duo_vtdm4!r}")
+        if ((d.fv3_duo_nord, d.fv3_duo_d4_bg, d.fv3_duo_vtdm4) != (1, 0.05, None)
                 and d.discretization != "fv3_duo"):
             errors.append(
-                "dycore.fv3_duo_nord/fv3_duo_d4_bg are the fv3_duo d_sw5 "
-                f"divergence damping; got dycore.discretization="
+                "dycore.fv3_duo_nord/fv3_duo_d4_bg/fv3_duo_vtdm4 are the "
+                f"fv3_duo d_sw damping; got dycore.discretization="
                 f"{d.discretization!r}")
         if not (isinstance(d.fv3_duo_sponge_layers, int)
                 and d.fv3_duo_sponge_layers >= 0):
@@ -3692,7 +3750,10 @@ class ExperimentConfig(NamedTuple):
                                   "set clubb_prognostic=True")
                 _lo, _hi = _spec[_leaf]["bounds"]
                 try:
-                    _ok = _lo <= float(_v) <= _hi
+                    # A YAML true/false is a bool, and bool is an int:
+                    # refuse it, else it reads as 1.0/0.0 (#2708).
+                    _ok = (not isinstance(_v, bool)
+                           and _lo <= float(_v) <= _hi)
                 except (TypeError, ValueError):
                     _ok = False
                 if not _ok:
@@ -4701,6 +4762,74 @@ class ExperimentConfig(NamedTuple):
                 "dycore.spectral_sponge_nu_top_m2s needs dycore.column_lane and "
                 "dycore.energy_fixer: only the column-lane ssp_rk54 step returns the "
                 "sponge's energy loss (global energy fixer); legacy/leapfrog steps do not.")
+        for _pk in ("latlon_ah_pressure_surfaces", "spectral_t_damping_pressure_surfaces",
+                    "latlon_frictional_heating"):
+            if not isinstance(getattr(d, _pk), bool):
+                errors.append(f"dycore.{_pk} must be a bool (got {getattr(d, _pk)!r})")
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+            LATLON_VERT_SCHEMES)
+        if d.latlon_vert_advection_scheme not in LATLON_VERT_SCHEMES:
+            errors.append(
+                f"dycore.latlon_vert_advection_scheme must be one of "
+                f"{LATLON_VERT_SCHEMES}, got {d.latlon_vert_advection_scheme!r}")
+        elif d.latlon_vert_advection_scheme != "auto":
+            from legoesm.driver.component_factory import (
+                driver_solver_name, resolve_vertical_form)
+            _resolved_vf = resolve_vertical_form(self)
+            if driver_solver_name(self) != "latlon_cgrid_primitive_equations":
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme is wired into the "
+                    "hydrostatic lat-lon C-grid dycore only; on solver "
+                    f"{driver_solver_name(self)!r} it would be silently inert. "
+                    "Leave it at 'auto'.")
+            elif d.latlon_vert_advection_scheme == "sb" and (
+                    g.vertical_coord == "sigma"
+                    or _resolved_vf not in ("legacy", "sb81_theta")):
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme='sb' acts only on a "
+                    "hybrid vertical coordinate in vertical_form 'legacy' or "
+                    f"'sb81_theta'; with vertical_coord={g.vertical_coord!r}, "
+                    f"vertical_form={d.vertical_form!r} (runs {_resolved_vf!r}) "
+                    "it would be inert.")
+            elif isinstance(_resolved_vf, str) and _resolved_vf.startswith("as83"):
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme selects the vertical "
+                    "temperature transport of the 'legacy' / 'sb81_theta' forms; "
+                    f"vertical_form={d.vertical_form!r} runs {_resolved_vf!r}, "
+                    "which carries its own centred transport, so "
+                    f"{d.latlon_vert_advection_scheme!r} would be inert.  Leave it "
+                    "at 'auto' (or vertical_form='auto' keeps 'legacy' for an "
+                    "explicit scheme).")
+        if d.latlon_ah_pressure_surfaces is True:
+            if (d.model_type != "hydrostatic"
+                    or d.discretization not in ("finite_volume", "centered", "latlon_cgrid")
+                    or normalize_grid_type(g.grid_type) != "latlon"):
+                errors.append(
+                    "dycore.latlon_ah_pressure_surfaces is wired into the hydrostatic "
+                    "lat-lon C-grid dycore only; with discretization="
+                    f"{d.discretization!r}, model_type={d.model_type!r}, grid="
+                    f"{g.grid_type!r} it would be silently inert.")
+            elif not (isinstance(d.a_h_scale, (int, float)) and d.a_h_scale > 0):
+                errors.append(
+                    "dycore.latlon_ah_pressure_surfaces corrects the A_h T diffusion; "
+                    f"with dycore.a_h_scale={d.a_h_scale!r} there is none (inert).")
+        if d.spectral_t_damping_pressure_surfaces is True:
+            if (d.model_type != "hydrostatic" or d.discretization != "spectral"
+                    or normalize_grid_type(g.grid_type) != "gaussian"):
+                errors.append(
+                    "dycore.spectral_t_damping_pressure_surfaces is wired into the "
+                    "hydrostatic spectral dycore only; with discretization="
+                    f"{d.discretization!r}, model_type={d.model_type!r}, grid="
+                    f"{g.grid_type!r} it would be silently inert.")
+            elif not (isinstance(d.hyperdiff_scale, (int, float)) and d.hyperdiff_scale > 0):
+                errors.append(
+                    "dycore.spectral_t_damping_pressure_surfaces corrects the T "
+                    f"hyperdiffusion; with dycore.hyperdiff_scale={d.hyperdiff_scale!r} "
+                    "there is none (inert).")
+            elif g.nlev < 3:
+                errors.append(
+                    "dycore.spectral_t_damping_pressure_surfaces needs grid.nlev >= 3 "
+                    f"(got {g.nlev!r}).")
         _spl, _spf = d.mpas_sponge_del2_top_layers, d.mpas_sponge_del2_top_factor
         if isinstance(_spl, bool) or not isinstance(_spl, int) or _spl < 0 or _spl >= g.nlev:
             errors.append(
@@ -4773,10 +4902,10 @@ class ExperimentConfig(NamedTuple):
                 "them (CLI: --mpas-vert4-log-form-tracers with no names; YAML: "
                 "mpas_vert4_log_form_tracers: [])")
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import VERTICAL_FORMS
-        if d.vertical_form not in VERTICAL_FORMS:
-            errors.append(f"dycore.vertical_form must be one of {VERTICAL_FORMS}, "
-                          f"got {d.vertical_form!r}")
-        elif d.vertical_form != "legacy":
+        if d.vertical_form not in VERTICAL_FORMS + ("auto",):
+            errors.append(f"dycore.vertical_form must be 'auto' or one of "
+                          f"{VERTICAL_FORMS}, got {d.vertical_form!r}")
+        elif d.vertical_form not in ("legacy", "auto"):
             from legoesm.driver.component_factory import driver_solver_name
             _solver = driver_solver_name(self)
             if _solver not in ("latlon_cgrid_primitive_equations",
@@ -4786,23 +4915,22 @@ class ExperimentConfig(NamedTuple):
                     "the lat-lon C-grid and MPAS hydrostatic dycores; on solver "
                     f"{_solver!r} it would be silently inert.  Leave it at 'legacy'.")
             if d.vertical_form.startswith("as83"):
-                if g.vertical_coord == "sigma":
+                # lat-lon runs as83 on sigma through the A = 0 hybrid view
+                if (g.vertical_coord == "sigma"
+                        and _solver != "latlon_cgrid_primitive_equations"):
                     errors.append(
                         f"dycore.vertical_form={d.vertical_form!r} needs a hybrid "
-                        "vertical coordinate (the sigma lid moves); use 'sb81_theta' "
-                        "or 'legacy' on vertical_coord='sigma'.")
-                if (_solver == "latlon_cgrid_primitive_equations"
-                        and self.enable_latlon_spmd):
-                    errors.append(
-                        f"dycore.vertical_form={d.vertical_form!r} is not band-aware "
-                        "on lat-lon: the lat-band SPMD lane takes 'legacy' or "
-                        "'sb81_theta'.")
-            # no serial-parity test of a shared-core form on these two lanes yet
+                        "vertical coordinate on MPAS (the sigma lid moves); use "
+                        "'sb81_theta' or 'legacy' on vertical_coord='sigma'.")
+            # serial-parity tests on these two lanes exist for the
+            # Arakawa-Suarez forms only (MPI np=2 step, (2,2) tiled tendency)
             if (_solver == "latlon_cgrid_primitive_equations"
+                    and not d.vertical_form.startswith("as83")
                     and (self.distributed or self.enable_tiled_dycore)):
                 errors.append(
                     f"dycore.vertical_form={d.vertical_form!r} is untested on the "
-                    "lat-lon MPI and 2-D tiled lanes; they take 'legacy'.")
+                    "lat-lon MPI and 2-D tiled lanes; they take 'legacy' or "
+                    "'as83'.")
         from legoesm.driver.component_factory import driver_solver_name
         if d.tracer_vertical_scheme not in (None, "sb", "van_leer"):
             errors.append("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
@@ -4821,33 +4949,48 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "
                 f"{_vert_adv_options}, got {d.mpas_vert_advection_scheme!r}")
-        elif d.mpas_vert_advection_scheme != "upwind":
+        elif (d.mpas_vert_advection_scheme == "upwind"
+              and d.discretization == "mpas"
+              and d.vertical_form.startswith("as83")):
+            # The Arakawa-Suarez forms own the whole vertical transport (AS83
+            # theta flux for T, centred SB winds; tracers follow
+            # tracer_vertical_scheme):
+            # the selector is inert there, and 'upwind' would claim a
+            # first-order transport the run does not have (codex 2026-11-28).
+            errors.append(
+                "dycore.mpas_vert_advection_scheme='upwind' is inert under "
+                f"dycore.vertical_form={d.vertical_form!r} (the Arakawa-Suarez "
+                "form's own conservative theta flux and centred winds run "
+                "regardless). Leave it at 'sb' (default) "
+                "or use vertical_form 'legacy'/'sb81_theta'.")
+        elif d.mpas_vert_advection_scheme not in ("upwind", "sb"):
+            # "upwind" and "sb" (the default since 2026-11-28) run on both
+            # MPAS coordinates and are accepted, ignored, off the MPAS lane.
             if d.discretization != "mpas":
                 errors.append(
                     "dycore.mpas_vert_advection_scheme is only wired into the "
                     "MPAS dycore; on discretization="
                     f"{d.discretization!r} it would be silently inert. "
-                    "Leave it at 'upwind' or use the MPAS lane.")
-            # 'van_leer' is sigma-only; 'sb' (conservative Simmons-Burridge
-            # flux form) is HYBRID-only.  Each lane refuses the other's scheme
-            # rather than run it silently inert.
-            # 'ppm' (CAM-FV parabolas in that flux form) is hybrid-only too.
-            _sb = d.mpas_vert_advection_scheme in ("sb", "ppm")
-            if _sb and g.vertical_coord == "sigma":
+                    "Leave it at 'sb' (default) or use the MPAS lane.")
+            # 'van_leer' is sigma-only; 'ppm' (CAM-FV parabolas in the
+            # conservative SB flux form) is HYBRID-only.  Each lane refuses
+            # the other's scheme rather than run it silently inert.
+            if (d.mpas_vert_advection_scheme == "ppm"
+                    and g.vertical_coord == "sigma"):
                 errors.append(
-                    f"dycore.mpas_vert_advection_scheme="
-                    f"{d.mpas_vert_advection_scheme!r} is a conservative "
-                    "flux form of the HYBRID vertical transport; on "
+                    "dycore.mpas_vert_advection_scheme='ppm' is wired into "
+                    "the HYBRID vertical transport only; on "
                     "vertical_coord='sigma' it would be silently inert. "
-                    "Use a hybrid vertical_coord, or 'upwind'/'van_leer'.")
-            if not _sb and g.vertical_coord != "sigma":
+                    "Use a hybrid vertical_coord, or 'sb'/'upwind'/'van_leer'.")
+            if (d.mpas_vert_advection_scheme == "van_leer"
+                    and g.vertical_coord != "sigma"):
                 errors.append(
-                    "dycore.mpas_vert_advection_scheme is implemented for the "
-                    "sigma vertical coordinate only; on vertical_coord="
-                    f"{g.vertical_coord!r} it would be silently inert. "
-                    "Leave it at 'upwind' or use vertical_coord='sigma'.")
-            # The van-Leer stencil is 4 cells wide.  Reject here rather than
-            # deep inside the traced kernel (codex round 3).
+                    "dycore.mpas_vert_advection_scheme='van_leer' is "
+                    "implemented for the sigma vertical coordinate only; on "
+                    f"vertical_coord={g.vertical_coord!r} it would be silently "
+                    "inert. Use 'sb' (default) or vertical_coord='sigma'.")
+            # The van-Leer / PPM stencils are 4 cells wide.  Reject here
+            # rather than deep inside the traced kernel (codex round 3).
             if g.nlev < 4:
                 errors.append(
                     f"dycore.mpas_vert_advection_scheme="
@@ -4861,7 +5004,9 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_nu_vert4_tracer must be None or a finite number "
                 f">= 0 [1/s]; got {_nu4t!r}.")
-        if d.mpas_vert_advection_scheme == "ppm" and d.vertical_form != "legacy":
+        from legoesm.driver.component_factory import resolve_vertical_form
+        _run_vf = resolve_vertical_form(self)
+        if d.mpas_vert_advection_scheme == "ppm" and _run_vf != "legacy":
             errors.append(
                 "dycore.mpas_vert_advection_scheme='ppm' is wired into the MPAS "
                 "legacy vertical form only; with dycore.vertical_form="
@@ -4893,7 +5038,7 @@ class ExperimentConfig(NamedTuple):
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
             ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping))) if on]
         if _terrain and (d.discretization != "mpas" or d.model_type != "hydrostatic"
-                         or d.vertical_form == "legacy"):
+                         or _run_vf == "legacy"):
             errors.append(
                 f"dycore.{', '.join(_terrain)} is wired into the hydrostatic MPAS "
                 "dycore's shared PE core only; with discretization="

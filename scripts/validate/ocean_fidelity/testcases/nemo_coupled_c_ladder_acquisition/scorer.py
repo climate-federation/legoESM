@@ -15,6 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core.nemo_namelist import parse_namelist
+from legoesm.core.numerics_mode import numerics_scope, require_numerics
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ice.config import SI3_HARD_SWITCHES
 from legoesm.ice.si3_finalize import (
@@ -48,7 +49,7 @@ from scripts.validate.ocean_fidelity.testcases.nemo_si3_o17_composition_scorer i
 MAGIC = b"CLAD0001"
 UNSCORABLE = "NOT_YET_SCORABLE_NO_COMPOSED_LEGOESM_COUPLED_STEP"
 ADMITTED_ICE_DIMENSIONS = (5, 10, 5)
-COUPLED_MATH_CHOICES = ("libm-cpu", "fast-literal")
+COUPLED_MATH_CHOICES = ("libm-cpu", "fast-literal", "nemo-fast")
 C2_VERDICT_KINDS = (1, 2, 3, 4, 5, 6, 15, 16, 19, 20, 34)
 C2_REPORT_ONLY_KINDS = ()
 _HEADER_BYTES = 8 + 4 + 11 * 4
@@ -106,7 +107,7 @@ _FIXED_SPECS = {
 
 
 def configure_coupled_math(math_mode: str) -> None:
-    """Select exact libm or round-344's fp64/native fast-literal arm."""
+    """Select exact libm, round-344's fp64/native fast-literal arm, or nemo-fast."""
 
     if math_mode == "libm-cpu":
         if jax.default_backend() != "cpu":
@@ -114,6 +115,11 @@ def configure_coupled_math(math_mode: str) -> None:
         set_policy(PrecisionPolicy.fp64(transcendentals="libm"))
         return
     if math_mode == "fast-literal":
+        set_policy(PrecisionPolicy.fp64(transcendentals="native"))
+        return
+    if math_mode == "nemo-fast":
+        # Only coupled_math_scope opens the mode; a bare call outside it raises.
+        require_numerics("nemo_fast")
         set_policy(PrecisionPolicy.fp64(transcendentals="native"))
         return
     raise ValueError(
@@ -126,11 +132,14 @@ def coupled_math_scope(math_mode: str):
     """Hold the explicit coupled policy over the outermost JIT boundary."""
 
     previous = get_policy()
-    configure_coupled_math(math_mode)
-    try:
-        yield
-    finally:
-        set_policy(previous)
+    with contextlib.ExitStack() as stack:
+        if math_mode == "nemo-fast":
+            stack.enter_context(numerics_scope("nemo_fast"))
+        configure_coupled_math(math_mode)
+        try:
+            yield
+        finally:
+            set_policy(previous)
 
 
 def _record_specs(kind: int, remove_inverse_barometer: int | None = None):
@@ -634,14 +643,16 @@ def _c2_cold_start_selected_math(run: Path, *, n_steps: int, math_mode: str):
         controls=controls,
         ice_card=ice_card,
     )
-    if math_mode == "fast-literal":
+    if math_mode in ("fast-literal", "nemo-fast"):
         carry, forcing, sponge, card, model = result
-        # Round 344's GPU arm changes only this selector.  It deliberately does
-        # not enter ``nemo_fast``, whose source-rounding removal is a different
-        # numerical experiment.
+        # Round 344's fast-literal arm changes only this selector and enters no
+        # numerics mode.  nemo-fast also stamps the card with the ``nemo_fast``
+        # mode that coupled_math_scope holds open (source rounding removed).
         card = card._replace(
             ocean=card.ocean._replace(transcendentals="native")
         )
+        if math_mode == "nemo-fast":
+            card = card._replace(numerics="nemo_fast")
         result = carry, forcing, sponge, card, model
     return result
 
@@ -1016,7 +1027,7 @@ def _run_c3_compiled(evidence: Path, *, pair_limit: int, math_mode: str) -> dict
 def run_c3_compiled(
     evidence: Path, *, pair_limit: int, math_mode: str
 ) -> dict:
-    """Run C3 under explicit exact-CPU or round-344 fast-literal math."""
+    """Run C3 under explicit exact-CPU, round-344 fast-literal or nemo-fast math."""
 
     with coupled_math_scope(math_mode):
         return _run_c3_compiled(
@@ -1374,10 +1385,10 @@ def main() -> int:
     if args.mode is None:
         parser.error("--mode C0-C2 or --mode C3 is required outside --self-test")
     if args.math is None:
-        parser.error("--math libm-cpu or --math fast-literal is required outside --self-test")
-    if args.mode == "C0-C2" and args.math == "fast-literal":
+        parser.error("--math libm-cpu, fast-literal or nemo-fast is required outside --self-test")
+    if args.mode == "C0-C2" and args.math in ("fast-literal", "nemo-fast"):
         parser.error(
-            "--mode C0-C2 --math fast-literal is refused: C1 alb_ice is not "
+            f"--mode C0-C2 --math {args.math} is refused: C1 alb_ice is not "
             "0 ULP; the exactness bar is unchanged"
         )
     _admitted_resolved_namelist(args.evidence)

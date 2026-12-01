@@ -868,6 +868,23 @@ class tiled_reduction_scope:
         return False
 
 
+def latlon_decomposition_sum(x: jax.Array) -> jax.Array:
+    """Global SUM of ``x`` over every cell of a (possibly decomposed) lat-lon
+    run: lat-band SPMD ``psum`` across ``"lat"``, MPI ``allreduce(SUM)``, else
+    the plain serial ``jnp.sum`` (bit-identical).  The ``sum_fn`` hook for
+    global closures such as :func:`apply_water_positivity`'s net-negative
+    residual, so they do not silently reduce per band/rank.  Bands/ranks must
+    own disjoint rows (the lat-lon band slicers do)."""
+    local = jnp.sum(x)
+    spmd = _spmd_lat_psum_or_none([local])
+    if spmd is not None:
+        return spmd[0]
+    if is_distributed():
+        from legoesm.parallel.reductions import global_sum_mpi
+        return global_sum_mpi(local)
+    return local
+
+
 def batch_global_area_sums(
     arrays: list[jax.Array],
     grid,
@@ -2012,7 +2029,8 @@ def energy_fixer_dT(e_before, e_after, mass) -> jax.Array:
 
 
 def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
-                            owned_mask=None, area=None) -> jax.Array:
+                            owned_mask=None, area=None, lid_work=None,
+                            ke=None, extra_deficit=None) -> jax.Array:
     """:func:`energy_fixer_dT` for the structured lanes (lat-lon C-grid, cube
     C-D grid), serial and distributed.
 
@@ -2024,20 +2042,45 @@ def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
     fixers use (serial, MPI allreduce-SUM, lat-band / tile SPMD psum, cube
     face GSPMD), all AD-safe.  ``owned_mask`` and ``area`` as for that call
     (the owned-face MPI segment lane; the spectral lane's quadrature areas).
+    ``lid_work`` [J/m^2, per column]: the window's lid work on a moving-lid
+    column (``grids.vertical.as83_lid_window_work``), a physical boundary
+    exchange the fixer must keep: the target becomes ``E(pre) + W`` instead
+    of ``E(pre)``.  ``None`` (every fixed-lid lane) = unchanged.
+    ``ke``: optional ``(ke_pre, ke_post)`` per-level kinetic energies [J/kg]
+    replacing ``0.5*(u^2+v^2)`` -- the lane's own conserved form (the lat-lon
+    Arakawa-Suarez core's TRiSK face-weighted KE), so the fixer targets the
+    energy the dynamics conserves; ``None`` = the cell-centre form.
+    ``extra_deficit`` [J/m^2, per column]: energy the window lost outside
+    ``pre -> post`` (e.g. a KE change formed directly as
+    ``sum (K_a - K_b) dp/g``), added to the per-column deficit before the
+    global reduction so it is not rounded against the total E.
     """
     acc = conservation_accumulator()
 
-    def _col(T, u, v, p_s, phis):
+    def _col(T, u, v, p_s, phis, k=None):
         ph = sigma_coord.pressure_at_half(p_s)
         dp = ph[..., 1:] - ph[..., :-1]
-        e = dycore_column_energy(T, 0.5 * (u * u + v * v), dp, phis, p_s)
+        e = dycore_column_energy(T, 0.5 * (u * u + v * v) if k is None else k,
+                                 dp, phis, p_s)
         return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
 
-    e0, _ = _col(*pre)
-    e1, m1 = _col(*post)
-    s0, s1, sm = batch_global_area_sums([e0, e1, m1], grid,
-                                        owned_mask=owned_mask, area=area)
-    return energy_fixer_dT(s0, s1, sm)
+    k0, k1 = (None, None) if ke is None else ke
+    e0, _ = _col(*pre, k=k0)
+    e1, m1 = _col(*post, k=k1)
+    if lid_work is None and extra_deficit is None:
+        s0, s1, sm = batch_global_area_sums([e0, e1, m1], grid,
+                                            owned_mask=owned_mask, area=area)
+        return energy_fixer_dT(s0, s1, sm)
+    # per-column deficit + lid work BEFORE the global reduction, so a lid
+    # work below one ulp of the global E is not rounded away
+    d = e0 - e1
+    if lid_work is not None:
+        d = d + lid_work.astype(acc)
+    if extra_deficit is not None:
+        d = d + extra_deficit.astype(acc)
+    sd, sm = batch_global_area_sums(
+        [d, m1], grid, owned_mask=owned_mask, area=area)
+    return energy_fixer_dT(sd, 0.0, sm)
 
 
 def voronoi_energy_fixer_dT(state_pre, state_post, mesh, sigma_coord, area,

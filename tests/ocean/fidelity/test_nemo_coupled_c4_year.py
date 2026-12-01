@@ -603,7 +603,7 @@ def test_checkpoint_prefix_refuses_mixed_math(
     tmp_path: Path, real_carry_template
 ) -> None:
     reference = _reference(tmp_path / "reference")
-    for month, math_mode in zip((1, 2), runner.MATH_CHOICES, strict=True):
+    for month, math_mode in zip((1, 2), ("libm-cpu", "fast-literal"), strict=True):
         completed = _empty_month(month)["end_day"] * runner.year_metrics.STEPS_PER_DAY
         runner.write_checkpoint(
             tmp_path / runner.checkpoint_name(month, completed),

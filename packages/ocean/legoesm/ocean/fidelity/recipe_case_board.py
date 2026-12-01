@@ -137,6 +137,12 @@ CASES: tuple[dict, ...] = (
                 "ocean-only year (no sea-ice model, nn_ice=1 as in NEMO's standalone run): 12/12 months within the Decision 188 monthly bars"),
              _r("ORCA2 tripolar (zps)", "NEMO ORCA2 literal card + SI3", VERIFIED,
                 "coupled ocean + sea-ice year: 12/12 months; ocean bars max(fixed, 3x NEMO twin), ice area/volume and monthly-mean ice-map placement per hemisphere"),
+             _r("ORCA2 tripolar (zps)", "NEMO ORCA2 fast card + SI3", VERIFIED,
+                "same coupled year under run-wide nemo_fast numerics (ocean and ice): 12/12 months, judged over one year only; "
+                "not bit-identical to NEMO by design (the bit-exact C0-C2 ladder refuses fast arms); closest quantity Dec barotropic "
+                "streamfunction at 0.94 of its bar, its error still growing at year end; twin-bound ocean differences about 2-3x "
+                "the NEMO twin by year end (fast-literal about 1x), from nemo_fast itself: fast-literal on the same commit "
+                "reproduces the literal card's verified year exactly"),
          ]),
 
     # ---- ANALYTIC cases (closed-form / exact solution) ----
