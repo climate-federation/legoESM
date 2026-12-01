@@ -131,48 +131,80 @@ Tests:
 
 ## legoESM departure: tracer (humidity) transport (user decision 2026-12-01)
 
-SPEEDY carries humidity as a spectral mixing ratio in advective form. In that
-form, -div(v q) + q D and a centred sigma-dot vertical difference (with no
-flux across the two top interfaces). Combined with the ln p_s continuity
-equation it does not conserve tracer mass. The user requires conservation
-without fixers, so the transport is flux form in the tracer mass:
+SPEEDY carries humidity as a spectral mixing ratio in advective form: neither
+mass-conserving nor positive. legoESM replaces it with a finite-volume
+transport of the tracer MASS `W_k = p_s dsigma_k q_k` on the Gaussian grid's
+own cells (`gaussian_fv_transport.py`). The transport is driven by the
+dycore's ACTUAL air change.
 
-- Prognostic: `W_k = analysis(p_s q_k)` per level. It is carried in
-  `SpeedyCarry.w_prev` / `w_curr`; the states' grid `q = synthesis(W)/p_s`
-  is its diagnostic copy.
-- Horizontal flux: `-div(p_s q v)`, the spectral divergence. Its n = 0 part
-  is exactly zero, because the Legendre derivative of P_00 is 0.
-- Vertical flux: `F_{k+1/2} = p_s sigma-dot (q_k + q_{k+1})/2` with SPEEDY's
-  own sigma-dot and centred interface value. The flux is zero only at the
-  top and at the surface. SPEEDY's zero flux across the two top interfaces
-  is dropped: in flux form it would break q = 1.
-- Diffusion and filter: SPEEDY's coefficients applied to `W` (dmpd for q_v,
-  dmp for other tracers). They have no n = 0 part, so the integral is
-  unchanged. Then leapfrog + RAW on `W`, which is linear and conserving.
-- Physics grid dq/dt enter as `analysis(p_s(n-1) dq/dt)`.
+How it works:
+- **Cells.** Row j spans the Gaussian weight w_j in sin(lat), so the cell
+  areas a^2 dlon w_j sum the Gaussian quadrature exactly.
+- **Air fluxes.** The face fluxes are p_s x face wind x dsigma x face length,
+  from the time-centred winds and p_s of levels n and n+1. Two corrections
+  make the discrete layer continuity reproduce the dycore's
+  `A_k = dsigma_k (p_s(n+1) - p_s(n)) / dt` exactly. A includes the
+  semi-implicit solve, the exp map and the RAW filter.
+  - An exact FV Poisson correction (zonal DFT x dense per-wavenumber inverse
+    in latitude) removes the column residual minus its area mean.
+  - The interface fluxes follow from the layer continuity.
+  - The area-mean residual is the dycore's own global air-mass error. It
+    leaves as a uniform surface flux.
+- **Tracer step.** A forward step from level n (paired with the carried W)
+  to the final n+1, in `tracer_substeps` sub-steps (default 8). The air of
+  each sub-step evolves with the same fluxes.
+  - Tracer flux = air flux x van Leer upwind face value (longitude,
+    latitude with polar fold, sigma).
+  - A positive-definite limiter (Skamarock 2006) scales each cell's outgoing
+    flux by `smooth_min_c1(1, avail / outflow, width)`. It uses the C1 form,
+    exact outside its band; `tracer_limiter_width` = 0.05, and 0 is the hard
+    min (RULE 5). Here `avail` = W minus the reserved physics sink.
+  - A uniform tracer has face value 1 and a limiter factor of exactly 1
+    whenever every cell exports less than 1/(1 + width/2) of its air per
+    sub-step. `step()` checks that bound every step, using the smaller of the
+    two endpoint air masses. If it needs more sub-steps than configured,
+    `step()` raises rather than silently losing q = 1.
+- **Physics** is evaluated at n-1, as in SPEEDY.
+  - A tracer dq/dt is a mass source p_s dsigma dq/dt.
+  - The water species' sum is also an air source.
+  - An explicit physics ln p_s tendency adds air of the local composition,
+    which keeps mixing ratios.
+- **Known residuals** (codex round 11, documented):
+  - SPEEDY applies the lagged physics over 2 dt in the leapfrog; the tracer
+    step applies it over dt from level n. A time-varying air source therefore
+    leaves a small mismatch, which exits through the surface flux.
+  - A physics sink larger than the tracer mass left is infeasible input. The
+    cell then exports nothing (factor 0), and the deficit stays visible.
+  - The sub-step bound includes local-composition air sinks.
+  - A refused step is not committed. Traced callers must check
+    `SpeedyCarry.tracer_substeps_needed` themselves.
+- **Diffusion.** SPEEDY's spectral humidity diffusion is dropped: it is not
+  positive. Vote: codex D1, author D1.
 
-Measured (Held-Suarez T30L8 + moist tracer `q_v = 0.015 cos^2(lat) sigma^3`
-and a `q = 1` tracer):
-- Tracer mass relative change: q_v -4.2e-15 at 5 d and -3.9e-15 at 20 d;
-  the q = 1 tracer within 4.4e-16. This is round-off and does not
-  accumulate.
-- Carrying `W` instead of re-deriving it from grid q every step matters. The
-  first version re-derived it, and the round trip leaked a biased 6e-15 per
-  step: 4.6e-12 in 20 d.
-- Consistency (q = 1 stays 1): max |q - 1| is 5.0e-4 at 5 d, 1.4e-3 at
-  10 d and 2.5e-3 at 20 d. The tracer's flux-form p_s and the dycore's
-  ln p_s continuity are discretised differently (SI time levels, exp map).
-  This is the price of exact tracer mass. It is not corrected (no fixer).
-  The diffusion of `W` (which damps p_s modes inside the tracer while p_s
-  itself is not diffused) is not the main term: q = 1 is 1.22e-3 off at
-  10 d with tracer diffusion and 1.38e-3 off without it (separate 10-day
-  run).
-- Positivity: spectral transport undershoots. min q_v is -1.4e-3 at 10 d and
-  -2.2e-3 at 20 d, from an initial 5e-10. No clipping or borrowing is
-  applied (no fixers); open item.
-- A run carrying q_v = 0 evolves the dynamics bit for bit as a dry run.
-- Restart: `model.carry` (both levels and both tracer masses) +
-  `set_carry` continue bit for bit (`test_moist_restart_is_bitwise`).
+Guarantees and measured results (Held-Suarez T30L8, tracers q_v =
+0.015 cos^2(lat) sigma^3, q = 1, and a 0/1 band):
+- **q = 1** stays 1 to round-off: max |q - 1| is 1.5e-14 at 20 d, and
+  2.05e-14 over 300 d with 8 sub-steps. Tests require <= 1e-12.
+  - With 4 sub-steps it stayed at 1.5e-14 until day 185, then reached 1.7e-4
+    at day 190. A between-sample air-export peak crossed the limiter band:
+    sampled maxima were 0.87 with 4 sub-steps and 0.38 with 8. Hence the
+    default of 8 and the per-step check.
+- **Positivity**: min q_v is 5.9e-10 or more over 300 d, and the 0/1 band
+  stays within [0, 1]. No clipping and no fixer.
+- **Mass (claim C1, codex agreed).** A q = 1 tracer's mass IS the air mass.
+  So exact tracer-mass conservation together with q = 1 exact is impossible
+  while the dycore's air drifts.
+  - Each tracer's mass changes only through the surface outflow of the
+    dycore's own global air error, times its bottom-layer value.
+  - The q = 1 tracer tracks the air exactly: -8.30e-8 for both at 20 d, and
+    -1.30e-5 for both at 300 d.
+  - q_v (surface-heavy): -2.9e-7 at 20 d, -1.43e-5 at 300 d.
+  - With the dycore's air conserved, tracer mass would be exact.
+- A run carrying zero humidity reproduces the dry dynamics bit for bit.
+- Restart: `model.carry` (both levels and the grid tracer masses) plus
+  `set_carry` continue bit for bit. Checkpoints carry
+  `speedy_tracer_layout = grid_mass_v2`; the earlier spectral layout is
+  refused.
 
 ## ModelDriver integration
 
@@ -353,9 +385,20 @@ default:
 - liveness true, fixer scan clean
 - mass0 5.267026605959354e18, energy0 1.3279854979770653e24
 
-`budgets.json`: the entry cannot be `target` (mass 1.2e-9 > 1e-12, for the
-reasons above). SPEEDY did not exist on 2026-12-01, so it cannot be
-`legacy` either. It needs a maintainer decision.
+`budgets.json`: treated like ICON-NH (user decision 2026-12-01). The mass is
+time-scheme limited (dt^2 evidence above), so the entry gets a
+scheme-specific budget of measured x 1.25, marked pending improvement:
+
+```json
+"pe_speedy": {
+  "kind": "target",
+  "pending_improvement": true,
+  "mass_rel_max": 1.5e-09,
+  "energy_rel_max": 8.5e-10,
+  "energy_diagnostic": "proxy",
+  "source_sink": "Scheme-specific budget, PENDING IMPROVEMENT (mass above the 1e-12 target; the pressure time scheme is kept by decision). SPEEDY T30L8 legoESM default (n=0 ln p_s tendency kept), probe T30L8 rest + 0.1 K, 20 x 2400 s: measured max |dM/M| 1.181e-9 (x1.25 -> 1.5e-9), max |dE/E| 6.79e-10 (x1.25 -> 8.5e-10). Mass attribution (scripts/validate/speedy_mass_budget_terms.py): spatial residual ~1e-19; semi-implicit time-level mixing of the continuity up to 1.05e-9 per step; exp map of the ln p_s increment 0.7-3e-10; RAW 1e-11; O(dt^2): 1.18e-9 / 2.78e-10 / 6.82e-11 at dt 2400 / 1200 / 600 s. Energy: not diffusion (8.5e-10 without it) nor RAW (8.6e-10 without either): SPEEDY's non-energy-conserving T/vertical scheme plus leapfrog (proxy diagnostic)."
+}
+```
 
 The #2750 freeze hashes `create_atmosphere_dycore`'s routing source, and
 this branch adds a branch there.
@@ -379,9 +422,8 @@ returning zero), so the oracle is dycore-only. Compare vor/div/T/ps after 1,
 
 ## Open items
 
-1. The gate budget class for SPEEDY: mass 1.2e-9 on the deck, above target (structural limits are listed above).
+1. Mass at the gate target (1e-12) needs a different pressure time scheme (kept by decision; budget pending improvement).
 2. ERA5 initial conditions on the SPEEDY lane.
-3. Tracer positivity (no-fixer option to be decided) and the q = 1
-   consistency error of the flux-form transport.
+3. Tracer mass is exact only up to the dycore's air error (C1).
 4. The Fortran oracle above (would also settle the speedy.f90 all-level
    del2, which the default does not follow).

@@ -507,24 +507,28 @@ def _tracer_mass(grid, sigma, st, k):
                   * np.asarray(grid.grid_area)[..., None]).sum())
 
 
-def test_tracer_transport_conserves_mass(setup):
-    """Flux-form tracer mass: the global mass of every tracer is conserved to
-    round-off through startup + leapfrog + RAW + diffusion + HS physics,
-    while the tracer is actually transported."""
+def test_tracer_transport_free_stream_positive_conservative(setup):
+    """FV tracer transport driven by the dycore's own air change (HS physics,
+    1 day): a q = 1 tracer stays 1 to round-off; its mass follows the air
+    mass exactly (C1: both drift together); q stays non-negative; the tracer
+    is actually transported."""
     from legoesm.atmosphere.forcing.idealized.held_suarez import (
         held_suarez_forcing_spectral)
-    grid, sigma, cfg, _ = setup
+    grid, sigma, cfg, ops = setup
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     s = _wet_state(grid, sigma)
-    Q0 = {k: _tracer_mass(grid, sigma, s, k) for k in s.tracers}
+    M0 = float(sp.speedy_global_mass(s, grid))
+    W0 = _tracer_mass(grid, sigma, s, "one")
     q0 = np.asarray(s.tracers["q_v"])
     for _ in range(36):
         s = m.step(s, 2400.0, physics_fn=held_suarez_forcing_spectral)
-    for k in s.tracers:
-        assert abs(_tracer_mass(grid, sigma, s, k) / Q0[k] - 1) < 1e-13, k
+    one = np.asarray(s.tracers["one"])
+    assert np.max(np.abs(one - 1.0)) < 1e-12
+    air = float(sp.speedy_global_mass(s, grid)) / M0 - 1
+    np.testing.assert_allclose(_tracer_mass(grid, sigma, s, "one") / W0 - 1, air,
+                               rtol=1e-6, atol=1e-15)
+    assert np.min(np.asarray(s.tracers["q_v"])) >= 0.0
     assert np.max(np.abs(np.asarray(s.tracers["q_v"]) - q0)) > 1e-6   # it moves
-    # consistency (q = 1 stays ~1): measured, not exact (docs/speedy_dycore.md)
-    assert np.max(np.abs(np.asarray(s.tracers["one"]) - 1)) < 1e-3
 
 
 def test_zero_water_run_is_bitwise_dry(setup):
@@ -561,35 +565,18 @@ def test_moisture_feeds_back_in_integration(setup):
     assert np.isfinite(float(g)) and float(g) != 0.0
 
 
-def test_physics_tracer_tendency_weighting_and_unknown_keys(setup):
-    """Physics dq/dt enters the tracer mass as p_s(n-1) dq/dt; a physics
-    tendency for a tracer the state does not carry is refused."""
+def test_physics_unknown_tracer_keys_refused(setup):
     grid, sigma, cfg, ops = setup
     s = _wet_state(grid, sigma, extra_one=False)
-    # level n-1 with a different p_s than level n
-    lin = s._replace(lnps_hat=s.lnps_hat.replace(
-        data=s.lnps_hat.data.at[3].add(0.05)))
     zeros = jnp.zeros_like(s.vor_hat.data)
-    dq = jnp.asarray(np.random.default_rng(3).standard_normal((48, 96, 8)) * 1e-8)
-    ph = s._replace(vor_hat=s.vor_hat.replace(data=zeros),
-                    div_hat=s.div_hat.replace(data=zeros),
-                    T_hat=s.T_hat.replace(data=zeros),
-                    lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)),
-                    tracers={"q_v": dq})
-    a = sp.speedy_explicit_tendencies(s, lin, grid, ops, cfg)
-    t_ph = sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0, ph)
-    t_no = sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0)
-    ps_l = np.exp(np.asarray(sh_synthesis(grid, lin.lnps_hat.data)))[..., None]
-    from legoesm.grids.gaussian import sh_analysis_3d
-    expect = np.asarray(sh_analysis_3d(grid, jnp.asarray(ps_l * np.asarray(dq))))
-    dmpd = np.asarray(ops.dmpd)[:, None]
-    np.testing.assert_allclose(np.asarray(t_ph.tr["q_v"] - t_no.tr["q_v"]),
-                               expect / (1 + dmpd * 4800.0), rtol=1e-10,
-                               atol=1e-12 * np.abs(expect).max())
-    del a
-    bad = ph._replace(tracers={"q_v": dq, "q_c": dq})
+    dq = jnp.zeros((48, 96, 8))
+    bad = s._replace(vor_hat=s.vor_hat.replace(data=zeros),
+                     div_hat=s.div_hat.replace(data=zeros),
+                     T_hat=s.T_hat.replace(data=zeros),
+                     lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)),
+                     tracers={"q_v": dq, "q_c": dq})
     with pytest.raises(ValueError, match="does not carry"):
-        sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0, bad)
+        sp.speedy_step_tendency(s, s, grid, ops, cfg, 4800.0, bad)
 
 
 def test_moist_restart_is_bitwise(setup):
@@ -622,7 +609,7 @@ def test_scan_from_state_carry_and_tracer_gradient(setup):
     s0 = _wet_state(grid, sigma, extra_one=False)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     c = m.integrate_carry(s0, 2, 2400.0)
-    c2 = sp.speedy_carry(c.prev, c.curr, grid)
+    c2 = sp.speedy_carry(c.prev, c.curr, grid, ops.dhs)
 
     @jax.jit
     def run(cc):
@@ -636,18 +623,17 @@ def test_scan_from_state_carry_and_tracer_gradient(setup):
         st = s0._replace(tracers={"q_v": s0.tracers["q_v"] * (1 + a * np.asarray(
             grid.lat2d)[..., None])})
         cc = m.integrate_carry(st, 3, 2400.0)
-        return jnp.real(cc.w_curr["q_v"][5, 6])
+        return cc.w_curr["q_v"][5, 6, 3]
     g = float(jax.grad(loss)(0.1))
     fd = float((loss(0.1 + 1e-4) - loss(0.1 - 1e-4)) / 2e-4)
     assert g != 0.0
     np.testing.assert_allclose(g, fd, rtol=1e-6)
 
 
-def test_physics_water_moves_mass_and_keeps_passive_tracer_mass(setup):
+def test_physics_water_moves_mass(setup):
     """Physics water (the spectral PE's convention, shared helper): a q_v sink
-    lowers the global air mass by exactly the water removed; a passive tracer
-    with dq = 0 keeps its mass; an explicit physics ln p_s tendency with
-    dq = 0 keeps the mixing ratio (W changes by q p_s dlnps)."""
+    lowers the global air-mass TENDENCY by exactly the water removed, also
+    through the semi-implicit solve."""
     grid, sigma, cfg, ops = setup
     s = _wet_state(grid, sigma)
     zeros = jnp.zeros_like(s.vor_hat.data)
@@ -677,15 +663,55 @@ def test_physics_water_moves_mass_and_keeps_passive_tracer_mass(setup):
     tb2 = sp.speedy_step_tendency(s2, s2, grid, ops, cfg, dt)
     d2 = (ps2 * np.asarray(sh_synthesis(grid, ta2.lnps - tb2.lnps)) * area).sum()
     np.testing.assert_allclose(d2, w2, rtol=1e-12)
-    one = np.real(np.asarray(ta.tr["one"] - tb.tr["one"])[0] @ np.asarray(sigma.dsigma))
-    assert abs(one) < 1e-16 * abs((water * area).sum())
-    # explicit ln p_s source, dq = 0: W_one changes by p_s * 1 * dlnps
-    dl = 1e-9
-    ph2 = base._replace(lnps_hat=base.lnps_hat.replace(
-        data=sh_analysis(grid, jnp.full((48, 96), dl))), tracers={})
-    tc = sp.speedy_step_tendency(s, s, grid, ops, cfg0, dt, ph2)
-    from legoesm.grids.gaussian import sh_synthesis_3d
-    got = np.asarray(sh_synthesis_3d(grid, tc.tr["one"] - tb.tr["one"]))
-    np.testing.assert_allclose(got, np.broadcast_to(ps[..., None] * dl, got.shape),
-                               rtol=1e-9, atol=1e-12 * ps.max() * dl)
-    del t0
+
+
+def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
+    """A step whose air export needs more sub-steps than configured (the
+    uniform tracer would meet the limiter) is refused by step()."""
+    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+    grid, sigma, cfg, _ = setup
+    monkeypatch.setattr(fv, "required_substeps",
+                        lambda *a, **k: jnp.asarray(99.0))
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    with pytest.raises(RuntimeError, match="sub-steps"):
+        m.step(_wet_state(grid, sigma), 2400.0)
+    assert m.carry is None          # the failed step is not committed
+
+
+def test_explicit_physics_lnps_keeps_mixing_ratios(setup):
+    """An explicit physics ln p_s source adds air of the local composition:
+    with no flow, a uniform tracer stays 1 and a structured one keeps q."""
+    grid, sigma, cfg, ops = setup
+    s = _wet_state(grid, sigma)
+    z = jnp.zeros_like(s.vor_hat.data)
+    s = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z))
+    dl = sh_analysis(grid, jnp.full((48, 96), 1e-7))
+    ph = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z),
+                    T_hat=s.T_hat.replace(data=z), lnps_hat=s.lnps_hat.replace(data=dl),
+                    tracers={})
+    end = s._replace(lnps_hat=s.lnps_hat.replace(data=s.lnps_hat.data + 2400.0 * dl))
+    W0 = sp.speedy_tracer_mass(s, grid, ops.dhs)
+    W1, new, _ = sp.speedy_tracer_step(s, W0, end, grid, ops, cfg, 2400.0, ph, s)
+    np.testing.assert_allclose(np.asarray(new.tracers["one"]), 1.0, atol=1e-10)
+    # q_v kept up to the exp-map residual of the dycore's p_s change vs the
+    # linear physics rate (2.4e-4 change, measured 1.3e-7 relative), which
+    # leaves through the surface flux at the bottom-layer composition
+    np.testing.assert_allclose(np.asarray(new.tracers["q_v"]),
+                               np.asarray(s.tracers["q_v"]), rtol=1e-6, atol=1e-16)
+
+
+def test_unit_tracer_stays_one_over_20_days(setup):
+    """The acceptance test: Held-Suarez T30L8, 20 days, a q = 1 tracer stays 1
+    to <= 1e-12 everywhere (free-stream consistency with the dycore's own air
+    change)."""
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_spectral)
+    grid, sigma, cfg, _ = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s = _wet_state(grid, sigma)._replace(tracers={"one": jnp.ones((48, 96, 8))})
+    worst = 0.0
+    for i in range(36 * 20):
+        s = m.step(s, 2400.0, physics_fn=held_suarez_forcing_spectral)
+        if i % 36 == 35:
+            worst = max(worst, float(np.abs(np.asarray(s.tracers["one"]) - 1).max()))
+    assert worst <= 1e-12, worst

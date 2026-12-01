@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 import pathlib
+
+import numpy as np
 import sys
 
 os.environ.setdefault("JAX_ENABLE_X64", "1")
@@ -65,3 +67,11 @@ def test_mass_budget_terms_probe_smoke(tmp_path):
     for r in rows[1:]:
         assert abs(r["total"] - (r["base"] + r["lin"] + r["nonlin"] + r["raw_np1"])) < 1e-14
         assert abs(r["spatial"]) < 1e-15
+
+
+def test_tracer_transport_probe_smoke(tmp_path):
+    mod = _load("scripts/validate/speedy_tracer_transport_probe.py", "_speedy_tr_probe")
+    mod.main(["--days", "1", "--every", "1", "--out", str(tmp_path)])
+    r = json.loads((tmp_path / "speedy_tracer_transport.json").read_text())["rows"][-1]
+    assert r["one_err"] < 1e-12 and r["qv_min"] >= 0 and 0 <= r["band_min"] <= r["band_max"] <= 1
+    np.testing.assert_allclose(r["tracer_rel"]["one"], r["air_rel"], rtol=1e-6, atol=1e-15)
