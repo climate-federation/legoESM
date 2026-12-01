@@ -90,6 +90,7 @@ from legoesm.grids.vertical import (
 )
 
 from legoesm import constants
+from legoesm.thermo import virtual_temperature
 
 Edge = tuple[jax.Array, ...]
 Ctx = dict[str, Any]
@@ -169,12 +170,56 @@ def vertical_momentum_advection(vel: jax.Array, vv_face: jax.Array, ps_face: jax
     return vertical_advection(vel, vv_face, sigma_coord, scheme=scheme)
 
 
+def theta_form_vertical_conversion(f, vert_vel, p_s, coord, hybrid, scheme):
+    """The conversion part ``kappa f F / p`` of the theta-form vertical
+    temperature transport (``vertical_advection_theta[_hybrid]``, which holds
+    ``-F df/dp + kappa f F/p``), as that operator applied to ``f`` minus the
+    plain vertical advection it wraps (same scheme, same lane).  Used on
+    ``f = T_v - T`` so the vertical omega-alpha conversion carries ``T_v``.
+    ``vert_vel``: the interface mass flux (hybrid) or sigma-dot (sigma)."""
+    if hybrid:
+        sb = scheme == "sb"
+        adv = vertical_advection_hybrid_sb if sb else vertical_advection_hybrid
+        return (vertical_advection_theta_hybrid(f, vert_vel, p_s, coord, conservative=sb)
+                - adv(f, vert_vel, p_s, coord))
+    if scheme == "sb":
+        plain = vertical_advection_hybrid_sb(f, p_s[..., None] * vert_vel, p_s,
+                                             sigma_as_hybrid(coord))
+    else:
+        plain = vertical_advection(f, vert_vel, coord, scheme=scheme)
+    return vertical_advection_theta(f, vert_vel, p_s, coord, scheme=scheme) - plain
+
+
+def water_vapour(tracers: Any) -> jax.Array | None:
+    """The ``q_v`` array of a state's tracer dict (Field or raw), or ``None``
+    when the state carries no water vapour (the dry path, bit for bit)."""
+    if not tracers or "q_v" not in tracers:
+        return None
+    from legoesm.core.field import Field
+    q = tracers["q_v"]
+    return q.data if isinstance(q, Field) else q
+
+
 def primitive_equation_tendencies(
     T: jax.Array, vel: Edge, p_s: jax.Array, phis: jax.Array,
-    sigma_coord: Any, ops: PEOperators,
+    sigma_coord: Any, ops: PEOperators, q_v: jax.Array | None = None,
 ) -> tuple[Edge, jax.Array, jax.Array, Any, Ctx]:
     """``(dvel, dT, dp_s, tracer_tends, ctx)`` for any grid; ``vel`` is a tuple of
-    face families with the level axis last."""
+    face families with the level axis last.
+
+    Moisture enters buoyancy (user rule; CAM-EUL/CAM-FV, Collins et al. 2004
+    sec. 3.1): with specific humidity ``q_v`` (``p_s`` total) the hydrostatic
+    geopotential, the PGF and the omega-alpha conversion use the virtual
+    temperature ``T_v = T (1 + (R_v/R_d - 1) q_v)`` (as83: ``theta_v = T_v/pi``
+    in the hydrostatic relation and the PGF), with the DRY ``c_p``.  The
+    transported variable stays ``T`` (``theta``).  On the Arakawa-Suarez form
+    the moist conversion is added as the ``delta = theta_v - theta`` part of
+    each AS83 energy pair -- horizontal ``div(X pi_bar) - pi div(X)``,
+    ``X = F_f delta_f`` (summation by parts against the face PGF), the
+    interface ``F delta_{k+1/2} (pi_{k+1} - pi_k)`` split at the interface
+    Exner ``P_{k+1/2}`` between the two layers, and ``delta dpi/dp_s dp_s/dt`` -- so the semi-discrete energy
+    ``sum (c_pd T + K) dp/g + phis p_s/g`` stays conserved to round-off.
+    ``q_v=None`` is the dry path bit for bit."""
     R_d, kappa = constants.R_d, constants.kappa
     hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     _check_vertical_form(ops.vertical_form)
@@ -190,6 +235,8 @@ def primitive_equation_tendencies(
         vert_scheme = resolve_latlon_vert_scheme(vert_scheme, ops.vertical_form, hybrid)
     gops = ops.grid_ops
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
+    moist = q_v is not None
+    Tv = virtual_temperature(T, q_v.astype(T.dtype)) if moist else T
     if hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)
         dp = dp_from_hybrid(sigma_coord, p_s)
@@ -197,15 +244,20 @@ def primitive_equation_tendencies(
             P_half, pi, dpi_dps = as83_layer_exner(sigma_coord, p_s)
             theta = T / pi
             theta_half = as83_interface_theta(theta, P_half, pi)
-            Phi = as83_geopotential(theta, theta_half, P_half, pi, phis)
+            if moist:
+                theta_v = Tv / pi
+                theta_v_half = as83_interface_theta(theta_v, P_half, pi)
+            else:
+                theta_v, theta_v_half = theta, theta_half
+            Phi = as83_geopotential(theta_v, theta_v_half, P_half, pi, phis)
             L = pi
         else:
-            Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+            Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
             L = sb81_full_level_ln_p(sigma_coord, p_s)            # (..., nlev)
     else:
         p_full = pressure_from_sigma(sigma_coord.sigma_full, p_s)
         dp = p_s[..., None] * sigma_coord.dsigma.astype(p_s.dtype)
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
         L = jnp.log(p_s)[..., None]                           # (..., 1)
     nlev = T.shape[-1]
 
@@ -216,15 +268,19 @@ def primitive_equation_tendencies(
     dL = tuple(g[..., nlev:] for g in grads)
     T_face = ops.to_face(T)
     if as83:
-        if ops.vertical_form == "as83_logmean":
-            theta_f = tuple(
-                as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
-                for (t1, t2), (p1, p2) in zip(ops.face_pairs(theta), ops.face_pairs(pi)))
-        else:
-            theta_f = ops.to_face(theta)
-    # PGF coefficient on faces: R_d T_f (ln p form) or c_p theta_f (Exner form)
-    pgf_coef = (tuple(constants.c_pd * f for f in theta_f) if as83
-                else tuple(R_d * f for f in T_face))
+        def _face_theta(th):
+            if ops.vertical_form == "as83_logmean":
+                return tuple(
+                    as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
+                    for (t1, t2), (p1, p2) in zip(ops.face_pairs(th), ops.face_pairs(pi)))
+            return ops.to_face(th)
+        theta_f = _face_theta(theta)
+        theta_v_f = _face_theta(theta_v) if moist else theta_f
+    # PGF coefficient on faces: R_d T_v,f (ln p form) or c_p theta_v,f (Exner
+    # form); T_v = T and theta_v = theta on the dry path (same arrays).
+    Tv_face = ops.to_face(Tv) if moist else T_face
+    pgf_coef = (tuple(constants.c_pd * f for f in theta_v_f) if as83
+                else tuple(R_d * f for f in Tv_face))
     dvel = tuple(-(db + c * dl) for db, c, dl in zip(dB, pgf_coef, dL))
 
     dp_face = ops.to_face(dp)
@@ -278,13 +334,38 @@ def primitive_equation_tendencies(
         vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
         conv_ps = theta * dpi_dps * dps[..., None]
         conv_vgl = jnp.zeros_like(T)
+        if moist:
+            # The delta = theta_v - theta part of each AS83 energy pair (the
+            # PGF and Phi above carry theta_v): c_p sum dp * (these) equals
+            # the extra PGF / geopotential work exactly.
+            X = tuple(v * d * (tv - t) for v, d, tv, t in
+                      zip(vel, dp_face, theta_v_f, theta_f))
+            pi_f = ops.to_face(pi)
+            conv_vgl = (gops.divergence(*(x * pf for x, pf in zip(X, pi_f)))
+                        - pi * gops.divergence(*X)) / dp
+            # interface work F delta_{k+1/2} (pi_{k+1} - pi_k), split at the
+            # interface Exner P_{k+1/2} (the AS83 interface-theta weights):
+            # layer k takes (P_{k+1/2} - pi_k), layer k+1 (pi_{k+1} - P_{k+1/2})
+            Fd = vv[..., 1:-1] * (theta_v_half - theta_half)
+            P_in = P_half[..., 1:-1]
+            pad = ((0, 0),) * (Fd.ndim - 1)
+            conv_vgl = conv_vgl + (
+                jnp.pad(Fd * (P_in - pi[..., :-1]), (*pad, (0, 1)))
+                + jnp.pad(Fd * (pi[..., 1:] - P_in), (*pad, (1, 0)))) / dp
+            conv_ps = conv_ps + (theta_v - theta) * dpi_dps * dps[..., None]
     else:
         if ops.horizontal_T is None:
             horiz_T = -gops.divergence(*(tf * v for tf, v in zip(T_face, vel))) + T * div_u
         else:
             horiz_T = ops.horizontal_T(ctx)
-        conv_ps = kappa * T * omega_ps / (p_full + _P_EPS)
-        conv_vgl = kappa * T * ops.v_dot_grad_L(ctx)
+        conv_ps = kappa * Tv * omega_ps / (p_full + _P_EPS)
+        conv_vgl = kappa * Tv * ops.v_dot_grad_L(ctx)
+        if moist:
+            # vert_T (theta form) holds kappa T F/p; add kappa (T_v - T) F/p as
+            # the same theta-form operator minus its plain advection, on delta.
+            conv_vert = theta_form_vertical_conversion(
+                Tv - T, vv, p_s, sigma_coord, hybrid, vert_scheme)
+            conv_vgl = conv_vgl + conv_vert
     dT = horiz_T + vert_T + (conv_ps + conv_vgl)
     terms.update(horiz_T=horiz_T, vert_T=vert_T, conv_ps=conv_ps, conv_vgl=conv_vgl,
                  dps=dps)
@@ -680,7 +761,8 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
     ops = latlon_pe_operators(grid, config, state.tracers, dt, vertical_form=vertical_form,
                               sigma_lane=sigma_lane)
     (du, dv), dT, dps, tt, _ = primitive_equation_tendencies(
-        state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops)
+        state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops,
+        q_v=water_vapour(state.tracers))
     return du, dv, dT, dps, tt
 
 
@@ -845,7 +927,8 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
                             fence_pv_flux=fence_pv_flux)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
-        state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops)
+        state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
+        q_v=water_vapour(state.tracers))
     return MPASHydrostaticTendencies(
         du_dt=Field(data=du, name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=dT, name="dT_dt", dims=("nCells", "nlev"), units="K/s"),

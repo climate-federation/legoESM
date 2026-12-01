@@ -993,11 +993,22 @@ def latlon_legacy_pe_tendencies(
     else:
         p_full = pressure_from_sigma(sigma_coord.sigma_full, p_s)
 
+    # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
+    # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
+    # advected variable stays T.  No q_v: Tv IS T (the dry path, bitwise).
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import water_vapour
+    _q_v = water_vapour(tracers)
+    if _q_v is None:
+        Tv = T
+    else:
+        from legoesm.thermo import virtual_temperature
+        Tv = virtual_temperature(T, _q_v.astype(T.dtype))
+
     # --- 2. Geopotential via hydrostatic integration ---
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     # --- 3. KE at cell centres from C-grid face velocities ---
     u_c = _face_to_cell_u(u)
@@ -1148,8 +1159,10 @@ def latlon_legacy_pe_tendencies(
         _T_lat_pad, _u_lat_pad, _dp_lat_pad = pad_with_pole_bc_lat_multi(
             (T, u, dp), halo=1)
 
-    T_u = interp_cell_to_uface(T)
-    T_v = interp_cell_to_vface_halo(T, f_pad=_T_lat_pad)
+    # PGF face temperatures: T_v (the halo pad is T's; a moist T_v pads itself)
+    T_u = interp_cell_to_uface(Tv)
+    T_v = (interp_cell_to_vface_halo(T, f_pad=_T_lat_pad) if _q_v is None
+           else interp_cell_to_vface_halo(Tv))
 
     # Momentum pressure-gradient correction ``-R_d T grad_eta(ln p)``:
     # sigma:  grad_eta(ln p) = grad(ln p_s) — exact.
@@ -1310,7 +1323,7 @@ def latlon_legacy_pe_tendencies(
         # below (shared field).  Default OFF pending the #1029(b) lid
         # treatment — see the config-field comment.
         from legoesm.grids.vertical import sb81_omega_over_p_dyn
-        adiabatic = kappa * T * sb81_omega_over_p_dyn(
+        adiabatic = kappa * Tv * sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
     else:
         if _hybrid:
@@ -1321,7 +1334,7 @@ def latlon_legacy_pe_tendencies(
         # Tiny epsilon prevents division by zero without suppressing physics
         # at the model top (the old p_floor=100 Pa clamp distorted heating
         # for all levels with p < 100 Pa).
-        adiabatic = kappa * T * omega / (p_full + 1e-10)
+        adiabatic = kappa * Tv * omega / (p_full + 1e-10)
 
     # v · grad_eta(ln p) at cell centres (average face gradients to centres).
     # #1029: the thermodynamic conversion MUST difference the SAME discrete
@@ -1342,7 +1355,7 @@ def latlon_legacy_pe_tendencies(
         dln_dy_cc = _face_to_cell_v(
             jnp.broadcast_to(dln_dy[:, :, jnp.newaxis], v.shape))
         v_dot_grad_lnps = u_c * dln_dx_cc + v_c * dln_dy_cc
-    adiabatic = adiabatic + kappa * T * v_dot_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
 
     dT_dt = horiz_adv_T + vert_adv_T + adiabatic
     tracer_tends = latlon_tracer_tendencies(
@@ -1940,8 +1953,18 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if _as83 and as83_lid_moves(sigma_coord):
                 # Moving lid (as83 on sigma): the lid work of the window is a
                 # physical exchange, kept by the fixer target (E(pre) + W).
+                # moist: the lid geopotential is that of the T_v column (the
+                # core's hydrostatics), so the window work takes T_v.
+                from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+                    water_vapour)
+                from legoesm.thermo import virtual_temperature
+
+                def _tv(T, tr):
+                    q = water_vapour(tr)
+                    return T if q is None else virtual_temperature(T, q.astype(T.dtype))
                 _lid = as83_lid_window_work(
-                    sigma_coord, _pre[0], _pre[3], state_new.T, state_new.p_s,
+                    sigma_coord, _tv(_pre[0], state_c.tracers), _pre[3],
+                    _tv(state_new.T, state_new.tracers), state_new.p_s,
                     state_new.phis)
             _dT_fix = gridded_energy_fixer_dT(
                 _pre, _cc(state_new), grid, sigma_coord, lid_work=_lid, ke=_ke)

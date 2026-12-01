@@ -61,7 +61,12 @@ from legoesm.core.operators_voronoi import (
     cell_to_edge_avg_3d,
     apvm_correction_3d,
 )
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+    mpas_pe_tendencies,
+    theta_form_vertical_conversion,
+    water_vapour,
+)
+from legoesm.thermo import virtual_temperature
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
     SigmaCoordinate,
@@ -858,6 +863,12 @@ def mpas_legacy_pe_tendencies(
     T_3d.shape[-1]
     p_s = jnp.clip(p_s, config.p_floor, config.p_ceil)
 
+    # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
+    # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
+    # advected variable stays T.  No q_v: Tv IS T_3d (the dry path, bitwise).
+    _q_v = water_vapour(state.tracers)
+    Tv = T_3d if _q_v is None else virtual_temperature(T_3d, _q_v.astype(T_3d.dtype))
+
     # --- 1. Pressure at full levels ---
     if _hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)   # (nCells, nlev)
@@ -867,9 +878,9 @@ def mpas_legacy_pe_tendencies(
 
     # --- 2. Geopotential ---
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T_3d, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T_3d, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     ln_ps = jnp.log(p_s)
 
@@ -939,7 +950,8 @@ def mpas_legacy_pe_tendencies(
         ln_ps_edge_pre = _Tpd_pl_edge[:, -1]   # (nEdges,) — reused below
         B_full = sigma_coord.B_full  # (nlev,)
         hybrid_factor_edge = B_full * p_s_edge_scalar[:, None] / jnp.maximum(p_full_edge, 1e-10)
-        pg_corr_3d = R_d * T_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
+        Tv_edge_3d = T_edge_3d if _q_v is None else cell_to_edge_avg_3d(Tv, mesh)
+        pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
     else:
         # Batch (T_3d, p_s, ln_ps) into a single cell_to_edge_avg_3d call.
         # ``p_s`` rides as one extra passive slot so the σ-branch flux-form
@@ -959,7 +971,8 @@ def mpas_legacy_pe_tendencies(
             p_s_edge_scalar[:, None]
             * sigma_coord.dsigma.astype(p_s.dtype)[None, :]
         )  # (nEdges, nlev)
-        pg_corr_3d = R_d * T_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
+        Tv_edge_3d = T_edge_3d if _q_v is None else cell_to_edge_avg_3d(Tv, mesh)
+        pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
 
     # PV flux: h_proxy = dp/g (pressure thickness).  For the hybrid
     # branch ``dp_edge_3d`` was produced by the batched cell-to-edge
@@ -1181,7 +1194,7 @@ def mpas_legacy_pe_tendencies(
     # coordinate builders p_full stays well above ``p_floor`` at every full
     # level, so the two paths' top-level behaviour coincides in practice.)
     p_adiab = jnp.maximum(p_full, config.p_floor)
-    adiabatic = kappa * T_3d * omega_ps / p_adiab
+    adiabatic = kappa * Tv * omega_ps / p_adiab
 
     # v·∇(ln p_s) at cells: div(u * ln_ps_edge) - ln_ps * div(u).
     # ``div_flux_lnps`` was already computed via the batched divergence
@@ -1192,7 +1205,15 @@ def mpas_legacy_pe_tendencies(
     # so the adiabatic correction needs the same factor.
     if _hybrid:
         v_grad_lnps = v_grad_lnps * (sigma_coord.B_full * p_s[:, None] / p_adiab)
-    adiabatic = adiabatic + kappa * T_3d * v_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_grad_lnps
+    if _q_v is not None:
+        # vert_thermo_T carries kappa T F/p (theta form, and the ppm T_v
+        # remap too: measured, wet - dry = 0 at constant q_v); the moist
+        # vertical conversion adds kappa (T_v - T) F/p, on ppm via the
+        # conservative theta-form pair.
+        adiabatic = adiabatic + theta_form_vertical_conversion(
+            Tv - T_3d, mass_flux if _hybrid else sigma_dot, p_s, sigma_coord,
+            _hybrid, "sb" if _vert_scheme == "ppm" else _vert_scheme)
 
     dT_dt_3d = horiz_adv_T_3d + vert_thermo_T + adiabatic
     _thermo_terms = (ThermoTerms(horiz_adv=_horiz_adv_only,
