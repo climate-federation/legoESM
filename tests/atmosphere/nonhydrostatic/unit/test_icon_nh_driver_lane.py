@@ -356,3 +356,239 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
     for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "tracers"):
         np.testing.assert_array_equal(np.asarray(getattr(nb, k)),
                                       np.asarray(getattr(nc, k)), err_msg=k)
+
+
+# --------------------------------------------------------------------------- #
+# sedimentation fluxes: momentum and energy carried by falling water
+# --------------------------------------------------------------------------- #
+
+def _kessler_case(tmp_path, drop_face=None):
+    """A rainy, sheared moist column state; Kessler on ICON's own rho / dz
+    (the lane's coordinate); the lane's increments with the reported fluxes.
+    ``drop_face``: planted violation, zero the flux at that half level."""
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
+    from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
+    from legoesm.core.state import HydrostaticTendencies
+    drv = _driver(tmp_path, microphysics="kessler")
+    col, nat = drv.model, drv.state.native
+    g = col.grid
+    lat = np.asarray(g.cell_lat)[:, None]
+    zf = np.asarray(col.dyn.metrics.z_mc)
+    qr = 2e-3 * np.exp(-((zf - 3000.0) / 1500.0) ** 2) * (0.5 + 0.5 * np.cos(lat))
+    qc = 5e-4 * np.exp(-((zf - 2000.0) / 1000.0) ** 2)
+    nat = nat._replace(tracers=nat.tracers.at[:, :, 2].set(qr).at[:, :, 1].set(qc),
+                       vn=nat.vn + jnp.asarray(1e-3 * np.asarray(col.dyn.metrics.z_mc)
+                                                .mean(axis=0))[None, :]
+                       * g.primal_normal_v1[:, None])          # sheared westerly
+    view = col.column_view(nat)
+    coord = col.pressure_coord(nat)
+    rho, dz = coord.column_rho_dz
+    z = jnp.zeros_like(view.T.data)
+    hm = HydrometeorState(q_c=view.tracers["q_c"].data, q_r=view.tracers["q_r"].data,
+                          q_i=z, q_s=z, q_g=z, N_c=z, N_r=z, N_i=z)
+    out = kessler_microphysics(view.T.data, view.tracers["q_v"].data, hm,
+                               coord.pressure_at_full(view.p_s.data),
+                               coord.pressure_at_half(view.p_s.data), rho, dz, DT,
+                               KesslerConfig())
+    sed = out.sed_flux_half
+    if drop_face is not None:
+        sed = sed.at[:, drop_face, :].set(0.0)
+    tend = HydrostaticTendencies(
+        du_dt=None, dv_dt=None, dT_dt=out.dT_dt, dp_s_dt=None, dphis_dt=None,
+        tracer_tendencies={"q_v": out.dq_v_dt, "q_c": out.dq_c_dt, "q_r": out.dq_r_dt},
+        sed_flux_half=sed)
+    new, led = col.apply_with_sedimentation(
+        nat, None, None, tend.dT_dt, sed, tend.tracer_tendencies, DT,
+        lambda x: None if x is None else jnp.asarray(getattr(x, "data", x)))
+    return col, nat, new, led, out
+
+
+def _edge_momentum_closure(led, new):
+    """Per edge column: sum m1_e vn' - sum m0_e vn_mid == sinks - precip export."""
+    m0e, m1e = (np.asarray(x) for x in led["m_edge"])
+    lhs = (m1e * np.asarray(new.vn)).sum(1) - (m0e * np.asarray(led["vn_mid"])).sum(1)
+    rhs = (np.asarray(led["sink_edge_momentum"]).sum(1)
+           - np.asarray(led["precip_edge_momentum"]))
+    # per edge column, relative to that column's own momentum magnitude
+    scale = (m0e * np.abs(np.asarray(led["vn_mid"]))).sum(1)
+    assert np.isfinite(lhs).all() and np.isfinite(rhs).all()
+    calm = scale == 0.0
+    assert (lhs[calm] == rhs[calm]).all()
+    sc = np.where(calm, 1.0, scale)
+    return (np.abs(lhs - rhs) / sc).max(), (np.abs(rhs) / sc).max()
+
+
+def _energy_residual(col, nat, new, led):
+    """Per column: E(new) - E(old) - (phase + sources - precipitation), with
+    E = m (c_vd T + L_v q_v + g z + K) of the REALIZED native states."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import cell_kinetic_energy_h
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import tv_factor
+    cvd, L, g = constants.c_vd, constants.L_v, constants.g
+    z = np.asarray(col.dyn.metrics.z_mc)
+    dz = np.asarray(col.dyn.metrics.ddqz_z_full)
+    iv = col.tracer_names.index("q_v")
+
+    def E(st, K):
+        m = np.asarray(st.rho) * dz
+        T = np.asarray(st.theta_v * st.exner / tv_factor(st.tracers, col.tracer_names))
+        return (m * (cvd * T + L * np.asarray(st.tracers[:, :, iv]) + g * z + K)).sum(1)
+    E0 = E(nat, np.asarray(led["K"][0]))          # after the other physics' wind work
+    E1 = E(new, np.asarray(cell_kinetic_energy_h(new.vn, col.grid)))
+    pe = np.abs(np.asarray(led["precip_energy"]))
+    resid = E1 - E0 - (np.asarray(led["phase_energy"]).sum(1)
+                       + np.asarray(led["source_energy"]).sum(1) - pe)
+    # per column: round-off of that column's energy plus 1e-9 of its own export
+    bad = ~(np.abs(resid) <= 1e-13 * np.abs(E0) + 1e-9 * pe)     # NaN counts as bad
+    return int(bad.sum()), pe.max()
+
+
+def test_sedimentation_moves_momentum_and_energy_and_closes(tmp_path):
+    """Kessler with reported fluxes, rainy sheared column: momentum of the
+    prognostic edge winds closes per edge column (only the precipitation
+    exports it), the total energy of the REALIZED state closes per column
+    against the phase / source terms and the precipitation's energy, the
+    flux divergence is the rain's mass change (no spurious source) and the
+    bottom flux is the surface precipitation."""
+    from legoesm import constants
+    col, nat, new, led, out = _kessler_case(tmp_path)
+    P = np.asarray(out.sed_flux_half[:, :, 2])
+    assert P[:, -1].max() > 1e-5                                    # it rains
+    np.testing.assert_allclose(P[:, -1], np.asarray(out.precipitation), rtol=1e-12)
+    assert np.abs(np.asarray(led["S"])).max() < 1e-10 * DT * np.abs(P).max()
+    err, exported = _edge_momentum_closure(led, new)
+    assert exported > 1e-8 and err < 1e-14, (err, exported)
+    nbad, pe = _energy_residual(col, nat, new, led)
+    assert pe > 1.0 and nbad == 0, nbad
+    # Kessler's latent heating cancels its vapour change (simplified thermodynamics)
+    assert np.abs(np.asarray(led["phase_energy"]).sum(1)).max() < 1e-9 * pe
+    np.testing.assert_allclose(np.asarray(new.rho * col.dyn.metrics.ddqz_z_full),
+                               np.asarray(led["m"]), rtol=1e-14)
+    # realized cell momentum (reconstructed from the edges): reported only
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import cell_wind
+    area = np.asarray(col.grid.cell_area)[:, None]
+    m0, m1 = area * np.asarray(led["pre"]["m"]), area * np.asarray(led["m"])
+    u0 = np.asarray(cell_wind(led["vn_mid"], col.grid)[0])
+    u1 = np.asarray(cell_wind(new.vn, col.grid)[0])
+    print("cell-reconstructed zonal momentum change (global, area-weighted):",
+          (m1 * u1).sum() - (m0 * u0).sum(), "of", (m0 * np.abs(u0)).sum(),
+          "; c_vd sanity", constants.c_vd)
+
+
+def test_sedimentation_through_flow_beyond_a_layer_mass_stays_bounded(tmp_path):
+    """Through-flow of more than a layer's mass in one step: rain from a
+    massive upper reservoir layer falls through the thin lower layers.  With
+    the implicit donor every new edge wind is a convex combination of the old
+    ones (within their range per edge column), each layer's transported
+    temperature is no colder than the mass-weighted mixture of its old air
+    and the arriving water, rain stays non-negative, and momentum and
+    energy close."""
+    drv = _driver(tmp_path, microphysics="kessler")
+    col, nat = drv.model, drv.state.native
+    m0 = np.asarray(nat.rho * col.dyn.metrics.ddqz_z_full)
+    nC, nlev = m0.shape
+    res = int(np.argmax(m0[0, :nlev - 2]))                 # reservoir layer
+    flux = 0.8 * m0[:, res] / DT
+    assert (flux[:, None] * DT > m0[:, res + 1:]).any()     # > a layer's mass
+    sed = jnp.zeros((nC, nlev + 1, 6)).at[:, res + 1:, 2].set(jnp.asarray(flux)[:, None])
+    q = nat.tracers.at[:, res, 2].set(0.85)
+    sign = jnp.asarray(np.where(np.arange(nlev) % 2 == 0, 1.0, -1.0))
+    nat = nat._replace(tracers=q, vn=nat.vn + 10.0 * sign[None, :]
+                       * col.grid.primal_normal_v1[:, None])
+    dq_r = jnp.asarray(-np.diff(np.asarray(sed[:, :, 2]), axis=1) / m0)
+    new, led = col.apply_with_sedimentation(
+        nat, None, None, None, sed, {"q_r": dq_r}, DT,
+        lambda x: None if x is None else jnp.asarray(getattr(x, "data", x)))
+    assert (np.asarray(new.tracers[:, :, 2]) >= 0.0).all()
+    v0, v1 = np.asarray(led["vn_mid"]), np.asarray(new.vn)
+    lo, hi = v0.min(axis=1, keepdims=True), v0.max(axis=1, keepdims=True)
+    assert (v1 >= lo - 1e-12).all() and (v1 <= hi + 1e-12).all()
+    err, _ = _edge_momentum_closure(led, new)
+    assert err < 1e-14, err
+    # transported temperature vs the mixture (same stage on both sides)
+    m0p, T0 = np.asarray(led["pre"]["m"]), np.asarray(led["pre"]["T"])
+    T_tr = np.asarray(led["T_transport"])
+    F_in = DT * np.asarray(sed[:, :-1, 2])
+    T_above = np.concatenate([np.zeros_like(T_tr[:, :1]), T_tr[:, :-1]], axis=1)
+    T_mix = (m0p * T0 + F_in * T_above) / (m0p + F_in)
+    assert (T_tr - T_mix >= -1e-9).all(), (T_tr - T_mix).min()
+    nbad, pe = _energy_residual(col, nat, new, led)
+    assert nbad == 0, nbad
+    # the realized-KE heat (edge vs cell mixing mismatch) stays small: on the
+    # flat-terrain lane neighbouring cells share dz, so edge and cell masses
+    # differ only by the horizontal density contrast
+    dT_k = np.asarray(led["T"]) - T_tr
+    print("KE heat [K] at 0.8 reservoir-mass through-flow, +-10 m/s shear: min",
+          dT_k.min(), "max", dT_k.max())
+    assert dT_k.min() > -1e-3 and dT_k.max() < 0.5, (dT_k.min(), dT_k.max())
+
+
+def test_rainy_next_to_dry_columns_keeps_the_ke_heat_bounded(tmp_path):
+    """Horizontal flux contrast: rain falls through the northern-hemisphere
+    columns only (0.8 of the reservoir layer's mass through thinner layers),
+    +-10 m/s alternating layers.  Dry neighbours gain reconstructed kinetic
+    energy from the shared edges; the resulting cooling is bounded (measured
+    and asserted), energy and momentum close."""
+    drv = _driver(tmp_path, microphysics="kessler")
+    col, nat = drv.model, drv.state.native
+    m0 = np.asarray(nat.rho * col.dyn.metrics.ddqz_z_full)
+    nC, nlev = m0.shape
+    res = int(np.argmax(m0[0, :nlev - 2]))
+    wet = (np.asarray(col.grid.cell_lat) > 0.0)[:, None]
+    flux = np.where(wet, 0.8 * m0[:, res:res + 1] / DT, 0.0)
+    sed = jnp.zeros((nC, nlev + 1, 6)).at[:, res + 1:, 2].set(jnp.asarray(flux))
+    q = nat.tracers.at[:, res, 2].set(jnp.where(jnp.asarray(wet[:, 0]), 0.85, 0.0))
+    sign = jnp.asarray(np.where(np.arange(nlev) % 2 == 0, 1.0, -1.0))
+    nat = nat._replace(tracers=q, vn=nat.vn + 10.0 * sign[None, :]
+                       * col.grid.primal_normal_v1[:, None])
+    dq_r = jnp.asarray(-np.diff(np.asarray(sed[:, :, 2]), axis=1) / m0)
+    new, led = col.apply_with_sedimentation(
+        nat, None, None, None, sed, {"q_r": dq_r}, DT,
+        lambda x: None if x is None else jnp.asarray(getattr(x, "data", x)))
+    err, _ = _edge_momentum_closure(led, new)
+    assert err < 1e-14, err
+    nbad, _ = _energy_residual(col, nat, new, led)
+    assert nbad == 0, nbad
+    dT_k = np.asarray(led["T"]) - np.asarray(led["T_transport"])
+    dry = ~wet[:, 0]
+    print("KE heat [K], dry columns: min", dT_k[dry].min(), "; wet: min",
+          dT_k[~dry].min(), "max", dT_k[~dry].max())
+    # stated limit (measured 2026-12-01: -3.7e-5 K): the realized-wind KE a
+    # dry neighbour gains through a shared edge cools it by < 1e-3 K even at
+    # this extreme through-flow
+    assert dT_k.min() > -1e-3, dT_k.min()
+    assert np.isfinite(np.asarray(new.theta_v)).all()
+
+
+def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path):
+    """Production path: a rainy moist driver state stepped through the
+    driver's physics; the Kessler face fluxes arrive at the lane's
+    sedimentation coupling (non-zero, through combined physics)."""
+    drv = _driver(tmp_path, microphysics="kessler", days=2 * DT / 86400.0)
+    col = drv.model
+    seen = []
+    orig = col.apply_with_sedimentation
+
+    def spy(nat, du, dv, dT, sed, tt, dt, d):
+        jax.debug.callback(lambda x: seen.append(float(x)), jnp.max(sed))
+        return orig(nat, du, dv, dT, sed, tt, dt, d)
+    col.apply_with_sedimentation = spy
+    view = drv.state
+    zf = np.asarray(col.dyn.metrics.z_mc)
+    q_r = view.tracers["q_r"].data + jnp.asarray(2e-3 * np.exp(-((zf - 2000.0) / 800.0) ** 2))
+    drv.state = view._replace(tracers={**view.tracers,
+                                       "q_r": view.tracers["q_r"].replace(data=q_r)})
+    assert drv.run() == "COMPLETED"
+    assert seen and max(seen) > 1e-5, seen
+
+
+def test_dropped_sedimentation_flux_is_caught(tmp_path):
+    """Planted violation: zero the reported flux at one interior half level;
+    the flux divergence no longer matches the rain's mass change, so the
+    non-falling source S (which carries no momentum) becomes the size of the
+    dropped flux."""
+    col, nat, new, led, out = _kessler_case(tmp_path, drop_face=NLEV // 2)
+    P = np.asarray(out.sed_flux_half[:, NLEV // 2, 2])
+    assert P.max() > 1e-6
+    assert np.abs(np.asarray(led["S"])).max() > 0.5 * DT * P.max()

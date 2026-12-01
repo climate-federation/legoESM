@@ -50,7 +50,7 @@ from legoesm.core.field import Field
 from legoesm.grids.column_mesh import ColumnMesh
 
 from .icon_nh import (ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density,
-                      make_state)
+                      cell_kinetic_energy_h, make_state)
 
 
 def _pressures(nat, m):
@@ -114,9 +114,13 @@ class ICONPressureCoord:
     (``sigma_full``, ``dsigma``, ...) are NOT offered (AttributeError): they
     would describe the driver's reference grid, not these columns."""
 
-    def __init__(self, base, p_full, p_half):
+    def __init__(self, base, p_full, p_half, column_rho_dz=None):
         self._base, self._pf, self._ph = base, p_full, p_half
         self.n_levels = int(p_full.shape[1])
+        #: the column's actual (rho, dz): microphysics uses them, so its
+        #: sedimentation fluxes and the lane's layer masses agree
+        #: (rho dz = dp/g exactly)
+        self.column_rho_dz = column_rho_dz
 
     def _scale(self, p_s):
         if jnp.shape(p_s) != self._pf.shape[:1]:
@@ -360,7 +364,9 @@ class ICONColumnModel:
                           jnp.asarray(theta_v), m, tracers=trc)
 
     def pressure_coord(self, nat):
-        return ICONPressureCoord(self.sigma_coord, *_pressures(nat, self.dyn.metrics))
+        m = self.dyn.metrics
+        return ICONPressureCoord(self.sigma_coord, *_pressures(nat, m),
+                                 column_rho_dz=(nat.rho, m.ddqz_z_full))
 
     def apply_tendencies(self, nat, tend, dt):
         """ICON slow-physics increments over ``dt`` (see module docstring)."""
@@ -371,6 +377,11 @@ class ICONColumnModel:
         du, dv, dT = d(tend.du_dt), d(tend.dv_dt), d(tend.dT_dt)
         if (du is None) != (dv is None):
             raise ValueError("ICONColumnModel: physics returned one wind component only")
+        sed = d(getattr(tend, "sed_flux_half", None))
+        if self.moist and sed is not None:
+            return self.apply_with_sedimentation(nat, du, dv, dT, sed,
+                                                 getattr(tend, "tracer_tendencies", None)
+                                                 or {}, dt, d)[0]
         if du is not None:
             nat = nat._replace(vn=nat.vn + dt * edge_normal_tendency(du, dv, g))
         tt = getattr(tend, "tracer_tendencies", None) or {}
@@ -431,6 +442,118 @@ class ICONColumnModel:
             # passive-only tendencies change the tracer, never the thermodynamics
             tracers=jnp.where(jnp.any(jnp.stack(dq, axis=2) != 0.0, axis=2)[:, :, None],
                               q, q0))
+
+    def apply_with_sedimentation(self, nat, du, dv, dT, sed, tt, dt, d):
+        """Moist increments when the physics reports its half-level
+        sedimentation mass fluxes ``sed`` [kg m-2 s-1, +down, (nC, nlev+1,
+        6) in WATER_MASS_SPECIES order].  Returns ``(new_state, ledger)``.
+
+        Masses and tracers: the moist rule unchanged.  ``m = rho dz``, ``F``
+        the falling mass of the carried species over the step at the layer's
+        top (``F_in``) / bottom (``F_out``), ``S = m' - m - (F_in - F_out)``
+        the non-falling water source (a source ``S+``, e.g. surface
+        evaporation, arrives at rest and at the layer's pre-step T; a sink
+        ``S-`` leaves with the layer's new state).  Implicit donor, solved
+        top-down (water leaving a layer carries its NEW state, so every new
+        value is a convex combination -- bounded for any through-flow):
+
+        * momentum, on ICON's PROGNOSTIC edge-normal wind, per edge column,
+          masses / fluxes interpolated to the edges with ``c_lin_e``:
+          ``(m_e + S+_e + F_in,e) vn' = m_e vn + F_in,e vn'_above``, after the
+          other physics' wind tendencies (``vn + dt ddt_vn_phy``, their work
+          external).  Edge-column momentum closes exactly; precipitation
+          exports ``F_sfc,e vn'_b``.
+        * internal + potential energy, simplified thermodynamics (one heat
+          capacity c_vd for all water, the only form that closes with the
+          physics' constant L_v / c_pd heating),
+          ``(m + S+ + F_in) c_vd T' = m c_vd T + m Q + S+ c_vd T
+          + F_in (c_vd T'_above + g (z_above - z))`` (+ ``F_sfc g (z_b -
+          z_sfc)`` in the bottom layer: the falling water's potential energy
+          is heat);
+        * kinetic energy, ICON's cell KE of the edge winds (the energy
+          diagnostic's): its change, net of what the water carries in and out,
+          is heat, ``m' c_vd dT = -(m' K' - m K) + F_in K'_above - F_out K'
+          + S- K'``, applied after the transport.
+
+        ``E = m (c_vd T + L_v q_v + g z + K)`` then closes per column against
+        ``m Q + L_v d(m q_v)`` (phase / external heating), the source / sink
+        terms and the precipitation export ``F_sfc (c_vd T_b + g z_sfc +
+        K_b)``."""
+        g, m_ = self.grid, self.dyn.metrics
+        cvd, grav = constants.c_vd, constants.g
+        names = self.tracer_names
+        q0 = nat.tracers
+        dz = m_.ddqz_z_full
+        m0 = nat.rho * dz
+        T0 = nat.theta_v * nat.exner / tv_factor(q0, names)
+        Q = jnp.zeros_like(T0) if dT is None else constants.c_pd * dt * dT
+        dq = [dt * d(tt[nm]) if nm in tt else jnp.zeros_like(T0) for nm in names]
+        D = sum((dq[i] for i, nm in enumerate(names) if nm in WATER_MASS_SPECIES),
+                jnp.zeros_like(T0))
+        rho = nat.rho * (1.0 + D)
+        q = jnp.stack([(q0[:, :, i] + dq[i]) / (1.0 + D) for i in range(len(names))], axis=2)
+        m1 = rho * dz
+        falling = [WATER_MASS_SPECIES.index(nm) for nm in names
+                   if nm in WATER_MASS_SPECIES and nm != "q_v"]
+        P = sum((sed[:, :, i] for i in falling), jnp.zeros_like(sed[:, :, 0]))
+        F_in, F_out = dt * P[:, :-1], dt * P[:, 1:]
+        S = m1 - m0 - (F_in - F_out)
+        Sp, Sm = jnp.maximum(S, 0.0), jnp.minimum(S, 0.0)
+        z = m_.z_mc
+        z_sfc = m_.z_ifc[:, -1]
+
+        def top_down(f, x0, xs):
+            _, ys = jax.lax.scan(f, x0, tuple(a.T for a in xs))
+            return ys.T
+
+        # ---- momentum on the edge normals (c_lin_e: linear, so the edge
+        # masses obey the same balance m1_e = m0_e + S_e + F_in,e - F_out,e)
+        ce = lambda x: op.cell_to_edge(x, g)                    # noqa: E731
+        m0e, Spe, Fie = ce(m0), ce(Sp), ce(F_in)
+        vn_mid = nat.vn if du is None else nat.vn + dt * edge_normal_tendency(du, dv, g)
+
+        def mom(va, x):
+            m0k, vk, fin, Spk = x
+            v1 = (m0k * vk + fin * va) / (m0k + Spk + fin)
+            return v1, v1
+        vn = top_down(mom, jnp.zeros_like(vn_mid[:, 0]), (m0e, vn_mid, Fie, Spe))
+
+        # ---- internal + potential energy (cells)
+        h0 = m0 * cvd * T0 + m0 * Q + Sp * cvd * T0
+        h0 = h0.at[:, -1].add(F_out[:, -1] * grav * (z[:, -1] - z_sfc))
+        dzc = jnp.concatenate([jnp.zeros_like(z[:, :1]), z[:, :-1] - z[:, 1:]], axis=1)
+
+        def ene(Ta, x):
+            m0k, h0k, fin, Spk, dzk = x
+            T1 = (h0k + fin * (cvd * Ta + grav * dzk)) / ((m0k + Spk + fin) * cvd)
+            return T1, T1
+        T_tr = top_down(ene, jnp.zeros_like(T0[:, 0]), (m0, h0, F_in, Sp, dzc))
+
+        # ---- kinetic energy of the realized winds -> heat (after transport)
+        K_mid = cell_kinetic_energy_h(vn_mid, g)
+        K1 = cell_kinetic_energy_h(vn, g)
+        K1a = jnp.concatenate([jnp.zeros_like(K1[:, :1]), K1[:, :-1]], axis=1)
+        heat_k = -(m1 * K1 - m0 * K_mid) + F_in * K1a - F_out * K1 + Sm * K1
+        T1 = T_tr + heat_k / (m1 * cvd)
+        ex, th = eos_exner_theta(rho, T1 * tv_factor(q, names))
+        new = nat._replace(vn=vn, rho=rho, exner=ex, theta_v=th, tracers=q,
+                           exner_pr=nat.exner_pr + (ex - nat.exner))
+        iv = names.index("q_v") if "q_v" in names else None
+        dmqv = (jnp.zeros_like(T0) if iv is None
+                else m1 * q[:, :, iv] - m0 * q0[:, :, iv])
+        F_sfc = F_out[:, -1]
+        Fse = ce(F_out)[:, -1]
+        ledger = dict(
+            T=T1, T_transport=T_tr, m=m1, S=S, m_edge=(m0e, ce(m1)), vn_mid=vn_mid,
+            K=(K_mid, K1),
+            precip_edge_momentum=Fse * vn[:, -1],
+            sink_edge_momentum=ce(Sm) * vn,
+            precip_energy=F_sfc * (cvd * T_tr[:, -1] + grav * z_sfc + K1[:, -1]),
+            phase_energy=m0 * Q + constants.L_v * dmqv,
+            source_energy=Sp * (cvd * T0 + grav * z) + Sm * (cvd * T_tr + grav * z + K1),
+            external_work=m0 * (K_mid - cell_kinetic_energy_h(nat.vn, g)),
+            pre=dict(T=T0, m=m0, Q=Q))
+        return new, ledger
 
     def step(self, state, dt, physics_fn=None, forcing=None, phys_state=None):
         """ICON dynamics step, then one physics evaluation on the column view

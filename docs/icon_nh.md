@@ -160,9 +160,50 @@ column lanes:
   total = water change, round-off).  Moist IC: the driver's humidity rule
   (`rh_init q_sat (p/p_s)^2`, capped) on the isothermal rest column, then
   ICON's hydrostatic adjustment of the moist `theta_v`.
-  KNOWN GAP (RULE 0, reported): the momentum and enthalpy carried by the
-  water mass moved are not accounted -- winds are kept while `rho` changes
-  (the MPAS / spectral / FV3 lanes' convention).  Measured (res 2, 8 levels,
+* sedimentation fluxes (user decision 2026-12-01): microphysics may report
+  the step-mean half-level falling-water mass fluxes per species
+  (`MicrophysicsOutput.sed_flux_half` -> `HydrostaticTendencies.sed_flux_half`,
+  (ncol, nlev+1, 6) in `WATER_MASS_SPECIES` order, +down, top 0, bottom =
+  surface precipitation; appended optional fields, every other lane bitwise).
+  Kessler reports rain (conserving sedimentation only: there the flux
+  divergence IS the sedimentation mass change).  On the ICON lane the
+  microphysics then uses ICON's own `rho`, `dz` (`ICONPressureCoord.
+  column_rho_dz`, `rho dz = dp/g`), and the coupling moves, by an IMPLICIT
+  donor solved top-down (bounded for any through-flow):
+  * momentum on the prognostic EDGE-normal wind, per edge column (masses and
+    fluxes by `c_lin_e`): edge-column momentum closes exactly, precipitation
+    exports `F_sfc vn_b`; a non-falling water source arrives at rest;
+  * internal + potential energy with ONE heat capacity c_vd for all water
+    (simplified thermodynamics: the only form that closes with the physics'
+    constant L_v / c_pd heating); falling water's potential energy is heat;
+  * kinetic energy of the realized winds (ICON cell KE): its change net of
+    what the water carries is heat;
+  * `E = m (c_vd T + L_v q_v + g z + K)` closes per column against the phase
+    / external heating, the source / sink terms and the precipitation export
+    `F_sfc (c_vd T_b + g z_sfc + K_b)`.
+  Measured (res 2, 8 levels, Kessler on a rainy sheared column): edge-column
+  momentum residual < 1e-14 of each column's |momentum|; energy residual per
+  column < 1e-13 of its E + 1e-9 of its precipitation export; non-falling
+  source < 1e-10 of the moved mass; through-flow of 0.8 of the most massive
+  layer through thinner layers with +-10 m/s shear: edge winds within their
+  old range, KE heat 0 .. 0.13 K (no cooling); rain in one hemisphere only
+  (horizontal flux contrast): dry neighbours cool by at most 3.7e-5 K
+  through the shared edges' realized KE (asserted < 1e-3 K).  The cell-reconstructed
+  momentum is not a conserved quantity of this scheme (projection),
+  reported: global area-weighted zonal change -4.5e12 of 3.4e19 kg m s-1.
+  Votes (codex + author, before code): D1 donor momentum A/A, D2 c_vd
+  energy + PE/KE as heat A/A (with codex's corrections: external wind work
+  excluded, export at z_sfc, explicit ledger), D3 ICON rho/dz to the
+  microphysics A/A, D4 one optional species-resolved field A/A, D5 no-flux
+  path unchanged A/A.  Codex r16-r19 HIGHs fixed (explicit-donor overshoot ->
+  implicit; realized-state energy; momentum on the prognostic edge winds;
+  transported-T exports); r20: NO HIGH (KE-heat mismatch bounded as above).
+  KNOWN GAP per scheme: microphysics that do not report the fluxes (every
+  scheme but Kessler today) keep the previous behaviour on this lane --
+  winds kept while `rho` changes, no enthalpy transport (measured for the
+  no-flux path: <= 3.3e-6 of column |momentum| per step).  Follow-up:
+  report fluxes from the other single-moment schemes; the MPAS / spectral /
+  FV3 lanes do not read the field (bitwise).  Measured (res 2, 8 levels,
   Kessler + gray radiation, 1 day): momentum of the moved mass at the cell
   winds, per step at most 3.3e-6 of the column-integrated |momentum|, net
   2.1e-6 over the day.
