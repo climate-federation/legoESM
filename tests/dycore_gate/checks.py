@@ -502,8 +502,9 @@ MOIST_TRACKING_BRANCH = "work/moist-buoyancy"
 #: this (a perpendicular spurious response moves the cosine)
 MOIST_HELD_TOL = 0.02
 #: a held-open dry_bitwise mismatch may not grow beyond this factor of its
-#: recorded max |diff| (nor appear in a new field)
-MOIST_HELD_DRY_FACTOR = 10.0
+#: recorded [max, rms] |diff| (nor appear in a new field); tier 1 runs on
+#: CPU, where the step is deterministic
+MOIST_HELD_DRY_FACTOR = 2.0
 
 
 def moist_probe_owner(registry: dict[str, Entry], probe: str):
@@ -603,10 +604,11 @@ def check_moist_coverage(registry: dict[str, Entry], moist_probes: set,
         hd = item.get("held_dry")
         if ("dry_bitwise" in classes) != (hd is not None) or (
                 hd is not None and not (isinstance(hd, dict) and hd and all(
-                    isinstance(x, (int, float)) and math.isfinite(x)
-                    and x > 0 for x in hd.values()))):
+                    isinstance(v, (list, tuple)) and len(v) == 2 and all(
+                        isinstance(x, (int, float)) and math.isfinite(x)
+                        and x > 0 for x in v) for v in hd.values()))):
             errs.append(f"MOIST_PENDING {p}: held_dry {hd!r} must give "
-                        f"{{field: max|diff| > 0}} iff dry_bitwise is held")
+                        f"{{field: [max, rms] > 0}} iff dry_bitwise is held")
         if item.get("branch") != MOIST_TRACKING_BRANCH:
             errs.append(f"MOIST_PENDING {p}: tracking branch must be "
                         f"{MOIST_TRACKING_BRANCH!r}")
@@ -674,17 +676,34 @@ def check_moist_result(result, registry: dict[str, Entry],
 
 
 def check_moist_pending_ratchet(base: dict, head: dict) -> list[str]:
-    """MOIST_PENDING may only SHRINK: no new probe, no new failure class."""
+    """MOIST_PENDING may only SHRINK: no new probe, no new failure class,
+    no changed held_ratio signature of a retained leg, no held_dry value
+    raised or added."""
     errs = []
     for p, item in head.items():
         if p not in base:
             errs.append(f"MOIST_PENDING: new entry {p!r} (the list may only "
                         f"shrink)")
             continue
-        extra = set(item.get("fails", [])) - set(base[p].get("fails", []))
+        b = base[p]
+        extra = set(item.get("fails", [])) - set(b.get("fails", []))
         if extra:
             errs.append(f"MOIST_PENDING {p}: new failure classes "
                         f"{sorted(extra)} (the list may only shrink)")
+        bh = b.get("held_ratio", {})
+        for leg, sig in item.get("held_ratio", {}).items():
+            if leg in bh and sig != bh[leg]:
+                errs.append(f"MOIST_PENDING {p}: held_ratio[{leg!r}] "
+                            f"changed {bh[leg]!r} -> {sig!r} (re-baselining "
+                            f"a held signature is not a shrink)")
+        bd = b.get("held_dry") or {}
+        for f, v in (item.get("held_dry") or {}).items():
+            old = bd.get(f)
+            if old is not None and not isinstance(old, (list, tuple)):
+                old = [old, math.inf]       # a max-only base value
+            if old is None or any(x > y for x, y in zip(v, old)):
+                errs.append(f"MOIST_PENDING {p}: held_dry[{f!r}] {v!r} "
+                            f"added or raised over {bd.get(f)!r}")
     return errs
 
 
@@ -717,7 +736,8 @@ def moist_gate_verdict(failures: dict, pending: dict | None, result):
                     hard.append(f"{result.name}: {leg} {f} is held open as "
                                 f"PASSIVE but now responds to moisture "
                                 f"wrongly (ratio {m.get('ratio'):.4g}): "
-                                f"finish the fix or update MOIST_PENDING")
+                                f"finish the fix (a held signature may not "
+                                f"be re-baselined)")
                 continue
             rc = want.get(f) if isinstance(want, dict) else None
             if rc is None or not (
@@ -726,14 +746,17 @@ def moist_gate_verdict(failures: dict, pending: dict | None, result):
                 hard.append(f"{result.name}: {leg} {f} (ratio "
                             f"{m.get('ratio'):.4g}, cos {m.get('cos'):.4g}) "
                             f"left its held failure signature {rc}: finish "
-                            f"the fix or update MOIST_PENDING")
+                            f"the fix (a held signature may not be "
+                            f"re-baselined)")
     if "dry_bitwise" in held and failures.get("dry_bitwise"):
         hd = (pending or {}).get("held_dry") or {}
         for f, d in sorted(result.dry_maxdiff.items()):
-            if f not in hd or not d <= MOIST_HELD_DRY_FACTOR * hd[f]:
-                hard.append(f"{result.name}: dry_bitwise {f} max|diff| "
-                            f"{d:.3e} outside its held signature "
-                            f"{hd.get(f)}: fix it or update MOIST_PENDING")
+            h = hd.get(f)
+            if h is None or not all(x <= MOIST_HELD_DRY_FACTOR * y
+                                    for x, y in zip(d, h)):
+                hard.append(f"{result.name}: dry_bitwise {f} [max, rms] "
+                            f"|diff| {d} outside its held signature {h}: "
+                            f"fix it (MOIST_PENDING may only shrink)")
     if hard:
         return "fail", hard
     if not held:

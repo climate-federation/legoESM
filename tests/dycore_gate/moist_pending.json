@@ -110,17 +110,17 @@
         "condensate:q_r": 0.0,
         "mixed": {
           "u": [
-            -1.547,
-            -1.0
+            1.883,
+            0.785
           ],
           "v": [
-            -1.541,
-            -1.0
+            1.617,
+            0.564
           ]
         }
       },
       "branch": "work/moist-buoyancy",
-      "reason": "vapour PASSES (ratio 0.99994 on the moist=True arm); NO condensate loading: the wind response to a 2 g/kg condensate anomaly (Kessler cloud + rain slots) is exactly 0 (only sphum enters, via zvir); the mixed leg (q_v + equal q_c/q_r) therefore reads ratio -1.55 (vapour response only)"
+      "reason": "vapour PASSES (ratio 0.9999 on the moist=True arm); NO condensate loading: the wind response to a 2 g/kg condensate anomaly (Kessler cloud or rain slot) is exactly 0 (only sphum enters, via zvir), so the mixed leg reads the vapour-only response (ratio 1.88 u, 1.62 v)"
     },
     "moist_nh_cubed_sphere": {
       "fails": [
@@ -134,29 +134,47 @@
         "condensate:q_r": 0.0,
         "mixed": {
           "u": [
-            -1.547,
-            -1.0
+            1.884,
+            0.787
           ],
           "v": [
-            -1.543,
-            -1.0
+            1.628,
+            0.567
           ],
           "w": [
-            -1.427,
-            -0.932
+            -0.274,
+            -0.275
           ]
         }
       },
       "held_dry": {
-        "delp": 6.37e-11,
-        "delz": 1.26e-11,
-        "pt": 3.07e-12,
-        "u": 5.33e-13,
-        "v": 6.27e-13,
-        "w": 1.2e-12
+        "delp": [
+          6.37e-11,
+          2.21e-12
+        ],
+        "delz": [
+          1.26e-11,
+          4.67e-13
+        ],
+        "pt": [
+          3.07e-12,
+          7.11e-14
+        ],
+        "u": [
+          5.33e-13,
+          2.34e-14
+        ],
+        "v": [
+          6.27e-13,
+          2.44e-14
+        ],
+        "w": [
+          1.2e-12,
+          2.97e-14
+        ]
       },
       "branch": "work/moist-buoyancy",
-      "reason": "vapour PASSES (ratio 0.99994); NO condensate loading (response to a cloud/rain anomaly exactly 0; mixed leg ratio -1.55 u/v, -1.43 w); and moist=True with q=0 is NOT bit-identical to moist=False (max |diff| delp 6.4e-11 Pa, w 1.2e-12 m/s after one step; independent of the tracer count; PLAUSIBLE cause: the moist NH arm takes the non-adiabatic remap branch)"
+      "reason": "vapour PASSES (ratio 0.9999); NO condensate loading (response to a cloud or rain anomaly exactly 0; mixed leg ratio 1.88 u, 1.63 v, -0.27 w); and moist=True with q=0 is NOT bit-identical to moist=False (max |diff| delp 6.4e-11 Pa, w 1.2e-12 m/s after one step; independent of the tracer count; PLAUSIBLE cause: the moist NH arm takes the non-adiabatic remap branch)"
     }
   }
 }

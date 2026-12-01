@@ -328,10 +328,15 @@ def test_planted_wrong_solver_identity_or_fields_fails():
     assert check_moist_legs("x", ("vapour", "mixed"))
 
 
-def test_planted_nonfinite_step_errors():
-    from scripts.matrix.moist_buoyancy_probes import _finite
+def test_planted_nonfinite_or_reshaped_step_errors():
+    from scripts.matrix.moist_buoyancy_probes import _finite, _schema
     with pytest.raises(FloatingPointError):
         _finite("x", "a step", {"T": np.array([1.0, np.nan])})
+    with pytest.raises(TypeError):
+        _finite("x", "a step", {"T": np.ones(3, np.float32)})
+    ref = _schema({"T": np.ones(3)})
+    with pytest.raises(ValueError):
+        _finite("x", "a step", {"T": np.ones((1, 3))}, ref)
 
 
 def test_planted_missing_probe_fails():
@@ -414,21 +419,38 @@ def test_planted_pending_dry_bitwise_signature():
     nb = _fake_result("not_bitwise")
     f = check_moist_result(nb, _FAKE_REG, _FAKE_FIELDS)
     d = nb.dry_maxdiff["w"]
-    assert d > 0 and set(nb.dry_maxdiff) == {"w"}
+    assert min(d) > 0 and set(nb.dry_maxdiff) == {"w"}
     held = _held(["dry_bitwise"], held_ratio={}, held_dry={"w": d})
     assert moist_gate_verdict(f, held, nb)[0] == "xfail"
-    for hd in ({"w": d / 20.0}, {"T": d}):
+    for hd in ({"w": [d[0] / 3.0, d[1]]}, {"w": [d[0], d[1] / 3.0]},
+               {"T": d}):
         assert moist_gate_verdict(f, {**held, "held_dry": hd}, nb)[0] == "fail"
 
 
 def test_planted_pending_ratchet():
-    base = {"a": {"fails": ["vapour", "condensate"]}}
+    base = {"a": {"fails": ["vapour", "mixed", "dry_bitwise"],
+                  "held_ratio": {"vapour": 0.0, "mixed": {"u": [-1.5, -1.0]}},
+                  "held_dry": {"u": [1e-12, 1e-13]}}}
     assert check_moist_pending_ratchet(base, {}) == []
-    assert check_moist_pending_ratchet(base, {"a": {"fails": ["vapour"]}}) == []
+    assert check_moist_pending_ratchet(base, {"a": {
+        "fails": ["vapour"], "held_ratio": {"vapour": 0.0}}}) == []
+    assert check_moist_pending_ratchet(base, {"a": {
+        **base["a"], "held_dry": {"u": [5e-13, 1e-13]}}}) == []
     assert check_moist_pending_ratchet(
         base, {"b": {"fails": ["vapour"]}})
     assert check_moist_pending_ratchet(
-        base, {"a": {"fails": ["vapour", "dry_bitwise"]}})
+        base, {"a": {**base["a"], "fails": ["vapour", "condensate:q_c"]}})
+    assert check_moist_pending_ratchet(base, {"a": {
+        **base["a"], "held_ratio": {"vapour": 0.0,
+                                    "mixed": {"u": [-1.0, -1.0]}}}})
+    assert check_moist_pending_ratchet(base, {"a": {
+        **base["a"], "held_dry": {"u": [2e-12, 1e-13]}}})
+    assert check_moist_pending_ratchet(base, {"a": {
+        **base["a"], "held_dry": {"u": [1e-12, 1e-13], "v": [1.0, 1.0]}}})
+    legacy = {"a": {**base["a"], "held_dry": {"u": 1e-12}}}
+    assert check_moist_pending_ratchet(legacy, base) == []
+    assert check_moist_pending_ratchet(legacy, {"a": {
+        **base["a"], "held_dry": {"u": [2e-12, 1e-13]}}})
 
 
 def test_planted_bad_pending_entry_fails():
@@ -449,6 +471,6 @@ def test_planted_bad_pending_entry_fails():
     ok = check_moist_coverage(REGISTRY, set(MOIST_PROBES), {
         "moist_nh_mpas": {"fails": ["dry_bitwise"], "branch":
                           "work/moist-buoyancy", "reason": "x",
-                          "held_ratio": {}, "held_dry": {"w": 1e-12}}},
+                          "held_ratio": {}, "held_dry": {"w": [1e-12, 1e-13]}}},
         _PROBE_LEGS)
     assert ok == []

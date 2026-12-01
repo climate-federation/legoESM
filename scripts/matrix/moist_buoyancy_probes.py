@@ -112,7 +112,8 @@ class MoistProbeResult:
     #: the zero-moisture step equals the dry configuration bit for bit
     dry_bitwise: bool = False
     dry_mismatch: tuple = ()
-    #: field -> max |moist-capable(q=0) - dry| (inf: shape/dtype/finite)
+    #: field -> [max, rms] of |moist-capable(q=0) - dry| (inf: missing,
+    #: reshaped, retyped or non-finite)
     dry_maxdiff: dict = field(default_factory=dict)
     #: the dry-equivalent response of every gated field is resolvable
     #: (non-degenerate probe)
@@ -138,31 +139,50 @@ def _rms(x) -> float:
 
 
 def _mismatch(fa: dict, fb: dict) -> dict:
-    """``{field: max|diff|}`` of the fields of two ``dynamics`` dicts that
-    are not BYTE-identical (signed zeros and NaN payloads count); ``inf``
-    for a missing, reshaped or non-finite field."""
+    """``{field: [max|diff|, rms diff]}`` of the fields of two ``dynamics``
+    dicts that are not BYTE-identical (signed zeros and NaN payloads
+    count); ``inf`` for a missing, reshaped, retyped or non-finite field."""
     out = {}
     for k in sorted(set(fa) | set(fb)):
         if k not in fa or k not in fb:
-            out[k] = math.inf
+            out[k] = [math.inf, math.inf]
             continue
         a = np.ascontiguousarray(np.asarray(getattr(fa[k], "data", fa[k])))
         b = np.ascontiguousarray(np.asarray(getattr(fb[k], "data", fb[k])))
         if a.shape != b.shape or a.dtype != b.dtype or not (
                 np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
-            out[k] = math.inf
+            out[k] = [math.inf, math.inf]
         elif a.tobytes() != b.tobytes():
-            out[k] = float(np.max(np.abs(a - b)))
+            d = np.abs(a - b)
+            out[k] = [float(np.max(d)), float(np.sqrt(np.mean(d * d)))]
     return out
 
 
-def _finite(name: str, what: str, fields: dict) -> dict:
-    """Every dry prognostic of a step's output finite, else the probe
-    errors (non-finite output is never a pending-able failure)."""
+_FP64 = (np.dtype(np.float64), np.dtype(np.complex128))
+
+
+def _schema(fields: dict) -> dict:
+    return {k: (np.shape(np.asarray(getattr(v, "data", v))),
+                np.asarray(getattr(v, "data", v)).dtype)
+            for k, v in fields.items()}
+
+
+def _finite(name: str, what: str, fields: dict, schema=None) -> dict:
+    """Every dry prognostic of a step's output finite, fp64 and (given
+    ``schema``) of the reference keys/shapes/dtypes, else the probe errors
+    (never a pending-able failure; no silent broadcast or precision loss
+    before the response arithmetic)."""
     bad = [k for k, v in fields.items()
            if not np.all(np.isfinite(np.asarray(getattr(v, "data", v))))]
     if bad:
         raise FloatingPointError(f"{name}: non-finite {bad} after {what}")
+    sch = _schema(fields)
+    low = sorted(k for k, (_, dt) in sch.items() if dt not in _FP64)
+    if low:
+        raise TypeError(f"{name}: non-fp64 {low} after {what}")
+    if schema is not None and sch != schema:
+        raise ValueError(f"{name}: field keys/shapes/dtypes after {what} "
+                         f"differ from the zero-moisture step")
     return fields
 
 
@@ -172,14 +192,17 @@ RESOLVE_ULPS = 1.0e4
 #: and it must scale with the anomaly: half the anomaly gives half the
 #: response, full residual within this fraction (round-off does not scale:
 #: an uncorrelated response reads ~2.2).  Measured 2026-12-01: <= 0.007 on
-#: every gated field except FV3 NH w (0.27, a weak 4e-6 m/s response)
-LINEARITY_TOL = 0.5
+#: every gated field except FV3 NH w (0.27, a weak 4e-6 m/s response,
+#: which gets ``LINEARITY_TOL_FV3_NH_W`` through ``linearity_tol``)
+LINEARITY_TOL = 0.1
+#: the ONE reviewed exception (codex + author vote, round 3): FV3 NH w
+LINEARITY_TOL_FV3_NH_W = 0.5
 
 
 def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             add_moisture: Callable, dry_equivalent: Callable,
             dynamics: Callable, response_fields: dict, condensate: tuple,
-            convention: str, variant: str,
+            convention: str, variant: str, linearity_tol: dict | None = None,
             notes: str = "") -> MoistProbeResult:
     """Run the protocol above.
 
@@ -215,6 +238,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     base = promote_fp64(base)
     dry_base = promote_fp64(dry_base)
     fz = _finite(name, "the zero-moisture step", dynamics(_step(model, base)))
+    sch0 = _schema(fz)
     f0 = {k: _arr(v) for k, v in fz.items()}
     d0 = dynamics(base)
     missing = sorted({k for v in response_fields.values() for k in v} - set(f0))
@@ -235,12 +259,14 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                                    jax.tree_util.tree_leaves(base))):
             raise RuntimeError(f"{name}: add_moisture({leg!r}) changed "
                                f"nothing")
-        fm = _finite(name, f"the {leg} step", dynamics(_step(model, moist)))
+        fm = _finite(name, f"the {leg} step",
+                     dynamics(_step(model, moist)), sch0)
         fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(
-            _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)))))
+            _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)))),
+            sch0)
         fh = (_finite(name, "the half-amplitude step", dynamics(
             _step(model, promote_fp64(
-                dry_equivalent(base, leg, 0.5 * Q_AMP)))))
+                dry_equivalent(base, leg, 0.5 * Q_AMP)))), sch0)
             if leg == "vapour" else None)
         per = {}
         for k in response_fields[leg_kind(leg)]:
@@ -259,7 +285,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                 # (non-linear / round-off) part counts
                 resid = (_arr(fh[k]) - f0[k]) - 0.5 * rd
                 lin = _rms(resid) / (0.5 * _rms(rd))
-                ok_res = lin <= LINEARITY_TOL
+                ok_res = lin <= (linearity_tol or {}).get(k, LINEARITY_TOL)
             resolvable = resolvable and ok_res
             ratio = md / dd if dd > 0.0 else math.nan
             cos = (md / math.sqrt(mm * dd)) if mm > 0.0 and dd > 0.0 \
@@ -277,7 +303,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         name=name, solver=solver_id(model), variant=variant,
         convention=convention, legs=out_legs,
         dry_bitwise=not mismatch,
-        dry_mismatch=tuple(f"{k}: max|diff|={v:.3e}"
+        dry_mismatch=tuple(f"{k}: max|diff|={v[0]:.3e} rms={v[1]:.3e}"
                            for k, v in mismatch.items()),
         dry_maxdiff=mismatch,
         resolvable=bool(resolvable), wall=time.time() - t0,
@@ -316,9 +342,13 @@ def leg_q(leg: str, pattern, condensate: tuple, amp: float = Q_AMP) -> dict:
     z = np.zeros_like(q)
     out = {"q_v": q if leg in ("vapour", "mixed") else z}
     n = len(condensate)
+    # mixed: condensate on a DIFFERENT spatial shape, 0.5 * amp *
+    # pattern**2 (less than half the vapour total), split at distinct
+    # weights 1:2:..:n
+    q2 = 0.5 * amp * np.asarray(pattern, np.float64) ** 2
     for i, c in enumerate(condensate):
-        if leg == "mixed":                 # distinct weights 1:2:..:n
-            out[c] = q * (i + 1) / (n * (n + 1) / 2)
+        if leg == "mixed":
+            out[c] = q2 * (i + 1) / (n * (n + 1) / 2)
         else:
             out[c] = q if leg == f"condensate:{c}" else z
     return out
@@ -554,6 +584,8 @@ def _duo_moist(name: str, *, hydrostatic: bool):
         name, model=model, dry_model=dry_model, base=base, dry_base=dry,
         dt=_DUO_DT, add_moisture=add, dry_equivalent=dry_eq,
         dynamics=dyn, response_fields={leg: resp for leg in LEG_KINDS}, condensate=cond,
+        linearity_tol=(None if hydrostatic
+                       else {"w": LINEARITY_TOL_FV3_NH_W}),
         convention=("hydrostatic" if hydrostatic else "total_density"),
         variant=f"hydrostatic={mc.hydrostatic} moist={mc.moist} "
                 f"km={mc.km} C{_DUO_N}",
@@ -751,11 +783,14 @@ def _plane_moist(name: str, *, spectral: bool):
     model = cls(grid, hc, tm, base_cfg)
     dry_model = cls(grid, hc, tm, base_cfg._replace(moist_buoyancy=False))
     rest = promote_fp64(make_rest_state(grid, hc, dtype=jnp.float64))
+    # independent x AND y structure (a row-broadcast or y-averaging bug
+    # changes the response)
     x = np.asarray(grid.xc, np.float64)
-    horiz = 0.5 * (1.0 + np.cos(2.0 * np.pi * x / (grid.nx * 200.0)))
-    pat = np.broadcast_to(horiz[None, :, None]
-                          * level_profile(grid.nlev)[None, None, :],
-                          (grid.ny, grid.nx, grid.nlev)).copy()
+    y = np.arange(grid.ny, dtype=np.float64) / grid.ny
+    hx = 0.5 * (1.0 + np.cos(2.0 * np.pi * x / (grid.nx * 200.0)))
+    hy = 1.0 + 0.5 * np.cos(2.0 * np.pi * y)
+    pat = (hy[:, None, None] * hx[None, :, None]
+           * level_profile(grid.nlev)[None, None, :]) / 1.5
     th_ref = np.asarray(hc.theta_ref)[None, None, :]
     rho_ref = np.asarray(hc.rho_ref)[None, None, :]
     cond = _bulk_species()
@@ -800,7 +835,7 @@ def _plane_moist(name: str, *, spectral: bool):
         dry_equivalent=dry_eq, dynamics=dyn,
         response_fields={leg: ("w",) for leg in LEG_KINDS}, condensate=cond,
         convention="anelastic_buoyancy", variant="16x4x16",
-        notes=("rest state; non-negative (1 + cos(2 pi x/L))/2 anomaly; "
+        notes=("rest state; non-negative x-and-y-structured anomaly; "
                "moist_buoyancy=True vs the dry configuration "
                "(moist_buoyancy=False, no tracer slots); slots "
                "[q_v, q_c, q_r, q_i, q_s, q_g]"))

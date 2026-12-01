@@ -233,11 +233,14 @@ tier 1.
     condensate species (the bulk set q_c/q_r/q_i/q_s/q_g for the PE dicts
     and the plane slots, the Kessler q_c/q_r for FV3 duo and the global NH
     cores), so a skipped or mis-indexed species fails its leg; and `mixed`
-    (q_v plus every species at distinct weights 1:2:...:n), so a branch
-    that drops loading when vapour is present fails. Each leg puts a
+    (q_v plus condensate on a different spatial shape, `0.5 * 2 g/kg *
+    pattern^2`, species at distinct weights 1:2:...:n), so a branch that drops loading
+    when vapour is present, or mixes the two up, fails. The plane anomaly
+    varies in x and y. Each leg puts a
     localized, non-negative 2 g/kg anomaly into the moisture slots, all dry
     prognostics bit-unchanged (checked), and takes ONE step; every step's
-    dry prognostics must be finite (else a hard probe error);
+    dry prognostics must be finite, fp64 and of the reference keys and
+    shapes (else a hard probe error);
   - one step from the dry-equivalent state (same pressure and total
     density): the temperature-like prognostic raised by the
     density-temperature increment `dT/T = (1/eps - 1) q_v - sum q_cond`.
@@ -255,9 +258,10 @@ tier 1.
     `R_v/R_d` in place of `R_v/R_d - 1` reads 2.65, a core loading only
     cloud water 1/n;
   - the dry-equivalent response must be resolvable: above round-off, and
-    scaling with the anomaly (half the anomaly: full residual within 50 %
+    scaling with the anomaly (half the anomaly: full residual within 10 %
     of half the response; round-off reads about 2.2; measured at most
-    0.007, except FV3 NH w 0.27, a weak 4e-6 m/s response);
+    0.007, except FV3 NH w 0.27, a weak 4e-6 m/s response, the one
+    reviewed exception at 50 %);
   - `dry_bitwise`: the moist-capable step with zero moisture equals the
     core's dry configuration (no moisture slots; moisture switch off where
     the core has one) byte for byte, and finite, on every dry prognostic.
@@ -270,10 +274,14 @@ tier 1.
   `held_ratio` per held leg (0.0 = passive: moisture leaves the gated
   fields bit-unchanged; else `[ratio, cos]` per field, kept within 0.02,
   so a perpendicular spurious response also fails) and, for a held
-  `dry_bitwise`, `held_dry` (max |diff| per field: no new field, no growth
-  beyond 10x).
+  `dry_bitwise`, `held_dry` (`[max, rms]` |diff| per field: no new field,
+  no growth beyond 2x; tier 1 runs on CPU, where the step is
+  deterministic).
   - The list may only shrink: a frozen copy in the test, and a ratchet
-    against `DYCORE_GATE_BASE_REF` in CI.
+    against `DYCORE_GATE_BASE_REF` in CI that also refuses a re-baselined
+    `held_ratio` of a retained leg and a raised or added `held_dry` value.
+    A partial fix that changes a held signature merges only once that leg
+    passes.
   - Pending probes still run, `xfail(strict=True)` only on the held
     failures with their recorded signature. A fix makes the probe XPASS,
     which fails until the entry is removed; a partly fixed core fails until
@@ -288,12 +296,12 @@ tier 1.
   | `moist_pe_spectral` | 0 | 0 | 0 | yes | PENDING |
   | `moist_pe_latlon` | 0 | 0 | 0 | yes | PENDING |
   | `moist_pe_mpas` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_pe_cubed_sphere` (FV3 duo, moist=True) | 0.99994 | 0 | -1.55 | yes | PENDING (condensate, mixed) |
-  | `moist_nh_cubed_sphere` (FV3 duo, moist=True) | 0.99994 | 0 | -1.55 (w -1.43) | no (6e-11 Pa) | PENDING (condensate, mixed, bitwise) |
+  | `moist_pe_cubed_sphere` (FV3 duo, moist=True) | 0.9999 | 0 | 1.88 (vapour only) | yes | PENDING (condensate, mixed) |
+  | `moist_nh_cubed_sphere` (FV3 duo, moist=True) | 0.9999 | 0 | 1.88 (vapour only; w -0.27) | no (6e-11 Pa) | PENDING (condensate, mixed, bitwise) |
   | `moist_nh_spectral` | 0 | 0 | 0 | yes | PENDING |
   | `moist_nh_mpas` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_nh_plane` | 1.0034 | 1.0034 | 1.0034 | yes | PASS |
-  | `moist_nh_plane_spectral` | 1.0034 | 1.0034 | 1.0034 | yes | PASS |
+  | `moist_nh_plane` | 1.0032 | 1.0032 | 1.0037 | yes | PASS |
+  | `moist_nh_plane_spectral` | 1.0032 | 1.0032 | 1.0037 | yes | PASS |
 
   Tier-1 cost: see the commit message (FV3 duo C12 dominates).
 - **Known gap**: the probe certifies the core's moist-capable
@@ -324,6 +332,15 @@ tier 1.
     held dry mismatch, 10x growth bound); finiteness of every step;
     linearity on the full residual. Linearity tolerance 0.5 (author; FV3
     NH w measured 0.27): to vote in round 3.
+  - round 3: linearity 0.1 by default, 0.5 for FV3 NH w only (codex,
+    author agree); held dry growth bound 2x on [max, rms] (codex: no to
+    10x, "set from CI variation"; author: 2x, deterministic CPU); held
+    ratio/cos tolerance 0.02 (AGREE); x-y plane anomaly, distinct mixed
+    shapes, schema checks and the signature ratchet adopted.
+  - round 4: a max-only `held_dry` base value is read as `[max, inf]`
+    (no TypeError); the ratchet's base is the PR base
+    (`DYCORE_GATE_BASE_REF`), where the file is new, so the signatures
+    re-measured between this branch's own commits need no migration.
   - two scope categories, frozen, `sw_*`-only for `no_thermodynamics`:
     AGREE.
 
