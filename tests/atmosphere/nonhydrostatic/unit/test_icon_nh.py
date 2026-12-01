@@ -1,0 +1,272 @@
+"""ICON-NH dycore: conservation, rest states, RULE 5 switches, AD.  fp64."""
+
+import math
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
+from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
+    ICONVerticalConfig,
+    build_icon_metrics,
+)
+from legoesm.grids.icon_grid import create_icon_grid
+
+pytestmark = pytest.mark.skipif(not jax.config.read("jax_enable_x64"),
+                                reason="fp64 conservation test (JAX_ENABLE_X64=1)")
+
+VC = ICONVerticalConfig(num_levels=20, model_top_height=30000.0, flat_height=16000.0,
+                        rayleigh_damping_height=22000.0)
+
+
+def _mountain(g, h0=2000.0):
+    lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
+    r = np.arccos(np.clip(np.sin(lat) * np.sin(math.pi / 4) + np.cos(lat) * np.cos(math.pi / 4)
+                          * np.cos(lon - 1.5 * math.pi), -1, 1))
+    return np.where(r < math.pi / 4, 0.5 * h0 * (1 + np.cos(math.pi * r / (math.pi / 4))), 0.0)
+
+
+@pytest.fixture(scope="module")
+def setup():
+    g = create_icon_grid(3)
+    m_flat = build_icon_metrics(g, VC)
+    m_topo = build_icon_metrics(g, VC, topography=_mountain(g))
+    return g, m_flat, m_topo
+
+
+def test_mass_conserved_to_roundoff_over_terrain(setup):
+    """Flux-form rho: total mass drift <= 1e-13 over 4 steps of the perturbed
+    JW wave over a 2 km mountain (diffusion and divergence damping on)."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    model = nh.ICONNonhydrostaticModel(g, m)
+    m0 = float(model.compute_dry_mass(st))
+    drift = []
+    for _ in range(4):
+        st = model.step(st, 900.0)
+        drift.append(abs(float(model.compute_dry_mass(st)) / m0 - 1.0))
+    assert np.all(np.isfinite(np.asarray(st.vn)))
+    assert max(drift) < 1e-13, drift
+    # the run is not trivially static
+    assert float(jnp.max(jnp.abs(st.w))) > 1e-4
+
+
+def test_surface_mass_flux_is_zero(setup):
+    """The implicit rho update has no surface flux although w_sfc = w_concorr != 0:
+    sum(area dz (rho_new - rho_expl)) == 0 with a nonzero surface w and a nonzero
+    surface rho_ic in the input (ICON never sets rho_ic at the surface)."""
+    g, _, m = setup
+    nC, K = g.n_cells, m.nlev
+    key = jax.random.PRNGKey(3)
+    k1, k2, k3 = jax.random.split(key, 3)
+    rho = m.rho_ref_mc
+    exner = m.exner_ref_mc
+    th = m.theta_ref_mc
+    wcc = jnp.zeros((nC, K + 1)).at[:, -1].set(jax.random.normal(k1, (nC,)))
+    rho_ic = jnp.concatenate([jnp.zeros((nC, 1)), 0.5 * (rho[:, 1:] + rho[:, :-1]),
+                              rho[:, -1:]], axis=1)
+    th_ic = jnp.concatenate([jnp.zeros((nC, 1)), 0.5 * (th[:, 1:] + th[:, :-1]), th[:, -1:]], 1)
+    w_expl = 0.01 * jax.random.normal(k2, (nC, K + 1))
+    mass_fl = jnp.zeros((g.n_edges, K))
+    w, rho_new, _, _, contr = nh.implicit_solve(
+        jnp.zeros((nC, K + 1)), rho, exner, th, exner - m.exner_ref_mc, w_expl, wcc, rho_ic,
+        th_ic, mass_fl, mass_fl, g, m, 60.0, jnp.ones(K + 1))
+    rho_expl = rho  # zero horizontal flux, contr from w_now = 0 and wcc interior = 0
+    dm = jnp.sum(g.cell_area[:, None] * m.ddqz_z_full * (rho_new - rho_expl))
+    scale = jnp.sum(g.cell_area[:, None] * m.ddqz_z_full * jnp.abs(rho_new - rho_expl))
+    assert float(jnp.abs(w[:, -1] - wcc[:, -1]).max()) == 0.0
+    assert float(scale) > 0.0
+    assert abs(float(dm / scale)) < 1e-13
+
+
+def test_flat_reference_rest_is_exact(setup):
+    """Flat ground, reference atmosphere at rest: stays at rest to round-off."""
+    g, m, _ = setup
+    st = nh.make_state(jnp.zeros((g.n_edges, m.nlev)), jnp.zeros((g.n_cells, m.nlev + 1)),
+                       m.rho_ref_mc, m.exner_ref_mc, m.theta_ref_mc, m)
+    model = nh.ICONNonhydrostaticModel(g, m)
+    for _ in range(3):
+        st = model.step(st, 900.0)
+    assert float(jnp.max(jnp.abs(st.vn))) < 1e-12
+    assert float(jnp.max(jnp.abs(st.w))) < 1e-12
+
+
+def test_isothermal_rest_over_mountain(setup):
+    """Isothermal (T0 = 300 K, not the reference state) at rest over a 2 km
+    mountain, discretely balanced by ICON's adjustment.  Spurious winds after
+    6 h are bounded by the measured value (Taylor-hydro pressure gradient +
+    truly-horizontal temperature diffusion truncation; ICON is not exactly
+    at rest over terrain).  Measured at level 3 / 20 levels: see assert."""
+    g, _, m = setup
+    st = ic.isothermal_rest(g, m, T0=300.0)
+    model = nh.ICONNonhydrostaticModel(g, m)
+    for _ in range(24):
+        st = model.step(st, 900.0)
+    vmax = float(jnp.max(jnp.abs(st.vn)))
+    wmax = float(jnp.max(jnp.abs(st.w)))
+    assert np.isfinite(vmax)
+    assert vmax < 0.5, vmax
+    assert wmax < 0.05, wmax
+
+
+# --------------------------------------------------------------------------- #
+# RULE 5 switches
+# --------------------------------------------------------------------------- #
+
+def _miura_reference(vn, vt, rho_pr, th_pr, g, m, dt):
+    """icon4py _compute_backward_trajectory_from_edge_center +
+    _compute_upwind_values_of_rho_and_theta_v_at_edges, literally (numpy)."""
+    from legoesm.core import operators_icon as op
+    gr = [np.asarray(x) for x in op.grad_green_gauss(rho_pr, g)]
+    gt = [np.asarray(x) for x in op.grad_green_gauss(th_pr, g)]
+    vn, vt = np.asarray(vn), np.asarray(vt)
+    rho_pr, th_pr = np.asarray(rho_pr), np.asarray(th_pr)
+    pos = vn >= 0.0
+    sel = lambda a: np.where(pos, np.asarray(a)[:, 0:1], np.asarray(a)[:, 1:2])  # noqa: E731
+    d1 = -(vn * 0.5 * dt + sel(g.pos_on_tplane_e_x))
+    d2 = -(vt * 0.5 * dt + sel(g.pos_on_tplane_e_y))
+    b1 = d1 * sel(g.primal_normal_cell_x) + d2 * sel(g.dual_normal_cell_x)
+    b2 = d1 * sel(g.primal_normal_cell_y) + d2 * sel(g.dual_normal_cell_y)
+    e2c = np.asarray(g.e2c)
+    c = np.where(pos, e2c[:, 0:1], e2c[:, 1:2])
+    kk = np.arange(vn.shape[1])[None, :]
+    rho_e = np.asarray(m.rho_ref_me) + rho_pr[c, kk] + b1 * gr[0][c, kk] + b2 * gr[1][c, kk]
+    th_e = np.asarray(m.theta_ref_me) + th_pr[c, kk] + b1 * gt[0][c, kk] + b2 * gt[1][c, kk]
+    return rho_e, th_e
+
+
+def _fields(g, m, seed=0):
+    k = jax.random.split(jax.random.PRNGKey(seed), 4)
+    vn = 10.0 * jax.random.normal(k[0], (g.n_edges, m.nlev))
+    vn = vn.at[:5, :].set(0.0)                         # exact ties
+    vt = 10.0 * jax.random.normal(k[1], (g.n_edges, m.nlev))
+    rho_pr = 0.01 * jax.random.normal(k[2], (g.n_cells, m.nlev))
+    th_pr = jax.random.normal(k[3], (g.n_cells, m.nlev))
+    return vn, vt, rho_pr, th_pr
+
+
+def test_miura_hard_limit_matches_reference(setup):
+    g, _, m = setup
+    vn, vt, rp, tp = _fields(g, m)
+    rho_e, th_e = nh.miura_rho_theta_e(vn, vt, rp, tp, g, m, 60.0, 0.0)
+    r_ref, t_ref = _miura_reference(vn, vt, rp, tp, g, m, 60.0)
+    np.testing.assert_allclose(rho_e, r_ref, rtol=1e-14, atol=0)
+    np.testing.assert_allclose(th_e, t_ref, rtol=1e-14, atol=0)
+
+
+#: measured max |smooth - hard| (rho_e [kg m-3], theta_v_e [K]) on the
+#: `_fields(seed=0)` fixture (level 3, 20 levels, mountain metrics), default
+#: upwind_width = 1e-3 m/s.  Only the 101 edges with |vn| < 5e-4 m/s differ (100
+#: exact ties vn = 0, where the reference picks cell e2c[0] and the smooth form
+#: averages both upwind values; the mass flux rho_e * vn is unaffected there).
+MIURA_GAP_MEASURED = [0.014004801255820236, 1.2255722065295913]
+
+
+def test_miura_default_gap_recorded(setup):
+    g, _, m = setup
+    vn, vt, rp, tp = _fields(g, m)
+    w = nh.ICONNHConfig().upwind_width
+    s = nh.miura_rho_theta_e(vn, vt, rp, tp, g, m, 60.0, w)
+    h = nh.miura_rho_theta_e(vn, vt, rp, tp, g, m, 60.0, 0.0)
+    gap = [float(jnp.max(jnp.abs(a - b))) for a, b in zip(s, h)]
+    band = np.abs(np.asarray(vn)) < 0.5 * w
+    # outside the smoothing band the default is exactly the reference
+    for a, b in zip(s, h):
+        np.testing.assert_array_equal(np.asarray(a)[~band], np.asarray(b)[~band])
+    rec = MIURA_GAP_MEASURED
+    np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
+
+
+def test_diffusion_limiter_hard_limit_and_gap(setup):
+    """Smagorinsky limiter: width 0 == clip(kh - offset, 0, limit) exactly."""
+    x = jnp.linspace(-1e-3, 0.2, 2001)
+    co = nh.diffusion_coefficients(nh.ICONNHConfig())
+    hard = nh._clip(x - co["smag_offset"], 0.0, co["smag_limit"], 0.0)  # noqa: SLF001
+    ref = np.minimum(np.maximum(np.asarray(x) - co["smag_offset"], 0.0), co["smag_limit"])
+    np.testing.assert_array_equal(np.asarray(hard), ref)
+    soft = nh._clip(x - co["smag_offset"], 0.0, co["smag_limit"], 1e-5)  # noqa: SLF001
+    assert float(jnp.max(jnp.abs(soft - hard))) <= 1e-5 / 8 + 1e-18
+
+
+def test_gradient_through_one_step_default(setup):
+    """Reverse-mode AD through a full ICON-NH step (smooth defaults) agrees with
+    a central finite difference along a random direction."""
+    g, m, _ = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    cfg = nh.ICONNHConfig(ndyn_substeps=2)
+
+    def loss(vn):
+        new, _ = nh.icon_nh_step(st._replace(vn=vn), 600.0, grid=g, metrics=m, cfg=cfg)
+        return jnp.sum(new.vn ** 2) + jnp.sum(new.w ** 2)
+
+    gfun = jax.jit(jax.grad(loss))
+    gr = gfun(st.vn)
+    d = jax.random.normal(jax.random.PRNGKey(7), st.vn.shape)
+    eps = 1e-4
+    fd = (loss(st.vn + eps * d) - loss(st.vn - eps * d)) / (2 * eps)
+    an = jnp.sum(gr * d)
+    assert bool(jnp.all(jnp.isfinite(gr)))
+    assert abs(float(an)) > 0.0
+    # measured |an/fd - 1| = 2.6e-5 at eps = 1e-4 (FD truncation of the central
+    # difference on this nonlinear step; a wrong adjoint is O(1) off)
+    assert abs(float(an / fd) - 1.0) < 1e-4
+
+
+def test_vct_a_cap_branch_without_thick_layers_and_damping_guard(setup):
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import compute_vct_a
+    cfg = ICONVerticalConfig(num_levels=100, model_top_height=10000.0,
+                             lowest_layer_thickness=100.0, maximal_layer_thickness=1000.0)
+    v = compute_vct_a(cfg)                     # icon4py aborts here (empty max)
+    assert v[0] == 10000.0 and v[-1] == 0.0
+    g, _, _ = setup
+    with pytest.raises(ValueError, match="damping"):
+        build_icon_metrics(g, VC._replace(rayleigh_damping_height=0.0))
+
+
+def test_padded_gather_ignores_nonfinite_dummy(setup):
+    """Pentagon padding (-1) must not read f[0]."""
+    from legoesm.core import operators_icon as op
+    g, _, _ = setup
+    f = jnp.ones(g.n_edges).at[0].set(jnp.nan)
+    pent = np.where((np.asarray(g.v2e) < 0).any(1))[0]
+    touches0 = (np.asarray(g.v2e) == 0).any(1)
+    rows = [r for r in pent if not touches0[r]]
+    zeta = op.curl(f, g)
+    assert len(rows) > 0 and np.all(np.isfinite(np.asarray(zeta)[rows]))
+
+
+def test_cold_pool_hard_limit_and_neutral_when_inactive(setup):
+    """Hard limit == icon4py max(kh, max_E2C(enh)) with VP_NEG_HUGE sentinel;
+    with no cold pool kh is unchanged at the default widths."""
+    g, m, _ = setup
+    st = nh.make_state(jnp.zeros((g.n_edges, m.nlev)), jnp.zeros((g.n_cells, m.nlev + 1)),
+                       m.rho_ref_mc, m.exner_ref_mc, m.theta_ref_mc, m)
+    cfg = nh.ICONNHConfig()
+    # no cold pool: theta = reference -> diffusion leaves theta unchanged at rest
+    _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, cfg)
+    np.testing.assert_array_equal(np.asarray(th), np.asarray(st.theta_v))
+    # a 12 K cold cell: hard limit vs literal reference
+    th_c = st.theta_v.at[7, -1].add(-12.0)
+    hard = cfg._replace(upwind_width=0.0, cfl_width=0.0, smag_width=0.0, coldpool_width=0.0,
+                        coldpool_max_width=0.0)
+    _, _, th_h, _ = nh.apply_diffusion(st.vn, st.w, th_c, st.exner, g, m, 900.0, hard)
+    tc = np.asarray(th_c)
+    tr = np.asarray(m.theta_ref_mc)
+    c2e2c, e2c = np.asarray(g.c2e2c), np.asarray(g.e2c)
+    dd = (tc - tc[c2e2c].sum(1) / 3) - (tr - tr[c2e2c].sum(1) / 3)
+    tref = tr - tr[c2e2c].sum(1) / 3
+    cond = ((dd < -5.0) & (tref < 0)) | (dd < -7.5)
+    enh = np.where(cond, (-5.0 - dd) * 5e-4, -np.finfo(float).max)
+    kh = np.maximum(0.0, np.maximum(enh[e2c[:, 0]], enh[e2c[:, 1]]))   # kh_smag = 0 at rest
+    k = np.arange(m.nlev)
+    kh = np.where(k[None, :] >= m.nlev - 2, kh, 0.0)
+    inv = np.asarray(g.inv_dual_edge_length)[:, None]
+    z = np.sum(np.asarray(g.geofac_div)[:, :, None]
+               * (kh * inv * (tc[e2c[:, 1]] - tc[e2c[:, 0]]))[np.asarray(g.c2e)], axis=1)
+    ref = tc + np.asarray(g.cell_area)[:, None] * z
+    steep = np.asarray(m.zd_diffcoef) != 0
+    np.testing.assert_allclose(np.asarray(th_h)[~steep], ref[~steep], rtol=1e-14, atol=0)
+    assert np.abs(np.asarray(th_h) - tc).max() > 1e-6     # the boost acts
