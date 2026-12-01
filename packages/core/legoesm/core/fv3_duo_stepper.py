@@ -251,6 +251,9 @@ class DuoSWBoundary(NamedTuple):
       ``ctx.hs6`` in both ``geopk`` calls (the ocean bottom
       ``-g*H_bathy`` is part of the ocean state, so it cannot be a
       compile-time context constant).  Halos must already be filled.
+    * ``wet6`` ``(6, ma, ma)``: 0/1 wet-cell mask (halos by the index-copy
+      exchange); the delp/pt hord-8 reconstructions of ``d_sw1`` read wet
+      cells only (zero-gradient at the wall).
     * ``cmask_x`` ``(6, ma+1, ma)`` / ``cmask_y`` ``(6, ma, ma+1)``: 0/1
       wet-face weights for the C winds ``uc``/``vc`` (a face is wet iff
       both flanking cells are wet).  Applied inside ``c_sw`` after
@@ -264,6 +267,7 @@ class DuoSWBoundary(NamedTuple):
       acoustic step returns.
     """
     hs6: object
+    wet6: object
     cmask_x: object
     cmask_y: object
     dmask_u: object
@@ -988,7 +992,8 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
                     nq=int(ctx.tab.nq),
                     workspace_sentinel=0.0,
                     coast_mask=(None if boundary is None else
-                                (boundary.cmask_x[t], boundary.cmask_y[t])))
+                                (boundary.cmask_x[t], boundary.cmask_y[t])),
+                    wet=None if boundary is None else boundary.wet6[t])
           for t in range(6)]
     s1s = _stack_faces(s1)
 

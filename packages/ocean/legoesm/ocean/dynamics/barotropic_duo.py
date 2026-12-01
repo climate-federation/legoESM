@@ -240,8 +240,8 @@ class DuoBarotropicCore:
         hs6 = ext_scalar_sixface(self.pad(hs6c), self.tab, "A")
         # D wind u (6, m, m+1) sits on the y-edge between cells (i, j-1) and
         # (i, j) -- the same edge as vc; v (6, m+1, m) on the x-edge of uc.
-        return DuoSWBoundary(hs6=hs6, cmask_x=cx, cmask_y=cy, dmask_u=cy,
-                             dmask_v=cx)
+        return DuoSWBoundary(hs6=hs6, wet6=wa, cmask_x=cx, cmask_y=cy,
+                             dmask_u=cy, dmask_v=cx)
 
     def lift(self, ue6, vn6):
         """Geographic A-grid winds (duo compute window) -> D winds, by FV3's

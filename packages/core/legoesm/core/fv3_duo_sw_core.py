@@ -1957,7 +1957,7 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
               lim_fac: float = 1.0, duogrid: bool = True,
               nq: int = 1,
               workspace_sentinel: float = 1.0e30,
-              coast_mask=None):
+              coast_mask=None, wet=None):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw1_duo``
     (sw_core.F90:500-998, DUO branch).
 
@@ -1971,6 +1971,11 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
     ``crx``/``xfx`` are formed, so every transport flux through a closed
     face is exactly zero.  Only the advective flux is closed: the caller
     must keep ``damp_v = 0`` (no del-n diffusive mass flux).
+
+    ``wet`` (default ``None``): OCEAN-ONLY 0/1 cell mask ``(isd:ied,
+    jsd:jed)`` passed to the delp and pt ``fv_tp_2d`` transports, whose
+    hord-8 reconstructions then read wet cells only (zero-gradient at the
+    wall; see ``fv3_tp_core._wet_ppm8_edges``).
 
     ``d_sw1`` computes FLUXES ONLY -- the delp/pt UPDATES happen in
     ``d_sw2`` AFTER dyn_core's inter-panel flux averaging
@@ -2395,7 +2400,7 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
     # ---- delp fluxes (sw_core.F90:886-887) + slot 1 + capacitors ----
     delp, fx, fy = fv_tp_2d(delp, crx_adv, cry_adv, *tp_args, hord_dp,
                             xfx_adv, yfx_adv, *tp_geom, nord=nord_v,
-                            damp_c=damp_v, duogrid=duogrid)
+                            damp_c=damp_v, duogrid=duogrid, wet=wet)
     allflux_x = allflux_x.at[:, :, 0].set(fx)
     allflux_y = allflux_y.at[:, :, 0].set(fy)
     cx = cx + crx_adv
@@ -2417,7 +2422,7 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
     pt, gx, gy = fv_tp_2d(pt, crx_adv, cry_adv, *tp_args, hord_tm,
                           xfx_adv, yfx_adv, *tp_geom, mfx=fx, mfy=fy,
                           mass=delp, nord=nord_v, damp_c=damp_v,
-                          duogrid=duogrid)
+                          duogrid=duogrid, wet=wet)
     allflux_x = allflux_x.at[:, :, 3].set(gx)
     allflux_y = allflux_y.at[:, :, 3].set(gy)
 

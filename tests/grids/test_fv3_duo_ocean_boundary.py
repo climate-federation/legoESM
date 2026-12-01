@@ -30,8 +30,8 @@ def _all_wet(ctx):
     m = ctx.m_a
     cx = jnp.ones((6, m + 1, m))
     cy = jnp.ones((6, m, m + 1))
-    return DuoSWBoundary(hs6=ctx.hs6, cmask_x=cx, cmask_y=cy,
-                         dmask_u=cy, dmask_v=cx)
+    return DuoSWBoundary(hs6=ctx.hs6, wet6=jnp.ones((6, m, m)), cmask_x=cx,
+                         cmask_y=cy, dmask_u=cy, dmask_v=cx)
 
 
 def test_all_wet_boundary_is_bit_identical(duo):

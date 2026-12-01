@@ -332,3 +332,53 @@ def test_wind_driven_gyre_has_no_seam_mass_pileup(tmp_path):
     assert all(np.isfinite(eta))
     assert max(eta) < 0.03, max(eta)
     assert max(eta) > 0.005, max(eta)       # a forced response exists
+
+
+def test_open_face_fluxes_never_read_dry_cells(setup):
+    """d_sw1 with the wet-only hord-8 reconstruction: for FIXED C winds, the
+    delp and pt fluxes through every face are bit-unchanged when only the
+    DRY cells' depth is changed (a dry block on a face edge, so the seam is
+    exercised).  Non-vacuous: the certified kernel (wet=None) does see the
+    dry value at open faces within two cells of the coast."""
+    from legoesm.core.fv3_duo_sw_core import d_sw1_duo
+    grid, _, core = setup
+    g = _CFG.g
+    ctx = core.ctx
+    lat, lon = np.asarray(grid.lat), np.asarray(grid.lon)
+    wet = np.ones((6, N, N))
+    wet[(np.abs(lat - 0.2) < 0.25) & (np.abs(np.angle(
+        np.exp(1j * (lon - 0.79)))) < 0.25)] = 0.0     # straddles a seam
+    assert 0 < (wet == 0).sum() < 6 * N * N // 4
+    bnd = core.boundary(core.lego_to_duo(jnp.asarray(wet)),
+                        jnp.zeros((6, N, N)))
+    m, ng, npx = core.m, core.ng, ctx.npx
+    I = jnp.arange(m)[:, None]
+    J = jnp.arange(m)[None, :]
+    uc = 20.0 * jnp.sin(0.7 * jnp.arange(m + 1))[:, None] * jnp.ones((1, m))
+    vc = 15.0 * jnp.cos(0.5 * jnp.arange(m + 1))[None, :] * jnp.ones((m, 1))
+    eta = 0.3 * jnp.sin(0.9 * I) * jnp.cos(0.6 * J)
+    dry = np.asarray(bnd.wet6) < 0.5
+    zx, zy = jnp.zeros((npx, N)), jnp.zeros((N, npx))
+    zcx, zcy = jnp.zeros((npx, m)), jnp.zeros((m, npx))
+
+    def fluxes(h_dry, use_wet):
+        out = []
+        for t in range(6):
+            delp = g * jnp.where(dry[t], h_dry, 4000.0 + eta)
+            r = d_sw1_duo(delp, jnp.ones((m, m)), jnp.zeros((m, m)),
+                          uc * bnd.cmask_x[t], vc * bnd.cmask_y[t],
+                          zx, zy, zcx, zcy, ctx.gs6[t], ctx.flags6[t],
+                          ctx.bd, npx, npx, dt=10.0, hord_tr=8, hord_vt=8,
+                          hord_tm=8, hord_dp=8, nord_v=2, damp_v=0.0,
+                          nq=int(ctx.tab.nq), workspace_sentinel=0.0,
+                          coast_mask=(bnd.cmask_x[t], bnd.cmask_y[t]),
+                          wet=bnd.wet6[t] if use_wet else None)
+            out.append((np.asarray(r["allflux_x"])[..., (0, 3)],
+                        np.asarray(r["allflux_y"])[..., (0, 3)]))
+        return out
+
+    a, b = fluxes(4000.0, True), fluxes(1500.0, True)
+    for (ax, ay), (bx, by) in zip(a, b):
+        assert np.array_equal(ax, bx) and np.array_equal(ay, by)
+    a0, b0 = fluxes(4000.0, False), fluxes(1500.0, False)
+    assert any(not np.array_equal(x[0], y[0]) for x, y in zip(a0, b0))
