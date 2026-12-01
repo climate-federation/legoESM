@@ -738,11 +738,14 @@ def fd_sweep(f, x, v, h):
 
 
 def one_ulp(x, seed=0):
-    """``x`` with every entry moved one rounding unit, random sign; ``seed``
-    picks the sign pattern (fixed seeds: the draws are reproducible)."""
-    return {k: a * (1.0 + jnp.finfo(a.dtype).eps * jax.random.rademacher(
-        jax.random.fold_in(jax.random.PRNGKey(j), seed), a.shape, a.dtype))
-        for j, (k, a) in enumerate(sorted(x.items()))}
+    """``x`` with every entry moved to its adjacent representable value
+    (exactly one ulp, zeros included), random direction; ``seed`` picks the
+    direction pattern (fixed seeds: the draws are reproducible)."""
+    def move(a, key):
+        up = jax.random.rademacher(key, a.shape, a.dtype) > 0
+        return jnp.where(up, jnp.nextafter(a, jnp.inf), jnp.nextafter(a, -jnp.inf))
+    return {k: move(a, jax.random.fold_in(jax.random.PRNGKey(j), seed))
+            for j, (k, a) in enumerate(sorted(x.items()))}
 
 
 FAMILY_FALSE_FAIL = 0.05   # #2679 vote: family-wise false-fail rate of the verdict

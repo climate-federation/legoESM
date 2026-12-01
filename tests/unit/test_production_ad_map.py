@@ -519,4 +519,11 @@ def test_one_ulp_seeds_are_distinct_and_reproducible():
     assert not np.array_equal(np.asarray(a["T"]), np.asarray(b["T"]))
     np.testing.assert_array_equal(np.asarray(a["T"]),
                                   np.asarray(pam.one_ulp(x, 0)["T"]))
-    np.testing.assert_allclose(np.asarray(a["T"]), 280.0, rtol=3e-16)
+    # exactly one representable step from x, both directions used, zeros too
+    for k in ("T", "q_v"):
+        x0, y = np.asarray(x[k]), np.asarray(a[k])
+        assert np.all((y == np.nextafter(x0, np.inf))
+                      | (y == np.nextafter(x0, -np.inf)))
+        assert len(np.unique(y)) == 2
+    z = pam.one_ulp({"q_v": jnp.zeros(8)}, 3)["q_v"]
+    assert np.all(np.abs(np.asarray(z)) == np.nextafter(0.0, 1.0))
