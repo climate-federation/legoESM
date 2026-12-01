@@ -186,6 +186,7 @@ from legoesm.grids.fv3_duo_halos import (
 
 __all__ = [
     "CUBE_PGRAD_BETA",
+    "DuoSWBoundary",
     "SWConfig",
     "SW_CFG_DEFAULT",
     "SW_CFG_CASE8",
@@ -237,6 +238,36 @@ _STATE_KEYS = ("delp", "pt", "u", "v")
 # (fv3_native_duo_stepper.py:684).  Not a free parameter: the two must
 # agree or the barrier refuses the slot axis.
 _STEPPER_NQ = 1
+
+
+class DuoSWBoundary(NamedTuple):
+    """OCEAN-ONLY lower boundary of the km=1 SW step (no FV3 counterpart:
+    FV3 is an atmosphere and has neither land nor a state-dependent
+    bottom).  A DYNAMIC pytree, threaded by every stage assembler below
+    as ``boundary=``; ``None`` (the default everywhere) is the certified
+    oracle step, untouched.
+
+    * ``hs6`` ``(6, ma, ma)``: surface geopotential REPLACING the static
+      ``ctx.hs6`` in both ``geopk`` calls (the ocean bottom
+      ``-g*H_bathy`` is part of the ocean state, so it cannot be a
+      compile-time context constant).  Halos must already be filled.
+    * ``cmask_x`` ``(6, ma+1, ma)`` / ``cmask_y`` ``(6, ma, ma+1)``: 0/1
+      wet-face weights for the C winds ``uc``/``vc`` (a face is wet iff
+      both flanking cells are wet).  Applied inside ``c_sw`` after
+      ``d2a2c`` (``coast_mask``), after ``p_grad_c`` and after the
+      post-``p_grad_c`` C-vector exchange, and to the contravariant
+      ``ut``/``vt`` ``d_sw1`` rebuilds from them (``coast_mask``), so every
+      mass flux ``d_sw1`` forms through a coast face is exactly zero.
+    * ``dmask_u`` ``(6, ma, ma+1)`` / ``dmask_v`` ``(6, ma+1, ma)``: 0/1
+      weights for the D winds (no-slip: an edge's tangential D wind is
+      zero unless both flanking cells are wet), applied to the winds the
+      acoustic step returns.
+    """
+    hs6: object
+    cmask_x: object
+    cmask_y: object
+    dmask_u: object
+    dmask_v: object
 
 
 # ---------------------------------------------------------------------
@@ -866,7 +897,7 @@ def _state_w(states: dict):
 
 
 def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
-                     *, duogrid: bool = True) -> dict:
+                     *, duogrid: bool = True, boundary=None) -> dict:
     """The certified duo ``c_sw`` on every face (``dyn_core.F90:489``).
 
     dyn_core's ``divgd`` + ``uc``/``vc`` exchanges happen POST-
@@ -891,13 +922,16 @@ def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
     outs = [c_sw(states["delp"][t], states["pt"][t], w6[t],
                  states["u"][t], states["v"][t], ctx.gs6[t], ctx.bd,
                  npx, npx, dt2, duogrid=duogrid,
-                 bounded_domain=ctx.flags6[t].bounded_domain)
+                 bounded_domain=ctx.flags6[t].bounded_domain,
+                 coast_mask=(None if boundary is None else
+                             (boundary.cmask_x[t], boundary.cmask_y[t])))
             for t in range(6)]
     return _stack_faces(outs)
 
 
 def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
-                       csw_outs: dict, dt, sw_cfg=None) -> dict:
+                       csw_outs: dict, dt, sw_cfg=None, *,
+                       boundary=None) -> dict:
     """geopk(SW, km=1) + ``p_grad_c`` per face (``:533``/``:629``), the
     post-``p_grad_c`` duo exchanges (``:652``/``:655``), ``d_sw1`` per
     face, BARRIER 1 (``:872``, ``mpp_get_boundary`` with
@@ -918,18 +952,25 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
 
     uc6 = csw_outs["uc"]
     vc6 = csw_outs["vc"]
+    hs6 = ctx.hs6 if boundary is None else boundary.hs6
     # --- geopk + p_grad_c per face (R1a: face-independent) -----------
     pg = []
     for t in range(6):
-        pkc, gz = geopk_sw_1lev(csw_outs["delpc"][t], ctx.hs6[t], bd,
+        pkc, gz = geopk_sw_1lev(csw_outs["delpc"][t], hs6[t], bd,
                                 pt=csw_outs["ptc"][t])
         pg.append(p_grad_c_1lev(0.5 * dt, csw_outs["delpc"][t], pkc, gz,
                                 uc6[t], vc6[t], ctx.gs6[t], bd))
     uc6 = jnp.stack([p[0] for p in pg])
     vc6 = jnp.stack([p[1] for p in pg])
+    if boundary is not None:      # ocean coasts: PG-C on a coast face
+        uc6 = uc6 * boundary.cmask_x
+        vc6 = vc6 * boundary.cmask_y
 
     divgd6, uc6, vc6 = exchange_post_pgrad_sixface(
         ctx, csw_outs["divg_d"], uc6, vc6, nord=int(cfg.nord))
+    if boundary is not None:      # ...and the exchanged halo faces
+        uc6 = uc6 * boundary.cmask_x
+        vc6 = vc6 * boundary.cmask_y
 
     # --- d_sw1 per face ---------------------------------------------
     zx = jnp.zeros((npx, n), dtype=jnp.float64)
@@ -945,7 +986,9 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
                     nord_v=cfg.nord_v, nord_t=0,
                     damp_v=cfg.damp_v, damp_t=0.0,
                     nq=int(ctx.tab.nq),
-                    workspace_sentinel=0.0)
+                    workspace_sentinel=0.0,
+                    coast_mask=(None if boundary is None else
+                                (boundary.cmask_x[t], boundary.cmask_y[t])))
           for t in range(6)]
     s1s = _stack_faces(s1)
 
@@ -964,7 +1007,8 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
 
 
 def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
-                          sw_cfg=None, entry_ascalar: bool = True) -> dict:
+                          sw_cfg=None, entry_ascalar: bool = True, *,
+                          boundary=None) -> dict:
     """ONE full duo acoustic STAGE CHAIN on all six faces.
 
     Entry exchanges (``dyn_core.F90:432-439`` A-scalars, gated on
@@ -998,8 +1042,9 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     st = {**states, "delp": delp6, "pt": pt6, "u": u6, "v": v6}
 
     # --- c_sw, then the whole C-grid + d_sw1/d_sw2 half --------------
-    csw = csw_step_sixface(ctx, st, 0.5 * dt)
-    s12 = dsw12_step_sixface(ctx, st, csw, dt, sw_cfg=cfg)
+    csw = csw_step_sixface(ctx, st, 0.5 * dt, boundary=boundary)
+    s12 = dsw12_step_sixface(ctx, st, csw, dt, sw_cfg=cfg,
+                             boundary=boundary)
 
     # --- d_sw3 per face (R1a: face-independent) ----------------------
     s3 = _stack_faces([
@@ -1052,7 +1097,7 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                                d_ext: float = 0.02, sw_cfg=None,
                                entry_ascalar: bool = True, *,
                                beta: float = 0.0, beta_d: float = 0.0,
-                               pg_prev=None) -> dict:
+                               pg_prev=None, boundary=None) -> dict:
     """The complete acoustic step INCLUDING the D-grid tail.
 
     ``acoustic_step_sixface`` -> the ``delp``/``pt`` halo refresh
@@ -1093,7 +1138,9 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     bd, npx, ng, tab = ctx.bd, ctx.npx, ctx.ng, ctx.tab
 
     stage = acoustic_step_sixface(ctx, states, dt, sw_cfg=sw_cfg,
-                                  entry_ascalar=entry_ascalar)
+                                  entry_ascalar=entry_ascalar,
+                                  boundary=boundary)
+    hs6 = ctx.hs6 if boundary is None else boundary.hs6
 
     # --- post-step delp/pt refresh (dyn_core.F90:1336-1337) ----------
     delp6 = ext_scalar_sixface(stage["delp"], tab, "A")
@@ -1118,7 +1165,7 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                          "beta = 0")
     outs_u, outs_v, outs_du, outs_dv = [], [], [], []
     for t in range(6):
-        pkc, gz = geopk_sw_1lev_d(delp6[t], ctx.hs6[t], bd, pt=pt6[t])
+        pkc, gz = geopk_sw_1lev_d(delp6[t], hs6[t], bd, pt=pt6[t])
         # divg2 = d_ext * da_min_c * the SAVED divergence, at km=1.
         # dyn_core.F90:1310-1330 forms
         #   wk = sum_k ptc, divg2 = d2_divg * sum_k(ptc*vt) / wk
@@ -1146,8 +1193,11 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     # NO post-step vector refresh -- see the docstring.  Consumers
     # needing fresh D halos re-enter the step (which exchanges at its
     # own entry) or call ext_vector_dgrid_sixface themselves.
-    out = {"delp": delp6, "pt": pt6,
-           "u": jnp.stack(outs_u), "v": jnp.stack(outs_v)}
+    u_out, v_out = jnp.stack(outs_u), jnp.stack(outs_v)
+    if boundary is not None:      # ocean coasts: no-slip D edges
+        u_out = u_out * boundary.dmask_u
+        v_out = v_out * boundary.dmask_v
+    out = {"delp": delp6, "pt": pt6, "u": u_out, "v": v_out}
     if beta > 0.0:
         out["du"] = jnp.stack(outs_du)
         out["dv"] = jnp.stack(outs_dv)
@@ -1171,7 +1221,8 @@ def _check_pgrad_beta(beta, beta_d):
 def advance_duo_outer_step(ctx: DuoStepperContext, states: dict,
                            dt_atmos, n_split: int, d_ext: float = 0.02,
                            sw_cfg=None, *, step_fn=None,
-                           beta: float = 0.0) -> dict:
+                           beta: float = 0.0, boundary=None,
+                           fori: bool = False) -> dict:
     """One ``dt_atmos`` block = ``n_split`` acoustic steps.
 
     ``dt = dt_atmos / n_split`` with the UPSTREAM exchange schedule: the
@@ -1202,22 +1253,61 @@ def advance_duo_outer_step(ctx: DuoStepperContext, states: dict,
     DROPPED at the block's end -- its next use is an ``it == 1`` step
     with weight zero, so nothing crosses a ``dt_atmos`` block, exactly
     the Fortran's lifetime.  The returned state has the usual keys.
+
+    ``boundary`` (keyword-only, default ``None`` = the certified step):
+    the ocean-only :class:`DuoSWBoundary`, passed to every inner step.
+
+    ``fori`` (keyword-only, STATIC, default ``False`` = the Python loop
+    above, unchanged): the SAME cadence with steps ``2..n_split`` in one
+    ``lax.fori_loop`` -- step 1 stays a separate call because its
+    ``entry_ascalar``/``beta_d`` differ (both static).  For callers that
+    run many substeps inside an outer ``jit`` (the ocean barotropic):
+    the trace holds two step bodies instead of ``n_split``.  Every inner
+    step sees the same arguments as on the Python arm; only XLA's fusion
+    of the loop body may differ at round-off.
     """
     if n_split < 1:
         raise ValueError(f"n_split must be >= 1, got {n_split}")
     step = full_acoustic_step_sixface if step_fn is None else step_fn
     dt = dt_atmos / n_split
     beta, _ = _check_pgrad_beta(beta, 0.0)
+    bkw = {} if boundary is None else {"boundary": boundary}
+    if fori:
+        def _four(st):
+            # the state the Python arm threads: everything the step returns
+            # except the beta increment it pops (du/dv ride in the carry)
+            return {k: v for k, v in st.items() if k not in ("du", "dv")}
+        if beta == 0.0:
+            states = _four(step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                                entry_ascalar=True, **bkw))
+
+            def body0(_, st):
+                return _four(step(ctx, st, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                                  entry_ascalar=False, **bkw))
+            return jax.lax.fori_loop(1, n_split, body0, states)
+        out = dict(step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                        entry_ascalar=True, beta=beta, beta_d=0.0,
+                        pg_prev=None, **bkw))
+        carry = (_four(out), (out["du"], out["dv"]))
+
+        def body(_, c):
+            st, pg = c
+            o = step(ctx, st, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                     entry_ascalar=False, beta=beta, beta_d=beta,
+                     pg_prev=pg, **bkw)
+            return (_four(o), (o["du"], o["dv"]))
+        states, _ = jax.lax.fori_loop(1, n_split, body, carry)
+        return states
     if beta == 0.0:
         for it in range(n_split):
             states = step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
-                          entry_ascalar=(it == 0))
+                          entry_ascalar=(it == 0), **bkw)
         return states
     pg = None
     for it in range(n_split):
         states = step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
                       entry_ascalar=(it == 0), beta=beta,
-                      beta_d=(0.0 if it == 0 else beta), pg_prev=pg)
+                      beta_d=(0.0 if it == 0 else beta), pg_prev=pg, **bkw)
         states = dict(states)
         pg = (states.pop("du"), states.pop("dv"))
     return states

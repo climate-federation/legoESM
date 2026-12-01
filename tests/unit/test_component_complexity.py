@@ -274,7 +274,9 @@ def test_resolve_model_complexity_builds_every_component(level) -> None:
     # ocean: the spec's config builds a real component for every level — a step
     # closure for the simple rungs, a prognostic OceanModel for full_3d (which
     # needs a real ocean z-star coordinate; the simple rungs ignore it).
-    grid = create_grid("cubed_sphere", 8)
+    # gnomonic_ed: the full_3d cube ocean's barotropic runs on the FV3 duo
+    # core, whose cells are FV3's ed cube (OceanModel refuses equiangular)
+    grid = create_grid("cubed_sphere", 8, gnomonic="ed")
     z_coord = create_ocean_z_star(n_levels=4)
     ocean = create_ocean_component(
         config=None, grid=grid, vertical_coord=z_coord, ocean_config=spec.ocean_config
