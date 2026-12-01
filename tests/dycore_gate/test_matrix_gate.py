@@ -562,3 +562,14 @@ def test_cli_exit_code(baseline, tmp_path):
 ])
 def test_tier2_path_classifier(paths, run):
     assert dg.needs_tier2(paths) is run
+
+
+def test_planted_case_directory_collision(tmp_path, baseline):
+    _, manifest = baseline
+    recs = BASE + [dict(_case("shallow_water", "williamson2", ""),
+                        test="williamson2")]
+    recs[-1]["vertical_coord"] = None          # same key AND dir as 'none'
+    _write(tmp_path / "run", recs, SERIES)
+    errs = dg.validate(tmp_path / "run", GRID, manifest,
+                       check_artifacts=False)
+    assert any("duplicate case" in e for e in errs), errs

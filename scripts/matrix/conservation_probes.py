@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import inspect
 import math
 import re
@@ -159,10 +160,27 @@ def _differs(a, b) -> bool:
             [np.shape(x) for x in jax.tree_util.tree_leaves(a)] != \
             [np.shape(x) for x in jax.tree_util.tree_leaves(b)]:
         raise ValueError("the step changed the prognostic tree/shapes")
-    return any(not np.array_equal(np.asarray(x), np.asarray(y))
+    return any(_leaf_moved(np.asarray(x), np.asarray(y))
                for x, y in zip(jax.tree_util.tree_leaves(a),
                                jax.tree_util.tree_leaves(b))
                if hasattr(x, "dtype"))
+
+
+#: a prognostic "moved" when its RMS change exceeds this many ulps of its
+#: scale (a round-off-only update is not evolution)
+MOVE_ULPS = 64
+
+
+def _leaf_moved(x, y) -> bool:
+    if x.dtype.kind not in "fc":
+        return not np.array_equal(x, y)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if not ok.any():
+        return False
+    dx, dy = x[ok], y[ok]
+    scale = max(float(np.max(np.abs(dx))), float(np.max(np.abs(dy))), 1e-300)
+    eps = float(np.finfo(x.dtype).eps)
+    return bool(np.sqrt(np.mean(np.abs(dy - dx) ** 2)) > MOVE_ULPS * eps * scale)
 
 
 def _state_ok(state) -> bool:
@@ -183,7 +201,11 @@ _FIXER_FIELD = re.compile(r"(^|_)(fix|fixer|anchor)(_|$)|fixer")
 
 
 def _is_switch_on(v) -> bool:
-    """A truthy bool / integer switch (Python or NumPy scalar)."""
+    """A truthy bool / integer switch (Python or NumPy scalar, or a 0-d
+    bool/int array)."""
+    if isinstance(v, (np.ndarray, jax.Array)) and np.ndim(v) == 0 and \
+            np.asarray(v).dtype.kind in "biu":
+        return bool(np.asarray(v))
     if isinstance(v, (bool, np.bool_)):
         return bool(v)
     if isinstance(v, (int, np.integer)) and not isinstance(v, float):
@@ -229,7 +251,11 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
         sig = inspect.signature(config, follow_wrapped=False)
         items = [(k, p.default) for k, p in sig.parameters.items()
                  if p.default is not inspect.Parameter.empty]
-        items += list(inspect.getclosurevars(config).nonlocals.items())
+        cv = inspect.getclosurevars(config)
+        items += list(cv.nonlocals.items())
+        # module-level helpers the function calls (delegated defaults)
+        items += [(k, v) for k, v in cv.globals.items()
+                  if inspect.isfunction(v)]
     elif hasattr(config, "__dict__") and not callable(config):
         items = vars(config).items()
     else:
@@ -268,10 +294,10 @@ def _canonical(obj, _depth: int = 0):
         return repr(obj)
     if isinstance(obj, (np.ndarray, jax.Array)):
         a = np.asarray(obj)
-        if a.dtype.kind == "O":
+        if a.dtype.hasobject:
             raise ValueError("object-dtype array in a config: no stable "
                              "fingerprint")
-        return ("array", a.shape, a.dtype.str,
+        return ("array", a.shape, repr(a.dtype.descr),
                 hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest())
     if isinstance(obj, (list, tuple)) and not hasattr(obj, "_asdict"):
         return (type(obj).__name__, [_canonical(v, _depth + 1) for v in obj])
@@ -304,7 +330,7 @@ def config_digest(config) -> str:
 def integrate(name: str, *, variant: str, state, diags: Callable,
               evolving: Callable, n_steps: int, dt: float, model=None,
               step_fn: Callable | None = None, solver: str | None = None,
-              config=None, notes: str = "",
+              config=None, calls: Callable | None = None, notes: str = "",
               energy_diagnostic: str = "exact") -> ProbeResult:
     """Step ``n_steps`` times, tracking the max relative mass/energy drift
     over EVERY step.  ``diags(state) -> (mass, energy)``; ``energy`` may be a
@@ -332,7 +358,18 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         step_callable = type(model).step
 
     elif step_fn is not None and solver is not None:
-        step = step_fn
+        # a FUNCTION core: the caller must hand an observed call counter of
+        # the registered function (``count_calls``), checked every step
+        # (after the fixer scan below)
+        _inner = step_fn
+
+        def step(st, dt_):
+            before = calls()
+            out = _inner(st, dt_)
+            if calls() != before + 1:
+                raise RuntimeError(f"{name}: the step did not call {solver} "
+                                   f"exactly once")
+            return out
         step_config = config
         step_callable = step_fn
         # the configs a function core closes over must show no fixer
@@ -355,12 +392,24 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     on = active_fixers(step_config, strict=True)
     for layer in _wrapper_chain(step_callable):
         on += [f"step default {k}" for k in active_fixers(layer)]
+    if model is None and (calls is None
+                          or getattr(calls, "target", None) != solver):
+        if on:
+            raise RuntimeError(f"{name}: conservation fixers ON in the "
+                               f"stepped config: {on}")
+        raise ValueError(f"{name}: a function core needs calls= from "
+                         f"count_calls() on {solver}")
     if on:
         raise RuntimeError(f"{name}: conservation fixers ON in the stepped "
                            f"config: {on}")
     # the variant ends with the digest of the ACTUAL stepped config: a
     # scheme switch flipped under an unchanged probe label is a new variant
-    variant = f"{variant} cfg={config_digest(step_config)}"
+    defaults = [
+        {k: p.default for k, p in
+         inspect.signature(layer, follow_wrapped=False).parameters.items()
+         if p.default is not inspect.Parameter.empty}
+        for layer in _wrapper_chain(step_callable)]
+    variant = f"{variant} cfg={config_digest((step_config, defaults))}"
     assert_fp64_state(state, f"{name} initial state")
     if not _state_ok(state):
         raise ValueError(f"{name}: non-finite initial state")
@@ -420,6 +469,29 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                        energy_diagnostic=energy_diagnostic,
                        state_changed=changed, dt=float(dt),
                        mass0=m0, energy0=list(e0))
+
+
+@contextlib.contextmanager
+def count_calls(module, name: str):
+    """Replace ``module.name`` by a counting wrapper for the duration (a
+    consumer importing it inside the block binds the wrapper); yields a
+    zero-arg counter whose ``target`` is the function's registry key."""
+    core = getattr(module, name)
+    n = [0]
+
+    @functools.wraps(core)
+    def counted(*a, **kw):
+        n[0] += 1
+        return core(*a, **kw)
+    setattr(module, name, counted)
+
+    def counter():
+        return n[0]
+    counter.target = solver_id(core)
+    try:
+        yield counter
+    finally:
+        setattr(module, name, core)
 
 
 def _matrix():
@@ -523,18 +595,10 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
     from scripts.matrix._cube_duo_adapters import build_duo_sw
     m = _matrix()
     core = stepper_mod.advance_duo_outer_step
-    calls = [0]
-
-    def counted(*a, **kw):
-        calls[0] += 1
-        return core(*a, **kw)
-    # build_duo_sw imports the stepper at call time: it binds `counted`, so
-    # the probe can PROVE every outer step went through the registered core
-    stepper_mod.advance_duo_outer_step = counted
-    try:
+    # build_duo_sw imports the stepper at call time: it binds the counting
+    # wrapper, so integrate() can PROVE each step went through the core
+    with count_calls(stepper_mod, "advance_duo_outer_step") as calls:
         duo = build_duo_sw(2, 24)
-    finally:
-        stepper_mod.advance_duo_outer_step = core
     state = promote_fp64(duo.state)
     # the adapter's step closes over its SW config (SWConfig): no fixer
     for v in list(inspect.getclosurevars(duo.step).nonlocals.values()) \
@@ -545,12 +609,7 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
                                f"adapter config: {on}")
 
     def step_fn(st, dt_):
-        before = calls[0]
-        out = duo.step(st, dt_)
-        if calls[0] != before + 1:
-            raise RuntimeError("build_duo_sw's step did not call "
-                               "fv3_duo_stepper.advance_duo_outer_step once")
-        return out
+        return duo.step(st, dt_)
 
     def diags(st):
         h = duo.h(st)
@@ -558,7 +617,7 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
         return float(np.sum(h * duo.area)), d["energy_total_E"]
 
     nl = inspect.getclosurevars(duo.step).nonlocals
-    return integrate("sw_cubed_sphere", step_fn=step_fn,
+    return integrate("sw_cubed_sphere", step_fn=step_fn, calls=calls,
                      solver=solver_id(core), variant="km=1 C24", state=state,
                      config={"sw_cfg": nl["sw_cfg"], "n_split": nl["n_split"],
                              "beta": nl["CUBE_PGRAD_BETA"]},
@@ -1075,7 +1134,13 @@ def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
 
 def _probe_ocean_spectral(n_steps, dt, n_max):
     from legoesm.core.field import Field
-    from legoesm.grids.gaussian import create_gaussian_grid, sh_synthesis, sh_synthesis_3d
+    from legoesm.grids.gaussian import (
+        create_gaussian_grid,
+        sh_analysis,
+        sh_analysis_3d,
+        sh_synthesis,
+        sh_synthesis_3d,
+    )
     from legoesm.ocean.dynamics.spectral_ocean_pe import (
         SpectralOceanModel,
         rest_state_spectral_ocean,
@@ -1092,6 +1157,17 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
     # ceiling -- recorded as debt in docs/dycore_acceptance.md.
     state = promote_fp64(rest_state_spectral_ocean(
         grid, z, H_max=4000.0, land_lat_threshold=90.0))
+    # the same SSH bump + salinity anomaly as the grid-point ocean probes,
+    # analysed to spectral space (from rest the aquaplanet only moves at
+    # round-off, which is not evolution)
+    d2 = grid.lat2d ** 2 + jnp.angle(jnp.exp(1j * (grid.lon2d - jnp.pi))) ** 2
+    shape = jnp.exp(-d2 / _SSH_BUMP_WIDTH_RAD ** 2)
+    state = state._replace(
+        eta_hat=state.eta_hat.replace(data=state.eta_hat.data + sh_analysis(
+            grid, _SSH_BUMP_M * shape)),
+        S_hat=state.S_hat.replace(data=state.S_hat.data + sh_analysis_3d(
+            grid, jnp.broadcast_to((_SALT_BUMP_PSU * shape)[..., None],
+                                   shape.shape + (z.n_levels,)))))
     model = SpectralOceanModel(grid, z, SpectralOceanConfig(
         use_conservation_fixer=False))
     g = model.grid
@@ -1115,7 +1191,8 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
                      variant=f"T{n_max}L8 aquaplanet", state=state,
                      diags=diags, n_steps=n_steps, dt=dt,
                      energy_diagnostic="content",
-                     notes=("rest state, aquaplanet, mass=volume, 'energy' = "
+                     notes=("rest state + SSH bump + salinity anomaly, aquaplanet, "
+           "mass=volume, 'energy' = "
                             "max(heat, salt) content drift (CONTENT, not "
                             "total energy), grid-space synthesis"))
 

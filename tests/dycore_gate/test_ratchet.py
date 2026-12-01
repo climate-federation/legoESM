@@ -129,3 +129,16 @@ def test_legacy_to_target_and_skip_to_pass_are_tightening():
         "resolution": "C36", "artifacts": {"mean_timeseries.csv": {
             "columns": ["step"], "rows": 2, "nonfinite": {}, "ragged_rows": 0}}}
     assert check_ratchet(base, head, "x") == []
+
+
+def test_planted_legacy_identity_transfer():
+    base = {"probes": {"p": {"kind": "legacy", "mass_rel_max": 1e-9,
+                             "measured": {"solver": "legoesm.x.Old",
+                                          "variant": "T21 cfg=aaa"}}}}
+    head = json.loads(json.dumps(base))
+    head["probes"]["p"]["measured"]["solver"] = "legoesm.x.New"
+    assert any("legacy identity changed" in e
+               for e in check_ratchet(base, head, "x"))
+    head["probes"]["p"]["kind"] = "target"           # a new core: allowed
+    head["probes"]["p"]["mass_rel_max"] = 1e-13
+    assert check_ratchet(base, head, "x") == []

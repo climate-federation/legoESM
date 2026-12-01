@@ -60,14 +60,20 @@ _NONFINITE = re.compile(r"(?<![A-Za-z])(nan|[+-]?inf(inity)?)(?![A-Za-z])",
                         re.IGNORECASE)
 
 
+def _vert(rec: dict) -> str:
+    """The vertical coordinate, normalised the same way for the case key
+    and the artifact directory (None / "" / "none" are one value)."""
+    return rec.get("vertical_coord") or "none"
+
+
 def case_key(rec: dict) -> str:
-    return f"{rec['equation_set']}/{rec['test']}/{rec['vertical_coord']}"
+    return f"{rec['equation_set']}/{rec['test']}/{_vert(rec)}"
 
 
 def case_dir(run_dir: Path, rec: dict) -> Path:
     p = (run_dir / rec["equation_set"] / rec["test"] / rec["grid"]
          / rec["resolution"])
-    vert = rec.get("vertical_coord") or "none"
+    vert = _vert(rec)
     return p / vert if vert != "none" else p
 
 
@@ -518,6 +524,7 @@ def validate(run_dir: Path, grid: str, manifest: dict,
         fails.append("summary.json is not a --quick run")
     records = summary.get("results", [])
     seen: dict[str, dict] = {}
+    dirs: dict[Path, str] = {}
     for rec in records:
         key = case_key(rec)
         if rec.get("grid") != grid:
@@ -525,6 +532,11 @@ def validate(run_dir: Path, grid: str, manifest: dict,
         if key in seen:
             fails.append(f"{key}: duplicate case")
         seen[key] = rec
+        d = case_dir(run_dir, rec)
+        if d in dirs and dirs[d] != key:
+            fails.append(f"{key}: shares its artifact directory with "
+                         f"{dirs[d]}")
+        dirs[d] = key
     cases = expected["cases"]
     for key in sorted(set(cases) - set(seen)):
         fails.append(f"{key}: expected case missing from the run")

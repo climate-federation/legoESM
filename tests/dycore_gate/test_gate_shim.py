@@ -206,3 +206,47 @@ def test_retired_base_reached_through_super_is_recorded(tmp_path,
     shim.STEPPED.clear()
     sys.modules.pop("gate_super_pkg.m", None)
     sys.modules.pop("gate_super_pkg", None)
+
+
+def test_nested_class_resolves_for_registry_and_instrument(tmp_path,
+                                                           monkeypatch):
+    pkg = tmp_path / "gate_nested3_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Outer:\n    class Core:\n        def step(self, s, dt):\n"
+        "            return s\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    from tests.dycore_gate.registry import resolve
+    key = "gate_nested3_pkg.m.Outer.Core"
+    cls = resolve(key)
+    assert cls.__qualname__ == "Outer.Core"
+    shim.CLASS_OBJECTS.pop(key, None)            # force the resolver path
+    shim.STEPPED.clear()
+    shim.instrument([key])
+    cls().step(0, 1.0)
+    assert dict(shim.STEPPED) == {key + "|": 1}
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_nested3_pkg.m", None)
+    sys.modules.pop("gate_nested3_pkg", None)
+
+
+def test_borrowed_retired_implementation_is_recorded(tmp_path, monkeypatch):
+    """``Approved.step = Retired.step`` at import: the Approved wrapper also
+    records the class that defined the code it runs."""
+    pkg = tmp_path / "gate_borrow_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "m.py").write_text(
+        "class Retired:\n    def step(self, s, dt):\n        return s\n"
+        "class Approved:\n    pass\nApproved.step = Retired.step\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shim.STEPPED.clear()
+    found = shim.all_step_classes(("gate_borrow_pkg",))
+    shim.instrument(sorted(found))
+    from gate_borrow_pkg.m import Approved
+    Approved().step(0, 1.0)
+    assert "gate_borrow_pkg.m.Retired|" in shim.STEPPED
+    shim.STEPPED.clear()
+    sys.modules.pop("gate_borrow_pkg.m", None)
+    sys.modules.pop("gate_borrow_pkg", None)

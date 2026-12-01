@@ -17,6 +17,7 @@ from tests.dycore_gate.registry import (
     REGISTRY,
     RETIRED,
     Entry,
+    resolve,
     short_names,
 )
 
@@ -38,8 +39,7 @@ def test_every_registry_key_imports():
         if e.status == RETIRED:
             continue                    # may be deleted
 
-        mod, name = key.rsplit(".", 1)
-        assert hasattr(importlib.import_module(mod), name), key
+        resolve(key)                    # raises LookupError if unresolvable
 
 
 def test_every_probe_is_owned_by_one_gated_entry():

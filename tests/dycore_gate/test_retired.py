@@ -100,6 +100,8 @@ def test_driver_never_imports_or_constructs_a_retired_solver():
 def test_atmosphere_matrix_never_references_a_retired_solver():
     used = _names_used(MATRIX_SOURCES)
     assert not used & RETIRED_SHORT, sorted(used & RETIRED_SHORT)
+    # renamed re-exports resolve to the defining class
+    assert not _driver_imported_dycores(list(MATRIX_SOURCES)) & RETIRED_KEYS
 
 
 def test_cube_atmosphere_gate_is_duo_only():

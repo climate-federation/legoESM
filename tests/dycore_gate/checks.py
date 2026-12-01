@@ -312,7 +312,14 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                 if k == "range_waivers" and k not in b:
                     errs.append(f"{what}{path}/{k}: new range waivers")
             for k, bv in b.items():
-                if k in ("measured",):
+                if k == "measured":
+                    # a LEGACY allowance stays bound to the solver/variant it
+                    # was granted to (a replaced core must become target)
+                    if h.get("kind") == "legacy":
+                        for f in ("solver", "variant"):
+                            if (h.get("measured") or {}).get(f) != bv.get(f):
+                                errs.append(f"{what}{path}/measured/{f}: "
+                                            f"legacy identity changed")
                     continue
                 if k not in h:
                     if k == "allowed_skip" and h.get("artifacts"):

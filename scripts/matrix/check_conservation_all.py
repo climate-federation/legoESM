@@ -46,8 +46,13 @@ def main(argv=None) -> int:
                   + (f"  {r.notes}" if r.status != "OK" else ""), flush=True)
     if args.json:
         # strict JSON: an unavailable (NaN) measurement is null
-        clean = [{k: (None if isinstance(v, float) and not math.isfinite(v)
-                      else v) for k, v in r.items()} for r in rows]
+        def _clean(v):
+            if isinstance(v, float) and not math.isfinite(v):
+                return None
+            if isinstance(v, (list, tuple)):
+                return [_clean(x) for x in v]
+            return v
+        clean = [{k: _clean(v) for k, v in r.items()} for r in rows]
         json.dump(clean, sys.stdout, indent=1, allow_nan=False)
         print()
     ok = all(r["status"] == "OK" and r["state_changed"]

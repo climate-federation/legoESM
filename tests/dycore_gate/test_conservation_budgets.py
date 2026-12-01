@@ -517,3 +517,93 @@ def test_config_digest_preserves_key_types_and_refuses_object_arrays():
     assert config_digest({1: "x"}) != config_digest({"1": "x"})
     with pytest.raises(ValueError, match="object-dtype"):
         config_digest({"a": np.array([object()], dtype=object)})
+
+
+def _helper_with_fixer(s, fix_mass=True):
+    return s * 2.0
+
+
+def test_integrate_sees_module_helper_defaults_and_array_switches():
+    import jax.numpy as jnp
+    import numpy as np
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class CallsHelper:
+        config = {"scheme": "toy"}
+
+        def step(self, s, dt):
+            return _helper_with_fixer(s)
+    with pytest.raises(RuntimeError, match="fix_mass"):
+        integrate("toy", model=CallsHelper(), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+    class ArraySwitch(_Toy):
+        config = {"fix_mass": np.array(True)}
+    with pytest.raises(RuntimeError, match="fix_mass"):
+        integrate("toy", model=ArraySwitch([2.0, 2.0]), variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
+                  diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+
+def test_function_core_needs_observed_calls_of_the_claimed_solver():
+    import types
+
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import count_calls, integrate
+    mod = types.ModuleType("fake_cores")
+
+    def real_core(s, dt):
+        return s * 2.0
+
+    def other_core(s, dt):
+        return s * 2.0
+    real_core.__module__ = other_core.__module__ = "fake_cores"
+    real_core.__qualname__, other_core.__qualname__ = "real_core", "other_core"
+    mod.real_core, mod.other_core = real_core, other_core
+    kw = dict(variant="", state=jnp.ones(3, jnp.float64),
+              evolving=lambda s: (s,), diags=lambda s: (s.sum(), s.sum()),
+              n_steps=2, dt=1.0, config={"k": 1})
+    with pytest.raises(ValueError, match="needs calls="):
+        integrate("toy", step_fn=lambda s, dt: mod.real_core(s, dt),
+                  solver="fake_cores.real_core", **kw)
+    with count_calls(mod, "real_core") as calls:
+        # claims real_core but advances with other_core
+        with pytest.raises(RuntimeError, match="exactly once"):
+            integrate("toy", step_fn=lambda s, dt: mod.other_core(s, dt),
+                      solver="fake_cores.real_core", calls=calls, **kw)
+        r = integrate("toy", step_fn=lambda s, dt: mod.real_core(s, dt),
+                      solver="fake_cores.real_core", calls=calls, **kw)
+    assert r.solver == "fake_cores.real_core"
+    with count_calls(mod, "other_core") as calls:
+        with pytest.raises(ValueError, match="needs calls="):
+            integrate("toy", step_fn=lambda s, dt: mod.other_core(s, dt),
+                      solver="fake_cores.real_core", calls=calls, **kw)
+
+
+def test_variant_digest_covers_step_defaults():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class A(_Toy):
+        def step(self, s, dt, semi_implicit=True):
+            return super().step(s, dt)
+
+    class B(_Toy):
+        def step(self, s, dt, semi_implicit=False):
+            return super().step(s, dt)
+
+    def run(cls):
+        return integrate("toy", model=cls([2.0, 2.0]), variant="T21",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+    assert run(A).variant != run(B).variant
+
+
+def test_roundoff_only_update_is_not_evolution():
+    r = _toy_run([1.0 + 2e-16, 1.0 + 2e-16])
+    assert r.state_changed is False

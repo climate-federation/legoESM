@@ -34,13 +34,17 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   `scripts/matrix/check_conservation_all.py`).
   - Each probe runs a short fp64 integration with every fixer off.
   - It reports the solver class and variant it actually stepped. The harness
-    calls that class's own `step`. The cube shallow-water lane is a function,
-    so the probe counts its calls through the registered stepper.
+    calls that class's own `step`. A function core, such as the cube
+    shallow-water lane, must hand the harness a `count_calls` counter on
+    the registered function. Every step must call that function exactly
+    once.
   - It reports the MAX |relative drift| of mass and energy over all steps.
   - Every returned state must be finite and fp64. A NaN latches.
   - The declared prognostic set is complete per core: for the ocean, eta,
     velocities, T and S, with a salinity anomaly in the initial condition;
     for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
+  - A field "moves" only if its RMS change exceeds 64 ulps of its scale;
+    round-off alone does not count.
   - Liveness: the first step must move some prognostic. Every later step
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact
@@ -54,8 +58,9 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     NamedTuples, dataclasses, dicts, namespaces, plain objects, NumPy
     bool/int switches and function default arguments.
   - The variant ends with `cfg=<digest>`, a digest of a field-complete
-    canonical serialization of the stepped config. Fields hidden from
-    `repr` are included, and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
+    canonical serialization of the stepped config and of the stepping
+    callable's default arguments. Fields hidden from `repr` are included,
+    and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
@@ -81,7 +86,8 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - a raised limit or a removed case;
     - a new SKIP, or a new or widened range waiver;
     - a dropped artifact, or a loosened artifact schema;
-    - a changed frozen identity, schedule or deck;
+    - a changed frozen identity, schedule or deck, or a legacy allowance
+      moved to another solver or variant;
     - a weaker energy diagnostic.
     Tightening is allowed: legacy to target, a SKIP that becomes a registered
     PASS, a waiver that is dropped, or an ungated limit that becomes gated.

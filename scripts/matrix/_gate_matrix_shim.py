@@ -54,14 +54,14 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
     except for ``missing_ok`` keys (deleted RETIRED solvers)."""
     done = []
     for key in keys:
+        mod_name, name = key.rsplit(".", 1)
         if key in CLASS_OBJECTS:
             obj = CLASS_OBJECTS[key]
-            mod_name, name = key.rsplit(".", 1)
         else:
-            mod_name, name = key.rsplit(".", 1)
+            from tests.dycore_gate.registry import resolve
             try:
-                obj = getattr(importlib.import_module(mod_name), name)
-            except (ImportError, AttributeError):
+                obj = resolve(key)
+            except LookupError:
                 if key in missing_ok:
                     continue
                 raise RuntimeError(f"shim cannot instrument {key}")
@@ -86,15 +86,27 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
             if orig_step is None:          # inherited step: wrap on the class
                 orig_step = obj.step
 
+            # the class that DEFINED the implementation being wrapped: an
+            # alias (``Approved.step = Retired.step``) runs Retired's code
+            raw = inspect.unwrap(orig_step)
+            impl_owner = (f"{raw.__module__}."
+                          f"{raw.__qualname__.rsplit('.', 1)[0]}"
+                          if "." in getattr(raw, "__qualname__", "") else None)
+
             @functools.wraps(orig_step)
             def step_wrapper(self, *a, _k=key, _s=orig_step,
-                             _always=key in always_record, **kw):
+                             _always=key in always_record,
+                             _impl=impl_owner, **kw):
                 # a core is recorded when it is the receiver's own class;
                 # an ALWAYS-recorded (retired) implementation is recorded on
-                # every entry, e.g. reached through super() from a subclass
+                # every entry, e.g. reached through super() from a subclass;
+                # an implementation borrowed from another class is recorded
+                # under that class too
                 if _always or \
                         type(self).__module__ + "." + type(self).__qualname__ == _k:
                     STEPPED[f"{_k}|{_variant(self)}"] += 1
+                    if _impl is not None and _impl != _k:
+                        STEPPED[f"{_impl}|"] += 1
                 return _s(self, *a, **kw)
             step_wrapper._gate_wrapped = True
             obj.step = step_wrapper

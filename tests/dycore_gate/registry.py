@@ -285,3 +285,23 @@ def short_names() -> dict[str, str]:
             raise ValueError(f"ambiguous registry short name {short!r}")
         out[short] = key
     return out
+
+
+def resolve(key: str):
+    """The object a registry key names: the longest importable module
+    prefix, then attribute walk (so nested classes ``mod.Outer.Core``
+    resolve).  Raises ``LookupError`` when nothing resolves."""
+    import importlib
+    parts = key.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        try:
+            obj = importlib.import_module(".".join(parts[:i]))
+        except ImportError:
+            continue
+        try:
+            for attr in parts[i:]:
+                obj = getattr(obj, attr)
+            return obj
+        except AttributeError:
+            break
+    raise LookupError(key)
