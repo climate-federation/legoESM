@@ -103,15 +103,13 @@ def instrument(keys, missing_ok=(), always_record=()) -> list[str]:
                 # every entry, e.g. reached through super() from a subclass;
                 # an implementation borrowed from another class is recorded
                 # under that class too
-                if _always or \
-                        type(self).__module__ + "." + type(self).__qualname__ == _k:
-                    STEPPED[f"{_k}|{_variant(self)}"] += 1
-                    if _impl is not None and _impl != _k:
-                        STEPPED[f"{_impl}|"] += 1
-                elif _impl is not None and _impl != _k and \
-                        _impl in always_record:
-                    # a borrowed RETIRED implementation reached through
-                    # another receiver (super() into a bridge) still records
+                # EVERY entry records: the receiver's own class with its
+                # variant; a base/shared implementation entered by another
+                # receiver (super(), inheritance) under its own key, so an
+                # unreviewed superclass cannot run unseen
+                own = type(self).__module__ + "." + type(self).__qualname__
+                STEPPED[f"{_k}|{_variant(self) if own == _k else ''}"] += 1
+                if _impl is not None and _impl != _k:
                     STEPPED[f"{_impl}|"] += 1
                 return _s(self, *a, **kw)
             step_wrapper._gate_wrapped = True

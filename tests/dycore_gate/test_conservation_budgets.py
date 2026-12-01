@@ -588,20 +588,21 @@ def test_variant_digest_covers_step_defaults():
 
     from scripts.matrix.conservation_probes import integrate
 
-    class A(_Toy):
-        def step(self, s, dt, semi_implicit=True):
-            return super().step(s, dt)
-
-    class B(_Toy):
-        def step(self, s, dt, semi_implicit=False):
-            return super().step(s, dt)
+    def make(flag):
+        # the SAME callable (module, qualname, code); only a default differs
+        class Core(_Toy):
+            def step(self, s, dt, semi_implicit=flag):
+                return _Toy.step(self, s, dt)
+        return Core
+    core_a, core_b = make(True), make(False)
+    assert core_a.step.__qualname__ == core_b.step.__qualname__
 
     def run(cls):
         return integrate("toy", model=cls([2.0, 2.0]), variant="T21",
                          state=jnp.ones(3, jnp.float64),
                          evolving=lambda s: (s,),
                          diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
-    assert run(A).variant != run(B).variant
+    assert run(core_a).variant != run(core_b).variant
 
 
 def test_roundoff_only_update_is_not_evolution():
@@ -691,3 +692,34 @@ def test_counted_core_defaults_enter_the_variant():
                              diags=lambda s: (s.sum(), s.sum()),
                              n_steps=2, dt=1.0).variant
     assert variant_for(3) != variant_for(5)
+
+
+def test_fixer_and_scheme_defaults_in_self_delegates():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    def run(cls):
+        return integrate("toy", model=cls([2.0, 2.0]), variant="T21",
+                         state=jnp.ones(3, jnp.float64),
+                         evolving=lambda s: (s,),
+                         diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
+
+    class Fixes(_Toy):
+        def step(self, s, dt):
+            return self._advance(s, dt)
+
+        def _advance(self, s, dt, fix_mass=True):
+            return _Toy.step(self, s, dt)
+    with pytest.raises(RuntimeError, match="fix_mass"):
+        run(Fixes)
+
+    def make(order):
+        class Delegating(_Toy):
+            def step(self, s, dt):
+                return self._advance(s, dt)
+
+            def _advance(self, s, dt, remap_order=order):
+                return _Toy.step(self, s, dt)
+        return Delegating
+    assert run(make(1)).variant != run(make(2)).variant

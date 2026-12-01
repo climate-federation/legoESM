@@ -18,52 +18,52 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "sw_spectral": (1e-13, 7.4e-09,
         "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
-        "T21 cfg=ce54118ee5"),
+        "T21 cfg=5e05f83311"),
     "sw_latlon": (1e-13, 3.1e-10,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
-        "72x144 cfg=03e42e28dd"),
+        "72x144 cfg=ca64644aa7"),
     "sw_cubed_sphere": (1e-13, 9e-07,
         "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
-        "km=1 C24 cfg=a31ad29da7"),
+        "km=1 C24 cfg=eb2cef1945"),
     "sw_mpas": (1e-13, 3e-12,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
-        "ico4 cfg=a001337bc9"),
+        "ico4 cfg=3a1bf787ba"),
     "pe_spectral": (7.5e-12, 1.3e-11,
         "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-        "T21L8 cfg=0bf29f67de"),
+        "T21L8 cfg=3c68404792"),
     "pe_cubed_sphere": (1e-13, 1.7e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e9e3c0680e"),
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=1a20ac15a8"),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-        "36x72L8 cfg=1304efa2ad"),
+        "36x72L8 cfg=2fe946f9a0"),
     "pe_mpas": (1e-13, 8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-        "ico4L8 cfg=05831d961c"),
+        "ico4L8 cfg=291643a5d1"),
     "nh_cubed_sphere": (1e-13, 1.6e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=32e9d7fe13"),
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=a14734930b"),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=0b181988fc"),
+        "C12L8 cfg=72384f1199"),
     "ocean_latlon": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=4d61dea64f"),
+        "36x72L8 cfg=07f3e29802"),
     "ocean_mpas": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=b9ad1851e8"),
+        "ico3L8 cfg=e441ec6edb"),
     "nh_spectral": (1e-13, 4.7e-06,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-        "T21L20 cfg=9205b18f38"),
+        "T21L20 cfg=f40df59582"),
     "nh_mpas": (1e-13, 3.9e-06,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-        "ico4L20 cfg=d0bae3d4fe"),
+        "ico4L20 cfg=2f58e12c59"),
     "ocean_spectral": (1e-13, 5.5e-13,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-        "T21L8 aquaplanet cfg=6d17fa31d8"),
+        "T21L8 aquaplanet cfg=6cb3402b4d"),
     "nh_plane": (3.7e-06, None,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
-        "20x4x20 cfg=d388eeb204"),
+        "20x4x20 cfg=9d1b1699c7"),
 }
 
 #: the reviewed exemptions (registry key -> category); a new exemption is a
@@ -161,6 +161,33 @@ def test_planted_new_case_exception_fails():
     got = manifest_case_exceptions(manifest)
     assert got - FROZEN_CASE_EXCEPTIONS == {
         ("latlon", "hydrostatic/new_case/sigma", "range_waivers")}
+
+
+#: config digest (``conservation_probes.config_digest``) of each built-in
+#: driver row's factory PRODUCT on the minimal decks of
+#: test_factory_products.py: a factory change that selects another scheme
+#: (integrator, vertical form, ...) under the same class and variant is a
+#: gate change, reviewed here, not a silent switch away from what the
+#: probes and the matrix exercise
+FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
+    ('hydrostatic', 'centered', 'latlon'): "3d09df9b3a",
+    ('hydrostatic', 'finite_volume', 'latlon'): "3d09df9b3a",
+    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "b8be833c1c",
+    ('hydrostatic', 'latlon_cgrid', 'latlon'): "3d09df9b3a",
+    ('hydrostatic', 'mpas', 'mpas'): "8103874477",
+    ('hydrostatic', 'sfno', 'gaussian'): "7019f5e1a0",
+    ('hydrostatic', 'spectral', 'gaussian'): "20ff2fd7ec",
+    ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
+    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "7d342166da",
+    ('nonhydrostatic', 'mpas', 'mpas'): "7530b9d106",
+    ('nonhydrostatic', 'plane', 'plane'): "f7f2645cca",
+    ('nonhydrostatic', 'spectral', 'gaussian'): "eebb420540",
+    ('shallow_water', 'centered', 'latlon'): "1810356668",
+    ('shallow_water', 'finite_volume', 'latlon'): "1810356668",
+    ('shallow_water', 'latlon_cgrid', 'latlon'): "1810356668",
+    ('shallow_water', 'sfno', 'gaussian'): "60d6be7ebb",
+    ('shallow_water', 'spectral', 'gaussian'): "65be77b570",
+}
 
 
 def test_registry_exemptions_are_the_frozen_ones():

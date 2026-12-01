@@ -58,8 +58,10 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     NamedTuples, dataclasses, dicts, namespaces, plain objects, NumPy
     bool/int switches and function default arguments.
   - The variant ends with `cfg=<digest>`, a digest of a field-complete
-    canonical serialization of the stepped config and of the stepping
-    callable's default arguments. Fields hidden from `repr` are included,
+    canonical serialization of the stepped config, of the code that
+    defines the step, and of the default arguments of every delegate the
+    step can reach (`self.<method>`, module helpers, closures, the counted
+    function core). The same reachable delegates are scanned for fixers. Fields hidden from `repr` are included,
     and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
@@ -93,7 +95,9 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     PASS, a waiver that is dropped, or an ungated limit that becomes gated.
 - **Factory products** (`test_factory_products.py`): every driver-supported
   row is built through the production factory. The class and variant it
-  returns must be the ones the registry row names.
+  returns must be the ones the registry row names. The product's config
+  digest must match the reviewed `FROZEN_FACTORY_CONFIGS`, so a factory
+  change that selects another scheme under the same class is a gate change.
 
 ## Tier 2
 

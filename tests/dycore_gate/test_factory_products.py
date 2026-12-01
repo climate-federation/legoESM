@@ -66,8 +66,24 @@ def _build(row):
 @pytest.mark.parametrize("row", sorted(DRIVER_ROWS), ids=lambda r: "-".join(r))
 def test_factory_builds_the_registered_solver_and_variant(row):
     assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
-    errs = product_failures(row, _build(row))
+    model = _build(row)
+    errs = product_failures(row, model)
+    errs += config_failures(row, model)
     assert not errs, "\n".join(errs)
+
+
+def config_failures(row, model) -> list[str]:
+    """The product's scheme-selecting config matches the reviewed digest."""
+    from scripts.matrix.conservation_probes import config_digest
+    from tests.dycore_gate.test_budget_freeze import FROZEN_FACTORY_CONFIGS
+    want = FROZEN_FACTORY_CONFIGS.get(row)
+    got = config_digest(getattr(model, "config", None))
+    if want is None:
+        return [f"{row}: no reviewed factory config digest"]
+    if got != want:
+        return [f"{row}: factory product config changed ({got} != reviewed "
+                f"{want}): a scheme switch under the same class"]
+    return []
 
 
 # ---- planted ----------------------------------------------------------------
@@ -106,3 +122,26 @@ def test_planted_row_returning_a_retired_solver_fails():
     errs = product_failures(row, retired)
     assert any("RETIRED" in e for e in errs) and any("DRIVER_ROWS says" in e
                                                      for e in errs)
+
+
+def test_planted_factory_scheme_flip_fails():
+    from typing import NamedTuple
+
+    from scripts.matrix.conservation_probes import config_digest
+    from tests.dycore_gate import test_budget_freeze as tbf
+
+    class Cfg(NamedTuple):
+        time_integrator: str = "ssprk3"
+    row = ("hydrostatic", "spectral", "gaussian")
+    model = _fake("SpectralPrimitiveEquationModel",
+                  "legoesm.atmosphere.dynamics.gcm.spectral_pe",
+                  config=Cfg("ssprk3"))
+    saved = tbf.FROZEN_FACTORY_CONFIGS[row]
+    try:
+        tbf.FROZEN_FACTORY_CONFIGS[row] = config_digest(Cfg("ssprk3"))
+        assert config_failures(row, model) == []
+        model.config = Cfg("leapfrog")             # same class, new scheme
+        assert any("factory product config changed" in e
+                   for e in config_failures(row, model))
+    finally:
+        tbf.FROZEN_FACTORY_CONFIGS[row] = saved

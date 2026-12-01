@@ -271,6 +271,64 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
     return out
 
 
+#: bound on the delegate walk (functions reachable from the step)
+REACH_MAX_FUNCTIONS = 400
+REACH_MAX_DEPTH = 4
+
+
+def reachable_functions(fn, owner=None) -> list:
+    """Functions reachable from ``fn``: its ``__wrapped__`` layers, closure
+    values, referenced module globals, and ``self.<name>`` methods looked up
+    on ``owner`` (the model's class) -- the delegates a step can run
+    (``self._advance``, module helpers), to a bounded depth."""
+    out, seen = [], set()
+    frontier = [(f, 0) for f in _wrapper_chain(fn)]
+    while frontier and len(out) < REACH_MAX_FUNCTIONS:
+        f, d = frontier.pop()
+        f = getattr(f, "__func__", f)            # bound method -> function
+        if not inspect.isfunction(f) or id(f) in seen:
+            continue
+        seen.add(id(f))
+        out.append(f)
+        if d >= REACH_MAX_DEPTH:
+            continue
+        nxt = list(_wrapper_chain(getattr(f, "__wrapped__", None)) or [])
+        try:
+            cv = inspect.getclosurevars(f)
+        except (TypeError, ValueError):
+            cv = None
+        if cv is not None:
+            nxt += [v for v in cv.nonlocals.values() if callable(v)]
+            nxt += [v for v in cv.globals.values() if inspect.isfunction(v)]
+        if owner is not None:
+            for name in f.__code__.co_names:
+                attr = getattr(owner, name, None)
+                if inspect.isfunction(attr) or inspect.ismethod(attr):
+                    nxt.append(attr)
+        frontier += [(g, d + 1) for g in nxt]
+    return out
+
+
+def _defaults_fingerprint(fns) -> list:
+    """(qualname, defaults) of each function, for the variant digest."""
+    out = []
+    for f in fns:
+        try:
+            params = inspect.signature(f, follow_wrapped=False).parameters
+        except (TypeError, ValueError):
+            continue
+        d = {}
+        for k, p in params.items():
+            if p.default is inspect.Parameter.empty:
+                continue
+            try:
+                d[k] = _canonical(p.default)
+            except ValueError:
+                d[k] = ("unfingerprintable", type(p.default).__qualname__)
+        out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items())))
+    return sorted(out)
+
+
 def _wrapper_chain(fn) -> list:
     """``fn`` and every function it wraps (``__wrapped__``), outermost first."""
     chain = []
@@ -390,8 +448,12 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # the stepped config (strict: fail closed) AND every layer of the callable
     # that actually steps (its own defaults and closure values)
     on = active_fixers(step_config, strict=True)
-    for layer in _wrapper_chain(step_callable):
-        on += [f"step default {k}" for k in active_fixers(layer)]
+    owner = type(model) if model is not None else None
+    reach = reachable_functions(step_callable, owner)
+    if model is None and getattr(calls, "core", None) is not None:
+        reach += reachable_functions(calls.core)
+    for f in reach:
+        on += [f"step default {k}" for k in active_fixers(f)]
     if model is None and (calls is None
                           or getattr(calls, "target", None) != solver):
         if on:
@@ -404,15 +466,10 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                            f"config: {on}")
     # the variant ends with the digest of the ACTUAL stepped config: a
     # scheme switch flipped under an unchanged probe label is a new variant
-    layers = _wrapper_chain(step_callable)
-    if model is None:
-        # the counted registered function and its own wrapper layers
-        layers += _wrapper_chain(getattr(calls, "core", None))
-    defaults = [
-        {k: p.default for k, p in
-         inspect.signature(layer, follow_wrapped=False).parameters.items()
-         if p.default is not inspect.Parameter.empty}
-        for layer in layers if layer is not None]
+    # defaults of every delegate the step can reach (self.<method>, module
+    # helpers, closures, the counted core): a scheme selector flipped in
+    # a helper is a new variant
+    defaults = _defaults_fingerprint(reach)
     # the class/function that DEFINED the stepping code: a borrowed
     # implementation (``Approved.step = Other.step``) is a different scheme
     raw = inspect.unwrap(step_callable)
