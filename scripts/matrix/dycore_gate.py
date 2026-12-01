@@ -42,7 +42,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 MANIFEST = REPO / "tests" / "dycore_gate" / "matrix_manifest.json"
-MATRIX = REPO / "scripts" / "matrix" / "run_atmosphere_test_matrix.py"
+#: the matrix entry point: the solver-identity recording shim around
+#: run_atmosphere_test_matrix.py
+MATRIX = REPO / "scripts" / "matrix" / "_gate_matrix_shim.py"
 GRIDS = ("cubed_sphere", "latlon", "icosahedral", "spectral")
 
 #: the matrix's perturbation-mode threshold (``_PERTURBATION_THRESHOLD`` in
@@ -94,7 +96,7 @@ def read_conservation(csv_path: Path) -> dict | None:
     if not rows:
         return None
     times = [float(r["time_days"]) for r in rows]
-    out = {"n_samples": len(rows), "t_end_days": times[-1],
+    out = {"n_samples": len(rows), "t_end_days": times[-1], "times": times,
            "times_ok": all(math.isfinite(t) for t in times)
            and all(t1 > t0 for t0, t1 in zip(times, times[1:]))}
     for col, label in (("mass_proxy", "mass"), ("energy_proxy", "energy")):
@@ -112,71 +114,181 @@ def read_conservation(csv_path: Path) -> dict | None:
     return out
 
 
-#: per-case artifacts whose presence the manifest records from the baseline
+#: per-case artifacts whose schema the manifest records from the baseline
 ARTIFACTS = ("snapshots_latlon.npz", "snapshots_native.npz",
              "mean_timeseries.csv", "conservation_timeseries.csv")
 
 
-def present_artifacts(cdir: Path) -> list[str]:
-    """Artifacts that exist WITH data (the runner writes ``# No data
-    produced`` placeholders for CSVs it did not fill)."""
-    out = []
+def artifact_schema(cdir: Path) -> dict:
+    """Schema of each artifact present WITH data (the runner writes a
+    ``# No data produced`` placeholder for a CSV it did not fill):
+    npz -> {array: [shape, n_nonfinite]}; csv -> {columns, rows,
+    nonfinite: {column: count}}.  An unreadable file is ``{"error": ...}``."""
+    import numpy as np
+    out: dict = {}
     for name in ARTIFACTS:
         f = cdir / name
         if not f.is_file():
             continue
-        if name.endswith(".csv") and f.read_text().startswith("#"):
+        if name.endswith(".npz"):
+            try:
+                with np.load(f, allow_pickle=False) as d:
+                    out[name] = {
+                        k: [list(d[k].shape),
+                            int(np.size(d[k]) - np.isfinite(d[k]).sum())
+                            if d[k].dtype.kind in "fc" else 0]
+                        for k in d.files}
+            except Exception as exc:  # noqa: BLE001 -- reported as a failure
+                out[name] = {"error": str(exc)[:120]}
             continue
-        out.append(name)
+        text = f.read_text()
+        if text.startswith("#"):
+            continue
+        rows = list(csv.reader(text.splitlines()))
+        if not rows:
+            continue
+        cols, body = rows[0], rows[1:]
+        nonfinite = {}
+        for j, c in enumerate(cols):
+            n = 0
+            for r in body:
+                try:
+                    n += not math.isfinite(float(r[j]))
+                except (ValueError, IndexError):
+                    n += 1
+            if n:
+                nonfinite[c] = n
+        out[name] = {"columns": cols, "rows": len(body), "nonfinite": nonfinite}
     return out
 
 
-def artifact_findings(cdir: Path, rec: dict) -> tuple[list[str], set[str]]:
-    """(non-finite findings, range-FAIL keys) from validate_matrix_report's
-    checks (reused) over EVERY snapshot representation present.
+def schema_failures(base: dict, got: dict) -> list[str]:
+    """Artifacts / arrays / columns / sizes lost or changed, or more
+    non-finite values than the baseline."""
+    fails = []
+    for name, bs in base.items():
+        gs = got.get(name)
+        if gs is None:
+            fails.append(f"missing artifact {name}")
+            continue
+        if "error" in gs:
+            fails.append(f"{name} unreadable: {gs['error']}")
+            continue
+        if name.endswith(".npz"):
+            for arr, (shape, nbad) in bs.items():
+                if arr not in gs:
+                    fails.append(f"{name}: array {arr} missing")
+                elif gs[arr][0] != shape:
+                    fails.append(f"{name}: {arr} shape {gs[arr][0]} != {shape}")
+                elif gs[arr][1] > nbad:
+                    fails.append(f"{name}: {arr} has {gs[arr][1]} non-finite "
+                                 f"values (baseline {nbad})")
+        else:
+            if gs["columns"] != bs["columns"] or gs["rows"] != bs["rows"]:
+                fails.append(f"{name}: columns/rows changed "
+                             f"({gs['rows']} rows, baseline {bs['rows']})")
+            for c in gs["columns"]:
+                if gs["nonfinite"].get(c, 0) > bs["nonfinite"].get(c, 0):
+                    fails.append(f"{name}: column {c} has "
+                                 f"{gs['nonfinite'][c]} non-finite values "
+                                 f"(baseline {bs['nonfinite'].get(c, 0)})")
+    return fails
 
-    Any NaN/Inf is fatal (the report only FAILs above 1 % of cells).  Range
-    FAILs come back as ``"<file>:<field>"`` keys: the gate fails on one the
-    manifest does not waive (the baselines legitimately trip some, e.g.
-    DCMIP upper-level T < 150 K)."""
+
+def range_fails(cdir: Path, rec: dict) -> dict:
+    """Physical-range FAILs of validate_matrix_report (reused) over every
+    snapshot form: ``"<file>:<field>" -> {min, max, frac, bounds}``."""
+    import numpy as np
+
     from scripts.matrix import validate_matrix_report as vmr
-    nonfinite: list[str] = []
-    ranges: set[str] = set()
+    out = {}
     for npz in ("snapshots_latlon.npz", "snapshots_native.npz"):
         path = cdir / npz
-        if not path.is_file():
-            continue
-        arrays = vmr._load_npz_safely(path)
+        arrays = vmr._load_npz_safely(path) if path.is_file() else None
         if arrays is None:
-            nonfinite.append(f"unreadable {npz}")
             continue
         findings: list = []
         vmr._range_check(findings, "atmosphere", rec["test"], rec["grid"],
                          arrays, vmr.ATMO_RANGES, rec.get("equation_set", ""))
         for f in findings:
-            if " NaN, " in f.message:
-                nonfinite.append(f"{npz}: {f.message}")
-            elif " range [" in f.message and f.severity == "FAIL":
-                ranges.add(f"{npz}:{f.message.split()[0]}")
-    findings = []
-    vmr._mean_sanity(findings, "atmosphere", rec["test"], rec["grid"], cdir)
-    # ``first_nonfinite_*`` columns are NaN BY DESIGN while the run is finite
-    # (the location of the first non-finite wind, none yet); their companion
-    # count ``n_nonfinite_*`` is checked to be zero instead.
-    nonfinite += [f.message for f in findings if "non-finite" in f.message
-                  and "first_nonfinite_" not in f.message]
-    mean_csv = cdir / "mean_timeseries.csv"
-    if mean_csv.is_file() and mean_csv.read_text().startswith("step"):
-        for row in csv.DictReader(mean_csv.read_text().splitlines()):
-            for k, v in row.items():
-                if k.startswith("n_nonfinite") and not float(v) == 0.0:
-                    nonfinite.append(
-                        f"mean_timeseries {k}={v} at step {row['step']}")
-    return nonfinite, ranges
+            if " range [" not in f.message or f.severity != "FAIL":
+                continue
+            field = f.message.split()[0]
+            a = np.asarray(arrays[field], dtype=np.float64)
+            lo, hi = vmr.ATMO_RANGES[field]
+            out[f"{npz}:{field}"] = {
+                "min": float(np.nanmin(a)), "max": float(np.nanmax(a)),
+                "frac": float(vmr._fraction_out_of_range(a, lo, hi)),
+                "bounds": [lo, hi]}
+    return out
+
+
+def waiver_failures(waivers: dict, got: dict) -> list[str]:
+    """A range FAIL must be waived and no worse than the baseline's
+    excursion beyond the bound and out-of-range fraction (x LEGACY_HEADROOM)."""
+    fails = []
+    for key, g in got.items():
+        w = waivers.get(key)
+        if w is None:
+            fails.append(f"physical-range FAIL not waived by the baseline: "
+                         f"{key} [{g['min']:.4g}, {g['max']:.4g}]")
+            continue
+        lo, hi = w["bounds"]
+        min_ok = lo - LEGACY_HEADROOM * max(lo - w["min"], 0.0)
+        max_ok = hi + LEGACY_HEADROOM * max(w["max"] - hi, 0.0)
+        if g["min"] < min_ok or g["max"] > max_ok or \
+                g["frac"] > LEGACY_HEADROOM * w["frac"]:
+            fails.append(f"{key} worse than its waiver: [{g['min']:.4g}, "
+                         f"{g['max']:.4g}] frac {g['frac']:.3g} vs baseline "
+                         f"[{w['min']:.4g}, {w['max']:.4g}] frac "
+                         f"{w['frac']:.3g}")
+    return fails
+
+
+def identity_failures(records: list[dict], grid: str, registry) -> list[str]:
+    """Each PASS case names the registered cores it stepped (``solvers``,
+    written by _gate_matrix_shim.py); every core stepped on this grid is
+    registered for it; every GATED variant registered for this grid (and not
+    a reviewed no_matrix exception) is stepped by at least one PASS case."""
+    fails = []
+    stepped: set[str] = set()
+    for rec in records:
+        if rec.get("status") != "PASS":
+            continue
+        key = case_key(rec)
+        sol = rec.get("solvers")
+        if not sol:
+            fails.append(f"{key}: no registered solver identity recorded "
+                         f"(run through _gate_matrix_shim.py)")
+            continue
+        for item in sol:
+            cls, _, variant = item.partition("|")
+            e = registry.get(cls)
+            if e is None:
+                fails.append(f"{key}: stepped unregistered core {cls}")
+            elif e.status == "RETIRED_ATMOSPHERE":
+                fails.append(f"{key}: stepped RETIRED atmosphere solver {cls}")
+            elif e.status == "GATED" and e.matrix_grid != grid:
+                fails.append(f"{key}: stepped {cls}, registered for matrix "
+                             f"grid {e.matrix_grid!r}, not {grid!r}")
+            stepped.add(item)
+    for cls, e in registry.items():
+        if e.status != "GATED" or e.matrix_grid != grid:
+            continue
+        for variant in e.probes:
+            if variant in e.no_matrix:
+                continue
+            if not any(it.partition("|")[0] == cls
+                       and it.partition("|")[2].startswith(variant)
+                       for it in stepped):
+                fails.append(f"{cls} [{variant or 'any'}] is registered for "
+                             f"the {grid} matrix but no PASS case stepped it")
+    return fails
 
 
 def validate(run_dir: Path, grid: str, manifest: dict,
-             *, check_artifacts: bool = True) -> list[str]:
+             *, check_artifacts: bool = True,
+             require_identity: bool = True) -> list[str]:
     """All gate failures for one grid's matrix output (empty = pass)."""
     fails: list[str] = []
     expected = manifest["grids"].get(grid)
@@ -206,6 +318,9 @@ def validate(run_dir: Path, grid: str, manifest: dict,
         fails += [f"{key}: {m}" for m in
                   _validate_case(run_dir, seen[key], cases[key],
                                  check_artifacts)]
+    if require_identity:
+        from tests.dycore_gate.registry import REGISTRY
+        fails += identity_failures(records, grid, REGISTRY)
     return fails
 
 
@@ -226,9 +341,9 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
     if status == "SKIP":
         if skip is None:
             fails.append(f"SKIP not allow-listed: {rec.get('notes')}")
-        elif str(rec.get("notes", "")) != skip["note_prefix"]:
+        elif str(rec.get("notes", "")) != skip["skip_note"]:
             fails.append(f"SKIP note changed (allow-list covers exactly "
-                         f"{skip['note_prefix']!r}): {rec.get('notes')}")
+                         f"{skip['skip_note']!r}): {rec.get('notes')}")
         return fails
     if status != "PASS":
         return fails + [f"status {status}: {str(rec.get('notes'))[:200]}"]
@@ -237,16 +352,10 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                         "artifacts and budgets in the manifest"]
     cdir = case_dir(run_dir, rec)
     if check_artifacts:
-        missing = sorted(set(exp.get("artifacts", ())) -
-                         set(present_artifacts(cdir)))
-        if missing:
-            fails.append(f"missing artifacts {missing}")
-        nonfinite, ranges = artifact_findings(cdir, rec)
-        fails += nonfinite
-        new = sorted(ranges - set(exp.get("range_waivers", ())))
-        if new:
-            fails.append(f"physical-range FAIL not waived by the baseline: "
-                         f"{new}")
+        fails += schema_failures(exp.get("artifacts", {}),
+                                 artifact_schema(cdir))
+        fails += waiver_failures(exp.get("range_waivers", {}),
+                                 range_fails(cdir, rec))
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
     if budget is None:
@@ -261,10 +370,12 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
     if got["n_samples"] != budget["n_samples_baseline"]:
         fails.append(f"conservation series has {got['n_samples']} samples, "
                      f"baseline {budget['n_samples_baseline']}")
-    if not math.isclose(got["t_end_days"], budget["t_end_days"],
-                        rel_tol=1e-9, abs_tol=1e-9):
-        fails.append(f"conservation series ends at {got['t_end_days']} d, "
-                     f"baseline {budget['t_end_days']} d")
+    if len(got["times"]) != len(budget["times_days"]) or not all(
+            math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+            for a, b in zip(got["times"], budget["times_days"])):
+        fails.append(f"conservation sample times differ from the baseline "
+                     f"(first {got['times'][:1]}, end {got['t_end_days']} d; "
+                     f"baseline end {budget['t_end_days']} d)")
     for q in ("mass", "energy"):
         b = budget[q]
         if got[f"{q}_mode"] != b["mode"]:
@@ -293,23 +404,24 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             if key not in skip_reasons:
                 raise ValueError(f"{key}: SKIP with no reason given")
             entry["allowed_skip"] = {"reason": skip_reasons[key],
-                                     "note_prefix": rec["notes"]}
+                                     "skip_note": rec["notes"]}
         elif rec["status"] != "PASS":
             raise ValueError(f"{key}: baseline status {rec['status']}")
         cdir = case_dir(run_dir, rec)
         if rec["status"] == "PASS":
-            entry["artifacts"] = present_artifacts(cdir)
-            nonfinite, ranges = artifact_findings(cdir, rec)
-            if nonfinite:
-                raise ValueError(f"{key}: non-finite baseline {nonfinite}")
+            entry["artifacts"] = artifact_schema(cdir)
+            if any("error" in v for v in entry["artifacts"].values()):
+                raise ValueError(f"{key}: unreadable baseline artifact")
+            ranges = range_fails(cdir, rec)
             if ranges:
-                entry["range_waivers"] = sorted(ranges)
+                entry["range_waivers"] = ranges
         got = read_conservation(cdir / "conservation_timeseries.csv")
         if got is not None:
             if not got["times_ok"]:
                 raise ValueError(f"{key}: bad baseline conservation times")
             cons = {"n_samples_baseline": got["n_samples"],
-                    "t_end_days": got["t_end_days"]}
+                    "t_end_days": got["t_end_days"],
+                    "times_days": got["times"]}
             for q in ("mass", "energy"):
                 m = got[f"{q}_max"]
                 if not math.isfinite(m):
@@ -335,11 +447,12 @@ TIER2_RELEVANT = (
     re.compile(r"^(pyproject\.toml|uv\.lock|requirements.*\.txt)$"),
 )
 #: PR paths that provably cannot change the atmosphere matrix: prose and
-#: images only (code, data, tests and workflows all can).  Anything that
+#: images under docs/ and top-level prose only (code, data, tests,
+#: workflows and tool config all can).  Anything that
 #: matches neither list RUNS tier 2 (fail-closed: when unsure, run).
 TIER2_SAFE = (
-    re.compile(r"\.(md|rst|png|jpg|pdf|svg|gif)$"),
-    re.compile(r"^\.claude/"),
+    re.compile(r"^docs/.*\.(md|rst|png|jpg|pdf|svg|gif)$"),
+    re.compile(r"^[^/]+\.(md|rst)$"),        # top-level prose (README, ...)
 )
 
 
@@ -361,10 +474,11 @@ def run_matrix(grid: str, out_dir: Path, timeout_min: float) -> str | None:
     """Run the quick matrix into a FRESH directory; a failure string or None.
     A timeout, a nonzero exit, or a summary.json older than this run fails
     (no stale or partial output can be validated as this run's)."""
-    if (out_dir / "summary.json").exists():
-        return (f"{out_dir} already holds a summary.json: use a fresh "
-                f"--output directory")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = out_dir.resolve()
+    try:
+        out_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        return f"{out_dir} already exists: the run needs a fresh --output"
     env = dict(os.environ, JAX_ENABLE_X64="1")
     env["PYTHONPATH"] = os.pathsep.join(
         [str(REPO)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
@@ -396,6 +510,10 @@ def main(argv=None) -> int:
                    help="skip the run; validate an existing matrix output")
     p.add_argument("--manifest", default=str(MANIFEST))
     p.add_argument("--timeout-min", type=float, default=330.0)
+    p.add_argument("--legacy-output", action="store_true",
+                   help="--validate-only of output written WITHOUT the "
+                        "identity shim (the committed baselines): skips the "
+                        "solver-identity check.  Never used by CI.")
     args = p.parse_args(argv)
     if str(REPO) not in sys.path:       # run as a file: make `scripts` importable
         sys.path.insert(0, str(REPO))
@@ -416,7 +534,10 @@ def main(argv=None) -> int:
                 for f in validate(run_dir, args.grid, manifest):
                     print(f"FAIL {args.grid}: {f}")
             return 1
-    fails = validate(run_dir, args.grid, manifest)
+    if args.legacy_output and not args.validate_only:
+        p.error("--legacy-output only applies to --validate-only")
+    fails = validate(run_dir, args.grid, manifest,
+                     require_identity=not args.legacy_output)
     for f in fails:
         print(f"FAIL {args.grid}: {f}")
     n = len(manifest["grids"][args.grid]["cases"]) if args.grid in \

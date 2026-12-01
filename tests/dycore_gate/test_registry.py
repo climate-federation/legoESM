@@ -12,9 +12,10 @@ from scripts.matrix.conservation_probes import PROBES
 from tests.dycore_gate.checks import check_registry, discover_dycores
 from tests.dycore_gate.registry import (
     DISCOVERY_ROOTS,
-    DRIVER_SOLVERS,
+    DRIVER_ROWS,
     GATED,
     REGISTRY,
+    RETIRED,
     Entry,
     short_names,
 )
@@ -33,7 +34,10 @@ def test_registry_covers_discovered_dycores():
 
 
 def test_every_registry_key_imports():
-    for key in REGISTRY:
+    for key, e in REGISTRY.items():
+        if e.status == RETIRED:
+            continue                    # may be deleted
+
         mod, name = key.rsplit(".", 1)
         assert hasattr(importlib.import_module(mod), name), key
 
@@ -48,14 +52,23 @@ def test_every_probe_is_owned_by_one_gated_entry():
     assert all(len(v) == 1 for v in owners.values()), owners
 
 
-def test_driver_solver_table_is_exhaustive():
+def test_driver_rows_are_exhaustive_and_variant_exact():
+    """Every driver-supported (model_type, discretization, grid) row maps to
+    the registry entry AND variant the factory builds for it."""
     from legoesm.driver.component_factory import supported_matrix
-    solvers = {row["solver"] for row in supported_matrix()}
-    assert solvers == set(DRIVER_SOLVERS), (
-        "driver solver names without a registry mapping (or stale): "
-        f"{sorted(solvers ^ set(DRIVER_SOLVERS))}")
-    for solver, key in DRIVER_SOLVERS.items():
-        assert key in REGISTRY, (solver, key)
+    rows = {(r["model_type"], r["discretization"], r["grid_type"])
+            for r in supported_matrix()}
+    assert rows == set(DRIVER_ROWS), (
+        f"driver rows without a registry mapping (or stale): "
+        f"{sorted(rows ^ set(DRIVER_ROWS))}")
+    for row, (key, variant) in DRIVER_ROWS.items():
+        e = REGISTRY[key]
+        if e.status == GATED:
+            assert variant in e.probes, (row, key, variant)
+            if variant == "":
+                assert set(e.probes) == {""}, (
+                    f"{row}: {key} has variants {sorted(e.probes)}; the row "
+                    f"must name the one the factory builds")
 
 
 def test_supported_matrix_is_registered():
@@ -148,17 +161,34 @@ def _driver_imported_dycores(paths) -> set[str]:
     and indirect factories resolve to the defining class)."""
     import inspect
     found = set()
+    roots = ("legoesm.atmosphere", "legoesm.ocean")
+
+    def add(obj):
+        if inspect.isclass(obj) and callable(getattr(obj, "step", None)):
+            found.add(f"{obj.__module__}.{obj.__qualname__}")
+
     for path in paths:
-        for node in ast.walk(ast.parse(path.read_text())):
-            if not (isinstance(node, ast.ImportFrom) and node.module and
-                    node.module.startswith(("legoesm.atmosphere",
-                                            "legoesm.ocean"))):
-                continue
-            mod = importlib.import_module(node.module)
-            for alias in node.names:
-                obj = getattr(mod, alias.name, None)
-                if inspect.isclass(obj) and callable(getattr(obj, "step", None)):
-                    found.add(f"{obj.__module__}.{obj.__qualname__}")
+        tree = ast.parse(path.read_text())
+        mod_alias: dict[str, str] = {}      # `import a.b as m` -> m: a.b
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and \
+                    node.module.startswith(roots):
+                mod = importlib.import_module(node.module)
+                for alias in node.names:
+                    obj = getattr(mod, alias.name, None)
+                    if inspect.ismodule(obj):
+                        mod_alias[alias.asname or alias.name] = obj.__name__
+                    add(obj)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith(roots) and alias.asname:
+                        mod_alias[alias.asname] = alias.name
+        for node in ast.walk(tree):       # m.SomeClass(...) via a module alias
+            if isinstance(node, ast.Attribute) and \
+                    isinstance(node.value, ast.Name) and \
+                    node.value.id in mod_alias:
+                mod = importlib.import_module(mod_alias[node.value.id])
+                add(getattr(mod, node.attr, None))
     return found
 
 
@@ -218,3 +248,11 @@ def test_planted_aliased_driver_import_is_seen(tmp_path):
     assert _driver_imported_dycores([p]) == {
         "legoesm.atmosphere.dynamics.gcm.spectral_pe."
         "SpectralPrimitiveEquationModel"}
+
+
+def test_planted_module_alias_construction_is_seen(tmp_path):
+    p = tmp_path / "f.py"
+    p.write_text("import legoesm.ocean.dynamics.ocean_model_mpas as om\n"
+                 "m = om.MPASOceanModel(mesh, z, cfg)\n")
+    assert _driver_imported_dycores([p]) == {
+        "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel"}

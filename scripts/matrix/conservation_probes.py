@@ -68,14 +68,20 @@ class ProbeResult:
     notes: str = ""
     #: "exact" = the core's total-energy integral; "proxy" = an approximate
     #: form (a regression tripwire only, NOT an energy-conservation claim);
-    #: "none" = no valid diagnostic: the reported energy drift is
-    #: informational and NOT gated (open debt)
+    #: "content" = separately conserved tracer contents (ocean heat, salt;
+    #: NOT total energy); "none" = no valid diagnostic: the reported energy
+    #: drift is informational and NOT gated (open debt)
     energy_diagnostic: str = "exact"
-    #: the stepped state differs from the initial one (a no-op step fails)
+    #: every prognostic field changed over the run (a no-op step fails)
     state_changed: bool = True
+    #: the probe's time step [s] (the frozen deck: n_steps x dt)
+    dt: float = math.nan
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+ENERGY_DIAGNOSTICS = ("exact", "proxy", "content", "none")
 
 
 def require_x64() -> None:
@@ -147,35 +153,58 @@ def _differs(a, b) -> bool:
                if hasattr(x, "dtype"))
 
 
-def integrate(name: str, *, solver: str, variant: str, state,
-              step: Callable, diags: Callable, n_steps: int, dt: float,
+def _state_ok(state) -> bool:
+    """Every inexact leaf finite and at fp64 / complex128."""
+    for x in jax.tree_util.tree_leaves(state):
+        if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact):
+            if x.dtype not in (jnp.float64, jnp.complex128):
+                return False
+            if not bool(np.all(np.isfinite(np.asarray(x)))):
+                return False
+    return True
+
+
+def integrate(name: str, *, variant: str, state, diags: Callable,
+              evolving: Callable, n_steps: int, dt: float, model=None,
+              step_fn: Callable | None = None, solver: str | None = None,
               notes: str = "", energy_diagnostic: str = "exact") -> ProbeResult:
     """Step ``n_steps`` times, tracking the max relative mass/energy drift
     over EVERY step.  ``diags(state) -> (mass, energy)``; ``energy`` may be a
     tuple of separately conserved quantities (e.g. ocean heat, salt): its
     drift is the max over the components, so they cannot cancel.
 
-    ``step`` must be a bound method of an instance of ``solver`` (or the
-    caller verifies a function step itself), so the reported solver is the
-    one that stepped."""
+    The stepped solver is ``model``: its class's own ``step`` is called
+    (``type(model).step``) and its identity is ``solver_id(model)``.  Only a
+    FUNCTION core passes ``step_fn`` + ``solver`` (the caller proves that
+    ``step_fn`` invokes ``solver``).  Every returned state must be finite and
+    fp64 (latched), and each item of ``evolving(state)`` -- the prognostic
+    fields -- must change over the run (a no-op step fails)."""
     require_x64()
-    if not (isinstance(n_steps, int) and n_steps >= 1 and dt > 0):
-        raise ValueError(f"{name}: need n_steps >= 1 and dt > 0")
-    if energy_diagnostic not in ("exact", "proxy", "none"):
+    if not (isinstance(n_steps, int) and n_steps >= 1
+            and math.isfinite(dt) and dt > 0):
+        raise ValueError(f"{name}: need n_steps >= 1 and finite dt > 0")
+    if energy_diagnostic not in ENERGY_DIAGNOSTICS:
         raise ValueError(f"{name}: energy_diagnostic {energy_diagnostic!r}")
-    owner = getattr(step, "__self__", None)
-    if owner is not None and solver_id(owner) != solver:
-        raise RuntimeError(f"{name}: step is bound to {solver_id(owner)}, "
-                           f"reported solver is {solver}")
+    if model is not None:
+        if step_fn is not None or solver is not None:
+            raise ValueError(f"{name}: pass model OR step_fn+solver")
+        solver = solver_id(model)
+        step = type(model).step.__get__(model)
+    elif step_fn is not None and solver is not None:
+        step = step_fn
+    else:
+        raise ValueError(f"{name}: no solver to step")
     assert_fp64_state(state, f"{name} initial state")
     state0 = state
     m0, *_ = _components(diags(state)[0])
     e0 = _components(diags(state)[1])
     m_max = e_max = 0.0
     m_rel = e_rel = 0.0
+    bad_state = False
     t0 = time.time()
     for _ in range(n_steps):
         state = step(state, dt)
+        bad_state = bad_state or not _state_ok(state)     # latched
         m_d, e_d = diags(state)
         m_rel = rel_drift(m0, _components(m_d)[0])
         e_rel = 0.0
@@ -185,17 +214,16 @@ def integrate(name: str, *, solver: str, variant: str, state,
         e_max = _latch_max(e_max, e_rel)
     jax.block_until_ready(jax.tree.leaves(state))
     wall = time.time() - t0
-    assert_fp64_state(state, f"{name} final state")
-    if not all(bool(np.all(np.isfinite(np.asarray(x))))
-               for x in jax.tree_util.tree_leaves(state)
-               if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact)):
-        m_max = e_max = math.nan       # NaN anywhere in the state fails
+    if bad_state:
+        m_max = e_max = math.nan       # a non-finite / non-fp64 state fails
+    changed = all(_differs(a, b) for a, b in
+                  zip(evolving(state0), evolving(state), strict=True))
     return ProbeResult(name=name, solver=solver, variant=variant,
                        mass_rel_max=m_max, energy_rel_max=e_max,
                        mass_rel_end=m_rel, energy_rel_end=e_rel,
                        n_steps=n_steps, wall=wall, x64=True, notes=notes,
                        energy_diagnostic=energy_diagnostic,
-                       state_changed=_differs(state0, state))
+                       state_changed=changed, dt=float(dt))
 
 
 def _matrix():
@@ -229,8 +257,10 @@ def probe_sw_spectral(n_steps=20, dt=600.0):
              + 0.5 * constants.g * jnp.sum(h**2 * area))
         return mass, e
 
-    return integrate("sw_spectral", solver=solver_id(model), variant="T21",
-                     state=state, step=model.step, diags=diags,
+    return integrate("sw_spectral",
+                     evolving=lambda st: (st.phi_hat, st.vor_hat, st.div_hat),
+                     model=model, variant="T21",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt, notes="W2, T21")
 
 
@@ -254,8 +284,9 @@ def probe_sw_latlon(n_steps=20, dt=300.0):
         d = m._modon_energy_enstrophy_latlon(st, grid)
         return jnp.sum(st.h * area), d["energy_total_E"]
 
-    return integrate("sw_latlon", solver=solver_id(model), variant="72x144",
-                     state=state, step=model.step, diags=diags,
+    return integrate("sw_latlon",
+                     evolving=lambda st: (st.h, st.u, st.v), model=model, variant="72x144",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt, notes="W2, 72x144, fixers off")
 
 
@@ -282,35 +313,50 @@ def probe_sw_mpas(n_steps=20, dt=600.0):
         pe = 0.5 * constants.g * jnp.sum(((h + h_s)**2 - h_s**2) * area)
         return jnp.sum(h * area), ke + pe
 
-    return integrate("sw_mpas", solver=solver_id(model), variant="ico4",
-                     state=state, step=model.step, diags=diags,
+    return integrate("sw_mpas",
+                     evolving=lambda st: (st.h, st.u), model=model, variant="ico4",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt, notes="W2, subdiv-4, fixers off")
 
 
 def probe_sw_cubed_sphere(n_steps=6, dt=None):
     """FV3 duo km=1 shallow-water stepper (the cube matrix's SW lane) on
     Williamson 2, C24, the deck's outer step (dt_atmos 3600 s, n_split 7)."""
-    from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
+    import legoesm.core.fv3_duo_stepper as stepper_mod
 
     from scripts.matrix._cube_duo_adapters import build_duo_sw
     m = _matrix()
-    duo = build_duo_sw(2, 24)
-    # the adapter's step closure must call THIS function (closure cell
-    # identity, not a name in bytecode)
-    cv = inspect.getclosurevars(duo.step)
-    stepped = {**cv.nonlocals, **cv.globals}.get("advance_duo_outer_step")
-    if stepped is not advance_duo_outer_step:
-        raise RuntimeError("build_duo_sw's step no longer calls "
-                           "legoesm.core.fv3_duo_stepper.advance_duo_outer_step")
+    core = stepper_mod.advance_duo_outer_step
+    calls = [0]
+
+    def counted(*a, **kw):
+        calls[0] += 1
+        return core(*a, **kw)
+    # build_duo_sw imports the stepper at call time: it binds `counted`, so
+    # the probe can PROVE every outer step went through the registered core
+    stepper_mod.advance_duo_outer_step = counted
+    try:
+        duo = build_duo_sw(2, 24)
+    finally:
+        stepper_mod.advance_duo_outer_step = core
     state = promote_fp64(duo.state)
+
+    def step_fn(st, dt_):
+        before = calls[0]
+        out = duo.step(st, dt_)
+        if calls[0] != before + 1:
+            raise RuntimeError("build_duo_sw's step did not call "
+                               "fv3_duo_stepper.advance_duo_outer_step once")
+        return out
 
     def diags(st):
         h = duo.h(st)
         d = m._modon_energy_enstrophy_cube(st, duo)
         return float(np.sum(h * duo.area)), d["energy_total_E"]
 
-    return integrate("sw_cubed_sphere", solver=solver_id(advance_duo_outer_step),
-                     variant="km=1 C24", state=state, step=duo.step,
+    return integrate("sw_cubed_sphere", step_fn=step_fn,
+                     solver=solver_id(core), variant="km=1 C24", state=state,
+                     evolving=lambda st: (st["delp"], st["u"], st["v"]),
                      diags=diags, n_steps=n_steps,
                      dt=duo.dt if dt is None else dt,
                      notes=f"W2; {duo.note}")
@@ -346,8 +392,10 @@ def probe_pe_spectral(n_steps=20, dt=600.0):
         return (jnp.sum(ps * area) / constants.g,
                 m._pe_total_energy(gp['T'], ke, ps, phis, sigma, area))
 
-    return integrate("pe_spectral", solver=solver_id(model), variant="T21L8",
-                     state=state, step=model.step, diags=diags,
+    return integrate("pe_spectral",
+                     evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat, st.lnps_hat),
+                     model=model, variant="T21L8",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
                      notes="isothermal rest + 0.1 K noise, T21/8L, fixers off")
 
@@ -380,8 +428,9 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
     def diags(st):
         return jnp.sum(st.p_s * area) / constants.g, energy(st)
 
-    return integrate("pe_latlon", solver=solver_id(model), variant="36x72L8",
-                     state=state, step=model.step, diags=diags,
+    return integrate("pe_latlon",
+                     evolving=lambda st: (st.u, st.v, st.T, st.p_s), model=model, variant="36x72L8",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
                      notes="HS isothermal rest IC (no forcing), fixers off")
 
@@ -406,8 +455,9 @@ def probe_pe_mpas(n_steps=20, dt=300.0):
     def diags(st):
         return jnp.sum(st.p_s.data * area) / constants.g, energy(st)
 
-    return integrate("pe_mpas", solver=solver_id(model), variant="ico4L8",
-                     state=state, step=model.step, diags=diags,
+    return integrate("pe_mpas",
+                     evolving=lambda st: (st.u, st.T, st.p_s), model=model, variant="ico4L8",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
                      notes="HS isothermal rest IC (no forcing), fixers off")
 
@@ -450,8 +500,10 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     if not hydrostatic:
         note += ("; energy = FV3 hydrostatic te0_2d form (no NH energy "
                  "diagnostic is ported: w KE and delz PE are not counted)")
-    return integrate(name, solver=solver_id(model), variant=variant,
-                     state=promote_fp64(state), step=model.step, diags=diags,
+    return integrate(name, model=model, variant=variant,
+                     evolving=lambda b: (b["state"]["delp"], b["state"]["u"],
+                                         b["state"]["pt"]),
+                     state=promote_fp64(state), diags=diags,
                      n_steps=n_steps, dt=dt, notes=note,
                      energy_diagnostic="exact" if hydrostatic else "proxy")
 
@@ -501,6 +553,31 @@ def _ocean_diags(state, z, area):
     return vol, (heat, salt_c)
 
 
+#: ocean probe IC: a 0.1 m Gaussian sea-surface bump (e-folding 0.3 rad) at
+#: (0N, 180E) on the rest state, so the barotropic/baroclinic dynamics move
+#: (from rest only the tracers evolve)
+_SSH_BUMP_M = 0.1
+_SSH_BUMP_WIDTH_RAD = 0.3
+
+
+def _ssh_bump(state, lat, lon):
+    lat = jnp.asarray(lat, jnp.float64)
+    lon = jnp.asarray(lon, jnp.float64)
+    d2 = lat ** 2 + jnp.angle(jnp.exp(1j * (lon - jnp.pi))) ** 2
+    bump = _SSH_BUMP_M * jnp.exp(-d2 / _SSH_BUMP_WIDTH_RAD ** 2)
+    eta = state.eta.data + bump * state.land_mask.data
+    return state._replace(eta=state.eta.replace(data=eta))
+
+
+def _ocean_evolving(st):
+    return (st.eta, st.u, st.T)
+
+
+_OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "
+               "mass = volume; 'energy' = max(heat, salt) content drift "
+               "(CONTENT, not total energy: ocean KE/PE not tracked)")
+
+
 def probe_ocean_cubed_sphere(n_steps=20, dt=600.0):
     with _fp64_policy():
         return _probe_ocean_cubed_sphere(n_steps, dt)
@@ -515,13 +592,14 @@ def _probe_ocean_cubed_sphere(n_steps, dt):
 
     grid = create_cubed_sphere(12)
     z = create_ocean_z_star(8, H_max=4000.0)
-    state = promote_fp64(rest_state_ocean(grid, z))
+    state = promote_fp64(_ssh_bump(rest_state_ocean(grid, z),
+                                   grid.lat, grid.lon))
     model = OceanModel(grid, z, OceanConfig(use_conservation_fixer=False))
-    return integrate("ocean_cubed_sphere", solver=solver_id(model),
-                     variant="C12L8", state=state, step=model.step,
+    return integrate("ocean_cubed_sphere", model=model, variant="C12L8",
+                     evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area),
-                     n_steps=n_steps, dt=dt,
-                     notes="rest state, mass=volume, energy=max(heat, salt) content drift")
+                     n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
+                     energy_diagnostic="content")
 
 
 def probe_ocean_latlon(n_steps=20, dt=600.0):
@@ -539,14 +617,16 @@ def _probe_ocean_latlon(n_steps, dt):
     grid = create_latlon_grid(n_lat=36, radius=constants.R_earth,
                               omega=constants.Omega)
     z = create_ocean_z_star(8, H_max=4000.0)
-    state = promote_fp64(rest_state_latlon_cgrid_ocean(grid, z))
+    lat2, lon2 = jnp.meshgrid(grid.lat, grid.lon, indexing="ij")
+    state = promote_fp64(_ssh_bump(rest_state_latlon_cgrid_ocean(grid, z),
+                                   lat2, lon2))
     model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
         use_conservation_fixer=False))
-    return integrate("ocean_latlon", solver=solver_id(model),
-                     variant="36x72L8", state=state, step=model.step,
+    return integrate("ocean_latlon", model=model, variant="36x72L8",
+                     evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area),
-                     n_steps=n_steps, dt=dt,
-                     notes="rest state, mass=volume, energy=max(heat, salt) content drift")
+                     n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
+                     energy_diagnostic="content")
 
 
 def probe_ocean_mpas(n_steps=20, dt=600.0):
@@ -563,14 +643,15 @@ def _probe_ocean_mpas(n_steps, dt):
 
     mesh = create_voronoi_mesh(subdivision_level=3)
     z = create_ocean_z_star(8, H_max=4000.0)
-    state = promote_fp64(rest_state_mpas_ocean(mesh, z))
+    state = promote_fp64(_ssh_bump(rest_state_mpas_ocean(mesh, z),
+                                   mesh.latCell, mesh.lonCell))
     model = MPASOceanModel(mesh, z, MPASOceanConfig(
         use_conservation_fixer=False))
-    return integrate("ocean_mpas", solver=solver_id(model), variant="ico3L8",
-                     state=state, step=model.step,
+    return integrate("ocean_mpas", model=model, variant="ico3L8",
+                     evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, mesh.areaCell),
-                     n_steps=n_steps, dt=dt,
-                     notes="rest state, mass=volume, energy=max(heat, salt) content drift")
+                     n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
+                     energy_diagnostic="content")
 
 
 # ---------------------------------------------------------------------------
@@ -646,9 +727,13 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
         e = _nh_energy(u_c / cos3, v_c / cos3, w, th, rho_p, hc, jac, area, 1)
         return model.compute_dry_mass(s), e
 
-    return integrate("nh_spectral", solver=solver_id(model),
-                     variant=f"T{n_max}L{nlev} semi_implicit", state=promote_fp64(state),
-                     step=model.step, diags=diags, n_steps=n_steps, dt=dt,
+    return integrate("nh_spectral",
+                     evolving=lambda st: (st.vor_hat, st.div_hat, st.w_hat,
+                                          st.theta_prime_hat,
+                                          st.jrho_prime_hat),
+                     model=model, variant=f"T{n_max}L{nlev} semi_implicit",
+                     state=promote_fp64(state),
+                     diags=diags, n_steps=n_steps, dt=dt,
                      notes=f"DCMIP25 TC1 flat, fixers off; {_NH_NOTE}",
                      energy_diagnostic="proxy")
 
@@ -690,9 +775,10 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
                        tm.jacobian, area, 2)
         return compute_nh_dry_mass_mpas(s.rho_prime.data, hc, tm, mesh), e
 
-    return integrate("nh_mpas", solver=solver_id(model),
+    return integrate("nh_mpas",
+                     evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime), model=model,
                      variant=f"ico{level}L{nlev}", state=promote_fp64(state),
-                     step=model.step, diags=diags, n_steps=n_steps, dt=dt,
+                     diags=diags, n_steps=n_steps, dt=dt,
                      notes=("DCMIP25 TC1 flat, fixers off; no MPAS NH energy "
                             "function exists, KE = TRiSK kinetic_energy_cell_3d; "
                             + _NH_NOTE),
@@ -740,109 +826,16 @@ def probe_nh_plane(n_steps=20, dt=0.5):
                        st.rho_prime.data, hc, tm.jacobian, area, 1)
         return compute_dry_mass_plane(st, grid, hc, tm), e
 
-    return integrate("nh_plane", solver=solver_id(model), variant="20x4x20",
-                     state=state, step=model.step, diags=diags,
+    return integrate("nh_plane",
+                     evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime),
+                     model=model, variant="20x4x20",
+                     state=state, diags=diags,
                      n_steps=n_steps, dt=dt, energy_diagnostic="none",
                      notes=("warm bubble, fixers off; energy NOT gated: the "
                             "compute_nh_energy form (T from the reference "
                             "Exner) reads 1.6e-4 here and is no conserved "
                             "quantity of this core (no plane energy "
                             "diagnostic exists; open debt)"))
-
-
-# ---------------------------------------------------------------------------
-# Legacy cube shallow-water cores (CDGrid / FB / Edge), Williamson 2
-# ---------------------------------------------------------------------------
-
-def _sw_energy(h, h_s, u_cc, v_cc, area, g):
-    return jnp.sum(area * (0.5 * h * (u_cc ** 2 + v_cc ** 2)
-                           + 0.5 * g * ((h + h_s) ** 2 - h_s ** 2)))
-
-
-def _w2_edge_state(grid, cdgrid):
-    """Williamson 2 at edge-midpoint stagger (the iter962 FB-test IC)."""
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import FV3EdgeShallowWaterState
-
-    from tests.atmosphere.shallow_water.test_cases.williamson import williamson_test2
-    sw = williamson_test2(grid)
-    u0 = 2.0 * jnp.pi * grid.radius / (12.0 * 86400.0)
-    u_d = cdgrid.cos_angle_edge_x * (u0 * jnp.cos(cdgrid.lat_edge_x))
-    v_d = -cdgrid.sin_angle_edge_y * (u0 * jnp.cos(cdgrid.lat_edge_y))
-    return FV3EdgeShallowWaterState(h=sw.h.data, u_d=u_d, v_d=v_d,
-                                    h_s=sw.h_s.data)
-
-
-_SW_FIXERS_OFF = dict(use_conservation_fixer=False, fix_mass=False)
-# fp64 base grid (cell areas / dx); the C-D grid's 25 corner-critical metrics
-# (area_corner, cosa_*, rsin_*, ...) stay float32: create_cubed_sphere_cdgrid's
-# metric_dtype defaults to float32 and the models expose no way to set it.
-_SW_METRIC_NOTE = "; base grid fp64, 25 C-D corner metrics fp32 (model default)"
-
-
-def probe_sw_cdgrid(n_steps=20, n=24, dt=600.0):
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-        CDGridShallowWaterConfig,
-        CDGridShallowWaterModel,
-    )
-    from legoesm.core.operators_cdgrid import dgrid_to_center_vector
-    from legoesm.grids.cubed_sphere import create_cubed_sphere
-
-    from tests.atmosphere.shallow_water.test_cases.williamson import (
-        williamson2_cdgrid_initial_condition,
-    )
-
-    model = CDGridShallowWaterModel(
-        create_cubed_sphere(n, dtype=jnp.float64),
-        CDGridShallowWaterConfig(**_SW_FIXERS_OFF))
-    state = promote_fp64(williamson2_cdgrid_initial_condition(model.cdgrid))
-    area = jnp.asarray(model.cdgrid.base.area, jnp.float64)
-
-    def diags(s):
-        u_cc, v_cc = dgrid_to_center_vector(s.u_d, s.v_d)
-        return model.compute_mass(s), _sw_energy(
-            s.h, s.h_s, u_cc, v_cc, area, model.config.g)
-
-    return integrate("sw_cdgrid", solver=solver_id(model), variant=f"C{n}",
-                     state=state, step=model.step, diags=diags,
-                     n_steps=n_steps, dt=dt,
-                     notes=("W2, default config, fixers off; KE from "
-                            "corner->centre 4-pt avg (dgrid_to_center_vector)"
-                            + _SW_METRIC_NOTE))
-
-
-def _edge_probe(name, cls_name, *, n, dt, n_steps, duogrid):
-    import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid as m
-    from legoesm.core.operators_cdgrid import fv3_d2cc
-    from legoesm.grids.cubed_sphere import create_cubed_sphere
-
-    grid = create_cubed_sphere(n, dtype=jnp.float64, use_duogrid=duogrid)
-    model = getattr(m, cls_name)(grid, m.CDGridShallowWaterConfig(
-        **_SW_FIXERS_OFF))
-    state = promote_fp64(_w2_edge_state(grid, model.cdgrid))
-    area = jnp.asarray(model.cdgrid.base.area, jnp.float64)
-
-    def diags(s):
-        u_cc, v_cc = fv3_d2cc(s.u_d, s.v_d, model.cdgrid)
-        return model.compute_mass(s), _sw_energy(
-            s.h, s.h_s, u_cc, v_cc, area, model.config.g)
-
-    return integrate(name, solver=solver_id(model),
-                     variant=f"C{n}{' duogrid' if duogrid else ''}",
-                     state=state, step=model.step, diags=diags,
-                     n_steps=n_steps, dt=dt,
-                     notes=("W2 edge stagger, default config, fixers off; KE "
-                            "from edge->centre 2-pt avg (fv3_d2cc)" + _SW_METRIC_NOTE))
-
-
-def probe_sw_fv3fb(n_steps=10, n=16, dt=300.0):
-    # FB entry points are duogrid-only (require_duogrid_fb).
-    return _edge_probe("sw_fv3fb", "FV3FBShallowWaterModel", n=n, dt=dt,
-                       n_steps=n_steps, duogrid=True)
-
-
-def probe_sw_fv3edge(n_steps=20, n=24, dt=300.0):
-    return _edge_probe("sw_fv3edge", "FV3EdgeShallowWaterModel", n=n, dt=dt,
-                       n_steps=n_steps, duogrid=False)
 
 
 # ---------------------------------------------------------------------------
@@ -890,11 +883,15 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
             land_mask=s.land_mask_grid)
         return _ocean_diags(view, z, area)
 
-    return integrate("ocean_spectral", solver=solver_id(model),
-                     variant=f"T{n_max}L8 aquaplanet", state=state, step=model.step,
+    return integrate("ocean_spectral", model=model,
+                     evolving=lambda st: (st.eta_hat, st.vor_hat, st.div_hat,
+                                          st.T_hat),
+                     variant=f"T{n_max}L8 aquaplanet", state=state,
                      diags=diags, n_steps=n_steps, dt=dt,
-                     notes=("rest state, aquaplanet, mass=volume, "
-                            "energy=max(heat, salt) content drift, grid-space synthesis"))
+                     energy_diagnostic="content",
+                     notes=("rest state, aquaplanet, mass=volume, 'energy' = "
+                            "max(heat, salt) content drift (CONTENT, not "
+                            "total energy), grid-space synthesis"))
 
 
 
@@ -918,9 +915,6 @@ PROBES: dict[str, Callable[[], ProbeResult]] = {
     "ocean_mpas": probe_ocean_mpas,
     "nh_spectral": probe_nh_spectral,
     "nh_mpas": probe_nh_mpas,
-    "sw_cdgrid": probe_sw_cdgrid,
-    "sw_fv3fb": probe_sw_fv3fb,
-    "sw_fv3edge": probe_sw_fv3edge,
     "ocean_spectral": probe_ocean_spectral,
     "nh_plane": probe_nh_plane,
 }

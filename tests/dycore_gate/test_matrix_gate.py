@@ -46,7 +46,7 @@ def test_manifest_skips_have_reasons():
                      ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height")}
     for g, k in skips:
         s = MANIFEST["grids"][g]["cases"][k]["allowed_skip"]
-        assert s["reason"].strip() and s["note_prefix"].strip()
+        assert s["reason"].strip() and s["skip_note"].strip()
 
 
 def test_round_up_2sig():
@@ -61,10 +61,18 @@ def test_round_up_2sig():
 GRID = "latlon"
 
 
-def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0):
+_LL = "legoesm.atmosphere.dynamics.gcm."
+_SOLVERS = {"williamson2": [_LL + "shallow_water_latlon_cgrid."
+                            "CGridLatLonShallowWaterModel|"],
+            "baroclinic": [_LL + "primitive_eq_latlon_cgrid."
+                           "CGridLatLonPrimitiveEquationModel|"]}
+
+
+def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0, solvers=None):
     return {"test": test, "grid": GRID, "equation_set": eq,
             "resolution": "72x144", "vertical_coord": vert,
-            "status": status, "wall_time": wall, "notes": notes}
+            "status": status, "wall_time": wall, "notes": notes,
+            "solvers": _SOLVERS.get(test, []) if solvers is None else solvers}
 
 
 def _write(run_dir: Path, records, series=None):
@@ -186,25 +194,73 @@ def test_planted_reordered_times(baseline):
     assert any("not increasing" in e for e in errs), errs
 
 
-def test_planted_missing_artifact_and_new_range_fail(baseline):
+def _npz(path, **arrays):
     import numpy as np
-    tmp_path, manifest = baseline
-    _write(tmp_path / "run", BASE, SERIES)
-    case = manifest["grids"][GRID]["cases"]["shallow_water/williamson2/none"]
-    case["artifacts"] = ["conservation_timeseries.csv", "snapshots_latlon.npz"]
-    errs = dg.validate(tmp_path / "run", GRID, manifest)
-    assert any("missing artifacts ['snapshots_latlon.npz']" in e
-               for e in errs), errs
-    cdir = dg.case_dir(tmp_path / "run", BASE[0])
-    np.savez(cdir / "snapshots_latlon.npz", u=np.full((4, 8), 500.0),
-             v=np.array([0.0, np.nan] * 8).reshape(2, 8))
-    errs = dg.validate(tmp_path / "run", GRID, manifest)
-    assert any("not waived" in e and "snapshots_latlon.npz:u" in e
-               for e in errs), errs
-    assert any("NaN" in e for e in errs), errs
-    case["range_waivers"] = ["snapshots_latlon.npz:u"]
-    errs = dg.validate(tmp_path / "run", GRID, manifest)
-    assert not any("not waived" in e for e in errs), errs
+    np.savez(path, **{k: np.asarray(v, dtype=float) for k, v in arrays.items()})
+
+
+def test_planted_artifact_schema_failures(tmp_path):
+    import numpy as np
+    base, run = tmp_path / "b", tmp_path / "r"
+    base.mkdir()
+    run.mkdir()
+    _npz(base / "snapshots_latlon.npz", u=np.zeros((2, 4, 8)),
+         v=np.zeros((2, 4, 8)))
+    (base / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n1,1.0\n")
+    schema = dg.artifact_schema(base)
+    assert dg.schema_failures(schema, dg.artifact_schema(base)) == []
+    fails = dg.schema_failures(schema, dg.artifact_schema(run))
+    assert any("missing artifact snapshots_latlon.npz" in f for f in fails)
+    # an empty npz / a dropped array / a changed shape / a new NaN
+    _npz(run / "snapshots_latlon.npz", u=np.zeros((1, 4, 8)),
+         extra=np.zeros(3))
+    (run / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "array v missing" in fails and "shape [1, 4, 8]" in fails
+    assert "columns/rows changed" in fails
+    _npz(run / "snapshots_latlon.npz", u=np.full((2, 4, 8), np.nan),
+         v=np.zeros((2, 4, 8)))
+    (run / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n1,nan\n")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "u has 64 non-finite" in fails and "column mean_T" in fails
+
+
+def test_planted_range_waiver_failures(tmp_path):
+    import numpy as np
+    rec = _case("hydrostatic", "baroclinic", "sigma")
+    _npz(tmp_path / "snapshots_latlon.npz",
+         T_3d=np.r_[np.full(99, 250.0), 120.0])          # 1 % below 150 K
+    got = dg.range_fails(tmp_path, rec)
+    assert set(got) == {"snapshots_latlon.npz:T_3d"}
+    fails = dg.waiver_failures({}, got)
+    assert any("not waived" in f for f in fails)
+    assert dg.waiver_failures(got, got) == []            # its own baseline
+    worse = {k: dict(v, min=v["min"] - 20.0) for k, v in got.items()}
+    assert any("worse than its waiver" in f
+               for f in dg.waiver_failures(got, worse))
+    wider = {k: dict(v, frac=2 * v["frac"]) for k, v in got.items()}
+    assert any("worse than its waiver" in f
+               for f in dg.waiver_failures(got, wider))
+
+
+def test_planted_identity_failures():
+    from tests.dycore_gate.registry import REGISTRY
+    recs = [dict(r) for r in BASE[:2]]
+    assert dg.identity_failures(recs, GRID, REGISTRY) == []
+    # no identity recorded
+    errs = dg.identity_failures([dict(recs[0], solvers=[])] + recs[1:], GRID,
+                                REGISTRY)
+    assert any("no registered solver identity" in e for e in errs)
+    # the PE case now steps another grid's core: wrong grid + PE uncovered
+    swapped = [recs[0], dict(recs[1], solvers=[
+        _LL + "primitive_eq_mpas.MPASPrimitiveEquationModel|"])]
+    errs = "\n".join(dg.identity_failures(swapped, GRID, REGISTRY))
+    assert "registered for matrix grid 'icosahedral'" in errs
+    assert "CGridLatLonPrimitiveEquationModel [any] is registered" in errs
+    errs = dg.identity_failures(
+        [recs[0], dict(recs[1], solvers=["legoesm.x.NewCore|"])], GRID,
+        REGISTRY)
+    assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
 
 
 def test_no_summary_fails(tmp_path, baseline):
@@ -232,8 +288,8 @@ def test_planted_run_failures(tmp_path, monkeypatch, body, expect):
 
 
 def test_planted_stale_output_dir(tmp_path):
-    (tmp_path / "out").mkdir()
-    (tmp_path / "out" / "summary.json").write_text("{}")
+    """A pre-existing directory (e.g. a partial run's CSVs) is refused."""
+    (tmp_path / "out" / "shallow_water").mkdir(parents=True)
     err = dg.run_matrix(GRID, tmp_path / "out", timeout_min=0.02)
     assert err is not None and "fresh" in err
 
@@ -256,6 +312,9 @@ def test_cli_exit_code(baseline, tmp_path):
     ([], True),                                             # unknown -> run
     (["docs/x.md"], False),
     (["README.md", "docs/fig.png"], False),
+    (["tests/atmosphere/notes.md"], True),       # prose under tests/: runs
+    ([".github/workflows/README.md"], True),
+    ([".claude/settings.json"], True),
     (["tests/unit/test_foo.py"], True),                     # tests are code
     (["docs/data.txt"], True),
     (["packages/atmosphere/legoesm/atmosphere/dynamics/gcm/spectral_pe.py"], True),

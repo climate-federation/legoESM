@@ -6,7 +6,7 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
 | tier | what | where | when |
 |---|---|---|---|
 | 1 | registry exhaustiveness, fp64 conservation probes vs budgets, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~6 min) |
-| 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only prose/images changed |
+| 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only docs prose/images changed |
 | 3 | protection | `.github/CODEOWNERS` | always |
 
 ## Tier 1
@@ -22,20 +22,34 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   - `EXEMPT`: one of `tracer_only`, `ml_emulator`, `wrapper` (whose step goes
     through an already-GATED core) or `external_adapter`, with a reason. The
     set of exemptions is frozen (`FROZEN_EXEMPT`).
+  - `RETIRED_ATMOSPHERE`: a retired atmosphere solver.
+    - The cube atmosphere is FV3 duo only (decision of 2026-12-01).
+      `CDGridShallowWaterModel`, `FV3FBShallowWaterModel` and
+      `FV3EdgeShallowWaterModel` are retired.
+    - They may remain only as cube-ocean barotropic internals.
+    - `test_retired.py` fails if any driver row, solver catalogue, factory,
+      driver source or atmosphere-matrix source can build them.
+    - The tier-2 shim fails any case that steps them.
 - **Probes** (`scripts/matrix/conservation_probes.py`, CLI
   `scripts/matrix/check_conservation_all.py`).
   - Each probe runs a short fp64 integration with every fixer off.
-  - It reports the solver class and variant it actually stepped. The step
-    must be a bound method of that class, or for the cube shallow-water lane
-    the closure's own function.
-  - It reports the MAX |relative drift| of mass and energy over all steps. A
-    NaN latches, and a step that leaves the state unchanged fails.
+  - It reports the solver class and variant it actually stepped. The harness
+    calls that class's own `step`. The cube shallow-water lane is a function,
+    so the probe counts its calls through the registered stepper.
+  - It reports the MAX |relative drift| of mass and energy over all steps.
+  - Every returned state must be finite and fp64. A NaN latches.
+  - The declared prognostic fields must all change over the run, or the
+    probe fails.
+  - The step count and time step are frozen in the budget's `deck`.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
-  - Ocean probes check heat and salt content separately, so their errors
+  - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
+    moves. They check heat and salt content separately, so their errors
     cannot cancel.
-  - Each probe labels its energy diagnostic. `exact` is gated as a
-    conservation claim. `proxy` is gated only as a regression tripwire. `none`
-    is not gated.
+  - Each probe labels its energy diagnostic:
+    - `exact`: gated as a conservation claim;
+    - `proxy`: gated only as a regression tripwire;
+    - `content`: ocean heat and salt content, not total energy;
+    - `none`: not gated.
 - **Budgets** (`tests/dycore_gate/budgets.json`).
   - `legacy`: a core that existed on 2026-12-01. The limit is the measured max
     × 1.25, rounded up to 2 significant digits, with a 1e-13 round-off floor.
@@ -53,19 +67,24 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
 
 ## Tier 2
 
-`dycore_gate.py` runs the quick matrix into a fresh directory and fails on any
+`dycore_gate.py` runs the quick matrix through `_gate_matrix_shim.py`. The shim
+wraps every registered core's `step` so each case records the solver and
+variant it stepped. The run goes into a new directory, and the gate fails on any
 of these:
 - a timeout, a nonzero exit, or a stale summary;
 - a case that is not PASS, unless it is an allow-listed SKIP whose note
   matches exactly (an allow-listed case that starts passing must be
   registered);
 - a missing, extra or duplicate case, or a changed resolution;
-- a missing artifact or a non-finite value, in either snapshot form or the
-  mean series;
-- a physical-range FAIL the baseline did not already show (field-level
-  waivers);
-- a conservation series with the wrong sample count or end time,
-  non-increasing times, or no budget;
+- a PASS case that steps an unregistered core or a core registered for
+  another grid;
+- a GATED variant of this grid that no PASS case stepped;
+- artifact schemas that change: a lost artifact, array or column, a changed
+  shape or row count, or more non-finite values than the baseline;
+- a physical-range FAIL that has no field waiver, or is worse than its waiver
+  allows (beyond 1.25× the baseline excursion and out-of-range fraction);
+- a conservation series whose sample times differ from the baseline, or that
+  has no budget;
 - mass or energy drift above the per-case budget in
   `tests/dycore_gate/matrix_manifest.json`.
 
@@ -100,6 +119,7 @@ python -m pytest tests/dycore_gate/ -q                       # tier 1
 python scripts/matrix/check_conservation_all.py              # probe table
 python -m scripts.matrix.dycore_gate --grid latlon --output /tmp/gate_latlon   # tier 2 (1-3 h)
 python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon
+# outputs written without the shim (the committed baselines): add --legacy-output
 ```
 
 ## Runner capacity (NOT verified)
@@ -125,10 +145,12 @@ the classifier fails, or if tier 2 was needed and any grid did not succeed.
 
 ## Known debt (open)
 
-- Legacy cube shallow-water cores, with fixers off:
-  - CDGrid loses about 3e-7 of its mass over 20 steps;
-  - Edge loses about 4e-8.
-  Both have 25 C-D corner metrics stuck at fp32.
+- The retired cube shallow-water classes, measured as the cube-ocean
+  barotropic core, with fixers off over 20 steps:
+  - CDGrid loses 3.2e-7 of its mass;
+  - Edge loses 4.3e-8.
+  Both have 25 C-D corner metrics stuck at fp32. They are not probed by the
+  gate, and are recorded here for the ocean.
 - The spectral ocean is probed as an aquaplanet. With land it drifts about 4e-5
   (Gibbs ringing, issue #99), which is above the ceiling.
 - The NH energy of the spectral and MPAS probes is an approximate proxy:
@@ -142,7 +164,16 @@ the classifier fails, or if tier 2 was needed and any grid did not succeed.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - NH energy conservation is UNMET. Proxies only.
-- The ocean probes start from rest, so transport paths are barely exercised.
+- Ocean total-energy conservation is UNMET. Only heat and salt content are
+  checked.
+- With the flow moving, the cube ocean (`OceanModel`, C12L8) loses 2.7e-8
+  of its volume in 20 steps. This is PLAUSIBLE either scheme drift or an area
+  mismatch between the probe's diagnostic and the model's operators; it is
+  frozen as legacy debt until resolved.
+- The matrix baselines did not stamp a commit SHA. Exact SKIP notes are
+  compared after the runner truncates them to 120 characters.
+- The gate shim is NOT yet verified on a full matrix run; only single cases
+  were run through it.
 - The FV3 duo NH arm has no matrix coverage (it is SKIPped).
 - Ocean cores have no tier-2 matrix. The ocean matrix is not gated.
 - The matrix summary records no solver identity, so tier 2 ties cores to a

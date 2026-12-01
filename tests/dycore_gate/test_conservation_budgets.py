@@ -45,8 +45,8 @@ def _ok(name="pe_latlon", **kw):
                "CGridLatLonPrimitiveEquationModel",
         variant="36x72L8", mass_rel_max=0.5 * b["mass_rel_max"],
         energy_rel_max=0.5 * b["energy_rel_max"], mass_rel_end=0.0,
-        energy_rel_end=0.0, n_steps=20, wall=1.0, x64=True,
-        energy_diagnostic=b["energy_diagnostic"])
+        energy_rel_end=0.0, n_steps=b["deck"]["n_steps"], wall=1.0, x64=True,
+        energy_diagnostic=b["energy_diagnostic"], dt=b["deck"]["dt"])
     return dataclasses.replace(base, **kw)
 
 
@@ -67,6 +67,8 @@ def test_planted_baseline_result_passes():
     ({"status": "ERROR", "notes": "boom"}, "probe status ERROR"),
     ({"state_changed": False}, "no-op"),
     ({"n_steps": 0}, "n_steps"),
+    ({"n_steps": 5}, "the budget's deck"),          # a shorter run
+    ({"dt": 1.0}, "the budget's deck"),
     ({"energy_diagnostic": "proxy"}, "energy diagnostic"),
     # same registered class, different variant: loses its frozen legacy debt
     ({"variant": "36x72L8 new-vertical-scheme"}, "legacy debt was frozen"),
@@ -140,7 +142,7 @@ def test_planted_budget_table_failures(override, expect):
 # ---- the integration loop itself (driven with a toy core) -----------------
 
 class _Toy:
-    """A toy 'core': the state is (a, k); step multiplies a by the schedule."""
+    """A toy 'core': step multiplies the state by the next schedule value."""
 
     def __init__(self, schedule):
         self.schedule = list(schedule)
@@ -151,14 +153,15 @@ class _Toy:
         return state * jnp.float64(f)
 
 
-def _toy_run(schedule, **kw):
+def _toy_run(schedule, state=None, evolving=None, diags=None, **kw):
     import jax.numpy as jnp
 
-    from scripts.matrix.conservation_probes import integrate, solver_id
+    from scripts.matrix.conservation_probes import integrate
     core = _Toy(schedule)
-    return integrate("toy", solver=solver_id(core), variant="",
-                     state=jnp.ones(3, jnp.float64), step=core.step,
-                     diags=lambda s: (s.sum(), s.sum()),
+    return integrate("toy", model=core, variant="",
+                     state=jnp.ones(3, jnp.float64) if state is None else state,
+                     evolving=evolving or (lambda s: (s,)),
+                     diags=diags or (lambda s: (s.sum(), s.sum())),
                      n_steps=len(schedule), dt=1.0, **kw)
 
 
@@ -173,40 +176,79 @@ def test_integrate_latches_a_transient_nan():
     assert math.isnan(r.mass_rel_max) and math.isnan(r.energy_rel_max)
 
 
+def test_integrate_latches_a_recovered_nan_in_an_unobserved_leaf():
+    """Leaf 1 goes NaN then recovers; the integrals read leaf 0 only."""
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+
+    class Recovering:
+        n = 0
+
+        def step(self, s, dt):
+            self.n += 1
+            bad = jnp.float64(jnp.nan) if self.n == 1 else jnp.float64(1.0)
+            return (s[0] * 1.0000001, s[1] * 0 + bad)
+    r = integrate("toy", model=Recovering(), variant="",
+                  state=(jnp.ones(2, jnp.float64), jnp.ones(2, jnp.float64)),
+                  evolving=lambda s: (s[0],),
+                  diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=3, dt=1.0)
+    assert math.isnan(r.mass_rel_max)
+
+
 def test_integrate_flags_a_noop_step():
     assert _toy_run([1.0, 1.0]).state_changed is False
 
 
-def test_integrate_rejects_a_step_of_another_solver():
+def test_integrate_flags_an_auxiliary_only_update():
+    """Only an auxiliary leaf changes; the declared prognostic does not."""
     import jax.numpy as jnp
 
     from scripts.matrix.conservation_probes import integrate
-    core = _Toy([1.0])
-    with pytest.raises(RuntimeError, match="step is bound to"):
-        integrate("toy", solver="legoesm.x.Claimed", variant="",
-                  state=jnp.ones(3, jnp.float64), step=core.step,
+
+    class AuxOnly:
+        def step(self, s, dt):
+            return (s[0], s[1] + 1.0)
+    r = integrate("toy", model=AuxOnly(), variant="",
+                  state=(jnp.ones(2, jnp.float64), jnp.zeros(2, jnp.float64)),
+                  evolving=lambda s: (s[0],),
+                  diags=lambda s: (s[0].sum(), s[0].sum()), n_steps=1, dt=1.0)
+    assert r.state_changed is False
+
+
+def test_integrate_steps_the_class_step_not_an_instance_override():
+    """An instance attribute named ``step`` cannot replace the core."""
+    core = _Toy([2.0])
+    core.step = lambda s, dt: s                      # spoofed no-op
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+    r = integrate("toy", model=core, variant="",
+                  state=jnp.ones(3, jnp.float64), evolving=lambda s: (s,),
                   diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+    assert r.state_changed and r.mass_rel_max == pytest.approx(1.0)
+
+
+def test_integrate_refuses_ambiguous_solver():
+    import jax.numpy as jnp
+
+    from scripts.matrix.conservation_probes import integrate
+    with pytest.raises(ValueError, match="model OR step_fn"):
+        integrate("toy", model=_Toy([1.0]), solver="legoesm.x.Claimed",
+                  variant="", state=jnp.ones(3, jnp.float64),
+                  evolving=lambda s: (s,), diags=lambda s: (s.sum(), s.sum()),
+                  n_steps=1, dt=1.0)
 
 
 def test_integrate_rejects_fp32_state():
     import jax.numpy as jnp
-
-    from scripts.matrix.conservation_probes import integrate, solver_id
-    core = _Toy([1.0])
     with pytest.raises(TypeError, match="non-fp64"):
-        integrate("toy", solver=solver_id(core), variant="",
-                  state=jnp.ones(3, jnp.float32), step=core.step,
-                  diags=lambda s: (s.sum(), s.sum()), n_steps=1, dt=1.0)
+        _toy_run([1.0], state=jnp.ones(3, jnp.float32))
 
 
 def test_integrate_energy_components_cannot_cancel():
-    import jax.numpy as jnp
-
-    from scripts.matrix.conservation_probes import integrate, solver_id
-    core = _Toy([1.0 + 1e-6])
     # heat gains what salt loses: a summed proxy would read 0
-    r = integrate("toy", solver=solver_id(core), variant="",
-                  state=jnp.ones(2, jnp.float64), step=core.step,
-                  diags=lambda s: (s.sum(), (s[0], 2.0 - s[1])),
-                  n_steps=1, dt=1.0)
+    import jax.numpy as jnp
+    r = _toy_run([1.0 + 1e-6], state=jnp.ones(2, jnp.float64),
+                 diags=lambda s: (s.sum(), (s[0], 2.0 - s[1])))
     assert r.energy_rel_max == pytest.approx(1e-6, rel=1e-6)

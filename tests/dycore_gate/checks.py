@@ -10,7 +10,7 @@ import inspect
 import math
 import pkgutil
 
-from tests.dycore_gate.registry import EXEMPT, EXEMPT_CATEGORIES, GATED, Entry
+from tests.dycore_gate.registry import EXEMPT, EXEMPT_CATEGORIES, GATED, RETIRED, Entry
 
 #: backstop: no budget (legacy or target) may exceed this
 CEILING = 1e-5
@@ -18,6 +18,7 @@ CEILING = 1e-5
 TARGET_MASS_MAX = 1e-12
 TARGET_ENERGY_MAX = 1e-8
 KINDS = ("legacy", "target")
+ENERGY_DIAGNOSTICS = ("exact", "proxy", "content", "none")
 
 
 def discover_dycores(roots) -> set[str]:
@@ -46,6 +47,8 @@ def check_registry(discovered: set[str], registry: dict[str, Entry],
         errs.append(f"unregistered dycore class {cls}: add a GATED entry "
                     f"(probe + target budgets) to tests/dycore_gate/registry.py")
     for key in sorted(set(registry) - discovered):
+        if registry[key].status == RETIRED:
+            continue                    # deleting a retired class is the goal
         if any(key.startswith(r + ".") for r in roots):
             errs.append(f"stale registry entry {key}: not found under the "
                         f"discovery roots")
@@ -74,6 +77,11 @@ def check_registry(discovered: set[str], registry: dict[str, Entry],
                                 f"not a GATED registry entry")
             elif e.wraps is not None:
                 errs.append(f"{key}: `wraps` set on a non-wrapper exemption")
+        elif e.status == RETIRED:
+            if not e.reason.strip():
+                errs.append(f"{key}: RETIRED without a reason")
+            if e.probes or e.matrix_grid or e.category or e.no_matrix:
+                errs.append(f"{key}: RETIRED entry carries gate fields")
         else:
             errs.append(f"{key}: unknown status {e.status!r}")
     return errs
@@ -117,6 +125,13 @@ def check_probe_result(result, budget: dict | None,
     if budget is None:
         errs.append(f"{name}: no budget in budgets.json")
         return errs
+    deck = budget.get("deck") or {}
+    if result.n_steps != deck.get("n_steps") or not isinstance(
+            deck.get("dt"), (int, float)) or not math.isclose(
+            result.dt, deck["dt"], rel_tol=1e-9):
+        errs.append(f"{name}: ran {result.n_steps} x {result.dt} s, the "
+                    f"budget's deck is {deck.get('n_steps')} x "
+                    f"{deck.get('dt')} s")
     if result.energy_diagnostic != budget.get("energy_diagnostic"):
         errs.append(f"{name}: energy diagnostic {result.energy_diagnostic!r} "
                     f"!= budgeted {budget.get('energy_diagnostic')!r}")
@@ -130,7 +145,8 @@ def check_probe_result(result, budget: dict | None,
                         f"[{result.variant}]: a changed core is a new core "
                         f"(kind='target')")
     for q in ("mass", "energy"):
-        if q == "energy" and budget.get("energy_diagnostic") == "none":
+        if q == "energy" and budget.get("energy_diagnostic") == "none" \
+                and budget.get("energy_rel_max") is None:
             continue                    # no valid diagnostic: not gated
         val = getattr(result, f"{q}_rel_max")
         lim = budget[f"{q}_rel_max"]
@@ -155,16 +171,20 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
             continue
         if not isinstance(b.get("note"), str) or not b["note"].strip():
             errs.append(f"{name}: budget without a note")
-        if b.get("energy_diagnostic") not in ("exact", "proxy", "none"):
-            errs.append(f"{name}: energy_diagnostic must be 'exact', "
-                        f"'proxy' or 'none'")
+        if b.get("energy_diagnostic") not in ENERGY_DIAGNOSTICS:
+            errs.append(f"{name}: energy_diagnostic must be one of "
+                        f"{ENERGY_DIAGNOSTICS}")
+        deck = b.get("deck")
+        if not (isinstance(deck, dict) and isinstance(deck.get("n_steps"), int)
+                and deck["n_steps"] >= 1
+                and isinstance(deck.get("dt"), (int, float))
+                and math.isfinite(deck["dt"]) and deck["dt"] > 0):
+            errs.append(f"{name}: budget needs deck {{n_steps >= 1, dt > 0}}")
         for q in ("mass", "energy"):
             v = b.get(f"{q}_rel_max")
-            if q == "energy" and b.get("energy_diagnostic") == "none":
-                if v is not None:
-                    errs.append(f"{name}: energy_diagnostic 'none' needs "
-                                f"energy_rel_max null")
-                continue
+            if q == "energy" and b.get("energy_diagnostic") == "none" \
+                    and v is None:
+                continue                # ungated (a limit may be added)
             if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
                 errs.append(f"{name}: {q}_rel_max {v!r} is not a positive "
                             f"finite number")
@@ -192,11 +212,15 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
                             f"frozen; a new core must be kind='target'")
                 continue
             fm, fe = frozen_legacy[name][:2]
-            be = b["energy_rel_max"]
-            if b["mass_rel_max"] > fm or (be is None) != (fe is None) \
-                    or (be is not None and be > fe):
+            bm, be = b.get("mass_rel_max"), b.get("energy_rel_max")
+            raised = not isinstance(bm, (int, float)) or bm > fm
+            if fe is None:
+                raised = raised or not (be is None or isinstance(be, (int, float)))
+            else:
+                raised = raised or not isinstance(be, (int, float)) or be > fe
+            if raised:
                 errs.append(f"{name}: legacy limit raised above the frozen "
-                            f"({fm:g}, {fe:g}); legacy limits may only "
+                            f"({fm!r}, {fe!r}); legacy limits may only "
                             f"decrease")
     return errs
 
@@ -224,6 +248,10 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
                 if k in ("measured",):
                     continue
                 if k not in h:
+                    if k == "allowed_skip" and h.get("artifacts"):
+                        continue        # SKIP -> registered PASS: tightening
+                    if k == "range_waivers":
+                        continue        # waivers dropped: tightening
                     errs.append(f"{what}{path}/{k}: removed (relaxation)")
                     continue
                 walk(bv, h[k], f"{path}/{k}")
@@ -242,11 +270,19 @@ def check_ratchet(base: dict, head: dict, what: str) -> list[str]:
             if extra:
                 errs.append(f"{what}{path}: new range waivers {extra}")
         elif path.endswith("/energy_diagnostic"):
-            rank = {"none": 0, "proxy": 1, "exact": 2}
+            rank = {"none": 0, "proxy": 1, "content": 1, "exact": 2}
             if rank.get(h, -1) < rank.get(b, 0):
                 errs.append(f"{what}{path}: {b!r} -> {h!r} (weaker)")
+        elif path.endswith("/kind"):
+            if b == "target" and h != "target":
+                errs.append(f"{what}{path}: target -> {h!r} (weaker)")
+        elif path.endswith(("/deck/n_steps", "/deck/dt", "/t_end_days",
+                            "/n_samples_baseline")) and h != b:
+            errs.append(f"{what}{path}: {b!r} -> {h!r} (changed schedule)")
+        elif isinstance(b, list) and path.endswith("/times_days") and h != b:
+            errs.append(f"{what}{path}: changed schedule")
         elif isinstance(b, str) and path.rsplit("/", 1)[-1] in (
-                "kind", "mode", "note_prefix", "resolution") and h != b:
+                "mode", "skip_note", "resolution") and h != b:
             errs.append(f"{what}{path}: {b!r} -> {h!r} (changed contract)")
     walk(base, head, "")
     return errs

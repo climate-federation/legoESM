@@ -15,3 +15,4 @@
 /scripts/matrix/_cube_duo_adapters.py         @gentine
 /scripts/matrix/validate_matrix_report.py     @gentine
 /tests/test_cases/                            @gentine
+/scripts/matrix/_gate_matrix_shim.py          @gentine

@@ -10,7 +10,9 @@ exactly one entry here:
   e.g. the FV3 duo ``hydrostatic`` switch) and the tier-2 atmosphere-matrix
   grid that runs it (``None`` for ocean cores, which the atmosphere matrix
   does not cover);
-* ``EXEMPT``: a category in :data:`EXEMPT_CATEGORIES` and a written reason.
+* ``EXEMPT``: a category in :data:`EXEMPT_CATEGORIES` and a written reason;
+* ``RETIRED_ATMOSPHERE``: a retired atmosphere solver (reason); no
+  atmosphere route may build it.
 
 A new dycore is accepted only once it is GATED with ``target`` budgets
 (``budgets.json``); see ``docs/dycore_acceptance.md``.
@@ -21,6 +23,10 @@ from typing import NamedTuple
 
 GATED = "GATED"
 EXEMPT = "EXEMPT"
+#: retired as an ATMOSPHERE dycore: no driver/factory/matrix route may build
+#: it as the atmosphere (tests/dycore_gate/test_retired.py); may remain as
+#: another component's internal code
+RETIRED = "RETIRED_ATMOSPHERE"
 
 #: the ONLY admissible exemptions
 EXEMPT_CATEGORIES = {
@@ -55,6 +61,10 @@ class Entry(NamedTuple):
 _G = "legoesm.atmosphere.dynamics.gcm."
 _N = "legoesm.atmosphere.dynamics.neural."
 _O = "legoesm.ocean.dynamics."
+
+_RETIRED_REASON = ("retired cube atmosphere solver (user decision "
+                   "2026-12-01: the cube atmosphere is FV3 duo only); kept "
+                   "only as the cube ocean's SW barotropic core")
 
 _OCEAN_NO_MATRIX = {"": "ocean core: the atmosphere matrix does not run it; "
                         "the ocean test matrix is not gated (open debt)"}
@@ -126,23 +136,16 @@ REGISTRY: dict[str, Entry] = {
               reason="column view of the FV3 duo core for the MPAS-lane "
                      "column physics loop; its step calls dyn.step (lane "
                      "conservation: open item)"),
-    # legacy cube SW cores (not driver-reachable; CDGrid/Edge also build the
-    # cube ocean's SW barotropic option)
+    # ---- RETIRED cube atmosphere solvers (user decision 2026-12-01: the
+    # cube ATMOSPHERE is FV3 duo only).  The classes stay as cube-OCEAN
+    # barotropic internals (SW_BAROTROPIC_REGISTRY "fv3sw"/"fv3edge", built
+    # by ocean_model.py); no atmosphere route may build them.
     _G + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel":
-        Entry(GATED, {"": ("sw_cdgrid",)}, None,
-              no_matrix={"": "legacy cube SW core, not driver-reachable; "
-                         "the cube matrix runs the FV3 duo stepper (open "
-                         "debt)"}),
+        Entry(RETIRED, reason=_RETIRED_REASON),
     _G + "shallow_water_fv3_cdgrid.FV3FBShallowWaterModel":
-        Entry(GATED, {"": ("sw_fv3fb",)}, None,
-              no_matrix={"": "legacy cube SW core, not driver-reachable; "
-                         "the cube matrix runs the FV3 duo stepper (open "
-                         "debt)"}),
+        Entry(RETIRED, reason=_RETIRED_REASON),
     _G + "shallow_water_fv3_cdgrid.FV3EdgeShallowWaterModel":
-        Entry(GATED, {"": ("sw_fv3edge",)}, None,
-              no_matrix={"": "legacy cube SW core, not driver-reachable; "
-                         "the cube matrix runs the FV3 duo stepper (open "
-                         "debt)"}),
+        Entry(RETIRED, reason=_RETIRED_REASON),
     # ---- ML emulators (driver-reachable) -------------------------------
     _N + "sfno_sw.SFNOShallowWaterModel":
         Entry(EXEMPT, category="ml_emulator", reason="SFNO shallow water"),
@@ -180,30 +183,40 @@ REGISTRY: dict[str, Entry] = {
         Entry(EXEMPT, category="ml_emulator", reason="SFNO ocean emulator"),
 }
 
-#: driver solver names (``component_factory._DRIVER_SUPPORTED`` values) ->
-#: the registry entry the factory builds for it
-DRIVER_SOLVERS: dict[str, str] = {
-    "spectral_shallow_water": _G + "spectral_sw.SpectralShallowWaterModel",
-    "spectral_primitive_equations":
-        _G + "spectral_pe.SpectralPrimitiveEquationModel",
-    "spectral_compressible_euler":
-        _G + "spectral_nh.SpectralCompressibleEulerModel",
-    "latlon_cgrid_shallow_water":
-        _G + "shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
-    "latlon_cgrid_primitive_equations":
-        _G + "primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-    "mpas_primitive_equations":
-        _G + "primitive_eq_mpas.MPASPrimitiveEquationModel",
-    "mpas_compressible_euler":
-        _G + "compressible_euler_mpas.MPASCompressibleEulerModel",
-    "fv3_duo_primitive_equations":
-        _G + "fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "plane_compressible_euler":
-        "legoesm.atmosphere.dynamics.les.compressible_euler_plane."
-        "PlaneCompressibleEulerModel",
-    "sfno_shallow_water": _N + "sfno_sw.SFNOShallowWaterModel",
-    "sfno_primitive_equations": _N + "sfno_pe.SFNOPrimitiveEquationModel",
-    "ucast_primitive_equations": _N + "ucast_pe.UCastPrimitiveEquationModel",
+#: every driver-supported (model_type, discretization, grid_type) row
+#: (``component_factory.supported_matrix()``) -> (registry key, variant
+#: prefix the factory builds)
+_FV3 = _G + "fv3_duo_dynamics.FV3DuoDynamicsModel"
+_SPE = _G + "spectral_pe.SpectralPrimitiveEquationModel"
+_LLSW = _G + "shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel"
+_LLPE = _G + "primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel"
+DRIVER_ROWS: dict[tuple[str, str, str], tuple[str, str]] = {
+    ("shallow_water", "spectral", "gaussian"):
+        (_G + "spectral_sw.SpectralShallowWaterModel", ""),
+    ("hydrostatic", "spectral", "gaussian"): (_SPE, ""),
+    ("nonhydrostatic", "spectral", "gaussian"):
+        (_G + "spectral_nh.SpectralCompressibleEulerModel", ""),
+    ("shallow_water", "finite_volume", "latlon"): (_LLSW, ""),
+    ("hydrostatic", "finite_volume", "latlon"): (_LLPE, ""),
+    ("shallow_water", "centered", "latlon"): (_LLSW, ""),
+    ("hydrostatic", "centered", "latlon"): (_LLPE, ""),
+    ("shallow_water", "latlon_cgrid", "latlon"): (_LLSW, ""),
+    ("hydrostatic", "latlon_cgrid", "latlon"): (_LLPE, ""),
+    ("hydrostatic", "mpas", "mpas"):
+        (_G + "primitive_eq_mpas.MPASPrimitiveEquationModel", ""),
+    ("nonhydrostatic", "mpas", "mpas"):
+        (_G + "compressible_euler_mpas.MPASCompressibleEulerModel", ""),
+    ("hydrostatic", "fv3_duo", "cubed_sphere"): (_FV3, "hydrostatic=True"),
+    ("nonhydrostatic", "fv3_duo", "cubed_sphere"): (_FV3, "hydrostatic=False"),
+    ("nonhydrostatic", "plane", "plane"):
+        ("legoesm.atmosphere.dynamics.les.compressible_euler_plane."
+         "PlaneCompressibleEulerModel", ""),
+    ("shallow_water", "sfno", "gaussian"):
+        (_N + "sfno_sw.SFNOShallowWaterModel", ""),
+    ("hydrostatic", "sfno", "gaussian"):
+        (_N + "sfno_pe.SFNOPrimitiveEquationModel", ""),
+    ("hydrostatic", "u_cast", "gaussian"):
+        (_N + "ucast_pe.UCastPrimitiveEquationModel", ""),
 }
 
 

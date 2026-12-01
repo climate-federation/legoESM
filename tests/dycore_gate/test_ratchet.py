@@ -51,7 +51,7 @@ BASE = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13,
 
 @pytest.mark.parametrize("mutate,expect", [
     (lambda d: d["probes"]["p"].update(mass_rel_max=1e-12), "raised"),
-    (lambda d: d["probes"]["p"].update(kind="legacy"), "changed contract"),
+    (lambda d: d["probes"]["p"].update(kind="legacy"), "weaker"),
     (lambda d: d["probes"].pop("p"), "removed"),
     (lambda d: d["grids"]["g"]["cases"]["c"].pop("conservation"), "removed"),
     (lambda d: d["grids"]["g"]["cases"]["c"]["conservation"]["mass"].update(

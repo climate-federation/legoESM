@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 
 
@@ -44,9 +45,14 @@ def main(argv=None) -> int:
                   + ("" if r.state_changed else " STATE-UNCHANGED")
                   + (f"  {r.notes}" if r.status != "OK" else ""), flush=True)
     if args.json:
-        json.dump(rows, sys.stdout, indent=1)
+        # strict JSON: an unavailable (NaN) measurement is null
+        clean = [{k: (None if isinstance(v, float) and math.isnan(v) else v)
+                  for k, v in r.items()} for r in rows]
+        json.dump(clean, sys.stdout, indent=1, allow_nan=False)
         print()
-    return 0 if all(r["status"] == "OK" for r in rows) else 1
+    ok = all(r["status"] == "OK" and r["state_changed"]
+             and not math.isnan(r["mass_rel_max"]) for r in rows)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
