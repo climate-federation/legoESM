@@ -8170,10 +8170,16 @@ class ModelDriver:
                             backups.append((b, p))
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Blow-up dump: backup step failed: {exc!r}")
+        # No CMOR sidecar for a blow-up dump: its name is not renamed below,
+        # so it would replace a healthy same-day checkpoint's sidecar.
+        _sup = getattr(self, "_suppress_cmor_sidecar", False)
+        self._suppress_cmor_sidecar = True
         try:
             self.save_checkpoint(step, day)
         except Exception as exc:  # noqa: BLE001 — forensics must never mask the blowup
             logger.warning(f"Blow-up dump: state write failed (non-fatal): {exc!r}")
+        finally:
+            self._suppress_cmor_sidecar = _sup
         if _is_root:
             try:
                 src = next((c for c in candidates if c.exists()), None)
@@ -11012,21 +11018,53 @@ class ModelDriver:
         return out
 
     def _checkpoint_state_finite(self) -> bool:
-        """True iff every prognostic (u, T, p_s, phis) is finite.  Under a
+        """True iff every prognostic (u, T, p_s, phis, every tracer) is
+        finite.  Under a
         cell partition each rank sees only its own cells, so the verdict is
         AND-reduced across ranks: a NaN on one rank must stop every rank,
         or that rank breaks out while its peers walk into the checkpoint's
-        collectives and hang."""
+        collectives and hang.  Tracers are included because nothing else
+        stops on them: a NaN rain number ran 30 days and was scored
+        (2026-12-01)."""
         s = self.state
-        ok = bool(jnp.all(jnp.isfinite(s.u.data))
-                  & jnp.all(jnp.isfinite(s.T.data))
-                  & jnp.all(jnp.isfinite(s.p_s.data))
-                  & jnp.all(jnp.isfinite(s.phis.data)))
+        ok = (jnp.all(jnp.isfinite(s.u.data))
+              & jnp.all(jnp.isfinite(s.T.data))
+              & jnp.all(jnp.isfinite(s.p_s.data))
+              & jnp.all(jnp.isfinite(s.phis.data)))
+        for _f in (s.tracers or {}).values():
+            ok = ok & jnp.all(jnp.isfinite(_f.data if hasattr(_f, "data") else _f))
+        ok = bool(ok)
         if _is_mpas_cell_partitioned(self):
             from mpi4py import MPI as _MPI
             _wait_for_mpi_device_work()
             ok = bool(_MPI.COMM_WORLD.allreduce(ok, op=_MPI.LAND))
         return ok
+
+    def _nonfinite_report(self) -> str:
+        """This rank's non-finite fields: name, count, first (cell, level)
+        and, for cell fields, that cell's lat/lon [rad].  Host-side, failure
+        path only."""
+        s = self.state
+        mesh = (self._voronoi_layout.local_mesh
+                if getattr(self, "_voronoi_layout", None) is not None
+                else getattr(self.model, "mesh", None))
+        fields = {"u": s.u, "T": s.T, "p_s": s.p_s, "phis": s.phis,
+                  **(s.tracers or {})}
+        out = []
+        for name, f in fields.items():
+            a = np.asarray(f.data if hasattr(f, "data") else f)
+            bad = ~np.isfinite(a)
+            if not bad.any():
+                continue
+            first = tuple(int(i) for i in np.argwhere(bad)[0])
+            where = ""
+            lat = getattr(mesh, "latCell", None)
+            if lat is not None and a.shape[0] == np.shape(lat)[0]:
+                where = (f" lat {float(np.asarray(lat)[first[0]]):.4f}"
+                         f" lon {float(np.asarray(mesh.lonCell)[first[0]]):.4f}")
+            out.append(f"{name}: {int(bad.sum())} non-finite, first index "
+                       f"{first}{where}")
+        return "; ".join(out) or "none on this rank"
 
     def _mpas_global_diag(self, T_data, p_s_data, u_data, cwv_field,
                           ni_field=None):
@@ -16976,6 +17014,11 @@ class ModelDriver:
                         (self._voronoi_layout.local_mesh
                          if self._voronoi_layout is not None else self.model.mesh),
                         self.model.sigma_coord, _phys_state, _forcing))
+            # Handles the checkpoint writer reads and the step replaces
+            # (``_last``: the column adapters' native state).
+            _pre_step = (self.state, getattr(self.model, "_sfc_diag", None),
+                         self._mynn_col_pending,
+                         getattr(self.model, "_last", None))
             if self._mpas_step_export is not None:
                 # Differentiable-step export (review F9): hand the production
                 # closures built above to mpas_diff_step and stop BEFORE the
@@ -17059,6 +17102,40 @@ class ModelDriver:
                         _led_accum = (_ls if _led_accum is None
                                       else _led_accum + _ls)
                         _led_nsteps += 1
+            # Per-step finite tripwire (winds, T, p_s, terrain, EVERY tracer),
+            # placed before the eager ice/land/post-step edits and before the
+            # persisted physics-carry handle is refreshed, so the dump below
+            # is the PRE-step restart set of the failing step (state, physics
+            # carry, land, ice, flux lags; the step's forcing is not dumped,
+            # it follows from the model day).  The compiled step is
+            # untouched.  One bad tracer cell covers the globe within a day
+            # and is absorbed by the microphysics into finite, wrong
+            # tendencies, so the run must stop here.
+            if not self._checkpoint_state_finite():
+                _bad_day = START_DAY + (step + 1) * DT / 86400.0
+                run_status = f"BLOWUP at day {_bad_day - START_DAY:.1f}"
+                logger.error(
+                    "%s: non-finite state after step %d (abs step %d, day "
+                    "%.6f), rank %s: %s.  Writing the PRE-step state as "
+                    "blowup_state for replay; run invalid for scoring.",
+                    run_status, step, start_step + step + 1, _bad_day,
+                    getattr(self, "_mpi_rank", 0), self._nonfinite_report())
+                # Swap the pre-step set in for the dump only: after the loop
+                # the driver must still hold the failing state, as on every
+                # other blow-up path (end-of-run summary, timeseries).
+                _bad = (self.state, getattr(self.model, "_sfc_diag", None),
+                        self._mynn_col_pending,
+                        getattr(self.model, "_last", None))
+                for _set in (_pre_step, _bad):
+                    (self.state, self.model._sfc_diag,
+                     self._mynn_col_pending) = _set[:3]
+                    if hasattr(self.model, "_last"):
+                        self.model._last = _set[3]
+                    if _set is _pre_step:
+                        self._write_blowup_state(
+                            start_step + step,
+                            START_DAY + step * DT / 86400.0)
+                break
             # Prognostic ice skin: advance ONE model step (dt=DT) with the
             # freshly exported surface energy fluxes (sfc_diag slots
             # 0 sw_net, 1 lw_net [W/m^2, +into surface]; 6 shflx, 7 lhflx
