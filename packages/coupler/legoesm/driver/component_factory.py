@@ -61,6 +61,8 @@ _DRIVER_SUPPORTED: dict[tuple[str, str, str], str] = {
     # boundary via driver.config.normalize_grid_type. ---
     ("hydrostatic",   "mpas",           "mpas"):        "mpas_primitive_equations",
     ("nonhydrostatic","mpas",           "mpas"):        "mpas_compressible_euler",
+    # ICON-NH: triangular C-grid on the same icosahedral mesh (its dual).
+    ("nonhydrostatic","icon",           "mpas"):        "icon_nh",
 
     # --- FV3 six-face duo cube (certified fv_dynamics JAX lane) ---
     # ONE solver serves both arms: the certified lane is a single program
@@ -1194,6 +1196,28 @@ def create_atmosphere_dycore(
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
         )
         return MPASCompressibleEulerModel(grid, height_coord, terrain_metric, nh_cfg)
+
+    if solver_name == "icon_nh":
+        _reject_unselectable_time_integrator("ICON non-hydrostatic")
+        if dc.fix_mass and dc.conservation_fixer:
+            # ICON-NH conserves mass to round-off by construction (flux form);
+            # it has no mass fixer, so a requested one is refused, not ignored.
+            raise ValueError(
+                "icon_nh has no mass fixer (mass is conserved to round-off); set "
+                "dycore.fix_mass=False or dycore.conservation_fixer=False")
+        from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
+            ICONVerticalConfig, build_icon_metrics)
+        from legoesm.grids.icon_grid import build_icon_grid
+        # The ICON grid is the dual of the MPAS Voronoi mesh the driver built;
+        # vertical grid = ICON sleve_nml defaults with the run's level count;
+        # flat ground (as the MPAS non-hydrostatic branch).
+        icon_grid = build_icon_grid(grid)
+        nlev = sigma.sigma_full.shape[0] if hasattr(sigma, "sigma_full") else None
+        if nlev is None:
+            raise ValueError("icon_nh needs the run's level count (sigma.sigma_full)")
+        metrics = build_icon_metrics(icon_grid, ICONVerticalConfig(num_levels=int(nlev)))
+        return ICONNonhydrostaticModel(icon_grid, metrics)
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":

@@ -83,6 +83,12 @@ ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
         "mpas_compressible_euler", "MPASCompressibleEulerModel",
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas",
     ),
+    # -- ICON nonhydrostatic: triangular C-grid on the icosahedral (SCVT-dual) mesh --
+    SolverEntry(
+        "atmosphere", "nonhydrostatic", "icon",
+        "icon_nh", "ICONNonhydrostaticModel",
+        "legoesm.atmosphere.dynamics.gcm.icon_nh",
+    ),
 
     # -- FV3 six-face duo cube (certified fv_dynamics JAX lane) --
     # ONE solver serves the hydrostatic AND nonhydrostatic arms (a static
