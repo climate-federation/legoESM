@@ -43,8 +43,11 @@ Everything that defines SPEEDY's numerics is SPEEDY's own, term by term:
 * the startup: forward half step, centred full step, then leapfrog ``2 dt``
   with the RAW filter (``rob = 0.05``, ``wil = 0.53``).
 
-No mass, energy or humidity fixer of any kind (legoESM rule: conservation,
-never fixers).
+Tracers (humidity, condensate) are transported in flux form on their mass
+``p_s q`` (legoESM departure from SPEEDY's advective humidity; conserves
+tracer mass to round-off), and water enters buoyancy through the density
+temperature (legoESM departure).  No mass, energy or humidity fixer of any
+kind (legoESM rule: conservation, never fixers).
 
 Attribution / licence
 ---------------------
@@ -394,6 +397,68 @@ class _Tend(NamedTuple):
     div: jax.Array
     T: jax.Array
     lnps: jax.Array
+    # name -> spectral tendency of the tracer MASS p_s q per level (or None)
+    tr: dict | None = None
+
+
+def _tr_data(x):
+    return getattr(x, "data", x)
+
+
+def _surface_pressure(state, grid):
+    return jnp.exp(sh_synthesis(grid, state.lnps_hat.data))
+
+
+def speedy_tracer_mass(state, grid) -> dict:
+    """Spectral tracer mass per unit sigma, ``W_k = analysis(p_s q_k)``, of
+    every grid-space tracer of ``state`` (``{}`` for a dry state).  The
+    global integral of ``W`` (its n = 0 coefficient) is the Gaussian-quadrature
+    tracer mass, exactly."""
+    if not state.tracers:
+        return {}
+    ps = _surface_pressure(state, grid)[..., None]
+    return {k: sh_analysis_3d(grid, ps * _tr_data(v))
+            for k, v in sorted(state.tracers.items())}
+
+
+def _with_tracer_mass(state, W: dict, grid):
+    """Grid tracers ``q = synthesis(W) / p_s`` on ``state``'s own p_s."""
+    if not W:
+        return state
+    ps = _surface_pressure(state, grid)[..., None]
+    new = {}
+    for k, v in state.tracers.items():
+        q = (sh_synthesis_3d(grid, W[k]) / ps).astype(_tr_data(v).dtype)
+        new[k] = v.replace(data=q) if hasattr(v, "replace") else q
+    return state._replace(tracers=new)
+
+
+def speedy_tracer_tendencies(state_nl, grid, ops, u, v, sigdt) -> dict:
+    """Flux-form tracer-mass tendencies at level n (legoESM departure from
+    SPEEDY's advective spectral humidity, required to conserve tracer mass
+    without fixers):
+
+        dW_k/dt = -div(p_s q_k v_k) - (F_{k+1/2} - F_{k-1/2}) / dsigma_k,
+        F_{k+1/2} = p_s sigma-dot_{k+1/2} (q_k + q_{k+1}) / 2
+
+    with SPEEDY's own sigma-dot (the same ``sigdt`` that advects u, v, T) and
+    its centred interface value; F = 0 at the top and the surface.  The
+    spectral divergence has no n = 0 part and the vertical fluxes telescope,
+    so the global tracer mass changes only by round-off.  For q = 1 the
+    tendency is the flux-form continuity of p_s."""
+    if not state_nl.tracers:
+        return {}
+    ps = _surface_pressure(state_nl, grid)
+    out = {}
+    for k, val in sorted(state_nl.tracers.items()):
+        q = _tr_data(val)
+        Wg = ps[..., None] * q
+        _, hdiv = vordiv_from_uv_3d(grid, -Wg * u, -Wg * v)
+        F = ps[..., None] * sigdt[..., 1:-1] * 0.5 * (q[..., 1:] + q[..., :-1])
+        F = jnp.pad(F, [(0, 0)] * (F.ndim - 1) + [(1, 1)])
+        vert = -(F[..., 1:] - F[..., :-1]) / ops.dhs
+        out[k] = hdiv + sh_analysis_3d(grid, vert)
+    return out
 
 
 def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
@@ -469,12 +534,14 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
                               ops, cfg, zonal=ops.zonal)
     divdt = divdt - grid.lap[:, None] * (
         phi + rgas * tref * state_lin.lnps_hat.data[:, None])
-    return _Tend(vordt, divdt, tdt, psdt)
+    tr = speedy_tracer_tendencies(state_nl, grid, ops, u, v, sigdt)
+    return _Tend(vordt, divdt, tdt, psdt, tr or None)
 
 
 def speedy_diffuse(tend: _Tend, state_lin: SpectralHydrostaticState,
                    ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
-                   dt: float) -> _Tend:
+                   dt: float, grid: GaussianGrid | None = None,
+                   W_lin: dict | None = None) -> _Tend:
     """SPEEDY horizontal diffusion of the tendencies against the ``n-1``
     fields, backward-implicit over the step ``dt``: del^(2 npowhd) on all
     levels; the zonal-mean drag on vor/div and the del^2 on vor/div/T of the
@@ -501,7 +568,16 @@ def speedy_diffuse(tend: _Tend, state_lin: SpectralHydrostaticState,
         vordt = vordt.at[:, sl].set(hordif(vordt[:, sl], vor_l[:, sl], ops.dmps))
         divdt = divdt.at[:, sl].set(hordif(divdt[:, sl], div_l[:, sl], ops.dmps))
         tdt = tdt.at[:, sl].set(hordif(tdt[:, sl], ctmp[:, sl], ops.dmps))
-    return _Tend(vordt, divdt, tdt, tend.lnps)
+    tr = tend.tr
+    if tr:
+        # SPEEDY: humidity with the divergence coefficients (dmpd), other
+        # tracers with dmp; applied to the tracer MASS W (conserves its
+        # global integral).  SPEEDY's humidity orographic correction (qcorh,
+        # built from SST / land temperature) is not available to the dycore.
+        W_l = W_lin if W_lin else speedy_tracer_mass(state_lin, grid)
+        tr = {k: hordif(v, W_l[k], ops.dmpd if k == "q_v" else ops.dmp)
+              for k, v in tr.items()}
+    return _Tend(vordt, divdt, tdt, tend.lnps, tr)
 
 
 def _check_alph(cfg: SpeedyDycoreConfig) -> None:
@@ -513,7 +589,7 @@ def _check_alph(cfg: SpeedyDycoreConfig) -> None:
 
 
 def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
-                         physics_tend=None) -> _Tend:
+                         physics_tend=None, W_lin=None) -> _Tend:
     """Full SPEEDY tendency of one step of length ``dt`` (SPEEDY ``step``
     without the time integration): explicit dynamics, physics at n-1,
     implicit correction, horizontal diffusion.  ``grid``, ``ops`` and
@@ -528,38 +604,70 @@ def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
         # SPEEDY physics tendencies are u, v, T (and tracers) only: the
         # physics carries no surface-pressure tendency, so the lnps leaf of
         # ``physics_tend`` is not read.
+        tr = t.tr
+        unknown = set(physics_tend.tracers or {}) - set(tr or {})
+        if unknown:
+            raise ValueError(
+                f"physics returned tendencies for tracers {sorted(unknown)} the "
+                f"state does not carry; declare them in the initial state")
+        if tr and physics_tend.tracers:
+            # grid dq/dt of the physics (at n-1) -> tracer-mass tendency
+            ps_l = _surface_pressure(state_lin, grid)[..., None]
+            tr = {k: v + (sh_analysis_3d(grid, ps_l * _tr_data(physics_tend.tracers[k]))
+                          if k in physics_tend.tracers else 0.0)
+                  for k, v in tr.items()}
         t = _Tend(t.vor + physics_tend.vor_hat.data,
                   t.div + physics_tend.div_hat.data,
                   t.T + physics_tend.T_hat.data,
-                  t.lnps)
+                  t.lnps, tr)
     if cfg.alph > 0:
         div, tdt, psdt = speedy_implicit_terms(t.div, t.T, t.lnps, ops, cfg, dt)
-        t = _Tend(t.vor, div, tdt, psdt)
-    return speedy_diffuse(t, state_lin, ops, cfg, dt)
+        t = _Tend(t.vor, div, tdt, psdt, t.tr)
+    return speedy_diffuse(t, state_lin, ops, cfg, dt, grid, W_lin)
 
 
-def _advance(state_lin, tend: _Tend, dt):
-    """``F_new = F(n-1) + dt * tendency`` on the prognostic spectral fields."""
-    return state_lin._replace(
+def _advance_w(state_lin, W_lin: dict, tend: _Tend, dt, grid=None):
+    """``F_new = F(n-1) + dt * tendency`` on the prognostic spectral fields;
+    tracers on their carried spectral mass ``W`` (returned), with the grid
+    ``q = W / p_s(new)`` attached to the new state as its diagnostic copy."""
+    new = state_lin._replace(
         vor_hat=state_lin.vor_hat.replace(data=state_lin.vor_hat.data + dt * tend.vor),
         div_hat=state_lin.div_hat.replace(data=state_lin.div_hat.data + dt * tend.div),
         T_hat=state_lin.T_hat.replace(data=state_lin.T_hat.data + dt * tend.T),
         lnps_hat=state_lin.lnps_hat.replace(data=state_lin.lnps_hat.data + dt * tend.lnps),
     )
+    if not tend.tr:
+        return new, {}
+    W_new = {k: W_lin[k] + dt * tend.tr[k] for k in W_lin}
+    return _with_tracer_mass(new, W_new, grid), W_new
 
 
-def _prognostic(state):
-    """The prognostic leaves the RAW filter acts on (phis_hat is static)."""
+def _advance(state_lin, tend: _Tend, dt, grid=None):
+    """:func:`_advance_w` with ``W(n-1)`` recomputed from ``state_lin``."""
+    return _advance_w(state_lin, speedy_tracer_mass(state_lin, grid) if tend.tr
+                      else {}, tend, dt, grid)[0]
+
+
+def _prognostic(state, grid=None, W=None):
+    """The prognostic leaves the RAW filter acts on (phis_hat is static);
+    tracers enter as their mass ``W = p_s q`` (sorted by name; the carried
+    ``W`` when given)."""
+    if W is None:
+        W = speedy_tracer_mass(state, grid) if state.tracers else {}
     return (state.vor_hat.data, state.div_hat.data, state.T_hat.data,
-            state.lnps_hat.data)
+            state.lnps_hat.data) + tuple(W[k] for k in sorted(W))
 
 
-def _with_prognostic(state, leaves):
-    vor, div, T, lnps = leaves
-    return state._replace(vor_hat=state.vor_hat.replace(data=vor),
-                          div_hat=state.div_hat.replace(data=div),
-                          T_hat=state.T_hat.replace(data=T),
-                          lnps_hat=state.lnps_hat.replace(data=lnps))
+def _with_prognostic(state, leaves, grid=None):
+    vor, div, T, lnps = leaves[:4]
+    out = state._replace(vor_hat=state.vor_hat.replace(data=vor),
+                         div_hat=state.div_hat.replace(data=div),
+                         T_hat=state.T_hat.replace(data=T),
+                         lnps_hat=state.lnps_hat.replace(data=lnps))
+    if state.tracers:
+        names = sorted(state.tracers)
+        out = _with_tracer_mass(out, dict(zip(names, leaves[4:])), grid)
+    return out
 
 
 def speedy_raw_filter(f_nm1, f_n, f_np1, rob: float, wil: float):
@@ -584,20 +692,25 @@ def speedy_raw_filter(f_nm1, f_n, f_np1, rob: float, wil: float):
 
 
 class SpeedyCarry(NamedTuple):
-    """Two time levels of the leapfrog: ``prev`` (filtered n-1), ``curr`` (n)."""
+    """Two time levels of the leapfrog: ``prev`` (filtered n-1), ``curr`` (n),
+    and their spectral tracer masses ``W = p_s q`` (the conserved prognostic
+    of the tracers; the states' grid ``q`` are its diagnostic copies).  Empty
+    ``w_*`` with tracers present = recompute from the states."""
     prev: SpectralHydrostaticState
     curr: SpectralHydrostaticState
-
-
-def _refuse_tracers(state):
-    if state.tracers:
-        raise NotImplementedError(
-            "the SPEEDY dycore is dry: spectral tracer (humidity) transport "
-            "is not implemented (docs/speedy_dycore.md)")
+    w_prev: dict = {}
+    w_curr: dict = {}
 
 
 def _physics(physics_fn, state, grid, sigma_coord):
     return None if physics_fn is None else physics_fn(state, grid, sigma_coord)
+
+
+def speedy_carry(prev, curr, grid) -> SpeedyCarry:
+    """A complete carry from two states: fills the tracer masses, so the carry
+    keeps one PyTree structure through ``jax.lax.scan``."""
+    return SpeedyCarry(prev, curr, speedy_tracer_mass(prev, grid),
+                       speedy_tracer_mass(curr, grid))
 
 
 def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
@@ -605,31 +718,38 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
     """SPEEDY ``first_step``: forward ``dt/2`` (all terms at level 0), then a
     centred ``dt`` step (nonlinear at the half level, linear / physics /
     diffusion at level 0); no time filter.  Returns ``(prev=X0, curr=X1)``."""
-    _refuse_tracers(state0)
     ph0 = _physics(physics_fn, state0, grid, sigma_coord)
-    half = _advance(state0, speedy_step_tendency(
-        state0, state0, grid, ops, cfg, 0.5 * dt, ph0), 0.5 * dt)
-    x1 = _advance(state0, speedy_step_tendency(
-        half, state0, grid, ops, cfg, dt, ph0), dt)
-    return SpeedyCarry(prev=state0, curr=x1)
+    W0 = speedy_tracer_mass(state0, grid)
+    half, _ = _advance_w(state0, W0, speedy_step_tendency(
+        state0, state0, grid, ops, cfg, 0.5 * dt, ph0, W0), 0.5 * dt, grid)
+    x1, W1 = _advance_w(state0, W0, speedy_step_tendency(
+        half, state0, grid, ops, cfg, dt, ph0, W0), dt, grid)
+    return SpeedyCarry(prev=state0, curr=x1, w_prev=W0, w_curr=W1)
 
 
 def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
                          physics_fn=None) -> SpeedyCarry:
     """One SPEEDY leapfrog step ``2 dt`` with SPEEDY's RAW filter."""
-    prev, curr = carry
-    _refuse_tracers(prev)
-    _refuse_tracers(curr)
+    prev, curr, w_prev, w_curr = carry
+    if sorted(prev.tracers or {}) != sorted(curr.tracers or {}):
+        raise ValueError("the two leapfrog levels carry different tracers")
+    if prev.tracers and not w_prev:
+        w_prev = speedy_tracer_mass(prev, grid)
+    if curr.tracers and not w_curr:
+        w_curr = speedy_tracer_mass(curr, grid)
     ph = _physics(physics_fn, prev, grid, sigma_coord)
-    new = _advance(prev, speedy_step_tendency(
-        curr, prev, grid, ops, cfg, 2.0 * dt, ph), 2.0 * dt)
+    new, w_new = _advance_w(prev, w_prev, speedy_step_tendency(
+        curr, prev, grid, ops, cfg, 2.0 * dt, ph, w_prev), 2.0 * dt, grid)
     if cfg.rob > 0:
         f_n, f_np1 = speedy_raw_filter(
-            _prognostic(prev), _prognostic(curr), _prognostic(new),
-            cfg.rob, cfg.wil)
-        curr = _with_prognostic(curr, f_n)
-        new = _with_prognostic(new, f_np1)
-    return SpeedyCarry(prev=curr, curr=new)
+            _prognostic(prev, grid, w_prev), _prognostic(curr, grid, w_curr),
+            _prognostic(new, grid, w_new), cfg.rob, cfg.wil)
+        curr = _with_prognostic(curr, f_n, grid)
+        new = _with_prognostic(new, f_np1, grid)
+        names = sorted(w_new)
+        w_curr = dict(zip(names, f_n[4:]))
+        w_new = dict(zip(names, f_np1[4:]))
+    return SpeedyCarry(prev=curr, curr=new, w_prev=w_curr, w_curr=w_new)
 
 
 # =============================================================================
@@ -659,9 +779,8 @@ class SpeedyPrimitiveEquationModel:
                 0 <= cfg.strat_diffusion_levels <= sigma_coord.n_levels):
             raise ValueError("strat_diffusion_levels out of range")
         self.ops = speedy_operators(grid, sigma_coord, cfg)
-        self._prev = None
+        self._carry = None
         self._dt = None
-        self._last = None
 
     # -- jitted pure steps (self static: the operators are fixed) ----------
     @partial(jax.jit, static_argnums=(0, 3))
@@ -676,9 +795,8 @@ class SpeedyPrimitiveEquationModel:
 
     def reset(self) -> None:
         """Forget the n-1 level: the next step re-runs SPEEDY's startup."""
-        self._prev = None
+        self._carry = None
         self._dt = None
-        self._last = None
 
     def step(self, state: SpectralHydrostaticState, dt: float,
              physics_fn: Callable | None = None, forcing_data=None,
@@ -688,33 +806,45 @@ class SpeedyPrimitiveEquationModel:
             raise NotImplementedError(
                 "the SPEEDY dycore takes a 3-argument physics_fn(state, grid, "
                 "sigma_coord); forcing_data / phys_state are not wired")
-        _refuse_tracers(state)
         dt = float(dt)
-        if self._prev is not None and dt != self._dt:
+        if self._carry is not None and dt != self._dt:
             raise ValueError(f"SPEEDY leapfrog step changed dt {self._dt} -> "
                              f"{dt}; call reset() to restart from this level")
-        if self._prev is not None and state is not self._last:
+        if self._carry is not None and state is not self._carry.curr:
             raise ValueError(
                 "SPEEDY leapfrog step got a state that is not the level this "
                 "model last returned (its n-1 level belongs to that one); "
                 "call reset() to restart from this state")
-        if self._prev is None:
+        if self._carry is None:
             carry = self._startup_jit(state, dt, physics_fn)
         else:
-            carry = self._leapfrog_jit(SpeedyCarry(self._prev, state), dt,
-                                       physics_fn)
-        self._prev, self._dt, self._last = carry.prev, dt, carry.curr
+            carry = self._leapfrog_jit(self._carry, dt, physics_fn)
+        self._carry, self._dt = carry, dt
         return carry.curr
+
+    @property
+    def carry(self) -> SpeedyCarry | None:
+        """The full two-level carry (both levels + tracer masses): what a
+        bit-exact restart must save (``set_carry`` restores it)."""
+        return self._carry
+
+    def set_carry(self, carry: SpeedyCarry, dt: float) -> None:
+        """Resume from a saved carry: the next ``step(carry.curr, dt)``
+        continues the leapfrog exactly.  The carry must come from
+        ``step`` / ``integrate_carry`` (a leapfrog history), with its tracer
+        masses filled when it carries tracers."""
+        if carry.curr.tracers and not carry.w_curr:
+            raise ValueError("set_carry: a moist carry needs its tracer masses "
+                             "(w_prev / w_curr); build it with speedy_carry()")
+        self._carry, self._dt = carry, float(dt)
 
     def integrate_carry(self, state0, n_steps: int, dt: float,
                         physics_fn=None) -> SpeedyCarry:
         """Pure (jit/scan/AD-friendly) integration from a single level:
-        startup + ``n_steps - 1`` leapfrog steps via ``lax.scan``; 0 steps
-        returns ``(state0, state0)``."""
-        if int(n_steps) != n_steps or n_steps < 0:
-            raise ValueError(f"n_steps must be a non-negative int, got {n_steps!r}")
-        if n_steps == 0:
-            return SpeedyCarry(state0, state0)
+        startup + ``n_steps - 1`` leapfrog steps via ``lax.scan``.  A
+        zero-step 'carry' would be no leapfrog history, so n_steps >= 1."""
+        if int(n_steps) != n_steps or n_steps < 1:
+            raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
         carry = speedy_startup(state0, self.grid, self.sigma_coord, self.ops,
                                self.config, dt, physics_fn)
 

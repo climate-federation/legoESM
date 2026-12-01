@@ -68,7 +68,7 @@ def decompose(n_steps: int, dt: float):
     rows = [dict(step=1, total=M(carry.curr) / M0 - 1)]
     c0 = cfg._replace(alph=0.0)
     for k in range(2, n_steps + 1):
-        prev, curr = carry
+        prev, curr = carry.prev, carry.curr
         t = sp.speedy_step_tendency(curr, prev, grid, ops, cfg, 2 * dt)
         new_pre = sp._advance(prev, t, 2 * dt)
         delta = 2 * dt * syn(t.lnps)

@@ -331,13 +331,7 @@ def test_refusals(setup):
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     s0 = sp.speedy_rest_state(grid, sigma)
     wet = s0._replace(tracers={"q_v": jnp.zeros((48, 96, 8))})
-    with pytest.raises(NotImplementedError, match="dry"):
-        m.step(wet, 2400.0)
-    with pytest.raises(NotImplementedError, match="dry"):
-        sp.speedy_startup(wet, grid, sigma, ops, cfg, 2400.0)
-    with pytest.raises(NotImplementedError, match="dry"):
-        sp.speedy_leapfrog_step(sp.SpeedyCarry(wet, wet), grid, sigma, ops, cfg, 2400.0)
-    with pytest.raises(NotImplementedError, match="dry"):      # wet n-1 only
+    with pytest.raises(ValueError, match="different tracers"):   # mixed carry
         sp.speedy_leapfrog_step(sp.SpeedyCarry(wet, s0), grid, sigma, ops, cfg, 2400.0)
     with pytest.raises(ValueError, match="alph"):
         sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg._replace(alph=0.25))
@@ -351,10 +345,9 @@ def test_refusals(setup):
         m.step(s0, 1200.0)
     with pytest.raises(ValueError):
         sp.speedy_sigma_coordinate(6)
-    c = m.integrate_carry(s0, 0, 2400.0)
-    assert c.prev is s0 and c.curr is s0
-    with pytest.raises(ValueError):
-        m.integrate_carry(s0, -1, 2400.0)
+    for n in (0, -1):
+        with pytest.raises(ValueError):
+            m.integrate_carry(s0, n, 2400.0)
 
 
 def test_jit_and_grad_through_integration(setup):
@@ -490,3 +483,157 @@ def test_moist_buoyancy_zero_water_is_bitwise_dry(setup):
 def sh_synthesis_3d_(grid, x):
     from legoesm.grids.gaussian import sh_synthesis_3d
     return np.asarray(sh_synthesis_3d(grid, x))
+
+
+def _wet_state(grid, sigma, extra_one=True):
+    s = sp.speedy_rest_state(grid, sigma)
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    nz = isothermal_rest_state_spectral(grid, sigma, T_init=0.0)
+    s = s._replace(T_hat=s.T_hat.replace(data=s.T_hat.data + nz.T_hat.data))
+    lat = np.asarray(grid.lat2d)[..., None]
+    q = jnp.asarray(0.015 * np.cos(lat) ** 2 * np.asarray(sigma.sigma_full) ** 3
+                    * np.ones((1, 1, 8)))
+    tr = {"q_v": q}
+    if extra_one:
+        tr["one"] = jnp.ones_like(q)
+    return s._replace(tracers=tr)
+
+
+def _tracer_mass(grid, sigma, st, k):
+    ps = np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data)))[..., None]
+    return float((ps * np.asarray(st.tracers[k]) * np.asarray(sigma.dsigma)
+                  * np.asarray(grid.grid_area)[..., None]).sum())
+
+
+def test_tracer_transport_conserves_mass(setup):
+    """Flux-form tracer mass: the global mass of every tracer is conserved to
+    round-off through startup + leapfrog + RAW + diffusion + HS physics,
+    while the tracer is actually transported."""
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_spectral)
+    grid, sigma, cfg, _ = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s = _wet_state(grid, sigma)
+    Q0 = {k: _tracer_mass(grid, sigma, s, k) for k in s.tracers}
+    q0 = np.asarray(s.tracers["q_v"])
+    for _ in range(36):
+        s = m.step(s, 2400.0, physics_fn=held_suarez_forcing_spectral)
+    for k in s.tracers:
+        assert abs(_tracer_mass(grid, sigma, s, k) / Q0[k] - 1) < 1e-13, k
+    assert np.max(np.abs(np.asarray(s.tracers["q_v"]) - q0)) > 1e-6   # it moves
+    # consistency (q = 1 stays ~1): measured, not exact (docs/speedy_dycore.md)
+    assert np.max(np.abs(np.asarray(s.tracers["one"]) - 1)) < 1e-3
+
+
+def test_zero_water_run_is_bitwise_dry(setup):
+    """A run carrying q_v = 0 evolves the dynamics bit for bit as a dry run."""
+    grid, sigma, cfg, _ = setup
+    s_dry = _wet_state(grid, sigma)._replace(tracers=None)
+    s_wet = s_dry._replace(tracers={"q_v": jnp.zeros((48, 96, 8))})
+    md = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    mw = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    for _ in range(3):
+        s_dry, s_wet = md.step(s_dry, 2400.0), mw.step(s_wet, 2400.0)
+    for f in ("vor_hat", "div_hat", "T_hat", "lnps_hat"):
+        x, y = np.asarray(getattr(s_dry, f).data), np.asarray(getattr(s_wet, f).data)
+        np.testing.assert_array_equal(x.view(np.uint64), y.view(np.uint64))
+    assert np.all(np.asarray(s_wet.tracers["q_v"]) == 0)
+
+
+def test_moisture_feeds_back_in_integration(setup):
+    """The moist buoyancy path is reachable in a run: a moist state's dynamics
+    differ from the same state run dry, and a gradient through a moist
+    integration w.r.t. q_v is finite and nonzero."""
+    grid, sigma, cfg, _ = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    wet = _wet_state(grid, sigma, extra_one=False)
+    c_w = m.integrate_carry(wet, 3, 2400.0)
+    c_d = m.integrate_carry(wet._replace(tracers=None), 3, 2400.0)
+    assert np.max(np.abs(np.asarray(c_w.curr.div_hat.data - c_d.curr.div_hat.data))) > 0
+
+    def loss(a):
+        st = wet._replace(tracers={"q_v": a * wet.tracers["q_v"]})
+        return jnp.sum(jnp.abs(m.integrate_carry(st, 3, 2400.0).curr.div_hat.data) ** 2)
+
+    g = jax.grad(loss)(1.0)
+    assert np.isfinite(float(g)) and float(g) != 0.0
+
+
+def test_physics_tracer_tendency_weighting_and_unknown_keys(setup):
+    """Physics dq/dt enters the tracer mass as p_s(n-1) dq/dt; a physics
+    tendency for a tracer the state does not carry is refused."""
+    grid, sigma, cfg, ops = setup
+    s = _wet_state(grid, sigma, extra_one=False)
+    # level n-1 with a different p_s than level n
+    lin = s._replace(lnps_hat=s.lnps_hat.replace(
+        data=s.lnps_hat.data.at[3].add(0.05)))
+    zeros = jnp.zeros_like(s.vor_hat.data)
+    dq = jnp.asarray(np.random.default_rng(3).standard_normal((48, 96, 8)) * 1e-8)
+    ph = s._replace(vor_hat=s.vor_hat.replace(data=zeros),
+                    div_hat=s.div_hat.replace(data=zeros),
+                    T_hat=s.T_hat.replace(data=zeros), tracers={"q_v": dq})
+    a = sp.speedy_explicit_tendencies(s, lin, grid, ops, cfg)
+    t_ph = sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0, ph)
+    t_no = sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0)
+    ps_l = np.exp(np.asarray(sh_synthesis(grid, lin.lnps_hat.data)))[..., None]
+    from legoesm.grids.gaussian import sh_analysis_3d
+    expect = np.asarray(sh_analysis_3d(grid, jnp.asarray(ps_l * np.asarray(dq))))
+    dmpd = np.asarray(ops.dmpd)[:, None]
+    np.testing.assert_allclose(np.asarray(t_ph.tr["q_v"] - t_no.tr["q_v"]),
+                               expect / (1 + dmpd * 4800.0), rtol=1e-10,
+                               atol=1e-12 * np.abs(expect).max())
+    del a
+    bad = ph._replace(tracers={"q_v": dq, "q_c": dq})
+    with pytest.raises(ValueError, match="does not carry"):
+        sp.speedy_step_tendency(s, lin, grid, ops, cfg, 4800.0, bad)
+
+
+def test_moist_restart_is_bitwise(setup):
+    """Saving the carry and resuming in a fresh model continues bit for bit,
+    tracer masses included."""
+    grid, sigma, cfg, _ = setup
+    s0 = _wet_state(grid, sigma)
+    a = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s = s0
+    for _ in range(4):
+        s = a.step(s, 2400.0)
+    saved = a.carry
+    b = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    b.set_carry(saved, 2400.0)
+    sa, sb = s, saved.curr
+    for _ in range(3):
+        sa, sb = a.step(sa, 2400.0), b.step(sb, 2400.0)
+    for x, y in zip(jax.tree.leaves((a.carry, sa)), jax.tree.leaves((b.carry, sb))):
+        x, y = np.asarray(x), np.asarray(y)
+        np.testing.assert_array_equal(x.view(np.uint64) if x.dtype == np.float64 else x,
+                                      y.view(np.uint64) if y.dtype == np.float64 else y)
+    with pytest.raises(ValueError, match="tracer masses"):
+        b.set_carry(sp.SpeedyCarry(s0, s0), 2400.0)
+
+
+def test_scan_from_state_carry_and_tracer_gradient(setup):
+    """speedy_carry() gives a scan-stable carry; the gradient of a transported
+    tracer mode w.r.t. the initial tracer amplitude is finite and matches FD."""
+    grid, sigma, cfg, ops = setup
+    s0 = _wet_state(grid, sigma, extra_one=False)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    c = m.integrate_carry(s0, 2, 2400.0)
+    c2 = sp.speedy_carry(c.prev, c.curr, grid)
+
+    @jax.jit
+    def run(cc):
+        def body(k, _):
+            return sp.speedy_leapfrog_step(k, grid, sigma, ops, cfg, 2400.0), None
+        return jax.lax.scan(body, cc, None, length=2)[0]
+    out = run(c2)
+    assert sorted(out.w_curr) == ["q_v"]
+
+    def loss(a):
+        st = s0._replace(tracers={"q_v": s0.tracers["q_v"] * (1 + a * np.asarray(
+            grid.lat2d)[..., None])})
+        cc = m.integrate_carry(st, 3, 2400.0)
+        return jnp.real(cc.w_curr["q_v"][5, 6])
+    g = float(jax.grad(loss)(0.1))
+    fd = float((loss(0.1 + 1e-4) - loss(0.1 - 1e-4)) / 2e-4)
+    assert g != 0.0
+    np.testing.assert_allclose(g, fd, rtol=1e-6)

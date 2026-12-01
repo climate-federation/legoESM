@@ -2,13 +2,15 @@
 
 The hydrostatic dynamical core of SPEEDY (Molteni 2003, Clim. Dyn. 20:175;
 Kucharski et al. 2013), re-implemented in pure JAX on legoESM's Gaussian-grid
-spectral transforms. It is dry, fp64 and differentiable end to end.
+spectral transforms. It is fp64 and differentiable end to end, and it carries
+moisture (flux-form tracer transport, density-temperature buoyancy).
 
 - Code: `packages/atmosphere/legoesm/atmosphere/dynamics/gcm/speedy_pe.py`
 - Driver row: `(hydrostatic, speedy, gaussian)` -> `speedy_primitive_equations`
 - Matrix lane: `--grid speedy`
 - Validation: `scripts/validate/speedy_dycore_validation.py`,
-  `scripts/validate/speedy_mass_attribution.py`
+  `scripts/validate/speedy_mass_attribution.py`,
+  `scripts/validate/speedy_mass_budget_terms.py`
 
 ## References and licences
 
@@ -39,7 +41,7 @@ conservation, never fixers).
 | 6 | constants | SPEEDY's | SPEEDY's | `constants.*_speedy` (R = 2/7 * 1004, g 9.81, a 6.371e6) |
 | 7 | grid | add `n_lat` override | same | `create_gaussian_grid(..., n_lat=48)`: T30 on 96 x 48; default `None` is bit-identical |
 | 8 | global-mean ln p_s tendency zeroed | keep, measure | keep | **superseded (user, 2026-12-01)**: kept by default, so mass is conserved; SPEEDY's zeroing is behind `speedy_mean_lnps_invariant` |
-| 9 | tracers | refuse | refuse | dry only; tracers raise on every entry point |
+| 9 | tracers | refuse | refuse | **superseded (user, 2026-12-01)**: flux-form tracer transport, see below |
 | 10 | geopotential lapse-rate correction on m = 0 modes | keep, not in SI matrices | same | kept |
 
 ## SPEEDY routine -> legoESM mapping
@@ -60,7 +62,8 @@ conservation, never fixers).
 
 Gaps (not implemented):
 
-- spectral tracer (humidity) transport with its `dmpd`/`qcorh` diffusion;
+- SPEEDY's humidity orographic diffusion correction (`qcorh`, built from
+  SST and land temperature, which the dycore does not have);
 - the ModelDriver time loop (two-level restart, SPEEDY levels in
   `GridConfig`, physics `forcing_data`/`phys_state`). The factory builds the
   model; `ModelDriver` refuses `speedy` with a clear error;
@@ -114,11 +117,9 @@ geopotential and pressure gradient use dry T. There was therefore nothing to
 reuse there, and the shared `thermo.virtual_temperature` is used instead.
 `spectral_pe` itself does not satisfy the rule (not changed here).
 
-**Reachability:** the state's water species are read when present, but
-`step()` / `speedy_startup` / `speedy_leapfrog_step` still refuse tracers,
-because SPEEDY's humidity transport is not implemented yet. So the moist
-path is exercised at the tendency level (`speedy_step_tendency`) only, until
-the transport lands (open item 3).
+**Reachability:** the moist path runs in integrations, through the tracer
+transport below (`test_moisture_feeds_back_in_integration`, including a
+gradient with respect to q_v).
 
 Tests:
 - A moist anomaly at equal T moves the divergence tendency exactly as the
@@ -129,6 +130,51 @@ Tests:
 - Each of the first two tests fails when the moist path is reverted.
 - `speedy_total_energy` is a dry diagnostic: c_p T + K + phis. The moist
   energy budget is not evaluated (open, with the transport).
+
+## legoESM departure: tracer (humidity) transport (user decision 2026-12-01)
+
+SPEEDY carries humidity as a spectral mixing ratio in advective form. In that
+form, -div(v q) + q D and a centred sigma-dot vertical difference (with no
+flux across the two top interfaces). Combined with the ln p_s continuity
+equation it does not conserve tracer mass. The user requires conservation
+without fixers, so the transport is flux form in the tracer mass:
+
+- Prognostic: `W_k = analysis(p_s q_k)` per level. It is carried in
+  `SpeedyCarry.w_prev` / `w_curr`; the states' grid `q = synthesis(W)/p_s`
+  is its diagnostic copy.
+- Horizontal flux: `-div(p_s q v)`, the spectral divergence. Its n = 0 part
+  is exactly zero, because the Legendre derivative of P_00 is 0.
+- Vertical flux: `F_{k+1/2} = p_s sigma-dot (q_k + q_{k+1})/2` with SPEEDY's
+  own sigma-dot and centred interface value. The flux is zero only at the
+  top and at the surface. SPEEDY's zero flux across the two top interfaces
+  is dropped: in flux form it would break q = 1.
+- Diffusion and filter: SPEEDY's coefficients applied to `W` (dmpd for q_v,
+  dmp for other tracers). They have no n = 0 part, so the integral is
+  unchanged. Then leapfrog + RAW on `W`, which is linear and conserving.
+- Physics grid dq/dt enter as `analysis(p_s(n-1) dq/dt)`.
+
+Measured (Held-Suarez T30L8 + moist tracer `q_v = 0.015 cos^2(lat) sigma^3`
+and a `q = 1` tracer):
+- Tracer mass relative change: q_v -4.2e-15 at 5 d and -3.9e-15 at 20 d;
+  the q = 1 tracer within 4.4e-16. This is round-off and does not
+  accumulate.
+- Carrying `W` instead of re-deriving it from grid q every step matters. The
+  first version re-derived it, and the round trip leaked a biased 6e-15 per
+  step: 4.6e-12 in 20 d.
+- Consistency (q = 1 stays 1): max |q - 1| is 5.0e-4 at 5 d, 1.4e-3 at
+  10 d and 2.5e-3 at 20 d. The tracer's flux-form p_s and the dycore's
+  ln p_s continuity are discretised differently (SI time levels, exp map).
+  This is the price of exact tracer mass. It is not corrected (no fixer).
+  The diffusion of `W` (which damps p_s modes inside the tracer while p_s
+  itself is not diffused) is not the main term: q = 1 is 1.22e-3 off at
+  10 d with tracer diffusion and 1.38e-3 off without it (separate 10-day
+  run).
+- Positivity: spectral transport undershoots. min q_v is -1.4e-3 at 10 d and
+  -2.2e-3 at 20 d, from an initial 5e-10. No clipping or borrowing is
+  applied (no fixers); open item.
+- A run carrying q_v = 0 evolves the dynamics bit for bit as a dry run.
+- Restart: `model.carry` (both levels and both tracer masses) +
+  `set_carry` continue bit for bit (`test_moist_restart_is_bitwise`).
 
 ## Results (fp64, CPU, T30L8, dt 2400 s)
 
@@ -253,7 +299,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
 Measured with the #2750 harness (`integrate` from the branch), legoESM
 default:
 - solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
-- variant: `T30L8 cfg=ab7007eb55` (the digest moves with any code change)
+- variant: `T30L8 cfg=a346b483d4` (the digest moves with any code change)
 - mass_rel_max 1.181e-9, energy_rel_max 6.786e-10
 - liveness true, fixer scan clean
 - mass0 5.267026605959354e18, energy0 1.3279854979770653e24
@@ -286,6 +332,7 @@ returning zero), so the oracle is dycore-only. Compare vor/div/T/ps after 1,
 
 1. The gate budget class for SPEEDY: mass 1.2e-9 on the deck, above target (structural limits are listed above).
 2. The ModelDriver run loop for `speedy`.
-3. Spectral humidity transport.
+3. Tracer positivity (no-fixer option to be decided) and the q = 1
+   consistency error of the flux-form transport.
 4. The Fortran oracle above (would also settle the speedy.f90 all-level
    del2, which the default does not follow).
