@@ -645,7 +645,8 @@ def conservation_accumulator():
       boundary by :func:`core.precision.finalize_to_storage`, which re-casts
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
-    if jax.config.read("jax_enable_x64"):
+    from legoesm.runtime.backend import supports_float64
+    if jax.config.read("jax_enable_x64") and supports_float64():
         return jnp.float64
     return _accumulation_dtype()
 

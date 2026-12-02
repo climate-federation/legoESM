@@ -7691,36 +7691,45 @@ def main():
         print(f"  Physics: {args.physics}")
         print(f"  Precision: {args.precision}")
 
-    for grid_type in grids:
-        try:
-            run_omip_single(grid_type, args)
-        except SystemExit:
-            # A refused configuration (SystemExit) can be raised INSIDE the
-            # host-side build context, and SystemExit is not an Exception, so
-            # the handler below would not run: the CPU would stay the default
-            # device for the next grid and for anything else in this process.
-            _exit_build_ctx()
-            raise
-        except Exception:
-            _exit_build_ctx()      # never leave the CPU as default for the next grid
-            print(f"\n  !! ERROR running {grid_type}:")
-            traceback.print_exc()
-            ALL_RESULTS.append({
-                "grid_type": grid_type,
-                "resolution": args.resolution or GRID_DEFAULTS[grid_type]["resolution"],
-                "status": "ERROR",
-                "wall_time_s": 0.0,
-                "final_SST": None,
-                "final_SSS": None,
-                "final_SSH": None,
-            })
-        finally:
-            if getattr(args, "enable_mpas_spmd", False):
-                # The MPAS SPMD layout arms a process-global "spmd" halo backend
-                # + device mesh; a following grid / serial run in this process
-                # must not inherit it (psum outside shard_map).
-                from legoesm.parallel.voronoi_spmd_ocean import disarm_mpas_ocean_spmd
-                disarm_mpas_ocean_spmd()
+    import contextlib
+    from legoesm.core.numerics_mode import current_numerics, numerics_scope
+
+    _num_ctx = (
+        numerics_scope("nemo_fast")
+        if current_numerics() is None and os.environ.get("LEGOESM_NEMO_EXACT", "0") != "1"
+        else contextlib.nullcontext()
+    )
+    with _num_ctx:
+        for grid_type in grids:
+            try:
+                run_omip_single(grid_type, args)
+            except SystemExit:
+                # A refused configuration (SystemExit) can be raised INSIDE the
+                # host-side build context, and SystemExit is not an Exception, so
+                # the handler below would not run: the CPU would stay the default
+                # device for the next grid and for anything else in this process.
+                _exit_build_ctx()
+                raise
+            except Exception:
+                _exit_build_ctx()      # never leave the CPU as default for the next grid
+                print(f"\n  !! ERROR running {grid_type}:")
+                traceback.print_exc()
+                ALL_RESULTS.append({
+                    "grid_type": grid_type,
+                    "resolution": args.resolution or GRID_DEFAULTS[grid_type]["resolution"],
+                    "status": "ERROR",
+                    "wall_time_s": 0.0,
+                    "final_SST": None,
+                    "final_SSS": None,
+                    "final_SSH": None,
+                })
+            finally:
+                if getattr(args, "enable_mpas_spmd", False):
+                    # The MPAS SPMD layout arms a process-global "spmd" halo backend
+                    # + device mesh; a following grid / serial run in this process
+                    # must not inherit it (psum outside shard_map).
+                    from legoesm.parallel.voronoi_spmd_ocean import disarm_mpas_ocean_spmd
+                    disarm_mpas_ocean_spmd()
 
     if _root:
         print_summary()
