@@ -264,7 +264,7 @@ _FV3H = _FV3 + "|hydrostatic=True"
 CASE_FAMILIES: dict[str, dict[str, frozenset]] = {
     "spectral": {
         "sw": frozenset({_G + "spectral_sw.SpectralShallowWaterModel|"}),
-        "cosine_bell": frozenset({_G + "spectral_sw.SpectralShallowWaterModel|"}),
+        "cosine_bell": frozenset(),    # frozen-wind spectral transport fns
         "pe": frozenset({_SPE + "|"}),
         "transport": frozenset({_G + "tracer_transport_spectral."
                                      "SpectralTracerTransportModel|"}),
@@ -280,8 +280,7 @@ CASE_FAMILIES: dict[str, dict[str, frozenset]] = {
     },
     "icosahedral": {
         "sw": frozenset({_G + "shallow_water_mpas.MPASShallowWaterModel|"}),
-        "cosine_bell": frozenset({_G + "shallow_water_mpas."
-                                       "MPASShallowWaterModel|"}),
+        "cosine_bell": frozenset(),    # frozen-wind thickness_flux fns
         "pe": frozenset({_G + "primitive_eq_mpas.MPASPrimitiveEquationModel|"}),
         "transport": frozenset({_G + "tracer_transport_mpas."
                                      "TracerTransportMPASModel|"}),

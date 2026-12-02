@@ -579,6 +579,9 @@
        "min": 0.000433198298228948,
        "x0": 38.59343022203
       }
+     },
+     "identity": {
+      "legoesm.core.fv3_duo_stepper.advance_duo_outer_step|": 24
      }
     },
     "shallow_water/williamson5/none": {
@@ -1155,6 +1158,9 @@
        "min": 0.16310611644488202,
        "x0": 19.99112608528
       }
+     },
+     "identity": {
+      "legoesm.core.fv3_duo_stepper.advance_duo_outer_step|": 72
      }
     },
     "shallow_water/cosine_bell/none": {
@@ -1405,7 +1411,8 @@
        "min": 0.026521321348031226,
        "x0": 974.290092355
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/cosine_bell_a0/none": {
      "resolution": "C36",
@@ -1655,7 +1662,8 @@
        "min": 0.015496203495723154,
        "x0": 974.290092355
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/williamson6/none": {
      "resolution": "C36",
@@ -2286,6 +2294,9 @@
        "min": 0.00663926368392255,
        "x0": 99.64694941053
       }
+     },
+     "identity": {
+      "legoesm.core.fv3_duo_stepper.advance_duo_outer_step|": 72
      }
     },
     "shallow_water/colliding_modons/none": {
@@ -2862,6 +2873,9 @@
        "min": 0.33792583940893256,
        "x0": 30.64459816985
       }
+     },
+     "identity": {
+      "legoesm.core.fv3_duo_stepper.advance_duo_outer_step|": 72
      }
     },
     "hydrostatic/held_suarez/sigma": {
@@ -3433,6 +3447,9 @@
        "min": 0.050000916556545094,
        "x0": 299.9998979786
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 1350
      }
     },
     "hydrostatic/baroclinic/sigma": {
@@ -3891,6 +3908,9 @@
        "min": 1.1728159935895737e-07,
        "x0": 1.277357238899e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/held_suarez/hybrid": {
@@ -4462,6 +4482,9 @@
        "min": 0.05924668148977926,
        "x0": 299.9998724733
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 1350
      }
     },
     "hydrostatic/baroclinic/hybrid": {
@@ -4940,6 +4963,9 @@
        "min": 1.4480677132313187e-07,
        "x0": 1.294165999716e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/baroclinic_steady/sigma": {
@@ -5398,6 +5424,9 @@
        "min": 1.1700094801568012e-07,
        "x0": 1.277357172049e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/dcmip_transport_11/sigma": {
@@ -5815,7 +5844,8 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {}
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "C36",
@@ -6067,7 +6097,8 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {}
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "C36",
@@ -6541,7 +6572,8 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {}
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "C36",
@@ -7026,6 +7058,9 @@
        "min": 1.95857374944957e-07,
        "x0": 1.294630851072e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/rotated_steady/hybrid": {
@@ -7504,6 +7539,9 @@
        "min": 1.9467596724527536e-07,
        "x0": 1.294630783569e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/rest_state_topo/hybrid": {
@@ -7978,6 +8016,9 @@
        "min": 9.657646325653292e-07,
        "x0": 1.271623497724e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 45
      }
     },
     "hydrostatic/held_suarez_topo/hybrid": {
@@ -8435,6 +8476,9 @@
        "min": 0.005566012399335942,
        "x0": 299.9997585613
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/gravity_wave_3_1/hybrid": {
@@ -8933,6 +8977,9 @@
        "min": 3.4506052633504854e-07,
        "x0": 5.688651266162e+19
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 240
      }
     },
     "hydrostatic/inertio_gravity_3_2/hybrid": {
@@ -9385,6 +9432,9 @@
        "min": 1.970700313062737e-08,
        "x0": 1.558075568366e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 22
      }
     },
     "hydrostatic/mountain_rossby_5_0/hybrid": {
@@ -9843,6 +9893,9 @@
        "min": 5.186003781520171e-08,
        "x0": 1.499777155636e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "hydrostatic/rossby_haurwitz_6_0/hybrid": {
@@ -10321,6 +10374,9 @@
        "min": 6.845147314352295e-07,
        "x0": 1.272366334884e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
      }
     },
     "nonhydrostatic/dcmip_tc1/height": {
@@ -10808,6 +10864,9 @@
        "min": 1.3154964924437198e-06,
        "x0": 38.60154724121
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel|": 4887
      }
     },
     "shallow_water/williamson5/none": {
@@ -11269,6 +11328,9 @@
        "min": 0.1580883037763767,
        "x0": 19.99523925781
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel|": 4887
      }
     },
     "shallow_water/cosine_bell/none": {
@@ -11514,7 +11576,8 @@
        "min": 0.014293352641539768,
        "x0": 989.4663696289
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/cosine_bell_a0/none": {
      "resolution": "72x144",
@@ -11759,7 +11822,8 @@
        "min": 0.011407516073369242,
        "x0": 989.4663696289
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/williamson6/none": {
      "resolution": "72x144",
@@ -12274,6 +12338,9 @@
        "min": 0.003615253328510852,
        "x0": 99.64663696289
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel|": 4887
      }
     },
     "shallow_water/colliding_modons/none": {
@@ -12735,6 +12802,9 @@
        "min": 0.2936244544576727,
        "x0": 34.27196121216
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel|": 8922
      }
     },
     "hydrostatic/held_suarez/sigma": {
@@ -13676,6 +13746,9 @@
        "min": 0.050232761949517014,
        "x0": 299.999697738
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 12960
      }
     },
     "hydrostatic/baroclinic/sigma": {
@@ -14130,6 +14203,9 @@
        "min": 1.1682752627834421e-10,
        "x0": 1.29250399357e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/held_suarez/hybrid": {
@@ -15071,6 +15147,9 @@
        "min": 0.059478266705416054,
        "x0": 299.9996221725
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 12960
      }
     },
     "hydrostatic/baroclinic/hybrid": {
@@ -15544,6 +15623,9 @@
        "min": 0.0,
        "x0": 1.29879292868e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/baroclinic_steady/sigma": {
@@ -15998,6 +16080,9 @@
        "min": 1.3926461810943603e-10,
        "x0": 1.292503929232e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/dcmip_transport_11/sigma": {
@@ -16410,7 +16495,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon.TracerTransportLatLonModel|": 48
+     }
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "72x144",
@@ -16660,7 +16748,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon.TracerTransportLatLonModel|": 144
+     }
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "72x144",
@@ -17072,7 +17163,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon.TracerTransportLatLonModel|": 721
+     }
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "72x144",
@@ -17547,6 +17641,9 @@
        "min": 0.04152820049373629,
        "x0": 279.9996221725
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 8640
      }
     },
     "hydrostatic/rotated_baroclinic/hybrid": {
@@ -18020,6 +18117,9 @@
        "min": 0.0,
        "x0": 1.298800120208e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 17096
      }
     },
     "hydrostatic/rotated_steady/hybrid": {
@@ -18493,6 +18593,9 @@
        "min": 0.0,
        "x0": 1.298800055002e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 17096
      }
     },
     "hydrostatic/rest_state_topo/hybrid": {
@@ -18962,6 +19065,9 @@
        "min": 0.0,
        "x0": 1.27540360007e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 432
      }
     },
     "hydrostatic/held_suarez_topo/hybrid": {
@@ -19455,6 +19561,9 @@
        "min": 0.005712335083257568,
        "x0": 299.9996221725
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/gravity_wave_3_1/hybrid": {
@@ -19990,6 +20099,9 @@
        "min": 2.4198884161986667e-10,
        "x0": 6.582949589479e+19
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 2250
      }
     },
     "hydrostatic/inertio_gravity_3_2/hybrid": {
@@ -20437,6 +20549,9 @@
        "min": 6.392279608410634e-11,
        "x0": 1.564387012368e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 216
      }
     },
     "hydrostatic/mountain_rossby_5_0/hybrid": {
@@ -20890,6 +21005,9 @@
        "min": 6.508029802080388e-11,
        "x0": 1.505830218759e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/rossby_haurwitz_6_0/hybrid": {
@@ -21363,6 +21481,9 @@
        "min": 0.0,
        "x0": 1.276028327557e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel|": 864
      }
     }
    },
@@ -21830,6 +21951,9 @@
        "min": 0.0002217387557782541,
        "x0": 39.35920698377
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel|": 288
      }
     },
     "shallow_water/williamson5/none": {
@@ -22292,6 +22416,9 @@
        "min": 0.14058624994511923,
        "x0": 20.38770068587
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel|": 288
      }
     },
     "shallow_water/cosine_bell/none": {
@@ -22541,7 +22668,8 @@
        "min": 0.0079758605957,
        "x0": 1000.0
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/cosine_bell_a0/none": {
      "resolution": "ico5",
@@ -22790,7 +22918,8 @@
        "min": 0.006287200927750007,
        "x0": 1000.0
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/williamson6/none": {
      "resolution": "ico5",
@@ -23306,6 +23435,9 @@
        "min": 0.003671734182122621,
        "x0": 99.92698395936
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel|": 288
      }
     },
     "shallow_water/colliding_modons/none": {
@@ -23768,6 +23900,9 @@
        "min": 0.29604445701341386,
        "x0": 36.14328771393
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel|": 288
      }
     },
     "hydrostatic/held_suarez/sigma": {
@@ -24332,6 +24467,9 @@
        "min": 0.05023892480224859,
        "x0": 299.9996614015
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 12960
      }
     },
     "hydrostatic/baroclinic/sigma": {
@@ -24785,6 +24923,9 @@
        "min": 2.556105904332032e-08,
        "x0": 1.292512952685e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/held_suarez/hybrid": {
@@ -25349,6 +25490,9 @@
        "min": 0.059486404459692215,
        "x0": 299.9995767519
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 12960
      }
     },
     "hydrostatic/baroclinic/hybrid": {
@@ -25822,6 +25966,9 @@
        "min": 5.797381495350863e-08,
        "x0": 1.29880188274e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/baroclinic_steady/sigma": {
@@ -26275,6 +26422,9 @@
        "min": 1.0108990132663787e-08,
        "x0": 1.292512883866e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/dcmip_transport_11/sigma": {
@@ -26682,7 +26832,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel|": 48
+     }
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "ico5",
@@ -26930,7 +27083,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel|": 144
+     }
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "ico5",
@@ -27337,7 +27493,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel|": 145
+     }
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "ico5",
@@ -27812,6 +27971,9 @@
        "min": 0.041549013032645854,
        "x0": 279.9995767519
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 12960
      }
     },
     "hydrostatic/rotated_baroclinic/hybrid": {
@@ -28285,6 +28447,9 @@
        "min": 5.778016022299036e-08,
        "x0": 1.298802213845e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/rotated_steady/hybrid": {
@@ -28758,6 +28923,9 @@
        "min": 3.4874826837203094e-08,
        "x0": 1.298802146144e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/rest_state_topo/hybrid": {
@@ -29227,6 +29395,9 @@
        "min": 4.216699292932607e-09,
        "x0": 1.275405137042e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 432
      }
     },
     "hydrostatic/held_suarez_topo/hybrid": {
@@ -29679,6 +29850,9 @@
        "min": 0.005709542076842823,
        "x0": 299.9995767519
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/gravity_wave_3_1/hybrid": {
@@ -30214,6 +30388,9 @@
        "min": 4.724324956932518e-10,
        "x0": 6.58295068428e+19
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 2250
      }
     },
     "hydrostatic/inertio_gravity_3_2/hybrid": {
@@ -30661,6 +30838,9 @@
        "min": 1.3976719761924874e-09,
        "x0": 1.56438704751e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 216
      }
     },
     "hydrostatic/mountain_rossby_5_0/hybrid": {
@@ -31114,6 +31294,9 @@
        "min": 5.949174005271727e-09,
        "x0": 1.505839290431e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "hydrostatic/rossby_haurwitz_6_0/hybrid": {
@@ -31587,6 +31770,9 @@
        "min": 4.628005658274203e-09,
        "x0": 1.27603561324e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
      }
     },
     "nonhydrostatic/dcmip_tc1/height": {
@@ -32051,6 +32237,9 @@
        "min": 1.6800449996185e-05,
        "x0": 0.0
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel|": 334
      }
     },
     "nonhydrostatic/dcmip_tc2/height": {
@@ -32520,6 +32709,9 @@
        "min": 0.001201593245741,
        "x0": 0.0
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel|": 50
      }
     },
     "nonhydrostatic/dcmip_tc3/height": {
@@ -32985,6 +33177,9 @@
        "min": 0.6020400482689958,
        "x0": -0.1023462655434
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel|": 480
      }
     }
    },
@@ -33451,6 +33646,9 @@
        "min": 2.37152354537001e-07,
        "x0": 38.57073238739
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel|": 144
      }
     },
     "shallow_water/williamson5/none": {
@@ -33912,6 +34110,9 @@
        "min": 0.1435612756680294,
        "x0": 19.97927782585
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel|": 144
      }
     },
     "shallow_water/cosine_bell/none": {
@@ -34161,7 +34362,8 @@
        "min": 0.04593436952266881,
        "x0": 978.6255301679
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/cosine_bell_a0/none": {
      "resolution": "T21",
@@ -34410,7 +34612,8 @@
        "min": 0.06419805307196629,
        "x0": 978.6255301679
       }
-     }
+     },
+     "identity": {}
     },
     "shallow_water/williamson6/none": {
      "resolution": "T21",
@@ -34925,6 +35128,9 @@
        "min": 0.007642760304665319,
        "x0": 98.45373426021
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel|": 144
      }
     },
     "shallow_water/colliding_modons/none": {
@@ -35386,6 +35592,9 @@
        "min": 0.27492978586779876,
        "x0": 36.31068866156
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel|": 535
      }
     },
     "hydrostatic/held_suarez/sigma": {
@@ -35950,6 +36159,9 @@
        "min": 0.05023942570136123,
        "x0": 300.0010982807
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 4320
      }
     },
     "hydrostatic/baroclinic/sigma": {
@@ -36403,6 +36615,9 @@
        "min": 3.798800940830425e-10,
        "x0": 1.292513079358e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/held_suarez/hybrid": {
@@ -36967,6 +37182,9 @@
        "min": 0.059490689502177944,
        "x0": 300.0013728509
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 4320
      }
     },
     "hydrostatic/baroclinic/hybrid": {
@@ -37440,6 +37658,9 @@
        "min": 1.2746361294777562e-09,
        "x0": 1.298802017137e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/baroclinic_steady/sigma": {
@@ -37893,6 +38114,9 @@
        "min": 3.651800715933825e-10,
        "x0": 1.292513012381e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/dcmip_transport_11/sigma": {
@@ -38305,7 +38529,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral.SpectralTracerTransportModel|": 48
+     }
     },
     "hydrostatic/dcmip_transport_12/sigma": {
      "resolution": "T21",
@@ -38555,7 +38782,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral.SpectralTracerTransportModel|": 144
+     }
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "T21",
@@ -38967,7 +39197,10 @@
        }
       }
      },
-     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it"
+     "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral.SpectralTracerTransportModel|": 49
+     }
     },
     "hydrostatic/amip/hybrid": {
      "resolution": "T21",
@@ -39442,6 +39675,9 @@
        "min": 0.04159418729279483,
        "x0": 280.0013728509
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 4320
      }
     },
     "hydrostatic/rotated_baroclinic/hybrid": {
@@ -39915,6 +40151,9 @@
        "min": 1.273481295104891e-09,
        "x0": 1.298802031352e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/rotated_steady/hybrid": {
@@ -40388,6 +40627,9 @@
        "min": 1.2530777746328136e-09,
        "x0": 1.298801965262e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/rest_state_topo/hybrid": {
@@ -40857,6 +41099,9 @@
        "min": 3.2044063266492536e-09,
        "x0": 1.274963153757e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 144
      }
     },
     "hydrostatic/held_suarez_topo/hybrid": {
@@ -41309,6 +41554,9 @@
        "min": 0.005726276110922249,
        "x0": 300.0013728509
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/gravity_wave_3_1/hybrid": {
@@ -41904,6 +42152,9 @@
        "min": 0.0,
        "x0": 6.582950694446e+19
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 750
      }
     },
     "hydrostatic/inertio_gravity_3_2/hybrid": {
@@ -42351,6 +42602,9 @@
        "min": 3.8928988589970487e-10,
        "x0": 1.564387049231e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 72
      }
     },
     "hydrostatic/mountain_rossby_5_0/hybrid": {
@@ -42804,6 +43058,9 @@
        "min": 2.3268425950537594e-08,
        "x0": 1.505838858269e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "hydrostatic/rossby_haurwitz_6_0/hybrid": {
@@ -43277,6 +43534,9 @@
        "min": 1.13358976463208e-08,
        "x0": 1.276034806101e+24
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel|": 288
      }
     },
     "nonhydrostatic/dcmip_tc1/height": {
@@ -43852,6 +44112,9 @@
        "min": 2.020148247255e-05,
        "x0": 0.0
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel|": 300
      }
     },
     "nonhydrostatic/dcmip_tc2/height": {
@@ -44432,6 +44695,9 @@
        "min": 0.0011686887224135,
        "x0": 0.0
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel|": 50
      }
     },
     "nonhydrostatic/dcmip_tc3/height": {
@@ -45008,6 +45274,9 @@
        "min": 0.5178908656588147,
        "x0": -0.1025500285195
       }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel|": 80
      }
     }
    },
