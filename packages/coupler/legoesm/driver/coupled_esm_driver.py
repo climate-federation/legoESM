@@ -206,6 +206,49 @@ def _restore_pytree_from_npz(state, data, prefix: str, ckpt_name: str,
     )
 
 
+def check_soil_layer_checkpoint(sfc_state, checkpoint_keys) -> bool:
+    """Refuse a two-layer slab checkpoint for a single-layer run.
+
+    Its ``T_soil`` is the TOP layer only; restored as the whole slab it would
+    create or destroy heat (RULE 0).  Returns whether the checkpoint carries
+    the lower layer.  Call BEFORE restoring, so a refusal mutates nothing.
+    """
+    from legoesm.land.state import LandState
+
+    has_low = any(k.startswith("sfc_") and "T_soil_low" in k for k in checkpoint_keys)
+    land = sfc_state.land
+    if isinstance(land, LandState) and land.T_soil_low is None and has_low:
+        raise ValueError(
+            "Coupled checkpoint carries a two-layer slab soil (land.T_soil_low) "
+            "but this run is single-layer (LandConfig.two_layer_soil=False): "
+            "restoring its top-layer T_soil as the whole slab would change the "
+            "stored heat.  Restart with two_layer_soil=True.")
+    return has_low
+
+
+def seed_lower_soil_layer(sfc_state, checkpoint_keys):
+    """Two-layer slab soil restarted from a checkpoint without the lower layer.
+
+    A single-layer checkpoint restored into a ``LandConfig.two_layer_soil`` run
+    leaves ``land.T_soil_low`` at its fresh-init value (``_restore_pytree_from_npz``
+    warns and keeps absent leaves); seed it from the RESTORED ``T_soil`` instead,
+    so switching the two-layer soil on at a restart starts with no inter-layer
+    gradient.  No-op when the checkpoint carries the lower layer or the run is
+    single-layer / multilayer.  A two-layer checkpoint restored into a
+    single-layer run is refused (its T_soil is the top layer, not the slab).
+    KNOWN LIMITATION: ``d_top`` is not stored, so a restart with a different
+    ``d_top`` reweights the stored heat.
+    """
+    land = sfc_state.land
+    has_low = check_soil_layer_checkpoint(sfc_state, checkpoint_keys)
+    if getattr(land, "T_soil_low", None) is None or has_low:
+        return sfc_state
+    logger.warning("Coupled checkpoint has no lower soil layer: seeding "
+                   "land.T_soil_low from the restored T_soil.")
+    return sfc_state._replace(land=land._replace(
+        T_soil_low=land.T_soil_low.replace(data=jnp.copy(land.T_soil.data))))
+
+
 class CoupledESMDriver:
     """Coupled atmosphere + ocean + land + carbon driver.
 
@@ -3594,8 +3637,11 @@ class CoupledESMDriver:
         # flattened pytree leaves — atomic + drift-warned via the same helper
         # used to save it (and to save/restore the dynamic ocean above).
         if self._sfc_state is not None:
+            # Refuse a layer-incompatible checkpoint BEFORE restoring anything.
+            check_soil_layer_checkpoint(self._sfc_state, data.files)
             self._sfc_state, _ = _restore_pytree_from_npz(
                 self._sfc_state, data, "sfc_", coupled_path.name)
+            self._sfc_state = seed_lower_soil_layer(self._sfc_state, data.files)
 
         # Coupling-lag surface response (ckpt v3): restore the one-sub-step lag
         # buffer so the first coupled sub-step after --resume delivers the SAME
