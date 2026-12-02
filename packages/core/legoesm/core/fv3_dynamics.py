@@ -315,7 +315,7 @@ def _hs_face_jax(ctx, t: int, n: int, ng: int):
     return jnp.asarray(hs6[t], dtype=jnp.float64)
 
 
-def pt_to_theta_v(pt, pkz, *, n: int, ng: int, dp1=None):
+def pt_to_theta_v(pt, pkz, *, n: int, ng: int, dp1=None, q_con=None):
     """fv_dynamics.F90:396-408, COMPUTE WINDOW ONLY -- functional (C4):
     returns the converted pt instead of mutating it.
 
@@ -340,7 +340,12 @@ def pt_to_theta_v(pt, pkz, *, n: int, ng: int, dp1=None):
                     {"pt": pt, "pkz": pkz, "dp1": dp1})
     ia = ng
     win = pt[:, ia:ia + n, ia:ia + n, :]
-    if dp1 is None:  # static None-ness: stays a Python if
+    if q_con is not None:
+        # -DUSE_COND (:402-403): pt*(1.+dp1)*(1.-q_con)/pkz, left to right
+        if dp1 is None:
+            raise ValueError("pt_to_theta_v: q_con (USE_COND) needs dp1")
+        new = win * (1.0 + dp1) * (1.0 - q_con) / pkz
+    elif dp1 is None:  # static None-ness: stays a Python if
         new = win / pkz
     else:
         # ASSOCIATION IS THE ORACLE'S. Fortran evaluates `pt*(1.+dp1)/pkz`
@@ -441,8 +446,26 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      dp2_seam_blend: bool = True,
                      hydrostatic_logp: bool = False,
                      beta: float = 0.0,
-                     omega_diag: bool = False) -> dict:
+                     omega_diag: bool = False,
+                     use_cond: bool = False,
+                     cond_nwat: int = 3) -> dict:
     """One ``fv_dynamics`` call: ``bdt`` of model time (:451-674), functional.
+
+    ``use_cond`` (static, default False = the certified program, byte-
+    identical) is the opt-in ``-DUSE_COND`` condensate-loading lane, with
+    ``-DMOIST_CAPPA`` on the NH arm (in this tree NH ``q_con`` is
+    diagnosed ONLY inside ``#ifdef MOIST_CAPPA``, fv_dynamics.F90:303-
+    305, so USE_COND alone is not a runnable NH configuration).  The
+    water species are ``q[0:cond_nwat]`` in ``FV3_WATER_SPECIES`` order
+    (``cond_nwat`` 3 = FV3 nwat case(4), the Kessler trio; 6 = case(6)).
+    Sites: entry ``q_con`` (moist_cp hydrostatic :286-289 / moist_cv NH
+    :303-315 with ``cappa`` and the moist-kappa ``pkz``), ``pt`` ->
+    ``T*(1+dp1)*(1-q_con)/pkz`` (:402-403), the ``q_con``/``cappa``
+    duo exchanges before dyn_core (:484-498), and everything
+    downstream (geopk / Riemann solvers / d_sw transport / remap) via
+    the ``state["q_con"]``/``state["cappa"]`` carry, which is stripped
+    again before return (fv_dynamics re-diagnoses both at every entry).
+    Oracle certification PENDING (docs/atmosphere/fv3_duo_use_cond.md).
 
     C4/D4 returns ``{"state", "press", "q", "omga", "nh", "stages",
     "omga_is_meaningless", "pt_units"}`` and the CALLER threads everything
@@ -562,6 +585,29 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 "zvir != 0 with non-hydrostatic dynamics needs state["
                 "'delz']: the moist NH pkz is recomputed here from "
                 "delp/pt/delz (fv_dynamics.F90:299-322).")
+    if use_cond is not True and use_cond is not False:
+        raise ValueError(f"use_cond={use_cond!r} is not a Python bool")
+    if use_cond:
+        if zvir == 0.0:
+            raise ValueError(
+                "use_cond=True needs the moist lane (zvir != 0): USE_COND "
+                "rides moist_phys (atmosphere.F90:156-161)")
+        if sphum_index != 0:
+            raise ValueError(
+                "use_cond=True: the water species are q[0:cond_nwat] in "
+                "FV3_WATER_SPECIES order, so sphum_index must be 0")
+        if cond_nwat not in (3, 5, 6) or len(q) < cond_nwat:
+            raise ValueError(
+                f"use_cond=True: cond_nwat={cond_nwat!r} must be 3, 5 or 6 "
+                f"and <= nq={len(q)}")
+        if int(kord_tm) >= 0:
+            raise ValueError("use_cond=True: only kord_tm < 0 is ported "
+                             "(fv_mapz.F90:463-470)")
+        if getattr(getattr(ctx, "tab", None), "window_comm", None) \
+                is not None:
+            raise NotImplementedError(
+                "use_cond=True on the sub-face WINDOW lane is not wired "
+                "(q_con/cappa window refresh); use the six-face step")
     if abs(consv_te) > _CONSV_MIN:
         # Fortran's DEAD BAND (fv_mapz.F90:630): 0 < |consv| <= consv_min
         # is ACCEPTED and leaves dtmp exactly 0, so it is fixer-OFF here
@@ -718,7 +764,41 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             state["pt"], state["delp"], state["u"], state["v"],
             press["pe"], press["peln"], _hs, _rsin2, _cosa_s,
             qc=qc, cp=cp_air, rg=_FV3_RDGAS, n=n, ng=ng, km=km)
-    if zvir != 0.0:
+    if use_cond:
+        # -DUSE_COND entry (fv_dynamics.F90:281-345, :396-408).  q_con /
+        # cappa are formed on the COMPUTE window (is:ie, js:je) exactly
+        # as moist_cp/moist_cv write them; their halos are filled by the
+        # per-n_map ext_scalar below (:484-498).
+        from legoesm.core.fv3_native_physics_coupling import (
+            fv3_q_con, moist_cv_fv3)
+        from legoesm.grids.fv3_native_gridstruct import (
+            FV3_C_ICE, FV3_C_LIQ, FV3_CV_AIR, FV3_CV_VAP)
+        _qw = [q[i][:, ia:ia + n, ia:ia + n, :] for i in range(cond_nwat)]
+        dp1_theta = zvir * _qw[0]                        # :291 / :307
+        state["q_con"] = jnp.zeros_like(state["delp"])
+        if hydrostatic:
+            qcon_w = fv3_q_con(_qw)                      # :286-289 moist_cp
+        else:
+            # :303-315 MOIST_CAPPA: moist_cv -> q_con, cvm; cappa; pkz
+            # = exp(cappa*log(rdg*delp*pt*(1+dp1)*(1-q_con)/delz)), pt
+            # still TEMPERATURE, Fortran's left-to-right association.
+            _cvm, qcon_w = moist_cv_fv3(_qw, cv_air=FV3_CV_AIR,
+                                        cv_vap=FV3_CV_VAP, c_liq=FV3_C_LIQ,
+                                        c_ice=FV3_C_ICE)
+            cap_w = _FV3_RDGAS / (_FV3_RDGAS + _cvm / (1.0 + dp1_theta))
+            _rdg = -_FV3_RDGAS / _FV3_GRAV
+            press = dict(press)
+            press["pkz"] = jnp.exp(cap_w * jnp.log(
+                _rdg * state["delp"][:, ia:ia + n, ia:ia + n, :]
+                * state["pt"][:, ia:ia + n, ia:ia + n, :]
+                * (1.0 + dp1_theta) * (1.0 - qcon_w) / state["delz"]))
+            state["cappa"] = jnp.zeros_like(state["delp"]).at[
+                :, ia:ia + n, ia:ia + n, :].set(cap_w)
+        state["q_con"] = state["q_con"].at[
+            :, ia:ia + n, ia:ia + n, :].set(qcon_w)
+        state["pt"] = pt_to_theta_v(state["pt"], press["pkz"], n=n, ng=ng,
+                                    dp1=dp1_theta, q_con=qcon_w)
+    elif zvir != 0.0:
         # dp1 = zvir*q(i,j,k,sphum) (fv_dynamics.F90:291), formed ONCE
         # from the step-initial q before the k_split loop, exactly as
         # :281-294 precedes :451. Sliced to the COMPUTE WINDOW because
@@ -765,6 +845,13 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         # two unrelated things (the moist zvir*q above and this delp
         # snapshot), and one of them is now live on this lane.
         dp1_delp = st["delp"]
+        if use_cond:
+            # :484-498 duogrid: ext_scalar(q_con), then (MOIST_CAPPA)
+            # ext_scalar(cappa), before dyn_core, every n_map.
+            from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_allk
+            st = dict(st)
+            for _nm in ("q_con",) + (() if hydrostatic else ("cappa",)):
+                st[_nm] = ext_scalar_sixface_allk(st[_nm], ctx.tab, "A")
         if omega_diag:
             # dyn_core.F90:452-456 pem = ptop + cumsum(delp), the bottom
             # interfaces of the compute window, at the interval start
@@ -932,7 +1019,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     rdgas=(None if hydrostatic else _FV3_RDGAS),
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
-                    do_adiabatic_init=False, defer_close=_defer)
+                    do_adiabatic_init=False, defer_close=_defer,
+                    use_cond=use_cond, cond_nwat=cond_nwat)
 
             _nh_ops = (() if hydrostatic
                        else (st["w"], st["delz"], g["ws"]))
@@ -958,6 +1046,12 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             if nq > 0:
                 qq = list(o.q)
             om = o.omga
+            if use_cond and not hydrostatic:
+                # :463-470 NH re-diagnosis from the remapped tracers
+                st["q_con"] = st["q_con"].at[
+                    :, ia:ia + n, ia:ia + n, :].set(o.q_con)
+                st["cappa"] = st["cappa"].at[
+                    :, ia:ia + n, ia:ia + n, :].set(o.cappa)
         else:
             fs = []
             for t in range(nb):
@@ -980,7 +1074,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
                     do_adiabatic_init=False,
-                    defer_close=(bool(last_step) and abs(consv_te) > _CONSV_MIN)))
+                    defer_close=(bool(last_step) and abs(consv_te) > _CONSV_MIN),
+                    use_cond=use_cond, cond_nwat=cond_nwat))
             # PYTREE STRUCTURE IS PART OF THE CARRY CONTRACT. The remap owns
             # delp/pt/u/v always and w/delz only on the NH arm, so rebuilding
             # from scratch DROPS a hydrostatic run's `w` -- which the state
@@ -1015,6 +1110,14 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 qq = list(jax.tree_util.tree_map(lambda *xs: jnp.stack(xs),
                                                  *[o.q for o in fs]))
             om = jnp.stack([o.omga for o in fs])
+            if use_cond and not hydrostatic:
+                # :463-470 NH re-diagnosis from the remapped tracers
+                st["q_con"] = st["q_con"].at[
+                    :, ia:ia + n, ia:ia + n, :].set(
+                        jnp.stack([o.q_con for o in fs]))
+                st["cappa"] = st["cappa"].at[
+                    :, ia:ia + n, ia:ia + n, :].set(
+                        jnp.stack([o.cappa for o in fs]))
 
         if last_step and abs(consv_te) > _CONSV_MIN:
             # THE REDUCTION, and the reason the remap was split. fv_mapz
@@ -1084,6 +1187,12 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         carry, _ = lax.scan(_mid, carry0, None, length=k_split - 1)
         carry, (stages, pre_remap) = _n_map(carry, True)
     state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
+    if use_cond:
+        # fv_dynamics re-diagnoses q_con/cappa at every entry (:281-345),
+        # so they are internal to the call: the returned bundle keeps the
+        # caller's pytree structure.
+        state = {k: v for k, v in state.items()
+                 if k not in ("q_con", "cappa")}
     extra = {"pre_remap": pre_remap} if omega_diag else {}
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
@@ -1112,7 +1221,9 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               dp2_seam_blend: bool = True,
                               hydrostatic_logp: bool = False,
                               beta: float = 0.0,
-                              omega_diag: bool = False):
+                              omega_diag: bool = False,
+                              use_cond: bool = False,
+                              cond_nwat: int = 3):
     """Static (C3/D5): ctx, km and every DECK constant.  Dynamic: only
     state, press, q, bdt, omga and nh.
 
@@ -1138,7 +1249,9 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             z_tracer=z_tracer, inline_q=inline_q, batched=batched,
             dp2_seam_blend=dp2_seam_blend,
             hydrostatic_logp=hydrostatic_logp, beta=beta,
-            omega_diag=omega_diag)
+            omega_diag=omega_diag,
+            **({"use_cond": True, "cond_nwat": cond_nwat} if use_cond
+               else {}))
 
     # THE RETURN CARRIES TWO NON-ARRAY LEAVES -- `pt_units` (a str) and
     # `omga_is_meaningless` (a bool) -- and jit refuses to return either

@@ -515,7 +515,8 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
                                             a2b_ord=a2b_ord,
                                             remap_follows=remap_follows,
                                             check_delpc=check_state,
-                                            batched=batched)
+                                            batched=batched,
+                                            q_con6=state.get("q_con"))
     else:
         if first_substep:
             # :535-557 -- duo-exchange gz, then save zh = gz (padded).
@@ -533,7 +534,8 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
             ctx, csw, nh["gz"], nh["ws3"], km, dt2=dt2, ptop=ptop,
             akap=akap, cp_air=cp_air, p_fac=p_fac, a_imp=a_imp,
             dp0=dp0, zs6=nh["zs"], remap_follows=remap_follows,
-            batched=batched)
+            batched=batched, q_con6=state.get("q_con"),
+            cappa6=state.get("cappa"))
         # C4: the C stage comes back with the REBUILT geopotential gz
         # and the refilled ws3 -- thread both into the carry (the
         # in-place twin of the spec's mutation).
@@ -589,7 +591,10 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
     # delp/pt, so without this their halos are stale into the pressure
     # chain and the NEXT sub-step.  Static `if` on `exchange` (C3).
     if exchange:
-        for _nm in ("delp", "pt"):
+        # USE_COND: q_con rides the same post-d_sw exchange
+        # (dyn_core.F90:1340-1345, ext_scalar(q_con) on the duogrid).
+        for _nm in ("delp", "pt") + (("q_con",) if "q_con" in dsw
+                                     else ()):
             dsw = {**dsw, _nm: _exchange_scalar_stack(dsw[_nm], tab, km)}
 
     if hydrostatic:
@@ -612,7 +617,8 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
             batched=batched,
             akap=akap, cp_air=cp_air, p_fac=p_fac, a_imp=a_imp,
             dp0=dp0, delz=state["delz"], remap_step=remap_step,
-            use_logp=use_logp, cfg=cfg, remap_follows=remap_follows)
+            use_logp=use_logp, cfg=cfg, remap_follows=remap_follows,
+            cappa6=state.get("cappa"))
         # C4 / rule: everything the spec mutates comes back.  nh
         # members, delz, pkc (the csw_press storage Riemann_Solver3
         # overwrites), the D winds and the Riemann-updated w.
@@ -643,6 +649,10 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
     # u/v from the pressure tail, w (NH) from the Riemann solver.
     state = {**state, "delp": dsw["delp"], "pt": dsw["pt"],
              "u": u_new, "v": v_new}
+    if "q_con" in state:
+        # USE_COND: the d_sw-advected, exchanged condensate (cappa is
+        # fixed inside dyn_core: only fv_dynamics/the remap write it)
+        state = {**state, "q_con": dsw["q_con"]}
     if not hydrostatic:
         state = {**state, "w": res["w"]}
 

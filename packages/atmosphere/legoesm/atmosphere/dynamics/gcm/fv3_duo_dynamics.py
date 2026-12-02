@@ -211,6 +211,22 @@ class FV3DuoConfig(NamedTuple):
     #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
     #: (dyn_core's n_con = npz arm); both checked at construction.
     d_con: float = 0.0
+    #: FV3 ``-DUSE_COND`` condensate loading (appended last; opt-in,
+    #: default False = the certified vapour-only program, byte-identical).
+    #: ``True`` (needs ``moist=True``) carries the total condensate
+    #: ``q_con`` of the water tracers through the step exactly where the
+    #: Fortran does: ``pt = T(1+zvir q_v)(1-q_con)/pkz`` (density
+    #: potential temperature), the condensate-free pressure in geopk /
+    #: the NH Riemann solvers, the d_sw ``q_con`` transport and the remap
+    #: re-diagnosis; on the NH arm it implies ``-DMOIST_CAPPA`` (per-cell
+    #: ``cappa``), which this tree requires for NH ``q_con`` to be formed
+    #: at all.  Water species = tracer slots ``0..cond_nwat-1`` in
+    #: ``FV3_WATER_SPECIES`` order (3 = Kessler ``[q_v, q_c, q_r]``, FV3
+    #: nwat case(4); 5 = + ``q_i, q_s``, case(5); 6 = + ``q_g``, case(6)).  USE_COND oracle
+    #: certification PENDING; the default is a recorded codex+author vote
+    #: (docs/atmosphere/fv3_duo_use_cond.md).
+    use_cond: bool = False
+    cond_nwat: int = 3
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -485,6 +501,22 @@ class FV3DuoDynamicsModel:
                 raise NotImplementedError(
                     f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
                     f"npz, dyn_core.F90:323-324), got {_vt}")
+        if config.use_cond is not True and config.use_cond is not False:
+            raise ValueError(f"FV3DuoConfig.use_cond must be a bool, got "
+                             f"{config.use_cond!r}")
+        if config.use_cond:
+            if not config.moist:
+                raise ValueError(
+                    "FV3DuoConfig.use_cond=True needs moist=True: USE_COND "
+                    "loads the condensate of the moist (zvir != 0) lane")
+            if config.cond_nwat not in (3, 5, 6):
+                raise ValueError(
+                    f"FV3DuoConfig.cond_nwat must be 3 (Kessler trio, FV3 "
+                    f"nwat case 4), 5 or 6, got {config.cond_nwat!r}")
+            if step_windows is not None:
+                raise NotImplementedError(
+                    "FV3DuoConfig.use_cond=True on the sub-face window "
+                    "lane is not wired yet; use the six-face step")
         if config.kord_tm >= 0:
             raise ValueError(
                 f"kord_tm={config.kord_tm} must be NEGATIVE: a positive "
@@ -615,6 +647,8 @@ class FV3DuoDynamicsModel:
             fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
+            **({"use_cond": True, "cond_nwat": config.cond_nwat}
+               if config.use_cond else {}),
         )
         #: the D-grid ``u``/``v`` the last step handed its remap
         #: (``omega_diag`` only; None otherwise)

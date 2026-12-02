@@ -475,6 +475,17 @@ def exchange_post_pgrad_3d(ctx, csw_outs: dict, km, *, nord: int) -> dict:
 # d_sw1 -> BARRIER 1 -> d_sw2, km-general (dyn_core.F90:744-950)
 # ---------------------------------------------------------------------
 
+def _dsw1_cond_kw(states, c, t: int, k: int) -> dict:
+    """d_sw1's ``-DUSE_COND`` keywords for face ``t``, level ``k``: the
+    persistent ``q_con`` plane plus dyn_core.F90:767-769's ``nord_t =
+    nord_v(k)`` / ``damp_t = damp_vt(k)`` (uniform-damping lane).  Empty
+    on the dry program, so the certified call is unchanged."""
+    if "q_con" not in states:
+        return {"nord_t": 0, "damp_t": 0.0}     # the certified call
+    return {"q_con": states["q_con"][t][:, :, k], "nord_t": c.nord_v,
+            "damp_t": c.damp_v}
+
+
 def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
                            cfg=None,
                            hydrostatic: bool = True,
@@ -527,6 +538,14 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
     * ``uc`` / ``vc`` / ``divg_d``, exchanged (stage S07);
     * ``w`` and ``dw`` on the NH arm only;
     * ``mfx`` / ``mfy`` / ``cx`` / ``cy`` when ``flux_cap`` was given.
+
+    ``-DUSE_COND`` (opt-in, oracle certification PENDING): when
+    ``states`` carries ``"q_con"`` it is transported by d_sw1
+    (sw_core.F90:941-955, ``nord_t = nord_v``, ``damp_t = damp_vt`` as
+    dyn_core.F90:767-769 sets them), left un-averaged by barrier 1
+    (:856), updated by d_sw2 (:1111-1129) and divided by the new delp
+    (d_sw5 :1628-1633); the result comes back as ``"q_con"``.  Absent =
+    the certified dry program, byte-identical.
 
     ``batched`` (STATIC, default False) selects the vmap-over-faces arm
     (C2a, face-batching ladder step 3): same kernels, same level loops,
@@ -631,11 +650,12 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
                 ctx.gs6[t], ctx.flags6[t], bd, npx, npx, dt=dt,
                 hord_tr=c.hord_tr, hord_vt=c.hord_vt,
                 hord_tm=c.hord_tm, hord_dp=c.hord_dp,
-                nord_v=c.nord_v, nord_t=0,
-                damp_v=c.damp_v, damp_t=0.0,
+                nord_v=c.nord_v,
+                damp_v=c.damp_v,
                 hydrostatic=hydrostatic,
                 nq=int(ctx.tab.nq),
-                workspace_sentinel=0.0))
+                workspace_sentinel=0.0,
+                **_dsw1_cond_kw(states, c, t, k)))
         per_face_levels.append(levels)
 
     # --- capacitor write-back (R4 / C4) -------------------------------
@@ -705,7 +725,9 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
     afx6, afy6 = average_allflux_shared_edges(afx_pre, afy_pre, ctx.tab)
 
     # --- d_sw2 at every level, on the AVERAGED fluxes (:914 / :950) ---
-    names = ("delp", "pt") + (() if hydrostatic else ("w", "dw"))
+    use_cond = "q_con" in states
+    names = (("delp", "pt") + (() if hydrostatic else ("w", "dw"))
+             + (("q_con",) if use_cond else ()))
     per_face = []
     # R1a, face axis: `d_sw2_duo` is a pure cell update given the
     # fluxes -- it reads face t's delp/pt/w and face t's averaged
@@ -723,7 +745,8 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
                 afy6[t][:, :, k, :], ctx.gs6[t], ctx.flags6[t], bd,
                 w=(None if hydrostatic else s1["w"]),
                 npx=npx, npy=npx, dt=dt, kgb=kgb, nord_w=nord_w,
-                damp_w=damp_w, hydrostatic=hydrostatic)
+                damp_w=damp_w, hydrostatic=hydrostatic,
+                **({"q_con": s1["q_con"]} if use_cond else {}))
             for name in names:
                 if name not in s2 or s2[name] is None:
                     raise KeyError(
@@ -800,20 +823,26 @@ def _dsw_transport_phase_3d_batched(ctx, states, uc6, vc6, divgd6, dt,
     bd, npx, n, m_a = ctx.bd, ctx.npx, ctx.n, ctx.m_a
 
     # --- d_sw1 at every level, faces vmapped (:744 / :831) ------------
+    use_cond = "q_con" in states
+
     def one_face_sw1(delp2, pt2, w2, uc2, vc2, xf, yf, cxk, cyk, gs_t,
-                     da_t, dac_t):
+                     da_t, dac_t, *qc):
         fl = GridFlags(da_min=da_t, da_min_c=dac_t, **shared)
+        # USE_COND: dyn_core.F90:767-769 nord_t = nord_v, damp_t = damp_vt
+        _cond = ({"q_con": qc[0], "nord_t": c.nord_v, "damp_t": c.damp_v}
+                 if qc else {"nord_t": 0, "damp_t": 0.0})
         return d_sw1_duo(delp2, pt2, w2, uc2, vc2, xf, yf, cxk, cyk,
                          gs_t, fl, bd, npx, npx, dt=dt,
                          hord_tr=c.hord_tr, hord_vt=c.hord_vt,
                          hord_tm=c.hord_tm, hord_dp=c.hord_dp,
-                         nord_v=c.nord_v, nord_t=0,
-                         damp_v=c.damp_v, damp_t=0.0,
+                         nord_v=c.nord_v,
+                         damp_v=c.damp_v,
                          hydrostatic=hydrostatic,
                          nq=int(ctx.tab.nq),
-                         workspace_sentinel=0.0)
+                         workspace_sentinel=0.0, **_cond)
 
-    vf1 = jax.vmap(one_face_sw1, in_axes=(0,) * 12)
+    _qc1 = (states["q_con"],) if use_cond else ()
+    vf1 = jax.vmap(one_face_sw1, in_axes=(0,) * (12 + len(_qc1)))
     # LEVELS (2026-09-29, the km=32 compile): the per-level bodies are
     # independent and identical (R1a: nothing but data varies with k;
     # c/kgb/nord_w/damp_w are deck statics, dt is shared), so the former
@@ -841,9 +870,9 @@ def _dsw_transport_phase_3d_batched(ctx, states, uc6, vc6, divgd6, dt,
         cya = flux_cap["cy"]
         cap_axes = (3, 3, 3, 3)
     vfk1 = jax.vmap(vf1, in_axes=(3, 3, 3, 3, 3) + cap_axes
-                    + (None, None, None), out_axes=3)
+                    + (None, None, None) + (3,) * len(_qc1), out_axes=3)
     s1 = vfk1(states["delp"], states["pt"], states["w"], uc6, vc6,
-              xf, yf, cxa, cya, bview["gs"], da6, dac6)
+              xf, yf, cxa, cya, bview["gs"], da6, dac6, *_qc1)
     for name in DSW1_OUT_2D:
         if name not in s1:
             raise KeyError(
@@ -883,33 +912,38 @@ def _dsw_transport_phase_3d_batched(ctx, states, uc6, vc6, divgd6, dt,
     afx6, afy6 = average_allflux_shared_edges(afx_pre, afy_pre, ctx.tab)
 
     # --- d_sw2 at every level, faces vmapped (:914 / :950) ------------
-    names2 = ("delp", "pt") + (() if hydrostatic else ("w", "dw"))
+    names2 = (("delp", "pt") + (() if hydrostatic else ("w", "dw"))
+              + (("q_con",) if use_cond else ()))
+    _qc2 = (s1["q_con"],) if use_cond else ()
 
     if hydrostatic:
-        def one_face_sw2(delp2, pt2, afx_k, afy_k, gs_t, da_t, dac_t):
+        def one_face_sw2(delp2, pt2, afx_k, afy_k, gs_t, da_t, dac_t,
+                         *qc):
             fl = GridFlags(da_min=da_t, da_min_c=dac_t, **shared)
             return d_sw2_duo(delp2, pt2, afx_k, afy_k, gs_t, fl, bd,
                              w=None, npx=npx, npy=npx, dt=dt, kgb=kgb,
                              nord_w=nord_w, damp_w=damp_w,
-                             hydrostatic=True)
-        vf2 = jax.vmap(one_face_sw2, in_axes=(0,) * 7)
-        vfk2 = jax.vmap(vf2, in_axes=(3, 3, 3, 3, None, None, None),
-                        out_axes=3)
+                             hydrostatic=True,
+                             **({"q_con": qc[0]} if qc else {}))
+        vf2 = jax.vmap(one_face_sw2, in_axes=(0,) * (7 + len(_qc2)))
+        vfk2 = jax.vmap(vf2, in_axes=(3, 3, 3, 3, None, None, None)
+                        + (3,) * len(_qc2), out_axes=3)
         s2 = vfk2(s1["delp"], s1["pt"], afx6, afy6, bview["gs"], da6,
-                  dac6)
+                  dac6, *_qc2)
     else:
         def one_face_sw2(delp2, pt2, w2, afx_k, afy_k, gs_t, da_t,
-                         dac_t):
+                         dac_t, *qc):
             fl = GridFlags(da_min=da_t, da_min_c=dac_t, **shared)
             return d_sw2_duo(delp2, pt2, afx_k, afy_k, gs_t, fl, bd,
                              w=w2, npx=npx, npy=npx, dt=dt, kgb=kgb,
                              nord_w=nord_w, damp_w=damp_w,
-                             hydrostatic=False)
-        vf2 = jax.vmap(one_face_sw2, in_axes=(0,) * 8)
-        vfk2 = jax.vmap(vf2, in_axes=(3, 3, 3, 3, 3, None, None, None),
-                        out_axes=3)
+                             hydrostatic=False,
+                             **({"q_con": qc[0]} if qc else {}))
+        vf2 = jax.vmap(one_face_sw2, in_axes=(0,) * (8 + len(_qc2)))
+        vfk2 = jax.vmap(vf2, in_axes=(3, 3, 3, 3, 3, None, None, None)
+                        + (3,) * len(_qc2), out_axes=3)
         s2 = vfk2(s1["delp"], s1["pt"], s1["w"], afx6, afy6,
-                  bview["gs"], da6, dac6)
+                  bview["gs"], da6, dac6, *_qc2)
     for name in names2:
         if name not in s2 or s2[name] is None:
             raise KeyError(
