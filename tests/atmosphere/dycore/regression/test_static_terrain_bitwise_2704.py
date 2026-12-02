@@ -25,7 +25,10 @@ RK = SSP + ["rk4"]
 
 
 def _mountain(lat, lon, h0):
-    """Smooth isolated mountain height [m] centred at (30N, 270E)."""
+    """Smooth isolated mountain height [m] centred at (30N, 270E).  fp64
+    whatever the mesh coordinates' dtype, so the fp64 arm is a pure fp64
+    state (the fp32 arm casts the whole state)."""
+    lat, lon = jnp.asarray(lat, jnp.float64), jnp.asarray(lon, jnp.float64)
     r = jnp.arccos(jnp.clip(jnp.sin(np.pi / 6) * jnp.sin(lat)
                             + jnp.cos(np.pi / 6) * jnp.cos(lat)
                             * jnp.cos(lon - 1.5 * np.pi), -1.0, 1.0))
