@@ -366,7 +366,7 @@ def test_scalar_bool_refused(field, value):
     cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
                                  turbulence="clubb", clubb_prognostic=True,
                                  **{field: value}))
-    with pytest.raises(ValueError, match=f"{field} must be a number"):
+    with pytest.raises(ValueError, match=f"{field}.*must be numbers"):
         cfg.validate_strict()
     # The resolvers refuse it too (a caller that skips validate_strict).
     resolve = convection_config_for if field in _ZM else turbulence_config_for
