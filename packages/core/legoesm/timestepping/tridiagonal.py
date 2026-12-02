@@ -530,15 +530,10 @@ def pcr_solve_batched(
 
     AD memory cost
     --------------
-    Each PCR level materializes ~12 intermediate arrays (a, b, c, d
-    plus a_up, b_up, c_up, d_up, alpha, beta, new a/b/c/d). For
-    n_sys=29 → 5 levels → ~60 intermediates per substep call.
-    Reverse-mode AD captures all forward ops, so peak AD memory
-    grows with substep count × levels × state size. Compared to
-    cuSPARSE (which has a single custom_call with internal-only
-    state), PCR's AD footprint is larger by roughly 5-10× per
-    substep. Training with ``jax.grad`` on large grids may require
-    activation checkpointing.
+    Uses an analytic ``custom_vjp`` solving ``Aᵀ λ = x̄`` via the undecorated
+    PCR implementation, so reverse-mode AD saves only ``(a, b, c, x)`` (4
+    arrays per substep instead of ~60 per-level intermediates) and supports
+    forward-over-reverse HVP (``jax.jvp(jax.grad(f))``).
 
     Division-in-graph caveat
     ------------------------
@@ -569,7 +564,15 @@ def pcr_solve_batched(
         raise ValueError(
             f"pcr_solve_batched requires n>=2 on trailing axis; got {a.shape[-1]}"
         )
+    return _pcr_solve_batched_vjp(a, b, c, d)
 
+
+def _pcr_solve_batched_impl(
+    a: jax.Array,
+    b: jax.Array,
+    c: jax.Array,
+    d: jax.Array,
+) -> jax.Array:
     import math
     n = a.shape[-1]
     pad_axes = ((0, 0),) * (a.ndim - 1)
@@ -619,6 +622,40 @@ def pcr_solve_batched(
     return x
 
 
+@jax.custom_vjp
+def _pcr_solve_batched_vjp(a, b, c, d):
+    return _pcr_solve_batched_impl(a, b, c, d)
+
+
+def _pcr_solve_batched_fwd(a, b, c, d):
+    x = _pcr_solve_batched_impl(a, b, c, d)
+    return x, (a, b, c, x)
+
+
+def _pcr_solve_batched_bwd(res, x_bar):
+    a, b, c, x = res
+    work = jnp.result_type(a, b, c, x, x_bar)
+    aw, bw, cw, xw, xbar = (jnp.asarray(v, work) for v in (a, b, c, x, x_bar))
+    zc = jnp.zeros_like(cw[..., :1])
+    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
+    cT = jnp.concatenate([aw[..., 1:], zc], axis=-1)
+    lam = _pcr_solve_batched_impl(aT, bw, cT, xbar)
+    x_km1 = jnp.concatenate([zc, xw[..., :-1]], axis=-1)
+    x_kp1 = jnp.concatenate([xw[..., 1:], zc], axis=-1)
+    a_bar = (-lam * x_km1).at[..., 0].set(0.0)
+    b_bar = -lam * xw
+    c_bar = (-lam * x_kp1).at[..., -1].set(0.0)
+    return (
+        jnp.asarray(a_bar, a.dtype),
+        jnp.asarray(b_bar, b.dtype),
+        jnp.asarray(c_bar, c.dtype),
+        jnp.asarray(lam, d_dtype := x.dtype),
+    )
+
+
+_pcr_solve_batched_vjp.defvjp(_pcr_solve_batched_fwd, _pcr_solve_batched_bwd)
+
+
 def thomas_solve_shared(
     a: jax.Array,
     b: jax.Array,
@@ -638,6 +675,12 @@ def thomas_solve_shared(
     vertical mixing solves T and S against the same diffusivity matrix
     (vmix is memory-bandwidth-bound — building/sweeping the
     coefficients once is the saving; jobs 8458934/8459136).
+
+    Differentiability: carries a shared-factorization analytic ``custom_vjp``
+    matching :func:`thomas_solve`, solving ``Aᵀ λ_k = x̄_k`` in a single shared
+    factorization without forming ``1/denom**2`` (so clamped near-singular
+    pivots stay finite in float32 reverse mode, and forward-over-reverse HVP
+    works).
 
     Falls back to per-RHS :func:`thomas_solve` when the RHS dtypes
     differ (a shared work dtype would change the promotion of the
@@ -661,7 +704,15 @@ def thomas_solve_shared(
         return ()
     if len(ds) == 1 or len({d.dtype for d in ds}) != 1:
         return tuple(thomas_solve(a, b, c, d) for d in ds)
+    return _thomas_solve_shared_vjp(a, b, c, ds)
 
+
+def _thomas_solve_shared_impl(
+    a: jax.Array,
+    b: jax.Array,
+    c: jax.Array,
+    ds: "tuple[jax.Array, ...]",
+) -> "tuple[jax.Array, ...]":
     n = b.shape[-1]
     out_dtype = ds[0].dtype
     work_dtype = jnp.result_type(a, b, c, ds[0])
@@ -723,6 +774,61 @@ def thomas_solve_shared(
     return tuple(
         jax.lax.convert_element_type(x, out_dtype) for x in xs
     )
+
+
+@jax.custom_vjp
+def _thomas_solve_shared_vjp(a, b, c, ds):
+    return _thomas_solve_shared_impl(a, b, c, ds)
+
+
+def _thomas_solve_shared_fwd(a, b, c, ds):
+    xs = _thomas_solve_shared_impl(a, b, c, ds)
+    return xs, (a, b, c, xs, tuple(d.shape for d in ds))
+
+
+def _thomas_solve_shared_bwd(res, x_bars):
+    a, b, c, xs, d_shapes = res
+    d_dtype = xs[0].dtype
+    work = jnp.result_type(a, b, c, *xs, *x_bars)
+    m = len(xs)
+    bcast = jnp.broadcast_arrays(
+        jnp.asarray(a, work),
+        jnp.asarray(b, work),
+        jnp.asarray(c, work),
+        *(jnp.asarray(x, work) for x in xs),
+        *(jnp.asarray(xb, work) for xb in x_bars),
+    )
+    aw, bw, cw = bcast[0], bcast[1], bcast[2]
+    xws = bcast[3:3 + m]
+    xbars = tuple(bcast[3 + m:])
+
+    zc = jnp.zeros_like(cw[..., :1])
+    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
+    cT = jnp.concatenate([aw[..., 1:], zc], axis=-1)
+    lams = _thomas_solve_shared_impl(aT, bw, cT, xbars)
+
+    a_bar = sum(
+        -lam * jnp.concatenate([zc, xw[..., :-1]], axis=-1)
+        for lam, xw in zip(lams, xws)
+    ).at[..., 0].set(0.0)
+    b_bar = sum(-lam * xw for lam, xw in zip(lams, xws))
+    c_bar = sum(
+        -lam * jnp.concatenate([xw[..., 1:], zc], axis=-1)
+        for lam, xw in zip(lams, xws)
+    ).at[..., -1].set(0.0)
+    d_bars = tuple(
+        jnp.asarray(_sum_to_shape(lam, d_shp), d_dtype)
+        for lam, d_shp in zip(lams, d_shapes)
+    )
+    return (
+        jnp.asarray(_sum_to_shape(a_bar, a.shape), a.dtype),
+        jnp.asarray(_sum_to_shape(b_bar, b.shape), b.dtype),
+        jnp.asarray(_sum_to_shape(c_bar, c.shape), c.dtype),
+        d_bars,
+    )
+
+
+_thomas_solve_shared_vjp.defvjp(_thomas_solve_shared_fwd, _thomas_solve_shared_bwd)
 
 
 def thomas_solve_batched(
@@ -827,14 +933,13 @@ def thomas_solve_batched(
     if forced == "legacy":
         return _thomas_solve_batched_legacy(a, b, c, d)
 
-    # No env override: prefer PCR on GPU (best perf), legacy on CPU/Metal/TPU
-    # (PCR has more elementwise ops; on CPU the simpler Thomas is competitive
-    # and PCR's pad-heavy structure may not lower as cleanly).
+    # No env override: prefer PCR on GPU and TPU (O(log2 n) fusible elementwise
+    # ops), legacy on CPU/Metal (on CPU the simpler Thomas is competitive).
     try:
-        on_gpu = jax.default_backend() in ("gpu", "cuda")
+        on_accel = jax.default_backend() in ("gpu", "cuda", "tpu")
     except AttributeError:
-        on_gpu = False
-    if on_gpu:
+        on_accel = False
+    if on_accel:
         return pcr_solve_batched(a, b, c, d)
     return _thomas_solve_batched_legacy(a, b, c, d)
 

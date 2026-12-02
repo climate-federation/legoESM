@@ -16,7 +16,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, get_type_hints
 
 from legoesm import constants
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
@@ -1976,10 +1976,10 @@ class ExperimentConfig(NamedTuple):
     # corrected, True = OpenIFS as written (BechtoldConfig.
     # ifs_openifs_cloud_top_fixer, #2594).
     bechtold_ifs_openifs_cloud_top_fixer: bool = False
-    # The faithful chain's LMFENTHCONS column enthalpy correction: False =
-    # off (OpenIFS default), True = on (BechtoldConfig.
-    # ifs_enthalpy_conservation, #2571).
-    bechtold_ifs_enthalpy_conservation: bool = False
+    # The faithful chain's LMFENTHCONS column enthalpy correction: "exact"
+    # (default, closes the column), "openifs" (the source's form), "off"
+    # (sucumf) (BechtoldConfig.ifs_enthalpy_correction, #2571).
+    bechtold_ifs_enthalpy_correction: str = "exact"
     sigma_b: float = 0.7
     k_BL_max_per_day: float = 1.0
     k_free_per_day: float = 0.1
@@ -2584,6 +2584,8 @@ class ExperimentConfig(NamedTuple):
         """
         g = self.grid
         d = self.dycore
+        # First, so no later check reads a bool as 1.0/0.0 (#2708).
+        refuse_bool_floats(self)
         errors: list[str] = []
         from legoesm.driver.orbit import validate_orbit_fields
         try:
@@ -3338,6 +3340,11 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "bechtold_ifs_shallow_nosupply must be 'zero' or 'first_guess', "
                 f"got {self.bechtold_ifs_shallow_nosupply!r}"
+            )
+        if self.bechtold_ifs_enthalpy_correction not in ("exact", "openifs", "off"):
+            errors.append(
+                "bechtold_ifs_enthalpy_correction must be 'exact', 'openifs' or 'off', "
+                f"got {self.bechtold_ifs_enthalpy_correction!r}"
             )
         if self.convective_precip_split not in ("constant", "autoconversion"):
             errors.append(
@@ -6262,8 +6269,8 @@ class ExperimentConfig(NamedTuple):
             bechtold_ifs_hard_switches=amip_cfg.bechtold_ifs_hard_switches,
             bechtold_ifs_openifs_cloud_top_fixer=(
                 amip_cfg.bechtold_ifs_openifs_cloud_top_fixer),
-            bechtold_ifs_enthalpy_conservation=(
-                amip_cfg.bechtold_ifs_enthalpy_conservation),
+            bechtold_ifs_enthalpy_correction=(
+                amip_cfg.bechtold_ifs_enthalpy_correction),
             bechtold_use_ifs_land_rhebc=getattr(
                 amip_cfg, 'bechtold_use_ifs_land_rhebc', True),
             bechtold_use_ifs_snow_melt=getattr(
@@ -6448,7 +6455,7 @@ class ExperimentConfig(NamedTuple):
             bechtold_ifs_shallow_nosupply=self.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=self.bechtold_ifs_hard_switches,
             bechtold_ifs_openifs_cloud_top_fixer=self.bechtold_ifs_openifs_cloud_top_fixer,
-            bechtold_ifs_enthalpy_conservation=self.bechtold_ifs_enthalpy_conservation,
+            bechtold_ifs_enthalpy_correction=self.bechtold_ifs_enthalpy_correction,
             bechtold_use_ifs_land_rhebc=self.bechtold_use_ifs_land_rhebc,
             bechtold_use_ifs_snow_melt=self.bechtold_use_ifs_snow_melt,
             sigma_b=self.sigma_b,
@@ -6474,6 +6481,27 @@ class ExperimentConfig(NamedTuple):
         return AMIPExperimentConfig(**{
             k: v for k, v in _amip_kwargs.items()
             if k in AMIPExperimentConfig._fields})
+
+
+# Fields annotated ``float`` / ``float | None`` (resolved hints: under Python
+# 3.14 the raw ``__annotations__`` are ForwardRefs, not strings).
+FLOAT_FIELDS = tuple(
+    f for f, h in get_type_hints(ExperimentConfig).items()
+    if h is float or h == (float | None))
+
+
+def refuse_bool_floats(config) -> None:
+    """Raise if a float-annotated ExperimentConfig field holds a bool.
+
+    bool is an int, so ``float(True) == 1.0``: a YAML true/false on a float
+    field would otherwise reach the physics as 1.0/0.0 (#2708).  Called by
+    ``validate_strict`` and by the physics-pipeline resolvers that read these
+    fields with ``float()`` (for callers that skip ``validate_strict``).
+    """
+    bad = [f for f in FLOAT_FIELDS
+           if isinstance(getattr(config, f, None), bool)]
+    if bad:
+        raise ValueError(f"{bad} must be numbers, not booleans.")
 
 
 # ======================================================================

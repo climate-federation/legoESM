@@ -1455,6 +1455,7 @@ def choose_latlon_2d_topology(
     *,
     min_tile: int = 3,
     band_preference: float = 1.25,
+    min_band_rows: int | None = None,
 ) -> tuple[int, int]:
     """Choose the ``(p_lat, p_lon)`` factorization of ``n_devices`` for the
     2-D lat-lon SPMD tiling — minimizing the modeled per-tile halo
@@ -1554,16 +1555,30 @@ def choose_latlon_2d_topology(
             f"p_lat*p_lon == n_devices with n_lat % p_lat == 0, "
             f"n_lon % p_lon == 0, and >= {min_tile} cells per split "
             f"dimension per tile).")
+    import os as _os
+    eff_min_band = min_band_rows
+    if eff_min_band is None and _os.environ.get("LEGOESM_LATLON_AUTO_2D", "") == "1":
+        eff_min_band = 15
+
     band = (n_devices, 1)
     if band in feasible:
-        # The band stays the default production lane WHENEVER feasible
-        # (the M3a contract — sharded_atm_latlon_step's lane routing and
-        # every existing scaling receipt assume it).  With the partner
-        # fold, 2-D candidates are now genuinely competitive at large
-        # n_lon by the model below, but flipping the produced topology is
-        # MEASUREMENT-GATED (M4 doctrine): unlock only with >=16-rank
-        # hardware receipts.  ``band_preference`` is retained for that
-        # future unlock.
+        if eff_min_band is None or (n_lat // n_devices) >= eff_min_band:
+            return band
+        # Thin-band regime (< eff_min_band rows/device): unlock 2-D tiling when
+        # a 2-D factorization achieves thicker latitude strips or beats the
+        # 1-D band's halo volume by ``band_preference``.
+        two_d = [
+            (topo, cost) for topo, cost in feasible.items() if topo != band
+        ]
+        if not two_d:
+            return band
+        best_2d = min(two_d, key=lambda kv: (kv[1], kv[0][1]))
+        if (
+            (n_lat // best_2d[0][0]) >= eff_min_band
+            or best_2d[1] * band_preference <= feasible[band]
+            or (n_lat // best_2d[0][0]) > (n_lat // n_devices)
+        ):
+            return best_2d[0]
         return band
     # Band infeasible: best modeled volume among the 2-D candidates
     # (honest partner/gather fold costs); ties break toward smaller

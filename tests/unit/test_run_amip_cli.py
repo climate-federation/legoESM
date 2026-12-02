@@ -2730,7 +2730,7 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
     'enable_cmt': False, 'enable_downdraft': True, 'enable_stochastic': False,
     'epsilon_deep': 0.00175, 'epsilon_midlevel': 0.0001,
     'epsilon_shallow': 0.0035, 'ifs_hard_switches': False,
-    'ifs_openifs_cloud_top_fixer': False, 'ifs_enthalpy_conservation': False,
+    'ifs_openifs_cloud_top_fixer': False, 'ifs_enthalpy_correction': 'exact',
     'ifs_shallow_nosupply': 'zero',
     'ifs_shallow_supply_width_w_m2': 1.0, 'lcl_membership_sharpness': 2.0,
     'mc_normalize_scale': 0.05, 'p_conv_top_pa': 15000.0, 'parcel_dT': 0.5,
@@ -4249,24 +4249,29 @@ def test_bechtold_ifs_hard_switches_round_trip():
         assert back.bechtold_ifs_hard_switches is flag
 
 
-def test_bechtold_ifs_enthalpy_conservation_round_trip():
-    """#2571: the faithful chain's LMFENTHCONS correction (default off) reaches
-    BechtoldConfig from the CLI and survives the AMIP config round trip."""
+def test_bechtold_ifs_enthalpy_correction_round_trip():
+    """#2571: the faithful chain's LMFENTHCONS correction form (default "exact",
+    owner 2026-11-26) reaches BechtoldConfig from the CLI, survives the AMIP
+    config round trip, and an unknown form fails validate_strict."""
     from legoesm.driver.config import ExperimentConfig
     from legoesm.driver.physics_pipeline import _resolve_convection
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--convection", "bechtold", "--bechtold-use-ifs-ascent"]
     d = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
-    assert d.bechtold_ifs_enthalpy_conservation is False
-    assert _resolve_convection(d)[1].ifs_enthalpy_conservation is False
-    h = build_config_from_args(_postprocess_args(parser.parse_args(
-        base + ["--bechtold-ifs-enthalpy-conservation"]), parser))
-    assert _resolve_convection(h)[1].ifs_enthalpy_conservation is True
-    for flag in (True, False):
+    assert d.bechtold_ifs_enthalpy_correction == "exact"
+    assert _resolve_convection(d)[1].ifs_enthalpy_correction == "exact"
+    for mode in ("openifs", "off"):
+        h = build_config_from_args(_postprocess_args(parser.parse_args(
+            base + ["--bechtold-ifs-enthalpy-correction", mode]), parser))
+        assert _resolve_convection(h)[1].ifs_enthalpy_correction == mode
+    for mode in ("exact", "openifs", "off"):
         e = ExperimentConfig(convection="bechtold", bechtold_use_ifs_ascent=True,
-                             bechtold_ifs_enthalpy_conservation=flag)
+                             bechtold_ifs_enthalpy_correction=mode)
         back = ExperimentConfig.from_amip_config(e.to_amip_config())
-        assert back.bechtold_ifs_enthalpy_conservation is flag
+        assert back.bechtold_ifs_enthalpy_correction == mode
+    bad = ExperimentConfig(convection="bechtold", bechtold_ifs_enthalpy_correction="typo")
+    with pytest.raises(ValueError, match="bechtold_ifs_enthalpy_correction"):
+        bad.validate_strict()
 
 
 def test_bechtold_ifs_openifs_cloud_top_fixer_round_trip():

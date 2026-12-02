@@ -1882,6 +1882,61 @@ class TestRadiationSubcycle:
         grad_T = jax.grad(loss_fn)(T0)
         assert grad_T.shape == T0.shape
 
+    def test_raw_respects_rad_update_steps_when_no_rad_variant_supplied(self):
+        """Regression: when ``step_unified_no_rad`` is supplied with
+        ``rad_update_steps > 1``, ``step_unified`` is the ``static_need_rad=True``
+        kernel (which ignores ``need_rad``).  ``.raw`` must dispatch via
+        ``lax.cond(need_rad, ...)`` to ``step_unified_no_rad`` on non-radiation
+        steps so it matches ``run_segment_jit`` bit-for-bit and differentiates."""
+        def static_rad_mock(need_rad, T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                            sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                            solar_weights, s_0, o3_vmr, aerosol_od,
+                            held_dT_rad, *held_rest, **kwargs):
+            # Simulates static_need_rad=True: unconditionally refreshes held_dT_rad
+            phys_out, held, _T_land = _mock_step_unified(
+                jnp.bool_(True), T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                solar_weights, s_0, o3_vmr, aerosol_od,
+                held_dT_rad, *held_rest, **kwargs)
+            held_marked = (jnp.full_like(held_dT_rad, 42.0),) + held[1:]
+            return phys_out, held_marked, _T_land
+
+        def static_norad_mock(need_rad, T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                              sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                              solar_weights, s_0, o3_vmr, aerosol_od,
+                              held_dT_rad, *held_rest, **kwargs):
+            # Simulates static_need_rad=False: holds held_dT_rad unchanged
+            phys_out, held, _T_land = _mock_step_unified(
+                jnp.bool_(False), T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                solar_weights, s_0, o3_vmr, aerosol_od,
+                held_dT_rad, *held_rest, **kwargs)
+            held_kept = (held_dT_rad,) + held[1:]
+            return phys_out, held_kept, _T_land
+
+        args = _make_segment_fn_args()
+        args["step_unified"] = static_rad_mock
+        args["rad_update_steps"] = 3
+        run_seg = build_segment_fn(**args, step_unified_no_rad=static_norad_mock)
+
+        carry0 = self._make_init_carry()  # step_index=0
+        # 2 steps -> (0+1)%3 != 0 and (1+1)%3 != 0 -> NO rad step should fire!
+        out_jit_2 = run_seg(_copy_carry(carry0), 2, _FORCING)
+        out_raw_2 = run_seg.raw(_copy_carry(carry0), 2, _FORCING)
+        np.testing.assert_allclose(np.asarray(out_raw_2.held_dT_rad), 0.0, atol=1e-12)
+        np.testing.assert_allclose(
+            np.asarray(out_raw_2.held_dT_rad), np.asarray(out_jit_2.held_dT_rad), atol=1e-12
+        )
+
+        # 3 steps -> rad fires on step 2 (idx+1 == 3) -> held_dT_rad == 42.0
+        out_raw_3 = run_seg.raw(_copy_carry(carry0), 3, _FORCING)
+        np.testing.assert_allclose(np.asarray(out_raw_3.held_dT_rad), 42.0, atol=1e-12)
+
+        grad_T = jax.grad(
+            lambda T0: jnp.sum(run_seg.raw(carry0._replace(T=T0), 3, _FORCING).T)
+        )(carry0.T)
+        assert jnp.all(jnp.isfinite(grad_T))
+
     def test_compiled_segments_subcycle_dispatch_matches_compute_segment_length(self):
         """End-to-end: typical AMIP cadence routes through subcycled path.
 

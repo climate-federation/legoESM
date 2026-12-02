@@ -839,3 +839,41 @@ def test_land_fill_band_capacity_is_bit_identical():
     for f in ("u", "T", "S", "eta", "w"):
         a, b = np.asarray(getattr(full, f).data), np.asarray(getattr(band, f).data)
         assert np.array_equal(a.view(np.uint64), b.view(np.uint64)), f
+
+
+def test_spmd_step_accepts_traced_dt_without_recompiling():
+    """``make_sharded_mpas_ocean_step`` passes ``dt`` as a 0-D scalar array
+    rather than calling ``float(dt)`` in its cache key, so calling inside
+    ``jax.jit`` / ``jax.lax.scan`` with a traced ``dt`` works cleanly."""
+    _need_devices(N_DEV)
+    from legoesm.grids.halo import set_halo_backend, set_spmd_mesh
+    from legoesm.parallel.voronoi_spmd_ocean import (
+        build_mpas_ocean_spmd_layout,
+        make_sharded_mpas_ocean_step,
+        shard_state_mpas_ocean_spmd,
+    )
+    mesh, n_real, model, state, forcing = _build({})
+    fw, sf, sp = forcing
+    try:
+        layout = build_mpas_ocean_spmd_layout(
+            mesh, N_DEV, n_cells_real=n_real, tracer_advection="upwind",
+            nlev=state.T.data.shape[1],
+        )
+        step = make_sharded_mpas_ocean_step(model, layout)
+        st = shard_state_mpas_ocean_spmd(state, layout)
+        fw_s = jax.tree.map(lambda x: jax.device_put(x, layout.cell_sharding), fw)
+        sf_s = jax.tree.map(lambda x: jax.device_put(x, layout.cell_sharding), sf)
+        sp_s = sp._replace(gamma=jax.device_put(sp.gamma, layout.cell_sharding))
+
+        @jax.jit
+        def _step_traced_dt(s, dt_traced, aux):
+            return step(s, dt_traced, aux=aux, freshwater=fw_s,
+                        surface_forcing=sf_s, sponge=sp_s)
+
+        out1 = _step_traced_dt(st, jnp.asarray(300.0), step.aux)
+        out2 = _step_traced_dt(st, jnp.asarray(150.0), step.aux)
+        assert jnp.all(jnp.isfinite(out1.T.data))
+        assert jnp.all(jnp.isfinite(out2.T.data))
+    finally:
+        set_halo_backend("local")
+        set_spmd_mesh(None)

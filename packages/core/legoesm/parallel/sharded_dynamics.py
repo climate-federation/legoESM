@@ -232,6 +232,8 @@ def shard_state(
     spec = _make_sharding_spec(config)
     mesh = config.mesh
 
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
+
     def _place(leaf):
         if not isinstance(leaf, (jax.Array, jnp.ndarray)):
             return leaf
@@ -241,24 +243,28 @@ def shard_state(
                 if config.tiling != (1, 1) and leaf.ndim >= 3:
                     pspec = spec.tiled_3d if leaf.ndim >= 4 else spec.tiled_2d
                     if pspec is not None:
-                        return jax.device_put(
+                        return multiprocess_safe_device_put(
                             leaf, NamedSharding(mesh, pspec)
                         )
                 pspec = spec.face_3d if leaf.ndim >= 4 else spec.face_2d
-                return jax.device_put(leaf, NamedSharding(mesh, pspec))
-            return jax.device_put(
+                return multiprocess_safe_device_put(
+                    leaf, NamedSharding(mesh, pspec)
+                )
+            return multiprocess_safe_device_put(
                 leaf, NamedSharding(mesh, spec.replicated)
             )
 
         elif grid_type == "latlon":
             if leaf.ndim >= 2:
                 pspec = P("lat", *([None] * (leaf.ndim - 1)))
-                return jax.device_put(leaf, NamedSharding(mesh, pspec))
-            return jax.device_put(
+                return multiprocess_safe_device_put(
+                    leaf, NamedSharding(mesh, pspec)
+                )
+            return multiprocess_safe_device_put(
                 leaf, NamedSharding(mesh, spec.replicated)
             )
 
-        return jax.device_put(
+        return multiprocess_safe_device_put(
             leaf, NamedSharding(mesh, spec.replicated)
         )
 

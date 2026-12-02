@@ -5363,14 +5363,21 @@ def _mpas_pe_energy_fn(mesh, sigma):
 
 
 def _duo_pe_energy_fn(duo):
-    """FV3 duo total energy [J]: FV3's own hydrostatic ``te0_2d``
-    (``compute_total_energy``, fv_mapz.F90:1128-1151, D-grid KE with the
-    rsin2 / cosa corner factors; ``fv3_dynamics.
-    total_energy_2d_hydrostatic_jax``) over the compute-window cell areas,
-    divided by FV3's g.  FV3's form carries the lid term -p_top Phi_top / g
-    the other lanes' enthalpy form (``_pe_total_energy``) leaves out: 0.36 %
-    of E on the DCMIP16 wave (CAM6 L32), so compare cube energy CHANGES, not
-    levels, across grids."""
+    """FV3 duo total energies [J], ``b -> (H, te)``.
+
+    ``H`` (the matrix's ``total_energy``) is the energy a constant-p_top
+    hydrostatic atmosphere conserves, the other grids' form
+    (``_pe_total_energy``): sum_k delp*(cp*T + K_D) + ps*phis, over g, with
+    FV3's D-grid KE norm K_D (rsin2 / cosa corner factors, the KE of
+    ``total_energy_2d_hydrostatic_jax``).  ``te`` is FV3's own
+    ``compute_total_energy`` te0_2d (fv_mapz.F90:1128-1151), which is
+    H - p_top*Phi_top/g: internal + potential + kinetic WITHOUT the work
+    the constant-pressure lid does on the column, so it is not conserved
+    when the column's thickness changes (vote 2026-12-01, codex C /
+    author A: report H, keep te alongside for FV3 comparisons).  The lid
+    term is 0.36 % of E on the DCMIP16 wave (CAM6 L32) and large on the
+    gravity_wave_3_1 10 km lid (p_top ~27 kPa).  Both over the
+    compute-window cell areas."""
     from legoesm.core.fv3_dynamics import total_energy_2d_hydrostatic_jax
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_CP_AIR, FV3_GRAV, FV3_RDGAS)
@@ -5387,13 +5394,23 @@ def _duo_pe_energy_fn(duo):
     hs = (jnp.zeros((6, n + 2 * ng, n + 2 * ng), jnp.float64) if hs6 is None
           else jnp.asarray(np.stack([np.asarray(hs6[t], np.float64)
                                      for t in range(6)])))
+    ptop = float(duo.model.ptop)
 
     def energy(b):
         st, pr = b["state"], b["press"]
         te = total_energy_2d_hydrostatic_jax(
             st["pt"], st["delp"], st["u"], st["v"], pr["pe"], pr["peln"],
             hs, rsin2, cosa_s, cp=FV3_CP_AIR, rg=FV3_RDGAS, n=n, ng=ng, km=km)
-        return float(jnp.sum(te * area) / FV3_GRAV)
+        # te = ps*phis - ptop*Phi_top + sum delp*(cp*T + K_D); H adds the
+        # lid term back, with Phi_top from the same recurrence te uses
+        w = slice(ng, ng + n)
+        dpe = jnp.transpose(pr["peln"][:, :, 1:, :] - pr["peln"][:, :, :-1, :],
+                            (0, 1, 3, 2))
+        phi_top = hs[:, w, w] + jnp.sum(
+            FV3_RDGAS * st["pt"][:, w, w, :] * dpe, axis=3)
+        h = te + ptop * phi_top
+        return (float(jnp.sum(h * area) / FV3_GRAV),
+                float(jnp.sum(te * area) / FV3_GRAV))
     return energy
 
 
@@ -5424,6 +5441,12 @@ def _pe_conservation_note(diag: dict, total_area: float) -> str:
         flux = (e[-1] - e[0]) / (days * 86400.0) / float(total_area)
         out.append(f"energy dE/E/day={(e[-1] - e[0]) / e[0] / days:+.2e} "
                    f"({flux:+.3g} W/m^2)")
+        te = np.asarray(diag.get("total_energy_fv3_te", []), np.float64)
+        if te.size == e.size:
+            # cube: FV3's te0_2d (no lid work), for FV3 comparisons
+            out.append(f"FV3 te0 (lid work excluded) "
+                       f"{(te[-1] - te[0]) / (days * 86400.0) / float(total_area):+.3g}"
+                       f" W/m^2")
         w = np.asarray(diag.get("lid_work", []), dtype=np.float64)
         if w.size == e.size:
             # moving lid (as83 on sigma): the core's budget is dE = lid work
@@ -5528,7 +5551,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             u, v = duo.winds(s)
             out = {
                 "mass": _area_weighted_sum(duo.ps(s), duo.area),
-                "total_energy": _duo_energy(s),
+                **dict(zip(("total_energy", "total_energy_fv3_te"),
+                           _duo_energy(s))),
                 "max_wind": float(np.max(np.hypot(u, v))),
                 "ps_perturbation": float(np.max(np.abs(duo.ps(s) - _ps0))),
             }

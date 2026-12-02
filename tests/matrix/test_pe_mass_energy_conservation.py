@@ -285,15 +285,32 @@ def test_spectral_energy_step_zero(M, jw_latlon_energy):
 
 
 def test_duo_energy_step_zero(M, jw_latlon_energy):
-    """FV3 duo te0_2d on the JW IC vs the lat-lon enthalpy-form energy: equal
-    up to FV3's lid term -p_top Phi_top / g (measured 0.36 % on CAM6 L32);
-    catches compute-window area weighting and the division by g (each an
-    O(1) or larger factor)."""
+    """FV3 duo energies on the JW IC vs the lat-lon enthalpy-form energy.
+    H (the matrix's total_energy: the same enthalpy form, D-grid KE) matches
+    it (RATIO_H, measured below); FV3's te0_2d is below it by its lid term
+    -p_top Phi_top / g (measured 0.36 % on CAM6 L32).  Catches
+    compute-window area weighting and the division by g (each an O(1) or
+    larger factor) and a lost lid correction in H (0.36 %)."""
     from scripts.matrix._cube_duo_adapters import build_duo_hydro
     duo = build_duo_hydro(36, perturbed=True,
                           **M._duo_vertical_kw("hybrid", M.DEFAULT_NLEV))
-    e = M._duo_pe_energy_fn(duo)(duo.state)
-    assert 0.990 < e / jw_latlon_energy < 0.999
+    h, te = M._duo_pe_energy_fn(duo)(duo.state)
+    print("H/E_latlon", h / jw_latlon_energy, "te/E_latlon",
+          te / jw_latlon_energy)
+    assert 0.990 < te / jw_latlon_energy < 0.999
+    assert abs(h / jw_latlon_energy - 1.0) < 1e-3
+    # a +1 K warming at fixed delp (fixed ps, ptop, terrain): H - te moves
+    # by exactly the lid term ptop*dPhi_top/g = ptop*R*1K*ln(ps/ptop)/g
+    # per unit area, i.e. H is recomputed per state, not offset once
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RDGAS
+    b1 = {**duo.state,
+          "state": {**duo.state["state"], "pt": duo.state["state"]["pt"] + 1.0}}
+    h1, te1 = M._duo_pe_energy_fn(duo)(b1)
+    ptop = float(duo.model.ptop)
+    ps = np.asarray(duo.ps(duo.state))
+    want = np.sum(np.asarray(duo.area) * ptop * FV3_RDGAS
+                  * np.log(ps / ptop)) / FV3_GRAV
+    assert (h1 - te1) - (h - te) == pytest.approx(want, rel=1e-9)
 
 
 def test_ico_sigma_jw_energy_with_sb(M, tmp_path, monkeypatch):

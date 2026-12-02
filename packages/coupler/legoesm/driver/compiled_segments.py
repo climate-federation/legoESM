@@ -2403,7 +2403,7 @@ def build_segment_fn(
         )
         if not _clr_on or _clr_is_no_rad_variant:
             _clr_fresh = "hold"
-        elif step_unified_no_rad is not None:
+        elif step_unified_no_rad is not None and _step_unified is step_unified:
             _clr_fresh = "always"
         else:
             _clr_fresh = "cond"
@@ -2967,14 +2967,25 @@ def build_segment_fn(
 
     def _run_single(carry: SegmentCarry, n_steps: int,
                     forcing: SegmentForcing) -> SegmentCarry:
-        """Legacy single-scan body.
+        """Single-scan body (also used by ``.raw`` for AD / training).
 
-        Used when ``step_unified_no_rad`` is not provided, when
-        ``rad_update_steps <= 1`` (always-rad, no subcycle benefit
-        beyond what the rad-only variant already gives), or when
-        ``n_steps`` does not divide evenly by ``rad_update_steps``.
+        When ``step_unified_no_rad`` is supplied with ``rad_update_steps > 1``,
+        ``step_unified`` has ``static_need_rad=True`` (which ignores ``need_rad``
+        and runs radiation every step).  Dispatch via ``jax.lax.cond(need_rad, ...)``
+        between ``step_unified`` and ``step_unified_no_rad`` so ``.raw`` matches
+        the subcycled radiation cadence identically.
         """
-        _step_fn = _make_single_step(forcing)
+        if step_unified_no_rad is not None and rad_update_steps > 1:
+            def _dynamic_step_unified(need_rad, *args, **kwargs):
+                return jax.lax.cond(
+                    need_rad,
+                    lambda _: step_unified(need_rad, *args, **kwargs),
+                    lambda _: step_unified_no_rad(need_rad, *args, **kwargs),
+                    None,
+                )
+            _step_fn = _make_single_step(forcing, step_fn=_dynamic_step_unified)
+        else:
+            _step_fn = _make_single_step(forcing)
         if _resolve_checkpoint(gradient_checkpoint, n_steps):
             # Long differentiated rollout -> nested (sqrt-N) checkpointing so the
             # reverse-mode carry storage is O(sqrt(n_steps)), not O(n_steps) which

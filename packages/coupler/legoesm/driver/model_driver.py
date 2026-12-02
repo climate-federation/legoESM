@@ -19246,17 +19246,6 @@ class ModelDriver:
         # the schemes.  Pure Held-Suarez (all schemes 'none') and dynamics-only
         # fall through to the stateless run_atm_latlon_spmd lane below.
         if self._operator_split_spmd_active():
-            if getattr(cfg, "latlon_spmd_compiled_segments", False):
-                # Never a silent no-op: the operator-split unified-physics
-                # SPMD lane steps per-step (no compiled-scan segments yet),
-                # so a set flag would silently change nothing there.
-                raise NotImplementedError(
-                    "latlon_spmd_compiled_segments=True applies to the "
-                    "STATELESS lat-lon SPMD lane (dynamics-only / pure "
-                    "Held-Suarez via run_atm_latlon_spmd); the operator-"
-                    "split unified-physics SPMD lane does not run compiled "
-                    "scan segments yet. Unset the flag, or set every "
-                    "parameterization to 'none'.")
             return self._run_operator_split_spmd(start_step, start_day, mesh)
         # Every scheme is 'none' here (any configured scheme routes to the
         # operator-split lane above), so no scheme kernel runs.
@@ -19390,6 +19379,7 @@ class ModelDriver:
             build_operator_split_statics, GHG_SPECIES_ORDER,
         )
         from legoesm.driver.sharded_operator_split_step import (
+            make_sharded_operator_split_segment,
             make_sharded_operator_split_step,
             shard_operator_split_carry, shard_operator_split_forcing,
         )
@@ -19547,12 +19537,23 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
         )
-        sharded_step = make_sharded_operator_split_step(
-            self.model, mesh, statics,
-            fix_mass=cfg.dycore.fix_mass,
-            rad_update_steps=ctx["RAD_UPDATE_STEPS"],
-            start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
-            persistent_cgrid=self._persistent_cgrid_active())
+        _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))
+        if _use_compiled_seg:
+            sharded_segment = make_sharded_operator_split_segment(
+                self.model, mesh, statics,
+                fix_mass=cfg.dycore.fix_mass,
+                rad_update_steps=ctx["RAD_UPDATE_STEPS"],
+                start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
+                persistent_cgrid=self._persistent_cgrid_active())
+            sharded_step = None
+        else:
+            sharded_segment = None
+            sharded_step = make_sharded_operator_split_step(
+                self.model, mesh, statics,
+                fix_mass=cfg.dycore.fix_mass,
+                rad_update_steps=ctx["RAD_UPDATE_STEPS"],
+                start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
+                persistent_cgrid=self._persistent_cgrid_active())
         from legoesm.parallel.latlon_spmd import to_vface_lower
 
         def _v_full(v_lower):
@@ -19666,8 +19667,11 @@ class ModelDriver:
 
             if seg_idx == 0:
                 _t_jit = time.time()
-            for _ in range(seg_steps):
-                carry = sharded_step(carry, forcing)
+            if _use_compiled_seg:
+                carry = sharded_segment(carry, forcing, seg_steps)
+            else:
+                for _ in range(seg_steps):
+                    carry = sharded_step(carry, forcing)
             if seg_idx == 0:
                 jax.block_until_ready(carry.u)
                 if _io_rank:
@@ -19746,8 +19750,7 @@ class ModelDriver:
             # sharding (pack_carry promotes accumulators to the precision
             # policy's storage dtype, which need not equal state.T's ``_sd``).
             _reseed = {
-                _nm: jax.device_put(
-                    jnp.zeros(_leaf.shape, _leaf.dtype), _leaf.sharding)
+                _nm: jnp.zeros_like(_leaf)
                 for _nm in carry._fields
                 if _nm.endswith("_accum") or _nm == "max_cfl"
                 # None leaves are the "diagnostic off" encoding (e.g.

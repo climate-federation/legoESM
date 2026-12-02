@@ -38,11 +38,10 @@ deck is built from the spec's own ``DUO_TAIL_CFG`` via
 
 WHAT THIS MODULE DOES NOT DO: it introduces no numerics of its own --
 every arithmetic operation lives in an already-ported kernel; the
-barrier extents are the halo module's; ``d_con = 0.0`` throughout (the
-shipped duo decks set it so), hence the KE-to-heat pathway and its
-``heat_source`` allocation (``dyn_core.F90:322-325``, gated on
-``d_con > 1.0E-5``) are inactive and d_con is not a parameter of this
-module at all; and there is no moist or tracer path in this tail --
+barrier extents are the halo module's; FV3 ``d_con`` comes from the
+deck (``SWConfig.d_con``, 0.0 on the oracle decks): above 1e-5 this
+tail returns d_sw6's per-level ``heat_s`` (hydrostatic arm only) and
+``acoustic_loop_3d`` accumulates and applies it; and there is no moist or tracer path in this tail --
 nothing between d_sw3 and d_sw6 reads a moisture field.
 """
 from __future__ import annotations
@@ -99,6 +98,27 @@ from legoesm.grids.fv3_duo_halos import (
 _TAIL_DECK = SWConfig.from_mapping(DUO_TAIL_CFG)
 
 
+def require_d_con(fname, deck, hydrostatic) -> bool:
+    """Screen the deck's FV3 ``d_con`` (dissipative heating) and return
+    whether the heating block is on (``d_con > 1e-5``, sw_core.F90:1953).
+    It must be a finite float in [0, 1]; on it needs the hydrostatic arm
+    (the NH heat_source also carries d_sw2's w-damping heating, not
+    routed here) and ``damp_v > 1e-5`` (see ``d_sw6_duo``)."""
+    d_con = deck.d_con
+    if isinstance(d_con, (bool, jax.Array)) or not isinstance(
+            d_con, (int, float)) or not (0.0 <= float(d_con) <= 1.0):
+        raise ValueError(f"{fname}: d_con must be a static float in "
+                         f"[0, 1], got {d_con!r}")
+    on = float(d_con) > 1.0e-5
+    if on and not hydrostatic:
+        raise NotImplementedError(
+            f"{fname}: d_con > 0 is ported on the hydrostatic arm only")
+    if on and not deck.damp_v > 1.0e-5:
+        raise NotImplementedError(
+            f"{fname}: d_con > 0 needs damp_v (vtdm4) > 1e-5 on this lane")
+    return on
+
+
 def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                       dt, km, *, cfg: SWConfig | None = None,
                       hydrostatic: bool = True,
@@ -149,9 +169,9 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     selects the deck built from the spec's ``DUO_TAIL_CFG``.  A dict
     raises.  ``damp_w=None`` reproduces the spec's fallback exactly
     (``damp_w -> cfg.damp_v`` on the NH arm, ``0.0`` on the
-    hydrostatic arm).  ``d_con`` is not a parameter: it is 0.0
-    throughout (the shipped duo decks set it so) and cannot be turned
-    on from here.
+    hydrostatic arm).  ``d_con`` is the deck's (``cfg.d_con``); above
+    1e-5 the return also carries ``heat_s`` ``(6, n, n, km)``, d_sw6's
+    heat_source on the compute window (hydrostatic arm only).
     """
     fname = "dsw_tail_phase_3d"
     km = require_km(fname, km)
@@ -231,6 +251,10 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     fdt = state["u"].dtype              # f64 by the gate above
     nh_damp_w = 0.0 if hydrostatic else (
         deck.damp_v if damp_w is None else damp_w)
+    # FV3 d_con (dissipative heating): d_sw6's per-level heat_s on the
+    # compute window, returned as ``heat_s`` (6, n, n, km); dyn_core
+    # (acoustic_loop_3d) accumulates and applies it.  Hydrostatic only.
+    heat_on = require_d_con(fname, deck, hydrostatic)
 
     if batched:
         return _dsw_tail_phase_3d_batched(
@@ -281,7 +305,7 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     per_face = []
     for t in range(batch_size(ctx)):
         gs_t, fl_t = ctx.gs6[t], ctx.flags6[t]
-        u_lv, v_lv, w_lv = [], [], []
+        u_lv, v_lv, w_lv, heat_lv = [], [], [], []
         ke_corner = []          # S12, the corner KE this phase assembles
         # The spec allocates each diagnostic from the shape the stage
         # actually returns; here the per-level lists carry that rôle and
@@ -327,7 +351,7 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                 hord_vt=deck.hord_vt, nord=deck.nord,
                 dddmp=deck.dddmp, d2_bg=deck.d2_bg + d2k[k],
                 d4_bg=deck.d4_bg,
-                d_con=0.0, hydrostatic=hydrostatic,
+                d_con=deck.d_con, hydrostatic=hydrostatic,
                 w=None if hydrostatic else dsw_outs["w"][t][..., k],
                 dw=None if hydrostatic else dsw_outs["dw"][t][..., k],
                 damp_w=nh_damp_w)
@@ -339,10 +363,15 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                            # below the sponge trace no del-2 chain at all
                            # (bitwise the pre-B1 step there; the batched arm
                            # adds an exact 0.0 flux instead)
-                           d_con=0.0, sponge_on=bool(sponge_on and d2k[k] > 0.0),
-                           d2_sponge=d2k[k])
+                           d_con=deck.d_con,
+                           sponge_on=bool(sponge_on and d2k[k] > 0.0),
+                           d2_sponge=d2k[k],
+                           delp=dsw_outs["delp"][t][..., k],
+                           ub=s5["ub"], vb=s5["vb"])
             u_lv.append(s6["u"])
             v_lv.append(s6["v"])
+            if heat_on:
+                heat_lv.append(s6["heat_source"])
             if not hydrostatic:
                 # w finalised against the UPDATED delp plus the d_sw2 dw
                 # increment (d_sw5's NH block); stacked into the return.
@@ -355,6 +384,8 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                 "ke_corner": stack_levels(fname, "ke_corner", ke_corner)}
         if not hydrostatic:
             face["w"] = stack_levels(fname, "w", w_lv)
+        if heat_on:
+            face["heat_s"] = stack_levels(fname, "heat_s", heat_lv)
         for nm, lvls in diag.items():
             if lvls:
                 face[nm] = stack_levels(fname, nm, lvls)
@@ -411,6 +442,7 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
     vmap, exactly the loop path's ``w=None``.
     """
     fname = "dsw_tail_phase_3d[batched]"
+    heat_on = require_d_con(fname, deck, hydrostatic)
     bview = build_batched_gs(ctx)
     shared = bview["flags"]
     da6, dac6 = bview["da_min6"], bview["da_min_c6"]
@@ -468,17 +500,20 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
                        s4["ke"], gs_t, fl, bd, npx, npx, dt=dt,
                        hord_vt=deck.hord_vt, nord=deck.nord,
                        dddmp=deck.dddmp, d2_bg=deck.d2_bg + d2_k,
-                       d4_bg=deck.d4_bg, d_con=0.0,
+                       d4_bg=deck.d4_bg, d_con=deck.d_con,
                        hydrostatic=hydrostatic, w=w_k, dw=dw_k,
                        damp_w=nh_damp_w)
         s6 = d_sw6_duo(u_k, v_k, s5["ut"], s5["vt"], s5["ke"],
                        s5["wk"], s5["vortfluxx"], s5["vortfluxy"],
                        gs_t, fl, bd, npx, npx, nord_v=deck.nord_v,
-                       damp_v=deck.damp_v, d_con=0.0,
-                       sponge_on=sponge_on, d2_sponge=d2_k)
+                       damp_v=deck.damp_v, d_con=deck.d_con,
+                       sponge_on=sponge_on, d2_sponge=d2_k,
+                       delp=delp_k, ub=s5["ub"], vb=s5["vb"])
         face = {"u": s6["u"], "v": s6["v"], "ke_corner": ke,
                 "ke": s5["ke"], "wk": s5["wk"],
                 "divg_d": s5["divg_d"], "delpc": s5["delpc"]}
+        if heat_on:
+            face["heat_s"] = s6["heat_source"]
         if not hydrostatic:
             face["w"] = s5["w"]
         return face
@@ -510,7 +545,8 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
 
     # --- assembly: identical keys and layouts to the loop path --------
     names = ("u", "v", "ke_corner", "ke", "wk", "divg_d",
-             "delpc") + (() if hydrostatic else ("w",))
+             "delpc") + (() if hydrostatic else ("w",)) + (
+                 ("heat_s",) if heat_on else ())
     outs = {}
     for nm in names:
         if nm not in per or per[nm].shape[3] != km:

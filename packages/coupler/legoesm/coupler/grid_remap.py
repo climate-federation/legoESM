@@ -529,8 +529,9 @@ def rotate_tpoint_currents_to_geographic(u_c, v_c, cos_alpha_u, sin_alpha_u):
     # unit (cosα, sinα) so averaging unit vectors does not shrink the rotation.
     cos_T = 0.5 * (cos_a_u[:, :-1] + cos_a_u[:, 1:])
     sin_T = 0.5 * (sin_a_u[:, :-1] + sin_a_u[:, 1:])
-    norm = jnp.sqrt(cos_T * cos_T + sin_T * sin_T)
-    norm = jnp.where(norm > 1e-12, norm, 1.0)   # safety floor (degenerate cell)
+    norm_sq = cos_T * cos_T + sin_T * sin_T
+    valid_norm = norm_sq > 1e-24
+    norm = jnp.where(valid_norm, jnp.sqrt(jnp.where(valid_norm, norm_sq, 1.0)), 1.0)
     cos_T = cos_T / norm
     sin_T = sin_T / norm
     u_east = u_c * cos_T - v_c * sin_T
