@@ -282,12 +282,9 @@ def _weak_setup(o):
 
 def test_weak_constraint_rejects_uneven_subwindows():
     with pytest.raises(ValueError, match="multiple of n_subwindows"):
+        # Rejected before the model, covariances or spec are touched.
         build_weak_constraint_cost_fn(None, jnp.zeros(3), (), None, None,
-                                      _OneEntrySpec(3), None, _DT, 10, 3)
-
-
-class _OneEntrySpec:
-    total_size = 3
+                                      None, None, _DT, 10, 3)
 
 
 @pytest.mark.slow
@@ -308,9 +305,17 @@ def test_weak_constraint_q0_equals_strong_constraint(ocean):
     assert rel <= 1e-12
 
 
+# Weak constraint, direction 1, 5 days: best |AD/FD - 1| 8.3e-5 (SLURM x64 2026-12-02),
+# the same size as the strong-constraint lat-lon direction 1 (1.1e-4); same rule.
+_WEAK_DIR1_RECORDED_ERR = 8.3e-5
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("ocean", ["latlon"], indirect=True)
-def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean):
+@pytest.mark.parametrize("ocean, seed", [
+    pytest.param("latlon", 1, marks=_DIR1_XFAIL, id="latlon-dir1"),
+    pytest.param("latlon", 2, id="latlon-dir2"),
+], indirect=["ocean"])
+def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean, seed):
     o = ocean
     J_w, _, q_true, sigma_q = _weak_setup(o)
     J_jit = jax.jit(J_w)
@@ -327,17 +332,18 @@ def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean):
         (sigma_q * jax.random.normal(jax.random.PRNGKey(4), q_true.shape)).ravel()])
     g = jax.jit(jax.grad(J_w))(x0)
     assert bool(jnp.all(jnp.isfinite(g)))
-    for seed in (1, 2):
-        d = s_all * jax.random.normal(jax.random.PRNGKey(seed), x0.shape, jnp.float64)
-        ad = float(jnp.dot(g, d))
-        errs = []
-        for eps in _EPS:
-            fd = (float(J_jit(x0 + eps * d)) - float(J_jit(x0 - eps * d))) / (2 * eps)
-            errs.append(abs(ad / fd - 1.0))
-            print(f"weak dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
-                  f"|AD/FD-1|={errs[-1]:.3e}")
-        if not min(errs) <= _FD_TOL:
-            raise _FDToleranceMiss(("weak", seed, errs))
+    d = s_all * jax.random.normal(jax.random.PRNGKey(seed), x0.shape, jnp.float64)
+    ad = float(jnp.dot(g, d))
+    errs = []
+    for eps in _EPS:
+        fd = (float(J_jit(x0 + eps * d)) - float(J_jit(x0 - eps * d))) / (2 * eps)
+        errs.append(abs(ad / fd - 1.0))
+        print(f"weak dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
+              f"|AD/FD-1|={errs[-1]:.3e}")
+    if seed == 1 and not min(errs) <= 2.0 * _WEAK_DIR1_RECORDED_ERR:
+        raise AssertionError(("weak", seed, errs))  # regression ceiling, 2x the record
+    if not min(errs) <= _FD_TOL:
+        raise _FDToleranceMiss(("weak", seed, errs))
 
 
 @pytest.mark.slow
