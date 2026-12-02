@@ -383,3 +383,52 @@ def test_cam_fv_on_the_production_deck_adds_no_validation_error():
     # the bare deck lacks machine paths; the switch must add nothing to those errors
     assert errors(cfg) == errors(off)
     assert not any("physics_height_form" in m for m in errors(cfg))
+
+
+def test_ridge_drag_is_audited_for_cam_fv_and_reads_rho_only_for_its_dissipation():
+    """cam6_ridge takes CAM's zm/zi (the cam_fv form) and builds its own
+    densities (gw_prof); the host's rho reaches only the dissipation
+    diagnostic, so the layer-mass density the cam_fv host passes changes no
+    tendency."""
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection import ConvectionConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.cam6_ridge import cam6_ridge_gwd
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import (
+        CAM6RidgeConfig, GravityWaveDragConfig)
+    from legoesm.atmosphere.physics.gravity_wave_drag.integration import make_gwd_physics
+    from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
+    from legoesm.atmosphere.physics.radiation import RadiationConfig
+    from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
+    rdg = GravityWaveDragConfig(scheme="cam6_ridge")
+    assert callable(make_gwd_physics(rdg, "mpas", 1800.0, height_form="cam_fv"))
+    bare = PhysicsConfig(radiation=RadiationConfig(scheme="none"),
+                         convection=ConvectionConfig(scheme="none"),
+                         turbulence=TurbulenceConfig(scheme="none"),
+                         microphysics=MicrophysicsConfig(scheme="none"),
+                         gravity_wave_drag=rdg, height_form="cam_fv")
+    assert callable(make_physics(bare, model_type="mpas", dt=1800.0, surface_bulk_coeffs=None))
+
+    T, q, pf, ph = _columns()
+    z_full, z_half = cam_fv_heights(T, ph, q)
+    ncol, nlev = T.shape
+    k = jnp.arange(nlev)[None, :]
+    u = 4.0 + 12.0 * jnp.cos(0.3 * k) + jnp.linspace(0.0, 6.0, ncol)[:, None]
+    v = 3.0 * jnp.sin(0.2 * k) + 0.0 * u
+    ridges = jnp.stack([jnp.full((ncol, 10), 800.0), jnp.full((ncol, 10), 35.0),
+                        jnp.full((ncol, 10), 0.6), jnp.full((ncol, 10), 12.0),
+                        jnp.full((ncol, 10), 0.05)], axis=-1)
+    rho_mass, rho_eos = layer_mass_density(ph, z_half), compute_rho(T, pf, q_v=q)
+    lat = jnp.zeros(ncol)
+    a = cam6_ridge_gwd(u, v, T, pf, ph, z_full, z_half, rho_mass, lat, 1800.0,
+                       CAM6RidgeConfig(), ridges=ridges)
+    b = cam6_ridge_gwd(u, v, T, pf, ph, z_full, z_half, rho_eos, lat, 1800.0,
+                       CAM6RidgeConfig(), ridges=ridges)
+    assert float(jnp.max(jnp.abs(a.du_dt))) > 0.0
+    for f in ("du_dt", "dv_dt", "dT_dt"):
+        np.testing.assert_array_equal(np.asarray(getattr(a, f)), np.asarray(getattr(b, f)))
+    assert float(jnp.max(jnp.abs(a.eps_gwd - b.eps_gwd))) > 0.0   # the one consumer of rho
+    # the heights do matter: the default form moves the drag
+    zf0, zh0 = compute_heights_from_sigma(T, ph, q)
+    c = cam6_ridge_gwd(u, v, T, pf, ph, zf0, zh0, rho_eos, lat, 1800.0,
+                       CAM6RidgeConfig(), ridges=ridges)
+    assert float(jnp.max(jnp.abs(c.du_dt - a.du_dt))) > 0.0

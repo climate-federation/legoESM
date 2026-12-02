@@ -322,10 +322,10 @@ def make_physics(
                              f"got model_type={model_type!r}")
         if (config.convection.scheme not in ("zhang_mcfarlane", "none")
                 or config.turbulence.scheme not in ("clubb", "none")
-                or config.gravity_wave_drag.scheme not in ("mcfarlane", "none")):
+                or config.gravity_wave_drag.scheme not in ("mcfarlane", "cam6_ridge", "none")):
             raise ValueError(
                 "height_form='cam_fv' is audited for convection='zhang_mcfarlane', "
-                "turbulence='clubb' and gravity_wave_drag='mcfarlane' only (their "
+                "turbulence='clubb' and gravity_wave_drag='mcfarlane' / 'cam6_ridge' only (their "
                 "hosts follow CAM's layer-mass convention); got convection="
                 f"{config.convection.scheme!r}, turbulence="
                 f"{config.turbulence.scheme!r}, gravity_wave_drag="

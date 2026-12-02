@@ -405,7 +405,7 @@ def make_gwd_physics(
             "(it needs the per-cell area and threads its retained-tendency "
             f"carry there); got model_type={model_type!r}.")
     _require_height_form(height_form, model_type, gwd_config.scheme,
-                         ("mcfarlane", "none"))
+                         ("mcfarlane", "cam6_ridge", "none"))
     if model_type == "hydrostatic":
         return _make_hydrostatic_gwd(gwd_config, dt)
     elif model_type == "nonhydrostatic":
@@ -935,8 +935,10 @@ def _make_mpas_gwd(
         z_full, z_half = _compute_heights_from_sigma(
             T_col, p_half_col, q_v=q_v_col, form=height_form)
         if height_form == "cam_fv":
-            # mcfarlane (the one scheme audited here) takes rho for its
-            # column dissipation diagnostic only: weight it by the layer mass.
+            # mcfarlane and cam6_ridge (the schemes audited here) take rho
+            # for their column dissipation diagnostic only (the ridge scheme
+            # builds its own densities in gw_prof, as CAM does from zm/zi of
+            # geopotential_t): weight it by the layer mass.
             rho = _layer_mass_density(p_half_col, z_half)
         else:
             rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)

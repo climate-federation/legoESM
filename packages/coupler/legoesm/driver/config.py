@@ -2748,11 +2748,11 @@ class ExperimentConfig(NamedTuple):
                     "'cam_l32' only (top 225.5 Pa); got "
                     f"{g.vertical_coord!r}")
             if (self.convection != "zhang_mcfarlane" or self.turbulence != "clubb"
-                    or self.gravity_wave_drag not in ("mcfarlane", "none")):
+                    or self.gravity_wave_drag not in ("mcfarlane", "cam6_ridge", "none")):
                 errors.append(
                     "physics_height_form='cam_fv' is audited for convection="
                     "'zhang_mcfarlane', turbulence='clubb' and gravity_wave_drag="
-                    "'mcfarlane' only; got "
+                    "'mcfarlane' / 'cam6_ridge' only; got "
                     f"convection={self.convection!r}, turbulence={self.turbulence!r}, "
                     f"gravity_wave_drag={self.gravity_wave_drag!r}")
         if not isinstance(self.tofd_beljaars, bool):
