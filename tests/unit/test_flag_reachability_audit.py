@@ -65,6 +65,7 @@ from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
     CLUBB_HOST_CHOICES,
     CLUBB_SCALAR_FIELDS,
     DycoreConfig,
@@ -243,7 +244,10 @@ _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
                  "ZM_CHOICE_FIELDS": ZM_CHOICE_FIELDS,
                  "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS,
-                 "CLUBB_HOST_CHOICES": CLUBB_HOST_CHOICES}
+                 "CLUBB_HOST_CHOICES": CLUBB_HOST_CHOICES,
+                 # gwd_config_for reads cam6_ridge_<f> for f in this table
+                 "CAM6_RIDGE_DECK_FIELDS": tuple(
+                     f"cam6_ridge_{f}" for f in CAM6_RIDGE_DECK_FIELDS)}
 
 
 def _spec_midpoint(field):
