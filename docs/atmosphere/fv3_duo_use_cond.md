@@ -83,9 +83,12 @@ Decomposition (diagnostic monkeypatches, not shipped):
   tracers at every call, so the drift does not accumulate across calls;
   it does perturb the in-step pressure.  Kept faithful by vote V5.
 * q = 0 (use_cond, hydrostatic): bitwise equal to the vapour-only moist
-  step.  NH q = 0 is not bitwise to moist=False on main either (the sibling
-  NH pkz issue); with use_cond MOIST_CAPPA's cappa at q = 0 is
-  rdgas/(rdgas+cv_air), not bitwise akap.
+  step.  Since #2761 the vapour-only NH arm with q = 0 is bitwise the dry
+  run.  NH use_cond with q = 0 is NOT bitwise to dry (delp 7.6e-11 Pa,
+  w 1.2e-12 m/s after one step): cappa(q=0) equals akap bitwise, but the
+  MOIST_CAPPA algebra re-associates the same quantities (SIM1 t1g =
+  2*dt*dt with gm2 vs gama*2*dt*dt; remap cappa/(1-cappa) vs
+  rdgas/(cp-rdgas)), exactly as the Fortran's #ifdef arms do.
 
 ## Votes (codex, Inkling local model, author; GLM unavailable this session)
 
