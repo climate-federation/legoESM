@@ -43,15 +43,30 @@ def ocean_setup():
     return grid, z_coord, state, config
 
 
+class _FP32AreaGuard(Exception):
+    """The duo area guard refusing an ed grid whose areas were computed
+    in float32 (JAX x64 disabled)."""
+
+
 @pytest.mark.xfail(
+    condition=not jax.config.x64_enabled,
     strict=True,
-    reason="Pre-existing on main: the jitted one-step ocean gradient is wrong "
-           "by 300-400x in its baroclinic part; fixed on a separate branch.")
+    raises=_FP32AreaGuard,
+    reason="The cube grid's float32 area error with JAX x64 disabled is "
+           "pre-existing on main (2.8e-5 relative at C8, 4.7% at C96); this "
+           "PR's FV3 duo barotropic area guard now rejects such a grid. The "
+           "geometry fix is pending on its own branch.")
 @pytest.mark.parametrize("disc_name", DISCRETIZATIONS)
 def test_differentiability(disc_name, ocean_setup):
     """Test jax.grad through N_STEPS of model.step()."""
     grid, z_coord, state, config = ocean_setup
-    model = OceanModel(grid, z_coord, config, discretization=disc_name)
+    try:
+        model = OceanModel(grid, z_coord, config, discretization=disc_name)
+    except ValueError as e:
+        if str(e).startswith("barotropic_duo: ocean and duo cell areas "
+                             "differ by "):
+            raise _FP32AreaGuard(str(e)) from e
+        raise
 
     def loss(T_data):
         s = state._replace(T=state.T.replace(data=T_data))
