@@ -656,7 +656,8 @@ def main(argv=None):
                  "--output", str(a.out / "omip_setup")]
     import os
     extra = os.environ.get("OWB_EXTRA_OMIP_ARGV", "").split()   # PROBE ONLY: overrides the argv above
-    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM")
+    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM",
+                                 "OWB_SAMPLE_DATES")
                      if os.environ.get(v)]
     if probe_physics and not any(os.environ.get(v) for v in ("OWB_FD_CHECK", "OWB_GRAD_ONLY", "OWB_ENSEMBLE")):
         raise SystemExit(f"{probe_physics} change the physics or the loss and are for probes only "
@@ -666,6 +667,8 @@ def main(argv=None):
         argv_omip += ["--woa-init", "--woa-t", os.environ["OWB_WOA_NC"], "--woa-s", os.environ["OWB_WOA_NC"],
                       "--woa-t-var", "thetao", "--woa-s-var", "so"]
     dates = sample_dates(a.first_year, a.last_year, span, a.n_samples, a.seed)
+    if os.environ.get("OWB_SAMPLE_DATES"):   # PROBE ONLY: fixed start dates (same date across lengths)
+        dates = [np.datetime64(d) for d in os.environ["OWB_SAMPLE_DATES"].split(",")]
     cap, n_gap = O.depth_cap([O.load_day(a.store, d) for d in dates], dz)
     cap_file = a.dz_file.with_name("oras5_depth_cap.npy")
     np.save(cap_file, cap)
