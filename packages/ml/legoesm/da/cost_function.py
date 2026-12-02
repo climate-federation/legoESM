@@ -6,6 +6,8 @@ Two cost builders share one rollout core:
 - :func:`build_flux_cost_fn` — BOUNDARY / SURFACE-FLUX inversion: the control
   vector is a time-varying surface forcing; the initial state is fixed and the
   forcing that best fits the observations is recovered.
+- :func:`build_weak_constraint_cost_fn` — WEAK-CONSTRAINT state inversion: the
+  initial state plus one model-error increment per later sub-window.
 
 Both are pure functions of the control vector, differentiable by jax.grad, and
 share :func:`_obs_cost_rollout` so the adjoint-memory schedules and all
@@ -23,6 +25,7 @@ from legoesm.da.control_vector import (
     apply_forcing_slice,
     control_to_forcing_series,
     control_to_state,
+    state_to_control,
 )
 from legoesm.training.checkpoint_schedule import (
     VALID_STORAGE,
@@ -329,6 +332,95 @@ def build_cost_and_grad_fn(
         storage=storage,
     )
     return jax.value_and_grad(cost_fn)
+
+
+def build_weak_constraint_cost_fn(
+    model,
+    background: jax.Array,
+    observations: tuple,
+    B,
+    Q,
+    control_spec,
+    template_state,
+    dt: float,
+    n_steps: int,
+    n_subwindows: int,
+    checkpoint: bool = True,
+    *,
+    checkpoint_schedule: str | None = None,
+    checkpoints: int | None = None,
+    storage: str = "recompute",
+) -> Callable[[jax.Array], jax.Array]:
+    """Weak-constraint 4D-Var cost: the model is not assumed perfect.
+
+    The window of ``n_steps`` is split into ``n_subwindows`` = K equal sub-windows
+    of L = n_steps / K steps.  The control is ``concat(x0, q_1, ..., q_{K-1})``,
+    each piece in the state control space of ``control_spec``: ``x0`` is the
+    initial state and ``q_k`` a model-error increment added to the state (in
+    control space) at the start of sub-window k, i.e. just before step k * L:
+
+    J = 1/2 (x0 - x_b)^T B^{-1} (x0 - x_b) + 1/2 sum_k q_k^T Q^{-1} q_k
+        + 1/2 sum_i (y_i - H_i(x_i))^T R_i^{-1} (...)
+
+    With every ``q_k = 0`` it equals :func:`build_cost_fn` (strong constraint).
+    Budgets: each ``q_k`` deliberately adds or removes the T/S/eta/momentum it
+    contains; that is the model-error estimate, and it is reported by the
+    control, not hidden.  ``Q`` needs ``.inv_multiply`` (e.g. DiagonalB over one
+    state-sized vector).  ``observations`` and the remaining arguments are as in
+    :func:`build_cost_fn`; ``n_steps`` must be a positive multiple of K.
+    """
+    if not (isinstance(n_subwindows, numbers.Integral) and n_subwindows >= 1):
+        raise ValueError(f"n_subwindows must be an integer >= 1, got {n_subwindows!r}")
+    if not (isinstance(n_steps, numbers.Integral) and n_steps >= 1):
+        raise ValueError(f"weak-constraint 4D-Var needs n_steps >= 1, got {n_steps!r}")
+    if n_steps % n_subwindows:
+        raise ValueError(
+            f"n_steps ({n_steps}) must be a multiple of n_subwindows ({n_subwindows})")
+    sub_len = n_steps // n_subwindows
+    n_state = control_spec.total_size
+    background = jnp.asarray(background)
+    if background.ndim != 1 or background.shape[0] != n_state:
+        raise ValueError(
+            f"background has shape {tuple(background.shape)}; expected a 1-D array of "
+            f"size {n_state} (the initial-state part of the control)")
+    checkpoint_schedule = _resolve_and_validate_dispatch(
+        checkpoint, checkpoint_schedule, storage, observations, n_steps
+    )
+
+    def cost_fn(x: jax.Array) -> jax.Array:
+        if x.ndim != 1 or x.shape[0] != n_subwindows * n_state:
+            raise ValueError(
+                f"weak-constraint control has shape {tuple(x.shape)}; expected "
+                f"({n_subwindows * n_state},) = n_subwindows * state control size")
+        x0 = x[:n_state]
+        # Row 0 is a zero increment at step 0, so row k is q_k for k >= 1.
+        q = jnp.concatenate([jnp.zeros((1, n_state), x.dtype),
+                             x[n_state:].reshape(n_subwindows - 1, n_state)])
+        dx = x0 - background
+        J_b = 0.5 * jnp.sum(dx * B.inv_multiply(dx))
+        J_q = 0.5 * jnp.sum(q * jax.vmap(Q.inv_multiply)(q))
+
+        def _add_increment(args):
+            i, s = args
+            return control_to_state(
+                state_to_control(s, control_spec) + q[i // sub_len], control_spec, s)
+
+        def indexed_step(i, s):
+            # Only sub-window starts touch the state, so between them (and with
+            # every q_k = 0 at i = 0) the rollout is exactly the strong-constraint one.
+            s = jax.lax.cond((i % sub_len == 0) & (i > 0), _add_increment,
+                             lambda args: args[1], (i, s))
+            return model.step(s, dt)
+
+        state_0 = control_to_state(x0, control_spec, template_state)
+        J_o = _obs_cost_rollout(
+            state_0, indexed_step, observations, n_steps,
+            J_b=J_b, checkpoint_schedule=checkpoint_schedule,
+            checkpoints=checkpoints, storage=storage,
+        )
+        return J_b + J_q + J_o
+
+    return cost_fn
 
 
 def build_flux_cost_fn(
