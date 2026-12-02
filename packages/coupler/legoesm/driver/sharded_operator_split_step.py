@@ -174,11 +174,12 @@ def shard_operator_split_carry(carry: SegmentCarry, mesh) -> SegmentCarry:
                               where="shard_operator_split_carry")
     if mesh is None:
         return carry
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
     n_dev = mesh.devices.size
     vl = _carry_valid_leads(carry)
     return SegmentCarry(**{
         name: (None if (v := getattr(carry, name)) is None
-               else jax.device_put(v, NamedSharding(
+               else multiprocess_safe_device_put(v, NamedSharding(
                    mesh, _carry_leaf_spec(name, v, n_dev, vl))))
         for name in SegmentCarry._fields
     })
@@ -186,16 +187,17 @@ def shard_operator_split_carry(carry: SegmentCarry, mesh) -> SegmentCarry:
 
 def shard_operator_split_forcing(forcing: SegmentForcing, mesh) -> SegmentForcing:
     """Commit a SegmentForcing to the lat-band layout. ``mesh=None`` -> unchanged."""
-    # FIRST statement: same rank-local early return + per-leaf all-gather as
+    # FIRST statement: same rank-local early return + per-leaf placement as
     # the carry twin (#1362 round 4, blocker 6).
     _agree_opsplit_mesh_entry(mesh, forcing,
                               where="shard_operator_split_forcing")
     if mesh is None:
         return forcing
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
     n_dev = mesh.devices.size
     return SegmentForcing(**{
         name: (None if (v := getattr(forcing, name)) is None
-               else jax.device_put(v, NamedSharding(
+               else multiprocess_safe_device_put(v, NamedSharding(
                    mesh, _forcing_leaf_spec(name, v, n_dev))))
         for name in SegmentForcing._fields
     })
@@ -668,6 +670,272 @@ def make_sharded_operator_split_step(
             set_halo_backend(_prev_backend, _prev_topo)
 
     return sharded_split_step
+
+
+def make_sharded_operator_split_segment(
+    model, mesh, statics, *, fix_mass, rad_update_steps, start_day,
+    ghg_keys=None, persistent_cgrid=False,
+):
+    """Build ``sharded_split_segment(carry, forcing, n_steps) -> carry``.
+
+    Compiles ``n_steps`` operator-split atmosphere steps inside ONE ``jax.lax.scan``
+    under ``shard_map`` (or on the serial grid when ``mesh is None``), eliminating
+    ``n_steps - 1`` Python host dispatches and ``n_steps - 1`` cross-process
+    ``process_allgather`` entry checks per segment when
+    ``latlon_spmd_compiled_segments=True``.
+    """
+    _agree_opsplit_spmd_entry(
+        model, mesh, statics, fix_mass=fix_mass,
+        rad_update_steps=rad_update_steps, ghg_keys=ghg_keys,
+        where="make_sharded_operator_split_segment",
+    )
+    dt = statics.dt
+    sigma_coord = model.sigma_coord
+    _perm_north = (
+        latlon_band_perms(mesh.devices.size)[0]
+        if (persistent_cgrid and mesh is not None)
+        else None
+    )
+    if persistent_cgrid and (
+        tuple(model.config.pole_v_bc) != (True, True)
+        or model.config.pole_v_bc_offset != 0
+    ):
+        raise ValueError(
+            "persistent_cgrid carries v in the v_lower layout, which drops the "
+            "north pole face as the v=0 wall; that needs pole_v_bc=(True, True) "
+            f"and pole_v_bc_offset=0, got {model.config.pole_v_bc} / "
+            f"{model.config.pole_v_bc_offset}"
+        )
+
+    def _v_faces(v_lower):
+        if mesh is None:
+            return jnp.concatenate([v_lower, jnp.zeros_like(v_lower[:1])], 0)
+        return reconstruct_vface_lower(v_lower, mesh.axis_names[0], _perm_north)
+
+    def _energy_pre(carry, u_in, v_in):
+        return _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in)
+
+    def _one_step(carry, band_geom, forcing_band,
+                  polar_mask=None, polar_mask_v=None):
+        if persistent_cgrid:
+            u_face, v_face = carry.u, _v_faces(carry.v)
+            _u_in, _v_in = face_to_cell_winds(u_face, v_face)
+        else:
+            u_face, v_face = cell_to_cgrid_winds_spmd(carry.u, carry.v)
+            _u_in, _v_in = carry.u, carry.v
+        cstate = CGridLatLonHydrostaticState(
+            u=u_face, v=v_face, T=carry.T, p_s=carry.p_s, phis=carry.phis,
+            tracers={},
+        )
+        out_cgrid, _ = model._step_cgrid_impl(
+            cstate, dt, physics_fn=None, phys_state=None,
+            grid=band_geom, sigma_coord=sigma_coord,
+            polar_mask=polar_mask, polar_mask_v=polar_mask_v,
+            pole_v_bc_masks=spmd_pole_end_masks(),
+            energy_pre=_energy_pre(carry, _u_in, _v_in),
+        )
+        hs_out = cgrid_to_hydrostatic(out_cgrid, band_geom)
+        T_new, p_s_new = hs_out.T.data, hs_out.p_s.data
+        u_cc, v_cc = hs_out.u.data, hs_out.v.data
+        if persistent_cgrid:
+            u_new, v_new = out_cgrid.u, to_vface_lower(out_cgrid.v)
+
+            def _lift(du, dv):
+                du_f, dv_f = model.lift_wind_increment(
+                    du, dv, grid=band_geom, polar_mask=polar_mask,
+                    polar_mask_v=polar_mask_v, own_polar_masks=mesh is None,
+                )
+                return du_f, to_vface_lower(
+                    model.wall_v(dv_f, spmd_pole_end_masks())
+                )
+        else:
+            u_new, v_new, _lift = u_cc, v_cc, None
+
+        _ke_out = _cut = None
+        if (
+            persistent_cgrid
+            and model.config.energy_fixer
+            and model.config.vertical_form.startswith("as83")
+        ):
+            _ke_out, _cut = _native_face_energy_return(
+                model, band_geom, out_cgrid.u, out_cgrid.v, _v_faces(v_new),
+                p_s_new,
+            )
+
+        if fix_mass:
+            _p_s_pre_mf = p_s_new
+            p_s_new, _fxm = fix_segment_dry_mass(
+                p_s_new, carry_moist(carry),
+                carry.target_mass, band_geom, statics.dsigma,
+            )
+            carry = carry._replace(
+                **{_nm: v for _nm, v in _fxm.items() if v is not None}
+            )
+            _dT_mf = mass_fixer_energy_dT(
+                model, T_new, u_cc, v_cc, carry.phis, _p_s_pre_mf, p_s_new,
+                band_geom, ke=_ke_out, extra_deficit=_cut,
+            )
+            if _dT_mf is not None:
+                T_new = T_new + _dT_mf.astype(T_new.dtype)
+        elif _ke_out is not None:
+            T_new = T_new + mass_fixer_energy_dT(
+                model, T_new, u_cc, v_cc, carry.phis, p_s_new, p_s_new,
+                band_geom, ke=_ke_out, extra_deficit=_cut,
+            ).astype(T_new.dtype)
+
+        need_rad, doy, sod = _need_rad_and_time(
+            carry.step_index, start_day, dt, rad_update_steps,
+        )
+        band_statics = dataclasses.replace(
+            statics, grid=band_geom,
+            lat=band_geom.grid_lat, lon=band_geom.grid_lon,
+            cell_area=band_geom.grid_area, forcing=forcing_band,
+        )
+        if ghg_keys is not None:
+            band_statics = dataclasses.replace(
+                band_statics,
+                ghg_vmr_override=ghg_array_to_dict(
+                    forcing_band.ghg_vmr, ghg_keys,
+                ),
+            )
+        lz = split_physics_single_rank(
+            carry, T_new, u_new, v_new, p_s_new, need_rad, doy, sod,
+            band_statics, u_cc=u_cc, v_cc=v_cc, lift_wind_increment=_lift,
+        )
+        return finalize_split_step(carry, lz, band_statics)
+
+    if mesh is None:
+        _serial_cache: dict = {}
+
+        def serial_segment(carry, forcing, n_steps: int):
+            steps = int(n_steps)
+            fn = _serial_cache.get(steps)
+            if fn is None:
+                @jax.jit
+                def fn(c_in, f_in):
+                    def _scan_body(c, _):
+                        return _one_step(c, model.grid, f_in), None
+                    c_out, _ = jax.lax.scan(_scan_body, c_in, xs=None, length=steps)
+                    return c_out
+                _serial_cache[steps] = fn
+            return fn(carry, forcing)
+
+        return serial_segment
+
+    n_dev = mesh.devices.size
+    axis = mesh.axis_names[0]
+    grid = model.grid
+    fold = getattr(grid, "fold", None)
+    if fold is not None and bool(getattr(fold, "is_active", False)):
+        raise NotImplementedError(
+            "operator-split SPMD: tripole north-fold is a follow-up."
+        )
+
+    band_grids = build_band_grids_atm(grid, n_dev)
+    template = band_grids[0]
+    afn = atm_grid_array_field_names(template)
+    rep = NamedSharding(mesh, P())
+    raw = {
+        name: jnp.stack([jnp.asarray(getattr(g, name)) for g in band_grids], 0)
+        for name in afn
+    }
+    nl = int(grid.n_lat) // n_dev
+    if model._polar_mask is not None:
+        raw["__polar_mask"] = jnp.stack(
+            [model._polar_mask[r * nl:(r + 1) * nl] for r in range(n_dev)], 0,
+        )
+        raw["__polar_mask_v"] = jnp.stack(
+            [model._polar_mask_v[r * nl:r * nl + nl + 1] for r in range(n_dev)], 0,
+        )
+    _ordered = list(raw)
+    assert_schema_agrees(
+        _ordered, n_dev,
+        context="make_sharded_operator_split_segment",
+        arrays=[raw[n] for n in _ordered],
+    )
+    stacks = {
+        name: checked_replicated_put(
+            raw[name], name, rep,
+            context="make_sharded_operator_split_segment",
+        )
+        for name in _ordered
+    }
+    _seg_cache: dict = {}
+
+    def sharded_split_segment(carry, forcing, n_steps: int):
+        _agree_opsplit_mesh_entry(
+            mesh, carry, forcing,
+            where="make_sharded_operator_split_segment.segment",
+        )
+        steps = int(n_steps)
+        if steps < 1:
+            raise ValueError(f"n_steps must be >= 1, got {steps}")
+
+        def _leaf_sig(pytree):
+            return tuple(
+                (getattr(l, "shape", ()), getattr(l, "dtype", None))
+                for l in jax.tree.leaves(pytree)
+            )
+
+        key = (
+            steps,
+            jax.tree.structure(carry),
+            jax.tree.structure(forcing),
+            _leaf_sig(carry),
+            _leaf_sig(forcing),
+        )
+        fn = _seg_cache.get(key)
+        if fn is None:
+            c_spec = _carry_specs(carry, n_dev)
+            f_spec = _forcing_specs(forcing, n_dev)
+            stacks_spec = jax.tree.map(lambda _x: P(), stacks)
+
+            def _body(carry_b, forcing_b, stacks_b):
+                r = jax.lax.axis_index(axis)
+                band_geom = template._replace(
+                    **{name: stacks_b[name][r] for name in afn}
+                )
+                pmask = (
+                    stacks_b["__polar_mask"][r]
+                    if "__polar_mask" in stacks_b
+                    else None
+                )
+                pmaskv = (
+                    stacks_b["__polar_mask_v"][r]
+                    if "__polar_mask_v" in stacks_b
+                    else None
+                )
+
+                def _scan_step(c_s, _):
+                    return _one_step(c_s, band_geom, forcing_b, pmask, pmaskv), None
+
+                c_out, _ = jax.lax.scan(_scan_step, carry_b, xs=None, length=steps)
+                return c_out
+
+            fn = jax.jit(
+                shard_map(
+                    _body, mesh=mesh,
+                    in_specs=(c_spec, f_spec, stacks_spec),
+                    out_specs=c_spec, check_vma=False,
+                )
+            )
+            _seg_cache[key] = fn
+
+        from legoesm.grids.halo import (
+            get_halo_backend, get_mpi_topology, get_spmd_mesh,
+            set_halo_backend, set_spmd_mesh,
+        )
+        _prev_backend = get_halo_backend()
+        _prev_topo = get_mpi_topology()
+        _prev_mesh = get_spmd_mesh()
+        try:
+            activate_latlon_spmd_halo(mesh)
+            return fn(carry, forcing, stacks)
+        finally:
+            set_spmd_mesh(_prev_mesh)
+            set_halo_backend(_prev_backend, _prev_topo)
+
+    return sharded_split_segment
 
 
 # Public alias for the tiled operator-split lane (tiled_operator_split_step)
