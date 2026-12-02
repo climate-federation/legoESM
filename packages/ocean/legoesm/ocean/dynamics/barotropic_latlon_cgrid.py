@@ -2740,14 +2740,42 @@ def _run_substep_loop(
         )
         return finals, trace
     if config.barotropic.differentiable_barotropic:
-        # scan path: pass (averaging, transport) weights as xs per substep
+        # scan path: pass (averaging, transport) weights as xs per substep,
+        # using 2-level sqrt(N) nested checkpointing so 50-960 substeps save
+        # O(sqrt(N)) carries instead of O(N) while staying forward bit-identical.
         def scan_body(carry, wts_i):
             new_carry = substep_body(wts_i, carry)
             return new_carry, None
 
-        finals, _ = jax.lax.scan(
-            scan_body, init_carry, xs=_xs, length=n_loop,
-        )
+        if n_loop <= 3:
+            finals, _ = jax.lax.scan(
+                scan_body, init_carry, xs=_xs, length=n_loop,
+            )
+        else:
+            import math as _math
+            _k = max(2, int(_math.isqrt(n_loop)))
+            _n_outer = n_loop // _k
+            _rem = n_loop - _n_outer * _k
+            _inner_step = jax.checkpoint(scan_body, prevent_cse=False)
+            _xs_main = jax.tree.map(
+                lambda a: a[: _n_outer * _k].reshape((_n_outer, _k) + a.shape[1:]),
+                _xs,
+            )
+
+            def _chunk_body(c, xs_chunk):
+                c_out, _ = jax.lax.scan(_inner_step, c, xs=xs_chunk, length=_k)
+                return c_out, None
+
+            _chunk_body = jax.checkpoint(_chunk_body, prevent_cse=False)
+
+            finals, _ = jax.lax.scan(
+                _chunk_body, init_carry, xs=_xs_main, length=_n_outer,
+            )
+            if _rem > 0:
+                _xs_rem = jax.tree.map(lambda a: a[_n_outer * _k :], _xs)
+                finals, _ = jax.lax.scan(
+                    _inner_step, finals, xs=_xs_rem, length=_rem,
+                )
     else:
         # fori_loop path: index into the filter + transport weights
         def fori_body(i, carry):
