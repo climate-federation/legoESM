@@ -134,6 +134,12 @@ def initialize_jax_distributed_multiprocess(
     if _launcher_size is not None and _launcher_size <= 1:
         return 0, 1
     if _launcher_size is None:
+        from legoesm.runtime.backend import tpu_pod_process_count
+        _tpu_nproc = tpu_pod_process_count()
+        if _tpu_nproc > 1:
+            if not jax.distributed.is_initialized():
+                jax.distributed.initialize(local_device_ids=local_device_ids)
+            return int(jax.process_index()), int(jax.process_count())
         # NO launcher env at all (codex Medium): overwhelmingly a plain
         # ``python script.py`` — honour the documented no-optional-dep
         # single-process contract when mpi4py is absent.  When mpi4py IS
