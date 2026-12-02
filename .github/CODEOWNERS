@@ -4,6 +4,7 @@
 # in branch protection for this to bind).
 /tests/dycore_gate/                       @gentine
 /scripts/matrix/conservation_probes.py    @gentine
+/scripts/matrix/moist_buoyancy_probes.py  @gentine
 /scripts/matrix/check_conservation_all.py @gentine
 /scripts/matrix/dycore_gate.py            @gentine
 /.github/workflows/dycore-gate.yml        @gentine

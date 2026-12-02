@@ -14,6 +14,12 @@ exactly one entry here:
 * ``RETIRED_ATMOSPHERE``: a retired atmosphere solver (reason); no
   atmosphere route may build it.
 
+STRICT moist-buoyancy rule (tier 1): every GATED entry either names, per
+variant, the moist-buoyancy probe(s) that prove moisture enters its dynamics
+(``moist``; ``scripts/matrix/moist_buoyancy_probes.py``) or is out of that
+rule's scope by a category in :data:`MOIST_SCOPE_EXEMPT` (``moist_exempt``:
+shallow-water and ocean cores only).
+
 A new dycore is accepted only once it is GATED with ``target`` budgets
 (``budgets.json``); see ``docs/dycore_acceptance.md``.
 """
@@ -44,6 +50,17 @@ EXEMPT_CATEGORIES = {
                      "physics suites, not by this dycore gate",
 }
 
+#: the ONLY admissible exclusions from the moist-buoyancy rule (GATED
+#: entries); every other GATED core is an atmosphere core with
+#: thermodynamics and must have a passing moist-buoyancy probe
+MOIST_SCOPE_EXEMPT = {
+    "no_thermodynamics": "shallow-water core: one fluid layer of uniform "
+                         "density, no temperature or water prognostic, so "
+                         "there is no buoyancy for moisture to enter",
+    "ocean": "ocean core: seawater buoyancy is the T/S equation of state; "
+             "atmospheric moisture is not a prognostic of the core",
+}
+
 #: the discovery backstop's roots
 #: the WHOLE legoesm namespace: a class with a callable ``step`` anywhere
 #: (atmosphere gcm/les/crm/neural/shared, ocean, land, ice, forcing, ...)
@@ -63,6 +80,10 @@ class Entry(NamedTuple):
     #: GATED cores/variants the atmosphere matrix does not run: key = variant
     #: prefix ("" = whole entry), value = the reviewed reason (open debt)
     no_matrix: dict = {}
+    #: variant prefix -> moist-buoyancy probe names (in-scope GATED cores)
+    moist: dict = {}
+    #: a MOIST_SCOPE_EXEMPT category (out-of-scope GATED cores)
+    moist_exempt: str | None = None
 
 
 _G = "legoesm.atmosphere.dynamics.gcm."
@@ -73,17 +94,22 @@ _RETIRED_REASON = ("retired cube atmosphere solver (user decision "
                    "2026-12-01: the cube atmosphere is FV3 duo only); kept "
                    "only as the cube ocean's SW barotropic core")
 
+_SW = "no_thermodynamics"
+_OCN = "ocean"
+
 _OCEAN_NO_MATRIX = {"": "ocean core: the atmosphere matrix does not run it; "
                         "the ocean test matrix is not gated (open debt)"}
 
 REGISTRY: dict[str, Entry] = {
     # ---- spectral (Gaussian) -------------------------------------------
     _G + "spectral_sw.SpectralShallowWaterModel":
-        Entry(GATED, {"": ("sw_spectral",)}, "spectral"),
+        Entry(GATED, {"": ("sw_spectral",)}, "spectral", moist_exempt=_SW),
     _G + "spectral_pe.SpectralPrimitiveEquationModel":
-        Entry(GATED, {"": ("pe_spectral",)}, "spectral"),
+        Entry(GATED, {"": ("pe_spectral",)}, "spectral",
+              moist={"": ("moist_pe_spectral",)}),
     _G + "spectral_nh.SpectralCompressibleEulerModel":
-        Entry(GATED, {"": ("nh_spectral",)}, "spectral"),
+        Entry(GATED, {"": ("nh_spectral",)}, "spectral",
+              moist={"": ("moist_nh_spectral",)}),
     _G + "spectral_column.SpectralColumnModel":
         Entry(EXEMPT, category="wrapper",
               wraps=_G + "spectral_pe.SpectralPrimitiveEquationModel",
@@ -99,9 +125,10 @@ REGISTRY: dict[str, Entry] = {
               reason="prescribed-wind passive tracer transport (cube)"),
     # ---- lat-lon C-grid ------------------------------------------------
     _G + "shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel":
-        Entry(GATED, {"": ("sw_latlon",)}, "latlon"),
+        Entry(GATED, {"": ("sw_latlon",)}, "latlon", moist_exempt=_SW),
     _G + "primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel":
-        Entry(GATED, {"": ("pe_latlon",)}, "latlon"),
+        Entry(GATED, {"": ("pe_latlon",)}, "latlon",
+              moist={"": ("moist_pe_latlon",)}),
     _G + "latlon_cgrid_column.LatLonCGridColumnModel":
         Entry(EXEMPT, category="wrapper",
               wraps=_G + "primitive_eq_latlon_cgrid."
@@ -115,11 +142,13 @@ REGISTRY: dict[str, Entry] = {
               reason="prescribed-wind passive tracer transport (DCMIP 1-x)"),
     # ---- MPAS / Voronoi ------------------------------------------------
     _G + "shallow_water_mpas.MPASShallowWaterModel":
-        Entry(GATED, {"": ("sw_mpas",)}, "icosahedral"),
+        Entry(GATED, {"": ("sw_mpas",)}, "icosahedral", moist_exempt=_SW),
     _G + "primitive_eq_mpas.MPASPrimitiveEquationModel":
-        Entry(GATED, {"": ("pe_mpas",)}, "icosahedral"),
+        Entry(GATED, {"": ("pe_mpas",)}, "icosahedral",
+              moist={"": ("moist_pe_mpas",)}),
     _G + "compressible_euler_mpas.MPASCompressibleEulerModel":
-        Entry(GATED, {"": ("nh_mpas",)}, "icosahedral"),
+        Entry(GATED, {"": ("nh_mpas",)}, "icosahedral",
+              moist={"": ("moist_nh_mpas",)}),
     _G + "tracer_transport_mpas.TracerTransportMPASModel":
         Entry(EXEMPT, category="tracer_only",
               reason="prescribed-wind passive tracer transport (DCMIP 1-x)"),
@@ -127,12 +156,15 @@ REGISTRY: dict[str, Entry] = {
     "legoesm.core.fv3_duo_stepper.advance_duo_outer_step":
         Entry(GATED, {"": ("sw_cubed_sphere",)}, "cubed_sphere",
               reason="the cube matrix's shallow-water lane (km=1 duo "
-                     "stepper; a function, not a class)"),
+                     "stepper; a function, not a class)",
+              moist_exempt=_SW),
     _G + "fv3_duo_dynamics.FV3DuoDynamicsModel":
         Entry(GATED, {"hydrostatic=True": ("pe_cubed_sphere",),
                       "hydrostatic=False": ("nh_cubed_sphere",)},
               "cubed_sphere",
               reason="one solver, a static hydrostatic switch",
+              moist={"hydrostatic=True": ("moist_pe_cubed_sphere",),
+                     "hydrostatic=False": ("moist_nh_cubed_sphere",)},
               no_matrix={"hydrostatic=False": "the matrix has no fv3_duo "
                          "adapter for the nonhydrostatic DCMIP cases (3 "
                          "allow-listed cube SKIPs); NH arm gated by the "
@@ -164,12 +196,14 @@ REGISTRY: dict[str, Entry] = {
     "legoesm.atmosphere.dynamics.les.compressible_euler_plane."
     "PlaneCompressibleEulerModel":
         Entry(GATED, {"": ("nh_plane",)}, None,
+              moist={"": ("moist_nh_plane",)},
               no_matrix={"": "doubly-periodic plane core: the global "
                          "atmosphere matrix has no plane grid; the LES suite "
                          "is not gated (open debt)"}),
     "legoesm.atmosphere.dynamics.les.spectral_plane."
     "SpectralPlaneCompressibleEulerModel":
         Entry(GATED, {"": ("nh_plane_spectral",)}, None,
+              moist={"": ("moist_nh_plane_spectral",)},
               reason="spectral-state wrapper of the plane core that ADDS a "
                      "dealias filter / spectral hyperdiffusion: probed on its "
                      "own, not exempt as a wrapper",
@@ -195,11 +229,14 @@ REGISTRY: dict[str, Entry] = {
               reason="standalone thermodynamic sea-ice column driver"),
     # ---- ocean ---------------------------------------------------------
     _O + "ocean_model.OceanModel":
-        Entry(GATED, {"": ("ocean_cubed_sphere",)}, None, no_matrix=_OCEAN_NO_MATRIX),
+        Entry(GATED, {"": ("ocean_cubed_sphere",)}, None, no_matrix=_OCEAN_NO_MATRIX,
+              moist_exempt=_OCN),
     _O + "ocean_model_latlon_cgrid.LatLonCGridOceanModel":
-        Entry(GATED, {"": ("ocean_latlon",)}, None, no_matrix=_OCEAN_NO_MATRIX),
+        Entry(GATED, {"": ("ocean_latlon",)}, None, no_matrix=_OCEAN_NO_MATRIX,
+              moist_exempt=_OCN),
     _O + "ocean_model_mpas.MPASOceanModel":
-        Entry(GATED, {"": ("ocean_mpas",)}, None, no_matrix=_OCEAN_NO_MATRIX),
+        Entry(GATED, {"": ("ocean_mpas",)}, None, no_matrix=_OCEAN_NO_MATRIX,
+              moist_exempt=_OCN),
     _O + "ocean_model_fesom.FesomOceanModel":
         Entry(EXEMPT, category="external_adapter",
               reason="FESOM2-JAX (fesom_jax, optional, not installed with "
@@ -208,7 +245,7 @@ REGISTRY: dict[str, Entry] = {
                      "where fesom_jax is installed"),
     _O + "spectral_ocean_pe.SpectralOceanModel":
         Entry(GATED, {"": ("ocean_spectral",)}, None,
-              no_matrix=_OCEAN_NO_MATRIX,
+              no_matrix=_OCEAN_NO_MATRIX, moist_exempt=_OCN,
               reason="probed as an aquaplanet: with land the model is "
                      "documented unsupported (issue #99) and drifts 4e-5, "
                      "above the gate ceiling (recorded debt)"),
