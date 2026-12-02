@@ -1,7 +1,7 @@
 # FV3 duo: `-DUSE_COND` condensate loading (work/fv3-use-cond)
 
 Opt-in port of FV3's condensate loading into the JAX duo dycore.
-`FV3DuoConfig(moist=True, use_cond=True, cond_nwat=3|6)`; default OFF.
+`FV3DuoConfig(moist=True, use_cond=True, cond_nwat=3|5|6)`; default OFF.
 
 ## Status
 
@@ -44,7 +44,7 @@ Not USE_COND (GAS_HYDRO_P, dead code that references an undefined `du`):
 the `(1-q_con)` factors in nh_p_grad/split_p_grad (dyn_core.F90:2204-2330).
 Nested/regional BC sites, fast_sat_adj and inline MP are outside the duo lane.
 
-## Departure (one): hydrostatic last-step close-out
+## Departure one: hydrostatic last-step close-out
 
 Fortran (this tree AND GFDL main, "use_cond not implemented") closes the
 hydrostatic arm with `pt/(1+r_vir q_v)` only, so T leaves each call as
@@ -75,13 +75,12 @@ Decomposition (diagnostic monkeypatches, not shipped):
 * Hydrostatic total energy (vapour TE integral) over the same 5 h:
   -2.16e-6 (vapour only) vs -1.94e-6 (use_cond).  NH energy: not measured
   (no NH energy integral is ported).
-* KNOWN NON-CONSERVATION (faithful to the duo Fortran): the in-step
-  condensate mass sum(area*delp*q_con) drifts -3.20e-6 relative per call,
-  because q_con's seam flux (allflux slot 3) is NOT averaged between faces
-  (dyn_core.F90:856).  With slot 3 added to the averaged set (diagnostic
-  only) it closes to -3.4e-15.  q_con is re-diagnosed from the conserved
-  tracers at every call, so the drift does not accumulate across calls;
-  it does perturb the in-step pressure.  Kept faithful by vote V5.
+* Condensate seam flux (DEPARTURE two, vote V5 re-run 2026-12-02): the duo
+  Fortran leaves q_con's seam flux (allflux slot 3) un-averaged between
+  faces (dyn_core.F90:856), so the in-step condensate mass
+  sum(area*delp*q_con) drifts -3.20e-6 relative per call (C12 L10).  The
+  port averages it like delp's flux (`fv3_dsw_phase_3d._average_q_con_slot`);
+  the same step then closes to round-off (test asserts <= 1e-13).
 * q = 0 (use_cond, hydrostatic): bitwise equal to the vapour-only moist
   step.  Since #2761 the vapour-only NH arm with q = 0 is bitwise the dry
   run.  NH use_cond with q = 0 is NOT bitwise to dry (delp 7.6e-11 Pa,

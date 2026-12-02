@@ -62,8 +62,11 @@ so slots **2 (``w``) and 3 (``q_con``) are deliberately NOT averaged**
 and must come back BYTE-IDENTICAL across the barrier.  The exclusion is
 not a runtime guard here: ``build_jax_duo_halo_tables`` bakes it into
 ``tab.allflux_slots`` (``fv3_duo_halos.py:1398``) so an excluded slot
-never enters the selected list at all.  This module does not re-derive
-it -- it calls ``average_allflux_shared_edges``, which owns it -- and
+never enters the selected list at all.  ONE DEPARTURE: under USE_COND
+(``q_con`` in the states) this module ALSO averages the q_con slot, via
+:func:`_average_q_con_slot`, because leaving it un-averaged breaks the
+in-step condensate mass budget (RULE 0).  Otherwise it does not re-derive
+the selection -- it calls ``average_allflux_shared_edges``, which owns it -- and
 ``test_fv3_dsw_phase_3d`` asserts the property survives the 3-D lift,
 with a mutation control showing the gate fails when the exclusion is
 removed.  (The same mutation was injected in this campaign's census
@@ -299,6 +302,24 @@ def _resolve_cfg(fname: str, cfg) -> SWConfig:
         f"Convert with SWConfig.from_mapping(<dict>), which raises on "
         f"an unknown knob instead of dropping it. Got "
         f"{type(cfg).__name__}.")
+
+
+def _average_q_con_slot(afx_pre, afy_pre, afx6, afy6, tab):
+    """Seam-average the USE_COND ``q_con`` flux (slot index 2) too.
+
+    DEPARTURE from dyn_core.F90:856, which leaves slot 3 un-averaged: the
+    two faces' independently computed seam fluxes then do not cancel and
+    the in-step condensate mass drifts (-3.2e-6 relative per call, C12
+    L10).  Conservation outranks faithfulness (RULE 0, vote V5 re-run).
+    The q_con flux is a mass-weighted scalar flux like delp's, so it
+    takes slot 0's blend: swap it into slot 0 and run the same barrier.
+    ponytail: one extra barrier per sub-step under use_cond; add q_con
+    to tab.allflux_slots if that cost ever shows up.
+    """
+    ax, ay = average_allflux_shared_edges(
+        afx_pre.at[..., 0].set(afx_pre[..., 2]),
+        afy_pre.at[..., 0].set(afy_pre[..., 2]), tab)
+    return afx6.at[..., 2].set(ax[..., 0]), afy6.at[..., 2].set(ay[..., 0])
 
 
 def _require_barrier_nq(fname: str, ctx, nslot: int) -> None:
@@ -688,7 +709,8 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
     # dyn_core.F90:872 (`mpp_get_boundary`, `gridtype=CGRID_NE` at
     # :874) then the 0.5*(mine + neighbour) blend at :877-885.  The
     # SLOT SELECTION is :856, `if (iq==1 .or. iq==4 .or. iq>4)` -- slot
-    # 2 (w) and slot 3 (q_con) are NOT averaged.  This module does not
+    # 2 (w) and slot 3 (q_con) are NOT averaged (q_con IS averaged under
+    # USE_COND: _average_q_con_slot, a departure).  This module does not
     # re-derive that: `average_allflux_shared_edges` selects through
     # `tab.allflux_slots`, which bakes the exclusion in structurally.
     #
@@ -723,9 +745,12 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
     # (3) rides through -- the flat path vmaps the certified per-level
     # blend over it, the window arm fires one exchange instead of km
     afx6, afy6 = average_allflux_shared_edges(afx_pre, afy_pre, ctx.tab)
+    use_cond = "q_con" in states
+    if use_cond:
+        afx6, afy6 = _average_q_con_slot(afx_pre, afy_pre, afx6, afy6,
+                                         ctx.tab)
 
     # --- d_sw2 at every level, on the AVERAGED fluxes (:914 / :950) ---
-    use_cond = "q_con" in states
     names = (("delp", "pt") + (() if hydrostatic else ("w", "dw"))
              + (("q_con",) if use_cond else ()))
     per_face = []
@@ -910,6 +935,9 @@ def _dsw_transport_phase_3d_batched(ctx, states, uc6, vc6, divgd6, dt,
     _require_barrier_nq(fname, ctx, int(afx_pre.shape[-1]))
     _require_barrier_layout(fname, ctx, afx_pre, afy_pre, km)
     afx6, afy6 = average_allflux_shared_edges(afx_pre, afy_pre, ctx.tab)
+    if use_cond:
+        afx6, afy6 = _average_q_con_slot(afx_pre, afy_pre, afx6, afy6,
+                                         ctx.tab)
 
     # --- d_sw2 at every level, faces vmapped (:914 / :950) ------------
     names2 = (("delp", "pt") + (() if hydrostatic else ("w", "dw"))

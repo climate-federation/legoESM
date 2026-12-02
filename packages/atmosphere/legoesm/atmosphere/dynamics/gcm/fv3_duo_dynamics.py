@@ -214,11 +214,14 @@ class FV3DuoConfig(NamedTuple):
     #: FV3 ``-DUSE_COND`` condensate loading (appended last; opt-in,
     #: default False = the certified vapour-only program, byte-identical).
     #: ``True`` (needs ``moist=True``) carries the total condensate
-    #: ``q_con`` of the water tracers through the step exactly where the
+    #: ``q_con`` of the water tracers through the step where the
     #: Fortran does: ``pt = T(1+zvir q_v)(1-q_con)/pkz`` (density
     #: potential temperature), the condensate-free pressure in geopk /
     #: the NH Riemann solvers, the d_sw ``q_con`` transport and the remap
-    #: re-diagnosis; on the NH arm it implies ``-DMOIST_CAPPA`` (per-cell
+    #: re-diagnosis -- with TWO departures from the Fortran: the
+    #: hydrostatic last-step close-out also divides by ``(1-q_con)``
+    #: (vote V1), and the ``q_con`` seam flux is face-averaged so the
+    #: in-step condensate mass closes (vote V5); on the NH arm it implies ``-DMOIST_CAPPA`` (per-cell
     #: ``cappa``), which this tree requires for NH ``q_con`` to be formed
     #: at all.  Water species = tracer slots ``0..cond_nwat-1`` in
     #: ``FV3_WATER_SPECIES`` order (3 = Kessler ``[q_v, q_c, q_r]``, FV3

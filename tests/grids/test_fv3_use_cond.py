@@ -487,8 +487,8 @@ def test_condensate_changes_the_dynamics_and_conserves_mass(_grid,
 def test_hydrostatic_q_con_routing_and_transport_budget(_grid, monkeypatch):
     """The C-grid geopk sees the ENTRY q_con (moist_cp qd of the tracers,
     dyn_core.F90:533 precedes d_sw), the D-grid geopk the d_sw-ADVECTED
-    one (:1401 follows :1344); and the in-step condensate mass drift of
-    the faithful lane is pinned at its measured value (see the assert)."""
+    one (:1401 follows :1344); and the in-step condensate mass closes to
+    round-off (q_con seam flux averaged, see the assert)."""
     import legoesm.core.fv3_cgrid_phase_3d as cg
     import legoesm.core.fv3_dsw_tail_3d as tl
     import legoesm.core.fv3_dynamics as fd
@@ -542,13 +542,41 @@ def test_hydrostatic_q_con_routing_and_transport_budget(_grid, monkeypatch):
     for d in d_all:                      # D stage = always post-transport
         assert not any(np.array_equal(e, d) for e in entry)
     (b0, b1), = rec["budget"]
-    # KNOWN NON-CONSERVATION OF THE FAITHFUL DUO LANE (recorded, Rule 0):
-    # slot 3 (q_con) is NOT averaged at the face seams (dyn_core.F90:856),
-    # so the two faces' independently computed seam fluxes do not cancel
-    # and the in-step condensate mass drifts.  Measured here: -3.2003e-06
-    # relative per call (C12 L10, n_split=8, dt=900 s).  With slot 3 added
-    # to the averaged set the same step closes to -3.4e-15 (diagnostic,
-    # docs/atmosphere/fv3_duo_use_cond.md), so the transport itself is
-    # conservative.  q_con is re-diagnosed from the (conserved) tracers at
-    # every fv_dynamics entry, so the drift does not accumulate across calls.
-    assert (b1 - b0) / b0 == pytest.approx(-3.2003e-06, rel=1e-3)
+    # RULE 0: in-step condensate mass closes to round-off.  The Fortran
+    # leaves slot 3 (q_con) un-averaged at the face seams
+    # (dyn_core.F90:856), which drifts -3.2003e-06 relative per call here
+    # (C12 L10, n_split=8, dt=900 s); the port averages it (departure,
+    # fv3_dsw_phase_3d._average_q_con_slot), measured -3.4e-15.
+    assert abs((b1 - b0) / b0) <= 1e-13, (b1 - b0) / b0
+
+
+def test_hydrostatic_close_out_divides_by_one_minus_q_con():
+    """Vote V1 (the one departure): the hydrostatic last-step close-out
+    returns T, not T*(1-q_con).  Same face, same remap, use_cond on vs
+    off: the only difference is the extra (1-q_con) divisor, q_con of
+    the REMAPPED tracers.  Fails if that divisor is dropped (pt_on would
+    equal pt_off, off by q_con ~ 1e-3 relative)."""
+    from legoesm.core.fv3_mapz import lagrangian_to_eulerian
+    from tests.grids.test_fv3_mapz import _tracers
+    from tests.grids.test_fv3_native_mapz import _face
+
+    def run(use_cond):
+        f = _face()[0]
+        f["r_vir"] = FV3_RVGAS / FV3_RDGAS - 1.0
+        q = _tracers(f, ntracer=3)
+        return lagrangian_to_eulerian(
+            **{k: (jnp.asarray(v) if isinstance(v, np.ndarray) else v)
+               for k, v in f.items()},
+            q=[jnp.asarray(x) for x in q], sphum_index=0,
+            adiabatic=False, use_cond=use_cond, cond_nwat=3), f
+
+    on, f = run(True)
+    off, _ = run(False)
+    ia, n = f["ng"], f["n"]
+    w = (slice(ia, ia + n), slice(ia, ia + n))
+    pt_on = np.asarray(on.pt)[w]
+    pt_off = np.asarray(off.pt)[w]
+    qc = np.asarray(on.q_con)
+    assert qc.min() > 1e-4, qc.min()
+    assert _rel(pt_on * (1.0 - qc), pt_off) <= RTOL
+    assert _rel(pt_on, pt_off) > 1e-4          # non-vacuity: divisor bites
