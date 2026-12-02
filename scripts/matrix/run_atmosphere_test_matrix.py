@@ -7177,7 +7177,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
 # ===========================================================================
 
 
-def _make_kessler_nh_grid_fn(height_coord, dt_phys):
+def _make_kessler_nh_grid_fn(height_coord, dt_phys, density):
     """Grid-space Kessler core shared by every NH grid's physics_fn.
 
     Returns ``fn(theta_prime, rho_prime, tracers) -> (dtheta_prime_dt,
@@ -7196,6 +7196,7 @@ def _make_kessler_nh_grid_fn(height_coord, dt_phys):
     """
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         compute_exner_perturbation,
+        moist_theta_factors,
     )
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
@@ -7218,8 +7219,12 @@ def _make_kessler_nh_grid_fn(height_coord, dt_phys):
         theta_total = theta_ref + theta_prime
         rho_total = rho_ref + rho_prime
 
+        # The dycore's moist EOS (density: "dry" = MPAS theta_m on the dry
+        # density, "total" = spectral NH theta_rho): p and T as the PGF sees them.
+        _moist = moist_theta_factors(theta_total, tr, density=density)
         pi_prime = compute_exner_perturbation(
-            rho_prime, theta_prime, height_coord,
+            rho_prime, theta_prime if _moist is None else theta_prime + _moist[0],
+            height_coord,
         )
         exner_total = exner_ref + pi_prime
         T = theta_total * exner_total
@@ -7311,7 +7316,7 @@ def _make_kessler_spectral_nh_physics_fn(height_coord, dt_phys):
     """
     from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
 
-    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys)
+    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys, density="total")
 
     def physics_fn(state, grid, hcoord, tmetric):
         n_sh, nlev, n_tr = state.tracers_hat.data.shape
@@ -7376,7 +7381,7 @@ def _make_kessler_nh_physics_fn(height_coord, dt_phys, tendencies_cls):
     """
     from legoesm.core.field import Field
 
-    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys)
+    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys, density="dry")
     # Cubed-sphere tendencies have dv_dt; MPAS does not
     has_dv = "dv_dt" in tendencies_cls._fields
 

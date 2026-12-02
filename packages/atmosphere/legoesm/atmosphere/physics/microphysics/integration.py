@@ -1493,6 +1493,7 @@ def _make_mpas_nh_microphysics(
     fewer tracer slots than the selected scheme writes — see
     ``_MPAS_NH_MIN_TRACER_SLOTS`` for the per-scheme minimum.
     """
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(
         microphysics_config
     )
@@ -1515,7 +1516,11 @@ def _make_mpas_nh_microphysics(
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p, rho_0 + rho_p,
         )
-        p = pressure_from_eos(rho_total, theta_total)
+        # Moist EOS of the MPAS-NH dynamics (theta_m on the dry density,
+        # the standard water slots): p and T = theta*pi as the PGF sees them.
+        _moist = moist_theta_factors(theta_total, state.tracers.data)
+        p = pressure_from_eos(
+            rho_total, theta_total if _moist is None else theta_total + _moist[0])
         exner = (p / constants.p_ref) ** constants.kappa
         T = theta_total * exner
 

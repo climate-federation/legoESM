@@ -64,9 +64,14 @@ not touched here.  Ocean and shallow-water cores: out of scope.
   `condensate_slots=(1..5)`, the microphysics layout; `None` declares
   passive dyes).  Dry `theta` stays prognostic (`theta_m` diagnosed).
 * **Spectral LES** — `moist=None` default: moist whenever water tracers are
-  carried; `theta_v` loads all condensate slots carried.
+  carried; `theta_v` loads all condensate slots carried.  An explicit `moist=False` declares carried tracers passive (vote V-c);
+  `moist=None` with water and no buoyancy is refused.
 * **Pseudo-incompressible** — `moist=None` default (moist iff
-  `n_tracers >= 1`); `theta_rho` denominator `1 + q_t`.
+  `n_tracers >= 1`); `theta_rho` denominator `1 + q_t`.  `moist=False` = passive tracers.
+* **NH physics** — MPAS-NH microphysics and radiation, and the matrix
+  Kessler callback (MPAS-NH and spectral NH tc3), take `p` and
+  `T = theta pi` from the same moist EOS as the dynamics (vote V-a); with
+  the dry EOS they sat 3 % / 2.7 K low at `q_v = 0.014`.
 
 ## Votes (detail choices; codex + author, majority)
 
@@ -84,6 +89,15 @@ not touched here.  Ocean and shallow-water cores: out of scope.
 | D5 | MPAS ppm: add the moist vertical conversion (measured missing) | withheld r1 → supports column result r3 | add | added; local stratified-q ppm behaviour pre-existing (open item 2) |
 | V1 | NH water layout ON by default, `None` = passive | A | A | ON |
 | N1 | diagnose `theta_m` from prognostic dry `theta` (MPAS prognoses `rho_d theta_m`) | faithful in the continuum; different discretisation | yes | adopted, recorded |
+
+Review round 2026-12-02 (author + codex + GLM, majority of three):
+
+| # | choice | author | codex | GLM | result |
+|---|---|---|---|---|---|
+| V-a | NH physics (MPAS-NH microphysics + radiation, matrix Kessler callback) read the dycore's moist EOS now (A) / follow-up (B) / revert NH moist EOS (C) | A | A | (confirmed defect) | A: fixed |
+| V-b | P3 rime slots (`q_s` = rime mass inside `q_i`, `q_g` = rime volume) counted as condensate: scheme declares its condensate-mass species (A) / special-case P3 (B) / record, fix later (C) | C | A | A | A — pending user scope ruling (also changes the water budgets) |
+| V-c | LES refusal scope: refuse any carried tracers off-buoyancy (A) / explicit `moist=False` = passive allowed, refuse only `moist=None` without buoyancy (B) / no refusals (C) | A | B | B | B |
+| V-d | NH physics uses the standard water slots (A, the physics already hard-codes them) / thread the dycore slot config (B) | A | A | B | A |
 
 ## Strict gate probes (work/dycore-gate-moist `moist_buoyancy_probes`, run against this branch)
 
@@ -175,3 +189,6 @@ pre-existing.
 6. Spectral NH water convention: the probe and the ICs use total-density
    mass fractions; the TC3 IC fills `q_v` from a saturation MIXING ratio
    (codex r5 MEDIUM: verify the IC / physics interfaces).
+7. **P3 rime slots** (vote V-b A, not implemented): P3 stores rime mass
+   (already inside `q_i`) in `q_s` and rime volume in `q_g`; the dycores'
+   `T_rho` and the repo's water-mass budgets sum both as condensate.

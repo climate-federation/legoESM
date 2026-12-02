@@ -3041,6 +3041,7 @@ def _make_mpas_nh_radiation(
     MPASNonHydrostaticTendencies``.
     """
     _refuse_hydrostatic_only_cloud_options(radiation_config, "MPAS non-hydrostatic")
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
 
@@ -3058,7 +3059,11 @@ def _make_mpas_nh_radiation(
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p, rho_0 + rho_p,
         )
-        p = pressure_from_eos(rho_total, theta_total)
+        # Moist EOS of the MPAS-NH dynamics (theta_m on the dry density,
+        # the standard water slots): p and T = theta*pi as the PGF sees them.
+        _moist = moist_theta_factors(theta_total, state.tracers.data)
+        p = pressure_from_eos(
+            rho_total, theta_total if _moist is None else theta_total + _moist[0])
         exner = (p / constants.p_ref) ** constants.kappa
         T = theta_total * exner
 

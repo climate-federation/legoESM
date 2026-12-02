@@ -61,8 +61,9 @@ def test_spectral_les_default_is_moist_with_water_dry_without():
     assert np.max(np.abs(wet - _rw(sl, g_def, th, None, u, v, w))) > 1e-6
     np.testing.assert_array_equal(_rw(sl, g_def, th, None, u, v, w),
                                   _rw(sl, g_dry, th, None, u, v, w))
-    with pytest.raises(ValueError, match="moisture must enter"):
-        _rw(sl, g_dry, th, tr, u, v, w)              # passive water refused
+    # explicit moist=False declares the carried tracers passive (vote V-c B)
+    np.testing.assert_array_equal(_rw(sl, g_dry, th, tr, u, v, w),
+                                  _rw(sl, g_dry, th, None, u, v, w))
 
 
 def test_spectral_les_virtual_theta_loads_every_condensate():
@@ -95,8 +96,10 @@ def test_pseudo_incompressible_default_moist_and_condensate_loading():
         np.asarray(pi._theta_rho(th, tr3, c3)),
         300.0 * (1.0 + reps * 0.012) / (1.0 + 0.012 + 2e-3), rtol=1e-14)
     assert not pi.is_moist(pi.PseudoIncompressibleConfig(n_tracers=0, **base))
-    with pytest.raises(ValueError, match="moisture must enter"):
-        pi.make_grid(pi.PseudoIncompressibleConfig(n_tracers=1, moist=False, **base))
+    c_passive = pi.PseudoIncompressibleConfig(n_tracers=1, moist=False, **base)
+    pi.make_grid(c_passive)                          # explicit passive: allowed
+    np.testing.assert_array_equal(np.asarray(pi._theta_rho(th, tr1, c_passive)),
+                                  np.asarray(th))
     with pytest.raises(ValueError, match="tracer slots"):
         pi._theta_rho(th, tr3, c1)                   # state/config mismatch
     with pytest.raises(ValueError, match="tracer slots"):
@@ -109,4 +112,7 @@ def test_spectral_les_refuses_water_without_buoyancy():
     g = sl.make_grid(sl.SpectralLESConfig(nx=8, ny=8, nz=8, Lx=800.0, Ly=800.0,
                                           Lz=800.0, buoyancy=False))
     with pytest.raises(ValueError, match="moisture must enter"):
-        _rw(sl, g, th, tr, u, v, w)
+        _rw(sl, g, th, tr, u, v, w)                  # moist=None: refused
+    g_passive = sl.make_grid(sl.SpectralLESConfig(nx=8, ny=8, nz=8, Lx=800.0, Ly=800.0,
+                                                  Lz=800.0, buoyancy=False, moist=False))
+    _rw(sl, g_passive, th, tr, u, v, w)              # explicit passive: allowed

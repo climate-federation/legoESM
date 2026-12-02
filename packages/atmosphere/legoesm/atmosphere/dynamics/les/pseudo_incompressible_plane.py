@@ -34,7 +34,7 @@ Moisture enters the buoyancy and the Poisson weighting through the density
 potential temperature ``θ_ρ=θ·(1+reps·q_v)/(1+q_t)`` (``q_v`` slot 0, ``q_t`` = vapour +
 the condensate slots 1-5 carried; LEX's vapour-only form when no condensate is
 carried).  ``cfg.moist=None`` (default, user rule "moisture always enters buoyancy")
-is moist whenever ``n_tracers >= 1``; ``False`` is dry only (water tracers are refused). Water tracers (standard
+is moist whenever ``n_tracers >= 1``; an explicit ``False`` declares the tracers passive. Water tracers (standard
 microphysics slot layout ``[0]=q_v,[1]=q_c,…``) are transported by the same shared scalar
 operator, so any microphysics scheme swaps in unchanged via the existing factory (latent
 heating enters ``θ`` through the physics hook — wired with the moist cases). Dry runs
@@ -83,7 +83,7 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  momentum_shapiro_coeff). None ⇒ FOLLOW `scheme`
     #                                  (bit-identical to before this field existed).
     moist: bool | None = None        # θ_ρ buoyancy from the water slots; None ⇒ moist
-    #                                  iff n_tracers>=1 (user rule); False ⇒ dry only
+    #                                  iff n_tracers>=1 (user rule); False ⇒ tracers passive
     n_tracers: int = 0               # water-tracer slots (0 ⇒ dry)
     poisson_tol: float = 1e-6
     poisson_atol: float = 1e-10
@@ -193,11 +193,6 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
                          f"got {cfg.momentum_scheme!r}.")
     if cfg.moist and cfg.n_tracers < 1:
         raise ValueError("cfg.moist=True requires n_tracers>=1 (slot 0 = q_v).")
-    if cfg.moist is not None and not cfg.moist and cfg.n_tracers >= 1:
-        # the tracer slots are the standard WATER layout: carrying them
-        # passively violates "moisture always enters buoyancy" (codex r4 HIGH)
-        raise ValueError("cfg.moist=False with n_tracers>=1: moisture must enter "
-                         "the buoyancy (leave moist=None or set True).")
     if cfg.sgs not in _SGS:
         raise ValueError(f"sgs must be one of {_SGS}, got {cfg.sgs!r}.")
     if cfg.surface not in _SURFACE:
@@ -246,9 +241,6 @@ def _theta_rho(theta, tracers, cfg):
     if n_state != cfg.n_tracers:
         raise ValueError(f"state carries {n_state} tracer slots, config "
                          f"n_tracers={cfg.n_tracers}")
-    if n_state >= 1 and not is_moist(cfg):
-        raise ValueError("water tracers with moist=False: moisture must enter "
-                         "the buoyancy (leave moist=None or set True).")
     if is_moist(cfg):
         qv = tracers[..., 0]
         qt = qv

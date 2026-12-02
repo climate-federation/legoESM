@@ -135,9 +135,9 @@ class SpectralLESConfig(NamedTuple):
     #                                 "moisture always enters buoyancy"): moist
     #                                 whenever the state carries water tracers, dry
     #                                 when it carries none. True: REQUIRE tracers
-    #                                 (raise otherwise). False: dry only — a state
-    #                                 carrying (water-layout) tracers is REFUSED
-    #                                 (moisture never passive). Acts with
+    #                                 (raise otherwise). False: an explicit
+    #                                 declaration that carried tracers are
+    #                                 passive (dry buoyancy). Acts with
     #                                 buoyancy=True. θ stays the FULL potential
     #                                 temperature (the microphysics coupling applies
     #                                 the latent heating to it).
@@ -1344,9 +1344,9 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         Ru = Ru + dRu; Rv = Rv + dRv; Rw = Rw + dRw
     scalar_fn = scalar_rhs_monotone if g.cfg.monotone_scalars else scalar_rhs
     _has_water = tracers is not None and tracers.shape[-1] >= 1
-    if _has_water and (theta is None or not g.cfg.buoyancy):
+    if _has_water and g.cfg.moist is not False and (theta is None or not g.cfg.buoyancy):
         # water carried without a buoyancy (no theta / buoyancy off) would be
-        # passive (codex r5 HIGH)
+        # passive (codex r5 HIGH); an explicit moist=False declares it passive
         raise ValueError("water tracers need theta and buoyancy=True: "
                          "moisture must enter the buoyancy.")
     Rtheta = None
@@ -1359,13 +1359,6 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
             Rtheta = Rtheta + _horizontal_hyperdiff(
                 theta, g.cfg.theta_hyperdiff_coeff, g)
         if g.cfg.buoyancy:
-            if g.cfg.moist is not None and not g.cfg.moist and _has_water:
-                # the tracer slots are the standard WATER layout: water
-                # carried passively would violate "moisture always enters
-                # buoyancy" (codex r4 HIGH)
-                raise ValueError(
-                    "cfg.moist=False with water tracers: moisture must enter "
-                    "the buoyancy (leave moist=None or set True).")
             if g.cfg.moist or (g.cfg.moist is None and _has_water):
                 # moist=True with no tracers would silently fall back to DRY
                 # buoyancy — a mis-assembled moist case must fail loudly
