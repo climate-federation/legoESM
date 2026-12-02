@@ -121,6 +121,31 @@ Ratio / cos of the moist response vs the dry-equivalent response (pass:
 * **Mass**: dry-mass continuity untouched in every core (NH: dry `rho'`;
   hydrostatic: total `p_s`, water re-weighting unchanged).
 
+## Quick matrix before / after (fp64, `--quick`, field-level compare of every case's snapshots)
+
+| grid | cases | before | after | changed cases |
+|---|---|---|---|---|
+| spectral | 26 | 26 PASS | 26 PASS | NH tc3 (moist squall line): max w 0.019 -> 0.073 m/s; NH tc1 / tc2 (dry, one zero tracer slot) differ at round-off (2.7e-11 / 1.6e-13 relative, a recompiled graph); 23 bitwise |
+| lat-lon | 23 | 23 PASS | 23 PASS | none: all 23 bitwise (no lat-lon matrix case carries water; the matrix "amip" row is the dry Held-Suarez lane) |
+| icosahedral | 26 | 26 PASS | 26 PASS | NH tc3: max w 7.12 -> 8.12 m/s; 25 bitwise |
+| cubed sphere | — | not rerun | — | FV3 untouched |
+
+The moist changes are the expected sign: TC3's humid boundary layer is now
+buoyant (vapour lightens it; the ICs are balanced on the dry reference), so
+the squall-line updraft strengthens.  Mass drift unchanged (round-off).
+
+## Tests
+
+All new tests pass and fail on the pre-change code.  Existing suites on the
+touched cores: 12 failures on the final tree, 11 identical on the
+pre-change tree (pre-existing); the 12th (MPAS positivity test assuming a
+column at rest with nonuniform `q_v` and uniform `T`) is a premise change,
+fixed by a virtually isothermal rest state.  LES suites: two fixtures that
+carried water passively updated; `les_suite/test_scm_runner.py` moist
+failures (4) and `test_run_rce_mpi_long_driver_defaults` (3) +
+`test_run_rcemip_long_cross_grid_moist_smoke[cubed_sphere]` are
+pre-existing.
+
 ## Open items
 
 1. **FV3 duo (not fixed here)** — (a) condensate loading needs the FV3
