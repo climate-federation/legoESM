@@ -7,6 +7,7 @@ checkpointing into a single reusable class.
 from __future__ import annotations
 
 import gc
+import functools
 import logging
 import os
 import sys
@@ -197,6 +198,16 @@ def _land_columns_to_local(arr, partition):
     if int(arr.shape[0]) == n_global + 1:          # CLM 1-based
         return _scatter_1based_voronoi_columns(arr, partition)
     return arr
+
+
+@functools.lru_cache(maxsize=1)
+def _all_finite_jit():
+    """Compiled "every leaf finite" scalar (the lat-lon lane's in-graph
+    blow-up reduction, reused)."""
+    from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
+        state_finite_scalar,
+    )
+    return jax.jit(state_finite_scalar)
 
 
 def _wait_for_mpi_device_work():
@@ -11027,13 +11038,11 @@ class ModelDriver:
         stops on them: a NaN rain number ran 30 days and was scored
         (2026-12-01)."""
         s = self.state
-        ok = (jnp.all(jnp.isfinite(s.u.data))
-              & jnp.all(jnp.isfinite(s.T.data))
-              & jnp.all(jnp.isfinite(s.p_s.data))
-              & jnp.all(jnp.isfinite(s.phis.data)))
-        for _f in (s.tracers or {}).values():
-            ok = ok & jnp.all(jnp.isfinite(_f.data if hasattr(_f, "data") else _f))
-        ok = bool(ok)
+        # One compiled reduction and one host sync: the check runs every step.
+        ok = bool(_all_finite_jit()((
+            s.u.data, s.T.data, s.p_s.data, s.phis.data,
+            *(_f.data if hasattr(_f, "data") else _f
+              for _f in (s.tracers or {}).values()))))
         if _is_mpas_cell_partitioned(self):
             from mpi4py import MPI as _MPI
             _wait_for_mpi_device_work()
