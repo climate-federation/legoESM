@@ -1612,8 +1612,28 @@ def record_state_digest(manifest_path, state_digest: str, *,
     return manifest_path
 
 
-def record_resolved_physics(manifest_path, record: dict) -> Path:
-    """Store ``config.resolved_physics`` in an existing manifest.
+def scheme_entry_resolution(configs: dict) -> dict:
+    """Values a scheme replaces at entry, which ``config.resolved_physics``
+    (the configs handed to the kernels) therefore does not show: today the
+    Morrison flavour set (``resolve_morrison_flavor``).  ``{dotted field:
+    {"recorded": v, "runs": v}}`` for every field the resolution changes;
+    empty when the scheme is not selected or changes nothing."""
+    micro = configs.get("microphysics")
+    if micro is None or getattr(micro, "scheme", None) != "morrison":
+        return {}
+    from legoesm.atmosphere.physics.microphysics.morrison import resolve_morrison_flavor
+    given, runs = micro.morrison, resolve_morrison_flavor(micro.morrison)
+    return _json_safe({
+        f"microphysics.morrison.{k}": {"recorded": getattr(given, k), "runs": getattr(runs, k)}
+        for k in given._fields if getattr(given, k) != getattr(runs, k)})
+
+
+def record_resolved_physics(manifest_path, record: dict,
+                            entry_resolution: dict | None = None) -> Path:
+    """Store ``config.resolved_physics`` in an existing manifest, and beside it
+    ``config.scheme_entry_resolution`` (*entry_resolution*, when not empty):
+    the values a scheme replaces at entry.  That second entry is a derived
+    note: no closure check reads it.
 
     A manifest that already holds a DIFFERENT record (a resume whose physics
     resolved differently from the run that wrote it) is refused: one output
@@ -1634,6 +1654,8 @@ def record_resolved_physics(manifest_path, record: dict) -> Path:
                 f"physics in one directory:\n" + format_drift_rows(rows))
         return manifest_path
     manifest["config"]["resolved_physics"] = record
+    if entry_resolution:
+        manifest["config"]["scheme_entry_resolution"] = entry_resolution
     tmp = manifest_path.with_name(f"{manifest_path.name}.{os.getpid()}.tmp")
     with open(tmp, "w") as f:
         json.dump(_json_safe(manifest), f, indent=2, sort_keys=True)

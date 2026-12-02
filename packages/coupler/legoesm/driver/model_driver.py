@@ -7133,6 +7133,7 @@ class ModelDriver:
             physics_closure_rows,
             record_resolved_physics,
             resolved_physics_record,
+            scheme_entry_resolution,
         )
         configs = {
             **dict.fromkeys(RESOLVED_PHYSICS_KEYS),   # a scheme this lane does not run
@@ -7144,6 +7145,7 @@ class ModelDriver:
             raise ValueError(f"unknown resolved-physics entries "
                              f"{sorted(set(configs) - set(RESOLVED_PHYSICS_KEYS))}")
         record = resolved_physics_record(configs)
+        entry = scheme_entry_resolution(configs)
         manifest_file = self._output_dir / RUN_MANIFEST_FILENAME
 
         def check_and_write():
@@ -7154,7 +7156,7 @@ class ModelDriver:
                         f"Resolved physics differs from the reference run's record "
                         f"({len(rows)} fields); refusing to run:\n"
                         + format_drift_rows(rows))
-            record_resolved_physics(manifest_file, record)
+            record_resolved_physics(manifest_file, record, entry)
 
         collective_root_gate(check_and_write, f"resolved physics in {manifest_file}")
         self._physics_recorded = True
