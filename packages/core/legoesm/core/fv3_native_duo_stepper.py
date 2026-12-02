@@ -720,6 +720,8 @@ _SW_CFG_DEFAULT = {
     # decision B1 additive del-2 top sponge (SWConfig twin; 0 layers = off)
     "sponge_del2_top_layers": 0, "sponge_del2_top_factor": 8.0,
     "sponge_d2_top": 0.0,
+    # FV3 d_con (SWConfig twin key): 0 on every NumPy-lane deck
+    "d_con": 0.0,
 }
 
 SW_CFG_CASE8 = {
@@ -739,6 +741,8 @@ SW_CFG_CASE8 = {
     # the sponge is OFF on the oracle deck (SWConfig twin keys)
     "sponge_del2_top_layers": 0, "sponge_del2_top_factor": 8.0,
     "sponge_d2_top": 0.0,
+    # FV3 d_con (SWConfig twin key): 0 on every NumPy-lane deck
+    "d_con": 0.0,
 }
 
 
