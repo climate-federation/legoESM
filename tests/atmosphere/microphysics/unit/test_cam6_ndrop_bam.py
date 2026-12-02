@@ -52,29 +52,47 @@ def test_saturation_table_hard_limit_is_the_reference_one():
     assert _rel(np.asarray(_hard_qs()), F["qs_lego"]).max() <= 1e-12
 
 
+def _run_hard():
+    return np.asarray(B.ndrop_bam_run(*ARGS, PROPS, qs=_hard_qs()))
+
+
 def test_hard_limit_matches_reference():
-    got = np.asarray(B.ndrop_bam_run(*ARGS, PROPS, qs=_hard_qs()))
-    # 1 - erf(x) loses relative precision where little activates: each species adds up to
-    # one rounding unit of its own number (the reference's own test makes the same allowance)
-    floor = 4.0 * np.finfo(float).eps * F["na"].sum(1) / F["rho"]
-    bad = np.abs(got - F["ref_lego"]) > 1e-12 * np.abs(F["ref_lego"]) + floor
+    """Bound of the reference's own test against Fortran: 1e-13 relative plus one erf rounding
+    unit (2^-53) of half the total number (1 - erf(x) is exact in those units)."""
+    got = _run_hard()
+    floor = 2.0 ** -53 * 0.5 * F["na"].sum(1) / F["rho"]
+    bad = np.abs(got - F["ref_lego"]) > 1e-13 * np.abs(F["ref_lego"]) + floor
     assert np.isfinite(got).all() and (got >= 0).all() and not bad.any(), (int(bad.sum()), int(np.argmax(bad)))
-    # where at least 1 % of the particles activate the plain relative error holds
     well = got * F["rho"] > 0.01 * F["na"].sum(1)
-    assert well.sum() > 1000 and _rel(got, F["ref_lego"])[well].max() <= 1e-12
+    assert well.sum() > 1000 and _rel(got, F["ref_lego"])[well].max() <= 1e-13
 
 
-def test_default_saturation_gap_is_small():
-    """Default (smooth table clamp and cap) vs hard limit: recorded bound over the fixture's 200-310 K."""
-    got = np.asarray(B.ndrop_bam_run(*ARGS, PROPS))
-    assert _rel(got, F["ref_lego"]).max() <= 1e-8
+def test_fixture_reaches_the_guards():
+    na, ma = F["na"], F["ma"]
+    assert ((na > 0) & (ma == 0)).sum() > 100 and ((na == 0) & (ma > 0)).sum() > 100
+    mixed = ((na > 0) & (ma > 0)).any(1) & ((na == 0) | (ma == 0)).any(1) & (F["ref_lego"] > 0)
+    assert mixed.sum() > 1000          # populated species next to empty ones
+    assert (np.asarray(F["hygro"]) <= 1e-10).any() and (np.asarray(F["dispersion"]) < 1.0).any()
+
+
+def test_empty_species_term_is_load_bearing(monkeypatch):
+    """Without the bulk scheme's factor on the empty-species term the oracle is missed."""
+    monkeypatch.setattr(B, "_EMPTY_SPECIES_UPDRAFT_FACTOR", 1.0)
+    assert _rel(_run_hard(), F["ref_lego"]).max() > 1e-12
+
+
+def test_default_gap_recorded():
+    """Default vs hard limit: only the saturation table's smooth clamp and cap differ (the
+    kernel's own switches are the modal port's hard ones).  Stored median and maximum."""
+    e = _rel(np.asarray(B.ndrop_bam_run(*ARGS, PROPS)), _run_hard())
+    np.testing.assert_allclose([np.median(e), e.max()], META_GAP[2:4], rtol=1e-6, atol=1e-16)
 
 
 def test_constants_gap_recorded():
     """legoESM vs CESM physical constants, same code: the activated number moves by under 1 %
     in 99 % of the cases (stored: median and maximum)."""
     e = _rel(F["ref_lego"], F["ref_cam"])[F["ref_cam"] > 0]
-    np.testing.assert_allclose([np.median(e), e.max()], [float(META_GAP[0]), float(META_GAP[1])], rtol=1e-6)
+    np.testing.assert_allclose([np.median(e), e.max()], META_GAP[0:2], rtol=1e-6)
 
 
 META_GAP = json.loads((Path(__file__).resolve().parents[1] / "oracle_fixtures" / "cam6_ndrop_bam_gap.json").read_text())

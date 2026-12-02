@@ -9,7 +9,11 @@ tabulated saturation curve, and the cell's own updraft in the empty-species
 limit.  Checked against the cesm-jax translation (28bac06) of ``ndrop_bam_run``.
 
 ``ndrop_bam_ccn`` (history diagnostics only) is not ported.  The switches on
-model state (species present, updraft positive) are the modal port's.
+model state (species present, updraft positive) are the modal port's HARD ones,
+so the result is differentiable away from them only (it steps at zero updraft
+when a species has number but no mass).  As in CAM, the three volcanic species
+have a geometric standard deviation below 1 in the property files and count as
+fully activated; their number is negligible.
 """
 
 from __future__ import annotations

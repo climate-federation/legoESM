@@ -42,6 +42,8 @@ def main():
     na = 10.0 ** r.uniform(3, 10, (n, ns)) * (r.uniform(size=(n, ns)) > 0.25)
     na[r.uniform(size=n) < 0.03] = 0.0                       # no aerosol at all
     ma = na / NB.num_to_mass_aer * 10.0 ** r.uniform(-0.5, 0.5, (n, ns))
+    ma[r.uniform(size=(n, ns)) < 0.03] = 0.0                 # number without mass
+    na[r.uniform(size=(n, ns)) < 0.03] = 0.0                 # mass without number
     args = [jnp.asarray(x) for x in (wbar, tair, rho, na, ma)]
     ref_cam = np.asarray(NB.ndrop_bam_run(*args))
     qs_cam = np.asarray(wvs.qsat(args[1], pc.rair * args[2] * args[1])[1])
