@@ -122,8 +122,16 @@ def _cost(o, obs, n_steps, builder=build_cost_fn):
 # forward mode is unavailable because the step contains a custom_vjp).  A tangent
 # halved on T gives |AD/FD - 1| = 4.58.  Strict xfail keeps the 1e-6 bar and the
 # 5-day window (owner ruling); it turns red as soon as the gap closes.
+# Recorded best-over-eps |AD/FD - 1| of direction 1 per window (days -> err).
+_DIR1_RECORDED_ERR = {1: {1: 4.1e-6, 5: 1.1e-4}}
+
+
+class _FDToleranceMiss(AssertionError):
+    """Only the final |AD/FD - 1| comparison raises this; every other check stays a hard failure."""
+
+
 _DIR1_XFAIL = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
+    strict=True, raises=_FDToleranceMiss,
     reason="direction 1 misses |AD/FD-1| <= 1e-6: 4.1e-6 (1 d) ... 1.1e-4 (5 d), #2665")
 
 
@@ -160,7 +168,11 @@ def test_latlon_4dvar_adjoint_matches_finite_differences(ocean, days, seed):
         errs.append(abs(ad / fd - 1.0))
         print(f"days={days} dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
               f"|AD/FD-1|={errs[-1]:.3e}")
-    assert min(errs) <= _FD_TOL, (days, seed, errs)
+    if seed in _DIR1_RECORDED_ERR:
+        # Regression guard for the xfailed direction: never worse than 2x the record.
+        assert min(errs) <= 2.0 * _DIR1_RECORDED_ERR[seed][days], (days, seed, errs)
+    if not min(errs) <= _FD_TOL:
+        raise _FDToleranceMiss((days, seed, errs))
 
 
 @pytest.mark.slow
