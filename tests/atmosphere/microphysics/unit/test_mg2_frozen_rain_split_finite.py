@@ -98,12 +98,16 @@ def test_limiter_bitwise_unchanged_on_nonzero_sinks():
     assert int(jnp.sum((old != nsagg) & (nsagg > 0))) > 0     # limited positive sinks are exercised
 
 
-def test_limiter_skips_and_counts_a_zero_sink_with_a_negative_source():
-    """The captured state: no snow, no aggregation, source -3.6e-10."""
-    z, src = jnp.zeros(1), jnp.asarray([-3.637978807091713e-10])
+@pytest.mark.parametrize("zero", [0.0, -0.0])
+def test_limiter_skips_and_counts_a_zero_sink_with_a_negative_source(zero):
+    """The captured state: no snow, no aggregation, source -3.6e-10 (either sign of zero sink)."""
+    z, src = jnp.full(1, zero), jnp.asarray([-3.637978807091713e-10])
     assert bool(jnp.isnan(_old_limiter(z, z, src, 600.0))[0])
     new, skipped = W.mg2_snow_number_limiter(z, z, src, 600.0, OMSM, z > 0)
     assert float(new[0]) == 0.0 and bool(skipped[0])
+    # untriggered zero sink: unchanged and not counted
+    new0, sk0 = W.mg2_snow_number_limiter(z, jnp.ones(1), jnp.zeros(1), 600.0, OMSM, z > 0)
+    assert float(new0[0]) == 0.0 and not bool(sk0[0])
     g = jax.grad(lambda s: jnp.sum(W.mg2_snow_number_limiter(z, z, s, 600.0, OMSM, z > 0)[0]))(src)
     assert float(g[0]) == 0.0
 
