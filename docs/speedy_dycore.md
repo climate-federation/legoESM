@@ -211,6 +211,11 @@ Guarantees and measured results (Held-Suarez T30L8, tracers q_v =
     10 Held-Suarez steps, change 2.6e-7 (q_v) and 7.6e-8 (q = 1) of the
     mass, closure 9e-17. Votes: per column (3-0), saved in checkpoints with
     layout v3 (author, codex; GLM: accept v2), sign + = out (3-0).
+  - Re-measured 2026-12-03 (300 d Held-Suarez, T30L8, 8 sub-steps, probe
+    `speedy_tracer_transport_probe.py --days 300 --every 20`, run from
+    6255998f2d): air -1.34e-5, q_v -1.47e-5 with reservoir +1.47e-5; budget
+    (atmosphere + reservoir) closes to 4.4e-16 for q_v, q = 1 and the band
+    tracer at every 20-day sample.
 - A run carrying zero humidity reproduces the dry dynamics bit for bit.
 - Restart: `model.carry` (both levels and the grid tracer masses) plus
   `set_carry` continue bit for bit. Checkpoints carry
