@@ -1,0 +1,148 @@
+diff --git a/packages/atmosphere/legoesm/atmosphere/physics/combined.py b/packages/atmosphere/legoesm/atmosphere/physics/combined.py
+index 335d23d504..3b197ba353 100644
+--- a/packages/atmosphere/legoesm/atmosphere/physics/combined.py
++++ b/packages/atmosphere/legoesm/atmosphere/physics/combined.py
+@@ -1151,6 +1151,27 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
+             dv_dt=dv_dt_zero,
+         )
+ 
++    def _nf_probe(fn, t, state):
++        # CAMPAIGN DIAGNOSTIC (trace-time gate; absent from the production trace)
++        import os as _os
++        if not _os.environ.get("LEGOESM_NF_PROBE"):
++            return
++        import functools as _ft
++        from legoesm.parallel import _nf_probe as _P
++        _d = lambda x: x.data if hasattr(x, "data") else x
++        arrs = {"in_T": state.T.data, "in_p_s": state.p_s.data, "dT": t.dT_dt.data}
++        for k, v in (state.tracers or {}).items():
++            arrs["in_" + k] = _d(v)
++        for k, v in (t.tracer_tendencies or {}).items():
++            arrs["d_" + k] = _d(v)
++        _sed = getattr(t, "sed_substeps_required", None)
++        if _sed is not None:
++            arrs["sed_substeps_required"] = _d(_sed)
++        tag = "%s.%s" % (getattr(fn, "__module__", "?").split(".")[-1],
++                         getattr(fn, "__qualname__", repr(fn))[:40])
++        print("NF_PROBE TRACED", tag, flush=True)
++        jax.debug.callback(_ft.partial(_P.record, "PHYS " + tag), arrs, ordered=True)
++
+     def _accumulate(fns, state, grid, sigma_coord, phys_state, forcing,
+                     ledger_rows=None):
+         """Sum the tendencies of every module in ``fns`` (non-empty list).
+@@ -1188,6 +1209,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
+                 # written back.  Byte-identical when unset (empty kwargs).
+                 _kw0["phys_state"] = phys_state
+             first = fn0(state, grid, sigma_coord, **_kw0)
++        _nf_probe(fn0, first, state)
+         du_dt = first.du_dt.data
+         dv_dt = first.dv_dt.data if first.dv_dt is not None else None
+         dT_dt = first.dT_dt.data
+@@ -1268,6 +1290,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
+                 if getattr(fn, "_wants_phys_state_ro", False):
+                     _kw["phys_state"] = phys_state
+                 t = fn(state, grid, sigma_coord, **_kw)
++            _nf_probe(fn, t, state)
+             if _led is not None:
+                 # ``.add`` not ``.set``: two modules can legitimately map to
+                 # the same row (e.g. GWD and any future module on
+diff --git a/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py b/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py
+index a5e5ee5f38..8313587047 100644
+--- a/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py
++++ b/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py
+@@ -776,6 +776,29 @@ def _make_hydrostatic_microphysics(
+             if _cloudsc:
+                 _kw.update(_cloudsc_lane_kwargs(
+                     state, grid, ncol, forcing, _get_tracer))
++            import os as _os
++            if _os.environ.get("LEGOESM_NF_PROBE"):   # CAMPAIGN DIAGNOSTIC: exact kernel arguments
++                import functools as _ft, pickle as _pk
++                from legoesm.parallel import _nf_probe as _P
++                _arrs = {"T_col": T_col, "q_v_col": q_v_col, "p_full_col": p_full_col, "p_half_col": p_half_col,
++                         "rho": rho, "dz": dz, "dt": jnp.asarray(dt)}
++                for _k, _v in hydrometeors._asdict().items():
++                    if _v is not None:
++                        _arrs["hyd_" + _k] = _v
++                _static = {}
++                for _k, _v in _kw.items():
++                    if hasattr(_v, "shape"):
++                        _arrs["kw_" + _k] = _v
++                    else:
++                        _static[_k] = _v
++                _pd = _os.environ.get("LEGOESM_NF_REPLAY", ".")
++                try:
++                    with open(_os.path.join(_pd, "micro_kernel_static.pkl"), "wb") as _fh:
++                        _pk.dump({"fn": (micro_fn.__module__, micro_fn.__name__), "scheme_config": scheme_config,
++                                  "kw_static": _static, "hyd_none": [k for k, v in hydrometeors._asdict().items() if v is None]}, _fh)
++                except Exception as _e:
++                    print("NF_PROBE static pickle failed", repr(_e), flush=True)
++                jax.debug.callback(_ft.partial(_P.record, "MICROKERNEL args"), _arrs, ordered=True)
+             micro_out = micro_fn(
+                 T_col, q_v_col, hydrometeors,
+                 p_full_col, p_half_col, rho, dz, dt, scheme_config, **_kw,
+diff --git a/packages/core/legoesm/parallel/voronoi_mpi.py b/packages/core/legoesm/parallel/voronoi_mpi.py
+index daf1a6156e..6bd3a61b6b 100644
+--- a/packages/core/legoesm/parallel/voronoi_mpi.py
++++ b/packages/core/legoesm/parallel/voronoi_mpi.py
+@@ -1340,6 +1340,16 @@ def make_voronoi_mpi_step(
+                 level_weight=getattr(config, "budget_ledger_level_weight",
+                                      None))
+ 
++        if os.environ.get("LEGOESM_NF_PROBE") and state_new.tracers is not None:
++            # CAMPAIGN DIAGNOSTIC (trace-time gate): every tracer at the step's stages
++            import functools as _ft
++            from legoesm.parallel import _nf_probe as _P
++            _dd = lambda f: f.data if hasattr(f, "data") else f
++            for _nm, _st in (("0_in", state), ("1_postdyn", _state_postdyn), ("2_postphys", _state_postphys),
++                             ("3_postmassfix", _state_postfix), ("4_out", state_new)):
++                jax.debug.callback(_ft.partial(_P.record, "STAGE " + _nm),
++                                   {**{k: _dd(v) for k, v in _st.tracers.items()}, "T": _st.T.data, "p_s": _st.p_s.data},
++                                   ordered=True)
+         return (finalize_to_storage(
+                     cast_pytree(state_new, None, "storage")),
+                 phys_state_out, sfc_diag, _led_step)
+diff --git a/packages/coupler/legoesm/driver/model_driver.py b/packages/coupler/legoesm/driver/model_driver.py
+index 78410d6844..cfc847ccec 100644
+--- a/packages/coupler/legoesm/driver/model_driver.py
++++ b/packages/coupler/legoesm/driver/model_driver.py
+@@ -16557,6 +16557,10 @@ class ModelDriver:
+             # untouched.  One bad tracer cell covers the globe within a day
+             # and is absorbed by the microphysics into finite, wrong
+             # tendencies, so the run must stop here.
++            if os.environ.get("LEGOESM_NF_TEST_STEP") == str(step):   # CAMPAIGN DIAGNOSTIC smoke test only
++                _tf = self.state.tracers["N_r"]
++                self.state = self.state._replace(tracers={**self.state.tracers, "N_r": _tf.replace(
++                    data=_tf.data.at[5, :].set(jnp.nan))})
+             if not self._checkpoint_state_finite():
+                 _bad_day = START_DAY + (step + 1) * DT / 86400.0
+                 run_status = f"BLOWUP at day {_bad_day - START_DAY:.1f}"
+@@ -16566,6 +16570,29 @@ class ModelDriver:
+                     "blowup_state for replay; run invalid for scoring.",
+                     run_status, step, start_step + step + 1, _bad_day,
+                     getattr(self, "_mpi_rank", 0), self._nonfinite_report())
++                # ---- CAMPAIGN DIAGNOSTIC (LEGOESM_NF_REPLAY=dir): replay the failing step with stage records ----
++                _nfd = os.environ.get("LEGOESM_NF_REPLAY")
++                if _nfd and _mpi_step is not None:
++                    from legoesm.parallel import _nf_probe as _nfp
++                    from legoesm.parallel.voronoi_mpi import make_voronoi_mpi_step as _mk
++                    os.environ["LEGOESM_NF_PROBE"] = "1"
++                    _pfn_i = (physics_fn if (_is_phys_step and _use_rad)
++                              else physics_fn_norad if _is_phys_step else physics_fn_held)
++                    _istep = _mk(self.model, self._voronoi_layout, self.model.sigma_coord,
++                                 config=self.model.config, physics_fn=_pfn_i, return_phys_state=True)
++                    _rs, _rp = _istep(_pre_step[0], DT, _forcing, self._mpas_phys_state)
++                    jax.block_until_ready(_rs.T.data); jax.effects_barrier()
++                    os.environ.pop("LEGOESM_NF_PROBE", None)
++                    _lm = self._voronoi_layout.local_mesh
++                    _dd = lambda f: np.asarray(f.data if hasattr(f, "data") else f)
++                    _nfp.flush(_nfd, self._voronoi_layout.rank, {
++                        "owned": np.asarray(self._voronoi_layout.owned_mask_cells),
++                        "lat": np.asarray(_lm.latCell), "lon": np.asarray(_lm.lonCell),
++                        "orig_bad_N_r": ~np.isfinite(_dd(self.state.tracers["N_r"])),
++                        "replay_bad_N_r": ~np.isfinite(_dd(_rs.tracers["N_r"])),
++                        "loop_step": step, "abs_step": start_step + step + 1, "dt": DT,
++                        "kind": ("rad" if (_is_phys_step and _use_rad) else "norad" if _is_phys_step else "held"),
++                        "sigma_half": np.asarray(self.model.sigma_coord.sigma_half) if hasattr(self.model.sigma_coord, "sigma_half") else np.zeros(0)})
+                 # Swap the pre-step set in for the dump only: after the loop
+                 # the driver must still hold the failing state, as on every
+                 # other blow-up path (end-of-run summary, timeseries).
