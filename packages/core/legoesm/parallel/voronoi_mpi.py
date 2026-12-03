@@ -680,6 +680,7 @@ def _fix_mass_mpi(
     owned_area: jnp.ndarray,
     total_area: float,
     sigma_coord=None,
+    water_names=None,
 ) -> MPASHydrostaticState:
     """Global DRY-mass fixer: sum only owned cells, allreduce across ranks.
 
@@ -709,8 +710,9 @@ def _fix_mass_mpi(
     area_acc = owned_area.astype(acc)
     if sigma_coord is not None:
         from legoesm.core.conservation import dry_surface_pressure
-        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord)
-        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord)
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
     else:
         ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
     local_mass_old = jnp.sum(ps_old.astype(acc) * area_acc)
@@ -1257,7 +1259,8 @@ def make_voronoi_mpi_step(
                 from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_phys_in.tracers, _pt.tracer_tendencies, _ps_phys,
-                    sigma_coord, dt)
+                    sigma_coord, dt,
+                    water_names=("q_v",) + tuple(config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_phys_in.u.replace(
                     data=state_phys_in.u.data + dt * _pt.du_dt.data),
@@ -1283,6 +1286,7 @@ def make_voronoi_mpi_step(
             state_new = _fix_mass_mpi(
                 state_new, state, _owned_area, _total_area_global,
                 sigma_coord=sigma_coord,
+                water_names=("q_v",) + tuple(config.condensate_species),
             )
             if getattr(config, "energy_fixer", False):
                 # The mass fixer sits outside the energy window: return the
@@ -1342,7 +1346,8 @@ def make_voronoi_mpi_step(
                 sum_fn=_mpi_owned_sum,
                 # column local, so identical on every decomposition
                 condensate_from_vapour=getattr(
-                    config, "positivity_condensate_from_vapour", True))
+                    config, "positivity_condensate_from_vapour", True),
+                condensate=config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 

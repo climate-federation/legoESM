@@ -195,22 +195,26 @@ def _tracer_array(t):
     return t.data if isinstance(t, Field) else t
 
 
-def moist_density_temperature(T: jax.Array, tracers: Any) -> jax.Array:
+def moist_density_temperature(T: jax.Array, tracers: Any, condensate=None) -> jax.Array:
     """The temperature the hydrostatics, PGF and omega-alpha conversion use:
     the density temperature ``T_rho = T (1 + (R_v/R_d - 1) q_v - q_cond)``
     (``legoesm.thermo.density_temperature``) with ``q_v`` and the condensate
-    ``q_cond`` = sum of the ``CONDENSATE_TRACERS`` the state carries, all
+    ``q_cond`` = sum of the condensate-MASS species the state carries
+    (``condensate``: the microphysics scheme's declaration, default
+    ``CONDENSATE_TRACERS``), all
     mass fractions of the moist air (``p_s`` is the total surface pressure:
     exact); an absent species is zero.  Returns ``T`` itself (the same array)
     when the state carries no water species at all: the dry path bit for
     bit; all water zero is exact too."""
     from legoesm.core.conservation import CONDENSATE_TRACERS
-    if not tracers or not any(nm in tracers for nm in ("q_v",) + tuple(CONDENSATE_TRACERS)):
+    if condensate is None:
+        condensate = CONDENSATE_TRACERS
+    if not tracers or not any(nm in tracers for nm in ("q_v",) + tuple(condensate)):
         return T
     q_v = (jnp.asarray(_tracer_array(tracers["q_v"]), dtype=T.dtype)
            if "q_v" in tracers else 0.0)
     q_c = 0.0
-    for nm in CONDENSATE_TRACERS:
+    for nm in condensate:
         if nm in tracers:
             q_c = q_c + jnp.asarray(_tracer_array(tracers[nm]), dtype=T.dtype)
     return density_temperature(T, q_v, q_c)
@@ -218,7 +222,7 @@ def moist_density_temperature(T: jax.Array, tracers: Any) -> jax.Array:
 
 def primitive_equation_tendencies(
     T: jax.Array, vel: Edge, p_s: jax.Array, phis: jax.Array,
-    sigma_coord: Any, ops: PEOperators, tracers: Any = None,
+    sigma_coord: Any, ops: PEOperators, tracers: Any = None, condensate=None,
 ) -> tuple[Edge, jax.Array, jax.Array, Any, Ctx]:
     """``(dvel, dT, dp_s, tracer_tends, ctx)`` for any grid; ``vel`` is a tuple of
     face families with the level axis last.
@@ -253,7 +257,7 @@ def primitive_equation_tendencies(
         vert_scheme = resolve_latlon_vert_scheme(vert_scheme, ops.vertical_form, hybrid)
     gops = ops.grid_ops
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
-    Tv = moist_density_temperature(T, tracers)
+    Tv = moist_density_temperature(T, tracers, condensate)
     moist = Tv is not T
     if hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)
@@ -780,7 +784,7 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                               sigma_lane=sigma_lane)
     (du, dv), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops,
-        tracers=state.tracers)
+        tracers=state.tracers, condensate=config.condensate_species)
     return du, dv, dT, dps, tt
 
 
@@ -946,7 +950,7 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
                             fence_pv_flux=fence_pv_flux)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
-        tracers=state.tracers)
+        tracers=state.tracers, condensate=config.condensate_species)
     return MPASHydrostaticTendencies(
         du_dt=Field(data=du, name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=dT, name="dT_dt", dims=("nCells", "nlev"), units="K/s"),

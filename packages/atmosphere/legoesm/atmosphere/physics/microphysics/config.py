@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
@@ -58,6 +59,29 @@ HARD_SAT_GUARD_DEFAULTS = {
     "hard_sat_adjust_threshold": 1.1,
     "hard_sat_max_heating_K": 5.0,
 }
+# Condensate MASS a scheme carries: the standard condensate slots (layout
+# [1]=q_c, [2]=q_r, [3]=q_i, [4]=q_s, [5]=q_g) minus those the scheme declares
+# here as NOT condensate mass.  P3 reuses q_s for the rime mass, which is
+# already part of its total ice q_i, and q_g for the rime VOLUME B_rim
+# [m^3/kg] (WRF P3 qirim / birim; p3.py "Slot reuse").  Read by the dycores'
+# condensate loading and by the water-mass budgets.
+_NOT_CONDENSATE_MASS = {"p3": ("q_s", "q_g")}
+
+
+def condensate_mass_species(scheme: str) -> tuple[str, ...]:
+    """The condensate-mass tracer names of microphysics ``scheme``."""
+    if scheme != "none" and scheme not in MicrophysicsConfig._fields:
+        raise ValueError(f"Unknown microphysics scheme {scheme!r}")
+    drop = _NOT_CONDENSATE_MASS.get(scheme, ())
+    return tuple(n for n in CONDENSATE_TRACERS if n not in drop)
+
+
+def condensate_mass_slots(scheme: str) -> tuple[int, ...]:
+    """:func:`condensate_mass_species` as standard-layout slot indices."""
+    return tuple(1 + CONDENSATE_TRACERS.index(n)
+                 for n in condensate_mass_species(scheme))
+
+
 # Schemes carrying the guard (kept sorted; used in the fail-loud messages below
 # and asserted against the factory by the ratchet).
 HARD_SAT_GUARD_SCHEMES = (

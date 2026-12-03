@@ -117,6 +117,7 @@ from legoesm.core.operators_fv_latlon import (
 
 from legoesm.grids.halo_latlon import pad_halo_latlon_3d
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 import inspect
 
 
@@ -370,6 +371,10 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # False is the pre-2026-11-28 open budget (byte-identical).  Appended
     # LAST.
     frictional_heating: bool = True
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -998,7 +1003,7 @@ def latlon_legacy_pe_tendencies(
     # advected variable stays T.  No q_v: Tv IS T (the dry path, bitwise).
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         moist_density_temperature)
-    Tv = moist_density_temperature(T, tracers)
+    Tv = moist_density_temperature(T, tracers, config.condensate_species)
     _is_moist = Tv is not T
 
     # --- 2. Geopotential via hydrostatic integration ---
@@ -1528,7 +1533,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         from legoesm.core.conservation import dry_surface_pressure
         acc = conservation_accumulator()
         _grid = self.grid if grid is None else grid
-        ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord)
+        ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord,
+                                      water_names=("q_v",) + tuple(self.config.condensate_species))
         return jnp.sum(ps_dry.astype(acc) * _grid.area.astype(acc))
 
     def tendencies(self, state: CGridLatLonHydrostaticState):
@@ -1955,8 +1961,11 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
                     moist_density_temperature as _tv)
                 _lid = as83_lid_window_work(
-                    sigma_coord, _tv(_pre[0], state_c.tracers), _pre[3],
-                    _tv(state_new.T, state_new.tracers), state_new.p_s,
+                    sigma_coord,
+                    _tv(_pre[0], state_c.tracers, self.config.condensate_species),
+                    _pre[3],
+                    _tv(state_new.T, state_new.tracers, self.config.condensate_species),
+                    state_new.p_s,
                     state_new.phis)
             _dT_fix = gridded_energy_fixer_dT(
                 _pre, _cc(state_new), grid, sigma_coord, lid_work=_lid, ke=_ke)
@@ -2109,7 +2118,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # (GLM 2026-09-28: D on dp(p_s+dps) would be silently
             # inconsistent with the scheme's diagnosed precipitation)
             tracers_new, p_s_new = apply_physics_water_mass(
-                state.tracers, dq_dt, state.p_s, sigma_coord, dt)
+                state.tracers, dq_dt, state.p_s, sigma_coord, dt,
+                water_names=("q_v",) + tuple(self.config.condensate_species))
         p_s_new = p_s_new + dps
         v_new = self.wall_v(v_new, pole_v_bc_masks)
         return state._replace(u=u_new, v=v_new, T=T_new, p_s=p_s_new,
@@ -2162,7 +2172,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # column through the physics and the fixer must not refill it
             # (user decision 2026-09-28; the MPAS-lane fixers likewise)
             from legoesm.core.conservation import dry_surface_pressure
-            ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord)
+            ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord,
+                                          water_names=("q_v",) + tuple(self.config.condensate_species))
             if target_mass is not None:
                 # Closure-constant target → only ``mass_new`` is reduced.
                 area = grid.area.astype(acc)
@@ -2175,7 +2186,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # this via ``batch_global_area_sums``).  Under lat-band SPMD
                 # this psum's across the "lat" axis (the global numerator).
                 pre_dry = dry_surface_pressure(
-                    pre_state.p_s, pre_state.tracers or None, sigma_coord)
+                    pre_state.p_s, pre_state.tracers or None, sigma_coord,
+                    water_names=("q_v",) + tuple(self.config.condensate_species))
                 mass_target, mass_new = batch_global_area_sums(
                     [pre_dry, ps_dry], grid,
                 )
@@ -2269,7 +2281,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # partition-independent reference: the GLOBAL mean cell area
                 area_ref=(latlon_decomposition_sum(grid.area)
                           / latlon_decomposition_sum(jnp.ones_like(grid.area))),
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                condensate=self.config.condensate_species)
             state = state._replace(tracers=_tr_out, T=_T_out)
 
         # #1675: the mass fixer's accumulate-dtype correction promotes ``p_s``
@@ -2342,7 +2355,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 acc = conservation_accumulator()
                 _tr = ({k: f.data for k, f in state.tracers.items()}
                        if state.tracers else None)
-                _ps_dry = dry_surface_pressure(state.p_s.data, _tr, self.sigma_coord)
+                _ps_dry = dry_surface_pressure(state.p_s.data, _tr, self.sigma_coord,
+                                               water_names=("q_v",) + tuple(self.config.condensate_species))
                 self._target_mass = jnp.sum(
                     _ps_dry.astype(acc) * self.grid.area.astype(acc)
                 )

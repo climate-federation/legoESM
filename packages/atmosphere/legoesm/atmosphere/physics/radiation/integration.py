@@ -1460,8 +1460,13 @@ def make_radiation_physics(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    condensate_slots: tuple | None = None,
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
+
+    ``condensate_slots`` (MPAS-NH only): the microphysics scheme's condensate
+    MASS slots (``microphysics.config.condensate_mass_slots``) for the moist
+    EOS the radiation's p and T are formed from; ``None`` = the standard slots.
 
     ``ecrad_ifs_full_call`` (``scheme="ecrad_ifs"``, MPAS lane only): whether
     this variant makes the full radiation call (the TSI, gas and ozone inputs
@@ -1627,7 +1632,8 @@ def make_radiation_physics(
                                      ml_ozone_coefs=ml_ozone_coefs)
     elif model_type == "mpas_nh":
         return _make_mpas_nh_radiation(radiation_config, rrtmgp_solver,
-                                       ml_ozone_coefs=ml_ozone_coefs)
+                                       ml_ozone_coefs=ml_ozone_coefs,
+                                       condensate_slots=condensate_slots)
     elif model_type == "spectral_pe":
         return _make_spectral_pe_radiation(
             radiation_config, rrtmgp_solver,
@@ -3028,6 +3034,7 @@ def _make_mpas_nh_radiation(
     radiation_config: RadiationConfig,
     rrtmgp_solver=None,
     ml_ozone_coefs=None,
+    condensate_slots=None,
 ) -> Callable:
     """Create radiation physics_fn for the MPAS NH dycore.
 
@@ -3042,6 +3049,8 @@ def _make_mpas_nh_radiation(
     """
     _refuse_hydrostatic_only_cloud_options(radiation_config, "MPAS non-hydrostatic")
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
+    _slots = ({} if condensate_slots is None
+              else {"condensate_slots": tuple(condensate_slots)})
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
 
@@ -3060,8 +3069,9 @@ def _make_mpas_nh_radiation(
             theta_0 + theta_p, rho_0 + rho_p,
         )
         # Moist EOS of the MPAS-NH dynamics (theta_m on the dry density,
-        # the standard water slots): p and T = theta*pi as the PGF sees them.
-        _moist = moist_theta_factors(theta_total, state.tracers.data)
+        # the scheme's condensate-mass slots): p and T = theta*pi as the PGF
+        # sees them.
+        _moist = moist_theta_factors(theta_total, state.tracers.data, **_slots)
         p = pressure_from_eos(
             rho_total, theta_total if _moist is None else theta_total + _moist[0])
         exner = (p / constants.p_ref) ** constants.kappa

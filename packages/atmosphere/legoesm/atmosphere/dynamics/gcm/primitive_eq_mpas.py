@@ -94,6 +94,7 @@ from legoesm.timestepping.integration import (
 )
 from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 
 
 class MPASPrimitiveEquationConfig(NamedTuple):
@@ -297,6 +298,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_ref_stiffness: float = 0.0
     # Appended after existing fields to preserve positional construction.
     tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # ============================================================================
@@ -865,7 +870,7 @@ def mpas_legacy_pe_tendencies(
     # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
     # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
     # advected variable stays T.  No q_v: Tv IS T_3d (the dry path, bitwise).
-    Tv = moist_density_temperature(T_3d, state.tracers)
+    Tv = moist_density_temperature(T_3d, state.tracers, config.condensate_species)
     _is_moist = Tv is not T_3d
 
     # --- 1. Pressure at full levels ---
@@ -1376,7 +1381,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         budget accumulator (what the fixer conserves)."""
         from legoesm.core.conservation import dry_surface_pressure
         ps_dry = dry_surface_pressure(state.p_s.data, state.tracers,
-                                      self.sigma_coord)
+                                      self.sigma_coord,
+                                      water_names=("q_v",) + tuple(self.config.condensate_species))
         return jnp.sum(
             ps_dry.astype(jnp.float64)
             * self.mesh.areaCell.astype(jnp.float64),
@@ -1628,7 +1634,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_new.tracers, _pt.tracer_tendencies, _ps_phys,
-                    self.sigma_coord, dt)
+                    self.sigma_coord, dt,
+                    water_names=("q_v",) + tuple(self.config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_new.u.replace(data=state_new.u.data + dt * _pt.du_dt.data),
                 T=state_new.T.replace(data=state_new.T.data + dt * _pt.dT_dt.data),
@@ -1659,6 +1666,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 total_area=self._total_area,
                 target_mass=target_mass,
                 sigma_coord=self.sigma_coord,
+                water_names=("q_v",) + tuple(self.config.condensate_species),
             )
             if self.config.energy_fixer:
                 # The dry-mass fixer runs OUTSIDE the energy window (after
@@ -1726,7 +1734,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=self.mesh.areaCell,
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                condensate=self.config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
@@ -1784,7 +1793,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
 
 def _fix_mass_mpas_hydro(
     state_new, state_old, mesh, total_area=None, target_mass=None,
-    sigma_coord=None,
+    sigma_coord=None, water_names=None,
 ):
     """Fix DRY-mass conservation: uniform additive correction to p_s.
 
@@ -1819,8 +1828,9 @@ def _fix_mass_mpas_hydro(
     area_acc = area.astype(acc)
     if sigma_coord is not None:
         from legoesm.core.conservation import dry_surface_pressure
-        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord)
-        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord)
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
     else:
         ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
     if target_mass is not None:

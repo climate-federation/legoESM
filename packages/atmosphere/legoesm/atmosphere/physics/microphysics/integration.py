@@ -23,6 +23,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.precision import with_precision_override
 from legoesm.atmosphere.physics.microphysics.config import (
+    condensate_mass_slots,
     MICROPHYSICS_PRECISION_MODULE,
 )
 from legoesm.core.conservation import WATER_MASS_SPECIES
@@ -1277,6 +1278,14 @@ def _make_plane_microphysics(
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(
         microphysics_config
     )
+    if scheme_name == "p3":
+        # Vote 2026-12-03 (author/GLM/codex: B, B, B): the plane cores'
+        # buoyancy and SGS stability count slots 1-5 as condensate mass.
+        raise ValueError(
+            "plane microphysics: 'p3' stores the rime MASS in slot 4 (already "
+            "inside ice, slot 3) and the rime VOLUME in slot 5, but the plane "
+            "(LES/CRM) cores count slots 1-5 as condensate mass "
+            "(condensate_mass_slots is not yet threaded into them).")
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
     _min_slots = _min_tracer_slots_for_config(scheme_name, scheme_config)
@@ -1517,8 +1526,11 @@ def _make_mpas_nh_microphysics(
             theta_0 + theta_p, rho_0 + rho_p,
         )
         # Moist EOS of the MPAS-NH dynamics (theta_m on the dry density,
-        # the standard water slots): p and T = theta*pi as the PGF sees them.
-        _moist = moist_theta_factors(theta_total, state.tracers.data)
+        # the scheme's condensate-mass slots): p and T = theta*pi as the PGF
+        # sees them.
+        _moist = moist_theta_factors(
+            theta_total, state.tracers.data,
+            condensate_slots=condensate_mass_slots(microphysics_config.scheme))
         p = pressure_from_eos(
             rho_total, theta_total if _moist is None else theta_total + _moist[0])
         exner = (p / constants.p_ref) ** constants.kappa

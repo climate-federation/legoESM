@@ -515,7 +515,8 @@ def make_sharded_operator_split_step(
             _p_s_pre_mf = p_s_new
             p_s_new, _fxm = fix_segment_dry_mass(
                 p_s_new, carry_moist(carry),
-                carry.target_mass, band_geom, statics.dsigma)
+                carry.target_mass, band_geom, statics.dsigma,
+                water_names=statics.water_names)
             carry = carry._replace(
                 **{_nm: v for _nm, v in _fxm.items() if v is not None})
             # outside the dycore energy window: return its energy as heat
