@@ -150,6 +150,7 @@ from jax import lax
 from legoesm.core.fv3_native_nh_core import DZ_MIN  # nh_utils.F90:40-44
 from legoesm.core.fv3_native_sw_core import Bounds
 from legoesm.core.fv3_phase3d_common import require_uniform_float_jax
+from legoesm.core.smooth import max_c1
 from legoesm.core.fv3_tp_core import copy_corners, fv_tp_2d
 from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RDGAS
 
@@ -167,12 +168,41 @@ _R3 = 1.0 / 3.0
 # doc R3).
 
 
+def check_p_floor_width(fname: str, p_floor_width) -> float:
+    """Validate the moist SIM1 pressure-floor width (static, finite,
+    ``0 <= w <= 0.5``; ``0`` = the Fortran hard floor)."""
+    if isinstance(p_floor_width, bool) or not isinstance(
+            p_floor_width, (int, float)):
+        raise ValueError(f"{fname}: p_floor_width must be a static float, "
+                         f"got {p_floor_width!r}")
+    w = float(p_floor_width)
+    if not (np.isfinite(w) and 0.0 <= w <= 0.5):
+        raise ValueError(f"{fname}: p_floor_width must be finite in "
+                         f"[0, 0.5], got {w!r}")
+    return w
+
+
+def _moist_p_floor(p_fac: float, pm, p1, width: float):
+    """``max(p_fac*pm, p1+pm)`` of the MOIST_CAPPA dz back-out (RULE 5).
+
+    ``width = 0`` is the Fortran hard floor, the exact expression.  Else
+    :func:`legoesm.core.smooth.max_c1` with band ``width*pm`` above the
+    floor: bitwise ``p1+pm`` once it clears the floor by more than
+    ``width*pm``, exactly the floor at or below it, C1 in between and
+    never below the floor.
+    """
+    if width == 0.0:
+        return jnp.maximum(p_fac * pm, p1 + pm)
+    return max_c1(p1 + pm, p_fac * pm, 1.0 / (width * pm))
+
+
 def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
                 dm2: jnp.ndarray, pm2: jnp.ndarray, pem: jnp.ndarray,
                 w2: jnp.ndarray, dz2: jnp.ndarray, pt2: jnp.ndarray,
                 ws: jnp.ndarray, p_fac: float, *,
                 gm2: jnp.ndarray | None = None,
-                cp2: jnp.ndarray | None = None):
+                cp2: jnp.ndarray | None = None,
+                p_floor_width: float = 0.0):
     """JAX twin of ``fv3_native_nh_core.sim1_solver`` (nh_utils.F90:1193-1324).
 
     ``gm2``/``cp2`` (both or neither, (ni, km)) select the ``-DMOIST_CAPPA``
@@ -181,6 +211,16 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
     cp2-1``, with ``t1g = 2*dt*dt``.  ``None`` (default) is the certified
     dry-kappa program, unchanged.  MOIST_CAPPA oracle certification
     PENDING (work/fv3-use-cond).
+
+    ``p_floor_width`` (MOIST arm only; RULE 5): the dz back-out's
+    pressure floor ``max(p_fac*pm, p1+pm)`` is smoothed by
+    :func:`_moist_p_floor` over a band of ``p_floor_width*pm`` above the
+    floor.  ``0`` = the Fortran hard floor (exact).  KNOWN DIFFERENCE from
+    nh_utils.F90:1306-1317 at a nonzero width: inside the band the
+    pressure sits up to ``4/27*width*pm`` below ``p1+pm`` (never below the
+    floor), so dz differs there; outside the band the result is bitwise
+    the Fortran one.  The dry arm keeps its hard floor (owner ruling
+    2026-12-02); a nonzero width without ``gm2``/``cp2`` raises.
 
     Same (i, k) window arrays as the NumPy lane -- i is axis 0 (the
     caller has already selected the i window, so the NumPy lane's
@@ -208,6 +248,10 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
     if moist != (cp2 is not None):
         raise ValueError("sim1_solver: gm2 and cp2 are the MOIST_CAPPA "
                          "pair; pass both or neither")
+    p_floor_width = check_p_floor_width("sim1_solver", p_floor_width)
+    if p_floor_width != 0.0 and not moist:
+        raise ValueError("sim1_solver: p_floor_width smooths the MOIST_CAPPA "
+                         "arm only; the dry floor stays hard")
     if moist:
         require_uniform_float_jax("sim1_solver", {"dm2": dm2, "gm2": gm2,
                                                   "cp2": cp2})
@@ -337,16 +381,16 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
         # per-cell (cp2(i,k)-1.) instead of capa1.  A SEPARATE body so
         # the dry program below is byte-for-byte the certified one.
         dz_bot = -dm2[:, km - 1] * rgas * pt2[:, km - 1] * jnp.exp(
-            (cp2[:, km - 1] - 1.0) * jnp.log(jnp.maximum(
-                p_fac * pm2[:, km - 1], p1_bot + pm2[:, km - 1])))
+            (cp2[:, km - 1] - 1.0) * jnp.log(_moist_p_floor(
+                p_fac, pm2[:, km - 1], p1_bot, p_floor_width)))
 
         def _dz_bwd(p1_c, x):
             pe_k, pe_kp1, pe_kp2, bb_k, g_k, dm_k, pt_k, pm_k, cp_k = x
             p1_new = (pe_k + bb_k * pe_kp1 + g_k * pe_kp2) * _R3 \
                 - g_k * p1_c
             dz_k = -dm_k * rgas * pt_k * jnp.exp(
-                (cp_k - 1.0) * jnp.log(jnp.maximum(p_fac * pm_k,
-                                                   p1_new + pm_k)))
+                (cp_k - 1.0) * jnp.log(_moist_p_floor(
+                    p_fac, pm_k, p1_new, p_floor_width)))
             return p1_new, dz_k
 
         xs_dz = xs_dz + (cp2[:, 0:km - 1].T,)
@@ -406,7 +450,8 @@ def riem_solver_c(ms: int, dt: float, bounds, km: int, akap: float,
                   pef: jnp.ndarray, ws: jnp.ndarray, p_fac: float,
                   a_imp: float, scale_m: float = 0.0, *,
                   q_con: jnp.ndarray | None = None,
-                  cappa: jnp.ndarray | None = None):
+                  cappa: jnp.ndarray | None = None,
+                  p_floor_width: float = 0.0):
     """JAX twin of ``fv3_native_nh_core.riem_solver_c`` (nh_utils.F90:313-420).
 
     ``q_con``/``cappa`` (both or neither; padded like ``delp``) select the
@@ -469,6 +514,10 @@ def riem_solver_c(ms: int, dt: float, bounds, km: int, akap: float,
     if use_cond != (cappa is not None):
         raise ValueError("riem_solver_c: q_con/cappa are the USE_COND + "
                          "MOIST_CAPPA pair; pass both or neither")
+    if p_floor_width != 0.0 and not use_cond:
+        raise ValueError("riem_solver_c: p_floor_width smooths the MOIST_CAPPA "
+                         "arm only (pass q_con/cappa); the dry floor "
+                         "stays hard")
     moist_kw = {}
     if use_cond:
         require_uniform_float_jax("riem_solver_c", {
@@ -480,7 +529,8 @@ def riem_solver_c(ms: int, dt: float, bounds, km: int, akap: float,
         # :373-379 pm2 = (peg(k+1)-peg(k))/log(peg(k+1)/peg(k))
         pm2 = (peg[:, 1:] - peg[:, :-1]) / jnp.log(peg[:, 1:] / peg[:, :-1])
         cp2 = jnp.asarray(cappa)[iw, jw, :km].reshape(nb, km)
-        moist_kw = {"gm2": 1.0 / (1.0 - cp2), "cp2": cp2}
+        moist_kw = {"gm2": 1.0 / (1.0 - cp2), "cp2": cp2,
+                    "p_floor_width": p_floor_width}
     else:
         pm2 = dm_pa / jnp.log(pem[:, 1:] / pem[:, :-1])
     dm = dm_pa * rgrav
@@ -514,7 +564,8 @@ def riem_solver3(ms: int, dt: float, bounds, km: int, akap: float,
                  scale_m: float = 0.0, use_logp: bool = False,
                  last_call: bool = True, fp_out: bool = False,
                  q_con: jnp.ndarray | None = None,
-                 cappa: jnp.ndarray | None = None):
+                 cappa: jnp.ndarray | None = None,
+                 p_floor_width: float = 0.0):
     """JAX twin of ``fv3_native_nh_core.riem_solver3`` (nh_core.F90:42-206).
 
     ``q_con``/``cappa`` (both or neither; padded like ``delp``) select the
@@ -604,6 +655,10 @@ def riem_solver3(ms: int, dt: float, bounds, km: int, akap: float,
     if use_cond != (cappa is not None):
         raise ValueError("riem_solver3: q_con/cappa are the USE_COND + "
                          "MOIST_CAPPA pair; pass both or neither")
+    if p_floor_width != 0.0 and not use_cond:
+        raise ValueError("riem_solver3: p_floor_width smooths the MOIST_CAPPA "
+                         "arm only (pass q_con/cappa); the dry floor "
+                         "stays hard")
     moist_kw = {}
     if use_cond:
         require_uniform_float_jax("riem_solver3", {
@@ -623,7 +678,8 @@ def riem_solver3(ms: int, dt: float, bounds, km: int, akap: float,
         # :122 pm2 = (peg(k+1)-peg(k))/(pelng(k+1)-pelng(k))
         pm2 = (peg[:, 1:] - peg[:, :-1]) / (pelng[:, 1:] - pelng[:, :-1])
         cp2 = jnp.asarray(cappa)[iw, jw, :km].reshape(nb, km)  # :91-93
-        moist_kw = {"gm2": 1.0 / (1.0 - cp2), "cp2": cp2}       # :125-127
+        moist_kw = {"gm2": 1.0 / (1.0 - cp2), "cp2": cp2,       # :125-127
+                    "p_floor_width": p_floor_width}
     else:
         pm2 = dm_pa / (peln2[:, 1:] - peln2[:, :-1])
     dm = dm_pa * rgrav
@@ -683,7 +739,8 @@ def make_sim1_solver_jit(fn=sim1_solver):
     run; varying dt intentionally recompiles).  NOT donating any buffer
     (grad-path doctrine).
     """
-    return jax.jit(fn, static_argnums=(0, 1, 2, 3, 11))
+    return jax.jit(fn, static_argnums=(0, 1, 2, 3, 11),
+                   static_argnames=("p_floor_width",))
 
 
 sim1_solver_jit = make_sim1_solver_jit()
@@ -698,7 +755,8 @@ def make_riem_solver_c_jit(fn=riem_solver_c):
     constants (bounds is a hashable int tuple, so equal-valued bounds
     share one cache entry).  No donated buffers (grad-path doctrine).
     """
-    return jax.jit(fn, static_argnums=(0, 1, 2, 3, 4, 5, 6, 14, 15, 16))
+    return jax.jit(fn, static_argnums=(0, 1, 2, 3, 4, 5, 6, 14, 15, 16),
+                   static_argnames=("p_floor_width",))
 
 
 riem_solver_c_jit = make_riem_solver_c_jit()
@@ -1064,7 +1122,8 @@ def make_riem_solver3_jit(fn=riem_solver3):
     """
     return jax.jit(
         fn, static_argnums=(0, 1, 2, 3, 4, 5, 6, 19, 20),
-        static_argnames=("scale_m", "use_logp", "last_call", "fp_out"))
+        static_argnames=("scale_m", "use_logp", "last_call", "fp_out",
+                         "p_floor_width"))
 
 
 riem_solver3_jit = make_riem_solver3_jit()

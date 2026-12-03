@@ -1022,7 +1022,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
                                cfg=None, hord_tm=None, nord_w=None,
                                damp_w=None, remap_follows=False,
                                return_stages: bool = False,
-                               batched: bool = False, cappa6=None):
+                               batched: bool = False, cappa6=None,
+                               p_floor_width: float = 0.0):
     """The NH D-grid tail (``dyn_core.F90:1403-1543``): ``update_dz_d`` ->
     ``Riem_Solver3`` -> ``pe_halo``/``pk3_halo`` (``pln_halo`` under
     ``use_logp``) -> zh/pkc duo exchanges -> ``gz = zh*grav`` ->
@@ -1076,6 +1077,9 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
     # cappa/q_con).  Both absent = the certified dry program.  Oracle
     # certification PENDING.
     q_con6 = dsw_outs.get("q_con")
+    if p_floor_width != 0.0 and q_con6 is None:
+        raise ValueError(f"{fname}: p_floor_width needs the moist "
+                         f"q_con/cappa6 lane")
     if (q_con6 is None) != (cappa6 is None):
         raise ValueError(f"{fname}: dsw_outs['q_con'] and cappa6 are the "
                          f"USE_COND + MOIST_CAPPA pair")
@@ -1188,7 +1192,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
             a_imp=a_imp, dp0=dp0, delz=delz, remap_step=remap_step,
             use_logp=use_logp, square_domain=square_domain,
             hord_v=hord_v, nord_v=nord_v, damp_vt=damp_vt,
-            return_stages=return_stages, q_con6=q_con6, cappa6=cappa6)
+            return_stages=return_stages, q_con6=q_con6, cappa6=cappa6,
+            p_floor_width=p_floor_width)
 
     # Pure Python constant; imported at the call site exactly as the spec
     # does, because the JAX callee list carries no grav of its own.
@@ -1277,7 +1282,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
             ws_t, p_fac, a_imp, use_logp=use_logp,
             last_call=remap_step, fp_out=False,
             **({} if q_con6 is None
-               else {"q_con": q_con6[t], "cappa": cappa6[t]}))
+               else {"q_con": q_con6[t], "cappa": cappa6[t],
+                     "p_floor_width": p_floor_width}))
         if remap_step:
             pe_t = pe_halo(pe_t, delp6[t], bd, npz=km, ptop=ptop)
         # dyn_core.F90:1444-1448: pln_halo under use_logp, pk3_halo
@@ -1372,7 +1378,8 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
                                         square_domain, hord_v, nord_v,
                                         damp_vt,
                                         return_stages, q_con6=None,
-                                        cappa6=None) -> dict:
+                                        cappa6=None,
+                                        p_floor_width: float = 0.0) -> dict:
     """The vmap-over-faces arm of :func:`dgrid_nh_pressure_phase_3d`.
 
     Entry gates already ran in the caller (``hord_v``/``nord_v``/
@@ -1440,7 +1447,8 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
             pt_t, delp_t, zh1, pe_t, pkc_t, pk3_t, pk_t, peln_t,
             ws1, p_fac, a_imp, use_logp=use_logp,
             last_call=remap_step, fp_out=False,
-            **({"q_con": qc[0], "cappa": qc[1]} if qc else {}))
+            **({"q_con": qc[0], "cappa": qc[1],
+                "p_floor_width": p_floor_width} if qc else {}))
         if remap_step:
             pe1 = pe_halo(pe1, delp_t, bd, npz=km, ptop=ptop)
         if use_logp:

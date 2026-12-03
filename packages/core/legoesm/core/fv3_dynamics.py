@@ -69,6 +69,8 @@ from legoesm.core.fv3_mapz import (
     lagrangian_to_eulerian,
 )
 
+from legoesm.core.fv3_nh_core import check_p_floor_width
+
 # NOT `fv3_state_3d` -- the shape authority is the NumPy lane's
 # `fv3_native_state_3d`, and the guessed home would have failed
 # at import (third time in this campaign).
@@ -448,7 +450,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      beta: float = 0.0,
                      omega_diag: bool = False,
                      use_cond: bool = False,
-                     cond_nwat: int = 3) -> dict:
+                     cond_nwat: int = 3,
+                     p_floor_width: float = 0.0) -> dict:
     """One ``fv_dynamics`` call: ``bdt`` of model time (:451-674), functional.
 
     ``use_cond`` (static, default False = the certified program, byte-
@@ -466,6 +469,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     the ``state["q_con"]``/``state["cappa"]`` carry, which is stripped
     again before return (fv_dynamics re-diagnoses both at every entry).
     Oracle certification PENDING (docs/atmosphere/fv3_duo_use_cond.md).
+    ``p_floor_width`` (static; NH ``use_cond`` only, else it must be 0)
+    smooths the MOIST SIM1 pressure floor (RULE 5, see
+    ``fv3_nh_core.sim1_solver``); ``0`` = the Fortran hard floor.
 
     C4/D4 returns ``{"state", "press", "q", "omga", "nh", "stages",
     "omga_is_meaningless", "pt_units"}`` and the CALLER threads everything
@@ -587,6 +593,13 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 "delp/pt/delz (fv_dynamics.F90:299-322).")
     if use_cond is not True and use_cond is not False:
         raise ValueError(f"use_cond={use_cond!r} is not a Python bool")
+    p_floor_width = check_p_floor_width("fv_dynamics_step", p_floor_width)
+    if p_floor_width != 0.0 and (hydrostatic or not use_cond):
+        raise ValueError(
+            "fv_dynamics_step: p_floor_width smooths the MOIST_CAPPA SIM1 "
+            "floor, which only the NH use_cond lane runs; got "
+            f"p_floor_width={p_floor_width!r} with hydrostatic="
+            f"{hydrostatic!r}, use_cond={use_cond!r}")
     if use_cond:
         if zvir == 0.0:
             raise ValueError(
@@ -863,7 +876,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                               p_fac=p_fac, a_imp=a_imp, dp0=dp0,
                               use_logp=use_logp, flux_cap=fc,
                               hydrostatic_logp=hydrostatic_logp,
-                              beta=beta)
+                              beta=beta, p_floor_width=p_floor_width)
         st = ac["state"]
         nhc = ac["nh"]
         g = ac["press"]
@@ -1212,7 +1225,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               beta: float = 0.0,
                               omega_diag: bool = False,
                               use_cond: bool = False,
-                              cond_nwat: int = 3):
+                              cond_nwat: int = 3,
+                              p_floor_width: float = 0.0):
     """Static (C3/D5): ctx, km and every DECK constant.  Dynamic: only
     state, press, q, bdt, omga and nh.
 
@@ -1240,7 +1254,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             hydrostatic_logp=hydrostatic_logp, beta=beta,
             omega_diag=omega_diag,
             **({"use_cond": True, "cond_nwat": cond_nwat} if use_cond
-               else {}))
+               else {}),
+            p_floor_width=p_floor_width)
 
     # THE RETURN CARRIES TWO NON-ARRAY LEAVES -- `pt_units` (a str) and
     # `omga_is_meaningless` (a bool) -- and jit refuses to return either

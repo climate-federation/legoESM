@@ -705,7 +705,8 @@ def cgrid_nh_pressure_phase_3d(ctx, csw_outs: dict, gz6, ws3_6, km, *,
                                cp_air: float, p_fac: float, a_imp: float,
                                dp0, zs6, remap_follows: bool = False,
                                batched: bool = False, q_con6=None,
-                               cappa6=None) -> dict:
+                               cappa6=None,
+                               p_floor_width: float = 0.0) -> dict:
     """NH C-grid pressure: ``update_dz_c`` -> ``Riem_Solver_C`` -> NH
     ``p_grad_c``, per face (``dyn_core.F90:584``, ``:590``, then
     ``:629``).
@@ -745,6 +746,9 @@ def cgrid_nh_pressure_phase_3d(ctx, csw_outs: dict, gz6, ws3_6, km, *,
     dry program.  Oracle certification of that arm PENDING.
     """
     km = require_km("cgrid_nh_pressure_phase_3d", km)
+    if p_floor_width != 0.0 and q_con6 is None:
+        raise ValueError("cgrid_nh_pressure_phase_3d: p_floor_width needs "
+                         "the moist q_con6/cappa6 lane")
     if (q_con6 is None) != (cappa6 is None):
         raise ValueError("cgrid_nh_pressure_phase_3d: q_con6/cappa6 are "
                          "the USE_COND + MOIST_CAPPA pair")
@@ -797,7 +801,8 @@ def cgrid_nh_pressure_phase_3d(ctx, csw_outs: dict, gz6, ws3_6, km, *,
             ctx, csw_outs, gz6, ws3_6, km=km, dt2=dt2, ptop=ptop,
             akap=akap, cp_air=cp_air, p_fac=p_fac, a_imp=a_imp,
             dp0=dp0, zs6=zs6, bounds=bounds, npx=npx,
-            pkc_shape=pkc_shape, q_con6=q_con6, cappa6=cappa6)
+            pkc_shape=pkc_shape, q_con6=q_con6, cappa6=cappa6,
+            p_floor_width=p_floor_width)
 
     per_face = []
     # R1a, face axis: each face's update_dz_c / Riem_Solver_C /
@@ -817,7 +822,8 @@ def cgrid_nh_pressure_phase_3d(ctx, csw_outs: dict, gz6, ws3_6, km, *,
         # dtype follows storage (fp32/fp64), from csw_outs["delpc"]
         pkc0 = jnp.zeros(pkc_shape, dtype=csw_outs["delpc"][t].dtype)
         _cond = ({} if q_con6 is None
-                 else {"q_con": q_con6[t], "cappa": cappa6[t]})
+                 else {"q_con": q_con6[t], "cappa": cappa6[t],
+                       "p_floor_width": p_floor_width})
         gz_t, pkc_t = riem_solver_c(
             1, dt2, bounds, km, akap, cp_air, ptop, ctx.hs6[t],
             csw_outs["wc"][t], csw_outs["ptc"][t], csw_outs["delpc"][t],
@@ -834,7 +840,8 @@ def _cgrid_nh_pressure_phase_3d_batched(ctx, csw_outs, gz6, ws3_6, *,
                                         km, dt2, ptop, akap, cp_air,
                                         p_fac, a_imp, dp0, zs6, bounds,
                                         npx, pkc_shape, q_con6=None,
-                                        cappa6=None) -> dict:
+                                        cappa6=None,
+                                        p_floor_width: float = 0.0) -> dict:
     """The vmap-over-faces arm of :func:`cgrid_nh_pressure_phase_3d`.
 
     Entry gates already ran in the caller.  One ``jax.vmap`` replaces
@@ -873,7 +880,8 @@ def _cgrid_nh_pressure_phase_3d_batched(ctx, csw_outs, gz6, ws3_6, *,
             grid_type=grid_type)
         # dtype follows storage (fp32/fp64), from delpc_t
         pkc0 = jnp.zeros(pkc_shape, dtype=delpc_t.dtype)
-        _cond = {"q_con": qc[0], "cappa": qc[1]} if qc else {}
+        _cond = ({"q_con": qc[0], "cappa": qc[1],
+                  "p_floor_width": p_floor_width} if qc else {})
         gz2, pkc_t = riem_solver_c(
             1, dt2, bounds, km, akap, cp_air, ptop, hs_t, wc_t,
             ptc_t, delpc_t, gz1, pkc0, ws1, p_fac, a_imp, **_cond)
@@ -939,4 +947,4 @@ def make_cgrid_nh_pressure_phase_3d_jit(fn=cgrid_nh_pressure_phase_3d):
     return jax.jit(fn, static_argnums=(0, 4),
                    static_argnames=("km", "ptop", "akap", "cp_air",
                                     "p_fac", "a_imp", "remap_follows",
-                                    "batched"))
+                                    "batched", "p_floor_width"))

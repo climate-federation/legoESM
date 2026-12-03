@@ -292,6 +292,7 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
                         p_fac: float = 0.05, a_imp: float = 1.0,
                         dp0=None,
                         use_logp: bool = False,
+                        p_floor_width: float = 0.0,
                         hydrostatic_logp: bool = False,
                         beta: float = 0.0,
                         pg_prev: dict | None = None,
@@ -535,7 +536,7 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
             akap=akap, cp_air=cp_air, p_fac=p_fac, a_imp=a_imp,
             dp0=dp0, zs6=nh["zs"], remap_follows=remap_follows,
             batched=batched, q_con6=state.get("q_con"),
-            cappa6=state.get("cappa"))
+            cappa6=state.get("cappa"), p_floor_width=p_floor_width)
         # C4: the C stage comes back with the REBUILT geopotential gz
         # and the refilled ws3 -- thread both into the carry (the
         # in-place twin of the spec's mutation).
@@ -618,7 +619,7 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
             akap=akap, cp_air=cp_air, p_fac=p_fac, a_imp=a_imp,
             dp0=dp0, delz=state["delz"], remap_step=remap_step,
             use_logp=use_logp, cfg=cfg, remap_follows=remap_follows,
-            cappa6=state.get("cappa"))
+            cappa6=state.get("cappa"), p_floor_width=p_floor_width)
         # C4 / rule: everything the spec mutates comes back.  nh
         # members, delz, pkc (the csw_press storage Riemann_Solver3
         # overwrites), the D winds and the Riemann-updated w.
@@ -768,7 +769,8 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
                      remap_follows=False, hydrostatic=True, nh=None,
                      p_fac=0.05, a_imp=1.0, dp0=None, use_logp=False,
                      flux_cap=None, batched: bool = False,
-                     hydrostatic_logp: bool = False, beta: float = 0.0):
+                     hydrostatic_logp: bool = False, beta: float = 0.0,
+                     p_floor_width: float = 0.0):
     """``do it = 1, n_split`` -- one outer dynamics step, JAX lane.
 
     ``dt = bdt/n_split`` (dyn_core.F90:249); the shipped duo decks run
@@ -865,7 +867,8 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
             remap_follows=remap_follows, hydrostatic=hydrostatic, nh=nh_,
             p_fac=p_fac, a_imp=a_imp, dp0=dp0, use_logp=use_logp,
             hydrostatic_logp=hydrostatic_logp, beta=beta, pg_prev=pg_,
-            flux_cap=flux_cap_, batched=batched)
+            flux_cap=flux_cap_, batched=batched,
+            p_floor_width=p_floor_width)
         # Part A returns a DICT, not the 5-tuple this part was authored
         # against: the two halves were written in separate calls and the
         # seam is exactly where a contract goes missing.  Unpacked ONCE,
@@ -1040,7 +1043,8 @@ def make_acoustic_loop_3d_jit(ctx, km, *, n_split, ptop, akap, cp_air,
                               cfg=None, check_state=False,
                               remap_follows=False, hydrostatic=True,
                               use_logp=False, p_fac=0.05, a_imp=1.0,
-                              beta: float = 0.0):
+                              beta: float = 0.0,
+                              p_floor_width: float = 0.0):
     """jit factory for acoustic_loop_3d (one per public routine).
 
     STATIC, captured here (a change recompiles): ctx, km, n_split (a
@@ -1084,6 +1088,6 @@ def make_acoustic_loop_3d_jit(ctx, km, *, n_split, ptop, akap, cp_air,
             akap=akap, cp_air=cp_air, cfg=cfg, check_state=False,
             remap_follows=remap_follows, hydrostatic=hydrostatic, nh=nh,
             p_fac=p_fac, a_imp=a_imp, dp0=dp0, use_logp=use_logp,
-            flux_cap=flux_cap, beta=beta)
+            flux_cap=flux_cap, beta=beta, p_floor_width=p_floor_width)
 
     return jax.jit(_loop)

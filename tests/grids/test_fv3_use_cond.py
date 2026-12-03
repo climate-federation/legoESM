@@ -164,8 +164,10 @@ def test_geopk_use_cond_guards():
 
 # ---------------------------------------------------------------- SIM1
 def _sim1_literal(dt, rgas, gama, kappa, dm2, pm2, pem, w2, dz2, pt2, ws,
-                  p_fac, gm2, cp2):
-    """nh_utils.F90:1193-1324 with -DMOIST_CAPPA, literal i/k loops."""
+                  p_fac, gm2, cp2, ratio=None):
+    """nh_utils.F90:1193-1324 with -DMOIST_CAPPA, literal i/k loops.
+    ``ratio`` (optional (ni, km) array) records ``(p1+pm)/pm`` at each
+    floor site; p1 comes from pe alone, so it does not depend on p_fac."""
     ni, km = dm2.shape
     r3 = 1.0 / 3.0
     pe = np.zeros((ni, km + 1))
@@ -213,9 +215,13 @@ def _sim1_literal(dt, rgas, gama, kappa, dm2, pm2, pem, w2, dz2, pt2, ws,
         for k in range(km):
             pe[i, k + 1] = pe[i, k] + dm2[i, k] * (w2[i, k] - w1[k]) * rdt
         p1 = (pe[i, km - 1] + 2. * pe[i, km]) * r3
+        if ratio is not None:
+            ratio[i, km - 1] = (p1 + pm2[i, km - 1]) / pm2[i, km - 1]
         dz2[i, km - 1] = -dm2[i, km - 1] * rgas * pt2[i, km - 1] * np.exp((cp2[i, km - 1] - 1.) * np.log(max(p_fac * pm2[i, km - 1], p1 + pm2[i, km - 1])))
         for k in range(km - 2, -1, -1):
             p1 = (pe[i, k] + bb[k] * pe[i, k + 1] + g_rat[k] * pe[i, k + 2]) * r3 - g_rat[k] * p1
+            if ratio is not None:
+                ratio[i, k] = (p1 + pm2[i, k]) / pm2[i, k]
             dz2[i, k] = -dm2[i, k] * rgas * pt2[i, k] * np.exp((cp2[i, k] - 1.) * np.log(max(p_fac * pm2[i, k], p1 + pm2[i, k])))
     return pe, w2, dz2
 
@@ -270,6 +276,166 @@ def test_sim1_constant_cappa_matches_dry_kappa():
         assert _rel(a, b) <= RTOL
     with pytest.raises(ValueError, match="both or neither"):
         sim1_solver(dt, FV3_RDGAS, gama, akap, *ops, p_fac, gm2=cp2)
+
+
+# ------------------------------------- SIM1 moist pressure floor (RULE 5)
+_SIM1_OPS = ("dm2", "pm2", "pem", "w2", "dz2", "pt2", "ws")
+
+
+def _floor_case():
+    """``_column`` plus a ``p_fac`` that puts column 0, level 2 one third
+    of the default band above the floor (where ``max_c1`` departs most),
+    so some levels sit under the floor, some in the band, some above."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig
+    c = _column()
+    dt = 20.0
+    gama = 1.0 / (1.0 - c["akap"])
+    width = FV3DuoConfig._field_defaults["sim1_p_floor_width"]
+    r = np.zeros_like(c["pm2"])
+    _sim1_literal(dt, FV3_RDGAS, gama, c["akap"], c["dm2"], c["pm2"],
+                  c["pem"], c["w2"], c["dz2"], c["pt2"], c["ws"], 0.05,
+                  c["gm2"], c["cp2"], ratio=r)
+    p_fac = float(r[0, 2] - width / 3.0)
+    return c, dt, gama, p_fac, width, r
+
+
+def _sim1_floor(c, dt, gama, p_fac, width):
+    return sim1_solver(dt, FV3_RDGAS, gama, c["akap"],
+                       *[jnp.asarray(c[k]) for k in _SIM1_OPS], p_fac,
+                       gm2=jnp.asarray(c["gm2"]), cp2=jnp.asarray(c["cp2"]),
+                       p_floor_width=width)
+
+
+def test_sim1_moist_floor_hard_limit_matches_literal():
+    """RULE 5 test 1: p_floor_width = 0 is the Fortran hard floor -- equal
+    to the literal transcription with the floor BINDING in some levels."""
+    c, dt, gama, p_fac, _, r = _floor_case()
+    assert (r < p_fac).any() and (r > p_fac).any()      # floor binds / not
+    ref = _sim1_literal(dt, FV3_RDGAS, gama, c["akap"], c["dm2"], c["pm2"],
+                        c["pem"], c["w2"], c["dz2"], c["pt2"], c["ws"],
+                        p_fac, c["gm2"], c["cp2"])
+    got = _sim1_floor(c, dt, gama, p_fac, 0.0)
+    for a, b, nm in zip(got, ref, ("pe", "w2", "dz2")):
+        assert _rel(a, b) <= RTOL, (nm, _rel(a, b))
+    ops = [jnp.asarray(c[k]) for k in _SIM1_OPS]
+    with pytest.raises(ValueError, match="MOIST_CAPPA arm only"):
+        sim1_solver(dt, FV3_RDGAS, gama, c["akap"], *ops, p_fac,
+                    p_floor_width=1e-3)                  # dry stays hard
+    with pytest.raises(ValueError, match="finite in"):
+        _sim1_floor(c, dt, gama, p_fac, 0.6)
+
+
+# Measured per column: max over its levels of |dz2_default - dz2_hard|,
+# divided by max|dz2_hard| over ALL columns, at the config default width
+# on _floor_case (SLURM job 29444907).  Only dz2 can move: pe and w2 are
+# solved before the floor.  _SIM1_FLOOR_PE_GAPS: per-column change of the
+# column energy sum(dm*(g*z_mid + cv*T)), T from the NH equation of state
+# p = (rho*R*pt)**gm2, over its hard-floor value (w, so kinetic energy, is
+# untouched).  The floor is a limiter, energy-conserving in neither form;
+# this records the size of the smoothing's change.
+_SIM1_FLOOR_GAPS = [2.454189069702775e-05, 1.1498142077676137e-05,
+                    0.0, 0.0, 0.0]
+_SIM1_FLOOR_PE_GAPS = [-7.245300208414227e-08, 2.3491660548661875e-10,
+                       0.0, 0.0, 0.0]              # SLURM job 29449123
+
+
+def test_sim1_moist_floor_default_gap_per_case():
+    """RULE 5 test 2: the smooth default departs from the hard floor only
+    in the band; the per-column gap is recorded (1e-6 rel, 1e-12 abs)."""
+    c, dt, gama, p_fac, width, r = _floor_case()
+    hard = _sim1_floor(c, dt, gama, p_fac, 0.0)
+    soft = _sim1_floor(c, dt, gama, p_fac, width)
+    for a, b in zip(hard[:2], soft[:2]):                 # pe, w2 untouched
+        assert np.array_equal(np.asarray(a), np.asarray(b))
+    dzh, dzs = np.asarray(hard[2]), np.asarray(soft[2])
+    in_band = (r - p_fac > 0) & (r - p_fac < width)
+    assert in_band[0, 2] and np.array_equal(dzh[~in_band], dzs[~in_band])
+    gaps = [float(np.max(np.abs(dzs[i] - dzh[i])) / np.max(np.abs(dzh)))
+            for i in range(dzh.shape[0])]
+    assert gaps[0] > 0.0
+    assert len(gaps) == len(_SIM1_FLOOR_GAPS), gaps
+    for g, ref in zip(gaps, _SIM1_FLOOR_GAPS):
+        assert g == pytest.approx(ref, rel=1e-6, abs=1e-12), gaps
+
+    def pe_col(dz):                     # z up from the surface, mid-layer
+        zi = np.cumsum(-dz[:, ::-1], axis=1)[:, ::-1]
+        return np.sum(c["dm2"] * FV3_GRAV * (zi + 0.5 * dz), axis=1)
+    def te_col(dz):                     # + internal: cv*T, T = p/(rho R)
+        rho_r = -c["dm2"] / dz * FV3_RDGAS
+        t = (rho_r * c["pt2"]) ** c["gm2"] / rho_r
+        cv = FV3_RDGAS * (1.0 - c["cp2"]) / c["cp2"]   # cappa = R/cp
+        return pe_col(dz) + np.sum(c["dm2"] * cv * t,
+                                   axis=1)
+    pe_h, pe_s = te_col(dzh), te_col(dzs)
+    pe_gaps = [float(x) for x in (pe_s - pe_h) / np.abs(pe_h)]
+    assert pe_gaps[0] != 0.0
+    assert len(pe_gaps) == len(_SIM1_FLOOR_PE_GAPS), pe_gaps
+    for g, ref in zip(pe_gaps, _SIM1_FLOOR_PE_GAPS):
+        assert g == pytest.approx(ref, rel=1e-6, abs=1e-12), pe_gaps
+
+
+def test_sim1_moist_floor_grads_at_default():
+    """RULE 5 test 3: finite, non-zero derivative through the smoothed
+    floor at the default width (the hard floor's is zero below it)."""
+    from jax.test_util import check_grads
+    c, dt, gama, p_fac, width, _ = _floor_case()
+
+    def f(w2):
+        cc = {**c, "w2": w2}
+        return _sim1_floor(cc, dt, gama, p_fac, width)[2][0, 2]
+
+    w2 = jnp.asarray(c["w2"])
+    g = np.asarray(jax.grad(f)(w2))
+    assert np.all(np.isfinite(g)) and np.any(g != 0.0)
+    check_grads(f, (w2,), order=1, modes=("fwd", "rev"), eps=1e-6)
+
+
+# Measured max |default - hard| / max|hard| per state field after one
+# 900 s NH use_cond step, C12 L10, q_c = 1e-3 (SLURM job 29447006).
+# Measured 0.0 for every field: no cell enters the band at this setting.
+_NH_FLOOR_STEP_GAPS = {"delp": 0.0, "delz": 0.0, "pt": 0.0, "u": 0.0,
+                       "v": 0.0, "w": 0.0}
+
+
+def test_nh_default_floor_width_at_production_setting(_grid):
+    """The default width changes the NH use_cond step negligibly: the
+    per-field gap against the hard floor is recorded (1e-6 rel, 1e-12 abs)."""
+    st = _model(_grid, moist=True, use_cond=True,
+                hydrostatic=False).dcmip16_initial_state(do_pert=False)
+    q0 = st["q"][0]
+    st = {**st, "q": [q0, 1.0e-3 * (q0 > 0), jnp.zeros_like(q0)]}
+    soft = _model(_grid, moist=True, use_cond=True, hydrostatic=False
+                  ).step(st, 900.0)["state"]
+    hard = _model(_grid, moist=True, use_cond=True, hydrostatic=False,
+                  sim1_p_floor_width=0.0).step(st, 900.0)["state"]
+    gaps = {k: float(np.max(np.abs(np.asarray(soft[k]) - np.asarray(hard[k])))
+                     / max(float(np.max(np.abs(np.asarray(hard[k])))), 1e-300))
+            for k in sorted(hard)}
+    assert set(_NH_FLOOR_STEP_GAPS) <= set(gaps), gaps
+    for k in gaps:
+        ref = _NH_FLOOR_STEP_GAPS.get(k, 0.0)
+        assert gaps[k] == pytest.approx(ref, rel=1e-6, abs=1e-12), gaps
+
+
+def test_nh_config_width_reaches_sim1(_grid, monkeypatch):
+    """The configured width arrives at every moist SIM1 call of an NH
+    use_cond step (the production gap above is 0, so it cannot show this)."""
+    import legoesm.core.fv3_nh_core as nc
+    seen = []
+    real = nc.sim1_solver
+
+    def spy(*a, **k):
+        seen.append(k.get("p_floor_width", 0.0))
+        return real(*a, **k)
+
+    monkeypatch.setattr(nc, "sim1_solver", spy)
+    m = _model(_grid, moist=True, use_cond=True, hydrostatic=False,
+               sim1_p_floor_width=2.5e-3)
+    st = m.dcmip16_initial_state(do_pert=False)
+    q0 = st["q"][0]
+    st = {**st, "q": [q0, 1.0e-3 * (q0 > 0), jnp.zeros_like(q0)]}
+    m.step(st, 900.0)
+    assert seen and set(seen) == {2.5e-3}, seen
 
 
 # ---------------------------------------------------- Riemann solvers (pm2)

@@ -56,6 +56,7 @@ from legoesm.core.fv3_native_dcmip16_ic import (
     dcmip16_terminator_six_face,
 )
 from legoesm.core.fv3_native_eta import set_eta_analytic
+from legoesm.core.fv3_nh_core import check_p_floor_width
 from legoesm.core.fv3_native_state_3d import field_shape
 from legoesm.core.fv3_tracer2d import check_nsplt_schedule
 from legoesm.grids.fv3_native_gridstruct import (FV3_CP_AIR, FV3_KAPPA,
@@ -75,6 +76,18 @@ FV3_DUO_STATE_KEYS = ("state", "press", "q", "omga", "nh")
 #: default 0, one_grad_p), NOT the production 0.4 (``resolve_pgrad_beta``).
 ORACLE_DAMPING = {"nord": 2, "d4_bg": 0.12, "vtdm4": 0.12,
                   "sponge_del2_top_layers": 0, "beta": 0.0}
+
+
+__param_spec__ = {
+    "FV3DuoConfig": {
+        "scheme_key": "fv3_duo_pe",
+        "params": {},
+        "excluded": {
+            "sim1_p_floor_width": "tunable_tier 0: numerics smoothing width "
+                                  "(RULE 5 moist SIM1 pressure floor)",
+        },
+    },
+}
 
 
 class FV3DuoConfig(NamedTuple):
@@ -230,6 +243,16 @@ class FV3DuoConfig(NamedTuple):
     #: (docs/atmosphere/fv3_duo_use_cond.md).
     use_cond: bool = False
     cond_nwat: int = 3
+    #: RULE 5 width of the smoothed pressure floor ``max(p_fac*pm, p1+pm)``
+    #: in the MOIST_CAPPA SIM1 dz back-out (NH ``use_cond`` only; the dry
+    #: solver keeps its hard floor), as a fraction of the layer pressure
+    #: ``pm``.  ``0`` = the Fortran hard floor.  Default 1e-3 (vote
+    #: 2026-12-02, author/codex/GLM): exact once the pressure clears the
+    #: floor by 0.1 % of ``pm``.  Validated finite in [0, 0.5].  Not
+    #: passed to the step (no effect) on hydrostatic or non-use_cond
+    #: configs, which never run the moist SIM1.  Fortran-oracle parity
+    #: of the NH use_cond lane is scored at 0 (the hard floor).
+    sim1_p_floor_width: float = 1.0e-3
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -520,6 +543,8 @@ class FV3DuoDynamicsModel:
                 raise NotImplementedError(
                     "FV3DuoConfig.use_cond=True on the sub-face window "
                     "lane is not wired yet; use the six-face step")
+        check_p_floor_width("FV3DuoConfig.sim1_p_floor_width",
+                            config.sim1_p_floor_width)
         if config.kord_tm >= 0:
             raise ValueError(
                 f"kord_tm={config.kord_tm} must be NEGATIVE: a positive "
@@ -652,6 +677,9 @@ class FV3DuoDynamicsModel:
             beta=resolve_pgrad_beta(config),
             **({"use_cond": True, "cond_nwat": config.cond_nwat}
                if config.use_cond else {}),
+            # the moist SIM1 floor runs on the NH use_cond lane only
+            **({"p_floor_width": float(config.sim1_p_floor_width)}
+               if config.use_cond and not config.hydrostatic else {}),
         )
         #: the D-grid ``u``/``v`` the last step handed its remap
         #: (``omega_diag`` only; None otherwise)

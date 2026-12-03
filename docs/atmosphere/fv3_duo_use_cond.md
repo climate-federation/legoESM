@@ -51,6 +51,29 @@ hydrostatic arm with `pt/(1+r_vir q_v)` only, so T leaves each call as
 `T(1-q_con)` -- a cooling of `T*q_con` per call.  The port completes it as
 the NH arm does: `pt/((1+r_vir q_v)(1-q_con))`, q_con of the remapped tracers.
 
+## KNOWN DIFFERENCE: smoothed moist SIM1 pressure floor (RULE 5)
+
+Owner ruling 2026-12-02 ("yes but only slightly"): the MOIST_CAPPA SIM1
+dz back-out floor `max(p_fac*pm, p1+pm)` (nh_utils.F90:1306-1317) is
+smoothed; the dry SIM1 keeps its hard floor.
+
+* Form (vote author/codex/GLM A/A/A): `legoesm.core.smooth.max_c1` with
+  band `w*pm` above the floor.  Bitwise the Fortran value once `p1+pm`
+  clears the floor by more than `w*pm`; exactly the floor at or below
+  it; C1 and never below the floor in between (at most `4/27*w*pm`
+  under `p1+pm`).
+* Field `FV3DuoConfig.sim1_p_floor_width`, default `1e-3` (vote A/A/A),
+  `0` = the Fortran hard floor, validated finite in [0, 0.5].  Only the
+  NH use_cond lane reads it.  Oracle parity is scored at `0`.
+* Measured gap at the default: SIM1 test column, max |dz| change
+  2.45e-5 / 1.15e-5 relative in the two columns with a cell in the band,
+  0 elsewhere (pe, w untouched).  Energy: the floor is a limiter and
+  conserves energy in neither form; the smoothing changes the test
+  column's total energy (geopotential + internal; w and so kinetic
+  energy untouched) by -7.2e-8 / +2.3e-10 relative, 0 in columns
+  without a cell in the band, 0 in the production C12 step.  One 900 s NH use_cond step, C12 L10,
+  q_c = 1e-3: 0.0 in every state field (no cell enters the band).
+
 ## Gate probes (C12 L10, Kessler slots, ratio / cos; pass = 0.9-1.1, >=0.98)
 
 | arm | vapour | condensate q_c (=q_r) | mixed |
