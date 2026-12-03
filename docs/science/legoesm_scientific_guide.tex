@@ -343,6 +343,17 @@ coordinates on a face; great circles map to straight lines in $(\alpha_x,\alpha_
 which is what makes the projection convenient for conservative finite-volume
 discretisation \citep{Sadourny1972}.
 
+Two gnomonic grid-line distributions are implemented.  The shared
+cubed-sphere grid defaults to the \emph{equiangular} distribution (cell edges
+equally spaced in $\alpha$; FV3 \texttt{grid\_type}\,=\,2), described below.
+The \emph{equal-distance} distribution of FV3's operational grid
+(\texttt{gnomonic\_ed}, \texttt{grid\_type}\,=\,0; \citealt{PutmanLin2007}) is
+available as an option and is the grid of the FV3 duo-grid core, which is the
+only cubed-sphere atmospheric dynamical core: its metric terms (cell areas,
+edge and centre-to-centre distances, dual-cell areas) are a port of FV3's
+\texttt{init\_grid}/\texttt{grid\_area} assembly, computed in float64 at
+initialisation.
+
 \subsection{Face-to-Cartesian Mapping}
 
 For face~0 ($+x$ face):
@@ -354,18 +365,23 @@ with geographic coordinates $\lambda=\mathrm{atan2}(\hat y,\hat x)$,
 $\phi=\arcsin(\hat z)$.
 
 \subsection{Cell Area}
+The area element of the equiangular map is
 \begin{equation}
-  \Delta A = \frac{R^2\,\Delta\alpha^2}
+  \dd A = \frac{R^2\,\dd\alpha_x\,\dd\alpha_y}
     {\cos^2\!\alpha_x\,\cos^2\!\alpha_y\,D^3},
   \qquad D = \sqrt{1+\tan^2\!\alpha_x+\tan^2\!\alpha_y},
-  \qquad \Delta\alpha=\frac{\pi}{2n}.
+  \qquad \Delta\alpha=\frac{\pi}{2n},
 \end{equation}
-Here $R$ is the planetary radius, $\Delta\alpha$ the uniform angular cell width
-for a C$n$ face of $n\times n$ cells, and the metric factor $D$ is the distance
-from the cube centre to the projected point.  The $D^{-3}$ weighting concentrates
-area away from the face centres and is exactly the Jacobian of the gnomonic map;
-integrating $\Delta A$ over the six faces recovers $4\pi R^2$, which is the
-discrete area-conservation property the finite-volume operators rely on.
+where $R$ is the planetary radius, $\Delta\alpha$ the uniform angular cell
+width for a C$n$ face of $n\times n$ cells, and $D$ the distance from the cube
+centre to the projected point of the unit cube.  The discrete cell areas are
+not evaluated from this density: each cell is the spherical quadrilateral
+spanned by its four corners, split into two spherical triangles whose
+spherical excess is computed with l'Huilier's theorem.  The six faces
+therefore tile the sphere and the areas sum to $4\pi R^2$ to round-off, which
+is the discrete area-conservation property the finite-volume operators rely
+on.  The equal-distance grid of the FV3 duo core uses FV3's own
+spherical-excess quadrilateral areas.
 
 \subsection{Grid Spacing}
 
@@ -373,19 +389,26 @@ Great-circle distances use the chord-to-arc formula:
 \begin{equation}
   d = R\cdot 2\arcsin\!\Bigl(\frac{|\vect{r}_1-\vect{r}_2|}{2}\Bigr).
 \end{equation}
-The minimum grid spacing on a C$n$ cubed sphere is
+The CFL check estimates the minimum grid spacing on a C$n$ cubed sphere as
 \begin{equation}
-  \Delta x_{\min} = \frac{\pi R}{2n\sqrt{3}},
+  \Delta x_{\min} \approx \frac{\pi R}{2n\sqrt{3}},
 \end{equation}
-occurring at the cube corners where the gnomonic distortion is maximal.
+the nominal spacing $\pi R/(2n)$ reduced by $1/\sqrt{3}$.  This is a
+conservative bound used for the timestep estimate, not the exact minimum
+spacing of either gnomonic grid.
 
 \subsection{Grid Angle and Wind Rotation}
 
-The angle $\theta$ between the grid $x$-axis and geographic east:
-\begin{equation}
-  \theta = \mathrm{atan2}\!\Bigl(\frac{\pp\phi}{\pp i},\;
-  \frac{\pp\lambda}{\pp i}\cos\phi\Bigr).
-\end{equation}
+The angle $\theta$ between the grid $x$-axis and geographic east is computed
+from the cell's corner geometry with FV3's \texttt{get\_center\_vect}
+construction: the local $x$-direction is
+$\hat{\vect e}_1 \propto \vect p_c\times(\vect p_2\times\vect p_1)$, where
+$\vect p_1,\vect p_2$ are the midpoints of the cell's west and east edges and
+$\vect p_c$ the corner-mean cell centre, and $\theta$ follows from the
+projections of $\hat{\vect e}_1$ on the local east and north unit vectors.
+Unlike a finite difference of latitude and longitude between neighbouring
+cell centres, this construction stays accurate next to the poles, where
+longitude jumps between neighbouring centres.
 Wind rotation between geographic $(u_E,v_N)$ and grid-aligned $(u_g,v_g)$:
 \begin{equation}
   \begin{pmatrix}u_E\\v_N\end{pmatrix}
@@ -401,8 +424,20 @@ then rotated back, because the grid-aligned basis is discontinuous across a
 panel edge and a naive copy of $(u_g,v_g)$ would inject a spurious rotation at
 the seam.  A discrete duo-grid treatment of the panel edges removes the residual
 edge imprint that a single-grid halo leaves on differential operators
-\citep{Mouallem2023}.  Two halo widths are supported: halo\,=\,1 for second-order
-and MUSCL stencils, and halo\,=\,2 for PPM/WENO5 and biharmonic operators.
+\citep{Mouallem2023}.  The shared cubed-sphere halo routines accept
+halo widths 1, 2 and 3.
+
+\paragraph{FV3 duo-grid halos.}
+The cubed-sphere atmosphere (the FV3 duo core) uses its own halo machinery, a
+port of FV3's \texttt{fv\_duogrid} module: scalar and vector halo extension
+(\texttt{ext\_scalar}, \texttt{ext\_vector}) that continues each face's
+gnomonic coordinate lines into the halo and interpolates the neighbour face's
+values onto them (\texttt{cube\_rmp}, with Lagrange interpolation in the
+corner regions), the FV3 corner fills, and the two \texttt{dyn\_core} barriers
+that replace the C-grid and B-grid values on shared panel edges by the
+average of the two faces' values.  The prognostic fields carry three halo
+rings; the internal geographic-wind lattice of the vector extension carries
+four.  Every operation in these halos is linear in the field values.
 
 \paragraph{Native 4D halo exchange.}
 All 3D operators use a 4D halo path (\texttt{pad\_halo\_4d},
@@ -412,10 +447,11 @@ single MPI message per neighbour, replacing the earlier
 messages.
 
 \paragraph{MPI differentiability.}
-All \texttt{sendrecv} calls go through a \texttt{@jax.custom\_vjp}
-wrapper (\texttt{\_sendrecv\_vjp} in \texttt{halo\_exchange.py}) that
-swaps source and destination ranks in the backward pass, enabling
-\texttt{jax.grad} through distributed halo exchange.  Only
+All \texttt{sendrecv} calls in \texttt{halo\_exchange.py} go through a
+linear JAX primitive whose tangent rule is the same exchange applied to the
+tangent and whose transpose is the exchange with source and destination
+ranks swapped.  Forward mode, reverse mode and higher derivatives therefore
+pass through distributed halo exchange.  Only
 \texttt{allreduce(SUM)} is AD-safe among MPI reductions;
 \texttt{MAX}/\texttt{MIN}/\texttt{allgather}/\texttt{bcast} are used
 only in diagnostics and are not differentiable.
@@ -434,14 +470,18 @@ resolved.
 
 \subsection{Grid Dimensions}
 \begin{equation}
-  n_{\mathrm{lat}} = \lceil\tfrac{3}{2}(n_{\max}+1)\rceil_{\mathrm{even}},
+  n_{\mathrm{lat}} = \bigl\lfloor\tfrac{3}{2}(n_{\max}+1)\bigr\rfloor,
+  \ \text{increased by one if odd},
   \qquad n_{\mathrm{lon}} = 2\,n_{\mathrm{lat}},
   \qquad n_{\mathrm{sh}} = \frac{(n_{\max}+1)(n_{\max}+2)}{2}.
 \end{equation}
 Here $n_{\mathrm{lat}}$, $n_{\mathrm{lon}}$, and $n_{\mathrm{sh}}$ are the number
 of latitudes, longitudes, and retained spectral coefficients.  The $\tfrac{3}{2}$
-factor is the standard transform-grid choice that makes the Gaussian quadrature
-exact for the quadratic (advective) products, eliminating spectral aliasing.
+factor (the default, ``quadratic'' rule) is the standard transform-grid choice
+that makes the Gaussian quadrature exact for quadratic (advective) products,
+so those products do not alias.  A ``cubic'' rule,
+$n_{\mathrm{lat}}=2(n_{\max}+1)$, exact for triple products, and a ``linear''
+rule, $n_{\mathrm{lat}}=n_{\max}+1$, without dealiasing, are selectable.
 Latitudes are Gaussian quadrature points $\mu_k=\sin\phi_k$ with weights
 $w_k$; longitudes are equispaced so the zonal direction can be treated by FFT.
 
@@ -480,7 +520,7 @@ resolution, analysis followed by synthesis returns the resolved field to round-o
 Laplacian eigenvalue:
 $\nabla^2\hat f_{nm}=-n(n+1)/a^2\cdot\hat f_{nm}$.
 Inverse Laplacian:
-$\nabla^{-2}\hat f_{nm}=-a^2/[n(n+1)]$ for $n>0$.
+$\nabla^{-2}\hat f_{nm}=-a^2/[n(n+1)]\cdot\hat f_{nm}$ for $n>0$.
 Hyperdiffusion:
 $-\nu[n(n+1)/a^2]^p\,\hat f_{nm}$.
 
@@ -489,22 +529,34 @@ $-\nu[n(n+1)/a^2]^p\,\hat f_{nm}$.
 Streamfunction $\psi=\nabla^{-2}\zeta$, velocity potential
 $\chi=\nabla^{-2}\delta$.  Velocity reconstruction:
 \begin{equation}
-  u\cos\phi = \frac{\pp\psi}{\pp\theta}+\frac{\pp\chi}{\pp\lambda},
+  u\cos\phi = \frac{1}{a}\Bigl(\cos\phi\,\frac{\pp\psi}{\pp\theta}
+    +\frac{\pp\chi}{\pp\lambda}\Bigr),
   \qquad
-  v\cos\phi = \frac{\pp\psi}{\pp\lambda}-\frac{\pp\chi}{\pp\theta},
+  v\cos\phi = \frac{1}{a}\Bigl(\frac{\pp\psi}{\pp\lambda}
+    -\cos\phi\,\frac{\pp\chi}{\pp\theta}\Bigr),
 \end{equation}
-where $\theta$ is colatitude.
+where $\theta$ is colatitude.  The colatitude derivatives enter through
+$H_n^m=\cos\phi\,\dd P_n^m/\dd\theta$, the longitude derivatives as
+multiplication by $\mathrm{i}m$ during synthesis.
 
 
 % ---------------------------------------------------------------------------
 \section{Lat-Lon Grid}
 \label{sec:latlon-grid}
 
-A uniform $n_{\mathrm{lat}}\times n_{\mathrm{lon}}$ latitude-longitude grid
-with A-grid (collocated) staggering.  All operators use second-order centred
-differences.  A Fourier polar filter is applied to tendencies at high
-latitudes to prevent the CFL constraint from becoming prohibitively small
-near the poles.
+A uniform $n_{\mathrm{lat}}\times n_{\mathrm{lon}}$ latitude-longitude grid.
+The atmospheric lat-lon dynamical cores (shallow water and hydrostatic
+primitive equations) use Arakawa C-grid staggering: zonal wind on longitude
+interfaces, meridional wind on latitude interfaces, and temperature, surface
+pressure and tracers at cell centres, with periodic longitude and $v=0$ at
+the poles (Section~\ref{sec:pe}).  There is no collocated (A-grid)
+atmospheric dynamical core on this grid; the discretisation names
+\texttt{centered} and \texttt{finite\_volume} on a lat-lon grid select the
+C-grid core.  An optional
+Fourier polar filter truncates high zonal wavenumbers poleward of a cutoff
+latitude so that the timestep is set by the equatorial rather than the polar
+zonal spacing; it is off by default and enabled in the lat-lon AMIP
+configurations.
 
 
 % ---------------------------------------------------------------------------
@@ -525,7 +577,14 @@ non-mimetic C-grid would admit.  The placement is
   \item Normal velocity at edges;
   \item Vorticity at vertices (triangle dual).
 \end{itemize}
-Variable resolution is supported by mesh refinement.
+The mesh is generated by recursive bisection of an icosahedron followed by
+Lloyd relaxation towards a spherical centroidal Voronoi tessellation; a
+density function in the Lloyd step refines the mesh where the density is
+high.  Because the generator is not bitwise portable across platforms (cell
+order can differ), runs can instead load a mesh saved once to a file, which
+carries a SHA-256 hash of its contents; the run names the expected hash and
+refuses any other mesh.  Variable-resolution meshes are loaded the same way,
+from files marked as variable-resolution.
 
 
 % ---------------------------------------------------------------------------
@@ -536,8 +595,10 @@ Variable resolution is supported by mesh refinement.
 \begin{equation}
   \sigma = p\,/\,p_s, \qquad \sigma\in[\sigma_{\mathrm{top}},\;1].
 \end{equation}
-Half-level interfaces $\sigma_{k+1/2}$ are uniformly spaced; full levels
-$\sigma_k=(\sigma_{k-1/2}+\sigma_{k+1/2})/2$.
+Half-level interfaces $\sigma_{k+1/2}$ are uniformly spaced by default; a
+tropopause-refined spacing (more layers near a chosen $\sigma$ at the same
+level count) and an L30 layout with log-spaced stratospheric layers are
+selectable.  Full levels are $\sigma_k=(\sigma_{k-1/2}+\sigma_{k+1/2})/2$.
 
 \subsubsection{Simmons--Burridge Geopotential}
 
@@ -574,14 +635,40 @@ hydrostatic relation, so that the discrete hydrostatic balance is exact.
   = \sigma\,\frac{\dd p_s}{\dd t} + p_s\,\dot\sigma.
 \end{equation}
 
+\subsubsection{Arakawa--Suarez Vertical Form}
+The shared hydrostatic primitive-equation core of the lat-lon C-grid and
+MPAS lanes also offers the vertical differencing of
+\citet{ArakawaSuarez1983}, built on the layer Exner function
+\begin{equation}
+  P_{k+1/2}=\Bigl(\frac{p_{k+1/2}}{p_{\mathrm{ref}}}\Bigr)^{\kappa},\qquad
+  \pi_k=\frac{\Delta_k(pP)}{(1+\kappa)\,\Delta_k p},
+\end{equation}
+with interface potential temperature
+$\theta_{k+1/2}=a_k\theta_k+(1-a_k)\theta_{k+1}$,
+$a_k=(P_{k+1/2}-\pi_k)/(\pi_{k+1}-\pi_k)$, and hydrostatic relation
+$\Phi_k-\Phi_{k+1}=c_p\,\theta_{k+1/2}(\pi_{k+1}-\pi_k)$,
+$\Phi_N=\Phi_s+c_p\theta_N(P_{N+1/2}-\pi_N)$ for the lowest layer $N$.
+With these weights the semi-discrete total energy
+$\sum_k(c_pT_k+K_k)\,\Delta_kp/g+\Phi_sp_s/g$ is conserved to round-off on a
+fixed lid; on a coordinate whose lid pressure moves with $p_s$ (sigma with
+$\sigma_{\mathrm{top}}>0$) the budget closes with the lid work
+$\Phi_T\,\dd p_T/\dd t\,/g$, which is computed and accounted.  This form is
+the default on the lat-lon C-grid core and is selected by the production
+MPAS AMIP configuration; the MPAS code default remains that lane's earlier
+(\texttt{legacy}) vertical form.
+
 \subsection{Hybrid Sigma-Pressure Coordinate}
 
 \begin{equation}
   p(k) = A(k)\,p_{\mathrm{ref}} + B(k)\,p_s,
 \end{equation}
-where $A(k)$ and $B(k)$ are the prescribed hybrid coefficients with
-$A(k)\to 1,\,B(k)\to 0$ at the model top (pure pressure levels)
-and $A(k)\to 0,\,B(k)\to 1$ near the surface (pure sigma).
+where $A(k)$ and $B(k)$ are the prescribed hybrid coefficients, with
+$B=0$ and $A=p_{\mathrm{top}}/p_{\mathrm{ref}}$ at the model top (pure
+pressure levels aloft) and $A\to 0,\,B\to 1$ near the surface (pure sigma).
+Tables include the CAM6 32-level table and, for the FV3 duo core, FV3's
+own analytic L5/L10 and source-default L40 tables; the FV3 duo core
+integrates on floating Lagrangian layers that are remapped back to its table
+(FV3 \texttt{fv\_mapz}).
 Flattening the upper levels to pressure surfaces eliminates the large
 pressure-gradient force errors over steep topography that afflict the pure
 sigma coordinate, where the two large terms of the pressure gradient must
@@ -618,7 +705,8 @@ atmosphere core \citep{Lin2004}.
 \section{Physics Pipeline}
 
 The \texttt{PhysicsPipeline} class composes all physical parameterisations
-into a single callable that is invoked once per dynamics timestep.  The ordering
+into a single callable that is invoked once per physics step (every
+dynamics step unless a physics cadence is set; Section~\ref{sec:physics-cadence}).  The ordering
 is not arbitrary: each parameterisation operates on the state already updated by
 the preceding ones, so radiation sets the column heating that drives convection,
 convection conditions the moisture field seen by the microphysics, and the
@@ -744,148 +832,74 @@ dissipation. Writing the advection through $(\zeta+f)$ rather than as
 $\vect{v}\cdot\grad\vect{v}$ keeps the Coriolis and metric terms in a single
 discretely consistent operator, which is what permits simultaneous mass,
 energy, and potential-enstrophy control on the staggered grids below.
+One tendency function, written over a common grid-operator contract with
+grid-specific plug-ins for the mass flux, kinetic energy, vorticity term and
+dissipation, serves the lat-lon C-grid and the MPAS/TRiSK shallow-water
+models; the cubed-sphere and spectral shallow-water
+models have their own tendencies.
 
 \subsection{C-D Grid Cubed-Sphere Discretisation}
 
-This is the primary shallow water solver. It maps the equations onto the
-gnomonic cubed sphere \citep{Ronchi1996,PutmanLin2007}, a quasi-uniform tiling
-of six logically rectangular panels that avoids the polar singularity of the
-lat-lon mesh, and uses the FV3-style C-D grid staggering of \citet{Lin2004} and
-\citet{PutmanLin2007}. The C-D arrangement carries momentum on the D-grid (so
-vorticity is cleanly defined at corners) while diagnosing C-grid mass fluxes for
-transport, combining the favourable geostrophic adjustment of the C-grid with
-the well-resolved vorticity dynamics of the D-grid.
+The FV3 duo-grid core is the only cubed-sphere atmospheric core; the earlier
+C-D grid solvers on the cube are retired and the dycore factory refuses their
+names.  It discretises the equations on the gnomonic cubed sphere
+\citep{Ronchi1996,PutmanLin2007} with the C-D grid staggering of
+\citet{Lin2004} and \citet{PutmanLin2007}: momentum is carried on the D-grid
+(so vorticity is defined at cell corners from the circulation around the
+corner dual cell), while C-grid winds are diagnosed for the half-step mass
+fluxes, combining the favourable geostrophic adjustment of the C-grid with the
+well-resolved vorticity dynamics of the D-grid.
 
-\paragraph{Prognostic variables.}
-D-grid winds $(u_d,v_d)$ at cell corners, shape $(6,n\!+\!1,n\!+\!1)$;
-height $h$ at cell centres, shape $(6,n,n)$.
+\paragraph{Shallow-water configuration.}
+The shallow-water cases on the cube run the FV3 duo acoustic stepper with a
+single layer ($k_m=1$).  The prognostic state is the layer pressure thickness
+\texttt{delp} and the scalar \texttt{pt} at cell centres and the D-grid winds,
+stored face-stacked as $(6,\cdot,\cdot)$ arrays with halos.  One acoustic step
+follows the order of FV3's \texttt{dyn\_core}: \texttt{c\_sw} (half-step
+C-grid winds), the C-grid pressure gradient (\texttt{geopk},
+\texttt{p\_grad\_c}), the D-grid update split into the six stages
+\texttt{d\_sw1}--\texttt{d\_sw6} (PPM flux-form transport with FV3's
+monotonicity options, absolute-vorticity flux, kinetic-energy gradient,
+divergence damping), the optional external-mode filter and the D-grid pressure gradient
+(\texttt{one\_grad\_p}).  The JAX kernels are ported from the GFDL FV3
+\texttt{sw\_core}/\texttt{dyn\_core} source and tested against a NumPy float64
+port of the same Fortran; the lane requires float64 operands.
 
-\paragraph{D-grid vorticity.}
-Vorticity at each cell corner is the discrete circulation divided by the
-corner dual-cell area:
-\begin{equation}
-  \zeta_{\mathrm{corner}} = \frac{1}{A_c}\oint\vect{u}\cdot\dd\vect{l}
-  \approx \frac{1}{A_c}\bigl[u^D_{i,j}\Delta x - u^D_{i+1,j}\Delta x
-  + v^D_{i,j+1}\Delta y - v^D_{i,j}\Delta y\bigr].
-\end{equation}
-Here $A_c$ is the corner dual-cell area and $\Delta x,\Delta y$ are the local
-edge lengths. Because vorticity is defined as the line integral of the
-tangential wind around the dual cell, the discrete curl inherits the
-Stokes-theorem identity exactly, so the kinetic-energy and enstrophy budgets
-remain mutually consistent. This circulation-based discretisation is exact on
-the D-grid and \textbf{eliminates the Hollingsworth--Kallberg instability} that
-plagues A-grid vorticity operators, in which a vorticity stencil inconsistent
-with the kinetic-energy gradient feeds a spurious symmetric-instability mode.
+\paragraph{Duo-grid panel edges.}
+Following \citet{Mouallem2023}, halo values across panel edges are built by
+the duo-grid remapping (\texttt{ext\_scalar}, \texttt{ext\_vector} with corner
+fills) rather than by copying the neighbour panel's cells, and two
+flux-averaging barriers make the fluxes on shared panel edges single-valued,
+so the two panels sharing an edge use the same flux.  The
+grid metrics are FV3's own, including the nine-point sub-grid angle metrics
+$\sin\alpha_{\mathrm{sg}},\cos\alpha_{\mathrm{sg}}$ that scale the fluxes where
+the gnomonic projection is non-orthogonal.
 
-\paragraph{Arakawa--Lamb gradient.}
-The Bernoulli gradient at D-grid corners uses a 4-point average:
-\begin{equation}
-  \left.\frac{\pp B}{\pp x}\right|_{i+\half,j+\half}
-  = \frac{B_{i+1,j}+B_{i+1,j+1}-B_{i,j}-B_{i,j+1}}{2\Delta x}.
-\end{equation}
+Visual inspection of $v$-wind snapshots remains part of validation on the
+cube: error norms can improve while panel-edge artefacts change character.
 
-\paragraph{C-grid mass flux.}
-C-grid velocities are diagnosed from D-grid winds by face-edge averaging.
-Scalar transport uses upwind C-grid mass fluxes:
-\begin{equation}
-  \frac{\dd h}{\dd t} = -\frac{1}{A}
-  \bigl[(hu_c)_{i+\half,j}-(hu_c)_{i-\half,j}
-  +(hv_c)_{i,j+\half}-(hv_c)_{i,j-\half}\bigr].
-\end{equation}
 
-\paragraph{FV3-faithful PPM transport.}
-As of v3.9, the C-D grid operator module underwent a complete rewrite
-to implement FV3-faithful Piecewise Parabolic Method (PPM) transport
-\citep{ColellaWoodward1984} on staggered D/C grids.  Key elements include:
-\begin{itemize}[nosep]
-  \item PPM reconstruction with Colella--Woodward monotonicity limiters
-    for all scalar fields;
-  \item Flux-form mass transport on staggered D-grid and C-grid;
-  \item Corrected geographic-to-grid wind rotation eliminating
-    sign errors in cross-face interpolation;
-  \item Tuned hyperdiffusion with physical $e$-folding time
-    ($\nu_4 = \Delta x^4/\tau_{\mathrm{efold}}$).
-\end{itemize}
-The module spans approximately 740~lines of JAX code.
-
-\paragraph{FV3 forward--backward shallow-water core.}
-An FV3-style implementation (kernels certified bit-exact; whole-chain fidelity in progress) of the c\_sw/d\_sw forward--backward
-stepping algorithm is provided in \texttt{fv3\_sw\_core.py}.  The forward
-step (c\_sw) computes C-grid mass fluxes and height tendencies; the backward
-step (d\_sw) updates D-grid winds using the vorticity flux and Bernoulli
-gradient.
-
-\subparagraph{d2a2c\_vect.}
-The D-grid $\to$ A-grid $\to$ C-grid vector conversion faithfully ports
-the GFDL FV3 algorithm, including:
-\begin{itemize}[nosep]
-  \item Edge-boundary stencils with one-sided 4-point interpolation at
-    cube-face edges;
-  \item Non-orthogonality corrections via $\cos\alpha$ and
-    $(\sin^2\!\alpha)^{-1}$ corner metrics;
-  \item Halo-aware padding with face-boundary detection.
-\end{itemize}
-
-\subparagraph{PPM wind and vorticity transport.}
-C-grid wind tendencies (\texttt{xtp\_u}, \texttt{ytp\_v}) and absolute
-vorticity flux use Piecewise Parabolic Method reconstruction with
-FV3-specific interpolation coefficients ($A_1$, $A_2$, $C_1$--$C_3$)
-and Colella--Woodward monotonicity limiters.
-
-\subparagraph{Cell-centred kinetic energy.}
-Kinetic energy is computed from A-grid velocities at cell centres, with
-an optional 4th-order averaging stencil (\texttt{a2b\_ord4}).
-
-\paragraph{Duo-grid sub-grid metrics (Mouallem et al.\ 2023).}
-Following the duo-grid construction of \citet{Mouallem2023}, the cubed-sphere
-C-D grid computes 9-point sub-grid angle metrics per cell:
-\begin{equation}
-  \sin\alpha_{\mathrm{sg}},\;\cos\alpha_{\mathrm{sg}} \in \mathbb{R}^{6 \times n \times n \times 9},
-\end{equation}
-encoding the local deviation from orthogonality at cell centres, edge
-midpoints, and corners.  These enable FV3-faithful flux scaling at
-cube-face boundaries where the gnomonic projection introduces
-non-orthogonality.  Additional C-D grid metrics:
-\begin{itemize}[nosep]
-  \item Centre-to-centre distances $\Delta x_c$ (shape $6 \times (n\!+\!1) \times n$)
-    and $\Delta y_c$ (shape $6 \times n \times (n\!+\!1)$);
-  \item Non-orthogonality factors $\cos\alpha_{\mathrm{corner}}$ and
-    $(\sin^2\!\alpha_{\mathrm{corner}})^{-1}$ at D-grid corners.
-\end{itemize}
-
-\paragraph{Fidelity calibration and 3D edge-artifact sentinels.}
-The C-D-grid FV3 port is gated on a dual-target Williamson 2 / Williamson 5
-calibration drawn from the standard sphere test set
-\citep{Williamson1992}: at C36 with $\Delta t=300$~s the production knobs
-\texttt{div\_damp\_order = 8} and \texttt{damp\_v = 0.030} (iter-1030)
-satisfy both criteria simultaneously --- Williamson 2 v-wind error
-$|v_{\mathrm{ll}}|<0.119$~m\,s$^{-1}$ and Williamson 5 day-5 height
-$h>0$ with $|\vect{u}|<80$~m\,s$^{-1}$.  A 48-test sentinel suite
-exercises the full 3D coverage matrix
-(hydrostatic / non-hydrostatic $\times$ rest / edge / long
-integration $\times$ cube-edge $i,j\in\{0,n{-}1\}$) and a long
-100-step cosine-bell closure within $\pm 5\%$.  Visual verification
-of $v$-wind snapshots is mandatory --- error norms can improve while
-edge artifacts shift in character; see \texttt{docs/fv3\_fortran\_fidelity\_review.md}
-and \texttt{docs/cubed\_sphere\_edge\_artifacts.md} for the iter-1045
-status snapshot.
-
-\subsection{Lat-Lon Finite Volume Discretisation}
-
-A-grid staggering on a uniform $n_{\mathrm{lat}}\times n_{\mathrm{lon}}$
-grid.  Centred differences for all operators.  A Fourier polar filter
-damps meridional wavelengths near the poles to maintain CFL stability.
 
 \subsection{C-Grid Lat-Lon Discretisation}
-
 Height at cell centres; $u$ at longitude interfaces; $v$ at latitude
-interfaces.  The operators follow the energy- and enstrophy-conserving
-finite-difference construction of \citet{Sadourny1972} for the sphere.
-Advantages: exact pressure gradient (just cell differences),
-mass flux naturally at cell interfaces (no interpolation), and better
-gravity wave dispersion.  The Coriolis term requires 4-point interpolation,
-which is the price the C-grid pays for placing $u$ and $v$ on different
-interfaces; the interpolation weights are chosen to preserve the discrete
+interfaces, with $v=0$ on the pole faces and periodicity in longitude.  The
+pressure gradient is a single cell difference and the mass flux sits at the
+cell interfaces without interpolation; the default face reconstruction of the
+mass flux is PPM.  The vorticity term of the vector-invariant momentum
+equation is by default the energy-neutral vertex potential-vorticity flux on
+the face mass transports \citep{Sadourny1975,ArakawaLamb1977}, which does no
+kinetic-energy work for any state.  The kinetic energy in the Bernoulli
+function is by default the face-weighted form
+\begin{equation}
+  K_c = \frac{1}{4A_c}\sum_{f\in c} A_f\,u_f^2,
+\end{equation}
+with $A_f$ the face weights of the operators' summation-by-parts identity; with
+a centred mass flux this pair conserves the discrete total energy
+$\sum_f A_f\bar h_f u_f^2/2+\sum_c A_c\,g h_c^2/2$ up to time truncation.
+The earlier product-of-averages Coriolis term and cell kinetic energy remain
+selectable and do not conserve energy.  A Fourier polar filter is available
+but off by default, and the planetary vorticity can be evaluated for a rotated
+planet for rotated-planet test cases.
 energy conversion between kinetic and potential reservoirs.
 
 \subsection{TRiSK Discretisation on Voronoi Mesh}
@@ -968,18 +982,38 @@ The adiabatic heating term $\kappa T\omega/p$ represents compression
 warming during descent and is the thermodynamic counterpart of the work done by
 the pressure-gradient force.
 
-\subsection{C-D Grid Cubed-Sphere Discretisation}
+\subsection{Cubed-Sphere: FV3 Duo-Grid Core}
 \label{sec:pe-cdgrid}
 
-Prognostic state: $u_d,v_d$ at D-grid corners $(6,n\!+\!1,n\!+\!1,N_{\mathrm{lev}})$;
-$T$ and $p_s$ at cell centres.  Spatial operators are identical to the
-shallow water C-D grid (Section~\ref{sec:sw}), extended to 3D with:
-\begin{itemize}[nosep]
-  \item Simmons--Burridge energy-conserving geopotential integration
-    \citep{SimmonsBurridge1981} (Section~\ref{sec:vertical});
-  \item Sigma-dot computation with discrete continuity closure;
-  \item Upwind vertical advection: $-\dot\sigma\,\pp f/\pp\sigma$.
-\end{itemize}
+The only cubed-sphere atmospheric dynamical core is a JAX port of the GFDL
+FV3 core \citep{Lin2004,PutmanLin2007} on the duo-grid cubed sphere; the
+earlier operator-level C-D grid, semi-implicit and tiled cube cores have been
+removed, and selecting them raises an error.  The port follows FV3's own
+structure and is scored against a pinned build of the Fortran: C- and D-grid
+acoustic sub-steps on the D-grid winds, layer pressure thickness and
+potential temperature, \texttt{fv\_tp\_2d} tracer transport, and a Lagrangian
+vertical coordinate remapped to the Eulerian hybrid levels after each
+acoustic loop (default remap orders \texttt{kord\_mt}\,=\,9,
+\texttt{kord\_tm}\,=\,$-9$, \texttt{kord\_tr}\,=\,9).  One program serves the
+hydrostatic and the dry non-hydrostatic arms through a static switch.
+Vertical tables are the analytic L5/L10 sets, CAM6 L32 and FV3's L40.
+
+Production defaults differ from the certified oracle deck in named fields:
+divergence damping of order del-4 (\texttt{nord}\,=\,1,
+\texttt{d4\_bg}\,=\,0.05) with FV3's rule $\mathtt{vtdm4}=\mathtt{d4\_bg}/3$
+for the vorticity, mass and temperature damping; an additive del-2 sponge on
+divergence and vorticity in the top two layers; and, on the hydrostatic arm,
+pressure-gradient off-centering $\beta=0.4$, each acoustic sub-step using
+$(1-\beta)$ times the new and $\beta$ times the previous pressure gradient
+(FV3's \texttt{beta}; 0 on the non-hydrostatic arm).  Dissipative heating
+(FV3 \texttt{d\_con}, which returns the kinetic energy removed by the
+damping to the temperature) and a log-pressure pressure-gradient contour
+\citep{Lin1997} are options, off by default.  The state is stored in float64;
+float32 storage is refused at construction.  The core runs on one device or
+sharded by cube face or by face windows (SPMD; MPI decomposition is not
+wired).  A column wrapper exposes the six-face state as physics columns, so
+the shared column-physics loop drives the duo with the same physics suite as
+the MPAS lane (committed AMIP decks at C24 and C48).
 
 \subsection{Spectral Transform Discretisation}
 \label{sec:spe}
@@ -1018,9 +1052,12 @@ where $\mathcal{S}$ and $\mathcal{S}_\mu$ denote the SH analysis with
 standard and $\dd P_n^m/\dd\mu$ Legendre matrices.  The $\cos\phi$ weighting
 is absorbed into the Legendre basis, making the formulation pole-safe.
 
-\paragraph{Semi-implicit treatment of gravity waves.}
-Following \citet{HoskinsSimmons1975}, the fast gravity-wave terms are
-treated implicitly.  Linearising about a reference temperature $T_{\mathrm{ref}}=300$~K
+\paragraph{Time stepping and optional semi-implicit treatment of gravity waves.}
+The driver runs the spectral core with the explicit SSP-RK(5,4) integrator by
+default.  The alternative leapfrog path treats the fast gravity-wave terms
+semi-implicitly following \citet{HoskinsSimmons1975}; it is available on the
+sigma coordinate only and is refused on the hybrid coordinate.
+Linearising about a reference temperature $T_{\mathrm{ref}}=300$~K
 yields a Helmholtz equation per spectral mode:
 \begin{equation}
   \bigl[\mathbf{I} + \alpha^2\Delta t^2\,\lambda_n\,\mathbf{\Gamma}\bigr]\,
@@ -1030,10 +1067,10 @@ where $\lambda_n = n(n+1)/a^2$ is the Laplacian eigenvalue and $\mathbf{\Gamma}$
 is the vertical coupling matrix built from the energy-conserving vertical
 finite differences of \citet{SimmonsBurridge1981}. Because the harmonics
 diagonalise the horizontal Laplacian, the implicit system decouples by
-wavenumber into a small block-tridiagonal solve in the vertical; this is
-pre-factored (LU decomposition) for each wavenumber $n$ at initialisation,
-removing the gravity-wave CFL constraint and allowing 3--4$\times$ larger
-timesteps.
+total wavenumber into a dense $N_{\mathrm{lev}}\times N_{\mathrm{lev}}$ system
+in the vertical; the matrices are built once per wavenumber $n$ and solved
+for every spectral coefficient at each step, which removes the gravity-wave
+CFL constraint.
 
 \paragraph{Energy-conserving vertical transport and frictional heating.}
 By default the vertical transport of $u$, $v$ and $T$ uses the centred
@@ -1041,11 +1078,10 @@ Simmons--Burridge form \citep{SimmonsBurridge1981}, which pairs discretely with
 the continuity equation on both the sigma and the hybrid coordinate, and the
 kinetic energy removed by the vorticity/divergence hyperdiffusion is returned
 to the temperature as local frictional heating.  The first-order upwind
-alternative has no such pairing: in a zero-physics integration it leaked
-0.48~K\,day$^{-1}$ of mass-weighted global-mean temperature, against
-0.015~K\,day$^{-1}$ with the centred form, and it remains selectable only to
-reproduce older results.  Tracers keep the upwind form, whose diffusion
-preserves the positivity of moisture.
+alternative has no such pairing, so it does not conserve the column
+integral; it remains selectable only to reproduce older results.  Tracers use a continuity-paired vertical flux
+form, Simmons--Burridge (default) or a smoothed van Leer reconstruction, so
+the vertical transport conserves each tracer's column mass.
 
 \paragraph{Verification.}
 A comprehensive spectral dycore test suite validates conservation
@@ -1054,28 +1090,44 @@ Held--Suarez forcing, spectral convergence with increasing truncation
 wavenumber, and semi-implicit scheme correctness.  See
 Chapter~\ref{ch:verification} for details.
 
-\subsection{Lat-Lon Finite-Volume Discretisation}
+\subsection{Lat-Lon C-Grid Discretisation}
 
-Identical equations to the C-D grid version, discretised on the A-grid
-lat-lon mesh with centred differences.  Polar filter applied to all
-tendencies.  Optional Rayleigh sponge layer above a configurable
-$\sigma$ cutoff.
+The lat-lon hydrostatic core is an Arakawa C-grid: $u$ on longitude faces,
+$v$ on latitude faces, $T$, $p_s$ and the surface geopotential at cell
+centres, periodic in longitude with $v=0$ at the poles.  The momentum
+equation is in vector-invariant form with the energy-conserving Coriolis
+term of \citet{Sadourny1975}, and continuity uses the conservative C-grid
+divergence.  The default vertical discretisation is that of
+\citet{ArakawaSuarez1983}; a Simmons--Burridge potential-temperature form and
+the earlier form remain selectable.  Horizontal scalar transport uses PPM by
+default, and tracers use the continuity-paired vertical flux form
+(Simmons--Burridge by default, or smoothed van Leer).  The kinetic energy
+removed by the explicit momentum damping (del-2, del-4, CAM-FV divergence
+damping and the top sponge) is returned to the temperature as local
+frictional heating (default on).  A polar Fourier filter and a Rayleigh
+sponge are options, both off by default; the default integrator is SSP-RK3.
+The former A-grid lat-lon core has been removed.
 
 \subsection{MPAS/Voronoi Discretisation}
 
 TRiSK operators (Section~\ref{sec:sw}) extended to 3D, following the MPAS
-atmosphere formulation of \citet{Skamarock2012}.  Uses RK4 or SSP-RK3
-\citep{ShuOsher1988} time stepping with energy- or enstrophy-conserving
-potential vorticity flux options; the choice of PV flux selects which
+atmosphere formulation of \citet{Skamarock2012}.  The default time stepping
+is the five-stage SSP-RK(5,4), whose stability region admits the operational
+del-2/del-4 damping at the production timestep where SSP-RK3
+\citep{ShuOsher1988} does not; the other shared integrators remain
+selectable.  Energy- or enstrophy-conserving potential vorticity flux
+options are provided (energy by default); the choice of PV flux selects which
 quadratic invariant the discretisation conserves to round-off, trading
 energetic fidelity against the enstrophy control that suppresses spurious
 grid-scale vorticity.
 
 \paragraph{Vertical transport on the MPAS lane.}
-On the sigma coordinate the vertical advection of the resolved fields is
-first-order upwind or a second-order, slope-limited van Leer scheme.  On the
-hybrid sigma--pressure coordinate (the production lane) the momentum and
-temperature use the conservative Simmons--Burridge flux form, and every
+The momentum and temperature use the conservative Simmons--Burridge flux
+form by default on both coordinates (on sigma, through the hybrid operators
+with $A=0$); first-order upwind remains selectable, a second-order van Leer
+scheme on sigma, and on the hybrid coordinate the CAM-FV PPM reconstruction
+(\texttt{ppm2m}, kord 4 for temperature and kord 7 for water, with a smooth
+limiter whose sharpness is a configuration field).  Every
 tracer is transported in the face-minus-cell increment form
 \begin{equation}
   \frac{\pp q_k}{\pp t}\Big|_{\mathrm{vert}} =
@@ -1084,20 +1136,15 @@ tracer is transported in the face-minus-cell increment form
 \end{equation}
 with the interface mass flux $\dot m$ (zero at the top and the surface), the
 layer thickness $\Delta p_k$ and van Leer face values reconstructed in
-pressure.  Paired with the continuity that defines $\dot m$, the column
+pressure (the default; Simmons--Burridge centred face values are the
+alternative).  Paired with the continuity that defines $\dot m$, the column
 integral of $q\,\Delta p$ telescopes to the zero boundary fluxes, so the
 vertical transport neither creates nor destroys water; a constant field has
-zero tendency.  The earlier advective upwind operator lacked this property
-and created water at a rate comparable to the model's whole global water
-imbalance.  The horizontal MPAS tracer operator remains advective.
-
-\paragraph{FV3 duo-grid lane.}
-Separately from the operator-level C-D grid core above, a native port of the
-GFDL FV3 dynamical core runs on the duo-grid cubed sphere: the hydrostatic and
-non-hydrostatic acoustic cores, tracer transport and vertical remapping,
-each scored against a pinned build of the Fortran.  It couples to
-Held--Suarez forcing and to Kessler warm-rain microphysics, and runs sharded
-by cube face across devices.
+zero tendency.  The earlier advective upwind operator lacked this property.
+The horizontal MPAS tracer operator is advective (centred,
+neither conservative nor positive) by default; a flux-form alternative on the
+continuity's layer mass flux with upwind fluxes and \citet{Zalesak1979}
+flux-corrected limiting is selectable on the shared primitive-equation core.
 
 
 % ---------------------------------------------------------------------------
@@ -1186,13 +1233,31 @@ To damp vertically propagating acoustic/gravity wave noise
 \begin{equation}
   \rho'^{n+1}_{\beta} = (1+\beta)\,\rho'^{n+1} - \beta\,\rho'^{n},
 \end{equation}
-where $\beta\ge 0$ is the off-centering parameter (default 0.1).
+where $\beta\ge 0$ is the off-centering parameter (default 0, i.e.\ centred;
+0.1 gives weak damping).  A tridiagonal implicit treatment of the vertical
+acoustic terms is available as an option.
+
+\paragraph{Tracer and dry-mass conservation.}
+On the MPAS and doubly periodic plane non-hydrostatic cores the tracers are
+updated in flux form on the same mass fluxes the continuity uses over each
+RK stage: the horizontal flux is the slow continuity flux, and the
+time-integrated vertical mass flux is recovered from the acoustic density
+change, so $\sum J\rho q\,\Delta z\,\Delta A$ (plane: $J=1$) changes only
+through physics and is otherwise conserved to round-off.  The spectral
+non-hydrostatic core prognoses the Jacobian-weighted density perturbation
+$J\rho'$ and the tracer densities $J\rho q$ as spectral fields, so dry and
+tracer mass are the unweighted global integrals of those fields and close to
+round-off over terrain; the terrain must lie in the de-aliased spectral band.
 
 \subsection{Sponge Layer}
 \begin{equation}
   r(z) = r_{\max}\sin^2\!\Bigl(\frac{\pi}{2}\,
   \frac{\max(0,\,z-z_{\mathrm{bot}})}{z_{\mathrm{top}}-z_{\mathrm{bot}}}\Bigr).
 \end{equation}
+The default taper is the $\sin^2$ profile above, with
+$z_{\mathrm{top}}-z_{\mathrm{bot}}=10$~km and $r_{\max}=0.05$~s$^{-1}$; the
+SAM rational profile $r_{\max}\,\zeta/(1+\zeta)$, $\zeta=100\,f^2$ with $f$ the
+fractional height into the sponge, is the alternative.
 
 \subsection{Turbulence Closure: CRM, LES, and DNS}
 \label{sec:crm-les-dns}
@@ -1241,7 +1306,10 @@ turbulent scales down to dissipation are resolved.
 \end{description}
 
 The regime is selected by the \texttt{turbulence\_closure} parameter
-(\texttt{smagorinsky} / \texttt{molecular} / \texttt{none}).  Because the
+(\texttt{smagorinsky} / \texttt{molecular} / \texttt{none}); the
+\citet{Vreman2004} and anisotropic minimum-dissipation \citep{Rozema2015}
+eddy viscosities are further options, single-rank only, and the Smagorinsky
+coefficient can be computed dynamically \citep{Germano1991,Lilly1992}.  Because the
 three regimes share the single discrete flux-form operator, LES and DNS are
 a configuration change rather than a separate code path.  The molecular
 closure has been verified to reproduce the analytical viscous decay
@@ -1261,13 +1329,15 @@ accuracy against the monotonicity needed to keep tracers (mixing ratios,
 densities) physically bounded. The cores offer a hierarchy of reconstructions of
 increasing order.
 
-\subsection{MUSCL Reconstruction (2nd Order)}
+\subsection{Van Leer Reconstruction (2nd Order)}
 
 Piecewise-linear reconstruction with slope limiting \citep{vanLeer1979}:
 \begin{equation}
   q_L = q_i + \half\,\phi_i, \qquad q_R = q_{i+1} - \half\,\phi_{i+1},
 \end{equation}
-with minmod or MC (monotonised central) limiters. The limiter $\phi$ reduces the
+with the van Leer limiter; in the vertical tracer transport its switches are
+smoothed over configurable widths so that the operator stays differentiable,
+the hard limiter being recovered at zero width. The limiter $\phi$ reduces the
 cell slope wherever it would create a new extremum, yielding a second-order,
 total-variation-diminishing scheme that suppresses the spurious oscillations of
 unlimited centred differences near sharp gradients.
@@ -1280,43 +1350,44 @@ monotone parabola in each cell.  Fourth-order edge values:
   \hat q_{i+1/2} = \frac{7}{12}(q_i+q_{i+1})
   - \frac{1}{12}(q_{i-1}+q_{i+2}).
 \end{equation}
-Monotonicity constraint:
-$\hat q_{i+1/2} \leftarrow \mathrm{median}(\hat q_{i+1/2},\,q_i,\,q_{i+1})$.
-Colella--Woodward limiting prevents new extrema in the parabolic profile. The
+The edge values are not clipped; the Colella--Woodward limiter acts on each
+cell's parabola instead: at a local extremum ($(q_R-\bar q)(\bar q-q_L)\le 0$)
+the profile is set constant, and where the parabola would overshoot one edge
+that edge is reset to $3\bar q-2q_{\mathrm{other}}$. The
 parabolic in-cell profile delivers fourth-order accuracy in smooth flow while
-the edge-value clipping and the flattening of the parabola near discontinuities
-preserve monotonicity, making PPM the default tracer scheme where both accuracy
+this limiting preserves monotonicity, making PPM the default tracer scheme where both accuracy
 and positivity matter.
 
 \subsection{WENO5 Reconstruction (5th Order)}
 
-Three sub-stencil polynomials combined with nonlinear weights adapting to
-local smoothness \citep{JiangShu1996}:
+Three sub-stencil polynomials with the smoothness indicators of
+\citet{JiangShu1996} are combined with the WENO-Z nonlinear weights of
+\citet{Borges2008}, which are better conditioned for reverse-mode
+differentiation than the original Jiang--Shu weights:
 \begin{equation}
   q_L = \sum_k \omega_k\,q^{(k)}, \qquad
   \omega_k = \frac{\alpha_k}{\sum_j\alpha_j}, \qquad
-  \alpha_k = \frac{d_k}{(\varepsilon+\beta_k)^2},
+  \alpha_k = d_k\Bigl(1+\frac{\tau_5}{\beta_k+\varepsilon}\Bigr),
 \end{equation}
-where $d_k$ are ideal weights $(1/10,\,6/10,\,3/10)$ and $\beta_k$ are
-smoothness indicators. The nonlinear weights $\omega_k$ collapse onto the
+where $d_k$ are ideal weights $(1/10,\,6/10,\,3/10)$, $\beta_k$ are
+smoothness indicators and $\tau_5$ is the global smoothness measure. The nonlinear weights $\omega_k$ collapse onto the
 optimal fifth-order stencil in smooth regions but smoothly drop any sub-stencil
 that straddles a discontinuity, giving high order without the Gibbs oscillations
 of a fixed wide stencil; $\varepsilon$ is a small floor preventing division by
 zero where the field is locally constant.
 
-\subsection{Rusanov Flux}
+\subsection{Prescribed-Wind Tracer Transport}
 
-The reconstructed left and right interface states $(q_L,q_R)$ are combined into a
-single-valued face flux by a local Lax--Friedrichs (Rusanov) approximate Riemann
-solver:
-\begin{equation}
-  F = \half(h_L u_L + h_R u_R) - \half\,\alpha\,(h_R-h_L),
-  \qquad \alpha=\max\!\bigl(|u_L|+c_L,\;|u_R|+c_R\bigr),
-\end{equation}
-where $c=\sqrt{g\,h}$ is the gravity-wave speed. The first term is the centred
-average and the second is an upwind dissipation proportional to the maximum
-local signal speed $\alpha$, which provides exactly enough numerical viscosity
-to stabilise the discontinuity while remaining conservative.
+The tracer-transport models advect passive tracers in analytically
+prescribed winds (the DCMIP transport tests).  On the MPAS mesh the default
+is the advective form with centred two-cell edge values; the MPAS-Atmosphere
+scalar transport is an alternative: flux form on a prognostic layer air mass,
+the third/fourth-order edge reconstruction of \citet{SkamarockGassmann2011},
+the Wicker--Skamarock RK3 and the monotonic flux limiter of
+\citet{WangSkamarockFeingold2009} on the final stage, with the limiter
+switches smoothed over configurable widths.  The vertical step can instead be
+split off as a Lagrangian displacement of the layer interfaces by the
+prescribed vertical velocity followed by FV3's tracer remap.
 
 
 % ---------------------------------------------------------------------------
@@ -1338,11 +1409,19 @@ limited finite-volume reconstructions above need:
   \vect{u}^{n+1} &= \tfrac{1}{3}\vect{u}^n + \tfrac{2}{3}\vect{u}^{(2)}
   + \tfrac{2}{3}\Delta t\,F(\vect{u}^{(2)}).
 \end{align}
-SSP-RK(4,3) and SSP-RK(5,4) variants are also available.
+SSP-RK(4,3), SSP-RK(5,4) and classical RK4 are also available through the
+shared integrator dispatch; the MPAS hydrostatic core and the driver's
+spectral core use SSP-RK(5,4) by default.
+
+On the lat-lon, MPAS hydrostatic and non-hydrostatic, spectral hydrostatic and
+non-hydrostatic, and lat-lon and MPAS shallow-water cores the static surface
+geopotential (shallow water: bottom topography) is held out of the RK stage
+combinations: every stage receives the input field and the step returns it
+unchanged, so the terrain is bitwise static across steps and restarts.
 
 \subsection{Robert--Asselin--Williams (RAW) Time Filter}
 
-The leapfrog scheme used by the semi-implicit spectral PE solver supports two
+The leapfrog scheme used by the semi-implicit spectral PE solver spans three
 time levels and therefore admits a spurious computational mode that must be
 damped. The classical Robert--Asselin filter \citep{Asselin1972} suppresses
 this mode but at the cost of degrading the scheme to first-order accuracy and
@@ -1351,11 +1430,13 @@ distributes the filter increment across the time levels to recover second-order
 accuracy:
 \begin{align}
   d^n &= \frac{\gamma}{2}\bigl(X^{n-1}-2X^n+X^{n+1}\bigr), \\
-  X^n_{\mathrm{filt}} &= X^n + (1-\alpha)\,d^n, \\
-  X^{n+1}_{\mathrm{filt}} &= X^{n+1} + \alpha\,d^n,
+  X^n_{\mathrm{filt}} &= X^n + \alpha\,d^n, \\
+  X^{n+1}_{\mathrm{filt}} &= X^{n+1} - (1-\alpha)\,d^n,
 \end{align}
-with $\alpha=0.5$ (default).  This restores second-order accuracy while
-preserving the damping of the computational mode.
+with $\gamma=0.05$ and $\alpha=0.53$ (defaults).  At $\alpha=0.5$ the two
+increments cancel in the sum $X^n+X^{n+1}$, but that choice is unstable for
+leapfrog; $\alpha=0.53$ is the conditionally stable choice of
+\citet{Williams2009}, and $\alpha=1$ recovers the Robert--Asselin filter.
 
 \subsection{CFL Conditions and Adaptive Hyperdiffusion}
 
@@ -1369,14 +1450,15 @@ where $c_{\mathrm{gw}}=\sqrt{gH}$ is the gravity wave speed, $u_{\max}$ the peak
 advective speed, and the $\sqrt{n_{\mathrm{dim}}}$ factor accounts for
 simultaneous propagation along each dimension on a multidimensional grid.
 
-The maximum stable hyperdiffusion coefficient for $p$-th order:
+The maximum stable coefficient of a diffusion operator of order $n$
+($\nabla^n$, $n=2,4,6$), $\nu_n$ in m$^n$\,s$^{-1}$:
 \begin{equation}
-  \nu_p = S\cdot\frac{C(p)\,\Delta x^{2p}}{\Delta t},
+  \nu_n = S\cdot\frac{C(n)\,\Delta x^{n}}{\Delta t},
   \qquad
   C(2)=\tfrac{1}{2},\quad C(4)=\tfrac{1}{8},\quad C(6)=\tfrac{1}{48},
 \end{equation}
-where $S\in(0,1]$ is a safety factor.  The physical e-folding time for
-$2\Delta x$ waves is $\tau_{\mathrm{efold}} = \Delta x^{2p}/\nu_p$.
+where $S\in(0,1]$ is a safety factor (default 0.5).  The time scale
+$\tau = \Delta x^{n}/\nu_n$ characterises the damping of grid-scale waves.
 
 
 % #############################################################################
@@ -1410,23 +1492,34 @@ $T_{\mathrm{freeze}}$:
   e_{s,i}(T) = 611.2\exp\!\Bigl[\frac{\Ls}{\Rv}
   \Bigl(\frac{1}{T_{\mathrm{freeze}}}-\frac{1}{T}\Bigr)\Bigr].
 \end{equation}
+In the conversion to $q_s$ the denominator $p-e_s$ is floored smoothly and
+$q_s$ is capped smoothly at 1~kg\,kg$^{-1}$, so the function stays finite and
+differentiable where $e_s$ approaches $p$ near the model top.  Schemes ported
+term by term from a reference model use that model's curve instead; the CAM6
+Zhang--McFarlane port, for example, uses Goff--Gratch over water for its plume
+and CAM's tabulated liquid--ice transition curve (blended to ice between 0 and
+$-20\,^\circ$C) for its rain evaporation.
 
 \subsection{Virtual Temperature}
 
-The buoyancy of moist, condensate-laden air is governed by the virtual
-temperature $T_v$, which is the temperature dry air would need to match the
-density of the moist parcel. Water vapour lightens the parcel (positive
-$0.608\,q_v$) while suspended condensate loads it (negative $q_c,q_r,q_i$):
+The buoyancy of moist air is governed by the virtual temperature $T_v$, the
+temperature dry air would need to match the density of the moist parcel.
+Water vapour lightens the parcel:
 \begin{equation}
-  T_v = T\,(1 + 0.608\,q_v - q_c - q_r - q_i).
+  T_v = T\,\bigl[1 + (\varepsilon^{-1}-1)\,q_v\bigr],
+  \qquad \varepsilon^{-1}-1 = \Rv/\Rd-1\approx 0.608.
 \end{equation}
+The shared column helper carries no condensate-loading term; schemes that
+load the parcel with condensate do so in their own buoyancy expressions.
 
 \subsection{Moist Adiabatic Lapse Rate}
 
 When a saturated parcel rises, condensation releases latent heat and damps
 the cooling relative to the dry-adiabatic rate. The moist lapse rate
 $\Gamma_m$ balances adiabatic expansion against this latent-heat feedback,
-the correction terms in numerator and denominator scaling with $\Lv q_s$:
+the correction terms in numerator and denominator scaling with $\Lv q_s$.
+It is evaluated as a derivative with respect to pressure,
+$\Gamma_m=\dd T/\dd p$ [K\,Pa$^{-1}$]:
 \begin{equation}
   \Gamma_m = \frac{\Rd T}{\cpd p}\,
   \frac{1+\Lv q_s/(\Rd T)}{1+\Lv^2 q_s/(\cpd\Rv T^2)}.
@@ -1528,17 +1621,19 @@ and accumulates emission on the way down:
 
 \subsubsection{Shortwave (Beer--Lambert)}
 
-Solar heating is treated as a single attenuated beam. The top-of-atmosphere
-flux $S_0/4$ (the diurnal- and geometry-averaged solar constant) is absorbed
-exponentially with depth, and a fixed surface albedo $\alpha_s$ reflects the
-remainder back to space:
+Solar heating is treated as a single attenuated beam. The column's
+top-of-atmosphere insolation $I_{\mathrm{TOA}}$ (from the solar geometry of
+Section~\ref{sec:solar-geometry}; perpetual equinox by default) is absorbed
+with a shortwave optical depth that grows as a power of $\sigma$, and a fixed
+surface albedo $\alpha_s$ reflects the remainder back to space:
 \begin{equation}
-  F^\downarrow_{\mathrm{SW}}(k) = \frac{S_0}{4}\,
-  e^{-\tau_{\mathrm{SW},0}\,\sigma_k},
+  F^\downarrow_{\mathrm{SW}}(k+\half) = I_{\mathrm{TOA}}\,
+  e^{-\tau_{\mathrm{SW},0}\,\sigma_{k+1/2}^{\,n_{\mathrm{SW}}}},
   \qquad
-  F^\uparrow_{\mathrm{SW}}(k) = \alpha_s\,F^\downarrow_{\mathrm{SW}}(\mathrm{sfc}),
+  F^\uparrow_{\mathrm{SW}} = \alpha_s\,F^\downarrow_{\mathrm{SW}}(\mathrm{sfc}),
 \end{equation}
-with $\tau_{\mathrm{SW},0}=0.22$, $S_0=1361$~W\,m$^{-2}$, $\alpha_s=0.31$.
+with $\tau_{\mathrm{SW},0}=0.22$, $n_{\mathrm{SW}}=2$, $S_0=1361$~W\,m$^{-2}$,
+$\alpha_s=0.31$ (Isca's Frierson configuration uses $n_{\mathrm{SW}}=4$).
 Only the downward beam is absorbed; reflected SW escapes to space.
 
 \subsubsection{Heating Rate}
@@ -1567,18 +1662,51 @@ accelerator-friendly RRTMGP reformulation \citep{Pincus2019}, in which
 line-by-line absorption is reorganised into a small set of pseudo-monochromatic
 $g$-points per band. The RRTMGP backend uses JAX-RRTMGP with:
 \begin{itemize}[nosep]
-  \item 128 LW and 112 SW $g$-points for correlated-$k$ gas absorption;
-  \item Two-stream delta-Eddington radiative transfer equation;
-  \item Spectral line absorption for H$_2$O, CO$_2$, CH$_4$, N$_2$O, O$_3$;
-  \item Cloud optics via liquid/ice water path and effective radii lookup
+  \item two gas-optics table sets, selected per run: the reduced set
+    (128 LW and 112 SW $g$-points, the code default) and the full reference
+    set (256 LW and 224 SW $g$-points), which the production AMIP
+    configuration selects;
+  \item a two-stream solver for both the longwave and the shortwave, with
+    the layer reflectance and transmittance of \citet{MeadorWeaver1980};
+  \item gas absorption by H$_2$O and O$_3$ from the model's humidity and
+    ozone fields, and by CO$_2$, CH$_4$, N$_2$O, O$_2$, N$_2$, CO, CFCs and other
+    minor gases at global-mean volume mixing ratios (configuration values,
+    which a greenhouse-gas forcing may override at run time);
+  \item cloud optics via liquid/ice water path and effective radii lookup
     tables;
-  \item Optional aerosol optical depth with prescribed single-scattering
+  \item optional aerosol optical depth with prescribed single-scattering
     albedo ($\omega_0=0.93$) and asymmetry factor ($g=0.70$), or with
     per-shortwave-band values of both.
 \end{itemize}
+Longwave interface temperatures follow the CAM6 host recipe: the top
+interface takes the top-layer temperature, the surface interface the surface
+temperature, and each interior interface is interpolated linearly in
+$\ln p$ between the adjacent layer midpoints.  An optional extra layer above
+the model top, from $p_{\mathrm{top}}$ to a 1~Pa lid, carries the top layer's
+temperature and humidity and the ozone column above the model top, as CAM's
+RRTMG does; its heating is discarded, so the shortwave it absorbs leaves the column
+budget.  The
+production AMIP configuration enables it; the code default is off.
 
 Default trace-gas concentrations: CO$_2$=415~ppmv, CH$_4$=1900~ppbv,
 N$_2$O=332~ppbv.
+
+\subsection{ecRad (OpenIFS) Radiation}
+\label{sec:ecrad-ifs}
+
+A second correlated-$k$ backend, \texttt{ecrad\_ifs}, is a JAX port of ecRad
+\citep{HoganBozzo2018} as bundled with the OpenIFS source, in the IFS
+configuration and with RRTMGP gas optics.  It is used only by the IFS
+configuration on the MPAS column lane.  Clouds enter through McICA longwave
+and shortwave solvers whose random seed is derived from the run start date
+and the elapsed model time.  As in the IFS, the full radiation call runs at
+the radiation cadence and stores its result; on every physics step the
+fluxes and heating are updated from that stored state (the IFS RADHEATN
+step).  The heating is computed from the net-flux divergence with the
+model's own $g$ and $\cpd$, so the column heating equals the net-flux
+divergence the dynamical core's energy budget sees.  The switches of the
+port that depend on model state are smooth with a configurable sharpness;
+the reference's hard form is recovered in the limit of infinite sharpness.
 
 \subsection{Cloud Vertical Overlap and Sub-Grid Cloud Optics}
 \label{sec:cloud-overlap}
@@ -1602,9 +1730,14 @@ partial cloudiness are selectable:
     solve, so the cost is that of one column.
 \end{itemize}
 The production configuration uses McICA and, as CAM6's RRTMG does, applies no
-additional in-cloud inhomogeneity reduction to the cloud optical depth.
+additional in-cloud inhomogeneity reduction to the cloud optical depth.  With
+the CAM6 cloud-fraction assembly two further CAM6 options are available and
+off by default: the deep-convective in-cloud water added to the stratiform
+water the cloud optics read (CAM6 \texttt{conv\_water\_in\_rad}), and snow in
+the radiation through the Mitchell ice optics (requires McICA).
 
 \subsection{Solar Geometry}
+\label{sec:solar-geometry}
 
 The cosine of the solar zenith angle:
 \begin{equation}
@@ -1631,73 +1764,105 @@ Section~\ref{sec:conv-additional}.
 The SBM scheme is an adjustment closure: rather than resolving updraughts, it
 relaxes temperature and moisture toward a post-convective reference profile.
 It follows the convective-adjustment philosophy of \citet{BettsMiller1986} in
-the simplified, single-timescale form of \citet{Frierson2007}.
+the simplified, single-timescale form of \citet{Frierson2007}, and is a port
+of Isca's \texttt{qe\_moist\_convection} (Frierson's scheme with the
+``shallower'' shallow-convection option and the virtual-temperature and
+vapour-pressure modifications of \citealt{OGormanSchneider2008}), matched to
+the running Isca code at the hard-trigger limit.
 
 \subsubsection{CAPE Computation}
 
-The available energy for convection is the convective available potential
-energy (CAPE), the vertically integrated buoyancy of an ascending parcel
-relative to its environment. Only positively buoyant layers
-($T_{\mathrm{parcel}}>T_{\mathrm{env}}$) contribute:
+The lowest-level parcel is lifted dry-adiabatically to its lifting
+condensation level (from a lookup table) and moist-adiabatically above it.
+CAPE is accumulated from the virtual-temperature excess of the parcel over
+the environment, $T_{v,\mathrm{p}}-T_{v,\mathrm{env}}$, over the buoyant layers
+up to the level of zero buoyancy (LZB):
 \begin{equation}
-  \mathrm{CAPE} = \Rd\sum_k
-  \max\!\bigl(0,\;T_{\mathrm{parcel},k}-T_{\mathrm{env},k}\bigr)\,
-  \frac{\Delta p_k}{p_k}.
+  \mathrm{CAPE} = \Rd\sum_{k\,\mathrm{buoyant}}
+  \bigl(T_{v,\mathrm{p},k}-T_{v,\mathrm{env},k}\bigr)\,
+  \Delta\ln p_k\quad[\mathrm{J\,kg^{-1}}],
 \end{equation}
+with $\Delta\ln p_k$ the log-pressure thickness of layer $k$.
 
 \subsubsection{Smooth Trigger}
 
-Convection is switched on by a trigger function $\mathcal{F}$ that activates
-once CAPE exceeds a threshold $\mathrm{CAPE}_c$. A sigmoid $\sigma$ of
-sharpness $\kappa_s$ replaces the discontinuous on/off switch, keeping the
-parameterisation differentiable for end-to-end training:
+Isca convects wherever CAPE\,$>0$.  The port scales every tendency and the
+precipitation by a trigger $\mathcal{F}$ that activates once CAPE exceeds a
+threshold $\mathrm{CAPE}_c$:
 \begin{equation}
   \mathcal{F} = \sigma\!\bigl(\kappa_s(\mathrm{CAPE}-\mathrm{CAPE}_c)\bigr),
-  \qquad \kappa_s=0.01\;\text{(J/kg)}^{-1}.
+  \qquad \kappa_s=0.1\;\text{(J/kg)}^{-1},\quad
+  \mathrm{CAPE}_c=70\;\text{J/kg}.
 \end{equation}
+The reverse-mode derivative of $\mathcal{F}$ is that of a sigmoid $10^3$ times
+wider (a straight-through surrogate), so the gradient stays non-zero over
+the physical CAPE range.  The relative gap to Isca in a convecting column is
+$1-\mathcal{F}$; $\mathrm{CAPE}_c=0$ with a very large $\kappa_s$ recovers the
+reference.
 
-\subsubsection{Enthalpy-Conserving Relaxation}
+\subsubsection{Relaxation and Branches}
 
-The reference profile $T_{\mathrm{ref}}$ is adjusted so that column-integrated
-moist enthalpy is conserved:
-\begin{equation}
-  \sum_k\bigl[\cpd(T_{\mathrm{ref},k}-T_k)
-  +\Lv(q_{\mathrm{ref},k}-q_{v,k})\bigr]\,\Delta p_k = 0.
-\end{equation}
-This constraint guarantees that the latent heat released by drying the
-column exactly matches the sensible heating, so the adjustment redistributes
-energy without spuriously creating or destroying it. The state is then
-relaxed toward the reference on a fixed convective timescale $\tau_c$, gated
-by the trigger $\mathcal{F}$:
+On the levels from the LZB to the surface the reference temperature is the
+parcel temperature and the reference humidity follows from a fixed fraction
+($\mathrm{RH}_{\mathrm{ref}}=0.7$) of the parcel's saturation vapour pressure.
+Temperature and humidity are relaxed toward them on the timescale $\tau_c$:
 \begin{equation}
   \frac{\dd T}{\dd t} = \mathcal{F}\,\frac{T_{\mathrm{ref}}-T}{\tau_c},
   \qquad
   \frac{\dd q_v}{\dd t} = \mathcal{F}\,\frac{q_{\mathrm{ref}}-q_v}{\tau_c},
   \qquad \tau_c=7200\;\text{s}.
 \end{equation}
+The column precipitation from drying, $P_q$, and the latent equivalent of
+the heating, $P_t$, select the branch.  In deep convection ($P_q>0$,
+$P_t>0$) either the drying is rescaled by $P_t/P_q$ (when $P_q>P_t$) or the
+temperature tendency is shifted uniformly so that column moist enthalpy is
+conserved,
+\begin{equation}
+  \sum_k\bigl[\cpd\,\delta T_k+\Lv\,\delta q_{v,k}\bigr]\,\Delta p_k = 0.
+\end{equation}
+In shallow convection ($P_t>0$ only) the convecting layer is cut from the
+top until the column drying vanishes, the temperature tendency is shifted to
+conserve enthalpy, and there is no precipitation.  Otherwise the scheme does
+nothing.
 
 \subsubsection{Precipitation}
 
-Because the column dries during adjustment, surface precipitation is just the
-mass of vapour removed per unit area, recovered by integrating the moisture
-tendency over the column:
+Surface precipitation is the column drying,
 \begin{equation}
-  P = -\frac{1}{g}\sum_k \frac{\dd q_v}{\dd t}\,\Delta p_k.
+  P = -\frac{1}{g}\sum_k \frac{\dd q_v}{\dd t}\,\Delta p_k
+  \quad[\mathrm{kg\,m^{-2}\,s^{-1}}],
 \end{equation}
+handed to the host as a condensate source whose column integral equals
+$P$.
 
-\subsection{Kuo Column Moisture-Excess Scheme}
+\subsection{Kuo Moisture-Convergence Scheme}
 
-Convection proportional to column-integrated moisture excess above
-saturation [kg\,m$^{-2}$].  Heating and moistening are partitioned
-via a parameter $\alpha_{\mathrm{heat}}$:
+The \texttt{kuo} scheme is a port of J.-F.~Mahfouf's reference Fortran
+implementation of \citet{Kuo1965}, with the optional partition of
+\citet{Anthes1977}.  Its source is the large-scale moisture convergence
+supplied by the dynamics, $\partial q/\partial t|_{\mathrm{dyn}}$
+[kg\,kg$^{-1}$\,s$^{-1}$, positive for inflow]:
 \begin{align}
-  MC &= \int \max(q_v - q_s, 0)\,\frac{\dd p}{g}, \\
-  \frac{\dd T}{\dd t} &= \mathcal{F}\,\alpha_{\mathrm{heat}}\,
-  \frac{T_{\mathrm{moist}}-T}{\tau_c}, \qquad
-  \frac{\dd q_v}{\dd t} = \mathcal{F}\,(1-\alpha_{\mathrm{heat}})\,
-  \frac{q_{s,\mathrm{moist}}-q_v}{\tau_c},
+  c_{vg} &= \sum_{k\in C}\max\bigl(0,\,\partial q/\partial t|_{\mathrm{dyn},k}\bigr)\,
+  \frac{\Delta p_k}{g}, \qquad
+  Z = \sum_{k\in C}\Bigl[q_{v,c}-q_v+\frac{T_c-T}{\alpha}\Bigr]\frac{\Delta p_k}{g},\\
+  \frac{\dd T}{\dd t} &= \frac{c_{vg}}{Z}\,(T_c-T), \qquad
+  \frac{\dd q_v}{\dd t} = -\,\partial q/\partial t|_{\mathrm{dyn}}
+  + \frac{c_{vg}}{Z}\,(q_{v,c}-q_v),
 \end{align}
-with $\alpha_{\mathrm{heat}}=0.75$ and $\tau_c=3600$~s.
+where $(T_c,q_{v,c})$ is an entraining moist-adiabatic cloud profile
+(entrainment $5\times10^{-5}$~m$^{-1}$), $\alpha=\Lv/\cpd$, and $C$ is the set of
+levels that are buoyant with positive vertical velocity at the lifting
+condensation level.  The tendencies are applied only where in addition the
+local convergence is positive.  With no supplied convergence the scheme does
+nothing, so a single column without large-scale ascent stays quiescent.  As
+in the reference, there is no positivity limiter, and the column water is
+not closed when divergence lies inside the cloud.  The reference's hard
+switches (condensation at the lifting condensation level, buoyancy, ascent
+at the lifting condensation level, sign of the local convergence) are
+sigmoids of configurable sharpness and width; the hard limit reproduces the
+reference to round-off on the oracle fixture, and the measured gap at the
+smooth default is stored per column with the tests.
 
 \subsection{Mass-Flux Convection (Arakawa--Wu Type)}
 
@@ -1728,19 +1893,18 @@ between the undilute moist-adiabatic value and the environment:
 with entrainment rate $\epsilon_0=10^{-3}$~m$^{-1}$ and detrainment
 rate $\delta_0=10^{-3}$~m$^{-1}$.
 
-\paragraph{Precipitation.}
-Precipitation is diagnosed from detrainment of updraft condensate,
-integrated over the column using layer thickness $\Delta z$:
+\paragraph{Detrained condensate.}
+The scheme does not precipitate by itself: the updraft condensate it
+detrains is a cloud-water source handed to the microphysics,
 \begin{equation}
-  P = \sum_k \delta_0\,M_k\,q_{\ell,k}\,\Delta z_k
-  \quad [\text{kg\,m}^{-2}\,\text{s}^{-1}],
+  \frac{\partial q_c}{\partial t}\bigg|_{\mathrm{conv},k}
+  = \frac{\delta_0\,M_k\,q_{\ell,k}}{\rho_k}
+  \quad [\text{kg\,kg}^{-1}\,\text{s}^{-1}],
 \end{equation}
-where $q_{\ell,k}=\max(q_{u,k}-q_{s,k},\,0)$ is the updraft condensate
-and $M_k=M_c\,m(p_k)$ is the mass flux profile [kg\,m$^{-2}$\,s$^{-1}$].
-The vertical measure $\Delta z$ is used (not $\Delta p/g$) because $M$
-already carries units of mass flux per unit area, so $\delta_0\,M\,q_\ell$
-has units [kg\,m$^{-3}$\,s$^{-1}$] and multiplying by $\Delta z$ [m]
-yields [kg\,m$^{-2}$\,s$^{-1}$].
+where $q_{\ell,k}\ge 0$ is the updraft condensate, $M_k=M_c\,m(p_k)$ the mass
+flux profile [kg\,m$^{-2}$\,s$^{-1}$] and $\rho_k$ the air density.  An optional
+precipitation efficiency (default 0) diverts that fraction of the source to
+rain, which the host integrates directly to surface precipitation.
 
 \subsection{EDMF Convection}
 
@@ -1751,24 +1915,19 @@ Eddy-Diffusivity Mass-Flux with a prognostic updraft area fraction $a_u$:
 combining mass-flux (updraft) and eddy-diffusivity (environmental mixing)
 contributions.
 
-\paragraph{Precipitation.}
-As in the mass-flux scheme (\S\ref{sec:microphysics}), precipitation
-is diagnosed from condensate detrainment using $\Delta z$:
-\begin{equation}
-  P = \sum_k \delta_0\,M_{u,k}\,q_{\ell,k}\,\Delta z_k
-  \quad [\text{kg\,m}^{-2}\,\text{s}^{-1}],
-\end{equation}
-with $M_{u,k}=\rho_k\,a_u\,w_{u,k}$ and $\delta_0=2\times10^{-3}$~m$^{-1}$.
+\paragraph{Detrained condensate.}
+As in the mass-flux scheme, the detrained updraft condensate
+$\delta_0\,M_{u,k}\,q_{\ell,k}/\rho_k$ is a cloud-water source for the
+microphysics, with $M_{u,k}=\rho_k\,a_u\,w_{u,k}$ and
+$\delta_0=2\times10^{-3}$~m$^{-1}$; an optional precipitation efficiency
+(default 0) diverts part of it to rain.
 
 \subsection{Zhang--McFarlane (CAM6)}
 \label{sec:zm-cam6}
 
 The production deep convection is a port of the CESM2.1/CAM6
 \texttt{zm\_conv\_tend} sequence \citep{ZhangMcFarlane1995}, pinned against
-a transcription of the Fortran.  One step of the original is not wired: CAM6
-also transports cloud liquid and ice with \texttt{convtran}, but the
-convection interface here receives no cloud condensate, so that transport is
-omitted.  Each call runs, in order:
+a transcription of the Fortran.  Each call runs, in order:
 \begin{enumerate}[nosep]
   \item a dilute-parcel CAPE computation, with the parcel entraining
     environmental air at the rate set by \texttt{dmpdz}
@@ -1781,8 +1940,25 @@ omitted.  Each call runs, in order:
   \item Sundqvist-type evaporation of the falling convective rain on the
     updated state, with snow formation and the associated fusion heating;
   \item convective momentum transport following Richter and Rasch, with the
-    dissipated kinetic energy returned as heat.
+    dissipated kinetic energy returned as heat;
+  \item convective transport (\texttt{convtran}) of the cloud and
+    precipitation constituents the state carries (cloud liquid and ice mass
+    and number, rain mass and number, snow mass; CAM's snow number has no
+    counterpart tracer), evaluated on the input state and returned as
+    column-conserving tendencies.
 \end{enumerate}
+The parcel launch level is searched below the planetary-boundary-layer
+height carried from the previous turbulence step; on the CLUBB path that
+height is CAM6's \texttt{pblintd} diagnosis on the state after the CLUBB
+update.  A host without a PBL height is refused.  CAM6 convects at full
+closure mass flux once CAPE exceeds $\mathrm{CAPE}_{\mathrm{lim}}$; the port
+multiplies the closure mass flux by a cubic smooth step that rises from 0 at
+$\mathrm{CAPE}_{\mathrm{lim}}$ to 1 at $\mathrm{CAPE}_{\mathrm{lim}}+10$~J\,kg$^{-1}$
+(width 0 recovers CAM's switch).  The integer level selections (launch level,
+cloud top, downdraught levels) remain hard.  A water-positivity stage
+directly after the convection, where CAM6 applies \texttt{qneg3}, is
+available as an option and off by default; it repays negative water from the
+same column instead of creating water as CAM6's floor does.
 The rain-conversion coefficient differs over land and ocean
 ($c_0=0.0075$ and $0.03$~m$^{-1}$), so the scheme requires the land fraction
 unless the run is explicitly declared an aquaplanet.  As in CAM6 the base mass
@@ -1805,13 +1981,41 @@ relative-humidity threshold for rain evaporation, and snow melt.  An
 autoregressive stochastic perturbation of the base mass flux
 \citep{Bechtold2014} is available and off by default.  Smooth sigmoid gates
 replace the hard thresholds of the Fortran so that the scheme remains
-differentiable.
+differentiable.  This default path is a smooth reduction of the IFS scheme
+and does not reproduce the IFS code.
+
+A second, faithful path (off by default, selected by the IFS AMIP
+configuration) runs the IFS cumulus master routine CUMASTRN as in the
+OpenIFS source: trigger, ascent, downdraught, closures,
+precipitation, melting and evaporation, and the implicit $T$, $q$, $u$, $v$
+tendencies, matched to the compiled code at $10^{-10}$ at its hard-switch
+setting.  By default its switches on model state take $C^1$ smooth forms;
+the level and flag structure (cloud base and top, departure level,
+downdraught levels, cloud type) stays hard.  Two departures from the source
+are the defaults.  The column enthalpy correction is applied in an exact
+form, so the column latent heating equals $\Lv$ times the surface rain plus
+$\Ls$ times the surface snow (the source's form, with its regulariser and
+fallbacks, and no correction are selectable).  The cloud-top
+negative-humidity fixer removes the humidity deficit from the detrained
+condensate, which conserves water and energy, whereas the source adds it and
+drives the humidity further negative.
 
 \subsection{Deep Convective Adjustment}
 
-The simplest parameterisation: scans bottom-to-top adjusting unstable
-layer pairs toward moist-adiabatic neutrality while conserving total
-enthalpy.  Uses sigmoid activation for smooth, differentiable blending.
+Two variants are selectable.  The default is the moist convective
+adjustment of \citet{Manabe1965} as ported from GFDL's
+\texttt{moist\_conv}: layer pairs that are both supersaturated and whose
+lapse rate exceeds the moist adiabat by more than a tolerance form unstable
+blocks, and each block is set to the moist adiabat while conserving moist
+enthalpy; unsaturated layers are never adjusted, and the precipitation is the
+positive part of the column drying.  The tolerance starts at 0.02~K and
+doubles while it is at most 0.10~K.  A smooth CAPE gate with no counterpart
+in the reference (threshold 100~J\,kg$^{-1}$, sharpness
+0.1~(J\,kg$^{-1}$)$^{-1}$) scales the result.  The second variant is the
+lower-tropospheric-buoyancy closure of \citet{AhmedAdamesNeelin2020}, in which
+precipitation is proportional to the excess of the lower-tropospheric
+buoyancy over a critical value and the implied latent heating is
+partitioned so that column moist static energy is conserved.
 
 
 % ---------------------------------------------------------------------------
@@ -1820,127 +2024,144 @@ enthalpy.  Uses sigmoid activation for smooth, differentiable blending.
 
 \subsection{Kessler Warm-Rain Scheme}
 
-The single-moment Kessler scheme \citep{Kessler1969} is the canonical
-warm-rain bulk parameterisation, tracking only condensate mass through the
-sequence saturation adjustment $\to$ autoconversion $\to$ accretion $\to$
-evaporation $\to$ sedimentation. Prognostic variables: $q_c$ (cloud water),
-$q_r$ (rain).
+The single-moment Kessler scheme \citep{Kessler1969} tracks cloud water $q_c$
+and rain $q_r$ (kg\,kg$^{-1}$).  It is a port of \texttt{kessler\_run} from the
+ESCOMP \texttt{atmospheric\_physics} package (tag \texttt{atmos\_phys0\_31\_000}),
+the CFL-subcycled reformulation of the DCMIP2016 Kessler code, with the
+process rates of \citet{KlempWilhelmson1978} and the saturation adjustment of
+\citet{DurranKlemp1983}.  The physics step $\Delta t$ is subcycled with
+$\Delta t_0\le0.8\,\Delta z/V_r$, recomputed after every subcycle; each subcycle
+applies rain sedimentation, autoconversion and collection, and then the
+saturation adjustment and rain evaporation, as the reference does.  The returned
+tendencies are $(\text{state after}-\text{state before})/\Delta t$, and the
+surface precipitation (kg\,m$^{-2}$\,s$^{-1}$) is the time mean of
+$\rho_{\mathrm{sfc}}q_rV_r$ at the lowest level over the subcycles.  With
+$\rho'=10^{-3}\rho$ (air density in g\,cm$^{-3}$) and $p$ in hPa:
+
+\paragraph{Rain terminal velocity.}
+$V_r=36.34\,(\rho_{\mathrm{sfc}}/\rho)^{1/2}\,(\rho'q_r)^{0.1364}$~m\,s$^{-1}$.
+
+\paragraph{Autoconversion and collection (semi-implicit).}
+\begin{equation}
+  \Delta q_r = q_c-\frac{q_c-\Delta t_0\,\max\bigl[k_1(q_c-q_{c,\mathrm{thr}}),0\bigr]}
+  {1+\Delta t_0\,k_2\,q_r^{0.875}},
+  \qquad k_1=10^{-3}\,\mathrm{s}^{-1},\;
+  q_{c,\mathrm{thr}}=10^{-3}\,\mathrm{kg\,kg^{-1}},\; k_2=2.2\,\mathrm{s}^{-1}.
+\end{equation}
 
 \paragraph{Saturation adjustment.}
-Supersaturation is removed by converting the excess vapour above $q_s$ into
-cloud water. The saturation excess is converted to a tendency (rate) by
-dividing by the time step $\Delta t$:
+With the Tetens saturation mixing ratio
+$q_{vs}=(3.8/p)\exp[17.27(T-273)/(T-36)]$, the reference condenses
+$\Delta q_c=\max(P,-q_c)$ with
+$P=(q_v-q_{vs})/[1+4093\,L_v q_{vs}/(c_{pd}(T-36)^2)]$.  The model smooths this
+switch while keeping the cloud left after the adjustment inside
+$[0,q_v+q_c]$:
 \begin{equation}
-  \frac{\dd q_v}{\dd t}\bigg|_{\mathrm{sat}}
-  = -\frac{\sigma(\kappa_s(q_v-q_s))\cdot(q_v-q_s)}{\Delta t},
+  \Delta q_c = -q_c + q_{vs}\bigl[s(x)-s(x-a)\bigr],\qquad
+  x=\frac{P+q_c}{q_{vs}},\; a=\frac{q_v+q_c}{q_{vs}},\;
+  s(x)=\frac{\ln(1+e^{kx})}{k},
 \end{equation}
-with sigmoid sharpness $\kappa_s$.  This ensures all microphysics outputs
-have consistent units of kg\,kg$^{-1}$\,s$^{-1}$.
-
-\paragraph{Autoconversion (cloud $\to$ rain).}
-Once cloud water exceeds a threshold $q_{c,\mathrm{thresh}}$, collision and
-coalescence initiate rain at rate $k_{\mathrm{auto}}$; the \texttt{softplus}
-smooths the Kessler threshold so the onset stays differentiable:
-\begin{equation}
-  \frac{\dd q_c}{\dd t}\bigg|_{\mathrm{auto}}
-  = -k_{\mathrm{auto}}\,\mathrm{softplus}(q_c - q_{c,\mathrm{thresh}}),
-  \qquad k_{\mathrm{auto}}=10^{-3}\;\text{s}^{-1},\quad
-  q_{c,\mathrm{thresh}}=10^{-3}\;\text{kg/kg}.
-\end{equation}
-
-\paragraph{Accretion (collection of cloud by rain).}
-Existing raindrops sweep up cloud droplets at a rate set by the product of
-cloud and rain content, the fractional power on $q_r$ reflecting the
-mass-weighted fall-speed/cross-section of the rain spectrum:
-\begin{equation}
-  \frac{\dd q_c}{\dd t}\bigg|_{\mathrm{accr}}
-  = -k_{\mathrm{accr}}\,q_c\,q_r^{0.875},
-  \qquad k_{\mathrm{accr}}=2.2.
-\end{equation}
+with $k=100$ (\texttt{saturation\_sharpness}); $k\to\infty$ recovers the
+reference.  Neither the cloud nor the vapour positivity floor therefore adds
+water.  Recorded difference from the reference: at $P+q_c=0$ a condensate
+residual of at most $q_{vs}\ln2/k$ (0.7\,\% of $q_{vs}$ at $k=100$) remains,
+decaying exponentially for $P+q_c<0$.  Latent heating is
+$\Delta\theta=L_v(\Delta q_c-E_r)/(c_{pd}\Pi)$ (condensation warms).
 
 \paragraph{Rain evaporation.}
 \begin{equation}
-  \frac{\dd q_r}{\dd t}\bigg|_{\mathrm{evap}}
-  = k_{\mathrm{evap}}\,\frac{q_s-q_v}{q_s}\,q_r^{0.525}.
+  E_r=\min\Bigl\{\Delta t_0\,
+  \frac{\bigl[1.6+124.9(\rho'q_r)^{0.2046}\bigr](\rho'q_r)^{0.525}}
+  {2.55\times10^{6}/(p\,q_{vs})+5.4\times10^{5}}\,
+  \frac{\max(q_{vs}-q_v,0)}{\rho'q_{vs}},\;
+  \max(-P-q_c,0),\; q_r\Bigr\}.
 \end{equation}
+The autoconversion threshold and the evaporation limiters keep the reference's
+$\max$/$\min$ (piecewise differentiable).
 
-\paragraph{Sedimentation.}
-Fall speed: $V_t = V_0\sqrt{\rho_{\mathrm{sfc}}/\rho}$ with $V_0=5$~m/s.
-
-\paragraph{Latent heating.}
-$\dd T/\dd t = (\Lv/\cpd)\cdot(\text{condensation} - \text{evaporation})$.
+\paragraph{Sedimentation (departure from the reference).}
+By default (\texttt{conserving\_sedimentation}) the upstream sedimentation
+flux divergence and the CFL limit use the layer thickness $\Delta z$, so the
+column loses exactly the rain reported at the surface.  The reference divides
+by the distance between level centres, which reports more surface rain than
+leaves the column; setting the switch to false reproduces it.  A column that
+needs more subcycles than the static cap (the Morrison sedimentation cap,
+256) is an error, not a clamped step.
 
 \subsection{Seifert--Beheng Two-Moment Warm Rain}
 
-The two-moment scheme of \citet{SeifertBeheng2001} predicts both mass and
-number, allowing the mean droplet size, and hence autoconversion efficiency,
-to evolve with the drop spectrum rather than being fixed. Prognostic mass
-($q_c,q_r$) and number concentration ($N_c,N_r$).
-
-\paragraph{Autoconversion.}
-Autoconversion is keyed to the mean droplet mass $x_c=q_c\rho/N_c$: rain forms
-efficiently only once droplets grow past the separation mass $x^*$, the
-sigmoid $\sigma$ providing a smooth onset in place of a hard size cutoff:
-\begin{equation}
-  \frac{\dd q_c}{\dd t}\bigg|_{\mathrm{auto}}
-  = -k_{\mathrm{au}}\,q_c^2\,
-  \sigma\!\bigl[\kappa(x_c - x^*)\bigr],
-  \qquad x_c = \frac{q_c\,\rho}{N_c},
-\end{equation}
-where $k_{\mathrm{au}}=600$~m$^3$/(kg\,s), $x^*=2.6\times 10^{-10}$~kg
-is the separation mass, and the sigmoid onset replaces the hard threshold.
-
-\paragraph{Self-collection and breakup.}
-\begin{equation}
-  \frac{\dd N_r}{\dd t}\bigg|_{\mathrm{sc}}
-  = -k_{\mathrm{sc}}\,N_r\,q_r\,\rho,
-  \qquad
-  \frac{\dd N_r}{\dd t}\bigg|_{\mathrm{br}}
-  = +k_{\mathrm{br}}\,\sigma\bigl[\kappa(D_r-D_{\mathrm{eq}})\bigr]\,
-  \bigl|\frac{\dd N_r}{\dd t}\big|_{\mathrm{sc}}\bigr|.
-\end{equation}
+The \texttt{seifert\_beheng} scheme is the liquid-only Morrison (2005)
+microphysics of gSAM~1.8.8 (\texttt{micro\_proc}, \texttt{module\_mp\_graupel.f90})
+with the \citet{SeifertBeheng2001} warm rain (gSAM \texttt{IRAIN=1}) and a
+specified droplet number $N_c=10^{8}$\,m$^{-3}$ (\texttt{Nc\_0}; $N_c$ is not
+evolved).  Prognostic variables are $q_c$, $q_r$ and the rain number $N_r$.
+Each call first puts the state on the liquid saturation curve (gSAM
+\texttt{satadj\_liquid}), then evaluates on the adjusted state the SB2001
+autoconversion and accretion rates (universal-function form, droplet shape
+parameter diagnosed from $N_c$), SB2001 rain self-collection and breakup,
+M2005 rain evaporation, the $q_c$/$q_r$ conservation limiters, and
+sedimentation of rain mass and number and of cloud droplets (Stokes fall
+speed) with gSAM's CFL sub-steps.  The switches of the saturation adjustment
+and the SB2001 rate gates are smooth by default; at the hard limit of these
+fields the call reproduces the compiled gSAM to $10^{-10}$ relative in fp64
+(oracle test \texttt{test\_gsam\_sb\_liquid\_oracle.py}).  Configuration fields
+without a gSAM counterpart raise if set.
 
 \subsection{Morrison Double-Moment (Ice + Liquid)}
 
 The Morrison two-moment scheme \citep{Morrison2005} extends the warm-rain
-spectrum to mixed-phase clouds, adding prognostic cloud ice and snow and the
-ice-microphysical pathways that convert between them:
+spectrum to mixed-phase clouds, adding prognostic cloud ice, snow and graupel
+and the ice-microphysical pathways that convert between them.  Two flavours
+exist: \texttt{mg} (default, CAM6 MG2 constants and processes) and
+\texttt{sam} (gSAM M2005, used for cloud-resolving runs).
 
 \paragraph{Ice nucleation \citep{Cooper1986}.}
 The number of activated ice crystals rises exponentially as temperature falls
 below freezing, following the Cooper diagnostic:
 \begin{equation}
-  N_{i,\mathrm{target}} = \frac{N_{i,0}}{\rho}\,
-  \exp\!\bigl[a_C(T_{\mathrm{freeze}}-T)\bigr].
+  N_{i,\mathrm{target}} = \frac{1}{\rho}\min\Bigl\{N_{i,0}\,
+  \exp\!\bigl[a_C\max(T_{\mathrm{freeze}}-T,0)\bigr],\;N_{i,\max}\Bigr\},
 \end{equation}
+with $N_{i,0}=5$\,m$^{-3}$, $a_C=0.304$\,K$^{-1}$ and
+$N_{i,\max}=5\times10^{5}$\,m$^{-3}$; the source is the deficit of this target
+against the existing frozen number, gated smoothly on supersaturation.
 
 \paragraph{Depositional growth.}
+The default (\texttt{ice\_deposition\_scheme="m2005"}) is the M2005 bulk
+diffusional growth
 \begin{equation}
   \frac{\dd q_i}{\dd t}\bigg|_{\mathrm{dep}}
-  = k_{\mathrm{dep}}\,\mathrm{softplus}(S_i)\,\sqrt{N_i},
-  \qquad S_i = \frac{q_v}{q_{s,i}}-1.
+  = \frac{\epsilon_i\,(q_v-q_{s,i})}{\Gamma_i},\qquad
+  \epsilon_i = \frac{2\pi N_i\rho D_v}{\lambda_i},
 \end{equation}
+with $\lambda_i$ the slope of the ice size distribution and $\Gamma_i$ the
+psychrometric correction; it also sublimates.
 
 \paragraph{Bergeron process (mixed-phase).}
-Cloud water converts to ice in the temperature window
-$T_{\mathrm{center}}-T_{\mathrm{width}} < T < T_{\mathrm{freeze}}$:
-\begin{equation}
-  \frac{\dd q_c}{\dd t}\bigg|_{\mathrm{Berg}}
-  = -k_{\mathrm{Berg}}\,q_c\,f_{\mathrm{ice}}(T).
-\end{equation}
+By default (\texttt{wbf\_scheme="emergent"}, as in gSAM M2005) there is no
+explicit Bergeron rate: ice deposition draws $q_v$ toward ice saturation and
+the saturation adjustment evaporates cloud water as $q_v$ falls below liquid
+saturation, so glaciation is limited by the deposition rate.  An explicit rate
+$-k_{\mathrm{Berg}}\,q_c\,f_{\mathrm{ice}}(T)$ in the window
+$T_{\mathrm{center}}-T_{\mathrm{width}} < T < T_{\mathrm{freeze}}$ is available as
+an option.
 
 \paragraph{Riming, aggregation, melting.}
 Riming: $q_{c}\to q_i$ and $q_c\to q_s$ via collection.
 Aggregation: $q_i\to q_s$ when crystals grow large enough.
 Melting: sigmoid-activated near $T_{\mathrm{freeze}}$.
 
-\paragraph{Fall speeds (power law).}
-\begin{equation}
-  V_t = a\Bigl(\frac{\rho\,q}{\rho_{\mathrm{sfc}}}\Bigr)^b,
-  \qquad \text{rain: } a=130,\,b=0.5;\quad
-  \text{ice: } a=50,\,b=0.25;\quad
-  \text{snow: } a=30,\,b=0.3.
-\end{equation}
+\paragraph{Fall speeds.}
+By default (\texttt{fall\_speed\_scheme="m2005\_psd"}) rain and cloud-ice fall
+speeds are the M2005 mass-weighted moments of the size distribution with the
+prognostic numbers, e.g.\ for rain
+$V_r=a_r\Gamma(4+b_r)/6\,\lambda_r^{-b_r}(\rho_{su}/\rho)^{0.54}$ with
+$\lambda_r=(\pi\rho_wN_r/(\rho q_r))^{1/3}$, $a_r=841.99667$, $b_r=0.8$ and
+$\rho_{su}$ the air density at 850~hPa and 273.15~K (cloud ice: $a_i=700$,
+$b_i=0.865$, exponent 0.35).  Snow uses the bulk power law
+$V_t=a(\rho q/\rho_{\mathrm{sfc}})^b$ ($a=30$, $b=0.3$) unless its number is
+prognostic, and graupel a fixed-intercept size distribution unless its number
+is prognostic.  The power law for all species is available as an option.
 
 \paragraph{Warm rain.}
 Autoconversion and accretion default to \citet{KhairoutdinovKogan2000}
@@ -2021,6 +2242,21 @@ ice keeps its number, and rain number is removed with the evaporation before
 the last limiter, as MG2.  The saturation factor that production CAM6 applies
 to the vapour saturation is set to one.
 
+\paragraph{Droplet size resets and gradient gate (MG2 mode).}
+MG2 resets the droplet size distribution to fixed size bounds at three
+points (before autoconversion, in the sedimentation fall-speed coefficients,
+and in the final number readjustment, which holds the in-cloud mean diameter
+in $[2,50]\,\mu$m).  The port rounds both limits with a
+log-sum-exp of width 0.01 in $\ln$ space
+(\texttt{mg2\_drop\_early\_reset\_log\_width},
+\texttt{mg2\_drop\_sed\_reset\_log\_width},
+\texttt{mg2\_drop\_readjust\_log\_width}); width 0 is MG2's hard clip.
+Hydrometeor masses below MG2's \texttt{qsmall} ($10^{-18}$\,kg\,kg$^{-1}$), and
+their numbers, are held constant for the reverse-mode gradient only at the
+Morrison entry of the hydrostatic and MPAS microphysics wrapper (the forward
+model is unchanged), because MG2's conservation limiters evaluated on
+vanishing amounts otherwise produce non-finite adjoints.
+
 \paragraph{Homogeneous ice nucleation.}
 Optionally, haze droplets freeze homogeneously when the ice supersaturation
 exceeds the threshold
@@ -2031,16 +2267,19 @@ $-38\,^\circ$C.  The production configuration enables it.
 
 \subsection{Thompson Hybrid-Moment Microphysics}
 
-The Thompson scheme \citep{Thompson2008} adds a graupel category, predicting
-number for cloud ice and rain while diagnosing the remaining species. Rimed
-ice exceeding a critical threshold converts to graupel, the sigmoid gating
-the conversion smoothly above $R_{\mathrm{thresh}}$:
-\begin{equation}
-  \frac{\dd q_g}{\dd t}\bigg|_{\mathrm{rime}}
-  = f_g\,\frac{\dd q_i}{\dd t}\bigg|_{\mathrm{rime}}
-  \cdot\sigma\!\Bigl[\kappa\Bigl(\frac{\dd q_i}{\dd t}\bigg|_{\mathrm{rime}}
-  - R_{\mathrm{thresh}}\Bigr)\Bigr].
-\end{equation}
+The \texttt{thompson} scheme \citep{Thompson2008} is a port of WRF v4.8.0
+\texttt{module\_mp\_thompson.F} in the \texttt{mp\_physics=8} configuration:
+one-moment cloud water with the prescribed droplet number
+$N_{t,c}=10^{8}$\,m$^{-3}$, two-moment rain and cloud ice, one-moment snow and
+graupel, not aerosol-aware.  It is matched to the running WRF code by an
+oracle test.  Unlike the other ported schemes it keeps WRF's hard switches
+(each Fortran \texttt{IF} is a \texttt{jnp.where} on the same condition), so
+it is piecewise differentiable.  The host adapter converts specific
+humidities to mixing ratios per kg of dry air and back with the input total
+water, so the host's water budget equals the scheme's.  One departure from
+WRF is on by default: cloud water settling out of the lowest level is counted
+as surface rain (\texttt{cloud\_sedimentation\_to\_precip}); WRF removes it
+from the column without booking it.
 
 \subsection{Summary of Microphysics Schemes}
 
@@ -2049,10 +2288,15 @@ the conversion smoothly above $R_{\mathrm{thresh}}$:
 \toprule
 Scheme & Moments & Species & Key features \\
 \midrule
-Kessler & 1 & $q_c,q_r$ & Warm rain only \\
-Seifert--Beheng & 2 & $q_c,q_r,N_c,N_r$ & Realistic droplet spectra \\
-Morrison & 2 & $q_c,q_r,q_i,q_s,N_c,N_r,N_i$ & Full mixed-phase \\
-Thompson & Hybrid & $+q_g$ & Graupel, riming \\
+Kessler & 1 & $q_c,q_r$ & Warm rain only; ESCOMP port \\
+Seifert--Beheng & 2 (rain) & $q_c,q_r,N_r$ & gSAM M2005 liquid, SB2001 warm rain, specified $N_c$ \\
+Morrison & 2 & $q_c,q_r,q_i,q_s,q_g,N_c,N_r,N_i$ & Full mixed-phase; MG2 or M2005 flavour \\
+Thompson & Hybrid & $q_c,q_r,q_i,q_s,q_g,N_r,N_i$ & WRF v4.8.0, \texttt{mp\_physics=8} \\
+Sundqvist & 1 & cloud condensate & Zhao--Carr condensation and precipitation \citep{ZhaoCarr1997} \\
+P3 & 2 (ice) & $q_c,q_r,N_r$, one free ice category & WRF v4.8.0 P3 v4.5.2, \texttt{mp\_physics=50} \\
+IFS CLOUDSC & 1 & cloud fraction, $q_l,q_i,q_r,q_s$ & OpenIFS cycle 49r1 \\
+SDM & particles & super-droplets & Super-droplet method, ERF oracle \\
+Fast SBM & bins & 33 liquid bins & WRF fast spectral-bin, partly ported \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2067,14 +2311,14 @@ Thompson & Hybrid & $+q_g$ & Graupel, riming \\
 The Sundqvist closure \citep{Sundqvist1989} diagnoses cloud fraction from
 grid-mean relative humidity, assuming subgrid moisture variability fills the
 cell with cloud as RH rises from a critical value $\mathrm{RH}_{\mathrm{crit}}$
-to saturation:
+to saturation, $(1-c_f)^2=(1-\mathrm{RH})/(1-\mathrm{RH}_{\mathrm{crit}})$:
 \begin{equation}
-  c_f = \mathrm{clamp}\!\Bigl(\frac{\mathrm{RH}-\mathrm{RH}_{\mathrm{crit}}}
-  {1-\mathrm{RH}_{\mathrm{crit}}},\;0,\;1\Bigr),
-  \qquad \mathrm{RH}_{\mathrm{crit}}=0.8.
+  c_f = \mathrm{clamp}\!\Bigl(1-\sqrt{\frac{1-\mathrm{RH}}
+  {1-\mathrm{RH}_{\mathrm{crit}}}},\;0,\;1\Bigr),
+  \qquad \mathrm{RH}_{\mathrm{crit}}=0.77,
 \end{equation}
-The clamp ensures $c_f\in[0,1]$, with clear skies below threshold and full
-overcast at saturation.
+with $c_f=1$ at and above saturation and $c_f=0$ below
+$\mathrm{RH}_{\mathrm{crit}}$.
 
 \subsection{Xu--Randall}
 
@@ -2082,9 +2326,11 @@ overcast at saturation.
 responds both to ambient RH and to the presence of condensate $q_c$:
 \begin{equation}
   c_f = \mathrm{RH}^p\,\Bigl[1-\exp\!\Bigl(
-  -\frac{\alpha\,q_c}{(1-\mathrm{RH})\,q_s}\Bigr)\Bigr],
-  \qquad p=2,\;\alpha=100.
+  -\frac{\alpha\,q_c}{[(1-\mathrm{RH})\,q_s]^{\gamma}}\Bigr)\Bigr],
+  \qquad p=0.25,\;\gamma=0.49,\;\alpha=100,
 \end{equation}
+with $q_c$ the total condensate (liquid plus ice) and $q_c$, $q_s$ in
+kg\,kg$^{-1}$.
 
 \subsection{CAM6 Cloud Fraction with CLUBB}
 \label{sec:cam6-clouds}
@@ -2148,7 +2394,7 @@ $\kappa_{\mathrm{vK}}z$ near the ground and an asymptotic ceiling $l_{\max}$
 aloft, where $\kappa_{\mathrm{vK}}$ is the von K\'arm\'an constant:
 \begin{equation}
   l = \frac{\kappa_{\mathrm{vK}}\,z}{1+\kappa_{\mathrm{vK}}\,z/l_{\max}},
-  \qquad \kappa_{\mathrm{vK}}=0.4,\quad l_{\max}=300\;\text{m}.
+  \qquad \kappa_{\mathrm{vK}}=0.4,\quad l_{\max}=100\;\text{m}.
 \end{equation}
 
 \subsubsection{Richardson Number}
@@ -2165,55 +2411,87 @@ turbulence is suppressed where $\mathrm{Ri}$ is large and positive:
 \end{equation}
 
 \subsubsection{Stability Functions}
+The stable branch is that of OpenIFS (\texttt{vdfexcu}), the unstable branch
+the ECHAM/ICON ``Louis 79'' form, both matched to the running codes by an
+oracle test at their coefficients:
 \begin{equation}
   f_m(\mathrm{Ri}) = \begin{cases}
     \displaystyle 1-\frac{2b\,\mathrm{Ri}}
-    {1+3bc\,l^2|\mathrm{Ri}|^{1/2}/\Delta z^2} & \mathrm{Ri}<0,\\[8pt]
+    {1+3bc\,l^2\sqrt{|\mathrm{Ri}|\,G}} & \mathrm{Ri}<0,\\[8pt]
     \displaystyle \frac{1}{1+2b\,\mathrm{Ri}/\sqrt{1+d\,\mathrm{Ri}}}
     & \mathrm{Ri}\ge 0,
   \end{cases}
+  \qquad
+  G=\frac{1}{z_{k+1}}\Bigl[\frac{(z_k/z_{k+1})^{1/3}-1}{z_k-z_{k+1}}\Bigr]^3,
 \end{equation}
-with $b=c=d=5$.  Eddy diffusivities: $K_m=l^2\,S\,f_m$, $K_h=K_m$.
+where $z_k$, $z_{k+1}$ are the heights of the full levels above and below the
+interface.  The heat function $f_h$ uses $b_h$ in place of $b$ in the
+numerator of the unstable branch and is
+$1/(1+2b_h\mathrm{Ri}\sqrt{1+d\,\mathrm{Ri}})$ when stable.  The two branches
+are blended with $\sigma(100\,\mathrm{Ri})$.  Defaults are $b=5$, $c=16.6$,
+$d=5$, $b_h=1.5\,b$, so $K_h\neq K_m$.  Eddy diffusivities:
+$K_{m,h}=l^2\,|\Delta\vect{V}|/\Delta z\,f_{m,h}$, with $|\Delta\vect{V}|^2$
+smoothly floored at $0.01$\,m$^2$\,s$^{-2}$ as in OpenIFS.
 
 \subsection{Holtslag--Boville Nonlocal K-Profile}
 
 Convective boundary layers transport heat and moisture even against the local
 gradient, which a purely local closure cannot capture. The nonlocal
 K-profile scheme \citep{HoltslagBoville1993} instead prescribes the
-diffusivity as a fixed-shape profile spanning the diagnosed PBL depth,
-optionally with a countergradient correction.
+diffusivity as a fixed-shape profile spanning the diagnosed PBL depth, with a
+countergradient correction.  The implementation is a port of E3SM v3.0.1
+\texttt{hb\_diff.F90} and \texttt{pbl\_utils.F90} (identical to CAM
+\texttt{cam\_cesm2\_1\_rel\_60}), with the tendencies solved by CAM's
+\texttt{compute\_vdiff} (dry static energy with frictional heating, moisture
+and momentum); the column core is matched to the running Fortran by an
+oracle test.
 
 \subsubsection{PBL Height Diagnosis}
 
-The PBL top is found from the bulk Richardson number, which compares the
-buoyancy deficit relative to the surface against the bulk wind shear:
+The PBL top is found from the bulk Richardson number relative to the lowest
+model level (subscript 1):
 \begin{equation}
-  \mathrm{Ri}_{\mathrm{bulk}}(z) = \frac{g}{\theta_{v,\mathrm{sfc}}}\,
-  \frac{(\theta_v-\theta_{v,\mathrm{sfc}})\,z}{|\vect{V}|^2}.
+  \mathrm{Ri}_{\mathrm{bulk}}(z) = \frac{g\,(\theta_v-\theta_{v,1})\,(z-z_1)}
+  {\theta_{v,1}\bigl(|\vect{V}-\vect{V}_1|^2+100\,u_*^2\bigr)}.
 \end{equation}
-PBL height $h$ is diagnosed where $\mathrm{Ri}_{\mathrm{bulk}}$
-crosses $\mathrm{Ri}_{\mathrm{crit}}=0.3$ (LMD94 default), using
-sigmoid-weighted averaging for a smooth, differentiable diagnosis.
+$h$ is the first crossing of $\mathrm{Ri}_{\mathrm{crit}}=0.3$, searched below
+400~hPa (\texttt{pblmaxp}) and interpolated with a smooth crossing weight; in unstable conditions
+a second pass replaces $\theta_{v,1}$ in the numerator by a surface excess.
+$h$ is then floored at $700\,u_*$ and at the lowest interface height plus
+50~m.  The model lanes do not pass the reference pressure, so the search
+region uses the actual pressure with a smooth 10~hPa edge, a recorded
+departure that gives a shallower search region than CAM over elevated
+terrain.
 
 \subsubsection{K-Profile Inside PBL}
 
-Within the PBL the diffusivity follows the cubic O'Brien-type profile: it
-scales with the friction velocity $u_*$ and vanishes at both the surface and
-$z=h$, peaking in the mixed layer:
+Within the PBL the diffusivity follows the cubic profile, vanishing at the
+surface and at $z=h$:
 \begin{equation}
-  K_m = \kappa_{\mathrm{vK}}\,u_*\,z\,(1-z/h)^2.
+  K_m = \kappa_{\mathrm{vK}}\,w\,z\,(1-z/h)^2,
 \end{equation}
-Above the PBL, Louis (1979) Ri-dependent mixing applies.
+with $w=u_*$ (stable, divided by a Monin--Obukhov factor), $w=u_*(1-15z/L)^{1/3}$
+in the unstable surface layer ($z/h<0.1$) and $w=w_m$, the mixed-layer velocity
+scale, above it.  Above the PBL the free-atmosphere diffusivity is
+$K=\max\bigl(0.01\,\mathrm{m^2\,s^{-1}},\,l^2 S f(\mathrm{Ri})\bigr)$ with
+$l=30$~m, $f=\sqrt{1-18\mathrm{Ri}}$ for $\mathrm{Ri}<0$ and
+$f=1/[1+10\mathrm{Ri}(1+8\mathrm{Ri})]$ for $\mathrm{Ri}\ge0$.  The reference's
+regime switches that have a sharpness field are sigmoid blends that reduce
+to the reference at their hard limit.
 
 \subsection{TKE-Based Closure}
 
-Prognostic turbulent kinetic energy:
-\begin{equation}
-  \frac{\pp\mathrm{TKE}}{\pp t} = P - \varepsilon + D + B,
-\end{equation}
-where $P$ is shear production, $\varepsilon=c_\varepsilon\,\mathrm{TKE}^{3/2}/l$
-is dissipation, $D$ is diffusion, and $B$ is buoyancy production/destruction.
-Closure: $K_m = c_m\sqrt{\mathrm{TKE}}\cdot l$, $K_h = K_m/\mathrm{Pr}_t$.
+\texttt{turbulence="tke"} runs a port of the WRF v4.8.0 Mellor--Yamada--Janjic
+PBL (\texttt{module\_bl\_myjpbl.F}, Mellor--Yamada level 2.5 as extended by
+Janjic), matched to the running WRF code by an oracle test.  It carries
+prognostic TKE ($q^2/2$) with shear and buoyancy production and dissipation
+treated implicitly in time, a Blackadar-type master length scale from the TKE
+integral, level-2.5 stability functions $S_m$, $S_h$ for the exchange
+coefficients, and implicit vertical diffusion of TKE, potential temperature,
+moisture and wind.  The lower boundary condition is built from the lane's own
+surface-layer fluxes instead of WRF's MYJ surface layer, and only water vapour
+is mixed.  Clamps and regime switches are smooth with configurable widths
+(width 0 is WRF's hard switch).
 
 \subsection{Implicit Vertical Diffusion}
 
@@ -2221,10 +2499,14 @@ The backward-Euler tridiagonal system
 $-a_k\,\varphi_{k-1}+b_k\,\varphi_k-c_k\,\varphi_{k+1}=d_k$ is solved
 with the Thomas algorithm:
 \begin{align}
-  a_k &= \frac{\Delta t\,K_{k-1/2}}{\rho_k\,\Delta z_k\,\Delta z_{k-1/2}},
-  \quad c_k = \frac{\Delta t\,K_{k+1/2}}{\rho_k\,\Delta z_k\,\Delta z_{k+1/2}},
-  \quad b_k = 1+a_k+c_k.
+  a_k &= \frac{\Delta t\,\rho_{k-1/2}K_{k-1/2}}{\rho_k\,\Delta z_k\,\Delta z_{k-1/2}},
+  \quad c_k = \frac{\Delta t\,\rho_{k+1/2}K_{k+1/2}}{\rho_k\,\Delta z_k\,\Delta z_{k+1/2}},
+  \quad b_k = 1+a_k+c_k,
 \end{align}
+with $\rho_{k\pm1/2}$ the mean of the adjacent full-level densities and the
+surface flux $F_s$ (positive upward) entering the lowest level as
+$d_k=\varphi_k+\Delta t\,F_s/(\rho_k\Delta z_k)$.  The Holtslag--Boville
+scheme uses CAM's pressure-coordinate solver instead.
 
 
 % ---------------------------------------------------------------------------
@@ -2256,18 +2538,21 @@ making the transfer coefficients functions of stability rather than constants.
 \paragraph{Obukhov length.}
 The Obukhov length $L$ is the height at which buoyant and shear production of
 turbulence are comparable; it is built from the friction velocity $u_*$ and
-the turbulent scales $\theta_*,q_*$ of temperature and humidity:
+the turbulent scales $\theta_*,q_*$ of temperature and humidity.  The solver
+carries its reciprocal, which stays finite through neutral conditions:
 \begin{equation}
-  L = -\frac{u_*^3\,T_v}
-  {\kappa_{\mathrm{vK}}\,g\,(\theta_*+0.61\,T_a\,q_*)}.
+  \frac{1}{L} = -\frac{\kappa_{\mathrm{vK}}\,g\,\theta_{v*}}{u_*^2\,T_v},
+  \qquad
+  \theta_{v*} = \theta_*+(\epsilon^{-1}-1)\,T_a\,q_*,
 \end{equation}
+with $\epsilon=R_d/R_v$ ($\epsilon^{-1}-1\approx0.608$) and
+$\kappa_{\mathrm{vK}}=0.4$.
 
 \paragraph{Businger--Dyer stability functions.}
 The integrated stability corrections $\psi_m,\psi_h$ modify the neutral
 logarithmic profile: convex unstable forms ($\zeta<0$) enhance mixing while
 the linear stable branch ($\zeta\ge0$) of \citet{Businger1971} suppresses it.
-For strongly stable conditions the \citet{Beljaars1995} formulation prevents
-the fluxes from collapsing to zero:
+The default forms are:
 \begin{equation}
   \psi_m(\zeta) = \begin{cases}
     2\ln\!\bigl(\frac{1+x}{2}\bigr)+\ln\!\bigl(\frac{1+x^2}{2}\bigr)
@@ -2281,6 +2566,13 @@ the fluxes from collapsing to zero:
     -5\zeta, & \zeta\ge 0.
   \end{cases}
 \end{equation}
+
+The stable branch is selectable: besides the linear form above
+(\texttt{dyer1974}, the default) the solver offers the
+\citet{Beljaars1991}, SHEBA \citep{Grachev2007} and \citet{Gryanik2020}
+functions and the stable forms of the GFS, WRF revised-MM5 and MYNN surface
+layers; the unstable branch has its own selector.  $|\zeta|$ is capped at
+10 by a $C^2$ ramp over $[8,12]$ (a hard clip at zero ramp width).
 
 \paragraph{Transfer coefficients.}
 The coefficients then follow from the stability-corrected logarithmic
@@ -2299,25 +2591,43 @@ fully differentiable.
 
 Over ocean the momentum roughness is sea-state dependent, combining a
 wind-driven Charnock term with a viscous smooth-flow limit, following the
-COARE 3.0 algorithm \citep{Fairall2003}:
+COARE 3.0 algorithm \citep{Fairall2003} as implemented in AeroBulk 1.0.0
+(\texttt{TURB\_COARE3P0}), of which the \texttt{coare3} scheme is a port:
 \begin{equation}
-  z_0 = \alpha_c\,\frac{u_*^2}{g}+0.11\,\frac{\nu}{u_*},
+  z_0 = \alpha_c(U_{10N})\,\frac{u_*^2}{g}+0.11\,\frac{\nu}{u_*},
   \qquad
-  z_{0t} = \min\!\bigl(1.15\times10^{-4},\;
+  z_{0t} = \min\!\bigl(1.1\times10^{-4},\;
   5.5\times10^{-5}\,\mathrm{Re}_*^{-0.6}\bigr),
+  \qquad \mathrm{Re}_*=\frac{z_0u_*}{\nu}.
 \end{equation}
-where $\alpha_c=0.011$ is the Charnock parameter.
+The Charnock parameter is $\alpha_c=0.011$ below $U_{10N}=10$~m\,s$^{-1}$
+and rises linearly to $0.018$ at $18$~m\,s$^{-1}$.  By default the two
+corners of this ramp are rounded over $0.5$~m\,s$^{-1}$ and the onset of
+convective gustiness is ramped smoothly; setting the widths
+(\texttt{coare\_charnock\_ramp\_width}, \texttt{coare\_gust\_onset\_width})
+to zero recovers AeroBulk's hard switches.
 
 \subsection{Large \& Yeager (2004) Roughness}
 
 An alternative parameterises the neutral $10$-m drag coefficient $C_{DN}$
-directly as a function of the neutral wind speed $U_{10N}$, following the CORE
-bulk formulae of \citet{LargeYeager2004}:
+directly as a function of the neutral wind speed $U_{10N}$
+[m\,s$^{-1}$], following the CORE bulk formulae.  Two variants exist.
+\texttt{large\_yeager\_cesm} ports the CESM coupler's
+\texttt{shr\_flux\_atmOcn} and uses the \citet{LargeYeager2004} fit
 \begin{equation}
   C_{DN}\times10^3 = \frac{2.7}{U_{10N}}+0.142+0.0764\,U_{10N}.
 \end{equation}
-The three terms capture the low-wind viscous regime, a roughly constant
-mid-wind plateau, and the linear growth of drag in high winds.
+\texttt{large\_yeager} ports AeroBulk 1.0.0 \texttt{TURB\_NCAR}, the OMIP-2
+protocol formula, with the \citet{LargeYeager2009} high-wind correction
+\begin{equation}
+  C_{DN}\times10^3 = \frac{2.7}{U_{10N}}+0.142+\frac{U_{10N}}{13.09}
+  -3.14807\times10^{-10}\,U_{10N}^6,
+\end{equation}
+held at the plateau $C_{DN}=2.34\times10^{-3}$ above $33$~m\,s$^{-1}$.  By
+default the switch into the plateau is blended over $0.5$~m\,s$^{-1}$ and the
+neutral Stanton-number switches are smooth; zero widths recover AeroBulk.
+The three terms of the fit capture the low-wind viscous regime, a roughly
+constant mid-wind plateau, and the linear growth of drag in high winds.
 
 
 % ---------------------------------------------------------------------------
@@ -2330,23 +2640,37 @@ Stably-stratified flow over topography launches vertically-propagating gravity
 waves that carry momentum upward and deposit it where they break, decelerating
 the resolved flow. The launch stress follows the orographic drag closure of
 \citet{McFarlane1987} and the saturation/wave-breaking criterion of
-\citet{Lindzen1981}.
+\citet{Lindzen1981}.  The \texttt{lindzen} scheme is a port of the
+orographic-only branch of the E3SM v3.0.1 gravity-wave driver (a single
+stationary wave, $c=0$); \texttt{mcfarlane} ports the CAM6 orographic branch
+(Section~\ref{sec:gwd-schemes}).
 
 \paragraph{Surface stress.}
-The launched stress $\tau_0$ scales with density, the Brunt--V\"ais\"al\"a
-frequency $N$, the horizontal wavenumber $k$, the squared obstacle height
-$h_{\mathrm{topo}}^2$, and the low-level wind $U$:
+The source-layer averages of density $\rho$, Brunt--V\"ais\"al\"a frequency
+$N$ and wind $U$ are taken over the layers the mountain penetrates, with
+displacement $h_d=2\sigma_h$ ($\sigma_h$ the sub-grid orographic standard
+deviation) and horizontal wavenumber $k$:
 \begin{equation}
-  \tau_0 = \rho\,N\,k\,h_{\mathrm{topo}}^2\,U,
-  \qquad N = \sqrt{\frac{g}{\theta}\frac{\dd\theta}{\dd z}}.
+  \tau_0 = \tfrac12\,k\,\min\!\Bigl(h_d^2,\;
+  F_c^2\,\frac{U^2}{N^2}\Bigr)\,\rho\,N\,U,
+  \qquad N^2 = \frac{g^2}{T}\Bigl(\frac{1}{\cpd}-\rho\,\frac{\dd T}{\dd p}\Bigr),
 \end{equation}
+with $N^2$ floored at $10^{-8}$~s$^{-2}$, launched only where
+$U>2$~m\,s$^{-1}$ and $h_d>10$~m; $F_c^2$ is the critical Froude number
+squared.
 
 \paragraph{Saturation criterion.}
 As the wave amplitude grows with height it eventually overturns the local
-stratification. Waves break when the Froude number
-$\mathrm{Fr}=U/(N\,h_{\mathrm{topo}})$ drops below a critical value.  Stress is
-capped at the saturation value $\tau_{\mathrm{sat}}=\rho\,|U|^3\,k/N$, so that
-the excess momentum flux is deposited locally.
+stratification.  Above the source the stress at each interface is the smaller
+of the WKB-damped stress from below and the Lindzen saturation stress
+\begin{equation}
+  \tau_{\mathrm{sat}} = \frac{k\,F_c^2\,\rho\,|U|^3}{2N},
+\end{equation}
+which is set to zero where the projected wind changes sign across a layer
+(critical level), so the residual stress is deposited there.  The default form
+replaces $\min$ by the $p$-norm $(\tau_{\mathrm{dmp}}^{-p}+\tau_{\mathrm{sat}}^{-p})^{-1/p}$
+($p=20$) and smooths the launch-wind gate and the tendency limiters; the hard
+switches of E3SM are recovered at the limit of the corresponding fields.
 
 \paragraph{Momentum deposition.}
 The drag on the resolved flow is the vertical divergence of the wave stress:
@@ -2358,10 +2682,14 @@ where $\tau$ decreases with height, momentum is delivered to the mean flow:
 
 \paragraph{Frictional heating.}
 Energy conservation requires that the kinetic energy lost to wave drag reappear
-as heat, recovered from the dot product of wind and momentum tendency:
+as heat.  The scheme uses E3SM's discrete closure over a step $\Delta t$, which
+returns exactly the resolved kinetic energy removed in that step:
 \begin{equation}
   \frac{\dd T}{\dd t}\bigg|_{\mathrm{GWD}} =
-  -\frac{1}{\cpd}\Bigl(u\,\frac{\dd u}{\dd t}+v\,\frac{\dd v}{\dd t}\Bigr).
+  -\frac{1}{\cpd}\Bigl[\dot u\Bigl(u+\tfrac12\Delta t\,\dot u\Bigr)
+  +\dot v\Bigl(v+\tfrac12\Delta t\,\dot v\Bigr)\Bigr],
+  \qquad \dot u=\frac{\dd u}{\dd t}\bigg|_{\mathrm{GWD}},\;
+  \dot v=\frac{\dd v}{\dd t}\bigg|_{\mathrm{GWD}}.
 \end{equation}
 
 
@@ -2411,19 +2739,38 @@ below $\sigma_b$:
 \section{Additional Turbulence Schemes}
 
 \subsection{Smagorinsky}
-Constant eddy diffusivity: $K_m = K_h = \mathrm{const}$.
+Deformation-based eddy viscosity \citep{Smagorinsky1963}.  The default form
+ports WRF v4.8.0 \texttt{km\_opt=3} for a horizontally homogeneous column,
+\begin{equation}
+  K_m=\min\!\Bigl(\max\bigl(c_s^2\Delta z^2\sqrt{\max(0,D^2-N^2/\mathrm{Pr})},
+  \;10^{-6}\Delta z^2\bigr),\;\frac{\mu\,\Delta z^2}{\Delta t}\Bigr),
+  \qquad K_h=\min\!\Bigl(\frac{K_m}{\mathrm{Pr}},\;\frac{\mu\,\Delta z^2}{\Delta t}\Bigr),
+\end{equation}
+with $c_s=0.25$, $\mathrm{Pr}=1/3$, $\mu=0.1$, $D^2$ the vertical shear
+deformation and $N^2$ WRF's moist/dry buoyancy frequency; the vertical
+diffusion is solved implicitly.  The earlier Smagorinsky--Lilly closure,
+$K_m=(C_s l)^2|S|\sqrt{\max(0,1-\mathrm{Ri}/\mathrm{Pr}_t)}$, remains
+selectable.
 
 \subsection{YSU (Yonsei University)}
-Nonlocal K-profile boundary-layer scheme with explicit entrainment at the PBL top, following \citet{HoltslagBoville1993} with enhanced counter-gradient terms.
+A port of the WRF v4.8.0 YSU boundary-layer scheme \citep{Hong2006} on its
+clear-sky path, fed by a port of the WRF revised MM5 surface layer, whose
+state it carries between steps.  Both are oracle-tested against the WRF
+Fortran and run with WRF's hard switches (an approved exception to the
+smooth-default rule).
 
 \subsection{CLUBB-lite}
-A reduced higher-order closure in the spirit of CLUBB \citep{Golaz2002},
-carrying five prognostic second moments:
-$\overline{w'^2}$, $\overline{\theta_l'^2}$, $\overline{r_t'^2}$,
-$\overline{w'\theta_l'}$, $\overline{w'r_t'}$.
-Cloud fraction and condensate are diagnosed by integrating an assumed
-bivariate Gaussian PDF of $\theta_l$ and $r_t$, unifying boundary-layer
-turbulence and shallow-cloud closure in a single framework.
+A simplified higher-order closure in the spirit of CLUBB \citep{Golaz2002},
+kept only as a stand-in for the LES-correction experiments; the AIMIP, SCM
+and tuning drivers refuse it.  It carries one prognostic moment,
+$\overline{w'^2}$, integrated as a TKE-like quantity,
+\begin{equation}
+  \frac{\partial\overline{w'^2}}{\partial t}=K_mS^2-K_hN^2
+  -C_\epsilon\frac{(\overline{w'^2})^{3/2}}{l}
+  +\mathcal{D}\bigl(\overline{w'^2}\bigr),
+\end{equation}
+with semi-implicit dissipation; cloud fraction is left to the downstream
+cloud scheme.
 
 \subsection{CLUBB}
 \label{sec:clubb}
@@ -2447,57 +2794,104 @@ With the liquid partition enabled (production), CLUBB exchanges cloud liquid
 with the host as CAM's interface does: total water $r_t=q_v+q_c$ enters, and
 the PDF liquid $\bar r_c$ is returned as cloud water with $q_v=r_t-\bar r_c$,
 so the microphysics and radiation see the condensate whose cloud fraction
-CLUBB diagnosed.  The mixing is tapered to zero above a configurable pressure
-(150~hPa in production).
+CLUBB diagnosed.  The mixing is tapered to zero above a configurable pressure, smoothly in
+log-pressure (CAM slices the column at a level instead); production uses
+CAM6's value, 1~hPa.
 
 \subsection{EDMF Turbulence}
-Eddy-diffusivity mass-flux unified boundary-layer framework combining
-diffusive transport (for weakly convective conditions) with explicit
-updraft mass flux (for strongly convective conditions) in a single scheme.
+Eddy-diffusivity mass-flux boundary-layer closure in the spirit of
+\citet{Siebesma2007}: the turbulent flux is split into a down-gradient part,
+with diffusivity from a prognostic TKE, and a nonlocal part carried by a
+steady, diagnostic, entraining single plume,
+$\overline{w'\phi'}=-K\,\partial_z\bar\phi+M_{\mathrm{kin}}(\phi_u-\bar\phi)$,
+with the mass flux capped.  The plume equations are simplified relative to
+\citet{Siebesma2007}.
 
 \section{Additional Convection Schemes}
 \label{sec:conv-additional}
 
 \subsection{Tiedtke, Kain--Fritsch and Emanuel}
-The \citet{Tiedtke1989} bulk mass-flux scheme blends deep, mid-level and
-shallow cloud types smoothly on cloud depth and carries its per-level updraught
-mass-flux profile between steps.  The Kain--Fritsch scheme fires on a smoothed
+The \citet{Tiedtke1989} scheme is a port of WRF v4.8.0
+\texttt{module\_cu\_tiedtke} (Tiedtke 1989 with the Nordeng CAPE closure,
+organised entrainment and detrainment, and cumulus friction), matched to the
+WRF Fortran to $10^{-10}$ relative error in fp64; its internal switches are
+kept hard as in WRF (an approved exception to the smooth-default rule) and
+the land mask enters as a smooth weight of land fraction.
+
+The Kain--Fritsch scheme has two variants.  The default (\texttt{smooth}) is a
+differentiable surrogate \citep{Kain2004}: it fires on a smoothed
 boundary-layer parcel trigger at the lifting condensation level and blends
-deep and shallow branches.  The Emanuel scheme mixes the parcel with
-environmental air over a spectrum of mixing fractions and sorts the mixtures
-by buoyancy, giving a per-level spread of detrainment heights, with an
-optional unsaturated downdraught.  In all three the thresholds are sigmoid
-gates so that gradients flow through the triggers.
+deep and shallow branches with sigmoids.  It is not a smoothed form of the
+reference, and its gap to WRF is recorded in the code (no rain on the WRF
+fixture columns).  The opt-in \texttt{wrf\_kfeta} variant ports WRF v4.8.0
+KF-Eta and reproduces the compiled Fortran to round-off at the hard limit; a
+subset of its state-dependent switches has smooth widths, the rest are still
+hard.
+
+The Emanuel scheme ports CONVECT version 4.3c \citep{Emanuel1991}: the parcel
+source is the level of maximum moist static energy, the cloud-base mass flux
+relaxes toward sub-cloud quasi-equilibrium, mixtures of cloud and
+environmental air over a spectrum of mixing fractions are sorted by buoyancy,
+and the precipitating unsaturated downdraught is on by default.  Convective
+momentum transport is optional (off by default).
 
 \subsection{Kuo}
-The \citet{Kuo1974} column moisture-excess scheme activates when column-integrated moisture
-convergence exceeds a threshold.  Excess moisture is partitioned between
-heating (fraction $\alpha_{\mathrm{heat}}$) and moistening
-($1-\alpha_{\mathrm{heat}}$).
+The canonical \citet{Kuo1965} scheme, ported from Mahfouf's reference
+implementation, with the \citet{Anthes1977} partition as an option.  The
+large-scale moisture convergence
+$c=\sum\max(0,\partial_tq|_{\mathrm{dyn}})\,\Delta p/g$
+[kg\,m$^{-2}$\,s$^{-1}$], summed over levels that are buoyant and have upward
+motion at the lifting condensation level, is redistributed toward the
+entraining moist-adiabatic cloud profile $(T_c,q_c)$:
+\begin{equation}
+  \frac{\partial T}{\partial t}=\frac{c}{Z}(T_c-T),\qquad
+  \frac{\partial q}{\partial t}=-\partial_tq|_{\mathrm{dyn}}+\frac{c}{Z}(q_c-q),
+  \qquad Z=\sum\Bigl(q_c-q+\frac{\cpd}{L_v}(T_c-T)\Bigr)\frac{\Delta p}{g},
+\end{equation}
+applied where the local convergence is positive.  The gates are sigmoids at
+the default; the hard limit reproduces the reference.
 
 \subsection{Deep Convective Adjustment (DCA)}
-Bottom-to-top column adjustment toward a moist-adiabatic reference profile,
-with smooth sigmoid activation for JAX differentiability.
+Two variants.  The default ports the \citet{Manabe1965} moist convective
+adjustment of GFDL \texttt{atmos\_phys} (\texttt{moist\_conv}): blocks of
+adjacent supersaturated layers whose lapse rate exceeds the moist adiabat are
+set to the moist adiabat, conserving moist enthalpy, and unsaturated layers are
+never adjusted; a smooth CAPE gate scales the result.  The
+\texttt{ahmed\_neelin} variant applies the lower-tropospheric-buoyancy
+precipitation closure of \citet{AhmedNeelin2020}.
 
 \section{Gravity Wave Drag Schemes}
 \label{sec:gwd-schemes}
 
-Seven GWD parameterisations are available, and several may be combined into
-one composite source (for example \texttt{hines+mcfarlane}, orographic plus
-non-orographic):
+Eight GWD parameterisations are available, and the stateless ones
+(\texttt{rayleigh}, \texttt{lindzen}, \texttt{mcfarlane}, \texttt{hines},
+\texttt{e3sm\_cam}) may be combined into one composite source (for example
+\texttt{hines+mcfarlane}, orographic plus non-orographic):
 \begin{enumerate}[nosep]
   \item \textbf{Rayleigh friction}: Linear damping above a threshold height.
   \item \textbf{Lindzen (1981)}: Orographic GWD with saturation and critical-level absorption \citep{Lindzen1981}.
-  \item \textbf{McFarlane (1987)}: Enhanced orographic scheme with improved wave saturation \citep{McFarlane1987}.
+  \item \textbf{McFarlane (1987)}: a port of the CAM6 orographic branch
+    \citep{McFarlane1987}: launch stress scaled by
+    $\epsilon_{\mathrm{oro}}\,f_{\mathrm{land}}$ with
+    $\epsilon_{\mathrm{oro}}=0.125$ (CAM6 L32 value), Lindzen saturation
+    and WKB damping above the source, tendency limiters, and the
+    gravity-wave eddy diffusion of dry static energy and tracers.
   \item \textbf{Hines-inspired}: a bulk non-orographic GWD closure motivated by \citet{Hines1997}.  A single rms wave amplitude grows as $\rho^{-1/2}$ upward and saturates against the scale $N/m_*$, and the stress decrement is deposited as drag; the Doppler-spread spectrum of the full Hines scheme is not represented.  Waves are launched at 700\,hPa by default (legal range 300--900\,hPa), above the boundary layer: no drag is deposited at or below the launch level, and a column whose launch level would be its lowest model level (for example, terrain whose surface pressure is below the launch pressure) has no source.  There is no surface launch, because there the weak stratification of the mixed layer makes the wave break immediately and deposit most of its momentum near the ground.
   \item \textbf{E3SM/CAM spectral GWD}: a term-by-term port of the
     spectral solver of E3SM version 3.0.1 --- a bottom-up stress
     profile with Lindzen saturation and WKB damping, then a top-down
     stress-divergence tendency with stability limiters --- driven by
     selectable orographic (McFarlane), frontal (frontogenesis-triggered
-    Gaussian spectrum) and convective (Beres) sources.
+    Gaussian spectrum) and convective (Beres) sources.  The Beres lookup
+    table is not bundled: without a supplied table the convective source runs
+    on a labelled analytic stand-in that launches negligible stress.
   \item \textbf{Prognostic Spectral}: Multi-azimuthal ($N_{\mathrm{az}}$), multi-wavenumber ($N_k$) spectrum with prognostic wave momentum flux and vertical propagation via \texttt{jax.lax.scan}, following the spectral non-orographic approach of \citet{AlexanderDunkerton1999}.
   \item \textbf{ML Emulator}: Equinox MLP surrogate mapping column state to GWD tendencies.
+  \item \textbf{IFS WMS}: a port of the OpenIFS 49r1 non-orographic
+    Warner--McIntyre--Scinocca scheme \citep{Scinocca2003}: a hydrostatic
+    spectrum on 4 azimuths and 32 phase speeds launched at 450~hPa, with
+    critical-level filtering, Warner--McIntyre saturation and a deposition
+    limiter; its switches are smooth by default.
 \end{enumerate}
 
 \section{Neural and Learned Physics}
@@ -2512,8 +2906,11 @@ Fourier neural operators \citep{Li2021} and their spherical variant
 \subsection{NeuralPhysics}
 An Equinox MLP column model that maps the column state (temperature, moisture, wind, surface fluxes) to physics tendencies.  Hybrid mode blends learned corrections with conventional parameterisation output via a configurable blending coefficient.
 
-\subsection{LearnedColumn}
-Per-column physics replacement following \citet{Rasp2018}, mapping the full column state vector to temperature and moisture tendencies via a neural network, trainable end-to-end with the dynamical core.
+\subsection{Spectral column adapter}
+The same NeuralPhysics network, wrapped for the spectral primitive-equation
+core as a per-column physics replacement following \citet{Rasp2018}: it maps
+the column state to temperature and moisture tendencies and is trainable
+end-to-end with the dynamical core.
 
 
 % #############################################################################
@@ -3808,45 +4205,68 @@ analyses and is the default cycling mode.
 
 Because surface pressure measures the column-integrated mass, any residual
 imbalance left by the transport and physics updates appears as a drift in the
-global mean $p_s$.  Dry-air mass is restored by a uniform adjustment to $p_s$:
+global mean $p_s$.  On the MPAS, lat-lon C-grid and spectral hydrostatic
+lanes the fixer conserves the \emph{dry} air mass, measured by the dry surface
+pressure
 \begin{equation}
-  \Delta\bar p = \frac{\sum_i A_i\,p_{s,i}^{\mathrm{new}} - M_{\mathrm{target}}}
+  p_{s,i}^{\mathrm{dry}} = p_{\mathrm{top}} + \sum_k \Delta p_{k,i}\,(1-Q_{k,i}),
+\end{equation}
+where $Q$ is the sum of the water species' mixing ratios; water enters and
+leaves the column only through the physics (precipitation, surface
+evaporation).  Dry mass is restored by a uniform adjustment to $p_s$:
+\begin{equation}
+  \Delta\bar p = \frac{\sum_i A_i\,p_{s,i}^{\mathrm{dry,new}} - M_{\mathrm{target}}}
   {\sum_i A_i},
   \qquad
-  p_{s,i}^{\mathrm{corr}} = p_{s,i}^{\mathrm{new}} - \Delta\bar p.
+  p_{s,i}^{\mathrm{corr}} = p_{s,i}^{\mathrm{new}} - \Delta\bar p,
 \end{equation}
-Here $A_i$ is the cell area, $p_{s,i}^{\mathrm{new}}$ the uncorrected surface
-pressure, and $M_{\mathrm{target}}$ the area-integrated mass to be conserved;
-$\Delta\bar p$ is the area-weighted mean error subtracted uniformly from every
-column.  A spatially constant offset removes the global drift without altering
-horizontal pressure gradients, so the geostrophic balance and wind field are
-left untouched.
+and every tracer is rescaled to the new layer masses,
+$q_k'=q_k\,\Delta p_k/\Delta p_k'$, so that each tracer's column mass is
+unchanged and the added or removed mass is dry air.
+Here $A_i$ is the cell area and $M_{\mathrm{target}}$ the area-integrated dry
+mass to be conserved; $\Delta\bar p$ is the area-weighted mean error
+subtracted uniformly from every column.  A spatially constant offset removes
+the global drift without altering horizontal pressure gradients.
+A fixer on the total $p_s$ would instead return each step's precipitated
+water to the atmosphere as dry air.
 
 \paragraph{Initial-mass anchoring.}
-For long integrations, $M_{\mathrm{target}}=M_0=\sum_i A_i\,p_{s,i}^{\mathrm{init}}$
-prevents cumulative $O(\varepsilon)$ drift.  All accumulations use float64.
+When the driver's mass and conservation fixers are on (the default),
+$M_{\mathrm{target}}=M_0=\sum_i A_i\,p_{s,i}^{\mathrm{dry,init}}$ is the
+initial dry mass, which prevents a cumulative $O(\varepsilon)$ drift.  The
+global sums use a float64 accumulator where the backend supports float64 and
+x64 mode is enabled, and float32 otherwise.
 
-\paragraph{Moisture conservation.}
-Column moisture is rescaled:
-$q^{\mathrm{corr}}=q^{\mathrm{new}}\cdot Q_{\mathrm{old}}/Q_{\mathrm{new}}$,
-where $Q_{\mathrm{old}}$ and $Q_{\mathrm{new}}$ are the global water masses
-before and after the update.  Multiplicative rescaling preserves the sign and
-relative vertical structure of $q$, so positivity is maintained while the total
-water is exactly restored.
+\paragraph{Global moisture rescaling (optional).}
+An optional fixer, off by default, rescales the specific humidity by one
+global factor,
+$q_v^{\mathrm{corr}}=q_v^{\mathrm{new}}\cdot Q_{\mathrm{target}}/Q_{\mathrm{new}}$,
+where $Q$ is the global vapour mass.  Multiplicative rescaling preserves the
+sign and relative structure of $q_v$.  It rescales vapour only, not
+condensate or precipitation, so with a precipitating microphysics scheme it
+is a spurious vapour source; the configuration check warns when the two are
+combined.
 
 \paragraph{Column-conserving tracer positivity.}
 Transport undershoots leave small negative tracer values that must be
-removed.  Clipping them to zero creates mass: on a state from a century AMIP
-integration, one step of the plain clip invented water at a rate equivalent to
-about 30~kg\,m$^{-2}$ per year.  Instead, the
+removed.  Clipping them to zero creates mass.  Instead, the
 deficit clipped in a column is borrowed back from that column's positive values
 weighted by their true layer mass, so the column integral is unchanged; a
 column whose total is itself negative passes the residual to a global
 redistribution.  Each water species and each hydrometeor number concentration
-is borrowed only from itself.  This borrow is the default on every
-atmospheric grid; because it preserves every column integral it adds no column
-water, although it moves water (and hence latent energy) between layers of the
-column.
+is borrowed only from itself.  This borrow is the default on the MPAS,
+lat-lon C-grid, spectral and FV3 duo column lanes; because it preserves every
+column integral it adds no column water, although it moves water (and hence
+latent energy) between layers of the column.  On the MPAS and lat-lon C-grid
+lanes, before the borrow, a column whose condensate total is negative pays
+the deficit from the same column's vapour, releasing the corresponding
+latent heat ($L_v$ for liquid, $L_v+L_f$ for ice species) where the vapour
+is removed; total water and column frozen moist static energy are
+conserved.  Where the column vapour cannot pay the whole deficit, and the
+global redistribution then has less positive mass than the debt, the floor
+still creates water; the spectral and FV3 duo column lanes, whose
+temperature is not available to the stage, run the borrow without the
+vapour payment.
 
 \paragraph{Energy-consistent moisture floor.}
 Where a hard floor $q\ge0$ is used instead of the borrow (for example on the
@@ -3858,9 +4278,13 @@ production configuration enables it.
 \paragraph{Conservative vertical transport.}
 The transport operators themselves are built to conserve where the fixers
 cannot: the spectral core pairs its vertical transport of momentum and
-temperature with continuity (Section~\ref{sec:spe}), and the MPAS hybrid lane
-transports tracers vertically in a form whose column integral telescopes to
-the boundary fluxes (Section~\ref{sec:pe}).
+temperature with continuity (Section~\ref{sec:spe}), and the MPAS and lat-lon
+C-grid hybrid lanes transport tracers vertically in flux form
+(Simmons--Burridge or limited van Leer) whose column integral telescopes to
+the boundary fluxes (Section~\ref{sec:pe}).  The lat-lon C-grid core also
+advances tracers through its Runge--Kutta stages as layer mass
+$\Delta p\,q$ rather than mixing ratio, so the stage combination conserves
+$\sum q\,\Delta p$.
 
 \section{Ocean Conservation}
 
@@ -4198,9 +4622,13 @@ Precision & float64 \\
 Timesteps & dynamics 112.5~s; physics 1800~s; radiation 3600~s;
   three macro/microphysics sub-cycles per physics step
   (Section~\ref{sec:physics-cadence}) \\
-Vertical transport & Simmons--Burridge flux form for momentum and
-  temperature; conservative van Leer for tracers \\
-Radiation & RRTMGP correlated-$k$ with McICA cloud overlap, no in-cloud
+Vertical transport & \citet{ArakawaSuarez1983} energy-conserving vertical
+  discretisation (mass-weighted $\theta$ transport, centred vertical
+  transports); limited conservative van Leer for tracers; vertical del$^4$
+  filter on $\ln q_v$ \\
+Radiation & RRTMGP correlated-$k$ with the full reference gas-optics
+  tables (256 LW / 224 SW $g$-points), an extra absorbing layer above the
+  model top as in CAM's RRTMG, McICA cloud overlap, no in-cloud
   inhomogeneity reduction (Section~\ref{sec:cloud-overlap}) \\
 Deep convection & CAM6 Zhang--McFarlane (Section~\ref{sec:zm-cam6}) \\
 Turbulence & prognostic CLUBB with liquid partition
@@ -4210,7 +4638,8 @@ Clouds & CAM6 cloud fraction: CLUBB liquid, ice stratus, deep-convective
 Microphysics & Morrison two-moment (MG flavour) with graupel, KK2000 warm
   rain evaluated in cloud, CFL sub-stepped sedimentation, homogeneous ice
   nucleation, aerosol-derived droplet number \\
-Gravity-wave drag & orographic only (McFarlane), as in CAM6 f09 L32 \\
+Gravity-wave drag & orographic only: CAM6 McFarlane port with efficiency
+  0.125 times land fraction, as in CAM6 f09 L32 \\
 Air--sea fluxes & CESM Large--Yeager bulk formula \\
 Land & multilayer Richards land (10 layers, 3~m) with the two-leaf canopy,
   calibrated parameters, soil freezing/thawing with ice impedance, 1800~s
@@ -4220,13 +4649,15 @@ Sea ice & prescribed concentration with prognostic Semtner skin
 Forcing & CMIP6 AMIP SST/SIC, spectral solar, external ozone, greenhouse
   gases and aerosol (Section~\ref{sec:amip-cmip6-deck}) \\
 Conservation & column-conserving tracer borrow, energy-consistent moisture
-  floor (Chapter~\ref{ch:conservation}) \\
+  floor, negative column condensate paid from the column's vapour, global
+  energy fixer returning the dynamics' energy loss as uniform heating
+  (Chapter~\ref{ch:conservation}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
 The configuration departs from
 CAM6 where a component has not been ported (for example, the Morrison scheme
-in place of MG2 and McFarlane in place of CAM's orographic source); these
+in place of MG2); these
 departures are recorded in the configuration file next to the settings they
 affect.
 
@@ -4917,6 +5348,200 @@ Deep learning to represent subgrid processes in climate models.
 Xu, K.-M.\ and D.A.~Randall, 1996:
 A semiempirical cloudiness parameterization for use in climate models.
 \textit{J.\ Atmos.\ Sci.}, \textbf{53}, 3084--3102.
+
+\bibitem[Arakawa and Suarez(1983)]{ArakawaSuarez1983}
+Arakawa, A.\ and M.J.~Suarez, 1983:
+Vertical differencing of the primitive equations in sigma coordinates.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{111}, 34--45.
+
+\bibitem[Arakawa and Lamb(1977)]{ArakawaLamb1977}
+Arakawa, A.\ and V.R.~Lamb, 1977:
+Computational design of the basic dynamical processes of the UCLA general
+circulation model.
+\textit{Methods in Computational Physics}, \textbf{17}, 173--265.
+
+
+\bibitem[Sadourny(1975)]{Sadourny1975}
+Sadourny, R., 1975:
+The dynamics of finite-difference models of the shallow-water equations.
+\textit{J.\ Atmos.\ Sci.}, \textbf{32}, 680--689.
+
+\bibitem[Borges et al.(2008)]{Borges2008}
+Borges, R., M. Carmona, B. Costa, and W.~S. Don, 2008:
+An improved weighted essentially non-oscillatory scheme for hyperbolic
+conservation laws.
+\textit{J.\ Comput.\ Phys.}, \textbf{227}, 3191--3211.
+
+
+\bibitem[Germano et al.(1991)]{Germano1991}
+Germano, M., U. Piomelli, P. Moin, and W.~H. Cabot, 1991:
+A dynamic subgrid-scale eddy viscosity model.
+\textit{Phys.\ Fluids A}, \textbf{3}, 1760--1765.
+
+
+\bibitem[Lilly(1992)]{Lilly1992}
+Lilly, D.~K., 1992:
+A proposed modification of the Germano subgrid-scale closure method.
+\textit{Phys.\ Fluids A}, \textbf{4}, 633--635.
+
+
+\bibitem[Lin(1997)]{Lin1997}
+Lin, S.-J., 1997:
+A finite-volume integration method for computing pressure gradient force in
+general vertical coordinates.
+\textit{Quart.\ J.\ Roy.\ Meteor.\ Soc.}, \textbf{123}, 1749--1762.
+
+
+\bibitem[Rozema et al.(2015)]{Rozema2015}
+Rozema, W., H.~J. Bae, P. Moin, and R. Verstappen, 2015:
+Minimum-dissipation models for large-eddy simulation.
+\textit{Phys.\ Fluids}, \textbf{27}, 085107.
+
+
+\bibitem[Skamarock and Gassmann(2011)]{SkamarockGassmann2011}
+Skamarock, W.~C., and A. Gassmann, 2011:
+Conservative transport schemes for spherical geodesic grids: high-order flux
+operators for ODE-based time integration.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{139}, 2962--2975.
+
+
+\bibitem[Vreman(2004)]{Vreman2004}
+Vreman, A.~W., 2004:
+An eddy-viscosity subgrid-scale model for turbulent shear flow: algebraic
+theory and applications.
+\textit{Phys.\ Fluids}, \textbf{16}, 3670--3681.
+
+
+\bibitem[Wang et al.(2009)]{WangSkamarockFeingold2009}
+Wang, H., W.~C. Skamarock, and G. Feingold, 2009:
+Evaluation of scalar advection schemes in the Advanced Research WRF model
+using large-eddy simulations of aerosol--cloud interactions.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{137}, 2547--2558.
+
+
+\bibitem[Zalesak(1979)]{Zalesak1979}
+Zalesak, S.~T., 1979:
+Fully multidimensional flux-corrected transport algorithms for fluids.
+\textit{J.\ Comput.\ Phys.}, \textbf{31}, 335--362.
+
+\bibitem[Ahmed et al.(2020)]{AhmedAdamesNeelin2020}
+Ahmed, F., A.F.\ Adames, and J.D.\ Neelin, 2020:
+Deep convective adjustment of temperature and moisture.
+\textit{J.\ Atmos.\ Sci.}, \textbf{77}, 2163--2186.
+
+
+\bibitem[Anthes(1977)]{Anthes1977}
+Anthes, R.A., 1977:
+A cumulus parameterization scheme utilizing a one-dimensional cloud model.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{105}, 270--286.
+
+
+\bibitem[Hogan and Bozzo(2018)]{HoganBozzo2018}
+Hogan, R.J., and A.\ Bozzo, 2018:
+A flexible and efficient radiation scheme for the ECMWF model.
+\textit{J.\ Adv.\ Model.\ Earth Syst.}, \textbf{10}, 1990--2008.
+
+
+\bibitem[Kuo(1965)]{Kuo1965}
+Kuo, H.L., 1965:
+On formation and intensification of tropical cyclones through latent heat
+release by cumulus convection.
+\textit{J.\ Atmos.\ Sci.}, \textbf{22}, 40--63.
+
+
+\bibitem[Manabe et al.(1965)]{Manabe1965}
+Manabe, S., J.\ Smagorinsky, and R.F.\ Strickler, 1965:
+Simulated climatology of a general circulation model with a hydrologic cycle.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{93}, 769--798.
+
+
+\bibitem[Meador and Weaver(1980)]{MeadorWeaver1980}
+Meador, W.E., and W.R.\ Weaver, 1980:
+Two-stream approximations to radiative transfer in planetary atmospheres:
+a unified description of existing methods and a new improvement.
+\textit{J.\ Atmos.\ Sci.}, \textbf{37}, 630--643.
+
+
+\bibitem[O'Gorman and Schneider(2008)]{OGormanSchneider2008}
+O'Gorman, P.A., and T.\ Schneider, 2008:
+The hydrological cycle over a wide range of climates simulated with an
+idealized GCM.
+\textit{J.\ Climate}, \textbf{21}, 3815--3832.
+
+\bibitem[Durran and Klemp(1983)]{DurranKlemp1983}
+Durran, D.~R., and J.~B. Klemp, 1983:
+A compressible model for the simulation of moist mountain waves.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{111}, 2341--2361.
+
+
+\bibitem[Klemp and Wilhelmson(1978)]{KlempWilhelmson1978}
+Klemp, J.~B., and R.~B. Wilhelmson, 1978:
+The simulation of three-dimensional convective storm dynamics.
+\textit{J.\ Atmos.\ Sci.}, \textbf{35}, 1070--1096.
+
+
+\bibitem[Zhao and Carr(1997)]{ZhaoCarr1997}
+Zhao, Q., and F.~H. Carr, 1997:
+A prognostic cloud scheme for operational NWP models.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{125}, 1931--1953.
+
+\bibitem[Ahmed et al.(2020)]{AhmedNeelin2020}
+Ahmed, F., \'A.F.~Adames, and J.D.~Neelin, 2020:
+Deep convective adjustment of temperature and moisture.
+\textit{J.\ Atmos.\ Sci.}, \textbf{77}, 2163--2186.
+
+
+\bibitem[Emanuel(1991)]{Emanuel1991}
+Emanuel, K.A., 1991:
+A scheme for representing cumulus convection in large-scale models.
+\textit{J.\ Atmos.\ Sci.}, \textbf{48}, 2313--2335.
+
+
+\bibitem[Grachev et al.(2007)]{Grachev2007}
+Grachev, A.A., E.L.~Andreas, C.W.~Fairall, P.S.~Guest, and P.O.G.~Persson, 2007:
+SHEBA flux-profile relationships in the stable atmospheric boundary layer.
+\textit{Bound.-Layer Meteor.}, \textbf{124}, 315--333.
+
+
+\bibitem[Gryanik et al.(2020)]{Gryanik2020}
+Gryanik, V.M., C.~L\"upkes, A.~Grachev, and D.~Sidorenko, 2020:
+New modified and extended stability functions for the stable boundary layer
+based on SHEBA and parametrizations of bulk transfer coefficients for climate
+models.
+\textit{J.\ Atmos.\ Sci.}, \textbf{77}, 2687--2716.
+
+
+\bibitem[Hong et al.(2006)]{Hong2006}
+Hong, S.-Y., Y.~Noh, and J.~Dudhia, 2006:
+A new vertical diffusion package with an explicit treatment of entrainment
+processes.
+\textit{Mon.\ Wea.\ Rev.}, \textbf{134}, 2318--2341.
+
+
+\bibitem[Kain(2004)]{Kain2004}
+Kain, J.S., 2004:
+The Kain--Fritsch convective parameterization: An update.
+\textit{J.\ Appl.\ Meteor.}, \textbf{43}, 170--181.
+
+
+\bibitem[Large and Yeager(2009)]{LargeYeager2009}
+Large, W.G.\ and S.G.~Yeager, 2009:
+The global climatology of an interannually varying air--sea flux data set.
+\textit{Climate Dyn.}, \textbf{33}, 341--364.
+
+
+\bibitem[Scinocca(2003)]{Scinocca2003}
+Scinocca, J.F., 2003:
+An accurate spectral nonorographic gravity wave drag parameterization for
+general circulation models.
+\textit{J.\ Atmos.\ Sci.}, \textbf{60}, 667--682.
+
+
+\bibitem[Siebesma et al.(2007)]{Siebesma2007}
+Siebesma, A.P., P.M.M.~Soares, and J.~Teixeira, 2007:
+A combined eddy-diffusivity mass-flux approach for the convective boundary
+layer.
+\textit{J.\ Atmos.\ Sci.}, \textbf{64}, 1230--1248.
 
 \end{thebibliography}
 
