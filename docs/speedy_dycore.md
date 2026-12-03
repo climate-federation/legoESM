@@ -159,6 +159,10 @@ How it works:
     flux by `smooth_min_c1(1, avail / outflow, width)`. It uses the C1 form,
     exact outside its band; `tracer_limiter_width` = 0.05, and 0 is the hard
     min (RULE 5). Here `avail` = W minus the reserved physics sink.
+  - KNOWN DIFFERENCE from the smooth default: the face reconstruction reads
+    max(q, 0) and the limiter max(avail, 0), both hard. They bind only at
+    q = 0 or when a physics sink exceeds the mass left; the shared van Leer
+    faces are a hard limiter too. Vote: author keep, GLM keep, codex smooth.
   - A uniform tracer has face value 1 and a limiter factor of exactly 1
     whenever every cell exports less than 1/(1 + width/2) of its air per
     sub-step. `step()` checks that bound every step, using the smaller of the

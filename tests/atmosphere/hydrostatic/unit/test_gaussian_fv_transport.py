@@ -72,6 +72,21 @@ def test_air_fluxes_reproduce_the_dycore_change(case):
     np.testing.assert_array_equal(np.asarray(air.g[..., 0]), 0.0)
 
 
+def test_surface_outflow_is_uniform_when_dsigma_sums_below_one(case):
+    """SPEEDY L7 tops out at sigma = 0.02 (sum dsigma = 0.98): the column
+    correction must still remove all of r - rbar, so the surface outflow is
+    the uniform rbar, as at L8."""
+    grid, _, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sp.speedy_sigma_coordinate(7).dsigma)
+    assert abs(float(jnp.sum(ds)) - 0.98) < 1e-12
+    air, A = _fluxes(m, u[..., :7], v[..., :7], ps0, ps1, ds, 2400.0)
+    rate = -fv._div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1])
+    np.testing.assert_allclose(np.asarray(rate), np.asarray(A),
+                               atol=1e-11 * float(jnp.abs(A).max()))
+    # measured 4.4e-13 (7.7e-2 without the ds / sum(ds) weights)
+    np.testing.assert_allclose(np.asarray(air.g[..., -1]), float(air.rbar), atol=1e-12)
+
+
 @pytest.mark.parametrize("width", [0.05, 0.0])
 def test_unit_tracer_exact_positivity_conservation(case, width):
     """q = 1 stays 1 bitwise-close; a sharp tracer stays in [0, 1]-positive and
@@ -92,7 +107,7 @@ def test_unit_tracer_exact_positivity_conservation(case, width):
     tot0 = float(jnp.sum(W["blob"] * area))
     tot1 = float(jnp.sum(W1["blob"] * area))
     assert abs(tot1 - tot0) <= 1e-12 * tot0 + abs(float(air.rbar)) * dt * float(
-        jnp.sum(Pi0[..., -1] * 0 + area[..., 0])) * 1.01
+        jnp.sum(area[..., 0] * jnp.ones_like(ps0))) * 1.01
     assert float(jnp.max(jnp.abs(W1["blob"] - W["blob"]))) > 0
 
 
@@ -117,6 +132,30 @@ def test_limiter_keeps_positivity_at_large_courant(case):
         area = m.area[:, None, None]
         tot0 = float(jnp.sum(Pi0 * q * area))
         assert abs(float(jnp.sum(W1["q"] * area)) - tot0) < 1e-6 * tot0
+
+
+@pytest.mark.parametrize("n_sub,scale", [(4, 1.0), (1, 3.0)])
+def test_tracer_mass_exact_when_the_air_is_conserved(case, n_sub, scale):
+    """With no global air error (rbar = 0) nothing crosses the surface, so a
+    structured tracer's mass is conserved to round-off: also when the
+    positive-definite limiter binds (one sub-step, 3x wind, 4x step), both widths."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 2400.0 * (4 if scale > 1 else 1)
+    a2 = m.area[:, None] * jnp.ones_like(ps0)
+    ps1 = ps1 - jnp.sum(a2 * (ps1 - ps0)) / jnp.sum(a2)   # global air conserved
+    air, A = _fluxes(m, scale * u, scale * v, ps0, ps1, ds, dt)
+    assert abs(float(air.rbar)) < 1e-10 * float(jnp.max(jnp.abs(A)))
+    Pi0 = ps0[..., None] * ds
+    q = jnp.asarray(np.random.default_rng(4).random(Pi0.shape) ** 8)
+    area = m.area[:, None, None]
+    tot0 = float(jnp.sum(Pi0 * q * area))
+    if scale > 1:      # the limiter must actually bind in this case
+        assert float(fv.max_air_outflow_fraction(Pi0, air, m, dt, n_sub)) > 1.0
+    for width in (0.05, 0.0):
+        W1 = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, n_sub, width)
+        assert abs(float(jnp.sum(W1["q"] * area)) - tot0) < 1e-12 * tot0
+        assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
 
 
 def test_sources_add_exactly(case):

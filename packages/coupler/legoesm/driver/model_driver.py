@@ -18164,6 +18164,10 @@ class ModelDriver:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
         cur = self.state
+        if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v2":
+            raise ValueError(
+                "SPEEDY restart: this checkpoint stores the tracer masses in the "
+                "pre-FV spectral layout; restart it from a run of this version")
         prev = cur._replace(**{
             _n: getattr(cur, _n).replace(data=_jnp.asarray(d[f"speedy_prev_{_n}"]))
             for _n in ("vor_hat", "div_hat", "T_hat", "lnps_hat")})
@@ -18176,10 +18180,6 @@ class ModelDriver:
                 w_prev[_k] = _jnp.asarray(d[f"speedy_wprev_{_k}"])
                 w_curr[_k] = _jnp.asarray(d[f"speedy_wcurr_{_k}"])
             prev = prev._replace(tracers=_tr)
-        if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v2":
-            raise ValueError(
-                "SPEEDY restart: this checkpoint stores the tracer masses in the "
-                "pre-FV spectral layout; restart it from a run of this version")
         dt = float(d["speedy_dt"])
         if dt != float(self.config.dycore.dt):
             raise ValueError(f"SPEEDY restart: checkpoint dt {dt} != run dt "

@@ -161,8 +161,11 @@ def consistent_air_fluxes(m: GaussianFVMetrics, uf, vf, ps_f_u, ps_f_v, dsigma,
     rbar = jnp.sum(w2 * r) / jnp.sum(w2)
     chi = poisson_solve(r - rbar, m)
     cu, cv = _grad_transport(chi, m)
-    hu = hu + cu[..., None] * ds
-    hv = hv + cv[..., None] * ds
+    # weights ds / sum(ds): the column correction removes all of r - rbar
+    # also when sum(ds) < 1 (SPEEDY L7 tops out at sigma = 0.02)
+    wk = ds / jnp.sum(ds)
+    hu = hu + cu[..., None] * wk
+    hv = hv + cv[..., None] * wk
     # layer continuity: G_{k+1/2} = G_{k-1/2} - A_k - div H_k + S_k
     inc = -(A + _div(hu, hv, m) - src)
     g = jnp.concatenate([jnp.zeros_like(inc[..., :1]), jnp.cumsum(inc, axis=-1)],
@@ -219,7 +222,11 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
     from the donor budget first (so W stays >= 0 whenever the physics' own
     sink fits in W)."""
     # reconstruct from q >= 0: a deficit left by an infeasible sink must not
-    # reverse a face flux against the air (W keeps its signed deficit)
+    # reverse a face flux against the air (W keeps its signed deficit).
+    # KNOWN DIFFERENCE from the smooth-default rule: this max and the one on
+    # ``avail`` below stay hard (vote: author keep, GLM keep, codex smooth);
+    # they bind only at q = 0 or on infeasible input, and the shared van Leer
+    # faces they feed are a hard limiter anyway.
     fu, fv, fw = _tracer_face_fluxes(jnp.maximum(q, 0.0), air, sigma_coord)
     out = _outflow(fu, fv, fw, m) * dt_sub
     avail = W if sink is None else W - sink * dt_sub

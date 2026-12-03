@@ -67,8 +67,11 @@ def run(days: int, n_sub: int, every: int = 5):
                 qv_min=float(np.asarray(s.tracers["q_v"]).min()),
                 band_min=float(np.asarray(s.tracers["band"]).min()),
                 band_max=float(np.asarray(s.tracers["band"]).max()),
+                # approximate: rebuilt from the filtered level n without the
+                # physics air source; substeps_needed is the model's own number
                 max_export=float(fv.max_air_outflow_fraction(
-                    ps0[..., None] * ds, air, m.ops.fv, sp.SPEEDY_T30_DT, n_sub))))
+                    ps0[..., None] * ds, air, m.ops.fv, sp.SPEEDY_T30_DT, n_sub)),
+                substeps_needed=float(c.tracer_substeps_needed)))
             print(json.dumps(rows[-1]), flush=True)
     return rows
 

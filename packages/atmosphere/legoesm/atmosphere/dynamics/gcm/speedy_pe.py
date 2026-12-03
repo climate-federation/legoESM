@@ -989,11 +989,15 @@ class SpeedyPrimitiveEquationModel:
                                self.config, dt, physics_fn)
 
         def body(c, _):
-            return speedy_leapfrog_step(c, self.grid, self.sigma_coord,
-                                        self.ops, self.config, dt,
-                                        physics_fn), None
-        carry, _ = jax.lax.scan(body, carry, None, length=int(n_steps) - 1)
-        return carry
+            c = speedy_leapfrog_step(c, self.grid, self.sigma_coord,
+                                     self.ops, self.config, dt, physics_fn)
+            return c, c.tracer_substeps_needed
+        need0 = carry.tracer_substeps_needed
+        carry, needs = jax.lax.scan(body, carry, None, length=int(n_steps) - 1)
+        # the WORST step of the trajectory, not the last: one step over the
+        # bound already lost the uniform-tracer guarantee
+        return carry._replace(tracer_substeps_needed=jnp.maximum(
+            need0, jnp.max(needs, initial=0.0)))
 
     def compute_mass(self, state) -> jax.Array:
         """Global ``int p_s dA / g`` [kg] (SPEEDY g), fp64."""

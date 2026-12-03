@@ -60,12 +60,12 @@ def test_mass_attribution_probe_smoke(tmp_path):
 
 
 def test_mass_budget_terms_probe_smoke(tmp_path):
-    """The per-step decomposition closes: total change of a step = previous
-    total + lin + nonlin + raw (to round-off); spatial residual is round-off."""
+    """The probe's replay of a step is the model's own leapfrog step (so its
+    per-term split describes the model); spatial residual is round-off."""
     mod = _load("scripts/validate/speedy_mass_budget_terms.py", "_speedy_mass_terms")
     rows = mod.decompose(4, 2400.0)
     for r in rows[1:]:
-        assert abs(r["total"] - (r["base"] + r["lin"] + r["nonlin"] + r["raw_np1"])) < 1e-14
+        assert abs(r["total"] - r["model_total"]) < 1e-14
         assert abs(r["spatial"]) < 1e-15
 
 

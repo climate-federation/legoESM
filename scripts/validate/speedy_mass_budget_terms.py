@@ -85,9 +85,13 @@ def decompose(n_steps: int, dt: float):
         new_f = sp._with_prognostic(new_pre, f_np1)
         raw_n = (M(curr_f) - M(curr)) / M0
         raw_np1 = (M(new_f) - M(new_pre)) / M0
+        model = sp.speedy_leapfrog_step(carry, grid, sigma, ops, cfg, dt).curr
         carry = sp.SpeedyCarry(curr_f, new_f)
-        # closure: total = base + lin + nonlin + raw_np1 (base = level n-1)
-        rows.append(dict(step=k, total=M(new_f) / M0 - 1, base=M(prev) / M0 - 1,
+        # total = base + lin + nonlin + raw_np1 holds by construction (nonlin
+        # and raw_np1 are differences); model_total checks that this probe's
+        # replay of the step is the model's own leapfrog step
+        rows.append(dict(step=k, total=M(new_f) / M0 - 1,
+                         model_total=M(model) / M0 - 1, base=M(prev) / M0 - 1,
                          lin=lin, nonlin=nonlin, raw_n=raw_n, raw_np1=raw_np1,
                          si=si, spatial=spatial))
     return rows

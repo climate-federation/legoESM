@@ -678,6 +678,18 @@ def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
     assert m.carry is None          # the failed step is not committed
 
 
+def test_integrate_carry_reports_the_worst_step(setup, monkeypatch):
+    """integrate_carry returns the LARGEST sub-step need of the trajectory: an
+    earlier step over the bound is not hidden by a later one under it."""
+    grid, sigma, cfg, _ = setup
+    orig = sp.speedy_startup
+    monkeypatch.setattr(sp, "speedy_startup", lambda *a, **k: orig(*a, **k)._replace(
+        tracer_substeps_needed=jnp.asarray(99.0)))
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    c = m.integrate_carry(_wet_state(grid, sigma), 3, 2400.0)
+    assert float(c.tracer_substeps_needed) == 99.0
+
+
 def test_explicit_physics_lnps_keeps_mixing_ratios(setup):
     """An explicit physics ln p_s source adds air of the local composition:
     with no flow, a uniform tracer stays 1 and a structured one keeps q."""
