@@ -20,6 +20,10 @@ _ARMS = {
         "morrison_specified_nc_droplet_sedimentation": (False, True)},
     "amip_production_positivity_after_zm.yaml": {
         "positivity_after_zm": (False, True)},
+    "amip_production_cam6_faithful_micro.yaml": {
+        "morrison_melt_sharpness": (2.0, 40.0),
+        "morrison_mg2_snow_accretes_ice": (False, True),
+        "morrison_mg2_snow_accretes_rain": (False, True)},
     "amip_production_cam6_cirrus.yaml": {
         "morrison_cirrus_nucleation": ("fixed", "cam6_liu_penner"),
         "cirrus_aerosol_file": (None, "inputs/cesm_prescribed_aero/mam3_2000clim_mpas.npz")},

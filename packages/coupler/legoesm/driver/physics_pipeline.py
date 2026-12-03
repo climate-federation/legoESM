@@ -4791,6 +4791,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_cirrus_T_width_K", None)),
         ("morrison_cirrus_rel_width", "cirrus_rel_width",
          getattr(config, "morrison_cirrus_rel_width", None)),
+        ("morrison_melt_sharpness", "melt_sharpness",
+         getattr(config, "morrison_melt_sharpness", None)),
         ("morrison_boutle_fsd_factor", "boutle_fsd_factor",
          getattr(config, "morrison_boutle_fsd_factor", None)),
         ("morrison_boutle_overcast_ramp_width", "boutle_overcast_ramp_width",
@@ -4831,13 +4833,18 @@ def thread_morrison_scalars(config, scheme, micro_config):
                             "morrison_specified_nc_droplet_sedimentation"])
     _acc_ice = getattr(config, "morrison_mg2_snow_accretes_ice",
                        _ExpCfg._field_defaults["morrison_mg2_snow_accretes_ice"])
+    _acc_rain = getattr(config, "morrison_mg2_snow_accretes_rain",
+                        _ExpCfg._field_defaults["morrison_mg2_snow_accretes_rain"])
+    _standin = getattr(config, "morrison_cirrus_mixed_phase_standin",
+                       _ExpCfg._field_defaults["morrison_cirrus_mixed_phase_standin"])
     for _nm, _v in (("morrison_sed_cfl_substeps", _sed_sub),
                     ("morrison_sed_cfl_substeps_strict", _sed_strict),
                     ("morrison_do_graupel", _graupel),
                     ("morrison_warm_rain_incloud", _incloud),
                     ("morrison_prognostic_droplet_number", _prog_nc),
                     ("morrison_specified_nc_droplet_sedimentation", _sed_spec),
-                    ("morrison_mg2_snow_accretes_ice", _acc_ice)):
+                    ("morrison_mg2_snow_accretes_ice", _acc_ice),
+                    ("morrison_mg2_snow_accretes_rain", _acc_rain)):
         if not isinstance(_v, bool):
             raise TypeError(f"{_nm} must be a bool, got {_v!r}")
     if not isinstance(_sed_max, int) or isinstance(_sed_max, bool) or _sed_max < 1:
@@ -4866,6 +4873,10 @@ def thread_morrison_scalars(config, scheme, micro_config):
         "morrison_specified_nc_droplet_sedimentation"] else _sed_spec)
     _acc_ice = (None if _acc_ice is _ExpCfg._field_defaults[
         "morrison_mg2_snow_accretes_ice"] else _acc_ice)
+    _acc_rain = (None if _acc_rain is _ExpCfg._field_defaults[
+        "morrison_mg2_snow_accretes_rain"] else _acc_rain)
+    _standin = (None if _standin == _ExpCfg._field_defaults[
+        "morrison_cirrus_mixed_phase_standin"] else _standin)
     _cirrus = getattr(config, "morrison_cirrus_nucleation",
                       _ExpCfg._field_defaults["morrison_cirrus_nucleation"])
     _cirrus = (None if _cirrus == _ExpCfg._field_defaults["morrison_cirrus_nucleation"]
@@ -4878,7 +4889,7 @@ def thread_morrison_scalars(config, scheme, micro_config):
             and _sed_strict is None and _sed_max is None and _graupel is None
             and _wrs is None and _incloud is None and _prog_nc is None
             and _sed_spec is None and _cirrus is None and _relvar is None
-            and _acc_ice is None):
+            and _acc_ice is None and _acc_rain is None and _standin is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -4894,7 +4905,9 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_specified_nc_droplet_sedimentation=_sed_spec,
         morrison_cirrus_nucleation=_cirrus,
         morrison_relvar_scheme=_relvar,
-        morrison_mg2_snow_accretes_ice=_acc_ice)
+        morrison_mg2_snow_accretes_ice=_acc_ice,
+        morrison_mg2_snow_accretes_rain=_acc_rain,
+        morrison_cirrus_mixed_phase_standin=_standin)
 
 
 def _resolve_microphysics(config):

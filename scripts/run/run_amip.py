@@ -2745,6 +2745,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RULE 5 width [K] of CAM6 MG2's qsfm switch at "
                              "freezing (cloud_cam6_do_subgrid_growth only); 0 = "
                              "MG2's hard switch.")
+    parser.add_argument("--morrison-melt-sharpness", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_melt_sharpness"],
+                        dest="morrison_melt_sharpness",
+                        help="RULE 5 sharpness [1/K] of the Morrison switches at the "
+                             "melting point (ramp width = 4/sharpness K; default 2.0 "
+                             "= 2 K). Larger = closer to CAM's hard switches.")
     parser.add_argument("--morrison-cirrus-T-width-K", type=float,
                         default=ExperimentConfig._field_defaults["morrison_cirrus_T_width_K"],
                         dest="morrison_cirrus_T_width_K",
@@ -2786,6 +2792,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "cloud ice (prai/nprai). Read only in the CAM6 MG2 "
                              "mode (in-cloud warm rain + prognostic snow "
                              "number). Default off = no such sink.")
+    parser.add_argument("--morrison-mg2-snow-accretes-rain",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_snow_accretes_rain"],
+                        dest="morrison_mg2_snow_accretes_rain",
+                        help="CAM6 MG2 accrete_rain_snow: snow collects rain "
+                             "below freezing (pracs/npracs). Read only in the CAM6 "
+                             "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--morrison-cirrus-mixed-phase-standin",
+                        choices=["cooper", "none"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_mixed_phase_standin"],
+                        dest="morrison_cirrus_mixed_phase_standin",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'cooper' keeps the Cooper source above 235.15 K as "
+                             "the mixed-phase stand-in; 'none' turns it off.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3751,6 +3773,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,
         morrison_qsfm_freeze_ramp_K=args.morrison_qsfm_freeze_ramp_K,
         morrison_cirrus_T_width_K=args.morrison_cirrus_T_width_K,
+        morrison_melt_sharpness=args.morrison_melt_sharpness,
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,
         morrison_sed_cfl_substeps=args.morrison_sed_cfl_substeps,
         morrison_sed_cfl_substeps_max=args.morrison_sed_cfl_substeps_max,
@@ -3761,6 +3784,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
+        morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
+        morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,

@@ -1237,6 +1237,16 @@ class MorrisonConfig(NamedTuple):
     # (warm_rain_incloud=True with a prognostic snow number).  False (default)
     # = no such sink (byte-identical); True = MG2.
     mg2_snow_accretes_ice: bool = False
+    # CAM6 MG2 accrete_rain_snow (pracs/npracs; appended, positional ABI): snow
+    # collects rain below freezing (mass to snow with the heat of fusion, the
+    # collected drops leave the rain number).  Read ONLY in the CAM6 MG2 mode.
+    # False (default) = no such sink (byte-identical); True = MG2.
+    mg2_snow_accretes_rain: bool = False
+    # What stands in for CAM6's mixed-phase freezing scheme under
+    # cirrus_nucleation="cam6_liu_penner": "cooper" (default) keeps the Cooper
+    # deposition source above 235.15 K; "none" turns it off (CAM's bulk-aerosol
+    # configuration runs no such scheme: its naai already holds the Meyers term).
+    cirrus_mixed_phase_standin: str = "cooper"
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1251,6 +1261,8 @@ SED_CFL_SUBSTEPS_MAX_LIMIT = 1024
 
 # MorrisonConfig.cirrus_nucleation values (validated by the applier and the scheme).
 CIRRUS_NUCLEATION_SCHEMES = ("fixed", "cam6_liu_penner")
+# MorrisonConfig.cirrus_mixed_phase_standin values (validated by the applier and the scheme).
+CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none")
 
 
 class ThompsonConfig(NamedTuple):
@@ -1422,6 +1434,8 @@ def apply_microphysics_experiment_flags(
     morrison_cirrus_nucleation: str | None = None,
     morrison_relvar_scheme: str | None = None,
     morrison_mg2_snow_accretes_ice: bool | None = None,
+    morrison_mg2_snow_accretes_rain: bool | None = None,
+    morrison_cirrus_mixed_phase_standin: str | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1634,6 +1648,27 @@ def apply_microphysics_experiment_flags(
                 f"scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             mg2_snow_accretes_ice=morrison_mg2_snow_accretes_ice)
+    if morrison_mg2_snow_accretes_rain is not None:
+        if not isinstance(morrison_mg2_snow_accretes_rain, bool):
+            raise TypeError("morrison_mg2_snow_accretes_rain must be a bool, got "
+                            f"{morrison_mg2_snow_accretes_rain!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_snow_accretes_rain is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            mg2_snow_accretes_rain=morrison_mg2_snow_accretes_rain)
+    if morrison_cirrus_mixed_phase_standin is not None:
+        if morrison_cirrus_mixed_phase_standin not in CIRRUS_MIXED_PHASE_STANDINS:
+            raise ValueError(
+                f"morrison_cirrus_mixed_phase_standin={morrison_cirrus_mixed_phase_standin!r}; "
+                f"choose one of {CIRRUS_MIXED_PHASE_STANDINS}.")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_cirrus_mixed_phase_standin is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            cirrus_mixed_phase_standin=morrison_cirrus_mixed_phase_standin)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

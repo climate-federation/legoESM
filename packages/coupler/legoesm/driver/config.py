@@ -2413,6 +2413,12 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.mg2_snow_accretes_ice: CAM6 MG2 snow collects cloud ice
     # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (off).
     morrison_mg2_snow_accretes_ice: bool = False
+    # MorrisonConfig.mg2_snow_accretes_rain: CAM6 MG2 snow collects rain
+    # (pracs/npracs), read only in the CAM6 MG2 mode; default = the leaf (off).
+    morrison_mg2_snow_accretes_rain: bool = False
+    # MorrisonConfig.cirrus_mixed_phase_standin: "cooper" (default) | "none";
+    # read only under morrison_cirrus_nucleation="cam6_liu_penner".
+    morrison_cirrus_mixed_phase_standin: str = "cooper"
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
@@ -2475,6 +2481,10 @@ class ExperimentConfig(NamedTuple):
     # [0, 1], checked in validate_strict.
     morrison_cirrus_T_width_K: float = 0.1
     morrison_cirrus_rel_width: float = 0.01
+    # MorrisonConfig.melt_sharpness [1/K]: RULE 5 sharpness of the switches at
+    # the melting point (ramp width = 4/sharpness K: 2 K at the default 2.0);
+    # larger = closer to the hard switches of SAM/CAM.  Must be > 0.
+    morrison_melt_sharpness: float = 2.0
     # CanopyConfig.solve_group: columns per batch of the two-leaf canopy Newton
     # solve, 0 = one batch per GPU (same placement and None semantics as
     # land_canopy_most_n_iters; the production deck names it).
@@ -5344,7 +5354,8 @@ class ExperimentConfig(NamedTuple):
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
-                    "morrison_mg2_snow_accretes_ice"):
+                    "morrison_mg2_snow_accretes_ice",
+                    "morrison_mg2_snow_accretes_rain"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")
@@ -5471,6 +5482,12 @@ class ExperimentConfig(NamedTuple):
                 lambda: _morr and self.morrison_cirrus_nucleation == "cam6_liu_penner",
                 "microphysics='morrison' and morrison_cirrus_nucleation='cam6_liu_penner'"),
         }
+        _ms = self.morrison_melt_sharpness
+        if (isinstance(_ms, bool) or not isinstance(_ms, (int, float))
+                or not math.isfinite(_ms) or not _ms > 0.0):
+            errors.append(f"morrison_melt_sharpness must be a finite float > 0, got {_ms!r}")
+        elif _ms != type(self)._field_defaults["morrison_melt_sharpness"] and not _morr:
+            errors.append("morrison_melt_sharpness is read only with microphysics='morrison'.")
         for _rn, (_read, _where) in _reads.items():
             _rw = getattr(self, _rn)
             if (isinstance(_rw, bool) or not isinstance(_rw, (int, float))
@@ -5487,6 +5504,13 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none"):
+            errors.append("morrison_cirrus_mixed_phase_standin="
+                          f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper' or 'none'")
+        elif (self.morrison_cirrus_mixed_phase_standin != "cooper"
+              and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_cirrus_mixed_phase_standin is read only with "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
         if self.morrison_cirrus_nucleation not in ("fixed", "cam6_liu_penner"):
             errors.append(f"morrison_cirrus_nucleation={self.morrison_cirrus_nucleation!r}; "
                           "choose 'fixed' or 'cam6_liu_penner'.")
