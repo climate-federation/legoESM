@@ -10,16 +10,10 @@ data assimilation, parameter estimation, sensitivity analysis and hybrid
 AI–physics modelling. Dynamical cores, physics schemes, grids, vertical
 coordinates and time integrators are swappable bricks, hence the "lego".
 
-**Install** (Python ≥ 3.11):
-
-```bash
-pip install legoesm
-```
-
-This installs the model as a Python library (`import legoesm`). The `legoesm`
-command-line test cases, experiment templates and the walkthrough below still
-need a clone of this repository; [Getting started](#getting-started-about-one-hour)
-sets one up with `uv`.
+**Install** (Python ≥ 3.11): legoESM is not published on PyPI. Install it
+from a clone of this repository with `uv`, as
+[Getting started](#getting-started-about-one-hour) does, or with the pip-only
+helper described under [Installing](#installing).
 
 **New here? Follow [Getting started](#getting-started-about-one-hour) below.**
 It takes you from `git clone` to your own 3-D atmosphere experiment, with the
@@ -28,11 +22,20 @@ material come after it.
 
 ## Getting started (about one hour)
 
-Every legoESM command in this section was run on a fresh clone of
-`main` on 2026-10-12. The machine was a 2-core, 3.9 GB slice of a Linux CPU
-node (DKRZ Levante). The times quoted are from that run, and a laptop will
-usually be as fast or faster. macOS, Windows/WSL2 and GPU setups were **not**
-re-verified for this walkthrough.
+Steps 1–2 were run on a fresh clone of `main` on 2026-10-12, on a 2-core,
+3.9 GB slice of a Linux CPU node (DKRZ Levante); their disk, memory and time
+figures are from that walkthrough and were not re-measured (no committed run
+record). Steps 3–6 were re-run on
+`main` at `da9d4a82b2` on 2026-12-03 on 2 cores of a Levante CPU node; the
+times quoted are from those runs, except where marked. macOS, Windows/WSL2 and
+GPU setups were **not** re-verified for this walkthrough.
+
+> **The Held–Suarez template does not run as written on current `main`.** Since
+> the FV3 duo-grid became the only cubed-sphere atmosphere core
+> ([docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)),
+> `legoesm run` refuses the template's cubed-sphere configuration at setup:
+> `ValueError: DycoreConfig.energy_fixer=True, but the dycore total-energy fixer is wired only on the MPAS, lat-lon C-grid hydrostatic and FV3-duo / spectral column lanes; 'fv3_duo_primitive_equations' would run WITHOUT it ...`.
+> Step 4 therefore runs it on the lat-lon C-grid.
 
 ### 1. What you need
 
@@ -80,48 +83,42 @@ legoesm --help
 # -> usage: legoesm [-h] {run,test,benchmark,reproduce,wizard} ...
 ```
 
-### 3. Smoke test: a 5-day shallow-water run (≈ 1.5 min)
+### 3. Smoke test: a shallow-water run
 
 ```bash
-legoesm test williamson --case 2 --resolution 48 --days 5 --output results/w2_quick
+JAX_ENABLE_X64=1 python scripts/matrix/run_atmosphere_test_matrix.py \
+    --only sw --grid cubed_sphere --test williamson2 --quick
 ```
 
 This runs Williamson test case 2, a steady zonal flow whose exact solution is
-known, on a C48 cubed sphere. **It worked if** the log ends like this
-(your numbers may differ slightly):
+known, on the C36 cubed sphere with the FV3 duo-grid core. **It worked if** the
+summary table shows one `PASS` row for `williamson2` and ends with
+`Total: 1 tests | PASS: 1 | FAIL: 0 ...` (it did when re-run on `main` at
+`da9d4a82b2` on 2026-12-03).
 
-```
-INFO:   Step    720/720 (100.0%) | Mass err: ... | Energy err: ...
-INFO: Completed in 26.3s (27 steps/s)
-INFO: Error norms (height field):
-INFO:   L1:   1.527382e-03
-INFO:   L2:   8.432300e-03
-INFO:   Linf: 1.900420e-01
-INFO: Conservation:
-INFO:   Mass:   initial=1.205409e+18, final=1.205408e+18, relative change=-1.03e-06
-INFO:   Energy: initial=1.543599e+22, final=1.544007e+22, relative change=2.64e-04
-INFO: Plots saved to results/w2_quick/
-```
+The summary is written to `results/atmosphere/summary.json` (change it with
+`--output`). `legoesm test williamson` no longer runs: it drove the retired
+legacy cubed-sphere core and now exits with an error.
 
-`results/w2_quick/` then holds five PNGs: `williamson2_height.png`,
-`williamson2_conservation.png`, `williamson2_u_platecarree.png`,
-`williamson2_v_platecarree.png` and `williamson2_dgrid_winds.png`. Without
-`--output`, nothing is written to disk.
-
-### 4. Your first experiment: Held–Suarez, 10 days (≈ 4–7 min)
+### 4. Your first experiment: Held–Suarez, 10 days (≈ 10 min)
 
 Held–Suarez (1994) is the standard dry-dynamical-core climate benchmark: the
 3-D hydrostatic atmosphere relaxed towards a zonally symmetric equilibrium
 temperature, with surface friction. It needs no external data.
-Experiments start from versioned **templates** in `config/templates/`. Create
-a run directory from the template, shortening it from 100 to 10 days:
+Experiments start from versioned **templates** in `config/templates/`. The
+Held–Suarez template is written for the cubed sphere, which current `main`
+refuses (see the note above), so this step runs it on the lat-lon C-grid and
+shortens it from 100 to 10 days:
 
 ```bash
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
-    --name hs10 --output-dir runs/hs10 -o time.duration_hours=240
+    --name hs10 --output-dir runs/hs10 \
+    -o grid.type=latlon -o atmosphere.discretization=latlon_cgrid \
+    -o atmosphere.persistent_dgrid=false -o time.duration_hours=240
 ```
 
-This writes three files:
+All four overrides are needed: the template's `persistent_dgrid: true`
+(a retired cubed-sphere option) is refused on every grid. This writes three files:
 
 - `runs/hs10/config.yaml`: the resolved configuration.
 - `runs/hs10/run.yaml`: the template, overrides, machine profile and time.
@@ -137,16 +134,15 @@ cd runs/hs10
 echo "exit code: $?"
 ```
 
-The first segment includes JIT compilation; it took 39–69 s in two runs.
-After that you get one `Day N:` line per simulated day, each followed by a
-`CFL max:` line. Two identical runs took 254 s and 425 s in total, depending
-on how busy the node was.
-**It worked if** the log ends like this:
+You get one `Day N:` line per simulated day, each followed by a `CFL max:`
+line. Re-run on `main` at `da9d4a82b2` on 2026-12-03 (2 cores of a Levante CPU
+node), the first segment including JIT compilation took 35 s and the whole run
+536 s. **It worked if** the log ends like this:
 
 ```
-INFO:   Day     10: T=289.7K, max_v=2.9m/s, ETA 0.0h
+INFO:   Day     10: T=289.9K, max_v=4.5m/s, ETA 0.0h
 INFO:     CFL max: 0.01
-INFO: Done: 224.8s wall time, status=COMPLETED
+INFO: Done: 536.1s wall time, status=COMPLETED
 INFO:   Results saved to output/held_suarez
 ...
 INFO: Simulation completed: COMPLETED
@@ -156,26 +152,21 @@ and the last line printed is `exit code: 0`. A blow-up or any other failure
 makes `run.sh` exit non-zero. `pipefail` passes that status through `tee`, so
 the subshell exits non-zero too.
 
-Two things in that log are expected:
+Expected in that log:
 
 - **Mean temperature falls and the winds stay weak.** The run starts from rest
-  and cools towards the Held–Suarez equilibrium. Jets and eddies take tens of
-  days to develop. That is why the template's default length is 100 days, which
-  its own comment calls the spin-up.
+  and cools towards the Held–Suarez equilibrium; jets and eddies take longer
+  than 10 days to develop.
 - **The "Energy Budget Summary" says `Status: CHECK`.** That check compares the
   column energy change with top-of-atmosphere radiation, and Held–Suarez has
-  no radiation. Its residual is simply the Held–Suarez cooling: +177 W/m²
-  against dE/dt of −177 W/m². The moisture budget reports `PASS`.
-- **Start-up warnings.** The verified run printed four warnings before day 1
-  and still completed normally:
-  - `UserWarning: Explicitly requested dtype float64 ... truncated to dtype float32`
-    (the template runs in float32).
-  - `hybrid levels ... carry NEGATIVE layer mass for p_s < 660.2 hPa`. This
-    case has no orography.
-  - `dt=600s exceeds CFL limit. Reducing to dt=200s`, the driver's automatic
-    time-step check.
-  - `JAX x64 is DISABLED — the per-step solar clock ...`. This case has no
-    radiation.
+  no radiation, so the residual is the Held–Suarez cooling (+178 W/m² against
+  dE/dt of −178 W/m² in the run above). The moisture budget reports `PASS`.
+- **Time-step warnings.** The template's `dt_seconds: 600` is clamped to the
+  pole-cell CFL limit of this grid (64.7 s) and then reduced to 30 s by the
+  driver's generic CFL check, each with a `WARNING` line.
+- **Other start-up warnings:** `hybrid levels ... carry NEGATIVE layer mass for
+  p_s < 660.2 hPa` (this case has no orography) and `JAX x64 is DISABLED —
+  the per-step solar clock ...` (this case has no radiation).
 
 ### 5. Look at the results
 
@@ -185,7 +176,7 @@ Everything is in `runs/hs10/output/held_suarez/`:
 |---|---|
 | `results.txt` | Run summary: grid, time step, wall and JIT time, final means, budgets |
 | `timeseries.npz` | Daily global means (`T_atm`, `max_wind`, …) and temperature profiles |
-| `snapshots.npz` | 2-D fields at day 5 and day 10 (cubed-sphere `(6, 36, 36)` arrays) |
+| `snapshots.npz` | 2-D fields at the output times |
 | `experiment_config.json` | The full configuration the driver ran, with every default filled in |
 | `run_manifest.json` | Reproducibility record: resolved config + hash, legoESM commit, Python/JAX/NumPy versions, final-state digest |
 
@@ -201,15 +192,15 @@ The script is named for AMIP but reads any `ModelDriver` run's
 `timeseries.npz`.
 
 Optionally, rerun the experiment from its record and check that the final
-state is bit-identical. On the same machine this took ≈ 8.5 min:
+state is bit-identical (not re-run on 2026-12-03):
 
 ```bash
 legoesm reproduce output/held_suarez/run_manifest.json --check
-# -> reproduce --check: MATCH — bit-identical (state_digest 27cd6550...)
 ```
 
-A bit-identical match is only expected on the same software, hardware and
-device layout. See
+`reproduce` refuses to rerun on code that differs from the recorded commit
+unless `--allow-version-drift` is given. A bit-identical match is only
+expected on the same software, hardware and device layout. See
 [docs/architecture/reproducibility.md](docs/architecture/reproducibility.md).
 
 ### 6. Try something different
@@ -219,12 +210,6 @@ field with `-o dot.path=value`. Every `-o` must change the resolved
 configuration, otherwise `init_experiment` stops:
 
 ```bash
-# Coarser grid (C24) for 5 days — took ≈ 2 min
-python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
-    --name hs_c24 --output-dir runs/hs_c24 \
-    -o grid.resolution=24 -o time.duration_hours=120
-(cd runs/hs_c24 && bash run.sh)
-
 # A typo is caught before anything is written:
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
     --name bad --output-dir runs/bad -o grid.resoluton=24
@@ -235,18 +220,19 @@ python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
 More things to try:
 
 - **The full 100-day spin-up.** Drop the `-o time.duration_hours=240`. At the
-  measured 19–34 s per simulated day on 2 cores, expect 30–60 min; this is an
+  measured ≈ 54 s per simulated day on 2 cores this is about 1.5 h; an
   estimate, not timed.
 - **Read the template** (`config/templates/3d_idealized/held_suarez.yaml`) to
   see which fields exist: grid, dycore, physics switches, time, output.
 - **List every template** and whether it validates:
   `python scripts/experiment/validate_templates.py`. Prints one PASS/FAIL line
-  per template; all 29 pass.
+  per template; all 33 pass on 2026-12-03. This check is structural: the
+  Held–Suarez template validates although `legoesm run` refuses it on the
+  cubed sphere.
 - **Other entry points:** the single-column model
   ([docs/user-guide/scm.md](docs/user-guide/scm.md)), AMIP
   ([docs/user-guide/amip.md](docs/user-guide/amip.md)), and
-  [More example runs](#more-example-runs). Those commands were not re-timed
-  for this walkthrough.
+  [More example runs](#more-example-runs).
 - **Gradients (the point of a differentiable model):** see *The
   differentiability story* in
   [docs/user-guide/getting_started.md](docs/user-guide/getting_started.md)
@@ -261,18 +247,19 @@ More things to try:
 |---|---|
 | `ModuleNotFoundError: No module named 'numpy'` (or `yaml`, `legoesm`) | The system `python` was used, not the environment's. Run `source .venv/bin/activate` in the repository root, or call `.venv/bin/python` directly. |
 | `legoesm: command not found` from `bash run.sh` | `run.sh` calls `legoesm` from `PATH` (the default machine profile does not activate a venv). Activate `.venv` first. |
-| `Could not find a version that satisfies the requirement legoesm-core~=1.0.0` | Plain `pip install` from a checkout cannot resolve workspace members not yet on PyPI. Use `pip install legoesm` for a release, `uv sync`, or the pip-only helper in [Installing](#installing). |
+| `Could not find a version that satisfies the requirement legoesm-core~=1.0.0` | Plain `pip install` from a checkout cannot resolve the workspace members, which are not on PyPI. Use `uv sync` or the pip-only helper in [Installing](#installing). |
 | Run killed: `Out Of Memory` / exit 137 | Not enough RAM. Run one experiment at a time, reduce `grid.resolution`, or ask for more memory in your allocation. |
 | `ERROR: --output-dir runs/... exists and is not empty` | `init_experiment` never overwrites. Pick a new `--output-dir` or remove the old one. |
 | `ERROR: resolved config is invalid: ... grid.vertical_coord must be one of ('sigma', 'hybrid', 'cam_l32'); got 'none'` | `none` is not a vertical coordinate. Shallow water does not run through `legoesm run`: launch a `2d/` template with `init_experiment.py` and `bash run.sh`, which call the matrix runner; see [Known issues](#known-issues-in-the-getting-started-path). |
 | Spectral solver fails on Apple Silicon | Metal has no `float64`; run with `JAX_PLATFORMS=cpu`. Not re-verified here; see [Apple Silicon](#apple-silicon-metalmps-backend). |
-| Run seems to hang at the start | The first segment includes JIT compilation (39–69 s for Held–Suarez C36 on 2 cores). On the CPU backend the compile cache is **off** by default, so every run compiles again; see the log's first line and [Performance & Compile-Cache](#performance--compile-cache). |
+| Run seems to hang at the start | The first segment includes JIT compilation (35 s for the step-4 Held–Suarez run on 2 cores). On the CPU backend the compile cache is **off** by default, so every run compiles again; see the log's first line and [Performance & Compile-Cache](#performance--compile-cache). |
 
 ### Known issues in the getting-started path
 
-Found while writing this walkthrough on 2026-10-12. None blocks the path
-above.
+Found while writing this walkthrough (2026-10-12, updated 2026-12-03).
 
+- **The Held–Suarez template is refused as written** (see the note at the top
+  of this section); step 4 overrides its grid.
 - **Shallow water does not run through `legoesm run`.** The
   `2d/williamson2_sw` and `2d/williamson5_sw` templates therefore name the
   matrix cases (`init_experiment.py 2d/williamson2_sw ...` writes a `run.sh`
@@ -280,9 +267,9 @@ above.
   `setup.grid`) and `output.path`, only `setup.duration_days`,
   `setup.resolution` and `setup.quick` can be set; the rest is the matrix
   case's. There is no `run_manifest.json` / `legoesm reproduce` for them.
-- **Held–Suarez ran at dt=200 s** although its template says
-  `dt_seconds: 600`. The driver's generic time-step check reduced it, with a
-  `WARNING` in the log. The first line of `results.txt` reads
+- **Held–Suarez ran at dt=30 s** although its template says
+  `dt_seconds: 600`. The lat-lon pole-cell limit and the driver's generic
+  time-step check reduced it, each with a `WARNING` in the log. The first line of `results.txt` reads
   "legoESM AMIP run" for every `ModelDriver` run, including this one.
 
 ## Features
@@ -290,7 +277,7 @@ above.
 - **Differentiable-first**: end-to-end `jax.grad` (and `eqx.filter_value_and_grad`) through the full coupled model, including MPI halo exchange and global reductions
 - **Conservation as a hard constraint**: mass conserved by construction; energy and momentum tracked diagnostically with explicit budget closure
 - **Modular & swappable** (the "lego" in legoESM): standard tensor-in / tendency-out interfaces let you swap dynamical cores, physics schemes, grids, vertical coordinates, time integrators, and complexity levels independently
-- **Multi-grid**: cubed-sphere (C-D grid, FV3-faithful PPM), lat-lon (C-grid), Gaussian/spectral, Voronoi/MPAS icosahedral
+- **Multi-grid**: cubed-sphere (FV3 duo-grid), lat-lon (C-grid), Gaussian/spectral, Voronoi/MPAS icosahedral
 - **Hardware-portable**: CPU, multi-GPU, TPU, Apple Silicon (Metal/CPU hybrid), and multi-node MPI / hybrid SPMD execution
 - **AI-ready**: SFNO-based neural cores and ML parameterizations co-exist with classical physics under the same interface; ERA5 initialization built-in
 
@@ -349,21 +336,22 @@ component plugs into the matrix framework.
 ### Atmosphere
 
 - **Dynamical cores** (canonical entries in `supported_matrix.py`):
-  - **Cubed-sphere C-D grid** (FV3-faithful PPM transport, divergence damping): shallow water, hydrostatic primitive equations, non-hydrostatic compressible Euler
+  - **Cubed-sphere FV3 duo-grid** (`fv3_duo`, the only cubed-sphere atmosphere core): one solver with a static hydrostatic / non-hydrostatic switch. The main lane runs dry dynamics plus, at most, Held–Suarez forcing or Kessler microphysics alone (hydrostatic only); full column physics runs on the column lane (`dycore.column_lane`). `float32` storage, MPI decomposition and other legacy options refuse; see [docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)
   - **Spectral / Gaussian grid** (semi-implicit, spherical-harmonic transforms, `complex128`): shallow water, hydrostatic, non-hydrostatic
   - **Lat-lon C-grid** (finite volume): shallow water, hydrostatic
   - **MPAS / Voronoi icosahedral**: hydrostatic, non-hydrostatic
-  - **SFNO data-driven cores**: shallow water and hydrostatic learned solvers
-  - **Tracer transport** modules on cubed-sphere, lat-lon, and Voronoi, with RK3 time stepping for full 3rd-order convergence
+  - **Doubly periodic plane**: non-hydrostatic compressible Euler for CRM/LES cases
+  - **SFNO data-driven cores**: shallow water and hydrostatic learned solvers; **U-cast** hydrostatic learned solver
+  - **Tracer transport** modules on cubed-sphere, lat-lon, MPAS Voronoi and spectral grids
 - **Single-column model (SCM)** (`legoesm.atmosphere.forcing.scm.scm.SingleColumnModel`, `scripts/matrix/run_scm_test_matrix.py`): dycore-free driver that reuses the full physics factory for RCE, GABLS-style boundary-layer cases, parameterization integration tests, and any-scheme × any-integrator swap-matrix sweeps
 - **Vertical coordinates**: pure sigma, hybrid sigma–pressure (L20–L60, sinh stretching), and the CAM 32-level hybrid table (`cam_l32`)
 - **Physics packages** (each with a config NamedTuple, factory dispatch in `integration.py`, and direct unit tests):
-  - **Radiation**: gray (Frierson-style) and RRTMGP correlated-k (LW + SW) with diurnal cycle, prescribed/transient ozone, aerosols (per-band SSA/asymmetry), solar TSI, and cloud–radiation coupling with McICA or maximum-random cloud overlap
+  - **Radiation**: gray (Frierson-style), RRTMGP correlated-k (LW + SW), and OpenIFS ecRad (`ecrad_ifs`, MPAS column lane only), with diurnal cycle, prescribed/transient ozone, aerosols (per-band SSA/asymmetry), solar TSI, and cloud–radiation coupling with McICA or maximum-random cloud overlap
   - **Convection**: Bechtold, Tiedtke, Kain–Fritsch, Zhang–McFarlane, Emanuel, Kuo, SBM, plus a deep convection adjustment (DCA) — sharing a unified mass-flux core with a stratospheric mass-flux gate
-  - **Microphysics**: Kessler, Sundqvist large-scale condensation, Morrison double-moment (CAM6 MG2 or SAM flavour), Seifert–Beheng, Thompson, P3, SDM, fast SBM, plus an ML emulator path
+  - **Microphysics**: Kessler, Sundqvist large-scale condensation, Morrison double-moment (CAM6 MG2 or SAM flavour), Seifert–Beheng, Thompson, P3, SDM, fast SBM, IFS CLOUDSC, plus an ML emulator path
   - **Cloud fraction**: Sundqvist, Xu–Randall, and CAM6 CLUBB (PDF liquid fraction + CAM ice fraction)
-  - **Boundary layer / turbulence**: Louis, Holtslag–Boville, YSU, EDMF, TKE 1.5-order, MYNN-2.5, CLUBB-lite, prognostic CLUBB, Smagorinsky, surface-layer Monin–Obukhov, vertical diffusion, with PBL-height diagnosis
-  - **Gravity-wave drag**: Lindzen, Hines, McFarlane, Rayleigh, E3SM/CAM (incl. frontogenesis source), prognostic spectral, ML emulator; `+`-joined compositions (e.g. `hines+mcfarlane`)
+  - **Boundary layer / turbulence**: Louis, Holtslag–Boville, YSU, EDMF, TKE 1.5-order, MYNN-2.5, CLUBB-lite, prognostic CLUBB, IFS VDF, Smagorinsky, surface-layer Monin–Obukhov, vertical diffusion, with PBL-height diagnosis
+  - **Gravity-wave drag**: Lindzen, Hines, McFarlane, Rayleigh, E3SM/CAM (incl. frontogenesis source), prognostic spectral, IFS WMS, ML emulator; `+`-joined compositions (e.g. `hines+mcfarlane`)
   - **Held–Suarez** dry forcing for benchmark runs
 - **Production AMIP configuration**: the CAM6 physics suite (Zhang–McFarlane, prognostic CLUBB, MG2-style Morrison, RRTMG + McICA, McFarlane orographic GWD, CESM Large–Yeager fluxes, interactive multilayer land) on the MPAS grid at level 6 / L32 — `config/amip/amip_production.yaml`; see [docs/user-guide/amip.md](docs/user-guide/amip.md)
 
@@ -396,7 +384,7 @@ component plugs into the matrix framework.
 
 - **Sea ice**: thermodynamic slab + free-drift + EVP / mEVP rheology (Hunke & Dukowicz 1997; Bouillon 2013 / Kimmritz 2015) on lat-lon C-grid and MPAS Voronoi with tensor pole-fold halo, multi-category ITD (Lipscomb 2001 linear remap), temperature-dependent albedo, transport
 - **Tier 1+2 extensions**: snow on ice, brine pockets, ridging, delta-Eddington shortwave, and melt ponds
-- Sea-ice test matrix (`scripts/matrix/run_sea_ice_test_matrix.py`): 15 standard tests covering thermo, dynamics, transport, ITD, integration
+- Sea-ice test matrix (`scripts/matrix/run_sea_ice_test_matrix.py`): tests covering thermodynamics, EVP/mEVP dynamics, transport, ITD and integration
 
 ### Lakes
 
@@ -421,7 +409,7 @@ component plugs into the matrix framework.
 - **GHG**: constant or time-varying (NetCDF), with CMIP6 experiment templates (piControl, historical, AMIP, 1pctCO2, SSP2-4.5, SSP5-8.5)
 - **Ozone / aerosol / solar**: climatological or transient from files; CMIP6-shape loaders for `vmro3`, Kinne aerosol, MPI-M 14-band TSI, and CMIP6 volcanic AOD
 - **Production AMIP**: `scripts/run/run_amip.py --config config/amip/amip_production.yaml` plus the machine input paths of `config/amip/amip_production.sh` (Levante) or `config/amip/amip_production.ginsburg.sh` (Ginsburg)
-- **AMIP forcing smoke deck** (`scripts/run/run_amip_smoke_deck.py`, not production): a C16 RRTMG + Sundqvist + Morrison + SBM + Louis stack on flat terrain (no land) with synthetic forcing by default, exercising the transient forcing plumbing on every grid
+- **AMIP forcing smoke deck** (`scripts/run/run_amip_smoke_deck.py`, not production): a C16 RRTMG + Sundqvist + Morrison + SBM + Louis stack on flat terrain (no land) with synthetic forcing by default, exercising the transient forcing plumbing. Its default grid (`--grid-type cubed_sphere`) is refused on current `main`; choose `latlon`, `gaussian` or `mpas`, on `latlon` pass `--no-aerosol-ccn` (its default aerosol-CCN coupling is refused there with its Sundqvist clouds; on `gaussian` and `mpas` the deck skips that coupling), and pass `--auto-generate` to create the synthetic forcing files (see [docs/user-guide/amip.md](docs/user-guide/amip.md))
 - **OMIP forcing** (`scripts/run/run_omip.py`)
 - **Real topography / bathymetry** as above
 
@@ -444,7 +432,7 @@ component plugs into the matrix framework.
 - **OMIP / centennial ocean driver** (`scripts/run/run_omip.py`) — multi-decade JRA55-do or idealized OMIP-2 spin-up across lat-lon, tripolar (eORCA1), cubed-sphere, and MPAS Voronoi grids, with auto-restart, AMOC / OSNAP / RPE tracking, and a `jra55_3way` run set (MPAS ico5 / ico6 / tripole eORCA1)
 - **Single-column driver** (`scripts/matrix/run_scm_test_matrix.py`) — RCE, GABLS1, Ekman, Wangara, and oracle generation through one dispatcher; any-scheme × any-integrator swap matrix
 - **Offline land driver** (`scripts/run/run_lmip.py`) — single-point multilayer land 10-year soil spin-up before ERA5 coupling
-- **`PhysicsPipeline`** — radiation sub-cycling via `jax.lax.cond`, with cloud-radiation coupling and ML-physics dispatch
+- **`PhysicsPipeline`** — the compiled physics pipeline (radiation sub-cycling via `jax.lax.cond`, cloud-radiation coupling, ML-physics dispatch). Production multilayer land runs only on the column loop (MPAS, or `dycore.column_lane`); the compiled pipeline keeps it only for ML training entry points, which set `ExperimentConfig.ml_pipeline=True`
 - **`DiagnosticCollector`** — energy budget, monthly means, snapshot history
 
 ### Parallelism
@@ -462,7 +450,7 @@ component plugs into the matrix framework.
 - **Test matrices**:
   - Atmosphere: `scripts/matrix/run_atmosphere_test_matrix.py` (Williamson 2/5/6, DCMIP-2016 / Ullrich (2014) baroclinic wave + its rotated variants (DCMIP 2008 1-3-0/2-3-0 rotation recipe), Held–Suarez ± topography, DCMIP 2012 §2-0-0 rest-with-topography, DCMIP transport, RCE, …) — selectable via `--family {sw,hydro,nh,climate,tracer,moist,dcmip2008,dcmip2012,dcmip2016,hughes,all}` or `--only {sw,hydro,nh,all}`. Williamson CLI emits both PlateCarree u/v and native D-grid winds for plotting (issue #274)
   - Ocean: `scripts/matrix/run_ocean_test_matrix.py` (lat-lon, tripolar, cubed-sphere, MPAS Voronoi)
-  - Sea ice: `scripts/matrix/run_sea_ice_test_matrix.py` (15 benchmark tests)
+  - Sea ice: `scripts/matrix/run_sea_ice_test_matrix.py`
 - **CFL-aware numerical-convergence tests + plotters**: term-by-term analytic shallow-water and ocean tests
 - **Dycore validation catalog**: [`docs/validation/dycore_validation_catalog.md`](docs/validation/dycore_validation_catalog.md) — complete have/missing inventory against Hughes (2026) *"How to validate a 3D spherical dynamical core"* tutorial
 - **Ocean fidelity assessment harness** (`ocean/fidelity/`): Veros DINO / Eady adapters and cross-model comparison reports under `docs/ocean/fidelity/`
@@ -518,10 +506,10 @@ independently-installable members (`legoesm-core`, `legoesm-atmosphere`,
 others as ordinary distributions (`legoesm-core~=1.0.0`, …) that resolve to the
 in-tree source **only via** `[tool.uv.sources]` (`workspace = true`).
 
-From PyPI, `pip install legoesm` (or one member, e.g. `pip install
-legoesm-ocean`) installs released wheels. **From a checkout, a bare `pip install .`
-(or `pip install ./packages/atmosphere`) fails** for any member version not yet
-on PyPI, with `Could not find a version that satisfies the requirement
+The packages are not published on PyPI: the release workflow
+(`.github/workflows/release.yml`) can publish them when a version tag is pushed,
+but on 2026-12-03 neither `legoesm` nor any `legoesm-*` member was on PyPI. **From a checkout, in a clean environment using public PyPI, a bare `pip install .`
+(or `pip install ./packages/atmosphere`) fails** with `Could not find a version that satisfies the requirement
 legoesm-core~=1.0.0 … (from versions: none)`: plain pip ignores `[tool.uv.sources]`
 and looks for the members on PyPI. For a checkout you need either
 `uv` (which understands the workspace) or the bundled helper (which resolves the
@@ -530,7 +518,7 @@ inter-member dependency DAG against the in-tree source instead of PyPI):
 ```bash
 # With uv — resolves the whole workspace natively:
 uv sync --extra dev                 # full dev install
-uv pip install --package legoesm-ocean   # one component, standalone
+uv sync --package legoesm-ocean        # one component, standalone
 
 # Pip-only (no uv) — scripts/experiment/install_federation.py resolves the DAG:
 python scripts/experiment/install_federation.py --all --extras dev   # full dev install
@@ -646,20 +634,19 @@ gates the matrix runners use.
 
 ## More example runs
 
-These commands come from the previous Quick Start. They were **not**
-re-run for the getting-started walkthrough above, and several need external
-forcing data or many hours of compute. The production AMIP commands need the
+These commands come from the previous Quick Start. Unless marked, they were
+**not** re-run for the getting-started walkthrough above, and several need
+external forcing data or many hours of compute. Three earlier examples were
+removed because current `main` refuses them at setup (checked 2026-12-03):
+`legoesm test williamson`, a bare cubed-sphere `run_amip.py` and
+`run_coupled.py --preset slab_simple` (whose default grid is the cubed sphere).
+The two cubed-sphere runs stop because the FV3 duo-grid main lane has no
+energy fixer wired. The production AMIP commands need the
 machine input paths that the `config/amip/amip_production*.sh` launchers
 provide.
 
 ```bash
 # Install first: see Getting started above, or Installing below.
-
-# Run Williamson Test Case 2 (cubed-sphere shallow water)
-legoesm test williamson --case 2 --resolution 48 --days 5
-
-# Run an atmosphere AMIP smoke test (bare-CLI default physics)
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type cubed_sphere --resolution 16 --days 365
 
 # Production AMIP (CAM6 suite on MPAS; needs the machine paths in amip_production.sh)
 PY=.venv/bin/python DAYS=60 OUTDIR=results/amip_prod
@@ -672,20 +659,15 @@ source config/amip/amip_production.ginsburg.sh
 JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
     --config config/amip/amip_production.yaml "${AMIP_PATH_FLAGS[@]}" --days 30
 
-# Single-column radiative-convective equilibrium (issue #277)
+# Single-column radiative-convective equilibrium (issue #277; a 1-day run passed on 2026-12-03)
 JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu python scripts/matrix/run_scm_test_matrix.py rce --days 50
-
-# Run a fully coupled simulation (slab ocean + bucket land)
-JAX_ENABLE_X64=1 python scripts/run/run_coupled.py --preset slab_simple --days 365
 
 # Run an OMIP-2 spin-up on the tripolar eORCA1 grid (30 years)
 JAX_ENABLE_X64=1 python scripts/run/run_omip.py --grid tripole --days 10950
 
-# Single-point multi-year multilayer land spin-up
+# Single-point multi-year multilayer land spin-up (a 1-day run passed on 2026-12-03;
+# writes lmip_output/ in the current directory)
 JAX_ENABLE_X64=1 python scripts/run/run_lmip.py --lat 45.5 --lon -93.1 --days 3650
-
-# Smoke-test the AMIP forcing plumbing (synthetic forcing, flat, not production)
-JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py
 
 # Tests
 JAX_ENABLE_X64=1 pytest tests/
@@ -695,7 +677,7 @@ JAX_ENABLE_X64=1 pytest tests/
 
 ### Compatibility Matrix
 
-**Install minimum** (from `pyproject.toml`): Python ≥3.11, JAX ≥0.5.3, mpi4jax ≥0.8,<0.10 (optional), mpi4py ≥4.1,<5 (optional).
+**Install minimum** (from `pyproject.toml`): Python ≥3.11, JAX ≥0.7.2, mpi4jax ≥0.8,<0.10 (optional), mpi4py ≥4.1,<5 (optional).
 
 **Tested range** — the versions CI and benchmarks run against:
 
@@ -768,8 +750,11 @@ If you are on Apple Silicon and want to use the spectral solver, force the CPU b
 JAX_PLATFORMS=cpu python your_script.py
 ```
 
-The **finite-volume solvers** (cubed-sphere shallow water, hydrostatic primitive
-equations, lat-lon C-grid) work on all backends including Metal, using `float32` precision.
+The lat-lon C-grid **finite-volume solvers** (shallow water, hydrostatic
+primitive equations) can run in `float32`, the precision Metal supports; this
+was not re-verified on Metal. The cubed-sphere FV3 duo-grid core refuses
+`float32` storage (see
+[docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)).
 
 To check your current JAX backend:
 
@@ -780,7 +765,7 @@ python -c "import jax; print(jax.default_backend())"
 ## Versioning
 
 legoESM follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`).
-**Current release: `1.0.0` (legoESM 1.0).**
+**Current release: `1.0.1` (legoESM 1.0).**
 
 The version is **single-sourced and lockstep across the whole federation**:
 
@@ -789,7 +774,7 @@ The version is **single-sourced and lockstep across the whole federation**:
 - **Lockstep members** — all eight workspace packages
   (`legoesm-core`, `-atmosphere`, `-ocean`, `-land`, `-ice`, `-coupler`, `-ml`,
   `-tools`) share the same version and depend on each other with `~=1.0.0`, so a
-  non-workspace `pip install legoesm` can never resolve a mismatched core. Bump
+  non-workspace install can never resolve a mismatched core. Bump
   them together.
 - **Runtime resolution** — `legoesm._version.__version__` reports the version
   of *the code actually executing*: it reads the source-tree `pyproject.toml`
