@@ -84,14 +84,18 @@ def _old_limiter(nsagg, N_s, nsrc, dt):
 
 
 def test_limiter_bitwise_unchanged_on_nonzero_sinks():
+    """Either sign of the sink, negative sources, absent snow, NaN inputs."""
     rng = np.random.default_rng(2)
-    n = 4096
-    nsagg = -jnp.asarray(10.0 ** rng.uniform(-300, 3, n))
-    N_s = jnp.asarray(10.0 ** rng.uniform(-300, 6, n)) * (rng.uniform(size=n) > 0.2)
-    nsrc = jnp.asarray(10.0 ** rng.uniform(-300, 3, n)) * rng.choice([0.0, 1.0, -1.0], n)
+    n = 8192
+    nsagg = jnp.asarray(10.0 ** rng.uniform(-300, 3, n) * rng.choice([-1.0, -1.0, 1.0], n))
+    N_s = jnp.asarray(10.0 ** rng.uniform(-300, 6, n) * (rng.uniform(size=n) > 0.2))
+    nsrc = jnp.asarray(10.0 ** rng.uniform(-300, 3, n) * rng.choice([0.0, 1.0, -1.0], n))
+    nsagg, N_s, nsrc = (x.at[i::97].set(jnp.nan) for i, x in enumerate((nsagg, N_s, nsrc)))
     new, skipped = W.mg2_snow_number_limiter(nsagg, N_s, nsrc, 600.0, OMSM, N_s > 0)
-    assert bool(jnp.all(new == _old_limiter(nsagg, N_s, nsrc, 600.0)))
+    old = _old_limiter(nsagg, N_s, nsrc, 600.0)
+    assert np.array_equal(np.asarray(new), np.asarray(old), equal_nan=True)
     assert not bool(jnp.any(skipped))
+    assert int(jnp.sum((old != nsagg) & (nsagg > 0))) > 0     # limited positive sinks are exercised
 
 
 def test_limiter_skips_and_counts_a_zero_sink_with_a_negative_source():

@@ -1525,11 +1525,12 @@ def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
     ``nsrc`` there (never the case in the Fortran) made the ratio
     ``0 * (negative / 0)`` = NaN.  ``skipped`` marks those cells (limiter
     triggered, sink zero): a non-zero count is an upstream sign error in a
-    snow-number source.  Forward bitwise unchanged where ``nsagg < 0``.
+    snow-number source.  Forward bitwise unchanged wherever ``nsagg != 0``
+    (either sign) and for NaN inputs.
     ``live`` gates the ratio's tangent (:func:`div_gated_tangent`)."""
     N_avail = jnp.clip(N_s, 0.0)
     trig = (-nsagg - nsrc) * dt > N_avail
-    act = trig & (nsagg < 0.0)
+    act = trig & (nsagg != 0.0)
     ratio = div_gated_tangent(N_avail / dt + nsrc,
                               jnp.where(act, -nsagg, 1.0), live) * omsm
     return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
