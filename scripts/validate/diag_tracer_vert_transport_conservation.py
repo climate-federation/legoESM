@@ -152,7 +152,8 @@ def main():
           f"{'conservative(sb)':>17s} {'difference':>13s} "
           f"{'GLOBAL adv':>13s} {'GLOBAL sb':>13s}")
     names = list(state.tracers.keys()) if state.tracers else []
-    cond = [n for n in names if n in ("q_c", "q_r", "q_i", "q_s", "q_g")]
+    # condensate MASS only (the scheme's declaration; P3: q_s/q_g are rime)
+    cond = [n for n in names if n in driver._water_mass_names()[1:]]
     band_tot = {"adv": 0.0, "sb": 0.0}
     for n in names:
         r = state.tracers[n]

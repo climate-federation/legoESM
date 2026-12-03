@@ -67,6 +67,7 @@ from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn,
     min_tracer_slots,
 )
+from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
 from legoesm.atmosphere.physics.radiation.config import (
     GrayRadiationConfig,
@@ -1213,11 +1214,6 @@ def _preseed_column_tracers(scm: SingleColumnModel, microphysics_scheme: str) ->
     scm.state = scm.state._replace(tracers=tracers)
 
 
-#: The condensate species, in the ONE order both the total and the split sum
-#: them in.  Keeping a single ordered list is what lets the split be added
-#: without perturbing the total by a rounding ulp, so a re-run of an existing
-#: arm still reproduces its scores bit-for-bit.
-_CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
 #: The non-precipitating half.  Mirrors the CRM reference's own split, whose
 #: ``cond`` is ``clw_avg + cli_avg + plw_avg + pli_avg`` and whose ``qcloud``
 #: is ``clw_avg + cli_avg``; the archive's precipitating ice covers snow AND
@@ -1226,15 +1222,13 @@ _CLOUD_TRACERS = frozenset({"q_c", "q_i"})
 
 
 def _condensate_species(microphysics_scheme: str) -> tuple[str, ...]:
-    """Condensate tracer names carried by ``microphysics_scheme``, in order.
-
-    p3 carries no separate graupel category — its rimed ice lives in the ice
-    variable — so ``q_g`` is excluded there.  This is the reference exclusion
-    the summed form has always applied, stated once instead of twice.
+    """Condensate-MASS tracer names of ``microphysics_scheme``, in the ONE
+    order (``CONDENSATE_TRACERS``) both the total and the split sum them in,
+    so the split adds no rounding ulp to the total.  The scheme's own
+    declaration: P3 keeps rime mass (inside ``q_i``) in ``q_s`` and rime
+    volume in ``q_g``, so neither is condensate mass there.
     """
-    if microphysics_scheme == "p3":
-        return tuple(n for n in _CONDENSATE_TRACERS if n != "q_g")
-    return _CONDENSATE_TRACERS
+    return condensate_mass_species(microphysics_scheme)
 
 
 def _qcond_from_tracers(tracers: dict[str, Field], microphysics_scheme: str) -> jax.Array:

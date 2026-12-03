@@ -166,6 +166,8 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None):
 
 
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
+#: their standard tracer-slot indices (slot 0 = q_v)
+CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
 
 
 def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):

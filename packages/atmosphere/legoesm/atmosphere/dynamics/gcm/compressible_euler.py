@@ -104,6 +104,7 @@ from legoesm.atmosphere.physics.turbulence.amd import (AMD_DENOM_FLOOR_WIDTH,
                                                         AMD_FLOOR_WIDTH)
 from legoesm.atmosphere.physics.turbulence.vreman import VREMAN_BBETA_GUARD_WIDTH
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.thermo import density_temperature, modified_moist_potential_temperature
 
 
@@ -487,6 +488,10 @@ class CompressibleEulerConfig(NamedTuple):
                                           # storage dtype each stage, SSP-RK3 uses
                                           # rounding-safe combinations, and the
                                           # dry-mass fixer sums run in fp64.
+    # condensate-MASS tracer slots of the run's microphysics (its
+    # declaration, microphysics.config.condensate_mass_slots; P3 reuses
+    # slots 4/5 for rime mass/volume): the buoyancy loading reads these.
+    condensate_slots: tuple = CONDENSATE_SLOTS
 
 
 # ==============================================================================
@@ -504,7 +509,7 @@ class CompressibleEulerConfig(NamedTuple):
 #: (``water_vapour_slot`` / ``condensate_slots``) so a run carrying passive
 #: tracers names its layout explicitly (``water_vapour_slot=None``: no water).
 NH_VAPOUR_SLOT = 0
-NH_CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
+NH_CONDENSATE_SLOTS = CONDENSATE_SLOTS
 
 
 def moist_theta_factors(theta_total, tracers, vapour_slot=NH_VAPOUR_SLOT,

@@ -82,6 +82,22 @@ def condensate_mass_slots(scheme: str) -> tuple[int, ...]:
                  for n in condensate_mass_species(scheme))
 
 
+def require_condensate_slots(scheme: str, condensate_slots, where: str) -> None:
+    """Raise unless a core's ``condensate_slots`` (``None`` = the standard
+    slots 1-5) are ``scheme``'s declared condensate-mass slots (vote
+    2026-12-03 V2: author/GLM/codex a, a, a), so a P3 run cannot load its
+    rime slots as mass on a core left at the default."""
+    have = (tuple(1 + i for i in range(len(CONDENSATE_TRACERS)))
+            if condensate_slots is None else tuple(condensate_slots))
+    want = condensate_mass_slots(scheme)
+    if have != want:
+        raise ValueError(
+            f"{where}: microphysics {scheme!r} declares condensate-mass slots "
+            f"{want}, but the dynamics core loads {have} (set the core "
+            f"config's condensate_slots=condensate_mass_slots({scheme!r}); "
+            f"P3 keeps rime mass/volume in slots 4/5, not as condensate).")
+
+
 # Schemes carrying the guard (kept sorted; used in the fail-loud messages below
 # and asserted against the factory by the ratchet).
 HARD_SAT_GUARD_SCHEMES = (

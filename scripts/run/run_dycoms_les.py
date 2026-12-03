@@ -74,6 +74,7 @@ from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     MorrisonConfig,
+    condensate_mass_slots,
 )
 from legoesm.atmosphere.physics.radiation.simple_lw import (  # noqa: E402
     SimpleLWConfig,
@@ -304,6 +305,7 @@ def parse_args():
 def build(args, dtype):
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
+        condensate_slots=condensate_mass_slots(args.microphysics),
         z0=args.z0, dealias=True, c_s=args.cs,
         smagorinsky_dynamic=args.dynamic, sgs_model=args.sgs_model,
         time_scheme=args.time_scheme, nu_floor=args.nu_floor,
@@ -440,7 +442,8 @@ def main():
         else MicrophysicsConfig(scheme=args.microphysics))
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
-                                     dt0 * args.micro_every)
+                                     dt0 * args.micro_every,
+        condensate_slots=g.cfg.condensate_slots)
     lw_tend = make_stevens_lw(g, ref, dtype)
 
     # Subsidence w_ls = −D·z on θ and q_t (slots 0 + 1); upwind in z.
@@ -479,7 +482,10 @@ def main():
             dth, dtr, _pr = micro(state.theta, state.tracers)
             trn = state.tracers + dt * args.micro_every * dtr
             wat = trn[..., :6]
-            created = jnp.sum(jnp.clip(-wat, 0.0, None))
+            # water MASS slots only (P3: slots 4/5 are rime mass/volume)
+            created = jnp.sum(jnp.clip(
+                -trn[..., jnp.asarray([k for k in (0,) + g.cfg.condensate_slots
+                                if k < trn.shape[-1]])], 0.0, None))
             trn = jnp.concatenate([jnp.clip(wat, 0.0, None),
                                    jnp.clip(trn[..., 6:], 0.0, None)], axis=-1)
             state = state._replace(

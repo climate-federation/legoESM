@@ -3,7 +3,7 @@
 Connects the (Boussinesq) spectral LES core to the SWAPPABLE legoESM
 microphysics dispatch — the same per-scheme tendency interface the plane CRM
 uses (``microphysics/integration._get_microphysics_fn``), so Morrison (default),
-Kessler, Thompson, SDM, … all swap by ``MicrophysicsConfig.scheme`` with no
+Kessler, Thompson, P3, SDM, … all swap by ``MicrophysicsConfig.scheme`` with no
 core change. Two pieces:
 
 * :func:`make_anelastic_reference` — a FIXED hydrostatic reference column
@@ -43,7 +43,8 @@ import jax.numpy as jnp
 from jax import lax
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    MicrophysicsConfig, require_condensate_slots)
 from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn,
     min_tracer_slots,
@@ -90,7 +91,7 @@ def moist_diagnostics(u, v, w_centre, theta, tracers, rho_c, dz, dx,
         qv_min=float(qv.min()), qv_max=float(qv.max()), qc_max=float(qc.max()))
 
 
-def conserving_positive(tracers, rho_c, dz, n_water=6):
+def conserving_positive(tracers, rho_c, dz, n_water=6, mass_slots=None):
     """MASS-CONSERVING positivity fixer for the water tracers (slots 0..n_water-1).
 
     The pseudo-spectral scalar transport is NON-MONOTONE: at the sharp trade /
@@ -105,14 +106,18 @@ def conserving_positive(tracers, rho_c, dz, n_water=6):
 
     Returns ``(tracers_fixed, created_water)`` where ``created_water`` is the
     column-summed water the OLD clip WOULD have created — a near-zero
-    monotonicity diagnostic, kept for the run log.
+    monotonicity diagnostic, kept for the run log, over q_v and the
+    condensate-MASS slots ``mass_slots`` (``None`` = all water slots; P3's
+    rime slots 4/5 are fixed but not counted).
     """
     w = rho_c * dz                                       # (nz,) mass weight
     q = tracers[..., :n_water]                           # (ny,nx,nz,n_water)
     q_clip = jnp.clip(q, 0.0, None)
     col_before = jnp.sum(q * w[None, None, :, None], axis=2, keepdims=True)
     col_clip = jnp.sum(q_clip * w[None, None, :, None], axis=2, keepdims=True)
-    created = jnp.sum(jnp.clip(-q, 0.0, None) * w[None, None, :, None])
+    q_m = (q if mass_slots is None else q[..., jnp.asarray(
+        [k for k in (0,) + tuple(mass_slots) if k < q.shape[-1]])])
+    created = jnp.sum(jnp.clip(-q_m, 0.0, None) * w[None, None, :, None])
     # factor ≤ 1 removes the borrowed mass from the positives; guard an
     # all-nonpositive column (col_clip→0) by leaving it at zero.
     factor = jnp.where(col_clip > 1e-30, col_before / col_clip, 0.0)
@@ -178,7 +183,8 @@ def make_anelastic_reference(z_c, z_f, p_sfc, theta_prof, qv_prof=None,
 
 
 def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
-                             ref: SpectralRefState, dz: float, dt: float):
+                             ref: SpectralRefState, dz: float, dt: float,
+                             condensate_slots=None):
     """Build the swappable microphysics adapter for the spectral LES.
 
     Returns ``micro(theta, tracers, w=None) -> (dtheta_dt, dtracers_dt,
@@ -191,6 +197,8 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
     ``dz`` is the (uniform) LES layer thickness, ``dt`` the LES step (used by
     the scheme's sedimentation positivity limiter).  ``w`` (cell-centred,
     bottom-up) is read by ``thompson`` only, which refuses without it.
+    ``condensate_slots``: the LES core config's ``condensate_slots``; must
+    equal the scheme's declared condensate-mass slots (``None`` = 1-5).
     """
     scheme_name, micro_fn, scheme_config = get_microphysics_fn(micro_config)
     if scheme_name == "ml_emulator":
@@ -208,16 +216,11 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
             "near-100% cloud cover and inflated LWP (BOMEX/DYCOMS/RICO measured "
             "cloud_cover ~0.9-1.0, LWP 20-43 g/m^2 vs 0.03-0.24 / 0.4-5 g/m^2 for "
             "the resolved-cloud schemes). Use a resolved-cloud microphysics: "
-            "kessler, seifert_beheng, morrison, thompson, sdm, or fast_sbm.")
-    if scheme_name == "p3":
-        # Vote 2026-12-03 (author/GLM/codex: B, B, B): refuse until the LES
-        # cores read the scheme's condensate-mass slots.
-        raise ValueError(
-            "spectral-LES microphysics adapter: 'p3' stores the rime MASS in "
-            "slot 4 (already inside ice, slot 3) and the rime VOLUME in slot "
-            "5, but the LES cores' buoyancy and SGS stability count slots 1-5 "
-            "as condensate mass (microphysics.config.condensate_mass_slots is "
-            "not yet threaded into them).  Use another resolved-cloud scheme.")
+            "kessler, seifert_beheng, morrison, thompson, p3, sdm, or fast_sbm.")
+    # the LES core's condensate_slots must be the scheme's declaration
+    # (None = the standard slots 1-5; P3 leaves out its rime slots 4/5)
+    require_condensate_slots(scheme_name, condensate_slots,
+                             "spectral-LES microphysics adapter")
     if micro_fn is None:                                   # scheme "none"
         raise ValueError("microphysics scheme 'none' — build no adapter; run "
                          "the dry driver instead.")

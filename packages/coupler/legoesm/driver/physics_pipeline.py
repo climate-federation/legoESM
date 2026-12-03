@@ -366,6 +366,9 @@ class PhysicsPipeline:
         self.budget_ledger = False  # set by build_physics_pipeline
         # Cell areas weighting the ledger's global means (None = one column).
         self._ledger_area = None
+        # condensate-MASS species (the microphysics scheme's declaration;
+        # P3's q_s/q_g carry rime mass inside q_i / rime volume)
+        self._condensate_mass = ("q_c", "q_r", "q_i", "q_s", "q_g")
         # grid-cell area [m^2] for Sundqvist's GFS ice-autoconversion blend
         # (set by the builder; None on grids without one -> Sundqvist raises)
         self.grid_area = None
@@ -1928,9 +1931,14 @@ class PhysicsPipeline:
         if self.budget_ledger:
             from legoesm.diagnostics.process_ledger import ledger_entry
             _bl_dsigma = self.sigma_half[1:] - self.sigma_half[:-1]
+            # left-to-right as before (bit-identical for non-P3 schemes)
+            _bl_mq = dq_v_dt_micro + dq_c_dt + dq_r_dt + dq_i_dt
+            if "q_s" in self._condensate_mass:
+                _bl_mq = _bl_mq + dq_s_dt
+            if "q_g" in self._condensate_mass:
+                _bl_mq = _bl_mq + dq_g_dt
             _bl_micro = ledger_entry(
-                dq_v_dt_micro + dq_c_dt + dq_r_dt
-                + dq_i_dt + dq_s_dt + dq_g_dt,
+                _bl_mq,
                 dT_dt_micro, p_s, _bl_dsigma, area=self._ledger_area)
             # Convection's column store contribution: vapour tendency plus —
             # for detraining (mass-flux) schemes only — the anvil condensate
@@ -2020,7 +2028,13 @@ class PhysicsPipeline:
                         "convection detrains rain and snow (IFS PSNDE) but "
                         "this run carries no snow species")
                 dq_r_dt = dq_r_dt + ad.unflatten_3d(_detr_r)
-                dq_s_dt = dq_s_dt + ad.unflatten_3d(_detr_s)
+                if "q_s" in self._condensate_mass:
+                    dq_s_dt = dq_s_dt + ad.unflatten_3d(_detr_s)
+                else:
+                    # q_s holds rime mass (P3): the snow joins the one free
+                    # ice category, number and rime unchanged (vote
+                    # 2026-12-03 V3: author/GLM/codex a, b, b)
+                    dq_i_dt = dq_i_dt + ad.unflatten_3d(_detr_s)
         else:
             # Convective precip = the column-net VAPOUR sink of the convective
             # tendency (mass-EXACT for every adjustment scheme: water removed
@@ -2664,8 +2678,13 @@ class PhysicsPipeline:
             )
             _bl_rad = ledger_entry(None, dT_dt_rad, p_s, _bl_dsigma,
                                    area=self._ledger_area)
+            _bl_tq = dq_v_dt + dq_c_dt + dq_r_dt + dq_i_dt
+            if "q_s" in self._condensate_mass:
+                _bl_tq = _bl_tq + dq_s_dt
+            if "q_g" in self._condensate_mass:
+                _bl_tq = _bl_tq + dq_g_dt
             _bl_total = ledger_entry(
-                dq_v_dt + dq_c_dt + dq_r_dt + dq_i_dt + dq_s_dt + dq_g_dt,
+                _bl_tq,
                 dT_dt, p_s, _bl_dsigma, area=self._ledger_area)
             _bl_other = _bl_total - (_bl_turb + _bl_conv + _bl_micro + _bl_rad)
             _bl_out = jnp.zeros((N_LEDGER, 2), dtype=_bl_total.dtype)
@@ -5956,6 +5975,11 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         getattr(getattr(config, 'output', None), 'budget_ledger', False))
     if pipeline.budget_ledger and not isinstance(grid, SingleColumnGrid):
         pipeline._ledger_area = grid.grid_area
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_species,
+    )
+    pipeline._condensate_mass = condensate_mass_species(
+        getattr(config, 'microphysics', 'none'))
     pipeline.grid_area = getattr(grid, "grid_area", None)
     pipeline._cloud_convective = getattr(config, 'convective_cloud', False)
     pipeline._cloud_rh_crit = getattr(config, 'cloud_rh_crit', None)

@@ -142,7 +142,8 @@ def main():
         else MicrophysicsConfig(scheme=args.microphysics))
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
-                                     dt0 * args.micro_every)
+                                     dt0 * args.micro_every,
+        condensate_slots=g.cfg.condensate_slots)
     forcing = bx.make_forcing_fn(g, ref, forc, dtype)
 
     # Interactive bulk surface fluxes over the fixed SST (van Zanten):
@@ -177,7 +178,10 @@ def main():
             dth, dtr, pr = micro(state.theta, state.tracers)
             tr = state.tracers + dt * args.micro_every * dtr
             wat = tr[..., :6]
-            created = jnp.sum(jnp.clip(-wat, 0.0, None))
+            # water MASS slots only (P3: slots 4/5 are rime mass/volume)
+            created = jnp.sum(jnp.clip(
+                -tr[..., jnp.asarray([k for k in (0,) + g.cfg.condensate_slots
+                                if k < tr.shape[-1]])], 0.0, None))
             tr = jnp.concatenate([jnp.clip(wat, 0.0, None),
                                   jnp.clip(tr[..., 6:], 0.0, None)], axis=-1)
             state = state._replace(

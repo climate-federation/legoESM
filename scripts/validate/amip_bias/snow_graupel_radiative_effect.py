@@ -37,7 +37,15 @@ def main(argv=None) -> int:
     p.add_argument("--mesh-level", type=int, default=6)
     p.add_argument("--n-times", type=int, default=8,
                    help="local-time quadrature points over the diurnal cycle")
+    p.add_argument("--microphysics", required=True,
+                   help="the run's microphysics scheme; refused when its "
+                        "q_s/q_g are not snow/graupel mass (P3 rime)")
     args = p.parse_args(argv)
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_species)
+    if not {"q_s", "q_g"} <= set(condensate_mass_species(args.microphysics)):
+        raise SystemExit(f"{args.microphysics!r} keeps no snow/graupel "
+                         "mass in q_s/q_g (P3: rime mass/volume)")
 
     import jax.numpy as jnp
     from legoesm import constants

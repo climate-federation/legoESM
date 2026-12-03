@@ -1464,9 +1464,11 @@ def make_radiation_physics(
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
 
-    ``condensate_slots`` (MPAS-NH only): the microphysics scheme's condensate
-    MASS slots (``microphysics.config.condensate_mass_slots``) for the moist
-    EOS the radiation's p and T are formed from; ``None`` = the standard slots.
+    ``condensate_slots``: the microphysics scheme's condensate MASS slots
+    (``microphysics.config.condensate_mass_slots``; ``None`` = the standard
+    slots).  MPAS-NH forms its moist-EOS p and T from them; every lane
+    refuses a snow optics input (CAM6 snow, ecRad IFS) when slot 4 (q_s) is
+    not condensate mass (P3 keeps rime mass there, already inside the ice).
 
     ``ecrad_ifs_full_call`` (``scheme="ecrad_ifs"``, MPAS lane only): whether
     this variant makes the full radiation call (the TSI, gas and ozone inputs
@@ -1504,6 +1506,17 @@ def make_radiation_physics(
     Callable
         Physics function with the correct signature for the model.
     """
+    if condensate_slots is not None and 4 not in tuple(condensate_slots):
+        _snow_rad = (radiation_config.scheme == "ecrad_ifs" or bool(getattr(
+            getattr(radiation_config, "cloud_config", None),
+            "cam6_snow_in_rad", False)))
+        if _snow_rad:
+            raise ValueError(
+                "radiation snow optics (ecRad IFS / CloudConfig."
+                "cam6_snow_in_rad) read q_s as snow mass, but this run's "
+                "microphysics keeps rime there, not condensate mass "
+                f"(condensate slots {tuple(condensate_slots)}; vote "
+                "2026-12-03 V1: author/GLM/codex a, a, a).")
     # Cloud-radiation gate consistency — single chokepoint every standalone
     # dycore radiation factory (incl. combined.py / AIMIP spectral_pe) passes
     # through.  See ``_validate_cloud_gate`` for why this is required.

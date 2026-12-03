@@ -3194,7 +3194,9 @@ class CoupledESMDriver:
                     # (same (1/g) INT q dp mass weighting); each accessor is
                     # None when that species is not carried (dry/kessler).
                     w_atm = column_water_vapor(self._atm.current_tracer("q_v"), p_s, dsig)
-                    for _qn in ("q_c", "q_r", "q_i", "q_s", "q_g"):
+                    # condensate MASS only (the microphysics declaration;
+                    # P3's q_s/q_g hold rime mass inside q_i / rime volume)
+                    for _qn in self._atm._water_mass_names()[1:]:
                         _qx = self._atm.current_tracer(_qn)
                         if _qx is not None:
                             w_atm = w_atm + column_water_vapor(_qx, p_s, dsig)

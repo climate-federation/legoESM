@@ -53,6 +53,9 @@ def column_paths(ck):
 
 def _report(run):
     rd = f"{rb.ROOT}/{run}"
+    if not {"q_s", "q_g"} <= set(rb.run_condensate_mass(run)):
+        raise SystemExit(f"FATAL: {run}'s microphysics keeps no snow/graupel "
+                         "mass in q_s/q_g (P3: rime mass/volume)")
     lat, _lon, area = mesh_coords(json.load(open(f"{rd}/experiment_config.json")))
     cks = sorted(glob.glob(f"{rd}/checkpoint_day_*.npz"))
     if not cks:

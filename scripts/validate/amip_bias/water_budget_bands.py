@@ -35,6 +35,12 @@ from legoesm import constants  # noqa: E402
 SEC_PER_DAY = 86400.0
 _WATER = ("trc_q_v", "trc_q_c", "trc_q_i", "trc_q_r", "trc_q_s", "trc_q_g")
 
+def _run_water(run):
+    """``_WATER`` restricted to q_v + the run's condensate mass."""
+    keep = ("q_v",) + rb.run_condensate_mass(run)
+    return tuple(k for k in _WATER if k[4:] in keep)
+
+
 # Bands PARTITION the globe so a convergence excess in one strip has to show as
 # a divergence excess in another: a band list with gaps hides the source, which
 # is exactly what a tropics-only table did.
@@ -43,17 +49,18 @@ BANDS = {"SH extratrop 90-30S": (-90.0, -30.0), "SH trades 30-10S": (-30.0, -10.
          "NH extratrop 30-90N": (30.0, 90.0), "global": (-90.0, 90.0)}
 
 
-def column_water(ck):
-    """Total atmospheric water [kg/m2] per column from one checkpoint."""
+def column_water(ck, water=_WATER):
+    """Total atmospheric water [kg/m2] per column from one checkpoint;
+    ``water`` = the run's water-mass tracers (:func:`_run_water`)."""
     z = np.load(ck, allow_pickle=True)
-    missing = [k for k in _WATER if k not in z]
+    missing = [k for k in water if k not in z]
     if missing:
         raise SystemExit(f"FATAL: {ck} lacks water tracers {missing}")
     vg = np.asarray(z["meta_vgrid"])
     ps = np.asarray(z["p_s"], dtype=np.float64)
     p_half = vg[0][None, :] * constants.p_ref + vg[1][None, :] * ps[:, None]
     dp = p_half[:, 1:] - p_half[:, :-1]
-    q = sum(np.asarray(z[k], dtype=np.float64) for k in _WATER)
+    q = sum(np.asarray(z[k], dtype=np.float64) for k in water)
     w = (q * dp).sum(axis=1) / constants.g
     if not np.all(np.isfinite(w)):
         raise SystemExit(f"FATAL: non-finite column water in {ck}")
@@ -112,7 +119,7 @@ def _report(run):
     cks = sorted(glob.glob(f"{rundir}/checkpoint_day_*.npz"))
     if len(cks) < 2:
         raise SystemExit(f"FATAL: {run} has {len(cks)} checkpoints, need >= 2")
-    days, cols = zip(*(column_water(c) for c in cks))
+    days, cols = zip(*(column_water(c, _run_water(run)) for c in cks))
 
     print(f"\n=== {run}: column water store W [kg/m2], area-weighted ===")
     print(f"{'band':<22}" + "".join(f"{f'd{d:.0f}':>9}" for d in days))
@@ -173,7 +180,7 @@ def _plot(runs, out):
         exp = json.load(open(f"{rundir}/experiment_config.json"))
         lat, _lon, area = mesh_coords(exp)
         cks = sorted(glob.glob(f"{rundir}/checkpoint_day_*.npz"))
-        days, cols = zip(*(column_water(c) for c in cks))
+        days, cols = zip(*(column_water(c, _run_water(run)) for c in cks))
         for name, (lo, hi) in BANDS.items():
             if name == "global":
                 continue

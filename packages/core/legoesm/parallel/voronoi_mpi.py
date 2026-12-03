@@ -1374,7 +1374,8 @@ def make_voronoi_mpi_step(
                 sigma_coord.dsigma, dt,
                 level_weight=getattr(config, "budget_ledger_level_weight",
                                      None),
-                layer_dp=sigma_coord.layer_thickness_dp)
+                layer_dp=sigma_coord.layer_thickness_dp,
+                water_species=("q_v",) + tuple(config.condensate_species))
 
         return (finalize_to_storage(
                     cast_pytree(state_new, None, "storage")),

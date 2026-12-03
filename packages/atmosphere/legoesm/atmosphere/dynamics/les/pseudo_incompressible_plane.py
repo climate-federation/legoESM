@@ -52,6 +52,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
@@ -146,6 +147,10 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  into tracer slot 0 (BOMEX LHF). 0 ⇒ off.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the smooth
     #                                  |zeta| cap at 10 (most_cooling surface); 0 = hard clip.
+    # condensate-MASS tracer slots of the run's microphysics (its
+    # declaration, microphysics.config.condensate_mass_slots; P3 reuses
+    # slots 4/5 for rime mass/volume): the buoyancy loading reads these.
+    condensate_slots: tuple = CONDENSATE_SLOTS
 
 
 class PseudoIncompressibleForcing(NamedTuple):
@@ -235,8 +240,8 @@ def is_moist(cfg) -> bool:
 
 def _theta_rho(theta, tracers, cfg):
     """Density potential temperature ``θ_ρ = θ·(1+reps·q_v)/(1+q_t)`` (θ when
-    dry); ``q_t = q_v`` + the condensate slots 1-5 the state carries (slots
-    >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
+    dry); ``q_t = q_v`` + the condensate-mass slots ``cfg.condensate_slots``
+    the state carries (the scheme's declaration; slots >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
     n_state = 0 if tracers is None else tracers.shape[-1]
     if n_state != cfg.n_tracers:
         raise ValueError(f"state carries {n_state} tracer slots, config "
@@ -244,7 +249,7 @@ def _theta_rho(theta, tracers, cfg):
     if is_moist(cfg):
         qv = tracers[..., 0]
         qt = qv
-        for k in (1, 2, 3, 4, 5):
+        for k in cfg.condensate_slots:
             if tracers.shape[-1] > k:
                 qt = qt + tracers[..., k]
         return theta * (1.0 + _REPS * qv) / (1.0 + qt)
@@ -658,7 +663,8 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
         make_anelastic_reference, make_les_microphysics_fn)
     ref = make_anelastic_reference(g.z_c, g.z_f, p_sfc, g.theta0, qv_prof,
                                    dtype=g.z_c.dtype)
-    return make_les_microphysics_fn(micro_config, ref, g.dz, dt)
+    return make_les_microphysics_fn(micro_config, ref, g.dz, dt,
+                                    condensate_slots=g.cfg.condensate_slots)
 
 
 def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
