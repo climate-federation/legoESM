@@ -1515,6 +1515,26 @@ def _div_gated_tangent_jvp(primals, tangents):
     return r, jnp.where(live, t, jnp.zeros_like(t))
 
 
+def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
+    """MG2 conservation of snow number (micro_mg2_0.F90:1785-1801): the
+    self-aggregation sink ``nsagg`` (<= 0) may take ``N_s`` plus this step's
+    number sources ``nsrc``.  Returns ``(limited nsagg, skipped)``.
+
+    The ratio rescales the sink, so it is applied only where the sink is
+    non-zero.  With ``nsagg == 0`` there is nothing to rescale, and a negative
+    ``nsrc`` there (never the case in the Fortran) made the ratio
+    ``0 * (negative / 0)`` = NaN.  ``skipped`` marks those cells (limiter
+    triggered, sink zero): a non-zero count is an upstream sign error in a
+    snow-number source.  Forward bitwise unchanged where ``nsagg < 0``.
+    ``live`` gates the ratio's tangent (:func:`div_gated_tangent`)."""
+    N_avail = jnp.clip(N_s, 0.0)
+    trig = (-nsagg - nsrc) * dt > N_avail
+    act = trig & (nsagg < 0.0)
+    ratio = div_gated_tangent(N_avail / dt + nsrc,
+                              jnp.where(act, -nsagg, 1.0), live) * omsm
+    return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
+
+
 def mg2_absent_gradient_gate(x, mass):
     """``x`` unchanged in value; held constant for the gradient where the
     hydrometeor ``mass`` [kg/kg] is below ``MG2_QSMALL`` (MG2's own "absent"
