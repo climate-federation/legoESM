@@ -50,7 +50,7 @@ from legoesm.core.field import Field
 from legoesm.grids.column_mesh import ColumnMesh
 
 from .icon_nh import (ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density,
-                      cell_kinetic_energy_h, make_state)
+                      cell_kinetic_energy_h, cell_kinetic_energy_w, make_state)
 
 
 def _pressures(nat, m):
@@ -95,6 +95,33 @@ def cv_moist(tracers, names):
         elif nm in ice:
             cv = cv + (constants.c_pi - constants.c_vd) * q
     return cv
+
+
+def _tv_ratio(dT, T, q, q0, names):
+    """``T_v' / T_v = (1 + dT / T) (1 + df / f0)`` with ``f`` the (linear in q)
+    :func:`tv_factor`, ``df = f(q - q0) - 1``: built from the increments, so a
+    zero edit gives exactly 1 however XLA fuses the products."""
+    f0 = tv_factor(q0, names)
+    return (1.0 + dT / T) * (1.0 + (tv_factor(q - q0, names) - 1.0) / f0)
+
+
+def _eos_update(nat, rho_ratio, tv_ratio):
+    """``exner`` / ``theta_v`` / ``exner_pr`` after an edit that scales the
+    density by ``rho_ratio`` and the virtual temperature by ``tv_ratio``:
+    ICON's equation of state (``eos_exner_theta``) gives
+    ``exner ~ (rho T_v)^(R_d/c_pd)`` and ``theta_v = T_v / exner``, so the
+    native values are scaled by those RATIOS.  The native product moves by
+    exactly ``tv_ratio`` (heat and T edits exact on an evolved state, whose
+    own EOS residual is carried, not reset); a zero edit has ratios exactly
+    1, so it is bitwise the identity, eager or jitted; the update is smooth
+    through it (no ``edit != 0`` switch to cut the gradient or jump by the
+    residual).  ``exner_pr`` moves with ``exner`` (icon4py
+    ``update_exner_theta_v_and_perturbed_exner``)."""
+    r_ex = (rho_ratio * tv_ratio) ** (constants.R_d / constants.c_pd)
+    # exner_pr's increment as exner (r_ex - 1): exactly zero at r_ex == 1, so
+    # no reassociation under jit can move it by an ulp
+    return dict(exner=nat.exner * r_ex, theta_v=nat.theta_v * (tv_ratio / r_ex),
+                exner_pr=nat.exner_pr + nat.exner * (r_ex - 1.0))
 
 
 def eos_exner_theta(rho, Tv):
@@ -259,9 +286,10 @@ class ICONColumnModel:
         dT = state.T.data - state.T_view.data
         if self.moist:
             return self._native_of_moist(nat, state, dT)
+        # add_heat_at_fixed_density is bitwise the identity at dT = 0 (T/T == 1),
+        # so no equality guard: it would zero the gradient at a zero edit
         th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner, constants.c_vd * dT)
-        nat = nat._replace(theta_v=jnp.where(dT != 0.0, th, nat.theta_v),
-                           exner=jnp.where(dT != 0.0, ex, nat.exner))
+        nat = nat._replace(theta_v=th, exner=ex, exner_pr=nat.exner_pr + (ex - nat.exner))
         if self.tracer_names:
             if state.tracers is None or set(state.tracers) != set(self.tracer_names):
                 raise ValueError(f"ICONColumnModel: tracers "
@@ -279,7 +307,7 @@ class ICONColumnModel:
         dq_edit``, ``q' = q_edit / (1 + D)``: dry mass and every tracer's
         edited mass exact); the edited T and q give the new virtual
         temperature, exner / theta_v from the equation of state at ``rho'``.
-        Unedited cells keep the native state bitwise."""
+        Unedited cells keep the native state bitwise (``_eos_update``)."""
         if state.tracers is None or set(state.tracers) != set(self.tracer_names):
             raise ValueError(f"ICONColumnModel: tracers "
                              f"{None if state.tracers is None else sorted(state.tracers)}"
@@ -288,18 +316,11 @@ class ICONColumnModel:
         dq = q_e - nat.tracers
         D = sum((dq[:, :, i] for i, nm in enumerate(self.tracer_names)
                  if nm in WATER_MASS_SPECIES), jnp.zeros_like(nat.rho))
-        water = jnp.stack([dq[:, :, i] != 0.0 for i, nm in enumerate(self.tracer_names)
-                           if nm in WATER_MASS_SPECIES] or [dT != dT], axis=2)
-        thermo = (dT != 0.0) | jnp.any(water, axis=2)     # T or water edited
         rho = nat.rho * (1.0 + D)
         q = q_e / (1.0 + D)[:, :, None]
-        ex, th = eos_exner_theta(rho, state.T.data * tv_factor(q, self.tracer_names))
-        keep = lambda new, old: jnp.where(thermo, new, old)  # noqa: E731
-        return nat._replace(
-            rho=keep(rho, nat.rho), theta_v=keep(th, nat.theta_v), exner=keep(ex, nat.exner),
-            exner_pr=keep(nat.exner_pr + (ex - nat.exner), nat.exner_pr),
-            # passive-only edits change the tracer, never the thermodynamics
-            tracers=jnp.where(jnp.any(dq != 0.0, axis=2)[:, :, None], q, nat.tracers))
+        tv_ratio = _tv_ratio(state.T.data - state.T_view.data, state.T_view.data, q,
+                             nat.tracers, self.tracer_names)
+        return nat._replace(rho=rho, tracers=q, **_eos_update(nat, 1.0 + D, tv_ratio))
 
     # ------------------------------------------------------- ColumnModel API
     def column_view(self, native):
@@ -377,20 +398,19 @@ class ICONColumnModel:
         du, dv, dT = d(tend.du_dt), d(tend.dv_dt), d(tend.dT_dt)
         if (du is None) != (dv is None):
             raise ValueError("ICONColumnModel: physics returned one wind component only")
+        tt = getattr(tend, "tracer_tendencies", None) or {}
         sed = d(getattr(tend, "sed_flux_half", None))
         if self.moist and sed is not None:
-            return self.apply_with_sedimentation(nat, du, dv, dT, sed,
-                                                 getattr(tend, "tracer_tendencies", None)
-                                                 or {}, dt, d)[0]
+            return self.apply_with_sedimentation(nat, du, dv, dT, sed, tt, dt, d)[0]
         if du is not None:
             nat = nat._replace(vn=nat.vn + dt * edge_normal_tendency(du, dv, g))
-        tt = getattr(tend, "tracer_tendencies", None) or {}
         if self.moist:
             return self._apply_moist(nat, dT, tt, dt, d)
         if dT is not None:
             th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner,
                                                constants.c_pd * dT * dt)
-            nat = nat._replace(theta_v=th, exner=ex)
+            nat = nat._replace(theta_v=th, exner=ex,
+                               exner_pr=nat.exner_pr + (ex - nat.exner))
         extra = set(tt) - set(self.tracer_names)
         if extra:
             raise ValueError(f"ICONColumnModel: tendencies for tracers {sorted(extra)} "
@@ -416,7 +436,11 @@ class ICONColumnModel:
         * ICON's phy2dyn: ``T_v' = T' (1 + (R_v/R_d - 1) q_v' - q_cond')``,
           exner / theta_v from the equation of state at ``rho'``."""
         # a tendency for a species the state does not carry adds no mass and is
-        # dropped (the shared rule of conservation.apply_physics_water_mass)
+        # dropped (the shared rule of conservation.apply_physics_water_mass:
+        # the combined physics always reports all six water species, zero for
+        # those the scheme lacks).  KNOWN GAP: a NONZERO tendency for an
+        # uncarried species would lose that water (re-vote 2026-12-03, A: author,
+        # codex, GLM; a raise broke every Kessler driver run)
         q0 = nat.tracers
         T = nat.theta_v * nat.exner / tv_factor(q0, self.tracer_names)
         heat = jnp.zeros_like(T) if dT is None else constants.c_pd * dt * dT   # J/kg
@@ -428,20 +452,9 @@ class ICONColumnModel:
         q = jnp.stack([(q0[:, :, i] + dq[i]) / (1.0 + D)
                        for i in range(len(self.tracer_names))], axis=2)
         # heat at fixed volume with the moist air's isochoric heat capacity
-        T = T + heat / cv_moist(q0, self.tracer_names)
-        ex, th = eos_exner_theta(rho, T * tv_factor(q, self.tracer_names))
-        wat = [dq[i] != 0.0 for i, nm in enumerate(self.tracer_names)
-               if nm in WATER_MASS_SPECIES]
-        thermo = (heat != 0.0) | (jnp.any(jnp.stack(wat, axis=2), axis=2) if wat
-                                  else jnp.zeros_like(heat, dtype=bool))
-        keep = lambda new, old: jnp.where(thermo, new, old)  # noqa: E731
-        # icon4py update_exner_theta_v_and_perturbed_exner: exner_pr moves with exner
-        return nat._replace(
-            rho=keep(rho, nat.rho), exner=keep(ex, nat.exner), theta_v=keep(th, nat.theta_v),
-            exner_pr=keep(nat.exner_pr + (ex - nat.exner), nat.exner_pr),
-            # passive-only tendencies change the tracer, never the thermodynamics
-            tracers=jnp.where(jnp.any(jnp.stack(dq, axis=2) != 0.0, axis=2)[:, :, None],
-                              q, q0))
+        tv_ratio = _tv_ratio(heat / cv_moist(q0, self.tracer_names), T, q, q0,
+                             self.tracer_names)
+        return nat._replace(rho=rho, tracers=q, **_eos_update(nat, 1.0 + D, tv_ratio))
 
     def apply_with_sedimentation(self, nat, du, dv, dT, sed, tt, dt, d):
         """Moist increments when the physics reports its half-level
@@ -470,8 +483,9 @@ class ICONColumnModel:
           + F_in (c_vd T'_above + g (z_above - z))`` (+ ``F_sfc g (z_b -
           z_sfc)`` in the bottom layer: the falling water's potential energy
           is heat);
-        * kinetic energy, ICON's cell KE of the edge winds (the energy
-          diagnostic's): its change, net of what the water carries in and out,
+        * kinetic energy, ICON's cell KE of the edge winds plus the vertical
+          KE ``(w_top^2 + w_bot^2) / 4`` (the energy diagnostic's; ``w`` is
+          kept): its change, net of what the water carries in and out,
           is heat, ``m' c_vd dT = -(m' K' - m K) + F_in K'_above - F_out K'
           + S- K'``, applied after the transport.
 
@@ -530,8 +544,11 @@ class ICONColumnModel:
         T_tr = top_down(ene, jnp.zeros_like(T0[:, 0]), (m0, h0, F_in, Sp, dzc))
 
         # ---- kinetic energy of the realized winds -> heat (after transport)
-        K_mid = cell_kinetic_energy_h(vn_mid, g)
-        K1 = cell_kinetic_energy_h(vn, g)
+        # + the vertical KE of the energy diagnostic (``w`` is kept: what the
+        # water carries of it is converted like the horizontal part)
+        Kw = cell_kinetic_energy_w(nat.w)
+        K_mid = cell_kinetic_energy_h(vn_mid, g) + Kw
+        K1 = cell_kinetic_energy_h(vn, g) + Kw
         K1a = jnp.concatenate([jnp.zeros_like(K1[:, :1]), K1[:, :-1]], axis=1)
         heat_k = -(m1 * K1 - m0 * K_mid) + F_in * K1a - F_out * K1 + Sm * K1
         T1 = T_tr + heat_k / (m1 * cvd)
@@ -551,7 +568,7 @@ class ICONColumnModel:
             precip_energy=F_sfc * (cvd * T_tr[:, -1] + grav * z_sfc + K1[:, -1]),
             phase_energy=m0 * Q + constants.L_v * dmqv,
             source_energy=Sp * (cvd * T0 + grav * z) + Sm * (cvd * T_tr + grav * z + K1),
-            external_work=m0 * (K_mid - cell_kinetic_energy_h(nat.vn, g)),
+            external_work=m0 * (K_mid - Kw - cell_kinetic_energy_h(nat.vn, g)),
             pre=dict(T=T0, m=m0, Q=Q))
         return new, ledger
 

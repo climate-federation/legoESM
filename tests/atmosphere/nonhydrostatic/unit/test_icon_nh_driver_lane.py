@@ -168,6 +168,7 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
     (dict(microphysics="morrison"), "specific"),
     (dict(topography="gaussian"), "topography"),
     (dict(column=False), "column_lane=True"),
+    (dict(ic="standard"), "ic='standard'"),
 ])
 def test_refusals(tmp_path, over, frag):
     from legoesm.driver.model_driver import ModelDriver
@@ -196,7 +197,8 @@ def test_restart_is_bitwise(tmp_path):
     assert step == int(86400 / DT)
     assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
     nc, nb = runs["c"].state.native, drv_b.state.native
-    for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv"):
+    for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv",
+              "initial"):
         np.testing.assert_array_equal(np.asarray(getattr(nb, k)),
                                       np.asarray(getattr(nc, k)), err_msg=k)
     # a foreign (non-ICON) checkpoint is refused
@@ -292,6 +294,109 @@ def test_moist_water_mass_increment_closes_to_round_off(tmp_path):
     assert np.abs(_masses(col, bad)[1].sum() / dry0.sum() - 1) > 1e-9
 
 
+def test_init_uses_the_configured_temperature(tmp_path):
+    """The fresh IC starts isothermal at the run's ``T_init``, not the lane's
+    own 300 K default (ICON's hydrostatic adjustment then moves T by
+    about 1 K)."""
+    drv = _driver(tmp_path, T_init=250.0)
+    T = np.asarray(drv.state.T.data)
+    assert np.abs(T - 250.0).max() < 2.0, (T.min(), T.max())
+
+
+def test_dry_heating_moves_the_exner_perturbation_memory(tmp_path):
+    """Physics heating and a driver T edit move ``exner_pr`` with ``exner``
+    (icon4py update_exner_theta_v_and_perturbed_exner): ``exner - exner_pr``
+    (the reference profile) is unchanged, so the next predictor does not read
+    the physics increment as dynamics."""
+    from legoesm.core.state import HydrostaticTendencies
+    drv = _driver(tmp_path)
+    col, nat = drv.model, drv.state.native
+    shp = nat.rho.shape
+    heat = jnp.zeros(shp).at[5, 3].set(1e-4)
+    tend = HydrostaticTendencies(du_dt=None, dv_dt=None, dp_s_dt=None, dphis_dt=None,
+                                 dT_dt=heat)
+    view = col.column_view(nat)
+    edited = col.to_bundle(view._replace(T=view.T.replace(data=view.T.data + heat)))
+    for new in (col.apply_tendencies(nat, tend, DT), edited):
+        assert np.asarray(new.exner)[5, 3] != np.asarray(nat.exner)[5, 3]
+        np.testing.assert_allclose(np.asarray(new.exner - new.exner_pr),
+                                   np.asarray(nat.exner - nat.exner_pr), rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("moist", [False, True])
+def test_heating_gradient_survives_a_zero_increment(tmp_path, moist):
+    """d(T_v)/d(heating) at ZERO heating equals its finite difference, on an
+    EVOLVED state (its own EOS residual), for the physics increment (moist)
+    and the driver's T write-back (dry and moist): no ``edit != 0`` switch may
+    cut the gradient or jump where the edit vanishes."""
+    from legoesm.core.state import HydrostaticTendencies
+    drv = _driver(tmp_path, **({"microphysics": "kessler", "rh_init": 0.5} if moist else {}))
+    col, nat = drv.model, drv.state.native
+    for _ in range(3):
+        nat = col.dyn.step(nat, DT)
+    shp = nat.rho.shape
+    prof = jnp.zeros(shp).at[4, 2].set(1.0)
+    view = col.column_view(nat)
+
+    def tv(st):
+        return jnp.sum(st.theta_v * st.exner * prof)
+
+    def edit_state(s):
+        return col.to_bundle(view._replace(T=view.T.replace(data=view.T.data + s * prof)))
+
+    def phys_state(s):
+        tend = HydrostaticTendencies(du_dt=None, dv_dt=None, dp_s_dt=None,
+                                     dphis_dt=None, dT_dt=s * 1e-5 * prof,
+                                     tracer_tendencies={})
+        return col.apply_tendencies(nat, tend, DT)
+    states = [edit_state] + ([phys_state] if moist else [])
+    for st_of in states:
+        # zero edit: every native field bitwise, jitted (XLA fusion included)
+        same = jax.jit(st_of)(0.0)
+        for k in ("rho", "exner", "theta_v", "exner_pr", "tracers"):
+            if getattr(nat, k) is not None:
+                np.testing.assert_array_equal(np.asarray(getattr(same, k)),
+                                              np.asarray(getattr(nat, k)), err_msg=k)
+    for f in [lambda s, st_of=st_of: tv(st_of(s)) for st_of in states]:
+        g = float(jax.grad(f)(0.0))
+        h = 1e-3
+        fd = float((f(h) - f(-h)) / (2 * h))
+        assert fd != 0.0
+        np.testing.assert_allclose(g, fd, rtol=1e-6)
+        # zero edit: the identity, bitwise, eager and jitted
+        assert float(f(0.0)) == float(tv(nat))
+        assert float(jax.jit(f)(0.0)) == float(tv(nat))
+
+
+def test_moist_heat_is_exact_on_an_evolved_state(tmp_path):
+    """After dynamics the native state carries an equation-of-state residual;
+    a heated cell still gains exactly ``c_p dT dt / c_v,moist`` and a driver
+    T edit is realized exactly (edited cells take the EOS values, not an
+    increment of the evolved ones)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import cv_moist, tv_factor
+    from legoesm.core.state import HydrostaticTendencies
+    drv = _driver(tmp_path, microphysics="kessler")
+    col, nat = drv.model, drv.state.native
+    for _ in range(3):
+        nat = col.dyn.step(nat, DT)
+    shp = nat.rho.shape
+    names = col.tracer_names
+    T0 = nat.theta_v * nat.exner / tv_factor(nat.tracers, names)
+    heat = jnp.zeros(shp).at[4, 2].set(1e-4)
+    tend = HydrostaticTendencies(du_dt=None, dv_dt=None, dp_s_dt=None, dphis_dt=None,
+                                 dT_dt=heat, tracer_tendencies={})
+    new = col.apply_tendencies(nat, tend, DT)
+    T1 = new.theta_v * new.exner / tv_factor(new.tracers, names)
+    want = constants.c_pd * 1e-4 * DT / cv_moist(nat.tracers, names)[4, 2]
+    np.testing.assert_allclose(float(T1[4, 2] - T0[4, 2]), float(want), rtol=1e-12)
+    view = col.column_view(nat)
+    Te = view.T.data.at[4, 2].add(1.5)
+    ed = col.to_bundle(view._replace(T=view.T.replace(data=Te)))
+    np.testing.assert_allclose(np.asarray(col.column_view(ed).T.data)[4, 2],
+                               float(Te[4, 2]), rtol=1e-14)
+
+
 def test_moist_view_water_edit_moves_total_density(tmp_path):
     """A driver post-step water edit through the column view (rain removed
     from one cell) leaves the air with its mass: dry mass exact, total mass
@@ -353,7 +458,8 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
     step, day = drv_b.load_checkpoint(tmp_path / "a" / "checkpoint_day_0001.npz")
     assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
     nc, nb = runs["c"].state.native, drv_b.state.native
-    for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "tracers"):
+    for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv",
+              "initial", "tracers", "marchuk_even"):
         np.testing.assert_array_equal(np.asarray(getattr(nb, k)),
                                       np.asarray(getattr(nc, k)), err_msg=k)
 
@@ -380,7 +486,10 @@ def _kessler_case(tmp_path, drop_face=None):
     nat = nat._replace(tracers=nat.tracers.at[:, :, 2].set(qr).at[:, :, 1].set(qc),
                        vn=nat.vn + jnp.asarray(1e-3 * np.asarray(col.dyn.metrics.z_mc)
                                                 .mean(axis=0))[None, :]
-                       * g.primal_normal_v1[:, None])          # sheared westerly
+                       * g.primal_normal_v1[:, None],          # sheared westerly
+                       # vertically varying w: its KE moves with the water too
+                       w=jnp.asarray(0.5 * np.sin(np.pi * np.asarray(col.dyn.metrics.z_ifc)
+                                                  / 4000.0) * (0.5 + 0.5 * np.cos(lat))))
     view = col.column_view(nat)
     coord = col.pressure_coord(nat)
     rho, dz = coord.column_rho_dz
@@ -423,7 +532,8 @@ def _energy_residual(col, nat, new, led):
     """Per column: E(new) - E(old) - (phase + sources - precipitation), with
     E = m (c_vd T + L_v q_v + g z + K) of the REALIZED native states."""
     from legoesm import constants
-    from legoesm.atmosphere.dynamics.gcm.icon_nh import cell_kinetic_energy_h
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import (cell_kinetic_energy_h,
+                                                         cell_kinetic_energy_w)
     from legoesm.atmosphere.dynamics.gcm.icon_nh_column import tv_factor
     cvd, L, g = constants.c_vd, constants.L_v, constants.g
     z = np.asarray(col.dyn.metrics.z_mc)
@@ -435,7 +545,8 @@ def _energy_residual(col, nat, new, led):
         T = np.asarray(st.theta_v * st.exner / tv_factor(st.tracers, col.tracer_names))
         return (m * (cvd * T + L * np.asarray(st.tracers[:, :, iv]) + g * z + K)).sum(1)
     E0 = E(nat, np.asarray(led["K"][0]))          # after the other physics' wind work
-    E1 = E(new, np.asarray(cell_kinetic_energy_h(new.vn, col.grid)))
+    E1 = E(new, np.asarray(cell_kinetic_energy_h(new.vn, col.grid)
+                           + cell_kinetic_energy_w(new.w)))
     pe = np.abs(np.asarray(led["precip_energy"]))
     resid = E1 - E0 - (np.asarray(led["phase_energy"]).sum(1)
                        + np.asarray(led["source_energy"]).sum(1) - pe)

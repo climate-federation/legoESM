@@ -5,8 +5,9 @@ reference stencil does (icon4py ``common/math/differential_operators.py`` and
 ``common/interpolation/stencils``); fields carry the horizontal index first and
 any trailing (vertical) axes after it, e.g. ``(nCells, nlev)``.
 
-Unstructured padding (``-1`` slots at the 12 pentagon vertices) is handled by
-zero coefficients: the gather reads index 0 and multiplies by 0.
+Unstructured padding (``-1`` slots at the 12 pentagon vertices) is masked in
+the gather: those slots contribute exactly 0 (never ``0 * f[0]``, so a
+non-finite value at index 0 cannot leak in).
 """
 
 from __future__ import annotations

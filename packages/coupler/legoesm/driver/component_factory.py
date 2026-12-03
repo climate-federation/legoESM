@@ -1245,6 +1245,9 @@ def create_atmosphere_dycore(
             _active.append("held_suarez_forcing")
         if config.distributed:
             _active.append("distributed")
+        if config.ic != "default":
+            # the lane builds only the isothermal rest IC at T_init
+            _active.append(f"ic={config.ic!r}")
         if _active:
             raise NotImplementedError(
                 "icon_nh column lane is single device, flat terrain; not wired: "
@@ -1253,7 +1256,7 @@ def create_atmosphere_dycore(
         metrics = build_icon_metrics(icon_native_grid,
                                      ICONVerticalConfig(num_levels=int(nlev)))
         return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
-                               sigma, grid)
+                               sigma, grid, T_init=float(config.T_init))
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":
