@@ -204,6 +204,33 @@ def test_physics_sink_is_reserved_from_the_donor_budget(case):
     assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
 
 
+def test_surface_reservoir_closes_with_sources_and_a_binding_limiter(case):
+    """d(sum W) = sum(sources) dt - sum(R) to round-off with a nonzero global
+    air error, a binding limiter (one sub-step, 3x wind), a physics sink that
+    is infeasible in half the cells, and a local-composition air sink."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 4 * 2400.0
+    Pi0 = ps0[..., None] * ds
+    Sc = -1e-6 * Pi0 / dt
+    air, _ = _fluxes(m, 3 * u, 3 * v, ps0, ps1, ds, dt, S=Sc)
+    assert abs(float(air.rbar)) > 0.0
+    assert float(fv.max_air_outflow_fraction(Pi0, air, m, dt, 1)) > 1.0
+    q = jnp.asarray(np.random.default_rng(5).random(Pi0.shape) ** 4)
+    W0 = Pi0 * q
+    lon = np.asarray(grid.lon2d)[..., None] * np.ones((1, 1, 8))
+    sink = jnp.asarray(np.where(lon < np.pi, -1.5, -0.2)) * W0 / dt
+    W1, R = fv.transport_step({"q": W0}, Pi0, air, m, sigma, dt, 1, 0.05,
+                              source={"q": sink}, air_source=Sc,
+                              composition_source=Sc)
+    a = m.area[:, None]
+    lhs = float(jnp.sum(jnp.sum(W1["q"] - W0, -1) * a))
+    rhs = float(jnp.sum(jnp.sum((sink + q * Sc) * dt, -1) * a)
+                - jnp.sum(R["q"] * a))
+    assert abs(float(jnp.sum(R["q"] * a))) > 0.0
+    assert abs(lhs - rhs) < 1e-13 * float(jnp.sum(jnp.sum(W0, -1) * a))
+
+
 def test_required_substeps_matches_the_outflow_bound(case):
     grid, sigma, m, u, v, ps0, ps1 = case
     ds = jnp.asarray(sigma.dsigma)

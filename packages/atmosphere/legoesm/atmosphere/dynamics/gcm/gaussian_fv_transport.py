@@ -69,7 +69,7 @@ def gaussian_fv_metrics(grid) -> GaussianFVMetrics:
     # tolerance scales with the runtime dtype the shared builder stores the
     # weights in (vote 2026-12-03: author, GLM, codex all b)
     tol = 64 * n_lat * np.finfo(w_rt.dtype).eps
-    if abs(w.sum() - 2.0) > tol:
+    if not abs(w.sum() - 2.0) <= tol:      # also refuses NaN
         raise ValueError(f"Gaussian weights must sum to 2 (tolerance {tol:.1e}), "
                          f"got {w.sum()!r}")
     mu_e = np.concatenate([[-1.0], -1.0 + np.cumsum(w)])

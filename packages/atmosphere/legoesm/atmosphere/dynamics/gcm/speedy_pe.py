@@ -989,6 +989,9 @@ class SpeedyPrimitiveEquationModel:
         if carry.curr.tracers and not carry.w_curr:
             raise ValueError("set_carry: a moist carry needs its tracer masses "
                              "(w_prev / w_curr); build it with speedy_carry()")
+        if set(carry.reservoir) != set(carry.w_curr):
+            raise ValueError("set_carry: the surface reservoir must hold every "
+                             "tracer of the carry; build it with speedy_carry()")
         self._carry, self._dt = carry, float(dt)
 
     def integrate_carry(self, state0, n_steps: int, dt: float,
