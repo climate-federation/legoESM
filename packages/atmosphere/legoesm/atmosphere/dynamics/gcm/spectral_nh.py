@@ -1026,6 +1026,14 @@ def mixing_ratio_physics_adapter(legacy_physics_fn):
 # Model class
 # =============================================================================
 
+def _pin_stage_terrain(slow_tendency_fn, phis_hat):
+    """``phis_hat`` is static (#2704): SSP-RK stage combinations move it by
+    ULPs, so every stage (and the physics it calls) sees the input terrain."""
+    def pinned(s):
+        return slow_tendency_fn(s._replace(phis_hat=phis_hat))
+    return pinned
+
+
 class SpectralCompressibleEulerModel:
     """Spectral non-hydrostatic compressible Euler model.
 
@@ -1425,6 +1433,7 @@ class SpectralCompressibleEulerModel:
         )
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions(
             physics_fn)
+        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
         # 2/3-rule STATE truncation (see __init__) of the incoming state
         # (IC / restart upper band); the stages then stay in the band
         # (masked slow tendencies, truncated acoustic update), so the
@@ -1433,16 +1442,18 @@ class SpectralCompressibleEulerModel:
         if self._use_cpu_for_spectral:
             state_cpu = self._apply_state_truncation(
                 jax.device_put(state, self._cpu_device))
+            # static terrain (#2704): the SSP-RK stage combinations move
+            # phis_hat by ULPs; the step returns the input bytes
             result_cpu = split_explicit_step(
                 state_cpu, slow_tendency_fn, acoustic_update_fn,
                 dt, se_config,
-            )
+            )._replace(phis_hat=state_cpu.phis_hat)
             state_new = jax.device_put(result_cpu, self._default_device)
         else:
             state_new = split_explicit_step(
                 self._apply_state_truncation(state), slow_tendency_fn,
                 acoustic_update_fn, dt, se_config,
-            )
+            )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
 
         # iter-9: anchored dry-mass fixer.  ``_target_mass`` is None
         # when disabled OR before the first ``step()`` call (snapshot
@@ -1472,10 +1483,11 @@ class SpectralCompressibleEulerModel:
             n_substeps=self.config.n_acoustic_substeps,
         )
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions()
+        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
         state_new = split_explicit_step(
             self._apply_state_truncation(state), slow_tendency_fn,
             acoustic_update_fn, dt, se_config,
-        )
+        )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
                 and target_mass is not None):

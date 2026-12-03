@@ -844,6 +844,9 @@ class CGridLatLonShallowWaterModel(IntegrationMixin):
         state_c = cast_pytree(state, None, "compute")
 
         def tendency_fn(s):
+            # ``h_s`` is static (#2704): SSP-RK stage combinations move it
+            # by ULPs, so every stage sees the step's input terrain.
+            s = s._replace(h_s=state_c.h_s)
             dh, du, dv = cgrid_latlon_sw_tendencies(
                 s, self.grid, self.config, dt,
             )
@@ -866,7 +869,8 @@ class CGridLatLonShallowWaterModel(IntegrationMixin):
 
         # Enforce v = 0 at poles via a single Pad HLO op.
         v_new = jnp.pad(state_new.v[1:-1, :], ((1, 1), (0, 0)))
-        state_new = state_new._replace(v=v_new)
+        # static terrain (#2704): drop the integrator's stage-combined h_s
+        state_new = state_new._replace(v=v_new, h_s=state_c.h_s)
 
         # Conservation fixer — use the fp64 budget accumulator so the
         # mass integrals aren't contaminated by fp32 reduction noise
@@ -902,7 +906,8 @@ class CGridLatLonShallowWaterModel(IntegrationMixin):
             h_fixed = jnp.maximum(h_fixed, 0.0)
             state_new = state_new._replace(h=h_fixed)
 
-        return cast_pytree(state_new, None, "storage")
+        # #2704: the returned terrain IS the input terrain, bit for bit
+        return cast_pytree(state_new, None, "storage")._replace(h_s=state.h_s)
 
 
 # ==============================================================================
