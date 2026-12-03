@@ -63,6 +63,12 @@ def run(days: int, n_sub: int, every: int = 5):
                 day=i // 36,
                 air_rel=float(sp.speedy_global_mass(s, g)) / m0 - 1,
                 tracer_rel={k: tmass(s, k) / q0[k] - 1 for k in q0},
+                # diagnosed surface reservoir and the budget it closes
+                reservoir_rel={k: float((np.asarray(c.reservoir[k]) * area).sum())
+                               / q0[k] for k in q0},
+                budget_rel={k: (tmass(s, k) + float((np.asarray(c.reservoir[k])
+                                                     * area).sum())) / q0[k] - 1
+                            for k in q0},
                 one_err=float(np.abs(np.asarray(s.tracers["one"]) - 1).max()),
                 qv_min=float(np.asarray(s.tracers["q_v"]).min()),
                 band_min=float(np.asarray(s.tracers["band"]).min()),

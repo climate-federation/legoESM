@@ -100,7 +100,7 @@ def test_unit_tracer_exact_positivity_conservation(case, width):
     lat = np.asarray(grid.lat2d)[..., None]
     blob = jnp.asarray((np.abs(np.degrees(lat) - 40) < 10) * np.ones((1, 1, 8)), float)
     W = {"one": Pi0, "blob": Pi0 * blob}
-    W1 = fv.transport_step(W, Pi0, air, m, sigma, dt, 4, width)
+    W1, _ = fv.transport_step(W, Pi0, air, m, sigma, dt, 4, width)
     np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-13)
     assert float(jnp.min(W1["blob"])) >= 0.0
     area = m.area[:, None, None]
@@ -124,7 +124,7 @@ def test_limiter_keeps_positivity_at_large_courant(case):
     rng = np.random.default_rng(4)
     q = jnp.asarray(rng.random(Pi0.shape) ** 8)
     for width in (0.05, 0.0):
-        W1 = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, 1, width)
+        W1, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, 1, width)
         # non-negative to round-off (a fully drained cell: W - s*out*dt with
         # s*out*dt == W in exact arithmetic)
         assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
@@ -153,7 +153,7 @@ def test_tracer_mass_exact_when_the_air_is_conserved(case, n_sub, scale):
     if scale > 1:      # the limiter must actually bind in this case
         assert float(fv.max_air_outflow_fraction(Pi0, air, m, dt, n_sub)) > 1.0
     for width in (0.05, 0.0):
-        W1 = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, n_sub, width)
+        W1, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, n_sub, width)
         assert abs(float(jnp.sum(W1["q"] * area)) - tot0) < 1e-12 * tot0
         assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
 
@@ -165,7 +165,7 @@ def test_sources_add_exactly(case):
     air, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
     Pi0 = ps0[..., None] * ds
     src = 1e-6 * Pi0 / dt
-    W1 = fv.transport_step({"q": 0.5 * Pi0}, Pi0, air, m, sigma, dt, 2, 0.05,
+    W1, _ = fv.transport_step({"q": 0.5 * Pi0}, Pi0, air, m, sigma, dt, 2, 0.05,
                            source={"q": src})
     np.testing.assert_allclose(np.asarray(W1["q"]), np.asarray(0.5 * Pi0 + dt * src),
                                rtol=1e-14)
@@ -181,7 +181,7 @@ def test_transport_is_differentiable(case):
     shape = jnp.asarray(np.exp(-((np.degrees(lat) - 40) / 10) ** 2) * np.ones((1, 1, 8)))
 
     def loss(a):
-        W1 = fv.transport_step({"q": Pi0 * (0.1 + a * shape)}, Pi0, air, m, sigma,
+        W1, _ = fv.transport_step({"q": Pi0 * (0.1 + a * shape)}, Pi0, air, m, sigma,
                                dt, 2, 0.05)
         return jnp.sum(W1["q"][20:30, 10:20, 4] ** 2)
     g = float(jax.grad(loss)(0.5))
@@ -200,7 +200,7 @@ def test_physics_sink_is_reserved_from_the_donor_budget(case):
     Pi0 = ps0[..., None] * ds
     W = {"q": 1e-3 * Pi0}
     sink = -0.9 * W["q"] / dt          # removes 90 % over the step
-    W1 = fv.transport_step(W, Pi0, air, m, sigma, dt, 1, 0.05, source={"q": sink})
+    W1, _ = fv.transport_step(W, Pi0, air, m, sigma, dt, 1, 0.05, source={"q": sink})
     assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
 
 
@@ -233,7 +233,7 @@ def test_composition_sink_uses_the_current_mixing_ratio(case):
                                    ds, A, Sc)
     lat = np.asarray(grid.lat2d)[..., None]
     q = jnp.asarray((np.degrees(lat) > 0) * np.ones((1, 1, 8)), float)   # empty south
-    W1 = fv.transport_step({"q": Pi0 * q, "one": Pi0}, Pi0, air, m, sigma, dt, 2,
+    W1, _ = fv.transport_step({"q": Pi0 * q, "one": Pi0}, Pi0, air, m, sigma, dt, 2,
                            0.05, air_source=Sc, composition_source=Sc)
     Pi1 = Pi0 + dt * Sc
     assert float(jnp.min(W1["q"])) >= 0.0
@@ -242,7 +242,7 @@ def test_composition_sink_uses_the_current_mixing_ratio(case):
     # and sub-step 2 removes at the updated ratio (hand reference, no winds)
     src = 1e-6 * Pi0 / dt
     W0 = 0.3 * Pi0
-    W2 = fv.transport_step({"q": W0}, Pi0, air, m, sigma, dt, 2, 0.05,
+    W2, _ = fv.transport_step({"q": W0}, Pi0, air, m, sigma, dt, 2, 0.05,
                            source={"q": src}, air_source=Sc, composition_source=Sc)
     h = dt / 2
     Wa = W0 + h * (src + (W0 / Pi0) * Sc)

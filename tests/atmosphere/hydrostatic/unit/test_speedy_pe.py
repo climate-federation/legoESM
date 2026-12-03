@@ -690,6 +690,28 @@ def test_integrate_carry_reports_the_worst_step(setup, monkeypatch):
     assert float(c.tracer_substeps_needed) == 99.0
 
 
+def test_tracer_budget_closes_with_the_surface_reservoir(setup):
+    """Held-Suarez (no tracer sources), 10 steps: the atmosphere's tracer
+    mass changes (the dycore's residual air flux carries it through the
+    surface), and that change plus the diagnosed surface reservoir is zero to
+    round-off: in - out - d(storage) - reservoir = 0, per tracer."""
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_spectral)
+    grid, sigma, cfg, ops = setup
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s0 = _wet_state(grid, sigma)
+    s = s0
+    for _ in range(10):
+        s = m.step(s, 2400.0, physics_fn=held_suarez_forcing_spectral)
+    area = np.asarray(grid.grid_area)
+    for k in s0.tracers:
+        w0 = _tracer_mass(grid, sigma, s0, k)
+        dw = _tracer_mass(grid, sigma, s, k) - w0
+        resv = float((np.asarray(m.carry.reservoir[k]) * area).sum())
+        assert abs(dw) > 1e-11 * w0        # the reservoir is needed
+        assert abs(dw + resv) < 1e-13 * w0
+
+
 def test_explicit_physics_lnps_keeps_mixing_ratios(setup):
     """An explicit physics ln p_s source adds air of the local composition:
     with no flow, a uniform tracer stays 1 and a structured one keeps q."""
@@ -703,7 +725,7 @@ def test_explicit_physics_lnps_keeps_mixing_ratios(setup):
                     tracers={})
     end = s._replace(lnps_hat=s.lnps_hat.replace(data=s.lnps_hat.data + 2400.0 * dl))
     W0 = sp.speedy_tracer_mass(s, grid, ops.dhs)
-    W1, new, _ = sp.speedy_tracer_step(s, W0, end, grid, ops, cfg, 2400.0, ph, s)
+    W1, new, _, _ = sp.speedy_tracer_step(s, W0, end, grid, ops, cfg, 2400.0, ph, s)
     np.testing.assert_allclose(np.asarray(new.tracers["one"]), 1.0, atol=1e-10)
     # q_v kept up to the exp-map residual of the dycore's p_s change vs the
     # linear physics rate (2.4e-4 change, measured 1.3e-7 relative), which

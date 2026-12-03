@@ -204,10 +204,17 @@ Guarantees and measured results (Held-Suarez T30L8, tracers q_v =
     -1.30e-5 for both at 300 d.
   - q_v (surface-heavy): -2.9e-7 at 20 d, -1.43e-5 at 300 d.
   - With the dycore's air conserved, tracer mass would be exact.
+  - **Surface reservoir (user decision 2026-12-03).** That surface
+    exchange is accumulated per tracer and column in
+    `SpeedyCarry.reservoir` [Pa] (+ = out of the atmosphere), a diagnostic
+    nothing reads back. Atmosphere plus reservoir closes to round-off:
+    10 Held-Suarez steps, change 2.6e-7 (q_v) and 7.6e-8 (q = 1) of the
+    mass, closure 9e-17. Votes: per column (3-0), saved in checkpoints with
+    layout v3 (author, codex; GLM: accept v2), sign + = out (3-0).
 - A run carrying zero humidity reproduces the dry dynamics bit for bit.
 - Restart: `model.carry` (both levels and the grid tracer masses) plus
   `set_carry` continue bit for bit. Checkpoints carry
-  `speedy_tracer_layout = grid_mass_v2`; the earlier spectral layout is
+  `speedy_tracer_layout = grid_mass_v3` (with the surface reservoir); the earlier spectral layout is
   refused.
 
 ## ModelDriver integration

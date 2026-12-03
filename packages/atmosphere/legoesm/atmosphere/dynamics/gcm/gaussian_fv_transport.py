@@ -64,7 +64,14 @@ def gaussian_fv_metrics(grid) -> GaussianFVMetrics:
     """Cell metrics and the exact separable Poisson inverse of ``grid``."""
     a = float(grid.radius)
     n_lat, n_lon = int(grid.n_lat), int(grid.n_lon)
-    w = np.asarray(grid.weights, np.float64)
+    w_rt = np.asarray(grid.weights)
+    w = w_rt.astype(np.float64)
+    # tolerance scales with the runtime dtype the shared builder stores the
+    # weights in (vote 2026-12-03: author, GLM, codex all b)
+    tol = 64 * n_lat * np.finfo(w_rt.dtype).eps
+    if abs(w.sum() - 2.0) > tol:
+        raise ValueError(f"Gaussian weights must sum to 2 (tolerance {tol:.1e}), "
+                         f"got {w.sum()!r}")
     mu_e = np.concatenate([[-1.0], -1.0 + np.cumsum(w)])
     mu_e[-1] = 1.0
     phi_e = np.arcsin(np.clip(mu_e, -1.0, 1.0))
@@ -216,8 +223,10 @@ def _outflow(fu, fv, fw, m: GaussianFVMetrics):
 
 def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
                       sink=None):
-    """``dW/dt`` [Pa/s] with every cell's outgoing fluxes scaled by its
-    positive-definite factor (one shared flux per face, scaled by its donor).
+    """``(dW/dt, surface flux)`` [Pa/s]: every cell's outgoing fluxes scaled
+    by its positive-definite factor (one shared flux per face, scaled by its
+    donor); the second is the limited tracer flux through the surface
+    interface (+ down: out of the atmosphere).
     ``sink`` (>= 0, Pa/s): a physics loss of the cell this sub-step, reserved
     from the donor budget first (so W stays >= 0 whenever the physics' own
     sink fits in W)."""
@@ -250,7 +259,7 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
     sb = jnp.concatenate([s, one], axis=-1)   # donor below (upward); surface
     #                                           inflow is not a cell's outflow
     fw = jnp.where(fw >= 0, fw * st, fw * sb)
-    return -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1])
+    return -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1]), fw[..., -1]
 
 
 def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
@@ -262,7 +271,7 @@ def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
 def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                    sigma_coord, dt: float, n_sub: int, width: float,
                    source: dict | None = None, air_source=None,
-                   composition_source=None) -> dict:
+                   composition_source=None) -> tuple[dict, dict]:
     """Advance tracer masses ``W`` [Pa] (name -> (n_lat, n_lon, nlev)) over
     ``dt`` in ``n_sub`` forward sub-steps on the air fluxes ``air``; the air
     of sub-step s is ``Pi0`` advanced by the same fluxes (so q = W / Pi).
@@ -271,7 +280,13 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     ``air_source`` the air's [Pa/s] (all of it); ``composition_source``
     [Pa/s] the part of it that carries every tracer at its CURRENT mixing
     ratio (an explicit air source of local composition), applied as
-    ``q * composition_source`` each sub-step."""
+    ``q * composition_source`` each sub-step.
+
+    Returns ``(W1, R)``: ``R`` [Pa] (name -> (n_lat, n_lon)) is the tracer
+    mass that left through the surface interface over ``dt`` (+ = out of the
+    atmosphere), i.e. the surface reservoir's gain: with ``source`` the only
+    other exchange, ``sum(W1 - W) = sum(source) dt - sum(R)`` per unit area
+    over the globe, to round-off."""
     if int(n_sub) != n_sub or n_sub < 1:
         raise ValueError(f"n_sub must be an int >= 1, got {n_sub!r}")
     dts = dt / n_sub
@@ -281,23 +296,27 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     names = sorted(W)
 
     def body(_, carry):
-        Pi, Ws = carry
-        new = []
-        for k, Wk in zip(names, Ws):
+        Pi, Ws, Rs = carry
+        new, newr = [], []
+        for k, Wk, Rk in zip(names, Ws, Rs):
             q = Wk / Pi
             src = None if source is None else source.get(k)
             if composition_source is not None:
                 c = q * composition_source
                 src = c if src is None else src + c
             sink = None if src is None else jnp.maximum(-src, 0.0)
-            dW = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width, sink)
+            dW, f_sfc = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width,
+                                          sink)
             if src is not None:
                 dW = dW + src
             new.append(Wk + dts * dW)
-        return Pi + dts * air_rate, tuple(new)
+            newr.append(Rk + dts * f_sfc)
+        return Pi + dts * air_rate, tuple(new), tuple(newr)
 
-    _, Ws = jax.lax.fori_loop(0, n_sub, body, (Pi0, tuple(W[k] for k in names)))
-    return dict(zip(names, Ws))
+    R0 = tuple(jnp.zeros_like(W[k][..., 0]) for k in names)
+    _, Ws, Rs = jax.lax.fori_loop(0, n_sub, body,
+                                  (Pi0, tuple(W[k] for k in names), R0))
+    return dict(zip(names, Ws)), dict(zip(names, Rs))
 
 
 def required_substeps(Pi0, Pi1, air: AirFluxes, m: GaussianFVMetrics, dt: float,

@@ -654,13 +654,15 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     winds and p_s of the two levels.  Physics (evaluated at ``lag``) supplies
     the tracer-mass sources ``p_s(lag) dsigma dq/dt`` and the air source of
     its water species.  Returns ``(W1, end with q = W1 / (p_s dsigma), sub-steps
-    needed)``: the count keeping a uniform tracer off the limiter (a step
-    needing more than ``tracer_substeps`` loses the q = 1 guarantee).
+    needed, R)``: the count keeping a uniform tracer off the limiter (a step
+    needing more than ``tracer_substeps`` loses the q = 1 guarantee), and
+    ``R`` [Pa] per tracer per column the mass that left through the surface
+    with the dycore's residual air flux (the surface reservoir's gain).
     legoESM departure from SPEEDY's spectral humidity (docs/speedy_dycore.md)."""
     from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
     from legoesm.core.conservation import WATER_MASS_SPECIES
     if not W0:
-        return {}, end, jnp.zeros(())
+        return {}, end, jnp.zeros(()), {}
     m = ops.fv
     ds = ops.dhs
     ps0, ps1 = _surface_pressure(start, grid), _surface_pressure(end, grid)
@@ -689,10 +691,10 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     Pi0 = ps0[..., None] * ds
     width = float(cfg.tracer_limiter_width)
     need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width, S_expl)
-    W1 = fv.transport_step(W0, Pi0, air, m, ops.sigma, dt,
-                           int(cfg.tracer_substeps), width,
-                           source=src, air_source=S, composition_source=S_expl)
-    return W1, _with_tracer_mass(end, W1, grid, ds), need
+    W1, R = fv.transport_step(W0, Pi0, air, m, ops.sigma, dt,
+                              int(cfg.tracer_substeps), width,
+                              source=src, air_source=S, composition_source=S_expl)
+    return W1, _with_tracer_mass(end, W1, grid, ds), need, R
 
 
 def speedy_raw_filter(f_nm1, f_n, f_np1, rob: float, wil: float):
@@ -728,6 +730,12 @@ class SpeedyCarry(NamedTuple):
     w_curr: dict = {}
     # sub-steps the last tracer step needed (see speedy_tracer_step)
     tracer_substeps_needed: object = 0.0
+    # DIAGNOSED surface reservoir [Pa] per tracer, (n_lat, n_lon): the tracer
+    # mass that has left the atmosphere through the surface with the dycore's
+    # residual air flux since the start (+ = out of the atmosphere), so
+    # d(sum W) + sum(reservoir) = physics sources, to round-off.  Diagnostic
+    # only: nothing reads it back into the model.
+    reservoir: dict = {}
 
 
 def _physics(physics_fn, state, grid, sigma_coord):
@@ -741,9 +749,10 @@ def speedy_carry(prev, curr, grid, dsigma) -> SpeedyCarry:
     """A complete carry from two states: fills the tracer masses (``dsigma``:
     the layer thicknesses), so the carry keeps one PyTree structure through
     ``jax.lax.scan``."""
+    w_curr = speedy_tracer_mass(curr, grid, dsigma)
     return SpeedyCarry(prev, curr, speedy_tracer_mass(prev, grid, dsigma),
-                       speedy_tracer_mass(curr, grid, dsigma),
-                       jnp.zeros((), jnp.float64))
+                       w_curr, jnp.zeros((), jnp.float64),
+                       {k: jnp.zeros_like(v[..., 0]) for k, v in w_curr.items()})
 
 
 def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
@@ -760,10 +769,11 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
         state0, state0, grid, ops, cfg, 0.5 * dt, ph0), 0.5 * dt)
     x1 = _advance(state0, speedy_step_tendency(
         half, state0, grid, ops, cfg, dt, ph0), dt)
-    W1, x1, need = speedy_tracer_step(state0, W0, x1, grid, ops, cfg, dt, ph0,
-                                      state0)
+    W1, x1, need, R = speedy_tracer_step(state0, W0, x1, grid, ops, cfg, dt,
+                                         ph0, state0)
     return SpeedyCarry(prev=state0, curr=x1, w_prev=W0, w_curr=W1,
-                       tracer_substeps_needed=jnp.asarray(need, jnp.float64))
+                       tracer_substeps_needed=jnp.asarray(need, jnp.float64),
+                       reservoir=R)
 
 
 def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
@@ -787,10 +797,13 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         new = _with_prognostic(new, f_np1)
     # tracers: from level n as the tracer saw it (curr, paired with w_curr)
     # to the FINAL n+1 (filtered), so the air change includes the filter
-    w_new, new, need = speedy_tracer_step(curr, w_curr, new, grid, ops, cfg, dt,
-                                          ph, prev)
+    w_new, new, need, R = speedy_tracer_step(curr, w_curr, new, grid, ops, cfg,
+                                             dt, ph, prev)
+    res = carry.reservoir if carry.reservoir else {
+        k: jnp.zeros_like(v) for k, v in R.items()}
     return SpeedyCarry(prev=curr_f, curr=new, w_prev=w_curr, w_curr=w_new,
-                       tracer_substeps_needed=jnp.asarray(need, jnp.float64))
+                       tracer_substeps_needed=jnp.asarray(need, jnp.float64),
+                       reservoir={k: res[k] + R[k] for k in R})
 
 
 # =============================================================================

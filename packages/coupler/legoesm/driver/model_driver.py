@@ -9029,12 +9029,14 @@ class ModelDriver:
                 for _k in sorted(_c.w_prev):
                     _save[f"speedy_wprev_{_k}"] = np.asarray(_c.w_prev[_k])
                     _save[f"speedy_wcurr_{_k}"] = np.asarray(_c.w_curr[_k])
+                    _save[f"speedy_resv_{_k}"] = np.asarray(_c.reservoir[_k])
                     _save[f"speedy_prev_trc_{_k}"] = np.asarray(
                         getattr(_p.tracers[_k], "data", _p.tracers[_k]))
                 _save["speedy_dt"] = np.asarray(float(self.model._dt))
-                # grid tracer masses p_s dsigma q (FV transport, v2); the
-                # earlier spectral W layout is refused on load
-                _save["speedy_tracer_layout"] = np.asarray("grid_mass_v2")
+                # grid tracer masses p_s dsigma q (FV transport) plus the
+                # diagnosed surface reservoir (v3); earlier layouts are
+                # refused on load
+                _save["speedy_tracer_layout"] = np.asarray("grid_mass_v3")
             np.savez(ckpt_path, **_save)
             logger.info(f"  Checkpoint: {ckpt_path.name} (spectral)")
             self._save_cmor_accumulator_sidecar(day)
@@ -18164,14 +18166,15 @@ class ModelDriver:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
         cur = self.state
-        if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v2":
+        if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
             raise ValueError(
-                "SPEEDY restart: this checkpoint stores the tracer masses in the "
-                "pre-FV spectral layout; restart it from a run of this version")
+                "SPEEDY restart: this checkpoint predates the grid tracer masses "
+                "with the surface reservoir (layout grid_mass_v3); restart it "
+                "from a run of this version")
         prev = cur._replace(**{
             _n: getattr(cur, _n).replace(data=_jnp.asarray(d[f"speedy_prev_{_n}"]))
             for _n in ("vor_hat", "div_hat", "T_hat", "lnps_hat")})
-        w_prev, w_curr = {}, {}
+        w_prev, w_curr, resv = {}, {}, {}
         if cur.tracers:
             _tr = {}
             for _k, _v in cur.tracers.items():
@@ -18179,13 +18182,14 @@ class ModelDriver:
                 _tr[_k] = _v.replace(data=_a) if hasattr(_v, "replace") else _a
                 w_prev[_k] = _jnp.asarray(d[f"speedy_wprev_{_k}"])
                 w_curr[_k] = _jnp.asarray(d[f"speedy_wcurr_{_k}"])
+                resv[_k] = _jnp.asarray(d[f"speedy_resv_{_k}"])
             prev = prev._replace(tracers=_tr)
         dt = float(d["speedy_dt"])
         if dt != float(self.config.dycore.dt):
             raise ValueError(f"SPEEDY restart: checkpoint dt {dt} != run dt "
                              f"{self.config.dycore.dt}")
         self.model.set_carry(SpeedyCarry(prev, cur, w_prev, w_curr,
-                                         _jnp.zeros((), _jnp.float64)), dt)
+                                         _jnp.zeros((), _jnp.float64), resv), dt)
 
     def _run_spectral(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run spectral PE model with physics coupling.
