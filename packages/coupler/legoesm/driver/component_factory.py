@@ -839,6 +839,47 @@ def warn_if_vapour_floor_creates_water(config: ExperimentConfig,
             "but CREATES the clipped water (%s).", solver_name)
 
 
+def _icon_moist_refusals(config) -> None:
+    """The ICON-NH moist lane moves water between layers only through a
+    scheme's REPORTED sedimentation fluxes (momentum, energy and mass then
+    close; owner decision 2026-12-03, PR 2754).  Refused at build time, by
+    scheme capability (static config, never traced values):
+
+    * convection / turbulence: they move water between layers without
+      reporting those fluxes (the winds would keep that water's momentum);
+    * a microphysics scheme whose driver config does not report them
+      (``conserving_sedimentation`` is the reporting switch; Kessler's is on).
+
+    What remains carries every water species it can make nonzero: the run's
+    tracer registry IS the microphysics scheme's own (``moisture_registry_for``),
+    and convection / turbulence (which could make other species) are refused;
+    the combined physics' structurally-zero entries for the other species
+    are dropped by the lane."""
+    moist = (config.microphysics != "none" or config.convection != "none"
+             or config.turbulence != "none")
+    if not moist:
+        return
+    bad = [f"{k}={getattr(config, k)!r}" for k in ("convection", "turbulence")
+           if getattr(config, k) != "none"]
+    if config.physics_update_steps != 1:
+        # the cadence scales the water tendencies, not the sedimentation
+        # fluxes (vote A: author, codex, GLM)
+        raise NotImplementedError(
+            "icon_nh column lane: physics_update_steps != 1 would apply sedimentation "
+            "fluxes that no longer match the water moved; the moist lane needs 1")
+    if bad:
+        raise NotImplementedError(
+            f"icon_nh column lane: {bad} move water between layers without "
+            "reporting sedimentation fluxes; the moist lane needs them (set to 'none')")
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    scheme = config.microphysics
+    leaf = getattr(MicrophysicsConfig(scheme=scheme), scheme, None)
+    if getattr(leaf, "conserving_sedimentation", False) is not True:
+        raise NotImplementedError(
+            f"icon_nh column lane: microphysics={scheme!r} does not report "
+            "sedimentation fluxes; the moist lane needs them (kessler does)")
+
+
 def create_atmosphere_dycore(
     config: ExperimentConfig,
     grid,
@@ -1248,6 +1289,7 @@ def create_atmosphere_dycore(
         if config.ic != "default":
             # the lane builds only the isothermal rest IC at T_init
             _active.append(f"ic={config.ic!r}")
+        _icon_moist_refusals(config)
         if _active:
             raise NotImplementedError(
                 "icon_nh column lane is single device, flat terrain; not wired: "

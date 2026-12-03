@@ -30,9 +30,10 @@ full levels the mass midpoints).  Moist runs (any moist scheme on) carry the
 registry's specific tracers: moisture enters ``theta_v`` (virtual
 temperature) and the total density; physics water moves ``rho`` (precipitation
 leaves the air, dry mass exact) -- the mass tendency the hydrostatic lanes
-apply through ``dp_s_dt``.  KNOWN GAP: the momentum and enthalpy carried by the
-water transferred between layers are not accounted (winds are kept, as on the
-MPAS / spectral / FV3 lanes).  Single device.
+apply through ``dp_s_dt``.  Water moves between layers only with the
+scheme's reported sedimentation fluxes (``apply_with_sedimentation``: mass,
+momentum and energy carried); water tendencies without them are refused here
+and schemes that cannot report them are refused at build time.  Single device.
 """
 
 from __future__ import annotations
@@ -400,6 +401,11 @@ class ICONColumnModel:
             raise ValueError("ICONColumnModel: physics returned one wind component only")
         tt = getattr(tend, "tracer_tendencies", None) or {}
         sed = d(getattr(tend, "sed_flux_half", None))
+        if self.moist and sed is None and any(nm in WATER_MASS_SPECIES for nm in tt):
+            # water moved between layers at fixed winds would not carry its
+            # momentum (owner decision 2026-12-03; vote B: author, codex, GLM)
+            raise ValueError("ICONColumnModel: the moist lane needs the physics' "
+                             "sedimentation fluxes with its water tendencies")
         if self.moist and sed is not None:
             return self.apply_with_sedimentation(nat, du, dv, dT, sed, tt, dt, d)[0]
         if du is not None:

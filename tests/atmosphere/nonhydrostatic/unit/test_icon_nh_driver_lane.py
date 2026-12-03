@@ -165,10 +165,16 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
 
 
 @pytest.mark.parametrize("over, frag", [
-    (dict(microphysics="morrison"), "specific"),
+    (dict(microphysics="morrison"), "sedimentation fluxes"),
     (dict(topography="gaussian"), "topography"),
     (dict(column=False), "column_lane=True"),
     (dict(ic="standard"), "ic='standard'"),
+    # the moist lane needs reported sedimentation fluxes (owner decision)
+    (dict(microphysics="kessler", convection="sbm"), "sedimentation fluxes"),
+    (dict(microphysics="kessler", turbulence="louis"), "sedimentation fluxes"),
+    (dict(microphysics="sundqvist"), "sedimentation fluxes"),
+    (dict(microphysics="kessler", physics_update_steps=2, rad_update_steps=2),
+     "no longer match the water moved"),
 ])
 def test_refusals(tmp_path, over, frag):
     from legoesm.driver.model_driver import ModelDriver
@@ -229,58 +235,28 @@ def _masses(col, nat):
     return dm, dm * (1.0 - qt)
 
 
-def test_moist_water_mass_increment_closes_to_round_off(tmp_path):
-    """Synthetic physics: rain falls out of a layer (dq_r < 0), vapour
-    condenses (dq_v < 0, dq_c > 0).  Each tracer's mass changes by exactly
-    rho dz dt dq, the total mass by the water change only (precipitation
-    leaves the air), the dry mass not at all; T_v from the new T and q is
-    the EOS value at the new density.  Planted violation: the same increment
-    applied at fixed density (q += dt dq) changes the dry mass."""
-    from legoesm import constants
-    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import tv_factor
+def test_moist_water_tendencies_need_sedimentation_fluxes(tmp_path):
+    """Water tendencies without the scheme's sedimentation fluxes would move
+    water between layers at fixed winds (momentum not carried): refused.
+    Heat-only increments keep the native state bitwise where zero and touch
+    only the heated cell."""
     from legoesm.core.state import HydrostaticTendencies
     drv = _driver(tmp_path, microphysics="kessler")
     col, nat = drv.model, drv.state.native
     assert col.moist and col.tracer_names == ("q_v", "q_c", "q_r")
-    nat = nat._replace(tracers=nat.tracers.at[:, :, 2].set(1e-4).at[:, :, 1].set(2e-4))
     shp = nat.rho.shape
-    tt = {"q_v": jnp.full(shp, -1e-8), "q_c": jnp.full(shp, 1e-8),
-          "q_r": jnp.full(shp, -5e-8), "q_i": jnp.full(shp, 3e-8)}   # q_i not carried
+    tt = {"q_v": jnp.full(shp, -1e-8), "q_c": jnp.full(shp, 1e-8)}
     tend = HydrostaticTendencies(du_dt=None, dv_dt=None, dT_dt=jnp.full(shp, 1e-5),
                                  dp_s_dt=None, dphis_dt=None, tracer_tendencies=tt)
-    new = col.apply_tendencies(nat, tend, DT)
-    dm0, dry0 = _masses(col, nat)
-    dm1, dry1 = _masses(col, new)
-    np.testing.assert_allclose(dry1, dry0, rtol=1e-14)
-    dz_a = np.asarray(col.grid.cell_area[:, None] * col.dyn.metrics.ddqz_z_full)
-    for i, nm in enumerate(col.tracer_names):
-        np.testing.assert_allclose(
-            dz_a * np.asarray(new.rho * new.tracers[:, :, i]),
-            dz_a * np.asarray(nat.rho * (nat.tracers[:, :, i] + DT * tt[nm])),
-            rtol=1e-13, atol=1e-20, err_msg=nm)
-    water = DT * (-1e-8 + 1e-8 - 5e-8)
-    np.testing.assert_allclose(dm1.sum() - dm0.sum(), water * dm0.sum(), rtol=1e-9)
-    Tv = np.asarray(new.theta_v * new.exner)
-    np.testing.assert_allclose(Tv, constants.p_ref / constants.R_d * np.asarray(
-        new.exner ** (constants.c_pd / constants.R_d) / new.rho), rtol=1e-13)
-    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import cv_moist
-    T0 = np.asarray(nat.theta_v * nat.exner / tv_factor(nat.tracers, col.tracer_names))
-    T1 = Tv / np.asarray(tv_factor(new.tracers, col.tracer_names))
-    np.testing.assert_allclose(T1 - T0, constants.c_pd * 1e-5 * DT
-                               / np.asarray(cv_moist(nat.tracers, col.tracer_names)),
-                               rtol=1e-8)
-    # a zero increment leaves the native state bitwise
+    with pytest.raises(ValueError, match="sedimentation fluxes"):
+        col.apply_tendencies(nat, tend, DT)
     zero = HydrostaticTendencies(du_dt=None, dv_dt=None, dT_dt=jnp.zeros(shp),
-                                 dp_s_dt=None, dphis_dt=None,
-                                 tracer_tendencies={"q_i": jnp.full(shp, 1e-6)})
+                                 dp_s_dt=None, dphis_dt=None, tracer_tendencies={})
     same = col.apply_tendencies(nat, zero, DT)
     for k in ("rho", "exner", "theta_v", "exner_pr", "tracers"):
         np.testing.assert_array_equal(np.asarray(getattr(same, k)).view(np.int64),
                                       np.asarray(getattr(nat, k)).view(np.int64))
-    # mixed: one heated cell; every other cell bit-identical (signed zeros too)
-    one = HydrostaticTendencies(du_dt=None, dv_dt=None,
-                                dT_dt=jnp.zeros(shp).at[3, 4].set(1e-5),
-                                dp_s_dt=None, dphis_dt=None, tracer_tendencies={})
+    one = zero._replace(dT_dt=jnp.zeros(shp).at[3, 4].set(1e-5))
     mixed = col.apply_tendencies(nat, one, DT)
     mask = np.ones(shp, bool)
     mask[3, 4] = False
@@ -288,10 +264,6 @@ def test_moist_water_mass_increment_closes_to_round_off(tmp_path):
         a_, b_ = np.asarray(getattr(mixed, k)), np.asarray(getattr(nat, k))
         np.testing.assert_array_equal(a_[mask].view(np.int64), b_[mask].view(np.int64))
     assert np.asarray(mixed.exner)[3, 4] != np.asarray(nat.exner)[3, 4]
-    # planted violation: fixed-density update creates/destroys dry air
-    bad = nat._replace(tracers=nat.tracers + DT * jnp.stack(
-        [tt[nm] for nm in col.tracer_names], axis=2))
-    assert np.abs(_masses(col, bad)[1].sum() / dry0.sum() - 1) > 1e-9
 
 
 def test_init_uses_the_configured_temperature(tmp_path):
