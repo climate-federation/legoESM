@@ -53,9 +53,10 @@ def column_paths(ck):
 
 def _report(run):
     rd = f"{rb.ROOT}/{run}"
-    if not {"q_s", "q_g"} <= set(rb.run_condensate_mass(run)):
-        raise SystemExit(f"FATAL: {run}'s microphysics keeps no snow/graupel "
-                         "mass in q_s/q_g (P3: rime mass/volume)")
+    # condensate MASS of the run's microphysics (P3: q_s = rime mass inside
+    # q_i, q_g = rime volume): only these enter the totals (vote U2 a/b/b)
+    mass = set(rb.run_condensate_mass(run))
+    is_mass = {s: s[4:] in mass for s in SPECIES}
     lat, _lon, area = mesh_coords(json.load(open(f"{rd}/experiment_config.json")))
     cks = sorted(glob.glob(f"{rd}/checkpoint_day_*.npz"))
     if not cks:
@@ -64,13 +65,19 @@ def _report(run):
 
     day, p = series[-1]
     print(f"\n=== {run}: column water by species, day {day:.0f} [g/m2] ===")
-    print(f"{'band':<16}" + "".join(f"{s[4:]:>9}" for s in SPECIES)
+    print(f"{'band':<16}" + "".join(
+        f"{s[4:] + ('' if is_mass[s] else '*'):>9}" for s in SPECIES)
           + f"{'frozen':>9}")
     for name, (lo, hi) in BANDS.items():
         w = area * ((lat >= lo) & (lat <= hi))
         v = [float((p[s] * w).sum() / w.sum()) * 1e3 for s in SPECIES]
-        fr = sum(float((p[s] * w).sum() / w.sum()) * 1e3 for s in FROZEN)
+        fr = sum(float((p[s] * w).sum() / w.sum()) * 1e3 for s in FROZEN
+                 if is_mass[s])
         print(f"{name:<16}" + "".join(f"{x:9.3f}" for x in v) + f"{fr:9.3f}")
+    if not all(is_mass.values()):
+        print("* not condensate mass, excluded from every total: P3 rime "
+              "(q_s = rime mass already inside q_i [g/m2]; q_g = rime volume "
+              "path [1e-3 m3/m2]).")
     print("Only the cloud-ice column is published as clivi and only it is seen "
           "by radiation; snow and graupel are radiatively inert here, so they "
           "belong in neither the clivi comparison nor the cloud feedback.")
@@ -80,7 +87,8 @@ def _report(run):
     prev = pd_ = None
     for d, pp in series:
         v = float((pp["trc_q_v"] * area).sum() / area.sum())
-        c = sum(float((pp[s] * area).sum() / area.sum()) for s in SPECIES)
+        c = sum(float((pp[s] * area).sum() / area.sum()) for s in SPECIES
+                if is_mass[s])
         rate = "" if prev is None else f"{(v + c - prev) / (d - pd_):+11.4f}"
         print(f"{d:6.0f}{v:10.3f}{c:12.4f}{v + c:10.3f}{rate:>11}")
         prev, pd_ = v + c, d
