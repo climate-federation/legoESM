@@ -219,8 +219,11 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
     nh_utils.F90:1306-1317 at a nonzero width: inside the band the
     pressure sits up to ``4/27*width*pm`` below ``p1+pm`` (never below the
     floor), so dz differs there; outside the band the result is bitwise
-    the Fortran one.  The dry arm keeps its hard floor (owner ruling
-    2026-12-02); a nonzero width without ``gm2``/``cp2`` raises.
+    the Fortran one.  Measured at the default 1e-3: dz up to 2.45e-5 and
+    column total energy -7.2e-8 relative in the test column, 0.0 in a
+    production C12 NH step; the hard floor is itself non-conserving
+    (owner accepted 2026-12-03).  The dry arm keeps its hard floor (owner
+    ruling 2026-12-02); a nonzero width without ``gm2``/``cp2`` raises.
 
     Same (i, k) window arrays as the NumPy lane -- i is axis 0 (the
     caller has already selected the i window, so the NumPy lane's

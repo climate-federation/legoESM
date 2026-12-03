@@ -90,17 +90,37 @@ TRIC=/burg-archive/glab/users/pg2328/fv3_duo_gaps/use_cond_ic_${SLURM_JOB_ID:-ma
 "$PY" $REPO/scripts/validate/fv3_native/write_tracer_oracle_ic.py \
     --zerostep-run $PIN/run_hydro_zerostep_consv_gfs --out-dir "$TRIC" \
     || { echo "IC WRITER FAILED"; exit 7; }
+# The response twin's tracers: the SAME files with liq_wat zeroed, so the
+# twin differs from the scored deck in condensate alone.  rainwat is not
+# touched: the harness requires it zero in the IC (inert, dnats=1) and
+# re-checks liq_wat/rainwat zero and sphum identical from the twin's INPUT.
+TRIC0=${TRIC}_noliq
+mkdir -p "$TRIC0" && cp "$TRIC"/fv_tracer.res.tile*.nc "$TRIC0/" || exit 7
+"$PY" - "$TRIC0" <<'PY' || { echo "TWIN TRACER ZEROING FAILED"; exit 7; }
+import glob, sys
+import netCDF4
+fs = sorted(glob.glob(sys.argv[1] + "/fv_tracer.res.tile*.nc"))
+assert len(fs) == 6, fs
+for f in fs:
+    with netCDF4.Dataset(f, "r+") as d:
+        d["liq_wat"][:] = 0.0
+PY
 
-run_deck () {  # name source-deck zero-step-restart-dir
-  local W=$PIN/$1 SRCD=$2 ZS=$3 STAGE=$PIN/$1.staging.$$
+run_deck () {  # name source-deck zero-step-restart-dir minutes(""=keep) tracer-ic(""=restart's own)
+  local W=$PIN/$1 SRCD=$2 ZS=$3 MIN=$4 TR=$5 STAGE=$PIN/$1.staging.$$
   if [ -e "$W/PROVENANCE" ] && [ "${FORCE:-0}" != "1" ]; then
     echo "REFUSING to overwrite $W"; exit 9; fi
   rm -rf "$STAGE"; mkdir -p "$STAGE/RESTART" "$STAGE/INPUT" || exit 8
   cp "$SRCD"/{input.nml,diag_table,field_table} "$STAGE/" || exit 8
   [ -d "$SRCD/INPUT" ] && cp -r "$SRCD/INPUT/." "$STAGE/INPUT/"
   cp "$ZS"/RESTART/* "$STAGE/INPUT/" || exit 8
-  cp "$TRIC"/fv_tracer.res.tile*.nc "$STAGE/INPUT/" || exit 8
+  if [ -n "$TR" ]; then cp "$TR"/fv_tracer.res.tile*.nc "$STAGE/INPUT/" || exit 8; fi
   cd "$STAGE" || exit 8
+  if [ -n "$MIN" ]; then
+    NM=$(grep -cE '^ *minutes *= *[0-9]+' input.nml)
+    [ "$NM" = 1 ] || { echo "nml: $NM 'minutes = <int>' lines (need exactly 1)"; exit 8; }
+    sed -i "s/^\( *minutes *= *\)[0-9]*/\1$MIN/" input.nml || exit 8
+  fi
   sed -i 's/^\( *warm_start *= *\)\.F\./\1.T./' input.nml || exit 8
   sed -i 's/^\( *adiabatic *= *\)\.T\./\1.F./' input.nml || exit 8
   sed -i 's/^\( *nwat *= *\)[0-9]*/\14/' input.nml || exit 8
@@ -123,10 +143,19 @@ FT
     echo "slurm_job ${SLURM_JOB_ID:-none}"; echo "defines $DEFS"
     echo "exe_sha256 $EXE_SHA"; echo "source_deck $SRCD"; echo "restart_from $ZS"
     echo "repo_sha $(git -C $REPO rev-parse HEAD)"
+    echo "tracer_ic ${TR:-restart_from own fv_tracer.res}"
+    echo "minutes ${MIN:-source deck}"
     grep -iE "^ *(HYDROSTATIC|ADIABATIC|NWAT|NPZ|K_SPLIT|N_SPLIT|WARM_START) " logfile.000000.out | head -10
   } > PROVENANCE
   cd "$PIN"; rm -rf "$W" && mv "$STAGE" "$W"; echo "published $W"
 }
-run_deck run_hydro_1step_usecond_gfs $PIN/run_hydro_1step_gfs $PIN/run_hydro_zerostep_consv_gfs
-run_deck run_nh_1step_usecond_gfs    $PIN/run_nh_1step_gfs    $PIN/run_nh_zerostep_moist_gfs
+# Per arm: the zero-step IC the parity harness reads, the one-step deck,
+# and its liq_wat-free twin (same binary, q_con = 0) for the condensate
+# RESPONSE gate (full_step_oracle_parity.py --use-cond).
+for A in hydro nh; do
+  if [ $A = hydro ]; then ZSD=$PIN/run_hydro_zerostep_consv_gfs; else ZSD=$PIN/run_nh_zerostep_moist_gfs; fi
+  run_deck run_${A}_zerostep_usecond_gfs     $PIN/run_${A}_1step_gfs $ZSD 0 "$TRIC"
+  run_deck run_${A}_1step_usecond_gfs        $PIN/run_${A}_1step_gfs $ZSD "" "$TRIC"
+  run_deck run_${A}_1step_usecond_noliq_gfs  $PIN/run_${A}_1step_gfs $ZSD "" "$TRIC0"
+done
 echo USE_COND_ORACLE_DONE
