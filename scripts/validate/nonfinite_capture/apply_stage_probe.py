@@ -27,7 +27,9 @@ RECORDER_DEST = "packages/core/legoesm/parallel/_nf_probe.py"
 
 
 def apply(code_dir):
-    code_dir = Path(code_dir)
+    code_dir = Path(code_dir).resolve()
+    if code_dir == HERE.parents[2]:
+        raise SystemExit("refusing to patch the checkout this tool lives in: pass a throw-away code copy")
     subprocess.run(["git", "apply", str(HERE / "stage_probe.patch")], cwd=code_dir, check=True)
     shutil.copyfile(HERE / "nf_probe_recorder.py", code_dir / RECORDER_DEST)
 

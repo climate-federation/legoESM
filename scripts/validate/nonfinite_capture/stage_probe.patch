@@ -71,7 +71,7 @@ index a5e5ee5f38..8313587047 100644
 +                        _static[_k] = _v
 +                _pd = _os.environ.get("LEGOESM_NF_REPLAY", ".")
 +                try:
-+                    with open(_os.path.join(_pd, "micro_kernel_static.pkl"), "wb") as _fh:
++                    with open(_os.path.join(_pd, "micro_kernel_static_pid%d.pkl" % _os.getpid()), "wb") as _fh:
 +                        _pk.dump({"fn": (micro_fn.__module__, micro_fn.__name__), "scheme_config": scheme_config,
 +                                  "kw_static": _static, "hyd_none": [k for k, v in hydrometeors._asdict().items() if v is None]}, _fh)
 +                except Exception as _e:
@@ -138,8 +138,8 @@ index 78410d6844..cfc847ccec 100644
 +                    _nfp.flush(_nfd, self._voronoi_layout.rank, {
 +                        "owned": np.asarray(self._voronoi_layout.owned_mask_cells),
 +                        "lat": np.asarray(_lm.latCell), "lon": np.asarray(_lm.lonCell),
-+                        "orig_bad_N_r": ~np.isfinite(_dd(self.state.tracers["N_r"])),
-+                        "replay_bad_N_r": ~np.isfinite(_dd(_rs.tracers["N_r"])),
++                        "orig_bad_tracers": np.any([~np.isfinite(_dd(v)) for v in self.state.tracers.values()], axis=0),
++                        "replay_bad_tracers": np.any([~np.isfinite(_dd(v)) for v in _rs.tracers.values()], axis=0),
 +                        "loop_step": step, "abs_step": start_step + step + 1, "dt": DT,
 +                        "kind": ("rad" if (_is_phys_step and _use_rad) else "norad" if _is_phys_step else "held"),
 +                        "sigma_half": np.asarray(self.model.sigma_coord.sigma_half) if hasattr(self.model.sigma_coord, "sigma_half") else np.zeros(0)})
