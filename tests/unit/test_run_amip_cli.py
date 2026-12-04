@@ -3895,27 +3895,19 @@ def test_sundqvist_latlon24_deck_pins_polar_filter():
     assert cfg.mpas_qv_smooth_del4_m4s == 0.0
 
 
-def test_enable_tiled_dycore_flag_flows_to_config():
-    """--enable-tiled-dycore round-trips into ExperimentConfig (P4 cube
-    sub-face tiling) and validate_strict enforces cube-only."""
+def test_enable_tiled_dycore_is_retired():
+    """#2775: the tiled C/D-grid lane is retired, so the CLI no longer
+    offers --enable-tiled-dycore and validate_strict refuses the field."""
     import pytest
     parser = build_arg_parser()
-    cfg_off = build_config_from_args(_postprocess_args(
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "analytical", "--enable-tiled-dycore"])
+    cfg = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert cfg_off.enable_tiled_dycore is False
-
-    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
-        "--dataset", "analytical", "--enable-tiled-dycore",
-    ]), parser))
-    assert cfg_on.enable_tiled_dycore is True
-    cfg_on.validate_strict()   # default grid = cubed_sphere -> legal
-
-    cfg_bad = build_config_from_args(_postprocess_args(parser.parse_args([
-        "--dataset", "analytical", "--grid-type", "latlon",
-        "--enable-tiled-dycore",
-    ]), parser))
-    with pytest.raises(ValueError, match="cubed_sphere"):
-        cfg_bad.validate_strict()
+    assert cfg.enable_tiled_dycore is False
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="enable_tiled_dycore=True is retired"):
+        cfg._replace(enable_tiled_dycore=True).validate_strict()
 
 
 def test_explicit_zero_sic_scale_and_sst_offset_preserved():
