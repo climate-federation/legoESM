@@ -44,6 +44,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core import neighbour_ops
+from legoesm.core import operators_icon as icon_ops
 from legoesm.grids.neighbour_connectivity import (
     latlon_neighbour_mesh,
     latlon_neighbour_supported,
@@ -428,3 +429,36 @@ class RBFFDOperators:
 def rbffd_operators(mesh: Any) -> RBFFDOperators:
     """Wrap an :class:`~legoesm.grids.neighbour_connectivity.RBFFDMesh`."""
     return RBFFDOperators(mesh)
+
+
+class ICONEdgeOperators:
+    """:class:`~legoesm.grids.operator_protocol.EdgeOperators` over an ICON grid:
+    the generic edge-normal operator contract (divergence, gradient, vorticity,
+    tangential, cell_to_edge) satisfied with the ICON stencil coefficients."""
+
+    def __init__(self, grid: Any) -> None:
+        self._grid = grid
+
+    @property
+    def grid(self) -> Any:
+        return self._grid
+
+    def divergence(self, u_edge: Any) -> Any:
+        return icon_ops.divergence(u_edge, self._grid)
+
+    def gradient(self, phi_cell: Any) -> Any:
+        return icon_ops.normal_gradient(phi_cell, self._grid)
+
+    def vorticity(self, u_edge: Any) -> Any:
+        return icon_ops.curl(u_edge, self._grid)
+
+    def tangential(self, u_edge: Any) -> Any:
+        return icon_ops.tangential_wind(u_edge, self._grid)
+
+    def cell_to_edge(self, phi_cell: Any) -> Any:
+        return icon_ops.cell_to_edge(phi_cell, self._grid)
+
+
+def icon_edge_operators(grid: Any) -> ICONEdgeOperators:
+    """The generic edge-operator contract on an ICON grid."""
+    return ICONEdgeOperators(grid)

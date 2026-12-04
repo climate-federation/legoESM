@@ -51,6 +51,7 @@ _LANE_FOR_DISCRETIZATION = {
     "centered": ("latlon", "hydrostatic"),
     "plane": ("plane", "nonhydrostatic"),
     "fv3_duo": ("cubed_sphere", "hydrostatic"),
+    "icon": ("mpas", "nonhydrostatic"),
 }
 
 
