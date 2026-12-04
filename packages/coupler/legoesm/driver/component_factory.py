@@ -592,6 +592,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
             "fv3_duo column lane cannot honour: " + "; ".join(refused))
     moist = any(getattr(config, k) != "none"
                 for k in ("microphysics", "convection", "turbulence"))
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_slots)
     from legoesm.driver.physics_pipeline import (
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
@@ -625,7 +627,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
         energy_fixer=config.dycore.energy_fixer,
-        momentum_budget_diag=config.output.momentum_budget_diag)
+        momentum_budget_diag=config.output.momentum_budget_diag,
+        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics))
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -881,6 +884,8 @@ def create_atmosphere_dycore(
         If the (model_type, discretization, grid_type) combination is
         not supported.
     """
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_slots, condensate_mass_species)
     dc = config.dycore
     gc = config.grid
     if dc.column_lane and dc.discretization in ("latlon_cgrid", "spectral"):
@@ -1000,6 +1005,7 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=tracer_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
@@ -1070,6 +1076,7 @@ def create_atmosphere_dycore(
                 terrain_metric = compute_terrain_metric(z_s, height_coord)
         # conservation_fixer=False overrides fix_mass=True (lat-lon contract).
         nh_cfg = SpectralNHConfig(
+            condensate_slots=condensate_mass_slots(config.microphysics),
             fix_mass=dc.fix_mass and dc.conservation_fixer,
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
         )
@@ -1097,6 +1104,7 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
@@ -1187,6 +1195,7 @@ def create_atmosphere_dycore(
                 terrain_metric = compute_terrain_metric(z_s, height_coord)
         # conservation_fixer=False overrides fix_mass=True (lat-lon contract).
         nh_cfg = MPASCompressibleEulerConfig(
+            condensate_slots=condensate_mass_slots(config.microphysics),
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
             K_h=diff.K_h_A,
@@ -1545,6 +1554,7 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None
                                     else CGridLatLonPrimitiveEquationConfig().tracer_vertical_scheme),
             tracer_van_leer_width=dc.tracer_van_leer_width,

@@ -4640,7 +4640,8 @@ def make_voronoi_sharded_step(
                     )
                     _tr_phys, _ps_phys = apply_physics_water_mass(
                         state_new.tracers, _pt.tracer_tendencies,
-                        _ps_phys, sigma, dt)
+                        _ps_phys, sigma, dt,
+                        water_names=("q_v",) + tuple(cfg.condensate_species))
                 state_new = MPASHydrostaticState(
                     u=state_new.u.replace(
                         data=state_new.u.data + dt * _pt.du_dt.data),
@@ -4674,8 +4675,10 @@ def make_voronoi_sharded_step(
                 # convention (user decision 2026-09-28)
                 from legoesm.core.conservation import dry_surface_pressure
                 ps_pair = jnp.stack([
-                    dry_surface_pressure(state.p_s.data, state.tracers, sigma).astype(acc),
-                    dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma).astype(acc),
+                    dry_surface_pressure(state.p_s.data, state.tracers, sigma,
+                                         water_names=("q_v",) + tuple(cfg.condensate_species)).astype(acc),
+                    dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma,
+                                         water_names=("q_v",) + tuple(cfg.condensate_species)).astype(acc),
                 ], axis=0) * area_acc[None]
                 masses = jnp.sum(ps_pair, axis=1)  # shape (2,)
                 correction = (masses[0] - masses[1]) / _total_area
@@ -4719,7 +4722,8 @@ def make_voronoi_sharded_step(
                         cfg, "energy_consistent_moisture_clip", False),
                     area=area_arg,
                     condensate_from_vapour=getattr(
-                        cfg, "positivity_condensate_from_vapour", True))
+                        cfg, "positivity_condensate_from_vapour", True),
+                    condensate=cfg.condensate_species)
                 state_new = state_new._replace(
                     tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 

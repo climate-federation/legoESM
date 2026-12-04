@@ -45,6 +45,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.conservation import (
+    WATER_MASS_SPECIES,
     conservative_positive_clip, energy_consistent_moisture_floor,
 )
 from legoesm.core.field import Field
@@ -1212,6 +1213,9 @@ class _SplitStepStatics:
     # accumulates phys_out.budget_ledger into the carry.  Default False keeps
     # every lane byte-identical (feature-gating exception: Python ``if``).
     budget_ledger: bool = False
+    # Water-MASS species of the run's microphysics (q_v + its declared
+    # condensate, microphysics.config.condensate_mass_species): the budgets.
+    water_names: tuple = WATER_MASS_SPECIES
 
 
 def build_operator_split_statics(
@@ -1222,6 +1226,7 @@ def build_operator_split_statics(
     do_sat_adjust, fix_moisture, sigma_full, dsigma, grid,
     owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
     pipeline=None, clear_sky_fresh="hold", budget_ledger=False,
+    water_names=WATER_MASS_SPECIES,
 ):
     """Bundle the operator-split closure statics (the frozen ``_SplitStepStatics``).
 
@@ -1251,7 +1256,7 @@ def build_operator_split_statics(
         owned_mask=owned_mask, qv_smooth_coeff=qv_smooth_coeff,
         fric_decay=_a(fric_decay), hyperdiffusion_3d=hyperdiffusion_3d,
         pipeline=pipeline, clear_sky_fresh=clear_sky_fresh,
-        budget_ledger=budget_ledger,
+        budget_ledger=budget_ledger, water_names=tuple(water_names),
     )
 
 
@@ -1374,7 +1379,8 @@ def frozen_precip_update(carry, phys_out, dt, idx=None):
     return prev_new, acc_new
 
 
-def segment_physics_water(moist, phys_out, p_s, dt, dsigma):
+def segment_physics_water(moist, phys_out, p_s, dt, dsigma, *,
+                          water_names=WATER_MASS_SPECIES):
     """Physics increments of the moisture fields WITH their mass (review
     2026-10-10 F13): the shared :func:`legoesm.core.conservation.
     apply_physics_water_mass` on the segment lanes' ``p_s * dsigma`` layer
@@ -1394,11 +1400,11 @@ def segment_physics_water(moist, phys_out, p_s, dt, dsigma):
     tr = {k: v for k, v in moist.items() if v is not None}
     tend = {k: getattr(phys_out, f"d{k}_dt") for k in tr}
     tr_new, p_s_new = apply_physics_water_mass(
-        tr, tend, p_s, _layers(dsigma), dt)
+        tr, tend, p_s, _layers(dsigma), dt, water_names=water_names)
     return {k: tr_new.get(k) for k in moist}, p_s_new
 
 
-def moist_change_with_mass(old, new, p_s, dsigma, dt):
+def moist_change_with_mass(old, new, p_s, dsigma, dt, *, water_names=WATER_MASS_SPECIES):
     """Replace the moisture fields ``old`` by ``new`` WITH the change's mass
     (F13): the increment ``new - old`` goes through the shared
     :func:`legoesm.core.conservation.apply_physics_water_mass` on the
@@ -1411,11 +1417,12 @@ def moist_change_with_mass(old, new, p_s, dsigma, dt):
     tr = {k: v for k, v in old.items() if v is not None}
     tr, p_s = apply_physics_water_mass(
         tr, {k: (new[k] - tr[k]) / dt for k in tr}, p_s,
-        _layers(dsigma), dt)
+        _layers(dsigma), dt, water_names=water_names)
     return {k: tr.get(k) for k in old}, p_s
 
 
-def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent):
+def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent, *,
+                          water_names=WATER_MASS_SPECIES):
     """The split step's water positivity floors on the post-physics fields
     ``raw`` (``{name: array | None}`` over ``MOIST_FIELDS``): every species is
     floored by the column-conserving borrow on the ``dsigma`` weights, the
@@ -1431,12 +1438,13 @@ def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent):
         k: (None if raw[k] is None
             else conservative_positive_clip(raw[k], dsigma, axis=-1)[0])
         for k in MOIST_FIELDS[1:]}}
-    floored, p_s = moist_change_with_mass(raw, floored, p_s, dsigma, dt)
+    floored, p_s = moist_change_with_mass(raw, floored, p_s, dsigma, dt,
+                                          water_names=water_names)
     return floored, T, p_s
 
 
 def fix_segment_dry_mass(p_s, moist, target_dry_mass, grid, dsigma,
-                         owned_mask=None):
+                         owned_mask=None, *, water_names=WATER_MASS_SPECIES):
     """The segment lanes' target-anchored DRY-mass fixer (F13): the shared
     :func:`legoesm.core.conservation.fix_ps_dry_mass_target` over the
     moisture fields present in ``moist`` (``None`` entries pass through) on
@@ -1446,7 +1454,7 @@ def fix_segment_dry_mass(p_s, moist, target_dry_mass, grid, dsigma,
     tr = {k: v for k, v in moist.items() if v is not None}
     p_s, tr = fix_ps_dry_mass_target(
         p_s, tr, target_dry_mass, grid, _layers(dsigma),
-        owned_mask=owned_mask)
+        owned_mask=owned_mask, water_names=water_names)
     return p_s, {k: tr.get(k) for k in moist}
 
 
@@ -1515,14 +1523,15 @@ def dycore_without_inner_mass_fixer(model):
     return out
 
 
-def segment_dry_mass(p_s, moist, grid, dsigma, owned_mask=None):
+def segment_dry_mass(p_s, moist, grid, dsigma, owned_mask=None, *,
+                     water_names=WATER_MASS_SPECIES):
     """``∫ dry p_s dA`` of a segment state -- the anchor the dry-mass fixer
     holds (``moist`` as in :func:`fix_segment_dry_mass`, so the target and
     the fixer see the same water species)."""
     from legoesm.core.conservation import global_dry_mass
     tr = {k: v for k, v in moist.items() if v is not None}
     return global_dry_mass(p_s, tr, _layers(dsigma), grid,
-                           owned_mask=owned_mask)
+                           owned_mask=owned_mask, water_names=water_names)
 
 
 def _clear_sky_toa_pass(clear_sky_fresh, need_rad,
@@ -1738,13 +1747,15 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # Physics water carries its MASS (F13, dry-mass convention): p_s moves by
     # the column water change and every moisture field is re-weighted.
     _raw, p_s_phys = segment_physics_water(
-        moist, phys_out, p_s_new, statics.dt, statics.dsigma)
+        moist, phys_out, p_s_new, statics.dt, statics.dsigma,
+        water_names=statics.water_names)
     # Positivity floors: column-conserving borrow for every species (the
     # opt-in vapour floor also books each cell's latent heat); see
     # floor_moist_with_mass.
     _floored, T_upd, p_s_phys = floor_moist_with_mass(
         _raw, T_upd, p_s_phys, statics.dsigma, statics.dt,
-        statics.energy_consistent_moisture_clip)
+        statics.energy_consistent_moisture_clip,
+        water_names=statics.water_names)
     (q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
      N_c_upd, N_r_upd, N_i_upd) = (_floored[k] for k in MOIST_FIELDS)
     conv_prog_upd = phys_out.conv_prog
@@ -2311,6 +2322,9 @@ def build_segment_fn(
         hyperdiffusion_3d = hyperdiffusion_3d_fn
 
     do_sat_adjust = (microphysics == "none")
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_species)
+    _water_names = ("q_v",) + condensate_mass_species(microphysics)
 
     # Convert static scalars to JAX arrays once (these don't change per segment).
     _dt = jnp.asarray(dt)
@@ -2436,7 +2450,7 @@ def build_segment_fn(
             fric_decay=fric_decay,
             hyperdiffusion_3d=hyperdiffusion_3d,
             pipeline=pipeline, clear_sky_fresh=_clr_fresh,
-            budget_ledger=budget_ledger,
+            budget_ledger=budget_ledger, water_names=_water_names,
         )
 
         def _single_step(carry: SegmentCarry, _unused) -> tuple:
@@ -2527,7 +2541,8 @@ def build_segment_fn(
                     {"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
                      "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
                      "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn},
-                    carry.target_mass, grid, dsigma, owned_mask=_owned_mask)
+                    carry.target_mass, grid, dsigma, owned_mask=_owned_mask,
+                    water_names=_water_names)
                 p_s_new, _fxm = _fx
                 q_v_dyn, q_c_dyn, q_r_dyn = (
                     _fxm["q_v"], _fxm["q_c"], _fxm["q_r"])
@@ -2720,12 +2735,14 @@ def build_segment_fn(
                 _raw_owned, _ps_owned = segment_physics_water(
                     {k: (None if v is None else v[_ofi])
                      for k, v in _moist_dyn.items()},
-                    phys_out, p_s_new[_ofi], _dt, dsigma)
+                    phys_out, p_s_new[_ofi], _dt, dsigma,
+                    water_names=_water_names)
                 # Same floors as the single-rank body, on the owned columns
                 # (rows are whole columns: the borrow is rank-local).
                 _fl_owned, _T_owned, _ps_owned = floor_moist_with_mass(
                     _raw_owned, _T_owned, _ps_owned, dsigma, _dt,
-                    energy_consistent_moisture_clip)
+                    energy_consistent_moisture_clip,
+                    water_names=_water_names)
                 T_upd = T_new.at[_ofi].set(_T_owned)
                 q_v_upd = q_v_dyn.at[_ofi].set(_fl_owned["q_v"])
                 # Base = the (possibly advected) _dyn alias so non-owned
