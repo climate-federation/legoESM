@@ -846,7 +846,8 @@ def wb_needs_land_frac(mode: str, yml: dict) -> bool:
 
 
 # Loss-block keys the WB TRAINER reads itself (not LossConfig fields).
-_WB_TRAINER_LOSS_KEYS = frozenset({"train_leads_hours", "train_curriculum_hours"})
+_WB_TRAINER_LOSS_KEYS = frozenset({"train_leads_hours", "train_curriculum_hours",
+                                   "lead_weighting"})
 
 
 def validate_wb_campaign_yaml(yml: dict) -> None:
@@ -2193,10 +2194,27 @@ def curriculum_n_segs(yml, leads, n_epochs) -> tuple:
     return tuple(leads.index(h) + 1 for h in hrs)
 
 
+def wb_lead_weights(yml, leads) -> tuple:
+    """Per-lead loss weights from ``loss.lead_weighting`` (votes 2026-12-04).
+
+    ``"equal"`` (absent = this) weights every scored lead 1.  ``"neuralgcm"``
+    is Kochkov et al. (2024) eq. G11: errors at lead tau [h] rescaled by
+    ``(1 + tau/24)^-1/2``, i.e. squared-error weight ``(1 + tau/24)^-1``."""
+    mode = (yml.get("loss", {}) or {}).get("lead_weighting", "equal")
+    if mode == "equal":
+        return tuple(1.0 for _ in leads)
+    if mode == "neuralgcm":
+        return tuple(1.0 / (1.0 + float(h) / 24.0) for h in leads)
+    raise ValueError(f"loss.lead_weighting {mode!r}: choose 'equal' or "
+                     "'neuralgcm'.")
+
+
 def multi_lead_loss(run_seg, ic, targets, forcing, *, n_segs, seg_steps,
                     sigma_full, grid, sigma, loss_config, diagnose_fn,
-                    lead_segs, adjoint_steps=0, terms=False):
-    """Mean over the first ``n_segs`` supervised leads of the per-lead loss.
+                    lead_segs, adjoint_steps=0, terms=False, lead_weights=None):
+    """Weighted mean over the first ``n_segs`` supervised leads of the per-lead
+    loss: ``sum_k w_k L_k / sum_k w_k`` with ``lead_weights`` (one per target;
+    None = equal, the plain mean).
 
     ``lead_segs[k]`` = segments of ``seg_steps`` up to lead k (required, so
     a sparse lead list cannot be scored against the wrong segments); the
@@ -2223,8 +2241,12 @@ def multi_lead_loss(run_seg, ic, targets, forcing, *, n_segs, seg_steps,
     rolled = run_seg.raw_multi(ic, seg_steps, segs[n - 1], forcing,
                                adjoint_steps=adjoint_steps)
     preds = [rolled[k - 1] for k in segs[:n]]
+    w = (1.0,) * len(targets) if lead_weights is None else tuple(lead_weights)
+    if len(w) != len(targets) or any(not x > 0.0 for x in w):
+        raise ValueError(f"lead_weights {w} must be positive, one per target")
+    w_sum = sum(w[:n])
     total, acc = 0.0, {}
-    for k_seg, pred, (tgt, sfc) in zip(segs, preds, targets[:n]):
+    for w_k, k_seg, pred, (tgt, sfc) in zip(w, segs, preds, targets[:n]):
         loss, t = combined_loss_terms(pred, tgt, sigma_full, grid=grid,
                                       config=loss_config)
         if sfc:
@@ -2234,10 +2256,10 @@ def multi_lead_loss(run_seg, ic, targets, forcing, *, n_segs, seg_steps,
                                          grid.weights, loss_config)
             loss = loss + ls
             t = {**t, **ts}
-        total = total + loss
+        total = total + w_k * loss
         for k_, v_ in t.items():
-            acc[k_] = acc.get(k_, 0.0) + v_ / n
-    total = total / n
+            acc[k_] = acc.get(k_, 0.0) + w_k * v_ / w_sum
+    total = total / w_sum
     return (total, acc) if terms else total
 
 

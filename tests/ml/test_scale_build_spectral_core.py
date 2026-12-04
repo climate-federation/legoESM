@@ -454,6 +454,48 @@ def test_multi_lead_loss_is_mean_over_scored_leads():
         multi_lead_loss(_Seg(), base, tgts, None, n_segs=4, **kw)
 
 
+def test_neuralgcm_lead_weighting_is_a_weighted_mean():
+    """``lead_weighting: neuralgcm`` (Kochkov et al. 2024 eq. G11): lead tau
+    weighs (1 + tau/24)^-1; the loss is sum w L / sum w over the scored
+    leads, so a stage scoring one lead gives that lead's loss unchanged."""
+    from legoesm.training.losses import LossConfig, combined_loss
+    from legoesm.training.scale_build import multi_lead_loss, wb_lead_weights
+
+    leads = (6, 12, 24)
+    w = wb_lead_weights({"loss": {"lead_weighting": "neuralgcm"}}, leads)
+    np.testing.assert_allclose(w, (24 / 30, 24 / 36, 0.5), rtol=1e-15)
+    assert wb_lead_weights({"loss": {}}, leads) == (1.0, 1.0, 1.0)
+    with pytest.raises(ValueError, match="lead_weighting"):
+        wb_lead_weights({"loss": {"lead_weighting": "linear"}}, leads)
+
+    grid = create_gaussian_grid(10, dealiasing="quadratic")
+    sigma = create_sigma_coordinate(8)
+    sf = jnp.asarray(sigma.sigma_full)
+    base = _synthetic_carry(grid, 8)
+    preds = tuple(base._replace(T=base.T + d) for d in (0.5, 1.0, 2.0))
+    tgts = tuple((base, {}) for _ in preds)
+
+    class _Seg:
+        def raw_multi(self, ic, seg_steps, n, forcing, adjoint_steps=0):
+            return preds[:n]
+
+    cfg = LossConfig()
+    kw = dict(seg_steps=1, sigma_full=sf, grid=grid, sigma=sigma,
+              loss_config=cfg, diagnose_fn=None, lead_segs=(1, 2, 4),
+              lead_weights=w)
+    per = [float(combined_loss(p, base, sf, grid=grid, config=cfg))
+           for p in preds]
+    for n in (1, 2, 3):
+        got = float(multi_lead_loss(_Seg(), base, tgts, None, n_segs=n, **kw))
+        want = sum(a * b for a, b in zip(w[:n], per[:n])) / sum(w[:n])
+        np.testing.assert_allclose(got, want, rtol=1e-12)
+    # unequal per-lead losses: the weighting must move the result off the mean
+    assert abs(got - sum(per) / 3) > 1e-3 * abs(got)
+    with pytest.raises(ValueError, match="one per target"):
+        multi_lead_loss(_Seg(), base, tgts, None, n_segs=3,
+                        **{**kw, "lead_weights": (1.0, 1.0)})
+
+
 def test_multi_lead_loss_scores_sparse_leads_at_their_segments():
     """Leads (6, 12, 24) h on 6 h segments: the rollout runs 4 segments and
     scores segments 1, 2 and 4, not 1, 2, 3."""

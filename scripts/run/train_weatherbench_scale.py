@@ -1471,6 +1471,11 @@ def _main(argv=None):
         raise SystemExit("loss.train_leads_hours needs --training-core spectral")
     # Stage k of the lead curriculum trains on the first _curriculum[k] leads.
     _curriculum = curriculum_n_segs(yml, _leads, cfg.n_epochs) if _leads else (None,)
+    from legoesm.training.scale_build import wb_lead_weights
+    _lead_w = wb_lead_weights(yml, _leads) if _leads else None
+    if not _leads and (yml.get("loss") or {}).get("lead_weighting", "equal") != "equal":
+        raise SystemExit("loss.lead_weighting weights loss.train_leads_hours; "
+                         "this deck scores a single lead.")
     _diagnose = None
     if _leads:
         import pathlib as _pl
@@ -1493,7 +1498,8 @@ def _main(argv=None):
                 n_segs=n_segs or _curriculum[0], seg_steps=roll_steps, sigma_full=sigma_full,
                 grid=grid, sigma=sigma, loss_config=loss_config,
                 diagnose_fn=_diag, adjoint_steps=cfg.adjoint_steps or 0,
-                terms=terms, lead_segs=tuple(h // _leads[0] for h in _leads))
+                terms=terms, lead_segs=tuple(h // _leads[0] for h in _leads),
+                lead_weights=_lead_w)
         # Only the spectral segment takes the kwarg (checked above).
         _kw = {"adjoint_steps": cfg.adjoint_steps} if cfg.adjoint_steps else {}
         pred = make_run_seg(trainable).raw(ic, roll_steps, forcing, **_kw)
