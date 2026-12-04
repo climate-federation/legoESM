@@ -46,6 +46,14 @@ All notable changes to legoESM. Format roughly follows
   The root package metadata now matches the component packages, which already
   declared MIT. Bundled third-party code keeps its own license.
 
+### Removed
+
+- **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
+  drove the retired legacy cubed-sphere core and had been left as stubs that
+  always raised `ValueError`; argparse now rejects them (exit code 2). For
+  shallow-water test cases use
+  `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
+
 ### Fixed
 
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
