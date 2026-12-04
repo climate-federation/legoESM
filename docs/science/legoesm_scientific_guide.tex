@@ -4259,7 +4259,10 @@ surface evaporation), while the dynamics moves water between columns.  Dry mass 
 \end{equation}
 and every tracer is rescaled to the new layer masses,
 $q_k'=q_k\,\Delta p_k/\Delta p_k'$, so that each tracer's column mass is
-unchanged and the added or removed mass is dry air.
+unchanged and the added or removed mass is dry air.  The spectral lane
+instead multiplies $p_s$ by one global factor (a shift of the global-mean
+$\ln p_s$ coefficient) chosen so that the dry mass equals the target, and
+leaves the tracers unchanged.
 Here $A_i$ is the cell area and $M_{\mathrm{target}}$ the area-integrated dry
 surface pressure to be conserved (units Pa\,m$^2$; it equals $g$ times the
 dry mass); $\Delta\bar p$ is the area-weighted mean error
