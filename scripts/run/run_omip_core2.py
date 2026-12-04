@@ -664,7 +664,7 @@ def make_partial_cell(z_coord, H_bathy, land_mask, thin_threshold=0.3,
 
 
 from legoesm.ocean.fidelity.orca1_zdftke_card import (  # noqa: E402
-    TKE_MXL_CHOICES, orca1_zdftke_config,
+    TKE_MXL_CHOICES, mpas_tke_card_environment, orca1_zdftke_config,
 )
 
 
@@ -3252,7 +3252,6 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
         #    convection (K_conv up to 1) that the tripole card does NOT run;
         #    under TKE the closure itself convects (kappaM_max ceiling), so
         #    the preset EVD would be a second, tripole-absent mixer.
-        from legoesm import constants as _const
         from legoesm.ocean.physics.convection.config import (
             OceanConvectionConfig,
         )
@@ -3272,11 +3271,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                     "nemo_replace --convection-n2-mode nemo_bn2).")
             _conv = OceanConvectionConfig(scheme="enhanced_diffusion",
                                           enhanced_diffusion=convection_cfg)
-        phys_tke = config.physics._replace(convection=_conv)
-        config = config._replace(
-            physics=phys_tke,
-            A_v=_const.nu_ocean_molecular,   # same pair the tripole forces
-            K_v=1.0e-10)                     # NEMO avtb
+        config = mpas_tke_card_environment(config, _conv)   # = tripole pair
 
         print("[setup] mpas TKE card: molecular backgrounds "
               "(A_v=1.4e-6, K_v=1e-10) + preset convection stripped "

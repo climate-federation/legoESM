@@ -1109,7 +1109,7 @@ class CoupledESMDriver:
             # --tke-kappa-convention veros_sqrte), stated explicitly.  No IWM:
             # its forcing map is Earth's internal-wave energy (VOTED V3 a/a/a).
             from legoesm.ocean.fidelity.orca1_zdftke_card import (
-                orca1_zdftke_config,
+                mpas_tke_card_environment, orca1_zdftke_config,
             )
             from legoesm.ocean.physics.vertical_mixing.config import (
                 VerticalMixingConfig,
@@ -1120,6 +1120,8 @@ class CoupledESMDriver:
                     tke=orca1_zdftke_config(
                         surface_bc="nemo_dirichlet", mxl_choice=3,
                         prognostic=True, kappa_convention="veros_sqrte"))))
+            # molecular backgrounds + no preset convection, as OMIP runs it
+            config = mpas_tke_card_environment(config)
         elif vmix not in (None, "kpp"):
             raise ValueError(
                 f"unknown ocean_vertical_mixing scheme {vmix!r}; must be one of "
