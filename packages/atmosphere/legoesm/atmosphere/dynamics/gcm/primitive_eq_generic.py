@@ -90,6 +90,7 @@ from legoesm.grids.vertical import (
 )
 
 from legoesm import constants
+from legoesm.thermo import virtual_temperature
 
 Edge = tuple[jax.Array, ...]
 Ctx = dict[str, Any]
@@ -215,9 +216,10 @@ def primitive_equation_tendencies(
             theta = T / pi
             theta_half = as83_interface_theta(theta, P_half, pi)
             # Hydrostatic/PGF scalar: virtual theta with vapour, else theta.
-            d_theta_v = None if q_v is None else theta * (
-                (1.0 / constants.epsilon - 1.0) * q_v)
-            theta_h = theta if q_v is None else theta + d_theta_v
+            # d_theta_v is the exact difference of what the PGF sees, so the
+            # moist work term below cancels it to round-off.
+            theta_h = theta if q_v is None else virtual_temperature(theta, q_v)
+            d_theta_v = None if q_v is None else theta_h - theta
             Phi = as83_geopotential(theta_h, as83_interface_theta(theta_h, P_half, pi)
                                     if q_v is not None else theta_half, P_half, pi, phis)
             L = pi
