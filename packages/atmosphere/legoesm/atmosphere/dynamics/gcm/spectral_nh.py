@@ -1936,6 +1936,15 @@ def dcmip25_tc3_init_spectral(
     bubbles).  The warm bubbles are added to theta' at fixed rho' in both
     cases (as in the other arms).
 
+    KNOWN DIFFERENCE (vapour convention): the vapour profile is RH times the
+    saturation MIXING RATIO r (the DCMIP sounding's variable), stored as the
+    tracer J*rho*q, while this core's moist equation of state reads
+    q = (J rho q)/(J rho) as a MASS FRACTION; the Kessler adapter also
+    treats it as r.  At r = 0.014 the density potential temperature is
+    ~1.2e-4 relative (~0.04 K) above the mass-fraction value.  Left as is
+    pending one core-wide r-vs-q fix of this IC and the Kessler adapter
+    together (vote 2026-12-04, author/codex/GLM a, a, a).
+
     Parameters
     ----------
     grid : GaussianGrid
