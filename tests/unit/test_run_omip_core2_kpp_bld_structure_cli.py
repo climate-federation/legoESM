@@ -89,3 +89,9 @@ def test_builder_refuses_it_outside_kpp(vmix):
     """The programmatic builder raises too (main()'s check does not cover direct callers)."""
     with pytest.raises(ValueError, match="requires --tripole-vmix kpp"):
         _core2().build_tripole_vmix_config(vmix, kpp_bld_structure="cvmix")
+
+
+def test_build_tripole_refuses_it_outside_kpp():
+    """With tripole_vmix 'none' build_tripole never calls the vmix builder, so it checks itself."""
+    with pytest.raises(ValueError, match="requires tripole_vmix='kpp'"):
+        _core2().build_tripole(75, 6000.0, "unused.nc", kpp_bld_structure="cvmix")

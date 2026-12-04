@@ -2010,6 +2010,10 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         raise ValueError("gm_treguier and no_gm_redi are mutually exclusive")
     # Dispatch hardening at the programmatic surface too (argparse `choices`
     # only guards the CLI): ""/None/typos must not silently run as "none".
+    if kpp_bld_structure is not None and tripole_vmix != "kpp":
+        raise ValueError(
+            f"kpp_bld_structure {kpp_bld_structure!r} requires tripole_vmix='kpp'; "
+            f"got {tripole_vmix!r}.")
     if gm_slope_scheme is not None and gm_slope_scheme not in _GM_SLOPE_SCHEMES:
         raise ValueError(
             f"unknown gm_slope_scheme {gm_slope_scheme!r}; expected one of "
