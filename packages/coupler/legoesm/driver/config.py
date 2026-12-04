@@ -16,7 +16,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, get_type_hints
 
 from legoesm import constants
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
@@ -118,6 +118,21 @@ class GridConfig(NamedTuple):
     # stratospheric layers up to sigma_top (the raised-lid experiment).
     sigma_layout: str = "standard"
     use_duogrid: bool = False        # enable FV3 Duo-Grid halo (required for MPI multi-node)
+    # Saved global MPAS mesh (grid_type "mpas" only).  A regenerated SCVT mesh
+    # is not bitwise portable: the cells agree across machines to ~4e-5 chord
+    # but their ORDER can differ (1,973 of 2,562 level 4 cells moved between a
+    # Mac and Snellius), so per-cell inputs built on one machine land on the
+    # wrong cells on the other.  When set, the driver loads this file
+    # (scripts/grids/save_mpas_mesh.py) instead of calling create_grid, and
+    # refuses to run unless mpas_mesh_sha256 matches the file's content hash
+    # and the file's resolution matches ``resolution``.  "" = regenerate as
+    # before (unchanged).
+    mpas_mesh_file: str = ""
+    mpas_mesh_sha256: str = ""
+    # The saved mesh is variable resolution (not 10 x 4**r + 2 cells): the
+    # loader checks the file's own cell count and its variable_mesh mark
+    # instead of the subdivision level (load_voronoi_mesh_for_run).
+    mpas_mesh_variable: bool = False
 
 
 # Canonical name for the SCVT Voronoi mesh + TRiSK discretization.
@@ -305,6 +320,14 @@ class DycoreConfig(NamedTuple):
     # NO floor at all), so every grid's tracer positivity is equivalent.  The
     # ``mpas_`` prefix is legacy; a rename is deferred to avoid a schema churn.
     mpas_conservative_tracer_clamp: bool = True
+    # Grid-general (MPAS, lat-lon, MPAS-MPI lanes; lanes whose positivity
+    # stage has no grid-point T -- spectral, FV3 duo -- keep the legacy
+    # borrow): before the borrow, pay a column's net-negative condensate from
+    # the same column's vapour with its latent heat, conserving water and
+    # column frozen MSE.  False = the legacy form, which creates water when
+    # the globe cannot repay the deficit.  Ported from the ENSO fork
+    # (I. Di Carlo), owner decision 2026-11-20: fixed form is the default.
+    positivity_condensate_from_vapour: bool = True
     # #1029 ω-side: SB81 α-weighted κT·ω/p energy conversion on the hybrid
     # lat-lon C-grid lane (discretization-consistent with the geopotential
     # and the momentum/thermo ln p^SB gradients).  Default ON; False keeps
@@ -320,7 +343,15 @@ class DycoreConfig(NamedTuple):
     # guard, same pattern as hard_sat_ice_curve).  Appended at the tuple END
     # to preserve the positional ABI (codex review).
     k_h_scale: float | None = None
-    # Vertical advection scheme on the MPAS SIGMA lane ("upwind" | "van_leer").
+    # Vertical advection scheme of the MPAS lane for THETA and EDGE WINDS
+    # ("sb" | "upwind" | "van_leer" | "ppm"); tracers select separately via
+    # ``tracer_vertical_scheme`` (except "ppm", which also transports tracers
+    # and refuses an explicit tracer selection).  DEFAULT "sb" since
+    # 2026-11-28 (user approved): the conservative Simmons-Burridge flux-form
+    # T transport, on sigma (run on the A = 0 hybrid view, ``sigma_as_hybrid``)
+    # and hybrid alike; JW energy rate ~-0.002 W/m^2 vs +0.30 (sigma) /
+    # +0.52 (hybrid) W/m^2 with "upwind".
+    # The notes below describe the sigma-only "upwind"/"van_leer" options.
     # First-order upwind's implicit diffusion K_σ = |σ̇|·Δσ/2 is +0.822 K/day at
     # the tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd, N=37) — larger
     # than the whole production temperature tendency there and 2.1x the
@@ -333,10 +364,10 @@ class DycoreConfig(NamedTuple):
     # Requires nlev >= 4.
     # WIRED ONLY into the MPAS sigma lane; validate_strict refuses it on other
     # discretizations / vertical coordinates rather than let it run silently
-    # inert.  Default "upwind" keeps every existing result bit-identical.
+    # inert ("upwind" and "sb" are accepted, and ignored, off the MPAS lane).
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION by existing
     # callers, not full tuple ABI (exact unpacking / len() still break).
-    mpas_vert_advection_scheme: str = "upwind"
+    mpas_vert_advection_scheme: str = "sb"
     # MPAS lane, CAM-style top diffusion sponge: del2 viscosity x factor**((n-k)/n)
     # in the top n layers (raised-lid experiment); 0 / 1.0 = off.
     mpas_sponge_del2_top_layers: int = 0
@@ -424,15 +455,90 @@ class DycoreConfig(NamedTuple):
     # against the flux form); amip_production.yaml also pins it explicitly.
     mpas_vert4_log_form_tracers: tuple = ("q_v",)
     # Vertical form of the shared hydrostatic PE core on the lat-lon C-grid and
-    # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``).  "legacy" (default)
-    # is each lane's pre-core tendency, unchanged: TEMPORARY, retired after the
-    # A/B; it carries #930 (lat-lon), #1029 (MPAS) and the lat-lon 50 K floor.
-    # validate_strict refuses any other form off those two lanes.
-    vertical_form: str = "legacy"
+    # MPAS lanes (``primitive_eq_generic.VERTICAL_FORMS``), or "auto"
+    # (default since 2026-11-28, user directive "never lose or gain energy"):
+    # ``component_factory.resolve_vertical_form`` -> "as83" (energy-conserving)
+    # on the lat-lon C-grid dycore on EVERY decomposition (serial, lat-band
+    # SPMD, MPI, 2-D tiled), except "legacy" when latlon_vert_advection_scheme
+    # is set explicitly (that knob is a legacy-form switch: such configs keep
+    # what they ran before); "legacy" on every other solver (MPAS keeps its
+    # model default).
+    # "legacy" is each lane's pre-core tendency, unchanged: TEMPORARY, retired
+    # after the A/B; it carries #930 (lat-lon), #1029 (MPAS), the lat-lon 50 K
+    # floor and the lat-lon energy leaks (see CGridLatLonPrimitiveEquation-
+    # Config.vertical_form).  validate_strict refuses any explicit non-legacy
+    # form off those two lanes.
+    vertical_form: str = "auto"
     # Spectral lane, CAM-SE top Laplacian sponge (dyn_comp.F90 nu_top): del2
     # viscosity [m2/s] x (4, 2, 1) on vor, div and T of the top three levels.
     # 0.0 = off (bit-identical).  (appended after vertical_form: positional ABI)
     spectral_sponge_nu_top_m2s: float = 0.0
+    # Pressure-coordinate tracer selector (sigma and hybrid). None resolves
+    # per lane: lat-lon/spectral SB, MPAS van Leer. Explicit selections on
+    # height, FV3 and other unsupported lanes remain refused (F2).
+    tracer_vertical_scheme: Literal["sb", "van_leer"] | None = None
+    tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
+    tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
+    # Rate [1/s] of the MPAS vertical del4 filter on tracers.  None = follow
+    # ``mpas_nu_vert4_T`` (bit-identical); 0.0 leaves tracers unfiltered while
+    # T keeps ``mpas_nu_vert4_T``.  Threaded by ``component_factory``.
+    mpas_nu_vert4_tracer: float | None = None
+    # Sharpness of the PPM limiter's branch decisions under
+    # mpas_vert_advection_scheme = "ppm" (RULE 5): inf = CAM-FV's ppm2m
+    # exactly.  Unused by every other scheme.
+    mpas_vert_ppm_limiter_sharpness: float = 1.0e4
+    # MPAS hydrostatic lane, terrain and variable meshes (ENSO fork port,
+    # shared PE core only: vertical_form != "legacy").  Threaded by
+    # ``component_factory`` into MPASPrimitiveEquationConfig fields of the
+    # same name without the ``mpas_`` prefix:
+    # horizontal tracer transport "advective" (centred) or "flux_fct" (flux
+    # form + Zalesak FCT); the FCT switches' RULE 5 widths (relative, and the
+    # upwind speed scale in m/s; 0 = hard);
+    # K_h temperature diffusion on pressure surfaces (CAM3 eq. 3.84 leading
+    # term); per-edge damping scaled by meshDensity with exponents for the
+    # del2 (and K_h) and del4 (and ps del4, ldiv4) terms.  All off = unchanged.
+    mpas_tracer_horizontal_scheme: str = "advective"
+    mpas_fct_smoothing_width: float = 1.0e-4
+    mpas_fct_upwind_width_ms: float = 1.0e-3
+    mpas_kh_pressure_surfaces: bool = False
+    mpas_edge_scaled_damping: bool = False
+    mpas_damping_exp_del2: float = 2.0
+    mpas_damping_exp_del4: float = 4.0
+    # T damping corrected to pressure surfaces, one opt-in per core (user
+    # decision 2026-11-24; both default OFF = bit-identical to 97ddee4056):
+    # lat-lon C-grid PE A_h Laplacian on T, CAM3 eq. 3.80 partial correction
+    # (CGridLatLonPrimitiveEquationConfig.A_h_pressure_surfaces); spectral PE
+    # hyperdiffusion / filter on T, quadratic correction on the area-mean
+    # profile (SpectralPEConfig.T_damping_pressure_surfaces).  Each is refused
+    # on any other core (validate_strict and the dycore factory).
+    latlon_ah_pressure_surfaces: bool = False
+    spectral_t_damping_pressure_surfaces: bool = False
+    # Lat-lon C-grid PE vertical TEMPERATURE transport
+    # (CGridLatLonPrimitiveEquationConfig.vert_advection_scheme).  "auto"
+    # (default, user decision 2026-11-26) = the centred Simmons-Burridge form
+    # on a hybrid coordinate (legacy / sb81_theta forms) and upwind on sigma;
+    # "upwind" = the first-order donor cell of runs before 2026-11-26 (the
+    # opt-out that reproduces them); "sb" = centred, hybrid legacy/sb81_theta
+    # only.  The as83 forms carry their own centred transport (inert there).
+    # Appended at the tuple END (positional ABI).
+    latlon_vert_advection_scheme: str = "auto"
+    # fv3_duo vorticity / delp / pt damping coefficient (FV3 namelist
+    # vtdm4).  None = FV3 rule vtdm4 = d4_bg / 3 (user decision
+    # 2026-11-27, see fv3_duo_dynamics.duo_sw_deck); oracle-parity runs
+    # pass the oracle deck's 0.12 explicitly.  Its order is not a knob:
+    # nord_v = min(2, fv3_duo_nord), as in FV3 (dyn_core.F90:757).
+    # Appended at the tuple END (positional ABI).
+    fv3_duo_vtdm4: float | None = None
+    # Lat-lon C-grid PE frictional heating
+    # (CGridLatLonPrimitiveEquationConfig.frictional_heating): the KE removed
+    # by the explicit momentum damping (A_h del-2, del-4, div-4, top sponge)
+    # returns as local heat, so the damping/heat pair leaves the total-energy
+    # TENDENCY unchanged to roundoff (semi-discrete).  True
+    # (default, user decision 2026-11-28); False = the open-budget runs
+    # before it.  Read by the lat-lon C-grid PE lane only (the spectral lane
+    # carries its own SpectralPEConfig.frictional_heating, default on).
+    # Appended at the tuple END (positional ABI).
+    latlon_frictional_heating: bool = True
 
 
 class EvaluationConfig(NamedTuple):
@@ -523,6 +629,12 @@ class OutputConfig(NamedTuple):
     max_wallclock_seconds: float = 0.0
     restart_buffer_seconds: float = 600.0
     evaluation: EvaluationConfig = EvaluationConfig()
+    # FV3 duo column lane only: window means of the low-level momentum
+    # budget terms (dynamics before/after the remap, applied physics, the
+    # per-process physics rows, hydrostatic omega) written with every
+    # checkpoint as momdiag_day_NNNN.npz.  Default OFF = the same programs.
+    # Appended LAST so no positional OutputConfig argument moves.
+    momentum_budget_diag: bool = False
 
 
 # Single source of truth for the valid column-physics scheme literals — consumed
@@ -680,13 +792,38 @@ CLUBB_SCALAR_FIELDS = {
     "clubb_gamma_coefb": "gamma_coefb",
     "clubb_beta": "beta",
     "clubb_c_k10": "c_K10",
+    "clubb_c6rtb": "C6rtb",
 }
 # Read only by the prognostic CLUBB path (advance_clubb_core and its
 # advance_xp2_xpyp / advance_wp2_wp3 / compute_clubb_diagnostics); the
 # diagnostic path (clubb_turbulence) reads gamma_coef and beta only.
 CLUBB_PROGNOSTIC_ONLY = frozenset({
     "clubb_c14", "clubb_c8", "clubb_c11", "clubb_c11b", "clubb_gamma_coefb",
-    "clubb_c_k10"})
+    "clubb_c_k10", "clubb_c6rtb"})
+
+
+def resolve_tracer_vertical_scheme(value, solver_name, *, mpas_vert_advection_scheme) -> str | None:
+    """Resolve the pressure-coordinate tracer operator; None on lanes retaining their operator.
+
+    An explicit selection must be honored by the lane, including direct factory
+    callers. Widths only affect van Leer; each can independently be zero.
+    MPAS under ``vert_advection_scheme='ppm'`` transports tracers with PPM, so
+    an explicit selection there would be inert and is refused.
+    """
+    if value not in (None, "sb", "van_leer"):
+        raise ValueError("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
+    if (value is not None and solver_name == "mpas_primitive_equations"
+            and mpas_vert_advection_scheme == "ppm"):
+        raise ValueError("dycore.tracer_vertical_scheme is inert under "
+                         "mpas_vert_advection_scheme='ppm' (tracers take PPM); use None")
+    defaults = {"latlon_cgrid_primitive_equations": "sb",
+                "mpas_primitive_equations": "van_leer",
+                "spectral_primitive_equations": "sb"}
+    if solver_name not in defaults:
+        if value is not None:
+            raise ValueError("dycore.tracer_vertical_scheme would be silently inert on this lane; use None")
+        return None
+    return defaults[solver_name] if value is None else value
 
 
 def resolve_sea_ice_albedo_scheme(cfg) -> str:
@@ -1021,6 +1158,34 @@ class ExperimentConfig(NamedTuple):
     cloud_cam6_rhmaxi: float | None = None
     cloud_cam6_rhminis: float | None = None
     cloud_cam6_rhmaxis: float | None = None
+    # CAM6 cldfrc2m_do_subgrid_growth (CloudConfig.cam6_do_subgrid_growth):
+    # MG2's sub-grid saturation factor qsatfac (cldfrc2m.F90:1116-1117,
+    # micro_mg2_0.F90:880, 922-927); .true. in the cam6 namelist defaults.
+    # False = qsfm = 1 (upstream legoESM choice bc696df77e).
+    cloud_cam6_do_subgrid_growth: bool = False
+    # CAM6 convective water in the radiation (CloudConfig.cam6_conv_water_in_rad;
+    # conv_water.F90 conv_water_4rad, cam6 namelist conv_water_in_rad = 1 and
+    # conv_water_frac_limit = 0.01).  0 (default) = off, the stratiform water
+    # alone.  cloud_scheme='cam6_clubb' only.  None frac_limit => 0.01.
+    cloud_cam6_conv_water_in_rad: int = 0
+    cloud_cam6_conv_water_frac_limit: float | None = None
+    # CAM6 snow in the radiation (CloudConfig.cam6_snow_in_rad): the snow
+    # fraction cldfsnow, in-cloud snow path and MG2 snow diameter, through the
+    # Mitchell ice optics, combined with the cloud by fraction under McICA.
+    # Needs cloud_scheme='cam6_clubb', cloud_vertical_overlap_optics='mcica'
+    # and the path of CESM inputdata atm/cam/physprops/iceoptics_c080917.nc.
+    cloud_cam6_snow_in_rad: bool = False
+    cloud_cam6_snow_optics_file: str = ""
+    # Radiation droplet number under specified droplets
+    # (CloudConfig.cam6_rad_specified_nc): MG2's Nc_0 in cloud, as CAM6 does
+    # with micro_mg_nccons, instead of the N_c tracer that ZM detrainment
+    # feeds and nothing removes.  Needs cloud_scheme='cam6_clubb', Morrison
+    # with morrison_prognostic_droplet_number=False and aerosol_ccn off.
+    cloud_cam6_rad_specified_nc: bool = False
+    # RULE 5 width (ln space) of the CAM6 convective-water and snow-in-radiation
+    # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
+    # hard switches.
+    cloud_cam6_rad_gate_log_width: float | None = None
     # Polar-cap radiative cloud floor (CloudConfig.cap_floor_*): an attribution
     # lever for the 2026-09 Arctic self-isolation A/B, radiation-only, MPAS /
     # spectral standalone radiation path only (the FV pipeline refuses it).
@@ -1469,6 +1634,18 @@ class ExperimentConfig(NamedTuple):
     # bare-branch bound). Two-leaf canopy on the multilayer land only. Off by
     # default pending the A/B (user 2026-10-03).
     land_canopy_snow_masking: bool = False
+    # Intercepted canopy snow, CLM5.0 snowveg_flag ON_RAD (MultiLayerLandConfig.
+    # canopy_snow = CanopySnowConfig): a prognostic canopy snow store that
+    # intercepts snowfall, sheds and unloads it, sublimates and whitens the
+    # masked canopy.  Needs land_canopy_snow_masking and the bulk snowpack
+    # without the snow thermal node.  Default off.  The three RULE 5 widths
+    # (temperature switches [K], relative caps [-], fcansno ramp [-]; 0 =
+    # CLM5's hard form) keep CanopySnowConfig's value when None; one legal
+    # range: interception.validate_canopy_snow_config.
+    land_canopy_snow: bool = False
+    land_canopy_snow_temperature_width_K: float | None = None
+    land_canopy_snow_relative_width: float | None = None
+    land_canopy_snow_fcansno_ramp: float | None = None
     # One-layer snow thermal node (SoilThermalConfig.snow_insulation): the
     # snowpack gets a temperature, ice heat capacity and Jordan (1991)
     # insulation between its surface and the soil, solved with the soil as in
@@ -1689,6 +1866,10 @@ class ExperimentConfig(NamedTuple):
     # PR #2249): "smooth" (default surrogate) or "wrf_kfeta" (faithful WRF
     # v4.8.0 KF-Eta port, OPT-IN, NOT RULE 5 compliant, #2280).
     kain_fritsch_variant: str = "smooth"
+    # Water positivity right after ZM's update in the macmic loop
+    # (ZhangMcFarlaneConfig.positivity_after_zm; where CAM6 runs qneg3, here
+    # the column-conserving borrow; MPAS lane, cld_macmic_num_steps >= 2).
+    positivity_after_zm: bool = False
     # Bechtold convective-top pressure [Pa]; terminates the (non-detraining)
     # plume + subsidence gate. 150 hPa stability cap (see BechtoldConfig.
     # p_conv_top_pa); raise toward 100 hPa if deep tropical tops are clipped.
@@ -1791,6 +1972,14 @@ class ExperimentConfig(NamedTuple):
     # The faithful chain's elementwise switches: False = RULE 5 smooth forms,
     # True = OpenIFS exact (BechtoldConfig.ifs_hard_switches, #2281).
     bechtold_ifs_hard_switches: bool = False
+    # The faithful chain's cloud-top negative-humidity fixer: False =
+    # corrected, True = OpenIFS as written (BechtoldConfig.
+    # ifs_openifs_cloud_top_fixer, #2594).
+    bechtold_ifs_openifs_cloud_top_fixer: bool = False
+    # The faithful chain's LMFENTHCONS column enthalpy correction: "exact"
+    # (default, closes the column), "openifs" (the source's form), "off"
+    # (sucumf) (BechtoldConfig.ifs_enthalpy_correction, #2571).
+    bechtold_ifs_enthalpy_correction: str = "exact"
     sigma_b: float = 0.7
     k_BL_max_per_day: float = 1.0
     k_free_per_day: float = 0.1
@@ -1852,6 +2041,16 @@ class ExperimentConfig(NamedTuple):
     # resolved at ModelDriver setup so the manifest / saved config / replay
     # record the boolean; True = required (refused where inert); False = off.
     ocean_flux_on_ocean_surface: bool | None = None
+    # MPAS lane, partly ice-covered sea cells (#2573, user decision
+    # 2026-11-19): the non-land TURBULENT exchange (heat, water, stress) is
+    # evaluated separately on the prognostic ice skin and on the open water
+    # (SST) and cover-weighted for the atmosphere; the ice skin is charged the
+    # ice tile's own sensible and latent heat instead of the cell mean.
+    # Radiation is not split.  Tri-state like ocean_flux_on_ocean_surface:
+    # None = AUTO, on exactly where an explicit True is accepted
+    # (``sea_ice_flux_split_eligibility``), resolved at ModelDriver setup;
+    # True = required (refused where inert); False = one blended surface.
+    sea_ice_flux_split: bool | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
     # soil layer's wetness) from the surfdata climatology at every land step,
@@ -2207,9 +2406,20 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.prognostic_droplet_number: CAM6 MG2 prognostic droplet
     # number with prescribed-aerosol activation (microp_aero_run); MPAS lane.
     morrison_prognostic_droplet_number: bool = False
+    # MorrisonConfig.specified_nc_droplet_sedimentation: CAM6 MG2 cloud-droplet
+    # sedimentation with the specified droplet number (MG2 nccons=.true.).
+    # Needs morrison_warm_rain_incloud and the specified-droplet mode.
+    morrison_specified_nc_droplet_sedimentation: bool = False
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
+    # MorrisonConfig.cirrus_nucleation: "fixed" (Koop threshold, fixed number)
+    # or "cam6_liu_penner" (CAM6 nucleate_ice with pre-existing ice; MPAS lane;
+    # needs cirrus_aerosol_file).
+    morrison_cirrus_nucleation: str = "fixed"
+    # npz of a CAM prescribed MAM3 aerosol climatology mapped onto the run's
+    # cells (cam6_cirrus_aerosol.map_to_cells); None = unset.
+    cirrus_aerosol_file: str | None = None
     # Sea-ice shortwave albedo (#2106).
     #   "auto" (default)      -> resolved per run by resolve_sea_ice_albedo_scheme:
     #     "maykut_untersteiner" when the lane carries the prognostic ice skin,
@@ -2252,6 +2462,16 @@ class ExperimentConfig(NamedTuple):
     # droplet size reset in the sedimentation fall speeds (prognostic droplet
     # number only); 0 = MG2's hard clip.  Range [0, 1], checked in validate_strict.
     morrison_mg2_drop_sed_reset_log_width: float = 0.01
+    # MorrisonConfig.qsfm_freeze_ramp_K: RULE 5 width [K] of MG2's qsfm switch
+    # at T_freeze (read only with cloud_cam6_do_subgrid_growth); 0 = MG2's
+    # hard switch.  Range [0, 1], checked in validate_strict.
+    morrison_qsfm_freeze_ramp_K: float = 0.1
+    # MorrisonConfig.cirrus_T_width_K / cirrus_rel_width: RULE 5 widths of the
+    # cam6_liu_penner cirrus switches (temperature [K]; relative for humidity,
+    # updraft, ice and number thresholds); 0 = CAM6's hard switches.  Range
+    # [0, 1], checked in validate_strict.
+    morrison_cirrus_T_width_K: float = 0.1
+    morrison_cirrus_rel_width: float = 0.01
     # CanopyConfig.solve_group: columns per batch of the two-leaf canopy Newton
     # solve, 0 = one batch per GPU (same placement and None semantics as
     # land_canopy_most_n_iters; the production deck names it).
@@ -2274,6 +2494,41 @@ class ExperimentConfig(NamedTuple):
     # clip at +-10) and the GFS unstable join width (0 = exact GFS step).
     surface_most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
     surface_gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH
+    # APPENDED LAST.  CanopyConfig.implicit_ground_flux / fallback_from_last_
+    # iterate (two-leaf canopy: semi-implicit ground heat flux, CLM5 eqs.
+    # 2.5.123-2.5.124 and 2.6.15; unconverged columns keep their last admissible
+    # iterate, CLM5 2.5.3.2).  Same placement and None semantics as
+    # land_canopy_most_n_iters; the production deck names both.
+    land_canopy_implicit_ground_flux: bool | None = None
+    land_canopy_fallback_from_last_iterate: bool | None = None
+    # APPENDED LAST.  CAM6 hands prognostic CLUBB the host's large-scale
+    # pressure velocity (clubb_intr.F90:1654-1656, 1677-1679, 1778
+    # cam_cesm2_1_rel_60), so its flux, variance and wp2/wp3 equations feel
+    # the subsidence.  False (default) = wm 0 (byte-identical).  MPAS lane;
+    # requires turbulence='clubb' and clubb_prognostic=True.
+    clubb_host_omega: bool = False
+    # APPENDED LAST.  MorrisonConfig.relvar_scheme / boutle_fsd_factor /
+    # boutle_overcast_ramp_width: the MG2 relvar source on the CLUBB liquid
+    # partition lane, "cam6_clubb" (default, byte-identical) or "boutle2014"
+    # (Boutle et al. 2014 liquid FSD); MPAS lane.
+    morrison_relvar_scheme: str = "cam6_clubb"
+    morrison_boutle_fsd_factor: float = 1.0
+    morrison_boutle_overcast_ramp_width: float = 0.01
+    # APPENDED LAST.  CAM7 CLUBB-MF (TurbulenceConfig.clubb_mf): stochastic
+    # plume mass flux as prognostic CLUBB's thl/qt forcing, reduced setting
+    # (fixed L0 = 200 m, CAM's KISS draws).  False (default) = no mass flux
+    # (byte-identical).  Requires turbulence='clubb' and clubb_prognostic=True.
+    clubb_mf: bool = False
+    # APPENDED LAST.  CAM7 CLUBB-MF plume-area to deep-cloud-fraction factor
+    # (CloudConfig.mf_cldfrac_fac, clubb_mf_cldfrac_fac).  None = 10 (CAM7).
+    # Needs clubb_mf with cloud_scheme='cam6_clubb'.
+    cloud_clubb_mf_cldfrac_fac: float | None = None
+    # APPENDED LAST.  CAM7 CLUBB-MF TKE-enhanced entrainment
+    # (CLUBBConfig.mf_alphturb, clubb_mf_alphturb).  None = 0 (off); CAM7 = 3.
+    # Needs clubb_mf.
+    clubb_mf_alphturb: float | None = None
+    # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
+    clubb_c6rtb: float | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2329,6 +2584,8 @@ class ExperimentConfig(NamedTuple):
         """
         g = self.grid
         d = self.dycore
+        # First, so no later check reads a bool as 1.0/0.0 (#2708).
+        refuse_bool_floats(self)
         errors: list[str] = []
         from legoesm.driver.orbit import validate_orbit_fields
         try:
@@ -2416,6 +2673,30 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "ifs_ozone_chem runs only on the MPAS dycore lane, which "
                 "carries the o3_ifs tracer (not the FV3-duo column lane)")
+        _mesh_file = getattr(g, "mpas_mesh_file", "")
+        _mesh_sha = getattr(g, "mpas_mesh_sha256", "")
+        if _mesh_file and normalize_grid_type(g.grid_type) != "mpas":
+            errors.append(
+                f"mpas_mesh_file={_mesh_file!r} is only valid with grid_type "
+                f"'mpas', not {g.grid_type!r}")
+        if _mesh_file and not _mesh_sha:
+            errors.append(
+                f"mpas_mesh_file={_mesh_file!r} needs mpas_mesh_sha256 (the "
+                "hash printed by scripts/grids/save_mpas_mesh.py); a run "
+                "never loads an unpinned mesh")
+        if _mesh_sha and not _mesh_file:
+            errors.append(
+                "mpas_mesh_sha256 is set but mpas_mesh_file is empty; the "
+                "pin would be ignored")
+        if (str(self.subgrid_orography_path).endswith(".npz")
+                and self.turbulence == "ifs_vdf"):
+            errors.append(
+                "turbulence='ifs_vdf' reads SSO_STDH_FILT from a netCDF "
+                "subgrid_orography_path; a per-cell .npz file carries only sgh")
+        if getattr(g, "mpas_mesh_variable", False) and not _mesh_file:
+            errors.append(
+                "mpas_mesh_variable is set but mpas_mesh_file is empty; a "
+                "variable mesh is only loaded from a saved file")
         if self.land_fraction_source not in ("topography", "era5", "zero"):
             errors.append(
                 f"land_fraction_source must be topography, era5 or zero, got "
@@ -2563,6 +2844,18 @@ class ExperimentConfig(NamedTuple):
                 "silently ignore it.")
         if d.dt <= 0:
             errors.append(f"dycore.dt must be > 0, got {d.dt}")
+        if self.output.momentum_budget_diag and not (
+                d.discretization == "fv3_duo" and d.column_lane):
+            errors.append(
+                "output.momentum_budget_diag is published only by the "
+                "fv3_duo column lane (dycore.column_lane); got "
+                f"discretization={d.discretization!r}, column_lane="
+                f"{d.column_lane!r}")
+        if self.output.momentum_budget_diag and self.output.checkpoint_days <= 0:
+            errors.append(
+                "output.momentum_budget_diag writes its files with the "
+                "checkpoints; output.checkpoint_days must be > 0, got "
+                f"{self.output.checkpoint_days}")
         if d.fv3_duo_windows is not None:
             if d.discretization != "fv3_duo":
                 errors.append(
@@ -2608,7 +2901,9 @@ class ExperimentConfig(NamedTuple):
                         "device: no MPI (distributed) and no ensemble axis")
                 # the column loop's MPAS q_v smoother is a Voronoi
                 # operator; the lat-lon lane's is latlon_qv_smooth_del4_m4s
-                if self.output.budget_ledger:
+                # the lat-lon column model publishes the physics' rows
+                if (self.output.budget_ledger
+                        and d.discretization != "latlon_cgrid"):
                     errors.append(
                         f"output.budget_ledger on the {d.discretization} "
                         "column lane: its dycore publishes no per-step ledger, "
@@ -2656,11 +2951,17 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.fv3_duo_d4_bg must be a finite number >= 0, got "
                 f"{d.fv3_duo_d4_bg!r}")
-        if ((d.fv3_duo_nord, d.fv3_duo_d4_bg) != (1, 0.05)
+        if d.fv3_duo_vtdm4 is not None and not (
+                isinstance(d.fv3_duo_vtdm4, (int, float))
+                and math.isfinite(d.fv3_duo_vtdm4) and d.fv3_duo_vtdm4 >= 0):
+            errors.append(
+                "dycore.fv3_duo_vtdm4 must be None or a finite number >= 0, "
+                f"got {d.fv3_duo_vtdm4!r}")
+        if ((d.fv3_duo_nord, d.fv3_duo_d4_bg, d.fv3_duo_vtdm4) != (1, 0.05, None)
                 and d.discretization != "fv3_duo"):
             errors.append(
-                "dycore.fv3_duo_nord/fv3_duo_d4_bg are the fv3_duo d_sw5 "
-                f"divergence damping; got dycore.discretization="
+                "dycore.fv3_duo_nord/fv3_duo_d4_bg/fv3_duo_vtdm4 are the "
+                f"fv3_duo d_sw damping; got dycore.discretization="
                 f"{d.discretization!r}")
         if not (isinstance(d.fv3_duo_sponge_layers, int)
                 and d.fv3_duo_sponge_layers >= 0):
@@ -2918,6 +3219,28 @@ class ExperimentConfig(NamedTuple):
                 "land_canopy_snow_masking requires use_multilayer_land, "
                 "snow_albedo_feedback and land_surface_scheme='two_leaf': it is "
                 "implemented only there and would be silently inert elsewhere.")
+        if self.land_canopy_snow and not (
+                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"
+                and not self.land_snow_insulation):
+            errors.append(
+                "land_canopy_snow requires land_canopy_snow_masking, "
+                "land_snow_scheme='bulk' and land_snow_insulation off: the canopy "
+                "snow feeds the albedo through the masking and unloads into the "
+                "heat-free bulk snow bucket.")
+        _cs_over = {k: getattr(self, f"land_canopy_snow_{k}") for k in (
+            "temperature_width_K", "relative_width", "fcansno_ramp")
+            if getattr(self, f"land_canopy_snow_{k}") is not None}
+        if _cs_over and not self.land_canopy_snow:
+            errors.append(
+                f"land_canopy_snow_{sorted(_cs_over)} set but land_canopy_snow "
+                "is off: the width would be silently inert.")
+        if _cs_over:
+            from legoesm.land.canopy.interception import (
+                CanopySnowConfig, validate_canopy_snow_config)
+            try:
+                validate_canopy_snow_config(CanopySnowConfig()._replace(**_cs_over))
+            except ValueError as exc:
+                errors.append(f"land_canopy_snow_*: {exc}")
         if self.land_canopy_snow_masking and self.land_snow_scheme == "layered":
             errors.append(
                 "land_canopy_snow_masking is not supported with land_snow_scheme="
@@ -2996,6 +3319,11 @@ class ExperimentConfig(NamedTuple):
                 f"zm_transport_cloud_tracers must be a bool, got "
                 f"{self.zm_transport_cloud_tracers!r}"
             )
+        if not isinstance(self.positivity_after_zm, bool):
+            errors.append(
+                f"positivity_after_zm must be a bool, got "
+                f"{self.positivity_after_zm!r}"
+            )
         if self.bechtold_rain_vapor_sink not in ("formation", "vapour_mass"):
             errors.append(
                 f"bechtold_rain_vapor_sink must be one of "
@@ -3012,6 +3340,11 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "bechtold_ifs_shallow_nosupply must be 'zero' or 'first_guess', "
                 f"got {self.bechtold_ifs_shallow_nosupply!r}"
+            )
+        if self.bechtold_ifs_enthalpy_correction not in ("exact", "openifs", "off"):
+            errors.append(
+                "bechtold_ifs_enthalpy_correction must be 'exact', 'openifs' or 'off', "
+                f"got {self.bechtold_ifs_enthalpy_correction!r}"
             )
         if self.convective_precip_split not in ("constant", "autoconversion"):
             errors.append(
@@ -3424,7 +3757,10 @@ class ExperimentConfig(NamedTuple):
                                   "set clubb_prognostic=True")
                 _lo, _hi = _spec[_leaf]["bounds"]
                 try:
-                    _ok = _lo <= float(_v) <= _hi
+                    # A YAML true/false is a bool, and bool is an int:
+                    # refuse it, else it reads as 1.0/0.0 (#2708).
+                    _ok = (not isinstance(_v, bool)
+                           and _lo <= float(_v) <= _hi)
                 except (TypeError, ValueError):
                     _ok = False
                 if not _ok:
@@ -4418,7 +4754,7 @@ class ExperimentConfig(NamedTuple):
                     "Unset it or use the MPAS lane.")
         # Vertical advection scheme: membership first, then the same
         # silently-inert refusal as k_h_scale (MPAS + sigma only).
-        _vert_adv_options = ("upwind", "van_leer", "sb")
+        _vert_adv_options = ("upwind", "van_leer", "sb", "ppm")
         _snu = d.spectral_sponge_nu_top_m2s
         if not (isinstance(_snu, (int, float)) and not isinstance(_snu, bool)
                 and math.isfinite(_snu) and _snu >= 0.0):
@@ -4433,6 +4769,74 @@ class ExperimentConfig(NamedTuple):
                 "dycore.spectral_sponge_nu_top_m2s needs dycore.column_lane and "
                 "dycore.energy_fixer: only the column-lane ssp_rk54 step returns the "
                 "sponge's energy loss (global energy fixer); legacy/leapfrog steps do not.")
+        for _pk in ("latlon_ah_pressure_surfaces", "spectral_t_damping_pressure_surfaces",
+                    "latlon_frictional_heating"):
+            if not isinstance(getattr(d, _pk), bool):
+                errors.append(f"dycore.{_pk} must be a bool (got {getattr(d, _pk)!r})")
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+            LATLON_VERT_SCHEMES)
+        if d.latlon_vert_advection_scheme not in LATLON_VERT_SCHEMES:
+            errors.append(
+                f"dycore.latlon_vert_advection_scheme must be one of "
+                f"{LATLON_VERT_SCHEMES}, got {d.latlon_vert_advection_scheme!r}")
+        elif d.latlon_vert_advection_scheme != "auto":
+            from legoesm.driver.component_factory import (
+                driver_solver_name, resolve_vertical_form)
+            _resolved_vf = resolve_vertical_form(self)
+            if driver_solver_name(self) != "latlon_cgrid_primitive_equations":
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme is wired into the "
+                    "hydrostatic lat-lon C-grid dycore only; on solver "
+                    f"{driver_solver_name(self)!r} it would be silently inert. "
+                    "Leave it at 'auto'.")
+            elif d.latlon_vert_advection_scheme == "sb" and (
+                    g.vertical_coord == "sigma"
+                    or _resolved_vf not in ("legacy", "sb81_theta")):
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme='sb' acts only on a "
+                    "hybrid vertical coordinate in vertical_form 'legacy' or "
+                    f"'sb81_theta'; with vertical_coord={g.vertical_coord!r}, "
+                    f"vertical_form={d.vertical_form!r} (runs {_resolved_vf!r}) "
+                    "it would be inert.")
+            elif isinstance(_resolved_vf, str) and _resolved_vf.startswith("as83"):
+                errors.append(
+                    "dycore.latlon_vert_advection_scheme selects the vertical "
+                    "temperature transport of the 'legacy' / 'sb81_theta' forms; "
+                    f"vertical_form={d.vertical_form!r} runs {_resolved_vf!r}, "
+                    "which carries its own centred transport, so "
+                    f"{d.latlon_vert_advection_scheme!r} would be inert.  Leave it "
+                    "at 'auto' (or vertical_form='auto' keeps 'legacy' for an "
+                    "explicit scheme).")
+        if d.latlon_ah_pressure_surfaces is True:
+            if (d.model_type != "hydrostatic"
+                    or d.discretization not in ("finite_volume", "centered", "latlon_cgrid")
+                    or normalize_grid_type(g.grid_type) != "latlon"):
+                errors.append(
+                    "dycore.latlon_ah_pressure_surfaces is wired into the hydrostatic "
+                    "lat-lon C-grid dycore only; with discretization="
+                    f"{d.discretization!r}, model_type={d.model_type!r}, grid="
+                    f"{g.grid_type!r} it would be silently inert.")
+            elif not (isinstance(d.a_h_scale, (int, float)) and d.a_h_scale > 0):
+                errors.append(
+                    "dycore.latlon_ah_pressure_surfaces corrects the A_h T diffusion; "
+                    f"with dycore.a_h_scale={d.a_h_scale!r} there is none (inert).")
+        if d.spectral_t_damping_pressure_surfaces is True:
+            if (d.model_type != "hydrostatic" or d.discretization != "spectral"
+                    or normalize_grid_type(g.grid_type) != "gaussian"):
+                errors.append(
+                    "dycore.spectral_t_damping_pressure_surfaces is wired into the "
+                    "hydrostatic spectral dycore only; with discretization="
+                    f"{d.discretization!r}, model_type={d.model_type!r}, grid="
+                    f"{g.grid_type!r} it would be silently inert.")
+            elif not (isinstance(d.hyperdiff_scale, (int, float)) and d.hyperdiff_scale > 0):
+                errors.append(
+                    "dycore.spectral_t_damping_pressure_surfaces corrects the T "
+                    f"hyperdiffusion; with dycore.hyperdiff_scale={d.hyperdiff_scale!r} "
+                    "there is none (inert).")
+            elif g.nlev < 3:
+                errors.append(
+                    "dycore.spectral_t_damping_pressure_surfaces needs grid.nlev >= 3 "
+                    f"(got {g.nlev!r}).")
         _spl, _spf = d.mpas_sponge_del2_top_layers, d.mpas_sponge_del2_top_factor
         if isinstance(_spl, bool) or not isinstance(_spl, int) or _spl < 0 or _spl >= g.nlev:
             errors.append(
@@ -4505,10 +4909,10 @@ class ExperimentConfig(NamedTuple):
                 "them (CLI: --mpas-vert4-log-form-tracers with no names; YAML: "
                 "mpas_vert4_log_form_tracers: [])")
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import VERTICAL_FORMS
-        if d.vertical_form not in VERTICAL_FORMS:
-            errors.append(f"dycore.vertical_form must be one of {VERTICAL_FORMS}, "
-                          f"got {d.vertical_form!r}")
-        elif d.vertical_form != "legacy":
+        if d.vertical_form not in VERTICAL_FORMS + ("auto",):
+            errors.append(f"dycore.vertical_form must be 'auto' or one of "
+                          f"{VERTICAL_FORMS}, got {d.vertical_form!r}")
+        elif d.vertical_form not in ("legacy", "auto"):
             from legoesm.driver.component_factory import driver_solver_name
             _solver = driver_solver_name(self)
             if _solver not in ("latlon_cgrid_primitive_equations",
@@ -4518,58 +4922,135 @@ class ExperimentConfig(NamedTuple):
                     "the lat-lon C-grid and MPAS hydrostatic dycores; on solver "
                     f"{_solver!r} it would be silently inert.  Leave it at 'legacy'.")
             if d.vertical_form.startswith("as83"):
-                if g.vertical_coord == "sigma":
+                # lat-lon runs as83 on sigma through the A = 0 hybrid view
+                if (g.vertical_coord == "sigma"
+                        and _solver != "latlon_cgrid_primitive_equations"):
                     errors.append(
                         f"dycore.vertical_form={d.vertical_form!r} needs a hybrid "
-                        "vertical coordinate (the sigma lid moves); use 'sb81_theta' "
-                        "or 'legacy' on vertical_coord='sigma'.")
-                if (_solver == "latlon_cgrid_primitive_equations"
-                        and self.enable_latlon_spmd):
-                    errors.append(
-                        f"dycore.vertical_form={d.vertical_form!r} is not band-aware "
-                        "on lat-lon: the lat-band SPMD lane takes 'legacy' or "
-                        "'sb81_theta'.")
-            # no serial-parity test of a shared-core form on these two lanes yet
+                        "vertical coordinate on MPAS (the sigma lid moves); use "
+                        "'sb81_theta' or 'legacy' on vertical_coord='sigma'.")
+            # serial-parity tests on these two lanes exist for the
+            # Arakawa-Suarez forms only (MPI np=2 step, (2,2) tiled tendency)
             if (_solver == "latlon_cgrid_primitive_equations"
+                    and not d.vertical_form.startswith("as83")
                     and (self.distributed or self.enable_tiled_dycore)):
                 errors.append(
                     f"dycore.vertical_form={d.vertical_form!r} is untested on the "
-                    "lat-lon MPI and 2-D tiled lanes; they take 'legacy'.")
+                    "lat-lon MPI and 2-D tiled lanes; they take 'legacy' or "
+                    "'as83'.")
+        from legoesm.driver.component_factory import driver_solver_name
+        if d.tracer_vertical_scheme not in (None, "sb", "van_leer"):
+            errors.append("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
+        else:
+            try:
+                resolve_tracer_vertical_scheme(
+                    d.tracer_vertical_scheme, driver_solver_name(self),
+                    mpas_vert_advection_scheme=d.mpas_vert_advection_scheme)
+            except ValueError as exc:
+                errors.append(str(exc))
+        for name in ("tracer_van_leer_width", "tracer_van_leer_flux_width"):
+            width = getattr(d, name)
+            if not math.isfinite(width) or width < 0.0:
+                errors.append(f"dycore.{name} must be finite and nonnegative")
         if d.mpas_vert_advection_scheme not in _vert_adv_options:
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "
                 f"{_vert_adv_options}, got {d.mpas_vert_advection_scheme!r}")
-        elif d.mpas_vert_advection_scheme != "upwind":
+        elif (d.mpas_vert_advection_scheme == "upwind"
+              and d.discretization == "mpas"
+              and d.vertical_form.startswith("as83")):
+            # The Arakawa-Suarez forms own the whole vertical transport (AS83
+            # theta flux for T, centred SB winds; tracers follow
+            # tracer_vertical_scheme):
+            # the selector is inert there, and 'upwind' would claim a
+            # first-order transport the run does not have (codex 2026-11-28).
+            errors.append(
+                "dycore.mpas_vert_advection_scheme='upwind' is inert under "
+                f"dycore.vertical_form={d.vertical_form!r} (the Arakawa-Suarez "
+                "form's own conservative theta flux and centred winds run "
+                "regardless). Leave it at 'sb' (default) "
+                "or use vertical_form 'legacy'/'sb81_theta'.")
+        elif d.mpas_vert_advection_scheme not in ("upwind", "sb"):
+            # "upwind" and "sb" (the default since 2026-11-28) run on both
+            # MPAS coordinates and are accepted, ignored, off the MPAS lane.
             if d.discretization != "mpas":
                 errors.append(
                     "dycore.mpas_vert_advection_scheme is only wired into the "
                     "MPAS dycore; on discretization="
                     f"{d.discretization!r} it would be silently inert. "
-                    "Leave it at 'upwind' or use the MPAS lane.")
-            # 'van_leer' is sigma-only; 'sb' (conservative Simmons-Burridge
-            # flux form) is HYBRID-only.  Each lane refuses the other's scheme
-            # rather than run it silently inert.
-            _sb = d.mpas_vert_advection_scheme == "sb"
-            if _sb and g.vertical_coord == "sigma":
+                    "Leave it at 'sb' (default) or use the MPAS lane.")
+            # 'van_leer' is sigma-only; 'ppm' (CAM-FV parabolas in the
+            # conservative SB flux form) is HYBRID-only.  Each lane refuses
+            # the other's scheme rather than run it silently inert.
+            if (d.mpas_vert_advection_scheme == "ppm"
+                    and g.vertical_coord == "sigma"):
                 errors.append(
-                    "dycore.mpas_vert_advection_scheme='sb' is the conservative "
-                    "flux form of the HYBRID vertical transport; on "
+                    "dycore.mpas_vert_advection_scheme='ppm' is wired into "
+                    "the HYBRID vertical transport only; on "
                     "vertical_coord='sigma' it would be silently inert. "
-                    "Use a hybrid vertical_coord, or 'upwind'/'van_leer'.")
-            if not _sb and g.vertical_coord != "sigma":
+                    "Use a hybrid vertical_coord, or 'sb'/'upwind'/'van_leer'.")
+            if (d.mpas_vert_advection_scheme == "van_leer"
+                    and g.vertical_coord != "sigma"):
                 errors.append(
-                    "dycore.mpas_vert_advection_scheme is implemented for the "
-                    "sigma vertical coordinate only; on vertical_coord="
-                    f"{g.vertical_coord!r} it would be silently inert. "
-                    "Leave it at 'upwind' or use vertical_coord='sigma'.")
-            # The van-Leer stencil is 4 cells wide.  Reject here rather than
-            # deep inside the traced kernel (codex round 3).
+                    "dycore.mpas_vert_advection_scheme='van_leer' is "
+                    "implemented for the sigma vertical coordinate only; on "
+                    f"vertical_coord={g.vertical_coord!r} it would be silently "
+                    "inert. Use 'sb' (default) or vertical_coord='sigma'.")
+            # The van-Leer / PPM stencils are 4 cells wide.  Reject here
+            # rather than deep inside the traced kernel (codex round 3).
             if g.nlev < 4:
                 errors.append(
                     f"dycore.mpas_vert_advection_scheme="
                     f"{d.mpas_vert_advection_scheme!r} needs at least 4 "
                     f"vertical levels for its 4-cell stencil; grid.nlev="
                     f"{g.nlev}.")
+        _nu4t = d.mpas_nu_vert4_tracer
+        if _nu4t is not None and (
+                isinstance(_nu4t, bool) or not isinstance(_nu4t, (int, float))
+                or not (math.isfinite(_nu4t) and _nu4t >= 0.0)):
+            errors.append(
+                "dycore.mpas_nu_vert4_tracer must be None or a finite number "
+                f">= 0 [1/s]; got {_nu4t!r}.")
+        from legoesm.driver.component_factory import resolve_vertical_form
+        _run_vf = resolve_vertical_form(self)
+        if d.mpas_vert_advection_scheme == "ppm" and _run_vf != "legacy":
+            errors.append(
+                "dycore.mpas_vert_advection_scheme='ppm' is wired into the MPAS "
+                "legacy vertical form only; with dycore.vertical_form="
+                f"{d.vertical_form!r} the shared PE core refuses it. Set "
+                "vertical_form: legacy.")
+        _ppms = d.mpas_vert_ppm_limiter_sharpness
+        if (isinstance(_ppms, bool) or not isinstance(_ppms, (int, float))
+                or not (_ppms > 0)):
+            errors.append(
+                "dycore.mpas_vert_ppm_limiter_sharpness must be a number > 0 "
+                f"(inf = CAM-FV's hard limiter); got {_ppms!r}.")
+        if d.mpas_tracer_horizontal_scheme not in ("advective", "flux_fct"):
+            errors.append("dycore.mpas_tracer_horizontal_scheme must be 'advective' "
+                          f"or 'flux_fct'; got {d.mpas_tracer_horizontal_scheme!r}.")
+        _fw = d.mpas_fct_smoothing_width
+        if (isinstance(_fw, (int, float)) and not isinstance(_fw, bool)
+                and math.isfinite(_fw) and _fw > 5.0 ** 0.5 - 1.0):
+            errors.append("dycore.mpas_fct_smoothing_width must be <= sqrt(5)-1 "
+                          f"(limiter factors stay >= 0); got {_fw!r}.")
+        for _ek in ("mpas_fct_smoothing_width", "mpas_fct_upwind_width_ms",
+                    "mpas_damping_exp_del2", "mpas_damping_exp_del4"):
+            _ev = getattr(d, _ek)
+            if (isinstance(_ev, bool) or not isinstance(_ev, (int, float))
+                    or not (math.isfinite(_ev) and _ev >= 0.0)):
+                errors.append(f"dycore.{_ek} must be a finite number >= 0; got {_ev!r}.")
+        _terrain = [k for k, on in (
+            ("mpas_tracer_horizontal_scheme='flux_fct'",
+             d.mpas_tracer_horizontal_scheme == "flux_fct"),
+            ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
+            ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping))) if on]
+        if _terrain and (d.discretization != "mpas" or d.model_type != "hydrostatic"
+                         or _run_vf == "legacy"):
+            errors.append(
+                f"dycore.{', '.join(_terrain)} is wired into the hydrostatic MPAS "
+                "dycore's shared PE core only; with discretization="
+                f"{d.discretization!r}, model_type={d.model_type!r}, vertical_form="
+                f"{d.vertical_form!r} it would be refused or silently inert.")
         # Free-atmosphere diffusivity-floor override: None, or finite in
         # (0, 10] m^2/s (the not(lo<x<=hi) form also rejects NaN/Inf).
         if self.hb_kvf_min is not None and (
@@ -4795,6 +5276,11 @@ class ExperimentConfig(NamedTuple):
                 "'kk2000_cam6' "
                 f"(got {self.morrison_warm_rain_scheme!r}); they would be "
                 "silently inert.")
+        from legoesm.atmosphere.physics.microphysics.config import RELVAR_SCHEMES
+        if self.morrison_relvar_scheme not in RELVAR_SCHEMES:
+            raise ValueError(
+                f"morrison_relvar_scheme={self.morrison_relvar_scheme!r} unknown; "
+                f"choose one of {RELVAR_SCHEMES}.")
         if self.morrison_flavor not in ("mg", "sam"):
             raise ValueError(
                 f"morrison_flavor={self.morrison_flavor!r} unknown; choose "
@@ -4815,11 +5301,14 @@ class ExperimentConfig(NamedTuple):
         _zw = self.land_canopy_zeta_cap_smoothing_width
         _mi = self.land_canopy_most_n_iters
         _sg = self.land_canopy_solve_group
+        _igf = self.land_canopy_implicit_ground_flux
+        _fbl = self.land_canopy_fallback_from_last_iterate
         if (_rhw is not None or _zw is not None or _mi is not None
-                or _sg is not None):
+                or _sg is not None or _igf is not None or _fbl is not None):
             if self.land_surface_scheme != "two_leaf" or not self.use_multilayer_land:
                 errors.append(
-                    "land_canopy_* (smoothing widths / most_n_iters / solve_group) set but "
+                    "land_canopy_* (smoothing widths / most_n_iters / solve_group / "
+                    "implicit_ground_flux / fallback_from_last_iterate) set but "
                     f"land_surface_scheme={self.land_surface_scheme!r}, use_multilayer_land="
                     f"{self.use_multilayer_land!r}: only the two-leaf canopy of the "
                     "multilayer land reads them, so the value would be inert")
@@ -4832,10 +5321,23 @@ class ExperimentConfig(NamedTuple):
                                  **({} if _zw is None else
                                     {"zeta_cap_smoothing_width": float(_zw)}),
                                  **({} if _mi is None else {"most_n_iters": _mi}),
-                                 **({} if _sg is None else {"solve_group": _sg})
+                                 **({} if _sg is None else {"solve_group": _sg}),
+                                 **({} if _igf is None
+                                    else {"implicit_ground_flux": _igf}),
+                                 **({} if _fbl is None
+                                    else {"fallback_from_last_iterate": _fbl})
                                  ).validate()
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
+        if (self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
+                and (self.land_snow_scheme == "layered" or self.land_snow_insulation)
+                and self.land_canopy_implicit_ground_flux is not False):
+            errors.append(
+                "land_canopy_implicit_ground_flux (on by default) is implemented for "
+                "the bulk snowpack without the snow thermal node only; with "
+                f"land_snow_scheme={self.land_snow_scheme!r}, land_snow_insulation="
+                f"{self.land_snow_insulation!r} set land_canopy_implicit_ground_flux: "
+                "false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number"):
@@ -4855,6 +5357,54 @@ class ExperimentConfig(NamedTuple):
                 f"{', '.join(_cam6_rh_set)} set but cloud_scheme="
                 f"{self.cloud_scheme!r}: the CAM6 aist ramp is read only by "
                 "cloud_scheme='cam6_clubb' (otherwise silently inert).")
+        if self.cloud_cam6_do_subgrid_growth and (
+                self.cloud_scheme != "cam6_clubb" or self.microphysics != "morrison"):
+            errors.append(
+                "cloud_cam6_do_subgrid_growth=True needs cloud_scheme='cam6_clubb' "
+                "and microphysics='morrison' (MG2 mode); got "
+                f"{self.cloud_scheme!r}, {self.microphysics!r}.")
+        if self.cloud_cam6_snow_in_rad and (
+                self.cloud_scheme != "cam6_clubb"
+                or self.cloud_vertical_overlap_optics != "mcica"
+                or not self.cloud_cam6_snow_optics_file):
+            errors.append(
+                "cloud_cam6_snow_in_rad=True needs cloud_scheme='cam6_clubb', "
+                "cloud_vertical_overlap_optics='mcica' and "
+                "cloud_cam6_snow_optics_file (iceoptics_c080917.nc); got "
+                f"{self.cloud_scheme!r}, {self.cloud_vertical_overlap_optics!r}, "
+                f"{self.cloud_cam6_snow_optics_file!r}.")
+        if self.cloud_cam6_rad_specified_nc and (
+                self.cloud_scheme != "cam6_clubb"
+                or self.microphysics != "morrison"
+                or self.morrison_prognostic_droplet_number
+                or self.nc_from_aerosol):
+            errors.append(
+                "cloud_cam6_rad_specified_nc=True is for specified droplets: it "
+                "needs cloud_scheme='cam6_clubb', microphysics='morrison', "
+                "morrison_prognostic_droplet_number=False and aerosol_ccn "
+                "(nc_from_aerosol) off.")
+        if self.clubb_mf_alphturb is not None and not self.clubb_mf:
+            errors.append(
+                "clubb_mf_alphturb needs clubb_mf=True (it scales the plume "
+                "entrainment); got clubb_mf=False.")
+        if self.cloud_clubb_mf_cldfrac_fac is not None and not (
+                self.clubb_mf and self.cloud_scheme == "cam6_clubb"):
+            errors.append(
+                "cloud_clubb_mf_cldfrac_fac needs clubb_mf=True with "
+                f"cloud_scheme='cam6_clubb' (got clubb_mf={self.clubb_mf!r}, "
+                f"cloud_scheme={self.cloud_scheme!r}): nothing else reads it.")
+        if self.cloud_cam6_conv_water_in_rad not in (0, 1):
+            errors.append(
+                "cloud_cam6_conv_water_in_rad must be 0 (off) or 1 (CAM6 "
+                "area-weighted convective water; mode 2 is not ported), got "
+                f"{self.cloud_cam6_conv_water_in_rad!r}")
+        if ((self.cloud_cam6_conv_water_in_rad != 0
+                or self.cloud_cam6_conv_water_frac_limit is not None)
+                and self.cloud_scheme != "cam6_clubb"):
+            errors.append(
+                "cloud_cam6_conv_water_in_rad / _frac_limit need "
+                f"cloud_scheme='cam6_clubb' (got {self.cloud_scheme!r}): the "
+                "CAM6 convective water reads ast and deepcu.")
         if self.morrison_warm_rain_incloud is True and (
                 self.turbulence != "clubb" or self.cld_macmic_num_steps < 2
                 or self.subgrid_autoconversion
@@ -4903,8 +5453,19 @@ class ExperimentConfig(NamedTuple):
                 "microphysics='morrison' and the kk2000_cam6 warm-rain scheme or "
                 "morrison_warm_rain_incloud=True"),
             "morrison_mg2_drop_sed_reset_log_width": (
-                lambda: _morr and self.morrison_prognostic_droplet_number is True,
-                "microphysics='morrison' and morrison_prognostic_droplet_number=True"),
+                lambda: _morr and (self.morrison_prognostic_droplet_number is True
+                                   or self.morrison_specified_nc_droplet_sedimentation is True),
+                "microphysics='morrison' and morrison_prognostic_droplet_number=True "
+                "or morrison_specified_nc_droplet_sedimentation=True"),
+            "morrison_qsfm_freeze_ramp_K": (
+                lambda: _morr and self.cloud_cam6_do_subgrid_growth is True,
+                "microphysics='morrison' and cloud_cam6_do_subgrid_growth=True"),
+            "morrison_cirrus_T_width_K": (
+                lambda: _morr and self.morrison_cirrus_nucleation == "cam6_liu_penner",
+                "microphysics='morrison' and morrison_cirrus_nucleation='cam6_liu_penner'"),
+            "morrison_cirrus_rel_width": (
+                lambda: _morr and self.morrison_cirrus_nucleation == "cam6_liu_penner",
+                "microphysics='morrison' and morrison_cirrus_nucleation='cam6_liu_penner'"),
         }
         for _rn, (_read, _where) in _reads.items():
             _rw = getattr(self, _rn)
@@ -4922,6 +5483,18 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        if self.morrison_cirrus_nucleation not in ("fixed", "cam6_liu_penner"):
+            errors.append(f"morrison_cirrus_nucleation={self.morrison_cirrus_nucleation!r}; "
+                          "choose 'fixed' or 'cam6_liu_penner'.")
+        if self.morrison_cirrus_nucleation == "cam6_liu_penner" and not (
+                self.cirrus_aerosol_file and self.homogeneous_ice_nucleation
+                and self.morrison_warm_rain_incloud):
+            errors.append(
+                "morrison_cirrus_nucleation='cam6_liu_penner' needs cirrus_aerosol_file, "
+                "homogeneous_ice_nucleation=True and morrison_warm_rain_incloud=True.")
+        if self.cirrus_aerosol_file and self.morrison_cirrus_nucleation != "cam6_liu_penner":
+            errors.append("cirrus_aerosol_file is read only under "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):
             errors.append(
@@ -4979,6 +5552,13 @@ class ExperimentConfig(NamedTuple):
             ("cloud_cam6_rhmaxi", 1.0, 1.1),
             ("cloud_cam6_rhminis", 0.85, 1.0),
             ("cloud_cam6_rhmaxis", 1.0, 1.1),
+            # CAM6 namelist conv_water_frac_limit 0.01; it must stay positive
+            # (every conv_water_4rad division is floored by it).
+            ("cloud_cam6_conv_water_frac_limit", 1.0e-4, 0.1),
+            # CloudConfig.__param_spec__ mf_cldfrac_fac bounds (vote 2026-11-24).
+            ("cloud_clubb_mf_cldfrac_fac", 1.0, 20.0),
+            # CLUBBConfig.__param_spec__ mf_alphturb bounds (vote 2026-11-24).
+            ("clubb_mf_alphturb", 0.0, 6.0),
             ("cloud_cap_floor_lat_deg", 40.0, 89.0),
             ("cloud_cap_floor_p_max_pa", 20000.0, 100000.0),
             ("cloud_cap_floor_cf", 0.1, 1.0),
@@ -5380,6 +5960,14 @@ class ExperimentConfig(NamedTuple):
                     "non-land fraction's surface fluxes from the land's, but "
                     f"{_why}. Leave it unset (auto) or false.")
 
+        if self.sea_ice_flux_split:
+            _ok, _why = sea_ice_flux_split_eligibility(self)
+            if not _ok:
+                errors.append(
+                    "sea_ice_flux_split=True separates the ice and open-water "
+                    f"turbulent exchange in sea-ice cells, but {_why}. Leave "
+                    "it unset (auto) or false.")
+
         if self.land_stress_from_land is True:
             _ok, _why = land_stress_eligibility(self)
             if not _ok:
@@ -5508,6 +6096,8 @@ class ExperimentConfig(NamedTuple):
             budget_ledger=getattr(amip_cfg, 'budget_ledger', False),
             budget_ledger_sigma_band=getattr(
                 amip_cfg, 'budget_ledger_sigma_band', None),
+            momentum_budget_diag=getattr(amip_cfg, 'momentum_budget_diag',
+                                         False),
         )
         return ExperimentConfig(
             grid=grid,
@@ -5667,6 +6257,7 @@ class ExperimentConfig(NamedTuple):
             zm_land_fraction=getattr(amip_cfg, 'zm_land_fraction', "required"),
             zm_transport_cloud_tracers=getattr(amip_cfg, 'zm_transport_cloud_tracers', True),
             kain_fritsch_variant=getattr(amip_cfg, 'kain_fritsch_variant', "smooth"),
+            positivity_after_zm=getattr(amip_cfg, 'positivity_after_zm', False),
             convective_cloud=getattr(amip_cfg, 'convective_cloud', False),
             bechtold_use_ifs_downdraft=getattr(
                 amip_cfg, 'bechtold_use_ifs_downdraft', True),
@@ -5676,6 +6267,10 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_capdcycl', True),
             bechtold_ifs_shallow_nosupply=amip_cfg.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=amip_cfg.bechtold_ifs_hard_switches,
+            bechtold_ifs_openifs_cloud_top_fixer=(
+                amip_cfg.bechtold_ifs_openifs_cloud_top_fixer),
+            bechtold_ifs_enthalpy_correction=(
+                amip_cfg.bechtold_ifs_enthalpy_correction),
             bechtold_use_ifs_land_rhebc=getattr(
                 amip_cfg, 'bechtold_use_ifs_land_rhebc', True),
             bechtold_use_ifs_snow_melt=getattr(
@@ -5852,12 +6447,15 @@ class ExperimentConfig(NamedTuple):
             zm_land_fraction=self.zm_land_fraction,
             zm_transport_cloud_tracers=self.zm_transport_cloud_tracers,
             kain_fritsch_variant=self.kain_fritsch_variant,
+            positivity_after_zm=self.positivity_after_zm,
             convective_cloud=self.convective_cloud,
             bechtold_use_ifs_downdraft=self.bechtold_use_ifs_downdraft,
             bechtold_use_ifs_shallow_closure=self.bechtold_use_ifs_shallow_closure,
             bechtold_use_ifs_capdcycl=self.bechtold_use_ifs_capdcycl,
             bechtold_ifs_shallow_nosupply=self.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=self.bechtold_ifs_hard_switches,
+            bechtold_ifs_openifs_cloud_top_fixer=self.bechtold_ifs_openifs_cloud_top_fixer,
+            bechtold_ifs_enthalpy_correction=self.bechtold_ifs_enthalpy_correction,
             bechtold_use_ifs_land_rhebc=self.bechtold_use_ifs_land_rhebc,
             bechtold_use_ifs_snow_melt=self.bechtold_use_ifs_snow_melt,
             sigma_b=self.sigma_b,
@@ -5883,6 +6481,27 @@ class ExperimentConfig(NamedTuple):
         return AMIPExperimentConfig(**{
             k: v for k, v in _amip_kwargs.items()
             if k in AMIPExperimentConfig._fields})
+
+
+# Fields annotated ``float`` / ``float | None`` (resolved hints: under Python
+# 3.14 the raw ``__annotations__`` are ForwardRefs, not strings).
+FLOAT_FIELDS = tuple(
+    f for f, h in get_type_hints(ExperimentConfig).items()
+    if h is float or h == (float | None))
+
+
+def refuse_bool_floats(config) -> None:
+    """Raise if a float-annotated ExperimentConfig field holds a bool.
+
+    bool is an int, so ``float(True) == 1.0``: a YAML true/false on a float
+    field would otherwise reach the physics as 1.0/0.0 (#2708).  Called by
+    ``validate_strict`` and by the physics-pipeline resolvers that read these
+    fields with ``float()`` (for callers that skip ``validate_strict``).
+    """
+    bad = [f for f in FLOAT_FIELDS
+           if isinstance(getattr(config, f, None), bool)]
+    if bad:
+        raise ValueError(f"{bad} must be numbers, not booleans.")
 
 
 # ======================================================================
@@ -6192,6 +6811,31 @@ def resolve_ocean_flux_on_ocean_surface(cfg) -> bool:
     if cfg.ocean_flux_on_ocean_surface is None:
         return ocean_flux_surface_eligibility(cfg)[0]
     return bool(cfg.ocean_flux_on_ocean_surface)
+
+
+def sea_ice_flux_split_eligibility(cfg) -> tuple[bool, str]:
+    """Is ``sea_ice_flux_split=True`` live in ``cfg``?
+    ``(eligible, reason_if_not)``: the non-land fluxes on the ocean/ice
+    surface (the anchor the split replaces) and the prognostic ice skin it
+    drives (off on a coupled driver, whose sea-ice model owns the ice)."""
+    if not resolve_ocean_flux_on_ocean_surface(cfg):
+        _why = ("ocean_flux_on_ocean_surface is off"
+                if cfg.ocean_flux_on_ocean_surface is False
+                else ocean_flux_surface_eligibility(cfg)[1])
+        return False, ("the non-land fluxes are not on the ocean/ice surface "
+                       f"({_why})")
+    if cfg.ice_skin_prognostic is False:
+        return False, ("ice_skin_prognostic is off (the split charges the "
+                       "prognostic ice skin)")
+    return True, ""
+
+
+def resolve_sea_ice_flux_split(cfg) -> bool:
+    """The resolved tri-state ``sea_ice_flux_split``:
+    None (auto) -> on exactly where eligible; True/False as given."""
+    if cfg.sea_ice_flux_split is None:
+        return sea_ice_flux_split_eligibility(cfg)[0]
+    return bool(cfg.sea_ice_flux_split)
 
 
 def resolve_land_stress_from_land(cfg) -> bool:

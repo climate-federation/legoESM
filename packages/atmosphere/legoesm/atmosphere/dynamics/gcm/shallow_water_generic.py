@@ -40,7 +40,7 @@ from legoesm.grids.operator_adapters import (
     mpas_neighbour_operators,
     rbffd_operators,
 )
-from legoesm.grids.operators_latlon_cgrid import kinetic_energy_cgrid
+from legoesm.grids.operators_latlon_cgrid import cell_winds_cgrid, kinetic_energy_cgrid  # noqa: F401 (re-exported)
 
 Edge = tuple[jax.Array, ...]
 
@@ -76,10 +76,11 @@ def shallow_water_tendencies(
 # ============================================================================
 
 def latlon_sw_operators(grid: Any, config: Any, dt: Any = None) -> SWOperators:
-    """Lat-lon C-grid plug-ins (PPM or centered mass flux, absolute-vorticity
-    Coriolis, optional del-2 / del-4 viscosity, polar wall on v)."""
+    """Lat-lon C-grid plug-ins (PPM or centered mass flux, energy-neutral
+    (default) or absolute-vorticity Coriolis, optional del-2 / del-4 viscosity, polar wall on v)."""
     from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
         absolute_vorticity_coriolis,
+        latlon_cell_ke,
         nu_del4_row_profiles,
     )
     from legoesm.core.operators_fv_latlon import cgrid_fv_flux_divergence_latlon
@@ -104,9 +105,42 @@ def latlon_sw_operators(grid: Any, config: Any, dt: Any = None) -> SWOperators:
             return -grid_ops.divergence(interp_cell_to_uface(h) * vel[0],
                                         interp_cell_to_vface(h) * vel[1])
 
-    def vorticity_term(vel, h, dvel):
-        cor_u, cor_v = absolute_vorticity_coriolis(vel[0], vel[1], grid)
-        return (dvel[0] + cor_u, dvel[1] + cor_v)
+    form = getattr(config, "vorticity_form", "energy")
+    ke_form = getattr(config, "kinetic_energy_form", "trisk")
+    if form == "energy" or ke_form == "trisk":
+        from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
+            get_band_mpi_cut_layout,
+            spmd_pole_end_masks,
+        )
+        if get_band_mpi_cut_layout() is not None or spmd_pole_end_masks() is not None:
+            raise ValueError(
+                "vorticity_form='energy' / kinetic_energy_form='trisk' are "
+                "serial-only (their face metrics span the full latitude "
+                "range); use vorticity_form='absolute_vorticity', "
+                "kinetic_energy_form='cell' under latitude-band MPI/SPMD")
+    if form == "energy":
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+            latlon_energy_vorticity_flux,
+        )
+        energy_cor = latlon_energy_vorticity_flux(grid, grid_ops)
+
+        def vorticity_term(vel, h, dvel):
+            # Face thicknesses = the CENTRED mass flux's: with
+            # use_ppm_transport=False the PV flux rides the continuity
+            # equation's own transports and the inviscid core conserves
+            # energy.  The PPM lane reconstructs its own flux, so there the
+            # (PPM - centred) transport difference does Bernoulli work of no
+            # definite sign (the term itself still does zero KE work).
+            cor_u, cor_v = energy_cor(vel[0], vel[1], interp_cell_to_uface(h),
+                                      interp_cell_to_vface(h), h)
+            return (dvel[0] + cor_u, dvel[1] + cor_v)
+    elif form == "absolute_vorticity":
+        def vorticity_term(vel, h, dvel):
+            cor_u, cor_v = absolute_vorticity_coriolis(vel[0], vel[1], grid)
+            return (dvel[0] + cor_u, dvel[1] + cor_v)
+    else:
+        raise ValueError(f"unknown vorticity_form {form!r}; expected "
+                         "'energy' or 'absolute_vorticity'")
 
     def dissipation(vel, dvel):
         du, dv = dvel
@@ -130,8 +164,25 @@ def latlon_sw_operators(grid: Any, config: Any, dt: Any = None) -> SWOperators:
         # never see polar v feeding divergence/Coriolis.
         return (dvel[0], jnp.pad(dvel[1][1:-1, :], ((1, 1), (0, 0))))
 
-    return SWOperators(grid_ops, mass_tendency,
-                       lambda vel: kinetic_energy_cgrid(vel[0], vel[1]),
+    if ke_form == "trisk":
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+            latlon_face_metrics,
+            latlon_trisk_kinetic_energy,
+        )
+        l_u, d_u, l_v, d_v = latlon_face_metrics(grid, grid_ops)
+        A_u, A_v, area = l_u * d_u, l_v * d_v, jnp.asarray(grid.area)
+
+        def kinetic_energy(vel):
+            return latlon_trisk_kinetic_energy(vel[0], vel[1], A_u, A_v, area)
+    elif ke_form == "cell":
+        def kinetic_energy(vel):
+            # pole rows: v extrapolated from real faces, not the wall v=0
+            return latlon_cell_ke(*cell_winds_cgrid(vel[0], vel[1]), vel[1], grid)
+    else:
+        raise ValueError(f"unknown kinetic_energy_form {ke_form!r}; expected "
+                         "'trisk' or 'cell'")
+
+    return SWOperators(grid_ops, mass_tendency, kinetic_energy,
                        vorticity_term, dissipation, boundary)
 
 

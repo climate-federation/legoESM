@@ -258,3 +258,96 @@ def test_e3sm_vd_lu_order_solves_the_same_system_and_differentiates():
                                rtol=1e-12, atol=0.0)
     check_grads(lambda bb, dd: thomas_solve(a, bb, c, dd, "e3sm_vd_lu"), (b, d),
                 order=2, modes=["rev"])
+
+
+def test_thomas_solve_shared_custom_vjp_and_fp32_clamped_pivot():
+    """``thomas_solve_shared`` matches per-RHS ``thomas_solve`` in forward and
+    reverse mode, supports forward-over-reverse HVP, and stays finite in float32
+    at a near-singular clamped pivot (where the unguarded raw scan overflowed
+    ``1/denom**2`` to NaN)."""
+    from jax.test_util import check_grads
+    from legoesm.timestepping.tridiagonal import thomas_solve_shared
+
+    a, b, c, d1 = _random_dd_system((4, 7), seed=11)
+    _, _, _, d2 = _random_dd_system((4, 7), seed=12)
+
+    x1, x2 = thomas_solve_shared(a, b, c, (d1, d2))
+    assert jnp.array_equal(x1, thomas_solve(a, b, c, d1))
+    assert jnp.array_equal(x2, thomas_solve(a, b, c, d2))
+
+    check_grads(
+        lambda aa, bb, cc, r1, r2: thomas_solve_shared(aa, bb, cc, (r1, r2)),
+        (a, b, c, d1, d2),
+        order=1,
+        modes=["rev"],
+    )
+
+    # Forward-over-reverse HVP works
+    v = jnp.ones_like(b) * 0.1
+    hv = jax.jvp(
+        jax.grad(lambda bb: jnp.sum(thomas_solve_shared(a, bb, c, (d1, d2))[0] ** 2)),
+        (b,),
+        (v,),
+    )[1]
+    assert jnp.all(jnp.isfinite(hv))
+
+    # Float32 stiff-pivot regression (non-vacuous: on row 1, denom = 1e-25 > _TINY
+    # with super-diagonal c[1] = 1 and x[2] = 0 gives primal x = O(1), while raw
+    # scan's backward forms c_star_bar * (c_star / denom) = 0.0 * (1e25 / 1e-25)
+    # = 0.0 * inf = NaN in float32; custom_vjp solves A^T and stays finite).
+    from legoesm.timestepping.tridiagonal import _thomas_solve_shared_impl
+
+    af = jnp.array([0.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
+    cf = jnp.array([0.0, 1.0, 0.0, 0.0], dtype=jnp.float32)
+    bf = jnp.array([1.0, 1e-25, 1.0, 1.0], dtype=jnp.float32)
+    df1 = jnp.array([1.0, 0.0, 0.0, 1.0], dtype=jnp.float32)
+    df2 = jnp.array([2.0, 0.0, 0.0, 2.0], dtype=jnp.float32)
+    gb_raw = jax.grad(
+        lambda bb: jnp.sum(
+            _thomas_solve_shared_impl(af, bb, cf, (df1, df2))[0]
+            + _thomas_solve_shared_impl(af, bb, cf, (df1, df2))[1]
+        )
+    )(bf)
+    assert not bool(jnp.all(jnp.isfinite(gb_raw))), "control: raw scan must NaN at 1e-25 fp32 pivot"
+    gb = jax.grad(
+        lambda bb: jnp.sum(
+            thomas_solve_shared(af, bb, cf, (df1, df2))[0]
+            + thomas_solve_shared(af, bb, cf, (df1, df2))[1]
+        )
+    )(bf)
+    assert jnp.all(jnp.isfinite(gb))
+
+
+def test_pcr_solve_batched_custom_vjp_and_tpu_dispatch(monkeypatch):
+    """``pcr_solve_batched`` custom_vjp matches finite differences, supports HVP,
+    and ``thomas_solve_batched`` dispatches to PCR on TPU."""
+    from jax.test_util import check_grads
+    from legoesm.timestepping import tridiagonal as tri_mod
+    from legoesm.timestepping.tridiagonal import pcr_solve_batched, thomas_solve_batched
+
+    a, b, c, d = _random_dd_system((3, 9), seed=21)
+    x_pcr = pcr_solve_batched(a, b, c, d)
+    x_ref = thomas_solve(a, b, c, d)
+    np.testing.assert_allclose(np.asarray(x_pcr), np.asarray(x_ref), rtol=1e-11, atol=1e-12)
+
+    check_grads(pcr_solve_batched, (a, b, c, d), order=2, modes=["rev"])
+
+    hv = jax.jvp(
+        jax.grad(lambda bb: jnp.sum(pcr_solve_batched(a, bb, c, d) ** 2)),
+        (b,),
+        (jnp.ones_like(b),),
+    )[1]
+    assert jnp.all(jnp.isfinite(hv))
+
+    called = {"pcr": 0}
+    orig_pcr = tri_mod.pcr_solve_batched
+
+    def _spy(aa, bb, cc, dd):
+        called["pcr"] += 1
+        return orig_pcr(aa, bb, cc, dd)
+
+    monkeypatch.delenv("LEGOESM_TRIDIAG", raising=False)
+    monkeypatch.setattr(jax, "default_backend", lambda: "tpu")
+    monkeypatch.setattr(tri_mod, "pcr_solve_batched", _spy)
+    _ = thomas_solve_batched(a, b, c, d)
+    assert called["pcr"] == 1
