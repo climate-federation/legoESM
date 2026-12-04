@@ -193,8 +193,9 @@ JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu .venv/bin/python -m pytest \
 - **Physics contracts** — `test_physics_contracts` checks every physics module
   declares a machine-checked `__physics_contract__` (units / sign / conserves /
   differentiable / reference / acceptance criterion).
-- **Federation boundaries** — `test_import_boundaries` (zero-ignore import-linter
-  contracts), `test_federation_plan` (every subpackage + loose module assigned to
+- **Federation boundaries** — `test_import_boundaries` (import-linter
+  contracts: one zero-ignore, three with exact `ignore_imports`
+  baselines), `test_federation_plan` (every subpackage + loose module assigned to
   exactly one member), `test_install_federation` (the pip-install DAG resolver).
 - **LIVE editor hooks** — `.claude/hooks/check_banned_literals.py` (blocks a banned
   constant *before* the edit lands) and `require_review_artifact.py` (review
