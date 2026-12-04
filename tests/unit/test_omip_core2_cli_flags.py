@@ -13,15 +13,21 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _ROOT / "scripts" / "run" / "run_omip_core2.py"
 
 
-def _parser():
+def _module():
     spec = importlib.util.spec_from_file_location("run_omip_core2_cli", _SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module._build_arg_parser()
+    return module
+
+
+def _parser():
+    return _module()._build_arg_parser()
 
 
 def test_synthetic_forcing_flag_default_off_and_opt_in() -> None:
@@ -136,3 +142,29 @@ def test_cube_tracer_diffusion_no_flux_flag() -> None:
         ["--cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is True
     assert parser.parse_args(
         ["--no-cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is False
+
+
+def test_yaml_config_cannot_undo_the_coriolis_flags() -> None:
+    """--config ocean.* is applied after the builders: a YAML resolving either
+    flag to another value is refused; agreeing or absent YAML passes."""
+    from types import SimpleNamespace
+
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    mod = _module()
+    base = LatLonCGridOceanConfig()
+    on = base.replace_flat(coriolis_baroclinic_operator="energy_conserving",
+                           coriolis_energy_conserving=True)
+    args = SimpleNamespace(coriolis_baroclinic_operator="energy_conserving",
+                           coriolis_energy_conserving=True)
+    mod.reject_yaml_undoing_coriolis_flags(args, on)
+    mod.reject_yaml_undoing_coriolis_flags(
+        SimpleNamespace(coriolis_baroclinic_operator=None,
+                        coriolis_energy_conserving=None), base)
+    for undo in (dict(coriolis_baroclinic_operator="four_point"),
+                 dict(coriolis_energy_conserving=False)):
+        with pytest.raises(ValueError, match="conflicts with --config"):
+            mod.reject_yaml_undoing_coriolis_flags(args, on.replace_flat(**undo))
+    src = _SCRIPT.read_text()
+    assert ("reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)" in src
+            and src.index("reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)")
+            < src.index("grid, z_coord, _yaml_resolved,"))
