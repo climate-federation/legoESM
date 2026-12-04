@@ -69,7 +69,7 @@ def test_kpp_cvmix_option_flags_flow_to_config():
     assert (kpp.vt2_velocity_scale, kpp.actual_buoyancy_flux, kpp.gradient_surrogates,
             kpp.monin_obukhov_limit) == ("candidate", True, False, True)
     kpp = build_config_from_args(parse_args([
-        "--grid", "latlon", "--kpp-vt2-velocity-scale", "column",
+        "--grid", "latlon", "--kpp-bld-structure", "legacy", "--kpp-vt2-velocity-scale", "column",
         "--no-kpp-monin-obukhov-limit"])).vertical_mixing.kpp
     assert (kpp.vt2_velocity_scale, kpp.monin_obukhov_limit) == ("column", False)
     kpp = build_config_from_args(parse_args(
