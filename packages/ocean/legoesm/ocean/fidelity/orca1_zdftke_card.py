@@ -12,6 +12,23 @@ import numpy as np
 TKE_MXL_CHOICES = (2, 3, 4)   # 2=Veros BL, 3=NEMO nn_mxl=3, 4=NEMO nn_mxl=2
 
 
+def mpas_tke_card_environment(config, convection=None):
+    """``MPASOceanConfig`` around the TKE card, as the OMIP MPAS build runs it.
+
+    * Backgrounds -> molecular (NEMO avmb / avtb): the MPAS model ADDS
+      ``A_v``/``K_v`` to the closure profiles, and the card already carries
+      the NEMO floors (rn_avm0 / rn_avt0), so recipe backgrounds double-count.
+    * Convection -> ``convection`` or none: under TKE the closure convects;
+      the recipe's enhanced-diffusion preset would be a second mixer.
+    """
+    from legoesm import constants as _const
+    from legoesm.ocean.physics.convection.config import OceanConvectionConfig
+    conv = OceanConvectionConfig(scheme="none") if convection is None else convection
+    return config._replace(
+        physics=config.physics._replace(convection=conv),
+        A_v=_const.nu_ocean_molecular, K_v=1.0e-10)   # NEMO avtb
+
+
 def orca1_zdftke_config(iwm_enabled: bool = False, surface_bc: str | None = None,
                         surface_bc_level: str | None = None,
                         mxl_choice: int | None = None,

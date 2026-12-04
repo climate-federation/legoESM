@@ -704,16 +704,28 @@ def test_coupled_mpas_ocean_tke_is_the_omip_production_card(tmp_path):
     from legoesm.ocean.fidelity.nemo_match_recipe import nemo_match_mpas_model_config
     base = nemo_match_mpas_model_config().physics.vertical_mixing
     assert want._replace(scheme=base.scheme, tke=base.tke) == base
+    # the closure environment the OMIP MPAS TKE build runs: molecular
+    # backgrounds (the model ADDS A_v/K_v to the TKE profiles) and no preset
+    # convective mixer (the recipe's K_conv=1 enhanced diffusion)
+    from legoesm import constants
+    mc = d._ocean_model.config
+    assert mc.A_v == constants.nu_ocean_molecular and mc.K_v == 1.0e-10
+    assert mc.physics.convection.scheme == "none"
     tke = d._ocean_state.tke
     assert tke is not None and tke.data.shape == (d._ocean_grid.nCells, 19)
     assert float(np.max(np.asarray(tke.data))) > 0.0
 
 
 def test_coupled_mpas_ocean_default_closure_stays_kpp(tmp_path):
+    from legoesm.ocean.fidelity.nemo_match_recipe import nemo_match_mpas_model_config
     d = _mpas_ocean_driver(tmp_path)
     d.setup()
     assert d._ocean_model.config.physics.vertical_mixing.scheme == "kpp"
     assert d._ocean_state.tke is None
+    rec = nemo_match_mpas_model_config()     # KPP keeps the recipe environment
+    mc = d._ocean_model.config
+    assert (mc.A_v, mc.K_v, mc.physics.convection) == (
+        rec.A_v, rec.K_v, rec.physics.convection)
 
 
 def test_coupled_mpas_ocean_tke_carry_survives_a_checkpoint(tmp_path):
