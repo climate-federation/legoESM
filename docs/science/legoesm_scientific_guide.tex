@@ -3505,11 +3505,12 @@ The equation is discretised in the mass-conservative mixed form of
 the van Genuchten, Clapp--Hornberger, Campbell and Brooks--Corey curves each
 iterate is applied as a change of water content $\theta$ (the storage change
 the linearised balance solves for), not of $\psi$, because the moisture
-capacity $\dd\theta/\dd\psi$ collapses at the dry end; for the PDI and Lu
-curves, whose $\theta\to\psi$ inverse is approximate, the iterate updates
-$\psi$ directly (bounded below by the dry floor) and diagnoses $\theta$; the water content is
-bounded above by the hydrostatic head of the surface pond, with the excess
-passed up the column, and columns that have converged are frozen for the
+capacity $\dd\theta/\dd\psi$ collapses at the dry end, and on these curves
+the water content is bounded above by the hydrostatic head of the surface
+pond, with the excess passed up the column; for the PDI and Lu curves, whose
+$\theta\to\psi$ inverse is approximate, the iterate updates $\psi$
+directly (bounded below by the dry floor) and diagnoses $\theta$, without
+that upper bound.  Columns that have converged are frozen for the
 remaining iterations.  The solver holds no layer drier than a dry floor: the
 matric potential at effective saturation $S_e=10^{-4}$ on the active retention
 curve, capped at $\psi\ge-10^{6}$~m so it stays finite in single precision,
