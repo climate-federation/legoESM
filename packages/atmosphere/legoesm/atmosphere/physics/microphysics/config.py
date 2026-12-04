@@ -70,7 +70,7 @@ _NOT_CONDENSATE_MASS = {"p3": ("q_s", "q_g")}
 
 def condensate_mass_species(scheme: str) -> tuple[str, ...]:
     """The condensate-mass tracer names of microphysics ``scheme``."""
-    if scheme != "none" and scheme not in MicrophysicsConfig._fields:
+    if scheme != "none" and (scheme == "scheme" or scheme not in MicrophysicsConfig._fields):
         raise ValueError(f"Unknown microphysics scheme {scheme!r}")
     drop = _NOT_CONDENSATE_MASS.get(scheme, ())
     return tuple(n for n in CONDENSATE_TRACERS if n not in drop)
