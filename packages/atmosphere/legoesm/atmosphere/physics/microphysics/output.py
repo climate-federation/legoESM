@@ -120,6 +120,11 @@ class MicrophysicsOutput(NamedTuple):
     # species fell slower than its terminal speed).  None when the sub-
     # stepping is off.
     sed_substeps_required: jax.Array | None = None
+    # MG2 snow-number limiter: per-column count of cells where the limiter
+    # triggered on a ZERO aggregation sink and was skipped
+    # (``mg2_snow_number_limiter``).  Non-zero = a negative snow-number source
+    # upstream.  None when the MG2 snow path is off.
+    snow_number_limiter_skipped: jax.Array | None = None
     # FROZEN part of ``precipitation`` [kg/m^2/s, +into surface, (ncol,)]: the
     # ice + snow + graupel surface fluxes.  The land must receive the
     # atmosphere's OWN phase partition, or the latent heat of fusion the
@@ -134,6 +139,14 @@ class MicrophysicsOutput(NamedTuple):
     # droplet number (static branch, default graph untouched).  The terms sum
     # to ``dN_c_dt`` up to round-off.
     nc_budget: dict | None = None
+    # Optional: the scheme's UPDATED prognostic cloud fraction [1], (ncol,
+    # nlev), for a scheme that carries one (IFS CLOUDSC).  The host writes
+    # it back to its advected cloud-fraction tracer.  None = the scheme has
+    # no prognostic cloud fraction.
+    cloud_fraction_new: jax.Array | None = None
+    # Scheme state the next call reads (Sundqvist: the gscond previous-step
+    # state, keyed by PhysicsState field name); None for stateless schemes.
+    carry: dict | None = None
 
 
 def make_zero_hydrometeors(

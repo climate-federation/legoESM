@@ -43,6 +43,10 @@ from legoesm.grids.gaussian import (
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm import constants
+from legoesm.core.williamson_sw_analytic import (
+    W5_CENTER_WILLIAMSON,
+    williamson_5_mountain_height,
+)
 
 
 # --- default del-4 hyperdiffusion: 2.338e15 m^4/s at T21, scaled (21/T)^4 ---
@@ -394,19 +398,26 @@ class SpectralShallowWaterModel:
         If a spectral filter is enabled, it is applied after each step
         to suppress Gibbs ringing from topography or other discontinuities.
         """
-        def tendency_fn(s):
-            return spectral_sw_tendencies(s, self.grid, self.config)
-
         integrator = self.config.time_integrator
 
         if self._use_cpu_for_spectral:
             state_cpu = jax.device_put(state, self._cpu_device)
-            result_cpu = dispatch_integrator(state_cpu, tendency_fn, dt, integrator)
+            result_cpu = self._integrate_static_terrain(state_cpu, dt, integrator)
             result_cpu = self._apply_filter(result_cpu)
             return jax.device_put(result_cpu, self._default_device)
 
-        result = dispatch_integrator(state, tendency_fn, dt, integrator)
+        result = self._integrate_static_terrain(state, dt, integrator)
         return self._apply_filter(result)
+
+    def _integrate_static_terrain(self, state, dt, integrator):
+        """The RK step with ``phis_hat`` held at the input bytes (#2704):
+        SSP-RK stage combinations move a zero-tendency leaf by ULPs, so
+        every stage sees, and the step returns, the input terrain."""
+        def tendency_fn(s):
+            return spectral_sw_tendencies(
+                s._replace(phis_hat=state.phis_hat), self.grid, self.config)
+        return dispatch_integrator(state, tendency_fn, dt, integrator)._replace(
+            phis_hat=state.phis_hat)
 
     def _apply_filter(self, state: SpectralSWState) -> SpectralSWState:
         """Apply the 2/3-rule state truncation + optional exponential filter.
@@ -488,9 +499,8 @@ class SpectralShallowWaterModel:
         this path previously skipped ``_apply_filter`` entirely, so the
         batched-Metal integration silently ran unfiltered.
         """
-        def tendency_fn(s):
-            return spectral_sw_tendencies(s, self.grid, self.config)
-        result = dispatch_integrator(state, tendency_fn, dt, self.config.time_integrator)
+        result = self._integrate_static_terrain(
+            state, dt, self.config.time_integrator)
         return self._apply_filter(result)
 
     def integrate(
@@ -598,25 +608,18 @@ def williamson_test5_spectral(grid: GaussianGrid) -> SpectralSWState:
 
     lat2d = grid.lat2d
     lon2d = grid.lon2d
-    cos_lat_2d = jnp.cos(lat2d)
     sin_lat_2d = jnp.sin(lat2d)
 
     # Vorticity and divergence
     vor = 2.0 * u_0 / R * sin_lat_2d
     div_field = jnp.zeros_like(vor)
 
-    # Mountain topography
-    lon_c = 3.0 * jnp.pi / 2.0   # 270E
-    lat_c = jnp.pi / 6.0          # 30N
-    R_m = jnp.pi / 9.0            # 20 degrees radius
-    h_s0 = 2000.0                  # peak height [m]
-
-    r = jnp.arccos(jnp.clip(
-        jnp.sin(lat_c) * sin_lat_2d +
-        jnp.cos(lat_c) * cos_lat_2d * jnp.cos(lon2d - lon_c),
-        -1.0, 1.0,
-    ))
-    h_s = jnp.where(r < R_m, h_s0 * (1.0 - r / R_m), 0.0)
+    # Mountain topography: Williamson et al. (1992) case 5, the shared
+    # planar clipped-radius mountain at Williamson's centre (3pi/2, pi/6),
+    # r0 = pi/9, h_s0 = 2000 m -- the same mountain the cube, lat-lon and
+    # MPAS rows use (this was a great-circle cone, a different mountain).
+    h_s = williamson_5_mountain_height(
+        lon2d, lat2d, center=W5_CENTER_WILLIAMSON, xp=jnp)
     phis = g * h_s
 
     # Height field: free surface from geostrophic balance, then subtract mountain

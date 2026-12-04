@@ -16,6 +16,7 @@ from legoesm.driver.config import (
     CLUBB_PROGNOSTIC_ONLY,
     CLUBB_SCALAR_FIELDS,
     ZM_SCALAR_FIELDS,
+    ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     ExperimentConfig,
 )
@@ -31,7 +32,8 @@ _ZM = {"zm_c0_lnd": 0.015, "zm_c0_ocn": 0.045, "zm_ke": 1.0e-5,
        "zm_dmpdz": -2.0e-3, "zm_tau": 5400.0, "zm_capelmt": 100.0}
 _CLUBB = {"clubb_c14": 3.0, "clubb_c8": 5.0, "clubb_c11": 0.5,
           "clubb_c11b": 0.5, "clubb_gamma_coef": 0.25,
-          "clubb_gamma_coefb": 0.25, "clubb_beta": 2.0, "clubb_c_k10": 1.0}
+          "clubb_gamma_coefb": 0.25, "clubb_beta": 2.0, "clubb_c_k10": 1.0,
+          "clubb_c6rtb": 8.0}
 
 
 def _parse(argv):
@@ -51,8 +53,10 @@ def test_tables_are_real_fields_appended_at_the_tuple_end():
     assert set(_ZM) == set(ZM_SCALAR_FIELDS)
     assert set(_CLUBB) == set(CLUBB_SCALAR_FIELDS)
     assert CLUBB_PROGNOSTIC_ONLY <= set(CLUBB_SCALAR_FIELDS)
+    # Later features append after this block, so check append ORDER only.
     tail = list(ZM_SCALAR_FIELDS) + list(CLUBB_SCALAR_FIELDS)
-    assert list(ExperimentConfig._fields[-len(tail):]) == tail
+    idx = [ExperimentConfig._fields.index(f) for f in tail]
+    assert idx == sorted(idx)
 
 
 def test_cli_values_reach_the_mpas_scheme_configs():
@@ -62,7 +66,7 @@ def test_cli_values_reach_the_mpas_scheme_configs():
         argv += ["--" + f.replace("_", "-"), str(v)]
     cfg = _parse(argv)
     # The MPAS column loop (the pipeline refuses ZM CMT + prognostic CLUBB).
-    cfg = cfg._replace(dycore=cfg.dycore._replace(discretization="mpas"))
+    cfg = _mpas(cfg)
     cfg.validate_strict()
     zm, cp = _leaves(cfg)
     assert zm == _ZM
@@ -146,11 +150,12 @@ def test_clubb_refused_without_clubb():
         turbulence_config_for(cfg)
 
 
-def test_prognostic_only_leaves_refused_on_diagnostic_clubb():
-    cfg = ExperimentConfig(turbulence="clubb", clubb_c14=3.0)
-    with pytest.raises(ValueError, match="clubb_c14"):
+@pytest.mark.parametrize("field", ["clubb_c14", "clubb_c6rtb"])
+def test_prognostic_only_leaves_refused_on_diagnostic_clubb(field):
+    cfg = ExperimentConfig(turbulence="clubb", **{field: _CLUBB[field]})
+    with pytest.raises(ValueError, match=field):
         cfg.validate_strict()
-    with pytest.raises(ValueError, match="clubb_c14"):
+    with pytest.raises(ValueError, match=field):
         turbulence_config_for(cfg)
     # gamma_coef and beta are read by the diagnostic path too.
     ok = ExperimentConfig(turbulence="clubb", clubb_beta=2.0)
@@ -297,3 +302,84 @@ def test_widths_have_no_params_route():
     """Excluded from __param_spec__ (tier 0): --params must not reach them."""
     from legoesm.driver.run_config_yaml import build_atm_scalar_param_map
     assert not set(ZM_WIDTH_FIELDS) & set(build_atm_scalar_param_map().values())
+
+
+# --- ZM trigger width (ZM_TRIGGER_FIELDS) ------------------------------------
+# Read wherever convection == zhang_mcfarlane.
+
+
+def test_trigger_width_cli_reaches_the_zm_config():
+    cfg = _mpas(_parse(["--convection", "zhang_mcfarlane",
+                        "--zm-trigger-width-J-kg", "25.0"]))
+    assert cfg.zm_trigger_width_J_kg == 25.0
+    cfg.validate_strict()
+    assert convection_config_for(cfg).zhang_mcfarlane.trigger_width_J_kg == 25.0
+    unset = _mpas(_parse(["--convection", "zhang_mcfarlane"]))
+    assert unset.zm_trigger_width_J_kg is None
+    assert (convection_config_for(unset).zhang_mcfarlane.trigger_width_J_kg
+            == ZhangMcFarlaneConfig().trigger_width_J_kg)
+
+
+def test_production_deck_names_the_trigger_width_at_its_default():
+    import yaml
+    deck = yaml.safe_load(_DECK.read_text())
+    for f, leaf in ZM_TRIGGER_FIELDS.items():
+        assert deck[f] == getattr(ZhangMcFarlaneConfig(), leaf), f
+    from scripts.run import run_amip
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = run_amip.build_arg_parser()
+    p.set_defaults(**load_yaml_config(_DECK, p))
+    cfg = run_amip.build_config_from_args(p.parse_args([]))
+    assert cfg.zm_trigger_width_J_kg == deck["zm_trigger_width_J_kg"]
+
+
+@pytest.mark.parametrize("value", [-1.0, float("nan"), float("inf"), 1.0e-40,
+                                   1.0e-320, 1.0e20, False, True])
+def test_trigger_width_out_of_range_refused(value):
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 zm_trigger_width_J_kg=value))
+    with pytest.raises(ValueError, match="zm_trigger_width_J_kg"):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match="trigger_width_J_kg"):
+        convection_config_for(cfg)
+
+
+def test_trigger_width_refused_without_zm_and_zero_accepted():
+    with pytest.raises(ValueError, match="zm_trigger_width_J_kg"):
+        _mpas(ExperimentConfig(convection="bechtold",
+                               zm_trigger_width_J_kg=10.0)).validate_strict()
+    _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                           zm_trigger_width_J_kg=0.0)).validate_strict()
+
+
+def test_trigger_width_has_no_params_route():
+    from legoesm.driver.run_config_yaml import build_atm_scalar_param_map
+    assert not set(ZM_TRIGGER_FIELDS) & set(build_atm_scalar_param_map().values())
+
+
+@pytest.mark.parametrize("field", sorted({**_ZM, **_CLUBB}))
+@pytest.mark.parametrize("value", [False, True])
+def test_scalar_bool_refused(field, value):
+    """#2708: a YAML true/false is a bool (an int subclass); it must not pass
+    the __param_spec__ bounds check as 1.0/0.0 (e.g. clubb_c11 bounds
+    (0.1, 1.0) contain True)."""
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 turbulence="clubb", clubb_prognostic=True,
+                                 **{field: value}))
+    with pytest.raises(ValueError, match=f"{field}.*must be numbers"):
+        cfg.validate_strict()
+    # The resolvers refuse it too (a caller that skips validate_strict).
+    resolve = convection_config_for if field in _ZM else turbulence_config_for
+    with pytest.raises(ValueError, match=f"{field}.*must be numbers"):
+        resolve(cfg)
+
+
+def test_scalar_int_still_accepted():
+    _mpas(ExperimentConfig(convection="zhang_mcfarlane", turbulence="clubb",
+                           clubb_prognostic=True, clubb_beta=2,
+                           zm_tau=5400)).validate_strict()
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 turbulence="clubb", clubb_prognostic=True,
+                                 clubb_beta=2, zm_tau=5400))
+    assert convection_config_for(cfg).zhang_mcfarlane.tau == 5400.0
+    assert turbulence_config_for(cfg).clubb.params.beta == 2.0

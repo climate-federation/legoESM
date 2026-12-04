@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import math
 from functools import partial
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -50,8 +50,15 @@ from legoesm.grids.gaussian import (
     sh_analysis_dmu_3d,
     sh_analysis_oc2_dmu_3d,
     uv_from_vordiv_3d,
+    vordiv_from_uv_3d,
     spectral_hyperdiffusion_3d,
     sh_synthesis_H,
+    spectral_gradient_3d,
+)
+from legoesm.core.conservation import (
+    apply_physics_water_mass,
+    gridded_energy_fixer_dT,
+    shift_ps_keep_tracer_mass,
 )
 from legoesm.grids.vertical import (
     SigmaCoordinate,
@@ -60,10 +67,14 @@ from legoesm.grids.vertical import (
     dp_from_hybrid,
     compute_geopotential,
     compute_geopotential_hybrid,
+    sb81_full_level_ln_p,
     compute_mass_flux_from_cumsum,
     vertical_advection,
+    vertical_advection_sigma_sb,
+    vertical_advection_tracer,
     vertical_advection_hybrid,
     compute_omega_hybrid,
+    local_quadratic_dT_dp,
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import (
@@ -95,6 +106,42 @@ _LNPS_MAX = math.log(2.0e6)
 # precision more than ~10·scale inside the bounds.
 _LNPS_CLIP_SCALE = 0.05
 _COS_LAT_MIN = 1.0e-6
+# --- top sponge profile (CAM-SE dyn_comp.F90, nu_scale_top for ptop > 300 Pa) ---
+# Per-level multipliers of nu_top for levels k = 0 (model top), 1, 2.
+_CAM_SE_NU_SCALE_TOP = (4.0, 2.0, 1.0)
+
+# --- CAM-EUL reference dissipation (DCMIP 2008 test-case document,
+# Jablonowski et al., 29 May 2008, Sect. 2.1, Table 4) ---
+# del4 coefficient K4 [m^4/s] of the spectral-transform Eulerian core
+# (CAM3.5 EUL) per triangular truncation.  That reference keeps every
+# n <= N (no 2/3 state truncation: the quadratic Gaussian grid makes the
+# quadratic transform products alias-free) and carries NO exponential
+# spectral filter.  Single source of the table: the test matrix and the
+# drivers import it; a truncation it does not list is refused, never
+# interpolated (no cited scaling law).
+CAM_EUL_DCMIP2008_K4: dict[int, float] = {
+    21: 2.0e16, 42: 1.0e16, 85: 1.0e15, 106: 0.5e15, 170: 1.5e14, 340: 1.5e13,
+}
+
+
+def cam_eul_dcmip2008_dissipation(n_max: int) -> dict:
+    """SpectralPEConfig dissipation fields of the CAM-EUL reference at
+    ``T<n_max>``: DCMIP 2008 Table 4 del4 K4 (``hyperdiff_order=2``), no
+    exponential spectral filter, full band (``dealiasing_fraction=1.0``).
+
+    Raises ``ValueError`` for a truncation Table 4 does not list.  Usage:
+    ``SpectralPEConfig(**cam_eul_dcmip2008_dissipation(21), ...)``.  The
+    reference's del2 K2 = 2.5e5 m^2/s on the top three levels is NOT part
+    of this (SpectralPEConfig has no per-level del2; the CAM-SE top sponge
+    ``sponge_del2_nu_top_m2s`` is a different scheme).
+    """
+    n_max = int(n_max)
+    if n_max not in CAM_EUL_DCMIP2008_K4:
+        raise ValueError(
+            f"spectral T{n_max}: DCMIP 2008 Table 4 lists CAM-EUL del4 K4 only "
+            f"for T{sorted(CAM_EUL_DCMIP2008_K4)}; refusing to guess one")
+    return dict(hyperdiff_coeff=CAM_EUL_DCMIP2008_K4[n_max], hyperdiff_order=2,
+                spectral_filter_strength=0.0, dealiasing_fraction=1.0)
 
 
 def soft_clip_lnps(lnps_raw: jax.Array) -> jax.Array:
@@ -307,8 +354,15 @@ class SpectralPEConfig(NamedTuple):
     # Post-step spectral filter (damps highest wavenumbers)
     spectral_filter_order: int = 8   # Sharpness of spectral filter
     spectral_filter_strength: float = 0.0  # Retention at n=n_max (0=off, 0.01=aggressive)
-    # Tendency truncation to prevent aliasing from cubic nonlinearities.
-    dealiasing_fraction: float = 0.667  # 2/3 rule for cubic nonlinearities
+    # Tendency + state truncation to n <= floor(fraction * n_max).  DEFAULT
+    # 1.0 = keep every n <= N, as CAM-EUL does (user decision 2026-11-27,
+    # "option 1"): the quadratic Gaussian transform grid
+    # (create_gaussian_grid default, n_lat >= (3N+1)/2, n_lon >= 3N+1) makes
+    # the quadratic transform products alias-free (higher-order products,
+    # e.g. the cubic terms, can still alias); the del4 damps the small
+    # scales (cam_eul_dcmip2008_dissipation).  0.667 = the Orszag 2/3 cut (the
+    # pre-2026-11-27 default; trained AIMIP/NeuralGCM pipelines pin it).
+    dealiasing_fraction: float = 1.0
     # Implicit (multiplicative) hyperdiffusion.  Applied as a post-step
     # filter: coeff_new = coeff_old * exp(-nu * [n(n+1)/a^2]^p * dt).
     # This is UNCONDITIONALLY STABLE, unlike explicit (tendency-based)
@@ -335,22 +389,68 @@ class SpectralPEConfig(NamedTuple):
     # numerics for tests that intentionally measure drift.
     fix_mass: bool = False
     anchor_mass_to_initial: bool = False
+    # CAM-style global total-energy fixer (DycoreConfig.energy_fixer, F15):
+    # the energy the dynamics window lost (RK + sponge / filter / truncation /
+    # hyperdiffusion) comes back as ONE uniform heating before the physics.
+    # Honoured by the column-split step only (composable physics P4); the
+    # legacy step refuses it at the factory (refuse_unwired_energy_fixer).
+    energy_fixer: bool = False
     # Vertical advection for u, v, T on BOTH vertical coordinates (sigma and
     # hybrid): "sb_centered" (DEFAULT — Simmons-Burridge energy-conserving
-    # pairing; sigma via _vertical_advection_sigma_sb, hybrid via
+    # pairing; sigma via vertical_advection_sigma_sb, hybrid via
     # vertical_advection_hybrid_sb) or "upwind" (legacy, NOT recommended:
     # measured -0.48 K/day mass-weighted global-mean T leak at T63L8 and it
     # destroys 62% of the atmosphere's vertical T structure in 5 days).
     # Selecting "upwind" emits a RuntimeWarning at tendency-build time.
-    # TRACERS keep upwind regardless: centered vertical advection overshoots
-    # and would drive moisture negative — upwind's diffusivity is the
-    # positivity choice there, not an accident.
+    # Tracers select their continuity-paired reconstruction independently.
     vertical_advection_scheme: str = "sb_centered"
     # Return the KE removed by explicit vor/div hyperdiffusion as local
     # frictional heating (standard GCM practice, ~0.5-2 W/m^2 at T63; the
     # post-step filter's KE removal is a documented omission). DEFAULT ON —
     # disabling it leaves the total-energy budget open, and warns.
     frictional_heating: bool = True
+    # main's T24a tracer fields first, then this branch's additions: keeps main's positional order.
+    # Appended after existing fields to preserve positional construction.
+    tracer_vertical_scheme: Literal["sb", "van_leer"] = "sb"
+    tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
+    tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
+    # CAM-SE top Laplacian sponge: del2 viscosity nu_top * _CAM_SE_NU_SCALE_TOP[k]
+    # on the winds and T of the top levels, applied as an implicit post-step
+    # factor: T exp(-nu_k n(n+1)/a^2 dt); vor/div exp(-nu_k (n(n+1)-2)/a^2 dt),
+    # the VECTOR Laplacian of the wind (CAM-SE vlaplace_sphere_wk adds 2v/a^2
+    # so rigid rotation, n=1, is not damped).  0 = off (bitwise the old step).
+    # (appended last: positional ABI)
+    sponge_del2_nu_top_m2s: float = 0.0
+    # T damping corrected to pressure surfaces: every linear isotropic T
+    # damping L acting along the eta surfaces (explicit and implicit
+    # hyperdiffusion: L = -nu del^2q; post-step spectral filter or implicit
+    # hyperdiffusion factor G(n): L = G - 1) gets a quadratic-in-p correction
+    # toward L on the pressure surfaces, built on the AREA-MEAN T profile
+    # (``T_pressure_surface_correction_hat``):
+    #   L_p T ~ L T - T_p B L(pi) - 1/2 T_pp B^2 [L(pi^2) - 2 pi L(pi)],
+    # T_p, T_pp from the area-mean profile, so where the local lapse rate
+    # differs from the mean a first-order error remains (removes the
+    # terrain-locked eta-surface structure of the mean stratification, not
+    # of local anomalies).  The first-order term is CAM3's
+    # partial correction (Collins et al. 2004, eqs. 3.79-3.81, 3.84, in its
+    # del_eta p = B del pi form).  KNOWN DIFFERENCES from CAM3, both measured
+    # on DCMIP 2012 2-0-0 under the matrix's 0.01 spectral filter: (1) the
+    # curvature term -- CAM's first-order ln(pi) form leaves a one-signed
+    # global heating of +69 W/m2 at T42 (second order in the terrain); (2) the
+    # vertical derivatives come from the area-mean profile, not the local
+    # column (CAM's T*) -- with the local column the correction feeds back on
+    # T's vertical structure with a per-step gain > 1 under an O(1)-per-step
+    # filter and blows up at T42 within 0.25 d (CAM's ln(pi) form by 1 d).
+    # Exact for a horizontally uniform quadratic T(p) up to the Jensen term of
+    # the level means (mean T_k = T(mean p_k) + T_pp/2 B_k^2 Var(pi)); its
+    # size at rest, max corrected filter heating with the plain mean fit vs a
+    # fit on the mean p and mean p^2: T21 0.213 vs 0.212, T42 0.95 vs 0.67
+    # K/day (uncorrected 5.3 / 101).  The moment fit is not used: its 3x3
+    # system can be singular on hybrid columns.
+    # The top sponges are not corrected.  OPT-IN (user decision 2026-11-24):
+    # False (default) is bit-identical to commit 97ddee4056; drivers select it
+    # via DycoreConfig.spectral_t_damping_pressure_surfaces.
+    T_damping_pressure_surfaces: bool = False
 
 
 # =============================================================================
@@ -436,40 +536,6 @@ def _warn_non_conserving_numerics(scheme: str, frictional_heating: bool):
         RuntimeWarning, stacklevel=3)
 
 
-def _vertical_advection_sigma_sb(field, sigma_dot, sigma_coord):
-    """Simmons-Burridge (1981) centered vertical advection (energy-conserving).
-
-        -sigma_dot * df/dsigma |_k
-            = -(1/(2*dsigma_k)) * [ sigma_dot_{k+1/2} * (f_{k+1} - f_k)
-                                  + sigma_dot_{k-1/2} * (f_k   - f_{k-1}) ]
-
-    with sigma_dot = 0 at the top and bottom interfaces (the BCs
-    ``_compute_sigma_dot_gaussian`` already builds in). This is the standard
-    ECMWF/SB81 form: it is algebraically identical to a flux-form divergence
-    of the interface flux ``sigma_dot_{j} * (f_k + f_{k+1})/2`` minus
-    ``f_k * (d sigma_dot/d sigma)_k``, so the mass-weighted column integral
-    telescopes against the continuity equation and the discretization
-    supports a conserved ``sum(ps * dsigma * T)`` under adiabatic flow.
-
-    Measured motivation: the legacy first-order UPWIND advective form
-    (:func:`legoesm.grids.vertical.vertical_advection`) carries a systematic
-    -36 W/m^2 (-0.32 K/day at t=0, -0.47 K/day after adjustment) mass-
-    weighted temperature sink at T63L8 — the dominant term of the dycore's
-    measured -0.48 K/day zero-physics global cooling (2026-08-10 budget
-    probe, scripts/validate/aimip_t_budget.py; closure FD vs budget 2%).
-
-    ``sigma_dot`` is on interfaces, shape (..., nlev+1); ``field`` is on
-    full levels (..., nlev).
-    """
-    df = jnp.diff(field, axis=-1)                 # (..., nlev-1) interior interfaces
-    sd_int = sigma_dot[..., 1:-1]                 # (..., nlev-1)
-    contrib = sd_int * df
-    pad_axes = ((0, 0),) * (contrib.ndim - 1)
-    upper = jnp.pad(contrib, (*pad_axes, (1, 0)))  # sigma_dot_{k-1/2}(f_k - f_{k-1})
-    lower = jnp.pad(contrib, (*pad_axes, (0, 1)))  # sigma_dot_{k+1/2}(f_{k+1} - f_k)
-    return -(upper + lower) / (2.0 * sigma_coord.dsigma)
-
-
 def _compute_omega_gaussian(sigma_dot, p_s, dp_s_dt, sigma_coord):
     """Pressure velocity omega = sigma * dp_s/dt + p_s * sigma_dot_full."""
     sigma_full = sigma_coord.sigma_full
@@ -493,6 +559,8 @@ def _tracer_advection_gaussian(
     sigma_dot: jnp.ndarray,
     sigma_coord: SigmaCoordinate | HybridSigmaPressureCoordinate,
     grid: GaussianGrid,
+    *, tracer_vertical_scheme="sb", tracer_van_leer_width=1e-10,
+    tracer_van_leer_flux_width=1e-6, p_s=None,
 ) -> jnp.ndarray:
     """Compute advective tendency ``∂q/∂t = -v · ∇q - σ̇ · ∂q/∂σ`` on grid.
 
@@ -502,7 +570,7 @@ def _tracer_advection_gaussian(
         ∂q/∂t = -∇·(q v_h) + q · D - σ̇ · ∂q/∂σ
 
     Spectral horizontal divergence via the pole-safe ``oc2`` / ``dmu``
-    operators; vertical advection via the existing upwind helper.
+    operators; vertical advection via the selected continuity-paired helper.
 
     Parameters
     ----------
@@ -555,7 +623,7 @@ def _tracer_advection_gaussian(
     horiz_adv = -flux_q_div_grid + q_grid * div
 
     # Vertical advection.  Hybrid coords use the mass-flux helper from
-    # the dycore; sigma coords use the existing upwind-stable helper.
+    # the dycore; sigma coordinates use the selected paired helper.
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         # ``sigma_dot`` is ignored in this branch; the hybrid path is
         # handled by the caller post-return (it has access to mass_flux
@@ -563,7 +631,10 @@ def _tracer_advection_gaussian(
         # non-conditional on ``sigma_dot``.
         return horiz_adv
 
-    vert_adv = vertical_advection(q_grid, sigma_dot, sigma_coord)
+    vert_adv = vertical_advection_tracer(
+        q_grid, sigma_dot, sigma_coord, p_s, scheme=tracer_vertical_scheme,
+        smoothing_width=tracer_van_leer_width,
+        flux_smoothing_width=tracer_van_leer_flux_width)
     return horiz_adv + vert_adv
 
 
@@ -594,6 +665,8 @@ def spectral_pe_tendencies(
     # raise, not silently run different numerics (a typo here would change
     # the model's conservation properties without an error). Both vertical
     # coordinates carry both schemes.
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
     _vadv_scheme = config.vertical_advection_scheme
     if _vadv_scheme == "upwind":
         _warn_non_conserving_numerics(_vadv_scheme, config.frictional_heating)
@@ -603,7 +676,7 @@ def spectral_pe_tendencies(
         if not config.frictional_heating:
             _warn_non_conserving_numerics(
                 _vadv_scheme, config.frictional_heating)
-        _vadv_sigma = _vertical_advection_sigma_sb
+        _vadv_sigma = vertical_advection_sigma_sb
         from legoesm.grids.vertical import vertical_advection_hybrid_sb
         _vadv_hybrid = vertical_advection_hybrid_sb
     else:
@@ -809,17 +882,25 @@ def spectral_pe_tendencies(
     # flux-form continuity needs it before the surface-pressure tendency;
     # the PGF correction below reuses the same arrays.
 
-    # PGF correction: -∇·(R_d·T'·∇_eta(lnp)) computed as spectral div of grid product
-    # In sigma coords: ∇_eta(ln p) = ∇(ln p_s).
-    # In hybrid coords: ∇_eta(ln p) = (B*p_s/p) * ∇(ln p_s).
-    T_prime_pgf = T - T_ref
-    _pgf_dlnps_dx = dlnps_dx[..., None]
-    _pgf_dlnps_dy = dlnps_dy[..., None]
+    # PGF correction computed as spectral div of a grid product:
+    # sigma: -∇·(R_d·T'·∇ln p_s) (T_ref part is the spectral term below);
+    # hybrid: -∇·(R_d·T·∇ln p_k), SB81 ln p_k, no T_ref split.
     if _hybrid:
-        B_full = sigma_coord.B_full  # (nlev,)
-        _hf = B_full * p_s[..., None] / p_full  # (n_lat, n_lon, nlev)
-        _pgf_dlnps_dx = _pgf_dlnps_dx * _hf
-        _pgf_dlnps_dy = _pgf_dlnps_dy * _hf
+        # The whole R_d·T·∇ln p_k through this grid-product path, with ln p_k
+        # the SB81 full-level log-pressure that compute_geopotential_hybrid
+        # integrates, so -∇Φ - R_d T ∇ln p cancels at isothermal rest over
+        # terrain (lat-lon #1029).  No spectral T_ref split here: that term
+        # carried ∇ln p_s on every level, a residual R_d T_ref (1 - B p_s/p)
+        # ∇ln p_s at rest.
+        _dlnp_dx, _dlnp_dy = spectral_gradient_3d(
+            grid, sh_analysis_3d(grid, sb81_full_level_ln_p(sigma_coord, p_s)))
+        T_prime_pgf = T
+        _pgf_dlnps_dx = _dlnp_dx
+        _pgf_dlnps_dy = _dlnp_dy
+    else:
+        T_prime_pgf = T - T_ref
+        _pgf_dlnps_dx = dlnps_dx[..., None]
+        _pgf_dlnps_dy = dlnps_dy[..., None]
     pgf_Fx_cos = R_d * T_prime_pgf * _pgf_dlnps_dx * cos_lat_3d
     pgf_Fy_cos = R_d * T_prime_pgf * _pgf_dlnps_dy * cos_lat_3d
 
@@ -871,15 +952,24 @@ def spectral_pe_tendencies(
 
     # --- 12. Horizontal tendencies ---
     dvor_hat = -flux_vor_div
+    # PGF curl: the momentum force -(Fx, Fy) enters the vorticity equation
+    # as -curl(Fx, Fy) (solenoidal torque -R_d ∇T×∇ln p), same curl convention
+    # as ``flux_vor_curl`` / ``vert_vor_tend``.
+    _pgf_oc2_raw, _pgf_dmu_raw = sh_analysis_oc2_dmu_3d(
+        grid, jnp.stack([pgf_Fx_cos, pgf_Fy_cos], axis=-1).reshape(
+            n_lat_p, n_lon_p, nlev_p * 2),
+    )
+    dvor_hat = dvor_hat - (
+        im_over_a[:, None] * _pgf_oc2_raw.reshape(-1, nlev_p, 2)[..., 1]
+        + one_over_a * _pgf_dmu_raw.reshape(-1, nlev_p, 2)[..., 0]
+    )
     # Build ``ddiv_hat`` with the KE contribution to ``KPhi_hat``
     # already in place; the geopotential ``Phi`` contribution is added
     # after the batched sh_analysis_3d below (Loop 145).
-    ddiv_hat = (
-        flux_vor_curl
-        - grid.lap[:, None] * KPhi_oc2
-        - R_d * T_ref * grid.lap[:, None] * state.lnps_hat.data[:, None]
-        - pgf_correction_hat
-    )
+    ddiv_hat = flux_vor_curl - grid.lap[:, None] * KPhi_oc2
+    if not _hybrid:
+        ddiv_hat = ddiv_hat - R_d * T_ref * grid.lap[:, None] * state.lnps_hat.data[:, None]
+    ddiv_hat = ddiv_hat - pgf_correction_hat
 
     flux_T_div = (
         im_over_a[:, None] * _oc2_triple[..., 1]
@@ -903,11 +993,10 @@ def spectral_pe_tendencies(
     adiabatic = kappa * T * omega / p_adiab
 
     # Material derivative correction: kappa * T * v . grad_eta(ln p)
-    # In hybrid coords: grad_eta(ln p) = (B*p_s/p) * grad(ln p_s).
-    # Reuses the unscaled v·∇lnps hoisted to step 7 (flux-form continuity).
+    # Sigma reuses the v·∇lnps hoisted to step 7; hybrid uses the SB81 ∇ln p_k.
     v_dot_grad_lnps = v_grad_lnps
     if _hybrid:
-        v_dot_grad_lnps = v_dot_grad_lnps * (sigma_coord.B_full * p_s[..., None] / p_adiab)
+        v_dot_grad_lnps = u * _dlnp_dx + v * _dlnp_dy  # same SB81 ∇ln p as the PGF
     adiabatic = adiabatic + kappa * T * v_dot_grad_lnps
 
     # Combine the three grid-space contributions to dT/dt before the SH
@@ -1017,6 +1106,17 @@ def spectral_pe_tendencies(
         dvor_hat = dvor_hat + base_diff_stack[..., 0]
         ddiv_hat = ddiv_hat + base_diff_stack[..., 1]
         dT_hat = dT_hat + base_diff_stack[..., 2]
+        if config.T_damping_pressure_surfaces:
+            # Pressure-surface correction of the T hyperdiffusion (CAM3
+            # eq. 3.84 + curvature term): the same operator (coefficient,
+            # order, level scale) applied to pi and pi^2.
+            _corr_hd = T_pressure_surface_correction_hat(
+                grid, sigma_coord, T, p_s,
+                lambda c: spectral_hyperdiffusion_3d(
+                    grid, c, hyperdiff_coeff, config.hyperdiff_order))
+            if config.hyperdiff_pscale > 0:
+                _corr_hd = _corr_hd * scale[None, :]
+            dT_hat = dT_hat + _corr_hd
 
         if config.frictional_heating:
             # Return the KE removed by the vor/div hyperdiffusion as LOCAL
@@ -1166,20 +1266,22 @@ def spectral_pe_tendencies(
         tracers_tend = {}
         for name, value in state.tracers.items():
             q_grid = value.data if hasattr(value, "data") else value
-            # Compute advective tendency.  Sigma-coord branch handles
-            # vertical advection internally; hybrid path returns
-            # horizontal-only and we add vertical advection here using
-            # the same ``vertical_advection_hybrid`` helper used for
-            # T, u, v above (lines 604, 656-657).  Without this addition
-            # tracers had NO vertical transport on the hybrid path —
-            # iter-51 audit caught this CRITICAL bug.
+            # Sigma transport is paired inside the horizontal helper; hybrid
+            # transport is added here with the native continuity mass flux.
             dq_dt_grid = _tracer_advection_gaussian(
                 q_grid, u_cos, v_cos, div, sigma_dot,
                 sigma_coord, grid,
+                tracer_vertical_scheme=config.tracer_vertical_scheme,
+                tracer_van_leer_width=config.tracer_van_leer_width,
+                tracer_van_leer_flux_width=config.tracer_van_leer_flux_width,
+                p_s=p_s,
             )
             if is_hybrid:
-                vert_adv_q = vertical_advection_hybrid(
-                    q_grid, mass_flux, p_s, sigma_coord
+                vert_adv_q = vertical_advection_tracer(
+                    q_grid, mass_flux, sigma_coord, p_s,
+                    scheme=config.tracer_vertical_scheme,
+                    smoothing_width=config.tracer_van_leer_width,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width,
                 )
                 dq_dt_grid = dq_dt_grid + vert_adv_q
             # F21 transport mass fixer (see above).
@@ -1281,7 +1383,9 @@ def apply_sponge_filter(state, sponge_factor, sponge_factor_T):
         ``jnp.where(is_zonal, 1.0, sf)`` cost.  Equals 1.0 at m=0
         and ``sponge_factor[None,:]`` elsewhere.
     """
-    sf = sponge_factor[None, :]  # (1, nlev)
+    # (nlev,) Rayleigh factor, or (n_sh, nlev) when the CAM-SE del2 top
+    # sponge (scale-selective) is folded in.
+    sf = sponge_factor if sponge_factor.ndim == 2 else sponge_factor[None, :]
 
     vor_hat_damped = state.vor_hat.data * sf
     div_hat_damped = state.div_hat.data * sf
@@ -1319,6 +1423,26 @@ def advective_cfl_courant(n_max: int, dt_step: float,
                           u_ref: float = ADVECTIVE_CFL_U_REF) -> float:
     """Courant number of the explicit advective step at wind ``u_ref``."""
     return u_ref * float(n_max) * float(dt_step) / constants.R_earth
+
+
+def refuse_semi_implicit_hybrid(config: SpectralPEConfig, sigma_coord) -> None:
+    """Refuse the semi-implicit path on hybrid levels.
+
+    The SI temperature-coupling matrix (``compute_tau_matrix``) uses the sigma
+    omega, while the hybrid explicit tendency uses the hybrid omega; they
+    differ by ~8.7% on CAM6 L32, so the implicit and explicit gravity-wave
+    terms do not cancel.  Refuse until that matrix is made hybrid-consistent.
+    """
+    uses_si = config.semi_implicit or str(config.time_integrator).lower() in (
+        "leapfrog", "leapfrog_si")  # leapfrog always builds the SI matrices
+    if uses_si and isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        raise NotImplementedError(
+            "spectral semi-implicit stepping (semi_implicit=True or a leapfrog "
+            "integrator) on hybrid sigma-pressure levels is "
+            "refused: the semi-implicit temperature-coupling matrix assumes "
+            "sigma levels (~8.7% off the hybrid tendency on CAM6 L32).  Use "
+            "time_integrator='ssp_rk54' (semi_implicit=False) or sigma levels."
+        )
 
 
 def check_advective_cfl(n_max: int, dt: float, config: SpectralPEConfig) -> None:
@@ -1415,6 +1539,114 @@ def apply_spectral_filter_to_state(state, spectral_filter, *,
         T_hat=state.T_hat.replace(data=state.T_hat.data * sf_3d),
         lnps_hat=new_lnps,
     )
+
+
+def T_pressure_surface_correction_hat(grid, sigma_coord, T, p_s, apply_L):
+    """Spectral coefficients ``L_p T - L T`` that take a linear isotropic T
+    damping ``L`` from the eta surfaces to the pressure surface through each
+    point (see ``SpectralPEConfig.T_damping_pressure_surfaces``).
+
+    With ``p_k = A_k p_ref + B_k pi`` and ``delta = p_k(y) - p_k(x)``, a
+    column ``T = T(p)`` gives ``T(y) = T(x) + T_p delta + T_pp delta^2 / 2``
+    on the eta surface, so (``L 1 = 0``)
+
+        L_p T - L T = -T_p B L(pi) - 1/2 T_pp B^2 [L(pi^2) - 2 pi L(pi)],
+
+    with ``T_p``, ``T_pp`` those of the AREA-MEAN profile ``(p_bar_k,
+    T_bar_k)`` (three-level quadratic, ``local_quadratic_dT_dp``), evaluated
+    at the local ``p_k`` along that quadratic.  Over terrain the level means
+    carry a Jensen term (the mean of a quadratic T(p) is T(p_bar_k) +
+    T_pp/2 B_k^2 Var(pi)), so the scheme is exact for a uniform quadratic
+    T(p) only up to that term (measured on DCMIP 2012 2-0-0: see
+    ``SpectralPEConfig.T_damping_pressure_surfaces``).  The first term is CAM3's
+    partial correction (Collins et al. 2004, eqs. 3.79-3.81 / 3.84); the
+    second makes it exact for a horizontally uniform T quadratic in p, up to
+    the Jensen term of the area means (above).  The horizontal-gradient terms
+    of eq. 3.79 are neglected, as in CAM.  The mean profile (CAM uses the
+    local column) keeps the correction from feeding back on the local
+    vertical T structure: with the local column it is unstable under a strong
+    per-step filter (see ``SpectralPEConfig.T_damping_pressure_surfaces``).  ``L(pi)``, ``L(pi^2)`` are applied in spectral
+    space; the products are formed on the Gaussian grid and analysed back
+    (CAM eqs. 3.178 / 3.193); the caller's 2/3 truncation removes the
+    super-cutoff part, as for every other nonlinear term.
+
+    ``T`` (n_lat, n_lon, nlev), ``p_s`` (n_lat, n_lon) grid fields;
+    ``apply_L`` maps spectral coefficients (n_sh, k) to (n_sh, k).
+    Returns (n_sh, nlev).
+    """
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        B = sigma_coord.B_full.astype(T.dtype)
+        p_full = pressure_from_hybrid(sigma_coord, p_s)
+    else:
+        B = sigma_coord.sigma_full.astype(T.dtype)
+        p_full = p_s[..., None] * B
+    w = (grid.grid_area / jnp.sum(grid.grid_area))[..., None]
+    T_bar = jnp.sum(T * w, axis=(0, 1))
+    p_bar = jnp.sum(p_full * w, axis=(0, 1))
+    T_p_bar, T_pp = local_quadratic_dT_dp(T_bar, p_bar)
+    T_p = T_p_bar + T_pp * (p_full - p_bar)
+    # pi enters only through L, and L 1 = 0: work with q = pi - mean(pi) so
+    # L(q^2) - 2 q L(q) = L(pi^2) - 2 pi L(pi) loses no digits (fp32).
+    q = p_s - jnp.mean(p_s)
+    L_q = sh_synthesis_3d(grid, apply_L(
+        sh_analysis_3d(grid, jnp.stack([q, q * q], axis=-1))))
+    L1, L2 = L_q[..., 0:1], L_q[..., 1:2]
+    corr = -T_p * B * L1 - 0.5 * T_pp * B * B * (L2 - 2.0 * q[..., None] * L1)
+    return sh_analysis_3d(grid, corr)
+
+
+def correct_T_damping_pressure_surfaces(grid, sigma_coord, pre, post, factor,
+                                        dealias_mask=None):
+    """``post`` plus the pressure-surface correction of a post-step
+    multiplicative T damping ``factor(n)`` (``L = factor - 1``; see
+    ``SpectralPEConfig.T_damping_pressure_surfaces``), evaluated on the
+    pre-damping state ``pre`` and, when ``dealias_mask`` is given, truncated
+    to that band.  Shared by ``SpectralPrimitiveEquationModel`` and the
+    functional training rollouts (``neural_gcm_spectral``); callers apply it
+    only when the option is on."""
+    T = sh_synthesis_3d(grid, pre.T_hat.data)
+    p_s = jnp.exp(sh_synthesis(grid, pre.lnps_hat.data))
+    corr = T_pressure_surface_correction_hat(
+        grid, sigma_coord, T, p_s,
+        lambda c: (factor[:, None] - 1.0) * c)
+    if dealias_mask is not None:
+        corr = corr * dealias_mask[:, None]
+    return post._replace(
+        T_hat=post.T_hat.replace(data=post.T_hat.data + corr))
+
+
+def check_T_damping_pressure_surfaces(pe_config, sigma_coord):
+    """Refuse an inert or ill-posed ``T_damping_pressure_surfaces`` for the
+    functional rollouts (same refusals as the dycore factory / the model
+    constructor: non-bool; no T hyperdiffusion to correct; fewer than 3
+    levels).  Also refused with ``implicit_hyperdiff``: the functional
+    rollouts apply no implicit hyperdiffusion to the state (only the model
+    class does), so there would be no hyperdiffusion to correct."""
+    flag = pe_config.T_damping_pressure_surfaces
+    if not isinstance(flag, bool):
+        raise ValueError(
+            f"T_damping_pressure_surfaces must be a bool, got {flag!r}")
+    if not flag:
+        return
+    if pe_config.implicit_hyperdiff:
+        raise ValueError(
+            "spectral_t_damping_pressure_surfaces with implicit_hyperdiff: the "
+            "tendency then carries no explicit T hyperdiffusion and the "
+            "functional training rollouts run no implicit one on the state, so "
+            "there is no hyperdiffusion to correct.")
+    # the coefficient spectral_pe_tendencies actually uses
+    _hd = pe_config.hyperdiff_coeff
+    if pe_config.semi_implicit and pe_config.si_hyperdiff_boost != 1.0:
+        _hd = _hd * pe_config.si_hyperdiff_boost
+    if not (pe_config.hyperdiff_coeff > 0 and _hd > 0):
+        raise ValueError(
+            "spectral_t_damping_pressure_surfaces: this run has no T "
+            "hyperdiffusion to correct (hyperdiff_coeff <= 0, or zeroed by "
+            "si_hyperdiff_boost); it would be inert.")
+    if sigma_coord.n_levels < 3:
+        raise ValueError(
+            "T_damping_pressure_surfaces needs nlev >= 3 (three-level "
+            f"vertical quadratic), got nlev={sigma_coord.n_levels}")
 
 
 def apply_filter_to_tracers(tracers, multiplicative_filter, grid):
@@ -1638,9 +1870,9 @@ class SpectralPrimitiveEquationModel:
         if cfg.dealiasing_fraction == 0.0:
             import warnings
             warnings.warn(
-                "dealiasing_fraction=0.0: spectral aliasing from cubic "
-                "nonlinearities is not suppressed. Set dealiasing_fraction=0.667 "
-                "for production runs.",
+                "dealiasing_fraction=0.0 disables the spectral truncation "
+                "mask entirely; use 1.0 (keep n <= N, the default) or 0.667 "
+                "(Orszag 2/3 cut).",
                 stacklevel=2,
             )
 
@@ -1720,7 +1952,12 @@ class SpectralPrimitiveEquationModel:
         # modes CONSTANT — it cannot remove upper-third power already in
         # the state (mountainous ICs, restarts, user states).  Truncating
         # the state post-step enforces the band-limit the 2/3 rule
-        # assumes; exact no-op for band-limited states.
+        # assumes; exact no-op for band-limited states, and an all-ones
+        # (bitwise identity) mask at the default dealiasing_fraction=1.0.
+        if self.config.T_damping_pressure_surfaces and sigma_coord.n_levels < 3:
+            raise ValueError(
+                "T_damping_pressure_surfaces needs nlev >= 3 (three-level "
+                f"vertical quadratic), got nlev={sigma_coord.n_levels}")
         self._dealias_state = None
         if self.config.dealiasing_fraction > 0.0:
             self._dealias_state = dealiasing_mask(
@@ -1731,6 +1968,7 @@ class SpectralPrimitiveEquationModel:
             raise ValueError(
                 f"si_substeps must be >= 1, got {self.config.si_substeps!r}",
             )
+        refuse_semi_implicit_hybrid(self.config, self.sigma_coord)
 
     def _ensure_si_data(self, dt: float):
         """Lazily precompute semi-implicit matrices and refresh when dt changes."""
@@ -1756,25 +1994,51 @@ class SpectralPrimitiveEquationModel:
         ``jnp.where(is_zonal, 1.0, sf)`` op in
         ``apply_sponge_filter``.
         """
-        if self.config.sponge_tau <= 0:
+        nu_top = self.config.sponge_del2_nu_top_m2s
+        if self.config.sponge_tau <= 0 and nu_top <= 0:
             return
         if self._sponge_factor is not None and self._sponge_dt == dt:
             return
 
-        _hybrid = isinstance(self.sigma_coord, HybridSigmaPressureCoordinate)
-        if _hybrid:
-            sigma_full = self.sigma_coord.A_full + self.sigma_coord.B_full
+        nlev = self.sigma_coord.n_levels
+        if self.config.sponge_tau > 0:
+            _hybrid = isinstance(self.sigma_coord, HybridSigmaPressureCoordinate)
+            if _hybrid:
+                sigma_full = self.sigma_coord.A_full + self.sigma_coord.B_full
+            else:
+                sigma_full = self.sigma_coord.sigma_full
+            self._sponge_factor = compute_sponge_factor(
+                sigma_full, self.config.sponge_sigma, self.config.sponge_tau, dt,
+            )
+            # Per-(n_sh, nlev) factor for T: 1.0 at m=0, sf elsewhere.
+            _is_zonal = (self.grid.ms == 0)[:, None]  # (n_sh, 1) bool
+            self._sponge_factor_T = jnp.where(
+                _is_zonal, 1.0, self._sponge_factor[None, :],
+            )  # (n_sh, nlev)
         else:
-            sigma_full = self.sigma_coord.sigma_full
-
-        self._sponge_factor = compute_sponge_factor(
-            sigma_full, self.config.sponge_sigma, self.config.sponge_tau, dt,
-        )
-        # Per-(n_sh, nlev) factor for T: 1.0 at m=0, sf elsewhere.
-        _is_zonal = (self.grid.ms == 0)[:, None]  # (n_sh, 1) bool
-        self._sponge_factor_T = jnp.where(
-            _is_zonal, 1.0, self._sponge_factor[None, :],
-        )  # (n_sh, nlev)
+            self._sponge_factor = jnp.ones(nlev)
+            self._sponge_factor_T = jnp.ones((self.grid.ls.shape[0], nlev))
+        if nu_top > 0:
+            if self.config.time_integrator in ("leapfrog", "leapfrog_si"):
+                # the factor is built for one dt; a leapfrog update spans 2 dt
+                raise ValueError(
+                    "sponge_del2_nu_top_m2s is not supported with leapfrog "
+                    f"integrators (got {self.config.time_integrator!r})")
+            if nlev < len(_CAM_SE_NU_SCALE_TOP):
+                raise ValueError(
+                    f"sponge_del2_nu_top_m2s needs >= {len(_CAM_SE_NU_SCALE_TOP)} "
+                    f"levels, got {nlev}")
+            scale = jnp.zeros(nlev).at[:len(_CAM_SE_NU_SCALE_TOP)].set(
+                jnp.asarray(_CAM_SE_NU_SCALE_TOP))
+            nn1 = self.grid.ls * (self.grid.ls + 1)
+            a2 = self.grid.radius ** 2
+            rate = nu_top * scale[None, :] * dt
+            # winds: vector Laplacian, eigenvalue n(n+1)-2 (n=0 vor/div are 0)
+            eig_v = jnp.maximum(nn1 - 2, 0) / a2
+            self._sponge_factor = (self._sponge_factor[None, :]
+                                   * jnp.exp(-rate * eig_v[:, None]))
+            self._sponge_factor_T = (self._sponge_factor_T
+                                     * jnp.exp(-rate * (nn1 / a2)[:, None]))
         self._sponge_dt = dt
 
     def _ensure_hyperdiff_filter(self, dt: float):
@@ -1811,12 +2075,34 @@ class SpectralPrimitiveEquationModel:
             return state
         hf_3d = self._hyperdiff_filter[:, None]  # (n_sh, 1) for 3D fields
         hf_div_3d = self._hyperdiff_filter_div[:, None]
-        return state._replace(
+        out = state._replace(
             vor_hat=state.vor_hat.replace(data=state.vor_hat.data * hf_3d),
             div_hat=state.div_hat.replace(data=state.div_hat.data * hf_div_3d),
             T_hat=state.T_hat.replace(data=state.T_hat.data * hf_3d),
             # lnps and phis are NOT diffused (mass conservation)
         )
+        return self._correct_T_damping(state, out, self._hyperdiff_filter)
+
+    def _correct_T_damping(self, pre, post, factor):
+        """Add the pressure-surface correction of a post-step multiplicative
+        T damping ``factor(n)`` (``L = factor - 1``, see
+        ``SpectralPEConfig.T_damping_pressure_surfaces``), evaluated on the
+        pre-damping state and truncated to the kept band (the implicit
+        hyperdiffusion runs after the state truncation; the products would
+        otherwise repopulate the discarded modes).  Identity when the option
+        is off."""
+        if not self.config.T_damping_pressure_surfaces:
+            return post
+        return correct_T_damping_pressure_surfaces(
+            self.grid, self.sigma_coord, pre, post, factor,
+            self._dealias_state)
+
+    def _apply_spectral_filter(self, state):
+        """Post-step spectral filter on vor/div/T, with the optional
+        pressure-surface term for T."""
+        return self._correct_T_damping(
+            state, apply_spectral_filter_to_state(state, self._spectral_filter),
+            self._spectral_filter)
 
     def _ensure_tracer_filter(self, dt: float):
         """Lazily precompute the combined post-step filter applied to
@@ -1963,10 +2249,31 @@ class SpectralPrimitiveEquationModel:
         inputs lets XLA capture them as runtime tensors without
         recompilation.
         """
+        result, sfc_rate = self._advance_dynamics(
+            state, dt, tendency_fn, si_data, sfc=sfc)
+        result = self._post_step(result, target_mass)
+        if sfc:
+            return result, sfc_rate
+        return result
+
+    def _advance_dynamics(self, state, dt, tendency_fn, si_data=None,
+                          sfc=False):
+        """The integrator alone (explicit RK or semi-implicit RK3 substeps):
+        the first half of :meth:`_do_step`."""
         if si_data is None:
             si_data = self._si_data
-        if sponge_factor is None:
-            sponge_factor = self._sponge_factor
+
+        # ``phis_hat`` is static (#2704): the SSP-RK stage combinations (and
+        # the semi-implicit RK3's) move a zero-tendency leaf by ULPs, so every
+        # stage sees, and the step returns, the input terrain bytes.
+        phis_in = state.phis_hat
+        _tend_fn = tendency_fn
+        if sfc:
+            def tendency_fn(pair):
+                return _tend_fn((pair[0]._replace(phis_hat=phis_in), pair[1]))
+        else:
+            def tendency_fn(s):
+                return _tend_fn(s._replace(phis_hat=phis_in))
 
         # ``sfc`` (#2277): ``tendency_fn`` is the pair closure of
         # ``_make_sfc_tendency_fn``; returns ``(state, surface precip rate)``.
@@ -2006,14 +2313,25 @@ class SpectralPrimitiveEquationModel:
             result = dispatch_integrator(
                 state, tendency_fn, dt, self.config.time_integrator,
             )
+        return result._replace(phis_hat=phis_in), sfc_rate
 
+    def _post_step(self, result, target_mass=None):
+        """Sponge, spectral filter, 2/3 state truncation, implicit
+        hyperdiffusion, tracer filter + positivity, anchored mass fixer: the
+        second half of :meth:`_do_step`, in that order."""
+        return self._post_step_tracers_and_mass(
+            self._post_step_dynamics(result), target_mass)
+
+    def _post_step_dynamics(self, result):
+        """Sponge, spectral filter, 2/3 state truncation, implicit
+        hyperdiffusion: the dissipative operators on the spectral state."""
         # Apply implicit sponge filter (unconditionally stable)
         if self._sponge_factor is not None:
             result = apply_sponge_filter(result, self._sponge_factor, self._sponge_factor_T)
 
         # Apply spectral filter (damps highest wavenumbers)
         if self._spectral_filter is not None:
-            result = apply_spectral_filter_to_state(result, self._spectral_filter)
+            result = self._apply_spectral_filter(result)
 
         # 2/3-rule STATE truncation (masked tendencies alone freeze, not
         # remove, pre-existing upper-third modes — see __init__ note).
@@ -2033,6 +2351,10 @@ class SpectralPrimitiveEquationModel:
         # Apply combined spectral-filter + implicit-hyperdiff to tracers
         # via one SH round-trip per tracer (no-op when neither knob is
         # active or ``state.tracers is None``).
+        return result
+
+    def _post_step_tracers_and_mass(self, result, target_mass=None):
+        """Tracer filter + positivity, then the anchored mass fixer."""
         result = self._apply_tracer_filter(result)
 
         # Iter-3: anchored-mass fixer.  ``target_mass`` is threaded in as
@@ -2046,13 +2368,11 @@ class SpectralPrimitiveEquationModel:
                 and self.config.anchor_mass_to_initial
                 and target_mass is not None):
             result = self._apply_mass_fixer(result, target_mass)
-
-        if sfc:
-            return result, sfc_rate
         return result
 
     def _apply_state_truncation(self, state):
-        """Truncate the prognostic state to the de-aliased 2/3 band.
+        """Truncate the prognostic state to the kept band
+        ``n <= floor(dealiasing_fraction * n_max)`` (identity at 1.0).
 
         Multiplies vor/div/T (3D) and lnps (2D) by the 0/1 dealiasing
         mask — the SAME fields whose tendencies are masked in
@@ -2225,6 +2545,90 @@ class SpectralPrimitiveEquationModel:
             return r[0], r[-1]
         return (r[0] if type(r) is tuple else r), None
 
+    def prepare_column_split(self, state, dt) -> None:
+        """Eager set-up of :meth:`column_split_impl` (the spectral column
+        lane, composable physics P4): the D5 refusal, the first-step mass
+        anchor and the dt-dependent filters, which the traced body reads off
+        ``self`` -- so a caller jitting the body keys its cache on ``dt``."""
+        integrator = self.config.time_integrator.lower()
+        if integrator in ("leapfrog", "leapfrog_si") or self.config.semi_implicit:
+            raise ValueError(
+                "Spectral PE column split: refused on time_integrator="
+                f"{self.config.time_integrator!r} / semi_implicit="
+                f"{self.config.semi_implicit}; the spectral column lane runs "
+                "the explicit self-starting ssp_rk54 only (D5)")
+        if self._use_cpu_for_spectral:
+            raise NotImplementedError(
+                "Spectral PE column split is not wired for the Metal "
+                "CPU-offload placement")
+        self._maybe_snapshot_target_mass(state)
+        self._ensure_si_data(dt)
+        self._ensure_sponge_factor(dt)
+        self._ensure_hyperdiff_filter(dt)
+        self._ensure_tracer_filter(dt)
+
+    def column_split_impl(self, state, dt, physics_fn, forcing_data,
+                          phys_state, target_mass=None):
+        """The column lane's operator-split step, un-jitted (the column
+        adapter owns the jit, after :meth:`prepare_column_split`): a
+        dynamics-only step, the sponge / filter / truncation /
+        hyperdiffusion chain, the energy fixer, ONE evaluation of
+        ``physics_fn(grid HydrostaticState, grid, sigma_coord, phys_state,
+        forcing) -> (HydrostaticTendencies, phys_state_out)`` (``None``:
+        dynamics only) on the post-dynamics grid view, the tendencies applied as grid increments
+        (:func:`apply_grid_physics_increments`), then the tracer filter /
+        positivity and the anchored dry-mass fixer -- the lat-lon C-grid
+        step's order.  Returns ``(state, phys_state_out, tend, diag)``."""
+        res, _ = self._advance_dynamics(state, dt, self._make_tendency_fn(None))
+        # the dissipative chain (sponge / filter / truncation / hyperdiffusion)
+        # is DYNAMICS: inside the energy fixer's window and before the
+        # physics, as the lat-lon C-grid step's diffusion is
+        res = self._post_step_dynamics(res)
+        if self.config.energy_fixer:
+            res = self._apply_energy_fixer(state, res)
+        if physics_fn is None:
+            # dynamics only: no physics call, no increments (the configured
+            # energy fixer above still runs)
+            tend, pout = None, phys_state
+            zero = jnp.zeros((), dtype=jnp.float64)
+            diag = {"dry_mass_trunc_rel_max": zero,
+                    "dry_mass_trunc_rel_mean": zero}
+        else:
+            hs = grid_view_state(res, self.grid, self.sigma_coord)
+            pr = physics_fn(hs, self.grid, self.sigma_coord, phys_state,
+                            forcing_data)
+            tend, pout = (pr[0], pr[1]) if type(pr) is tuple else (pr, phys_state)
+            res, diag = apply_grid_physics_increments(
+                res, tend, dt, self.grid, self.sigma_coord,
+                dealias_mask=self._dealias_state)
+        # the lat-lon lane's safety rails after its physics increment:
+        # tracer filter + positivity, then the anchored dry-mass fixer
+        res = self._post_step_tracers_and_mass(res, target_mass)
+        T_g = sh_synthesis_3d(self.grid, res.T_hat.data)
+        diag = dict(diag, min_T=jnp.min(T_g),
+                    T_floor_hits=jnp.sum(T_g < self.config.T_min))
+        return res, pout, tend, diag
+
+    def _apply_energy_fixer(self, pre, post):
+        """CAM ``check_energy_fix`` on the spectral state (F15): the global
+        total energy (:func:`~legoesm.core.conservation.dycore_column_energy`
+        on the synthesised grid view, KE from the geographic winds) the
+        dynamics window *pre* -> *post* lost comes back as ONE uniform
+        heating [K], added to the ``n = 0`` mode of ``T_hat`` (a constant in
+        physical space is ``dT * sqrt(4 pi)`` on that coefficient, the lnps
+        anchor's normalisation: ``P_0^0 = 1/sqrt(4 pi)``).  The integrals are
+        :func:`~legoesm.core.conservation.gridded_energy_fixer_dT` over the
+        quadrature areas; single process (D6)."""
+        def _fields(st):
+            f = spectral_pe_to_grid(st, self.grid, self.sigma_coord)
+            return f["T"], f["u"], f["v"], f["p_s"], f["phis"]
+        dT = gridded_energy_fixer_dT(_fields(pre), _fields(post), self.grid,
+                                     self.sigma_coord, area=self.grid.grid_area)
+        sqrt_4pi = jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=dT.dtype))
+        T_hat = post.T_hat.data.at[0].add(
+            (dT * sqrt_4pi).astype(post.T_hat.data.dtype))
+        return post._replace(T_hat=post.T_hat.replace(data=T_hat))
+
     def _leapfrog_step(self, state, dt, physics_fn=None, forcing_data=None,
                        phys_state=None):
         """Leapfrog + SI step with Robert-Asselin filter + implicit diffusion.
@@ -2268,6 +2672,12 @@ class SpectralPrimitiveEquationModel:
             # centered n level excites leapfrog's computational mode (clubb_lite /
             # bechtold NaN'd otherwise).  The Euler STARTUP applies the current
             # (n) tendency — a forward step with no computational mode.
+            # Process-coupled lane: the dynamics-only tendency at step start
+            # (grid space) is what physics' dynamics-tendency consumers read.
+            if (state.tracers is not None and "q_v" in state.tracers):
+                _dT, _dq = self._dyn_tendency_grid_jit(state)
+                phys_state = phys_state._replace(
+                    dyn_tendency_T=_dT, dyn_tendency_qv=_dq)
             _emits = _emits_sfc_precip(physics_fn)
             _r = physics_fn(
                 state, self.grid, self.sigma_coord,
@@ -2306,7 +2716,7 @@ class SpectralPrimitiveEquationModel:
             if self._sponge_factor is not None:
                 result = apply_sponge_filter(result, self._sponge_factor, self._sponge_factor_T)
             if self._spectral_filter is not None:
-                result = apply_spectral_filter_to_state(result, self._spectral_filter)
+                result = self._apply_spectral_filter(result)
             # 2/3-rule state truncation (see _apply_state_truncation)
             result = self._apply_state_truncation(result)
             # Implicit hyperdiffusion (unconditionally stable)
@@ -2348,9 +2758,7 @@ class SpectralPrimitiveEquationModel:
                     state_np1, self._sponge_factor, self._sponge_factor_T,
                 )
             if self._spectral_filter is not None:
-                state_np1 = apply_spectral_filter_to_state(
-                    state_np1, self._spectral_filter,
-                )
+                state_np1 = self._apply_spectral_filter(state_np1)
             # 2/3-rule state truncation (see _apply_state_truncation)
             state_np1 = self._apply_state_truncation(state_np1)
             # Implicit hyperdiffusion (unconditionally stable with leapfrog)
@@ -2567,6 +2975,16 @@ class SpectralPrimitiveEquationModel:
                 s, self.grid, self.sigma_coord, self.config, phys_tend,
             )
         return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _dyn_tendency_grid_jit(self, state):
+        """Dynamics-only ``(dT/dt, dq_v/dt)`` at ``state``, grid space
+        ``(n_lat, n_lon, nlev)`` (the layout the physics adapter sees)."""
+        tend = spectral_pe_tendencies(
+            state, self.grid, self.sigma_coord, self.config, None)
+        _q = tend.tracers["q_v"]   # Field or raw array, as the state carries
+        return (sh_synthesis_3d(self.grid, tend.T_hat.data),
+                getattr(_q, "data", _q))
 
     @partial(jax.jit, static_argnums=(0, 3))
     def _leapfrog_si_phys_jit(self, state_n, state_nm1, dt, phys_tend):
@@ -2920,3 +3338,131 @@ def spectral_pe_to_grid(
         'lnps': lnps, 'p_s': jnp.exp(lnps),
         'phis': phis,
     }
+
+
+# =============================================================================
+# Composable physics P4: the grid view and the grid increments of the column
+# lane's operator split (the lat-lon C-grid step's pattern on the Gaussian grid)
+# =============================================================================
+
+def grid_view_state(state: SpectralHydrostaticState, grid: GaussianGrid,
+                    sigma_coord):
+    """The grid-shaped :class:`~legoesm.core.state.HydrostaticState` a column
+    physics reads: ``u, v, T, p_s, phis`` synthesised ``(n_lat, n_lon[, nlev])``
+    (:func:`spectral_pe_to_grid`), the grid-space tracers attached as they
+    are (``p_s`` TOTAL, tracers mass fractions of total air: the column
+    mesh exchange convention)."""
+    from legoesm.core.state import HydrostaticState
+    f = spectral_pe_to_grid(state, grid, sigma_coord)
+
+    def fld(a, nm, un):
+        return Field(data=a, name=nm, units=un)
+    tracers = None
+    if state.tracers:
+        tracers = {nm: (t if hasattr(t, "data") else Field(data=t, name=nm))
+                   for nm, t in state.tracers.items()}
+    return HydrostaticState(
+        u=fld(f["u"], "u", "m/s"), v=fld(f["v"], "v", "m/s"),
+        T=fld(f["T"], "T", "K"), p_s=fld(f["p_s"], "p_s", "Pa"),
+        phis=fld(f["phis"], "phis", "m^2/s^2"), tracers=tracers)
+
+
+@jax.custom_jvp
+def _select_keep_tangent(mask, a, b):
+    """``where(mask, a, b)`` whose tangent is ``a``'s everywhere: the mask
+    only pins bitwise-exact values where ``a`` equals ``b`` mathematically
+    (an exactly-zero water tendency); the derivative stays ``a``'s."""
+    return jnp.where(mask, a, b)
+
+
+@_select_keep_tangent.defjvp
+def _select_keep_tangent_jvp(primals, tangents):
+    mask, a, b = primals
+    _, a_dot, _ = tangents
+    return _select_keep_tangent(mask, a, b), a_dot
+
+
+def apply_grid_physics_increments(state: SpectralHydrostaticState, tend, dt,
+                                  grid: GaussianGrid, sigma_coord, *,
+                                  dealias_mask=None):
+    """Apply a grid-space physics tendency (``HydrostaticTendencies`` on
+    ``(n_lat, n_lon[, nlev])``) to the spectral state as Euler increments
+    (design row P4 i):
+
+    * ``T_hat += M SH(dt dT/dt)``;
+    * ``vor_hat, div_hat += M vordiv_from_uv_3d(dt du/dt, dt dv/dt)`` (the
+      Bourke operators of :func:`~legoesm.grids.gaussian.vordiv_from_uv_3d`,
+      which the dycore's own IC path and the legacy spectral physics use);
+    * tracers and ``p_s`` through :func:`apply_physics_water_mass` in grid
+      space (every tracer's column mass and the column dry mass exact), then
+      ``lnps_hat += M SH(ln p_s_new - ln p_s_old)`` with ``M`` the dycore's
+      de-aliasing mask (*dealias_mask*; the state truncation that follows
+      is then the identity on the increment), and the tracers re-weighted
+      onto the layer masses of the APPLIED surface pressure ``p_s_eff =
+      exp(SH^-1 lnps_hat)`` (:func:`shift_ps_keep_tracer_mass`) so every
+      tracer's column mass is the one the physics left, in every column
+      the applied increment reaches (codex 2026-10-14 / 2026-10-27: without
+      the re-weight the truncation moved water and passenger tracers).  The truncation's
+      residual lands in the per-column DRY mass, which the global anchor
+      restores as it does the dynamics' own drift.
+
+    ``dp_s_dt`` / ``dphis_dt`` are not read: ``p_s`` follows the water
+    (``dp_s_dt = 0``, the column mesh contract) and ``phis`` is static.
+
+    Returns ``(state, diag)``; ``diag['dry_mass_trunc_rel_max' / '_mean']``
+    is that per-column dry-mass residual, ``|p_s_eff - p_s_new| / p_s_new``,
+    max and area-mean, budgeted by the lane's gate.
+    """
+    dt = jnp.asarray(dt, dtype=jnp.float64)
+    dT_hat = sh_analysis_3d(grid, dt * tend.dT_dt.data)
+    dvor, ddiv = vordiv_from_uv_3d(grid, dt * tend.du_dt.data, dt * tend.dv_dt.data)
+    if dealias_mask is not None:
+        # the increments stay in the de-aliased band the state lives in, so
+        # the next step's dynamics never acts on coefficients the native
+        # lane would have truncated (GLM 2026-10-14); the n = 0 mode, hence
+        # every global integral, is retained
+        m3 = dealias_mask[:, None]
+        dT_hat, dvor, ddiv = dT_hat * m3, dvor * m3, ddiv * m3
+    T_hat = state.T_hat.data + dT_hat
+    vor_hat = state.vor_hat.data + dvor
+    div_hat = state.div_hat.data + ddiv
+    lnps_hat = state.lnps_hat.data
+    tracers = state.tracers
+    zero = jnp.zeros((), dtype=jnp.float64)
+    diag = {"dry_mass_trunc_rel_max": zero, "dry_mass_trunc_rel_mean": zero}
+    if tracers and tend.tracer_tendencies:
+        p_s_old = jnp.exp(sh_synthesis(grid, lnps_hat))
+        tracers, p_s_new = apply_physics_water_mass(
+            tracers, tend.tracer_tendencies, p_s_old, sigma_coord, dt)
+        # columns whose water the physics moved: inside one jit, XLA may
+        # evaluate p_s_old in two fusions with different rounding, so a
+        # zero water tendency is masked out explicitly (bitwise identity)
+        # rather than relied on as log(p_s / p_s) == 0 (measured 4e-17);
+        # the derivative is the unmasked one (codex 2026-10-27 r2)
+        moved = p_s_new != p_s_old
+        lr = jnp.log(p_s_new / p_s_old)
+        inc = sh_analysis(grid, _select_keep_tangent(moved, lr, jnp.zeros_like(lr)))
+        if dealias_mask is not None:
+            inc = inc * dealias_mask
+        lnps_hat = lnps_hat + inc
+        p_s_eff = jnp.exp(sh_synthesis(grid, lnps_hat))
+        # the truncated increment moves p_s beyond the columns whose water
+        # moved: every column with a non-zero applied ln p_s change is
+        # re-weighted (an exactly-zero increment leaves the rest bitwise)
+        reweight = moved | (sh_synthesis(grid, inc) != 0.0)
+        rel = jnp.abs(p_s_eff - p_s_new) / p_s_new
+        w = grid.grid_area.astype(jnp.float64)
+        diag = {"dry_mass_trunc_rel_max": jnp.max(rel),
+                "dry_mass_trunc_rel_mean": jnp.sum(rel * w) / jnp.sum(w)}
+        _, shifted = shift_ps_keep_tracer_mass(
+            p_s_new, tracers, sigma_coord, p_s_eff - p_s_new)
+        tracers = {nm: tr.replace(data=_select_keep_tangent(
+                       reweight[..., None], shifted[nm].data, tr.data))
+                   for nm, tr in tracers.items()}
+    out = state._replace(
+        vor_hat=state.vor_hat.replace(data=vor_hat),
+        div_hat=state.div_hat.replace(data=div_hat),
+        T_hat=state.T_hat.replace(data=T_hat),
+        lnps_hat=state.lnps_hat.replace(data=lnps_hat),
+        tracers=tracers)
+    return out, diag

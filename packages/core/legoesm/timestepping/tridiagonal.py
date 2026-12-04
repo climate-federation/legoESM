@@ -25,6 +25,8 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.source_rounding import nemo_source_round
+
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 
 
@@ -83,6 +85,9 @@ def thomas_solve(
         (bottom-up elimination with reciprocal pivots, top-down back
         substitution), keeping the ``_TINY`` pivot clamp.  Caller: the E3SM
         gravity-wave eddy diffusion (``e3sm_cam.gw_diff_tend``).
+      * ``"lapack_dgtsv"`` transcribes reference LAPACK ``dgtsv``: Gaussian
+        elimination with partial pivoting between adjacent rows, no pivot
+        clamp.  Caller: CLUBB (``tridiag_solve_method = lapack``).
 
     Limitations (by design, not bugs):
       * The adjoint is the VJP of the IDEAL solve ``A⁻¹d``.  Where the forward
@@ -136,20 +141,28 @@ def _thomas_solve_impl(
     c = jnp.asarray(c, work_dtype)
     d = jnp.asarray(d, work_dtype)
 
-    if operation_order == "nemo_unnormalised":
+    if operation_order in ("nemo_unnormalised", "nemo_unnormalised_unrounded"):
         diagonal = b
         rhs = d
+        # Materialize every intermediate of NEMO's statements so XLA cannot
+        # contract or reassociate them: `b - (a * c) / prev` forward
+        # (`icethd_zdf_bl99.f90:537-538`), `(r - c * x) / diag` backward (`:548-567`).
+        round_prod = (
+            nemo_source_round
+            if operation_order == "nemo_unnormalised"
+            else (lambda x: x)
+        )
 
         def unnormalised_forward(k, carry):
             diagonal_k, rhs_k = carry
             previous = diagonal_k[..., k - 1]
             diagonal_k = diagonal_k.at[..., k].set(
                 diagonal_k[..., k]
-                - (a[..., k] * c[..., k - 1]) / previous
+                - round_prod(round_prod(a[..., k] * c[..., k - 1]) / previous)
             )
             rhs_k = rhs_k.at[..., k].set(
                 rhs_k[..., k]
-                - (a[..., k] * rhs_k[..., k - 1]) / previous
+                - round_prod(round_prod(a[..., k] * rhs_k[..., k - 1]) / previous)
             )
             return diagonal_k, rhs_k
 
@@ -160,11 +173,10 @@ def _thomas_solve_impl(
         solution = solution.at[..., -1].set(
             rhs[..., -1] / diagonal[..., -1]
         )
-
         def unnormalised_backward(reverse_k, current):
             k = n - 2 - reverse_k
             return current.at[..., k].set(
-                (rhs[..., k] - c[..., k] * current[..., k + 1])
+                round_prod(rhs[..., k] - round_prod(c[..., k] * current[..., k + 1]))
                 / diagonal[..., k]
             )
 
@@ -205,6 +217,51 @@ def _thomas_solve_impl(
             return x_k, x_k
 
         _, x = jax.lax.scan(lu_down, zero, (ze, zf))
+        x = jnp.moveaxis(x, 0, -1)
+        return jax.lax.convert_element_type(x, out_dtype)
+
+    if operation_order == "lapack_dgtsv":
+        # Reference LAPACK dgtsv (v3.x, NRHS=1): elimination with partial
+        # pivoting between rows i and i+1 (DL = a[1:], D = b, DU = c[:-1]),
+        # second super-diagonal fill in DL, then the back solve dividing by D.
+        # No pivot clamp: dgtsv returns INFO>0 on a zero pivot instead.
+        a_, b_, c_, d_ = (jnp.moveaxis(v, -1, 0)
+                          for v in jnp.broadcast_arrays(a, b, c, d))
+        if n == 1:
+            return jax.lax.convert_element_type(
+                jnp.moveaxis(d_[:1] / b_[:1], 0, -1), out_dtype)
+
+        def eliminate(carry, row):
+            di, dui, bi = carry
+            dli, d1, du1, b1 = row
+            keep = jnp.abs(di) >= jnp.abs(dli)
+            f_keep = dli / jnp.where(keep, di, 1.0)
+            f_swap = di / jnp.where(keep, 1.0, dli)
+            d_next = jnp.where(keep, d1 - f_keep * dui, dui - f_swap * d1)
+            du_next = jnp.where(keep, du1, -f_swap * du1)
+            b_next = jnp.where(keep, b1 - f_keep * bi, bi - f_swap * b1)
+            out = (jnp.where(keep, di, dli), jnp.where(keep, dui, d1),
+                   jnp.where(keep, 0.0, du1), jnp.where(keep, bi, b1))
+            return (d_next, du_next, b_next), out
+
+        du_up = jnp.concatenate([c_[1:n - 1], jnp.zeros_like(c_[:1])], axis=0)
+        (d_last, _, b_last), (dd, du, dl, bb) = jax.lax.scan(
+            eliminate, (b_[0], c_[0], d_[0]), (a_[1:], b_[1:], du_up, d_[1:]))
+        x_last = b_last / d_last
+        x_nm2 = (bb[-1] - du[-1] * x_last) / dd[-1]
+
+        def back(carry, row):
+            x1, x2 = carry
+            di, dui, dli, bi = row
+            xi = (bi - dui * x1 - dli * x2) / di
+            return (xi, x1), xi
+
+        if n == 2:
+            x = jnp.stack([x_nm2, x_last])
+        else:
+            _, xs = jax.lax.scan(back, (x_nm2, x_last),
+                                 (dd[:-1], du[:-1], dl[:-1], bb[:-1]), reverse=True)
+            x = jnp.concatenate([xs, x_nm2[None], x_last[None]], axis=0)
         x = jnp.moveaxis(x, 0, -1)
         return jax.lax.convert_element_type(x, out_dtype)
 
@@ -473,15 +530,10 @@ def pcr_solve_batched(
 
     AD memory cost
     --------------
-    Each PCR level materializes ~12 intermediate arrays (a, b, c, d
-    plus a_up, b_up, c_up, d_up, alpha, beta, new a/b/c/d). For
-    n_sys=29 → 5 levels → ~60 intermediates per substep call.
-    Reverse-mode AD captures all forward ops, so peak AD memory
-    grows with substep count × levels × state size. Compared to
-    cuSPARSE (which has a single custom_call with internal-only
-    state), PCR's AD footprint is larger by roughly 5-10× per
-    substep. Training with ``jax.grad`` on large grids may require
-    activation checkpointing.
+    Uses an analytic ``custom_vjp`` solving ``Aᵀ λ = x̄`` via the undecorated
+    PCR implementation, so reverse-mode AD saves only ``(a, b, c, x)`` (4
+    arrays per substep instead of ~60 per-level intermediates) and supports
+    forward-over-reverse HVP (``jax.jvp(jax.grad(f))``).
 
     Division-in-graph caveat
     ------------------------
@@ -512,7 +564,15 @@ def pcr_solve_batched(
         raise ValueError(
             f"pcr_solve_batched requires n>=2 on trailing axis; got {a.shape[-1]}"
         )
+    return _pcr_solve_batched_vjp(a, b, c, d)
 
+
+def _pcr_solve_batched_impl(
+    a: jax.Array,
+    b: jax.Array,
+    c: jax.Array,
+    d: jax.Array,
+) -> jax.Array:
     import math
     n = a.shape[-1]
     pad_axes = ((0, 0),) * (a.ndim - 1)
@@ -562,6 +622,40 @@ def pcr_solve_batched(
     return x
 
 
+@jax.custom_vjp
+def _pcr_solve_batched_vjp(a, b, c, d):
+    return _pcr_solve_batched_impl(a, b, c, d)
+
+
+def _pcr_solve_batched_fwd(a, b, c, d):
+    x = _pcr_solve_batched_impl(a, b, c, d)
+    return x, (a, b, c, x)
+
+
+def _pcr_solve_batched_bwd(res, x_bar):
+    a, b, c, x = res
+    work = jnp.result_type(a, b, c, x, x_bar)
+    aw, bw, cw, xw, xbar = (jnp.asarray(v, work) for v in (a, b, c, x, x_bar))
+    zc = jnp.zeros_like(cw[..., :1])
+    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
+    cT = jnp.concatenate([aw[..., 1:], zc], axis=-1)
+    lam = _pcr_solve_batched_impl(aT, bw, cT, xbar)
+    x_km1 = jnp.concatenate([zc, xw[..., :-1]], axis=-1)
+    x_kp1 = jnp.concatenate([xw[..., 1:], zc], axis=-1)
+    a_bar = (-lam * x_km1).at[..., 0].set(0.0)
+    b_bar = -lam * xw
+    c_bar = (-lam * x_kp1).at[..., -1].set(0.0)
+    return (
+        jnp.asarray(a_bar, a.dtype),
+        jnp.asarray(b_bar, b.dtype),
+        jnp.asarray(c_bar, c.dtype),
+        jnp.asarray(lam, d_dtype := x.dtype),
+    )
+
+
+_pcr_solve_batched_vjp.defvjp(_pcr_solve_batched_fwd, _pcr_solve_batched_bwd)
+
+
 def thomas_solve_shared(
     a: jax.Array,
     b: jax.Array,
@@ -581,6 +675,12 @@ def thomas_solve_shared(
     vertical mixing solves T and S against the same diffusivity matrix
     (vmix is memory-bandwidth-bound — building/sweeping the
     coefficients once is the saving; jobs 8458934/8459136).
+
+    Differentiability: carries a shared-factorization analytic ``custom_vjp``
+    matching :func:`thomas_solve`, solving ``Aᵀ λ_k = x̄_k`` in a single shared
+    factorization without forming ``1/denom**2`` (so clamped near-singular
+    pivots stay finite in float32 reverse mode, and forward-over-reverse HVP
+    works).
 
     Falls back to per-RHS :func:`thomas_solve` when the RHS dtypes
     differ (a shared work dtype would change the promotion of the
@@ -604,7 +704,15 @@ def thomas_solve_shared(
         return ()
     if len(ds) == 1 or len({d.dtype for d in ds}) != 1:
         return tuple(thomas_solve(a, b, c, d) for d in ds)
+    return _thomas_solve_shared_vjp(a, b, c, ds)
 
+
+def _thomas_solve_shared_impl(
+    a: jax.Array,
+    b: jax.Array,
+    c: jax.Array,
+    ds: "tuple[jax.Array, ...]",
+) -> "tuple[jax.Array, ...]":
     n = b.shape[-1]
     out_dtype = ds[0].dtype
     work_dtype = jnp.result_type(a, b, c, ds[0])
@@ -666,6 +774,61 @@ def thomas_solve_shared(
     return tuple(
         jax.lax.convert_element_type(x, out_dtype) for x in xs
     )
+
+
+@jax.custom_vjp
+def _thomas_solve_shared_vjp(a, b, c, ds):
+    return _thomas_solve_shared_impl(a, b, c, ds)
+
+
+def _thomas_solve_shared_fwd(a, b, c, ds):
+    xs = _thomas_solve_shared_impl(a, b, c, ds)
+    return xs, (a, b, c, xs, tuple(d.shape for d in ds))
+
+
+def _thomas_solve_shared_bwd(res, x_bars):
+    a, b, c, xs, d_shapes = res
+    d_dtype = xs[0].dtype
+    work = jnp.result_type(a, b, c, *xs, *x_bars)
+    m = len(xs)
+    bcast = jnp.broadcast_arrays(
+        jnp.asarray(a, work),
+        jnp.asarray(b, work),
+        jnp.asarray(c, work),
+        *(jnp.asarray(x, work) for x in xs),
+        *(jnp.asarray(xb, work) for xb in x_bars),
+    )
+    aw, bw, cw = bcast[0], bcast[1], bcast[2]
+    xws = bcast[3:3 + m]
+    xbars = tuple(bcast[3 + m:])
+
+    zc = jnp.zeros_like(cw[..., :1])
+    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
+    cT = jnp.concatenate([aw[..., 1:], zc], axis=-1)
+    lams = _thomas_solve_shared_impl(aT, bw, cT, xbars)
+
+    a_bar = sum(
+        -lam * jnp.concatenate([zc, xw[..., :-1]], axis=-1)
+        for lam, xw in zip(lams, xws)
+    ).at[..., 0].set(0.0)
+    b_bar = sum(-lam * xw for lam, xw in zip(lams, xws))
+    c_bar = sum(
+        -lam * jnp.concatenate([xw[..., 1:], zc], axis=-1)
+        for lam, xw in zip(lams, xws)
+    ).at[..., -1].set(0.0)
+    d_bars = tuple(
+        jnp.asarray(_sum_to_shape(lam, d_shp), d_dtype)
+        for lam, d_shp in zip(lams, d_shapes)
+    )
+    return (
+        jnp.asarray(_sum_to_shape(a_bar, a.shape), a.dtype),
+        jnp.asarray(_sum_to_shape(b_bar, b.shape), b.dtype),
+        jnp.asarray(_sum_to_shape(c_bar, c.shape), c.dtype),
+        d_bars,
+    )
+
+
+_thomas_solve_shared_vjp.defvjp(_thomas_solve_shared_fwd, _thomas_solve_shared_bwd)
 
 
 def thomas_solve_batched(
@@ -770,14 +933,13 @@ def thomas_solve_batched(
     if forced == "legacy":
         return _thomas_solve_batched_legacy(a, b, c, d)
 
-    # No env override: prefer PCR on GPU (best perf), legacy on CPU/Metal/TPU
-    # (PCR has more elementwise ops; on CPU the simpler Thomas is competitive
-    # and PCR's pad-heavy structure may not lower as cleanly).
+    # No env override: prefer PCR on GPU and TPU (O(log2 n) fusible elementwise
+    # ops), legacy on CPU/Metal (on CPU the simpler Thomas is competitive).
     try:
-        on_gpu = jax.default_backend() in ("gpu", "cuda")
+        on_accel = jax.default_backend() in ("gpu", "cuda", "tpu")
     except AttributeError:
-        on_gpu = False
-    if on_gpu:
+        on_accel = False
+    if on_accel:
         return pcr_solve_batched(a, b, c, d)
     return _thomas_solve_batched_legacy(a, b, c, d)
 

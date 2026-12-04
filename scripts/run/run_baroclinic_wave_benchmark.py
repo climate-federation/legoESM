@@ -384,6 +384,15 @@ def main():
     grid_type = args.grid
     res_str = args.resolution or _default_resolution(grid_type)
     N_GRID = _parse_resolution(res_str, grid_type)
+    if grid_type == "spectral":
+        # refused before any grid / IC is built: the spectral branch runs the
+        # DCMIP 2008 Table 4 CAM-EUL del4 only (no override on this benchmark)
+        from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+            CAM_EUL_DCMIP2008_K4)
+        if N_GRID not in CAM_EUL_DCMIP2008_K4:
+            raise SystemExit(
+                f"spectral T{N_GRID}: this benchmark runs the DCMIP 2008 Table 4 "
+                f"CAM-EUL del4 only, listed for T{sorted(CAM_EUL_DCMIP2008_K4)}")
     N_LEV = args.nlev
     DT = args.dt if args.dt is not None else _default_dt(grid_type)
     N_DAYS = args.days
@@ -468,7 +477,8 @@ def main():
     print(f"  Time step:       {DT:.0f} s")
     print(f"  Duration:        {N_DAYS} days")
     print(f"  dx_min:          {dx_min / 1000:.1f} km")
-    print(f"  Hyperdiffusion:  {nu4:.3e} m^4/s")
+    if not USE_SPECTRAL:
+        print(f"  Hyperdiffusion:  {nu4:.3e} m^4/s")
     print(f"  Output:          {OUTPUT_DIR}/")
     print()
 
@@ -500,13 +510,17 @@ def main():
         print(f"  Initial mean T:  {float(jnp.mean(gp['T'])):.1f} K")
         print(f"  Initial p_s:     {float(jnp.mean(gp['p_s'])) / 100:.1f} hPa")
 
-        config = SpectralPEConfig(
-            hyperdiff_coeff=nu4,
-            hyperdiff_order=4,
-            spectral_filter_strength=0.01,
-            spectral_filter_order=8,
-            time_integrator="ssp_rk3",
-        )
+        # CAM-EUL reference (user decision 2026-11-27): the JW wave is DCMIP
+        # 2008 2-0-0, whose Table 4 gives the EUL del4 K4 -- no exp spectral
+        # filter, full band n <= N; an unlisted truncation is refused (this
+        # benchmark has no override).  The grid-point adaptive nu4 printed
+        # above is NOT used on this branch.
+        from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+            cam_eul_dcmip2008_dissipation)
+        _diss = cam_eul_dcmip2008_dissipation(N_GRID)
+        print(f"  Spectral del4 K4 (DCMIP 2008 Table 4): "
+              f"{_diss['hyperdiff_coeff']:.3e} m^4/s, no exp filter")
+        config = SpectralPEConfig(**_diss, time_integrator="ssp_rk3")
         model = SpectralPrimitiveEquationModel(grid, sigma, config)
 
     elif USE_ICOSAHEDRAL:
@@ -538,42 +552,7 @@ def main():
         model = MPASPrimitiveEquationModel(grid, sigma, config)
 
     else:
-        from legoesm.grids.cubed_sphere import (
-            CubedSphereGrid,
-            create_cubed_sphere,
-            rotate_winds_grid_to_geo,
-        )
-        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        from legoesm.core.operators_cdgrid import dgrid_vorticity, dgrid_to_center_vector
-        from legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid import (
-            CDGridPrimitiveEquationModel,
-            CDGridPrimitiveEquationConfig,
-            hydrostatic_to_fv3,
-            fv3_to_hydrostatic,
-        )
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init
-
-        grid = create_cubed_sphere(N_GRID)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-
-        print("Initializing Jablonowski-Williamson baroclinic wave...")
-        state_cc = baroclinic_wave_init(grid, sigma, perturbed=True)
-        ps_init = np.array(state_cc.p_s.data)
-        print(f"  Initial max |u|: {float(jnp.max(jnp.abs(state_cc.u.data))):.1f} m/s")
-        print(f"  Initial mean T:  {float(jnp.mean(state_cc.T.data)):.1f} K")
-        print(f"  Initial p_s:     {float(jnp.mean(state_cc.p_s.data)) / 100:.1f} hPa")
-
-        state = hydrostatic_to_fv3(state_cc, cdgrid)
-
-        config = CDGridPrimitiveEquationConfig(
-            hyperdiff_coeff=nu4,
-            hyperdiff_ps_coeff=nu4,
-            use_conservation_fixer=True,
-            fix_mass=True,
-            anchor_mass_to_initial=True,
-            time_integrator="ssp_rk3",
-        )
-        model = CDGridPrimitiveEquationModel(grid, sigma, config)
+        raise ValueError("fv3_duo replaces this retired cube atmosphere adapter; no duo equivalent is wired here.")
 
     # -----------------------------------------------------------------------
     # Helper closures for grid-dependent diagnostics
@@ -586,10 +565,6 @@ def main():
         elif USE_ICOSAHEDRAL:
             u_e, v_n = reconstruct_cell_velocity(st.u.data, grid)
             return st.p_s.data, u_e, v_n, st.T.data
-        else:
-            cc = fv3_to_hydrostatic(st, cdgrid)
-            u_c, v_c = dgrid_to_center_vector(st.u_d.data, st.v_d.data)
-            return cc.p_s.data, u_c, v_c, cc.T.data
 
     def _blowup_check(st):
         ps, _, _, _ = _get_grid_fields(st)
@@ -638,10 +613,6 @@ def main():
             jnp.sum((KE0 + constants.c_vd * T0) * dp0 / constants.g, axis=-1)
             * area
         ))
-    else:
-        state_cc_init = fv3_to_hydrostatic(state, cdgrid)
-        mass_init = compute_dry_mass(state_cc_init, grid)
-        energy_init = compute_total_energy(state_cc_init, grid, sigma)
 
     diag_times.append(0.0)
     diag_dry_mass.append(mass_init)
@@ -725,10 +696,6 @@ def main():
                     jnp.sum((KE_now + constants.c_vd * T_now) * dp_now / constants.g, axis=-1)
                     * area
                 ))
-            else:
-                cc_now = fv3_to_hydrostatic(state, cdgrid)
-                mass_now = compute_dry_mass(cc_now, grid)
-                energy_now = compute_total_energy(cc_now, grid, sigma)
 
             diag_times.append(day)
             diag_dry_mass.append(mass_now)

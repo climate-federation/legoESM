@@ -321,6 +321,33 @@ def build_dp_value_and_grad(loss_fn):
     return value_and_grad_fn
 
 
+_OPT_STEP_CACHE: list[tuple[object, object]] = []
+_OPT_STEP_CACHE_MAX = 8
+
+
+def _get_jitted_opt_step(optimizer):
+    """Return a cached ``eqx.filter_jit``-compiled ``(grad, opt_state, params) ->
+    (params, opt_state)`` step for ``optimizer``, avoiding hundreds of eager
+    per-leaf elementwise kernels on every training step."""
+    import equinox as eqx
+    import optax
+
+    for opt_ref, fn in _OPT_STEP_CACHE:
+        if opt_ref is optimizer:
+            return fn
+
+    def _opt_apply(grad, opt_state, params):
+        updates, new_opt_state = optimizer.update(grad, opt_state, params)
+        new_params = optax.apply_updates(params, updates)
+        return new_params, new_opt_state
+
+    fn = eqx.filter_jit(_opt_apply)
+    if len(_OPT_STEP_CACHE) >= _OPT_STEP_CACHE_MAX:
+        _OPT_STEP_CACHE.pop(0)
+    _OPT_STEP_CACHE.append((optimizer, fn))
+    return fn
+
+
 def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer,
                                  sample, num_processes, *, comm=None):
     """One data-parallel step: local value+grad on this rank's sample, mean the
@@ -384,8 +411,7 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
         return params, opt_state, jnp.asarray(float("nan"))
 
     grad = all_reduce_grad_mean(grad, num_processes, comm=comm)
-    updates, opt_state = optimizer.update(grad, opt_state, params)
-    params = optax.apply_updates(params, updates)
+    params, opt_state = _get_jitted_opt_step(optimizer)(grad, opt_state, params)
     if num_processes > 1:
         from legoesm.parallel.reductions import global_sum_mpi
         loss = global_sum_mpi(loss, comm=comm) / float(num_processes)
@@ -396,7 +422,9 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
 def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
                                     local_samples, n_epochs, num_processes, *,
                                     comm=None, on_epoch=None, start_epoch=0,
-                                    place=None):
+                                    place=None, on_step=None,
+                                    start_step=0, start_losses=(),
+                                    start_skipped=0):
     """Per-rank loop over this rank's ERA5 shard, gradients averaged across ranks
     each step. All ranks run lockstep (balanced shards from ``shard_samples`` with
     ``drop_remainder``), so the per-step ``allreduce`` never deadlocks. Rank-0
@@ -415,10 +443,23 @@ def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
 
     ``place(sample)`` stages one host sample on the device(s); default
     ``jax.device_put``.  A column-sharded run passes its mesh placement here.
+
+    Mid-epoch resume: ``start_step`` skips that many samples of epoch
+    ``start_epoch`` (the sample order is fixed), seeding its running mean with
+    ``start_losses`` and its skip count with ``start_skipped``.
+    ``on_step(epoch, n_done, losses, n_skipped, params, opt_state)`` runs after
+    every step on every rank and holds what such a resume needs.
     """
     if not 0 <= start_epoch <= n_epochs:
         raise ValueError(
             f"start_epoch={start_epoch} outside [0, n_epochs={n_epochs}]")
+    if not 0 <= start_step < max(1, len(local_samples)):
+        raise ValueError(
+            f"start_step={start_step} outside [0, {len(local_samples)})")
+    if start_step and len(start_losses) + start_skipped != start_step:
+        raise ValueError(
+            f"start_step={start_step} but {len(start_losses)} losses + "
+            f"{start_skipped} skipped were carried")
     import jax
 
     # #1364: ONE trace/compile for the whole run. Hoisted above BOTH loops --
@@ -431,9 +472,12 @@ def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
 
     history = []
     for epoch in range(start_epoch, n_epochs):
-        losses = []
-        n_skipped = 0
+        first = epoch == start_epoch and start_step > 0
+        losses = list(start_losses) if first else []
+        n_skipped = start_skipped if first else 0
         for i_step, sample in enumerate(local_samples):
+            if first and i_step < start_step:
+                continue
             import time as _time
             _t0 = _time.perf_counter()
             # #1286 fix A: samples are kept HOST-resident (numpy leaves) so the
@@ -458,6 +502,8 @@ def mpi_data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
                 "epoch %d step %d/%d loss=%.6g %.1f s", epoch, i_step + 1,
                 len(local_samples), float(loss), _time.perf_counter() - _t0)
             n_steps_done += 1
+            if on_step is not None:
+                on_step(epoch, i_step + 1, losses, n_skipped, params, opt_state)
             # #1364 retrace guard: with fixed-shape samples the rollout must be
             # traced exactly once for the whole run. More than that means a
             # per-sample leaf is going STATIC under filter_jit (a bare Python
@@ -541,23 +587,47 @@ def data_parallel_value_and_grad(loss_fn, params, batched_args):
 
     n_dev = jax.local_device_count()
 
-    if n_dev == 1:
+    leaves = jax.tree.leaves(batched_args)
+    n_batch = int(leaves[0].shape[0]) if leaves and hasattr(leaves[0], "shape") and leaves[0].ndim >= 1 else n_dev
+    n_use = min(n_dev, n_batch)
+
+    if n_use <= 1:
         # serial: vmap value_and_grad over the batch axis, mean-reduce
         losses, grads = jax.vmap(
             jax.value_and_grad(loss_fn), in_axes=(None, 0))(params, batched_args)
         mean_grad = jax.tree_util.tree_map(lambda g: jnp.mean(g, axis=0), grads)
         return jnp.mean(losses), mean_grad
 
-    def _step(p, x):
-        loss, grad = jax.value_and_grad(loss_fn)(p, x)
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+    from legoesm.parallel.shard_map_compat import shard_map
+
+    mesh = Mesh(jax.local_devices()[:n_use], ("data",))
+    rep = NamedSharding(mesh, P())
+    p_placed = jax.tree_util.tree_map(lambda a: jax.device_put(a, rep), params)
+    b_placed = jax.tree_util.tree_map(
+        lambda a: jax.device_put(
+            a, NamedSharding(mesh, P("data", *([None] * (a.ndim - 1))))
+        ),
+        batched_args,
+    )
+    p_spec = jax.tree_util.tree_map(lambda _: P(), p_placed)
+    b_spec = jax.tree_util.tree_map(
+        lambda a: P("data", *([None] * (a.ndim - 1))), b_placed
+    )
+
+    def _step(p, x_slice):
+        x_one = jax.tree_util.tree_map(lambda a: a[0], x_slice)
+        loss, grad = jax.value_and_grad(loss_fn)(p, x_one)
         return jax.lax.pmean(loss, "data"), jax.lax.pmean(grad, "data")
 
-    # params replicated across the device axis; x already sharded along it
-    p_rep = jax.tree_util.tree_map(
-        lambda a: jnp.broadcast_to(a, (n_dev,) + jnp.shape(a)), params)
-    losses, grads = jax.pmap(_step, axis_name="data")(p_rep, batched_args)
-    # pmean made every device identical -> take device 0
-    return losses[0], jax.tree_util.tree_map(lambda g: g[0], grads)
+    mean_loss, mean_grad = shard_map(
+        _step,
+        mesh=mesh,
+        in_specs=(p_spec, b_spec),
+        out_specs=(P(), p_spec),
+        check_vma=False,
+    )(p_placed, b_placed)
+    return mean_loss, mean_grad
 
 
 def data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
@@ -579,11 +649,198 @@ def data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
         for batched_args in sample_batches:
             mean_loss, mean_grad = data_parallel_value_and_grad(
                 loss_fn, params, batched_args)
-            updates, opt_state = optimizer.update(mean_grad, opt_state, params)
-            params = optax.apply_updates(params, updates)
+            params, opt_state = _get_jitted_opt_step(optimizer)(
+                mean_grad, opt_state, params)
             epoch_losses.append(float(mean_loss))
         mean_epoch_loss = sum(epoch_losses) / max(len(epoch_losses), 1)
         history.append(mean_epoch_loss)
         if on_epoch is not None:
             on_epoch(epoch, mean_epoch_loss, params, opt_state)   # CURRENT params
+    return params, opt_state, history
+
+
+def build_spmd_train_step(loss_fn, optimizer, mesh=None):
+    """Build a single-program XLA-fused multi-GPU / Cloud TPU Pod training step.
+
+    Uses ``jax.sharding.Mesh`` + ``shard_map`` with ``jax.lax.pmin`` (global
+    finiteness agreement) and ``jax.lax.pmean`` (cross-device gradient and loss
+    reduction) fused with ``optimizer.update`` + ``optax.apply_updates`` inside
+    ONE ``eqx.filter_jit`` executable — eliminating ``mpi4jax`` host-staging on
+    multi-node GPUs and working natively on Cloud TPU Pods.
+
+    Each batch passed to ``step_fn(params, opt_state, sharded_batch)`` has a
+    leading axis of size ``mesh.devices.size`` sharded over ``("data",)`` (one
+    per-device sample slice via ``sample_slice = batch_leaf[0]``).  Returns
+    ``(new_params, new_opt_state, loss_or_nan)``, matching
+    :func:`mpi_data_parallel_train_step`'s non-finite skip semantics.
+    """
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import optax
+    from jax.sharding import Mesh, PartitionSpec as P
+    from legoesm.parallel.shard_map_compat import shard_map
+
+    if mesh is None:
+        mesh = Mesh(jax.devices(), ("data",))
+    axis = mesh.axis_names[0]
+    traces = {"n": 0}
+
+    def _per_sample(params, sample):
+        traces["n"] += 1
+        return loss_fn(params, sample)
+
+    vg_fn = jax.value_and_grad(_per_sample)
+
+    def _fused_step(params, opt_state, batched_sample):
+        p_arr, p_static = eqx.partition(params, eqx.is_array)
+        o_arr, o_static = eqx.partition(opt_state, eqx.is_array)
+        s_arr, s_static = eqx.partition(batched_sample, eqx.is_array)
+
+        p_spec = jax.tree.map(lambda _: P(), p_arr)
+        o_spec = jax.tree.map(lambda _: P(), o_arr)
+        s_spec = jax.tree.map(
+            lambda x: P(axis, *([None] * (x.ndim - 1))) if x.ndim >= 1 else P(),
+            s_arr,
+        )
+
+        def _shard_body(pa, oa, sa):
+            p_full = eqx.combine(pa, p_static)
+            o_full = eqx.combine(oa, o_static)
+            sa_one = jax.tree.map(lambda x: x[0] if x.ndim >= 1 else x, sa)
+            s_full = eqx.combine(sa_one, s_static)
+            loss_i, grad_i = vg_fn(p_full, s_full)
+            grad_arr, _ = eqx.partition(grad_i, eqx.is_array)
+            leaf_flags = [
+                jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
+            ]
+            local_ok = (
+                jnp.isfinite(loss_i) & jnp.all(jnp.stack(leaf_flags))
+                if leaf_flags
+                else jnp.isfinite(loss_i)
+            )
+            global_ok = jax.lax.pmin(
+                jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), axis,
+            ) > 0
+
+            def _do_update(carry):
+                pa_c, oa_c, gi_arr, li = carry
+                g_mean_arr = jax.lax.pmean(gi_arr, axis)
+                l_mean = jax.lax.pmean(li, axis)
+                g_mean = eqx.combine(g_mean_arr, p_static)
+                p_cur = eqx.combine(pa_c, p_static)
+                o_cur = eqx.combine(oa_c, o_static)
+                upd, o_next = optimizer.update(g_mean, o_cur, p_cur)
+                p_next = optax.apply_updates(p_cur, upd)
+                pa_next, _ = eqx.partition(p_next, eqx.is_array)
+                oa_next, _ = eqx.partition(o_next, eqx.is_array)
+                return pa_next, oa_next, l_mean
+
+            def _skip_update(carry):
+                pa_c, oa_c, _gi_arr, li = carry
+                return pa_c, oa_c, jnp.full((), jnp.nan, dtype=li.dtype)
+
+            return jax.lax.cond(
+                global_ok,
+                _do_update,
+                _skip_update,
+                (pa, oa, grad_arr, loss_i),
+            )
+
+        new_pa, new_oa, out_loss = shard_map(
+            _shard_body,
+            mesh=mesh,
+            in_specs=(p_spec, o_spec, s_spec),
+            out_specs=(p_spec, o_spec, P()),
+            check_vma=False,
+        )(p_arr, o_arr, s_arr)
+        return eqx.combine(new_pa, p_static), eqx.combine(new_oa, o_static), out_loss
+
+    jitted = eqx.filter_jit(_fused_step)
+
+    def step_fn(params, opt_state, batched_sample):
+        return jitted(params, opt_state, batched_sample)
+
+    step_fn.n_traces = lambda: traces["n"]
+    step_fn.mesh = mesh
+    return step_fn
+
+
+def spmd_data_parallel_training_loop(
+    loss_fn,
+    params,
+    opt_state,
+    optimizer,
+    sample_batches,
+    n_epochs: int,
+    *,
+    mesh=None,
+    on_epoch=None,
+    on_step=None,
+):
+    """Multi-GPU / Cloud TPU Pod data-parallel training loop via XLA SPMD.
+
+    Places ``params`` / ``opt_state`` replicated on ``mesh`` (default
+    ``Mesh(jax.devices(), ('data',))``) and shards each batch's leading axis
+    across ``('data',)`` via ``multiprocess_safe_device_put``, executing the
+    fused forward + backward + ``pmean`` + optimizer update inside a single JIT
+    call per step.
+    """
+    import equinox as eqx
+    import jax
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
+
+    if mesh is None:
+        mesh = Mesh(jax.devices(), ("data",))
+    axis = mesh.axis_names[0]
+    rep = NamedSharding(mesh, P())
+    step_fn = build_spmd_train_step(loss_fn, optimizer, mesh=mesh)
+
+    def _replicate_tree(tree):
+        arr, stat = eqx.partition(tree, eqx.is_array)
+        arr = jax.tree.map(lambda x: multiprocess_safe_device_put(x, rep), arr)
+        return eqx.combine(arr, stat)
+
+    def _shard_batch(batch):
+        arr, stat = eqx.partition(batch, eqx.is_array)
+        arr = jax.tree.map(
+            lambda x: multiprocess_safe_device_put(
+                x,
+                NamedSharding(
+                    mesh, P(axis, *([None] * (x.ndim - 1))) if x.ndim >= 1 else P()
+                ),
+            ),
+            arr,
+        )
+        return eqx.combine(arr, stat)
+
+    params = _replicate_tree(params)
+    opt_state = _replicate_tree(opt_state)
+    history: list[float] = []
+
+    for epoch in range(n_epochs):
+        losses: list[float] = []
+        n_skipped = 0
+        for i_step, batch in enumerate(sample_batches):
+            sharded_b = _shard_batch(batch)
+            params, opt_state, loss = step_fn(params, opt_state, sharded_b)
+            loss_val = float(loss)
+            if loss_val != loss_val:
+                n_skipped += 1
+            else:
+                losses.append(loss_val)
+            if on_step is not None:
+                on_step(epoch, i_step + 1, losses, n_skipped, params, opt_state)
+        total = n_skipped + len(losses)
+        if n_skipped and n_skipped > max(1, int(_SKIP_ABORT_FRACTION * total)):
+            raise RuntimeError(
+                f"epoch {epoch}: {n_skipped}/{total} steps skipped on "
+                f"non-finite loss/gradient (> {_SKIP_ABORT_FRACTION:.0%} "
+                "abort threshold). This is systemic."
+            )
+        mean_loss = sum(losses) / len(losses) if losses else float("nan")
+        history.append(mean_loss)
+        if on_epoch is not None:
+            on_epoch(epoch, mean_loss, params, opt_state)
     return params, opt_state, history

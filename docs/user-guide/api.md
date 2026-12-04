@@ -66,6 +66,10 @@ Training modes (physics-param tuning, neural GCM, SFNO+dycore) build on
 | Command | Purpose |
 |---------|---------|
 | `legoesm run <config.yaml>` | run a simulation from a config |
-| `legoesm test` | run standard validation test cases |
-| `legoesm benchmark` | run performance benchmarks |
 | `legoesm reproduce <manifest> --check` | re-run a manifest and assert a bit-identical result |
+| `legoesm wizard` | interactive configuration wizard (needs the `wizard` extra); see [Configuration wizard](wizard.md) |
+
+The `test` and `benchmark` subcommands are still parsed but exit with an error:
+they drove the retired legacy cubed-sphere shallow-water core, and the FV3
+duo-grid core that replaced it has no adapter for them. For shallow-water test
+cases use `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
