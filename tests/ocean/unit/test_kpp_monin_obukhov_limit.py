@@ -81,9 +81,13 @@ def test_hard_limit_matches_cvmix_with_legoesm_floor(ustar, Bf):
 
 # |h(default widths) - h(hard)| [m], measured 2026-11-26 at the defaults
 # (mo_limit_width_m 1.0, mo_stable_width_bf 1e-10); re-measure if either changes.
+# Re-measured 2026-12-04 when bld_structure's default moved legacy -> cvmix: only
+# (0.015273, -2.4e-8) changed (legacy -0.02865694131384089; under cvmix the column's
+# free depth leaves the smoothing band, gap 0.0).  In-band coverage stays with
+# (0.0007, -5e-11).  VOTED author/codex/GLM A/A/A (update vs pin legacy vs two tables).
 SMOOTH_GAP = {
     (0.007, -2.4e-8): 0.0, (0.004, -1.2e-8): 0.0, (0.01, -5e-8): 0.0, (0.003, -2e-7): 0.0,
-    (0.015273, -2.4e-8): -0.02865694131384089, (0.0007, -5e-11): 5.716666666666669,
+    (0.015273, -2.4e-8): 0.0, (0.0007, -5e-11): 5.716666666666669,
     (0.007, -5e-11): 0.0, (0.01, 0.0): 0.0, (0.007, 2e-7): 0.0,
 }
 
