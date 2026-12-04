@@ -3897,10 +3897,14 @@ the compiled, per-step and operator-split lanes) and off, with the reason
 logged, on the spectral lane, the closed FV3 duo-grid lane, runs without
 radiation, runs writing Zarr or lat-lon MPI checkpoints, and coupled drivers,
 where the sea-ice model owns the ice surface.  The production AMIP
-configuration enables it explicitly.
+configuration enables it explicitly; an explicit setting bypasses the
+automatic choice, and an explicit enable is refused where the lane or the
+checkpoint writer cannot carry the skin.
 
 \paragraph{Separate ice and open-water turbulent exchange.}
-On the MPAS lane, in partly ice-covered sea cells the non-land turbulent
+On the MPAS lane and the other column lanes (the lanes whose column loop
+takes the land model's own surface fluxes), in partly ice-covered sea cells
+the non-land turbulent
 exchange (heat, water and stress) can be evaluated separately on the ice skin
 and on the open water at the SST, and weighted by the ice cover for the
 atmosphere; the skin is then charged the ice tile's own sensible and latent heat
