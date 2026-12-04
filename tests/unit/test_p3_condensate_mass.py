@@ -25,8 +25,9 @@ def test_declaration():
     assert condensate_mass_slots("p3") == (1, 2, 3)
     for s in ("kessler", "morrison", "thompson", "none"):
         assert condensate_mass_species(s) == CONDENSATE_TRACERS
-    with pytest.raises(ValueError):
-        condensate_mass_species("p4")
+    for bad in ("p4", "scheme"):          # "scheme" is the selector field, not a scheme
+        with pytest.raises(ValueError):
+            condensate_mass_species(bad)
 
 
 def test_density_temperature_ignores_rime_slots():
