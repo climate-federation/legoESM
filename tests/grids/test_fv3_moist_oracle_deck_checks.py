@@ -312,3 +312,18 @@ def test_use_cond_refuses_the_numpy_substep_trace():
     with pytest.raises(SystemExit, match="trace-substeps"):
         M.main(["--use-cond", "--backend", "jax", "--moist", "--tracers",
                 "--tracer2", "modulated", "--trace-substeps"])
+
+
+def test_use_cond_twin_must_integrate_the_same_step_and_span(tmp_path):
+    prov = ("exe_sha256 abc\nsource_deck /p/s\nrestart_from /p/r\n" + _UC_PROV)
+    nml = _CLEAN + " dt_atmos = 1920\n minutes = 32\n"
+    step = _ucdeck(tmp_path, "step", nml, prov)
+    M.check_use_cond_twin_matches(step, _ucdeck(tmp_path, "twin", nml, prov))
+    for key, new in (("dt_atmos", " dt_atmos = 960\n minutes = 32\n"),
+                     ("minutes", " dt_atmos = 1920\n minutes = 64\n"),
+                     ("missing", " minutes = 32\n"),
+                     ("hydro", " dt_atmos = 1920\n minutes = 32\n"
+                               " hydrostatic = .false.\n")):
+        with pytest.raises(SystemExit, match="input.nml differs"):
+            M.check_use_cond_twin_matches(
+                step, _ucdeck(tmp_path, f"tw_{key}", _CLEAN + new, prov))

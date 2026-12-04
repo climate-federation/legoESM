@@ -70,6 +70,7 @@ directory's name.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -393,6 +394,17 @@ def check_use_cond_twin_matches(step_run: str, twin_run: str) -> None:
                 f"--use-cond twin {twin_run}: PROVENANCE {key} "
                 f"{b.get(key)!r} != step deck's {a.get(key)!r}; not a "
                 f"matched control")
+    # The builder gives both decks the same input.nml (they differ in the
+    # tracer IC alone), so ANY namelist difference -- timestep, run length,
+    # damping, remap order -- would leak into the response.
+    s_nml = _nml_text(step_run).splitlines()
+    t_nml = _nml_text(twin_run).splitlines()
+    if s_nml != t_nml:
+        diff = [ln for ln in difflib.unified_diff(s_nml, t_nml, lineterm="",
+                                                 n=0)
+                if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
+        raise SystemExit(f"--use-cond twin {twin_run}: input.nml differs "
+                         f"from the step deck: {diff[:6]}")
 
 
 def use_cond_ic_zvir(ic_run: str, zvir_moist: float) -> float:
@@ -1710,14 +1722,6 @@ def main(argv=None):
                 f"--use-cond needs tracers sphum, liq_wat (+ inert rainwat); "
                 f"deck has {ADVECTED_TRACERS} + {INERT_TRACERS}")
         check_use_cond_twin_matches(args.step_run, args.dry_twin_run)
-        _tw_nml = _nml_text(args.dry_twin_run)
-        for _key in ("k_split", "n_split", "npz", "nwat", "dnats",
-                     "hydrostatic", "adiabatic"):
-            _rd = (_nml_logical if _key in ("hydrostatic", "adiabatic")
-                   else _nml_int)
-            if _rd(_tw_nml, _key) != _rd(_step_nml, _key):
-                raise SystemExit(f"--use-cond twin {args.dry_twin_run}: "
-                                 f"{_key} differs from the step deck")
     for _key, _val in (("k_split", args.k_split), ("n_split", args.n_split)):
         _deck = _nml_int(_step_nml, _key)
         if _deck != _val:
@@ -2177,6 +2181,7 @@ def main(argv=None):
     # Fortran hard SIM1 floor (the port's smoothed default is a recorded
     # KNOWN DIFFERENCE, never what the oracle ran).
     _USE_COND_KW = {"use_cond": True, "cond_nwat": 3, "p_floor_width": 0.0}
+    moist_response = None
     step_fn = fv_dynamics_step
     if args.backend == "jax":
         step_fn = _make_jax_step(ctx, jit=args.jit, batched=args.batched)
@@ -2345,6 +2350,10 @@ def main(argv=None):
                 f"{worst_f} (limit {MOIST_RESPONSE_MAX_REL:.0e}). The "
                 f"port moves under zvir, but not the way the oracle "
                 f"does.")
+        moist_response = {"twin_run": args.dry_twin_run,
+                          "worst_rel": worst_rel, "worst_at": worst_f,
+                          "n_scored": n_scored,
+                          "limit": MOIST_RESPONSE_MAX_REL}
         print(f"MOIST-SIGNAL GATE PASSED: worst port-vs-oracle response "
               f"rel {worst_rel:.3e} at {worst_f} over {n_scored} scored "
               f"field/face pairs (limit {MOIST_RESPONSE_MAX_REL:.0e}; "
@@ -2586,6 +2595,10 @@ def main(argv=None):
                        "compiled": args.jit,
                        "n_steps": args.n_steps,
                        "step_run": args.step_run,
+                       "ic_run": args.ic_run,
+                       "use_cond": (_USE_COND_KW if args.use_cond
+                                    else None),
+                       "moist_response": moist_response,
                        "face_map": [{"port_face": pf + 1,
                                      "oracle_tile": perm[pf] + 1,
                                      "transposed": bool(meta[pf][perm[pf]][0]),
