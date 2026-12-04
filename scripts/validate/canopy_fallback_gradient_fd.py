@@ -5,7 +5,7 @@ Columns that stop at the iteration cap keep their last iterate
 by reverse mode and by central differences, where eps scales the shortwave
 (or shifts the air temperature) and loss = sum of SH + LE over the accepted
 unconverged columns, with the solver's adjoint on unconverged columns ON
-(``adjoint_unconverged``) and OFF (zero cotangent, the old behaviour).
+(``adjoint_unconverged``) and OFF (zero solver cotangent, the production behaviour).
 Second sweep ("near root"): the convergence gate is disabled (rtol = atol =
 0), so every column stops at the cap close to its root, as the held columns
 of a real run do; the residual left (squared, relative to the seed) is
@@ -15,7 +15,9 @@ Run: JAX_ENABLE_X64=1 python scripts/validate/canopy_fallback_gradient_fd.py
 """
 from __future__ import annotations
 
+from functools import partial
 import subprocess
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
@@ -102,6 +104,7 @@ def _measure(max_iters, T_init, adjoint, near_root=False):
         canopy_solver._LM_RTOL, canopy_solver._LM_ATOL = tol0
 
 
+@patch.object(canopy_solver, "_make_implicit_newton_solver", partial(_ORIG, adjoint_unconverged=True))
 def sweep(n=64, max_iters=1):
     """Far from root: many columns stopped one LM step from the cold seed.
 
