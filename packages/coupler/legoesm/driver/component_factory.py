@@ -45,6 +45,9 @@ _DRIVER_SUPPORTED: dict[tuple[str, str, str], str] = {
     ("shallow_water", "spectral",       "gaussian"):     "spectral_shallow_water",
     ("hydrostatic",   "spectral",       "gaussian"):     "spectral_primitive_equations",
     ("nonhydrostatic","spectral",       "gaussian"):     "spectral_compressible_euler",
+    # SPEEDY dynamical core (Molteni 2003; speedy_pe.py): its own spectral PE
+    # numerics on the Gaussian transforms, SPEEDY sigma levels only.
+    ("hydrostatic",   "speedy",         "gaussian"):     "speedy_primitive_equations",
 
     # --- Lat-lon C-grid ---
     ("shallow_water", "finite_volume",  "latlon"):       "latlon_cgrid_shallow_water",
@@ -1046,6 +1049,26 @@ def create_atmosphere_dycore(
             )
             model = SpectralColumnModel(model)
         return model
+
+    if solver_name == "speedy_primitive_equations":
+        # SPEEDY's own leapfrog / semi-implicit / RAW / diffusion: no
+        # selectable integrator, no legoESM hyperdiffusion, no fixers.
+        _reject_unselectable_time_integrator("the SPEEDY dycore")
+        if dc.fix_mass and dc.conservation_fixer:
+            raise ValueError(
+                "the SPEEDY dycore has no mass fixer (conservation, never "
+                "fixers); set dycore.fix_mass=False")
+        if dc.column_lane:
+            raise ValueError("the SPEEDY dycore has no column lane")
+        _dflt = type(dc)()
+        for _f in ("hyperdiff_scale", "div_damp_scale"):
+            if getattr(dc, _f) != getattr(_dflt, _f):
+                raise ValueError(
+                    f"dycore.{_f} is not read by the SPEEDY dycore (it runs "
+                    f"SPEEDY's own diffusion, SpeedyDycoreConfig)")
+        from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
+            SpeedyPrimitiveEquationModel)
+        return SpeedyPrimitiveEquationModel(grid=grid, sigma_coord=sigma)
 
     if solver_name == "spectral_compressible_euler":
         _reject_unselectable_time_integrator("spectral non-hydrostatic (compressible Euler)")

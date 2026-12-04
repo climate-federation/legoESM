@@ -550,6 +550,16 @@ def _build_test_matrix() -> list[TestCase]:
         # runner wiring is deferred to M1.b because the existing
         # ``run_held_suarez`` builds grids with default Earth radius.
 
+    # --- SPEEDY dycore (speedy_pe.py): a spectral VARIANT lane, T30 on its
+    # 96x48 Gaussian grid with SPEEDY's own L8 sigma levels (vertical label
+    # "speedy": never compared cross-grid with the L40 rows).  Dry cases only.
+    for case, dur, quick, kw in [
+            ("held_suarez", 200, 30, {}),
+            ("baroclinic", 10, 2, {}),
+            ("baroclinic_steady", 10, 2, {"perturbed": False})]:
+        matrix.append(TestCase("hydrostatic", case, "speedy", "T30", "speedy",
+                               dur, quick, dict(kw)))
+
     # --- Non-hydrostatic: cubed-sphere, icosahedral, and spectral only ---
     # (lat-lon NH dycore does not exist)
     nh_grids = ["cubed_sphere", "icosahedral", "spectral"]
@@ -4614,6 +4624,85 @@ def _hs_persistent_d_enabled() -> bool:
              or "1") in ("1", "true", "yes", "on"))
 
 
+def _speedy_lane(tc: "TestCase"):
+    """The SPEEDY dycore lane: (grid, sigma, dt, model, state, physics_fn,
+    scalar_fn, extract_fn, check_fn) for held_suarez / baroclinic(_steady).
+
+    Held-Suarez runs SPEEDY's own constants and its rest atmosphere + the HS
+    lanes' 1 K lowest-level noise (an isothermal 300 K start is 83 K above
+    SPEEDY's top-level semi-implicit Tref and violates the scheme's stability
+    condition).  The baroclinic rows run the legoESM constants their analytic
+    (Ullrich 2014) state is balanced in (docs/speedy_dycore.md)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        isothermal_rest_state_spectral, spectral_pe_to_grid)
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    if tc.resolution != "T30" or tc.vertical_coord != "speedy":
+        raise NotImplementedError(f"SPEEDY lane runs T30 L8 only, got {tc}")
+    sigma = sp.speedy_sigma_coordinate(8)
+    dt = sp.SPEEDY_T30_DT
+    if tc.case == "held_suarez":
+        from legoesm.atmosphere.forcing.idealized.held_suarez import (
+            held_suarez_forcing_spectral)
+        grid = sp.create_speedy_grid(30)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+        state = sp.speedy_rest_state(grid, sigma)
+        noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0)
+        state = state._replace(T_hat=state.T_hat.replace(
+            data=state.T_hat.data + noise.T_hat.data))
+        physics_fn = held_suarez_forcing_spectral
+    elif tc.case in ("baroclinic", "baroclinic_steady"):
+        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+        grid = sp.create_speedy_grid(30, radius=constants.R_earth,
+                                     omega=constants.Omega)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma, sp.SpeedyDycoreConfig(
+            rgas=constants.R_d, akap=constants.kappa, grav=constants.g))
+        state = baroclinic_wave_init_spectral(
+            grid, sigma, perturbed=bool(tc.run_kwargs.get("perturbed", True)))
+        physics_fn = None
+    else:
+        raise NotImplementedError(f"{tc.case} has no SPEEDY lane")
+    cp = model.config.rgas / model.config.akap
+    ps0 = np.asarray(spectral_pe_to_grid(state, grid, sigma)["p_s"])
+
+    def step_fn(s, dt_):
+        return model.step(s, dt_, physics_fn=physics_fn)
+
+    def check_fn(s):
+        T = sh_synthesis_3d(grid, s.T_hat.data)
+        f = spectral_pe_to_grid(s, grid, sigma)
+        return (check_finite({"T": T, "vor": f["vor"], "div": f["div"],
+                              "lnps": sh_synthesis_3d(grid, s.lnps_hat.data[:, None]),
+                              "p_s": jnp.exp(sh_synthesis_3d(
+                                  grid, s.lnps_hat.data[:, None]))}),
+                float(jnp.max(jnp.abs(T))))
+
+    def scalar_fn(s, _matched=False):
+        f = spectral_pe_to_grid(s, grid, sigma)
+        ke = 0.5 * (f["u"] ** 2 + f["v"] ** 2)
+        col = (jnp.sum((cp * f["T"] + ke) * sigma.dsigma, -1) * f["p_s"]
+               + f["phis"] * f["p_s"]) / model.config.grav
+        return {
+            "mass": _area_weighted_sum(f["p_s"], grid.grid_area),
+            # SPEEDY's own c_p and g (the lane's constants), sigma layers
+            "total_energy": float(jnp.sum(col * grid.grid_area)),
+            "max_wind": float(jnp.max(jnp.sqrt(f["u"] ** 2 + f["v"] ** 2))),
+            "mean_T": _area_weighted_mean(f["T"], grid.grid_area),
+            "ps_perturbation": float(jnp.max(jnp.abs(f["p_s"] - ps0))),
+        }
+
+    def extract_fn(s):
+        f = spectral_pe_to_grid(s, grid, sigma)
+        u, v = (np.asarray(f[k][..., -1], dtype=np.float64) for k in ("u", "v"))
+        return {"u": u, "v": v, "wind_speed": np.sqrt(u ** 2 + v ** 2),
+                "p_s": np.asarray(f["p_s"], dtype=np.float64),
+                "T_3d": np.asarray(f["T"], dtype=np.float64)}
+
+    return (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+            extract_fn)
+
+
 def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
                     radiation: str = "gray") -> tuple[str, float, str]:
     """Run a Held-Suarez test on the given test case.
@@ -5100,6 +5189,17 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
                 "T_3d": np.asarray(fields['T'], dtype=np.float64),
             }
 
+        key_array_fn = lambda s: s.T_hat.data
+        coord_kind = "gaussian"
+        lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
+        lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
+
+    elif tc.grid_type == "speedy":
+        if radiation != "gray":
+            raise NotImplementedError("the SPEEDY lane runs dry Held-Suarez only")
+        (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+         extract_fn) = _speedy_lane(tc)
+        nlev = sigma.n_levels
         key_array_fn = lambda s: s.T_hat.data
         coord_kind = "gaussian"
         lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
@@ -5933,6 +6033,16 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
         lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
 
+    elif tc.grid_type == "speedy":
+        (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+         extract_fn) = _speedy_lane(tc)
+        nlev = sigma.n_levels
+        _total_area = float(jnp.sum(jnp.asarray(grid.grid_area, jnp.float64)))
+        key_array_fn = lambda s: s.T_hat.data
+        coord_kind = "gaussian"
+        lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
+        lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
+
     else:
         raise NotImplementedError(
             f"Baroclinic wave not implemented for grid '{tc.grid_type}'")
@@ -5965,6 +6075,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     if _cons_note:
         notes += f", {_cons_note}"
     notes += ", mass fixer " + (
+        "none (SPEEDY lane: n=0 ln p_s tendency kept, legoESM default)"
+        if tc.grid_type == "speedy" else
         "on (ln p_s core)" if tc.grid_type == "spectral"
         else "none (FV3 flux-form)" if tc.grid_type == "cubed_sphere"
         else "on" if config.fix_mass else "off")
@@ -9511,7 +9623,7 @@ def build_parser() -> argparse.ArgumentParser:
               "multiple families simultaneously."))
     p.add_argument(
         "--grid", type=str, default="all",
-        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "all"],
+        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "speedy", "all"],
         help="Run only a specific grid type (default: all)")
     p.add_argument(
         "--test", type=str, default=None,

@@ -642,6 +642,46 @@ def _tracer_advection_gaussian(
 # Tendency computation
 # =============================================================================
 
+def physics_water_lnps_tendency_hat(grid, sigma_coord, p_s, state_tracers,
+                                    phys_tracers, dealias=None):
+    """Spectral ln p_s tendency of the physics' WATER mass change (review
+    2026-10-10 F13 remainder; the dry-mass convention of
+    ``conservation.apply_physics_water_mass``), or None without a water
+    tendency: ``dp_s/dt = sum_k dp_k D_k`` with ``D_k = sum_x dq_x,k`` over
+    the water species, as ``SH(dp_s/dt / p_s)``, plus one l = 0 shift so the
+    GLOBAL column-mass change is exactly the physics water after the
+    (``dealias``-masked) truncation.  Shared by the spectral PE and the
+    SPEEDY dycore."""
+    from legoesm.core.conservation import WATER_MASS_SPECIES
+    _D = None
+    for _nm in WATER_MASS_SPECIES:
+        if _nm in phys_tracers and _nm in state_tracers:
+            _v = phys_tracers[_nm]
+            _v = _v.data if hasattr(_v, "data") else _v
+            _D = _v if _D is None else _D + _v
+    if _D is None:
+        return None
+    _dp_phys = sigma_coord.layer_thickness_dp(p_s)
+    _x_phys = jnp.sum(_dp_phys * _D, axis=-1) / p_s
+    _phys_dps_lnps_hat = sh_analysis(grid, _x_phys)
+    # The truncated lnps carries p_s * P[x], whose global integral
+    # differs from that of the physics water p_s * x; one l=0 shift
+    # c makes the GLOBAL column-mass change exactly the physics
+    # water, so the physics leaves the global dry mass untouched
+    # (the anchor's factor then stays the dynamics' share, which the
+    # transport fixer removes).
+    from legoesm.core.conservation import conservation_accumulator
+    _accp = conservation_accumulator()
+    _Px = sh_synthesis(grid, _phys_dps_lnps_hat if dealias is None
+                       else _phys_dps_lnps_hat * dealias)
+    _wA = grid.grid_area.astype(_accp) * p_s.astype(_accp)
+    _c_phys = (jnp.sum(_wA * (_x_phys - _Px).astype(_accp))
+               / jnp.sum(_wA))
+    return _phys_dps_lnps_hat.at[0].add(
+        (_c_phys * jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=_accp))
+         ).astype(_phys_dps_lnps_hat.dtype))
+
+
 def spectral_pe_tendencies(
     state: SpectralHydrostaticState,
     grid: GaussianGrid,
@@ -1166,33 +1206,10 @@ def spectral_pe_tendencies(
     _phys_dps_lnps_hat = None
     if (physics_tendency is not None and state.tracers is not None
             and physics_tendency.tracers is not None):
-        from legoesm.core.conservation import WATER_MASS_SPECIES
-        _D = None
-        for _nm in WATER_MASS_SPECIES:
-            if _nm in physics_tendency.tracers and _nm in state.tracers:
-                _v = physics_tendency.tracers[_nm]
-                _v = _v.data if hasattr(_v, "data") else _v
-                _D = _v if _D is None else _D + _v
-        if _D is not None:
-            _dp_phys = sigma_coord.layer_thickness_dp(p_s)
-            _x_phys = jnp.sum(_dp_phys * _D, axis=-1) / p_s
-            _phys_dps_lnps_hat = sh_analysis(grid, _x_phys)
-            # The truncated lnps carries p_s * P[x], whose global integral
-            # differs from that of the physics water p_s * x; one l=0 shift
-            # c makes the GLOBAL column-mass change exactly the physics
-            # water, so the physics leaves the global dry mass untouched
-            # (the anchor's factor then stays the dynamics' share, which the
-            # transport fixer removes).
-            from legoesm.core.conservation import conservation_accumulator
-            _accp = conservation_accumulator()
-            _Px = sh_synthesis(grid, _phys_dps_lnps_hat if _dealias is None
-                               else _phys_dps_lnps_hat * _dealias)
-            _wA = grid.grid_area.astype(_accp) * p_s.astype(_accp)
-            _c_phys = (jnp.sum(_wA * (_x_phys - _Px).astype(_accp))
-                       / jnp.sum(_wA))
-            _phys_dps_lnps_hat = _phys_dps_lnps_hat.at[0].add(
-                (_c_phys * jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=_accp))
-                 ).astype(_phys_dps_lnps_hat.dtype))
+        _phys_dps_lnps_hat = physics_water_lnps_tendency_hat(
+            grid, sigma_coord, p_s, state.tracers, physics_tendency.tracers,
+            _dealias)
+        if _phys_dps_lnps_hat is not None:
             dlnps_hat = dlnps_hat + _phys_dps_lnps_hat
 
     # Apply dealiasing truncation to prevent aliasing instability

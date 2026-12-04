@@ -263,6 +263,13 @@ c_p_wrf_thompson = 1004.0        # [J/(kg*K)] :205 Cp (times 1+0.887 q_v in use)
 L_s_wrf_thompson = 2.834e6       # [J/kg] :216 lsub
 L_v0_wrf_thompson = 2.5e6        # [J/kg] :217 lvap0 (lvap = lvap0 + (c_pi - c_pw) T_C)
 epsilon_wrf_thompson = 0.622     # [-] literal in rho (:1234, :1802), RSLF/RSIF, t_dew
+
+# SPEEDY v41 / speedy.f90 (physical_constants.f90) dynamical-core constants;
+# the faithful SPEEDY dycore (atmosphere/dynamics/gcm/speedy_pe.py) uses them.
+R_earth_speedy = 6.371e6         # [m] rearth
+g_speedy = 9.81                  # [m/s^2] grav
+c_p_speedy = 1004.0              # [J/(kg*K)] cp
+kappa_speedy = 2.0 / 7.0         # [-] akap; R = akap * cp = 286.857
 T_flatau_wrf_thompson = 273.16   # [K] Flatau et al. (1992) fit origin in RSLF/RSIF (:5398, :5433)
 
 # ERF super-droplet physics (erf-model/ERF tag 26.09,
