@@ -2,12 +2,12 @@
 
 Scope: structural comparison between the forcing files under
 `/work/bd1179/CMIP7_forcings_raw/` and the ingestion paths in
-`src/legoesm/forcing/external.py` + `src/legoesm/forcing/amip.py`
-(driven by `scripts/run/run_amip.py`).  Line numbers below reflect the
-current `main` branch (post-`ap/fix-amip-external-forcing`); loaders
-now parse `"months since"` time units (`external.py:93-105`) and do
-non-cyclic linear-in-time interpolation for multi-year ozone files
-(`external.py:785-790`).
+`packages/tools/legoesm/forcing/external.py` +
+`packages/tools/legoesm/forcing/amip.py` (driven by
+`scripts/run/run_amip.py`). Loaders parse `"months since"` time units
+(`_to_days_float`) and interpolate multi-year (more than 12 record) ozone,
+aerosol and volcanic files non-cyclically (`_interp_monthly_noncyclic`).
+No CMIP7-specific loader exists; the gaps in section 3 are open.
 
 ## 1. Expected schema (from loader code)
 
@@ -16,18 +16,18 @@ file is self-contained.
 
 | Forcing File | Variables | Dimensions/Shape | Bands/Levels | Code Line/Notes |
 |---|---|---|---|---|
-| SST/SIC — `--forcing-path` (COBE preset) | `SST_cpl` [K], `ice_cov` [%], `time`, `lat`, `lon` | `(ntime, nlat, nlon)` regular lat-lon; regridded to `(ntime, 6, n, n)` CS or `(ntime, n_lat, n_lon)` Gaussian | Surface only | `amip.py:110-117` preset; `amip.py:249-446` loader (`load_amip_forcing`); `sic_scale=0.01` (% → fraction), `sst_offset=0.0` |
-| SST/SIC — `--forcing-path` (HadISST preset) | `sst` [°C], `sic` [fraction], `time`, `lat`, `lon` | `(ntime, nlat, nlon)` | Surface only | `amip.py:118-125`; `sst_offset=+273.15`, `sic_scale=1.0` |
-| SST/SIC — `--forcing-path` (custom) | `--sst-var`/`--sic-var`, `time`, `lat`, `lon` | `(ntime, nlat, nlon)` or `(nlat, nlon)` → broadcast to `(1, nlat, nlon)` | Surface only | `amip.py:339-363` |
-| SST/SIC — `--forcing-path` (ICON unstructured) | `<sst_var>`, `<sic_var>`, `clon` [rad], `clat` [rad], `time` | `(ntime, ncell)` unstructured; KD-tree nearest-neighbour regridded | Surface only | `amip.py:133-246` |
-| SIC split file — `--sic-path` | `<sic_var>` only | `(ntime, nlat, nlon)` or `(ntime, ncell)` | Surface only | `amip.py:288-302` |
-| Ozone — `--ozone-file` (when `--ozone-forcing external`) | `ozone` / `vmro3` / `o3` / `O3` / `tro3` [mol/mol], `time`, `lat`, optional `plev`/`level`/`lev` | `(time, lat[, plev])`; CMIP `(time, plev, lat, lon)` → zonal-mean, `lat`/`plev` axis swap | `plev` (Pa; hPa auto-converted) | `external.py:231-299` `_load_monthly_zonal_with_levels`; `external.py:735-800` `get_ozone_at_time`; auto cyclic (`ntime=12`) vs linear-in-time (`ntime>12`, `external.py:785-790`) |
-| GHG annual — `--ghg-file` (when `--ghg-forcing annual_file`) | `CO2`, `CH4`, `N2O`, `CFC_11`, `CFC_12` all in **one file**, `time` as `"year as %Y.%f"` | `(time, lat=1, lon=1)` → squeezed to `(time,)`; 5 series | Global-mean scalar | `external.py:525-564` `_load_ghg_annual_file`; `external.py:598-614` `annual_file` branch |
-| GHG timeseries — `--ghg-file` (when `--ghg-forcing file`) | `co2_ppmv`, `ch4_ppbv`, `n2o_ppbv`, `time` | `(time,)` days | Global-mean scalar | `external.py:589-597` `file` branch |
-| Solar TSI — `--solar-file` (when `--solar-source file`) | `tsi` (case-insensitive; CLI can override with `--solar-tsi-var`), `time` | `(time,)` | Broadband scalar | `external.py:1109-1113`; `_load_timeseries`; abs-day ref = 1850-01-01 |
-| Solar spectral — `--solar-file` (when `--solar-source spectral_file`) | `tsi` (opt.), `solar_fraction_by_gpt` or `--solar-spectral-var`, `time` | `time (N,)`; spectral `(time, nspec)` where `nspec ∈ {14 SW bands, 112/224 g-points}` | 14 RRTMG-SW bands → 112 g-points via `bnd_limits_gpt` (when `nspec<50`) | `external.py:303-355` `_load_time_gpt`; `external.py:1115-1141`; `_expand_bands_to_gpoints` |
-| Aerosol climatology — `--aerosol-file` (when `--aerosol-forcing external`) | **`aod`** [550 nm, dimensionless], `time`, `lat`/`latitude`, optional `lon`, optional band axis | `(time=12, lat)`; Kinne-style `(time, lnwl, lat, lon)` → zonal+band-averaged | Bands collapsed | `external.py:171-227` `_load_monthly_zonal`; `external.py:984-1010` |
-| Volcanic aerosol — `--volcanic-aerosol-file` | CMIP6 `ext_sun`/`ext_earth` + `altitude` dim OR Kinne `aod` | Auto-dispatched; CMIP6: `(solar_bands, lat, altitude, month)` → vertically integrated, band-averaged `(time=12, lat)` | 14 SW or 16 LW bands (averaged) | `external.py:807-907`; `_load_volcanic_aerosol` auto-dispatch |
+| SST/SIC — `--forcing-path` (COBE preset) | `SST_cpl` [K], `ice_cov` [%], `time`, `lat`, `lon` | `(ntime, nlat, nlon)` regular lat-lon; regridded to `(ntime, 6, n, n)` CS or `(ntime, n_lat, n_lon)` Gaussian | Surface only | `amip.py` preset; `amip.py` loader (`load_amip_forcing`); `sic_scale=0.01` (% → fraction), `sst_offset=0.0` |
+| SST/SIC — `--forcing-path` (HadISST preset) | `sst` [°C], `sic` [fraction], `time`, `lat`, `lon` | `(ntime, nlat, nlon)` | Surface only | `amip.py`; `sst_offset=+273.15`, `sic_scale=1.0` |
+| SST/SIC — `--forcing-path` (custom) | `--sst-var`/`--sic-var`, `time`, `lat`, `lon` | `(ntime, nlat, nlon)` or `(nlat, nlon)` → broadcast to `(1, nlat, nlon)` | Surface only | `amip.py` |
+| SST/SIC — `--forcing-path` (ICON unstructured) | `<sst_var>`, `<sic_var>`, `clon` [rad], `clat` [rad], `time` | `(ntime, ncell)` unstructured; KD-tree nearest-neighbour regridded | Surface only | `amip.py` |
+| SIC split file — `--sic-path` | `<sic_var>` only | `(ntime, nlat, nlon)` or `(ntime, ncell)` | Surface only | `amip.py` |
+| Ozone — `--ozone-file` (when `--ozone-forcing external`) | `ozone` / `vmro3` / `o3` / `O3` / `tro3` [mol/mol], `time`, `lat`, optional `plev`/`level`/`lev` | `(time, lat[, plev])`; CMIP `(time, plev, lat, lon)` → zonal-mean, `lat`/`plev` axis swap | `plev` (Pa; hPa auto-converted) | `external.py` `_load_monthly_zonal_with_levels`; `external.py` `get_ozone_at_time`; auto cyclic (`ntime=12`) vs linear-in-time (`ntime>12`, `external.py`) |
+| GHG annual — `--ghg-file` (when `--ghg-forcing external`, which selects `GHGConfig(source="annual_file")`) | `CO2`, `CH4`, `N2O`, `CFC_11`, `CFC_12` all in **one file**, `time` as `"year as %Y.%f"` | `(time, lat=1, lon=1)` → squeezed to `(time,)`; 5 series | Global-mean scalar | `external.py` `_load_ghg_annual_file`; `external.py` `annual_file` branch |
+| GHG timeseries — `GHGConfig(source="file")` (library API; not selectable from `run_amip.py`) | `co2_ppmv`, `ch4_ppbv`, `n2o_ppbv`, `time` | `(time,)` days | Global-mean scalar | `external.py` `file` branch |
+| Solar TSI — `--solar-file` (when `--solar-source file`) | `tsi` (or `--solar-tsi-var`), `time` | `(time,)` | Broadband scalar | `external.py` `_load_timeseries`; simulation day mapped onto the file's CF time anchor by `_simday_to_file_day` |
+| Solar spectral — `--solar-file` (when `--solar-source spectral_file`) | TSI (`--solar-tsi-var`, required), `solar_fraction_by_gpt` or `--solar-spectral-var`, `time`; case-insensitive names | `time (N,)`; spectral `(time, nspec)` | `nspec` equal to the SW table's band count (14) is expanded to its g-points via `bnd_limits_gpt`, source-weighted within bands; otherwise used as per-g-point fractions | `external.py` `_load_time_gpt`, `get_solar_forcing_at_time`, `_expand_bands_to_gpoints` |
+| Aerosol climatology — `--aerosol-file` (when `--aerosol-forcing external`) | `aod` [dimensionless], `time`, `lat`/`latitude`, optional `lon`, optional band axis | `(time, [band,] lat[, lon])` | A band axis with SW band edges is collapsed solar-weighted (`band="gray"`, radiation) or to the 550 nm band (`band="vis"`, droplet number); when the caller passes model longitudes the file must have a `lon` axis and is regridded bilinearly per column, otherwise it is zonally averaged | `external.py` `get_aerosol_at_time`, `_load_monthly_zonal_anchored`, `_collapse_sw_bands`; 12 records cyclic, more non-cyclic |
+| Volcanic aerosol — `--volcanic-aerosol-file` | CMIP6 `ext_sun` (+ `ext_earth`, `omega_sun`, `g_sun`) on an `altitude` axis, or a legacy column `aod` | CMIP6: `(solar_bands, lat, altitude, month)` | CMIP6 files are detected by `ext_sun` and integrated over altitude; scaled by `--volcanic-aerosol-scale` and added on top of the baseline aerosol; a file with only LW `ext_earth` (no `ext_sun`) is rejected | `external.py` `_load_volcanic_auto`, `_load_volcanic_cmip6` |
 
 There is **no loader today** for: per-species GHG concentrations,
 anthropogenic/biomass-burning emissions, CMIP7 UOEXETER 4D optical
@@ -130,56 +130,56 @@ Species set (BB4CMIP7): `BC, OC, SO2, NH3, NMVOC, NOx, CO, CO2, CH4, C10H16, C2H
 ### ✅ Correct or recoverable matches
 
 - **Ozone, CMIP7 historical (`vmro3_..._gn_YYYY.nc`) → `--ozone-forcing external --ozone-file ...`**
-  - `vmro3` is in `_OZONE_VARNAMES` (`external.py:714`), auto-detected.
-  - Time axis `days since 1850-01-01` with calendar `noleap` — `_to_days_float` handles numeric + `days since` trivially (`external.py:92-105`), so there is no `months since` parsing pitfall like the CMIP6 file had.
-  - Shape `(time, plev, lat, lon)` with `plev` in hPa is reduced zonally and axis-swapped to `(time, lat, plev)` by `_load_monthly_zonal_with_levels` (`external.py:278-296`); hPa → Pa via the `units="hPa"` branch (`external.py:270-271`).
-  - `ntime=276 > 12` → `_interp_time_linear` preserves interannual evolution (`external.py:787-790`).
+  - `vmro3` is in `_OZONE_VARNAMES` (`external.py`), auto-detected.
+  - Time axis `days since 1850-01-01` with calendar `noleap` — `_to_days_float` handles numeric + `days since` trivially (`external.py`), so there is no `months since` parsing pitfall like the CMIP6 file had.
+  - Shape `(time, plev, lat, lon)` with `plev` in hPa is reduced zonally and axis-swapped to `(time, lat, plev)` by `_load_monthly_zonal_with_levels` (`external.py`); hPa → Pa via the `units="hPa"` branch (`external.py`).
+  - `ntime=276 > 12` → `_interp_monthly_noncyclic` preserves interannual evolution (`external.py`).
   - **One practical limitation**: the ingestion opens a single path. The historical span is sharded across 5 or 6 50-year chunks (`185001-189912`, …). Running `> 2000` needs either `xarray.open_mfdataset` pre-concat or concatenating the chunk that covers the simulation window; the loader does not glob.
 
 - **Ozone, CMIP7 climatology (`vmro3_..._gn_185001-185012-clim.nc`) → same flags**
-  - `ntime=12` → `_interp_monthly_cyclic` branch (`external.py:786`). Works without change.
+  - `ntime=12` → `_interp_monthly_cyclic` branch (`external.py`). Works without change.
 
 - **Solar CMIP7 TSI-only (`solar/multiple_..._gn_185001-202312.nc`) → `--solar-source file --solar-file ... --solar-tsi-var tsi`**
-  - Lowercase `tsi(time)` is the default (`SolarConfig.tsi_var="tsi"`, `external.py:1085`), so no CLI override is needed — cleaner than CMIP6 which required `--solar-tsi-var TSI`.
-  - Time units `days since 1850-01-01` match `_REF_YEAR=1850` exactly (`external.py:1106`).
+  - `tsi(time)` matches the default (`SolarConfig.tsi_var="tsi"`, `external.py`); variable names are matched case-insensitively, so no CLI override is needed.
+  - Time units `days since 1850-01-01` are read as the file's CF anchor; `_simday_to_file_day` maps simulation days onto it (`external.py`).
 
 - **SST/SIC CMIP7 (`tos`, `siconc`) → `--forcing-path <tos-file> --sic-path <siconc-file>` with custom vars**
   - Requires explicit CLI flags because neither the COBE nor HadISST preset matches:
     - `--sst-var tos --sst-offset 273.15` (file is °C)
     - `--sic-var siconc --sic-scale 0.01` (file is %)
     - `--sic-path ...siconc_...nc` (SIC is in a separate file)
-  - Shape `(1836, 180, 360)` with 1° regular grid and `lat=-89.5…89.5`, `lon=0.5…359.5` is consumed by `load_amip_forcing` → `RegularGridInterpolator` (`amip.py:417-427`).
-  - Time axis `days since 1870-01-01`, calendar `gregorian`, numeric float64 — handled by `_time_coord_to_days` numeric branch (`amip.py:164-172`).
+  - Shape `(1836, 180, 360)` with 1° regular grid and `lat=-89.5…89.5`, `lon=0.5…359.5` is consumed by `load_amip_forcing` → `RegularGridInterpolator` (`amip.py`).
+  - Time axis `days since 1870-01-01`, calendar `gregorian`, numeric float64 — handled by `_time_coord_to_days` numeric branch (`amip.py`).
   - Consider using `tosbcs`/`siconcbcs` instead: these are the Taylor-smoothed mid-month boundary-condition fields (`cell_methods = time: point`) and are the recommended AMIP inputs per PCMDI AMIP spec (the non-`bcs` variants are monthly means that can under-represent the seasonal cycle when sampled daily).
 
 ### ⚠️ Mismatches / bugs
 
 - **GHG — CMIP7 drops the combined annual-mean file used by the loader**
-  - `--ghg-forcing annual_file` expects one NetCDF with **all five** variables `CO2, CH4, N2O, CFC_11, CFC_12` (`external.py:547`) plus time in `"year as %Y.%f"` (`external.py:531-532`).
+  - `--ghg-forcing external` (source `annual_file`) expects one NetCDF with **all five** variables `CO2, CH4, N2O, CFC_11, CFC_12` (`external.py`) plus time in `"year as %Y.%f"` (`external.py`).
   - CMIP7 ships **one file per species**, lowercase variable name matching the filename (`co2`, `ch4`, …), `time` in `"days since 1850-01-01"`, monthly. The underscore form `CFC_11` does not exist — it is `cfc11`/`cfc12`.
-  - `--ghg-forcing file` also fails: it expects `co2_ppmv, ch4_ppbv, n2o_ppbv` **in one file** as 1-D `(time,)` arrays (`external.py:592`). Split files + lowercase names without unit suffixes break this too.
+  - The library's `GHGConfig(source="file")` path also fails: it expects `co2_ppmv, ch4_ppbv, n2o_ppbv` **in one file** as 1-D `(time,)` arrays (`external.py`). Split files + lowercase names without unit suffixes break this too.
   - **Fix needed**: new `source="annual_file_cmip7"` (or similar) that opens *N* paths (one per species) or a single pre-concatenated file, with explicit `co2/ch4/n2o/cfc11/cfc12` variable names and `days since <year>` time parsing. Unit scaling also changes: CMIP6 stored mole fractions with native scale factors (1e-6/1e-9/1e-12); CMIP7 stores already-scaled values in `ppm`/`ppb`/`ppt` → drop the per-species multiplier in `get_ghg_at_time` for this path.
   - Note: the `gm` files are global-monthly-mean; for zonal GHG variations use the `gnz` (12 zonal bands) or `gr1z` (2 hemispheres) variants — neither shape matches the current 1-D `(time,)` expectation.
 
 - **Aerosol — CMIP7 has no `aod` variable**
-  - `_load_monthly_zonal(path, "aod")` is hard-coded in `get_aerosol_at_time` (`external.py:985`). CMIP7 UOEXETER files carry `ext` / `asy` / `ssa` / `nd` / `reff` / `sad` / `vd` — *not* AOD.
+  - `get_aerosol_at_time` reads the variable `aod` (`_load_monthly_zonal_anchored(path, "aod", band)`, `external.py`). CMIP7 UOEXETER files carry `ext` / `asy` / `ssa` / `nd` / `reff` / `sad` / `vd` — *not* AOD.
   - Shape is `(time=12, lat=36, height=70, wavelength=41)`. `ext` is a 4-D **volume extinction coefficient** in m⁻¹. To produce a column AOD one must integrate over `height` and pick (or interpolate to) 550 nm from the 41-bin wavelength axis.
-  - Fire-path: first `ValueError: Variable 'aod' not found in <file>` at `external.py:187`.
-  - **Fix needed**: auto-detect CMIP7 aerosol files by presence of `ext` + `height` + `wavelength` dims (analogous to `_is_cmip6_volcanic_file`), then `(a)` vertically integrate `ext` × `Δz`, `(b)` select the 550 nm bin from `wavelength`, `(c)` return `(mid_days, lat, aod_column)`. Alternatively (preferred for RRTMG-SW) keep `wavelength` as an axis, remap to 14 RRTMG-SW band weights, and thread the band dimension through the aerosol forcing path the same way the spectral-band-aware Kinne plan would.
+  - Fire-path: first `ValueError: Variable 'aod' not found in <file>` at `external.py`.
+  - **Fix needed**: auto-detect CMIP7 aerosol files by presence of `ext` + `height` + `wavelength` dims (analogous to the `ext_sun` check in `_load_volcanic_auto`), then `(a)` vertically integrate `ext` × `Δz`, `(b)` select the 550 nm bin from `wavelength`, `(c)` return `(mid_days, lat, aod_column)`. Alternatively (preferred for RRTMG-SW) keep `wavelength` as an axis, remap to 14 RRTMG-SW band weights, and thread the band dimension through the aerosol forcing path the same way the spectral-band-aware Kinne plan would.
 
 - **Volcanic — CMIP7 has no separate volcanic file**
-  - CMIP6 shipped `bc_aeropt_cmip6_volc_lw_b16_sw_b14_*.nc` with `ext_sun`/`ext_earth` + `altitude` — detected by `_is_cmip6_volcanic_file` (`external.py:807-819`).
+  - CMIP6 shipped `bc_aeropt_cmip6_volc_lw_b16_sw_b14_*.nc` with `ext_sun`/`ext_earth` + `altitude` — detected by the presence of `ext_sun` in `_load_volcanic_auto` (`external.py`).
   - CMIP7 folds stratospheric aerosol into the UOEXETER aerosolProperties product (same `ext`/`height`/`wavelength` layout as tropospheric aerosol). Neither `ext_sun` nor `altitude` are present.
-  - `_is_cmip6_volcanic_file` returns `False` → dispatch falls through to `_load_monthly_zonal(path, "aod")` → same "no `aod` variable" failure as the main aerosol file.
+  - Without `ext_sun`, `_load_volcanic_auto` falls through to the column-`aod` loader → same "no `aod` variable" failure as the main aerosol file.
   - **Fix needed**: extend the CMIP6 volcanic loader (or add a sibling) to recognise `ext` + `height` + `wavelength` and select the 550 nm (or RRTMG-SW) band before vertical integration. The 70-layer `height` axis in CMIP7 (5 → 39.5 km above sea level) matches the CMIP6 altitude grid exactly — algorithmically the vertical integration step is identical.
 
 - **Solar spectral — CMIP7 stores SSI on a nm-wavelength axis, not on RRTMG bands**
-  - `spectral_file` path expects `(time, nspec)` with `nspec ∈ {14 RRTMG-SW bands, 112 g-points, 224 g-points}` (`external.py:1129-1133`).
+  - `spectral_file` path expects `(time, nspec)` with `nspec` equal to the SW table's band count (14, expanded to g-points) or its g-point count (112 reduced / 224 full) (`external.py`).
   - CMIP7 provides `ssi(time, wlen)` with `wlen=3890` bins from 10.5 nm to 99 975 nm in `W m⁻² nm⁻¹`, i.e. a fine-resolution spectrum covering UV → far-IR, *not* a per-band solar fraction.
   - Passing this file to `--solar-source spectral_file --solar-spectral-var ssi` will:
-    1. Pass the `spec.ndim==2` and `spec.shape[0]==ntime` checks (`external.py:336-341`), then
-    2. Hit `spec_series.shape[1]=3890`, which is ≥ 50, so the band-expansion branch is skipped,
-    3. Try to feed a 3890-long per-g-point fraction into the RRTMG-SW solver that expects 112 g-points — shape mismatch downstream.
+    1. Pass the `spec.ndim==2` and `spec.shape[0]==ntime` checks (`external.py`), then
+    2. Hit `spec_series.shape[1]=3890`, which does not equal the table's band count, so the band-expansion branch is skipped,
+    3. Try to feed a 3890-long per-g-point fraction into the SW solver, which expects one value per g-point of its table — shape mismatch downstream.
   - **Fix needed**: new CMIP7 path that integrates `ssi(time, wlen)` × `wlenbinsize` over each of the 14 RRTMG-SW band intervals (available in the lookup table used by `_expand_bands_to_gpoints`), yielding `(time, 14)` band-integrated power. Divide by total TSI for per-band fractions, then expand to g-points via the existing `_expand_bands_to_gpoints`. The file carries `tsi(time)` directly, so the overall scale is unambiguous.
 
 - **Multi-chunk concatenation**
@@ -214,7 +214,7 @@ scripts/run/run_amip.py \
 
 Dropped relative to CMIP6 until loaders are updated:
 - `--ghg-forcing annual_file --ghg-file …` (use `--ghg-forcing constant` with per-period fixed concentrations in the meantime).
-- `--aerosol-forcing external --aerosol-file …` (use `--aerosol-forcing constant` / `use_reference_if_missing=True`).
+- `--aerosol-forcing external --aerosol-file …` (use `--aerosol-forcing off`).
 - `--solar-source spectral_file` (use broadband `file` only; spectral requires a new band-integration loader).
 - `--volcanic-aerosol-file …` (none).
 
@@ -223,9 +223,9 @@ Dropped relative to CMIP6 until loaders are updated:
 1. **`external.py` — CMIP7 GHG loader**
    Add `source="per_species_files"` (or similar) to `GHGConfig` that accepts a mapping `{co2: path, ch4: path, …}` (or a directory + glob) and reads lowercase per-species variables with `days since …` monthly time axes.  Keep the existing `annual_file` path for CMIP6.
 2. **`external.py` — CMIP7 aerosol loader**
-   Auto-detect `ext + height + wavelength` dims (as `_is_cmip6_volcanic_file` does for `ext_sun + altitude`), integrate over height, pick the 550 nm bin from `wavelength`, return `(mid_days, lat, aod_column)` so the rest of `get_aerosol_at_time` is unchanged.  Optional band-aware variant: keep `wavelength` → remap to RRTMG-SW 14 bands and thread through as a band axis.
+   Auto-detect `ext + height + wavelength` dims (as `_load_volcanic_auto` does for `ext_sun`), integrate over height, pick the 550 nm bin from `wavelength`, return `(mid_days, lat, aod_column)` so the rest of `get_aerosol_at_time` is unchanged.  Optional band-aware variant: keep `wavelength` → remap to RRTMG-SW 14 bands and thread through as a band axis.
 3. **`external.py` — CMIP7 volcanic support**
-   Same detection as aerosol; `altitude` is replaced by `height` (both in m or km). Integration logic is otherwise identical to `_load_volcanic_cmip6` (`external.py:822-900`).
+   Same detection as aerosol; `altitude` is replaced by `height` (both in m or km). Integration logic is otherwise identical to `_load_volcanic_cmip6` (`external.py`).
 4. **`external.py` — CMIP7 spectral solar loader**
    Integrate `ssi(time, wlen)` × `wlenbinsize` over RRTMG-SW band wavelength intervals → `(time, 14)` per-band power; optionally normalize by `tsi(time)` and feed the existing `_expand_bands_to_gpoints` path.
 5. **Multi-file concatenation**

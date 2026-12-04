@@ -1949,6 +1949,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   momentum_time_integrator=None, barotropic_solver=None,
                   barotropic_pcg_variant=None,
                   barotropic_diffusion_alpha=None, n_barotropic_substeps=None,
+                  barotropic_diffusion_book_transport=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -2080,6 +2081,8 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("barotropic_implicit_pcg_variant",
                                barotropic_pcg_variant),
                               ("barotropic_diffusion_alpha", barotropic_diffusion_alpha),
+                              ("barotropic_diffusion_book_transport",
+                               barotropic_diffusion_book_transport),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -2526,6 +2529,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   momentum_time_integrator=None, barotropic_solver=None,
                   barotropic_pcg_variant=None,
                   barotropic_diffusion_alpha=None, n_barotropic_substeps=None,
+                  barotropic_diffusion_book_transport=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -2585,6 +2589,8 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                               ("barotropic_implicit_pcg_variant",
                                barotropic_pcg_variant),
                               ("barotropic_diffusion_alpha", barotropic_diffusion_alpha),
+                              ("barotropic_diffusion_book_transport",
+                               barotropic_diffusion_book_transport),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -2870,7 +2876,9 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                        bathy_smoothing_passes=0,
                        smc03_bottom_2nd_order=None,
                        barotropic_sw_div_damp_factor=None,
-                       barotropic_sw_damp_v=None):
+                       barotropic_sw_damp_v=None,
+                       tracer_advection_constant_preserving=None,
+                       tracer_diffusion_no_flux_coast=None):
     """Build a cubed-sphere ocean (FV3 C-D grid baroclinic backend) with NEMO's
     OWN eORCA1 bathymetry/land-mask regridded onto the cube cell centres, for the
     faithful CORE-II comparison. The 3rd grid; reuses run_omip._create_setup (FC +
@@ -2937,6 +2945,10 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                               ("div_damp_4", div_damp_4),
                               ("baroclinic_rk3", baroclinic_rk3),
                               ("velocity_ceiling", velocity_ceiling),
+                              ("tracer_advection_constant_preserving",
+                               tracer_advection_constant_preserving),
+                              ("tracer_diffusion_no_flux_coast",
+                               tracer_diffusion_no_flux_coast),
                               ("pgf_scheme", pgf_scheme),
                               ("bottom_drag_r", bottom_drag_r),
                               ("bottom_drag_bbl_thickness",
@@ -3857,6 +3869,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      partial_cell=False, dz_ref_override=None,
                      n_barotropic_substeps=None,
                      barotropic_solver=None, barotropic_pcg_variant=None,
+                     barotropic_diffusion_book_transport=None,
                      freeze_floor=None, freezing=None,
                      runoff_depth_spread_m=None, mle=None,
                      bottom_drag_scheme=None, bottom_drag_cd0=None,
@@ -3980,6 +3993,8 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                               ("barotropic_solver", barotropic_solver),
                               ("barotropic_implicit_pcg_variant",
                                barotropic_pcg_variant),
+                              ("barotropic_diffusion_book_transport",
+                               barotropic_diffusion_book_transport),
                               ("freeze_floor", freeze_floor),
                               ("freezing", freezing),
                               ("runoff_depth_spread_m", runoff_depth_spread_m),
@@ -7419,6 +7434,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--cube-velocity-ceiling", type=float, default=None,
                    help="cube: clip |u|,|v| to this [m/s] each step -- bounds the sub-grid "
                         "marginal-sea jet spikes (caveated open-ocean run).")
+    p.add_argument("--cube-tracer-constant-preserving",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="cube: add q*div_h(u) to the FCT tracer tendency so a uniform "
+                        "tracer stays uniform (config default True). --no-... selects the "
+                        "pre-2026-11-26 operator, where uniform salinity drifts wherever "
+                        "the flow is divergent.")
+    p.add_argument("--cube-tracer-diffusion-no-flux",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="cube: horizontal tracer diffusion with land/seafloor faces closed "
+                        "(C-grid, thickness-weighted; config default True). --no-... selects "
+                        "the pre-2026-11-30 A-grid Laplacian, which diffuses across one-cell "
+                        "land strips.")
     p.add_argument("--cube-mask-marginal-seas", action="store_true",
                    help="cube: mask poorly-resolved semi-enclosed marginal seas "
                         "(Med/Black/Red/Gulf/Baltic/Hudson) to land — their sub-grid "
@@ -7674,6 +7701,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "default is implicit_cn (Crank-Nicolson, NEUTRAL -- no fast-gravity-wave damping).")
     p.add_argument("--barotropic-diffusion-alpha", type=float, default=None,
                    help="Barotropic 2D Laplacian damping coefficient (explicit_substep).")
+    p.add_argument("--barotropic-diffusion-book-transport",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="Tripole, lat-lon and MPAS grids: book the explicit_substep eta "
+                        "damping's volume flux into the tracer transport (config default True). --no-... selects the "
+                        "pre-2026-11-25 unbooked behaviour, where tracers never see "
+                        "the water the damping moves.")
     p.add_argument("--n-barotropic-substeps", type=int, default=None,
                    help="Number of barotropic substeps (explicit_substep).")
     p.add_argument("--barotropic-time-filter", default=None, choices=[None,"box","cosine"],
@@ -9549,6 +9582,7 @@ def main() -> int:
             barotropic_solver=args.barotropic_solver,
             barotropic_pcg_variant=args.barotropic_pcg_variant,
             barotropic_diffusion_alpha=args.barotropic_diffusion_alpha,
+            barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
@@ -9627,6 +9661,8 @@ def main() -> int:
             mask_marginal_seas=args.cube_mask_marginal_seas,
             dt=args.dt,
             velocity_ceiling=args.cube_velocity_ceiling,
+            tracer_advection_constant_preserving=args.cube_tracer_constant_preserving,
+            tracer_diffusion_no_flux_coast=args.cube_tracer_diffusion_no_flux,
             partial_cell=args.partial_cell,
             pgf_scheme=args.cube_pgf_scheme,
             bottom_drag_r=args.cube_bottom_drag_r,
@@ -9659,6 +9695,7 @@ def main() -> int:
             mle=mle_cfg, dz_ref_override=_nemo_dz,
             barotropic_solver=args.barotropic_solver,
             barotropic_pcg_variant=args.barotropic_pcg_variant,
+            barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             gm_treguier=args.gm_treguier, gm_aei0=args.gm_aei0,
             gm_kappa_min=args.gm_kappa_min,
             convection_cfg=build_enhanced_diffusion_config(args),
@@ -9802,6 +9839,7 @@ def main() -> int:
             barotropic_solver=args.barotropic_solver,
             barotropic_pcg_variant=args.barotropic_pcg_variant,
             barotropic_diffusion_alpha=args.barotropic_diffusion_alpha,
+            barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
@@ -12641,7 +12679,11 @@ def main() -> int:
             # when the snapshot block above already did).
             state = _ensure_global_state(state)
             _write_run_restart(step, step * dt / _SEC_PER_DAY, state, ice_state)
-        if not args.smoke and steps_per_year > 0 and step % steps_per_year == 0:
+        # The final step is written after the loop, together with
+        # snapshot_final, so the window means are drained once and land in
+        # both files (#2525: draining here left snapshot_final without them).
+        if (not args.smoke and steps_per_year > 0 and step % steps_per_year == 0
+                and step != n_steps):
             yr = step // steps_per_year
             state = _ensure_global_state(state)
             # codex: drain here as well, or a window silently SPANS the
@@ -12660,11 +12702,18 @@ def main() -> int:
     # state digest all need the full staggered-v global layout (one gather).
     state = _ensure_global_state(state)
     _io = _is_io_proc()
+    _final_extra = _snapshot_extra(args, model, state, sf, dt, z_coord,
+                                   _flux_acc)
+    _final_day = n_steps * dt / _SEC_PER_DAY
     _save_snapshot(out_dir, "final", state, lat2d, lon2d, z_coord=z_coord,
                    io_proc=_io, ice_state=ice_state, grid=grid,
-                   step=step, day=day,
-                   extra=_snapshot_extra(args, model, state, sf, dt,
-                                         z_coord, _flux_acc))
+                   step=n_steps, day=_final_day, extra=_final_extra)
+    if not args.smoke and steps_per_year > 0 and n_steps % steps_per_year == 0:
+        _save_snapshot(out_dir, f"year{n_steps // steps_per_year:03d}", state,
+                       lat2d, lon2d, z_coord=z_coord, grid=grid, io_proc=_io,
+                       ice_state=ice_state, step=n_steps, day=_final_day,
+                       extra=_final_extra)
+        print(f"[snapshot] year {n_steps // steps_per_year} saved", flush=True)
     _write_run_restart(n_steps, n_steps * dt / _SEC_PER_DAY, state, ice_state)
     _amoc26n_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)
     _acc_drake_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)

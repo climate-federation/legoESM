@@ -33,6 +33,7 @@ References
 from __future__ import annotations
 
 import logging
+import math
 from typing import Callable, NamedTuple
 
 import jax
@@ -707,7 +708,7 @@ def _vertical_advection_upwind_sigma(
 # "sb" is the conservative Simmons-Burridge flux form, HYBRID-lane only
 # (:func:`vertical_advection_hybrid_sb`); "van_leer" is SIGMA-lane only.
 # Each lane refuses the other's scheme rather than run it silently inert.
-VERTICAL_ADVECTION_SCHEMES = ("upwind", "van_leer", "sb")
+VERTICAL_ADVECTION_SCHEMES = ("upwind", "van_leer", "sb", "ppm")
 
 
 def van_leer_face_values_sigma(
@@ -739,6 +740,7 @@ def _van_leer_face_values(
     field: jax.Array,
     dc_full: jax.Array,
     d_layer: jax.Array,
+    smoothing_width: float = 0.0,
 ) -> tuple[jax.Array, jax.Array]:
     """Metric-aware van-Leer face values on any monotone vertical coordinate.
 
@@ -783,6 +785,32 @@ def _van_leer_face_values(
     dsp = _pad_last(d_layer, 1, 1)  # (..., nlev+2)
     d_above, d_below = dsp[..., :-1], dsp[..., 1:]          # (..., nlev+1)
     d_sum = d_above + d_below
+
+    if smoothing_width > 0.0:
+        from legoesm.core.smooth import smooth_abs, smooth_max, smooth_min
+
+        # Work in mixing-ratio increments, avoiding singular slope ratios at
+        # plateaus. The harmonic mean tends to the hard van Leer slope as
+        # width tends to zero; equal slopes and constant fields remain exact.
+        delta = f_j - f_jm1
+        above = (f_jm1 - f_jm2) * (dc_loc / dc_up)
+        below = (f_jp1 - f_j) * (dc_loc / dc_dn)
+        abs_delta = smooth_abs(delta, smoothing_width**2)
+        abs_above = smooth_abs(above, smoothing_width**2)
+        abs_below = smooth_abs(below, smoothing_width**2)
+        slope_pos = (above * abs_delta + delta * abs_above) / (abs_above + abs_delta)
+        slope_neg = (below * abs_delta + delta * abs_below) / (abs_below + abs_delta)
+        corrections = jnp.stack(((d_above / d_sum) * slope_pos,
+                                 (d_below / d_sum) * slope_neg))
+        # median(c, 0, delta) is clip(c, min(0,delta), max(0,delta)).
+        # Smooth max/min of the SAME three values are opposite at c=delta=0:
+        # their sum cancels exactly, preserving a constant field. This also
+        # approaches the hard stretched-grid clip as width tends to zero.
+        sharpness = 1.0 / smoothing_width
+        upper = smooth_max(smooth_max(corrections, 0.0, sharpness), delta, sharpness)
+        lower = smooth_min(smooth_min(corrections, 0.0, sharpness), delta, sharpness)
+        bounded = corrections + delta - (upper + lower)
+        return f_jm1 + bounded[0], f_j - bounded[1]
 
     eps = 1e-30
     t_grad = ratio_grad_floor(jnp.result_type(field))
@@ -1018,6 +1046,322 @@ def vertical_advection(
     return _vertical_advection_upwind_sigma(field, sigma_dot, sigma_coord)
 
 
+#: Vertical schemes of the prescribed-wind tracer transport models:
+#: "upwind" = the in-tendency path (legacy name: its operator is no longer donor
+#: cell but the continuity-paired :func:`vertical_advection_tracer` chosen by
+#: the model's ``tracer_vertical_scheme``);
+#: "fv3_remap" = the split Lagrangian remap (:func:`vertical_remap_sigma_fv3`).
+TRACER_VERTICAL_SCHEMES = ("upwind", "fv3_remap")
+
+
+def check_tracer_vertical_scheme(scheme: str) -> None:
+    """Raise on an unknown prescribed-wind tracer vertical scheme."""
+    if scheme not in TRACER_VERTICAL_SCHEMES:
+        raise ValueError(f"unknown vertical_scheme {scheme!r}; expected one "
+                         f"of {TRACER_VERTICAL_SCHEMES}")
+
+
+#: FV3 tracer remap order of the certified duo deck (``FV3DuoConfig.kord_tr``).
+FV3_REMAP_KORD_TR = 9
+
+
+def vertical_remap_sigma_fv3(
+    q: jax.Array,
+    sigma_dot: jax.Array,
+    sigma_coord: SigmaCoordinate,
+    dt: float,
+    *,
+    kord: int = FV3_REMAP_KORD_TR,
+) -> jax.Array:
+    """Split Lagrangian vertical step of prescribed-wind tracer transport,
+    using the FV3 tracer remap kernel.
+
+    Not FV3's transport itself (FV3 moves layers with the air-mass fluxes of
+    its own dynamics and remaps the resulting pressure interfaces); here the
+    interface displacement is PRESCRIBED, ``dt * sigma_dot``, and the
+    horizontal step before it is the caller's advective-form one.  The
+    layer interfaces are moved for one step (Lagrangian surfaces) and the
+    tracer is remapped back to the fixed sigma levels with the certified
+    duo remap
+    :func:`legoesm.core.fv3_mapz.map1_q2` (``fv_mapz.F90`` tracer branch:
+    ``iv=0`` positive-definite ``scalar_profile``, ``kord`` 9 = the duo
+    deck's ``kord_tr``, ``q_min=0``, no ``fillz`` as the deck's
+    ``fill=.F.``).
+
+    Source (Lagrangian) interfaces: ``sigma_half + dt * sigma_dot``; target
+    (Eulerian) interfaces: ``sigma_half``.  The coordinate is sigma itself:
+    with a uniform surface pressure ``p = p_s sigma`` and the remap is
+    homogeneous of degree 0 in the coordinate (only thickness ratios enter
+    ``scalar_profile`` / ``_rezone``), so a ``p_s`` scale factor cancels.
+
+    Budget (RULE 0): the remap conserves the column integral of the tracer
+    over the Lagrangian layers, ``sum_k q_new dsigma_k == sum_k q
+    dsigma_lag_k`` to round-off, because both interface sets share the top
+    and bottom (``sigma_dot`` is zero there).  It is the advective form of
+    ``dq/dt = -sigma_dot dq/dsigma`` (a uniform tracer stays uniform), like
+    the upwind operator it replaces.  KNOWN NON-CONSERVING PATH (reported,
+    RULE 0): composed with the callers' advective-form horizontal step the
+    GLOBAL tracer mass is not conserved (measured, DCMIP 1-2 lat-lon
+    72x144 L30, one day: -0.023 %, vs -8.2 % for the upwind default);
+    closing it needs flux-form horizontal transport on evolving layer
+    thicknesses, a design change.
+
+    Refusals (never clip): a nonzero ``sigma_dot`` at the model top or
+    surface (mass would leave the column; read from the bits of the
+    caller's values, so -0.0 passes and a subnormal does not), a
+    subnormal ``sigma_dot`` or ``dt``, a nonzero wind whose
+    ``dt * sigma_dot`` underflows, a displacement that rounds on the
+    interface by more than 1e-3 of an adjacent layer, a non-finite interface or thickness, Lagrangian interfaces
+    that cross or touch (``dsigma_lag <= 0``, the vertical Lagrangian CFL
+    limit), a target layer of non-positive thickness, a non-scalar dt,
+    and a target edge the rezone cannot bracket, raise at run time through
+    ``equinox.error_if`` (``EQX_ON_ERROR=raise``, equinox's default; under
+    ``EQX_ON_ERROR=nan`` the output is NaN-poisoned instead, never a
+    plausible value).  Geometry, guards and kernel run in the promoted
+    dtype of tracer, wind, dt and coordinate; only the output is cast back
+    to the tracer dtype.
+
+    Parameters
+    ----------
+    q : (..., nlev, n_tracers)
+    sigma_dot : (..., nlev+1) at half levels, evaluated by the caller at the
+        mid-time of the step.
+    sigma_coord : SigmaCoordinate
+    dt : step [s]
+    kord : FV3 remap order (STATIC; ``kord <= 7`` is refused by fv3_mapz).
+
+    Returns
+    -------
+    (..., nlev, n_tracers) remapped tracers.
+    """
+    import equinox as eqx
+
+    *lead, nlev, ntr = q.shape
+    if sigma_dot.shape != (*lead, nlev + 1):
+        raise ValueError(f"sigma_dot shape {sigma_dot.shape} != "
+                         f"{(*lead, nlev + 1)}")
+    if tuple(jnp.shape(sigma_coord.sigma_half)) != (nlev + 1,):
+        raise ValueError(f"sigma_half shape {jnp.shape(sigma_coord.sigma_half)}"
+                         f" != {(nlev + 1,)}")
+    for _nm, _a in (("q", q), ("sigma_dot", sigma_dot)):
+        if not jnp.issubdtype(jnp.asarray(_a).dtype, jnp.floating):
+            raise ValueError(f"vertical_remap_sigma_fv3: {_nm} must be a "
+                             f"real floating dtype, got {jnp.asarray(_a).dtype}")
+    dtype = q.dtype
+    im = math.prod(lead)
+    sd_in = sigma_dot.reshape(im, nlev + 1)
+    # NaN/Inf at a boundary is reported by the non-finite guard instead.
+    # Nonzero is read from the BITS (sign bit masked: -0.0 is allowed),
+    # so a subnormal boundary wind is refused even on backends that
+    # flush subnormals to zero in comparisons.
+    bnd = jnp.stack([sd_in[:, 0], sd_in[:, -1]])
+    _uint = {2: jnp.uint16, 4: jnp.uint32, 8: jnp.uint64}[
+        jnp.dtype(bnd.dtype).itemsize]
+    _bits = jax.lax.bitcast_convert_type(bnd, _uint)
+    _sign = jnp.array(1, _uint) << (8 * jnp.dtype(_uint).itemsize - 1)
+    _mag = _bits & ~_sign
+    boundary_flux = jnp.any((_mag != 0) & jnp.isfinite(bnd))
+    # A SUBNORMAL wind anywhere is refused: its product with dt is not
+    # reliable on flush-to-zero backends (bits nonzero, |value| < tiny).
+    _all_bits = jax.lax.bitcast_convert_type(sd_in, _uint) & ~_sign
+    subnormal = jnp.any((_all_bits != 0)
+                        & (jnp.abs(sd_in) < jnp.finfo(sd_in.dtype).tiny))
+    # The whole remap (geometry, guards and kernel) runs in the promoted
+    # dtype cdt of tracer, wind, dt and coordinate; only the output is cast
+    # back to the tracer dtype.  So no early cast of the wind or the
+    # coordinate can hide a crossing or erase a displacement, and the
+    # column budget closes on the geometry the kernel actually used.
+    dt_a = jnp.asarray(dt)
+    if dt_a.ndim != 0 or jnp.issubdtype(dt_a.dtype, jnp.complexfloating):
+        raise ValueError(f"vertical_remap_sigma_fv3: dt must be a real "
+                         f"scalar, got shape {dt_a.shape} {dt_a.dtype}")
+    if isinstance(dt, (int, float, np.integer, np.floating)):
+        # host scalar (checked with numpy, also when called under a trace):
+        # the conversion itself (e.g. x64 disabled) must not turn a nonzero
+        # dt into zero or a subnormal
+        _hdt = jax.dtypes.canonicalize_dtype(np.asarray(dt).dtype)
+        if np.issubdtype(_hdt, np.floating):
+            _dtc = float(np.asarray(dt, _hdt))
+            if float(dt) != 0.0 and abs(_dtc) < float(np.finfo(_hdt).tiny):
+                raise ValueError(f"vertical_remap_sigma_fv3: dt={dt!r} "
+                                 f"underflows in {_hdt}; refusing")
+    sh_raw = jnp.asarray(sigma_coord.sigma_half)
+    cdt = jnp.promote_types(
+        jnp.promote_types(jnp.promote_types(dtype, sd_in.dtype), dt_a.dtype),
+        sh_raw.dtype if jnp.issubdtype(sh_raw.dtype, jnp.floating)
+        else dtype)
+    if jnp.issubdtype(dt_a.dtype, jnp.floating):
+        _dt_u = {2: jnp.uint16, 4: jnp.uint32, 8: jnp.uint64}[
+            jnp.dtype(dt_a.dtype).itemsize]
+        _dt_bits = jax.lax.bitcast_convert_type(dt_a, _dt_u) & ~(
+            jnp.array(1, _dt_u) << (8 * jnp.dtype(_dt_u).itemsize - 1))
+        dt_nonzero = _dt_bits != 0
+        dt_subnormal = dt_nonzero & (jnp.abs(dt_a)
+                                     < jnp.finfo(dt_a.dtype).tiny)
+    else:
+        dt_nonzero = dt_a != 0
+        dt_subnormal = jnp.asarray(False)
+    disp = dt_a.astype(cdt) * sd_in.astype(cdt)
+    # a nonzero wind whose displacement underflows (flushed to zero or
+    # subnormal) over a nonzero step would silently drop motion: refused;
+    # dt's own zero/subnormal test reads its bits (flush-to-zero safe)
+    underflow = dt_subnormal | (dt_nonzero & jnp.any(
+        (_all_bits != 0) & (jnp.abs(disp) < jnp.finfo(cdt).tiny)))
+    s_half = sh_raw.astype(cdt)
+    pe2 = jnp.broadcast_to(s_half, (im, nlev + 1))
+    pe1 = pe2 + disp
+    # The displacement may round in pe2 + disp, but not by more than
+    # 1e-3 of an adjacent target layer (a relative perturbation of that
+    # layer's budget); otherwise the motion is not representable: refused.
+    _dp2 = s_half[1:] - s_half[:-1]
+    _thin = jnp.minimum(_dp2[:-1], _dp2[1:])            # interior interfaces
+    rounded_away = jnp.any(    # gated on positive target layers below
+        jnp.abs((pe1 - pe2)[:, 1:-1] - disp[:, 1:-1]) > 1.0e-3 * _thin)
+    dp1 = pe1[:, 1:] - pe1[:, :-1]
+    dp2 = s_half[1:] - s_half[:-1]
+    nonfinite = (jnp.any(~jnp.isfinite(pe1)) | jnp.any(~jnp.isfinite(s_half))
+                 | jnp.any(~jnp.isfinite(dp1)) | jnp.any(~jnp.isfinite(dp2)))
+    # One guard per predicate, each with its own diagnostic (the finite
+    # checks are masked by ``nonfinite`` so a NaN reports as non-finite).
+    pe1 = eqx.error_if(
+        pe1, boundary_flux,
+        "vertical_remap_sigma_fv3: sigma_dot is nonzero at the top/surface "
+        "(mass would leave the column); refusing")
+    pe1 = eqx.error_if(
+        pe1, subnormal,
+        "vertical_remap_sigma_fv3: sigma_dot has a subnormal value "
+        "(unreliable displacement); refusing")
+    pe1 = eqx.error_if(
+        pe1, underflow,
+        "vertical_remap_sigma_fv3: a nonzero sigma_dot gives an underflowing "
+        "(zero/subnormal) displacement dt*sigma_dot; refusing")
+    pe1 = eqx.error_if(
+        pe1, nonfinite,
+        "vertical_remap_sigma_fv3: an interface or thickness is "
+        "non-finite; refusing")
+    pe1 = eqx.error_if(
+        pe1, ~nonfinite & jnp.any(~(dp2 > 0)),
+        "vertical_remap_sigma_fv3: a target (Eulerian) layer is not "
+        "positive in the remap dtype; refusing")
+    pe1 = eqx.error_if(
+        pe1, ~nonfinite & jnp.all(dp2 > 0) & rounded_away,
+        "vertical_remap_sigma_fv3: the displacement is not representable on "
+        "the interface (rounding > 1e-3 of an adjacent layer); refusing")
+    pe1 = eqx.error_if(
+        pe1, ~nonfinite & jnp.any(~(dp1 > 0)),
+        "vertical_remap_sigma_fv3: Lagrangian interfaces cross/touch "
+        "(vertical CFL); refusing")
+    q2 = _fv3_tracer_rezone_columns(q.astype(cdt).reshape(im, nlev, ntr),
+                                    pe1, pe2, kord, "vertical_remap_sigma_fv3")
+    return q2.astype(dtype).reshape(*lead, nlev, ntr)
+
+
+def _fv3_tracer_rezone_columns(q, pe1, pe2, kord: int, who: str):
+    """The FV3 tracer remap of ``q`` (im, nlev, ntr) from source interfaces
+    ``pe1`` to target interfaces ``pe2`` (both (im, nlev+1), same dtype as
+    ``q``) with the certified kernel :func:`legoesm.core.fv3_mapz.map1_q2`
+    (``fv_mapz.F90`` tracer branch, nq <= 5: ``iv=0`` ``scalar_profile``,
+    ``kord``, ``q_min=0``, no ``fillz``).  Tracers are folded into the
+    column axis (one rezone call).  An unbracketed target edge is refused
+    (``equinox.error_if``).  No guards on the geometry: callers own them."""
+    import equinox as eqx
+    from legoesm.core.fv3_mapz import map1_q2
+
+    im, nlev, ntr = q.shape
+    cdt = q.dtype
+    qc = jnp.moveaxis(q, -1, 1).reshape(im * ntr, nlev)
+    zero = jnp.zeros((im * ntr, 1), cdt)
+    pe1c = jnp.concatenate([zero, jnp.repeat(pe1, ntr, axis=0)], axis=1)
+    pe2c = jnp.concatenate([zero, jnp.repeat(pe2, ntr, axis=0)], axis=1)
+    dp2c = jnp.concatenate([zero, pe2c[:, 2:] - pe2c[:, 1:-1]], axis=1)
+    q2, ok = map1_q2(pe1c, jnp.concatenate([zero, qc], axis=1), pe2c, dp2c,
+                     nlev, nlev, 0, kord, 0.0, return_ok=True)
+    q2 = eqx.error_if(q2, ~ok, f"{who}: unbracketed target edge in the FV3 "
+                      "rezone; refusing")
+    return jnp.moveaxis(q2[:, 1:].reshape(im, ntr, nlev), 1, -1)
+
+
+def remap_tracers_fv3_pressure(q, pe1, pe2, *, kord: int = 9):
+    """FV3 Lagrangian-to-Eulerian tracer remap in PRESSURE for columns whose
+    Lagrangian interfaces ``pe1`` and Eulerian target interfaces ``pe2``
+    (``(..., nlev+1)``, top -> bottom, [Pa]) span the same column: the
+    top and bottom interfaces must be EQUAL (``fv_mapz`` remaps a column
+    onto the same total mass).  ``q``: ``(..., nlev, ntr)`` mixing ratios.
+
+    Same kernel and settings as :func:`vertical_remap_sigma_fv3` (FV3
+    ``map1_q2``, ``kord`` 9 = the duo deck's ``kord_tr``, ``q_min=0``, no
+    ``fillz``); conserves ``sum_k q dp`` per column to round-off.  ``q``,
+    ``pe1``, ``pe2`` must share one dtype (float32 or float64); the remap
+    runs and returns in it (no promotion, no output cast).
+    Refuses (``equinox.error_if``, never clips): non-finite interfaces or
+    tracers (in or out), unequal column ends, non-positive source or
+    target layers, an unbracketed target edge.  Used by the cube (FV3 duo) prescribed-wind
+    transport rows.
+
+    Dtype contract: float64 inputs need JAX x64 (refused otherwise when
+    the function sees them).  Under an ENCLOSING ``jax.jit`` with x64 off
+    the caller's float64 arguments are narrowed before this function runs,
+    which it cannot detect: such callers must validate on the host.
+    """
+    import equinox as eqx
+    if not jax.config.jax_enable_x64 and any(
+            np.dtype(a.dtype if hasattr(a, "dtype")
+                     else np.asarray(a).dtype) == np.float64
+            for a in (q, pe1, pe2)):
+        # JAX would narrow float64 (host or device) to float32 before the
+        # guards
+        raise ValueError("remap_tracers_fv3_pressure: float64 inputs need "
+                         "JAX x64 (they would be narrowed before the "
+                         "equal-column-ends check)")
+    q = jnp.asarray(q)
+    pe1 = jnp.asarray(pe1)
+    pe2 = jnp.asarray(pe2)
+    *lead, nlev, ntr = q.shape
+    if pe1.shape != (*lead, nlev + 1) or pe2.shape != (*lead, nlev + 1):
+        raise ValueError(f"remap_tracers_fv3_pressure: pe1 {pe1.shape} / pe2 "
+                         f"{pe2.shape} != {(*lead, nlev + 1)}")
+    for _nm, _a in (("q", q), ("pe1", pe1), ("pe2", pe2)):
+        if _a.dtype not in (jnp.float32, jnp.float64):
+            # float16/bfloat16 would round a remapped column budget away on
+            # the output cast
+            raise ValueError(f"remap_tracers_fv3_pressure: {_nm} must be "
+                             f"float32 or float64, got {_a.dtype}")
+    if not (q.dtype == pe1.dtype == pe2.dtype):
+        # ONE dtype in and out: no promotion and no output cast, so no
+        # column budget can be lost to a narrowing cast
+        raise ValueError(f"remap_tracers_fv3_pressure: q/pe1/pe2 must share "
+                         f"one dtype, got {q.dtype}/{pe1.dtype}/{pe2.dtype}")
+    cdt = q.dtype
+    im = math.prod(lead)
+    p1 = pe1.reshape(im, nlev + 1)
+    p2 = pe2.reshape(im, nlev + 1)
+    nonfinite = (jnp.any(~jnp.isfinite(p1)) | jnp.any(~jnp.isfinite(p2))
+                 | jnp.any(~jnp.isfinite(jnp.diff(p1, axis=-1)))
+                 | jnp.any(~jnp.isfinite(jnp.diff(p2, axis=-1))))
+    ends = jnp.any(p1[:, 0] != p2[:, 0]) | jnp.any(p1[:, -1] != p2[:, -1])
+    p1 = eqx.error_if(p1, nonfinite, "remap_tracers_fv3_pressure: non-finite "
+                      "interface or layer thickness; refusing")
+    p1 = eqx.error_if(p1, ~nonfinite & ends, "remap_tracers_fv3_pressure: "
+                      "source and target columns do not span the same "
+                      "pressure range; refusing")
+    p1 = eqx.error_if(p1, ~nonfinite & jnp.any(~(jnp.diff(p1, axis=-1) > 0)),
+                      "remap_tracers_fv3_pressure: non-positive Lagrangian "
+                      "layer; refusing")
+    p1 = eqx.error_if(p1, ~nonfinite & jnp.any(~(jnp.diff(p2, axis=-1) > 0)),
+                      "remap_tracers_fv3_pressure: non-positive target "
+                      "layer; refusing")
+    qin = q.reshape(im, nlev, ntr).astype(cdt)
+    qin = eqx.error_if(qin, jnp.any(~jnp.isfinite(qin)),
+                       "remap_tracers_fv3_pressure: non-finite tracer input; "
+                       "refusing")
+    q2 = _fv3_tracer_rezone_columns(qin, p1, p2, kord,
+                                    "remap_tracers_fv3_pressure")
+    q2 = eqx.error_if(q2, jnp.any(~jnp.isfinite(q2)),
+                      "remap_tracers_fv3_pressure: non-finite tracer output; "
+                      "refusing")
+    return q2.reshape(*lead, nlev, ntr)
+
+
 def vertical_advection_theta(
     T: jax.Array,
     sigma_dot: jax.Array,
@@ -1049,12 +1393,21 @@ def vertical_advection_theta(
     scheme : str
         Vertical advection scheme for the θ transport, forwarded verbatim to
         :func:`vertical_advection` (``"upwind"`` default = bit-identical).
+        ``"sb"`` = the conservative Simmons-Burridge flux form: a sigma
+        coordinate IS the hybrid one with A = 0, B = σ (:func:`sigma_as_hybrid`)
+        and its interface mass flux is ``p_s·σ̇``, so this runs
+        :func:`vertical_advection_theta_hybrid` (``conservative=True``) on that
+        view -- the hybrid lane's code, not a sigma copy.
 
     Returns
     -------
     jax.Array
         Combined tendency: -σ̇·∂T/∂σ + κ·T·σ̇/σ, shape (..., nlev).
     """
+    if scheme == "sb":
+        return vertical_advection_theta_hybrid(
+            T, p_s[..., None] * sigma_dot, p_s, sigma_as_hybrid(sigma_coord),
+            conservative=True)
     kappa = constants.kappa
     sigma_full = sigma_coord.sigma_full  # (nlev,)
     P_0 = constants.p_ref
@@ -1508,6 +1861,125 @@ def make_cam6_l32_levels(p_ref: float = CAM6_L32_P0) -> HybridSigmaPressureCoord
     return create_hybrid_coordinate(len(CAM6_L32_HYAI) - 1, A_half, B_half, p_ref)
 
 
+#: DCMIP 2012 transport-test vertical grid (Ullrich et al. 2012, DCMIP Test
+#: Case Document v1.7, Appendix F.3; tests 1-1 / 1-2): uniformly spaced
+#: geometric height to ``z_top`` = 12 km in an isothermal (T0 = 300 K)
+#: atmosphere, ``eta = exp(-z / H)`` with ``H = Rd T0 / g`` (DCMIP's Rd =
+#: 287.0, the shared ``constants.g``), ``p0`` = 1e5 Pa.
+DCMIP2012_TRANSPORT_P0 = 1.0e5
+DCMIP2012_TRANSPORT_ZTOP = 12000.0
+DCMIP2012_TRANSPORT_T0 = 300.0
+DCMIP2012_TRANSPORT_RD = 287.0
+
+
+def dcmip2012_transport_eta_table(km: int = 30):
+    """``(ak [Pa], bk, ptop [Pa])`` float64 interface table of the DCMIP
+    2012 transport grid (Appendix F.3), top -> surface, for an FV3-style
+    ``pe = ak + bk * ps`` with a FIXED lid.
+
+    At ``ps = p0`` the interfaces are exactly ``p0 * eta_k``,
+    ``eta_k = exp(-z_k / H)``, ``z_k = z_top (1 - k / km)`` -- the same
+    levels as the sigma rows' ``create_dcmip_sigma`` (computed here in
+    float64).  Away from ``p0`` the lid stays at ``ptop = p0 eta_0`` and
+    the interior is terrain-following:
+    ``bk = (eta - eta_0) / (1 - eta_0)``, ``ak = ptop (1 - bk)``.
+    """
+    from legoesm import constants as _c
+    km = int(km)
+    if km < 1:
+        raise ValueError(f"km must be >= 1, got {km}")
+    H = DCMIP2012_TRANSPORT_RD * DCMIP2012_TRANSPORT_T0 / float(_c.g)
+    z = DCMIP2012_TRANSPORT_ZTOP * (1.0 - np.arange(km + 1, dtype=np.float64)
+                                    / km)
+    eta = np.exp(-z / H)
+    return _dcmip2012_f3_hybrid_from_eta(eta, DCMIP2012_TRANSPORT_P0)
+
+
+def _dcmip2012_f3_hybrid_from_eta(eta, p0: float):
+    """DCMIP 2012 App. F.3 hybrid interface table (Eqs. 234-236, c = 1)
+    from interface ``eta = p(z)/p0`` (top -> surface): ``B = (eta -
+    eta_top)/(1 - eta_top)``, ``A p0 = eta p0 - B p0 = p_top (1 - B)``
+    (Eq. 235), so the lid stays at ``p_top = p0 eta_top`` and the levels
+    are exactly ``p0 eta`` at ``ps = p0``.  Returns ``(ak [Pa], bk,
+    ptop [Pa])`` float64."""
+    eta = np.asarray(eta, dtype=np.float64)
+    ptop = p0 * eta[0]
+    bk = (eta - eta[0]) / (1.0 - eta[0])
+    bk[0], bk[-1] = 0.0, 1.0
+    ak = ptop * (1.0 - bk)
+    ak[-1] = 0.0
+    return ak, bk, float(ptop)
+
+
+#: DCMIP 2012 test 3-1 (non-hydrostatic gravity wave on a reduced planet;
+#: Ullrich et al. 2012, DCMIP Test Case Document v1.7, Sect. 3 Table XIV
+#: and App. F.3): constant Brunt-Vaisala frequency N background with
+#: equatorial surface temperature T_eq at p_eq, model top z_top = 10 km,
+#: 10 levels of dz = 1 km.
+DCMIP2012_GW31_N = 0.01            # [1/s]
+DCMIP2012_GW31_TEQ = 300.0         # [K]
+DCMIP2012_GW31_PEQ = 1.0e5         # [Pa]
+DCMIP2012_GW31_ZTOP = 10000.0      # [m]
+DCMIP2012_GW31_KM = 10
+
+
+def dcmip2012_gw31_isothermal_g(n_bv: float = DCMIP2012_GW31_N) -> float:
+    """``G = g^2 / (N^2 c_p)`` (DCMIP 2012 Eq. 90) [K], the temperature of
+    the isothermal state with Brunt-Vaisala frequency ``n_bv``, from the
+    shared ``constants.g`` / ``constants.c_pd``."""
+    from legoesm import constants as _c
+    return float(_c.g) ** 2 / (n_bv ** 2 * float(_c.c_pd))
+
+
+def dcmip2012_gw31_pressure(z, T_s, p_s):
+    """DCMIP 2012 Eq. (94): unperturbed pressure [Pa] at height ``z`` [m]
+    of the constant-N atmosphere with surface temperature ``T_s`` [K] and
+    surface pressure ``p_s`` [Pa] (numpy or jax arrays, broadcasting)::
+
+        p = p_s [ G/T_s exp(-N^2 z / g) + 1 - G/T_s ]^(1/kappa)
+
+    Eq. (232) is its equatorial ``T_s = T_eq``, ``p_s = p_eq`` case."""
+    from legoesm import constants as _c
+    G = dcmip2012_gw31_isothermal_g()
+    r = G / T_s
+    xp = jnp if isinstance(z, jax.Array) else np
+    return p_s * (r * xp.exp(-DCMIP2012_GW31_N ** 2 * z / float(_c.g))
+                  + 1.0 - r) ** (1.0 / float(_c.kappa))
+
+
+def dcmip2012_gw31_eta_table(km: int = DCMIP2012_GW31_KM):
+    """``(ak [Pa], bk, ptop [Pa])`` float64 interface table of DCMIP 2012
+    test 3-1 (App. F.3), top -> surface, ``pe = ak + bk * ps``, FIXED lid.
+
+    Interfaces at the equally spaced heights ``z_k = z_top (1 - k/km)``
+    (``dz`` = 1 km for km = 10), translated to pressure with the
+    constant-N profile at the equator, Eq. (232) (``eta_k = p(z_k)/p_eq``;
+    the lid is 273.831 hPa with the shared ``constants`` -- the document's
+    273.759 hPa uses its Table III R_d/c_p), then the F.3 hybrid coefficients
+    Eqs. (234)-(236) with c = 1 (:func:`_dcmip2012_f3_hybrid_from_eta`).
+    The full levels are the linear averages (Eqs. 237-238) that
+    :func:`create_hybrid_coordinate` forms."""
+    km = int(km)
+    if km < 1:
+        raise ValueError(f"km must be >= 1, got {km}")
+    z = DCMIP2012_GW31_ZTOP * (1.0 - np.arange(km + 1, dtype=np.float64)
+                               / km)
+    eta = dcmip2012_gw31_pressure(z, DCMIP2012_GW31_TEQ,
+                                  DCMIP2012_GW31_PEQ) / DCMIP2012_GW31_PEQ
+    eta[-1] = 1.0
+    return _dcmip2012_f3_hybrid_from_eta(eta, DCMIP2012_GW31_PEQ)
+
+
+def make_dcmip2012_gw31_levels(km: int = DCMIP2012_GW31_KM
+                               ) -> HybridSigmaPressureCoordinate:
+    """:func:`dcmip2012_gw31_eta_table` as a ``HybridSigmaPressureCoordinate``
+    (``A = ak / p_eq``, ``B = bk``, ``p_ref = p_eq``), float64."""
+    ak, bk, _ = dcmip2012_gw31_eta_table(km)
+    return create_hybrid_coordinate(
+        int(km), ak / DCMIP2012_GW31_PEQ, bk, p_ref=DCMIP2012_GW31_PEQ,
+        dtype=jnp.float64)
+
+
 def assert_hybrid_valid_for_surface_pressure(
     coord, p_s_min_Pa: float, *, context: str = "",
 ) -> None:
@@ -1675,6 +2147,68 @@ def hybrid_from_sigma(
     B_half = np.array(sigma_coord.sigma_half)
 
     return create_hybrid_coordinate(sigma_coord.n_levels, A_half, B_half, p_ref)
+
+
+def sigma_as_hybrid(sigma_coord: SigmaCoordinate) -> HybridSigmaPressureCoordinate:
+    """The sigma coordinate AS the hybrid one, A = 0, B = σ: a field-for-field
+    view of the coordinate's own arrays (no new numerics, nothing recomputed,
+    so it is trace-safe whether the coordinate is a jit constant or a traced
+    argument).  Same table as :func:`hybrid_from_sigma`: ``B_full = σ_full``
+    (both the interface midpoint), ``dB = Δσ``, ``B_range = 1 - σ_top``; at
+    any ``p_s`` ``pressure_from_hybrid``/``dp_from_hybrid`` give ``σ·p_s`` and
+    ``Δσ·p_s``.  ``ln_ratio_ref``/``alpha_ref`` are the sigma ``ln_ratio``/
+    ``alpha`` (p_ref cancels in the ratio).  Used by the sigma lane's
+    ``"sb"`` vertical transport (:func:`vertical_advection_theta`, MPAS)."""
+    zeros_h = jnp.zeros_like(sigma_coord.sigma_half)
+    zeros_f = jnp.zeros_like(sigma_coord.sigma_full)
+    return HybridSigmaPressureCoordinate(
+        n_levels=sigma_coord.n_levels,
+        A_half=zeros_h, B_half=sigma_coord.sigma_half,
+        A_full=zeros_f, B_full=sigma_coord.sigma_full,
+        p_ref=constants.p_ref,
+        dA=jnp.zeros_like(sigma_coord.dsigma), dB=sigma_coord.dsigma,
+        B_range=1.0 - sigma_coord.sigma_half[0],
+        ln_ratio_ref=sigma_coord.ln_ratio, alpha_ref=sigma_coord.alpha,
+        dsigma_eff=sigma_coord.dsigma)
+
+
+def fv3_sigma_eta_table(sigma_half, p_ref: float = constants.p_ref):
+    """``(ak [Pa], bk, ptop [Pa])`` float64 FV3 interface table of a sigma
+    coordinate, top -> surface, for ``pe = ak + bk * ps`` with FV3's FIXED
+    lid ``ptop`` (a scalar in FV3; ``ptop = 0`` is inadmissible, log(0)).
+
+    Pure sigma below the lid: ``ak = 0``, ``bk = sigma_half`` at every
+    interior interface, so ``pe_k = sigma_k * ps`` exactly (the
+    :func:`hybrid_from_sigma` A = 0, B = sigma form) at ANY ``ps``.  The
+    top interface is the lid ``ptop = sigma_half[0] * p_ref`` (``ak[0] =
+    ptop``, ``bk[0] = 0``: FV3's remap target top is ``ptop`` and never
+    reads ``ak[0]``/``bk[0]``, fv_mapz.F90:203-206, so the table is written
+    self-consistently with it).  At ``ps = p_ref`` every interface equals
+    the sigma coordinate's ``sigma_half * p_ref``; away from it only the
+    lid differs (fixed ``ptop`` vs ``sigma_half[0] * ps``).  The top layer
+    stays positive only while ``ps > ptop / sigma_half[1]`` (uniform L40,
+    sigma_top 0.01: ps > 28.8 kPa); the FV3 step fails loudly (non-positive
+    delp) beyond it.
+    (Vote 2026-11-26, pure-sigma interior vs FV3 ks=0 ``ak = ptop (1-bk)``:
+    author A, codex A.)
+    """
+    s = np.asarray(sigma_half)
+    if s.dtype != np.float64:
+        raise ValueError(f"fv3_sigma_eta_table: sigma_half must be float64, "
+                         f"got {s.dtype} (enable jax x64)")
+    if (s.ndim != 1 or s.size < 3 or not np.all(np.diff(s) > 0.0)
+            or not 0.0 < s[0] < 1.0 or s[-1] != 1.0):
+        raise ValueError("fv3_sigma_eta_table: sigma_half must increase "
+                         "strictly from a top in (0, 1) to exactly 1")
+    ptop = float(s[0] * p_ref)
+    if not (np.isfinite(ptop) and ptop > 0.0):
+        raise ValueError(f"fv3_sigma_eta_table: lid ptop = sigma_top * p_ref "
+                         f"must be finite and > 0, got {ptop}")
+    bk = s.copy()
+    bk[0] = 0.0
+    ak = np.zeros_like(s)
+    ak[0] = ptop
+    return ak, bk, ptop
 
 
 def pressure_from_hybrid(
@@ -2283,6 +2817,59 @@ def as83_vertical_theta_flux(theta, theta_half, mass_flux):
     return -(lower + upper)
 
 
+def as83_lid_energy_flux(coord, T, p_s, phis, dp_s_dt):
+    """Lid work [W/m^2] the moving model top does on an Arakawa-Suarez (1983)
+    column: ``Phi_T (dp_T/dt) / g`` with ``p_T = A_top p_ref + B_top p_s``,
+    so ``dp_T/dt = B_top dp_s/dt``, and ``Phi_T`` the AS83 top-interface
+    geopotential ``Phi_0 + c_p theta_0 (pi_0 - P_{1/2})`` (the top-layer
+    analogue of :func:`as83_geopotential`'s bottom closure).
+
+    AS83 (their eqs. 11-15) take ``sigma = (p - p_T)/(p_s - p_T)`` with a
+    CONSTANT ``p_T``: the enthalpy-form energy ``sum_k (c_p T_k + K_k) dp_k / g
+    + Phi_s p_s / g`` is then conserved exactly.  A sigma coordinate with
+    ``sigma_top > 0`` (``B_top = sigma_top``) has a moving lid, and the same
+    discrete identity closes with this boundary term instead:
+    ``dE/dt = sum_columns area * as83_lid_energy_flux`` to round-off
+    (the continuous result ``dE/dt = int Phi_T dp_T/dt dA / g``: the pressure
+    work of the excluded overlying air on the lid; vote 2026-11-29, codex C,
+    author C).  Exactly zero on a fixed-lid hybrid coordinate (``B_top = 0``).
+    Positive = energy gained by the model column.  ``coord``: hybrid, or a
+    sigma coordinate (its ``A = 0, B = sigma`` view, :func:`sigma_as_hybrid`).
+    """
+    if not isinstance(coord, HybridSigmaPressureCoordinate):
+        coord = sigma_as_hybrid(coord)
+    P, pi, _ = as83_layer_exner(coord, p_s)
+    theta = T / pi
+    theta_half = as83_interface_theta(theta, P, pi)
+    Phi = as83_geopotential(theta, theta_half, P, pi, phis)
+    phi_top = Phi[..., 0] + constants.c_pd * theta[..., 0] * (pi[..., 0] - P[..., 0])
+    B_top = coord.B_half[0].astype(p_s.dtype)
+    return phi_top * B_top * dp_s_dt / constants.g
+
+
+def as83_lid_window_work(coord, T0, p_s0, T1, p_s1, phis):
+    """Lid work [J/m^2] over a window ``(T0, p_s0) -> (T1, p_s1)``: the
+    time integral of :func:`as83_lid_energy_flux`, trapezoidal in the lid
+    geopotential (second order in the window length),
+    ``(Phi_T(0) + Phi_T(1)) / 2 * B_top (p_s1 - p_s0) / g``.  Exactly zero on
+    a fixed lid (``B_top = 0``)."""
+    dps = p_s1 - p_s0
+    return 0.5 * (as83_lid_energy_flux(coord, T0, p_s0, phis, dps)
+                  + as83_lid_energy_flux(coord, T1, p_s1, phis, dps))
+
+
+def as83_lid_moves(coord) -> bool:
+    """Static: whether ``coord``'s lid pressure depends on ``p_s``
+    (``B_top != 0``, e.g. sigma with ``sigma_top > 0``).  A traced coordinate
+    answers ``True`` (callers then compute the lid term, which is exactly
+    zero where ``B_top = 0``)."""
+    b = coord.B_half if isinstance(coord, HybridSigmaPressureCoordinate) else coord.sigma_half
+    try:
+        return float(b[0]) != 0.0
+    except jax.errors.ConcretizationTypeError:
+        return True
+
+
 def sb81_full_level_ln_p(
     coord: HybridSigmaPressureCoordinate,
     p_s: jax.Array,
@@ -2310,6 +2897,79 @@ def sb81_full_level_ln_p(
     """
     p_half_safe, _, alpha = sb81_halflevel_construction(coord, p_s)
     return jnp.log(p_half_safe[..., 1:]) - alpha
+
+
+def cam_pi_B_dT_dp(
+    T: jax.Array,
+    p_s: jax.Array,
+    coord: SigmaCoordinate | HybridSigmaPressureCoordinate,
+) -> jax.Array:
+    """``(pi B dT/dp)_k`` of the CAM3 partial correction of horizontal
+    temperature diffusion to pressure surfaces (Collins et al. 2004,
+    NCAR/TN-464+STR, eqs. 3.194-3.196), shape ``(..., nlev)``:
+
+        k interior: pi/(2 dp_k) [B_{k+1/2}(T_{k+1}-T_k) + B_{k-1/2}(T_k-T_{k-1})]
+        top / bottom: the single interior-interface term of the same form.
+
+    ``pi = p_s``; ``B`` the half-level B (sigma: ``sigma_half``); ``dp_k`` the
+    layer thickness.  The corrected harmonic diffusion is (eq. 3.80)
+    ``lap_p T = lap_eta T - (pi B dT/dp) lap(ln pi)``.  Zero for an
+    isothermal column.
+    """
+    if isinstance(coord, HybridSigmaPressureCoordinate):
+        B = coord.B_half.astype(T.dtype)
+        dp = dp_from_hybrid(coord, p_s)
+    else:
+        B = coord.sigma_half.astype(T.dtype)
+        dp = p_s[..., None] * coord.dsigma.astype(T.dtype)
+    if B.shape != (T.shape[-1] + 1,):
+        # A full-level (nlev) array here would silently shift every
+        # interface weight by half a level; the shapes are static.
+        raise ValueError(
+            f"cam_pi_B_dT_dp: half-level B must have nlev+1 = "
+            f"{T.shape[-1] + 1} entries, got shape {B.shape}")
+    jump = B[1:-1] * (T[..., 1:] - T[..., :-1])          # B_{k+1/2}(T_{k+1}-T_k)
+    pad = ((0, 0),) * (T.ndim - 1)
+    below = jnp.pad(jump, (*pad, (0, 1)))                # interface k+1/2
+    above = jnp.pad(jump, (*pad, (1, 0)))                # interface k-1/2
+    return p_s[..., None] * (below + above) / (2.0 * dp)
+
+
+def local_quadratic_dT_dp(
+    T: jax.Array,
+    p_full: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """``(dT/dp, d2T/dp2)`` at the full levels, shape ``(..., nlev)`` each,
+    from the quadratic in ``p`` through three adjacent levels of the column
+    (levels ``j-1, j, j+1`` with ``j = clip(k, 1, nlev-2)``: centred in the
+    interior, the nearest three-level stencil at the top and bottom).
+
+    Exact for any ``T`` quadratic in ``p`` on a nonuniform grid (pressure
+    differences only, no squared pressures: fp32-safe).  Needs ``nlev >= 3``
+    and strictly monotonic ``p_full``.
+    """
+    nlev = T.shape[-1]
+    if nlev < 3:
+        raise ValueError(f"local_quadratic_dT_dp needs nlev >= 3, got {nlev}")
+    if p_full.shape[-1] != nlev:
+        raise ValueError(
+            f"local_quadratic_dT_dp: p_full has {p_full.shape[-1]} levels, "
+            f"T has {nlev}")
+    h = p_full[..., 1:] - p_full[..., :-1]                 # (.., nlev-1)
+    slope = (T[..., 1:] - T[..., :-1]) / h                 # interface k+1/2
+    # stencil centres j = 1 .. nlev-2: the quadratic's derivatives at p_j
+    hm, hp = h[..., :-1], h[..., 1:]
+    sm, sp = slope[..., :-1], slope[..., 1:]
+    Tpp_c = 2.0 * (sp - sm) / (hm + hp)
+    Tp_c = (hp * sm + hm * sp) / (hm + hp)
+    # every level k uses the stencil centred at j = clip(k, 1, nlev-2); the
+    # quadratic's slope moves linearly: T_p(p_k) = T_p(p_j) + T_pp (p_k - p_j)
+    Tpp = jnp.concatenate([Tpp_c[..., :1], Tpp_c, Tpp_c[..., -1:]], axis=-1)
+    Tp = jnp.concatenate([
+        Tp_c[..., :1] - Tpp_c[..., :1] * h[..., :1],
+        Tp_c,
+        Tp_c[..., -1:] + Tpp_c[..., -1:] * h[..., -1:]], axis=-1)
+    return Tp, Tpp
 
 
 def compute_geopotential_hybrid(
@@ -2563,6 +3223,40 @@ def vertical_advection_hybrid(
     return -F_full * grad
 
 
+def vertical_advection_sigma_sb(field, sigma_dot, sigma_coord):
+    """Simmons-Burridge (1981) centered vertical advection (energy-conserving).
+
+        -sigma_dot * df/dsigma |_k
+            = -(1/(2*dsigma_k)) * [ sigma_dot_{k+1/2} * (f_{k+1} - f_k)
+                                  + sigma_dot_{k-1/2} * (f_k   - f_{k-1}) ]
+
+    with sigma_dot = 0 at the top and bottom interfaces (the BCs
+    ``_compute_sigma_dot_gaussian`` already builds in). This is the standard
+    ECMWF/SB81 form: it is algebraically identical to a flux-form divergence
+    of the interface flux ``sigma_dot_{j} * (f_k + f_{k+1})/2`` minus
+    ``f_k * (d sigma_dot/d sigma)_k``, so the mass-weighted column integral
+    telescopes against the continuity equation and the discretization
+    supports a conserved ``sum(ps * dsigma * T)`` under adiabatic flow.
+
+    Measured motivation: the legacy first-order UPWIND advective form
+    (:func:`legoesm.grids.vertical.vertical_advection`) carries a systematic
+    -36 W/m^2 (-0.32 K/day at t=0, -0.47 K/day after adjustment) mass-
+    weighted temperature sink at T63L8 — the dominant term of the dycore's
+    measured -0.48 K/day zero-physics global cooling (2026-08-10 budget
+    probe, scripts/validate/aimip_t_budget.py; closure FD vs budget 2%).
+
+    ``sigma_dot`` is on interfaces, shape (..., nlev+1); ``field`` is on
+    full levels (..., nlev).
+    """
+    df = jnp.diff(field, axis=-1)                 # (..., nlev-1) interior interfaces
+    sd_int = sigma_dot[..., 1:-1]                 # (..., nlev-1)
+    contrib = sd_int * df
+    pad_axes = ((0, 0),) * (contrib.ndim - 1)
+    upper = jnp.pad(contrib, (*pad_axes, (1, 0)))  # sigma_dot_{k-1/2}(f_k - f_{k-1})
+    lower = jnp.pad(contrib, (*pad_axes, (0, 1)))  # sigma_dot_{k+1/2}(f_{k+1} - f_k)
+    return -(upper + lower) / (2.0 * sigma_coord.dsigma)
+
+
 def vertical_advection_hybrid_sb(
     field: jax.Array,
     mass_flux: jax.Array,
@@ -2578,7 +3272,7 @@ def vertical_advection_hybrid_sb(
     with ``mdot`` the interface mass flux from
     :func:`compute_mass_flux_hybrid` (zero at top and surface) and ``dp_k``
     the LAYER thickness (half-level differences) — the conservation weight.
-    Identical structure to the pure-sigma ``_vertical_advection_sigma_sb``:
+    Identical structure to the pure-sigma ``vertical_advection_sigma_sb``:
     ``adv_k - f_k * (mdot_{k+1/2} - mdot_{k-1/2})/dp_k`` is a flux-form
     divergence whose dp-weighted column sum telescopes to the (zero)
     boundary fluxes, so ``sum(dp * f)`` is conserved in pairing with
@@ -2601,6 +3295,8 @@ def vertical_advection_hybrid_van_leer(
     mass_flux: jax.Array,
     p_s: jax.Array,
     coord: HybridSigmaPressureCoordinate,
+    smoothing_width: float = 1e-10,
+    flux_smoothing_width: float = 1e-6,
 ) -> jax.Array:
     """Conservative, slope-limited (van Leer) tracer vertical advection, hybrid.
 
@@ -2618,26 +3314,602 @@ def vertical_advection_hybrid_van_leer(
     this closes the VERTICAL term only; the MPAS horizontal tracer operator is
     advective and not paired with the layer-thickness continuity.
 
-    Face values: the metric-aware van-Leer reconstruction in pressure,
-    clipped to the two adjacent cells.  The faces next to the top and bottom
-    layers use the donor cell instead: a reconstructed value there is downwind
+    At zero width, face values use metric-aware van Leer reconstruction in
+    pressure, clipped to the two adjacent cells. At positive width, they use
+    the smooth reconstruction described below. The faces next to the top and
+    bottom layers use the donor cell instead: a reconstructed value there is downwind
     of the boundary layer for inflow into the domain interior (see the sigma
     kernel's docstring for the instability), and a face shared by two cells
     must carry ONE value for the telescoping to hold.
+
+    KNOWN DIFFERENCE (T18, W4): the default ``smoothing_width=1e-10``
+    regularizes mixing-ratio increments [kg/kg] with a harmonic slope and
+    smooth median face clamp; ``flux_smoothing_width=1e-6`` regularizes the
+    upwind mass-flux split [Pa/s]. The previous single 1e-6 width was too
+    large for condensate increments (T17: 1464 negative faces, -1.64e-7 kg/kg).
+    Separate widths retain C-infinity dependence on tracer and mass flux at
+    their positive defaults, including plateaus and zero flux. Each width is
+    static and may independently be zero; BOTH zero restore the previous hard
+    reconstruction and flux selection bitwise. A positive width whose square
+    or reciprocal is unrepresentable in its input dtype raises.
+    Exact constant fields and paired column conservation are retained. Finite
+    widths do NOT guarantee TVD, positivity or bounded reconstruction; negative
+    water reaches the existing conservative borrow on both production lanes
+    (MPAS van Leer, lat-lon SB). This change does not modify that borrow.
+    With the new defaults the seeded CAM L32 per-column maximum absolute
+    tendency gaps [kg/kg/s] are 2.8815e-13..6.6878e-13 (seed-0 Gaussian),
+    2.2949e-13..6.2433e-13 (seed-1 Gaussian), 9.0352e-14..1.0655e-13
+    (top-hat), and 3.6982e-10..1.1407e-9 (seed-3 random). An offline
+    standard-atmosphere level-2 MPAS mesh with CAM L32, production humidity
+    initialization and seeded 1 m/s wind perturbations gives a full vapour
+    tendency gap of 3.6705e-13 kg/kg/s maximum absolute and 6.7668e-5
+    area-weighted relative L2. These are fixture measurements, not climate
+    statistics. On the same MPAS fixture with the T17 condensate decks and
+    dt=112.5 s, the new defaults give 1296 negative effective faces (minimum
+    -1.8498e-11 kg/kg), 1300 negative forward-Euler updated cells (minimum
+    -1.4606e-13 kg/kg), and max face error / regional hard-face range 0.24280.
+    Whole-species vertical tendency relative L2 gaps for q_v/q_c/q_i/q_r/q_s
+    and q_v*1e-6 are respectively 8.0275e-5, 9.1954e-5, 1.5663e-4,
+    1.8808e-4, 1.2091e-3, 7.6004e-3. Full per-column gaps are stored in
+    ``tests/unit/test_vertical_advection_hybrid_van_leer.py``.
     """
-    dp = dp_from_hybrid(coord, p_s)                                  # (..., nlev)
+    dp = dp_from_hybrid(coord, p_s)
     dc = jnp.diff(pressure_from_hybrid(coord, p_s, full=True), axis=-1)
-    q_pos, q_neg = _van_leer_face_values(field, dc, dp)              # (..., nlev+1)
+    return _vertical_advection_van_leer_flux(
+        field, mass_flux, dp, dc, smoothing_width, flux_smoothing_width)
+
+
+def _vertical_advection_van_leer_flux(
+    field, mass_flux, dp, dc, smoothing_width, flux_smoothing_width,
+):
+    """Shared pressure-metric face reconstruction and paired flux divergence."""
+    # Each static regularizer is checked in the dtype of the quantity it smooths.
+    # Either width may independently recover its hard branch.
+    for name, width, dtype in (
+        ("smoothing_width", smoothing_width, field.dtype),
+        ("flux_smoothing_width", flux_smoothing_width, mass_flux.dtype),
+    ):
+        if not math.isfinite(width) or width < 0.0:
+            raise ValueError(f"{name} must be finite and nonnegative")
+        if width > 0.0:
+            limits = np.finfo(np.dtype(dtype))
+            if not (float(limits.tiny) <= width * width <= float(limits.max)
+                    and 1.0 / width <= float(limits.max)):
+                raise ValueError(f"{name} square and reciprocal must be representable")
+    q_pos, q_neg = _van_leer_face_values(field, dc, dp, smoothing_width)
     donor_pos = jnp.concatenate([field[..., :1], field], axis=-1)    # cell above
     donor_neg = jnp.concatenate([field, field[..., -1:]], axis=-1)   # cell below
     nlev = field.shape[-1]
     edge = jnp.zeros(nlev + 1, dtype=bool).at[jnp.array([1, nlev - 1])].set(True)
     q_pos = jnp.where(edge, donor_pos, q_pos)
     q_neg = jnp.where(edge, donor_neg, q_neg)
+    if flux_smoothing_width > 0.0:
+        from legoesm.core.smooth import smooth_abs
+
+        # Increment form keeps constants exactly zero even under smoothing.
+        # One shared face flux still telescopes in the column product rule.
+        flux_abs = smooth_abs(mass_flux, flux_smoothing_width**2) - flux_smoothing_width
+        pos_top = q_pos[..., :-1] - field
+        neg_top = q_neg[..., :-1] - field
+        pos_bot = q_pos[..., 1:] - field
+        neg_bot = q_neg[..., 1:] - field
+        inc_top = (0.5 * mass_flux[..., :-1] * (pos_top + neg_top)
+                   + 0.5 * flux_abs[..., :-1] * (pos_top - neg_top))
+        inc_bot = (0.5 * mass_flux[..., 1:] * (pos_bot + neg_bot)
+                   + 0.5 * flux_abs[..., 1:] * (pos_bot - neg_bot))
+        return -(inc_bot - inc_top) / jnp.clip(dp, 1e-10, None)
     q_face = jnp.where(mass_flux > 0, q_pos, q_neg)
     inc_top = mass_flux[..., :-1] * (q_face[..., :-1] - field)
     inc_bot = mass_flux[..., 1:] * (q_face[..., 1:] - field)
     return -(inc_bot - inc_top) / jnp.clip(dp, 1e-10, None)
+
+
+def _face_minus_cell_tendency(field, mass_flux, q_face, dp):
+    """``-[F_{k+1/2}(q_{k+1/2} - f_k) - F_{k-1/2}(q_{k-1/2} - f_k)] / dp_k``.
+
+    The update shared by the van Leer and PPM tracer operators: paired with
+    the continuity that built ``F`` (zero at the top and the surface), the
+    column sum of ``dp * f`` telescopes, and a constant field has zero
+    tendency whatever the face values."""
+    inc_top = mass_flux[..., :-1] * (q_face[..., :-1] - field)
+    inc_bot = mass_flux[..., 1:] * (q_face[..., 1:] - field)
+    return -(inc_bot - inc_top) / jnp.clip(dp, 1e-10, None)
+
+
+
+PPM_KORDS = (4, 7)
+
+
+def _ppm_shift(x, n):
+    """``x(k+n)`` at every level k (last axis), edge-replicated beyond the
+    column so every arm stays finite; callers mask the levels where the
+    Fortran loop does not run."""
+    if n == 0:
+        return x
+    pad = ((0, 0),) * (x.ndim - 1)
+    if n > 0:
+        return jnp.pad(x[..., n:], (*pad, (0, n)), mode="edge")
+    return jnp.pad(x[..., :n], (*pad, (-n, 0)), mode="edge")
+
+
+def _ppm_levels(km, lo, hi):
+    """Static mask of Fortran levels lo..hi (1-based, inclusive)."""
+    k = np.arange(1, km + 1)
+    return jnp.asarray((k >= lo) & (k <= hi))
+
+
+class _PPMSwitch:
+    """The limiter's branch decisions, hard (CAM exactly) or smooth.
+
+    Every decision is taken on the BULK field (index 0 of the stacked
+    arrays) and applied to the whole stack, so a twin (index 1) follows the
+    bulk's branches and its transport is linear in the twin (proposal
+    section 3).  ``sharpness = inf`` gives Fortran's comparisons exactly,
+    strict or not as in the source.  A finite sharpness replaces each
+    comparison ``lhs < rhs`` by the weight ``sigmoid(sharpness * z)`` with
+    ``z = (rhs - lhs) / (|lhs| + |rhs|)``, a relative difference in
+    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and an equality test
+    ``x == 0`` by ``exp(-(sharpness * x / |x|)^2)``; the branches are then
+    blended with that weight.  The relative form keeps the limiter
+    positively homogeneous (scaling the field scales its transport), so a
+    tracer with a uniform ratio to its bulk keeps that ratio under its own
+    limiter too.  A comparison against zero gives z = +-1 and stays sharp
+    at any sharpness above about 40 in float64.
+    """
+
+    def __init__(self, sharpness):
+        self.hard = sharpness == math.inf
+        self.sharpness = sharpness
+
+    def lt(self, lhs, rhs, strict=True):
+        if self.hard:
+            return lhs < rhs if strict else lhs <= rhs
+        from legoesm.core.smooth import sigmoid_switch
+        lhs = jnp.broadcast_to(lhs, jnp.shape(rhs)) if jnp.ndim(lhs) == 0 else lhs
+        d = rhs - lhs
+        den = jnp.abs(lhs) + jnp.abs(rhs)
+        z = jnp.where(den > 0, d / jnp.where(den > 0, den, 1.0), 0.0)
+        return sigmoid_switch(z, self.sharpness)
+
+    def eq0(self, x):
+        if self.hard:
+            return x == 0
+        den = jnp.abs(x)
+        z = jnp.where(den > 0, x / jnp.where(den > 0, den, 1.0), 0.0)
+        return jnp.exp(-(self.sharpness * z) ** 2)
+
+    @staticmethod
+    def both(w1, w2):
+        return (w1 & w2) if w1.dtype == jnp.bool_ else w1 * w2
+
+    @staticmethod
+    def pick(w, a, b):
+        """``a`` where the decision ``w`` holds, else ``b`` (stack-aware)."""
+        if w.dtype == jnp.bool_:
+            return jnp.where(w, a, b)
+        return b + w * (a - b)
+
+    # value operations on stacked arrays (bulk at index 0)
+    def max2(self, x, y):
+        return self.pick(self.lt(y[0], x[0], strict=False), x, y)
+
+    def min2(self, x, y):
+        return self.pick(self.lt(x[0], y[0], strict=False), x, y)
+
+    def abs(self, x):
+        return self.pick(self.lt(jnp.zeros_like(x[0]), x[0], strict=False), x, -x)
+
+    def sign(self, a, b):
+        """Fortran ``sign(a, b)``: ``|a|`` where ``b >= 0``, else ``-|a|``."""
+        aa = self.abs(a)
+        return self.pick(self.lt(jnp.zeros_like(b[0]), b[0], strict=False), aa, -aa)
+
+
+def _kmppm(sw, dm, a, al, ar, a6, lmt):
+    """mapz_module.F90 kmppm (:1092-1198) on stacked cells; returns
+    ``(al, ar, a6)``.  ``lmt`` 0: standard PPM constraint; 1: Lin's full
+    monotonicity constraint; 2: positive definite constraint."""
+    if lmt == 0:
+        da1 = ar - al
+        da2 = da1 * da1
+        a6da = a6 * da1
+        lo = sw.lt(a6da[0], -da2[0])            # a6da < -da2
+        hi = sw.lt(da2[0], a6da[0])             # a6da >  da2
+        a6_lo = 3.0 * (al - a)
+        a6_hi = 3.0 * (ar - a)
+        al_n = sw.pick(lo, al, sw.pick(hi, ar - a6_hi, al))
+        ar_n = sw.pick(lo, al - a6_lo, ar)
+        a6_n = sw.pick(lo, a6_lo, sw.pick(hi, a6_hi, a6))
+        z = sw.eq0(dm[0])                       # dm == 0: flat cell
+        return (sw.pick(z, a, al_n), sw.pick(z, a, ar_n),
+                sw.pick(z, jnp.zeros_like(a6), a6_n))
+    if lmt == 1:
+        qmp = 2.0 * dm
+        al = a - sw.sign(sw.min2(sw.abs(qmp), sw.abs(al - a)), qmp)
+        ar = a + sw.sign(sw.min2(sw.abs(qmp), sw.abs(ar - a)), qmp)
+        return al, ar, 3.0 * (2.0 * a - (al + ar))
+    if lmt == 2:
+        dlr = ar - al
+        out = sw.lt(sw.abs(dlr)[0], -a6[0])     # |ar - al| < -a6
+        # a6 < 0 wherever ``out`` holds; elsewhere fmin's value is discarded,
+        # so the divisor there only has to be finite and non-zero.
+        a6s = jnp.where(a6[0] < 0, a6[0], -1.0)
+        fmin = a[0] + 0.25 * dlr[0] ** 2 / a6s + a6[0] / 12.0
+        act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin)))
+        flat = sw.both(sw.lt(a[0], ar[0]), sw.lt(a[0], al[0]))
+        rgt = sw.lt(al[0], ar[0])                # ar > al
+        a6_l = 3.0 * (al - a)
+        a6_r = 3.0 * (ar - a)
+        al_n = sw.pick(flat, a, sw.pick(rgt, al, ar - a6_r))
+        ar_n = sw.pick(flat, a, sw.pick(rgt, al - a6_l, ar))
+        a6_n = sw.pick(flat, jnp.zeros_like(a6), sw.pick(rgt, a6_l, a6_r))
+        return sw.pick(act, al_n, al), sw.pick(act, ar_n, ar), sw.pick(act, a6_n, a6)
+    raise ValueError(f"kmppm: lmt={lmt!r} is not ported (0, 1 or 2)")
+
+
+def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
+    """CAM-FV ``ppm2m`` parabolas, ``(AL, AR, A6)`` per cell.
+
+    Port of mapz_module.F90 ppm2m (:672-950, cam_cesm2_1_rel_60) with kmppm
+    and steepz.  The parabola in cell k is
+    ``f(s) = AL + s [(AR - AL) + A6 (1 - s)]``, ``s`` from 0 at the top edge
+    to 1 at the bottom edge, with mean ``a``.
+
+    Parameters
+    ----------
+    a : (S, ..., km) cell means, levels top first.  ``S`` stacks a bulk
+        field (index 0) and, in twin mode, a twin (index 1) that takes every
+        branch decision from the bulk.
+    dp : (..., km) layer thickness [Pa], the ``delp`` of ppm2m.
+    iv : 0 (positive definite scalar) or 1 (other fields).  Winds (iv = -1)
+        are not ported.
+    kord : 4 (Lin's full monotonicity constraint, CAM-FV's T_v) or 7
+        (Huynh's constraint, quasi monotone, plus the positive definite
+        constraint for iv = 0: CAM-FV's constituents).
+    sharpness : ``inf`` = the Fortran branches exactly; finite = the smooth
+        decisions of :class:`_PPMSwitch` (RULE 5).
+
+    Notes
+    -----
+    Every Fortran k loop here reads only arrays written by earlier loops, so
+    each is vectorised over k with static level masks.  The tie-breaking of
+    Fortran ``max``/``min`` never changes a value.  The two divisions whose
+    value can be discarded (by ``df2`` in steepz and by ``a6`` in kmppm
+    lmt 2) get a finite stand-in divisor where the quotient is not used.
+    """
+    if iv not in (0, 1):
+        raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (0 or 1)")
+    if kord not in PPM_KORDS:
+        raise ValueError(f"ppm2m_profile: kord={kord!r} not ported; one of {PPM_KORDS}")
+    if not (sharpness > 0):
+        raise ValueError(f"ppm2m_profile: sharpness must be > 0 (inf = hard), got {sharpness!r}")
+    km = a.shape[-1]
+    if km < 4:
+        raise ValueError(f"ppm2m_profile needs at least 4 levels; got {km}")
+    sw = _PPMSwitch(sharpness)
+    S = _ppm_shift
+    lev = lambda lo, hi: _ppm_levels(km, lo, hi)  # noqa: E731
+    zero = jnp.zeros_like(a)
+    am1, ap1 = S(a, -1), S(a, 1)
+    dpm1, dpp1 = S(dp, -1), S(dp, 1)
+    delq = ap1 - a                     # Fortran delq(k) = a(k+1) - a(k)
+    delqm1 = S(delq, -1)               # delq(k-1)
+    d4 = dpm1 + dp                     # d4(k) = delp(k-1) + delp(k)
+    d4p1, d4m1 = S(d4, 1), S(d4, -1)
+
+    # k = 2..km-1: limited slope dc and first-guess mismatch df2
+    c1 = (dpm1 + 0.5 * dp) / d4p1
+    c2 = (dpp1 + 0.5 * dp) / d4
+    tmp = dp * (c1 * delq + c2 * delqm1) / (d4 + dpp1)
+    qmax = sw.max2(sw.max2(am1, a), ap1) - a
+    qmin = a - sw.min2(sw.min2(am1, a), ap1)
+    dc = sw.sign(sw.min2(sw.min2(sw.abs(tmp), qmax), qmin), tmp)
+    m_int = lev(2, km - 1)
+    dc = jnp.where(m_int, dc, zero)
+    df2 = jnp.where(m_int, tmp, zero)
+
+    # k = 3..km-1: fourth-order edge value below cell k-1
+    cc1 = delqm1 * dpm1 / d4
+    a1 = d4m1 / (d4 + dpm1)
+    a2 = d4p1 / (d4 + dp)
+    dcm1 = S(dc, -1)
+    al = am1 + cc1 + 2.0 / (d4m1 + d4p1) * (
+        dp * (cc1 * (a1 - a2) + a2 * dcm1) - dpm1 * a1 * dc)
+    al = jnp.where(lev(3, km - 1), al, zero)
+
+    # steepz: decisions and the steepening weight alfa from the bulk
+    rat = delqm1[0] / d4                                   # k = 2..km
+    f = (S(rat, 1) - rat) / (dpm1 + dp + dpp1)             # k = 2..km-1
+    fp, fm = S(f, 1), S(f, -1)
+    dg2 = (fp - fm) * ((dpp1 - dpm1) ** 2 + d4 * d4p1)
+    df2b = df2[0]
+    ratio = (-0.1875 * dg2 / jnp.where(df2b != 0, df2b, 1.0))[None]
+    alfa_v = sw.max2(jnp.zeros_like(ratio), sw.min2(ratio, jnp.full_like(ratio, 0.5)))[0]
+    nonzero = (df2b != 0) if sw.hard else 1.0 - sw.eq0(df2b)
+    cond = sw.both(sw.lt(fp * fm, jnp.zeros_like(fm)), nonzero)
+    alfa = jnp.where(lev(3, km - 2), sw.pick(cond, alfa_v, jnp.zeros_like(alfa_v)), 0.0)
+    alm1 = S(alfa, -1)
+    al_st = (1.0 - alm1 - alfa) * al + alm1 * (a - dc) + alfa * (am1 + dcm1)
+    al = jnp.where(lev(4, km - 2), al_st, al)
+
+    # top: area-preserving cubic with zero second derivative at the top
+    d1, d2 = dp[..., 0], dp[..., 1]
+    a_1, a_2 = a[..., 0], a[..., 1]
+    qm = (d2 * a_1 + d1 * a_2) / (d1 + d2)
+    dq = 2.0 * (a_2 - a_1) / (d1 + d2)
+    ct1 = 4.0 * (al[..., 2] - qm - d2 * dq) / (d2 * (2.0 * d2 * d2 + d1 * (d2 + 3.0 * d1)))
+    ct3 = dq - 0.5 * ct1 * (d2 * (5.0 * d1 + d2) - 3.0 * d1 ** 2)
+    al2 = qm - 0.25 * ct1 * d1 * d2 * (d2 + 3.0 * d1)
+    al1 = d1 * (2.0 * ct1 * d1 ** 2 - ct3) + al2
+    dc1 = 0.5 * (a_1 - al1)
+    al2 = sw.max2(sw.min2(a_1, a_2), al2)
+    al2 = sw.min2(sw.max2(a_1, a_2), al2)
+    if iv == 0:
+        al1 = sw.max2(jnp.zeros_like(al1), al1)
+        al2 = sw.max2(jnp.zeros_like(al2), al2)
+
+    # bottom: area-preserving cubic with zero second derivative at the surface
+    d1, d2 = dp[..., -1], dp[..., -2]
+    a_k, a_km1 = a[..., -1], a[..., -2]
+    qm = (d2 * a_k + d1 * a_km1) / (d1 + d2)
+    dq = 2.0 * (a_km1 - a_k) / (d1 + d2)
+    cb1 = (al[..., -2] - qm - d2 * dq) / (d2 * (2.0 * d2 * d2 + d1 * (d2 + 3.0 * d1)))
+    cb3 = dq - 2.0 * cb1 * (d2 * (5.0 * d1 + d2) - 3.0 * d1 ** 2)
+    alk = qm - cb1 * d1 * d2 * (d2 + 3.0 * d1)
+    ark = d1 * (8.0 * cb1 * d1 ** 2 - cb3) + alk
+    dck = 0.5 * (ark - a_k)
+    alk = sw.max2(sw.min2(a_k, a_km1), alk)
+    alk = sw.min2(sw.max2(a_k, a_km1), alk)
+    if iv == 0:
+        ark = sw.max2(jnp.zeros_like(ark), ark)
+
+    al = al.at[..., 0].set(al1).at[..., 1].set(al2).at[..., -1].set(alk)
+    dc = dc.at[..., 0].set(dc1).at[..., -1].set(dck)
+    ar = jnp.concatenate([al[..., 1:], ark[..., None]], axis=-1)   # ar(k) = al(k+1)
+    a6 = 3.0 * (2.0 * a - (al + ar))
+
+    def _apply(mask, new):
+        return tuple(jnp.where(mask, n, o) for n, o in zip(new, (al, ar, a6)))
+
+    # top two layers: standard PPM constraint
+    al, ar, a6 = _apply(lev(1, 2), _kmppm(sw, dc, a, al, ar, a6, 0))
+    m_mid = lev(3, km - 2)
+    if kord >= 7:
+        h2 = S(dc, 1) - S(dc, -1)                 # k = 2..km-1
+        fac = 1.5 if kord == 7 else 0.125
+        pmp = 2.0 * dc
+        lac = a + fac * S(h2, -1) + dc
+        qmp = a + pmp
+        lo = sw.min2(sw.min2(a, qmp), lac)
+        hi = sw.max2(sw.max2(a, qmp), lac)
+        ar_n = sw.min2(sw.max2(ar, lo), hi)
+        qmp = a - pmp
+        lac = a + fac * S(h2, 1) - dc
+        lo = sw.min2(sw.min2(a, qmp), lac)
+        hi = sw.max2(sw.max2(a, qmp), lac)
+        al_n = sw.min2(sw.max2(al, lo), hi)
+        a6_n = 3.0 * (2.0 * a - (al_n + ar_n))
+        new = (al_n, ar_n, a6_n)
+        if iv == 0 and kord == 7:
+            new = _kmppm(sw, dc, a, *new, 2)
+        al, ar, a6 = _apply(m_mid, new)
+    else:                                         # kord 4: lmt = 1
+        al, ar, a6 = _apply(m_mid, _kmppm(sw, dc, a, al, ar, a6, 1))
+    # bottom two layers: A6 recomputed, standard PPM constraint
+    a6_b = 3.0 * (2.0 * a - (al + ar))
+    al, ar, a6 = _apply(lev(km - 1, km), _kmppm(sw, dc, a, al, ar, a6_b, 0))
+    return al, ar, a6
+
+
+def ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt, *, upwind=None):
+    """Mean of the donor cell's parabola over the mass each interface sweeps
+    in ``dt``, at every interface (..., km+1); the two boundary faces carry
+    zero flux and return 0.
+
+    ``F > 0`` (downward): donor = the cell above, swept ``s`` in
+    ``[1 - c, 1]`` with ``c = F dt / dp_above``; ``F < 0``: donor = the cell
+    below, ``s`` in ``[0, c]`` with ``c = -F dt / dp_below``.  The mean of
+    ``f`` over ``[s0, s1]`` is map1_ppm's
+    ``AL + (AR - AL + A6)(s0 + s1)/2 - A6 (s1^2 + s1 s0 + s0^2)/3``
+    (mapz_module.F90:325-327), which has no division by ``c``: at ``c = 0``
+    it is the donor's edge value (the method-of-lines limit).  Valid for
+    ``c <= 1``; a larger ``c`` would integrate the parabola beyond its cell
+    (the proposal measured about 0.01 at L32, dt 300 s).  ``upwind``
+    (..., km+1), when given, decides the donor by its sign instead of
+    ``mass_flux`` (same sign, but defined where ``mass_flux * dt`` is 0)."""
+    Fi = mass_flux[..., 1:-1]
+    r3 = 1.0 / 3.0
+    s0 = 1.0 - Fi * dt / dp[..., :-1]
+    al_u, ar_u, a6_u = al[..., :-1], ar[..., :-1], a6[..., :-1]
+    down = al_u + 0.5 * (ar_u - al_u + a6_u) * (s0 + 1.0) - a6_u * r3 * (1.0 + s0 + s0 * s0)
+    c = -Fi * dt / dp[..., 1:]
+    al_d, ar_d, a6_d = al[..., 1:], ar[..., 1:], a6[..., 1:]
+    up = al_d + 0.5 * (ar_d - al_d + a6_d) * c - a6_d * r3 * c * c
+    sel = Fi if upwind is None else upwind[..., 1:-1]
+    face = jnp.where(sel > 0, down, up)
+    pad = ((0, 0),) * (face.ndim - 1)
+    return jnp.pad(face, (*pad, (1, 1)))
+
+
+def vertical_advection_hybrid_ppm(
+    field: jax.Array,
+    mass_flux: jax.Array,
+    p_s: jax.Array,
+    coord: HybridSigmaPressureCoordinate,
+    dt: float,
+    *,
+    kord: int,
+    iv: int,
+    sharpness: float,
+) -> jax.Array:
+    """Eulerian flux-form PPM vertical transport on the hybrid lane.
+
+    The face value of :func:`vertical_advection_hybrid_van_leer`'s
+    face-minus-cell form is replaced by the donor cell's limited CAM-FV
+    parabola (:func:`ppm2m_profile`) integrated over the mass the face sweeps
+    in ``dt`` (:func:`ppm_swept_face_values`).  Continuity, the mass flux and
+    the update are unchanged, so the column sum of ``dp * field`` telescopes
+    and a constant field keeps zero tendency.  Proposal option (b1):
+    results/legoesm/scm/ppm_remap_proposal.md.
+
+
+    KNOWN DIFFERENCES (RULE 5): at ``sharpness = inf`` the parabolas are
+    CAM-FV's (tests: tests/grids/test_vertical_ppm.py, fixture
+    tests/grids/oracle_fixtures/cam_fv_ppm2m.npz).  At a finite sharpness the
+    limiter and the twin fallback blend their branches where the compared
+    quantities differ by less than about 4/sharpness relative; the gaps
+    measured on the fixture columns are stored in that test.  The smoothing
+    can leave small negative face values where kord 7's positive definite
+    constraint would have clipped exactly.  The upwind choice of donor by
+    the sign of the mass flux stays a hard switch, as in the van Leer
+    operator: the flux ``F (q_face - q)`` is continuous across it.
+    The limiter's comparisons against ZERO (``abs``, ``sign``, the flat-cell
+    ``dm == 0`` test) see a relative difference of exactly +-1 and so stay
+    hard at any finite sharpness; ``abs`` is continuous and ``sign`` multiplies
+    a magnitude that vanishes with ``dm``, so AD is exact almost everywhere,
+    but these are not smoothed (follow-up: an absolute-width form).  Valid for
+    a vertical Courant number ``c <= 1`` (measured about 0.01 at L32, dt
+    300 s); larger ``c`` is not guarded.
+    """
+    return ppm_flux_tendency(field, mass_flux, dp_from_hybrid(coord, p_s), dt,
+                             kord=kord, iv=iv, sharpness=sharpness)
+
+
+
+
+def ppm_flux_tendency(field, mass_flux, dp, dt, *, kord, iv, sharpness):
+    """:func:`vertical_advection_hybrid_ppm` on given layer thicknesses ``dp``
+    (..., km) [Pa]; see there."""
+    al, ar, a6 = ppm2m_profile(field[None], dp, iv=iv, kord=kord, sharpness=sharpness)
+    face = ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt)
+    return _face_minus_cell_tendency(field, mass_flux, face[0], dp)
+
+
+def cam_fv_pkz(p_half):
+    """CAM-FV's layer mean of ``p^kappa``,
+    ``(pe_{k+1}^kappa - pe_k^kappa) / (kappa (ln pe_{k+1} - ln pe_k))``
+    (the pkz that te_map multiplies pt by), on edges (..., km+1) [Pa]."""
+    kappa = constants.kappa
+    pk = p_half ** kappa
+    return (pk[..., 1:] - pk[..., :-1]) / (
+        kappa * (jnp.log(p_half[..., 1:]) - jnp.log(p_half[..., :-1])))
+
+
+def ppm_tv_lnp_start(T, q_v, p_half, mass_flux, step):
+    """CAM-FV te_map's state before its temperature remap, for a step of
+    ``step`` seconds: ``(tv_star, x, w)``.
+
+    * ``tv_star``: the virtual temperature after the Lagrangian step, pt
+      times pkz of the Lagrangian edges ``pe + F step`` (pt conserved,
+      te_map.F90 "Converting pt to t"), i.e.
+      ``T (1 + zvir q_v) pkz(pe + F step) / pkz(pe)``;
+    * ``x = ln pe``, the coordinate CAM-FV maps temperature over;
+    * ``w = ln pe - ln(pe - F step)`` at each interface, the ln p interval
+      the face sweeps (F > 0 downward; 0 at the top and the surface).
+    """
+    from legoesm.thermo import virtual_temperature
+    tv = virtual_temperature(T, q_v)
+    tv_star = tv * cam_fv_pkz(p_half + mass_flux * step) / cam_fv_pkz(p_half)
+    x = jnp.log(p_half)
+    w = x - jnp.log(p_half - mass_flux * step)
+    return tv_star, x, w
+
+
+def ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, *, sharpness):
+    """Temperature tendency of CAM-FV's vertical step on the Eulerian grid:
+    the F part of the adiabatic term plus the vertical transport, as te_map
+    does it (te_map.F90:476-569, cam_cesm2_1_rel_60).
+
+    ``tv_star`` (:func:`ppm_tv_lnp_start`) is reconstructed with kord 4,
+    iv 1 (``ppm2m``) over ``ln pe``, and each face carries the mean of its
+    donor's parabola over the ln p interval it sweeps in ``dt``, in the
+    face-minus-cell form with ln p thicknesses as the weights (the quantity
+    map1_ppm on log pe conserves is ``sum T_v d ln p``).  The new
+    temperature divides the new virtual temperature by ``1 + zvir q_v``
+    with the vapour after its own vertical step, ``q_v + dt dq_v``, as
+    te_map divides by the remapped vapour.  The tendency is
+    ``(T_new - T) / dt``; for a Python ``dt == 0`` it is the limit, the
+    derivative in the step length at zero.
+
+    ``dq_v`` is the vapour's vertical (PPM) tendency; pass zeros for a dry
+    state (``q_v`` zero too).  ``p_half`` (..., km+1) must be positive
+    (CAM-FV's ptop > 0).
+    """
+    def new_T(step):
+        tv_star, x, w = ppm_tv_lnp_start(T, q_v, p_half, mass_flux, step)
+        dx = jnp.diff(x, axis=-1)
+        al, ar, a6 = ppm2m_profile(tv_star[None], dx, iv=1, kord=4, sharpness=sharpness)
+        # donor by the sign of F: at step 0 the swept interval w is exactly
+        # zero and would not say which side the donor is on
+        face = ppm_swept_face_values(al, ar, a6, w, dx, 1.0, upwind=mass_flux)[0]
+        incr = _face_minus_cell_tendency(tv_star, w, face, dx)
+        from legoesm.thermo import virtual_temperature
+        return (tv_star + incr) / virtual_temperature(jnp.ones_like(q_v), q_v + step * dq_v)
+
+    if isinstance(dt, (int, float)) and dt == 0:
+        zero = jnp.zeros((), dtype=jnp.result_type(T))
+        return jax.jvp(new_T, (zero,), (jnp.ones_like(zero),))[1]
+    return (new_T(dt) - T) / dt
+
+
+def vertical_advection_tv_hybrid_ppm(T, q_v, dq_v, mass_flux, p_s, coord, dt, *, sharpness):
+    """:func:`ppm_tv_lnp_tendency` on the hybrid lane's interface pressures.
+
+    Replaces :func:`vertical_advection_theta_hybrid` under the ``ppm`` scheme:
+    it returns the same quantity, ``-F dT/dp + kappa T F / p`` (the F part of
+    the vertical advection plus the adiabatic term), in CAM-FV's discrete
+    form.  Needs a model top above zero pressure, as CAM-FV's ln p map does.
+    """
+    # Host check on a concrete coordinate; skipped when it is traced.
+    concrete = not any(isinstance(x, jax.core.Tracer)
+                       for x in (coord.A_half, coord.B_half, coord.p_ref))
+    a0 = np.asarray(coord.A_half)[0] * float(coord.p_ref) if concrete else 1.0
+    b0 = np.asarray(coord.B_half)[0] if concrete else 0.0
+    if not (a0 > 0.0 and b0 == 0.0):
+        raise ValueError(
+            "the ppm temperature path maps T_v over ln p (CAM-FV te_map) and "
+            "needs a model top above zero pressure (pure-pressure top "
+            f"A_half[0] * p_ref > 0, B_half[0] = 0); got {a0!r} Pa, B {b0!r}")
+    p_half = pressure_from_hybrid(coord, p_s, full=False)
+    return ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, sharpness=sharpness)
+
+
+
+
+def vertical_advection_tracer(
+    field, flux, coord, p_s=None, *, scheme="sb", smoothing_width=1e-10,
+    flux_smoothing_width=1e-6,
+):
+    """Continuity-paired tracer tendency with one shared value per face.
+
+    ``flux`` is pressure mass flux [Pa/s] for hybrid coordinates, sigma_dot
+    [1/s] for sigma coordinates. With closed lids, sum(dp*dq - q*diff(F))
+    vanishes per column. This is an instantaneous vertical subsystem budget,
+    not a claim about horizontal transport or the time integrator.
+
+    Sigma is exactly A=0 hybrid: dp=ps*dsigma, dc=ps*dsigma_full and
+    F=ps*sigma_dot. Prescribed-wind callers without ps use constants.p_ref;
+    the van Leer flux smoothing width therefore retains its Pa/s units.
+    Smooth defaults and hard-width behavior reuse the hybrid operator's
+    documented KNOWN DIFFERENCE without changing its reconstruction.
+    """
+    if scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {scheme!r}")
+    if isinstance(coord, HybridSigmaPressureCoordinate):
+        if p_s is None:
+            raise ValueError("hybrid tracer vertical advection requires p_s")
+        if scheme == "sb":
+            return vertical_advection_hybrid_sb(field, flux, p_s, coord)
+        return vertical_advection_hybrid_van_leer(
+            field, flux, p_s, coord, smoothing_width=smoothing_width,
+            flux_smoothing_width=flux_smoothing_width)
+    if scheme == "sb":
+        return vertical_advection_sigma_sb(field, flux, coord)
+    ps = jnp.asarray(constants.p_ref if p_s is None else p_s, dtype=flux.dtype)
+    return _vertical_advection_van_leer_flux(
+        field, flux * ps[..., None], coord.dsigma * ps[..., None],
+        coord.dsigma_full * ps[..., None], smoothing_width,
+        flux_smoothing_width)
 
 
 def vertical_advection_theta_hybrid(

@@ -22,15 +22,38 @@ What the YAML selects (read the file for every value; it is the record):
 - **Grid / dycore**: MPAS Voronoi level 6 (40,962 cells, ~1.1°), CAM 32-level
   hybrid table (`vertical_coord: cam_l32`), dt 112.5 s, fp64.
 - **Physics step**: every 1800 s, with three macro/micro sub-steps; radiation hourly.
-- **Radiation**: RRTMG with McICA cloud overlap, no in-cloud inhomogeneity thinning.
+- **Radiation**: RRTMGP correlated-k (`radiation: rrtmg`, an alias of the
+  same scheme) with the full reference gas tables (`rrtmgp_gas_tables: full`,
+  LW 256 / SW 224 g-points), McICA cloud overlap, no in-cloud inhomogeneity
+  thinning (`cloud_inhomogeneity_factor: 1.0`).
 - **Convection**: Zhang–McFarlane (CAM6 port).
 - **Turbulence + cloud fraction**: prognostic CLUBB; `clouds: cam6_clubb`.
 - **Microphysics**: Morrison double-moment with CAM6 MG2 in-cloud warm rain.
 - **Gravity-wave drag**: McFarlane (orographic).
-- **Surface**: CESM Large–Yeager bulk fluxes; interactive multilayer land.
+- **Surface**: CESM Large–Yeager bulk fluxes; interactive multilayer land
+  with the two-leaf canopy (`land_surface_scheme: two_leaf`).
 
-Production arms run on 4+ GPUs. The previous production deck (Sundqvist
-clouds, L36) is preserved runnable as `config/amip/amip_sundqvist_l36.yaml`.
+The same physics deck runs on other grids through the shared column loop;
+each of these decks inherits `amip_production.yaml` (directly, or through
+another per-grid deck) and overrides grid, dynamics, cadence, input-file and
+radiation-execution rows:
+
+| Deck | Grid / dycore |
+|------|---------------|
+| `config/amip/amip_production_latlon48.yaml` | lat-lon C-grid, 48 x 96, L32 |
+| `config/amip/amip_production_spectral_t31.yaml` | Gaussian/spectral T31, L32 |
+| `config/amip/amip_production_fv3duo_c24.yaml` | cubed sphere, FV3 duo column lane, C24 L32 |
+| `config/amip/amip_production_fv3duo_c48.yaml` | cubed sphere, FV3 duo column lane, C48 L32 |
+
+The previous production deck (Sundqvist clouds, L36, MPAS) is kept runnable
+as `config/amip/amip_sundqvist_l36.yaml`.
+
+**Cubed sphere:** the FV3 duo is the only cubed-sphere atmosphere dycore.
+`--grid-type cubed_sphere` resolves to `--discretization fv3_duo`, and the
+retired cubed-sphere selections (`centered`, `finite_volume`, `cdgrid`) are
+refused. Full physics on the cubed sphere runs only through the FV3 duo
+column lane (the two `fv3duo` decks above); see
+[cube_duo_only_retirement.md](../architecture/cube_duo_only_retirement.md).
 
 ## How to run an AMIP CMIP simulation
 
@@ -40,31 +63,41 @@ config/amip/amip_production.yaml` plus the machine input paths of
 `config/amip/amip_production.ginsburg.sh` (Ginsburg).
 
 `scripts/run/run_amip_smoke_deck.py` (formerly `run_amip_cmip6_deck.py`) is
-NOT production: it wraps `run_amip.py` with a historical C16 Sundqvist / SBM /
+NOT production: it wraps `run_amip.py` with a historical resolution-16, L30 Sundqvist / SBM /
 Louis smoke stack on flat terrain (no land) and synthetic forcing by default,
 to exercise the transient forcing plumbing (prescribed SST/SIC + GHG, ozone,
-solar, aerosol, volcanic) on **every grid** (cubed-sphere, lat-lon,
-Gaussian/spectral, MPAS/Voronoi).
+solar, aerosol, volcanic) on lat-lon, Gaussian/spectral and MPAS/Voronoi.
+Its default `--grid-type cubed_sphere` (with `--discretization
+finite_volume`) is a retired cubed-sphere selection and is refused; pass
+`--grid-type latlon`, `gaussian` or `voronoi`. On `latlon` (the cubed-sphere and
+lat-lon pipeline paths are the only ones where the deck forwards it) its default
+aerosol-CCN coupling (`--aerosol-ccn`) is refused together with its Sundqvist clouds (`cloud scheme
+'sundqvist' with an in-cloud (aerosol/CCN) droplet number: no reference ...`),
+so pass `--no-aerosol-ccn`.
 
 Pick the level that matches what you want:
 
 ### A. Quickest — pipeline smoke (synthetic forcing, minutes)
 
-Confirms the model runs end-to-end on every grid.  No data needed; the
-deck auto-generates synthetic CMIP6-shape forcing.
+Checks that the forcing pipeline runs end to end.  No data needed for the
+synthetic channels; the deck generates CMIP6-shape forcing with
+`--auto-generate`.  The aerosol channel defaults to the production aerosol
+file (a Levante path); elsewhere pass `--aerosol-file` or `--no-aerosol`.
 
 ```bash
-# All 8 (grid, discretization) cases, gray radiation, 1-day each:
-python scripts/validate/smoke_test_amip_all_grids.py --days 1
-#   cubed_sphere/{centered,finite_volume,cdgrid}
+# Gray radiation, 2 days per case (the script's default --days):
+python scripts/validate/smoke_test_amip_all_grids.py
 #   latlon/{centered,finite_volume,latlon_cgrid}
 #   gaussian/spectral
-#   voronoi/mpas   (standard dt; integrator auto-mapped to ssp_rk54_scan)
+#   voronoi/mpas   (--turbulence none --allow-disabled-physics)
+#   cubed_sphere, cubed_sphere_fv, cubed_sphere_cd: all three labels select
+#   fv3_duo, which refuses this full-physics smoke setup, so they fail.
 
-# Or a single short run on one grid:
+# Or a single short run on one grid (a 1-day run of this command, with
+# --days 1, passed on 2026-12-03 at da9d4a82b2):
 JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
-    --grid-type cubed_sphere --discretization finite_volume \
-    --resolution 16 --days 30 --ic default \
+    --grid-type latlon --discretization finite_volume \
+    --resolution 24 --days 30 --ic default --no-aerosol-ccn --auto-generate \
     --output results/amip_smoke
 ```
 
@@ -75,15 +108,16 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
 
 The deck default `--ic era5` pulls the initial atmospheric state from the
 **public ARCO ERA5** store on GCS (no account needed), giving real winds +
-moisture and avoiding the cold-start drift of the uniform IC.  ERA5 IC is
-wired on cubed-sphere / lat-lon / Gaussian (MPAS falls back to the uniform
-IC for now).
+moisture and avoiding the cold-start drift of the uniform IC.  The deck
+uses the ERA5 IC on lat-lon and Gaussian; on MPAS it falls back to the
+uniform IC (and refuses an explicit `--ic era5`), although `run_amip.py`
+itself loads ERA5 on MPAS (the production deck sets `ic: era5`).
 
 ```bash
 JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
-    --grid-type cubed_sphere --discretization finite_volume \
-    --resolution 36 --days 120 --dt-auto \
-    --radiation rrtmg --ic era5 \
+    --grid-type latlon --discretization finite_volume \
+    --resolution 72 --days 120 --dt-auto \
+    --radiation rrtmg --ic era5 --no-aerosol-ccn \
     --output results/amip_era5
 #   --ic era5 with no --ic-path -> public ARCO ERA5 automatically.
 ```
@@ -102,14 +136,15 @@ python scripts/data/stage_amip_realdata.py --sst-file /data/tosbcs_input4MIPs_*.
 
 # 2. One 30-year run with real SST + ERA5 IC:
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
-    --grid-type cubed_sphere --discretization finite_volume \
-    --resolution 36 --days 10950 --dt-auto \
+    --grid-type latlon --discretization finite_volume \
+    --resolution 72 --days 10950 --dt-auto \
     --rad-update-steps 18 --diag-days 30 --checkpoint-days 365 \
-    --radiation rrtmg --ic era5 \
+    --radiation rrtmg --ic era5 --no-aerosol-ccn \
     --sst-file /data/tosbcs_input4MIPs_*_PCMDI-AMIP-1-1-9_gn_*.nc \
-    --output results/amip30y_cube
+    --output results/amip30y_latlon
 
-# 3. Or all four grids, checkpointed + resumable, via the launcher:
+# 3. Or the per-grid launcher (checkpointed + resumable). Its cubed-sphere
+#    row still selects the retired finite_volume cube and is refused:
 export ERA5_IC_PATH=gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3
 export SST_FILE=/data/tosbcs_input4MIPs_*_PCMDI-AMIP-1-1-9_gn_*.nc
 bash scripts/run/run_amip30y_allgrids_local.sh
@@ -127,22 +162,24 @@ CAM6 production configuration above): **RRTMG correlated-k** radiation,
 **SBM** convection, **Louis** PBL, **McFarlane (orographic)** GWD, with
 **aerosol→CCN** coupling (Andreae 2009) and **zenith-dependent ocean albedo**
 (Briegleb 1992) on the pipeline grids.
-`--dt-auto` picks each grid's stability-ladder timestep (C36→150 s,
-latlon72→75 s, T47→150 s, voronoi→300 s) so long runs cannot blow up.
+`--dt-auto` picks each grid's timestep from the RCE stability ladder in
+`legoesm.driver.rce_dt.auto_dt_rce` (latlon72→75 s, T47→150 s,
+voronoi→300 s).
 
 ### 2.5° resolution per grid
 
 | Grid | `--grid-type / --discretization` | `--resolution` |
 |------|----------------------------------|----------------|
-| Cubed-sphere | `cubed_sphere / finite_volume` | `36` (C36) |
 | Lat-lon | `latlon / finite_volume` | `72` |
 | Gaussian | `gaussian / spectral` | `47` (T47) |
 | Voronoi/MPAS | `voronoi / mpas` | `5` (level 5) |
 
 ### Forcing files
 
-`forcing_amip/` holds the six CMIP6-schema files (auto-generated synthetic
-when missing, or drop real input4MIPs files in with these names):
+The deck reads five CMIP6-schema files from `--forcing-dir` (default
+`data/forcing_amip`; generated synthetic with `--auto-generate`, or drop real
+input4MIPs files in with these names) and the aerosol file from
+`--aerosol-file` (default: the production aerosol file, a Levante path):
 
 | File | Purpose | Schema reference |
 |------|---------|------------------|
@@ -150,20 +187,20 @@ when missing, or drop real input4MIPs files in with these names):
 | `ghg_amip_<sy>-<ey>.nc` | Annual GHG | input4MIPs `greenhouse_historical_plus` |
 | `ozone_amip_clim.nc` (or `_<sy>-<ey>.nc`) | Ozone clim or interannual | input4MIPs vmro3 (CCMI-1-0) |
 | `solar_amip_<sy>-<ey>.nc` | Daily TSI + 14-band | MPI-M `swflux_14band_cmip6_*` |
-| `aerosol_amip_clim.nc` | Monthly zonal AOD | Kinne |
+| `--aerosol-file` (generator writes `aerosol_amip_clim.nc`) | Monthly AOD | Kinne-style |
 | `volcanic_amip_<sy>-<ey>.nc` | Volcanic AOD | CMIP6 `bc_aeropt_cmip6_volc_*` |
 
 Regenerate / seed the synthetic deck (non-SST channels are units-correct):
 
 ```bash
-python scripts/data/generate_amip_forcing.py --out forcing_amip \
+python scripts/data/generate_amip_forcing.py --out data/forcing_amip \
     --start-year 1979 --end-year 2014
 ```
 
 ### Validate a finished run
 
 ```bash
-python scripts/validate/validate_amip_run.py results/amip30y_cube
+python scripts/validate/validate_amip_run.py results/amip30y_latlon
 ```
 
 See [`amip_cmip_allgrids.md`](amip_cmip_allgrids.md) for the all-grids
@@ -176,27 +213,43 @@ The AMIP driver (`scripts/run/run_amip.py`) couples the components below.
 Defaults shown are the bare-CLI defaults; production runs set every scheme
 explicitly through `--config` (see above).
 
-- **Dynamics**: `--grid-type {cubed_sphere,gaussian,latlon,mpas}` (default
-  `cubed_sphere`) with `--discretization`; `--vertical-coord {sigma,hybrid,cam_l32}`
-- **Radiation**: `--radiation {none,gray,rrtmgp,rrtmg}` (default `gray`)
+- **Dynamics**: `--grid-type {cubed_sphere,gaussian,latlon,mpas,voronoi,icosahedral,mpas_voronoi}`
+  (unset resolves to `cubed_sphere`) with `--discretization` (unset resolves
+  per grid: `fv3_duo` on the cubed sphere, `mpas` on Voronoi, `centered`
+  otherwise); `--vertical-coord {sigma,hybrid,cam_l32}` (default `hybrid`).
+  The unset-grid default therefore selects the FV3 duo main lane, which
+  refuses the full-physics defaults below (and `--nlev` other than 5 or 10):
+  pass `--grid-type` or `--config`.
+- **Radiation**: `--radiation {none,gray,rrtmgp,rrtmg,ecrad_ifs}` (default `gray`)
   - **Gray**: Two-stream (Frierson 2006) with moisture-dependent LW optical depth
   - **RRTMGP** (`rrtmgp`; `rrtmg` is an alias for the same scheme): correlated-k
     (Pincus et al. 2019) via bundled jax-rrtmgp
   - Optional diurnal cycle (`--diurnal-cycle`) with instantaneous solar zenith angle
 - **Convection**: `--convection` (default `tiedtke`; production `zhang_mcfarlane`)
 - **Turbulence**: `--turbulence` (default `louis`; production `clubb`)
-- **Surface fluxes**: `--surface-bulk-scheme {constant,coare3,large_yeager,large_yeager_cesm}` (default `constant`)
-- **Clouds**: `--clouds {none,sundqvist,xu_randall,cam6_clubb}` (default `xu_randall`)
-- **Microphysics**: `--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,p3,sdm,fast_sbm}` (default `sundqvist`)
+- **Surface fluxes**: `--surface-bulk-scheme {constant,coare3,large_yeager,large_yeager_cesm,none}` (default `constant`)
+- **Clouds**: `--clouds {none,sundqvist,xu_randall,cam6_clubb,resolved}` (default `xu_randall`; `cam6_clubb` runs only on the column loop: MPAS or a `column_lane` deck)
+- **Microphysics**: `--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,p3,sdm,fast_sbm,ifs_cloudsc}` (default `sundqvist`)
 - **Gravity-wave drag**: `--gravity-wave-drag` (default `mcfarlane`; `+`-joined compositions such as `hines+mcfarlane` accepted)
 - **Ozone**: `--ozone-source {standard,analytical,mls,none}` or `--ozone-forcing external --ozone-file …`
 - **GHG / aerosol**: `--ghg-forcing {constant,external}`, `--aerosol-forcing {off,external}`, `--aerosol-ccn`
-- **Land**: `--use-multilayer-land` (interactive Richards land; production on)
+- **Land**: `--use-multilayer-land` (interactive Richards land; production on; refused off the column loop)
 - **Surface**: Prescribed SST + SIC from NetCDF, blending surface temperature,
   albedo, and emissivity
 - **Diagnostics**: Energy budget tracking, optional monthly-mean accumulation (`--monthly-means`)
 
 ## Radiation modes
+
+> **The bare-CLI `run_amip.py --grid-type latlon` examples in this section and in
+> [Example commands](#example-commands) do not run on current `main`.** Checked
+> 2026-12-03 at `da9d4a82b2` with 1-day runs (analytical SST): with the default
+> hybrid vertical coordinate they are refused with `convection='tiedtke' needs
+> omega, which is diagnosed by PURE-sigma continuity; a hybrid coordinate would
+> get a wrong omega`; with `--vertical-coord sigma` added they stop with
+> `TypeError: scan body function carry input and carry output must have equal
+> types`. They are kept as flag references. The production decks above and the
+> smoke deck with `--no-aerosol-ccn` (below; a 1-day lat-lon run passed on
+> 2026-12-03) are the supported paths; the production decks were not re-run here.
 
 ### Gray radiation (default)
 
@@ -207,7 +260,7 @@ The Frierson (2006) gray two-stream scheme:
 - Fast, stable, well-tested; suitable for idealized experiments
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --radiation gray \
     --dataset cobe --forcing-path /path/to/COBE-SST2.nc \
     --days 30 --resolution 16 --dt 600
@@ -216,15 +269,16 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
 ### RRTMG radiation
 
 RRTMGP correlated-k radiation (Pincus et al. 2019):
-- 128 LW g-points, 112 SW g-points
+- Gas tables `reduced` (default; LW 128 / SW 112 g-points) or `full`
+  (LW 256 / SW 224, the production deck's choice)
 - Full gas absorption: H2O (interactive), CO2, CH4, N2O, O3
 - Seasonal solar geometry; daily-mean (default) or diurnal cycle cos zenith
 - Sea-ice/ocean blended surface albedo and emissivity
-- Optional cloud-radiation coupling (Sundqvist or Xu-Randall cloud fraction)
-- Analytical ozone profile with latitude dependence
+- Optional cloud-radiation coupling (`--clouds`)
+- Ozone from `--ozone-source` (default `standard`) or a file (`--ozone-forcing external`)
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --radiation rrtmg \
     --dataset cobe --forcing-path /path/to/COBE-SST2.nc \
     --days 30 --resolution 16 --dt 600 \
@@ -240,7 +294,7 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
 | CH4 | **Active, prescribed** | CLI `--ch4-ppbv` | Default 1900 ppbv; uniform |
 | N2O | **Active, prescribed** | CLI `--n2o-ppbv` | Default 332 ppbv; uniform |
 | O3 | **Active, prescribed** | `--ozone-source` | `standard` (US Std Atm), `analytical` (lat-dependent Gaussian), `mls` (SAM RCEMIP MLS climatology), or `none` |
-| CFCs | Not included | — | Not in current gas optics files |
+| CFC-11, CFC-12 and other halogens | **Active, prescribed** | Fixed global means in the RRTMGP builder; CFC-11/12 (and optional halogens) from `--ghg-file` under `--ghg-forcing external` | Uniform in space |
 | Clouds | **Active (optional)** | `--clouds` | `none` (clear-sky), `sundqvist`, `xu_randall`, or `cam6_clubb`; coupled to RRTMG cloud optics |
 | Aerosols | **Active (optional)** | `--aerosol-forcing external` | Kinne-style AOD with per-shortwave-band SSA/asymmetry; volcanic via `--volcanic-aerosol-file` |
 
@@ -293,10 +347,13 @@ Variable names depend on the dataset preset.
 
 ## Example commands
 
+See the warning under [Radiation modes](#radiation-modes): these bare-CLI
+examples do not run on current `main`.
+
 ### Gray radiation (default, fast)
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --dataset cobe \
     --forcing-path /path/to/MODEL.SST.COBE-SST2.nc \
     --days 30 --resolution 16 --dt 600
@@ -305,7 +362,7 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
 ### RRTMG radiation with checkpointing
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --radiation rrtmg \
     --dataset hadisst \
     --forcing-path /path/to/HadISST_sst.nc \
@@ -318,7 +375,7 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
 ### RRTMG with doubled CO2
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --radiation rrtmg \
     --dataset cobe \
     --forcing-path /path/to/COBE-SST2.nc \
@@ -329,7 +386,7 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
 ### Full-physics RRTMG with clouds and diurnal cycle
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --radiation rrtmg \
     --dataset cobe \
     --forcing-path /path/to/COBE-SST2.nc \
@@ -344,30 +401,10 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
     --output results/amip_full_physics
 ```
 
-### Long C48 AMIP (not the production configuration)
-
-```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
-    --radiation rrtmg \
-    --dataset cobe --forcing-path /path/to/COBE-SST2.nc \
-    --days 3650 --resolution 48 --nlev 40 --dt 450 \
-    --diurnal-cycle \
-    --ozone-source analytical \
-    --clouds xu_randall \
-    --microphysics kessler \
-    --monthly-means \
-    --rad-update-steps 6 \
-    --checkpoint-days 30 \
-    --output results/amip_production_10yr
-```
-
-This runs C48/L40 with RRTMG, diurnal cycle, analytical ozone, Xu-Randall
-clouds, Kessler microphysics, and monthly-mean diagnostics.
-
 ### Restart from checkpoint
 
 ```bash
-JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
+JAX_ENABLE_X64=1 python scripts/run/run_amip.py --grid-type latlon \
     --restart-from results/amip_rrtmg_1yr/checkpoint_day_0030.npz \
     --forcing-path /path/to/HadISST_sst.nc \
     --days 365
@@ -380,16 +417,16 @@ path given by `--output`) containing:
 
 | File | Description |
 |------|-------------|
-| `experiment_config.json` | Serialized `AMIPExperimentConfig` for reproducibility |
+| `experiment_config.json` | The resolved run configuration |
+| `run_manifest.json` | Reproducibility record (resolved config, code version, final-state digest) |
 | `results.txt` | Configuration, radiation scheme, diagnostics table, wall time |
 | `timeseries.npz` | NumPy archive with all time series arrays |
-| `amip_timeseries.png` | 8-panel time series (SST, SIC, T, wind, precip, CWV, TOA fluxes, p_s) |
-| `amip_final_state.png` | Global lat-lon maps (SST, SIC, T_low, q_v, precip, TOA net, sfc net, wind) |
-| `amip_snapshots.png` | Lat-lon snapshot evolution with radiative fields |
-| `amip_profiles.png` | Vertical profile evolution (T, q_v) |
+| `snapshots.npz` | 2-D fields at selected days |
 | `checkpoint_day_NNNN.npz` | Checkpoint files (if `--checkpoint-days` > 0) |
-| `checkpoint_final.npz` | Final checkpoint (if checkpointing enabled) |
 | `monthly_means.npz` | Zonal/global monthly means (if `--monthly-means` enabled) |
+
+The driver writes no figures by default; pass `--plot`, or run
+`scripts/plot/plot_amip.py <run_dir>` on `timeseries.npz`.
 
 ## Diagnostics
 
@@ -425,12 +462,10 @@ path given by `--output`) containing:
 | RRTMG radiation | **Active** | Correlated-k, H2O+CO2+CH4+N2O+O3, all-sky with cloud optics |
 | Convection | **Active** | `--convection` (Tiedtke default; ZM, Bechtold, SBM, KF, Emanuel, …) |
 | BL exchange | **Active** | Bulk aerodynamic (constant default); COARE3/LY04/CESM-LY via `--surface-bulk-scheme` |
-| Large-scale condensation | **Active** | Saturation adjustment |
-| Rayleigh friction | **Active** | BL + free-atmosphere drag |
 | Checkpoint/restart | **Active** | NPZ-based, reproducible |
 | Experiment config | **Active** | JSON-serializable `AMIPExperimentConfig` |
 | Diurnal cycle | **Active** | Instantaneous cos(SZA) per column; `--diurnal-cycle` |
-| Cloud-radiation coupling | **Active** | Sundqvist or Xu-Randall cloud fraction → RRTMG optics |
+| Cloud-radiation coupling | **Active** | `--clouds` cloud fraction → RRTMGP cloud optics |
 | Microphysics | **Active** | Sundqvist default; Kessler, Morrison (MG2/SAM), Thompson, P3, … via `--microphysics` |
 | Ozone | **Active** | Standard (US Std Atm), analytical (lat-dependent), or MLS climatology; `--ozone-source` |
 | Dynamic albedo | **Active** | Temperature/zenith-dependent ice+snow albedo; `--dynamic-albedo` |
@@ -438,9 +473,9 @@ path given by `--output`) containing:
 | Monthly means | **Active** | Zonal-mean and global-mean monthly accumulation; `--monthly-means` |
 | GHG time-varying | **Active** | `GHGConfig(source="file")` with NetCDF time interpolation |
 | Experiment templates | **Active** | piControl, historical, SSP2-4.5, SSP5-8.5, AMIP, 1pctCO₂; `create_experiment_config()` |
-| CMOR output | **Active** | CF-1.8/CMIP6 DRS NetCDF via `CFWriter`; 27 CMOR variables |
+| CMOR output | **Active** | CF-1.8/CMIP6 DRS NetCDF via `CFWriter` |
 | Restart/reproducibility | **Active** | SHA-256 state digests, config hashes; `verify_reproducibility()` |
-| Tuning validation | **Active** | `validate_tuning()` checks CFL, ranges, conflicts |
+| Tuning validation | **Active** | `legoesm.tuning.validate_tuning()` |
 | Ozone from file | **Active** | `--ozone-forcing external --ozone-file …` (CMIP6 `vmro3`, climatology or interannual) |
 | Aerosol from file | **Active** | `--aerosol-forcing external --aerosol-file …`; CCN coupling via `--aerosol-ccn` |
 | Solar TSI variation | **Active** | `SolarConfig(source="file")` with NetCDF time interpolation |
@@ -449,24 +484,24 @@ path given by `--output`) containing:
 
 For a first run:
 
-- **Resolution**: C16/L20 (fast, stable)
-- **Time step**: 600 s (safe for C16; use 450 s for C24, 300 s for C48)
-- **Duration**: 30 days for testing, 200+ days for spinup
-- **Diagnostics**: every 5 days (`--diag-days 5`)
+- **Grid**: pass `--grid-type` explicitly (see the Dynamics bullet above), or
+  start from one of the production decks with `--config`.
+- **Time step**: `--dt-auto` picks the RCE stability-ladder value for the grid
+  and resolution.
+- **Diagnostics**: every 5 days (`--diag-days 5`, the default)
 - **Radiation**: `gray` for fast iteration, `rrtmg` for realistic forcing
-- **Radiation cadence**: every step for gray; `--rad-update-steps 6` for RRTMG at C16
-
-The hydrostatic centered discretization is the most stable and well-tested
-path. The FV cubed-sphere path has been validated for 365-day integrations at
-C16/L20 (LW_TOA ≈ 236 W/m², precip ≈ 4 mm/day). FC-Gram and C-grid variants
-are available but not yet validated for AMIP-length runs.
+- **Radiation cadence**: every step by default; `--rad-update-steps N` to call
+  RRTMGP every N steps
 
 ## CLI reference
 
 ```
 # Grid and integration
 --config PATH                     YAML run config (e.g. config/amip/amip_production.yaml)
---grid-type {cubed_sphere,gaussian,latlon,mpas}  Grid (default: cubed_sphere)
+--grid-type {cubed_sphere,gaussian,latlon,mpas,voronoi,icosahedral,mpas_voronoi}
+                                  Grid (unset resolves to cubed_sphere -> fv3_duo)
+--discretization NAME             Dycore (unset: fv3_duo / mpas / centered per grid)
+--dt-auto                         Use the RCE stability-ladder dt instead of --dt
 --resolution INT                  Grid resolution (default: 16)
 --nlev INT                        Number of vertical levels (default: 40)
 --dt FLOAT                        Time step [seconds] (default: 600)
@@ -483,17 +518,17 @@ are available but not yet validated for AMIP-length runs.
 --sic-scale FLOAT                 Multiplicative scale for SIC (e.g., 0.01)
 
 # Radiation
---radiation {none,gray,rrtmgp,rrtmg}  Radiation scheme (default: gray)
+--radiation {none,gray,rrtmgp,rrtmg,ecrad_ifs}  Radiation scheme (default: gray)
 --rad-update-steps INT            Radiation call frequency [steps] (default: 1)
 --diurnal-cycle                   Use instantaneous solar zenith angle (default: off)
 --co2-ppmv FLOAT                  CO2 concentration [ppmv] for RRTMG (default: 415)
 --ch4-ppbv FLOAT                  CH4 concentration [ppbv] for RRTMG (default: 1900)
 --n2o-ppbv FLOAT                  N2O concentration [ppbv] for RRTMG (default: 332)
 --ozone-source {standard,analytical,mls,none}  Ozone profile (default: standard)
---clouds {none,sundqvist,xu_randall,cam6_clubb}  Cloud fraction scheme (default: xu_randall)
+--clouds {none,sundqvist,xu_randall,cam6_clubb,resolved}  Cloud fraction scheme (default: xu_randall)
 
 # Physics
---microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,p3,sdm,fast_sbm}
+--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,p3,sdm,fast_sbm,ifs_cloudsc}
                                            Microphysics (run_amip default: sundqvist; deck default: morrison)
 --convection NAME                 Convection scheme (default: tiedtke)
 --turbulence NAME                 Turbulence scheme (default: louis)
@@ -511,21 +546,25 @@ are available but not yet validated for AMIP-length runs.
 
 ## Post-run validation
 
-The `scripts/validate/validate_amip_run.py` script checks run output against observational
-targets:
+`scripts/validate/validate_amip_run.py` reads `timeseries.npz` and
+`results.txt` from a run directory and checks bounds for blow-up and
+conservation, not agreement with observations:
 
 ```bash
-python scripts/validate/validate_amip_run.py results/amip_run/
+python scripts/validate/validate_amip_run.py results/amip_run/ [--strict]
 ```
 
-### Validation targets
+| Check | Bound | Failure |
+|-------|-------|---------|
+| Final global-mean T_atm | 200 < T < 320 K | fatal |
+| Final global-mean precipitation | 0–30 mm/day | warning (skipped if absent) |
+| Final global-mean CWV | 0 < CWV < 200 kg/m² | fatal (skipped if absent) |
+| Final global-mean SIC | 0–1 | fatal (skipped if absent) |
+| Final max wind | ≤ 200 m/s | fatal |
+| TOA energy residual | < 500 / 200 / 50 W/m² (cold start / spin-up / production, by simulated days) | fatal |
+| `sw_up_toa`, `lw_up_toa`, `sw_net_sfc`, `lw_net_sfc` | within ±2000 W/m² | fatal (skipped if NaN or infinite) |
+| Mean p_s relative change | < 5 % | fatal |
+| Moisture residual | < 5 mm/day | warning |
 
-| Metric | Target range | Observed | Unit |
-|--------|-------------|----------|------|
-| Global mean T_2m | 287–289 | ~288 | K |
-| Global mean precipitation | 2.5–3.0 | ~2.7 | mm/day |
-| Net TOA imbalance | < 1 | ~0.5 | W/m² |
-| OLR | 235–245 | ~240 | W/m² |
-
-The script also checks for a subtropical jet at ~30° lat, reasonable
-equatorial/polar temperatures, and ITCZ position.
+The script also checks the time-mean maximum cell latent heat flux and the
+convective energy/water pairing; read the script for those thresholds.

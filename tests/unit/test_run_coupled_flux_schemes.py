@@ -728,3 +728,42 @@ def test_main_really_passes_surface_flux_widths_to_both_sides(monkeypatch):
             atm.surface_large_yeager_cd_cutoff_width) == (0.0, 0.02, 0.25)
     assert (cpl.large_yeager_neutral_width, cpl.large_yeager_dthv_width,
             cpl.large_yeager_cd_cutoff_width) == (0.0, 0.02, 0.25)
+
+
+# ---------------------------------------------------------------------------
+# Two-layer slab soil (--land-two-layer-soil)
+# ---------------------------------------------------------------------------
+
+def test_land_two_layer_soil_flag_roundtrip():
+    """--land-two-layer-soil / --no-land-two-layer-soil reach
+    LandConfig.two_layer_soil on the effective slab land config; unset is the
+    only no-op."""
+    from legoesm.driver.coupled_config import PRESETS
+    parser = mod.build_parser()
+    assert parser.parse_args([]).land_two_layer_soil is None
+    on = parser.parse_args(["--land-two-layer-soil"]).land_two_layer_soil
+    off = parser.parse_args(["--no-land-two-layer-soil"]).land_two_layer_soil
+    assert on is True and off is False
+    cfg = PRESETS["slab_simple"]()
+    assert cfg.land_config.two_layer_soil is False
+    assert mod.apply_land_two_layer_soil(cfg, None) is cfg
+    out = mod.apply_land_two_layer_soil(cfg, on)
+    assert out.land_config.two_layer_soil is True
+    assert out.land_config._replace(two_layer_soil=False) == cfg.land_config
+    assert mod.apply_land_two_layer_soil(out, off).land_config.two_layer_soil is False
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_land_two_layer_soil_refused_where_it_cannot_apply(value):
+    from legoesm.driver.coupled_config import PRESETS
+    with pytest.raises(SystemExit, match="SLAB"):
+        mod.apply_land_two_layer_soil(PRESETS["full_coupled"](), value)
+    with pytest.raises(SystemExit, match="NO land area"):
+        mod.apply_land_two_layer_soil(PRESETS["aquaplanet"](), value)
+
+
+def test_land_two_layer_soil_refused_when_atmosphere_owns_surface():
+    from legoesm.driver.coupled_config import PRESETS
+    cfg = PRESETS["slab_simple"]()._replace(atm_owns_surface=True)
+    with pytest.raises(SystemExit, match="atm_owns_surface"):
+        mod.apply_land_two_layer_soil(cfg, True)
