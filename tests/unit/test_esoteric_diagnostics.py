@@ -128,6 +128,7 @@ def test_ocean_heat_cli_counts_ssh(tmp_path):
     T1 = T0 + 1.0
     np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T1, k("S"): S0, k("eta"): eta1, k("H_bathy"): H,
              k("land_mask"): wet, "_atm_step": np.array(step)})
+    np.savez(out / f"checkpoint_day_{day:04d}.npz", step=np.array(step), day=np.array(float(day)))
     r = subprocess.run([sys.executable, str(_DIR / "ocean_heat.py"), str(out), "2", str(day)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
