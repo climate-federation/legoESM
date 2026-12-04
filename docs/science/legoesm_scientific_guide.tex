@@ -1126,12 +1126,18 @@ energetic fidelity against the enstrophy control that suppresses spurious
 grid-scale vorticity.
 
 \paragraph{Vertical transport on the MPAS lane.}
-The momentum and temperature use the conservative Simmons--Burridge flux
-form by default on both coordinates (on sigma, through the hybrid operators
-with $A=0$); first-order upwind remains selectable, a second-order van Leer
+This paragraph describes the MPAS model's own (``legacy'') vertical form,
+its configuration default; the production AMIP deck selects the
+Arakawa--Suarez form of Section~\ref{sec:vertical} instead.  In the legacy
+form the temperature uses the conservative Simmons--Burridge flux form by
+default on both coordinates (on sigma, through the hybrid operators with
+$A=0$); first-order upwind remains selectable, a second-order van Leer
 scheme on sigma, and on the hybrid coordinate the CAM-FV PPM reconstruction
 (\texttt{ppm2m}, kord 4 for temperature and kord 7 for water, with a smooth
-limiter whose sharpness is a configuration field).  Every
+limiter whose sharpness is a configuration field).  The vertical advection
+of the edge momentum is first-order upwind on the edge-averaged mass flux
+on the hybrid coordinate and under the default Simmons--Burridge choice on
+sigma; on sigma the other selectable schemes apply to it directly.  Every
 tracer is transported in the face-minus-cell increment form
 \begin{equation}
   \frac{\pp q_k}{\pp t}\Big|_{\mathrm{vert}} =
@@ -1802,9 +1808,16 @@ threshold $\mathrm{CAPE}_c$:
 \end{equation}
 The reverse-mode derivative of $\mathcal{F}$ is that of a sigmoid $10^3$ times
 wider (a straight-through surrogate), so the gradient stays non-zero over
-the physical CAPE range.  The relative gap to Isca in a convecting column is
-$1-\mathcal{F}$; $\mathrm{CAPE}_c=0$ with a very large $\kappa_s$ recovers the
-reference.
+the physical CAPE range.  A second smooth gate acts before the trigger.  An unsaturated surface
+parcel so dry that its lifting condensation level lies below the lookup
+table's lower edge stops Isca with a fatal error; the port instead returns
+no convection for it (a recorded departure), and just above that edge ramps
+the column's tendencies, precipitation and CAPE in with a sigmoid of width
+\texttt{dry\_parcel\_gate\_width} (0.1 by default; 0 is a hard step).
+Where that gate equals one, the relative gap to Isca in a convecting column
+is $1-\mathcal{F}$; for parcels inside the table's valid range,
+$\mathrm{CAPE}_c=0$ with a very large $\kappa_s$ and a zero dry-parcel gate
+width recover the reference.
 
 \subsubsection{Relaxation and Branches}
 
@@ -2139,11 +2152,18 @@ The default (\texttt{ice\_deposition\_scheme="m2005"}) is the M2005 bulk
 diffusional growth
 \begin{equation}
   \frac{\dd q_i}{\dd t}\bigg|_{\mathrm{dep}}
-  = \frac{\epsilon_i\,(q_v-q_{s,i})}{\Gamma_i},\qquad
+  = \frac{\epsilon_i\,(q_v-q_{s,i}^{\mathrm{dep}})}{\Gamma_i},\qquad
   \epsilon_i = \frac{2\pi N_i\rho D_v}{\lambda_i},
 \end{equation}
 with $\lambda_i$ the slope of the ice size distribution and $\Gamma_i$ the
-psychrometric correction; it also sublimates.
+psychrometric correction; it also sublimates, limited to the ice present.
+The deposition target $q_{s,i}^{\mathrm{dep}}$ is ice saturation times the
+gSAM homogeneous-freezing allowance (on by default: below 235~K, air without
+cloud ice may stay ice-supersaturated up to $\mathrm{RH}_i=2.583-T/207.8$);
+nucleation keeps plain ice saturation.  Where snow is present, the part of
+the positive deposition that grows crystals past the ice--snow threshold
+size goes to snow (the M2005 size split; on the MG2 double-moment-snow path
+all deposition stays cloud ice).
 
 \paragraph{Bergeron process (mixed-phase).}
 By default (\texttt{wbf\_scheme="emergent"}, as in gSAM M2005) there is no
@@ -2761,8 +2781,10 @@ homogeneous column; WRF's hard form is
 with $c_s=0.25$, $\mathrm{Pr}=1/3$, $\mu=0.1$, $D^2$ the vertical shear
 deformation and $N^2$ WRF's moist/dry buoyancy frequency.  By default the
 floor, the cap, the positive part and the moist/dry branch test are replaced
-by smooth equivalents (exact outside a narrow band); the hard form above is
-used only for the oracle tests.  The vertical diffusion is solved implicitly.  The earlier Smagorinsky--Lilly closure,
+by smooth equivalents: the positive part and the branch ramp are exact
+outside their transition bands, while the log-sum-exp floor and caps differ
+from the hard form by a correction that decays exponentially away from the
+switch; the hard form above is used only for the oracle tests.  The vertical diffusion is solved implicitly.  The earlier Smagorinsky--Lilly closure,
 $K_m=(C_s l)^2|S|\sqrt{\max(0,1-\mathrm{Ri}/\mathrm{Pr}_t)}$, remains
 selectable.
 
@@ -4239,7 +4261,8 @@ and every tracer is rescaled to the new layer masses,
 $q_k'=q_k\,\Delta p_k/\Delta p_k'$, so that each tracer's column mass is
 unchanged and the added or removed mass is dry air.
 Here $A_i$ is the cell area and $M_{\mathrm{target}}$ the area-integrated dry
-mass to be conserved; $\Delta\bar p$ is the area-weighted mean error
+surface pressure to be conserved (units Pa\,m$^2$; it equals $g$ times the
+dry mass); $\Delta\bar p$ is the area-weighted mean error
 subtracted uniformly from every column.  A spatially constant offset removes
 the global drift without altering horizontal pressure gradients.
 A fixer on the total $p_s$ would instead return each step's precipitated
@@ -4248,7 +4271,7 @@ water to the atmosphere as dry air.
 \paragraph{Initial-mass anchoring.}
 When the driver's mass and conservation fixers are on (the default),
 $M_{\mathrm{target}}=M_0=\sum_i A_i\,p_{s,i}^{\mathrm{dry,init}}$ is the
-initial dry mass, which prevents a cumulative $O(\varepsilon)$ drift.  The
+initial value (initial dry mass times $g$), which prevents a cumulative $O(\varepsilon)$ drift.  The
 global sums use a float64 accumulator where the backend supports float64 and
 x64 mode is enabled, and float32 otherwise.
 
@@ -4270,9 +4293,12 @@ weighted by their true layer mass, so the column integral is unchanged; a
 column whose total is itself negative passes the residual to a global
 redistribution.  Each water species and each hydrometeor number concentration
 is borrowed only from itself.  This borrow is the default on the MPAS,
-lat-lon C-grid, spectral and FV3 duo column lanes; because it preserves every
-column integral it adds no column water, although it moves water (and hence
-latent energy) between layers of the column.  On the MPAS and lat-lon C-grid
+lat-lon C-grid, spectral and FV3 duo column lanes.  In a column handled
+entirely by the local borrow the column integral is unchanged, although
+water (and hence latent energy) moves between layers; the global stage
+zeroes a column whose total is negative and rescales positive mass in
+every column by one factor, so it conserves the global total but changes
+individual column integrals.  On the MPAS and lat-lon C-grid
 lanes, before the borrow, a column whose condensate total is negative pays
 the deficit from the same column's vapour, releasing the corresponding
 latent heat ($L_v$ for liquid, $L_v+L_f$ for ice species) where the vapour
