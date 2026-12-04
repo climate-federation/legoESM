@@ -31,6 +31,10 @@ MAX_PARAMS_PER_SIDE = 3
 N_START_FRACTIONS = (0.25, 0.5, 0.75)
 N_BOOT = 2000
 SCORE_TIE = 1e-9  # log-RMSE differences below this are rounding, not a win
+# finite-span (integral) estimator: a 2-D zeta (n, len(GL_T)) holds Gauss-Legendre nodes in ln z between z1 and z2;
+# the prediction is then the ln z mean of phi over the pair, matching the finite difference phi_obs measures
+GL_T, GL_W = np.polynomial.legendre.leggauss(16)
+GL_W = GL_W / 2.0
 DYER = {"m": {"stable": "1 + 5*z", "unstable": "(1 + 16*x)**-0.25", "params": {}},
         "h": {"stable": "1 + 5*z", "unstable": "(1 + 16*x)**-0.5", "params": {}}}
 
@@ -100,6 +104,21 @@ def load(npz):
     return {s: {k: {par: (get(s, k, par, "zeta"), get(s, k, par, "phi")) for par in (0, 1)} for k in "mh"} for s in sites}
 
 
+def side(z):
+    return z if z.ndim == 1 else z[:, 0]
+
+
+def predict(fj, z, p):
+    v = fj(jnp.asarray(z), jnp.asarray(p))
+    return np.asarray(v) if z.ndim == 1 else np.asarray(v) @ GL_W
+
+
+def span_nodes(z1, z2, inv_l):
+    """zeta at the Gauss-Legendre nodes of ln z in [z1, z2]."""
+    lz1, lz2 = np.log(z1)[:, None], np.log(z2)[:, None]
+    return np.exp(lz1 + (GL_T[None, :] + 1) / 2 * (lz2 - lz1)) * inv_l[:, None]
+
+
 def fit(spec, kind, data, min_count, restrict=None):
     """Global fit over all sites of one kind (both regimes), odd days. restrict: 'stable'/'unstable' to fit one side."""
     f, names, used = build(spec)
@@ -114,17 +133,17 @@ def fit(spec, kind, data, min_count, restrict=None):
         z, ph = v[kind][1]
         sel = ph > 0
         if restrict == "stable":
-            sel &= z > 0
+            sel &= side(z) > 0
         elif restrict == "unstable":
-            sel &= z < 0
+            sel &= side(z) < 0
         if sel.sum() >= min_count:
-            blocks.append((jnp.asarray(z[sel]), np.log(ph[sel]), 1.0 / np.sqrt(sel.sum())))
+            blocks.append((z[sel], np.log(ph[sel]), 1.0 / np.sqrt(sel.sum())))
     fj = jax.jit(f)
 
     def res(p):
         out = []
         for z, lph, w in blocks:
-            r = lph - np.log(np.asarray(fj(z, jnp.asarray(p))))
+            r = lph - np.log(predict(fj, z, p))
             out.append(np.where(np.isfinite(r), r * w, FAIL_RESIDUAL))
         return np.concatenate(out)
     if not blocks:
@@ -156,10 +175,10 @@ def score(spec, p, kind, data, min_count, parity=0):
     out = {}
     for s, v in data.items():
         z, ph = v[kind][parity]
-        for regime, sel in (("stable", z > 0), ("unstable", z < 0)):
+        for regime, sel in (("stable", side(z) > 0), ("unstable", side(z) < 0)):
             if sel.sum() < min_count:
                 continue
-            out.setdefault(f"{kind}_{regime}", {})[s] = log_rmse(ph[sel], np.asarray(fj(jnp.asarray(z[sel]), jnp.asarray(p))))
+            out.setdefault(f"{kind}_{regime}", {})[s] = log_rmse(ph[sel], predict(fj, z[sel], p))
     return out
 
 
@@ -189,13 +208,18 @@ def rank(scores, bench):
     return out
 
 
-def check(data, bench, min_count):
-    """Reproduce v5 even-day scores of dyer1974 and J3_global from the cache."""
-    j3 = bench["global_fit"]["J3"]
+def j3_specs(j3):
+    """J3 momentum and heat specs at the given fitted parameters (start values; bounds wide)."""
     j3m = {"stable": "1 + a_inf*z + (a0 - a_inf)*z/(1 + z/zc)", "unstable": "(1 + 16*x)**-0.25",
            "params": {"a0": [j3["a0"], 0, 99], "a_inf": [j3["a_inf"], 0, 99], "zc": [j3["zc"], 0, 99]}}
     j3h = {"stable": "pr0 + a_inf*z + (a0 - a_inf)*z/(1 + z/zc)", "unstable": "pr0*(1 + 16*x)**-0.5",
            "params": {**j3m["params"], "pr0": [j3["pr0"], 0, 9]}}
+    return j3m, j3h
+
+
+def check(data, bench, min_count):
+    """Reproduce v5 even-day scores of dyer1974 and J3_global from the cache."""
+    j3m, j3h = j3_specs(bench["global_fit"]["J3"])
     worst, n, seen = 0.0, 0, set()
     for name, kind, spec in (("dyer1974", "m", DYER["m"]), ("dyer1974", "h", DYER["h"]), ("J3_global", "m", j3m), ("J3_global", "h", j3h)):
         p = [spec["params"][n][0] for n in spec["params"]]
