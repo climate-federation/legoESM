@@ -39,13 +39,6 @@ All notable changes to legoESM. Format roughly follows
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
 
-### Changed
-
-- **License: MIT.** legoESM is now released under the MIT License, replacing
-  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
-  The root package metadata now matches the component packages, which already
-  declared MIT. Bundled third-party code keeps its own license.
-
 ### Fixed
 
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
@@ -77,14 +70,19 @@ All notable changes to legoESM. Format roughly follows
   when `diurnal_cycle=False` and the segment-mean radiation fluxes are
   unchanged.
 
-- **Hines gravity-wave drag no longer launches at the surface.** The launch
-  level now defaults to 700 hPa and must lie in 300–900 hPa; the surface-launch
-  path is removed (a surface-launched wave broke in the boundary layer and
-  deposited 55% of its momentum below 1 km). Affects every configuration that
-  selects Hines without setting `hines_launch_p`; production (McFarlane) is
-  unchanged. A launch level that would fall in a column's lowest model layer
-  gives that column no source. Configs carrying the old `hines_launch_p: 0.0`
-  (or a Hines override with `launch_p=None`) are now rejected by validation.
+## [1.0.1] - 2026-10-16
+
+All nine packages (root + eight members) move lockstep to `1.0.1` (#2015);
+the `v1.0.0` tag stays on the 2026-10-01 docs merge. The other PRs merged
+between the two tags (`git log v1.0.0..v1.0.1`) have no individual entries
+here.
+
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
 
 ## [1.0.0] - 2026-10-01
 
@@ -122,10 +120,19 @@ The earlier, previously-unreleased work follows, grouped by component.
   LES-tuned turbulence coefficients — default in the SCM, opt-in for AMIP via
   `--params` (#1448, #1670, #1694); trainable Businger–Dyer MOST coefficients
   (#1282, #1285).
-- **Gravity-wave drag**: optional Hines launch level (`hines_launch_p`, #1394;
-  the default still launches at the surface, and production uses McFarlane);
+- **Gravity-wave drag**: Hines launch level (`hines_launch_p`, #1394; production
+  uses McFarlane);
   E3SM frontogenesis source with the E3SM namelist threshold (#1229, #1234);
   real subgrid-orography file wired with a scale check (#1550, #1717, #1741).
+- **Hines gravity-wave drag no longer launches at the surface.** The launch
+  level now defaults to 700 hPa and must lie in 300–900 hPa; the surface-launch
+  path is removed (a surface-launched wave broke in the boundary layer and
+  deposited 55% of its momentum below 1 km). Affects every configuration that
+  selects Hines without setting `hines_launch_p`; production (McFarlane) is
+  unchanged. A launch level that would fall in a column's lowest model layer
+  gives that column no source. Configs carrying the old `hines_launch_p: 0.0`
+  (or a Hines override with `launch_p=None`) are now rejected by validation
+  (#1856).
 - **Dycores**: energy-conserving Simmons–Burridge vertical transport and
   frictional heating in the spectral PE core, removing a 0.48 K/day leak
   (#1569); opt-in monotone van Leer vertical advection on MPAS (#1505);
