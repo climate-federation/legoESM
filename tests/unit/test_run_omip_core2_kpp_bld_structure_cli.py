@@ -82,3 +82,10 @@ def test_yaml_physics_conflict_includes_it():
     src = inspect.getsource(_core2().main)
     i = src.index('if "physics" in _ovr and (')
     assert "args.kpp_bld_structure is not None" in src[i:src.index("raise ValueError", i)]
+
+
+@pytest.mark.parametrize("vmix", ["none", "tke"])
+def test_builder_refuses_it_outside_kpp(vmix):
+    """The programmatic builder raises too (main()'s check does not cover direct callers)."""
+    with pytest.raises(ValueError, match="requires --tripole-vmix kpp"):
+        _core2().build_tripole_vmix_config(vmix, kpp_bld_structure="cvmix")

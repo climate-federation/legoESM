@@ -1879,6 +1879,10 @@ def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
             raise ValueError(
                 f"{_fl} {_v!r} requires --tripole-vmix tke; got --tripole-vmix "
                 f"{tripole_vmix!r} (that knob only exists in the TKE closure).")
+    if kpp_bld_structure is not None and tripole_vmix != "kpp":
+        raise ValueError(
+            f"--kpp-bld-structure {kpp_bld_structure!r} requires --tripole-vmix kpp; "
+            f"got --tripole-vmix {tripole_vmix!r}.")
     _iwm_on = iwm is not None and iwm.enabled
     if tripole_vmix == "none":
         vm = VerticalMixingConfig(scheme="none")
