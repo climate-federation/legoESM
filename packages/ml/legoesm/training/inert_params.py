@@ -542,7 +542,8 @@ def _adamw_chain_problem(opt_state):
 
 def gradient_access_gate(steps, start, optimizer, schedule, *,
                          optimizer_name, num_processes=1, place=None,
-                         excluded=None, k_max=GATE_K_MAX, log=None):
+                         excluded=None, k_max=GATE_K_MAX, log=None,
+                         grad_reduce="mpi"):
     """Rehearse the run's next real steps and abort unless every trainable
     element is reachable by the loss AND by the update that trains it.
 
@@ -556,7 +557,8 @@ def gradient_access_gate(steps, start, optimizer, schedule, *,
     the learning rate at an optimizer step count (``make_lr_schedule``).
 
     Each rehearsal step mirrors ``mpi_data_parallel_train_step``: local value
-    and gradient, cross-rank MEAN, ``optimizer.update``, the shared
+    and gradient, cross-rank MEAN (by the run's own ``grad_reduce``, see
+    ``all_reduce_grad_mean``), ``optimizer.update``, the shared
     ``apply_param_updates``.  With ``g`` the post-mean gradient,
     ``du = optimizer.update(g, s, zeros)`` (decay-free update) and
     ``ulp = |spacing(p)|``, an element passes when it ever has ``g != 0`` AND
@@ -609,14 +611,14 @@ def gradient_access_gate(steps, start, optimizer, schedule, *,
         # this wrapper keeps the starting trees alive during the rehearsal.
         return _gate_body(steps, start, optimizer, schedule,
                           optimizer_name, num_processes, place, excluded,
-                          k_max, log, comm)
+                          k_max, log, comm, grad_reduce)
     finally:
         if comm is not None:
             comm.Free()
 
 
 def _gate_body(steps, start, optimizer, schedule, optimizer_name,
-               num_processes, place, excluded, k_max, log, comm):
+               num_processes, place, excluded, k_max, log, comm, grad_reduce):
     import zlib
 
     import numpy as np
@@ -736,7 +738,8 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
             fail(f"rehearsal step {k + 1}: gradient packing differs between ranks")
         err = None
         try:
-            g = all_reduce_grad_mean(g, num_processes)
+            g = all_reduce_grad_mean(g, num_processes,
+                                     grad_reduce=grad_reduce)
             # Complete the (asynchronously dispatched) gradient collective
             # before any host control collective can run.
             g = jax.block_until_ready(g)
@@ -842,6 +845,10 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
             for r in failed)
         fail(f"{len(failed)} of {len(rows)} trainable leaves lack access over "
              f"{k} rehearsal steps (lr = {lrs}): {lines}")
+    for r in rows:
+        log.info("gradient-access gate leaf %s: %d el, %d excluded, %d "
+                 "movement-checked", r["leaf"], r["size"], r["excluded"],
+                 r["checked"])
     n_el = sum(r["size"] - r["excluded"] for r in rows)
     n_chk = sum(r["checked"] for r in rows)
     log.info("gradient-access gate PASSED: %d leaves, %d elements, %d "

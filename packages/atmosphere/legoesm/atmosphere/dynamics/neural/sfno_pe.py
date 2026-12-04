@@ -92,6 +92,15 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         negative q comes only from the surrounding unclamped cells. Accepted
         because unbounded negative q corrupts virtual temperature and hence the
         whole column, which is strictly worse than a small moisture source.
+    clip_q_width_kg_kg : float
+        Width [kg/kg] of the C1 smoothing band of that clip
+        (``clip_humidity(q, width_kg_kg=...)``, built on
+        ``legoesm.core.smooth.positive_part_c1``). ``0.0`` is exactly the hard
+        ``max(q, 0)``. Default ``1e-7`` for both sfno_full pipelines (user
+        2026-11-09); KNOWN DIFFERENCE from the hard clip in
+        ``clip_humidity``'s docstring (output at most ``4 w / 27`` below
+        ``max(q, 0)`` inside ``0 < q < w``, never negative). With the smooth
+        default the clamped cells near zero keep a non-zero gradient.
     spectral_filter_strength : float
         Exponential-filter value at the truncation limit ``n_max``, applied to
         the prognostic spectral fields once per macro step
@@ -131,6 +140,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     correct_mass: bool = True
     correct_moisture_budget: bool = False  # not yet wired in _apply_conservation
     clip_q: bool = False
+    clip_q_width_kg_kg: float = 1.0e-7
     use_normalization: bool = False
     time_integrator: str = "ssp_rk3"
     # 0.0 = legacy (no damping). Callers that roll autoregressively MUST set
@@ -151,6 +161,11 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     # ``sfno_config.in_channels`` must be (1 + history_steps) x the packed
     # channel count; __init__ checks it rather than silently mis-slicing.
     history_steps: int = 0
+    # Extra input channels appended AFTER the (normalised) packed state:
+    # prescribed forcing the caller supplies already scaled to O(1) (the WB
+    # sfno_full mode's seven ERA5 climatology surface fluxes). 0 = none
+    # (every AIMIP arm). Inputs only: the output is still the packed state.
+    n_forcing_channels: int = 0
 
 
 def check_state_update_dt(dt: float, dt_sfno: float) -> None:
@@ -235,17 +250,34 @@ class SFNOPrimitiveEquationModel:
                 f"history_steps must be >= 0, got {_hist!r} (0 = the "
                 "single-snapshot input; 1 = U-Cast/GraphCast's two inputs)."
             )
-        if _hist:
+        _n_force = int(self.config.n_forcing_channels)
+        if _n_force < 0:
+            raise ValueError(
+                f"n_forcing_channels must be >= 0, got {_n_force!r}.")
+        if _hist or _n_force:
             _n_state = 4 * sigma_coord.n_levels + 2
-            _want = _n_state * (1 + _hist)
+            _want = _n_state * (1 + _hist) + _n_force
             _have = int(self.config.sfno_config.in_channels)
             if _have != _want:
                 raise ValueError(
-                    f"history_steps={_hist} needs sfno_config.in_channels="
-                    f"{_want} ({1 + _hist} x {_n_state} packed channels), got "
+                    f"history_steps={_hist}, n_forcing_channels={_n_force} "
+                    f"need sfno_config.in_channels={_want} ({1 + _hist} x "
+                    f"{_n_state} packed channels + {_n_force}), got "
                     f"{_have}. A mismatched width would either fail deep inside "
                     "the network or silently read the wrong channels."
                 )
+
+        # Output: the full packed state, or all of it but the last channel
+        # (phis, which unpack_pe_output never reads in state_update mode).
+        _n_out = int(self.config.sfno_config.out_channels)
+        _n_full = 4 * sigma_coord.n_levels + 2
+        if _n_out not in (_n_full, _n_full - 1):
+            raise ValueError(
+                f"sfno_config.out_channels={_n_out} must be {_n_full} (packed "
+                f"state) or {_n_full - 1} (without the unread phis channel).")
+        if _n_out != _n_full and self.config.mode != "state_update":
+            raise ValueError("an output without the phis channel is only "
+                             "supported in mode='state_update'.")
 
         if not 0.0 <= self.config.spectral_filter_strength < 1.0:
             raise ValueError(
@@ -402,6 +434,7 @@ class SFNOPrimitiveEquationModel:
         *,
         key: jax.Array | None = None,
         prev_states: tuple[SpectralHydrostaticState, ...] = (),
+        forcing_channels: jnp.ndarray | None = None,
     ) -> SpectralHydrostaticState:
         """Advance one time step.
 
@@ -416,6 +449,9 @@ class SFNOPrimitiveEquationModel:
             Past states, OLDEST FIRST, exactly ``config.history_steps`` of
             them. Empty (default) is the historical single-snapshot input.
             ``state_update`` mode only.
+        forcing_channels : array (n_lat, n_lon, n_forcing_channels), optional
+            Prescribed inputs for THIS step, already scaled; required exactly
+            when ``config.n_forcing_channels > 0``. ``state_update`` only.
         key : jax.random.PRNGKey, optional
             MC-Dropout key for ``state_update`` mode.  ``None`` (default) is
             the deterministic step.  A stochastic ROLLOUT wants a FRESH key per
@@ -433,8 +469,12 @@ class SFNOPrimitiveEquationModel:
         if self.config.mode == "state_update":
             check_state_update_dt(dt, self.config.dt_sfno)
             new_state = self._step_state_update(
-                state, key=key, prev_states=prev_states)
+                state, key=key, prev_states=prev_states,
+                forcing_channels=forcing_channels)
         elif self.config.mode == "hybrid_tendencies":
+            if forcing_channels is not None or self.config.n_forcing_channels:
+                raise ValueError(
+                    "forcing channels are only supported in mode='state_update'.")
             if prev_states:
                 raise ValueError(
                     "step(prev_states=...) is only supported in "
@@ -561,11 +601,13 @@ class SFNOPrimitiveEquationModel:
             new_state = self._apply_conservation(new_state, old_state)
 
         if self.config.clip_q and new_state.tracers:
+            _w = float(self.config.clip_q_width_kg_kg)
             new_state = new_state._replace(
                 tracers={
                     name: (
-                        t.replace(data=clip_humidity(t.data))
-                        if hasattr(t, "replace") else clip_humidity(t)
+                        t.replace(data=clip_humidity(t.data, width_kg_kg=_w))
+                        if hasattr(t, "replace")
+                        else clip_humidity(t, width_kg_kg=_w)
                     )
                     if name.startswith("q") else t
                     for name, t in new_state.tracers.items()
@@ -609,6 +651,8 @@ class SFNOPrimitiveEquationModel:
                 "the only stochasticity source, so at p=0 every member is "
                 "identical and the CRPS degenerates to the MAE."
             )
+        if self.config.n_forcing_channels:
+            raise ValueError("ensemble_step does not take forcing channels.")
         member_keys = jax.random.split(key, n_members)
 
         def one_member(member_key):
@@ -622,6 +666,7 @@ class SFNOPrimitiveEquationModel:
         state: SpectralHydrostaticState,
         key: jax.Array | None = None,
         prev_states: tuple[SpectralHydrostaticState, ...] = (),
+        forcing_channels: jnp.ndarray | None = None,
     ) -> SpectralHydrostaticState:
         """Direct state update: SFNO(state_t) → state_{t+1}.
 
@@ -675,10 +720,30 @@ class SFNOPrimitiveEquationModel:
                 )
             x = normalize(x, stats)
 
+        # Prescribed forcing rides AFTER the normalised state (never
+        # z-scored: the caller scales it). Refused when the config and the
+        # call disagree, rather than silently dropping or mis-slicing it.
+        _n_force = int(self.config.n_forcing_channels)
+        if (forcing_channels is None) != (_n_force == 0):
+            raise ValueError(
+                f"n_forcing_channels={_n_force} but forcing_channels "
+                f"{'missing' if forcing_channels is None else 'given'}.")
+        if _n_force:
+            if forcing_channels.shape != x.shape[:-1] + (_n_force,):
+                raise ValueError(
+                    f"forcing_channels shape {forcing_channels.shape} != "
+                    f"{x.shape[:-1] + (_n_force,)}.")
+            x = jnp.concatenate(
+                [x, forcing_channels.astype(x.dtype)], axis=-1)
+
         y = self.sfno(x, self.grid, key=key)
 
         if self.config.use_normalization:
-            y = denormalize(y, self.norm_stats)
+            # The output may omit the last (phis) channel: its stats are the
+            # first out_channels of the packed-state stats.
+            n_out = y.shape[-1]
+            y = denormalize(y, jax.tree.map(lambda a: a[..., :n_out],
+                                            self.norm_stats))
 
         return unpack_pe_output(y, state, self.grid, mode="state_update")
 

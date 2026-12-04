@@ -37,7 +37,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-VALID_MODES = ("physics", "neural_gcm")
+VALID_MODES = ("physics", "neural_gcm", "sfno_full")
 VALID_TRAINING_CORES = ("spectral", "latlon")
 _SECONDS_PER_HOUR = 3600.0
 
@@ -56,6 +56,21 @@ class EvalConfig(NamedTuple):
     # None = scorecard only. A path also writes the case-mean forecast and
     # verification fields, so a map and the numbers share one set of forecasts.
     save_fields: str | None = None
+
+
+def set_saved_norm_stats(make_run_seg, grid, sigma, checkpoint) -> bool:
+    """sfno_full: hand the builder the run's saved input normalisation
+    (``norm_stats.npz`` beside the checkpoint); refused when missing, never
+    recomputed.  No-op (False) for modes without normalisation stats."""
+    import os
+
+    if not hasattr(make_run_seg, "set_norm_stats"):
+        return False
+    from legoesm.training.scale_build import wb_sfno_full_norm_stats
+    make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
+        None, grid, sigma, os.path.dirname(os.path.abspath(checkpoint)),
+        resuming=True, rank=0, nproc=1))
+    return True
 
 
 class _ModeCfg(NamedTuple):
@@ -221,6 +236,7 @@ def main(argv=None, ds=None):
     from legoesm.ml.checkpoint_io import load_checkpoint_or_fail
     trained = load_checkpoint_or_fail(
         cfg.checkpoint, params, what=f"WB mode {cfg.mode}")
+    set_saved_norm_stats(make_run_seg, grid, sigma, cfg.checkpoint)
     run_seg = make_run_seg(trained)   # built ONCE (no closure churn in the loop)
 
     def rollout_fn(state, physics_fn, grid_, sigma_, pe_config_, dt_, n_steps,

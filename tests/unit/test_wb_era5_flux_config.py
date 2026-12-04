@@ -64,7 +64,13 @@ def test_committed_decks_declare_the_new_flags_explicitly(deck):
     validates; the values are the deck's to choose."""
     yml = yaml.safe_load(deck.read_text())
     assert isinstance(yml["era5_surface_fluxes"], bool)
-    assert isinstance(yml["neural_gcm"]["spatial_embedding"], bool)
+    if "neural_gcm" in yml:
+        assert isinstance(yml["neural_gcm"]["spatial_embedding"], bool)
+    else:
+        # Only an sfno_full deck has no column-network block; its embedding
+        # choice is the top-level learned_position_embedding.
+        assert "sfno_full" in yml
+        assert isinstance(yml["learned_position_embedding"], bool)
     scale_build.validate_wb_campaign_yaml(yml)
 
 

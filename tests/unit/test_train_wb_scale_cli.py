@@ -30,8 +30,46 @@ def test_argparse_defaults_and_all_modes():
     # hard error (see test_resolution_yaml_check below).
     assert cfg.mode == "neural_gcm" and cfg.resolution_deg is None and cfg.grad_accum == 1
     assert cfg.training_core == "latlon"   # default core: byte-unchanged path
-    for m in ("physics", "neural_gcm"):
+    for m in ("physics", "neural_gcm", "sfno_full"):
         assert mod.build_scale_config_from_args(["--mode", m]).mode == m
+
+
+def test_only_multirank_sfno_full_averages_gradients_with_xla():
+    assert mod._grad_reduce_for("sfno_full", 4) == "xla"
+    assert mod._grad_reduce_for("sfno_full", 1) == "mpi"
+    for mode in ("physics", "neural_gcm"):
+        assert mod._grad_reduce_for(mode, 4) == "mpi"
+
+
+def test_xla_rank_takes_the_gpu_at_its_node_local_index():
+    """NCCL needs every rank to see all GPUs of its node (job 28900184:
+    'invalid device ordinal' under a per-task binding), so each rank uses the
+    GPU at SLURM_LOCALID and a rank that cannot see it is refused."""
+    env = {"CUDA_VISIBLE_DEVICES": "0,1,2,3"}
+    for local in range(4):
+        assert mod._xla_rank_device_ids({**env, "SLURM_LOCALID": str(local)}) == [local]
+    # Per-task binding (one visible GPU): refused, naming the launcher flag.
+    with pytest.raises(SystemExit, match="--gpu-bind=none"):
+        mod._xla_rank_device_ids({"CUDA_VISIBLE_DEVICES": "2", "SLURM_LOCALID": "2"})
+    # No GPU list (CPU runs): unchanged.
+    assert mod._xla_rank_device_ids({}) == [0]
+    assert mod._xla_rank_device_ids({"CUDA_VISIBLE_DEVICES": ""}) == [0]
+    # main() hands that id to the join, and the launcher unbinds only sfno_full.
+    import inspect
+    from pathlib import Path
+    assert "_init_distributed(_n, _xla_rank_device_ids(_os.environ))" in inspect.getsource(mod.main)
+    slurm = (Path(mod.__file__).parents[1] / "cluster/levante/train_wb.slurm").read_text()
+    assert '--gpu-bind="$GPU_BIND"' in slurm
+    pick = slurm[slurm.index("GPU_BIND=map_gpu:0,1,2,3"):slurm.index("# shellcheck")]
+    import subprocess
+    for wb_mode, ntasks, want in (("sfno_full", "4", "none"),
+                                  ("sfno_full", "1", "map_gpu:0,1,2,3"),
+                                  ("neural_gcm", "4", "map_gpu:0,1,2,3"),
+                                  ("physics", "32", "map_gpu:0,1,2,3")):
+        got = subprocess.run(
+            ["bash", "-c", pick + '\necho "$GPU_BIND"'], text=True,
+            capture_output=True, env={"WB_MODE": wb_mode, "SLURM_NTASKS": ntasks})
+        assert got.stdout.strip() == want, (wb_mode, ntasks, got)
 
 
 def test_argparse_rejects_bad_mode():
@@ -467,6 +505,24 @@ def test_yaml_training_keys_resolved():
     assert wd is None and clip is None                # caller uses TrainingConfig
 
 
+def test_deck_validation_windows_are_read_by_the_trainer():
+    """2026-11-06: the deck's n_val_windows was honoured only through the
+    campaign script, so NGCM v9 (launched directly) trained unscored.  The
+    trainer reads it itself; the CLI still wins; negative is refused."""
+    cfg = mod.build_scale_config_from_args([])
+    assert cfg.n_val_windows is None                  # CLI silent
+    cfg2, _, _ = mod._resolve_training_keys(cfg, {"n_val_windows": 24})
+    assert cfg2.n_val_windows == 24
+    cfg2, _, _ = mod._resolve_training_keys(cfg, {})
+    assert cfg2.n_val_windows == 0
+    cfg2, _, _ = mod._resolve_training_keys(
+        mod.build_scale_config_from_args(["--val-windows", "3"]),
+        {"n_val_windows": 24})
+    assert cfg2.n_val_windows == 3
+    with pytest.raises(SystemExit, match="n_val_windows"):
+        mod._resolve_training_keys(cfg, {"n_val_windows": -1})
+
+
 def test_yaml_grad_accum_is_a_hard_error():
     """grad_accum has no implementation here; a value other than 1 must
     refuse to run rather than be silently ignored."""
@@ -616,3 +672,69 @@ def test_adjoint_window_and_probe_scenes_flags():
     assert "adjoint_steps" not in fp_base and "probe_scenes" not in fp_base
     fp = mod._run_fingerprint(cfg, yml, 200, 12, 240, 1)
     assert fp["adjoint_steps"] == 3 and fp["probe_scenes"] == 48
+
+
+def test_validation_ranks_are_checked_and_logged_before_any_setup(
+        monkeypatch, tmp_path, caplog):
+    """User decisions 2026-11-09: the v9 deck scores its 24 windows on 8 of
+    the 32 training ranks, logged; a deck whose windows do not divide over the
+    job and that names no scoring_ranks is refused right after the deck is
+    read, before the model, optics or training data are built."""
+    import logging
+
+    import legoesm.ml.training as mlt
+
+    def _reached(*a, **k):
+        raise RuntimeError("reached setup past the preflight")
+
+    monkeypatch.setattr(mlt, "TrainingConfig", _reached)
+    deck = "config/wb/campaign/spectral_t63_ngcm_v9.yaml"
+    monkeypatch.setattr(mod, "_mpi_rank_size", lambda: (0, 32))
+    with caplog.at_level(logging.INFO, logger="wb_scale"):
+        with pytest.raises(RuntimeError, match="reached setup"):
+            mod._main(["--config", deck, "--mode", "neural_gcm"])
+    assert "24 windows scored on 8 of 32 ranks (3 each)" in caplog.text
+
+    bare = yaml.safe_load(open(deck))
+    del bare["validation"]["scoring_ranks"]
+    p = tmp_path / "bare.yaml"
+    p.write_text(yaml.safe_dump(bare))
+    with pytest.raises(ValueError, match=r"24 validation windows .* over 32 ranks"):
+        mod._main(["--config", str(p), "--mode", "neural_gcm"])
+
+
+def test_a_one_rank_gate_of_a_v9_deck_skips_validation(monkeypatch, caplog):
+    """Voted 2026-11-09: the gate (required before every launch, usually one
+    rank) never scores, so a deck scoring on 8 ranks must not stop it; the same
+    deck without --gate-only on one rank is still refused."""
+    import logging
+
+    import legoesm.ml.training as mlt
+
+    def _reached(*a, **k):
+        raise RuntimeError("reached setup past the preflight")
+
+    monkeypatch.setattr(mlt, "TrainingConfig", _reached)
+    monkeypatch.setattr(mod, "_mpi_rank_size", lambda: (0, 1))
+    deck = "config/wb/campaign/spectral_t63_ngcm_v9.yaml"
+    with caplog.at_level(logging.INFO, logger="wb_scale"):
+        with pytest.raises(RuntimeError, match="reached setup"):
+            mod._main(["--config", deck, "--mode", "neural_gcm", "--gate-only"])
+    assert "--gate-only: validation skipped (24 windows" in caplog.text
+    with pytest.raises(ValueError, match="scoring_ranks 8 exceeds the job's 1 ranks"):
+        mod._main(["--config", deck, "--mode", "neural_gcm"])
+
+
+@pytest.mark.parametrize("deck", [
+    "spectral_t63_ngcm_v9.yaml", "spectral_t63_ngcm_nolearnedembed_v9.yaml",
+    "spectral_t63_ngcm_lr3e-3_e24.yaml"])
+def test_the_24_window_decks_score_on_8_of_32_ranks(deck):
+    """User 2026-11-09 (option 1): all three 24-window decks score on 8 ranks,
+    3 windows each, on the windows they always validated on."""
+    from legoesm.training import scale_build as sb
+
+    yml = yaml.safe_load(open(f"config/wb/campaign/{deck}"))
+    assert sb.validation_scoring_ranks(yml, 24, 32) == 8
+    spec = {k: v for k, v in sb.wb_validation_spec(yml).items()
+            if k != "scoring_ranks"}
+    assert spec == sb._LEGACY_VALIDATION

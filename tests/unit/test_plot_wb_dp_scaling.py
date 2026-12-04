@@ -41,3 +41,11 @@ def test_ranks_logging_the_same_step_count_once_at_the_slowest(tmp_path):
 def test_no_points_is_an_error(tmp_path):
     with pytest.raises(SystemExit, match="no timing points"):
         mod.main(["--logs", str(tmp_path / "*.out"), "--out", str(tmp_path / "p.png")])
+
+
+def test_sfno_full_arm_parsed_and_drawn_alone(tmp_path):
+    _log(tmp_path, "timing_sf_sfnofull_24h_g8_1.out", [9, 9, 9, 2.0, 3.0, 4.0], ranks=8)
+    pts = mod.collect(str(tmp_path / "timing_*.out"))
+    assert pts == {("sfnofull", 24, 8): 3.0}
+    out = mod.make_figure(pts, tmp_path / "p.png")
+    assert Path(out).stat().st_size > 1000

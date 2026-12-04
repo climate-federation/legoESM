@@ -198,6 +198,45 @@ def wb_validation_yaml(yml: dict, n_windows: int) -> dict:
     return out
 
 
+def validation_scoring_ranks(yml: dict, n_windows: int, nproc: int) -> int:
+    """How many of the run's ``nproc`` ranks score the ``n_windows`` held-out
+    windows; ranks at or above this index hold none and sit idle (they still
+    join the reduction).
+
+    User decisions 2026-11-09: held-out windows are never dropped, so the
+    split must be exact; when they do not divide over every rank, the deck
+    names a subset with ``validation.scoring_ranks`` (v9 decks: 8 ranks x 3 of
+    24 windows on a 32-rank job). Voted rule (me, codex, GLM): an explicit key
+    is a contract -- it must divide the windows and fit the job (a smaller job
+    than the key is an error, never a silent fallback); with no key, every
+    rank scores and the rank count must divide the windows. Errors name both
+    counts.
+    """
+    n, nproc = int(n_windows), max(int(nproc), 1)
+    key = wb_validation_spec(yml).get("scoring_ranks")
+    if key is None:
+        if n % nproc:
+            raise ValueError(
+                f"{n} validation windows do not divide evenly over {nproc} "
+                "ranks; the split would drop some. Name a rank count that "
+                "divides them in validation.scoring_ranks, or change the job's "
+                "rank count or validation.n_inits.")
+        return nproc
+    if isinstance(key, bool) or not isinstance(key, int) or key < 1:
+        raise ValueError(f"validation.scoring_ranks must be a positive integer, "
+                         f"got {key!r}.")
+    if key > nproc:
+        raise ValueError(
+            f"validation.scoring_ranks {key} exceeds the job's {nproc} ranks "
+            f"({n} validation windows). Run on at least {key} ranks, or pass "
+            "--val-windows 0 to skip validation.")
+    if n % key:
+        raise ValueError(
+            f"{n} validation windows do not divide evenly over "
+            f"validation.scoring_ranks {key}; the split would drop some.")
+    return key
+
+
 def _sharded_indices(cfg, yml, times, snaps_per_day, stride, rank, nproc):
     """This rank's contiguous shard of the ``(year, i_ic, i_tg)`` index list.
 
@@ -210,6 +249,18 @@ def _sharded_indices(cfg, yml, times, snaps_per_day, stride, rank, nproc):
     ``idx[p*per:(p+1)*per]``.  Single process -> the full list.
     """
     idx = list(_training_sample_indices(cfg, yml, times, snaps_per_day, stride))
+    if yml is not None and _VAL_INITS_KEY in yml:
+        # Held-out windows: an EXACT split over the scoring ranks (every
+        # window once, none dropped); the remaining ranks get none.
+        k = validation_scoring_ranks(yml, len(idx), nproc)
+        if nproc <= 1:
+            # One logical trainer (incl. column-sharded runs, whose processes
+            # pass their PHYSICAL rank with nproc=1): every process scores all.
+            return idx
+        if rank >= k:
+            return []
+        per = len(idx) // k
+        return idx[rank * per:(rank + 1) * per]
     if nproc <= 1:
         return idx
     per = len(idx) // nproc          # drop_remainder: balanced shards
@@ -532,6 +583,17 @@ def wb_cube_n(yml) -> int:
     return n
 
 
+def wb_mpas_level(yml) -> int:
+    """The deck's ``mpas_level`` (icosahedral subdivision level of the MPAS
+    Voronoi mesh, nCells = 10*4**L + 2) for the MPAS core; required, an
+    int >= 1 (voted 3-0)."""
+    n = yml.get("mpas_level")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError("training_core 'mpas' needs the deck key mpas_level "
+                         f"(icosahedral subdivision level, int >= 1); got {n!r}")
+    return n
+
+
 def _gridpoint_argv(cfg, yml):
     """run_amip grid flags for the grid-point training cores: lat-lon C-grid
     (``n_lat``) or cubed-sphere CD-grid (``cube_n`` cells per face edge)."""
@@ -542,12 +604,29 @@ def _gridpoint_argv(cfg, yml):
     if core == "cubed_sphere":
         return ["--grid-type", "cubed_sphere", "--discretization", "cdgrid",
                 "--resolution", str(wb_cube_n(yml))]
+    if core == "mpas":
+        return ["--grid-type", "mpas", "--discretization", "mpas",
+                "--resolution", str(wb_mpas_level(yml))]
     raise ValueError(f"no grid-point config for training_core {core!r}")
 
 
 def build_latlon_config(cfg, yml):
     """ExperimentConfig for a grid-point PE run (lat-lon C-grid or cubed-sphere
     CD-grid, per ``cfg.training_core``), via run_amip's parser."""
+    # Convection (user decisions 2026-11-06): MPAS runs Zhang-McFarlane, so a
+    # deck naming none resolves to it, logged and written back into the deck
+    # (the run's resolved config).  The lat-lon / cubed-sphere PhysicsPipeline
+    # lane refuses ZM (it discards ZM's momentum transport) and the scheme
+    # shapes the carry in every mode, so a deck there must name one.
+    if getattr(cfg, "training_core", "latlon") == "mpas":
+        from legoesm.training.aimip_params import resolve_convection
+        resolve_convection(yml, "convection")
+    elif not str(yml.get("convection") or "").strip():
+        raise ValueError(
+            "the grid-point (lat-lon / cubed-sphere) lane needs a named "
+            "convection scheme (top-level 'convection'); there is no default "
+            "here: zhang_mcfarlane, the default elsewhere, is refused on this "
+            "lane.")
     ra = _load_run_amip()
     # The pure-dycore WB mode (neural_gcm) replaces the physics pipeline with
     # a neural net -- their rollout runs NO boundary-layer scheme, so the
@@ -574,7 +653,7 @@ def build_latlon_config(cfg, yml):
         # lat-lon path forwarded the raw key, so a production WB config could
         # still run gray while the spectral path was pinned (codex).
         "--radiation", _validated_wb_radiation(cfg, yml),
-        "--convection", str(yml.get("convection", "sbm")),
+        "--convection", str(yml["convection"]),
         "--turbulence", str(_turbulence),
         "--microphysics", str(yml.get("microphysics", "kessler")),
         "--gravity-wave-drag", str(yml.get("gravity_wave_drag", "hines")),
@@ -620,7 +699,8 @@ def resolve_training_ice_skin(config):
 # whole campaign (v2 trained at 3e-4 while its deck said 1.5e-3), and a typo
 # like ``learning_rate`` would silently reintroduce exactly that.
 _WB_CONSUMED_TOP_KEYS = frozenset({
-    "classical", "convection", "cube_n", "dt", "ema_decay", "era5_cadence_hours",
+    "classical", "convection", "n_val_windows", "cube_n", "dt",
+    "mpas_level", "ema_decay", "era5_cadence_hours",
     "cache_dir", "era5_cloud_condensate", "era5_cloud_zarr", "era5_flux_zarr",
     "era5_flux_climatology", "era5_soil_moisture", "era5_surface_fluxes",
     "era5_sea_ice_climatology",
@@ -630,6 +710,7 @@ _WB_CONSUMED_TOP_KEYS = frozenset({
     "ice_skin_prognostic", "loss", "lr",
     "microphysics", "n_epochs", "n_lat", "n_lon", "n_training_days",
     "neural_gcm", "nlev", "optimizer", "rad_update_steps", "radiation",
+    "sfno_full",
     "shuffle_seed", "smoke_radiation", "spectral", "state_cache_dir",
     "train_windows",
     "train_years", "turbulence", "validation", "warmup_steps", "weight_decay",
@@ -637,11 +718,12 @@ _WB_CONSUMED_TOP_KEYS = frozenset({
 # Deck metadata this trainer never reads but the decks legitimately carry
 # (documentation / other tooling).  Kept OUT of the consumed set so the
 # distinction stays visible; anything here is tolerated, not honoured.
-# ``n_val_windows`` is read by run_weatherbench_campaign.py, which forwards it
-# as --val-windows.
-_WB_METADATA_TOP_KEYS = frozenset({"grid", "n_val_windows"})
-# Exactly the keys _spectral_pe_config + the dt lookup read from the
-# ``spectral`` block.  ``si_substep`` (typo) silently reverting a deck to the
+# ``n_val_windows`` moved to the consumed set: the trainer reads it itself
+# (it used to be honoured only via run_weatherbench_campaign.py's
+# --val-windows, so a direct launch trained unscored).
+_WB_METADATA_TOP_KEYS = frozenset({"grid"})
+# Exactly the keys _spectral_pe_config + the dt / segment_remat lookups read
+# from the ``spectral`` block.  ``si_substep`` (typo) silently reverting a deck to the
 # unstable full step is the same defect class as the inert lr.
 _WB_SPECTRAL_KEYS = frozenset({
     "n_max", "dt", "hyperdiff_coeff", "hyperdiff_order", "time_integrator",
@@ -667,6 +749,13 @@ _WB_CLASSICAL_KEYS = frozenset({
     "spatial_seed", "spatial_surface", "surface_bulk", "trainable_schemes",
     "turbulence",
 })
+# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width.
+_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg"})
+# The only ``spectral`` keys mode sfno_full reads (no dycore runs).
+_WB_SFNO_FULL_SPECTRAL_KEYS = frozenset({
+    "n_max", "spectral_filter_strength", "spectral_filter_order"})
+# sfno_full's one macro step [s] (decided 2026-11-09: one 6 h step).
+WB_SFNO_FULL_DT_S = 21600.0
 _WB_NEURAL_KEYS = frozenset({
     "surface_drag", "surface_drag_scheme", "surface_drag_confounded",
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
@@ -816,7 +905,8 @@ def validate_wb_campaign_yaml(yml: dict) -> None:
             _reject(unknown, sorted(_loss_known), "loss-block")
     # Nested per-scheme blocks (#1663): typo'd keys here silently defaulted.
     for _blk, _known in (("classical", _WB_CLASSICAL_KEYS),
-                         ("neural_gcm", _WB_NEURAL_KEYS)):
+                         ("neural_gcm", _WB_NEURAL_KEYS),
+                         ("sfno_full", _WB_SFNO_FULL_KEYS)):
         _b = yml.get(_blk) or {}
         _u = set(_b) - _known
         if _u:
@@ -986,14 +1076,20 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         # experiment wearing the same name, and not a baseline for this one.
         from legoesm.training.aimip_params import (
             make_aimip_classical_spectral_physics,
+            resolve_convection,
         )
         _radiation = _validated_wb_radiation(cfg, yml)
-        _cl = dict(yml.get("classical", {}))
+        # Resolved on the deck's OWN mapping so a defaulted scheme is written
+        # back into the run's resolved config (and its fingerprint).
+        if yml.get("classical") is None:
+            yml["classical"] = {}
+        resolve_convection(yml["classical"], "convection")
+        _cl = dict(yml["classical"])
         # Every family named explicitly in the YAML: a classical model carries
         # one of each, and defaulting them silently is how a campaign ends up
         # comparing models that differ in more than the variable under test.
         _schemes = dict(
-            convection_scheme=str(_cl.get("convection", "tiedtke")),
+            convection_scheme=str(_cl["convection"]),
             turbulence_scheme=str(_cl.get("turbulence", "louis")),
             gwd_scheme=str(_cl.get("gwd", "mcfarlane")),
             microphysics_scheme=str(_cl.get("microphysics", "sundqvist")),
@@ -1420,6 +1516,269 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     return None, grid, sigma, params, make_run_seg, loss_config, dt
 
 
+def wb_sfno_full_flux_inputs(yml) -> bool:
+    """Whether mode sfno_full takes the seven ERA5 climatology fluxes as
+    input channels: exactly when the deck sets BOTH ``era5_surface_fluxes``
+    and ``era5_flux_climatology`` (decided 2026-11-09).  The first alone would
+    hold the sample's initial-time planes for the whole forecast: refused."""
+    fx = bool(yml.get("era5_surface_fluxes", False))
+    cl = bool(yml.get("era5_flux_climatology", False))
+    if fx and not cl:
+        raise ValueError("mode sfno_full reads ERA5 fluxes only from the "
+                         "climatology: set era5_flux_climatology: true with "
+                         "era5_surface_fluxes: true, or neither.")
+    if cl and not fx:
+        raise ValueError("era5_flux_climatology needs era5_surface_fluxes: true.")
+    return fx and cl
+
+
+def sfno_full_flux_channels(frames, step, hours_per_step, n_lat, n_lon):
+    """The seven scaled flux input channels of sfno_full step ``step``.
+
+    ``frames`` (n_hours + 1, 7, n_lat * n_lon): the sample's climatology
+    frames (``with_flux_climatology``); frame ``k`` is the ERA5 mean over the
+    hour ENDING at ``t0 + k h``.  Step ``j`` covers ``[t0 + j h_s, t0 +
+    (j + 1) h_s)``, so it averages frames ``j h_s + 1 .. (j + 1) h_s``.
+    Divided by the column network's fixed input scales (stresses by
+    ``NORM_SFC_STRESS_PA``, energy fluxes by ``NORM_SFC_FLUX_W_M2``), in
+    ``wb_flux_climatology.FLUX_KEYS`` order.  Returns (n_lat, n_lon, 7).
+    ``step`` may be traced; the caller checks the frames cover the forecast
+    (``dynamic_slice`` would clamp silently).
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from legoesm.atmosphere.physics.neural_physics import (
+        NORM_SFC_FLUX_W_M2, NORM_SFC_STRESS_PA)
+    from legoesm.training.wb_flux_climatology import FLUX_KEYS
+
+    h = int(hours_per_step)
+    win = jax.lax.dynamic_slice_in_dim(frames, 1 + step * h, h, axis=0)
+    mean = jnp.mean(win, axis=0)                          # (7, ncol)
+    scale = jnp.asarray([NORM_SFC_STRESS_PA if k in ("sfc_tau_x", "sfc_tau_y")
+                         else NORM_SFC_FLUX_W_M2 for k in FLUX_KEYS],
+                        dtype=mean.dtype)
+    return jnp.moveaxis((mean / scale[:, None]).reshape(
+        len(FLUX_KEYS), int(n_lat), int(n_lon)), 0, -1)
+
+
+def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, resuming,
+                            rank, nproc):
+    """Per-channel z-score stats of the sfno_full state channels, from the
+    training initial states of ALL ranks (``compute_sfno_full_norm_stats``
+    with an MPI allgather of each rank's count / mean / M2), saved as
+    ``<out_dir>/norm_stats.npz`` by rank 0.  A resumed run (restored weights)
+    reuses the saved file and refuses to run without it: the stats are part
+    of the trained model's input mapping."""
+    from pathlib import Path
+
+    from legoesm.ml.normalization import (
+        load_normalization_stats, save_normalization_stats)
+    from legoesm.training.neural_gcm_spectral import (
+        carry_to_spectral_state, compute_sfno_full_norm_stats)
+
+    path = Path(out_dir) / "norm_stats.npz"
+    if resuming:
+        if not path.exists():
+            raise RuntimeError(
+                f"resume: {path} is missing; the restored sfno_full weights "
+                "were trained on its normalisation. Start a fresh run.")
+        return load_normalization_stats(path)
+
+    class _ICs:      # re-iterable: the stats take two passes, one IC resident
+        def __iter__(self):
+            return (carry_to_spectral_state(s[0], grid) for s in samples)
+
+    gather = None
+    if nproc > 1:
+        from legoesm.parallel.reductions import allgather_mpi as gather
+    stats = compute_sfno_full_norm_stats(_ICs(), grid, sigma, allgather=gather)
+    if rank == 0:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save_normalization_stats(stats, path)
+    return stats
+
+
+def _build_mode_components_sfno_full(cfg, yml):
+    """Mode ``sfno_full`` (user-approved 2026-11-09): an SFNO replaces the
+    WHOLE atmosphere (no dycore, no physics), one 6 h state -> state step.
+
+    The network and its emulator wrapper are AIMIP's (``build_variant``
+    ``sfno_full`` + ``SFNOPrimitiveEquationModel`` mode ``state_update``),
+    with AIMIP's post-step order: spectral filter (the deck's ``spectral``
+    block), dry-mass correction, smooth humidity clip (``sfno_full.
+    clip_q_width_kg_kg``).  Inputs: the packed state, z-scored with stats the
+    trainer sets via ``make_run_seg.set_norm_stats`` (``wb_sfno_full_norm_stats``),
+    plus the seven climatology fluxes when ``wb_sfno_full_flux_inputs``.
+    Same 7-tuple contract as the other builders; ``dt`` = 21600 s.
+    """
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+
+    from legoesm.atmosphere.dynamics.neural.sfno_pe import (
+        SFNOPrimitiveEquationConfig, SFNOPrimitiveEquationModel)
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.training.model_registry import build_variant, sfno_arch_config
+    from legoesm.training.near_surface_head import (
+        WithHead, build_near_surface_head)
+    from legoesm.training.neural_gcm_spectral import (
+        carry_to_spectral_state, spectral_state_to_carry)
+    from legoesm.training.wb_flux_climatology import FLUX_KEYS
+
+    spec = dict(yml.get("spectral", {}))
+    inert = sorted(set(spec) - _WB_SFNO_FULL_SPECTRAL_KEYS)
+    if "dt" in yml:
+        # The lat-lon core's step: sfno_full's step is fixed at 21600 s.
+        inert = ["dt (top level)"] + inert
+    if inert:
+        raise ValueError(f"spectral keys {inert} configure the dynamical core, "
+                         "which mode sfno_full does not run: inert deck keys.")
+    blk = yml.get("sfno_full") or {}
+    if "clip_q_width_kg_kg" not in blk:
+        raise ValueError("mode sfno_full needs sfno_full.clip_q_width_kg_kg "
+                         "in the deck (the humidity clip's width; 0 = hard).")
+    width = blk["clip_q_width_kg_kg"]
+    if isinstance(width, bool) or not isinstance(width, (int, float)) \
+            or not width >= 0.0:
+        raise ValueError(f"sfno_full.clip_q_width_kg_kg must be a number >= 0, "
+                         f"got {width!r}")
+    n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
+    nlev = int(yml["nlev"])
+    grid = create_gaussian_grid(n_max)
+    sigma = create_sigma_coordinate(nlev)
+    pe_config = _spectral_pe_config(yml)       # its filter fields only
+    dt = WB_SFNO_FULL_DT_S
+    hours_per_step = int(dt) // 3600
+    flux_on = wb_sfno_full_flux_inputs(yml)
+    n_force = len(FLUX_KEYS) if flux_on else 0
+    # No phis output: the emulator never reads it, so its decoder row could
+    # never train (gradient-access gate; vote 2026-11-09).
+    over = {"learned_position_embedding": wb_learned_position_embedding(yml),
+            "sfno_forcing_channels": n_force, "sfno_predict_phis": False}
+    params = build_variant("sfno_full", nlev=nlev, grid=grid, overrides=over)
+    emu_cfg = SFNOPrimitiveEquationConfig(
+        sfno_config=sfno_arch_config("sfno_full", nlev=nlev, overrides=over),
+        mode="state_update", dt_sfno=dt, history_steps=0,
+        n_forcing_channels=n_force,
+        correct_mass=True, correct_moisture_budget=False,
+        clip_q=True, clip_q_width_kg_kg=float(width),
+        spectral_filter_strength=pe_config.spectral_filter_strength,
+        spectral_filter_order=pe_config.spectral_filter_order,
+        use_normalization=True)
+    loss_config = make_loss_config(cfg, yml)
+    norm = {"stats": None}
+
+    class _SFNOFullRunSeg:
+        """``raw`` / ``raw_multi`` of the spectral segment contract; non-jit,
+        non-donating.  Each step is recomputed in the backward pass
+        (``jax.checkpoint``, nothing saved), as in the AIMIP loop."""
+
+        def __init__(self, sfno):
+            self._sfno = sfno
+
+        def _model(self):
+            if norm["stats"] is None:
+                raise RuntimeError(
+                    "sfno_full: normalisation stats were never set "
+                    "(make_run_seg.set_norm_stats); a standalone evaluation "
+                    "must load the run's norm_stats.npz.")
+            return SFNOPrimitiveEquationModel(
+                grid, sigma, emu_cfg, sfno_model=self._sfno,
+                norm_stats=norm["stats"])
+
+        def _roll(self, state0, n_steps, forcing, step0):
+            model = self._model()
+            frames = None
+            if flux_on:
+                if forcing is None or forcing.get("sfc_flux_frames") is None:
+                    raise ValueError("this sfno_full run takes the ERA5 flux "
+                                     "climatology as input: forcing has no "
+                                     "sfc_flux_frames.")
+                frames = jnp.asarray(forcing["sfc_flux_frames"])
+                need = (int(step0) + int(n_steps)) * hours_per_step
+                if frames.ndim != 3 or frames.shape[0] - 1 < need:
+                    raise ValueError(
+                        f"sfc_flux_frames {frames.shape} do not cover "
+                        f"{need} h of forecast.")
+            elif forcing is not None and forcing.get("sfc_flux_frames") is not None:
+                raise ValueError("sfc_flux_frames given but this sfno_full "
+                                 "run takes no flux input.")
+
+            def body(s, j):
+                fc = (None if frames is None else sfno_full_flux_channels(
+                    frames, j, hours_per_step, grid.n_lat, grid.n_lon))
+                return model.step(s, dt, forcing_channels=fc), None
+
+            body = jax.checkpoint(
+                body, prevent_cse=True,
+                policy=jax.checkpoint_policies.nothing_saveable)
+            final, _ = jax.lax.scan(
+                body, state0, int(step0) + jnp.arange(int(n_steps)))
+            return final
+
+        @staticmethod
+        def _no_adjoint(adjoint_steps):
+            if adjoint_steps:
+                raise ValueError(
+                    "mode sfno_full does not support the truncated adjoint "
+                    "(--adjoint-steps > 0); use the default full backprop, "
+                    "which already recomputes every step (checkpointed).")
+
+        def raw(self, ic_carry, n_steps, forcing, adjoint_steps=0):
+            self._no_adjoint(adjoint_steps)
+            final = self._roll(carry_to_spectral_state(ic_carry, grid),
+                               n_steps, forcing, 0)
+            return spectral_state_to_carry(final, grid, sigma)
+
+        def raw_multi(self, ic_carry, seg_steps, n_segs, forcing,
+                      adjoint_steps=0):
+            self._no_adjoint(adjoint_steps)
+            state = carry_to_spectral_state(ic_carry, grid)
+            out = []
+            for k in range(int(n_segs)):
+                state = self._roll(state, seg_steps, forcing,
+                                   k * int(seg_steps))
+                out.append(spectral_state_to_carry(state, grid, sigma))
+            return tuple(out)
+
+        def raw_two_leg(self, *a, **k):
+            self._no_adjoint(1)
+
+    head = build_near_surface_head(yml, grid)
+    if head is not None:
+        params = WithHead(params, head)
+
+    def make_run_seg(trainable):
+        if isinstance(trainable, WithHead):
+            trainable = trainable.core
+        return _SFNOFullRunSeg(trainable)
+
+    def set_norm_stats(stats):
+        norm["stats"] = stats
+
+    def gate_excluded(arr):
+        """The gradient-access gate's ``excluded`` masks for the trainable
+        array tree ``arr``: the imaginary spectral weights at m = 0, zero by
+        construction (``sfno_block.m0_imag_mask``); nothing else."""
+        import numpy as np
+
+        from legoesm.ml.sfno_block import m0_imag_mask
+        mask = jax.tree.map(lambda x: np.zeros(np.shape(x), bool), arr)
+
+        def imag(t):
+            net = t.core if isinstance(t, WithHead) else t
+            return [b.spectral_conv.weight_imag for b in net.blocks]
+        m0 = np.asarray(m0_imag_mask(grid))
+        return eqx.tree_at(imag, mask, [np.broadcast_to(m0, w.shape).copy()
+                                        for w in imag(mask)])
+
+    make_run_seg.set_norm_stats = set_norm_stats
+    make_run_seg.gate_excluded = gate_excluded
+    return None, grid, sigma, params, make_run_seg, loss_config, dt
+
+
 def check_surface_drag_confound(yml, mode, training_core):
     """Refuse — or name — a run whose learned arm has no surface stress.
 
@@ -1490,6 +1849,13 @@ def build_mode_components(cfg, yml, column_mesh=None):
     from legoesm.training.training_driver import build_training_segment
 
     core = getattr(cfg, "training_core", "latlon")
+    if getattr(cfg, "mode", None) == "sfno_full":
+        if core != "spectral":
+            raise ValueError("mode 'sfno_full' is built only on the spectral "
+                             f"training core (Gaussian grid); got {core!r}.")
+        if column_mesh is not None:
+            raise ValueError("column sharding is not wired for sfno_full.")
+        return _build_mode_components_sfno_full(cfg, yml)
     # Every entry point that builds a learned arm comes through here -- train
     # and eval alike -- so the #1464 surface-stress guard belongs here and not
     # in one driver, where the other one simply walked past it.
@@ -1509,16 +1875,15 @@ def build_mode_components(cfg, yml, column_mesh=None):
     if _spectral_only:
         raise ValueError(f"{_spectral_only} are built only on the spectral "
                          f"training core; this run uses {core!r}.")
+    if core == "mpas":
+        return _build_mode_components_mpas(cfg, yml)
     if core not in ("latlon", "cubed_sphere"):
         raise ValueError(
             f"unknown training_core {core!r}; choose 'latlon' (explicit "
-            f"C-grid production core), 'cubed_sphere' (CD-grid) or "
-            f"'spectral' (Gaussian semi-implicit training core, #817)")
+            f"C-grid production core), 'cubed_sphere' (CD-grid), 'mpas' "
+            f"(Voronoi) or 'spectral' (Gaussian semi-implicit training core, "
+            f"#817)")
     if core == "cubed_sphere":
-        if cfg.mode == "sfno":
-            raise ValueError("mode 'sfno' is built only on the lat-lon and "
-                             "spectral cores (its coupling regrids lat-lon <-> "
-                             "Gaussian); not on 'cubed_sphere'.")
         if float((yml.get("loss") or {}).get("spectral_weight", 0.0)) > 0.0:
             raise ValueError("loss.spectral_weight > 0 needs a Gaussian grid "
                              "(spherical-harmonic analysis); not on "
@@ -1562,6 +1927,7 @@ def build_mode_components(cfg, yml, column_mesh=None):
         def make_run_seg(trainable):
             return build_training_segment(
                 model, step_unified, grid, sigma, dt, fric_decay=fric_decay,
+                start_day_from_forcing=True,
                 **{**_configured, **trainable.to_segment_kwargs()})
 
     elif cfg.mode == "neural_gcm":
@@ -1599,12 +1965,76 @@ def build_mode_components(cfg, yml, column_mesh=None):
         def make_run_seg(nn_phys):
             return build_training_segment(
                 model, make_neural_step_unified(nn_phys, adapter), grid, sigma,
-                dt, fric_decay=fric_decay)
+                dt, fric_decay=fric_decay, start_day_from_forcing=True)
 
     else:
         raise ValueError(f"unknown mode {cfg.mode!r}")
 
     return model, grid, sigma, params, make_run_seg, loss_config, dt
+
+
+def _build_mode_components_mpas(cfg, yml):
+    """``build_mode_components`` on the MPAS Voronoi core: the production MPAS
+    step exported from a serial ModelDriver (``export_mpas_step``) with the
+    column network as its physics (``make_neural_mpas_physics_fn``).
+    neural_gcm only (voted 3-0): the physics arm's trainables are
+    compiled-segment kwargs and sfno couples lat-lon <-> Gaussian."""
+    import jax
+
+    from legoesm.atmosphere.physics.neural_physics import (
+        COLUMN_OUTPUT_GROUPS, NeuralPhysics, make_neural_mpas_physics_fn)
+    from legoesm.driver.model_driver import ModelDriver
+    from legoesm.training.losses import column_outputs_the_loss_reads
+    from legoesm.training.training_driver import build_mpas_training_segment
+
+    if cfg.mode != "neural_gcm":
+        raise ValueError(f"mode {cfg.mode!r} is not built on 'mpas'; the MPAS "
+                         "core trains mode 'neural_gcm' only.")
+    lb = yml.get("loss") or {}
+    if float(lb.get("spectral_weight", 0.0)) > 0.0 or any(
+            float(v or 0.0) != 0.0 for k, v in lb.items()
+            if k.startswith(("w_flux_", "w_bias_flux_"))):
+        raise ValueError("on 'mpas' the loss scores the state only (the MPAS "
+                         "carry holds no radiation fluxes, the mesh has no "
+                         "spherical harmonics): w_flux_* / w_bias_flux_* and "
+                         "spectral_weight must be 0.")
+    if yml.get("era5_cloud_condensate"):
+        raise ValueError("era5_cloud_condensate: the ERA5 -> MPAS converter "
+                         "builds no condensate; not on 'mpas'.")
+    if yml.get("era5_surface_fluxes"):
+        raise ValueError("era5_surface_fluxes: the flux planes are built on "
+                         "structured grids only (the stress pair would need "
+                         "rotating); not on 'mpas'.")
+    config = build_latlon_config(cfg, yml)
+    driver = ModelDriver(config)
+    driver.setup()
+    exp = driver.export_mpas_step()
+    grid, sigma, model = driver.grid, driver.sigma, driver.model
+    loss_config = make_loss_config(cfg, yml)
+    ov = yml.get("neural_gcm", {})
+    spatial_embedding = bool(ov.get("spatial_embedding", False))
+    kept = None
+    if wb_prune_unused_weights(ov):
+        # Derived from the exported MPAS state: its edge-normal u carries both
+        # horizontal components; its tracers are the other prognostics.
+        lane = ("T", "u", "v") + tuple(
+            k for k in (exp["state"].tracers or {}) if k in COLUMN_OUTPUT_GROUPS)
+        kept = column_outputs_the_loss_reads(loss_config,
+                                             lane_writes_fluxes=False,
+                                             lane_prognostics=lane)
+    params = NeuralPhysics(
+        nlev=int(yml["nlev"]), hidden_dim=int(ov.get("nn_hidden", 256)),
+        n_layers=int(ov.get("nn_layers", 4)), key=jax.random.PRNGKey(0),
+        spatial_embedding=spatial_embedding,
+        era5_surface_fluxes=bool(yml.get("era5_surface_fluxes", False)),
+        n_columns=int(grid.nCells) if spatial_embedding else None,
+        kept_outputs=kept)
+
+    def make_run_seg(nn_phys):
+        return build_mpas_training_segment(
+            exp, make_neural_mpas_physics_fn(nn_phys, grid))
+
+    return model, grid, sigma, params, make_run_seg, loss_config, float(exp["dt"])
 
 
 def rollout_hours(cfg, yml):
@@ -2043,9 +2473,10 @@ def wb_flux_climatology(cfg, yml, grid):
     owner 2026-11-03), stored next to the state cache; None when unselected."""
     if not yml.get("era5_flux_climatology", False):
         return None
-    if getattr(cfg, "mode", None) != "physics":
+    if getattr(cfg, "mode", None) not in ("physics", "sfno_full"):
         raise ValueError("era5_flux_climatology is the CAM6 (physics) arm's "
-                         "lower boundary; the learned arms do not read fluxes.")
+                         "lower boundary and the sfno_full arm's flux input; "
+                         "the neural_gcm arm does not read it.")
     if not yml.get("era5_surface_fluxes", False):
         raise ValueError("era5_flux_climatology selects WHICH prescribed ERA5 "
                          "fluxes; it needs era5_surface_fluxes: true.")
@@ -2412,6 +2843,7 @@ def load_era5_samples(cfg, yml, grid, sigma, *,
     from legoesm.training.era5_to_state import (
         era5_to_cubedsphere_carry,
         era5_to_latlon_carry,
+        era5_to_mpas_carry,
         open_era5_zarr,
         regrid_2d_to_grid,
     era5_terrain_product,
@@ -2455,10 +2887,14 @@ def load_era5_samples(cfg, yml, grid, sigma, *,
     driver = _driver_for_ctx(config)
     ctx = driver._prepare_run_context(0, config.start_day, restore_carry=False)
     _sic_clim = wb_sea_ice_climatology(cfg, yml, grid)
-    # The core's own ERA5 converter (same kwargs on both grid-point cores).
-    _to_carry = (era5_to_cubedsphere_carry
-                 if getattr(cfg, "training_core", "latlon") == "cubed_sphere"
+    # The core's own ERA5 converter (same kwargs on both grid-point cores;
+    # the MPAS converter builds no condensate / ice skin / convection carry).
+    _core = getattr(cfg, "training_core", "latlon")
+    _to_carry = (era5_to_cubedsphere_carry if _core == "cubed_sphere"
                  else era5_to_latlon_carry)
+    if _core == "mpas":
+        def _to_carry(s, grid, sigma, *, target_phis, **_unused):
+            return era5_to_mpas_carry(s, grid, sigma, target_phis=target_phis)
 
     # Spectral forcing-dict name -> driver-path (pack_forcing) name for the
     # planes the two lanes name differently; the radiative planes and the
@@ -2497,11 +2933,13 @@ def load_era5_samples(cfg, yml, grid, sigma, *,
         plane_kwargs = {
             _spec_to_driver.get(_key, _key): _plane
             for _key, _plane in planes.items()}
-        doy = float((times[i_ic] - np.datetime64(f"{year}-01-01"))
-                    / np.timedelta64(1, "D"))
+        # The sample's own date and time, packed as the spectral loader
+        # packs it (1-based day + seconds); the segments start their sun
+        # there (start_day_from_forcing, user decision Q3).
+        doy, sod = era5_time_to_forcing_calendar(times[i_ic], year)
         forcing = pack_forcing(
             sst=sst, sic=jnp.zeros_like(sst),
-            day_of_year=jnp.asarray(doy), seconds_of_day=jnp.asarray(0.0),
+            day_of_year=jnp.asarray(doy), seconds_of_day=jnp.asarray(sod),
             solar_weights=ctx["solar_weights"], s_0=ctx["current_s_0"],
             o3_vmr=ctx["o3_vmr"], aerosol_od=ctx["aerosol_od"],
             o3_top_vmr=getattr(driver, "_o3_top_vmr", None),

@@ -4,7 +4,8 @@
 Multi-node data-parallel: one MPI rank per GPU, each rank trains the SAME
 replicated model on a distinct ERA5 shard; gradients are averaged across ranks
 each step via ``legoesm.training.data_parallel`` (mpi4jax ``global_sum_mpi``).
-Supports both modes (``--mode physics|neural_gcm``) at 0.7 deg lat-lon.
+Modes ``--mode physics|neural_gcm|sfno_full``; ``sfno_full`` (an SFNO
+replacing the whole atmosphere, 6 h steps) runs on the spectral core only.
 
 Launch: ``scripts/cluster/{derecho/train_wb.pbs, levante/train_wb.slurm}``.
 Single-process (no MPI) also works (num_processes == 1 -> the serial path), for a
@@ -20,13 +21,13 @@ import argparse
 import os as _os
 from typing import NamedTuple
 
-VALID_MODES = ("physics", "neural_gcm")
+VALID_MODES = ("physics", "neural_gcm", "sfno_full")
 # Historical CLI defaults, now the LAST fallback behind the campaign YAML
 # (single source: parser help, resolver and tests all read these).
 _DEFAULT_LR = 3.0e-4
 _DEFAULT_OPTIMIZER = "adamw"
 _DEFAULT_N_EPOCHS = 40
-VALID_TRAINING_CORES = ("latlon", "spectral", "cubed_sphere")
+VALID_TRAINING_CORES = ("latlon", "spectral", "cubed_sphere", "mpas")
 
 
 class ScaleConfig(NamedTuple):
@@ -350,6 +351,51 @@ def print_latest_complete_signature(root):
 _MANIFEST_SCHEMA = 2
 
 
+def _cloud_table_identity(cfg, yml):
+    """SHA-256 over the RRTMGP cloud-optics tables this run loads, or ``None``
+    when it runs no RRTMGP: only ``physics`` mode runs it (``neural_gcm``
+    replaces the physics with the network on every core), and a gray smoke run
+    loads no tables.
+
+    User decision 2026-11-06 (option 1, after #2395 replaced the tables): the
+    tables are data, not config, so swapping them leaves the deck hash
+    unchanged while every cloudy radiative flux moves. A resume across such a
+    swap must be refused, not continued as if it were the same experiment.
+    The paths come from the loader's own resolution (a NetCDF file or a Zarr
+    store directory), so the hash covers what the solver reads.
+    """
+    import hashlib
+    from pathlib import Path
+
+    if cfg.mode != "physics" or str(yml.get("radiation", "rrtmgp")) != "rrtmgp":
+        return None
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import (
+        cloud_table_paths,
+    )
+
+    h = hashlib.sha256()
+    for path in map(Path, cloud_table_paths(RRTMGPConfig())):
+        if path.is_dir() and any(f.is_symlink() and f.is_dir()
+                                 for f in path.rglob("*")):
+            # rglob does not descend linked directories, so their chunks
+            # would go unhashed: refuse rather than fingerprint part of it.
+            raise RuntimeError(
+                f"RRTMGP cloud table store {path} contains a linked "
+                "directory; its content cannot be fingerprinted for resume.")
+        files = (sorted(f for f in path.rglob("*") if f.is_file())
+                 if path.is_dir() else [path] if path.is_file() else [])
+        if not files:
+            raise RuntimeError(
+                f"RRTMGP cloud table {path} is not a readable file or store; "
+                "the run's radiation cannot be fingerprinted for resume.")
+        for f in files:
+            h.update(str(f.relative_to(path) if path.is_dir() else
+                         f.name).encode())
+            h.update(hashlib.sha256(f.read_bytes()).digest())
+    return h.hexdigest()[:32]
+
+
 def _run_fingerprint(cfg, yml, warmup, roll_steps, n_global_samples, nproc):
     """What the restored optimizer state was built for.
 
@@ -421,6 +467,12 @@ def _run_fingerprint(cfg, yml, warmup, roll_steps, n_global_samples, nproc):
     _leads = supervised_leads(yml, cfg.training_core)
     if _leads:
         fp["train_leads_hours"] = list(_leads)
+    # Present only for runs that run RRTMGP; a manifest written before this
+    # key existed then fails the exact key-set check and is refused, since it
+    # cannot show which tables its state was trained with.
+    _tables = _cloud_table_identity(cfg, yml)
+    if _tables is not None:
+        fp["cloud_tables_sha256"] = _tables
     return fp
 
 
@@ -736,7 +788,8 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
                    help="latlon = explicit C-grid production core; spectral = "
                         "Gaussian semi-implicit training core (#817 blocker 1: "
                         "bounded adjoint, no pole-cell dt clamp); cubed_sphere = "
-                        "CD-grid cube (deck key cube_n).")
+                        "CD-grid cube (deck key cube_n); mpas = Voronoi mesh "
+                        "(deck key mpas_level, neural_gcm only).")
     # None = YAML ``n_epochs``, else the historical 40 (same contract as --lr).
     p.add_argument("--epochs", type=int, default=None, dest="n_epochs")
     p.add_argument("--n-days", type=int, default=None, dest="n_days",
@@ -754,12 +807,15 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
     p.add_argument("--optimizer", default=None,
                    help="adamw|adam|muon|muon_partitioned. Default: YAML "
                         f"`optimizer`, else {_DEFAULT_OPTIMIZER}.")
-    p.add_argument("--val-windows", type=int, default=0, dest="n_val_windows",
+    # None = the deck's ``n_val_windows`` (else 0).  The default used to be 0
+    # outright, so a deck asking for validation trained unscored whenever the
+    # trainer was launched directly (NGCM v9, 2026-11-06).
+    p.add_argument("--val-windows", type=int, default=None, dest="n_val_windows",
                    help="Held-out windows (from the deck's eval_years) scored "
                         "WITHOUT gradient after every epoch, so the run has a "
                         "generalisation curve rather than only a training "
-                        "one. 0 (default) keeps the historical behaviour: no "
-                        "validation pass.")
+                        "one. Default: the deck's n_val_windows (0 = no "
+                        "validation pass).")
     p.add_argument("--warmup-steps", type=int, default=None,
                    dest="warmup_steps",
                    help="Global-schedule warmup steps, overriding the deck's "
@@ -802,6 +858,11 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
                          f"{a.checkpoint_every_steps}")
     if a.adjoint_steps < 0:
         raise SystemExit(f"--adjoint-steps must be >= 0, got {a.adjoint_steps}")
+    if a.adjoint_steps and a.mode == "sfno_full":
+        raise SystemExit("--adjoint-steps (truncated adjoint) is not supported "
+                         "for --mode sfno_full; drop it and use the default "
+                         "full backprop, which recomputes every step "
+                         "(checkpointed).")
     if a.probe_scenes is not None and a.probe_scenes < 1:
         raise SystemExit(f"--probe-scenes must be >= 1, got {a.probe_scenes}")
     if a.column_devices < 0:
@@ -830,11 +891,18 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
 
 
 def _yaml_resolution_deg(cfg, yml) -> float:
-    """Nominal grid spacing [deg] of the deck: 180/n_lat, or 90/cube_n on the
-    cubed sphere (a face spans 90 degrees)."""
+    """Nominal grid spacing [deg] of the deck: 180/n_lat, 90/cube_n on the
+    cubed sphere (a face spans 90 degrees), sqrt(4 pi / nCells) on MPAS."""
     if getattr(cfg, "training_core", "latlon") == "cubed_sphere":
         from legoesm.training.scale_build import wb_cube_n
         return 90.0 / float(wb_cube_n(yml))
+    if getattr(cfg, "training_core", "latlon") == "mpas":
+        # nominal: sqrt(mean cell area) on the unit sphere, nCells =
+        # 10*4**L + 2 (not the minimum edge spacing; voted 3-0)
+        from legoesm.training.scale_build import wb_mpas_level
+        n_cells = 10 * 4 ** wb_mpas_level(yml) + 2
+        import math
+        return math.degrees(math.sqrt(4.0 * math.pi / n_cells))
     return 180.0 / float(yml["n_lat"])
 
 
@@ -860,12 +928,37 @@ def _check_resolution_matches_yaml(cfg: ScaleConfig, yml: dict) -> float:
     return cfg.resolution_deg
 
 
-def _init_distributed(n_devices: int) -> None:
+def _xla_rank_device_ids(environ) -> list[int]:
+    """The one GPU of a rank whose gradient mean is an XLA collective.
+
+    NCCL needs every process of a node to see ALL of the node's GPUs: under a
+    per-task binding (``--gpu-bind=map_gpu``, one visible GPU each) it fails
+    with ``Cuda failure 101 'invalid device ordinal'`` (job 28900184).  So the
+    launcher leaves the GPUs unbound and each rank takes the one at its
+    node-local task index.  No visible-GPU list (CPU runs): ``[0]``.
+    """
+    visible = [v for v in environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+               if v.strip()]
+    if not visible:
+        return [0]
+    local = int(environ["SLURM_LOCALID"])
+    if local >= len(visible):
+        raise SystemExit(
+            f"sfno_full averages the gradient on the GPUs (NCCL), which needs "
+            f"every rank to see all GPUs of its node: node-local task {local} "
+            f"sees only CUDA_VISIBLE_DEVICES={','.join(visible)}. Launch one "
+            f"task per GPU with srun --gpu-bind=none (scripts/cluster/levante/"
+            f"train_wb.slurm does for multi-rank WB_MODE=sfno_full).")
+    return [local]
+
+
+def _init_distributed(n_devices: int, local_device_ids=None) -> None:
     """Join every process of the job; call BEFORE anything imports legoesm or
     touches a JAX backend (both can initialise XLA).
 
     One process per node: JAX's SLURM auto-detection would otherwise give each
-    process ONE local GPU.
+    process ONE local GPU.  ``local_device_ids`` overrides the default
+    first-``n_devices // n_proc`` GPUs of each process.
     """
     import os
 
@@ -877,7 +970,8 @@ def _init_distributed(n_devices: int) -> None:
                          f"the {n_proc} processes")
     if n_proc > 1:
         jax.distributed.initialize(
-            local_device_ids=list(range(n_devices // n_proc)))
+            local_device_ids=list(range(n_devices // n_proc))
+            if local_device_ids is None else local_device_ids)
 
 
 def _init_column_mesh(n_devices: int):
@@ -1043,6 +1137,13 @@ def _assert_processes_agree(values, what: str) -> None:
             f"column-sharded processes disagree on the {what}")
 
 
+def _grad_reduce_for(mode: str, nproc: int) -> str:
+    """How the data-parallel gradient mean runs: ``"xla"`` (on the GPUs,
+    NCCL) for multi-rank ``sfno_full`` (user decision 2026-11-10), else
+    ``"mpi"`` (host-staged mpi4jax)."""
+    return "xla" if mode == "sfno_full" and nproc > 1 else "mpi"
+
+
 def _mpi_rank_size():
     """(rank, num_processes) — shared impl in legoesm.training.data_parallel
     (one copy for both this driver and the AIMIP chunked DP loop)."""
@@ -1074,9 +1175,27 @@ def main(argv=None):
 
     # The training package's import initialises XLA, so the processes must
     # join before it (job 27736774 died on exactly this).
-    _cols = build_scale_config_from_args(argv).column_devices
+    _cfg0 = build_scale_config_from_args(argv)
+    _cols = _cfg0.column_devices
+    _ntasks = int(_os.environ.get("SLURM_NTASKS", "1"))
     if _cols:
         _init_distributed(_cols)
+    elif _cfg0.mode == "sfno_full" and _ntasks > 1:
+        # One process per rank, each owning its one GPU, joined so the
+        # gradient mean can run as an XLA collective (NCCL).  Decided on the
+        # MPI world size, the source _main's rank count comes from: a plain
+        # `python` in a multi-task allocation is ONE rank and must not wait
+        # for peers.  JAX takes each process's id from SLURM, so every rank
+        # must be its own srun task (an mpirun inside the allocation is not);
+        # agreed collectively, else nobody joins and _main's check refuses
+        # the run.
+        from mpi4py import MPI
+        _w = MPI.COMM_WORLD
+        _n = _w.Get_size()
+        _ok = (_n == _ntasks and _grad_reduce_for(_cfg0.mode, _n) == "xla"
+               and _os.environ.get("SLURM_PROCID") == str(_w.Get_rank()))
+        if all(_w.allgather(_ok)):
+            _init_distributed(_n, _xla_rank_device_ids(_os.environ))
     from legoesm.training.data_parallel import mpi_abort_on_uncaught
     return mpi_abort_on_uncaught(_main)(argv)
 
@@ -1117,7 +1236,12 @@ def _resolve_training_keys(cfg, yml):
         else _yml_int(yml, "n_epochs", _DEFAULT_N_EPOCHS)
     if n_epochs < 1:
         raise SystemExit(f"n_epochs must be >= 1, got {n_epochs}")
+    n_val = (cfg.n_val_windows if cfg.n_val_windows is not None
+             else _yml_int(yml, "n_val_windows", 0))
+    if n_val < 0:
+        raise SystemExit(f"n_val_windows must be >= 0, got {n_val}")
     cfg = cfg._replace(
+        n_val_windows=n_val,
         lr=float(_yml_or(yml, "lr", _DEFAULT_LR)) if cfg.lr is None else cfg.lr,
         optimizer=(str(_yml_or(yml, "optimizer", _DEFAULT_OPTIMIZER))
                    if cfg.optimizer is None else cfg.optimizer),
@@ -1168,11 +1292,34 @@ def _main(argv=None):
         rank, nproc = _mpi_rank_size()
     logging.basicConfig(level=logging.INFO if rank == 0 else logging.WARNING)
     log = logging.getLogger("wb_scale")
+    grad_reduce = _grad_reduce_for(cfg.mode, nproc)
+    if grad_reduce == "xla":
+        from legoesm.training.data_parallel import check_xla_grad_reduce
+        check_xla_grad_reduce(nproc)
+    log.info("gradient mean over %d ranks: %s", nproc, grad_reduce)
 
     yml = yaml.safe_load(open(cfg.config_path))
     from legoesm.training.scale_build import validate_wb_campaign_yaml
     validate_wb_campaign_yaml(yml)
     cfg, _wd, _clip = _resolve_training_keys(cfg, yml)
+    _val_ranks = 0
+    if cfg.gate_only and int(cfg.n_val_windows or 0) > 0:
+        # Voted 2026-11-09 (me, codex; GLM preferred loading them): the gate
+        # never scores, so it neither loads the held-out windows nor checks
+        # their scoring ranks -- a 1-rank gate of a deck that scores on 8 must
+        # not need a --val-windows 0 workaround. The real launch still checks.
+        log.info("--gate-only: validation skipped (%d windows; the gate never "
+                 "scores them)", int(cfg.n_val_windows))
+        cfg = cfg._replace(n_val_windows=0)
+    if int(cfg.n_val_windows or 0) > 0:
+        # Preflight: fail before the model, optics and training data are built
+        # (the loader re-checks on the windows it actually builds).
+        from legoesm.training.scale_build import validation_scoring_ranks
+        _val_ranks = validation_scoring_ranks(yml, int(cfg.n_val_windows), nproc)
+        log.info("validation: %d windows scored on %d of %d ranks (%d each); "
+                 "the other ranks are idle while scoring",
+                 int(cfg.n_val_windows), _val_ranks, nproc,
+                 int(cfg.n_val_windows) // _val_ranks)
     _t_defaults = TrainingConfig()
     weight_decay = _t_defaults.weight_decay if _wd is None else _wd
     grad_clip_norm = _t_defaults.grad_clip_norm if _clip is None else _clip
@@ -1535,6 +1682,18 @@ def _main(argv=None):
         log.info("training samples agree across processes (largest relative "
                  "difference %.3g)", _rel)
 
+    # sfno_full: the state channels' z-score stats, from every rank's training
+    # initial states, saved in --out; a resumed run reuses the saved file.
+    if cfg.mode == "sfno_full":
+        from legoesm.training.scale_build import wb_sfno_full_norm_stats
+        make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
+            local, grid, sigma, cfg.out_dir,
+            resuming=bool(start_epoch > 0 or start_step > 0),
+            rank=rank, nproc=nproc))
+        log.info("sfno_full: norm stats %s (%s)",
+                 "reused" if (start_epoch > 0 or start_step > 0) else "computed",
+                 _os.path.join(cfg.out_dir, "norm_stats.npz"))
+
     # --- NO INERT PARAMETERS: freeze what this configuration cannot reach ---
     # Unselected families' knobs, the option-unread spec fields and (ERA5
     # fluxes) the surface knobs are already OUT of the differentiated tree,
@@ -1714,6 +1873,15 @@ def _main(argv=None):
     optimizer = create_optimizer(_train_cfg)
     _fingerprint = _run_fingerprint(cfg, yml, warmup, roll_steps,
                                     len(local) * nproc, nproc)
+    # The convection scheme that RAN, as resolved (a deck that names none
+    # resolves to the recorded default; user decision 2026-11-06).  The
+    # lat-lon lane reads the top-level key in every mode; the spectral lane
+    # reads classical.convection in physics mode only.
+    _resolved_schemes = {"convection": (
+        yml.get("convection")
+        if cfg.training_core in ("latlon", "cubed_sphere", "mpas")
+        else (yml.get("classical") or {}).get("convection")
+        if cfg.mode == "physics" else None)}
     opt_state = optimizer.init(arr)
     _opt_err = None
     if _partial_opt is not None:
@@ -1785,13 +1953,9 @@ def _main(argv=None):
     # about what "held out" means.
     val_samples = []
     if int(getattr(cfg, "n_val_windows", 0)) > 0:
-        # The reduction below is unconditional, so a rank with an empty shard is
-        # safe; this only keeps the WARNING visible rather than silent.
-        if nproc > int(cfg.n_val_windows):
-            log.warning(
-                "--val-windows %d with %d ranks: some ranks hold no validation "
-                "samples; the held-out loss is still a global mean over the "
-                "samples that exist.", int(cfg.n_val_windows), nproc)
+        # The windows split exactly over the scoring ranks (the loader raises
+        # otherwise, user decision 2026-11-09); ranks past them hold none and
+        # still join the reduction.
         val_samples = load_era5_samples(
             cfg, _val_yaml(yml, int(cfg.n_val_windows)), grid, sigma,
             rank=rank, nproc=nproc, host_resident=True)
@@ -1816,33 +1980,16 @@ def _main(argv=None):
     _val_place = _device_sample if column_mesh is None else place_sample
 
     def _validation_loss(cur_arr):
-        # EVERY rank reaches the reduction, including one whose validation
-        # shard came out empty: returning early on that rank left the others
-        # blocked in the allreduce for the rest of the walltime (GLM). The
-        # per-rank sum and count are reduced together, so the mean is over the
-        # samples that exist rather than over the ranks that have any.
-        # Returns (mean loss, {term: mean}).
-        if not val_samples and nproc <= 1:
-            return None, {}
+        # Every rank reaches the reduction, idle ones included (it is a
+        # collective). Returns (mean loss, {term: mean}).
+        from legoesm.training.data_parallel import reduce_validation_loss
         total, sums = 0.0, {}
         for _s in val_samples:
             _l, _t = _val_loss(cur_arr, _val_place(_s))
             total += float(_l)
             for _k, _v in _t.items():
                 sums[_k] = sums.get(_k, 0.0) + float(_v)
-        if nproc <= 1:
-            return (total / len(val_samples),
-                    {k: v / len(val_samples) for k, v in sums.items()})
-        from mpi4py import MPI
-        g_total = float(MPI.COMM_WORLD.allreduce(total, op=MPI.SUM))
-        g_count = int(MPI.COMM_WORLD.allreduce(len(val_samples), op=MPI.SUM))
-        if g_count == 0:
-            return None, {}
-        # A rank with an empty shard has no keys of its own: take the union.
-        _names = sorted(set().union(*MPI.COMM_WORLD.allgather(sorted(sums))))
-        g_sums = {k: float(MPI.COMM_WORLD.allreduce(sums.get(k, 0.0), op=MPI.SUM))
-                  for k in _names}
-        return g_total / g_count, {k: v / g_count for k, v in g_sums.items()}
+        return reduce_validation_loss(total, len(val_samples), sums, nproc)
 
     _history_path = os.path.join(cfg.out_dir, "training_history.jsonl")
     _static_h = static if column_mesh is None else jax.device_get(static)
@@ -1929,7 +2076,8 @@ def _main(argv=None):
             _atomic_write(fpath, lambda t: pathlib.Path(t).write_text(
                 json.dumps({"schema": _MANIFEST_SCHEMA,
                             "frozen": frozen_names,
-                            "fingerprint": _fingerprint})))
+                            "fingerprint": _fingerprint,
+                            "resolved_schemes": _resolved_schemes})))
 
     _every = int(cfg.checkpoint_every_steps)
 
@@ -2008,12 +2156,20 @@ def _main(argv=None):
             _start = list(jax.device_put((arr, opt_state)))
         else:
             _start = [arr, opt_state]
+        for _path, _leaf in jax.tree_util.tree_flatten_with_path(arr)[0]:
+            if hasattr(_leaf, "size"):
+                log.info("trainable leaf %s: %d el",
+                         jax.tree_util.keystr(_path), int(_leaf.size))
         gradient_access_gate(
             _units_from(e_start, s_start), _start, optimizer,
             make_lr_schedule(_train_cfg), optimizer_name=cfg.optimizer,
             num_processes=nproc,
             place=jax.device_put if column_mesh is None else place_sample,
-            log=log)
+            # Elements zero by construction (sfno_full: the m = 0 imaginary
+            # spectral weights); None for every other mode.
+            excluded=(make_run_seg.gate_excluded(arr)
+                      if hasattr(make_run_seg, "gate_excluded") else None),
+            log=log, grad_reduce=grad_reduce)
         if column_mesh is None:
             arr, opt_state = jax.device_put((arr, opt_state))
             if _ema is not None:
@@ -2060,7 +2216,7 @@ def _main(argv=None):
             start_losses=start_losses if _first else (),
             start_skipped=start_skipped if _first else 0,
             epoch_order=_epoch_order, value_and_grad_fn=_vg_of(_k),
-            ema=_ema, ema_decay=_ema_decay)
+            ema=_ema, ema_decay=_ema_decay, grad_reduce=grad_reduce)
         history += list(_hist)
     params = eqx.combine(arr, static)
     log.info("training done: final loss=%.6f", history[-1] if history else float("nan"))

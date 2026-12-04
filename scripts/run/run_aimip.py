@@ -303,6 +303,9 @@ def _build_spectral_config(cfg: dict[str, Any]):
         sfno_mlp_expansion=sfno_mlp_expansion,
         sfno_dropout=sfno_dropout,
         sfno_history_steps=int(cfg.get("sfno_history_steps", 0)),
+        sfno_clip_q_width_kg_kg=float(cfg.get(
+            "sfno_clip_q_width_kg_kg",
+            NeuralGCMSpectralConfig._field_defaults["sfno_clip_q_width_kg_kg"])),
         crps_finetune_epochs=crps_ft_epochs,
         crps_ensemble_size=crps_ensemble_size,
         muon_lr_scale=float(cfg.get("muon_lr_scale", 1.0)),
@@ -492,7 +495,8 @@ def _train_aimip_classical(
     # Used by the combinatorial physics sweep
     # (scripts/run/run_aimip_classical_sweep_stage1.py).
     from legoesm.training.aimip_params import CLASSICAL_DEFAULT_SCHEMES as _DS
-    conv_scheme = str(cfg.get("aimip_convection", _DS["convection"]))
+    from legoesm.training.aimip_params import resolve_convection
+    conv_scheme = resolve_convection(cfg, "aimip_convection")
     gwd_scheme = str(cfg.get("aimip_gwd", _DS["gwd"]))
     from legoesm.training.aimip_spatial import grid_with_land_fraction
     grid = grid_with_land_fraction(grid, land_mask)
@@ -732,6 +736,7 @@ def _evaluate_variant(
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.training.aimip_params import (
         make_aimip_classical_spectral_physics,
+        resolve_convection,
     )
     from legoesm.training.neural_gcm_spectral import (
         load_training_data,
@@ -839,7 +844,7 @@ def _evaluate_variant(
             trained_model, grid, spec_cfg.dt,
             radiation=str(cfg.get("aimip_radiation", "rrtmgp")),
             rad_update_interval_steps=eval_rad_interval,
-            convection_scheme=str(cfg.get("aimip_convection", "tiedtke")),
+            convection_scheme=resolve_convection(cfg, "aimip_convection"),
             turbulence_scheme=str(cfg.get("aimip_turbulence", "louis")),
             surface_bulk_scheme=str(cfg.get("aimip_surface_bulk_scheme", "constant")),
             gwd_scheme=str(cfg.get("aimip_gwd", "mcfarlane")),
@@ -919,6 +924,7 @@ def _evaluate_variant(
             # WB2 evaluator already read these off pe_config; this lane was
             # missed, so it scored a different model from the one trained.
             clip_q=True,
+            clip_q_width_kg_kg=float(spec_cfg.sfno_clip_q_width_kg_kg),
             spectral_filter_strength=(
                 spec_cfg.pe_config.spectral_filter_strength),
             spectral_filter_order=spec_cfg.pe_config.spectral_filter_order,
@@ -1276,6 +1282,9 @@ def main():
                 "eval_metrics_train_period": eval_metrics_train,
                 "checkpoint": str(ckpt_path),
                 "eval_weights": eval_weights,
+                # The convection scheme that ran, as resolved (a config naming
+                # none resolves to the logged default; user 2026-11-06).
+                "aimip_convection": cfg.get("aimip_convection"),
                 **(
                     {"checkpoint_ema": str(ema_ckpt_path)}
                     if ema_ckpt_path is not None else {}
