@@ -27,8 +27,10 @@ import pytest
 
 from legoesm import constants
 from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import (
-    IFSSSOConfig, IFSTOFDConfig, hard_config, hard_tofd_config, ifs_sso_tendencies,
-    ifs_tofd_coefficient, sugwd_levels,
+    IFSSSOConfig, hard_config, ifs_sso_tendencies, sugwd_levels,
+)
+from legoesm.atmosphere.physics.turbulence.ifs_vdf import (
+    IFSTOFDConfig, hard_tofd_config, ifs_tofd_coefficient,
 )
 
 _FIX = Path(__file__).parent / "oracle_fixtures" / "sso_lott_miller_ifs.npz"

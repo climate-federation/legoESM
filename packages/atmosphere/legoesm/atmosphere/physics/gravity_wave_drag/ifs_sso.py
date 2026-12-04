@@ -24,10 +24,9 @@ widths 0 give the oracle's hard form (used only by the oracle-match test).
 One column per call, vmapped over columns.  Arrays are padded 1-based
 (index 0 and KLEV+1 are dummies) so every index reads as in the Fortran.
 
-Also the turbulent orographic form drag (TOFD, Beljaars, Brown & Wood 2004)
-coefficient as VDFMAIN computes it (``vdftofdc.F90``, RTOFDALPHA from
-``suvdf.F90``): :func:`ifs_tofd_coefficient`.  Like PSOBETA it enters the VDF
-implicit momentum solve, so both are returned as coefficients, not applied.
+The turbulent orographic form drag (TOFD, ``vdftofdc.F90``) that IFS adds to
+the same VDF implicit momentum solve lives with the VDF port:
+:func:`legoesm.atmosphere.physics.turbulence.ifs_vdf.ifs_tofd_coefficient`.
 """
 from __future__ import annotations
 
@@ -58,7 +57,6 @@ __physics_contract__ = {
     "outputs": {
         "soteu": "m s-2", "sotev": "m s-2",
         "sobeta": "s-1 (implicit blocking coefficient: du/dt = -sobeta*u)",
-        "tofdc": "s-1 (TOFD implicit coefficient from ifs_tofd_coefficient: du/dt = -tofdc*u)",
     },
     "sign_convention": (
         "levels top -> surface (k = 1 top). Wave stress tau >= 0 on half levels "
@@ -75,9 +73,8 @@ __physics_contract__ = {
     "conserves": ["mass"],
     "differentiable": True,
     "reference": (
-        "Lott & Miller (1997) QJRMS 123, 101-127; Beljaars, Brown & Wood (2004) "
-        "QJRMS 130, 1327-1347; OpenIFS 49r1 (8f6f722) gwdrag.F90 / gwsetup.F90 / "
-        "gwprofil.F90 / sugwd.F90 / vdftofdc.F90 / suvdf.F90"
+        "Lott & Miller (1997) QJRMS 123, 101-127; OpenIFS 49r1 (8f6f722) gwdrag.F90 / gwsetup.F90 / "
+        "gwprofil.F90 / sugwd.F90"
     ),
     "idealized_test": (
         "tests/atmosphere/test_ifs_sso_oracle.py: 49r1 Fortran "
@@ -109,13 +106,6 @@ __param_spec__ = {
             "gfrcrit": {"units": "1", "bounds": (0.2, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "blocking", "reference": "OpenIFS 49r1 sugwd GFRCRIT (critical Froude number)", "shape": None},
         },
     },
-    "IFSTOFDConfig": {
-        "scheme_key": "atm.gwd.IFSTOFDConfig",
-        "excluded": {"zmax_width_m": "smoothing width", "repdu2_width_frac": "smoothing width"},
-        "params": {
-            "tofd_alpha": {"units": "1", "bounds": (5.0, 50.0), "tunable_tier": 1, "transform": "sigmoid", "category": "form_drag", "reference": "Beljaars et al. (2004); OpenIFS 49r1 suvdf RTOFDALPHA", "shape": None},
-        },
-    },
 }
 
 # --- Lott & Miller (1997) anisotropy fits, gwsetup.F90 / gwdrag.F90 ---
@@ -134,25 +124,6 @@ _SUGWD_PR = 80000.0
 _SUGWD_PLIM_HI = 5000.0
 _SUGWD_PLIM_LO = 1000.0
 _SUGWD_KLEV_SWITCH = 19
-# --- TOFD spectral fit (Beljaars et al. 2004; vdftofdc.F90).  The Fortran
-# assigns these as default-REAL (single precision) literals, so the oracle
-# computes with their float32 values; kept bit-identical here. ---
-_f4 = lambda x: float(np.float32(x))
-_TOFD_BETA = _f4(1.0)
-_TOFD_CMD = _f4(0.005)
-_TOFD_CORR = _f4(0.6)
-_TOFD_K1 = _f4(0.003)
-_TOFD_IH = _f4(0.00102)
-_TOFD_KFLT = _f4(0.00035)
-_TOFD_N1 = _f4(-1.9)
-_TOFD_N2 = _f4(-2.8)
-_TOFD_IC = _f4(2.109)
-_TOFD_IZ_M = _f4(1500.0)
-_TOFD_IN = _f4(-1.2)
-_TOFD_EXP = _f4(1.5)
-_TOFD_ZMAX_M = _f4(5000.0)
-_TOFD_FACT1 = _TOFD_K1 ** (_TOFD_N1 - _TOFD_N2) / (_TOFD_IH * _TOFD_KFLT ** _TOFD_N1)
-_REPDU2 = 0.1 ** 2          # m2 s-2, parphy.F90 REPDU2 = (0.1_JPRB)**2
 
 
 class IFSSSOConfig(NamedTuple):
@@ -183,14 +154,6 @@ class IFSSSOConfig(NamedTuple):
     tau_min_width_frac: float = 0.01
 
 
-class IFSTOFDConfig(NamedTuple):
-    """OpenIFS 49r1 TOFD setting (suvdf.F90) and smooth widths (0 = hard)."""
-
-    tofd_alpha: float = 24.0             # RTOFDALPHA, suvdf.F90:128
-    zmax_width_m: float = 50.0           # 0.01 x the 5000 m cut-off
-    repdu2_width_frac: float = 0.01
-
-
 class IFSSSOOutput(NamedTuple):
     """GWDRAG outputs per column (levels top -> surface)."""
 
@@ -212,11 +175,6 @@ def hard_config(cfg: IFSSSOConfig = IFSSSOConfig()) -> IFSSSOConfig:
                         ri_width=0.0, gtsec_width=0.0, tenlim_width_frac=0.0,
                         zeff_width_frac=0.0, ratio_width=0.0, guard_width=0.0,
                         top_width_pa=0.0, tau_min_width_frac=0.0)
-
-
-def hard_tofd_config(cfg: IFSTOFDConfig = IFSTOFDConfig()) -> IFSTOFDConfig:
-    """The oracle's hard form (oracle-match test only)."""
-    return cfg._replace(zmax_width_m=0.0, repdu2_width_frac=0.0)
 
 
 def _s(width):
@@ -532,19 +490,3 @@ def ifs_sso_tendencies(p_half, p_full, geo_full, T, u, v, std, gamma, theta, sig
     fn = lambda *a: _column(*a, cfg=cfg, g=g, rd=r_d, cpd=c_pd)
     return jax.vmap(fn)(p_half, p_full, geo_full, T, u, v, std, gamma, theta, sigma, *lev)
 
-
-def ifs_tofd_coefficient(geo_full, u, v, sigflt, cfg: IFSTOFDConfig = IFSTOFDConfig(),
-                         g: float = constants.g):
-    """VDFTOFDC: TOFD implicit coefficient (s-1) on (ncol, klev) full levels.
-
-    geo_full: geopotential above the surface (m2 s-2); sigflt: standard
-    deviation of the filtered subgrid orography (m), one per column.
-    """
-    fact2 = cfg.tofd_alpha * _TOFD_BETA * _TOFD_CMD * _TOFD_CORR * _TOFD_IC * _TOFD_FACT1
-    coef = fact2 * sigflt[:, None] ** 2
-    zz = geo_full / g
-    usq = u ** 2 + v ** 2
-    uabs = jnp.sqrt(_max(_REPDU2, usq, cfg.repdu2_width_frac * _REPDU2))
-    zs = jnp.where(zz > 0.0, zz, 1.0)
-    c = coef * uabs * jnp.exp(-(zs / _TOFD_IZ_M) ** _TOFD_EXP) * zs ** _TOFD_IN
-    return jnp.where(zz > 0.0, c, 0.0) * _step(_TOFD_ZMAX_M - zz, cfg.zmax_width_m)
