@@ -2444,9 +2444,9 @@ def build_segment_fn(
             step_idx = carry.step_index
 
             # --- Dynamics ---
-            # P4 increment 1b: ``tiled_step_fn`` (built by the driver via
-            # ``make_tiled_cc_step`` when enable_tiled_dycore + sub-face
-            # tiling) replaces ONLY the dynamics core — same cc
+            # ``tiled_step_fn`` (optional; no driver lane passes one since
+            # the tiled C/D-grid core was retired, #2775) replaces ONLY the
+            # dynamics core — same cc
             # HydrostaticState contract as ``_dynamics_model.step`` (dt is
             # baked into the tiled stage at build; the driver passes the
             # SAME dt to both).  Physics / fixers / tracers in this scan
