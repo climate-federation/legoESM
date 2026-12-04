@@ -3951,10 +3951,15 @@ mean floe, which is essential because growth, melt, and the conductive flux are
 all strongly nonlinear in thickness.  For $N_{\mathrm{cat}}>1$ (one category by
 default; five gives the CICE-standard distribution), per-category state
 $(h_k,T_k,c_k)$ evolves independently under thermodynamics, then ice is
-redistributed across thickness categories.  The default redistribution is a
-volume-conserving local rescale; the \citet{Lipscomb2001} linear remapping is
-selectable (\texttt{itd\_remap="lipscomb2001"}) and is required when snow,
-ponds or other per-category tracers are carried.
+redistributed across thickness categories.  The default (\texttt{"simple"})
+redistribution moves ice that has grown past a category's upper bound into
+the next category and ice that has melted below its lower bound into the
+previous one, then clamps each thickness to its category bounds; it moves
+only thickness, concentration and temperature, and conserves ice volume
+exactly only when that clamp does not act.  The \citet{Lipscomb2001} linear
+remapping is selectable (\texttt{itd\_remap="lipscomb2001"}); with more
+than one category the model refuses to run without it when snow,
+bulk-salinity or pond tracers are carried (SI3 level ponds excepted).
 
 
 \section{Free-Drift Dynamics}
