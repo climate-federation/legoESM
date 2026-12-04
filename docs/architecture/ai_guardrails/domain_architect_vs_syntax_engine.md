@@ -99,9 +99,10 @@ ratchets.
 
 `scripts/validate/visual_regression.py` turns CLAUDE.md's mandatory *visual* cube
 check into numbers (SSIM + perceptual hash + edge-artifact ratio on the W2
-v-wind). The deterministic metric math is unit-tested (CI-blocking); the full
-cube shallow-water `--check` runs as a **nightly, non-blocking** diagnostic until
-its tolerances are calibrated across CI hardware.
+v-wind). The deterministic metric math is unit-tested (CI-blocking). The full
+cube shallow-water `--check` currently refuses: the legacy cube shallow-water
+model was retired and no FV3-duo shallow-water adapter is ported yet
+(`cube_duo_only_retirement.md`), so its nightly CI job was removed (#2776).
 
 ## Best coding practices — one system, not a parallel one
 

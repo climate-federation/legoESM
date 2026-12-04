@@ -29,7 +29,8 @@ The reference is a tiny numeric fixture (a (6,n,n) float array + a JSON manifest
 of metadata + perceptual hash), NOT a PNG — deliberately small enough to track.
 
 The pure metric functions (``ssim``/``phash``/``hamming``) are unit-tested in
-``tests/test_visual_regression_metrics.py``; the full sim runs in a nightly CI job.
+``tests/test_visual_regression_metrics.py``; the full sim currently refuses (no
+FV3-duo shallow-water adapter is ported) and has no CI job (#2776).
 """
 from __future__ import annotations
 
