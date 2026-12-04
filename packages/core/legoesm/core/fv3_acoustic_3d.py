@@ -44,10 +44,11 @@ module, and this driver owns only WHICH phase runs at WHICH sub-step,
 what the entry exchanges refresh, and how the state and NH carry are
 threaded; uc/vc are never carried (the C grid is diagnostic, rebuilt
 from the D grid every sub-step, per fv_arrays.F90, so only delp, pt,
-u, v -- and w/delz on NH -- survive a sub-step); d_con = 0.0 throughout
-(the shipped duo decks set it so), hence the KE-to-heat pathway and its
-heat_source allocation (dyn_core.F90:322-325, gated on d_con > 1.0E-5)
-are inactive and d_con is not a parameter of this module; and the moist
+u, v -- and w/delz on NH -- survive a sub-step); FV3 d_con comes from the
+deck (``cfg.d_con``, 0.0 on the oracle decks): above 1e-5 the loop
+accumulates the tail's per-sub-step heat_s and, after the last sub-step,
+applies dyn_core's closure (:func:`apply_dissipative_heating_3d`,
+hydrostatic arm only); and the moist
 / tracer path is dead on this cadence -- nothing here reads moisture.
 """
 from __future__ import annotations
@@ -83,6 +84,7 @@ from legoesm.core.fv3_native_state_3d import (
 )
 from legoesm.core.fv3_phase3d_common import (
     batch_size,
+    require_bool,
     require_f64_jax,  # dtype-uniformity entry gate, reads only static dtypes
     require_km,
     validate_stacked,
@@ -290,6 +292,9 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
                         p_fac: float = 0.05, a_imp: float = 1.0,
                         dp0=None,
                         use_logp: bool = False,
+                        hydrostatic_logp: bool = False,
+                        beta: float = 0.0,
+                        pg_prev: dict | None = None,
                         flux_cap: dict | None = None,
                         check_state: bool = False,
                         substep: int | None = None,
@@ -344,6 +349,16 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
     of silently skipping.  The post-d_sw delp/pt exchange runs BEFORE
     the D-grid pressure phase every sub-step: without it the spec
     recorded sub-step 2 producing 278 non-finite delp values.
+
+    ``beta`` (STATIC, default 0 = FV3's namelist default) /
+    ``pg_prev``: FV3's hydrostatic PG off-centering (dyn_core.F90:1528,
+    grad1_p_update).  This sub-step's weight is ``beta_d = 0`` when
+    ``first_substep`` (:440-441, ``it == 1``) else ``beta``.
+    ``pg_prev`` is the previous sub-step's ``{"du", "dv"}``; on the first
+    sub-step it may be None and is the init_step zero (:304-309).  The
+    new increment is returned as ``out["pg"]`` (None at beta = 0).  The
+    nonhydrostatic beta > 0 arm (split_p_grad, :1537-1538) is NOT ported
+    and raises.
     """
     km = require_km("acoustic_substep_3d", km)
     require_no_remap_needed(km, remap_follows=remap_follows)
@@ -364,6 +379,34 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
             "nh carry (build_nh_carry) and dp0 (dp_ref)")
     if not hydrostatic:
         require_f64_jax("acoustic_substep_3d[nh]", nh)
+    require_bool("acoustic_substep_3d", "hydrostatic_logp", hydrostatic_logp)
+    if hydrostatic_logp and not hydrostatic:
+        # the Lin (1997) log-p option is a HYDROSTATIC one_grad_p switch;
+        # the NH path has FV3's own `use_logp` (nh_p_grad) for that.
+        raise ValueError("acoustic_substep_3d: hydrostatic_logp=True needs "
+                         "hydrostatic=True (NH path: use_logp)")
+    if isinstance(beta, jax.Array) or isinstance(beta, bool) or not (
+            isinstance(beta, (int, float)) and 0.0 <= float(beta) <= 1.0):
+        raise ValueError(f"acoustic_substep_3d: beta must be a static "
+                         f"float in [0, 1], got {beta!r}")
+    beta = float(beta)
+    if beta > 0.0 and not hydrostatic:
+        raise NotImplementedError(
+            "acoustic_substep_3d: beta > 0 on the nonhydrostatic path is "
+            "FV3's split_p_grad (dyn_core.F90:1537-1538), not ported; "
+            "use beta=0 (nh_p_grad) on hydrostatic=False")
+    if beta > 0.0:
+        if pg_prev is None:
+            if not first_substep:
+                raise ValueError(
+                    "acoustic_substep_3d: beta > 0 needs pg_prev (the "
+                    "previous sub-step's du/dv) after the first sub-step")
+            # dyn_core.F90:304-309: du/dv zeroed at init_step
+            pg_prev = {"du": jnp.zeros_like(state["u"]),
+                       "dv": jnp.zeros_like(state["v"])}
+    elif pg_prev is not None:
+        raise ValueError("acoustic_substep_3d: pg_prev given with beta = 0")
+    beta_d = 0.0 if first_substep else beta   # :440-444
 
     tab = _duo_tables(ctx)
     # Sub-face WINDOW lane (fv3_duo_windows): every horizontal array's seam
@@ -555,7 +598,10 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
                                         ptop=ptop, akap=akap,
                                         cp_air=cp_air, a2b_ord=a2b_ord,
                                         remap_step=remap_step,
-                                        remap_follows=remap_follows)
+                                        remap_follows=remap_follows,
+                                        hydrostatic_logp=hydrostatic_logp,
+                                        beta=beta, beta_d=beta_d,
+                                        pg_prev=pg_prev)
         # u/v are one_grad_p's updated winds (the S17 payload); the
         # press dict also carries pk_remap IFF remap_step (the spec's
         # press contract: "plus pk_remap on a remap step").
@@ -621,8 +667,11 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
         stages["S16"] = {"pk": press["pk_pre_onegradp"],
                          "gz": press["gz_pre_onegradp"]}
 
+    pg = ({"du": press["du"], "dv": press["dv"]} if beta > 0.0 else None)
+    # FV3 d_con: this sub-step's heat_s (6, n, n, km); None when off
     return {"state": state, "nh": nh, "flux_cap": flux_cap,
-            "press": press, "stages": stages}
+            "press": press, "stages": stages, "pg": pg,
+            "heat_s": tail.get("heat_s")}
 
 
 # =====================================================================
@@ -632,7 +681,7 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
 # (Part A) and the phase modules it assembles.
 #
 # Part A contract relied on below:
-#   acoustic_substep_3d(...) -> (state, nh, flux_cap, press, stages)
+#   acoustic_substep_3d(...) -> (state, nh, flux_cap, press, stages, pg)
 #     state     face-stacked dict (C1), rebuilt functionally;
 #     nh        the NH carry dict (None when hydrostatic);
 #     flux_cap  the six-face tracer flux capacitor this sub-step
@@ -708,7 +757,8 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
                      cp_air, cfg=None, check_state=False,
                      remap_follows=False, hydrostatic=True, nh=None,
                      p_fac=0.05, a_imp=1.0, dp0=None, use_logp=False,
-                     flux_cap=None, batched: bool = False):
+                     flux_cap=None, batched: bool = False,
+                     hydrostatic_logp: bool = False, beta: float = 0.0):
     """``do it = 1, n_split`` -- one outer dynamics step, JAX lane.
 
     ``dt = bdt/n_split`` (dyn_core.F90:249); the shipped duo decks run
@@ -758,6 +808,13 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
 
     ``hydrostatic=False`` with ``nh=None`` builds the carry from
     ``ctx.hs6`` via build_nh_carry (``zs = phis / grav``, D5).
+
+    ``beta`` (STATIC): FV3's hydrostatic PG off-centering
+    (grad1_p_update, dyn_core.F90:1528).  The ``du``/``dv`` PG increment
+    rides the sub-step carry; it starts at zero on ``it == 1`` with
+    ``beta_d = 0`` there (:304-309, :440-444), so nothing crosses a
+    call of this routine (one dyn_core call) -- exactly the Fortran's
+    lifetime, since the ``it == 1`` weight is zero.
     """
     # The f64 gate belongs on the ARRAYS, and it runs inside
     # acoustic_substep_3d on the state and the carry.  The first draft
@@ -788,7 +845,7 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
         nh = build_nh_carry(ctx, km, hs6)
     dt = dt_atmos / float(n_split)
 
-    def _sub(state_, nh_, flux_cap_, first, remap):
+    def _sub(state_, nh_, flux_cap_, pg_, first, remap, heat_=None):
         # Single call site for all three positions.  `first` / `remap`
         # are static Python bools -- a loop-index predicate is a static
         # partition here, never jnp.where (R2).
@@ -797,19 +854,25 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
             akap=akap, cp_air=cp_air, cfg=cfg, remap_step=remap,
             remap_follows=remap_follows, hydrostatic=hydrostatic, nh=nh_,
             p_fac=p_fac, a_imp=a_imp, dp0=dp0, use_logp=use_logp,
+            hydrostatic_logp=hydrostatic_logp, beta=beta, pg_prev=pg_,
             flux_cap=flux_cap_, batched=batched)
         # Part A returns a DICT, not the 5-tuple this part was authored
         # against: the two halves were written in separate calls and the
         # seam is exactly where a contract goes missing.  Unpacked ONCE,
         # here, so the three call sites below stay unchanged.
-        return (out["state"], out["nh"], out["flux_cap"],
-                out["press"], out["stages"])
+        # FV3 d_con: dyn_core.F90:1280-1286 heat_source += heat_s every
+        # sub-step (zeroed once per dyn_core call, :318-321); None = off.
+        hs_ = out["heat_s"]
+        if hs_ is not None and heat_ is not None:
+            hs_ = heat_ + hs_
+        return (out["state"], out["nh"], out["flux_cap"], out["pg"],
+                out["press"], out["stages"], hs_)
 
     # --- sub-step 1 (it = 1) is peeled: first_substep=True is a
     # different program from the middle.  When n_split == 1 it is ALSO
     # the remap step, so the flag is this static Python bool.
-    state, nh, flux_cap, press, stages_first = _sub(
-        state, nh, flux_cap, True, n_split == 1)
+    state, nh, flux_cap, pg, press, stages_first, heat = _sub(
+        state, nh, flux_cap, None, True, n_split == 1)
     stages_last = stages_first
     if check_state:
         _check_substep_state(state, ctx, km, 1, n_split, hydrostatic,
@@ -821,8 +884,8 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
             # validate it, so it runs the IDENTICAL middle program in a
             # Python loop instead of a scan.
             for it in range(2, n_split):
-                state, nh, flux_cap, _press, _stages = _sub(
-                    state, nh, flux_cap, False, False)
+                state, nh, flux_cap, pg, _press, _stages, heat = _sub(
+                    state, nh, flux_cap, pg, False, False, heat)
                 _check_substep_state(state, ctx, km, it, n_split,
                                      hydrostatic, remap_follows)
         else:
@@ -834,33 +897,140 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
             # press_out receives only the remap-step bundle.  Middle
             # stage payloads are dropped (see docstring).
             def _middle(carry, _):
-                st, nhc, capc = carry
-                st, nhc, capc, _press, _stages = _sub(
-                    st, nhc, capc, False, False)
-                return (st, nhc, capc), None
+                st, nhc, capc, pgc, hc = carry
+                st, nhc, capc, pgc, _press, _stages, hc = _sub(
+                    st, nhc, capc, pgc, False, False, hc)
+                return (st, nhc, capc, pgc, hc), None
 
-            (state, nh, flux_cap), _ = lax.scan(
-                _middle, (state, nh, flux_cap), None,
+            (state, nh, flux_cap, pg, heat), _ = lax.scan(
+                _middle, (state, nh, flux_cap, pg, heat), None,
                 length=n_split - 2)
 
     if n_split > 1:
         # --- sub-step n_split is peeled: remap_step=True is a different
         # program from the middle (pk snapshot; pe_halo on the NH tail).
-        state, nh, flux_cap, press, stages_last = _sub(
-            state, nh, flux_cap, False, True)
+        state, nh, flux_cap, pg, press, stages_last, heat = _sub(
+            state, nh, flux_cap, pg, False, True, heat)
         if check_state:
             _check_substep_state(state, ctx, km, n_split, n_split,
                                  hydrostatic, remap_follows)
+
+    if heat is not None:
+        # dyn_core.F90:1754-1777, after the n_split loop: smooth, then
+        # heat pt (theta_v here) with the remap-step pkz
+        state = apply_dissipative_heating_3d(
+            ctx, state, heat, press["pkz"], km, cfg=cfg, cp_air=cp_air,
+            bdt=dt_atmos)
 
     return {"state": state, "nh": nh, "flux_cap": flux_cap,
             "press": press,
             "stages": {"first": stages_first, "last": stages_last}}
 
 
+#: FV3 namelist ``delt_max`` default (fv_arrays.F90:492, "limiter for
+#: dissipative heating rate", K/s); dyn_core.F90:1773-1774 caps the
+#: k >= 3 heating at ``abs(bdt)*delt_max``.
+FV3_DELT_MAX = 1.0
+
+
+def del2_cubed_3d(ctx, q, km: int, *, cd: float, nmax: int):
+    """``del2_cubed`` (dyn_core.F90:2793-2902) on a face-stacked
+    ``(6, m_a, m_a, km)`` A-grid stack, duo lane.
+
+    One ``mpp_update_domains`` (the lane's duo A-grid scalar exchange,
+    :func:`_exchange_scalar_stack`), then ``ntimes = min(3, nmax)``
+    passes; pass ``n`` runs on the window extended by ``nt = ntimes - n``
+    (the compute window on the last pass)::
+
+        fx(i,j) = del6_v(i,j)*(q(i-1,j) - q(i,j))   i = is-nt..ie+1+nt
+        fy(i,j) = del6_u(i,j)*(q(i,j-1) - q(i,j))   j = js-nt..je+1+nt
+        q(i,j) += cd*rarea(i,j)*(fx(i,j)-fx(i+1,j)+fy(i,j)-fy(i,j+1))
+
+    The tile-corner averaging is gated on ``.not. dg%is_initialized`` and
+    ``copy_corners`` is a no-op on the duo grid, so neither runs.  NOT
+    shared with ``grids.terrain_filter`` (fv_surf_map's
+    ``del2_cubed_sphere``): that one uses the ``USE_SG``
+    ``dy*sina_u*rdxc`` products (same quantity as ``del6_v``, different
+    rounding), a host-side numpy exchange (not jit-able) and an
+    exchange-every-pass schedule.
+    """
+    tab = _duo_tables(ctx)
+    q = _exchange_scalar_stack(q, tab, km)
+    ng, n = ctx.ng, ctx.n
+    ntimes = min(3, int(nmax))
+    nb = batch_size(ctx)
+    d6v = jnp.stack([jnp.asarray(ctx.gs6[t]["del6_v"]) for t in range(nb)])
+    d6u = jnp.stack([jnp.asarray(ctx.gs6[t]["del6_u"]) for t in range(nb)])
+    rarea = jnp.stack([jnp.asarray(ctx.gs6[t]["rarea"]) for t in range(nb)])
+    for pas in range(1, ntimes + 1):
+        nt = ntimes - pas
+        lo, hi = ng - nt, ng + n + nt          # cells is-nt .. ie+nt
+        cj = slice(lo, hi)
+        ex = slice(lo, hi + 1)                 # edges is-nt .. ie+1+nt
+        fx = d6v[:, ex, cj, None] * (q[:, lo - 1:hi, cj, :]
+                                     - q[:, lo:hi + 1, cj, :])
+        fy = d6u[:, cj, ex, None] * (q[:, cj, lo - 1:hi, :]
+                                     - q[:, cj, lo:hi + 1, :])
+        q = q.at[:, cj, cj, :].add(
+            cd * rarea[:, cj, cj, None] * (fx[:, :-1] - fx[:, 1:]
+                                           + fy[:, :, :-1] - fy[:, :, 1:]))
+    return q
+
+
+def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
+                                 cp_air: float, bdt):
+    """dyn_core.F90:1754-1777 (hydrostatic arm): the accumulated
+    ``heat_source`` (compute window, ``(6, n, n, km)``) is smoothed by
+    :func:`del2_cubed_3d` (``cd = 0.20*da_min``, ``nf_ke = min(3,
+    nord+1)``) and added to ``pt`` (theta_v here) on ``k <= n_con``::
+
+        k < 3 :  pt += heat/(cp*delp*pkz)
+        k >= 3:  pt += sign(min(|bdt|*delt_max, |heat/(cp*delp)|), .)/pkz
+
+    ``n_con = km`` because ``vtdm4 > 1e-4`` (:323-324); this lane has no
+    ``convert_ke`` / ``d2_bg_k1`` arm, so a deck with ``vtdm4 <= 1e-4``
+    is refused.  ``delp`` and ``pkz`` are the post-loop values (the remap
+    step's pkz), as in the Fortran.
+    """
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    if not isinstance(cfg, SWConfig):
+        raise TypeError("apply_dissipative_heating_3d: cfg must be the "
+                        "SWConfig deck that produced the heat")
+    if not cfg.damp_v > 1.0e-4:
+        raise NotImplementedError(
+            "apply_dissipative_heating_3d: n_con needs vtdm4 > 1e-4 "
+            "(dyn_core.F90:323-333's d2_bg_k1/k2 arms are not ported)")
+    ng, n = ctx.ng, ctx.n
+    nb = batch_size(ctx)
+    m_a = n + 2 * ng
+    w = slice(ng, ng + n)
+    # gridstruct%da_min is the GLOBAL minimum cell area
+    da_min = min(float(ctx.flags6[t].da_min) for t in range(nb))
+    q = jnp.zeros((nb, m_a, m_a, km), heat.dtype).at[:, w, w, :].set(heat)
+    q = del2_cubed_3d(ctx, q, km, cd=0.20 * da_min,
+                      nmax=min(3, cfg.nord + 1))
+    hw = q[:, w, w, :]
+    delp = state["delp"][:, w, w, :]
+    pkz = jnp.asarray(pkz)
+    if pkz.shape != hw.shape:
+        raise ValueError(f"apply_dissipative_heating_3d: pkz shape "
+                         f"{pkz.shape} != heat window {hw.shape}")
+    lim = jnp.abs(bdt) * FV3_DELT_MAX
+    # k < 3: heat/(cp_air*delp*pkz), the Fortran's own grouping; k >= 3:
+    # sign(min(lim, |dtmp|), dtmp)/pkz == clip(dtmp, -lim, lim)/pkz, clip
+    # keeping the identity derivative at dtmp = 0 (sign() would zero it)
+    top = hw / (cp_air * delp * pkz)
+    low = jnp.clip(hw / (cp_air * delp), -lim, lim) / pkz
+    pt = state["pt"].at[:, w, w, :].add(
+        jnp.where(jnp.arange(km) < 2, top, low))
+    return {**state, "pt": pt}
+
+
 def make_acoustic_loop_3d_jit(ctx, km, *, n_split, ptop, akap, cp_air,
                               cfg=None, check_state=False,
                               remap_follows=False, hydrostatic=True,
-                              use_logp=False, p_fac=0.05, a_imp=1.0):
+                              use_logp=False, p_fac=0.05, a_imp=1.0,
+                              beta: float = 0.0):
     """jit factory for acoustic_loop_3d (one per public routine).
 
     STATIC, captured here (a change recompiles): ctx, km, n_split (a
@@ -904,6 +1074,6 @@ def make_acoustic_loop_3d_jit(ctx, km, *, n_split, ptop, akap, cp_air,
             akap=akap, cp_air=cp_air, cfg=cfg, check_state=False,
             remap_follows=remap_follows, hydrostatic=hydrostatic, nh=nh,
             p_fac=p_fac, a_imp=a_imp, dp0=dp0, use_logp=use_logp,
-            flux_cap=flux_cap)
+            flux_cap=flux_cap, beta=beta)
 
     return jax.jit(_loop)

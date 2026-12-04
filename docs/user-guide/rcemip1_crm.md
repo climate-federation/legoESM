@@ -9,7 +9,7 @@ scratch scripts it used to live in so that a clean checkout can reproduce it.
 ## Run it
 
 ```bash
-scripts/run/run_rcemip1_crm.sh spinup                 # 60 days, gray + Kessler
+scripts/run/run_rcemip1_crm.sh spinup                 # 60 days, RRTMGP + clouds + Kessler
 scripts/run/run_rcemip1_crm.sh production morrison    # 1 day, RRTMGP + clouds
 ```
 
@@ -45,18 +45,14 @@ What matches the oracle, and what does not:
 | **dx / domain** | 3000 m, 576×288 = 1728×864 km | 3000 m, 128² = 384×384 km (compute limit) |
 | **dt** | 12 s | **6 s** — see below |
 
-**Do not use `--microphysics kessler` for the spin-up.** It is warm-only, so a
+**Do not use `--microphysics kessler` for the spin-up.** (The wrapper's spin-up
+still defaults to Kessler; set `SPINUP_MICRO=morrison` to follow this advice.)
+Kessler is warm-only, so a
 60-day spin-up equilibrates with no ice microphysics and no ice-radiative
 effect and then hands that biased upper troposphere to every production leg.
-Measured: `S_ice` climbs monotonically past 20 because nothing consumes the ice
-supersaturation, versus ~1.65 (the IFS homogeneous-freezing allowance) under
-morrison.
 
-**dt is 6 s, half the oracle's 12 s.** At dt=12 on this grid the run is
-MARGINALLY stable: it went non-finite in 3 of 6 attempts at convection onset
-and completed the other 3, with identical seed and flags — fp32 GPU
-non-determinism through a chaotic onset decides which. No single operator
-reproduces it. dt=6 has been robust in every run. `cfl_guard` warns above
+**dt is 6 s, half the oracle's 12 s.** dt=12 was found marginally stable on
+this grid at convection onset (no committed record of those runs). `cfl_guard` warns above
 `0.08*dz_min`, which is a "expect trouble" marker, not a sharp limit.
 
 Short smoke on CPU, if you have no GPU:
@@ -66,7 +62,9 @@ DAYS=0.05 NX=32 PLATFORM=cpu CKPT_EVERY=720 scripts/run/run_rcemip1_crm.sh spinu
 ```
 
 Environment overrides: `DAYS NX NY NLEV DX DT OUT SPINUP_OUT PLATFORM PY CKPT
-CKPT_EVERY SEED_AMP SEED_KMAX HYPERDIFF RAD_INTERVAL VALIDATE`.
+CKPT_EVERY SEED_AMP SEED_KMAX HYPERDIFF RAD_INTERVAL VALIDATE SPINUP_RAD
+SPINUP_MICRO RAD_CHUNK DRIVER_FLAGS`. `DRIVER_FLAGS` is appended verbatim to
+the `run_rcemip_plane.py` command of both phases.
 
 The spin-up passes `--restart latest`, so it is idempotent: re-running resumes
 from the newest checkpoint instead of starting over, and a 60-day run can be
@@ -77,7 +75,7 @@ fresh initial condition.
 
 **Spin-up** — 128 x 128 x 100, dx = 4 km (512 km doubly-periodic domain),
 dt = 6 s, RRTMGP radiation with interactive clouds, Kessler microphysics,
-float32, run to 60 days with daily checkpoints. Kessler keeps the microphysics
+`--precision mixed`, run to 60 days with daily checkpoints. Kessler keeps the microphysics
 cheap over the long haul, but the radiation stays RRTMGP throughout — see below.
 
 **Production** — restart from that checkpoint with RRTMGP plus interactive
@@ -103,12 +101,12 @@ minutes of simulated time. `kessler` and `sundqvist` inherit the state directly.
 | --- | --- | --- |
 | grid | 128 x 128 x 100, dx = 4 km, H = 33 km | dx = 4 km is the tractable apples-to-apples CRM resolution (SAM's GATE/LBA are dx = 100 m LES) |
 | dt | 6 s | pairs with nlev = 100; see below |
-| precision | `float32` + `LEGOESM_RCEMIP_PLANE_FP32=1` | driver default is float64; fp32 roughly halves GPU time |
+| precision | `--precision mixed` (x64 on, `LEGOESM_RCEMIP_PLANE_FP32` unset) | fp32 state with fp64 only in the parts that need it (radiation, microphysics inputs, mass-fixer sums); the driver default is `float64`. `--precision float32` requires `LEGOESM_RCEMIP_PLANE_FP32=1`, and `mixed` refuses it |
 | **seed** | `--theta-noise-amp 0.05 --seed-kind band_noise --seed-kmax 8` | **mandatory — see below** |
 | hyperdiffusion | `1.0e7`, passed explicitly | the value the 60-day reference run actually used and the one verified here. `run_rcemip_plane.py` now defaults to `dx_aware_hyperdiff(dx)` = 1e8*(dx/1000)^4 (2.56e10 at dx = 4 km) instead of the old dx-blind 1.0e6; both convect, so the wrapper pins the proven number rather than silently changing the reference configuration |
 | radiation | `rrtmgp --clouds` in both phases, refreshed every 150 steps = 900 s | inside the 300-1800 s RCEMIP norm; gray under-drives, see below |
 | microphysics | `kessler` (spin-up) / your choice (production) | |
-| SGS, acoustics | driver defaults: Smagorinsky `Cs = 0.19`, `--sgs-vertical`, `--substep-horizontal-acoustic`, `--semi-implicit` | CRM preset, 3-D SGS |
+| SGS, acoustics | driver defaults Smagorinsky `Cs = 0.19`, `--sgs-vertical`, `--substep-horizontal-acoustic`; the wrapper adds `--semi-implicit` (off by default in the driver) | CRM preset, 3-D SGS |
 
 ### The initial condition must not be supersaturated
 
@@ -135,10 +133,9 @@ Ice supersaturation is physical and expected: gSAM `MICRO_SAM1MOM/cloud.f90`
 `rh_homo = 2.583 - T/207.8` (~1.45 at 235 K, ~1.67 at 190 K) before
 homogeneous freezing, withdrawing the allowance where cloud ice already exists.
 That ramp is implemented in `thermo.homogeneous_freezing_rh_factor` and applied
-to the DEPOSITION target (not the nucleation gate) in morrison/thompson (the
-WRF P3 port has no `rh_homo` allowance); it
-is on by default and disabled per scheme with
-`homogeneous_ice_supersaturation=False`.
+to the DEPOSITION target (not the nucleation gate) in morrison only (the
+WRF Thompson and WRF P3 ports have no `rh_homo` allowance); it is on by
+default and disabled with `MorrisonConfig.homogeneous_ice_supersaturation=False`.
 
 ### The setting that decides whether it convects at all
 
@@ -180,22 +177,18 @@ RRTMGP affordable over 60 days.
 
 ### Do not mix the vertical grid and the timestep
 
-The seeded initial condition is stable at `nlev = 100` with `dt = 6 s`. The
-same seed at `nlev = 30` with `dt = 20 s` goes non-finite within about 25 outer
-steps regardless of the hyperdiffusion coefficient. If you change one of
+The seeded initial condition was found stable at `nlev = 100` with
+`dt = 6 s` (no committed record). The same seed at `nlev = 30` with `dt = 20 s` was found to go non-finite early in
+the run (no committed record). If you change one of
 `NLEV`/`DT`, re-check stability over a few hundred steps before committing to a
 long run.
 
 ## What a healthy run looks like
 
-Convection is not instantaneous. From a verified 32 x 32 x 100 CPU spin-up at
-the default settings (RRTMGP + clouds, Kessler, dt = 6 s), `max|w|` sits near
-0.17 m/s for the first ~300 steps, grows through 2.1 m/s and 7.4 m/s, peaks at
-17.5 m/s at step 600 (t = 1 hour), then settles to a sustained 4.7-8 m/s with
-mass drift at 5e-6 or below. **That growth-then-settle signature, not the exact
-peak, is the thing to look for.** The same run under `SPINUP_RAD=gray` traces
-nearly the same early curve (peak 17.6 m/s) — the two diverge in the sustained
-convective intensity over the longer haul, not in whether convection triggers.
+Convection is not instantaneous. In past spin-ups (no committed record),
+`max|w|` stayed small at first, grew to a peak as convection triggered, then
+settled to a sustained level. **That
+growth-then-settle signature, not the exact peak, is the thing to look for.**
 
 You no longer have to notice this yourself. `run_rcemip_plane.py` warns up front
 when `--theta-noise-amp` is 0 (or when `seed_kind` is `smooth_k1`), and prints a
@@ -214,9 +207,12 @@ steps only, so a very coarse `--print-every` yields "no verdict" rather than a
 false one. A run that aborts non-finite says so instead of reporting a
 healthy-looking peak.
 
-Expected published-range signatures once spun up: CWV around 45-55 mm,
-mid-tropospheric w RMS around 0.3-0.7 m/s, cloud fraction around 0.2, a
-moist-adiabatic temperature profile, and a cold point near 194-198 K.
+The validator (`scripts/validate/compare_rce_vs_rcemip_sam.py`) scores the
+spun-up time mean against these reference bounds, which the script attributes
+to the RCEMIP 300 K inter-model spread (Wing et al. 2020) and describes as
+generous: CWV 35-55 mm, near-surface T 295-298.5 K, near-surface q_v
+14-18.5 g/kg, cold-point T 188-198 K at 13.5-17.5 km, mid-tropospheric peak
+w RMS 0.25-0.85 m/s, peak cloud fraction 0.08-0.30.
 
 ## Outputs
 

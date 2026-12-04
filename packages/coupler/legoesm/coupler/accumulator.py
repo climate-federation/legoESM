@@ -127,15 +127,23 @@ def accumulate(
 def mean_accumulator(acc: FluxAccumulator) -> SurfaceToAtm:
     """Compute dt-weighted mean from the accumulator."""
     inv_dt = 1.0 / jnp.clip(acc.total_dt, _tiny(acc.total_dt.dtype), None)
+    _emit_den = acc.sum_emissivity * constants.sigma_sb
+    _has_emit = (acc.sum_emit > 0.0) & (_emit_den > 0.0)
+    _safe_emit_ratio = jnp.where(
+        _has_emit,
+        acc.sum_emit / jnp.maximum(
+            jnp.where(_has_emit, _emit_den, 1.0), _tiny(acc.total_dt.dtype)
+        ),
+        1.0,
+    )
     return SurfaceToAtm(
         T_sfc=acc.sum_T_sfc * inv_dt,
         # Reconstruct the window-mean radiative-equivalent T from the dt-weighted
         # EMISSION FLUX and emissivity:  mean_eps * sigma * T_rad^4 == mean(emit).
         # (Averaging T_rad directly would break the paired LW-flux invariant for
-        # varying substeps.)  inv_dt cancels in the ratio.
-        T_rad=(acc.sum_emit / jnp.maximum(
-            acc.sum_emissivity * constants.sigma_sb,
-            _tiny(acc.total_dt.dtype))) ** 0.25,
+        # varying substeps.)  inv_dt cancels in the ratio.  Double-where guards
+        # both 0/0 and d/dx(x**0.25) = +inf at x=0 on zero-emission/masked cells.
+        T_rad=jnp.where(_has_emit, _safe_emit_ratio ** 0.25, 0.0),
         albedo=acc.sum_albedo * inv_dt,
         emissivity=acc.sum_emissivity * inv_dt,
         z0=acc.sum_z0 * inv_dt,

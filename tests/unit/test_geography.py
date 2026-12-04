@@ -21,6 +21,19 @@ mg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mg)
 
 
+@pytest.fixture(autouse=True)
+def _restore_precision():
+    """The drivers built here set the global precision policy; restore it so
+    later tests in the same worker do not inherit it."""
+    from legoesm.core import precision
+    pol, ovr = precision.get_policy(), precision.get_module_overrides()
+    yield
+    precision.set_policy(pol)
+    precision.clear_module_overrides()
+    for mod, roles in ovr.items():
+        precision.set_module_override(mod, **{r: d for r, d in roles.items() if d is not None})
+
+
 @pytest.fixture(scope="module")
 def mesh():
     from legoesm.grids.voronoi import create_voronoi_mesh
@@ -189,6 +202,7 @@ def test_grassland_where_the_file_has_no_land_map(tmp_path):
     (lambda d: d.__setitem__("land_fraction", d["elevation"] * 0 + 50.0), r"not %"),
     (lambda d: d["elevation"].attrs.update(units="km"), "units"),
     (lambda d: d["elevation"].values.__setitem__((3, 4), np.nan), "finite"),
+    (lambda d: d.__setitem__("PCT_SAND", d["elevation"] * 0 + 40.0), "PCT_NAT_PFT"),
 ])
 def test_open_geography_refuses(tmp_path, edit, msg):
     ds = mg.idealized("aquaplanet")
@@ -231,6 +245,7 @@ def test_driver_terrain_is_the_geography_terrain(mesh, tmp_path):
     ("aquaplanet", dict(land_mode="slab")),
     ("ridge", dict(land_mode="multilayer", land_param_source="clm")),
     ("ridge", dict(land_mode="slab", atm_owns_surface=True)),
+    ("ridge", dict(land_mode="slab", use_pft=True, land_param_source="clm")),
 ])
 def test_coupled_refuses_geography_with_its_own_land_tile(tmp_path, monkeypatch,
                                                           shape, cc_kw):
@@ -249,6 +264,39 @@ def test_coupled_refuses_geography_with_its_own_land_tile(tmp_path, monkeypatch,
     d = CoupledESMDriver(cfg, CoupledConfig(f_land_mode="analytical", **cc_kw),
                          output_dir=str(tmp_path / "run"))
     with pytest.raises(ValueError, match="coupler's own land tile"):
+        d.setup()
+
+
+def test_geography_has_land(tmp_path):
+    assert not geo.geography_has_land(_gen(tmp_path, "aquaplanet"))
+    assert geo.geography_has_land(_gen(tmp_path, "ridge", barrier_lon=0.0))
+    assert geo.geography_has_land(_gen(tmp_path, "box", box=(-30.0, 30.0, 60.0, 150.0)))
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    ds["land_fraction"] = ds["elevation"] * 0.0     # explicit: all ocean
+    assert not geo.geography_has_land(_write(ds, tmp_path, "zero_lf.nc"))
+
+
+def test_coupled_refuses_a_land_model_on_an_all_ocean_geography(tmp_path):
+    """An all-ocean geography runs no land model (the handback needs none);
+    one asked for would build no soil column -- refused at setup."""
+    from legoesm.driver.coupled_config import CoupledConfig
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    d = CoupledESMDriver(_mpas_cfg(_gen(tmp_path, "aquaplanet"), use_multilayer_land=True),
+                         CoupledConfig(f_land_mode="analytical", land_mode="none",
+                                       atm_owns_surface=True),
+                         output_dir=str(tmp_path / "run"))
+    with pytest.raises(ValueError, match="use_multilayer_land=False"):
+        d.setup()
+
+
+def test_coupled_refuses_atm_owned_geography_land_without_a_land_model(tmp_path):
+    from legoesm.driver.coupled_config import CoupledConfig
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    cfg = _mpas_cfg(_gen(tmp_path, "ridge", barrier_lon=0.0))
+    d = CoupledESMDriver(cfg, CoupledConfig(f_land_mode="analytical", land_mode="none",
+                                            atm_owns_surface=True),
+                         output_dir=str(tmp_path / "run"))
+    with pytest.raises(ValueError, match="runs no land model"):
         d.setup()
 
 
@@ -316,6 +364,114 @@ def test_ocean_depth_is_the_binned_sea_depth_clipped(mesh, tmp_path):
                   == np.where(f == 1.0, 10.0, 4000.0))
 
 
+def _basin_of(nb, wet, seed):
+    seen = np.zeros(wet.size, dtype=bool)
+    seen[seed] = True
+    front = [seed]
+    while front:
+        c = np.asarray(front)
+        n = nb[:, c].ravel()
+        n = np.unique(n[n >= 0])
+        n = n[wet[n] & ~seen[n]]
+        seen[n] = True
+        front = list(n)
+    return seen
+
+
+@pytest.mark.parametrize("grid_kind", ["latlon", "mpas"])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_two_wiggly_pole_to_pole_barriers_split_the_ocean(mesh, grid_kind, seed):
+    """No wet-to-wet face path crosses a closed barrier: two random wiggly
+    pole-to-pole barriers (vertices 2.5 deg apart, so arcs cut cell corners
+    between densified points) leave the two sides in different basins."""
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.topography import neighbour_table
+    g = create_latlon_grid(45, 90) if grid_kind == "latlon" else mesh
+    rng = np.random.default_rng(seed)
+    lat = np.linspace(-90.0, 90.0, 73)
+    lines = []
+    for c in (0.0, 180.0):
+        lon = c + np.cumsum(rng.normal(0.0, 1.5, lat.size))
+        lon[0], lon[-1] = lon[1], lon[-2]   # a pole has no longitude of its own
+        lines.append((lat, lon))
+    owners = geo.barrier_owners(g, lines)
+    if grid_kind == "mpas":
+        assert geo.barrier_gaps(g, owners) == 0
+    # on the 4-neighbour lat-lon grid an arc through a cell corner gives a
+    # diagonal owner step, which barrier_gaps refuses (conservatively: a
+    # corner-connected wall still blocks face fluxes); the split must hold
+    wet = ~geo.closed_barrier_cells(g, owners, 1)
+    nb = neighbour_table(g)[0]
+    clat = np.asarray(g.grid_lat).ravel()
+    clon = np.mod(np.asarray(g.grid_lon).ravel(), 2.0 * np.pi)
+    def wet_cell(lon_deg):
+        d = np.where(wet, np.abs(clat) + np.abs(clon - np.deg2rad(lon_deg)), np.inf)
+        return int(np.argmin(d))
+    east = _basin_of(nb, wet, wet_cell(90.0))
+    assert not east[wet_cell(270.0)]
+
+
+def test_land_tile_stamps_the_geography_file(tmp_path):
+    """The soil-hydraulics stamp (land IC conversion) hashes the geography
+    FILE; the in-memory land map it builds has no path to hash."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.restart import HYDRAULICS_SOURCE_CLM_MAP, soil_hydraulics_stamp
+    p = _gen(tmp_path, "aquaplanet")
+    # simple_seb: the two-leaf canopy needs the harmonized surfdata, which a
+    # geography does not carry in this PR
+    tile = build_multilayer_land_tile(
+        ExperimentConfig(geography=p, land_surface_scheme="simple_seb"),
+        np.zeros(2), np.zeros(2), None)
+    assert tile["surfdata_file"] == p
+    st = soil_hydraulics_stamp(tile["cfg"].hydraulics.retention_curve,
+                               HYDRAULICS_SOURCE_CLM_MAP, tile["surfdata_file"])
+    assert st["parameter_file"] == "aquaplanet.nc"
+
+
+def test_ocean_depth_skips_below_sea_level_land(mesh, tmp_path):
+    """A land point below sea level (land_fraction 1) does not deepen the
+    ocean: same depth as with that point at elevation 0."""
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    el = ds["elevation"].values
+    rng = np.random.default_rng(0)
+    pts = rng.choice(np.flatnonzero(el.ravel() < 0.0), 2000, replace=False)
+    lf = (el > 0.0).astype(float)
+    lf.ravel()[pts] = 1.0
+    dep = ds.copy(deep=True)
+    dep["elevation"].values.ravel()[pts] = -9000.0
+    dep["land_fraction"] = (("lat", "lon"), lf)
+    flat = ds.copy(deep=True)
+    flat["elevation"].values.ravel()[pts] = 0.0
+    kw = dict(H_min=10.0, H_max=1e5)
+    d_dep = geo.geography_ocean_depth(mesh, _write(dep, tmp_path, "dep.nc"), **kw)
+    d_flat = geo.geography_ocean_depth(mesh, _write(flat, tmp_path, "flat.nc"), **kw)
+    assert np.array_equal(d_dep, d_flat)
+    del dep["land_fraction"]     # control: without the mask the points do deepen it
+    assert np.any(geo.geography_ocean_depth(mesh, _write(dep, tmp_path, "d2.nc"), **kw)
+                  > d_flat)
+
+
+def test_ocean_depth_refuses_land_fraction_off_the_elevation_grid(mesh, tmp_path):
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    ds["land_fraction"] = (("lat_lf", "lon_lf"), np.zeros((4, 8)))
+    ds = ds.assign_coords(lat_lf=np.linspace(-67.5, 67.5, 4), lon_lf=np.arange(8) * 45.0)
+    with pytest.raises(ValueError, match="on the elevation grid"):
+        geo.geography_ocean_depth(mesh, _write(ds, tmp_path, "g.nc"), H_min=10.0, H_max=5500.0)
+
+
+@pytest.mark.parametrize("axes", ["lon180", "lat_desc"])
+def test_ocean_depth_refuses_axes_the_terrain_would_reorder(mesh, tmp_path, axes):
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    if axes == "lon180":
+        ds = ds.assign_coords(lon=(ds["lon"] + 180.0) % 360.0 - 180.0).sortby("lon")
+    else:
+        ds = ds.isel(lat=slice(None, None, -1))
+    with pytest.raises(ValueError, match="ocean depth needs ascending"):
+        geo.geography_ocean_depth(mesh, _write(ds, tmp_path, "g.nc"),
+                                  H_min=10.0, H_max=5500.0)
+
+
 def test_snap_partial_cells_is_the_omip_inline_recipe():
     """The shared snap is the inline OMIP code it replaced, bitwise."""
     import jax.numpy as jnp
@@ -341,8 +497,8 @@ def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.ocean.vertical import OceanPartialCellCoordinate, create_ocean_z_star
-    cc = CoupledConfig(f_land_mode="analytical", land_mode="slab", use_pft=True,
-                       land_param_source="clm", ocean_mode="dynamic", ocean_H_max_m=5500.0)
+    cc = CoupledConfig(f_land_mode="analytical", land_mode="none", ocean_mode="dynamic",
+                       ocean_H_max_m=5500.0)
     z = create_ocean_z_star(cc.ocean_nlev, H_max=cc.ocean_H_max_m)
     top = float(np.abs(np.asarray(z.z_half_ref))[-2])        # an interface
     D = top + 0.1 * float(np.asarray(z.dz_ref)[-1])          # 10% into the last level
@@ -350,7 +506,8 @@ def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
     ds["elevation"] = ds["elevation"].where(ds["elevation"] >= 0.0, -D)
     d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc")), cc,
                          output_dir=str(tmp_path / "run"))
-    d.setup()
+    d._atm.setup()     # atmosphere + ocean only: this box has land and no
+    d._init_ocean()    # land model, which the coupler refuses
     f = np.asarray(d._atm._f_land).ravel()
     wet = np.asarray(d._ocean_land_mask)
     assert np.array_equal(wet, (f < 1.0).astype(wet.dtype)) and 0 < wet.sum() < wet.size
@@ -359,6 +516,30 @@ def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
     assert np.all(H[wet < 0.5] == 0.0)
     assert isinstance(d._ocean_z_coord, OceanPartialCellCoordinate)
     assert d._ocean_model.z_coord is d._ocean_z_coord   # model rebuilt on it
+
+
+@pytest.mark.parametrize("shape,kw", [("box", dict(box=(-30.0, 30.0, 60.0, 150.0))),
+                                      ("aquaplanet", {})])
+def test_partitioned_mpas_ocean_refuses_a_geography(tmp_path, monkeypatch, shape, kw):
+    """Dry->wet flux routing and the wet-cell checks are rank-local; a
+    multi-rank MPAS ocean (the atmosphere's Voronoi MPI layout) under any
+    geography is refused."""
+    from types import SimpleNamespace
+
+    from legoesm.driver.coupled_config import CoupledConfig
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    orig = CoupledESMDriver._init_ocean
+
+    def partitioned(self):
+        self._atm._voronoi_layout = SimpleNamespace()
+        return orig(self)
+
+    monkeypatch.setattr(CoupledESMDriver, "_init_ocean", partitioned)
+    cc = CoupledConfig(f_land_mode="analytical", land_mode="none", ocean_mode="dynamic")
+    d = CoupledESMDriver(_mpas_cfg(_gen(tmp_path, shape, **kw)),
+                         cc, output_dir=str(tmp_path / "run"))
+    with pytest.raises(ValueError, match="partitioned"):
+        d.setup()
 
 
 def test_coupled_latlon_dynamic_ocean_refuses_a_geography(tmp_path):
@@ -387,38 +568,6 @@ def test_coupled_mpas_ocean_on_its_own_mesh_refuses_a_geography(tmp_path):
         output_dir=str(tmp_path / "run"), ocean_grid=create_voronoi_mesh(3))
     with pytest.raises(ValueError, match="on its own mesh"):
         d.setup()
-
-
-@pytest.mark.parametrize("shape", ["box", "aquaplanet"])
-def test_coupled_slab_land_reads_the_geography(tmp_path, monkeypatch, shape):
-    """Slab land + two-leaf canopy on the geography: grass params, the
-    atmosphere's land fraction as-is (no invented continents), no reference
-    CLM file read."""
-    import legoesm.land.clm_surface_map as csm
-    from legoesm.driver.coupled_config import CoupledConfig
-    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
-
-    def no_reference_data(*a, **k):
-        raise AssertionError("coupler read reference CLM data")
-
-    monkeypatch.setattr(csm, "download_clm_surfdata", no_reference_data)
-    built = []
-    orig = CoupledESMDriver._build_pft_provider
-    monkeypatch.setattr(CoupledESMDriver, "_build_pft_provider",
-                        lambda self, sh: built.append(orig(self, sh)) or built[-1])
-    p = _gen(tmp_path, shape, box=(-30.0, 30.0, 60.0, 150.0) if shape == "box" else None)
-    d = CoupledESMDriver(_mpas_cfg(p), CoupledConfig(
-        f_land_mode="analytical", land_mode="slab", use_pft=True,
-        land_param_source="clm"), output_dir=str(tmp_path / "run"))
-    if shape == "aquaplanet":   # all ocean stays all ocean: a dead land tile is refused
-        with pytest.raises(ValueError, match="zero everywhere"):
-            d.setup()
-        return
-    d.setup()
-    f_atm = np.asarray(d._atm._f_land).ravel()
-    assert np.array_equal(np.asarray(d._tile_config.f_land).ravel(), f_atm)
-    pft = np.asarray(built[0].pft_fractions)
-    assert np.all(pft[:, 13] == 1.0) and np.all(np.asarray(built[0].lai) == 2.0)
 
 
 def test_coupled_geography_land_without_a_land_model_is_refused(tmp_path):
@@ -485,8 +634,8 @@ def test_mpas_rest_state_takes_a_per_cell_surface_temperature(mesh):
     from legoesm.ocean.init_mpas import _SCALE_DEPTH, rest_state_mpas_ocean
     from legoesm.ocean.vertical import create_ocean_z_star
     z = create_ocean_z_star(10, H_max=5500.0)
-    scalar = rest_state_mpas_ocean(mesh, z, T_water_init_C=20.0)
-    want = 2.0 + (20.0 - 2.0) * jnp.exp(z.z_full_ref / _SCALE_DEPTH)  # the old formula
+    scalar = rest_state_mpas_ocean(mesh, z, T_water_init_C=8.85)   # not fp32-exact
+    want = 2.0 + (8.85 - 2.0) * jnp.exp(z.z_full_ref / _SCALE_DEPTH)  # the old formula
     assert np.array_equal(np.asarray(scalar.T.data),
                           np.broadcast_to(np.asarray(want), scalar.T.data.shape))
     ts = np.linspace(0.0, 27.0, mesh.nCells)
@@ -662,3 +811,60 @@ def test_coupled_ocean_forcing_carries_the_ice_concentration(tmp_path):
                   d._assemble_ocean_forcing(d._build_atm_forcing(0.0))):
         np.testing.assert_allclose(np.asarray(sf.ice_concentration).ravel(),
                                    np.asarray(want).ravel(), rtol=0, atol=1e-6)
+
+
+# sha256[:16] of the float64 terrain from cf/main acd8798d83 (before this PR),
+# same fixture, so the no-geography production path and legacy mode stay
+# bitwise to the pre-geography loader (measured cross-worktree, then pinned)
+_MAIN_TERRAIN_SHA = {
+    ("mpas3", "phis"): "406f5c36c722acd9", ("mpas3", "fland"): "b8aea3c7274f5c12",
+    ("latlon", "phis"): "15b40b1c9560a04d", ("latlon", "fland"): "28472ccd0cbd7f13",
+}
+
+
+@pytest.fixture
+def x64():
+    import jax
+    orig = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", orig)
+
+
+def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
+    import hashlib
+
+    import xarray as xr
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.core import precision
+    # the pinned run's state: default fp32 policy, no module overrides (other
+    # test modules change both at import; the autouse fixture restores them)
+    precision.set_policy(precision.PrecisionPolicy.fp32())
+    precision.clear_module_overrides()
+    mesh = create_voronoi_mesh(3)   # built under x64, as the pinned run was
+    rng = np.random.default_rng(0)
+    lat_e, lon_e = np.arange(89.5, -90.0, -1.0), np.arange(-179.5, 180.0, 1.0)
+    z = rng.normal(0.0, 2000.0, (lat_e.size, lon_e.size))
+    lat_m, lon_m = np.arange(-89.0, 90.0, 2.0), np.arange(1.0, 360.0, 2.0)
+    f = (rng.uniform(0.0, 1.0, (lat_m.size, lon_m.size))
+         * (rng.uniform(size=(lat_m.size, lon_m.size)) > 0.5))
+    ep = _write(xr.Dataset({"z": (("latitude", "longitude"), z, {"units": "m"})},
+                           coords={"latitude": lat_e, "longitude": lon_e}), tmp_path, "e.nc")
+    mp = _write(xr.Dataset({"sftlf": (("lat", "lon"), f)},
+                           coords={"lat": lat_m, "lon": lon_m}), tmp_path, "m.nc")
+    g = xr.Dataset({"elevation": (("lat", "lon"), z, {"units": "m"}),
+                    "land_fraction": (("lat_lf", "lon_lf"), f)},
+                   coords={"lat": lat_e, "lon": lon_e, "lat_lf": lat_m, "lon_lf": lon_m})
+    g.attrs["legoesm_geography_version"] = 1
+    gp = _write(g, tmp_path, "g.nc")
+    cfg = TopographyConfig(source="file", path=ep, elev_var="z", lat_var="latitude",
+                           lon_var="longitude", smoothing_passes=4,
+                           land_mask_path=mp, land_mask_var="sftlf")
+    def sha(x):
+        return hashlib.sha256(np.ascontiguousarray(x, dtype=np.float64).tobytes()).hexdigest()[:16]
+    for name, grid in (("mpas3", mesh), ("latlon", create_latlon_grid(45, 90))):
+        for out in (load_real_topography(grid, config=cfg),
+                    geo.geography_terrain(grid, gp, "legacy", smoothing_passes=4)):
+            assert (sha(out[0]), sha(out[1])) == (_MAIN_TERRAIN_SHA[(name, "phis")],
+                                                  _MAIN_TERRAIN_SHA[(name, "fland")])

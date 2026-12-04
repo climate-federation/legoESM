@@ -157,9 +157,9 @@ def validate_runtime(
                 where = f"{arch!r} backend" if arch is not None else "current backend"
                 raise ValueError(
                     f"precision {precision!r} stores state in float64, but the "
-                    f"{where} has no float64 support — choose a different "
-                    f"architecture (cpu/gpu/tpu) or an fp32-storage precision "
-                    f"('fp32' or 'mixed')."
+                    f"{where} has no native float64 support — choose a different "
+                    f"architecture (cpu/gpu) or an fp32-storage precision "
+                    f"('fp32')."
                 )
 
 

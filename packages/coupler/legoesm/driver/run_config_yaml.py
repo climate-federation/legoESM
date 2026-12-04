@@ -247,6 +247,7 @@ _ATM_SCALAR_PARAM_MAP: dict[str, str] = {
     "atm.clouds.CloudConfig.p_xr": "cloud_p_xr",
     "atm.clouds.CloudConfig.alpha_xr": "cloud_alpha_xr",
     "atm.clouds.CloudConfig.adiabatic_lwc_rate": "cloud_adiabatic_lwc_rate",
+    "atm.clouds.CloudConfig.mf_cldfrac_fac": "cloud_clubb_mf_cldfrac_fac",
     # morrison ice-process scalars -> thread_morrison_scalars
     # (physics_pipeline; shared with the MPAS lane) — wired 2026-07-26 after
     # the flag-reachability audit found all five dangling.
@@ -335,6 +336,7 @@ _ATM_SCALAR_PARAM_MAP: dict[str, str] = {
     "atm.turb.CLUBBParams.gamma_coefb": "clubb_gamma_coefb",
     "atm.turb.CLUBBParams.beta": "clubb_beta",
     "atm.turb.CLUBBParams.c_K10": "clubb_c_k10",
+    "atm.turb.CLUBBParams.C6rtb": "clubb_c6rtb",
     # hard saturation-adjustment trigger + heating cap -> _resolve_microphysics
     # (physics_pipeline, via apply_microphysics_experiment_flags; the MPAS
     # post-step drain reads the same threaded sub-config in model_driver).
@@ -480,6 +482,8 @@ def apply_params_to_pipeline(physics, params: dict, *, driver: str = "run_amip")
             )
         if meta.shape_key is None:
             try:
+                if isinstance(value, bool):  # YAML true/false != 1.0/0.0 (#2708)
+                    raise TypeError(value)
                 value = float(value)
             except (TypeError, ValueError):
                 raise SystemExit(
@@ -626,6 +630,8 @@ def apply_params_to_config(config, params: dict, *, driver: str = "run",
         # keep their list value (per-element tuple bounds are not range-checked).
         if meta.shape_key is None:
             try:
+                if isinstance(value, bool):  # YAML true/false != 1.0/0.0 (#2708)
+                    raise TypeError(value)
                 value = float(value)
             except (TypeError, ValueError):
                 raise SystemExit(
