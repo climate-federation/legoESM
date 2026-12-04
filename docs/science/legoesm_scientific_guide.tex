@@ -481,7 +481,8 @@ factor (the default, ``quadratic'' rule) is the standard transform-grid choice
 that makes the Gaussian quadrature exact for quadratic (advective) products,
 so those products do not alias.  A ``cubic'' rule,
 $n_{\mathrm{lat}}=2(n_{\max}+1)$, exact for triple products, and a ``linear''
-rule, $n_{\mathrm{lat}}=n_{\max}+1$, without dealiasing, are selectable.
+rule, $n_{\mathrm{lat}}=n_{\max}+1$, without dealiasing, are selectable; every
+rule rounds an odd $n_{\mathrm{lat}}$ up to the next even number.
 Latitudes are Gaussian quadrature points $\mu_k=\sin\phi_k$ with weights
 $w_k$; longitudes are equispaced so the zonal direction can be treated by FFT.
 
@@ -1003,13 +1004,15 @@ divergence damping of order del-4 (\texttt{nord}\,=\,1,
 \texttt{d4\_bg}\,=\,0.05) with FV3's rule $\mathtt{vtdm4}=\mathtt{d4\_bg}/3$
 for the vorticity, mass and temperature damping; an additive del-2 sponge on
 divergence and vorticity in the top two layers; and, on the hydrostatic arm,
-pressure-gradient off-centering $\beta=0.4$, each acoustic sub-step using
-$(1-\beta)$ times the new and $\beta$ times the previous pressure gradient
+pressure-gradient off-centering $\beta=0.4$, each acoustic sub-step after the
+first using $(1-\beta)$ times the new and $\beta$ times the previous pressure
+gradient (the first, having no previous gradient, uses the new one only)
 (FV3's \texttt{beta}; 0 on the non-hydrostatic arm).  Dissipative heating
 (FV3 \texttt{d\_con}, which returns the kinetic energy removed by the
 damping to the temperature) and a log-pressure pressure-gradient contour
-\citep{Lin1997} are options, off by default.  The state is stored in float64;
-float32 storage is refused at construction.  The core runs on one device or
+\citep{Lin1997} are options, off by default.  The state is stored in float64
+by default (the certified configuration); float32 storage is accepted for
+coarse runs but refused for the face-window execution.  The core runs on one device or
 sharded by cube face or by face windows (SPMD; MPI decomposition is not
 wired).  A column wrapper exposes the six-face state as physics columns, so
 the shared column-physics loop drives the duo with the same physics suite as
@@ -1112,9 +1115,10 @@ The former A-grid lat-lon core has been removed.
 
 TRiSK operators (Section~\ref{sec:sw}) extended to 3D, following the MPAS
 atmosphere formulation of \citet{Skamarock2012}.  The default time stepping
-is the five-stage SSP-RK(5,4), whose stability region admits the operational
-del-2/del-4 damping at the production timestep where SSP-RK3
-\citep{ShuOsher1988} does not; the other shared integrators remain
+is the five-stage SSP-RK(5,4), whose stability region admits operational
+del-2/del-4 damping where SSP-RK3 \citep{ShuOsher1988} diverges in the
+committed comparison (subdivision-4 mesh, 30 levels, 600~s timestep); the
+other shared integrators remain
 selectable.  Energy- or enstrophy-conserving potential vorticity flux
 options are provided (energy by default); the choice of PV flux selects which
 quadratic invariant the discretisation conserves to round-off, trading
@@ -1704,9 +1708,11 @@ the radiation cadence and stores its result; on every physics step the
 fluxes and heating are updated from that stored state (the IFS RADHEATN
 step).  The heating is computed from the net-flux divergence with the
 model's own $g$ and $\cpd$, so the column heating equals the net-flux
-divergence the dynamical core's energy budget sees.  The switches of the
-port that depend on model state are smooth with a configurable sharpness;
-the reference's hard form is recovered in the limit of infinite sharpness.
+divergence the dynamical core's energy budget sees.  The deterministic
+switches of the port that depend on model state are smooth with a
+configurable sharpness, and the reference's hard form is recovered in the
+limit of infinite sharpness; the McICA sampling decisions (cloud presence,
+cloud-top selection and the overlap draws) remain exact at every sharpness.
 
 \subsection{Cloud Vertical Overlap and Sub-Grid Cloud Optics}
 \label{sec:cloud-overlap}
@@ -1851,7 +1857,9 @@ supplied by the dynamics, $\partial q/\partial t|_{\mathrm{dyn}}$
   + \frac{c_{vg}}{Z}\,(q_{v,c}-q_v),
 \end{align}
 where $(T_c,q_{v,c})$ is an entraining moist-adiabatic cloud profile
-(entrainment $5\times10^{-5}$~m$^{-1}$), $\alpha=\Lv/\cpd$, and $C$ is the set of
+(entrainment $5\times10^{-5}$~m$^{-1}$), $\alpha=\Lv(T)/c_{p,m}$ is the local
+ratio of the temperature-dependent latent heat to the moist heat capacity
+$c_{p,m}=c_{pd}(1-q_v)+c_{pv}q_v$, evaluated at each level, and $C$ is the set of
 levels that are buoyant with positive vertical velocity at the lifting
 condensation level.  The tendencies are applied only where in addition the
 local convergence is positive.  With no supplied convergence the scheme does
@@ -2158,10 +2166,13 @@ prognostic numbers, e.g.\ for rain
 $V_r=a_r\Gamma(4+b_r)/6\,\lambda_r^{-b_r}(\rho_{su}/\rho)^{0.54}$ with
 $\lambda_r=(\pi\rho_wN_r/(\rho q_r))^{1/3}$, $a_r=841.99667$, $b_r=0.8$ and
 $\rho_{su}$ the air density at 850~hPa and 273.15~K (cloud ice: $a_i=700$,
-$b_i=0.865$, exponent 0.35).  Snow uses the bulk power law
+exponent 0.35, and $b_i=1.0$ under the default MG flavour, 0.865 under the
+SAM flavour).  Snow uses the bulk power law
 $V_t=a(\rho q/\rho_{\mathrm{sfc}})^b$ ($a=30$, $b=0.3$) unless its number is
 prognostic, and graupel a fixed-intercept size distribution unless its number
-is prognostic.  The power law for all species is available as an option.
+is prognostic.  The bulk power law for rain, cloud ice and snow is available
+as an option (\texttt{bulk\_qpower}); graupel keeps its size-distribution
+fall speed under it.
 
 \paragraph{Warm rain.}
 Autoconversion and accretion default to \citet{KhairoutdinovKogan2000}
@@ -2457,8 +2468,8 @@ model level (subscript 1):
 $h$ is the first crossing of $\mathrm{Ri}_{\mathrm{crit}}=0.3$, searched below
 400~hPa (\texttt{pblmaxp}) and interpolated with a smooth crossing weight; in unstable conditions
 a second pass replaces $\theta_{v,1}$ in the numerator by a surface excess.
-$h$ is then floored at $700\,u_*$ and at the lowest interface height plus
-50~m.  The model lanes do not pass the reference pressure, so the search
+$h$ is then floored at $700\,u_*$ and at the height of the top of the lowest
+model layer plus 50~m.  The model lanes do not pass the reference pressure, so the search
 region uses the actual pressure with a smooth 10~hPa edge, a recorded
 departure that gives a shallower search region than CAM over elevated
 terrain.
@@ -2739,16 +2750,19 @@ below $\sigma_b$:
 \section{Additional Turbulence Schemes}
 
 \subsection{Smagorinsky}
-Deformation-based eddy viscosity \citep{Smagorinsky1963}.  The default form
-ports WRF v4.8.0 \texttt{km\_opt=3} for a horizontally homogeneous column,
+Deformation-based eddy viscosity \citep{Smagorinsky1963}.  The default
+stability form ports WRF v4.8.0 \texttt{km\_opt=3} for a horizontally
+homogeneous column; WRF's hard form is
 \begin{equation}
   K_m=\min\!\Bigl(\max\bigl(c_s^2\Delta z^2\sqrt{\max(0,D^2-N^2/\mathrm{Pr})},
   \;10^{-6}\Delta z^2\bigr),\;\frac{\mu\,\Delta z^2}{\Delta t}\Bigr),
   \qquad K_h=\min\!\Bigl(\frac{K_m}{\mathrm{Pr}},\;\frac{\mu\,\Delta z^2}{\Delta t}\Bigr),
 \end{equation}
 with $c_s=0.25$, $\mathrm{Pr}=1/3$, $\mu=0.1$, $D^2$ the vertical shear
-deformation and $N^2$ WRF's moist/dry buoyancy frequency; the vertical
-diffusion is solved implicitly.  The earlier Smagorinsky--Lilly closure,
+deformation and $N^2$ WRF's moist/dry buoyancy frequency.  By default the
+floor, the cap, the positive part and the moist/dry branch test are replaced
+by smooth equivalents (exact outside a narrow band); the hard form above is
+used only for the oracle tests.  The vertical diffusion is solved implicitly.  The earlier Smagorinsky--Lilly closure,
 $K_m=(C_s l)^2|S|\sqrt{\max(0,1-\mathrm{Ri}/\mathrm{Pr}_t)}$, remains
 selectable.
 
@@ -2846,7 +2860,7 @@ entraining moist-adiabatic cloud profile $(T_c,q_c)$:
 \begin{equation}
   \frac{\partial T}{\partial t}=\frac{c}{Z}(T_c-T),\qquad
   \frac{\partial q}{\partial t}=-\partial_tq|_{\mathrm{dyn}}+\frac{c}{Z}(q_c-q),
-  \qquad Z=\sum\Bigl(q_c-q+\frac{\cpd}{L_v}(T_c-T)\Bigr)\frac{\Delta p}{g},
+  \qquad Z=\sum\Bigl(q_c-q+\frac{c_{p,m}}{L_v(T)}(T_c-T)\Bigr)\frac{\Delta p}{g},
 \end{equation}
 applied where the local convergence is positive.  The gates are sigmoids at
 the default; the hard limit reproduces the reference.
@@ -2858,7 +2872,7 @@ adjacent supersaturated layers whose lapse rate exceeds the moist adiabat are
 set to the moist adiabat, conserving moist enthalpy, and unsaturated layers are
 never adjusted; a smooth CAPE gate scales the result.  The
 \texttt{ahmed\_neelin} variant applies the lower-tropospheric-buoyancy
-precipitation closure of \citet{AhmedNeelin2020}.
+precipitation closure of \citet{AhmedAdamesNeelin2020}.
 
 \section{Gravity Wave Drag Schemes}
 \label{sec:gwd-schemes}
@@ -2889,7 +2903,8 @@ Eight GWD parameterisations are available, and the stateless ones
   \item \textbf{ML Emulator}: Equinox MLP surrogate mapping column state to GWD tendencies.
   \item \textbf{IFS WMS}: a port of the OpenIFS 49r1 non-orographic
     Warner--McIntyre--Scinocca scheme \citep{Scinocca2003}: a hydrostatic
-    spectrum on 4 azimuths and 32 phase speeds launched at 450~hPa, with
+    spectrum on 4 azimuths and 32 phase speeds launched from the model level
+    whose standard pressure first exceeds 450~hPa, with
     critical-level filtering, Warner--McIntyre saturation and a deposition
     limiter; its switches are smooth by default.
 \end{enumerate}
@@ -4211,9 +4226,9 @@ pressure
 \begin{equation}
   p_{s,i}^{\mathrm{dry}} = p_{\mathrm{top}} + \sum_k \Delta p_{k,i}\,(1-Q_{k,i}),
 \end{equation}
-where $Q$ is the sum of the water species' mixing ratios; water enters and
-leaves the column only through the physics (precipitation, surface
-evaporation).  Dry mass is restored by a uniform adjustment to $p_s$:
+where $Q$ is the sum of the water species' mixing ratios; the physical
+sources and sinks of atmospheric water are in the physics (precipitation,
+surface evaporation), while the dynamics moves water between columns.  Dry mass is restored by a uniform adjustment to $p_s$:
 \begin{equation}
   \Delta\bar p = \frac{\sum_i A_i\,p_{s,i}^{\mathrm{dry,new}} - M_{\mathrm{target}}}
   {\sum_i A_i},
@@ -5484,11 +5499,6 @@ The simulation of three-dimensional convective storm dynamics.
 Zhao, Q., and F.~H. Carr, 1997:
 A prognostic cloud scheme for operational NWP models.
 \textit{Mon.\ Wea.\ Rev.}, \textbf{125}, 1931--1953.
-
-\bibitem[Ahmed et al.(2020)]{AhmedNeelin2020}
-Ahmed, F., \'A.F.~Adames, and J.D.~Neelin, 2020:
-Deep convective adjustment of temperature and moisture.
-\textit{J.\ Atmos.\ Sci.}, \textbf{77}, 2163--2186.
 
 
 \bibitem[Emanuel(1991)]{Emanuel1991}
