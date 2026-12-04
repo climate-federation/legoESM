@@ -167,12 +167,15 @@ def test_ocean_heat_refuses_unrebuildable_runs():
 
 
 def test_ocean_heat_refuses_checkpoint_of_another_day():
+    """Paired by the atmosphere checkpoint's own step/day stamps, so a run
+    whose setup reduced dt (30 d at 240 s = step 10800) is accepted."""
     oh = _load("ocean_heat")
-    oh.check_ocean_day({"_atm_step": np.array(11520)}, 30, 225.0)
-    with pytest.raises(ValueError, match="not day 30"):
-        oh.check_ocean_day({"_atm_step": np.array(11000)}, 30, 225.0)
-    with pytest.raises(ValueError, match="not day 60"):
-        oh.check_ocean_day({"_atm_step": np.array(11520)}, 60, 225.0)
+    atm = {"step": np.array(10800), "day": np.array(30.0)}
+    oh.check_ocean_day({"_atm_step": np.array(10800)}, atm, 30)
+    with pytest.raises(ValueError, match="requested day 30"):
+        oh.check_ocean_day({"_atm_step": np.array(11000)}, atm, 30)
+    with pytest.raises(ValueError, match="requested day 60"):
+        oh.check_ocean_day({"_atm_step": np.array(10800)}, atm, 60)
 
 
 # ------------------------------------------------------- snapshot_zonal_rms
@@ -226,7 +229,7 @@ def test_report_sbatch_maps_only_numbered_days_up_to_n(tmp_path):
     out = tmp_path / "run" / "out"; (out / "coupled").mkdir(parents=True)
     for d in ("0030", "0060", "0090", "final", "0030_backup"):
         (out / f"checkpoint_day_{d}.npz").write_text("")
-    wt = tmp_path / "wt"; (wt / "packages" / "core").mkdir(parents=True)
+    wt = tmp_path / "wt"; (wt / "packages" / "core").mkdir(parents=True); (wt / "src").mkdir()
     diag = tmp_path / "diag"; diag.mkdir()
     for g in (wt, diag):
         subprocess.run(["git", "init", "-q", str(g)], check=True)
@@ -234,12 +237,16 @@ def test_report_sbatch_maps_only_numbered_days_up_to_n(tmp_path):
     subprocess.run(git + ["-C", str(wt), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     sha = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     py = tmp_path / "py"   # stub interpreter: answers the manifest read, echoes every other call
-    py.write_text('#!/bin/bash\nif [ "$1" = -c ]; then echo %s %s False; else echo "CALL $*"; fi\n' % (wt, sha))
+    # the manifest's package_path is a FILE inside the imported tree; the
+    # report resolves the tree's root from it (not from the launch directory)
+    py.write_text('#!/bin/bash\nif [ "$1" = -c ]; then echo %s %s False; else echo "CALL $*"; fi\n'
+                  % (wt / "packages" / "core" / "stamp.py", sha))
     py.chmod(0o755)
     # "0060" must mean day 60 (bash would read a leading-zero number as octal)
     r = subprocess.run(["bash", str(_SBATCH), str(out), "0060", "5", "0.0", str(py)], capture_output=True,
                        text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
     assert r.returncode == 0, r.stderr
+    assert f"model code {wt.resolve()} @" in r.stdout
     assert any("zonal_state.py" in l and "checkpoint_day_0060.npz 5 60" in l for l in r.stdout.splitlines())
     maps = [l for l in r.stdout.splitlines() if "snap_maps.py" in l]
     assert len(maps) == 1 and "day_0030" in maps[0] and "day_0060" in maps[0]
@@ -255,6 +262,11 @@ def test_report_sbatch_maps_only_numbered_days_up_to_n(tmp_path):
     r = subprocess.run(["bash", str(_SBATCH), str(out), "60", "5", "0.0", str(py)], capture_output=True,
                        text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
     assert r.returncode != 0 and "not at the run's commit" in r.stderr
+    # a tree without src/ is refused, never run with a broken PYTHONPATH
+    (wt / "src").rmdir()
+    r = subprocess.run(["bash", str(_SBATCH), str(out), "60", "5", "0.0", str(py)], capture_output=True,
+                       text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
+    assert r.returncode != 0 and "has no packages/ and src/" in r.stderr
 
 
 def test_report_sbatch_parses_and_requires_diag_dir():

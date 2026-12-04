@@ -35,12 +35,14 @@ def check_supported(ocean_ic, H_wet, H_max):
                          "(partial-cell geometry is not rebuilt here)")
 
 
-def check_ocean_day(ocean_ck, day, dt_atm_s):
-    """The ocean checkpoint's own atmosphere-step stamp must land exactly on the requested day."""
-    t = int(ocean_ck["_atm_step"]) * float(dt_atm_s)
-    if t != day * 86400.0:
-        raise ValueError(f"ocean checkpoint stamped at step {int(ocean_ck['_atm_step'])} "
-                         f"(t = {t / 86400.0:g} d at dt {dt_atm_s:g} s), not day {day}")
+def check_ocean_day(ocean_ck, atm_ck, day):
+    """The ocean checkpoint must pair with the atmosphere checkpoint of the
+    requested day: same atmosphere step, and that file's own day stamp is
+    ``day``.  (The manifest's dt is the INPUT dt; setup can reduce it for CFL.)"""
+    s_o, s_a, d_a = int(ocean_ck["_atm_step"]), int(atm_ck["step"]), float(atm_ck["day"])
+    if s_o != s_a or d_a != float(day):
+        raise ValueError(f"ocean checkpoint stamped at atmosphere step {s_o}; the "
+                         f"atmosphere checkpoint is step {s_a}, day {d_a:g}; requested day {day}")
 
 
 def _ckpt_field(ck, name):
@@ -64,7 +66,7 @@ def main(argv):
     s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
                                H_max=Hmax, land_lat_threshold=90.0)
     ck = np.load(f"{out}/coupled_day_{day:04d}.npz", allow_pickle=True)
-    check_ocean_day(ck, day, man["config"]["resolved_config"]["cli_args"]["dt"])
+    check_ocean_day(ck, np.load(f"{out}/checkpoint_day_{day:04d}.npz"), day)
     T1, S1, eta1 = _ckpt_field(ck, "T"), _ckpt_field(ck, "S"), _ckpt_field(ck, "eta")
     wet, H = _ckpt_field(ck, "land_mask") > 0.5, _ckpt_field(ck, "H_bathy")
     check_supported(find_key(man, "ocean_ic"), H[wet], Hmax)

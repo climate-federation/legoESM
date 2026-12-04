@@ -6,14 +6,16 @@
 #SBATCH --time=00:40:00
 # Esoteric-climate checkpoint report: ocean heat, zonal state, snapshot RMS, maps.
 # usage: DIAG_DIR=<wt>/scripts/validate/esoteric sbatch --output=<log> em_report.sbatch RUN_OUT_DIR DAY [MESH_LEVEL] [RIDGE_LON] [PYTHON]
-# Model code comes from the worktree the run recorded (manifest run.cwd); the
-# diagnostics come from DIAG_DIR.
+# Model code comes from the tree the run IMPORTED (manifest legoESM.package_path,
+# not the launch directory); the diagnostics come from DIAG_DIR.
 set -euo pipefail
 OUT=$1; DAY=$((10#$2)); LEV=${3:-5}; RLON=${4:-0.0}
 PY=${5:-/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python}
 D=$(printf %04d "$DAY")
 HERE=${DIAG_DIR:?set DIAG_DIR to the checkout holding scripts/validate/esoteric (sbatch runs a spooled copy of this file)}
-read -r RUN_WT RUN_SHA RUN_DIRTY < <($PY -c "import json,sys; m=json.load(open(sys.argv[1])); print(m['run']['cwd'], m['legoESM']['commit'], m['reproducibility']['git_dirty'])" "$OUT/coupled/run_manifest.json")
+read -r RUN_PKG RUN_SHA RUN_DIRTY < <($PY -c "import json,sys; m=json.load(open(sys.argv[1])); print(m['legoESM']['package_path'], m['legoESM']['commit'], m['reproducibility']['git_dirty'])" "$OUT/coupled/run_manifest.json")
+RUN_WT=$(git -C "$(dirname "$RUN_PKG")" rev-parse --show-toplevel)
+[ -d "$RUN_WT/packages" ] && [ -d "$RUN_WT/src" ] || { echo "run tree $RUN_WT (from $RUN_PKG) has no packages/ and src/" >&2; exit 1; }
 [ "$RUN_DIRTY" = False ] || { echo "run was launched from a dirty tree (git_dirty=$RUN_DIRTY): its code cannot be rebuilt" >&2; exit 1; }
 [ "$(git -C "$RUN_WT" rev-parse HEAD)" = "$RUN_SHA" ] || { echo "run worktree $RUN_WT is not at the run's commit $RUN_SHA" >&2; exit 1; }
 ST=$(git -C "$RUN_WT" status --porcelain)
