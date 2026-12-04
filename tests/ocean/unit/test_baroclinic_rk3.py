@@ -35,7 +35,7 @@ def _model(baroclinic_rk3, n=8, nlev=4):
     from legoesm.ocean.init import rest_state_ocean
     from legoesm.ocean.state import OceanConfig
     from legoesm.ocean.dynamics.ocean_model import OceanModel
-    grid = create_cubed_sphere(n)
+    grid = create_cubed_sphere(n, gnomonic="ed")
     z_coord = create_ocean_z_star(n_levels=nlev, H_max=4000.0)
     state = rest_state_ocean(grid, z_coord, H_max=4000.0)
     cfg = OceanConfig(A_h=1.0e4, K_h=1.0e3, n_barotropic_substeps=12,

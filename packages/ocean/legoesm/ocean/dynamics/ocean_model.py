@@ -35,12 +35,10 @@ from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.vertical import OceanZStarCoordinate
 from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.core.precision import cast_pytree
-from legoesm.ocean.dynamics.barotropic import barotropic_substeps
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
-from legoesm.ocean.dynamics.barotropic_cgrid import (
-    barotropic_substeps_cgrid, barotropic_substeps_fv3sw,
-    barotropic_substeps_fv3edge,
+from legoesm.ocean.dynamics.barotropic_duo import (
+    DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
 from legoesm.ocean.conservation import ocean_conservation_fixer
 from legoesm.ocean.physics.combined import make_ocean_physics
@@ -86,7 +84,7 @@ class OceanModel:
 
     Example
     -------
-    >>> grid = create_cubed_sphere(48)
+    >>> grid = create_cubed_sphere(48, gnomonic="ed")
     >>> z_coord = create_ocean_z_star(50)
     >>> model = OceanModel(grid, z_coord)
     >>> state = rest_state_ocean(grid, z_coord)
@@ -133,38 +131,10 @@ class OceanModel:
         else:
             self._cdgrid = create_cubed_sphere_cdgrid(grid)
 
-        # FV3-faithful barotropic: route the free-surface mode through the
-        # validated cube shallow-water core (vector-invariant absolute-vorticity
-        # flux + SSP-RK3 + divergence damping/hyperdiffusion).  Built once (the
-        # SW model's step is jitted on a static ``self``).  See
-        # ``barotropic_substeps_fv3sw`` and ``fv3_faithful.md``.
-        self._sw_baro_model = None
-        if self.config.barotropic_staggering in ("fv3sw", "fv3edge"):
-            # Resolve the SHARED shallow-water barotropic core by name from the
-            # foundational registry.  The atmosphere SW dycore registers its
-            # "fv3sw" (corner-staggered C-D grid) and "fv3edge" (FV3 edge-
-            # staggered, algorithmically faithful) builders on import, so the
-            # ocean reuses the validated SW dycore WITHOUT importing the
-            # atmosphere component — the SW-core sharing flows through the
-            # registry (mass-fixer disabled in the builder: the ocean's masked
-            # conservation fixer handles the wet domain).
-            from legoesm.registry import (
-                SW_BAROTROPIC_REGISTRY,
-                UnknownRegistryEntryError,
-            )
-            try:
-                _build_sw = SW_BAROTROPIC_REGISTRY.get(
-                    self.config.barotropic_staggering
-                )
-            except UnknownRegistryEntryError as exc:
-                raise UnknownRegistryEntryError(
-                    f"No {self.config.barotropic_staggering!r} shallow-water "
-                    "barotropic-core provider is registered.  Import the FV3 SW "
-                    "core provider before building a cube ocean with this "
-                    "barotropic_staggering, e.g. `import "
-                    "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid`."
-                ) from exc
-            self._sw_baro_model = _build_sw(grid, self._cdgrid, self.config)
+        # Cube barotropic on the FV3 duo core (the only cube SW core): the
+        # free-surface mode runs on the certified duo km=1 acoustic stepper.
+        # Built once (duo context + cell map); see ``barotropic_duo``.
+        self._duo_baro = DuoBarotropicCore(grid, self.config)
 
         # Build physics function if configured
         if self.config.physics is not None:
@@ -218,12 +188,25 @@ class OceanModel:
                 "salinity_min_psu must be <= salinity_max_psu, got "
                 f"{config.salinity_min_psu!r} > {config.salinity_max_psu!r}",
             )
-        if config.barotropic_staggering not in (
-            "a_grid", "c_grid", "fv3sw", "fv3edge",
-        ):
+        if config.barotropic_staggering in ("fv3sw", "fv3edge"):
             raise ValueError(
-                "barotropic_staggering must be 'a_grid', 'c_grid', 'fv3sw' or "
-                f"'fv3edge', got {config.barotropic_staggering!r}",
+                f"barotropic_staggering={config.barotropic_staggering!r} (the "
+                "legacy FV3 C-D grid shallow-water core) is retired for the "
+                "ocean; use 'fv3_duo' (the FV3 duo core) on a gnomonic_ed "
+                "cube: create_cubed_sphere(n, gnomonic='ed')",
+            )
+        if config.barotropic_staggering in ("a_grid", "c_grid"):
+            raise ValueError(
+                f"barotropic_staggering={config.barotropic_staggering!r} is a "
+                "non-duo cubed-sphere barotropic solver; on the cubed sphere "
+                "only the FV3 duo core is used: barotropic_staggering="
+                "'fv3_duo' (the default) on a gnomonic_ed cube, "
+                "create_cubed_sphere(n, gnomonic='ed')",
+            )
+        if config.barotropic_staggering != "fv3_duo":
+            raise ValueError(
+                "barotropic_staggering must be 'fv3_duo', got "
+                f"{config.barotropic_staggering!r}",
             )
 
     def _assert_runtime_invariants(self, state: OceanState) -> None:
@@ -443,33 +426,10 @@ class OceanModel:
         # the same depth-integrated flux divergence, so pre-applying would
         # double-count the eta tendency.
         # Slow u/v tendency is already included in state_mid.
-        dt_s = dt / self.config.n_barotropic_substeps
-        if self.config.barotropic_staggering == "fv3edge":
-            state_new = barotropic_substeps_fv3edge(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self._cdgrid, self.z_coord, self.config,
-                self._sw_baro_model,
-            )
-        elif self.config.barotropic_staggering == "fv3sw":
-            state_new = barotropic_substeps_fv3sw(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self._cdgrid, self.z_coord, self.config,
-                self._sw_baro_model,
-            )
-        elif self.config.barotropic_staggering == "c_grid":
-            state_new = barotropic_substeps_cgrid(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self._cdgrid, self.z_coord, self.config,
-            )
-        else:
-            state_new = barotropic_substeps(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self.z_coord, self.config,
-            )
+        state_new = barotropic_substeps_fv3duo(
+            state_mid, dt, self.config.n_barotropic_substeps,
+            self.grid, self.z_coord, self.config, self._duo_baro,
+        )
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
