@@ -168,3 +168,12 @@ def test_yaml_config_cannot_undo_the_coriolis_flags() -> None:
     assert ("reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)" in src
             and src.index("reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)")
             < src.index("grid, z_coord, _yaml_resolved,"))
+
+
+@pytest.mark.parametrize("flag", [["--coriolis-baroclinic-operator", "energy_conserving"],
+                                  ["--no-coriolis-energy-conserving"]])
+def test_coriolis_flags_refused_off_the_latlon_family(monkeypatch, flag) -> None:
+    import sys
+    monkeypatch.setattr(sys, "argv", ["run_omip_core2.py", "--grid", "mpas", *flag])
+    with pytest.raises(SystemExit, match="wired for --grid tripole and latlon_bathy only"):
+        _module().main()
