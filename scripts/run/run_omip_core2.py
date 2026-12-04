@@ -2001,6 +2001,9 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         raise ValueError("gm_treguier and no_gm_redi are mutually exclusive")
     # Dispatch hardening at the programmatic surface too (argparse `choices`
     # only guards the CLI): ""/None/typos must not silently run as "none".
+    if nemo_geometry not in ("mesh_mask", "domain_cfg"):
+        raise ValueError(f"unknown nemo_geometry {nemo_geometry!r}; expected "
+                         "'mesh_mask' or 'domain_cfg'")
     if gm_slope_scheme is not None and gm_slope_scheme not in _GM_SLOPE_SCHEMES:
         raise ValueError(
             f"unknown gm_slope_scheme {gm_slope_scheme!r}; expected one of "

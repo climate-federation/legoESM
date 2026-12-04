@@ -47,3 +47,9 @@ def test_choice_is_forwarded_to_build_tripole():
     assert src.count("nemo_geometry=args.nemo_geometry,") == 1
     assert 'nemo_geometry="mesh_mask",' in src
     assert 'if nemo_geometry == "domain_cfg":' in src
+
+
+def test_programmatic_unknown_geometry_raises():
+    """argparse choices only guard the CLI; build_tripole must raise on a typo."""
+    with pytest.raises(ValueError, match="unknown nemo_geometry"):
+        _core2().build_tripole(75, 6000.0, "unused.nc", nemo_geometry="domain_cgf")

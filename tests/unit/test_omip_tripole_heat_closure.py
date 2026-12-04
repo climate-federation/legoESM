@@ -246,6 +246,30 @@ def test_restart_start_window_equals_the_snapshot_window(tmp_path, flags):
     assert js_ref["worst_abs_salt_rel"] > 1e-6     # the ice term is live in this case
 
 
+def test_restart_start_after_an_earlier_snapshot_skips_only_its_ending_window(tmp_path):
+    """An earlier snapshot before the restart: the window ending at the restart
+    has no flux means and is skipped; the restart-started window still closes."""
+    import shutil
+    (tmp_path / "ref").mkdir()
+    ref = _run_dir(tmp_path / "ref", Q)
+    rc_ref, js_ref = _cli_json(ref)
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    for f in ("domain_cfg.nc", "run_manifest.json", "run.log", "snapshot_day0010.npz"):
+        shutil.copy(ref / f, rec / f)
+    with np.load(ref / "snapshot_day0005.npz") as a:
+        early = dict(a)
+        early.update(step=a["step"] - 100, time_days=a["time_days"] - 1.0)
+        np.savez(rec / "snapshot_day0004.npz", **early)
+        np.savez(rec / "restart_leg1.npz", T=a["T"], S=a["S"], eta=a["eta"],
+                 H_bathy=a["H_bathy"], land_mask=a["land_mask"],
+                 _step=a["step"], _time_days=a["time_days"])
+    rc, js = _cli_json(rec, "--restart-start", str(rec / "restart_leg1.npz"))
+    assert rc == rc_ref == 0
+    assert js["worst_abs_residual_wm2"] == pytest.approx(js_ref["worst_abs_residual_wm2"],
+                                                        abs=1e-12)
+
+
 def test_restart_start_refuses_a_restart_from_another_grid(tmp_path):
     (tmp_path / "r").mkdir()
     run = _run_dir(tmp_path / "r", Q)

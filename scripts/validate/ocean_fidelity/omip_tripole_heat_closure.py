@@ -145,6 +145,7 @@ def restart_as_snapshot(path, template):
             out[k] = out[k] * wet           # the snapshot writer masks ice the same way
     for k in ("T", "eta"):
         _fatal_nonfinite(f"{path}:{k}", out[k])
+    out["_window_start_only"] = True
     return out
 
 
@@ -220,6 +221,11 @@ def close_windows(snaps, z_coord_for, rho_0, c_p, flux_geo_wm2, isf_fwf_for,
     """Per-window closure records for consecutive snapshots (list of dicts)."""
     rows = []
     for a, b in zip(snaps[:-1], snaps[1:]):
+        if b.get("_window_start_only", False):
+            # the recovered restart holds no flux means for the window it ends
+            print(f"[closure] window day {float(a['time_days'])} -> "
+                  f"{float(b['time_days'])} ends at the restart: not closable, skipped")
+            continue
         if "q_net_mean" not in b:
             raise SystemExit(f"FATAL: window ending day {b['time_days']} has no "
                              "q_net_mean (run without --flux-accumulate)")
