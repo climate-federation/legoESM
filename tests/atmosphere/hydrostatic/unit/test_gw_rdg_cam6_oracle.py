@@ -48,7 +48,8 @@ def _hard_config():
     return CAM6RidgeConfig()._replace(
         softmin_sharpness=_HARD, crit_level_sharpness=_HARD, crit_level_floor=0.0,
         m2_gate_sharpness=math.inf, frx_ramp_width=0.0,
-        height_clip_sharpness=math.inf)
+        height_clip_sharpness=math.inf, umcfac_abs_width=0.0, umcfac_sign_width=0.0,
+        taumin_ramp_width=0.0)
 
 
 def _run(f, cfg, u=None, T=None, ridges=None, diag=True):

@@ -207,6 +207,9 @@ __param_spec__ = {
             "orohmin_m": "minimum ridge height for any drag (CAM gw_rdg_orohmin); a numerics floor on static ridge data",
             "orostratmin": "minimum interface N for the source saturation stress (CAM gw_rdg_orostratmin); a numerics floor that cannot bind above gw_prof's n2min",
             "orom2min": "minimum normalised vertical wavenumber squared for wave behaviour (CAM gw_rdg_orom2min); a regime threshold of the numerics, not a closure",
+            "umcfac_abs_width": "numerics: width of the smooth |ubm| in the umcfac tendency limit (RULE 5; 0 = CAM's |x|), McFarlane's value, voted A/A/A author/GLM/codex 2026-12-04",
+            "umcfac_sign_width": "numerics: width of the smooth sign(-ubm) of the limited tendency (RULE 5; 0 = CAM's sign), McFarlane's value, voted A/A/A 2026-12-04",
+            "taumin_ramp_width": "numerics: width [Pa] of the smooth taumin stress zeroing (RULE 5; 0 = CAM's hard zeroing), McFarlane's value, voted A/A/A 2026-12-04",
             "effgw_rdg_max": "upper cap on the per-ridge area-fraction efficiency (CAM effgw_rdg_beta_max); a cap, not a closure",
         },
         "params": {
@@ -551,6 +554,13 @@ class CAM6RidgeConfig(NamedTuple):
     height_clip_sharpness : float
         Sharpness [1/m] of the C1 ``max(., 0)`` of the flow-diversion and
         linear-wave heights (default 1; ``math.inf`` = CAM's ``max``).
+    umcfac_abs_width, umcfac_sign_width : float
+        Widths [m/s] of the smooth ``|0 - ubm|`` and ``sign(0 - ubm)`` of the
+        umcfac tendency limit (``x*tanh(x/w)``, ``tanh(x/w)``; 0 = CAM's
+        ``abs`` and sign).  McFarlane's values (votes A/A/A 2026-12-04).
+    taumin_ramp_width : float
+        Width [Pa] of the smooth zeroing of stresses at or below taumin
+        (1e-10 Pa; 0 = CAM's hard zeroing).  McFarlane's value.
     """
     n_rdg: int = 10
     effgw_rdg: float = 1.0
@@ -572,6 +582,9 @@ class CAM6RidgeConfig(NamedTuple):
     m2_gate_sharpness: float = 50.0
     frx_ramp_width: float = 0.1
     height_clip_sharpness: float = 1.0
+    umcfac_abs_width: float = 0.01
+    umcfac_sign_width: float = 1.0e-3
+    taumin_ramp_width: float = 1.0e-10
 
 
 class HinesConfig(NamedTuple):

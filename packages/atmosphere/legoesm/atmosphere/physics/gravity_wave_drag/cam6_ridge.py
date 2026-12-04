@@ -51,13 +51,16 @@ and blending the propagated stress with the held one; ``inf`` = CAM),
 ``inf`` = CAM), ``softmin_sharpness`` (p-norm smooth min for the two
 displacement caps, both ``min(tauoro, tausat)``, the profile's
 ``min(tau(k+1), tausat)`` and the tendency limiters; 1e12 = CAM),
-``crit_level_sharpness`` / ``crit_level_floor`` (as ``mcfarlane``).
+``crit_level_sharpness`` / ``crit_level_floor`` (as ``mcfarlane``), and
+``umcfac_abs_width`` / ``umcfac_sign_width`` / ``taumin_ramp_width`` (the
+umcfac ``|0 - ubm|`` and sign, and the taumin zeroing of the shared drag
+profile; McFarlane's values, 0 = CAM; votes A/A/A 2026-12-04).
 Hard, as voted (level-index searches; codex/GLM/author a/a/a): the source,
 zone and breaking-level searches, and the predicate ``hdspdw > hdspwv`` of
 the breaking-level search, which is evaluated on the EXACT-min displacements
 so the regime is CAM's.  Hard numerical guards kept from CAM: the 0.01 m/s
 wind floors, ``sign`` of the source projection, ``ni > orostratmin`` (cannot
-bind: ``gw_prof`` floors ``ni`` at ``sqrt(5e-5)`` > 0.002), ``taumin``.
+bind: ``gw_prof`` floors ``ni`` at ``sqrt(5e-5)`` > 0.002).
 KNOWN DIFFERENCE at the defaults vs the CAM oracle: pinned per column in
 ``tests/atmosphere/hydrostatic/unit/test_gw_rdg_cam6_oracle.py``.
 
@@ -335,7 +338,10 @@ def cam6_ridge_gwd(
             crit_level_sharpness=config.crit_level_sharpness,
             crit_level_floor=config.crit_level_floor, umcfac=config.umcfac,
             tndmax=config.tndmax_per_day / _SECONDS_PER_DAY,
-            prndl=config.prndl, prop_weight=g_m2)
+            prndl=config.prndl, prop_weight=g_m2,
+            taumin_ramp_width=config.taumin_ramp_width,
+            umcfac_abs_width=config.umcfac_abs_width,
+            umcfac_sign_width=config.umcfac_sign_width)
         tau_out = jnp.concatenate([tau[:, :1], tau_lim.T], axis=1)
         return (ubt * xv[:, None], ubt * yv[:, None], -ubm * ubt + dttdf, dq,
                 tau_out * xv[:, None], tau_out * yv[:, None])

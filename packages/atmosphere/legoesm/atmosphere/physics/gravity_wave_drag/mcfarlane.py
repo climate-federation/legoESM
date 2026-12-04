@@ -281,10 +281,10 @@ def cam6_c0_drag_prof(
     umcfac: float,
     tndmax: float,
     prndl: float,
+    taumin_ramp_width: float,
+    umcfac_abs_width: float,
+    umcfac_sign_width: float,
     prop_weight: jax.Array | None = None,
-    taumin_ramp_width: float = 0.0,
-    umcfac_abs_width: float = 0.0,
-    umcfac_sign_width: float = 0.0,
 ):
     """CAM6 ``gw_drag_prof`` for one stationary wave (``c = 0``), shared by
     ``gw_oro`` (``mcfarlane``) and the ridge scheme (``cam6_ridge``).
@@ -301,7 +301,8 @@ def cam6_c0_drag_prof(
     stress with ``tau_init`` (1 = propagate, 0 = hold; ``None`` = 1).
     ``taumin_ramp_width`` [Pa], ``umcfac_abs_width`` and ``umcfac_sign_width``
     [m/s] are the RULE 5 widths of the taumin zeroing and of the |0 - ubm| and
-    sign of the umcfac limit (#2546; 0 = CAM's hard forms).  The
+    sign of the umcfac limit (#2546; 0 = CAM's hard forms); required, so no
+    caller gets the hard forms by omission (votes B/B/A GLM/codex/author).  The
     stress is then scaled by ``effgw`` (ncol,), the tendency limited
     (``umcfac``, ``tndmax`` [m/s^2]) and the interface below redetermined,
     and dse and ``tracers`` diffused (``prndl``).
