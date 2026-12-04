@@ -481,7 +481,7 @@ def test_neuralgcm_lead_weighting_is_a_weighted_mean():
 
     cfg = LossConfig()
     kw = dict(seg_steps=1, sigma_full=sf, grid=grid, sigma=sigma,
-              loss_config=cfg, diagnose_fn=None, lead_segs=(1, 2, 4),
+              loss_config=cfg, diagnose_fn=None, lead_segs=(1, 2, 3),
               lead_weights=w)
     per = [float(combined_loss(p, base, sf, grid=grid, config=cfg))
            for p in preds]
