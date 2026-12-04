@@ -831,6 +831,29 @@ def cgrid_mass_flux_divergence(h, u_c, v_c, cdgrid,
 # Flux-corrected transport (FCT) for monotone tracer advection
 # ==============================================================================
 
+@jax.custom_jvp
+def _fct_limiter_ratio(room, ad):
+    """Zalesak limiter ratio ``room / ad`` with an overflow-free derivative.
+
+    The forward value is the plain quotient (bit-identical).  JAX's default
+    quotient rule forms ``room * ad**-2``, which overflows to inf in fp32 for
+    ``|ad| < ~1.8e-19`` even though the exact derivative is finite on the
+    binding branch (``0 < room < |ad|``); this rule uses the algebraically
+    identical ``(d room - (room/ad) d ad) / ad`` instead.  The guarantee is
+    first-order: differentiating this rule again (second-order AD) uses the
+    default quotient rule and can still overflow for such tiny fp32 ``ad``.
+    """
+    return room / ad
+
+
+@_fct_limiter_ratio.defjvp
+def _fct_limiter_ratio_jvp(primals, tangents):
+    room, ad = primals
+    d_room, d_ad = tangents
+    r = room / ad
+    return r, (d_room - r * d_ad) / ad
+
+
 def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     """FCT-limited tracer fluxes on C-D grid (2-stage monotone transport).
 
@@ -959,21 +982,37 @@ def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     # Double-where safe denominators: jnp.where evaluates both branches, and a
     # discarded room/eps with eps=1e-30 can overflow the reverse pass in fp32
     # (y**-2 -> inf, 0*inf = NaN).  Selected-branch values are unchanged.
-    # The threshold is also floored at sqrt(tiny) of the working dtype: JAX's
-    # div JVP forms ad**-2, which overflows fp32 for |ad| < ~1.1e-19 (e.g.
-    # round-off winds of a resting ocean, |ad| ~ 1e-20) and turns the
-    # discarded minimum branch into 0*inf = NaN.  fp64 keeps 1e-30 (forward
-    # bit-identical); fp32 cells with |ad| below the floor take alpha = 1,
-    # an overshoot bounded by that |ad|.  (codex A / author A)
-    eps = max(1.0e-30, float(jnp.finfo(ad.dtype).tiny) ** 0.5)
-    safe_ad_pos = jnp.where(ad > eps, ad, 1.0)
-    safe_ad_neg = jnp.where(ad < -eps, ad, -1.0)
+    #
+    # The ratio room/|ad| is evaluated ONLY where the limiter genuinely binds
+    # (0 < room < |ad|); room <= 0 gives alpha = 0 and room >= |ad| gives
+    # alpha = 1 as constants.  The forward value is bit-identical to
+    # clip(min(1, room/|ad|), 0, 1), but the derivative no longer runs through
+    # the ratio at its kinks.  Formerly, on a locally uniform tracer, room
+    # rounds to exactly 0 (q + dq_low == q in fp32 because the "dt=1"
+    # tendency is far below ulp(q)), ``ad`` is O(roundoff), and the
+    # clip/min tie at alpha = 0 sent 0.5 * d(room)/ad * ad = 0.5 * d(room)
+    # -- an O(1) cotangent through the q_max/q_min ties -- into the
+    # gradient (300-400x the finite-difference derivative after * dt, and
+    # NaN under jit via room * ad**-2 overflow).  With alpha a constant on
+    # the clamped sides the derivative is the one-sided derivative of the
+    # limited operator (dq_low where it clamps to 0, dq_hi where it is
+    # inactive), and the binding branch keeps the exact a.e. derivative
+    # (via _fct_limiter_ratio, whose rule avoids the fp32 ad**-2 overflow).
+    eps = 1.0e-30
+    up = ad > eps
+    dn = ad < -eps
+    bind_up = up & (room_up > 0.0) & (room_up < ad)
+    bind_dn = dn & (room_dn > 0.0) & (room_dn < -ad)
+    safe_ad_pos = jnp.where(bind_up, ad, 1.0)
+    safe_ad_neg = jnp.where(bind_dn, -ad, 1.0)
     alpha = jnp.where(
-        ad > eps,
-        jnp.minimum(1.0, room_up / safe_ad_pos),
+        up,
+        jnp.where(bind_up, _fct_limiter_ratio(room_up, safe_ad_pos),
+                  jnp.where(room_up > 0.0, 1.0, 0.0)),
         jnp.where(
-            ad < -eps,
-            jnp.minimum(1.0, room_dn / (-safe_ad_neg)),
+            dn,
+            jnp.where(bind_dn, _fct_limiter_ratio(room_dn, safe_ad_neg),
+                      jnp.where(room_dn > 0.0, 1.0, 0.0)),
             1.0,
         ),
     )

@@ -14,7 +14,10 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from jax.test_util import check_grads  # noqa: E402
+
 from legoesm.core.operators_cdgrid import (  # noqa: E402
+    _fct_limiter_ratio,
     cgrid_mass_flux_divergence,
     cgrid_tracer_advection_fct,
 )
@@ -89,3 +92,25 @@ def test_fp32_reverse_pass_finite_at_roundoff_winds(case):
 
     gq, gu = jax.jit(jax.grad(loss, argnums=(0, 1)))(q32, u32)
     assert bool(jnp.all(jnp.isfinite(gq))) and bool(jnp.all(jnp.isfinite(gu)))
+
+
+def test_limiter_ratio_custom_jvp_is_exact():
+    room = jnp.asarray([0.3, 2.0e-3, 7.0])
+    ad = jnp.asarray([0.9, 5.0e-3, -11.0])
+    np.testing.assert_array_equal(_fct_limiter_ratio(room, ad), room / ad)
+    check_grads(_fct_limiter_ratio, (room, ad), order=2, modes=("fwd", "rev"),
+                eps=1e-6)
+
+
+def test_limiter_ratio_derivative_finite_for_tiny_fp32_ad():
+    # Binding branch with |ad| < ~1.8e-19: the default quotient rule forms
+    # ad**-2 = inf in fp32.  The limited correction alpha*ad equals room, so
+    # its exact derivative is (d/d room, d/d ad) = (1, 0).
+    room = jnp.asarray(5.0e-21, jnp.float32)
+    ad = jnp.asarray(1.0e-20, jnp.float32)
+    grad = jax.grad(lambda r, a: _fct_limiter_ratio(r, a) * a, argnums=(0, 1))
+    for g in (grad, jax.jit(grad)):
+        g_room, g_ad = g(room, ad)
+        assert g_room.dtype == jnp.float32
+        np.testing.assert_allclose([float(g_room), float(g_ad)], [1.0, 0.0],
+                                   atol=1e-6)
