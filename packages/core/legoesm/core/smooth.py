@@ -58,9 +58,18 @@ def smoothstep_quintic(t: jax.Array) -> jax.Array:
 
     Unlike :func:`sigmoid_switch` it is EXACTLY 0 below the threshold, with
     zero first and second derivatives there.
+
+    The result is bounded to [0, 1].  The expanded polynomial rounds above 1
+    just below ``t = 1`` (measured 1 + 8 ulp in fp64), and a consumer that
+    forms the complementary share by subtraction (``X - step * X``) then gets
+    a negative share.  The bound is redundant for the exact function; in
+    floating point it acts where ``1 - step = 10 d^3 - ...`` (``d = 1 - t``)
+    is below the evaluation error, i.e. for ``d`` up to about 1e-5 in fp64
+    (wider in fp32), where the derivative ``30 t^2 d^2`` it replaces by 0 is
+    at most about 1e-9.
     """
     t = jnp.clip(t, 0.0, 1.0)
-    return 6.0 * t**5 - 15.0 * t**4 + 10.0 * t**3
+    return jnp.clip(6.0 * t**5 - 15.0 * t**4 + 10.0 * t**3, 0.0, 1.0)
 
 
 def smooth_max(a: jax.Array, b: jax.Array, sharpness: float = 100.0) -> jax.Array:

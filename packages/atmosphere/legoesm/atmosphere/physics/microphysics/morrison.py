@@ -123,6 +123,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_ice_slope,
     mg2_qi_conservation_ratio,
     div_gated_tangent,
+    mg2_snow_number_limiter,
     mg2_size_dist_liq,
     mg2_inprecip_snow,
     mg2_snow_slope,
@@ -588,6 +589,7 @@ def morrison_microphysics(
     # speeds and the final number re-adjustment.  MG2 has no graupel, no SAM
     # PSMLT/NSUBS/PGSACW and its Cooper-like nucleation does not count snow, so
     # those SAM double-moment pieces stay off in this mode.
+    snow_number_limiter_skipped = None
     mg2_snow = bool(config.warm_rain_incloud) and snow_double_moment
     if qsatfac_ramp is not None and not (
             mg2_snow and jnp.shape(qsatfac_ramp) == T.shape):
@@ -2037,14 +2039,11 @@ def morrison_microphysics(
                      * precip_frac
                      if config.do_snow_aggregation else jnp.zeros_like(q_s))
         _nsrc = dN_i_autoconv + freeze_N_to_snow / jnp.clip(rho, _RHO_FLOOR)
-        _nlim = (-nsagg_mg2 - _nsrc) * dt > jnp.clip(N_s, 0.0)
         # gradient only: no factor derivative where snow is absent (forward
         # unchanged; see div_gated_tangent)
-        nsagg_mg2 = nsagg_mg2 * jnp.where(
-            _nlim,
-            div_gated_tangent(jnp.clip(N_s, 0.0) / dt + _nsrc,
-                              jnp.where(_nlim, -nsagg_mg2, 1.0),
-                              q_s >= MG2_QSMALL) * _MG2_OMSM, 1.0)
+        nsagg_mg2, _nskip = mg2_snow_number_limiter(
+            nsagg_mg2, N_s, _nsrc, dt, _MG2_OMSM, q_s >= MG2_QSMALL)
+        snow_number_limiter_skipped = jnp.sum(_nskip, axis=-1).astype(T.dtype)
     if config.warm_rain_incloud:
         # MG2 limit on rain evaporation + snow and ice sublimation, after every
         # conservation limiter (micro_mg2_0.F90:1805-1850): none of them may
@@ -3083,6 +3082,7 @@ def morrison_microphysics(
         dN_s_dt=dN_s_dt,
         dN_g_dt=dN_g_dt,
         sed_substeps_required=sed_substeps_required,
+        snow_number_limiter_skipped=snow_number_limiter_skipped,
     )
     if getattr(config, "publish_qc_budget", False):
         # APPLIED terms: every sink below already carries ``qc_scale`` (the
