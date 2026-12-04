@@ -21,6 +21,18 @@ convection port; every VALUE switch, floor, clip and branch is smooth through
 :class:`IFSSSOConfig` (default 0.01 of the switch's natural scale).  All
 widths 0 give the oracle's hard form (used only by the oracle-match test).
 
+KNOWN MOMENTUM DEFECT (RULE 0, oracle-faithful, recorded by vote 2026-12-04
+author/codex/GLM): in the model-top region (p < GRFPLM) 49r1 spreads the
+remaining stress with weights dp/dp0**2 that do not sum to it, and the
+GTENLIM tendency clip removes stress, so the column-integrated wave tendency
+misses part of the surface stress: 0.0021 of 0.0518 Pa (4 %) on fixture
+column ``midlat_land_summer_L137_sso1`` at the smooth default (codex
+measurement, CPU fp64).  To be fixed (renormalised top deposit, clipped
+stress routed to an explicit sink) in the PR that wires SSO into a lane;
+nothing calls this module yet.  The exact-zero wind guard before
+atan(v/u) (oracle ``ZU = GVSEC``) is a point discontinuity of PSOBETA,
+kept as the oracle has it (same vote).
+
 One column per call, vmapped over columns.  Arrays are padded 1-based
 (index 0 and KLEV+1 are dummies) so every index reads as in the Fortran.
 
