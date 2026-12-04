@@ -918,20 +918,32 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
     if return_lnp and not (np.isfinite(ptop) and ptop > 0.0):
         raise ValueError(f"geopk: return_lnp needs a finite ptop > 0 "
                          f"(log(ptop) seeds the plane), got {ptop!r}")
+    _require_bool("geopk", "use_cond", use_cond)
     if use_cond:
-        raise ValueError(
-            "geopk: use_cond=True selects the -DUSE_COND peg/pkg branch "
-            "(dyn_core.F90:2721-2724, 2747-2750, 2772-2773) which is NOT "
-            "ported and NOT certified by any fixture; refusing to run a "
-            "condensate-loaded column through the dry formulas")
+        # -DUSE_COND peg/pkg branch (dyn_core.F90:2721-2724, 2747-2750,
+        # 2772-2773): gz integrates over the CONDENSATE-FREE pressure.
+        # Ported 2026-12 (work/fv3-use-cond); USE_COND oracle
+        # certification PENDING (no -DUSE_COND fixture yet).
+        if q_con is None:
+            raise ValueError("geopk: use_cond=True (-DUSE_COND) needs "
+                             "q_con (dyn_core.F90:2748 reads "
+                             "q_con(i,j,k-1))")
+        if sw_dynamics:
+            raise ValueError("geopk: use_cond with sw_dynamics is not a "
+                             "Fortran lane (:2768-2775 #ifdef SW_DYNAMICS "
+                             "precedes the USE_COND arm)")
+    else:
+        # without -DUSE_COND q_con is unreferenced (kept for interface
+        # fidelity) -- the certified contract: accepted and ignored
+        q_con = None
     if a2b_ord not in (2, 4):
         raise ValueError(f"geopk: unknown a2b_ord={a2b_ord!r} (expected 2 or 4)")
     if km < 1:
         raise ValueError(f"geopk: km must be >= 1, got {km!r}")
     _require_bool("geopk", "cg", cg)
     _require_bool("geopk", "sw_dynamics", sw_dynamics)
-    require_uniform_float_jax("geopk", {"delp": delp, "pt": pt, "hs": hs})
-    del q_con  # unreferenced without -DUSE_COND; kept for interface fidelity
+    require_uniform_float_jax("geopk", {"delp": delp, "pt": pt, "hs": hs,
+                                        "q_con": q_con})
 
     is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
     isd, ied, jsd, jed = bd.isd, bd.ied, bd.jsd, bd.jed
@@ -1041,7 +1053,30 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
     # true recurrence (gz(k) <- gz(k+1)); in (i, j) every statement is
     # elementwise.
     pk_box = pk[box_i, box_j, :]
-    dpk = jnp.moveaxis(pk_box[:, :, 1:km + 1] - pk_box[:, :, 0:km], 2, 0)
+    if use_cond:
+        # :2721-2724 peg(1) = ptop, pkg(1) = ptk; :2748-2749 the top-down
+        # condensate-free accumulator (a RUNNING sum, so lax.scan):
+        #   peg(k) = peg(k-1) + delp(k-1)*(1.-q_con(k-1))
+        #   pkg(k) = exp(akap*log(peg(k)))
+        # and :2773 gz(k) = gz(k+1) + cp_air*pt(k)*(pkg(k+1)-pkg(k)).
+        def _down_g(peg, x):
+            dp_k, qc_k = x
+            peg = peg + dp_k * (1.0 - qc_k)
+            return peg, jnp.exp(akap * jnp.log(peg))
+
+        q_con = jnp.asarray(q_con)
+        _, pkg_k = lax.scan(
+            _down_g, jnp.full((n_bi, n_bj), ptop, dtype=delp.dtype),
+            (jnp.moveaxis(delp[box_i, box_j, 0:km], 2, 0),
+             jnp.moveaxis(q_con[box_i, box_j, 0:km], 2, 0)),
+            unroll=geopk_kscan_unroll())
+        pkg = jnp.concatenate(
+            [jnp.full((1, n_bi, n_bj), ptk, dtype=delp.dtype), pkg_k],
+            axis=0)                                   # (km+1, bi, bj)
+        dpk = pkg[1:km + 1] - pkg[0:km]
+    else:
+        dpk = jnp.moveaxis(pk_box[:, :, 1:km + 1] - pk_box[:, :, 0:km],
+                           2, 0)
     pt_box = jnp.moveaxis(pt[box_i, box_j, 0:km], 2, 0)
 
     def _up(gz_kp1, x):

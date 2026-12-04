@@ -128,6 +128,9 @@ from legoesm.core.fv3_native_mapz import (
     W_MIN_MAPZ,
     ppm_profile_is_unported,
 )
+from legoesm.core.fv3_native_physics_coupling import fv3_q_con, moist_cv_fv3
+from legoesm.grids.fv3_native_gridstruct import (FV3_C_ICE, FV3_C_LIQ,
+                                                 FV3_CV_AIR, FV3_CV_VAP)
 from legoesm.core.fv3_phase3d_common import (
     remap_kscan_unroll, require_uniform_float_jax)
 
@@ -1243,6 +1246,30 @@ class LagrangianToEulerianOut(NamedTuple):
     delz: jnp.ndarray
 
 
+class LagrangianToEulerianCondOut(NamedTuple):
+    """The ``use_cond=True`` return: :class:`LagrangianToEulerianOut`'s
+    thirteen fields in the same order, plus the re-diagnosed condensate
+    and moist kappa on the COMPUTE window (n, n, km) -- moist_cv of the
+    remapped tracers (fv_mapz.F90:463-470).  ``cappa`` is None on the
+    hydrostatic arm (MOIST_CAPPA is NH-only).  A SEPARATE type so the
+    default program's return contract (13 fields) is untouched."""
+    pe: jnp.ndarray
+    peln: jnp.ndarray
+    pk: jnp.ndarray
+    pkz: jnp.ndarray
+    delp: jnp.ndarray
+    pt: jnp.ndarray
+    u: jnp.ndarray
+    v: jnp.ndarray
+    ps: jnp.ndarray
+    q: tuple
+    omga: jnp.ndarray
+    w: jnp.ndarray
+    delz: jnp.ndarray
+    q_con: jnp.ndarray
+    cappa: jnp.ndarray | None
+
+
 def _ikj_cols(a):
     """``(ni, nk, nj)`` -> ``(nj*ni, nk)`` columns, batch order (j, i)."""
     return jnp.transpose(a, (2, 0, 1)).reshape(-1, a.shape[1])
@@ -1450,8 +1477,32 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                            w=None, delz=None, ws=None, kord_wz=9,
                            w_limiter=False, rdgas=None, grav=None,
                            fill=False, do_sat_adj=False, do_inline_mp=False,
-                           do_adiabatic_init=False, defer_close=False):
+                           do_adiabatic_init=False, defer_close=False,
+                           use_cond=False, cond_nwat=3):
     """``Lagrangian_to_Eulerian`` for ONE face (fv_mapz.F90:62-1080).
+
+    ``use_cond`` (static, default False = the certified dry program) is
+    the ``-DUSE_COND`` lane (``-DMOIST_CAPPA`` with it on the NH arm), the
+    water species being ``q[0:cond_nwat]`` in ``FV3_WATER_SPECIES`` order
+    (sphum_index must be 0):
+
+    * NH, pre-remap (:221-227): ``q_con, cvm = moist_cv(q)``, ``cappa =
+      rdgas/(rdgas + cvm/(1+r_vir*qv))``, ``pt *= exp(cappa/(1-cappa)*
+      log(rrg*delp/delz*pt))`` (density temperature);
+    * NH, post-remap (:463-470, kord_tm < 0): ``q_con``/``cappa`` from
+      the REMAPPED tracers, ``pkz = exp(cappa*log(rrg*delp/delz*pt))``;
+    * NH, last_step (:978-982): ``pt = pt/((1+r_vir*qv)*(1-q_con))``
+      (``dtmp`` is identically 0 on this lane, consv refused);
+    * HYDROSTATIC, last_step: the Fortran (this tree AND GFDL main,
+      ``!use_cond not implemented``) divides by ``(1+r_vir*qv)`` only,
+      so T would leave the call as ``T*(1-q_con)`` -- a non-conservative
+      cooling of ``T*q_con`` per call.  This port COMPLETES it
+      symmetrically with the NH arm: ``pt/((1+r_vir*qv)*(1-q_con))``,
+      ``q_con`` the moist_cp ``qd`` of the remapped tracers.  A
+      documented departure, decided by codex + author vote (see
+      docs/atmosphere/fv3_duo_use_cond.md).
+
+    Oracle certification of every USE_COND arm PENDING.
 
     FUNCTIONAL twin of ``fv3_native_mapz.lagrangian_to_eulerian``: that
     one mutates its operands, this one RETURNS
@@ -1606,6 +1657,28 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
             "returned updated); pass last_step=False if this is not the "
             "final outer split.")
 
+    if use_cond is not True and use_cond is not False:
+        raise ValueError(f"use_cond={use_cond!r} is not a Python bool")
+    if use_cond:
+        if r_vir == 0.0:
+            raise ValueError("use_cond needs the moist lane (r_vir != 0): "
+                             "USE_COND without zvir has no oracle deck")
+        if cond_nwat not in (3, 5, 6) or nq < cond_nwat:
+            raise ValueError(f"use_cond: cond_nwat={cond_nwat!r} must be 3, 5 "
+                             f"or 6 and <= nq={nq}")
+        if sphum_index != 0:
+            raise ValueError("use_cond: the water species are q[0:nwat] in "
+                             "FV3_WATER_SPECIES order, so sphum_index must "
+                             f"be 0, got {sphum_index!r}")
+        if int(kord_tm) >= 0:
+            raise ValueError("use_cond: only the kord_tm < 0 arm "
+                             "(fv_mapz.F90:463-470) is ported")
+        if defer_close or abs(float(consv)) > CONSV_MIN:
+            # the energy fixer's deferred close-out (close_out_pt) has no
+            # USE_COND (1-q_con) arm; fv_dynamics_step already refuses
+            # moist x consv, this makes the remap refuse it on its own
+            raise NotImplementedError(
+                "use_cond with the consv_te energy fixer is not ported")
     pe, peln, pk, pkz = (jnp.asarray(pe), jnp.asarray(peln),
                          jnp.asarray(pk), jnp.asarray(pkz))
     delp, pt, u, v, ps = (jnp.asarray(delp), jnp.asarray(pt),
@@ -1649,6 +1722,19 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         # :211-217 -- Theta_v -> T_v with the LAGRANGIAN hydrostatic pkz.
         ptw = ptw * ((pkw[:, 1:] - pkw[:, :-1])
                      / (akap * (plnw[:, 1:] - plnw[:, :-1])))
+    elif use_cond:
+        # :221-227 MOIST_CAPPA arm: q_con/cappa from the PRE-remap
+        # tracers, then density pt -> density temperature with the
+        # per-cell exponent cappa/(1-cappa).
+        dzw = _ijk_cols(jnp.asarray(delz))
+        _qw = [_ijk_cols(q[iq][ia:ia + n, ia:ia + n, :])
+               for iq in range(cond_nwat)]
+        _cvm, _ = moist_cv_fv3(_qw, cv_air=FV3_CV_AIR, cv_vap=FV3_CV_VAP,
+                               c_liq=FV3_C_LIQ, c_ice=FV3_C_ICE)
+        _cap = rdgas / (rdgas + _cvm / (1.0 + r_vir * _qw[0]))
+        ptw = ptw * jnp.exp(_cap / (1.0 - _cap)
+                            * jnp.log(-rdgas / grav * dpw / dzw * ptw))
+        dzw = -dzw / dpw                                     # :252-258
     else:
         # :218-237 (non-moist arm, :231-232) with the PRE-conversion
         # delz/delp -- NOT the hydrostatic Dpk/(akap Dpeln) form.
@@ -1716,9 +1802,24 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
     pe0_old = pad1(plnw)                                     # :444-446
     peln_w = unpad1(pn2)                                     # :447-449
 
+    qcon_w = cap_w = None
+    if use_cond:
+        # the REMAPPED water species: moist_cv (NH, :463-470 / :978-979)
+        # or moist_cp's identical qd (hydrostatic completion)
+        _qo = q_out[0:cond_nwat]
+        if hydrostatic:
+            qcon_w = fv3_q_con(_qo)
+        else:
+            _cvm, qcon_w = moist_cv_fv3(_qo, cv_air=FV3_CV_AIR,
+                                        cv_vap=FV3_CV_VAP,
+                                        c_liq=FV3_C_LIQ, c_ice=FV3_C_ICE)
+            cap_w = rdgas / (rdgas + _cvm / (1.0 + r_vir * _qo[0]))
     if hydrostatic:                                          # :454-459
         pkz_w = ((pk2[:, 2:km + 2] - pk2[:, 1:km + 1])
                  / (akap * (peln_w[:, 1:] - peln_w[:, :-1])))
+    elif use_cond:                                           # :470
+        pkz_w = jnp.exp(cap_w * jnp.log(
+            -rdgas / grav * delp_w / dzw * ptw))
     else:                                                    # :479-481
         pkz_w = jnp.exp(akap * jnp.log(
             -rdgas / grav * delp_w / dzw * ptw))
@@ -1769,7 +1870,12 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         # the caller reduce over six faces and apply close_out_pt.
         pass
     elif last_step:
-        if r_vir != 0.0:                                     # :975
+        if use_cond:
+            # NH :978-982 (dtmp == 0); hydrostatic: the symmetric
+            # completion (see the docstring) -- both divide by
+            # (1+r_vir*qv)*(1-q_con), q_con of the remapped tracers.
+            ptw = ptw / ((1.0 + r_vir * q_out[0]) * (1.0 - qcon_w))
+        elif r_vir != 0.0:                                   # :975
             ptw = ptw / (1.0 + r_vir * q_out[int(sphum_index)])
     else:                                                    # :996-1001
         ptw = ptw / pkz_w
@@ -1800,9 +1906,14 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
     pe_o = pe.at[ipe:ipe + n, 1:km, 1:1 + n].set(
         jnp.transpose(pe2r[:, :, 2:km + 1], (1, 2, 0)))
 
-    return LagrangianToEulerianOut(
-        pe=pe_o, peln=peln_o, pk=pk_o, pkz=pkz_o, delp=delp_o, pt=pt_o,
-        u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o, delz=delz_o)
+    out = dict(pe=pe_o, peln=peln_o, pk=pk_o, pkz=pkz_o, delp=delp_o,
+               pt=pt_o, u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o,
+               delz=delz_o)
+    if use_cond:
+        return LagrangianToEulerianCondOut(
+            **out, q_con=_cols_ijk(qcon_w, n, n, km),
+            cappa=(None if cap_w is None else _cols_ijk(cap_w, n, n, km)))
+    return LagrangianToEulerianOut(**out)
 
 
 # ---------------------------------------------------------------------------
@@ -1880,7 +1991,8 @@ _L2E_STATIC = (
     "ptop", "akap", "cp", "r_vir", "km", "n", "ng", "kord_mt", "kord_tm",
     "kord_tr", "sphum_index", "last_step", "hydrostatic", "adiabatic",
     "consv", "kord_wz", "w_limiter", "rdgas", "grav", "fill",
-    "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
+    "do_sat_adj", "do_inline_mp", "do_adiabatic_init", "use_cond",
+    "cond_nwat")
 
 
 def make_lagrangian_to_eulerian_jit(fn=lagrangian_to_eulerian):

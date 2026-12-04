@@ -70,6 +70,7 @@ directory's name.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -77,7 +78,10 @@ import sys
 
 import numpy as np
 
-ORACLE_ROOT = "/burg-archive/glab/users/pg2328/fv3_oracle_pinned"
+# FV3_ORACLE_ROOT points the defaults at a copy of the pinned decks
+# (e.g. on another cluster); unset = the Ginsburg archive.
+ORACLE_ROOT = os.environ.get(
+    "FV3_ORACLE_ROOT", "/burg-archive/glab/users/pg2328/fv3_oracle_pinned")
 N, NG, KM = 48, 3, 5
 DT_ATMOS = 1920.0
 K_SPLIT, N_SPLIT = 1, 8
@@ -237,13 +241,14 @@ def load_oracle(run_dir: str, nh: bool = False) -> list:
     return tiles
 
 
-def load_tracer_oracle(run_dir: str) -> list:
-    """Six per-tile dicts of fv_tracer.res fields, (km, j, i) as stored."""
+def load_tracer_oracle(run_dir: str, sub: str = "RESTART") -> list:
+    """Six per-tile dicts of fv_tracer.res fields, (km, j, i) as stored
+    (``sub="INPUT"``: the tracer IC a warm-started deck was given)."""
     import netCDF4 as nc
     names = ADVECTED_TRACERS + INERT_TRACERS
     tiles = []
     for t in range(1, 7):
-        p = os.path.join(run_dir, "RESTART", f"fv_tracer.res.tile{t}.nc")
+        p = os.path.join(run_dir, sub, f"fv_tracer.res.tile{t}.nc")
         if not os.path.exists(p):
             raise SystemExit(f"missing oracle tracer restart {p}")
         d = nc.Dataset(p)
@@ -329,6 +334,102 @@ _PHYSICS_SWITCHES = (
     "do_held_suarez", "do_surf_drag", "do_ls_cond", "do_k_warm_rain",
     "do_gfdl_sim_phys", "do_reed_sim_phys", "do_terminator",
 )
+
+
+def _provenance(run_dir: str) -> str:
+    path = os.path.join(run_dir, "PROVENANCE")
+    if not os.path.exists(path):
+        raise SystemExit(f"missing {path}: cannot verify how the deck was built")
+    with open(path) as fh:
+        return fh.read()
+
+
+def check_use_cond_deck(run_dir: str) -> None:
+    """A --use-cond deck must come from a -DUSE_COND -DMOIST_CAPPA binary
+    (build_use_cond_oracle.sbatch writes the defines into PROVENANCE) and
+    run nwat=4: moist_cv case(4), q_con = liq_wat + rainwat, which is the
+    port's cond_nwat=3 (FV3_WATER_SPECIES prefix q_v, q_c, q_r)."""
+    defs = [ln for ln in _provenance(run_dir).splitlines()
+            if ln.split()[:1] == ["defines"]]
+    if not defs or not all(d in defs[-1].split()
+                           for d in ("-DUSE_COND", "-DMOIST_CAPPA")):
+        raise SystemExit(
+            f"{run_dir}: PROVENANCE does not record a -DUSE_COND "
+            f"-DMOIST_CAPPA build ({defs[-1] if defs else 'no defines line'})")
+    nwat = _nml_int(_nml_text(run_dir), "nwat")
+    if nwat != 4:
+        raise SystemExit(
+            f"{run_dir}: nwat={nwat}; the --use-cond arm scores nwat=4 "
+            f"(cond_nwat=3) only")
+
+
+def check_use_cond_twin_tracers(twin_run: str, twin: list, ic: list) -> None:
+    """The response twin must differ from the scored deck in liq_wat
+    ALONE: its INPUT tracers are zero liq_wat and rainwat, and sphum
+    identical to the IC deck's."""
+    for t in range(6):
+        bad = [nm for nm in ("liq_wat", "rainwat") if np.any(twin[t][nm] != 0.0)]
+        if not np.array_equal(twin[t]["sphum"], ic[t]["sphum"]):
+            bad.append("sphum differs from the IC deck")
+        if bad:
+            raise SystemExit(f"--use-cond twin {twin_run} tile {t + 1}: {bad}; "
+                             f"the condensate response would be confounded")
+
+
+def check_use_cond_twin_matches(step_run: str, twin_run: str) -> None:
+    """The response twin must be the SAME build, source deck and restart
+    as the scored step deck (build_use_cond_oracle.sbatch PROVENANCE)."""
+    def rec(run):
+        out = {}
+        for ln in _provenance(run).splitlines():
+            parts = ln.split(None, 1)
+            if len(parts) == 2 and parts[0] in ("exe_sha256", "source_deck",
+                                                "restart_from", "defines"):
+                out[parts[0]] = parts[1].strip()
+        return out
+    a, b = rec(step_run), rec(twin_run)
+    for key in ("exe_sha256", "source_deck", "restart_from", "defines"):
+        if key not in a or a.get(key) != b.get(key):
+            raise SystemExit(
+                f"--use-cond twin {twin_run}: PROVENANCE {key} "
+                f"{b.get(key)!r} != step deck's {a.get(key)!r}; not a "
+                f"matched control")
+    # The builder gives both decks the same input.nml (they differ in the
+    # tracer IC alone), so ANY namelist difference -- timestep, run length,
+    # damping, remap order -- would leak into the response.
+    s_nml = _nml_text(step_run).splitlines()
+    t_nml = _nml_text(twin_run).splitlines()
+    if s_nml != t_nml:
+        diff = [ln for ln in difflib.unified_diff(s_nml, t_nml, lineterm="",
+                                                 n=0)
+                if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
+        raise SystemExit(f"--use-cond twin {twin_run}: input.nml differs "
+                         f"from the step deck: {diff[:6]}")
+
+
+def use_cond_ic_zvir(ic_run: str, zvir_moist: float) -> float:
+    """zvir the port IC is built with: the IC deck is WARM-started from a
+    zero-step restart, so its pt is that restart's, divided by
+    (1 + zvir*q) only if the restart's own deck was moist
+    (test_cases.F90:6760).  Read from PROVENANCE ``restart_from``; the
+    restart deck is looked up beside the IC deck by name, so a copied
+    oracle tree resolves the same way."""
+    src = [ln.split(None, 1)[1] for ln in _provenance(ic_run).splitlines()
+           if ln.split()[:1] == ["restart_from"] and len(ln.split()) > 1]
+    if not src:
+        raise SystemExit(f"{ic_run}: PROVENANCE has no restart_from line")
+    name = os.path.basename(src[-1].strip().rstrip("/"))
+    if name == "RESTART":
+        name = os.path.basename(os.path.dirname(src[-1].strip().rstrip("/")))
+    deck = os.path.join(os.path.dirname(os.path.abspath(ic_run)), name)
+    if not os.path.isdir(deck):
+        raise SystemExit(
+            f"{ic_run}: its restart source {name} is not beside it ({deck}); "
+            f"copy that zero-step deck into the oracle tree too")
+    adiab = _nml_logical(_nml_text(deck), "adiabatic")
+    if adiab is None:
+        raise SystemExit(f"{deck}: adiabatic not set; cannot tell its IC")
+    return 0.0 if adiab else zvir_moist
 
 
 def _nml_text(run_dir: str) -> str:
@@ -1210,6 +1311,16 @@ def _make_jax_step(ctx, jit=False, batched=False):
         jq = [_jnp.asarray(_np.stack([_np.asarray(q_in[t][iq])
                                       for t in range(6)]))
               for iq in range(_nq)]
+        # --use-cond: the deck's rainwat is inert and checked ZERO, so the
+        # water species the lane needs past the advected set are zeros
+        # (advected or not, a zero stays zero); only the first _nq are
+        # written back.
+        if kw.get("use_cond") and kw["cond_nwat"] < _nq:
+            raise ValueError(f"cond_nwat={kw['cond_nwat']} < {_nq} deck "
+                             f"tracers: the water species are a prefix")
+        if kw.get("use_cond"):
+            jq += [_jnp.zeros_like(jq[0])
+                   for _ in range(kw["cond_nwat"] - _nq)]
         # Fortran's tracer dp2 arithmetic: the lane's default seam-blended
         # dp2 is a recorded KNOWN DIFFERENCE (fv3_tracer2d), not a port
         # defect this score should report.
@@ -1390,6 +1501,16 @@ def main(argv=None):
                          "that ran Held-Suarez or Kessler would score the "
                          "port against dynamics PLUS forcing and the "
                          "residual would be unattributable.")
+    ap.add_argument("--use-cond", action="store_true",
+                    help="CONDENSATE-LOADING gate (-DUSE_COND -DMOIST_CAPPA, "
+                         "docs/atmosphere/fv3_duo_use_cond.md): score the JAX "
+                         "lane with use_cond=True, cond_nwat=3 and the "
+                         "Fortran hard SIM1 floor (p_floor_width=0) against "
+                         "run_{hydro,nh}_{zerostep,1step}_usecond_gfs, and "
+                         "measure the condensate RESPONSE against the "
+                         "liq_wat-free twin run_{arm}_1step_usecond_noliq_gfs "
+                         "(build_use_cond_oracle.sbatch). Needs --backend jax "
+                         "--moist --tracers --tracer2 modulated.")
     ap.add_argument("--backend", choices=("numpy", "jax"), default="numpy",
                     help="which lane takes the step. 'numpy' is the "
                          "SPECIFICATION and the established score; 'jax' "
@@ -1446,6 +1567,25 @@ def main(argv=None):
                          "physics step has no jit path, so the residual "
                          "would mix jit-vs-eager dynamics drift with the "
                          "physics-port error and attribute to neither.")
+    if args.use_cond:
+        _missing = [f for f, ok in (("--backend jax", args.backend == "jax"),
+                                    ("--moist", args.moist),
+                                    ("--tracers", args.tracers),
+                                    ("--tracer2 modulated",
+                                     args.tracer2 == "modulated"))
+                    if not ok]
+        if _missing:
+            raise SystemExit(
+                f"--use-cond needs {' '.join(_missing)}: the NumPy "
+                f"specification has no USE_COND path, condensate loading is "
+                f"moist-only, and q_con = liq_wat + rainwat is a zero "
+                f"without the warm liq_wat IC")
+        if (args.consv or args.physics != "none" or args.n_steps != 1
+                or args.trace_substeps):
+            raise SystemExit("--use-cond is the one-step dynamics-only arm: "
+                             "not with --consv, --physics, --n-steps or "
+                             "--trace-substeps (the NumPy substep trace has "
+                             "no USE_COND path)")
     if args.max_rel is None:
         print("=== REPORT ONLY -- no --max-rel given; exit status 0 does NOT "
               "certify the residual. Pass --max-rel to gate. ===")
@@ -1469,6 +1609,16 @@ def main(argv=None):
         if args.step_run == f"{ORACLE_ROOT}/run_hydro_1step_gfs":
             args.step_run = f"{ORACLE_ROOT}/run_nh_1step_gfs"
     args.dry_twin_run = None
+    if args.use_cond:
+        _arm = "nh" if args.nh else "hydro"
+        _dflt = (f"{ORACLE_ROOT}/run_nh_zerostep_gfs",
+                 f"{ORACLE_ROOT}/run_nh_1step_gfs") if args.nh else (
+                 f"{ORACLE_ROOT}/run_hydro_zerostep",
+                 f"{ORACLE_ROOT}/run_hydro_1step_gfs")
+        if args.ic_run == _dflt[0]:
+            args.ic_run = f"{ORACLE_ROOT}/run_{_arm}_zerostep_usecond_gfs"
+        if args.step_run == _dflt[1]:
+            args.step_run = f"{ORACLE_ROOT}/run_{_arm}_1step_usecond_gfs"
     if args.physics == "held_suarez":
         if args.nh or args.moist or args.consv:
             raise SystemExit(
@@ -1529,7 +1679,9 @@ def main(argv=None):
                    else f"{ORACLE_ROOT}/run_hydro_zerostep")
         _dry_step = (f"{ORACLE_ROOT}/run_nh_1step_gfs" if args.nh
                      else f"{ORACLE_ROOT}/run_hydro_1step_gfs")
-        args.dry_twin_run = _dry_step
+        args.dry_twin_run = (
+            f"{ORACLE_ROOT}/run_{_arm}_1step_usecond_noliq_gfs"
+            if args.use_cond else _dry_step)
         if args.ic_run == _dry_ic:
             args.ic_run = f"{ORACLE_ROOT}/run_{_arm}_zerostep_moist_gfs"
         if args.step_run == _dry_step:
@@ -1561,6 +1713,15 @@ def main(argv=None):
     # namelist decides what the oracle ran (last assignment wins, as
     # Fortran reads it), and an arm that disagrees scores nothing.
     _step_nml = _nml_text(args.step_run)
+    if args.use_cond:
+        # cond_nwat=3 reads q[0:3] as (q_v, q_c, q_r): the deck must carry
+        # exactly sphum, liq_wat advected and rainwat inert, in that order.
+        if (ADVECTED_TRACERS, INERT_TRACERS) != (("sphum", "liq_wat"),
+                                                 ("rainwat",)):
+            raise SystemExit(
+                f"--use-cond needs tracers sphum, liq_wat (+ inert rainwat); "
+                f"deck has {ADVECTED_TRACERS} + {INERT_TRACERS}")
+        check_use_cond_twin_matches(args.step_run, args.dry_twin_run)
     for _key, _val in (("k_split", args.k_split), ("n_split", args.n_split)):
         _deck = _nml_int(_step_nml, _key)
         if _deck != _val:
@@ -1569,6 +1730,13 @@ def main(argv=None):
                 f"to run {_key}={_val}; refusing to score a different "
                 f"integration than the oracle ran (pass --{_key.replace('_', '-')} "
                 f"{_deck})")
+    if args.use_cond:
+        for _r in (args.ic_run, args.step_run, args.dry_twin_run):
+            if not os.path.isdir(_r):
+                raise SystemExit(f"missing USE_COND oracle run {_r}; build it "
+                                 f"with build_use_cond_oracle.sbatch")
+            check_use_cond_deck(_r)
+            check_deck_matches_the_arm(_r, nh=args.nh, moist=True)
     for _r, _is_step in ((args.ic_run, False), (args.step_run, True)):
         check_deck_matches_the_arm(
             _r, nh=args.nh,
@@ -1635,6 +1803,21 @@ def main(argv=None):
                     f"set is misread; refusing to score.")
         print("  rainwat: bit-identical across the step on all 6 tiles "
               "(dnats=1 inertness CONFIRMED; not carried by the port)")
+        if args.use_cond:
+            # The response twin must differ from the scored deck in
+            # liq_wat ALONE: its INPUT tracers are the IC deck's with
+            # liq_wat (and the inert rainwat) zero, sphum identical.
+            check_use_cond_twin_tracers(
+                args.dry_twin_run,
+                load_tracer_oracle(args.dry_twin_run, sub="INPUT"), orc_tr_ic)
+        if args.use_cond and any(
+                np.any(orc_tr_ic[t][INERT_TRACERS[0]] != 0.0)
+                for t in range(6)):
+            # The port pads rainwat with ZEROS for cond_nwat=3; an inert
+            # but nonzero Fortran rainwat would be loading the port omits.
+            raise SystemExit("--use-cond: the oracle's inert rainwat is not "
+                             "zero, so q_con = liq_wat + rainwat differs "
+                             "from the port's zero-padded rainwat")
 
     fields = ("u", "v", "pt", "delp") + (("w", "delz") if args.nh else ())
 
@@ -1669,14 +1852,19 @@ def main(argv=None):
                 "runs?")
 
     # ---------------- instrument control: the IC ----------------
-    state, sphum6 = build_port_ic(
-        ctx, ak, bk, nh=args.nh,
-        zvir=(FV3_RVGAS / FV3_RDGAS - 1.0)
-        if (args.moist or args.physics == "held_suarez") else 0.0)
+    _ic_zvir = ((FV3_RVGAS / FV3_RDGAS - 1.0)
+                if (args.moist or args.physics == "held_suarez") else 0.0)
+    if args.use_cond:
+        _ic_zvir = use_cond_ic_zvir(args.ic_run, FV3_RVGAS / FV3_RDGAS - 1.0)
+        print(f"USE_COND IC: built with zvir={_ic_zvir!r} (the IC deck's "
+              f"restart source is {'dry' if _ic_zvir == 0.0 else 'moist'})")
+    state, sphum6 = build_port_ic(ctx, ak, bk, nh=args.nh, zvir=_ic_zvir)
     p_ic = port_window(state, ctx)
     q = p_tr_ic = None
     if args.tracers:
         q = build_port_tracer_ic(sphum6, ctx=ctx, second=args.tracer2)
+        # the step mutates q in place; the --use-cond twin needs the IC
+        q_ic_copy = [[a.copy() for a in face] for face in q]
         p_tr_ic = tracer_window(q, ctx)
         for nm in ("cl", "cl2"):
             if nm in ADVECTED_TRACERS:
@@ -1989,6 +2177,11 @@ def main(argv=None):
     # Each outer call owns one bdt exactly as the Fortran main loop calls
     # fv_dynamics once per dt_atmos: state and press carry between calls
     # (pt round-trips K -> theta_v -> K inside each call).
+    # cond_nwat=3 == Fortran nwat=4 case(4); p_floor_width=0 is the
+    # Fortran hard SIM1 floor (the port's smoothed default is a recorded
+    # KNOWN DIFFERENCE, never what the oracle ran).
+    _USE_COND_KW = {"use_cond": True, "cond_nwat": 3, "p_floor_width": 0.0}
+    moist_response = None
     step_fn = fv_dynamics_step
     if args.backend == "jax":
         step_fn = _make_jax_step(ctx, jit=args.jit, batched=args.batched)
@@ -2010,7 +2203,8 @@ def main(argv=None):
                           "sphum_index": ADVECTED_TRACERS.index("sphum")}
                          if (args.moist or args.physics == "held_suarez")
                          else {}),
-                      **({"consv_te": args.consv} if args.consv else {}))
+                      **({"consv_te": args.consv} if args.consv else {}),
+                      **(_USE_COND_KW if args.use_cond else {}))
         if out["pt_units"] != "K":
             raise SystemExit(f"driver left pt in {out['pt_units']}, not K")
     if args.physics == "held_suarez":
@@ -2054,7 +2248,11 @@ def main(argv=None):
             p_var_nonhydrostatic as _p_var_nh,
         )
         orc_dry_1 = load_oracle(args.dry_twin_run, nh=args.nh)
-        st_d = build_port_ic(ctx, ak, bk, nh=args.nh, zvir=0.0)[0]
+        # --use-cond: the twin is the SAME moist use_cond run with
+        # liq_wat = 0 (q_con = 0), so the response is condensate loading
+        # alone; otherwise it is the dry deck.
+        st_d = build_port_ic(ctx, ak, bk, nh=args.nh,
+                             zvir=_ic_zvir if args.use_cond else 0.0)[0]
         if args.nh:
             press_d = [_p_var_nh(f["delp"], f["delz"], f["pt"],
                                  ptop=ptop, akap=FV3_KAPPA,
@@ -2063,12 +2261,22 @@ def main(argv=None):
             press_d = [p_var_hydrostatic(f["delp"], ptop=ptop,
                                          akap=FV3_KAPPA, n=n, ng=ng,
                                          km=KM) for f in st_d]
-        q_d = [[np.zeros_like(a) for a in face] for face in q]
+        if args.use_cond:
+            _iliq = ADVECTED_TRACERS.index("liq_wat")
+            q_d = [[np.zeros_like(a) if iq == _iliq else a.copy()
+                    for iq, a in enumerate(face)] for face in q_ic_copy]
+            _twin_kw = {"zvir": FV3_RVGAS / FV3_RDGAS - 1.0,
+                        "sphum_index": ADVECTED_TRACERS.index("sphum"),
+                        **_USE_COND_KW}
+        else:
+            q_d = [[np.zeros_like(a) for a in face] for face in q]
+            _twin_kw = {}
         step_fn(ctx, st_d, press_d, bdt=args.dt, km=KM,
                 k_split=args.k_split, n_split=args.n_split, ptop=ptop,
                 ak=ak, bk=bk, akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
                 kord_mt=KORD_MT, kord_tm=KORD_TM, kord_tr=KORD_TR,
-                q=q_d, hydrostatic=not args.nh, w_limiter=args.nh)
+                q=q_d, hydrostatic=not args.nh, w_limiter=args.nh,
+                **_twin_kw)
         p_dry_1 = port_window(st_d, ctx)
 
         # FIELD-LEVEL, not max-vs-max. Two different fields share a
@@ -2142,6 +2350,10 @@ def main(argv=None):
                 f"{worst_f} (limit {MOIST_RESPONSE_MAX_REL:.0e}). The "
                 f"port moves under zvir, but not the way the oracle "
                 f"does.")
+        moist_response = {"twin_run": args.dry_twin_run,
+                          "worst_rel": worst_rel, "worst_at": worst_f,
+                          "n_scored": n_scored,
+                          "limit": MOIST_RESPONSE_MAX_REL}
         print(f"MOIST-SIGNAL GATE PASSED: worst port-vs-oracle response "
               f"rel {worst_rel:.3e} at {worst_f} over {n_scored} scored "
               f"field/face pairs (limit {MOIST_RESPONSE_MAX_REL:.0e}; "
@@ -2383,6 +2595,10 @@ def main(argv=None):
                        "compiled": args.jit,
                        "n_steps": args.n_steps,
                        "step_run": args.step_run,
+                       "ic_run": args.ic_run,
+                       "use_cond": (_USE_COND_KW if args.use_cond
+                                    else None),
+                       "moist_response": moist_response,
                        "face_map": [{"port_face": pf + 1,
                                      "oracle_tile": perm[pf] + 1,
                                      "transposed": bool(meta[pf][perm[pf]][0]),

@@ -1934,9 +1934,20 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
               hydrostatic: bool = True, inline_q: bool = False,
               lim_fac: float = 1.0, duogrid: bool = True,
               nq: int = 1,
-              workspace_sentinel: float = 1.0e30):
+              workspace_sentinel: float = 1.0e30,
+              q_con=None):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw1_duo``
     (sw_core.F90:500-998, DUO branch).
+
+    ``q_con`` (default None = the certified dry program) selects the
+    ``-DUSE_COND`` transport (sw_core.F90:941-955): ``fv_tp_2d(q_con,
+    ..., hord_dp, mfx=fx, mfy=fy, mass=delp, nord=nord_t,
+    damp_c=damp_t)`` AFTER the NH ``w`` and BEFORE ``pt``, its fluxes in
+    allflux slot 3 (index 2) -- which barrier 1 does NOT average
+    (dyn_core.F90:856).  dyn_core passes ``nord_t = nord_v(k)`` /
+    ``damp_t = damp_vt(k)`` (:767-769); the caller must too.  Returns
+    the (corner-handled) ``q_con`` under ``"q_con"``.  Oracle
+    certification of the USE_COND arm PENDING.
 
     ``d_sw1`` computes FLUXES ONLY -- the delp/pt UPDATES happen in
     ``d_sw2`` AFTER dyn_core's inter-panel flux averaging
@@ -2367,6 +2378,19 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
         allflux_x = allflux_x.at[:, :, 1].set(gx)
         allflux_y = allflux_y.at[:, :, 1].set(gy)
 
+    # ---- USE_COND q_con fluxes (sw_core.F90:941-955) -> slot 3 -----
+    if q_con is not None:
+        q_con = jnp.asarray(q_con)
+        _check_shape("d_sw1_duo", "q_con", q_con, (nid, njd))
+        require_uniform_float_jax("d_sw1_duo", {"delp": delp,
+                                                "q_con": q_con})
+        q_con, gx, gy = fv_tp_2d(q_con, crx_adv, cry_adv, *tp_args,
+                                 hord_dp, xfx_adv, yfx_adv, *tp_geom,
+                                 mfx=fx, mfy=fy, mass=delp, nord=nord_t,
+                                 damp_c=damp_t, duogrid=duogrid)
+        allflux_x = allflux_x.at[:, :, 2].set(gx)
+        allflux_y = allflux_y.at[:, :, 2].set(gy)
+
     # ---- pt fluxes (sw_core.F90:959-961: nord=nord_v, damp_c=damp_v)
     pt, gx, gy = fv_tp_2d(pt, crx_adv, cry_adv, *tp_args, hord_tm,
                           xfx_adv, yfx_adv, *tp_geom, mfx=fx, mfy=fy,
@@ -2375,12 +2399,15 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
     allflux_x = allflux_x.at[:, :, 3].set(gx)
     allflux_y = allflux_y.at[:, :, 3].set(gy)
 
-    return {"crx_adv": crx_adv, "cry_adv": cry_adv,
-            "xfx_adv": xfx_adv, "yfx_adv": yfx_adv,
-            "ra_x": ra_x, "ra_y": ra_y, "ut": ut, "vt": vt,
-            "allflux_x": allflux_x, "allflux_y": allflux_y,
-            "delp": delp, "pt": pt, "w": w,
-            "cx": cx, "cy": cy, "xflux": xflux, "yflux": yflux}
+    out = {"crx_adv": crx_adv, "cry_adv": cry_adv,
+           "xfx_adv": xfx_adv, "yfx_adv": yfx_adv,
+           "ra_x": ra_x, "ra_y": ra_y, "ut": ut, "vt": vt,
+           "allflux_x": allflux_x, "allflux_y": allflux_y,
+           "delp": delp, "pt": pt, "w": w,
+           "cx": cx, "cy": cy, "xflux": xflux, "yflux": yflux}
+    if q_con is not None:
+        out["q_con"] = q_con
+    return out
 
 
 # =====================================================================
@@ -2392,7 +2419,8 @@ def d_sw2_duo(delp, pt, allflux_x, allflux_y, gs: dict,
               npy: int | None = None, dt=0.0, kgb=0.0, nord_w: int = 2,
               damp_w: float = 0.0, hydrostatic: bool = True,
               inline_q: bool = False,
-              workspace_sentinel: float = 1.0e30):
+              workspace_sentinel: float = 1.0e30,
+              q_con=None):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw2_duo``
     (sw_core.F90:1000-1199) -- the delp/pt UPDATE that runs AFTER
     dyn_core's inter-panel flux averaging (barrier 1,
@@ -2417,6 +2445,15 @@ def d_sw2_duo(delp, pt, allflux_x, allflux_y, gs: dict,
     fluxes, so evaluating them in that order on whole slabs is exact.
     The NH ``w`` block runs BEFORE the ``delp`` update so its mass
     weighting uses the OLD ``delp``, exactly as upstream.
+
+    ``q_con`` (default None = the certified dry program) is the
+    ``-DUSE_COND`` arm: sw_core.F90:1111-1129 forms the mass-weighted
+    ``q_con = delp_old*q_con + div(slot-3 flux)*rarea`` after ``w`` and
+    before the delp update, and d_sw5 (:1628-1633) later divides by the
+    NEW ``delp``.  Nothing touches ``q_con`` or ``delp`` in between
+    (d_sw3/d_sw4 take neither), so the division is done here, on the
+    same two operands -- the identical floating-point operation.
+    Returned as ``"q_con"``.  Oracle certification PENDING.
     """
     _require_bool("d_sw2_duo", "hydrostatic", hydrostatic)
     _require_bool("d_sw2_duo", "inline_q", inline_q)
@@ -2500,6 +2537,19 @@ def d_sw2_duo(delp, pt, allflux_x, allflux_y, gs: dict,
                     - cw(gy2, is_, ie, js + 1, je + 1)) * ra)
         w_out = wf
 
+    qcm = None
+    if q_con is not None:                 # sw_core.F90:1111-1129
+        q_con = jnp.asarray(q_con)
+        _check_shape("d_sw2_duo", "q_con", q_con, (nid, njd))
+        require_uniform_float_jax("d_sw2_duo", {"delp": delp,
+                                                "q_con": q_con})
+        gx3 = allflux_x[:, :, 2]
+        gy3 = allflux_y[:, :, 2]
+        qcm = rd(delp, is_, ie, js, je) * rd(q_con, is_, ie, js, je) \
+            + (cw(gx3, is_, ie, js, je) - cw(gx3, is_ + 1, ie + 1, js, je)
+               + cw(gy3, is_, ie, js, je)
+               - cw(gy3, is_, ie, js + 1, je + 1)) * ra
+
     # else-arm update (sw_core.F90:1181-1196; inline_q=F)
     dp0 = rd(delp, is_, ie, js, je)
     ptm = rd(pt, is_, ie, js, je) * dp0 \
@@ -2513,8 +2563,12 @@ def d_sw2_duo(delp, pt, allflux_x, allflux_y, gs: dict,
     pt = _fs(pt, isd, jsd, is_, ie, js, je, ptm / dpn)
 
     ptc = jnp.full_like(delp, workspace_sentinel)
-    return {"delp": delp, "pt": pt, "w": w_out,
-            "heat_source": heat_source, "ptc": ptc, "dw": dw}
+    out = {"delp": delp, "pt": pt, "w": w_out,
+           "heat_source": heat_source, "ptc": ptc, "dw": dw}
+    if q_con is not None:
+        # d_sw5 :1631  q_con = q_con/delp  (delp = the d_sw2-updated dpn)
+        out["q_con"] = _fs(q_con, isd, jsd, is_, ie, js, je, qcm / dpn)
+    return out
 
 
 # =====================================================================

@@ -56,6 +56,7 @@ from legoesm.core.fv3_native_dcmip16_ic import (
     dcmip16_terminator_six_face,
 )
 from legoesm.core.fv3_native_eta import set_eta_analytic
+from legoesm.core.fv3_nh_core import check_p_floor_width
 from legoesm.core.fv3_native_state_3d import field_shape
 from legoesm.core.fv3_tracer2d import check_nsplt_schedule
 from legoesm.grids.fv3_native_gridstruct import (FV3_CP_AIR, FV3_KAPPA,
@@ -75,6 +76,18 @@ FV3_DUO_STATE_KEYS = ("state", "press", "q", "omga", "nh")
 #: default 0, one_grad_p), NOT the production 0.4 (``resolve_pgrad_beta``).
 ORACLE_DAMPING = {"nord": 2, "d4_bg": 0.12, "vtdm4": 0.12,
                   "sponge_del2_top_layers": 0, "beta": 0.0}
+
+
+__param_spec__ = {
+    "FV3DuoConfig": {
+        "scheme_key": "fv3_duo_pe",
+        "params": {},
+        "excluded": {
+            "sim1_p_floor_width": "tunable_tier 0: numerics smoothing width "
+                                  "(RULE 5 moist SIM1 pressure floor)",
+        },
+    },
+}
 
 
 class FV3DuoConfig(NamedTuple):
@@ -211,6 +224,35 @@ class FV3DuoConfig(NamedTuple):
     #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
     #: (dyn_core's n_con = npz arm); both checked at construction.
     d_con: float = 0.0
+    #: FV3 ``-DUSE_COND`` condensate loading (appended last; opt-in,
+    #: default False = the certified vapour-only program, byte-identical).
+    #: ``True`` (needs ``moist=True``) carries the total condensate
+    #: ``q_con`` of the water tracers through the step where the
+    #: Fortran does: ``pt = T(1+zvir q_v)(1-q_con)/pkz`` (density
+    #: potential temperature), the condensate-free pressure in geopk /
+    #: the NH Riemann solvers, the d_sw ``q_con`` transport and the remap
+    #: re-diagnosis -- with TWO departures from the Fortran: the
+    #: hydrostatic last-step close-out also divides by ``(1-q_con)``
+    #: (vote V1), and the ``q_con`` seam flux is face-averaged so the
+    #: in-step condensate mass closes (vote V5); on the NH arm it implies ``-DMOIST_CAPPA`` (per-cell
+    #: ``cappa``), which this tree requires for NH ``q_con`` to be formed
+    #: at all.  Water species = tracer slots ``0..cond_nwat-1`` in
+    #: ``FV3_WATER_SPECIES`` order (3 = Kessler ``[q_v, q_c, q_r]``, FV3
+    #: nwat case(4); 5 = + ``q_i, q_s``, case(5); 6 = + ``q_g``, case(6)).  USE_COND oracle
+    #: certification PENDING; the default is a recorded codex+author vote
+    #: (docs/atmosphere/fv3_duo_use_cond.md).
+    use_cond: bool = False
+    cond_nwat: int = 3
+    #: RULE 5 width of the smoothed pressure floor ``max(p_fac*pm, p1+pm)``
+    #: in the MOIST_CAPPA SIM1 dz back-out (NH ``use_cond`` only; the dry
+    #: solver keeps its hard floor), as a fraction of the layer pressure
+    #: ``pm``.  ``0`` = the Fortran hard floor.  Default 1e-3 (vote
+    #: 2026-12-02, author/codex/GLM): exact once the pressure clears the
+    #: floor by 0.1 % of ``pm``.  Validated finite in [0, 0.5].  Not
+    #: passed to the step (no effect) on hydrostatic or non-use_cond
+    #: configs, which never run the moist SIM1.  Fortran-oracle parity
+    #: of the NH use_cond lane is scored at 0 (the hard floor).
+    sim1_p_floor_width: float = 1.0e-3
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -485,6 +527,24 @@ class FV3DuoDynamicsModel:
                 raise NotImplementedError(
                     f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
                     f"npz, dyn_core.F90:323-324), got {_vt}")
+        if config.use_cond is not True and config.use_cond is not False:
+            raise ValueError(f"FV3DuoConfig.use_cond must be a bool, got "
+                             f"{config.use_cond!r}")
+        if config.use_cond:
+            if not config.moist:
+                raise ValueError(
+                    "FV3DuoConfig.use_cond=True needs moist=True: USE_COND "
+                    "loads the condensate of the moist (zvir != 0) lane")
+            if config.cond_nwat not in (3, 5, 6):
+                raise ValueError(
+                    f"FV3DuoConfig.cond_nwat must be 3 (Kessler trio, FV3 "
+                    f"nwat case 4), 5 or 6, got {config.cond_nwat!r}")
+            if step_windows is not None:
+                raise NotImplementedError(
+                    "FV3DuoConfig.use_cond=True on the sub-face window "
+                    "lane is not wired yet; use the six-face step")
+        check_p_floor_width("FV3DuoConfig.sim1_p_floor_width",
+                            config.sim1_p_floor_width)
         if config.kord_tm >= 0:
             raise ValueError(
                 f"kord_tm={config.kord_tm} must be NEGATIVE: a positive "
@@ -615,6 +675,11 @@ class FV3DuoDynamicsModel:
             fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
+            **({"use_cond": True, "cond_nwat": config.cond_nwat}
+               if config.use_cond else {}),
+            # the moist SIM1 floor runs on the NH use_cond lane only
+            **({"p_floor_width": float(config.sim1_p_floor_width)}
+               if config.use_cond and not config.hydrostatic else {}),
         )
         #: the D-grid ``u``/``v`` the last step handed its remap
         #: (``omega_diag`` only; None otherwise)
