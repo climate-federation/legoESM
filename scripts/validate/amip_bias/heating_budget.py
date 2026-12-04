@@ -308,14 +308,14 @@ def use_checkpoint_terrain():
 def era5_snapshot_on_cells(swap_dir, day, cell_lat, cell_lon, origin):
     """#2303: ERA5 00-UTC T, q and surface pressure of snapshot ``day``
     (``era5_prep.sbatch`` output: cdo ``setgridtype,regular`` of the N320
-    hourly analyses) area-averaged onto the Voronoi cells.  Every ERA5 point
-    belongs to the cell whose generator is nearest (``nearest_column_map``,
-    which is exactly Voronoi membership), weighted by cos(lat).  Point-levels
+    hourly analyses) area-averaged onto the Voronoi cells with the shared
+    ``bin_latlon_to_cells`` (nearest generator = Voronoi membership, each
+    ERA5 point weighted by its own spherical area).  Point-levels
     below that point's own ERA5 surface pressure are extrapolated by ECMWF and
     are excluded; a cell level with none left is NaN.  Returns plev [Pa,
     ascending], T [K] and q [kg/kg specific] as (ncell, nplev), ps [Pa] (ncell)."""
     import xarray as xr
-    from legoesm.coupler.grid_remap import nearest_column_map
+    from legoesm.grids.topography import bin_latlon_to_cells
     d = Path(swap_dir)
     t = xr.open_dataset(d / f"pl130_day{day}.nc")
     q = xr.open_dataset(d / f"pl133_day{day}.nc")
@@ -339,30 +339,25 @@ def era5_snapshot_on_cells(swap_dir, day, cell_lat, cell_lon, origin):
     plev = np.asarray(T["plev"], dtype=np.float64)
     if not np.array_equal(plev, np.asarray(Q["plev"], dtype=np.float64)):
         raise SystemExit("ERA5 T and q pressure levels differ")
-    lat = np.deg2rad(np.asarray(T["lat"], dtype=np.float64))
-    lon = np.deg2rad(np.asarray(T["lon"], dtype=np.float64))
-    lat2, lon2 = np.meshgrid(lat, lon, indexing="ij")
-    owner = nearest_column_map(cell_lat, cell_lon, lat2.ravel(), lon2.ravel())
-    wpt = np.cos(lat2).ravel()
-    ncell = np.asarray(cell_lat).size
-    ps_pt = np.asarray(PS, dtype=np.float64).ravel()
-    if np.bincount(owner, minlength=ncell).min() == 0:
-        raise SystemExit("a model cell received no ERA5 point")
     o = np.argsort(plev)
     plev = plev[o]
-    Ta = np.asarray(T, dtype=np.float64).reshape(plev.size, -1)[o]
-    Qa = np.asarray(Q, dtype=np.float64).reshape(plev.size, -1)[o]
-    out_T = np.empty((ncell, plev.size))
-    out_q = np.empty((ncell, plev.size))
+    Ta = np.asarray(T, dtype=np.float64)[o]
+    Qa = np.asarray(Q, dtype=np.float64)[o]
+    ps_pt = np.asarray(PS, dtype=np.float64)
+    lat_deg, lon_deg = np.asarray(T["lat"]), np.asarray(T["lon"])
+    try:
+        (ps,) = bin_latlon_to_cells(lat_deg, lon_deg, [ps_pt], cell_lat, cell_lon)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    out_T = np.empty((ps.size, plev.size))
+    out_q = np.empty((ps.size, plev.size))
     for k in range(plev.size):
-        wk = np.where(plev[k] <= ps_pt, wpt, 0.0)
-        den = np.bincount(owner, wk, minlength=ncell)
+        above = (plev[k] <= ps_pt).astype(np.float64)
+        mT, mq, frac = bin_latlon_to_cells(lat_deg, lon_deg, [Ta[k] * above, Qa[k] * above, above],
+                                           cell_lat, cell_lon)
         with np.errstate(invalid="ignore", divide="ignore"):
-            out_T[:, k] = np.bincount(owner, wk * Ta[k], minlength=ncell) / den
-            out_q[:, k] = np.bincount(owner, wk * Qa[k], minlength=ncell) / den
-        out_T[den == 0, k] = np.nan
-        out_q[den == 0, k] = np.nan
-    ps = np.bincount(owner, wpt * ps_pt, minlength=ncell) / np.bincount(owner, wpt, minlength=ncell)
+            out_T[:, k] = np.where(frac > 0.0, mT / frac, np.nan)
+            out_q[:, k] = np.where(frac > 0.0, mq / frac, np.nan)
     return plev, out_T, out_q, ps
 
 

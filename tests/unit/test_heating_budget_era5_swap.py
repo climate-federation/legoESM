@@ -88,3 +88,25 @@ def test_use_checkpoint_terrain_adopts_stored_phis(monkeypatch, capsys):
     md.ModelDriver._check_restart_terrain(drv)
     np.testing.assert_array_equal(np.asarray(drv._phis_data), [1.0, 2.5])
     assert "max|d| 5.000e-01" in capsys.readouterr().out
+
+
+def test_snapshot_weights_each_point_by_its_spherical_area(tmp_path):
+    """Uneven latitudes: cell means use each ERA5 point's own area
+    (sin-difference of its edges), not cos(lat)."""
+    xr = pytest.importorskip("xarray")
+    lat = np.array([-80.0, -30.0, 30.0, 80.0])
+    lon = np.array([0.0, 180.0])
+    T = np.empty((1, 1, 4, 2))
+    T[0, 0] = [[200.0, 200.0], [300.0, 300.0], [300.0, 300.0], [200.0, 200.0]]
+    t = [np.datetime64("1979-01-06")]
+    for name, v, fld in (("pl130", "t", T), ("pl133", "q", T * 1e-5)):
+        xr.Dataset({v: (("time", "plev", "lat", "lon"), fld)},
+                   coords={"time": t, "plev": [50000.0], "lat": lat, "lon": lon}
+                   ).to_netcdf(tmp_path / f"{name}_day5.nc")
+    xr.Dataset({"sp": (("time", "lat", "lon"), np.full((1, 4, 2), 1e5))},
+               coords={"time": t, "lat": lat, "lon": lon}).to_netcdf(tmp_path / "sf134_day5.nc")
+    _, Tc, _, _ = hb.era5_snapshot_on_cells(tmp_path, 5, np.deg2rad([-45.0, 45.0]),
+                                            np.deg2rad([90.0, 90.0]), "1979-01-01")
+    e = np.deg2rad([-90.0, -55.0, 0.0])
+    a = np.diff(np.sin(e))                               # areas of the -80 and -30 rows
+    np.testing.assert_allclose(Tc[:, 0], (200.0 * a[0] + 300.0 * a[1]) / a.sum(), rtol=1e-12)
