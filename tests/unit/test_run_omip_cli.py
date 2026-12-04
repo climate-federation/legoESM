@@ -37,9 +37,12 @@ def test_issue484_new_omip_flags_flow_to_config():
 
 
 def test_kpp_bld_structure_flag_flows_to_config():
-    """--kpp-bld-structure selects KPPConfig.bld_structure (default legacy)."""
+    """--kpp-bld-structure selects KPPConfig.bld_structure (default cvmix)."""
     off = build_config_from_args(parse_args(["--grid", "latlon"]))
-    assert off.vertical_mixing.kpp.bld_structure == "legacy"
+    assert off.vertical_mixing.kpp.bld_structure == "cvmix"
+    on = build_config_from_args(parse_args(
+        ["--grid", "latlon", "--kpp-bld-structure", "legacy"]))
+    assert on.vertical_mixing.kpp.bld_structure == "legacy"
     on = build_config_from_args(parse_args(
         ["--grid", "latlon", "--kpp-bld-structure", "cvmix", "--kpp-vt2-velocity-scale", "candidate"]))
     assert (on.vertical_mixing.kpp.bld_structure, on.vertical_mixing.kpp.vt2_velocity_scale) == (
@@ -66,7 +69,7 @@ def test_kpp_cvmix_option_flags_flow_to_config():
     assert (kpp.vt2_velocity_scale, kpp.actual_buoyancy_flux, kpp.gradient_surrogates,
             kpp.monin_obukhov_limit) == ("candidate", True, False, True)
     kpp = build_config_from_args(parse_args([
-        "--grid", "latlon", "--kpp-vt2-velocity-scale", "column",
+        "--grid", "latlon", "--kpp-bld-structure", "legacy", "--kpp-vt2-velocity-scale", "column",
         "--no-kpp-monin-obukhov-limit"])).vertical_mixing.kpp
     assert (kpp.vt2_velocity_scale, kpp.monin_obukhov_limit) == ("column", False)
     kpp = build_config_from_args(parse_args(
