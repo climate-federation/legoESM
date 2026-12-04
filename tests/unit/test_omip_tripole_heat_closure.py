@@ -261,7 +261,7 @@ def test_restart_start_after_an_earlier_snapshot_skips_only_its_ending_window(tm
         early = dict(a)
         early.update(step=a["step"] - 100, time_days=a["time_days"] - 1.0)
         np.savez(rec / "snapshot_day0004.npz", **early)
-        np.savez(rec / "restart_leg1.npz", T=a["T"], S=a["S"], eta=a["eta"],
+        np.savez(rec / "restart_leg1.npz", T=a["T"], eta=a["eta"],
                  H_bathy=a["H_bathy"], land_mask=a["land_mask"],
                  _step=a["step"], _time_days=a["time_days"])
     rc, js = _cli_json(rec, "--restart-start", str(rec / "restart_leg1.npz"))
