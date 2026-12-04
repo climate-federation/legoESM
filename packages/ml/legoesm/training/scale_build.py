@@ -749,13 +749,14 @@ _WB_CLASSICAL_KEYS = frozenset({
     "spatial_seed", "spatial_surface", "surface_bulk", "trainable_schemes",
     "turbulence",
 })
-# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width.
-_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg"})
+# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width
+# and the emulator's one step [h].
+_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours"})
 # The only ``spectral`` keys mode sfno_full reads (no dycore runs).
 _WB_SFNO_FULL_SPECTRAL_KEYS = frozenset({
     "n_max", "spectral_filter_strength", "spectral_filter_order"})
-# sfno_full's one macro step [s] (decided 2026-11-09: one 6 h step).
-WB_SFNO_FULL_DT_S = 21600.0
+# sfno_full's step range [h] (user 2026-12-04: 6 h to one day).
+WB_SFNO_FULL_STEP_HOURS_RANGE = (6, 24)
 _WB_NEURAL_KEYS = frozenset({
     "surface_drag", "surface_drag_scheme", "surface_drag_confounded",
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
@@ -1532,6 +1533,36 @@ def wb_sfno_full_flux_inputs(yml) -> bool:
     return fx and cl
 
 
+def wb_sfno_full_step_hours(yml) -> int:
+    """The sfno_full step [h]: the deck's REQUIRED ``sfno_full.step_hours``,
+    a multiple of ``era5_cadence_hours`` within ``WB_SFNO_FULL_STEP_HOURS_RANGE``
+    (votes 2026-12-04, 3/3)."""
+    blk = yml.get("sfno_full") or {}
+    if "step_hours" not in blk:
+        raise ValueError("mode sfno_full needs sfno_full.step_hours in the deck "
+                         "(the emulator's step [h]).")
+    h = blk["step_hours"]
+    cad = int(yml.get("era5_cadence_hours", 6))
+    lo, hi = WB_SFNO_FULL_STEP_HOURS_RANGE
+    if isinstance(h, bool) or not isinstance(h, int) or not lo <= h <= hi \
+            or h % cad:
+        raise ValueError(f"sfno_full.step_hours must be an integer multiple of "
+                         f"era5_cadence_hours ({cad}) in [{lo}, {hi}], "
+                         f"got {h!r}")
+    return h
+
+
+def check_leads_on_model_step(leads_hours, dt_s) -> None:
+    """Refuse a supervised lead that is not a positive whole number of model
+    steps: ``int(lead * 3600 / dt)`` would silently truncate it (vote
+    2026-12-04, 3/3)."""
+    for h in leads_hours:
+        n = float(h) * 3600.0 / float(dt_s)
+        if not (n >= 1.0 and n == int(n)):
+            raise ValueError(f"lead {h} h is not a whole number of "
+                             f"{float(dt_s) / 3600.0:g} h model steps.")
+
+
 def sfno_full_flux_channels(frames, step, hours_per_step, n_lat, n_lon):
     """The seven scaled flux input channels of sfno_full step ``step``.
 
@@ -1560,6 +1591,37 @@ def sfno_full_flux_channels(frames, step, hours_per_step, n_lat, n_lon):
                         dtype=mean.dtype)
     return jnp.moveaxis((mean / scale[:, None]).reshape(
         len(FLUX_KEYS), int(n_lat), int(n_lon)), 0, -1)
+
+
+def sfno_full_toa_sw_channel(day_of_year, seconds_of_day, step, hours_per_step,
+                             lat, lon):
+    """The TOA incoming-SW input channel of sfno_full step ``step``.
+
+    Mean over the step window of ``neural_physics.toa_incoming_sw`` (the
+    classical lane's computation) at the hourly midpoints ``t0 + (step h_s +
+    k + 1/2) h``, ``k < h_s`` -- the window the flux channels average.  The
+    calendar advances as ``spectral_rollout``'s forcing does (fractional
+    day of year wrapped to [1, 366), wrapped seconds of day).  Divided by
+    ``NORM_SOLAR_W_M2``, the column network's solar input scale.  ``lat`` /
+    ``lon`` [rad] are the Gaussian grid's 1-D axes; ``step`` may be traced.
+    Returns (n_lat, n_lon, 1).
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from legoesm.atmosphere.physics.neural_physics import (
+        NORM_SOLAR_W_M2, toa_incoming_sw)
+
+    h = int(hours_per_step)
+    t = (jnp.asarray(seconds_of_day, jnp.float64)
+         + (step * h + jnp.arange(h) + 0.5) * 3600.0)
+    doy = jnp.mod(jnp.asarray(day_of_year, jnp.float64) + t / 86400.0 - 1.0,
+                  365.0) + 1.0
+    lat2 = jnp.broadcast_to(jnp.asarray(lat)[:, None], (len(lat), len(lon)))
+    lon2 = jnp.broadcast_to(jnp.asarray(lon)[None, :], (len(lat), len(lon)))
+    sw = jax.vmap(lambda d, sod: toa_incoming_sw(lat2, lon2, d, sod))(
+        doy, jnp.mod(t, 86400.0))
+    return (jnp.mean(sw, axis=0) / NORM_SOLAR_W_M2)[..., None]
 
 
 def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, resuming,
@@ -1609,8 +1671,9 @@ def _build_mode_components_sfno_full(cfg, yml):
     block), dry-mass correction, smooth humidity clip (``sfno_full.
     clip_q_width_kg_kg``).  Inputs: the packed state, z-scored with stats the
     trainer sets via ``make_run_seg.set_norm_stats`` (``wb_sfno_full_norm_stats``),
-    plus the seven climatology fluxes when ``wb_sfno_full_flux_inputs``.
-    Same 7-tuple contract as the other builders; ``dt`` = 21600 s.
+    plus the seven climatology fluxes and the TOA incoming SW when
+    ``wb_sfno_full_flux_inputs``.  Same 7-tuple contract as the other
+    builders; ``dt`` = ``wb_sfno_full_step_hours`` x 3600 s.
     """
     import equinox as eqx
     import jax
@@ -1649,10 +1712,12 @@ def _build_mode_components_sfno_full(cfg, yml):
     grid = create_gaussian_grid(n_max)
     sigma = create_sigma_coordinate(nlev)
     pe_config = _spectral_pe_config(yml)       # its filter fields only
-    dt = WB_SFNO_FULL_DT_S
-    hours_per_step = int(dt) // 3600
+    hours_per_step = wb_sfno_full_step_hours(yml)
+    dt = float(hours_per_step * 3600)
     flux_on = wb_sfno_full_flux_inputs(yml)
-    n_force = len(FLUX_KEYS) if flux_on else 0
+    # With prescribed fluxes the emulator also sees the TOA incoming SW
+    # (user 2026-12-04): seven flux channels + one sunlight channel.
+    n_force = len(FLUX_KEYS) + 1 if flux_on else 0
     # No phis output: the emulator never reads it, so its decoder row could
     # never train (gradient-access gate; vote 2026-11-09).
     over = {"learned_position_embedding": wb_learned_position_embedding(yml),
@@ -1697,6 +1762,10 @@ def _build_mode_components_sfno_full(cfg, yml):
                                      "climatology as input: forcing has no "
                                      "sfc_flux_frames.")
                 frames = jnp.asarray(forcing["sfc_flux_frames"])
+                if "day_of_year" not in forcing or "seconds_of_day" not in forcing:
+                    raise ValueError("this sfno_full run takes the TOA incoming "
+                                     "SW as input: forcing needs day_of_year "
+                                     "and seconds_of_day.")
                 need = (int(step0) + int(n_steps)) * hours_per_step
                 if frames.ndim != 3 or frames.shape[0] - 1 < need:
                     raise ValueError(
@@ -1707,8 +1776,14 @@ def _build_mode_components_sfno_full(cfg, yml):
                                  "run takes no flux input.")
 
             def body(s, j):
-                fc = (None if frames is None else sfno_full_flux_channels(
-                    frames, j, hours_per_step, grid.n_lat, grid.n_lon))
+                fc = None
+                if frames is not None:
+                    fc = jnp.concatenate([
+                        sfno_full_flux_channels(
+                            frames, j, hours_per_step, grid.n_lat, grid.n_lon),
+                        sfno_full_toa_sw_channel(
+                            forcing["day_of_year"], forcing["seconds_of_day"],
+                            j, hours_per_step, grid.lat, grid.lon)], axis=-1)
                 return model.step(s, dt, forcing_channels=fc), None
 
             body = jax.checkpoint(

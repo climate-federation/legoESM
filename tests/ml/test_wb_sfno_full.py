@@ -22,7 +22,7 @@ def _yml(flux=False, **extra):
          "spectral": {"n_max": 10, "spectral_filter_strength": 0.01,
                       "spectral_filter_order": 8},
          "loss": {}, "learned_position_embedding": True,
-         "sfno_full": {"clip_q_width_kg_kg": 1.0e-7}}
+         "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}}
     if flux:
         y.update(era5_surface_fluxes=True, era5_flux_climatology=True)
     y.update(extra)
@@ -91,16 +91,22 @@ def test_builder_dt_shapes_and_embedding():
         assert float(jnp.min(o.q_v)) >= 0.0
 
 
-def test_flux_inputs_add_seven_channels_and_need_frames():
+def _ff(frames, k=0):
+    """A flux-on forcing dict: the frames plus the sample's start time."""
+    return {"sfc_flux_frames": frames, "day_of_year": jnp.asarray(1.0 + k),
+            "seconds_of_day": jnp.asarray(0.0)}
+
+
+def test_flux_inputs_add_seven_flux_and_one_sunlight_channel_and_need_frames():
     _, grid, sigma, params, mk, _, _ = _build(_yml(flux=True))
-    assert params.config.in_channels == N_STATE + 7
+    assert params.config.in_channels == N_STATE + 7 + 1
     mk.set_norm_stats(_stats(grid, sigma))
-    out = mk(params).raw_multi(_ic(grid, 0), 1, 2,
-                               {"sfc_flux_frames": _frames(grid, 12)})
+    out = mk(params).raw_multi(_ic(grid, 0), 1, 2, _ff(_frames(grid, 12)))
     assert np.isfinite(np.asarray(out[-1].T)).all()
     with pytest.raises(ValueError, match="do not cover"):
-        mk(params).raw_multi(_ic(grid, 0), 1, 2,
-                             {"sfc_flux_frames": _frames(grid, 11)})
+        mk(params).raw_multi(_ic(grid, 0), 1, 2, _ff(_frames(grid, 11)))
+    with pytest.raises(ValueError, match="day_of_year"):
+        mk(params).raw(_ic(grid, 0), 1, {"sfc_flux_frames": _frames(grid, 6)})
     with pytest.raises(ValueError, match="no sfc_flux_frames"):
         mk(params).raw(_ic(grid, 0), 1, {})
 
@@ -141,7 +147,13 @@ def test_flux_channels_average_the_six_frames_of_the_step():
     (dict(spectral={"n_max": 10, "dt": 1800.0}), "inert"),
     (dict(dt=300.0), "inert"),
     (dict(sfno_full={}), "clip_q_width_kg_kg"),
-    (dict(sfno_full={"clip_q_width_kg_kg": -1.0}), ">= 0"),
+    (dict(sfno_full={"clip_q_width_kg_kg": -1.0, "step_hours": 6}), ">= 0"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 3}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 30}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 9}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 12.0}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": True}), "step_hours"),
 ])
 def test_deck_refusals(bad, match):
     with pytest.raises(ValueError, match=match):
@@ -246,7 +258,7 @@ def test_gradient_access_gate_passes():
     for k in range(6):
         ic = _ic(grid, k)
         tg = _ic(grid, k + 1)._replace(phis=ic.phis)
-        samples.append((ic, ((tg, {}),), {"sfc_flux_frames": _frames(grid, 6) * (1 + 0.1 * k)}))
+        samples.append((ic, ((tg, {}),), _ff(_frames(grid, 6) * (1 + 0.1 * k), k)))
     arr, static = eqx.partition(params, eqx.is_inexact_array)
 
     def loss(a, s):
@@ -378,3 +390,27 @@ def test_m0_imaginary_spectral_weights_are_dead_and_zero():
     ex = mk.gate_excluded(eqx.filter(params, eqx.is_inexact_array))
     assert int(np.asarray(ex.blocks[0].spectral_conv.weight_imag).sum()) == \
         int(m0.sum()) * params.config.embed_dim ** 2
+
+
+@pytest.mark.parametrize("hours", (6, 12, 18, 24))
+def test_step_hours_sets_the_emulator_step_and_flux_window(hours):
+    """The step is the deck's step_hours; one step reads that many hourly
+    flux frames (user 2026-12-04: 6 h to one day)."""
+    yml = _yml(flux=True)
+    yml["sfno_full"] = dict(yml["sfno_full"], step_hours=hours)
+    _, grid, sigma, params, mk, _, dt = _build(yml)
+    assert dt == hours * 3600.0
+    mk.set_norm_stats(_stats(grid, sigma))
+    out = mk(params).raw(_ic(grid, 0), 1, _ff(_frames(grid, hours)))
+    assert np.isfinite(np.asarray(out.T)).all()
+    with pytest.raises(ValueError, match="do not cover"):
+        mk(params).raw(_ic(grid, 0), 1, _ff(_frames(grid, hours - 1)))
+
+
+def test_leads_must_be_whole_model_steps():
+    from legoesm.training.scale_build import check_leads_on_model_step
+    check_leads_on_model_step((24, 48), 86400.0)
+    check_leads_on_model_step((6, 12, 24), 1800.0)
+    for leads, dt in (((6,), 86400.0), ((12, 18), 43200.0), ((0,), 21600.0)):
+        with pytest.raises(ValueError, match="whole number"):
+            check_leads_on_model_step(leads, dt)

@@ -11,7 +11,7 @@ by scripts/validate/oracle/rad_boundary/{build.sh,make_fixture.py}.
 
 Ours = the production functions on the MPAS ``_run_column`` lane:
 ``solar_declination`` / ``earth_sun_distance_factor`` (orbit on),
-``integration._compute_insolation`` (diurnal cos zenith), and
+``integration.compute_insolation`` (diurnal cos zenith), and
 ``integration.cesm_ocean_albedo_direct``, which ``_call_radiation_backend``
 applies to the open-ocean fraction of the direct beam at each radiation call.
 
@@ -68,7 +68,7 @@ def _rel(ours, ref):
 
 def _cos_zenith(z, rcfg):
     def one(lat, lon, doy, sod):
-        return integration._compute_insolation(
+        return integration.compute_insolation(
             lat[None], rcfg, lon=lon[None], day_of_year=doy, seconds_of_day=sod)[1][0]
     return jax.vmap(one)(*(jnp.asarray(z[k]) for k in
                            ("lat", "lon", "day_of_year", "seconds_of_day")))
@@ -145,7 +145,7 @@ def test_gradients_finite_on_fixture_columns(case):
 
     def loss(lat_):
         def one(la, lo, d, s):
-            ins, cz, _, _ = integration._compute_insolation(
+            ins, cz, _, _ = integration.compute_insolation(
                 la[None], rcfg, lon=lo[None], day_of_year=d, seconds_of_day=s)
             return ins[0] * (1.0 - integration.cesm_ocean_albedo_direct(cz)[0])
         return jnp.sum(jax.vmap(one)(lat_, lon, doy, sod))

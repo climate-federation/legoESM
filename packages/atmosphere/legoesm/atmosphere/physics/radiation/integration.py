@@ -335,7 +335,7 @@ def _get_radiation_fn(config: RadiationConfig):
         raise ValueError(f"Unknown radiation scheme: {config.scheme!r}")
 
 
-def _compute_insolation(
+def compute_insolation(
     lat: jnp.ndarray,
     config: RadiationConfig,
     lon: jnp.ndarray | None = None,
@@ -1887,7 +1887,7 @@ def _make_hydrostatic_radiation(
         _ssf_ext = (forcing.get("solar_spectral_fraction")
                     if forcing is not None else None)
 
-        insol, cos_sza, f_day, eccf = _compute_insolation(
+        insol, cos_sza, f_day, eccf = compute_insolation(
             lat, radiation_config,
             lon=lon,
             day_of_year=_doy,
@@ -1895,7 +1895,7 @@ def _make_hydrostatic_radiation(
         )
         if _tsi_ext is not None:
             # insolation is EXACTLY linear in S_0 in both the diurnal and
-            # daily-mean branches of _compute_insolation, so a post-scale by
+            # daily-mean branches of compute_insolation, so a post-scale by
             # tsi/S_0_config is the transient-TSI application with no second
             # orbital computation.
             _S0_cfg = (radiation_config.rrtmgp.S_0
@@ -2513,7 +2513,7 @@ def _make_nonhydrostatic_radiation(
         T_sfc = _apply_T_sfc_override(T[..., -1], _T_sfc_override_cell[0])
 
         # Insolation (and optionally cos_sza for diurnal cycle).
-        insol, cos_sza, f_day, eccf = _compute_insolation(
+        insol, cos_sza, f_day, eccf = compute_insolation(
             lat, radiation_config,
             lon=lon,
             day_of_year=_time["day_of_year"],
@@ -2891,7 +2891,7 @@ def _make_plane_radiation(
         # Plane lat/lon: PlaneGrid.grid_lat returns constant lat0 over
         # (ny, nx), already in radians (deg2rad applied in property).
         lat, lon = _get_grid_lat_lon(grid, shape_2d)
-        insol, cos_sza, f_day, eccf = _compute_insolation(
+        insol, cos_sza, f_day, eccf = compute_insolation(
             lat, radiation_config, lon=lon,
             day_of_year=_time["day_of_year"],
             seconds_of_day=_time["seconds_of_day"],
@@ -3079,7 +3079,7 @@ def _make_mpas_nh_radiation(
         # MPAS lat/lon at cells handled by `_get_grid_lat_lon` via the
         # `hasattr(grid_or_mesh, 'latCell')` branch.
         lat, lon = _get_grid_lat_lon(mesh, shape_2d)
-        insol, cos_sza, f_day, eccf = _compute_insolation(
+        insol, cos_sza, f_day, eccf = compute_insolation(
             lat, radiation_config, lon=lon,
             day_of_year=_time["day_of_year"],
             seconds_of_day=_time["seconds_of_day"],
@@ -3356,14 +3356,14 @@ def _make_spectral_pe_radiation(
         if radiation_config.diurnal_cycle:
             lat_2d = jnp.broadcast_to(lat[:, None], (n_lat, n_lon))
             lon_2d = jnp.broadcast_to(grid.lon[None, :], (n_lat, n_lon))
-            insol, cos_sza, f_day, eccf = _compute_insolation(
+            insol, cos_sza, f_day, eccf = compute_insolation(
                 lat_2d, radiation_config,
                 lon=lon_2d,
                 day_of_year=day_eff,
                 seconds_of_day=secs_eff,
             )
         else:
-            insol_1d, _, f_day_1d, eccf = _compute_insolation(
+            insol_1d, _, f_day_1d, eccf = compute_insolation(
                 lat, radiation_config,
                 day_of_year=day_eff,
                 seconds_of_day=secs_eff,

@@ -4064,7 +4064,7 @@ def _build_rrtmgp_radiation_fn(config):
                                        orbit=orbit)
             cos_zenith = jnp.maximum(cos_sza, 0.0)
             # Prescribed TOA incident SW = s_0·(a/r)^2·max(cosθ,0) for the rsdt
-            # diagnostic (#620); matches _compute_insolation's diurnal return.
+            # diagnostic (#620); matches compute_insolation's diurnal return.
             insol = s_0 * eccf * cos_zenith
             # cos_zenith stays geometric; the irradiance (TSI x distance vs the
             # solver's S_0) scales the SW flux.

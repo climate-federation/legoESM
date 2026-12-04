@@ -5,7 +5,7 @@ Multi-node data-parallel: one MPI rank per GPU, each rank trains the SAME
 replicated model on a distinct ERA5 shard; gradients are averaged across ranks
 each step via ``legoesm.training.data_parallel`` (mpi4jax ``global_sum_mpi``).
 Modes ``--mode physics|neural_gcm|sfno_full``; ``sfno_full`` (an SFNO
-replacing the whole atmosphere, 6 h steps) runs on the spectral core only.
+replacing the whole atmosphere, 6-24 h steps) runs on the spectral core only.
 
 Launch: ``scripts/cluster/{derecho/train_wb.pbs, levante/train_wb.slurm}``.
 Single-process (no MPI) also works (num_processes == 1 -> the serial path), for a
@@ -1409,6 +1409,11 @@ def _main(argv=None):
     # pairs each IC with the state rollout_hours later (the first
     # multi_step_hours lead, default 6 h).  A fixed 24 h single_day_rollout here
     # would score a 24 h forecast against a 6 h target.
+    from legoesm.training.scale_build import (
+        check_leads_on_model_step, supervised_leads)
+    check_leads_on_model_step(
+        supervised_leads(yml, cfg.training_core) or (rollout_hours(cfg, yml),),
+        dt)
     roll_steps = int(rollout_hours(cfg, yml) * 3600.0 / dt)
     # MEMORY PROBE ONLY: override the scan trip count so the compiled gradient
     # can be measured at several rollout lengths with EVERY other thing --

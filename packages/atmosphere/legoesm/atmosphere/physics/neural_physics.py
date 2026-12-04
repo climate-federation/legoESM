@@ -83,7 +83,25 @@ __physics_contract__ = {
 # Neural-physics feature-normalization scales + default architecture (structural).
 _NORM_T_K = 300.0
 _NORM_WIND_M_S = 30.0
-_NORM_SOLAR_W_M2 = 1400.0
+NORM_SOLAR_W_M2 = 1400.0
+def toa_incoming_sw(lat, lon, day_of_year, seconds_of_day, s_0=constants.S_0):
+    """TOA incoming shortwave [W/m^2], computed as the classical lane does.
+
+    The diurnal branch of ``radiation.integration.compute_insolation`` on the
+    real orbit (``earth_orbit``): ``S_0 (a/r)^2 max(cos SZA, 0)``.  Geometry
+    only, no radiative transfer.  ``lat``/``lon`` [rad] broadcast together.
+    """
+    from legoesm.atmosphere.physics.radiation.config import (
+        GrayRadiationConfig, RadiationConfig)
+    from legoesm.atmosphere.physics.radiation.integration import (
+        compute_insolation)
+    from legoesm.atmosphere.physics.radiation.solar import earth_orbit
+    cfg = RadiationConfig(scheme="gray", gray=GrayRadiationConfig(S_0=s_0),
+                          diurnal_cycle=True, orbit=earth_orbit())
+    return compute_insolation(lat, cfg, lon=lon, day_of_year=day_of_year,
+                              seconds_of_day=seconds_of_day)[0]
+
+
 # Optional per-column input groups (both OFF unless the network is built with
 # the matching flag).
 # Spatial embedding, NeuralGCM-style (Kochkov et al. 2024, Methods): sin(lat),
@@ -460,7 +478,7 @@ def pack_column_features(
         v / _NORM_WIND_M_S,
         q_v * 1e3,
         jnp.atleast_1d(p_s / constants.p_ref),
-        jnp.atleast_1d(solar / _NORM_SOLAR_W_M2),
+        jnp.atleast_1d(solar / NORM_SOLAR_W_M2),
         jnp.atleast_1d(t_sfc / _NORM_T_K),
         jnp.atleast_1d(sic),
     ])
@@ -712,14 +730,11 @@ def make_neural_step_unified(
         q_v_col = adapter.flatten_3d(q_v)       # (ncol, nlev)
         p_s_flat = adapter.flatten_2d(p_s)      # (ncol,)
 
-        # Real TOA insolation per column (seasonal + diurnal cycle) via the
-        # shared orbital helper — the NN's only time-of-year signal.
-        from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
-        mu0 = cos_zenith_angle(
+        # TOA incoming SW per column (seasonal + diurnal cycle + Earth-Sun
+        # distance), the classical lane's computation.
+        solar_flat = toa_incoming_sw(
             adapter.flatten_2d(lat), adapter.flatten_2d(lon),
-            day_of_year, seconds_of_day / 3600.0,
-        )
-        solar_flat = s_0 * jnp.maximum(mu0, 0.0)
+            day_of_year, seconds_of_day, s_0)
 
         # Shared column preprocessing + forward (see neural_column_forward):
         # SST->t_sfc proxy select, sea-ice sanitize, feature pack, vmap net.
@@ -954,7 +969,6 @@ def make_column_physics_fn(
         spectral_pe_to_grid,
     )
     from legoesm.grids.gaussian import sh_analysis_3d, vordiv_from_uv_exact_3d
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
     from legoesm.atmosphere.physics._shared import zero_like_tracers
 
     nlev = neural_physics.nlev
@@ -1002,12 +1016,10 @@ def make_column_physics_fn(
         # constant insolation, NaN SST (-> lowest-air proxy in
         # neural_column_forward), zero sea-ice.
         if forcing is not None:
-            mu0 = cos_zenith_angle(
+            solar_col = toa_incoming_sw(
                 jnp.broadcast_to(grid_.lat[:, None], (n_lat, n_lon)).reshape(-1),
                 jnp.broadcast_to(grid_.lon[None, :], (n_lat, n_lon)).reshape(-1),
-                forcing["day_of_year"], forcing["seconds_of_day"] / 3600.0,
-            )
-            solar_col = constants.S_0 * jnp.maximum(mu0, 0.0)
+                forcing["day_of_year"], forcing["seconds_of_day"])
             sst_col = forcing["T_sfc"]
             sic_col = forcing["sic"]
         else:

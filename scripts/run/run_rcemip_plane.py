@@ -319,7 +319,7 @@ def _make_land_radiation_refresh_fn(
 
     from legoesm.atmosphere.physics.radiation.integration import (
         _call_radiation_backend,
-        _compute_insolation,
+        compute_insolation,
         _get_grid_lat_lon,
         _validate_cloud_gate,
     )
@@ -381,7 +381,7 @@ def _make_land_radiation_refresh_fn(
             )
 
         lat, lon = _get_grid_lat_lon(grid, shape_2d)
-        insol, cos_sza, f_day, eccf = _compute_insolation(
+        insol, cos_sza, f_day, eccf = compute_insolation(
             lat, radiation_config, lon=lon,
         )
 

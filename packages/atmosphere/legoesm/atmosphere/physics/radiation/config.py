@@ -442,7 +442,7 @@ class RadiationConfig(NamedTuple):
     # already imports from this module via the integration bridge).
     cloud_config: "CloudConfig | None" = None
     # Realistic Earth orbit (Berger 1978) for AMIP-II / CMIP insolation.
-    # When set, ``_compute_insolation`` uses the orbital declination and
+    # When set, ``compute_insolation`` uses the orbital declination and
     # scales the TOA flux by the Earth-Sun distance factor (a/r)^2 (the
     # eccentricity-driven perihelion/aphelion asymmetry).  ``None`` (default)
     # ⇒ circular orbit, so idealized/aquaplanet experiments are unchanged.

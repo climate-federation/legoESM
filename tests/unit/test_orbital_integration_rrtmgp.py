@@ -1,13 +1,13 @@
 """Orbital insolation in the shared radiation `integration` path (MPAS/spectral).
 
 Codex adversarial review (round 3, HIGH): when RadiationConfig.orbit is set,
-_compute_insolation returned eccentricity-scaled insolation, but the RRTMGP
+compute_insolation returned eccentricity-scaled insolation, but the RRTMGP
 consumer (_call_radiation_backend) used cos_sza for the solver and folded the
 distance factor into the wrong quantity — so the +/-3.4% orbital change hit
 diagnostics but NOT the actual RRTMGP shortwave fluxes.
 
 These tests prove the fix on the SW FLUX (not only toa_insolation):
-_compute_insolation now returns eccf separately, and _call_radiation_backend
+compute_insolation now returns eccf separately, and _call_radiation_backend
 keeps cos_zenith geometric and applies eccf as a SW-flux scale.  A fake solver
 isolates the rescale arithmetic from the (heavy) gas-optics tables.
 
@@ -35,7 +35,7 @@ from legoesm.atmosphere.physics.radiation.config import (
 )
 from legoesm.atmosphere.physics.radiation.integration import (
     _call_radiation_backend,
-    _compute_insolation,
+    compute_insolation,
     make_radiation_physics,
 )
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
@@ -116,7 +116,7 @@ def test_daily_mean_rrtmgp_keeps_cos_zenith_geometric():
     f_day = jnp.array([0.5, 0.5])
     day = 3.0
     eccf = float(earth_sun_distance_factor(day, earth_orbit()))
-    # daily-mean insolation already carries eccf (the _compute_insolation
+    # daily-mean insolation already carries eccf (the compute_insolation
     # contract); the backend divides it out for cos_zenith.
     q_geom = jnp.array([300.0, 200.0])  # geometric daily-mean
     off = _run_backend(_cfg(None), None, q_geom, eccf=1.0, f_day=f_day)
@@ -128,7 +128,7 @@ def test_daily_mean_rrtmgp_keeps_cos_zenith_geometric():
 
 
 def test_compute_insolation_returns_eccf_per_branch():
-    """_compute_insolation's 4th return value is the (a/r)^2 factor: the real
+    """compute_insolation's 4th return value is the (a/r)^2 factor: the real
     distance factor for diurnal / daily-mean, exactly 1.0 for the idealized
     RCE / perpetual-equinox branches."""
     orbit = earth_orbit()
@@ -139,26 +139,26 @@ def test_compute_insolation_returns_eccf_per_branch():
 
     # diurnal
     cfg = RadiationConfig(scheme="rrtmgp", diurnal_cycle=True, orbit=orbit)
-    *_, eccf = _compute_insolation(lat, cfg, lon=lon, day_of_year=day,
+    *_, eccf = compute_insolation(lat, cfg, lon=lon, day_of_year=day,
                                    seconds_of_day=43200.0)
     assert float(eccf) == pytest.approx(eccf_ref, rel=1e-9)
 
     # daily-mean
     cfg_dm = RadiationConfig(scheme="rrtmgp", diurnal_cycle=False, orbit=orbit)
     cfg_dm = cfg_dm._replace(gray=cfg_dm.gray._replace(perpetual_equinox=False))
-    *_, eccf_dm = _compute_insolation(lat, cfg_dm, day_of_year=day)
+    *_, eccf_dm = compute_insolation(lat, cfg_dm, day_of_year=day)
     assert float(eccf_dm) == pytest.approx(eccf_ref, rel=1e-9)
 
     # circular orbit -> 1.0
     cfg_circ = RadiationConfig(scheme="rrtmgp", diurnal_cycle=True, orbit=None)
-    *_, eccf_circ = _compute_insolation(lat, cfg_circ, lon=lon,
+    *_, eccf_circ = compute_insolation(lat, cfg_circ, lon=lon,
                                         day_of_year=day, seconds_of_day=43200.0)
     assert float(eccf_circ) == 1.0
 
     # RCE fixed-zenith idealization -> 1.0 (orbit does not apply)
     cfg_rce = RadiationConfig(scheme="rrtmgp", rce_fixed_cos_zenith=0.62,
                               orbit=orbit)
-    *_, eccf_rce = _compute_insolation(lat, cfg_rce, day_of_year=day)
+    *_, eccf_rce = compute_insolation(lat, cfg_rce, day_of_year=day)
     assert float(eccf_rce) == 1.0
 
 
