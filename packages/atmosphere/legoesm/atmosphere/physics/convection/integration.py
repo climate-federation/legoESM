@@ -394,8 +394,15 @@ def make_convection_physics(
     *,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    detrained_snow_species: str = "q_s",
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
+
+    ``detrained_snow_species``: the tracer the IFS detrained snow (PSNDE)
+    joins -- ``"q_s"``, or ``"q_i"`` where the microphysics keeps rime mass
+    in q_s (P3: the one free ice category; vote 2026-12-03 V3: a, b, b).
+    KNOWN DIFFERENCE there: mass only, N_i and rime unchanged, so the mean
+    ice particle mass grows and the rime fraction drops where snow detrains.
 
     Parameters
     ----------
@@ -439,7 +446,8 @@ def make_convection_physics(
     if model_type in ("hydrostatic", "mpas"):
         return _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc)
+            defer_to_cloudsc=defer_to_cloudsc,
+            detrained_snow_species=detrained_snow_species)
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -489,6 +497,7 @@ def _make_hydrostatic_convection(
     dt: float,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    detrained_snow_species: str = "q_s",
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -1124,7 +1133,8 @@ def _make_hydrostatic_convection(
             # species, never to the surface or to cloud water (user
             # 2026-10-28, S1''/R12); no species to take it -> refuse.
             for _nm, _detr in (("q_r", getattr(conv_out, "dq_r_detr_dt", None)),
-                               ("q_s", getattr(conv_out, "dq_s_detr_dt", None)),
+                               (detrained_snow_species,
+                                getattr(conv_out, "dq_s_detr_dt", None)),
                                ("q_i", getattr(conv_out, "dq_i_conv_dt", None))):
                 if _detr is None or defer_to_cloudsc:
                     continue

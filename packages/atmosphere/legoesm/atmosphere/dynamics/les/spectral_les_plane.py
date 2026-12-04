@@ -40,6 +40,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.core.bulk_flux import (  # canonical MOST stability functions
     MOST_ZETA_CAP_WIDTH, psi_h, psi_m)
 from legoesm.atmosphere.physics._shared import (
@@ -212,6 +213,10 @@ class SpectralLESConfig(NamedTuple):
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the
     #                                 smooth |zeta| cap at 10 in the MOST surface
     #                                 layer (most_surface_flux); 0 = hard clip.
+    # condensate-MASS tracer slots of the run's microphysics (its
+    # declaration, microphysics.config.condensate_mass_slots; P3 reuses
+    # slots 4/5 for rime mass/volume): the buoyancy loading reads these.
+    condensate_slots: tuple = CONDENSATE_SLOTS
 
 
 class SpectralLESLayout(NamedTuple):
@@ -731,7 +736,8 @@ def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None):
     runs when ``sgs_buoyancy`` is on.
     """
     (S11, S22, S33, S12, S13, S23), _Smag = _strain(u, v, w, g, hg)
-    theta_v = virtual_theta(theta, tracers) if tracers is not None else theta
+    theta_v = (virtual_theta(theta, tracers, g.cfg.condensate_slots)
+               if tracers is not None else theta)
     theta_v = jnp.clip(theta_v, 1.0, None)                  # keep g/θ_v finite
     # ∂θ_v/∂z at centres: 2nd-order central interior + one-sided edges (uniform
     # dz on this plane core), matching the centre layout of ν_t.
@@ -1133,7 +1139,7 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
     return -adv + Hsgs + Vsgs
 
 
-def virtual_theta(theta, tracers):
+def virtual_theta(theta, tracers, condensate_slots=CONDENSATE_SLOTS):
     """Virtual potential temperature with condensate loading:
     ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r − q_i − q_s − q_g)`` (slots 0-5 of
     the standard microphysics layout; absent slots are absent species, slots
@@ -1141,13 +1147,13 @@ def virtual_theta(theta, tracers):
 
     ``(1/ε−1) ≈ 0.608`` from the shared ``constants.epsilon`` (R_d/R_v) — no
     re-derived 0.61 literal. A warm (≤ 3-slot) state is bit-identical to the
-    former liquid-only form."""
+    former liquid-only form.  ``condensate_slots``: the microphysics scheme's
+    condensate-MASS slots (``SpectralLESConfig.condensate_slots``; P3 leaves
+    out its rime slots 4/5)."""
     eps_v = 1.0 / constants.epsilon - 1.0
     q_v = tracers[..., 0]
-    q_c = tracers[..., 1] if tracers.shape[-1] > 1 else 0.0
-    q_r = tracers[..., 2] if tracers.shape[-1] > 2 else 0.0
-    factor = 1.0 + eps_v * q_v - q_c - q_r
-    for k in (3, 4, 5):                       # q_i, q_s, q_g when carried
+    factor = 1.0 + eps_v * q_v
+    for k in condensate_slots:                # carried condensate slots
         if tracers.shape[-1] > k:
             factor = factor - tracers[..., k]
     return theta * factor
@@ -1157,7 +1163,7 @@ def buoyancy_w_moist(theta, tracers, g: SpectralLESGrid):
     """Moist Boussinesq buoyancy on the w-faces:
     ``b = (g/θ_ref0)·(θ_v − ⟨θ_v⟩_xy)`` (same anomaly form as :func:`buoyancy_w`
     — the planar mean is absorbed by the pressure projection)."""
-    th_v = virtual_theta(theta, tracers)
+    th_v = virtual_theta(theta, tracers, g.cfg.condensate_slots)
     g_over_th = constants.g / g.cfg.theta_ref0
     b_c = g_over_th * (th_v - _planar_mean(th_v, g, keepdims=True))
     return jnp.pad(c2f(b_c), ((0, 0), (0, 0), (1, 1)))      # faces, 0 at walls

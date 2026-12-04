@@ -23,7 +23,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.precision import with_precision_override
 from legoesm.atmosphere.physics.microphysics.config import (
-    condensate_mass_slots,
+    condensate_mass_slots, require_condensate_slots,
     MICROPHYSICS_PRECISION_MODULE,
 )
 from legoesm.core.conservation import WATER_MASS_SPECIES
@@ -285,8 +285,13 @@ def make_microphysics_physics(
     relvar_from_clubb: bool = False,
     cam6_activation=None,
     cirrus_aerosol=None,
+    condensate_slots=None,
 ) -> Callable:
     """Create a physics function for microphysics matching a model's signature.
+
+    ``condensate_slots`` (``model_type="plane"`` only): the plane core's
+    ``CompressibleEulerConfig.condensate_slots``; must equal the scheme's
+    declared condensate-mass slots (``None`` = the standard slots 1-5).
 
     Parameters
     ----------
@@ -342,7 +347,8 @@ def make_microphysics_physics(
     elif model_type == "nonhydrostatic":
         fn = _make_nonhydrostatic_microphysics(microphysics_config, dt)
     elif model_type == "plane":
-        fn = _make_plane_microphysics(microphysics_config, dt)
+        fn = _make_plane_microphysics(microphysics_config, dt,
+                                      condensate_slots=condensate_slots)
     elif model_type == "mpas_nh":
         fn = _make_mpas_nh_microphysics(microphysics_config, dt)
     elif model_type == "spectral_pe":
@@ -1262,6 +1268,7 @@ _PLANE_MIN_TRACER_SLOTS = {
 def _make_plane_microphysics(
     microphysics_config: MicrophysicsConfig,
     dt: float,
+    condensate_slots=None,
 ) -> Callable:
     """Create microphysics physics_fn for the plane CompressibleEuler model.
 
@@ -1278,14 +1285,7 @@ def _make_plane_microphysics(
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(
         microphysics_config
     )
-    if scheme_name == "p3":
-        # Vote 2026-12-03 (author/GLM/codex: B, B, B): the plane cores'
-        # buoyancy and SGS stability count slots 1-5 as condensate mass.
-        raise ValueError(
-            "plane microphysics: 'p3' stores the rime MASS in slot 4 (already "
-            "inside ice, slot 3) and the rime VOLUME in slot 5, but the plane "
-            "(LES/CRM) cores count slots 1-5 as condensate mass "
-            "(condensate_mass_slots is not yet threaded into them).")
+    require_condensate_slots(scheme_name, condensate_slots, "plane microphysics")
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
     _min_slots = _min_tracer_slots_for_config(scheme_name, scheme_config)

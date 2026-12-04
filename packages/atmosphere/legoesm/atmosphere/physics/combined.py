@@ -1022,7 +1022,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.convection.scheme != "none":
         tagged_fns.append((make_convection_physics(
             config.convection, model_type, dt,
-            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc)
+            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
+            detrained_snow_species=(
+                "q_s" if "q_s" in condensate_mass_species(
+                    config.microphysics.scheme) else "q_i"))
             if convection_override is None else convection_override,
             True, "conv_prog_profile"))
     _turb_entry = None
@@ -1175,8 +1178,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
     # Water MASS species only — the canonical shared tuple (number
     # concentrations deliberately excluded; see its docstring).
-    from legoesm.diagnostics.process_ledger import LEDGER_WATER_SPECIES
-    _LEDGER_WATER = LEDGER_WATER_SPECIES
+    # P3's rime slots (q_s mass inside q_i, q_g volume) are not water mass.
+    _LEDGER_WATER = ("q_v",) + condensate_mass_species(
+        config.microphysics.scheme)
 
     def _module_ledger_row(t, p_s, dsigma, dp=None):
         """One module's per-column ``[water, energy]`` from its OWN tendency.
@@ -1819,6 +1823,7 @@ def _make_nonhydrostatic_combined(config: PhysicsConfig, dt: float) -> Callable:
         # silent no-op.
         tagged_fns.append((make_radiation_physics(
             config.radiation, "nonhydrostatic",
+            condensate_slots=condensate_mass_slots(config.microphysics.scheme),
             use_clubb_cloud_fraction=config.radiation.use_clubb_cloud_fraction,
         ), False, None))
     if config.convection.scheme != "none":
@@ -1981,6 +1986,7 @@ def _make_spectral_pe_combined(
         # the fn that advertises ``_wants_phys_state_ro``.
         tagged_fns.append((make_radiation_physics(
             config.radiation, "spectral_pe",
+            condensate_slots=condensate_mass_slots(config.microphysics.scheme),
             sfc_albedo_override=sfc_albedo_override,
             sfc_emissivity_override=sfc_emissivity_override,
             use_clubb_cloud_fraction=config.radiation.use_clubb_cloud_fraction,

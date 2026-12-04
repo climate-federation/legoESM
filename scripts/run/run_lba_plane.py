@@ -132,6 +132,8 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
         print(f"  p_sfc={setup.p_sfc_pa:.0f} Pa, lat={setup.latitude}, "
               f"day0={day0}: H={sfc0['shf']:.1f} LE={sfc0['lhf']:.1f} W/m²")
     cfg = CompressibleEulerConfig(
+        # buoyancy loads the scheme's declared condensate-mass slots
+        condensate_slots=rcp.condensate_mass_slots(microphysics),
         hyperdiff_coeff=hyperdiff, hyperdiff_rho_coeff=hyperdiff,
         hyperdiff_w_coeff=hyperdiff,
         semi_implicit_acoustic=True, substep_horizontal_acoustic=True,
@@ -165,7 +167,8 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
     # radiation + microphysics + the wind-nudging "forcing".
     physics_fn = rcp.make_rcemip_physics(
         grid, hc, tm, radiation_config, microphysics_config, dt,
-        surface_flux=False, ls_forcing_physics=setup.ls_forcing_physics)
+        surface_flux=False, ls_forcing_physics=setup.ls_forcing_physics,
+        condensate_slots=cfg.condensate_slots)
 
     state = setup.initial_state
     mass0 = float(compute_dry_mass_plane(state, grid, hc, tm))
@@ -217,7 +220,8 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
                   f"the PEAK state's profiles, not the falling-limb end state]")
         profiles = rcp.emit_crm_profiles(
             peak_state, hc, output_dir, label="LBA",
-            npz_name="lba_profiles.npz", verbose=verbose)
+            npz_name="lba_profiles.npz", verbose=verbose,
+            condensate_slots=cfg.condensate_slots)
     return {"finite": finite, "rel_mass": rel, "max_w": peak_w,
             "state": state, "setup": setup, "profiles": profiles}
 

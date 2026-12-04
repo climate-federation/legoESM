@@ -456,7 +456,8 @@ def total_energy_entry_column(p_s, dsigma, *, dT_dt=None, du_dt=None,
 
 
 def step_ledger_from_stages(phys_rows, stages, dsigma, dt, *,
-                            level_weight=None, layer_dp=None):
+                            level_weight=None, layer_dp=None,
+                            water_species=LEDGER_WATER_SPECIES):
     """One MPAS step's per-column ledger ``(nCells, N_LEDGER, 2)``.
 
     ``stages`` = ``(pre, post_dynamics, post_physics, pre_mass_fix,
@@ -466,6 +467,8 @@ def step_ledger_from_stages(phys_rows, stages, dsigma, dt, *,
     it; the physics closure discrepancy is booked to ``other_physics`` so
     ``sum(rows) == (snap(end) - snap(pre)) / dt`` exactly.  Shared by the
     serial and the cell-partition MPI step so the two cannot drift.
+    ``water_species``: the water-MASS tracers (``("q_v",)`` + the scheme's
+    declared condensate; P3's rime slots are not mass).
     ``layer_dp(p_s)`` gives the true layer masses on a hybrid grid, where
     ``p_s*dsigma`` is off over terrain; p_s is widened to the conservation
     accumulator first so a float32 dp does not leak rounding into the budget.
@@ -473,7 +476,7 @@ def step_ledger_from_stages(phys_rows, stages, dsigma, dt, *,
     from legoesm.core.conservation import conservation_accumulator
 
     def _snap(s):
-        water = [s.tracers[k].data for k in LEDGER_WATER_SPECIES
+        water = [s.tracers[k].data for k in water_species
                  if s.tracers is not None and k in s.tracers]
         dp = (None if layer_dp is None else
               layer_dp(s.p_s.data.astype(conservation_accumulator())))

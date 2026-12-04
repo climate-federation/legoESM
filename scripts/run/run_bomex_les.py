@@ -60,6 +60,7 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     MorrisonConfig,
+    condensate_mass_slots,
 )
 from legoesm.atmosphere.physics.microphysics.sdm import (  # noqa: E402
     SDMConfig,
@@ -271,6 +272,7 @@ def build(args, dtype):
     """Grid + reference column + IC + forcing profiles from the gSAM deck."""
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
+        condensate_slots=condensate_mass_slots(args.microphysics),
         z0=args.z0, dealias=True, c_s=args.cs,
         smagorinsky_dynamic=args.dynamic, sgs_model=args.sgs_model,
         time_scheme=args.time_scheme, nu_floor=args.nu_floor,
@@ -768,7 +770,8 @@ def main():
     micro_dt = (
         dt0 * args.micro_every / args.micro_substeps
         * args.micro_relax_factor)
-    micro = make_les_microphysics_fn(micro_cfg, ref, g.dz, micro_dt)
+    micro = make_les_microphysics_fn(micro_cfg, ref, g.dz, micro_dt,
+        condensate_slots=g.cfg.condensate_slots)
     forcing = make_forcing_fn(g, ref, forc, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
@@ -786,10 +789,13 @@ def main():
         if args.positive_mode == "clip":
             q = jnp.clip(tr[..., :6], 0.0, None)
             numbers = jnp.clip(tr[..., 6:], 0.0, None)
-            created = jnp.sum(jnp.clip(-tr[..., :6], 0.0, None)
+            _ws = jnp.asarray([k for k in (0,) + g.cfg.condensate_slots
+                               if k < tr.shape[-1]])          # water mass
+            created = jnp.sum(jnp.clip(-tr[..., _ws], 0.0, None)
                               * rho_c[None, None, :, None] * g.dz)
             return jnp.concatenate([q, numbers], axis=-1), created
-        return conserving_positive(tr, rho_c, g.dz)
+        return conserving_positive(tr, rho_c, g.dz,
+                                   mass_slots=g.cfg.condensate_slots)
 
     def _apply_micro(state, dt):
         created_tot = jnp.asarray(0.0, state.theta.dtype)

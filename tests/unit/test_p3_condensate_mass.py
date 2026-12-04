@@ -123,21 +123,6 @@ def test_standard_species_count_rime_as_mass(fix):
     assert abs(dm) > 1e-8 * m0, dm / m0
 
 
-def test_plane_and_les_refuse_p3():
-    """The plane/LES cores still count slots 1-5 as condensate mass (vote
-    2026-12-03: refuse until threaded)."""
-    from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
-        make_les_microphysics_fn)
-    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
-    from legoesm.atmosphere.physics.microphysics.integration import (
-        make_microphysics_physics)
-    cfg = MicrophysicsConfig(scheme="p3")
-    with pytest.raises(ValueError, match="rime"):
-        make_microphysics_physics(cfg, model_type="plane", dt=10.0)
-    with pytest.raises(ValueError, match="rime"):
-        make_les_microphysics_fn(cfg, None, 50.0, 10.0)
-
-
 def test_fv3_moist_update_excludes_rime_slots():
     """FV3 fv_update_phys: rime tendencies move no layer mass and enter
     moist_cp as zero; the default (all six water slots) is unchanged."""

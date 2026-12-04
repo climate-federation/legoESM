@@ -24,9 +24,11 @@ from legoesm.atmosphere.dynamics.crm.rce_diagnostics import (
 _DEFAULT_HEIGHTS_M = (1000.0, 5000.0, 9000.0, 12000.0)
 
 
-def _condensate_slots(n_tracers):
-    cloud = [s for s in (1, 3) if s < n_tracers]          # q_c, q_i (suspended)
-    precip = [s for s in (2, 4, 5) if s < n_tracers]      # q_r, q_s, q_g
+def _condensate_slots(n_tracers, mass_slots=(1, 2, 3, 4, 5)):
+    # mass_slots: the microphysics scheme's condensate-MASS slots (P3 keeps
+    # rime mass/volume in 4/5)
+    cloud = [s for s in (1, 3) if s < n_tracers and s in mass_slots]
+    precip = [s for s in (2, 4, 5) if s < n_tracers and s in mass_slots]
     return cloud, precip
 
 
@@ -36,10 +38,10 @@ def _level_indices(z_full, targets_m):
     return np.array(idx, dtype=int), z[np.array(idx, dtype=int)]
 
 
-def _fields(state, grid, hc, qv_slot=0):
+def _fields(state, grid, hc, qv_slot=0, mass_slots=(1, 2, 3, 4, 5)):
     tr = np.asarray(state.tracers.data)                   # (ny,nx,nlev,ntr)
     ntr = tr.shape[-1]
-    cloud, precip = _condensate_slots(ntr)
+    cloud, precip = _condensate_slots(ntr, mass_slots)
     qcloud = sum((tr[..., s] for s in cloud), np.zeros_like(tr[..., 0]))
     qprecip = sum((tr[..., s] for s in precip), np.zeros_like(tr[..., 0]))
     cond = qcloud + qprecip                               # total condensate [kg/kg]
@@ -59,13 +61,13 @@ def _fields(state, grid, hc, qv_slot=0):
 
 def save_surface_levels(out_dir, step, t_s, state, grid, hc,
                         heights_m=_DEFAULT_HEIGHTS_M, qv_slot=0,
-                        surface_fields=None):
+                        surface_fields=None, mass_slots=(1, 2, 3, 4, 5)):
     """Cheap, frequent dump: surface fields (precip, CWV, column-max |w|, sub-grid
     near-surface qv) + horizontal cross-sections at four heights of condensate, w,
     qv, MSE. One npz per call under ``<out>/snapshots/``."""
     out_dir = Path(out_dir) / "snapshots"
     out_dir.mkdir(parents=True, exist_ok=True)
-    f = _fields(state, grid, hc, qv_slot)
+    f = _fields(state, grid, hc, qv_slot, mass_slots)
     hidx, hz = _level_indices(f["z"], heights_m)
     cond, w, qv, mse = f["cond"], f["w"], f["qv"], f["mse"]
     u, v, T = f["u"], f["v"], f["T"]
@@ -94,12 +96,13 @@ def save_surface_levels(out_dir, step, t_s, state, grid, hc,
     np.savez(out_dir / f"sfc_{step:08d}.npz", **payload)
 
 
-def save_3d(out_dir, step, t_s, state, grid, hc, qv_slot=0):
+def save_3d(out_dir, step, t_s, state, grid, hc, qv_slot=0,
+            mass_slots=(1, 2, 3, 4, 5)):
     """Heavy dump (only at the requested viz days): full 3D condensate + MSE (+ w,
     T) for the 3D rendering. One npz per call under ``<out>/snapshots3d/``."""
     out_dir = Path(out_dir) / "snapshots3d"
     out_dir.mkdir(parents=True, exist_ok=True)
-    f = _fields(state, grid, hc, qv_slot)
+    f = _fields(state, grid, hc, qv_slot, mass_slots)
     np.savez(
         out_dir / f"vol_{step:08d}.npz",
         day=t_s / 86400.0, t_s=t_s, dx=grid.dx,
