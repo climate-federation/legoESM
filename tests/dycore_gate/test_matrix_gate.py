@@ -1,0 +1,585 @@
+"""Tier 2 validator (scripts/matrix/dycore_gate.py): the committed manifest
+is well-formed, and planted failures on small synthetic matrix outputs are
+caught."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from scripts.matrix import dycore_gate as dg
+
+MANIFEST = json.loads(dg.MANIFEST.read_text())
+
+
+# ---- the committed manifest ----------------------------------------------
+
+def test_manifest_covers_every_matrix_grid():
+    assert set(MANIFEST["grids"]) == set(dg.GRIDS)
+    for grid, entry in MANIFEST["grids"].items():
+        assert len(entry["cases"]) >= 20, grid
+
+
+def test_manifest_budgets_follow_the_legacy_rule():
+    for grid, entry in MANIFEST["grids"].items():
+        for key, case in entry["cases"].items():
+            cons = case.get("conservation")
+            if cons is None:
+                continue
+            for q in ("mass", "energy"):
+                b = cons[q]
+                assert b["mode"] in ("rel", "abs"), (grid, key)
+                assert math.isfinite(b["measured"]), (grid, key)
+                assert b["max"] <= dg.legacy_budget(b["measured"]), (
+                    f"{grid}:{key} {q} budget {b['max']} above the legacy "
+                    f"rule for measured {b['measured']}")
+
+
+def test_manifest_skips_have_reasons():
+    skips = {(g, k) for g, e in MANIFEST["grids"].items()
+             for k, c in e["cases"].items() if "allowed_skip" in c}
+    # the frozen SKIP debt may only shrink
+    assert skips <= {("cubed_sphere", "hydrostatic/amip/hybrid"),
+                     ("cubed_sphere", "nonhydrostatic/dcmip_tc1/height"),
+                     ("cubed_sphere", "nonhydrostatic/dcmip_tc2/height"),
+                     ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height")}
+    for g, k in skips:
+        s = MANIFEST["grids"][g]["cases"][k]["allowed_skip"]
+        assert s["reason"].strip() and s["skip_note"].strip()
+
+
+#: the physical-range policy the committed waivers were measured under
+FROZEN_ATMO_RANGES = {
+    "T": (150.0, 350.0), "T_3d": (150.0, 350.0),
+    "temperature": (150.0, 350.0), "p_s": (7.5e4, 1.1e5),
+    "surface_pressure": (7.5e4, 1.1e5), "u": (-200.0, 200.0),
+    "v": (-200.0, 200.0), "wind_speed": (0.0, 250.0), "q_v": (0.0, 0.04)}
+
+
+def test_gate_range_policy_is_the_frozen_one():
+    """Widening a bound or raising the FAIL fraction would make a range
+    violation vanish without a manifest change."""
+    assert dg.GATE_RANGES == FROZEN_ATMO_RANGES
+    assert dg.RANGE_FAIL_FRACTION == 1e-4
+
+
+def test_manifest_pass_cases_are_fully_specified():
+    for grid, entry in MANIFEST["grids"].items():
+        for key, case in entry["cases"].items():
+            if "allowed_skip" in case:
+                continue
+            assert case.get("artifacts"), (grid, key)
+            # the builder's evolution requirement, enforced on the committed
+            # entry itself (a hand-written CSV-only case cannot bypass it)
+            assert any(v.get("evolves") for v in
+                       case.get("snapshot_checks", {}).values()), (grid, key)
+            cons = case.get("conservation")
+            assert (cons is None) != ("no_conservation" not in case), (grid, key)
+            if cons is not None:
+                assert len(cons["times_days"]) == cons["n_samples_baseline"] >= 2
+                assert cons["times_days"][-1] == cons["t_end_days"]
+                for q in ("mass", "energy"):
+                    assert isinstance(cons[q]["x0"], float), (grid, key, q)
+                    assert cons[q]["min"] == dg.evolution_floor(
+                        cons[q]["measured"]), (grid, key, q)
+                    assert 0.0 <= cons[q]["min"] <= cons[q]["measured"] \
+                        <= cons[q]["max"], (grid, key, q)
+
+
+def test_round_up_2sig():
+    assert dg.round_up_2sig(1.2345e-7) == 1.3e-7
+    assert dg.round_up_2sig(1.2e-7) == 1.2e-7
+    assert dg.legacy_budget(0.0) == dg.CSV_RESOLUTION_FLOOR
+    assert dg.legacy_budget(8.0e-3) == 1.0e-2
+
+
+# ---- synthetic outputs ------------------------------------------------------
+
+GRID = "latlon"
+
+
+_LL = "legoesm.atmosphere.dynamics.gcm."
+_SOLVERS = {"williamson2": [_LL + "shallow_water_latlon_cgrid."
+                            "CGridLatLonShallowWaterModel|"],
+            "baroclinic": [_LL + "primitive_eq_latlon_cgrid."
+                           "CGridLatLonPrimitiveEquationModel|"]}
+
+
+def _ids(solvers):
+    return {"solvers": sorted(solvers),
+            "solver_steps": {k: 40 for k in solvers}}
+
+
+def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0, solvers=None):
+    return {"test": test, "grid": GRID, "equation_set": eq,
+            "resolution": "72x144", "vertical_coord": vert,
+            "status": status, "wall_time": wall, "notes": notes,
+            "solvers": _SOLVERS.get(test, []) if solvers is None else solvers,
+            "solver_steps": {k: 40 for k in (_SOLVERS.get(test, [])
+                                             if solvers is None else solvers)}}
+
+
+def _write(run_dir: Path, records, series=None, snapshots=True):
+    import numpy as np
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "summary.json").write_text(json.dumps(
+        {"results": records, "quick_mode": True}))
+    series = series or {}
+    for rec in records:
+        d = dg.case_dir(run_dir, rec)
+        d.mkdir(parents=True, exist_ok=True)
+        if snapshots and rec.get("status") == "PASS":
+            t = np.arange(3.0)
+            np.savez(d / "snapshots_latlon.npz", steps=t, times_days=t / 4,
+                     u=np.stack([np.full((4, 8), 1.0 + i) for i in range(3)]))
+        rows = series.get(dg.case_key(rec))
+        if rows is None:
+            (d / "conservation_timeseries.csv").write_text("# No data produced\n")
+            continue
+        lines = ["time_days,mass_proxy,energy_proxy,mass_plot,energy_plot"]
+        lines += [f"{i},{m!r},{e!r},0,0" for i, (m, e) in enumerate(rows)]
+        (d / "conservation_timeseries.csv").write_text("\n".join(lines) + "\n")
+
+
+BASE = [_case("shallow_water", "williamson2", "none"),
+        _case("hydrostatic", "baroclinic", "sigma"),
+        _case("nonhydrostatic", "dcmip_tc1", "height", status="SKIP",
+              notes="dcmip_tc1 on latlon: no adapter")]
+SERIES = {"shallow_water/williamson2/none": [(1.0, 10.0), (1.0, 10.0 + 1e-6)],
+          "hydrostatic/baroclinic/sigma": [(5.0, 2.0), (5.0 + 5e-13, 2.0)]}
+SKIPS = {"nonhydrostatic/dcmip_tc1/height": "no NH adapter on this grid"}
+
+
+@pytest.fixture
+def baseline(tmp_path):
+    _write(tmp_path / "base", BASE, SERIES)
+    manifest = {"grids": {GRID: dg.build_grid_entry(tmp_path / "base", GRID,
+                                                    SKIPS)}}
+    dg.freeze_identity(tmp_path / "base", GRID, manifest)
+    return tmp_path, manifest
+
+
+def _validate(tmp_path, manifest, records, series=SERIES):
+    _write(tmp_path / "run", records, series)
+    return dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False)
+
+
+def test_baseline_passes(baseline):
+    tmp_path, manifest = baseline
+    assert _validate(tmp_path, manifest, BASE) == []
+    b = manifest["grids"][GRID]["cases"]["shallow_water/williamson2/none"]
+    assert b["conservation"]["energy"]["max"] == pytest.approx(1.3e-7)
+
+
+@pytest.mark.parametrize("mutate,expect", [
+    (lambda r: [_case("shallow_water", "williamson2", "none", "FAIL")] + r[1:],
+     "status FAIL"),
+    (lambda r: [_case("shallow_water", "williamson2", "none", "ERROR")] + r[1:],
+     "status ERROR"),
+    (lambda r: r[1:], "expected case missing"),
+    (lambda r: r + [r[0]], "duplicate case"),
+    (lambda r: r + [_case("hydrostatic", "new_case", "sigma")],
+     "case not in the manifest"),
+    (lambda r: [_case("shallow_water", "williamson2", "none",
+                      notes="L2=nan")] + r[1:], "non-finite metric"),
+    (lambda r: [_case("shallow_water", "williamson2", "none",
+                      wall=float("inf"))] + r[1:], "non-finite wall_time"),
+    (lambda r: [_case("shallow_water", "williamson2", "none", "SKIP",
+                      notes="x")] + r[1:], "SKIP not allow-listed"),
+    (lambda r: r[:2] + [_case("nonhydrostatic", "dcmip_tc1", "height", "SKIP",
+                              notes="some new NotImplementedError")],
+     "SKIP note changed"),
+    (lambda r: [dict(r[0], resolution="36x72")] + r[1:], "resolution"),
+    # same prefix, extra text: an unrelated NotImplementedError
+    (lambda r: r[:2] + [_case("nonhydrostatic", "dcmip_tc1", "height", "SKIP",
+                              notes="dcmip_tc1 on latlon: no adapter; boom")],
+     "SKIP note changed"),
+    (lambda r: r[:2] + [_case("nonhydrostatic", "dcmip_tc1", "height")],
+     "allow-listed SKIP now PASSES"),
+])
+def test_planted_status_failures(baseline, mutate, expect):
+    tmp_path, manifest = baseline
+    errs = _validate(tmp_path, manifest, mutate(list(BASE)))
+    assert any(expect in e for e in errs), errs
+
+
+@pytest.mark.parametrize("series,expect", [
+    ({**SERIES, "shallow_water/williamson2/none": [(1.0, 10.0),
+                                                   (1.0, 10.0 + 1e-5)]},
+     "energy max drift"),
+    # an excursion that returns: the MAX over the run is gated, not the end
+    ({**SERIES, "hydrostatic/baroclinic/sigma": [(5.0, 2.0), (5.0 + 1e-9, 2.0),
+                                                 (5.0, 2.0)]},
+     "mass max drift"),
+    ({**SERIES, "hydrostatic/baroclinic/sigma": [(5.0, 2.0),
+                                                 (float("nan"), 2.0)]},
+     "mass max drift nan"),
+    ({k: v for k, v in SERIES.items() if k != "hydrostatic/baroclinic/sigma"},
+     "conservation_timeseries.csv missing"),
+    # truncated to the initial sample: zero drift, but not the baseline run
+    ({**SERIES, "hydrostatic/baroclinic/sigma": [(5.0, 2.0)]}, "samples"),
+    # the same drift from a scaled initial integral (wrong IC)
+    ({**SERIES, "shallow_water/williamson2/none": [(2.0, 20.0),
+                                                   (2.0, 20.0 + 2e-6)]},
+     "initial integral"),
+    # the right timestamps but a frozen (non-integrated) series
+    ({**SERIES, "shallow_water/williamson2/none": [(1.0, 10.0), (1.0, 10.0)]},
+     "below the evolution floor"),
+    # a series where the baseline had none: unbudgeted, nonfinite
+    ({**SERIES, "nonhydrostatic/dcmip_tc1/height": [(1.0, float("nan"))]},
+     None),
+])
+def test_planted_conservation_failures(baseline, series, expect):
+    tmp_path, manifest = baseline
+    recs = list(BASE)
+    if expect is None:      # the unbudgeted-series case runs dcmip_tc1 as PASS
+        case = manifest["grids"][GRID]["cases"]["nonhydrostatic/dcmip_tc1/height"]
+        case.pop("allowed_skip")
+        case["no_conservation"] = "x"
+        recs = BASE[:2] + [_case("nonhydrostatic", "dcmip_tc1", "height")]
+        expect = "not budgeted"
+    errs = _validate(tmp_path, manifest, recs, series)
+    assert any(expect in e for e in errs), errs
+
+
+def test_planted_reordered_times(baseline):
+    tmp_path, manifest = baseline
+    _write(tmp_path / "run", BASE, SERIES)
+    f = dg.case_dir(tmp_path / "run", BASE[0]) / "conservation_timeseries.csv"
+    lines = f.read_text().splitlines()
+    f.write_text("\n".join([lines[0], lines[2], lines[1]]) + "\n")
+    errs = dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False)
+    assert any("not increasing" in e for e in errs), errs
+
+
+def _npz(path, **arrays):
+    import numpy as np
+    np.savez(path, **{k: np.asarray(v, dtype=float) for k, v in arrays.items()})
+
+
+def test_planted_artifact_schema_failures(tmp_path):
+    import numpy as np
+    base, run = tmp_path / "b", tmp_path / "r"
+    base.mkdir()
+    run.mkdir()
+    _npz(base / "snapshots_latlon.npz", u=np.zeros((2, 4, 8)),
+         v=np.zeros((2, 4, 8)))
+    (base / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n1,1.0\n")
+    schema = dg.artifact_schema(base)
+    assert dg.schema_failures(schema, dg.artifact_schema(base)) == []
+    fails = dg.schema_failures(schema, dg.artifact_schema(run))
+    assert any("missing artifact snapshots_latlon.npz" in f for f in fails)
+    # an unexpected data-bearing artifact
+    (run / "snapshots_native.npz").write_bytes(b"")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "unexpected artifact snapshots_native.npz" in fails
+    (run / "snapshots_native.npz").unlink()
+    # an empty npz / a dropped array / a changed shape / a new NaN
+    _npz(run / "snapshots_latlon.npz", u=np.zeros((1, 4, 8)),
+         extra=np.zeros(3))
+    (run / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "['extra', 'v'] missing or unexpected" in fails
+    assert "u [1, 4, 8] <f8 != baseline [2, 4, 8] <f8" in fails
+    assert "columns/rows changed" in fails
+    _npz(run / "snapshots_latlon.npz", u=np.full((2, 4, 8), np.nan),
+         v=np.zeros((2, 4, 8)))
+    (run / "mean_timeseries.csv").write_text("step,mean_T\n0,1.0\n1,nan\n")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "u has 64 non-finite" in fails and "column mean_T non-finite" in fails
+
+
+def test_planted_nonfinite_location_change(tmp_path):
+    """Same NaN COUNT at a different location fails (round-8)."""
+    import numpy as np
+    base, run = tmp_path / "b", tmp_path / "r"
+    base.mkdir()
+    run.mkdir()
+    a = np.zeros((2, 4, 8))
+    a[0, 0, 0] = np.nan
+    _npz(base / "snapshots_latlon.npz", u=a)
+    (base / "mean_timeseries.csv").write_text("step,x\n0,nan\n1,1.0\n")
+    schema = dg.artifact_schema(base)
+    b = np.zeros((2, 4, 8))
+    b[1, 3, 7] = np.nan
+    _npz(run / "snapshots_latlon.npz", u=b)
+    (run / "mean_timeseries.csv").write_text("step,x\n0,1.0\n1,nan\n")
+    fails = "\n".join(dg.schema_failures(schema, dg.artifact_schema(run)))
+    assert "locations the baseline does not" in fails
+    assert "non-finite at rows [1]" in fails
+    _npz(run / "snapshots_latlon.npz", u=a)
+    (run / "mean_timeseries.csv").write_text("step,x\n0,nan\n1,1.0\n")
+    assert dg.schema_failures(schema, dg.artifact_schema(run)) == []
+
+
+def test_builder_requires_snapshot_evolution_coverage(tmp_path):
+    import numpy as np
+    _write(tmp_path / "base", BASE, SERIES, snapshots=False)
+    with pytest.raises(ValueError, match="snapshot evolution coverage"):
+        dg.build_grid_entry(tmp_path / "base", GRID, SKIPS)   # CSV-only
+    for rec in BASE[:2]:
+        t = np.arange(1.0)                                    # one frame
+        _npz(dg.case_dir(tmp_path / "base", rec) / "snapshots_latlon.npz",
+             steps=t, times_days=t, u=np.ones((1, 4, 8)))
+    with pytest.raises(ValueError, match="snapshot evolution coverage"):
+        dg.build_grid_entry(tmp_path / "base", GRID, SKIPS)
+
+
+def test_planted_range_policy_change(tmp_path):
+    import numpy as np
+    rec = _case("hydrostatic", "baroclinic", "sigma")
+    _npz(tmp_path / "snapshots_latlon.npz",
+         T_3d=np.r_[np.full(99, 250.0), 120.0])
+    got = dg.range_fails(tmp_path, rec)
+    waivers = {k: dict(v, bounds=[100.0, 350.0]) for k, v in got.items()}
+    assert any("range policy" in f for f in dg.waiver_failures(waivers, got))
+
+
+def test_planted_range_waiver_failures(tmp_path):
+    import numpy as np
+    rec = _case("hydrostatic", "baroclinic", "sigma")
+    _npz(tmp_path / "snapshots_latlon.npz",
+         T_3d=np.r_[np.full(99, 250.0), 120.0])          # 1 % below 150 K
+    got = dg.range_fails(tmp_path, rec)
+    assert set(got) == {"snapshots_latlon.npz:T_3d"}
+    fails = dg.waiver_failures({}, got)
+    assert any("not waived" in f for f in fails)
+    assert dg.waiver_failures(got, got) == []            # its own baseline
+    worse = {k: dict(v, min=v["min"] - 20.0) for k, v in got.items()}
+    assert any("worse than its waiver" in f
+               for f in dg.waiver_failures(got, worse))
+    wider = {k: dict(v, frac=2 * v["frac"]) for k, v in got.items()}
+    assert any("worse than its waiver" in f
+               for f in dg.waiver_failures(got, wider))
+
+
+def test_planted_identity_failures():
+    from tests.dycore_gate.registry import REGISTRY
+    recs = [dict(r) for r in BASE[:2]]
+    assert dg.identity_failures(recs, GRID, REGISTRY) == []
+    # no identity recorded
+    errs = dg.identity_failures(
+        [dict(recs[0], solvers=[], solver_steps={})] + recs[1:], GRID, REGISTRY)
+    assert any("stepped none of its family" in e for e in errs)
+    errs = dg.identity_failures(
+        [{k: v for k, v in recs[0].items() if k != "solver_steps"}] + recs[1:],
+        GRID, REGISTRY)
+    assert any("no solver_steps recorded" in e for e in errs)
+    # `solvers` lists an approved core while the count map hides another one
+    retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")
+    errs = dg.identity_failures(
+        [dict(recs[0], solver_steps={**recs[0]["solver_steps"], retired: 5})]
+        + recs[1:], GRID, REGISTRY)
+    assert any("disagree with solver_steps" in e for e in errs)
+    assert any("RETIRED atmosphere solver" in e for e in errs)
+    # the PE case now steps another grid's core: wrong grid + PE uncovered
+    swapped = [recs[0], dict(recs[1], **_ids([
+        _LL + "primitive_eq_mpas.MPASPrimitiveEquationModel|"]))]
+    errs = "\n".join(dg.identity_failures(swapped, GRID, REGISTRY))
+    assert "registered for matrix grid 'icosahedral'" in errs
+    assert "CGridLatLonPrimitiveEquationModel [any] is registered" in errs
+    errs = dg.identity_failures(
+        [recs[0], dict(recs[1], **_ids(["legoesm.x.NewCore|"]))], GRID,
+        REGISTRY)
+    assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
+    # a registered core plus an unregistered one in the same case
+    errs = dg.identity_failures(
+        [recs[0], dict(recs[1], **_ids(recs[1]["solvers"]
+                                       + ["legoesm.x.NewCore|"]))],
+        GRID, REGISTRY)
+    assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
+    # a retired solver stepped, then the case SKIPs
+    retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")
+    errs = dg.identity_failures(
+        recs + [_case("nonhydrostatic", "dcmip_tc1", "height", "SKIP",
+                      solvers=[retired])], GRID, REGISTRY)
+    assert any("RETIRED atmosphere solver" in e for e in errs)
+
+
+def test_planted_same_grid_swap_without_frozen_identity():
+    """Before any identity is frozen, the reviewed case families still catch
+    a SW case stepping the PE core (and vice versa)."""
+    from tests.dycore_gate.registry import REGISTRY
+    recs = [dict(r) for r in BASE[:2]]
+    sw, pe = recs[0]["solvers"], recs[1]["solvers"]
+    swapped = [dict(recs[0], **_ids(pe)), dict(recs[1], **_ids(sw))]
+    errs = "\n".join(dg.identity_failures(swapped, GRID, REGISTRY))
+    assert "outside its reviewed family" in errs
+    # a legitimate core plus an extra registered one
+    extra = [dict(recs[0], **_ids(sw + pe)), recs[1]]
+    errs = "\n".join(dg.identity_failures(extra, GRID, REGISTRY))
+    assert "outside its reviewed family" in errs
+
+
+def test_planted_snapshot_and_ic_failures(tmp_path):
+    import numpy as np
+    base, run = tmp_path / "b", tmp_path / "r"
+    base.mkdir()
+    run.mkdir()
+    t = np.arange(3.0)
+    u = np.stack([np.full((4, 8), 1.0), np.full((4, 8), 2.0),
+                  np.full((4, 8), 3.0)])
+    _npz(base / "snapshots_latlon.npz", steps=t, times_days=t / 2, u=u)
+    ref = dg.snapshot_checks(base)
+    assert dg.snapshot_failures(ref, ref) == []
+    # a repeated initial snapshot: right schema, no evolution
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
+         u=np.stack([u[0]] * 3))
+    assert any("stopped evolving" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # one advanced frame repeated (first != last, but a stalled trajectory)
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
+         u=np.stack([u[0], u[1], u[1]]))
+    assert any("stopped evolving" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # a one-ULP change is not evolution
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2,
+         u=np.stack([u[0], u[0], np.nextafter(u[0], 9.0)]))
+    assert any("stopped evolving" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # a different initial condition
+    _npz(run / "snapshots_latlon.npz", steps=t, times_days=t / 2, u=u * 1.01)
+    assert any("initial condition changed" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+    # a shifted save schedule
+    _npz(run / "snapshots_latlon.npz", steps=t + 1, times_days=t / 2, u=u)
+    assert any("saved steps differ" in f
+               for f in dg.snapshot_failures(ref, dg.snapshot_checks(run)))
+
+
+def test_planted_fp32_roundoff_is_not_evolution(tmp_path):
+    import numpy as np
+    t = np.arange(3.0)
+    base = np.ones((4, 8), dtype=np.float32)
+    real = np.stack([base, base * 1.01, base * 1.02]).astype(np.float32)
+    np.savez(tmp_path / "snapshots_latlon.npz", steps=t, times_days=t, u=real)
+    ref = dg.snapshot_checks(tmp_path)
+    assert ref["snapshots_latlon.npz"]["changes"]["u"] == [True, True]
+    ulp = np.stack([base, np.nextafter(base, 2.0, dtype=np.float32),
+                    np.nextafter(np.nextafter(base, 2.0, dtype=np.float32),
+                                 2.0, dtype=np.float32)])
+    np.savez(tmp_path / "snapshots_latlon.npz", steps=t, times_days=t, u=ulp)
+    got = dg.snapshot_checks(tmp_path)
+    assert any("stopped evolving" in f for f in dg.snapshot_failures(ref, got))
+    one_cell = np.stack([base] * 3)
+    one_cell[1, 0, 0] = 1.5
+    one_cell[2, 0, 0] = 2.0
+    np.savez(tmp_path / "snapshots_latlon.npz", steps=t, times_days=t,
+             u=one_cell.astype(np.float32))
+    got = dg.snapshot_checks(tmp_path)
+    # a large change in one cell is a real change (above the round-off
+    # floor); only sub-round-off changes are rejected
+    assert got["snapshots_latlon.npz"]["changes"]["u"] == [True, True]
+
+
+def test_planted_frozen_identity_failures(baseline):
+    """Same-grid substitution and a short run (fewer step calls) fail
+    against the frozen per-case identity."""
+    from tests.dycore_gate.registry import REGISTRY
+    _, manifest = baseline
+    cases = manifest["grids"][GRID]["cases"]
+    recs = [dict(r) for r in BASE[:2]]
+    assert dg.identity_failures(recs, GRID, REGISTRY, cases) == []
+    sw, pe = recs[0]["solvers"][0], recs[1]["solvers"][0]
+    swapped = [dict(recs[0], solvers=[pe], solver_steps={pe: 40}), recs[1]]
+    errs = dg.identity_failures(swapped, GRID, REGISTRY, cases)
+    assert any("frozen identity" in e for e in errs), errs
+    short = [dict(recs[0], solver_steps={sw: 3}), recs[1]]
+    errs = dg.identity_failures(short, GRID, REGISTRY, cases)
+    assert any("frozen identity" in e for e in errs), errs
+    cases["shallow_water/williamson2/none"].pop("identity")
+    errs = dg.identity_failures(recs, GRID, REGISTRY, cases)
+    assert any("no frozen identity" in e for e in errs), errs
+
+
+def test_no_summary_fails(tmp_path, baseline):
+    _, manifest = baseline
+    (tmp_path / "empty").mkdir()
+    errs = dg.validate(tmp_path / "empty", GRID, manifest)
+    assert errs and "no summary.json" in errs[0]
+
+
+@pytest.mark.parametrize("body,expect", [
+    ("import time\ntime.sleep(30)\n", "TIMEOUT"),
+    # writes a valid-looking summary, then fails
+    ("import sys, pathlib\n"
+     "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+     "(out / 'summary.json').write_text('{}')\nsys.exit(3)\n",
+     "matrix exited 3"),
+    ("pass\n", "no summary.json from this run"),
+])
+def test_planted_run_failures(tmp_path, monkeypatch, body, expect):
+    fake = tmp_path / "fake_matrix.py"
+    fake.write_text(body)
+    monkeypatch.setattr(dg, "MATRIX", fake)     # the gate's own knob
+    err = dg.run_matrix(GRID, tmp_path / "out", timeout_min=0.02)
+    assert err is not None and expect in err, err
+
+
+def test_planted_stale_output_dir(tmp_path):
+    """A pre-existing directory (e.g. a partial run's CSVs) is refused."""
+    (tmp_path / "out" / "shallow_water").mkdir(parents=True)
+    err = dg.run_matrix(GRID, tmp_path / "out", timeout_min=0.02)
+    assert err is not None and "fresh" in err
+
+
+def test_cli_exit_code(baseline, tmp_path):
+    _, manifest = baseline
+    _write(tmp_path / "run", BASE[1:], SERIES)       # a case missing
+    mpath = tmp_path / "m.json"
+    mpath.write_text(json.dumps(manifest))
+    rc = dg.main(["--grid", GRID, "--validate-only", str(tmp_path / "run"),
+                  "--manifest", str(mpath)])
+    assert rc == 1
+    _write(tmp_path / "ok", BASE, SERIES)
+    # the CLI checks artifacts against the synthetic baseline's own schema
+    assert dg.main(["--grid", GRID, "--validate-only", str(tmp_path / "ok"),
+                    "--manifest", str(mpath)]) == 0
+
+
+@pytest.mark.parametrize("paths,run", [
+    ([], True),                                             # unknown -> run
+    (["docs/x.md"], False),
+    (["README.md", "docs/fig.png"], False),
+    (["tests/atmosphere/notes.md"], True),       # prose under tests/: runs
+    ([".github/workflows/README.md"], True),
+    ([".claude/settings.json"], True),
+    (["tests/unit/test_foo.py"], True),                     # tests are code
+    (["docs/data.txt"], True),
+    (["packages/atmosphere/legoesm/atmosphere/dynamics/gcm/spectral_pe.py"], True),
+    (["packages/core/legoesm/core/conservation.py"], True),
+    (["packages/core/legoesm/grids/latlon.py"], True),
+    (["packages/coupler/legoesm/driver/config.py"], True),
+    (["tests/test_cases/dcmip2008/x.py"], True),
+    (["tests/dycore_gate/budgets.json"], True),
+    (["scripts/matrix/run_atmosphere_test_matrix.py"], True),
+    (["packages/land/legoesm/land/slab_land.py"], True),    # unsure -> run
+    ([".github/workflows/dycore-gate.yml"], True),
+    ([".github/workflows/ci.yml"], True),
+    (["docs/a.md", "packages/ocean/legoesm/ocean/eos.py"], True),
+])
+def test_tier2_path_classifier(paths, run):
+    assert dg.needs_tier2(paths) is run
+
+
+def test_planted_case_directory_collision(tmp_path, baseline):
+    _, manifest = baseline
+    recs = BASE + [dict(_case("shallow_water", "williamson2", ""),
+                        test="williamson2")]
+    recs[-1]["vertical_coord"] = None          # same key AND dir as 'none'
+    _write(tmp_path / "run", recs, SERIES)
+    errs = dg.validate(tmp_path / "run", GRID, manifest,
+                       check_artifacts=False)
+    assert any("duplicate case" in e for e in errs), errs
+
+
+def test_planted_resolved_directory_collision(tmp_path, baseline):
+    """Two distinct case keys whose artifact paths resolve to one directory."""
+    _, manifest = baseline
+    alias = dict(BASE[0], test="williamson2/../williamson2")
+    errs = dg.validate(_write(tmp_path / "run", BASE + [alias], SERIES)
+                       or tmp_path / "run", GRID, manifest,
+                       check_artifacts=False)
+    assert any("shares its artifact directory" in e for e in errs), errs

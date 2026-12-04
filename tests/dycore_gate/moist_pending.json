@@ -1,0 +1,219 @@
+{
+  "_doc": "MOIST_PENDING (CODEOWNERS-protected): open violations of the STRICT moist-buoyancy rule, being fixed on the tracking branch. May only SHRINK (tests/dycore_gate/test_moist_buoyancy.py ratchets it against the base commit and a frozen copy). Each probe still RUNS, xfail(strict=True): a fix makes it XPASS and fails the gate until the entry (or the fixed class) is removed. 'fails' = the held-open legs / 'dry_bitwise'; any other failure is a hard gate failure. 'held_ratio' = each held leg's failure signature (0.0 = passive: moisture leaves the gated fields bit-unchanged; else [ratio, cos] per field, kept within MOIST_HELD_TOL); 'held_dry' = the held q=0-vs-dry max |diff| per field (may not grow beyond MOIST_HELD_DRY_FACTOR or appear in a new field). Measured 2026-12-01 on e58acc332a. 'driver_route' = what the driver-route probe (the production factory's moist/dry configs) is additionally held to: extra 'fails', its own held_ratio / held_dry signatures; same shrink-only rules.",
+  "pending": {
+    "moist_pe_spectral": {
+      "fails": [
+        "vapour",
+        "condensate:q_c",
+        "condensate:q_r",
+        "condensate:q_i",
+        "condensate:q_s",
+        "condensate:q_g",
+        "mixed"
+      ],
+      "held_ratio": {
+        "vapour": 0.0,
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "condensate:q_i": 0.0,
+        "condensate:q_s": 0.0,
+        "condensate:q_g": 0.0,
+        "mixed": 0.0
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "moisture PASSIVE: one-step wind response to a 2 g/kg q_v (or condensate, or both) anomaly is exactly 0; the geopotential is integrated from dry T (no virtual-temperature path)",
+      "driver_route": {
+        "fails": [
+          "dry_bitwise"
+        ],
+        "held_dry": {
+          "lnps_hat": [
+            7.11e-15,
+            4.47e-16
+          ]
+        },
+        "reason": "the PRODUCTION factory config (Kessler deck, fixers as the driver sets them) with zero-moisture tracers is not bit-identical to the same config with no tracers (lnps_hat max |diff| 7.1e-15 after one step); PLAUSIBLE cause: the production mass fixer, as confirmed on MPAS PE"
+      }
+    },
+    "moist_pe_latlon": {
+      "fails": [
+        "vapour",
+        "condensate:q_c",
+        "condensate:q_r",
+        "condensate:q_i",
+        "condensate:q_s",
+        "condensate:q_g",
+        "mixed"
+      ],
+      "held_ratio": {
+        "vapour": 0.0,
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "condensate:q_i": 0.0,
+        "condensate:q_s": 0.0,
+        "condensate:q_g": 0.0,
+        "mixed": 0.0
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "moisture PASSIVE: one-step u/v response to a 2 g/kg q_v (or condensate, or both) anomaly is exactly 0; geopotential and the R T grad(ln p_s) term use dry T"
+    },
+    "moist_pe_mpas": {
+      "fails": [
+        "vapour",
+        "condensate:q_c",
+        "condensate:q_r",
+        "condensate:q_i",
+        "condensate:q_s",
+        "condensate:q_g",
+        "mixed"
+      ],
+      "held_ratio": {
+        "vapour": 0.0,
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "condensate:q_i": 0.0,
+        "condensate:q_s": 0.0,
+        "condensate:q_g": 0.0,
+        "mixed": 0.0
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "moisture PASSIVE: one-step edge-wind response to a 2 g/kg q_v (or condensate, or both) anomaly is exactly 0; the geopotential is integrated from dry T",
+      "driver_route": {
+        "fails": [
+          "dry_bitwise"
+        ],
+        "held_dry": {
+          "p_s": [
+            5.83e-11,
+            5.83e-11
+          ]
+        },
+        "reason": "the PRODUCTION factory config (Kessler deck, fixers as the driver sets them) with zero-moisture tracers is not bit-identical to the same config with no tracers (p_s max |diff| 5.8e-11 Pa after one step); CONFIRMED cause: the production mass fixer (fix_mass=True; with it off the same configs are bit-identical)"
+      }
+    },
+    "moist_nh_spectral": {
+      "fails": [
+        "vapour",
+        "condensate:q_c",
+        "condensate:q_r",
+        "mixed"
+      ],
+      "held_ratio": {
+        "vapour": 0.0,
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "mixed": 0.0
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "moisture PASSIVE: one-step div/w response to a 2 g/kg q_v (or condensate, or both) tracer anomaly is exactly 0"
+    },
+    "moist_nh_mpas": {
+      "fails": [
+        "vapour",
+        "condensate:q_c",
+        "condensate:q_r",
+        "mixed"
+      ],
+      "held_ratio": {
+        "vapour": 0.0,
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "mixed": 0.0
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "moisture PASSIVE: one-step u/w response to a 2 g/kg q_v (or condensate, or both) tracer anomaly is exactly 0. Probe convention: rho_prime is DRY density (MPASNonHydrostaticState), so the dry equivalent adds the moist mass; a fix that reinterprets rho_prime as total density must change the probe's convention (code-owner review)"
+    },
+    "moist_pe_cubed_sphere": {
+      "fails": [
+        "condensate:q_c",
+        "condensate:q_r",
+        "mixed"
+      ],
+      "held_ratio": {
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "mixed": {
+          "u": [
+            1.883,
+            0.785
+          ],
+          "v": [
+            1.617,
+            0.564
+          ]
+        }
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "vapour PASSES (ratio 0.9999 on the moist=True arm); NO condensate loading: the wind response to a 2 g/kg condensate anomaly (Kessler cloud or rain slot) is exactly 0 (only sphum enters, via zvir), so the mixed leg reads the vapour-only response (ratio 1.88 u, 1.62 v)",
+      "driver_route": {
+        "held_ratio": {
+          "mixed": {
+            "u": [
+              1.89,
+              0.788
+            ],
+            "v": [
+              1.643,
+              0.57
+            ]
+          }
+        },
+        "reason": "same failures as the direct probe; the factory deck (km=5, production damping) gives its own mixed-leg signature"
+      }
+    },
+    "moist_nh_cubed_sphere": {
+      "fails": [
+        "condensate:q_c",
+        "condensate:q_r",
+        "mixed",
+        "dry_bitwise"
+      ],
+      "held_ratio": {
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "mixed": {
+          "u": [
+            1.884,
+            0.787
+          ],
+          "v": [
+            1.628,
+            0.567
+          ],
+          "w": [
+            -0.274,
+            -0.275
+          ]
+        }
+      },
+      "held_dry": {
+        "delp": [
+          6.37e-11,
+          2.21e-12
+        ],
+        "delz": [
+          1.26e-11,
+          4.67e-13
+        ],
+        "pt": [
+          3.07e-12,
+          7.11e-14
+        ],
+        "u": [
+          5.33e-13,
+          2.34e-14
+        ],
+        "v": [
+          6.27e-13,
+          2.44e-14
+        ],
+        "w": [
+          1.2e-12,
+          2.97e-14
+        ]
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "vapour PASSES (ratio 0.9999); NO condensate loading (response to a cloud or rain anomaly exactly 0; mixed leg ratio 1.88 u, 1.63 v, -0.27 w); and moist=True with q=0 is NOT bit-identical to moist=False (max |diff| delp 6.4e-11 Pa, w 1.2e-12 m/s after one step; independent of the tracer count; PLAUSIBLE cause: the moist NH arm takes the non-adiabatic remap branch)"
+    }
+  }
+}
