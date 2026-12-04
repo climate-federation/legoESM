@@ -40,10 +40,10 @@ never a callback; C7 the deck is the spec's own duo configuration.
 WHAT THIS MODULE DOES NOT DO: it introduces no numerics beyond its own
 pressure diagnostics (p_var_hydrostatic / p_var_nonhydrostatic /
 pt_to_theta_v, ported literally with the oracle's operation order); the
-barrier and exchange extents are the halo module's; d_con = 0.0 throughout
-and is NOT a parameter of this module -- the KE-to-heat pathway and its
-heat_source allocation (dyn_core.F90:322-325, gated on d_con > 1.0E-5) are
-inactive on the shipped duo decks; the moist path is supported on BOTH arms
+barrier and exchange extents are the halo module's; FV3 d_con rides the
+deck (``cfg.d_con``) into the acoustic loop, which owns the KE-to-heat
+pathway (dyn_core.F90:318-321, :1280-1286, :1754-1777; 0.0 on the oracle
+decks); the moist path is supported on BOTH arms
 (zvir != 0 couples dp1 into pt_to_theta_v and r_vir into the remap, and
 on the NH arm also into the pkz this module recomputes at :299-322;
 consv_te > CONSV_MIN runs the total-energy fixer through the
@@ -311,7 +311,8 @@ def _hs_face_jax(ctx, t: int, n: int, ng: int):
     hs6 = getattr(ctx, "hs6", None)
     if hs6 is None:
         return np.zeros((n + 2 * ng, n + 2 * ng), dtype=np.float64)
-    return np.asarray(hs6[t], dtype=np.float64)
+    # jnp: hs6 is a traced leaf on the jitted (dynamic-ctx) lane
+    return jnp.asarray(hs6[t], dtype=jnp.float64)
 
 
 def pt_to_theta_v(pt, pkz, *, n: int, ng: int, dp1=None):
@@ -436,7 +437,11 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      hord_tr: int = 6, tracer_q_split: int = 0,
                      nord_tr: int = 0, trdm2=0.0, lim_fac=1.0,
                      z_tracer: bool = True, inline_q: bool = False,
-                     fill: bool = False) -> dict:
+                     fill: bool = False,
+                     dp2_seam_blend: bool = True,
+                     hydrostatic_logp: bool = False,
+                     beta: float = 0.0,
+                     omega_diag: bool = False) -> dict:
     """One ``fv_dynamics`` call: ``bdt`` of model time (:451-674), functional.
 
     C4/D4 returns ``{"state", "press", "q", "omga", "nh", "stages",
@@ -452,6 +457,10 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     (6,m_a,m_a,km+1), zs/ws3 padded (6,m_a,m_a), ws compute (6,n,n),
     pe/peln (6,)+field_shape, pk compute (6,n,n,km+1).  This module
     re-derives none of them (R9).
+
+    ``dp2_seam_blend`` (static, default True) is the tracer step's
+    seam-consistent dp2, a KNOWN DIFFERENCE from Fortran documented on
+    ``fv3_tracer2d.tracer_2d_1l_sixface``; False is the oracle arithmetic.
 
     ``stages`` is the LAST n_map iteration's acoustic payload, by return
     not callback (C6/R8; the spec's stage_hook is not ported): S10 the
@@ -483,7 +492,23 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     pt enters as TEMPERATURE and leaves as TEMPERATURE (theta_v in
     between: :396-408 in, fv_mapz.F90:209-217 out); a caller stopping in
     between gets theta_v.  omga is returned but meaningless (use_old_omega
-    fill not ported; it touches no parity field).
+    fill not ported; it touches no parity field) unless ``omega_diag``.
+
+    ``omega_diag`` (static, default False = byte-identical program): fills
+    ``omga`` before the last remap with the first term of dyn_core.F90's
+    hydrostatic ``use_old_omega`` branch (:1638-1646), ``(pe(k+1) -
+    pem(k+1)) / dt`` at each layer's bottom interface, which the ported
+    fv_mapz interpolation (:504-523) then carries to the Eulerian centres.
+    KNOWN DIFFERENCES from the Fortran: ``pem`` is the interface pressure
+    at the start of the remap interval (``mdt``), not of the last acoustic
+    substep, so omga is the interval-mean Lagrangian rate; ``adv_pe``
+    (:1650, the V.grad(p) term) is not ported, so omga is the pressure
+    tendency of the Lagrangian surfaces, not the full omega (the gap grows
+    where winds cross pressure gradients, e.g. over orography).  Also returns ``pre_remap``, the
+    D-grid ``u``/``v`` handed to the last remap, so a caller can split the
+    dynamics' wind change into the Lagrangian step and the remap (the
+    model's vertical advection).  Prognostic fields are unchanged: omga is
+    read only by the remap's own omega interpolation.
     """
     # ---- static entry guards (C3/C5/D6): fail-closed, never a silent lane
     if k_split < 1:
@@ -643,6 +668,10 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     # (1.E5 is the literal reference surface pressure, not a tunable)
     dp0 = (ak[1:] - ak[:-1]) + (bk[1:] - bk[:-1]) * 1.0e5
 
+    if omega_diag and not (hydrostatic and km > REMAP_MIN_NPZ):
+        raise ValueError(
+            "omega_diag needs the hydrostatic arm with a remap (km > "
+            f"{REMAP_MIN_NPZ}); got hydrostatic={hydrostatic}, km={km}")
     if not hydrostatic and nh is None:
         # R9/D5: the NH carry is functional; build the seed once here so
         # every n_map iteration is the same program (see D1 below)
@@ -674,12 +703,15 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     te0_2d = None
     if abs(consv_te) > _CONSV_MIN:
         _gs = ctx.gs6
-        _stack = lambda k: jnp.asarray(  # noqa: E731
-            np.stack([np.asarray(_gs[t][k]) for t in range(nb)]))
+        # jnp, not np: on the jitted production ctx the gridstruct and
+        # hs6 leaves can be TRACED (a dynamic ctx), and np.asarray of a
+        # tracer raises; on the numpy ctx this is the same values.
+        _stack = lambda k: jnp.stack(  # noqa: E731
+            [jnp.asarray(_gs[t][k]) for t in range(nb)])
         _rsin2, _cosa_s = _stack("rsin2"), _stack("cosa_s")
         _area = _stack("area")
-        _hs = jnp.asarray(np.stack([_hs_face_jax(ctx, t, n, ng)
-                                    for t in range(nb)]))
+        _hs = jnp.stack([_hs_face_jax(ctx, t, n, ng)
+                         for t in range(nb)])
         qc = (zvir * q[sphum_index][:, ia:ia + n, ia:ia + n, :]
               if zvir != 0.0 else None)
         te0_2d = total_energy_2d_hydrostatic_jax(
@@ -733,6 +765,11 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         # two unrelated things (the moist zvir*q above and this delp
         # snapshot), and one of them is now live on this lane.
         dp1_delp = st["delp"]
+        if omega_diag:
+            # dyn_core.F90:452-456 pem = ptop + cumsum(delp), the bottom
+            # interfaces of the compute window, at the interval start
+            pem_bot = ptop + jnp.cumsum(
+                dp1_delp[:, ia:ia + n, ia:ia + n, :], axis=-1)
         # dyn_core.F90:313-316 sits INSIDE dyn_core: one zeroing per n_map
         # call (never per acoustic sub-step); k_split=1 makes it once per
         # fv_dynamics_step.  This module owns the zeroing (D3).
@@ -748,7 +785,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                               remap_follows=remapped,
                               hydrostatic=hydrostatic, nh=nhc,
                               p_fac=p_fac, a_imp=a_imp, dp0=dp0,
-                              use_logp=use_logp, flux_cap=fc)
+                              use_logp=use_logp, flux_cap=fc,
+                              hydrostatic_logp=hydrostatic_logp,
+                              beta=beta)
         st = ac["state"]
         nhc = ac["nh"]
         g = ac["press"]
@@ -785,7 +824,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                                        dt=mdt, q_split=tracer_q_split,
                                        nord_tr=nord_tr, trdm=trdm2,
                                        lim_fac=lim_fac, z_tracer=z_tracer,
-                                       inline_q=inline_q, batched=batched)
+                                       inline_q=inline_q, batched=batched,
+                                       dp2_seam_blend=dp2_seam_blend)
             # The routine returns a DICT (C4: everything the spec
             # mutates). Binding the whole dict to qq made the remap's
             # `qq[i]` a KeyError on any run with tracers.
@@ -820,7 +860,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     .set(g["pk"])
             # SEVEN elements, like the other return: the carry gained
             # nsplt/nsplt_exceeded and this early branch was missed.
-            return (st, newpr, qq, om, nhc, nspl, nexc), ac["stages"]
+            return (st, newpr, qq, om, nhc, nspl, nexc), (ac["stages"], None)
 
         # press refresh hoisted out of the spec's per-face loop: each
         # face's update touches only that face's slices and no face reads
@@ -828,6 +868,16 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         pr = dict(pr)
         pr["pe"] = g["pe"]
         pr["peln"] = g["peln"]
+        pre_remap = None
+        if omega_diag and last_step:
+            # dyn_core.F90:1642 omga(k) = (pe(k+1) - pem(k+1)) * rdt, pe
+            # the Lagrangian interfaces the remap starts from; layout
+            # (face, i, k, j) -> (face, i, j, k)
+            pe_bot = jnp.transpose(g["pe"][:, 1:n + 1, 1:, 1:n + 1],
+                                   (0, 1, 3, 2))
+            om = om.at[:, ia:ia + n, ia:ia + n, :].set(
+                ((pe_bot - pem_bot) / mdt).astype(om.dtype))
+            pre_remap = {"u": st["u"], "v": st["v"]}
         if hydrostatic:
             if "pk_remap" not in g:
                 raise RuntimeError(
@@ -1012,7 +1062,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                                  fixer_on=True)
                     for t in range(nb)])
 
-        return (st, pr, qq, om, nhc, nspl, nexc), ac["stages"]
+        return (st, pr, qq, om, nhc, nspl, nexc), (ac["stages"], pre_remap)
 
     # nsplt seeds at 1 (a schedule of all-ones is "no sub-cycling", the
     # correct answer when nq == 0 and the tracer routine never runs) and
@@ -1026,19 +1076,20 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     # is first AND last.  Middle iterations' stage payloads are dropped,
     # exactly as the spec drops the middle press bundles.
     if k_split == 1:
-        carry, stages = _n_map(carry0, True)
+        carry, (stages, pre_remap) = _n_map(carry0, True)
     else:
         def _mid(c, _):
             c2, _s = _n_map(c, False)
             return c2, None
         carry, _ = lax.scan(_mid, carry0, None, length=k_split - 1)
-        carry, stages = _n_map(carry, True)
+        carry, (stages, pre_remap) = _n_map(carry, True)
     state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
-    return {"state": state, "press": press, "q": q, "omga": omga, "nh": nh,
+    extra = {"pre_remap": pre_remap} if omega_diag else {}
+    return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
             # gate and works on this dict unchanged.
             "nsplt": nsplt, "nsplt_exceeded": nsplt_exceeded,
-            "omga_is_meaningless": True,
+            "omga_is_meaningless": not omega_diag,
             "pt_units": "K" if remapped else "theta_v",
             "stages": stages}
 
@@ -1057,7 +1108,11 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               trdm2=0.0, lim_fac=1.0, z_tracer: bool = True,
                               inline_q: bool = False, zvir: float = 0.0,
                               consv_te: float = 0.0, out_shardings=None,
-                              batched: bool = False):
+                              batched: bool = False,
+                              dp2_seam_blend: bool = True,
+                              hydrostatic_logp: bool = False,
+                              beta: float = 0.0,
+                              omega_diag: bool = False):
     """Static (C3/D5): ctx, km and every DECK constant.  Dynamic: only
     state, press, q, bdt, omga and nh.
 
@@ -1080,7 +1135,10 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             hord_tr=hord_tr, tracer_q_split=tracer_q_split,
             nord_tr=nord_tr, trdm2=trdm2, lim_fac=lim_fac,
             fill=fill,
-            z_tracer=z_tracer, inline_q=inline_q, batched=batched)
+            z_tracer=z_tracer, inline_q=inline_q, batched=batched,
+            dp2_seam_blend=dp2_seam_blend,
+            hydrostatic_logp=hydrostatic_logp, beta=beta,
+            omega_diag=omega_diag)
 
     # THE RETURN CARRIES TWO NON-ARRAY LEAVES -- `pt_units` (a str) and
     # `omga_is_meaningless` (a bool) -- and jit refuses to return either
@@ -1102,7 +1160,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             "compiled -- the state sanity check converts traced values "
             "to Python. Use the eager fv_dynamics_step for checked runs.")
 
-    _meta = {"omga_is_meaningless": True,
+    _meta = {"omga_is_meaningless": not omega_diag,
              "pt_units": "K" if km > REMAP_MIN_NPZ else "theta_v"}
 
     def _arrays_only(*a, **kw):
@@ -1126,7 +1184,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             # codex: sharding them is layout-correct) and leaving it
             # unconstrained makes GSPMD resolve it REPLICATED, i.e. a
             # full gather of every stage array at each step's boundary.
-            _face_roots = ("state", "press", "q", "omga", "nh", "stages")
+            _face_roots = ("state", "press", "q", "omga", "nh", "stages",
+                           "pre_remap")
             out = {**out,
                    **{k: jax.tree.map(
                           lambda x: jax.lax.with_sharding_constraint(

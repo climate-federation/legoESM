@@ -883,6 +883,10 @@ class SegmentForcing(NamedTuple):
     # Column-mean ozone VMR above the model top (ncol,) for the RRTMGP
     # overhead layer.  ``None`` => the solver falls back to the top-layer o3.
     o3_top_vmr: jax.Array | None = None
+    # Volcanic SHORTWAVE aerosol with the CMIP6 file's own per-band optics,
+    # (ncol, nlev, 3, n_bnd_sw) moments (tau, tau*ssa, tau*ssa*g).  ``None`` =>
+    # no such source (the volcanic SW, if any, is inside ``aerosol_od``).
+    aerosol_sw_volc: jax.Array | None = None
 
 
 # Canonical GHG species ordering for the ghg_vmr array.  The three halogens
@@ -940,6 +944,7 @@ def pack_forcing(
     land_ml_params=None,
     aerosol_ccn_aod=None,
     o3_top_vmr=None,
+    aerosol_sw_volc=None,
 ) -> SegmentForcing:
     """Pack per-segment forcing into a SegmentForcing pytree.
 
@@ -1066,6 +1071,9 @@ def pack_forcing(
         o3_top_vmr=(
             None if o3_top_vmr is None else jnp.asarray(o3_top_vmr)
         ),
+        aerosol_sw_volc=(
+            None if aerosol_sw_volc is None else jnp.asarray(aerosol_sw_volc)
+        ),
     )
 
 
@@ -1081,7 +1089,7 @@ GRID_SHAPED_FORCING_FIELDS = (
     "sfc_shflx_override", "sfc_lhflx_override", "sfc_evap_override",
     "sfc_taux_override", "sfc_tauy_override",
     "sfc_lw_up", "sfc_sw_up", "sfc_sw_down", "land_frac", "aerosol_ccn_aod",
-    "o3_top_vmr",
+    "o3_top_vmr", "aerosol_sw_volc",
 )
 
 
@@ -1443,19 +1451,44 @@ def fix_segment_dry_mass(p_s, moist, target_dry_mass, grid, dsigma,
 
 
 def mass_fixer_energy_dT(model, T, u_cc, v_cc, phis, p_s_pre, p_s_post,
-                         grid, owned_mask=None):
+                         grid, owned_mask=None, ke=None, extra_deficit=None):
     """Uniform ``dT`` [K, +warming] that returns the energy a segment lane's
     dry-mass fixer changed (``p_s_pre -> p_s_post`` at fixed T and cell
     winds): that fixer runs after the dycore step, OUTSIDE the dycore
     energy-fixer window (review 2026-10-14 F15 V8, vote B).  ``None`` when
     ``model`` runs no energy fixer.  Same energy, layer masses
-    (``model.sigma_coord``) and reduction as the dycore's own fixer."""
+    (``model.sigma_coord``) and reduction as the dycore's own fixer.
+    ``ke``: optional ``(K_pre, K_post)`` cell KE overriding the cell-centre
+    one (a native face carry under the Arakawa-Suarez core passes its TRiSK
+    KE, the norm that core's own fixer closes).  ``extra_deficit``: as for
+    :func:`gridded_energy_fixer_dT` (a KE change formed per column)."""
     if not getattr(getattr(model, "config", None), "energy_fixer", False):
         return None
     from legoesm.core.conservation import gridded_energy_fixer_dT
     return gridded_energy_fixer_dT(
         (T, u_cc, v_cc, p_s_pre, phis), (T, u_cc, v_cc, p_s_post, phis),
-        grid, model.sigma_coord, owned_mask=owned_mask)
+        grid, model.sigma_coord, owned_mask=owned_mask, ke=ke,
+        extra_deficit=extra_deficit)
+
+
+def native_face_trisk_ke(model, dyn_state, grid):
+    """``(K, K)`` TRiSK cell KE of a lat-lon native face-wind state (``u_f``,
+    ``v_f``) under the Arakawa-Suarez core with its energy fixer on, else
+    ``None``: the norm that core's fixer closes, for the dry-mass fixer's
+    energy return (a +U/-U face mode has zero cell-centre wind but TRiSK KE
+    that the mass correction moves; codex merge review MEDIUM)."""
+    cfg = getattr(model, "config", None)
+    if not (hasattr(dyn_state, "u_f") and getattr(cfg, "energy_fixer", False)
+            and str(getattr(cfg, "vertical_form", "")).startswith("as83")):
+        return None
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        latlon_face_ke_weights)
+    A_u, A_v = latlon_face_ke_weights(grid)
+    K = latlon_trisk_kinetic_energy(dyn_state.u_f.data, dyn_state.v_f.data,
+                                    A_u, A_v, jnp.asarray(grid.area))
+    return (K, K)
 
 
 def dycore_without_inner_mass_fixer(model):
@@ -1603,6 +1636,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         albedo_ice=statics.albedo_ice, albedo_ocean=statics.albedo_ocean,
         ghg_vmr_override=statics.ghg_vmr_override,
         aerosol_lw_od=statics.forcing.aerosol_lw_od,
+        aerosol_sw_volc=statics.forcing.aerosol_sw_volc,
         aerosol_ccn_aod=statics.forcing.aerosol_ccn_aod,
         o3_top_vmr=statics.forcing.o3_top_vmr,
         sfc_albedo_override=statics.forcing.sfc_albedo_override,
@@ -1658,6 +1692,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
                 statics.forcing.solar_weights, statics.forcing.s_0,
                 statics.forcing.o3_vmr, statics.forcing.aerosol_od,
                 aerosol_lw_od_precomputed=statics.forcing.aerosol_lw_od,
+                aerosol_sw_volc_precomputed=statics.forcing.aerosol_sw_volc,
                 aerosol_ccn_aod=statics.forcing.aerosol_ccn_aod,
                 o3_top_vmr=statics.forcing.o3_top_vmr,
                 tau_equator=statics.tau_equator, tau_pole=statics.tau_pole,
@@ -2368,7 +2403,7 @@ def build_segment_fn(
         )
         if not _clr_on or _clr_is_no_rad_variant:
             _clr_fresh = "hold"
-        elif step_unified_no_rad is not None:
+        elif step_unified_no_rad is not None and _step_unified is step_unified:
             _clr_fresh = "always"
         else:
             _clr_fresh = "cond"
@@ -2502,7 +2537,8 @@ def build_segment_fn(
                     _fxm["N_c"], _fxm["N_r"], _fxm["N_i"])
                 _dT_mf = mass_fixer_energy_dT(
                     _dynamics_model, T_new, u_cc, v_cc, carry.phis,
-                    _p_s_pre_mf, p_s_new, grid, owned_mask=_owned_mask)
+                    _p_s_pre_mf, p_s_new, grid, owned_mask=_owned_mask,
+                    ke=native_face_trisk_ke(_dynamics_model, dyn_state, grid))
                 if _dT_mf is not None:
                     T_new = T_new + _dT_mf.astype(T_new.dtype)
 
@@ -2592,6 +2628,7 @@ def build_segment_fn(
                     albedo_ice=_albedo_ice, albedo_ocean=_albedo_ocean,
                     ghg_vmr_override=_ghg_vmr_override,
                     aerosol_lw_od=forcing.aerosol_lw_od,
+                    aerosol_sw_volc=forcing.aerosol_sw_volc,
                     aerosol_ccn_aod=forcing.aerosol_ccn_aod,
                     o3_top_vmr=forcing.o3_top_vmr,
                     sfc_albedo_override=forcing.sfc_albedo_override,
@@ -2634,6 +2671,7 @@ def build_segment_fn(
                             forcing.solar_weights, forcing.s_0,
                             forcing.o3_vmr, forcing.aerosol_od,
                             aerosol_lw_od_precomputed=forcing.aerosol_lw_od,
+                            aerosol_sw_volc_precomputed=forcing.aerosol_sw_volc,
                             aerosol_ccn_aod=forcing.aerosol_ccn_aod,
                             o3_top_vmr=forcing.o3_top_vmr,
                             tau_equator=_tau_equator, tau_pole=_tau_pole,
@@ -2929,14 +2967,25 @@ def build_segment_fn(
 
     def _run_single(carry: SegmentCarry, n_steps: int,
                     forcing: SegmentForcing) -> SegmentCarry:
-        """Legacy single-scan body.
+        """Single-scan body (also used by ``.raw`` for AD / training).
 
-        Used when ``step_unified_no_rad`` is not provided, when
-        ``rad_update_steps <= 1`` (always-rad, no subcycle benefit
-        beyond what the rad-only variant already gives), or when
-        ``n_steps`` does not divide evenly by ``rad_update_steps``.
+        When ``step_unified_no_rad`` is supplied with ``rad_update_steps > 1``,
+        ``step_unified`` has ``static_need_rad=True`` (which ignores ``need_rad``
+        and runs radiation every step).  Dispatch via ``jax.lax.cond(need_rad, ...)``
+        between ``step_unified`` and ``step_unified_no_rad`` so ``.raw`` matches
+        the subcycled radiation cadence identically.
         """
-        _step_fn = _make_single_step(forcing)
+        if step_unified_no_rad is not None and rad_update_steps > 1:
+            def _dynamic_step_unified(need_rad, *args, **kwargs):
+                return jax.lax.cond(
+                    need_rad,
+                    lambda _: step_unified(need_rad, *args, **kwargs),
+                    lambda _: step_unified_no_rad(need_rad, *args, **kwargs),
+                    None,
+                )
+            _step_fn = _make_single_step(forcing, step_fn=_dynamic_step_unified)
+        else:
+            _step_fn = _make_single_step(forcing)
         if _resolve_checkpoint(gradient_checkpoint, n_steps):
             # Long differentiated rollout -> nested (sqrt-N) checkpointing so the
             # reverse-mode carry storage is O(sqrt(n_steps)), not O(n_steps) which
@@ -3073,6 +3122,7 @@ def build_segment_fn(
                     forcing.solar_weights, forcing.s_0,
                     forcing.o3_vmr, forcing.aerosol_od,
                     aerosol_lw_od_precomputed=forcing.aerosol_lw_od,
+                    aerosol_sw_volc_precomputed=forcing.aerosol_sw_volc,
                     aerosol_ccn_aod=forcing.aerosol_ccn_aod,
                     o3_top_vmr=forcing.o3_top_vmr,
                     tau_equator=_tau_equator, tau_pole=_tau_pole,
@@ -3106,6 +3156,7 @@ def build_segment_fn(
                         forcing.solar_weights, forcing.s_0,
                         forcing.o3_vmr, forcing.aerosol_od,
                         aerosol_lw_od_precomputed=forcing.aerosol_lw_od,
+                        aerosol_sw_volc_precomputed=forcing.aerosol_sw_volc,
                         aerosol_ccn_aod=forcing.aerosol_ccn_aod,
                         o3_top_vmr=forcing.o3_top_vmr,
                         tau_equator=_tau_equator, tau_pole=_tau_pole,
@@ -3160,6 +3211,7 @@ def build_segment_fn(
                     forcing.solar_weights, forcing.s_0,
                     forcing.o3_vmr, forcing.aerosol_od,
                     aerosol_lw_od_precomputed=forcing.aerosol_lw_od,
+                    aerosol_sw_volc_precomputed=forcing.aerosol_sw_volc,
                     aerosol_ccn_aod=forcing.aerosol_ccn_aod,
                     o3_top_vmr=forcing.o3_top_vmr,
                     tau_equator=_tau_equator, tau_pole=_tau_pole,
@@ -3193,6 +3245,7 @@ def build_segment_fn(
                         forcing.solar_weights, forcing.s_0,
                         forcing.o3_vmr, forcing.aerosol_od,
                         aerosol_lw_od_precomputed=forcing.aerosol_lw_od,
+                        aerosol_sw_volc_precomputed=forcing.aerosol_sw_volc,
                         aerosol_ccn_aod=forcing.aerosol_ccn_aod,
                         o3_top_vmr=forcing.o3_top_vmr,
                         tau_equator=_tau_equator, tau_pole=_tau_pole,
@@ -3759,10 +3812,7 @@ def _rebuild_state(carry: SegmentCarry, model, advect_moisture: bool = False,
     # keying off it would silently rebuild a cell-centre state around corner
     # arrays (found by the #1028 gate).
     if persistent_dgrid:
-        from legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid import (
-            FV3HydrostaticState,
-        )
-        StateType = FV3HydrostaticState
+        raise ValueError("fv3_duo replaces the retired persistent_dgrid atmosphere state.")
     if persistent_cgrid:
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
             LatLonFaceWindState,
