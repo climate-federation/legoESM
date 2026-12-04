@@ -17,8 +17,8 @@ enforced loudly here and at the component factory rather than assumed:
   configured storage dtype at the boundary. fp32/mixed storage is
   accepted by the config but the RUNTIME is not yet wired (refused at
   construction);
-* the vertical coordinate is ``set_eta_analytic``'s ``km in {5, 10}``
-  branch (fv_eta.F90:334-344) — any other km raises there;
+* vertical coordinates are selected by ``eta``: analytic L5/L10,
+  CAM6 L32, or source-default FV3 L40; unsupported table/km pairs raise;
 * ``kord_tm`` must be NEGATIVE: a positive value selects a different
   remap operator (fv_mapz.F90:495-501) that is not ported.
 
@@ -69,7 +69,12 @@ FV3_DUO_STATE_KEYS = ("state", "press", "q", "omga", "nh")
 #: The certified oracle deck's damping (DUO_TAIL_CFG: del-6, 0.12; no top
 #: sponge).  Oracle-parity tooling and tests pin it: ``FV3DuoConfig(km=...,
 #: **ORACLE_DAMPING)``.  The config DEFAULTS are the production values.
-ORACLE_DAMPING = {"nord": 2, "d4_bg": 0.12, "sponge_del2_top_layers": 0}
+#: ``vtdm4`` is pinned explicitly: the oracle deck's own 0.12 (input.nml),
+#: NOT the production FV3-rule value ``d4_bg / 3`` (see ``duo_sw_deck``).
+#: ``beta`` is pinned to 0.0: the oracle decks set no ``beta`` (fv_arrays
+#: default 0, one_grad_p), NOT the production 0.4 (``resolve_pgrad_beta``).
+ORACLE_DAMPING = {"nord": 2, "d4_bg": 0.12, "vtdm4": 0.12,
+                  "sponge_del2_top_layers": 0, "beta": 0.0}
 
 
 class FV3DuoConfig(NamedTuple):
@@ -78,8 +83,9 @@ class FV3DuoConfig(NamedTuple):
 
     Defaults are the pinned oracle deck's resolved namelist
     (``full_step_oracle_parity.py``: k_split=1, n_split=8,
-    kord_mt=9, kord_tm=-9, kord_tr=9).  ``km`` must be in {5, 10}
-    (fv_eta.F90:334-344 — the only analytic ``set_eta`` branch).
+    kord_mt=9, kord_tm=-9, kord_tr=9). ``km`` must match ``eta``
+    (analytic: 5/10; cam6_l32: 32; fv3_l40: 40); a mismatch raises in
+    :func:`duo_eta_table`, not at construction.
     """
     km: int = 5
     k_split: int = 1
@@ -116,6 +122,14 @@ class FV3DuoConfig(NamedTuple):
     #: 15 pure-pressure interfaces), km must be 32.  The step reads
     #: ak/bk/ptop generically (no ks); the L32 deck is NOT
     #: Fortran-certified -- rung 4 gates it (rest states, DCMIP16 km=32).
+    #: "fv3_l40": source-default FV3 L40 (fv_eta.F90:413-417,759-760);
+    #: ptop=5000 Pa, standard var_hi/UKMO hybrid, km must be 40.
+    #: "dcmip2012_l30": DCMIP 2012 transport grid (App. F.3), km must be
+    #: 30; explicitly selected by the DCMIP transport rows only.
+    #: "dcmip2012_gw31_l10": DCMIP 2012 test 3-1 grid (App. F.3, constant-N
+    #: profile, 10 km lid), km must be 10; selected by that row only.
+    #: "sigma": uniform sigma (create_sigma_coordinate(km)) with a fixed
+    #: lid at 0.01 p_ref, any km >= 2; selected by the sigma rows only.
     eta: str = "analytic"
     #: fv_mapz.F90:336/:1840 ``fill``: FV3's column borrow (``fillz``) on
     #: every tracer after the vertical remap -- the dycore-internal
@@ -131,8 +145,9 @@ class FV3DuoConfig(NamedTuple):
     #: divergent mode; decision B2 2026-10-01, default moved by user
     #: decision 1b 2026-10-02).  The certified oracle deck is
     #: ``ORACLE_DAMPING`` (nord=2, d4_bg=0.12): every oracle-parity
-    #: construction pins it explicitly.  ``nord_v``/``damp_v`` (vorticity
-    #: and delp damping) are NOT exposed: outside B2.
+    #: construction pins it explicitly.  ``nord_v`` (vorticity/delp/pt
+    #: damping order) is NOT a knob: it is derived FV3's way,
+    #: ``min(2, nord)``, in :func:`duo_sw_deck`.
     nord: int = 1
     d4_bg: float = 0.05
     #: Decision B1 (user 2026-10-02, 2a): the MPAS/CAM top-of-model
@@ -149,17 +164,84 @@ class FV3DuoConfig(NamedTuple):
     sponge_del2_top_layers: int = 2
     sponge_del2_top_factor: float = 8.0
     sponge_d2_top: float = 0.0016
+    #: (Last field: appended so positional construction is unchanged.)
+    #: FV3 namelist ``vtdm4`` (``damp_v``: d_sw6 vorticity damping AND the
+    #: d_sw1 ``fv_tp_2d`` damping of delp / mass-weighted pt).  ``None``
+    #: (DEFAULT) = the FV3 rule ``d4_bg / 3`` resolved in
+    #: :func:`duo_sw_deck` (user decision 2026-11-27, see the comment
+    #: there); an explicit float overrides it (``ORACLE_DAMPING`` pins 0.12).
+    vtdm4: float | None = None
+    #: OPTION (user decision 2026-11-27), appended last so positional
+    #: construction is unchanged.  ``True`` switches the HYDROSTATIC D-grid
+    #: PGF (one_grad_p) from FV3's p**kappa contour to the Lin (1997,
+    #: QJRMS 123, sec. 3) log-p contour -- a deliberate departure from
+    #: FV3, whose hydrostatic path always uses p**kappa (``use_logp`` is
+    #: nonhydrostatic-only).  The D-grid contour cancels when the four
+    #: corner geopotentials share one affine relation in the vertical
+    #: variable: p**kappa for constant theta, ln p for an isothermal
+    #: hydrostatic column, so the option removes the truncation PGF of an
+    #: isothermal start over terrain.  DEFAULT False everywhere
+    #: (production, AMIP, oracle); only the matrix's cube held_suarez_topo
+    #: row turns it on.  The C-grid p_grad_c stays p**kappa either way.
+    hydrostatic_logp: bool = False
+    #: FV3 namelist ``beta`` (appended after the original fields; USER APPROVED 2026-11-28): the
+    #: hydrostatic D-grid PG off-centering, dyn_core.F90:1528
+    #: ``grad1_p_update`` -- each acoustic sub-step's PG is
+    #: ``(1-beta)*new + beta*previous`` (beta_d = 0 on ``it == 1``).
+    #: FV3's own default is 0 (one_grad_p, the oracle decks); at 0 the
+    #: C/D acoustic predictor damps gravity waves.  Measured (SW lane,
+    #: 2026-11-28): C36 colliding modons (E-E0)/(KE0+APE0) at 1 day
+    #: -0.477 -> -0.365; C12 standing P6 gravity mode, KE+APE lost in
+    #: 2 h 7.96% -> 3.19%.
+    #: ``None`` (DEFAULT) resolves in :func:`resolve_pgrad_beta`:
+    #: ``CUBE_PGRAD_BETA`` (0.4) when hydrostatic, 0.0 when not (FV3's
+    #: NH beta > 0 arm is split_p_grad, not ported -- an explicit beta > 0
+    #: with hydrostatic=False raises).  ``ORACLE_DAMPING`` pins 0.0.
+    beta: float | None = None
+    #: DIAGNOSTIC (default False = the certified program): fill ``omga``
+    #: with the hydrostatic Lagrangian omega before the remap and keep the
+    #: pre-remap D-grid winds as ``last_pre_remap`` (``fv_dynamics_step``
+    #: ``omega_diag``).  Prognostic fields are unchanged.
+    omega_diag: bool = False
+    #: FV3 namelist ``d_con`` (appended last): dissipative heating -- the
+    #: KE the explicit divergence / vorticity damping (and the additive B1
+    #: top sponge) removes is returned to ``pt`` locally (sw_core.F90
+    #: d_sw6 heat_source, dyn_core.F90:1754-1777).  0.0 (DEFAULT) = the
+    #: certified oracle decks (d_con = 0), bitwise the pre-port step; GFDL
+    #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
+    #: (dyn_core's n_con = npz arm); both checked at construction.
+    d_con: float = 0.0
 
 
-def duo_sw_deck(*, nord: int, d4_bg: float, sponge_del2_top_layers: int = 0,
-                sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0):
+def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
+    """The PG off-centering ``beta`` a config runs with (see the field)."""
+    from legoesm.core.fv3_duo_stepper import CUBE_PGRAD_BETA
+    if config.beta is None:
+        return CUBE_PGRAD_BETA if config.hydrostatic else 0.0
+    b = config.beta
+    if isinstance(b, bool) or not isinstance(b, (int, float)) \
+            or not 0.0 <= float(b) <= 1.0:
+        raise ValueError(f"FV3DuoConfig.beta must be None or a float in "
+                         f"[0, 1], got {b!r}")
+    return float(b)
+
+
+def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
+                sponge_del2_top_layers: int = 0,
+                sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0,
+                d_con: float = 0.0):
     """The duo's ``SWConfig`` deck with the B2 knobs applied: the union of
     the transport deck (``DUO_DECK_CFG``) and the tail deck
     (``DUO_TAIL_CFG``) -- disjoint except for the three keys they share
     at equal values -- so ONE static config reaches every phase (the
     transport phase gates the divgd exchange on ``nord``, dyn_core.F90:652,
     the tail reads ``d4_bg``).  At the deck values this is the config the
-    phases build for ``cfg=None``, so the step is unchanged there."""
+    phases build for ``cfg=None``, so the step is unchanged there
+    (``vtdm4=0.12`` must then be passed explicitly: ``ORACLE_DAMPING``).
+
+    ``nord_v`` and ``damp_v`` follow FV3's rules (user decision
+    2026-11-27): ``nord_v = min(2, nord)``; ``damp_v = vtdm4``, with
+    ``vtdm4=None`` resolved to ``d4_bg / 3``."""
     from legoesm.core.fv3_duo_stepper import SWConfig
     from legoesm.core.fv3_native_dsw_phase_3d import DUO_DECK_CFG
     from legoesm.core.fv3_native_dsw_tail_3d import DUO_TAIL_CFG
@@ -171,11 +253,36 @@ def duo_sw_deck(*, nord: int, d4_bg: float, sponge_del2_top_layers: int = 0,
         raise ValueError(f"nord must be in 0..3 (sw_core del-nord), got {nord}")
     if not (np.isfinite(d4_bg) and d4_bg >= 0.0):
         raise ValueError(f"d4_bg must be finite and >= 0, got {d4_bg}")
+    # "FV3 rules" for the vorticity / delp / pt damping (USER DECISION
+    # 2026-11-27, option A of the rest_state_topo diagnosis):
+    #   (1) nord_v = min(2, nord)         -- dyn_core.F90:757
+    #       ``nord_v(k) = min(2, flagstruct%nord)``; production nord=1
+    #       -> nord_v=1 (del-4), oracle nord=2 -> nord_v=2 (del-6).
+    #   (2) vtdm4 = d4_bg / 3 when not given -- FV3 namelist doc for vtdm4
+    #       (GFDL fv_arrays.F90): it "should be less than that of d4_bg",
+    #       first guess ~1/3 of d4_bg; production d4_bg=0.05 -> 0.0167.
+    #       dyn_core.F90:762 ``damp_vt(k) = flagstruct%vtdm4  ! for delp,
+    #       delz, and vorticity``.
+    # The previous deck carried the reference deck's values verbatim
+    # (C96.nh.case-13.alpha0.duo.hord6 input.nml: vtdm4=0.12, nord=2,
+    # d4_bg=0.12, with ``!vtdm4=0.03`` commented out) into the production
+    # nord=1 / d4_bg=0.05 deck, i.e. del-6 at 0.12 = 2.4x d4_bg.  Because
+    # damp_v also diffuses delp and MASS-WEIGHTED pt along the
+    # terrain-following levels (d_sw1 ``fv_tp_2d(..., damp_c=damp_v)`` ->
+    # deln_flux), that gave 6.8 m/s spurious wind after 1 d on the DCMIP
+    # 2012 rest-state-over-mountain case (C36 L32, h0=2 km); option A
+    # gives ~2.1 m/s (scratch attribution: pt-damping off alone -> 2.1).
+    nord_v = min(2, int(nord))
+    if vtdm4 is None:
+        vtdm4 = float(d4_bg) / 3.0
+    if not (np.isfinite(vtdm4) and vtdm4 >= 0.0):
+        raise ValueError(f"vtdm4 must be finite and >= 0, got {vtdm4}")
     deck = SWConfig.from_mapping({
         **DUO_DECK_CFG, **DUO_TAIL_CFG, "nord": int(nord), "d4_bg": float(d4_bg),
+        "nord_v": nord_v, "damp_v": float(vtdm4),
         "sponge_del2_top_layers": int(sponge_del2_top_layers),
         "sponge_del2_top_factor": float(sponge_del2_top_factor),
-        "sponge_d2_top": float(sponge_d2_top)})
+        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con)})
     if deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0 and deck.dddmp != 0.0:
         # d_sw5 takes max(d2_bg, dddmp*|vort|): a Smagorinsky del-2 would
         # swallow the sponge increment unevenly; the duo deck runs dddmp=0.
@@ -187,12 +294,34 @@ def duo_sw_deck(*, nord: int, d4_bg: float, sponge_del2_top_layers: int = 0,
 def duo_eta_table(eta: str, km: int):
     """``(ak [Pa], bk, ptop [Pa])`` for :class:`FV3DuoConfig.eta`.
 
+    ``"fv3_l40"``: exact default FV3 km40 data, see
+    ``legoesm.core.fv3_native_eta`` (Zenodo 8327578, archive md5
+    25b2f54c0a807275e1c4edf4aa41a197; tools/fv_eta.F90:413-417,759-760).
     ``"analytic"``: :func:`set_eta_analytic` (km in {5, 10}, raises
     otherwise).  ``"cam6_l32"``: the CAM6 L32 interface table, km == 32;
     the top 15 interfaces are pure pressure (bk exactly 0.0, so
     ``pe = ak + bk*ps`` is ps-independent there without any ``ks``
     branch -- gated by a test that perturbs ps).
+    ``"dcmip2012_l30"``: the DCMIP 2012 transport grid
+    (:func:`legoesm.grids.vertical.dcmip2012_transport_eta_table`), km ==
+    30, fixed lid at ~25.5 kPa; selected explicitly by the DCMIP 2012
+    transport matrix rows only.
+    ``"dcmip2012_gw31_l10"``: the DCMIP 2012 test 3-1 grid
+    (:func:`legoesm.grids.vertical.dcmip2012_gw31_eta_table`), km == 10,
+    fixed lid at ~273.8 hPa; selected explicitly by that matrix row only.
+    ``"sigma"``: the matrix sigma rows' coordinate
+    (``create_sigma_coordinate(km)``, uniform, sigma_top 0.01, built in
+    float64) as a fixed-lid FV3 table
+    (:func:`legoesm.grids.vertical.fv3_sigma_eta_table`: ak = 0, bk =
+    sigma below the lid ptop = 0.01 p_ref), any km >= 2.
     """
+    if eta == "fv3_l40":
+        from legoesm.core.fv3_native_eta import FV3_L40_AK, FV3_L40_BK
+        if km != 40:
+            raise ValueError(f"FV3DuoConfig(eta='fv3_l40') is the 40-level table; got km={km}")
+        ak = np.asarray(FV3_L40_AK, dtype=np.float64)
+        bk = np.asarray(FV3_L40_BK, dtype=np.float64)
+        return ak, bk, float(ak[0])
     if eta == "analytic":
         ak, bk, ptop, _ks = set_eta_analytic(km)
         return np.asarray(ak, dtype=np.float64), np.asarray(bk, dtype=np.float64), float(ptop)
@@ -206,8 +335,37 @@ def duo_eta_table(eta: str, km: int):
         ak = np.asarray(CAM6_L32_HYAI, dtype=np.float64) * constants.p_ref
         bk = np.asarray(CAM6_L32_HYBI, dtype=np.float64)
         return ak, bk, float(ak[0])
+    if eta == "dcmip2012_l30":
+        # explicitly selected only (DCMIP 2012 transport rows); the
+        # production default table is untouched
+        from legoesm.grids.vertical import dcmip2012_transport_eta_table
+        if km != 30:
+            raise ValueError(
+                f"FV3DuoConfig(eta='dcmip2012_l30') is the 30-level table; "
+                f"got km={km}")
+        ak, bk, ptop = dcmip2012_transport_eta_table(30)
+        return ak, bk, ptop
+    if eta == "dcmip2012_gw31_l10":
+        # explicitly selected only (DCMIP 2012 test 3-1 row)
+        from legoesm.grids.vertical import dcmip2012_gw31_eta_table
+        if km != 10:
+            raise ValueError(
+                f"FV3DuoConfig(eta='dcmip2012_gw31_l10') is the 10-level "
+                f"table; got km={km}")
+        return dcmip2012_gw31_eta_table(10)
+    if eta == "sigma":
+        # explicitly selected only (the matrix's sigma-labelled rows)
+        import jax.numpy as jnp
+        from legoesm.grids.vertical import (
+            create_sigma_coordinate, fv3_sigma_eta_table)
+        if km < 2:
+            raise ValueError(f"FV3DuoConfig(eta='sigma') needs km >= 2; "
+                             f"got km={km}")
+        sig = create_sigma_coordinate(km, dtype=jnp.float64)
+        return fv3_sigma_eta_table(sig.sigma_half)
     raise ValueError(
-        f"FV3DuoConfig.eta={eta!r}: expected 'analytic' or 'cam6_l32'")
+        f"FV3DuoConfig.eta={eta!r}: expected 'analytic', 'cam6_l32', "
+        f"'fv3_l40', 'dcmip2012_l30', 'dcmip2012_gw31_l10' or 'sigma'")
 
 
 def lon_modulated_tracer(sphum, agrid_lon, n: int, ng: int, iq: int):
@@ -309,6 +467,24 @@ class FV3DuoDynamicsModel:
                     f"FV3DuoDynamicsModel: grid must be an FV3DuoGridBundle "
                     f"(legoesm.grids.factory.create_fv3_duo_grid), got "
                     f"{type(grid).__name__} without {attr!r}")
+        _dc = config.d_con
+        if isinstance(_dc, bool) or not isinstance(_dc, (int, float)) \
+                or not 0.0 <= float(_dc) <= 1.0:
+            raise ValueError(f"FV3DuoConfig.d_con must be a float in "
+                             f"[0, 1], got {_dc!r}")
+        if float(_dc) > 1.0e-5:
+            # dyn_core's n_con = npz needs vtdm4 > 1e-4 (:323-324); the
+            # d2_bg_k1/k2 arms and the NH heating are not ported
+            _vt = (config.d4_bg / 3.0 if config.vtdm4 is None
+                   else config.vtdm4)
+            if not config.hydrostatic:
+                raise NotImplementedError(
+                    "FV3DuoConfig.d_con > 0 is ported on the hydrostatic "
+                    "arm only")
+            if not _vt > 1.0e-4:
+                raise NotImplementedError(
+                    f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
+                    f"npz, dyn_core.F90:323-324), got {_vt}")
         if config.kord_tm >= 0:
             raise ValueError(
                 f"kord_tm={config.kord_tm} must be NEGATIVE: a positive "
@@ -423,10 +599,10 @@ class FV3DuoDynamicsModel:
             self._ctx_jax, config.km,
             k_split=config.k_split, n_split=config.n_split,
             cfg=duo_sw_deck(
-                nord=config.nord, d4_bg=config.d4_bg,
+                nord=config.nord, d4_bg=config.d4_bg, vtdm4=config.vtdm4,
                 sponge_del2_top_layers=config.sponge_del2_top_layers,
                 sponge_del2_top_factor=config.sponge_del2_top_factor,
-                sponge_d2_top=config.sponge_d2_top),
+                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con),
             ptop=self._ptop, ak=self._ak, bk=self._bk,
             akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
             kord_mt=config.kord_mt, kord_tm=config.kord_tm,
@@ -436,8 +612,13 @@ class FV3DuoDynamicsModel:
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
-            fill=config.fill,
+            fill=config.fill, omega_diag=config.omega_diag,
+            hydrostatic_logp=config.hydrostatic_logp,
+            beta=resolve_pgrad_beta(config),
         )
+        #: the D-grid ``u``/``v`` the last step handed its remap
+        #: (``omega_diag`` only; None otherwise)
+        self.last_pre_remap = None
         self.step_face_batched = bool(step_face_batched)
 
     @property
@@ -519,6 +700,7 @@ class FV3DuoDynamicsModel:
         # instruments (the rank ladder prints it per rank: under
         # jax.distributed it must be identical on every process)
         self.last_nsplt = np.asarray(out["nsplt"])
+        self.last_pre_remap = out.get("pre_remap")
         if out["pt_units"] != "K":
             # unreachable while km in {5,10} (> REMAP_MIN_NPZ = 4), but a
             # future km table below 5 would hand back theta_v — fail loudly.
@@ -533,6 +715,7 @@ class FV3DuoDynamicsModel:
     # ------------------------------------------------------------------
 
     def dcmip16_initial_state(self, *, do_pert: bool = True,
+                              use_dcmip2016_perturbation: bool = False,
                               n_tracers: int = 1,
                               terminator: bool = False) -> dict:
         """The DCMIP16_BC (test_case = -13 / -12) bundle on this grid.
@@ -563,7 +746,8 @@ class FV3DuoDynamicsModel:
         cfg = self.config
         st6, sphum6 = dcmip16_bc_six_face_state(
             self.grid.ctx_np, self._ak, self._bk, cfg.km,
-            hydrostatic=cfg.hydrostatic, do_pert=do_pert, zvir=self.zvir)
+            hydrostatic=cfg.hydrostatic, do_pert=do_pert,
+            use_dcmip2016_perturbation=use_dcmip2016_perturbation, zvir=self.zvir)
         jstate = state_3d_to_jax(st6)
         n, ng = self.grid.n, self.grid.ng
         flat_ctx = (self._flat_ctx_jax if self.window_layout is not None

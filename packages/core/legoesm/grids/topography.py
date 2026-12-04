@@ -11,6 +11,7 @@ All topography generators return surface elevation z_s in meters.
 from __future__ import annotations
 
 import logging
+import os
 from typing import NamedTuple
 
 import jax.numpy as jnp
@@ -256,6 +257,8 @@ class TopographyConfig(NamedTuple):
     smoothing_passes: int = 4
     land_mask_path: str = ""
     land_mask_var: str = ""
+    land_mask_lat_var: str = ""
+    land_mask_lon_var: str = ""
 
 
 # ==============================================================================
@@ -263,7 +266,7 @@ class TopographyConfig(NamedTuple):
 # ==============================================================================
 
 
-def _detect_variables(ds) -> tuple[str, str, str]:
+def detect_elevation_variables(ds) -> tuple[str, str, str]:
     """Auto-detect elevation, latitude, and longitude variable names."""
     all_vars = set(ds.data_vars.keys()) | set(ds.coords.keys())
 
@@ -426,6 +429,8 @@ def _load_land_fraction_file(
     var_name: str,
     target_lat_deg: np.ndarray,
     target_lon_deg: np.ndarray,
+    lat_var: str = "",
+    lon_var: str = "",
 ) -> np.ndarray:
     """Load a land-sea-mask file and regrid (bilinear) to the target grid.
 
@@ -469,16 +474,10 @@ def _load_land_fraction_file(
                     )
                 mask_var = data_vars[0]
 
-        lat_var = None
-        for c in ("lat", "latitude", "y", "Y"):
-            if c in all_names:
-                lat_var = c
-                break
-        lon_var = None
-        for c in ("lon", "longitude", "x", "X"):
-            if c in all_names:
-                lon_var = c
-                break
+        lat_var = lat_var or next((c for c in ("lat", "latitude", "y", "Y")
+                                   if c in all_names), None)
+        lon_var = lon_var or next((c for c in ("lon", "longitude", "x", "X")
+                                   if c in all_names), None)
         if lat_var is None or lon_var is None:
             raise KeyError(
                 f"Cannot detect lat/lon in land-mask file {path}; "
@@ -629,6 +628,27 @@ def owner_by_boxes(lat_s, lon_s, lat_c_1d, lon_c_1d, lat_edges_1d=None):
     return (j * lon_c.size + i).astype(np.int64)
 
 
+def point_owner(lat_rad, lon_rad, cell_lat_rad, cell_lon_rad, *, corners_xyz=None,
+                nb=None, axes_1d=None):
+    """Index of the cell owning each point (radians): exact spherical quads
+    (``corners_xyz`` + ``nb``), exact lat-lon boxes (``axes_1d``), else the
+    NEAREST centre (exact for a Voronoi mesh) -- the ownership rule of
+    :func:`bin_latlon_to_cells`."""
+    from scipy.spatial import cKDTree
+    lat_rad, lon_rad = np.ravel(lat_rad), np.ravel(lon_rad)
+    if corners_xyz is not None:
+        owner, n_fb = owner_by_quads(_xyz(lat_rad, lon_rad), _xyz(cell_lat_rad, cell_lon_rad),
+                                     np.asarray(corners_xyz), np.asarray(nb))
+        if n_fb > 0:
+            raise ValueError(f"bin_latlon_to_cells: {n_fb} source cells inside no quad -- "
+                             "the corner arrays do not describe this grid")
+        return owner
+    if axes_1d is not None:
+        return owner_by_boxes(lat_rad, lon_rad, *axes_1d)
+    return cKDTree(_xyz(cell_lat_rad, cell_lon_rad)).query(
+        _xyz(lat_rad, lon_rad), k=1)[1].astype(np.int64)
+
+
 def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon_rad,
                         cell_area=None, *, corners_xyz=None, nb=None, axes_1d=None):
     """Area-weighted cell means of regular lat-lon ``fields`` (each
@@ -641,22 +661,12 @@ def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon
     A cell no source cell lands in is an error (the source must be finer);
     with ``cell_area`` the assigned source area is checked against the
     cell's own area (ratio in [0.5, 2])."""
-    from scipy.spatial import cKDTree
     lat_s = np.deg2rad(np.asarray(lat_src_deg, dtype=np.float64))
     lon_s = np.deg2rad(np.asarray(lon_src_deg, dtype=np.float64))
     lon2, lat2 = np.meshgrid(lon_s, lat_s)
-    xyz_s = _xyz(lat2.ravel(), lon2.ravel())
-    xyz_c = _xyz(cell_lat_rad, cell_lon_rad)
-    n = xyz_c.shape[0]
-    if corners_xyz is not None:
-        owner, n_fb = owner_by_quads(xyz_s, xyz_c, np.asarray(corners_xyz), np.asarray(nb))
-        if n_fb > 0:
-            raise ValueError(f"bin_latlon_to_cells: {n_fb} source cells inside no quad -- "
-                             "the corner arrays do not describe this grid")
-    elif axes_1d is not None:
-        owner = owner_by_boxes(lat2.ravel(), lon2.ravel(), *axes_1d)
-    else:
-        owner = cKDTree(xyz_c).query(xyz_s, k=1)[1].astype(np.int64)
+    n = np.asarray(cell_lat_rad).size
+    owner = point_owner(lat2.ravel(), lon2.ravel(), cell_lat_rad, cell_lon_rad,
+                        corners_xyz=corners_xyz, nb=nb, axes_1d=axes_1d)
     w = _source_cell_areas(lat_src_deg, lon_src_deg).ravel()
     denom = np.bincount(owner, weights=w, minlength=n)
     if np.any(denom <= 0.0):
@@ -673,6 +683,100 @@ def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon
                 "or the cell centres do not describe this grid")
     return [np.bincount(owner, weights=w * np.asarray(f, dtype=np.float64).ravel(),
                         minlength=n) / denom for f in fields]
+
+
+def subgrid_orography_per_cell(cell_lat_rad, cell_lon_rad, lat_src_deg, lon_src_deg,
+                               read_rows, *, rows_per_chunk: int = 200):
+    """Per-cell subgrid orography ``sgh`` [m] over each cell's own footprint.
+
+    ``sgh`` of a cell is the area-weighted standard deviation of
+    ``max(z, 0)`` over the source points the cell owns, the same quantity
+    the block files of ``prep_subgrid_orography`` hold (std of max(z, 0)
+    in blocks), with the cell's Voronoi footprint as the block.  Ownership
+    and weights are those of :func:`bin_latlon_to_cells` (nearest cell
+    centre, exact on a Voronoi mesh whose centres are its generators; each
+    source point weighted by its spherical area); the source is read in
+    latitude chunks so a 1 minute global field never sits in memory at once.
+
+    ``read_rows(i0, i1)`` returns rows ``i0:i1`` of the elevation as a
+    ``(i1 - i0, n_lon)`` array (metres, ocean negative); ``lat_src_deg``
+    must be increasing and ``lon_src_deg`` equally spaced.  Returns
+    ``(sgh, mean, n_src)`` per cell: the standard deviation, the mean of
+    max(z, 0), and the number of source points owned.  A cell that owns no
+    source point is an error (the source must be finer than every cell).
+    The variance is accumulated in one pass in float64 (E[h^2] - mean^2), so
+    a cell of near-constant elevation h carries an error of order
+    1e-16 h^2 / sgh (about 1e-3 m for a constant 4,000 m plateau); ocean
+    cells (h = 0) are exact.
+    """
+    from scipy.spatial import cKDTree
+    lat_src_deg = np.asarray(lat_src_deg, dtype=np.float64)
+    lon_src_deg = np.asarray(lon_src_deg, dtype=np.float64)
+    if not np.all(np.diff(lat_src_deg) > 0):
+        raise ValueError("subgrid_orography_per_cell: source latitudes must increase")
+    n_lon = lon_src_deg.size
+    xyz_c = _xyz(cell_lat_rad, cell_lon_rad)
+    n = xyz_c.shape[0]
+    tree = cKDTree(xyz_c)
+    # row weights: the spherical area of one source cell in each row
+    w_row = _source_cell_areas(lat_src_deg, np.zeros(1))[:, 0] / n_lon
+    lon_r = np.deg2rad(lon_src_deg)
+    s0 = np.zeros(n)
+    s1 = np.zeros(n)
+    s2 = np.zeros(n)
+    cnt = np.zeros(n, dtype=np.int64)
+    for i0 in range(0, lat_src_deg.size, int(rows_per_chunk)):
+        i1 = min(i0 + int(rows_per_chunk), lat_src_deg.size)
+        h = np.asarray(read_rows(i0, i1), dtype=np.float64)
+        if h.shape != (i1 - i0, n_lon):
+            raise ValueError(f"read_rows({i0}, {i1}) returned {h.shape}")
+        if not np.all(np.isfinite(h)):
+            raise ValueError(f"subgrid_orography_per_cell: non-finite elevation in "
+                             f"rows {i0}:{i1}")
+        h = np.maximum(h, 0.0)
+        lon2, lat2 = np.meshgrid(lon_r, np.deg2rad(lat_src_deg[i0:i1]))
+        owner = tree.query(_xyz(lat2.ravel(), lon2.ravel()), k=1)[1].astype(np.int64)
+        w = np.repeat(w_row[i0:i1], n_lon)
+        hv = h.ravel()
+        s0 += np.bincount(owner, weights=w, minlength=n)
+        s1 += np.bincount(owner, weights=w * hv, minlength=n)
+        s2 += np.bincount(owner, weights=w * hv * hv, minlength=n)
+        cnt += np.bincount(owner, minlength=n)
+    if np.any(s0 <= 0.0):
+        raise ValueError(
+            f"subgrid_orography_per_cell: {int(np.sum(s0 <= 0.0))} cells own no "
+            "source point -- the source is coarser than the mesh")
+    mean = s1 / s0
+    var = np.maximum(s2 / s0 - mean * mean, 0.0)
+    return np.sqrt(var), mean, cnt
+
+
+def load_subgrid_orography_cells(path, n_cells: int, mesh_sha256: str,
+                                 cells=None) -> np.ndarray:
+    """Per-cell ``sgh`` [m] from a file written for one saved MPAS mesh.
+
+    The file (``scripts/data/build_subgrid_orography_cells.py``) holds
+    ``sgh`` ``(nCells,)`` in the mesh's cell order and the SHA-256 of that
+    mesh; it is refused unless the hash equals ``mesh_sha256`` (the run's
+    pinned mesh) and the length equals ``n_cells``.  ``cells`` (global cell
+    indices, e.g. an MPI rank's owned-then-halo cells) selects those entries.
+    """
+    with np.load(os.fspath(path), allow_pickle=False) as d:
+        if "sgh" not in d.files or "mesh_sha256" not in d.files:
+            raise ValueError(f"{path}: not a per-cell subgrid orography file "
+                             "(needs sgh and mesh_sha256)")
+        sgh = np.asarray(d["sgh"], dtype=np.float64)
+        sha = str(d["mesh_sha256"][()]).strip().lower()
+    want = str(mesh_sha256 or "").strip().lower()
+    if not want or sha != want:
+        raise ValueError(
+            f"{path}: built for mesh {sha}, the run's mesh is {want or '(unpinned)'}; "
+            "a per-cell file is only valid on the mesh it was built on")
+    if sgh.shape != (int(n_cells),):
+        raise ValueError(f"{path}: sgh has shape {sgh.shape}, the mesh has {n_cells} cells")
+    if not np.all(np.isfinite(sgh)) or np.any(sgh < 0.0):
+        raise ValueError(f"{path}: sgh must be finite and >= 0")
+    return sgh if cells is None else sgh[np.asarray(cells)]
 
 
 def neighbour_table(grid):
@@ -763,21 +867,10 @@ def _corner_neighbours(corners_xyz, k_max: int = 8):
     return nb
 
 
-def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
-                         f_land_override=None, smoothing_passes: int = 4):
-    """THE terrain product of ``grid`` from one elevation field (metres,
-    ocean negative or 0): cell-mean elevation of ``max(elev, 0)`` and the
-    land fraction (area fraction with ``elev > 0``) from the SAME binning,
-    then the masked diffusion.  ``f_land_override`` (an sftlf-type field
-    already on the grid) replaces the land fraction BEFORE the filter and
-    masks it; where it says ocean the elevation is pinned to 0.  Returns
-    ``(z_s [m], f_land)`` flattened ``(n_cells,)``; a grid without
-    neighbour information gets the UNSMOOTHED binned elevation (the duo
-    column lane filters on its faces)."""
-    elev = np.asarray(elev_m, dtype=np.float64)
-    area = getattr(grid, "grid_area", None)
-    if area is None:
-        area = getattr(grid, "area", None)
+def grid_ownership(grid) -> dict:
+    """The ownership keywords of :func:`point_owner` / :func:`bin_latlon_to_cells`
+    for ``grid``: corner quads (duo column mesh), lat-lon boxes (structured
+    lat-lon), else nearest centre (Voronoi)."""
     own = {}
     c_lat = getattr(grid, "cornerLat", None)
     if c_lat is not None:
@@ -792,16 +885,47 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
                           None if lat_v is None else np.asarray(lat_v, dtype=np.float64))
     # else: nearest centre -- exact for a Voronoi mesh; the cube lane grid
     # (no corner arrays) is served to that approximation (follow-up)
+    return own
+
+
+def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
+                         f_land_override=None, smoothing_passes: int = 4,
+                         f_land_src=None, closed_cells=None):
+    """THE terrain product of ``grid`` from one elevation field (metres,
+    ocean negative or 0): cell-mean elevation of ``max(elev, 0)`` and the
+    land fraction (area fraction with ``elev > 0``) from the SAME binning,
+    then the masked diffusion.  ``f_land_override`` (an sftlf-type field
+    already on the grid) replaces the land fraction BEFORE the filter and
+    masks it; where it says ocean the elevation is pinned to 0.
+    ``f_land_src`` (a land fraction on the SOURCE grid) is binned with the
+    elevation and replaces the ``elev > 0`` fraction.  ``closed_cells``
+    (bool ``(n_cells,)``, a closed barrier) get land fraction 1 and
+    elevation 0 and are kept out of the filter.  Returns
+    ``(z_s [m], f_land)`` flattened ``(n_cells,)``; a grid without
+    neighbour information gets the UNSMOOTHED binned elevation (the duo
+    column lane filters on its faces)."""
+    elev = np.asarray(elev_m, dtype=np.float64)
+    area = getattr(grid, "grid_area", None)
+    if area is None:
+        area = getattr(grid, "area", None)
     z_mean, f_land = bin_latlon_to_cells(
-        lat_src_deg, lon_src_deg, [np.maximum(elev, 0.0), (elev > 0.0).astype(np.float64)],
+        lat_src_deg, lon_src_deg,
+        [np.maximum(elev, 0.0), (elev > 0.0).astype(np.float64) if f_land_src is None
+         else np.asarray(f_land_src, dtype=np.float64)],
         np.asarray(grid.grid_lat), np.asarray(grid.grid_lon),
-        cell_area=None if area is None else np.asarray(area), **own)
+        cell_area=None if area is None else np.asarray(area), **grid_ownership(grid))
     if f_land_override is not None:
         f_land = np.clip(np.asarray(f_land_override, dtype=np.float64).ravel(), 0.0, 1.0)
+    smooth_mask = f_land
+    if closed_cells is not None:
+        closed = np.asarray(closed_cells, dtype=bool).ravel()
+        f_land = np.where(closed, 1.0, f_land)
+        z_mean = np.where(closed, 0.0, z_mean)
+        smooth_mask = np.where(closed, 0.0, f_land)   # barrier stays at elevation 0
     z_s = np.where(f_land > 0.0, z_mean, 0.0)
     table = neighbour_table(grid)
     if table is not None and smoothing_passes > 0:
-        z_s = masked_diffusion(z_s, f_land, table[0], table[1], passes=smoothing_passes)
+        z_s = masked_diffusion(z_s, smooth_mask, table[0], table[1], passes=smoothing_passes)
     return z_s, f_land
 
 
@@ -861,6 +985,22 @@ def _target_grid_degrees(grid):
             grid_spacing = voronoi_cell_spacing_deg(np.asarray(grid_lat).size)
 
     return target_lat_2d, target_lon_2d, is_gaussian, grid_spacing
+
+
+# A static land fraction within this of 1 is roundoff from area binning
+# (measured 0.99999999999998 on MPAS level 3 from the real-topography product):
+# its 1e-14 water fraction is a slab the coupler divides by.  Votes 2026-11-19
+# (author/codex/GLM): snap at the source, all lanes, tol 1e-12.
+LAND_FRACTION_ROUNDOFF = 1e-12
+
+
+def snap_land_fraction_roundoff(f_land, tol: float = LAND_FRACTION_ROUNDOFF):
+    """``f_land`` with values within ``tol`` of 1 set to exactly 1.  A static
+    field, so the exact snap keeps gradients of every traced quantity; the
+    near-0 side is left alone (land masks and land IC signatures key on
+    ``f_land > 0``)."""
+    f = jnp.asarray(f_land)
+    return jnp.where(jnp.abs(f - 1.0) < tol, jnp.ones_like(f), f)
 
 
 def load_land_fraction(
@@ -1222,13 +1362,28 @@ def load_subgrid_orography(
         Subgrid orographic stddev [m], clipped to >= 0, shape ``(6, n, n)``
         for cubed-sphere or ``(n_lat, n_lon)`` for Gaussian.
     """
+    sso_grid = _read_regridded_sso_field(grid, path, var_name, aliases=var_name == "SSO_STDH",
+                                         scale_check=scale_check)
+    return jnp.asarray(np.maximum(sso_grid, 0.0))
+
+
+_NO_SCALE_CHECK = object()   # tensor components: the check runs once, on SSO_STDH
+
+
+def _read_regridded_sso_field(grid, path, var_name, *, aliases=False,
+                              scale_check=_NO_SCALE_CHECK):
+    """One subgrid-orography field from ``path``, NaN -> 0, sampled bilinearly
+    onto ``grid`` (unclipped: tensor components are signed).  With
+    ``scale_check`` the #1712 scale check runs before regridding.  The legacy
+    alias names stand in only when the caller passes ``aliases``
+    (``load_subgrid_orography`` does for its default SSO_STDH)."""
     import xarray as xr
 
     ds = xr.open_dataset(path)
     try:
         all_names = set(ds.data_vars) | set(ds.coords)
         sso_var = var_name if var_name in all_names else None
-        if sso_var is None:
+        if sso_var is None and aliases:
             for c in ("SSO_STDH", "sso_stdh", "stddev_orography", "sgh"):
                 if c in all_names:
                     sso_var = c
@@ -1238,7 +1393,6 @@ def load_subgrid_orography(
                 f"Cannot find subgrid orography variable in {path}; "
                 f"available: {sorted(ds.data_vars)}"
             )
-
         lat_var = None
         for c in ("lat", "latitude", "y", "Y"):
             if c in all_names:
@@ -1262,10 +1416,11 @@ def load_subgrid_orography(
     finally:
         ds.close()
 
-    # #1712: does this file's scale decomposition belong to THIS grid?
-    _, _, _, _grid_spacing_deg = _target_grid_degrees(grid)
-    _check_sso_scale_decomposition(
-        built, float(_grid_spacing_deg), path, scale_check)
+    if scale_check is not _NO_SCALE_CHECK:
+        # #1712: does this file's scale decomposition belong to THIS grid?
+        _, _, _, _grid_spacing_deg = _target_grid_degrees(grid)
+        _check_sso_scale_decomposition(
+            built, float(_grid_spacing_deg), path, scale_check)
 
     while sso_data.ndim > 2:
         sso_data = sso_data[0]
@@ -1285,14 +1440,50 @@ def load_subgrid_orography(
     sso_grid = _regrid_to_target(
         lat_src, lon_src, sso_data, target_lat_2d, target_lon_2d
     )
-    sso_grid = np.maximum(sso_grid, 0.0)
-    return jnp.asarray(sso_grid)
+    return sso_grid
+
+
+class SSOFields(NamedTuple):
+    """IFS Lott-Miller subgrid-orography inputs on a model grid."""
+
+    std: jnp.ndarray      # m, subgrid height standard deviation
+    gamma: jnp.ndarray    # 1, anisotropy
+    theta: jnp.ndarray    # rad, principal-axis angle
+    sigma: jnp.ndarray    # 1, mean slope
+
+
+def sso_from_tensor(K, L, M):
+    """Baines-Palmer tensor -> (sigma, gamma, theta); flat cells give sigma 0,
+    gamma 1, theta 0 (the ERA5 builder's convention, scripts/data/
+    prep_era5_sso_fields.py)."""
+    K = np.asarray(K, dtype=np.float64)
+    s = np.hypot(L, M)
+    major = K + s
+    flat = major <= 0.0
+    safe = np.where(flat, 1.0, major)
+    sigma = np.where(flat, 0.0, np.sqrt(np.maximum(major, 0.0)))
+    gamma = np.where(flat, 1.0, np.sqrt(np.clip((K - s) / safe, 0.0, 1.0)))
+    theta = np.where(flat, 0.0, 0.5 * np.arctan2(M, L))
+    return sigma, gamma, theta
+
+
+def load_sso_lott_miller(grid, path: str, *, scale_check: str = "warn") -> SSOFields:
+    """The Lott-Miller inputs from an ERA5 SSO file (SSO_STDH, SSO_K, SSO_L,
+    SSO_M; scripts/data/prep_era5_sso_fields.py) on ``grid``.  The tensor
+    components are sampled and gamma/theta/sigma rebuilt from them, so an
+    angle is never interpolated.  Every variable is required (no aliases)."""
+    std = _read_regridded_sso_field(grid, path, "SSO_STDH", scale_check=scale_check)
+    K, L, M = (_read_regridded_sso_field(grid, path, v) for v in ("SSO_K", "SSO_L", "SSO_M"))
+    sigma, gamma, theta = sso_from_tensor(K, L, M)
+    return SSOFields(jnp.asarray(np.maximum(std, 0.0)), jnp.asarray(gamma), jnp.asarray(theta),
+                     jnp.asarray(sigma))
 
 
 def load_real_topography(
     grid,
     config: TopographyConfig | None = None,
     data_path: str | None = None,
+    **terrain_kw,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Load real topography from a NetCDF file and regrid to model grid.
 
@@ -1341,7 +1532,7 @@ def load_real_topography(
     if config.elev_var and config.lat_var and config.lon_var:
         elev_var, lat_var, lon_var = config.elev_var, config.lat_var, config.lon_var
     else:
-        elev_var, lat_var, lon_var = _detect_variables(ds)
+        elev_var, lat_var, lon_var = detect_elevation_variables(ds)
 
     # Extract source data
     lat_src = ds[lat_var].values.astype(np.float64)
@@ -1396,10 +1587,11 @@ def load_real_topography(
     if config.land_mask_path:
         target_lat_2d, target_lon_2d, _, _ = _target_grid_degrees(grid)
         f_over = _load_land_fraction_file(
-            config.land_mask_path, config.land_mask_var, target_lat_2d, target_lon_2d)
+            config.land_mask_path, config.land_mask_var, target_lat_2d, target_lon_2d,
+            config.land_mask_lat_var, config.land_mask_lon_var)
     z_s, f_land = grid_terrain_product(
         grid, lat_src, lon_src, elev_data, f_land_override=f_over,
-        smoothing_passes=config.smoothing_passes)
+        smoothing_passes=config.smoothing_passes, **terrain_kw)
     phis = jnp.asarray(constants.g * z_s.reshape(shape))
     f_land = jnp.asarray(np.clip(f_land, 0.0, 1.0).reshape(shape))
     return phis, f_land
