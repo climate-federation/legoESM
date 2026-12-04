@@ -89,7 +89,7 @@ only. Real multi-device evidence at scale lives in
 | component | grid          | MPI multi-rank        | strong scaling (this host) |
 |-----------|---------------|-----------------------|----------------------------|
 | atmosphere| **icosahedral** | ✅ `auto` domain decomp (METIS graph-partition when `pymetis` present, else RCB; `sfc` Hilbert option) | 1.24× @2 ranks, plateaus @4 — sync-barrier/jitter-bound on a shared node; correct vs serial to ~1e-9 |
-| atmosphere| cubed-sphere  | ✅ genuine ≤6-face decomposition via `run_levante_gpu_scaling.py --cs-mpi-scatter` (bit-equal 1e-15 vs serial); default (no flag) is replicated dynamics, refused for scaling claims | face-sharded SPMD; ≥2 GPUs (Derecho/Levante lanes) |
+| atmosphere| cubed-sphere  | removed from `run_levante_gpu_scaling.py` (#2777: legacy cube core retired); FV3 duo SPMD via `bench_fv3_duo_spmd_scaling.py` | see `bench_fv3_duo_spmd_scaling.py` |
 | atmosphere| lat-lon       | ✅ latitude-band decomposition (`make_latlon_mpi_step`, #641; pole_bc='wall' + diagnostic physics), validated vs serial | Derecho CPU-MPI 128 ranks (§3b of the SOTA review) |
 | atmosphere| spectral      | rank-1 (global transforms) — N/A by design | — |
 | ocean     | lat-lon C-grid | ✅ latitude-band MPI (`bench_ocean_mpi_scaling.py`, parity + conservation gates) + full-step SPMD (`bench_ocean_latlon_spmd_scaling.py`) | 2-GPU full step ~0.92 strong / 0.97 weak (Ginsburg); Derecho/Levante ladders exist, unrun |
