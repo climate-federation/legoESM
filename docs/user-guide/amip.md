@@ -90,8 +90,8 @@ python scripts/validate/smoke_test_amip_all_grids.py
 #   latlon/{centered,finite_volume,latlon_cgrid}
 #   gaussian/spectral
 #   voronoi/mpas   (--turbulence none --allow-disabled-physics)
-#   cubed_sphere, cubed_sphere_fv, cubed_sphere_cd: all three labels select
-#   fv3_duo, which refuses this full-physics smoke setup, so they fail.
+#   (no cube case: this full-physics smoke setup is refused on the cube
+#   until FV3-duo parity, so the cube cases were removed from this matrix, #2782)
 
 # Or a single short run on one grid (a 1-day run of this command, with
 # --days 1, passed on 2026-12-03 at da9d4a82b2):
@@ -143,8 +143,8 @@ JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
     --sst-file /data/tosbcs_input4MIPs_*_PCMDI-AMIP-1-1-9_gn_*.nc \
     --output results/amip30y_latlon
 
-# 3. Or the per-grid launcher (checkpointed + resumable). Its cubed-sphere
-#    row still selects the retired finite_volume cube and is refused:
+# 3. Or the per-grid launcher (checkpointed + resumable; lat-lon, Gaussian
+#    and Voronoi rows only, its refused cube row was removed in #2782):
 export ERA5_IC_PATH=gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3
 export SST_FILE=/data/tosbcs_input4MIPs_*_PCMDI-AMIP-1-1-9_gn_*.nc
 bash scripts/run/run_amip30y_allgrids_local.sh
