@@ -84,6 +84,8 @@ __physics_contract__ = {
 _NORM_T_K = 300.0
 _NORM_WIND_M_S = 30.0
 NORM_SOLAR_W_M2 = 1400.0
+
+
 def toa_incoming_sw(lat, lon, day_of_year, seconds_of_day, s_0=constants.S_0):
     """TOA incoming shortwave [W/m^2], computed as the classical lane does.
 
