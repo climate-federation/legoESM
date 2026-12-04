@@ -7,7 +7,9 @@ Two cost builders share one rollout core:
   vector is a time-varying surface forcing; the initial state is fixed and the
   forcing that best fits the observations is recovered.
 - :func:`build_weak_constraint_cost_fn` — WEAK-CONSTRAINT state inversion: the
-  initial state plus one model-error increment per later sub-window.
+  initial state plus one model-error increment per later sub-window;
+  :func:`model_error_injections` reports what those increments inject into the
+  budgets (an explicit source term).
 
 Both are pure functions of the control vector, differentiable by jax.grad, and
 share :func:`_obs_cost_rollout` so the adjoint-memory schedules and all
@@ -334,6 +336,72 @@ def build_cost_and_grad_fn(
     return jax.value_and_grad(cost_fn)
 
 
+def apply_model_error(state, q_k: jax.Array, control_spec):
+    """Add one weak-constraint model-error increment ``q_k`` (control space) to ``state``.
+
+    The ONE place the increment is applied: the weak-constraint cost and the
+    budget diagnostic :func:`model_error_injections` both call it, so what is
+    optimised and what is reported as injected cannot drift apart."""
+    return control_to_state(state_to_control(state, control_spec) + q_k, control_spec, state)
+
+
+def _subwindow_length(n_steps, n_subwindows) -> int:
+    if not (isinstance(n_subwindows, numbers.Integral) and n_subwindows >= 1):
+        raise ValueError(f"n_subwindows must be an integer >= 1, got {n_subwindows!r}")
+    if not (isinstance(n_steps, numbers.Integral) and n_steps >= 1):
+        raise ValueError(f"weak-constraint 4D-Var needs n_steps >= 1, got {n_steps!r}")
+    if n_steps % n_subwindows:
+        raise ValueError(
+            f"n_steps ({n_steps}) must be a multiple of n_subwindows ({n_subwindows})")
+    return n_steps // n_subwindows
+
+
+def model_error_injections(model, x: jax.Array, control_spec, template_state, dt: float,
+                           n_steps: int, n_subwindows: int, inventory_fn):
+    """Integrated amounts injected by each weak-constraint model-error increment.
+
+    Budget convention: the increments are an EXPLICIT source term, so for the
+    weak-constraint trajectory of control ``x`` (layout as in
+    :func:`build_weak_constraint_cost_fn`)
+
+        in - out - d(storage) + sum_k injected_k = 0
+
+    where ``injected_k = inventory_fn(state after q_k) - inventory_fn(state
+    before q_k)`` at the start of sub-window k.  ``inventory_fn(state)`` returns
+    a tuple of global inventories (e.g. ocean heat [J], salt [kg], volume [m^3]
+    from :func:`legoesm.ocean.budgets.ocean_inventory`).
+
+    Returns ``(per_subwindow, final_state)``: ``per_subwindow`` is a float64
+    array of shape ``(n_subwindows - 1, n_quantities)``, row k - 1 for q_k; the
+    per-cycle (window) total is ``per_subwindow.sum(axis=0)``.  Forward only,
+    not differentiable (host-side inventories).
+    """
+    import numpy as np
+
+    sub_len = _subwindow_length(n_steps, n_subwindows)
+    n_state = control_spec.total_size
+    if x.ndim != 1 or x.shape[0] != n_subwindows * n_state:
+        raise ValueError(
+            f"weak-constraint control has shape {tuple(x.shape)}; expected "
+            f"({n_subwindows * n_state},)")
+    q = x[n_state:].reshape(n_subwindows - 1, n_state)
+
+    def body(s, _):
+        return model.step(s, dt), None
+
+    state = control_to_state(x[:n_state], control_spec, template_state)
+    rows = []
+    for k in range(n_subwindows):
+        if k:
+            before = np.asarray(inventory_fn(state), dtype=np.float64)
+            state = apply_model_error(state, q[k - 1], control_spec)
+            rows.append(np.asarray(inventory_fn(state), dtype=np.float64) - before)
+        state, _ = jax.lax.scan(body, state, None, length=sub_len)
+    n_q = len(inventory_fn(state)) if not rows else rows[0].size
+    per_subwindow = np.stack(rows) if rows else np.zeros((0, n_q))
+    return per_subwindow, state
+
+
 def build_weak_constraint_cost_fn(
     model,
     background: jax.Array,
@@ -369,14 +437,7 @@ def build_weak_constraint_cost_fn(
     state-sized vector).  ``observations`` and the remaining arguments are as in
     :func:`build_cost_fn`; ``n_steps`` must be a positive multiple of K.
     """
-    if not (isinstance(n_subwindows, numbers.Integral) and n_subwindows >= 1):
-        raise ValueError(f"n_subwindows must be an integer >= 1, got {n_subwindows!r}")
-    if not (isinstance(n_steps, numbers.Integral) and n_steps >= 1):
-        raise ValueError(f"weak-constraint 4D-Var needs n_steps >= 1, got {n_steps!r}")
-    if n_steps % n_subwindows:
-        raise ValueError(
-            f"n_steps ({n_steps}) must be a multiple of n_subwindows ({n_subwindows})")
-    sub_len = n_steps // n_subwindows
+    sub_len = _subwindow_length(n_steps, n_subwindows)
     n_state = control_spec.total_size
     background = jnp.asarray(background)
     if background.ndim != 1 or background.shape[0] != n_state:
@@ -402,8 +463,7 @@ def build_weak_constraint_cost_fn(
 
         def _add_increment(args):
             i, s = args
-            return control_to_state(
-                state_to_control(s, control_spec) + q[i // sub_len], control_spec, s)
+            return apply_model_error(s, q[i // sub_len], control_spec)
 
         def indexed_step(i, s):
             # Only sub-window starts touch the state, so between them (and with

@@ -33,6 +33,7 @@ from legoesm.da.cost_function import (  # noqa: E402
     build_cost_fn,
     build_vspace_cost_fn,
     build_weak_constraint_cost_fn,
+    model_error_injections,
 )
 from legoesm.da.minimizer import minimize_lbfgs  # noqa: E402
 from legoesm.da.observation import DirectObsOperator, Observation  # noqa: E402
@@ -110,7 +111,7 @@ def ocean(request):
             jnp.full(e.size, e.field_name in _OBSERVED) for e in spec.entries])
         x_t = x_b + jnp.where(observed, sigma, 0.0) * jax.random.normal(
             jax.random.PRNGKey(2665), x_b.shape, jnp.float64)
-        yield dict(grid=request.param, model=model, background=background, spec=spec,
+        yield dict(grid=request.param, z=z, model=model, background=background, spec=spec,
                    B=DiagonalB(sigma=sigma), sigma=sigma, x_b=x_b, x_t=x_t)
     finally:
         set_policy(policy_before)
@@ -277,7 +278,7 @@ def _weak_setup(o):
     J = build_weak_constraint_cost_fn(
         o["model"], o["x_b"], obs, o["B"], DiagonalB(sigma=sigma_q), o["spec"],
         o["background"], _DT, _K * L, _K, checkpoint_schedule="binomial")
-    return J, obs, q_true, sigma_q
+    return J, obs, q_true, sigma_q, s
 
 
 def test_weak_constraint_rejects_uneven_subwindows():
@@ -288,43 +289,48 @@ def test_weak_constraint_rejects_uneven_subwindows():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("ocean", ["latlon"], indirect=True)
+@pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
 def test_weak_constraint_q0_equals_strong_constraint(ocean):
     o = ocean
-    J_w, obs, _, _ = _weak_setup(o)
+    J_w, obs, _, _, _ = _weak_setup(o)
     J_s = _cost(o, obs, _K * _STEPS_PER_DAY)
     x0 = o["x_b"] + 0.5 * o["sigma"] * jax.random.normal(
         jax.random.PRNGKey(3), o["x_b"].shape, jnp.float64)
     xw = jnp.concatenate([x0, jnp.zeros((_K - 1) * x0.size)])
     vw, gw = jax.jit(jax.value_and_grad(J_w))(xw)
     vs, gs = jax.jit(jax.value_and_grad(J_s))(x0)
-    print(f"weak q=0 J={float(vw):.15e} strong J={float(vs):.15e}")
+    print(f"{o['grid']} weak q=0 J={float(vw):.15e} strong J={float(vs):.15e}")
     assert float(vw) == pytest.approx(float(vs), rel=1e-12)
     rel = float(jnp.linalg.norm(gw[:x0.size] - gs) / jnp.linalg.norm(gs))
     print(f"x0-gradient rel diff = {rel:.3e}")
     assert rel <= 1e-12
 
 
-# Weak constraint, direction 1, 5 days: best |AD/FD - 1| 8.3e-5 (SLURM x64 2026-12-02),
-# the same size as the strong-constraint lat-lon direction 1 (1.1e-4); same rule.
-_WEAK_DIR1_RECORDED_ERR = 8.3e-5
+# Weak constraint, direction 1, 5 days: best |AD/FD - 1| per grid (SLURM x64
+# 2026-12-02): lat-lon 8.3e-5, the same size as the strong-constraint lat-lon
+# direction 1 (1.1e-4); same rule (strict xfail on the tolerance miss, 2x ceiling).
+_WEAK_DIR1_RECORDED_ERR = {"latlon": 8.3e-5}
+
+
+def _weak_case(grid, seed):
+    marks = [_DIR1_XFAIL] if seed == 1 and grid in _WEAK_DIR1_RECORDED_ERR else []
+    return pytest.param(grid, seed, marks=marks, id=f"{grid}-dir{seed}")
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("ocean, seed", [
-    pytest.param("latlon", 1, marks=_DIR1_XFAIL, id="latlon-dir1"),
-    pytest.param("latlon", 2, id="latlon-dir2"),
-], indirect=["ocean"])
+@pytest.mark.parametrize("ocean, seed",
+                         [_weak_case(g, s) for g in ("latlon", "tripole", "mpas") for s in (1, 2)],
+                         indirect=["ocean"])
 def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean, seed):
     o = ocean
-    J_w, _, q_true, sigma_q = _weak_setup(o)
+    J_w, _, q_true, sigma_q, _ = _weak_setup(o)
     J_jit = jax.jit(J_w)
     # Alignment of the library's increment timing with the independent truth loop.
     x_true = jnp.concatenate([o["x_t"], q_true.ravel()])
     J_prior = 0.5 * float(jnp.sum(((o["x_t"] - o["x_b"]) / o["sigma"]) ** 2)
                           + jnp.sum((q_true / sigma_q) ** 2))
     J_o_t = float(J_jit(x_true)) - J_prior
-    print(f"weak J_o(truth)={J_o_t:.3e}")
+    print(f"{o['grid']} weak J_o(truth)={J_o_t:.3e}")
     assert abs(J_o_t) <= 1e-12 * float(J_jit(jnp.concatenate([o["x_b"], 0 * q_true.ravel()])))
     s_all = jnp.concatenate([o["sigma"], jnp.tile(sigma_q, _K - 1)])
     x0 = jnp.concatenate([
@@ -338,19 +344,20 @@ def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean, 
     for eps in _EPS:
         fd = (float(J_jit(x0 + eps * d)) - float(J_jit(x0 - eps * d))) / (2 * eps)
         errs.append(abs(ad / fd - 1.0))
-        print(f"weak dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
+        print(f"{o['grid']} weak dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
               f"|AD/FD-1|={errs[-1]:.3e}")
-    if seed == 1 and not min(errs) <= 2.0 * _WEAK_DIR1_RECORDED_ERR:
-        raise AssertionError(("weak", seed, errs))  # regression ceiling, 2x the record
+    if seed == 1 and o["grid"] in _WEAK_DIR1_RECORDED_ERR and not (
+            min(errs) <= 2.0 * _WEAK_DIR1_RECORDED_ERR[o["grid"]]):
+        raise AssertionError(("weak", o["grid"], seed, errs))  # regression ceiling, 2x the record
     if not min(errs) <= _FD_TOL:
-        raise _FDToleranceMiss(("weak", seed, errs))
+        raise _FDToleranceMiss(("weak", o["grid"], seed, errs))
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("ocean", ["latlon"], indirect=True)
+@pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
 def test_weak_constraint_twin_beats_strong(ocean):
     o = ocean
-    J_w, obs, q_true, sigma_q = _weak_setup(o)
+    J_w, obs, q_true, sigma_q, _ = _weak_setup(o)
     n = o["x_b"].size
     s_all = jnp.concatenate([o["sigma"], jnp.tile(sigma_q, _K - 1)])
     x_bw = jnp.concatenate([o["x_b"], jnp.zeros((_K - 1) * n)])
@@ -367,6 +374,57 @@ def test_weak_constraint_twin_beats_strong(ocean):
     q_a = (s_all * res_w.x)[n:].reshape(_K - 1, n)
     rmse_qa = float(jnp.sqrt(jnp.mean((q_a - q_true) ** 2)))
     rmse_q0 = float(jnp.sqrt(jnp.mean(q_true ** 2)))
-    print(f"J_o weak={Jo_w:.6e} strong={Jo_s:.6e}; q rmse analysis={rmse_qa:.4e} zero={rmse_q0:.4e}")
+    print(f"{o['grid']} J_o weak={Jo_w:.6e} strong={Jo_s:.6e}; q rmse analysis={rmse_qa:.4e} zero={rmse_q0:.4e}")
     assert Jo_w < Jo_s
     assert rmse_qa < rmse_q0
+
+
+# --- Model-error corrections as an explicit budget source (owner ruling 2026-12-02) ---
+_BUDGET_RTOL = 1e-12  # measured own non-conservation over 5 days: 5-6e-14 of storage
+
+
+def _inventory_fn(o):
+    """(heat [J], salt [kg], volume [m^3]) with the run's own rho_0 and c_p."""
+    from legoesm import constants
+    from legoesm.ocean.budgets import ocean_inventory
+
+    m = o["model"]
+    if o["grid"] == "mpas":
+        # MPASOceanConfig carries rho_0 but no heat capacity of its own.
+        grid, rho_0, c_p = m.mesh, m.config.rho_0, constants.c_sw
+    else:
+        grid, rho_0, c_p = m.grid, m.config.constants.rho_0, m.config.constants.c_sw
+    return lambda s: ocean_inventory(s, o["z"], grid_type=o["grid"], grid=grid,
+                                     rho_0=float(rho_0), c_p=float(c_p))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
+def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
+    """Unforced, closed basin, fixer off: in = out = 0, so per quantity
+    d(storage) = sum_k injected_k to round-off; without the injection term the
+    same closure check fails."""
+    import numpy as np
+
+    o = ocean
+    _, _, q_true, _, s_end_truth = _weak_setup(o)
+    inv = _inventory_fn(o)
+    x_true = jnp.concatenate([o["x_t"], q_true.ravel()])
+    per_sub, s_end = model_error_injections(
+        o["model"], x_true, o["spec"], o["background"], _DT, _K * _STEPS_PER_DAY, _K, inv)
+    # The diagnostic's trajectory is the independent truth loop's trajectory.
+    np.testing.assert_array_equal(np.asarray(s_end.T.data), np.asarray(s_end_truth.T.data))
+    store0 = np.asarray(inv(control_to_state(o["x_t"], o["spec"], o["background"])))
+    store1 = np.asarray(inv(s_end))
+    injected = per_sub.sum(axis=0)
+    residual = store1 - store0 - injected          # in - out = 0 here
+    without = store1 - store0                       # correction term left out
+    tol = _BUDGET_RTOL * np.abs(store0)
+    for name, r, w, inj_k, t_ in zip(("heat_J", "salt_kg", "volume_m3"), residual, without,
+                                     per_sub.T, tol):
+        print(f"{o['grid']} {name}: injected per sub-window {inj_k} total {inj_k.sum():.6e}; "
+              f"residual {r:.3e} (tol {t_:.3e}); without injection {w:.3e} "
+              f"({abs(w) / t_:.1e} x tol)")
+    assert np.all(np.abs(residual) <= tol), residual
+    # Leaving the correction term out: the same closure check fails for every quantity.
+    assert np.all(np.abs(without) > tol), without
