@@ -3555,8 +3555,17 @@ class ModelDriver:
                         f" ({sea_ice_flux_split_eligibility(self.config)[1]})")
         self.config.validate_strict()
 
-    def setup(self) -> None:
-        """Initialize grid, dycore, physics, forcing, and state."""
+    def preflight_build(self) -> None:
+        """Run :meth:`setup`'s own steps up to and including dycore
+        construction, so every refusal made on the way fires, WITHOUT
+        creating the output directory, run manifest or saved config (#2779).
+        Forcing, state, physics and parallel setup are not built.  Same
+        runtime-singleton caveat as :meth:`static_topography_phis`."""
+        self._setup_through_dycore(make_output_dir=False)
+
+    def _setup_through_dycore(self, *, make_output_dir: bool) -> None:
+        """:meth:`setup` up to and including ``_create_dycore`` (shared with
+        :meth:`preflight_build` so the two cannot drift)."""
         # SW is not a runnable ModelDriver equation set — reject before any
         # dycore/state construction so the failure is clear, not a downstream
         # scale-guard or shape crash (codex M2 review).
@@ -3593,11 +3602,15 @@ class ModelDriver:
             logger.warning(f"  Config: {w}")
 
         # Only rank 0 creates output directory (or single-rank)
-        if self._mpi_rank is None or self._mpi_rank == 0:
+        if make_output_dir and (self._mpi_rank is None or self._mpi_rank == 0):
             self._output_dir.mkdir(parents=True, exist_ok=True)
         self._create_grid()
         self._create_topography()
         self._create_dycore()
+
+    def setup(self) -> None:
+        """Initialize grid, dycore, physics, forcing, and state."""
+        self._setup_through_dycore(make_output_dir=True)
         # D-REX-1 on the EFFECTIVE timestep: _create_dycore may have clamped
         # dt (CFL / factory), and checkpoint-radiation alignment is a
         # property of the steps the run actually takes.  Config-only, so
