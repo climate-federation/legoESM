@@ -239,6 +239,8 @@ def compute_optical_properties(
     # (cloud_rad_props.F90:654), by the shared band function.
     from legoesm.atmosphere.physics.radiation.rrtmgp.optics import (
         mitchell_ice_optics as mio)
+    # the loader keeps numpy (cached across traces); the band index is traced
+    mitchell_ice = mio.cast_table(mitchell_ice, cloud_path_ice.dtype)
     d_ice = (_M_TO_MICRONS_FACTOR * radius_eff_ice
              * RHO_ICE_BULK_CAM_MG2 / constants.rho_ice * 2.0)
     path_i = cloud_path_ice * cld_mask[1]
