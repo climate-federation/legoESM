@@ -158,20 +158,67 @@ def test_momentum_budget_closes_hard_form(fix):
                                            rtol=1e-10, atol=1e-14)
 
 
+@pytest.mark.parametrize("arm", ["L", "C"])
+@pytest.mark.parametrize("cfg", [IFSSSOConfig(), hard_config()._replace(close_momentum=True)],
+                         ids=["smooth", "hard"])
+def test_momentum_closure_deposits_the_surface_stress(fix, arm, cfg):
+    """RULE 0: with close_momentum the column wave tendency equals the surface
+    wave stress, -dir * tau_sfc, in every column (incl. the tight-limiter arm C,
+    where the GTENLIM clip removes stress), with GTENLIM still holding above
+    NGWDLIM.  Fails with close_momentum=False:
+    the 49r1 top region and clip leak up to 4 % (arm L) / 83 % (arm C)."""
+    for g in _GROUPS:
+        out = _run(fix, arm, g, cfg)
+        dp = np.diff(fix[f"{g}_p_half"], axis=1)
+        tau_sfc = np.asarray(out.tau)[:, -1]
+        for f, d in (("soteu", "dir_u"), ("sotev", "dir_v")):
+            got = (np.asarray(getattr(out, f)) * dp).sum(1) / constants.g
+            want = -np.asarray(getattr(out, d)) * tau_sfc
+            np.testing.assert_allclose(got, want, rtol=1e-12,
+                                       atol=1e-14 * max(np.abs(want).max(), 1e-30))
+        # the limiter still holds above NGWDLIM: clipped stress went lower
+        lim = 1.0e-3 if arm == "C" else cfg.gtenlim_m_s2
+        above = np.arange(1, dp.shape[1] + 1)[None, :] < _levels(fix, g)[:, 2:3]
+        for f in ("soteu", "sotev"):
+            assert np.all(np.abs(np.asarray(getattr(out, f)))[above] <= lim * (1.0 + 1e-9)), f
+
+
+def test_closure_gradient_finite_in_fp32_with_drag_switched_off(fix):
+    """std 10 m (smooth drag switch ~1e-35): the closure's recipient weights
+    must not divide by the switch, or the fp32 gradient overflows."""
+    g = "L32"
+    i = _drag_column(fix, g)
+    lev = _levels(fix, g)
+    a = {k: jnp.asarray(fix[f"{g}_{k}"][i:i + 1], jnp.float32)
+         for k in ("p_half", "p_full", "geo_full", "T", "u", "v", "gamma", "theta", "sigma")}
+
+    def f(std):
+        o = ifs_sso_tendencies(a["p_half"], a["p_full"], a["geo_full"], a["T"], a["u"], a["v"],
+                               std, a["gamma"], a["theta"], a["sigma"],
+                               lev[i:i + 1, 0], lev[i:i + 1, 1], lev[i:i + 1, 2], IFSSSOConfig())
+        return jnp.sum(o.soteu ** 2 + o.sotev ** 2)
+
+    gr = jax.grad(f)(jnp.asarray([10.0], jnp.float32))
+    assert gr.dtype == jnp.float32 and np.all(np.isfinite(np.asarray(gr)))
+
+
 def test_drag_opposes_low_level_wind(fix):
     for g in _GROUPS:
         out = _run(fix, "L", g, IFSSSOConfig())
         dot = (np.asarray(out.soteu) * np.asarray(out.ulow)[:, None]
                + np.asarray(out.sotev) * np.asarray(out.vlow)[:, None])
-        assert np.all(dot <= 1e-18)
+        # round-off bar: the closure adds a +/- round-off residual to columns
+        # that already close (measured 1.6e-12 of the column's largest |dot|)
+        assert np.all(dot <= 1e-18 + 1e-10 * np.abs(dot).max(1, keepdims=True))
         assert np.all(np.asarray(out.sobeta) >= 0.0)
 
 
 def test_smooth_form_close_to_oracle(fix):
-    """The default (smooth) form stays near the hard oracle form, column by column."""
+    """The smooth form stays near the hard oracle form, column by column (the
+    momentum closure, not in 49r1, is pinned by its own test)."""
     for g in _GROUPS:
         hard = _run(fix, "L", g)
-        soft = _run(fix, "L", g, IFSSSOConfig())
+        soft = _run(fix, "L", g, IFSSSOConfig(close_momentum=False))   # smoothing gap only
         for f in ("soteu", "sotev", "sobeta"):
             h, s_ = np.asarray(getattr(hard, f)), np.asarray(getattr(soft, f))
             assert np.all(np.isfinite(s_))

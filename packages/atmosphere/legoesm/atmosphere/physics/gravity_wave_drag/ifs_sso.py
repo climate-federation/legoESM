@@ -21,17 +21,23 @@ convection port; every VALUE switch, floor, clip and branch is smooth through
 :class:`IFSSSOConfig` (default 0.01 of the switch's natural scale).  All
 widths 0 give the oracle's hard form (used only by the oracle-match test).
 
-KNOWN MOMENTUM DEFECT (RULE 0, oracle-faithful, recorded by vote 2026-12-04
-author/codex/GLM): in the model-top region (p < GRFPLM) 49r1 spreads the
-remaining stress with weights dp/dp0**2 that do not sum to it, and the
-GTENLIM tendency clip removes stress, so the column-integrated wave tendency
-misses part of the surface stress: 0.0021 of 0.0518 Pa (4 %) on fixture
-column ``midlat_land_summer_L137_sso1`` at the smooth default (codex
-measurement, CPU fp64).  To be fixed (renormalised top deposit, clipped
-stress routed to an explicit sink) in the PR that wires SSO into a lane;
-nothing calls this module yet.  The exact-zero wind guard before
-atan(v/u) (oracle ``ZU = GVSEC``) is a point discontinuity of PSOBETA,
-kept as the oracle has it (same vote).
+KNOWN DIFFERENCE (momentum closure, RULE 0; votes 2026-12-05 V1a/V2a): in
+the model-top region (p < GRFPLM) 49r1 spreads the remaining stress with
+weights dp/dp0**2 that do not sum to it, and the GTENLIM clip removes stress,
+so 49r1's column wave tendency misses part of the surface stress (fixture,
+fp64, production GTENLIM: 12 of 192 columns, worst 4.1 % of the surface
+stress; with a tight GTENLIM the clip removes far more).  With
+``close_momentum`` (default; vote 2026-12-05 V1b) the unclipped column's
+residual is added over the top region (weights dp * wtop, model level 1
+always included), the GTENLIM clip is applied after it, and the clipped
+stress is spread as a uniform acceleration over the unclipped, unblocked
+levels, so the column tendency equals the surface stress to round-off and
+GTENLIM still holds above NGWDLIM (except in a column with no such level,
+where the clipped stress goes to the top region).  Unlike 49r1, the clipped momentum is
+deposited lower down rather than lost.  ``hard_config()`` sets it False: the
+oracle form.  The
+exact-zero wind guard before atan(v/u) (oracle ``ZU = GVSEC``) is a point
+discontinuity of PSOBETA, kept as the oracle has it (vote 2026-12-04).
 
 One column per call, vmapped over columns.  Arrays are padded 1-based
 (index 0 and KLEV+1 are dummies) so every index reads as in the Fortran.
@@ -164,6 +170,11 @@ class IFSSSOConfig(NamedTuple):
     guard_width: float = 0.01
     top_width_pa: float = 0.099
     tau_min_width_frac: float = 0.01
+    # --- RULE 0 momentum closure (not in 49r1; vote 2026-12-05 V1a/V2a) ---
+    # True: the column residual (surface wave stress minus the deposited,
+    # clipped tendency) is added over the model-top region, so the column
+    # wave tendency equals the surface stress.  False = the 49r1 leak.
+    close_momentum: bool = True
 
 
 class IFSSSOOutput(NamedTuple):
@@ -186,7 +197,7 @@ def hard_config(cfg: IFSSSOConfig = IFSSSOConfig()) -> IFSSSOConfig:
     return cfg._replace(std_switch_width_m=0.0, floor_width_frac=0.0, gvsec_width_m_s=0.0,
                         ri_width=0.0, gtsec_width=0.0, tenlim_width_frac=0.0,
                         zeff_width_frac=0.0, ratio_width=0.0, guard_width=0.0,
-                        top_width_pa=0.0, tau_min_width_frac=0.0)
+                        top_width_pa=0.0, tau_min_width_frac=0.0, close_momentum=False)
 
 
 def _s(width):
@@ -463,6 +474,7 @@ def _column(ph, pf, geo, T, u, v, std, gamma, theta, sig, nktopg, ngwdtop, ngwdl
         return smooth_clamp(x, -lim, lim, 1.0 / (cfg.tenlim_width_frac * lim))
 
     above = kl < ngwdlim
+    teu_raw, tev_raw = teu, tev
     teu = jnp.where(above, clip(teu), teu)
     tev = jnp.where(above, clip(tev), tev)
 
@@ -481,9 +493,32 @@ def _column(ph, pf, geo, T, u, v, std, gamma, theta, sig, nktopg, ngwdtop, ngwdl
     teu = jnp.where(bl, 0.0, teu) * on
     tev = jnp.where(bl, 0.0, tev) * on
     beta = jnp.where(bl, beta, 0.0) * on
-    ints = jnp.stack([kkcrith, kcrit, kkenvh, kknu, kknu2])
     dir_u = (ulow * d1 - vlow * d2) / dmod / vph_b
     dir_v = (vlow * d1 + ulow * d2) / dmod / vph_b
+    if cfg.close_momentum:
+        # (1) the unclipped column's residual against the surface stress
+        # -dir*tau_sfc goes to the 49r1 top region (dp * wtop; level 1 always
+        # in, so an empty top region still closes); (2) the limiter then clips
+        # above NGWDLIM and the clipped stress is spread as a uniform
+        # acceleration over the unclipped, unblocked levels (vote 2026-12-05 V1b)
+        a = dp * jnp.where(kl == 1, 1.0, wtop)
+        a = a / jnp.sum(a * dp)
+        # recipient shape only (no `on`: a ~1e-35 denominator overflows fp32 grads)
+        low = jnp.where(above | bl, 0.0, 1.0)
+        n_low = jnp.sum(low * dp)
+        # no unclipped, unblocked level: the clipped stress goes to the top
+        # region instead (closes, may exceed GTENLIM there)
+        b = jnp.where(n_low > 0.0, low / jnp.where(n_low > 0.0, n_low, 1.0), a)
+        tau_sfc = ptau[klev + 1] * on
+
+        def close(raw, d):
+            t = jnp.where(bl, 0.0, raw) * on
+            t = t + g * (-d * tau_sfc - jnp.sum(t * dp) / g) * a
+            t = jnp.where(above, clip(t), t)
+            return t + g * (-d * tau_sfc - jnp.sum(t * dp) / g) * b
+
+        teu, tev = close(teu_raw, dir_u), close(tev_raw, dir_v)
+    ints = jnp.stack([kkcrith, kcrit, kkenvh, kknu, kknu2])
     return IFSSSOOutput(teu, tev, beta, ptau[1:klev + 2] * on, dir_u, dir_v, ulow, vlow, ints,
                         sat_levels * on)
 

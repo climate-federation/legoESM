@@ -36,7 +36,13 @@ def test_dispatch_and_registration():
     assert "ifs_vdf" in schemes_accepting_surface_flux()
 
 
-def _mpas(sigflt=True):
+def _sso(n, std=None):
+    from legoesm.grids.topography import SSOFields
+    std = jnp.linspace(0.0, 600.0, n) if std is None else jnp.full(n, std)
+    return SSOFields(std, jnp.full(n, 0.5), jnp.full(n, 0.3), jnp.full(n, 0.01))
+
+
+def _mpas(sigflt=True, sso=True):
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.grids.voronoi import create_voronoi_mesh
@@ -51,6 +57,8 @@ def _mpas(sigflt=True):
                                     "q_c": qc, "q_i": 0.1 * qc})
     if sigflt:
         mesh = mesh._replace(subgrid_topo_filt_stddev=jnp.linspace(0.0, 300.0, ncol))
+    if sso:
+        mesh = mesh._replace(sso=_sso(ncol))
     ps = init_physics_state(ncol, nlev, PhysicsConfig(turbulence=TURB))
     ps = ps._replace(rad_heating=jnp.full((ncol, nlev), -1.5e-5))
     f_land = jnp.where(jnp.arange(ncol) % 2 == 0, 1.0, 0.0)
@@ -68,9 +76,37 @@ def test_mpas_lane_runs_and_routes_condensate():
     assert np.any(np.asarray(tend.dT_dt.data) != 0.0)
 
 
-@pytest.mark.parametrize("drop", ["sigflt", "q_i", "q_v", "rad_heating"])
+def test_mpas_lane_applies_sso_drag():
+    """The MPAS lane reads the mesh SSO fields and the run's SUGWD levels: the
+    SSO drag changes the wind tendency at mountain edges only (northern
+    hemisphere std 600 m, southern flat)."""
+    mesh, sigma, state, ps, f_land = _mpas()
+    mesh = mesh._replace(sso=mesh.sso._replace(std=jnp.where(mesh.latCell > 0.0, 600.0, 0.0)))
+    u = 15.0 * jnp.cos(mesh.angleEdge)[:, None] * jnp.ones_like(state.u.data)   # 15 m/s westerly
+    state = state._replace(u=state.u.replace(data=u))
+    fn = make_turbulence_physics(TURB, "mpas", dt=DT, f_land=f_land)
+    on, _ = fn(state, mesh, sigma, phys_state=ps)
+    off, _ = fn(state, mesh._replace(sso=_sso(int(mesh.nCells), 0.0)), sigma, phys_state=ps)
+    du = np.abs(np.asarray(on.du_dt.data) - np.asarray(off.du_dt.data))
+    du = du.max(axis=tuple(range(1, du.ndim)))                     # per edge
+    std = np.asarray(mesh.sso.std)[np.asarray(mesh.cellsOnEdge)]   # (2, nEdges)
+    mountain, flat = std.min(0) > 100.0, std.max(0) < 40.0
+    assert du.shape == (int(mesh.nEdges),) and mountain.any() and flat.any()
+    assert np.all(du[mountain] > 0.0) and du[mountain].max() > 1e-7
+    assert np.all(du[flat] < 1e-20)
+
+
+def test_config_refuses_ifs_vdf_with_orographic_gwd():
+    from legoesm.driver.config import ExperimentConfig
+    for gwd in ("mcfarlane", "hines+lindzen", "e3sm_cam"):
+        with pytest.raises(ValueError, match="double-counted orographic drag"):
+            ExperimentConfig(turbulence="ifs_vdf", gravity_wave_drag=gwd,
+                             subgrid_orography_path="sso.nc").validate_strict()
+
+
+@pytest.mark.parametrize("drop", ["sigflt", "sso", "q_i", "q_v", "rad_heating"])
 def test_mpas_lane_refuses_missing_inputs(drop):
-    mesh, sigma, state, ps, f_land = _mpas(sigflt=drop != "sigflt")
+    mesh, sigma, state, ps, f_land = _mpas(sigflt=drop != "sigflt", sso=drop != "sso")
     if drop in ("q_i", "q_v"):
         state = state._replace(tracers={k: v for k, v in state.tracers.items() if k != drop})
     if drop == "rad_heating":
@@ -102,14 +138,19 @@ def test_driver_attaches_filtered_std_and_refuses_without_file(tmp_path):
     from legoesm.driver.model_driver import ModelDriver
     lat, lon = np.linspace(-89.5, 89.5, 180), np.arange(0.5, 360.0, 1.0)
     path = tmp_path / "sso.nc"
-    xr.Dataset({"SSO_STDH_FILT": (("lat", "lon"), np.full((180, 360), 40.0))},
+    full = lambda x: (("lat", "lon"), np.full((180, 360), x))
+    xr.Dataset({"SSO_STDH_FILT": full(40.0), "SSO_STDH": full(300.0), "SSO_K": full(2.5e-5),
+                "SSO_L": full(1.5e-5), "SSO_M": full(0.0)},
                coords={"lat": lat, "lon": lon}).to_netcdf(path)
-    mesh, *_ = _mpas(sigflt=False)
+    mesh, *_ = _mpas(sigflt=False, sso=False)
     drv = SimpleNamespace(grid=mesh, _voronoi_layout=None)
     with pytest.raises(ValueError, match="subgrid_orography_path"):
         ModelDriver._attach_ifs_vdf_sigflt(drv, "", jnp.float64)
     ModelDriver._attach_ifs_vdf_sigflt(drv, str(path), jnp.float64)
     np.testing.assert_allclose(np.asarray(drv.grid.subgrid_topo_filt_stddev), 40.0)
+    np.testing.assert_allclose(np.asarray(drv.grid.sso.std), 300.0)
+    np.testing.assert_allclose(np.asarray(drv.grid.sso.sigma), np.sqrt(4.0e-5))
+    np.testing.assert_allclose(np.asarray(drv.grid.sso.gamma), 0.5)
 
 
 def test_filtered_std_survives_partition_pad_and_reorder():
@@ -122,7 +163,10 @@ def test_filtered_std_survives_partition_pad_and_reorder():
         reorder_voronoi_for_sharding)
     mesh = create_voronoi_mesh(2, lloyd_iterations=0)
     f = jnp.linspace(1.0, 2.0, int(mesh.nCells))
-    mesh = mesh._replace(subgrid_topo_stddev=f, subgrid_topo_filt_stddev=f)
+    from legoesm.grids.topography import SSOFields
+    from legoesm.grids.voronoi import SSO_PAD_FILL
+    mesh = mesh._replace(subgrid_topo_stddev=f, subgrid_topo_filt_stddev=f,
+                         sso=SSOFields(f + 10.0, f + 20.0, f + 30.0, f + 40.0))
     lm = build_local_mesh(mesh, partition_voronoi_mesh(mesh, 2, 0))
     outs = [lm, _pad_voronoi_for_sharding(mesh, 7), reorder_voronoi_for_sharding(mesh, 7),
             reorder_voronoi_for_sharding(mesh, 7, edge_order="block"),
@@ -131,3 +175,22 @@ def test_filtered_std_survives_partition_pad_and_reorder():
         assert m.subgrid_topo_filt_stddev is not None
         np.testing.assert_array_equal(np.asarray(m.subgrid_topo_filt_stddev),
                                       np.asarray(m.subgrid_topo_stddev))
+        ref = np.asarray(m.subgrid_topo_stddev)
+        real = ref > 0.0                                   # padded cells carry fill 0
+        assert type(m.sso) is SSOFields
+        for c, off, fill in zip(m.sso, (10.0, 20.0, 30.0, 40.0), SSO_PAD_FILL):
+            np.testing.assert_array_equal(np.asarray(c)[real], ref[real] + off)
+            np.testing.assert_array_equal(np.asarray(c)[~real], fill)
+
+
+def test_sso_survives_mesh_file_round_trip(tmp_path):
+    from legoesm.grids.topography import SSOFields
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.grids.voronoi_mesh_file import load_voronoi_mesh, save_voronoi_mesh
+    mesh = create_voronoi_mesh(2, lloyd_iterations=0)
+    mesh = mesh._replace(sso=_sso(int(mesh.nCells)))
+    save_voronoi_mesh(mesh, tmp_path / "m.npz")
+    back = load_voronoi_mesh(tmp_path / "m.npz")
+    assert type(back.sso) is SSOFields
+    for a, b in zip(mesh.sso, back.sso):          # loaded at the run's storage dtype
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-6)

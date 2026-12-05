@@ -33,6 +33,10 @@ from scipy.spatial import ConvexHull, Delaunay, SphericalVoronoi
 from legoesm import constants
 
 
+# fill for padded (dummy) cells of ``VoronoiMesh.sso`` (std, gamma, theta, sigma)
+SSO_PAD_FILL = (0.0, 1.0, 0.0, 0.0)
+
+
 class VoronoiMesh(NamedTuple):
     """MPAS-style Voronoi mesh for TRiSK discretization.
 
@@ -112,6 +116,9 @@ class VoronoiMesh(NamedTuple):
     # filtered subgrid-orography std (IFS sigflt, ERA5 SSO_STDH_FILT) for the
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
+    # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
+    # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
+    sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
 
     # ------------------------------------------------------------------
     # GridProtocol properties

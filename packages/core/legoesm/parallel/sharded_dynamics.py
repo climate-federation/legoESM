@@ -1042,7 +1042,7 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
     pointing to index 0.  Ghost edges have ``dvEdge=0`` (zero flux),
     ``dcEdge=1``, and ``cellsOnEdge=[0,0]``.
     """
-    from legoesm.grids.voronoi import VoronoiMesh
+    from legoesm.grids.voronoi import SSO_PAD_FILL, VoronoiMesh
 
     pad_c = target_nCells - mesh.nCells
     pad_e = target_nEdges - mesh.nEdges
@@ -1120,6 +1120,8 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
                    else pad1(mesh.land_frac, pad_c, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad1(mesh.subgrid_topo_filt_stddev, pad_c, fill=0.0)),
+        sso=(None if mesh.sso is None else type(mesh.sso)(
+            *(pad1(a, pad_c, fill=f) for a, f in zip(mesh.sso, SSO_PAD_FILL)))),
     )
 
 
