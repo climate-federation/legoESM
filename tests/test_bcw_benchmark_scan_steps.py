@@ -50,7 +50,7 @@ def test_auto_scan_steps_dispatch_table():
     )
 
 
-def test_cubed_sphere_not_offered(monkeypatch):
+def test_cubed_sphere_not_offered(monkeypatch, capsys):
     """The legacy cube core this benchmark drove was retired (PR 2513), so
     its cube path only raised after building the grid.  The grid must not be
     offered, and argparse must reject it (exit 2) before any work."""
@@ -61,6 +61,7 @@ def test_cubed_sphere_not_offered(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         bcw.main()
     assert exc.value.code == 2
+    assert "invalid choice: 'cubed-sphere'" in capsys.readouterr().err
 
 
 def test_auto_scan_steps_covers_all_grid_choices():
