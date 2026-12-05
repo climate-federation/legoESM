@@ -22,12 +22,15 @@ def test_switches_default_off_and_refuse_half_set_configurations():
     from legoesm.driver.config import ExperimentConfig
     d = ExperimentConfig._field_defaults
     assert d[P + "bulk_file"] is None and d[P + "strat_file"] is None and d[P + "delta_scale"] is None
-    on = dict(radiation="rrtmg", **{P + "bulk_file": "/b.nc", P + "physprops_dir": "/p", P + "delta_scale": False})
+    from legoesm.driver.config import GridConfig
+    mpas = GridConfig(grid_type="mpas", resolution=3, nlev=5)
+    on = dict(radiation="rrtmg", grid=mpas, **{P + "bulk_file": "/b.nc", P + "physprops_dir": "/p", P + "delta_scale": False})
     ExperimentConfig(**on).validate_strict()
     for bad, msg in (
             ({P + "physprops_dir": None}, "needs cam6_radiation_aerosol_physprops_dir"),
             ({P + "delta_scale": None}, "delta_scale set"),
             ({"radiation": "gray"}, "needs radiation rrtmg/rrtmgp"),
+            ({"grid": GridConfig()}, "read only on the MPAS column lane"),
             ({P + "strat_file": "/s.nc"}, "strat_cyclic and cam6_radiation_aerosol_strat_use_chemtrop"),
             ({P + "strat_cut_width_pa": -1.0}, "finite float >= 0"),
             ({P + "bulk_file": None}, "silently inert")):

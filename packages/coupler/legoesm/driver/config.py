@@ -5735,6 +5735,9 @@ class ExperimentConfig(NamedTuple):
         if _cra_on:
             if self.radiation not in ("rrtmg", "rrtmgp"):
                 errors.append(f"{_cra}*_file needs radiation rrtmg/rrtmgp, got {self.radiation!r}")
+            if not self.column_loop_lane:
+                errors.append(f"{_cra}*_file is read only on the MPAS column lane; "
+                              "this lane would silently keep its external aerosol")
             if not self.cam6_radiation_aerosol_physprops_dir:
                 errors.append(f"{_cra}*_file needs {_cra}physprops_dir")
             if self.cam6_radiation_aerosol_delta_scale is None:
