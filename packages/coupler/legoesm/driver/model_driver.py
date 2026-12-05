@@ -16952,12 +16952,11 @@ class ModelDriver:
                     _T_sea_rad, _E_sea = _T_sea, _E_sfc_rad
                     if _land_rad_bc_on and _E_ocean_rad is not None:
                         # open water at its own emissivity and temperature
-                        # (the ocean anchor minus the ice cover's contrast)
+                        # (the ice split's water tile, the SST)
                         _sic_r = _forcing["sea_ice_frac"].astype(_T_sea.dtype)
                         _T_sea_rad, _E_sea = sea_radiating_surface(
                             _T_sea, _E_sfc_rad, _E_ocean_rad, _sic_r,
-                            _forcing["T_sfc_ocean"] - _sic_r * _forcing[
-                                "T_ice_minus_sea"].astype(_T_sea.dtype))
+                            _forcing["T_sfc_water"].astype(_T_sea.dtype))
                     if _land_rad_bc_on and _land_Trad_cells is None:
                         if _E_ocean_rad is None:
                             _forcing["T_sfc_rad"] = _T_sea

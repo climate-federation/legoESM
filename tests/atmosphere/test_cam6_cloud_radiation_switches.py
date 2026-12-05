@@ -400,3 +400,12 @@ def test_validation_and_cli():
     assert (r.liquid_optics, r.cam6_liquid_file, r.ice_lw_cap) == ("cam6_gammadist", "/x/F.nc", True)
     assert (cfg.rrtmgp_ocean_emissivity, cfg.cloud_rad_incloud_cf_floor, cfg.cloud_rad_incloud_q_cap,
             cfg.cloud_rad_incloud_q_cap_log_width) == (1.0, 1.0e-4, 5.0e-3, 0.0)
+
+
+def test_smooth_cap_returns_the_cap_far_above_it_in_single_precision():
+    """Far above the cap the smooth form returns the cap (no overflow to 0)."""
+    cap = np.float32(0.05)
+    path = jnp.asarray([2.5, 30.0, 1.0e4], jnp.float32) * cap
+    out = sub.cap_in_cloud_path(path, cap, 0.01)
+    assert out.dtype == jnp.float32
+    np.testing.assert_allclose(out, cap, rtol=1e-6)
