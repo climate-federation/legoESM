@@ -1025,6 +1025,20 @@ class ExperimentConfig(NamedTuple):
     # ``rrtmgp_mitchell_ice_file``, the sha256-pinned iceoptics_c080917.nc).
     rrtmgp_ice_optics: str = "rrtmgp"
     rrtmgp_mitchell_ice_file: str = ""
+    # Cloud-liquid optics table: "rrtmgp" (RRTMGP's own; production) or
+    # "cam6_gammadist" (CAM6's gamma-distribution table on MG2's droplet shape
+    # and slope; needs ``rrtmgp_cam6_liquid_file``, the sha256-pinned
+    # F_nwvl200_mu20_lam50_res64_t298_c080428.nc, and the cam6_clubb cloud
+    # scheme with an in-cloud droplet number).
+    rrtmgp_liquid_optics: str = "rrtmgp"
+    rrtmgp_cam6_liquid_file: str = ""
+    # Emissivity of OPEN WATER in the radiating surface the MPAS column loop
+    # hands RRTMGP (multilayer land + sea_ice_flux_split): the sea part of a
+    # cell radiates at (1 - ice cover)*this + ice cover*RRTMGPConfig.
+    # sfc_emissivity.  None = RRTMGPConfig.sfc_emissivity for open water too
+    # (0.98, the behaviour before the switch).  CESM's open ocean emits
+    # sigma*T^4, i.e. 1.0 (shr_flux_mod.F90:445, :536).
+    rrtmgp_ocean_emissivity: float | None = None
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -1221,6 +1235,9 @@ class ExperimentConfig(NamedTuple):
     # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
     # hard switches.
     cloud_cam6_rad_gate_log_width: float | None = None
+    # Floor on the cloud fraction dividing the water path handed to radiation
+    # (CloudConfig.rad_incloud_cf_floor; CAM 1e-4).  None => 1e-3.
+    cloud_rad_incloud_cf_floor: float | None = None
     # Polar-cap radiative cloud floor (CloudConfig.cap_floor_*): an attribution
     # lever for the 2026-09 Arctic self-isolation A/B, radiation-only, MPAS /
     # spectral standalone radiation path only (the FV pipeline refuses it).
@@ -3716,6 +3733,39 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     "rrtmgp_ice_optics='cam6_mitchell' needs rrtmgp_mitchell_ice_file"
                 )
+        _valid_liquid_optics = ("rrtmgp", "cam6_gammadist")
+        if self.rrtmgp_liquid_optics not in _valid_liquid_optics:
+            errors.append(
+                f"rrtmgp_liquid_optics must be one of {_valid_liquid_optics}, "
+                f"got {self.rrtmgp_liquid_optics!r}"
+            )
+        elif self.rrtmgp_liquid_optics != "rrtmgp":
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    f"rrtmgp_liquid_optics={self.rrtmgp_liquid_optics!r} is read "
+                    f"only by the rrtmg/rrtmgp radiation; radiation="
+                    f"{self.radiation!r} would ignore it."
+                )
+            if not self.rrtmgp_cam6_liquid_file:
+                errors.append(
+                    "rrtmgp_liquid_optics='cam6_gammadist' needs "
+                    "rrtmgp_cam6_liquid_file"
+                )
+        if self.rrtmgp_ocean_emissivity is not None:
+            if not 0.0 < self.rrtmgp_ocean_emissivity <= 1.0:
+                errors.append(
+                    "rrtmgp_ocean_emissivity must be in (0, 1], got "
+                    f"{self.rrtmgp_ocean_emissivity!r}"
+                )
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    "rrtmgp_ocean_emissivity is read only by the rrtmg/rrtmgp "
+                    f"radiation; radiation={self.radiation!r} would ignore it."
+                )
+        _v = self.cloud_rad_incloud_cf_floor
+        if _v is not None and not 1.0e-6 <= _v <= 1.0:
+            errors.append(
+                f"cloud_rad_incloud_cf_floor must be in [1e-06, 1.0], got {_v!r}")
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
             errors.append(
@@ -6405,6 +6455,10 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
             rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
             rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),
+            rrtmgp_liquid_optics=getattr(amip_cfg, "rrtmgp_liquid_optics", "rrtmgp"),
+            rrtmgp_cam6_liquid_file=getattr(amip_cfg, "rrtmgp_cam6_liquid_file", ""),
+            rrtmgp_ocean_emissivity=getattr(amip_cfg, "rrtmgp_ocean_emissivity", None),
+            cloud_rad_incloud_cf_floor=getattr(amip_cfg, "cloud_rad_incloud_cf_floor", None),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,
             convection=getattr(amip_cfg, 'convection', 'sbm'),

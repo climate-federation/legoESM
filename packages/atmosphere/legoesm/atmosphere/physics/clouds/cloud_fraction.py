@@ -235,6 +235,12 @@ class CloudProperties(NamedTuple):
     cldfsnow: jnp.ndarray | None = None
     icswp: jnp.ndarray | None = None
     des: jnp.ndarray | None = None
+    # Shape mu of MG2's droplet size distribution (CAM pbuf ``MU``), set on the
+    # CAM6 in-cloud droplet branch only; with it r_eff_liq = (mu+3)/(2 lambda),
+    # so (mu, r_eff_liq) is the pair CAM's gamma-distribution liquid optics
+    # read.  Not part of ``to_rrtmg_kwargs``: the radiation call hands it to
+    # the solver only when that table is selected.
+    liq_mu: jnp.ndarray | None = None
 
     def to_rrtmg_kwargs(self) -> dict:
         """Return cloud kwargs dict for ``rrtmgp_radiation`` / ``solve_columns``.
@@ -1690,6 +1696,7 @@ def compute_cloud_properties(
                     / jnp.maximum(_ast_cam6, MG2_MINCLD))
         n_cloud = _ncic_kg * compute_rho(jnp.maximum(T, 1.0), p_full, q_v)
         _cam6_rel_liq = True
+    liq_mu = None
     if n_cloud is not None:
         # RAD-1-liq: SAM+Morrison M2005 cloud-water effective RADIUS from the
         # gamma PSD, ``reffc = (PGAM+3)/(2·LAMC)`` (module_mp_graupel.f90:495).
@@ -1745,7 +1752,9 @@ def compute_cloud_properties(
             from legoesm.atmosphere.physics.microphysics._warm_rain import (
                 KK2000_CAM6_QC_MAX,
                 MG2_MINCLD,
+                MG2_QSMALL,
                 mg2_droplet_effective_radius,
+                mg2_droplet_psd,
             )
             from legoesm.atmosphere.physics.microphysics._warm_rain import (
                 mg2_size_bounded_nc,
@@ -1774,6 +1783,11 @@ def compute_cloud_properties(
             n_vol = mg2_size_bounded_nc(q_c_ic, n_vol, rho_dry, **psd_widths)
             r_eff_liq = mg2_droplet_effective_radius(q_c_ic, n_vol, rho_dry,
                                                      **psd_widths)
+            # CAM's MU (micro_mg_cam.F90:2543-2554): the shape of the same
+            # distribution, 0 where the in-cloud water is below qsmall.
+            liq_mu = jnp.where(
+                q_c_ic >= MG2_QSMALL,
+                mg2_droplet_psd(q_c_ic, n_vol, rho_dry, **psd_widths)[1], 0.0)
         else:
             _cf_psd = jnp.clip(cf, _INHOM_CF_FLOOR, 1.0)
             q_c_psd = jnp.where(_nc_is_specified, q_c / _cf_psd, q_c)
@@ -1994,6 +2008,7 @@ def compute_cloud_properties(
         cldfsnow=_cldfsnow,
         icswp=_icswp,
         des=_des,
+        liq_mu=liq_mu,
     )
 
 

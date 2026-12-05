@@ -19,6 +19,7 @@ __param_spec__ = {
             "mf_deepcu_cap_sharpness": "numerics: RULE 5 sharpness of CAM's concld <= 0.8 cap (inf = hard min), value voted",
             "mf_deepcu_frac_gate_sharpness": "numerics: RULE 5 sharpness of the deepcu > frac_limit gate (inf = CAM), value voted",
             "mf_deepcu_ic_gate_sharpness": "numerics: RULE 5 sharpness of the in-cloud water >= ic_limit gate (inf = CAM), value voted",
+            "rad_incloud_cf_floor": "numerics: smallest cloud fraction dividing the grid-mean water path handed to radiation (CAM 1e-4); a floor, not a tunable",
             "cloud_subcolumn_mask_width": "numerics: RULE 5 smoothing width of the maximum-random subcolumn mask (0 = CAM's hard switch), not a tunable",
             # Lower clip on the Martin gamma-PSD shape (1/PGAM^2 - 1 clipped to
             # [pgam_min, pgam_max]); a numerics regulariser/cap on the droplet
@@ -484,6 +485,11 @@ class CloudConfig(NamedTuple):
     mf_deepcu_cap_sharpness: float = 1000.0
     mf_deepcu_frac_gate_sharpness: float = 1000.0
     mf_deepcu_ic_gate_sharpness: float = 1.0e13
+    # Floor on the cloud fraction that divides the grid-mean water path handed
+    # to the radiation solver (McICA / subcolumn lanes).  CAM
+    # cloud_diagnostics.F90:388-398 uses 1e-4; 1e-3 = this model's value before
+    # the switch existed.  A hard max, as in CAM.
+    rad_incloud_cf_floor: float = 1.0e-3
 
 
 def build_cloud_config(
@@ -529,6 +535,7 @@ def build_cloud_config(
     clubb_mf_cloud: bool | None = None,
     mf_cldfrac_fac: float | None = None,
     cam6_saturation_curves: str | None = None,
+    rad_incloud_cf_floor: float | None = None,
 ) -> "CloudConfig":
     """Assemble a ``CloudConfig`` from the ``ExperimentConfig``-level cloud
     fields (``cloud_scheme`` + the optional ``cloud_rh_crit`` /
@@ -592,7 +599,8 @@ def build_cloud_config(
                         ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
                         ("clubb_mf_cloud", clubb_mf_cloud),
                         ("mf_cldfrac_fac", mf_cldfrac_fac),
-                        ("cam6_saturation_curves", cam6_saturation_curves)):
+                        ("cam6_saturation_curves", cam6_saturation_curves),
+                        ("rad_incloud_cf_floor", rad_incloud_cf_floor)):
         if _val is not None:
             overrides[_name] = _val
     for _name, _val in (("cap_floor_on", cap_floor_on), ("cap_floor_lat_deg", cap_floor_lat_deg),

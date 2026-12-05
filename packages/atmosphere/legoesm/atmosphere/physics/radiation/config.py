@@ -333,6 +333,12 @@ class RRTMGPConfig(NamedTuple):
     # (positional binding).  "rrtmgp" = production.
     mitchell_ice_file: str = ""
     ice_optics: str = "rrtmgp"
+    # Cloud-liquid optics table: "rrtmgp" (RRTMGP's own, on effective radius;
+    # production) or "cam6_gammadist" (CAM6's gamma-distribution table on MG2's
+    # droplet shape and slope; needs ``cam6_liquid_file``, the sha256-pinned
+    # F_nwvl200_mu20_lam50_res64_t298_c080428.nc).  Appended last.
+    liquid_optics: str = "rrtmgp"
+    cam6_liquid_file: str = ""
 
 
 class OzoneProfileConfig(NamedTuple):

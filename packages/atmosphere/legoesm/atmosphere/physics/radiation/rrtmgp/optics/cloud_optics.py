@@ -15,7 +15,7 @@
 """Utility functions for computing the optical properties of clouds."""
 
 import collections
-from typing import Callable, TypeAlias
+from typing import Callable, NamedTuple, TypeAlias
 
 import jax
 import jax.numpy as jnp
@@ -48,6 +48,15 @@ _M_TO_MICRONS_FACTOR = 1e6
 RHO_ICE_BULK_CAM_MG2 = 500.0  # [kg/m^3] CAM micro_mg_utils.F90 ``rhoi``
 
 
+class LiquidSize(NamedTuple):
+  """Droplet size for the CAM6 gamma-distribution liquid optics, carried in
+  the liquid effective-radius argument: ``radius`` [m] = (mu + 3) / (2 lambda)
+  and the shape ``mu`` of MG2's droplet distribution (CAM pbuf ``MU``).  The
+  slope CAM calls ``LAMBDAC`` is recovered as (mu + 3) / (2 radius)."""
+  radius: jax.Array
+  mu: jax.Array
+
+
 def _particle_size_interpolant(
     f: Array, lower_bnd: float, upper_bnd: float, n_size: int
 ) -> dict[str, Callable[..., Interpolant]]:
@@ -73,6 +82,7 @@ def compute_optical_properties(
     absorption_only: bool = False,
     cloud_snow=None,
     mitchell_ice=None,
+    cam6_liquid=None,
 ) -> dict[str, Array]:
   """Computes the optical properties of clouds from lookup tables.
 
@@ -116,10 +126,17 @@ def compute_optical_properties(
       grid take its end values, CAM's ``extrap_method_bndry``) and the same
       cloud mask; SW gives tau, tau*ssa, tau*ssa*g (delta scaling downstream,
       as for the RRTMGP table); LW gives the absorption optical depth
-      path*lw_abs.  KNOWN DIFFERENCE from CAM6: CAM caps the per-band LW
-      absorption depth at 50 (cloud_rad_props.F90:654); not applied here,
-      as the RRTMGP branch has no cap.  Band mapping RRTMG -> RRTMGP as in
+      min(path*lw_abs, 50), CAM's cap (cloud_rad_props.F90:654).  Band mapping RRTMG -> RRTMGP as in
       ``mitchell_ice_optics`` (band-to-band, user decision 2026-10-16).
+    cam6_liquid: None (the RRTMGP liquid table above) or a
+      ``cam6_liquid_optics.Cam6LiquidOptics``: CAM6's gamma-distribution
+      liquid table (``liqcldoptics = gammadist``) replaces the liquid phase
+      only.  ``radius_eff_liq`` must then be a :class:`LiquidSize`; the slope
+      is (mu + 3)/(2 radius), same cloud mask as the RRTMGP table.  SW gives
+      tau, tau*ssa, tau*ssa*g; LW the absorption depth path*k_abs (no cap, as
+      CAM).  KNOWN DIFFERENCE from CAM6: CAM zeroes the optics where MG2 hands
+      it lambda <= 0 (in-cloud water below 1e-18 kg/kg); here those cells are
+      off through the cloud mask (path below 1e-9 kg/m2) instead.
 
   Returns:
   A dictionary containing:
@@ -133,6 +150,9 @@ def compute_optical_properties(
   # mask constructed below.
   # Using the name `size` because the lookup tables for RRTMGP use radius for
   # cloud liquid and diameter for cloud ice.
+  liq_mu = None
+  if isinstance(radius_eff_liq, LiquidSize):
+    radius_eff_liq, liq_mu = radius_eff_liq
   particle_size = [
       jnp.clip(
           _M_TO_MICRONS_FACTOR * radius_eff_liq,
@@ -217,6 +237,31 @@ def compute_optical_properties(
       optical_props[1] = dict(zip(('tau', 'tau_ssa', 'tau_ssa_g'), (
           x.astype(dt) for x in mio.mitchell_band_sw(
               mitchell_ice, ibnd, path_i, d_ice))))
+
+  if cam6_liquid is not None:
+    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_liquid_optics import (
+        cam6_liquid_band_optics)
+    if liq_mu is None:
+      raise ValueError(
+          "CAM6 gamma-distribution liquid optics need the droplet shape mu: "
+          "pass radius_eff_liq as a LiquidSize(radius, mu)")
+    t = cam6_liquid
+    tdt = t.g_mu.dtype
+    mask_l = cld_mask[0]
+    dt = cloud_path_liq.dtype
+    mu = jnp.where(mask_l > 0, liq_mu, t.g_mu[0]).astype(tdt)
+    # Off cells read a slope of 0 (CAM's own "no cloud" value): zero optics.
+    lamc = jnp.where(mask_l > 0, (mu + 3.0) / (2.0 * radius_eff_liq.astype(tdt)), 0.0)
+    path_l = (cloud_path_liq * mask_l).astype(tdt)
+    if absorption_only:
+      tau_l = cam6_liquid_band_optics(t, path_l, lamc, mu, ibnd, lw=True).astype(dt)
+      optical_props[0] = {'tau': tau_l, 'tau_ssa': jnp.zeros_like(tau_l),
+                          'tau_ssa_g': jnp.zeros_like(tau_l)}
+    else:
+      tau_l, tau_w_l, tau_w_g_l = cam6_liquid_band_optics(
+          t, path_l, lamc, mu, ibnd, lw=False)
+      optical_props[0] = {'tau': tau_l.astype(dt), 'tau_ssa': tau_w_l.astype(dt),
+                          'tau_ssa_g': tau_w_g_l.astype(dt)}
 
   if cloud_snow is not None:
     # CAM6 snow (radiation.F90:969-993, 1057-1067): Mitchell optics at the

@@ -3984,6 +3984,8 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         overhead_layer=bool(getattr(config, 'rrtmgp_overhead_layer', False)),
         mitchell_ice_file=getattr(config, 'rrtmgp_mitchell_ice_file', ''),
         ice_optics=getattr(config, 'rrtmgp_ice_optics', 'rrtmgp'),
+        liquid_optics=getattr(config, 'rrtmgp_liquid_optics', 'rrtmgp'),
+        cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
         **lane_fields,
     )
 

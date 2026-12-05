@@ -312,6 +312,14 @@ def land_radiating_surface(T_sea, f_land, E_sea, T_rad_land, eps_land):
     return T_g.astype(out_dt), eps_g.astype(out_dt)
 
 
+def sea_radiating_emissivity(E_ice, E_ocean, ice_cover):
+    """Emissivity of the sea part of a cell for the radiating surface: open
+    water at ``E_ocean``, the ice cover at ``E_ice``, weighted by cover (both
+    radiate at the one blended sea temperature the lane carries).  Returns
+    ``E_ice`` where ``ice_cover == 1`` and ``E_ocean`` where it is 0."""
+    return E_ice + (E_ocean - E_ice) * (1.0 - ice_cover)
+
+
 # Per-cell fields of the MPAS land step tuple, after the state: T_sfc, albedo,
 # q_surface, shflx, lhflx, surface_mass_flux, stress, held, T_rad, emissivity.
 _LAND_STEP_N_CELL = 11
@@ -681,6 +689,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_rad_specified_nc=getattr(cfg, "cloud_cam6_rad_specified_nc", None),
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
         cam6_saturation_curves=getattr(cfg, "cam_saturation_curves", None),
+        rad_incloud_cf_floor=getattr(cfg, "cloud_rad_incloud_cf_floor", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
         cap_floor_p_max_pa=getattr(cfg, "cloud_cap_floor_p_max_pa", None),
@@ -15023,9 +15032,18 @@ class ModelDriver:
         # radiating-surface blend keeps it, so ocean/ice radiate as before
         # (vote V12a, 3-0).
         _E_sfc_rad = float(phys_cfg.radiation.rrtmgp.sfc_emissivity)
+        # Open water at its own emissivity (rrtmgp_ocean_emissivity): the sea
+        # part of the radiating surface becomes cover-weighted between it and
+        # the value above, which sea ice keeps.
+        _E_ocean_rad = getattr(cfg, "rrtmgp_ocean_emissivity", None)
         # Only rrtmgp / ecrad_ifs take a per-column emissivity; gray keeps
         # its scalar boundary and is not closed (vote V11b, 2-1).
         _land_rad_bc_on = _land_ml_on and _rad_scheme in ("rrtmgp", "ecrad_ifs")
+        if _E_ocean_rad is not None and not (_land_rad_bc_on and _ice_split_on):
+            raise ValueError(
+                "rrtmgp_ocean_emissivity acts through the radiating surface of "
+                "the MPAS column loop: it needs use_multilayer_land, rrtmgp "
+                "radiation and sea_ice_flux_split (the ice cover of each cell).")
         if _land_ml_on and not _land_rad_bc_on and _rad_scheme != "none":
             logger.warning(
                 "  multilayer land with radiation=%r: the radiation takes no "
@@ -16916,14 +16934,20 @@ class ModelDriver:
                     # energy with.  Before the first land call (cold start): the sea anchor
                     # at E, exactly today's boundary; the keys are always
                     # present so the forcing pytree never changes structure.
+                    _E_sea = _E_sfc_rad
+                    if _land_rad_bc_on and _E_ocean_rad is not None:
+                        _E_sea = sea_radiating_emissivity(
+                            _E_sfc_rad, _E_ocean_rad,
+                            _forcing["sea_ice_frac"].astype(_T_sea.dtype))
                     if _land_rad_bc_on and _land_Trad_cells is None:
                         _forcing["T_sfc_rad"] = _T_sea
-                        _forcing["sfc_emissivity"] = jnp.full_like(
-                            _T_sea, _E_sfc_rad)
+                        _forcing["sfc_emissivity"] = (
+                            jnp.full_like(_T_sea, _E_sfc_rad)
+                            if _E_ocean_rad is None else _E_sea)
                     elif _land_rad_bc_on:
                         (_forcing["T_sfc_rad"],
                          _forcing["sfc_emissivity"]) = land_radiating_surface(
-                            _T_sea, _f_land_cells, _E_sfc_rad,
+                            _T_sea, _f_land_cells, _E_sea,
                             _land_Trad_cells, _land_emis_cells)
                 # Interactive land ALBEDO (same one-step lag as the skin T
                 # above): the multilayer tile's end-of-step albedo already
