@@ -1319,10 +1319,10 @@ def _call_radiation_backend(
         _rad_kwargs = _sub.expand_kwargs(_rad_kwargs, _n_sub, _ncol)
         _rad_kwargs["cloud_path_liq"] = _lwp
         _rad_kwargs["cloud_path_ice"] = _iwp
-        if (radiation_config.rrtmgp.ice_optics == "cam6_mitchell"
-                and cloud_config.cloud_optics_inhomogeneity != "two_region"):
-            # the subcolumn mask m is in the ice path: cap the in-cloud depth,
-            # then weight by m (a hard mask gives CAM's min exactly)
+        if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+            # the subcolumn mask m is in the ice path (two_region: in its
+            # scaling): cap the in-cloud depth, then weight by m (a hard mask
+            # gives CAM's min exactly)
             _rad_kwargs["cloud_ice_weight"] = jnp.reshape(
                 _sub.apply_mask(_mask, jnp.ones_like(cloud_props.iwp)[None]),
                 _iwp.shape)

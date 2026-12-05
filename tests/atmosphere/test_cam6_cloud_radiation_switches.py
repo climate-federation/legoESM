@@ -248,11 +248,14 @@ def test_ice_lw_cap_is_taken_before_the_mcica_mask(monkeypatch):
     ice = jnp.zeros_like(inp["cloud_path_ice"]).at[:, 4].set(5.0)
     one = jnp.ones_like(ice)
     inp.update(cloud_path_liq=jnp.zeros_like(ice))
-    mc = s.solve_columns(**{**inp, "cloud_path_ice": ice}, cloud_ice_weight=one,
-                         mcica_cloud_fraction=0.5 * one, mcica_mask_width=0.1)
     ref = s.solve_columns(**{**inp, "cloud_path_ice": 0.5 * ice}, cloud_ice_weight=0.5 * one)
-    np.testing.assert_allclose(np.asarray(mc.lw_flux_up), np.asarray(ref.lw_flux_up), rtol=1e-10)
-    np.testing.assert_allclose(np.asarray(mc.lw_flux_down), np.asarray(ref.lw_flux_down), rtol=1e-10)
+    # no weight handed (no snow): the solver carries 1 and samples it; also
+    # with the clear-sky diagnostics on
+    for clr in (False, True):
+        mc = s.solve_columns(**{**inp, "cloud_path_ice": ice}, clear_sky=clr,
+                             mcica_cloud_fraction=0.5 * one, mcica_mask_width=0.1)
+        np.testing.assert_allclose(np.asarray(mc.lw_flux_up), np.asarray(ref.lw_flux_up), rtol=1e-10)
+        np.testing.assert_allclose(np.asarray(mc.lw_flux_down), np.asarray(ref.lw_flux_down), rtol=1e-10)
 
 
 def test_max_random_lane_hands_the_mask_as_ice_cap_weight(monkeypatch):
@@ -270,6 +273,11 @@ def test_max_random_lane_hands_the_mask_as_ice_cap_weight(monkeypatch):
     w = np.asarray(on["cloud_ice_weight"])
     assert w.shape == np.asarray(on["cloud_path_ice"]).shape
     np.testing.assert_allclose(w, 0.3, rtol=1e-12)
+    # two_region: the mask is inside the gamma scaling of the path; the cap
+    # weight is still the mask
+    tr = _backend_paths(cc._replace(cloud_optics_inhomogeneity="two_region"), monkeypatch, q,
+                        rrtmgp=RRTMGPConfig(ice_optics="cam6_mitchell"))
+    np.testing.assert_allclose(np.asarray(tr["cloud_ice_weight"]), 0.3, rtol=1e-12)
 
 
 _G = constants.g

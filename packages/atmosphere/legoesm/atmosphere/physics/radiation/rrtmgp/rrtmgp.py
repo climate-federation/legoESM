@@ -822,6 +822,10 @@ class RRTMGP:
           cloud_ice_weight = None
       elif cloud_ice_weight is not None:
           cloud_ice_weight = jnp.asarray(cloud_ice_weight).astype(_table_dtype)
+      elif cloud_path_ice is not None:
+          # no weight in the path: 1, carried so McICA can sample it (a mask m
+          # in the path must scale the cap too); exact for every other lane
+          cloud_ice_weight = jnp.ones_like(jnp.asarray(cloud_path_ice), dtype=_table_dtype)
       if not _cam6_liq:
           cloud_liq_mu = None
       elif cloud_path_liq is not None:
