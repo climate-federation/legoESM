@@ -32,13 +32,13 @@ import numpy as np
 
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
+from legoesm.ocean.vertical import OceanZStarCoordinate
 from legoesm.ocean.state import OceanState, OceanConfig
-from legoesm.core.precision import cast_pytree
+from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
-    DuoBarotropicCore, barotropic_substeps_fv3duo,
+    DuoBarotropicCore, barotropic_substeps_fv3duo, flush_heat_residual,
 )
 from legoesm.ocean.conservation import ocean_conservation_fixer
 from legoesm.ocean.physics.combined import make_ocean_physics
@@ -433,17 +433,8 @@ class OceanModel:
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
-            # the barotropic step heats T by its round-trip KE loss (RULE 0
-            # sink); the fixer keeps that heat instead of removing it
-            hk = compute_layer_thickness(
-                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
-                min_water_column_m=self.config.min_water_column_m)
-            sink_heat = jnp.sum(
-                (self.grid.area * state_new.land_mask.data)[..., None] * hk
-                * (state_new.T.data - state_mid.T.data))
             state_new = ocean_conservation_fixer(
                 state_new, state, self.grid, self.z_coord, self.config,
-                expected_dHeat=sink_heat,
             )
 
         # --- 5b. Velocity ceiling (STATIC config gate) ---
@@ -463,6 +454,11 @@ class OceanModel:
                 v=state_new.v.replace(
                     data=jnp.clip(state_new.v.data, -vmax, vmax)),
             )
+
+        # RULE 0: frictional heat the storage dtype cannot yet resolve stays
+        # in heat_residual instead of being rounded away by the cast below
+        state_new = flush_heat_residual(state_new, self.z_coord, self.config,
+                                        resolve_dtype(None, "storage"))
 
         # ``allow_downcast=True`` is required here so the output state
         # matches the user-provided input dtype.  Without it the

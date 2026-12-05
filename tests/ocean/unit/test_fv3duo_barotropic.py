@@ -233,7 +233,8 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
         hk = np.asarray(compute_layer_thickness(
             eta, H, z, min_water_column_m=_CFG.min_water_column_m))
         return (float(np.sum(hk.sum(-1) * A)),
-                float(np.sum(np.asarray(s.T.data) * hk * A[..., None])),
+                float(np.sum(np.asarray(s.T.data) * hk * A[..., None])
+                      + np.sum(np.asarray(s.heat_residual.data) * A)),
                 float(np.sum(np.asarray(s.S.data) * hk * A[..., None])))
 
     # the round-trip KE sink heats the ocean (RULE 0); record what it adds
@@ -277,13 +278,19 @@ def _moving_cold_state(grid, z):
 
 
 def _ke_heat(s, grid, z):
-    """Kinetic and heat energy per unit rho_0 [m^5/s^2]."""
-    hk = compute_layer_thickness(s.eta.data, s.H_bathy.data, z,
-                                 min_water_column_m=_CFG.min_water_column_m)
-    A = jnp.asarray(grid.area)[..., None]
+    """Kinetic and heat energy per unit rho_0 [m^5/s^2]; the heat counts
+    the not-yet-registered ``heat_residual``."""
+    f64 = jnp.float64
+    hk = compute_layer_thickness(
+        jnp.asarray(s.eta.data, f64), jnp.asarray(s.H_bathy.data, f64), z,
+        min_water_column_m=_CFG.min_water_column_m)
+    A = jnp.asarray(grid.area, f64)
     from legoesm.ocean.eos import c_sw
-    ke = 0.5 * jnp.sum(A * hk * (s.u.data ** 2 + s.v.data ** 2))
-    heat = c_sw * jnp.sum(A * hk * s.T.data)
+    u = jnp.asarray(s.u.data, f64)
+    v = jnp.asarray(s.v.data, f64)
+    ke = 0.5 * jnp.sum(A[..., None] * hk * (u ** 2 + v ** 2))
+    heat = c_sw * (jnp.sum(A[..., None] * hk * jnp.asarray(s.T.data, f64))
+                   + jnp.sum(A * jnp.asarray(s.heat_residual.data, f64)))
     return float(ke), float(heat)
 
 
@@ -335,6 +342,56 @@ def test_round_trip_sink_heat_with_moving_dynamics(setup):
     _, h1 = _ke_heat(out, grid, z)
     assert expect > 0.0
     assert abs(h1 - expect) < 1e-10 * expect
+
+
+def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup):
+    """Owner ruling 2026-12-05: the round trip's heating per step (~1e-7 K
+    here, at 0.1 m/s) is below half an fp32 ulp of T = 15 degC, so a plain
+    fp32 store would round it away every step.  ``heat_residual`` carries
+    it until it registers: over 40 round trips stored in fp32 the
+    cumulative heat (T content + residual) matches an x64 run to the fp32
+    rounding of the winds, and some of it has entered T.  Fails if the
+    flush drops the residual (the fp32 heat stays 0)."""
+    from legoesm.ocean.dynamics.barotropic_duo import flush_heat_residual
+    grid, z, _ = setup
+    cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
+    core = DuoBarotropicCore(grid, cfg)
+    st0 = _moving_cold_state(grid, z)
+    st0 = st0._replace(
+        u=st0.u.replace(data=0.005 * st0.u.data),
+        v=st0.v.replace(data=0.005 * st0.v.data),
+        T=st0.T.replace(data=jnp.full_like(st0.T.data, 15.0)))
+    f32 = jnp.float32
+
+    def store32(s):
+        return jax.tree.map(
+            lambda x: x.astype(f32) if (isinstance(x, jax.Array) and
+                                        x.dtype == jnp.float64) else x, s)
+
+    step = jax.jit(lambda s: barotropic_substeps_fv3duo(
+        s, 0.0, 30, grid, z, cfg, core))
+    runs = {}
+    for name, dtype in (("x64", jnp.float64), ("fp32", f32)):
+        st = store32(st0) if dtype == f32 else st0
+        _, h0 = _ke_heat(st, grid, z)
+        per_step = []
+        for _ in range(40):
+            s1 = step(st)
+            per_step.append(float(jnp.max(jnp.abs(
+                s1.heat_residual.data - st.heat_residual.data))))
+            st = flush_heat_residual(s1, z, cfg, dtype)
+            if dtype == f32:
+                st = store32(st)
+        _, h1 = _ke_heat(st, grid, z)
+        runs[name] = (h1 - h0, st, max(per_step))
+    gain64, _, _ = runs["x64"]
+    gain32, st32, q_step = runs["fp32"]
+    col_min = float(jnp.min(jnp.where(st0.land_mask.data > 0,
+                                      st0.H_bathy.data, jnp.inf)))
+    assert q_step / col_min < 0.5 * float(jnp.finfo(f32).eps) * 15.0 / 2
+    assert gain64 > 0.0
+    assert abs(gain32 - gain64) < 1e-4 * gain64
+    assert float(jnp.max(jnp.abs(st32.T.data - 15.0))) > 0.0   # registered
 
 
 def test_zonal_free_surface_stays_zonal(setup):

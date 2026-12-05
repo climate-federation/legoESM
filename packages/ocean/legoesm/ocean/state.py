@@ -174,6 +174,12 @@ class OceanState(NamedTuple):
         Bathymetry depth [m]. Static (positive downward). Shape (6, n, n).
     land_mask : Field
         Ocean mask. Static. 1=ocean, 0=land. Shape (6, n, n).
+    heat_residual : Field or None
+        Frictional heat not yet registered in ``T`` [K m], per column,
+        shape (6, n, n).  The cube barotropic's round-trip KE sink adds
+        to it; :meth:`OceanModel.step` moves into ``T`` whatever the
+        storage dtype can represent and carries the rest (RULE 0: a sub-ulp
+        heating is not lost at the fp32 storage cast).  Prognostic carry.
     """
     u: Field
     v: Field
@@ -182,6 +188,7 @@ class OceanState(NamedTuple):
     eta: Field
     H_bathy: Field
     land_mask: Field
+    heat_residual: Field | None = None
 
 
 class OceanTendencies(NamedTuple):

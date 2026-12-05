@@ -50,8 +50,10 @@ Mapping (codex + author design votes recorded in the introducing commit):
   the retired legacy core's own round trip.  RULE 0: that loss is not
   discarded -- :func:`round_trip_ke_loss` measures it per column (one
   extra ``c2l`` of the lifted, masked winds) and it is returned to the
-  column as frictional heating, ``rho_0 c_sw sum_k h_k dT`` = the lost KE,
-  so kinetic + heat energy close to round-off across the round trip.
+  column as frictional heating: ``loss / c_sw`` [K m] is added to the
+  column's ``heat_residual`` (``rho_0`` cancels), which ``OceanModel.step``
+  moves into ``T`` as far as the storage dtype resolves it, so kinetic +
+  heat energy close to round-off across the round trip, also in fp32.
   The loss is signed per column (the round trip may add KE locally).
   Carrying the D winds in the ocean state (lifting only the depth-mean change) removes that loss but
   was REFUTED by measurement: the same gyre blew up (max|eta| 0.12 m at
@@ -70,12 +72,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.precision import cast
+from legoesm.core.field import Field
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.eos import c_sw
 from legoesm.ocean.vertical import compute_layer_thickness
 
 __all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo",
-           "round_trip_ke_loss"]
+           "flush_heat_residual", "round_trip_ke_loss"]
 
 
 def _unit_xyz(lon, lat):
@@ -340,6 +343,30 @@ def round_trip_ke_loss(core, h_col, U, V, ue, vn, u0, v0, ca, sa, wet):
     return 0.5 * h_col * (U * U + V * V - U_rt * U_rt - V_rt * V_rt) * wet
 
 
+def flush_heat_residual(state, z_coord, config, dtype):
+    """Move ``heat_residual`` [K m] into ``T`` as far as ``dtype`` (the
+    storage dtype ``T`` is about to be cast to) resolves it, uniformly over
+    each wet column, and keep the unresolved rest:
+    ``sum_k h_k T + heat_residual`` is unchanged to round-off.  Returns
+    ``state`` with ``T`` already in ``dtype``."""
+    if state.heat_residual is None:
+        return state
+    f64 = jnp.float64
+    wet = jnp.asarray(state.land_mask.data, f64)
+    h = compute_layer_thickness(
+        jnp.asarray(state.eta.data, f64), jnp.asarray(state.H_bathy.data, f64),
+        z_coord, min_water_column_m=config.min_water_column_m)
+    col = jnp.sum(h, axis=-1)
+    q = jnp.asarray(state.heat_residual.data, f64) * wet
+    T = jnp.asarray(state.T.data, f64)
+    dT = jnp.where(wet > 0.0, q / jnp.where(wet > 0.0, col, 1.0), 0.0)
+    T_st = (T + dT[..., None]).astype(dtype)
+    q_left = (q - jnp.sum(h * (T_st.astype(f64) - T), axis=-1)) * wet
+    return state._replace(
+        T=state.T.replace(data=T_st),
+        heat_residual=state.heat_residual.replace(data=q_left))
+
+
 def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
                          beta=0.0, beta_d=0.0, pg_prev=None, boundary=None):
     """``full_acoustic_step_sixface`` under ``jax.checkpoint``: the forward
@@ -366,8 +393,9 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     ``state`` already carries the slow (baroclinic) momentum/tracer update.
     Returns ``state`` with ``eta`` (= duo ``delp/g - H``) and the 3-D
     velocity's depth mean replaced by the duo's ``c2l(D1)`` (baroclinic
-    shear kept), and ``T`` heated by the round trip's kinetic-energy loss
-    (:func:`round_trip_ke_loss`, RULE 0 sink).
+    shear kept), and the round trip's kinetic-energy loss
+    (:func:`round_trip_ke_loss`, RULE 0 sink) added to ``heat_residual``
+    as column heat [K m] (``T`` itself is untouched here).
     """
     from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
 
@@ -424,23 +452,22 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     v_new = (v + dV[..., None]) * wet3
 
     # RULE 0 sink: the round trip's KE loss (measured on the thickness the
-    # depth mean was taken with) heats its column uniformly; the heat
-    # content uses the new thickness, so rho_0 c_sw sum_k h_k dT = loss.
-    def col(eta_):
-        return jnp.sum(compute_layer_thickness(
-            eta_, H, z_coord, min_water_column_m=config.min_water_column_m),
-            axis=-1)
-    loss = round_trip_ke_loss(core, col(eta), U, V, ue, vn, u0, v0,
-                              ca, sa, wet)
-    col_new = col(eta_new)
-    dT = jnp.where(wet > 0.0, loss / (jnp.asarray(c_sw, f64)
-                                      * jnp.where(wet > 0.0, col_new, 1.0)),
-                   0.0)
-    T_new = jnp.asarray(state.T.data, f64) + dT[..., None] * wet3
+    # depth mean was taken with) becomes column heat [K m] in heat_residual
+    col = jnp.sum(compute_layer_thickness(
+        eta, H, z_coord, min_water_column_m=config.min_water_column_m),
+        axis=-1)
+    loss = round_trip_ke_loss(core, col, U, V, ue, vn, u0, v0, ca, sa, wet)
+    q0 = (jnp.zeros_like(loss) if state.heat_residual is None
+          else jnp.asarray(state.heat_residual.data, f64))
+    q_new = q0 + loss / jnp.asarray(c_sw, f64)
+    res = (Field(data=q_new, name="heat_residual",
+                 dims=state.eta.dims, units="K m")
+           if state.heat_residual is None
+           else state.heat_residual.replace(data=q_new))
     _M = "barotropic_solver"
     return state._replace(
         eta=state.eta.replace(data=cast(eta_new, _M, "storage")),
-        T=state.T.replace(data=cast(T_new, _M, "storage")),
+        heat_residual=res,
         u=state.u.replace(data=cast(u_new, _M, "storage")),
         v=state.v.replace(data=cast(v_new, _M, "storage")),
     )
