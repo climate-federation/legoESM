@@ -333,6 +333,10 @@ class RRTMGPConfig(NamedTuple):
     # (positional binding).  "rrtmgp" = production.
     mitchell_ice_file: str = ""
     ice_optics: str = "rrtmgp"
+    # Smoothing width of CAM's cap of 50 on the Mitchell CLOUD-ice LW
+    # absorption depth (mitchell_ice_optics.cap_lw_abs_od, RULE 5); 0 = CAM's
+    # hard min.  Read only with ice_optics="cam6_mitchell".
+    ice_lw_cap_width: float = 0.25
     # Cloud-liquid optics table: "rrtmgp" (RRTMGP's own, on effective radius;
     # production) or "cam6_gammadist" (CAM6's gamma-distribution table on MG2's
     # droplet shape and slope; needs ``cam6_liquid_file``, the sha256-pinned

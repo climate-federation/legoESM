@@ -179,13 +179,29 @@ _ICE_ON = dict(rrtmgp_ice_optics="cam6_mitchell", rrtmgp_mitchell_ice_file="unus
 _CAP_PATH = jnp.array([[0.0, 2.45, 2.5, 2.55, 5.0]])
 
 
-def test_ice_lw_absorption_depth_is_capped_at_50_as_cam(monkeypatch):
-    """cloud_rad_props.F90:654, min(abs_od, 50): the Mitchell cloud ice uses
-    the band function main's snow uses (fails if the ice branch drops it)."""
+# smooth-cap gaps at the default width 0.25, per case (raw depth 0, 49, 50, 51, 100)
+_CAP_GAP = np.array([0.0, -0.004537481979451, -0.173286795139986, -0.004537481979451, 0.0])
+
+
+def test_ice_lw_cap_hard_limit_and_default_gap(monkeypatch):
+    """cloud_rad_props.F90:654, min(abs_od, 50): width 0 is CAM's hard min;
+    the default width keeps the recorded per-case gap."""
     raw = 20.0 * np.asarray(_CAP_PATH)
+    hard = np.minimum(raw, 50.0)
+    got = _ice_lw(_solver(monkeypatch, **_ICE_ON, rrtmgp_ice_lw_cap_width=0.0), _CAP_PATH)
+    np.testing.assert_allclose(got, hard, rtol=1e-12)
     got = _ice_lw(_solver(monkeypatch, **_ICE_ON), _CAP_PATH)
-    np.testing.assert_allclose(got, np.minimum(raw, 50.0), rtol=1e-12)
-    assert (raw > 50.0).any()
+    np.testing.assert_allclose(got - hard, _CAP_GAP[None], rtol=1e-6, atol=1e-12)
+
+
+def test_ice_lw_cap_gradient_at_the_default_width():
+    f = lambda raw: mio.cap_lw_abs_od(raw, 50.0, 0.25).sum()
+    x = jnp.array([10.0, 49.5, 50.0, 50.5])
+    g = jax.grad(f)(x)
+    assert np.isfinite(g).all() and (np.asarray(g) > 0).all()
+    check_grads(f, (x,), order=2, modes=("rev",))
+    out = mio.cap_lw_abs_od(jnp.asarray([1.0e6], jnp.float32), jnp.float32(50.0), 0.25)
+    assert out.dtype == jnp.float32 and float(out[0]) == 50.0          # no cancellation far above
 
 
 _G = constants.g

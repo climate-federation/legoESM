@@ -1042,6 +1042,9 @@ class ExperimentConfig(NamedTuple):
     # Held radiative heating rescaled by layer mass on every step between
     # radiation calls (CAM's Q*dp hold); False = held in K/s.
     rad_held_heating_mass_rescale: bool = False
+    # Smoothing width of CAM's cap of 50 on the Mitchell cloud-ice LW
+    # absorption depth (0 = CAM's hard min); read with cam6_mitchell only.
+    rrtmgp_ice_lw_cap_width: float = 0.25
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -3765,6 +3768,10 @@ class ExperimentConfig(NamedTuple):
                     "rrtmgp_ocean_emissivity is read only by the rrtmg/rrtmgp "
                     f"radiation; radiation={self.radiation!r} would ignore it."
                 )
+        if not 0.0 <= self.rrtmgp_ice_lw_cap_width <= 10.0:
+            errors.append(
+                "rrtmgp_ice_lw_cap_width must be in [0, 10], got "
+                f"{self.rrtmgp_ice_lw_cap_width!r}")
         if self.rad_held_heating_mass_rescale and self.radiation not in (
                 "rrtmg", "rrtmgp"):
             errors.append(
@@ -6478,6 +6485,7 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_ocean_emissivity=getattr(amip_cfg, "rrtmgp_ocean_emissivity", None),
             rad_held_heating_mass_rescale=getattr(
                 amip_cfg, "rad_held_heating_mass_rescale", False),
+            rrtmgp_ice_lw_cap_width=getattr(amip_cfg, "rrtmgp_ice_lw_cap_width", 0.25),
             cloud_rad_incloud_cf_floor=getattr(amip_cfg, "cloud_rad_incloud_cf_floor", None),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,

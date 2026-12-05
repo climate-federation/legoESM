@@ -83,6 +83,7 @@ def compute_optical_properties(
     cloud_snow=None,
     mitchell_ice=None,
     cam6_liquid=None,
+    mitchell_lw_cap_width=0.0,
 ) -> dict[str, Array]:
   """Computes the optical properties of clouds from lookup tables.
 
@@ -126,7 +127,9 @@ def compute_optical_properties(
       grid take its end values, CAM's ``extrap_method_bndry``) and the same
       cloud mask; SW gives tau, tau*ssa, tau*ssa*g (delta scaling downstream,
       as for the RRTMGP table); LW gives the absorption optical depth
-      min(path*lw_abs, 50), CAM's cap (cloud_rad_props.F90:654).  Band mapping RRTMG -> RRTMGP as in
+      min(path*lw_abs, 50), CAM's cap (cloud_rad_props.F90:654), smoothed over
+      ``mitchell_lw_cap_width`` (0 = hard; KNOWN DIFFERENCE in
+      mitchell_ice_optics.cap_lw_abs_od).  Band mapping RRTMG -> RRTMGP as in
       ``mitchell_ice_optics`` (band-to-band, user decision 2026-10-16).
     cam6_liquid: None (the RRTMGP liquid table above) or a
       ``cam6_liquid_optics.Cam6LiquidOptics``: CAM6's gamma-distribution
@@ -230,7 +233,8 @@ def compute_optical_properties(
     dt = cloud_path_ice.dtype
     if absorption_only:
       tau_i = mio.mitchell_band_lw_abs_od(
-          mitchell_ice, ibnd, path_i, d_ice).astype(dt)
+          mitchell_ice, ibnd, path_i, d_ice,
+          cap_width=mitchell_lw_cap_width).astype(dt)
       optical_props[1] = {'tau': tau_i, 'tau_ssa': jnp.zeros_like(tau_i),
                           'tau_ssa_g': jnp.zeros_like(tau_i)}
     else:

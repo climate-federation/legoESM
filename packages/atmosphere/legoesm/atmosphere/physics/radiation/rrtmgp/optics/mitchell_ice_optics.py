@@ -182,8 +182,25 @@ def mitchell_band_sw(table: MitchellIceOptics, ibnd, path, d_eff):
     return tuple(jnp.where(on, x, 0.0) for x in (tau, tau_w, tau_w_g))
 
 
-def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=1.0):
+def cap_lw_abs_od(raw, cap, cap_width=0.0):
+    """CAM's ``min(abs_od, cap)`` (cloud_rad_props.F90:654).  ``cap_width`` > 0
+    is the smooth form ``raw - w*softplus((raw - cap)/w)`` (RULE 5), written on
+    the nearer side so a very large depth returns the cap without
+    cancellation.  KNOWN DIFFERENCE at w = 0.25, cap = 50: -0.0045 at depth
+    49 and 51, -0.1733 (= -w ln 2) at 50, 0 far from the cap; ``cap_width=0``
+    recovers CAM."""
+    if cap_width == 0:
+        return jnp.minimum(raw, cap)
+    return jnp.where(
+        raw <= cap,
+        raw - cap_width * jax.nn.softplus((raw - cap) / cap_width),
+        cap - cap_width * jax.nn.softplus((cap - raw) / cap_width))
+
+
+def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=1.0,
+                            cap_width=0.0):
     """``mitchell_lw_abs_od`` for ONE LW band ``ibnd`` (may be traced).
+    ``cap_width``: see :func:`cap_lw_abs_od` (0 = CAM's hard cap).
 
     ``weight``: the fraction weight already in ``path`` (CAM6 cldfsnow /
     cldfprime).  CAM caps the IN-CLOUD optical depth at 50 and then weights
@@ -195,7 +212,7 @@ def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=
     d_eff = jnp.where(on, d_eff, table.d_eff[0])
     path = jnp.where(on, path, 0.0)
     absor = cam_lininterp.interp1(table.d_eff, table.lw_abs[ibnd], d_eff)
-    return jnp.where(on, jnp.minimum(path * absor, _LW_ABS_OD_MAX * weight), 0.0)
+    return jnp.where(on, cap_lw_abs_od(path * absor, _LW_ABS_OD_MAX * weight, cap_width), 0.0)
 
 
 def cast_table(table: MitchellIceOptics, dtype) -> MitchellIceOptics:

@@ -933,6 +933,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "handed to RRTMGP on the MPAS lane (CESM open "
                              "ocean: 1.0); None = the radiation module "
                              "default 0.98, as sea ice.")
+    parser.add_argument("--rrtmgp-ice-lw-cap-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_lw_cap_width,
+                        help="Smoothing width of CAM's cap of 50 on the Mitchell "
+                             "cloud-ice LW absorption depth (0 = CAM's hard min).")
     parser.add_argument("--rad-held-heating-mass-rescale",
                         action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.rad_held_heating_mass_rescale,
@@ -3676,6 +3680,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_cam6_liquid_file=args.rrtmgp_cam6_liquid_file,
         rrtmgp_ocean_emissivity=args.rrtmgp_ocean_emissivity,
         rad_held_heating_mass_rescale=args.rad_held_heating_mass_rescale,
+        rrtmgp_ice_lw_cap_width=args.rrtmgp_ice_lw_cap_width,
         cloud_rad_incloud_cf_floor=args.cloud_rad_incloud_cf_floor,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,

@@ -45,6 +45,7 @@ cloud_cam6_rad_gate_log_width: 0.01    # NAMED, equals the code default (RULE 5 
 # the mass-rescaled held heating.  Each is off in amip_production.yaml.
 rrtmgp_ice_optics: cam6_mitchell       # cloud ice on CAM's Mitchell table (LW depth capped at 50)
 rrtmgp_mitchell_ice_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
+rrtmgp_ice_lw_cap_width: 0.25          # NAMED, equals the code default (RULE 5 width; 0 = CAM's hard min)
 rrtmgp_liquid_optics: cam6_gammadist   # cloud liquid on CAM's gamma-distribution table (MG2 mu, lambda)
 rrtmgp_cam6_liquid_file: /work/bb1596/b309178/diffESM/data_cam_physprops/F_nwvl200_mu20_lam50_res64_t298_c080428.nc
 rrtmgp_ocean_emissivity: 1.0           # open ocean emits sigma*T^4 (shr_flux_mod.F90:445)
