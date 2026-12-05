@@ -287,15 +287,20 @@ def _ke_heat(s, grid, z):
     return float(ke), float(heat)
 
 
-def test_round_trip_ke_loss_becomes_heat(setup):
+@pytest.mark.parametrize("angle_scale", [1.0, 1.001])
+def test_round_trip_ke_loss_becomes_heat(setup, angle_scale):
     """RULE 0 budget of the A->D->A round trip, isolated with dt = 0 (the
     acoustic substeps are inert, the lift/mask/c2l round trip still runs):
     KE_in - KE_out - sink = 0 and the heat gained IS the sink, to round-off
     (x64).  Fails with the sink removed: the round trip loses ~0.1-1 % of
     the KE and the heat would stay 0.  The duo's del-6 divergence damping
     is switched off here: FV3 applies it per substep with no dt factor, so
-    it is not inert at dt = 0 and is not part of the round trip."""
+    it is not inert at dt = 0 and is not part of the round trip.
+    ``angle_scale`` != 1 makes the grid angle non-orthonormal: the sink
+    must still equal the 3-D KE change (a geographic-speed loss does not)."""
     grid, z, _ = setup
+    grid = grid._replace(cos_angle=angle_scale * grid.cos_angle,
+                         sin_angle=angle_scale * grid.sin_angle)
     cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
     core = DuoBarotropicCore(grid, cfg)
     st = _moving_cold_state(grid, z)
