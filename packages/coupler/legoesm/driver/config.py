@@ -3791,6 +3791,10 @@ class ExperimentConfig(NamedTuple):
         if _v is not None and not 1.0e-6 <= _v <= 1.0:
             errors.append(
                 f"cloud_rad_incloud_cf_floor must be in [1e-06, 1.0], got {_v!r}")
+        if _v is not None and self.radiation not in ("rrtmg", "rrtmgp"):
+            errors.append(
+                "cloud_rad_incloud_cf_floor is read only by the rrtmg/rrtmgp "
+                f"radiation; radiation={self.radiation!r} would ignore it.")
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
             errors.append(

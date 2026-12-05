@@ -57,6 +57,15 @@ class LiquidSize(NamedTuple):
   mu: jax.Array
 
 
+class IceSize(NamedTuple):
+  """Ice size for the CAM6 Mitchell ice optics, carried in the ice
+  effective-radius argument: ``radius`` [m] and ``cap_weight``, the fraction
+  weight already in the ice path (CAM6 cld/cldfprime when snow shares the
+  subcolumn), which scales the LW absorption-depth cap as for snow."""
+  radius: jax.Array
+  cap_weight: jax.Array
+
+
 def _particle_size_interpolant(
     f: Array, lower_bnd: float, upper_bnd: float, n_size: int
 ) -> dict[str, Callable[..., Interpolant]]:
@@ -156,6 +165,9 @@ def compute_optical_properties(
   liq_mu = None
   if isinstance(radius_eff_liq, LiquidSize):
     radius_eff_liq, liq_mu = radius_eff_liq
+  ice_cap_weight = 1.0
+  if isinstance(radius_eff_ice, IceSize):
+    radius_eff_ice, ice_cap_weight = radius_eff_ice
   particle_size = [
       jnp.clip(
           _M_TO_MICRONS_FACTOR * radius_eff_liq,
@@ -233,7 +245,7 @@ def compute_optical_properties(
     dt = cloud_path_ice.dtype
     if absorption_only:
       tau_i = mio.mitchell_band_lw_abs_od(
-          mitchell_ice, ibnd, path_i, d_ice,
+          mitchell_ice, ibnd, path_i, d_ice, ice_cap_weight,
           cap_width=mitchell_lw_cap_width).astype(dt)
       optical_props[1] = {'tau': tau_i, 'tau_ssa': jnp.zeros_like(tau_i),
                           'tau_ssa_g': jnp.zeros_like(tau_i)}

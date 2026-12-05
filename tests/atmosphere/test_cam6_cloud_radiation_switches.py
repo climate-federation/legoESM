@@ -194,6 +194,21 @@ def test_ice_lw_cap_hard_limit_and_default_gap(monkeypatch):
     np.testing.assert_allclose(got - hard, _CAP_GAP[None], rtol=1e-6, atol=1e-12)
 
 
+def test_ice_lw_cap_is_taken_before_the_snow_overlap_weight(monkeypatch):
+    """CAM caps the in-cloud depth, then weights it (cloud_rad_props.F90:654,
+    radiation.F90:1065): weight 0.1 on raw depth 100 gives 5, not 10; and the
+    cap width is part of the optics cache key."""
+    hard = _solver(monkeypatch, **_ICE_ON, rrtmgp_ice_lw_cap_width=0.0)
+    path = jnp.array([[0.1 * 5.0]])                                   # weighted path: raw depth 100 in cloud
+    z = jnp.zeros_like(path)
+    got = hard.optics_lib.cloud_properties_fn(5, True)(
+        z + 10e-6, z, cloud_optics.IceSize(z + 40e-6, z + 0.1), path)["optical_depth"]
+    np.testing.assert_allclose(got, 5.0, rtol=1e-12)
+    k = rrtmgp_mod.RRTMGP._optics_cache_key
+    c = rrtmgp_config_from_experiment(ExperimentConfig(**_ICE_ON), include_clouds=True)
+    assert k(c) != k(c._replace(ice_lw_cap_width=0.0))
+
+
 def test_ice_lw_cap_gradient_at_the_default_width():
     f = lambda raw: mio.cap_lw_abs_od(raw, 50.0, 0.25).sum()
     x = jnp.array([10.0, 49.5, 50.0, 50.5])
@@ -332,6 +347,7 @@ def test_validation_and_cli():
         (dict(rrtmgp_ocean_emissivity=1.0, radiation="gray"), "rrtmgp_ocean_emissivity"),
         (dict(cloud_rad_incloud_cf_floor=0.0), "cloud_rad_incloud_cf_floor"),
         (dict(cloud_rad_incloud_cf_floor=1.0e-4), "native MPAS column"),      # default lane is not MPAS
+        (dict(cloud_rad_incloud_cf_floor=1.0e-4, radiation="gray"), "rrtmg/rrtmgp"),
         (dict(rrtmgp_ocean_emissivity=1.0, radiation="rrtmg"), "native MPAS column"),
     ]
     for kw, msg in bad:

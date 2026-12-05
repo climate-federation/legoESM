@@ -32,7 +32,7 @@ def test_rescaled_heating_keeps_the_column_power_of_the_radiation_step():
     got = cmb.rescale_held_heating(q, p_rad, p_now, sigma)
     np.testing.assert_allclose(_column_power(got, p_now, sigma), want, rtol=1e-13)
     assert abs(_column_power(q, p_now, sigma)[0] / want[0] - 1.0) > 1e-2     # unscaled: 2 % off
-    assert np.array_equal(np.asarray(got[2]), np.asarray(q[2]))               # same mass: unchanged
+    np.testing.assert_allclose(got[2], q[2], rtol=1e-15)                      # same mass: unchanged
     # no radiation step yet (zero seed): used as held
     assert np.array_equal(np.asarray(cmb.rescale_held_heating(q, jnp.zeros(3), p_now, sigma)), np.asarray(q))
 

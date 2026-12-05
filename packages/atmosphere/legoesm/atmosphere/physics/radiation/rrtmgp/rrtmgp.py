@@ -374,6 +374,7 @@ class RRTMGP:
               config.lw_cloud_file, config.sw_cloud_file,
               config.include_clouds,
               config.ice_optics, config.mitchell_ice_file,
+              config.ice_lw_cap_width,
               config.liquid_optics, config.cam6_liquid_file,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
               x64, getattr(config, "compute_fp32", False))
@@ -648,6 +649,7 @@ class RRTMGP:
       cloud_snow_weight: jnp.ndarray | None = None,
       aerosol_volcanic_moments_sw: jnp.ndarray | None = None,
       cloud_liq_mu: jnp.ndarray | None = None,
+      cloud_ice_weight: jnp.ndarray | None = None,
   ):
       """Compute radiation for legoESM column arrays.
 
@@ -814,6 +816,12 @@ class RRTMGP:
       if cloud_r_eff_liq is not None:
           cloud_r_eff_liq = jnp.asarray(cloud_r_eff_liq).astype(_table_dtype)
       _cam6_liq = config.liquid_optics == "cam6_gammadist" and config.include_clouds
+      # Fraction weight already in cloud_path_ice (CAM cld/cldfprime): scales
+      # the Mitchell cloud-ice LW cap; unread by the RRTMGP ice table.
+      if not (config.ice_optics == "cam6_mitchell" and config.include_clouds):
+          cloud_ice_weight = None
+      elif cloud_ice_weight is not None:
+          cloud_ice_weight = jnp.asarray(cloud_ice_weight).astype(_table_dtype)
       if not _cam6_liq:
           cloud_liq_mu = None
       elif cloud_path_liq is not None:
@@ -930,6 +938,8 @@ class RRTMGP:
               cloud_r_eff_liq = _top(cloud_r_eff_liq, cloud_r_eff_liq[:, :1])
           if cloud_liq_mu is not None:
               cloud_liq_mu = _top(cloud_liq_mu, cloud_liq_mu[:, :1])
+          if cloud_ice_weight is not None:
+              cloud_ice_weight = _top(cloud_ice_weight, cloud_ice_weight[:, :1])
           if cloud_r_eff_ice is not None:
               cloud_r_eff_ice = _top(cloud_r_eff_ice, cloud_r_eff_ice[:, :1])
           nlev = nlev + 1
@@ -1075,6 +1085,9 @@ class RRTMGP:
           cpi_3d = jnp.clip(_add_halos(_cpi[:, None, ::-1]), 0.0, None)
           crl_3d = jnp.clip(_add_halos(_crl[:, None, ::-1]), 1.0e-6, None)
           cri_3d = jnp.clip(_add_halos(_cri[:, None, ::-1]), 1.0e-6, None)
+          if cloud_ice_weight is not None:
+              cri_3d = cloud_optics.IceSize(cri_3d, jnp.clip(
+                  _add_halos(cloud_ice_weight[:, None, ::-1]), 0.0, 1.0))
           if cloud_liq_mu is not None:
               # The optics take the pair in the liquid-size argument; the halo
               # shape is floored at 0 like every other halo-extrapolated field.

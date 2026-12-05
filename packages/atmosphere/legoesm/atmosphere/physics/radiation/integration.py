@@ -1346,6 +1346,9 @@ def _call_radiation_backend(
             _rad_kwargs["cloud_path_ice"] = _rad_kwargs["cloud_path_ice"] * _w_cld
             _rad_kwargs["cloud_path_snow"] = cloud_props.icswp * _w_snow
             _rad_kwargs["cloud_snow_weight"] = _w_snow
+            if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+                # the Mitchell cloud-ice LW cap is taken before this weight too
+                _rad_kwargs["cloud_ice_weight"] = _w_cld
             _rad_kwargs["cloud_d_eff_snow"] = cloud_props.des
             _rad_kwargs["snow_optics"] = _snow_optics_table(
                 cloud_config.cam6_snow_optics_file)
