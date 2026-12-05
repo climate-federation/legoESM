@@ -186,6 +186,13 @@ class RRTMGPConfig(NamedTuple):
         Path to LW cloud optics file (empty = jax-rrtmgp default).
     sw_cloud_file : str
         Path to SW cloud optics file (empty = jax-rrtmgp default).
+    ice_optics : str
+        Cloud-ice optics table: "rrtmgp" (the cloud files above, medium
+        roughness; production) or "cam6_mitchell" (CAM6's Mitchell table,
+        ``mitchell_ice_optics``; liquid stays on the RRTMGP table).
+    mitchell_ice_file : str
+        Path to CAM6 ``iceoptics_c080917.nc`` (sha256-pinned); required by
+        ``ice_optics="cam6_mitchell"``, ignored otherwise.
     co2_ppmv : float
         CO2 concentration [ppmv] (default 415.0).
     ch4_ppbv : float
@@ -322,6 +329,10 @@ class RRTMGPConfig(NamedTuple):
     # ~2 W/m2 SW absorbed above the model top leaves the column budget.
     # False (default) = byte-identical.  Appended last (positional binding).
     overhead_layer: bool = False
+    # CAM6 Mitchell cloud-ice optics (see the class docstring); appended last
+    # (positional binding).  "rrtmgp" = production.
+    mitchell_ice_file: str = ""
+    ice_optics: str = "rrtmgp"
 
 
 class OzoneProfileConfig(NamedTuple):

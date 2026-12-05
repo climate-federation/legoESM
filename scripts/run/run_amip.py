@@ -912,6 +912,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-mitchell-ice-file", default="")
+    parser.add_argument("--rrtmgp-ice-optics", choices=("rrtmgp", "cam6_mitchell"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_optics,
+                        help="Cloud-ice optics table: 'rrtmgp' (RRTMGP's own, "
+                             "medium roughness) or 'cam6_mitchell' (CAM6's "
+                             "Mitchell table; needs --rrtmgp-mitchell-ice-file).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -3639,6 +3645,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
+        rrtmgp_ice_optics=args.rrtmgp_ice_optics,
+        rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
         orbit_year=args.orbit_year,

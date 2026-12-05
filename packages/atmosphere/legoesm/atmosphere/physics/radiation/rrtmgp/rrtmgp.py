@@ -373,6 +373,7 @@ class RRTMGP:
       return (config.lw_gas_file, config.sw_gas_file,
               config.lw_cloud_file, config.sw_cloud_file,
               config.include_clouds,
+              config.ice_optics, config.mitchell_ice_file,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
               x64, getattr(config, "compute_fp32", False))
 
@@ -478,6 +479,12 @@ class RRTMGP:
       (optics_lib, vmr_lib)
       """
       key = RRTMGP._optics_cache_key(config)
+      if config.ice_optics not in ("rrtmgp", "cam6_mitchell"):
+          raise ValueError(f"unknown RRTMGP cloud ice optics {config.ice_optics!r}: "
+                           "expected 'rrtmgp' or 'cam6_mitchell'")
+      if config.ice_optics == "cam6_mitchell" and not config.mitchell_ice_file:
+          raise ValueError("ice_optics='cam6_mitchell' needs mitchell_ice_file "
+                           "(CAM6 iceoptics_c080917.nc)")
       if key not in _legoesm_optics_cache:
           lw_file = config.lw_gas_file or _DEFAULT_LW_GAS
           sw_file = config.sw_gas_file or DEFAULT_SW_GAS
@@ -530,6 +537,13 @@ class RRTMGP:
               # pytrees, so ``tree_map`` would no-op).
               vmr_lib = _cast_optics_f64_to_f32(vmr_lib)
               optics_lib = _cast_optics_f64_to_f32(optics_lib)
+          if config.ice_optics == "cam6_mitchell" and config.include_clouds:
+              from legoesm.atmosphere.physics.radiation.rrtmgp.optics.mitchell_ice_optics import (
+                  load_mitchell_ice_optics,
+              )
+              optics_lib.mitchell_ice = load_mitchell_ice_optics(
+                  config.mitchell_ice_file,
+                  dtype=optics_lib.gas_optics_lw.kmajor.dtype)
           _legoesm_optics_cache[key] = (optics_lib, vmr_lib)
       return _legoesm_optics_cache[key]
 

@@ -3982,6 +3982,8 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         gpoint_checkpoint=getattr(config, 'rrtmgp_gpoint_checkpoint', True),
         column_chunk_size=getattr(config, 'rrtmgp_column_chunk_size', 0),
         overhead_layer=bool(getattr(config, 'rrtmgp_overhead_layer', False)),
+        mitchell_ice_file=getattr(config, 'rrtmgp_mitchell_ice_file', ''),
+        ice_optics=getattr(config, 'rrtmgp_ice_optics', 'rrtmgp'),
         **lane_fields,
     )
 
