@@ -14343,6 +14343,33 @@ class ModelDriver:
                 f"  CAM6 cirrus nucleation (Liu-Penner, pre-existing ice): prescribed "
                 f"aerosol from {cfg.cirrus_aerosol_file}, top_lev={_cirrus_setup.top_lev}")
 
+        _cam6_rad_aer = None
+        if cfg.cam6_radiation_aerosol_bulk_file or cfg.cam6_radiation_aerosol_strat_file:
+            from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+                Cam6StratAerosolConfig)
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                Cam6BulkAerosolConfig, open_cam6_radiation_aerosol)
+            _, _cra_lat = self._owned_p_s_and_lat()
+            _cam6_rad_aer = open_cam6_radiation_aerosol(
+                cfg.cam6_radiation_aerosol_physprops_dir,
+                np.asarray(_cra_lat).reshape(-1), np.asarray(self._owned_lon()).reshape(-1),
+                bulk_path=cfg.cam6_radiation_aerosol_bulk_file,
+                strat_path=cfg.cam6_radiation_aerosol_strat_file,
+                strat_cyclic=cfg.cam6_radiation_aerosol_strat_cyclic,
+                strat_config=(None if not cfg.cam6_radiation_aerosol_strat_file else Cam6StratAerosolConfig(
+                    use_chemtrop=cfg.cam6_radiation_aerosol_strat_use_chemtrop,
+                    cut_width_pa=cfg.cam6_radiation_aerosol_strat_cut_width_pa)),
+                delta_scale=cfg.cam6_radiation_aerosol_delta_scale,
+                optics_config=Cam6BulkAerosolConfig(rh_cap_width=cfg.cam6_radiation_aerosol_rh_cap_width))
+            logger.info(
+                "  CAM prescribed aerosol REPLACES the external aerosol in radiation: "
+                f"bulk {cfg.cam6_radiation_aerosol_bulk_file}, stratospheric "
+                f"{cfg.cam6_radiation_aerosol_strat_file} (cyclic "
+                f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
+                f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
+                f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        _cam6_rad_held = [None, None]
+
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
 
         def _build_physics(_cfg, need_rad=True,
@@ -14358,6 +14385,7 @@ class ModelDriver:
                                 mynn_initflag=mynn_initflag,
                                 cam6_activation=_cam6_act,
                                 cirrus_aerosol=_cirrus_setup,
+                                cam6_radiation_aerosol=_cam6_rad_aer,
                                 budget_ledger_level_weight=_ledger_weight,
                                 column_mesh=_column_mesh, need_rad=need_rad,
                                 f_land=(_f_land_cells
@@ -16622,7 +16650,8 @@ class ModelDriver:
                     or self._segment_callback is not None
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
-                    or _cirrus_setup is not None):
+                    or _cirrus_setup is not None
+                    or _cam6_rad_aer is not None):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
                 # ``START_DAY + step*DT`` rounds differently from the unbroken
                 # run's ``0 + (start_step+step)*DT`` (1 ulp at step 219 of a
@@ -16874,6 +16903,22 @@ class ModelDriver:
                     _cirrus_held, _forcing["cirrus_aerosol"] = cirrus_aerosol_forcing(
                         cfg.cirrus_aerosol_file, _cirrus_setup, _force_day % NOLEAP_ONE_YR,
                         held=_cirrus_held, cells=_cirrus_cells)
+                if _cam6_rad_aer is not None:
+                    # CAM tracer_data: the two bracketing file records held on
+                    # device, reloaded when the bracket moves; model time on the
+                    # noleap calendar (serial axis = 365 * year + day of year).
+                    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (  # noqa: E501
+                        NOLEAP_ONE_YR, bulk_aerosol_forcing, serial_noleap_days,
+                        strat_aerosol_forcing)
+                    if _cam6_rad_aer.bulk_file is not None:
+                        _cam6_rad_held[0], _forcing["cam6_bulk_aerosol"] = bulk_aerosol_forcing(
+                            _cam6_rad_aer.bulk_file, _force_day % NOLEAP_ONE_YR, _cam6_rad_held[0])
+                    if _cam6_rad_aer.strat_file is not None:
+                        _cam6_rad_held[1], _forcing["cam6_strat_aerosol"] = strat_aerosol_forcing(
+                            _cam6_rad_aer.strat_file,
+                            (_force_day % NOLEAP_ONE_YR if _cam6_rad_aer.strat_file.cyclic
+                             else serial_noleap_days(int(cfg.start_year), _force_day)),
+                            _cam6_rad_held[1])
                 # Surface heat fluxes for the convective diurnal-cycle CAPE
                 # subtraction, which is what delays land storms from noon to
                 # late afternoon.  They are the PREVIOUS step's: turbulence
