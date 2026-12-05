@@ -47,7 +47,12 @@ Mapping (codex + author design votes recorded in the introducing commit):
   replaced, 0.026 m on lat-lon 36x72).  KNOWN COST: the lift/c2l round
   trip is applied once per OCEAN step, a kinetic-energy loss of 0.09 %
   (solid body) / 0.6 % (wavenumber 4) per step at C24, 2.8x / 3.8x below
-  the retired legacy core's own round trip.  Carrying the D winds in the
+  the retired legacy core's own round trip.  RULE 0: that loss is not
+  discarded -- :func:`round_trip_ke_loss` measures it per column (one
+  extra ``c2l`` of the lifted, masked winds) and it is returned to the
+  column as frictional heating, ``rho_0 c_sw sum_k h_k dT`` = the lost KE,
+  so kinetic + heat energy close to round-off across the round trip.
+  The loss is signed per column (the round trip may add KE locally).  Carrying the D winds in the
   ocean state (lifting only the depth-mean change) removes that loss but
   was REFUTED by measurement: the same gyre blew up (max|eta| 0.12 m at
   day 1, 458 m at day 2; plausibly D-grid modes invisible to c2l, neither
@@ -66,9 +71,11 @@ import numpy as np
 
 from legoesm.core.precision import cast
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
+from legoesm.ocean.eos import c_sw
 from legoesm.ocean.vertical import compute_layer_thickness
 
-__all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo"]
+__all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo",
+           "round_trip_ke_loss"]
 
 
 def _unit_xyz(lon, lat):
@@ -315,6 +322,18 @@ def _depth_mean(state, grid, z_coord, config, core):
     return U, V, ue, vn, ca, sa, wet
 
 
+def round_trip_ke_loss(core, h_col, ue, vn, u0, v0, wet):
+    """Column kinetic energy per unit ``rho_0`` [m^3/s^2] that the
+    A -> D -> A round trip removes from the depth mean: ``h_col/2 *
+    (|A0|^2 - |c2l(D0)|^2)``, with ``(ue, vn)`` the geographic A wind
+    (duo layout), ``(u0, v0)`` its masked D lift and ``h_col = sum_k h_k``
+    (the depth mean's own thickness, so it is the 3-D KE change exactly).
+    Signed per column; legoESM layout, zero on land."""
+    ue_rt, vn_rt = core.to_geo(u0, v0)
+    return 0.5 * h_col * core.duo_to_lego(
+        ue * ue + vn * vn - ue_rt * ue_rt - vn_rt * vn_rt) * wet
+
+
 def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
                          beta=0.0, beta_d=0.0, pg_prev=None, boundary=None):
     """``full_acoustic_step_sixface`` under ``jax.checkpoint``: the forward
@@ -341,7 +360,8 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     ``state`` already carries the slow (baroclinic) momentum/tracer update.
     Returns ``state`` with ``eta`` (= duo ``delp/g - H``) and the 3-D
     velocity's depth mean replaced by the duo's ``c2l(D1)`` (baroclinic
-    shear kept).
+    shear kept), and ``T`` heated by the round trip's kinetic-energy loss
+    (:func:`round_trip_ke_loss`, RULE 0 sink).
     """
     from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
 
@@ -396,9 +416,24 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     wet3 = wet[..., None]
     u_new = (u + dU[..., None]) * wet3
     v_new = (v + dV[..., None]) * wet3
+
+    # RULE 0 sink: the round trip's KE loss (measured on the thickness the
+    # depth mean was taken with) heats its column uniformly; the heat
+    # content uses the new thickness, so rho_0 c_sw sum_k h_k dT = loss.
+    def col(eta_):
+        return jnp.sum(compute_layer_thickness(
+            eta_, H, z_coord, min_water_column_m=config.min_water_column_m),
+            axis=-1)
+    loss = round_trip_ke_loss(core, col(eta), ue, vn, u0, v0, wet)
+    col_new = col(eta_new)
+    dT = jnp.where(wet > 0.0, loss / (jnp.asarray(c_sw, f64)
+                                      * jnp.where(wet > 0.0, col_new, 1.0)),
+                   0.0)
+    T_new = jnp.asarray(state.T.data, f64) + dT[..., None] * wet3
     _M = "barotropic_solver"
     return state._replace(
         eta=state.eta.replace(data=cast(eta_new, _M, "storage")),
+        T=state.T.replace(data=cast(T_new, _M, "storage")),
         u=state.u.replace(data=cast(u_new, _M, "storage")),
         v=state.v.replace(data=cast(v_new, _M, "storage")),
     )

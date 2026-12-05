@@ -208,12 +208,13 @@ def test_rest_stays_at_rest_with_coasts(setup):
     assert float(jnp.max(jnp.abs(out.v.data))) < 1e-12
 
 
-def test_volume_heat_salt_conserved_with_motion_and_coasts(setup):
+def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch):
     """RULE 0 budget: a 0.5 m bump next to a coastline; after 5 ocean steps
     the wet volume, heat and salt content change by round-off only and land
     cells are untouched.  Non-vacuous: without the coast closure in
     ``d_sw1`` (the contravariant-wind mask) the land cells gain ~1e-11 of
-    their mass per step and this test fails (measured when introduced)."""
+    their mass per step and this test fails (measured when introduced).
+    Heat changes by exactly the round-trip KE sink's heating."""
     grid, z, _ = setup
     st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
     wet = np.asarray(st.land_mask.data)
@@ -232,14 +233,94 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup):
                 float(np.sum(np.asarray(s.T.data) * hk * A[..., None])),
                 float(np.sum(np.asarray(s.S.data) * hk * A[..., None])))
 
+    # the round-trip KE sink heats the ocean (RULE 0); record what it adds
+    import legoesm.ocean.dynamics.barotropic_duo as bd
+    added = []
+    orig = bd.round_trip_ke_loss
+
+    def recorded(core, h_col, ue, vn, u0, v0, wet_):
+        loss = orig(core, h_col, ue, vn, u0, v0, wet_)
+        jax.debug.callback(lambda x: added.append(float(x)),
+                           jnp.sum(loss * jnp.asarray(A)))
+        return loss
+    monkeypatch.setattr(bd, "round_trip_ke_loss", recorded)
+
     t0 = totals(st)
     for _ in range(5):
         st = m.step(st, 600.0)
     t1 = totals(st)
-    for a, b in zip(t0, t1):
-        assert abs(b - a) / abs(a) < 1e-13
+    assert len(added) == 5 and sum(added) > 0.0
+    sink_heat = (sum(added) / float(bd.c_sw),)     # rho_0 cancels
+    for a, b, d in zip(t0, t1, (0.0,) + sink_heat + (0.0,)):
+        assert abs(b - a - d) / abs(a) < 1e-13
     assert float(jnp.max(jnp.abs(st.eta.data * (1.0 - wet)))) == 0.0
     assert float(jnp.max(jnp.abs(st.u.data))) > 1e-3     # it did move
+
+
+def _moving_cold_state(grid, z):
+    """Coastal ocean at T = 0 (so the heat content IS the sink's heating,
+    no cancellation) with a depth-uniform wavenumber-4 flow."""
+    st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+    wet = jnp.asarray(st.land_mask.data)
+    lat, lon = jnp.asarray(grid.lat), jnp.asarray(grid.lon)
+    nz = st.u.data.shape[-1]
+    u = (20.0 * jnp.cos(lat) * jnp.sin(lat) * jnp.cos(4.0 * lon) * wet)
+    v = 20.0 * jnp.cos(lat) * jnp.sin(2.0 * lon) * wet
+    rep = lambda f: jnp.repeat(f[..., None], nz, axis=-1)  # noqa: E731
+    return st._replace(u=st.u.replace(data=rep(u)),
+                       v=st.v.replace(data=rep(v)),
+                       T=st.T.replace(data=jnp.zeros_like(st.T.data)))
+
+
+def _ke_heat(s, grid, z):
+    """Kinetic and heat energy per unit rho_0 [m^5/s^2]."""
+    hk = compute_layer_thickness(s.eta.data, s.H_bathy.data, z,
+                                 min_water_column_m=_CFG.min_water_column_m)
+    A = jnp.asarray(grid.area)[..., None]
+    from legoesm.ocean.eos import c_sw
+    ke = 0.5 * jnp.sum(A * hk * (s.u.data ** 2 + s.v.data ** 2))
+    heat = c_sw * jnp.sum(A * hk * s.T.data)
+    return float(ke), float(heat)
+
+
+def test_round_trip_ke_loss_becomes_heat(setup):
+    """RULE 0 budget of the A->D->A round trip, isolated with dt = 0 (the
+    acoustic substeps are inert, the lift/mask/c2l round trip still runs):
+    KE_in - KE_out - sink = 0 and the heat gained IS the sink, to round-off
+    (x64).  Fails with the sink removed: the round trip loses ~0.1-1 % of
+    the KE and the heat would stay 0."""
+    grid, z, core = setup
+    st = _moving_cold_state(grid, z)
+    out = barotropic_substeps_fv3duo(st, 0.0, 30, grid, z, _CFG, core)
+    ke0, h0 = _ke_heat(st, grid, z)
+    ke1, h1 = _ke_heat(out, grid, z)
+    assert h0 == 0.0
+    loss = ke0 - ke1
+    assert 1e-4 * ke0 < loss < 0.05 * ke0          # the round trip did lose
+    assert abs(ke0 - ke1 - h1) < 1e-10 * loss       # ... and it became heat
+    assert float(jnp.max(jnp.abs(out.eta.data - st.eta.data))) < 1e-12
+
+
+def test_round_trip_sink_heat_with_moving_dynamics(setup):
+    """With dt > 0 the heat the step adds equals the round-trip loss it
+    measures, rho_0 c_sw sum_k h_k(eta_new) dT = sum h_col/2 d|A|^2."""
+    from legoesm.ocean.dynamics.barotropic_duo import (
+        _depth_mean, round_trip_ke_loss)
+    grid, z, core = setup
+    st = _moving_cold_state(grid, z)
+    out = barotropic_substeps_fv3duo(st, 600.0, 30, grid, z, _CFG, core)
+    _, _, ue, vn, _, _, wet = _depth_mean(st, grid, z, _CFG, core)
+    u0, v0 = core.lift(ue, vn)
+    bnd = core.boundary(core.lego_to_duo(wet), core.lego_to_duo(
+        -_CFG.g * jnp.asarray(st.H_bathy.data)))
+    hk = compute_layer_thickness(st.eta.data, st.H_bathy.data, z,
+                                 min_water_column_m=_CFG.min_water_column_m)
+    loss = round_trip_ke_loss(core, jnp.sum(hk, -1), ue, vn,
+                              u0 * bnd.dmask_u, v0 * bnd.dmask_v, wet)
+    expect = float(jnp.sum(jnp.asarray(grid.area) * loss))
+    _, h1 = _ke_heat(out, grid, z)
+    assert expect > 0.0
+    assert abs(h1 - expect) < 1e-10 * expect
 
 
 def test_zonal_free_surface_stays_zonal(setup):
