@@ -415,6 +415,7 @@ PER_COLUMN_SOLVER_KEYS = frozenset({
     "aerosol_optical_depth", "aerosol_absorption_optical_depth_lw",
     "aerosol_volcanic_moments_sw", "cloud_path_liq", "cloud_path_ice", "cloud_r_eff_liq", "cloud_r_eff_ice",
     "cloud_liq_mu",
+    "cloud_ice_weight",
     "cloud_fraction",
 })
 
