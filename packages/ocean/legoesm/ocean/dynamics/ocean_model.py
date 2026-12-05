@@ -32,9 +32,11 @@ import numpy as np
 
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import (
+    OceanZStarCoordinate, compute_layer_thickness,
+)
 from legoesm.ocean.state import OceanState, OceanConfig
-from legoesm.core.precision import cast_pytree
+from legoesm.core.precision import cast, cast_pytree
 from legoesm.ocean.dynamics.barotropic import barotropic_substeps
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
@@ -42,7 +44,9 @@ from legoesm.ocean.dynamics.barotropic_cgrid import (
     barotropic_substeps_cgrid, barotropic_substeps_fv3sw,
     barotropic_substeps_fv3edge,
 )
-from legoesm.ocean.conservation import ocean_conservation_fixer
+from legoesm.ocean.conservation import (
+    ocean_conservation_fixer, ocean_global_sum,
+)
 from legoesm.ocean.physics.combined import make_ocean_physics
 
 OCEAN_DISCRETIZATIONS = ["cdgrid"]
@@ -473,8 +477,24 @@ class OceanModel:
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
+            # The baroclinic update's heat change (surface fluxes; transport
+            # sums to ~0) is real: the fixer keeps it and removes only drift,
+            # as the MPAS lane does.  Without this the heat fixer reset the
+            # global heat to the previous step's value, cancelling the net
+            # surface heat flux.  Heat only: salt awaits the owner.
+            _M = "ocean_diagnostics"
+            h_old = cast(compute_layer_thickness(
+                state.eta.data, state.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m),
+                _M, "accumulate")
+            wa = cast(self.grid.area * state.land_mask.data, _M, "accumulate")
+            dT = (cast(state_mid.T.data, _M, "accumulate")
+                  - cast(state.T.data, _M, "accumulate"))
+            expected_dHeat = ocean_global_sum(
+                jnp.sum(wa[..., None] * h_old * dT))
             state_new = ocean_conservation_fixer(
                 state_new, state, self.grid, self.z_coord, self.config,
+                expected_dHeat=expected_dHeat,
             )
 
         # --- 5b. Velocity ceiling (STATIC config gate) ---
