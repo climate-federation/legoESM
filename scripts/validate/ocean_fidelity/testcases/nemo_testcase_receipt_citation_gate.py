@@ -19027,6 +19027,24 @@ for _citation, _lines in (
 ):
     _merge_resolution_repin(_citation, _lines)
 
+# The NEMO-order Thomas solve unrolls its rows: the arm shrank, and NEMO's back
+# substitution is now the reverse row loop instead of a fori_loop body.
+_merge_resolution_repin(
+    'packages/core/legoesm/timestepping/tridiagonal.py:141-183',
+    '144-172',
+    anchors=[
+        'if operation_order in ("nemo_unnormalised", "nemo_unnormalised_unround',
+        'jnp.stack(solution, axis=-1), out_dtype)',
+        29,
+    ],
+    strict_extent=True,
+)
+_merge_resolution_repin(
+    'packages/core/legoesm/timestepping/tridiagonal.py:173-173',
+    '168',
+    anchors=["for k in range(n - 2, -1, -1):  # NEMO's back substitution", 1],
+)
+
 def audit_map() -> list[dict]:
     """EVERY entry in the map must resolve cleanly, cited this round or not.
 

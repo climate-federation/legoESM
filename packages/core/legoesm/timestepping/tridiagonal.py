@@ -142,8 +142,6 @@ def _thomas_solve_impl(
     d = jnp.asarray(d, work_dtype)
 
     if operation_order in ("nemo_unnormalised", "nemo_unnormalised_unrounded"):
-        diagonal = b
-        rhs = d
         # Materialize every intermediate of NEMO's statements so XLA cannot
         # contract or reassociate them: `b - (a * c) / prev` forward
         # (`icethd_zdf_bl99.f90:537-538`), `(r - c * x) / diag` backward (`:548-567`).
@@ -152,38 +150,26 @@ def _thomas_solve_impl(
             if operation_order == "nemo_unnormalised"
             else (lambda x: x)
         )
-
-        def unnormalised_forward(k, carry):
-            diagonal_k, rhs_k = carry
-            previous = diagonal_k[..., k - 1]
-            diagonal_k = diagonal_k.at[..., k].set(
-                diagonal_k[..., k]
-                - round_prod(round_prod(a[..., k] * c[..., k - 1]) / previous)
-            )
-            rhs_k = rhs_k.at[..., k].set(
-                rhs_k[..., k]
-                - round_prod(round_prod(a[..., k] * rhs_k[..., k - 1]) / previous)
-            )
-            return diagonal_k, rhs_k
-
-        diagonal, rhs = jax.lax.fori_loop(
-            1, n, unnormalised_forward, (diagonal, rhs)
-        )
-        solution = jnp.zeros_like(rhs)
-        solution = solution.at[..., -1].set(
-            rhs[..., -1] / diagonal[..., -1]
-        )
-        def unnormalised_backward(reverse_k, current):
-            k = n - 2 - reverse_k
-            return current.at[..., k].set(
-                round_prod(rhs[..., k] - round_prod(c[..., k] * current[..., k + 1]))
-                / diagonal[..., k]
-            )
-
-        solution = jax.lax.fori_loop(
-            0, n - 1, unnormalised_backward, solution
-        )
-        return jax.lax.convert_element_type(solution, out_dtype)
+        # Rows are unrolled (n is static): a loop over them launched several GPU
+        # kernels per row.  In both orders b and d are rounded on entry (a no-op
+        # under nemo_fast): the loop buffer used to keep a caller's products, and
+        # the adjoint's cotangent, out of the first subtractions.
+        a, b, c, d = jnp.broadcast_arrays(a, b, c, d)
+        n = b.shape[-1]
+        diagonal = [nemo_source_round(b[..., k]) for k in range(n)]
+        rhs = [nemo_source_round(d[..., k]) for k in range(n)]
+        for k in range(1, n):
+            previous = diagonal[k - 1]
+            diagonal[k] = diagonal[k] - round_prod(
+                round_prod(a[..., k] * c[..., k - 1]) / previous)
+            rhs[k] = rhs[k] - round_prod(
+                round_prod(a[..., k] * rhs[k - 1]) / previous)
+        solution = [None] * (n - 1) + [rhs[-1] / diagonal[-1]]
+        for k in range(n - 2, -1, -1):  # NEMO's back substitution
+            solution[k] = round_prod(
+                rhs[k] - round_prod(c[..., k] * solution[k + 1])) / diagonal[k]
+        return jax.lax.convert_element_type(
+            jnp.stack(solution, axis=-1), out_dtype)
 
     if operation_order == "e3sm_vd_lu":
         # E3SM vdiff_lu_solver.F90 (v3.0.1) vd_lu_decomp + vd_lu_solve: the
