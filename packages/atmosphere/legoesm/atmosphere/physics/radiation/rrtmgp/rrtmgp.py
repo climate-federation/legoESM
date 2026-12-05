@@ -1166,6 +1166,10 @@ class RRTMGP:
               # mask m gives m w min(p a, 50) = min(m w p a, 50 m w))
               _sampled = ((_cpl, _cpi) if cloud_snow is None
                           else (_cpl, _cpi, cloud_path_snow, cloud_snow_weight))
+              # Mitchell cloud-ice cap weight: sampled the same way, LAST
+              # (two_stream._gpoint_ice_size reads it there)
+              if cloud_ice_weight is not None:
+                  _sampled = _sampled + (cloud_ice_weight,)
 
               def paths(igpt):
                   m = mask[igpt]
