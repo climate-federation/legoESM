@@ -933,6 +933,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "handed to RRTMGP on the MPAS lane (CESM open "
                              "ocean: 1.0); None = the radiation module "
                              "default 0.98, as sea ice.")
+    parser.add_argument("--rad-held-heating-mass-rescale",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.rad_held_heating_mass_rescale,
+                        help="Between radiation calls, rescale the held heating "
+                             "by layer mass each step (CAM's Q*dp hold) so the "
+                             "column heating equals the held flux divergence.")
     parser.add_argument("--cloud-rad-incloud-cf-floor", type=float, default=None,
                         dest="cloud_rad_incloud_cf_floor",
                         help="Smallest cloud fraction dividing the water path "
@@ -3669,6 +3675,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_liquid_optics=args.rrtmgp_liquid_optics,
         rrtmgp_cam6_liquid_file=args.rrtmgp_cam6_liquid_file,
         rrtmgp_ocean_emissivity=args.rrtmgp_ocean_emissivity,
+        rad_held_heating_mass_rescale=args.rad_held_heating_mass_rescale,
         cloud_rad_incloud_cf_floor=args.cloud_rad_incloud_cf_floor,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,

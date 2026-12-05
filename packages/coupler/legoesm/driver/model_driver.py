@@ -16076,6 +16076,9 @@ class ModelDriver:
                 "zc_T_prev",
                 "zc_q_v_prev",
                 "zc_p_s_prev",
+                # rad_heating_p_s: zero = no radiation step yet; the held
+                # heating is then used as held until the next radiation step.
+                "rad_heating_p_s",
                 # mf_cloudfrac / mf_qc (2026-11-23, vote): CAM7 CLUBB-MF
                 # plume cloud lag carry; zero = no plume cloud, the state of
                 # any run before the option (MF off writes nothing else).

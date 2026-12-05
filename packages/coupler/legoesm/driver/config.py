@@ -1039,6 +1039,9 @@ class ExperimentConfig(NamedTuple):
     # (0.98, the behaviour before the switch).  CESM's open ocean emits
     # sigma*T^4, i.e. 1.0 (shr_flux_mod.F90:445, :536).
     rrtmgp_ocean_emissivity: float | None = None
+    # Held radiative heating rescaled by layer mass on every step between
+    # radiation calls (CAM's Q*dp hold); False = held in K/s.
+    rad_held_heating_mass_rescale: bool = False
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -3762,9 +3765,15 @@ class ExperimentConfig(NamedTuple):
                     "rrtmgp_ocean_emissivity is read only by the rrtmg/rrtmgp "
                     f"radiation; radiation={self.radiation!r} would ignore it."
                 )
+        if self.rad_held_heating_mass_rescale and self.radiation not in (
+                "rrtmg", "rrtmgp"):
+            errors.append(
+                "rad_held_heating_mass_rescale is read only by the rrtmg/rrtmgp "
+                f"radiation; radiation={self.radiation!r} would ignore it.")
         _mpas_only = [n for n, on in (
             ("rrtmgp_liquid_optics", self.rrtmgp_liquid_optics != "rrtmgp"),
             ("rrtmgp_ocean_emissivity", self.rrtmgp_ocean_emissivity is not None),
+            ("rad_held_heating_mass_rescale", self.rad_held_heating_mass_rescale),
             ("cloud_rad_incloud_cf_floor", self.cloud_rad_incloud_cf_floor is not None)) if on]
         if _mpas_only and not (d.discretization == "mpas"
                                and normalize_grid_type(g.grid_type) == "mpas"):
@@ -6467,6 +6476,8 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_liquid_optics=getattr(amip_cfg, "rrtmgp_liquid_optics", "rrtmgp"),
             rrtmgp_cam6_liquid_file=getattr(amip_cfg, "rrtmgp_cam6_liquid_file", ""),
             rrtmgp_ocean_emissivity=getattr(amip_cfg, "rrtmgp_ocean_emissivity", None),
+            rad_held_heating_mass_rescale=getattr(
+                amip_cfg, "rad_held_heating_mass_rescale", False),
             cloud_rad_incloud_cf_floor=getattr(amip_cfg, "cloud_rad_incloud_cf_floor", None),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,

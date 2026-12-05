@@ -3986,6 +3986,8 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         ice_optics=getattr(config, 'rrtmgp_ice_optics', 'rrtmgp'),
         liquid_optics=getattr(config, 'rrtmgp_liquid_optics', 'rrtmgp'),
         cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
+        held_heating_mass_rescale=bool(getattr(
+            config, 'rad_held_heating_mass_rescale', False)),
         **lane_fields,
     )
 

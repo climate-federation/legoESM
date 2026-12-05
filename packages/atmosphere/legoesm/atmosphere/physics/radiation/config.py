@@ -339,6 +339,13 @@ class RRTMGPConfig(NamedTuple):
     # F_nwvl200_mu20_lam50_res64_t298_c080428.nc).  Appended last.
     liquid_optics: str = "rrtmgp"
     cam6_liquid_file: str = ""
+    # Between radiation calls, hold the heating as Q*dp (energy per unit area)
+    # and divide by the CURRENT layer mass each step, as CAM does
+    # (rrtmg/radiation.F90 radiation_tend, conserve_energy: qrs, qrl stored
+    # *pdel after a call, /pdel before each use), so the column heating of a
+    # held step equals the held flux divergence.  False (default) holds K/s.
+    # Appended last.
+    held_heating_mass_rescale: bool = False
 
 
 class OzoneProfileConfig(NamedTuple):

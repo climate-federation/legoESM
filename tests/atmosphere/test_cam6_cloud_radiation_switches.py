@@ -1,8 +1,8 @@
 """CAM6 cloud-radiation switches, each off by default:
 ``rrtmgp_liquid_optics="cam6_gammadist"`` (CAM6 gamma-distribution liquid table),
-``rrtmgp_ice_lw_cap`` (CAM's cap of 50 on the Mitchell cloud-ice LW absorption depth),
-``cloud_rad_incloud_q_cap`` / ``cloud_rad_incloud_cf_floor`` (CAM's cap and floor on
-the in-cloud water radiation sees) and ``rrtmgp_ocean_emissivity`` (open water)."""
+``cloud_rad_incloud_cf_floor`` (CAM's floor on the cloud fraction dividing the water
+path radiation sees) and ``rrtmgp_ocean_emissivity`` (open water); the Mitchell cloud
+ice carries CAM's cap of 50 on its LW absorption depth."""
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -83,7 +83,7 @@ def test_liquid_table_reaches_cloud_optics_and_matches_the_all_band_port(monkeyp
 
 def test_default_keeps_the_rrtmgp_liquid_table(monkeypatch):
     s = _solver(monkeypatch)
-    assert s.optics_lib.cam6_liquid is None and s.optics_lib.mitchell_lw_cap_width is None
+    assert s.optics_lib.cam6_liquid is None
     z = jnp.zeros_like(_PATH)
     lk = L.from_data_file(rrtmgp_mod._DEFAULT_SW_CLOUD)
     got = s.optics_lib.cloud_properties_fn(3, False)(_R, _PATH, z + 30e-6, z)
@@ -177,31 +177,16 @@ def _ice_lw(solver, path):
 _ICE_ON = dict(rrtmgp_ice_optics="cam6_mitchell", rrtmgp_mitchell_ice_file="unused.nc")
 # raw absorption depth 20*path at [0, 49, 50, 51, 100]
 _CAP_PATH = jnp.array([[0.0, 2.45, 2.5, 2.55, 5.0]])
-# softplus gaps of the cap at width 0.25 (mitchell_lw_abs_od docstring), per case
-_CAP_GAP = np.array([0.0, -0.004537481979451, -0.173286795139986, -0.004537481979451, 0.0])
 
 
-def test_ice_lw_cap_hard_limit_default_gap_and_off(monkeypatch):
+def test_ice_lw_absorption_depth_is_capped_at_50_as_cam(monkeypatch):
+    """cloud_rad_props.F90:654, min(abs_od, 50): the Mitchell cloud ice uses
+    the band function main's snow uses (fails if the ice branch drops it)."""
     raw = 20.0 * np.asarray(_CAP_PATH)
-    hard = np.minimum(raw, 50.0)
-    off = _ice_lw(_solver(monkeypatch, **_ICE_ON), _CAP_PATH)
-    np.testing.assert_allclose(off, raw, rtol=1e-12)                       # no cap unless asked
-    got = _ice_lw(_solver(monkeypatch, **_ICE_ON, rrtmgp_ice_lw_cap=True,
-                          rrtmgp_snow_lw_cap_width=0.0), _CAP_PATH)
-    np.testing.assert_allclose(got, hard, rtol=1e-12)                      # CAM's hard min
-    got = _ice_lw(_solver(monkeypatch, **_ICE_ON, rrtmgp_ice_lw_cap=True), _CAP_PATH)
-    np.testing.assert_allclose(got - hard, _CAP_GAP[None], rtol=1e-6, atol=1e-12)  # recorded gap, width 0.25
+    got = _ice_lw(_solver(monkeypatch, **_ICE_ON), _CAP_PATH)
+    np.testing.assert_allclose(got, np.minimum(raw, 50.0), rtol=1e-12)
+    assert (raw > 50.0).any()
 
-
-def test_ice_lw_cap_gradient_at_the_default_width():
-    f = lambda raw: mio.cap_lw_abs_od(raw, 0.25).sum()
-    x = jnp.array([10.0, 49.5, 50.0, 50.5])
-    g = jax.grad(f)(x)
-    assert np.isfinite(g).all() and (np.asarray(g) > 0).all()
-    check_grads(f, (x,), order=2, modes=("rev",), rtol=1e-4)
-
-
-# ---- in-cloud water cap and floor ----
 
 _G = constants.g
 _DP = jnp.array([[2.0e3, 5.0e3, 1.0e4, 1.0e4, 5.0e3]])
@@ -214,46 +199,15 @@ def _cam_path(q, cf, dp):
     return np.minimum(np.asarray(q) / np.maximum(1.0e-4, np.asarray(cf)), 5.0e-3) * np.asarray(dp) / _G
 
 
-def test_cap_and_floor_hard_limit_is_cams_formula():
+def test_floor_at_cams_value_is_cams_division():
+    """cloud_diagnostics.F90:391: q / max(1e-4, cld) (the 5 g/kg cap lives in
+    main's conv-water path, cloud_fraction.cam6 conv_water_in_rad)."""
     lwp, iwp = _Q * _DP / _G, 0.3 * _Q * _DP / _G
-    got = sub.in_cloud_paths(_CF, lwp, iwp, cf_floor=1.0e-4, path_cap=5.0e-3 * _DP / _G, cap_log_width=0.0)
-    np.testing.assert_allclose(got[0], _cam_path(_Q, _CF, _DP), rtol=1e-13)
-    np.testing.assert_allclose(got[1], _cam_path(0.3 * _Q, _CF, _DP), rtol=1e-13)
-    assert (np.asarray(got[0])[0, :3] == 5.0e-3 * np.asarray(_DP)[0, :3] / _G).all()   # the cap binds there
-    assert np.asarray(got[0])[0, 3] < 5.0e-3 * float(_DP[0, 3]) / _G                    # and not here
-    assert np.asarray(got[0])[0, 4] == 0.0                                             # zero stays zero
-
-
-# in-cloud water / cap = [0.5, 0.99, 1.0, 1.01, 2.0]: capped/min(q, cap) - 1 at ln-width 0.01
-_RATIO = np.array([0.5, 0.99, 1.0, 1.01, 2.0])
-
-
-_CAP_LN_GAP = [0.0, -0.003114245015199, -0.006907504562964, -0.003141055766806, 0.0]  # measured 2026-12-02, job 29430780
-
-
-def test_cap_default_width_gap_per_case():
-    cap = 5.0e-3 * 1.0e4 / _G
-    path = jnp.asarray(_RATIO * cap)
-    got = np.asarray(sub.cap_in_cloud_path(path, cap, 0.01)) / np.minimum(np.asarray(path), cap) - 1.0
-    # LogSumExp of width w in ln space: capped/min = (1 + r^(1/w))^(-w), r = min/max
-    r = np.minimum(_RATIO, 1.0 / _RATIO)
-    want = (1.0 + r ** 100.0) ** (-0.01) - 1.0
-    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-12)
-    print("CAP_GAP", np.array2string(got, precision=15, max_line_width=400))
-    stored = np.array(_CAP_LN_GAP)
-    np.testing.assert_allclose(got, stored, rtol=1e-6, atol=1e-12)
-    assert (got <= 0.0).all()                       # never above the hard min
-
-
-def test_cap_gradient_at_the_default_width():
-    cap = 5.0e-3 * 1.0e4 / _G
-    f = lambda p: sub.cap_in_cloud_path(p, cap, 0.01).sum()
-    x = jnp.asarray(np.array([0.3, 0.99, 1.0, 1.5]) * cap)
-    g = jax.grad(f)(x)
-    assert np.isfinite(g).all() and (np.asarray(g) > 0).all()
-    check_grads(f, (x,), order=2, modes=("rev",), rtol=1e-4)
-    np.testing.assert_allclose(jax.grad(f)(jnp.zeros(1)), 1.0, rtol=1e-12)   # no kink at a clear cell
-    np.testing.assert_allclose(jax.grad(f)(jnp.asarray([1.0e-12 * cap])), 1.0, rtol=1e-9)
+    got = sub.in_cloud_paths(_CF, lwp, iwp, cf_floor=1.0e-4)
+    want = np.asarray(lwp) / np.maximum(1.0e-4, np.asarray(_CF))
+    np.testing.assert_allclose(got[0], want, rtol=1e-13)
+    np.testing.assert_allclose(got[1], 0.3 * want, rtol=1e-13)
+    assert np.asarray(got[0])[0, 4] == 0.0
 
 
 def test_defaults_are_the_pre_switch_paths():
@@ -261,7 +215,7 @@ def test_defaults_are_the_pre_switch_paths():
     a = sub.in_cloud_paths(_CF, lwp, iwp)
     cc = CloudConfig(scheme="sundqvist")
     b = sub.in_cloud_paths(_CF, lwp, iwp, cf_floor=float(cc.rad_incloud_cf_floor))
-    assert (cc.rad_incloud_cf_floor, cc.rad_incloud_q_cap) == (1.0e-3, 0.0)
+    assert cc.rad_incloud_cf_floor == 1.0e-3
     want = (lwp / jnp.maximum(_CF, 1.0e-3), iwp / jnp.maximum(_CF, 1.0e-3))
     for x, y, w in zip(a, b, want):
         assert np.array_equal(np.asarray(x), np.asarray(w))
@@ -296,25 +250,19 @@ def _backend_paths(cc, monkeypatch, q_cloud):
     return seen
 
 
-def test_backend_applies_the_configured_cap_and_floor_and_leaves_the_water(monkeypatch):
-    """The cap and the floor reach the paths the solver is handed (fails with
-    the forwarding removed), and the model's cloud water array is untouched:
-    the cap is a radiation input only."""
+def test_backend_applies_the_configured_floor(monkeypatch):
+    """The floor reaches the paths the solver is handed (fails with the
+    forwarding removed); without subcolumns it is refused, not ignored."""
     q = jnp.asarray(_Q)
-    q_before = np.asarray(q).copy()
     mk = lambda **kw: CloudConfig(scheme="sundqvist", cloud_vertical_overlap_optics="mcica",
                                   cloud_subcolumn_mask_width=0.0, **kw)
     base = _backend_paths(mk(), monkeypatch, q)
-    cam = _backend_paths(mk(rad_incloud_cf_floor=1.0e-4, rad_incloud_q_cap=5.0e-3,
-                            rad_incloud_q_cap_log_width=0.0), monkeypatch, q)
+    cam = _backend_paths(mk(rad_incloud_cf_floor=1.0e-4), monkeypatch, q)
     lwp = np.asarray(base["cloud_path_liq"]) * np.maximum(np.asarray(_CF), 1.0e-3)   # the grid-mean path
-    np.testing.assert_allclose(cam["cloud_path_liq"],
-                               np.minimum(lwp / np.maximum(np.asarray(_CF), 1.0e-4),
-                                          5.0e-3 * np.asarray(_DP) / _G), rtol=1e-12)
+    np.testing.assert_allclose(cam["cloud_path_liq"], lwp / np.maximum(np.asarray(_CF), 1.0e-4), rtol=1e-12)
     assert not np.allclose(np.asarray(cam["cloud_path_liq"]), np.asarray(base["cloud_path_liq"]))
-    assert np.array_equal(np.asarray(q), q_before)
     with pytest.raises(ValueError, match="in-cloud"):
-        _backend_paths(CloudConfig(scheme="sundqvist", rad_incloud_q_cap=5.0e-3), monkeypatch, q)
+        _backend_paths(CloudConfig(scheme="sundqvist", rad_incloud_cf_floor=1.0e-4), monkeypatch, q)
 
 
 # ---- open-water emissivity, wiring, validation, CLI ----
@@ -347,18 +295,14 @@ def test_sea_radiating_surface_adds_the_open_water_tiles_own_change():
     np.testing.assert_allclose([float(Tl[0]), float(el[0])], [280.0, 0.95], rtol=1e-14)
 
 
-def test_mpas_lane_forwards_the_incloud_fields():
+def test_mpas_lane_forwards_the_incloud_floor():
     from legoesm.driver.model_driver import _standalone_cloud_config
 
     class _Cfg:
         cloud_rad_incloud_cf_floor = 1.0e-4
-        cloud_rad_incloud_q_cap = 5.0e-3
-        cloud_rad_incloud_q_cap_log_width = 0.0
 
-    got = _standalone_cloud_config(_Cfg(), "sundqvist")
-    assert (got.rad_incloud_cf_floor, got.rad_incloud_q_cap, got.rad_incloud_q_cap_log_width) == (1.0e-4, 5.0e-3, 0.0)
-    d = build_cloud_config("sundqvist")
-    assert (d.rad_incloud_cf_floor, d.rad_incloud_q_cap, d.rad_incloud_q_cap_log_width) == (1.0e-3, 0.0, 0.01)
+    assert _standalone_cloud_config(_Cfg(), "sundqvist").rad_incloud_cf_floor == 1.0e-4
+    assert build_cloud_config("sundqvist").rad_incloud_cf_floor == 1.0e-3
 
 
 def test_validation_and_cli():
@@ -368,44 +312,30 @@ def test_validation_and_cli():
         (dict(rrtmgp_liquid_optics="cam6_gammadist", radiation="rrtmg"), "rrtmgp_cam6_liquid_file"),
         (dict(rrtmgp_liquid_optics="cam6_gammadist", rrtmgp_cam6_liquid_file="x", radiation="gray"),
          "rrtmgp_liquid_optics"),
-        (dict(rrtmgp_ice_lw_cap=True), "rrtmgp_ice_lw_cap"),
         (dict(rrtmgp_ocean_emissivity=1.2, radiation="rrtmg"), "rrtmgp_ocean_emissivity"),
         (dict(rrtmgp_ocean_emissivity=1.0, radiation="gray"), "rrtmgp_ocean_emissivity"),
-        (dict(cloud_rad_incloud_q_cap=-1.0), "cloud_rad_incloud_q_cap"),
         (dict(cloud_rad_incloud_cf_floor=0.0), "cloud_rad_incloud_cf_floor"),
-        (dict(cloud_rad_incloud_q_cap=5.0e-3), "native MPAS column"),      # default lane is not MPAS
+        (dict(cloud_rad_incloud_cf_floor=1.0e-4), "native MPAS column"),      # default lane is not MPAS
         (dict(rrtmgp_ocean_emissivity=1.0, radiation="rrtmg"), "native MPAS column"),
     ]
     for kw, msg in bad:
         with pytest.raises(ValueError, match=msg):
             ExperimentConfig(**kw).validate_strict()
     for kw, msg in ((dict(liquid_optics="x"), "unknown RRTMGP cloud liquid optics"),
-                    (dict(liquid_optics="cam6_gammadist"), "cam6_liquid_file"),
-                    (dict(ice_lw_cap=True), "ice_lw_cap")):
+                    (dict(liquid_optics="cam6_gammadist"), "cam6_liquid_file")):
         with pytest.raises(ValueError, match=msg):
             rrtmgp_mod.RRTMGP._build_optics_and_vmr(
                 rrtmgp_config_from_experiment(ExperimentConfig())._replace(**kw))
     p = build_arg_parser()
     cfg = build_config_from_args(_postprocess_args(p.parse_args(["--dataset", "analytical"]), p))
-    assert (cfg.rrtmgp_liquid_optics, cfg.rrtmgp_cam6_liquid_file, cfg.rrtmgp_ice_lw_cap,
-            cfg.rrtmgp_ocean_emissivity, cfg.cloud_rad_incloud_cf_floor, cfg.cloud_rad_incloud_q_cap,
-            cfg.cloud_rad_incloud_q_cap_log_width) == ("rrtmgp", "", False, None, None, None, None)
+    assert (cfg.rrtmgp_liquid_optics, cfg.rrtmgp_cam6_liquid_file, cfg.rrtmgp_ocean_emissivity,
+            cfg.cloud_rad_incloud_cf_floor) == ("rrtmgp", "", None, None)
     cfg = build_config_from_args(_postprocess_args(p.parse_args(
         ["--dataset", "analytical", "--rrtmgp-liquid-optics", "cam6_gammadist",
          "--rrtmgp-cam6-liquid-file", "/x/F.nc", "--rrtmgp-ice-optics", "cam6_mitchell",
-         "--rrtmgp-mitchell-ice-file", "/x/ice.nc", "--rrtmgp-ice-lw-cap",
-         "--rrtmgp-ocean-emissivity", "1.0", "--cloud-rad-incloud-cf-floor", "1e-4",
-         "--cloud-rad-incloud-q-cap", "5e-3", "--cloud-rad-incloud-q-cap-log-width", "0.0"]), p))
+         "--rrtmgp-mitchell-ice-file", "/x/ice.nc",
+         "--rrtmgp-ocean-emissivity", "1.0", "--cloud-rad-incloud-cf-floor", "1e-4"]), p))
     r = rrtmgp_config_from_experiment(cfg)
-    assert (r.liquid_optics, r.cam6_liquid_file, r.ice_lw_cap) == ("cam6_gammadist", "/x/F.nc", True)
-    assert (cfg.rrtmgp_ocean_emissivity, cfg.cloud_rad_incloud_cf_floor, cfg.cloud_rad_incloud_q_cap,
-            cfg.cloud_rad_incloud_q_cap_log_width) == (1.0, 1.0e-4, 5.0e-3, 0.0)
-
-
-def test_smooth_cap_returns_the_cap_far_above_it_in_single_precision():
-    """Far above the cap the smooth form returns the cap (no overflow to 0)."""
-    cap = np.float32(0.05)
-    path = jnp.asarray([2.5, 30.0, 1.0e4], jnp.float32) * cap
-    out = sub.cap_in_cloud_path(path, cap, 0.01)
-    assert out.dtype == jnp.float32
-    np.testing.assert_allclose(out, cap, rtol=1e-6)
+    assert (r.liquid_optics, r.cam6_liquid_file, r.ice_optics, r.mitchell_ice_file) == (
+        "cam6_gammadist", "/x/F.nc", "cam6_mitchell", "/x/ice.nc")
+    assert (cfg.rrtmgp_ocean_emissivity, cfg.cloud_rad_incloud_cf_floor) == (1.0, 1.0e-4)
