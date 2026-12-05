@@ -94,6 +94,7 @@ __param_spec__ = {
             "n2o_ppbv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_ssa": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_g": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "ice_lw_cap_width": "RULE 5 smoothing width of CAM's Mitchell cloud-ice LW absorption cap (0 = CAM hard min); numerics, not a closure",
             # sfc_albedo/sfc_emissivity are also folded into _instance_cache_key
             # via _hashable() (which does float(x)); a traced leaf would fail the
             # hash. The TRAINABLE surface-albedo path is the coupler's legacy-8
