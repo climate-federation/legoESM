@@ -581,7 +581,8 @@ def solve_lw(
           pressure, temperature, molecules, igpt, vmr_fields)
       cloudy_props = optics_lib.add_cloud_optical_properties(
           igpt, gas_props, True, cloud_r_eff_liq, liq_g,
-          cloud_r_eff_ice, ice_g, cloud_fraction=cloud_fraction, **snow_kw)
+          _gpoint_ice_size(igpt, cloud_r_eff_ice, cloud_path_fn), ice_g,
+          cloud_fraction=cloud_fraction, **snow_kw)
       sfc_t = sfc_temperature
       if isinstance(sfc_t, float):
         sfc_t = sfc_t * jnp.ones(temperature.shape[:2], dtype=temperature.dtype)
