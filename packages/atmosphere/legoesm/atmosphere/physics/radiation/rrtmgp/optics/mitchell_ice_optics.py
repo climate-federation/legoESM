@@ -212,7 +212,14 @@ def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=
     d_eff = jnp.where(on, d_eff, table.d_eff[0])
     path = jnp.where(on, path, 0.0)
     absor = cam_lininterp.interp1(table.d_eff, table.lw_abs[ibnd], d_eff)
-    return jnp.where(on, cap_lw_abs_od(path * absor, _LW_ABS_OD_MAX * weight, cap_width), 0.0)
+    if cap_width == 0:
+        return jnp.where(on, jnp.minimum(path * absor, _LW_ABS_OD_MAX * weight), 0.0)
+    # smooth cap on the IN-CLOUD depth, then the weight (a width left unscaled
+    # against a cap of 50*weight would go negative as the weight goes to 0)
+    weight = jnp.asarray(weight, path.dtype)
+    w_safe = jnp.where(weight > 0.0, weight, 1.0)
+    return jnp.where(on & (weight > 0.0), weight * cap_lw_abs_od(
+        path * absor / w_safe, _LW_ABS_OD_MAX, cap_width), 0.0)
 
 
 def cast_table(table: MitchellIceOptics, dtype) -> MitchellIceOptics:

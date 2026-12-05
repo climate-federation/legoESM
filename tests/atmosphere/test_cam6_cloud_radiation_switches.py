@@ -204,6 +204,13 @@ def test_ice_lw_cap_is_taken_before_the_snow_overlap_weight(monkeypatch):
     got = hard.optics_lib.cloud_properties_fn(5, True)(
         z + 10e-6, z, cloud_optics.IceSize(z + 40e-6, z + 0.1), path)["optical_depth"]
     np.testing.assert_allclose(got, 5.0, rtol=1e-12)
+    # smooth default: the weighted depth is weight * softmin(in-cloud depth, 50), never negative
+    soft = _solver(monkeypatch, **_ICE_ON)
+    w = jnp.array([[1.0e-6, 0.1, 1.0]])
+    got = np.asarray(soft.optics_lib.cloud_properties_fn(5, True)(
+        w * 0 + 10e-6, w * 0, cloud_optics.IceSize(w * 0 + 40e-6, w), w * 2.5)["optical_depth"])
+    np.testing.assert_allclose(got, np.asarray(w) * (50.0 + _CAP_GAP[2]), rtol=1e-9)
+    assert (got > 0).all()
     k = rrtmgp_mod.RRTMGP._optics_cache_key
     c = rrtmgp_config_from_experiment(ExperimentConfig(**_ICE_ON), include_clouds=True)
     assert k(c) != k(c._replace(ice_lw_cap_width=0.0))
