@@ -394,6 +394,48 @@ def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup):
     assert float(jnp.max(jnp.abs(st32.T.data - 15.0))) > 0.0   # registered
 
 
+@pytest.mark.parametrize("fixer", [False, True])
+def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
+    """Production path under an fp32 storage policy: OceanModel.step moves
+    a seeded heat_residual into T (stored fp32), keeping
+    sum(area * (sum_k h_k T + heat_residual)) to fp32 storage round-off,
+    with the conservation fixer off and on.  Fails if the step stops
+    flushing (the residual stays) or the flush drops what T cannot
+    resolve (the budget breaks)."""
+    grid, z, _ = setup
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp32())
+    try:
+        f32 = jnp.float32
+        st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+        st = jax.tree.map(lambda x: x.astype(f32) if (
+            isinstance(x, jax.Array) and x.dtype == jnp.float64) else x, st)
+        wet = st.land_mask.data
+        st = st._replace(heat_residual=st.heat_residual.replace(
+            data=(2.0 * wet).astype(f32)))
+        m = OceanModel(grid, z, _CFG._replace(use_conservation_fixer=fixer))
+        out = m.step(st, 600.0)
+    finally:
+        set_policy(old)
+    A = np.asarray(grid.area, np.float64)
+
+    def heat(s):
+        hk = np.asarray(compute_layer_thickness(
+            jnp.asarray(s.eta.data, jnp.float64),
+            jnp.asarray(s.H_bathy.data, jnp.float64), z,
+            min_water_column_m=_CFG.min_water_column_m))
+        return (float(np.sum(A[..., None] * hk
+                             * np.asarray(s.T.data, np.float64)))
+                + float(np.sum(A * np.asarray(s.heat_residual.data,
+                                              np.float64))))
+    q_in = float(np.sum(A * np.asarray(st.heat_residual.data, np.float64)))
+    q_out = float(np.sum(A * np.abs(np.asarray(out.heat_residual.data,
+                                                np.float64))))
+    assert out.T.data.dtype == f32
+    assert q_out < 0.01 * q_in                      # flushed into T
+    assert abs(heat(out) - heat(st)) < 1e-6 * q_in  # nothing lost
+
+
 def test_zonal_free_surface_stays_zonal(setup):
     """A zonally-symmetric free surface (no land) advanced by the duo
     barotropic keeps its zonal symmetry (the A-grid solver grew a 40 %
