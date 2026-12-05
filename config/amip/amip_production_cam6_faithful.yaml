@@ -1,0 +1,58 @@
+# CAM-FAITHFUL BASELINE on current main (user rulings 2026-12-02 and
+# 2026-12-05): the control deck plus every CAM6-matching choice whose code and
+# input files exist on this branch, switched on TOGETHER.  A labelled new
+# baseline, not a one-variable arm: compare it with
+# amip_production_cam6_control.yaml as a whole, never row by row.
+# Smooth switches keep their smooth defaults (differentiability rule).
+# Parameters are the deck's CAM values; run it without a --params file.
+#
+# NOT in this deck (recorded departures, see cam6_parity/faithful_main):
+#   CAM6 cirrus nucleation (aerosol input exists only for the coarser mesh),
+#   droplet activation (ported, not wired), CAM cloud optics / ocean
+#   emissivity / CAM aerosol / CFC-11-equivalent gas file (not yet re-applied
+#   on main), CAM6 ozone file (main's ozone kept in the control and here).
+include: amip_production_cam6_control.yaml
+
+# ---- heights, saturation curves, parcel heat capacities ---------------------
+physics_height_form: cam_fv            # CAM finite-volume geopotential heights
+cam_saturation_curves: goff_gratch     # CLUBB + ice-stratus fraction
+zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel entropy
+
+# ---- CLUBB host interface ---------------------------------------------------
+clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
+clubb_host_thetal_form: cam22          # CESM 2.2 liquid-water potential temperature
+clubb_host_omega: true                 # host vertical velocity handed to CLUBB
+
+# ---- deep convection --------------------------------------------------------
+positivity_after_zm: true              # conservative positivity where CAM runs qneg3
+
+# ---- microphysics (as amip_production_cam6_faithful_micro.yaml) -------------
+morrison_melt_sharpness: 40.0          # 0.1 K melt/freeze ramp (user ruling 2026-12-03)
+morrison_mg2_snow_accretes_ice: true   # prai / nprai
+morrison_mg2_snow_accretes_rain: true  # pracs / npracs
+morrison_specified_nc_droplet_sedimentation: true
+cloud_cam6_do_subgrid_growth: true     # ice super-saturation factor passed to MG2
+
+# ---- what radiation sees ----------------------------------------------------
+cloud_cam6_conv_water_in_rad: 1
+cloud_cam6_conv_water_frac_limit: 0.01 # NAMED, equals the code default (CAM6 namelist)
+cloud_cam6_snow_in_rad: true
+cloud_cam6_snow_optics_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
+cloud_cam6_rad_gate_log_width: 0.01    # NAMED, equals the code default (RULE 5 width)
+
+# ---- orographic gravity waves: CAM6 ridge scheme ----------------------------
+# use_gw_oro = .false., use_gw_rdg_beta = .true.; mcfarlane_effgw_oro is inert.
+gravity_wave_drag: cam6_ridge
+oro_ridge_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_topo/cam6_ridges_f09_c170103.npz
+cam6_ridge_n_rdg: 10            # n_rdg_beta
+cam6_ridge_effgw_rdg: 1.0       # effgw_rdg_beta
+cam6_ridge_effgw_rdg_max: 1.0   # effgw_rdg_beta_max
+cam6_ridge_cd_llb: 1.0          # rdg_beta_cd_llb
+cam6_ridge_c_gammamax: 2.0      # gw_rdg_C_GammaMax
+cam6_ridge_frx0: 2.0            # gw_rdg_Frx0
+cam6_ridge_frx1: 3.0            # gw_rdg_Frx1
+cam6_ridge_fr_c: 1.0            # gw_rdg_Fr_c (do_divstream)
+cam6_ridge_orohmin_m: 0.01      # gw_rdg_orohmin [m]
+cam6_ridge_orostratmin: 0.002   # gw_rdg_orostratmin [1/s]
+cam6_ridge_orom2min: 0.1        # gw_rdg_orom2min
+cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
