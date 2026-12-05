@@ -22,6 +22,7 @@ from legoesm.atmosphere.physics._shared import safe_divide
 from legoesm.atmosphere.physics.radiation.rrtmgp import constants
 from legoesm.atmosphere.physics.radiation.rrtmgp import kernel_ops
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import atmospheric_state
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import cloud_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_gas_optics_base
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics_base
@@ -253,6 +254,16 @@ def _gpoint_snow(igpt, cloud_snow, cloud_path_fn):
     return {'cloud_snow': cloud_snow}
   sampled = cloud_path_fn(igpt)
   return {'cloud_snow': (sampled[2],) + tuple(cloud_snow[1:3]) + (sampled[3],)}
+
+
+def _gpoint_ice_size(igpt, cloud_r_eff_ice, cloud_path_fn):
+  """Ice size for g-point ``igpt``: with McICA, an ``IceSize`` carries the
+  g-point's sampled cap weight (the McICA path fn's last output), so the
+  Mitchell LW cap is taken before the subcolumn mask as before the cloud
+  weight."""
+  if cloud_path_fn is None or not isinstance(cloud_r_eff_ice, cloud_optics.IceSize):
+    return cloud_r_eff_ice
+  return cloud_optics.IceSize(cloud_r_eff_ice.radius, cloud_path_fn(igpt)[-1])
 
 
 def _accumulate_over_gpoints(step_fn, n_gpt, init_val, gpoint_batch_size,
@@ -558,7 +569,7 @@ def solve_lw(
       precomputed_props = optics_lib.compute_lw_optical_properties(
           pressure, temperature, molecules, igpt, vmr_fields,
           cloud_r_eff_liq, liq_g,
-          cloud_r_eff_ice, ice_g,
+          _gpoint_ice_size(igpt, cloud_r_eff_ice, cloud_path_fn), ice_g,
           cloud_fraction=cloud_fraction, **snow_kw,
       )
       fluxes = _lw_gpoint_fluxes(igpt, precomputed_props, liq_g, ice_g)

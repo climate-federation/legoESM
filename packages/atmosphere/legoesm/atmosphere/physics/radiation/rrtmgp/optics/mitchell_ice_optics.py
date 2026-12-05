@@ -184,14 +184,18 @@ def mitchell_band_sw(table: MitchellIceOptics, ibnd, path, d_eff):
 
 def cap_lw_abs_od(raw, cap, cap_width=0.0):
     """CAM's ``min(abs_od, cap)`` (cloud_rad_props.F90:654).  ``cap_width`` > 0
-    is the smooth form ``raw - w*softplus((raw - cap)/w)`` (RULE 5), written on
-    the nearer side so a very large depth returns the cap without
-    cancellation.  KNOWN DIFFERENCE at w = 0.25, cap = 50: -0.0045 at depth
-    49 and 51, -0.1733 (= -w ln 2) at 50, 0 far from the cap; ``cap_width=0``
-    recovers CAM."""
+    is the smooth form ``raw - w*[softplus((raw - cap)/w) - softplus(-cap/w)]``
+    (RULE 5), written on the nearer side so a very large depth returns the cap
+    without cancellation.  The offset makes f(0) = 0 and f' > 0, so the depth
+    is never negative for raw >= 0 at any width (vote 2026-12-05, A/A/A); it
+    lifts the large-depth limit by w*softplus(-cap/w) (1e-87 at w = 0.25).
+    KNOWN DIFFERENCE at w = 0.25, cap = 50: -0.0045 at depth 49 and 51,
+    -0.1733 (= -w ln 2) at 50, 0 far from the cap; ``cap_width=0`` recovers
+    CAM."""
     if cap_width == 0:
         return jnp.minimum(raw, cap)
-    return jnp.where(
+    off = cap_width * jax.nn.softplus(-cap / cap_width)
+    return off + jnp.where(
         raw <= cap,
         raw - cap_width * jax.nn.softplus((raw - cap) / cap_width),
         cap - cap_width * jax.nn.softplus((cap - raw) / cap_width))

@@ -226,6 +226,51 @@ def test_ice_lw_cap_gradient_at_the_default_width():
     assert out.dtype == jnp.float32 and float(out[0]) == 50.0          # no cancellation far above
 
 
+def test_ice_lw_cap_is_never_negative_at_any_accepted_width():
+    """The offset smooth form gives f(0) = 0 and f > 0 above it at the widest
+    accepted width (the plain softplus form gives -0.067 at 0, width 10)."""
+    raw = jnp.array([0.0, 1.0e-6, 0.01, 1.0, 49.0, 1.0e3])
+    for w in (0.25, 1.0, 10.0):
+        out = np.asarray(mio.cap_lw_abs_od(raw, 50.0, w))
+        assert out[0] == 0.0 and (out[1:] > 0).all() and (np.diff(out) > 0).all(), (w, out)
+
+
+def test_ice_lw_cap_is_taken_before_the_mcica_mask(monkeypatch):
+    """A smooth McICA mask m multiplies the ice path, so the cap weight is
+    sampled with it: m min(p a, 50).  Pinned mask 0.5, in-cloud raw depth 100,
+    hard cap: the McICA solve equals the plain solve of path 0.5 p with cap
+    weight 0.5 (with an unsampled weight it would see min(50, 50))."""
+    monkeypatch.setattr(sub, "generate_subcolumns",
+                        lambda cf, n, shift=None, width=None: jnp.full((n,) + cf.shape, 0.5))
+    s = _solver(monkeypatch, **_ICE_ON, rrtmgp_ice_lw_cap_width=0.0)
+    inp = _column_inputs()
+    ice = jnp.zeros_like(inp["cloud_path_ice"]).at[:, 4].set(5.0)
+    one = jnp.ones_like(ice)
+    inp.update(cloud_path_liq=jnp.zeros_like(ice))
+    mc = s.solve_columns(**{**inp, "cloud_path_ice": ice}, cloud_ice_weight=one,
+                         mcica_cloud_fraction=0.5 * one, mcica_mask_width=0.1)
+    ref = s.solve_columns(**{**inp, "cloud_path_ice": 0.5 * ice}, cloud_ice_weight=0.5 * one)
+    np.testing.assert_allclose(np.asarray(mc.lw_flux_up), np.asarray(ref.lw_flux_up), rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(mc.lw_flux_down), np.asarray(ref.lw_flux_down), rtol=1e-10)
+
+
+def test_max_random_lane_hands_the_mask_as_ice_cap_weight(monkeypatch):
+    """max_random subcolumns: the solver gets the subcolumn mask as the
+    Mitchell ice cap weight (absent with the RRTMGP ice table)."""
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    monkeypatch.setattr(sub, "generate_subcolumns",
+                        lambda cf, n, shift=None, width=None: jnp.full((n,) + cf.shape, 0.3))
+    q = jnp.asarray(_Q)
+    cc = CloudConfig(scheme="sundqvist", cloud_vertical_overlap_optics="max_random",
+                     cloud_subcolumn_mask_width=0.1)
+    on = _backend_paths(cc, monkeypatch, q, rrtmgp=RRTMGPConfig(ice_optics="cam6_mitchell"))
+    off = _backend_paths(cc, monkeypatch, q)
+    assert "cloud_ice_weight" not in off
+    w = np.asarray(on["cloud_ice_weight"])
+    assert w.shape == np.asarray(on["cloud_path_ice"]).shape
+    np.testing.assert_allclose(w, 0.3, rtol=1e-12)
+
+
 _G = constants.g
 _DP = jnp.array([[2.0e3, 5.0e3, 1.0e4, 1.0e4, 5.0e3]])
 _CF = jnp.array([[2.0e-5, 5.0e-4, 0.01, 0.5, 1.0]])
@@ -264,7 +309,7 @@ class _Stop(Exception):
     pass
 
 
-def _backend_paths(cc, monkeypatch, q_cloud):
+def _backend_paths(cc, monkeypatch, q_cloud, **rad):
     """What the real radiation backend hands the solver, cloud fraction pinned."""
     seen = {}
 
@@ -275,7 +320,7 @@ def _backend_paths(cc, monkeypatch, q_cloud):
 
     ncol, nlev = 1, 5
     p_half = jnp.concatenate([jnp.array([[2.0e4]]), 2.0e4 + jnp.cumsum(_DP, axis=1)], axis=1)
-    cfg = RadiationConfig(scheme="rrtmgp", cloud_scheme="sundqvist", cloud_config=cc)
+    cfg = RadiationConfig(scheme="rrtmgp", cloud_scheme="sundqvist", cloud_config=cc, **rad)
     real = rad_int.compute_cloud_properties
     monkeypatch.setattr(rad_int, "compute_cloud_properties",
                         lambda *a, **k: real(*a, **k)._replace(cloud_fraction=_CF))
