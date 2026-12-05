@@ -52,8 +52,8 @@ Mapping (codex + author design votes recorded in the introducing commit):
   extra ``c2l`` of the lifted, masked winds) and it is returned to the
   column as frictional heating, ``rho_0 c_sw sum_k h_k dT`` = the lost KE,
   so kinetic + heat energy close to round-off across the round trip.
-  The loss is signed per column (the round trip may add KE locally).  Carrying the D winds in the
-  ocean state (lifting only the depth-mean change) removes that loss but
+  The loss is signed per column (the round trip may add KE locally).
+  Carrying the D winds in the ocean state (lifting only the depth-mean change) removes that loss but
   was REFUTED by measurement: the same gyre blew up (max|eta| 0.12 m at
   day 1, 458 m at day 2; plausibly D-grid modes invisible to c2l, neither
   damped by the A-grid viscosity nor reset).
@@ -322,16 +322,22 @@ def _depth_mean(state, grid, z_coord, config, core):
     return U, V, ue, vn, ca, sa, wet
 
 
-def round_trip_ke_loss(core, h_col, ue, vn, u0, v0, wet):
+def round_trip_ke_loss(core, h_col, U, V, ue, vn, u0, v0, ca, sa, wet):
     """Column kinetic energy per unit ``rho_0`` [m^3/s^2] that the
-    A -> D -> A round trip removes from the depth mean: ``h_col/2 *
-    (|A0|^2 - |c2l(D0)|^2)``, with ``(ue, vn)`` the geographic A wind
-    (duo layout), ``(u0, v0)`` its masked D lift and ``h_col = sum_k h_k``
-    (the depth mean's own thickness, so it is the 3-D KE change exactly).
-    Signed per column; legoESM layout, zero on land."""
+    A -> D -> A round trip removes: with ``(ue, vn)`` the geographic A wind
+    (duo layout) of the depth mean ``(U, V)`` (grid basis, angle
+    ``(ca, sa)``) and ``(u0, v0)`` its masked D lift, the round trip moves
+    the depth mean by the same grid-basis increment the step applies,
+    ``U_rt = U + ca*d_ue + sa*d_vn`` (likewise ``V``), and the loss is
+    ``h_col/2 * (|U|^2 - |U_rt|^2)``.  ``h_col = sum_k h_k`` is the depth
+    mean's own (already floored) thickness, so this is the 3-D KE change
+    exactly.  Signed per column; legoESM layout, zero on land."""
     ue_rt, vn_rt = core.to_geo(u0, v0)
-    return 0.5 * h_col * core.duo_to_lego(
-        ue * ue + vn * vn - ue_rt * ue_rt - vn_rt * vn_rt) * wet
+    due = core.duo_to_lego(ue_rt - ue)
+    dvn = core.duo_to_lego(vn_rt - vn)
+    U_rt = U + (ca * due + sa * dvn) * wet
+    V_rt = V + (-sa * due + ca * dvn) * wet
+    return 0.5 * h_col * (U * U + V * V - U_rt * U_rt - V_rt * V_rt) * wet
 
 
 def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
@@ -424,7 +430,8 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
         return jnp.sum(compute_layer_thickness(
             eta_, H, z_coord, min_water_column_m=config.min_water_column_m),
             axis=-1)
-    loss = round_trip_ke_loss(core, col(eta), ue, vn, u0, v0, wet)
+    loss = round_trip_ke_loss(core, col(eta), U, V, ue, vn, u0, v0,
+                              ca, sa, wet)
     col_new = col(eta_new)
     dT = jnp.where(wet > 0.0, loss / (jnp.asarray(c_sw, f64)
                                       * jnp.where(wet > 0.0, col_new, 1.0)),

@@ -32,7 +32,7 @@ import numpy as np
 
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
 from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.core.precision import cast_pytree
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
@@ -433,8 +433,17 @@ class OceanModel:
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
+            # the barotropic step heats T by its round-trip KE loss (RULE 0
+            # sink); the fixer keeps that heat instead of removing it
+            hk = compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m)
+            sink_heat = jnp.sum(
+                (self.grid.area * state_new.land_mask.data)[..., None] * hk
+                * (state_new.T.data - state_mid.T.data))
             state_new = ocean_conservation_fixer(
                 state_new, state, self.grid, self.z_coord, self.config,
+                expected_dHeat=sink_heat,
             )
 
         # --- 5b. Velocity ceiling (STATIC config gate) ---

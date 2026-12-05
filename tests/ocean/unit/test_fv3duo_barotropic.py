@@ -208,13 +208,16 @@ def test_rest_stays_at_rest_with_coasts(setup):
     assert float(jnp.max(jnp.abs(out.v.data))) < 1e-12
 
 
-def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch):
+@pytest.mark.parametrize("fixer", [False, True])
+def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
+                                                         fixer):
     """RULE 0 budget: a 0.5 m bump next to a coastline; after 5 ocean steps
     the wet volume, heat and salt content change by round-off only and land
     cells are untouched.  Non-vacuous: without the coast closure in
     ``d_sw1`` (the contravariant-wind mask) the land cells gain ~1e-11 of
     their mass per step and this test fails (measured when introduced).
-    Heat changes by exactly the round-trip KE sink's heating."""
+    Heat changes by exactly the round-trip KE sink's heating, also with the
+    conservation fixer on (it must keep that heat, not remove it)."""
     grid, z, _ = setup
     st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
     wet = np.asarray(st.land_mask.data)
@@ -222,7 +225,7 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch):
     dl = np.angle(np.exp(1j * (lon - 1.0)))
     bump = 0.5 * np.exp(-((lat - 0.8) ** 2 + dl ** 2) / 0.05) * wet
     st = st._replace(eta=st.eta.replace(data=jnp.asarray(bump)))
-    m = OceanModel(grid, z, _CFG)
+    m = OceanModel(grid, z, _CFG._replace(use_conservation_fixer=fixer))
     A = np.asarray(grid.area) * wet
 
     def totals(s):
@@ -238,8 +241,8 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch):
     added = []
     orig = bd.round_trip_ke_loss
 
-    def recorded(core, h_col, ue, vn, u0, v0, wet_):
-        loss = orig(core, h_col, ue, vn, u0, v0, wet_)
+    def recorded(*args):
+        loss = orig(*args)
         jax.debug.callback(lambda x: added.append(float(x)),
                            jnp.sum(loss * jnp.asarray(A)))
         return loss
@@ -249,6 +252,7 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch):
     for _ in range(5):
         st = m.step(st, 600.0)
     t1 = totals(st)
+    jax.effects_barrier()
     assert len(added) == 5 and sum(added) > 0.0
     sink_heat = (sum(added) / float(bd.c_sw),)     # rho_0 cancels
     for a, b, d in zip(t0, t1, (0.0,) + sink_heat + (0.0,)):
@@ -309,14 +313,15 @@ def test_round_trip_sink_heat_with_moving_dynamics(setup):
     grid, z, core = setup
     st = _moving_cold_state(grid, z)
     out = barotropic_substeps_fv3duo(st, 600.0, 30, grid, z, _CFG, core)
-    _, _, ue, vn, _, _, wet = _depth_mean(st, grid, z, _CFG, core)
+    U, V, ue, vn, ca, sa, wet = _depth_mean(st, grid, z, _CFG, core)
     u0, v0 = core.lift(ue, vn)
     bnd = core.boundary(core.lego_to_duo(wet), core.lego_to_duo(
         -_CFG.g * jnp.asarray(st.H_bathy.data)))
     hk = compute_layer_thickness(st.eta.data, st.H_bathy.data, z,
                                  min_water_column_m=_CFG.min_water_column_m)
-    loss = round_trip_ke_loss(core, jnp.sum(hk, -1), ue, vn,
-                              u0 * bnd.dmask_u, v0 * bnd.dmask_v, wet)
+    loss = round_trip_ke_loss(core, jnp.sum(hk, -1), U, V, ue, vn,
+                              u0 * bnd.dmask_u, v0 * bnd.dmask_v, ca, sa,
+                              wet)
     expect = float(jnp.sum(jnp.asarray(grid.area) * loss))
     _, h1 = _ke_heat(out, grid, z)
     assert expect > 0.0
