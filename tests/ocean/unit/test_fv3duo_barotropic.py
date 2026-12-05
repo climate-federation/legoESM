@@ -292,10 +292,14 @@ def test_round_trip_ke_loss_becomes_heat(setup):
     acoustic substeps are inert, the lift/mask/c2l round trip still runs):
     KE_in - KE_out - sink = 0 and the heat gained IS the sink, to round-off
     (x64).  Fails with the sink removed: the round trip loses ~0.1-1 % of
-    the KE and the heat would stay 0."""
-    grid, z, core = setup
+    the KE and the heat would stay 0.  The duo's del-6 divergence damping
+    is switched off here: FV3 applies it per substep with no dt factor, so
+    it is not inert at dt = 0 and is not part of the round trip."""
+    grid, z, _ = setup
+    cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
+    core = DuoBarotropicCore(grid, cfg)
     st = _moving_cold_state(grid, z)
-    out = barotropic_substeps_fv3duo(st, 0.0, 30, grid, z, _CFG, core)
+    out = barotropic_substeps_fv3duo(st, 0.0, 30, grid, z, cfg, core)
     ke0, h0 = _ke_heat(st, grid, z)
     ke1, h1 = _ke_heat(out, grid, z)
     assert h0 == 0.0
