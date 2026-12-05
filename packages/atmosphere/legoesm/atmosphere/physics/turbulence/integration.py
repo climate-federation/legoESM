@@ -510,11 +510,13 @@ def _ysu_lane_kwargs(carry_field, ncol, *, land_fraction=None, cell_area=None):
             if v is not None}
 
 
-def _ifs_vdf_lane_kwargs(scheme_name, tracers, phys_state, mesh, ncol, nlev, land_fraction):
+def _ifs_vdf_lane_kwargs(scheme_name, tracers, phys_state, mesh, ncol, nlev, land_fraction,
+                         sigma_coord=None, sso_config=None):
     """turbulence=ifs_vdf lane inputs (vote 9 G1/G9, vote 11 G12), else ``{}``:
     cloud liquid/ice, the lagged total radiative heating, the filtered-orography
-    std (``mesh.subgrid_topo_filt_stddev``) and the land fraction.  An absent
-    one is passed as ``None`` and refused by the kernel."""
+    std (``mesh.subgrid_topo_filt_stddev``), the land fraction, the Lott-Miller
+    SSO fields (``mesh.sso``) and the SUGWD levels of the run's vertical
+    coordinate.  An absent one is passed as ``None`` and refused by the kernel."""
     if scheme_name != "ifs_vdf":
         return {}
     if tracers is None or "q_v" not in tracers:
@@ -530,7 +532,26 @@ def _ifs_vdf_lane_kwargs(scheme_name, tracers, phys_state, mesh, ncol, nlev, lan
     return {"q_c": col(trc.get("q_c"), (ncol, nlev)), "q_i": col(trc.get("q_i"), (ncol, nlev)),
             "rad_heating": col(getattr(phys_state, "rad_heating", None), (ncol, nlev)),
             "sigflt": col(getattr(mesh, "subgrid_topo_filt_stddev", None), (ncol,)),
-            "land_fraction": col(land_fraction, (ncol,))}
+            "land_fraction": col(land_fraction, (ncol,)),
+            "sso": getattr(mesh, "sso", None),
+            "sso_levels": (None if sigma_coord is None
+                           else ifs_sso_reference_levels(sigma_coord, sso_config))}
+
+
+def ifs_sso_reference_levels(sigma_coord, sso_config):
+    """SUGWD levels (NKTOPG, NGWDTOP, NGWDLIM) of the run's vertical coordinate,
+    with STPRE = A + B * p_atm_std at the half-level midpoints (vote 2026-12-05
+    V4a).  The coordinate must be concrete (a static model attribute)."""
+    from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import sugwd_levels
+    from legoesm.grids.vertical import HybridSigmaPressureCoordinate
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        vah = np.asarray(sigma_coord.A_half, np.float64) * float(sigma_coord.p_ref)
+        vbh = np.asarray(sigma_coord.B_half, np.float64)
+    else:
+        vbh = np.asarray(sigma_coord.sigma_half, np.float64)
+        vah = np.zeros_like(vbh)
+    stpre = 0.5 * (vah[:-1] + vah[1:]) + 0.5 * (vbh[:-1] + vbh[1:]) * constants.p_atm_std
+    return sugwd_levels(vah, vbh, stpre, sso_config)
 
 
 def _resolve_T_sfc(T_col, phys_state):
@@ -1668,7 +1689,8 @@ def _make_mpas_turbulence(
                 **_smagorinsky_condensate_kwargs(
                     scheme_name, state.tracers, (nCells, nlev)),
                 **_ifs_vdf_lane_kwargs(scheme_name, state.tracers, phys_state, mesh,
-                                       nCells, nlev, f_land),
+                                       nCells, nlev, f_land, sigma_coord,
+                                       getattr(step_config, "sso", None)),
             )
         if _liquid_partition and turb_out.dq_c_dt is None:
             raise ValueError(

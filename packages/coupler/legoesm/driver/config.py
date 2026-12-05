@@ -2693,6 +2693,14 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "turbulence='ifs_vdf' reads SSO_STDH_FILT from a netCDF "
                 "subgrid_orography_path; a per-cell .npz file carries only sgh")
+        if self.turbulence == "ifs_vdf":
+            from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
+                gwd_scheme_is_orographic)
+            if gwd_scheme_is_orographic(str(self.gravity_wave_drag)):
+                errors.append(
+                    "turbulence='ifs_vdf' carries the IFS subgrid-orography drag; "
+                    f"gravity_wave_drag={self.gravity_wave_drag!r} has an orographic "
+                    "part too (double-counted orographic drag)")
         if getattr(g, "mpas_mesh_variable", False) and not _mesh_file:
             errors.append(
                 "mpas_mesh_variable is set but mpas_mesh_file is empty; a "

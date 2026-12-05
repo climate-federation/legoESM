@@ -4210,15 +4210,18 @@ class ModelDriver:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
         ``SSO_STDH_FILT``) for its turbulent orographic form drag, read from
         ``subgrid_orography_path`` through the same loader and remap as the
-        GWD's ``SSO_STDH``.  Required; never defaulted (vote 9 G9)."""
+        GWD's ``SSO_STDH``, and the Lott-Miller SSO_STDH/K/L/M for its SSO drag
+        (``load_sso_lott_miller``).  Required; never defaulted (vote 9 G9)."""
         if not sso_path:
             raise ValueError(
                 "turbulence=ifs_vdf needs subgrid_orography_path: a file carrying "
                 "SSO_STDH_FILT (the filtered subgrid orography std for its form drag).")
-        from legoesm.grids.topography import load_subgrid_orography
+        from legoesm.grids.topography import load_sso_lott_miller, load_subgrid_orography
         filt = load_subgrid_orography(self.grid, sso_path, var_name="SSO_STDH_FILT").astype(dtype)
+        sso = jax.tree_util.tree_map(lambda a: a.astype(dtype),
+                                     load_sso_lott_miller(self.grid, sso_path))
         try:
-            self.grid = self.grid._replace(subgrid_topo_filt_stddev=filt)
+            self.grid = self.grid._replace(subgrid_topo_filt_stddev=filt, sso=sso)
         except (TypeError, ValueError, AttributeError) as e:
             raise ValueError(
                 "turbulence=ifs_vdf runs on the MPAS lane only; grid type "
@@ -4230,7 +4233,7 @@ class ModelDriver:
                     f"filtered subgrid orography has {filt.shape[0]} columns "
                     f"but the rank-local mesh has {int(_lm.nCells)}")
             self._voronoi_layout = self._voronoi_layout._replace(
-                local_mesh=_lm._replace(subgrid_topo_filt_stddev=filt))
+                local_mesh=_lm._replace(subgrid_topo_filt_stddev=filt, sso=sso))
         logger.info("  Filtered subgrid orography (IFS VDF form drag): %s (max=%.0f m)",
                     sso_path, float(jnp.max(filt)))
 

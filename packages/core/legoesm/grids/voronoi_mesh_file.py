@@ -336,6 +336,9 @@ def load_voronoi_mesh(path, expected_sha256: str | None = None) -> VoronoiMesh:
                     "be recovered. Rebuild the file with "
                     "scripts/grids/save_mpas_mesh.py (float64).")
             fields[name] = jnp.array(a, dtype=fdtype)
+            if name == "sso":                 # saved stacked (4, nCells)
+                from legoesm.grids.topography import SSOFields
+                fields[name] = SSOFields(*fields[name])
         elif a.dtype.kind in "iu":
             i32 = np.iinfo(np.int32)
             if a.size and (a.min() < i32.min or a.max() > i32.max):
