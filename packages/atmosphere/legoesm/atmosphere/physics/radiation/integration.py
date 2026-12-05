@@ -1276,6 +1276,14 @@ def _call_radiation_backend(
     _ov = ("none" if cloud_props is None else
            getattr(cloud_config, "cloud_vertical_overlap_optics", "none"))
     _n_sub = 1
+    if radiation_config.rrtmgp.liquid_optics == "cam6_gammadist" and cloud_props is not None:
+        if cloud_props.liq_mu is None:
+            raise ValueError(
+                "rrtmgp liquid_optics='cam6_gammadist' reads MG2's droplet "
+                "shape, which only the CAM6 in-cloud droplet branch of the "
+                "cloud properties provides (cloud scheme cam6_clubb with an "
+                "in-cloud droplet number).")
+        _rad_kwargs["cloud_liq_mu"] = cloud_props.liq_mu
     if _ov == "max_random":
         from legoesm.atmosphere.physics.clouds import subcolumns as _sub
         _n_sub = int(getattr(cloud_config, "cloud_n_subcolumns",
