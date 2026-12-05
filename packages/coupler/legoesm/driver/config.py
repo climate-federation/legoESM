@@ -1014,6 +1014,8 @@ class ExperimentConfig(NamedTuple):
     # scheme with an in-cloud droplet number).
     rrtmgp_liquid_optics: str = "rrtmgp"
     rrtmgp_cam6_liquid_file: str = ""
+    # Smoothing width of CAM's Mitchell cloud-ice LW depth cap (0 = hard min).
+    rrtmgp_ice_lw_cap_width: float = 0.25
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -3632,6 +3634,10 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "rrtmgp_liquid_optics is wired on the native MPAS column "
                 "loop only; this lane would ignore it or fail in the solver.")
+        if not 0.0 <= self.rrtmgp_ice_lw_cap_width <= 10.0:
+            errors.append(
+                "rrtmgp_ice_lw_cap_width must be in [0, 10], got "
+                f"{self.rrtmgp_ice_lw_cap_width!r}")
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
             errors.append(
@@ -6270,6 +6276,7 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
             rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
             rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),
+            rrtmgp_ice_lw_cap_width=getattr(amip_cfg, "rrtmgp_ice_lw_cap_width", 0.25),
             rrtmgp_liquid_optics=getattr(amip_cfg, "rrtmgp_liquid_optics", "rrtmgp"),
             rrtmgp_cam6_liquid_file=getattr(amip_cfg, "rrtmgp_cam6_liquid_file", ""),
             cloud_scheme=amip_cfg.cloud_scheme,

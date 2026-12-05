@@ -551,6 +551,7 @@ class RRTMGP:
               optics_lib.mitchell_ice = load_mitchell_ice_optics(
                   config.mitchell_ice_file,
                   dtype=optics_lib.gas_optics_lw.kmajor.dtype)
+              optics_lib.mitchell_lw_cap_width = float(config.ice_lw_cap_width)
           if config.liquid_optics == "cam6_gammadist" and config.include_clouds:
               from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_liquid_optics import (
                   load_cam6_liquid_optics,

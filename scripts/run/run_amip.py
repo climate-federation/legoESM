@@ -919,6 +919,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_cam6_liquid_file,
                         help="Path to CAM6 F_nwvl200_mu20_lam50_res64_t298_c080428.nc "
                              "(sha256-pinned).")
+    parser.add_argument("--rrtmgp-ice-lw-cap-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_lw_cap_width,
+                        help="Smoothing width of CAM's cap of 50 on the Mitchell "
+                             "cloud-ice LW absorption depth (0 = CAM's hard min).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -3558,6 +3562,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
         rrtmgp_ice_optics=args.rrtmgp_ice_optics,
         rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
+        rrtmgp_ice_lw_cap_width=args.rrtmgp_ice_lw_cap_width,
         rrtmgp_liquid_optics=args.rrtmgp_liquid_optics,
         rrtmgp_cam6_liquid_file=args.rrtmgp_cam6_liquid_file,
         diurnal_cycle=args.diurnal_cycle,
