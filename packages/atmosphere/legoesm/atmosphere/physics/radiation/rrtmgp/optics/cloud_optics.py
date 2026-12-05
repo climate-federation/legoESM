@@ -72,6 +72,7 @@ def compute_optical_properties(
     ibnd: Array,
     absorption_only: bool = False,
     cloud_snow=None,
+    mitchell_ice=None,
 ) -> dict[str, Array]:
   """Computes the optical properties of clouds from lookup tables.
 
@@ -108,6 +109,17 @@ def compute_optical_properties(
       ``(tau_liq - tau_ssa_liq) + (tau_ice - tau_ssa_ice)``, ssa = g = 0.  This
       is the longwave cloud treatment of the RRTMGP reference configuration
       (examples/all-sky/rrtmgp_allsky.F90) and of CAM6 RRTMG LW.
+    mitchell_ice: None (the RRTMGP ice table above) or a
+      ``mitchell_ice_optics.MitchellIceOptics``: CAM6's Mitchell ice table
+      (``icecldoptics = mitchell``) replaces the ice phase only, at the same
+      solid-ice diameter before the RRTMGP clip (values outside the Mitchell
+      grid take its end values, CAM's ``extrap_method_bndry``) and the same
+      cloud mask; SW gives tau, tau*ssa, tau*ssa*g (delta scaling downstream,
+      as for the RRTMGP table); LW gives the absorption optical depth
+      path*lw_abs.  KNOWN DIFFERENCE from CAM6: CAM caps the per-band LW
+      absorption depth at 50 (cloud_rad_props.F90:654); not applied here,
+      as the RRTMGP branch has no cap.  Band mapping RRTMG -> RRTMGP as in
+      ``mitchell_ice_optics`` (band-to-band, user decision 2026-10-16).
 
   Returns:
   A dictionary containing:
@@ -184,6 +196,27 @@ def compute_optical_properties(
         optics_utils.interpolate(asy, interp) * props['tau_ssa']
     )
     optical_props.append(props)
+
+  if mitchell_ice is not None:
+    # Ice phase from CAM6's Mitchell table, at the solid-ice diameter before
+    # the RRTMGP clip (end values outside the grid, CAM's boundary rule) and
+    # on the same cloud mask.  LW is capped at 50 per band as in CAM
+    # (cloud_rad_props.F90:654), by the shared band function.
+    from legoesm.atmosphere.physics.radiation.rrtmgp.optics import (
+        mitchell_ice_optics as mio)
+    d_ice = (_M_TO_MICRONS_FACTOR * radius_eff_ice
+             * RHO_ICE_BULK_CAM_MG2 / constants.rho_ice * 2.0)
+    path_i = cloud_path_ice * cld_mask[1]
+    dt = cloud_path_ice.dtype
+    if absorption_only:
+      tau_i = mio.mitchell_band_lw_abs_od(
+          mitchell_ice, ibnd, path_i, d_ice).astype(dt)
+      optical_props[1] = {'tau': tau_i, 'tau_ssa': jnp.zeros_like(tau_i),
+                          'tau_ssa_g': jnp.zeros_like(tau_i)}
+    else:
+      optical_props[1] = dict(zip(('tau', 'tau_ssa', 'tau_ssa_g'), (
+          x.astype(dt) for x in mio.mitchell_band_sw(
+              mitchell_ice, ibnd, path_i, d_ice))))
 
   if cloud_snow is not None:
     # CAM6 snow (radiation.F90:969-993, 1057-1067): Mitchell optics at the
