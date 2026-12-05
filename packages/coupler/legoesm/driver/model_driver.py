@@ -312,12 +312,24 @@ def land_radiating_surface(T_sea, f_land, E_sea, T_rad_land, eps_land):
     return T_g.astype(out_dt), eps_g.astype(out_dt)
 
 
-def sea_radiating_emissivity(E_ice, E_ocean, ice_cover):
-    """Emissivity of the sea part of a cell for the radiating surface: open
-    water at ``E_ocean``, the ice cover at ``E_ice``, weighted by cover (both
-    radiate at the one blended sea temperature the lane carries).  Returns
-    ``E_ice`` where ``ice_cover == 1`` and ``E_ocean`` where it is 0."""
-    return E_ice + (E_ocean - E_ice) * (1.0 - ice_cover)
+def sea_radiating_surface(T_sea, E_ice, E_ocean, ice_cover, sst):
+    """Radiating pair ``(T_g, eps_g)`` of the sea part of a cell when open
+    water has its own emissivity ``E_ocean`` (sea ice keeps ``E_ice``).
+
+    The lane's sea boundary is ``E_ice*sigma*T_sea^4`` at the one blended sea
+    temperature ``T_sea``.  This adds exactly the open-water tile's own change,
+    ``(1 - ice_cover)*(E_ocean - E_ice)*sigma*sst^4`` of emission with
+    ``eps_g = E_ice + (1 - ice_cover)*(E_ocean - E_ice)``, so the solver
+    boundary ``eps_g*sigma*T_g^4 + (1 - eps_g)*La`` changes by
+    ``(1 - ice_cover)*(E_ocean - E_ice)*(sigma*sst^4 - La)`` at any ``La``: the
+    open water's grey-body change at its own temperature, nothing from the
+    ice.  ``ice_cover == 0`` (where ``sst == T_sea``) returns ``(T_sea,
+    E_ocean)``; ``ice_cover == 1`` returns ``(T_sea, E_ice)``.
+    """
+    d_eps = (1.0 - ice_cover) * (E_ocean - E_ice)
+    eps_g = E_ice + d_eps
+    T_g = T_sea * ((E_ice + d_eps * (sst / T_sea) ** 4) / eps_g) ** 0.25
+    return T_g, eps_g
 
 
 # Per-cell fields of the MPAS land step tuple, after the state: T_sfc, albedo,
@@ -15039,11 +15051,6 @@ class ModelDriver:
         # Only rrtmgp / ecrad_ifs take a per-column emissivity; gray keeps
         # its scalar boundary and is not closed (vote V11b, 2-1).
         _land_rad_bc_on = _land_ml_on and _rad_scheme in ("rrtmgp", "ecrad_ifs")
-        if _E_ocean_rad is not None and not (_land_rad_bc_on and _ice_split_on):
-            raise ValueError(
-                "rrtmgp_ocean_emissivity acts through the radiating surface of "
-                "the MPAS column loop: it needs use_multilayer_land, rrtmgp "
-                "radiation and sea_ice_flux_split (the ice cover of each cell).")
         if _land_ml_on and not _land_rad_bc_on and _rad_scheme != "none":
             logger.warning(
                 "  multilayer land with radiation=%r: the radiation takes no "
@@ -15118,6 +15125,14 @@ class ModelDriver:
             raise ValueError(
                 "sea_ice_flux_split and the coupler ice/lake handback both "
                 "claim the ice tile's fluxes; select one.")
+        if _E_ocean_rad is not None and not (
+                _land_rad_bc_on and _ice_split_on and _ocean_sfc_on):
+            raise ValueError(
+                "rrtmgp_ocean_emissivity acts through the radiating surface of "
+                "the MPAS column loop: it needs use_multilayer_land, rrtmgp "
+                "radiation, sea_ice_flux_split (the ice cover and ice-sea "
+                "contrast of each cell) and ocean_flux_on_ocean_surface (the "
+                "ocean anchor).")
         # Coupler ice/lake handback (P5c K2): the atmosphere owns land and
         # open water; the bulk law covers the open-water fraction only and
         # the coupler's ice+lake fluxes, emission, albedo and emissivity fill
@@ -16934,20 +16949,31 @@ class ModelDriver:
                     # energy with.  Before the first land call (cold start): the sea anchor
                     # at E, exactly today's boundary; the keys are always
                     # present so the forcing pytree never changes structure.
-                    _E_sea = _E_sfc_rad
+                    _T_sea_rad, _E_sea = _T_sea, _E_sfc_rad
                     if _land_rad_bc_on and _E_ocean_rad is not None:
-                        _E_sea = sea_radiating_emissivity(
-                            _E_sfc_rad, _E_ocean_rad,
-                            _forcing["sea_ice_frac"].astype(_T_sea.dtype))
+                        # open water at its own emissivity and temperature
+                        # (the ocean anchor minus the ice cover's contrast)
+                        _sic_r = _forcing["sea_ice_frac"].astype(_T_sea.dtype)
+                        _T_sea_rad, _E_sea = sea_radiating_surface(
+                            _T_sea, _E_sfc_rad, _E_ocean_rad, _sic_r,
+                            _forcing["T_sfc_ocean"] - _sic_r * _forcing[
+                                "T_ice_minus_sea"].astype(_T_sea.dtype))
                     if _land_rad_bc_on and _land_Trad_cells is None:
-                        _forcing["T_sfc_rad"] = _T_sea
-                        _forcing["sfc_emissivity"] = (
-                            jnp.full_like(_T_sea, _E_sfc_rad)
-                            if _E_ocean_rad is None else _E_sea)
+                        if _E_ocean_rad is None:
+                            _forcing["T_sfc_rad"] = _T_sea
+                            _forcing["sfc_emissivity"] = jnp.full_like(
+                                _T_sea, _E_sfc_rad)
+                        else:
+                            # cold start: the land fraction keeps the seed it
+                            # has without the switch (skin T at E_sfc_rad)
+                            (_forcing["T_sfc_rad"],
+                             _forcing["sfc_emissivity"]) = land_radiating_surface(
+                                _T_sea_rad, _f_land_cells, _E_sea,
+                                _T_sea, jnp.full_like(_T_sea, _E_sfc_rad))
                     elif _land_rad_bc_on:
                         (_forcing["T_sfc_rad"],
                          _forcing["sfc_emissivity"]) = land_radiating_surface(
-                            _T_sea, _f_land_cells, _E_sea,
+                            _T_sea_rad, _f_land_cells, _E_sea,
                             _land_Trad_cells, _land_emis_cells)
                 # Interactive land ALBEDO (same one-step lag as the skin T
                 # above): the multilayer tile's end-of-step albedo already

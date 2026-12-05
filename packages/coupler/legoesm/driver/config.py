@@ -3762,6 +3762,15 @@ class ExperimentConfig(NamedTuple):
                     "rrtmgp_ocean_emissivity is read only by the rrtmg/rrtmgp "
                     f"radiation; radiation={self.radiation!r} would ignore it."
                 )
+        _mpas_only = [n for n, on in (
+            ("rrtmgp_liquid_optics", self.rrtmgp_liquid_optics != "rrtmgp"),
+            ("rrtmgp_ocean_emissivity", self.rrtmgp_ocean_emissivity is not None),
+            ("cloud_rad_incloud_cf_floor", self.cloud_rad_incloud_cf_floor is not None)) if on]
+        if _mpas_only and not (d.discretization == "mpas"
+                               and normalize_grid_type(g.grid_type) == "mpas"):
+            errors.append(
+                ", ".join(_mpas_only) + " are wired on the native MPAS column "
+                "loop only; this lane would ignore them or fail in the solver.")
         _v = self.cloud_rad_incloud_cf_floor
         if _v is not None and not 1.0e-6 <= _v <= 1.0:
             errors.append(

@@ -102,6 +102,20 @@ def test_liquid_optics_refuse_a_missing_shape(monkeypatch):
         s.solve_columns(**_column_inputs())
 
 
+def test_off_cell_with_zero_radius_has_a_finite_gradient():
+    """A clear cell handed radius 0 must not poison the radius gradient."""
+    lk = L.from_data_file(rrtmgp_mod._DEFAULT_SW_CLOUD)
+    path = jnp.array([[0.0, 0.05]])
+    z = jnp.zeros_like(path)
+
+    def f(r):
+        return cloud_optics.compute_optical_properties(
+            lk, path, z, cloud_optics.LiquidSize(r, z + 3.5), z + 30e-6, ibnd=2,
+            cam6_liquid=_LIQ)["optical_depth"].sum()
+    g = jax.grad(f)(jnp.array([[0.0, 9e-6]]))
+    assert np.isfinite(g).all() and float(g[0, 0]) == 0.0 and float(g[0, 1]) != 0.0
+
+
 def test_gradient_through_the_liquid_table_is_finite_and_nonzero():
     lk = L.from_data_file(rrtmgp_mod._DEFAULT_SW_CLOUD)
     z = jnp.zeros((1, 1))
@@ -238,7 +252,8 @@ def test_cap_gradient_at_the_default_width():
     g = jax.grad(f)(x)
     assert np.isfinite(g).all() and (np.asarray(g) > 0).all()
     check_grads(f, (x,), order=2, modes=("rev",), rtol=1e-4)
-    assert np.isfinite(float(jax.grad(f)(jnp.zeros(1))[0]))      # a clear cell: finite, no NaN
+    np.testing.assert_allclose(jax.grad(f)(jnp.zeros(1)), 1.0, rtol=1e-12)   # no kink at a clear cell
+    np.testing.assert_allclose(jax.grad(f)(jnp.asarray([1.0e-12 * cap])), 1.0, rtol=1e-9)
 
 
 def test_defaults_are_the_pre_switch_paths():
@@ -304,16 +319,32 @@ def test_backend_applies_the_configured_cap_and_floor_and_leaves_the_water(monke
 
 # ---- open-water emissivity, wiring, validation, CLI ----
 
-def test_sea_radiating_emissivity_limits_and_blend():
-    from legoesm.driver.model_driver import land_radiating_surface, sea_radiating_emissivity
-    sic = jnp.array([0.0, 0.25, 1.0])
-    e = np.asarray(sea_radiating_emissivity(0.98, 1.0, sic))
-    np.testing.assert_allclose(e, [1.0, 0.995, 0.98], rtol=1e-15)
-    # open ocean, no land: the solver boundary eps*sigma*T^4 + (1-eps)*La is sigma*T^4 at any La
-    T, eps = land_radiating_surface(jnp.array([290.0]), jnp.array([0.0]), jnp.asarray(e[:1]),
-                                    jnp.array([280.0]), jnp.array([0.95]))
-    up = float(eps[0]) * constants.sigma_sb * float(T[0]) ** 4 + (1.0 - float(eps[0])) * 350.0
-    np.testing.assert_allclose(up, constants.sigma_sb * 290.0 ** 4, rtol=1e-14)
+def test_sea_radiating_surface_adds_the_open_water_tiles_own_change():
+    """Limits, and the solver boundary eps*sigma*T^4 + (1-eps)*La moves by
+    exactly (1-sic)*(E_ocean-E_ice)*(sigma*SST^4 - La): the open water's own
+    grey-body change at ITS temperature, at any La and any ice temperature."""
+    from legoesm.driver.model_driver import land_radiating_surface, sea_radiating_surface
+    sb = constants.sigma_sb
+    sic = jnp.array([0.0, 0.25, 0.7, 1.0])
+    sst = jnp.array([290.0, 272.0, 271.5, 271.35])
+    t_ice = jnp.array([260.0, 255.0, 240.0, 235.0])
+    t_sea = sst + sic * (t_ice - sst)                      # the lane's linear blend
+    T, eps = sea_radiating_surface(t_sea, 0.98, 1.0, sic, sst)
+    np.testing.assert_allclose(eps, 0.98 + 0.02 * (1.0 - np.asarray(sic)), rtol=1e-15)
+    assert float(T[0]) == 290.0 and float(eps[0]) == 1.0          # open ocean: black at SST
+    np.testing.assert_allclose(float(T[3]), float(t_sea[3]), rtol=1e-15)   # full ice: unchanged
+    for la in (150.0, 350.0):
+        new = np.asarray(eps) * sb * np.asarray(T) ** 4 + (1.0 - np.asarray(eps)) * la
+        old = 0.98 * sb * np.asarray(t_sea) ** 4 + 0.02 * la
+        np.testing.assert_allclose(new - old, (1.0 - np.asarray(sic)) * 0.02 * (sb * np.asarray(sst) ** 4 - la),
+                                   rtol=1e-10, atol=1e-10)
+    # open ocean with no land: the boundary is sigma*SST^4 at any La (CESM)
+    Tg, eg = land_radiating_surface(T[:1], jnp.array([0.0]), eps[:1], jnp.array([280.0]), jnp.array([0.95]))
+    np.testing.assert_allclose(float(eg[0]) * sb * float(Tg[0]) ** 4 + (1.0 - float(eg[0])) * 350.0,
+                               sb * 290.0 ** 4, rtol=1e-14)
+    # a pure-land cell is untouched by the sea pair
+    Tl, el = land_radiating_surface(T[:1], jnp.array([1.0]), eps[:1], jnp.array([280.0]), jnp.array([0.95]))
+    np.testing.assert_allclose([float(Tl[0]), float(el[0])], [280.0, 0.95], rtol=1e-14)
 
 
 def test_mpas_lane_forwards_the_incloud_fields():
@@ -342,6 +373,8 @@ def test_validation_and_cli():
         (dict(rrtmgp_ocean_emissivity=1.0, radiation="gray"), "rrtmgp_ocean_emissivity"),
         (dict(cloud_rad_incloud_q_cap=-1.0), "cloud_rad_incloud_q_cap"),
         (dict(cloud_rad_incloud_cf_floor=0.0), "cloud_rad_incloud_cf_floor"),
+        (dict(cloud_rad_incloud_q_cap=5.0e-3), "native MPAS column"),      # default lane is not MPAS
+        (dict(rrtmgp_ocean_emissivity=1.0, radiation="rrtmg"), "native MPAS column"),
     ]
     for kw, msg in bad:
         with pytest.raises(ValueError, match=msg):
