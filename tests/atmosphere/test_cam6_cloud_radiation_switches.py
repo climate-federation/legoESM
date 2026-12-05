@@ -34,10 +34,11 @@ _LIQ = clo.Cam6LiquidOptics(
     g_mu=jnp.asarray(_MU), g_lambda=jnp.asarray(_LAM),
     sw_ext=jnp.asarray(20.0 * _B14 * _SHAPE), sw_ssa=jnp.asarray(0.99 - 0.004 * _B14 * _SHAPE),
     sw_asm=jnp.asarray(0.70 + 0.01 * _B14 * _SHAPE), lw_abs=jnp.asarray(8.0 * _B16 * _SHAPE))
+# numpy, as the real loader returns it (a traced band index must still work)
 _ICE = mio.MitchellIceOptics(
-    d_eff=jnp.asarray([5.0, 50.0, 500.0]),
-    sw_ext=jnp.full((14, 3), 30.0), sw_ssa=jnp.full((14, 3), 0.9),
-    sw_asm=jnp.full((14, 3), 0.8), lw_abs=jnp.full((16, 3), 20.0))
+    d_eff=np.asarray([5.0, 50.0, 500.0]),
+    sw_ext=np.full((14, 3), 30.0), sw_ssa=np.full((14, 3), 0.9),
+    sw_asm=np.full((14, 3), 0.8), lw_abs=np.full((16, 3), 20.0))
 _R = jnp.array([[6e-6, 10e-6, 14e-6], [8e-6, 12e-6, 20e-6]])
 _MUC = jnp.array([[2.0, 3.5, 7.0], [2.0, 9.0, 4.0]])
 _PATH = jnp.array([[0.0, 0.05, 0.1], [0.02, 0.0, 0.08]])     # kg/m2, two off cells
