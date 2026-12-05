@@ -251,7 +251,8 @@ def compute_optical_properties(
     dt = cloud_path_liq.dtype
     mu = jnp.where(mask_l > 0, liq_mu, t.g_mu[0]).astype(tdt)
     # Off cells read a slope of 0 (CAM's own "no cloud" value): zero optics.
-    lamc = jnp.where(mask_l > 0, (mu + 3.0) / (2.0 * radius_eff_liq.astype(tdt)), 0.0)
+    r_safe = jnp.where(mask_l > 0, radius_eff_liq, 1.0).astype(tdt)  # off cells: finite divide
+    lamc = jnp.where(mask_l > 0, (mu + 3.0) / (2.0 * r_safe), 0.0)
     path_l = (cloud_path_liq * mask_l).astype(tdt)
     if absorption_only:
       tau_l = cam6_liquid_band_optics(t, path_l, lamc, mu, ibnd, lw=True).astype(dt)

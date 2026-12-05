@@ -3626,6 +3626,12 @@ class ExperimentConfig(NamedTuple):
                     "rrtmgp_liquid_optics='cam6_gammadist' needs "
                     "rrtmgp_cam6_liquid_file"
                 )
+        if self.rrtmgp_liquid_optics != "rrtmgp" and not (
+                d.discretization == "mpas"
+                and normalize_grid_type(g.grid_type) == "mpas"):
+            errors.append(
+                "rrtmgp_liquid_optics is wired on the native MPAS column "
+                "loop only; this lane would ignore it or fail in the solver.")
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
             errors.append(
