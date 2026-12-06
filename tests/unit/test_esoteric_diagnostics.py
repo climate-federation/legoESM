@@ -6,6 +6,7 @@ package); their directory goes on sys.path so their shared helper resolves.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import pathlib
 import subprocess
@@ -180,6 +181,108 @@ def test_ocean_heat_refuses_checkpoint_of_another_day():
 
 
 # ------------------------------------------------------- snapshot_zonal_rms
+def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
+    """day_from: reference = that day's checkpoint, rate over (day - day_from).
+    day 2 = T+1 K with SSH -1 m (not the IC's 0, so h_from is pinned), day 6 = T+3 K
+    with SSH +2 m: fixed = rho*c*sum(h2*2 K)/(4 d), live = rho*c*sum(h6*T6 - h2*T2)/(4 d).
+    A wet-mask change between the two checkpoints is refused."""
+    import json
+    from legoesm import constants
+    from legoesm.forcing.analytical import qobs_sst_C
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+
+    nlev, Hmax, dt = 4, 4000.0, 225.0
+    out = tmp_path / "out"; (out / "coupled").mkdir(parents=True)
+    def manifest(ic):
+        (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+            {"config": {"precision": "fp64", "resolved_config": {"cli_args": {"dt": dt}},
+                        "coupled": {"ocean_nlev": nlev, "ocean_H_max_m": Hmax, "ocean_ic": ic}}}))
+    manifest("qobs")
+    mesh = create_voronoi_mesh(2); z = create_ocean_z_star(nlev, H_max=Hmax)
+    Ts = qobs_sst_C(np.degrees(np.asarray(mesh.latCell)))
+    s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
+                               H_max=Hmax, land_lat_threshold=90.0)
+    T0, S0, H, wet = (np.asarray(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
+    k = lambda n: f"ocean3d_.{n}.[<flat index 0>]"
+
+    def save(day, T, eta, mask, Hb=H, S=S0):
+        np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T, k("S"): S, k("eta"): eta,
+                 k("H_bathy"): Hb, k("land_mask"): mask, "_atm_step": np.array(int(day * 86400 / dt))})
+        np.savez(out / f"checkpoint_day_{day:04d}.npz", step=np.array(int(day * 86400 / dt)),
+                 day=np.array(float(day)))
+
+    eta2, eta6 = np.full(T0.shape[0], -1.0), np.full(T0.shape[0], 2.0)
+    save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, eta6, wet)
+    cmd = [sys.executable, str(_DIR / "ocean_heat.py"), str(out), "2", "6", "2"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    line = next(l for l in r.stdout.splitlines() if l.startswith("global ocean heat-storage"))
+    assert "over days 2-6" in line
+    fixed, live = (float(x.split()[0]) for x in line.split("thickness ")[1:])
+    h2 = np.asarray(compute_layer_thickness(eta2, H, z))
+    h6 = np.asarray(compute_layer_thickness(eta6, H, z))
+    area = np.asarray(mesh.areaCell) * (wet > 0.5)
+    rc = constants.rho_ocean * constants.c_sw / (4 * 86400.0)
+    want_fixed = rc * np.sum(2.0 * h2.sum(1) * area) / area.sum()
+    want_live = rc * np.sum((h6 * (T0 + 3.0) - h2 * (T0 + 1.0)).sum(1) * area) / area.sum()
+    assert abs(want_fixed) > 10.0 and abs(want_live - want_fixed) > 10.0
+    assert fixed == pytest.approx(want_fixed, rel=1e-6)
+    assert live == pytest.approx(want_live, rel=1e-6, abs=0.02)
+    mask2 = wet.copy(); mask2[0] = 1.0 - mask2[0]
+    save(2, T0 + 1.0, eta2, mask2)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "wet mask differs" in r.stderr
+    bad = T0 + 1.0; bad[np.flatnonzero(wet > 0.5)[0], 0] = np.nan
+    save(2, bad, eta2, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day2 [False, True, True]" in r.stderr
+    bad_eta = eta2.copy(); bad_eta[np.flatnonzero(wet > 0.5)[0]] = np.nan
+    save(2, T0 + 1.0, bad_eta, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day2 [True, True, False]" in r.stderr
+    save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, bad_eta + 3.0, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day6 [True, True, False]" in r.stderr
+    bad_s = S0.copy(); bad_s[np.flatnonzero(wet > 0.5)[0], 0] = np.nan
+    save(6, T0 + 3.0, eta6, wet, S=bad_s)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day6 [True, False, True]" in r.stderr
+    save(6, T0 + 3.0, eta6, wet); save(2, T0 + 1.0, eta2, wet, S=bad_s)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day2 [True, False, True]" in r.stderr
+    save(2, T0 + 1.0, eta2, wet); save(6, bad + 2.0, eta6, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day6 [False, True, True]" in r.stderr
+    lat = np.degrees(np.asarray(mesh.latCell))
+    dry = wet.copy(); dry[0] = 0.0; dry[lat >= 60.0] = 0.0   # NaN only in a dry cell; 60-90N all land
+    nan_dry = lambda a: np.where(np.arange(a.shape[0]).reshape((-1,) + (1,) * (a.ndim - 1)) == 0, np.nan, a)
+    save(2, nan_dry(T0 + 1.0), nan_dry(eta2), dry, S=nan_dry(S0))
+    save(6, nan_dry(T0 + 3.0), nan_dry(eta6), dry, S=nan_dry(S0))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "nan" not in r.stdout.lower() and "  60.. 90 | no wet cells" in r.stdout
+    save(2, T0 + 1.0, eta2, np.where(np.arange(wet.size) == 0, np.nan, wet))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "values other than 0/1" in r.stderr
+    save(2, (T0 + 1.0)[:-1], eta2, wet); save(6, (T0 + 3.0)[:-1], eta6, wet)   # both T one cell short
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "bad ocean shapes day6: {'T'" in r.stderr
+    r = subprocess.run(cmd[:-1], capture_output=True, text=True)              # rebuilt-IC path too
+    assert r.returncode != 0 and "bad ocean shapes day6: {'T'" in r.stderr
+    save(6, T0 + 3.0, eta6, wet); r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "bad ocean shapes day2: {'T'" in r.stderr
+    for d in ("6", "0"):
+        r = subprocess.run(cmd[:-1] + [d], capture_output=True, text=True)
+        assert r.returncode != 0 and "day_from" in r.stderr
+    save(2, T0 + 1.0, eta2, wet); manifest("rest")      # not Qobs: no IC rebuild needed between checkpoints
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = subprocess.run(cmd[:-1], capture_output=True, text=True)
+    assert r.returncode != 0 and "ocean_ic='qobs' only" in r.stderr
+
+
 def test_far_from_ridge_wraps_longitude():
     ev = _load("snapshot_zonal_rms")
     got = ev.far_from_ridge(np.array([0.0, 29.0, 31.0, 331.0, 329.0, 180.0]), 0.0)
@@ -275,3 +378,98 @@ def test_report_sbatch_parses_and_requires_diag_dir():
     r = subprocess.run(["bash", str(_SBATCH), "/nonexistent", "30"], capture_output=True, text=True,
                        env={"PATH": "/usr/bin:/bin"})
     assert r.returncode != 0 and "DIAG_DIR" in r.stderr
+
+
+# ---------------------------------------------------------------- polar_heat_budget
+_PLAT = np.array([-90.0, -80.0, -65.0, 0.0, 65.0, 80.0, 90.0])
+_PAREA = np.array([0.5, 1.0, 3.0, 5.0, 3.0, 1.0, 0.5])
+
+
+def test_polar_budget_recovers_imposed_nonradiative_heating():
+    """Q_rad varying by time, cell and level: residual = dT/dt - mean of the two
+    area-weighted end-point Q_rad, and |dQ| = their difference."""
+    pb = _load("polar_heat_budget")
+    days = [0, 30, 50]                                  # unequal intervals: a fixed divisor fails
+    rng = np.random.default_rng(0)
+    q_cell = rng.uniform(-3.0, 1.0, (3, 7, 5))          # K/day, per time, cell, level
+    rate = -0.5
+    stats = [pb.cap_stats(np.full((7, 5), 200.0 + rate * d), q_cell[j] / 86400.0, _PLAT, _PAREA, 160.0)
+             for j, d in enumerate(days)]
+    tm, qm = np.array([s[0] for s in stats]), np.array([s[1] for s in stats])
+    dtdt, qmid, res, dq = pb.budget(days, tm, qm)
+    m = _PLAT >= 60.0                                   # cap (60, 90) incl. the pole cell
+    qcap = np.array([(_PAREA[m] @ q_cell[j][m]) / _PAREA[m].sum() for j in range(3)])
+    np.testing.assert_allclose(dtdt[:, 2], rate, rtol=1e-12)
+    np.testing.assert_allclose(qmid[:, 2], 0.5 * (qcap[1:] + qcap[:-1]), rtol=1e-12)
+    np.testing.assert_allclose(res[:, 2], rate - 0.5 * (qcap[1:] + qcap[:-1]), rtol=1e-12)
+    np.testing.assert_allclose(dq[:, 2], np.abs(np.diff(qcap, axis=0)), rtol=1e-12)
+    with pytest.raises(ValueError, match="must increase"):
+        pb.budget([0, 0], tm[:2], qm[:2])
+
+
+def test_polar_cap_stats_min_floor_share_and_both_poles():
+    pb = _load("polar_heat_budget")
+    T = np.full((7, 5), 200.0); T[1, 0] = 155.0; T[6, 1] = 150.0   # 80S top; north-pole cell k=1
+    tm, _, tmin, cold = pb.cap_stats(T, np.zeros((7, 5)), _PLAT, _PAREA, 160.0)
+    # caps: (-90,-70), (-90,-60), (60,90), (70,90)
+    assert tmin[0, 0] == 155.0 and tmin[2, 0] == 200.0
+    assert tmin[3, 1] == 150.0 and tmin[2, 1] == 150.0           # +90 cell is inside the northern caps
+    np.testing.assert_allclose(cold[:, 0], [1.0 / 1.5, 1.0 / 4.5, 0.0, 0.0])
+    np.testing.assert_allclose(cold[:, 1], [0.0, 0.0, 0.5 / 4.5, 0.5 / 1.5])
+    np.testing.assert_allclose(tm[1, 0], (0.5 * 200.0 + 155.0 + 3 * 200.0) / 4.5)
+
+
+@contextlib.contextmanager
+def _precision_restored():
+    """Put back the process-wide precision policy, module overrides and x64 flag."""
+    import jax
+    from legoesm.core.precision import (clear_module_overrides, get_module_overrides, get_policy,
+                                        set_module_override, set_policy)
+    policy, overrides, x64 = get_policy(), get_module_overrides(), jax.config.jax_enable_x64
+    try:
+        yield
+    finally:
+        set_policy(policy)
+        clear_module_overrides()
+        for module, roles in overrides.items():
+            set_module_override(module, **roles)
+        jax.config.update("jax_enable_x64", x64)
+
+
+def test_polar_cli_refuses_mixed_vertical_grids(tmp_path, mesh):
+    import json
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    pb = _load("polar_heat_budget")
+    n = np.asarray(mesh.latCell).size
+    (tmp_path / "coupled").mkdir()
+    (tmp_path / "coupled" / "run_manifest.json").write_text(json.dumps({"precision": "fp64"}))
+    (tmp_path / "experiment_config.json").write_text(json.dumps({"rrtmgp_gas_tables": "full"}))
+    for d, a_top in ((30, 0.002), (60, 0.003)):
+        np.savez(tmp_path / f"checkpoint_day_{d:04d}.npz", T=np.full((n, 5), 200.0),
+                 physstate_rad_heating=np.zeros((n, 5)), p_s=np.full(n, 1.0e5), day=np.array(float(d)),
+                 meta_vgrid=np.array([[a_top, 0.01, 0.02, 0.03, 0.04, 0.0], [0, 0, 0, 0, 0.5, 1.0]]))
+    with _precision_restored():
+        set_policy(PrecisionPolicy.fp32())              # known start, so the restore is checkable
+        with _precision_restored():
+            with pytest.raises(ValueError, match="different vertical grid"):
+                pb.main([str(tmp_path), "3", "30", "60"])   # applies the run's fp64 policy
+        assert get_policy() == PrecisionPolicy.fp32()
+
+
+def test_polar_level_pressure_from_hybrid_pair():
+    pb = _load("polar_heat_budget")
+    vg = np.array([[0.002, 0.01, 0.0], [0.0, 0.0, 1.0]])   # A_half, B_half
+    np.testing.assert_allclose(pb.level_pressure_hpa(vg, 1.0e5, 9.0e4), [6.0, 455.0])
+
+
+def test_polar_table_floor_read_from_active_lookup(tmp_path, monkeypatch):
+    import xarray as xr
+    from legoesm.atmosphere.physics.radiation.rrtmgp import rrtmgp
+    pb = _load("polar_heat_budget")
+    assert pb.table_floor_k("full") == 160.0
+    with pytest.raises(ValueError, match="names no file"):
+        pb.table_floor_k("reduced")
+    f = tmp_path / "lw.nc"
+    xr.Dataset({"temp_ref": ("temperature", np.array([170.0, 150.0, 300.0]))}).to_netcdf(f)
+    monkeypatch.setattr(rrtmgp, "gas_table_files", lambda tables: (str(f), ""))
+    assert pb.table_floor_k("any") == 150.0
