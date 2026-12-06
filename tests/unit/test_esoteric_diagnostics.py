@@ -153,14 +153,13 @@ def test_ocean_heat_cli_counts_ssh(tmp_path):
     assert rl - rf == pytest.approx(rc * np.sum((T1[m] * dh[m]).sum(1) * am) / am.sum(), rel=2e-6, abs=0.11)
 
 
-def test_ocean_heat_band_rows_keep_the_pole_cells(tmp_path, monkeypatch, capsys):
+def test_ocean_heat_band_rows_keep_the_pole_cells(tmp_path):
     """Level-2 mesh with its two most poleward cells moved ONTO the poles; only
     those cells warm (10 K). The 60..90 and -90..-60 rows must report them (a
-    half-open lat < 90 row dropped a cell centred on +90). In-process so the
-    mesh can be patched; the run precision policy is restored afterwards."""
+    half-open lat < 90 row dropped a cell centred on +90). The script runs in a
+    subprocess with the same patched mesh, so its precision policy cannot leak."""
     import json
     import legoesm.grids.voronoi as vor
-    from legoesm.core import precision
     from legoesm.forcing.analytical import qobs_sst_C
     from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
     from legoesm.ocean.vertical import create_ocean_z_star
@@ -171,7 +170,6 @@ def test_ocean_heat_band_rows_keep_the_pole_cells(tmp_path, monkeypatch, capsys)
     poles = [int(np.argmax(latc)), int(np.argmin(latc))]
     latc[poles] = [np.pi / 2, -np.pi / 2]
     mesh = base._replace(latCell=latc)
-    monkeypatch.setattr(vor, "create_voronoi_mesh", lambda lev: mesh)
     out = tmp_path / "out"; (out / "coupled").mkdir(parents=True)
     (out / "coupled" / "run_manifest.json").write_text(json.dumps(
         {"config": {"precision": "fp64", "resolved_config": {"cli_args": {"dt": 225.0}},
@@ -183,17 +181,20 @@ def test_ocean_heat_band_rows_keep_the_pole_cells(tmp_path, monkeypatch, capsys)
     s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
                                H_max=Hmax, land_lat_threshold=90.0)
     T0, S0, H, wet = (np.asarray(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
+    wet[poles] = 1.0   # the rest-state IC marks |lat| >= threshold (90) as land
     T1 = T0.copy(); T1[poles, 0] += 10.0
     k = lambda n: f"ocean3d_.{n}.[<flat index 0>]"
     np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T1, k("S"): S0, k("eta"): 0 * T0[:, 0],
              k("H_bathy"): H, k("land_mask"): wet, "_atm_step": np.array(step)})
     np.savez(out / f"checkpoint_day_{day:04d}.npz", step=np.array(step), day=np.array(float(day)))
-    saved = precision.get_policy()
-    try:
-        _load("ocean_heat").main([str(out), "2", str(day)])
-    finally:
-        precision.set_policy(saved)
-    rows = {l.split("|")[0].strip(): float(l.split("|")[1]) for l in capsys.readouterr().out.splitlines()
+    code = ("import sys, runpy, numpy as np; import legoesm.grids.voronoi as v; m = v.create_voronoi_mesh(2); "
+            "l = np.asarray(m.latCell).copy(); l[np.argmax(l)] = np.pi / 2; l[np.argmin(l)] = -np.pi / 2; "
+            "v.create_voronoi_mesh = lambda lev: m._replace(latCell=l); sys.argv = sys.argv[1:]; "
+            "sys.path.insert(0, sys.argv[0].rsplit('/', 1)[0]); runpy.run_path(sys.argv[0], run_name='__main__')")
+    r = subprocess.run([sys.executable, "-c", code, str(_DIR / "ocean_heat.py"), str(out), "2", str(day)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    rows = {l.split("|")[0].strip(): float(l.split("|")[1]) for l in r.stdout.splitlines()
             if l.strip().startswith(("60..", "-90.."))}
     for key, i, band in (("60.. 90", poles[0], lat >= 60), ("-90..-60", poles[1], lat < -60)):
         want = 10.0 * area[i] / area[band & (wet > 0.5)].sum()
