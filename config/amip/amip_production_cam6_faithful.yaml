@@ -71,12 +71,16 @@ cam6_radiation_aerosol_physprops_dir: /work/bb1596/b309178/diffESM/legoesm_ap/da
 cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
 cam6_radiation_aerosol_rh_cap_width: 0.01        # RULE 5 width (0 = CAM's min(rh, 1))
 
-# ---- droplet number: CAM6 prognostic number, modal activation + mixing ------
-# on the prescribed MAM4 climatology (cam6_aerosol_dir, inherited); votes
-# author bulk / GLM modal / codex modal.  Replaces the specified-number
-# droplet sedimentation switch of the microphysics block (MG2 nccons).
+# ---- droplet number: CAM6 prognostic number, BULK activation (ndrop_bam) ----
+# on the CAM prescribed aerosol radiation reads (bulk file + the three
+# stratospheric volcanic modes), as CAM6's bulk-aerosol configuration does
+# (microp_aero_run, clim_modal_aero false).  User ruling 2026-12-05: bulk.
+# Replaces the specified-number droplet sedimentation switch of the
+# microphysics block (MG2 nccons).
 aerosol_ccn: false
 morrison_prognostic_droplet_number: true
+morrison_droplet_activation: cam6_bulk
+morrison_bulk_activation_log_width: 0.01       # NAMED, code default (RULE 5; 0 = CAM)
 morrison_mg2_drop_readjust_log_width: 0.01     # NAMED, code default (RULE 5)
 morrison_mg2_drop_early_reset_log_width: 0.01  # NAMED, code default (RULE 5)
 morrison_mg2_drop_sed_reset_log_width: 0.01    # NAMED, code default (RULE 5)

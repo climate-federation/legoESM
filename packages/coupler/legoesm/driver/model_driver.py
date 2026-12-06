@@ -14308,7 +14308,7 @@ class ModelDriver:
                 f"{DT_PHYS / cfg.cld_macmic_num_steps:.1f} s inside each "
                 "physics step, after the convective increment")
         _cam6_act, _cam6_hw = None, None
-        if cfg.morrison_prognostic_droplet_number:
+        if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_modal":
             _cam6_act, _cam6_hw = self._cam6_activation_setup(
                 phys_cfg, DT_PHYS / cfg.cld_macmic_num_steps)
             logger.info(
@@ -14368,6 +14368,30 @@ class ModelDriver:
                 f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
                 f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
                 f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_bulk":
+            from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+                trop_cloud_top_lev)
+            from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
+                Cam6BulkActivation, load_bulk_aerosol_props)
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                BULK_PROPERTY_FILES, STRAT_PROPERTY_FILES)
+            from legoesm.atmosphere.physics.turbulence.integration import resolved_clubb_config
+            from pathlib import Path
+            # same species, same order as the radiation setup (rad_constituents)
+            _bulk_pp = (([f for _, f in BULK_PROPERTY_FILES] if _cam6_rad_aer.bulk_file is not None else [])
+                        + ([f for _, _, f in STRAT_PROPERTY_FILES]
+                           if _cam6_rad_aer.strat_file is not None else []))
+            _pref_mid = np.asarray(self.sigma.pressure_at_full(jnp.asarray(constants.p_ref)))
+            _cam6_act = Cam6BulkActivation(
+                _cam6_rad_aer, load_bulk_aerosol_props(
+                    [Path(cfg.cam6_radiation_aerosol_physprops_dir) / f for f in _bulk_pp]),
+                trop_cloud_top_lev(_pref_mid,
+                                   resolved_clubb_config(phys_cfg.turbulence).trop_cloud_top_press),
+                float(cfg.morrison_bulk_activation_log_width))
+            logger.info(
+                f"  CAM6 droplet activation: BULK (ndrop_bam) on the CAM radiation aerosol, "
+                f"{len(_bulk_pp)} species, top_lev={_cam6_act.top_lev}, log width "
+                f"{_cam6_act.log_width}")
         _cam6_rad_held = [None, None]
 
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
@@ -16883,7 +16907,7 @@ class ModelDriver:
                         day_to_date(self._insolation_day(0.0),
                                     ref_year=int(cfg.start_year))[2],
                         dtype=jnp.int32)
-                if _cam6_act is not None:
+                if _cam6_hw is not None:
                     # CAM prescribed_aero_adv: the two monthly records held on
                     # device, reloaded when the bracket moves, linearly
                     # interpolated to this step's start time (noleap days since

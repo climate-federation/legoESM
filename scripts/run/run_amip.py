@@ -2858,6 +2858,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 prognostic droplet number with CAM6 "
                              "prescribed-aerosol activation (MPAS lane). "
                              "Needs --cam6-aerosol-dir.")
+    parser.add_argument("--morrison-droplet-activation", choices=["cam6_modal", "cam6_bulk"],
+                        default=ExperimentConfig._field_defaults["morrison_droplet_activation"],
+                        dest="morrison_droplet_activation",
+                        help="Droplet activation of --morrison-prognostic-droplet-number: "
+                             "'cam6_modal' (dropmixnuc on --cam6-aerosol-dir) or 'cam6_bulk' "
+                             "(ndrop_bam on the CAM radiation bulk aerosol file).")
+    parser.add_argument("--morrison-bulk-activation-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_log_width"],
+                        dest="morrison_bulk_activation_log_width",
+                        help="Log width of the bulk activation's cloud-water gate and "
+                             "cloud-fraction floor; 0 = CAM's hard switches.")
     parser.add_argument("--morrison-mg2-snow-accretes-ice",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3886,6 +3898,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_do_graupel=args.morrison_do_graupel,
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,
         morrison_prognostic_droplet_number=args.morrison_prognostic_droplet_number,
+        morrison_droplet_activation=args.morrison_droplet_activation,
+        morrison_bulk_activation_log_width=args.morrison_bulk_activation_log_width,
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,

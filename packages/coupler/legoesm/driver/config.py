@@ -2476,6 +2476,13 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.prognostic_droplet_number: CAM6 MG2 prognostic droplet
     # number with prescribed-aerosol activation (microp_aero_run); MPAS lane.
     morrison_prognostic_droplet_number: bool = False
+    # Droplet activation feeding that number (modal: dropmixnuc on
+    # cam6_aerosol_dir; bulk: ndrop_bam on the CAM radiation aerosol of
+    # cam6_radiation_aerosol_bulk_file / _strat_file).
+    morrison_droplet_activation: str = "cam6_modal"  # cam6_modal | cam6_bulk
+    # RULE 5 log width of the bulk activation's q_c >= qsmall gate and
+    # max(ast, mincld) floor; 0 = CAM's hard switches.  Read only under cam6_bulk.
+    morrison_bulk_activation_log_width: float = 0.01
     # MorrisonConfig.specified_nc_droplet_sedimentation: CAM6 MG2 cloud-droplet
     # sedimentation with the specified droplet number (MG2 nccons=.true.).
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
@@ -5705,11 +5712,29 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_rn}={_rw} is read only with {_where} "
                     "(it would be silently inert)")
-        if self.morrison_prognostic_droplet_number is True and not self.cam6_aerosol_dir:
+        _act = self.morrison_droplet_activation
+        if self.morrison_droplet_activation not in ("cam6_modal", "cam6_bulk"):
+            errors.append(f"morrison_droplet_activation={_act!r}; choose 'cam6_modal' or 'cam6_bulk'")
+        elif _act == "cam6_bulk" and not (self.morrison_prognostic_droplet_number is True
+                                          and self.cam6_radiation_aerosol_bulk_file):
+            errors.append("morrison_droplet_activation='cam6_bulk' needs "
+                          "morrison_prognostic_droplet_number=True and "
+                          "cam6_radiation_aerosol_bulk_file (its aerosol)")
+        if (self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"
+                and not self.cam6_aerosol_dir):
             # user decision 2026-10-24, 3
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        _bw = self.morrison_bulk_activation_log_width
+        if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
+                or not math.isfinite(_bw) or not 0.0 <= _bw <= 2.0 * math.log(2.0)):
+            errors.append("morrison_bulk_activation_log_width must be a finite float in "
+                          f"[0, 2 ln 2] (0 = CAM's hard switches), got {_bw!r}")
+        elif (_bw != ExperimentConfig._field_defaults["morrison_bulk_activation_log_width"]
+              and _act != "cam6_bulk"):
+            errors.append("morrison_bulk_activation_log_width is read only with "
+                          "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
         if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none"):
             errors.append("morrison_cirrus_mixed_phase_standin="
                           f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper' or 'none'")
