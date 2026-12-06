@@ -3,3 +3,8 @@
 include: em2009_base.yaml
 geography: /burg/glab/users/pg2328/esoteric_logs/geography/ridge.nc
 zm_land_fraction: required             # ZM refuses 'required' on an all-ocean mask and 'none' with land
+# Deep-ocean tracer acceleration for spin-up (user 2026-12-05; MITgcm
+# dTtracerLev): tracer dt = ocean_dt x ratio per level.  Upper 8 levels
+# (centres <= 792 m) unaccelerated, then 20**((k-7)/12), k = 8..19, to 20x at
+# the bottom (VOTED a/a/a).  Spin-up only: not conservative across the ramp.
+ocean_tracer_dt_level_ratio: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.2836, 1.6475, 2.1147, 2.7144, 3.4841, 4.4721, 5.7403, 7.3681, 9.4574, 12.1392, 15.5816, 20.0]

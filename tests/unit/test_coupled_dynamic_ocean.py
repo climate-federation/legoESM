@@ -112,6 +112,29 @@ def test_init_ocean_rejects_unknown_mode():
         drv._init_ocean()
 
 
+@pytest.mark.parametrize("mode", ["dynamic", "slab"])
+def test_non_mpas_ocean_refuses_tracer_dt_level_ratio(mode):
+    """The depth-dependent tracer step is wired for the MPAS ocean only; the
+    lat-lon dynamic ocean and the slab would ignore it, so they refuse."""
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
+    atm = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=8, nlev=4),
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic",
+                            discretization="latlon_cgrid"),
+        radiation="gray", convection="none", days=1,
+    )
+    kw = (dict(ocean_config=LatLonCGridOceanConfig.from_flat(), ocean_nlev=4)
+          if mode == "dynamic" else {})
+    drv = CoupledESMDriver(
+        atm, CoupledConfig(ocean_mode=mode, ocean_tracer_dt_level_ratio=(1.0, 1.0, 2.0, 4.0),
+                           **kw),
+    )
+    drv._atm.setup()
+    with pytest.raises(ValueError, match="co-located MPAS dynamic ocean only"):
+        drv._init_ocean()
+
+
 def test_dynamic_ocean_requires_latlon_grid():
     """ocean_mode='dynamic' on a non-lat-lon ocean grid raises (same-grid Phase
     1 only; cube-atm + tripole-ocean needs the deferred cross-grid remap)."""

@@ -446,6 +446,14 @@ class CoupledESMDriver:
                 "for the co-located MPAS dynamic ocean only; got ocean_mode="
                 f"{cfg.ocean_mode!r} on a {type(self._ocean_grid).__name__} "
                 "ocean grid.  Leave it unset (None) for the lane's own closure.")
+        if cfg.ocean_tracer_dt_level_ratio is not None and not (
+                cfg.ocean_mode == "dynamic"
+                and isinstance(self._ocean_grid, VoronoiMesh)):
+            raise ValueError(
+                "ocean_tracer_dt_level_ratio is wired for the co-located MPAS "
+                f"dynamic ocean only; got ocean_mode={cfg.ocean_mode!r} on a "
+                f"{type(self._ocean_grid).__name__} ocean grid, which would "
+                "ignore it.")
 
         # Dispatch on ocean_mode (explicit; ValueError on unknown — no silent
         # else->slab, per the CLAUDE.md dispatch-hardening rule).
@@ -998,6 +1006,9 @@ class CoupledESMDriver:
             raise ValueError(
                 f"unknown ocean_vertical_mixing scheme {vmix!r}; must be one of "
                 "None, 'kpp', 'tke'.")
+        if cfg.ocean_tracer_dt_level_ratio is not None:
+            config = config._replace(tracer_dt_level_ratio=tuple(
+                float(r) for r in cfg.ocean_tracer_dt_level_ratio))
         self._ocean_model = MPASOceanModel(mesh, z_coord, config)
         # Stratified rest cold start (zero velocity/SSH, exponential T, uniform
         # S).  land_lat_threshold=90 => all-ocean, matching a co-located
