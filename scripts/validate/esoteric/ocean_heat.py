@@ -7,7 +7,8 @@ changes the number depends on the 0 degC reference). FIXED day-0 thickness
 (sum h0*dT) is the temperature change alone and omits heat moved with volume.
 MEASURED on the day-30 ridge TKE run: atmosphere net surface flux 30.4 W/m2
 (global, 1 % land), live 31.0, fixed 25.6. A band's rate is STORAGE change: it
-includes lateral ocean transport, not only the surface flux. Usage: ocean_heat.py run_out_dir mesh_level day
+includes lateral ocean transport, not only the surface flux. Usage: ocean_heat.py run_out_dir mesh_level day [day_from]
+With day_from the reference is that day's checkpoint instead of the rebuilt IC.
 """
 import sys
 
@@ -54,6 +55,9 @@ def main(argv):
     from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
 
     out, lev, day = argv[0], int(argv[1]), int(argv[2])
+    day_from = int(argv[3]) if len(argv) > 3 else 0
+    if not 0 <= day_from < day:
+        raise ValueError(f"day_from {day_from} must lie in [0, {day})")
     man = load_manifest(out)
     prec = apply_run_precision(man)
     nlev, Hmax = int(find_key(man, "ocean_nlev")), float(find_key(man, "ocean_H_max_m"))
@@ -69,6 +73,13 @@ def main(argv):
     wet, H = _ckpt_field(ck, "land_mask") > 0.5, _ckpt_field(ck, "H_bathy")
     check_supported(find_key(man, "ocean_ic"), H[wet], Hmax)
     T0, S0, eta0 = (np.asarray(f.data) for f in (s0.T, s0.S, s0.eta))
+    if day_from:
+        ck0 = np.load(f"{out}/coupled_day_{day_from:04d}.npz", allow_pickle=True)
+        check_ocean_day(ck0, day_from, man["config"]["resolved_config"]["cli_args"]["dt"])
+        if not (np.array_equal(_ckpt_field(ck0, "H_bathy"), H)
+                and np.array_equal(_ckpt_field(ck0, "land_mask") > 0.5, wet)):
+            raise ValueError(f"bathymetry or wet mask differs between day {day_from} and day {day}")
+        T0, S0, eta0 = (_ckpt_field(ck0, n) for n in ("T", "S", "eta"))
     if T0.shape != T1.shape or not np.all(np.isfinite(T1[wet])):
         raise ValueError(f"bad ocean T: day0 {T0.shape}, day{day} {T1.shape}")
     h0 = np.asarray(compute_layer_thickness(eta0, H, z))
@@ -76,20 +87,21 @@ def main(argv):
     aw = area * wet
     levels = [k for k in LEVELS_SHOWN if k < nlev]
     print(f"precision {prec}; nlev {nlev} H_max {Hmax}; wet cells {wet.sum()} of {wet.size}")
-    print(f"eta day0 mean {np.sum(eta0 * aw) / aw.sum():+.3f} m, day{day} mean {np.sum(eta1 * aw) / aw.sum():+.3f} m")
-    print(f"SST area mean day0 {np.sum(T0[:, 0] * aw) / aw.sum():.3f} C, day{day} {np.sum(T1[:, 0] * aw) / aw.sum():.3f} C")
+    print(f"eta day{day_from} mean {np.sum(eta0 * aw) / aw.sum():+.3f} m, day{day} mean {np.sum(eta1 * aw) / aw.sum():+.3f} m")
+    print(f"SST area mean day{day_from} {np.sum(T0[:, 0] * aw) / aw.sum():.3f} C, day{day} {np.sum(T1[:, 0] * aw) / aw.sum():.3f} C")
     g = (T0[wet], h0[wet], T1[wet]); w = area[wet]
-    print(f"global ocean heat-storage rate W/m2: fixed thickness {storage_rate(*g, h0[wet], w, day):+.2f} (temperature change only), "
-          f"live thickness {storage_rate(*g, h1[wet], w, day):+.2f} (model-conserved h*T: compare with net surface heat flux)")
+    span = day - day_from
+    print(f"global ocean heat-storage rate W/m2 over days {day_from}-{day}: fixed thickness {storage_rate(*g, h0[wet], w, span):+.2f} (temperature change only), "
+          f"live thickness {storage_rate(*g, h1[wet], w, span):+.2f} (model-conserved h*T: compare with net surface heat flux)")
     print("band | dSST K | storage rate W/m2 fixed / live (incl. lateral transport) | dT by level k="
           + ",".join(map(str, levels)))
     for a, b in BANDS:
         m = wet & (lat >= a) & (lat < b); w = area[m]
         lv = [np.sum((T1[m, k] - T0[m, k]) * w) / w.sum() for k in levels]
-        rf, rl = (storage_rate(T0[m], h0[m], T1[m], hh[m], w, day) for hh in (h0, h1))
+        rf, rl = (storage_rate(T0[m], h0[m], T1[m], hh[m], w, span) for hh in (h0, h1))
         print(f"{a:4d}..{b:3d} | {lv[0]:+6.2f} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(f"{v:+6.2f}" for v in lv))
     vol0, vol1 = np.sum(h0 * aw[:, None]), np.sum(h1 * aw[:, None])
-    print(f"SSS area mean day{day} {np.sum(S1[:, 0] * aw) / aw.sum():.4f}; volume-mean S day0 "
+    print(f"SSS area mean day{day} {np.sum(S1[:, 0] * aw) / aw.sum():.4f}; volume-mean S day{day_from} "
           f"{np.sum(S0 * h0 * aw[:, None]) / vol0:.5f} day{day} {np.sum(S1 * h1 * aw[:, None]) / vol1:.5f}")
 
 

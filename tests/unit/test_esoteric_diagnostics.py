@@ -176,6 +176,59 @@ def test_ocean_heat_refuses_checkpoint_of_another_day():
 
 
 # ------------------------------------------------------- snapshot_zonal_rms
+def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
+    """day_from: reference = that day's checkpoint, rate over (day - day_from).
+    day 2 = T+1 K at rest SSH, day 6 = T+3 K with SSH +2 m: fixed rate =
+    rho*c*sum(h_from)*2 K/(4 d); live - fixed = rho*c*sum(T6*dh)/(4 d). A wet-mask
+    change between the two checkpoints is refused."""
+    import json
+    from legoesm import constants
+    from legoesm.forcing.analytical import qobs_sst_C
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+
+    nlev, Hmax, dt = 4, 4000.0, 225.0
+    out = tmp_path / "out"; (out / "coupled").mkdir(parents=True)
+    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+        {"config": {"precision": "fp64", "resolved_config": {"cli_args": {"dt": dt}},
+                    "coupled": {"ocean_nlev": nlev, "ocean_H_max_m": Hmax, "ocean_ic": "qobs"}}}))
+    mesh = create_voronoi_mesh(2); z = create_ocean_z_star(nlev, H_max=Hmax)
+    Ts = qobs_sst_C(np.degrees(np.asarray(mesh.latCell)))
+    s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
+                               H_max=Hmax, land_lat_threshold=90.0)
+    T0, S0, H, wet = (np.asarray(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
+    k = lambda n: f"ocean3d_.{n}.[<flat index 0>]"
+
+    def save(day, T, eta, mask):
+        np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T, k("S"): S0, k("eta"): eta,
+                 k("H_bathy"): H, k("land_mask"): mask, "_atm_step": np.array(int(day * 86400 / dt))})
+
+    eta2, eta6 = np.zeros(T0.shape[0]), np.full(T0.shape[0], 2.0)
+    save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, eta6, wet)
+    cmd = [sys.executable, str(_DIR / "ocean_heat.py"), str(out), "2", "6", "2"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    line = next(l for l in r.stdout.splitlines() if l.startswith("global ocean heat-storage"))
+    assert "over days 2-6" in line
+    fixed, live = (float(x.split()[0]) for x in line.split("thickness ")[1:])
+    h2 = np.asarray(compute_layer_thickness(eta2, H, z))
+    dh = np.asarray(compute_layer_thickness(eta6, H, z)) - h2
+    area = np.asarray(mesh.areaCell) * (wet > 0.5)
+    rc = constants.rho_ocean * constants.c_sw / (4 * 86400.0)
+    want_fixed = rc * np.sum(2.0 * h2.sum(1) * area) / area.sum()
+    want_vol = rc * np.sum(((T0 + 3.0) * dh).sum(1) * area) / area.sum()
+    assert abs(want_fixed) > 10.0 and abs(want_vol) > 10.0
+    assert fixed == pytest.approx(want_fixed, rel=1e-6)
+    assert live - fixed == pytest.approx(want_vol, rel=1e-6, abs=0.02)
+    mask2 = wet.copy(); mask2[0] = 1.0 - mask2[0]
+    save(2, T0 + 1.0, eta2, mask2)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "wet mask differs" in r.stderr
+    r = subprocess.run(cmd[:-1] + ["6"], capture_output=True, text=True)
+    assert r.returncode != 0 and "day_from" in r.stderr
+
+
 def test_far_from_ridge_wraps_longitude():
     ev = _load("snapshot_zonal_rms")
     got = ev.far_from_ridge(np.array([0.0, 29.0, 31.0, 331.0, 329.0, 180.0]), 0.0)
