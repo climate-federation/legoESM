@@ -148,6 +148,9 @@ def main(argv=None):
             raise SystemExit(f"the two arms do not start from the same {f}")
 
     s0 = _load(Path(a.off) / f0)
+    for k in ("H_bathy", "land_mask"):      # the probe's geometry is the arms'
+        if not np.array_equal(np.asarray(getattr(d._ocean_state, k).data), s0[k]):
+            raise SystemExit(f"probe build {k} differs from the arms' checkpoint")
     off = _load(Path(a.off) / f"coupled_day_{a.day1:04d}.npz")
     on = _load(Path(a.on) / f"coupled_day_{a.day1:04d}.npz")
     def thick(s):
