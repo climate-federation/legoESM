@@ -8,7 +8,7 @@ changes the number depends on the 0 degC reference). FIXED day-0 thickness
 MEASURED on the day-30 ridge TKE run: atmosphere net surface flux 30.4 W/m2
 (global, 1 % land), live 31.0, fixed 25.6. A band's rate is STORAGE change: it
 includes lateral ocean transport, not only the surface flux. Usage: ocean_heat.py run_out_dir mesh_level day [day_from]
-With day_from the reference is that day's checkpoint instead of the rebuilt IC.
+With day_from > 0 the reference is that day's checkpoint; 0 (default) = the rebuilt IC.
 """
 import sys
 
@@ -80,7 +80,7 @@ def main(argv):
                 and np.array_equal(_ckpt_field(ck0, "land_mask") > 0.5, wet)):
             raise ValueError(f"bathymetry or wet mask differs between day {day_from} and day {day}")
         T0, S0, eta0 = (_ckpt_field(ck0, n) for n in ("T", "S", "eta"))
-    if T0.shape != T1.shape or not np.all(np.isfinite(T1[wet])):
+    if T0.shape != T1.shape or not (np.all(np.isfinite(T1[wet])) and np.all(np.isfinite(T0[wet]))):
         raise ValueError(f"bad ocean T: day0 {T0.shape}, day{day} {T1.shape}")
     h0 = np.asarray(compute_layer_thickness(eta0, H, z))
     h1 = np.asarray(compute_layer_thickness(eta1, H, z))
