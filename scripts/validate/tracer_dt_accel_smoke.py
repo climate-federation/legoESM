@@ -172,10 +172,19 @@ def main(argv=None):
     slope, dH_off, dH_on, tot_off, tot_on = level_stats(
         s0["T"], off["T"], on["T"], h0, thick(off), thick(on), area, wet,
         constants.rho_ocean * constants.c_sw)
-    # elapsed time from the saved atmosphere step counts, not the file names
-    if off["atm_step"] != on["atm_step"]:
-        raise SystemExit("the arms' end states are at different steps")
-    elapsed_s = (on["atm_step"] - s0["atm_step"]) * d._atm.config.dycore.dt
+    # elapsed time from the arms' own atmosphere checkpoints (saved day), each
+    # bound to its coupled snapshot by the saved step
+    days = {}
+    for arm, snap in ((a.off, off), (a.on, on)):
+        for day, st in ((a.day0, s0), (a.day1, snap)):
+            z = np.load(Path(arm) / f"checkpoint_day_{day:04d}.npz")
+            if int(z["step"]) != st["atm_step"]:
+                raise SystemExit(f"{arm} day {day}: checkpoint step {int(z['step'])} "
+                                 f"!= coupled snapshot step {st['atm_step']}")
+            days[arm, day] = float(z["day"])
+    if days[a.off, a.day1] != days[a.on, a.day1]:
+        raise SystemExit("the arms' end states are at different times")
+    elapsed_s = (days[a.on, a.day1] - days[a.on, a.day0]) * 86400.0
     to_wm2 = 1.0 / (float(np.sum(area * wet)) * elapsed_s)
     dt_level = d.coupled_cfg.ocean_dt_s * np.asarray(ratio)
     vcfl = np.maximum(max_vertical_courant(s0["w"], h0, wet, dt_level),
