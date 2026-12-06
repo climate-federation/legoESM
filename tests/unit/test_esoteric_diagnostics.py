@@ -319,3 +319,76 @@ def test_report_sbatch_parses_and_requires_diag_dir():
     r = subprocess.run(["bash", str(_SBATCH), "/nonexistent", "30"], capture_output=True, text=True,
                        env={"PATH": "/usr/bin:/bin"})
     assert r.returncode != 0 and "DIAG_DIR" in r.stderr
+
+
+# ---------------------------------------------------------------- polar_heat_budget
+_PLAT = np.array([-90.0, -80.0, -65.0, 0.0, 65.0, 80.0, 90.0])
+_PAREA = np.array([0.5, 1.0, 3.0, 5.0, 3.0, 1.0, 0.5])
+
+
+def test_polar_budget_recovers_imposed_nonradiative_heating():
+    """Q_rad varying by time, cell and level: residual = dT/dt - mean of the two
+    area-weighted end-point Q_rad, and |dQ| = their difference."""
+    pb = _load("polar_heat_budget")
+    days = [0, 30, 60]
+    rng = np.random.default_rng(0)
+    q_cell = rng.uniform(-3.0, 1.0, (3, 7, 5))          # K/day, per time, cell, level
+    rate = -0.5
+    stats = [pb.cap_stats(np.full((7, 5), 200.0 + rate * d), q_cell[j] / 86400.0, _PLAT, _PAREA, 160.0)
+             for j, d in enumerate(days)]
+    tm, qm = np.array([s[0] for s in stats]), np.array([s[1] for s in stats])
+    dtdt, qmid, res, dq = pb.budget(days, tm, qm)
+    m = _PLAT >= 60.0                                   # cap (60, 90) incl. the pole cell
+    qcap = np.array([(_PAREA[m] @ q_cell[j][m]) / _PAREA[m].sum() for j in range(3)])
+    np.testing.assert_allclose(dtdt[:, 2], rate, rtol=1e-12)
+    np.testing.assert_allclose(qmid[:, 2], 0.5 * (qcap[1:] + qcap[:-1]), rtol=1e-12)
+    np.testing.assert_allclose(res[:, 2], rate - 0.5 * (qcap[1:] + qcap[:-1]), rtol=1e-12)
+    np.testing.assert_allclose(dq[:, 2], np.abs(np.diff(qcap, axis=0)), rtol=1e-12)
+    with pytest.raises(ValueError, match="must increase"):
+        pb.budget([0, 0], tm[:2], qm[:2])
+
+
+def test_polar_cap_stats_min_floor_share_and_both_poles():
+    pb = _load("polar_heat_budget")
+    T = np.full((7, 5), 200.0); T[1, 0] = 155.0; T[6, 1] = 150.0   # 80S top; north-pole cell k=1
+    tm, _, tmin, cold = pb.cap_stats(T, np.zeros((7, 5)), _PLAT, _PAREA, 160.0)
+    # caps: (-90,-70), (-90,-60), (60,90), (70,90)
+    assert tmin[0, 0] == 155.0 and tmin[2, 0] == 200.0
+    assert tmin[3, 1] == 150.0 and tmin[2, 1] == 150.0           # +90 cell is inside the northern caps
+    np.testing.assert_allclose(cold[:, 0], [1.0 / 1.5, 1.0 / 4.5, 0.0, 0.0])
+    np.testing.assert_allclose(cold[:, 1], [0.0, 0.0, 0.5 / 4.5, 0.5 / 1.5])
+    np.testing.assert_allclose(tm[1, 0], (0.5 * 200.0 + 155.0 + 3 * 200.0) / 4.5)
+
+
+def test_polar_cli_refuses_mixed_vertical_grids(tmp_path, monkeypatch, mesh):
+    import json
+    pb = _load("polar_heat_budget")
+    n = np.asarray(mesh.latCell).size
+    (tmp_path / "coupled").mkdir()
+    (tmp_path / "coupled" / "run_manifest.json").write_text(json.dumps({"precision": "fp64"}))
+    (tmp_path / "experiment_config.json").write_text(json.dumps({"rrtmgp_gas_tables": "full"}))
+    for d, a_top in ((30, 0.002), (60, 0.003)):
+        np.savez(tmp_path / f"checkpoint_day_{d:04d}.npz", T=np.full((n, 5), 200.0),
+                 physstate_rad_heating=np.zeros((n, 5)), p_s=np.full(n, 1.0e5), day=np.array(float(d)),
+                 meta_vgrid=np.array([[a_top, 0.01, 0.02, 0.03, 0.04, 0.0], [0, 0, 0, 0, 0.5, 1.0]]))
+    with pytest.raises(ValueError, match="different vertical grid"):
+        pb.main([str(tmp_path), "3", "30", "60"])
+
+
+def test_polar_level_pressure_from_hybrid_pair():
+    pb = _load("polar_heat_budget")
+    vg = np.array([[0.002, 0.01, 0.0], [0.0, 0.0, 1.0]])   # A_half, B_half
+    np.testing.assert_allclose(pb.level_pressure_hpa(vg, 1.0e5, 9.0e4), [6.0, 455.0])
+
+
+def test_polar_table_floor_read_from_active_lookup(tmp_path, monkeypatch):
+    import xarray as xr
+    from legoesm.atmosphere.physics.radiation.rrtmgp import rrtmgp
+    pb = _load("polar_heat_budget")
+    assert pb.table_floor_k("full") == 160.0
+    with pytest.raises(ValueError, match="names no file"):
+        pb.table_floor_k("reduced")
+    f = tmp_path / "lw.nc"
+    xr.Dataset({"temp_ref": ("temperature", np.array([170.0, 150.0, 300.0]))}).to_netcdf(f)
+    monkeypatch.setattr(rrtmgp, "gas_table_files", lambda tables: (str(f), ""))
+    assert pb.table_floor_k("any") == 150.0

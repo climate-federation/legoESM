@@ -34,12 +34,17 @@ def apply_run_precision(manifest):
     return mode
 
 
+def band_mask(lat_deg, a, b):
+    """Cells with a <= lat < b; a band ending at +90 also keeps a cell centred on the pole."""
+    return (lat_deg >= a) & ((lat_deg < b) | (b >= 90))
+
+
 def band_means(field, lat_deg, weight, bands=BANDS):
     """Weighted mean of ``field`` (nCells,) or (nCells, nlev) per latitude band."""
     field, weight = np.asarray(field, np.float64), np.asarray(weight, np.float64)
     out = []
     for a, b in bands:
-        m = (lat_deg >= a) & (lat_deg < b) & (weight > 0)
+        m = band_mask(lat_deg, a, b) & (weight > 0)
         if not m.any():
             raise ValueError(f"band {a}..{b} has no cells")
         w = weight[m]
