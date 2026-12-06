@@ -23,6 +23,7 @@ import argparse
 import importlib.util
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -119,7 +120,7 @@ def main(argv=None):
     spec = importlib.util.spec_from_file_location("_rc", REPO / "scripts/run/run_coupled.py")
     rc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rc)
-    d = rc.main(["--config", a.config, "--output", str(Path(a.on) / "_probe_build"),
+    d = rc.main(["--config", a.config, "--output", tempfile.mkdtemp(prefix="accel_probe_"),
                  "--days", "1"], build_only=True)
     d.setup()                       # builds the ocean model the run steps
     m = d._ocean_model
