@@ -34,6 +34,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.vertical import OceanZStarCoordinate
 from legoesm.ocean.state import OceanState, OceanConfig
+from legoesm.core.field import Field
 from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
@@ -556,6 +557,13 @@ class OceanModel:
             raise ValueError(f"n_steps must be >= 0, got {n_steps!r}")
         if dt <= 0.0:
             raise ValueError(f"dt must be > 0, got {dt!r}")
+
+        if state.heat_residual is None:
+            # the step returns a heat_residual Field; seed it so the scan
+            # carry keeps one pytree structure
+            state = state._replace(heat_residual=Field(
+                data=jnp.zeros_like(state.eta.data), name="heat_residual",
+                dims=state.eta.dims, units="K m"))
 
         def scan_fn(state, _):
             new_state = self.step(state, dt)

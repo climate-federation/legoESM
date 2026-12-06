@@ -453,6 +453,18 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     assert abs((b1 - b0) - (p1 - p0)) < 1e-5 * (b0 - p0)
 
 
+def test_integrate_scan_accepts_a_state_without_heat_residual(setup):
+    """A state built with the original seven fields (heat_residual None)
+    still integrates under lax.scan: the carry is seeded with zeros."""
+    grid, z, _ = setup
+    st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+    st = st._replace(heat_residual=None)
+    m = OceanModel(grid, z, _CFG)
+    final, _ = m.integrate_scan(st, 2, 600.0)
+    assert final.heat_residual is not None
+    assert float(jnp.max(jnp.abs(final.heat_residual.data))) < 1e-12
+
+
 def test_zonal_free_surface_stays_zonal(setup):
     """A zonally-symmetric free surface (no land) advanced by the duo
     barotropic keeps its zonal symmetry (the A-grid solver grew a 40 %
