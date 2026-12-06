@@ -201,9 +201,9 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     T0, S0, H, wet = (np.asarray(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
     k = lambda n: f"ocean3d_.{n}.[<flat index 0>]"
 
-    def save(day, T, eta, mask):
-        np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T, k("S"): S0, k("eta"): eta,
-                 k("H_bathy"): H, k("land_mask"): mask, "_atm_step": np.array(int(day * 86400 / dt))})
+    def save(day, T, eta, mask, Hb=H, S=S0):
+        np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T, k("S"): S, k("eta"): eta,
+                 k("H_bathy"): Hb, k("land_mask"): mask, "_atm_step": np.array(int(day * 86400 / dt))})
 
     eta2, eta6 = np.full(T0.shape[0], -1.0), np.full(T0.shape[0], 2.0)
     save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, eta6, wet)
@@ -233,7 +233,13 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     bad_eta = eta2.copy(); bad_eta[np.flatnonzero(wet > 0.5)[0]] = np.nan
     save(2, T0 + 1.0, bad_eta, wet)
     r = subprocess.run(cmd, capture_output=True, text=True)
-    assert r.returncode != 0 and "bad ocean T/eta" in r.stderr
+    assert r.returncode != 0 and "day2 [True, False]" in r.stderr
+    save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, bad_eta + 3.0, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day6 [True, False]" in r.stderr
+    save(6, (T0 + 3.0)[:-1], eta6[:-1], wet[:-1], H[:-1], S0[:-1])   # one cell short vs the rebuilt IC
+    r = subprocess.run(cmd[:-1], capture_output=True, text=True)
+    assert r.returncode != 0 and "bad ocean T/eta shapes" in r.stderr
     r = subprocess.run(cmd[:-1] + ["6"], capture_output=True, text=True)
     assert r.returncode != 0 and "day_from" in r.stderr
 
