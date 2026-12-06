@@ -30,8 +30,9 @@ gravity_wave_drag: none           # production GWD is orographic only (mcfarlane
 # top, linear in level index, no heating); the existing sin^2 knob with its base at
 # the bottom of level 6 (interface sigma 0.0471145) gives e-folds 5.1/5.3/6.3/10.4/30 d
 # on levels 1-5 vs MPAS-A 5/6/7.5/10/15 (VOTED a/a/a).  Its KE loss is NOT returned as
-# heat (applied after the dycore energy fixer, as in MPAS-A): ~0.6 W/m2 estimated on
-# the day-360 winds (VOTED a/a/a: accept and record).  The 2-layer del2 sponge stays
+# heat: it is applied after the step, outside the dycore energy fixer (MPAS-A also adds
+# no heating, though its drag is a momentum tendency inside the RK step): ~0.6 W/m2
+# estimated on the day-360 winds (VOTED a/a/a: accept and record).  The 2-layer del2 sponge stays
 # (VOTED a/a/b).
 sponge_enabled: true
 sponge_coeff_per_day: 0.2
