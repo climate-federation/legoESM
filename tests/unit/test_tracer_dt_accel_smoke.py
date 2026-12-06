@@ -47,6 +47,12 @@ def test_config_diff_ignores_ratio_and_arm_paths_only():
     assert probe.config_diff(off, on, "/x/smoke_off", "/x/smoke_on") == []
     on2 = man([1.0, 2.0], "/x/smoke_on", 600.0)
     assert probe.config_diff(off, on2, "/x/smoke_off", "/x/smoke_on") == ["resolved_config.coupled.ocean_dt_s"]
+    # a non-output path under the arm directory is a real difference
+    on3, off3 = man([1.0, 2.0], "/x/smoke_on", 300.0), man([1.0, 1.0], "/x/smoke_off", 300.0)
+    on3["config"]["resolved_config"]["cli_args"]["forcing"] = "/x/smoke_on/f.nc"
+    off3["config"]["resolved_config"]["cli_args"]["forcing"] = "/x/smoke_off/f.nc"
+    assert probe.config_diff(off3, on3, "/x/smoke_off", "/x/smoke_on") == [
+        "resolved_config.cli_args.forcing"]
 
 
 def test_max_vertical_courant_uses_the_level_below_and_skips_empty_layers():

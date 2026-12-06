@@ -76,7 +76,8 @@ def _flat(d, p=""):
 
 def config_diff(m_off, m_on, off_dir, on_dir):
     """Resolved-config keys (config + built physics) that differ between the
-    arms, ignoring the ratio itself and values that differ only by arm path."""
+    arms, ignoring the ratio itself and output-path fields that differ only by
+    the arm's own directory."""
     f_off = _flat({k: m_off["config"][k] for k in ("resolved_config", "resolved_physics")})
     f_on = _flat({k: m_on["config"][k] for k in ("resolved_config", "resolved_physics")})
     bad = []
@@ -84,8 +85,8 @@ def config_diff(m_off, m_on, off_dir, on_dir):
         a, b = f_off.get(k), f_on.get(k)
         if "tracer_dt_level_ratio" in k or a == b:
             continue
-        if isinstance(a, str) and isinstance(b, str) and \
-                a.replace(str(off_dir), "<ARM>") == b.replace(str(on_dir), "<ARM>"):
+        if "output" in k.rsplit(".", 1)[-1] and isinstance(a, str) and isinstance(b, str) \
+                and a.replace(str(off_dir), "<ARM>") == b.replace(str(on_dir), "<ARM>"):
             continue
         bad.append(k)
     return bad
@@ -130,6 +131,14 @@ def main(argv=None):
     sha_on, sha_off = m_on["legoESM"]["commit"], m_off["legoESM"]["commit"]
     if sha_on != sha_off:
         raise SystemExit(f"arms ran different code: off {sha_off}, on {sha_on}")
+    for mm in (m_on, m_off):
+        rep = mm["reproducibility"]
+        if rep.get("git_dirty") is not False or rep.get("patches"):
+            raise SystemExit(f"an arm ran a dirty or patched tree: {rep}")
+    rc_on = m_on["config"]["resolved_config"]["coupled"]
+    for k in ("ocean_dt_s", "ocean_nlev", "ocean_H_max_m"):
+        if getattr(d.coupled_cfg, k) != rc_on[k]:
+            raise SystemExit(f"probe build {k}={getattr(d.coupled_cfg, k)}, arms ran {rc_on[k]}")
     bad = config_diff(m_off, m_on, a.off, a.on)
     if bad:
         raise SystemExit(f"arms differ beyond the ratio: {bad}")
