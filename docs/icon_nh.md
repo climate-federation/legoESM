@@ -137,6 +137,15 @@ column lanes:
   Moist: ERA5's vapour is `q_v`, the other species zero.  Not ICON's own
   `ifs2icon` (model-level input, its own extrapolation); `ic="standard"`
   stays refused;
+* KNOWN LIMIT, `turbulence="none"`: the shared surface kick
+  (`bottom_layer_surface_kick`) is explicit and lands on ICON's 50 m bottom
+  layer as heat at fixed volume, so it relaxes `T_low` to `T_sfc` with
+  `tau = dz / ((c_pd/c_vd) C_H |U|)`, ~740 s at C_H 4.4e-3 and 11 m/s.  Any
+  `dt > tau` overshoots `T_sfc` on the first step (measured, flat, 230 K air,
+  10 m/s, analytical SST: rate 0.099 K/s at dt 300/1200/1600/1800; +179 K at
+  1800 s trips the driver's 400 K bound; 1200/1600 overshoot then settle to
+  ~301 K).  The ERA5 IC is not involved (stable 12 h with fluxes off).  Run
+  that path at `dt < tau` (the driver ERA5 test: 300 s);
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)

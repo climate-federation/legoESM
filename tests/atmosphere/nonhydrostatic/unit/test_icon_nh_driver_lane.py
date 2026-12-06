@@ -26,11 +26,12 @@ RES, NLEV, DT = 2, 8, 1800.0
 def _cfg(out, **over):
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
-    dycore = DycoreConfig(model_type="nonhydrostatic", discretization="icon", dt=DT,
+    dt = over.pop("dt", DT)
+    dycore = DycoreConfig(model_type="nonhydrostatic", discretization="icon", dt=dt,
                           column_lane=over.pop("column", True), fix_mass=False,
                           energy_fixer=False)
     base = dict(grid=GridConfig(grid_type="mpas", resolution=RES, nlev=NLEV),
-                dycore=dycore, days=over.pop("days", 3 * DT / 86400.0),
+                dycore=dycore, days=over.pop("days", 3 * dt / 86400.0),
                 radiation=over.pop("radiation", "gray"), convection="none",
                 microphysics="none", turbulence="none", gravity_wave_drag="none",
                 precision="fp64",
@@ -241,7 +242,10 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
         return slab
 
     monkeypatch.setattr(e2s, "load_era5_ic", fake_load)
-    over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr")
+    # dt 300 s, below the explicit surface kick's relaxation time on ICON's 50 m
+    # bottom layer (tau = dz / ((c_pd/c_vd) C_H |U|) ~ 740 s at these winds): at
+    # dt 1800 one step overshoots T_sfc to 408 K (docs/icon_nh.md; vote 3-0)
+    over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr", dt=300.0)
     if moist:
         over["microphysics"] = "kessler"
     drv = _driver(tmp_path, **over)
