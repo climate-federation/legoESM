@@ -1506,8 +1506,11 @@ class TestLongRunConservation:
                 gains[fixer] = h1 - h0
         finally:
             set_policy(old)
-        assert gains[False] > 0.0
-        assert abs(gains[True] - gains[False]) < 1e-6 * gains[False]
+        from legoesm.ocean.eos import c_sw, rho_0
+        forced = float(1800.0 * jnp.sum(grid.area * 100.0 * wet)
+                       / (rho_0 * c_sw))
+        assert abs(gains[False] - forced) < 1e-6 * forced
+        assert abs(gains[True] - forced) < 1e-6 * forced
 
     def test_longrun_stability_without_fixer(self):
         """50-step integration WITHOUT fixer: state should remain finite and bounded."""
