@@ -182,12 +182,20 @@ def test_refusals(tmp_path, over, frag):
         drv.setup()
 
 
-def test_terrain_reaches_the_dynamics(tmp_path):
+@pytest.mark.parametrize("source", ["gaussian", "file"])
+def test_terrain_reaches_the_dynamics(tmp_path, source):
     """The driver's terrain product is the SLEVE surface (was refused): the
     metrics' terrain is ``_phis_data / g``, the view's phis is it, and the
-    isothermal rest state over it runs with the air mass exact."""
+    isothermal rest state over it runs with the air mass exact.  ``file``:
+    an elevation file binned onto the triangles (exact triangle ownership)."""
     from legoesm import constants
-    drv = _driver(tmp_path, topography="gaussian")
+    topography = source
+    if source == "file":
+        from tests.atmosphere.hydrostatic.unit.test_fv3_duo_column import (
+            _write_elevation_file)
+        topography = str(tmp_path / "elev.nc")
+        _write_elevation_file(topography)
+    drv = _driver(tmp_path, topography=topography)
     z_s = np.asarray(drv._phis_data) / constants.g
     assert z_s.max() > 1000.0
     m = drv.model.dyn.metrics
@@ -204,8 +212,9 @@ def test_terrain_reaches_the_dynamics(tmp_path):
 
 @pytest.mark.parametrize("moist", [False, True])
 def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
-    """ic='era5' (was refused) over terrain: an isothermal ERA5 store at rest
-    lands as the isothermal rest state on the triangles' heights (exact, see
+    """ic='era5' (was refused) over terrain: an isothermal ERA5 store lands
+    as the isothermal rest state's mass field on the triangles' heights, its
+    winds through ICON's physics-wind map (exact, see
     tests/unit/test_era5_icon_height_columns.py); moist: ERA5's vapour is the
     q_v tracer and the view's T is the store's."""
     from legoesm import constants
@@ -218,8 +227,10 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     lon = np.linspace(0.0, 2 * np.pi * (1 - 1 / 120), 120)
     shp = (61, 120, plev.size)
     phis = 300.0 * constants.g
+    la, lo = lat[:, None, None], lon[None, :, None]
     slab = e2s.ERA5Slice(
-        T=np.full(shp, T0), u=np.zeros(shp), v=np.zeros(shp), q=np.full(shp, q),
+        T=np.full(shp, T0), u=np.broadcast_to(10.0 * np.cos(la), shp).copy(),
+        v=np.broadcast_to(5.0 * np.cos(la) * np.sin(lo), shp).copy(), q=np.full(shp, q),
         p_s=np.full(shp[:2], P0 * np.exp(-phis / (constants.R_d * T0))),
         sst=np.full(shp[:2], T0), phis=np.full(shp[:2], phis), lat=lat, lon=lon,
         plev_Pa=plev)
@@ -250,6 +261,14 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
         np.testing.assert_allclose(np.asarray(getattr(nat, k)),
                                    np.asarray(getattr(ref, k)), rtol=1e-12, err_msg=k)
     np.testing.assert_allclose(np.asarray(drv.state.T.data), T0, rtol=1e-12)
+    # winds: ICON's physics-wind map of the columns' (east, north) wind
+    col_uv = drv._era5_height_columns(col.grid.cell_lat, col.grid.cell_lon, m.topography,
+                                      m.z_mc, moist=moist)
+    np.testing.assert_allclose(
+        np.asarray(nat.vn),
+        np.asarray(edge_normal_tendency(col_uv["u"], col_uv["v"], col.grid)),
+        rtol=1e-12, atol=1e-12)
+    assert float(np.abs(np.asarray(nat.vn)).max()) > 1.0
     if moist:
         assert col.moist
         np.testing.assert_allclose(np.asarray(drv.state.tracers["q_v"].data), q, rtol=1e-12)

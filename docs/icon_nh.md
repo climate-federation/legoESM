@@ -120,7 +120,7 @@ column lanes:
   carries its edge neighbours (`cellsOnCell = c2e2c.T`), so `topo_smoothing`
   passes of the masked diffusion run on the triangles as on the Voronoi lane;
   a terrain file is binned with exact triangle ownership (the corner ring
-  repeats a vertex; 12 corner neighbours per triangle);
+  repeats a vertex; up to 12 corner neighbours per triangle);
 * IC: `ic="default"` isothermal `T_init` rest state over the terrain,
   discretely balanced (`isothermal_rest`); `ic="era5"` the reanalysis on the
   model heights (`era5_to_height_columns`, then `state_from_columns`):

@@ -852,7 +852,7 @@ def masked_diffusion(q, f_land, nb, area, *, passes: int = 4,
 
 def _corner_neighbours(corners_xyz):
     """``(K, n)`` neighbour table from shared corners, K the largest count
-    (8 on the cube, 12 on the ICON triangles): two cells are neighbours
+    (8 on the cube, up to 12 on the ICON triangles): two cells are neighbours
     when they share a corner point (edge AND corner neighbours, enough for
     the quad ownership search)."""
     n = corners_xyz.shape[0]
