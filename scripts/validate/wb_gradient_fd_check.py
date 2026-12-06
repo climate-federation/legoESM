@@ -217,6 +217,15 @@ def main(argv=None):
         params = deserialise_knob_aware(a.checkpoint, params)
     samples = load_era5_samples(cfg, yml, grid, sigma, rank=0, nproc=1,
                                 host_resident=True)
+    if hasattr(make_run_seg, "set_norm_stats"):
+        # sfno_full: the trainer's input z-scores. With --checkpoint, the
+        # norm_stats.npz its run saved beside it; else computed from these
+        # samples and saved beside --out, as a fresh training run would.
+        from legoesm.training.scale_build import wb_sfno_full_norm_stats
+        make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
+            samples, grid, sigma,
+            os.path.dirname(os.path.abspath(a.checkpoint or a.out)),
+            resuming=bool(a.checkpoint), rank=0, nproc=1))
     if mesh is not None:
         # Every process builds its own copy; collective forwards need them equal.
         from train_weatherbench_scale import (
