@@ -436,6 +436,14 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     assert out.T.data.dtype == f32
     assert q_out < 0.01 * q_in                      # flushed into T
     assert abs(heat(out) - heat(st)) < 1e-6 * q_in  # nothing lost
+    # the shared tracer-budget diagnostic counts the residual too
+    from legoesm.ocean.budgets import compute_tracer_budget
+    b0, b1 = (compute_tracer_budget(s, z, grid_type="cubed_sphere", grid=grid)
+              for s in (st, out))
+    assert abs(b1.heat_content - b0.heat_content) < 1e-6 * abs(
+        b0.heat_content - compute_tracer_budget(
+            st._replace(heat_residual=None), z, grid_type="cubed_sphere",
+            grid=grid).heat_content)
 
 
 def test_zonal_free_surface_stays_zonal(setup):
