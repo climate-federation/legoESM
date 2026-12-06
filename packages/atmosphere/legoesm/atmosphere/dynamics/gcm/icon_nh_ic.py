@@ -217,6 +217,28 @@ def rest_state(grid, metrics, *, p_of_z, T_of_z) -> ICONNHState:
                       jnp.asarray(theta_v), metrics)
 
 
+def state_from_columns(grid, metrics, *, T_v, p, u, v, tracers=None) -> ICONNHState:
+    """State from cell columns on ``metrics.z_mc`` (e.g. a reanalysis
+    interpolated to the model's heights): virtual temperature ``T_v`` [K],
+    pressure ``p`` [Pa], geographic wind ``u, v`` [m/s], all ``(nC, nlev)``.
+    Winds to the edges with the ``c_lin_e`` cell-to-edge weights (as the JW
+    state's ``eta_v``), then the edge-normal projection; ``w`` from
+    :func:`init_w`; ICON's hydrostatic adjustment (``T_v`` kept, the lowest
+    level's exner kept)."""
+    exner = (_np(p) / constants.p_ref) ** (constants.R_d / constants.c_pd)
+    rho, exner, theta_v = hydrostatic_adjustment(exner, _np(T_v) / exner, metrics)
+    c_lin_e, e2c = _np(grid.c_lin_e), np.asarray(grid.e2c)
+
+    def to_edges(f):
+        f = _np(f)
+        return c_lin_e[:, 0, None] * f[e2c[:, 0]] + c_lin_e[:, 1, None] * f[e2c[:, 1]]
+
+    vn = uv_to_normal(to_edges(u), to_edges(v), grid)
+    w = init_w(vn, grid, metrics, vct_b_profile(metrics))
+    return make_state(jnp.asarray(vn), jnp.asarray(w), jnp.asarray(rho), jnp.asarray(exner),
+                      jnp.asarray(theta_v), metrics, tracers=tracers)
+
+
 def isothermal_rest(grid, metrics, T0: float = 300.0, p_sfc: float = 1.0e5) -> ICONNHState:
     """Isothermal atmosphere at rest over any terrain (``p = p_sfc exp(-g z / R T0)``)."""
     return isothermal_zonal_flow(grid, metrics, T0=T0, u0=0.0,

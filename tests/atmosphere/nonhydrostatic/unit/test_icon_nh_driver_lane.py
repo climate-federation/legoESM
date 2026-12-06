@@ -166,7 +166,6 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
 
 @pytest.mark.parametrize("over, frag", [
     (dict(microphysics="morrison"), "sedimentation fluxes"),
-    (dict(topography="gaussian"), "topography"),
     (dict(column=False), "column_lane=True"),
     (dict(ic="standard"), "ic='standard'"),
     # the moist lane needs reported sedimentation fluxes (owner decision)
@@ -181,6 +180,85 @@ def test_refusals(tmp_path, over, frag):
     drv = ModelDriver(_cfg(tmp_path, **over), output_dir=tmp_path)
     with pytest.raises((ValueError, NotImplementedError), match=frag):
         drv.setup()
+
+
+def test_terrain_reaches_the_dynamics(tmp_path):
+    """The driver's terrain product is the SLEVE surface (was refused): the
+    metrics' terrain is ``_phis_data / g``, the view's phis is it, and the
+    isothermal rest state over it runs with the air mass exact."""
+    from legoesm import constants
+    drv = _driver(tmp_path, topography="gaussian")
+    z_s = np.asarray(drv._phis_data) / constants.g
+    assert z_s.max() > 1000.0
+    m = drv.model.dyn.metrics
+    np.testing.assert_allclose(np.asarray(m.topography), z_s, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(m.z_ifc)[:, -1], z_s, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(drv.state.phis.data),
+                               np.asarray(drv._phis_data), rtol=1e-14)
+    m0 = float(drv.model.compute_dry_mass(drv.state))
+    assert drv.run() == "COMPLETED"
+    for k in ("vn", "w", "rho", "exner", "theta_v"):
+        assert np.isfinite(np.asarray(getattr(drv.state.native, k))).all(), k
+    assert abs(float(drv.model.compute_dry_mass(drv.state)) / m0 - 1.0) < 1e-13
+
+
+@pytest.mark.parametrize("moist", [False, True])
+def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
+    """ic='era5' (was refused) over terrain: an isothermal ERA5 store at rest
+    lands as the isothermal rest state on the triangles' heights (exact, see
+    tests/unit/test_era5_icon_height_columns.py); moist: ERA5's vapour is the
+    q_v tracer and the view's T is the store's."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+    from legoesm.training import era5_to_state as e2s
+    from legoesm.thermo import virtual_temperature
+    T0, P0, q = 230.0, 1.0e5, (0.004 if moist else 0.0)
+    plev = 100.0 * np.array([50, 100, 200, 300, 500, 700, 850, 1000.0])
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 61)
+    lon = np.linspace(0.0, 2 * np.pi * (1 - 1 / 120), 120)
+    shp = (61, 120, plev.size)
+    phis = 300.0 * constants.g
+    slab = e2s.ERA5Slice(
+        T=np.full(shp, T0), u=np.zeros(shp), v=np.zeros(shp), q=np.full(shp, q),
+        p_s=np.full(shp[:2], P0 * np.exp(-phis / (constants.R_d * T0))),
+        sst=np.full(shp[:2], T0), phis=np.full(shp[:2], phis), lat=lat, lon=lon,
+        plev_Pa=plev)
+    seen = {}
+
+    def fake_load(path, year, **kw):
+        seen["args"] = (path, year)
+        return slab
+
+    monkeypatch.setattr(e2s, "load_era5_ic", fake_load)
+    over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr")
+    if moist:
+        over["microphysics"] = "kessler"
+    drv = _driver(tmp_path, **over)
+    assert seen["args"] == ("stub.zarr", drv.config.start_year)
+    col = drv.model
+    m = col.dyn.metrics
+    Tv = float(virtual_temperature(T0, q))
+    p_s = P0 * np.exp(-constants.g * np.asarray(m.topography) / (constants.R_d * T0))
+
+    def p_of_z(z):
+        return p_s[:, None] * np.exp(-constants.g * (z - np.asarray(m.topography)[:, None])
+                                     / (constants.R_d * Tv))
+
+    ref = ic.rest_state(col.grid, m, p_of_z=p_of_z, T_of_z=lambda z: np.full_like(z, Tv))
+    nat = drv.state.native
+    for k in ("rho", "exner"):
+        np.testing.assert_allclose(np.asarray(getattr(nat, k)),
+                                   np.asarray(getattr(ref, k)), rtol=1e-12, err_msg=k)
+    np.testing.assert_allclose(np.asarray(drv.state.T.data), T0, rtol=1e-12)
+    if moist:
+        assert col.moist
+        np.testing.assert_allclose(np.asarray(drv.state.tracers["q_v"].data), q, rtol=1e-12)
+        for nm in col.tracer_names:
+            if nm != "q_v":
+                assert float(np.abs(np.asarray(drv.state.tracers[nm].data)).max()) == 0.0
+    assert drv.run() == "COMPLETED"
+    for k in ("vn", "w", "rho", "exner", "theta_v"):
+        assert np.isfinite(np.asarray(getattr(drv.state.native, k))).all(), k
 
 
 def test_restart_is_bitwise(tmp_path):

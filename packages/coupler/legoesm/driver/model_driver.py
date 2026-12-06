@@ -4343,7 +4343,10 @@ class ModelDriver:
             self.config, self.grid, self.sigma, coeff_grid=coeff_grid,
             fv3_duo_bundle=getattr(self, "_fv3_duo_bundle", None),
             latlon_native_grid=getattr(self, "_latlon_native_grid", None),
-            icon_native_grid=getattr(self, "_icon_native_grid", None))
+            icon_native_grid=getattr(self, "_icon_native_grid", None),
+            icon_topography=(
+                None if getattr(self, "_icon_native_grid", None) is None
+                else np.asarray(self._phis_data, dtype=np.float64) / constants.g))
         from legoesm.driver.component_factory import refuse_unwired_driver_lane
         refuse_unwired_driver_lane(self.model)
         if self._column_model() is not None:
@@ -13018,6 +13021,27 @@ class ModelDriver:
         if self._ensemble_size != 1:
             raise NotImplementedError(
                 "fv3_duo column lane threads no ensemble axis")
+
+    def _era5_height_columns(self, lat, lon, z_s, z_target, *, moist):
+        """The run's ERA5 IC (``ic_path`` at ``start_year``) on a height-based
+        lane's columns: :func:`era5_to_height_columns` (the ICON-NH column
+        lane)."""
+        from legoesm.training.era5_to_state import (
+            era5_to_height_columns, load_era5_ic,
+        )
+        cfg = self.config
+        if not cfg.ic_path:
+            raise ValueError("ic='era5' needs ic_path")
+        col = era5_to_height_columns(
+            load_era5_ic(cfg.ic_path, cfg.start_year,
+                         allow_flat_phis=cfg.era5_allow_flat_phis),
+            lat, lon, z_s, z_target, moist=moist)
+        logger.info(
+            "  ERA5 IC on height levels: %s year %s; %d of %d points above the "
+            "store's top level (held constant); lowest-level p [%.0f, %.0f] Pa",
+            cfg.ic_path, cfg.start_year, col["n_above_top"], col["T"].size,
+            float(np.min(col["p"][:, -1])), float(np.max(col["p"][:, -1])))
+        return col
 
     def _latlon_column_init_state(self, col) -> None:
         """The lat-lon / spectral column lane's fresh IC: the native lane's
