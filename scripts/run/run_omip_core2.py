@@ -1799,13 +1799,12 @@ def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
     resolves either Coriolis flag to a different value than the CLI asked for
     (same contract as the --kpp-ri-crit / --gateway-transports conflicts)."""
     for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving"):
-        want = getattr(args, name, None)
-        if want is not None and resolved_cfg.flat_get(name) != want:
+        want, got = getattr(args, name), resolved_cfg.flat_get(name)
+        if want is not None and got != want:
             raise ValueError(
                 f"--{name.replace('_', '-')}={want!r} conflicts with --config: "
-                f"the YAML ocean block resolves {name} to "
-                f"{resolved_cfg.flat_get(name)!r} after the builder applied the "
-                "flag. Drop one of the two.")
+                f"the YAML ocean block resolves {name} to {got!r} after the "
+                "builder applied the flag. Drop one of the two.")
 
 
 def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
