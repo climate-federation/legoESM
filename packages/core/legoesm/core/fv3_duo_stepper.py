@@ -1457,19 +1457,20 @@ def make_one_grad_p_1lev_jit(fn=one_grad_p_1lev):
 
 def make_csw_step_sixface_jit(fn=csw_step_sixface):
     """Static: ctx + duogrid.  ``states``/``dt2`` dynamic."""
-    return jax.jit(fn, static_argnums=(0,), static_argnames=("duogrid",))
+    return jax.jit(fn, static_argnums=(0,),
+                   static_argnames=("duogrid", "batched"))
 
 
 def make_dsw12_step_sixface_jit(fn=dsw12_step_sixface):
     """Static: ctx + sw_cfg.  ``states``/``csw_outs``/``dt`` dynamic."""
     return jax.jit(fn, static_argnums=(0, 4),
-                   static_argnames=("sw_cfg",))
+                   static_argnames=("sw_cfg", "batched"))
 
 
 def make_acoustic_step_sixface_jit(fn=acoustic_step_sixface):
     """Static: ctx + sw_cfg + entry_ascalar.  ``states``/``dt`` dynamic."""
     return jax.jit(fn, static_argnums=(0, 3, 4),
-                   static_argnames=("sw_cfg", "entry_ascalar"))
+                   static_argnames=("sw_cfg", "entry_ascalar", "batched"))
 
 
 def make_full_acoustic_step_sixface_jit(fn=full_acoustic_step_sixface):
@@ -1482,6 +1483,6 @@ def make_full_acoustic_step_sixface_jit(fn=full_acoustic_step_sixface):
     """
     return jax.jit(fn, static_argnums=(0, 3, 4, 5),
                    static_argnames=("d_ext", "sw_cfg", "entry_ascalar",
-                                    "beta", "beta_d"))
+                                    "beta", "beta_d", "batched"))
 
 
