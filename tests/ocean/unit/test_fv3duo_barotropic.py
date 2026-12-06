@@ -465,6 +465,23 @@ def test_integrate_scan_accepts_a_state_without_heat_residual(setup):
     assert float(jnp.max(jnp.abs(final.heat_residual.data))) < 1e-12
 
 
+def test_divergence_damping_ke_loss_is_unrouted(setup):
+    """KNOWN NON-CONSERVING PATH, pinned so any change is visible: at
+    dt = 0 with the production divergence damping (d4_bg = 0.12, nord 2)
+    the duo barotropic loses 8.3675943297e-3 of the KE per ocean step that
+    the round-trip sink does not route to heat (7e-16 with d4_bg = 0, see
+    test_round_trip_ke_loss_becomes_heat).  Routing it to heat needs the
+    shared FV3 core to return the damping increment (owner item)."""
+    grid, z, core = setup
+    assert _CFG.barotropic_duo_d4_bg == 0.12
+    st = _moving_cold_state(grid, z)
+    out = barotropic_substeps_fv3duo(st, 0.0, 30, grid, z, _CFG, core)
+    ke0, _ = _ke_heat(st, grid, z)
+    ke1, h1 = _ke_heat(out, grid, z)
+    unrouted = (ke0 - ke1 - h1) / ke0
+    assert abs(unrouted - 8.3675943297e-3) <= 1e-6 * 8.3675943297e-3
+
+
 def _two_arms(grid, z, cfg, core, st, monkeypatch, fn):
     """``fn()`` with the ocean's batched duo step, then with the literal
     six-face loop (``batched=False``)."""
