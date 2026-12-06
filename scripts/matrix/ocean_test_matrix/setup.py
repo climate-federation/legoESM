@@ -55,8 +55,8 @@ def _parse_resolution(tc):
 # matrix smoke.  ``cube_light_diffusion`` keeps lateral diffusion light for
 # wave tests (barotropic_wave / inertia_gravity_wave carry no density gradient;
 # K_h=5e6 would decay a 0.1 m wave to 0.04 m).  The a_grid barotropic is
-# forbidden by the never-A-grid / FV3-faithfulness directive — use fv3sw
-# (vector-invariant absolute-vorticity flux + RK3 + div-damp/hyperdiff).
+# forbidden by the never-A-grid / FV3-faithfulness directive — the cube
+# barotropic runs on the FV3 duo core ("fv3_duo", needs the gnomonic_ed grid).
 #
 # This block is the single source of truth: ``run_ocean_test_matrix.py``'s
 # local cube ``_create_ocean_setup`` imports ``cube_matrix_ocean_config_kwargs``
@@ -82,7 +82,7 @@ def cube_matrix_ocean_config_kwargs(*, physics, A_h=None, A_v=None, K_h=None,
         barotropic_diffusion_alpha=_CUBE_MATRIX_BAROTROPIC_DIFFUSION_ALPHA,
         use_conservation_fixer=True,
         physics=physics,
-        barotropic_staggering="fv3sw",
+        barotropic_staggering="fv3_duo",
     )
     if cube_light_diffusion:
         if A_h is not None:
@@ -177,9 +177,6 @@ def _create_ocean_setup(tc, nlev: int | None = None,
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.dynamics.ocean_model import OceanModel
         from legoesm.ocean.state import OceanConfig
-        # Register the FV3 SW barotropic provider (fv3sw) — the cube uses the
-        # FV3-faithful C-D barotropic, not the forbidden a_grid (never-A-grid).
-        import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid  # noqa: F401
 
         # Phase B.1 parity with the monolithic runner: cubed_sphere
         # ``OceanConfig`` now exposes ``bottom_drag_r`` and the cd-grid backend
@@ -189,7 +186,8 @@ def _create_ocean_setup(tc, nlev: int | None = None,
         # removed; the kwarg is plumbed straight through, so the modular and
         # monolithic paths agree (no silent drop, no spurious SKIP).
         n = params["n"]
-        grid = create_cubed_sphere(n)
+        # FV3 gnomonic_ed cube: the cells the duo barotropic runs on
+        grid = create_cubed_sphere(n, gnomonic="ed")
         # Cube cold-start stabilization (barotropic substeps=60 etc.) lives in
         # the shared ``cube_matrix_ocean_config_kwargs`` so this modular driver
         # and the monolithic ``run_ocean_test_matrix.py`` cannot diverge: the

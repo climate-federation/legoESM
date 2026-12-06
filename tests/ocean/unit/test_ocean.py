@@ -60,7 +60,7 @@ from legoesm.ocean.conservation import (
 @pytest.fixture
 def ocean_grid():
     """Small C8 cubed-sphere grid for fast tests."""
-    return create_cubed_sphere(8)
+    return create_cubed_sphere(8, gnomonic="ed")
 
 
 @pytest.fixture
@@ -429,7 +429,7 @@ class TestOceanZStar:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.init import rest_state_ocean
 
-        grid = create_cubed_sphere(4)
+        grid = create_cubed_sphere(8, gnomonic="ed")  # duo halo ng=3 needs n > 6
         z = create_ocean_z_star(n_levels=1, H_max=5000.0)
         config = OceanConfig(
             A_v=0.0, K_v=0.0, n_barotropic_substeps=5,
@@ -453,7 +453,8 @@ class TestOceanState:
     def test_pytree_compatible(self, ocean_state):
         """State should be a valid JAX pytree."""
         leaves = jax.tree_util.tree_leaves(ocean_state)
-        assert len(leaves) == 7  # u, v, T, S, eta, H_bathy, land_mask
+        # u, v, T, S, eta, H_bathy, land_mask, heat_residual
+        assert len(leaves) == 8
 
     def test_tree_map(self, ocean_state):
         """tree_map should work on ocean state."""
@@ -1416,7 +1417,7 @@ class TestLongRunConservation:
 
     def test_longrun_conservation_with_fixer(self):
         """50-step integration with conservation fixer: drift should be small."""
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
         state = rest_state_ocean(
             grid, z_coord, T_water_init_C=20.0, T_deep=2.0,
@@ -1465,7 +1466,7 @@ class TestLongRunConservation:
 
     def test_longrun_stability_without_fixer(self):
         """50-step integration WITHOUT fixer: state should remain finite and bounded."""
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
         state = rest_state_ocean(
             grid, z_coord, T_water_init_C=20.0, T_deep=2.0,

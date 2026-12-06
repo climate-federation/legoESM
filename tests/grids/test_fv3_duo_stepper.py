@@ -1436,6 +1436,25 @@ def test_d_ext_is_static_when_passed_positionally(jctx, jstates0):
     assert np.isfinite(np.asarray(out["delp"])).all()
 
 
+@pytest.mark.parametrize("batched", [False, True])
+def test_jit_factories_take_batched_as_static(jctx, jstates0, batched):
+    """``batched`` is a Python branch in ``_faces``: every jit factory
+    must keep it static, or an explicit ``batched=`` traces it and the
+    branch raises (shape-only trace, no compile)."""
+    csw = jax.eval_shape(
+        lambda st: jstep_mod.make_csw_step_sixface_jit()(
+            jctx, st, 0.5 * DT, batched=batched), jstates0)
+    jax.eval_shape(
+        lambda st, c: jstep_mod.make_dsw12_step_sixface_jit()(
+            jctx, st, c, DT, None, batched=batched), jstates0, csw)
+    jax.eval_shape(
+        lambda st: jstep_mod.make_acoustic_step_sixface_jit()(
+            jctx, st, DT, batched=batched), jstates0)
+    jax.eval_shape(
+        lambda st: jstep_mod.make_full_acoustic_step_sixface_jit()(
+            jctx, st, DT, batched=batched), jstates0)
+
+
 # =====================================================================
 # gate 4 -- gradients
 # =====================================================================

@@ -274,7 +274,9 @@ def test_resolve_model_complexity_builds_every_component(level) -> None:
     # ocean: the spec's config builds a real component for every level — a step
     # closure for the simple rungs, a prognostic OceanModel for full_3d (which
     # needs a real ocean z-star coordinate; the simple rungs ignore it).
-    grid = create_grid("cubed_sphere", 8)
+    # the grid is built exactly as the spec says (full_3d: the FV3
+    # gnomonic_ed cube the duo barotropic runs on) -- no manual override
+    grid = create_grid("cubed_sphere", 8, **spec.ocean_grid_kwargs)
     z_coord = create_ocean_z_star(n_levels=4)
     ocean = create_ocean_component(
         config=None, grid=grid, vertical_coord=z_coord, ocean_config=spec.ocean_config
@@ -311,3 +313,25 @@ def test_unknown_model_complexity_raises() -> None:
         model_complexity_rungs("kitchen_sink")
     with pytest.raises(ValueError):
         resolve_model_complexity("kitchen_sink")
+
+
+
+def test_full_3d_cube_ocean_needs_the_ed_grid() -> None:
+    """The full_3d preset carries the ed-grid requirement, and building its
+    ocean on the default (equiangular) cube fails at component validation
+    with a clear message, before any model is constructed."""
+    import pytest
+    from legoesm.components import ModelComplexity
+    from legoesm.driver.component_factory import (
+        create_ocean_component, resolve_model_complexity)
+    from legoesm.grids.factory import create_grid
+    from legoesm.ocean.vertical import create_ocean_z_star
+
+    spec = resolve_model_complexity(ModelComplexity.FULL,
+                                    grid_type="cubed_sphere")
+    assert spec.ocean_grid_kwargs == {"gnomonic": "ed"}
+    with pytest.raises(ValueError, match="gnomonic_ed"):
+        create_ocean_component(
+            config=None, grid=create_grid("cubed_sphere", 8),
+            vertical_coord=create_ocean_z_star(n_levels=4),
+            ocean_config=spec.ocean_config)

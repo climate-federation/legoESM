@@ -131,6 +131,8 @@ def rest_state_ocean(
         eta=Field(data=zeros_2d, name="eta", dims=dims_2d, units="m"),
         H_bathy=Field(data=H_bathy, name="H_bathy", dims=dims_2d, units="m"),
         land_mask=Field(data=land_mask, name="land_mask", dims=dims_2d, units=""),
+        heat_residual=Field(data=zeros_2d, name="heat_residual",
+                            dims=dims_2d, units="K m"),
     )
 
 
@@ -206,4 +208,6 @@ def wind_driven_gyre_init(
         eta=Field(data=zeros_2d, name="eta", dims=dims_2d, units="m"),
         H_bathy=Field(data=H_bathy, name="H_bathy", dims=dims_2d, units="m"),
         land_mask=Field(data=land_mask, name="land_mask", dims=dims_2d, units=""),
+        heat_residual=Field(data=zeros_2d, name="heat_residual",
+                            dims=dims_2d, units="K m"),
     )
