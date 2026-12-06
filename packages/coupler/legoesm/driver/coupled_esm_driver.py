@@ -523,6 +523,10 @@ class CoupledESMDriver:
         if isinstance(self._ocean_grid, VoronoiMesh):
             self._init_mpas_dynamic_ocean(T_sfc_mean)
             return
+        if self.coupled_cfg.ocean_tracer_dt_level_ratio is not None:
+            raise ValueError(
+                "ocean_tracer_dt_level_ratio is wired for the co-located MPAS "
+                "ocean only; the lat-lon/tripole dynamic ocean would ignore it")
         if self._atm.config.geography:
             raise ValueError(
                 "geography with a lat-lon/tripole dynamic ocean is not supported "
@@ -998,6 +1002,9 @@ class CoupledESMDriver:
             raise ValueError(
                 f"unknown ocean_vertical_mixing scheme {vmix!r}; must be one of "
                 "None, 'kpp', 'tke'.")
+        if cfg.ocean_tracer_dt_level_ratio is not None:
+            config = config._replace(tracer_dt_level_ratio=tuple(
+                float(r) for r in cfg.ocean_tracer_dt_level_ratio))
         self._ocean_model = MPASOceanModel(mesh, z_coord, config)
         # Stratified rest cold start (zero velocity/SSH, exponential T, uniform
         # S).  land_lat_threshold=90 => all-ocean, matching a co-located

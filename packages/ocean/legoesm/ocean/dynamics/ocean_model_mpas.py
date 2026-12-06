@@ -196,6 +196,34 @@ class MPASOceanModel(IntegrationMixin):
                 "implicit_vertical_mixing=True on MPAS (zdfiwm contributes "
                 "to the implicit avt/avm profiles).")
 
+        # Depth-dependent tracer dt (MITgcm dTtracerLev): validated here, on
+        # the static config, so the step never sees a malformed profile.
+        self._tracer_dt_ratio = None
+        _ratio = self.config.tracer_dt_level_ratio
+        if _ratio is not None:
+            _r = np.asarray(_ratio, dtype=np.float64)
+            _nlev = int(np.shape(z_coord.dz_ref)[-1])
+            if _r.shape != (_nlev,):
+                raise ValueError(
+                    f"tracer_dt_level_ratio needs one value per level ({_nlev}); "
+                    f"got shape {_r.shape}.")
+            if not np.all(np.isfinite(_r)) or np.any(_r < 1.0):
+                raise ValueError(
+                    "tracer_dt_level_ratio values must be finite and >= 1; "
+                    f"got {_r.tolist()}.")
+            if _r[0] != 1.0:
+                raise ValueError(
+                    "tracer_dt_level_ratio[0] must be 1: the surface level "
+                    "keeps the coupling time step (MITgcm requires "
+                    f"dTtracerLev(1) = deltaTtracer); got {_r[0]}.")
+            if self.config.use_conservation_fixer:
+                raise ValueError(
+                    "tracer_dt_level_ratio is not conservative where the ratio "
+                    "varies between levels; the conservation fixer's expected "
+                    "heat/salt change assumes one tracer time step. Refusing "
+                    "both together.")
+            self._tracer_dt_ratio = _r
+
         # ONE MODEL, ONE SET OF CONSTANTS. This configuration carries its own
         # gravity and reference density, and its physics pipeline carries a
         # second set. Nothing reconciled them, so a card pinning the model's
@@ -633,9 +661,15 @@ class MPASOceanModel(IntegrationMixin):
                                surface_forcing=surface_forcing,
                                sponge=sponge, halo_refresh=halo_refresh)
 
+        # Per-level tracer step dt * r_k (MITgcm TIMESTEP_TRACER with
+        # dTtracerLev); r_tr None => every tracer term keeps the scalar dt.
+        r_tr = (None if self._tracer_dt_ratio is None
+                else jnp.asarray(self._tracer_dt_ratio, dtype=state.T.data.dtype))
+        dt_tr = dt if r_tr is None else dt * r_tr
+
         # 2. Update tracers (forward Euler)
-        T_new = state.T.data + dt * tend.dT_dt.data
-        S_new = state.S.data + dt * tend.dS_dt.data
+        T_new = state.T.data + dt_tr * tend.dT_dt.data
+        S_new = state.S.data + dt_tr * tend.dS_dt.data
 
         # 2a (coefficients). Vertical-mixing coefficients for the implicit
         # tracer solve (after the halo exchange below) and the momentum
@@ -912,11 +946,14 @@ class MPASOceanModel(IntegrationMixin):
             # Zero sub-seafloor and land before solve (safe input)
             T_solve = T_new * active_3d
             S_solve = S_new * active_3d
+            # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
+            # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
+            dz_cell_tr = dz_cell if r_tr is None else dz_cell / r_tr
             T_solved = implicit_vertical_diffusion_ocean(
-                T_solve, K_v_cell, dz_cell, dz_half_cell, dt,
+                T_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
             )
             S_solved = implicit_vertical_diffusion_ocean(
-                S_solve, K_v_cell, dz_cell, dz_half_cell, dt,
+                S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
             )
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).
@@ -936,8 +973,8 @@ class MPASOceanModel(IntegrationMixin):
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask,
             )
-            T_new = T_new + dt * dT_gm * active_3d
-            S_new = S_new + dt * dS_gm * active_3d
+            T_new = T_new + dt_tr * dT_gm * active_3d
+            S_new = S_new + dt_tr * dS_gm * active_3d
 
         # 2c. Fox-Kemper MLE submesoscale restratification (forward-Euler
         # bolus tracer tendency, same additive pattern as GM/Redi above).
@@ -952,8 +989,8 @@ class MPASOceanModel(IntegrationMixin):
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask,
             )
-            T_new = T_new + dt * dT_mle * active_3d
-            S_new = S_new + dt * dS_mle * active_3d
+            T_new = T_new + dt_tr * dT_mle * active_3d
+            S_new = S_new + dt_tr * dS_mle * active_3d
 
         # 3b. Forward-backward (trapezoidal predictor-corrector) Coriolis
         # on the 3D perturbation velocity. Unconditionally stable for
@@ -1203,6 +1240,12 @@ class MPASOceanModel(IntegrationMixin):
         if use_tvd:
             from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
             limiter_fn = resolve_tvd_limiter(config.tracer_advection)
+        if r_tr is not None:
+            # Layer mass divergence (horizontal + vertical) of the transport
+            # that moves the tracers: F - T*D is the advective tendency,
+            # zero for a uniform tracer.
+            mass_div = flux_div_3d + flux_form_vertical_tracer_advection(
+                jnp.ones_like(T_new), w)
 
         for tr_name in ['T', 'S']:
             tr = T_new if tr_name == 'T' else S_new
@@ -1227,7 +1270,7 @@ class MPASOceanModel(IntegrationMixin):
             # Vertical flux divergence
             if use_tvd:
                 vert_flux_div = flux_form_vertical_tracer_advection_tvd(
-                    tr, w, h_k_old, dt, cell_active=active_3d,
+                    tr, w, h_k_old, dt_tr, cell_active=active_3d,
                     limiter_fn=limiter_fn,
                 )
             else:
@@ -1237,6 +1280,14 @@ class MPASOceanModel(IntegrationMixin):
             # h_new * T_new = h_old * T_mid - dt * vert - dt * horiz
             hT_new = h_k_old * tr - dt * vert_flux_div - dt * div_hut
             tr_new = hT_new / jnp.maximum(h_k_new, 1e-10)
+            if r_tr is not None:
+                # Accelerate only the transport part, -dt*(F - T*D)/h_new.
+                # The freshwater share of h_new (z-star spreads it over every
+                # layer; w does not carry it) stays at dt, paired with the
+                # real-freshwater dilution below, so the two keep cancelling.
+                tr_new = tr_new - (r_tr - 1.0) * dt * (
+                    vert_flux_div + div_hut - tr * mass_div
+                ) / jnp.maximum(h_k_new, 1e-10)
             # Preserve pre-step land values instead of zeroing them.
             # Zeroing T, S on land each step and then averaging those
             # zeros into coastal cells via the Neumann fill produced a
