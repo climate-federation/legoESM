@@ -241,6 +241,22 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     save(6, T0 + 3.0, eta6, wet, S=bad_s)
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "day6 [True, False, True]" in r.stderr
+    save(6, T0 + 3.0, eta6, wet); save(2, T0 + 1.0, eta2, wet, S=bad_s)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day2 [True, False, True]" in r.stderr
+    save(2, T0 + 1.0, eta2, wet); save(6, bad + 2.0, eta6, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day6 [False, True, True]" in r.stderr
+    dry = wet.copy(); dry[0] = 0.0                      # NaN only in a dry cell, at both ends
+    nan_dry = lambda a: np.where(np.arange(a.shape[0]).reshape((-1,) + (1,) * (a.ndim - 1)) == 0, np.nan, a)
+    save(2, nan_dry(T0 + 1.0), nan_dry(eta2), dry, S=nan_dry(S0))
+    save(6, nan_dry(T0 + 3.0), nan_dry(eta6), dry, S=nan_dry(S0))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "nan" not in r.stdout.lower()
+    save(2, T0 + 1.0, eta2, np.where(np.arange(wet.size) == 0, np.nan, wet))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "values other than 0/1" in r.stderr
     save(2, (T0 + 1.0)[:-1], eta2, wet); save(6, (T0 + 3.0)[:-1], eta6, wet)   # both T one cell short
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "bad ocean shapes day6: {'T'" in r.stderr
@@ -248,8 +264,9 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     assert r.returncode != 0 and "bad ocean shapes day6: {'T'" in r.stderr
     save(6, T0 + 3.0, eta6, wet); r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "bad ocean shapes day2: {'T'" in r.stderr
-    r = subprocess.run(cmd[:-1] + ["6"], capture_output=True, text=True)
-    assert r.returncode != 0 and "day_from" in r.stderr
+    for d in ("6", "0"):
+        r = subprocess.run(cmd[:-1] + [d], capture_output=True, text=True)
+        assert r.returncode != 0 and "day_from" in r.stderr
 
 
 def test_far_from_ridge_wraps_longitude():

@@ -8,7 +8,7 @@ changes the number depends on the 0 degC reference). FIXED day-0 thickness
 MEASURED on the day-30 ridge TKE run: atmosphere net surface flux 30.4 W/m2
 (global, 1 % land), live 31.0, fixed 25.6. A band's rate is STORAGE change: it
 includes lateral ocean transport, not only the surface flux. Usage: ocean_heat.py run_out_dir mesh_level day [day_from]
-With day_from > 0 the reference is that day's checkpoint; 0 (default) = the rebuilt IC.
+With day_from (0 < day_from < day) the reference is that day's checkpoint; omitted = the rebuilt IC.
 """
 import sys
 
@@ -54,6 +54,8 @@ def ocean_fields(ck, day, ncell, nlev):
     bad = {n: a.shape for n, a in f.items() if a.shape != ((ncell, nlev) if n in ("T", "S") else (ncell,))}
     if bad:
         raise ValueError(f"bad ocean shapes day{day}: {bad}, mesh nCells {ncell} nlev {nlev}")
+    if not np.all((f["land_mask"] == 0) | (f["land_mask"] == 1)):
+        raise ValueError(f"land_mask day{day} holds values other than 0/1")
     return f["T"], f["S"], f["eta"], f["H_bathy"], f["land_mask"] > 0.5
 
 
@@ -65,8 +67,8 @@ def main(argv):
 
     out, lev, day = argv[0], int(argv[1]), int(argv[2])
     day_from = int(argv[3]) if len(argv) > 3 else 0
-    if not 0 <= day_from < day:
-        raise ValueError(f"day_from {day_from} must lie in [0, {day})")
+    if len(argv) > 3 and not 0 < day_from < day:
+        raise ValueError(f"day_from {day_from} must lie in (0, {day}); omit it for the rebuilt IC")
     man = load_manifest(out)
     prec = apply_run_precision(man)
     nlev, Hmax = int(find_key(man, "ocean_nlev")), float(find_key(man, "ocean_H_max_m"))
@@ -96,11 +98,12 @@ def main(argv):
                          f"day{day} {finite[3:]}")
     h0 = np.asarray(compute_layer_thickness(eta0, H, z))
     h1 = np.asarray(compute_layer_thickness(eta1, H, z))
-    aw = area * wet
+    aw = area[wet]
+    wmean = lambda x: np.sum(x[wet] * aw) / aw.sum()   # wet cells only: dry-cell values never enter
     levels = [k for k in LEVELS_SHOWN if k < nlev]
     print(f"precision {prec}; nlev {nlev} H_max {Hmax}; wet cells {wet.sum()} of {wet.size}")
-    print(f"eta day{day_from} mean {np.sum(eta0 * aw) / aw.sum():+.3f} m, day{day} mean {np.sum(eta1 * aw) / aw.sum():+.3f} m")
-    print(f"SST area mean day{day_from} {np.sum(T0[:, 0] * aw) / aw.sum():.3f} C, day{day} {np.sum(T1[:, 0] * aw) / aw.sum():.3f} C")
+    print(f"eta day{day_from} mean {wmean(eta0):+.3f} m, day{day} mean {wmean(eta1):+.3f} m")
+    print(f"SST area mean day{day_from} {wmean(T0[:, 0]):.3f} C, day{day} {wmean(T1[:, 0]):.3f} C")
     g = (T0[wet], h0[wet], T1[wet]); w = area[wet]
     span = day - day_from
     print(f"global ocean heat-storage rate W/m2 over days {day_from}-{day}: fixed thickness {storage_rate(*g, h0[wet], w, span):+.2f} (temperature change only), "
@@ -112,9 +115,9 @@ def main(argv):
         lv = [np.sum((T1[m, k] - T0[m, k]) * w) / w.sum() for k in levels]
         rf, rl = (storage_rate(T0[m], h0[m], T1[m], hh[m], w, span) for hh in (h0, h1))
         print(f"{a:4d}..{b:3d} | {lv[0]:+6.2f} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(f"{v:+6.2f}" for v in lv))
-    vol0, vol1 = np.sum(h0 * aw[:, None]), np.sum(h1 * aw[:, None])
-    print(f"SSS area mean day{day} {np.sum(S1[:, 0] * aw) / aw.sum():.4f}; volume-mean S day{day_from} "
-          f"{np.sum(S0 * h0 * aw[:, None]) / vol0:.5f} day{day} {np.sum(S1 * h1 * aw[:, None]) / vol1:.5f}")
+    vmean = lambda S, h: np.sum(S[wet] * h[wet] * aw[:, None]) / np.sum(h[wet] * aw[:, None])
+    print(f"SSS area mean day{day} {wmean(S1[:, 0]):.4f}; volume-mean S day{day_from} "
+          f"{vmean(S0, h0):.5f} day{day} {vmean(S1, h1):.5f}")
 
 
 if __name__ == "__main__":
