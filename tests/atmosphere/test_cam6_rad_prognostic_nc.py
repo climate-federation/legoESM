@@ -64,7 +64,10 @@ def test_vanishing_number_goes_to_cams_bounded_psd_not_a_constant():
     r = np.asarray(a.r_eff_liq)
     assert np.all(np.isfinite(r)) and liq.any()
     np.testing.assert_allclose(r[liq], np.asarray(b.r_eff_liq)[liq], rtol=1e-12)
-    dflt = _props(on, c, jnp.where(jnp.asarray(liq), on.Nc_default, c["n_c_tracer"]))
+    # the grid number whose IN-CLOUD value is Nc_default: what the old constant
+    # fallback (applied after the division) would have handed the PSD
+    dflt = _props(on, c, jnp.where(jnp.asarray(liq),
+                                   on.Nc_default * jnp.maximum(a.ast, 1e-4), c["n_c_tracer"]))
     assert not np.allclose(r[liq], np.asarray(dflt.r_eff_liq)[liq])
     g = jax.grad(lambda n: jnp.sum(_props(on, c, n).r_eff_liq))(n0)
     assert np.all(np.isfinite(np.asarray(g)))
