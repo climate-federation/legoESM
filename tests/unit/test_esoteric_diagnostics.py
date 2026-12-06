@@ -6,6 +6,7 @@ package); their directory goes on sys.path so their shared helper resolves.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import pathlib
 import subprocess
@@ -330,7 +331,7 @@ def test_polar_budget_recovers_imposed_nonradiative_heating():
     """Q_rad varying by time, cell and level: residual = dT/dt - mean of the two
     area-weighted end-point Q_rad, and |dQ| = their difference."""
     pb = _load("polar_heat_budget")
-    days = [0, 30, 60]
+    days = [0, 30, 50]                                  # unequal intervals: a fixed divisor fails
     rng = np.random.default_rng(0)
     q_cell = rng.uniform(-3.0, 1.0, (3, 7, 5))          # K/day, per time, cell, level
     rate = -0.5
@@ -360,8 +361,26 @@ def test_polar_cap_stats_min_floor_share_and_both_poles():
     np.testing.assert_allclose(tm[1, 0], (0.5 * 200.0 + 155.0 + 3 * 200.0) / 4.5)
 
 
-def test_polar_cli_refuses_mixed_vertical_grids(tmp_path, monkeypatch, mesh):
+@contextlib.contextmanager
+def _precision_restored():
+    """Put back the process-wide precision policy, module overrides and x64 flag."""
+    import jax
+    from legoesm.core.precision import (clear_module_overrides, get_module_overrides, get_policy,
+                                        set_module_override, set_policy)
+    policy, overrides, x64 = get_policy(), get_module_overrides(), jax.config.jax_enable_x64
+    try:
+        yield
+    finally:
+        set_policy(policy)
+        clear_module_overrides()
+        for module, roles in overrides.items():
+            set_module_override(module, **roles)
+        jax.config.update("jax_enable_x64", x64)
+
+
+def test_polar_cli_refuses_mixed_vertical_grids(tmp_path, mesh):
     import json
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     pb = _load("polar_heat_budget")
     n = np.asarray(mesh.latCell).size
     (tmp_path / "coupled").mkdir()
@@ -371,8 +390,12 @@ def test_polar_cli_refuses_mixed_vertical_grids(tmp_path, monkeypatch, mesh):
         np.savez(tmp_path / f"checkpoint_day_{d:04d}.npz", T=np.full((n, 5), 200.0),
                  physstate_rad_heating=np.zeros((n, 5)), p_s=np.full(n, 1.0e5), day=np.array(float(d)),
                  meta_vgrid=np.array([[a_top, 0.01, 0.02, 0.03, 0.04, 0.0], [0, 0, 0, 0, 0.5, 1.0]]))
-    with pytest.raises(ValueError, match="different vertical grid"):
-        pb.main([str(tmp_path), "3", "30", "60"])
+    with _precision_restored():
+        set_policy(PrecisionPolicy.fp32())              # known start, so the restore is checkable
+        with _precision_restored():
+            with pytest.raises(ValueError, match="different vertical grid"):
+                pb.main([str(tmp_path), "3", "30", "60"])   # applies the run's fp64 policy
+        assert get_policy() == PrecisionPolicy.fp32()
 
 
 def test_polar_level_pressure_from_hybrid_pair():
