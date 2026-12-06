@@ -180,7 +180,7 @@ def test_ocean_heat_band_rows_keep_the_pole_cells(tmp_path):
     Ts = qobs_sst_C(lat)
     s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
                                H_max=Hmax, land_lat_threshold=90.0)
-    T0, S0, H, wet = (np.asarray(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
+    T0, S0, H, wet = (np.array(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
     wet[poles] = 1.0   # the rest-state IC marks |lat| >= threshold (90) as land
     T1 = T0.copy(); T1[poles, 0] += 10.0
     k = lambda n: f"ocean3d_.{n}.[<flat index 0>]"
@@ -264,7 +264,7 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     Ts = qobs_sst_C(np.degrees(np.asarray(mesh.latCell)))
     s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
                                H_max=Hmax, land_lat_threshold=90.0)
-    T0, S0, H, wet = (np.asarray(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
+    T0, S0, H, wet = (np.array(f.data, dtype=np.float64) for f in (s0.T, s0.S, s0.H_bathy, s0.land_mask))
     k = lambda n: f"ocean3d_.{n}.[<flat index 0>]"
 
     def save(day, T, eta, mask, Hb=H, S=S0):
