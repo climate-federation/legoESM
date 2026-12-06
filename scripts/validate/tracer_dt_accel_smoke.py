@@ -58,7 +58,9 @@ def max_vertical_courant(w, h, wet, dt_level):
 
 def _load(path):
     z = np.load(path)
-    return {k: np.asarray(z[_K.format(k)]) for k in ("T", "eta", "H_bathy", "land_mask", "w")}
+    out = {k: np.asarray(z[_K.format(k)]) for k in ("T", "eta", "H_bathy", "land_mask", "w")}
+    out["atm_step"] = int(z["_atm_step"])
+    return out
 
 
 def _same_file_arrays(p1, p2):
@@ -169,14 +171,18 @@ def main(argv=None):
     slope, dH_off, dH_on, tot_off, tot_on = level_stats(
         s0["T"], off["T"], on["T"], h0, thick(off), thick(on), area, wet,
         constants.rho_ocean * constants.c_sw)
-    to_wm2 = 1.0 / (float(np.sum(area * wet)) * (a.day1 - a.day0) * 86400.0)
+    # elapsed time from the saved atmosphere step counts, not the file names
+    if off["atm_step"] != on["atm_step"]:
+        raise SystemExit("the arms' end states are at different steps")
+    elapsed_s = (on["atm_step"] - s0["atm_step"]) * d._atm.config.dycore.dt
+    to_wm2 = 1.0 / (float(np.sum(area * wet)) * elapsed_s)
     dt_level = d.coupled_cfg.ocean_dt_s * np.asarray(ratio)
     vcfl = np.maximum(max_vertical_courant(s0["w"], h0, wet, dt_level),
                       max_vertical_courant(on["w"], thick(on), wet, dt_level))
     sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     print(f"# arms ran {sha_on}; probe {sha}  off={a.off}  on={a.on}  "
-          f"days {a.day0}->{a.day1}")
+          f"days {a.day0}->{a.day1} ({elapsed_s / 86400.0:.4f} d elapsed)")
     print("k  r_k      slope     dH_off[W/m2]  dH_on[W/m2]  "
           "maxCourant_top_face(saved states, min h)")
     for k in range(len(ratio)):
