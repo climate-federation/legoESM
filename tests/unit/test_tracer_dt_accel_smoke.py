@@ -25,17 +25,28 @@ def test_level_stats_recovers_ratio_and_heat():
     on = T0 + r * d
     on[wet == 0] += 7.0                        # land cells must not count
     h_off, h_on = h0 * 1.01, h0 * 0.98         # the free surface moved
-    slope, dH_off, dH_on, tot_off, tot_on, pred = probe.level_stats(
-        T0, T0 + d, on, h0, h_off, h_on, area, wet, r, 2.0)
+    slope, dH_off, dH_on, tot_off, tot_on = probe.level_stats(
+        T0, T0 + d, on, h0, h_off, h_on, area, wet, 2.0)
     np.testing.assert_allclose(slope, r, rtol=1e-12)
     a = area[:, None] * wet[:, None]
     want_off = 2.0 * np.sum(a * (h_off * (T0 + d) - h0 * T0), axis=0)
     want_on = 2.0 * np.sum(a * (h_on * on - h0 * T0), axis=0)
     np.testing.assert_allclose(dH_off, want_off, rtol=1e-12)
     np.testing.assert_allclose(dH_on, want_on, rtol=1e-12)
-    np.testing.assert_allclose([tot_off, tot_on, pred],
-                               [want_off.sum(), want_on.sum(), (r * want_off).sum()],
+    np.testing.assert_allclose([tot_off, tot_on], [want_off.sum(), want_on.sum()],
                                rtol=1e-12)
+
+
+def test_config_diff_ignores_ratio_and_arm_paths_only():
+    def man(r, out, dt):
+        return {"config": {"resolved_config": {"cli_args": {"output": out,
+                                                            "ocean_tracer_dt_level_ratio": r},
+                                               "coupled": {"ocean_dt_s": dt}},
+                           "resolved_physics": {"ocean": {"tracer_dt_level_ratio": r}}}}
+    off, on = man([1.0, 1.0], "/x/smoke_off", 300.0), man([1.0, 2.0], "/x/smoke_on", 300.0)
+    assert probe.config_diff(off, on, "/x/smoke_off", "/x/smoke_on") == []
+    on2 = man([1.0, 2.0], "/x/smoke_on", 600.0)
+    assert probe.config_diff(off, on2, "/x/smoke_off", "/x/smoke_on") == ["resolved_config.coupled.ocean_dt_s"]
 
 
 def test_max_vertical_courant_uses_the_level_below_and_skips_empty_layers():

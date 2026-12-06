@@ -167,14 +167,16 @@ def _moving_state_and_rain(mesh, z_coord):
     return s0, fw
 
 
-def test_uniform_tracer_under_rain_matches_unaccelerated(mesh, z_coord):
+@pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
+def test_uniform_tracer_under_rain_matches_unaccelerated(mesh, z_coord, closure):
     """Uniform T/S, moving water, uneven rain: transport moves nothing, so
-    the only change is the z-star freshwater spread, which keeps dt.  The
-    accelerated step must equal the unaccelerated one at every level."""
+    the only change is the z-star freshwater spread (and, for real
+    freshwater, its surface dilution pair), which keeps dt.  The accelerated
+    step must equal the unaccelerated one at every level."""
     s0, fw = _moving_state_and_rain(mesh, z_coord)
     # K_v=0: no vertical diffusion of the surface virtual-salt anomaly into
     # the accelerated levels (that part is checked by the matrix test)
-    kw = dict(tracer_advection="tvd", K_v=0.0)
+    kw = dict(tracer_advection="tvd", K_v=0.0, freshwater_closure=closure)
     off = _model(mesh, z_coord, None, **kw).step(s0, 600.0, freshwater=fw)
     on = _model(mesh, z_coord, R, **kw).step(s0, 600.0, freshwater=fw)
     deep_change = np.abs(np.asarray(off.T.data - s0.T.data))[:, 2:].max()

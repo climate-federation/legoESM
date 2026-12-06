@@ -7,8 +7,9 @@ Per ocean level k, over wet cells weighted by area x layer thickness:
             against the OFF change; expected ~ r_k while the two states stay
             close (deep levels; the surface feels the atmosphere's noise);
   dH_k      heat change of each arm [J].
-Global: heat change of each arm as W/m2 over the wet area, and the ON
-change predicted from the OFF arm's per-level heat changes, sum_k r_k dH_k,off.
+Global: heat change of each arm as W/m2 over the wet area.  The surface
+levels are not accelerated, so both arms take nearly the same surface flux and
+dOHC_on - dOHC_off estimates the heat the acceleration creates.
 
 Usage:
   python tracer_dt_accel_smoke.py --config DECK --off DIR --on DIR \
@@ -30,7 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 _K = "ocean3d_.{}.[<flat index 0>]"
 
 
-def level_stats(T0, T_off, T_on, h0, h_off, h_on, area, wet, ratio, rho_cp):
+def level_stats(T0, T_off, T_on, h0, h_off, h_on, area, wet, rho_cp):
     """Per-level slope of the ON change on the OFF change (weights area*h0)
     and heat-content changes rho_cp * sum(area * (h1*T1 - h0*T0))."""
     a = area[:, None] * wet[:, None]
@@ -41,8 +42,7 @@ def level_stats(T0, T_off, T_on, h0, h_off, h_on, area, wet, ratio, rho_cp):
                      np.nan)
     dH_off = rho_cp * np.sum(a * (h_off * T_off - h0 * T0), axis=0)
     dH_on = rho_cp * np.sum(a * (h_on * T_on - h0 * T0), axis=0)
-    return slope, dH_off, dH_on, float(np.sum(dH_off)), float(np.sum(dH_on)), \
-        float(np.sum(np.asarray(ratio) * dH_off))
+    return slope, dH_off, dH_on, float(np.sum(dH_off)), float(np.sum(dH_on))
 
 
 def max_vertical_courant(w, h, wet, dt_level):
@@ -65,10 +65,38 @@ def _same_file_arrays(p1, p2):
         a[k].dtype == b[k].dtype and a[k].tobytes() == b[k].tobytes() for k in a.files)
 
 
-def _arm_ratio(arm):
-    """The ratio the arm's run resolved, from its own coupled manifest."""
-    m = json.loads((Path(arm) / "coupled" / "run_manifest.json").read_text())
-    r = m["config"]["resolved_config"]["coupled"]["ocean_tracer_dt_level_ratio"]
+def _flat(d, p=""):
+    if isinstance(d, dict):
+        out = {}
+        for k, v in d.items():
+            out.update(_flat(v, f"{p}.{k}" if p else str(k)))
+        return out
+    return {p: d}
+
+
+def config_diff(m_off, m_on, off_dir, on_dir):
+    """Resolved-config keys (config + built physics) that differ between the
+    arms, ignoring the ratio itself and values that differ only by arm path."""
+    f_off = _flat({k: m_off["config"][k] for k in ("resolved_config", "resolved_physics")})
+    f_on = _flat({k: m_on["config"][k] for k in ("resolved_config", "resolved_physics")})
+    bad = []
+    for k in sorted(set(f_off) | set(f_on)):
+        a, b = f_off.get(k), f_on.get(k)
+        if "tracer_dt_level_ratio" in k or a == b:
+            continue
+        if isinstance(a, str) and isinstance(b, str) and \
+                a.replace(str(off_dir), "<ARM>") == b.replace(str(on_dir), "<ARM>"):
+            continue
+        bad.append(k)
+    return bad
+
+
+def _manifest(arm):
+    return json.loads((Path(arm) / "coupled" / "run_manifest.json").read_text())
+
+
+def _built_ratio(m):
+    r = m["config"]["resolved_physics"]["ocean"]["tracer_dt_level_ratio"]
     return None if r is None else np.asarray(r, dtype=float)
 
 
@@ -93,14 +121,22 @@ def main(argv=None):
     ratio = m._tracer_dt_ratio
     if ratio is None or d._ocean_step.__self__ is not m:
         raise SystemExit(f"{a.config}: the stepped ocean model carries no ratio")
-    r_on, r_off = _arm_ratio(a.on), _arm_ratio(a.off)
+    m_on, m_off = _manifest(a.on), _manifest(a.off)
+    r_on, r_off = _built_ratio(m_on), _built_ratio(m_off)
     if r_on is None or not np.array_equal(r_on, ratio):
-        raise SystemExit(f"ON arm resolved {r_on}, the deck builds {ratio}")
+        raise SystemExit(f"ON arm built {r_on}, the deck builds {ratio}")
     if r_off is not None and not np.all(r_off == 1.0):
-        raise SystemExit(f"OFF arm resolved {r_off}")
+        raise SystemExit(f"OFF arm built {r_off}")
+    sha_on, sha_off = m_on["legoESM"]["commit"], m_off["legoESM"]["commit"]
+    if sha_on != sha_off:
+        raise SystemExit(f"arms ran different code: off {sha_off}, on {sha_on}")
+    bad = config_diff(m_off, m_on, a.off, a.on)
+    if bad:
+        raise SystemExit(f"arms differ beyond the ratio: {bad}")
     f0 = f"coupled_day_{a.day0:04d}.npz"
-    if not _same_file_arrays(Path(a.off) / f0, Path(a.on) / f0):
-        raise SystemExit("the two arms do not start from the same coupled state")
+    for f in (f0, f"checkpoint_day_{a.day0:04d}.npz"):
+        if not _same_file_arrays(Path(a.off) / f, Path(a.on) / f):
+            raise SystemExit(f"the two arms do not start from the same {f}")
 
     s0 = _load(Path(a.off) / f0)
     off = _load(Path(a.off) / f"coupled_day_{a.day1:04d}.npz")
@@ -116,8 +152,8 @@ def main(argv=None):
         if not np.all(np.isfinite(arr)):
             raise SystemExit("non-finite ocean temperature")
 
-    slope, dH_off, dH_on, tot_off, tot_on, pred_on = level_stats(
-        s0["T"], off["T"], on["T"], h0, thick(off), thick(on), area, wet, ratio,
+    slope, dH_off, dH_on, tot_off, tot_on = level_stats(
+        s0["T"], off["T"], on["T"], h0, thick(off), thick(on), area, wet,
         constants.rho_ocean * constants.c_sw)
     to_wm2 = 1.0 / (float(np.sum(area * wet)) * (a.day1 - a.day0) * 86400.0)
     dt_level = d.coupled_cfg.ocean_dt_s * np.asarray(ratio)
@@ -125,15 +161,16 @@ def main(argv=None):
                       max_vertical_courant(on["w"], thick(on), wet, dt_level))
     sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
-    print(f"# git {sha}  off={a.off}  on={a.on}  days {a.day0}->{a.day1}")
+    print(f"# arms ran {sha_on}; probe {sha}  off={a.off}  on={a.on}  "
+          f"days {a.day0}->{a.day1}")
     print("k  r_k      slope     dH_off[W/m2]  dH_on[W/m2]  maxCourant_top_face")
     for k in range(len(ratio)):
         c = f"{vcfl[k - 1]:.3e}" if k else "-"
         print(f"{k:2d} {ratio[k]:7.4f} {slope[k]:9.4f} {dH_off[k] * to_wm2:13.4e} "
               f"{dH_on[k] * to_wm2:12.4e}  {c}")
-    out = dict(sha=sha, ratio=[float(r) for r in ratio], slope=slope.tolist(),
+    out = dict(arms_sha=sha_on, probe_sha=sha, ratio=[float(r) for r in ratio],
+               slope=slope.tolist(),
                dOHC_off_wm2=tot_off * to_wm2, dOHC_on_wm2=tot_on * to_wm2,
-               dOHC_on_predicted_wm2=pred_on * to_wm2,
                max_vertical_courant=vcfl.tolist())
     print(json.dumps(out))
     return out
