@@ -178,9 +178,9 @@ def test_ocean_heat_refuses_checkpoint_of_another_day():
 # ------------------------------------------------------- snapshot_zonal_rms
 def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     """day_from: reference = that day's checkpoint, rate over (day - day_from).
-    day 2 = T+1 K at rest SSH, day 6 = T+3 K with SSH +2 m: fixed rate =
-    rho*c*sum(h_from)*2 K/(4 d); live - fixed = rho*c*sum(T6*dh)/(4 d). A wet-mask
-    change between the two checkpoints is refused."""
+    day 2 = T+1 K with SSH -1 m (not the IC's 0, so h_from is pinned), day 6 = T+3 K
+    with SSH +2 m: fixed = rho*c*sum(h2*2 K)/(4 d), live = rho*c*sum(h6*T6 - h2*T2)/(4 d).
+    A wet-mask change between the two checkpoints is refused."""
     import json
     from legoesm import constants
     from legoesm.forcing.analytical import qobs_sst_C
@@ -204,7 +204,7 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
         np.savez(out / f"coupled_day_{day:04d}.npz", **{k("T"): T, k("S"): S0, k("eta"): eta,
                  k("H_bathy"): H, k("land_mask"): mask, "_atm_step": np.array(int(day * 86400 / dt))})
 
-    eta2, eta6 = np.zeros(T0.shape[0]), np.full(T0.shape[0], 2.0)
+    eta2, eta6 = np.full(T0.shape[0], -1.0), np.full(T0.shape[0], 2.0)
     save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, eta6, wet)
     cmd = [sys.executable, str(_DIR / "ocean_heat.py"), str(out), "2", "6", "2"]
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -213,14 +213,14 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     assert "over days 2-6" in line
     fixed, live = (float(x.split()[0]) for x in line.split("thickness ")[1:])
     h2 = np.asarray(compute_layer_thickness(eta2, H, z))
-    dh = np.asarray(compute_layer_thickness(eta6, H, z)) - h2
+    h6 = np.asarray(compute_layer_thickness(eta6, H, z))
     area = np.asarray(mesh.areaCell) * (wet > 0.5)
     rc = constants.rho_ocean * constants.c_sw / (4 * 86400.0)
     want_fixed = rc * np.sum(2.0 * h2.sum(1) * area) / area.sum()
-    want_vol = rc * np.sum(((T0 + 3.0) * dh).sum(1) * area) / area.sum()
-    assert abs(want_fixed) > 10.0 and abs(want_vol) > 10.0
+    want_live = rc * np.sum((h6 * (T0 + 3.0) - h2 * (T0 + 1.0)).sum(1) * area) / area.sum()
+    assert abs(want_fixed) > 10.0 and abs(want_live - want_fixed) > 10.0
     assert fixed == pytest.approx(want_fixed, rel=1e-6)
-    assert live - fixed == pytest.approx(want_vol, rel=1e-6, abs=0.02)
+    assert live == pytest.approx(want_live, rel=1e-6, abs=0.02)
     mask2 = wet.copy(); mask2[0] = 1.0 - mask2[0]
     save(2, T0 + 1.0, eta2, mask2)
     r = subprocess.run(cmd, capture_output=True, text=True)
