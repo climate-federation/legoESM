@@ -14408,11 +14408,12 @@ class ModelDriver:
                     [Path(cfg.cam6_radiation_aerosol_physprops_dir) / f for f in _bulk_pp]),
                 trop_cloud_top_lev(_pref_mid,
                                    resolved_clubb_config(phys_cfg.turbulence).trop_cloud_top_press),
-                float(cfg.morrison_bulk_activation_log_width))
+                float(cfg.morrison_bulk_activation_qc_log_width),
+                float(cfg.morrison_bulk_activation_cf_log_width))
             logger.info(
                 f"  CAM6 droplet activation: BULK (ndrop_bam) on the CAM radiation aerosol, "
-                f"{len(_bulk_pp)} species, top_lev={_cam6_act.top_lev}, log width "
-                f"{_cam6_act.log_width}")
+                f"{len(_bulk_pp)} species, top_lev={_cam6_act.top_lev}, log widths cloud water "
+                f"{_cam6_act.qc_log_width}, cloud fraction {_cam6_act.cf_log_width}")
         _cam6_rad_held = [None, None]
 
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"

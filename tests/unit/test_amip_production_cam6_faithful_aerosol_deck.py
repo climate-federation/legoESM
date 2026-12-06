@@ -24,7 +24,7 @@ def test_faithful_deck_selects_cam_aerosol_droplet_number_and_cirrus():
     assert f.morrison_prognostic_droplet_number is True and f.nc_from_aerosol is False
     assert f.morrison_specified_nc_droplet_sedimentation is False
     assert (f.morrison_droplet_activation, ctl.morrison_droplet_activation) == ("cam6_bulk", "cam6_modal")
-    assert f.morrison_bulk_activation_log_width == 0.01
+    assert (f.morrison_bulk_activation_qc_log_width, f.morrison_bulk_activation_cf_log_width) == (0.01, 0.01)
     assert f.morrison_cirrus_nucleation == "cam6_liu_penner" and ctl.morrison_cirrus_nucleation != "cam6_liu_penner"
     assert f.cirrus_aerosol_file.endswith("mam3_2000clim_mpas6.npz")
     assert f.homogeneous_ice_nucleation is True and f.morrison_warm_rain_incloud is True

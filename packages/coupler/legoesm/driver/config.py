@@ -2508,9 +2508,10 @@ class ExperimentConfig(NamedTuple):
     # cam6_aerosol_dir; bulk: ndrop_bam on the CAM radiation aerosol of
     # cam6_radiation_aerosol_bulk_file / _strat_file).
     morrison_droplet_activation: str = "cam6_modal"  # cam6_modal | cam6_bulk
-    # RULE 5 log width of the bulk activation's q_c >= qsmall gate and
-    # max(ast, mincld) floor; 0 = CAM's hard switches.  Read only under cam6_bulk.
-    morrison_bulk_activation_log_width: float = 0.01
+    # RULE 5 log widths of the bulk activation's q_c >= qsmall gate (qc) and
+    # max(ast, mincld) floor (cf); 0 = that CAM hard switch.  Read only under cam6_bulk.
+    morrison_bulk_activation_qc_log_width: float = 0.01
+    morrison_bulk_activation_cf_log_width: float = 0.01
     # MorrisonConfig.specified_nc_droplet_sedimentation: CAM6 MG2 cloud-droplet
     # sedimentation with the specified droplet number (MG2 nccons=.true.).
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
@@ -5827,15 +5828,15 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
-        _bw = self.morrison_bulk_activation_log_width
-        if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
-                or not math.isfinite(_bw) or not 0.0 <= _bw <= 2.0 * math.log(2.0)):
-            errors.append("morrison_bulk_activation_log_width must be a finite float in "
-                          f"[0, 2 ln 2] (0 = CAM's hard switches), got {_bw!r}")
-        elif (_bw != ExperimentConfig._field_defaults["morrison_bulk_activation_log_width"]
-              and _act != "cam6_bulk"):
-            errors.append("morrison_bulk_activation_log_width is read only with "
-                          "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
+        for _bn in ("morrison_bulk_activation_qc_log_width", "morrison_bulk_activation_cf_log_width"):
+            _bw = getattr(self, _bn)
+            if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
+                    or not math.isfinite(_bw) or not 0.0 <= _bw <= 2.0 * math.log(2.0)):
+                errors.append(f"{_bn} must be a finite float in "
+                              f"[0, 2 ln 2] (0 = CAM's hard switch), got {_bw!r}")
+            elif _bw != ExperimentConfig._field_defaults[_bn] and _act != "cam6_bulk":
+                errors.append(f"{_bn} is read only with "
+                              "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
         if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none"):
             errors.append("morrison_cirrus_mixed_phase_standin="
                           f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper' or 'none'")

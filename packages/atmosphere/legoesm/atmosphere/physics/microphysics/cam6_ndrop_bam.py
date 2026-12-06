@@ -109,16 +109,17 @@ def load_bulk_aerosol_props(paths) -> BulkAerosolProps:
 class Cam6BulkActivation(NamedTuple):
     """Start-up constants of bulk droplet activation: the CAM radiation aerosol setup
     (``Cam6RadiationAerosol``: files, species order), the species' bulk properties in
-    that order, CAM's ``trop_cloud_top_lev`` (0-based) and the RULE 5 log width of
-    :func:`cam6_bulk_npccn`'s two switches."""
+    that order, CAM's ``trop_cloud_top_lev`` (0-based) and the RULE 5 log widths of
+    :func:`cam6_bulk_npccn`'s two switches (cloud-water gate, cloud-fraction floor)."""
     aerosol: object
     props: BulkAerosolProps
     top_lev: int
-    log_width: float
+    qc_log_width: float
+    cf_log_width: float
 
 
 def cam6_bulk_npccn(nc, tair, pmid, q_c, wsub, ast, mmr, props: BulkAerosolProps, top_lev, dtmicro,
-                    log_width, sulfate_scale=SULFATE_BULK_SCALE):
+                    qc_log_width, cf_log_width, sulfate_scale=SULFATE_BULK_SCALE):
     """CAM6 ``microp_aero_run`` bulk-aerosol branch: ``npccn`` [1/kg/s] (ncol, nlev).
 
     ``npccn = (dum max(ast, mincld) - nc) / dt`` with ``dum = ndrop_bam_run(wsub, ...)`` where
@@ -126,15 +127,16 @@ def cam6_bulk_npccn(nc, tair, pmid, q_c, wsub, ast, mmr, props: BulkAerosolProps
     number [1/kg]; ``mmr`` (nspecies, ncol, nlev) [kg/kg] in ``props`` order;
     ``rho = p/(R_d T)``.  Number source only: no mass or energy changes here.
 
-    KNOWN DIFFERENCE (RULE 5): both switches act on model state.  At ``log_width > 0``
+    KNOWN DIFFERENCE (RULE 5): both switches act on model state.  At ``qc_log_width > 0``
     the ``q_c >= qsmall`` gate is a C2 ramp in ``ln q_c`` (0 at qsmall, 1 from
-    ``qsmall e^log_width``; :func:`ramp_above_ln`) and ``max(ast, mincld)`` a C1 max in
-    ``ln`` space (:func:`floor_ln`).  ``log_width = 0`` is CAM exactly.
+    ``qsmall e^qc_log_width``; :func:`ramp_above_ln`); at ``cf_log_width > 0``
+    ``max(ast, mincld)`` is a C1 max in ``ln`` space (:func:`floor_ln`).  Each width at 0
+    is that switch of CAM exactly.  Separate widths: vote B (GLM B, codex B, author A).
     """
     rho = pmid / (constants.R_d * tair)
     na, ma = bulk_number_and_mass(mmr, rho, props, sulfate_scale)
-    gate = ((q_c >= MG2_QSMALL).astype(tair.dtype) if log_width == 0
-            else ramp_above_ln(q_c, MG2_QSMALL, log_width))
+    gate = ((q_c >= MG2_QSMALL).astype(tair.dtype) if qc_log_width == 0
+            else ramp_above_ln(q_c, MG2_QSMALL, qc_log_width))
     dum = gate * ndrop_bam_run(wsub, tair, rho, na, ma, props)
-    npccn = (dum * floor_ln(ast, MINCLD, log_width) - nc) / dtmicro
+    npccn = (dum * floor_ln(ast, MINCLD, cf_log_width) - nc) / dtmicro
     return jnp.where(jnp.arange(tair.shape[-1]) >= top_lev, npccn, 0.0)

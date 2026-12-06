@@ -2899,12 +2899,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Droplet activation of --morrison-prognostic-droplet-number: "
                              "'cam6_modal' (dropmixnuc on --cam6-aerosol-dir) or 'cam6_bulk' "
                              "(ndrop_bam on the CAM radiation bulk aerosol file).")
-    parser.add_argument("--morrison-bulk-activation-log-width", type=float,
+    parser.add_argument("--morrison-bulk-activation-qc-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
-                            "morrison_bulk_activation_log_width"],
-                        dest="morrison_bulk_activation_log_width",
-                        help="Log width of the bulk activation's cloud-water gate and "
-                             "cloud-fraction floor; 0 = CAM's hard switches.")
+                            "morrison_bulk_activation_qc_log_width"],
+                        dest="morrison_bulk_activation_qc_log_width",
+                        help="Log width of the bulk activation's cloud-water gate; "
+                             "0 = CAM's hard switch.")
+    parser.add_argument("--morrison-bulk-activation-cf-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_cf_log_width"],
+                        dest="morrison_bulk_activation_cf_log_width",
+                        help="Log width of the bulk activation's cloud-fraction floor; "
+                             "0 = CAM's hard switch.")
     parser.add_argument("--morrison-mg2-snow-accretes-ice",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3942,7 +3948,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,
         morrison_prognostic_droplet_number=args.morrison_prognostic_droplet_number,
         morrison_droplet_activation=args.morrison_droplet_activation,
-        morrison_bulk_activation_log_width=args.morrison_bulk_activation_log_width,
+        morrison_bulk_activation_qc_log_width=args.morrison_bulk_activation_qc_log_width,
+        morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,

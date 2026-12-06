@@ -1080,7 +1080,8 @@ def cam6_bulk_activation_npccn(T_col, p_full_col, p_half_col, N_c_per_kg, q_c, q
     wsub, _ = cam6_microp_aero_inputs(q_c, q_i, phys_state.clubb_wp2_iface.reshape(ncol, nlev + 1),
                                       setup.top_lev)
     return cam6_bulk_npccn(N_c_per_kg, T_col, p_full_col, q_c, wsub, ast, mmr, setup.props,
-                           setup.top_lev, dtmicro, setup.log_width)
+                           setup.top_lev, dtmicro, setup.qc_log_width,
+                           setup.cf_log_width)
 
 
 def cam6_cirrus_naai(T_col, q_v_col, p_full_col, p_half_col, q_c, q_i, N_i, ast,

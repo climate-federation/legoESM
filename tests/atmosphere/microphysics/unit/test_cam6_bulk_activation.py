@@ -47,7 +47,7 @@ def _case():
 
 def _run(width, top_lev=1):
     nc, T, p, q_c, wsub, ast, mmr = _case()
-    return B.cam6_bulk_npccn(nc, T, p, q_c, wsub, ast, mmr, PROPS, top_lev, DT, width)
+    return B.cam6_bulk_npccn(nc, T, p, q_c, wsub, ast, mmr, PROPS, top_lev, DT, width, width)
 
 
 def test_hard_limit_is_cams_formula():
@@ -80,7 +80,7 @@ def test_gradient_through_both_switches_at_the_default():
     """Each switch on its own, in ln coordinates: finite-difference check, and a
     non-zero derivative INSIDE its smoothing band (where the hard switch has none)."""
     nc, T, p, q_c, wsub, ast, mmr = _case()
-    run = lambda q, a: B.cam6_bulk_npccn(nc, T, p, q, wsub, a, mmr, PROPS, 1, DT, 0.01)  # noqa: E731
+    run = lambda q, a: B.cam6_bulk_npccn(nc, T, p, q, wsub, a, mmr, PROPS, 1, DT, 0.01, 0.01)  # noqa: E731
     fq = lambda lq: run(jnp.exp(lq), ast)  # noqa: E731
     fa = lambda la: run(q_c, jnp.exp(la))  # noqa: E731
     check_grads(fq, (jnp.log(q_c),), order=1, modes=("rev",), eps=1e-6)
@@ -94,8 +94,23 @@ def test_gradient_through_both_switches_at_the_default():
     # the hard max has zero derivative; its cloudy bottom layer activates
     assert ga[1, -1] > 0.0
     hard = np.asarray(jax.grad(lambda la: jnp.sum(B.cam6_bulk_npccn(
-        nc, T, p, q_c, wsub, jnp.exp(la), mmr, PROPS, 1, DT, 0.0)))(jnp.log(ast)))
+        nc, T, p, q_c, wsub, jnp.exp(la), mmr, PROPS, 1, DT, 0.0, 0.0)))(jnp.log(ast)))
     assert hard[1, -1] == 0.0
+
+
+def test_each_width_smooths_only_its_own_switch():
+    """Separate widths (vote B): the cloud-water width moves only the q_c gate, the
+    cloud-fraction width only the mincld floor.  Case 2 sits inside the q_c ramp (its cloud
+    fraction moved well above the floor band here); case 1's cloudy bottom layer sits inside
+    the floor band with q_c far above the ramp."""
+    nc, T, p, q_c, wsub, ast, mmr = _case()
+    ast = ast.at[2].set(MINCLD * np.e ** 2)
+    run = lambda wq, wc: np.asarray(B.cam6_bulk_npccn(nc, T, p, q_c, wsub, ast, mmr, PROPS, 1, DT, wq, wc))  # noqa: E731
+    hard, qonly, conly = run(0.0, 0.0), run(0.01, 0.0), run(0.0, 0.01)
+    np.testing.assert_array_equal(qonly[1, -1], hard[1, -1])    # floor band untouched by qc width
+    assert qonly[2, 2] != hard[2, 2]                             # q_c ramp moved by qc width
+    np.testing.assert_array_equal(conly[2], hard[2])             # q_c ramp untouched by cf width
+    assert conly[1, -1] != hard[1, -1]                           # floor moved by cf width
 
 
 def test_builder_refuses_an_unknown_activation_setup():
@@ -124,7 +139,7 @@ def _bulk_setup(nlevf, ncol):
     rec = {n: 1.0e-7 * (i + 1) * jnp.ones((2, nlevf, ncol)) for i, n in enumerate(names)}
     forcing = {"cam6_bulk_aerosol": {"rec": rec, "PS": jnp.full((2, ncol), 1.0e5),
                                      "fact1": jnp.asarray(0.5)}}
-    return B.Cam6BulkActivation(aer, props, 0, 0.01), forcing
+    return B.Cam6BulkActivation(aer, props, 0, 0.01, 0.01), forcing
 
 
 def test_bulk_setup_runs_ndrop_bam_before_microphysics(monkeypatch):
@@ -186,16 +201,21 @@ def test_experiment_config_and_cli():
     base = dict(microphysics="morrison", morrison_prognostic_droplet_number=True)
     for kw, msg in ((dict(morrison_droplet_activation="bulk"), "choose 'cam6_modal' or 'cam6_bulk'"),
                     (dict(morrison_droplet_activation="cam6_bulk"), "cam6_radiation_aerosol_bulk_file"),
-                    (dict(morrison_bulk_activation_log_width=0.02), "read only with"),
-                    (dict(morrison_droplet_activation="cam6_bulk", morrison_bulk_activation_log_width=-1.0),
-                     r"\[0, 2 ln 2\]")):
+                    (dict(morrison_bulk_activation_qc_log_width=0.02), "qc_log_width is read only with"),
+                    (dict(morrison_bulk_activation_cf_log_width=0.02), "cf_log_width is read only with"),
+                    (dict(morrison_droplet_activation="cam6_bulk", morrison_bulk_activation_qc_log_width=-1.0),
+                     r"qc_log_width must be .*\[0, 2 ln 2\]"),
+                    (dict(morrison_droplet_activation="cam6_bulk", morrison_bulk_activation_cf_log_width=-1.0),
+                     r"cf_log_width must be .*\[0, 2 ln 2\]")):
         with pytest.raises(ValueError, match=msg):
             ExperimentConfig(**base, **kw).validate_strict()
     parser = build_arg_parser()
     c = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--morrison-droplet-activation", "cam6_bulk",
-        "--morrison-bulk-activation-log-width", "0.02"]), parser))
-    assert (c.morrison_droplet_activation, c.morrison_bulk_activation_log_width) == ("cam6_bulk", 0.02)
+        "--morrison-bulk-activation-qc-log-width", "0.02",
+        "--morrison-bulk-activation-cf-log-width", "0.03"]), parser))
+    assert (c.morrison_droplet_activation, c.morrison_bulk_activation_qc_log_width,
+            c.morrison_bulk_activation_cf_log_width) == ("cam6_bulk", 0.02, 0.03)
 
 
 def test_zero_and_negative_cloud_inputs_stay_finite():
@@ -205,6 +225,6 @@ def test_zero_and_negative_cloud_inputs_stay_finite():
     q_c = q_c.at[0, 1:3].set(jnp.asarray([0.0, -1.0e-30]))
     ast = ast.at[0, 1:3].set(jnp.asarray([0.0, -1.0e-12]))
     for wd in (0.01, 0.0):
-        f = lambda q, a: jnp.sum(B.cam6_bulk_npccn(nc, T, p, q, wsub, a, mmr, PROPS, 1, DT, wd))  # noqa: E731
+        f = lambda q, a: jnp.sum(B.cam6_bulk_npccn(nc, T, p, q, wsub, a, mmr, PROPS, 1, DT, wd, wd))  # noqa: E731
         v, (gq, ga) = jax.value_and_grad(f, argnums=(0, 1))(q_c, ast)
         assert np.isfinite(float(v)) and np.all(np.isfinite(gq)) and np.all(np.isfinite(ga))
