@@ -171,7 +171,9 @@ from legoesm.core.fv3_duo_sw_core import (
     d_sw6_duo,
 )
 from legoesm.core.fv3_pgrad import geopk, grad1_p_update, one_grad_p, p_grad_c
-from legoesm.core.fv3_phase3d_common import require_uniform_float_jax
+from legoesm.core.fv3_phase3d_common import (
+    build_batched_gs, require_uniform_float_jax,
+)
 from legoesm.grids.fv3_duo_halos import (
     average_allflux_shared_edges,
     average_shared_edge_bgrid,
@@ -924,6 +926,38 @@ def _stack_faces(per_face: list) -> dict:
     return out
 
 
+def _faces(ctx, batched: bool, body, *face_args):
+    """``body(gs, flags, *xs)`` on every face, stacked on a leading face
+    axis (dict results via :func:`_stack_faces`, tuples per element).
+
+    ``batched=False``: the literal ``for t in range(6)`` (D4).
+    ``batched=True``: ONE ``jax.vmap`` over :func:`build_batched_gs`'s
+    stacked view, as the 3-D phases' batched arm: ``da_min``/``da_min_c``
+    ride as traced per-face scalars (every kernel use is arithmetic), the
+    other ``GridFlags`` fields are the shared statics the builder checks.
+    One kernel copy instead of six in the compiled program.  ``None``
+    entries (or leaves) of ``face_args`` stay ``None`` on every face;
+    a dict argument is split per face leaf by leaf.
+    """
+    if not batched:
+        outs = [body(ctx.gs6[t], ctx.flags6[t],
+                     *(jax.tree.map(lambda x, t=t: x[t], a)
+                       for a in face_args))
+                for t in range(6)]
+        if isinstance(outs[0], dict):
+            return _stack_faces(outs)
+        return tuple(jnp.stack(x) for x in zip(*outs))
+    bview = build_batched_gs(ctx)
+    shared = bview["flags"]
+
+    def one(gs_t, da_t, dac_t, *xs):
+        return body(gs_t, GridFlags(da_min=da_t, da_min_c=dac_t, **shared),
+                    *xs)
+    axes = (0, 0, 0) + tuple(None if a is None else 0 for a in face_args)
+    return jax.vmap(one, in_axes=axes)(
+        bview["gs"], bview["da_min6"], bview["da_min_c6"], *face_args)
+
+
 def _state_w(states: dict):
     """``st.get("w", st["pt"] * 0.0)`` -- the NumPy twin's own default.
 
@@ -940,7 +974,8 @@ def _state_w(states: dict):
 
 
 def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
-                     *, duogrid: bool = True, boundary=None) -> dict:
+                     *, duogrid: bool = True, boundary=None,
+                     batched: bool = False) -> dict:
     """The certified duo ``c_sw`` on every face (``dyn_core.F90:489``).
 
     dyn_core's ``divgd`` + ``uc``/``vc`` exchanges happen POST-
@@ -962,19 +997,19 @@ def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
     # face's fields and gridstruct and writes only its own outputs, so
     # no iteration reads a location another writes.  Kept as a literal
     # loop rather than vmapped (D4).
-    outs = [c_sw(states["delp"][t], states["pt"][t], w6[t],
-                 states["u"][t], states["v"][t], ctx.gs6[t], ctx.bd,
-                 npx, npx, dt2, duogrid=duogrid,
-                 bounded_domain=ctx.flags6[t].bounded_domain,
-                 coast_mask=(None if boundary is None else
-                             (boundary.cmask_x[t], boundary.cmask_y[t])))
-            for t in range(6)]
-    return _stack_faces(outs)
+    def body(gs, fl, delp, pt, w, u, v, cmx, cmy):
+        return c_sw(delp, pt, w, u, v, gs, ctx.bd, npx, npx, dt2,
+                    duogrid=duogrid, bounded_domain=fl.bounded_domain,
+                    coast_mask=None if cmx is None else (cmx, cmy))
+    return _faces(ctx, batched, body, states["delp"], states["pt"], w6,
+                  states["u"], states["v"],
+                  None if boundary is None else boundary.cmask_x,
+                  None if boundary is None else boundary.cmask_y)
 
 
 def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
                        csw_outs: dict, dt, sw_cfg=None, *,
-                       boundary=None) -> dict:
+                       boundary=None, batched: bool = False) -> dict:
     """geopk(SW, km=1) + ``p_grad_c`` per face (``:533``/``:629``), the
     post-``p_grad_c`` duo exchanges (``:652``/``:655``), ``d_sw1`` per
     face, BARRIER 1 (``:872``, ``mpp_get_boundary`` with
@@ -997,14 +1032,12 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
     vc6 = csw_outs["vc"]
     hs6 = ctx.hs6 if boundary is None else boundary.hs6
     # --- geopk + p_grad_c per face (R1a: face-independent) -----------
-    pg = []
-    for t in range(6):
-        pkc, gz = geopk_sw_1lev(csw_outs["delpc"][t], hs6[t], bd,
-                                pt=csw_outs["ptc"][t])
-        pg.append(p_grad_c_1lev(0.5 * dt, csw_outs["delpc"][t], pkc, gz,
-                                uc6[t], vc6[t], ctx.gs6[t], bd))
-    uc6 = jnp.stack([p[0] for p in pg])
-    vc6 = jnp.stack([p[1] for p in pg])
+    def pgc(gs, fl, delpc, ptc, hs, uc, vc):
+        pkc, gz = geopk_sw_1lev(delpc, hs, bd, pt=ptc)
+        return tuple(p_grad_c_1lev(0.5 * dt, delpc, pkc, gz, uc, vc, gs,
+                                   bd))
+    uc6, vc6 = _faces(ctx, batched, pgc, csw_outs["delpc"],
+                      csw_outs["ptc"], hs6, uc6, vc6)
     if boundary is not None:      # ocean coasts: PG-C on a coast face
         uc6 = uc6 * boundary.cmask_x
         vc6 = vc6 * boundary.cmask_y
@@ -1021,30 +1054,32 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
     zcx = jnp.zeros((npx, m_a), dtype=jnp.float64)
     zcy = jnp.zeros((m_a, npx), dtype=jnp.float64)
     w6 = _state_w(states)
-    s1 = [d_sw1_duo(states["delp"][t], states["pt"][t], w6[t],
-                    uc6[t], vc6[t], zx, zy, zcx, zcy,
-                    ctx.gs6[t], ctx.flags6[t], bd, npx, npx, dt=dt,
-                    hord_tr=cfg.hord_tr, hord_vt=cfg.hord_vt,
-                    hord_tm=cfg.hord_tm, hord_dp=cfg.hord_dp,
-                    nord_v=cfg.nord_v, nord_t=0,
-                    damp_v=cfg.damp_v, damp_t=0.0,
-                    nq=int(ctx.tab.nq),
-                    workspace_sentinel=0.0,
-                    coast_mask=(None if boundary is None else
-                                (boundary.cmask_x[t], boundary.cmask_y[t])),
-                    wet=None if boundary is None else boundary.wet6[t])
-          for t in range(6)]
-    s1s = _stack_faces(s1)
+    def sw1(gs, fl, delp, pt, w, uc, vc, cmx, cmy, wet):
+        return d_sw1_duo(delp, pt, w, uc, vc, zx, zy, zcx, zcy,
+                         gs, fl, bd, npx, npx, dt=dt,
+                         hord_tr=cfg.hord_tr, hord_vt=cfg.hord_vt,
+                         hord_tm=cfg.hord_tm, hord_dp=cfg.hord_dp,
+                         nord_v=cfg.nord_v, nord_t=0,
+                         damp_v=cfg.damp_v, damp_t=0.0,
+                         nq=int(ctx.tab.nq),
+                         workspace_sentinel=0.0,
+                         coast_mask=None if cmx is None else (cmx, cmy),
+                         wet=wet)
+    s1s = _faces(ctx, batched, sw1, states["delp"], states["pt"], w6,
+                 uc6, vc6,
+                 None if boundary is None else boundary.cmask_x,
+                 None if boundary is None else boundary.cmask_y,
+                 None if boundary is None else boundary.wet6)
 
     # --- BARRIER 1 (dyn_core.F90:872) --------------------------------
     afx6, afy6 = average_allflux_shared_edges(s1s["allflux_x"],
                                               s1s["allflux_y"], ctx.tab)
 
     # --- d_sw2 per face, on the AVERAGED slots -----------------------
-    s2 = [d_sw2_duo(s1s["delp"][t], s1s["pt"][t], afx6[t], afy6[t],
-                    ctx.gs6[t], ctx.flags6[t], bd)
-          for t in range(6)]
-    s2s = _stack_faces(s2)
+    s2s = _faces(ctx, batched,
+                 lambda gs, fl, delp, pt, afx, afy: d_sw2_duo(
+                     delp, pt, afx, afy, gs, fl, bd),
+                 s1s["delp"], s1s["pt"], afx6, afy6)
     return {**s1s, "allflux_x": afx6, "allflux_y": afy6,
             "delp": s2s["delp"], "pt": s2s["pt"],
             "uc": uc6, "vc": vc6, "divg_d": divgd6}
@@ -1052,7 +1087,7 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
 
 def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                           sw_cfg=None, entry_ascalar: bool = True, *,
-                          boundary=None) -> dict:
+                          boundary=None, batched: bool = False) -> dict:
     """ONE full duo acoustic STAGE CHAIN on all six faces.
 
     Entry exchanges (``dyn_core.F90:432-439`` A-scalars, gated on
@@ -1086,16 +1121,17 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     st = {**states, "delp": delp6, "pt": pt6, "u": u6, "v": v6}
 
     # --- c_sw, then the whole C-grid + d_sw1/d_sw2 half --------------
-    csw = csw_step_sixface(ctx, st, 0.5 * dt, boundary=boundary)
+    csw = csw_step_sixface(ctx, st, 0.5 * dt, boundary=boundary,
+                           batched=batched)
     s12 = dsw12_step_sixface(ctx, st, csw, dt, sw_cfg=cfg,
-                             boundary=boundary)
+                             boundary=boundary, batched=batched)
 
     # --- d_sw3 per face (R1a: face-independent) ----------------------
-    s3 = _stack_faces([
-        d_sw3_duo(st["u"][t], st["v"][t], s12["uc"][t], s12["vc"][t],
-                  ctx.gs6[t], ctx.flags6[t], bd, npx, npx, dt=dt,
-                  hord_mt=cfg.hord_mt)
-        for t in range(6)])
+    s3 = _faces(ctx, batched,
+                lambda gs, fl, u, v, uc, vc: d_sw3_duo(
+                    u, v, uc, vc, gs, fl, bd, npx, npx, dt=dt,
+                    hord_mt=cfg.hord_mt),
+                st["u"], st["v"], s12["uc"], s12["vc"])
 
     # --- BARRIER 2 (dyn_core.F90:984) --------------------------------
     # the oracle loads tempfx1 <- ubb and tempfy1 <- vbbtemp (:971-981),
@@ -1104,44 +1140,45 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                                                tab)
 
     ring = slice(ng, ng + npx)
-    outs = []
-    for t in range(6):
+
+    def tail(gs, fl, u, v, a12, ua, va, ubbtemp, vbb, ubb, vbbtemp):
         # dyn_core's inline KE assembly between d_sw3 and d_sw4, on the
         # AVERAGED B arrays.  The 0.0 background is the NumPy twin's
         # (`np.full(..., 0.0)`), not the 1e30 workspace sentinel.
-        kee = s3["ubbtemp"][t] * vbbtemp6[t]
+        kee = ubbtemp * vbbtemp
         ke = jnp.zeros((m_a + 1, m_a + 1), dtype=jnp.float64)
-        ke = ke.at[ring, ring].set(0.5 * (kee + ubb6[t] * s3["vbb"][t]))
-        s4 = d_sw4_duo(st["u"][t], st["v"][t], s12["ut"][t],
-                       s12["vt"][t], ke, ctx.flags6[t], bd, npx, npx,
+        ke = ke.at[ring, ring].set(0.5 * (kee + ubb * vbb))
+        s4 = d_sw4_duo(u, v, a12["ut"], a12["vt"], ke, fl, bd, npx, npx,
                        dt=dt)
-        s5 = d_sw5_duo(s12["delp"][t], st["u"][t], st["v"][t],
-                       s12["uc"][t], s12["vc"][t], csw["ua"][t],
-                       csw["va"][t], s12["divg_d"][t],
-                       s12["crx_adv"][t], s12["cry_adv"][t],
-                       s12["xfx_adv"][t], s12["yfx_adv"][t],
-                       s12["ra_x"][t], s12["ra_y"][t], s4["ke"],
-                       ctx.gs6[t], ctx.flags6[t], bd, npx, npx, dt=dt,
+        s5 = d_sw5_duo(a12["delp"], u, v, a12["uc"], a12["vc"], ua, va,
+                       a12["divg_d"], a12["crx_adv"], a12["cry_adv"],
+                       a12["xfx_adv"], a12["yfx_adv"],
+                       a12["ra_x"], a12["ra_y"], s4["ke"],
+                       gs, fl, bd, npx, npx, dt=dt,
                        hord_vt=cfg.hord_vt, nord=cfg.nord,
                        dddmp=cfg.dddmp, d2_bg=cfg.d2_bg,
                        d4_bg=cfg.d4_bg, d_con=0.0)
-        s6 = d_sw6_duo(st["u"][t], st["v"][t], s5["ut"], s5["vt"],
-                       s5["ke"], s5["wk"], s5["vortfluxx"],
-                       s5["vortfluxy"], ctx.gs6[t], ctx.flags6[t], bd,
+        s6 = d_sw6_duo(u, v, s5["ut"], s5["vt"], s5["ke"], s5["wk"],
+                       s5["vortfluxx"], s5["vortfluxy"], gs, fl, bd,
                        npx, npx, nord_v=cfg.nord_v, damp_v=cfg.damp_v,
                        d_con=0.0)
-        outs.append({"delp": s12["delp"][t], "pt": s12["pt"][t],
-                     "u": s6["u"], "v": s6["v"],
-                     "ke": s5["ke"], "wk": s5["wk"],
-                     "divg_d": s5["divg_d"], "delpc": s5["delpc"]})
-    return _stack_faces(outs)
+        return {"delp": a12["delp"], "pt": a12["pt"],
+                "u": s6["u"], "v": s6["v"],
+                "ke": s5["ke"], "wk": s5["wk"],
+                "divg_d": s5["divg_d"], "delpc": s5["delpc"]}
+    _K12 = ("ut", "vt", "delp", "pt", "uc", "vc", "divg_d", "crx_adv",
+            "cry_adv", "xfx_adv", "yfx_adv", "ra_x", "ra_y")
+    return _faces(ctx, batched, tail, st["u"], st["v"],
+                  {k: s12[k] for k in _K12}, csw["ua"], csw["va"],
+                  s3["ubbtemp"], s3["vbb"], ubb6, vbbtemp6)
 
 
 def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                                d_ext: float = 0.02, sw_cfg=None,
                                entry_ascalar: bool = True, *,
                                beta: float = 0.0, beta_d: float = 0.0,
-                               pg_prev=None, boundary=None) -> dict:
+                               pg_prev=None, boundary=None,
+                               batched: bool = False) -> dict:
     """The complete acoustic step INCLUDING the D-grid tail.
 
     ``acoustic_step_sixface`` -> the ``delp``/``pt`` halo refresh
@@ -1175,6 +1212,11 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     ``beta = 0`` (DEFAULT, FV3's and every oracle deck's) is the
     unchanged one_grad_p step.  The cadence lives in
     :func:`advance_duo_outer_step`.
+
+    ``batched`` (STATIC, default ``False`` = the literal face loops):
+    every per-face stage runs as one ``jax.vmap`` over the faces
+    (:func:`_faces`), so the compiled program carries one copy of each
+    kernel instead of six.
     """
     require_uniform_float_jax("full_acoustic_step_sixface",
                      {k: states[k] for k in _STATE_KEYS})
@@ -1186,7 +1228,7 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
 
     stage = acoustic_step_sixface(ctx, states, dt, sw_cfg=sw_cfg,
                                   entry_ascalar=entry_ascalar,
-                                  boundary=boundary)
+                                  boundary=boundary, batched=batched)
     hs6 = ctx.hs6 if boundary is None else boundary.hs6
 
     # --- post-step delp/pt refresh (dyn_core.F90:1336-1337) ----------
@@ -1210,9 +1252,10 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     elif pg_prev is not None:
         raise ValueError("full_acoustic_step_sixface: pg_prev given with "
                          "beta = 0")
-    outs_u, outs_v, outs_du, outs_dv = [], [], [], []
-    for t in range(6):
-        pkc, gz = geopk_sw_1lev_d(delp6[t], hs6[t], bd, pt=pt6[t])
+    delpc6 = stage["delpc"]
+
+    def dtail(gs, fl, delp, pt, hs, delpc, u, v, du, dv):
+        pkc, gz = geopk_sw_1lev_d(delp, hs, bd, pt=pt)
         # divg2 = d_ext * da_min_c * the SAVED divergence, at km=1.
         # dyn_core.F90:1310-1330 forms
         #   wk = sum_k ptc, divg2 = d2_divg * sum_k(ptc*vt) / wk
@@ -1220,34 +1263,31 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
         # at npz=1 the mass weight ptc cancels exactly, leaving
         # d2_divg*vt(:,:,1).  That cancellation is the NumPy lane's
         # (hop A) km=1 form, mirrored here verbatim, not re-derived.
-        divg2 = (d_ext * float(ctx.flags6[t].da_min_c)
-                 * stage["delpc"][t][sl, sl])
+        # (fl.da_min_c is a Python float on the loop arm, a traced
+        # per-face scalar on the batched arm: same value.)
+        divg2 = d_ext * fl.da_min_c * delpc[sl, sl]
         if beta > 0.0:   # dyn_core.F90:1528-1529
             # grad1_p_update applies divg2 unconditionally; dyn_core
             # zeroes it when d_ext <= 0 (:1329), so the same here
             dg_b = divg2 if d_ext > 0.0 else jnp.zeros_like(divg2)
-            uu, vv, dd_u, dd_v = grad1_p_update_1lev(
-                u6[t], v6[t], pkc, gz, dg_b, du6[t], dv6[t], ctx.gs6[t],
+            return grad1_p_update_1lev(
+                u, v, pkc, gz, dg_b, du, dv, gs,
                 bd, npx, npx, dt=dt, beta_d=beta_d)
-            outs_du.append(dd_u)
-            outs_dv.append(dd_v)
-        else:            # :1531
-            uu, vv = one_grad_p_1lev(u6[t], v6[t], pkc, gz, divg2,
-                                     ctx.gs6[t], bd, npx, npx, dt=dt,
-                                     d_ext=d_ext)
-        outs_u.append(uu)
-        outs_v.append(vv)
+        # :1531
+        return one_grad_p_1lev(u, v, pkc, gz, divg2, gs, bd, npx, npx,
+                               dt=dt, d_ext=d_ext)
+    res = _faces(ctx, batched, dtail, delp6, pt6, hs6, delpc6, u6, v6,
+                 *((du6, dv6) if beta > 0.0 else (None, None)))
     # NO post-step vector refresh -- see the docstring.  Consumers
     # needing fresh D halos re-enter the step (which exchanges at its
     # own entry) or call ext_vector_dgrid_sixface themselves.
-    u_out, v_out = jnp.stack(outs_u), jnp.stack(outs_v)
+    u_out, v_out = res[0], res[1]
     if boundary is not None:      # ocean coasts: no-slip D edges
         u_out = u_out * boundary.dmask_u
         v_out = v_out * boundary.dmask_v
     out = {"delp": delp6, "pt": pt6, "u": u_out, "v": v_out}
     if beta > 0.0:
-        out["du"] = jnp.stack(outs_du)
-        out["dv"] = jnp.stack(outs_dv)
+        out["du"], out["dv"] = res[2], res[3]
     return out
 
 

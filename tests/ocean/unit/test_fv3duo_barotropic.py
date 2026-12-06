@@ -465,6 +465,71 @@ def test_integrate_scan_accepts_a_state_without_heat_residual(setup):
     assert float(jnp.max(jnp.abs(final.heat_residual.data))) < 1e-12
 
 
+def _two_arms(grid, z, cfg, core, st, monkeypatch, fn):
+    """``fn()`` with the ocean's batched duo step, then with the literal
+    six-face loop (``batched=False``)."""
+    import legoesm.core.fv3_duo_stepper as fds
+    orig = fds.full_acoustic_step_sixface
+    batched = fn()
+    monkeypatch.setattr(fds, "full_acoustic_step_sixface",
+                        lambda *a, **k: orig(*a, **{**k, "batched": False}))
+    loop = fn()
+    monkeypatch.setattr(fds, "full_acoustic_step_sixface", orig)
+    return batched, loop
+
+
+@pytest.fixture(scope="module")
+def small(_fp64_policy):
+    grid = create_cubed_sphere(8, gnomonic="ed", dtype=jnp.float64)
+    z = create_ocean_z_star(4, H_max=4000.0)
+    cfg = _CFG._replace(n_barotropic_substeps=2)
+    return grid, z, cfg, DuoBarotropicCore(grid, cfg)
+
+
+def test_batched_faces_match_the_face_loop(small, monkeypatch):
+    """The ocean's vmap-over-faces duo step equals the literal face loop:
+    state after two substeps and the gradient through them, fp64.
+    Measured max relative difference 5.3e-16 (gradient); 1e-12 bound."""
+    grid, z, cfg, core = small
+    st = _moving_cold_state(grid, z)
+
+    def loss(u):
+        o = barotropic_substeps_fv3duo(st._replace(u=st.u.replace(data=u)),
+                                       600.0, 2, grid, z, cfg, core)
+        return jnp.sum(o.eta.data ** 2) + jnp.sum(o.u.data ** 2)
+
+    def fn():
+        out = barotropic_substeps_fv3duo(st, 600.0, 2, grid, z, cfg, core)
+        return out, jax.grad(loss)(st.u.data)
+    (ob, gb), (ol, gl) = _two_arms(grid, z, cfg, core, st, monkeypatch, fn)
+    for a, b in ((ob.eta.data, ol.eta.data), (ob.u.data, ol.u.data),
+                 (ob.v.data, ol.v.data),
+                 (ob.heat_residual.data, ol.heat_residual.data), (gb, gl)):
+        scale = float(jnp.max(jnp.abs(b)))
+        assert float(jnp.max(jnp.abs(a - b))) <= 1e-12 * scale
+
+
+def test_gradient_program_is_face_batched(small, monkeypatch):
+    """The compiled gradient of the ocean barotropic carries one copy of
+    each FV3 kernel, not six: its lowered program has under 40 % of the
+    face loop's operations (measured 26 %).  Six copies exhausted the
+    process's memory mappings after four cube-ocean gradient compiles
+    (56,659 of 65,530), which aborted the ocean AD suite."""
+    grid, z, cfg, core = small
+    st = _moving_cold_state(grid, z)
+
+    def loss(u):
+        o = barotropic_substeps_fv3duo(st._replace(u=st.u.replace(data=u)),
+                                       600.0, 2, grid, z, cfg, core)
+        return jnp.sum(o.u.data ** 2)
+
+    def fn():
+        txt = jax.jit(jax.grad(loss)).lower(st.u.data).as_text()
+        return sum(1 for ln in txt.splitlines() if "stablehlo." in ln)
+    n_batched, n_loop = _two_arms(grid, z, cfg, core, st, monkeypatch, fn)
+    assert n_batched < 0.4 * n_loop, (n_batched, n_loop)
+
+
 def test_zonal_free_surface_stays_zonal(setup):
     """A zonally-symmetric free surface (no land) advanced by the duo
     barotropic keeps its zonal symmetry (the A-grid solver grew a 40 %

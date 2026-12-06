@@ -373,14 +373,17 @@ def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
     values are the step's own; reverse mode stores only each substep's
     inputs and recomputes the rest, so a gradient through the 30-60
     acoustic substeps of an ocean step fits in memory.  The static
-    (Python-branching) arguments are bound outside the checkpoint."""
+    (Python-branching) arguments are bound outside the checkpoint.
+    ``batched=True``: the six faces run as one ``vmap``, so a compiled
+    gradient carries one copy of each FV3 kernel, not six (six copies
+    exhausted the process's memory mappings after a few compiles)."""
     from legoesm.core.fv3_duo_stepper import full_acoustic_step_sixface
 
     def f(st, pg, bnd, dt_):
         return full_acoustic_step_sixface(
             ctx, st, dt_, d_ext=d_ext, sw_cfg=sw_cfg,
             entry_ascalar=entry_ascalar, beta=beta, beta_d=beta_d,
-            pg_prev=pg, boundary=bnd)
+            pg_prev=pg, boundary=bnd, batched=True)
     return jax.checkpoint(f)(states, pg_prev, boundary, dt)
 
 
