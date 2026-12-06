@@ -36,3 +36,13 @@ def test_level_stats_recovers_ratio_and_heat():
     np.testing.assert_allclose([tot_off, tot_on, pred],
                                [want_off.sum(), want_on.sum(), (r * want_off).sum()],
                                rtol=1e-12)
+
+
+def test_max_vertical_courant_uses_the_level_below_and_skips_empty_layers():
+    w = np.array([[0.0, 1e-3, -2e-3, 0.0], [0.0, 5e-3, 5e-3, 0.0]])
+    h = np.array([[10.0, 20.0, 40.0], [10.0, 20.0, 0.0]])
+    wet = np.array([1.0, 0.0])
+    c = probe.max_vertical_courant(w, h, wet, np.array([100.0, 200.0, 400.0]))
+    np.testing.assert_allclose(c, [1e-3 * 200 / 10, 2e-3 * 400 / 20], rtol=1e-12)
+    c2 = probe.max_vertical_courant(w, h, np.array([0.0, 1.0]), np.array([1.0, 1.0, 1.0]))
+    np.testing.assert_allclose(c2, [5e-3 / 10, 0.0], rtol=1e-12)

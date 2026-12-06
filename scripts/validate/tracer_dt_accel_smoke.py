@@ -45,9 +45,18 @@ def level_stats(T0, T_off, T_on, h0, h_off, h_on, area, wet, ratio, rho_cp):
         float(np.sum(np.asarray(ratio) * dH_off))
 
 
+def max_vertical_courant(w, h, wet, dt_level):
+    """Per interior face k (above level k): max over wet cells of
+    |w| * dt_level[k] / min(h[k-1], h[k]); faces next to an empty layer skipped."""
+    hmin = np.minimum(h[:, :-1], h[:, 1:])
+    ok = (hmin > 0) & (wet[:, None] > 0.5)
+    c = np.abs(w[:, 1:-1]) * np.asarray(dt_level)[1:] / np.where(ok, hmin, 1.0)
+    return np.max(np.where(ok, c, 0.0), axis=0)
+
+
 def _load(path):
     z = np.load(path)
-    return {k: np.asarray(z[_K.format(k)]) for k in ("T", "eta", "H_bathy", "land_mask")}
+    return {k: np.asarray(z[_K.format(k)]) for k in ("T", "eta", "H_bathy", "land_mask", "w")}
 
 
 def _same_file_arrays(p1, p2):
@@ -111,16 +120,21 @@ def main(argv=None):
         s0["T"], off["T"], on["T"], h0, thick(off), thick(on), area, wet, ratio,
         constants.rho_ocean * constants.c_sw)
     to_wm2 = 1.0 / (float(np.sum(area * wet)) * (a.day1 - a.day0) * 86400.0)
+    dt_level = d.coupled_cfg.ocean_dt_s * np.asarray(ratio)
+    vcfl = np.maximum(max_vertical_courant(s0["w"], h0, wet, dt_level),
+                      max_vertical_courant(on["w"], thick(on), wet, dt_level))
     sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     print(f"# git {sha}  off={a.off}  on={a.on}  days {a.day0}->{a.day1}")
-    print("k  r_k      slope     dH_off[W/m2]  dH_on[W/m2]")
+    print("k  r_k      slope     dH_off[W/m2]  dH_on[W/m2]  maxCourant_top_face")
     for k in range(len(ratio)):
+        c = f"{vcfl[k - 1]:.3e}" if k else "-"
         print(f"{k:2d} {ratio[k]:7.4f} {slope[k]:9.4f} {dH_off[k] * to_wm2:13.4e} "
-              f"{dH_on[k] * to_wm2:12.4e}")
+              f"{dH_on[k] * to_wm2:12.4e}  {c}")
     out = dict(sha=sha, ratio=[float(r) for r in ratio], slope=slope.tolist(),
                dOHC_off_wm2=tot_off * to_wm2, dOHC_on_wm2=tot_on * to_wm2,
-               dOHC_on_predicted_wm2=pred_on * to_wm2)
+               dOHC_on_predicted_wm2=pred_on * to_wm2,
+               max_vertical_courant=vcfl.tolist())
     print(json.dumps(out))
     return out
 
