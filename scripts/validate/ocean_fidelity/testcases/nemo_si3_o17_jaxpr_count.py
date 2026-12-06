@@ -81,12 +81,21 @@ D198_R5_96BB44F0AE = {
     "remaining_named_and_inlined": 67_465,
 }
 # O17 inactive-category NaN fix: category gather/scatter on active = owned & (a_i > epsi10).
-EXPECTED = {
+O17_NAN_FIX_BE8A843B22 = {
     "recursive_total": 141_935,
     "_thermo_category_loop": 36_355,
     "si3_ice_thd_do": 9_809,
     "si3_dyn_orca2": 28_148,
     "remaining_named_and_inlined": 67_623,
+}
+# Ridging donor loop skipped by lax.cond when no cell donates (+9 over main 7cd08b1ab8,
+# which already counted 142_290 / 36_624 / 9_809 / 27_106 / 68_751 from later edits).
+EXPECTED = {
+    "recursive_total": 142_299,
+    "_thermo_category_loop": 36_624,
+    "si3_ice_thd_do": 9_809,
+    "si3_dyn_orca2": 27_106,
+    "remaining_named_and_inlined": 68_760,
 }
 OWNERS = ("_thermo_category_loop", "si3_ice_thd_do", "si3_dyn_orca2")
 
