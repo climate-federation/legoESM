@@ -391,8 +391,9 @@ class ICONColumnModel:
             trc = jnp.asarray(trc)
             if self.moist:
                 T_v = col["T"] * np.asarray(tv_factor(trc, self.tracer_names))
-        return state_from_columns(g, m, T_v=T_v, p=col["p"], u=col["u"], v=col["v"],
-                                  tracers=trc)
+        # cell (east, north) wind to the edges as ICON maps physics winds
+        vn = edge_normal_tendency(jnp.asarray(col["u"]), jnp.asarray(col["v"]), g)
+        return state_from_columns(g, m, T_v=T_v, p=col["p"], vn=vn, tracers=trc)
 
     def _moist_ic(self, nat, driver):
         """Moist IC: the driver's humidity rule on this column (``q_v = rh_init

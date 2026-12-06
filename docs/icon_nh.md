@@ -119,6 +119,8 @@ column lanes:
   is the SLEVE surface (`icon_topography` to the factory); the column mesh
   carries its edge neighbours (`cellsOnCell = c2e2c.T`), so `topo_smoothing`
   passes of the masked diffusion run on the triangles as on the Voronoi lane;
+  a terrain file is binned with exact triangle ownership (the corner ring
+  repeats a vertex; 12 corner neighbours per triangle);
 * IC: `ic="default"` isothermal `T_init` rest state over the terrain,
   discretely balanced (`isothermal_rest`); `ic="era5"` the reanalysis on the
   model heights (`era5_to_height_columns`, then `state_from_columns`):
@@ -128,8 +130,10 @@ column lanes:
   surface (values there by the lanes' log-p rule), T q u v ln p linear in z
   onto `z_mc`, held constant above the store's top level (ln p isothermal;
   the 13-level production store tops at 50 hPa, ~20.6 km, under this lane's
-  23.5 km lid), winds to the edges with `c_lin_e` then the normal
-  projection, `w` from `init_w`, ICON's hydrostatic adjustment (T_v kept).
+  23.5 km lid), winds to the edges as ICON maps physics winds (each cell's
+  east/north wind on the edge normal in its own frame, `c_lin_e` weighted:
+  `edge_normal_tendency`), `w` from `init_w`, ICON's hydrostatic adjustment
+  (T_v kept).
   Moist: ERA5's vapour is `q_v`, the other species zero.  Not ICON's own
   `ifs2icon` (model-level input, its own extrapolation); `ic="standard"`
   stays refused;

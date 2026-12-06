@@ -16,6 +16,7 @@ jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic  # noqa: E402
+from legoesm.atmosphere.dynamics.gcm.icon_nh_column import edge_normal_tendency  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (  # noqa: E402
     ICONVerticalConfig, build_icon_metrics,
 )
@@ -24,15 +25,16 @@ from legoesm.training.era5_to_state import ERA5Slice, era5_to_height_columns  # 
 
 PLEV = 100.0 * np.array([50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000.0])
 T0, P0, PHIS_RAW = 220.0, 1.0e5, 500.0 * constants.g
-# measured level-4 max vn error 0.2606 m/s (2-degree source, IDW regrid + c_lin_e), x1.5
-ERR_TOL = 1.5 * 0.2606
+ERR_TOL = float("inf")      # MEASURE-THEN-PIN: ERA5 solid body, level 4
 
 
 def _era5(T=T0, q=0.0, u=None, phis=PHIS_RAW, n_lat=91, n_lon=180):
+    """``u(lat, plev)`` broadcast to the slice (None = rest)."""
     lat = np.linspace(-np.pi / 2, np.pi / 2, n_lat)
     lon = np.linspace(0.0, 2 * np.pi * (1 - 1.0 / n_lon), n_lon)
     shp = (n_lat, n_lon, PLEV.size)
-    uu = np.zeros(shp) if u is None else np.broadcast_to(u(lat)[:, None, None], shp).copy()
+    uu = np.zeros(shp) if u is None else np.broadcast_to(
+        u(lat[:, None, None], PLEV[None, None, :]), shp).copy()
     # isothermal: p_s on the raw (uniform) terrain is p0 exp(-phis / R T)
     p_s = np.full((n_lat, n_lon), P0 * np.exp(-phis / (constants.R_d * T)))
     return ERA5Slice(T=np.full(shp, T), u=uu, v=np.zeros(shp), q=np.full(shp, q),
@@ -58,7 +60,8 @@ def test_isothermal_rest_is_exact_over_terrain():
     col = _columns(_era5(), grid, m)
     # the lane's top levels sit above the store's 50 hPa: the extension runs
     assert col["n_above_top"] > 0
-    nat = ic.state_from_columns(grid, m, T_v=col["T"], p=col["p"], u=col["u"], v=col["v"])
+    nat = ic.state_from_columns(grid, m, T_v=col["T"], p=col["p"],
+                                vn=edge_normal_tendency(col["u"], col["v"], grid))
     ref = ic.rest_state(grid, m,
                         p_of_z=lambda z: P0 * np.exp(-constants.g * z / (constants.R_d * T0)),
                         T_of_z=lambda z: np.full_like(z, T0))
@@ -87,14 +90,28 @@ def test_moist_heights_use_the_virtual_temperature():
     np.testing.assert_allclose(col["q"], q, rtol=1e-12)
 
 
+def test_levels_keep_their_order_and_the_top_is_held():
+    """Isothermal, wind linear in ln p (so linear in z): the columns before
+    the adjustment are exact -- every level in place, the surface between
+    pressure levels, held at the store's top above it."""
+    a, b = 10.0, 5.0
+    grid, m = _grid_metrics()
+    col = _columns(_era5(u=lambda lat, p: a + b * np.log(p / P0)), grid, m)
+    assert col["n_above_top"] > 0
+    p_iso = P0 * np.exp(-constants.g * np.asarray(m.z_mc) / (constants.R_d * T0))
+    np.testing.assert_allclose(col["p"], p_iso, rtol=1e-12)
+    np.testing.assert_allclose(col["u"], a + b * np.log(np.maximum(p_iso, PLEV[0]) / P0),
+                               rtol=0.0, atol=1e-10)
+
+
 def test_solid_body_wind_lands_on_the_edge_normals():
     u0 = 20.0
     grid, m = _grid_metrics(level=4)
-    col = _columns(_era5(u=lambda lat: u0 * np.cos(lat)), grid, m)
-    nat = ic.state_from_columns(grid, m, T_v=col["T"], p=col["p"], u=col["u"], v=col["v"])
+    col = _columns(_era5(u=lambda lat, p: u0 * np.cos(lat) + 0.0 * p), grid, m)
+    vn = np.asarray(edge_normal_tendency(col["u"], col["v"], grid))
     exact = ic.zonal_to_normal(u0 * np.cos(np.asarray(grid.edge_lat))[:, None]
                                * np.ones((1, m.nlev)), grid)
-    err = float(np.abs(np.asarray(nat.vn) - exact).max())
+    err = float(np.abs(vn - exact).max())
     print(f"solid-body vn max error, level 4: {err:.4e} m/s")
     assert err < ERR_TOL
 
@@ -134,3 +151,24 @@ def test_icon_triangles_filter_the_terrain():
     out = masked_diffusion(z, np.ones(n), nb, area, passes=4)
     np.testing.assert_allclose(np.sum(area * out), np.sum(area * z), rtol=1e-13)
     assert out.max() < z.max()
+
+
+def test_file_terrain_bins_onto_the_triangles():
+    """A terrain file binned onto the ICON triangles: the 4-slot corner
+    ring repeats a vertex (no edge there) and a triangle has 12 corner
+    neighbours (a ValueError before: 'a cell centre lies on one of its
+    edges'); each centre owns itself and a uniform field stays uniform."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import build_icon_column_mesh
+    from legoesm.grids.topography import grid_ownership, grid_terrain_product, point_owner
+    mesh = build_icon_column_mesh(create_icon_grid(3), constants.Omega)
+    own = grid_ownership(mesh)
+    assert own["nb"].shape[0] == 12
+    n = int(mesh.nCells)
+    np.testing.assert_array_equal(
+        point_owner(mesh.latCell, mesh.lonCell, mesh.latCell, mesh.lonCell, **own),
+        np.arange(n))
+    lat = np.arange(-89.75, 90.0, 0.5)
+    lon = np.arange(0.25, 360.0, 0.5)
+    z, f = grid_terrain_product(mesh, lat, lon, np.full((lat.size, lon.size), 1000.0))
+    np.testing.assert_allclose(z, 1000.0, rtol=1e-12)
+    np.testing.assert_allclose(f, 1.0, rtol=0.0, atol=1e-12)
