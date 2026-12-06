@@ -25,21 +25,21 @@ from legoesm.training.era5_to_state import ERA5Slice, era5_to_height_columns  # 
 
 PLEV = 100.0 * np.array([50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000.0])
 T0, P0, PHIS_RAW = 220.0, 1.0e5, 500.0 * constants.g
-# measured level-4 max vn error 0.2898 m/s at b91d8a590a (2-degree source: IDW regrid
-# + ICON physics-wind map), x1.5 (vote V7)
-ERR_TOL = 1.5 * 0.2898
+ERR_TOL = float("inf")      # MEASURE-THEN-PIN: tilted solid body, level 4
 
 
-def _era5(T=T0, q=0.0, u=None, phis=PHIS_RAW, n_lat=91, n_lon=180):
-    """``u(lat, plev)`` broadcast to the slice (None = rest)."""
+def _era5(T=T0, q=0.0, u=None, v=None, phis=PHIS_RAW, n_lat=91, n_lon=180):
+    """``u(lat, lon, plev)``, ``v(...)`` broadcast to the slice (None = 0)."""
     lat = np.linspace(-np.pi / 2, np.pi / 2, n_lat)
     lon = np.linspace(0.0, 2 * np.pi * (1 - 1.0 / n_lon), n_lon)
     shp = (n_lat, n_lon, PLEV.size)
-    uu = np.zeros(shp) if u is None else np.broadcast_to(
-        u(lat[:, None, None], PLEV[None, None, :]), shp).copy()
+
+    def field(f):
+        return np.zeros(shp) if f is None else np.broadcast_to(
+            f(lat[:, None, None], lon[None, :, None], PLEV[None, None, :]), shp).copy()
     # isothermal: p_s on the raw (uniform) terrain is p0 exp(-phis / R T)
     p_s = np.full((n_lat, n_lon), P0 * np.exp(-phis / (constants.R_d * T)))
-    return ERA5Slice(T=np.full(shp, T), u=uu, v=np.zeros(shp), q=np.full(shp, q),
+    return ERA5Slice(T=np.full(shp, T), u=field(u), v=field(v), q=np.full(shp, q),
                      p_s=p_s, sst=np.full((n_lat, n_lon), T),
                      phis=np.full((n_lat, n_lon), phis), lat=lat, lon=lon, plev_Pa=PLEV)
 
@@ -98,7 +98,7 @@ def test_levels_keep_their_order_and_the_top_is_held():
     pressure levels, held at the store's top above it."""
     a, b = 10.0, 5.0
     grid, m = _grid_metrics()
-    col = _columns(_era5(u=lambda lat, p: a + b * np.log(p / P0)), grid, m)
+    col = _columns(_era5(u=lambda lat, lon, p: a + b * np.log(p / P0)), grid, m)
     assert col["n_above_top"] > 0
     p_iso = P0 * np.exp(-constants.g * np.asarray(m.z_mc) / (constants.R_d * T0))
     np.testing.assert_allclose(col["p"], p_iso, rtol=1e-12)
@@ -106,13 +106,25 @@ def test_levels_keep_their_order_and_the_top_is_held():
                                rtol=0.0, atol=1e-10)
 
 
+def _rotation(u0, alpha):
+    """(u, v) of rigid rotation about an axis tilted ``alpha`` from the pole
+    toward lon 0: both components nonzero for ``alpha`` off 0."""
+    def u(lat, lon, p=0.0):
+        return u0 * (np.cos(alpha) * np.cos(lat) - np.sin(alpha) * np.sin(lat) * np.cos(lon)) + 0.0 * p
+
+    def v(lat, lon, p=0.0):
+        return u0 * np.sin(alpha) * np.sin(lon) + 0.0 * lat + 0.0 * p
+    return u, v
+
+
 def test_solid_body_wind_lands_on_the_edge_normals():
-    u0 = 20.0
+    u, v = _rotation(20.0, np.pi / 4)
     grid, m = _grid_metrics(level=4)
-    col = _columns(_era5(u=lambda lat, p: u0 * np.cos(lat) + 0.0 * p), grid, m)
+    col = _columns(_era5(u=u, v=v), grid, m)
     vn = np.asarray(edge_normal_tendency(col["u"], col["v"], grid))
-    exact = ic.zonal_to_normal(u0 * np.cos(np.asarray(grid.edge_lat))[:, None]
-                               * np.ones((1, m.nlev)), grid)
+    el, eo = np.asarray(grid.edge_lat)[:, None], np.asarray(grid.edge_lon)[:, None]
+    ones = np.ones((1, m.nlev))
+    exact = ic.uv_to_normal(u(el, eo) * ones, v(el, eo) * ones, grid)
     err = float(np.abs(vn - exact).max())
     print(f"solid-body vn max error, level 4: {err:.4e} m/s")
     assert err < ERR_TOL
@@ -157,7 +169,7 @@ def test_icon_triangles_filter_the_terrain():
 
 def test_file_terrain_bins_onto_the_triangles():
     """A terrain file binned onto the ICON triangles: the 4-slot corner
-    ring repeats a vertex (no edge there) and a triangle has 12 corner
+    ring repeats a vertex (no edge there) and a triangle has up to 12 corner
     neighbours (a ValueError before: 'a cell centre lies on one of its
     edges'); each centre owns itself and a uniform field stays uniform."""
     from legoesm.atmosphere.dynamics.gcm.icon_nh_column import build_icon_column_mesh

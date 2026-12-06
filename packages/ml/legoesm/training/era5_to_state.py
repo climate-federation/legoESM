@@ -2065,7 +2065,7 @@ def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
        column; exact for an isothermal atmosphere, where ln p is linear in z).
 
     ``z_target`` ``(nC, nlev)`` [m] must lie above ``z_s``.  Returns numpy
-    (the run's precision: float64 under x64) ``T, q, u, v, p`` ``(nC, nlev)`` (q specific, >= 0) and
+    (dtype from JAX's x64 setting: float64 under x64, else float32) ``T, q, u, v, p`` ``(nC, nlev)`` (q specific, >= 0) and
     ``n_above_top`` (target points above the top ERA5 level).
     """
     import jax
