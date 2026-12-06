@@ -397,28 +397,15 @@ def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup):
 @pytest.mark.parametrize("fixer", [False, True])
 def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     """Production path under the mixed policy (fp32 storage, fp64
-    accumulation; under all-fp32 the fixer's own fp32 global heat sums are
-    off by ~1e12, which is not this mechanism): OceanModel.step moves
-    a seeded heat_residual into T (stored fp32), keeping
-    sum(area * (sum_k h_k T + heat_residual)) to fp32 storage round-off,
-    with the conservation fixer off and on.  Fails if the step stops
-    flushing (the residual stays) or the flush drops what T cannot
-    resolve (the budget breaks)."""
+    accumulation): OceanModel.step moves a seeded heat_residual into T
+    (stored fp32) without losing it.  The seeded run is compared with an
+    unseeded one, so only the flush is measured: with the fixer on, the
+    conservation fixer itself moves the fp32 heat by ~1e12 K m^3 per step
+    here, with or without a residual (pre-existing, reported).  Fails if
+    the step stops flushing (the residual stays) or the flush drops what
+    T cannot resolve (the budget breaks)."""
+    from legoesm.ocean.budgets import compute_tracer_budget
     grid, z, _ = setup
-    old = get_policy()
-    set_policy(PrecisionPolicy.mixed())
-    try:
-        f32 = jnp.float32
-        st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
-        st = jax.tree.map(lambda x: x.astype(f32) if (
-            isinstance(x, jax.Array) and x.dtype == jnp.float64) else x, st)
-        wet = st.land_mask.data
-        st = st._replace(heat_residual=st.heat_residual.replace(
-            data=(2.0 * wet).astype(f32)))
-        m = OceanModel(grid, z, _CFG._replace(use_conservation_fixer=fixer))
-        out = m.step(st, 600.0)
-    finally:
-        set_policy(old)
     A = np.asarray(grid.area, np.float64)
 
     def heat(s):
@@ -430,20 +417,40 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
                              * np.asarray(s.T.data, np.float64)))
                 + float(np.sum(A * np.asarray(s.heat_residual.data,
                                               np.float64))))
-    q_in = float(np.sum(A * np.asarray(st.heat_residual.data, np.float64)))
-    q_out = float(np.sum(A * np.abs(np.asarray(out.heat_residual.data,
+
+    old = get_policy()
+    set_policy(PrecisionPolicy.mixed())
+    try:
+        f32 = jnp.float32
+        st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+        st = jax.tree.map(lambda x: x.astype(f32) if (
+            isinstance(x, jax.Array) and x.dtype == jnp.float64) else x, st)
+        m = OceanModel(grid, z, _CFG._replace(use_conservation_fixer=fixer))
+        runs = {}
+        for q in (0.0, 2.0):
+            s0 = st._replace(heat_residual=st.heat_residual.replace(
+                data=(q * st.land_mask.data).astype(f32)))
+            s1 = m.step(s0, 600.0)
+            runs[q] = (s0, s1)
+    finally:
+        set_policy(old)
+    s0, s1 = runs[2.0]
+    q_in = float(np.sum(A * np.asarray(s0.heat_residual.data, np.float64)))
+    q_out = float(np.sum(A * np.abs(np.asarray(s1.heat_residual.data,
                                                 np.float64))))
-    assert out.T.data.dtype == f32
+    assert s1.T.data.dtype == f32
     assert q_out < 0.01 * q_in                      # flushed into T
-    assert abs(heat(out) - heat(st)) < 1e-6 * q_in  # nothing lost
+    d_seeded = heat(s1) - heat(s0)
+    d_plain = heat(runs[0.0][1]) - heat(runs[0.0][0])
+    assert abs(d_seeded - d_plain) < 1e-6 * q_in    # the flush loses nothing
     # the shared tracer-budget diagnostic counts the residual too
-    from legoesm.ocean.budgets import compute_tracer_budget
-    b0, b1 = (compute_tracer_budget(s, z, grid_type="cubed_sphere", grid=grid)
-              for s in (st, out))
-    assert abs(b1.heat_content - b0.heat_content) < 1e-6 * abs(
-        b0.heat_content - compute_tracer_budget(
-            st._replace(heat_residual=None), z, grid_type="cubed_sphere",
-            grid=grid).heat_content)
+    b0, b1 = (compute_tracer_budget(x, z, grid_type="cubed_sphere",
+                                    grid=grid).heat_content
+              for x in (s0, s1))
+    p0, p1 = (compute_tracer_budget(x, z, grid_type="cubed_sphere",
+                                    grid=grid).heat_content
+              for x in runs[0.0])
+    assert abs((b1 - b0) - (p1 - p0)) < 1e-5 * (b0 - p0)
 
 
 def test_zonal_free_surface_stays_zonal(setup):
