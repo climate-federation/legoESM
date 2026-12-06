@@ -18,6 +18,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNHState, make_state
+from legoesm.atmosphere.physics._shared import exner_function
 
 
 def _np(x):
@@ -215,6 +216,20 @@ def rest_state(grid, metrics, *, p_of_z, T_of_z) -> ICONNHState:
     zeros_w = jnp.zeros((grid.n_cells, metrics.nlev + 1))
     return make_state(zeros_e, zeros_w, jnp.asarray(rho), jnp.asarray(exner),
                       jnp.asarray(theta_v), metrics)
+
+
+def state_from_columns(grid, metrics, *, T_v, p, vn, tracers=None) -> ICONNHState:
+    """State from cell columns on ``metrics.z_mc`` (e.g. a reanalysis
+    interpolated to the model's heights): virtual temperature ``T_v`` [K] and
+    pressure ``p`` [Pa] ``(nC, nlev)``, edge-normal wind ``vn`` ``(nE, nlev)``
+    [m/s]; ``w`` from :func:`init_w`; ICON's hydrostatic adjustment (``T_v``
+    kept, the lowest level's exner kept)."""
+    exner = _np(exner_function(jnp.asarray(_np(p))))
+    rho, exner, theta_v = hydrostatic_adjustment(exner, _np(T_v) / exner, metrics)
+    vn = _np(vn)
+    w = init_w(vn, grid, metrics, vct_b_profile(metrics))
+    return make_state(jnp.asarray(vn), jnp.asarray(w), jnp.asarray(rho), jnp.asarray(exner),
+                      jnp.asarray(theta_v), metrics, tracers=tracers)
 
 
 def isothermal_rest(grid, metrics, T0: float = 300.0, p_sfc: float = 1.0e5) -> ICONNHState:

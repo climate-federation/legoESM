@@ -888,6 +888,7 @@ def create_atmosphere_dycore(
     fv3_duo_bundle=None,
     latlon_native_grid=None,
     icon_native_grid=None,
+    icon_topography=None,
 ) -> Any:
     """Resolve and instantiate the configured atmosphere dynamical core.
 
@@ -898,6 +899,9 @@ def create_atmosphere_dycore(
     ``latlon_native_grid``: the lat-lon COLUMN lane's native grid (``grid``
     is then its column mesh); the C-grid dycore is built on it and wrapped
     in :class:`LatLonCGridColumnModel`.
+
+    ``icon_topography``: the ICON-NH column lane's dynamics terrain [m] on
+    the ICON triangles (the driver's terrain product); None = flat.
 
     Parameters
     ----------
@@ -1275,28 +1279,34 @@ def create_atmosphere_dycore(
         # ICON grid the driver made at grid creation (``grid`` is its column
         # mesh).  The column physics is coupled through ICON's own pressures
         # (ICONColumnModel); moist schemes carry the registry's specific
-        # tracers (moisture in theta_v and rho); terrain and MPI are refused.
+        # tracers (moisture in theta_v and rho); MPI is refused.  The dynamics
+        # terrain is the driver's terrain product on the triangles
+        # (``icon_topography`` [m], decision C), the SLEVE surface.
         if icon_native_grid is None:
             raise ValueError("icon_nh column lane: the driver built no ICON grid "
                              "(grid_type must be 'mpas')")
+        if icon_topography is None and (
+                str(getattr(config, "topography", "flat")) != "flat"
+                or getattr(config, "geography", "")):
+            raise ValueError("icon_nh column lane: topography/geography set but the "
+                             "driver passed no terrain product (icon_topography)")
         _active = []
-        if str(getattr(config, "topography", "flat")) != "flat":
-            _active.append("topography")
         if getattr(config, "held_suarez_forcing", False):
             _active.append("held_suarez_forcing")
         if config.distributed:
             _active.append("distributed")
-        if config.ic != "default":
-            # the lane builds only the isothermal rest IC at T_init
+        if config.ic not in ("default", "era5"):
+            # the lane builds the isothermal rest IC at T_init or the ERA5 IC
             _active.append(f"ic={config.ic!r}")
         _icon_moist_refusals(config)
         if _active:
             raise NotImplementedError(
-                "icon_nh column lane is single device, flat terrain; not wired: "
+                "icon_nh column lane is single device; not wired: "
                 f"{sorted(_active)}")
         from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
         metrics = build_icon_metrics(icon_native_grid,
-                                     ICONVerticalConfig(num_levels=int(nlev)))
+                                     ICONVerticalConfig(num_levels=int(nlev)),
+                                     topography=icon_topography)
         return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
                                sigma, grid, T_init=float(config.T_init))
 

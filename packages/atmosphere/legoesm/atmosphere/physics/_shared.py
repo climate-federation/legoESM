@@ -126,6 +126,20 @@ def heights_from_layer_dz(dz):
     return z_full, z_half
 
 
+def hydrostatic_geopotential(T, q_v, p_half):
+    """Surface-relative hydrostatic geopotential, surface-last.
+
+    geo_half[:, nlev] = 0; layer increments R_d*Tv*ln(p_lo/p_hi) are summed
+    from the surface upward; geo_full is the half-level midpoint.
+    """
+    geo_half = jnp.zeros_like(p_half)
+    Tv = virtual_temperature(T, q_v)
+    dphi = constants.R_d * Tv * jnp.log(p_half[:, 1:] / p_half[:, :-1])
+    geo_half = geo_half.at[:, :-1].set(jnp.cumsum(dphi[:, ::-1], axis=1)[:, ::-1])
+    geo_full = 0.5 * (geo_half[:, :-1] + geo_half[:, 1:])
+    return geo_full, geo_half
+
+
 def compute_layer_dz(T, p_half, q_v=None):
     """Approximate layer thicknesses from hydrostatic balance.
 
