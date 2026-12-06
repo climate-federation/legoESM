@@ -191,9 +191,11 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
 
     nlev, Hmax, dt = 4, 4000.0, 225.0
     out = tmp_path / "out"; (out / "coupled").mkdir(parents=True)
-    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
-        {"config": {"precision": "fp64", "resolved_config": {"cli_args": {"dt": dt}},
-                    "coupled": {"ocean_nlev": nlev, "ocean_H_max_m": Hmax, "ocean_ic": "qobs"}}}))
+    def manifest(ic):
+        (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+            {"config": {"precision": "fp64", "resolved_config": {"cli_args": {"dt": dt}},
+                        "coupled": {"ocean_nlev": nlev, "ocean_H_max_m": Hmax, "ocean_ic": ic}}}))
+    manifest("qobs")
     mesh = create_voronoi_mesh(2); z = create_ocean_z_star(nlev, H_max=Hmax)
     Ts = qobs_sst_C(np.degrees(np.asarray(mesh.latCell)))
     s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
@@ -247,13 +249,14 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     save(2, T0 + 1.0, eta2, wet); save(6, bad + 2.0, eta6, wet)
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "day6 [False, True, True]" in r.stderr
-    dry = wet.copy(); dry[0] = 0.0                      # NaN only in a dry cell, at both ends
+    lat = np.degrees(np.asarray(mesh.latCell))
+    dry = wet.copy(); dry[0] = 0.0; dry[lat >= 60.0] = 0.0   # NaN only in a dry cell; 60-90N all land
     nan_dry = lambda a: np.where(np.arange(a.shape[0]).reshape((-1,) + (1,) * (a.ndim - 1)) == 0, np.nan, a)
     save(2, nan_dry(T0 + 1.0), nan_dry(eta2), dry, S=nan_dry(S0))
     save(6, nan_dry(T0 + 3.0), nan_dry(eta6), dry, S=nan_dry(S0))
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
-    assert "nan" not in r.stdout.lower()
+    assert "nan" not in r.stdout.lower() and "  60.. 90 | no wet cells" in r.stdout
     save(2, T0 + 1.0, eta2, np.where(np.arange(wet.size) == 0, np.nan, wet))
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "values other than 0/1" in r.stderr
@@ -267,6 +270,11 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     for d in ("6", "0"):
         r = subprocess.run(cmd[:-1] + [d], capture_output=True, text=True)
         assert r.returncode != 0 and "day_from" in r.stderr
+    save(2, T0 + 1.0, eta2, wet); manifest("rest")      # not Qobs: no IC rebuild needed between checkpoints
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = subprocess.run(cmd[:-1], capture_output=True, text=True)
+    assert r.returncode != 0 and "ocean_ic='qobs' only" in r.stderr
 
 
 def test_far_from_ridge_wraps_longitude():

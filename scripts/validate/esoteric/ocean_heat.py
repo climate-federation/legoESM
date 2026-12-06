@@ -28,8 +28,9 @@ def storage_rate(T0, h0, T1, h1, area, days):
 
 
 def check_supported(ocean_ic, H_wet, H_max):
-    """The day-0 rebuild reproduces only the Qobs IC on a flat full-depth ocean."""
-    if ocean_ic != "qobs":
+    """Layer thicknesses are rebuilt as pure z* (flat full-depth ocean only); the day-0 rebuild
+    also needs the Qobs IC (ocean_ic None = no IC rebuild, checkpoint reference)."""
+    if ocean_ic is not None and ocean_ic != "qobs":
         raise ValueError(f"day-0 rebuild supports ocean_ic='qobs' only, run used {ocean_ic!r}")
     if not np.allclose(H_wet, H_max):
         raise ValueError(f"wet depths span {H_wet.min():.0f}-{H_wet.max():.0f} m, not flat {H_max:.0f} m "
@@ -75,15 +76,16 @@ def main(argv):
     mesh = create_voronoi_mesh(lev)
     z = create_ocean_z_star(nlev, H_max=Hmax)
     lat = np.degrees(np.asarray(mesh.latCell)); area = np.asarray(mesh.areaCell)
-    Ts = qobs_sst_C(lat)
-    s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
-                               H_max=Hmax, land_lat_threshold=90.0)
     ck = np.load(f"{out}/coupled_day_{day:04d}.npz", allow_pickle=True)
     check_ocean_day(ck, day, man["config"]["resolved_config"]["cli_args"]["dt"])
     T1, S1, eta1, H, wet = ocean_fields(ck, day, area.size, nlev)
-    check_supported(find_key(man, "ocean_ic"), H[wet], Hmax)
-    T0, S0, eta0 = (np.asarray(f.data) for f in (s0.T, s0.S, s0.eta))
-    if day_from:
+    check_supported(None if day_from else find_key(man, "ocean_ic"), H[wet], Hmax)
+    if not day_from:
+        Ts = qobs_sst_C(lat)
+        s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
+                                   H_max=Hmax, land_lat_threshold=90.0)
+        T0, S0, eta0 = (np.asarray(f.data) for f in (s0.T, s0.S, s0.eta))
+    else:
         ck0 = np.load(f"{out}/coupled_day_{day_from:04d}.npz", allow_pickle=True)
         check_ocean_day(ck0, day_from, man["config"]["resolved_config"]["cli_args"]["dt"])
         T0, S0, eta0, H0, wet0 = ocean_fields(ck0, day_from, area.size, nlev)
@@ -112,6 +114,9 @@ def main(argv):
           + ",".join(map(str, levels)))
     for a, b in BANDS:
         m = wet & (lat >= a) & (lat < b); w = area[m]
+        if not m.any():
+            print(f"{a:4d}..{b:3d} | no wet cells")
+            continue
         lv = [np.sum((T1[m, k] - T0[m, k]) * w) / w.sum() for k in levels]
         rf, rl = (storage_rate(T0[m], h0[m], T1[m], hh[m], w, span) for hh in (h0, h1))
         print(f"{a:4d}..{b:3d} | {lv[0]:+6.2f} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(f"{v:+6.2f}" for v in lv))
