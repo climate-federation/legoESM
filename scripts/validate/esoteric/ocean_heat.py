@@ -48,6 +48,15 @@ def _ckpt_field(ck, name):
     return np.asarray(ck[f"ocean3d_.{name}.[<flat index 0>]"])
 
 
+def ocean_fields(ck, day, ncell, nlev):
+    """T, S, eta, H_bathy, wet mask of an ocean checkpoint; refused unless each has the mesh shape."""
+    f = {n: _ckpt_field(ck, n) for n in ("T", "S", "eta", "H_bathy", "land_mask")}
+    bad = {n: a.shape for n, a in f.items() if a.shape != ((ncell, nlev) if n in ("T", "S") else (ncell,))}
+    if bad:
+        raise ValueError(f"bad ocean shapes day{day}: {bad}, mesh nCells {ncell} nlev {nlev}")
+    return f["T"], f["S"], f["eta"], f["H_bathy"], f["land_mask"] > 0.5
+
+
 def main(argv):
     from legoesm.forcing.analytical import qobs_sst_C
     from legoesm.grids.voronoi import create_voronoi_mesh
@@ -69,24 +78,22 @@ def main(argv):
                                H_max=Hmax, land_lat_threshold=90.0)
     ck = np.load(f"{out}/coupled_day_{day:04d}.npz", allow_pickle=True)
     check_ocean_day(ck, day, man["config"]["resolved_config"]["cli_args"]["dt"])
-    T1, S1, eta1 = _ckpt_field(ck, "T"), _ckpt_field(ck, "S"), _ckpt_field(ck, "eta")
-    wet, H = _ckpt_field(ck, "land_mask") > 0.5, _ckpt_field(ck, "H_bathy")
+    T1, S1, eta1, H, wet = ocean_fields(ck, day, area.size, nlev)
     check_supported(find_key(man, "ocean_ic"), H[wet], Hmax)
     T0, S0, eta0 = (np.asarray(f.data) for f in (s0.T, s0.S, s0.eta))
     if day_from:
         ck0 = np.load(f"{out}/coupled_day_{day_from:04d}.npz", allow_pickle=True)
         check_ocean_day(ck0, day_from, man["config"]["resolved_config"]["cli_args"]["dt"])
-        if not (np.array_equal(_ckpt_field(ck0, "H_bathy"), H)
-                and np.array_equal(_ckpt_field(ck0, "land_mask") > 0.5, wet)):
+        T0, S0, eta0, H0, wet0 = ocean_fields(ck0, day_from, area.size, nlev)
+        if not (np.array_equal(H0, H) and np.array_equal(wet0, wet)):
             raise ValueError(f"bathymetry or wet mask differs between day {day_from} and day {day}")
-        T0, S0, eta0 = (_ckpt_field(ck0, n) for n in ("T", "S", "eta"))
-    if T0.shape != T1.shape or eta0.shape != eta1.shape or eta1.shape != wet.shape:
-        raise ValueError(f"bad ocean T/eta shapes: T day{day_from} {T0.shape} day{day} {T1.shape}, "
-                         f"eta {eta0.shape} {eta1.shape}, wet mask {wet.shape}")
-    finite = [bool(np.all(np.isfinite(a[wet]))) for a in (T0, eta0, T1, eta1)]
+    if T0.shape != T1.shape or S0.shape != S1.shape or eta0.shape != eta1.shape:
+        raise ValueError(f"bad ocean shapes: rebuilt IC T {T0.shape} S {S0.shape} eta {eta0.shape}, "
+                         f"day{day} {T1.shape} {S1.shape} {eta1.shape}")
+    finite = [bool(np.all(np.isfinite(a[wet]))) for a in (T0, S0, eta0, T1, S1, eta1)]
     if not all(finite):
-        raise ValueError(f"bad ocean T/eta: all wet values finite (T, eta) day{day_from} {finite[:2]} "
-                         f"day{day} {finite[2:]}")
+        raise ValueError(f"bad ocean state: all wet values finite (T, S, eta) day{day_from} {finite[:3]} "
+                         f"day{day} {finite[3:]}")
     h0 = np.asarray(compute_layer_thickness(eta0, H, z))
     h1 = np.asarray(compute_layer_thickness(eta1, H, z))
     aw = area * wet

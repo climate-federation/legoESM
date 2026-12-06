@@ -229,17 +229,25 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     bad = T0 + 1.0; bad[np.flatnonzero(wet > 0.5)[0], 0] = np.nan
     save(2, bad, eta2, wet)
     r = subprocess.run(cmd, capture_output=True, text=True)
-    assert r.returncode != 0 and "bad ocean T" in r.stderr
+    assert r.returncode != 0 and "day2 [False, True, True]" in r.stderr
     bad_eta = eta2.copy(); bad_eta[np.flatnonzero(wet > 0.5)[0]] = np.nan
     save(2, T0 + 1.0, bad_eta, wet)
     r = subprocess.run(cmd, capture_output=True, text=True)
-    assert r.returncode != 0 and "day2 [True, False]" in r.stderr
+    assert r.returncode != 0 and "day2 [True, True, False]" in r.stderr
     save(2, T0 + 1.0, eta2, wet); save(6, T0 + 3.0, bad_eta + 3.0, wet)
     r = subprocess.run(cmd, capture_output=True, text=True)
-    assert r.returncode != 0 and "day6 [True, False]" in r.stderr
-    save(6, (T0 + 3.0)[:-1], eta6[:-1], wet[:-1], H[:-1], S0[:-1])   # one cell short vs the rebuilt IC
-    r = subprocess.run(cmd[:-1], capture_output=True, text=True)
-    assert r.returncode != 0 and "bad ocean T/eta shapes" in r.stderr
+    assert r.returncode != 0 and "day6 [True, True, False]" in r.stderr
+    bad_s = S0.copy(); bad_s[np.flatnonzero(wet > 0.5)[0], 0] = np.nan
+    save(6, T0 + 3.0, eta6, wet, S=bad_s)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "day6 [True, False, True]" in r.stderr
+    save(2, (T0 + 1.0)[:-1], eta2, wet); save(6, (T0 + 3.0)[:-1], eta6, wet)   # both T one cell short
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "bad ocean shapes day6: {'T'" in r.stderr
+    r = subprocess.run(cmd[:-1], capture_output=True, text=True)              # rebuilt-IC path too
+    assert r.returncode != 0 and "bad ocean shapes day6: {'T'" in r.stderr
+    save(6, T0 + 3.0, eta6, wet); r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "bad ocean shapes day2: {'T'" in r.stderr
     r = subprocess.run(cmd[:-1] + ["6"], capture_output=True, text=True)
     assert r.returncode != 0 and "day_from" in r.stderr
 
