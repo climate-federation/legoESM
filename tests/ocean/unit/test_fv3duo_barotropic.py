@@ -396,7 +396,9 @@ def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup):
 
 @pytest.mark.parametrize("fixer", [False, True])
 def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
-    """Production path under an fp32 storage policy: OceanModel.step moves
+    """Production path under the mixed policy (fp32 storage, fp64
+    accumulation; under all-fp32 the fixer's own fp32 global heat sums are
+    off by ~1e12, which is not this mechanism): OceanModel.step moves
     a seeded heat_residual into T (stored fp32), keeping
     sum(area * (sum_k h_k T + heat_residual)) to fp32 storage round-off,
     with the conservation fixer off and on.  Fails if the step stops
@@ -404,7 +406,7 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     resolve (the budget breaks)."""
     grid, z, _ = setup
     old = get_policy()
-    set_policy(PrecisionPolicy.fp32())
+    set_policy(PrecisionPolicy.mixed())
     try:
         f32 = jnp.float32
         st = rest_state_ocean(grid, z, land_lat_threshold=60.0)

@@ -453,7 +453,8 @@ class TestOceanState:
     def test_pytree_compatible(self, ocean_state):
         """State should be a valid JAX pytree."""
         leaves = jax.tree_util.tree_leaves(ocean_state)
-        assert len(leaves) == 7  # u, v, T, S, eta, H_bathy, land_mask
+        # u, v, T, S, eta, H_bathy, land_mask, heat_residual
+        assert len(leaves) == 8
 
     def test_tree_map(self, ocean_state):
         """tree_map should work on ocean state."""
