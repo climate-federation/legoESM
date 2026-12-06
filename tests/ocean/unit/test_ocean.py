@@ -1512,6 +1512,57 @@ class TestLongRunConservation:
         assert abs(gains[False] - forced) < 1e-6 * forced
         assert abs(gains[True] - forced) < 1e-6 * forced
 
+    @pytest.mark.parametrize("rk3", [False, True])
+    def test_heat_fixer_keeps_surface_heat_and_removes_transport_drift(
+            self, rk3):
+        """A moving ocean with a temperature gradient (transport heat drift
+        of tens to hundreds of W/m^2 equivalent at C8) under a uniform
+        100 W/m^2: with the fixer on, the global gain is exactly the forced
+        heat.  Keeping the whole baroclinic heat change (T_mid - T_old)
+        kept the drift too and fails here; keeping nothing fails too."""
+        from legoesm.ocean.physics.combined import OceanPhysicsConfig
+        from legoesm.ocean.state import OceanSurfaceForcing
+        from legoesm.core.precision import (
+            PrecisionPolicy, get_policy, set_policy)
+        from legoesm.ocean.eos import c_sw, rho_0
+        grid = create_cubed_sphere(8)
+        z_coord = create_ocean_z_star(n_levels=6, H_max=4000.0)
+        base = OceanPhysicsConfig()
+        physics = base._replace(
+            surface_forcing=type(base.surface_forcing)(scheme="external"))
+        old = get_policy()
+        set_policy(PrecisionPolicy.fp64())
+        try:
+            state = rest_state_ocean(grid, z_coord, S_uniform=35.0,
+                                     H_max=4000.0)
+            state = jax.tree.map(
+                lambda x: x.astype(jnp.float64) if (
+                    isinstance(x, jax.Array)
+                    and jnp.issubdtype(x.dtype, jnp.floating)) else x, state)
+            lat = jnp.asarray(grid.lat)[..., None]
+            lon = jnp.asarray(grid.lon)[..., None]
+            m3 = state.land_mask.data[..., None] * jnp.ones_like(state.T.data)
+            state = state._replace(
+                T=state.T.replace(data=(5.0 + 20.0 * jnp.cos(lat) ** 2
+                                        + 3.0 * jnp.sin(3.0 * lon)) * m3),
+                u=state.u.replace(
+                    data=0.3 * jnp.cos(lat) * jnp.sin(2.0 * lon) * m3),
+                v=state.v.replace(
+                    data=0.2 * jnp.sin(3.0 * lon) * jnp.cos(lat) * m3))
+            wet = (state.land_mask.data > 0.5).astype(jnp.float64)
+            forcing = OceanSurfaceForcing(q_net=100.0 * wet)
+            config = OceanConfig(physics=physics, use_conservation_fixer=True,
+                                 baroclinic_rk3=rk3)
+            model = OceanModel(grid, z_coord, config)
+            _, h0, _, _ = self._ocean_invariants(state, grid, z_coord, config)
+            out = model.step(state, 1800.0, surface_forcing=forcing)
+            _, h1, _, _ = self._ocean_invariants(out, grid, z_coord, config)
+        finally:
+            set_policy(old)
+        forced = float(1800.0 * jnp.sum(grid.area * 100.0 * wet)
+                       / (rho_0 * c_sw))
+        assert abs((h1 - h0) - forced) < 1e-6 * forced
+
     def test_longrun_stability_without_fixer(self):
         """50-step integration WITHOUT fixer: state should remain finite and bounded."""
         grid = create_cubed_sphere(8)

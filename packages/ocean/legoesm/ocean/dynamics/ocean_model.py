@@ -177,8 +177,32 @@ class OceanModel:
             self._physics_fn = make_ocean_physics(
                 self.config.physics,
                 eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear))
+            self._surface_heat_fn = make_ocean_physics(
+                self.config.physics,
+                eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear),
+                surface_only=True)
         else:
             self._physics_fn = None
+            self._surface_heat_fn = None
+
+    def _surface_heat_gain(self, state, surface_forcing, dt, stages):
+        """Global heat [K m^3] the baroclinic update took from outside:
+        dt * sum_stages(w * sum(area * wet * h_old * dT_surface(stage)))"""
+        if self._surface_heat_fn is None:
+            return 0.0
+        _M = "ocean_diagnostics"
+        h_old = cast(compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m),
+            _M, "accumulate")
+        wa = cast(self.grid.area * state.land_mask.data, _M, "accumulate")
+        gain = 0.0
+        for st, w in stages:
+            dT = self._surface_heat_fn(
+                st, self.grid, self.z_coord, surface_forcing, dt=dt).dT_dt.data
+            gain = gain + w * jnp.sum(
+                wa[..., None] * h_old * cast(dT, _M, "accumulate"))
+        return ocean_global_sum(dt * gain)
 
     @staticmethod
     def _validate_config(config: OceanConfig) -> None:
@@ -420,6 +444,9 @@ class OceanModel:
 
             s1 = _upd(state, _bc(state), 1.0)
             s2 = _comb(state, _upd(s1, _bc(s1), 1.0), 0.75, 0.25)
+            # state_mid = state + dt*(k1/6 + k2/6 + 2*k3/3)
+            rk3_stages = ((state, 1.0 / 6.0), (s1, 1.0 / 6.0),
+                          (s2, 2.0 / 3.0))
             state_mid = _comb(state, _upd(s2, _bc(s2), 1.0),
                               1.0 / 3.0, 2.0 / 3.0)
         else:
@@ -434,6 +461,7 @@ class OceanModel:
             u_new = state.u.data + dt * tend.du_dt.data
             v_new = state.v.data + dt * tend.dv_dt.data
 
+            rk3_stages = ((state, 1.0),)
             state_mid = state._replace(
                 u=state.u.replace(data=u_new),
                 v=state.v.replace(data=v_new),
@@ -477,21 +505,12 @@ class OceanModel:
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
-            # The baroclinic update's heat change (surface fluxes; transport
-            # sums to ~0) is real: the fixer keeps it and removes only drift,
-            # as the MPAS lane does.  Without this the heat fixer reset the
-            # global heat to the previous step's value, cancelling the net
-            # surface heat flux.  Heat only: salt awaits the owner.
-            _M = "ocean_diagnostics"
-            h_old = cast(compute_layer_thickness(
-                state.eta.data, state.H_bathy.data, self.z_coord,
-                min_water_column_m=self.config.min_water_column_m),
-                _M, "accumulate")
-            wa = cast(self.grid.area * state.land_mask.data, _M, "accumulate")
-            dT = (cast(state_mid.T.data, _M, "accumulate")
-                  - cast(state.T.data, _M, "accumulate"))
-            expected_dHeat = ocean_global_sum(
-                jnp.sum(wa[..., None] * h_old * dT))
+            # The fixer keeps the heat the ocean takes from outside (surface
+            # forcing + penetrating shortwave, as the step applied it) and
+            # removes the rest, i.e. the transport's drift.  Heat only: salt
+            # awaits the owner.
+            expected_dHeat = self._surface_heat_gain(
+                state, surface_forcing, dt, rk3_stages)
             state_new = ocean_conservation_fixer(
                 state_new, state, self.grid, self.z_coord, self.config,
                 expected_dHeat=expected_dHeat,
