@@ -40,6 +40,9 @@ def _props(cfg, c, n_cloud, **kw):
 def test_radii_are_cams_in_cloud_number_over_ast():
     c = cc.columns(6)
     a = _props(cc.cloud_config(cam6_rad_prognostic_nc=True), c, c["n_c_tracer"])
+    # the tracer here is far above 1 m-3 in cloud, so the in-cloud path's constant
+    # fallback (n <= 1) never acts and the two routes must agree
+    assert float(jnp.min(c["n_c_tracer"])) > 1.0
     ref = _props(cc.cloud_config(), c, c["n_c_tracer"] / jnp.maximum(a.ast, 1e-4),
                  n_cloud_in_cloud=True)
     for k in ("r_eff_liq", "liq_mu", "r_eff_ice"):
@@ -48,6 +51,23 @@ def test_radii_are_cams_in_cloud_number_over_ast():
     off = _props(cc.cloud_config(), c, c["n_c_tracer"])
     assert off.liq_mu is None and a.liq_mu is not None
     assert not np.allclose(np.asarray(off.r_eff_liq), np.asarray(a.r_eff_liq))
+
+
+def test_vanishing_number_goes_to_cams_bounded_psd_not_a_constant():
+    """CAM passes NUMLIQ to the bounded PSD as it is: a liquid cell with no droplets
+    takes the largest-droplet bound, never the specified Nc_default (codex finding)."""
+    c = cc.columns(6)
+    on = cc.cloud_config(cam6_rad_prognostic_nc=True)
+    liq = np.asarray(c["q_c"]) > 1e-6
+    n0 = jnp.where(jnp.asarray(liq), 0.0, c["n_c_tracer"])
+    a, b = _props(on, c, n0), _props(on, c, jnp.where(jnp.asarray(liq), 1e-6, c["n_c_tracer"]))
+    r = np.asarray(a.r_eff_liq)
+    assert np.all(np.isfinite(r)) and liq.any()
+    np.testing.assert_allclose(r[liq], np.asarray(b.r_eff_liq)[liq], rtol=1e-12)
+    dflt = _props(on, c, jnp.where(jnp.asarray(liq), on.Nc_default, c["n_c_tracer"]))
+    assert not np.allclose(r[liq], np.asarray(dflt.r_eff_liq)[liq])
+    g = jax.grad(lambda n: jnp.sum(_props(on, c, n).r_eff_liq))(n0)
+    assert np.all(np.isfinite(np.asarray(g)))
 
 
 def test_refused_outside_its_droplet_number():

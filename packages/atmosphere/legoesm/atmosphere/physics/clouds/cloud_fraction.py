@@ -1749,7 +1749,10 @@ def compute_cloud_properties(
         # r_eff_liq rather than the PSD.  Radiatively irrelevant at those water
         # paths, but the gate and the PSD do look at different condensate.
         _nc_is_specified = n_cloud <= 1.0
-        n_cloud = jnp.where(n_cloud > 1.0, n_cloud, config.Nc_default)
+        if not config.cam6_rad_prognostic_nc:
+            # CAM6 hands the prognostic number to its bounded PSD as it is
+            # (micro_mg_cam.F90:2539), so the switch takes no constant fallback.
+            n_cloud = jnp.where(n_cloud > 1.0, n_cloud, config.Nc_default)
         # MOIST density, same basis as the bridges that produced ``n_cloud``
         # from the per-mass tracer: a dry rho here un-does that conversion
         # with a different density and biases nc_permass — hence LAMC and
