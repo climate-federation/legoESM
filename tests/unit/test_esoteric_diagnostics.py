@@ -230,6 +230,10 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     save(2, bad, eta2, wet)
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode != 0 and "bad ocean T" in r.stderr
+    bad_eta = eta2.copy(); bad_eta[np.flatnonzero(wet > 0.5)[0]] = np.nan
+    save(2, T0 + 1.0, bad_eta, wet)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "bad ocean T/eta" in r.stderr
     r = subprocess.run(cmd[:-1] + ["6"], capture_output=True, text=True)
     assert r.returncode != 0 and "day_from" in r.stderr
 

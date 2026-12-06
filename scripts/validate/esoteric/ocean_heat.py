@@ -80,8 +80,10 @@ def main(argv):
                 and np.array_equal(_ckpt_field(ck0, "land_mask") > 0.5, wet)):
             raise ValueError(f"bathymetry or wet mask differs between day {day_from} and day {day}")
         T0, S0, eta0 = (_ckpt_field(ck0, n) for n in ("T", "S", "eta"))
-    if T0.shape != T1.shape or not (np.all(np.isfinite(T1[wet])) and np.all(np.isfinite(T0[wet]))):
-        raise ValueError(f"bad ocean T: day0 {T0.shape}, day{day} {T1.shape}")
+    finite = [bool(np.all(np.isfinite(a[wet]))) for a in (T0, eta0, T1, eta1)]
+    if T0.shape != T1.shape or not all(finite):
+        raise ValueError(f"bad ocean T/eta: shapes day{day_from} {T0.shape} day{day} {T1.shape}; "
+                         f"all wet values finite (T, eta) day{day_from} {finite[:2]} day{day} {finite[2:]}")
     h0 = np.asarray(compute_layer_thickness(eta0, H, z))
     h1 = np.asarray(compute_layer_thickness(eta1, H, z))
     aw = area * wet
