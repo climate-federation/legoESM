@@ -1483,15 +1483,31 @@ class TestLongRunConservation:
         wet = (state.land_mask.data > 0.5).astype(state.T.data.dtype)
         forcing = OceanSurfaceForcing(q_net=100.0 * wet)
         gains = {}
-        for fixer in (False, True):
-            config = OceanConfig(physics=physics, use_conservation_fixer=fixer)
-            model = OceanModel(grid, z_coord, config)
-            _, h0, _, _ = self._ocean_invariants(state, grid, z_coord, config)
-            out = model.step(state, 1800.0, surface_forcing=forcing)
-            _, h1, _, _ = self._ocean_invariants(out, grid, z_coord, config)
-            gains[fixer] = h1 - h0
+        # fp64 storage: an fp32 global heat sum (~1e19) cannot resolve a
+        # one-step gain of ~1e13
+        from legoesm.core.precision import (
+            PrecisionPolicy, get_policy, set_policy)
+        old = get_policy()
+        set_policy(PrecisionPolicy.fp64())
+        try:
+            state = jax.tree.map(
+                lambda x: x.astype(jnp.float64) if (
+                    isinstance(x, jax.Array)
+                    and jnp.issubdtype(x.dtype, jnp.floating)) else x, state)
+            for fixer in (False, True):
+                config = OceanConfig(physics=physics,
+                                     use_conservation_fixer=fixer)
+                model = OceanModel(grid, z_coord, config)
+                _, h0, _, _ = self._ocean_invariants(
+                    state, grid, z_coord, config)
+                out = model.step(state, 1800.0, surface_forcing=forcing)
+                _, h1, _, _ = self._ocean_invariants(
+                    out, grid, z_coord, config)
+                gains[fixer] = h1 - h0
+        finally:
+            set_policy(old)
         assert gains[False] > 0.0
-        assert abs(gains[True] - gains[False]) < 1e-3 * gains[False]
+        assert abs(gains[True] - gains[False]) < 1e-6 * gains[False]
 
     def test_longrun_stability_without_fixer(self):
         """50-step integration WITHOUT fixer: state should remain finite and bounded."""
