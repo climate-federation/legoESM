@@ -24,7 +24,8 @@ from legoesm.training.era5_to_state import ERA5Slice, era5_to_height_columns  # 
 
 PLEV = 100.0 * np.array([50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000.0])
 T0, P0, PHIS_RAW = 220.0, 1.0e5, 500.0 * constants.g
-ERR_TOL = float("inf")  # MEASURE-THEN-PIN
+# measured level-4 max vn error 0.2606 m/s (2-degree source, IDW regrid + c_lin_e), x1.5
+ERR_TOL = 1.5 * 0.2606
 
 
 def _era5(T=T0, q=0.0, u=None, phis=PHIS_RAW, n_lat=91, n_lon=180):

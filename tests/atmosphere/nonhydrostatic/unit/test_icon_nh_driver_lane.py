@@ -212,7 +212,7 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
     from legoesm.training import era5_to_state as e2s
     from legoesm.thermo import virtual_temperature
-    T0, P0, q = 230.0, 1.0e5, (0.004 if moist else 0.0)
+    T0, P0, q = 230.0, 1.0e5, (4e-5 if moist else 0.0)   # ~50 % RH at 230 K: no rain
     plev = 100.0 * np.array([50, 100, 200, 300, 500, 700, 850, 1000.0])
     lat = np.linspace(-np.pi / 2, np.pi / 2, 61)
     lon = np.linspace(0.0, 2 * np.pi * (1 - 1 / 120), 120)

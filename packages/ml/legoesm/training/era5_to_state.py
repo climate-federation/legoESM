@@ -2054,22 +2054,28 @@ def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
        log-p rule (:func:`interp_pressure_to_sigma` at ``p = p_s``: linear in
        ln p between the bracketing levels, constant beyond the deepest).
        Below-ground levels are not used.
-    4. Node heights: hypsometric, trapezoid in ln p from the surface up, with
-       ``T_v`` (moist) or ``T`` (dry: the dry core's balance has no vapour).
+    4. Node heights: the shared hydrostatic geopotential
+       (:func:`hydrostatic_geopotential`, exact in ln p per layer) with the
+       nodes as half levels and the layer T, q the nodes' mean; dry: q = 0
+       (the dry core's balance has no vapour).
     5. Above the top ERA5 level T, q, u, v are held constant and ln p
        continues isothermally at the top node's ``T_v`` -- the lanes'
        hold-constant rule (vote 2026-12-05, author/codex/GLM: B/B/B).
-    6. T, q, u, v and ln p linear in z onto ``z_target`` (exact for an
-       isothermal atmosphere, where ln p is linear in z).
+    6. T, q, u, v and ln p linear in z onto ``z_target`` (``jnp.interp`` per
+       column; exact for an isothermal atmosphere, where ln p is linear in z).
 
     ``z_target`` ``(nC, nlev)`` [m] must lie above ``z_s``.  Returns numpy
     float64 ``T, q, u, v, p`` ``(nC, nlev)`` (q specific, >= 0) and
     ``n_above_top`` (target points above the top ERA5 level).
     """
+    import jax
+
+    from legoesm.atmosphere.physics._shared import (
+        hydrostatic_geopotential, virtual_temperature,
+    )
     from legoesm.grids.regridding import (
         compute_latlon_to_voronoi_weights, regrid_scalar,
     )
-    from legoesm.thermo import virtual_temperature
 
     w = compute_latlon_to_voronoi_weights(
         np.asarray(era5.lat), np.asarray(era5.lon), np.asarray(lat), np.asarray(lon))
@@ -2098,38 +2104,34 @@ def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
         return np.concatenate([np.where(above, f, fs[:, None]), fs[:, None]], axis=1)
 
     fields = {"T": nodes(T), "q": nodes(q), "u": nodes(u), "v": nodes(v)}
-    Tv = (np.asarray(virtual_temperature(fields["T"], fields["q"])) if moist
-          else fields["T"])
-    # z UP; dz >= 0 (P increases with index); below-ground nodes sit at p_s
-    # and add zero thickness
-    dz = (constants.R_d / constants.g * 0.5 * (Tv[:, :-1] + Tv[:, 1:])
-          * np.log(P[:, 1:] / P[:, :-1]))
-    z = z_s[:, None] + np.concatenate(
-        [np.cumsum(dz[:, ::-1], axis=1)[:, ::-1], np.zeros_like(z_s)[:, None]], axis=1)
-    lnP = np.log(P)
+    # node heights: the nodes are the integrator's half levels, the layers'
+    # T, q the two nodes' mean (q = 0 dry: the dry core's balance has no
+    # vapour); below-ground nodes sit at p_s (zero thickness)
+    q_bal = fields["q"] if moist else np.zeros_like(fields["q"])
+    _, geo_half = hydrostatic_geopotential(
+        0.5 * (fields["T"][:, :-1] + fields["T"][:, 1:]),
+        0.5 * (q_bal[:, :-1] + q_bal[:, 1:]), P)
+    z = z_s[:, None] + np.asarray(geo_half) / constants.g
     z_target = np.asarray(z_target, dtype=np.float64)
+    if np.any(z_target < z_s[:, None]):
+        raise ValueError("era5_to_height_columns: a target height lies below "
+                         "the model terrain z_s")
     n_above_top = int(np.sum(z_target > z[:, :1]))
-    # isothermal extension node above every target
+    # extension node above every target: T, q, u, v held, p barometric at the
+    # top node's T_v
     z_ext = max(float(np.max(z_target)), float(np.max(z[:, 0]))) + 1000.0
-    lnP_ext = lnP[:, 0] - constants.g * (z_ext - z[:, 0]) / (constants.R_d * Tv[:, 0])
+    _, p_ext = _apply_phis_hydrostatic_adjustment(
+        constants.g * z[:, 0], constants.g * z_ext, P[:, 0],
+        virtual_temperature(fields["T"][:, 0], q_bal[:, 0]),
+        sigma=None, is_hybrid=False)
     z = np.concatenate([np.full_like(z_s, z_ext)[:, None], z], axis=1)
-    lnP = np.concatenate([lnP_ext[:, None], lnP], axis=1)
     fields = {k: np.concatenate([f[:, :1], f], axis=1) for k, f in fields.items()}
-    fields["lnP"] = lnP
-
-    n_nodes = z.shape[1]
-    rows = np.arange(z.shape[0])
-    out = {k: np.empty_like(z_target) for k in fields}
-    for k in range(z_target.shape[1]):
-        zt = z_target[:, k]
-        lo = np.sum(z > zt[:, None], axis=1)          # first node at or below zt
-        if np.any(lo > n_nodes - 1):
-            raise ValueError("era5_to_height_columns: a target height lies below "
-                             "the model terrain z_s")
-        hi = lo - 1
-        a = (zt - z[rows, lo]) / (z[rows, hi] - z[rows, lo])
-        for nm, f in fields.items():
-            out[nm][:, k] = f[rows, lo] + a * (f[rows, hi] - f[rows, lo])
+    fields["lnP"] = np.log(np.concatenate([np.asarray(p_ext)[:, None], P], axis=1))
+    # linear in z, column by column (nodes reversed: z increasing)
+    interp = jax.vmap(jnp.interp)
+    zn = jnp.asarray(z[:, ::-1])
+    out = {k: np.asarray(interp(jnp.asarray(z_target), zn, jnp.asarray(f[:, ::-1])))
+           for k, f in fields.items()}
     out["p"] = np.exp(out.pop("lnP"))
     out["n_above_top"] = n_above_top
     return out
