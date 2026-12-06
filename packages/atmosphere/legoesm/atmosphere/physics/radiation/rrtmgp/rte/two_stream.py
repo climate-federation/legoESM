@@ -487,7 +487,8 @@ def solve_lw(
       # ``safe_divide`` avoids the -a/b^2 VJP overflow at the tau floor
       # (same rationale as the shortwave aerosol mix in ``solve_sw``).
       tau_bg = jnp.maximum(precomputed_props['optical_depth'], 1.0e-12)
-      tau_aer = jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      tau_aer = jnp.maximum(_band_of(aerosol_absorption_optical_depth, tau_bg,
+                                     optics_lib.gas_optics_lw, igpt), 0.0)
       tau_tot = tau_bg + tau_aer
       w_tot = jnp.clip(
           safe_divide(
@@ -668,6 +669,14 @@ def compute_sw_optical_props_gpt(
       igpt, optics_lib, sw_optical_props, aerosol_optical_depth,
       aerosol_single_scattering_albedo, aerosol_asymmetry_factor,
       aerosol_volcanic_moments)
+
+
+def _band_of(aerosol_tau, background, gas_optics, igpt):
+  """A per-band aerosol optical depth (leading band axis) at this g-point's
+  band; a band-independent one (same rank as ``background``) unchanged."""
+  if aerosol_tau.ndim > background.ndim:
+    return aerosol_tau[gas_optics.g_point_to_bnd[igpt]]
+  return aerosol_tau
 
 
 def _mix_sw_aerosol_and_clip(
@@ -864,7 +873,9 @@ def compute_lw_optical_field(
     if aerosol_absorption_optical_depth is not None:
       # LW aerosol is a pure absorber (ssa=0): add its absorption OD directly,
       # matching the solve_lw aerosol treatment.
-      abs_od = abs_od + jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      abs_od = abs_od + jnp.maximum(_band_of(
+          aerosol_absorption_optical_depth, abs_od, optics_lib.gas_optics_lw,
+          igpt), 0.0)
     return {
         'abs_optical_depth': abs_od,
         'planck_src': planck['planck_src'],

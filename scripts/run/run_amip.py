@@ -2893,6 +2893,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 prognostic droplet number with CAM6 "
                              "prescribed-aerosol activation (MPAS lane). "
                              "Needs --cam6-aerosol-dir.")
+    parser.add_argument("--morrison-droplet-activation", choices=["cam6_modal", "cam6_bulk"],
+                        default=ExperimentConfig._field_defaults["morrison_droplet_activation"],
+                        dest="morrison_droplet_activation",
+                        help="Droplet activation of --morrison-prognostic-droplet-number: "
+                             "'cam6_modal' (dropmixnuc on --cam6-aerosol-dir) or 'cam6_bulk' "
+                             "(ndrop_bam on the CAM radiation bulk aerosol file).")
+    parser.add_argument("--morrison-bulk-activation-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_log_width"],
+                        dest="morrison_bulk_activation_log_width",
+                        help="Log width of the bulk activation's cloud-water gate and "
+                             "cloud-fraction floor; 0 = CAM's hard switches.")
     parser.add_argument("--morrison-mg2-snow-accretes-ice",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -2969,6 +2981,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="cirrus_aerosol_file",
                         help="npz of a CAM prescribed MAM3 aerosol climatology mapped "
                              "onto the run's cells, read by cam6_liu_penner.")
+    _cra_help = ("CAM's prescribed aerosol as the radiation solver's aerosol "
+                 "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
+    for _n, _kw in (
+            ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
+            ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
+            ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
+                                  help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
+            ("strat_use_chemtrop", dict(action=argparse.BooleanOptionalAction,
+                                        help=_cra_help + "CAM prescribed_strataero_use_chemtrop.")),
+            ("strat_cut_width_pa", dict(type=float, help=_cra_help + "smooth width of the tropopause cut [Pa]; 0 = CAM.")),
+            ("physprops_dir", dict(type=str, help=_cra_help + "CESM inputdata atm/cam/physprops directory.")),
+            ("delta_scale", dict(action=argparse.BooleanOptionalAction,
+                                 help=_cra_help + "delta-scale the aerosol with CAM's forward-scattering term.")),
+            ("rh_cap_width", dict(type=float, help=_cra_help + "smooth width of CAM's min(q/qs, 1); 0 = CAM."))):
+        parser.add_argument("--cam6-radiation-aerosol-" + _n.replace("_", "-"),
+                            dest="cam6_radiation_aerosol_" + _n,
+                            default=ExperimentConfig._field_defaults["cam6_radiation_aerosol_" + _n], **_kw)
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3912,6 +3941,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_do_graupel=args.morrison_do_graupel,
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,
         morrison_prognostic_droplet_number=args.morrison_prognostic_droplet_number,
+        morrison_droplet_activation=args.morrison_droplet_activation,
+        morrison_bulk_activation_log_width=args.morrison_bulk_activation_log_width,
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
@@ -3923,6 +3954,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cam6_aerosol_dir=args.cam6_aerosol_dir,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
+        **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,

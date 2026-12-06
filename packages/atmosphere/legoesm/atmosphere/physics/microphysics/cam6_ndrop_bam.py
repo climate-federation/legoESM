@@ -21,9 +21,13 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
 from legoesm.atmosphere.physics.microphysics.arg_activation import cam6_activate_single_updraft
+from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import MINCLD
+from legoesm.core.smooth import floor_ln, ramp_above_ln
 from legoesm.thermo import saturation_specific_humidity_cam_table
 
 __physics_contract__ = {
@@ -44,6 +48,9 @@ __physics_contract__ = {
 # ndrop.F90's modal form (etafactor1 without the 2, wmaxf fixed).  Handing the shared kernel
 # the updraft divided by 2^(2/3) as its "maximum updraft" gives the bulk value.
 _EMPTY_SPECIES_UPDRAFT_FACTOR = 2.0 ** (-2.0 / 3.0)
+
+
+SULFATE_BULK_SCALE = 2.0         # microp_aero_bulk_scale namelist default (microp_aero.F90)
 
 
 class BulkAerosolProps(NamedTuple):
@@ -83,3 +90,51 @@ def ndrop_bam_run(wbar, tair, rhoair, na, ma, props: BulkAerosolProps, qs=None):
         wbar, tair, rhoair, na, volume, hygro, jnp.asarray(props.dispersion),
         jnp.where(up, wbar, 1.0) * _EMPTY_SPECIES_UPDRAFT_FACTOR, t_ref=constants.T_freeze, qs=qs)[0]
     return jnp.sum(fn * na, axis=0) / rhoair
+
+
+def load_bulk_aerosol_props(paths) -> BulkAerosolProps:
+    """``bulk_props_init`` (phys_prop.F90) of each CAM physprops file, in ``paths`` order."""
+    import netCDF4
+
+    rows = []
+    for path in paths:
+        with netCDF4.Dataset(str(path)) as d:
+            d.set_auto_mask(False)
+            g = lambda n: float(np.asarray(d[n][:], dtype=np.float64).reshape(-1)[0])  # noqa: E731
+            rows.append((d["name"][:].tobytes().decode().strip("\0 "), g("density"), g("sigma_logr"),
+                         g("hygroscopicity"), g("num_to_mass_ratio")))
+    return BulkAerosolProps(*(tuple(c) for c in zip(*rows)))
+
+
+class Cam6BulkActivation(NamedTuple):
+    """Start-up constants of bulk droplet activation: the CAM radiation aerosol setup
+    (``Cam6RadiationAerosol``: files, species order), the species' bulk properties in
+    that order, CAM's ``trop_cloud_top_lev`` (0-based) and the RULE 5 log width of
+    :func:`cam6_bulk_npccn`'s two switches."""
+    aerosol: object
+    props: BulkAerosolProps
+    top_lev: int
+    log_width: float
+
+
+def cam6_bulk_npccn(nc, tair, pmid, q_c, wsub, ast, mmr, props: BulkAerosolProps, top_lev, dtmicro,
+                    log_width, sulfate_scale=SULFATE_BULK_SCALE):
+    """CAM6 ``microp_aero_run`` bulk-aerosol branch: ``npccn`` [1/kg/s] (ncol, nlev).
+
+    ``npccn = (dum max(ast, mincld) - nc) / dt`` with ``dum = ndrop_bam_run(wsub, ...)`` where
+    ``q_c >= qsmall``, else 0; zero above ``top_lev`` (static).  ``nc`` grid-mean droplet
+    number [1/kg]; ``mmr`` (nspecies, ncol, nlev) [kg/kg] in ``props`` order;
+    ``rho = p/(R_d T)``.  Number source only: no mass or energy changes here.
+
+    KNOWN DIFFERENCE (RULE 5): both switches act on model state.  At ``log_width > 0``
+    the ``q_c >= qsmall`` gate is a C2 ramp in ``ln q_c`` (0 at qsmall, 1 from
+    ``qsmall e^log_width``; :func:`ramp_above_ln`) and ``max(ast, mincld)`` a C1 max in
+    ``ln`` space (:func:`floor_ln`).  ``log_width = 0`` is CAM exactly.
+    """
+    rho = pmid / (constants.R_d * tair)
+    na, ma = bulk_number_and_mass(mmr, rho, props, sulfate_scale)
+    gate = ((q_c >= MG2_QSMALL).astype(tair.dtype) if log_width == 0
+            else ramp_above_ln(q_c, MG2_QSMALL, log_width))
+    dum = gate * ndrop_bam_run(wsub, tair, rho, na, ma, props)
+    npccn = (dum * floor_ln(ast, MINCLD, log_width) - nc) / dtmicro
+    return jnp.where(jnp.arange(tair.shape[-1]) >= top_lev, npccn, 0.0)

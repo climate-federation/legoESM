@@ -1492,8 +1492,13 @@ def make_radiation_physics(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    cam6_radiation_aerosol=None,
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
+
+    ``cam6_radiation_aerosol`` (``Cam6RadiationAerosol`` or None; RRTMGP on
+    the hydrostatic / MPAS column lanes): CAM's prescribed aerosol replaces
+    the external aerosol in the solver; None = unchanged.
 
     ``ecrad_ifs_full_call`` (``scheme="ecrad_ifs"``, MPAS lane only): whether
     this variant makes the full radiation call (the TSI, gas and ozone inputs
@@ -1642,6 +1647,12 @@ def make_radiation_physics(
             raise ValueError(
                 "radiation scheme 'ecrad_ifs' needs the instantaneous solar "
                 "zenith angle (RadiationConfig.diurnal_cycle=True).")
+    if cam6_radiation_aerosol is not None and (
+            model_type not in ("hydrostatic", "mpas") or radiation_config.scheme != "rrtmgp"):
+        raise ValueError(
+            "CAM prescribed aerosol for radiation is wired for scheme 'rrtmgp' on the "
+            f"hydrostatic and MPAS column lanes only; got scheme={radiation_config.scheme!r}, "
+            f"model_type={model_type!r}.")
     if model_type == "hydrostatic":
         return _make_hydrostatic_radiation(radiation_config, rrtmgp_solver,
                                             ml_ozone_coefs=ml_ozone_coefs,
@@ -1650,7 +1661,8 @@ def make_radiation_physics(
                                             activation_config=activation_config,
                                             use_clubb_cloud_fraction=use_clubb_cloud_fraction,
                                             clubb_config=clubb_config,
-                                            micro_leaf_config=micro_leaf_config)
+                                            micro_leaf_config=micro_leaf_config,
+                                            cam6_radiation_aerosol=cam6_radiation_aerosol)
     elif model_type == "nonhydrostatic":
         return _make_nonhydrostatic_radiation(radiation_config, rrtmgp_solver,
                                                ml_ozone_coefs=ml_ozone_coefs)
@@ -1679,7 +1691,8 @@ def make_radiation_physics(
                                      clubb_config=clubb_config,
                                      micro_leaf_config=micro_leaf_config,
                                      cloud_fraction_tracer=cloud_fraction_tracer,
-                                     ecrad_ifs_full_call=ecrad_ifs_full_call)
+                                     ecrad_ifs_full_call=ecrad_ifs_full_call,
+                                     cam6_radiation_aerosol=cam6_radiation_aerosol)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -1718,6 +1731,7 @@ def _make_hydrostatic_radiation(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    cam6_radiation_aerosol=None,
 ) -> Callable:
     """Create radiation physics_fn for any hydrostatic model.
 
@@ -2107,6 +2121,20 @@ def _make_hydrostatic_radiation(
         # device busy on the radiation hot path.  Sharding propagates
         # through ``_call_radiation_backend`` automatically because the
         # backend kernels are purely functional over the column axis.
+        if cam6_radiation_aerosol is not None:
+            # CAM's prescribed aerosol (bulk tropospheric and/or three-mode
+            # stratospheric) REPLACES the external aerosol in the solver (the
+            # droplet-number proxy above keeps the external one): per solver
+            # band, shortwave as the scattering moments (tau, tau*ssa,
+            # tau*ssa*g) and longwave absorption, from this call's T, p, q.
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (  # noqa: E501
+                cam6_radiation_aerosol_inputs)
+            (_cra_t, _cra_w, _cra_g), _aer_lw_ext = cam6_radiation_aerosol_inputs(
+                cam6_radiation_aerosol, forcing, T_col, p_full_col, p_half_col,
+                q_v_col, lat_col)
+            _aer_ext = None
+            _aer_volc_ext = jnp.stack(
+                [_cra_t, _cra_t * _cra_w, _cra_t * _cra_w * _cra_g], axis=2)
         if column_mesh is not None:
             from legoesm.parallel.column_shard import shard_columns
             n_dev = column_mesh.size

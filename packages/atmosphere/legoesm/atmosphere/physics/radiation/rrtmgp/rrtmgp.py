@@ -704,7 +704,8 @@ class RRTMGP:
           (ncol, nlev).
       aerosol_absorption_optical_depth_lw : jnp.ndarray | None
           Prescribed longwave aerosol **absorption** optical depth per
-          layer (ncol, nlev) — NOT extinction.  Added to the absorption
+          layer (ncol, nlev), or per solver longwave band
+          (ncol, nlev, n_lw_band) — NOT extinction.  Added to the absorption
           optical depth with ssa=0 (LW scattering neglected; a caller
           holding extinction OD must scale by the absorption fraction
           1−ω first).  ``None`` (default) leaves the longwave solution
@@ -1223,7 +1224,19 @@ class RRTMGP:
           volc_moments_3d = None
 
       # Optional aerosol optical depth (longwave, pure absorber)
-      if aerosol_absorption_optical_depth_lw is not None:
+      if (aerosol_absorption_optical_depth_lw is not None
+              and aerosol_absorption_optical_depth_lw.ndim == 3):
+          # (ncol, nlev, n_lw_band), bands in the SOLVER's longwave order
+          if (aerosol_absorption_optical_depth_lw.shape[-1]
+                  != optics_lib.gas_optics_lw.bnd_lims_wn.shape[0]):
+              raise ValueError(
+                  "per-band aerosol_absorption_optical_depth_lw has "
+                  f"{aerosol_absorption_optical_depth_lw.shape[-1]} bands, the "
+                  f"solver {optics_lib.gas_optics_lw.bnd_lims_wn.shape[0]}")
+          aerosol_od_lw_3d = jnp.clip(jax.vmap(
+              lambda x: _add_halos(x[:, None, ::-1]))(jnp.moveaxis(
+                  aerosol_absorption_optical_depth_lw, -1, 0)), 0.0, None)
+      elif aerosol_absorption_optical_depth_lw is not None:
           aerosol_od_lw_3d = jnp.clip(
               _add_halos(aerosol_absorption_optical_depth_lw[:, None, ::-1]),
               0.0, None,

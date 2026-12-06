@@ -2504,6 +2504,13 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.prognostic_droplet_number: CAM6 MG2 prognostic droplet
     # number with prescribed-aerosol activation (microp_aero_run); MPAS lane.
     morrison_prognostic_droplet_number: bool = False
+    # Droplet activation feeding that number (modal: dropmixnuc on
+    # cam6_aerosol_dir; bulk: ndrop_bam on the CAM radiation aerosol of
+    # cam6_radiation_aerosol_bulk_file / _strat_file).
+    morrison_droplet_activation: str = "cam6_modal"  # cam6_modal | cam6_bulk
+    # RULE 5 log width of the bulk activation's q_c >= qsmall gate and
+    # max(ast, mincld) floor; 0 = CAM's hard switches.  Read only under cam6_bulk.
+    morrison_bulk_activation_log_width: float = 0.01
     # MorrisonConfig.specified_nc_droplet_sedimentation: CAM6 MG2 cloud-droplet
     # sedimentation with the specified droplet number (MG2 nccons=.true.).
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
@@ -2527,6 +2534,27 @@ class ExperimentConfig(NamedTuple):
     # npz of a CAM prescribed MAM3 aerosol climatology mapped onto the run's
     # cells (cam6_cirrus_aerosol.map_to_cells); None = unset.
     cirrus_aerosol_file: str | None = None
+    # CAM's prescribed aerosol as the radiation solver's aerosol (rrtmgp, MPAS
+    # lane), REPLACING the external aerosol there (the aerosol-CCN proxy still
+    # reads the external one).  Either file switches it on; None = off.
+    #   bulk_file: aero_1.9x2.5_L26_2000clim_c091112.nc (13 bulk species,
+    #     per-species CAM optics with humidity growth);
+    #   strat_file: a CAM zonal-mean three-mode stratospheric sulfate file
+    #     (so4mass_a1-3, diamwet_a1-3), read CYCLICAL or SERIAL
+    #     (strat_cyclic), cut at CAM's tropopause rule (strat_use_chemtrop:
+    #     prescribed_strataero_use_chemtrop) with a smooth width [Pa] (0 = CAM);
+    #   physprops_dir: CESM inputdata atm/cam/physprops;
+    #   delta_scale: delta-scale the aerosol with CAM's forward-scattering term
+    #     before the two-stream solve;
+    #   rh_cap_width: smooth width of CAM's min(q/qs, 1) (0 = CAM).
+    cam6_radiation_aerosol_bulk_file: str | None = None
+    cam6_radiation_aerosol_strat_file: str | None = None
+    cam6_radiation_aerosol_strat_cyclic: bool | None = None
+    cam6_radiation_aerosol_strat_use_chemtrop: bool | None = None
+    cam6_radiation_aerosol_strat_cut_width_pa: float = 1000.0
+    cam6_radiation_aerosol_physprops_dir: str | None = None
+    cam6_radiation_aerosol_delta_scale: bool | None = None
+    cam6_radiation_aerosol_rh_cap_width: float = 0.01
     # Sea-ice shortwave albedo (#2106).
     #   "auto" (default)      -> resolved per run by resolve_sea_ice_albedo_scheme:
     #     "maykut_untersteiner" when the lane carries the prognostic ice skin,
@@ -5785,11 +5813,29 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_rn}={_rw} is read only with {_where} "
                     "(it would be silently inert)")
-        if self.morrison_prognostic_droplet_number is True and not self.cam6_aerosol_dir:
+        _act = self.morrison_droplet_activation
+        if self.morrison_droplet_activation not in ("cam6_modal", "cam6_bulk"):
+            errors.append(f"morrison_droplet_activation={_act!r}; choose 'cam6_modal' or 'cam6_bulk'")
+        elif _act == "cam6_bulk" and not (self.morrison_prognostic_droplet_number is True
+                                          and self.cam6_radiation_aerosol_bulk_file):
+            errors.append("morrison_droplet_activation='cam6_bulk' needs "
+                          "morrison_prognostic_droplet_number=True and "
+                          "cam6_radiation_aerosol_bulk_file (its aerosol)")
+        if (self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"
+                and not self.cam6_aerosol_dir):
             # user decision 2026-10-24, 3
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        _bw = self.morrison_bulk_activation_log_width
+        if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
+                or not math.isfinite(_bw) or not 0.0 <= _bw <= 2.0 * math.log(2.0)):
+            errors.append("morrison_bulk_activation_log_width must be a finite float in "
+                          f"[0, 2 ln 2] (0 = CAM's hard switches), got {_bw!r}")
+        elif (_bw != ExperimentConfig._field_defaults["morrison_bulk_activation_log_width"]
+              and _act != "cam6_bulk"):
+            errors.append("morrison_bulk_activation_log_width is read only with "
+                          "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
         if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none"):
             errors.append("morrison_cirrus_mixed_phase_standin="
                           f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper' or 'none'")
@@ -5809,6 +5855,32 @@ class ExperimentConfig(NamedTuple):
         if self.cirrus_aerosol_file and self.morrison_cirrus_nucleation != "cam6_liu_penner":
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        _cra = "cam6_radiation_aerosol_"
+        _cra_on = bool(self.cam6_radiation_aerosol_bulk_file
+                       or self.cam6_radiation_aerosol_strat_file)
+        if _cra_on:
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(f"{_cra}*_file needs radiation rrtmg/rrtmgp, got {self.radiation!r}")
+            if not self.column_loop_lane:
+                errors.append(f"{_cra}*_file is read only on the MPAS column lane; "
+                              "this lane would silently keep its external aerosol")
+            if not self.cam6_radiation_aerosol_physprops_dir:
+                errors.append(f"{_cra}*_file needs {_cra}physprops_dir")
+            if self.cam6_radiation_aerosol_delta_scale is None:
+                errors.append(f"{_cra}*_file needs {_cra}delta_scale set (true or false)")
+        if self.cam6_radiation_aerosol_strat_file and (
+                self.cam6_radiation_aerosol_strat_cyclic is None
+                or self.cam6_radiation_aerosol_strat_use_chemtrop is None):
+            errors.append(f"{_cra}strat_file needs {_cra}strat_cyclic and {_cra}strat_use_chemtrop set")
+        for _n in ("strat_cyclic", "strat_use_chemtrop", "physprops_dir", "delta_scale"):
+            if getattr(self, _cra + _n) is not None and not _cra_on:
+                errors.append(f"{_cra}{_n} is read only with a {_cra}*_file (it would be silently inert)")
+        for _n in ("strat_cut_width_pa", "rh_cap_width"):
+            _w = getattr(self, _cra + _n)
+            if isinstance(_w, bool) or not isinstance(_w, (int, float)) or not math.isfinite(_w) or _w < 0.0:
+                errors.append(f"{_cra}{_n} must be a finite float >= 0 (0 = CAM's hard form), got {_w!r}")
+            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_on:
+                errors.append(f"{_cra}{_n}={_w} is read only with a {_cra}*_file (it would be silently inert)")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):
             errors.append(
