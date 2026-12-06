@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 
-from _common import BANDS
+from _common import BANDS, band_mask
 
 BIN_DEG = 5
 RIDGE_EXCLUSION_DEG = 30
@@ -22,7 +22,7 @@ def snapshot_spatial_rms(x, lat, area, sel, bands=BANDS):
     num = np.zeros(len(bands)); den = np.zeros(len(bands))
     edges = np.arange(-90, 91, BIN_DEG)
     for a, b in zip(edges[:-1], edges[1:]):
-        m = sel & (lat >= a) & (lat < b)
+        m = sel & band_mask(lat, a, b)   # the 85..90 bin keeps a pole-centred cell
         if m.sum() < MIN_CELLS_PER_BIN:
             continue
         w = area[m]; xm = np.sum(x[m] * w) / w.sum()

@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-from _common import BANDS, apply_run_precision, find_key, load_manifest
+from _common import BANDS, apply_run_precision, band_mask, find_key, load_manifest
 
 LEVELS_SHOWN = (0, 1, 2, 3, 5, 8, 12)
 
@@ -115,7 +115,7 @@ def main(argv):
     print("band | dSST K | storage rate W/m2 fixed / live (incl. lateral transport) | dT by level k="
           + ",".join(map(str, levels)))
     for a, b in BANDS:
-        m = wet & (lat >= a) & (lat < b); w = area[m]
+        m = wet & band_mask(lat, a, b); w = area[m]
         if not m.any():
             print(f"{a:4d}..{b:3d} | no wet cells")
             continue
