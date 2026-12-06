@@ -47,7 +47,9 @@ def level_stats(T0, T_off, T_on, h0, h_off, h_on, area, wet, rho_cp):
 
 def max_vertical_courant(w, h, wet, dt_level):
     """Per interior face k (above level k): max over wet cells of
-    |w| * dt_level[k] / min(h[k-1], h[k]); faces next to an empty layer skipped."""
+    |w| * dt_level[k] / min(h[k-1], h[k]); faces next to an empty layer skipped.
+    An estimate from one saved state: min(h) bounds the TVD limiter's donor
+    thickness from below, but the steps between saved states are not seen."""
     hmin = np.minimum(h[:, :-1], h[:, 1:])
     ok = (hmin > 0) & (wet[:, None] > 0.5)
     c = np.abs(w[:, 1:-1]) * np.asarray(dt_level)[1:] / np.where(ok, hmin, 1.0)
@@ -175,7 +177,8 @@ def main(argv=None):
                          capture_output=True, text=True).stdout.strip()
     print(f"# arms ran {sha_on}; probe {sha}  off={a.off}  on={a.on}  "
           f"days {a.day0}->{a.day1}")
-    print("k  r_k      slope     dH_off[W/m2]  dH_on[W/m2]  maxCourant_top_face")
+    print("k  r_k      slope     dH_off[W/m2]  dH_on[W/m2]  "
+          "maxCourant_top_face(saved states, min h)")
     for k in range(len(ratio)):
         c = f"{vcfl[k - 1]:.3e}" if k else "-"
         print(f"{k:2d} {ratio[k]:7.4f} {slope[k]:9.4f} {dH_off[k] * to_wm2:13.4e} "
@@ -183,7 +186,7 @@ def main(argv=None):
     out = dict(arms_sha=sha_on, probe_sha=sha, ratio=[float(r) for r in ratio],
                slope=slope.tolist(),
                dOHC_off_wm2=tot_off * to_wm2, dOHC_on_wm2=tot_on * to_wm2,
-               max_vertical_courant=vcfl.tolist())
+               max_vertical_courant_saved_states_min_h=vcfl.tolist())
     print(json.dumps(out))
     return out
 
