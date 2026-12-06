@@ -24,12 +24,15 @@ def test_level_stats_recovers_ratio_and_heat():
     wet = (rng.uniform(size=n) > 0.2).astype(float)
     on = T0 + r * d
     on[wet == 0] += 7.0                        # land cells must not count
+    h_off, h_on = h0 * 1.01, h0 * 0.98         # the free surface moved
     slope, dH_off, dH_on, tot_off, tot_on, pred = probe.level_stats(
-        T0, T0 + d, on, h0, area, wet, r, 2.0)
+        T0, T0 + d, on, h0, h_off, h_on, area, wet, r, 2.0)
     np.testing.assert_allclose(slope, r, rtol=1e-12)
-    want_off = 2.0 * np.sum(area[:, None] * h0 * wet[:, None] * d, axis=0)
+    a = area[:, None] * wet[:, None]
+    want_off = 2.0 * np.sum(a * (h_off * (T0 + d) - h0 * T0), axis=0)
+    want_on = 2.0 * np.sum(a * (h_on * on - h0 * T0), axis=0)
     np.testing.assert_allclose(dH_off, want_off, rtol=1e-12)
-    np.testing.assert_allclose(dH_on, r * want_off, rtol=1e-12)
+    np.testing.assert_allclose(dH_on, want_on, rtol=1e-12)
     np.testing.assert_allclose([tot_off, tot_on, pred],
-                               [want_off.sum(), (r * want_off).sum(), (r * want_off).sum()],
+                               [want_off.sum(), want_on.sum(), (r * want_off).sum()],
                                rtol=1e-12)

@@ -446,6 +446,14 @@ class CoupledESMDriver:
                 "for the co-located MPAS dynamic ocean only; got ocean_mode="
                 f"{cfg.ocean_mode!r} on a {type(self._ocean_grid).__name__} "
                 "ocean grid.  Leave it unset (None) for the lane's own closure.")
+        if cfg.ocean_tracer_dt_level_ratio is not None and not (
+                cfg.ocean_mode == "dynamic"
+                and isinstance(self._ocean_grid, VoronoiMesh)):
+            raise ValueError(
+                "ocean_tracer_dt_level_ratio is wired for the co-located MPAS "
+                f"dynamic ocean only; got ocean_mode={cfg.ocean_mode!r} on a "
+                f"{type(self._ocean_grid).__name__} ocean grid, which would "
+                "ignore it.")
 
         # Dispatch on ocean_mode (explicit; ValueError on unknown — no silent
         # else->slab, per the CLAUDE.md dispatch-hardening rule).
@@ -523,10 +531,6 @@ class CoupledESMDriver:
         if isinstance(self._ocean_grid, VoronoiMesh):
             self._init_mpas_dynamic_ocean(T_sfc_mean)
             return
-        if self.coupled_cfg.ocean_tracer_dt_level_ratio is not None:
-            raise ValueError(
-                "ocean_tracer_dt_level_ratio is wired for the co-located MPAS "
-                "ocean only; the lat-lon/tripole dynamic ocean would ignore it")
         if self._atm.config.geography:
             raise ValueError(
                 "geography with a lat-lon/tripole dynamic ocean is not supported "

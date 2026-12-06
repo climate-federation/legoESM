@@ -199,6 +199,12 @@ def test_advective_increment_is_linear_in_r_minus_1(mesh, z_coord):
                        for ratio in (None, R, R2))
     assert np.abs(T_r - T_off)[:, 2:].max() > 1e-6
     np.testing.assert_allclose(T_2 - T_off, 2.0 * (T_r - T_off), rtol=0.0, atol=1e-12)
+    # Signed: S is uniform and has no tendency, so S_off/S0 = (h_old - dt*D)/h_new
+    # and the OFF transport part of T is T_off - T0*S_off/S0; ON adds (r-1) x it.
+    T0, S0 = np.asarray(s0.T.data), np.asarray(s0.S.data)
+    S_off = np.asarray(_model(mesh, z_coord, None, **kw).step(s0, 600.0).S.data)
+    np.testing.assert_allclose(T_r - T_off, (np.asarray(R) - 1.0) * (T_off - T0 * S_off / S0),
+                               rtol=0.0, atol=1e-12)
 
 
 def test_model_hands_the_per_level_dt_to_the_vertical_tvd(mesh, z_coord, monkeypatch):

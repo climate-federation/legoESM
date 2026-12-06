@@ -30,15 +30,17 @@ REPO = Path(__file__).resolve().parents[2]
 _K = "ocean3d_.{}.[<flat index 0>]"
 
 
-def level_stats(T0, T_off, T_on, h0, area, wet, ratio, rho_cp):
-    """Per-level slope of the ON change on the OFF change and heat changes."""
-    w = area[:, None] * h0 * wet[:, None]
+def level_stats(T0, T_off, T_on, h0, h_off, h_on, area, wet, ratio, rho_cp):
+    """Per-level slope of the ON change on the OFF change (weights area*h0)
+    and heat-content changes rho_cp * sum(area * (h1*T1 - h0*T0))."""
+    a = area[:, None] * wet[:, None]
+    w = a * h0
     d_off, d_on = T_off - T0, T_on - T0
     den = np.sum(w * d_off * d_off, axis=0)
     slope = np.where(den > 0, np.sum(w * d_on * d_off, axis=0) / np.where(den > 0, den, 1.0),
                      np.nan)
-    dH_off = rho_cp * np.sum(w * d_off, axis=0)
-    dH_on = rho_cp * np.sum(w * d_on, axis=0)
+    dH_off = rho_cp * np.sum(a * (h_off * T_off - h0 * T0), axis=0)
+    dH_on = rho_cp * np.sum(a * (h_on * T_on - h0 * T0), axis=0)
     return slope, dH_off, dH_on, float(np.sum(dH_off)), float(np.sum(dH_on)), \
         float(np.sum(np.asarray(ratio) * dH_off))
 
@@ -46,6 +48,19 @@ def level_stats(T0, T_off, T_on, h0, area, wet, ratio, rho_cp):
 def _load(path):
     z = np.load(path)
     return {k: np.asarray(z[_K.format(k)]) for k in ("T", "eta", "H_bathy", "land_mask")}
+
+
+def _same_file_arrays(p1, p2):
+    a, b = np.load(p1), np.load(p2)
+    return sorted(a.files) == sorted(b.files) and all(
+        a[k].dtype == b[k].dtype and a[k].tobytes() == b[k].tobytes() for k in a.files)
+
+
+def _arm_ratio(arm):
+    """The ratio the arm's run resolved, from its own coupled manifest."""
+    m = json.loads((Path(arm) / "coupled" / "run_manifest.json").read_text())
+    r = m["config"]["resolved_config"]["coupled"]["ocean_tracer_dt_level_ratio"]
+    return None if r is None else np.asarray(r, dtype=float)
 
 
 def main(argv=None):
@@ -67,18 +82,25 @@ def main(argv=None):
     d.setup()                       # builds the ocean model the run steps
     m = d._ocean_model
     ratio = m._tracer_dt_ratio
-    if ratio is None:
-        raise SystemExit(f"{a.config} selects no tracer_dt_level_ratio")
+    if ratio is None or d._ocean_step.__self__ is not m:
+        raise SystemExit(f"{a.config}: the stepped ocean model carries no ratio")
+    r_on, r_off = _arm_ratio(a.on), _arm_ratio(a.off)
+    if r_on is None or not np.array_equal(r_on, ratio):
+        raise SystemExit(f"ON arm resolved {r_on}, the deck builds {ratio}")
+    if r_off is not None and not np.all(r_off == 1.0):
+        raise SystemExit(f"OFF arm resolved {r_off}")
+    f0 = f"coupled_day_{a.day0:04d}.npz"
+    if not _same_file_arrays(Path(a.off) / f0, Path(a.on) / f0):
+        raise SystemExit("the two arms do not start from the same coupled state")
 
-    s0 = _load(Path(a.off) / f"coupled_day_{a.day0:04d}.npz")
-    s0_on = _load(Path(a.on) / f"coupled_day_{a.day0:04d}.npz")
-    if not all(np.array_equal(s0[k], s0_on[k]) for k in s0):
-        raise SystemExit("the two arms do not start from the same state")
+    s0 = _load(Path(a.off) / f0)
     off = _load(Path(a.off) / f"coupled_day_{a.day1:04d}.npz")
     on = _load(Path(a.on) / f"coupled_day_{a.day1:04d}.npz")
-    h0 = np.asarray(compute_layer_thickness(
-        s0["eta"], s0["H_bathy"], m.z_coord,
-        min_water_column_m=m.config.min_water_column_m))
+    def thick(s):
+        return np.asarray(compute_layer_thickness(
+            s["eta"], s["H_bathy"], m.z_coord,
+            min_water_column_m=m.config.min_water_column_m))
+    h0 = thick(s0)
     area = np.asarray(m.mesh.areaCell)
     wet = (s0["land_mask"] > 0.5).astype(float)
     for arr in (s0["T"], off["T"], on["T"]):
@@ -86,7 +108,7 @@ def main(argv=None):
             raise SystemExit("non-finite ocean temperature")
 
     slope, dH_off, dH_on, tot_off, tot_on, pred_on = level_stats(
-        s0["T"], off["T"], on["T"], h0, area, wet, ratio,
+        s0["T"], off["T"], on["T"], h0, thick(off), thick(on), area, wet, ratio,
         constants.rho_ocean * constants.c_sw)
     to_wm2 = 1.0 / (float(np.sum(area * wet)) * (a.day1 - a.day0) * 86400.0)
     sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
