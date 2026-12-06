@@ -408,9 +408,9 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     of the barotropic KE per ocean step is lost unrouted (8.3676e-3 of
     KE; 7e-16 with ``barotropic_duo_d4_bg = 0``), pinned by
     ``test_divergence_damping_ke_loss_is_unrouted``.  FV3's own heating
-    path (``d_con``) is not available here (the duo kernels refuse
-    ``d_con > 0``, and upstream computes it only with vorticity damping
-    on); routing it needs the shared FV3 core to return the damping
+    path (``d_con``) is not available here (the duo kernels refuse any
+    ``d_con`` above upstream's own switch-on threshold 1e-5, and upstream
+    computes it only with vorticity damping on); routing it needs the shared FV3 core to return the damping
     increment -- a design item pending with the owner.
     """
     from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
