@@ -629,6 +629,16 @@ class MPASOceanConfig(NamedTuple):
     # threshold).
     vertical_momentum_scheme: str = "upwind_perturbation"
 
+    # Depth-dependent tracer time step (Bryan 1984 deep-ocean acceleration),
+    # MITgcm dTtracerLev semantics: level k's T/S tendencies (explicit terms,
+    # the implicit vertical-diffusion row, the transport part of advection)
+    # advance with dt * ratio[k]; momentum, free surface, TKE and the
+    # freshwater thickness/dilution pair keep dt.  None = off (every level at
+    # dt).  One float per level, ratio[0] == 1, all >= 1.  NOT conservative
+    # where the ratio varies between levels; refused with the conservation
+    # fixer.  Appended at the END: positional callers stay valid.
+    tracer_dt_level_ratio: tuple | None = None
+
 class MPASSimpleOceanConfig(NamedTuple):
     """Configuration for simplified ocean on Voronoi mesh.
 

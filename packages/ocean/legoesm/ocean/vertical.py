@@ -3078,8 +3078,9 @@ def flux_form_vertical_tracer_advection_tvd(
         Positive = upward. Zero at surface and bottom.
     h_k : array, shape (..., nlev)
         Layer thickness [m] at full levels (z-star actual thickness).
-    dt : float
-        Time step [s], for CFL computation.
+    dt : float or array, shape (..., nlev)
+        Time step [s], for CFL computation.  An array gives each level its
+        own tracer step; the interface above level k uses level k's.
     cell_active : array, shape (..., nlev), optional
         Per-level active mask (1=ocean, 0=sub-seafloor).  When provided,
         sub-seafloor ghost values in the upwind-of-upwind stencil are
@@ -3129,8 +3130,13 @@ def flux_form_vertical_tracer_advection_tvd(
     h_above = h_k[..., :-1]           # h[k-1] for k=1..nlev-1
     h_donor = jnp.where(w_interior > 0.0, h_below, h_above)
     t_grad = _ratio_grad_floor(field.dtype)
+    # Per-level dt (depth-dependent tracer step): the interface above level k
+    # takes level k's dt, as MITgcm gad_advection passes deltaTLev(k) for the
+    # flux at the top face of level k.
+    dt_face = dt[..., 1:] if jnp.ndim(dt) else dt
     CFL = _grad_safe_ratio(
-        jnp.abs(w_interior) * dt, jnp.maximum(h_donor, eps), h_donor > t_grad)
+        jnp.abs(w_interior) * dt_face, jnp.maximum(h_donor, eps),
+        h_donor > t_grad)
     CFL = jnp.minimum(CFL, 1.0)
 
     # --- Smoothness ratio r ---

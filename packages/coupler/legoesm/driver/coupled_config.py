@@ -209,6 +209,10 @@ class CoupledConfig(NamedTuple):
     # only; "tke" = the OMIP MPAS production NEMO ORCA1 zdftke card
     # (prognostic, Dirichlet surface TKE, nn_mxl=3, eice=3).
     ocean_vertical_mixing: str | None = None
+    # Depth-dependent tracer time step for the co-located MPAS ocean
+    # (MPASOceanConfig.tracer_dt_level_ratio, MITgcm dTtracerLev): one
+    # ratio per ocean level, None = off.  Appended: positional calls unchanged.
+    ocean_tracer_dt_level_ratio: tuple | None = None
 
 
 # ============================================================================
