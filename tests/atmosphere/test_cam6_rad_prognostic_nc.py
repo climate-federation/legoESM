@@ -1,0 +1,130 @@
+"""Radiation radii under the prognostic droplet number (cam6_rad_prognostic_nc).
+
+CAM6 takes the radiation droplet radius REL and shape MU from the grid-mean
+NUMLIQ in cloud, ncic = NUMLIQ / max(mincld, ast) (micro_mg_cam.F90:2539;
+cesm-jax micro_mg_cam.py), and the ice radius effi in cloud over the same
+fraction.  Without the switch the cam6_clubb scheme took the older M2005/Martin
+radius from the grid-mean tracer, gave no droplet shape, and the CAM6 liquid
+optics refused to run.  Diagnostic for the radiation only: no model mass,
+water, energy or momentum changes.  The REL routine is pinned by its oracle.
+"""
+from __future__ import annotations
+
+import pathlib
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+from legoesm.atmosphere.physics.radiation import integration as rad_int
+from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
+from tests.unit import _cam6_rad_columns as cc
+
+jax.config.update("jax_enable_x64", True)
+
+MICRO = dict(mg2_ice_dcs_m=500e-6, mg2_ice_slope_log_width=0.01)
+_AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
+
+
+def _props(cfg, c, n_cloud, **kw):
+    return compute_cloud_properties(
+        c["T"], c["p_full"], c["q_v"], c["p_half"][:, 1:] - c["p_half"][:, :-1],
+        cfg, q_cloud=c["q_c"], q_ice=c["q_i"], n_ice=c["n_i"], n_cloud=n_cloud,
+        cloud_fraction_override=c["alst"], lat=c["lat"],
+        conv_mass_flux_up=c["conv_mass_flux_up"], conv_icwmr=c["conv_icwmr"],
+        p_half=c["p_half"], clubb_config=cc.CLUBB, **MICRO, **kw)
+
+
+def test_radii_are_cams_in_cloud_number_over_ast():
+    c = cc.columns(6)
+    a = _props(cc.cloud_config(cam6_rad_prognostic_nc=True), c, c["n_c_tracer"])
+    ref = _props(cc.cloud_config(), c, c["n_c_tracer"] / jnp.maximum(a.ast, 1e-4),
+                 n_cloud_in_cloud=True)
+    for k in ("r_eff_liq", "liq_mu", "r_eff_ice"):
+        np.testing.assert_allclose(np.asarray(getattr(a, k)), np.asarray(getattr(ref, k)),
+                                   rtol=1e-12, atol=0, err_msg=k)
+    off = _props(cc.cloud_config(), c, c["n_c_tracer"])
+    assert off.liq_mu is None and a.liq_mu is not None
+    assert not np.allclose(np.asarray(off.r_eff_liq), np.asarray(a.r_eff_liq))
+
+
+def test_refused_outside_its_droplet_number():
+    c = cc.columns(6)
+    on = cc.cloud_config(cam6_rad_prognostic_nc=True)
+    for kw in (dict(n_cloud_in_cloud=True), dict()):
+        with pytest.raises(ValueError, match="cam6_rad_prognostic_nc"):
+            _props(on, c, c["n_c_tracer"] if kw else None, **kw)
+    with pytest.raises(ValueError, match="cam6_rad_prognostic_nc"):
+        _props(cc.cloud_config(cam6_rad_prognostic_nc=True, cam6_rad_specified_nc=True), c,
+               c["n_c_tracer"], n_cloud_specified=1e8)
+
+
+class _Stop(Exception):
+    pass
+
+
+def _one_call(cloud_cfg):
+    """One radiation backend call with the CAM6 liquid optics, up to the solver."""
+    seen = {}
+
+    class _Solver:
+        def solve_columns(self, **kw):
+            seen.update(kw)
+            raise _Stop()
+
+    c = cc.columns(6)
+    rc = RadiationConfig(scheme="rrtmgp", cloud_scheme="cam6_clubb", cloud_config=cloud_cfg,
+                         rrtmgp=RRTMGPConfig(include_clouds=True, liquid_optics="cam6_gammadist"),
+                         use_clubb_cloud_fraction=True)
+    with pytest.raises(_Stop):
+        rad_int._call_radiation_backend(
+            rc, T=c["T"], p_full=c["p_full"], p_half=c["p_half"], sfc_temperature=c["ts"],
+            lat=c["lat"], q_v=c["q_v"], insolation=jnp.zeros(6), q_cloud=c["q_c"],
+            q_ice=c["q_i"], n_ice=c["n_i"], n_cloud=c["n_c_tracer"],
+            cloud_fraction_override=c["alst"], conv_mass_flux_up=c["conv_mass_flux_up"],
+            conv_icwmr=c["conv_icwmr"], clubb_config=cc.CLUBB, rrtmgp_solver=_Solver(), **MICRO)
+    return seen
+
+
+def test_faithful_deck_radiation_runs_with_the_prognostic_number():
+    """The faithful deck's resolved cloud switches with the prognostic number reach
+    the solver with MG2's droplet shape; without the switch the call refuses."""
+    from legoesm.driver.model_driver import _standalone_cloud_config
+    from tests.unit.test_amip_production_prognostic_nc_deck import _cfg
+    f = _cfg(_AMIP / "amip_production_cam6_faithful.yaml")
+    assert f.morrison_prognostic_droplet_number and not f.nc_from_aerosol
+    assert f.rrtmgp_liquid_optics == "cam6_gammadist"
+    cloud = _standalone_cloud_config(f, "cam6_clubb")
+    assert cloud.cam6_rad_prognostic_nc
+    # deck files are not needed up to the solver; snow optics are off here
+    cloud = cloud._replace(cam6_snow_in_rad=False)
+    seen = _one_call(cloud)
+    assert np.all(np.isfinite(np.asarray(seen["cloud_liq_mu"])))
+    with pytest.raises(ValueError, match="droplet shape"):
+        _one_call(cloud._replace(cam6_rad_prognostic_nc=False))
+
+
+def test_deck_key_reaches_the_cloud_config_and_is_validated():
+    from legoesm.driver.model_driver import _standalone_cloud_config
+    from tests.unit.test_cam6_cloud_fraction import _exp_cfg
+    cfg = _exp_cfg(microphysics="morrison", morrison_prognostic_droplet_number=True,
+                   cloud_cam6_rad_prognostic_nc=True)
+    errs = []
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        errs.append(str(e))
+    assert not any("cloud_cam6_rad_prognostic_nc" in e for e in errs), errs
+    assert _standalone_cloud_config(cfg, "cam6_clubb").cam6_rad_prognostic_nc
+    with pytest.raises(ValueError, match="cloud_cam6_rad_prognostic_nc"):
+        _exp_cfg(microphysics="morrison", cloud_cam6_rad_prognostic_nc=True).validate_strict()
+
+
+def test_cli_flag():
+    from scripts.run.run_amip import _postprocess_args, build_arg_parser, build_config_from_args
+    p = build_arg_parser()
+    c = build_config_from_args(_postprocess_args(p.parse_args(
+        ["--dataset", "analytical", "--cloud-cam6-rad-prognostic-nc"]), p))
+    assert c.cloud_cam6_rad_prognostic_nc is True

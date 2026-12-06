@@ -1237,6 +1237,12 @@ class ExperimentConfig(NamedTuple):
     # feeds and nothing removes.  Needs cloud_scheme='cam6_clubb', Morrison
     # with morrison_prognostic_droplet_number=False and aerosol_ccn off.
     cloud_cam6_rad_specified_nc: bool = False
+    # Radiation radii under the PROGNOSTIC droplet number
+    # (CloudConfig.cam6_rad_prognostic_nc): CAM6's REL and effi from the
+    # grid-mean N_c in cloud over max(ast, mincld).  Needs cloud_scheme=
+    # 'cam6_clubb', Morrison with morrison_prognostic_droplet_number=True and
+    # aerosol_ccn off.  False = the older M2005/Martin radius, as before.
+    cloud_cam6_rad_prognostic_nc: bool = False
     # RULE 5 width (ln space) of the CAM6 convective-water and snow-in-radiation
     # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
     # hard switches.
@@ -5713,6 +5719,16 @@ class ExperimentConfig(NamedTuple):
                 "needs cloud_scheme='cam6_clubb', microphysics='morrison', "
                 "morrison_prognostic_droplet_number=False and aerosol_ccn "
                 "(nc_from_aerosol) off.")
+        if self.cloud_cam6_rad_prognostic_nc and (
+                self.cloud_scheme != "cam6_clubb"
+                or self.microphysics != "morrison"
+                or not self.morrison_prognostic_droplet_number
+                or self.nc_from_aerosol):
+            errors.append(
+                "cloud_cam6_rad_prognostic_nc=True is for the prognostic droplet "
+                "number: it needs cloud_scheme='cam6_clubb', microphysics="
+                "'morrison', morrison_prognostic_droplet_number=True and "
+                "aerosol_ccn (nc_from_aerosol) off.")
         if self.clubb_mf_alphturb is not None and not self.clubb_mf:
             errors.append(
                 "clubb_mf_alphturb needs clubb_mf=True (it scales the plume "

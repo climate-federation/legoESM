@@ -463,6 +463,13 @@ class CloudConfig(NamedTuple):
     # REL sees ncnst/rho * max(alst, mincld)/max(ast, mincld) per kg.
     # Scheme "cam6_clubb" only; ncnst is the microphysics Nc_0.
     cam6_rad_specified_nc: bool = False
+    # Radiation droplet radius under the PROGNOSTIC grid-mean droplet number
+    # (legoESM prognostic_droplet_number True, no aerosol-CCN field), as CAM6:
+    # REL from ncic = NUMLIQ / max(ast, mincld) on the MG2 droplet PSD
+    # (micro_mg_cam.F90:2534-2554; cesm-jax micro_mg_cam.py ncic), and MG2's ice
+    # radius effi.  False (default) = the older M2005/Martin radius from the
+    # grid-mean tracer, as before.  Scheme "cam6_clubb" only.  Opt-in: vote A/A/A.
+    cam6_rad_prognostic_nc: bool = False
     # RULE 5 width, in ln space, of every threshold in the CAM6 convective
     # water (conv_water_4rad) and snow-in-radiation (cldfsnow, icswp, des)
     # ports: a quantity within a factor exp(width) above its CAM6 threshold
@@ -531,6 +538,7 @@ def build_cloud_config(
     cam6_snow_in_rad: bool | None = None,
     cam6_snow_optics_file: str | None = None,
     cam6_rad_specified_nc: bool | None = None,
+    cam6_rad_prognostic_nc: bool | None = None,
     cam6_rad_gate_log_width: float | None = None,
     clubb_mf_cloud: bool | None = None,
     mf_cldfrac_fac: float | None = None,
@@ -596,6 +604,7 @@ def build_cloud_config(
                         ("cam6_snow_in_rad", cam6_snow_in_rad),
                         ("cam6_snow_optics_file", cam6_snow_optics_file),
                         ("cam6_rad_specified_nc", cam6_rad_specified_nc),
+                        ("cam6_rad_prognostic_nc", cam6_rad_prognostic_nc),
                         ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
                         ("clubb_mf_cloud", clubb_mf_cloud),
                         ("mf_cldfrac_fac", mf_cldfrac_fac),

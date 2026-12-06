@@ -1310,6 +1310,14 @@ def compute_cloud_properties(
         raise ValueError(
             "CloudConfig.cam6_rad_specified_nc needs the microphysics' "
             "specified droplet number (n_cloud_specified = MG2 ncnst, Nc_0).")
+    if config.cam6_rad_prognostic_nc and (
+            config.scheme != "cam6_clubb" or n_cloud is None or n_cloud_in_cloud
+            or config.cam6_rad_specified_nc):
+        raise ValueError(
+            "CloudConfig.cam6_rad_prognostic_nc takes CAM6's radiation radii from "
+            "the prognostic GRID-MEAN droplet number: it needs scheme "
+            "'cam6_clubb', the N_c tracer, and neither an in-cloud (aerosol) "
+            "number nor cam6_rad_specified_nc.")
     if n_cloud_specified is not None and not config.cam6_rad_specified_nc:
         raise ValueError(
             "n_cloud_specified given but CloudConfig.cam6_rad_specified_nc is "
@@ -1696,6 +1704,14 @@ def compute_cloud_properties(
                     / jnp.maximum(_ast_cam6, MG2_MINCLD))
         n_cloud = _ncic_kg * compute_rho(jnp.maximum(T, 1.0), p_full, q_v)
         _cam6_rel_liq = True
+    if config.cam6_rad_prognostic_nc:
+        # CAM6 ncic = NUMLIQ / max(mincld, ast) (micro_mg_cam.F90:2539; cesm-jax
+        # micro_mg_cam.py).  n_cloud is the grid-mean tracer per volume at the
+        # moist density; the per-volume in-cloud number at the same density is
+        # the form the REL branch below converts from (the density cancels).
+        from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_MINCLD
+        n_cloud = n_cloud / jnp.maximum(_ast_cam6, MG2_MINCLD)
+        _cam6_rel_liq = True
     liq_mu = None
     if n_cloud is not None:
         # RAD-1-liq: SAM+Morrison M2005 cloud-water effective RADIUS from the
@@ -1854,7 +1870,7 @@ def compute_cloud_properties(
                    else jnp.zeros_like(T))
         q_i_pos = jnp.maximum(q_i_trc, 1.0e-15)
         n_i_pos = jnp.maximum(jnp.clip(n_ice, 0.0), 1.0e-15)
-        if n_cloud_in_cloud and _ast_cam6 is not None:
+        if (n_cloud_in_cloud or config.cam6_rad_prognostic_nc) and _ast_cam6 is not None:
             # CAM6 MG2 effi (micro_mg2_0.F90:2742-2763, 2772-2786; follow-up
             # row 52) on the tracer ice: in-cloud over ast floored at mincld,
             # the 5 g/kg in-cloud cap and the ice slope bounds 1/[2 dcs, 1 um]

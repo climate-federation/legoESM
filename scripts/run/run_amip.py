@@ -1692,6 +1692,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "prognostic number) the radiation uses MG2's "
                              "Nc_0 in cloud, as CAM6 micro_mg_nccons, not the "
                              "N_c tracer. Default off.")
+    parser.add_argument("--cloud-cam6-rad-prognostic-nc",
+                        dest="cloud_cam6_rad_prognostic_nc",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="With the prognostic droplet number the radiation "
+                             "takes CAM6's droplet and ice radii from N_c in "
+                             "cloud over max(ast, mincld). Default off.")
     parser.add_argument("--cloud-cam6-rad-gate-log-width",
                         dest="cloud_cam6_rad_gate_log_width", type=float,
                         default=None,
@@ -3818,6 +3824,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_cam6_snow_in_rad=args.cloud_cam6_snow_in_rad,
         cloud_cam6_snow_optics_file=args.cloud_cam6_snow_optics_file,
         cloud_cam6_rad_specified_nc=args.cloud_cam6_rad_specified_nc,
+        cloud_cam6_rad_prognostic_nc=args.cloud_cam6_rad_prognostic_nc,
         cloud_cam6_rad_gate_log_width=args.cloud_cam6_rad_gate_log_width,
         cloud_cap_floor_on=args.cloud_cap_floor_on,
         cloud_cap_floor_lat_deg=args.cloud_cap_floor_lat_deg,
