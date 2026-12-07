@@ -2055,6 +2055,13 @@ def _seed_nucleated_ice_number(N_i, dq_i, ice_nuc_mass, n_i_nuc_max, p_full, T):
     return N_i + jnp.minimum(d_n_raw, headroom)
 
 
+def _carry_unset_land_params(params, base_params):
+    carry = {f: getattr(base_params, f) for f in params._fields
+             if getattr(params, f) is None
+             and getattr(base_params, f, None) is not None}
+    return params._replace(**carry) if carry else params
+
+
 def mpas_land_step_params(update, base_params, theta_top, doy, year):
     """Two-leaf land params for one land step: the per-step updater's rebuild
     (LAI / canopy height at ``doy`` [days since Jan 1, 0-based, as the offline
@@ -2063,10 +2070,7 @@ def mpas_land_step_params(update, base_params, theta_top, doy, year):
     the setup-time params, whose root-zone fields may come from the CLM map
     when no calibrated root tables are selected."""
     params, _ = update(theta_top, doy, year)
-    carry = {f: getattr(base_params, f) for f in params._fields
-             if getattr(params, f) is None
-             and getattr(base_params, f, None) is not None}
-    return params._replace(**carry) if carry else params
+    return _carry_unset_land_params(params, base_params)
 
 
 def _cell_winds(state, grid, *, level=None, u_override=None):
@@ -15216,6 +15220,24 @@ class ModelDriver:
                 _f_land_cols_p = _f_land_cols
                 _owned_cols_p = _owned_cols
 
+            # When the per-step updater exposes its CanopyUpdaterInputs pytree,
+            # pack it once to the active land columns here and pass it into the
+            # jitted land step as a traced argument instead of closing over
+            # full-grid monthly tables as HLO constants.
+            _lml_update_pre_p = None
+            if _lml_update is not None:
+                from legoesm.land.boundary_data import (
+                    CanopyUpdaterInputs, slice_canopy_updater)
+                _cand_pre = getattr(_lml_update, "canopy_updater_inputs", None)
+                if (isinstance(_cand_pre, CanopyUpdaterInputs)
+                        and int(_cand_pre.soil_color.shape[0]) == _land_ncol_full):
+                    _lml_update_pre_p = (
+                        slice_canopy_updater(_cand_pre, _land_pack_idx)
+                        if _land_pack_on else _cand_pre)
+                    # The land step now uses the packed inputs directly.
+                    _lml_update = None
+                    del _cand_pre
+
             # --- Land cadence: call the tile every _LAND_K host steps with
             # the forcing MEANED over the interval (a mean rate times the
             # tile's DT_LAND conserves the interval's precip mass and
@@ -15233,16 +15255,27 @@ class ModelDriver:
             _land64 = cfg.land_compute_precision == "fp64"
 
             def _make_land_step(_dt_land):
-              @jax.jit
-              def _land_step(land_state, a2s, doy, lai_doy, lai_year):
+              def _land_step_body(land_state, a2s, doy, lai_doy, lai_year,
+                                  _upd_pre=None):
                 from legoesm.land.multilayer_land import (
                     step_multilayer_land_with_diagnostics)
                 _state_in = (_land_pack(land_state) if _land_pack_on
                              else land_state)
                 _a2s_in = _land_pack(a2s) if _land_pack_on else a2s
-                if _lml_update is not None:
-                    # Full-grid rebuild, then the same pack as the static
-                    # params: identical column set, the packed gather only.
+                _p = None
+                _p_raw = None
+                if _upd_pre is not None:
+                    # Rebuild only the active (packed) columns from the traced
+                    # updater pytree so surfdata tables stay out of HLO consts.
+                    from legoesm.land.boundary_data import apply_canopy_updater
+                    _p_raw, _ = apply_canopy_updater(
+                        _upd_pre, _state_in.theta_soil[:, 0],
+                        lai_doy, lai_year)
+                    _params_in = _carry_unset_land_params(
+                        _p_raw, _lml_params_p)
+                elif _lml_update is not None:
+                    # Arbitrary custom updater callable (e.g. tests): full-grid
+                    # rebuild, then the same pack as the static params.
                     _p = mpas_land_step_params(
                         _lml_update, _lml_params,
                         land_state.theta_soil[:, 0], lai_doy, lai_year)
@@ -15268,9 +15301,33 @@ class ModelDriver:
                 else:
                     # per-column = the leaves the packing gathered (leading
                     # axis = the full column count before packing)
-                    _full = (land_state, a2s, _lml_cfg,
-                             _p if _lml_update is not None else _lml_params,
-                             _lml_lat, _lml_carbon, doy)
+                    def _is_full_col(x):
+                        return (hasattr(x, "shape") and len(x.shape) >= 1
+                                and x.shape[0] == _land_ncol_full)
+
+                    if _p_raw is not None:
+                        _params_is_col = type(_params_in)(*(
+                            None if getattr(_params_in, f) is None
+                            else (jax.tree_util.tree_map(
+                                      lambda _: True, getattr(_p_raw, f))
+                                  if getattr(_p_raw, f) is not None
+                                  else jax.tree_util.tree_map(
+                                      _is_full_col,
+                                      getattr(_lml_params, f)))
+                            for f in _params_in._fields))
+                    else:
+                        _params_is_col = jax.tree_util.tree_map(
+                            _is_full_col,
+                            _p if _p is not None else _lml_params)
+                    _is_col = (
+                        jax.tree_util.tree_map(_is_full_col, land_state),
+                        jax.tree_util.tree_map(_is_full_col, a2s),
+                        jax.tree_util.tree_map(_is_full_col, _lml_cfg),
+                        _params_is_col,
+                        jax.tree_util.tree_map(_is_full_col, _lml_lat),
+                        jax.tree_util.tree_map(_is_full_col, _lml_carbon),
+                        jax.tree_util.tree_map(_is_full_col, doy),
+                    )
                     new_state, resp, _carbon, _sfc = solve_land_on_devices(
                         lambda st, a2s, c, p, la, cb, d: (
                             step_multilayer_land_with_diagnostics(
@@ -15278,10 +15335,7 @@ class ModelDriver:
                                 doy=d, land_params=p, carbon_state=cb)),
                         (_state_in, _a2s_in, _lml_cfg_in, _params_in,
                          _lml_lat_in, _lml_carbon_in, doy),
-                        jax.tree_util.tree_map(
-                            lambda x: (hasattr(x, "shape") and len(x.shape) >= 1
-                                       and x.shape[0] == _land_ncol_full),
-                            _full),
+                        _is_col,
                         _land_mesh, _land_keep)
                 if _land64:
                     # state back to the carry's own per-leaf dtypes; the
@@ -15419,6 +15473,20 @@ class ModelDriver:
                         _taumag, _held_f, resp.T_rad, _emis, _t2m,
                         _n_held, _n_held_land, _n_fb_land, _n_fb_rej,
                         _n_unconv_land, _n_iter_max)
+
+              if _lml_update_pre_p is not None:
+                  _land_step_jit = jax.jit(_land_step_body)
+
+                  def _land_step(land_state, a2s, doy, lai_doy, lai_year):
+                      return _land_step_jit(
+                          land_state, a2s, doy, lai_doy, lai_year,
+                          _lml_update_pre_p)
+              else:
+                  @jax.jit
+                  def _land_step(land_state, a2s, doy, lai_doy, lai_year):
+                      return _land_step_body(
+                          land_state, a2s, doy, lai_doy, lai_year)
+
               if not _land_none:
                   return _land_step
 

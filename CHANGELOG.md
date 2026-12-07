@@ -39,6 +39,19 @@ All notable changes to legoESM. Format roughly follows
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
 
+### Changed
+
+- **Pre-index stationary canopy updater and pass packed inputs into MPAS `_land_step`.**
+  `precompute_canopy_updater()` now resolves the dominant PFT index once with JAX
+  for stationary (`nyear == 1`) surfdata and stores only the dominant-PFT
+  `(12, ncol)` monthly slices (eliminating the constant-folded `argmax`
+  reduction and shrinking the four monthly tables 17x; transient `nyear > 1`
+  surfdata retains the full 3D `(12, ncol, npft)` tables). A new
+  `slice_canopy_updater()` helper restricts `CanopyUpdaterInputs` to active
+  columns, and `ModelDriver._run_column` packs the updater inputs once before
+  compiling `_land_step` and passes them as a traced JIT argument instead of
+  closing over full-grid tables as HLO constants.
+
 ### Fixed
 
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
