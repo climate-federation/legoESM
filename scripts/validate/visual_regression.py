@@ -7,9 +7,12 @@ are only caught by *looking* at fields (the W2 v-wind, W5 wind-speed). This scri
 turns that visual check into a numeric, CI-runnable regression gate:
 
   1. Run a short Williamson-2 (steady geostrophic) shallow-water sim on the
-     cubed sphere — reusing the canonical ``tests/williamson_diagnostic.py``
-     harness so the dycore / initial-condition numerics are NOT duplicated.
-  2. Extract the cell-centre meridional wind ``v`` (a sensitive imprint probe).
+     FV3 duo cube core — reusing the atmosphere matrix's cube SW adapter
+     (``scripts/matrix/_cube_duo_adapters.build_duo_sw``) so the dycore /
+     initial-condition numerics are NOT duplicated.
+  2. Extract the geographic meridional wind ``v`` at cell centres; it is
+     analytically zero for W2 (alpha = 0), so it is pure numerical error and a
+     sensitive imprint probe.
   3. Compare it to a committed reference with three complementary metrics:
        * SSIM (structural similarity)  — global structure drift,
        * perceptual hash (Hamming)     — coarse pattern drift,
@@ -134,8 +137,39 @@ def hamming(h1, h2) -> int:
 # ---------------------------------------------------------------------------
 # Field production (reuses the canonical diagnostic harness)
 # ---------------------------------------------------------------------------
-def produce_vwind_field(n_res: int = 8, n_steps: int = 5, dt: float = 600.0):
-    raise ValueError("fv3_duo has no atmosphere shallow-water visual-regression adapter.")
+#: W2 duo deck cadence (dt_atmos of ``_cube_duo_adapters._SW_DECKS[2]``);
+#: ``produce_vwind_field`` refuses any other dt so the gate cannot drift off
+#: the deck the matrix runs.
+_W2_DECK_DT = 3600.0
+_CORE = "fv3_duo"
+_FIELD = "v_north"
+
+
+def produce_vwind_field(n_res: int = 8, n_steps: int = 5, dt: float = _W2_DECK_DT):
+    """Run a short Williamson-2 sim on the FV3 duo cube core (the matrix's
+    ``--only sw`` cube path, ``build_duo_sw``) and return (v_north, edge_ratio).
+
+    ``v_north`` is the geographic meridional wind at A-grid centres (c2l_ord2
+    lens). W2 here has alpha = 0, so v_north is analytically ZERO: the field is
+    pure numerical error, including any cube imprint. ``edge_ratio`` is the
+    boundary-vs-interior max-|v| ratio from the diagnostic harness."""
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from scripts.matrix._cube_duo_adapters import build_duo_sw
+    from tests.williamson_diagnostic import cube_edge_artifact_ratio
+
+    duo = build_duo_sw(2, n_res)
+    if dt != duo.dt:
+        raise ValueError(f"dt={dt} != W2 duo deck dt_atmos={duo.dt}")
+    state = duo.state
+    for _ in range(n_steps):
+        state = duo.step(state, dt)
+    _u, v = duo.winds(state)
+    v = np.asarray(v, dtype=np.float64)
+    if not np.all(np.isfinite(v)):
+        raise RuntimeError("duo W2 sim went non-finite — cannot produce a field")
+    return v, float(cube_edge_artifact_ratio(np.abs(v), n_res))
 
 
 def _generate(n_res: int, n_steps: int, dt: float) -> None:
@@ -146,6 +180,7 @@ def _generate(n_res: int, n_steps: int, dt: float) -> None:
         json.dumps(
             {
                 "case": "williamson2_cubed_sphere_vwind",
+                "core": _CORE, "field": _FIELD,
                 "n_res": n_res, "n_steps": n_steps, "dt": dt,
                 "shape": list(field.shape),
                 "phash": phash(field),
@@ -166,6 +201,11 @@ def _check(n_res: int, n_steps: int, dt: float) -> int:
     manifest = json.loads(_MANIFEST.read_text())
     # The baseline is parameter-specific — comparing against a ref built with
     # different (n_res, n_steps, dt) is meaningless. Fail clearly (config error).
+    if (manifest.get("core"), manifest.get("field")) != (_CORE, _FIELD):
+        print(f"ERROR: baseline core/field {manifest.get('core')}/"
+              f"{manifest.get('field')} != {_CORE}/{_FIELD}; regenerate it.",
+              file=sys.stderr)
+        return 2
     for key, val in (("n_res", n_res), ("n_steps", n_steps), ("dt", dt)):
         if key in manifest and manifest[key] != val:
             print(
@@ -210,7 +250,7 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true", help="check working tree vs reference")
     ap.add_argument("--n-res", type=int, default=8)
     ap.add_argument("--n-steps", type=int, default=5)
-    ap.add_argument("--dt", type=float, default=600.0)
+    ap.add_argument("--dt", type=float, default=_W2_DECK_DT)
     args = ap.parse_args(argv)
     if args.generate == args.check:
         ap.error("pass exactly one of --generate / --check")

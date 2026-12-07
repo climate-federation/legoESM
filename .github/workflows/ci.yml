@@ -259,7 +259,7 @@ jobs:
   # Cube-artifact visual-regression diagnostic. NON-BLOCKING (continue-on-error)
   # and scheduled/manual only: the deterministic SSIM/perceptual-hash metrics are
   # already gated in CI by tests/test_visual_regression_metrics.py (in unit-tests),
-  # but the full cube shallow-water --check tolerances still need calibration
+  # but the full cube (FV3 duo) shallow-water --check tolerances still need calibration
   # across CI hardware / JAX versions before it can block a build. Promote to a
   # required job once it has demonstrated low false-fail on this runner.
   visual-regression:
@@ -277,6 +277,8 @@ jobs:
         env:
           JAX_ENABLE_X64: "1"
           JAX_PLATFORMS: "cpu"
+        shell: bash
         run: |
+          set -o pipefail  # without it `| tail` hides a failing --check (#2776)
           python scripts/validate/visual_regression.py --check 2>&1 | tail -20
         timeout-minutes: 20

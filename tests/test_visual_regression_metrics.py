@@ -1,8 +1,8 @@
 """Unit tests for the pure metrics behind the cube-artifact visual-regression gate
 (``scripts/validate/visual_regression.py``).
 
-The full Williamson-2 cube sim is too heavy for unit CI and runs in a nightly job;
-these tests pin the *metrics* (SSIM / perceptual hash / Hamming) on synthetic
+The full Williamson-2 cube sim (FV3 duo core) is too heavy for unit CI and runs in
+a nightly job; these tests pin the *metrics* (SSIM / perceptual hash / Hamming) on synthetic
 fields so the gate is provably non-vacuous — identical fields score perfectly,
 and a deliberately injected cube-edge imprint is detected (SSIM drops and the
 perceptual hash diverges). The script's metric functions are loaded directly from
@@ -76,3 +76,33 @@ def test_ssim_shape_mismatch_raises() -> None:
 def test_phash_is_deterministic() -> None:
     f = _smooth_field()
     assert vr.phash(f) == vr.phash(f.copy())
+
+
+# --- non-vacuity against the COMMITTED FV3-duo baseline (#2776) -------------
+# The real producer is replaced by the committed baseline field itself (pass)
+# or by the baseline plus an injected cube-edge imprint on one panel (fail), so
+# ``_check`` and the committed tolerances are exercised on the real reference.
+
+
+def _check_with(monkeypatch, field) -> int:
+    from tests.williamson_diagnostic import cube_edge_artifact_ratio
+
+    m = vr.json.loads(vr._MANIFEST.read_text())
+    ratio = float(cube_edge_artifact_ratio(np.abs(field), m["n_res"]))
+    monkeypatch.setattr(vr, "produce_vwind_field",
+                        lambda n_res, n_steps, dt: (field, ratio))
+    return vr._check(m["n_res"], m["n_steps"], m["dt"])
+
+
+def test_check_passes_on_committed_baseline(monkeypatch) -> None:
+    ref = np.load(vr._FIELD_NPY).astype(np.float64)
+    assert _check_with(monkeypatch, ref) == 0
+
+
+def test_check_fails_on_injected_cube_edge_imprint(monkeypatch) -> None:
+    ref = np.load(vr._FIELD_NPY).astype(np.float64)
+    bad = ref.copy()
+    amp = 0.5 * float(np.abs(ref).max())
+    bad[0, 0, :] += amp   # boundary rows of ONE panel
+    bad[0, -1, :] += amp
+    assert _check_with(monkeypatch, bad) == 1
