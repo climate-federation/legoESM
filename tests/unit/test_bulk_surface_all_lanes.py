@@ -159,7 +159,9 @@ def test_implicit_bulk_never_crosses_the_surface(T_sfc):
     at any step, warming and cooling: one huge step lands on T_sfc to the
     linearised residual; the explicit law at the same step crosses by far.
     Vapour likewise stays under q_sat(T_sfc)."""
-    gain, dt, T_low, q_low = constants.c_pd / constants.c_vd, 1.0e6, 230.0, 4e-5
+    # this column's thick bottom layer under ~1 m/s relaxes in ~1e5 s, so the
+    # one-step residual gap/(1 + dt/tau) needs dt ~ 1e9 to fall under 0.1 K
+    gain, dt, T_low, q_low = constants.c_pd / constants.c_vd, 1.0e9, 230.0, 4e-5
     dT, dq, *_, qs = _bulk_column(dt, (4.4e-3, 4.4e-3, True, gain), T_sfc)
     T_new = T_low + gain * dt * dT
     assert (T_sfc - T_new) * (T_sfc - T_low) >= 0.0, T_new
