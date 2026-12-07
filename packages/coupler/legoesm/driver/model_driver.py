@@ -15882,7 +15882,7 @@ class ModelDriver:
         def _mid_forcing_day(abs_step):
             """Daily external forcing is on and ``abs_step`` opens no new
             forcing-day bucket: a resume there is not bitwise (D-REX-3)."""
-            return _ext_forcing and (
+            return (_ext_forcing or bool(cfg.cam6_h2o_ch4ox_file)) and (
                 daily_forcing_bucket(_DAY_ORIGIN + abs_step * DT / 86400.0)
                 == daily_forcing_bucket(
                     _DAY_ORIGIN + (abs_step - 1) * DT / 86400.0))
@@ -16623,7 +16623,8 @@ class ModelDriver:
                     or self._segment_callback is not None
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
-                    or _cirrus_setup is not None):
+                    or _cirrus_setup is not None
+                    or cfg.cam6_h2o_ch4ox_file):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
                 # ``START_DAY + step*DT`` rounds differently from the unbroken
                 # run's ``0 + (start_step+step)*DT`` (1 ulp at step 219 of a

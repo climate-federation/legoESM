@@ -20,6 +20,9 @@ jax.config.update("jax_enable_x64", True)
 
 from legoesm.atmosphere.physics.radiation.cam_ghg_profile import (  # noqa: E402
     CAM_TRCMIX_GASES, apply_cam_trcmix, cam_trcmix_factor)
+from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig  # noqa: E402
+
+W = RRTMGPConfig._field_defaults["ghg_trcmix_width"]    # the smooth default
 
 LATS_DEG = (-90.0, -60.0, -45.0, -20.0, 0.0, 30.0, 45.0, 45.0001, 75.0, 90.0)
 
@@ -56,7 +59,7 @@ def _columns(nlev=32):
 def test_matches_trcmix(gas):
     lat, p = _columns()
     ref = _trcmix_fortran(gas, lat, p)
-    got = np.asarray(cam_trcmix_factor(gas, jnp.asarray(lat), jnp.asarray(p)))
+    got = np.asarray(cam_trcmix_factor(gas, jnp.asarray(lat), jnp.asarray(p), 0.0))
     np.testing.assert_allclose(got, ref, rtol=1e-13, atol=0.0)
     p_trop = 250.0e2 - 150.0e2 * np.cos(lat) ** 2.0
     assert (got[p >= p_trop[:, None] * (1 + 1e-12)] == 1.0).all() and (got <= 1.0).all() and (got[:, 0] < 0.6).all()
@@ -65,7 +68,7 @@ def test_matches_trcmix(gas):
 def test_only_the_four_cam_gases_are_profiled_and_unknown_gas_raises():
     lat, p = _columns()
     d = {"co2": 3.4e-4, "ch4": 1.6e-6, "n2o": 3.0e-7, "cfc11": 3.6e-10, "cfc12": 2.9e-10, "cf4": 0.0}
-    out = apply_cam_trcmix(d, jnp.asarray(lat), jnp.asarray(p))
+    out = apply_cam_trcmix(d, jnp.asarray(lat), jnp.asarray(p), 0.0)
     assert out["co2"] == d["co2"] and out["cf4"] == 0.0
     for g in CAM_TRCMIX_GASES:
         assert out[g].shape == p.shape
@@ -81,6 +84,39 @@ def test_gradient_through_pressure_is_finite_and_nonzero_above_the_tropopause():
     def col_sum(ps):   # p = sigma * ps, as in the model
         return jnp.sum(cam_trcmix_factor("ch4", lat, sigma * ps[:, None])[:, :10])
     ps = jnp.full((3,), 1.0e5)
+    g = np.asarray(jax.grad(col_sum)(ps))
+    assert np.isfinite(g).all() and (g > 0.0).all(), g
+    check_grads(col_sum, (ps,), order=2, modes=("rev",), rtol=1e-6)
+
+
+# RULE 5 at the smooth default: max |rel. gap| to trcmix per (gas, fixture
+# column), measured at W = 0.01 (C1 band in p/p_trop), stored per case.
+GAPS_AT_DEFAULT = {
+    "ch4": [0.001562257313654003, 0.0007171086814508065, 0.00029426613049476913, 0.0002942656768190055, 0.0002942656768190055, 0.0002942656768190055, 0.00029426613049476913, 0.00029426895004147635, 0.0011397723839549068, 0.001562257313654003],
+    "n2o": [0.001249981797720956, 0.0007501817177496539, 0.0005001878933016402, 0.0004639324459355665, 0.00043492733706773645, 0.0004784346847446219, 0.0005001878933016402, 0.0005001895601355333, 0.001000113014009596, 0.001249981797720956],
+    "cfc11": [0.0019992316863213233, 0.0014998065501772295, 0.0012500002679987077, 0.0010607255302939045, 0.0009092800312187066, 0.0011364396708840596, 0.0012500002679987077, 0.0012500019335822676, 0.0017495503510754906, 0.0019992316863213233],
+    "cfc12": [0.001999225891251011, 0.0010834159794805842, 0.000625195926307498, 0.0005556930423508133, 0.0005001876251016224, 0.0005834445950672063, 0.000625195926307498, 0.0006251989818083503, 0.001541425935684848, 0.001999225891251011],
+}   # trcmix_gaps-29542245 (1 - (1 - W/8)**scale at p = p_trop)
+
+
+@pytest.mark.parametrize("gas", CAM_TRCMIX_GASES)
+def test_smooth_default_gap_per_case(gas):
+    lat, p = _columns()
+    ref = _trcmix_fortran(gas, lat, p)
+    got = np.asarray(cam_trcmix_factor(gas, jnp.asarray(lat), jnp.asarray(p), W))
+    gap = np.max(np.abs(got - ref) / ref, axis=1)
+    print(gas, repr(gap.tolist()))
+    np.testing.assert_allclose(gap, GAPS_AT_DEFAULT[gas], rtol=1e-6, atol=1e-12)
+    assert (got <= ref * (1 + 1e-15)).all()       # never above CAM's factor
+
+
+def test_gradient_through_the_tropopause_band_at_the_default():
+    lat, p = _columns()
+    lat, sigma = jnp.asarray(lat[:4]), jnp.asarray(p[:4] / 1.0e5)
+
+    def col_sum(ps):
+        return jnp.sum(cam_trcmix_factor("n2o", lat, sigma * ps[:, None], W)[:, 15:25])
+    ps = jnp.full((4,), 1.0e5)
     g = np.asarray(jax.grad(col_sum)(ps))
     assert np.isfinite(g).all() and (g > 0.0).all(), g
     check_grads(col_sum, (ps,), order=2, modes=("rev",), rtol=1e-6)
@@ -111,7 +147,7 @@ def test_solver_profile_of_ones_equals_scalar_and_decay_raises_olr(overhead):
         g: jnp.full(kw["T"].shape, v) for g, v in GAS.items()})
     np.testing.assert_allclose(flat.lw_flux_up, scalar.lw_flux_up, rtol=1e-12)
     np.testing.assert_allclose(flat.sw_flux_down, scalar.sw_flux_down, rtol=1e-12)
-    prof = apply_cam_trcmix(GAS, lat, kw["p_full"])
+    prof = apply_cam_trcmix(GAS, lat, kw["p_full"], W)
     cam = solver.solve_columns(**kw, ghg_vmr_override=prof)
     d_olr = np.asarray(cam.lw_flux_up[:, 0] - scalar.lw_flux_up[:, 0])
     print("OLR change, uniform -> trcmix [W/m2]:", d_olr)
@@ -178,7 +214,7 @@ def test_pipeline_radiation_fn_applies_the_profile_only_when_selected():
     uni, cam = run("uniform"), run("cam_trcmix")
     assert np.isfinite(cam).all() and np.abs(cam - uni).max() > 1e-6
     # hand-built profile through the unchanged default path == the switch
-    hand = run("uniform", gas=apply_cam_trcmix(GAS, lat, kw["p_full"]))
+    hand = run("uniform", gas=apply_cam_trcmix(GAS, lat, kw["p_full"], W))
     np.testing.assert_allclose(cam, hand, rtol=1e-12, atol=1e-12)
 
 
@@ -186,9 +222,9 @@ def test_subcolumn_expansion_replicates_the_profiles_like_the_columns():
     from legoesm.atmosphere.physics.clouds.subcolumns import expand_kwargs
     kw = _rad_cols()
     lat = jnp.radians(jnp.asarray([0.0, 30.0, 60.0, 85.0]))
-    prof = apply_cam_trcmix({**GAS, "co2": 3.4e-4}, lat, kw["p_full"])
+    prof = apply_cam_trcmix({**GAS, "co2": 3.4e-4}, lat, kw["p_full"], W)
     out = expand_kwargs({"T": kw["T"], "p_full": kw["p_full"], "ghg_vmr_override": prof}, 3, 4)
     assert out["ghg_vmr_override"]["co2"] == 3.4e-4
-    ref = apply_cam_trcmix(GAS, jnp.tile(lat, 3), out["p_full"])
+    ref = apply_cam_trcmix(GAS, jnp.tile(lat, 3), out["p_full"], W)
     for g in CAM_TRCMIX_GASES:
         np.testing.assert_array_equal(out["ghg_vmr_override"][g], ref[g])

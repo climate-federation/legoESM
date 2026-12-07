@@ -4127,7 +4127,8 @@ def _build_rrtmgp_radiation_fn(config):
                 apply_cam_trcmix,
             )
             _rad_kwargs["ghg_vmr_override"] = apply_cam_trcmix(
-                ghg_vmr_override, lat_col, p_full_col)
+                ghg_vmr_override, lat_col, p_full_col,
+                rrtmg_config.ghg_trcmix_width)
         if o3_top_vmr_col is not None:  # overhead-layer ozone
             _rad_kwargs["o3_top_vmr"] = o3_top_vmr_col
         if open_ocean_frac_col is not None:

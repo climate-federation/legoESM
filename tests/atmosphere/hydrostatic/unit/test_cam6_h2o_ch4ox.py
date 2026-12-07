@@ -104,6 +104,9 @@ def test_physics_refuses_missing_forcing():
                             p_s=Field(data=p_s, name="p_s", dims=("c",), units="Pa"))
     with pytest.raises(ValueError, match="no h2o_ch4ox forcing"):
         make_cam6_h2o_ch4ox_physics()(state, None, coord, forcing={})
+    state.tracers = {}
+    with pytest.raises(ValueError, match="needs a q_v tracer"):
+        make_cam6_h2o_ch4ox_physics()(state, None, coord, forcing={"h2o_ch4ox": T})
 
 
 def test_fill_in_months_is_cams_year_weight():

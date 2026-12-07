@@ -9,15 +9,22 @@ below a latitude-only tropopause pressure and decay above it as
 stay uniform.  The mass-to-volume factors of ``trcmix`` and ``rrtmg_state``
 cancel, so the same factor multiplies the mole fraction.
 
-The pressure branch ``pmid >= ptrop`` is ported as ``minimum(1, p/p_trop)``:
-the profile is continuous there (a kink, not a step), so no smoothing width
-exists (votes author A / GLM A / codex in the commit).  The latitude branch
-is state-independent and exact.
+The pressure branch ``pmid >= ptrop`` is ``min(1, p/p_trop)`` on the traced
+pressure, so it is ported smooth (RULE 5, votes D3 author A / GLM B / codex B,
+width D4 A/A/A): :func:`legoesm.core.smooth.smooth_min_c1` with band ``width``
+in units of ``p/p_trop`` (``RRTMGPConfig.ghg_trcmix_width``, default 0.01),
+exact outside ``|p/p_trop - 1| >= width/2``; ``width = 0`` is CAM's hard min.
+KNOWN DIFFERENCE at the default: inside the band the factor is below CAM's by
+at most ``scale * width/8`` (relative), measured per case in
+``test_cam_ghg_profile.py``.  The latitude branch is state-independent and
+exact.
 """
 
 from __future__ import annotations
 
 import jax.numpy as jnp
+
+from legoesm.core.smooth import smooth_min_c1
 
 __physics_contract__ = {
     "summary": (
@@ -51,8 +58,9 @@ _SCALE = {
 CAM_TRCMIX_GASES = tuple(_SCALE)
 
 
-def cam_trcmix_factor(gas: str, lat, p_full):
-    """``q(p) / q_troposphere`` of ``gas`` for columns at ``lat`` [rad], shape of ``p_full`` (ncol, nlev)."""
+def cam_trcmix_factor(gas: str, lat, p_full, width: float = 0.0):
+    """``q(p) / q_troposphere`` of ``gas`` for columns at ``lat`` [rad], shape of
+    ``p_full`` (ncol, nlev); ``width`` = RULE 5 band in p/p_trop (0 = CAM)."""
     if gas not in _SCALE:
         raise ValueError(f"cam_trcmix_factor: gas must be one of {CAM_TRCMIX_GASES}, got {gas!r}")
     s0, slope_lo, s45, slope_hi = _SCALE[gas]
@@ -60,10 +68,10 @@ def cam_trcmix_factor(gas: str, lat, p_full):
     scale = jnp.where(dlat <= _LAT_BREAK_DEG, s0 + slope_lo * dlat,
                       s45 + slope_hi * (dlat - _LAT_BREAK_DEG))
     p_trop = _P_TROP_POLE - _P_TROP_SPAN * jnp.cos(lat) ** 2.0
-    return jnp.minimum(1.0, p_full / p_trop[:, None]) ** scale[:, None]
+    return smooth_min_c1(p_full / p_trop[:, None], 1.0, width) ** scale[:, None]
 
 
-def apply_cam_trcmix(ghg_vmr: dict, lat, p_full) -> dict:
+def apply_cam_trcmix(ghg_vmr: dict, lat, p_full, width: float) -> dict:
     """``ghg_vmr`` with the four trcmix gases turned into (ncol, nlev) profiles; other gases untouched."""
-    return {k: (v * cam_trcmix_factor(k, lat, p_full) if k in _SCALE else v)
+    return {k: (v * cam_trcmix_factor(k, lat, p_full, width) if k in _SCALE else v)
             for k, v in ghg_vmr.items()}

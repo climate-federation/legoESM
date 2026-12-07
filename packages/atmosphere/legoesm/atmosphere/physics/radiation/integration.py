@@ -1231,7 +1231,8 @@ def _call_radiation_backend(
             and radiation_config.rrtmgp.ghg_profile == "cam_trcmix"):
         from legoesm.atmosphere.physics.radiation.cam_ghg_profile import (
             apply_cam_trcmix)
-        ghg_vmr_override = apply_cam_trcmix(ghg_vmr_override, lat, p_full)
+        ghg_vmr_override = apply_cam_trcmix(
+            ghg_vmr_override, lat, p_full, radiation_config.rrtmgp.ghg_trcmix_width)
     _rad_kwargs = dict(
         T=T,
         p_full=p_full,

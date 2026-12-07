@@ -24,7 +24,10 @@ content, not compensated.  Momentum: untouched.
 KNOWN DIFFERENCES from CAM (votes V1-V4, recorded in DEPARTURES_FUNCTIONS):
 zonal mean of the lat-lon file; the file is put on fixed pressure levels
 ``hyam*P0 + hybm*1e5`` offline (exact above the hybrid levels' pure-pressure
-part); the field is refreshed once a model day like ozone (CAM: every step).
+part); the field is refreshed once a model day like ozone (CAM: every step);
+above the file's top level CAM scales by p/p_top and this holds -- never
+reached, the file top (WACCM L70, ~5e-4 Pa) is far above any model top
+(vote D2 A).
 """
 
 from __future__ import annotations
@@ -66,6 +69,9 @@ def make_cam6_h2o_ch4ox_physics():
         if forcing is None or "h2o_ch4ox" not in forcing:
             raise ValueError("cam6_h2o_ch4ox_file is set but no h2o_ch4ox "
                              "forcing reached the physics this step")
+        if not state.tracers or "q_v" not in state.tracers:     # vote D1 A
+            raise ValueError("cam6_h2o_ch4ox needs a q_v tracer: a dry state "
+                             "would discard the water source")
         T = state.T.data
         p_full = sigma_coord.pressure_at_full(state.p_s.data).reshape(T.shape)
         prod = jnp.asarray(forcing["h2o_ch4ox"], T.dtype).reshape(T.shape)
