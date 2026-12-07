@@ -1845,7 +1845,8 @@ def _make_mpas_turbulence(
 
 
 def make_surface_bulk_physics(C_H: float, C_E: float,
-                              latent: bool = True) -> Callable:
+                              latent: bool = True, implicit_dt=None,
+                              heat_gain: float = 1.0) -> Callable:
     """Constant-coefficient surface exchange for the MPAS-style column lanes
     when NO turbulence scheme runs: the same law as the lat-lon/cube pipeline
     (:func:`~legoesm.atmosphere.physics.turbulence.surface_layer.constant_bulk_surface_fluxes`
@@ -1862,6 +1863,17 @@ def make_surface_bulk_physics(C_H: float, C_E: float,
     winds (``state.v`` present: the FV3-duo column view, a cell-centred
     lat-lon state) hands them over directly.  A dry deck
     (``latent=False``, or no ``q_v`` tracer) exchanges sensible heat only.
+
+    ``implicit_dt`` [s] (None = the explicit law above, unchanged): one
+    linearised backward-Euler step over ``implicit_dt`` with the exchange
+    coefficient frozen at the current state, so the lowest layer relaxes
+    toward the surface without crossing it at any step.  The rates and the
+    reported fluxes are both scaled by ``1 / (1 + implicit_dt * a)``, ``a``
+    the relaxation rate of the same law (its derivative in ``T_sfc``,
+    resp. ``-q_low``, where the law is linear at frozen density), so the
+    column and the surface see the same flux.  ``heat_gain``: the lane's
+    temperature change per unit of this module's ``dT`` (``c_pd / c_vd`` on
+    a lane that adds the heat at fixed volume); it enters ``a`` only.
     """
     from legoesm.atmosphere.physics.turbulence.surface_layer import (
         bottom_layer_surface_kick, constant_bulk_surface_fluxes)
@@ -1903,16 +1915,35 @@ def make_surface_bulk_physics(C_H: float, C_E: float,
             q_low = _qv[..., -1]
         else:
             q_low = jnp.zeros_like(T[..., -1])
-        shflx, lhflx = constant_bulk_surface_fluxes(
-            T[..., -1], q_low, u_low, v_low,
-            sigma_coord.pressure_at_full(p_s)[..., -1], p_s, T_sfc, C_H, C_E)
+        p_low = sigma_coord.pressure_at_full(p_s)[..., -1]
+
+        def law(Ts, ql):
+            return constant_bulk_surface_fluxes(
+                T[..., -1], ql, u_low, v_low, p_low, p_s, Ts, C_H, C_E)
+
+        shflx, lhflx = law(T_sfc, q_low)
+        dp_low = sigma_coord.layer_thickness_dp(p_s)[..., -1]
+        if implicit_dt is not None:
+            # frozen-coefficient exchange k = d(flux)/d(driver), exact since the
+            # law is linear in T_sfc (sensible) and q_low (latent) at fixed
+            # rho_low; differentiating in T_low instead would fold in rho(T_low)
+            # and let a cooling step cross T_sfc (codex, vote round 5)
+            _, (k_T, _) = jax.jvp(law, (T_sfc, q_low),
+                                  (jnp.ones_like(T_sfc), jnp.zeros_like(q_low)))
+            _, (_, k_q) = jax.jvp(law, (T_sfc, q_low),
+                                  (jnp.zeros_like(T_sfc), jnp.ones_like(q_low)))
+            from legoesm.thermo import charged_latent_heat
+            a_T = heat_gain * constants.g * k_T / (constants.c_pd * dp_low)
+            a_q = -constants.g * k_q / (charged_latent_heat("constant", T_sfc) * dp_low)
+            shflx = shflx / (1.0 + implicit_dt * a_T)
+            lhflx = lhflx / (1.0 + implicit_dt * a_q)
         if not _moist:
             lhflx = jnp.zeros_like(lhflx)
         if _valid is not None:
             shflx = jnp.where(_valid, shflx, 0.0)
             lhflx = jnp.where(_valid, lhflx, 0.0)
         dT_low, dq_low, evap = bottom_layer_surface_kick(
-            shflx, lhflx, T_sfc, sigma_coord.layer_thickness_dp(p_s)[..., -1])
+            shflx, lhflx, T_sfc, dp_low)
         dT = jnp.zeros_like(T).at[..., -1].set(dT_low.astype(T.dtype))
         tracer_tends = None
         if _moist:

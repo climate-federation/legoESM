@@ -137,17 +137,18 @@ column lanes:
   Moist: ERA5's vapour is `q_v`, the other species zero.  Not ICON's own
   `ifs2icon` (model-level input, its own extrapolation); `ic="standard"`
   stays refused;
-* KNOWN LIMIT, `turbulence="none"`: the shared surface kick
-  (`bottom_layer_surface_kick`) is explicit and lands on ICON's 50 m bottom
-  layer as heat at fixed volume, so the dry sensible-heat part relaxes
-  `T_low` to `T_sfc` with `tau ~ dz / ((c_pd/c_vd) C_H sqrt(u^2 + v^2 + 1))`
-  (the bulk law's `p/(R_d T)` density over the layer's `rho`, ~1, omitted),
-  ~740 s at C_H 4.4e-3 and 11 m/s.  With `T_sfc != T_low`, any `dt > tau`
-  overshoots `T_sfc` on the first step (measured, flat, 230 K air,
-  10 m/s, analytical SST: rate 0.099 K/s at dt 300/1200/1600/1800; +179 K at
-  1800 s trips the driver's 400 K bound; 1200/1600 overshoot then settle to
-  ~301 K).  The ERA5 IC is not involved (stable 12 h with fluxes off).  Run
-  that path at `dt < tau` (the driver ERA5 test: 300 s);
+* `turbulence="none"` surface exchange is IMPLICIT on this lane: the shared
+  bulk law (`make_surface_bulk_physics`) lands on ICON's 50 m bottom layer as
+  heat at fixed volume, relaxing `T_low` to `T_sfc` with
+  `tau ~ dz / ((c_pd/c_vd) C_H sqrt(u^2 + v^2 + 1))`, ~740 s at C_H 4.4e-3 and
+  11 m/s.  The explicit kick overshot `T_sfc` at any `dt > tau` (measured,
+  flat, 230 K air, 10 m/s, analytical SST: +179 K at 1800 s tripped the
+  driver's 400 K bound; 1200/1600 overshot then settled).  The lane sets
+  `ICONColumnModel.surface_heat_gain = c_pd/c_vd`; the driver then builds the
+  exchange as one linearised backward-Euler step over the physics dt with the
+  coefficient frozen (derivative in `T_sfc` / `q_low`, where the law is
+  linear at fixed density), fluxes and rates scaled alike, so the layer never
+  crosses the skin.  Other lanes keep the explicit law;
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)

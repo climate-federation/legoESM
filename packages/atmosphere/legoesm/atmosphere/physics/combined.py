@@ -1056,9 +1056,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 "so both would apply it.")
         from legoesm.atmosphere.physics.turbulence.integration import (
             make_surface_bulk_physics)
-        _C_H, _C_E, _latent = surface_bulk_coeffs
-        tagged_fns.append((make_surface_bulk_physics(_C_H, _C_E, _latent),
-                           False, None))
+        # optional 4th entry: the lane's heat gain -> implicit over the physics dt
+        _C_H, _C_E, _latent, *_gain = surface_bulk_coeffs
+        tagged_fns.append((make_surface_bulk_physics(
+            _C_H, _C_E, _latent,
+            implicit_dt=(dt if _gain else None),
+            heat_gain=(_gain[0] if _gain else 1.0)), False, None))
     if config.microphysics.scheme != "none":
         # The run's BUILT cloud config (MPAS lane: _standalone_cloud_config),
         # never a default one: the aist rh ramps are run parameters.

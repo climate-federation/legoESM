@@ -242,11 +242,11 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
         return slab
 
     monkeypatch.setattr(e2s, "load_era5_ic", fake_load)
-    # dt 300 s, below the explicit surface kick's relaxation time on ICON's 50 m
-    # bottom layer (tau = dz / ((c_pd/c_vd) C_H |U|) ~ 740 s at these winds): at
-    # dt 1800 one step overshoots T_sfc to 408 K (docs/icon_nh.md; vote 3-0).  The
-    # ~70 K air-sea gap is the fixture's design (230 K slab vs analytical SST)
-    over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr", dt=300.0)
+    # dt 1800 s, above the surface exchange's relaxation time on ICON's 50 m
+    # bottom layer (tau ~ 740 s): the explicit kick overshot T_sfc to 408 K here;
+    # the lane's implicit bulk exchange must not (docs/icon_nh.md).  The ~70 K
+    # air-sea gap is the fixture's design (230 K slab vs analytical SST)
+    over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr")
     if moist:
         over["microphysics"] = "kessler"
     drv = _driver(tmp_path, **over)

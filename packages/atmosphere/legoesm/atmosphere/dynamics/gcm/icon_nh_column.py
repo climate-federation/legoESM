@@ -241,6 +241,12 @@ class ICONColumnState(NamedTuple):
 class ICONColumnModel:
     """An :class:`ICONNonhydrostaticModel` behind the column loop's contract."""
 
+    #: temperature change per unit of a physics ``dT``: heat lands at fixed
+    #: volume (apply_tendencies).  The driver hands it to the bulk surface
+    #: exchange, which then steps implicitly; the moist lane's c_v (>= c_vd)
+    #: makes the real gain smaller, so the step over-damps, never crosses
+    surface_heat_gain = constants.c_pd / constants.c_vd
+
     def __init__(self, dyn: ICONNonhydrostaticModel, sigma_coord, mesh: ColumnMesh,
                  tracer_names=(), T_init: float = 300.0):
         self.dyn = dyn

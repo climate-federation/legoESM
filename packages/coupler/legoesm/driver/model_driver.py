@@ -14298,6 +14298,11 @@ class ModelDriver:
             if (cfg.turbulence == "none" and cfg.surface_bulk_scheme == "constant"
                 and cfg.physics_parameterization == "none")
             else None)
+        # ICON-NH: implicit bulk exchange (its 50 m bottom layer relaxes faster
+        # than the explicit step at dt > ~740 s); other lanes stay explicit
+        _sfc_gain = getattr(self.model, "surface_heat_gain", None)
+        if _sfc_bulk_coeffs is not None and _sfc_gain is not None:
+            _sfc_bulk_coeffs = _sfc_bulk_coeffs + (float(_sfc_gain),)
         if cfg.cld_macmic_num_steps > 1:
             logger.info(
                 f"  CAM macmic sub-cycle: turbulence + microphysics run "
