@@ -2119,7 +2119,7 @@ def _main(argv=None):
             _ema_dy_stamp = [None]
             if cur_ema is not None:
                 _epath = _ema_path(cfg.out_dir, epoch)
-                _atomic_write(_epath,
+                _atomic_write(_ema_path(cfg.out_dir, epoch),
                               lambda t: eqx.tree_serialise_leaves(
                                   t, checkpoint_view(eqx.combine(cur_ema, _static_h))),
                               before_replace=lambda tmp: _ema_dy_stamp.__setitem__(
