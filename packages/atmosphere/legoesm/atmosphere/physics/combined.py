@@ -55,6 +55,7 @@ from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig, resolve_warm_rain_scheme)
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig, make_methox_physics
+from legoesm.atmosphere.physics.cam6_h2o_ch4ox import make_cam6_h2o_ch4ox_physics
 from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
     OzoneCariolleConfig, make_cariolle_physics)
 
@@ -127,6 +128,8 @@ class PhysicsConfig(NamedTuple):
     gravity_wave_drag: GravityWaveDragConfig = GravityWaveDragConfig()
     # OpenIFS 49r1 METHOX water source (MPAS lane only; enabled=False = off).
     methox: MethoxConfig = MethoxConfig()
+    # CAM6 prescribed H2O source from CH4 oxidation (forcing["h2o_ch4ox"]).
+    cam6_h2o_ch4ox: bool = False
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
@@ -430,6 +433,9 @@ def make_physics(
             f"{model_type!r} would silently drop the surface exchange.")
     if config.methox.enabled and model_type != "mpas":
         raise ValueError("ifs_methox runs only on the MPAS column lane; "
+                         f"got model_type={model_type!r}")
+    if config.cam6_h2o_ch4ox and model_type != "mpas":
+        raise ValueError("cam6_h2o_ch4ox runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
@@ -1124,6 +1130,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             raise ValueError("ifs_methox runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
         tagged_fns.append((make_methox_physics(config.methox), False, None))
+    if config.cam6_h2o_ch4ox:
+        tagged_fns.append((make_cam6_h2o_ch4ox_physics(), False, None))
     if config.cariolle.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
@@ -1153,6 +1161,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.gravity_wave_drag.scheme != "none":
         _macmic_group.append("once")
     if config.methox.enabled:
+        _macmic_group.append("once")
+    if config.cam6_h2o_ch4ox:
         _macmic_group.append("once")
     if config.cariolle.enabled:
         _macmic_group.append("once")
@@ -1201,6 +1211,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if config.gravity_wave_drag.scheme != "none":
             _ledger_row_of.append(ROW_OTHER)
         if config.methox.enabled:
+            _ledger_row_of.append(ROW_OTHER)
+        if config.cam6_h2o_ch4ox:
             _ledger_row_of.append(ROW_OTHER)
         if config.cariolle.enabled:
             _ledger_row_of.append(ROW_OTHER)

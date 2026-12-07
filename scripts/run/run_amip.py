@@ -2947,6 +2947,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="cirrus_aerosol_file",
                         help="npz of a CAM prescribed MAM3 aerosol climatology mapped "
                              "onto the run's cells, read by cam6_liu_penner.")
+    parser.add_argument("--cam6-h2o-ch4ox-file", type=str,
+                        default=ExperimentConfig._field_defaults["cam6_h2o_ch4ox_file"],
+                        dest="cam6_h2o_ch4ox_file",
+                        help="CAM6 methane-oxidation H2O source (adapt_cesm_forcing.py "
+                             "h2o_ch4ox output); unset = no source.")
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3895,6 +3900,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cam6_aerosol_dir=args.cam6_aerosol_dir,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
+        cam6_h2o_ch4ox_file=args.cam6_h2o_ch4ox_file,
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,

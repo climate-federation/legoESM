@@ -2507,6 +2507,10 @@ class ExperimentConfig(NamedTuple):
     # npz of a CAM prescribed MAM3 aerosol climatology mapped onto the run's
     # cells (cam6_cirrus_aerosol.map_to_cells); None = unset.
     cirrus_aerosol_file: str | None = None
+    # CAM6 h2o_ch4ox_ext_file adapted by scripts/data/adapt_cesm_forcing.py
+    # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
+    # None = off.
+    cam6_h2o_ch4ox_file: str | None = None
     # Sea-ice shortwave albedo (#2106).
     #   "auto" (default)      -> resolved per run by resolve_sea_ice_albedo_scheme:
     #     "maykut_untersteiner" when the lane carries the prognostic ice skin,
@@ -2843,6 +2847,9 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+            if self.cam6_h2o_ch4ox_file:
+                errors.append(
+                    "cam6_h2o_ch4ox_file runs only on the MPAS column lane")
         if self.ifs_ozone_chem and (not self.column_loop_lane
                                     or bool(self.dycore.column_lane)):
             errors.append(

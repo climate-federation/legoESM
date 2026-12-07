@@ -14080,6 +14080,7 @@ class ModelDriver:
                 ch4_vmr_constant=(cfg.ch4_ppbv * 1e-9
                                   if cfg.ghg_forcing == "constant" else None)),
             cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem)),
+            cam6_h2o_ch4ox=bool(cfg.cam6_h2o_ch4ox_file),
         )
         self._record_resolved_physics(
             convection=phys_cfg.convection,
@@ -16805,6 +16806,19 @@ class ModelDriver:
                             _forcing_daily["ghg_vmr"] = {
                                 k: jnp.asarray(v) for k, v in _ghg.items()
                             }
+                    if cfg.cam6_h2o_ch4ox_file and _new_day:
+                        # CAM6 h2o_ch4ox_ext_file on this day's levels, the
+                        # ozone refresh cadence (KNOWN DIFFERENCE: CAM per step).
+                        from legoesm.forcing.external import get_h2o_ch4ox_at_time
+                        _cp_s, _clat = self._owned_p_s_and_lat()
+                        _cpf = self.sigma.pressure_at_full(_cp_s)
+                        _forcing_daily["h2o_ch4ox"] = jnp.asarray(
+                            get_h2o_ch4ox_at_time(
+                                cfg.cam6_h2o_ch4ox_file, _force_day_canonical,
+                                int(cfg.start_year),
+                                jnp.asarray(_clat).reshape(-1),
+                                _cpf.reshape(-1, self.sigma.sigma_full.shape[0])),
+                            self.state.T.data.dtype)
                     if _cariolle_monthly is not None and _new_day:
                         _forcing_daily["cariolle_coef"] = jnp.asarray(
                             cariolle_daily_coefficients(

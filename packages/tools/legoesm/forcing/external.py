@@ -1195,7 +1195,7 @@ def _ozone_unit_factor(units: str, varname: str) -> float:
 
 
 @lru_cache(maxsize=16)
-def _load_monthly_zonal_with_levels(path: str, varname: str):
+def _load_monthly_zonal_with_levels(path: str, varname: str, units: str | None = None):
     """Like ``_load_monthly_zonal_anchored`` but also returns pressure levels
     for multi-year files.
 
@@ -1217,6 +1217,9 @@ def _load_monthly_zonal_with_levels(path: str, varname: str):
       radiation kernel — which consumes vmr — sees physically
       consistent values regardless of the file's native unit.  The
       conversion is logged at info-level when applied.
+
+    ``units`` given: a non-ozone field whose file ``units`` attribute must
+    equal it exactly; its data are returned as stored (no conversion).
     """
     ds = _open_forcing_dataset(path)
     if varname not in ds.data_vars:
@@ -1225,9 +1228,13 @@ def _load_monthly_zonal_with_levels(path: str, varname: str):
     var = ds[varname]
     data = np.asarray(var.values, dtype=np.float64)
     var_units = var.attrs.get("units", "")
+    if units is not None and var_units != units:
+        ds.close()
+        raise ValueError(f"{varname!r} in {path!r} has units {var_units!r}, "
+                         f"expected {units!r}")
     # Apply the vmr conversion (no-op for CMIP6 vmro3, multiplicative
     # for tro3 / kg-kg-1 / ppm-style files).
-    factor = _ozone_unit_factor(var_units, varname)
+    factor = 1.0 if units is not None else _ozone_unit_factor(var_units, varname)
     if factor != 1.0:
         logger.info(
             f"[ozone-loader] Converting {varname!r} from units={var_units!r} "
@@ -1666,8 +1673,9 @@ def _interp_zonal_to_grid(lat_src: np.ndarray, field: np.ndarray,
 
 
 def _interp_vertical(field_plev: jnp.ndarray, plev_src: np.ndarray,
-                      p_target: jnp.ndarray) -> jnp.ndarray:
-    """Interpolate vertically in log-pressure space.
+                      p_target: jnp.ndarray, log_p: bool = True) -> jnp.ndarray:
+    """Interpolate vertically in log-pressure space (``log_p=False``: linear
+    in pressure, CAM tracer_data vert_interp), holding the end values.
 
     Parameters
     ----------
@@ -1682,8 +1690,12 @@ def _interp_vertical(field_plev: jnp.ndarray, plev_src: np.ndarray,
     -------
     (..., nlev_target) interpolated field.
     """
-    log_p_src = np.log(np.maximum(plev_src, 1e-10))
-    log_p_tgt = jnp.log(jnp.maximum(p_target, 1e-10))
+    if log_p:
+        log_p_src = np.log(np.maximum(plev_src, 1e-10))
+        log_p_tgt = jnp.log(jnp.maximum(p_target, 1e-10))
+    else:
+        log_p_src = np.asarray(plev_src, dtype=np.float64)
+        log_p_tgt = np.asarray(p_target)
 
     shape_prefix = field_plev.shape[:-1]
     nlev_tgt = p_target.shape[-1]
@@ -2132,18 +2144,26 @@ def get_ozone_at_time(config: OzoneConfig, day: float,
         )
 
     varname = _detect_ozone_varname(config.path)
+    return _zonal_field_at_time(config.path, varname, None, day,
+                                config.start_year, config.hold_outside_file_years,
+                                lat_grid, p_grid, "ozone")
+
+
+def _zonal_field_at_time(path, varname, units, day, start_year, hold_outside,
+                         lat_grid, p_grid, key, log_p=True):
+    """Time (cyclic or multi-year), latitude and log-p interpolation of a
+    zonal-mean (time, lat[, plev]) field; see :func:`get_ozone_at_time`."""
     mid_days, first_date, lat, plev, data = _load_monthly_zonal_with_levels(
-        config.path, varname
+        path, varname, units
     )
     # Dispatch cyclic (12-month climatology) vs non-cyclic (multi-year
     # interannually varying file, e.g. CMIP6 ozone 1850–2014 @ 1980 months).
     # Keyed on ``len(mid_days) > 12`` AND ``config.start_year`` is required
     # to map simulation day → file absolute time.
     if len(mid_days) > 12:
-        file_day = _simday_to_file_day(day, config.start_year, first_date)
+        file_day = _simday_to_file_day(day, start_year, first_date)
         ozone_interp = _interp_monthly_noncyclic(
-            mid_days, data, file_day, config.path,
-            config.hold_outside_file_years)
+            mid_days, data, file_day, path, hold_outside)
     else:
         # Phase-anchor a CF-dated climatology at its first record's
         # day-of-year (audit F4: days-since-first-record put mid-Jan at Jan 1).
@@ -2157,10 +2177,27 @@ def get_ozone_at_time(config: OzoneConfig, day: float,
         ozone_on_grid = _interp_zonal_to_grid(lat, ozone_interp, lat_grid)
         # Vertical interpolation if 3D data and pressure grid provided
         if plev is not None and p_grid is not None and ozone_on_grid.ndim > len(lat_grid.shape):
-            ozone_on_grid = _interp_vertical(ozone_on_grid, plev, p_grid)
+            ozone_on_grid = _interp_vertical(ozone_on_grid, plev, p_grid, log_p)
         return ozone_on_grid
     else:
-        return {"lat": lat, "ozone": ozone_interp}
+        return {"lat": lat, key: ozone_interp}
+
+
+# CAM6 h2o_ch4ox_ext_file: H2O production by methane oxidation, zonal mean on
+# fixed pressure levels (scripts/data/adapt_cesm_forcing.py h2o_ch4ox).
+H2O_CH4OX_VARNAME = "H2O_CH4OX"
+H2O_CH4OX_UNITS = "molecules/cm3/s"
+
+
+def get_h2o_ch4ox_at_time(path: str, day: float, start_year: int,
+                          lat_grid: jnp.ndarray, p_grid: jnp.ndarray):
+    """CAM6's prescribed H2O production from CH4 oxidation [molecules/cm3/s]
+    at simulation ``day`` on the columns ``lat_grid`` [rad] x ``p_grid`` [Pa]
+    (ncol, nlev): the ozone reader's time and latitude interpolation, linear in
+    pressure as CAM's vert_interp (vote V2 B)."""
+    return _zonal_field_at_time(path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS, day,
+                                start_year, False, lat_grid, p_grid, "h2o_ch4ox",
+                                log_p=False)
 
 
 # ==============================================================================
