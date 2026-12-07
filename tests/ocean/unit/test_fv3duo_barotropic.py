@@ -480,6 +480,11 @@ def test_divergence_damping_ke_loss_is_unrouted(setup):
     ke1, h1 = _ke_heat(out, grid, z)
     unrouted = (ke0 - ke1 - h1) / ke0
     assert abs(unrouted - 8.3675943297e-3) <= 1e-6 * 8.3675943297e-3
+    cfg_off = _CFG._replace(barotropic_duo_d4_bg=0.0)
+    off = barotropic_substeps_fv3duo(
+        st, 0.0, 30, grid, z, cfg_off, DuoBarotropicCore(grid, cfg_off))
+    ke1_off, h1_off = _ke_heat(off, grid, z)
+    assert abs((ke0 - ke1_off - h1_off) / ke0) < 1e-12
 
 
 def _two_arms(grid, z, cfg, core, st, monkeypatch, fn):
