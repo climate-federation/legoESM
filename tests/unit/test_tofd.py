@@ -312,7 +312,7 @@ def test_off_matches_production_head_bitwise(native):
     name='tofd_parent_combined_reference'
     parent=types.ModuleType(name)
     sys.modules[name]=parent
-    source=subprocess.check_output(['git','show','0be5e7ca01:packages/atmosphere/legoesm/atmosphere/physics/combined.py'],text=True)
+    source=subprocess.check_output(['git','show','da9d4a82b2:packages/atmosphere/legoesm/atmosphere/physics/combined.py'],text=True)
     exec(compile(source,'production_parent_combined.py','exec'),parent.__dict__)
     from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
     cfg=bare_config()._replace(turbulence=TurbulenceConfig(scheme='tke'))

@@ -123,6 +123,8 @@ class AMIPExperimentConfig(NamedTuple):
     tofd_sgh30_sha256: str = ""
     tofd: dict | None = None
     ifs_methox: bool = False
+    cam_dry_adjustment: bool = False  # CAM6 dadadj, top 3 layers, first in the physics
+    cam_dry_adjustment_gate_width_K: float = 0.1  # RULE 5 width [K]; 0 = CAM's hard test
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).
     ifs_ozone_chem: bool = False
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90; default ON

@@ -54,6 +54,10 @@ from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig, resolve_warm_rain_scheme)
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+from legoesm.atmosphere.physics.dry_adjustment import (
+    DryAdjustmentConfig,
+    make_dry_adjustment_physics,
+)
 from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig, make_methox_physics
 from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
     OzoneCariolleConfig, make_cariolle_physics)
@@ -131,6 +135,8 @@ class PhysicsConfig(NamedTuple):
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
     tofd_beljaars: bool = False
+    # CAM6 dadadj, first in the physics sequence (MPAS lane only; enabled=False = off).
+    dry_adjustment: DryAdjustmentConfig = DryAdjustmentConfig()
     tofd: TOFDParameters = TOFDParameters()
     # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
     # the form drag (``_shared.HEIGHT_FORMS``; MPAS lane only).  Microphysics
@@ -431,10 +437,23 @@ def make_physics(
     if config.methox.enabled and model_type != "mpas":
         raise ValueError("ifs_methox runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
+    if config.dry_adjustment.enabled and (
+            model_type != "mpas" or int(cld_macmic_num_steps) < 2
+            or config.microphysics.scheme == "ifs_cloudsc"):
+        raise ValueError(
+            "cam_dry_adjustment runs first in the CAM sequential physics order: "
+            "it needs the MPAS column lane with cld_macmic_num_steps >= 2 and "
+            f"not ifs_cloudsc; got model_type={model_type!r}, "
+            f"cld_macmic_num_steps={cld_macmic_num_steps!r}, "
+            f"microphysics={config.microphysics.scheme!r}")
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
     if five is not None and five.enabled:
+        if config.dry_adjustment.enabled:
+            raise ValueError("FIVE is not built with cam_dry_adjustment (its "
+                             "convection replay is evaluated on the pre-physics "
+                             "state, before the adjustment)")
         # Refused before the host build (votes: GLM/Claude refuse, codex allow).
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
@@ -1133,6 +1152,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         tagged_fns.append((make_tofd_physics(
             dt, config.tofd, tofd_halo_exchange,
             height_form=config.height_form), False, None))
+    if config.dry_adjustment.enabled:
+        tagged_fns.append((make_dry_adjustment_physics(
+            config.dry_adjustment, dt), False, None))
     # Macmic group of each module, PARALLEL to ``tagged_fns`` (same append
     # order): "pre" = applied to the intermediate state before the loop
     # (deep convection), "sub" = sub-cycled (turbulence, microphysics),
@@ -1158,6 +1180,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _macmic_group.append("once")
     if config.tofd_beljaars:
         _macmic_group.append("tofd")
+    if config.dry_adjustment.enabled:
+        # CAM tphysbc: dadadj first, every later module on the adjusted state
+        _macmic_group.append("first")
     if len(_macmic_group) != len(tagged_fns):
         raise AssertionError(
             f"macmic group map has {len(_macmic_group)} entries for "
@@ -1205,6 +1230,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if config.cariolle.enabled:
             _ledger_row_of.append(ROW_OTHER)
         if config.tofd_beljaars:
+            _ledger_row_of.append(ROW_OTHER)
+        if config.dry_adjustment.enabled:
             _ledger_row_of.append(ROW_OTHER)
         # Drift guard: the row list is built by REPEATING the append order
         # above, so a module added to tagged_fns without a matching row here
@@ -1604,7 +1631,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                forcing, ledger_rows=ledger_rows)
         rows = ledger_rows if ledger_rows is not None else [None] * len(fns)
         sel = {g: [(f, r) for f, gg, r in zip(fns, groups, rows) if gg == g]
-               for g in ("once", "pre", "sub", "tofd")}
+               for g in ("once", "pre", "sub", "tofd", "first")}
 
         def _run(fns_rows, st, ps, frc=forcing):
             return _accumulate([f for f, _ in fns_rows], st, grid, sigma_coord,
@@ -1625,6 +1652,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         ps_m = phys_state
         dlf = None
         cloudsc_conv = None
+        if sel["first"]:
+            r_f = _run(sel["first"], state, phys_state)
+            parts.append((r_f, 1.0))
+            state_m = _advance_state(state_m, r_f[0], r_f[1], r_f[2],
+                                     r_f[3], r_f[5], dt)
+            ps_m = _carry_within_call(ps_m, r_f[6])
         if _n_macmic == 1 and config.tofd_beljaars and not _cloudsc:
             # Keep the legacy N=1 pre/sub parallel calculation intact. Apply
             # that completed macmic increment before the new split operator.
@@ -1638,7 +1671,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 ps_m = _carry_within_call(ps_m, r_b[6])
             sel = {**sel, "pre": [], "sub": []}
         if sel["pre"]:
-            r_pre = _run(sel["pre"], state, phys_state)
+            r_pre = _run(sel["pre"], state_m, ps_m)
             if _cloudsc:
                 # CUMASTRN -> CLOUDSC hand-off, not carried state.
                 _upd = dict(r_pre[6])

@@ -13829,6 +13829,7 @@ class ModelDriver:
         # cubed-sphere/lat-lon).  Includes RRTMGP + Held-Suarez forcing
         # when radiation is configured.
         from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+        from legoesm.atmosphere.physics.dry_adjustment import DryAdjustmentConfig
         from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig
         from legoesm.atmosphere.physics.radiation.ozone_cariolle import OzoneCariolleConfig
         from legoesm.atmosphere.physics.radiation.config import RadiationConfig
@@ -14080,6 +14081,9 @@ class ModelDriver:
                 ch4_vmr_constant=(cfg.ch4_ppbv * 1e-9
                                   if cfg.ghg_forcing == "constant" else None)),
             cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem)),
+            dry_adjustment=DryAdjustmentConfig(
+                enabled=bool(cfg.cam_dry_adjustment),
+                gate_width_K=cfg.cam_dry_adjustment_gate_width_K),
         )
         self._record_resolved_physics(
             convection=phys_cfg.convection,

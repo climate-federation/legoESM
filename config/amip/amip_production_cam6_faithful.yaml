@@ -56,3 +56,8 @@ cam6_ridge_orohmin_m: 0.01      # gw_rdg_orohmin [m]
 cam6_ridge_orostratmin: 0.002   # gw_rdg_orostratmin [1/s]
 cam6_ridge_orom2min: 0.1        # gw_rdg_orom2min
 cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
+
+# ---- physics driver (tphysbc): dry adjustment of the top 3 layers -----------
+# ADDED 2026-12-05 (branch fix/cam6-fm-adj).  CAM dadadj, nlvdry = 3, niter = 15.
+cam_dry_adjustment: true
+cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 width; 0 = CAM)

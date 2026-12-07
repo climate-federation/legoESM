@@ -114,6 +114,7 @@ from legoesm.core.smooth import (
     sigmoid_switch,
     smooth_max_c1,
     smooth_min_c1,
+    validate_smoothing_width,
 )
 
 __physics_contract__ = {
@@ -314,6 +315,8 @@ def cam6_ridge_gwd(
     # a traced fr_c (calibration) is bounded by its transform, not checked here
     if isinstance(config.fr_c, (int, float)) and not config.fr_c <= 1.0:
         raise ValueError(f"cam6_ridge: fr_c must be <= 1 (CAM gw_rdg_readnl), got {config.fr_c!r}")
+    for _w in ("umcfac_abs_width", "umcfac_sign_width", "taumin_ramp_width"):
+        validate_smoothing_width(_w, getattr(config, _w))
     ncol, nlev = u.shape
     g, c_pd = constants.g, constants.c_pd
     pint = p_half
