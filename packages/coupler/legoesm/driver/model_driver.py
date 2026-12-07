@@ -2213,7 +2213,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # (``clm_surfdata_path``) is required on compute nodes with no outbound
     # internet (the default fetches from UCAR, which fails on such nodes).
     surfdata_path = config.clm_surfdata_path
-    if surfdata_path:
+    if getattr(config, "geography", ""):
+        from legoesm.grids.geography import geography_clm_surface
+        # the map is built in memory; the hydraulics stamp hashes the
+        # geography FILE it came from
+        surfdata_file = config.geography
+        surfdata_src = geography_clm_surface(config.geography)
+    elif surfdata_path:
         # A staged path is set: use it, and FAIL LOUDLY if absent rather than
         # attempting a (compute-node-blocked) network fetch to that exact path.
         if not os.path.exists(surfdata_path):
@@ -2225,8 +2231,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     else:
         surfdata_file = download_clm_surfdata()
     surface_map = load_clm_surface(
-        surfdata_file, lat_deg, lon_deg,
-        vg_air_entry_m=float(config.land_soil_vg_air_entry_m))
+        surfdata_src if getattr(config, "geography", "") else surfdata_file,
+        lat_deg, lon_deg, vg_air_entry_m=float(config.land_soil_vg_air_entry_m))
 
     # Non-spatial defaults from the config; clm_multilayer_setup overwrites only
     # hydraulics/thermal.  Thread the active snow-albedo + stomata features the
@@ -2442,7 +2448,11 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # reads below dispatch on the actual struct.
     if isinstance(cfg.surface_scheme, (CanopyConfig, CLMMLCanopyConfig)):
         _sd_path = getattr(config, "surfdata_path", "")
-        if not _sd_path:
+        if not _sd_path and getattr(config, "geography", ""):
+            # a geography without its own land map: its uniform grass, in memory
+            from legoesm.grids.geography import geography_land_surfdata
+            _sd_path = geography_land_surfdata(config.geography)
+        if _sd_path is None or (isinstance(_sd_path, str) and not _sd_path):
             raise ValueError(
                 f"land_surface_scheme selects {type(cfg.surface_scheme).__name__}, "
                 "which needs per-PFT CANOPY parameters (canopy height, band "
@@ -2545,7 +2555,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                 "computes its own radiation from soil colour + leaf optics, so "
                 "the tuned per-PFT emissivity and vegetation albedo do NOT apply "
                 "to it — those are re-fit items, not wiring.",
-                type(cfg.surface_scheme).__name__, _sd_path,
+                type(cfg.surface_scheme).__name__,
+                _sd_path.attrs["source"] if hasattr(_sd_path, "attrs") else _sd_path,
                 float(jnp.min(_hc)), float(jnp.max(_hc)),
                 float(jnp.min(params.rz0m)), float(jnp.max(params.rz0m)))
         else:
@@ -2553,7 +2564,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                 "  Land tile: %s on per-PFT CLM-ML surface parameters from %s "
                 "(prescribed canopy-top height %.2f-%.2f m, LAI %.2f-%.2f) — "
                 "the accurate per-plant structure the multilayer canopy needs.",
-                type(cfg.surface_scheme).__name__, _sd_path,
+                type(cfg.surface_scheme).__name__,
+                _sd_path.attrs["source"] if hasattr(_sd_path, "attrs") else _sd_path,
                 float(jnp.min(params.htop)), float(jnp.max(params.htop)),
                 float(jnp.min(params.LAI)), float(jnp.max(params.LAI)))
 
@@ -3901,12 +3913,13 @@ class ModelDriver:
         )
 
         topo = self.config.topography
+        geo = self.config.geography
         shape_2d = self.grid.grid_shape_2d
         self._phis_global = None    # the global terrain, Voronoi cell-partition MPI only
 
         from legoesm.core.precision import get_policy
         _sd = get_policy().storage
-        if topo == "flat":
+        if topo == "flat" and not geo:
             self._phis_data = jnp.zeros(shape_2d, dtype=_sd)
             self._f_land = jnp.zeros(shape_2d, dtype=_sd)
         elif topo == "gaussian":
@@ -3930,6 +3943,15 @@ class ModelDriver:
                 smoothing_passes=self.config.topo_smoothing,
                 land_mask_path=getattr(self.config, "land_mask_path", "") or "",
             )
+            terrain = load_real_topography
+            if geo:
+                from legoesm.grids.geography import geography_terrain
+
+                def terrain(g, config):
+                    return geography_terrain(
+                        g, geo, self.config.geography_regrid,
+                        smoothing_passes=self.config.topo_smoothing,
+                        barrier_width_cells=self.config.geography_barrier_width_cells)
             if self._voronoi_layout is not None:
                 # the product is a GLOBAL construction (exact binning + the
                 # masked diffusion across cell neighbours): build it on the
@@ -3937,7 +3959,7 @@ class ModelDriver:
                 # cells (owned + halo, the partition's own order) -- a rank-
                 # local build mis-assigns every source cell near a partition
                 # edge (measured 4 ranks: area ratio 0.21..876)
-                _phis_g, _fl_g = load_real_topography(
+                _phis_g, _fl_g = terrain(
                     self._grid_global, config=topo_config)
                 _ids = np.asarray(self._voronoi_layout.partition.local_cells)
                 # the local mesh IS global[local_cells] (voronoi_partition.
@@ -3958,12 +3980,12 @@ class ModelDriver:
                 # lat-lon column lane: the product on the NATIVE lat-lon grid
                 # (its own binning + neighbour filter, the lat-lon lane's
                 # terrain), flattened to the mesh's row-major columns
-                _p, _f = load_real_topography(
+                _p, _f = terrain(
                     self._latlon_native_grid, config=topo_config)
                 self._phis_data = jnp.reshape(_p, (-1,))
                 self._f_land = jnp.reshape(_f, (-1,))
             else:
-                self._phis_data, self._f_land = load_real_topography(
+                self._phis_data, self._f_land = terrain(
                     self.grid, config=topo_config
                 )
             if self.config.dycore.discretization == "spectral":
@@ -4559,17 +4581,19 @@ class ModelDriver:
         # T / p_s overlay below is GRID-AGNOSTIC (standard_atmosphere_temperature
         # accepts any lat shape); only the balanced zonal jet (step 5) is
         # lat-lon-specific (the A-grid u is geographic-east) and is skipped on
-        # the cube.  spectral/MPAS are rejected in ExperimentConfig.validate_strict
+        # the cube and MPAS.  spectral is rejected in ExperimentConfig.validate_strict
         # (no grid-space T Field), so the else here is defensive.
         if gt == "latlon":
             lat_h = self.grid.lat2d                   # (n_lat, n_lon)
         elif gt == "cubed_sphere":
             lat_h = self.grid.lat                     # (6, n, n) geographic lat [rad]
+        elif gt == "mpas":
+            lat_h = self.grid.latCell                 # (nCells,) geographic lat [rad]
         else:
             raise NotImplementedError(
                 f"ic='standard' not yet wired for grid_type={gt!r} "
-                f"(discretization={cfg.dycore.discretization!r}); 'latlon' and "
-                "'cubed_sphere' are supported. Use ic='default' or 'era5'."
+                f"(discretization={cfg.dycore.discretization!r}); 'latlon', "
+                "'cubed_sphere' and 'mpas' are supported. Use ic='default' or 'era5'."
             )
 
         sa_cfg = StandardAtmosphereConfig(T_sfc_equator_K=cfg.T_init)
@@ -4587,6 +4611,15 @@ class ModelDriver:
         #     standard surface temperature, p_s = p0*exp(-phis/(R_d*T_sfc)),
         #     as a relative correction (exact no-op where phis == 0).
         phis = self.state.phis.data
+        if gt == "mpas" and bool(jnp.any(phis != 0)):
+            # The MPAS seed p_s is deliberately FLAT (see _init_state), so the
+            # relative correction below, which assumes a seed reduced against
+            # T_init, does not apply.
+            raise NotImplementedError(
+                "ic='standard' on grid_type='mpas' requires flat topography "
+                "(phis == 0 everywhere): the MPAS seed surface pressure is not "
+                "reduced over terrain. Use ic='default' or 'era5'."
+            )
         p_s_old = self.state.p_s.data
         p_s_new = p_s_old * jnp.exp(
             -phis / constants.R_d * (1.0 / T_sfc_std - 1.0 / cfg.T_init)
@@ -4638,7 +4671,7 @@ class ModelDriver:
         else:
             logger.info(
                 "  ic='standard' on %s: applied realistic T + p_s; balanced "
-                "zonal jet skipped (cube-local winds need grid-angle rotation) "
+                "zonal jet skipped (cube-local / edge-normal winds need rotation) "
                 "— circulation spins up from the T gradient.", gt,
             )
 
@@ -5135,7 +5168,8 @@ class ModelDriver:
                 self.physics.albedo_land = self._surfdata_land_albedo(
                     surfdata_path, lat_albedo
                 ).astype(_sd)
-            elif getattr(self.config, "clm_surfdata_path", ""):
+            elif (getattr(self.config, "clm_surfdata_path", "")
+                  or getattr(self.config, "geography", "")):
                 # ERA5-TUNED per-column land albedo (the LMIP calibration):
                 # PFT-weighted _TUNED_PFT_ALBEDO_MULTILAYER + soil-colour blend
                 # + glacier override (0.7178), the exact product run_lmip.py and
@@ -5146,9 +5180,14 @@ class ModelDriver:
                 from legoesm.land.clm_surface_map import clm_surface_provider
                 _lat_deg = np.degrees(np.asarray(self.grid.grid_lat)).reshape(-1)
                 _lon_deg = np.degrees(np.asarray(self.grid.grid_lon)).reshape(-1)
+                if getattr(self.config, "geography", ""):
+                    from legoesm.grids.geography import geography_clm_surface
+                    _clm_src = geography_clm_surface(self.config.geography)
+                else:
+                    _clm_src = self.config.clm_surfdata_path
                 _lp = clm_surface_provider(
                     _lat_deg, _lon_deg,
-                    surfdata_path=self.config.clm_surfdata_path,
+                    surfdata_path=_clm_src,
                     variant="multilayer",
                     vg_air_entry_m=float(self.config.land_soil_vg_air_entry_m))()
                 _alb = jnp.asarray(_lp.albedo_veg).reshape(
@@ -5184,7 +5223,8 @@ class ModelDriver:
             self.physics.surface_z0_land = float(
                 getattr(self.config, "surface_z0_land", 0.1)
             )
-            _activate = bool(getattr(self.config, "land_mask_path", "")) or bool(
+            _activate = bool(getattr(self.config, "land_mask_path", "")
+                             or getattr(self.config, "geography", "")) or bool(
                 getattr(self.config, "slab_land_active", False)
             )
             # Coupled atmosphere (F36, vote 2026-10-10): the coupler's land tile
@@ -5708,24 +5748,53 @@ class ModelDriver:
         # cold-starts to T_lowest (converges in ~10 days).
         from legoesm.land.canopy.config import CLMMLCanopyConfig
         if isinstance(cfg.surface_scheme, CLMMLCanopyConfig):
-            # The eager cold-canopy warm-start (builds the per-column grid_info +
-            # a warm canopy_state, host-side) is the ONE shared helper the offline
-            # run_lmip_biophys driver also calls, so they cannot drift.  Per-column
-            # PFT topology is opt-in via use_surfdata_pft (the surface map's
-            # dominant PFT); None keeps the single pft_clm for all columns.
-            from legoesm.land.canopy.clm_ml_interface import warm_start_clm_ml
-            _pft_fracs = (surface_map["pft_fractions"]
-                          if getattr(cfg.surface_scheme, "use_surfdata_pft", False)
-                          else None)
-            self._land_ml_state, _gi, _clm_ml_pft_per_col = warm_start_clm_ml(
-                self._land_ml_state, cfg, params,
-                lat=self.physics.land_ml_lat,
-                u_min=self.physics.land_ml_u_min,
-                dt=float(self.config.dycore.dt), ncol=ncol, T_init=T_init,
-                carbon_state=self.physics.land_ml_carbon,
-                pft_fractions=_pft_fracs, dtype=storage_dtype)
+            from legoesm.core.coupling_fields import AtmToSurface
+            from legoesm.land.multilayer_land import step_multilayer_land
+            from legoesm.land.canopy.clm_ml_interface import extract_clm_ml_grid_info
+            _o = jnp.ones(ncol, dtype=storage_dtype)
+            _warm_forcing = AtmToSurface(
+                sw_down=400.0 * _o, lw_down=350.0 * _o,
+                precip_total=0.0 * _o, precip_snow=0.0 * _o,
+                T_lowest=T_init, q_lowest=0.008 * _o,
+                u_lowest=3.0 * _o, v_lowest=0.0 * _o,
+                p_lowest=0.99e5 * _o, p_surface=1.0e5 * _o, rho_lowest=1.2 * _o,
+                cos_zenith=0.5 * _o, co2_ppmv=400.0 * _o,
+                has_radiation=_o, has_precipitation=_o)
+            # Per-column PFT: OPT-IN (use_surfdata_pft) => each column's DOMINANT PFT
+            # (argmax of the surface map's pft_fractions), a concrete (ncol,) int
+            # array -> mixed-PFT / heterogeneous columns that the group-by-structure
+            # scan compiles at O(#distinct structures).  Default (flag off) => None ->
+            # the single pft_clm for all columns (byte-identical to before).  Stored on
+            # the pipeline so the jitted coupled step re-installs the SAME per-column
+            # topology; it also drives the warm-start below (where patch.itype is set).
+            _clm_ml_pft_per_col = None
+            if getattr(cfg.surface_scheme, "use_surfdata_pft", False):
+                _dom = np.asarray(
+                    surface_map["pft_fractions"]).argmax(axis=1).astype(np.int32)
+                # Surface CLM5 PFT axis (CLM5_PFT_NAMES) aligns with the MLpftcon
+                # canopy table for slots 0..15 (bare, trees, grasses incl c4_grass at
+                # 14, crop_c3==c3_crop at 15).  ONLY surface slot 16 (crop_c4) differs:
+                # MLpftcon 16 is c3_irrigated, NOT a C4 crop.  Cross-walk crop_c4 ->
+                # c3_crop (15) — the nearest CROP structure — rather than install the
+                # wrong (irrigated) canopy; the C4->C3 photosynthesis is the model's
+                # already-documented C4-as-C3 approximation (surface_params CLM5 table
+                # note), so no new physics is lost.  (codex: slot-16 axis mismatch.)
+                _clm_ml_pft_per_col = np.where(_dom == 16, 15, _dom).astype(np.int32)
             self.physics.clm_ml_pft_per_col = _clm_ml_pft_per_col
-            self.physics.clm_ml_grid_info = _gi
+            # Eager cold canopy step (grid_info=None, ncol>1 eager path): builds the
+            # per-column vertical structure and a warm canopy_state.
+            _warm_state, _, _ = step_multilayer_land(
+                self._land_ml_state, _warm_forcing, cfg,
+                self.physics.land_ml_u_min, float(self.config.dycore.dt),
+                lat=self.physics.land_ml_lat,
+                carbon_state=self.physics.land_ml_carbon, doy=0.0,
+                land_params=params, clm_ml_grid_info=None,
+                clm_ml_pft_per_col=_clm_ml_pft_per_col)
+            self._land_ml_state = self._land_ml_state._replace(
+                canopy_state=_warm_state.canopy_state)
+            self.physics.clm_ml_grid_info = extract_clm_ml_grid_info(
+                _warm_state.canopy_state)
+            _gi = self.physics.clm_ml_grid_info
             logger.info(
                 "  Land tile: CLM-ML canopy warm-started (%d columns; per-column "
                 "grid_info threaded into the jitted step)",
@@ -6781,6 +6850,7 @@ class ModelDriver:
             "aerosol_ccn_file",
             "volcanic_aerosol_file",
             "land_mask_path",
+            "geography",
             "ic_path",
         )
         config_fields = type(self._input_config)._fields
@@ -9584,6 +9654,10 @@ class ModelDriver:
                     {"state": _st, "press": _pr, "q": _q, "omga": _om,
                      "nh": _nh})
                 self._fv3_duo_column_restored = True
+                # a restored state starts a fresh budget window: samples of a
+                # discarded tail must not enter the next one
+                if getattr(_col, "momentum_budget_diag", False):
+                    _col.pop_momentum_budget()
             elif self._latlon_column_model() is not None:
                 _llc = self._latlon_column_model()
                 if ("latloncol_schema" in d.files
@@ -12830,7 +12904,7 @@ class ModelDriver:
         DCMIP16 baroclinic wave through the view.  One tracer slot per
         registered name.  ``_phis_data`` IS the dynamics terrain."""
         cfg = self.config
-        if cfg.topography != "flat":
+        if cfg.topography != "flat" or cfg.geography:
             self._fv3_duo_column_terrain()
         if cfg.ic == "era5":
             from legoesm.training.era5_to_state import (
@@ -12896,6 +12970,32 @@ class ModelDriver:
         self.tracers = {nm: f.data for nm, f in (self.state.tracers or {}).items()}
         self._state_template = self.state
 
+    def _write_momentum_budget(self, day, step) -> None:
+        """``momdiag_day_NNNN.npz``: the duo column model's momentum-budget
+        window means since the last checkpoint (``--momentum-budget-diag``;
+        no-op otherwise).  ``n_steps`` is in the file: a window shortened
+        by a restart is written as such, never padded.  ``dpdt_lagrangian`` is the
+        Lagrangian-surface pressure tendency (V.grad(p) not included), not
+        the full omega.  A window ending off a whole day (a fractional final
+        checkpoint) is named by its absolute step so it never overwrites
+        another window."""
+        pop = getattr(self.model, "pop_momentum_budget", None)
+        if pop is None or not getattr(self.model, "momentum_budget_diag", False):
+            return
+        out = pop()
+        if out is None:
+            return
+        from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+        tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
+               else f"{int(day):04d}_step{int(step)}")
+        path = self._output_dir / f"momdiag_day_{tag}.npz"
+        np.savez(path, day=np.float64(day), dt=np.float64(self.config.dycore.dt),
+                 lat=np.asarray(self.model.mesh.latCell),
+                 lon=np.asarray(self.model.mesh.lonCell),
+                 area=np.asarray(self.model.mesh.areaCell),
+                 processes=np.asarray(LEDGER_PROCESSES), **out)
+        logger.info(f"  Momentum budget: {path.name} ({int(out['n_steps'])} steps)")
+
     def _fv3_duo_column_rewrap(self, grid):
         """Re-wrap the column model on *grid* (same deck, same tracer
         names); the factory's model is discarded.  The state the driver
@@ -12919,7 +13019,8 @@ class ModelDriver:
             tracer_names=old.tracer_names,
             conservative_tracer_clamp=old.conservative_tracer_clamp,
             energy_consistent_moisture_clip=old.energy_consistent_moisture_clip,
-            energy_fixer=old.energy_fixer)
+            energy_fixer=old.energy_fixer,
+            momentum_budget_diag=old.momentum_budget_diag)
         # a rebuild changes terrain only: the geometry every setup-time
         # regrid was placed on must be unchanged (asserted, not assumed)
         for k in ("latCell", "lonCell", "areaCell"):
@@ -13535,6 +13636,10 @@ class ModelDriver:
             int(cfg.output.checkpoint_days * 86400.0 / DT)
             if cfg.output.checkpoint_days > 0 else 0
         )
+        if cfg.output.momentum_budget_diag and CHECKPOINT_INTERVAL < 1:
+            raise ValueError(
+                f"momentum_budget_diag: checkpoint_days={cfg.output.checkpoint_days} "
+                f"is shorter than one timestep (dt={DT} s); no budget would be written")
         START_DAY = start_day if start_day is not None else cfg.start_day
 
         # Whether to feed the CMOR spatial/zonal accumulators at diag cadence.
@@ -14154,7 +14259,10 @@ class ModelDriver:
                                 physics_cadence=_phys_cadence_write,
                                 physics_cadence_steps=PHYS_UPDATE_STEPS,
                                 cld_macmic_num_steps=cfg.cld_macmic_num_steps,
-                                surface_bulk_coeffs=_sfc_bulk_coeffs)
+                                surface_bulk_coeffs=_sfc_bulk_coeffs,
+                                momentum_rows=bool(getattr(
+                                    cfg.output, "momentum_budget_diag",
+                                    False)))
 
         physics_fn = _build_physics(phys_cfg)
         if _hold_phys:
@@ -14891,9 +14999,12 @@ class ModelDriver:
         _hb_fn = self.get_surface_handback
         _hb_last = None
         if _hb_fn is not None:
+            # An all-ocean run (every rank) needs no land model: the handback
+            # enters the flux kernel with zero land terms.
+            _hb_run_has_land = bool(getattr(self, "_has_land_anywhere", True))
             _hb_missing = [_nm for _nm, _ok in (
                 ("the interactive land model's own fluxes "
-                 "(use_multilayer_land)", _land_ml_on),
+                 "(use_multilayer_land)", _land_ml_on or not _hb_run_has_land),
                 ("a land fraction", _f_land_cells is not None),
                 ("the SST surface forcing", _sst_forcing),
                 ("rrtmgp radiation", _rad_scheme == "rrtmgp"),
@@ -17827,6 +17938,9 @@ class ModelDriver:
                 _ckpt_day = START_DAY + (step + 1) * DT / 86400.0
                 _ckpt = getattr(self, "_checkpoint_callback", None) or self.save_checkpoint
                 _ckpt(start_step + step + 1, _ckpt_day)
+                # after the restart file: a failing diagnostic write never
+                # costs the checkpoint
+                self._write_momentum_budget(_ckpt_day, start_step + step + 1)
                 # Wallclock-aware clean exit for long HPC dependency chains --
                 # only on a physics-window boundary (see the restart guard).
                 if (start_step + step + 1) % PHYS_UPDATE_STEPS == 0:
@@ -17902,6 +18016,7 @@ class ModelDriver:
                 (getattr(self, "_checkpoint_callback", None)
                  or self.save_checkpoint)(start_step + n_steps_total,
                                           _final_day)
+                self._write_momentum_budget(_final_day, start_step + n_steps_total)
 
         elapsed = time.time() - t_start
         logger.info(f"MPAS run {run_status} in {elapsed:.1f}s")
@@ -19135,17 +19250,6 @@ class ModelDriver:
         # the schemes.  Pure Held-Suarez (all schemes 'none') and dynamics-only
         # fall through to the stateless run_atm_latlon_spmd lane below.
         if self._operator_split_spmd_active():
-            if getattr(cfg, "latlon_spmd_compiled_segments", False):
-                # Never a silent no-op: the operator-split unified-physics
-                # SPMD lane steps per-step (no compiled-scan segments yet),
-                # so a set flag would silently change nothing there.
-                raise NotImplementedError(
-                    "latlon_spmd_compiled_segments=True applies to the "
-                    "STATELESS lat-lon SPMD lane (dynamics-only / pure "
-                    "Held-Suarez via run_atm_latlon_spmd); the operator-"
-                    "split unified-physics SPMD lane does not run compiled "
-                    "scan segments yet. Unset the flag, or set every "
-                    "parameterization to 'none'.")
             return self._run_operator_split_spmd(start_step, start_day, mesh)
         # Every scheme is 'none' here (any configured scheme routes to the
         # operator-split lane above), so no scheme kernel runs.
@@ -19279,6 +19383,7 @@ class ModelDriver:
             build_operator_split_statics, GHG_SPECIES_ORDER,
         )
         from legoesm.driver.sharded_operator_split_step import (
+            make_sharded_operator_split_segment,
             make_sharded_operator_split_step,
             shard_operator_split_carry, shard_operator_split_forcing,
         )
@@ -19437,12 +19542,23 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
         )
-        sharded_step = make_sharded_operator_split_step(
-            self.model, mesh, statics,
-            fix_mass=cfg.dycore.fix_mass,
-            rad_update_steps=ctx["RAD_UPDATE_STEPS"],
-            start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
-            persistent_cgrid=self._persistent_cgrid_active())
+        _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))
+        if _use_compiled_seg:
+            sharded_segment = make_sharded_operator_split_segment(
+                self.model, mesh, statics,
+                fix_mass=cfg.dycore.fix_mass,
+                rad_update_steps=ctx["RAD_UPDATE_STEPS"],
+                start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
+                persistent_cgrid=self._persistent_cgrid_active())
+            sharded_step = None
+        else:
+            sharded_segment = None
+            sharded_step = make_sharded_operator_split_step(
+                self.model, mesh, statics,
+                fix_mass=cfg.dycore.fix_mass,
+                rad_update_steps=ctx["RAD_UPDATE_STEPS"],
+                start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
+                persistent_cgrid=self._persistent_cgrid_active())
         from legoesm.parallel.latlon_spmd import to_vface_lower
 
         def _v_full(v_lower):
@@ -19556,8 +19672,11 @@ class ModelDriver:
 
             if seg_idx == 0:
                 _t_jit = time.time()
-            for _ in range(seg_steps):
-                carry = sharded_step(carry, forcing)
+            if _use_compiled_seg:
+                carry = sharded_segment(carry, forcing, seg_steps)
+            else:
+                for _ in range(seg_steps):
+                    carry = sharded_step(carry, forcing)
             if seg_idx == 0:
                 jax.block_until_ready(carry.u)
                 if _io_rank:
@@ -19636,8 +19755,7 @@ class ModelDriver:
             # sharding (pack_carry promotes accumulators to the precision
             # policy's storage dtype, which need not equal state.T's ``_sd``).
             _reseed = {
-                _nm: jax.device_put(
-                    jnp.zeros(_leaf.shape, _leaf.dtype), _leaf.sharding)
+                _nm: jnp.zeros_like(_leaf)
                 for _nm in carry._fields
                 if _nm.endswith("_accum") or _nm == "max_cfl"
                 # None leaves are the "diagnostic off" encoding (e.g.

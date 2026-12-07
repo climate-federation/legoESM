@@ -115,9 +115,13 @@ class MPASShallowWaterModel(IntegrationMixin):
         target_mass: jax.Array | None = None,
     ) -> MPASShallowWaterState:
         """Advance one time step."""
+        h_s_in = state.h_s  # static terrain (#2704), input bytes
         state = cast_pytree(state, None, "compute")
 
         def tendency_fn(s):
+            # ``h_s`` is static (#2704): SSP-RK stage combinations move it
+            # by ULPs, so every stage sees the step's input terrain.
+            s = s._replace(h_s=state.h_s)
             tend = mpas_shallow_water_tendencies(
                 s, self.mesh, self.config, dt=dt)
             # Return same pytree structure as state for RK arithmetic
@@ -129,7 +133,7 @@ class MPASShallowWaterModel(IntegrationMixin):
 
         state_new = dispatch_integrator(
             state, tendency_fn, dt, self.config.time_integrator,
-        )
+        )._replace(h_s=state.h_s)  # static terrain (#2704)
 
         # Conservation fixers — shared MPI-aware helpers in legoesm-core
         # (federation dedup; same algorithm, now Metal-safe via the policy-aware
@@ -142,7 +146,8 @@ class MPASShallowWaterModel(IntegrationMixin):
             state_new = fix_energy_mpas(
                 state_new, state, self.mesh, self.config.g)
 
-        return cast_pytree(state_new, None, "storage")
+        # #2704: the returned terrain IS the input terrain, bit for bit
+        return cast_pytree(state_new, None, "storage")._replace(h_s=h_s_in)
 
     # integrate() and integrate_scan() inherited from IntegrationMixin
 

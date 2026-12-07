@@ -64,3 +64,75 @@ def test_runoff_depth_nemo_levels_flag_default_off() -> None:
     assert parser.parse_args([]).runoff_depth_nemo_levels is False
     args = parser.parse_args(["--runoff-depth-nemo-ini", "--runoff-depth-nemo-levels"])
     assert args.runoff_depth_nemo_levels is True and args.runoff_depth_nemo_ini is True
+
+
+def test_barotropic_diffusion_book_transport_flag() -> None:
+    """None keeps the config default (booked); --no-... selects the old behaviour."""
+    parser = _parser()
+    assert parser.parse_args([]).barotropic_diffusion_book_transport is None
+    assert parser.parse_args(
+        ["--barotropic-diffusion-book-transport"]).barotropic_diffusion_book_transport is True
+    assert parser.parse_args(
+        ["--no-barotropic-diffusion-book-transport"]).barotropic_diffusion_book_transport is False
+
+
+def test_cube_tracer_constant_preserving_flag() -> None:
+    """None keeps the config default (constant-preserving); --no-... selects the old operator."""
+    parser = _parser()
+    assert parser.parse_args([]).cube_tracer_constant_preserving is None
+    assert parser.parse_args(
+        ["--cube-tracer-constant-preserving"]).cube_tracer_constant_preserving is True
+    assert parser.parse_args(
+        ["--no-cube-tracer-constant-preserving"]).cube_tracer_constant_preserving is False
+
+
+def test_coriolis_energy_conserving_flags_parse() -> None:
+    """None keeps the config default; each flag selects its value."""
+    parser = _parser()
+    a = parser.parse_args([])
+    assert a.coriolis_baroclinic_operator is None and a.coriolis_energy_conserving is None
+    a = parser.parse_args(["--coriolis-baroclinic-operator", "energy_conserving",
+                           "--coriolis-energy-conserving"])
+    assert a.coriolis_baroclinic_operator == "energy_conserving"
+    assert a.coriolis_energy_conserving is True
+    a = parser.parse_args(["--coriolis-baroclinic-operator", "four_point",
+                           "--no-coriolis-energy-conserving"])
+    assert a.coriolis_baroclinic_operator == "four_point"
+    assert a.coriolis_energy_conserving is False
+
+
+def test_coriolis_energy_conserving_flags_reach_both_builders() -> None:
+    """Both the tripole and lat-lon builder calls pass the two flags, and each
+    builder puts them in its config override map."""
+    import ast
+    import inspect
+    src = _SCRIPT.read_text()
+    tree = ast.parse(src)
+    wanted = {"coriolis_baroclinic_operator", "coriolis_energy_conserving"}
+    for builder in ("build_tripole", "build_latlon_bathy"):
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", None) == builder]
+        assert calls, builder
+        for c in calls:
+            kw = {k.arg: ast.unparse(k.value) for k in c.keywords}
+            for w in wanted:
+                assert kw.get(w) == f"args.{w}", (builder, w)
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == builder)
+        body = ast.unparse(fn)
+        params = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
+        for w in wanted:
+            assert w in params, (builder, w)
+            assert f"('{w}', {w})" in body, (builder, w)
+        # --no-coriolis-energy-conserving (False) must survive the override filter
+        assert "if v is not None}" in body, builder
+
+
+def test_cube_tracer_diffusion_no_flux_flag() -> None:
+    """None keeps the config default (no-flux coast); --no-... selects the old Laplacian."""
+    parser = _parser()
+    assert parser.parse_args([]).cube_tracer_diffusion_no_flux is None
+    assert parser.parse_args(
+        ["--cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is True
+    assert parser.parse_args(
+        ["--no-cube-tracer-diffusion-no-flux"]).cube_tracer_diffusion_no_flux is False

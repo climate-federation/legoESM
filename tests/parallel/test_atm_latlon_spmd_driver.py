@@ -134,19 +134,26 @@ def test_run_compiled_latlon_spmd_rejects_diag_checkpoint():
         stub._run_compiled_latlon_spmd()
 
 
-def test_run_compiled_latlon_spmd_operator_split_refuses_compiled_segments():
-    """Dispatch-hardening (M2b CLI): the operator-split unified-physics SPMD
-    lane has no compiled-scan segments — a set ``latlon_spmd_compiled_segments``
-    must raise loudly there, never silently step per-step (the guard sits in
-    ``_run_compiled_latlon_spmd`` BEFORE the operator-split dispatch)."""
+def test_run_compiled_latlon_spmd_operator_split_routes_compiled_segments():
+    """Operator-split unified-physics SPMD lane accepts
+    ``latlon_spmd_compiled_segments=True`` and routes into
+    ``_run_operator_split_spmd`` (which dispatches
+    ``make_sharded_operator_split_segment``)."""
     _require_devices()
     model, hs0 = _model_and_hs()
-    # held_suarez_forcing=False + one non-'none' scheme => operator-split lane.
     cfg = _exp_cfg(n_steps=1, held_suarez_forcing=False, turbulence="louis",
                    latlon_spmd_compiled_segments=True)
     stub = _DriverStub(model, hs0, cfg)
-    with pytest.raises(NotImplementedError, match="operator-split"):
-        stub._run_compiled_latlon_spmd()
+    captured = {}
+
+    def _spy(start_step, start_day, mesh):
+        captured["mesh_size"] = mesh.devices.size
+        captured["compiled_seg"] = stub.config.latlon_spmd_compiled_segments
+        return "COMPLETED"
+
+    stub._run_operator_split_spmd = _spy
+    assert stub._run_compiled_latlon_spmd() == "COMPLETED"
+    assert captured == {"mesh_size": N_DEV, "compiled_seg": True}
 
 
 def test_run_compiled_latlon_spmd_passes_compiled_segments_flag(monkeypatch):

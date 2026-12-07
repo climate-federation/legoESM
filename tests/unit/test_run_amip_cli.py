@@ -1192,6 +1192,20 @@ def test_orbit_flags_round_trip_and_validate():
         ]), parser)).validate_strict()
 
 
+def test_geography_flags_round_trip():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--geography", "ridge.nc",
+        "--geography-regrid", "binned", "--geography-barrier-width-cells", "3",
+    ]), parser))
+    assert (cfg.geography, cfg.geography_regrid,
+            cfg.geography_barrier_width_cells) == ("ridge.nc", "binned", 3)
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert (off.geography, off.geography_regrid,
+            off.geography_barrier_width_cells) == ("", "", 1)
+
+
 def test_convective_cloud_boolean_optional_action_can_disable_config_default():
     """--no-convective-cloud must override a config-file-enabled default.
 
@@ -2770,7 +2784,8 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
     'enable_cmt': False, 'enable_downdraft': True, 'enable_stochastic': False,
     'epsilon_deep': 0.00175, 'epsilon_midlevel': 0.0001,
     'epsilon_shallow': 0.0035, 'ifs_hard_switches': False,
-    'ifs_openifs_cloud_top_fixer': False, 'ifs_shallow_nosupply': 'zero',
+    'ifs_openifs_cloud_top_fixer': False, 'ifs_enthalpy_correction': 'exact',
+    'ifs_shallow_nosupply': 'zero',
     'ifs_shallow_supply_width_w_m2': 1.0, 'lcl_membership_sharpness': 2.0,
     'mc_normalize_scale': 0.05, 'p_conv_top_pa': 15000.0, 'parcel_dT': 0.5,
     'parcel_dq': 0.001, 'precip_efficiency': 0.8,
@@ -3344,14 +3359,14 @@ def test_vertical_form_flag_flows_to_dycore_config():
     parser = build_arg_parser()
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert cfg_default.dycore.vertical_form == "legacy"
+    assert cfg_default.dycore.vertical_form == "auto"
     cfg_as83 = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--grid-type", "mpas", "--discretization",
         "mpas", "--vertical-form", "as83",
     ]), parser))
     assert cfg_as83.dycore.vertical_form == "as83"
     cfg_as83.validate_strict()
-    with pytest.raises(ValueError, match="vertical_form must be one of"):
+    with pytest.raises(ValueError, match="vertical_form must be 'auto' or one of"):
         cfg_as83._replace(dycore=cfg_as83.dycore._replace(
             vertical_form="bogus")).validate_strict()
     cube = build_config_from_args(_postprocess_args(parser.parse_args([
@@ -3368,8 +3383,8 @@ def test_vertical_form_flag_flows_to_dycore_config():
         "latlon_cgrid", "--vertical-form", "as83",
     ]), parser))
     band.validate_strict()
-    with pytest.raises(ValueError, match="not band-aware"):
-        band._replace(enable_latlon_spmd=True).validate_strict()
+    # as83 is band-aware (serial-parity tests: lat-band SPMD, MPI, 2-D tiles)
+    band._replace(enable_latlon_spmd=True).validate_strict()
     with pytest.raises(ValueError, match="untested on the lat-lon MPI"):
         band._replace(dycore=band.dycore._replace(vertical_form="sb81_theta"),
                       enable_tiled_dycore=True).validate_strict()
@@ -3428,6 +3443,18 @@ def test_budget_ledger_flag_flows_to_output_config():
         "--dataset", "analytical", "--no-budget-ledger",
     ]), parser))
     assert cfg_neg.output.budget_ledger is False
+
+
+def test_momentum_budget_diag_flag_flows_to_output_config():
+    """--momentum-budget-diag round-trips into OutputConfig; default OFF."""
+    parser = build_arg_parser()
+    cfg_off = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_off.output.momentum_budget_diag is False
+    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--momentum-budget-diag",
+    ]), parser))
+    assert cfg_on.output.momentum_budget_diag is True
 
 
 def test_convective_precip_efficiency_allows_bechtold():
@@ -4276,6 +4303,31 @@ def test_bechtold_ifs_hard_switches_round_trip():
         assert back.bechtold_ifs_hard_switches is flag
 
 
+def test_bechtold_ifs_enthalpy_correction_round_trip():
+    """#2571: the faithful chain's LMFENTHCONS correction form (default "exact",
+    owner 2026-11-26) reaches BechtoldConfig from the CLI, survives the AMIP
+    config round trip, and an unknown form fails validate_strict."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import _resolve_convection
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--convection", "bechtold", "--bechtold-use-ifs-ascent"]
+    d = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    assert d.bechtold_ifs_enthalpy_correction == "exact"
+    assert _resolve_convection(d)[1].ifs_enthalpy_correction == "exact"
+    for mode in ("openifs", "off"):
+        h = build_config_from_args(_postprocess_args(parser.parse_args(
+            base + ["--bechtold-ifs-enthalpy-correction", mode]), parser))
+        assert _resolve_convection(h)[1].ifs_enthalpy_correction == mode
+    for mode in ("exact", "openifs", "off"):
+        e = ExperimentConfig(convection="bechtold", bechtold_use_ifs_ascent=True,
+                             bechtold_ifs_enthalpy_correction=mode)
+        back = ExperimentConfig.from_amip_config(e.to_amip_config())
+        assert back.bechtold_ifs_enthalpy_correction == mode
+    bad = ExperimentConfig(convection="bechtold", bechtold_ifs_enthalpy_correction="typo")
+    with pytest.raises(ValueError, match="bechtold_ifs_enthalpy_correction"):
+        bad.validate_strict()
+
+
 def test_bechtold_ifs_openifs_cloud_top_fixer_round_trip():
     """#2594: the faithful chain's cloud-top fixer selection (default the
     corrected one) reaches BechtoldConfig from the CLI and survives the AMIP
@@ -4757,8 +4809,8 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
     """--mpas-vert-advection-scheme round-trips into DycoreConfig and is
     rejected outside the MPAS sigma lane rather than running silently inert.
 
-    Default "upwind" = the first-order donor-cell path, bit-identical to
-    before; "van_leer" is the monotone 2nd-order TVD option that removes the
+    Default "sb" (since 2026-11-28) = the conservative Simmons-Burridge
+    flux form; "upwind" is the first-order donor cell; "van_leer" is the monotone 2nd-order TVD option that removes the
     K_sigma = |sigma_dot|*dsigma/2 implicit diffusion measured at +0.822 K/day
     at the tropical UTLS (91.4 hPa, cldF_fsd, N=37)."""
     parser = build_arg_parser()
@@ -4767,7 +4819,7 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
 
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(mpas), parser))
-    assert cfg_default.dycore.mpas_vert_advection_scheme == "upwind"
+    assert cfg_default.dycore.mpas_vert_advection_scheme == "sb"
     cfg_default.validate_strict()
 
     cfg_vl = build_config_from_args(_postprocess_args(parser.parse_args(
@@ -5502,6 +5554,20 @@ def test_fv3_duo_div_damp_flags_round_trip_and_validate():
     with pytest.raises(ValueError, match="fv3_duo_nord/fv3_duo_d4_bg"):
         cfg._replace(dycore=cfg.dycore._replace(discretization="cdgrid")).validate_strict()
     _fv3_duo_cfg([]).validate_strict()
+
+
+def test_fv3_duo_vtdm4_flag_round_trip_and_validate():
+    """--fv3-duo-vtdm4 (user decision 2026-11-27): default None = the FV3
+    rule d4_bg/3 resolved by the duo deck; an explicit value (the oracle
+    deck's 0.12) reaches DycoreConfig; negative / off-lane is refused."""
+    assert _fv3_duo_cfg([]).dycore.fv3_duo_vtdm4 is None
+    cfg = _fv3_duo_cfg(["--fv3-duo-vtdm4", "0.12"])
+    assert cfg.dycore.fv3_duo_vtdm4 == 0.12
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="fv3_duo_vtdm4"):
+        cfg._replace(dycore=cfg.dycore._replace(fv3_duo_vtdm4=-0.1)).validate_strict()
+    with pytest.raises(ValueError, match="fv3_duo_vtdm4"):
+        cfg._replace(dycore=cfg.dycore._replace(discretization="cdgrid")).validate_strict()
 
 
 def test_fv3_duo_sponge_flags_round_trip_and_validate():
@@ -6816,6 +6882,17 @@ def test_two_leaf_implicit_ground_flux_with_snow_node_is_refused_strict():
         off.validate_strict()
     except ValueError as err:
         assert "implicit_ground_flux (on by default)" not in str(err)
+
+
+def test_spectral_production_selects_continuity_paired_sb():
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    rows = load_yaml_config(str(_repo_root() / "config/amip/amip_production_spectral_t31.yaml"), parser)
+    assert rows["tracer_vertical_scheme"] == "sb"
+    parser.set_defaults(**rows)
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    cfg.validate_strict()
+    assert cfg.dycore.tracer_vertical_scheme == "sb"
 
 
 def test_positivity_condensate_from_vapour_flag_flows_to_config():

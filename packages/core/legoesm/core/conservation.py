@@ -661,7 +661,8 @@ def conservation_accumulator():
       boundary by :func:`core.precision.finalize_to_storage`, which re-casts
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
-    if jax.config.read("jax_enable_x64"):
+    from legoesm.runtime.backend import supports_float64
+    if jax.config.read("jax_enable_x64") and supports_float64():
         return jnp.float64
     return _accumulation_dtype()
 
@@ -882,6 +883,23 @@ class tiled_reduction_scope:
     def __exit__(self, *exc):
         _TILED_REDUCTION_SCOPE.pop()
         return False
+
+
+def latlon_decomposition_sum(x: jax.Array) -> jax.Array:
+    """Global SUM of ``x`` over every cell of a (possibly decomposed) lat-lon
+    run: lat-band SPMD ``psum`` across ``"lat"``, MPI ``allreduce(SUM)``, else
+    the plain serial ``jnp.sum`` (bit-identical).  The ``sum_fn`` hook for
+    global closures such as :func:`apply_water_positivity`'s net-negative
+    residual, so they do not silently reduce per band/rank.  Bands/ranks must
+    own disjoint rows (the lat-lon band slicers do)."""
+    local = jnp.sum(x)
+    spmd = _spmd_lat_psum_or_none([local])
+    if spmd is not None:
+        return spmd[0]
+    if is_distributed():
+        from legoesm.parallel.reductions import global_sum_mpi
+        return global_sum_mpi(local)
+    return local
 
 
 def batch_global_area_sums(
@@ -1133,7 +1151,14 @@ def fix_energy_shallow_water(
 
     KE_target = E_old - PE_new
     KE_target = jnp.maximum(KE_target, _EPS_ENERGY)
-    scale = jnp.where(KE_new > _tiny(KE_new), jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _tiny(KE_new)
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     u_fixed = state_new.u.replace(data=u_new * scale)
     v_fixed = state_new.v.replace(data=v_new * scale)
@@ -1367,7 +1392,8 @@ def fix_moisture_hydrostatic(
     jax.Array : Moisture-conserving q_v with same shape as input.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return q_v * scale
 
 
@@ -1397,7 +1423,8 @@ def diagnose_moisture_correction(
     tracking finding.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return {
         "current_mass": current,
         "target_mass": target_moisture,
@@ -1624,7 +1651,8 @@ def fix_total_water(
     """
     total_q = sum(tracers[n] for n in water_names if n in tracers)
     current = compute_global_moisture(total_q, p_s, dsigma, grid)
-    scale = jnp.where(current > _tiny(current), target_total_water / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_total_water / jnp.where(_live, current, 1.0), 1.0)
 
     result = dict(tracers)
     for name in water_names:
@@ -2028,7 +2056,8 @@ def energy_fixer_dT(e_before, e_after, mass) -> jax.Array:
 
 
 def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
-                            owned_mask=None, area=None) -> jax.Array:
+                            owned_mask=None, area=None, lid_work=None,
+                            ke=None, extra_deficit=None) -> jax.Array:
     """:func:`energy_fixer_dT` for the structured lanes (lat-lon C-grid, cube
     C-D grid), serial and distributed.
 
@@ -2040,20 +2069,45 @@ def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
     fixers use (serial, MPI allreduce-SUM, lat-band / tile SPMD psum, cube
     face GSPMD), all AD-safe.  ``owned_mask`` and ``area`` as for that call
     (the owned-face MPI segment lane; the spectral lane's quadrature areas).
+    ``lid_work`` [J/m^2, per column]: the window's lid work on a moving-lid
+    column (``grids.vertical.as83_lid_window_work``), a physical boundary
+    exchange the fixer must keep: the target becomes ``E(pre) + W`` instead
+    of ``E(pre)``.  ``None`` (every fixed-lid lane) = unchanged.
+    ``ke``: optional ``(ke_pre, ke_post)`` per-level kinetic energies [J/kg]
+    replacing ``0.5*(u^2+v^2)`` -- the lane's own conserved form (the lat-lon
+    Arakawa-Suarez core's TRiSK face-weighted KE), so the fixer targets the
+    energy the dynamics conserves; ``None`` = the cell-centre form.
+    ``extra_deficit`` [J/m^2, per column]: energy the window lost outside
+    ``pre -> post`` (e.g. a KE change formed directly as
+    ``sum (K_a - K_b) dp/g``), added to the per-column deficit before the
+    global reduction so it is not rounded against the total E.
     """
     acc = conservation_accumulator()
 
-    def _col(T, u, v, p_s, phis):
+    def _col(T, u, v, p_s, phis, k=None):
         ph = sigma_coord.pressure_at_half(p_s)
         dp = ph[..., 1:] - ph[..., :-1]
-        e = dycore_column_energy(T, 0.5 * (u * u + v * v), dp, phis, p_s)
+        e = dycore_column_energy(T, 0.5 * (u * u + v * v) if k is None else k,
+                                 dp, phis, p_s)
         return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
 
-    e0, _ = _col(*pre)
-    e1, m1 = _col(*post)
-    s0, s1, sm = batch_global_area_sums([e0, e1, m1], grid,
-                                        owned_mask=owned_mask, area=area)
-    return energy_fixer_dT(s0, s1, sm)
+    k0, k1 = (None, None) if ke is None else ke
+    e0, _ = _col(*pre, k=k0)
+    e1, m1 = _col(*post, k=k1)
+    if lid_work is None and extra_deficit is None:
+        s0, s1, sm = batch_global_area_sums([e0, e1, m1], grid,
+                                            owned_mask=owned_mask, area=area)
+        return energy_fixer_dT(s0, s1, sm)
+    # per-column deficit + lid work BEFORE the global reduction, so a lid
+    # work below one ulp of the global E is not rounded away
+    d = e0 - e1
+    if lid_work is not None:
+        d = d + lid_work.astype(acc)
+    if extra_deficit is not None:
+        d = d + extra_deficit.astype(acc)
+    sd, sm = batch_global_area_sums(
+        [d, m1], grid, owned_mask=owned_mask, area=area)
+    return energy_fixer_dT(sd, 0.0, sm)
 
 
 def voronoi_energy_fixer_dT(state_pre, state_post, mesh, sigma_coord, area,
@@ -2313,7 +2367,14 @@ def fix_energy_mpas(state_new, state_old, mesh, g=constants.g):
     E_old = KE_old + PE_old
 
     KE_target = jnp.maximum(E_old - PE_new, 0.0)
-    scale = jnp.where(KE_new > _TINY, jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _TINY
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     # ``scale`` is dimensionless — cast back so ``u`` keeps its storage dtype.
     scale = scale.astype(state_new.u.data.dtype)

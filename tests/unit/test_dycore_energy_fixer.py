@@ -314,11 +314,51 @@ def _latlon_setup():
 
 
 def _latlon_energy(s, grid, sigma):
+    """Total energy of a C-grid state in the norm the default (Arakawa-
+    Suarez) core conserves and its fixer closes: the TRiSK face-weighted KE
+    (since 2026-11-29; the cell-centre view is the legacy form's)."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-        cgrid_to_hydrostatic)
-    h = cgrid_to_hydrostatic(s, grid)
-    return _gridded_energy(h.T.data, h.u.data, h.v.data, h.p_s.data,
-                           h.phis.data, sigma, grid.area)
+        latlon_face_ke_weights)
+    A_u, A_v = latlon_face_ke_weights(grid)
+    area = jnp.asarray(grid.area)
+    ke = latlon_trisk_kinetic_energy(s.u, s.v, A_u, A_v, area)
+    ph = sigma.pressure_at_half(s.p_s)
+    e = dycore_column_energy(s.T, ke, ph[..., 1:] - ph[..., :-1], s.phis,
+                             s.p_s)
+    return float(jnp.sum(e * area))
+
+
+def _lid_work(s0, s1, grid, sigma):
+    """The window's lid work [J] the default core on a moving-lid sigma
+    coordinate exchanges and the fixer keeps (E(post) = E(pre) + W):
+    ``as83_lid_window_work`` on the window's end points."""
+    from legoesm.grids.vertical import as83_lid_moves, as83_lid_window_work
+    if not as83_lid_moves(sigma):
+        return 0.0
+    def a(x):
+        return jnp.asarray(getattr(x, "data", x))
+    return float(jnp.sum(jnp.asarray(grid.area) * as83_lid_window_work(
+        sigma, a(s0.T), a(s0.p_s), a(s1.T), a(s1.p_s), a(s0.phis))))
+
+
+def _spy_lid_work(monkeypatch, grid):
+    """Record the global lid work [J] the dycore fixer keeps in each window
+    (the window is the dynamics; a later mass fixer moves p_s, hence the
+    lid, OUTSIDE it, so endpoint lid work of the whole step is not it)."""
+    import jax
+    import legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid as M
+    rec = []
+    orig = M.as83_lid_window_work
+
+    def spy(*a, **k):
+        w = orig(*a, **k)
+        jax.debug.callback(lambda x: rec.append(float(x)),
+                           jnp.sum(jnp.asarray(grid.area) * w))
+        return w
+    monkeypatch.setattr(M, "as83_lid_window_work", spy)
+    return rec
 
 
 def _latlon_step(grid, sigma, state, fixer, physics_fn=None, fix_mass=False,
@@ -338,8 +378,11 @@ def test_latlon_step_conserves_total_energy_with_the_fixer(fp64_policy):
     e0 = _latlon_energy(s0, grid, sigma)
     off = _latlon_step(grid, sigma, s0, False)
     on = _latlon_step(grid, sigma, s0, True)
-    rel_off = (_latlon_energy(off, grid, sigma) - e0) / e0
-    rel_on = (_latlon_energy(on, grid, sigma) - e0) / e0
+    rel_off = (_latlon_energy(off, grid, sigma) - e0
+               - _lid_work(s0, off, grid, sigma)) / e0
+    # W at the pre-warming end point (the fixer evaluates it before its dT)
+    rel_on = (_latlon_energy(on, grid, sigma) - e0
+              - _lid_work(s0, off, grid, sigma)) / e0
     assert on.T.dtype == jnp.float64, on.T.dtype
     assert abs(rel_off) > 1e-10, rel_off       # non-vacuous
     assert abs(rel_on) < 1e-13, rel_on
@@ -348,14 +391,21 @@ def test_latlon_step_conserves_total_energy_with_the_fixer(fp64_policy):
     np.testing.assert_array_equal(np.asarray(on.u), np.asarray(off.u))
 
 
-def test_latlon_mass_fixer_is_energy_neutral_with_the_fixer(fp64_policy):
+def test_latlon_mass_fixer_is_energy_neutral_with_the_fixer(fp64_policy,
+                                                            monkeypatch):
     """The lat-lon dry-mass fixer (safety rails, after physics) sits outside
-    the energy window (F15 V8): with the fixer on, its energy returns as heat."""
+    the energy window (F15 V8): with the fixer on, its energy returns as heat
+    (TRiSK KE of the face state, the default core's norm), so E changes by
+    the dycore window's lid work alone."""
     grid, sigma, s0 = _latlon_setup()
     target = float(jnp.sum(s0.p_s * grid.area)) * (1.0 + 1.0e-5)
     e0 = _latlon_energy(s0, grid, sigma)
+    rec = _spy_lid_work(monkeypatch, grid)
     on = _latlon_step(grid, sigma, s0, True, fix_mass=True, target_mass=target)
-    rel_on = (_latlon_energy(on, grid, sigma) - e0) / e0
+    jax.effects_barrier()                 # the spy records via a callback
+    assert len(rec) == 1
+    W = rec[0]
+    rel_on = (_latlon_energy(on, grid, sigma) - e0 - W) / e0
     assert abs(rel_on) < 1e-13, rel_on
     # NON-VACUITY: the fixer moved ~1 Pa of air (energy ~1e-5 of E)
     dps = float(jnp.mean(on.p_s - _latlon_step(grid, sigma, s0, True).p_s))
@@ -393,7 +443,8 @@ def test_segment_mass_fixer_energy_dT_restores_the_energy():
                                 ps1, grid) is None
 
 
-def test_operator_split_lane_mass_fixer_is_energy_neutral(fp64_policy):
+def test_operator_split_lane_mass_fixer_is_energy_neutral(fp64_policy,
+                                                          monkeypatch):
     """The lat-lon operator-split segment step (serial layout of the lat-band
     SPMD lane): its dry-mass fixer runs after the dycore's energy window; with
     the fixer on and no physics, the step closes E although the fixer moves
@@ -421,14 +472,20 @@ def test_operator_split_lane_mass_fixer_is_energy_neutral(fp64_policy):
     carry = carry._replace(target_mass=carry.target_mass * (1.0 + 1.0e-5))
     step = make_sharded_operator_split_step(
         model, None, statics, fix_mass=True, rad_update_steps=1, start_day=0.0)
+    rec = _spy_lid_work(monkeypatch, model.grid)
     out = step(carry, forcing)
+    jax.effects_barrier()                 # the spy records via a callback
     sig, area = model.sigma_coord, model.grid.area
 
     def E(c):
         return _gridded_energy(c.T, c.u, c.v, c.p_s, c.phis, sig, area)
 
+    # the default core on this moving-lid sigma keeps the window's lid work
+    assert len(rec) == (1 if model.config.vertical_form.startswith("as83")
+                        else 0)
+    W = sum(rec)
     e0 = E(carry)
-    assert abs(E(out) - e0) / e0 < 1e-13, (E(out) - e0) / e0
+    assert abs(E(out) - e0 - W) / e0 < 1e-13, (E(out) - e0 - W) / e0
     # NON-VACUITY: the fixer added ~1 Pa of air (energy ~1e-5 of E)
     assert float(jnp.mean(out.p_s - carry.p_s)) > 0.5
 
@@ -446,12 +503,15 @@ def test_latlon_cell_centre_step_closes_the_driver_view(fp64_policy):
     def E(h):
         return _gridded_energy(h.T.data, h.u.data, h.v.data, h.p_s.data,
                                h.phis.data, sigma, grid.area)
-    e0, rel = E(s0), {}
+    e0, rel, W = E(s0), {}, None
     for fixer in (False, True):
         model = CGridLatLonPrimitiveEquationModel(
             grid, sigma, CGridLatLonPrimitiveEquationConfig(
                 A_h=1.0e5, fix_mass=False, energy_fixer=fixer), dt=DT)
-        rel[fixer] = (E(model.step(s0, DT)) - e0) / e0
+        s1 = model.step(s0, DT)
+        if W is None:       # fixer-off end point = the pre-warming window end
+            W = _lid_work(s0, s1, grid, sigma)
+        rel[fixer] = (E(s1) - e0 - W) / e0
     assert abs(rel[False]) > 1e-10, rel       # non-vacuous
     assert abs(rel[True]) < 1e-13, rel
 
@@ -476,8 +536,9 @@ def test_latlon_fixer_runs_before_the_physics(fp64_policy):
     mass = float(jnp.sum(jnp.sum(ph[..., 1:] - ph[..., :-1], -1)
                          / constants.g * grid.area))
     source = constants.c_pd * rate * DT * mass
-    np.testing.assert_allclose(_latlon_energy(on, grid, sigma) - e0, source,
-                               rtol=1e-9)
+    W = _lid_work(s0, _latlon_step(grid, sigma, s0, False), grid, sigma)
+    np.testing.assert_allclose(_latlon_energy(on, grid, sigma) - e0 - W,
+                               source, rtol=1e-9)
 
 
 def test_gridded_fixer_gradient_matches_finite_differences(fp64_policy):
@@ -528,3 +589,121 @@ def test_factory_hands_the_switch_to_the_core(grid_type, disc, solver_cfg):
         assert type(model.config).__name__ == solver_cfg
         assert model.config.energy_fixer is flag
     assert DycoreConfig().energy_fixer is True
+
+
+def test_dry_mass_fix_energy_uses_trisk_ke_for_a_native_face_carry():
+    """A +U/-U face mode has zero cell-centre wind but TRiSK KE; the dry-mass
+    correction moves layer mass carrying it.  With the native face state
+    under the Arakawa-Suarez core, ``native_face_trisk_ke`` makes the mass
+    fixer's energy return close the TRiSK total energy (codex merge review
+    MEDIUM); the cell-centre return leaves that KE change unreturned."""
+    import types
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonPrimitiveEquationConfig, CGridLatLonPrimitiveEquationModel,
+        _face_to_cell_u, _face_to_cell_v, latlon_face_ke_weights)
+    from legoesm.core.conservation import dycore_column_energy
+    from legoesm.core.field import Field
+    from legoesm.driver.compiled_segments import (
+        mass_fixer_energy_dT, native_face_trisk_ke)
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import standard_hybrid_levels
+    grid = create_latlon_grid(12, 24)
+    coord = standard_hybrid_levels(6)
+    model = CGridLatLonPrimitiveEquationModel(
+        grid, coord, CGridLatLonPrimitiveEquationConfig(energy_fixer=True))
+    nj, ni, nl = 12, 24, 6
+    u = 20.0 * (-1.0) ** np.arange(ni + 1)[None, :, None] * np.ones((nj, 1, nl))
+    u[:, -1] = u[:, 0]
+    v = np.zeros((nj + 1, ni, nl))
+    u, v = jnp.asarray(u), jnp.asarray(v)
+    T = jnp.full((nj, ni, nl), 260.0)
+    phis = jnp.zeros((nj, ni))
+    ps0 = jnp.full((nj, ni), 1.0e5)
+    ps1 = ps0 * 1.001
+    u_cc, v_cc = _face_to_cell_u(u), _face_to_cell_v(v)
+    assert float(jnp.max(jnp.abs(u_cc))) < 1e-12        # invisible at centres
+    dyn = types.SimpleNamespace(u_f=Field(u, name="u_f", dims=()),
+                                v_f=Field(v, name="v_f", dims=()))
+    ke = native_face_trisk_ke(model, dyn, grid)
+    assert ke is not None
+    A_u, A_v = latlon_face_ke_weights(grid)
+    area = jnp.asarray(grid.area)
+    K = latlon_trisk_kinetic_energy(u, v, A_u, A_v, area)
+
+    def E(TT, ps):
+        ph = coord.pressure_at_half(ps)
+        return float(jnp.sum(area * dycore_column_energy(
+            TT, K, ph[..., 1:] - ph[..., :-1], phis, ps)))
+    E0 = E(T, ps0)
+    dT = mass_fixer_energy_dT(model, T, u_cc, v_cc, phis, ps0, ps1, grid,
+                              ke=ke)
+    dT_cc = mass_fixer_energy_dT(model, T, u_cc, v_cc, phis, ps0, ps1, grid)
+    gap = abs(E(T + dT_cc, ps1) - E0)
+    assert gap > 1e-9 * abs(E0)                          # non-vacuity
+    assert abs(E(T + dT, ps1) - E0) < 1e-6 * gap
+    # legacy form: no override (cell-centre window unchanged)
+    legacy = CGridLatLonPrimitiveEquationModel(
+        grid, coord, CGridLatLonPrimitiveEquationConfig(
+            energy_fixer=True, vertical_form="legacy"))
+    assert native_face_trisk_ke(legacy, dyn, grid) is None
+
+
+@pytest.mark.parametrize("state_dtype", ["float64", "float32"])
+def test_cut_face_copy_energy_is_returned_exactly(state_dtype):
+    """A band's own copy of a cut v face differs from the copy the carry
+    keeps (deliberately mismatched here): ``_native_face_energy_return`` +
+    ``mass_fixer_energy_dT`` at unchanged p_s (fix_mass off) return exactly
+    the mass-weighted KE change, formed per column (codex merge review
+    MEDIUM: not rounded against the total energy, also with an fp32 state)."""
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonPrimitiveEquationConfig, CGridLatLonPrimitiveEquationModel,
+        latlon_face_ke_weights)
+    from legoesm.driver.compiled_segments import mass_fixer_energy_dT
+    from legoesm.driver.sharded_operator_split_step import (
+        _native_face_energy_return)
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import standard_hybrid_levels
+    dt_ = jnp.dtype(state_dtype)
+    grid = create_latlon_grid(12, 24)
+    coord = standard_hybrid_levels(6)
+    model = CGridLatLonPrimitiveEquationModel(
+        grid, coord, CGridLatLonPrimitiveEquationConfig(energy_fixer=True))
+    rng = np.random.default_rng(3)
+    nj, ni, nl = 12, 24, 6
+    u = jnp.asarray(10.0 * rng.standard_normal((nj, ni + 1, nl)), dt_)
+    v = 10.0 * rng.standard_normal((nj + 1, ni, nl))
+    v[0] = v[-1] = 0.0
+    v_kept = v.copy()
+    v_kept[6] = 0.9 * v[6]                        # the other band's copy
+    v, v_kept = jnp.asarray(v, dt_), jnp.asarray(v_kept, dt_)
+    T = jnp.full((nj, ni, nl), 260.0, dt_)
+    p_s = jnp.asarray(1.0e5 + 500.0 * rng.standard_normal((nj, ni)), dt_)
+    phis = jnp.zeros((nj, ni), dt_)
+    ke, cut = _native_face_energy_return(model, grid, u, v, v_kept, p_s)
+    dT = mass_fixer_energy_dT(model, T, None, None, phis, p_s, p_s, grid,
+                              ke=ke, extra_deficit=cut)
+    # expected: the global mass-weighted KE change in fp64, over c_pd * mass
+    A_u, A_v = latlon_face_ke_weights(grid)
+    area = np.asarray(grid.area, np.float64)
+    f64 = lambda x: jnp.asarray(x, jnp.float64)
+    dK = (latlon_trisk_kinetic_energy(f64(u), f64(v), A_u, A_v, area)
+          - latlon_trisk_kinetic_energy(f64(u), f64(v_kept), A_u, A_v, area))
+    ph = coord.pressure_at_half(f64(p_s))
+    dp = np.asarray(ph[..., 1:] - ph[..., :-1])
+    W = float(np.sum(area[..., None] * np.asarray(dK) * dp)) / constants.g
+    mass = float(np.sum(area[..., None] * dp)) / constants.g
+    want = W / (constants.c_pd * mass)
+    assert abs(W) > 0.0
+    np.testing.assert_allclose(float(jnp.mean(dT)), want,
+                               rtol=1e-10 if state_dtype == "float64" else 1e-5)

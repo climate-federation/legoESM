@@ -865,6 +865,15 @@ def _refuse_unsupported_spmd_config(model) -> None:
     if fold_active:
         raise NotImplementedError(
             "atm lat-band SPMD: tripole north-fold is a follow-up.")
+    import os
+    if (os.environ.get("LEGOESM_LATLON_PACKED_EXCHANGE", "") == "1"
+            and model.config.vertical_form != "legacy"):
+        raise NotImplementedError(
+            "atm lat-band SPMD: the packed exchange "
+            "(LEGOESM_LATLON_PACKED_EXCHANGE=1) is a legacy-body optimisation; "
+            f"vertical_form={model.config.vertical_form!r} needs "
+            "vertical_form='legacy' (DycoreConfig / --vertical-form) or the "
+            "variable unset.")
     if anchor:
         raise NotImplementedError(
             "atm lat-band SPMD: anchor_mass_to_initial uses a band-local "

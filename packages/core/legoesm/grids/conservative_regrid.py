@@ -638,8 +638,14 @@ def compute_overlap_weights(
 
 def _apply_2d(field_2d: jnp.ndarray, weights: ConservativeRegridWeights) -> jnp.ndarray:
     """Apply weights to a single 2-D ``(n_src_lat, n_src_lon)`` field."""
+    from legoesm.runtime.backend import supports_float64
     src_flat = field_2d.reshape(-1)
-    contributions = src_flat[weights.src_idx_flat] * weights.weights
+    w = (
+        weights.weights
+        if supports_float64()
+        else weights.weights.astype(jnp.float32)
+    )
+    contributions = src_flat[weights.src_idx_flat] * w
     dst_flat = jax.ops.segment_sum(
         contributions, weights.dst_idx_flat,
         num_segments=weights.n_dst_cells,

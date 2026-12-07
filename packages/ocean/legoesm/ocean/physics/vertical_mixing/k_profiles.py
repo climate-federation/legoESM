@@ -1313,8 +1313,16 @@ def _vmix_K_profiles(state, z_coord, surface_forcing, vmix_cfg,
         else:
             tx = tau_x if tau_x is not None else jnp.zeros_like(T_data[..., 0])
             ty = tau_y if tau_y is not None else jnp.zeros_like(T_data[..., 0])
-            u_star = jnp.sqrt(
-                jnp.sqrt(tx * tx + ty * ty) / constants_config.rho_0)
+            _tau_sq = tx * tx + ty * ty
+            _has_tau = _tau_sq > 0.0
+            _tau_mag = jnp.where(
+                _has_tau, jnp.sqrt(jnp.where(_has_tau, _tau_sq, 1.0)), 0.0
+            )
+            u_star = jnp.where(
+                _has_tau,
+                jnp.sqrt(jnp.where(_has_tau, _tau_mag / constants_config.rho_0, 1.0)),
+                0.0,
+            )
         _seed = tke_old
         if _seed is None:
             _seed = jnp.full(

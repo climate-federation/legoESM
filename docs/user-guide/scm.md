@@ -36,9 +36,11 @@ always reproducible in the SCM in a few seconds.
 JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu .venv/bin/python scripts/matrix/run_scm_test_matrix.py rce --days 50
 ```
 
-Surface temperature should settle near the prescribed value
-(~300 K); stratospheric T should approach the gray-radiation
-equilibrium near 200 K.
+The case prints the final lowest-level and top-level temperatures and
+reports `[FAIL]` if the final temperature is non-finite, the lowest-level
+temperature leaves 240–320 K, the top-level temperature leaves 150–270 K, or
+`q_v` goes below −1e-8 (`scripts/matrix/scm/rce.py`). The defaults are
+`--days 20`, `--dt 600`, `--nlev 30`, `--T-sfc 300`.
 
 ## API
 
@@ -64,7 +66,7 @@ scm = SingleColumnModel.create(
     latitude_deg=0.0,
     T_profile=jnp.linspace(220.0, 295.0, 40),
     q_v_profile=1.8e-2 * jnp.exp(-jnp.linspace(0, 10, 40)),
-    time_integrator="forward_euler",   # or "rk2", "rk4"
+    time_integrator="forward_euler",   # rk2/rk4/ab2 refuse mass_flux (see below)
 )
 
 final_state, history = scm.run(nsteps=288, save_every=12)
@@ -72,30 +74,36 @@ final_state, history = scm.run(nsteps=288, save_every=12)
 
 ## Time integrators
 
-The SCM ships with three integrators registered in
-`atmosphere.scm.TIME_INTEGRATORS`:
+The SCM ships with four integrators registered in
+`legoesm.atmosphere.forcing.scm.scm.TIME_INTEGRATORS` (stage weights shared
+with the ocean SCM through `legoesm.core.column_stepping`):
 
 | Name | Order | Notes |
 |---|---|---|
 | `forward_euler` | 1 | Default. Compatible with every scheme. |
 | `rk2`           | 2 | Heun's method. PhysicsState carry advanced once per outer step. |
 | `rk4`           | 4 | Classical RK4. Carry advanced from stage-1 only. |
+| `ab2`           | 2 | Adams–Bashforth 2. The first step falls back to forward Euler; later steps use the per-instance previous tendency. |
 
 Custom integrators can be registered with
 `register_time_integrator(name, step_fn)`.
 
 `SingleColumnModel.create` rejects integrator/physics combinations
-that would silently lie about the order — for example, stateful
-throttled convection schemes that rely on the prior PhysicsState carry
-are restricted to `forward_euler` (see commit `3cbc57e7` "narrow RK
-gate" and `a91f6e5b` "widen RK gating").
+that would silently lie about the order. `rk2`, `rk4` and `ab2` raise
+`ValueError` for physics with a prognostic carry or explicit time
+dependence: turbulence `tke`, `mynn25`, `clubb_lite`, `clubb`, `edmf`,
+`ysu`; convection `mass_flux`, `edmf`, `zhang_mcfarlane`, `tiedtke`,
+`bechtold`, `emanuel`, or any active convection (not `none`) with `update_interval_steps != 1`;
+gravity-wave drag `prognostic_spectral`; radiation with `diurnal_cycle=True`.
+Those run with `forward_euler` only. `microphysics_substeps > 1` also
+requires `forward_euler`.
 
 ## Swap matrix
 
-`scripts/` ships a swap-matrix sweep that crosses every
-parameterization with every integrator (commit `36b87553` "SCM swap
-matrix: every parameterization × every integrator"). Use it to verify
-new schemes don't regress the physics suite.
+The swap-matrix tests in `tests/atmosphere/hydrostatic/unit/test_scm.py`
+(added in commit `36b87553` "SCM swap matrix: every parameterization × every
+integrator") swap the time integrator and each physics scheme through
+`PhysicsConfig`. Run them to check that a new scheme does not break the SCM.
 
 ## Behaviour notes
 

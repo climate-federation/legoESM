@@ -102,8 +102,11 @@ def _model_and_state(vertical="sigma"):
             NLEV, jnp.asarray(A_half), jnp.asarray(B_half))
     else:
         sigma = create_sigma_coordinate(n_levels=NLEV)
+    # the packed exchange is a legacy-body optimisation (the model default
+    # is the Arakawa-Suarez form since 2026-11-28, which refuses it)
     cfg = CGridLatLonPrimitiveEquationConfig(
-        fix_mass=True, use_ppm_transport=True, time_integrator="ssp_rk3")
+        fix_mass=True, use_ppm_transport=True, time_integrator="ssp_rk3",
+        vertical_form="legacy")
     model = CGridLatLonPrimitiveEquationModel(grid, sigma, cfg)
     rng = np.random.default_rng(20260811)
     eps = 1.0e-3

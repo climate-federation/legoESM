@@ -16,6 +16,7 @@ import numbers
 
 import jax
 import jax.numpy as jnp
+from jax.custom_derivatives import SymbolicZero
 
 
 def _hard(sharpness) -> bool:
@@ -58,9 +59,18 @@ def smoothstep_quintic(t: jax.Array) -> jax.Array:
 
     Unlike :func:`sigmoid_switch` it is EXACTLY 0 below the threshold, with
     zero first and second derivatives there.
+
+    The result is bounded to [0, 1].  The expanded polynomial rounds above 1
+    just below ``t = 1`` (measured 1 + 8 ulp in fp64), and a consumer that
+    forms the complementary share by subtraction (``X - step * X``) then gets
+    a negative share.  The bound is redundant for the exact function; in
+    floating point it acts where ``1 - step = 10 d^3 - ...`` (``d = 1 - t``)
+    is below the evaluation error, i.e. for ``d`` up to about 1e-5 in fp64
+    (wider in fp32), where the derivative ``30 t^2 d^2`` it replaces by 0 is
+    at most about 1e-9.
     """
     t = jnp.clip(t, 0.0, 1.0)
-    return 6.0 * t**5 - 15.0 * t**4 + 10.0 * t**3
+    return jnp.clip(6.0 * t**5 - 15.0 * t**4 + 10.0 * t**3, 0.0, 1.0)
 
 
 def smooth_max(a: jax.Array, b: jax.Array, sharpness: float = 100.0) -> jax.Array:
@@ -81,12 +91,79 @@ def smooth_max(a: jax.Array, b: jax.Array, sharpness: float = 100.0) -> jax.Arra
     """
     if _hard(sharpness):
         return jnp.maximum(a, b)
-    a = jnp.asarray(a)
-    b = jnp.asarray(b)
-    # Broadcast to same shape before stacking
-    a_s, b_s = jnp.broadcast_arrays(a * sharpness, b * sharpness)
-    stacked = jnp.stack([a_s, b_s], axis=0)
-    return jax.nn.logsumexp(stacked, axis=0) / sharpness
+    # One inexact dtype for a, b and s (a Python-float sharpness is weak, so
+    # fp32 operands stay fp32; integer/bool operands become the default float).
+    dtype = jnp.result_type(a, b, sharpness, 1.0)
+    a, b = jnp.broadcast_arrays(jnp.asarray(a, dtype), jnp.asarray(b, dtype))
+    return _smooth_max_lse(a, b, jnp.asarray(sharpness, dtype))
+
+
+def _scaled_gap(a, b, s):
+    """``(t, fin)``: the signed scaled gap ``t = s (a - b)`` and whether it is
+    finite.  The difference is taken BEFORE scaling (prescaling feeds the
+    rounding residual of s*a to exp near a tie); only an overflowed
+    difference of finite operands is scaled first.  Non-finite entries (an
+    infinite operand, equal infinities) are zeroed so no derivative meets inf."""
+    d = a - b
+    over = ~jnp.isfinite(d) & jnp.isfinite(a) & jnp.isfinite(b)
+    d_ok = jnp.isfinite(d)
+    d0 = jnp.where(d_ok, d, jnp.zeros_like(d))
+    a0 = jnp.where(over, a, jnp.zeros_like(a))
+    b0 = jnp.where(over, b, jnp.zeros_like(b))
+    t = jnp.where(over, s * a0 - s * b0, s * d0)
+    fin = jnp.isfinite(t) & (d_ok | over)
+    return jnp.where(fin, t, jnp.zeros_like(t)), fin
+
+
+@jax.custom_jvp
+def _smooth_max_lse(a, b, s):
+    """``logsumexp([s*a, s*b]) / s`` written without the large arguments:
+    ``max(a, b) + log1p(exp(-|s (a-b)|)) / s`` for ``s > 0`` (``min(a, b)``
+    in place of ``max`` for ``s < 0``, where logsumexp is a soft min).  The logsumexp form feeds
+    ``s*a`` (~1e10 in the van Leer tracer limiter, s = 1e10, N_r ~ 1 /kg) to
+    ``exp``; in fp32 the batched XLA-CPU kernel returned +inf there
+    (2026-11-28).  ``|a-b|`` has a kink at a tie that the function itself does
+    not, so the derivatives come from the custom JVP below (the logsumexp
+    ones, every order).  An infinite gap gives max(a, b) (min for s < 0; logsumexp's answer)."""
+    t, fin = _scaled_gap(a, b, s)
+    corr = jnp.where(fin, jnp.log1p(jnp.exp(-jnp.abs(t))) / s, jnp.zeros_like(t))
+    # max(s a, s b) / s is max(a, b) for s > 0 but min(a, b) for s < 0
+    # (logsumexp with negative sharpness is a soft min).
+    return jnp.where(s >= 0, jnp.maximum(a, b), jnp.minimum(a, b)) + corr
+
+
+def _smooth_max_lse_jvp(primals, tangents):
+    a, b, s = primals
+    ta, tb, ts = tangents
+    f = _smooth_max_lse(a, b, s)
+    t, fin = _scaled_gap(a, b, s)
+    # Weights exp(s a) / (exp(s a) + exp(s b)) = sigmoid(t), each built from
+    # the SMALLER probability sigmoid(-|t|) (accurate in its tail, so its
+    # derivative is too): wa + wb = 1 exactly and mixed partials stay
+    # symmetric.  An infinite gap saturates them to 1/0.
+    pos = t >= 0
+    wa = jnp.where(pos, 1 - jax.nn.sigmoid(-t), jax.nn.sigmoid(t))
+    wb = jnp.where(pos, jax.nn.sigmoid(-t), 1 - jax.nn.sigmoid(t))
+    sat = jnp.where(s >= 0, a > b, a < b).astype(t.dtype)
+    wa = jnp.where(fin, wa, sat)
+    wb = jnp.where(fin, wb, 1 - sat)
+    # d f / d s = (a wa + b wb - f) / s = -(x p + log1p(exp(-x))) / s**2 with
+    # x = |t|, p = sigmoid(-x) (the binary entropy of the weights), free of
+    # the first form's cancellation.
+    x = jnp.abs(t)
+    ent = x * jax.nn.sigmoid(-x) + jnp.log1p(jnp.exp(-x))
+    # Symbolic-zero tangents are skipped, so an unused direction (typically a
+    # constant sharpness) never multiplies its coefficient (0 * inf = NaN).
+    out = jnp.zeros_like(f)
+    for w, dt_ in ((wa, ta), (wb, tb)):
+        if not isinstance(dt_, SymbolicZero):
+            out = out + w * dt_
+    if not isinstance(ts, SymbolicZero):
+        out = out + jnp.where(fin, -ent / s / s, jnp.zeros_like(x)) * ts
+    return f, out
+
+
+_smooth_max_lse.defjvp(_smooth_max_lse_jvp, symbolic_zeros=True)
 
 
 def smooth_min(a: jax.Array, b: jax.Array, sharpness: float = 100.0) -> jax.Array:

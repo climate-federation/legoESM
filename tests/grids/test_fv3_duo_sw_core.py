@@ -2555,8 +2555,9 @@ def test_d_sw5_duo_guards(chain, geo_dsw):
         duo.d_sw5_duo(*args, dt=geo.dt, hord_vt=14)
     with pytest.raises(NotImplementedError, match="oracle lane only"):
         duo.d_sw5_duo(*args, dt=geo.dt, nord=3)
-    with pytest.raises(NotImplementedError, match="oracle lane only"):
-        duo.d_sw5_duo(*args, dt=geo.dt, d_con=0.5)
+    with pytest.raises(NotImplementedError, match="hydrostatic arm only"):
+        duo.d_sw5_duo(*args, dt=geo.dt, d_con=0.5, hydrostatic=False,
+                      w=jnp.asarray(f["delp"]))
     with pytest.raises(ValueError, match="NH arm needs w"):
         duo.d_sw5_duo(*args, dt=geo.dt, hydrostatic=False)
     with pytest.raises(TypeError, match="float64"):
@@ -2694,8 +2695,11 @@ def test_d_sw6_duo_guards(chain, geo_dsw):
             j5["vt"], j5["ke"], j5["wk"], j5["vortfluxx"],
             j5["vortfluxy"], geo.gs_j, geo.flags, geo.bd, geo.npx,
             geo.npy)
-    with pytest.raises(NotImplementedError, match="d_con=0"):
+    with pytest.raises(ValueError, match="needs delp and d_sw5's ub/vb"):
         duo.d_sw6_duo(*args, d_con=0.5)
+    with pytest.raises(NotImplementedError, match="damp_v > 1e-5"):
+        duo.d_sw6_duo(*args, d_con=0.5, damp_v=0.0,
+                      delp=jnp.asarray(f["delp"]), ub=j5["ub"], vb=j5["vb"])
     with pytest.raises(NotImplementedError, match="DUO-stage port"):
         duo.d_sw6_duo(*args, duogrid=False)
     with pytest.raises(ValueError, match="non-negative python int"):
@@ -3053,3 +3057,110 @@ def test_d_sw6_duo_sponge_parity_and_zero_is_bitwise(chain, geo_dsw):
         _cmp(j_on[k], np.asarray(n_on[k]), f"d_sw6 sponge {k}", 1e-13)
         d = np.abs(np.asarray(n_on[k]) - np.asarray(n_off[k]))
         assert np.nanmax(d) > 0.0, f"sponge did not move {k}"
+
+
+# ---------------------------------------------------------------------
+# FV3 d_con (dissipative heating), sw_core.F90:1824-1835 / :1953-1986
+# ---------------------------------------------------------------------
+
+def _d_sw6_dcon_args(chain, geo):
+    """d_sw6 operands of the chain's SHAPES with smooth finite values: the
+    fixture chain carries 1e30 workspace fills inside the compute window
+    (harmless for parity, fatal for a KE identity), and d_sw6 needs no
+    consistency between its operands for the heat algebra."""
+    f = geo.f
+    j5 = chain["jx"][4]
+    rng = np.random.default_rng(17)
+
+    def fld(a, mean, sd):
+        return jnp.asarray(mean + sd * rng.standard_normal(np.shape(a)))
+    return f, j5, (fld(f["u"], 5.0e5, 1.0e5), fld(f["v"], -4.0e5, 1.0e5),
+                   fld(j5["ut"], 3.0e5, 1.0e5), fld(j5["vt"], 4.0e5, 1.0e5),
+                   fld(j5["ke"], 0.0, 1.0e4), fld(j5["wk"], 0.0, 1.0e-5),
+                   fld(j5["vortfluxx"], 0.0, 1.0e4),
+                   fld(j5["vortfluxy"], 0.0, 1.0e4),
+                   geo.gs_j, geo.flags, geo.bd, geo.npx, geo.npy)
+
+
+def test_d_sw5_ub_vb_are_the_divergence_damping_increments(chain, geo_dsw):
+    """d_con > 0: ub(i,j) = vort(i,j) - vort(i+1,j), vb = vort(i,j) -
+    vort(i,j+1), with vort the d_sw5 damping potential ke picked up
+    (ke_out - ke_in on the B compute ring); winds/ke unchanged by d_con."""
+    geo, f = geo_dsw, geo_dsw.f
+    j1, j4 = chain["jx"][0], chain["jx"][3]
+    args = (jnp.asarray(f["delp"]), jnp.asarray(f["u"]),
+            jnp.asarray(f["v"]), jnp.asarray(f["uc"]),
+            jnp.asarray(f["vc"]), jnp.asarray(f["ua"]),
+            jnp.asarray(f["va"]), jnp.asarray(f["divg_d_in"]),
+            j1["crx_adv"], j1["cry_adv"], j1["xfx_adv"], j1["yfx_adv"],
+            j1["ra_x"], j1["ra_y"], j4["ke"], geo.gs_j, geo.flags,
+            geo.bd, geo.npx, geo.npy)
+    kw = dict(dt=geo.dt, nord=geo.nord, dddmp=0.0, d4_bg=0.12)
+    off = duo.d_sw5_duo(*args, d_con=0.0, **kw)
+    on = duo.d_sw5_duo(*args, d_con=1.0, **kw)
+    for k in ("ke", "vortfluxx", "vortfluxy", "wk", "divg_d"):
+        np.testing.assert_array_equal(np.asarray(on[k]), np.asarray(off[k]))
+    bd = geo.bd
+    lo = bd.isd
+    r = slice(bd.is_ - lo, bd.ie + 2 - lo)          # B ring is..ie+1
+    vort = np.asarray(on["ke"])[r, r] - np.asarray(j4["ke"])[r, r]
+    ub, vb = np.asarray(on["ub"]), np.asarray(on["vb"])
+    # vort is recovered as a difference of ke (|ke| >> |vort|): round-off
+    # of that subtraction, 1e-14 of |ke|, bounds the comparison
+    tol = 1e-14 * np.abs(np.asarray(on["ke"])[r, r]).max()
+    np.testing.assert_allclose(ub[:-1, :], vort[:-1, :] - vort[1:, :],
+                               rtol=0, atol=4 * tol)
+    np.testing.assert_allclose(vb[:, :-1], vort[:, :-1] - vort[:, 1:],
+                               rtol=0, atol=4 * tol)
+    # non-vacuous: each strip's expected differences dwarf the tolerance
+    assert np.abs(vort[:-1, :] - vort[1:, :]).max() > 1e3 * tol
+    assert np.abs(vort[:, :-1] - vort[:, 1:]).max() > 1e3 * tol
+
+
+@pytest.mark.parametrize("sponge", [False, True])
+def test_d_sw6_heat_is_minus_the_damping_ke_change(chain, geo_dsw, sponge):
+    """heat_source == -delp * (K_D(U + dU) - K_D(U)) on every compute
+    cell, K_D the te0_2d D-grid KE norm, U = the post-divergence-damping,
+    pre-vorticity-damping wind (FV3's own choice), dU = the
+    d_sw5 divergence-damping increment (ub/vb) plus EVERY vorticity
+    damping increment applied after (del-6 AND the additive B1 sponge),
+    read back from the winds themselves.  Fails if the sponge flux is
+    left out of the heat (vote 2026-12-01: sponge KE is heated)."""
+    geo = geo_dsw
+    f, j5, args = _d_sw6_dcon_args(chain, geo)
+    bd = geo.bd
+    rng = np.random.default_rng(3)
+    nci = bd.ie - bd.is_ + 1
+    ub = jnp.asarray(rng.normal(0.0, 1e3, (nci + 1, nci + 1)))
+    vb = jnp.asarray(rng.normal(0.0, 1e3, (nci + 1, nci + 1)))
+    delp = jnp.asarray(f["delp"])
+    sk = dict(sponge_on=sponge, d2_sponge=0.05 if sponge else 0.0)
+    pre = duo.d_sw6_duo(*args, nord_v=1, damp_v=0.0, d_con=0.0)
+    on = duo.d_sw6_duo(*args, nord_v=1, damp_v=0.2, d_con=1.0, delp=delp,
+                       ub=ub, vb=vb, **sk)
+    off = duo.d_sw6_duo(*args, nord_v=1, damp_v=0.2, d_con=0.0, **sk)
+    for k in ("u", "v"):                              # winds untouched
+        np.testing.assert_array_equal(np.asarray(on[k]), np.asarray(off[k]))
+    lo = bd.isd
+    ci = slice(bd.is_ - lo, bd.ie + 1 - lo)
+    cb = slice(bd.is_ - lo, bd.ie + 2 - lo)
+    g = geo.gs_np
+    u0, v0 = np.asarray(pre["u"]), np.asarray(pre["v"])
+    du = np.asarray(on["u"]) - u0                     # del-6 (+ sponge)
+    dv = np.asarray(on["v"]) - v0
+    rdx, rdy = g["rdx"][ci, cb], g["rdy"][cb, ci]
+    U = u0[ci, cb] * rdx
+    V = v0[cb, ci] * rdy
+    dU = (np.asarray(ub)[:-1, :] + du[ci, cb]) * rdx
+    dV = (np.asarray(vb)[:, :-1] + dv[cb, ci]) * rdy
+
+    def ke(a, b):
+        return 0.25 * g["rsin2"][ci, ci] * (
+            a[:, :-1] ** 2 + a[:, 1:] ** 2 + b[:-1, :] ** 2 + b[1:, :] ** 2
+            - (a[:, :-1] + a[:, 1:]) * (b[:-1, :] + b[1:, :])
+            * g["cosa_s"][ci, ci])
+    want = -np.asarray(f["delp"])[ci, ci] * (ke(U + dU, V + dV) - ke(U, V))
+    got = np.asarray(on["heat_source"])
+    np.testing.assert_allclose(got, want, rtol=1e-10,
+                               atol=1e-12 * np.abs(want).max())
+    assert np.abs(want).max() > 0.0

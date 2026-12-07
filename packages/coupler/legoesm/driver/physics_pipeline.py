@@ -4365,6 +4365,10 @@ def _zm_overrides(config):
         raise ValueError(
             f"{given} are Zhang-McFarlane parameters; got "
             f"convection={config.convection!r}, which does not read them.")
+    _bools = [f for f in given if f in ZM_SCALAR_FIELDS
+              and isinstance(getattr(config, f), bool)]
+    if _bools:  # float() would read YAML true/false as 1.0/0.0 (#2708)
+        raise ValueError(f"{_bools} must be numbers, not booleans.")
     out = {table[f]: float(getattr(config, f)) for f in given
            if f in ZM_SCALAR_FIELDS}
     widths = {ZM_WIDTH_FIELDS[f]: getattr(config, f) for f in given
@@ -4515,6 +4519,7 @@ def _resolve_convection(config):
             ifs_shallow_nosupply=config.bechtold_ifs_shallow_nosupply,
             ifs_hard_switches=config.bechtold_ifs_hard_switches,
             ifs_openifs_cloud_top_fixer=config.bechtold_ifs_openifs_cloud_top_fixer,
+            ifs_enthalpy_correction=config.bechtold_ifs_enthalpy_correction,
             use_ifs_land_rhebc=getattr(
                 config, 'bechtold_use_ifs_land_rhebc', True),
             use_ifs_snow_melt=getattr(
@@ -4741,6 +4746,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
     on Morrison and silent on every other scheme.  Shared by the FV
     (``_resolve_microphysics``) and MPAS (``model_driver``) lanes.
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     import math
 
     from legoesm.driver.config import ExperimentConfig as _ExpCfg
@@ -5195,6 +5202,8 @@ def turbulence_config_for(config):
     (``apply_surface_flux_config``) so every backend gets the same surface
     layer (#870).
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 
     override = getattr(config, "turbulence_override", None)
@@ -5347,6 +5356,10 @@ def turbulence_config_for(config):
         )
         _cp_given = [f for f in CLUBB_SCALAR_FIELDS
                      if getattr(config, f, None) is not None]
+        _cp_bools = [f for f in _cp_given
+                     if isinstance(getattr(config, f), bool)]
+        if _cp_bools:  # float() would read YAML true/false as 1.0/0.0 (#2708)
+            raise ValueError(f"{_cp_bools} must be numbers, not booleans.")
         _cp = {CLUBB_SCALAR_FIELDS[f]: float(getattr(config, f))
                for f in _cp_given}
         if _cp:
@@ -5521,6 +5534,8 @@ def gwd_config_for(config):
     is applied per-leaf independently of which names appear in the string.
     Static Python floats — trace-time constants, no retrace.
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
     )
@@ -5723,6 +5738,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
     -------
     PhysicsPipeline
     """
+    from legoesm.driver.config import refuse_bool_floats
+    refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     # Build grid-agnostic column adapter
     adapter = make_adapter(grid)
 

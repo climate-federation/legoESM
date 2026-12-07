@@ -367,6 +367,12 @@ def init_surface_state(
             # populated array after every step; matches LakeState.Q_freeze
             # convention).  Audit F13.
             runoff=jnp.zeros(shape, dtype=_sd),
+            # Two-layer slab soil: the lower layer starts at the soil
+            # temperature (no artificial inter-layer gradient at t=0).
+            T_soil_low=(Field(data=jnp.copy(T_soil_data), name="T_soil_low",
+                              dims=dims_2d, units="K")
+                        if isinstance(land_config, LandConfig) and land_config.two_layer_soil
+                        else None),
         )
 
     # Multi-category ITD thermodynamics (or free-drift) needs the richer

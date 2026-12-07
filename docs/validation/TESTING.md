@@ -193,8 +193,9 @@ JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu .venv/bin/python -m pytest \
 - **Physics contracts** — `test_physics_contracts` checks every physics module
   declares a machine-checked `__physics_contract__` (units / sign / conserves /
   differentiable / reference / acceptance criterion).
-- **Federation boundaries** — `test_import_boundaries` (zero-ignore import-linter
-  contracts), `test_federation_plan` (every subpackage + loose module assigned to
+- **Federation boundaries** — `test_import_boundaries` (import-linter
+  contracts: one zero-ignore, three with exact `ignore_imports`
+  baselines), `test_federation_plan` (every subpackage + loose module assigned to
   exactly one member), `test_install_federation` (the pip-install DAG resolver).
 - **LIVE editor hooks** — `.claude/hooks/check_banned_literals.py` (blocks a banned
   constant *before* the edit lands) and `require_review_artifact.py` (review
@@ -260,8 +261,7 @@ the test steps of `.github/workflows/ci.yml` directly. Use the precision each jo
 sets: the unit tier and the restart and integration smoke jobs do not set
 `JAX_ENABLE_X64` (but hundreds of unit modules, e.g. `test_zarr_checkpoint.py`,
 enable x64 at import, so a full unit run executes with x64 on); the Fortran-fidelity
-job (top-level tests, SFNO restart, FV3 native grid) and the visual-regression job
-set `JAX_ENABLE_X64=1`.
+job (top-level tests, SFNO restart, FV3 native grid) sets `JAX_ENABLE_X64=1`.
 
 ```bash
 export JAX_PLATFORMS=cpu   # needed on Apple Silicon when the mps extra is installed
@@ -313,8 +313,8 @@ a time before treating them as failures.
   removed in #668.)
 - `JAX_ENABLE_X64=1` for scientific/conservation tests unless explicitly fp32/Metal.
 - The CI **unit tier runs fp32-by-default** (no job-wide `JAX_ENABLE_X64`); unit
-  tests that need x64 self-enable it at module scope. The x64 CI jobs are
-  `top-level-fidelity-tests` and `visual-regression`.
+  tests that need x64 self-enable it at module scope. The x64 CI job is
+  `top-level-fidelity-tests`.
 - Bit-reproducibility caveats (GPU reduction order, JIT cache, fp32-vs-x64) are
   catalogued in
   [`docs/architecture/portability_gpu_mpi_precision.md`](../architecture/portability_gpu_mpi_precision.md)

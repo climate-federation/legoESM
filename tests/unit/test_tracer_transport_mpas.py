@@ -514,3 +514,30 @@ class TestDifferentiability:
         g = jax.grad(loss)(q)
         assert jnp.all(jnp.isfinite(g))
         assert float(jnp.linalg.norm(g)) > 0.0
+
+
+def test_tracer_vertical_scheme_refused_where_inert():
+    """tracer_vertical_scheme is read only by the in-tendency path
+    (centred2 + vertical_scheme='upwind'); a non-default value elsewhere, or
+    an unknown value anywhere, raises instead of running silently inert."""
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
+        TracerTransportMPASConfig, validate_tracer_transport_mpas_config)
+    ok = TracerTransportMPASConfig(tracer_vertical_scheme="van_leer")
+    validate_tracer_transport_mpas_config(ok)
+    with pytest.raises(ValueError, match="inert"):
+        validate_tracer_transport_mpas_config(ok._replace(vertical_scheme="fv3_remap"))
+    with pytest.raises(ValueError, match="inert"):
+        validate_tracer_transport_mpas_config(ok._replace(
+            horizontal_scheme="mpas_fct", time_integrator="mpas_rk3",
+            vertical_scheme="mpas_flux"))
+    with pytest.raises(ValueError, match="unknown tracer vertical scheme"):
+        validate_tracer_transport_mpas_config(ok._replace(tracer_vertical_scheme="upwind"))
+    # the direct FCT entry point refuses too (it does not call the validator)
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
+        TracerAirMassState, mpas_rk3_fct_step)
+    z = Field(data=jnp.zeros((1, 2, 1)), name="q", dims=("c", "l", "t"), units="1")
+    st = TracerAirMassState(tracers=z, air_mass=z, time=z)
+    fct = ok._replace(horizontal_scheme="mpas_fct", time_integrator="mpas_rk3",
+                      vertical_scheme="mpas_flux")
+    with pytest.raises(ValueError, match="inert"):
+        mpas_rk3_fct_step(st, 1.0, None, None, None, fct, None)

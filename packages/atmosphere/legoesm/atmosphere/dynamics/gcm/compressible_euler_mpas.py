@@ -709,6 +709,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                         and state.tracers.data.shape[-1] > 0)
 
         def slow_tendency_fn(s):
+            # ``phis`` is static (#2704): SSP-RK stage combinations move it
+            # by ULPs, so every stage sees the step's input terrain.
+            s = s._replace(phis=state.phis)
             phys = None
             if physics_fn is not None:
                 _phys_result = physics_fn(
@@ -750,7 +753,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         state_new = split_explicit_step(
             state, slow_tendency_fn, acoustic_update_fn, dt, se_config,
             tracer_mass=tracer_mass,
-        )
+        )._replace(phis=state.phis)  # static terrain (#2704), input bytes
 
         # iter-8: anchored dry-mass fixer (opt-in via fix_mass +
         # anchor_mass_to_initial).  Uniform additive correction to

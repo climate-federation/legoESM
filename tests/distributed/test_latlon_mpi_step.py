@@ -331,6 +331,51 @@ class TestMPIStepEquivalence:
                     ),
                 )
 
+    @pytest.mark.parametrize("form,wind_amp", [
+        ("legacy", 10.0), ("as83", 1.0e-3), ("as83", 10.0)])
+    def test_vertical_form_step_matches_serial(
+        self, global_grid, sigma, serial_config, form, wind_amp,
+    ):
+        """The lat-band MPI step equals serial for the Arakawa-Suarez form
+        (the lat-lon default since 2026-11-28, band-aware face metrics and
+        vertex-PV Coriolis) as for legacy, at O(10 m/s) winds over 3 steps
+        (codex 2026-11-29 HIGH: the default form must not depend on the
+        decomposition)."""
+        cfg = serial_config._replace(vertical_form=form)
+        serial_model = CGridLatLonPrimitiveEquationModel(global_grid, sigma, cfg)
+        g0 = _make_global_state(global_grid, sigma.n_levels, with_tracers=False)
+        rng = np.random.default_rng(7)
+        u = np.array(wind_amp * rng.standard_normal(g0.u.shape))
+        u[:, -1] = u[:, 0]
+        v = np.array(wind_amp * rng.standard_normal(g0.v.shape))
+        v[0] = 0.0
+        v[-1] = 0.0
+        global_state = g0._replace(u=jnp.asarray(u), v=jnp.asarray(v))
+        layout = make_latlon_band_layout(
+            rank=MPI.COMM_WORLD.Get_rank(), n_ranks=MPI.COMM_WORLD.Get_size(),
+            n_lat=global_grid.n_lat, n_lon=global_grid.n_lon)
+        dt, n_steps = 100.0, 3
+        set_halo_backend("local")
+        s = global_state
+        for _ in range(n_steps):
+            s, _ = serial_model._step_cgrid(s, dt, target_mass=None, physics_fn=None)
+        serial_out = jax.block_until_ready(s)
+        local_model = _make_local_model(global_grid, sigma, cfg, layout)
+        assert local_model.config.vertical_form == form
+        local_state = scatter_state_latlon(global_state, layout)
+        step_fn = make_latlon_mpi_step(local_model, layout, halo=2)
+        for _ in range(n_steps):
+            local_state = step_fn(local_state, dt)
+        gathered = gather_state_latlon(local_state, layout)
+        if MPI.COMM_WORLD.Get_rank() != 0:
+            return
+        for field in ("u", "v", "T", "p_s"):
+            b = np.asarray(getattr(serial_out, field))
+            np.testing.assert_allclose(
+                np.asarray(getattr(gathered, field)), b, rtol=1e-8,
+                atol=1e-9 * max(1.0, float(np.abs(b).max())),
+                err_msg=f"{form} MPI step diverged from serial in {field}")
+
     # ------------------------------------------------------------------
     # Physics pass-through (make_latlon_mpi_step physics_fn kwarg)
     # ------------------------------------------------------------------

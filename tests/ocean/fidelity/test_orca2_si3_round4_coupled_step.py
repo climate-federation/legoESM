@@ -968,3 +968,39 @@ def test_record_initial_ice_refuses_unresolved_eos_before_record_io():
     ))
     with pytest.raises(ValueError, match="explicit resolved NEMO EOS"):
         ladder.record_initial_ice_state(card)
+
+
+def test_coupled_pair_lowers_under_the_card_numerics_mode(real_coupled_fixture):
+    import contextlib
+
+    from legoesm.core.numerics_mode import numerics_scope
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+
+    carry, forcing, card, model = real_coupled_fixture[:4]
+
+    def lowered(stamp, mode):
+        @jax.jit
+        def pair(entry):
+            return bulk.nemo_orca2_si3_coupled_pair(
+                entry, forcing, card._replace(numerics=stamp),
+                even_forcing=forcing, model=model, sponge=None, even_sponge=None,
+            )[0]
+
+        scope = contextlib.nullcontext() if mode is None else numerics_scope(mode)
+        with scope:
+            return pair.lower(carry).as_text()
+
+    previous = get_policy()
+    set_policy(PrecisionPolicy.fp64(transcendentals="libm"))
+    try:
+        text = {mode: lowered(mode, mode) for mode in (None, "nemo_exact", "nemo_fast")}
+        with pytest.raises(RuntimeError, match="built for numerics mode None"):
+            lowered(None, "nemo_fast")
+    finally:
+        set_policy(previous)
+    assert text["nemo_exact"] == text[None]
+    assert text[None].count("copysign") > 0
+    assert text["nemo_fast"].count("copysign") == 0
+    assert text["nemo_fast"].count("is_finite") < 0.01 * text[None].count("is_finite")
+    # libm transcendentals lower to host callbacks; nemo_fast makes them native.
+    assert text["nemo_fast"].count("callback") < 0.01 * text[None].count("callback")

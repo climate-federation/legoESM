@@ -27,6 +27,10 @@ class LandState(NamedTuple):
     # step.  Independent of any externally prescribed
     # ``CanopyLandParams.TgC`` (which takes precedence when both are set).
     TgC: jax.Array | None = None
+    # Lower-layer soil temperature [K] of the two-layer slab
+    # (``LandConfig.two_layer_soil``); ``T_soil`` is then the top layer.
+    # ``None`` for the single slab.  Same shape as ``T_soil``.
+    T_soil_low: Field | None = None
 
 
 class MultiLayerLandState(NamedTuple):

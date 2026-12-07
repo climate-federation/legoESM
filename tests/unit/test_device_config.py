@@ -120,7 +120,8 @@ class TestDetectDevices:
                                return_value=1):
                         config = detect_devices()
         assert config.backend == "tpu"
-        assert config.supports_float64 is True
+        assert config.supports_float64 is False
+        assert config.supports_complex128 is False
 
     def test_metal_detection_mock(self):
         """Simulated Apple GPU (mps) detection reports no float64."""

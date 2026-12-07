@@ -231,35 +231,67 @@ def _same(a, b):
     return a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
 
 
+def _ramp_terrain(grid, config):
+    """Nonzero, non-constant surface geopotential [m^2/s^2] (#2704)."""
+    n = int(np.prod(grid.grid_shape_2d))
+    phis = jnp.linspace(0.0, 5000.0, n, dtype=jnp.float64)
+    return (phis.reshape(grid.grid_shape_2d),
+            jnp.full(grid.grid_shape_2d, 0.5, dtype=jnp.float64))
+
+
 @pytest.mark.parametrize("phys", [dict(), dict(microphysics="kessler")])
-def test_driver_restart_is_bitwise(tmp_path, phys):
+@pytest.mark.parametrize("terrain,precision", [
+    ("flat", "fp64"), ("ramp", "fp64"), ("ramp", "fp32")])
+def test_driver_restart_is_bitwise(tmp_path, monkeypatch, phys, terrain,
+                                   precision):
     """Run A: 2 days with a checkpoint each day; run B: a fresh driver from
     A's day-1 checkpoint for the remaining day.  The native C-grid states
-    (face winds included) must be BITWISE equal."""
+    (face winds included) must be BITWISE equal.  Over nonzero terrain the
+    SSP-RK3 stage combinations used to move the static ``phis`` by 1 ULP,
+    so B refused A's checkpoint as different terrain (#2704)."""
     from legoesm.driver.model_driver import ModelDriver
+    moist = bool(phys)
+    if terrain == "ramp":
+        import legoesm.grids.topography as topo
+        monkeypatch.setattr(topo, "load_real_topography", _ramp_terrain)
+        phys = dict(phys, topography="synthetic.nc")
+    phys = dict(phys, precision=precision)
     dir_a, dir_b = tmp_path / "a", tmp_path / "b"
     dir_a.mkdir(), dir_b.mkdir()
     cfg_a = _driver_cfg(dir_a, days=2, **phys)
-    cfg_a = cfg_a._replace(output=cfg_a.output._replace(checkpoint_days=1))
+    cfg_a = cfg_a._replace(output=cfg_a.output._replace(checkpoint_days=1),
+                           dycore=cfg_a.dycore._replace(time_integrator="ssp_rk3"))
     drv_a = ModelDriver(cfg_a, output_dir=dir_a)
     drv_a.setup()
+    phis0 = np.asarray(drv_a.state.native.phis).copy()
+    assert (np.ptp(phis0) > 0) == (terrain == "ramp")
     assert drv_a.run() == "COMPLETED"
+    assert _same(drv_a.state.native.phis, phis0)    # static terrain
     mid = dir_a / "checkpoint_day_0001.npz"
     with np.load(mid) as d:
         assert str(d["latloncol_schema"]) == "latloncol_ckpt_v1"
         u_mid = np.asarray(d["latloncol_u"])
-    drv_b = ModelDriver(_driver_cfg(dir_b, days=1, **phys), output_dir=dir_b)
+    cfg_b = _driver_cfg(dir_b, days=1, **phys)
+    cfg_b = cfg_b._replace(dycore=cfg_b.dycore._replace(time_integrator="ssp_rk3"))
+    drv_b = ModelDriver(cfg_b, output_dir=dir_b)
     drv_b.setup()
     step, day = drv_b.load_checkpoint(mid)
     assert day == pytest.approx(1.0)
     assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
     a, b = drv_a.state.native, drv_b.state.native
-    for k in ("u", "v", "T", "p_s", "phis"):
-        assert _same(getattr(a, k), getattr(b, k)), k
+    assert _same(a.phis, b.phis) and _same(b.phis, phis0)
     assert sorted(a.tracers) == sorted(b.tracers)
-    if phys:
+    if moist:
         # the moist run carries its water on the dycore state
         assert "q_v" in a.tracers and float(np.max(a.tracers["q_v"])) > 0.0
+    if precision == "fp32":
+        # fp32 continuation is NOT bitwise on flat terrain either (u off by
+        # ~1e-5 m/s): a separate pre-existing defect, not #2704's terrain
+        # drift.  fp32 here checks the terrain stays static and the
+        # checkpoint loads and runs.
+        return
+    for k in ("u", "v", "T", "p_s"):
+        assert _same(getattr(a, k), getattr(b, k)), k
     for nm in a.tracers:
         assert _same(a.tracers[nm], b.tracers[nm]), nm
     assert not _same(u_mid, a.u)        # the second day moved the state

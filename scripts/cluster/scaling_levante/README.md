@@ -11,8 +11,8 @@ the DKRZ **Levante** `gpu` partition (60 nodes × 4× A100, InfiniBand HDR200).
   (latitude-band) and `icosahedral` (cell-partition) only.
 - **`_env.sh`** — shared env (account, repo, conda env, modules, UCX CUDA-aware
   fabric knobs). **EDIT the marked values before first submit.**
-- The **single-process multi-GPU sharding** path (cubed-sphere, gray/rrtmgp
-  physics) is a *different* driver — `scripts/bench/run_levante_gpu_scaling.py`
+- The **single-process multi-GPU sharding** path (gray/rrtmgp physics; no
+  cubed-sphere since #2777 -- use `scripts/bench/bench_fv3_duo_spmd_scaling.py`) is a *different* driver — `scripts/bench/run_levante_gpu_scaling.py`
   (+ `.sh` submitter). Do not confuse the two.
 
 ## Step 1 — build a CUDA-aware mpi4jax (once)

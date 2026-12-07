@@ -107,6 +107,75 @@ class TestHybridCoordinateConstruction:
         np.testing.assert_allclose(hybrid.A_half, 0.0, atol=1e-10)
         np.testing.assert_allclose(hybrid.B_half, sigma.sigma_half, atol=1e-6)
 
+    def test_sigma_theta_sb_conserves_column(self):
+        """``vertical_advection_theta(scheme="sb")`` (sigma = hybrid A = 0,
+        mass flux p_s*sigma_dot) satisfies the discrete product rule the
+        upwind form violates: sum_k dp_k*adv_k = sum_k theta_k*(F_{k+1/2} -
+        F_{k-1/2}) to round-off, so with continuity the dp-weighted column
+        theta is conserved (the ico sigma rows' JW energy gain was upwind)."""
+        with jax.enable_x64(True):
+            from legoesm.grids.vertical import vertical_advection_theta
+            from legoesm import constants
+            nlev = 20
+            sigma = create_sigma_coordinate(nlev, sigma_top=0.01, dtype=jnp.float64)
+            p_s = jnp.asarray([1.0e5, 9.2e4])
+            z = np.arange(nlev)
+            T = jnp.asarray(np.stack([220.0 + 70.0 * z / nlev
+                                      + 5.0 * np.sin(2 * np.pi * z / 7)] * 2))
+            sd = np.zeros((2, nlev + 1))
+            sd[:, 1:-1] = 1e-6 * np.sin(np.pi * np.arange(1, nlev) / nlev)
+            sd[1] *= -0.7
+            sd = jnp.asarray(sd)
+            p_full = sigma.sigma_full * p_s[:, None]
+            exner = (p_full / constants.p_ref) ** constants.kappa
+            theta = T / exner
+            F = p_s[:, None] * sd
+            dp = sigma.dsigma * p_s[:, None]
+            exch = jnp.sum(jnp.abs(F[:, 1:-1] * jnp.diff(theta, axis=-1)),
+                           axis=-1)
+
+            def resid(scheme):
+                # per column (opposite-signed columns must not cancel)
+                adv = vertical_advection_theta(T, sd, p_s, sigma, scheme=scheme)
+                return np.asarray(jnp.abs(jnp.sum(
+                    dp * adv / exner - theta * jnp.diff(F, axis=-1),
+                    axis=-1)) / exch)
+
+            assert np.all(resid("sb") < 1e-12)
+            assert np.all(resid("upwind") > 1e-3)  # non-vacuous
+            # trace-safe whether the coordinate is a jit constant or a traced
+            # jit ARGUMENT (the A = 0 view only re-labels its arrays)
+            eager = np.asarray(vertical_advection_theta(T, sd, p_s, sigma,
+                                                        scheme="sb"))
+            closed = jax.jit(lambda T_, sd_, ps_: vertical_advection_theta(
+                T_, sd_, ps_, sigma, scheme="sb"))(T, sd, p_s)
+            traced = jax.jit(lambda T_, sd_, ps_, c_: vertical_advection_theta(
+                T_, sd_, ps_, c_, scheme="sb"))(T, sd, p_s, sigma)
+            for out in (closed, traced):
+                np.testing.assert_allclose(np.asarray(out), eager, rtol=1e-12,
+                                           atol=0)
+
+    def test_sigma_as_hybrid_matches_hybrid_from_sigma(self):
+        """The trace-safe A = 0 view carries the same table as the
+        :func:`hybrid_from_sigma` construction."""
+        from legoesm.grids.vertical import sigma_as_hybrid
+        with jax.enable_x64(True):
+            sigma = create_sigma_coordinate(NLEV, sigma_top=0.02,
+                                            dtype=jnp.float64)
+            view = sigma_as_hybrid(sigma)
+            # hybrid_from_sigma's construction, at the view's dtype
+            from legoesm.grids.vertical import create_hybrid_coordinate
+            ref = create_hybrid_coordinate(
+                NLEV, np.zeros(NLEV + 1), np.asarray(sigma.sigma_half),
+                dtype=jnp.float64)
+            for f in ("A_half", "B_half", "A_full", "B_full", "dA", "dB",
+                      "ln_ratio_ref", "alpha_ref", "dsigma_eff"):
+                np.testing.assert_allclose(np.asarray(getattr(view, f)),
+                                           np.asarray(getattr(ref, f)),
+                                           rtol=1e-12, atol=1e-14, err_msg=f)
+            assert float(view.B_range) == pytest.approx(ref.B_range, rel=1e-12)
+            assert view.p_ref == ref.p_ref
+
     def test_sigma_compatibility_views(self):
         """Hybrid coordinate exposes sigma-style compatibility properties."""
         coord = make_hybrid_levels(NLEV, p_top_Pa=200.0)

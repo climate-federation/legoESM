@@ -20,13 +20,14 @@ import warnings
 
 logger = logging.getLogger(__name__)
 
-# Backends that lack float64/complex128 hardware support.  The Apple GPU
+# Backends that lack native float64/complex128 hardware support.  The Apple GPU
 # backend ``mps`` (jax-mps / MLX) is float32-only — MLX has no float64.
 # ``metal`` is the legacy Apple-GPU platform string, kept here so the no-f64
 # guard never silently passes if a stale config/caller hands it to
-# ``supports_float64``/``check_spectral_backend`` (that backend is no longer
-# wired in; its Metal GPUs also lacked float64).
-_NO_F64_BACKENDS = frozenset({"mps", "metal"})
+# ``supports_float64``/``check_spectral_backend``.  Google Cloud ``tpu`` chips
+# (v2..v6e) execute float64 only via slow multi-instruction VPU software
+# emulation (~15-60x slower), so native float64/complex128 modes are excluded.
+_NO_F64_BACKENDS = frozenset({"mps", "metal", "tpu"})
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +101,7 @@ def require_x64(component: str) -> None:
 TPU_XLA_FLAGS = {
     "xla_tpu_enable_async_collective_fusion": "true",
     "xla_tpu_enable_data_parallel_all_reduce_opt": "true",
-    "xla_tpu_enable_latency_hiding_scheduler": "LHS_DEFAULT",
+    "xla_tpu_enable_latency_hiding_scheduler": "true",
 }
 
 NVIDIA_GPU_XLA_FLAGS = {
@@ -309,17 +310,48 @@ def gpu_vendor() -> str:
     return "unknown"
 
 
-def _detect_backend_pre_init() -> str | None:
+_TPU_ENV_HINTS = (
+    "TPU_NAME",
+    "COLAB_TPU_ADDR",
+    "TPU_WORKER_ID",
+    "TPU_WORKER_HOSTNAMES",
+    "TPU_CHIPS_PER_HOST_BOUNDS",
+    "CLOUD_TPU_TASK_ID",
+    "MEGASCALE_SLICE_ID",
+)
+
+
+def tpu_pod_process_count() -> int:
+    """Infer multi-host Cloud TPU Pod process count from environment hints.
+
+    Returns ``1`` when no multi-host TPU Pod environment variables are set.
+    """
+    for var in ("TPU_PROCESS_COUNT", "CLOUD_TPU_NUM_TASKS", "MEGASCALE_NUM_SLICES"):
+        val = os.environ.get(var, "").strip()
+        if val.isdigit() and int(val) > 1:
+            return int(val)
+    hosts = os.environ.get("TPU_WORKER_HOSTNAMES", "").strip()
+    if hosts:
+        parts = [h.strip() for h in hosts.split(",") if h.strip()]
+        if len(parts) > 1:
+            return len(parts)
+    return 1
+
+
+def detect_backend_pre_init() -> str | None:
     """Detect the backend without calling ``jax.default_backend()``.
 
     Mirrors :func:`detect_gpu_vendor_pre_init`: we cannot afford to
     initialise the PJRT client (via ``jax.default_backend()`` or
-    ``jax.devices()``) before the GPU-specific XLA scheduler flags are
+    ``jax.devices()``) before the GPU/TPU XLA scheduler flags are
     set, otherwise ``XLA_FLAGS`` mutations no-op.  Returns one of
     ``"tpu"``, ``"gpu"``, ``"mps"``, ``"cpu"``, or ``None`` when no
     hint is available (caller must fall back to ``get_backend()``).
     """
-    platforms = os.environ.get("JAX_PLATFORMS", "").lower()
+    platforms = (
+        os.environ.get("JAX_PLATFORMS", "")
+        or os.environ.get("JAX_PLATFORM_NAME", "")
+    ).lower()
     if platforms:
         if platforms.startswith("tpu"):
             return "tpu"
@@ -331,9 +363,12 @@ def _detect_backend_pre_init() -> str | None:
             return "cpu"
     if detect_gpu_vendor_pre_init() is not None:
         return "gpu"
-    if os.environ.get("TPU_NAME") or os.environ.get("COLAB_TPU_ADDR"):
+    if any(os.environ.get(k) for k in _TPU_ENV_HINTS) or os.path.exists("/dev/accel0"):
         return "tpu"
     return None
+
+
+_detect_backend_pre_init = detect_backend_pre_init
 
 
 def configure_backend(backend: str | None = None) -> str:
@@ -342,9 +377,10 @@ def configure_backend(backend: str | None = None) -> str:
     This should be called **once at startup**, before any JAX computation.
     If *backend* is ``None`` the current default backend is detected
     from environment hints (``JAX_PLATFORMS``, ``CUDA_VISIBLE_DEVICES``,
-    ``TPU_NAME``).  We deliberately avoid ``jax.default_backend()`` /
-    ``jax.devices()`` until **after** the GPU XLA scheduler flags are
-    set — otherwise PJRT initialises with the wrong flags.
+    ``TPU_NAME``, ``TPU_WORKER_ID``, etc.).  We deliberately avoid
+    ``jax.default_backend()`` / ``jax.devices()`` until **after** the
+    GPU/TPU XLA scheduler flags are set — otherwise PJRT initialises
+    with the wrong flags.
 
     Returns the resolved backend name (lowercase).
     """
@@ -363,7 +399,11 @@ def configure_backend(backend: str | None = None) -> str:
 
     if backend == "tpu":
         set_xla_flags(TPU_XLA_FLAGS)
-        jax.config.update("jax_default_matmul_precision", "bfloat16")
+        # Full 24-bit IEEE float32 matmul accuracy (multi-pass bf16 on MXU) so
+        # conservation, RRTMGP optics einsums, and linear solvers do not suffer
+        # 7-bit bfloat16 mantissa truncation; ML layers can opt into bfloat16
+        # explicitly via ``precision=jax.lax.Precision.DEFAULT`` / bf16 casts.
+        jax.config.update("jax_default_matmul_precision", "float32")
         # NOTE: the legacy `jax_spmd_mode='allow_all'` toggle was removed
         # in modern JAX (0.9+) — `jax.config.update("jax_spmd_mode", ...)`
         # raises `AttributeError: Unrecognized config option: jax_spmd_mode`,
@@ -474,7 +514,7 @@ def configure_backend(backend: str | None = None) -> str:
     # few seconds of cache-lookup.  Turn it on whenever the backend
     # is GPU/CPU; MPS/TPU paths often have their own compile
     # caches and we leave them alone.
-    if backend in ("gpu", "cpu"):
+    if backend in ("gpu", "cpu", "tpu"):
         _configure_persistent_jit_cache(backend)
 
     logger.info("Configured XLA for %s backend", backend)
