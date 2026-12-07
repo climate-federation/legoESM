@@ -3983,6 +3983,7 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         column_chunk_size=getattr(config, 'rrtmgp_column_chunk_size', 0),
         overhead_layer=bool(getattr(config, 'rrtmgp_overhead_layer', False)),
         ghg_profile=getattr(config, 'rrtmgp_ghg_profile', 'uniform'),
+        ghg_trcmix_width=config.rrtmgp_ghg_trcmix_width,
         **lane_fields,
     )
 

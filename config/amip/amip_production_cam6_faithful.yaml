@@ -46,6 +46,7 @@ cloud_cam6_rad_gate_log_width: 0.01    # NAMED, equals the code default (RULE 5 
 
 # ---- gases and small parameters (gas files: see LAUNCHER above) -------------
 rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
+rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
 # MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
 # validator ceiling.  Inert so far: at most 41 sub-steps were needed in the
 # control and faithful 30-day pairs (cap 256 never reached).

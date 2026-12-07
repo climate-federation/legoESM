@@ -1020,6 +1020,9 @@ class ExperimentConfig(NamedTuple):
     # (default) or "cam_trcmix" (CAM6 ghg_data trcmix, see
     # ``RRTMGPConfig.ghg_profile``).  Needs rrtmgp/rrtmg and external GHG.
     rrtmgp_ghg_profile: str = "uniform"
+    # RULE 5 width of trcmix's tropopause min in p/p_trop
+    # (``RRTMGPConfig.ghg_trcmix_width``); 0 = CAM's hard min.
+    rrtmgp_ghg_trcmix_width: float = 0.01
     # RRTMGP gas-optics table set: "reduced" (LW g128 / SW g112, the module
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
@@ -3710,6 +3713,12 @@ class ExperimentConfig(NamedTuple):
                 "would ignore it."
             )
         _valid_ghg_profile = ("uniform", "cam_trcmix")
+        from legoesm.core.smooth import validate_smoothing_width
+        try:
+            validate_smoothing_width("rrtmgp_ghg_trcmix_width",
+                                     self.rrtmgp_ghg_trcmix_width)
+        except ValueError as exc:
+            errors.append(str(exc))
         if self.rrtmgp_ghg_profile not in _valid_ghg_profile:
             errors.append(
                 f"rrtmgp_ghg_profile must be one of {_valid_ghg_profile}, "

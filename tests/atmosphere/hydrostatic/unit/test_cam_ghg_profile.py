@@ -180,6 +180,10 @@ def test_validate_strict_and_builder():
                           rrtmgp_ghg_profile="cam_trcmix")
     assert rrtmgp_config_from_experiment(ok).ghg_profile == "cam_trcmix"
     assert rrtmgp_config_from_experiment(ExperimentConfig(radiation="rrtmgp")).ghg_profile == "uniform"
+    assert rrtmgp_config_from_experiment(ok).ghg_trcmix_width == W
+    assert rrtmgp_config_from_experiment(ok._replace(rrtmgp_ghg_trcmix_width=0.0)).ghg_trcmix_width == 0.0
+    with pytest.raises(ValueError, match="rrtmgp_ghg_trcmix_width"):
+        ok._replace(rrtmgp_ghg_trcmix_width=-1.0).validate_strict()
 
     def errs(**k):
         try:

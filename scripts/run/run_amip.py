@@ -917,6 +917,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Vertical profile of CH4, N2O, CFC-11, CFC-12 in "
                              "radiation: 'uniform' or 'cam_trcmix' (CAM6 ghg_data "
                              "trcmix: decay above a latitude-only tropopause).")
+    parser.add_argument("--rrtmgp-ghg-trcmix-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ghg_trcmix_width,
+                        help="RULE 5 width of the cam_trcmix tropopause min in "
+                             "p/p_trop; 0 = CAM's hard min.")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -3658,6 +3662,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
         rrtmgp_ghg_profile=args.rrtmgp_ghg_profile,
+        rrtmgp_ghg_trcmix_width=args.rrtmgp_ghg_trcmix_width,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
         orbit_year=args.orbit_year,
