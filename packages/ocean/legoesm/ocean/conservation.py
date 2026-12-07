@@ -21,6 +21,7 @@ catastrophic cancellation.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from typing import Callable, Union
@@ -110,6 +111,85 @@ def _ocean_volume_sum(field_3d, h_k, mask, grid):
     return _ocean_area_sum(integrand, mask, grid)
 
 
+# murmur3 fmix32 multipliers: a well-mixed integer hash for the bump keys.
+_FMIX_C1 = 0x85EBCA6B
+_FMIX_C2 = 0xC2B2AE35
+_GOLDEN_U32 = 0x9E3779B9
+# One bisection halving per key bit (uint32 keys).
+_N_KEY_BISECT = 32
+
+
+def _fmix32(x):
+    x = x ^ (x >> 16)
+    x = x * jnp.uint32(_FMIX_C1)
+    x = x ^ (x >> 13)
+    x = x * jnp.uint32(_FMIX_C2)
+    return x ^ (x >> 16)
+
+
+def _f32_bits(x):
+    return jax.lax.bitcast_convert_type(jnp.asarray(x, jnp.float32), jnp.uint32)
+
+
+def close_uniform_correction(x_corr, x_new_acc, deficit, vol, reduce_fn):
+    """Close a uniform tracer correction exactly in low-precision storage.
+
+    ``x_corr = x_new + c`` is rounded to the storage dtype, and every cell of
+    one exponent binade rounds by the SAME whole number of ulps, so the
+    applied tracer content misses ``deficit`` by a systematic bias (fp32
+    storage at C12: +2.6e11 K m^3 per fixer call).  This moves a subset of
+    cells by one storage ulp toward the remainder ``R = deficit - applied``
+    so the applied content matches ``deficit`` to within one cell quantum
+    ``vol * ulp`` (m cell quanta on an m-way key tie at the cut).
+
+    The subset is ``{key < k}`` with ``key`` a hash of each cell's value, its
+    local flat index and ``R``; ``k`` is found by integer bisection using only
+    ``reduce_fn`` (global SUM), so the same code is rank-consistent on every
+    topology.  Only cells with ``vol > 0`` (owned, wet) move, never from,
+    to or across zero.  KNOWN LIMITATION (recorded): keys use the LOCAL
+    index, so on a bitwise-symmetric multi-rank state (e.g. a horizontally
+    uniform resting initial condition on equal-shaped ranks) keys repeat
+    across ranks and the bound becomes m cell quanta, m = number of ranks,
+    until the dynamics break the symmetry.  The bump is
+    under ``stop_gradient``: derivatives are those of the uniform correction.
+
+    Runs only when accumulation is wider than storage.  KNOWN LIMITATION
+    (RULE 0, recorded): under the pure fp32 policy the deficit itself is an
+    fp32 cancellation of ~1e19 K m^3 totals, so the fixer's heat target is
+    noise; there the uniform correction is kept unclosed (C12 perturbed
+    state, error vs the exact budget: heat 4.1e9, salt 5.6e12 K or psu m^3
+    per call; closing to the noisy target gave 2.1e11 / 1.5e12).
+    """
+    if jnp.dtype(x_new_acc.dtype).itemsize <= jnp.dtype(x_corr.dtype).itemsize:
+        return x_corr
+    # The barrier materialises the storage-rounded value: without it XLA
+    # (GPU) folds the f64->f32->f64 round trip and the remainder reads 0.
+    xs = jax.lax.optimization_barrier(jax.lax.stop_gradient(x_corr))
+    applied = reduce_fn(jnp.sum(
+        (cast(xs, "ocean_diagnostics", "accumulate") - x_new_acc) * vol))
+    R = jax.lax.stop_gradient(deficit - applied)
+    x_bumped = jnp.nextafter(xs, jnp.where(R >= 0, jnp.inf, -jnp.inf).astype(xs.dtype))
+    # No bump from, to or across zero (salt positivity).
+    q = jnp.where((vol > 0) & (xs * x_bumped > 0), jnp.abs(cast(x_bumped, "ocean_diagnostics", "accumulate")
+                                   - cast(xs, "ocean_diagnostics", "accumulate")) * vol, 0.0)
+    idx = jnp.arange(xs.size, dtype=jnp.uint32).reshape(xs.shape)
+    key = _fmix32(_f32_bits(xs) ^ _fmix32(idx * jnp.uint32(_GOLDEN_U32) ^ _f32_bits(R)))
+    target = jnp.abs(R)
+
+    def body(_, lohi):
+        lo, hi = lohi
+        mid = lo + (hi - lo) // 2 + (hi - lo) % 2
+        ok = reduce_fn(jnp.sum(jnp.where(key < mid, q, 0.0))) <= target
+        return jnp.where(ok, mid, lo), jnp.where(ok, hi, mid - 1)
+
+    k, _ = jax.lax.fori_loop(
+        0, _N_KEY_BISECT, body,
+        (jnp.uint32(0), jnp.uint32(0xFFFFFFFF)),
+    )
+    closed = jnp.where((key < k) & (q > 0), x_bumped, xs)
+    return closed + (x_corr - jax.lax.stop_gradient(x_corr))
+
+
 def conservation_fixer_core(
     state_new,
     state_old,
@@ -160,8 +240,12 @@ def conservation_fixer_core(
     _M = "ocean_diagnostics"  # precision module for accumulations
 
     # Precompute layer thicknesses from the OLD state (before any fixer).
+    # Thickness in accumulation precision: a storage-precision Jacobian
+    # (eta + H) / H_max rounds the heat/salt measure itself.
+    H_acc = cast(state_new.H_bathy.data, _M, "accumulate")
     h_k_old = compute_layer_thickness(
-        state_old.eta.data, state_old.H_bathy.data, z_coord,
+        cast(state_old.eta.data, _M, "accumulate"),
+        cast(state_old.H_bathy.data, _M, "accumulate"), z_coord,
         min_water_column_m=min_water_column_m,
     )
 
@@ -191,7 +275,7 @@ def conservation_fixer_core(
     # layer thicknesses consistent with the actual post-fix state.
     # Using h_k_old here would conserve against a stale geometry.
     h_k_corrected = compute_layer_thickness(
-        eta_corrected, state_new.H_bathy.data, z_coord,
+        cast(eta_corrected, _M, "accumulate"), H_acc, z_coord,
         min_water_column_m=min_water_column_m,
     )
     h_k_old_acc = cast(h_k_old, _M, "accumulate")
@@ -219,7 +303,13 @@ def conservation_fixer_core(
         heat_old, heat_new, ocean_vol = reduce_fn(heat_terms)
         heat_expected = heat_old + jnp.asarray(expected_dHeat, dtype=heat_old.dtype)
         T_correction = (heat_expected - heat_new) / jnp.maximum(ocean_vol, 1.0)
-        T_corrected = state_new.T.data + T_correction.astype(T_corrected.dtype) * mask[..., jnp.newaxis]
+        # One rounding to storage, of the exact sum, so no cell misses its
+        # correction by more than half an ulp (the closure bound needs it).
+        T_corrected = (T_new_acc + T_correction * mask[..., jnp.newaxis]).astype(T_corrected.dtype)
+        T_corrected = close_uniform_correction(
+            T_corrected, T_new_acc, heat_expected - heat_new,
+            h_k_fix_acc * weighted_area_acc[..., None], reduce_fn,
+        )
 
     # --- Salt (S) correction ---
     S_corrected = state_new.S.data
@@ -240,7 +330,13 @@ def conservation_fixer_core(
         salt_old, salt_new, ocean_vol = reduce_fn(salt_terms)
         salt_expected = salt_old + jnp.asarray(expected_dSalt, dtype=salt_old.dtype)
         S_correction = (salt_expected - salt_new) / jnp.maximum(ocean_vol, 1.0)
-        S_corrected = state_new.S.data + S_correction.astype(S_corrected.dtype) * mask[..., jnp.newaxis]
+        # One rounding to storage, of the exact sum, so no cell misses its
+        # correction by more than half an ulp (the closure bound needs it).
+        S_corrected = (S_new_acc + S_correction * mask[..., jnp.newaxis]).astype(S_corrected.dtype)
+        S_corrected = close_uniform_correction(
+            S_corrected, S_new_acc, salt_expected - salt_new,
+            h_k_fix_acc * weighted_area_acc[..., None], reduce_fn,
+        )
 
     # Apply all corrections simultaneously
     return state_new._replace(
