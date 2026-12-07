@@ -170,7 +170,7 @@ def close_uniform_correction(x_corr, x_new_acc, deficit, vol, reduce_fn):
     R = jax.lax.stop_gradient(deficit - applied)
     x_bumped = jnp.nextafter(xs, jnp.where(R >= 0, jnp.inf, -jnp.inf).astype(xs.dtype))
     # No bump from, to or across zero (salt positivity).
-    q = jnp.where((vol > 0) & (xs * x_bumped > 0), jnp.abs(cast(x_bumped, "ocean_diagnostics", "accumulate")
+    q = jnp.where((vol > 0) & (xs != 0) & (jnp.sign(x_bumped) == jnp.sign(xs)), jnp.abs(cast(x_bumped, "ocean_diagnostics", "accumulate")
                                    - cast(xs, "ocean_diagnostics", "accumulate")) * vol, 0.0)
     idx = jnp.arange(xs.size, dtype=jnp.uint32).reshape(xs.shape)
     key = _fmix32(_f32_bits(xs) ^ _fmix32(idx * jnp.uint32(_GOLDEN_U32) ^ _f32_bits(R)))
@@ -265,7 +265,12 @@ def conservation_fixer_core(
         )
         vol_old, vol_new, ocean_area = reduce_fn(vol_terms)
         eta_correction = (vol_old - vol_new) / jnp.maximum(ocean_area, 1.0)
-        eta_corrected = state_new.eta.data + eta_correction.astype(eta_corrected.dtype) * mask
+        eta_corrected = (eta_new_acc + eta_correction * mask).astype(eta_corrected.dtype)
+        # Closed before the floor: the floor's volume source stays as it was.
+        eta_corrected = close_uniform_correction(
+            eta_corrected, eta_new_acc, vol_old - vol_new, weighted_area_acc,
+            reduce_fn,
+        )
         if min_water_column_m is not None:
             eta_corrected = apply_eta_floor(
                 eta_corrected, state_new.H_bathy.data, mask, min_water_column_m,

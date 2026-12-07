@@ -120,3 +120,29 @@ def test_closure_never_bumps_a_tracer_across_zero():
         lambda v: v)
     assert np.all(np.asarray(out)[:2] == 0.0) and np.all(np.asarray(out) >= 0)
     assert out[3] < x[3]
+
+
+@pytest.mark.parametrize("name, storage, bound", [("mixed", jnp.float32, "quanta"),
+                                                  ("fp64", jnp.float64, "rel")])
+def test_fixer_closes_volume(policy, name, storage, bound):
+    policy(name)
+    grid, z, cfg, st, new = _case(storage)
+    fx = jax.jit(lambda a, b: ocean_conservation_fixer(a, b, grid, z, cfg))(new, st)
+    W = np.asarray(grid.area, np.float64) * np.asarray(st.land_mask.data, np.float64)
+    eta_fx = np.asarray(fx.eta.data)
+    err = np.sum(W * (eta_fx.astype(np.float64) - np.asarray(st.eta.data, np.float64)))
+    if bound == "quanta":
+        assert abs(err) <= 2.0 * np.max(W * np.spacing(np.abs(eta_fx)).astype(np.float64)), err
+    else:
+        assert abs(err) <= 1e-12 * np.sum(W * np.asarray(st.H_bathy.data, np.float64)), err
+
+
+def test_closure_bumps_tiny_values():
+    """Near zero the guard must not underflow (fp32 product of 2**-80 values)."""
+    x = jnp.full(64, 2.0 ** -80, jnp.float32)
+    q = float(np.spacing(np.float32(2.0 ** -80)))
+    out = conservation.close_uniform_correction(
+        x, x.astype(jnp.float64), jnp.float64(16 * q), jnp.ones(64, jnp.float64),
+        lambda v: v)
+    gained = float(np.sum(np.asarray(out, np.float64) - np.asarray(x, np.float64)))
+    assert abs(gained - 16 * q) <= q
