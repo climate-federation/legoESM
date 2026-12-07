@@ -234,12 +234,12 @@ def main(argv=None):
     series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, b, view).items()}}
     f0 = fields_500(dyn, b, view) if args.plot_dir else None
     wmax0 = float(np.abs(np.asarray(b["state"]["w"])).max())
-    run_s = 0.0
+    steps_s = []
     for i in range(n_steps):
         t = time.perf_counter()
         b = dyn.step(b, args.dt)
         jax.block_until_ready(b)
-        run_s += time.perf_counter() - t
+        steps_s.append(time.perf_counter() - t)
         if not _finite(b, jax):
             print(f"[ADVANCE] NONFINITE at step {i + 1}/{n_steps}", flush=True)
             return 2
@@ -247,15 +247,19 @@ def main(argv=None):
         for k, v in budgets(dyn, b, view).items():
             series[k].append(v)
 
+    run_s = float(np.sum(steps_s))
     cells = 6 * args.resolution ** 2
     print(f"[ADVANCE] model=fv3_duo_nh C{args.resolution} cells={cells} "
           f"levels={args.km} precision={cfg.storage_dtype} devices=1 "
           f"({jax.devices()[0].device_kind}) dt={args.dt} steps={n_steps}: "
           f"{run_s:.2f} s wall per {args.hours:g} h simulated "
-          f"(compile+first step {compile_s:.1f} s, excluded)", flush=True)
+          f"(compile+first step {compile_s:.1f} s, excluded); per step p50 "
+          f"{np.median(steps_s):.3f} max {np.max(steps_s):.3f} s", flush=True)
     for k in ("dry_mass", "vapour_mass", "aam"):
         x0, x1 = series[k][0], series[k][-1]
         print(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
+    print("[BUDGET] aam is not conserved here: mountain torque and the "
+          "damping change it; dry_mass and vapour_mass are")
     print("[BUDGET] total_energy: NO INSTRUMENT (no NH total-energy routine); "
           "fixers active: none (energy fixer and d_con are hydrostatic-only)")
     print(f"[W] max|w| t=0 {wmax0:.3e} t=end "
