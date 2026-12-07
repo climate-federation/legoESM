@@ -222,9 +222,15 @@ def main(argv=None):
         # norm_stats.npz its run saved beside it; else computed from these
         # samples and saved beside --out, as a fresh training run would.
         from legoesm.training.scale_build import wb_sfno_full_norm_stats
+        _sdir = os.path.dirname(os.path.abspath(a.checkpoint or a.out))
+        if not a.checkpoint and os.path.exists(
+                os.path.join(_sdir, "norm_stats.npz")):
+            raise SystemExit(
+                f"{_sdir}/norm_stats.npz exists (a training run's?); computing "
+                "probe stats would overwrite it. Pass --checkpoint to use "
+                "that run's stats, or point --out elsewhere.")
         make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
-            samples, grid, sigma,
-            os.path.dirname(os.path.abspath(a.checkpoint or a.out)),
+            samples, grid, sigma, _sdir,
             resuming=bool(a.checkpoint), rank=0, nproc=1))
     if mesh is not None:
         # Every process builds its own copy; collective forwards need them equal.
