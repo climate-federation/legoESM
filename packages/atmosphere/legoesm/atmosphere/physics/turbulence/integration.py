@@ -1866,8 +1866,10 @@ def make_surface_bulk_physics(C_H: float, C_E: float,
 
     ``implicit_dt`` [s] (None = the explicit law above, unchanged): one
     linearised backward-Euler step over ``implicit_dt`` with the exchange
-    coefficient frozen at the current state, so the lowest layer relaxes
-    toward the surface without crossing it at any step.  The rates and the
+    coefficient frozen at the current state, so sensible heat relaxes the
+    lowest layer toward ``T_sfc`` and vapour toward ``q_sat(T_sfc)`` without
+    crossing at any step (moist, the charged latent heat's enthalpy
+    correction shifts the heat balance point off ``T_sfc``).  The rates and the
     reported fluxes are both scaled by ``1 / (1 + implicit_dt * a)``, ``a``
     the relaxation rate of the same law (its derivative in ``T_sfc``,
     resp. ``-q_low``, where the law is linear at frozen density), so the
