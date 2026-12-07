@@ -283,6 +283,8 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     assert drv.run() == "COMPLETED"
     for k in ("vn", "w", "rho", "exner", "theta_v"):
         assert np.isfinite(np.asarray(getattr(drv.state.native, k))).all(), k
+    # the surface exchange ran: the 230 K bottom layer warmed under the SST
+    assert float(np.asarray(drv.state.T.data)[:, -1].max()) > T0 + 1.0
 
 
 def test_restart_is_bitwise(tmp_path):

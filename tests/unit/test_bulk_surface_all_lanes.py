@@ -158,18 +158,24 @@ def test_implicit_bulk_never_crosses_the_surface(T_sfc):
     c_pd/c_vd) relaxes the lowest layer toward the skin without crossing it
     at any step, warming and cooling: one huge step lands on T_sfc to the
     linearised residual; the explicit law at the same step crosses by far.
-    Vapour likewise stays under q_sat(T_sfc)."""
+    Sensible heat alone (latent=False): with vapour the charged latent heat's
+    enthalpy correction moves the balance point off T_sfc (physics, not
+    overshoot).  Vapour, run moist, lands on q_sat(T_sfc) the same way."""
+    import jax
+    if not jax.config.jax_enable_x64:
+        pytest.skip("needs JAX_ENABLE_X64=1")
     # this column's thick bottom layer under ~1 m/s relaxes in ~1e5 s, so the
     # one-step residual gap/(1 + dt/tau) needs dt ~ 1e9 to fall under 0.1 K
     gain, dt, T_low, q_low = constants.c_pd / constants.c_vd, 1.0e9, 230.0, 4e-5
-    dT, dq, *_, qs = _bulk_column(dt, (4.4e-3, 4.4e-3, True, gain), T_sfc)
+    dT, *_ = _bulk_column(dt, (4.4e-3, 4.4e-3, False, gain), T_sfc)
     T_new = T_low + gain * dt * dT
     assert (T_sfc - T_new) * (T_sfc - T_low) >= 0.0, T_new
     assert abs(T_new - T_sfc) < 0.1, T_new
+    _, dq, *_, qs = _bulk_column(dt, (4.4e-3, 4.4e-3, True, gain), T_sfc)
     q_new = q_low + dt * dq
     assert (qs - q_new) * (qs - q_low) >= 0.0, q_new
     assert abs(q_new - qs) < 1e-2 * abs(q_low - qs), q_new
-    dT_x, *_ = _bulk_column(dt, (4.4e-3, 4.4e-3, True), T_sfc)
+    dT_x, *_ = _bulk_column(dt, (4.4e-3, 4.4e-3, False), T_sfc)
     assert abs(gain * dt * dT_x) > 10.0 * abs(T_sfc - T_low)
 
 
@@ -177,9 +183,12 @@ def test_implicit_bulk_tends_to_the_explicit_law_and_closes():
     """At a step far below the relaxation time the implicit rates equal the
     explicit ones; at any step the reported flux is the one the column took
     (c_pd dT dp / g = shflx + the latent enthalpy correction)."""
+    import jax
     from legoesm.atmosphere.physics.turbulence.surface_layer import (
         latent_enthalpy_correction)
-    # relative gap ~ dt / tau ~ 1e-12 at dt 1e-9 (tau ~ 740 s)
+    if not jax.config.jax_enable_x64:
+        pytest.skip("needs JAX_ENABLE_X64=1")
+    # relative gap ~ dt / tau, ~1e-14 at dt 1e-9 (this column: tau ~ 1e5 s)
     ex = _bulk_column(1e-9, (4.4e-3, 4.4e-3, True), 300.0)
     im = _bulk_column(1e-9, (4.4e-3, 4.4e-3, True, constants.c_pd / constants.c_vd), 300.0)
     np.testing.assert_allclose(im[:4], ex[:4], rtol=1e-10)

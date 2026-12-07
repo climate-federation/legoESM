@@ -1057,6 +1057,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         from legoesm.atmosphere.physics.turbulence.integration import (
             make_surface_bulk_physics)
         # optional 4th entry: the lane's heat gain -> implicit over the physics dt
+        if len(surface_bulk_coeffs) not in (3, 4):
+            raise ValueError(
+                "surface_bulk_coeffs is (C_H, C_E, latent[, heat_gain]); got "
+                f"{len(surface_bulk_coeffs)} entries")
         _C_H, _C_E, _latent, *_gain = surface_bulk_coeffs
         tagged_fns.append((make_surface_bulk_physics(
             _C_H, _C_E, _latent,

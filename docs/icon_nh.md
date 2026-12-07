@@ -147,8 +147,11 @@ column lanes:
   `ICONColumnModel.surface_heat_gain = c_pd/c_vd`; the driver then builds the
   exchange as one linearised backward-Euler step over the physics dt with the
   coefficient frozen (derivative in `T_sfc` / `q_low`, where the law is
-  linear at fixed density), fluxes and rates scaled alike, so the layer never
-  crosses the skin.  Other lanes keep the explicit law;
+  linear at fixed density), fluxes and rates scaled alike, so sensible heat
+  never carries the layer across the skin and vapour never across
+  `q_sat(T_sfc)`.  (Moist, the charged latent heat's enthalpy correction
+  shifts the heat balance point off `T_sfc` by design.)  Other lanes keep
+  the explicit law;
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)
