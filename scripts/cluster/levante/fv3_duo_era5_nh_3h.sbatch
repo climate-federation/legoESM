@@ -33,4 +33,6 @@ nvidia-smi -L
   --date 2020-01-01T00 --resolution 384 --eta fv3_l40 --km 40 \
   --dt 150 --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours 3 \
   --plot-dir "$OUT"
-echo "RC=$?"
+RC=$?
+echo "RC=$RC"
+exit $RC

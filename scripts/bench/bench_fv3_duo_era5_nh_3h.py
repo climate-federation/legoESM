@@ -8,7 +8,7 @@ arms (MPAS later): seconds of wall per simulated 3 h (compile timed
 separately, by one discarded step from the IC), devices, precision,
 cells, levels.  Then ``[BUDGET]`` lines, start -> end relative change:
 dry-air mass, water-vapour mass, axial angular momentum (FV3
-``compute_aam`` on the c2l geographic winds).  Total energy has NO
+``compute_aam`` on its own ``c2l_ord2`` geographic winds).  Total energy has NO
 INSTRUMENT on the NH duo state (only the hydrostatic
 ``compute_total_energy`` branch is ported) and the energy fixer / d_con
 heating are hydrostatic-only, so NO fixer runs in this step.
@@ -32,13 +32,18 @@ OKABE_ITO = ("#000000", "#E69F00", "#56B4E9", "#009E73", "#F0E442",
 
 
 def make_view(dyn, amat6):
-    """Jitted geographic A-grid winds ``(ua6, va6)`` of a face bundle's state
-    (the duo column view, order-4 c2l)."""
+    """Jitted geographic A-grid winds of a face bundle's state:
+    ``(ua4, va4, ua2)`` -- the duo column view (order-4 c2l, for maps) and
+    the order-2 metric-weighted ``c2l_ord2`` FV3's ``compute_aam`` uses
+    (``fv_dynamics.F90:1284``), east component only."""
     import jax
     from legoesm.core.fv3_native_physics_coupling import column_view_sixface_jax
+    from legoesm.grids.fv3_duo_halos import c2l_ord2_face
     n, ng, km, tab = dyn.grid.n, dyn.grid.ng, dyn.config.km, dyn.sixface_halo_tables
+    c2l2 = jax.vmap(lambda u, v: c2l_ord2_face(u, v, tab)[0],
+                    in_axes=(-1, -1), out_axes=-1)
     fn = jax.jit(lambda st, a: column_view_sixface_jax(
-        st, tab, a, n=n, ng=ng, km=km)[2:])
+        st, tab, a, n=n, ng=ng, km=km)[2:] + (c2l2(st["u"], st["v"]),))
     amat6 = tuple(jax.numpy.asarray(a) for a in amat6)
     return lambda st: fn(st, amat6)
 
@@ -59,8 +64,8 @@ def budgets(dyn, bundle, view):
     cells = SimpleNamespace(area=jnp.asarray(area))
     delp = jnp.asarray(bundle["state"]["delp"])[:, ci, ci]
     q = jnp.asarray(bundle["q"][0])[:, ci, ci]
-    ua6, _ = view(bundle["state"])
-    aam = aam_column_from_layer_mass(ua6[:, ci, ci], delp, lat, area,
+    ua2 = view(bundle["state"])[2]
+    aam = aam_column_from_layer_mass(ua2[:, ci, ci], delp, lat, area,
                                      FV3_RADIUS_M, g=FV3_GRAV, omega=FV3_OMEGA)
     return {"dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
             "vapour_mass": float(global_area_sum(jnp.sum(delp * q, -1), cells)) / FV3_GRAV,
@@ -79,7 +84,7 @@ def fields_500(dyn, bundle, view):
     lat = np.rad2deg(np.stack([np.asarray(g["agrid_lat"])[ci, ci] for g in gs])).ravel()
     zs = np.asarray(dyn.grid.ctx_np["hs6"])[:, ci, ci].reshape(-1) / FV3_GRAV
     st = bundle["state"]
-    ua6, va6 = view(st)
+    ua6, va6, _ = view(st)
     col = lambda a: np.asarray(a)[:, ci, ci].reshape(-1, km)  # noqa: E731
     delp, w, ua, va = col(st["delp"]), col(st["w"]), col(ua6), col(va6)
     delz = np.asarray(st["delz"]).reshape(-1, km)
@@ -182,7 +187,8 @@ def main(argv=None):
     from legoesm.grids.factory import create_fv3_duo_grid
     from legoesm.grids.regridding import compute_latlon_to_voronoi_weights, regrid_scalar
     from legoesm.io.git_provenance import git_provenance
-    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle, load_era5_ic
+    from legoesm.training.era5_to_state import (
+        era5_to_fv3_duo_bundle, load_era5_ic, open_era5_zarr)
     from pathlib import Path
 
     n_steps = round(args.hours * 3600.0 / args.dt)
@@ -190,8 +196,12 @@ def main(argv=None):
         raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
     y, mo, rest = args.date.split("-")
     d, h = rest.split("T")
+    want = np.datetime64(f"{args.date}:00")
+    if want not in open_era5_zarr(args.era5_zarr).time.values:
+        raise SystemExit(f"{args.date} is not a time in {args.era5_zarr}; the "
+                         f"loader would silently take the nearest one")
     era5 = load_era5_ic(args.era5_zarr, int(y), int(mo), int(d), int(h))
-    print(f"[IC] {args.era5_zarr} requested {args.date} "
+    print(f"[IC] {args.era5_zarr} time {want} (exact) "
           f"plev {np.asarray(era5.plev_Pa).size} lat {np.asarray(era5.lat).size}",
           flush=True)
 

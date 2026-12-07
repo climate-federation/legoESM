@@ -33,12 +33,14 @@ probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
 
-def _build(moist=False, n=N):
+def _build(moist=False, n=N, u_solid=0.0):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel)
     from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
     e = _synthetic_era5(2000.0)
+    e = e._replace(u=np.broadcast_to(
+        u_solid * np.cos(e.lat)[:, None, None], e.u.shape).copy())
     grid = create_fv3_duo_grid(n, NG, phis_fn=_era5_phis_fn(e), phis_filter_iter=1)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2))
     nh = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2,
@@ -142,6 +144,26 @@ def test_aam_helper_converges_to_solid_body_analytic():
         errs.append(abs(aam / exact - 1.0))
     print(f"AAM solid-body rel error C12 {errs[0]:.2e} C24 {errs[1]:.2e}")
     assert errs[1] < errs[0] / 3.0, errs
+
+
+def test_probe_aam_sees_a_solid_body_wind(dry):
+    """The probe's AAM path end to end (ERA5 lift -> D grid -> c2l_ord2 ->
+    compute_aam): a solid-body u = U cos(lat) adds
+    ``sum(U R cos^2(lat) dm)`` to the rest-state AAM (same mass: the
+    isothermal p_s does not depend on u)."""
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    U = 20.0
+    dyn0, b0 = dry
+    dyn1, b1 = _build(u_solid=U)
+    m = lambda d: probe.make_view(d, stack_held_suarez_metrics(d.grid.ctx_np)[0])  # noqa: E731
+    gain = probe.budgets(dyn1, b1, m(dyn1))["aam"] - probe.budgets(dyn0, b0, m(dyn0))["aam"]
+    gs = dyn0.grid.ctx_np["gs6"]
+    lat = np.stack([np.asarray(g["agrid_lat"])[CI, CI] for g in gs])
+    area = np.stack([np.asarray(g["area"])[CI, CI] for g in gs])
+    ps_dm = np.asarray(b0["state"]["delp"])[:, CI, CI].sum(-1) * area / FV3_GRAV
+    want = float(np.sum(U * FV3_RADIUS_M * np.cos(lat) ** 2 * ps_dm))
+    print(f"AAM solid-body gain ratio {gain / want:.4f}")
+    assert abs(gain / want - 1.0) < 0.05, gain / want
 
 
 def test_z500_is_the_isothermal_hypsometric_height(dry):
