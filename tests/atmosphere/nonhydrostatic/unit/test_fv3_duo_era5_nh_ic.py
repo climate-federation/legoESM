@@ -1,0 +1,166 @@
+"""ERA5 -> FV3 duo NON-hydrostatic IC (``nh_dyn=``, FV3 ``make_nh``) and the
+3 h dynamics-only probe's instruments (``bench_fv3_duo_era5_nh_3h``).
+
+C12, analytic km=5 table, synthetic isothermal ERA5 over a Gaussian
+mountain (the hydrostatic ERA5-duo tests' fixture), fp64.
+"""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+from legoesm.grids.factory import create_fv3_duo_grid  # noqa: E402
+from legoesm.grids.fv3_native_gridstruct import (  # noqa: E402
+    FV3_GRAV, FV3_OMEGA, FV3_RADIUS_M, FV3_RDGAS)
+from tests.atmosphere.hydrostatic.unit.test_fv3_duo_era5_orography import (  # noqa: E402
+    Q_CONST, _era5_phis_fn, _synthetic_era5)
+
+N, NG, KM = 12, 3, 5
+CI = slice(NG, NG + N)
+T_ISO = 280.0          # the fixture's isothermal temperature
+DT = 600.0
+
+_p = Path(__file__).resolve().parents[4] / "scripts/bench/bench_fv3_duo_era5_nh_3h.py"
+_spec = importlib.util.spec_from_file_location("bench_fv3_duo_era5_nh_3h", _p)
+probe = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(probe)
+
+
+def _build(moist=False, n=N):
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
+    e = _synthetic_era5(2000.0)
+    grid = create_fv3_duo_grid(n, NG, phis_fn=_era5_phis_fn(e), phis_filter_iter=1)
+    hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2))
+    nh = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2,
+                                                hydrostatic=False, moist=moist))
+    b = era5_to_fv3_duo_bundle(e, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=nh)
+    return nh, b
+
+
+@pytest.fixture(scope="module")
+def dry():
+    return _build()
+
+
+def _hypsometric_thickness(dyn, b, tv):
+    """Analytic isothermal column depth ``R Tv/g ln(p_s/ptop)`` from the
+    bundle's own layer masses."""
+    ps = dyn.ptop + np.asarray(b["state"]["delp"])[:, CI, CI].sum(-1)
+    return FV3_RDGAS / FV3_GRAV * tv * np.log(ps / dyn.ptop)
+
+
+def test_nh_ic_delz_is_the_hydrostatic_column(dry):
+    dyn, b = dry
+    delz = np.asarray(b["state"]["delz"])
+    assert b["nh"] is not None and delz.shape == (6, N, N, KM)
+    assert (delz < 0.0).all()
+    assert not np.asarray(b["state"]["w"]).any()
+    np.testing.assert_allclose(-delz.sum(-1), _hypsometric_thickness(dyn, b, T_ISO),
+                               rtol=1e-12, atol=0.0)
+
+
+def test_nh_ic_delz_uses_virtual_temperature_when_moist():
+    dyn, b = _build(moist=True)
+    assert dyn.zvir > 0.0
+    np.testing.assert_allclose(
+        -np.asarray(b["state"]["delz"]).sum(-1),
+        _hypsometric_thickness(dyn, b, T_ISO * (1.0 + dyn.zvir * Q_CONST)),
+        rtol=1e-12, atol=0.0)
+
+
+def test_nh_ic_refuses_a_foreign_model(dry):
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
+    dyn, b = dry
+    e = _synthetic_era5(2000.0)
+    other = create_fv3_duo_grid(N, NG, phis_fn=_era5_phis_fn(e), phis_filter_iter=1)
+    col = FV3DuoColumnModel(FV3DuoDynamicsModel(other, FV3DuoConfig(km=KM, n_split=2)))
+    with pytest.raises(ValueError, match="share"):
+        era5_to_fv3_duo_bundle(e, col, n_tracers=1, nh_dyn=dyn)
+    with pytest.raises(ValueError, match="already non-hydrostatic"):
+        dyn.nh_from_hydrostatic_bundle(b)
+
+
+def test_nh_ic_steps_finitely_and_conserves_mass(dry):
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, b = dry
+    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    b0 = probe.budgets(dyn, b, view)
+    for _ in range(3):
+        b = dyn.step(b, DT)
+    for a in jax.tree_util.tree_leaves(b):
+        assert np.isfinite(np.asarray(a)).all()
+    assert float(np.abs(np.asarray(b["state"]["w"])).max()) > 0.0
+    b1 = probe.budgets(dyn, b, view)
+    for k in ("dry_mass", "vapour_mass"):
+        rel = b1[k] / b0[k] - 1.0
+        print(f"{k}: rel change over 3 steps {rel:+.3e}")
+        assert abs(rel) < 1e-13, (k, rel)
+
+
+def test_mass_instrument_sees_one_cell(dry):
+    """Non-vacuity: +1 Pa in one cell moves the dry mass by area/g."""
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, b = dry
+    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    st = dict(b["state"])
+    st["delp"] = st["delp"].at[2, NG + 4, NG + 5, 1].add(1.0)
+    got = probe.budgets(dyn, {**b, "state": st}, view)["dry_mass"] \
+        - probe.budgets(dyn, b, view)["dry_mass"]
+    area = float(np.asarray(dyn.grid.ctx_np["gs6"][2]["area"])[NG + 4, NG + 5])
+    np.testing.assert_allclose(got, area * (1.0 - Q_CONST) / FV3_GRAV, rtol=1e-6)
+
+
+def test_aam_helper_converges_to_solid_body_analytic():
+    """Uniform layer mass on the sphere: AAM = (2/3) R M (Omega R + U) for
+    u_east = U cos(lat); second-order convergence C12 -> C24."""
+    from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+    U, dp = 20.0, 1.0e4
+    errs = []
+    for n in (12, 24):
+        gs = create_fv3_duo_grid(n, NG).ctx_np["gs6"]
+        ci = slice(NG, NG + n)
+        lat = np.stack([np.asarray(g["agrid_lat"])[ci, ci] for g in gs])
+        area = np.stack([np.asarray(g["area"])[ci, ci] for g in gs])
+        aam = float(np.sum(aam_column_from_layer_mass(
+            (U * np.cos(lat))[..., None], np.full(lat.shape + (1,), dp), lat, area,
+            FV3_RADIUS_M, g=FV3_GRAV, omega=FV3_OMEGA)))
+        mass = 4.0 * np.pi * FV3_RADIUS_M ** 2 * dp / FV3_GRAV
+        exact = 2.0 / 3.0 * FV3_RADIUS_M * mass * (FV3_OMEGA * FV3_RADIUS_M + U)
+        errs.append(abs(aam / exact - 1.0))
+    print(f"AAM solid-body rel error C12 {errs[0]:.2e} C24 {errs[1]:.2e}")
+    assert errs[1] < errs[0] / 3.0, errs
+
+
+def test_z500_is_the_isothermal_hypsometric_height(dry):
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, b = dry
+    f = probe.fields_500(dyn, b, probe.make_view(
+        dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0]))
+    zs = np.asarray(dyn.grid.ctx_np["hs6"])[:, CI, CI].reshape(-1) / FV3_GRAV
+    want = zs + FV3_RDGAS / FV3_GRAV * T_ISO * np.log(f["ps"] / 5.0e4)
+    np.testing.assert_allclose(f["z500"], want, rtol=1e-10)
+    assert np.isfinite(f["w500"]).all() and not f["w500"].any()
+
+
+def test_plots_are_written(dry, tmp_path):
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, b = dry
+    f = probe.fields_500(dyn, b, probe.make_view(
+        dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0]))
+    series = {"t_s": [0.0, DT], "dry_mass": [1.0, 1.0 + 1e-15],
+              "vapour_mass": [1.0, 1.0], "aam": [1.0, 1.0 + 1e-9]}
+    paths = probe.plot(str(tmp_path), f, f, series)
+    assert len(paths) == 3 and all(Path(p).stat().st_size > 0 for p in paths)

@@ -1,0 +1,260 @@
+"""Dynamics-only 3 h advance from one ERA5 state: wall time + fp64 budgets.
+
+The FV3 duo cube, NON-hydrostatic, no physics: water vapour rides as a
+passive tracer (zvir = 0).  One process, one device, six-face layout.
+
+Reports, in one ``[ADVANCE]`` line meant to be shared with other dycore
+arms (MPAS later): seconds of wall per simulated 3 h (compile timed
+separately, by one discarded step from the IC), devices, precision,
+cells, levels.  Then ``[BUDGET]`` lines, start -> end relative change:
+dry-air mass, water-vapour mass, axial angular momentum (FV3
+``compute_aam`` on the c2l geographic winds).  Total energy has NO
+INSTRUMENT on the NH duo state (only the hydrostatic
+``compute_total_energy`` branch is ported) and the energy fixer / d_con
+heating are hydrostatic-only, so NO fixer runs in this step.
+
+``--plot-dir`` writes maps (t = 0 and 3 h: surface pressure, 500 hPa
+height + wind, 500 hPa w; the 3 h surface-pressure change) and the
+budget time series.  A non-finite state exits 2 with no timing.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from types import SimpleNamespace
+
+import numpy as np
+
+OKABE_ITO = ("#000000", "#E69F00", "#56B4E9", "#009E73", "#F0E442",
+             "#0072B2", "#D55E00", "#CC79A7")
+
+
+def make_view(dyn, amat6):
+    """Jitted geographic A-grid winds ``(ua6, va6)`` of a face bundle's state
+    (the duo column view, order-4 c2l)."""
+    import jax
+    from legoesm.core.fv3_native_physics_coupling import column_view_sixface_jax
+    n, ng, km, tab = dyn.grid.n, dyn.grid.ng, dyn.config.km, dyn.sixface_halo_tables
+    fn = jax.jit(lambda st, a: column_view_sixface_jax(
+        st, tab, a, n=n, ng=ng, km=km)[2:])
+    amat6 = tuple(jax.numpy.asarray(a) for a in amat6)
+    return lambda st: fn(st, amat6)
+
+
+def budgets(dyn, bundle, view):
+    """fp64 global totals of a FACE bundle: dry-air and vapour mass [kg]
+    and axial angular momentum [kg m^2/s]; FV3 constants throughout."""
+    import jax.numpy as jnp
+    from legoesm.core.conservation import global_area_sum
+    from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+    from legoesm.grids.fv3_native_gridstruct import (
+        FV3_GRAV, FV3_OMEGA, FV3_RADIUS_M)
+    n, ng, km = dyn.grid.n, dyn.grid.ng, dyn.config.km
+    ci = slice(ng, ng + n)
+    gs = dyn.grid.ctx_np["gs6"]
+    area = np.stack([np.asarray(g["area"])[ci, ci] for g in gs])
+    lat = np.stack([np.asarray(g["agrid_lat"])[ci, ci] for g in gs])
+    cells = SimpleNamespace(area=jnp.asarray(area))
+    delp = jnp.asarray(bundle["state"]["delp"])[:, ci, ci]
+    q = jnp.asarray(bundle["q"][0])[:, ci, ci]
+    ua6, _ = view(bundle["state"])
+    aam = aam_column_from_layer_mass(ua6[:, ci, ci], delp, lat, area,
+                                     FV3_RADIUS_M, g=FV3_GRAV, omega=FV3_OMEGA)
+    return {"dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
+            "vapour_mass": float(global_area_sum(jnp.sum(delp * q, -1), cells)) / FV3_GRAV,
+            "aam": float(jnp.sum(aam))}
+
+
+def fields_500(dyn, bundle, view):
+    """Cell lon/lat [deg] and maps: p_s [Pa], z500 [m], u500/v500 [m/s],
+    w500 [m/s].  Heights from the NH ``delz`` up from ``zs``; everything
+    interpolated linearly in ln p of the hydrostatic (layer-mass) pressure."""
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    n, ng, km = dyn.grid.n, dyn.grid.ng, dyn.config.km
+    ci = slice(ng, ng + n)
+    gs = dyn.grid.ctx_np["gs6"]
+    lon = np.rad2deg(np.stack([np.asarray(g["agrid_lon"])[ci, ci] for g in gs])).ravel()
+    lat = np.rad2deg(np.stack([np.asarray(g["agrid_lat"])[ci, ci] for g in gs])).ravel()
+    zs = np.asarray(dyn.grid.ctx_np["hs6"])[:, ci, ci].reshape(-1) / FV3_GRAV
+    st = bundle["state"]
+    ua6, va6 = view(st)
+    col = lambda a: np.asarray(a)[:, ci, ci].reshape(-1, km)  # noqa: E731
+    delp, w, ua, va = col(st["delp"]), col(st["w"]), col(ua6), col(va6)
+    delz = np.asarray(st["delz"]).reshape(-1, km)
+    pe = dyn.ptop + np.concatenate([np.zeros((delp.shape[0], 1)),
+                                    np.cumsum(delp, -1)], -1)       # top -> bottom
+    ze = zs[:, None] + np.concatenate([np.cumsum(-delz[:, ::-1], -1)[:, ::-1],
+                                       np.zeros((delp.shape[0], 1))], -1)
+    lnpe, lnpm = np.log(pe), np.log(0.5 * (pe[:, 1:] + pe[:, :-1]))
+    target = np.log(5.0e4)
+
+    def at500(x, lnp):
+        return np.array([np.interp(target, lnp[i], x[i], left=np.nan, right=np.nan)
+                         for i in range(x.shape[0])])
+    return {"lon": lon, "lat": lat, "ps": pe[:, -1], "z500": at500(ze, lnpe),
+            "u500": at500(ua, lnpm), "v500": at500(va, lnpm),
+            "w500": at500(w, lnpm)}
+
+
+def plot(out_dir, f0, f1, series):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    os.makedirs(out_dir, exist_ok=True)
+    paths = []
+
+    def cmap_map(ax, f, v, title, cmap, vlim=None):
+        kw = {} if vlim is None else {"vmin": -vlim, "vmax": vlim}
+        sc = ax.scatter(f["lon"], f["lat"], c=v, s=0.2, cmap=cmap, lw=0, **kw)
+        ax.set_title(title, fontsize=9)
+        ax.set_xlim(0, 360)
+        ax.set_ylim(-90, 90)
+        plt.colorbar(sc, ax=ax, shrink=0.8)
+        return sc
+
+    fig, axs = plt.subplots(3, 2, figsize=(13, 11))
+    for j, (f, tag) in enumerate(((f0, "t=0"), (f1, "t=3h"))):
+        cmap_map(axs[0, j], f, f["ps"] / 100.0, f"surface pressure [hPa] {tag}", "cividis")
+        cmap_map(axs[1, j], f, f["z500"], f"500 hPa height [m] + wind {tag}", "viridis")
+        k = slice(None, None, max(1, f["lon"].size // 3000))
+        axs[1, j].quiver(f["lon"][k], f["lat"][k], f["u500"][k], f["v500"][k],
+                         color=OKABE_ITO[0], scale=1500, width=0.001)
+        wl = float(np.nanpercentile(np.abs(f["w500"]), 99.5)) or 1.0
+        cmap_map(axs[2, j], f, f["w500"], f"500 hPa w [m/s] {tag}", "PuOr", wl)
+    fig.tight_layout()
+    paths.append(os.path.join(out_dir, "maps_t0_t3h.png"))
+    fig.savefig(paths[-1], dpi=130)
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+    d = (f1["ps"] - f0["ps"]) / 100.0
+    cmap_map(ax, f0, d, "3 h surface-pressure change [hPa]", "PuOr",
+             float(np.nanpercentile(np.abs(d), 99.5)) or 1.0)
+    paths.append(os.path.join(out_dir, "dps_3h.png"))
+    fig.savefig(paths[-1], dpi=130)
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    t_h = np.asarray(series["t_s"]) / 3600.0
+    for c, key in zip(OKABE_ITO[1:], ("dry_mass", "vapour_mass", "aam")):
+        x = np.asarray(series[key])
+        ax.semilogy(t_h[1:], np.maximum(np.abs(x[1:] / x[0] - 1.0), 1e-17),
+                    color=c, label=key)
+    ax.semilogy([], [], " ", label="total energy: NO INSTRUMENT (NH)")
+    ax.set_xlabel("hours")
+    ax.set_ylabel("|relative change from t=0| (floor 1e-17)")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    paths.append(os.path.join(out_dir, "budgets_3h.png"))
+    fig.savefig(paths[-1], dpi=130)
+    plt.close(fig)
+    return paths
+
+
+def _finite(bundle, jax):
+    return all(bool(np.isfinite(np.asarray(a)).all())
+               for a in jax.tree_util.tree_leaves(bundle))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--era5-zarr", required=True)
+    ap.add_argument("--date", default="2020-01-01T00", help="YYYY-MM-DDTHH")
+    ap.add_argument("--resolution", type=int, required=True)
+    ap.add_argument("--eta", required=True)
+    ap.add_argument("--km", type=int, required=True)
+    ap.add_argument("--dt", type=float, required=True)
+    ap.add_argument("--k-split", type=int, required=True)
+    ap.add_argument("--n-split", type=int, required=True)
+    ap.add_argument("--terrain-filter-iter", type=int, required=True)
+    ap.add_argument("--hours", type=float, default=3.0)
+    ap.add_argument("--plot-dir", default=None)
+    args = ap.parse_args(argv)
+
+    import jax
+    jax.config.update("jax_enable_x64", True)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    from legoesm.grids.factory import create_fv3_duo_grid
+    from legoesm.grids.regridding import compute_latlon_to_voronoi_weights, regrid_scalar
+    from legoesm.io.git_provenance import git_provenance
+    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle, load_era5_ic
+    from pathlib import Path
+
+    n_steps = round(args.hours * 3600.0 / args.dt)
+    if abs(n_steps * args.dt - args.hours * 3600.0) > 1e-9:
+        raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
+    y, mo, rest = args.date.split("-")
+    d, h = rest.split("T")
+    era5 = load_era5_ic(args.era5_zarr, int(y), int(mo), int(d), int(h))
+    print(f"[IC] {args.era5_zarr} requested {args.date} "
+          f"plev {np.asarray(era5.plev_Pa).size} lat {np.asarray(era5.lat).size}",
+          flush=True)
+
+    lat_s, lon_s, phis_s = np.asarray(era5.lat), np.asarray(era5.lon), np.asarray(era5.phis)
+
+    def phis_fn(lon, lat):
+        lon, lat = np.asarray(lon), np.asarray(lat)
+        w = compute_latlon_to_voronoi_weights(lat_s, lon_s, lat.reshape(-1), lon.reshape(-1))
+        return np.asarray(regrid_scalar(phis_s, w), dtype=np.float64).reshape(lon.shape)
+
+    grid = create_fv3_duo_grid(args.resolution, phis_fn=phis_fn,
+                               phis_filter_iter=args.terrain_filter_iter)
+    common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
+    hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
+    cfg = FV3DuoConfig(hydrostatic=False, **common)
+    dyn = FV3DuoDynamicsModel(grid, cfg)
+    ic = era5_to_fv3_duo_bundle(era5, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=dyn)
+    del hydro
+    view = make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
+    sha = git_provenance(Path(__file__)).commit[:12]
+    print(f"[CONFIG] sha={sha} {cfg} dt={args.dt} steps={n_steps} "
+          f"terrain_filter_iter={args.terrain_filter_iter} "
+          f"device={jax.devices()[0]} backend={jax.default_backend()}", flush=True)
+
+    t0 = time.perf_counter()
+    jax.block_until_ready(dyn.step(ic, args.dt))
+    compile_s = time.perf_counter() - t0
+
+    b = ic
+    series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, b, view).items()}}
+    f0 = fields_500(dyn, b, view) if args.plot_dir else None
+    wmax0 = float(np.abs(np.asarray(b["state"]["w"])).max())
+    run_s = 0.0
+    for i in range(n_steps):
+        t = time.perf_counter()
+        b = dyn.step(b, args.dt)
+        jax.block_until_ready(b)
+        run_s += time.perf_counter() - t
+        if not _finite(b, jax):
+            print(f"[ADVANCE] NONFINITE at step {i + 1}/{n_steps}", flush=True)
+            return 2
+        series["t_s"].append((i + 1) * args.dt)
+        for k, v in budgets(dyn, b, view).items():
+            series[k].append(v)
+
+    cells = 6 * args.resolution ** 2
+    print(f"[ADVANCE] model=fv3_duo_nh C{args.resolution} cells={cells} "
+          f"levels={args.km} precision={cfg.storage_dtype} devices=1 "
+          f"({jax.devices()[0].device_kind}) dt={args.dt} steps={n_steps}: "
+          f"{run_s:.2f} s wall per {args.hours:g} h simulated "
+          f"(compile+first step {compile_s:.1f} s, excluded)", flush=True)
+    for k in ("dry_mass", "vapour_mass", "aam"):
+        x0, x1 = series[k][0], series[k][-1]
+        print(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
+    print("[BUDGET] total_energy: NO INSTRUMENT (no NH total-energy routine); "
+          "fixers active: none (energy fixer and d_con are hydrostatic-only)")
+    print(f"[W] max|w| t=0 {wmax0:.3e} t=end "
+          f"{float(np.abs(np.asarray(b['state']['w'])).max()):.3e} m/s", flush=True)
+    if args.plot_dir:
+        for p in plot(args.plot_dir, f0, fields_500(dyn, b, view), series):
+            print(f"[PLOT] {p}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

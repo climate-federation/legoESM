@@ -2071,7 +2071,8 @@ def era5_terrain_product(era5: ERA5Slice, grid, passes: int = 4):
     out = masked_diffusion(raw.ravel(), np.ones(area.shape), nb, area, passes=passes)
     return jnp.asarray(out.reshape(raw.shape))
 
-def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3):
+def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3,
+                           nh_dyn=None):
     """ERA5 slice -> the FV3 duo's native six-face bundle through the
     column model (route A, M4).
 
@@ -2096,7 +2097,18 @@ def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3):
     ``dt = 1``): linear in the increment, one-ring A-grid exchange as the
     Held-Suarez twin.  Halos of pt/delp/q are zero (the step exchanges at
     entry, as the DCMIP16 IC leaves them).
+
+    ``nh_dyn``: a ``hydrostatic=False`` duo model on the SAME grid and
+    ak/bk as ``col_model`` (the column model itself is hydrostatic-only);
+    the bundle is then returned as that model's NH IC via its
+    ``nh_from_hydrostatic_bundle`` (FV3 ``make_nh``).
     """
+    if nh_dyn is not None and (
+            nh_dyn.grid is not col_model.dyn.grid
+            or not np.array_equal(nh_dyn.ak, col_model.dyn.ak)
+            or not np.array_equal(nh_dyn.bk, col_model.dyn.bk)):
+        raise ValueError("era5_to_fv3_duo_bundle: nh_dyn must share "
+                         "col_model's grid object and ak/bk")
     from legoesm.core.fv3_dynamics import p_var_hydrostatic
     from legoesm.core.fv3_native_physics_coupling import (
         apply_column_increments_sixface_jax)
@@ -2155,8 +2167,9 @@ def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3):
         faces(u_m), faces(v_m), jnp.zeros((6, n, n, km)), {},
         dt=1.0, n=n, ng=ng, km=km, ptop=dyn.ptop, akap=FV3_KAPPA)
     omga = jnp.zeros((6,) + tuple(field_shape("delp", n, ng, km)), dtype=jnp.float64)
-    return {"state": {**state, "u": st["u"], "v": st["v"]}, "press": press,
-            "q": q, "omga": omga, "nh": None}
+    bundle = {"state": {**state, "u": st["u"], "v": st["v"]}, "press": press,
+              "q": q, "omga": omga, "nh": None}
+    return bundle if nh_dyn is None else nh_dyn.nh_from_hydrostatic_bundle(bundle)
 
 
 def regrid_latlon_to_gaussian(era5: ERA5Slice, grid):

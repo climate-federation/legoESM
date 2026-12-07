@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#SBATCH --account=bb1596_gpu
+#SBATCH --partition=gpu
+#SBATCH --constraint=a100_80
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gpus-per-node=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=200G
+#SBATCH --time=04:00:00
+#SBATCH --job-name=duo_era5_nh_3h
+#SBATCH --output=/scratch/b/b381103/duo_era5_nh_3h/%x-%j.out
+# Dynamics-only (no physics) 3 h advance of the FV3 duo cube, NON-hydrostatic,
+# from one ERA5 state: wall s per simulated 3 h, fp64 dry/vapour mass and AAM
+# budgets, maps.  Detail choices by vote (author/GLM/codex, see the commit):
+# dt 150 s, k_split 1 / n_split 8, production damping deck (FV3DuoConfig
+# defaults), 1 GPU, WeatherBench2 0.25 deg 2020-01-01T00, ERA5 terrain + 4
+# filter passes.  Usage: WT=<worktree> sbatch <this file>
+set -uo pipefail
+WT=${WT:?set WT to the worktree}
+cd "$WT" || exit 1
+export PYTHONPATH="$WT/src:$(ls -d "$WT"/packages/*/ | tr '\n' ':')$WT"
+export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 PYTHONUNBUFFERED=1
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+PY=${PY:-/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python}
+OUT=/scratch/b/b381103/duo_era5_nh_3h/$SLURM_JOB_ID
+mkdir -p "$OUT"
+echo "host $(hostname) sha $(git -c safe.directory='*' rev-parse HEAD) dirty $(git -c safe.directory='*' status --porcelain | wc -l)"
+nvidia-smi -L
+"$PY" -c "import legoesm.atmosphere, legoesm.training, legoesm.core; print('paths', legoesm.atmosphere.__path__, legoesm.training.__path__, legoesm.core.__path__)"
+"$PY" scripts/bench/bench_fv3_duo_era5_nh_3h.py \
+  --era5-zarr gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr \
+  --date 2020-01-01T00 --resolution 384 --eta fv3_l40 --km 40 \
+  --dt 150 --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours 3 \
+  --plot-dir "$OUT"
+echo "RC=$?"
