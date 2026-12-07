@@ -205,7 +205,8 @@ JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu .venv/bin/python -m pytest \
   `validate_convection_physics.py`, `validate_baro_solver.py`,
   `validate_ocean_scm.py`, `validate_federation_packaging.py` (per-member wheels
   build + root-absent import), and `visual_regression.py` (cube-imprint / edge
-  artifacts — **inspect the PNGs**; norms alone are not sufficient).
+  artifacts as SSIM / perceptual-hash / edge-ratio numbers against a committed
+  FV3-duo W2 baseline; norms alone are not sufficient).
 - **Conservation sweep** — `python scripts/matrix/check_conservation_all.py`.
 
 ## 6. Adversarial-review agents (codex + subagents)

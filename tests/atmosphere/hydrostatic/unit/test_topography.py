@@ -841,9 +841,10 @@ class TestPassiveLandTile(unittest.TestCase):
 class TestMaskedDiffusionCrossFace(unittest.TestCase):
     """Cube-imprint guard: the product's diffusion must use the cross-face
     halo, NOT per-face boundary clamping (which smooths each face in
-    isolation and leaves a cube-edge seam).  The authoritative check is the
-    nightly cube-SW visual-regression gate; this asserts the necessary
-    cross-face-leakage property deterministically."""
+    isolation and leaves a cube-edge seam).  This asserts the necessary
+    cross-face-leakage property deterministically; the nightly cube-SW
+    visual-regression gate runs the FV3 duo W2 path and does not exercise
+    this diffusion."""
 
     def _cube(self, n=6):
         grid = create_cubed_sphere(n)

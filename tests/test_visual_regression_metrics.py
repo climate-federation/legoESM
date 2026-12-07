@@ -99,10 +99,15 @@ def test_check_passes_on_committed_baseline(monkeypatch) -> None:
     assert _check_with(monkeypatch, ref) == 0
 
 
-def test_check_fails_on_injected_cube_edge_imprint(monkeypatch) -> None:
+def test_check_fails_on_injected_cube_edge_imprint(monkeypatch, capsys) -> None:
     ref = np.load(vr._FIELD_NPY).astype(np.float64)
     bad = ref.copy()
     amp = 0.5 * float(np.abs(ref).max())
     bad[0, 0, :] += amp   # boundary rows of ONE panel
     bad[0, -1, :] += amp
     assert _check_with(monkeypatch, bad) == 1
+    err = capsys.readouterr().err
+    # each rejection branch fires on its own, so deleting one is caught
+    assert "SSIM" in err
+    assert "perceptual-hash" in err
+    assert "edge-artifact ratio" in err
