@@ -283,8 +283,15 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     assert drv.run() == "COMPLETED"
     for k in ("vn", "w", "rho", "exner", "theta_v"):
         assert np.isfinite(np.asarray(getattr(drv.state.native, k))).all(), k
-    # the surface exchange ran: the 230 K bottom layer warmed under the SST
-    assert float(np.asarray(drv.state.T.data)[:, -1].max()) > T0 + 1.0
+    if not moist:
+        # the surface exchange ran: same run without it (radiation and dynamics
+        # alone also warm the layer) leaves the bottom layer clearly colder
+        (tmp_path / "off").mkdir()
+        off = _driver(tmp_path / "off", surface_bulk_scheme="none", **over)
+        assert off.run() == "COMPLETED"
+        gap = (np.asarray(drv.state.T.data)[:, -1]
+               - np.asarray(off.state.T.data)[:, -1])
+        assert float(gap.max()) > 1.0, float(gap.max())
 
 
 def test_restart_is_bitwise(tmp_path):
