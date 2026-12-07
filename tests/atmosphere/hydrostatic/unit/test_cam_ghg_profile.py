@@ -182,8 +182,13 @@ def test_validate_strict_and_builder():
     assert rrtmgp_config_from_experiment(ExperimentConfig(radiation="rrtmgp")).ghg_profile == "uniform"
     assert rrtmgp_config_from_experiment(ok).ghg_trcmix_width == W
     assert rrtmgp_config_from_experiment(ok._replace(rrtmgp_ghg_trcmix_width=0.0)).ghg_trcmix_width == 0.0
-    with pytest.raises(ValueError, match="rrtmgp_ghg_trcmix_width"):
-        ok._replace(rrtmgp_ghg_trcmix_width=-1.0).validate_strict()
+    for bad in (-1.0, 2.0 + 1e-9, 10.0):
+        with pytest.raises(ValueError, match="rrtmgp_ghg_trcmix_width"):
+            ok._replace(rrtmgp_ghg_trcmix_width=bad).validate_strict()
+    ok._replace(rrtmgp_ghg_trcmix_width=2.0).validate_strict()
+    lat, p = _columns()     # at the largest legal width every factor stays in (0, 1]
+    f = np.asarray(cam_trcmix_factor("cfc11", jnp.asarray(lat), jnp.asarray(p), 2.0))
+    assert np.isfinite(f).all() and (f > 0).all() and (f <= 1).all()
 
     def errs(**k):
         try:

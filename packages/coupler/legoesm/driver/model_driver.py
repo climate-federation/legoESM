@@ -3634,7 +3634,7 @@ class ModelDriver:
         # clamp above); config-only, so every rank raises alike, before any
         # step.  Forcing off: nothing new is refused.
         if (self.config.column_loop_lane
-                and self._column_daily_forcing_active()):
+                and self._column_daily_cache_active()):
             _dt = float(self.config.dycore.dt)
             _ck_days = self.config.output.checkpoint_days
             if 86400.0 % _dt != 0.0:
@@ -13675,6 +13675,12 @@ class ModelDriver:
             self._aerosol_lw_active, self._ghg_active, bool(self._experiment),
         ) or (cfg.nc_from_aerosol and self._aerosol_active))
 
+    def _column_daily_cache_active(self) -> bool:
+        """Any daily cache the column loop rebuilds from the current p_s
+        (D-REX-3/5): the external forcing or the CAM6 CH4-oxidation source."""
+        return (self._column_daily_forcing_active()
+                or bool(self.config.cam6_h2o_ch4ox_file))
+
     def _run_column(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run MPAS model with the unified physics pipeline.
 
@@ -15857,6 +15863,7 @@ class ModelDriver:
         # the aerosol-CCN case) is ``_column_daily_forcing_active``, shared
         # with the setup-time D-REX-5 refusal.
         _ext_forcing = self._column_daily_forcing_active()
+        _daily_cache = self._column_daily_cache_active()
         # Transient solar file (CMIP6 TSI + optional 14-band spectral):
         # sampled DAILY like SST/ozone, threaded as traced
         # ``forcing["tsi"]``/["solar_spectral_fraction"] into the radiation
@@ -15882,7 +15889,7 @@ class ModelDriver:
         def _mid_forcing_day(abs_step):
             """Daily external forcing is on and ``abs_step`` opens no new
             forcing-day bucket: a resume there is not bitwise (D-REX-3)."""
-            return (_ext_forcing or bool(cfg.cam6_h2o_ch4ox_file)) and (
+            return _daily_cache and (
                 daily_forcing_bucket(_DAY_ORIGIN + abs_step * DT / 86400.0)
                 == daily_forcing_bucket(
                     _DAY_ORIGIN + (abs_step - 1) * DT / 86400.0))

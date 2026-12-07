@@ -3719,6 +3719,11 @@ class ExperimentConfig(NamedTuple):
                                      self.rrtmgp_ghg_trcmix_width)
         except ValueError as exc:
             errors.append(str(exc))
+        if self.rrtmgp_ghg_trcmix_width > 2.0:
+            # the C1 band min(p/p_trop, 1) stays positive for p >= 0 only up
+            # to width 2; beyond, the profile's base goes negative (NaN power)
+            errors.append("rrtmgp_ghg_trcmix_width must be <= 2 (positivity of "
+                          f"the smoothed p/p_trop); got {self.rrtmgp_ghg_trcmix_width!r}")
         if self.rrtmgp_ghg_profile not in _valid_ghg_profile:
             errors.append(
                 f"rrtmgp_ghg_profile must be one of {_valid_ghg_profile}, "

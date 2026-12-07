@@ -183,3 +183,16 @@ def test_validate_strict_refuses_source_off_column_lane():
     from legoesm.driver.config import ExperimentConfig
     with pytest.raises(ValueError, match="cam6_h2o_ch4ox_file runs only"):
         ExperimentConfig(cam6_h2o_ch4ox_file="/x.nc").validate_strict()
+
+
+def test_daily_cache_predicate_counts_the_source():
+    """The setup cadence refusal (D-REX-5) and the mid-day restart refusal
+    (D-REX-3) see the source even with no other daily forcing."""
+    from types import SimpleNamespace
+
+    from legoesm.driver.model_driver import ModelDriver
+    stub = lambda f: SimpleNamespace(  # noqa: E731
+        _column_daily_forcing_active=lambda: False,
+        config=SimpleNamespace(cam6_h2o_ch4ox_file=f))
+    assert ModelDriver._column_daily_cache_active(stub("/x.nc")) is True
+    assert ModelDriver._column_daily_cache_active(stub(None)) is False
