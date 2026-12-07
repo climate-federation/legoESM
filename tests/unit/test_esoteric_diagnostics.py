@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -406,9 +407,11 @@ def test_report_sbatch_maps_only_numbered_days_up_to_n(tmp_path):
     py.write_text('#!/bin/bash\nif [ "$1" = -c ]; then echo %s %s False; else echo "CALL $*"; fi\n'
                   % (wt / "packages" / "core" / "stamp.py", sha))
     py.chmod(0o755)
+    # minimal PATH plus the directory holding git (not in /usr/bin on every cluster)
+    env = {"PATH": f"{pathlib.Path(shutil.which('git')).parent}:/usr/bin:/bin", "DIAG_DIR": str(diag)}
     # "0060" must mean day 60 (bash would read a leading-zero number as octal)
     r = subprocess.run(["bash", str(_SBATCH), str(out), "0060", "5", "0.0", str(py)], capture_output=True,
-                       text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
+                       text=True, env=env)
     assert r.returncode == 0, r.stderr
     assert f"model code {wt.resolve()} @" in r.stdout
     assert any("zonal_state.py" in l and "checkpoint_day_0060.npz 5 60" in l for l in r.stdout.splitlines())
@@ -418,18 +421,18 @@ def test_report_sbatch_maps_only_numbered_days_up_to_n(tmp_path):
     # a run the manifest records as launched from a dirty tree is refused
     py.write_text(py.read_text().replace(" False;", " True;"))
     r = subprocess.run(["bash", str(_SBATCH), str(out), "60", "5", "0.0", str(py)], capture_output=True,
-                       text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
+                       text=True, env=env)
     assert r.returncode != 0 and "dirty tree" in r.stderr
     py.write_text(py.read_text().replace(" True;", " False;"))
     # a run worktree that moved off the run's commit is refused
     subprocess.run(git + ["-C", str(wt), "commit", "-q", "--allow-empty", "-m", "y"], check=True)
     r = subprocess.run(["bash", str(_SBATCH), str(out), "60", "5", "0.0", str(py)], capture_output=True,
-                       text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
+                       text=True, env=env)
     assert r.returncode != 0 and "not at the run's commit" in r.stderr
     # a tree without src/ is refused, never run with a broken PYTHONPATH
     (wt / "src").rmdir()
     r = subprocess.run(["bash", str(_SBATCH), str(out), "60", "5", "0.0", str(py)], capture_output=True,
-                       text=True, env={"PATH": "/usr/bin:/bin", "DIAG_DIR": str(diag)})
+                       text=True, env=env)
     assert r.returncode != 0 and "has no packages/ and src/" in r.stderr
 
 
