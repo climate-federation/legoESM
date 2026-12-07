@@ -1890,8 +1890,10 @@ def compute_cloud_properties(
             )
             _icldm = jnp.maximum(_ast_cam6, MG2_MINCLD)
             _tiny = jnp.finfo(jnp.result_type(q_i_pos)).tiny
+            # the actual tracer ice, not the 1e-15 floor of the SAM branch: the
+            # qsmall gate below admits in-cloud ice down to 1e-18 (codex P2)
             q_i_ic = jnp.exp(smooth_min(
-                jnp.log(jnp.maximum(q_i_pos / _icldm, _tiny)),
+                jnp.log(jnp.maximum(q_i_trc / _icldm, _tiny)),
                 math.log(_MG2_ICE_QIC_MAX),
                 rule5_sharpness(config.mg2_ice_cap_log_width)))
             _, lami = mg2_ice_slope(q_i_ic, n_i_pos / _icldm,
