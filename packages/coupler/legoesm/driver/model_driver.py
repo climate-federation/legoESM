@@ -14621,11 +14621,13 @@ class ModelDriver:
                     advance_ice_skin,
                     static_argnames=("dt_s", "h_ice_m", "melt_cap_width_K"))
                 _h_ice = float(cfg.ice_thickness_m)
+                _skin_dtype = self.state.T.data.dtype
                 _staged_skin = None
                 if isinstance(self._carry_aux, dict):
                     _staged_skin = self._carry_aux.get("ice_T_skin")
                 if _staged_skin is not None:
-                    _skin = jnp.asarray(_staged_skin).reshape(-1)
+                    _skin = jnp.asarray(
+                        _staged_skin, dtype=_skin_dtype).reshape(-1)
                     if _skin.shape != (_ncell,):
                         raise ValueError(
                             f"checkpoint ice_T_skin shape {_skin.shape} != "
@@ -14647,8 +14649,13 @@ class ModelDriver:
                         "  MPAS ice skin: resumed from checkpoint "
                         f"(min {float(jnp.min(_skin)):.1f} K)")
                 else:
+                    # Explicit dtype keeps weak_type=False and matches the
+                    # storage dtype (as in the compiled-segment lane), avoiding
+                    # a redundant step-1 tracing cache miss for _step_jit,
+                    # mpas_surface_anchors, and advance_ice_skin after step 0
+                    # promotes a weak-typed seed to a strong array.
                     self._ice_T_skin = jnp.full(
-                        _ncell, constants.T_freeze_ocean)
+                        _ncell, constants.T_freeze_ocean, dtype=_skin_dtype)
                     logger.info(
                         "  MPAS ice skin ON (Semtner zero-layer, h=%.2f m): "
                         "seeded at T_freeze_ocean; conductive relaxation "

@@ -41,6 +41,16 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **MPAS prognostic sea-ice skin (`self._ice_T_skin`) initialized in the state storage dtype.**
+  In `ModelDriver._run_column`, cold-start `self._ice_T_skin` previously called
+  `jnp.full(_ncell, constants.T_freeze_ocean)` without an explicit `dtype=`,
+  creating a weak-typed array (`weak_type=True`) that promoted to a strong array
+  after step 0 and triggered redundant step-1 JAX tracing cache misses for
+  `_step_jit` (via `forcing["T_sfc_ice"]` under `sea_ice_flux_split`),
+  `mpas_surface_anchors`, and `advance_ice_skin`. Staged checkpoint skins on
+  resume also lacked an explicit cast to the state storage dtype. Both paths now
+  use `self.state.T.data.dtype`, matching the compiled-segment lane.
+
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
   The shared implicit Levenberg–Marquardt solver in `legoesm.core.nonlinear`
   previously froze `x_scale`/`f_scale` in the active import/factory dtype and
