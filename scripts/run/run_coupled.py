@@ -540,7 +540,7 @@ def _alias(parser, dest, *option_strings, store_true=False, store_false=False):
 # decks and launchers were written against these; changing any is a run
 # decision, not a refactor (CLAUDE.md RULE 3).
 _COUPLED_PARSER_DEFAULTS = dict(
-    grid_type="cubed_sphere",
+    grid_type="latlon",         # user decision 2026-12-05 (#2782): cube refused
     nlev=20,
     dt=450.0,
     days=30,
