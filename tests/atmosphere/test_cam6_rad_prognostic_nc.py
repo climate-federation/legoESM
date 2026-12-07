@@ -169,9 +169,12 @@ def test_ice_radius_gate_is_cams_in_cloud_qsmall():
 
 def test_ice_radius_uses_the_actual_thin_ice_not_a_mass_floor():
     """Ice admitted by the qsmall gate below the old 1e-15 mass floor gets the
-    PSD radius of its own mass (codex P2): 1e-16 and 1e-17 differ."""
+    PSD radius of its own mass (codex P2).  The ice number (5e-7 /kg) keeps the
+    slope inside MG2's bounds for both masses, so a mass floor would give equal
+    radii while the actual masses give radii in the ratio 10^(1/3)."""
     c = cc.columns(6)
     on = cc.cloud_config(cam6_rad_prognostic_nc=True)
-    r = [np.asarray(_props(on, dict(c, q_i=jnp.full_like(c["q_i"], qi)), c["n_c_tracer"]).r_eff_ice)
-         for qi in (1e-16, 1e-17)]
-    assert not np.allclose(r[0], r[1], rtol=1e-6, atol=0)
+    ni = jnp.full_like(c["n_i"], 5e-7)
+    r = [np.asarray(_props(on, dict(c, q_i=jnp.full_like(c["q_i"], qi), n_i=ni),
+                           c["n_c_tracer"]).r_eff_ice) for qi in (1e-16, 1e-17)]
+    np.testing.assert_allclose(r[0] / r[1], 10.0 ** (1.0 / 3.0), rtol=0.05)
