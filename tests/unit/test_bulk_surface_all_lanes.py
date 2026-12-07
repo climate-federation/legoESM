@@ -146,7 +146,8 @@ def _bulk_column(dt, coeffs, T_sfc, T_low=230.0, q_low=4e-5):
     out = out[0] if isinstance(out, tuple) else out
     p_s = state.p_s.data
     return (float(out.dT_dt.data[..., -1].ravel()[0]),
-            float(out.tracer_tendencies["q_v"].data[..., -1].ravel()[0]),
+            (0.0 if out.tracer_tendencies is None   # latent=False: heat only
+             else float(out.tracer_tendencies["q_v"].data[..., -1].ravel()[0])),
             float(out.shflx_sfc.data.ravel()[0]), float(out.lhflx_sfc.data.ravel()[0]),
             float(sigma.layer_thickness_dp(p_s)[..., -1].ravel()[0]),
             float(saturation_specific_humidity(T_sfc, p_s).ravel()[0]))
