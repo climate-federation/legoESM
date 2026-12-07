@@ -1897,10 +1897,17 @@ def compute_cloud_properties(
             _, lami = mg2_ice_slope(q_i_ic, n_i_pos / _icldm,
                                     config.rho_cloud_ice, mg2_ice_dcs_m,
                                     mg2_ice_slope_log_width)
+            # MG2's effi gate is IN-CLOUD ice >= qsmall = 1e-18
+            # (micro_mg2_0.F90:2742-2763; cesm-jax micro_mg3_0.py:528), not
+            # SAM's grid-mean 1e-14.  Hard, as the liquid MU gate above.
+            from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
+            has_trc_ice = q_i_trc / _icldm >= MG2_QSMALL
+            has_ice = jnp.clip(q_i, 0.0) / _icldm >= MG2_QSMALL
         else:
             lami = (cons12 * n_i_pos / q_i_pos) ** (1.0 / 3.0)
+            has_trc_ice = q_i_trc > 1.0e-14               # SAM QSMALL
+            has_ice = jnp.clip(q_i, 0.0) > 1.0e-14        # SAM QSMALL
         r_eff_ice_psd = _R_EFF_ICE_PSD_COEFF / jnp.clip(lami, 1.0e-30)
-        has_trc_ice = q_i_trc > 1.0e-14                   # SAM QSMALL
         m_psd = jnp.where(has_trc_ice, q_i_trc, 0.0)
         m_flr = jnp.maximum(q_i - m_psd, 0.0)
         r_const = jnp.asarray(config.r_eff_ice, dtype=_scalar_dtype)
@@ -1917,7 +1924,6 @@ def compute_cloud_properties(
             (m_psd + m_flr) / jnp.where(m_flr > 0.0, jnp.maximum(_ext, 1.0e-30), 1.0),
             r_eff_ice_psd,
         )
-        has_ice = jnp.clip(q_i, 0.0) > 1.0e-14            # SAM QSMALL
         r_eff_ice = jnp.where(has_ice, r_eff_ice_blend, _R_EFF_ICE_DEFAULT_M)
     else:
         r_eff_ice = jnp.broadcast_to(
