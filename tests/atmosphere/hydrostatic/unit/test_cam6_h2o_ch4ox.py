@@ -223,3 +223,33 @@ def test_validate_strict_refuses_source_off_column_lane():
     with pytest.raises(ValueError, match="cam6_h2o_ch4ox_file runs only"):
         ExperimentConfig(cam6_h2o_ch4ox_file="/x.nc").validate_strict()
 
+
+def test_column_loop_refreshes_the_source_when_it_is_the_only_forcing():
+    """Every ``if`` enclosing the per-step refresh in the MPAS column loop
+    admits a run whose only external forcing is the source (else physics
+    raises "no h2o_ch4ox forcing" on step one)."""
+    import ast
+    import inspect
+    import textwrap
+
+    from legoesm.driver.model_driver import ModelDriver
+    tree = ast.parse(textwrap.dedent(inspect.getsource(ModelDriver._run_column)))
+
+    def path_to(node, target, chain):
+        if node is target:
+            return chain
+        for child in ast.iter_child_nodes(node):
+            got = path_to(child, target, chain + [node])
+            if got is not None:
+                return got
+        return None
+
+    sets = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant)
+                    and t.slice.value == "h2o_ch4ox_lo" for t in n.targets)]
+    assert len(sets) == 1
+    gates = [n for n in path_to(tree, sets[0], []) if isinstance(n, ast.If)]
+    assert gates
+    for g in gates:
+        assert "cam6_h2o_ch4ox_file" in ast.unparse(g.test), ast.unparse(g.test)
+
