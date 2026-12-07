@@ -101,6 +101,25 @@ def test_not_converged_is_reported(fx):
     assert not bool(_run(fx, HARD)[2][4])
 
 
+def test_module_stops_the_run_where_cam_aborts(fx):
+    """Vote C/C/C: a non-converged column's vapour goes NaN (the model's per-step
+    non-finite check then stops the run, as CAM's endrun); others stay finite."""
+    import legoesm.atmosphere.physics.dry_adjustment as m
+    mesh, coord, state, pick = _mpas_state(fx)
+    old = m._NITER, m._ZEPS_K_PA
+    m._NITER, m._ZEPS_K_PA = 1, (2.0e-5,)
+    try:
+        t = make_dry_adjustment_physics(HARD._replace(enabled=True), 1800.0)(state, mesh, coord)
+    finally:
+        m._NITER, m._ZEPS_K_PA = old
+    q = np.asarray(state.tracers["q_v"].data + 1800.0 * t.tracer_tendencies["q_v"].data)
+    bad = np.asarray(_run(fx, HARD)[2])   # converged at full sweeps: all False
+    assert not bad.any()
+    nan_cols = np.isnan(q).any(axis=1)
+    assert nan_cols[pick == 4].all() and not nan_cols[pick == 0].any()
+    assert np.isfinite(np.asarray(t.dT_dt.data)).all()
+
+
 def test_gradient_through_the_switch_at_the_default(fx):
     c, sub = MARGINAL[0], {k: (v[5:6] if getattr(v, "ndim", 0) == 2 else v) for k, v in fx.items()}
 

@@ -30,8 +30,9 @@ KNOWN DIFFERENCES from CAM.
   pinned in ``tests/atmosphere/test_dry_adjustment.py``.
 * CAM aborts the run when a column has not converged after ``3*niter``
   sweeps and leaves the columns after it unadjusted; here every column gets
-  the full sweeps, nothing aborts (a jitted kernel cannot raise) and the
-  kernel returns a per-column not-converged mask instead: a pair still
+  the full sweeps; the kernel returns a per-column not-converged mask and
+  the physics module sets those columns' vapour to NaN, so the model's
+  non-finite check stops the run (CAM's abort; vote C/C/C).  The mask flags a pair still
   unstable by ``gate_width_K`` or more at the last criterion AFTER the last
   sweep.  CAM's flag asks for one full sweep without any adjustment, so it
   also flags a column whose last adjustment fell in sweep ``3*niter``.
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 from jax import lax
 
@@ -150,7 +152,14 @@ def make_dry_adjustment_physics(cfg: DryAdjustmentConfig, dt: float):
         p_s = state.p_s.data
         p_full = sigma_coord.pressure_at_full(p_s).reshape(T.shape)
         p_half = sigma_coord.pressure_at_half(p_s).reshape(T.shape[0], T.shape[1] + 1)
-        T_new, q_new, _ = dry_adiabatic_adjustment(T, q_v, p_full, p_half, cfg)
+        T_new, q_new, bad = dry_adiabatic_adjustment(T, q_v, p_full, p_half, cfg)
+        # CAM endruns here (dadadj_cam.F90).  A jitted step cannot raise, so the
+        # failing columns' vapour goes NaN and the model's per-step non-finite
+        # check stops the run with the pre-step state dumped (vote C/C/C).
+        q_new = jnp.where(bad[:, None], jnp.nan, q_new)
+        lax.cond(jnp.any(bad), lambda: jax.debug.print(
+            "cam_dry_adjustment: {n} column(s) not converged after all sweeps "
+            "(CAM aborts here); their q_v is set to NaN", n=jnp.sum(bad)), lambda: None)
         zero = jnp.zeros_like
         return HydrostaticTendencies(
             du_dt=state.u.replace(data=zero(state.u.data), name="du_dt_dadadj"),
