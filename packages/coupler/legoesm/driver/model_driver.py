@@ -3634,7 +3634,7 @@ class ModelDriver:
         # clamp above); config-only, so every rank raises alike, before any
         # step.  Forcing off: nothing new is refused.
         if (self.config.column_loop_lane
-                and self._column_daily_cache_active()):
+                and self._column_daily_forcing_active()):
             _dt = float(self.config.dycore.dt)
             _ck_days = self.config.output.checkpoint_days
             if 86400.0 % _dt != 0.0:
@@ -13675,12 +13675,6 @@ class ModelDriver:
             self._aerosol_lw_active, self._ghg_active, bool(self._experiment),
         ) or (cfg.nc_from_aerosol and self._aerosol_active))
 
-    def _column_daily_cache_active(self) -> bool:
-        """Any daily cache the column loop rebuilds from the current p_s
-        (D-REX-3/5): the external forcing or the CAM6 CH4-oxidation source."""
-        return (self._column_daily_forcing_active()
-                or bool(self.config.cam6_h2o_ch4ox_file))
-
     def _run_column(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run MPAS model with the unified physics pipeline.
 
@@ -15848,6 +15842,7 @@ class ModelDriver:
         _last_force_day = None
         _cam6_held = None
         _cirrus_held = None
+        _ch4ox_held = None
         # External CMIP6 forcing (ozone file / aerosol / transient GHG) on
         # the MPAS path: threaded through the same per-step TRACED
         # ``forcing`` dict as T_sfc, refreshed at daily cadence.  The
@@ -15863,7 +15858,6 @@ class ModelDriver:
         # the aerosol-CCN case) is ``_column_daily_forcing_active``, shared
         # with the setup-time D-REX-5 refusal.
         _ext_forcing = self._column_daily_forcing_active()
-        _daily_cache = self._column_daily_cache_active()
         # Transient solar file (CMIP6 TSI + optional 14-band spectral):
         # sampled DAILY like SST/ozone, threaded as traced
         # ``forcing["tsi"]``/["solar_spectral_fraction"] into the radiation
@@ -15889,7 +15883,7 @@ class ModelDriver:
         def _mid_forcing_day(abs_step):
             """Daily external forcing is on and ``abs_step`` opens no new
             forcing-day bucket: a resume there is not bitwise (D-REX-3)."""
-            return _daily_cache and (
+            return _ext_forcing and (
                 daily_forcing_bucket(_DAY_ORIGIN + abs_step * DT / 86400.0)
                 == daily_forcing_bucket(
                     _DAY_ORIGIN + (abs_step - 1) * DT / 86400.0))
@@ -16630,8 +16624,7 @@ class ModelDriver:
                     or self._segment_callback is not None
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
-                    or _cirrus_setup is not None
-                    or cfg.cam6_h2o_ch4ox_file):
+                    or _cirrus_setup is not None):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
                 # ``START_DAY + step*DT`` rounds differently from the unbroken
                 # run's ``0 + (start_step+step)*DT`` (1 ulp at step 219 of a
@@ -16814,19 +16807,6 @@ class ModelDriver:
                             _forcing_daily["ghg_vmr"] = {
                                 k: jnp.asarray(v) for k, v in _ghg.items()
                             }
-                    if cfg.cam6_h2o_ch4ox_file and _new_day:
-                        # CAM6 h2o_ch4ox_ext_file on this day's levels, the
-                        # ozone refresh cadence (KNOWN DIFFERENCE: CAM per step).
-                        from legoesm.forcing.external import get_h2o_ch4ox_at_time
-                        _cp_s, _clat = self._owned_p_s_and_lat()
-                        _cpf = self.sigma.pressure_at_full(_cp_s)
-                        _forcing_daily["h2o_ch4ox"] = jnp.asarray(
-                            get_h2o_ch4ox_at_time(
-                                cfg.cam6_h2o_ch4ox_file, _force_day_canonical,
-                                int(cfg.start_year),
-                                jnp.asarray(_clat).reshape(-1),
-                                _cpf.reshape(-1, self.sigma.sigma_full.shape[0])),
-                            self.state.T.data.dtype)
                     if _cariolle_monthly is not None and _new_day:
                         _forcing_daily["cariolle_coef"] = jnp.asarray(
                             cariolle_daily_coefficients(
@@ -16896,6 +16876,28 @@ class ModelDriver:
                     _cirrus_held, _forcing["cirrus_aerosol"] = cirrus_aerosol_forcing(
                         cfg.cirrus_aerosol_file, _cirrus_setup, _force_day % NOLEAP_ONE_YR,
                         held=_cirrus_held, cells=_cirrus_cells)
+                if cfg.cam6_h2o_ch4ox_file:
+                    # CAM6 h2o_ch4ox_ext_file, every step as CAM (vote S2 C):
+                    # the bracketing records held on device, reloaded when the
+                    # bracket moves; the physics blends them with this step's
+                    # time weight and interpolates to this step's pressures.
+                    from legoesm.forcing.external import (
+                        h2o_ch4ox_records, h2o_ch4ox_time_index)
+                    _cdt = self.state.T.data.dtype
+                    _cx = h2o_ch4ox_time_index(cfg.cam6_h2o_ch4ox_file,
+                                               _force_day, int(cfg.start_year))
+                    _ci0 = int(np.floor(_cx))
+                    if _ch4ox_held is None or _ch4ox_held[0] != _ci0:
+                        _clo, _chi, _cpl = h2o_ch4ox_records(
+                            cfg.cam6_h2o_ch4ox_file, _ci0,
+                            jnp.asarray(self._owned_p_s_and_lat()[1]).reshape(-1))
+                        _ch4ox_held = (_ci0, jnp.asarray(_clo, _cdt),
+                                       jnp.asarray(_chi, _cdt),
+                                       jnp.asarray(_cpl, _cdt))
+                    _forcing["h2o_ch4ox_lo"] = _ch4ox_held[1]
+                    _forcing["h2o_ch4ox_hi"] = _ch4ox_held[2]
+                    _forcing["h2o_ch4ox_plev"] = _ch4ox_held[3]
+                    _forcing["h2o_ch4ox_w"] = jnp.asarray(_cx - _ci0, _cdt)
                 # Surface heat fluxes for the convective diurnal-cycle CAPE
                 # subtraction, which is what delays land storms from noon to
                 # late afternoon.  They are the PREVIOUS step's: turbulence

@@ -24,21 +24,24 @@ content, not compensated.  Momentum: untouched.
 KNOWN DIFFERENCES from CAM (votes V1-V4, recorded in DEPARTURES_FUNCTIONS):
 zonal mean of the lat-lon file; the file is put on fixed pressure levels
 ``hyam*P0 + hybm*1e5`` offline (exact above the hybrid levels' pure-pressure
-part); the field is refreshed once a model day like ozone (CAM: every step);
-above the file's top level CAM scales by p/p_top and this holds -- never
-reached, the file top (WACCM L70, ~5e-4 Pa) is far above any model top
-(vote D2 A).
+part).  As in CAM, the source is interpolated every physics step to the
+step's time and pressures (vote S2 C): the two bracketing monthly records
+(on the columns' latitudes) are held as forcing, blended with the step's
+time weight and interpolated linearly in pressure here, holding the end
+values; above the file's top level CAM scales by p/p_top -- never reached,
+the file top (WACCM L70, ~5e-4 Pa) is far above any model top (vote D2 A).
 """
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from legoesm import constants
 
 __physics_contract__ = {
     "summary": "CAM6 prescribed H2O production from CH4 oxidation (h2o_ch4ox_ext_file).",
-    "inputs": {"h2o_ch4ox": "molecules/cm3/s (forcing, per model level)",
+    "inputs": {"h2o_ch4ox_lo/hi": "molecules/cm3/s (bracketing records on plev)",
                "T": "K", "p_full": "Pa"},
     "outputs": {"dq_dt": "kg/kg/s (specific-humidity tendency)"},
     "sign_convention": "dq_dt >= 0 wherever the prescribed production is >= 0 (source).",
@@ -60,13 +63,21 @@ def h2o_ch4ox_tendency(prod, T, p_full):
             * constants.M_h2o / constants.M_dry)
 
 
+def h2o_ch4ox_on_levels(lo, hi, w, plev, p_full):
+    """Production [molecules/cm3/s] at ``p_full`` (ncol, nlev): records
+    ``lo``/``hi`` (ncol, nplev) on ascending ``plev`` blended with time
+    weight ``w``, linear in pressure, end values held (CAM vert_interp)."""
+    f = lo + w * (hi - lo)
+    return jax.vmap(jnp.interp, in_axes=(0, None, 0))(p_full, plev, f)
+
+
 def make_cam6_h2o_ch4ox_physics():
-    """MPAS-lane physics module: the source from ``forcing["h2o_ch4ox"]``."""
+    """MPAS-lane physics module: the source from ``forcing["h2o_ch4ox_*"]``."""
     from legoesm.core.field import Field
     from legoesm.core.state import HydrostaticTendencies
 
     def physics_fn(state, mesh, sigma_coord, forcing=None):
-        if forcing is None or "h2o_ch4ox" not in forcing:
+        if forcing is None or "h2o_ch4ox_lo" not in forcing:
             raise ValueError("cam6_h2o_ch4ox_file is set but no h2o_ch4ox "
                              "forcing reached the physics this step")
         if not state.tracers or "q_v" not in state.tracers:     # vote D1 A
@@ -74,7 +85,13 @@ def make_cam6_h2o_ch4ox_physics():
                              "would discard the water source")
         T = state.T.data
         p_full = sigma_coord.pressure_at_full(state.p_s.data).reshape(T.shape)
-        prod = jnp.asarray(forcing["h2o_ch4ox"], T.dtype).reshape(T.shape)
+        ncol = p_full.reshape(-1, p_full.shape[-1]).shape[0]
+        prod = h2o_ch4ox_on_levels(
+            jnp.asarray(forcing["h2o_ch4ox_lo"], T.dtype).reshape(ncol, -1),
+            jnp.asarray(forcing["h2o_ch4ox_hi"], T.dtype).reshape(ncol, -1),
+            jnp.asarray(forcing["h2o_ch4ox_w"], T.dtype),
+            jnp.asarray(forcing["h2o_ch4ox_plev"], T.dtype),
+            p_full.reshape(ncol, -1)).reshape(T.shape)
         dq = h2o_ch4ox_tendency(prod, T, p_full)
         zero = jnp.zeros_like
         return HydrostaticTendencies(

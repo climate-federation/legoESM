@@ -128,7 +128,7 @@ class PhysicsConfig(NamedTuple):
     gravity_wave_drag: GravityWaveDragConfig = GravityWaveDragConfig()
     # OpenIFS 49r1 METHOX water source (MPAS lane only; enabled=False = off).
     methox: MethoxConfig = MethoxConfig()
-    # CAM6 prescribed H2O source from CH4 oxidation (forcing["h2o_ch4ox"]).
+    # CAM6 prescribed H2O source from CH4 oxidation (forcing["h2o_ch4ox_*"], every step).
     cam6_h2o_ch4ox: bool = False
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).

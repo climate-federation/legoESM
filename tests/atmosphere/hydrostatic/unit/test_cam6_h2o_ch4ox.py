@@ -1,6 +1,7 @@
 """CAM6 prescribed H2O source from CH4 oxidation: unit conversion, water and
 dry-mass budget through the MPAS lane's physics water-mass application, the
-offline adapter (CAM fill_in_months, linear-p) and the reader."""
+offline adapter (CAM fill_in_months, linear-p), the reader and the
+per-step time blend and linear-p interpolation."""
 from __future__ import annotations
 
 import importlib.util
@@ -16,7 +17,7 @@ import pytest  # noqa: E402
 
 from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.cam6_h2o_ch4ox import (  # noqa: E402
-    h2o_ch4ox_tendency, make_cam6_h2o_ch4ox_physics,
+    h2o_ch4ox_on_levels, h2o_ch4ox_tendency, make_cam6_h2o_ch4ox_physics,
 )
 from legoesm.grids.vertical import make_cam6_l32_levels  # noqa: E402
 
@@ -42,6 +43,34 @@ def _column(ncol=5, scale=1.0e3):
     return coord, p_s, T, prod
 
 
+_PLEV = np.array([50.0, 3.0e3, 2.0e4, 6.0e4, 9.0e4])   # file levels, Pa
+
+
+def _records(ncol, scale, w=0.3):
+    """Two bracketing records on ``_PLEV`` and the step's time weight."""
+    rng = np.random.default_rng(2)
+    lo, hi = scale * rng.random((2, ncol, _PLEV.size))
+    return {"h2o_ch4ox_lo": jnp.asarray(lo), "h2o_ch4ox_hi": jnp.asarray(hi),
+            "h2o_ch4ox_plev": jnp.asarray(_PLEV), "h2o_ch4ox_w": jnp.asarray(w)}
+
+
+def _by_hand(f, p_full):
+    """Time blend and per-column np.interp (linear p, end values held)."""
+    rec = np.asarray(f["h2o_ch4ox_lo"]) + float(f["h2o_ch4ox_w"]) * (
+        np.asarray(f["h2o_ch4ox_hi"]) - np.asarray(f["h2o_ch4ox_lo"]))
+    return np.stack([np.interp(np.asarray(p_full)[i], _PLEV, rec[i])
+                     for i in range(rec.shape[0])])
+
+
+def test_on_levels_is_time_blend_then_linear_p():
+    coord, p_s, _, _ = _column()
+    f = _records(p_s.size, 1.0)
+    p_full = coord.pressure_at_full(p_s)
+    got = h2o_ch4ox_on_levels(f["h2o_ch4ox_lo"], f["h2o_ch4ox_hi"],
+                              f["h2o_ch4ox_w"], f["h2o_ch4ox_plev"], p_full)
+    np.testing.assert_allclose(np.asarray(got), _by_hand(f, p_full), rtol=1e-13)
+
+
 def test_column_water_equals_molecules_produced():
     """sum_k dq/dt dp/g [kg/m2/s] = molecules produced per m2 per s times the
     H2O molecular mass, the layer depth from hydrostatic balance on the ideal
@@ -64,7 +93,7 @@ def test_lane_water_mass_routing_closes():
 
     from legoesm.core.conservation import apply_physics_water_mass
     from legoesm.core.field import Field
-    coord, p_s, T, prod = _column(scale=1.0e9)   # increment >> fp64 cancellation
+    coord, p_s, T, _ = _column()                 # records 1e9: >> fp64 cancellation
     dt = 1800.0
     q = jnp.full(T.shape, 4.0e-6)
     fld = lambda x, n: Field(data=x, name=n, dims=("cell", "lev"), units="")  # noqa: E731
@@ -73,7 +102,9 @@ def test_lane_water_mass_routing_closes():
         u=fld(jnp.zeros_like(T), "u"), v=None,
         phis=Field(data=jnp.zeros_like(p_s), name="phis", dims=("cell",), units=""),
         tracers={"q_v": fld(q, "q_v"), "q_c": fld(jnp.zeros_like(q), "q_c")})
-    tend = make_cam6_h2o_ch4ox_physics()(state, None, coord, forcing={"h2o_ch4ox": prod})
+    f = _records(p_s.size, 1.0e9)
+    prod = jnp.asarray(_by_hand(f, coord.pressure_at_full(p_s)))
+    tend = make_cam6_h2o_ch4ox_physics()(state, None, coord, forcing=f)
     assert float(jnp.max(jnp.abs(tend.dT_dt.data))) == 0.0
     assert float(jnp.max(jnp.abs(tend.dp_s_dt.data))) == 0.0
     tr, ps1 = apply_physics_water_mass(
@@ -106,7 +137,8 @@ def test_physics_refuses_missing_forcing():
         make_cam6_h2o_ch4ox_physics()(state, None, coord, forcing={})
     state.tracers = {}
     with pytest.raises(ValueError, match="needs a q_v tracer"):
-        make_cam6_h2o_ch4ox_physics()(state, None, coord, forcing={"h2o_ch4ox": T})
+        make_cam6_h2o_ch4ox_physics()(state, None, coord,
+                                      forcing=_records(p_s.size, 1.0))
 
 
 def test_fill_in_months_is_cams_year_weight():
@@ -161,11 +193,18 @@ def test_adapter_fills_years_linear_p_zonal_mean_and_dates(tmp_path):
     np.testing.assert_allclose(x[0, 1, 0], 0.1 * 100.0 + 0.9 * np.mean(want), rtol=1e-12)
     f = tmp_path / "h2o.nc"
     out.to_netcdf(f)
-    from legoesm.forcing.external import get_h2o_ch4ox_at_time
+    from legoesm.forcing.external import h2o_ch4ox_records, h2o_ch4ox_time_index
     lat_rad = jnp.deg2rad(jnp.array([30.0]))
     p_mid = jnp.array([[100.0, 0.5 * (5000.0 + 3.5e4) + 0.5 * 100.0, 2.0e5]])
-    got = np.asarray(get_h2o_ch4ox_at_time(str(f), (1979 - 1979) * 365 + 196.0, 1979,
-                                           lat_rad, p_mid))
+    # every step, not every day: 1979-07-16 00 UTC is record 6, 12 UTC is
+    # half a day further along the 31-day bracket to 1979-08-16
+    assert h2o_ch4ox_time_index(str(f), 196.0, 1979) == pytest.approx(6.0, abs=1e-12)
+    assert h2o_ch4ox_time_index(str(f), 196.5, 1979) == pytest.approx(6.0 + 0.5 / 31.0,
+                                                                      abs=1e-12)
+    lo, hi, plev = h2o_ch4ox_records(str(f), 6, lat_rad)
+    np.testing.assert_allclose(hi[0], x[7, :, 1], rtol=1e-12)
+    got = np.asarray(h2o_ch4ox_on_levels(jnp.asarray(lo), jnp.asarray(hi), 0.0,
+                                         jnp.asarray(plev), p_mid))
     xj = x[6, :, 1]                     # 1979-07-16, lat 30
     np.testing.assert_allclose(got[0, 0], xj[0], rtol=1e-12)
     w = (p_mid[0, 1] - 100.0) / (3.5e4 - 100.0)
@@ -184,15 +223,3 @@ def test_validate_strict_refuses_source_off_column_lane():
     with pytest.raises(ValueError, match="cam6_h2o_ch4ox_file runs only"):
         ExperimentConfig(cam6_h2o_ch4ox_file="/x.nc").validate_strict()
 
-
-def test_daily_cache_predicate_counts_the_source():
-    """The setup cadence refusal (D-REX-5) and the mid-day restart refusal
-    (D-REX-3) see the source even with no other daily forcing."""
-    from types import SimpleNamespace
-
-    from legoesm.driver.model_driver import ModelDriver
-    stub = lambda f: SimpleNamespace(  # noqa: E731
-        _column_daily_forcing_active=lambda: False,
-        config=SimpleNamespace(cam6_h2o_ch4ox_file=f))
-    assert ModelDriver._column_daily_cache_active(stub("/x.nc")) is True
-    assert ModelDriver._column_daily_cache_active(stub(None)) is False

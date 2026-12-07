@@ -1673,9 +1673,8 @@ def _interp_zonal_to_grid(lat_src: np.ndarray, field: np.ndarray,
 
 
 def _interp_vertical(field_plev: jnp.ndarray, plev_src: np.ndarray,
-                      p_target: jnp.ndarray, log_p: bool = True) -> jnp.ndarray:
-    """Interpolate vertically in log-pressure space (``log_p=False``: linear
-    in pressure, CAM tracer_data vert_interp), holding the end values.
+                      p_target: jnp.ndarray) -> jnp.ndarray:
+    """Interpolate vertically in log-pressure space.
 
     Parameters
     ----------
@@ -1690,12 +1689,8 @@ def _interp_vertical(field_plev: jnp.ndarray, plev_src: np.ndarray,
     -------
     (..., nlev_target) interpolated field.
     """
-    if log_p:
-        log_p_src = np.log(np.maximum(plev_src, 1e-10))
-        log_p_tgt = jnp.log(jnp.maximum(p_target, 1e-10))
-    else:
-        log_p_src = np.asarray(plev_src, dtype=np.float64)
-        log_p_tgt = np.asarray(p_target)
+    log_p_src = np.log(np.maximum(plev_src, 1e-10))
+    log_p_tgt = jnp.log(jnp.maximum(p_target, 1e-10))
 
     shape_prefix = field_plev.shape[:-1]
     nlev_tgt = p_target.shape[-1]
@@ -2144,26 +2139,18 @@ def get_ozone_at_time(config: OzoneConfig, day: float,
         )
 
     varname = _detect_ozone_varname(config.path)
-    return _zonal_field_at_time(config.path, varname, None, day,
-                                config.start_year, config.hold_outside_file_years,
-                                lat_grid, p_grid, "ozone")
-
-
-def _zonal_field_at_time(path, varname, units, day, start_year, hold_outside,
-                         lat_grid, p_grid, key, log_p=True):
-    """Time (cyclic or multi-year), latitude and log-p interpolation of a
-    zonal-mean (time, lat[, plev]) field; see :func:`get_ozone_at_time`."""
     mid_days, first_date, lat, plev, data = _load_monthly_zonal_with_levels(
-        path, varname, units
+        config.path, varname
     )
     # Dispatch cyclic (12-month climatology) vs non-cyclic (multi-year
     # interannually varying file, e.g. CMIP6 ozone 1850–2014 @ 1980 months).
     # Keyed on ``len(mid_days) > 12`` AND ``config.start_year`` is required
     # to map simulation day → file absolute time.
     if len(mid_days) > 12:
-        file_day = _simday_to_file_day(day, start_year, first_date)
+        file_day = _simday_to_file_day(day, config.start_year, first_date)
         ozone_interp = _interp_monthly_noncyclic(
-            mid_days, data, file_day, path, hold_outside)
+            mid_days, data, file_day, config.path,
+            config.hold_outside_file_years)
     else:
         # Phase-anchor a CF-dated climatology at its first record's
         # day-of-year (audit F4: days-since-first-record put mid-Jan at Jan 1).
@@ -2177,10 +2164,10 @@ def _zonal_field_at_time(path, varname, units, day, start_year, hold_outside,
         ozone_on_grid = _interp_zonal_to_grid(lat, ozone_interp, lat_grid)
         # Vertical interpolation if 3D data and pressure grid provided
         if plev is not None and p_grid is not None and ozone_on_grid.ndim > len(lat_grid.shape):
-            ozone_on_grid = _interp_vertical(ozone_on_grid, plev, p_grid, log_p)
+            ozone_on_grid = _interp_vertical(ozone_on_grid, plev, p_grid)
         return ozone_on_grid
     else:
-        return {"lat": lat, key: ozone_interp}
+        return {"lat": lat, "ozone": ozone_interp}
 
 
 # CAM6 h2o_ch4ox_ext_file: H2O production by methane oxidation, zonal mean on
@@ -2189,15 +2176,32 @@ H2O_CH4OX_VARNAME = "H2O_CH4OX"
 H2O_CH4OX_UNITS = "molecules/cm3/s"
 
 
-def get_h2o_ch4ox_at_time(path: str, day: float, start_year: int,
-                          lat_grid: jnp.ndarray, p_grid: jnp.ndarray):
-    """CAM6's prescribed H2O production from CH4 oxidation [molecules/cm3/s]
-    at simulation ``day`` on the columns ``lat_grid`` [rad] x ``p_grid`` [Pa]
-    (ncol, nlev): the ozone reader's time and latitude interpolation, linear in
-    pressure as CAM's vert_interp (vote V2 B)."""
-    return _zonal_field_at_time(path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS, day,
-                                start_year, False, lat_grid, p_grid, "h2o_ch4ox",
-                                log_p=False)
+def h2o_ch4ox_time_index(path: str, day: float, start_year: int) -> float:
+    """Fractional record index of simulation ``day`` in the adapted CAM6
+    CH4-oxidation H2O file (record ``floor`` + time weight), with the
+    multi-year reader's coverage check.  Every physics step (vote S2 C)."""
+    mid_days, first_date, _, _, _ = _load_monthly_zonal_with_levels(
+        path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS)
+    if len(mid_days) <= 12:
+        raise ValueError(f"{path!r}: expected the multi-year file written by "
+                         "adapt_cesm_forcing.py h2o_ch4ox")
+    return float(_interp_monthly_noncyclic(
+        mid_days, np.arange(len(mid_days), dtype=np.float64),
+        _simday_to_file_day(day, start_year, first_date), path))
+
+
+def h2o_ch4ox_records(path: str, i0: int, lat_grid: jnp.ndarray):
+    """Records ``i0`` and ``i0 + 1`` [molecules/cm3/s] at the columns'
+    latitudes ``lat_grid`` [rad], each (ncol, nplev), and ``plev`` [Pa]
+    ascending: what the physics blends in time and interpolates to its
+    levels every step."""
+    _, _, lat, plev, data = _load_monthly_zonal_with_levels(
+        path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS)
+    i1 = min(i0 + 1, data.shape[0] - 1)
+    order = np.argsort(plev)
+    return (np.asarray(_interp_zonal_to_grid(lat, data[i0], lat_grid))[:, order],
+            np.asarray(_interp_zonal_to_grid(lat, data[i1], lat_grid))[:, order],
+            plev[order])
 
 
 # ==============================================================================
