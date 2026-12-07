@@ -157,11 +157,21 @@ def test_ice_radius_gate_is_cams_in_cloud_qsmall():
     """MG2 effi: PSD radius where IN-CLOUD ice >= qsmall = 1e-18, else 25 um
     (cesm-jax micro_mg3_0.py:528-532).  Grid-mean 1e-15 sits under SAM's 1e-14
     but its in-cloud value is far above 1e-18, so it must take the PSD radius;
-    grid-mean 1e-22 in-cloud stays below qsmall even at ast = 1."""
+    grid-mean 1e-23 stays below qsmall in cloud even at the mincld floor (1e-19)."""
     c = cc.columns(6)
     on = cc.cloud_config(cam6_rad_prognostic_nc=True)
-    for qi, want_default in ((1e-15, False), (1e-22, True)):
+    for qi, want_default in ((1e-15, False), (1e-23, True)):
         cq = dict(c, q_i=jnp.full_like(c["q_i"], qi))
         r = np.asarray(_props(on, cq, c["n_c_tracer"]).r_eff_ice)
         assert np.all(np.isfinite(r))
         assert np.all(np.isclose(r, 25.0e-6, rtol=0, atol=1e-12)) == want_default, (qi, r.min(), r.max())
+
+
+def test_ice_radius_uses_the_actual_thin_ice_not_a_mass_floor():
+    """Ice admitted by the qsmall gate below the old 1e-15 mass floor gets the
+    PSD radius of its own mass (codex P2): 1e-16 and 1e-17 differ."""
+    c = cc.columns(6)
+    on = cc.cloud_config(cam6_rad_prognostic_nc=True)
+    r = [np.asarray(_props(on, dict(c, q_i=jnp.full_like(c["q_i"], qi)), c["n_c_tracer"]).r_eff_ice)
+         for qi in (1e-16, 1e-17)]
+    assert not np.allclose(r[0], r[1], rtol=1e-6, atol=0)
