@@ -339,6 +339,65 @@ def adapt_cesm_ghg(ds) -> object:
     )
 
 
+# CAM6 ``atm/waccm/lb/LBC_1750-2015_CMIP6_GlobAnnAvg_c180926.nc``, the file
+# the CMIP6 CESM2 AMIP run reads (scenario_ghg = CHEM_LBC_FILE, species
+# CO2,CH4,N2O,CFC11eq,CFC12): annual means on (time, lat), mol/mol.
+CAM6_LBC_VARS: dict[str, str] = {
+    "CO2": "CO2_LBC", "CH4": "CH4_LBC", "N2O": "N2O_LBC",
+    "CFC_11": "CFC11eq_LBC", "CFC_12": "CF2CL2_LBC",
+}
+# Absorbers our RRTMGP carries and CAM6's RRTMG run does not: CFC-22 and CCl4
+# are set to zero in rrtmg_state.F90 (their forcing is inside CFC-11-eq), CO
+# is passed as zero (rrtmg_lw_rad.f90; the LW code has a CO band), and RRTMG
+# has no CF4 or NO2 absorber.
+CAM6_ZERO_GASES = ("CFC_22", "CCl4", "CF4", "CO", "NO2")
+
+
+def adapt_cam6_lbc(ds) -> object:
+    """CAM6 lower-boundary GHG file -> the deck GHG Dataset as CAM6's
+    radiation sees it: the five species (``CFC_11`` = CFC-11-EQUIVALENT) and
+    explicit zeros for :data:`CAM6_ZERO_GASES`, so the loader does not fall
+    back to its fixed present-day means.  Latitude mean is cos-weighted (the
+    file is latitude-uniform to round-off)."""
+    import xarray as xr
+
+    missing = [v for v in (*CAM6_LBC_VARS.values(), "date", "lat") if v not in ds]
+    if missing:
+        raise ValueError(f"not a CAM6 LBC GHG file: missing {missing}")
+    years = _annual_midyear_from_yyyymmdd(ds["date"].values)
+    if np.any(np.diff(years) <= 0):
+        raise ValueError("CAM6 LBC date axis is not strictly increasing")
+    w = np.cos(np.deg2rad(np.asarray(ds["lat"].values, dtype=np.float64)))
+    data_vars = {}
+    for gas, var in CAM6_LBC_VARS.items():
+        if ds[var].dims != ("time", "lat"):
+            raise ValueError(f"CAM6 LBC {var!r} dims {ds[var].dims}, expected (time, lat)")
+        if str(ds[var].attrs.get("units", "")).strip() != "mol/mol":
+            raise ValueError(f"CAM6 LBC {var!r} units are not mol/mol")
+        values = (np.asarray(ds[var].values, dtype=np.float64) * w).sum(1) / w.sum()
+        long_name = (f"{gas} mole fraction (CAM6 {var})" if gas != "CFC_11" else
+                     "CFC-11-EQUIVALENT mole fraction (CAM6 CFC11eq_LBC: other "
+                     "halocarbons except CFC-12 folded in)")
+        data_vars[gas] = (("time", "lat", "lon"), values.reshape(-1, 1, 1),
+                          {"units": "mol/mol", "long_name": long_name})
+    for gas in CAM6_ZERO_GASES:
+        data_vars[gas] = (("time", "lat", "lon"), np.zeros((years.size, 1, 1)),
+                          {"units": "mol/mol",
+                           "long_name": f"{gas}: zero, as CAM6 RRTMG"})
+    return xr.Dataset(
+        data_vars=data_vars,
+        coords={
+            "time": ("time", years, {"units": "year as %Y.%f"}),
+            "lat": ("lat", np.array([0.0], dtype=np.float64)),
+            "lon": ("lon", np.array([0.0], dtype=np.float64)),
+        },
+        attrs={"source": "scripts/data/adapt_cmip6_ghg.py --cam6-lbc-file",
+               "comment": "CAM6 LBC annual global means as CAM6 RRTMG uses "
+                          "them: CFC_11 = cfc11eq; CFC_22, CCl4, CF4, CO, NO2 "
+                          "explicit zeros"},
+    )
+
+
 def _match_in_dir(in_dir: Path) -> dict:
     """Map each gas to a file in ``in_dir`` by its CF variable name in the
     filename (input4MIPs names encode the variable), else by a substring."""
@@ -375,6 +434,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                        help=f"Explicit {FLAG_TO_GAS[flag]} input4MIPs file.")
     p.add_argument("--cesm-file", type=Path, default=None,
                    help="CESM single-file GHG (atm/cam/ggas/GHG_CMIP-*.nc).")
+    p.add_argument("--cam6-lbc-file", type=Path, default=None,
+                   help="CAM6 lower-boundary GHG file (atm/waccm/lb/LBC_*.nc): "
+                        "the gas set CAM6's radiation sees.")
     p.add_argument("--out", type=Path, required=True,
                    help="Output merged GHG NetCDF (deck --ghg-file).")
     return p.parse_args(argv)
@@ -384,13 +446,17 @@ def main(argv: list[str] | None = None) -> int:
     import xarray as xr
 
     args = parse_args(argv)
-    if args.cesm_file is not None:
+    _single = [(f, a) for f, a in (("cesm_file", adapt_cesm_ghg),
+                                   ("cam6_lbc_file", adapt_cam6_lbc))
+               if getattr(args, f) is not None]
+    if _single:
         _others = [f for f in ("in_dir", *FLAG_TO_GAS)
                    if getattr(args, f.replace("-", "_"), None) is not None]
-        if _others:
-            raise SystemExit(f"--cesm-file cannot be combined with {_others}")
-        with xr.open_dataset(args.cesm_file, decode_times=False) as ds:
-            merged = adapt_cesm_ghg(ds)
+        if _others or len(_single) > 1:
+            raise SystemExit("--cesm-file / --cam6-lbc-file cannot be combined "
+                             f"with each other or with {_others}")
+        with xr.open_dataset(getattr(args, _single[0][0]), decode_times=False) as ds:
+            merged = _single[0][1](ds)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         merged.to_netcdf(args.out)
         yrs = np.asarray(merged["time"].values)

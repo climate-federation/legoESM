@@ -1016,6 +1016,10 @@ class ExperimentConfig(NamedTuple):
     # CAM RRTMG-style transported layer above the model top (see
     # ``RRTMGPConfig.overhead_layer``).  False = off (byte-identical).
     rrtmgp_overhead_layer: bool = False
+    # Vertical profile of CH4, N2O, CFC-11, CFC-12 in radiation: "uniform"
+    # (default) or "cam_trcmix" (CAM6 ghg_data trcmix, see
+    # ``RRTMGPConfig.ghg_profile``).  Needs rrtmgp/rrtmg and external GHG.
+    rrtmgp_ghg_profile: str = "uniform"
     # RRTMGP gas-optics table set: "reduced" (LW g128 / SW g112, the module
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
@@ -2489,6 +2493,10 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.cirrus_mixed_phase_standin: "cooper" (default) | "none";
     # read only under morrison_cirrus_nucleation="cam6_liu_penner".
     morrison_cirrus_mixed_phase_standin: str = "cooper"
+    # MorrisonConfig.cirrus_number_cap: "none" (default) | "mg2_nimax" (MG2's
+    # cap of the ice-number process tendency at the nuclei limit); read only
+    # under morrison_cirrus_nucleation="cam6_liu_penner".
+    morrison_cirrus_number_cap: str = "none"
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
@@ -3693,6 +3701,21 @@ class ExperimentConfig(NamedTuple):
                 f"rrtmgp_gas_tables={self.rrtmgp_gas_tables!r} is read only by "
                 f"the rrtmg/rrtmgp radiation; radiation={self.radiation!r} "
                 "would ignore it."
+            )
+        _valid_ghg_profile = ("uniform", "cam_trcmix")
+        if self.rrtmgp_ghg_profile not in _valid_ghg_profile:
+            errors.append(
+                f"rrtmgp_ghg_profile must be one of {_valid_ghg_profile}, "
+                f"got {self.rrtmgp_ghg_profile!r}"
+            )
+        elif self.rrtmgp_ghg_profile != "uniform" and (
+                self.radiation not in ("rrtmg", "rrtmgp")
+                or self.ghg_forcing != "external"):
+            errors.append(
+                f"rrtmgp_ghg_profile={self.rrtmgp_ghg_profile!r} is applied to "
+                "the external gas dictionary of the rrtmg/rrtmgp radiation; "
+                f"radiation={self.radiation!r}, ghg_forcing="
+                f"{self.ghg_forcing!r} would ignore it."
             )
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
@@ -5696,6 +5719,13 @@ class ExperimentConfig(NamedTuple):
               and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
             errors.append("morrison_cirrus_mixed_phase_standin is read only with "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        if self.morrison_cirrus_number_cap not in ("none", "mg2_nimax"):
+            errors.append("morrison_cirrus_number_cap="
+                          f"{self.morrison_cirrus_number_cap!r}; choose 'none' or 'mg2_nimax'")
+        elif (self.morrison_cirrus_number_cap != "none"
+              and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_cirrus_number_cap is read only with "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
         if self.morrison_cirrus_nucleation not in ("fixed", "cam6_liu_penner"):
             errors.append(f"morrison_cirrus_nucleation={self.morrison_cirrus_nucleation!r}; "
                           "choose 'fixed' or 'cam6_liu_penner'.")
@@ -6381,6 +6411,7 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
+            rrtmgp_ghg_profile=getattr(amip_cfg, "rrtmgp_ghg_profile", "uniform"),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,
             convection=getattr(amip_cfg, 'convection', 'sbm'),

@@ -1954,6 +1954,11 @@ _GHG_OPTIONAL_HALOGENS = {
     "CFC_22": ("cfc22_pptv", "cfc22"),
     "CCl4": ("ccl4_pptv", "ccl4"),
     "CF4": ("cf4_pptv", "cf4"),
+    # Not halogens, same mechanism: a file may carry them (the CAM6 set
+    # writes zeros: CAM6 passes RRTMG zero CO and RRTMG has no NO2); absent,
+    # RRTMGP keeps its fixed global means.
+    "CO": ("co_pptv", "co"),
+    "NO2": ("no2_pptv", "no2"),
 }
 
 

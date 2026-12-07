@@ -202,3 +202,41 @@ def test_levante_topography_is_finer_than_the_production_mesh():
         lon = [nc[k][:] for k in nc.variables if k.startswith("lon")][0]
     dlat, dlon = float(abs(lat[1] - lat[0])), float(abs(lon[1] - lon[0]))
     assert max(dlat, dlon) <= 0.27, (path, dlat, dlon)
+
+
+def test_cam6_faithful_launcher_changes_only_gas_and_ozone():
+    """amip_production_cam6_faithful.sh = the production launcher with CAM6's
+    own greenhouse-gas set and ozone; every other path flag is unchanged."""
+    prod = _path_flags("config/amip/amip_production.sh", basename=False)
+    cam = _path_flags("config/amip/amip_production_cam6_faithful.sh", basename=False)
+    assert Path(cam["--ghg-file"]).name == "ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc"
+    assert Path(cam["--ozone-file"]).name == "ozone_cam6_waccm_zm5day_plev_1978-2014.nc"
+    assert {k for k in prod if prod[k] != cam.get(k)} == {"--ghg-file", "--ozone-file"}
+    assert set(prod) == set(cam)
+    deck = read_yaml_with_includes(REPO / "config/amip/amip_production_cam6_faithful.yaml")
+    assert deck["rrtmgp_ghg_profile"] == "cam_trcmix"
+    assert deck["morrison_sed_cfl_substeps_max"] == 1024
+    assert deck["ghg_forcing"] == "external" and deck["ozone_forcing"] == "external"
+
+
+def test_cam6_gas_file_holds_the_cam6_1979_set():
+    """The staged CAM6 gas file through the real loader: CFC-11-equivalent in the
+    CFC-11 slot, the five absent-in-CAM absorbers exactly zero (skipped off Levante)."""
+    from legoesm.forcing.external import GHGConfig, get_ghg_at_time, ghg_concentrations_to_vmr
+    cam = _path_flags("config/amip/amip_production_cam6_faithful.sh", basename=False)
+    prod = _path_flags("config/amip/amip_production.sh", basename=False)
+    if not (Path(cam["--ghg-file"]).is_file() and Path(prod["--ghg-file"]).is_file()):
+        pytest.skip("CAM6 forcing files not staged on this machine")
+    def vmr(path):
+        cfg = GHGConfig(source="annual_file", path=path, start_year=1979)
+        return ghg_concentrations_to_vmr(get_ghg_at_time(cfg, 182.0))
+    c, p = vmr(cam["--ghg-file"]), vmr(prod["--ghg-file"])
+    print("CFC-11 slot [ppt] production", p["cfc11"] * 1e12, "CAM6 set", c["cfc11"] * 1e12)
+    # mid-1979 (annual files: 157.64 / 357.76 ppt at the start of the year)
+    assert 350.0 < c["cfc11"] * 1e12 < 365.0 and 150.0 < p["cfc11"] * 1e12 < 170.0
+    assert all(c[g] == 0.0 for g in ("cfc22", "ccl4", "cf4", "co", "no2"))
+    # same CMIP6 history; the two files stamp their annual values half a year
+    # apart, so mid-year values differ by half a year's growth (CFC-12: 2.7 %)
+    for g in ("co2", "ch4", "n2o", "cfc12"):
+        print(g, "CAM6/production - 1 =", c[g] / p[g] - 1.0)
+        assert abs(c[g] / p[g] - 1.0) < 5e-2, g

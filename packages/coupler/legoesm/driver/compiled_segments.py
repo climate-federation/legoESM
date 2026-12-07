@@ -889,10 +889,12 @@ class SegmentForcing(NamedTuple):
     aerosol_sw_volc: jax.Array | None = None
 
 
-# Canonical GHG species ordering for the ghg_vmr array.  The three halogens
-# are present only when the GHG file carries them (else RRTMGP's fixed means);
-# a key missing here is silently dropped from every compiled lane.
-GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4")
+# Canonical GHG species ordering for the ghg_vmr array.  The optional species
+# (three halogens, CO, NO2) are present only when the GHG file carries them
+# (else RRTMGP's fixed means); a key missing here is silently dropped from
+# every compiled lane (test_adapt_cmip6_ghg pins the list to the loader's).
+GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4",
+                     "co", "no2")
 
 
 def ghg_dict_to_array(ghg_dict: dict | None) -> jax.Array:

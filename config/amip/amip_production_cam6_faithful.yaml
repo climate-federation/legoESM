@@ -9,8 +9,13 @@
 # NOT in this deck (recorded departures, see cam6_parity/faithful_main):
 #   CAM6 cirrus nucleation (aerosol input exists only for the coarser mesh),
 #   droplet activation (ported, not wired), CAM cloud optics / ocean
-#   emissivity / CAM aerosol / CFC-11-equivalent gas file (not yet re-applied
-#   on main), CAM6 ozone file (main's ozone kept in the control and here).
+#   emissivity / CAM aerosol (not yet re-applied on main), CAM6's prescribed
+#   methane-oxidation water source (file fetched, not ported).
+#
+# LAUNCHER: source config/amip/amip_production_cam6_faithful.sh (NOT
+# amip_production.sh): it names CAM6's own greenhouse-gas set (CFC-11
+# equivalent; CFC-22, CCl4, CF4, CO, NO2 zero) and CAM6's WACCM ozone.  File
+# paths are launcher flags, which override deck keys.
 include: amip_production_cam6_control.yaml
 
 # ---- heights, saturation curves, parcel heat capacities ---------------------
@@ -39,6 +44,17 @@ cloud_cam6_conv_water_frac_limit: 0.01 # NAMED, equals the code default (CAM6 na
 cloud_cam6_snow_in_rad: true
 cloud_cam6_snow_optics_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
 cloud_cam6_rad_gate_log_width: 0.01    # NAMED, equals the code default (RULE 5 width)
+
+# ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
+# MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
+# validator ceiling.  Inert so far: at most 41 sub-steps were needed in the
+# control and faithful 30-day pairs (cap 256 never reached).
+morrison_sed_cfl_substeps_max: 1024
+
+# MG2's ice-number cap (morrison_cirrus_number_cap: mg2_nimax) needs the CAM6
+# nuclei: it joins with the cirrus nucleation (amip_production_cam6_cirrus_nimax.yaml
+# selects it meanwhile).
 
 # ---- orographic gravity waves: CAM6 ridge scheme ----------------------------
 # use_gw_oro = .false., use_gw_rdg_beta = .true.; mcfarlane_effgw_oro is inert.

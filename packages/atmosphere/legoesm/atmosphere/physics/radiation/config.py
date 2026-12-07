@@ -322,6 +322,11 @@ class RRTMGPConfig(NamedTuple):
     # ~2 W/m2 SW absorbed above the model top leaves the column budget.
     # False (default) = byte-identical.  Appended last (positional binding).
     overhead_layer: bool = False
+    # Vertical profile of CH4, N2O, CFC-11, CFC-12 from the forcing file's
+    # values: "uniform" (default, unchanged) or "cam_trcmix" (CAM6 ghg_data
+    # trcmix: decay above a latitude-only tropopause; cam_ghg_profile.py).
+    # Read where the gas dictionary reaches the solver (external GHG forcing).
+    ghg_profile: str = "uniform"
 
 
 class OzoneProfileConfig(NamedTuple):

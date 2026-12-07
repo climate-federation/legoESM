@@ -1256,6 +1256,13 @@ class MorrisonConfig(NamedTuple):
     # deposition source above 235.15 K; "none" turns it off (CAM's bulk-aerosol
     # configuration runs no such scheme: its naai already holds the Meyers term).
     cirrus_mixed_phase_standin: str = "cooper"
+    # MG2's cap of the ice-number process tendency at the nuclei limit
+    # nimax = naai x ice-cloud fraction inside the nucleation gate, 0 outside
+    # (micro_mg2_0.F90:1117-1136, :1974-1976): "none" (default, unchanged) or
+    # "mg2_nimax".  Read only under cirrus_nucleation="cam6_liu_penner"; smooth
+    # factor of width cirrus_rel_width (0 = MG2's hard cap); the removed
+    # crystals are returned as MicrophysicsOutput.ni_cap_sink.
+    cirrus_number_cap: str = "none"
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1268,6 +1275,8 @@ RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
 # validators (GLM 2026-09-22: three independent 1024s can drift apart).
 SED_CFL_SUBSTEPS_MAX_LIMIT = 1024
 
+# MorrisonConfig.cirrus_number_cap values (validated by the applier and the scheme).
+CIRRUS_NUMBER_CAPS = ("none", "mg2_nimax")
 # MorrisonConfig.cirrus_nucleation values (validated by the applier and the scheme).
 CIRRUS_NUCLEATION_SCHEMES = ("fixed", "cam6_liu_penner")
 # MorrisonConfig.cirrus_mixed_phase_standin values (validated by the applier and the scheme).
@@ -1445,6 +1454,7 @@ def apply_microphysics_experiment_flags(
     morrison_mg2_snow_accretes_ice: bool | None = None,
     morrison_mg2_snow_accretes_rain: bool | None = None,
     morrison_cirrus_mixed_phase_standin: str | None = None,
+    morrison_cirrus_number_cap: str | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1678,6 +1688,17 @@ def apply_microphysics_experiment_flags(
                 f"scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             cirrus_mixed_phase_standin=morrison_cirrus_mixed_phase_standin)
+    if morrison_cirrus_number_cap is not None:
+        if morrison_cirrus_number_cap not in CIRRUS_NUMBER_CAPS:
+            raise ValueError(
+                f"morrison_cirrus_number_cap={morrison_cirrus_number_cap!r}; "
+                f"choose one of {CIRRUS_NUMBER_CAPS}.")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_cirrus_number_cap is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            cirrus_number_cap=morrison_cirrus_number_cap)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

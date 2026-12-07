@@ -912,6 +912,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-ghg-profile", choices=("uniform", "cam_trcmix"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ghg_profile,
+                        help="Vertical profile of CH4, N2O, CFC-11, CFC-12 in "
+                             "radiation: 'uniform' or 'cam_trcmix' (CAM6 ghg_data "
+                             "trcmix: decay above a latitude-only tropopause).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -2875,6 +2880,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_rain_snow: snow collects rain "
                              "below freezing (pracs/npracs). Read only in the CAM6 "
                              "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--morrison-cirrus-number-cap",
+                        choices=["none", "mg2_nimax"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_number_cap"],
+                        dest="morrison_cirrus_number_cap",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'mg2_nimax' caps the ice-number process tendency at "
+                             "the nuclei limit as CAM6 MG2 does; 'none' = no cap.")
     parser.add_argument("--morrison-cirrus-mixed-phase-standin",
                         choices=["cooper", "none"],
                         default=ExperimentConfig._field_defaults[
@@ -3639,6 +3652,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
+        rrtmgp_ghg_profile=args.rrtmgp_ghg_profile,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
         orbit_year=args.orbit_year,
@@ -3874,6 +3888,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
         morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
         morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
+        morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
