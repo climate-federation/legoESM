@@ -154,6 +154,7 @@ def test_flux_channels_average_the_six_frames_of_the_step():
     (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 9}), "step_hours"),
     (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 12.0}), "step_hours"),
     (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": True}), "step_hours"),
+    (dict(spectral_t_damping_pressure_surfaces=True), "silently inert"),
 ])
 def test_deck_refusals(bad, match):
     with pytest.raises(ValueError, match=match):

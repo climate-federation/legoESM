@@ -91,7 +91,8 @@ def _save(d, value, ema=None, **kw):
         str(d), _manifest(**kw),
         lambda t: eqx.tree_serialise_leaves(t, tree),
         lambda t: eqx.tree_serialise_leaves(t, tree),
-        None if etree is None else (lambda t: eqx.tree_serialise_leaves(t, etree)))
+        write_ema=None if etree is None else (
+            lambda t: eqx.tree_serialise_leaves(t, etree)))
 
 
 def test_a_partial_carries_the_ema_and_keeps_one_generation(tmp_path):

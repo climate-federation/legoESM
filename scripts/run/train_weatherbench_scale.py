@@ -116,8 +116,9 @@ def _partial_manifest_path(out_dir):
     return os.path.join(out_dir, "partial.json")
 
 
-def _save_partial(out_dir, manifest, write_params, write_opt, write_ema=None,
-                  write_record=None, before_params_replace=None):
+def _save_partial(out_dir, manifest, write_params, write_opt,
+                  write_record=None, before_params_replace=None, *,
+                  write_ema=None):
     """Write one rolling mid-epoch checkpoint generation.
 
     The state files carry the epoch and step in their names and the manifest,
@@ -132,9 +133,15 @@ def _save_partial(out_dir, manifest, write_params, write_opt, write_ema=None,
 
     tag = f"partial.e{int(manifest['epoch']):04d}.s{int(manifest['step']):06d}"
     names = {"params_file": tag + ".eqx", "opt_file": tag + ".opt.eqx"}
+    efile = None
     if write_ema is not None:
         names["ema_file"] = tag + ".ema.eqx"
-        _atomic_write(os.path.join(out_dir, names["ema_file"]), write_ema)
+        efile = os.path.join(out_dir, names["ema_file"])
+        if before_params_replace is None:
+            _atomic_write(efile, write_ema)
+        else:
+            _atomic_write(efile, write_ema,
+                          before_replace=lambda tmp: before_params_replace(efile, tmp))
     pfile = os.path.join(out_dir, names["params_file"])
     if before_params_replace is None:
         _atomic_write(pfile, write_params)
@@ -149,7 +156,10 @@ def _save_partial(out_dir, manifest, write_params, write_opt, write_ema=None,
     # refused until the whole generation is published
     if write_record is not None:
         write_record(pfile)
-    keep = {*names.values(), tag + ".knobs.json", tag + ".eqx.dycore.json"}
+        if efile is not None:
+            write_record(efile)
+    keep = {*names.values(), tag + ".knobs.json", tag + ".eqx.dycore.json",
+            tag + ".ema.eqx.dycore.json"}
     for f in (glob.glob(os.path.join(out_dir, "partial.e*.eqx"))
               + glob.glob(os.path.join(out_dir, "partial.e*.knobs.json"))
               + glob.glob(os.path.join(out_dir, "partial.e*.dycore.json"))):
@@ -1955,8 +1965,10 @@ def _main(argv=None):
             try:
                 if _ema_src is None or not _os.path.exists(_ema_src):
                     raise FileNotFoundError("no EMA file saved with this checkpoint")
-                _ema_full = eqx.tree_deserialise_leaves(
-                    _ema_src, eqx.combine(arr, static))
+                _ema_full = load_checked(
+                    _ema_src, _dyo, lambda: eqx.tree_deserialise_leaves(
+                        _ema_src, eqx.combine(arr, static)),
+                    what="EMA weights")
                 _ema["tree"] = eqx.filter(_ema_full, jax.tree.map(
                     lambda x: x is not None, arr, is_leaf=lambda x: x is None))
                 del _ema_full            # no second device copy during the gate
@@ -2104,10 +2116,15 @@ def _main(argv=None):
             write_knob_record(eqx.combine(cur_arr, _static_h), ppath)
             _atomic_write(opath, lambda t: eqx.tree_serialise_leaves(
                 t, cur_opt_state))
+            _ema_dy_stamp = [None]
             if cur_ema is not None:
-                _atomic_write(_ema_path(cfg.out_dir, epoch),
+                _epath = _ema_path(cfg.out_dir, epoch)
+                _atomic_write(_epath,
                               lambda t: eqx.tree_serialise_leaves(
-                                  t, checkpoint_view(eqx.combine(cur_ema, _static_h))))
+                                  t, checkpoint_view(eqx.combine(cur_ema, _static_h))),
+                              before_replace=lambda tmp: _ema_dy_stamp.__setitem__(
+                                  0, write_dycore_record(
+                                      _epath, _dyo, payload=tmp, committed=False)))
             # Written LAST: it is the marker that says this epoch is
             # complete, and the chain wrapper keys its progress check off it.
             _atomic_write(fpath, lambda t: pathlib.Path(t).write_text(
@@ -2118,6 +2135,8 @@ def _main(argv=None):
             # dycore commit last: until the epoch is fully published its
             # record stays uncommitted (refused on resume)
             write_dycore_record(ppath, _dyo, stamp=_dy_stamp[0])
+            if cur_ema is not None:
+                write_dycore_record(_epath, _dyo, stamp=_ema_dy_stamp[0])
 
     _every = int(cfg.checkpoint_every_steps)
 
@@ -2133,7 +2152,7 @@ def _main(argv=None):
             return
         from legoesm.ml.checkpoint_io import write_knob_record
         from legoesm.ml.training import checkpoint_view
-        _pdy_stamp = [None]   # phase-1 stamp of the partial's dycore record
+        _pdy_stamp = {}   # phase-1 stamps of the partial's dycore records, by file
         _save_partial(
             cfg.out_dir,
             {"schema": _MANIFEST_SCHEMA, "frozen": frozen_names,
@@ -2143,14 +2162,16 @@ def _main(argv=None):
             lambda t: eqx.tree_serialise_leaves(
                 t, checkpoint_view(eqx.combine(cur_arr, _static_h))),
             lambda t: eqx.tree_serialise_leaves(t, cur_opt_state),
-            None if cur_ema is None else (lambda t: eqx.tree_serialise_leaves(
-                t, checkpoint_view(eqx.combine(cur_ema, _static_h)))),
+            write_ema=None if cur_ema is None else (
+                lambda t: eqx.tree_serialise_leaves(
+                    t, checkpoint_view(eqx.combine(cur_ema, _static_h)))),
             write_record=lambda p: (
-                write_knob_record(eqx.combine(cur_arr, _static_h), p),
-                write_dycore_record(p, _dyo, stamp=_pdy_stamp[0])),   # commit
+                None if p.endswith(".ema.eqx")
+                else write_knob_record(eqx.combine(cur_arr, _static_h), p),
+                write_dycore_record(p, _dyo, stamp=_pdy_stamp[p])),   # commit
             # two-phase record: uncommitted, stamped from the temp payload
             before_params_replace=lambda p, tmp: _pdy_stamp.__setitem__(
-                0, write_dycore_record(p, _dyo, payload=tmp, committed=False)))
+                p, write_dycore_record(p, _dyo, payload=tmp, committed=False)))
 
     # Per-epoch shuffle (deck ``shuffle_seed``): a pure function of the epoch,
     # so every process and every mid-epoch resume draws the same order.

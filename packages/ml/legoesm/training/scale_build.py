@@ -1731,6 +1731,11 @@ def _build_mode_components_sfno_full(cfg, yml):
     grid = create_gaussian_grid(n_max)
     sigma = create_sigma_coordinate(nlev)
     pe_config = _spectral_pe_config(yml)       # its filter fields only
+    if pe_config.T_damping_pressure_surfaces:
+        raise ValueError(
+            "spectral_t_damping_pressure_surfaces is set but mode sfno_full "
+            "replaces the spectral PE dycore with the SFNO (no T damping to "
+            "correct); it would be silently inert. Remove the key for sfno_full.")
     hours_per_step = wb_sfno_full_step_hours(yml)
     dt = float(hours_per_step * 3600)
     flux_on = wb_sfno_full_flux_inputs(yml)
