@@ -408,7 +408,7 @@ def test_report_sbatch_maps_only_numbered_days_up_to_n(tmp_path):
                   % (wt / "packages" / "core" / "stamp.py", sha))
     py.chmod(0o755)
     # minimal PATH plus the directory holding git (not in /usr/bin on every cluster)
-    env = {"PATH": f"{pathlib.Path(shutil.which('git')).parent}:/usr/bin:/bin", "DIAG_DIR": str(diag)}
+    env = {"PATH": f"/usr/bin:/bin:{pathlib.Path(shutil.which('git')).parent}", "DIAG_DIR": str(diag)}
     # "0060" must mean day 60 (bash would read a leading-zero number as octal)
     r = subprocess.run(["bash", str(_SBATCH), str(out), "0060", "5", "0.0", str(py)], capture_output=True,
                        text=True, env=env)
