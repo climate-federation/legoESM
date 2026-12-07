@@ -925,6 +925,7 @@ def _evaluate_variant(
             # missed, so it scored a different model from the one trained.
             clip_q=True,
             clip_q_width_kg_kg=float(spec_cfg.sfno_clip_q_width_kg_kg),
+            conserve_water_clip=True,
             spectral_filter_strength=(
                 spec_cfg.pe_config.spectral_filter_strength),
             spectral_filter_order=spec_cfg.pe_config.spectral_filter_order,

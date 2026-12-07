@@ -851,3 +851,74 @@ def test_area_ref_is_a_pure_scale_and_must_be_partition_independent():
     wrong = np.asarray(conservative_positive_clip_global(
         q, w, area=per_rank, area_ref=1.0)[0])
     assert not np.allclose(wrong, full, rtol=1e-9)
+
+
+class TestSmoothClipFn:
+    """``clip_fn``: a smooth positive part (the sfno_full clip) that returns
+    LESS than q inside its band; the column factor may then exceed 1, and the
+    column integral is still exact."""
+
+    @staticmethod
+    def _smooth(q):
+        from legoesm.ml.conservation import clip_humidity
+        return clip_humidity(q, width_kg_kg=1e-3)
+
+    def test_column_integral_exact_with_band_values(self):
+        # positive column with values inside the band and no negatives: the
+        # smooth clip alone loses mass; the rescale must restore it (factor>1)
+        q = jnp.array([[5e-4, 2e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        assert float(jnp.sum(self._smooth(q) * w)) < float(jnp.sum(q * w))
+        np.testing.assert_allclose(float(jnp.sum(out * w)),
+                                   float(jnp.sum(q * w)), rtol=1e-13)
+        assert float(out.min()) >= 0.0
+
+    def test_with_negatives(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2], [1e-3, -1e-4, 2e-3, 4e-3]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        np.testing.assert_allclose(np.asarray(jnp.sum(out * w, axis=-1)),
+                                   np.asarray(jnp.sum(q * w, axis=-1)),
+                                   rtol=1e-13)
+        assert float(out.min()) >= 0.0
+
+    def test_default_is_the_hard_clip_unchanged(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        a, _ = conservative_positive_clip(q, w)
+        b, _ = conservative_positive_clip(q, w, clip_fn=lambda x: jnp.maximum(x, 0.0))
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+    def test_global_variant_passes_it_through(self):
+        from legoesm.core.conservation import conservative_positive_clip_global
+        # no net-negative column: the global step is a no-op, so the global
+        # result must equal the column result WITH the smooth clip, and differ
+        # from the hard-clip one (fails if clip_fn is not forwarded)
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2], [1e-3, -1e-4, 2e-5, 4e-3]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out = conservative_positive_clip_global(q, w, clip_fn=self._smooth)[0]
+        col = conservative_positive_clip(q, w, clip_fn=self._smooth)[0]
+        hard = conservative_positive_clip_global(q, w)[0]
+        np.testing.assert_allclose(np.asarray(out), np.asarray(col), rtol=1e-13)
+        assert float(jnp.max(jnp.abs(out - hard))) > 1e-6
+        # with a net-negative column the global total is still exact
+        q2 = q.at[0].set(jnp.array([-5e-3, 1e-4, 2e-4, -1e-3]))
+        out2 = conservative_positive_clip_global(q2, w, clip_fn=self._smooth)[0]
+        np.testing.assert_allclose(float(jnp.sum(out2 * w)),
+                                   float(jnp.sum(q2 * w)), rtol=1e-13)
+        assert float(out2.min()) >= 0.0
+
+    def test_gradient_finite_through_the_smooth_rescale(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        g = jax.grad(lambda x: jnp.sum(
+            conservative_positive_clip(x, w, clip_fn=self._smooth)[0] ** 2))(q)
+        assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.abs(g).sum()) > 0
+
+    def test_degenerate_tiny_column_keeps_its_water(self):
+        # codex 2026-12-07: q=1e-22 all-positive columns kept clip_fn(q)~1e-37
+        q = jnp.array([[1e-22], [1e-22]])
+        w = jnp.array([1e5])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        np.testing.assert_allclose(np.asarray(out), np.asarray(q), rtol=1e-13)

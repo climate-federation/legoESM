@@ -45,6 +45,7 @@ from legoesm.ml.normalization import (
     denormalize,
 )
 from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+from legoesm.core.conservation import conservative_positive_clip_global
 from legoesm.ml.conservation import (
     clip_humidity,
     correct_dry_air_mass,
@@ -83,15 +84,20 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         the loss, so the optimizer never sees a state reachable only through
         negative moisture. No-op when the state carries no ``q_v``.
 
-        NOT moisture-conserving, and deliberately so: ``max(q, 0)`` ADDS water
-        wherever the prediction was negative, and nothing downstream removes it
-        (``correct_moisture_budget`` is unimplemented, so ACE2's compensating
-        global precipitation rescale — its corrector steps 3-4 — is absent).
-        It also has zero derivative in the clamped cells, so the loss provides
-        no direct gradient pushing them back positive; the pressure to avoid
-        negative q comes only from the surrounding unclamped cells. Accepted
-        because unbounded negative q corrupts virtual temperature and hence the
-        whole column, which is strictly worse than a small moisture source.
+        On its own NOT water-conserving: zeroing a negative value ADDS water.
+        Measured on the trained WB v9 checkpoint (2026-12-07, 4 seasons of
+        2015, 5-day leads): +0.16..0.19 kg/m2/day global mean, ~6 % of
+        evaporation. ``conserve_water_clip`` (default on) removes that source.
+    conserve_water_clip : bool
+        Make the clip water-conserving (user 2026-12-07; votes in the commit):
+        each water tracer goes through
+        ``core.conservation.conservative_positive_clip_global`` with the clip
+        above as its positive part -- per column the positives are rescaled
+        so the column integral of q dsigma p_s / g is unchanged, and the
+        residual of net-negative columns is taken proportionally from all
+        positive cells (Gaussian-weight area), so the global water total is
+        exact. ``False`` reproduces the clip that the checkpoints trained
+        before this date used.
     clip_q_width_kg_kg : float
         Width [kg/kg] of the C1 smoothing band of that clip
         (``clip_humidity(q, width_kg_kg=...)``, built on
@@ -141,6 +147,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     correct_moisture_budget: bool = False  # not yet wired in _apply_conservation
     clip_q: bool = False
     clip_q_width_kg_kg: float = 1.0e-7
+    conserve_water_clip: bool = True
     use_normalization: bool = False
     time_integrator: str = "ssp_rk3"
     # 0.0 = legacy (no damping). Callers that roll autoregressively MUST set
@@ -602,12 +609,31 @@ class SFNOPrimitiveEquationModel:
 
         if self.config.clip_q and new_state.tracers:
             _w = float(self.config.clip_q_width_kg_kg)
+
+            def _clip(q):
+                return clip_humidity(q, width_kg_kg=_w)
+
+            if self.config.conserve_water_clip:
+                # Tracers are (n_lat, n_lon, nlev): layer mass dsigma * p_s
+                # (g cancels), area = Gaussian latitude weights per column.
+                _ps = jnp.exp(sh_synthesis(self.grid, new_state.lnps_hat.data))
+                _wgt = (_ps[..., None]
+                        * jnp.asarray(self.sigma_coord.dsigma)[None, None, :])
+                _area = jnp.broadcast_to(
+                    jnp.asarray(self.grid.weights)[:, None], _ps.shape)
+
+                def _fix(q):
+                    return conservative_positive_clip_global(
+                        q, _wgt.astype(q.dtype), area=_area,
+                        clip_fn=_clip)[0]
+            else:
+                _fix = _clip
             new_state = new_state._replace(
                 tracers={
                     name: (
-                        t.replace(data=clip_humidity(t.data, width_kg_kg=_w))
+                        t.replace(data=_fix(t.data))
                         if hasattr(t, "replace")
-                        else clip_humidity(t, width_kg_kg=_w)
+                        else _fix(t)
                     )
                     if name.startswith("q") else t
                     for name, t in new_state.tracers.items()

@@ -365,7 +365,7 @@ def after_convection_positivity(tracers, T, dp):
     return out, T, diag
 
 
-def conservative_positive_clip(q, weight, axis=-1, eps=1e-30):
+def conservative_positive_clip(q, weight, axis=-1, eps=1e-30, clip_fn=None):
     """Clip ``q`` to zero WITHOUT creating mass: borrow the deficit back.
 
     A plain ``max(q, 0)`` on a tracer left negative by non-monotone transport
@@ -401,6 +401,12 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30):
         cancel in the ratio and may be omitted.
     axis : int
         Axis to conserve along (the vertical for a column fixer).
+    clip_fn : callable, optional
+        The positive part applied before the rescale; ``None`` (default) is
+        the hard ``max(q, 0)``.  A smooth clip (e.g. the sfno_full
+        ``clip_humidity``) may return LESS than ``q`` inside its band, so
+        the column factor may then exceed 1 (positives scaled UP to restore
+        the integral); with the default it never does.
     eps : float
         Positive-mass floor below which a column is DEGENERATE: no rescale is
         attempted (nothing meaningful to borrow from).  The effective
@@ -452,7 +458,7 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30):
             f"sqrt(finfo.tiny) = {eps_eff:.2e}, too coarse for mixing-ratio "
             "conservation (degenerate columns could create O(g/kg) mass). "
             "Use float32/bfloat16 or wider.")
-    q_clip = jnp.maximum(q, 0.0)
+    q_clip = jnp.maximum(q, 0.0) if clip_fn is None else clip_fn(q)
     before = jnp.sum(q * w, axis=axis, keepdims=True)
     after = jnp.sum(q_clip * w, axis=axis, keepdims=True)
     created = jnp.sum(jnp.maximum(-q, 0.0) * w)
@@ -467,11 +473,20 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30):
     safe_after = jnp.where(live, after, 1.0)
     factor = jnp.where(live, before / safe_after,
                        jnp.where(before > 0.0, 1.0, 0.0))
-    return q_clip * jnp.clip(factor, 0.0, 1.0), created
+    if clip_fn is None:
+        return q_clip * jnp.clip(factor, 0.0, 1.0), created
+    # A smooth clip_fn returns less than q in its band, so a degenerate
+    # positive column would lose its water if it kept clip_fn(q); fall back to
+    # the hard clip there (exact for an all-positive column, eps_eff-bounded
+    # otherwise -- the default's contract).
+    out = q_clip * jnp.clip(factor, 0.0, None)
+    return jnp.where(live, out, jnp.where(before > 0.0, jnp.maximum(q, 0.0),
+                                          0.0)), created
 
 
 def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
-                                      sum_fn=None, area=None, area_ref=None):
+                                      sum_fn=None, area=None, area_ref=None,
+                                      clip_fn=None):
     """Column-local borrow PLUS global residual redistribution.
 
     :func:`conservative_positive_clip` zeroes a net-negative column (nothing
@@ -507,7 +522,8 @@ def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
     mean cell area (a per-rank mean would scale each rank's share of one
     allreduced residual differently).
     """
-    q_col, created = conservative_positive_clip(q, weight, axis=axis, eps=eps)
+    q_col, created = conservative_positive_clip(q, weight, axis=axis, eps=eps,
+                                                clip_fn=clip_fn)
     w = jnp.asarray(weight, dtype=q.dtype)
     if area is not None:
         a = jnp.asarray(area, dtype=q.dtype)

@@ -1730,6 +1730,7 @@ def _build_mode_components_sfno_full(cfg, yml):
         n_forcing_channels=n_force,
         correct_mass=True, correct_moisture_budget=False,
         clip_q=True, clip_q_width_kg_kg=float(width),
+        conserve_water_clip=True,
         spectral_filter_strength=pe_config.spectral_filter_strength,
         spectral_filter_order=pe_config.spectral_filter_order,
         use_normalization=True)

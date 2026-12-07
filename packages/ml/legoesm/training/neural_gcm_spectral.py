@@ -4596,6 +4596,7 @@ def train_sfno_full_spectral(
         # width sfno_clip_q_width_kg_kg (0 = the hard clamp).
         clip_q=True,
         clip_q_width_kg_kg=float(config.sfno_clip_q_width_kg_kg),
+        conserve_water_clip=True,
         # Post-step damping of the vor/div cascade that spectral
         # differentiation of the network's u,v feeds each macro step. Read
         # from the SAME pe_config the dycore rollout uses (never a private
