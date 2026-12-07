@@ -39,7 +39,7 @@ To run without forcing files (the script will generate them)::
 
 To target a specific grid type::
 
-    --grid-type {cubed_sphere,gaussian,latlon,voronoi}
+    --grid-type {latlon (default),cubed_sphere,gaussian,voronoi}
 
 The script always passes ``--monthly-means`` so post-run validation
 tools (``scripts/validate/validate_amip_run.py``) can read zonal-mean diagnostics.
@@ -193,7 +193,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--diag-days", type=int, default=5)
     parser.add_argument("--checkpoint-days", type=int, default=0)
 
-    parser.add_argument("--grid-type", type=str, default="cubed_sphere",
+    # Default lat-lon (user decision 2026-12-05, #2782): the cube AMIP lane is
+    # refused until FV3-duo parity.
+    parser.add_argument("--grid-type", type=str, default="latlon",
                         choices=["cubed_sphere", "gaussian", "latlon",
                                  "mpas",
                                  # Legacy aliases for the SCVT mesh,
@@ -244,9 +246,11 @@ def main(argv: list[str] | None = None) -> int:
     # zenith-dependent ocean albedo (Briegleb 1992): ON by default for
     # the production stack; both require/imply their upstream channel
     # (aerosol external forcing; rrtmg radiation).  Disable for
-    # bit-compat with pre-2026-06 runs.
+    # bit-compat with pre-2026-06 runs.  Default None -> resolved in main():
+    # OFF on lat-lon (user decision 2026-12-05, #2782: the lat-lon deck's
+    # sundqvist clouds refuse a CCN droplet number), ON on other grids.
     parser.add_argument("--aerosol-ccn", dest="aerosol_ccn",
-                        action="store_true", default=True)
+                        action="store_true", default=None)
     parser.add_argument("--no-aerosol-ccn", dest="aerosol_ccn",
                         action="store_false")
     parser.add_argument("--dynamic-albedo", dest="dynamic_albedo",
@@ -332,6 +336,9 @@ def main(argv: list[str] | None = None) -> int:
             args.discretization = "spectral"
         else:
             args.discretization = "finite_volume"
+
+    if args.aerosol_ccn is None:
+        args.aerosol_ccn = args.grid_type != "latlon"
 
     # ``ModelDriver`` only consumes the volcanic file when
     # ``aerosol_forcing == "external"``.  When the user disables
@@ -565,7 +572,10 @@ def main(argv: list[str] | None = None) -> int:
     if (args.aerosol_ccn and aerosol_active
             and args.microphysics == "morrison" and _pipeline_path):
         cmd.append("--aerosol-ccn")
-    elif args.aerosol_ccn:
+    else:
+        # Name the choice in the run command (vote V7, #2782).
+        cmd.append("--no-aerosol-ccn")
+    if args.aerosol_ccn and "--aerosol-ccn" not in cmd:
         print("[deck] NOTE: aerosol-CCN coupling skipped "
               f"(aerosol_active={aerosol_active}, "
               f"microphysics={args.microphysics!r}, "

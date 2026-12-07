@@ -67,13 +67,12 @@ NOT production: it wraps `run_amip.py` with a historical resolution-16, L30 Sund
 Louis smoke stack on flat terrain (no land) and synthetic forcing by default,
 to exercise the transient forcing plumbing (prescribed SST/SIC + GHG, ozone,
 solar, aerosol, volcanic) on lat-lon, Gaussian/spectral and MPAS/Voronoi.
-Its default `--grid-type cubed_sphere` (with `--discretization
-finite_volume`) is a retired cubed-sphere selection and is refused; pass
-`--grid-type latlon`, `gaussian` or `voronoi`. On `latlon` (the cubed-sphere and
-lat-lon pipeline paths are the only ones where the deck forwards it) its default
-aerosol-CCN coupling (`--aerosol-ccn`) is refused together with its Sundqvist clouds (`cloud scheme
-'sundqvist' with an in-cloud (aerosol/CCN) droplet number: no reference ...`),
-so pass `--no-aerosol-ccn`.
+Its default grid is `--grid-type latlon`; `gaussian` and `voronoi` also run,
+while `cubed_sphere` (with `--discretization finite_volume`) is a retired
+cubed-sphere selection and is refused. On `latlon` the deck's aerosol-CCN
+coupling is off by default (`--no-aerosol-ccn`), because `--aerosol-ccn` is
+refused together with its Sundqvist clouds (`cloud scheme 'sundqvist' with an
+in-cloud (aerosol/CCN) droplet number: no reference ...`).
 
 Pick the level that matches what you want:
 
