@@ -210,6 +210,12 @@ def test_adapter_fills_years_linear_p_zonal_mean_and_dates(tmp_path):
     w = (p_mid[0, 1] - 100.0) / (3.5e4 - 100.0)
     np.testing.assert_allclose(got[0, 1], (1 - w) * xj[0] + w * xj[1], rtol=1e-12)
     np.testing.assert_allclose(got[0, 2], xj[2], rtol=1e-12)
+    # a one-year file serves that year, and is never cycled into the next
+    f1 = tmp_path / "h2o_1979.nc"
+    m.adapt_h2o_ch4ox(_source_ds(), 1979, 1979).to_netcdf(f1)
+    assert h2o_ch4ox_time_index(str(f1), 196.0, 1979) == pytest.approx(6.0, abs=1e-12)
+    with pytest.raises(ValueError, match="outside its coverage"):
+        h2o_ch4ox_time_index(str(f1), 400.0, 1979)
 
 
 def test_make_physics_adds_source_only_on_mpas():
@@ -250,6 +256,22 @@ def test_column_loop_refreshes_the_source_when_it_is_the_only_forcing():
     assert len(sets) == 1
     gates = [n for n in path_to(tree, sets[0], []) if isinstance(n, ast.If)]
     assert gates
+
+    class Off(dict):                    # every other name / attribute unset
+        def __missing__(self, k):
+            return None
+
+    class Obj:
+        def __init__(self, f):
+            self.cam6_h2o_ch4ox_file = f
+
+        def __getattr__(self, k):
+            return None
+
+    def opens(g, f):
+        return bool(eval(compile(ast.Expression(g.test), "<gate>", "eval"),  # noqa: S307
+                         {}, Off(cfg=Obj(f), self=Obj(None))))
     for g in gates:
-        assert "cam6_h2o_ch4ox_file" in ast.unparse(g.test), ast.unparse(g.test)
+        assert opens(g, "/x.nc"), ast.unparse(g.test)
+    assert not opens(gates[-1], None)
 

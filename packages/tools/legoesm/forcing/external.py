@@ -2179,12 +2179,10 @@ H2O_CH4OX_UNITS = "molecules/cm3/s"
 def h2o_ch4ox_time_index(path: str, day: float, start_year: int) -> float:
     """Fractional record index of simulation ``day`` in the adapted CAM6
     CH4-oxidation H2O file (record ``floor`` + time weight), with the
-    multi-year reader's coverage check.  Every physics step (vote S2 C)."""
+    multi-year reader's coverage check (never cycled: a one-year file
+    serves that year only).  Every physics step (vote S2 C)."""
     mid_days, first_date, _, _, _ = _load_monthly_zonal_with_levels(
         path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS)
-    if len(mid_days) <= 12:
-        raise ValueError(f"{path!r}: expected the multi-year file written by "
-                         "adapt_cesm_forcing.py h2o_ch4ox")
     return float(_interp_monthly_noncyclic(
         mid_days, np.arange(len(mid_days), dtype=np.float64),
         _simday_to_file_day(day, start_year, first_date), path))
