@@ -456,6 +456,9 @@ def apply_predicted_sundqvist_rain_survival_fraction(
         dN_r_dt=zeros,
         dN_i_dt=zeros,
         precipitation=precipitation,
+        # gscond's carry for the next call: the rebuild rescales only the
+        # precipitation evaporation, so the post-gscond state is unchanged
+        carry=rates.carry,
     )
 
 
