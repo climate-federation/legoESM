@@ -153,21 +153,25 @@ def _bulk_column(dt, coeffs, T_sfc, T_low=230.0, q_low=4e-5):
             float(saturation_specific_humidity(T_sfc, p_s).ravel()[0]))
 
 
+_GAINS = [1.0, constants.c_pd / constants.c_vd]   # fixed pressure; ICON (fixed volume)
+
+
+@pytest.mark.parametrize("gain", _GAINS)
 @pytest.mark.parametrize("T_sfc", [300.0, 180.0])
-def test_implicit_bulk_never_crosses_the_surface(T_sfc):
-    """The implicit exchange (4th coefficient = the lane's heat gain, ICON's
-    c_pd/c_vd) relaxes the lowest layer toward the skin without crossing it
-    at any step, warming and cooling: one huge step lands on T_sfc to the
-    linearised residual; the explicit law at the same step crosses by far.
-    Sensible heat alone (latent=False): with vapour the charged latent heat's
-    enthalpy correction moves the balance point off T_sfc (physics, not
-    overshoot).  Vapour, run moist, lands on q_sat(T_sfc) the same way."""
+def test_implicit_bulk_never_crosses_the_surface(T_sfc, gain):
+    """The exchange relaxes the lowest layer toward the skin without crossing
+    it at any step, warming and cooling, for the lane's heat gain: one huge
+    step lands on T_sfc to the linearised residual, where the explicit law
+    (the dt -> 0 rate) would cross by far.  Sensible heat alone
+    (latent=False): with vapour the charged latent heat's enthalpy correction
+    moves the balance point off T_sfc (physics, not overshoot).  Vapour, run
+    moist, lands on q_sat(T_sfc) the same way."""
     import jax
     if not jax.config.jax_enable_x64:
         pytest.skip("needs JAX_ENABLE_X64=1")
     # this column's thick bottom layer under ~1 m/s relaxes in ~1e5 s, so the
     # one-step residual gap/(1 + dt/tau) needs dt ~ 1e9 to fall under 0.1 K
-    gain, dt, T_low, q_low = constants.c_pd / constants.c_vd, 1.0e9, 230.0, 4e-5
+    dt, T_low, q_low = 1.0e9, 230.0, 4e-5
     dT, *_ = _bulk_column(dt, (4.4e-3, 4.4e-3, False, gain), T_sfc)
     T_new = T_low + gain * dt * dT
     assert (T_sfc - T_new) * (T_sfc - T_low) >= 0.0, T_new
@@ -176,26 +180,35 @@ def test_implicit_bulk_never_crosses_the_surface(T_sfc):
     q_new = q_low + dt * dq
     assert (qs - q_new) * (qs - q_low) >= 0.0, q_new
     assert abs(q_new - qs) < 1e-2 * abs(q_low - qs), q_new
-    dT_x, *_ = _bulk_column(dt, (4.4e-3, 4.4e-3, False), T_sfc)
+    dT_x, *_ = _bulk_column(1e-9, (4.4e-3, 4.4e-3, False, gain), T_sfc)
     assert abs(gain * dt * dT_x) > 10.0 * abs(T_sfc - T_low)
 
 
-def test_implicit_bulk_tends_to_the_explicit_law_and_closes():
-    """At a step far below the relaxation time the implicit rates equal the
-    explicit ones; at any step the reported flux is the one the column took
+@pytest.mark.parametrize("gain", _GAINS)
+def test_implicit_bulk_tends_to_the_explicit_law_and_closes(gain):
+    """At a step far below the relaxation time the rates equal the explicit
+    law's; at any step the reported flux is the one the column took
     (c_pd dT dp / g = shflx + the latent enthalpy correction)."""
     import jax
     from legoesm.atmosphere.physics.turbulence.surface_layer import (
+        bottom_layer_surface_kick, constant_bulk_surface_fluxes,
         latent_enthalpy_correction)
+    from legoesm.grids.vertical import create_sigma_coordinate
     if not jax.config.jax_enable_x64:
         pytest.skip("needs JAX_ENABLE_X64=1")
+    # the explicit law on _bulk_column's column (T_low 230, q_low 4e-5, calm)
+    sigma, p_s, T_sfc = create_sigma_coordinate(8, sigma_top=0.01), 1.0e5, 300.0
+    p_low = float(sigma.pressure_at_full(jnp.asarray([p_s]))[..., -1].ravel()[0])
+    sh_x, lh_x = constant_bulk_surface_fluxes(
+        230.0, 4e-5, 0.0, 0.0, p_low, p_s, T_sfc, 4.4e-3, 4.4e-3)
+    dp = float(sigma.layer_thickness_dp(jnp.asarray([p_s]))[..., -1].ravel()[0])
+    dT_x, dq_x, _ = bottom_layer_surface_kick(sh_x, lh_x, T_sfc, dp)
     # relative gap ~ dt / tau, ~1e-14 at dt 1e-9 (this column: tau ~ 1e5 s)
-    ex = _bulk_column(1e-9, (4.4e-3, 4.4e-3, True), 300.0)
-    im = _bulk_column(1e-9, (4.4e-3, 4.4e-3, True, constants.c_pd / constants.c_vd), 300.0)
-    np.testing.assert_allclose(im[:4], ex[:4], rtol=1e-10)
-    dT, dq, sh, lh, dp, _ = _bulk_column(1800.0, (4.4e-3, 4.4e-3, True, 1.4), 300.0)
-    assert sh < ex[2]
-    evap = lh / float(charged_latent_heat("constant", jnp.asarray(300.0)))
+    im = _bulk_column(1e-9, (4.4e-3, 4.4e-3, True, gain), T_sfc)
+    np.testing.assert_allclose(im[:4], [dT_x, dq_x, sh_x, lh_x], rtol=1e-10)
+    dT, dq, sh, lh, dp, _ = _bulk_column(1800.0, (4.4e-3, 4.4e-3, True, gain), T_sfc)
+    assert sh < float(sh_x)
+    evap = lh / float(charged_latent_heat("constant", jnp.asarray(T_sfc)))
     np.testing.assert_allclose(dq, constants.g * evap / dp, rtol=1e-12)
     np.testing.assert_allclose(
         constants.c_pd * dT * dp / constants.g,
@@ -217,7 +230,7 @@ def test_implicit_bulk_gradient():
     nlev = 8
     sigma = create_sigma_coordinate(nlev, sigma_top=0.01)
     grid = make_scm_grid(latitude_deg=0.0)
-    fn = make_surface_bulk_physics(4.4e-3, 4.4e-3, True, implicit_dt=1800.0,
+    fn = make_surface_bulk_physics(4.4e-3, 4.4e-3, True, 1800.0,
                                    heat_gain=constants.c_pd / constants.c_vd)
 
     def f(T_sfc, T_low):

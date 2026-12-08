@@ -150,8 +150,11 @@ column lanes:
   linear at fixed density), fluxes and rates scaled alike, so sensible heat
   never carries the layer across the skin and vapour never across
   `q_sat(T_sfc)`.  (Moist, the charged latent heat's enthalpy correction
-  shifts the heat balance point off `T_sfc` by design.)  Other lanes keep
-  the explicit law;
+  shifts the heat balance point off `T_sfc` by design.)  Every other lane
+  takes the same implicit step with gain 1 (heat at fixed pressure), via
+  `surface_layer.implicit_bulk_surface_fluxes`; measured, the explicit law
+  crossed the skin there too above 15-19 m/s at an 1800 s physics step on
+  L32/L40 (44 m/s at 600 s);
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)
