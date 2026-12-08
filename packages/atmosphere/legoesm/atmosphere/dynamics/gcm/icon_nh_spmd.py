@@ -26,6 +26,13 @@ _AX = "device"
 _CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
 
 
+def _put(a, sharding):
+    """Place a host array on ``sharding`` (works single- and multi-process:
+    every process holds the same host copy and supplies its own shards)."""
+    a = np.asarray(a)
+    return jax.make_array_from_callback(a.shape, sharding, lambda i: a[i])
+
+
 def _entity(name):
     return "e" if name in ("vn", "vn_traj", "mass_flx_me") else "c"
 
@@ -46,14 +53,13 @@ class ICONShardedStep:
         self._sharded = [hasattr(o, "shape") and o.ndim > 0 and o.shape[0] in sizes.values()
                          for o in orig]
         dev = NamedSharding(mesh, P(_AX))
-        sh_args = [jax.device_put(jnp.asarray(a), dev)
-                   for a, s in zip(loc, self._sharded) if s]
+        sh_args = [_put(a, dev) for a, s in zip(loc, self._sharded) if s]
         static = [a for a, s in zip(loc, self._sharded) if not s]
         sched = lay.schedule
-        halo_args = tuple(tuple(jax.device_put(sched[k][r], dev) for k in (
+        halo_args = tuple(tuple(_put(sched[k][r], dev) for k in (
             "send_cell_idx", "recv_cell_pos", "send_edge_idx", "recv_edge_pos"))
             for r in range(sched["n_rounds"]))
-        fix = tuple(jax.device_put(jnp.asarray(lay.fix[k]), dev) for k in "ce")
+        fix = tuple(_put(lay.fix[k], dev) for k in "ce")
         perms, per, max_l = sched["ppermute_perms"], lay.per, lay.max_l
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
 
@@ -116,7 +122,7 @@ class ICONShardedStep:
                                      P(_AX), P(_AX)),
                            out_specs=(spec, prep_spec))
             self._fns[key] = jax.jit(fn)
-        return self._fns[key](state, jnp.asarray(dt), self._sh_args, self._halo_args,
+        return self._fns[key](state, jnp.asarray(dt, state.rho.dtype), self._sh_args, self._halo_args,
                               *self._fix)
 
     def shard(self, state):
@@ -126,10 +132,10 @@ class ICONShardedStep:
             if a is None:
                 return None
             if name in ("initial", "marchuk_even"):
-                return jax.device_put(jnp.asarray(a), rep)
+                return _put(a, rep)
             k = _entity(name)
             idx = lay.src[k][:, :lay.per[k]].reshape(-1)
-            return jax.device_put(jnp.asarray(np.asarray(a)[idx]), dev)
+            return _put(np.asarray(a)[idx], dev)
         return type(state)(*(put(f, getattr(state, f)) for f in state._fields))
 
     def unshard(self, state, n_global: dict):

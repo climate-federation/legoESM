@@ -41,13 +41,27 @@ CASE = textwrap.dedent('''
                        jnp.ones_like(st.rho)], axis=2)
         st = st._replace(tracers=q, marchuk_even=jnp.asarray(0.0, st.rho.dtype))
         model = nh.ICONNonhydrostaticModel(g, m)
+        # Reference: the global step with the grid passed as ARGUMENTS, as the
+        # sharded step receives it.  The model's own jit closes over the grid
+        # and XLA constant-folds it, which moves w / ddt_w_adv by ~1e-11
+        # relative on its own (floor_probe, results/icon_gpu/spmd).
+        leaves, tdef = jax.tree.flatten((g, m, model.lsq_pinv))
+        isarr = [hasattr(x, "shape") and x.ndim > 0 for x in leaves]
+
+        @jax.jit
+        def ref_step(s, dt, arrs):
+            it = iter(arrs)
+            gg, mm, lp = tdef.unflatten([next(it) if f else x for x, f in zip(leaves, isarr)])
+            return nh.icon_nh_step(s, dt, grid=gg, metrics=mm, cfg=model.config,
+                                   tracer_cfg=model.tracer_config, lsq_pinv=lp)
+        arrs = [x for x, f in zip(leaves, isarr) if f]
         sh = ICONShardedStep(model, Mesh(np.array(jax.devices()[:n_dev]), ("device",)), depth)
         ref, s = st, sh.shard(st)
         n = {"c": g.n_cells, "e": g.n_edges}
         out = {"rounds": sh.lay.schedule["n_rounds"], "max_l": sh.lay.max_l["c"],
                "per": sh.lay.per["c"]}
         for i in range(steps):
-            ref, pr = model.step_with_fluxes(ref, dt)
+            ref, pr = ref_step(ref, jnp.asarray(dt, st.rho.dtype), arrs)
             s, ps = sh.step(s, dt)
             a, b = nh.ICONNHState(*ref)._asdict(), sh.unshard(s, n)._asdict()
             a.update(pr._asdict()); b.update(sh.unshard(ps, n)._asdict())
