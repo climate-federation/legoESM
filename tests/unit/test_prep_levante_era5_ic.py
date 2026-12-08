@@ -23,7 +23,8 @@ _spec.loader.exec_module(prep)
 _HOURLY_T = prep.ERA5_ROOT / "pl/an/1H/130/E5pl00_1H_2020-01-01_130.grb"
 _POOL_FILES = [_HOURLY_T,
                prep.ERA5_ROOT / "sf/an/1H/134/E5sf00_1H_2020-01-01_134.grb",
-               prep.ERA5_ROOT / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb"]
+               prep.ERA5_ROOT / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb",
+               prep.ERA5_ROOT / "sf/an/1H/235/E5sf00_1H_2020-01-01_235.grb"]
 _needs_pool = pytest.mark.skipif(
     not (Path(prep.CDO).exists() and all(f.exists() for f in _POOL_FILES)),
     reason="needs CDO and the Levante ERA5 pool")
@@ -54,6 +55,12 @@ def test_cdo_command_gaussian():
     cmd = prep._cdo_command(Path("a.grb"), Path("b.nc"), 1, grid="gaussian")
     assert cmd == [prep.CDO, "-f", "nc4", "-setgridtype,regular", "-seltimestep,1",
                    "a.grb", "b.nc"]
+
+
+def test_cdo_command_log_fill():
+    cmd = prep._cdo_command(Path("a.grb"), Path("b.nc"), 1, grid="gaussian", log_fill=True)
+    assert cmd == [prep.CDO, "-b", "F64", "-f", "nc4", "-exp", "-setgridtype,regular",
+                   "-ln", "-seltimestep,1", "a.grb", "b.nc"]
 
 
 def test_unknown_grid_raises():
@@ -95,10 +102,23 @@ def test_hourly_gaussian_build_through_the_builder(tmp_path):
     assert ds["geopotential_at_surface"].dims == ("time", "lat", "lon")
     z500 = ds["geopotential"].sel(level=500.0).values
     assert 4000.0 * 9.0 < z500.min() and z500.max() < 6500.0 * 10.0  # m2/s2, not surface heights
-    # hour 3 is not hour 0: the surface pressure must match step 4 of the file
-    ref = tmp_path / "sp4.nc"
-    prep._cdo_to_nc4(_POOL_FILES[1], ref, day_index=4, grid="gaussian")
-    sp_ref = prep._open_and_rename(ref, "surface_pressure")["surface_pressure"].values
-    sp = ds["surface_pressure"].values
-    np.testing.assert_array_equal(sp.squeeze(), sp_ref.squeeze())
+    # hour 3 is not hour 0: the surface pressure must match step 4 of the file,
+    # filled in ln(p_s) -- never above the linear fill, and well below it somewhere
+    sp = ds["surface_pressure"].values.squeeze()
+    refs = {}
+    for log_fill in (True, False):
+        ref = tmp_path / f"sp4_{log_fill}.nc"
+        prep._cdo_to_nc4(_POOL_FILES[1], ref, day_index=4, grid="gaussian", log_fill=log_fill)
+        refs[log_fill] = prep._open_and_rename(
+            ref, "surface_pressure")["surface_pressure"].values.squeeze().astype(np.float64)
+    np.testing.assert_array_equal(sp, refs[True])
+    gap = refs[False] - sp  # Pa; the linear reference is stored in single precision
+    assert gap.min() > -1.0 and gap.max() > 100.0
+    # only p_s goes through the logarithm
+    ref = tmp_path / "skt4.nc"
+    prep._cdo_to_nc4(prep._grib_path(235, 2020, 1, kind="sf", day=1), ref, day_index=4,
+                     grid="gaussian")
+    np.testing.assert_array_equal(
+        ds["skin_temperature"].values.squeeze(),
+        prep._open_and_rename(ref, "skin_temperature")["skin_temperature"].values.squeeze())
     assert np.isfinite(sp).all() and 45000.0 < sp.min() and sp.max() < 110000.0

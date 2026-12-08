@@ -13,6 +13,8 @@ linear in ln(p_s).  At every filled point this prints
 as max and RMS in hPa: over all reduced rows, Greenland, the Antarctic
 margin, and their steep subsets (bracketing raw neighbours differ in surface
 height by more than ``_STEEP_M``).  Raw values come from ``cdo outputtab``.
+Two fills are scored: the plain linear one (reference) and the command the
+prep script runs for p_s.
 
     python scripts/validate/era5_pool_fill_check.py --year 2020 --month 1 \\
         --day 1 --hour 0 --workdir /scratch/.../fill_check
@@ -35,11 +37,8 @@ prep = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(prep)
 
 _STEEP_M = 500.0
-# label -> CDO operator chain (applied right to left) that fills p_s
-_FILLS = {
-    "linear": ["-setgridtype,regular"],
-    "log-linear": ["-exp", "-setgridtype,regular", "-ln"],
-}
+# label -> does the fill go through ln(p_s)
+_FILLS = {"linear (reference)": False, "prep script p_s": True}
 # name -> (lat_min, lat_max, lon_min, lon_max) in degrees, lon in 0..360
 _REGIONS = {
     "all reduced rows": (-90.0, 90.0, 0.0, 360.0),
@@ -84,8 +83,6 @@ def collect(lon_r, lat_r, ps_r, z_r, lon_reg, lat_reg, filled):
     out = []
     for lat in np.unique(lat_r):
         sel = lat_r == lat
-        if sel.sum() == lon_reg.size:
-            continue  # full row, nothing was filled
         j = int(np.argmin(np.abs(lat_reg - lat)))
         if abs(lat_reg[j] - lat) > 1e-3:
             raise ValueError(f"raw row {lat} has no regular row (nearest {lat_reg[j]})")
@@ -135,19 +132,16 @@ def main(argv=None):
     print(f"raw points {ps_r.size}, rows {np.unique(lat_r).size}, "
           f"p_s {ps_r.min() / 100:.2f}..{ps_r.max() / 100:.2f} hPa")
 
-    for label, ops in _FILLS.items():
-        dst = work / f"ps_{label}.nc"
-        cmd = [prep.CDO, "-b", "F64", "-f", "nc4", *ops,
-               f"-seltimestep,{args.hour + 1}", str(src_ps), str(dst)]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"CDO failed: {' '.join(cmd)}\n{res.stderr}")
+    for label, log_fill in _FILLS.items():
+        dst = work / f"ps_log{int(log_fill)}.nc"
+        prep._cdo_to_nc4(src_ps, dst, day_index=args.hour + 1, grid="gaussian",
+                         log_fill=log_fill)
         ds = xr.open_dataset(dst)
         name = [v for v in ds.data_vars if ds[v].ndim >= 2][0]
         filled = np.asarray(ds[name].values, dtype=np.float64).squeeze()
         pts = collect(lon_r, lat_r, ps_r, z_r, ds.lon.values.astype(np.float64),
                       ds.lat.values.astype(np.float64), filled)
-        report(f"{label} fill ({' '.join(ops)})", pts)
+        report(label, pts)
 
 
 if __name__ == "__main__":

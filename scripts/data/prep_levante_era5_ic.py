@@ -89,12 +89,18 @@ def _grib_path(code: int, year: int, month: int, kind: str = "pl",
     return ERA5_ROOT / subdir / "an" / "1D" / str(code) / f"{prefix}_1D_{ym}_{code}.grb"
 
 
-def _cdo_command(src: Path, dst: Path, timestep: int, grid: str = "r360x180_nn") -> list[str]:
-    """CDO call: pick one time step (applied first), then the horizontal operator."""
+def _cdo_command(src: Path, dst: Path, timestep: int, grid: str = "r360x180_nn",
+                 log_fill: bool = False) -> list[str]:
+    """CDO call: pick one time step (applied first), then the horizontal operator.
+
+    ``log_fill`` applies the operator to the logarithm of the field (in double
+    precision) and exponentiates the result.
+    """
     if grid not in _GRID_OPS:
         raise ValueError(f"unknown grid {grid!r}; choose one of {sorted(_GRID_OPS)}")
-    return [CDO, "-f", "nc4", _GRID_OPS[grid], f"-seltimestep,{timestep}",
-            str(src), str(dst)]
+    ops = ["-b", "F64", "-f", "nc4", "-exp", _GRID_OPS[grid], "-ln"] if log_fill else [
+        "-f", "nc4", _GRID_OPS[grid]]
+    return [CDO, *ops, f"-seltimestep,{timestep}", str(src), str(dst)]
 
 
 def _check_time(ds: xr.Dataset, target, path: Path) -> None:
@@ -107,7 +113,7 @@ def _check_time(ds: xr.Dataset, target, path: Path) -> None:
 
 
 def _cdo_to_nc4(src: Path, dst: Path, day_index: int = 1,
-                grid: str = "r360x180_nn") -> None:
+                grid: str = "r360x180_nn", log_fill: bool = False) -> None:
     """Run CDO to extract one time step and regrid to 1° regular lat-lon.
 
     Uses r360x180 (180 lat × 360 lon, no poles) so the point count
@@ -115,7 +121,7 @@ def _cdo_to_nc4(src: Path, dst: Path, day_index: int = 1,
       n_max = 360 // 2 - 1 = 179  →  n_lat = 180, n_lon = 360 (linear dealiasing)
       src_flat_size = 180 * 360 = 64800
     """
-    cmd = _cdo_command(src, dst, day_index, grid)
+    cmd = _cdo_command(src, dst, day_index, grid, log_fill)
     log.info(f"  CDO: {src.name} → {dst.name}")
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
@@ -227,7 +233,12 @@ def build_era5_ic_zarr(
             if not src.exists():
                 raise FileNotFoundError(f"ERA5 GRIB not found: {src}")
             dst = tmp / f"var{code}.nc"
-            _cdo_to_nc4(src, dst, day_index=timestep, grid=grid)
+            # The Gaussian fill interpolates along each reduced row.  Surface
+            # height is filled linearly, so p_s is filled linearly in ln(p_s):
+            # a linear p_s is up to 4.5 hPa too high between raw points on
+            # steep terrain (era5_pool_fill_check.py, 2020-01-01 00 UTC).
+            log_fill = grid == "gaussian" and varname == "surface_pressure"
+            _cdo_to_nc4(src, dst, day_index=timestep, grid=grid, log_fill=log_fill)
             ds = _open_and_rename(dst, varname)
             if hourly:
                 _check_time(ds, t0, src)

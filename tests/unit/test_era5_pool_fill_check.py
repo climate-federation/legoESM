@@ -46,7 +46,7 @@ def test_log_linear_fill_is_consistent():
     assert (d_lin[filled] < -100.0).all()
 
 
-def test_collect_skips_full_rows_and_keeps_filled_points():
+def test_collect_keeps_only_filled_points():
     lon_r = np.concatenate([_LON_RAW, _LON_REG])
     lat_r = np.concatenate([np.full(4, 80.0), np.zeros(8)])
     ps_r = np.concatenate([_PS_RAW, np.full(8, 101325.0)])
