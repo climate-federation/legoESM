@@ -41,6 +41,13 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Installs no longer pick Python 3.15.** `requires-python` is now
+  `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`
+  chose 3.15 when it was installed and then failed. The cap can be lifted
+  once jaxlib publishes 3.15 wheels. `uv.lock` regenerated (this also brings
+  it back in line with `pyproject.toml` and updates its format, so a recent
+  uv is needed).
+
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
   The shared implicit Levenberg–Marquardt solver in `legoesm.core.nonlinear`
   previously froze `x_scale`/`f_scale` in the active import/factory dtype and
