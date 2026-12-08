@@ -110,6 +110,11 @@ def _add_tracers_q(lat, lon, shape):
     return jnp.stack([q1, q2], axis=-1)
 
 
+def _sponge(a):
+    """Top sponge override: off for the budget runs, config default if asked."""
+    return {} if a.default_damping else {"sponge_coeff": 0.0}
+
+
 class _Spectral:
     name = "spectral"
 
@@ -136,7 +141,7 @@ class _Spectral:
         self.state0 = st._replace(
             tracers_hat=st.tracers_hat.replace(data=jrq_hat))
         base = dict(n_acoustic_substeps=a.n_sub_zstar,
-                    semi_implicit_acoustic=True, sponge_coeff=0.0)
+                    semi_implicit_acoustic=True, **_sponge(a))
         self.cfg = SpectralNHConfig(**base)
         self.model = SpectralCompressibleEulerModel(
             g, hc, tm, self.cfg, allow_unsupported_backend=True)
@@ -221,7 +226,7 @@ class _MPAS:
         q = _add_tracers_q(m.latCell, m.lonCell,
                            (m.nCells, a.nlev))
         self.state0 = st._replace(tracers=st.tracers.replace(data=q))
-        base = dict(n_acoustic_substeps=a.n_sub_zstar, sponge_coeff=0.0)
+        base = dict(n_acoustic_substeps=a.n_sub_zstar, **_sponge(a))
         self.model = MPASCompressibleEulerModel(
             m, hc, tm, MPASCompressibleEulerConfig(**base))
         self.model_fix = MPASCompressibleEulerModel(
@@ -275,7 +280,10 @@ class _FV3:
         from legoesm.core.fv3_native_physics_coupling import (
             stack_held_suarez_metrics)
         self.grid = create_fv3_duo_grid(a.fv3_res)
-        damping = (dict(ORACLE_DAMPING, d4_bg=0.0, vtdm4=0.0)
+        if a.fv3_undamped and a.default_damping:
+            raise SystemExit("--fv3-undamped and --default-damping conflict")
+        damping = ({} if a.default_damping else
+                   dict(ORACLE_DAMPING, d4_bg=0.0, vtdm4=0.0)
                    if a.fv3_undamped else ORACLE_DAMPING)
         self.cfg = FV3DuoConfig(**damping, km=a.fv3_km, hydrostatic=False)
         self.model = FV3DuoDynamicsModel(self.grid, self.cfg)
@@ -468,7 +476,8 @@ def run(core, a):
     if fix:
         arrs["fixer_dM"] = np.asarray(fixer_dm)
     tag = (f"{core}_h{int(a.mountain_m)}" + ("_fix" if fix else "")
-           + ("_undamped" if core == "fv3" and a.fv3_undamped else ""))
+           + ("_undamped" if core == "fv3" and a.fv3_undamped else "")
+           + ("_defdamp" if a.default_damping else ""))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / f"{tag}.npz", **arrs)
@@ -516,6 +525,9 @@ def main(argv=None):
     p.add_argument("--plane-steps", type=int, default=400)
     p.add_argument("--fv3-undamped", action="store_true",
                    help="d4_bg = vtdm4 = 0 (divergence/vorticity damping off)")
+    p.add_argument("--default-damping", action="store_true",
+                   help="spectral/MPAS: config-default top sponge; FV3: "
+                        "FV3DuoConfig default (production) damping")
     a = p.parse_args(argv)
     import jax
     jax.config.update("jax_enable_x64", True)
