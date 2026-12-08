@@ -167,15 +167,23 @@ def test_probe_aam_sees_a_solid_body_wind(dry):
     assert abs(gain / want - 1.0) < 0.05, gain / want
 
 
-def test_z500_is_the_isothermal_hypsometric_height(dry):
+def test_pressure_level_maps_on_the_isothermal_column(dry):
+    """The analytic km=5 table's lid IS 500 hPa, so the maps are checked at
+    700 hPa (inside every column: isothermal z is linear in ln p, so the
+    interpolation is exact) and, at 500 hPa, z is the lid height while the
+    layer-centre fields are NaN (no centre reaches the lid)."""
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
     dyn, b = dry
-    f = probe.fields_500(dyn, b, probe.make_view(
-        dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0]))
+    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
     zs = np.asarray(dyn.grid.ctx_np["hs6"])[:, CI, CI].reshape(-1) / FV3_GRAV
-    want = zs + FV3_RDGAS / FV3_GRAV * T_ISO * np.log(f["ps"] / 5.0e4)
-    np.testing.assert_allclose(f["z500"], want, rtol=1e-10)
+    for p_pa in (7.0e4, 5.0e4):
+        f = probe.fields_500(dyn, b, view, p_pa=p_pa)
+        want = zs + FV3_RDGAS / FV3_GRAV * T_ISO * np.log(f["ps"] / p_pa)
+        np.testing.assert_allclose(f["z500"], want, rtol=1e-10)
+    assert dyn.ptop == 5.0e4 and np.isnan(f["w500"]).all()
+    f = probe.fields_500(dyn, b, view, p_pa=7.0e4)
     assert np.isfinite(f["w500"]).all() and not f["w500"].any()
+    assert np.isfinite(f["u500"]).all() and np.isfinite(f["v500"]).all()
 
 
 def test_plots_are_written(dry, tmp_path):

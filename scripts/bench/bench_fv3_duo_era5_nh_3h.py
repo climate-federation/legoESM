@@ -72,10 +72,12 @@ def budgets(dyn, bundle, view):
             "aam": float(jnp.sum(aam))}
 
 
-def fields_500(dyn, bundle, view):
+def fields_500(dyn, bundle, view, p_pa=5.0e4):
     """Cell lon/lat [deg] and maps: p_s [Pa], z500 [m], u500/v500 [m/s],
     w500 [m/s].  Heights from the NH ``delz`` up from ``zs``; everything
-    interpolated linearly in ln p of the hydrostatic (layer-mass) pressure."""
+    interpolated linearly in ln p of the hydrostatic (layer-mass) pressure,
+    NaN where ``p_pa`` is outside the column (z: interfaces; winds: layer
+    centres).  ``p_pa`` is 500 hPa unless a test asks for another level."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = dyn.grid.n, dyn.grid.ng, dyn.config.km
     ci = slice(ng, ng + n)
@@ -93,7 +95,7 @@ def fields_500(dyn, bundle, view):
     ze = zs[:, None] + np.concatenate([np.cumsum(-delz[:, ::-1], -1)[:, ::-1],
                                        np.zeros((delp.shape[0], 1))], -1)
     lnpe, lnpm = np.log(pe), np.log(0.5 * (pe[:, 1:] + pe[:, :-1]))
-    target = np.log(5.0e4)
+    target = np.log(p_pa)
 
     def at500(x, lnp):
         return np.array([np.interp(target, lnp[i], x[i], left=np.nan, right=np.nan)
