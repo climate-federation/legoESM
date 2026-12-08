@@ -2,8 +2,8 @@
 rows: perturbed JW wave over a 2 km mountain with two tracers, 3 steps
 (first-step w advection, both Marchuk orders), fp64, virtual CPU devices.
 
-HALO_DEPTH is the measured minimum (results/icon_gpu/spmd depth sweep);
-one ring less must break parity, so the pin cannot pass vacuously.
+HALO_DEPTH is the measured minimum: one ring less must break parity, so the
+pin cannot pass vacuously.
 """
 
 import json
@@ -14,12 +14,13 @@ import textwrap
 
 import pytest
 
-HALO_DEPTH = None   # set from the depth sweep
+HALO_DEPTH = 3   # measured: depth 2 misses by 3e-3..3e-2, depth 3..9 bitwise
 
 CASE = textwrap.dedent('''
     import json, math, sys
     import jax, jax.numpy as jnp, numpy as np
-    from jax.sharding import Mesh
+    from jax.sharding import Mesh, PartitionSpec as P
+    from legoesm.parallel.shard_map_compat import shard_map
     from legoesm.atmosphere.dynamics.gcm import icon_nh as nh, icon_nh_ic as ic
     from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (ICONVerticalConfig,
                                                                  build_icon_metrics)
@@ -41,21 +42,27 @@ CASE = textwrap.dedent('''
                        jnp.ones_like(st.rho)], axis=2)
         st = st._replace(tracers=q, marchuk_even=jnp.asarray(0.0, st.rho.dtype))
         model = nh.ICONNonhydrostaticModel(g, m)
-        # Reference: the global step with the grid passed as ARGUMENTS, as the
-        # sharded step receives it.  The model's own jit closes over the grid
-        # and XLA constant-folds it, which moves w / ddt_w_adv by ~1e-11
-        # relative on its own (floor_probe, results/icon_gpu/spmd).
+        # Reference: the GLOBAL step, every input replicated, run inside a
+        # shard_map over the SAME devices.  XLA:CPU compiles a multi-device
+        # program differently from a single-device jit: on its own that moves
+        # every field by ~1 ulp (w / ddt_w_adv ~1e-11 relative to their max),
+        # identically to the sharded step (results/icon_gpu/spmd
+        # spmd_compile_probe), so only this reference can be bitwise.
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
         leaves, tdef = jax.tree.flatten((g, m, model.lsq_pinv))
         isarr = [hasattr(x, "shape") and x.ndim > 0 for x in leaves]
+        arrs = [jnp.asarray(x) for x, f in zip(leaves, isarr) if f]
 
-        @jax.jit
-        def ref_step(s, dt, arrs):
+        def glob(s, dt, arrs):
             it = iter(arrs)
             gg, mm, lp = tdef.unflatten([next(it) if f else x for x, f in zip(leaves, isarr)])
             return nh.icon_nh_step(s, dt, grid=gg, metrics=mm, cfg=model.config,
                                    tracer_cfg=model.tracer_config, lsq_pinv=lp)
-        arrs = [x for x, f in zip(leaves, isarr) if f]
-        sh = ICONShardedStep(model, Mesh(np.array(jax.devices()[:n_dev]), ("device",)), depth)
+        rep = jax.tree.map(lambda _: P(), st)
+        ref_step = jax.jit(shard_map(glob, mesh=mesh, in_specs=(rep, P(), [P()] * len(arrs)),
+                                     out_specs=(rep, nh.ICONPrepAdv(P(), P(), P())),
+                                     check_vma=False))
+        sh = ICONShardedStep(model, mesh, depth)
         ref, s = st, sh.shard(st)
         n = {"c": g.n_cells, "e": g.n_edges}
         out = {"rounds": sh.lay.schedule["n_rounds"], "max_l": sh.lay.max_l["c"],
