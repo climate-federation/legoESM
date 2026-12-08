@@ -93,10 +93,14 @@ def _assert_only_zm_cmt_refusal(config):
 
 
 def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
+    # The fixture is all ocean with no land fraction: ZM must be told it runs
+    # an aquaplanet (its land-fraction policy otherwise refuses, aae8053ba3).
+    zm_kw = ({"zm_land_fraction": "none"} if scheme == "zhang_mcfarlane"
+             else {})
     config = ExperimentConfig(
         grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
-        convection=scheme, radiation="none", microphysics="none",
+        convection=scheme, radiation="none", microphysics="none", **zm_kw,
     )
     # ZM is refused on this lane by validate_strict (its CMT would be dropped)
     # until the ZM-CMT pipeline wiring lands (feat/zm-cmt-latlon), which
