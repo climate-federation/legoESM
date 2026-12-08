@@ -286,19 +286,22 @@ def build_era5_ic_zarr(
         if out_path.exists():
             if not out_path.is_dir():
                 raise NotADirectoryError(f"{out_path} exists and is not a Zarr directory")
-            # two renames, no delete in between; the old store goes with tmp
+            # Two renames, no delete in between.  The old store waits in its
+            # own directory beside the target (not in tmp, which is cleaned up)
+            # and is removed only after the new one is in place; if the swap
+            # and the restore both fail it stays there.
+            import shutil
             log.info(f"Replacing existing Zarr at {out_path}")
-            replaced = tmp / "replaced.zarr"
-            os.replace(out_path, replaced)
+            aside = Path(tempfile.mkdtemp(prefix=out_path.name + ".previous.",
+                                          dir=out_path.parent))
+            os.replace(out_path, aside / out_path.name)
             try:
                 os.replace(staged, out_path)
             except BaseException:
-                try:
-                    os.replace(replaced, out_path)
-                except OSError:
-                    # the target is blocked too: keep the old store beside it
-                    os.replace(replaced, out_path.with_name(out_path.name + ".previous"))
+                os.replace(aside / out_path.name, out_path)
+                os.rmdir(aside)
                 raise
+            shutil.rmtree(aside)
         else:
             os.replace(staged, out_path)
         log.info(f"Done. Variables: {list(merged.data_vars)}")

@@ -165,6 +165,7 @@ def test_builder_merges_and_replaces_an_existing_store(tmp_path, monkeypatch):
     assert float(ds["geopotential"].max()) == 129.0 and ds["geopotential"].ndim == 4
     assert list(ds.level.values) == [500.0, 850.0]
     assert not list(tmp_path.glob("era5ic_*"))  # staging directory cleaned up
+    assert not list(tmp_path.glob("snap.zarr.previous.*"))  # old store removed
 
 
 def test_missing_surface_geopotential_raises_and_keeps_the_store(tmp_path, monkeypatch):
@@ -213,6 +214,7 @@ def test_failed_swap_puts_the_old_store_back(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="rename failed"):
         prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
     assert (out / "keep").read_text() == "x"
+    assert not list(tmp_path.glob("snap.zarr.previous.*"))
 
 
 def test_blocked_rollback_keeps_the_old_store_beside_the_target(tmp_path, monkeypatch):
@@ -229,7 +231,8 @@ def test_blocked_rollback_keeps_the_old_store_beside_the_target(tmp_path, monkey
     monkeypatch.setattr(prep.os, "replace", replace)
     with pytest.raises(OSError, match="target blocked"):
         prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
-    assert (tmp_path / "snap.zarr.previous" / "keep").read_text() == "x"
+    kept = list(tmp_path.glob("snap.zarr.previous.*/snap.zarr/keep"))
+    assert len(kept) == 1 and kept[0].read_text() == "x"
 
 
 def test_regular_file_at_the_target_is_refused_and_kept(tmp_path, monkeypatch):
