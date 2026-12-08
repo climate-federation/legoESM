@@ -284,10 +284,19 @@ def build_era5_ic_zarr(
         staged = tmp / "staged.zarr"
         merged.to_zarr(str(staged), mode="w")
         if out_path.exists():
+            if not out_path.is_dir():
+                raise NotADirectoryError(f"{out_path} exists and is not a Zarr directory")
             # two renames, no delete in between; the old store goes with tmp
             log.info(f"Replacing existing Zarr at {out_path}")
-            os.replace(out_path, tmp / "replaced.zarr")
-        os.replace(staged, out_path)
+            replaced = tmp / "replaced.zarr"
+            os.replace(out_path, replaced)
+            try:
+                os.replace(staged, out_path)
+            except BaseException:
+                os.replace(replaced, out_path)
+                raise
+        else:
+            os.replace(staged, out_path)
         log.info(f"Done. Variables: {list(merged.data_vars)}")
         log.info(f"  Pressure levels (hPa): {list(merged.level.values[:5])} … {list(merged.level.values[-3:])}")
         log.info(f"  Grid: {merged.lat.size} lat × {merged.lon.size} lon")

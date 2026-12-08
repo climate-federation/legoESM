@@ -21,9 +21,10 @@ prep = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(prep)
 
 _HOURLY_T = prep.ERA5_ROOT / "pl/an/1H/130/E5pl00_1H_2020-01-01_130.grb"
-_POOL_FILES = ([prep._grib_path(c, 2020, 1, kind="pl", day=1) for c in (129, 130, 131, 132, 133)]
-               + [prep._grib_path(c, 2020, 1, kind="sf", day=1) for c in (134, 235)]
-               + [prep._grib_path(129, 2020, 1, kind="inv")])
+_POOL_FILES = ([prep.ERA5_ROOT / f"pl/an/1H/{c}/E5pl00_1H_2020-01-01_{c}.grb"
+                for c in (129, 130, 131, 132, 133)]
+               + [prep.ERA5_ROOT / f"sf/an/1H/{c}/E5sf00_1H_2020-01-01_{c}.grb" for c in (134, 235)]
+               + [prep.ERA5_ROOT / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb"])
 _SP_FILE = prep._grib_path(134, 2020, 1, kind="sf", day=1)
 _needs_pool = pytest.mark.skipif(
     not (Path(prep.CDO).exists() and all(f.exists() for f in _POOL_FILES)),
@@ -195,6 +196,32 @@ def test_failed_write_keeps_the_existing_store(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="quota"):
         prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
     assert (out / "keep").read_text() == "x"
+
+
+def test_failed_swap_puts_the_old_store_back(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch)
+    out = tmp_path / "snap.zarr"
+    out.mkdir()
+    (out / "keep").write_text("x")
+    real = prep.os.replace
+
+    def replace(src, dst):
+        if Path(src).name == "staged.zarr":
+            raise OSError("rename failed")
+        return real(src, dst)
+    monkeypatch.setattr(prep.os, "replace", replace)
+    with pytest.raises(OSError, match="rename failed"):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
+    assert (out / "keep").read_text() == "x"
+
+
+def test_regular_file_at_the_target_is_refused_and_kept(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch)
+    out = tmp_path / "snap.zarr"
+    out.write_text("not a store")
+    with pytest.raises(NotADirectoryError):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
+    assert out.read_text() == "not a store"
 
 
 def test_failed_build_keeps_the_existing_store(tmp_path, monkeypatch):
