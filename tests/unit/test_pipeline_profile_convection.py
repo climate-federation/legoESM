@@ -136,6 +136,17 @@ def _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=True):
         pblh_prev=pblh)
 
 
+@pytest.fixture
+def fp64():
+    """fp64 precision policy for the RULE 0 closures (JAX_ENABLE_X64 alone
+    leaves the pipeline's storage policy at fp32), restored afterwards."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(prev)
+
+
 @pytest.fixture(scope="module")
 def zm_land(setup):
     """The shared convecting state with VERTICALLY SHEARED winds (CMT acts on
@@ -152,7 +163,7 @@ def zm_land(setup):
     return f_land, pblh, fs, state_s
 
 
-def test_zm_cmt_reaches_pipeline_winds(setup, zm_land):
+def test_zm_cmt_reaches_pipeline_winds(setup, zm_land, fp64):
     """The cube / lat-lon PhysicsPipeline sums ZM's momtran CMT into its wind
     tendency: equal to the hydrostatic bridge's du/dv for the same columns,
     land fraction and carried PBL height, and non-zero on this sheared
@@ -185,21 +196,43 @@ def test_zm_cmt_reaches_pipeline_winds(setup, zm_land):
 
 
 def test_zm_pipeline_reads_and_publishes_pblh(setup, zm_land):
-    """The carried PBL height reaches ZM (it bounds the launch level, so a
-    different height changes the heating) and, with no turbulence scheme,
-    is published unchanged for the next step (column-lane semantics); a
-    missing carry refuses rather than running without it."""
+    """The carried PBL height reaches ZM unchanged (spy on the scheme call)
+    and, with no turbulence scheme, is published unchanged for the next step
+    (column-lane semantics); a missing carry refuses rather than running
+    without it."""
     grid, sigma, _, _ = setup
     f_land, pblh, f, _ = zm_land
-    a = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh)
-    b = _zm_pipeline_land_step(grid, sigma, f, f_land, 0.0 * pblh)
-    assert float(jnp.max(jnp.abs(a.dT_dt - b.dT_dt))) > 0.0
-    np.testing.assert_array_equal(np.asarray(a.pblh), np.asarray(pblh))
+    config = ExperimentConfig(
+        grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
+        convection="zhang_mcfarlane", radiation="none", microphysics="none",
+    )
+    pipe = build_physics_pipeline(grid, sigma, config)
+    pipe.f_land = f_land
+    seen = {}
+    real = pipe.convection_fn
+
+    def spy(**kw):
+        seen["pblh"] = kw.get("pblh")
+        return real(**kw)
+
+    pipe.convection_fn = spy
+
+    def run(h):
+        return pipe.physics_step_no_rad(
+            f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], None,
+            f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
+            f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"], pblh_prev=h)
+
+    out = run(pblh)
+    np.testing.assert_array_equal(np.asarray(seen["pblh"]),
+                                  np.asarray(pblh).reshape(-1))
+    np.testing.assert_array_equal(np.asarray(out.pblh), np.asarray(pblh))
     with pytest.raises(ValueError, match="pblh"):
-        _zm_pipeline_land_step(grid, sigma, f, f_land, None)
+        run(None)
 
 
-def test_zm_cmt_column_momentum_and_energy_close(setup, zm_land):
+def test_zm_cmt_column_momentum_and_energy_close(setup, zm_land, fp64):
     """RULE 0 on the pipeline lane, float64.  Momentum: ZM's CMT is flux
     form with no surface source, so each column's sum(du*dp) is zero to
     round-off.  Energy: CMT-on minus CMT-off, the heating it adds (momtran's
