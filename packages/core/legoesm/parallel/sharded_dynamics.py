@@ -1966,16 +1966,29 @@ def _build_ppermute_schedule(partitions, cell_owner, n_dev, cells_per,
         send_edge_idx, recv_edge_pos, halo_cells_per_round,
         halo_edges_per_round.
     """
-    from collections import defaultdict
-
-    import numpy as np
-
     # Steps 1+2+4 (boundary discovery, comm graph, directed send/recv
     # maps) live in the shared helper so the ragged schedule moves
     # EXACTLY the same rows.
     (comm_pairs, cell_send_map, cell_recv_map, edge_send_map,
      edge_recv_map) = _build_halo_send_maps(
         partitions, cell_owner, n_dev, cells_per, edges_per)
+    return ppermute_schedule_from_maps(
+        comm_pairs, cell_send_map, cell_recv_map, edge_send_map,
+        edge_recv_map, n_dev, max_lc, max_le, cell_width, edge_width)
+
+
+def ppermute_schedule_from_maps(comm_pairs, cell_send_map, cell_recv_map,
+                                edge_send_map, edge_recv_map, n_dev, max_lc,
+                                max_le, cell_width: int = 1,
+                                edge_width: int = 1):
+    """Colour the device graph ``comm_pairs`` into ppermute rounds and pad
+    each round's send/recv rows (maps in the ``_build_halo_send_maps``
+    format; any mesh whose local buffers lead with the owned rows can
+    supply them).  Returns the dict documented on
+    ``_build_ppermute_schedule``."""
+    from collections import defaultdict
+
+    import numpy as np
 
     if not comm_pairs:
         return {

@@ -1,0 +1,146 @@
+"""Device-sharded ICON-NH step: :func:`icon_nh_step` on each device's
+owned + halo triangles (:mod:`legoesm.parallel.icon_partition`), halos
+refreshed by the MPAS ppermute fill before every substep and before
+diffusion/transport.
+
+The sharded state holds OWNED rows only, ``(n_dev * per, ...)`` under
+``P("device")``; :meth:`ICONShardedStep.shard` / :meth:`unshard` convert to and
+from the global :class:`ICONNHState`.  Owned rows match the single-device
+step exactly once the halo is deep enough (the parity test pins the depth).
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax.sharding import NamedSharding
+from jax.sharding import PartitionSpec as P
+
+from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONPrepAdv, icon_nh_step
+from legoesm.parallel.icon_partition import local_tables, partition_icon_grid
+from legoesm.parallel.shard_map_compat import shard_map
+from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
+
+_AX = "device"
+_CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
+
+
+def _entity(name):
+    return "e" if name in ("vn", "vn_traj", "mass_flx_me") else "c"
+
+
+class ICONShardedStep:
+    """``step(state, dt) -> (state, ICONPrepAdv)`` on a 1-D ``("device",)``
+    mesh for an :class:`ICONNonhydrostaticModel`."""
+
+    def __init__(self, model, mesh, depth: int):
+        g, m = model.grid, model.metrics
+        self.mesh = mesh
+        self.lay = lay = partition_icon_grid(g, mesh.devices.size, depth)
+        sizes = {"c": g.n_cells, "e": g.n_edges, "v": g.n_vertices}
+        tables = (g, m, model.lsq_pinv)
+        local = tuple(local_tables(t, lay, sizes, m.nlev) for t in tables)
+        orig, treedef = jax.tree.flatten(tables)
+        loc = treedef.flatten_up_to(local)
+        self._sharded = [hasattr(o, "shape") and o.ndim > 0 and o.shape[0] in sizes.values()
+                         for o in orig]
+        dev = NamedSharding(mesh, P(_AX))
+        sh_args = [jax.device_put(jnp.asarray(a), dev)
+                   for a, s in zip(loc, self._sharded) if s]
+        static = [a for a, s in zip(loc, self._sharded) if not s]
+        sched = lay.schedule
+        halo_args = tuple(tuple(jax.device_put(sched[k][r], dev) for k in (
+            "send_cell_idx", "recv_cell_pos", "send_edge_idx", "recv_edge_pos"))
+            for r in range(sched["n_rounds"]))
+        fix = tuple(jax.device_put(jnp.asarray(lay.fix[k]), dev) for k in "ce")
+        perms, per, max_l = sched["ppermute_perms"], lay.per, lay.max_l
+        cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
+
+        def fill(cells, edges, halo_sl, cfix, efix):
+            def pack(fields):
+                return jnp.concatenate([a.reshape(a.shape[0], -1) for a in fields], axis=1)
+
+            def unpack(buf, fields, n):
+                out, i = [], 0
+                for a in fields:
+                    w = int(np.prod(a.shape[1:]))
+                    out.append(buf[:, i:i + w].reshape((n,) + a.shape[1:]))
+                    i += w
+                return tuple(out)
+            cl, el = ppermute_halo_fill(pack(cells), pack(edges), halo_sl, perms,
+                                        max_l["c"], max_l["e"])
+            return (unpack(cl[cfix], cells, max_l["c"]),
+                    unpack(el[efix], edges, max_l["e"]))
+
+        def body(state, dt, sh, halo_sl, cfix, efix):
+            sh, cfix, efix = [a[0] for a in sh], cfix[0], efix[0]
+            halo_sl = tuple(tuple(a for a in r) for r in halo_sl)
+            it_sh, it_st = iter(sh), iter(static)
+            grid_l, m_l, lsq_l = treedef.unflatten(
+                [next(it_sh) if f else next(it_st) for f in flags])
+
+            def halo(cells, edges):
+                return fill(tuple(a[:per["c"]] for a in cells),
+                            tuple(a[:per["e"]] for a in edges), halo_sl, cfix, efix)
+
+            names = [n for n in _CELL if getattr(state, n) is not None]
+            cl, (vn,) = fill(tuple(getattr(state, n) for n in names), (state.vn,),
+                             halo_sl, cfix, efix)
+            loc_state = state._replace(vn=vn, **dict(zip(names, cl)))
+            new, prep = icon_nh_step(loc_state, dt, grid=grid_l, metrics=m_l, cfg=cfg,
+                                     tracer_cfg=tcfg, lsq_pinv=lsq_l, halo=halo)
+            own = new._replace(vn=new.vn[:per["e"]], **{
+                n: getattr(new, n)[:per["c"]] for n in names})
+            return own, ICONPrepAdv(prep.vn_traj[:per["e"]], prep.mass_flx_me[:per["e"]],
+                                    prep.mass_flx_ic[:per["c"]])
+
+        self._fix, self._sh_args, self._halo_args = fix, sh_args, halo_args
+        self._body = body
+        self._fns = {}
+
+    def _spec(self, state):
+        return state._replace(**{n: (None if getattr(state, n) is None else P(_AX))
+                                 for n in ("vn",) + _CELL},
+                              initial=P(), marchuk_even=(
+                                  None if state.marchuk_even is None else P()))
+
+    def step(self, state, dt):
+        key = state.tracers is None
+        if key not in self._fns:
+            spec = self._spec(state)
+            prep_spec = ICONPrepAdv(P(_AX), P(_AX), P(_AX))
+            fn = shard_map(self._body, mesh=self.mesh,
+                           in_specs=(spec, P(), [P(_AX)] * len(self._sh_args),
+                                     jax.tree.map(lambda _: P(_AX), self._halo_args),
+                                     P(_AX), P(_AX)),
+                           out_specs=(spec, prep_spec))
+            self._fns[key] = jax.jit(fn)
+        return self._fns[key](state, jnp.asarray(dt), self._sh_args, self._halo_args,
+                              *self._fix)
+
+    def shard(self, state):
+        lay, dev, rep = self.lay, NamedSharding(self.mesh, P(_AX)), NamedSharding(self.mesh, P())
+
+        def put(name, a):
+            if a is None:
+                return None
+            if name in ("initial", "marchuk_even"):
+                return jax.device_put(jnp.asarray(a), rep)
+            k = _entity(name)
+            idx = lay.src[k][:, :lay.per[k]].reshape(-1)
+            return jax.device_put(jnp.asarray(np.asarray(a)[idx]), dev)
+        return type(state)(*(put(f, getattr(state, f)) for f in state._fields))
+
+    def unshard(self, state, n_global: dict):
+        lay = self.lay
+
+        def get(name, a):
+            if a is None or name in ("initial", "marchuk_even"):
+                return a
+            k = _entity(name)
+            real = lay.real[k][:, :lay.per[k]].reshape(-1)
+            out = np.empty((n_global[k],) + a.shape[1:], np.asarray(a).dtype)
+            out[lay.src[k][:, :lay.per[k]].reshape(-1)[real]] = np.asarray(a)[real]
+            return out
+        return type(state)(*(get(f, getattr(state, f)) for f in state._fields))
