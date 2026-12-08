@@ -31,6 +31,14 @@ MIN_HALO_DEPTH = 3
 _CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
 
 
+def _check_env():
+    # Read at construction AND at every trace: the shared MPAS fill resolves
+    # these switches while tracing.
+    for v in ("LEGOESM_MPAS_HALO_NOCOMM", "LEGOESM_MPAS_HALO_NOSTAGE"):
+        if os.environ.get(v, "") not in ("", "0"):
+            raise ValueError(f"{v} is an MPAS measurement switch; it breaks ICON halos")
+
+
 def _put(a, sharding):
     """Place a host array on ``sharding`` (works single- and multi-process:
     every process holds the same host copy and supplies its own shards)."""
@@ -49,9 +57,7 @@ class ICONShardedStep:
     def __init__(self, model, mesh, depth: int = MIN_HALO_DEPTH, allow_shallow: bool = False):
         if depth < MIN_HALO_DEPTH and not allow_shallow:
             raise ValueError(f"halo depth {depth} < {MIN_HALO_DEPTH} corrupts owned rows")
-        for v in ("LEGOESM_MPAS_HALO_NOCOMM", "LEGOESM_MPAS_HALO_NOSTAGE"):
-            if os.environ.get(v, "") not in ("", "0"):
-                raise ValueError(f"{v} is an MPAS measurement switch; it breaks ICON halos")
+        _check_env()
         g, m = model.grid, model.metrics
         self.mesh = mesh
         self.lay = lay = partition_icon_grid(g, mesh.devices.size, depth)
@@ -74,9 +80,11 @@ class ICONShardedStep:
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
 
         def fill(cells, edges, halo_sl, cfix, efix):
+            _check_env()
+            if len({a.dtype for a in cells + edges}) > 1:
+                raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
+
             def pack(fields):
-                if len({a.dtype for a in fields}) > 1:
-                    raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in fields})}")
                 return jnp.concatenate([a.reshape(a.shape[0], -1) for a in fields], axis=1)
 
             def unpack(buf, fields, n):

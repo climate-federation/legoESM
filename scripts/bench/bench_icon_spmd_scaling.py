@@ -83,6 +83,10 @@ def main() -> int:
         s, _ = sh.step(s, dt)
         jax.block_until_ready(s)
         ms.append((time.perf_counter() - t0) * 1e3)
+    if jax.process_count() > 1:
+        # A step ends when its slowest controller does.
+        from jax.experimental.multihost_utils import process_allgather
+        ms = np.asarray(process_allgather(np.asarray(ms))).max(axis=0).tolist()
     lay = sh.lay
     # Global reduction over every owned prognostic row on every device and
     # controller; the result is replicated, so each process reads it locally.

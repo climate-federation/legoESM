@@ -79,7 +79,7 @@ CASE = textwrap.dedent('''
                     continue
                 x, y = np.asarray(a[k]), np.asarray(b[k])
                 out[f"{k}@{i}"] = float(np.max(np.abs(x - y)) / max(np.max(np.abs(x)), 1e-300))
-                out[f"bitwise_{k}@{i}"] = bool(np.array_equal(x, y))
+                out[f"bitwise_{k}@{i}"] = x.dtype == y.dtype and x.tobytes() == y.tobytes()
         return out
 
     def run_grad(level, n_dev, depth, dt=900.0):
