@@ -90,13 +90,30 @@ def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
         convection=scheme, radiation="none", microphysics="none",
     )
-    config.validate_strict()
+    # ZM is refused on this lane by validate_strict (its CMT would be dropped;
+    # pinned by test_zm_refused_on_pipeline_lane).  The pipeline's ZM
+    # thermodynamic wiring still exists, so these tests build it directly.
+    if scheme != "zhang_mcfarlane":
+        config.validate_strict()
     pipe = build_physics_pipeline(grid, sigma, config)
     return pipe.physics_step_no_rad(
         f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], conv_prog,
         f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
         f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"], **step_kw,
     )
+
+
+def test_zm_refused_on_pipeline_lane():
+    """validate_strict refuses ZM on the PhysicsPipeline lane: ZM always
+    computes CMT and the pipeline's du/dv sum never reads it.  If the refusal
+    is lifted, the validate_strict skip in ``_pipeline_step`` must go too."""
+    config = ExperimentConfig(
+        grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
+        convection="zhang_mcfarlane", radiation="none", microphysics="none",
+    )
+    with pytest.raises(ValueError, match="convective momentum transport"):
+        config.validate_strict()
 
 
 def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
@@ -338,6 +355,9 @@ def _bechtold_step_pe(grid, sigma, f, precip_efficiency):
         bechtold_use_ifs_downdraft=False,
         bechtold_use_ifs_capdcycl=False,
         bechtold_use_ifs_land_rhebc=False,
+        # In-plume rain (default ON since 2026-07-16) forms rain independent
+        # of precip_efficiency, so it too must be off for the PE=0 premise.
+        bechtold_use_ifs_inplume_precip=False,
     )
     config.validate_strict()
     pipe = build_physics_pipeline(grid, sigma, config)
