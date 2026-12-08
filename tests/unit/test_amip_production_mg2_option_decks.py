@@ -27,6 +27,10 @@ _ARMS = {
     "amip_production_cam6_cirrus.yaml": {
         "morrison_cirrus_nucleation": ("fixed", "cam6_liu_penner"),
         "cirrus_aerosol_file": (None, "inputs/cesm_prescribed_aero/mam3_2000clim_mpas.npz")},
+    "amip_production_cam6_cirrus_nimax.yaml": {
+        "morrison_cirrus_nucleation": ("fixed", "cam6_liu_penner"),
+        "cirrus_aerosol_file": (None, "inputs/cesm_prescribed_aero/mam3_2000clim_mpas.npz"),
+        "morrison_cirrus_number_cap": ("none", "mg2_nimax")},
 }
 
 

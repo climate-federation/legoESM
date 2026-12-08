@@ -14106,6 +14106,7 @@ class ModelDriver:
             dry_adjustment=DryAdjustmentConfig(
                 enabled=bool(cfg.cam_dry_adjustment),
                 gate_width_K=cfg.cam_dry_adjustment_gate_width_K),
+            cam6_h2o_ch4ox=bool(cfg.cam6_h2o_ch4ox_file),
         )
         self._record_resolved_physics(
             convection=phys_cfg.convection,
@@ -15932,6 +15933,7 @@ class ModelDriver:
         _last_force_day = None
         _cam6_held = None
         _cirrus_held = None
+        _ch4ox_held = None
         # External CMIP6 forcing (ozone file / aerosol / transient GHG) on
         # the MPAS path: threaded through the same per-step TRACED
         # ``forcing`` dict as T_sfc, refreshed at daily cadence.  The
@@ -16717,7 +16719,8 @@ class ModelDriver:
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
                     or _cirrus_setup is not None
-                    or _cam6_rad_aer is not None):
+                    or _cam6_rad_aer is not None
+                    or cfg.cam6_h2o_ch4ox_file):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
                 # ``START_DAY + step*DT`` rounds differently from the unbroken
                 # run's ``0 + (start_step+step)*DT`` (1 ulp at step 219 of a
@@ -16985,6 +16988,28 @@ class ModelDriver:
                             (_force_day % NOLEAP_ONE_YR if _cam6_rad_aer.strat_file.cyclic
                              else serial_noleap_days(int(cfg.start_year), _force_day)),
                             _cam6_rad_held[1])
+                if cfg.cam6_h2o_ch4ox_file:
+                    # CAM6 h2o_ch4ox_ext_file, every step as CAM (vote S2 C):
+                    # the bracketing records held on device, reloaded when the
+                    # bracket moves; the physics blends them with this step's
+                    # time weight and interpolates to this step's pressures.
+                    from legoesm.forcing.external import (
+                        h2o_ch4ox_records, h2o_ch4ox_time_index)
+                    _cdt = self.state.T.data.dtype
+                    _cx = h2o_ch4ox_time_index(cfg.cam6_h2o_ch4ox_file,
+                                               _force_day, int(cfg.start_year))
+                    _ci0 = int(np.floor(_cx))
+                    if _ch4ox_held is None or _ch4ox_held[0] != _ci0:
+                        _clo, _chi, _cpl = h2o_ch4ox_records(
+                            cfg.cam6_h2o_ch4ox_file, _ci0,
+                            jnp.asarray(self._owned_p_s_and_lat()[1]).reshape(-1))
+                        _ch4ox_held = (_ci0, jnp.asarray(_clo, _cdt),
+                                       jnp.asarray(_chi, _cdt),
+                                       jnp.asarray(_cpl, _cdt))
+                    _forcing["h2o_ch4ox_lo"] = _ch4ox_held[1]
+                    _forcing["h2o_ch4ox_hi"] = _ch4ox_held[2]
+                    _forcing["h2o_ch4ox_plev"] = _ch4ox_held[3]
+                    _forcing["h2o_ch4ox_w"] = jnp.asarray(_cx - _ci0, _cdt)
                 # Surface heat fluxes for the convective diurnal-cycle CAPE
                 # subtraction, which is what delays land storms from noon to
                 # late afternoon.  They are the PREVIOUS step's: turbulence

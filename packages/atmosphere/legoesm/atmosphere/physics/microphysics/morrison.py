@@ -70,7 +70,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from legoesm.core.smooth import smoothstep_cubic
-from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import ge_ramp, le_ramp
+from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import ge_ramp, le_ramp, mg2_ice_number_cap
 
 from legoesm import constants
 from legoesm.thermo import latent_heat_fusion, latent_heat_vaporization
@@ -163,6 +163,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
 from legoesm.atmosphere.physics._shared import safe_divide
 from legoesm.atmosphere.physics.microphysics.config import (
     CIRRUS_MIXED_PHASE_STANDINS,
+    CIRRUS_NUMBER_CAPS,
     CIRRUS_NUCLEATION_SCHEMES,
     SED_CFL_SUBSTEPS_MAX_LIMIT,
     MorrisonConfig,
@@ -534,6 +535,13 @@ def morrison_microphysics(
     if _standin not in CIRRUS_MIXED_PHASE_STANDINS:
         raise ValueError(f"MorrisonConfig.cirrus_mixed_phase_standin={_standin!r}; choose one "
                          f"of {CIRRUS_MIXED_PHASE_STANDINS}.")
+    _ni_cap = getattr(config, "cirrus_number_cap", "none")
+    if _ni_cap not in CIRRUS_NUMBER_CAPS:
+        raise ValueError(f"MorrisonConfig.cirrus_number_cap={_ni_cap!r}; choose one "
+                         f"of {CIRRUS_NUMBER_CAPS}.")
+    if _ni_cap != "none" and not _cirrus_lp:
+        raise ValueError('MorrisonConfig.cirrus_number_cap is read only under '
+                         'cirrus_nucleation="cam6_liu_penner".')
     if _standin != "cooper" and not _cirrus_lp:
         raise ValueError('MorrisonConfig.cirrus_mixed_phase_standin is read only under '
                          'cirrus_nucleation="cam6_liu_penner".')
@@ -1057,6 +1065,8 @@ def morrison_microphysics(
                           _MG2_ICENUC_RHI, config.cirrus_rel_width, _MG2_ICENUC_RHI,
                           strict=True))
             n_hom_target = naai * jnp.maximum(cloud_fraction, _MG2_MINCLD)
+            # MG2 nimax (:1124, :1133): the target inside the gate, 0 outside
+            _nimax = hom_gate * n_hom_target
         # Top up to n_hom_target counting the COOPER crystals nucleated in this
         # SAME step (dN_i_nuc*dt), not just the pre-existing N_i.  Cooper's
         # ``gate_ice`` opens at RH_ice >= 1.08, which is ALWAYS satisfied when the
@@ -2396,6 +2406,7 @@ def morrison_microphysics(
     if mg2_snow:
         dN_i_subl = jnp.zeros_like(dN_i_subl)    # MG2 sublim_factor = 0 (S10.6 4a)
     _mg2_ice_sed = config.warm_rain_incloud and config.fall_speed_scheme == "m2005_psd"
+    _ni_cap_sink = None
     if _mg2_ice_sed:
         # CAM6 MG2 cloud-ice sedimentation in micro_mg2_0.F90 order: the
         # POST-PROCESS ice dumi = qi + qitend dt, dumni = max(ni + nitend dt, 0)
@@ -2411,6 +2422,13 @@ def morrison_microphysics(
         if mg2_snow:
             dq_i_src = dq_i_src + msacwi
             dN_i_src = dN_i_src + nsacwi
+        if _ni_cap == "mg2_nimax":
+            # MG2 caps the PROCESS tendency (:1974-1976) before the ice is
+            # sized and transported, and before melting; the removed crystals
+            # are the number budget's explicit sink.
+            _proc, _ni_cap_sink = mg2_ice_number_cap(
+                N_i, dN_i_src + dN_i_melt, _nimax, dt, config.cirrus_rel_width)
+            dN_i_src = _proc - dN_i_melt
         _q_i_post = q_i + dq_i_src * dt
         (sed_i, sed_N_i, sed_qv_i, sed_T_i, precip_i,
          _req_i) = mg2_ice_sedimentation(
@@ -2630,7 +2648,13 @@ def morrison_microphysics(
                - dN_i_melt - dN_i_subl
                + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
     if mg2_snow:
-        dN_i_dt = dN_i_dt + nsacwi      # unscaled source, no nimax cap (decision 4a)
+        dN_i_dt = dN_i_dt + nsacwi      # unscaled source (capped below under cirrus_number_cap)
+    if _ni_cap == "mg2_nimax":
+        if _ni_cap_sink is None:    # not the MG2 ice-sedimentation lane
+            _ni_cap_sink = mg2_ice_number_cap(
+                N_i, dN_i_dt - sed_N_i + dN_i_melt, _nimax, dt,
+                config.cirrus_rel_width)[1]
+        dN_i_dt = dN_i_dt - _ni_cap_sink
 
     # MG2 order (micro_mg2_0.F90:2232-2377, then :2536-2700): the heating of
     # the ice and droplet sedimentation (the sublimated / evaporated inflow
@@ -3166,4 +3190,6 @@ def morrison_microphysics(
         # Strict mode: every FLOAT field carries the overflow guard.  Static
         # Python branch -- the non-strict graph is untouched.
         out = apply_sedimentation_poison(out, _sed_poison)
+    if _ni_cap_sink is not None:
+        out = out._replace(ni_cap_sink=_ni_cap_sink)
     return out

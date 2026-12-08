@@ -331,3 +331,26 @@ def cam6_naai(T, q_v, pmid, q_c, q_i, N_i, ast, wsubi, num_accum, num_aitken, nu
     naai = naai + strat * dso4
     on = (k[None, :] >= top_lev) * le_ramp(T, constants.T_freeze - T_NUC_MAX_OFFSET, wT, strict=True)
     return on * naai
+
+
+def mg2_ice_number_cap(ni, tendency, nimax, dt, width):
+    """MG2's cap of the ice-number PROCESS tendency (micro_mg2_0.F90:1974-1976).
+
+    Where the tendency [1/kg/s] is positive and would take ``ni`` past ``nimax``,
+    MG2 replaces it by ``max(0, (nimax - ni)/dt)``.  Returns ``(capped, sink)``
+    with ``capped + sink == tendency`` and ``sink >= 0``: the crystals the cap
+    removes are an explicit term of the number budget (no mass term, as in MG2).
+
+    KNOWN DIFFERENCE (RULE 5): with ``width > 0`` the factor on the positive
+    tendency is the smooth minimum of 1 and ``(nimax - ni)/(tendency dt)``
+    (:func:`_warm_rain.mg2_qi_conservation_ratio`); it never exceeds the hard
+    factor, so the cap is never looser than MG2's, and trims up to
+    ``width ln 2`` of the tendency where the ratio is near 1 (measured gaps:
+    test_mg2_ice_number_cap.py).  ``width = 0`` is MG2 exactly.
+    """
+    from legoesm.atmosphere.physics.microphysics._warm_rain import mg2_qi_conservation_ratio
+    pos = jnp.maximum(tendency, 0.0)
+    room = jnp.maximum(nimax - ni, 0.0)
+    ratio = mg2_qi_conservation_ratio(room, jnp.zeros_like(pos), pos, dt, 1.0, width=width)
+    # both parts from the factor (tendency - sink would cancel where the cap bites)
+    return jnp.minimum(tendency, 0.0) + pos * ratio, pos * (1.0 - ratio)

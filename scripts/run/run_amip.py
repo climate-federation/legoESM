@@ -947,6 +947,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="cloud_rad_incloud_cf_floor",
                         help="Smallest cloud fraction dividing the water path "
                              "radiation sees (CAM 1e-4; None = 1e-3).")
+    parser.add_argument("--rrtmgp-ghg-profile", choices=("uniform", "cam_trcmix"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ghg_profile,
+                        help="Vertical profile of CH4, N2O, CFC-11, CFC-12 in "
+                             "radiation: 'uniform' or 'cam_trcmix' (CAM6 ghg_data "
+                             "trcmix: decay above a latitude-only tropopause).")
+    parser.add_argument("--rrtmgp-ghg-trcmix-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ghg_trcmix_width,
+                        help="RULE 5 width of the cam_trcmix tropopause min in "
+                             "p/p_trop; 0 = CAM's hard min.")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -2960,6 +2969,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_rain_snow: snow collects rain "
                              "below freezing (pracs/npracs). Read only in the CAM6 "
                              "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--morrison-cirrus-number-cap",
+                        choices=["none", "mg2_nimax"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_number_cap"],
+                        dest="morrison_cirrus_number_cap",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'mg2_nimax' caps the ice-number process tendency at "
+                             "the nuclei limit as CAM6 MG2 does; 'none' = no cap.")
     parser.add_argument("--morrison-cirrus-mixed-phase-standin",
                         choices=["cooper", "none"],
                         default=ExperimentConfig._field_defaults[
@@ -3036,6 +3053,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         parser.add_argument("--cam6-radiation-aerosol-" + _n.replace("_", "-"),
                             dest="cam6_radiation_aerosol_" + _n,
                             default=ExperimentConfig._field_defaults["cam6_radiation_aerosol_" + _n], **_kw)
+    parser.add_argument("--cam6-h2o-ch4ox-file", type=str,
+                        default=ExperimentConfig._field_defaults["cam6_h2o_ch4ox_file"],
+                        dest="cam6_h2o_ch4ox_file",
+                        help="CAM6 methane-oxidation H2O source (adapt_cesm_forcing.py "
+                             "h2o_ch4ox output); unset = no source.")
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3749,6 +3771,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rad_held_heating_mass_rescale=args.rad_held_heating_mass_rescale,
         rrtmgp_ice_lw_cap_width=args.rrtmgp_ice_lw_cap_width,
         cloud_rad_incloud_cf_floor=args.cloud_rad_incloud_cf_floor,
+        rrtmgp_ghg_profile=args.rrtmgp_ghg_profile,
+        rrtmgp_ghg_trcmix_width=args.rrtmgp_ghg_trcmix_width,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
         orbit_year=args.orbit_year,
@@ -3988,6 +4012,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
         morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
         morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
+        morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
@@ -3995,6 +4020,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
         **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
+        cam6_h2o_ch4ox_file=args.cam6_h2o_ch4ox_file,
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,

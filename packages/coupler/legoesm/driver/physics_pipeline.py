@@ -3989,6 +3989,8 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
         held_heating_mass_rescale=bool(getattr(
             config, 'rad_held_heating_mass_rescale', False)),
+        ghg_profile=getattr(config, 'rrtmgp_ghg_profile', 'uniform'),
+        ghg_trcmix_width=config.rrtmgp_ghg_trcmix_width,
         **lane_fields,
     )
 
@@ -4127,6 +4129,14 @@ def _build_rrtmgp_radiation_fn(config):
             cloud_rho_ice=cloud_rho_ice,
             cloud_fraction=cloud_fraction,
         )
+        if (ghg_vmr_override is not None
+                and rrtmg_config.ghg_profile == "cam_trcmix"):
+            from legoesm.atmosphere.physics.radiation.cam_ghg_profile import (
+                apply_cam_trcmix,
+            )
+            _rad_kwargs["ghg_vmr_override"] = apply_cam_trcmix(
+                ghg_vmr_override, lat_col, p_full_col,
+                rrtmg_config.ghg_trcmix_width)
         if o3_top_vmr_col is not None:  # overhead-layer ozone
             _rad_kwargs["o3_top_vmr"] = o3_top_vmr_col
         if open_ocean_frac_col is not None:
@@ -4894,6 +4904,10 @@ def thread_morrison_scalars(config, scheme, micro_config):
         "morrison_mg2_snow_accretes_rain"] else _acc_rain)
     _standin = (None if _standin == _ExpCfg._field_defaults[
         "morrison_cirrus_mixed_phase_standin"] else _standin)
+    _ni_cap = getattr(config, "morrison_cirrus_number_cap",
+                      _ExpCfg._field_defaults["morrison_cirrus_number_cap"])
+    _ni_cap = (None if _ni_cap == _ExpCfg._field_defaults[
+        "morrison_cirrus_number_cap"] else _ni_cap)
     _cirrus = getattr(config, "morrison_cirrus_nucleation",
                       _ExpCfg._field_defaults["morrison_cirrus_nucleation"])
     _cirrus = (None if _cirrus == _ExpCfg._field_defaults["morrison_cirrus_nucleation"]
@@ -4906,7 +4920,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
             and _sed_strict is None and _sed_max is None and _graupel is None
             and _wrs is None and _incloud is None and _prog_nc is None
             and _sed_spec is None and _cirrus is None and _relvar is None
-            and _acc_ice is None and _acc_rain is None and _standin is None):
+            and _acc_ice is None and _acc_rain is None and _standin is None
+            and _ni_cap is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -4924,7 +4939,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_relvar_scheme=_relvar,
         morrison_mg2_snow_accretes_ice=_acc_ice,
         morrison_mg2_snow_accretes_rain=_acc_rain,
-        morrison_cirrus_mixed_phase_standin=_standin)
+        morrison_cirrus_mixed_phase_standin=_standin,
+        morrison_cirrus_number_cap=_ni_cap)
 
 
 def _resolve_microphysics(config):

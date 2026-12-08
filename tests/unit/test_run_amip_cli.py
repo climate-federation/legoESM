@@ -6668,6 +6668,24 @@ def test_ifs_methox_round_trips():
         assert ExperimentConfig.from_amip_config(cfg.to_amip_config()).ifs_methox is flag
 
 
+def test_rrtmgp_ghg_trcmix_width_reaches_the_config():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--rrtmgp-ghg-trcmix-width", "0"]), parser))
+    assert cfg.rrtmgp_ghg_trcmix_width == 0.0
+
+
+def test_cam6_h2o_ch4ox_file_round_trips():
+    """--cam6-h2o-ch4ox-file reaches ExperimentConfig; unset = no source."""
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam6-h2o-ch4ox-file", "/x/h2o.nc"]), parser))
+    assert on.cam6_h2o_ch4ox_file == "/x/h2o.nc"
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam6_h2o_ch4ox_file is None
+
+
 def test_ifs_ozone_chem_round_trips():
     """--ifs-ozone-chem reaches ExperimentConfig and the AMIP round-trip."""
     from legoesm.driver.config import ExperimentConfig

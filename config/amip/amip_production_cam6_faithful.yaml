@@ -8,9 +8,12 @@
 #
 # NOT in this deck (recorded departures, see cam6_parity/faithful_main):
 #   droplet freezing by CAM6's classical-nucleation scheme (not ported; a
-#   Cooper formula stands in), CFC-11-equivalent gas file (not yet
-#   re-applied on main), CAM6 ozone file (main's ozone kept in the control
-#   and here).
+#   Cooper formula stands in).
+#
+# LAUNCHER: source config/amip/amip_production_cam6_faithful.sh (NOT
+# amip_production.sh): it names CAM6's own greenhouse-gas set (CFC-11
+# equivalent; CFC-22, CCl4, CF4, CO, NO2 zero) and CAM6's WACCM ozone.  File
+# paths are launcher flags, which override deck keys.
 include: amip_production_cam6_control.yaml
 
 # ---- heights, saturation curves, parcel heat capacities ---------------------
@@ -51,6 +54,22 @@ rrtmgp_ocean_emissivity: 1.0           # open ocean emits sigma*T^4 (shr_flux_mo
 cloud_rad_incloud_cf_floor: 1.0e-4     # cloud_diagnostics.F90:391 (default 1e-3)
 rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp held, /pdel each step
 # ---- end RADIATION rows ------------------------------------------------------
+
+# ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
+rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
+# MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
+# validator ceiling.  Inert so far: at most 41 sub-steps were needed in the
+# control and faithful 30-day pairs (cap 256 never reached).
+morrison_sed_cfl_substeps_max: 1024
+# CAM6 h2o_ch4ox_ext_file (build-namelist "for cam6 add h2o source from methane
+# oxidation"), adapted by scripts/data/adapt_cesm_forcing.py h2o_ch4ox
+# (zonal mean, fixed plev, CAM fill_in_months; votes V1-V6).
+cam6_h2o_ch4ox_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing/h2o_ch4ox_cam6_plev_zm_1978-2015.nc
+
+# MG2's ice-number cap (morrison_cirrus_number_cap: mg2_nimax) needs the CAM6
+# nuclei: it joins with the cirrus nucleation (amip_production_cam6_cirrus_nimax.yaml
+# selects it meanwhile).
 
 # ---- orographic gravity waves: CAM6 ridge scheme ----------------------------
 # use_gw_oro = .false., use_gw_rdg_beta = .true.; mcfarlane_effgw_oro is inert.

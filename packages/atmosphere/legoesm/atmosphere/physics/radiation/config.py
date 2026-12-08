@@ -95,6 +95,7 @@ __param_spec__ = {
             "aerosol_ssa": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_g": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "ice_lw_cap_width": "RULE 5 smoothing width of CAM's Mitchell cloud-ice LW absorption cap (0 = CAM hard min); numerics, not a closure",
+            "ghg_trcmix_width": "numerics: RULE 5 width of the trcmix tropopause min in p/p_trop (0 = CAM's hard min)",
             # sfc_albedo/sfc_emissivity are also folded into _instance_cache_key
             # via _hashable() (which does float(x)); a traced leaf would fail the
             # hash. The TRAINABLE surface-albedo path is the coupler's legacy-8
@@ -351,6 +352,14 @@ class RRTMGPConfig(NamedTuple):
     # held step equals the held flux divergence.  False (default) holds K/s.
     # Appended last.
     held_heating_mass_rescale: bool = False
+    # Vertical profile of CH4, N2O, CFC-11, CFC-12 from the forcing file's
+    # values: "uniform" (default, unchanged) or "cam_trcmix" (CAM6 ghg_data
+    # trcmix: decay above a latitude-only tropopause; cam_ghg_profile.py).
+    # Read where the gas dictionary reaches the solver (external GHG forcing).
+    ghg_profile: str = "uniform"
+    # RULE 5 width of trcmix's min(1, p/p_trop) in units of p/p_trop (C1 band,
+    # cam_ghg_profile.py; votes D3 B / D4 A); 0 = CAM's hard min.
+    ghg_trcmix_width: float = 0.01
 
 
 class OzoneProfileConfig(NamedTuple):

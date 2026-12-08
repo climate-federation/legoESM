@@ -921,6 +921,12 @@ class RRTMGP:
           p_full = _top(p_full, 0.5 * (p_lid + p_top))
           T = _top(T, T[:, :1])
           q_v = _top(q_v, q_v[:, :1])
+          if ghg_vmr_override is not None:
+              # per-level gas profiles: the overhead layer copies the top
+              # level (CAM rrtmg_state.F90, kk = max(..., 1))
+              ghg_vmr_override = {
+                  k: (_top(v, v[:, :1]) if jnp.ndim(v) == 2 else v)
+                  for k, v in ghg_vmr_override.items()}
           o3_vmr = _top(o3_vmr, o3_vmr[:, :1] if o3_top_vmr is None
                         else jnp.asarray(o3_top_vmr).astype(
                             _table_dtype).reshape(ncol, 1))
@@ -991,7 +997,14 @@ class RRTMGP:
 
       if ghg_vmr_override is not None:
           for gas_name, vmr_value in ghg_vmr_override.items():
-              vmr_fields[gas_name] = jnp.full_like(p_3d, vmr_value)
+              if jnp.ndim(vmr_value) == 2:
+                  # (ncol, nlev) TOA-first profile -> surface-first, halo
+                  # cells replicate the edge (never negative; vote A/A)
+                  _g = vmr_value[:, None, ::-1]
+                  vmr_fields[gas_name] = jnp.concatenate(
+                      [_g[:, :, :1], _g, _g[:, :, -1:]], axis=2)
+              else:
+                  vmr_fields[gas_name] = jnp.full_like(p_3d, vmr_value)
 
       # Exact layer thickness from interface pressures.
       # p_half is (ncol, nlev+1) with index 0 = TOA (sigma=0 → p≈0).
@@ -1581,7 +1594,13 @@ class RRTMGP:
       _non_column_opt = ("solar_spectral_fraction",)
       static = {}
       for k, v in opt.items():
-          if k not in _non_column_opt and _is_col_array(v):
+          if (k == "ghg_vmr_override" and isinstance(v, dict)
+                  and any(_is_col_array(x) for x in v.values())):
+              # per-level gas profiles: every leaf becomes (ncol, nlev) so
+              # the whole dictionary is split with the columns
+              mapped[k] = {g: _split(jnp.broadcast_to(jnp.asarray(x), T.shape))
+                           for g, x in v.items()}
+          elif k not in _non_column_opt and _is_col_array(v):
               mapped[k] = _split(v)
           else:
               static[k] = v

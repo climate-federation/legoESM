@@ -2560,6 +2560,32 @@ class TestGasVmrOverride:
             f"this column — suspect a units/precedence error."
         )
 
+    def test_cam6_gas_set_with_zeroed_absorbers_is_finite_and_differentiable(self):
+        """The CAM6 1979 set (CFC-11-eq 357.76 ppt; CFC-22, CCl4, CF4, CO, NO2
+        exactly zero) against our 1979 set (raw CFC-11 157.64 ppt, the other
+        five at RRTMGP's fixed means): zero absorbers give finite fluxes, the
+        OLR difference is a few hundredths of a W/m2, and the derivative with
+        respect to CFC-11 stays finite and negative with the others at zero."""
+        solver = self._solver()
+        zeros = {g: 0.0 for g in ("cfc22", "ccl4", "cf4", "co", "no2")}
+        ours = self._olr(solver, ghg_vmr_override={"cfc11": 157.64e-12})
+        cam6 = self._olr(solver, ghg_vmr_override={"cfc11": 357.76e-12, **zeros})
+        print(f"OLR ours {ours:.4f} cam6 {cam6:.4f} diff {cam6 - ours:+.4f} W/m2")
+        assert np.isfinite(cam6) and abs(cam6 - ours) < 0.2
+        # the zeros reach the gas optics: without them (fixed means kept) the
+        # same CFC-11-eq gives a lower OLR (the lumped species counted twice)
+        twice = self._olr(solver, ghg_vmr_override={"cfc11": 357.76e-12})
+        print(f"OLR cfc11eq with fixed means kept {twice:.4f} (double count {twice - cam6:+.4f})")
+        assert cam6 - twice > 1e-3
+        T, p_full, p_half, sfc_T, q_v, cos_z = self._cols()
+
+        def olr(c11):
+            return solver.solve_columns(
+                T=T, p_full=p_full, p_half=p_half, sfc_temperature=sfc_T, q_v=q_v,
+                cos_zenith=cos_z, ghg_vmr_override={"cfc11": c11, **zeros}).lw_flux_up[0, 0]
+        g = float(jax.grad(olr)(357.76e-12))
+        assert np.isfinite(g) and g < 0.0, g
+
     def test_minor_gas_ch4_override_changes_olr(self):
         """Load-bearing guard for the *minor*-gas override path: CH4 is a
         minor absorber, so a 5x override changing OLR proves
