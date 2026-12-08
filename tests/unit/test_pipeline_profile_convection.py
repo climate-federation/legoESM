@@ -84,16 +84,27 @@ def _make_setup(nlev):
     return grid, sigma, fields, state
 
 
+def _assert_only_zm_cmt_refusal(config):
+    """validate_strict must fail with exactly one error: the ZM CMT refusal."""
+    with pytest.raises(ValueError) as exc:
+        config.validate_strict()
+    errors = str(exc.value).split("\n  ")[1:]
+    assert len(errors) == 1 and "convective momentum transport" in errors[0], errors
+
+
 def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
     config = ExperimentConfig(
         grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
         convection=scheme, radiation="none", microphysics="none",
     )
-    # ZM is refused on this lane by validate_strict (its CMT would be dropped;
-    # pinned by test_zm_refused_on_pipeline_lane).  The pipeline's ZM
-    # thermodynamic wiring still exists, so these tests build it directly.
-    if scheme != "zhang_mcfarlane":
+    # ZM is refused on this lane by validate_strict (its CMT would be dropped)
+    # until the ZM-CMT pipeline wiring lands (feat/zm-cmt-latlon), which
+    # removes this branch.  Until then require that refusal to be the ONLY
+    # error, so every other strict check still guards these configs.
+    if scheme == "zhang_mcfarlane":
+        _assert_only_zm_cmt_refusal(config)
+    else:
         config.validate_strict()
     pipe = build_physics_pipeline(grid, sigma, config)
     return pipe.physics_step_no_rad(
@@ -112,8 +123,7 @@ def test_zm_refused_on_pipeline_lane():
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
         convection="zhang_mcfarlane", radiation="none", microphysics="none",
     )
-    with pytest.raises(ValueError, match="convective momentum transport"):
-        config.validate_strict()
+    _assert_only_zm_cmt_refusal(config)
 
 
 def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
