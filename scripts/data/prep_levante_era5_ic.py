@@ -23,6 +23,14 @@ Usage::
     python scripts/prep_levante_era5_ic.py \
         --year 1979 --month 1 --day 1 \
         --out /scratch/b/b309178/era5_ic_1979-01-01.zarr
+
+Hourly analysis at native resolution (``--hour`` reads the daily ``1H`` files,
+one step per hour; ``--grid gaussian`` keeps the pool's N320 latitudes and only
+fills each reduced row to the full 1280 longitudes)::
+
+    python scripts/data/prep_levante_era5_ic.py \
+        --year 2020 --month 1 --day 1 --hour 0 --grid gaussian \
+        --out /scratch/.../era5_2020-01-01T00.zarr
 """
 from __future__ import annotations
 
@@ -54,10 +62,19 @@ _SF_VARS = {
     235: "skin_temperature",
 }
 _INV_VAR = 129  # surface geopotential (invariant)
+_PL_GEOPOTENTIAL = 129  # geopotential on pressure levels (opt-in, not an IC field)
+
+# --grid choice -> CDO horizontal operator
+_GRID_OPS = {
+    "r360x180_nn": "-remapnn,r360x180",   # 1 degree, nearest neighbour
+    "gaussian": "-setgridtype,regular",   # reduced N320 -> regular F320 (640 x 1280)
+}
 
 
-def _grib_path(code: int, year: int, month: int, kind: str = "pl") -> Path:
-    """Return path to a monthly ERA5 GRIB file.
+def _grib_path(code: int, year: int, month: int, kind: str = "pl",
+               day: int | None = None) -> Path:
+    """Return path to an ERA5 GRIB file: the monthly file of daily means, or
+    (``day`` given) the daily file of hourly analyses.
 
     kind : "pl" = pressure level, "sf" = surface, "inv" = invariant surface
     """
@@ -66,10 +83,31 @@ def _grib_path(code: int, year: int, month: int, kind: str = "pl") -> Path:
         return ERA5_ROOT / "sf" / "an" / "IV" / str(code) / f"E5sf00_IV_INVARIANT_{code}.grb"
     subdir = "pl" if kind == "pl" else "sf"
     prefix = "E5pl00" if kind == "pl" else "E5sf00"
+    if day is not None:
+        return (ERA5_ROOT / subdir / "an" / "1H" / str(code)
+                / f"{prefix}_1H_{ym}-{day:02d}_{code}.grb")
     return ERA5_ROOT / subdir / "an" / "1D" / str(code) / f"{prefix}_1D_{ym}_{code}.grb"
 
 
-def _cdo_to_nc4(src: Path, dst: Path, day_index: int = 1) -> None:
+def _cdo_command(src: Path, dst: Path, timestep: int, grid: str = "r360x180_nn") -> list[str]:
+    """CDO call: pick one time step (applied first), then the horizontal operator."""
+    if grid not in _GRID_OPS:
+        raise ValueError(f"unknown grid {grid!r}; choose one of {sorted(_GRID_OPS)}")
+    return [CDO, "-f", "nc4", _GRID_OPS[grid], f"-seltimestep,{timestep}",
+            str(src), str(dst)]
+
+
+def _check_time(ds: xr.Dataset, target, path: Path) -> None:
+    """Raise unless the converted file holds exactly the requested time."""
+    import pandas as pd
+    times = pd.DatetimeIndex(np.atleast_1d(ds["time"].values))
+    if len(times) != 1 or times[0] != pd.Timestamp(target):
+        raise ValueError(
+            f"{path}: expected the single time {pd.Timestamp(target)}, got {list(times)}")
+
+
+def _cdo_to_nc4(src: Path, dst: Path, day_index: int = 1,
+                grid: str = "r360x180_nn") -> None:
     """Run CDO to extract one time step and regrid to 1° regular lat-lon.
 
     Uses r360x180 (180 lat × 360 lon, no poles) so the point count
@@ -77,12 +115,7 @@ def _cdo_to_nc4(src: Path, dst: Path, day_index: int = 1) -> None:
       n_max = 360 // 2 - 1 = 179  →  n_lat = 180, n_lon = 360 (linear dealiasing)
       src_flat_size = 180 * 360 = 64800
     """
-    cmd = [
-        CDO, "-f", "nc4",
-        "-remapnn,r360x180",
-        f"-seltimestep,{day_index}",
-        str(src), str(dst),
-    ]
+    cmd = _cdo_command(src, dst, day_index, grid)
     log.info(f"  CDO: {src.name} → {dst.name}")
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
@@ -120,6 +153,10 @@ def build_era5_ic_zarr(
     month: int,
     day: int,
     out_path: str | Path,
+    *,
+    hour: int | None = None,
+    grid: str = "r360x180_nn",
+    with_geopotential: bool = False,
 ) -> Path:
     """Build a single-snapshot ERA5 Zarr store for use as AMIP initial conditions.
 
@@ -129,12 +166,32 @@ def build_era5_ic_zarr(
         Date of initial conditions.
     out_path : str or Path
         Output Zarr store path.
+    hour : int, optional
+        ``None`` (default) = the daily mean from the monthly ``1D`` files.
+        0..23 = the hourly analysis at that UTC hour from the daily ``1H``
+        files; the converted time is checked and a mismatch raises.
+    grid : str
+        Key of ``_GRID_OPS``.
+    with_geopotential : bool
+        Also store geopotential on pressure levels (``geopotential``).
 
     Returns
     -------
     Path to the written Zarr store.
     """
+    import pandas as pd
     out_path = Path(out_path)
+    if grid not in _GRID_OPS:
+        raise ValueError(f"unknown grid {grid!r}; choose one of {sorted(_GRID_OPS)}")
+    hourly = hour is not None
+    if hourly and not 0 <= hour <= 23:
+        raise ValueError(f"hour must be 0..23, got {hour}")
+    file_day = day if hourly else None
+    timestep = hour + 1 if hourly else day
+    t0 = pd.Timestamp(year=year, month=month, day=day, hour=hour or 0)
+    pl_vars = dict(_PL_VARS)
+    if with_geopotential:
+        pl_vars[_PL_GEOPOTENTIAL] = "geopotential"
     if out_path.exists():
         import shutil
         log.info(f"Removing existing Zarr at {out_path}")
@@ -146,13 +203,16 @@ def build_era5_ic_zarr(
         datasets: list[xr.Dataset] = []
 
         # --- Pressure-level variables ---
-        for code, varname in _PL_VARS.items():
-            src = _grib_path(code, year, month, kind="pl")
+        for code, varname in pl_vars.items():
+            src = _grib_path(code, year, month, kind="pl", day=file_day)
             if not src.exists():
                 raise FileNotFoundError(f"ERA5 GRIB not found: {src}")
-            dst = tmp / f"var{code}.nc"
-            _cdo_to_nc4(src, dst, day_index=day)
+            # the invariant surface geopotential below is also code 129
+            dst = tmp / (f"pl{code}.nc" if code == _PL_GEOPOTENTIAL else f"var{code}.nc")
+            _cdo_to_nc4(src, dst, day_index=timestep, grid=grid)
             ds = _open_and_rename(dst, varname)
+            if hourly:
+                _check_time(ds, t0, src)
             # Keep only (time, level, lat, lon) — drop extras
             keep_dims = {"time", "level", "lat", "lon"}
             drop_coords = [c for c in ds.coords if c not in keep_dims]
@@ -163,12 +223,14 @@ def build_era5_ic_zarr(
 
         # --- Surface variables ---
         for code, varname in _SF_VARS.items():
-            src = _grib_path(code, year, month, kind="sf")
+            src = _grib_path(code, year, month, kind="sf", day=file_day)
             if not src.exists():
                 raise FileNotFoundError(f"ERA5 GRIB not found: {src}")
             dst = tmp / f"var{code}.nc"
-            _cdo_to_nc4(src, dst, day_index=day)
+            _cdo_to_nc4(src, dst, day_index=timestep, grid=grid)
             ds = _open_and_rename(dst, varname)
+            if hourly:
+                _check_time(ds, t0, src)
             drop_coords = [c for c in ds.coords if c not in {"lat", "lon"}]
             ds = ds.drop_vars(drop_coords, errors="ignore")
             # Squeeze out time, level dims if present
@@ -182,7 +244,7 @@ def build_era5_ic_zarr(
         if src_inv.exists():
             dst_inv = tmp / f"var{_INV_VAR}.nc"
             # Invariant file: extract first (only) time step
-            _cdo_to_nc4(src_inv, dst_inv, day_index=1)
+            _cdo_to_nc4(src_inv, dst_inv, day_index=1, grid=grid)
             ds_inv = _open_and_rename(dst_inv, "geopotential_at_surface")
             drop_coords = [c for c in ds_inv.coords if c not in {"lat", "lon"}]
             ds_inv = ds_inv.drop_vars(drop_coords, errors="ignore")
@@ -194,9 +256,7 @@ def build_era5_ic_zarr(
             log.warning(f"Surface geopotential invariant not found at {src_inv} — using zeros")
 
         # --- Merge and add a dummy time coordinate ---
-        import pandas as pd
         merged = xr.merge(datasets)
-        t0 = pd.Timestamp(year=year, month=month, day=day)
         merged = merged.expand_dims("time").assign_coords(
             time=("time", [np.datetime64(t0)])
         )
@@ -228,9 +288,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=str,
                         default="/scratch/b/b309178/era5_ic_1979-01-01.zarr",
                         help="Output Zarr store path")
+    parser.add_argument("--hour", type=int, default=None,
+                        help="UTC hour 0..23: read the hourly analysis (1H files) "
+                             "instead of the daily mean")
+    parser.add_argument("--grid", choices=sorted(_GRID_OPS), default="r360x180_nn",
+                        help="horizontal grid of the store")
+    parser.add_argument("--with-geopotential", action="store_true",
+                        help="also store geopotential on pressure levels")
     args = parser.parse_args(argv)
 
-    out = build_era5_ic_zarr(args.year, args.month, args.day, args.out)
+    out = build_era5_ic_zarr(args.year, args.month, args.day, args.out,
+                             hour=args.hour, grid=args.grid,
+                             with_geopotential=args.with_geopotential)
     print(f"ERA5 IC Zarr written to: {out}")
 
 

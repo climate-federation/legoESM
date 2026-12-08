@@ -1,0 +1,102 @@
+"""Direct tests for scripts/data/prep_levante_era5_ic.py.
+
+The pure-python parts run anywhere; the conversion test needs CDO and the
+Levante ERA5 pool and is skipped elsewhere.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+
+_SCRIPT = (Path(__file__).resolve().parents[2]
+           / "scripts" / "data" / "prep_levante_era5_ic.py")
+_spec = importlib.util.spec_from_file_location("prep_levante_era5_ic", _SCRIPT)
+prep = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(prep)
+
+_HOURLY_T = prep.ERA5_ROOT / "pl/an/1H/130/E5pl00_1H_2020-01-01_130.grb"
+_POOL_FILES = [_HOURLY_T,
+               prep.ERA5_ROOT / "sf/an/1H/134/E5sf00_1H_2020-01-01_134.grb",
+               prep.ERA5_ROOT / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb"]
+_needs_pool = pytest.mark.skipif(
+    not (Path(prep.CDO).exists() and all(f.exists() for f in _POOL_FILES)),
+    reason="needs CDO and the Levante ERA5 pool")
+
+
+def test_paths_daily_hourly_invariant():
+    root = prep.ERA5_ROOT
+    assert prep._grib_path(130, 1979, 1, kind="pl") == (
+        root / "pl/an/1D/130/E5pl00_1D_1979-01_130.grb")
+    assert prep._grib_path(134, 1979, 1, kind="sf") == (
+        root / "sf/an/1D/134/E5sf00_1D_1979-01_134.grb")
+    assert prep._grib_path(130, 2020, 1, kind="pl", day=1) == _HOURLY_T
+    assert prep._grib_path(134, 2020, 3, kind="sf", day=9) == (
+        root / "sf/an/1H/134/E5sf00_1H_2020-03-09_134.grb")
+    # the invariant file has no date, with or without a day
+    inv = root / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb"
+    assert prep._grib_path(129, 2020, 1, kind="inv") == inv
+    assert prep._grib_path(129, 2020, 1, kind="inv", day=1) == inv
+
+
+def test_cdo_command_default_is_the_legacy_call():
+    cmd = prep._cdo_command(Path("a.grb"), Path("b.nc"), 7)
+    assert cmd == [prep.CDO, "-f", "nc4", "-remapnn,r360x180", "-seltimestep,7",
+                   "a.grb", "b.nc"]
+
+
+def test_cdo_command_gaussian():
+    cmd = prep._cdo_command(Path("a.grb"), Path("b.nc"), 1, grid="gaussian")
+    assert cmd == [prep.CDO, "-f", "nc4", "-setgridtype,regular", "-seltimestep,1",
+                   "a.grb", "b.nc"]
+
+
+def test_unknown_grid_raises():
+    with pytest.raises(ValueError, match="unknown grid"):
+        prep._cdo_command(Path("a.grb"), Path("b.nc"), 1, grid="r1440x721")
+    with pytest.raises(ValueError, match="unknown grid"):
+        prep.build_era5_ic_zarr(2020, 1, 1, "/nonexistent/x.zarr", grid="bogus")
+
+
+def test_bad_hour_raises():
+    with pytest.raises(ValueError, match="hour must be"):
+        prep.build_era5_ic_zarr(2020, 1, 1, "/nonexistent/x.zarr", hour=24)
+
+
+def _one_time(stamp):
+    return xr.Dataset(coords={"time": [np.datetime64(stamp)]})
+
+
+def test_check_time_accepts_exact_and_rejects_other():
+    prep._check_time(_one_time("2020-01-01T03"), pd.Timestamp("2020-01-01T03"), Path("f"))
+    with pytest.raises(ValueError, match="expected the single time"):
+        prep._check_time(_one_time("2020-01-01T04"), pd.Timestamp("2020-01-01T03"), Path("f"))
+    two = xr.Dataset(coords={"time": pd.date_range("2020-01-01T03", periods=2, freq="h")})
+    with pytest.raises(ValueError, match="expected the single time"):
+        prep._check_time(two, pd.Timestamp("2020-01-01T03"), Path("f"))
+
+
+@_needs_pool
+def test_hourly_gaussian_build_through_the_builder(tmp_path):
+    """Real CDO on the pool, through the builder: hour 3 lands on the regular
+    N320 Gaussian grid at the requested time, and the two code-129 fields
+    (level geopotential, surface geopotential) stay distinct."""
+    out = prep.build_era5_ic_zarr(2020, 1, 1, tmp_path / "snap.zarr", hour=3,
+                                  grid="gaussian", with_geopotential=True)
+    ds = xr.open_zarr(str(out), chunks=None)
+    assert list(pd.DatetimeIndex(ds.time.values)) == [pd.Timestamp("2020-01-01T03")]
+    assert (ds.sizes["lat"], ds.sizes["lon"], ds.sizes["level"]) == (640, 1280, 37)
+    assert ds["geopotential"].dims == ("time", "level", "lat", "lon")
+    assert ds["geopotential_at_surface"].dims == ("time", "lat", "lon")
+    # hour 3 is not hour 0: the surface pressure must match step 4 of the file
+    ref = tmp_path / "sp4.nc"
+    prep._cdo_to_nc4(_POOL_FILES[1], ref, day_index=4, grid="gaussian")
+    sp_ref = prep._open_and_rename(ref, "surface_pressure")["surface_pressure"].values
+    sp = ds["surface_pressure"].values
+    np.testing.assert_array_equal(sp.squeeze(), sp_ref.squeeze())
+    assert np.isfinite(sp).all() and 45000.0 < sp.min() and sp.max() < 110000.0
