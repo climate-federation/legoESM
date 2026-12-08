@@ -29,15 +29,20 @@ mkdir -p "$OUT"
 echo "host $(hostname) sha $(git -c safe.directory='*' rev-parse HEAD) dirty $(git -c safe.directory='*' status --porcelain | wc -l)"
 nvidia-smi -L
 "$PY" -c "import legoesm.atmosphere, legoesm.training, legoesm.core; print('paths', legoesm.atmosphere.__path__, legoesm.training.__path__, legoesm.core.__path__)"
-nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -l 5 > "$OUT/gpu_mem_mib.txt" &
-SMI=$!
 "$PY" scripts/bench/bench_fv3_duo_era5_nh_3h.py \
   --era5-zarr gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr \
   --date 2020-01-01T00 --resolution 384 --eta fv3_l64_gfs --km 64 \
   --dt 150 --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours 3 \
-  --plot-dir "$OUT"
+  --plot-dir "$OUT" &
+PID=$!
+# this process's own GPU memory only (another job's GPU must not count)
+while kill -0 $PID 2>/dev/null; do
+  nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits \
+    | awk -F', ' -v p=$PID '$1 == p {print $2}' >> "$OUT/gpu_mem_mib.txt"
+  sleep 5
+done
+wait $PID
 RC=$?
-kill $SMI
-echo "[MEMORY] nvidia-smi peak used $(sort -n "$OUT/gpu_mem_mib.txt" | tail -1) MiB (5 s samples)"
+echo "[MEMORY] nvidia-smi peak used by pid $PID: $(sort -n "$OUT/gpu_mem_mib.txt" | tail -1) MiB (5 s samples)"
 echo "RC=$RC"
 exit $RC
