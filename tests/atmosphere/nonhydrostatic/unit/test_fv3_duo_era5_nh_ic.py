@@ -127,7 +127,8 @@ def test_mass_instrument_sees_one_cell(dry):
 
 def test_aam_helper_converges_to_solid_body_analytic():
     """Uniform layer mass on the sphere: AAM = (2/3) R M (Omega R + U) for
-    u_east = U cos(lat); second-order convergence C12 -> C24."""
+    u_east = U cos(lat), to round-off at C12 and C24 (measured 1.4e-14 and
+    6.0e-14; bound 1e-12 by vote)."""
     from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
     U, dp = 20.0, 1.0e4
     errs = []
@@ -143,7 +144,7 @@ def test_aam_helper_converges_to_solid_body_analytic():
         exact = 2.0 / 3.0 * FV3_RADIUS_M * mass * (FV3_OMEGA * FV3_RADIUS_M + U)
         errs.append(abs(aam / exact - 1.0))
     print(f"AAM solid-body rel error C12 {errs[0]:.2e} C24 {errs[1]:.2e}")
-    assert errs[1] < errs[0] / 3.0, errs
+    assert max(errs) < 1e-12, errs
 
 
 def test_probe_aam_sees_a_solid_body_wind(dry):
