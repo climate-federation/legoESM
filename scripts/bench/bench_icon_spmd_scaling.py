@@ -36,6 +36,7 @@ def main() -> int:
     a = p.parse_args()
 
     import jax
+    import jax.numpy as jnp
     if a.multicontroller:
         from legoesm.parallel.early_init import init_jax_distributed_with_fallback
         init_jax_distributed_with_fallback()
@@ -72,7 +73,7 @@ def main() -> int:
     t0 = time.perf_counter()
     s, _ = sh.step(s, dt)
     jax.block_until_ready(s)
-    t_compile = time.perf_counter() - t0
+    t_first = time.perf_counter() - t0
     for _ in range(a.warmup):
         s, _ = sh.step(s, dt)
     jax.block_until_ready(s)
@@ -83,14 +84,16 @@ def main() -> int:
         jax.block_until_ready(s)
         ms.append((time.perf_counter() - t0) * 1e3)
     lay = sh.lay
-    finite = bool(np.isfinite(np.asarray(jax.device_get(
-        s.vn.addressable_shards[0].data))).all())
+    # Global reduction over every owned prognostic row on every device and
+    # controller; the result is replicated, so each process reads it locally.
+    finite = bool(jax.jit(lambda t: jnp.all(jnp.stack([
+        jnp.all(jnp.isfinite(x)) for x in jax.tree.leaves(t)])))(s))
     rec = dict(level=a.level, nlev=a.nlev, n_devices=a.n_devices, depth=a.depth, dt=dt,
                n_cells=g.n_cells, cells_per_device=lay.per["c"],
                local_cells=lay.max_l["c"], halo_overhead=lay.max_l["c"] / lay.per["c"] - 1,
                n_rounds=lay.schedule["n_rounds"], ms_per_step=float(np.median(ms)),
                ms_min=float(np.min(ms)), ms_max=float(np.max(ms)),
-               compile_s=t_compile, setup_s=t_setup, finite=finite,
+               first_step_s=t_first, setup_s=t_setup, finite=finite,
                x64=bool(jax.config.read("jax_enable_x64")),
                backend=jax.default_backend(), device=str(devs[0].device_kind),
                processes=jax.process_count())

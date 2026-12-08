@@ -12,9 +12,10 @@ import subprocess
 import sys
 import textwrap
 
+import numpy as np
 import pytest
 
-GRAD_RTOL = None  # set from the measured gap
+GRAD_RTOL = 1e-10  # measured 2.2e-12 (n=1..8, = compile floor); depth 2: >=1e-4
 HALO_DEPTH = 3   # measured: depth 2 misses by 3e-3..3e-2, depth 3..9 bitwise
 
 CASE = textwrap.dedent('''
@@ -63,7 +64,7 @@ CASE = textwrap.dedent('''
         ref_step = jax.jit(shard_map(glob, mesh=mesh, in_specs=(rep, P(), [P()] * len(arrs)),
                                      out_specs=(rep, nh.ICONPrepAdv(P(), P(), P())),
                                      check_vma=False))
-        sh = ICONShardedStep(model, mesh, depth)
+        sh = ICONShardedStep(model, mesh, depth, allow_shallow=True)
         ref, s = st, sh.shard(st)
         n = {"c": g.n_cells, "e": g.n_edges}
         out = {"rounds": sh.lay.schedule["n_rounds"], "max_l": sh.lay.max_l["c"],
@@ -90,7 +91,8 @@ CASE = textwrap.dedent('''
             rayleigh_damping_height=22000.0))
         st = ic.jablonowski_williamson(g, m, perturbed=True)
         model = nh.ICONNonhydrostaticModel(g, m)
-        sh = ICONShardedStep(model, Mesh(np.array(jax.devices()[:n_dev]), ("device",)), depth)
+        sh = ICONShardedStep(model, Mesh(np.array(jax.devices()[:n_dev]), ("device",)), depth,
+                             allow_shallow=True)
         own = jnp.asarray(sh.lay.real["c"][:, :sh.lay.per["c"]].reshape(-1), st.rho.dtype)
 
         def loss_ref(s):
@@ -148,3 +150,16 @@ def test_gradient_matches_global():
     assert all(v for k, v in r.items() if k.startswith("finite_")), r
     print("GRAD_REL", json.dumps(r))
     assert max(v for k, v in r.items() if not k.startswith("finite_")) < GRAD_RTOL, r
+
+
+def test_shallow_halo_and_mpas_debug_switches_refused(monkeypatch):
+    import jax
+    from jax.sharding import Mesh
+
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_spmd import ICONShardedStep
+    mesh = Mesh(np.array(jax.devices()[:1]), ("device",))
+    with pytest.raises(ValueError, match="halo depth 2"):
+        ICONShardedStep(None, mesh, 2)
+    monkeypatch.setenv("LEGOESM_MPAS_HALO_NOCOMM", "1")
+    with pytest.raises(ValueError, match="NOCOMM"):
+        ICONShardedStep(None, mesh, 3)

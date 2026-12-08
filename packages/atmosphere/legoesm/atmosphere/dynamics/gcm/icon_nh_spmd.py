@@ -11,6 +11,8 @@ step exactly once the halo is deep enough (the parity test pins the depth).
 
 from __future__ import annotations
 
+import os
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -23,6 +25,9 @@ from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
 
 _AX = "device"
+# Measured minimum halo depth (vertex rings) for bitwise parity with the
+# global step: depth 2 misses by 3e-3..3e-2 (tests/parallel/test_icon_nh_spmd_parity.py).
+MIN_HALO_DEPTH = 3
 _CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
 
 
@@ -41,7 +46,12 @@ class ICONShardedStep:
     """``step(state, dt) -> (state, ICONPrepAdv)`` on a 1-D ``("device",)``
     mesh for an :class:`ICONNonhydrostaticModel`."""
 
-    def __init__(self, model, mesh, depth: int):
+    def __init__(self, model, mesh, depth: int = MIN_HALO_DEPTH, allow_shallow: bool = False):
+        if depth < MIN_HALO_DEPTH and not allow_shallow:
+            raise ValueError(f"halo depth {depth} < {MIN_HALO_DEPTH} corrupts owned rows")
+        for v in ("LEGOESM_MPAS_HALO_NOCOMM", "LEGOESM_MPAS_HALO_NOSTAGE"):
+            if os.environ.get(v, "") not in ("", "0"):
+                raise ValueError(f"{v} is an MPAS measurement switch; it breaks ICON halos")
         g, m = model.grid, model.metrics
         self.mesh = mesh
         self.lay = lay = partition_icon_grid(g, mesh.devices.size, depth)
@@ -65,6 +75,8 @@ class ICONShardedStep:
 
         def fill(cells, edges, halo_sl, cfix, efix):
             def pack(fields):
+                if len({a.dtype for a in fields}) > 1:
+                    raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in fields})}")
                 return jnp.concatenate([a.reshape(a.shape[0], -1) for a in fields], axis=1)
 
             def unpack(buf, fields, n):
@@ -112,7 +124,7 @@ class ICONShardedStep:
                                   None if state.marchuk_even is None else P()))
 
     def step(self, state, dt):
-        key = state.tracers is None
+        key = (state.tracers is None, state.marchuk_even is None)
         if key not in self._fns:
             spec = self._spec(state)
             prep_spec = ICONPrepAdv(P(_AX), P(_AX), P(_AX))
@@ -142,6 +154,8 @@ class ICONShardedStep:
         lay = self.lay
 
         def get(name, a):
+            if a is not None and hasattr(a, "is_fully_addressable") and not a.is_fully_addressable:
+                raise ValueError("unshard needs every shard on this process (single controller)")
             if a is None or name in ("initial", "marchuk_even"):
                 return a
             k = _entity(name)

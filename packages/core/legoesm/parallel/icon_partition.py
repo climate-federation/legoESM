@@ -78,6 +78,8 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         loc_c = np.concatenate([own_c, halo_c])
         e_all = np.unique(c2e[loc_c])
         own_e = e_all[owner["e"][e_all] == d]
+        if own_e.size == 0:
+            raise ValueError(f"device {d} owns no edges ({nC} cells on {n_dev} devices)")
         if not np.array_equal(own_e, np.flatnonzero(owner["e"] == d)):
             raise AssertionError("an owned edge is not an edge of an owned triangle")
         rows["c"].append((own_c, halo_c))
