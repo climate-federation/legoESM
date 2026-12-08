@@ -5145,10 +5145,12 @@ def apply_surface_flux_config(tc, config):
             "ocean from land (the MPAS bridge's ocean fraction, or the tiled "
             "mosaic surface); this run has neither. Grid is "
             f"{getattr(getattr(config, 'grid', None), 'grid_type', '?')!r}")
+    _dew = bool(getattr(config, "cam_dew_limiter", False))
+    _dew_w = float(getattr(config, "cam_dew_limiter_rel_width", 0.01))
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw):
+            and not qsal and not lyw and not _dew):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5181,6 +5183,10 @@ def apply_surface_flux_config(tc, config):
     tc = materialize_sub_config(tc)
     sub = getattr(tc, tc.scheme, None)  # e.g. tc.louis; "none" => None, safe
     if sub is None or getattr(sub, "surface", None) is None:
+        if _dew:
+            raise ValueError(
+                f"cam_dew_limiter needs a turbulence scheme with a surface "
+                f"layer; {tc.scheme!r} has none, so the limiter would not run.")
         return tc
     surf = sub.surface
     if sbs != "constant":
@@ -5214,6 +5220,8 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(unstable_scheme=sus)
     if lyw:
         surf = surf._replace(**lyw)
+    if _dew:
+        surf = surf._replace(cam_dew_limiter=True, cam_dew_limiter_rel_width=_dew_w)
     return tc._replace(**{tc.scheme: sub._replace(surface=surf)})
 
 

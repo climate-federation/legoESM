@@ -61,3 +61,8 @@ cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 # ADDED 2026-12-05 (branch fix/cam6-fm-adj).  CAM dadadj, nlvdry = 3, niter = 15.
 cam_dry_adjustment: true
 cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 width; 0 = CAM)
+# ---- dew limiter (tphysac qneg4) on the land-coupled surface flux ------------
+# ADDED 2026-12-07 (user ruling: build per vote, water routed to the non-land
+# share only).  Measured: binds in 0 of 4096 July columns.
+cam_dew_limiter: true
+cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)

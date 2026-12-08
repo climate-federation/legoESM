@@ -65,6 +65,8 @@
   "cam6_ridge_orom2min": 0.1,
   "cam6_ridge_orostratmin": 0.002,
   "cam6_ridge_prndl": 0.5,
+  "cam_dew_limiter": false,
+  "cam_dew_limiter_rel_width": 0.01,
   "cam_dry_adjustment": false,
   "cam_dry_adjustment_gate_width_K": 0.1,
   "cam_saturation_curves": null,
