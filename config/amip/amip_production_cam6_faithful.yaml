@@ -67,9 +67,6 @@ morrison_sed_cfl_substeps_max: 1024
 # (zonal mean, fixed plev, CAM fill_in_months; votes V1-V6).
 cam6_h2o_ch4ox_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing/h2o_ch4ox_cam6_plev_zm_1978-2015.nc
 
-# MG2's ice-number cap (morrison_cirrus_number_cap: mg2_nimax) needs the CAM6
-# nuclei: it joins with the cirrus nucleation (amip_production_cam6_cirrus_nimax.yaml
-# selects it meanwhile).
 
 # ---- orographic gravity waves: CAM6 ridge scheme ----------------------------
 # use_gw_oro = .false., use_gw_rdg_beta = .true.; mcfarlane_effgw_oro is inert.
@@ -128,6 +125,10 @@ morrison_cirrus_nucleation: cam6_liu_penner
 cirrus_aerosol_file: /work/bb1596/b309178/diffESM/amip_cam6bias_2026-11/cam6_parity/inputdata/mam3_2000clim_mpas6.npz
 morrison_cirrus_T_width_K: 0.1    # NAMED, code default (RULE 5)
 morrison_cirrus_rel_width: 0.01   # NAMED, code default (RULE 5)
+# MG2's cap of the ice-number process tendency at the CAM6 nuclei limit
+# (micro_mg2_0.F90:1117-1136, :1974-1976); needs the Liu-Penner nuclei above.
+# Joined 2026-12-08 with the gas rows (vote: author A, GLM A).
+morrison_cirrus_number_cap: mg2_nimax
 
 # ---- physics driver (tphysbc): dry adjustment of the top 3 layers -----------
 # ADDED 2026-12-05 (branch fix/cam6-fm-adj).  CAM dadadj, nlvdry = 3, niter = 15.
