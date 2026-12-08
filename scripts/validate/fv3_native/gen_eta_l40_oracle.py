@@ -1,4 +1,4 @@
-"""Read L40 from the pinned, unmodified FV3 set_eta, on a SLURM CPU node.
+"""Read a set_eta table (default L40) from the pinned, unmodified FV3 source, on a SLURM CPU node.
 
 Zenodo 8327578 outer archive md5 25b2f54c0a807275e1c4edf4aa41a197.
 This is a source oracle, not a reconstruction of the paper's L32 binary.
@@ -18,8 +18,14 @@ import tempfile
 import zipfile
 
 
-def generate(source: Path, archive: Path) -> dict:
-    """Compile the whole source once and emit roundtrip coefficients/provenance."""
+def generate(source: Path, archive: Path, km: int = 40, npz_type: str = "") -> dict:
+    """Compile the whole source once and emit roundtrip coefficients/provenance.
+
+    ``km``/``npz_type`` select the ``set_eta`` branch (defaults: the L40 one).
+    """
+    km = int(km)
+    if km < 1 or len(npz_type) > 24 or not all(c.isalnum() or c == "_" for c in npz_type):
+        raise ValueError(f"bad set_eta selection: km={km!r} npz_type={npz_type!r}")
     if not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("SLURM only")
     source, archive = Path(source).resolve(), Path(archive).resolve()
@@ -68,16 +74,16 @@ stop 1
 end subroutine
 end module
 """
-    driver = """
+    driver = f"""
 program main
 use fv_eta_mod, only: set_eta
 implicit none
-real :: ak(41), bk(41), ptop
+real :: ak({km + 1}), bk({km + 1}), ptop
 integer :: ks, k
-character(24) :: npz_type = ''
-call set_eta(40, ks, ptop, ak, bk, npz_type)
+character(24) :: npz_type = '{npz_type}'
+call set_eta({km}, ks, ptop, ak, bk, npz_type)
 write(*,'(I4,1X,ES26.17E3)') ks, ptop
-do k=1,41
+do k=1,{km + 1}
 write(*,'(2(ES26.17E3,1X))') ak(k), bk(k)
 enddo
 end program
@@ -95,11 +101,12 @@ end program
             ["gfortran", *flags, "-E", "-I", str(source / "tools"),
              str(source / "tools/fv_eta.F90")], text=True)
     lines = output.splitlines()
-    assert len(lines) == 42, output
+    assert len(lines) == km + 2, output
     ks, ptop = lines[0].split()
     pairs = [list(map(float, line.split())) for line in lines[1:]]
     return dict(ak=[a for a, _ in pairs], bk=[b for _, b in pairs],
-                ptop=float(ptop), ks=int(ks), source=str(source),
+                ptop=float(ptop), ks=int(ks), km=km, npz_type=npz_type,
+                source=str(source),
                 source_sha256={name: hashlib.sha256((source / name).read_bytes()).hexdigest()
                                for name in names},
                 archive_md5=md5, inner_archive_md5=hashlib.md5(inner).hexdigest(),
@@ -117,6 +124,9 @@ if __name__ == "__main__":
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--km", type=int, default=40)
+    parser.add_argument("--npz-type", default="")
     args = parser.parse_args()
-    args.out.write_text(json.dumps(generate(args.source, args.archive), indent=2) + "\n")
+    args.out.write_text(json.dumps(
+        generate(args.source, args.archive, args.km, args.npz_type), indent=2) + "\n")
     print("WROTE", args.out, flush=True)
