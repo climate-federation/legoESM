@@ -12,7 +12,8 @@ in ln(p_s).  At every filled point this prints
 
 D is the departure from the log-linear fill, not a hydrostatic residual: it
 is also (slightly) non-zero between raw points of equal height and different
-pressure.  The steep subsets isolate the part that height differences cause.
+pressure.  The steep subsets select points between raw neighbours of very different
+height; they do not prove the height difference causes the departure there.
 The area-weighted mean p_s of the raw rows and of each fill is printed too.
 
 as max and RMS in hPa: over all reduced rows, Greenland, the Antarctic
@@ -79,9 +80,14 @@ def region_mask(lat, lon, box):
 
 
 def row_weighted_mean(lat_rows, row_means):
-    """cos(latitude)-weighted mean of per-row means."""
-    w = np.cos(np.deg2rad(lat_rows))
-    return float(np.sum(w * row_means) / np.sum(w))
+    """Gaussian-quadrature mean over the sphere of per-row means; the rows
+    must be the complete set of Gaussian latitudes (any order)."""
+    lat_rows = np.asarray(lat_rows, dtype=np.float64)
+    nodes, weights = np.polynomial.legendre.leggauss(lat_rows.size)
+    order = np.argsort(lat_rows)
+    if np.abs(lat_rows[order] - np.rad2deg(np.arcsin(nodes))).max() > 1e-3:
+        raise ValueError("rows are not the full set of Gaussian latitudes")
+    return float(np.sum(weights * np.asarray(row_means)[order]) / 2.0)
 
 
 def read_raw(src: Path, timestep: int):

@@ -122,3 +122,14 @@ def test_hourly_gaussian_build_through_the_builder(tmp_path):
         ds["skin_temperature"].values.squeeze(),
         prep._open_and_rename(ref, "skin_temperature")["skin_temperature"].values.squeeze())
     assert np.isfinite(sp).all() and 45000.0 < sp.min() and sp.max() < 110000.0
+
+
+def test_failed_build_keeps_the_existing_store(tmp_path, monkeypatch):
+    """A build that cannot find its inputs must not delete the store it would replace."""
+    out = tmp_path / "snap.zarr"
+    out.mkdir()
+    (out / "keep").write_text("x")
+    monkeypatch.setattr(prep, "ERA5_ROOT", tmp_path / "no_pool")
+    with pytest.raises(FileNotFoundError):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=0, grid="gaussian")
+    assert (out / "keep").read_text() == "x"

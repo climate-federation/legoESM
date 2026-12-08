@@ -77,9 +77,17 @@ def test_region_mask_accepts_signed_longitudes():
         [True, True, False, False])
 
 
-def test_row_weighted_mean_uses_cosine_latitude():
-    got = chk.row_weighted_mean(np.array([0.0, 60.0]), np.array([1.0, 4.0]))
-    np.testing.assert_allclose(got, (1.0 + 0.5 * 4.0) / 1.5, rtol=1e-12)
+def test_row_weighted_mean_is_gaussian_quadrature():
+    nodes, weights = np.polynomial.legendre.leggauss(8)
+    lat = np.rad2deg(np.arcsin(nodes))[::-1]          # north to south, as the pool
+    np.testing.assert_allclose(chk.row_weighted_mean(lat, np.full(8, 3.0)), 3.0, rtol=1e-14)
+    # sin^2(lat) integrates to 1/3 over the sphere, exactly for 8 nodes
+    np.testing.assert_allclose(chk.row_weighted_mean(lat, nodes[::-1] ** 2), 1.0 / 3.0,
+                               rtol=1e-13)
+    # an unweighted mean of the same rows is not 1/3
+    assert abs(np.mean(nodes ** 2) - 1.0 / 3.0) > 1e-3
+    with pytest.raises(ValueError, match="Gaussian latitudes"):
+        chk.row_weighted_mean(np.linspace(-80.0, 80.0, 8), np.ones(8))
 
 
 _PS_FILE = chk.prep.ERA5_ROOT / "sf/an/1H/134/E5sf00_1H_2020-01-01_134.grb"

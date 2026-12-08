@@ -198,10 +198,6 @@ def build_era5_ic_zarr(
     pl_vars = dict(_PL_VARS)
     if with_geopotential:
         pl_vars[_PL_GEOPOTENTIAL] = "geopotential"
-    if out_path.exists():
-        import shutil
-        log.info(f"Removing existing Zarr at {out_path}")
-        shutil.rmtree(out_path)
 
     with tempfile.TemporaryDirectory(prefix="era5ic_", dir=out_path.parent) as tmpdir:
         tmp = Path(tmpdir)
@@ -235,8 +231,10 @@ def build_era5_ic_zarr(
             dst = tmp / f"var{code}.nc"
             # The Gaussian fill interpolates along each reduced row.  Surface
             # height is filled linearly, so p_s is filled linearly in ln(p_s):
-            # a linear p_s is up to 4.5 hPa too high between raw points on
-            # steep terrain (era5_pool_fill_check.py, 2020-01-01 00 UTC).
+            # a linear fill is up to 4.5 hPa above the log-linear one between
+            # raw points (era5_pool_fill_check.py, 2020-01-01 00 UTC).  KNOWN
+            # DIFFERENCE: the log-linear fill's global mean p_s is 0.0064 hPa
+            # (6.5e-6) below the raw rows'; the linear fill's is +0.0002 hPa.
             log_fill = grid == "gaussian" and varname == "surface_pressure"
             _cdo_to_nc4(src, dst, day_index=timestep, grid=grid, log_fill=log_fill)
             ds = _open_and_rename(dst, varname)
@@ -280,6 +278,11 @@ def build_era5_ic_zarr(
             # (era5_to_state._open_era5_zarr handles both conventions)
             merged = merged.assign_coords(lat=lat, lon=lon)
 
+        # only now, with every input converted and checked
+        if out_path.exists():
+            import shutil
+            log.info(f"Removing existing Zarr at {out_path}")
+            shutil.rmtree(out_path)
         log.info(f"Writing Zarr to {out_path} …")
         merged.to_zarr(str(out_path), mode="w")
         log.info(f"Done. Variables: {list(merged.data_vars)}")
