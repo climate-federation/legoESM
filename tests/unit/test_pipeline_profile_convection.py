@@ -160,7 +160,16 @@ def zm_land(setup):
         v=Field(fs["v"], name="v", dims=state.v.dims, units="m/s"))
     f_land = jnp.where(jnp.asarray(grid.grid_lon) > np.pi, 1.0, 0.0)
     pblh = jnp.full(f["p_s"].shape, 3000.0)
-    return f_land, pblh, fs, state_s
+    # the vertical coordinate in fp64 too (the shared one is built under the
+    # default fp32 policy)
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        sigma64 = make_hybrid_levels(NLEV)
+    finally:
+        set_policy(prev)
+    return f_land, pblh, fs, state_s, sigma64
 
 
 def test_zm_cmt_reaches_pipeline_winds(setup, zm_land, fp64):
@@ -168,8 +177,8 @@ def test_zm_cmt_reaches_pipeline_winds(setup, zm_land, fp64):
     tendency: equal to the hydrostatic bridge's du/dv for the same columns,
     land fraction and carried PBL height, and non-zero on this sheared
     state.  Reverting the pipeline wiring zeroes the wind tendency."""
-    grid, sigma, _, _ = setup
-    f_land, pblh, f, state = zm_land
+    grid = setup[0]
+    f_land, pblh, f, state, sigma = zm_land
     out = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh)
     base = _pipeline_step(grid, sigma, f, "none")   # bulk surface exchange
     du, dv = out.du_dt - base.du_dt, out.dv_dt - base.dv_dt
@@ -200,8 +209,8 @@ def test_zm_pipeline_reads_and_publishes_pblh(setup, zm_land):
     and, with no turbulence scheme, is published unchanged for the next step
     (column-lane semantics); a missing carry refuses rather than running
     without it."""
-    grid, sigma, _, _ = setup
-    f_land, pblh, f, _ = zm_land
+    grid = setup[0]
+    f_land, pblh, f, _, sigma = zm_land
     config = ExperimentConfig(
         grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
@@ -240,8 +249,8 @@ def test_zm_cmt_column_momentum_and_energy_close(setup, zm_land, fp64):
     applies (end-of-step winds, as CAM's ketend) integrates to zero per
     column.  Before the wiring the lane kept the heating and dropped the
     momentum change, so the energy residual was the whole seten."""
-    grid, sigma, _, _ = setup
-    f_land, pblh, f, _ = zm_land
+    grid = setup[0]
+    f_land, pblh, f, _, sigma = zm_land
     on = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh)
     off = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=False)
     from legoesm import constants
