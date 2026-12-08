@@ -338,3 +338,27 @@ def test_lane_applies_bulk_surface_exchange(tmp_path, lane):
     assert r["dT"] > 1e-6, r
     if moist:
         assert r["dq"] is not None and r["dq"] > 1e-12, r
+
+
+def test_only_the_implicit_helper_calls_the_raw_bulk_law():
+    """Every lane's kick goes through implicit_bulk_surface_fluxes: a site
+    calling constant_bulk_surface_fluxes directly would be the explicit law
+    again."""
+    import ast
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[2] / "packages"
+    callers = []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call)
+                        and getattr(node.func, "id", getattr(node.func, "attr", None))
+                        == "constant_bulk_surface_fluxes"):
+                    callers.append(f"{path.relative_to(root)}:{fn.name}")
+    sl = "atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py"
+    # the helper's inner ``law`` (ast.walk also reports its enclosing helper)
+    assert sorted(set(callers)) == [f"{sl}:implicit_bulk_surface_fluxes",
+                                    f"{sl}:law"], callers

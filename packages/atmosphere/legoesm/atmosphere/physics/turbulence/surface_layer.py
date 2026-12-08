@@ -344,6 +344,10 @@ def implicit_bulk_surface_fluxes(T_low, q_low, u_low, v_low, p_low, p_s,
     ``T_sfc``.  ``heat_gain``: the lane's temperature change per unit of the
     fixed-pressure ``dT`` (``c_pd / c_vd`` where heat goes in at fixed
     volume); it enters ``a`` only.  ``dt -> 0`` recovers the explicit law.
+    The bound holds per forward application of the tendency over ``dt``
+    (and so for SSP Runge-Kutta stages); a multistep scheme that
+    extrapolates it (the single-column model's Adams-Bashforth 2) can still
+    cross.
     """
     from legoesm.thermo import charged_latent_heat
 

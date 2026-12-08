@@ -18303,7 +18303,8 @@ class ModelDriver:
                 and cfg.physics_parameterization == "none")
             else None)
         # implicit surface exchange over the interval the tendency is applied
-        # (leapfrog: 2 DT, as the spectral implicit hyperdiffusion)
+        # (leapfrog: 2 DT, as the spectral implicit hyperdiffusion; the
+        # Euler start-up step then over-damps, never crosses)
         _sp_bulk_dt = (2.0 * DT if "leapfrog" in str(getattr(
             self.model.config, "time_integrator", "ssp_rk3")).lower() else DT)
 
