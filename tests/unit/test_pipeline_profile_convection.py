@@ -157,8 +157,12 @@ class TestBridgeEquivalence:
         pipe_dT = out.dT_dt - base.dT_dt
         pipe_dq = out.dq_v_dt - base.dq_v_dt
 
+        conv_cfg = ConvectionConfig(scheme=scheme)
+        if scheme == "zhang_mcfarlane":   # aquaplanet, as in _pipeline_step
+            conv_cfg = conv_cfg._replace(zhang_mcfarlane=(
+                conv_cfg.zhang_mcfarlane._replace(land_fraction="none")))
         bridge_fn = make_convection_physics(
-            ConvectionConfig(scheme=scheme), model_type="hydrostatic", dt=DT,
+            conv_cfg, model_type="hydrostatic", dt=DT,
         )
         ncol = int(np.prod(f["p_s"].shape))
         if scheme == "kuo":
