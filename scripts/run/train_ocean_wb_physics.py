@@ -79,6 +79,9 @@ def parse_args(argv=None):
                         "an IC-perturbed ensemble's window mean and variance against ORAS5's")
     p.add_argument("--stat-spinup-days", type=int, default=0,
                    help="days run without gradient before the statistics window")
+    p.add_argument("--tbptt-days", type=int, default=0,
+                   help="truncated backprop: no gradient through the carried state across each "
+                        "block of this many days (0 = full backprop)")
     p.add_argument("--stat-window-days", type=int, default=10,
                    help="statistics window [days]; gradients flow through it")
     p.add_argument("--stat-members", type=int, default=4)
@@ -100,6 +103,8 @@ def parse_args(argv=None):
                    help="exact resume from a checkpoint.pkl (params, EMA, Adam state, epoch); "
                         "pass the interrupted run's --epochs and other flags unchanged")
     a = p.parse_args(argv)
+    if a.tbptt_days < 0:
+        p.error("--tbptt-days must be >= 0")
     n = round(86400.0 / a.dt) if a.dt > 0 else 0
     if n < 1 or abs(n * a.dt - 86400.0) > 1e-9 * 86400.0:
         p.error(f"--dt {a.dt} s must divide a day; each scored day is 86400 s")
@@ -581,6 +586,139 @@ def build_stat_sample(O, store, date, spinup, window, wet3, um, vm, base, place)
             "tvar": {f: np.asarray(v) for f, v in var.items()}}
 
 
+# PROBE ONLY: ocean regions of the region-split AD/FD check (vote 2-1, GLM's split); first match
+# wins, the last row takes every remaining column. (name, lat_lo, lat_hi, lon ranges [0, 360))
+FD_REGIONS = (("eq_pacific", -5, 5, ((120, 280),)),
+              ("eq_atl_ind", -5, 5, ((0, 360),)),
+              ("southern", -90, -45, ((0, 360),)),
+              ("natl_deepconv", 50, 80, ((280, 360), (0, 30))),
+              ("gulf_stream", 30, 50, ((280, 320),)),
+              ("kuroshio", 25, 50, ((120, 180),)),
+              ("arctic_okhotsk_bering", 50, 90, ((0, 360),)),
+              ("remainder", -90, 90, ((0, 360),)))
+
+
+def _edges(c):
+    c = np.asarray(c, np.float64)
+    mid = 0.5 * (c[1:] + c[:-1])
+    return np.concatenate([[2 * c[0] - mid[0]], mid, [2 * c[-1] - mid[-1]]])
+
+
+def install_cg_monitor():
+    """PROBE ONLY: wrap ``jax.scipy.sparse.linalg.cg`` so every solve reports its true relative
+    residual ||b - A x|| / ||b|| (jax's ``info`` is always None); the summary prints at exit, split
+    by caller: the custom adjoint solve (``_cg_bwd``) vs every other solve (forward). Solves inside
+    stock ``cg``'s own VJP are not seen (none on the implicit free-surface path)."""
+    import atexit
+    import inspect
+    import jax.scipy.sparse.linalg as jsl
+    orig, rec = jsl.cg, {True: [], False: []}
+
+    def cg(A, b, x0=None, **kw):
+        x, info = orig(A, b, x0=x0, **kw)
+        res = jnp.linalg.norm(b - A(x)) / jnp.maximum(jnp.linalg.norm(b), 1e-300)
+        adj = any(f.function == "_cg_bwd" for f in inspect.stack()[1:4])   # static, at trace time
+        jax.debug.callback(lambda r: rec[adj].append(float(r)), res)
+        return x, info
+
+    def report():
+        for adj, name in ((True, "adjoint (_cg_bwd)"), (False, "forward")):
+            r = np.asarray(rec[adj])
+            if r.size:
+                print(f"CG MONITOR {name}: n {r.size} max rel residual {r.max():.3e} "
+                      f"median {np.median(r):.3e} n>1e-8 {(r > 1e-8).sum()} n>1e-4 {(r > 1e-4).sum()}",
+                      flush=True)
+    jsl.cg = cg
+    atexit.register(report)
+
+
+def region_masks(lat_c, lon_c, shape=None):
+    """(n_regions, *shape) 0/1 masks partitioning the grid by :data:`FD_REGIONS`; ``shape`` picks
+    centres (ny, nx), u faces (ny, nx+1) or v faces (ny+1, nx) (face coordinates = centre midpoints)."""
+    ny, nx = len(lat_c), len(lon_c)
+    shape = shape or (ny, nx)
+    la = {ny: np.asarray(lat_c, np.float64), ny + 1: _edges(lat_c)}[shape[0]][:, None]
+    lo = np.mod({nx: np.asarray(lon_c, np.float64), nx + 1: _edges(lon_c)}[shape[1]], 360.0)[None, :]
+    free = np.ones(shape, bool)
+    out = []
+    for _, y0, y1, lons in FD_REGIONS:
+        m = (la >= y0) & (la <= y1) & np.any([(lo >= x0) & (lo < x1) for x0, x1 in lons], axis=0)
+        m &= free
+        free &= ~m
+        out.append(m)
+    assert not free.any(), "regions must cover the grid"
+    return np.stack(out).astype(np.float64)
+
+
+def region_fd_probe(a, O, params, base_cfg, state0, run_day, day_inputs, loss_fn, x, kn, check, lat_c,
+                    lon_c, label):
+    """PROBE ONLY: split the deterministic loss into each region's additive share (the same
+    weighted |error| sum over that region's columns, divided by the global weight sum; sea level
+    keeps its global-mean removal), then AD vs central FD of every share. A region with an
+    eps-stable FD and AD/FD != 1 holds a wrong derivative (or an exact L1 tie, |p - t| = 0, where
+    AD takes a subgradient); an eps-dependent FD marks rugged columns."""
+    if a.tbptt_days or os.environ.get("OWB_FD_STAT"):
+        raise SystemExit("OWB_FD_REGIONS needs --tbptt-days 0 and the deterministic loss (no OWB_FD_STAT)")
+    ny, nx = len(lat_c), len(lon_c)   # NumPy masks built before any tracing (centres, u, v faces)
+    masks = {sh: region_masks(lat_c, lon_c, sh) for sh in ((ny, nx), (ny, nx + 1), (ny + 1, nx))}
+    R = masks.__getitem__
+
+    def shares(pred, tgt, w, std):
+        out = 0.0
+        for k in O.FIELDS:
+            p, t, wk = pred[k], tgt[k], w[k]
+            sw = jnp.sum(wk)
+            if k == "eta":
+                p, t = p - jnp.sum(wk * p) / sw, t - jnp.sum(wk * t) / sw
+            e = wk * jnp.abs(p - t)
+            e = e.sum(-1) if e.ndim == 3 else e            # column sums (ny, nx)
+            out = out + jnp.sum(R(e.shape) * e, axis=(1, 2)) / sw / std[k]
+        return out / len(O.FIELDS)
+
+    def region_loss(p_, x):
+        cfg = p_.to_latlon_config(base_cfg)
+
+        @jax.checkpoint
+        def day(c, tw):
+            c = run_day(c, cfg, tw[2])
+            return c, shares(O.state_fields(c), tw[0], tw[1], x["std"])
+        s = O.set_state_fields(state0, x["ic"])
+        return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x)))[1], axis=0)
+
+    lv = jax.jit(region_loss)
+    gr = jax.jit(jax.grad(lambda p_, x, r: region_loss(p_, x)[r]))
+    l0 = np.asarray(lv(params, x))
+    print(f"[{label}] region shares {dict(zip((r[0] for r in FD_REGIONS), l0.round(8)))} "
+          f"sum {l0.sum():.10f}", flush=True)
+    total = float(jax.jit(loss_fn)(params, x))
+    if not np.isclose(l0.sum(), total, rtol=1e-10, atol=0.0):   # the split must add up to the loss
+        raise SystemExit(f"[{label}] region shares sum {l0.sum():.12e} != loss {total:.12e}")
+    if os.environ.get("OWB_VJP_LINEAR"):   # PROBE ONLY: is the reverse pass linear + deterministic?
+        gs = jax.jit(jax.grad(lambda p_, x, s: s * region_loss(p_, x).sum()))
+        for n in check:
+            i = kn.index(n)
+            g1, g2 = (float(gs(params, x, 1.0).raw[i]) for _ in range(2))
+            gh = {s: float(gs(params, x, s).raw[i]) / s for s in (2.0, 1e-6)}
+            gr_sum = sum(float(gr(params, x, r).raw[i]) for r in range(len(FD_REGIONS)))
+            gt = float(jax.jit(jax.grad(loss_fn))(params, x).raw[i])
+            print(f"[{label}] LINEAR {n}: grad(total) {g1:+.10e} repeat {g2:+.10e} | grad(2L)/2 "
+                  f"{gh[2.0]:+.10e} grad(1e-6 L)*1e6 {gh[1e-6]:+.10e} | sum of region grads "
+                  f"{gr_sum:+.10e} | grad(loss_fn) {gt:+.10e}", flush=True)
+        return
+    for n in check:
+        i = kn.index(n)
+        fds = {}
+        for eps in (1e-4, 1e-5, 1e-6):
+            lp, lm = (np.asarray(lv(eqx.tree_at(lambda q: q.raw, params, params.raw.at[i].add(e)), x))
+                      for e in (eps, -eps))
+            fds[eps] = (lp - lm) / (2 * eps)
+        for r, (name, *_) in enumerate(FD_REGIONS):
+            ad = float(gr(params, x, r).raw[i])
+            print(f"[{label}] REGION {n} {name:22s} AD {ad:+.4e} " + " ".join(
+                f"FD(eps {e:g}) {fds[e][r]:+.4e} ratio {ad / fds[e][r] if fds[e][r] else float('nan'):.4f}"
+                for e in fds), flush=True)
+
+
 def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place, lat_rad, lon_rad,
               z_full, lat_c):
     """PROBE ONLY: members ``OWB_ENS_MEMBERS`` ("i-j") of an ``OWB_ENSEMBLE``-member ensemble from
@@ -624,6 +762,9 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
 def main(argv=None):
     a = parse_args(argv)
     jax.config.update("jax_enable_x64", True)
+    import os   # main imports os locally further down, which makes the name local to all of main
+    if os.environ.get("OWB_CG_MONITOR"):   # PROBE ONLY: residual of every CG solve, forward and adjoint
+        install_cg_monitor()
     from legoesm.ml.training import TrainingConfig, create_optimizer
     from legoesm.training import oras5_ocean as O
     from legoesm.training.ema import ema_update, init_ema
@@ -783,16 +924,25 @@ def main(argv=None):
     def day_inputs(x):
         return x["frc"] if a.forcing != "none" else jnp.zeros(x["tgt"]["T"].shape[0])
 
+    def truncate(c, k):
+        """Cut the gradient path through the carried state at the start of every
+        ``--tbptt-days`` block (truncated backprop for chaotic rollouts)."""
+        if a.tbptt_days <= 0:
+            return c
+        cut = (k > 0) & (k % a.tbptt_days == 0)
+        return jax.tree.map(lambda v: jnp.where(cut, jax.lax.stop_gradient(v), v), c)
+
     def loss_fn(params, x):
         cfg = params.to_latlon_config(base_cfg)
 
         @jax.checkpoint
         def day(c, tw):
-            c = run_day(c, cfg, tw[2])
+            c = run_day(truncate(c, tw[3]), cfg, tw[2])
             return c, O.l1_loss(O.state_fields(c), tw[0], tw[1], x["std"])
 
         s = O.set_state_fields(state0, x["ic"])
-        return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x)))[1])
+        n = x["tgt"]["T"].shape[0]
+        return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x), jnp.arange(n)))[1])
 
     def stat_terms(params, x, which=None):
         """Almost-fair CRPS of an IC-perturbed ensemble's window mean, variance and the window
@@ -809,14 +959,14 @@ def main(argv=None):
                     lambda cc, f: (run_day(cc, cfg, f), None), c, jax.tree.map(lambda v: v[:S], frc))[0])
 
             @jax.checkpoint
-            def day(carry, f):
+            def day(carry, fk):
                 cc, s1, s2 = carry
-                cc = run_day(cc, cfg, f)
+                cc = run_day(truncate(cc, fk[1]), cfg, fk[0])
                 q = O.stats_fields(O.state_fields(cc), x["w"]["eta"])
                 return (cc, {k: s1[k] + q[k] for k in O.FIELDS},
                         {k: s2[k] + q[k] ** 2 for k in O.FIELDS}), None
             z = {k: jnp.zeros_like(v) for k, v in O.state_fields(c).items()}
-            (_, s1, s2), _ = scan_days(day, (c, z, z), jax.tree.map(lambda v: v[S:], frc))
+            (_, s1, s2), _ = scan_days(day, (c, z, z), (jax.tree.map(lambda v: v[S:], frc), jnp.arange(W)))
             mean, var = O.window_stats(s1, s2, W)
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
@@ -849,7 +999,8 @@ def main(argv=None):
     ep0, resume_row = 0, None
     if a.resume_history is not None:
         resume_row = [json.loads(ln) for ln in a.resume_history.read_text().splitlines() if ln.strip()][-1]
-        params = TrainableOceanParams.from_values(resume_row["params"], LATLON_DYNAMICS_TRAINABLE)
+        if resume_row["params"] is not None:   # null params = keep the model defaults (probe control)
+            params = TrainableOceanParams.from_values(resume_row["params"], LATLON_DYNAMICS_TRAINABLE)
         ep0 = resume_row["epoch"] + 1
         print(f"[{label}] resumed from {a.resume_history} epoch {resume_row['epoch']}: "
               f"{resume_row['params']}", flush=True)
@@ -962,6 +1113,9 @@ def main(argv=None):
         js = int(os.environ.get("OWB_FD_SAMPLE", "0"))
         x = samples[js]
         if os.environ.get("OWB_FD_STAT"):   # check the statistical phase's gradient instead
+            if 0 < a.tbptt_days < a.stat_window_days:
+                raise SystemExit("OWB_FD_STAT has no truncated-objective reference: use --tbptt-days 0 "
+                                 "or >= --stat-window-days")
             if a.stat_spinup_days:   # AD detaches the spin-up by design; FD would not
                 raise SystemExit("OWB_FD_STAT needs --stat-spinup-days 0")
             n = a.stat_spinup_days + a.stat_window_days
@@ -971,6 +1125,32 @@ def main(argv=None):
                      **({"frc": forcing_arrays(a, dates[js], n, lat_rad, lon_rad)}
                                                     if a.forcing != "none" else {}))
         lf = jax.jit(loss_any)
+        if a.tbptt_days > 0 and not os.environ.get("OWB_FD_STAT"):
+            # truncated objective: each block starts from the state the UNPERTURBED params reach,
+            # which is what the stop_gradient at the block start differentiates
+            # (probe only: unrolled, O(D^2/W) model days; params0 passed traced, not closed over)
+            W = a.tbptt_days
+
+            def trunc_ref_loss(p_, p0, x):
+                cfg, cfg0 = p_.to_latlon_config(base_cfg), p0.to_latlon_config(base_cfg)
+                s0, tot = O.set_state_fields(state0, x["ic"]), 0.0
+                frc, D = day_inputs(x), x["tgt"]["T"].shape[0]
+                for k0 in range(0, D, W):
+                    c = s0
+                    for k in range(k0):
+                        c = run_day(c, cfg0, jax.tree.map(lambda v: v[k], frc))
+                    for k in range(k0, min(k0 + W, D)):
+                        c = run_day(c, cfg, jax.tree.map(lambda v: v[k], frc))
+                        tot = tot + O.l1_loss(O.state_fields(c), jax.tree.map(lambda v: v[k], x["tgt"]),
+                                              jax.tree.map(lambda v: v[k], x["w"]), x["std"])
+                return tot / D
+            lf0 = jax.jit(trunc_ref_loss)
+            lf = lambda p_, x: lf0(p_, params, x)
+        if os.environ.get("OWB_FD_REGIONS"):   # PROBE ONLY: AD vs FD of each region's loss share
+            region_fd_probe(a, O, params, base_cfg, state0, run_day, day_inputs, loss_fn, x, kn,
+                            os.environ["OWB_FD_CHECK"].split(","), lat_c,
+                            np.rad2deg(np.asarray(grid.lon)).ravel(), label)
+            raise SystemExit(0)
         l0, g = vg(params, x)
         print(f"[{label}] FD check, sample {js} ({dates[js]}), loss {float(l0):.10f}", flush=True)
         bad = []
