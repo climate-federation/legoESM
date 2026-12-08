@@ -1977,6 +1977,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="OpenIFS 49r1 methane-oxidation water source "
                              "(METHOX) with the run's CH4. Default "
                              f"{_EXPERIMENT_DEFAULTS.ifs_methox}.")
+    parser.add_argument("--cam-dry-adjustment",
+                        dest="cam_dry_adjustment",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.cam_dry_adjustment,
+                        help="CAM6 dry adiabatic adjustment of the top 3 "
+                             "layers, first in the physics (dadadj). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment}.")
+    parser.add_argument("--cam-dry-adjustment-gate-width-k",
+                        dest="cam_dry_adjustment_gate_width_K", type=float,
+                        default=_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K,
+                        help="Width [K] of the smooth instability test of the "
+                             "dry adjustment (0 = CAM's hard test). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K}.")
+    parser.add_argument("--cam-dew-limiter",
+                        dest="cam_dew_limiter",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.cam_dew_limiter,
+                        help="CAM6 dew limiter (qneg4) on the land-coupled MPAS "
+                             "surface flux. Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dew_limiter}.")
+    parser.add_argument("--cam-dew-limiter-rel-width",
+                        dest="cam_dew_limiter_rel_width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.cam_dew_limiter_rel_width,
+                        help="Band of the smooth dew limit as a fraction of the "
+                             "limit (0 = CAM's hard max). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dew_limiter_rel_width}.")
     parser.add_argument("--ifs-ozone-chem",
                         dest="ifs_ozone_chem",
                         action=argparse.BooleanOptionalAction,
@@ -4085,6 +4111,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_cape_closure=args.bechtold_use_ifs_cape_closure,
         bechtold_use_ifs_ascent=args.bechtold_use_ifs_ascent,
         ifs_methox=args.ifs_methox,
+        cam_dry_adjustment=args.cam_dry_adjustment,
+        cam_dry_adjustment_gate_width_K=args.cam_dry_adjustment_gate_width_K,
+        cam_dew_limiter=args.cam_dew_limiter,
+        cam_dew_limiter_rel_width=args.cam_dew_limiter_rel_width,
         ifs_ozone_chem=args.ifs_ozone_chem,
         bechtold_use_ifs_subcloud_evap=args.bechtold_use_ifs_subcloud_evap,
         bechtold_use_ifs_inplume_precip=args.bechtold_use_ifs_inplume_precip,

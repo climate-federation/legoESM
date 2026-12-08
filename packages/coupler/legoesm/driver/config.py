@@ -2014,6 +2014,16 @@ class ExperimentConfig(NamedTuple):
     # OpenIFS 49r1 METHOX stratospheric water source (methane oxidation +
     # photolysis, methane_oxidation.py); limit from the run's CH4 (vote M2a).
     ifs_methox: bool = False
+    # CAM6 dry adiabatic adjustment of the top 3 layers, first in the physics
+    # sequence (dry_adjustment.py, CAM dadadj); gate width [K] is the RULE 5
+    # width of its instability test (0 = CAM's hard test).
+    cam_dry_adjustment: bool = False
+    cam_dry_adjustment_gate_width_K: float = 0.1
+    # CAM6 qneg4 dew limiter on the land-coupled MPAS surface flux
+    # (turbulence/dew_limiter.py); rel width = RULE 5 band as a fraction of
+    # |limit| (0 = CAM's hard max).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
     # OpenIFS 49r1 Cariolle ozone chemistry on an advected o3_ifs tracer
     # (tracer only: radiation keeps its own ozone; user 2026-11-10).
     ifs_ozone_chem: bool = False
@@ -2898,6 +2908,12 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+            if self.cam_dry_adjustment:
+                errors.append(
+                    "cam_dry_adjustment runs only on the MPAS column lane")
+            if self.cam_dew_limiter:
+                errors.append(
+                    "cam_dew_limiter runs only on the MPAS column lane")
         if self.ifs_ozone_chem and (not self.column_loop_lane
                                     or bool(self.dycore.column_lane)):
             errors.append(
@@ -3549,6 +3565,24 @@ class ExperimentConfig(NamedTuple):
                 f"zm_transport_cloud_tracers must be a bool, got "
                 f"{self.zm_transport_cloud_tracers!r}"
             )
+        if not isinstance(self.cam_dry_adjustment, bool):
+            errors.append(
+                f"cam_dry_adjustment must be a bool, got "
+                f"{self.cam_dry_adjustment!r}"
+            )
+        try:
+            from legoesm.core.smooth import validate_smoothing_width
+            validate_smoothing_width("cam_dry_adjustment_gate_width_K",
+                                     self.cam_dry_adjustment_gate_width_K)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if not isinstance(self.cam_dew_limiter, bool):
+            errors.append(
+                f"cam_dew_limiter must be a bool, got {self.cam_dew_limiter!r}")
+        _dw = self.cam_dew_limiter_rel_width
+        if not (isinstance(_dw, float) and 0.0 <= _dw < 1.0):
+            errors.append(
+                f"cam_dew_limiter_rel_width must be a float in [0, 1), got {_dw!r}")
         if not isinstance(self.positivity_after_zm, bool):
             errors.append(
                 f"positivity_after_zm must be a bool, got "
@@ -6670,6 +6704,12 @@ class ExperimentConfig(NamedTuple):
             tofd_sgh30_sha256=getattr(amip_cfg, 'tofd_sgh30_sha256', ''),
             tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
+            cam_dry_adjustment=getattr(amip_cfg, 'cam_dry_adjustment', False),
+            cam_dry_adjustment_gate_width_K=getattr(
+                amip_cfg, 'cam_dry_adjustment_gate_width_K', 0.1),
+            cam_dew_limiter=getattr(amip_cfg, 'cam_dew_limiter', False),
+            cam_dew_limiter_rel_width=getattr(
+                amip_cfg, 'cam_dew_limiter_rel_width', 0.01),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
             bechtold_use_ifs_subcloud_evap=getattr(
                 amip_cfg, 'bechtold_use_ifs_subcloud_evap', True),
@@ -6864,6 +6904,10 @@ class ExperimentConfig(NamedTuple):
             tofd_sgh30_sha256=self.tofd_sgh30_sha256,
             tofd=self.tofd._asdict(),
             ifs_methox=self.ifs_methox,
+            cam_dry_adjustment=self.cam_dry_adjustment,
+            cam_dry_adjustment_gate_width_K=self.cam_dry_adjustment_gate_width_K,
+            cam_dew_limiter=self.cam_dew_limiter,
+            cam_dew_limiter_rel_width=self.cam_dew_limiter_rel_width,
             ifs_ozone_chem=self.ifs_ozone_chem,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,
             bechtold_use_ifs_inplume_precip=self.bechtold_use_ifs_inplume_precip,

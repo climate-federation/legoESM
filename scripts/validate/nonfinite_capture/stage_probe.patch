@@ -1,8 +1,8 @@
 diff --git a/packages/atmosphere/legoesm/atmosphere/physics/combined.py b/packages/atmosphere/legoesm/atmosphere/physics/combined.py
-index 335d23d504..3b197ba353 100644
+index 9e3f74d..0e3c6b2 100644
 --- a/packages/atmosphere/legoesm/atmosphere/physics/combined.py
 +++ b/packages/atmosphere/legoesm/atmosphere/physics/combined.py
-@@ -1151,6 +1151,27 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
+@@ -1263,6 +1263,27 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
              dv_dt=dv_dt_zero,
          )
  
@@ -30,7 +30,7 @@ index 335d23d504..3b197ba353 100644
      def _accumulate(fns, state, grid, sigma_coord, phys_state, forcing,
                      ledger_rows=None):
          """Sum the tendencies of every module in ``fns`` (non-empty list).
-@@ -1188,6 +1209,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
+@@ -1300,6 +1321,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                  # written back.  Byte-identical when unset (empty kwargs).
                  _kw0["phys_state"] = phys_state
              first = fn0(state, grid, sigma_coord, **_kw0)
@@ -38,7 +38,7 @@ index 335d23d504..3b197ba353 100644
          du_dt = first.du_dt.data
          dv_dt = first.dv_dt.data if first.dv_dt is not None else None
          dT_dt = first.dT_dt.data
-@@ -1268,6 +1290,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
+@@ -1404,6 +1426,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                  if getattr(fn, "_wants_phys_state_ro", False):
                      _kw["phys_state"] = phys_state
                  t = fn(state, grid, sigma_coord, **_kw)
@@ -47,10 +47,10 @@ index 335d23d504..3b197ba353 100644
                  # ``.add`` not ``.set``: two modules can legitimately map to
                  # the same row (e.g. GWD and any future module on
 diff --git a/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py b/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py
-index a5e5ee5f38..8313587047 100644
+index 0245249..9efe5df 100644
 --- a/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py
 +++ b/packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py
-@@ -776,6 +776,29 @@ def _make_hydrostatic_microphysics(
+@@ -887,6 +887,29 @@ def _make_hydrostatic_microphysics(
              if _cloudsc:
                  _kw.update(_cloudsc_lane_kwargs(
                      state, grid, ncol, forcing, _get_tracer))
@@ -81,12 +81,12 @@ index a5e5ee5f38..8313587047 100644
                  T_col, q_v_col, hydrometeors,
                  p_full_col, p_half_col, rho, dz, dt, scheme_config, **_kw,
 diff --git a/packages/core/legoesm/parallel/voronoi_mpi.py b/packages/core/legoesm/parallel/voronoi_mpi.py
-index daf1a6156e..6bd3a61b6b 100644
+index da5f046..b7081e3 100644
 --- a/packages/core/legoesm/parallel/voronoi_mpi.py
 +++ b/packages/core/legoesm/parallel/voronoi_mpi.py
-@@ -1340,6 +1340,16 @@ def make_voronoi_mpi_step(
-                 level_weight=getattr(config, "budget_ledger_level_weight",
-                                      None))
+@@ -1371,6 +1371,16 @@ def make_voronoi_mpi_step(
+                                      None),
+                 layer_dp=sigma_coord.layer_thickness_dp)
  
 +        if os.environ.get("LEGOESM_NF_PROBE") and state_new.tracers is not None:
 +            # CAMPAIGN DIAGNOSTIC (trace-time gate): every tracer at the step's stages
@@ -102,10 +102,10 @@ index daf1a6156e..6bd3a61b6b 100644
                      cast_pytree(state_new, None, "storage")),
                  phys_state_out, sfc_diag, _led_step)
 diff --git a/packages/coupler/legoesm/driver/model_driver.py b/packages/coupler/legoesm/driver/model_driver.py
-index 78410d6844..cfc847ccec 100644
+index c878dc3..5bb255e 100644
 --- a/packages/coupler/legoesm/driver/model_driver.py
 +++ b/packages/coupler/legoesm/driver/model_driver.py
-@@ -16557,6 +16557,11 @@ class ModelDriver:
+@@ -17156,6 +17156,11 @@ class ModelDriver:
              # untouched.  One bad tracer cell covers the globe within a day
              # and is absorbed by the microphysics into finite, wrong
              # tendencies, so the run must stop here.
@@ -117,7 +117,7 @@ index 78410d6844..cfc847ccec 100644
              if not self._checkpoint_state_finite():
                  _bad_day = START_DAY + (step + 1) * DT / 86400.0
                  run_status = f"BLOWUP at day {_bad_day - START_DAY:.1f}"
-@@ -16566,6 +16571,29 @@ class ModelDriver:
+@@ -17165,6 +17170,29 @@ class ModelDriver:
                      "blowup_state for replay; run invalid for scoring.",
                      run_status, step, start_step + step + 1, _bad_day,
                      getattr(self, "_mpi_rank", 0), self._nonfinite_report())

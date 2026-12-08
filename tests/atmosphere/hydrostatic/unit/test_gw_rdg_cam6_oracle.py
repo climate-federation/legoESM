@@ -204,6 +204,14 @@ def test_gradients_through_the_switches_at_the_defaults(fx):
     assert abs(float(da)) > 0.0 and abs(float(db)) > 0.0
 
 
+@pytest.mark.parametrize("field", ["umcfac_abs_width", "umcfac_sign_width", "taumin_ramp_width"])
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), 1.0e-30])
+def test_shared_profile_widths_validated(fx, field, bad):
+    """0 (CAM) or a usable width; a negative/NaN/sub-fp32 width raises, as in McFarlane."""
+    with pytest.raises(ValueError, match=field):
+        _run(fx, CAM6RidgeConfig()._replace(**{field: bad}), diag=False)
+
+
 @pytest.mark.parametrize("hard", [False, True])
 def test_momentum_budget_closes_per_level_and_ridge(fx, hard):
     """RULE 0.  For every ridge alone: the momentum each layer receives is the
