@@ -195,3 +195,21 @@ def test_plots_are_written(dry, tmp_path):
               "vapour_mass": [1.0, 1.0], "aam": [1.0, 1.0 + 1e-9]}
     paths = probe.plot(str(tmp_path), f, f, series)
     assert len(paths) == 3 and all(Path(p).stat().st_size > 0 for p in paths)
+
+
+def test_l64_table_holds_high_terrain_where_l40_cannot():
+    """Why the C384 probe runs the GFS L64 table: every hybrid layer stays
+    >= 100 Pa down to p_s ~ 320 hPa, while FV3's default L40 needs 533 hPa
+    (its second-lowest layer is 0.0157 p_s - 737 Pa) -- above the 505.5 hPa
+    the 4-pass ERA5 terrain reaches over Tibet at C384 (job 29585251)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import duo_eta_table
+    from legoesm.grids.vertical import create_hybrid_coordinate
+    from legoesm.training.era5_to_state import _hybrid_p_s_floor
+    floors = {}
+    for eta, km in (("fv3_l40", 40), ("fv3_l64_gfs", 64)):
+        ak, bk, _ = duo_eta_table(eta, km)
+        floors[eta] = _hybrid_p_s_floor(create_hybrid_coordinate(
+            km, ak / constants.p_ref, bk, p_ref=constants.p_ref))
+    print(f"p_s floors [Pa]: {floors}")
+    assert floors["fv3_l40"] > 50550.0 > floors["fv3_l64_gfs"]

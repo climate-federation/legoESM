@@ -257,6 +257,10 @@ def main(argv=None):
           f"{run_s:.2f} s wall per {args.hours:g} h simulated "
           f"(compile+first step {compile_s:.1f} s, excluded); per step p50 "
           f"{np.median(steps_s):.3f} max {np.max(steps_s):.3f} s", flush=True)
+    mem = jax.devices()[0].memory_stats() or {}
+    print(f"[MEMORY] peak device bytes in use "
+          f"{mem.get('peak_bytes_in_use', float('nan')) / 2**30:.2f} GiB "
+          f"(jax allocator; NaN = backend reports none)", flush=True)
     for k in ("dry_mass", "vapour_mass", "aam"):
         x0, x1 = series[k][0], series[k][-1]
         print(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
