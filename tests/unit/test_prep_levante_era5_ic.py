@@ -215,6 +215,23 @@ def test_failed_swap_puts_the_old_store_back(tmp_path, monkeypatch):
     assert (out / "keep").read_text() == "x"
 
 
+def test_blocked_rollback_keeps_the_old_store_beside_the_target(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch)
+    out = tmp_path / "snap.zarr"
+    out.mkdir()
+    (out / "keep").write_text("x")
+    real = prep.os.replace
+
+    def replace(src, dst):
+        if Path(dst) == out:           # publish and rollback both blocked
+            raise OSError("target blocked")
+        return real(src, dst)
+    monkeypatch.setattr(prep.os, "replace", replace)
+    with pytest.raises(OSError, match="target blocked"):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
+    assert (tmp_path / "snap.zarr.previous" / "keep").read_text() == "x"
+
+
 def test_regular_file_at_the_target_is_refused_and_kept(tmp_path, monkeypatch):
     _fake_pool(tmp_path, monkeypatch)
     out = tmp_path / "snap.zarr"

@@ -293,7 +293,11 @@ def build_era5_ic_zarr(
             try:
                 os.replace(staged, out_path)
             except BaseException:
-                os.replace(replaced, out_path)
+                try:
+                    os.replace(replaced, out_path)
+                except OSError:
+                    # the target is blocked too: keep the old store beside it
+                    os.replace(replaced, out_path.with_name(out_path.name + ".previous"))
                 raise
         else:
             os.replace(staged, out_path)
