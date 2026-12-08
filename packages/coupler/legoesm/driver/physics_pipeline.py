@@ -1197,8 +1197,14 @@ class PhysicsPipeline:
                             land_ml_params=None, cloud_fraction=None,
                             T_ice_skin=None, cell_area=None,
                             dq_v_dt_dyn=None, turb_dq_v_prev=None,
-                            evap_sfc_prev=None, mynn_initflag=None):
+                            evap_sfc_prev=None, mynn_initflag=None,
+                            pblh_prev=None):
         """Convection + microphysics + BL exchange with held radiation.
+
+        ``pblh_prev`` (convection='zhang_mcfarlane' only, p_s shape): the
+        previous step's PBL height (CAM pbuf ``pblh``, zeros = CAM's cold
+        start) bounding ZM's launch-level search; the updated value rides the
+        returned ``PhysicsOutput.pblh``.  None makes ZM refuse.
 
         ``mynn_initflag`` (static bool, turbulence='mynn25' only): True on the
         run's cold-start step (WRF MYNN-EDMF initflag), False on every other
@@ -1657,6 +1663,8 @@ class PhysicsPipeline:
                     cld_frac=(None if cloud_fraction is None
                               else cloud_fraction.reshape(T_col.shape)),
                     pref_edge=self.sigma_half * constants.p_ref,
+                    pblh=(None if pblh_prev is None
+                          else ad.flatten_2d(pblh_prev)),
                 )
             elif _ctr.is_w_grid_consumer:
                 # Kain-Fritsch: resolved-w trigger.
@@ -2172,9 +2180,19 @@ class PhysicsPipeline:
         # Momentum tendencies from turbulence and GWD
         du_dt = jnp.zeros(shape_3d, dtype=_sd)
         dv_dt = jnp.zeros(shape_3d, dtype=_sd)
-        if self._conv_scheme == "tiedtke":
-            # WRF Tiedtke cumulus friction (cududv, RUCUTEN/RVCUTEN) acts on
-            # the resolved winds, as in WRF.
+        if self._conv_scheme == "tiedtke" or (
+                self._conv_scheme == "zhang_mcfarlane"
+                and conv_out.du_dt_conv is not None):
+            # WRF Tiedtke cumulus friction (cududv, RUCUTEN/RVCUTEN) and the
+            # ZM / CAM6 momtran CMT (flux form, column-conserving; its seten
+            # KE-dissipation heating is already in conv_out.dT_dt) act on the
+            # resolved winds, as in WRF / CAM.
+            # KNOWN NON-CONSERVING SPLITTING TERM (RULE 0, vote V8a): this
+            # lane process-splits all wind tendencies on the same input
+            # winds, so momtran's seten misses the finite-step cross-work
+            # dt*(du_cmt*du_other + dv_cmt*dv_other) with turbulence / GWD /
+            # surface stress (the same term every other pair here already
+            # carries); measured size in the PR adding ZM CMT to this lane.
             du_dt = du_dt + ad.unflatten_3d(conv_out.du_dt_conv)
             dv_dt = dv_dt + ad.unflatten_3d(conv_out.dv_dt_conv)
 
@@ -2727,6 +2745,12 @@ class PhysicsPipeline:
                 ad.unflatten_3d(turb_out.dq_v_dt)
                 if self._conv_scheme == "tiedtke" and turb_out is not None
                 else None),
+            # ZM's lagged PBL height for the next step: this step's
+            # turbulence h_pbl, else the carried value (column-lane
+            # PhysicsState.pblh semantics: only turbulence writes it).
+            pblh=(None if self._conv_scheme != "zhang_mcfarlane"
+                  else pblh_prev if turb_out is None
+                  else ad.unflatten_2d(turb_out.h_pbl)),
         )
 
     def _mynn_kwargs(self, ad, nlev, u, v, p_s, T_col, p_full_col, q_v_col,
@@ -3571,7 +3595,8 @@ class PhysicsPipeline:
                          snow=None, land_ml_params=None, cloud_fraction=None,
                          conv_precip_frozen=None, ice_T_skin=None,
                          cell_area=None, dq_v_dt_dyn=None,
-                         turb_dq_v_prev=None, evap_sfc_prev=None):
+                         turb_dq_v_prev=None, evap_sfc_prev=None,
+                         zm_pblh_prev=None):
 
             if pipeline.ice_skin_prognostic and ice_T_skin is None:
                 raise ValueError(
@@ -3688,6 +3713,7 @@ class PhysicsPipeline:
                     w_land=w_land, snow=snow, land_ml=land_ml,
                     land_ml_params=land_ml_params, cloud_fraction=cloud_fraction,
                     T_ice_skin=ice_T_skin, mynn_initflag=mynn_initflag,
+                    pblh_prev=zm_pblh_prev,
                 )
 
                 # Cast to storage dtype so both lax.cond branches match.
@@ -3761,6 +3787,7 @@ class PhysicsPipeline:
                     w_land=w_land, snow=snow, land_ml=land_ml,
                     land_ml_params=land_ml_params, cloud_fraction=cloud_fraction,
                     T_ice_skin=ice_T_skin, mynn_initflag=mynn_initflag,
+                    pblh_prev=zm_pblh_prev,
                 )
 
                 # Cast to storage dtype — must match _rad_branch

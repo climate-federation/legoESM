@@ -116,6 +116,122 @@ def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
     assert float((cloudy.precip - base.precip).sum()) > 0.0
 
 
+def _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=True):
+    """ZM on the PhysicsPipeline with the lane's own land fraction and the
+    carried PBL height (no validate_strict: this fixture uses the column-lane
+    discretization only to build the pipeline)."""
+    config = ExperimentConfig(
+        grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
+        convection="zhang_mcfarlane", radiation="none", microphysics="none",
+    )
+    pipe = build_physics_pipeline(grid, sigma, config)
+    pipe.f_land = f_land
+    if not enable_cmt:
+        pipe.convection_config = pipe.convection_config._replace(enable_cmt=False)
+    return pipe.physics_step_no_rad(
+        f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], None,
+        f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
+        f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"],
+        pblh_prev=pblh)
+
+
+@pytest.fixture(scope="module")
+def zm_land(setup):
+    """The shared convecting state with VERTICALLY SHEARED winds (CMT acts on
+    shear; the shared fixture's winds are uniform in height), a half-land
+    land fraction and a carried PBL height."""
+    grid, sigma, f, state = setup
+    shear = jnp.linspace(2.0, -0.5, NLEV)          # index -1 = surface
+    fs = dict(f, u=f["u"] * shear, v=f["v"] * shear[::-1])
+    state_s = state._replace(
+        u=Field(fs["u"], name="u", dims=state.u.dims, units="m/s"),
+        v=Field(fs["v"], name="v", dims=state.v.dims, units="m/s"))
+    f_land = jnp.where(jnp.asarray(grid.grid_lon) > np.pi, 1.0, 0.0)
+    pblh = jnp.full(f["p_s"].shape, 3000.0)
+    return f_land, pblh, fs, state_s
+
+
+def test_zm_cmt_reaches_pipeline_winds(setup, zm_land):
+    """The cube / lat-lon PhysicsPipeline sums ZM's momtran CMT into its wind
+    tendency: equal to the hydrostatic bridge's du/dv for the same columns,
+    land fraction and carried PBL height, and non-zero on this sheared
+    state.  Reverting the pipeline wiring zeroes the wind tendency."""
+    grid, sigma, _, _ = setup
+    f_land, pblh, f, state = zm_land
+    out = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh)
+    base = _pipeline_step(grid, sigma, f, "none")   # bulk surface exchange
+    du, dv = out.du_dt - base.du_dt, out.dv_dt - base.dv_dt
+
+    from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
+    from tests._zm_cold_start import cold_phys_state
+    ncol = int(np.prod(f["p_s"].shape))
+    ps = cold_phys_state(state.T.data)
+    ps = ps._replace(pblh=pblh.reshape(ncol),
+                     conv_prog_profile=jnp.zeros((ncol, NLEV)))
+    res = make_convection_physics(
+        ConvectionConfig(scheme="zhang_mcfarlane",
+                         zhang_mcfarlane=ZhangMcFarlaneConfig()),
+        model_type="hydrostatic", dt=DT)(
+            state, grid._replace(land_frac=f_land.reshape(ncol)), sigma, ps)
+    tend = res[0] if isinstance(res, tuple) else res
+    for pipe, ref in ((du, tend.du_dt.data), (dv, tend.dv_dt.data)):
+        scale = float(jnp.max(jnp.abs(ref)))
+        assert scale > 0.0, "ZM CMT must act on this sheared column"
+        assert float(jnp.max(jnp.abs(pipe - ref))) <= 1e-12 + 1e-9 * scale
+    scale = float(jnp.max(jnp.abs(tend.dT_dt.data)))
+    assert (float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt - tend.dT_dt.data)))
+            <= 1e-12 + 1e-9 * scale)
+
+
+def test_zm_pipeline_reads_and_publishes_pblh(setup, zm_land):
+    """The carried PBL height reaches ZM (it bounds the launch level, so a
+    different height changes the heating) and, with no turbulence scheme,
+    is published unchanged for the next step (column-lane semantics); a
+    missing carry refuses rather than running without it."""
+    grid, sigma, _, _ = setup
+    f_land, pblh, f, _ = zm_land
+    a = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh)
+    b = _zm_pipeline_land_step(grid, sigma, f, f_land, 0.0 * pblh)
+    assert float(jnp.max(jnp.abs(a.dT_dt - b.dT_dt))) > 0.0
+    np.testing.assert_array_equal(np.asarray(a.pblh), np.asarray(pblh))
+    with pytest.raises(ValueError, match="pblh"):
+        _zm_pipeline_land_step(grid, sigma, f, f_land, None)
+
+
+def test_zm_cmt_column_momentum_and_energy_close(setup, zm_land):
+    """RULE 0 on the pipeline lane, float64.  Momentum: ZM's CMT is flux
+    form with no surface source, so each column's sum(du*dp) is zero to
+    round-off.  Energy: CMT-on minus CMT-off, the heating it adds (momtran's
+    seten, KE dissipation) plus the kinetic-energy change of the winds it
+    applies (end-of-step winds, as CAM's ketend) integrates to zero per
+    column.  Before the wiring the lane kept the heating and dropped the
+    momentum change, so the energy residual was the whole seten."""
+    grid, sigma, _, _ = setup
+    f_land, pblh, f, _ = zm_land
+    on = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh)
+    off = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=False)
+    from legoesm import constants
+    dp = sigma.layer_thickness_dp(f["p_s"])
+    du, dv = on.du_dt - off.du_dt, on.dv_dt - off.dv_dt
+
+    def rel(terms):
+        tot = sum(terms)
+        mag = sum(jnp.abs(t) for t in terms)
+        num = jnp.abs(jnp.sum(tot * dp, axis=-1))
+        den = jnp.sum(mag * dp, axis=-1)
+        assert float(jnp.max(den)) > 0.0
+        return float(jnp.max(num / jnp.maximum(den, 1e-300)))
+
+    # vote V9a: the sheared fixture must give a real CMT, not round-off
+    assert float(jnp.max(jnp.abs(du))) > 1e-7 and float(jnp.max(jnp.abs(dv))) > 1e-7
+    assert rel([du]) < 1e-12 and rel([dv]) < 1e-12
+    heat = constants.c_pd * (on.dT_dt - off.dT_dt)
+    u, v = f["u"], f["v"]
+    dke = (((u + DT * du) ** 2 - u ** 2) + ((v + DT * dv) ** 2 - v ** 2)) / (2 * DT)
+    assert rel([heat, dke]) < 1e-10   # vote V5: author 1e-12, codex+GLM 1e-10
+
+
 class TestBridgeEquivalence:
 
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES + ("kuo",))

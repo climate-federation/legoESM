@@ -90,3 +90,8 @@ class PhysicsOutput(NamedTuple):
     # Tiedtke's ``qvpblten`` for the NEXT step (the caller carries it).  None
     # unless convection is ``tiedtke``.  Appended LAST (positional ABI).
     turb_dq_v_dt: jax.Array | None = None
+    # PBL height [m], p_s shape: the turbulence scheme's ``h_pbl`` this step
+    # (CAM pbuf ``pblh``), read LAGGED by Zhang-McFarlane next step (the
+    # caller carries it); the carried value when no turbulence ran.  None
+    # unless convection is ``zhang_mcfarlane``.  Appended LAST (positional ABI).
+    pblh: jax.Array | None = None

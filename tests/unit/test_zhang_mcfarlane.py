@@ -630,12 +630,9 @@ def test_driver_zm_land_policy_on_the_mpas_lane(tmp_path):
     assert driver.run() == "COMPLETED"
 
 
-@pytest.mark.parametrize("policy", ["required", "none"])
-def test_cubed_sphere_pipeline_lane_refuses_zm_for_any_land_policy(tmp_path, policy):
-    """The cubed-sphere PhysicsPipeline lane would discard ZM's momentum
-    transport, so it refuses ZM at setup before any land policy applies."""
-    from legoesm.driver.model_driver import ModelDriver
-
-    cfg = _zm_driver_config("cubed_sphere", 8, {"dt": 1.0})
-    with pytest.raises(ValueError, match="convective momentum transport"):
-        ModelDriver(cfg._replace(zm_land_fraction=policy), output_dir=tmp_path).setup()
+@pytest.mark.parametrize("grid_type,resolution", [("cubed_sphere", 8), ("latlon", 8)])
+def test_pipeline_lanes_accept_zm(grid_type, resolution):
+    """The cube / lat-lon PhysicsPipeline lanes sum ZM's momentum transport
+    (test_pipeline_profile_convection::test_zm_cmt_reaches_pipeline_winds), so
+    validation no longer refuses ZM there (refused 2026-10-10 .. 2026-12-05)."""
+    _zm_driver_config(grid_type, resolution, {"dt": 600.0}).validate_strict()
