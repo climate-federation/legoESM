@@ -51,13 +51,14 @@ _XR = {_CL + f for f in ("alpha_xr", "gamma_xr", "p_xr")}
 _RES = {_CL + "q_cloud_resolved_ref"}
 _CAM6 = {_CL + "T_ice_only", _CL + "adiabatic_lwc_rate"}
 _REFF_ICE = _CL + "r_eff_ice"
+_MF_CLD = _CL + "mf_cldfrac_fac"   # read only with clubb_mf_cloud
 
 
 def test_helper_follows_scheme_pins_and_orography():
     kw = dict(cloud_scheme="cam6_clubb", microphysics="morrison",
               gwd="mcfarlane")
     cloud = (ap._INACTIVE_FIELDS_BY_CLOUD_SCHEME["cam6_clubb"] | _CONV | _XR
-             | _RES | _CAM6 | {_REFF_ICE})
+             | _RES | _CAM6 | {_REFF_ICE, _MF_CLD})
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=False) == (
         cloud | _SB | _MOR_DEFAULT)
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=True) == (
@@ -66,11 +67,11 @@ def test_helper_follows_scheme_pins_and_orography():
                                     param_fixed=_PIN_SB) == cloud | _KK | _SB | _MOR_DEFAULT
     assert ap.aimip_inactive_fields(
         cloud_scheme="xu_randall", microphysics="sundqvist", gwd="none",
-        subgrid_orography=True) == _CONV | _RES
+        subgrid_orography=True) == _CONV | _RES | {_MF_CLD}
     # smagorinsky's default WRF km_opt=3 arm reads none of the Lilly knobs
     assert ap.aimip_inactive_fields(
         cloud_scheme="xu_randall", microphysics="sundqvist", gwd="none",
-        subgrid_orography=True, turbulence="smagorinsky") == _CONV | _RES | frozenset(
+        subgrid_orography=True, turbulence="smagorinsky") == _CONV | _RES | {_MF_CLD} | frozenset(
         "atm.turb.SmagorinskyConfig." + f for f in ("C_s", "Pr_t", "l_mix_max"))
 
 
@@ -147,9 +148,9 @@ def test_the_wb_cam6_deck_excludes_the_option_unread_knobs():
 
 
 def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
-    """Twelve of the knobs the gradient-access gate found dead on this deck
-    (2026-11-16/19) leave the trainable set by name: seven structurally unread
-    ones through the shared rule, five held at their library default by a
+    """The knobs the gradient-access gate found dead on this deck
+    (2026-11-16/19, and seven more on 2026-12-07) leave the trainable set by
+    name: the structurally unread ones through the shared rule, five held at their library default by a
     deck pin (incl. the McFarlane tendency clip).  The five two-moment-snow
     knobs stay trainable (the lane now carries the snow number)."""
     import yaml
@@ -167,9 +168,14 @@ def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
               gwd=cl["gwd"], subgrid_orography=True, turbulence=cl["turbulence"])
     rule = ap.aimip_inactive_fields(**kw, param_fixed=fixed)
     mor = "atm.micro.MorrisonConfig."
+    # + the seven the gate found dead on the fluxmatrix deck (2026-12-07):
+    # MG2-mode-unread Morrison knobs and the CLUBB-MF knobs (no MF here)
+    mg2_dead = {mor + f for f in ("rime_coeff", "q_i_min_growth",
+                                  "cooper_T_act", "a_v_s", "b_v_s")}
+    mf_dead = {_MF_CLD, "atm.turb.CLUBBConfig.mf_alphturb"}
     by_rule = _CAM6 | {_REFF_ICE, mor + "a_v_r", mor + "b_v_r",
                        mor + "graupel_embryo_mass",
-                       "atm.turb.CLUBBParams.bv_efold"}
+                       "atm.turb.CLUBBParams.bv_efold"} | mg2_dead | mf_dead
     by_pin = {_CL + "pgam_max", _CL + "r_eff_liq",
               mor + "koop_s_hom_max", mor + "melt_rate",
               "atm.gwd.McFarlaneConfig.tndmax_per_day"}
@@ -202,6 +208,16 @@ def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
     assert _REFF_ICE not in alt(microphysics="sundqvist")
     assert not alt(cloud_scheme="xu_randall") & (_CAM6 | {_REFF_ICE})
     assert "atm.turb.CLUBBParams.bv_efold" not in alt(turbulence="smagorinsky")
+    # outside the MG2 mode (no snow number) all five are read again
+    assert not alt(pins={"warm_rain_incloud": False}) & mg2_dead
+    # MG2 replaces the bulk snow speed too; the heuristic aggregation reads f_ice
+    assert {mor + "a_v_s", mor + "b_v_s"} <= alt(
+        pins={"fall_speed_scheme": "bulk_qpower"})
+    assert mor + "cooper_T_act" not in alt(pins={
+        "morrison_flavor": "sam", "ice_to_snow_scheme": "heuristic"})
+    f_mf = {k: dict(v) for k, v in fixed.items()}
+    f_mf["atm.clouds.CloudConfig"]["clubb_mf_cloud"] = True
+    assert _MF_CLD not in ap.aimip_inactive_fields(**kw, param_fixed=f_mf)
 
 
 def _run_aimip_bundle(monkeypatch):

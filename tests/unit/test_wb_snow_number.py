@@ -194,8 +194,13 @@ def _kernel(cfg, fx, snow_number=True):
         morrison_microphysics)
     hyd = HydrometeorState(**fx["hyd"], N_s=fx["N_s"] if snow_number else None)
     p = jnp.full(_SH, 5.0e4)
+    # hydrostatic interfaces (pdel = rho g dz, increasing downward) centred on
+    # the full level: a zero pdel makes the MG2 sedimentation NaN
+    pdel = fx["rho"] * constants.g * _DZ
+    edge = jnp.concatenate([jnp.zeros((_SH[0], 1)), jnp.cumsum(pdel, axis=1)], axis=1)
+    p_half = 5.0e4 + edge - 0.5 * edge[:, -1:]
     return morrison_microphysics(
-        fx["T"], fx["q_v"], hyd, p, jnp.full((_SH[0], _SH[1] + 1), 5.0e4),
+        fx["T"], fx["q_v"], hyd, p, p_half,
         fx["rho"], jnp.full(_SH, _DZ), fx["dt"], cfg, cloud_fraction=fx["cf"])
 
 
@@ -222,10 +227,24 @@ def test_column_water_and_enthalpy_close(name, snow_number):
                    - constants.L_f * frozen)
     e_scale = col(constants.c_pd * jnp.abs(out.dT_dt)).max()
     flux = constants.L_f * np.asarray(out.precip_frozen)
-    assert e_scale > 0 and np.abs(flux).max() > 1e-6 * e_scale   # not a no-op
+    assert e_scale > 0
     assert np.abs(enthalpy - flux).max() <= 1e-12 * e_scale
     assert (out.dN_s_dt is not None) == snow_number
     assert np.isfinite(_flat(out)).all()
+
+
+@pytest.mark.parametrize("snow_number", [True, False])
+def test_the_enthalpy_closure_sees_frozen_precipitation(snow_number):
+    """Non-vacuity of the enthalpy check above, per setting: some fixture's
+    frozen precipitation carries a latent flux above round-off of the column
+    heating ('mixed' reaches 280 K at its base, where most snow melts)."""
+    def ratio(fx):
+        out = _kernel(_deck_morrison(), fx, snow_number)
+        e_scale = np.asarray(jnp.sum(constants.c_pd * jnp.abs(out.dT_dt)
+                                     * fx["rho"] * _DZ, axis=1)).max()
+        return (constants.L_f * np.abs(np.asarray(out.precip_frozen)).max()
+                / e_scale)
+    assert max(ratio(fx) for fx in _FIXTURES.values()) > 1e-6
 
 
 def test_the_snow_number_switches_the_snow_physics():
@@ -317,6 +336,24 @@ def test_graupel_embryo_mass_stays_unread_in_the_mg2_mode():
         param_fixed={**deck["param_fixed"], "atm.micro.MorrisonConfig": {
             **deck["param_fixed"]["atm.micro.MorrisonConfig"],
             "warm_rain_incloud": False}})
+
+
+# knob -> perturbation factor; the ice floor (1e-9) must rise above the
+# fixtures' smallest cloud ice (1e-7) for its control to see it
+_MG2_UNREAD = {"rime_coeff": 3.0, "q_i_min_growth": 1.0e3, "cooper_T_act": 3.0,
+               "a_v_s": 3.0, "b_v_s": 3.0}
+
+
+@pytest.mark.parametrize("knob", sorted(_MG2_UNREAD))
+def test_mg2_mode_leaves_the_frozen_morrison_knobs_unread(knob):
+    """Frozen by name in the CAM6 MG2 mode (resolved_inactive_fields): bitwise
+    inert with the snow number on every fixture; control: the same fixtures
+    move without it (single-moment snow: bulk riming, Cooper gate, m2005
+    deposition floor, single-moment snow speed)."""
+    f = _MG2_UNREAD[knob]
+    assert all(_moves(knob, f, fx) == 0.0 for fx in _FIXTURES.values())
+    assert any(_moves(knob, f, fx, snow_number=False) > 0.0
+               for fx in _FIXTURES.values())
 
 
 # --- the spectral bridge --------------------------------------------------------

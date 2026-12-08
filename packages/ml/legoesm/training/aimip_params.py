@@ -1299,6 +1299,19 @@ def resolved_inactive_fields(physics_config, *,
       with one the MG2 snow-number budget omits it, and no tracer registry
       carries the graupel number that would receive it (kernel-measured
       inert on five column sets, 2026-11-19).
+    * Also in that mode, i.e. with MG2 two-moment snow (every lane carries
+      the snow number whenever ``warm_rain_incloud`` is on: the registry's
+      ten slots, refused without it): ``rime_coeff`` (cloud-ice riming is
+      zero in the mode, snow riming is MG2's accretion);
+      ``q_i_min_growth`` (its floored ice mass feeds only the m2005 and
+      heuristic deposition branches, both behind the MG2 one, and the
+      grid-mean ice slope of the non-MG2 ``mg_ferrier`` autoconversion);
+      ``cooper_T_act`` (the Cooper ``f_ice`` gates only the heuristic
+      deposition, Bergeron, riming and aggregation forms; the first three
+      are bypassed in the mode, the last unless ``ice_to_snow_scheme ==
+      "heuristic"``); ``a_v_s``/``b_v_s`` (read only by the single-moment
+      snow speed of ``m2005_psd`` and by ``bulk_qpower``, and the mode
+      replaces either speed by MG2's post-source one before sedimentation).
     * ``hard_sat_adjust_threshold``/``hard_sat_max_heating_K``: only with
       ``hard_saturation_adjustment`` (kept trainable whenever it is on: the
       MPAS driver's post-step drain reads them regardless of
@@ -1316,6 +1329,12 @@ def resolved_inactive_fields(physics_config, *,
     Morrison as well (two-moment ice, so radiation takes the ice radius from
     the size distribution) ``r_eff_ice``, which then only weights the floor's
     mass.
+
+    ``mf_cldfrac_fac``: read only with ``clubb_mf_cloud`` (the CAM7 CLUBB-MF
+    deep cloud, cloud_fraction.py), any cloud scheme.
+
+    CLUBB ``CLUBBConfig.mf_alphturb``: the CLUBB-MF plume entrainment, read
+    only with ``TurbulenceConfig.clubb_mf``.
 
     CLUBB ``CLUBBParams.bv_efold``: shapes the mixed moist/dry stability, but
     the only caller of ``calc_brunt_vaisala_freq_sqd`` (``clubb_step``) keeps
@@ -1370,7 +1389,10 @@ def resolved_inactive_fields(physics_config, *,
         if not m.hard_saturation_adjustment:
             dead += ["hard_sat_adjust_threshold", "hard_sat_max_heating_K"]
         if m.warm_rain_incloud:
-            dead += ["graupel_embryo_mass"]
+            dead += ["graupel_embryo_mass", "rime_coeff", "q_i_min_growth",
+                     "a_v_s", "b_v_s"]
+            if m.ice_to_snow_scheme != "heuristic":
+                dead += ["cooper_T_act"]
         out |= {mor + f for f in dead}
     cloud = getattr(getattr(physics_config, "radiation", None), "cloud_config", None)
     if cloud is not None:
@@ -1383,6 +1405,8 @@ def resolved_inactive_fields(physics_config, *,
             out |= {cl + "T_ice_only", cl + "adiabatic_lwc_rate"}
             if getattr(micro, "scheme", None) == "morrison":
                 out.add(cl + "r_eff_ice")
+        if not cloud.clubb_mf_cloud:
+            out.add(cl + "mf_cldfrac_fac")
         if not (cloud.convective_cloud
                 and cloud.scheme in ("sundqvist", "xu_randall")):
             out |= {cl + f for f in ("conv_cloud_coeff", "conv_cloud_max",
@@ -1393,6 +1417,8 @@ def resolved_inactive_fields(physics_config, *,
     if getattr(getattr(physics_config, "turbulence", None),
                "scheme", None) == "clubb":
         out.add("atm.turb.CLUBBParams.bv_efold")
+        if not physics_config.turbulence.clubb_mf:
+            out.add("atm.turb.CLUBBConfig.mf_alphturb")
     conv = getattr(physics_config, "convection", None)
     if (getattr(conv, "scheme", None) == "emanuel"
             and not conv.emanuel.enable_cmt):
