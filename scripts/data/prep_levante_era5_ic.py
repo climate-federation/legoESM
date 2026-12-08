@@ -181,6 +181,10 @@ def build_era5_ic_zarr(
     with_geopotential : bool
         Also store geopotential on pressure levels (``geopotential``).
 
+    One writer per output path: an existing store is replaced by rename and
+    survives a failed build, but two concurrent builds of the same path are
+    not supported.
+
     Returns
     -------
     Path to the written Zarr store.
