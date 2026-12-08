@@ -250,22 +250,22 @@ def build_era5_ic_zarr(
 
         # --- Surface geopotential (invariant) ---
         src_inv = _grib_path(_INV_VAR, year, month, kind="inv")
-        if src_inv.exists():
-            dst_inv = tmp / f"var{_INV_VAR}.nc"
-            # Invariant file: extract first (only) time step
-            _cdo_to_nc4(src_inv, dst_inv, day_index=1, grid=grid)
-            ds_inv = _open_and_rename(dst_inv, "geopotential_at_surface")
-            drop_coords = [c for c in ds_inv.coords if c not in {"lat", "lon"}]
-            ds_inv = ds_inv.drop_vars(drop_coords, errors="ignore")
-            for dim in ("time", "level", "plev"):
-                if dim in ds_inv.dims:
-                    ds_inv = ds_inv.isel({dim: 0}, drop=True)
-            datasets.append(ds_inv[["geopotential_at_surface"]])
-        else:
-            log.warning(f"Surface geopotential invariant not found at {src_inv} — using zeros")
+        if not src_inv.exists():
+            raise FileNotFoundError(f"ERA5 surface geopotential not found: {src_inv}")
+        dst_inv = tmp / f"var{_INV_VAR}.nc"
+        # Invariant file: extract first (only) time step
+        _cdo_to_nc4(src_inv, dst_inv, day_index=1, grid=grid)
+        ds_inv = _open_and_rename(dst_inv, "geopotential_at_surface")
+        drop_coords = [c for c in ds_inv.coords if c not in {"lat", "lon"}]
+        ds_inv = ds_inv.drop_vars(drop_coords, errors="ignore")
+        for dim in ("time", "level", "plev"):
+            if dim in ds_inv.dims:
+                ds_inv = ds_inv.isel({dim: 0}, drop=True)
+        datasets.append(ds_inv[["geopotential_at_surface"]])
 
         # --- Merge and add a dummy time coordinate ---
-        merged = xr.merge(datasets)
+        # exact: fields on different coordinates must raise, not be NaN-padded
+        merged = xr.merge(datasets, join="exact")
         merged = merged.expand_dims("time").assign_coords(
             time=("time", [np.datetime64(t0)])
         )
@@ -278,13 +278,16 @@ def build_era5_ic_zarr(
             # (era5_to_state._open_era5_zarr handles both conventions)
             merged = merged.assign_coords(lat=lat, lon=lon)
 
-        # only now, with every input converted and checked
+        # write next to the target and swap, so a failed read or write leaves
+        # an existing store untouched
+        log.info(f"Writing Zarr to {out_path} …")
+        staged = tmp / "staged.zarr"
+        merged.to_zarr(str(staged), mode="w")
         if out_path.exists():
             import shutil
-            log.info(f"Removing existing Zarr at {out_path}")
+            log.info(f"Replacing existing Zarr at {out_path}")
             shutil.rmtree(out_path)
-        log.info(f"Writing Zarr to {out_path} …")
-        merged.to_zarr(str(out_path), mode="w")
+        os.replace(staged, out_path)
         log.info(f"Done. Variables: {list(merged.data_vars)}")
         log.info(f"  Pressure levels (hPa): {list(merged.level.values[:5])} … {list(merged.level.values[-3:])}")
         log.info(f"  Grid: {merged.lat.size} lat × {merged.lon.size} lon")

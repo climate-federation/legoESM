@@ -124,6 +124,79 @@ def test_hourly_gaussian_build_through_the_builder(tmp_path):
     assert np.isfinite(sp).all() and 45000.0 < sp.min() and sp.max() < 110000.0
 
 
+def _fake_pool(tmp_path, monkeypatch, *, skip=(), shifted=()):
+    """Stand-in for the pool and CDO: every input 'exists' except ``skip``
+    (kind, code) pairs, and conversion writes a tiny field; ``shifted`` codes
+    come back on other latitudes."""
+    def grib_path(code, year, month, kind="pl", day=None):
+        f = tmp_path / f"{kind}_{code}.grb"
+        if (kind, code) not in skip:
+            f.write_text("")
+        return f
+
+    def cdo_to_nc4(src, dst, day_index=1, grid="r360x180_nn", log_fill=False):
+        kind, code = src.stem.split("_")
+        lat = np.array([10.0, -10.0]) + (1.0 if int(code) in shifted else 0.0)
+        coords = {"time": [np.datetime64("2020-01-01T03")], "lat": lat,
+                  "lon": np.array([0.0, 120.0, 240.0])}
+        dims, shape = ("time", "lat", "lon"), (1, 2, 3)
+        if kind == "pl":
+            coords["plev"] = np.array([50000.0, 85000.0])
+            dims, shape = ("time", "plev", "lat", "lon"), (1, 2, 2, 3)
+        xr.Dataset({f"var{code}": (dims, np.full(shape, float(code), dtype="float32"))},
+                   coords=coords).to_netcdf(dst)
+
+    monkeypatch.setattr(prep, "_grib_path", grib_path)
+    monkeypatch.setattr(prep, "_cdo_to_nc4", cdo_to_nc4)
+
+
+def test_builder_merges_and_replaces_an_existing_store(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch)
+    out = tmp_path / "snap.zarr"
+    out.mkdir()
+    (out / "stale").write_text("x")
+    prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3, grid="gaussian", with_geopotential=True)
+    assert not (out / "stale").exists()
+    ds = xr.open_zarr(str(out), chunks=None)
+    assert set(ds.data_vars) == {
+        "temperature", "u_component_of_wind", "v_component_of_wind", "specific_humidity",
+        "geopotential", "surface_pressure", "skin_temperature", "geopotential_at_surface"}
+    assert float(ds["geopotential"].max()) == 129.0 and ds["geopotential"].ndim == 4
+    assert list(ds.level.values) == [500.0, 850.0]
+    assert not list(tmp_path.glob("era5ic_*"))  # staging directory cleaned up
+
+
+def test_missing_surface_geopotential_raises_and_keeps_the_store(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch, skip={("inv", 129)})
+    out = tmp_path / "snap.zarr"
+    out.mkdir()
+    (out / "keep").write_text("x")
+    with pytest.raises(FileNotFoundError, match="surface geopotential"):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
+    assert (out / "keep").read_text() == "x"
+
+
+def test_fields_on_different_coordinates_raise(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch, shifted={133})
+    with pytest.raises(ValueError, match="exact"):
+        prep.build_era5_ic_zarr(2020, 1, 1, tmp_path / "snap.zarr", hour=3)
+    assert not (tmp_path / "snap.zarr").exists()
+
+
+def test_failed_write_keeps_the_existing_store(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch)
+    out = tmp_path / "snap.zarr"
+    out.mkdir()
+    (out / "keep").write_text("x")
+
+    def boom(self, *a, **k):
+        raise OSError("disk quota exceeded")
+    monkeypatch.setattr(xr.Dataset, "to_zarr", boom)
+    with pytest.raises(OSError, match="quota"):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
+    assert (out / "keep").read_text() == "x"
+
+
 def test_failed_build_keeps_the_existing_store(tmp_path, monkeypatch):
     """A build that cannot find its inputs must not delete the store it would replace."""
     out = tmp_path / "snap.zarr"

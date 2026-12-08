@@ -85,7 +85,7 @@ def row_weighted_mean(lat_rows, row_means):
     lat_rows = np.asarray(lat_rows, dtype=np.float64)
     nodes, weights = np.polynomial.legendre.leggauss(lat_rows.size)
     order = np.argsort(lat_rows)
-    if np.abs(lat_rows[order] - np.rad2deg(np.arcsin(nodes))).max() > 1e-3:
+    if not np.abs(lat_rows[order] - np.rad2deg(np.arcsin(nodes))).max() <= 1e-3:
         raise ValueError("rows are not the full set of Gaussian latitudes")
     return float(np.sum(weights * np.asarray(row_means)[order]) / 2.0)
 

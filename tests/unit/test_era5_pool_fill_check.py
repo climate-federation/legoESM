@@ -88,6 +88,8 @@ def test_row_weighted_mean_is_gaussian_quadrature():
     assert abs(np.mean(nodes ** 2) - 1.0 / 3.0) > 1e-3
     with pytest.raises(ValueError, match="Gaussian latitudes"):
         chk.row_weighted_mean(np.linspace(-80.0, 80.0, 8), np.ones(8))
+    with pytest.raises(ValueError, match="Gaussian latitudes"):
+        chk.row_weighted_mean(np.where(np.arange(8) == 3, np.nan, lat), np.ones(8))
 
 
 _PS_FILE = chk.prep.ERA5_ROOT / "sf/an/1H/134/E5sf00_1H_2020-01-01_134.grb"
