@@ -117,3 +117,9 @@ def test_prep_surface_pressure_is_the_log_linear_fill_of_the_raw_rows(tmp_path):
         worst[log_fill] = np.abs(pts[3]).max()
     assert worst[True] < 1.0       # Pa
     assert worst[False] > 100.0    # Pa
+
+
+def test_main_refuses_an_out_of_range_hour(tmp_path):
+    with pytest.raises(SystemExit, match="0..23"):
+        chk.main(["--year", "2020", "--month", "1", "--day", "1", "--hour", "24",
+                  "--workdir", str(tmp_path)])

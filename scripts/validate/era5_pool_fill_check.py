@@ -150,6 +150,10 @@ def main(argv=None):
     ap.add_argument("--hour", type=int, required=True)
     ap.add_argument("--workdir", required=True)
     args = ap.parse_args(argv)
+    if not 0 <= args.hour <= 23:
+        raise SystemExit(f"--hour must be 0..23, got {args.hour}")
+    import pandas as pd
+    when = pd.Timestamp(year=args.year, month=args.month, day=args.day, hour=args.hour)
     work = Path(args.workdir)
     work.mkdir(parents=True, exist_ok=True)
 
@@ -170,6 +174,7 @@ def main(argv=None):
         prep._cdo_to_nc4(src_ps, dst, day_index=args.hour + 1, grid="gaussian",
                          log_fill=log_fill)
         ds = xr.open_dataset(dst)
+        prep._check_time(ds, when, src_ps)
         name = [v for v in ds.data_vars if ds[v].ndim >= 2][0]
         filled = np.asarray(ds[name].values, dtype=np.float64).squeeze()
         pts = collect(lon_r, lat_r, ps_r, z_r, ds.lon.values.astype(np.float64),

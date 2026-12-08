@@ -284,9 +284,9 @@ def build_era5_ic_zarr(
         staged = tmp / "staged.zarr"
         merged.to_zarr(str(staged), mode="w")
         if out_path.exists():
-            import shutil
+            # two renames, no delete in between; the old store goes with tmp
             log.info(f"Replacing existing Zarr at {out_path}")
-            shutil.rmtree(out_path)
+            os.replace(out_path, tmp / "replaced.zarr")
         os.replace(staged, out_path)
         log.info(f"Done. Variables: {list(merged.data_vars)}")
         log.info(f"  Pressure levels (hPa): {list(merged.level.values[:5])} … {list(merged.level.values[-3:])}")

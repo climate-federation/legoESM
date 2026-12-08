@@ -21,10 +21,10 @@ prep = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(prep)
 
 _HOURLY_T = prep.ERA5_ROOT / "pl/an/1H/130/E5pl00_1H_2020-01-01_130.grb"
-_POOL_FILES = [_HOURLY_T,
-               prep.ERA5_ROOT / "sf/an/1H/134/E5sf00_1H_2020-01-01_134.grb",
-               prep.ERA5_ROOT / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb",
-               prep.ERA5_ROOT / "sf/an/1H/235/E5sf00_1H_2020-01-01_235.grb"]
+_POOL_FILES = ([prep._grib_path(c, 2020, 1, kind="pl", day=1) for c in (129, 130, 131, 132, 133)]
+               + [prep._grib_path(c, 2020, 1, kind="sf", day=1) for c in (134, 235)]
+               + [prep._grib_path(129, 2020, 1, kind="inv")])
+_SP_FILE = prep._grib_path(134, 2020, 1, kind="sf", day=1)
 _needs_pool = pytest.mark.skipif(
     not (Path(prep.CDO).exists() and all(f.exists() for f in _POOL_FILES)),
     reason="needs CDO and the Levante ERA5 pool")
@@ -108,7 +108,7 @@ def test_hourly_gaussian_build_through_the_builder(tmp_path):
     refs = {}
     for log_fill in (True, False):
         ref = tmp_path / f"sp4_{log_fill}.nc"
-        prep._cdo_to_nc4(_POOL_FILES[1], ref, day_index=4, grid="gaussian", log_fill=log_fill)
+        prep._cdo_to_nc4(_SP_FILE, ref, day_index=4, grid="gaussian", log_fill=log_fill)
         refs[log_fill] = prep._open_and_rename(
             ref, "surface_pressure")["surface_pressure"].values.squeeze().astype(np.float64)
     np.testing.assert_array_equal(sp, refs[True])
