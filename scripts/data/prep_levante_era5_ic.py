@@ -114,9 +114,9 @@ def _check_time(ds: xr.Dataset, target, path: Path) -> None:
 
 def _cdo_to_nc4(src: Path, dst: Path, day_index: int = 1,
                 grid: str = "r360x180_nn", log_fill: bool = False) -> None:
-    """Run CDO to extract one time step and regrid to 1° regular lat-lon.
+    """Run CDO to extract one time step and put it on ``grid``.
 
-    Uses r360x180 (180 lat × 360 lon, no poles) so the point count
+    The default uses r360x180 (180 lat × 360 lon, no poles) so the point count
     matches the Gaussian proxy expected by era5_to_cubedsphere_carry:
       n_max = 360 // 2 - 1 = 179  →  n_lat = 180, n_lon = 360 (linear dealiasing)
       src_flat_size = 180 * 360 = 64800

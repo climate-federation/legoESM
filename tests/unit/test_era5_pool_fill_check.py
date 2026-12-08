@@ -6,6 +6,7 @@ import importlib.util
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 _SCRIPT = (Path(__file__).resolve().parents[2]
            / "scripts" / "validate" / "era5_pool_fill_check.py")
@@ -62,8 +63,47 @@ def test_collect_keeps_only_filled_points():
 
 
 def test_collect_refuses_a_row_that_is_not_evenly_spaced():
-    import pytest
     lon_r = np.array([0.0, 90.0, 180.0, 300.0])
     with pytest.raises(ValueError, match="not evenly spaced"):
         chk.collect(lon_r, np.full(4, 80.0), _PS_RAW, _Z_RAW, _LON_REG,
                     np.array([80.0]), _fill(log=False)[None, :])
+
+
+def test_region_mask_accepts_signed_longitudes():
+    greenland = chk._REGIONS["Greenland"]
+    lat = np.array([70.0, 70.0, 70.0, 50.0])
+    np.testing.assert_array_equal(
+        chk.region_mask(lat, np.array([-40.0, 320.0, 10.0, 320.0]), greenland),
+        [True, True, False, False])
+
+
+def test_row_weighted_mean_uses_cosine_latitude():
+    got = chk.row_weighted_mean(np.array([0.0, 60.0]), np.array([1.0, 4.0]))
+    np.testing.assert_allclose(got, (1.0 + 0.5 * 4.0) / 1.5, rtol=1e-12)
+
+
+_PS_FILE = chk.prep.ERA5_ROOT / "sf/an/1H/134/E5sf00_1H_2020-01-01_134.grb"
+_Z_FILE = chk.prep.ERA5_ROOT / "sf/an/IV/129/E5sf00_IV_INVARIANT_129.grb"
+
+
+@pytest.mark.skipif(
+    not (Path(chk.prep.CDO).exists() and _PS_FILE.exists() and _Z_FILE.exists()),
+    reason="needs CDO and the Levante ERA5 pool")
+def test_prep_surface_pressure_is_the_log_linear_fill_of_the_raw_rows(tmp_path):
+    """Real CDO on the pool: the p_s the prep script stores agrees with a
+    numpy log-linear fill of the raw reduced rows; the plain linear fill does not."""
+    import xarray as xr
+    lon_r, lat_r, ps_r = chk.read_raw(_PS_FILE, 1)
+    _, _, z_r = chk.read_raw(_Z_FILE, 1)
+    worst = {}
+    for log_fill in (True, False):
+        dst = tmp_path / f"ps{int(log_fill)}.nc"
+        chk.prep._cdo_to_nc4(_PS_FILE, dst, day_index=1, grid="gaussian", log_fill=log_fill)
+        ds = xr.open_dataset(dst)
+        name = [v for v in ds.data_vars if ds[v].ndim >= 2][0]
+        pts = chk.collect(lon_r, lat_r, ps_r, z_r, ds.lon.values.astype(np.float64),
+                          ds.lat.values.astype(np.float64),
+                          np.asarray(ds[name].values, dtype=np.float64).squeeze())
+        worst[log_fill] = np.abs(pts[3]).max()
+    assert worst[True] < 1.0       # Pa
+    assert worst[False] > 100.0    # Pa

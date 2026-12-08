@@ -1,14 +1,19 @@
 #!/usr/bin/env python
-"""Size of the hydrostatic inconsistency in the Gaussian fill of ERA5 p_s.
+"""Linear versus log-linear Gaussian fill of ERA5 surface pressure.
 
 ``prep_levante_era5_ic.py --grid gaussian`` fills each reduced-Gaussian row
 of the Levante pool to 1280 longitudes with CDO.  A LINEAR along-row fill of
 surface pressure does not match the linearly filled surface height: for an
-isothermal layer ln(p_s) is linear in height, so the consistent fill is
-linear in ln(p_s).  At every filled point this prints
+isothermal layer ln(p_s) is linear in height, so the matching fill is linear
+in ln(p_s).  At every filled point this prints
 
-    D_lin = filled - (linear fill of the raw row)        what CDO did
-    D     = filled - exp(linear fill of ln raw row)      the inconsistency
+    D_lin = filled - (linear fill of the raw row)
+    D     = filled - exp(linear fill of ln raw row)
+
+D is the departure from the log-linear fill, not a hydrostatic residual: it
+is also (slightly) non-zero between raw points of equal height and different
+pressure.  The steep subsets isolate the part that height differences cause.
+The area-weighted mean p_s of the raw rows and of each fill is printed too.
 
 as max and RMS in hPa: over all reduced rows, Greenland, the Antarctic
 margin, and their steep subsets (bracketing raw neighbours differ in surface
@@ -66,6 +71,19 @@ def row_fill_diffs(lon_raw, val_raw, z_raw, lon_reg, filled):
     return filled - lin, filled - loglin, dz, is_filled
 
 
+def region_mask(lat, lon, box):
+    """Points inside ``box`` = (lat_min, lat_max, lon_min, lon_max), lon in 0..360."""
+    la0, la1, lo0, lo1 = box
+    lon = np.mod(lon, 360.0)
+    return (lat >= la0) & (lat <= la1) & (lon >= lo0) & (lon <= lo1)
+
+
+def row_weighted_mean(lat_rows, row_means):
+    """cos(latitude)-weighted mean of per-row means."""
+    w = np.cos(np.deg2rad(lat_rows))
+    return float(np.sum(w * row_means) / np.sum(w))
+
+
 def read_raw(src: Path, timestep: int):
     """Raw reduced-grid points of one step as (lon, lat, value) arrays."""
     cmd = [prep.CDO, "-s", "outputtab,lon,lat,value", f"-seltimestep,{timestep}", str(src)]
@@ -103,8 +121,8 @@ def collect(lon_r, lat_r, ps_r, z_r, lon_reg, lat_reg, filled):
 def report(label, pts):
     lat, lon, d_lin, d, dz = pts
     print(f"== {label}: {lat.size} filled points")
-    for name, (la0, la1, lo0, lo1) in _REGIONS.items():
-        box = (lat >= la0) & (lat <= la1) & (lon >= lo0) & (lon <= lo1)
+    for name, limits in _REGIONS.items():
+        box = region_mask(lat, lon, limits)
         for sub, m in ((name, box), (f"{name}, steep > {_STEEP_M:.0f} m", box & (dz > _STEEP_M))):
             if not m.any():
                 print(f"  {sub}: no points")
@@ -135,8 +153,11 @@ def main(argv=None):
     lon_z, lat_z, z_r = read_raw(src_z, 1)
     if not (np.array_equal(lon_r, lon_z) and np.array_equal(lat_r, lat_z)):
         raise ValueError("surface pressure and surface geopotential are on different points")
-    print(f"raw points {ps_r.size}, rows {np.unique(lat_r).size}, "
-          f"p_s {ps_r.min() / 100:.2f}..{ps_r.max() / 100:.2f} hPa")
+    rows = np.unique(lat_r)
+    raw_mean = row_weighted_mean(rows, np.array([ps_r[lat_r == la].mean() for la in rows]))
+    print(f"raw points {ps_r.size}, rows {rows.size}, "
+          f"p_s {ps_r.min() / 100:.2f}..{ps_r.max() / 100:.2f} hPa, "
+          f"area-weighted mean {raw_mean / 100:.4f} hPa")
 
     for label, log_fill in _FILLS.items():
         dst = work / f"ps_log{int(log_fill)}.nc"
@@ -148,6 +169,9 @@ def main(argv=None):
         pts = collect(lon_r, lat_r, ps_r, z_r, ds.lon.values.astype(np.float64),
                       ds.lat.values.astype(np.float64), filled)
         report(label, pts)
+        mean = row_weighted_mean(ds.lat.values.astype(np.float64), filled.mean(axis=1))
+        print(f"  area-weighted mean p_s {mean / 100:.4f} hPa "
+              f"(fill - raw {(mean - raw_mean) / 100:+.4f} hPa)")
 
 
 if __name__ == "__main__":
