@@ -14,6 +14,7 @@ import textwrap
 
 import pytest
 
+GRAD_RTOL = None  # set from the measured gap
 HALO_DEPTH = 3   # measured: depth 2 misses by 3e-3..3e-2, depth 3..9 bitwise
 
 CASE = textwrap.dedent('''
@@ -80,17 +81,46 @@ CASE = textwrap.dedent('''
                 out[f"bitwise_{k}@{i}"] = bool(np.array_equal(x, y))
         return out
 
+    def run_grad(level, n_dev, depth, dt=900.0):
+        """d/d(state) of sum(rho * theta_v^2) after one step: sharded vs
+        global (single-device jit).  Max |diff| / max |grad| per input."""
+        g = create_icon_grid(level)
+        m = build_icon_metrics(g, ICONVerticalConfig(
+            num_levels=20, model_top_height=30000.0, flat_height=16000.0,
+            rayleigh_damping_height=22000.0))
+        st = ic.jablonowski_williamson(g, m, perturbed=True)
+        model = nh.ICONNonhydrostaticModel(g, m)
+        sh = ICONShardedStep(model, Mesh(np.array(jax.devices()[:n_dev]), ("device",)), depth)
+        own = jnp.asarray(sh.lay.real["c"][:, :sh.lay.per["c"]].reshape(-1), st.rho.dtype)
+
+        def loss_ref(s):
+            new = model.step(s, dt)
+            return jnp.sum(new.rho * new.theta_v ** 2)
+
+        def loss_sh(s):
+            new, _ = sh.step(s, dt)
+            return jnp.sum(own[:, None] * new.rho * new.theta_v ** 2)
+        ga = jax.grad(loss_ref)(st)
+        gb = sh.unshard(jax.grad(loss_sh)(sh.shard(st)), {"c": g.n_cells, "e": g.n_edges})
+        out = {}
+        for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr"):
+            x, y = np.asarray(getattr(ga, k)), np.asarray(getattr(gb, k))
+            out[k] = float(np.max(np.abs(x - y)) / max(np.max(np.abs(x)), 1e-300))
+            out["finite_" + k] = bool(np.isfinite(y).all() and np.max(np.abs(x)) > 0)
+        return out
+
     if __name__ == "__main__":
-        print("RESULT " + json.dumps(run_case(*map(json.loads, sys.argv[1:]))))
+        fn = run_grad if sys.argv[1] == "grad" else run_case
+        print("RESULT " + json.dumps(fn(*map(json.loads, sys.argv[2:]))))
 ''')
 
 
-def _run(level, n_dev, depth):
+def _run(level, n_dev, depth, kind="case"):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("SLURM_", "PMI", "PMIX", "OMPI_"))}
     env.update(JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
                XLA_FLAGS="--xla_force_host_platform_device_count=8")
-    p = subprocess.run([sys.executable, "-c", CASE, str(level), str(n_dev), str(depth)],
+    p = subprocess.run([sys.executable, "-c", CASE, kind, str(level), str(n_dev), str(depth)],
                        env=env, capture_output=True, text=True, timeout=3600)
     line = [x for x in p.stdout.splitlines() if x.startswith("RESULT ")]
     assert p.returncode == 0 and line, p.stderr[-3000:]
@@ -111,3 +141,10 @@ def test_sharded_step_matches_global(level, n_dev):
 def test_one_ring_less_breaks_parity():
     r = _run(3, 4, HALO_DEPTH - 1)
     assert _worst(r) > 1e-10, r
+
+
+def test_gradient_matches_global():
+    r = _run(3, 4, HALO_DEPTH, kind="grad")
+    assert all(v for k, v in r.items() if k.startswith("finite_")), r
+    print("GRAD_REL", json.dumps(r))
+    assert max(v for k, v in r.items() if not k.startswith("finite_")) < GRAD_RTOL, r
