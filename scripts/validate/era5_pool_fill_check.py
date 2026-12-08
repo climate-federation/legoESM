@@ -86,7 +86,13 @@ def collect(lon_r, lat_r, ps_r, z_r, lon_reg, lat_reg, filled):
         j = int(np.argmin(np.abs(lat_reg - lat)))
         if abs(lat_reg[j] - lat) > 1e-3:
             raise ValueError(f"raw row {lat} has no regular row (nearest {lat_reg[j]})")
-        d_lin, d, dz, ok = row_fill_diffs(lon_r[sel], ps_r[sel], z_r[sel], lon_reg, filled[j])
+        # outputtab prints rounded longitudes; a Gaussian row is evenly spaced from 0
+        order = np.argsort(lon_r[sel])
+        lon_row = np.arange(order.size) * 360.0 / order.size
+        if np.abs(lon_r[sel][order] - lon_row).max() > 0.01:
+            raise ValueError(f"row {lat} is not evenly spaced from 0 degrees")
+        d_lin, d, dz, ok = row_fill_diffs(lon_row, ps_r[sel][order], z_r[sel][order],
+                                          lon_reg, filled[j])
         out.append(np.stack([np.full(ok.sum(), lat), lon_reg[ok], d_lin[ok], d[ok],
                              dz[ok] / constants.g]))
     if not out:

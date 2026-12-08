@@ -47,7 +47,8 @@ def test_log_linear_fill_is_consistent():
 
 
 def test_collect_keeps_only_filled_points():
-    lon_r = np.concatenate([_LON_RAW, _LON_REG])
+    # longitudes rounded as cdo outputtab prints them
+    lon_r = np.concatenate([_LON_RAW + 0.004, _LON_REG - 0.004])
     lat_r = np.concatenate([np.full(4, 80.0), np.zeros(8)])
     ps_r = np.concatenate([_PS_RAW, np.full(8, 101325.0)])
     z_r = np.concatenate([_Z_RAW, np.zeros(8)])
@@ -58,3 +59,11 @@ def test_collect_keeps_only_filled_points():
     np.testing.assert_array_equal(pts[1], [45.0, 135.0, 225.0, 315.0])
     np.testing.assert_allclose(pts[4], np.array([5000.0, 5000.0, 1500.0, 1500.0])
                                / chk.constants.g)
+
+
+def test_collect_refuses_a_row_that_is_not_evenly_spaced():
+    import pytest
+    lon_r = np.array([0.0, 90.0, 180.0, 300.0])
+    with pytest.raises(ValueError, match="not evenly spaced"):
+        chk.collect(lon_r, np.full(4, 80.0), _PS_RAW, _Z_RAW, _LON_REG,
+                    np.array([80.0]), _fill(log=False)[None, :])
