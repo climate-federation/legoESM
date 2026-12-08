@@ -61,7 +61,8 @@ def main(argv=None):
                              sharex=False, squeeze=False)
     for tag, (meta, d) in runs.items():
         core = meta["core"]
-        ls = ":" if tag.endswith("_fix") else ("--" if "_h0" not in tag else "-")
+        ls = "-." if "halfdt" in tag else (
+            ":" if tag.endswith("_fix") else ("--" if "_h0" not in tag else "-"))
         t_h = d["t"] / 3600.0
         for k, y in rel_series(d).items():
             ax = axes[qty.index(k), 0]
@@ -72,7 +73,7 @@ def main(argv=None):
         ax.grid(True, which="both", alpha=0.3)
     axes[-1, 0].set_xlabel("simulated time [h]")
     axes[0, 0].legend(fontsize=6, ncol=2)
-    fig.suptitle("NH dycores, fp64, fixers and sponge off (dotted: fixer on)")
+    fig.suptitle("NH dycores, fp64, fixers and sponge off (dotted: fixer on; dash-dot: dt/2)")
     fig.tight_layout()
     fig.savefig(a.out, dpi=130)
     print(f"[PLOT] {a.out}")
