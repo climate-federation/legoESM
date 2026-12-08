@@ -1794,6 +1794,19 @@ def attach_nemo_carried_pair(state, config, *, balanced_init=False, n_gpus=1):
                    name="vv_b", dims=state.v.dims[:-1], units="m/s", staggering="edge"))
 
 
+def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
+    """--config ocean.* is applied AFTER the builders; refuse a YAML that
+    resolves either Coriolis flag to a different value than the CLI asked for
+    (same contract as the --kpp-ri-crit / --gateway-transports conflicts)."""
+    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving"):
+        want, got = getattr(args, name), resolved_cfg.flat_get(name)
+        if want is not None and got != want:
+            raise ValueError(
+                f"--{name.replace('_', '-')}={want!r} conflicts with --config: "
+                f"the YAML ocean block resolves {name} to {got!r} after the "
+                "builder applied the flag. Drop one of the two.")
+
+
 def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
     """Refuse a z=0 surface-TKE placement without a held Dirichlet value.
 
@@ -9988,8 +10001,10 @@ def main() -> int:
                     "exact-salt capture ON (require_salt=True in the gateway "
                     "accumulator), and the YAML would turn it back off AFTER "
                     "the builder. Drop one of the two.")
+            _yaml_resolved = model.config.replace_flat(**_ovr)
+            reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)
             model = LatLonCGridOceanModel(
-                grid, z_coord, model.config.replace_flat(**_ovr),
+                grid, z_coord, _yaml_resolved,
                 # Preserve the zdfiwm maps through the YAML rebuild (codex
                 # r2 #2: dropping them silently reverts file-map IWM to the
                 # uniform fallback).
