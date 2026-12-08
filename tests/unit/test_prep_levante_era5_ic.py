@@ -64,7 +64,7 @@ def test_unknown_grid_raises():
 
 
 def test_bad_hour_raises():
-    with pytest.raises(ValueError, match="hour must be"):
+    with pytest.raises(ValueError, match=r"hour must be 0\.\.23, got 24"):
         prep.build_era5_ic_zarr(2020, 1, 1, "/nonexistent/x.zarr", hour=24)
 
 
@@ -93,6 +93,8 @@ def test_hourly_gaussian_build_through_the_builder(tmp_path):
     assert (ds.sizes["lat"], ds.sizes["lon"], ds.sizes["level"]) == (640, 1280, 37)
     assert ds["geopotential"].dims == ("time", "level", "lat", "lon")
     assert ds["geopotential_at_surface"].dims == ("time", "lat", "lon")
+    z500 = ds["geopotential"].sel(level=500.0).values
+    assert 4000.0 * 9.0 < z500.min() and z500.max() < 6500.0 * 10.0  # m2/s2, not surface heights
     # hour 3 is not hour 0: the surface pressure must match step 4 of the file
     ref = tmp_path / "sp4.nc"
     prep._cdo_to_nc4(_POOL_FILES[1], ref, day_index=4, grid="gaussian")
