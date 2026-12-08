@@ -705,7 +705,8 @@ def _fix_mass_mpi(
     # ``mass_old``/``mass_new`` and leave an avoidable dry-mass drift, which
     # under MPI would also break serial parity on fp32 runs.  (With
     # JAX_ENABLE_X64 off, ``float64`` falls back to float32 — same as serial.)
-    acc = jnp.float64
+    from legoesm.core.conservation import conservation_accumulator
+    acc = conservation_accumulator()
     area_acc = owned_area.astype(acc)
     if sigma_coord is not None:
         from legoesm.core.conservation import dry_surface_pressure
@@ -979,7 +980,7 @@ def make_voronoi_mpi_step(
     # fp64 area sum to match the fp64 mass-budget numerator in _fix_mass_mpi
     # (the correction is mass_diff/total_area — a fp32 denominator would
     # silently downcast the ratio and break serial parity on fp32 runs).
-    _local_total_area = float(jnp.sum(_owned_area.astype(jnp.float64)))
+    _local_total_area = float(np.sum(np.asarray(_owned_area, dtype=np.float64)))
     try:
         from mpi4py import MPI
         _total_area_global = MPI.COMM_WORLD.allreduce(

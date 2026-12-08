@@ -19679,76 +19679,67 @@ class ModelDriver:
                                 "%.1fs", time.time() - _t_jit)
             current_step += seg_steps
 
-            # Gather the sharded carry to a replicated cell-centered copy for
-            # the callback + NaN guard.  ``replicate_leaf`` is the shared gather
-            # primitive: single-process -> jax.device_put (byte-identical);
-            # route-B (``_mp``) -> a jit-identity with replicated out_shardings
-            # (the supported cross-process all-gather — a top-level device_put
-            # cannot reshard shards living on other processes' devices).
-            carry_full = jax.tree.map(
-                lambda x: replicate_leaf(x, rep, multiprocess=_mp), carry)
-            if self._persistent_cgrid_active():
-                carry_full = carry_full._replace(v=_v_full(carry_full.v))
-            state, self.q_v, self.q_c, self.q_r = unpack_carry(
-                carry_full, self.state)[:4]
-            self.state = state
-            # Refresh the driver-visible carry attributes _run_compiled also
-            # writes back (so a segment callback observes the same self.* as the
-            # serial path): the lagged convective precip + evolved double-moment
-            # tracers.  Held radiation / conv_prog / tke are LOCALS in the serial
-            # loop (not self.*), so they stay on the threaded carry — a callback
-            # cannot read them from self in either path.
-            self._conv_precip_prev = carry_full.conv_precip_prev
-            if isinstance(self.tracers, dict):
-                for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
-                    _v = getattr(carry_full, _nm)
-                    if _v is not None:
-                        self.tracers[_nm] = _v
+            # Gather the sharded carry to a replicated cell-centered copy ONLY
+            # when a segment callback / surface override reads global state, or
+            # on the final segment (or on blowup below).  On intermediate
+            # uncoupled segments, check finiteness directly via a 1-bool SPMD
+            # all-reduce on the sharded carry and replicate ONLY 2-D ``p_s`` so
+            # next-segment ozone/aerosol pressure interpolation sees exact p_s
+            # without all-gathering ~25 full 3-D volumes per segment.
+            def _unpack_full_carry(c_in):
+                c_full = jax.tree.map(
+                    lambda x: replicate_leaf(x, rep, multiprocess=_mp), c_in)
+                if self._persistent_cgrid_active():
+                    c_full = c_full._replace(v=_v_full(c_full.v))
+                st_f, self.q_v, self.q_c, self.q_r = unpack_carry(
+                    c_full, self.state)[:4]
+                self.state = st_f
+                self._conv_precip_prev = c_full.conv_precip_prev
+                if isinstance(self.tracers, dict):
+                    for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
+                        _v = getattr(c_full, _nm)
+                        if _v is not None:
+                            self.tracers[_nm] = _v
+                self._carry_aux["held_sw_net_sfc"] = c_full.held_sw_net_sfc
+                self._carry_aux["held_lw_net_sfc"] = c_full.held_lw_net_sfc
+                if c_full.ice_T_skin is not None:
+                    self._carry_aux["ice_T_skin"] = c_full.ice_T_skin
+                self._carry_aux["seg_precip"] = segment_accum_to_rate(
+                    c_full.precip_accum, seg_steps, DT)
+                if c_full.precip_frozen_accum is not None:
+                    self._carry_aux["seg_precip_frozen"] = segment_accum_to_rate(
+                        c_full.precip_frozen_accum, seg_steps, DT)
+                self._carry_aux["seg_sw_net_sfc"] = segment_accum_to_rate(
+                    c_full.sw_net_sfc_accum, seg_steps, DT)
+                self._carry_aux["seg_lw_net_sfc"] = segment_accum_to_rate(
+                    c_full.lw_net_sfc_accum, seg_steps, DT)
+                return st_f
 
-            # --- Coupled-lane surface export (the reason this lane is no longer
-            # refused to coupled drivers).  Both coupled drivers read
-            # held_sw_net_sfc / held_lw_net_sfc / seg_precip off ``_carry_aux``
-            # (``coupling_fields.require_surface_radiation_aux``); without them
-            # the ocean/land/ice tiles are forced with sw_down=0 and precip=0,
-            # SILENTLY.  Units/conventions are the PRODUCER-side contract
-            # _run_compiled uses at :11282: held_* are the instantaneous net
-            # surface fluxes [W/m2] radiation last held, seg_precip is a RATE
-            # [kg/m2/s] positive-DOWN (into the surface).
-            #
-            # Read off ``carry_full`` (the REPLICATED gather), not ``carry``:
-            # the coupler consumes them on the full global grid alongside
-            # ``self.state``, and a band-sharded leaf would mis-shape against
-            # ``jnp.zeros_like(p_s)`` in _build_atm_forcing.
-            self._carry_aux["held_sw_net_sfc"] = carry_full.held_sw_net_sfc
-            self._carry_aux["held_lw_net_sfc"] = carry_full.held_lw_net_sfc
-            if carry_full.ice_T_skin is not None:
-                self._carry_aux["ice_T_skin"] = carry_full.ice_T_skin
-            self._carry_aux["seg_precip"] = segment_accum_to_rate(
-                carry_full.precip_accum, seg_steps, DT)
-            if carry_full.precip_frozen_accum is not None:
-                # segment-mean FROZEN surface precip, the snowfall (F29)
-                self._carry_aux["seg_precip_frozen"] = segment_accum_to_rate(
-                    carry_full.precip_frozen_accum, seg_steps, DT)
-            # segment-MEAN net surface radiation for the coupler (F35)
-            self._carry_aux["seg_sw_net_sfc"] = segment_accum_to_rate(
-                carry_full.sw_net_sfc_accum, seg_steps, DT)
-            self._carry_aux["seg_lw_net_sfc"] = segment_accum_to_rate(
-                carry_full.lw_net_sfc_accum, seg_steps, DT)
-            # RESEED every segment accumulator.  ``segment_accum_to_rate``
-            # divides by THIS segment's duration and its contract
-            # (compiled_segments.py:531-534) is "from a zero reseed at every
-            # segment start" — _run_compiled gets that free by re-packing the
-            # carry each segment (:11138, which zeroes precip_accum and the
-            # whole *_toa_accum / *_sfc_accum / t_low_accum family, and lets
-            # pack_carry default shflx_accum/lhflx_accum to zeros).  This lane
-            # THREADS one carry across all segments, so each accumulator would
-            # otherwise be a RUN total: seg_precip alone is what the coupler
-            # reads today, but resetting only that one leaves every sibling as a
-            # silent trap for the SPMD diagnostics writers that are the declared
-            # follow-up here (codex review).  Reset by SUFFIX so a future
-            # accumulator cannot be forgotten, at each leaf's OWN dtype and
-            # sharding (pack_carry promotes accumulators to the precision
-            # policy's storage dtype, which need not equal state.T's ``_sd``).
+            _need_full_gather = (
+                self._segment_callback is not None
+                or self.get_sfc_override is not None
+                or self.get_sfc_flux_override is not None
+                or current_step >= n_steps_total
+            )
+            if _need_full_gather:
+                state = _unpack_full_carry(carry)
+                finite = bool(jnp.isfinite(state.p_s.data).all()
+                              & jnp.isfinite(state.T.data).all())
+            else:
+                if not hasattr(self, "_spmd_finite_check_fn"):
+                    self._spmd_finite_check_fn = jax.jit(
+                        lambda ps, t: jnp.isfinite(ps).all() & jnp.isfinite(t).all(),
+                        out_shardings=rep,
+                    )
+                finite = bool(self._spmd_finite_check_fn(carry.p_s, carry.T))
+                if not finite:
+                    state = _unpack_full_carry(carry)
+                else:
+                    p_s_rep = replicate_leaf(carry.p_s, rep, multiprocess=_mp)
+                    self.state = self.state._replace(
+                        p_s=self.state.p_s.replace(data=p_s_rep),
+                    )
+
             _reseed = {
                 _nm: jnp.zeros_like(_leaf)
                 for _nm in carry._fields
@@ -19760,10 +19751,8 @@ class ModelDriver:
             }
             carry = carry._replace(**_reseed)
 
-            finite = bool(jnp.isfinite(state.p_s.data).all()
-                          & jnp.isfinite(state.T.data).all())
             if not finite:
-                # ``finite`` reads the REPLICATED gathered state, so every rank
+                # ``finite`` reads a REPLICATED verdict, so every rank
                 # sees the identical verdict and returns in lockstep (no
                 # process_allgather needed — unlike a per-rank wallclock timer).
                 status = f"BLOWUP at step {current_step}"

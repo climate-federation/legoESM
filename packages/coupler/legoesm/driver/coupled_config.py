@@ -203,6 +203,13 @@ class CoupledConfig(NamedTuple):
     # alone (measured: 15d still drifts -92 K/yr); restoring is the complement.
     ocean_restore_sst_tau_days: float = 0.0   # surface T relaxation [days]
     ocean_restore_sss_tau_days: float = 0.0   # surface S relaxation [days]
+    # Lat-band SPMD sharding for the prognostic 3D ocean (ocean_mode=="dynamic").
+    # When True (or LEGOESM_COUPLED_OCEAN_SPMD=1) and multiple JAX devices
+    # evenly divide ocean_grid.n_lat, CoupledESMDriver shards the 3D ocean state
+    # across Mesh(jax.devices(), ("lat",)), steps it via make_sharded_ocean_step,
+    # and gathers ONLY the 2D top layer (SST, u_0, v_0) for surface coupling.
+    # Default False keeps single-device and existing runs byte-identical.
+    ocean_spmd: bool = False
 
 
 # ============================================================================

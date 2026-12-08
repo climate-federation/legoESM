@@ -456,6 +456,140 @@ def remap_field(field, weights: ConservativeRegridWeights | None):
     return apply_conservative_regrid(field, weights)
 
 
+def build_band_regrid_weights(
+    weights: ConservativeRegridWeights | None,
+    n_bands: int,
+) -> tuple[ConservativeRegridWeights, ...] | None:
+    """Partition 2-D destination ``weights`` into ``n_bands`` equal latitude bands.
+
+    Returns ``None`` when ``weights is None`` (identity coupling).
+    """
+    if weights is None:
+        return None
+    from legoesm.grids.conservative_regrid import slice_regrid_weights_dst_rows
+
+    n_b = int(n_bands)
+    if n_b < 1:
+        raise ValueError(f"n_bands must be >= 1, got {n_bands!r}")
+    if len(weights.dst_shape) != 2:
+        raise ValueError(
+            "build_band_regrid_weights requires 2-D destination weights, got "
+            f"dst_shape={weights.dst_shape!r}"
+        )
+    n_dst_lat = int(weights.dst_shape[0])
+    if n_dst_lat % n_b != 0:
+        raise ValueError(
+            f"n_dst_lat ({n_dst_lat}) must be divisible by n_bands ({n_b})"
+        )
+    rows = n_dst_lat // n_b
+    return tuple(
+        slice_regrid_weights_dst_rows(weights, b * rows, (b + 1) * rows)
+        for b in range(n_b)
+    )
+
+
+def remap_field_sharded(
+    field,
+    weights: ConservativeRegridWeights | None,
+    mesh,
+):
+    """Apply conservative remap producing a destination-band sharded ``P(..., 'lat', None)`` array.
+
+    Partitions ``weights`` by destination latitude band on ``mesh`` (1-D ``('lat',)``
+    mesh) so each device evaluates ``segment_sum`` ONLY on its own destination
+    latitude rows without materializing the full global destination grid.
+    Padding entries target an out-of-band dummy segment ``n_dst_cells_band``
+    that is sliced away, keeping both forward values and reverse-mode
+    ``jax.grad`` bit-identical to :func:`remap_field`.
+    """
+    if weights is None or mesh is None:
+        return remap_field(field, weights)
+    if len(mesh.axis_names) != 1:
+        raise ValueError(
+            "remap_field_sharded requires a 1-D latitude mesh, got "
+            f"axis_names={mesh.axis_names!r}"
+        )
+    from jax.sharding import NamedSharding, PartitionSpec as P
+    from legoesm.parallel.geometry_consistency import addressable_shard_put
+    from legoesm.runtime.backend import supports_float64
+
+    axis = mesh.axis_names[0]
+    n_bands = int(mesh.devices.size)
+    band_weights = build_band_regrid_weights(weights, n_bands)
+    assert band_weights is not None
+
+    nd = len(weights.src_shape)
+    if tuple(field.shape[-nd:]) != tuple(weights.src_shape):
+        raise ValueError(
+            f"field trailing shape {field.shape[-nd:]} does not match "
+            f"weights.src_shape {weights.src_shape}"
+        )
+
+    band_dst_shape = band_weights[0].dst_shape
+    n_dst_cells_band = int(band_weights[0].n_dst_cells)
+    max_nnz = max(1, max(int(bw.weights.shape[0]) for bw in band_weights))
+    w_dtype = jnp.float64 if supports_float64() else jnp.float32
+
+    src_pad = np.zeros((n_bands, max_nnz), dtype=np.int32)
+    dst_pad = np.full((n_bands, max_nnz), n_dst_cells_band, dtype=np.int32)
+    w_pad = np.zeros((n_bands, max_nnz), dtype=np.float64)
+    for b, bw in enumerate(band_weights):
+        k = int(bw.weights.shape[0])
+        if k > 0:
+            src_pad[b, :k] = np.asarray(bw.src_idx_flat, dtype=np.int32)
+            dst_pad[b, :k] = np.asarray(bw.dst_idx_flat, dtype=np.int32)
+            w_pad[b, :k] = np.asarray(bw.weights, dtype=np.float64)
+
+    sh_band = NamedSharding(mesh, P(axis, None))
+    src_idx_sh = addressable_shard_put(jnp.asarray(src_pad, dtype=jnp.int32), sh_band)
+    dst_idx_sh = addressable_shard_put(jnp.asarray(dst_pad, dtype=jnp.int32), sh_band)
+    w_sh = addressable_shard_put(jnp.asarray(w_pad, dtype=w_dtype), sh_band)
+
+    leading = field.shape[:-nd]
+    src_is_lat_sharded = (
+        nd == 2 and int(weights.src_shape[0]) % n_bands == 0
+    )
+    if src_is_lat_sharded:
+        in_field_spec = P(*([None] * len(leading)), axis, None)
+    else:
+        in_field_spec = P(*([None] * field.ndim))
+    out_spec = P(*([None] * len(leading)), axis, None)
+
+    def _apply_one_2d(src_2d, s_idx, d_idx, w_loc):
+        src_flat = src_2d.reshape(-1)
+        contrib = src_flat[s_idx] * w_loc
+        seg = jax.ops.segment_sum(
+            contrib, d_idx, num_segments=n_dst_cells_band + 1,
+        )[:n_dst_cells_band]
+        return seg.reshape(band_dst_shape)
+
+    def _band_body(f_part, s_idx_b, d_idx_b, w_b):
+        if src_is_lat_sharded:
+            f_full = jax.lax.all_gather(
+                f_part, axis, axis=len(leading), tiled=True,
+            )
+        else:
+            f_full = f_part
+        s_idx = s_idx_b[0]
+        d_idx = d_idx_b[0]
+        w_loc = w_b[0]
+        if len(leading) == 0:
+            return _apply_one_2d(f_full, s_idx, d_idx, w_loc)
+        flat = f_full.reshape((-1,) + tuple(weights.src_shape))
+        out = jax.vmap(_apply_one_2d, in_axes=(0, None, None, None))(
+            flat, s_idx, d_idx, w_loc,
+        )
+        return out.reshape(leading + tuple(band_dst_shape))
+
+    return jax.shard_map(
+        _band_body,
+        mesh=mesh,
+        in_specs=(in_field_spec, P(axis, None), P(axis, None), P(axis, None)),
+        out_specs=out_spec,
+        check_vma=False,
+    )(field, src_idx_sh, dst_idx_sh, w_sh)
+
+
 def remap_surface_fields(obj, weights: ConservativeRegridWeights | None):
     """Remap every 2-D surface field of a pytree ``obj`` onto the target grid.
 
