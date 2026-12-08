@@ -67,14 +67,14 @@ def main(argv=None):
         for k, y in rel_series(d).items():
             ax = axes[qty.index(k), 0]
             ax.semilogy(t_h, np.maximum(y, _TINY), ls=ls,
-                        lw=2.4 if "x2res" in tag else 1.0,
+                        lw=2.4 if ("x2res" in tag or "defdamp" in tag) else 1.0,
                         color=OKABE_ITO[core], label=f"{tag} [{meta['status']}]")
     for ax, k in zip(axes[:, 0], qty):
         ax.set_ylabel(f"|rel. change|\n{k}")
         ax.grid(True, which="both", alpha=0.3)
     axes[-1, 0].set_xlabel("simulated time [h]")
     axes[0, 0].legend(fontsize=6, ncol=2)
-    fig.suptitle("NH dycores, fp64, fixers and sponge off (dotted: fixer on; dash-dot: dt/2; thick: 2x resolution)")
+    fig.suptitle("NH dycores, fp64, fixers and sponge off (dotted: fixer on; dash-dot: dt/2; thick: 2x resolution or default damping)")
     fig.tight_layout()
     fig.savefig(a.out, dpi=130)
     print(f"[PLOT] {a.out}")
