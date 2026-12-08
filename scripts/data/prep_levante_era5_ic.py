@@ -284,8 +284,9 @@ def build_era5_ic_zarr(
         staged = tmp / "staged.zarr"
         merged.to_zarr(str(staged), mode="w")
         if out_path.exists():
-            if not out_path.is_dir():
-                raise NotADirectoryError(f"{out_path} exists and is not a Zarr directory")
+            if out_path.is_symlink() or not out_path.is_dir():
+                raise NotADirectoryError(
+                    f"{out_path} exists and is not a plain Zarr directory")
             # Two renames, no delete in between.  The old store waits in its
             # own directory beside the target (not in tmp, which is cleaned up)
             # and is removed only after the new one is in place; if the swap

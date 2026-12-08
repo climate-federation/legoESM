@@ -244,6 +244,18 @@ def test_regular_file_at_the_target_is_refused_and_kept(tmp_path, monkeypatch):
     assert out.read_text() == "not a store"
 
 
+def test_symlink_at_the_target_is_refused_and_kept(tmp_path, monkeypatch):
+    _fake_pool(tmp_path, monkeypatch)
+    real = tmp_path / "real.zarr"
+    real.mkdir()
+    (real / "keep").write_text("x")
+    out = tmp_path / "snap.zarr"
+    out.symlink_to(real, target_is_directory=True)
+    with pytest.raises(NotADirectoryError):
+        prep.build_era5_ic_zarr(2020, 1, 1, out, hour=3)
+    assert out.is_symlink() and (real / "keep").read_text() == "x"
+
+
 def test_failed_build_keeps_the_existing_store(tmp_path, monkeypatch):
     """A build that cannot find its inputs must not delete the store it would replace."""
     out = tmp_path / "snap.zarr"
