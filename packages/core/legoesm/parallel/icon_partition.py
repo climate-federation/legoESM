@@ -78,8 +78,6 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         loc_c = np.concatenate([own_c, halo_c])
         e_all = np.unique(c2e[loc_c])
         own_e = e_all[owner["e"][e_all] == d]
-        if own_e.size == 0:
-            raise ValueError(f"device {d} owns no edges ({nC} cells on {n_dev} devices)")
         if not np.array_equal(own_e, np.flatnonzero(owner["e"] == d)):
             raise AssertionError("an owned edge is not an edge of an owned triangle")
         rows["c"].append((own_c, halo_c))
@@ -96,9 +94,13 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         pos[k] = []
         for d, (o, h) in enumerate(rows[k]):
             p = np.concatenate([np.arange(len(o)), per[k] + np.arange(len(h))])
-            src[k][d] = o[0]
+            # Unused rows copy the first real row (owned, or halo when a
+            # device owns no edges: legal when its triangles' edges all
+            # belong to lower-numbered neighbours).
+            src[k][d] = np.concatenate([o, h])[0]
             src[k][d, p] = np.concatenate([o, h])
             real[k][d, p] = True
+            fix[k][d] = p[0]
             fix[k][d, p] = p
             pos[k].append(dict(zip(np.concatenate([o, h]).tolist(), p.tolist())))
 

@@ -50,3 +50,12 @@ def test_partition_and_schedule(grid, n_dev, depth):
 def test_too_many_devices_refused(grid):
     with pytest.raises(ValueError, match="without triangles"):
         partition_icon_grid(grid, grid.n_cells + 1, 1)
+
+
+def test_device_owning_no_edges_is_supported():
+    g0 = create_icon_grid(0)
+    lay = partition_icon_grid(g0, g0.n_cells, 1)       # one triangle per device
+    owned = lay.real["e"][:, :lay.per["e"]].sum(axis=1)
+    assert owned.min() == 0 and owned.sum() == g0.n_edges
+    d = int(np.argmin(owned))
+    assert lay.real["e"][d, lay.fix["e"][d]].all()      # pads copy a real row
