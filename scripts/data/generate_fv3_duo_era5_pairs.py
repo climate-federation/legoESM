@@ -1,0 +1,173 @@
+#!/usr/bin/env python
+"""Dycore-only training pairs for the SFNO emulator: an ERA5 analysis on the
+FV3 duo cube, advanced by the non-hydrostatic core alone (no physics).
+
+One Zarr store per start time, ``<out-dir>/<YYYY-MM-DDTHH>.zarr``:
+
+* ``in_*`` / ``out_*``  (cell, plev): the state at t0 and at t0 + ``--hours``
+  on pressure levels (``ps`` z t u v w q; NaN outside the column), fp32;
+* ``state_*``: the full native model-level state at t0 + ``--hours`` exactly
+  as the dycore carries it (halo included), fp32.  The model-level INPUT is
+  not stored: the state build is deterministic, its sha256 is in the attrs;
+* attrs: fp64 global budgets (mass, vapour, energy, angular momentum) at
+  both ends, per-stage wall times, the configuration and the git sha.
+
+The run is fp64.  Reader, state build, budgets and interpolation are the
+3 h probe's (``scripts/bench/bench_fv3_duo_era5_nh_3h.py``).  Start times
+are ``--first`` + k ``--gap-hours``; a job array splits them with
+``--shard i --n-shards N`` (every N-th time, so each shard spans all years).
+Existing stores are skipped, so a resubmitted array resumes.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+
+
+def _script(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+probe = _script(_HERE.parent / "bench" / "bench_fv3_duo_era5_nh_3h.py")
+
+
+def start_times(first, last, gap_hours):
+    """``first``, ``first`` + gap, ... up to and excluding ``last``."""
+    return np.arange(np.datetime64(first, "h"), np.datetime64(last, "h"),
+                     np.timedelta64(int(gap_hours), "h"))
+
+
+def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
+    """Advance ``ic`` and return ``(dataset, attrs)``; None when the run goes
+    non-finite."""
+    import jax
+    import xarray as xr
+    t0 = time.perf_counter()
+    b0, p0 = probe.budgets(dyn, ic, view), probe.pressure_levels(dyn, ic, view, plevs_pa)
+    digest = hashlib.sha256()
+    for leaf in jax.tree_util.tree_leaves({"state": ic["state"], "q": ic["q"]}):
+        digest.update(np.ascontiguousarray(np.asarray(leaf, dtype=np.float32)).tobytes())
+    t1 = time.perf_counter()
+    b = ic
+    for _ in range(n_steps):
+        b = dyn.step(b, dt)
+    jax.block_until_ready(b)
+    t2 = time.perf_counter()
+    if not probe._finite(b, jax):
+        return None
+    b1, p1 = probe.budgets(dyn, b, view), probe.pressure_levels(dyn, b, view, plevs_pa)
+    f32 = lambda a: np.asarray(a, dtype=np.float32)  # noqa: E731
+    dims = lambda a: ("cell", "plev")[:np.ndim(a)]  # noqa: E731
+    data = {f"{tag}_{k}": (dims(v), f32(v))
+            for tag, p in (("in", p0), ("out", p1)) for k, v in p.items()}
+    native = {**b["state"], "q": b["q"][0]}
+    data.update({f"state_{k}": (tuple(f"{k}_dim{i}" for i in range(np.ndim(v))), f32(v))
+                 for k, v in native.items()})
+    ds = xr.Dataset(data, coords={"plev": np.asarray(plevs_pa, dtype=np.float64)})
+    attrs = {"budgets_start": {k: float(v) for k, v in b0.items()},
+             "budgets_end": {k: float(v) for k, v in b1.items()},
+             "input_state_sha256_fp32": digest.hexdigest(),
+             "seconds": {"diagnostics_start": t1 - t0, "advance": t2 - t1,
+                         "diagnostics_end": time.perf_counter() - t2}}
+    return ds, attrs
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    for name in ("--first", "--last", "--out-dir", "--eta"):
+        ap.add_argument(name, required=True)
+    for name in ("--gap-hours", "--resolution", "--km", "--k-split", "--n-split",
+                 "--terrain-filter-iter", "--shard", "--n-shards"):
+        ap.add_argument(name, type=int, required=True)
+    ap.add_argument("--dt", type=float, required=True)
+    ap.add_argument("--hours", type=float, required=True)
+    ap.add_argument("--plevs-hpa", type=float, nargs="+", required=True)
+    ap.add_argument("--limit", type=int, default=None,
+                    help="stop after this many start times of the shard (dry run)")
+    args = ap.parse_args(argv)
+
+    import jax
+    jax.config.update("jax_enable_x64", True)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    from legoesm.io.git_provenance import git_provenance
+    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle, load_era5_ic
+    prep = _script(_HERE / "prep_levante_era5_ic.py")
+
+    n_steps = round(args.hours * 3600.0 / args.dt)
+    if abs(n_steps * args.dt - args.hours * 3600.0) > 1e-9:
+        raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
+    times = start_times(args.first, args.last, args.gap_hours)[args.shard::args.n_shards]
+    times = times[:args.limit]
+    out = Path(args.out_dir)
+    tmp = out / f"tmp_shard{args.shard}"
+    tmp.mkdir(parents=True, exist_ok=True)
+    plevs_pa = [100.0 * p for p in args.plevs_hpa]
+    sha = git_provenance(Path(__file__)).commit
+    common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
+    dyn = col = view = None
+    failed = 0
+    for t in times:
+        tag = str(t)
+        store = out / f"{tag}.zarr"
+        if store.exists():
+            continue
+        tic = time.perf_counter()
+        day = t.astype("datetime64[D]").astype(object)
+        hour = int((t - t.astype("datetime64[D]")) / np.timedelta64(1, "h"))
+        src = prep.build_era5_ic_zarr(day.year, day.month, day.day, tmp / f"era5_{tag}.zarr",
+                                      hour=hour, grid="gaussian", with_geopotential=True)
+        t_prep = time.perf_counter()
+        era5 = load_era5_ic(str(src), day.year, day.month, day.day, hour)
+        if dyn is None:                  # ERA5's orography is time-invariant
+            grid = probe.make_grid(era5, args.resolution, args.terrain_filter_iter)
+            cfg = FV3DuoConfig(hydrostatic=False, **common)
+            dyn = FV3DuoDynamicsModel(grid, cfg)
+            col = FV3DuoColumnModel(FV3DuoDynamicsModel(
+                grid, FV3DuoConfig(hydrostatic=True, **common)))
+            view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
+        ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn)
+        jax.block_until_ready(ic)
+        t_ic = time.perf_counter()
+        made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa)
+        shutil.rmtree(src)
+        if made is None:
+            failed += 1
+            (out / f"{tag}.NONFINITE").write_text(f"sha {sha}\n")
+            print(f"[SAMPLE] {tag} NONFINITE, not written", flush=True)
+            continue
+        ds, attrs = made
+        attrs["seconds"].update(era5_from_pool=t_prep - tic, read_and_state_build=t_ic - t_prep)
+        ds.attrs.update(time=tag, hours=args.hours, dt=args.dt, n_steps=n_steps,
+                        resolution=args.resolution, config=str(cfg), git_sha=sha,
+                        terrain_filter_iter=args.terrain_filter_iter,
+                        sample=json.dumps(attrs))
+        part = tmp / f"{tag}.zarr"
+        ds.to_zarr(str(part), mode="w")
+        part.rename(store)
+        e0, e1 = attrs["budgets_start"], attrs["budgets_end"]
+        print(f"[SAMPLE] {tag} total {time.perf_counter() - tic:.1f} s "
+              f"{json.dumps({k: round(v, 1) for k, v in attrs['seconds'].items()})}; "
+              f"relative change dry mass {e1['dry_mass'] / e0['dry_mass'] - 1:+.1e} "
+              f"vapour {e1['vapour_mass'] / e0['vapour_mass'] - 1:+.1e} "
+              f"energy {e1['energy'] / e0['energy'] - 1:+.2e}", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

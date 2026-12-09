@@ -1,0 +1,31 @@
+#!/bin/bash
+# Dycore-only training pairs (ERA5 start, NH FV3 duo advance), one array
+# task per shard:
+#   sbatch --array=0-$((N_SHARDS-1)) --export=ALL,N_SHARDS=..,FIRST=..,LAST=..,GAP_HOURS=..,OUT=.. \
+#       scripts/cluster/levante/fv3_duo_era5_pairs.sbatch
+# Every setting is required (no defaults): RES ETA KM DT KSPLIT NSPLIT
+# TERRAIN HOURS PLEVS (space-separated hPa); LIMIT is the dry-run cap.
+#SBATCH --job-name=duo_era5_pairs
+#SBATCH --account=bb1596_gpu
+#SBATCH --partition=gpu
+#SBATCH --nodes=1
+#SBATCH --gpus=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=200G
+#SBATCH --time=12:00:00
+#SBATCH --output=/scratch/b/b381103/duo_era5_pairs/%x-%A_%a.out
+set -euo pipefail
+WT=${WT:-$SLURM_SUBMIT_DIR}
+cd "$WT"
+PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
+export PYTHONPATH="$WT/src:$(ls -d "$WT"/packages/*/ | tr '\n' ':')$WT"
+export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 PYTHONUNBUFFERED=1
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+mkdir -p "$OUT"
+# shellcheck disable=SC2086
+$PY scripts/data/generate_fv3_duo_era5_pairs.py \
+    --first "$FIRST" --last "$LAST" --gap-hours "$GAP_HOURS" \
+    --shard "$SLURM_ARRAY_TASK_ID" --n-shards "$N_SHARDS" ${LIMIT:+--limit "$LIMIT"} \
+    --out-dir "$OUT" --resolution "$RES" --eta "$ETA" --km "$KM" --dt "$DT" \
+    --k-split "$KSPLIT" --n-split "$NSPLIT" --terrain-filter-iter "$TERRAIN" \
+    --hours "$HOURS" --plevs-hpa $PLEVS

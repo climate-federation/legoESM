@@ -201,37 +201,72 @@ def health(dyn, bundle, view, dt, top_pa=200.0):
             "top_t_mean": float(t_top.mean())}
 
 
-def fields_500(dyn, bundle, view, p_pa=5.0e4):
-    """Cell lon/lat [deg] and maps: p_s [Pa], z500 [m], u500/v500 [m/s],
-    w500 [m/s].  Heights from the NH ``delz`` up from ``zs``; everything
-    interpolated linearly in ln p of the hydrostatic (layer-mass) pressure,
-    NaN where ``p_pa`` is outside the column (z: interfaces; winds: layer
-    centres).  ``p_pa`` is 500 hPa unless a test asks for another level."""
+def at_pressure(x, lnp, targets_pa):
+    """Columns ``x`` (ncol, nk) at ascending ``lnp`` (ncol, nk) -> (ncol, nt)
+    at ``targets_pa``, linear in ln p; NaN where a target is outside the
+    column (below the surface or above the top)."""
+    t = np.log(np.asarray(targets_pa, dtype=np.float64))
+    hi = np.clip((lnp[:, :, None] < t).sum(1), 1, lnp.shape[1] - 1)
+    take = lambda a, i: np.take_along_axis(a, i, 1)  # noqa: E731
+    lo_p, hi_p = take(lnp, hi - 1), take(lnp, hi)
+    a = (t - lo_p) / (hi_p - lo_p)
+    out = take(x, hi - 1) + a * (take(x, hi) - take(x, hi - 1))
+    return np.where((a >= 0.0) & (a <= 1.0), out, np.nan)
+
+
+def pressure_levels(dyn, bundle, view, plevs_pa):
+    """The NH state on pressure levels, per cell (ncol = 6 n n, face-major):
+    ``ps`` [Pa] and (ncol, nlev) ``z`` [m], ``t`` [K], ``u``/``v`` (geographic,
+    cell centres) and ``w`` [m/s], ``q`` [kg/kg].  Heights from the NH
+    ``delz`` up from the surface; everything linear in ln p of the
+    hydrostatic (layer-mass) pressure (z: interfaces; the rest: layer
+    centres), NaN outside the column."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = dyn.grid.n, dyn.grid.ng, dyn.config.km
     ci = slice(ng, ng + n)
-    gs = dyn.grid.ctx_np["gs6"]
-    lon = np.rad2deg(np.stack([np.asarray(g["agrid_lon"])[ci, ci] for g in gs])).ravel()
-    lat = np.rad2deg(np.stack([np.asarray(g["agrid_lat"])[ci, ci] for g in gs])).ravel()
     zs = np.asarray(dyn.grid.ctx_np["hs6"])[:, ci, ci].reshape(-1) / FV3_GRAV
     st = bundle["state"]
     ua6, va6, _ = view(st)
     col = lambda a: np.asarray(a)[:, ci, ci].reshape(-1, km)  # noqa: E731
-    delp, w, ua, va = col(st["delp"]), col(st["w"]), col(ua6), col(va6)
+    delp = col(st["delp"])
     delz = np.asarray(st["delz"]).reshape(-1, km)
     pe = dyn.ptop + np.concatenate([np.zeros((delp.shape[0], 1)),
                                     np.cumsum(delp, -1)], -1)       # top -> bottom
     ze = zs[:, None] + np.concatenate([np.cumsum(-delz[:, ::-1], -1)[:, ::-1],
                                        np.zeros((delp.shape[0], 1))], -1)
     lnpe, lnpm = np.log(pe), np.log(0.5 * (pe[:, 1:] + pe[:, :-1]))
-    target = np.log(p_pa)
+    mid = {"t": st["pt"], "u": ua6, "v": va6, "w": st["w"], "q": bundle["q"][0]}
+    return {"ps": pe[:, -1], "z": at_pressure(ze, lnpe, plevs_pa),
+            **{k: at_pressure(col(v), lnpm, plevs_pa) for k, v in mid.items()}}
 
-    def at500(x, lnp):
-        return np.array([np.interp(target, lnp[i], x[i], left=np.nan, right=np.nan)
-                         for i in range(x.shape[0])])
-    return {"lon": lon, "lat": lat, "ps": pe[:, -1], "z500": at500(ze, lnpe),
-            "u500": at500(ua, lnpm), "v500": at500(va, lnpm),
-            "w500": at500(w, lnpm)}
+
+def fields_500(dyn, bundle, view, p_pa=5.0e4):
+    """Cell lon/lat [deg] and maps: p_s [Pa], z500 [m], u500/v500 [m/s],
+    w500 [m/s] (``pressure_levels`` at one level).  ``p_pa`` is 500 hPa
+    unless a test asks for another level."""
+    n, ng = dyn.grid.n, dyn.grid.ng
+    ci = slice(ng, ng + n)
+    gs = dyn.grid.ctx_np["gs6"]
+    lon = np.rad2deg(np.stack([np.asarray(g["agrid_lon"])[ci, ci] for g in gs])).ravel()
+    lat = np.rad2deg(np.stack([np.asarray(g["agrid_lat"])[ci, ci] for g in gs])).ravel()
+    f = pressure_levels(dyn, bundle, view, [p_pa])
+    return {"lon": lon, "lat": lat, "ps": f["ps"],
+            **{k + "500": f[k][:, 0] for k in ("z", "u", "v", "w")}}
+
+
+def make_grid(era5, resolution, terrain_filter_iter):
+    """The duo grid with ERA5's surface geopotential on it."""
+    from legoesm.grids.factory import create_fv3_duo_grid
+    from legoesm.grids.regridding import compute_latlon_to_voronoi_weights, regrid_scalar
+    lat_s, lon_s, phis_s = np.asarray(era5.lat), np.asarray(era5.lon), np.asarray(era5.phis)
+
+    def phis_fn(lon, lat):
+        lon, lat = np.asarray(lon), np.asarray(lat)
+        w = compute_latlon_to_voronoi_weights(lat_s, lon_s, lat.reshape(-1), lon.reshape(-1))
+        return np.asarray(regrid_scalar(phis_s, w), dtype=np.float64).reshape(lon.shape)
+
+    return create_fv3_duo_grid(resolution, phis_fn=phis_fn,
+                               phis_filter_iter=terrain_filter_iter)
 
 
 def plot(out_dir, f0, f1, series):
@@ -364,8 +399,6 @@ def main(argv=None):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel)
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
-    from legoesm.grids.factory import create_fv3_duo_grid
-    from legoesm.grids.regridding import compute_latlon_to_voronoi_weights, regrid_scalar
     from legoesm.io.git_provenance import git_provenance
     from legoesm.training.era5_to_state import (
         era5_to_fv3_duo_bundle, load_era5_ic, open_era5_zarr)
@@ -387,15 +420,7 @@ def main(argv=None):
           f"plev {np.asarray(era5.plev_Pa).size} lat {np.asarray(era5.lat).size}",
           flush=True)
 
-    lat_s, lon_s, phis_s = np.asarray(era5.lat), np.asarray(era5.lon), np.asarray(era5.phis)
-
-    def phis_fn(lon, lat):
-        lon, lat = np.asarray(lon), np.asarray(lat)
-        w = compute_latlon_to_voronoi_weights(lat_s, lon_s, lat.reshape(-1), lon.reshape(-1))
-        return np.asarray(regrid_scalar(phis_s, w), dtype=np.float64).reshape(lon.shape)
-
-    grid = create_fv3_duo_grid(args.resolution, phis_fn=phis_fn,
-                               phis_filter_iter=args.terrain_filter_iter)
+    grid = make_grid(era5, args.resolution, args.terrain_filter_iter)
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
     if args.d_con:
         common.update(d_con=args.d_con)
