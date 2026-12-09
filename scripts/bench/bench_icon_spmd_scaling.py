@@ -38,8 +38,13 @@ def main() -> int:
     import jax
     import jax.numpy as jnp
     if a.multicontroller:
-        from legoesm.parallel.early_init import init_jax_distributed_with_fallback
-        init_jax_distributed_with_fallback()
+        import os
+        # Ginsburg: --gpus-per-task=1 hides the other GPU from the cgroup but
+        # the driver still counts it; same pin as bench_fv3_duo_spmd_scaling.
+        ids = os.environ.get("JAX_LOCAL_DEVICE_IDS")
+        jax.distributed.initialize(
+            initialization_timeout=600,
+            local_device_ids=[int(i) for i in ids.split(",")] if ids else None)
     import numpy as np
     from jax.sharding import Mesh
 
