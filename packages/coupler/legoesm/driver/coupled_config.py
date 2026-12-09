@@ -209,6 +209,13 @@ class CoupledConfig(NamedTuple):
     # only; "tke" = the OMIP MPAS production NEMO ORCA1 zdftke card
     # (prognostic, Dirichlet surface TKE, nn_mxl=3, eice=3).
     ocean_vertical_mixing: str | None = None
+    # Lat-band SPMD sharding for the prognostic 3D ocean (ocean_mode=="dynamic").
+    # When True (or LEGOESM_COUPLED_OCEAN_SPMD=1) and multiple JAX devices
+    # evenly divide ocean_grid.n_lat, CoupledESMDriver shards the 3D ocean state
+    # across Mesh(jax.devices(), ("lat",)), steps it via make_sharded_ocean_step,
+    # and gathers ONLY the 2D top layer (SST, u_0, v_0) for surface coupling.
+    # Default False keeps single-device and existing runs byte-identical.
+    ocean_spmd: bool = False
 
 
 # ============================================================================
