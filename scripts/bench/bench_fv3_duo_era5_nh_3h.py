@@ -142,7 +142,7 @@ def budgets(dyn, bundle, view):
 
 
 def pre_remap_bundle(dyn, bundle):
-    """The NH state the step's last remap started from (``stage_diag``), as
+    """The NH state the step's last remap started from (``pre_remap_diag``), as
     a bundle ``budgets`` can integrate: the dycore carries theta there, so
     T = theta * pkz with FV3's NH pkz = (-(R/g) delp theta / delz)^(R/cv)
     (dry: this probe runs zvir = 0).  Tracers are the post-step ones, so
@@ -424,11 +424,11 @@ def main(argv=None):
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
     if args.d_con:
         common.update(d_con=args.d_con)
-    if args.stage_diag:
+    if args.pre_remap_diag:
         if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
             raise SystemExit("--stage-diag is a one-device NH arm with k_split 1 "
                              "and a budget sample every step")
-        common.update(stage_diag=True)
+        common.update(pre_remap_diag=True)
     if args.damping == "off":
         common.update(d4_bg=0.0, vtdm4=0.0, sponge_del2_top_layers=0)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
@@ -499,7 +499,7 @@ def main(argv=None):
         series["t_s"].append((i + 1) * args.dt)
         for k, v in sample(hb).items():
             series[k].append(v)
-        if args.stage_diag:
+        if args.pre_remap_diag:
             pre = budgets(dyn, pre_remap_bundle(stepper, hb), view)
             for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
                 series.setdefault(k + "_pre_remap", [series[k][0]]).append(pre[k])
@@ -555,7 +555,7 @@ def main(argv=None):
         f"{(de['energy'] - de['internal_energy'] - de['kinetic_energy']) / cell_s:+.3f}"
         f"; work on the constant-pressure lid {de['lid_pv'] / cell_s:+.3f}, "
         f"total + lid {(de['energy'] + de['lid_pv']) / cell_s:+.3f}")
-    if args.stage_diag:
+    if args.pre_remap_diag:
         parts = {}
         for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
             end, pre = np.asarray(series[k]), np.asarray(series[k + "_pre_remap"])

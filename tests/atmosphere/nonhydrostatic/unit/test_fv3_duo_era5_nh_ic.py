@@ -186,15 +186,15 @@ def test_hydrostatic_arm_energy_matches_the_nh_total_at_rest_start(dry):
     assert np.isnan(low["top_t_mean"]) and np.isnan(low["top_max_wind"]) and low["max_wind"] >= 0.0
 
 
-def test_stage_diag_changes_nothing_and_its_pre_remap_energy_closes():
-    """stage_diag is output-only (every prognostic leaf bitwise the default
+def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
+    """pre_remap_diag is output-only (every prognostic leaf bitwise the default
     step), and on this near-rest column the energy of the pre-remap state
     (theta -> T through FV3's NH pkz) sits between the start and end totals
     to 1e-7: a wrong conversion would be off by tens of percent."""
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
     dyn, b = _build()
-    diag = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(stage_diag=True))
+    diag = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(pre_remap_diag=True))
     out, ref = diag.step(b, DT), dyn.step(b, DT)
     for x, y in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(ref)):
         assert np.array_equal(np.asarray(x), np.asarray(y))
@@ -206,6 +206,14 @@ def test_stage_diag_changes_nothing_and_its_pre_remap_energy_closes():
     ep = probe.budgets(dyn, probe.pre_remap_bundle(diag, out), view)["energy"]
     print(f"stage energies rel to start: pre-remap {ep / e0 - 1:+.3e} end {e1 / e0 - 1:+.3e}")
     assert abs(ep / e0 - 1.0) < 1e-7 and abs(e1 / e0 - 1.0) < 1e-7
+    # on an evolving state the snapshot is neither the start nor the end
+    # state: the remap moves mass between layers (codex LOW)
+    mov, bm = _build(u_solid=20.0)
+    mdiag = FV3DuoDynamicsModel(mov.grid, mov.config._replace(pre_remap_diag=True))
+    end = mdiag.step(bm, DT)
+    pre_delp = np.asarray(mdiag.last_pre_remap["delp"])
+    assert not np.array_equal(pre_delp, np.asarray(bm["state"]["delp"]))
+    assert not np.array_equal(pre_delp, np.asarray(end["state"]["delp"]))
     # non-vacuity: reading theta as temperature is far outside that
     wrong = {**out, "state": {**diag.last_pre_remap}}
     assert abs(probe.budgets(dyn, wrong, view)["energy"] / e0 - 1.0) > 1e-2

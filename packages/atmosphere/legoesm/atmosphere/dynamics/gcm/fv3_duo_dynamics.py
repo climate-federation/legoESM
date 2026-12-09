@@ -221,7 +221,7 @@ class FV3DuoConfig(NamedTuple):
     #: ``last_pre_remap`` (u, v, delp, theta_v as ``pt``, and w / delz on
     #: the NH arm), for per-operator budgets.  Prognostic fields are
     #: unchanged.
-    stage_diag: bool = False
+    pre_remap_diag: bool = False
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -636,7 +636,7 @@ class FV3DuoDynamicsModel:
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
             fill=config.fill, omega_diag=config.omega_diag,
-            stage_diag=config.stage_diag,
+            pre_remap_diag=config.pre_remap_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
         )
