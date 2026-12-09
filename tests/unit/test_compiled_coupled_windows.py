@@ -77,6 +77,11 @@ def test_compiled_window_runner_parity_single_trace_and_donate():
     assert not c0[0].is_deleted()
     np.testing.assert_array_equal(np.asarray(c_don_out[0]), np.asarray(c_keep[0]))
 
+    with pytest.raises(ValueError, match="leading axis"):
+        runner_keep(c0, None)
+    with pytest.raises(ValueError, match="leading axis"):
+        runner_keep(c0, f_seq[:5])
+
     with pytest.raises(ValueError, match="donate_state"):
         build_compiled_coupled_window_runner(
             _coupled_toy_step, n_windows=4, donate_state=True, checkpoint=True,
@@ -105,6 +110,17 @@ def test_compiled_window_runner_checkpointed_grad_matches_fd():
     ad = float(jnp.sum(g_ad * direction))
     np.testing.assert_allclose(ad, fd, rtol=1e-7, atol=1e-9)
 
+    # Independent seven-window reference: a dropped remainder window (or
+    # chunk) changes both the forward and the gradient.
+    def _ref_loss(delta_ocn):
+        c = (c0[0], c0[1] + delta_ocn)
+        for i in range(7):
+            c = _coupled_toy_step(c, f_seq[i])
+        return jnp.mean(c[0] ** 2) + 0.5 * jnp.mean(c[1])
+
+    np.testing.assert_allclose(float(_loss(z)), float(_ref_loss(z)), rtol=1e-14)
+    np.testing.assert_allclose(np.asarray(g_ad), np.asarray(jax.grad(_ref_loss)(z)), rtol=1e-12)
+
 
 def test_run_compiled_coupled_windows_chunks_remainder_and_blowup():
     c0 = (jnp.full((2, 2), 285.0), jnp.full((2, 2), 295.0))
@@ -125,6 +141,11 @@ def test_run_compiled_coupled_windows_chunks_remainder_and_blowup():
     assert status == "COMPLETED"
     assert done == 10
     assert chunks_seen == [(0, 4, True), (1, 8, True), (2, 10, True)]
+    c_ref = (jnp.full((2, 2), 285.0), jnp.full((2, 2), 295.0))  # c0 was donated
+    for _ in range(10):
+        c_ref = _coupled_toy_step(c_ref, jnp.full((2, 2), 0.02))
+    for got, ref in zip(final_c, c_ref):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=1e-14)
 
     # Non-vacuous blowup control: NaN forcing at chunk 1 halts cleanly
     def _bad_forcing(start, length):

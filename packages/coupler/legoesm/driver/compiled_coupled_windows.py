@@ -93,6 +93,12 @@ def build_compiled_coupled_window_runner(
     def _run_raw(carry, forcing_seq=None):
         traces["n"] += 1
         if has_forcing:
+            leads = {int(x.shape[0]) for x in jax.tree.leaves(forcing_seq)}
+            if leads != {n_w}:
+                raise ValueError(
+                    f"forcing_seq leaves must all have leading axis n_windows={n_w}; "
+                    f"got leading sizes {sorted(leads) or 'none (no forcing leaves)'}"
+                )
             def _body(c, f_w):
                 return step_fn(c, f_w), None
 
