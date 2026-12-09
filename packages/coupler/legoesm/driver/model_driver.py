@@ -15229,10 +15229,13 @@ class ModelDriver:
         # to the ocean-surface anchor and the prognostic ice skin.
         from legoesm.driver.config import resolve_sea_ice_flux_split
         _ice_split_on = resolve_sea_ice_flux_split(cfg)
-        if _ice_split_on and not (_ice_skin_on and _ocean_sfc_on):
+        if _ice_split_on and not (
+                _ice_skin_on and (_ocean_sfc_on or (
+                    _land_presc_mode == "ts_fluxes"))):
             raise ValueError(
-                "sea_ice_flux_split needs the prognostic ice skin and "
-                "ocean_flux_on_ocean_surface on.")
+                "sea_ice_flux_split needs the prognostic ice skin and either "
+                "ocean_flux_on_ocean_surface on or prescribed land fluxes "
+                "(land_prescribed_channels='ts_fluxes').")
         if _ice_split_on and self.get_surface_handback is not None:
             raise ValueError(
                 "sea_ice_flux_split and the coupler ice/lake handback both "
