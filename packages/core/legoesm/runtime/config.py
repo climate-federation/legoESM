@@ -160,6 +160,9 @@ def bootstrap(
             if _val:
                 _nproc = int(_val)
                 break
+        if _nproc <= 1:
+            from legoesm.runtime.backend import tpu_pod_process_count
+            _nproc = tpu_pod_process_count()
         if _nproc > 1:
             # Idempotent: an OUTER bootstrap (parallel.early_init /
             # initialize_jax_distributed_multiprocess in a launcher
@@ -290,6 +293,9 @@ def bootstrap_from_yaml_config(config) -> RuntimeConfig:
     n_devices = config.get("hardware.parallelism.n_devices", "auto")
     backend = config.get("hardware.parallelism.backend", None)
     distributed = bool(config.get("hardware.parallelism.distributed", False))
+    distributed_mode = str(
+        config.get("hardware.parallelism.distributed_mode", "mpi")
+    ).strip().lower()
 
     # Legacy compat: hardware.devices as n_devices fallback.
     legacy_devices = config.get("hardware.devices", "auto")
@@ -313,6 +319,7 @@ def bootstrap_from_yaml_config(config) -> RuntimeConfig:
         backend=backend,
         n_devices=n_devices,
         distributed=distributed,
+        distributed_mode=distributed_mode,
         grid_type=grid_type,
         allow_level_fallback=allow_level_fallback,
     )

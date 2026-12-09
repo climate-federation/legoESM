@@ -33,8 +33,8 @@ def _plain_ratio(q_avail, src, snk, width):
     r = jnp.where(has, (q_avail / DT + src) / jnp.where(has, snk, 1.0) * OMSM,
                   1.0e30)
     from legoesm.core.smooth import smooth_min
-    if width > 0.0:
-        return smooth_min(jnp.ones_like(r), r, 1.0 / width)
+    if width > 0.0:   # floored at 0 as the shipped factor (MG2 ratio >= 0)
+        return jnp.maximum(smooth_min(jnp.ones_like(r), r, 1.0 / width), 0.0)
     return jnp.where((snk - src) * DT > q_avail, r, 1.0)
 
 

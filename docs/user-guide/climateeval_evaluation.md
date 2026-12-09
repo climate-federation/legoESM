@@ -71,7 +71,7 @@ JAX_ENABLE_X64=1 python scripts/run/run_amip.py \
 `--evaluate` **requires** `--cmip-output` (ClimateEval reads the CMOR
 `Amon/` output tree) and a valid `climateeval_python` + `data_root_dir` —
 if either points nowhere, `ExperimentConfig.validate_strict()` raises
-**before the model starts**, not after an 11-hour run silently produces
+**before the model starts**, not after a long run silently produces
 no report.
 
 On successful completion, the driver writes one
@@ -102,11 +102,15 @@ what the run emits:
 - **`Tier3_*`** (subdaily / dynamics / ecs) — usually skipped for a short
   AMIP run (need sub-daily output, long integrations, or extra experiments).
 
-The runner forces every variable in each suite to reference ERA5
-specifically (stripping any other-model/other-reference entries), since
-the point of `--evaluate` is "how far off is legoESM from ERA5," not a
-multi-model intercomparison. Restrict with e.g.
-`--evaluation-suite Tier2_atmosphere_monthly` for a single suite.
+The runner strips the suites' other-model (CMIP6) comparison entries, so
+the report scores legoESM against observations only. Each variable keeps the
+reference dataset its suite declares (CERES-EBAF for the TOA fluxes, GPCP for
+`pr`, ESACCI-CLOUD for the cloud fields, HadCRUT5 for `tas`, ERA5 for the
+rest); forcing ERA5 everywhere would drop the variables ERA5 does not carry.
+The standalone runner's `--force-reference climateeval.data.ERA5Monthly`
+restores an ERA5-only comparison; `run_amip.py --evaluate` does not pass it.
+Restrict with e.g. `--evaluation-suite Tier2_atmosphere_monthly` for a single
+suite.
 
 ## Standalone use
 
@@ -128,23 +132,29 @@ $LEGOESM_CLIMATEEVAL_PYTHON scripts/validate/run_amip_climateeval.py \
 Diagnostics are collected once per `diag_days` at the segment boundary
 (a fixed UTC time of day). What each CMOR field is made of:
 
-- **True time means** (accumulated every model step inside the compiled
-  segment, immune to the diagnostic cadence): `pr`, `hfss`, `hfls`,
-  `rsdt`, `rsut`, `rlut`, and `tas` (segment-mean lowest-level T with the
-  instantaneous MOST 2 m stability offset). Before this fix the radiation
+- **True time means** (accumulated every model step, immune to the
+  diagnostic cadence): `pr`, `hfss`, `hfls`, `rsdt`, `rsut`, `rlut`, and,
+  with `--clear-sky-diag`, `rsutcs`/`rlutcs`. On the compiled lanes `tas`
+  is also a segment mean (lowest-level T with the instantaneous MOST 2 m
+  stability offset). Before this fix the radiation
   fields and `tas` were fixed-UTC snapshots — January `rsdt` had the
   night hemisphere at exactly 0 and a ~1400 W/m² noon peak, so per-pixel
   monthly radiation maps carried a full diurnal alias. Zonal and global
   means were unaffected (longitude sampling averages local time), which
   is why the defect passed budget checks.
-- **Snapshot samples at the diagnostic cadence** (documented limitation):
-  `psl`, `prw`, `ta`, `ua`, `va`, `hus`, `clt`, `clivi`, `clwvi`, `tos`,
-  `siconc`, and the clear-sky fluxes. At `diag_days=5` a monthly mean is
+- **Column-loop lanes (MPAS, including production AMIP, and any run with
+  `dycore.column_lane`)**: state fields (`tas`, `ta`, `ua`, …) and
+  the daily `tasmin`/`tasmax` are sampled hourly, independent of
+  `diag_days`; the flux fields above are interval means.
+- **Other (compiled-pipeline) lanes — snapshot samples at the diagnostic cadence** (documented
+  limitation): `psl`, `prw`, `ta`, `ua`, `va`, `hus`, `clt`, `clivi`,
+  `clwvi`, `tos`, `siconc`. At `diag_days=5` a monthly mean is
   ~6 fixed-UTC samples — no first-order diurnal alias for most of these,
   but expect weather-sampling noise (and mild alias for the cloud
   fields). Accumulating the 3-D fields per step would grow the scan carry
   by `nlev`× per field and is deferred until a use case needs it.
-- **The CMIP `day` table degenerates whenever `diag_days > 1`**: each
+- **Off the column-loop lanes, the CMIP `day` table degenerates whenever
+  `diag_days > 1`**: each
   written "day" is really one sample every `diag_days` days and
   `tasmin`/`tasmax` are not daily extremes. The driver logs a warning;
   set `diag_days=1` if you need day-table output.

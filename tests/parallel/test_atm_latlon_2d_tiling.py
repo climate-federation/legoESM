@@ -325,7 +325,7 @@ def _realistic_amplitude_state(model):
     )
 
 
-def _serial_and_tile_tendency(state=None):
+def _serial_and_tile_tendency(state=None, form="legacy", model=None):
     """Serial tendencies and the (2,2)-tile shard_map body's tendencies,
     gathered to global (u as u_left, v as v_lower)."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
@@ -338,12 +338,13 @@ def _serial_and_tile_tendency(state=None):
 
     p_lat, p_lon = 2, 2
     mesh = _mesh2d(p_lat, p_lon)
-    model, default_state = _model_and_state()
+    _model, default_state = _model_and_state()
+    model = _model if model is None else model
     state = default_state if state is None else state
     grid, sigma, cfg = model.grid, model.sigma_coord, model.config
 
     du_s, dv_s, dT_s, dps_s, _ = cgrid_latlon_pe_tendencies(
-        state, grid, sigma, cfg, vertical_form="legacy")
+        state, grid, sigma, cfg, vertical_form=form)
     serial = tuple(np.asarray(x) for x in (du_s, dv_s, dT_s, dps_s))
 
     template, afn, stacks, stacks_spec = _build_geometry_stacks_2d(
@@ -355,7 +356,7 @@ def _serial_and_tile_tendency(state=None):
         vf = reconstruct_vface_lower(sl.v, "lat", perm_north)
         uf = reconstruct_uface_left(sl.u, "lon", p_lon)
         du, dv, dT, dps, _ = cgrid_latlon_pe_tendencies(
-            sl._replace(u=uf, v=vf), tg, sigma, cfg, vertical_form="legacy")
+            sl._replace(u=uf, v=vf), tg, sigma, cfg, vertical_form=form)
         return to_uface_left(du), to_vface_lower(dv), dT, dps
 
     sc = shard_state_atm_latlon_2d(state, mesh)
@@ -437,6 +438,28 @@ def test_2d_tendency_realistic_amplitude_cut_gate():
         dT_b, dT_s, rtol=1e-10, atol=1e-10,
         err_msg="realistic-amplitude dT_dt diverged from serial — a cut-face "
                 "metric (fabricated pole, 8.5e-5 here) or PPM cut bug.")
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_2d_as83_tendency_matches_serial(form, hybrid):
+    """The Arakawa-Suarez plug-ins (TRiSK KE, vertex-PV Coriolis, face
+    metrics, face pairs) on the (2,2) tiling at production amplitude: every
+    cell / face, incl. lat cuts, lon cuts and the wrap seam, equals serial
+    (codex 2026-11-29 HIGH: the auto form must not depend on decomposition)."""
+    model, _ = _model_and_state()
+    if hybrid:
+        from legoesm.grids.vertical import standard_hybrid_levels
+        model = CGridLatLonPrimitiveEquationModel(
+            model.grid, standard_hybrid_levels(NLEV), model.config)
+    state = _realistic_amplitude_state(model)
+    (du_s, dv_s, dT_s, dps_s), (dul_b, dvl_b, dT_b, dps_b), _ = (
+        _serial_and_tile_tendency(state=state, form=form, model=model))
+    for name, a, b in (("du_dt", dul_b, du_s[:, :N_LON]),
+                       ("dv_dt", dvl_b, dv_s[:N_LAT]),
+                       ("dT_dt", dT_b, dT_s), ("dp_s_dt", dps_b, dps_s)):
+        np.testing.assert_allclose(
+            a, b, rtol=1e-10, atol=1e-12 * np.abs(b).max(), err_msg=name)
 
 
 def test_lat_v_interfaces_owned_faces_never_fabricated_poles():
@@ -563,6 +586,27 @@ def test_2d_step_matches_serial_with_seam_checks():
     assert sc.T.sharding.num_devices == 4 and not sc.T.sharding.is_fully_replicated, (
         f"2-D state on {sc.T.sharding.num_devices} devices != 4 — sharding "
         f"collapsed; this gate would be vacuous.")
+
+
+def test_2d_default_form_step_matches_serial_realistic_amplitude():
+    """The PUBLIC (2,2) tiled step of the model default (Arakawa-Suarez) at
+    production amplitude (O(10 m/s), O(1e3 Pa)) equals the serial step: the
+    default form is decomposition-independent through the production entry
+    point, not only at the tendency level."""
+    mesh = _mesh2d(2, 2)
+    model, _ = _model_and_state()
+    assert model.config.vertical_form == "as83"
+    state = _realistic_amplitude_state(model)
+    n_steps = 2
+    serial_out = _serial_steps(model, state, n_steps)
+    step2d = make_sharded_atm_latlon_step_2d(model, mesh)
+    sc = shard_state_atm_latlon_2d(state, mesh)
+    for _ in range(n_steps):
+        sc = step2d(sc, DT)
+    a, b = _fields(gather_state_atm_latlon_2d(sc, mesh)), _fields(serial_out)
+    for f in ("u", "v", "T", "p_s"):
+        np.testing.assert_allclose(a[f], b[f], rtol=1e-10,
+                                   atol=1e-12 * np.abs(b[f]).max(), err_msg=f)
 
 
 def test_2d_state_layout_roundtrip():

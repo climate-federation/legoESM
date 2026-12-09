@@ -1,5 +1,12 @@
 # AMIP — true CMIP6 AMIP deck for legoESM
 
+> **Historical build log (2026-05 to 2026-06), not current instructions.**
+> Entries describe the code as it was when written; paths were updated to the
+> current package layout. Since then the legacy cubed-sphere atmosphere
+> cores (`centered`, `finite_volume`, `cdgrid`) were retired in favour of the
+> FV3 duo, and production AMIP moved to the CAM6 suite on MPAS. For how to run
+> AMIP today see [../amip.md](../amip.md).
+
 Live trace of work on the **AMIP branch** to bring `scripts/run/run_amip.py`
 from a single-file (SST/SIC) experiment into a proper CMIP6 AMIP deck
 with **prescribed SST + SIC + transient GHG + ozone + solar (TSI/spectral) +
@@ -66,7 +73,7 @@ Audit of a 100-yr AMIP on the MPAS SCVT Voronoi mesh, single GPU
   the regression tests rewritten
   (`TestMPASHydrostaticIntegratorStability`) to encode it: zero-diss → both
   stable; +hyperdiff → ssp_rk3 blows / ssp_rk54 holds.
-- **CFL diagnostic** (`core/cfl.py`): MPAS path now logs that the
+- **CFL diagnostic** (`packages/core/legoesm/core/cfl.py`): MPAS path now logs that the
   advective/GW CFL is *necessary but not sufficient* and to keep a margin
   on a cold start.  (Not retuned — the L5/dt=240 valid run sits at CFL≈0.70,
   so a blanket coefficient change would wrongly clamp it.)
@@ -257,17 +264,17 @@ iterations; full details in the iteration log below.  Highlights:
 
 | # | Where | Description |
 |---|-------|-------------|
-| 1 | `src/legoesm/forcing/external.py:_interp_vertical` | Did not handle descending source pressure axes (CMIP6 ozone files ship `plev` 1000→0.1 hPa); silently returned ~0 ozone everywhere via violated `np.searchsorted` ascending-xp contract.  Now flips descending input. |
-| 2 | `src/legoesm/forcing/experiments.py` | `EXPERIMENT_TEMPLATES["amip"]` had `forcing_type="fixed"` — wrong for CMIP6 protocol. Now `transient` + tied to `_GHG_HISTORICAL` so `ghg_at_year("amip", year)` returns the right time-varying value. |
-| 3 | `src/legoesm/driver/model_driver.py:_run_spectral` and `_run_mpas` | Both run paths bypassed the unified `DiagnosticCollector` and silently produced no `timeseries.npz`. Now write a minimal scalar-only `timeseries.npz` + `results.txt` via `_save_lightweight_timeseries`. |
-| 4 | `src/legoesm/driver/config.py:validate` | The pre-existing `fix_moisture + microphysics ≠ none` warning was vague.  Strengthened to describe the actual failure mode: `fix_moisture_hydrostatic` rescales only `q_v`, leaking water back in when microphysics has precipitated it out. |
+| 1 | `packages/tools/legoesm/forcing/external.py:_interp_vertical` | Did not handle descending source pressure axes (CMIP6 ozone files ship `plev` 1000→0.1 hPa); silently returned ~0 ozone everywhere via violated `np.searchsorted` ascending-xp contract.  Now flips descending input. |
+| 2 | `packages/tools/legoesm/forcing/experiments.py` | `EXPERIMENT_TEMPLATES["amip"]` had `forcing_type="fixed"` — wrong for CMIP6 protocol. Now `transient` + tied to `_GHG_HISTORICAL` so `ghg_at_year("amip", year)` returns the right time-varying value. |
+| 3 | `packages/coupler/legoesm/driver/model_driver.py:_run_spectral` and `_run_mpas` | Both run paths bypassed the unified `DiagnosticCollector` and silently produced no `timeseries.npz`. Now write a minimal scalar-only `timeseries.npz` + `results.txt` via `_save_lightweight_timeseries`. |
+| 4 | `packages/coupler/legoesm/driver/config.py:validate` | The pre-existing `fix_moisture + microphysics ≠ none` warning was vague.  Strengthened to describe the actual failure mode: `fix_moisture_hydrostatic` rescales only `q_v`, leaking water back in when microphysics has precipitated it out. |
 | 5 | `scripts/run/run_amip.py:_postprocess_args` | Argparse accepted legacy `--discretization cgrid`, but the dycore factory's canonical name is `latlon_cgrid` — postprocessor now canonicalises so old scripts keep working. |
 
 ### Known issues / follow-ups (still open)
 
 1. **Kessler microphysics destabilises the integrated AMIP path** (NaN
    winds at day ~2) at C16/L30 with default `dt=600 s`.  Kessler-in-
-   isolation is stable (probe in `scripts/tmp/diag_kessler_amip_blowup.py`),
+   isolation was stable in a throwaway probe (since deleted),
    so the failure is in the dycore-T evolution × Kessler-saturation-
    adjustment feedback (sigmoid sat-adjustment `excess/dt` produces
    large per-step latent heating that the Euler dycore can't absorb).
@@ -309,7 +316,7 @@ iterations; full details in the iteration log below.  Highlights:
 ### Iter 1 — Baseline audit and AMIP.md scaffold
 
 - Branched off `main` to `AMIP`.
-- Audited `scripts/run/run_amip.py`, `src/legoesm/forcing/{amip,external,experiments}.py`, and existing tests.
+- Audited `scripts/run/run_amip.py`, `packages/tools/legoesm/forcing/{amip,external,experiments}.py`, and existing tests.
 - Confirmed the single-file SST/SIC loader is in place and unit-tested.
 - Confirmed `external.py` already implements every CMIP6 forcing channel from
   the AMIP deck (GHG annual, ozone monthly cyclic + non-cyclic, solar TSI +
@@ -350,7 +357,7 @@ iterations; full details in the iteration log below.  Highlights:
 
 **Code fixes**
 
-- `src/legoesm/forcing/experiments.py`:
+- `packages/tools/legoesm/forcing/experiments.py`:
   - `EXPERIMENT_TEMPLATES["amip"]` `forcing_type` changed from
     `"fixed"` → `"transient"` (CMIP6 protocol mandates time-varying GHGs;
     the model_driver only applies the transient override when the template
@@ -361,7 +368,7 @@ iterations; full details in the iteration log below.  Highlights:
   - `_GHG_TABLES["amip"] = _GHG_HISTORICAL` so `ghg_at_year("amip", 1990)`
     returns the historical value rather than the constant base.
   - Updated docstrings to reflect the new transient AMIP contract.
-- `src/legoesm/forcing/external.py:_interp_vertical`:
+- `packages/tools/legoesm/forcing/external.py:_interp_vertical`:
   - **Bug fix**: handle descending source-pressure axes. CMIP6 ozone files
     (UReading-CCMI-1-0) ship `plev` as `1000 → 0.1 hPa` (descending), but
     the previous code passed it straight to `np.searchsorted`, whose
@@ -406,7 +413,7 @@ iterations; full details in the iteration log below.  Highlights:
 
 **Code fixes**
 
-- `src/legoesm/driver/model_driver.py:_run_spectral` and `_run_mpas`:
+- `packages/coupler/legoesm/driver/model_driver.py:_run_spectral` and `_run_mpas`:
   - **Bug fix**: both run paths now emit `timeseries.npz` + `results.txt`
     via the new `_save_lightweight_timeseries` helper.  Previously these
     paths short-circuited the unified `DiagnosticCollector` (which
@@ -447,7 +454,7 @@ radiation equilibrium with prescribed SST=292.6 K — physically expected.
 
 **Diagnostic**
 
-- Wrote `scripts/tmp/diag_kessler_amip_blowup.py` — a probe that runs Kessler
+- Wrote a throwaway probe (since deleted) that ran Kessler
   microphysics directly with the AMIP IC (T=300K, RH=0.7 × σ², SST
   blended) for 200 explicit-Euler steps.  **Kessler is stable in
   isolation** (zero condensation, zero tendencies) for the entire 1.4-day
@@ -460,7 +467,7 @@ radiation equilibrium with prescribed SST=292.6 K — physically expected.
 
 **Code-level bug found and partially fixed**
 
-- `src/legoesm/core/conservation.py:fix_moisture_hydrostatic` rescales
+- `packages/core/legoesm/core/conservation.py:fix_moisture_hydrostatic` rescales
   **only `q_v`**, not the prognostic condensate tracers (`q_c`, `q_r`,
   ...) and not the cumulative surface precipitation flux.  When a
   precipitating microphysics scheme (Kessler / Sundqvist / Morrison /
@@ -470,7 +477,7 @@ radiation equilibrium with prescribed SST=292.6 K — physically expected.
   q_v inventory — adding spurious vapor every step that compounds with
   the microphysical condensation / latent-heating loop.
 - **Fix (this iter):** strengthened the existing `cfg.fix_moisture +
-  cfg.microphysics ≠ none` warning in `src/legoesm/driver/config.py` to
+  cfg.microphysics ≠ none` warning in `packages/coupler/legoesm/driver/config.py` to
   mention the actual failure mode (q_v-only rescale, missing precip
   bookkeeping).  Disabled `--fix-moisture` by default in
   `scripts/run/run_amip_smoke_deck.py`; the deck now relies on the

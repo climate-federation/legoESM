@@ -494,7 +494,7 @@ def cgrid_divergence(u_c, v_c, cdgrid):
         u_c, v_c, cdgrid.dy_edge_x, cdgrid.dx_edge_y, cdgrid.base.area)
 
 
-def cgrid_wet_face_masks(wet_cc, cdgrid):
+def cgrid_wet_face_masks(wet_cc, cdgrid, exact_halo: bool = False):
     """C-grid face wet/dry masks from a cell-centre wet mask.
 
     A C-grid face is wet iff BOTH adjacent cell centres are wet, so the
@@ -519,13 +519,23 @@ def cgrid_wet_face_masks(wet_cc, cdgrid):
         pass ``land_mask * is_active`` so both coastline and below-seafloor
         cells are dry.
     cdgrid : cubed-sphere C-D grid.
+    exact_halo : bool
+        Build the seam masks from the true neighbour cells (nearest-index halo
+        copy) instead of the interpolated halo, so both panels agree exactly.
 
     Returns
     -------
     mask_u : array, shape (6, n+1, n[, nlev])  -- x-face (u-point) wet mask
     mask_v : array, shape (6, n, n+1[, nlev])  -- y-face (v-point) wet mask
     """
-    wet_pad = pad_halo_auto(wet_cc, cdgrid)  # halo=1, duogrid-synced
+    if exact_halo:
+        # Nearest-index copy of the true neighbour cell: on duogrid the
+        # interpolated halo gives fractional seam masks that differ between
+        # the two panels, so synchronised fluxes still leak into dry cells.
+        pad = pad_halo if wet_cc.ndim == 3 else pad_halo_4d
+        wet_pad = pad(wet_cc)
+    else:
+        wet_pad = pad_halo_auto(wet_cc, cdgrid)  # halo=1, duogrid-synced
     # x-faces between padded cells (i-1, i); y-faces between (j-1, j).
     # Same index convention as ``cgrid_gradient_2d``.
     mask_u = wet_pad[:, 1:, 1:-1] * wet_pad[:, :-1, 1:-1]
@@ -558,13 +568,21 @@ def cgrid_gradient_2d_local(eta_pad, rdxc, rdyc):
     return deta_dx, deta_dy
 
 
-def cgrid_gradient_2d(eta, cdgrid):
-    """Compact C-grid gradient cc → edge midpoints (FV3 Bernoulli stencil using dxc/dyc).
+def cgrid_gradient_2d(eta, cdgrid, exact_halo: bool = False):
+    """Compact C-grid gradient cc → edge midpoints (FV3 Bernoulli stencil using dxc/dyc). 2D and 3D.
+
+    ``exact_halo``: seam faces difference the true face-adjacent cell
+    (nearest-index halo copy, a two-point flux) instead of the interpolated
+    halo, which reaches cells along the neighbouring panel's edge.
 
     Thin wrapper over :func:`cgrid_gradient_2d_local` (one shared body —
     the tiled stage calls the local core with per-tile metrics)."""
-    eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2)
-    return cgrid_gradient_2d_local(eta_pad, cdgrid.rdxc, cdgrid.rdyc)
+    if exact_halo:
+        eta_pad = (pad_halo if eta.ndim == 3 else pad_halo_4d)(eta)
+    else:
+        eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2[, nlev])
+    return cgrid_gradient_2d_local(eta_pad, _broadcast_metric(cdgrid.rdxc, eta),
+                                   _broadcast_metric(cdgrid.rdyc, eta))
 
 
 def cgrid_flux_divergence_sync(h_u, h_v, u_c, v_c, cdgrid):

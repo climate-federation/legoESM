@@ -42,8 +42,11 @@ Findings:
   reductions in collectives). Sharding is a numerical no-op, as expected.
 - 8-chip cubed-sphere (level fallback) is unsupported (see constraint above).
 
-The production bench driver also runs end-to-end under emulation across the
-full device sweep (1, 2, 3, 6):
+HISTORICAL (#2777): `run_levante_gpu_scaling.py` no longer offers
+`--grid cubed-sphere` (legacy cube core retired); the command below now fails
+at argument parsing.  Benchmark FV3 duo with
+`scripts/bench/bench_fv3_duo_spmd_scaling.py`.  It ran end-to-end under
+emulation across the full device sweep (1, 2, 3, 6):
 
 ```
 XLA_FLAGS="--xla_force_host_platform_device_count=6" JAX_PLATFORMS=cpu \

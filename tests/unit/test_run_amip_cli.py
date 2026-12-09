@@ -1129,6 +1129,19 @@ def test_mpas_ocean_flux_on_ocean_surface_flag_flows_to_config():
         assert cfg.ocean_flux_on_ocean_surface is want
 
 
+def test_sea_ice_flux_split_flag_flows_to_config():
+    """--sea-ice-flux-split round-trip; unset = auto (None)."""
+    parser = build_arg_parser()
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_default.sea_ice_flux_split is None
+    for flag, want in (("--sea-ice-flux-split", True),
+                       ("--no-sea-ice-flux-split", False)):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", flag]), parser))
+        assert cfg.sea_ice_flux_split is want
+
+
 def test_land_surface_scheme_validate_strict_rejects_unknown():
     """validate_strict() rejects an unknown surface scheme (dispatch hardening —
     a typo must fail early, not silently fall through in model_driver)."""
@@ -2550,6 +2563,7 @@ def test_config_yaml_round_trips_authoritative_values():
     # (CESM gust_fac = 0); the coastal ocean-surface flux is on (#1320).
     assert cfg.surface_gustiness_zi is None
     assert cfg.ocean_flux_on_ocean_surface is True
+    assert cfg.sea_ice_flux_split is True        # #2573, user 2026-11-19
     # No convective_precip_efficiency row: ZM has no precip-efficiency field,
     # so the 0.8 the deck carried was read by nothing (oracle audit 2026-10-18).
     assert cfg.convective_precip_efficiency is None
@@ -2716,6 +2730,7 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
     'enable_cmt': False, 'enable_downdraft': True, 'enable_stochastic': False,
     'epsilon_deep': 0.00175, 'epsilon_midlevel': 0.0001,
     'epsilon_shallow': 0.0035, 'ifs_hard_switches': False,
+    'ifs_openifs_cloud_top_fixer': False, 'ifs_enthalpy_correction': 'exact',
     'ifs_shallow_nosupply': 'zero',
     'ifs_shallow_supply_width_w_m2': 1.0, 'lcl_membership_sharpness': 2.0,
     'mc_normalize_scale': 0.05, 'p_conv_top_pa': 15000.0, 'parcel_dT': 0.5,
@@ -3198,6 +3213,31 @@ def test_mpas_nu_vert4_t_flag_flows_to_dycore_config():
     assert cfg_set.dycore.mpas_nu_vert4_T == pytest.approx(5e-6)
 
 
+def test_mpas_nu_vert4_tracer_flag_flows_to_dycore_config():
+    """--mpas-nu-vert4-tracer reaches DycoreConfig.mpas_nu_vert4_tracer (the
+    factory threads it into MPASPrimitiveEquationConfig.nu_vert4_tracer).
+    Absent = None (tracers follow the T rate); 0 leaves the T rate alone."""
+    from legoesm.driver.config import DycoreConfig
+    assert DycoreConfig().mpas_nu_vert4_tracer is None
+    parser = build_arg_parser()
+    assert parser.parse_args([]).mpas_nu_vert4_tracer is None
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_default.dycore.mpas_nu_vert4_tracer is None
+    cfg_off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--mpas-nu-vert4-t", "2e-6",
+        "--mpas-nu-vert4-tracer", "0",
+    ]), parser))
+    assert cfg_off.dycore.mpas_nu_vert4_tracer == 0.0
+    assert cfg_off.dycore.mpas_nu_vert4_T == pytest.approx(2e-6)
+    cfg_off.validate_strict()
+    cfg_set = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--mpas-nu-vert4-tracer", "5e-6",
+    ]), parser))
+    assert cfg_set.dycore.mpas_nu_vert4_tracer == pytest.approx(5e-6)
+    assert cfg_set.dycore.mpas_nu_vert4_T == cfg_default.dycore.mpas_nu_vert4_T
+
+
 def test_multicontroller_coordinator_flags_parse():
     """Route-B flags round-trip through the parser (they are RUN args consumed
     in main() for the jax.distributed bootstrap, not ExperimentConfig fields)."""
@@ -3265,14 +3305,14 @@ def test_vertical_form_flag_flows_to_dycore_config():
     parser = build_arg_parser()
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert cfg_default.dycore.vertical_form == "legacy"
+    assert cfg_default.dycore.vertical_form == "auto"
     cfg_as83 = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--grid-type", "mpas", "--discretization",
         "mpas", "--vertical-form", "as83",
     ]), parser))
     assert cfg_as83.dycore.vertical_form == "as83"
     cfg_as83.validate_strict()
-    with pytest.raises(ValueError, match="vertical_form must be one of"):
+    with pytest.raises(ValueError, match="vertical_form must be 'auto' or one of"):
         cfg_as83._replace(dycore=cfg_as83.dycore._replace(
             vertical_form="bogus")).validate_strict()
     cube = build_config_from_args(_postprocess_args(parser.parse_args([
@@ -3289,8 +3329,8 @@ def test_vertical_form_flag_flows_to_dycore_config():
         "latlon_cgrid", "--vertical-form", "as83",
     ]), parser))
     band.validate_strict()
-    with pytest.raises(ValueError, match="not band-aware"):
-        band._replace(enable_latlon_spmd=True).validate_strict()
+    # as83 is band-aware (serial-parity tests: lat-band SPMD, MPI, 2-D tiles)
+    band._replace(enable_latlon_spmd=True).validate_strict()
     with pytest.raises(ValueError, match="untested on the lat-lon MPI"):
         band._replace(dycore=band.dycore._replace(vertical_form="sb81_theta"),
                       enable_tiled_dycore=True).validate_strict()
@@ -3317,12 +3357,12 @@ def test_factory_threads_vertical_form_into_the_dycore(grid_type, discretization
 
 @pytest.mark.parametrize("deck,expected_form", [
     ("amip_production.yaml", "as83"),
-    ("amip_production_latlon48.yaml", "legacy"),
+    ("amip_production_latlon48.yaml", "as83"),
     ("amip_production_spectral_t31.yaml", "legacy"),
     ("amip_production_fv3duo_c24.yaml", "legacy"),
 ])
 def test_production_decks_select_vertical_form(deck, expected_form):
-    """Production selects as83 on MPAS and preserves legacy on other grids."""
+    """Production selects as83 on MPAS and lat-lon; legacy on spectral and FV3 duo."""
     from pathlib import Path
 
     from legoesm.driver.run_config_yaml import load_yaml_config
@@ -3349,6 +3389,18 @@ def test_budget_ledger_flag_flows_to_output_config():
         "--dataset", "analytical", "--no-budget-ledger",
     ]), parser))
     assert cfg_neg.output.budget_ledger is False
+
+
+def test_momentum_budget_diag_flag_flows_to_output_config():
+    """--momentum-budget-diag round-trips into OutputConfig; default OFF."""
+    parser = build_arg_parser()
+    cfg_off = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_off.output.momentum_budget_diag is False
+    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--momentum-budget-diag",
+    ]), parser))
+    assert cfg_on.output.momentum_budget_diag is True
 
 
 def test_convective_precip_efficiency_allows_bechtold():
@@ -3843,27 +3895,19 @@ def test_sundqvist_latlon24_deck_pins_polar_filter():
     assert cfg.mpas_qv_smooth_del4_m4s == 0.0
 
 
-def test_enable_tiled_dycore_flag_flows_to_config():
-    """--enable-tiled-dycore round-trips into ExperimentConfig (P4 cube
-    sub-face tiling) and validate_strict enforces cube-only."""
+def test_enable_tiled_dycore_is_retired():
+    """#2775: the tiled C/D-grid lane is retired, so the CLI no longer
+    offers --enable-tiled-dycore and validate_strict refuses the field."""
     import pytest
     parser = build_arg_parser()
-    cfg_off = build_config_from_args(_postprocess_args(
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "analytical", "--enable-tiled-dycore"])
+    cfg = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert cfg_off.enable_tiled_dycore is False
-
-    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
-        "--dataset", "analytical", "--enable-tiled-dycore",
-    ]), parser))
-    assert cfg_on.enable_tiled_dycore is True
-    cfg_on.validate_strict()   # default grid = cubed_sphere -> legal
-
-    cfg_bad = build_config_from_args(_postprocess_args(parser.parse_args([
-        "--dataset", "analytical", "--grid-type", "latlon",
-        "--enable-tiled-dycore",
-    ]), parser))
-    with pytest.raises(ValueError, match="cubed_sphere"):
-        cfg_bad.validate_strict()
+    assert cfg.enable_tiled_dycore is False
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="enable_tiled_dycore=True is retired"):
+        cfg._replace(enable_tiled_dycore=True).validate_strict()
 
 
 def test_explicit_zero_sic_scale_and_sst_offset_preserved():
@@ -4195,6 +4239,52 @@ def test_bechtold_ifs_hard_switches_round_trip():
                              bechtold_ifs_hard_switches=flag)
         back = ExperimentConfig.from_amip_config(e.to_amip_config())
         assert back.bechtold_ifs_hard_switches is flag
+
+
+def test_bechtold_ifs_enthalpy_correction_round_trip():
+    """#2571: the faithful chain's LMFENTHCONS correction form (default "exact",
+    owner 2026-11-26) reaches BechtoldConfig from the CLI, survives the AMIP
+    config round trip, and an unknown form fails validate_strict."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import _resolve_convection
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--convection", "bechtold", "--bechtold-use-ifs-ascent"]
+    d = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    assert d.bechtold_ifs_enthalpy_correction == "exact"
+    assert _resolve_convection(d)[1].ifs_enthalpy_correction == "exact"
+    for mode in ("openifs", "off"):
+        h = build_config_from_args(_postprocess_args(parser.parse_args(
+            base + ["--bechtold-ifs-enthalpy-correction", mode]), parser))
+        assert _resolve_convection(h)[1].ifs_enthalpy_correction == mode
+    for mode in ("exact", "openifs", "off"):
+        e = ExperimentConfig(convection="bechtold", bechtold_use_ifs_ascent=True,
+                             bechtold_ifs_enthalpy_correction=mode)
+        back = ExperimentConfig.from_amip_config(e.to_amip_config())
+        assert back.bechtold_ifs_enthalpy_correction == mode
+    bad = ExperimentConfig(convection="bechtold", bechtold_ifs_enthalpy_correction="typo")
+    with pytest.raises(ValueError, match="bechtold_ifs_enthalpy_correction"):
+        bad.validate_strict()
+
+
+def test_bechtold_ifs_openifs_cloud_top_fixer_round_trip():
+    """#2594: the faithful chain's cloud-top fixer selection (default the
+    corrected one) reaches BechtoldConfig from the CLI and survives the AMIP
+    config round trip."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import _resolve_convection
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--convection", "bechtold", "--bechtold-use-ifs-ascent"]
+    d = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    assert d.bechtold_ifs_openifs_cloud_top_fixer is False
+    assert _resolve_convection(d)[1].ifs_openifs_cloud_top_fixer is False
+    h = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--bechtold-ifs-openifs-cloud-top-fixer"]), parser))
+    assert _resolve_convection(h)[1].ifs_openifs_cloud_top_fixer is True
+    for flag in (True, False):
+        e = ExperimentConfig(convection="bechtold", bechtold_use_ifs_ascent=True,
+                             bechtold_ifs_openifs_cloud_top_fixer=flag)
+        back = ExperimentConfig.from_amip_config(e.to_amip_config())
+        assert back.bechtold_ifs_openifs_cloud_top_fixer is flag
 
 
 def test_bechtold_use_ifs_snow_melt_round_trip():
@@ -4657,8 +4747,8 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
     """--mpas-vert-advection-scheme round-trips into DycoreConfig and is
     rejected outside the MPAS sigma lane rather than running silently inert.
 
-    Default "upwind" = the first-order donor-cell path, bit-identical to
-    before; "van_leer" is the monotone 2nd-order TVD option that removes the
+    Default "sb" (since 2026-11-28) = the conservative Simmons-Burridge
+    flux form; "upwind" is the first-order donor cell; "van_leer" is the monotone 2nd-order TVD option that removes the
     K_sigma = |sigma_dot|*dsigma/2 implicit diffusion measured at +0.822 K/day
     at the tropical UTLS (91.4 hPa, cldF_fsd, N=37)."""
     parser = build_arg_parser()
@@ -4667,7 +4757,7 @@ def test_mpas_vert_advection_scheme_flag_flows_to_config():
 
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(mpas), parser))
-    assert cfg_default.dycore.mpas_vert_advection_scheme == "upwind"
+    assert cfg_default.dycore.mpas_vert_advection_scheme == "sb"
     cfg_default.validate_strict()
 
     cfg_vl = build_config_from_args(_postprocess_args(parser.parse_args(
@@ -5329,6 +5419,40 @@ def test_clubb_liquid_partition_requires_clubb_and_the_prognostic_path():
         turbulence_config_for(diagnostic)
 
 
+def test_clubb_host_omega_flag_reaches_the_turbulence_kernel():
+    """--clubb-host-omega round-trips, reaches TurbulenceConfig.host_omega, and
+    needs CLUBB on the prognostic path; default off."""
+    import pytest
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        materialize_sub_config,
+    )
+
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--turbulence", "clubb",
+            "--clubb-prognostic"]
+    cfg_plain = build_config_from_args(_postprocess_args(
+        parser.parse_args(base), parser))
+    assert cfg_plain.clubb_host_omega is False
+    assert materialize_sub_config(
+        turbulence_config_for(cfg_plain)).host_omega is False
+    cfg_on = build_config_from_args(_postprocess_args(
+        parser.parse_args(base + ["--clubb-host-omega"]), parser))
+    assert cfg_on.clubb_host_omega is True
+    assert turbulence_config_for(cfg_on).host_omega is True
+
+    wrong = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--turbulence", "louis",
+        "--clubb-host-omega"]), parser))
+    with pytest.raises(ValueError, match="requires turbulence='clubb'"):
+        turbulence_config_for(wrong)
+    diag = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--turbulence", "clubb",
+        "--clubb-host-omega"]), parser))
+    with pytest.raises(ValueError, match="requires clubb_prognostic=True"):
+        turbulence_config_for(diag)
+
+
 def test_fv3_duo_kessler_reaches_the_config_and_the_wall():
     """``--microphysics kessler`` on the duo argv reaches the config and
     passes the lane's default-deny wall (Kessler alone is the one routed
@@ -5368,6 +5492,20 @@ def test_fv3_duo_div_damp_flags_round_trip_and_validate():
     with pytest.raises(ValueError, match="fv3_duo_nord/fv3_duo_d4_bg"):
         cfg._replace(dycore=cfg.dycore._replace(discretization="cdgrid")).validate_strict()
     _fv3_duo_cfg([]).validate_strict()
+
+
+def test_fv3_duo_vtdm4_flag_round_trip_and_validate():
+    """--fv3-duo-vtdm4 (user decision 2026-11-27): default None = the FV3
+    rule d4_bg/3 resolved by the duo deck; an explicit value (the oracle
+    deck's 0.12) reaches DycoreConfig; negative / off-lane is refused."""
+    assert _fv3_duo_cfg([]).dycore.fv3_duo_vtdm4 is None
+    cfg = _fv3_duo_cfg(["--fv3-duo-vtdm4", "0.12"])
+    assert cfg.dycore.fv3_duo_vtdm4 == 0.12
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="fv3_duo_vtdm4"):
+        cfg._replace(dycore=cfg.dycore._replace(fv3_duo_vtdm4=-0.1)).validate_strict()
+    with pytest.raises(ValueError, match="fv3_duo_vtdm4"):
+        cfg._replace(dycore=cfg.dycore._replace(discretization="cdgrid")).validate_strict()
 
 
 def test_fv3_duo_sponge_flags_round_trip_and_validate():
@@ -5433,7 +5571,8 @@ _DUO_DECK_OWN_ROWS = frozenset({
     # switched off because the duo's own sponge / damping replace them
     "grid.grid_type", "grid.resolution",
     "dycore.discretization", "dycore.dt", "dycore.column_lane",
-    "dycore.vertical_form",  # as83 adopted for MPAS only (user 2026-11-11)
+    "dycore.vertical_form",  # as83 on MPAS and lat-lon; the duo keeps legacy
+    "dycore.tracer_vertical_scheme",  # F2: FV3 uses its own operator
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top", "dycore.fv3_duo_nord",
     "dycore.fv3_duo_d4_bg", "dycore.fv3_duo_fill",
@@ -5797,6 +5936,27 @@ def test_zm_transport_cloud_tracers_flows_to_config_and_kernel():
         cfg_on._replace(zm_transport_cloud_tracers="false").validate_strict()
 
 
+def test_positivity_after_zm_flows_to_config_and_kernel():
+    """--[no-]positivity-after-zm threads CLI -> ExperimentConfig ->
+    ZhangMcFarlaneConfig.positivity_after_zm and survives the AMIP export."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import _resolve_convection
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--convection", "zhang_mcfarlane"]
+    cfg_off = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--positivity-after-zm"]), parser))
+    assert cfg_on.positivity_after_zm is True
+    assert cfg_off.positivity_after_zm is False
+    assert _resolve_convection(cfg_on)[1].positivity_after_zm is True
+    assert _resolve_convection(cfg_off)[1].positivity_after_zm is False
+    for c in (cfg_on, cfg_off):
+        assert ExperimentConfig.from_amip_config(
+            c.to_amip_config()).positivity_after_zm == c.positivity_after_zm
+    with pytest.raises(ValueError, match="positivity_after_zm"):
+        cfg_on._replace(positivity_after_zm="false").validate_strict()
+
+
 def test_production_deck_pins_zm_tracer_transport_on():
     from legoesm.driver.run_config_yaml import load_yaml_config
     for deck in ("amip_production.yaml", "amip_production_fv3duo_c24.yaml"):
@@ -5865,6 +6025,52 @@ def test_land_canopy_snow_masking_round_trip_and_refusal():
         bad.validate_strict()
 
 
+def test_land_canopy_snow_round_trip_widths_and_refusal():
+    """Canopy snow (CLM5 ON_RAD): off by default and absent from the production
+    deck; the switch and both widths reach ExperimentConfig and the land
+    config; it is refused without the masking, and a width without the switch
+    or outside the RULE 5 range is refused."""
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--use-multilayer-land",
+            "--snow-albedo-feedback", "--land-surface-scheme", "two_leaf"]
+    cfg0 = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    assert cfg0.land_canopy_snow is False
+    assert cfg0.land_canopy_snow_temperature_width_K is None
+    cfg1 = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--land-canopy-snow-masking", "--land-canopy-snow",
+                "--land-canopy-snow-temperature-width-K", "0",
+                "--land-canopy-snow-relative-width", "0.02"]), parser))
+    assert cfg1.land_canopy_snow is True
+    assert cfg1.land_canopy_snow_temperature_width_K == 0.0
+    assert cfg1.land_canopy_snow_relative_width == 0.02
+    p = build_arg_parser()
+    rows = load_yaml_config(
+        str(_repo_root() / "config" / "amip" / "amip_production.yaml"), p)
+    assert "land_canopy_snow" not in rows
+    p.set_defaults(**rows)
+
+    def prod(*flags):
+        return build_config_from_args(_postprocess_args(
+            p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+
+    prod("--land-canopy-snow-masking", "--land-canopy-snow").validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_snow requires"):
+        prod("--land-canopy-snow").validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_snow is off"):
+        prod("--land-canopy-snow-relative-width", "0.02").validate_strict()
+    with pytest.raises(ValueError, match="relative_width"):
+        prod("--land-canopy-snow-masking", "--land-canopy-snow",
+             "--land-canopy-snow-relative-width", "1e-30").validate_strict()
+    with pytest.raises(ValueError, match="relative_width must be <= 1"):
+        prod("--land-canopy-snow-masking", "--land-canopy-snow",
+             "--land-canopy-snow-relative-width", "3").validate_strict()
+    ramp = prod("--land-canopy-snow-masking", "--land-canopy-snow",
+                "--land-canopy-snow-fcansno-ramp", "0")
+    assert ramp.land_canopy_snow_fcansno_ramp == 0.0
+    ramp.validate_strict()
+
+
 def test_land_canopy_smoothing_widths_round_trip_and_validate():
     parser = build_arg_parser()
     cfg0 = build_config_from_args(_postprocess_args(
@@ -5908,6 +6114,8 @@ def test_production_deck_names_both_canopy_smoothing_widths():
     assert cfg.land_canopy_zeta_cap_smoothing_width == d.zeta_cap_smoothing_width
     assert cfg.land_canopy_most_n_iters == d.most_n_iters == 10
     assert cfg.land_canopy_solve_group == d.solve_group == 0
+    assert cfg.land_canopy_implicit_ground_flux is d.implicit_ground_flux is True
+    assert cfg.land_canopy_fallback_from_last_iterate is d.fallback_from_last_iterate is True
 
 
 def test_land_canopy_solve_group_round_trip_and_validate():
@@ -5918,6 +6126,23 @@ def test_land_canopy_solve_group_round_trip_and_validate():
     assert cfg.land_canopy_solve_group == 64
     for bad, match in ((cfg._replace(land_canopy_solve_group=-1), "solve_group"),
                        (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_land_canopy_implicit_flux_and_fallback_round_trip_and_validate():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--use-multilayer-land",
+        "--land-surface-scheme", "two_leaf", "--no-land-canopy-implicit-ground-flux",
+        "--no-land-canopy-fallback-from-last-iterate"]), parser))
+    assert cfg.land_canopy_implicit_ground_flux is False
+    assert cfg.land_canopy_fallback_from_last_iterate is False
+    for bad, match in (
+            (cfg._replace(land_canopy_implicit_ground_flux=1), "implicit_ground_flux"),
+            (cfg._replace(land_canopy_fallback_from_last_iterate="yes"),
+             "fallback_from_last_iterate"),
+            (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
         with pytest.raises(ValueError, match=match):
             bad.validate_strict()
 
@@ -6133,6 +6358,7 @@ def test_latlon48_deck_resolves_div4_and_cam_polar_cutoff_into_the_dycore():
                                    latlon_native_grid=grid).dyn
     assert dyn.config.nu_div4_scale == 1.0
     assert dyn.config.use_polar_filter is True
+    assert dyn.config.vertical_form == "as83"
     assert dyn.config.polar_filter_cutoff_deg == 35.9041
     assert dyn.dt == cfg.dycore.dt == 450.0
 def test_mcfarlane_effgw_oro_flag_flows_to_config():
@@ -6456,6 +6682,57 @@ def test_fp32_land64_micro64_deck_selects_fp64_land_and_micro():
     assert args.microphysics != "none"
 
 
+@pytest.mark.parametrize("scheme,width,flux_width", [("sb", 1e-10, 1e-6), ("van_leer", 2e-10, 3e-6), ("van_leer", 0.0, 0.0), (None, 1e-10, 0.0)])
+def test_tracer_vertical_flags_round_trip(scheme, width, flux_width):
+    from legoesm.driver.config import experiment_config_to_dict, experiment_config_from_dict
+    parser = build_arg_parser()
+    args = _postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--grid-type", "latlon", "--discretization", "latlon_cgrid",
+        "--tracer-van-leer-width", str(width), "--tracer-van-leer-flux-width", str(flux_width),
+        *([] if scheme is None else ["--tracer-vertical-scheme", scheme])]), parser)
+    cfg = build_config_from_args(args)
+    assert cfg.dycore.tracer_vertical_scheme == scheme
+    assert cfg.dycore.tracer_van_leer_flux_width == flux_width
+    assert cfg.dycore.tracer_van_leer_width == width
+    restored = experiment_config_from_dict(experiment_config_to_dict(cfg))
+    assert restored.dycore.tracer_vertical_scheme == scheme
+    assert restored.dycore.tracer_van_leer_flux_width == flux_width
+    assert restored.dycore.tracer_van_leer_width == width
+    with pytest.raises(ValueError, match="tracer_vertical_scheme"):
+        cfg._replace(dycore=cfg.dycore._replace(tracer_vertical_scheme="typo")).validate_strict()
+    for name in ("tracer_van_leer_width", "tracer_van_leer_flux_width"):
+        for invalid in (-1.0, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match=name):
+                cfg._replace(dycore=cfg.dycore._replace(**{name: invalid})).validate_strict()
+
+
+
+@pytest.mark.parametrize("deck,scheme", [("amip_production.yaml", "van_leer"),
+                                         ("amip_production_latlon48.yaml", "sb")])
+def test_production_decks_explicitly_select_tracer_smoothing(deck, scheme):
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    rows = load_yaml_config(str(_repo_root() / "config" / "amip" / deck), parser)
+    assert rows["tracer_vertical_scheme"] == scheme
+    assert rows["tracer_van_leer_width"] == 1e-10
+    assert rows["tracer_van_leer_flux_width"] == 1e-6
+    parser.set_defaults(**rows)
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    assert cfg.dycore.tracer_vertical_scheme == scheme
+    assert cfg.dycore.tracer_van_leer_width == 1e-10
+    assert cfg.dycore.tracer_van_leer_flux_width == 1e-6
+
+
+@pytest.mark.parametrize("deck", ["amip_production.yaml", "amip_production_latlon48.yaml"])
+def test_production_tracer_borrow_resolved_on(deck):
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(_repo_root() / "config" / "amip" / deck), parser))
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    assert cfg.dycore.mpas_conservative_tracer_clamp is True
+
+
 @pytest.mark.parametrize("deck, sso", [
     ("amip_production_fv3duo_c24.yaml", "data/amip/sso_stdh_fv3duo_c24_cut2dx.nc"),
     ("amip_production_fv3duo_c48.yaml", "data/amip/sso_stdh_fv3duo_c48_cut2dx.nc"),
@@ -6514,3 +6791,171 @@ def test_no_deck_can_set_ml_pipeline(tmp_path):
     deck.write_text("ml_pipeline: true\n")
     with pytest.raises((SystemExit, ValueError, KeyError)):
         load_yaml_config(str(deck), build_arg_parser())
+
+
+def test_two_leaf_implicit_ground_flux_with_snow_node_is_refused_strict():
+    """The implicit ground flux (default on) is bulk-snow-without-node only:
+    validate_strict names it unless the deck switches it off."""
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--use-multilayer-land",
+            "--land-surface-scheme", "two_leaf", "--land-snow-insulation"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    with pytest.raises(ValueError, match="implicit_ground_flux \\(on by default\\)"):
+        cfg.validate_strict()
+    off = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--no-land-canopy-implicit-ground-flux"]), parser))
+    try:          # this bare analytical deck fails other checks (no land mask)
+        off.validate_strict()
+    except ValueError as err:
+        assert "implicit_ground_flux (on by default)" not in str(err)
+
+
+def test_spectral_production_selects_continuity_paired_sb():
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    rows = load_yaml_config(str(_repo_root() / "config/amip/amip_production_spectral_t31.yaml"), parser)
+    assert rows["tracer_vertical_scheme"] == "sb"
+    parser.set_defaults(**rows)
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    cfg.validate_strict()
+    assert cfg.dycore.tracer_vertical_scheme == "sb"
+
+
+def test_positivity_condensate_from_vapour_flag_flows_to_config():
+    """--positivity-condensate-from-vapour round-trips to DycoreConfig
+    (default ON, owner decision 2026-11-20; --no- restores the legacy borrow)."""
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg.dycore.positivity_condensate_from_vapour is True
+    cfg_no = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--no-positivity-condensate-from-vapour",
+    ]), parser))
+    assert cfg_no.dycore.positivity_condensate_from_vapour is False
+
+
+def test_mpas_vert_ppm_flags_flow_to_config():
+    """--mpas-vert-advection-scheme ppm and --mpas-vert-ppm-limiter-sharpness
+    round-trip into DycoreConfig; ppm is accepted on the hybrid lane only and
+    the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
+    parser = build_arg_parser()
+    hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
+           "--discretization", "mpas", "--vertical-coord", "hybrid"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        hyb + ["--mpas-vert-advection-scheme", "ppm"]), parser))
+    assert cfg.dycore.mpas_vert_advection_scheme == "ppm"
+    assert cfg.dycore.mpas_vert_ppm_limiter_sharpness == 1.0e4
+    cfg.validate_strict()
+    cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
+        hyb + ["--mpas-vert-advection-scheme", "ppm",
+               "--mpas-vert-ppm-limiter-sharpness", "inf"]), parser))
+    assert cfg_inf.dycore.mpas_vert_ppm_limiter_sharpness == float("inf")
+    cfg_inf.validate_strict()
+    cfg_bad = build_config_from_args(_postprocess_args(parser.parse_args(
+        hyb + ["--mpas-vert-advection-scheme", "ppm",
+               "--mpas-vert-ppm-limiter-sharpness", "0"]), parser))
+    with pytest.raises(ValueError, match="mpas_vert_ppm_limiter_sharpness"):
+        cfg_bad.validate_strict()
+    cfg_sig = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--grid-type", "voronoi",
+         "--discretization", "mpas", "--vertical-coord", "sigma",
+         "--mpas-vert-advection-scheme", "ppm"]), parser))
+    with pytest.raises(ValueError, match="HYBRID vertical transport"):
+        cfg_sig.validate_strict()
+
+
+@pytest.mark.parametrize("bad", ["-1", "nan", "inf"])
+def test_mpas_nu_vert4_tracer_rejects_invalid(bad):
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--grid-type", "voronoi",
+         "--discretization", "mpas", "--mpas-nu-vert4-tracer", bad]), parser))
+    with pytest.raises(ValueError, match="mpas_nu_vert4_tracer"):
+        cfg.validate_strict()
+
+
+def test_clubb_mf_flag_reaches_the_turbulence_config():
+    """--clubb-mf round-trips to TurbulenceConfig.clubb_mf; default off; refused
+    without prognostic CLUBB."""
+    import pytest
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        materialize_sub_config,
+    )
+
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--turbulence", "clubb",
+            "--clubb-prognostic"]
+    cfg_plain = build_config_from_args(_postprocess_args(
+        parser.parse_args(base), parser))
+    assert cfg_plain.clubb_mf is False
+    assert materialize_sub_config(turbulence_config_for(cfg_plain)).clubb_mf is False
+    cfg_on = build_config_from_args(_postprocess_args(
+        parser.parse_args(base + ["--clubb-mf"]), parser))
+    assert cfg_on.clubb_mf is True
+    assert turbulence_config_for(cfg_on).clubb_mf is True
+    diag = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--turbulence", "clubb", "--clubb-mf"]), parser))
+    with pytest.raises(ValueError, match="clubb_prognostic"):
+        turbulence_config_for(diag)
+
+
+def test_clubb_mf_cldfrac_fac_flag_reaches_the_cloud_config():
+    """--cloud-clubb-mf-cldfrac-fac round-trips to CloudConfig.mf_cldfrac_fac
+    (unset = CAM7's 10); refused without clubb_mf + cam6_clubb and outside the
+    spec bounds 1..20 (vote 2026-11-24)."""
+    import pytest
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.model_driver import _standalone_cloud_config
+
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--turbulence", "clubb", "--clubb-prognostic",
+            "--clubb-mf"]
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(base + ["--cloud-clubb-mf-cldfrac-fac", "3.5"]), parser))
+    assert cfg.cloud_clubb_mf_cldfrac_fac == 3.5
+    assert build_config_from_args(_postprocess_args(
+        parser.parse_args(base), parser)).cloud_clubb_mf_cldfrac_fac is None
+    assert _standalone_cloud_config(cfg, "cam6_clubb").mf_cldfrac_fac == 3.5
+    assert _standalone_cloud_config(
+        cfg._replace(cloud_clubb_mf_cldfrac_fac=None), "cam6_clubb").mf_cldfrac_fac == 10.0
+    for bad in (dict(cloud_clubb_mf_cldfrac_fac=3.5),
+                dict(cloud_clubb_mf_cldfrac_fac=25.0, clubb_mf=True,
+                     cloud_scheme="cam6_clubb")):
+        with pytest.raises(ValueError, match="cloud_clubb_mf_cldfrac_fac"):
+            ExperimentConfig()._replace(**bad).validate_strict()
+    for edge in (1.0, 20.0):  # spec bounds are inclusive
+        try:
+            ExperimentConfig()._replace(
+                cloud_clubb_mf_cldfrac_fac=edge, clubb_mf=True,
+                cloud_scheme="cam6_clubb").validate_strict()
+        except ValueError as e:
+            assert "cloud_clubb_mf_cldfrac_fac" not in str(e)
+
+
+def test_clubb_mf_alphturb_flag_reaches_the_clubb_config():
+    """--clubb-mf-alphturb round-trips to CLUBBConfig.mf_alphturb (unset = 0,
+    off); refused without clubb_mf and outside 0..6 (vote 2026-11-24)."""
+    import pytest
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--turbulence", "clubb", "--clubb-prognostic",
+            "--clubb-mf"]
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(base + ["--clubb-mf-alphturb", "3"]), parser))
+    assert cfg.clubb_mf_alphturb == 3.0
+    assert turbulence_config_for(cfg).clubb.mf_alphturb == 3.0
+    plain = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+    assert plain.clubb_mf_alphturb is None
+    tc = turbulence_config_for(plain)
+    assert tc.clubb is None or tc.clubb.mf_alphturb == 0.0
+    for bad in (dict(clubb_mf_alphturb=3.0), dict(clubb_mf_alphturb=7.0, clubb_mf=True)):
+        with pytest.raises(ValueError, match="clubb_mf_alphturb"):
+            ExperimentConfig()._replace(**bad).validate_strict()
+    for edge in (0.0, 6.0):
+        try:
+            ExperimentConfig()._replace(clubb_mf_alphturb=edge, clubb_mf=True).validate_strict()
+        except ValueError as e:
+            assert "clubb_mf_alphturb" not in str(e)
