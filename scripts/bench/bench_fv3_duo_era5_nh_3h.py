@@ -233,6 +233,8 @@ def main(argv=None):
                     help="6 = one cube face per GPU (srun, 6 processes with "
                          "one GPU each); budgets and maps are computed from "
                          "the gathered global state by the same code")
+    ap.add_argument("--dump-state", default=None,
+                    help="write the final global state (npz) for a parity diff")
     ap.add_argument("--budget-every", type=int, default=1,
                     help="steps between budget samples (the last step always)")
     args = ap.parse_args(argv)
@@ -257,7 +259,7 @@ def main(argv=None):
 
     def host(b):
         """The global bundle on this host (sharded: gathered from all)."""
-        return mhu.process_allgather(b) if sharded else b
+        return mhu.process_allgather(b, tiled=True) if sharded else b
 
     def wall(sec):
         """Wall time of a step = the slowest rank."""
@@ -379,13 +381,15 @@ def main(argv=None):
           f"{run_s:.1f} s = {per_sample:.1f} s per sample on {n_dev} device(s): "
           f"{run_s * n_dev:.1f} GPU-s advance, "
           f"{3600.0 / (per_sample * n_dev):.1f} samples per GPU-hour "
-          f"(compile excluded; state build includes its own one-off compiles)",
+          f"(reader and state build timed on one rank and including their "
+          f"one-off compiles; NOT in the sum: step compile, grid and terrain "
+          f"build, placement on the devices, budget gathers and diagnostics)",
           flush=True)
     wind1 = max_wind_cfl(dyn, hb, view, args.dt)
     for tag, (vm, cfl, dxm) in (("t=0", wind0), ("t=end", wind1)):
         say(f"[WIND] {tag}: max |V| {vm:.1f} m/s, advective CFL {cfl:.3f} per "
-              f"outer step ({cfl / (cfg.k_split * cfg.n_split):.4f} per acoustic "
-              f"substep), dx_min {dxm:.0f} m")
+              f"outer step ({cfl / (cfg.k_split * cfg.n_split):.4f} per dynamics "
+              f"substep (dt / (k_split * n_split))), dx_min {dxm:.0f} m")
     for k in BUDGET_KEYS:
         x0, x1 = series[k][0], series[k][-1]
         say(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
@@ -395,8 +399,12 @@ def main(argv=None):
           "hydrostatic-only); the energy change is the raw one")
     say(f"[W] max|w| t=0 {wmax0:.3e} t=end "
           f"{float(np.abs(np.asarray(hb['state']['w'])).max()):.3e} m/s", flush=True)
+    if args.dump_state and rank0:
+        np.savez(args.dump_state, **{k: np.asarray(v) for k, v in hb["state"].items()},
+                 q0=np.asarray(hb["q"][0]))
     if args.plot_dir and rank0:
         import json
+        Path(args.plot_dir).mkdir(parents=True, exist_ok=True)
         with open(Path(args.plot_dir) / "series.json", "w") as fh:
             json.dump(series, fh)
         for p in plot(args.plot_dir, f0, fields_500(dyn, hb, view), series):

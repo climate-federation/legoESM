@@ -5,15 +5,18 @@
 #SBATCH --nodes=2
 #SBATCH --ntasks=6
 #SBATCH --ntasks-per-node=3
-#SBATCH --gpus-per-task=1
+#SBATCH --gres=gpu:3
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=400G
 #SBATCH --time=04:00:00
 #SBATCH --job-name=duo_nh_6gpu
 #SBATCH --output=/scratch/b/b381103/duo_era5_nh_3h/%x-%j.out
 # Non-hydrostatic FV3-duo ERA5 3 h probe on six GPUs, one cube face each
-# (same deck as fv3_duo_era5_nh_3h.sbatch).  First a C48 half-hour parity
-# pair (one GPU vs six) whose budget series are differenced, then C${RES}.
+# (same deck as fv3_duo_era5_nh_3h.sbatch).  First a parity pair (one GPU
+# vs six; budget series and final state differenced, the job stops if a field
+# differs by more than PARITY_TOL of its maximum), then C${RES}.
+# Every task sees its node's three GPUs; jax.distributed picks the one whose
+# index is the task's SLURM_LOCALID (so no --gpus-per-task binding).
 # Usage: WT=<worktree> [RES=384] sbatch <this file>
 set -uo pipefail
 WT=${WT:?set WT to the worktree}
@@ -30,20 +33,34 @@ probe() { # resolution, hours, budget-every, out dir, devices
     --era5-zarr "${ERA5_ZARR:-/scratch/b/b381103/sfno_era5_pool/era5_2020-01-01T00.zarr}" \
     --date 2020-01-01T00 --resolution "$1" --eta fv3_l64_gfs --km 64 \
     --dt 150 --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours "$2" \
-    --budget-every "$3" --plot-dir "$4" --devices "$5"
+    --budget-every "$3" --plot-dir "$4" --devices "$5" ${6:+--dump-state "$6"}
 }
 export -f probe; export PY
-echo "=== parity C48, one GPU"; srun --nodes=1 --ntasks=1 bash -c 'probe 48 0.5 1 "$0/one" 1' "$OUT"
-echo "one_rc=$?"
-echo "=== parity C48, six GPUs"; srun --ntasks=6 bash -c 'probe 48 0.5 1 "$0/six" 6' "$OUT"
-echo "six_rc=$?"
-"$PY" - "$OUT" <<'PYEOF'
+PR=${PARITY_RES:-96}; PH=${PARITY_HOURS:-3}
+echo "=== parity C$PR $PH h, one GPU"
+srun --nodes=1 --ntasks=1 --gres=gpu:1 bash -c 'probe "$1" "$2" 1 "$0/one" 1 "$0/one/state.npz"' "$OUT" $PR $PH || { echo "parity one-GPU run failed"; exit 3; }
+echo "=== parity C$PR $PH h, six GPUs"
+srun --ntasks=6 bash -c 'probe "$1" "$2" 1 "$0/six" 6 "$0/six/state.npz"' "$OUT" $PR $PH || { echo "parity six-GPU run failed"; exit 3; }
+"$PY" - "$OUT" "${PARITY_TOL:-1e-6}" <<'PYEOF' || { echo "parity check failed"; exit 4; }
 import json, sys
-a, b = (json.load(open(f"{sys.argv[1]}/{d}/series.json")) for d in ("one", "six"))
+import numpy as np
+out, tol = sys.argv[1], float(sys.argv[2])
+a, b = (json.load(open(f"{out}/{d}/series.json")) for d in ("one", "six"))
+assert a.keys() == b.keys() and a["t_s"] == b["t_s"], "series differ in keys or times"
+worst = 0.0
 for k in a:
     if k != "t_s":
-        print(f"[PARITY] {k}: max relative difference six vs one GPU over "
-              f"{len(a[k])} samples {max(abs(y / x - 1.0) for x, y in zip(a[k], b[k])):.3e}")
+        d = max(abs(y / x - 1.0) for x, y in zip(a[k], b[k]))
+        print(f"[PARITY] budget {k}: max relative difference six vs one GPU, {len(a[k])} samples: {d:.3e}")
+sa, sb = (np.load(f"{out}/{d}/state.npz") for d in ("one", "six"))
+assert set(sa.files) == set(sb.files)
+for k in sa.files:
+    x, y = sa[k], sb[k]
+    assert x.shape == y.shape and np.isfinite(x).all() and np.isfinite(y).all(), k
+    d = float(np.abs(y - x).max() / np.abs(x).max()) if np.abs(x).max() > 0 else float(np.abs(y).max())
+    worst = max(worst, d)
+    print(f"[PARITY] state {k}: max|six - one| / max|one| = {d:.3e}")
+sys.exit(0 if worst <= tol else f"[PARITY] FAILED: {worst:.3e} > {tol:g}")
 PYEOF
 echo "=== C${RES:-384}, six GPUs"; srun --ntasks=6 bash -c 'probe "$1" 3 12 "$0/run" 6' "$OUT" "${RES:-384}"
 RC=$?
