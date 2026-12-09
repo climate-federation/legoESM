@@ -19655,9 +19655,9 @@ class ModelDriver:
             # when a segment callback / surface override reads global state, or
             # on the final segment (or on blowup below).  On intermediate
             # uncoupled segments, check finiteness directly via a 1-bool SPMD
-            # all-reduce on the sharded carry and replicate ONLY 2-D ``p_s`` so
-            # next-segment ozone/aerosol pressure interpolation sees exact p_s
-            # without all-gathering ~25 full 3-D volumes per segment.
+            # all-reduce on the sharded carry and replicate ONLY ``p_s`` and
+            # ``T`` (what next-segment ozone/aerosol forcing reads) instead of
+            # all-gathering ~25 full 3-D volumes per segment.
             def _unpack_full_carry(c_in):
                 c_full = jax.tree.map(
                     lambda x: replicate_leaf(x, rep, multiprocess=_mp), c_in)
@@ -19707,9 +19707,13 @@ class ModelDriver:
                 if not finite:
                     state = _unpack_full_carry(carry)
                 else:
+                    # the next segment's external forcing reads p_s and,
+                    # for the aerosol tropopause, T (_owned_temp)
                     p_s_rep = replicate_leaf(carry.p_s, rep, multiprocess=_mp)
+                    T_rep = replicate_leaf(carry.T, rep, multiprocess=_mp)
                     self.state = self.state._replace(
                         p_s=self.state.p_s.replace(data=p_s_rep),
+                        T=self.state.T.replace(data=T_rep),
                     )
 
             _reseed = {

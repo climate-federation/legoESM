@@ -127,96 +127,129 @@ class TestDestinationBandShardedRegrid:
         np.testing.assert_allclose(np.asarray(g_sh), np.asarray(g_ref), rtol=1e-14, atol=1e-14)
 
 
+GRID_N_LAT, GRID_N_LON, NLEV = 8, 16, 4
+
+
+def _flat_ocean_config(**overrides):
+    base = dict(
+        barotropic_solver="explicit_substep",
+        n_barotropic_substeps=4,
+        momentum_time_integrator="rk3",
+        barotropic_slow_forcing_depth_evaluation="min_rule_live",
+        pgf_scheme="smc03",
+        implicit_vertical_mixing=True,
+        A_h=1.0e4,
+    )
+    base.update(overrides)
+    return LatLonCGridOceanConfig.from_flat(**base)
+
+
+def _make_stub_driver(tmp_path, ocfg, *, ocean_spmd: bool):
+    """A CoupledESMDriver stand-in carrying only the 3-D ocean pieces."""
+    grid = create_latlon_grid(n_lat=GRID_N_LAT, n_lon=GRID_N_LON)
+    z = create_ocean_z_star(n_levels=NLEV, H_max=4000.0)
+    H_bathy, land_mask = idealized_bathymetry_latlon_cgrid(
+        grid, H_max=4000.0, land_lat_threshold=90.0,
+    )
+    st0 = rest_state_latlon_cgrid_ocean(
+        grid, z, T_water_init_C=18.0, T_deep=4.0, S_uniform=35.0,
+        land_mask_override=land_mask, H_bathy_override=H_bathy,
+    )
+    # Add smooth initial u/v/T structure so surface extraction & halos are exercised
+    lat2d = jnp.asarray(grid.grid_lat)
+    lon2d = jnp.asarray(grid.grid_lon)
+    dT = 2.0 * jnp.cos(lat2d)[..., None] * jnp.sin(lon2d)[..., None] * jnp.linspace(1.0, 0.2, 4)
+    u_init = 0.15 * jnp.cos(lat2d[:, :1, None]) * jnp.ones((8, 17, 4))
+    v_init = jnp.zeros((9, 16, 4)).at[1:-1].set(0.08)
+    st0 = st0._replace(
+        T=st0.T.replace(data=st0.T.data + dT),
+        u=st0.u.replace(data=u_init * st0.u_mask.data[..., None]),
+        v=st0.v.replace(data=v_init * st0.v_mask.data[..., None]),
+    )
+    om = LatLonCGridOceanModel(grid, z, ocfg)
+    ccfg = CoupledConfig(
+        ocean_mode="dynamic",
+        ocean_config=ocfg,
+        ocean_nlev=4,
+        ocean_dt_s=150.0,
+        coupling_dt=300.0,
+        f_land_mode="zero",
+        ocean_spmd=ocean_spmd,
+    )
+    drv = SimpleNamespace(
+        coupled_cfg=ccfg,
+        _ocean_grid=grid,
+        _ocean_model=om,
+        _ocean_step=om.step,
+        _ocean_z_coord=z,
+        _ocean_land_mask=land_mask,
+        _ocean_state=st0,
+        _ocean_T_target=None,
+        _ocean_S_target=None,
+        _ocean_is_mpas=False,
+        _is_dynamic_ocean=True,
+        _ocean_spmd_mesh=None,
+        _sharded_ocean_step=None,
+        _coupler_cfg=CouplerConfig(),
+        _grid_remapper=make_grid_remapper(grid, grid),
+        _tile_config=SimpleNamespace(
+            f_land=jnp.zeros((8, 16)),
+            f_lake=jnp.zeros((8, 16)),
+        ),
+        _sfc_state=None,
+        _last_sfc_response=None,
+        _dry_to_wet_dst=None,
+        _CKPT_VERSION=CoupledESMDriver._CKPT_VERSION,
+        _owned_to_ocean=None,
+        _sfc_flux_handback=None,
+        _sst_mean_init=291.15,
+        output_dir=tmp_path,
+    )
+    drv._ocean_surface_KuvC = CoupledESMDriver._ocean_surface_KuvC.__get__(drv)
+    drv._assemble_ocean_forcing = CoupledESMDriver._assemble_ocean_forcing.__get__(drv)
+    drv._apply_ocean_restoring = CoupledESMDriver._apply_ocean_restoring.__get__(drv)
+    drv._maybe_init_ocean_spmd = CoupledESMDriver._maybe_init_ocean_spmd.__get__(drv)
+    drv._step_ocean = CoupledESMDriver._step_ocean.__get__(drv)
+    drv.coupled_checkpoint_arrays = CoupledESMDriver.coupled_checkpoint_arrays.__get__(drv)
+    drv.load_coupled_checkpoint = CoupledESMDriver.load_coupled_checkpoint.__get__(drv)
+    drv._maybe_init_ocean_spmd()
+    return drv
+
+
+def _atm_forcing():
+    from legoesm.core.coupling_fields import AtmToSurface
+
+    ones = jnp.ones((8, 16))
+    atm_forcing = AtmToSurface(
+        sw_down=220.0 * ones,
+        lw_down=340.0 * ones,
+        precip_total=2.0e-5 * ones,
+        precip_snow=jnp.zeros_like(ones),
+        T_lowest=293.0 * ones,
+        q_lowest=0.010 * ones,
+        u_lowest=5.0 * ones,
+        v_lowest=-2.0 * ones,
+        p_lowest=99000.0 * ones,
+        p_surface=101325.0 * ones,
+        rho_lowest=1.2 * ones,
+        cos_zenith=0.6 * ones,
+        co2_ppmv=400.0 * ones,
+        has_radiation=ones,
+        has_precipitation=ones,
+        z_lowest=30.0 * ones,
+    )
+    return atm_forcing
+
+
 class TestCoupledDriverSharded3DOcean:
     def test_sharded_3d_ocean_matches_serial_and_gathers_only_surface(self, tmp_path):
         devs = jax.devices()
         if len(devs) < 2:
             pytest.skip("requires >= 2 JAX devices (set XLA_FLAGS=--xla_force_host_platform_device_count=4)")
 
-        grid = create_latlon_grid(n_lat=8, n_lon=16)
-        z = create_ocean_z_star(n_levels=4, H_max=4000.0)
-        H_bathy, land_mask = idealized_bathymetry_latlon_cgrid(
-            grid, H_max=4000.0, land_lat_threshold=90.0,
-        )
-        ocfg = LatLonCGridOceanConfig.from_flat(
-            barotropic_solver="explicit_substep",
-            n_barotropic_substeps=4,
-            momentum_time_integrator="rk3",
-            barotropic_slow_forcing_depth_evaluation="min_rule_live",
-            pgf_scheme="smc03",
-            implicit_vertical_mixing=True,
-            A_h=1.0e4,
-        )
-
-        def _make_stub_driver(ocean_spmd: bool):
-            st0 = rest_state_latlon_cgrid_ocean(
-                grid, z, T_water_init_C=18.0, T_deep=4.0, S_uniform=35.0,
-                land_mask_override=land_mask, H_bathy_override=H_bathy,
-            )
-            # Add smooth initial u/v/T structure so surface extraction & halos are exercised
-            lat2d = jnp.asarray(grid.grid_lat)
-            lon2d = jnp.asarray(grid.grid_lon)
-            dT = 2.0 * jnp.cos(lat2d)[..., None] * jnp.sin(lon2d)[..., None] * jnp.linspace(1.0, 0.2, 4)
-            u_init = 0.15 * jnp.cos(lat2d[:, :1, None]) * jnp.ones((8, 17, 4))
-            v_init = jnp.zeros((9, 16, 4)).at[1:-1].set(0.08)
-            st0 = st0._replace(
-                T=st0.T.replace(data=st0.T.data + dT),
-                u=st0.u.replace(data=u_init * st0.u_mask.data[..., None]),
-                v=st0.v.replace(data=v_init * st0.v_mask.data[..., None]),
-            )
-            om = LatLonCGridOceanModel(grid, z, ocfg)
-            ccfg = CoupledConfig(
-                ocean_mode="dynamic",
-                ocean_config=ocfg,
-                ocean_nlev=4,
-                ocean_dt_s=150.0,
-                coupling_dt=300.0,
-                f_land_mode="zero",
-                ocean_spmd=ocean_spmd,
-            )
-            drv = SimpleNamespace(
-                coupled_cfg=ccfg,
-                _ocean_grid=grid,
-                _ocean_model=om,
-                _ocean_step=om.step,
-                _ocean_z_coord=z,
-                _ocean_land_mask=land_mask,
-                _ocean_state=st0,
-                _ocean_T_target=None,
-                _ocean_S_target=None,
-                _ocean_is_mpas=False,
-                _is_dynamic_ocean=True,
-                _ocean_spmd_mesh=None,
-                _sharded_ocean_step=None,
-                _coupler_cfg=CouplerConfig(),
-                _grid_remapper=make_grid_remapper(grid, grid),
-                _tile_config=SimpleNamespace(
-                    f_land=jnp.zeros((8, 16)),
-                    f_lake=jnp.zeros((8, 16)),
-                ),
-                _sfc_state=None,
-                _last_sfc_response=None,
-                _dry_to_wet_dst=None,
-                _CKPT_VERSION=CoupledESMDriver._CKPT_VERSION,
-                _owned_to_ocean=None,
-                _sfc_flux_handback=None,
-                _sst_mean_init=291.15,
-                output_dir=tmp_path,
-            )
-            drv._ocean_surface_KuvC = CoupledESMDriver._ocean_surface_KuvC.__get__(drv)
-            drv._ocean_ice_concentration = CoupledESMDriver._ocean_ice_concentration.__get__(drv)
-            drv._slab_open_water_frac = CoupledESMDriver._slab_open_water_frac.__get__(drv)
-            drv._assemble_ocean_forcing = CoupledESMDriver._assemble_ocean_forcing.__get__(drv)
-            drv._apply_ocean_restoring = CoupledESMDriver._apply_ocean_restoring.__get__(drv)
-            drv._maybe_init_ocean_spmd = CoupledESMDriver._maybe_init_ocean_spmd.__get__(drv)
-            drv._step_ocean = CoupledESMDriver._step_ocean.__get__(drv)
-            drv.coupled_checkpoint_arrays = CoupledESMDriver.coupled_checkpoint_arrays.__get__(drv)
-            drv.load_coupled_checkpoint = CoupledESMDriver.load_coupled_checkpoint.__get__(drv)
-            drv._maybe_init_ocean_spmd()
-            return drv
-
-        drv_serial = _make_stub_driver(ocean_spmd=False)
-        drv_spmd = _make_stub_driver(ocean_spmd=True)
+        ocfg = _flat_ocean_config()
+        drv_serial = _make_stub_driver(tmp_path, ocfg, ocean_spmd=False)
+        drv_spmd = _make_stub_driver(tmp_path, ocfg, ocean_spmd=True)
 
         assert drv_spmd._ocean_spmd_mesh is not None
         assert drv_spmd._ocean_state.T.data.sharding.spec == P("lat", None, None)
@@ -229,27 +262,7 @@ class TestCoupledDriverSharded3DOcean:
         np.testing.assert_allclose(np.asarray(u_sh), np.asarray(u_ref), rtol=0, atol=1e-14)
         np.testing.assert_allclose(np.asarray(v_sh), np.asarray(v_ref), rtol=0, atol=1e-14)
 
-        from legoesm.core.coupling_fields import AtmToSurface
-
-        ones = jnp.ones((8, 16))
-        atm_forcing = AtmToSurface(
-            sw_down=220.0 * ones,
-            lw_down=340.0 * ones,
-            precip_total=2.0e-5 * ones,
-            precip_snow=jnp.zeros_like(ones),
-            T_lowest=293.0 * ones,
-            q_lowest=0.010 * ones,
-            u_lowest=5.0 * ones,
-            v_lowest=-2.0 * ones,
-            p_lowest=99000.0 * ones,
-            p_surface=101325.0 * ones,
-            rho_lowest=1.2 * ones,
-            cos_zenith=0.6 * ones,
-            co2_ppmv=400.0 * ones,
-            has_radiation=ones,
-            has_precipitation=ones,
-            z_lowest=30.0 * ones,
-        )
+        atm_forcing = _atm_forcing()
 
         # Advance 2 coupled windows x 2 ocean substeps each
         for _ in range(2):
@@ -275,12 +288,105 @@ class TestCoupledDriverSharded3DOcean:
             rtol=1e-12, atol=1e-12,
         )
 
-        # Checkpoint save + restore preserves sharded carrier
-        ckpt_arrays = drv_spmd.coupled_checkpoint_arrays()
-        np.savez(tmp_path / "coupled_day_0001.npz", **ckpt_arrays)
+        # Checkpoint round trip: save, advance one more window, reload -> the
+        # gathered state is the SAVED one (not the advanced one), the carrier
+        # is re-sharded, and the next window matches the serial driver.
+        saved = jax.tree.map(np.asarray, CoupledESMDriver.ocean_state.fget(drv_spmd))
+        np.savez(tmp_path / "coupled_day_0001.npz", **drv_spmd.coupled_checkpoint_arrays())
+        drv_spmd._step_ocean(atm_forcing, 300.0)
+        advanced = CoupledESMDriver.ocean_state.fget(drv_spmd)
+        assert float(np.abs(np.asarray(advanced.T.data) - saved.T.data).max()) > 0.0
         drv_spmd.load_coupled_checkpoint(1.0, tmp_path)
         assert drv_spmd._ocean_state.T.data.sharding.spec == P("lat", None, None)
         assert drv_spmd._ocean_state.v.data.shape == (8, 16, 4)
+        restored = CoupledESMDriver.ocean_state.fget(drv_spmd)
+        for name in ("T", "S", "u", "v", "eta"):
+            np.testing.assert_array_equal(
+                np.asarray(getattr(restored, name).data), getattr(saved, name).data)
+        drv_serial._step_ocean(atm_forcing, 300.0)
+        drv_spmd._step_ocean(atm_forcing, 300.0)
+        cont = CoupledESMDriver.ocean_state.fget(drv_spmd)
+        for name in ("T", "eta", "u", "v"):
+            np.testing.assert_allclose(
+                np.asarray(getattr(cont, name).data),
+                np.asarray(getattr(drv_serial._ocean_state, name).data),
+                rtol=1e-12, atol=1e-12)
+
+
+    def test_multi_substep_serial_path_runs_the_model_step_for_ab2(self, tmp_path):
+        """With several ocean substeps per window the driver's batched
+        ``_step_impl`` fast path is forward-Euler only; an AB2 config must take
+        ``model.step`` (what the sharded step mirrors) instead."""
+        ocfg = _flat_ocean_config(momentum_time_integrator="euler",
+                                  outer_integrator="ab2")
+        drv = _make_stub_driver(tmp_path, ocfg, ocean_spmd=False)
+        sf, fw = drv._assemble_ocean_forcing(_atm_forcing())
+        ref = drv._ocean_state
+        for _ in range(2):
+            ref = drv._ocean_model.step(ref, 150.0, freshwater=fw, surface_forcing=sf)
+        drv._step_ocean(_atm_forcing(), 300.0)
+        for name in ("T", "u", "v", "eta"):
+            np.testing.assert_allclose(
+                np.asarray(getattr(drv._ocean_state, name).data),
+                np.asarray(getattr(ref, name).data), rtol=1e-12, atol=1e-12)
+
+
+class TestOceanSpmdRefusesWhatItCannotShard:
+    """``ocean_spmd=True`` never falls back to an unsharded ocean silently."""
+
+    def test_indivisible_latitudes_raise(self):
+        # 1 device -> "one device" refusal; >1 devices -> 7 rows never divide.
+        drv = SimpleNamespace(coupled_cfg=CoupledConfig(ocean_spmd=True),
+                              _ocean_grid=SimpleNamespace(n_lat=7))
+        with pytest.raises(ValueError, match="ocean_spmd=True needs more than one"):
+            CoupledESMDriver._maybe_init_ocean_spmd(drv)
+
+    def test_off_is_a_no_op(self):
+        drv = SimpleNamespace(coupled_cfg=CoupledConfig(ocean_spmd=False),
+                              _ocean_grid=SimpleNamespace(n_lat=7))
+        assert CoupledESMDriver._maybe_init_ocean_spmd(drv) is None
+
+    def test_non_dynamic_ocean_raises(self):
+        drv = SimpleNamespace(coupled_cfg=CoupledConfig(ocean_spmd=True, ocean_mode="slab"))
+        with pytest.raises(ValueError, match="dynamic ocean only"):
+            CoupledESMDriver._init_ocean(drv)
+
+    def test_mpas_ocean_raises(self):
+        from legoesm.grids.voronoi import create_voronoi_mesh
+        drv = SimpleNamespace(coupled_cfg=CoupledConfig(ocean_spmd=True, ocean_mode="dynamic"),
+                              _ocean_grid=create_voronoi_mesh(2))
+        with pytest.raises(ValueError, match="not the MPAS ocean"):
+            CoupledESMDriver._init_dynamic_ocean(drv, 290.0)
+
+    @pytest.mark.parametrize("oi", ["ab2", "leapfrog"])
+    def test_non_forward_euler_raises(self, oi):
+        if len(jax.devices()) < 2:
+            pytest.skip("requires >= 2 JAX devices")
+        n = len(jax.devices())
+        drv = SimpleNamespace(
+            coupled_cfg=CoupledConfig(ocean_spmd=True),
+            _ocean_grid=SimpleNamespace(n_lat=2 * n),
+            _ocean_model=SimpleNamespace(
+                config=SimpleNamespace(
+                outer_integrator=oi,
+                tidal_forcing=SimpleNamespace(enabled=False))),
+        )
+        with pytest.raises(ValueError, match="supports only outer_integrator='forward_euler'"):
+            CoupledESMDriver._maybe_init_ocean_spmd(drv)
+
+    def test_tides_raise(self):
+        if len(jax.devices()) < 2:
+            pytest.skip("requires >= 2 JAX devices")
+        n = len(jax.devices())
+        drv = SimpleNamespace(
+            coupled_cfg=CoupledConfig(ocean_spmd=True),
+            _ocean_grid=SimpleNamespace(n_lat=2 * n),
+            _ocean_model=SimpleNamespace(config=SimpleNamespace(
+                outer_integrator="forward_euler",
+                tidal_forcing=SimpleNamespace(enabled=True))),
+        )
+        with pytest.raises(ValueError, match="does not support tidal_forcing"):
+            CoupledESMDriver._maybe_init_ocean_spmd(drv)
 
 
 class TestFunctionalDifferentiableCoupledRollout:

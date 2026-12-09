@@ -1,21 +1,20 @@
-"""Phase 4 Track 2 & Track 3 tests: TPU fp32 hardening, AD guards, and 2-D hybrid SPMD training.
+"""Phase 4 tests: TPU fp32 hardening and SPMD training steps.
 
 Verifies:
-1. TPU/fp32 precision safety: ``semi_implicit`` matrices and RK3 weights emit
-   pure ``float32`` when ``supports_float64()`` is False (Cloud TPU / MPS) and
+1. TPU/fp32 precision safety: ``semi_implicit`` matrices emit pure
+   ``float32`` when ``supports_float64()`` is False (Cloud TPU / MPS) and
    ``float64`` when x64 + native float64 are enabled.
-2. AD NaN-gradient guard in ``gen_be`` vertical EOF expansion/inverse at zero
-   eigenvalues (with planted non-vacuous control showing raw ``sqrt(max(x, 0))``
-   produces NaN at ``x == 0``).
-3. ``build_spmd_train_step`` with fused ``n_accum > 1`` microbatch accumulation
-   and ``donate=True`` buffer donation: exact parity with serial full-batch
-   Adam update, single trace, ``batched_sample`` reusability, and all-rank NaN
+2. ``build_spmd_train_step`` with fused ``n_accum > 1`` microbatch
+   accumulation and ``donate=True``: exact parity with the serial full-batch
+   SGD update, single trace, ``batched_sample`` reusability, and all-rank NaN
    skip agreement.
-4. ``create_hybrid_mesh`` + ``build_hybrid_spmd_train_step`` on a 2-D
-   ``(data=2, spatial=2)`` mesh: exact parity with serial reference across
-   ``spatial_grad_reduce`` in ``{'mean', 'sum', 'none'}`` (including an
-   in-loss ``jax.lax.psum(..., 'spatial')`` collective) and global 2-D NaN
-   skip agreement.
+3. ``create_hybrid_mesh`` + ``build_hybrid_spmd_train_step`` on a 2-D
+   ``(data=2, spatial=2)`` mesh: exact parity with the serial SGD reference
+   and identical parameters on every device for ``spatial_grad_reduce`` in
+   ``{'mean', 'sum', 'none'}`` (``'none'`` with an all-gathered and with a
+   ``psum``-reduced loss), and global 2-D NaN skip agreement.
+
+The GenBE zero-eigenvalue gradient guard is tested in ``tests/da/test_gen_be.py``.
 """
 
 from __future__ import annotations
@@ -72,32 +71,6 @@ class TestTpuFp32PrecisionHardening:
             assert jnp.all(jnp.isfinite(si_32.si_matrices))
 
 
-class TestGenBeNanGradientGuard:
-    def test_zero_eigenvalue_grad_finite_with_non_vacuous_control(self):
-        # Planted non-vacuous control: raw sqrt(maximum(x, 0)) gives non-finite (inf) grad at 0
-        raw_grad = jax.grad(lambda x: jnp.sum(jnp.sqrt(jnp.maximum(x, 0.0))))(
-            jnp.array([1.0, 0.0, -0.5], dtype=jnp.float64)
-        )
-        assert not bool(jnp.isfinite(raw_grad[1]))
-
-        # Guarded double-where expression used in gen_be.vert_expand / vert_inverse
-        def _safe_vert_expand(lam, modes, V):
-            pos = lam > 0.0
-            sqrt_lam = jnp.where(pos, jnp.sqrt(jnp.where(pos, lam, 1.0)), 0.0)
-            return jnp.sum(modes @ (V.T * sqrt_lam[:, None]))
-
-        lam0 = jnp.array([2.0, 0.0, -0.1, 0.5], dtype=jnp.float64)
-        modes = jnp.ones((3, 4), dtype=jnp.float64)
-        V = jnp.eye(4, dtype=jnp.float64)
-        g_lam = jax.grad(_safe_vert_expand)(lam0, modes, V)
-        assert jnp.all(jnp.isfinite(g_lam))
-        assert float(g_lam[1]) == 0.0
-        assert float(g_lam[2]) == 0.0
-        np.testing.assert_allclose(
-            float(g_lam[0]), 3.0 * 0.5 / np.sqrt(2.0), rtol=1e-12
-        )
-
-
 class TestSpmdGradAccumAndDonate:
     def test_fused_grad_accum_and_donate_matches_serial_and_skips_nan(self):
         devs = jax.devices()
@@ -106,7 +79,7 @@ class TestSpmdGradAccumAndDonate:
 
         jax.config.update("jax_enable_x64", True)
         mesh = Mesh(np.array(devs[:4]), ("data",))
-        opt = optax.adam(1e-2)
+        opt = optax.sgd(1e-2)   # update IS the gradient (Adam step 1 hides scale)
 
         def loss_fn(params, sample):
             x, y = sample
@@ -176,8 +149,55 @@ class TestSpmdGradAccumAndDonate:
         np.testing.assert_array_equal(np.asarray(p_skip["b"]), p_before["b"])
 
 
+class TestSpmdReductionDoesNotOverflow:
+    """Finite fp32 gradients of 2e38 on every microbatch and every device
+    average to 2e38 but sum to inf: the update must use the representable
+    mean.  The loss is float64 while the only parameter is float32: the
+    reported loss keeps the loss dtype, not the parameter's."""
+
+    @staticmethod
+    def _loss_fn(params, x):
+        return (params["p"] * x).astype(jnp.float64)
+
+    def _check(self, step_fn, xs, mesh):
+        jax.config.update("jax_enable_x64", True)
+        opt_state = optax.sgd(1e-30).init({"p": jnp.zeros((), jnp.float32)})
+        params0 = {"p": jnp.zeros((), dtype=jnp.float32)}
+        rep = NamedSharding(mesh, P())
+        p_new, _, loss = step_fn(
+            jax.tree.map(lambda a: jax.device_put(a, rep), params0),
+            jax.tree.map(lambda a: jax.device_put(a, rep), opt_state), xs)
+        assert loss.dtype == jnp.float64
+        assert np.isfinite(float(p_new["p"]))
+        np.testing.assert_allclose(float(p_new["p"]), -2.0e8, rtol=1e-6)
+
+    def test_data_parallel_with_accumulation(self):
+        jax.config.update("jax_enable_x64", True)
+        if len(jax.devices()) < 2:
+            pytest.skip("requires >= 2 JAX devices")
+        mesh = Mesh(np.array(jax.devices()[:2]), ("data",))
+        step_fn = build_spmd_train_step(
+            self._loss_fn, optax.sgd(1e-30), mesh=mesh, n_accum=2)
+        xs = jax.device_put(jnp.full((2, 2), 2e38, dtype=jnp.float32),
+                            NamedSharding(mesh, P("data", None)))
+        self._check(step_fn, xs, mesh)
+
+    @pytest.mark.parametrize("reduce_mode", ["mean", "none"])
+    def test_hybrid(self, reduce_mode):
+        jax.config.update("jax_enable_x64", True)
+        if len(jax.devices()) < 4:
+            pytest.skip("requires >= 4 JAX devices")
+        mesh = create_hybrid_mesh(2, 2, devices=jax.devices()[:4])
+        step_fn = build_hybrid_spmd_train_step(
+            self._loss_fn, optax.sgd(1e-30), mesh,
+            spatial_grad_reduce=reduce_mode)
+        xs = jax.device_put(jnp.full((2,), 2e38, dtype=jnp.float32),
+                            NamedSharding(mesh, P("data")))
+        self._check(step_fn, xs, mesh)
+
+
 class TestHybrid2DSpmdTraining:
-    @pytest.mark.parametrize("reduce_mode", ["mean", "sum", "none"])
+    @pytest.mark.parametrize("reduce_mode", ["mean", "sum", "none", "none_psum"])
     def test_hybrid_2d_data_spatial_matches_serial_and_skips_nan(self, reduce_mode):
         devs = jax.devices()
         if len(devs) < 4:
@@ -185,7 +205,9 @@ class TestHybrid2DSpmdTraining:
 
         jax.config.update("jax_enable_x64", True)
         mesh = create_hybrid_mesh(2, 2, devices=devs[:4])
-        opt = optax.adam(1e-2)
+        # plain SGD: the update IS the gradient, so a mis-scaled or per-shard
+        # divergent gradient shows up (first-step Adam normalizes it away)
+        opt = optax.sgd(1e-2)
 
         rng = np.random.default_rng(13)
         params0 = {
@@ -209,6 +231,17 @@ class TestHybrid2DSpmdTraining:
             def loss_fn(params, sample):
                 x, y = sample
                 return jnp.sum((x @ params["w"] + params["b"] - y) ** 2)
+
+            def serial_loss(params, x_full, y_full):
+                return jnp.sum((x_full @ params["w"] + params["b"] - y_full) ** 2)
+        elif reduce_mode == "none_psum":
+            # loss_fn all-reduces its local sum over the spatial axis: each
+            # shard's gradient is n_spatial * its LOCAL gradient, which differs
+            # per shard, so only a spatial mean recovers the global gradient.
+            def loss_fn(params, sample):
+                x, y = sample
+                return jax.lax.psum(
+                    jnp.sum((x @ params["w"] + params["b"] - y) ** 2), "spatial")
 
             def serial_loss(params, x_full, y_full):
                 return jnp.sum((x_full @ params["w"] + params["b"] - y_full) ** 2)
@@ -237,7 +270,7 @@ class TestHybrid2DSpmdTraining:
             loss_fn,
             opt,
             mesh,
-            spatial_grad_reduce=reduce_mode,
+            spatial_grad_reduce=reduce_mode.removesuffix("_psum"),
             batch_spatial_axis=1,
             donate=True,
         )
@@ -257,6 +290,10 @@ class TestHybrid2DSpmdTraining:
         np.testing.assert_allclose(
             np.asarray(p_new["b"]), np.asarray(params_ref["b"]), rtol=1e-12, atol=1e-12,
         )
+        for k in ("w", "b"):   # replicated params must agree on every device
+            shards = [np.asarray(sh.data) for sh in p_new[k].addressable_shards]
+            for sh in shards[1:]:
+                np.testing.assert_allclose(sh, shards[0], rtol=1e-12, atol=1e-12)
 
         # Non-vacuous control: NaN on one (data=1, spatial=1) shard skips all 4 devices
         xs_bad = xs.at[1, 4, 0, 0].set(jnp.nan)
