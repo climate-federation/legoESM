@@ -328,8 +328,11 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     # divergence damping and the B1 top del-2 sponge are CONSUMED by this
     # lane (FV3DuoConfig nord/d4_bg/sponge_*), so an oracle-deck
     # Held-Suarez run (--fv3-duo-nord 2 --fv3-duo-d4-bg 0.12
-    # --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
+    # --fv3-duo-vtdm4 0.12 --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
     "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
+    # vtdm4 (user decision 2026-11-27): None = FV3 rule d4_bg/3; the
+    # oracle deck adds --fv3-duo-vtdm4 0.12.
+    "dycore.fv3_duo_vtdm4",
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top",
     # Output cadence + destination -- the OutputConfig fields the lane's
@@ -449,6 +452,11 @@ def _auto_ocean_flux_surface(cfg):
         cfg._replace(ocean_flux_on_ocean_surface=None))
 
 
+def _auto_sea_ice_flux_split(cfg):
+    from legoesm.driver.config import resolve_sea_ice_flux_split
+    return resolve_sea_ice_flux_split(cfg._replace(sea_ice_flux_split=None))
+
+
 # AUTO-default fields (user decision 2026-10-26): ModelDriver.setup
 # replaces the AUTO default by its resolved value before this wall runs,
 # so each is accepted at its default OR at exactly what AUTO resolves to
@@ -458,6 +466,7 @@ _FV3_DUO_AUTO_RESOLVED = {
     "ice_skin_prognostic": _auto_ice_skin,
     "sea_ice_albedo_scheme": _auto_sea_ice_albedo,
     "ocean_flux_on_ocean_surface": _auto_ocean_flux_surface,
+    "sea_ice_flux_split": _auto_sea_ice_flux_split,
 }
 
 
@@ -606,14 +615,17 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      fill=config.dycore.fv3_duo_fill,
                      nord=config.dycore.fv3_duo_nord,
                      d4_bg=config.dycore.fv3_duo_d4_bg,
+                     vtdm4=config.dycore.fv3_duo_vtdm4,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
-                     sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top))
+                     sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
+                     omega_diag=config.output.momentum_budget_diag))
     return FV3DuoColumnModel(
         dyn, tracer_names=registry.names,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
-        energy_fixer=config.dycore.energy_fixer)
+        energy_fixer=config.dycore.energy_fixer,
+        momentum_budget_diag=config.output.momentum_budget_diag)
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -736,6 +748,32 @@ def driver_solver_name(config: ExperimentConfig) -> str | None:
     return _DRIVER_SUPPORTED.get((
         config.dycore.model_type, config.dycore.discretization,
         normalize_grid_type(config.grid.grid_type)))
+
+
+def resolve_vertical_form(config: ExperimentConfig) -> str:
+    """The shared PE core vertical form ``config`` runs.  An explicit
+    ``DycoreConfig.vertical_form`` is returned verbatim; ``"auto"`` (the
+    default) resolves per SOLVER, never per decomposition:
+
+    * the lat-lon C-grid dycore runs ``"as83"`` (the energy-conserving form,
+      its own model default since 2026-11-28) on every lane -- serial,
+      lat-band SPMD, MPI and 2-D tiled alike (the form is band-aware) --
+      except that an explicit ``latlon_vert_advection_scheme`` ("sb" /
+      "upwind"), which selects the vertical temperature transport of the
+      legacy form only, keeps ``"legacy"``: exactly what such a config ran
+      before the default moved (vote 2026-11-29: codex A, author A);
+    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
+    form = config.dycore.vertical_form
+    if form != "auto":
+        return form
+    try:
+        solver = driver_solver_name(config)
+    except ValueError:   # unsupported grid/core pair: refused by its own gate
+        solver = None
+    if (solver == "latlon_cgrid_primitive_equations"
+            and config.dycore.latlon_vert_advection_scheme == "auto"):
+        return "as83"
+    return "legacy"
 
 
 def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
@@ -867,8 +905,24 @@ def create_atmosphere_dycore(
     solver_name = driver_solver_name(config)
     if solver_name is None:
         _fail_unsupported(model_type, discretization, grid_type)
+    from legoesm.driver.config import resolve_tracer_vertical_scheme
+    tracer_scheme = resolve_tracer_vertical_scheme(
+        dc.tracer_vertical_scheme, solver_name,
+        mpas_vert_advection_scheme=dc.mpas_vert_advection_scheme)
+    logger.info("Tracer vertical scheme: %s", tracer_scheme or "lane existing operator")
     refuse_unwired_energy_fixer(config, solver_name)
     warn_if_vapour_floor_creates_water(config, solver_name)
+    # Pressure-surface T-damping options: each only on its own core (also
+    # checked by validate_strict; repeated here for paths that skip it).
+    for _flag, _core in (("latlon_ah_pressure_surfaces", "latlon_cgrid_primitive_equations"),
+                         ("spectral_t_damping_pressure_surfaces",
+                          "spectral_primitive_equations")):
+        if not isinstance(getattr(dc, _flag), bool):
+            raise ValueError(f"dycore.{_flag} must be a bool, got {getattr(dc, _flag)!r}")
+        if getattr(dc, _flag) and solver_name != _core:
+            raise ValueError(
+                f"dycore.{_flag} is wired into the {_core} dycore only; this run "
+                f"builds {solver_name!r}, where it would be silently inert.")
     if coeff_grid is None:
         coeff_grid = grid
     diff = compute_diffusion(coeff_grid, dc)
@@ -946,6 +1000,9 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
+            tracer_vertical_scheme=tracer_scheme,
+            tracer_van_leer_width=dc.tracer_van_leer_width,
+            tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
             hyperdiff_coeff=hyperdiff,
             hyperdiff_order=2,
             time_integrator="leapfrog_si" if _spectral_leapfrog else "ssp_rk54",
@@ -953,7 +1010,11 @@ def create_atmosphere_dycore(
             # euler/leapfrog SI steps consume); ssp_rk54 stays explicit.
             semi_implicit=_spectral_leapfrog,
             p_floor=200.0,
-            dealiasing_fraction=0.667,
+            # Full band n <= N, as CAM-EUL (user decision 2026-11-27; vote
+            # 2026-11-27 Q4: the truncation axis follows the decision, the
+            # del4 stays the deck's explicit hyperdiff_scale -- T31 has no
+            # DCMIP 2008 Table 4 row).  Was the Orszag 2/3 cut (0.667).
+            dealiasing_fraction=1.0,
             # Forward the driver-level mass fixer (mirrors the plane / NH
             # branches).  Previously dropped: DycoreConfig.fix_mass=True was
             # silently ignored on the spectral hydrostatic path.
@@ -966,7 +1027,12 @@ def create_atmosphere_dycore(
             # legacy step does not and is refused above with it on
             energy_fixer=bool(dc.energy_fixer and dc.column_lane),
             sponge_del2_nu_top_m2s=float(dc.spectral_sponge_nu_top_m2s),
+            T_damping_pressure_surfaces=bool(dc.spectral_t_damping_pressure_surfaces),
         )
+        if pe_config.T_damping_pressure_surfaces and not hyperdiff > 0:
+            raise ValueError(
+                "dycore.spectral_t_damping_pressure_surfaces: this run has no T "
+                "hyperdiffusion to correct (hyperdiff_scale <= 0); it would be inert.")
         model = SpectralPrimitiveEquationModel(
             grid=grid, sigma_coord=sigma, config=pe_config,
         )
@@ -1031,6 +1097,7 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
+            tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
             nu_del4_ps=diff.hyperdiff,
@@ -1042,14 +1109,27 @@ def create_atmosphere_dycore(
             time_integrator=_ti,
             # #930 cure: vertical biharmonic damping of the 2Δσ T checkerboard.
             nu_vert4_T=dc.mpas_nu_vert4_T,
+            # Tracer rate of the same filter (None = follow nu_vert4_T).
+            nu_vert4_tracer=dc.mpas_nu_vert4_tracer,
+            vert_ppm_limiter_sharpness=float(dc.mpas_vert_ppm_limiter_sharpness),
+            tracer_horizontal_scheme=dc.mpas_tracer_horizontal_scheme,
+            fct_smoothing_width=float(dc.mpas_fct_smoothing_width),
+            fct_upwind_width_ms=float(dc.mpas_fct_upwind_width_ms),
+            K_h_pressure_surfaces=bool(dc.mpas_kh_pressure_surfaces),
+            edge_scaled_damping=bool(dc.mpas_edge_scaled_damping),
+            damping_exp_del2=float(dc.mpas_damping_exp_del2),
+            damping_exp_del4=float(dc.mpas_damping_exp_del4),
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
             # Mass-conserving tracer positivity clamp (see DycoreConfig).
             conservative_tracer_clamp=dc.mpas_conservative_tracer_clamp,
             energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,  # #1354/#1515 (no-op under the borrow)
+            positivity_condensate_from_vapour=dc.positivity_condensate_from_vapour,
             # Sigma-lane vertical advection scheme (see DycoreConfig).
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
-            vertical_form=dc.vertical_form,
+            tracer_van_leer_width=dc.tracer_van_leer_width,
+            tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
+            vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
@@ -1067,6 +1147,22 @@ def create_atmosphere_dycore(
             # free-troposphere and a boundary-layer run.
             budget_ledger_level_weight=_ledger_level_weight(config, sigma),
         )
+        if cfg.edge_scaled_damping:
+            # The scalar coefficients are the finest cells' (compute_diffusion
+            # uses dx_min), so meshDensity must peak at 1; padded cells carry 0.
+            # The stiffness cap reference comes from the GLOBAL mesh so every
+            # rank of a cell partition caps alike.
+            import numpy as np
+            from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+                damping_reference_stiffness)
+            _rho = np.asarray(coeff_grid.meshDensity)
+            _rho = _rho[_rho > 0.0]
+            if _rho.size == 0 or abs(float(_rho.max()) - 1.0) > 1e-12:
+                raise ValueError(
+                    "mpas_edge_scaled_damping needs a meshDensity whose maximum is 1 "
+                    "at the finest cells; got max "
+                    f"{(float(_rho.max()) if _rho.size else float('nan')):.6g}")
+            cfg = cfg._replace(damping_ref_stiffness=damping_reference_stiffness(coeff_grid))
         return MPASPrimitiveEquationModel(mesh=grid, sigma_coord=sigma, config=cfg)
 
     if solver_name == "mpas_compressible_euler":
@@ -1264,6 +1360,7 @@ def create_atmosphere_dycore(
             moist=(config.microphysics == "kessler"),
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
+            vtdm4=config.dycore.fv3_duo_vtdm4,
             sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
             sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
             sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
@@ -1448,10 +1545,15 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
+            tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None
+                                    else CGridLatLonPrimitiveEquationConfig().tracer_vertical_scheme),
+            tracer_van_leer_width=dc.tracer_van_leer_width,
+            tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
             A_h=_A_h,
             fix_mass=_fix_mass,
             conservative_tracer_clamp=dc.mpas_conservative_tracer_clamp,  # #1354/#1515 borrow (grid-general knob)
             energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,  # #1354/#1515 (hard-floor path only)
+            positivity_condensate_from_vapour=dc.positivity_condensate_from_vapour,
             # Stage 3-E: pass polar-filter parameters through.  When
             # use_polar_filter is False (default) the model's filter
             # mask is None and no FFT is applied — bit-identical to
@@ -1485,8 +1587,19 @@ def create_atmosphere_dycore(
             # own per-row 0.01*area_row^2/dt (NOT diff.div_damp4, whose
             # smallest-cell / dx_min^2 value is wrong on a lat-lon grid).
             nu_div4_scale=dc.mpas_div_damp4_scale,
-            vertical_form=dc.vertical_form,
+            vertical_form=resolve_vertical_form(config),
+            A_h_pressure_surfaces=bool(dc.latlon_ah_pressure_surfaces),
+            # vertical T transport: "auto" = centred SB on hybrid (user
+            # decision 2026-11-26), "upwind" = the pre-decision donor cell
+            vert_advection_scheme=dc.latlon_vert_advection_scheme,
+            # frictional heating of the momentum damping (default on, user
+            # decision 2026-11-28)
+            frictional_heating=bool(dc.latlon_frictional_heating),
         )
+        if cfg.A_h_pressure_surfaces and not _A_h > 0:
+            raise ValueError(
+                "dycore.latlon_ah_pressure_surfaces: this run has A_h = 0 (no "
+                "Laplacian T diffusion to correct); it would be inert.")
         model = CGridLatLonPrimitiveEquationModel(
             grid, sigma, cfg, dt=_effective_dt)
         model.effective_dt = _effective_dt

@@ -36,6 +36,7 @@ from legoesm.core.operators_cdgrid import (
     cgrid_mass_flux_divergence,
     cgrid_tracer_advection_fct,
     cgrid_wet_face_masks,
+    cgrid_gradient_2d,
     cgrid_corner_min,
     arakawa_lamb_gradient,
     interp_center_to_corner,
@@ -72,8 +73,9 @@ from legoesm.ocean.vertical import (
     vertical_advection_ocean as _vertical_advection_ocean,
 )
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
+from legoesm.ocean.dynamics.ocean_pe_generic import THICKNESS_FLOOR_M
 from legoesm.ocean.physics.mixing import laplacian_viscosity_3d, vertical_diffusion
-from legoesm.grids.halo import pad_halo_4d
+from legoesm.grids.halo import pad_halo_4d, synchronize_cgrid_fluxes
 
 
 # ==============================================================================
@@ -102,6 +104,66 @@ def _fill_inactive_per_level(
     out = jax.vmap(fill_land_cells, in_axes=(0, 0, None))(fld, wet, grid)
     return jnp.moveaxis(out, 0, -1)
 
+
+
+def no_flux_diffusion_substeps(cdgrid, K_h: float, dt: float) -> int:
+    """Static substep count keeping each explicit substep of the no-flux
+    diffusion monotone.  Gershgorin with h_f/h_i <= 2 (harmonic face thickness)
+    and every face conductance len/dxc bounded by its maximum over the grid, so
+    the bound also holds for the seam-averaged conductances:
+    dt_s * K * 2 * 4 * max_f(len_f/dxc_f) / min_i(area_i) <= 1.
+    A loop count, never config."""
+    import math
+    import numpy as np
+    c = max(float(np.max(np.asarray(cdgrid.dy_edge_x) * np.asarray(cdgrid.rdxc))),
+            float(np.max(np.asarray(cdgrid.dx_edge_y) * np.asarray(cdgrid.rdyc))))
+    a_min = float(np.min(np.asarray(cdgrid.base.area)))
+    return max(1, math.ceil(float(dt) * float(K_h) * 8.0 * c / a_min))
+
+
+def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
+    """Horizontal tracer diffusion tendency, no flux through dry faces.
+
+    Two-point fluxes between face-adjacent cells, ``div(h_f m_f grad q)/h``:
+    the gradient, the wet face mask and the face thickness all read the true
+    face-adjacent cell (nearest-index seam halo; the interpolated halo reaches
+    cells along the neighbouring panel's edge, leaking 1-4% across a land
+    strip ending at a seam and making some couplings negative, and its
+    Lagrange weights could make h_f negative).  h_f is the harmonic mean, so
+    h_f/h_i <= 2.  Seam fluxes are averaged on every cube, so sum(area h L)
+    telescopes to round-off.  With ``n_sub`` (static, from
+    :func:`no_flux_diffusion_substeps`) the tendency is the mean of ``n_sub``
+    forward-Euler substeps of the traced ``dt``, each monotone, so the step is
+    stable at any K_h*dt.
+    ``q``/``h_k``/``wet`` are ``(6, n, n, nlev*n_tracers)`` / ``(6, n, n, nlev)``.
+    """
+    rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
+    m_u, m_v = cgrid_wet_face_masks(wet, cdgrid, exact_halo=True)
+    hp = pad_halo_4d(h_k)
+    hm = lambda a, b: jnp.where(a + b > 0.0, 2.0 * a * b / jnp.where(a + b > 0.0, a + b, 1.0), 0.0)
+    t_u = rep(hm(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]) * m_u)
+    t_v = rep(hm(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]) * m_v)
+    scale = rep(wet) / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M)
+
+    len_u = cdgrid.dy_edge_x[..., None]
+    len_v = cdgrid.dx_edge_y[..., None]
+    area = cdgrid.base.area[..., None]
+    wet_q = rep(wet) > 0.5
+
+    def lap(x):
+        # Dry cells zeroed (NaN-safe; closed faces never use them).  Seam fluxes
+        # are averaged on every cube, not only duogrid: both panels compute the
+        # same two-point flux, so the average is exact and content telescopes.
+        g_u, g_v = cgrid_gradient_2d(jnp.where(wet_q, x, 0.0), cdgrid, exact_halo=True)
+        fx, fy = synchronize_cgrid_fluxes(t_u * g_u * len_u, t_v * g_v * len_v, cdgrid.n)
+        div = (fx[:, 1:] - fx[:, :-1] + fy[:, :, 1:] - fy[:, :, :-1]) / area
+        return K_h * div * scale
+
+    if dt is None or n_sub == 1:
+        return lap(q)
+    dt_s = dt / n_sub
+    q_end = jax.lax.fori_loop(0, n_sub, lambda _, x: x + dt_s * lap(x), q)
+    return jnp.where(wet_q, (q_end - q) / dt, 0.0)
 
 def _bc_bottom_drag_cdgrid(du_dt, dv_dt, u_a, v_a, h_k, z_coord, config):
     """Bottom drag on the cd-grid cell-centre velocity.
@@ -212,6 +274,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     physics_fn=None,
     surface_forcing=None,
     dt: float | None = None,
+    diffusion_dt: float | None = None,
 ) -> OceanTendencies:
     """Compute 3D baroclinic tendencies using C-D grid operators.
 
@@ -614,12 +677,8 @@ def ocean_baroclinic_tendencies_cdgrid(
     du_dt, dv_dt = dgrid_to_center_vector(du_d_dt, dv_d_dt)
 
     # --- 15. Vertical advection of u, v (cell-centre) ---
-    # Batch the two ``_vertical_advection_ocean`` calls by stacking
-    # (u_a, v_a) along a new leading axis.  ``w_full`` / ``jac_safe`` /
-    # ``dz_half`` depend only on (w, z_coord, J), so they are
-    # computed once and the trailing-axis ``[..., :-1] - [..., 1:]``
-    # upwind gradient broadcasts across the new axis.  Same
-    # leading-axis batching as Loop 142 in CD-grid CE / PE.
+    # Same continuity-paired operator as the tracers (u, v, w and h are all
+    # cell-centred here), so column h*u closes in the vertical split (#2662).
     _uv_a_va = jnp.stack([u_a, v_a], axis=0)
     _uv_a_va_adv = _vertical_advection_ocean(_uv_a_va, w, z_coord, J)
     du_dt = du_dt + _uv_a_va_adv[0]
@@ -642,18 +701,63 @@ def ocean_baroclinic_tendencies_cdgrid(
     # velocity must be duplicated ``n_tracers`` times to align, which
     # ``jnp.repeat`` does directly.  ``jnp.tile`` would instead
     # concatenate the entire array and mis-align tracer ↔ level.
+    # Tracer-path C-grid velocities.  With the constant-preserving switch on,
+    # the z* path also closes coastal faces for the TRACER fluxes (the partial
+    # path already closed them above): an open coastal face carried land tracer
+    # values into wet cells (uniform 35 psu next to S=0 land drifted 9.7e-3
+    # psu in 10 x 300 s on C8).  Mass flux, w and eta keep the open faces, so
+    # the z* eta stays bit-exact.
+    u_c_tr, v_c_tr, div_tr = u_c, v_c, div_v
+    if config.tracer_advection_constant_preserving and not is_partial:
+        mask_uc_tr, mask_vc_tr = cgrid_wet_face_masks(mask, cdgrid)
+        u_c_tr = u_c * mask_uc_tr[..., None]
+        v_c_tr = v_c * mask_vc_tr[..., None]
+        div_tr = cgrid_divergence(u_c_tr, v_c_tr, cdgrid)
     if n_tracers == 1:
-        u_c_b, v_c_b = u_c, v_c
+        u_c_b, v_c_b = u_c_tr, v_c_tr
     else:
-        u_c_b = jnp.repeat(u_c, n_tracers, axis=-1)
-        v_c_b = jnp.repeat(v_c, n_tracers, axis=-1)
+        u_c_b = jnp.repeat(u_c_tr, n_tracers, axis=-1)
+        v_c_b = jnp.repeat(v_c_tr, n_tracers, axis=-1)
 
-    horiz_flat = cgrid_tracer_advection_fct(tracer_flat, u_c_b, v_c_b, cdgrid)
-    if config.K_h > 0:
+    # With the switch on, land cells are filled from wet neighbours for the
+    # FCT input only: the faces are closed, so filled values enter just the
+    # reconstruction stencil, which otherwise read raw land values across
+    # wet-wet faces next to the coast (2.7e-4 psu residual drift next to S=0
+    # land on C8).  Tendencies at land stay masked below.
+    tracer_adv_in = (fill_TS(tracer_flat)
+                     if config.tracer_advection_constant_preserving else tracer_flat)
+    horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
+    if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
+        wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
+        if dt is not None and not isinstance(dt, jax.core.Tracer):
+            diffusion_dt = float(dt)  # a concrete dt always sets the count
+        elif dt is not None and diffusion_dt is None:
+            raise ValueError(
+                "no-flux tracer diffusion needs a concrete dt for its substep "
+                "count; pass diffusion_dt (OceanModel.step does)")
+        n_sub = (None if dt is None
+                 else no_flux_diffusion_substeps(cdgrid, config.K_h, diffusion_dt))
+        horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
+            tracer_flat, h_k, wet_tr, n_tracers, config.K_h, dt, n_sub, cdgrid)
+    elif config.K_h > 0:
+        # Same filled input: the Laplacian otherwise read raw land values too
+        # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is
+        # a zero-gradient coastal BC, exact for uniform tracers only.
         horiz_flat = horiz_flat + laplacian_viscosity_3d(
-            tracer_flat, grid, config.K_h,
+            tracer_adv_in, grid, config.K_h,
         )
     horiz_stack = horiz_flat.reshape(n_face, n_i, n_j, nlev_t, n_tracers)
+    # The FCT operator is the flux form -div_h(u q) on velocity alone, while the
+    # vertical term below is advective (-w dq/dz) and the update is in
+    # concentration form, so a uniform q would pick up -q div_h(u).  Adding
+    # q div_h(u) (same unweighted C-grid divergence of the same tracer-path
+    # face velocities the fluxes use) makes the
+    # horizontal term advective too: uniform tracers stay uniform.  KNOWN GAP:
+    # the update is then not exactly tracer-content conserving (nor was the old
+    # one, which ignored the thickness change); a thickness-weighted (h q) update
+    # would fix both.  False restores the old operator.
+    if config.tracer_advection_constant_preserving:
+        horiz_stack = horiz_stack + tracer_stack * div_tr[..., None]
 
     # Vertical advection per-tracer (vmap over the trailing tracer axis
     # so JAX produces one batched kernel rather than n_tracers unrolled

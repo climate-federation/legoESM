@@ -69,7 +69,7 @@ Optional MPI extras (only if you want multi-node runs):
 pip install "mpi4py>=4.1,<5" "mpi4jax>=0.9,<0.10"
 ```
 
-Requirements: **Python ≥ 3.11, JAX ≥ 0.5.3** (install minimum in `pyproject.toml`). Apple Silicon users
+Requirements: **Python ≥ 3.11, JAX ≥ 0.7.2** (install minimum in `pyproject.toml`). Apple Silicon users
 who want the spectral solver should set `JAX_PLATFORMS=cpu` (the
 Metal backend has no `float64`).
 
@@ -83,15 +83,18 @@ Quick sanity check:
 
 ## 3. Your first runs
 
-### a. A quick shallow-water test (≈ 1.5 min on 2 CPU cores, including compilation)
+### a. A quick shallow-water test
 
 ```bash
-legoesm test williamson --case 2 --resolution 48 --days 5
+JAX_ENABLE_X64=1 .venv/bin/python scripts/matrix/run_atmosphere_test_matrix.py \
+    --only sw --grid cubed_sphere --test williamson2 --quick
 ```
 
-This runs Williamson Test Case 2 (geostrophically balanced flow)
-on a C48 cubed-sphere. It is the canonical sanity check that
-your install and JAX backend are working.
+This runs Williamson Test Case 2 (geostrophically balanced flow) on the C36
+cubed sphere with the FV3 duo-grid core, prints a PASS/FAIL summary table and
+writes `results/atmosphere/summary.json`. It is a quick check that your
+install and JAX backend work. (The former `legoesm test williamson` command drove
+the retired legacy cubed-sphere core and has been removed.)
 
 ### b. A radiative-convective equilibrium column (SCM)
 
@@ -114,6 +117,12 @@ Atmosphere-only 365-day AMIP at C16/L40 with the bare-CLI default physics —
 a smoke test, not the production configuration (that is
 `--config config/amip/amip_production.yaml`; see [amip.md](amip.md)).
 Output lands under `results/amip/` unless `--output` is given.
+**This exact command is currently refused on `main`:** on the cubed sphere the
+only core is FV3 duo-grid. Its main lane refuses the default energy fixer and
+runs no physics beyond Held–Suarez forcing or Kessler microphysics alone; full
+column physics needs its column lane (`dycore.column_lane`). A bare lat-lon run
+(`--grid-type latlon`) also fails on current `main` (see the warning in
+[amip.md](amip.md#radiation-modes)); use the production deck.
 
 ### d. (Optional) A coupled aquaplanet
 
@@ -121,7 +130,10 @@ Output lands under `results/amip/` unless `--output` is given.
 JAX_ENABLE_X64=1 .venv/bin/python scripts/run/run_coupled.py --preset slab_simple --days 365
 ```
 
-Fully coupled atmosphere + slab ocean + bucket land. Other presets:
+Fully coupled atmosphere + slab ocean + bucket land. **Currently refused on
+`main`** for the same reason as 3c: `run_coupled.py` defaults to the cubed
+sphere (FV3 duo-grid core). `--grid` selects `latlon`, `voronoi` or `gaussian`
+instead (not re-run for this guide). Other presets:
 `aquaplanet`, `slab_pft`, `slab_richards`, `slab_carbon`,
 `full_coupled`.
 
@@ -139,9 +151,9 @@ the README's *Repository Structure*.
 ```
 src/legoesm/
 ├── atmosphere/        # dycores, physics packages, SCM
-│   ├── dynamics/      # cubed-sphere CD, lat-lon C, spectral, Voronoi
+│   ├── dynamics/      # FV3 duo-grid cube, lat-lon C, spectral, MPAS Voronoi, plane LES
 │   ├── physics/       # radiation, convection, turbulence, microphysics, GWD
-│   └── scm.py         # single-column model
+│   └── forcing/scm/   # single-column model (SingleColumnModel)
 ├── ocean/             # 3D ocean: dynamics, physics, experiments, BGC
 │   ├── dynamics/      # split-explicit baroclinic + barotropic
 │   ├── physics/       # KPP/Ri, GM-Redi, Leith, tidal mixing, bottom drag
@@ -150,14 +162,14 @@ src/legoesm/
 │   └── spinup.py      # centennial spin-up + AMOC + RPE tracking
 ├── ice/               # sea-ice: EVP/mEVP, ITD, ridging, ponds, brine
 ├── land/              # slab + multilayer land, carbon (DALEC-990)
-├── coupler/           # tile coupler, lake, ice-shelf cavity
+├── coupler/           # tile coupler, lake
 ├── grids/             # cubed-sphere, lat-lon, Mercator, tripolar, MPAS
 ├── driver/            # ModelDriver, CoupledESMDriver, EarthSystemDriver
 ├── parallel/          # ParallelRuntime, MPI halo, sendrecv VJP
-├── ml/                # SFNO, channel packing, training (research)
+├── ml/                # SFNO, losses, optimizer, channel packing
 ├── da/                # variational data assimilation (4D-Var)
 ├── training/          # differentiable training driver + ERA5 ingestion
-├── io/                # CMOR/CF-1.8 output (Amon/Lmon/Omon/Oyr/Ofx/SImon/SIyr)
+├── io/                # CMOR/CF-1.8 output, checkpoints, state digest
 ├── diagnostics/       # energy budget, monthly means, column integrals
 ├── constants.py       # ALL physical constants live here — never inline literals
 ├── thermo.py          # saturation thermodynamics (use, do not re-derive)
@@ -270,7 +282,8 @@ the `scripts/validate/` scientific validators, and the adversarial-review agents
 (Codex `/codex:adversarial-review`, `physics-validator`, `lego-modularity-tester`,
 …) — see [docs/validation/TESTING.md](../validation/TESTING.md).
 
-Sea ice: `scripts/matrix/run_sea_ice_test_matrix.py` (15 standard benchmarks).
+Sea ice: `scripts/matrix/run_sea_ice_test_matrix.py` (thermodynamics, EVP/mEVP
+dynamics, transport, ITD and integration cases; `--list` prints them).
 
 ---
 

@@ -962,3 +962,78 @@ def test_spectral_pe_hyperdiff_is_half_hour_efold():
     eig_max = 42 * 43 / (g.radius * g.radius)
     expected = 1.0 / (0.5 * 3600.0 * eig_max ** 2)
     assert hyperdiff_coeff_for_efold(g, 0.5 * 3600.0) == pytest.approx(expected, rel=1e-14)
+
+
+@pytest.mark.parametrize("grid_type,discretization", [("mpas", "mpas"), ("latlon", "latlon_cgrid"), ("gaussian", "spectral")])
+@pytest.mark.parametrize("scheme", ["sb", "van_leer"])
+@pytest.mark.parametrize("coordinate", ["sigma", "hybrid"])
+def test_hybrid_tracer_smoothing_config_reaches_dycore(grid_type, discretization, scheme, coordinate):
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    grid = create_grid(grid_type, 1 if grid_type == "mpas" else 4,
+                       **({"lloyd_iterations": 2} if grid_type == "mpas" else {}))
+    cfg = _make_config(grid_type=grid_type, discretization=discretization, nlev=32)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(
+        tracer_vertical_scheme=scheme, tracer_van_leer_width=2e-10,
+        tracer_van_leer_flux_width=3e-6))
+    coord = make_cam6_l32_levels() if coordinate == "hybrid" else _make_sigma(32)
+    model = create_atmosphere_dycore(cfg, grid, coord)
+    assert model.config.tracer_van_leer_width == 2e-10
+    assert model.config.tracer_van_leer_flux_width == 3e-6
+    assert model.config.tracer_vertical_scheme == scheme
+
+
+@pytest.mark.parametrize("grid_type,discretization", [("mpas", "mpas"), ("latlon", "latlon_cgrid"), ("gaussian", "spectral")])
+@pytest.mark.parametrize("vertical_coord", ["sigma", "hybrid", "cam_l32"])
+@pytest.mark.parametrize("scheme", [None, "sb", "van_leer"])
+def test_tracer_vertical_lane_default_and_refusal(grid_type, discretization, vertical_coord, scheme):
+    from legoesm.driver.config import resolve_tracer_vertical_scheme
+    from legoesm.driver.component_factory import driver_solver_name
+
+    cfg = _make_config(grid_type=grid_type, discretization=discretization, nlev=32)
+    cfg = cfg._replace(grid=cfg.grid._replace(vertical_coord=vertical_coord),
+                       dycore=cfg.dycore._replace(tracer_vertical_scheme=scheme))
+    cfg.validate_strict()
+    expected = scheme or ("van_leer" if discretization == "mpas" else "sb")
+    assert resolve_tracer_vertical_scheme(
+        scheme, driver_solver_name(cfg),
+        mpas_vert_advection_scheme=cfg.dycore.mpas_vert_advection_scheme) == expected
+
+
+
+@pytest.mark.parametrize("grid_type,discretization", [("mpas", "mpas"), ("latlon", "latlon_cgrid")])
+def test_factory_resolves_default_from_actual_coordinate(grid_type, discretization):
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    grid = create_grid(grid_type, 1 if grid_type == "mpas" else 4,
+                       **({"lloyd_iterations": 2} if grid_type == "mpas" else {}))
+    cfg = _make_config(grid_type=grid_type, discretization=discretization, nlev=32)
+    assert cfg.dycore.tracer_vertical_scheme is None
+    model = create_atmosphere_dycore(cfg, grid, make_cam6_l32_levels())
+    assert model.config.tracer_van_leer_width == 1e-10
+    assert model.config.tracer_van_leer_flux_width == 1e-6
+    if grid_type == "latlon":
+        assert model.config.tracer_vertical_scheme == "sb"
+    model = create_atmosphere_dycore(cfg._replace(dycore=cfg.dycore._replace(
+        tracer_vertical_scheme="van_leer")), grid, _make_sigma(32))
+    assert model.config.tracer_vertical_scheme == "van_leer"
+    # Refuse an explicit HYBRID selection even when config metadata claims
+    # hybrid but the actual factory argument is sigma.
+    with pytest.raises(ValueError, match="tracer_vertical_scheme"):
+        create_atmosphere_dycore(cfg._replace(dycore=cfg.dycore._replace(
+            tracer_vertical_scheme="van_leer")), grid, _make_sigma(32))
+
+
+@pytest.mark.parametrize("schemes", [
+    dict(radiation="gray"),
+    dict(microphysics="kessler", turbulence="louis"),
+])
+def test_fv3_duo_refuses_active_physics_it_cannot_route(schemes):
+    """The dry fv3_duo lane routes no scheme tendencies but Kessler ALONE, so
+    any other active scheme would be silently inert and must raise."""
+    off = dict(radiation="none", convection="none", microphysics="none",
+               turbulence="none", gravity_wave_drag="none")
+    cfg = _make_config(discretization="fv3_duo")._replace(
+        precision="fp64", **{**off, **schemes})
+    with pytest.raises(ValueError, match="runs DRY dynamics"):
+        create_atmosphere_dycore(cfg, _make_cubed_sphere_grid(), _make_sigma())

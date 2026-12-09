@@ -484,6 +484,12 @@ def build_latlon_config(cfg, yml):
     elif _skin != "auto":
         raise ValueError(
             f"ice_skin_prognostic must be true, false or auto; got {_skin!r}")
+    # Pressure-surface A_h T diffusion (run_amip's flag; default off adds
+    # nothing to argv).  The spectral key is refused on this core.
+    from legoesm.training.campaign_driver import pressure_surface_flags
+    if pressure_surface_flags(yml, "latlon", where="WB campaign YAML")[
+            "latlon_ah_pressure_surfaces"]:
+        argv.append("--latlon-ah-pressure-surfaces")
     parsed = ra.build_arg_parser().parse_args(argv)
     return resolve_training_ice_skin(ra.build_config_from_args(parsed))
 
@@ -518,6 +524,9 @@ _WB_CONSUMED_TOP_KEYS = frozenset({
     "neural_gcm", "nlev", "optimizer", "rad_update_steps", "radiation",
     "sfno", "smoke_radiation", "spectral", "train_windows", "train_years",
     "turbulence", "warmup_steps", "weight_decay",
+    # pressure-surface T damping, one per core (campaign_driver.
+    # pressure_surface_flags; refused on the other core)
+    "latlon_ah_pressure_surfaces", "spectral_t_damping_pressure_surfaces",
 })
 # Deck metadata this trainer never reads but the decks legitimately carry
 # (documentation / other tooling).  Kept OUT of the consumed set so the
@@ -720,10 +729,15 @@ def _spectral_pe_config(yml):
     since the -0.48 K/day upwind T leak was measured).
     """
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
+    from legoesm.training.campaign_driver import pressure_surface_flags
 
     _PE_DEFAULTS = SpectralPEConfig()
     spec = dict(yml.get("spectral", {}))
     return SpectralPEConfig(
+        # Trained-model dynamics: the Orszag 2/3 cut of the existing WB
+        # checkpoints, pinned (vote 2026-11-27) against the library default
+        # flip to 1.0 (CAM-EUL full band).
+        dealiasing_fraction=0.667,
         hyperdiff_coeff=float(spec.get("hyperdiff_coeff", 2.5e15)),
         hyperdiff_order=int(spec.get("hyperdiff_order", 2)),
         time_integrator=str(spec.get("time_integrator", "ssp_rk3")),
@@ -743,6 +757,10 @@ def _spectral_pe_config(yml):
             _PE_DEFAULTS.vertical_advection_scheme)),
         frictional_heating=bool(spec.get(
             "frictional_heating", _PE_DEFAULTS.frictional_heating)),
+        # Top-level deck key (DycoreConfig / run_amip name); default off.
+        T_damping_pressure_surfaces=pressure_surface_flags(
+            yml, "spectral", where="WB campaign YAML")[
+                "spectral_t_damping_pressure_surfaces"],
     )
 
 
@@ -1607,8 +1625,13 @@ def wb_aerosol_forcing(spec, grid, sigma, carry, time_ns):
     per_year = [aerosol_layer_fields(
         acfg._replace(start_year=y), sim_day, lat_col, p_half, w_strat,
         active=True, lw_active=lw_active, dtype=p_s.dtype) for y in years]
-    od, ccn, lw = (jnp.mean(jnp.stack(f), axis=0) for f in zip(*per_year))
-    return {"aerosol_od": od, "aerosol_ccn_aod": ccn, "aerosol_lw_od": lw}
+    od, ccn, lw = (jnp.mean(jnp.stack(f), axis=0)
+                   for f in list(zip(*per_year))[:3])
+    out = {"aerosol_od": od, "aerosol_ccn_aod": ccn, "aerosol_lw_od": lw}
+    volc = [f[3] for f in per_year]
+    if volc[0] is not None:
+        out["aerosol_sw_volc"] = jnp.mean(jnp.stack(volc), axis=0)
+    return out
 
 
 def build_spectral_forcing(sl, grid, time_ns, year, *, aerosol=None,
@@ -1850,6 +1873,7 @@ def load_era5_samples(cfg, yml, grid, sigma, *,
             solar_weights=ctx["solar_weights"], s_0=ctx["current_s_0"],
             o3_vmr=ctx["o3_vmr"], aerosol_od=ctx["aerosol_od"],
             o3_top_vmr=getattr(driver, "_o3_top_vmr", None),
+            aerosol_sw_volc=getattr(driver, "_aerosol_sw_volc", None),
             **plane_kwargs)
         return (ic, target, forcing)
 

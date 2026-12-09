@@ -418,14 +418,32 @@ def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     a driver-level invariant on the materialized f_land -- tracked separately,
     not smuggled into a CLI helper.
     """
-    from legoesm.land.config import LandConfig
-
     if runoff_scheme is None:
         return coupled_cfg                     # never requested
+    land_cfg = _require_slab_land(
+        coupled_cfg, f"--land-runoff-scheme {runoff_scheme!r}",
+        "it selects LandConfig.runoff_scheme; the multilayer model resolves "
+        "runoff through its Richards soil column and has no such field",
+        "--land-runoff-scheme")
+    return coupled_cfg._replace(
+        land_config=land_cfg._replace(runoff_scheme=runoff_scheme))
+
+
+def _require_slab_land(coupled_cfg, flag_text, why, flag):
+    """The EFFECTIVE slab LandConfig a slab-only flag applies to, or SystemExit.
+
+    Shared guard of the slab-land flags (apply_land_runoff_scheme,
+    apply_land_two_layer_soil): refuses a configuration with NO land area
+    (f_land_mode 'zero' or land_mode 'none') or a non-slab land model.  See
+    apply_land_runoff_scheme for why both land-area predicates are needed and
+    for the runtime f_land == 0 residue this config-level guard cannot see.
+    """
+    from legoesm.land.config import LandConfig
+
     if (getattr(coupled_cfg, "f_land_mode", None) == "zero"
             or getattr(coupled_cfg, "land_mode", None) == "none"):
         raise SystemExit(
-            f"--land-runoff-scheme {runoff_scheme!r} cannot take effect: the "
+            f"{flag_text} cannot take effect: the "
             f"resolved configuration has NO land area (f_land_mode="
             f"{getattr(coupled_cfg, 'f_land_mode', None)!r}, land_mode="
             f"{getattr(coupled_cfg, 'land_mode', None)!r} -> the driver builds "
@@ -435,14 +453,36 @@ def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     land_cfg = getattr(coupled_cfg, "land_config", None)
     if not isinstance(land_cfg, LandConfig):
         raise SystemExit(
-            f"--land-runoff-scheme {runoff_scheme!r} applies to the SLAB land "
-            f"model only (it selects LandConfig.runoff_scheme); the resolved "
-            f"land model is {type(land_cfg).__name__}, which resolves runoff "
-            f"through its Richards soil column and has no such field. Use "
-            f"--land-scheme slab, or drop --land-runoff-scheme."
+            f"{flag_text} applies to the SLAB land model only ({why}); the "
+            f"resolved land model is {type(land_cfg).__name__}. Use "
+            f"--land-scheme slab, or drop {flag}."
         )
+    return land_cfg
+
+
+def apply_land_two_layer_soil(coupled_cfg, two_layer_soil):
+    """Select LandConfig.two_layer_soil on the EFFECTIVE slab land config.
+
+    Same doctrine as apply_land_runoff_scheme: ``None`` (flag not given) is the
+    only no-op; an explicit choice is honoured on a slab land model or refused
+    (no land area, multilayer land), never ignored.  The lower layer depth and
+    conductivity (``LandConfig.d_top`` / ``k_soil``) are ``__param_spec__``
+    floats set through ``--params`` (``land.slab.d_top``, ``land.slab.k_soil``).
+    """
+    if two_layer_soil is None:
+        return coupled_cfg                     # never requested
+    flag = "--land-two-layer-soil" if two_layer_soil else "--no-land-two-layer-soil"
+    if getattr(coupled_cfg, "atm_owns_surface", False):
+        # That driver branch never calls the coupler's slab land step.
+        raise SystemExit(
+            f"{flag} cannot take effect with atm_owns_surface=True: the "
+            f"atmosphere steps its own land surface, not the slab land model.")
+    land_cfg = _require_slab_land(
+        coupled_cfg, flag,
+        "it selects LandConfig.two_layer_soil; the multilayer model has its "
+        "own layered soil thermal column", flag)
     return coupled_cfg._replace(
-        land_config=land_cfg._replace(runoff_scheme=runoff_scheme))
+        land_config=land_cfg._replace(two_layer_soil=bool(two_layer_soil)))
 
 #: Max atm-ocean coupling interval [days] for the dynamic 3D ocean.  diag_days
 #: sets the integration segment length and the coupler fires once per segment,
@@ -552,6 +592,10 @@ def _amip_main_only_dests(parser):
 # select that tile and never reached the atmosphere config before P5a.
 _LAND_TILE_ONLY = ("transient_land_cover", "land_cover_surfdata",
                    "snow_albedo_feedback")
+# ...except under --atm-owns-surface, where the atmosphere's own land model
+# owns land (the coupler never steps its land tile), so its snow albedo follows
+# the deck as in the AMIP decks.
+_ATM_OWNED_LAND_KEEPS = ("snow_albedo_feedback",)
 
 # Grid -> hydrostatic-dycore discretization when the deck names none.  lat-lon
 # uses the Arakawa C-grid so the atm co-locates with the C-grid 3-D ocean
@@ -589,10 +633,9 @@ def _coupled_atm_config(args):
         raise SystemExit("--max-wallclock-hours and --max-wallclock-seconds both "
                          "set; pass one.")
     from legoesm.driver.config import ExperimentConfig
-    # With atm_owns_surface the atmosphere's land runs, so it keeps them.
-    land_tile_only = () if args.atm_owns_surface else _LAND_TILE_ONLY
     return cfg._replace(
-        **{f: getattr(ExperimentConfig(), f) for f in land_tile_only},
+        **{f: getattr(ExperimentConfig(), f) for f in _LAND_TILE_ONLY
+           if not (args.atm_owns_surface and f in _ATM_OWNED_LAND_KEEPS)},
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         morrison_warm_rain_scheme=(
             args.morrison_warm_rain_scheme
@@ -815,6 +858,16 @@ def build_parser():
                              "--land-scheme slab, or --ocean woa's implicit "
                              "slab. Refused (never ignored) on the multilayer "
                              "land model or a run with no land area.")
+    parser.add_argument("--land-two-layer-soil", dest="land_two_layer_soil",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="Slab-land soil: two layers (a thin top layer the "
+                             "surface sees over the rest of the slab, set by "
+                             "--params land.slab.d_top / land.slab.k_soil, "
+                             "which needs --land-params analytical) or, "
+                             "with --no-land-two-layer-soil, the single slab "
+                             "(LandConfig default). Unset keeps the preset's "
+                             "choice. Refused (never ignored) on the "
+                             "multilayer land model or a run with no land area.")
     parser.add_argument("--land-scheme", choices=_LAND_SCHEMES,
                         default=None,
                         help="Override the preset's land surface model. 'slab' = "
@@ -1315,8 +1368,12 @@ def main(argv=None, *, build_only=False):
             overrides["woa_s_path"] = args.woa_s_path
             # Co-derive the atmosphere land fraction from the SAME ocean mask
             # and enable a land tile over the continents (f_land>0 with
-            # land_mode='none' would try to run an unused land model).
-            overrides["f_land_mode"] = "from_ocean"
+            # land_mode='none' would try to run an unused land model).  Under
+            # --atm-owns-surface the partition is the atmosphere's land mask
+            # with the ocean's dry cells as land (the driver's land-fraction
+            # hook), read by the coupler as f_land_mode='analytical'.
+            if not args.atm_owns_surface:
+                overrides["f_land_mode"] = "from_ocean"
             # Select the land surface model (coupler dispatches on the config
             # type: MultiLayerLandConfig -> Richards column tile, else slab).
             # woa defaults to slab when --land-scheme is unset.
@@ -1380,6 +1437,7 @@ def main(argv=None, *, build_only=False):
     coupled_cfg = PRESETS[args.preset](**overrides)
     # Runoff resolves against the EFFECTIVE land config (preset OR --land-scheme).
     coupled_cfg = apply_land_runoff_scheme(coupled_cfg, args.land_runoff_scheme)
+    coupled_cfg = apply_land_two_layer_soil(coupled_cfg, args.land_two_layer_soil)
 
     # Land snow-albedo feedback + lat-varying vegetation albedo (opt-in): the
     # presets build the land config with snow_albedo_feedback=False, which holds
