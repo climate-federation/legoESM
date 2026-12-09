@@ -2,8 +2,8 @@
 
 Usage:
     legoesm run config.yaml
-    legoesm test williamson --case 2 --resolution 48 --days 5
-    legoesm benchmark --resolution 48 --n-steps 100
+    legoesm reproduce run_manifest.json --check
+    legoesm wizard
 
 Note: JAX is NOT imported at module scope.  The runtime bootstrap
 (``legoesm.runtime.bootstrap``) is called inside each sub-command
@@ -35,31 +35,6 @@ def main():
     # --- run command ---
     run_parser = subparsers.add_parser("run", help="Run a simulation from config")
     run_parser.add_argument("config", help="Path to YAML configuration file")
-
-    # --- test command ---
-    test_parser = subparsers.add_parser("test", help="Run standard test cases")
-    test_parser.add_argument("test_name", choices=["williamson"],
-                             help="Test case name")
-    test_parser.add_argument("--case", type=int, default=2,
-                             help="Test case number (2 or 5)")
-    test_parser.add_argument("--resolution", "-n", type=int, default=48,
-                             help="Grid resolution (cells per face edge)")
-    test_parser.add_argument("--days", type=float, default=5.0,
-                             help="Integration time in days")
-    test_parser.add_argument("--dt", type=float, default=600.0,
-                             help="Time step in seconds")
-    test_parser.add_argument("--output", "-o", type=str, default=None,
-                             help="Output directory for plots")
-
-    # --- benchmark command ---
-    bench_parser = subparsers.add_parser("benchmark", help="Run performance benchmarks")
-    bench_parser.add_argument("--resolution", "-n", type=int, default=48)
-    bench_parser.add_argument("--n-steps", type=int, default=100)
-    bench_parser.add_argument("--dt", type=float, default=600.0)
-    bench_parser.add_argument(
-        "--multi-gpu", action="store_true",
-        help="Shard across multiple devices (GPUs/TPUs) via face-parallel mesh",
-    )
 
     # --- reproduce command ---
     repro_parser = subparsers.add_parser(
@@ -101,10 +76,6 @@ def main():
 
     if args.command == "run":
         cmd_run(args)
-    elif args.command == "test":
-        cmd_test(args)
-    elif args.command == "benchmark":
-        cmd_benchmark(args)
     elif args.command == "reproduce":
         cmd_reproduce(args)
     elif args.command == "wizard":
@@ -115,7 +86,7 @@ def cmd_wizard(args):
     """Launch the interactive configuration wizard.
 
     The wizard lives under ``scripts/experiment/`` (tooling, not installed
-    source), so it is imported by path here — mirroring the ``cmd_test`` /
+    source), so it is imported by path here — mirroring the
     ``init_experiment`` convention of inserting the repo dir onto ``sys.path``.
     """
     import pathlib
@@ -661,14 +632,6 @@ def _reproduce_runner(args, manifest: dict, allow_drift: bool) -> int:
                          f"  rerun:     {rerun_digest}")
             worst = 1
     return worst
-
-
-def cmd_test(args):
-    raise ValueError('fv3_duo has no atmosphere shallow-water CLI or benchmark adapter.')
-
-
-def cmd_benchmark(args):
-    raise ValueError('fv3_duo has no atmosphere shallow-water CLI or benchmark adapter.')
 
 
 if __name__ == "__main__":

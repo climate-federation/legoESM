@@ -24,6 +24,9 @@
 # ===========================================================================
 set -uo pipefail
 
+echo "REFUSED: cubed-sphere was removed from run_levante_gpu_scaling.py (#2777): the legacy cube core it drove is retired; benchmark FV3 duo with scripts/bench/bench_fv3_duo_spmd_scaling.py." >&2
+exit 1
+
 if [ -n "${PBS_O_WORKDIR:-}" ] \
         && [ -f "${PBS_O_WORKDIR}/scripts/cluster/scaling_derecho/_env.sh" ]; then
     SCRIPT_DIR="${PBS_O_WORKDIR}/scripts/cluster/scaling_derecho"

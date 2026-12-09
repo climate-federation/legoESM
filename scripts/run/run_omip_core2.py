@@ -1794,6 +1794,19 @@ def attach_nemo_carried_pair(state, config, *, balanced_init=False, n_gpus=1):
                    name="vv_b", dims=state.v.dims[:-1], units="m/s", staggering="edge"))
 
 
+def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
+    """--config ocean.* is applied AFTER the builders; refuse a YAML that
+    resolves either Coriolis flag to a different value than the CLI asked for
+    (same contract as the --kpp-ri-crit / --gateway-transports conflicts)."""
+    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving"):
+        want, got = getattr(args, name), resolved_cfg.flat_get(name)
+        if want is not None and got != want:
+            raise ValueError(
+                f"--{name.replace('_', '-')}={want!r} conflicts with --config: "
+                f"the YAML ocean block resolves {name} to {got!r} after the "
+                "builder applied the flag. Drop one of the two.")
+
+
 def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
     """Refuse a z=0 surface-TKE placement without a held Dirichlet value.
 
@@ -1946,6 +1959,8 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   barotropic_pcg_variant=None,
                   barotropic_diffusion_alpha=None, n_barotropic_substeps=None,
                   barotropic_diffusion_book_transport=None,
+                  coriolis_baroclinic_operator=None,
+                  coriolis_energy_conserving=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -2078,6 +2093,10 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("barotropic_diffusion_alpha", barotropic_diffusion_alpha),
                               ("barotropic_diffusion_book_transport",
                                barotropic_diffusion_book_transport),
+                              ("coriolis_baroclinic_operator",
+                               coriolis_baroclinic_operator),
+                              ("coriolis_energy_conserving",
+                               coriolis_energy_conserving),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -2524,6 +2543,8 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   barotropic_pcg_variant=None,
                   barotropic_diffusion_alpha=None, n_barotropic_substeps=None,
                   barotropic_diffusion_book_transport=None,
+                  coriolis_baroclinic_operator=None,
+                  coriolis_energy_conserving=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -2585,6 +2606,10 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                               ("barotropic_diffusion_alpha", barotropic_diffusion_alpha),
                               ("barotropic_diffusion_book_transport",
                                barotropic_diffusion_book_transport),
+                              ("coriolis_baroclinic_operator",
+                               coriolis_baroclinic_operator),
+                              ("coriolis_energy_conserving",
+                               coriolis_energy_conserving),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -7690,6 +7715,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "damping's volume flux into the tracer transport (config default True). --no-... selects the "
                         "pre-2026-11-25 unbooked behaviour, where tracers never see "
                         "the water the damping moves.")
+    p.add_argument("--coriolis-baroclinic-operator", default=None,
+                   choices=["four_point", "energy_conserving"],
+                   help="Tripole and lat-lon grids: spatial operator of the 3-D "
+                        "(Matsuno-split) Coriolis rotation. 'energy_conserving' is the "
+                        "CROCO cell-centre pair form, whose spatial operator is energy "
+                        "neutral to round-off (the forward-backward time update can "
+                        "still change energy). It does not support the tripolar fold "
+                        "and raises when the rotation first runs on --grid tripole, so "
+                        "it is lat-lon only in practice. 'four_point' is the 4-point "
+                        "face average. Default (None) keeps the config.")
+    p.add_argument("--coriolis-energy-conserving",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="Tripole and lat-lon grids: energy-conserving (shared vertex f) "
+                        "barotropic Coriolis in the implicit_cn solver. Raises on the "
+                        "tripolar fold, so lat-lon only in practice. Inert on "
+                        "explicit_substep (its knob is barotropic_coriolis=een_metric; "
+                        "--barotropic-coriolis reaches --grid tripole only); True is "
+                        "refused under explicit_ab2 Coriolis. Default (None) keeps "
+                        "the config.")
     p.add_argument("--n-barotropic-substeps", type=int, default=None,
                    help="Number of barotropic substeps (explicit_substep).")
     p.add_argument("--barotropic-time-filter", default=None, choices=[None,"box","cosine"],
@@ -9352,6 +9396,15 @@ def main() -> int:
             f"{' and '.join(_tripole_only)} is wired for --grid tripole only "
             f"(the Redi coefficient lives in build_tripole); got --grid "
             f"{args.grid!r}. It would have been silently discarded.")
+    _latlon_family_only = [n for n, v in (
+        ("--coriolis-baroclinic-operator", args.coriolis_baroclinic_operator),
+        ("--coriolis-energy-conserving", args.coriolis_energy_conserving))
+        if v is not None]
+    if _latlon_family_only and args.grid not in ("tripole", "latlon_bathy"):
+        raise SystemExit(
+            f"{' and '.join(_latlon_family_only)} is wired for --grid tripole and "
+            f"latlon_bathy only; got --grid {args.grid!r}. It would have been silently "
+            "discarded.")
     _not_on_mpas = [n for n, v in (("--momentum-rk3", args.momentum_rk3 or None),
                                    ("--adaptive-implicit-vertadv",
                                     args.adaptive_implicit_vertadv or None),
@@ -9559,6 +9612,8 @@ def main() -> int:
             barotropic_pcg_variant=args.barotropic_pcg_variant,
             barotropic_diffusion_alpha=args.barotropic_diffusion_alpha,
             barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
+            coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
+            coriolis_energy_conserving=args.coriolis_energy_conserving,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
@@ -9815,6 +9870,8 @@ def main() -> int:
             barotropic_pcg_variant=args.barotropic_pcg_variant,
             barotropic_diffusion_alpha=args.barotropic_diffusion_alpha,
             barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
+            coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
+            coriolis_energy_conserving=args.coriolis_energy_conserving,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
@@ -9944,8 +10001,10 @@ def main() -> int:
                     "exact-salt capture ON (require_salt=True in the gateway "
                     "accumulator), and the YAML would turn it back off AFTER "
                     "the builder. Drop one of the two.")
+            _yaml_resolved = model.config.replace_flat(**_ovr)
+            reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)
             model = LatLonCGridOceanModel(
-                grid, z_coord, model.config.replace_flat(**_ovr),
+                grid, z_coord, _yaml_resolved,
                 # Preserve the zdfiwm maps through the YAML rebuild (codex
                 # r2 #2: dropping them silently reverts file-map IWM to the
                 # uniform fallback).
