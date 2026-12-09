@@ -98,10 +98,32 @@ def budgets(dyn, bundle, view):
     hs6 = dyn.grid.ctx_np.get("hs6")
     hs = (jnp.zeros((6, n, n)) if hs6 is None else
           jnp.asarray(np.stack([np.asarray(h)[ci, ci] for h in hs6])))
-    pt, w = jnp.asarray(st["pt"])[:, ci, ci], jnp.asarray(st["w"])[:, ci, ci]
+    pt = jnp.asarray(st["pt"])[:, ci, ci]
     cv = FV3_CP_AIR - FV3_RDGAS
     ke_col = lambda cpt: _ke_column_jax(delp, st["u"], st["v"], stk("rsin2"),  # noqa: E731
                                         stk("cosa_s"), cp_times=cpt, n=n, ng=ng)
+    tot = lambda col: float(global_area_sum(col, cells)) / FV3_GRAV  # noqa: E731
+    masses = {
+        "dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
+        "vapour_mass": float(global_area_sum(jnp.sum(delp * q, -1), cells)) / FV3_GRAV,
+        "aam": float(jnp.sum(aam))}
+    if "delz" not in st:
+        # hydrostatic arm: FV3's hydrostatic compute_total_energy; cp T plus
+        # its boundary terms is the same cv T + geopotential integral as the
+        # NH total (hypsometric column), so the two arms are comparable.  The
+        # lid term is not computed on this arm.
+        from legoesm.core.fv3_dynamics import total_energy_2d_hydrostatic_jax
+        hs_full = (jnp.zeros((6, n + 2 * ng, n + 2 * ng)) if hs6 is None else
+                   jnp.asarray(np.stack([np.asarray(h) for h in hs6])))
+        te0 = total_energy_2d_hydrostatic_jax(
+            jnp.asarray(st["pt"]), jnp.asarray(st["delp"]), st["u"], st["v"],
+            jnp.asarray(bundle["press"]["pe"]), jnp.asarray(bundle["press"]["peln"]),
+            hs_full, stk("rsin2"), stk("cosa_s"), cp=FV3_CP_AIR, rg=FV3_RDGAS,
+            n=n, ng=ng, km=km)
+        return {"energy": tot(te0), "lid_pv": float("nan"),
+                "internal_energy": tot(jnp.sum(delp * cv * pt, -1)),
+                "kinetic_energy": tot(ke_col(0.0)), **masses}
+    w = jnp.asarray(st["w"])[:, ci, ci]
     delz = jnp.asarray(st["delz"])
     te2 = _audit().fv3_nh_column_energy(pt, delp, delz, w, hs,
                                         ke_col, cv=cv, grav=FV3_GRAV)
@@ -109,15 +131,11 @@ def budgets(dyn, bundle, view):
     # column ptop*dz of work, so E + ptop * (volume under the lid) is the
     # closed total; g*z_top = hs - g*sum(delz), in te2's units (x area / g)
     lid = float(dyn._ak[0]) * (hs - FV3_GRAV * jnp.sum(delz, -1))
-    tot = lambda col: float(global_area_sum(col, cells)) / FV3_GRAV  # noqa: E731
     # the same integral's parts (potential = energy - internal - kinetic)
     return {"energy": tot(te2),
             "lid_pv": tot(lid),
             "internal_energy": tot(jnp.sum(delp * cv * pt, -1)),
-            "kinetic_energy": tot(ke_col(0.5 * w * w)),
-            "dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
-            "vapour_mass": float(global_area_sum(jnp.sum(delp * q, -1), cells)) / FV3_GRAV,
-            "aam": float(jnp.sum(aam))}
+            "kinetic_energy": tot(ke_col(0.5 * w * w)), **masses}
 
 
 def max_wind_cfl(dyn, bundle, view, dt):
@@ -148,7 +166,8 @@ def health(dyn, bundle, view, dt, top_pa=200.0):
     t_top = np.asarray(bundle["state"]["pt"])[:, ci, ci][..., top]
     vmax, cfl, _ = max_wind_cfl(dyn, bundle, view, dt)
     return {"max_wind": vmax, "cfl": cfl,
-            "max_w": float(np.abs(np.asarray(bundle["state"]["w"])).max()),
+            "max_w": (float(np.abs(np.asarray(bundle["state"]["w"])).max())
+                      if "delz" in bundle["state"] else 0.0),
             "top_max_wind": float(speed[..., top].max()),
             "top_t_min": float(t_top.min()), "top_t_max": float(t_top.max()),
             "top_t_mean": float(t_top.mean())}
@@ -272,6 +291,9 @@ def main(argv=None):
                     help="off = divergence damping (d4_bg), vorticity damping "
                          "(vtdm4) and the top del-2 sponge all zero: the arm "
                          "that attributes the energy loss")
+    ap.add_argument("--hydrostatic", action="store_true",
+                    help="attribution arm: the same deck and start state on the "
+                         "hydrostatic core (FV3 hydrostatic total energy; no maps)")
     ap.add_argument("--dump-state", default=None,
                     help="write the final global state (npz) for a parity diff")
     ap.add_argument("--budget-every", type=int, default=1,
@@ -346,7 +368,14 @@ def main(argv=None):
     cfg = FV3DuoConfig(hydrostatic=False, **common)
     dyn = FV3DuoDynamicsModel(grid, cfg)
     t_ic = time.perf_counter()
-    ic = era5_to_fv3_duo_bundle(era5, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=dyn)
+    if args.hydrostatic:
+        if sharded or args.plot_dir is None:
+            raise SystemExit("--hydrostatic is a one-device arm and needs --plot-dir "
+                             "(for series.json)")
+        dyn = hydro
+        cfg = dyn.config
+    ic = era5_to_fv3_duo_bundle(era5, FV3DuoColumnModel(hydro), n_tracers=1,
+                                nh_dyn=None if args.hydrostatic else dyn)
     jax.block_until_ready(ic)
     ic_s = time.perf_counter() - t_ic
     del hydro
@@ -383,8 +412,8 @@ def main(argv=None):
     series = {"t_s": [0.0], **{k: [v] for k, v in sample(hb).items()}}
     if args.dump_state and rank0:
         _dump(args.dump_state + ".t0.npz", hb)
-    f0 = fields_500(dyn, hb, view) if args.plot_dir else None
-    wmax0 = float(np.abs(np.asarray(hb["state"]["w"])).max())
+    maps = args.plot_dir and not args.hydrostatic
+    f0 = fields_500(dyn, hb, view) if maps else None
     wind0 = max_wind_cfl(dyn, hb, view, args.dt)
     steps_s = []
     for i in range(n_steps):
@@ -408,7 +437,7 @@ def main(argv=None):
 
     run_s = float(np.sum(steps_s))
     cells = 6 * args.resolution ** 2
-    say(f"[ADVANCE] model=fv3_duo_nh C{args.resolution} cells={cells} "
+    say(f"[ADVANCE] model=fv3_duo_{'hydro' if args.hydrostatic else 'nh'} C{args.resolution} cells={cells} "
           f"levels={args.km} precision={cfg.storage_dtype} devices={args.devices} "
           f"({jax.devices()[0].device_kind}) dt={args.dt} steps={n_steps}: "
           f"{run_s:.2f} s wall per {args.hours:g} h simulated "
@@ -458,8 +487,8 @@ def main(argv=None):
           "damping change it; dry_mass and vapour_mass are")
     say("[BUDGET] fixers active: none (energy fixer and d_con are "
           "hydrostatic-only); the energy change is the raw one")
-    say(f"[W] max|w| t=0 {wmax0:.3e} t=end "
-          f"{float(np.abs(np.asarray(hb['state']['w'])).max()):.3e} m/s", flush=True)
+    say(f"[W] max|w| t=0 {series['max_w'][0]:.3e} t=end "
+          f"{series['max_w'][-1]:.3e} m/s", flush=True)
     if args.dump_state and rank0:
         _dump(args.dump_state, hb)
     if args.plot_dir and rank0:
@@ -467,7 +496,8 @@ def main(argv=None):
         Path(args.plot_dir).mkdir(parents=True, exist_ok=True)
         with open(Path(args.plot_dir) / "series.json", "w") as fh:
             json.dump(series, fh)
-        for p in plot(args.plot_dir, f0, fields_500(dyn, hb, view), series):
+        for p in (plot(args.plot_dir, f0, fields_500(dyn, hb, view), series)
+                  if maps else ()):
             say(f"[PLOT] {p}")
     return 0
 

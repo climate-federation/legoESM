@@ -155,6 +155,32 @@ def test_energy_instrument_sees_vertical_motion_in_one_cell(dry):
                                (FV3_CP_AIR - FV3_RDGAS) * 280.0 * mass, rtol=1e-3)
 
 
+def test_hydrostatic_arm_energy_matches_the_nh_total_at_rest_start(dry):
+    """The hydrostatic start state and its NH conversion are the same
+    atmosphere: FV3's hydrostatic total (cp T + KE + boundary terms) equals
+    the NH total (cv T + geopotential + KE) -- not NH + lid, which is 20 %
+    larger on this 500 hPa-lid column -- and sees a wind (non-vacuity)."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
+    dyn, b = dry
+    hydro = FV3DuoDynamicsModel(dyn.grid, FV3DuoConfig(km=KM, n_split=2))
+    hb = era5_to_fv3_duo_bundle(_synthetic_era5(2000.0), FV3DuoColumnModel(hydro),
+                                n_tracers=1)
+    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    eh, en = probe.budgets(hydro, hb, view), probe.budgets(dyn, b, view)
+    print(f"hydrostatic vs NH total: rel {eh['energy'] / en['energy'] - 1:.3e} "
+          f"(lid / NH total {en['lid_pv'] / en['energy']:.3f})")
+    np.testing.assert_allclose(eh["energy"], en["energy"], rtol=1e-3)
+    assert eh["dry_mass"] == en["dry_mass"]
+    st = dict(hb["state"])
+    st["u"] = st["u"] + 10.0
+    assert probe.budgets(hydro, {**hb, "state": st}, view)["energy"] > eh["energy"]
+    assert probe.health(hydro, hb, view, 100.0, top_pa=7.0e4)["max_w"] == 0.0
+
+
 def test_max_wind_and_cfl_on_a_solid_body_wind():
     """u = U cos(lat): the reported maximum is U and CFL = U dt / dx_min."""
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics

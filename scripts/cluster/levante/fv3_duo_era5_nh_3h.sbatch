@@ -33,7 +33,7 @@ nvidia-smi -L
   --era5-zarr "${ERA5_ZARR:-/scratch/b/b381103/sfno_era5_pool/era5_2020-01-01T00.zarr}" \
   --date 2020-01-01T00 --resolution "${RES:-192}" --eta fv3_l64_gfs --km 64 \
   --dt "${DT:-150}" --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours "${HOURS:-3}" \
-  ${DAMPING:+--damping "$DAMPING"} --plot-dir "$OUT" &
+  ${DAMPING:+--damping "$DAMPING"} ${HYDRO:+--hydrostatic} --plot-dir "$OUT" &
 PID=$!
 # this process's own GPU memory only (another job's GPU must not count)
 while kill -0 $PID 2>/dev/null; do
