@@ -32,6 +32,13 @@ class MinimizationResult(NamedTuple):
 # Backtracking line search (Armijo condition)
 # ---------------------------------------------------------------------------
 
+def _safe_norm(v: jax.Array) -> jax.Array:
+    """AD-safe Euclidean norm with finite (zero) gradient when ``v == 0``."""
+    sq = jnp.sum(v * v)
+    pos = sq > 0.0
+    return jnp.where(pos, jnp.sqrt(jnp.where(pos, sq, 1.0)), 0.0)
+
+
 def _backtracking_line_search(
     cost_and_grad_fn: Callable,
     x: jax.Array,
@@ -76,9 +83,7 @@ def _backtracking_line_search(
 
     if differentiable:
         def _ls_scan(state, _):
-            active = ls_cond(state)
-            cand = ls_body(state)
-            nxt = jax.tree.map(lambda c, o: jnp.where(active, c, o), cand, state)
+            nxt = jax.lax.cond(ls_cond(state), ls_body, lambda s: s, state)
             return nxt, None
 
         final, _ = jax.lax.scan(_ls_scan, init_state, xs=None, length=max_backtracks)
@@ -166,7 +171,7 @@ def minimize_lbfgs(
     )
 
     def cond_fn(state):
-        grad_small = jnp.linalg.norm(state.g) < gtol
+        grad_small = _safe_norm(state.g) < gtol
         f_decrease_small = (
             jnp.abs(state.f_prev - state.f)
             / jnp.maximum(jnp.abs(state.f), 1.0)
@@ -207,7 +212,7 @@ def minimize_lbfgs(
             state.n_pairs > 0,
             jnp.sum(state.S[last_idx] * state.Y[last_idx])
             / jnp.maximum(jnp.sum(state.Y[last_idx] * state.Y[last_idx]), _TINY),
-            jnp.minimum(1.0, 1.0 / jnp.maximum(jnp.linalg.norm(state.g), _TINY)),
+            jnp.minimum(1.0, 1.0 / jnp.maximum(_safe_norm(state.g), _TINY)),
         )
         r = gamma * q
 
@@ -249,7 +254,7 @@ def minimize_lbfgs(
         new_k = state.k + 1
         history_new = state.history.at[jnp.minimum(new_k, max_iter - 1)].set(f_new)
 
-        converged = jnp.linalg.norm(g_new) < gtol
+        converged = _safe_norm(g_new) < gtol
 
         return LBFGSState(
             x=x_new, f=f_new, g=g_new,
@@ -264,9 +269,7 @@ def minimize_lbfgs(
 
     if differentiable:
         def _iter_scan(state, _):
-            active = cond_fn(state)
-            cand = body_fn(state)
-            nxt = jax.tree.map(lambda c, o: jnp.where(active, c, o), cand, state)
+            nxt = jax.lax.cond(cond_fn(state), body_fn, lambda s: s, state)
             return nxt, None
 
         final, _ = jax.lax.scan(_iter_scan, init_state, xs=None, length=max_iter)
@@ -276,7 +279,7 @@ def minimize_lbfgs(
     return MinimizationResult(
         x=final.x,
         fun=final.f,
-        grad_norm=jnp.linalg.norm(final.g),
+        grad_norm=_safe_norm(final.g),
         n_iter=final.k,
         converged=final.converged,
         history=final.history,
@@ -344,7 +347,7 @@ def minimize_cg(
     )
 
     def cond_fn(state):
-        return ((jnp.linalg.norm(state.g) >= gtol) & (state.k < max_iter)
+        return ((_safe_norm(state.g) >= gtol) & (state.k < max_iter)
                 & (~state.converged) & (~state.stalled))
 
     def body_fn(state):
@@ -357,7 +360,7 @@ def minimize_cg(
         d_try = jnp.where(
             state.retry,
             state.d * jnp.minimum(
-                1.0, 1.0 / jnp.maximum(jnp.linalg.norm(state.d), _TINY)),
+                1.0, 1.0 / jnp.maximum(_safe_norm(state.d), _TINY)),
             state.d,
         )
         _, f_ls, g_ls, x_ls, armijo_ok = _backtracking_line_search(
@@ -384,7 +387,7 @@ def minimize_cg(
 
         new_k = state.k + 1
         history_new = state.history.at[jnp.minimum(new_k, max_iter - 1)].set(f_new)
-        converged = jnp.linalg.norm(g_new) < gtol
+        converged = _safe_norm(g_new) < gtol
 
         return CGState(
             x=x_new, f=f_new, g=g_new, z=z_new, d=d_new,
@@ -397,9 +400,7 @@ def minimize_cg(
 
     if differentiable:
         def _iter_scan(state, _):
-            active = cond_fn(state)
-            cand = body_fn(state)
-            nxt = jax.tree.map(lambda c, o: jnp.where(active, c, o), cand, state)
+            nxt = jax.lax.cond(cond_fn(state), body_fn, lambda s: s, state)
             return nxt, None
 
         final, _ = jax.lax.scan(_iter_scan, init_state, xs=None, length=max_iter)
@@ -409,7 +410,7 @@ def minimize_cg(
     return MinimizationResult(
         x=final.x,
         fun=final.f,
-        grad_norm=jnp.linalg.norm(final.g),
+        grad_norm=_safe_norm(final.g),
         n_iter=final.k,
         converged=final.converged,
         history=final.history,

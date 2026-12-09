@@ -74,3 +74,17 @@ def test_da_minimizer_differentiable_mode_matches_while_and_has_accurate_grad(so
 
     g_exact = jax.grad(_exact_loss)(lam0)
     np.testing.assert_allclose(float(g_ad), float(g_exact), rtol=1e-6, atol=1e-8)
+
+    # Zero-gradient start (starting at exact optimum x* -> g == 0) must not NaN-poison grad
+    x_opt = jnp.linalg.solve(A.T @ A + lam0 * jnp.eye(3), A.T @ b)
+
+    def _loss_from_opt(lam):
+        def cg_fn(x):
+            r = A @ x - b
+            return 0.5 * jnp.sum(r ** 2) + 0.5 * lam * jnp.sum(x ** 2), A.T @ r + lam * x
+
+        res = solver(cg_fn, x_opt, max_iter=5, gtol=1e-12, differentiable=True)
+        return jnp.sum(res.x ** 2)
+
+    g_at_opt = jax.grad(_loss_from_opt)(lam0)
+    assert jnp.isfinite(g_at_opt)
