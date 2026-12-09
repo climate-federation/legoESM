@@ -752,22 +752,23 @@ def si3_hfn_category_bounds(
             d_hi_mean = primal_out.hi_mean * scale
             return primal_out, SI3CategoryBounds(hi_max=d_hi_max, hi_mean=d_hi_mean)
 
-        return _solve(jnp.asarray(rn_himean, dtype=jnp.float64))
+        return _solve(jnp.asarray(rn_himean, dtype=_si3_default_dtype()))
 
     if opt_hips != 0:
         raise ValueError(f"Unsupported opt_hips={opt_hips}; expected 0 (NEMO 5.0.2 np_cathfn), 1, or 2")
 
     sr = nemo_source_round
-    himean_f64 = jnp.asarray(rn_himean, dtype=jnp.float64)
-    himax_f64 = jnp.asarray(rn_himax, dtype=jnp.float64)
-    zalpha = jnp.asarray(_HFN_ALPHA, dtype=jnp.float64)
+    _dt = _si3_default_dtype()
+    himean_f64 = jnp.asarray(rn_himean, dtype=_dt)
+    himax_f64 = jnp.asarray(rn_himax, dtype=_dt)
+    zalpha = jnp.asarray(_HFN_ALPHA, dtype=_dt)
     inv_zalpha = jnp.asarray(
-        np.float64(np.float32(1.0)) / np.float64(_HFN_ALPHA), dtype=jnp.float64
+        np.float64(np.float32(1.0)) / np.float64(_HFN_ALPHA), dtype=_dt
     )
     zhmax = sr(3.0 * himean_f64)
     zhmax_p1_pow = sr(jnp.power(sr(zhmax + 1.0), zalpha))
 
-    hi_max_list = [jnp.asarray(0.0, dtype=jnp.float64)]
+    hi_max_list = [jnp.asarray(0.0, dtype=_dt)]
     for jl in range(1, jpl + 1):
         znum = sr(float(jpl) * zhmax_p1_pow)
         zden = sr(sr(float(jpl - jl) * zhmax_p1_pow) + float(jl))

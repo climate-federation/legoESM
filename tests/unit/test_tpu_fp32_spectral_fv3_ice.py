@@ -38,7 +38,10 @@ from legoesm.ice.si3_orca2_state import (
 
 @pytest.fixture(autouse=True)
 def _enable_x64():
+    prev = jax.config.read("jax_enable_x64")
     jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", prev)
 
 
 def test_spectral_pe_and_sw_respect_tpu_no_float64():
@@ -109,3 +112,14 @@ def test_si3_state_and_bisection_bounds_respect_tpu_no_float64():
             np.asarray(b_64.hi_mean),
             rtol=1e-4,
         )
+
+        # default bounds (opt_hips=0, NEMO np_cathfn) are fp32 too
+        st_def = SI3State.zeros(4, 4)
+        assert st_def.bounds.hi_max.dtype == jnp.float32
+        assert st_def.bounds.hi_mean.dtype == jnp.float32
+        # the custom JVP's tangents match the fp32 primal
+        _, t = jax.jvp(
+            lambda h: si3_hfn_category_bounds(jpl=5, rn_himean=h, opt_hips=2).hi_mean,
+            (2.0,), (1.0,),
+        )
+        assert t.dtype == jnp.float32 and bool(jnp.all(jnp.isfinite(t)))
