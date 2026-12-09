@@ -36,11 +36,15 @@ probe() { # resolution, hours, budget-every, out dir, devices
     --budget-every "$3" --plot-dir "$4" --devices "$5" ${6:+--dump-state "$6"}
 }
 export -f probe; export PY
+# --mem makes Slurm raise SLURM_CPUS_PER_TASK above the requested 16, which
+# srun then refuses as a conflict; state the request once, on each srun.
+unset SLURM_CPUS_PER_TASK SLURM_TRES_PER_TASK
+SR="srun --cpus-per-task=16 --kill-on-bad-exit=1"
 PR=${PARITY_RES:-96}; PH=${PARITY_HOURS:-3}
 echo "=== parity C$PR $PH h, one GPU"
-srun --nodes=1 --ntasks=1 --gres=gpu:1 bash -c 'probe "$1" "$2" 1 "$0/one" 1 "$0/one/state.npz"' "$OUT" $PR $PH || { echo "parity one-GPU run failed"; exit 3; }
+$SR --nodes=1 --ntasks=1 --gres=gpu:1 bash -c 'probe "$1" "$2" 1 "$0/one" 1 "$0/one/state.npz"' "$OUT" $PR $PH || { echo "parity one-GPU run failed"; exit 3; }
 echo "=== parity C$PR $PH h, six GPUs"
-srun --ntasks=6 bash -c 'probe "$1" "$2" 1 "$0/six" 6 "$0/six/state.npz"' "$OUT" $PR $PH || { echo "parity six-GPU run failed"; exit 3; }
+$SR --ntasks=6 bash -c 'probe "$1" "$2" 1 "$0/six" 6 "$0/six/state.npz"' "$OUT" $PR $PH || { echo "parity six-GPU run failed"; exit 3; }
 "$PY" - "$OUT" "${PARITY_TOL:-1e-6}" <<'PYEOF' || { echo "parity check failed"; exit 4; }
 import json, sys
 import numpy as np
@@ -53,6 +57,7 @@ worst = 0.0
 for k in a:
     if k != "t_s":
         d = max(abs(y / x - 1.0) for x, y in zip(a[k], b[k]))
+        worst = max(worst, d)
         print(f"[PARITY] budget {k}: max relative difference six vs one GPU, {len(a[k])} samples: {d:.3e}")
 sa, sb = (np.load(f"{out}/{d}/state.npz") for d in ("one", "six"))
 assert set(sa.files) == set(sb.files)
@@ -65,7 +70,7 @@ for k in sa.files:
     print(f"[PARITY] state {k}: max|six - one| / max|one| = {d:.3e}")
 sys.exit(0 if worst <= tol else f"[PARITY] FAILED: {worst:.3e} > {tol:g}")
 PYEOF
-echo "=== C${RES:-384}, six GPUs"; srun --ntasks=6 bash -c 'probe "$1" 3 12 "$0/run" 6' "$OUT" "${RES:-384}"
+echo "=== C${RES:-384}, six GPUs"; $SR --ntasks=6 bash -c 'probe "$1" 3 12 "$0/run" 6' "$OUT" "${RES:-384}"
 RC=$?
 echo "run_rc=$RC"
 exit $RC
