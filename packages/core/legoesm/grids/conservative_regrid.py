@@ -693,6 +693,49 @@ def apply_conservative_regrid(
     return out.reshape(leading + tuple(weights.dst_shape))
 
 
+def slice_regrid_weights_dst_rows(
+    weights: ConservativeRegridWeights,
+    row_start: int,
+    row_end: int,
+) -> ConservativeRegridWeights:
+    """Slice ``weights`` to destination latitude rows ``[row_start, row_end)``.
+
+    Preserves every overlap pair targeting the selected destination latitude
+    band with identical source indices and float64 overlap weights while
+    rebasing ``dst_idx_flat`` to ``[0, (row_end - row_start) * n_dst_lon)``.
+    Concatenating band outputs along destination latitude axis 0 is therefore
+    IEEE-754 bit-identical to :func:`apply_conservative_regrid` on the global
+    weights and preserves global flux integrals to machine precision.
+    """
+    if len(weights.dst_shape) != 2:
+        raise ValueError(
+            "slice_regrid_weights_dst_rows requires a 2-D (n_dst_lat, n_dst_lon) "
+            f"destination grid; got dst_shape={weights.dst_shape!r}"
+        )
+    n_dst_lat, n_dst_lon = int(weights.dst_shape[0]), int(weights.dst_shape[1])
+    s = int(row_start)
+    e = int(row_end)
+    if s < 0 or e < s or e > n_dst_lat:
+        raise ValueError(
+            f"invalid destination row slice [{s}:{e}] for n_dst_lat={n_dst_lat}"
+        )
+    flat_lo = s * n_dst_lon
+    flat_hi = e * n_dst_lon
+    src_np = np.asarray(weights.src_idx_flat, dtype=np.int32)
+    dst_np = np.asarray(weights.dst_idx_flat, dtype=np.int32)
+    w_np = np.asarray(weights.weights)
+    mask = (dst_np >= flat_lo) & (dst_np < flat_hi)
+    n_band_rows = e - s
+    return ConservativeRegridWeights(
+        src_idx_flat=jnp.asarray(src_np[mask], dtype=jnp.int32),
+        dst_idx_flat=jnp.asarray(dst_np[mask] - flat_lo, dtype=jnp.int32),
+        weights=jnp.asarray(w_np[mask], dtype=weights.weights.dtype),
+        src_shape=weights.src_shape,
+        dst_shape=(n_band_rows, n_dst_lon),
+        n_dst_cells=n_band_rows * n_dst_lon,
+    )
+
+
 def slice_regrid_weights_dst_tile(
     weights: ConservativeRegridWeights,
     row_start: int,

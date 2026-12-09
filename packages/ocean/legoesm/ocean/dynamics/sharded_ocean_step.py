@@ -712,7 +712,7 @@ def _agree_ocean_spmd_call(mesh, state, forcing, *, where: str,
     ), context=where)
 
 
-def make_sharded_ocean_step(model, mesh):
+def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
     """Return ``step(state, dt, freshwater=None, surface_forcing=None,
     sponge=None, t_seconds=None) -> state`` running ``model.step``
     lat-band-SPMD.
@@ -1175,14 +1175,17 @@ def make_sharded_ocean_step(model, mesh):
             # JAX >= 0.8 top-level shard_map takes ``check_vma`` (the
             # replication check); the band halo reads neighbour-rank data so
             # disable it (same as the validated PCG / halo-parity shard_maps).
-            fn = jax.jit(shard_map(
-                _body,
-                mesh=mesh,
-                in_specs=(in_spec, forcing_spec, geom_spec, vmask_spec,
-                          zc_spec, iwm_spec, cfg_spec, P()),
-                out_specs=in_spec,
-                check_vma=False,
-            ))
+            fn = jax.jit(
+                shard_map(
+                    _body,
+                    mesh=mesh,
+                    in_specs=(in_spec, forcing_spec, geom_spec, vmask_spec,
+                              zc_spec, iwm_spec, cfg_spec, P()),
+                    out_specs=in_spec,
+                    check_vma=False,
+                ),
+                donate_argnums=(0,) if donate_state else (),
+            )
             _cache[key] = fn
         # Arm the SPMD halo backend ONLY around the call, then RESTORE the
         # previous backend (codex finding): leaving it globally armed makes a
