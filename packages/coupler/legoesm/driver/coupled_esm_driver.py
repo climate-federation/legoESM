@@ -35,6 +35,29 @@ _HANDBACK_KEYS = ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y")
 _SECONDS_PER_DAY = 86400.0
 
 
+@jax.jit
+def _insolation_weighted_cosine(lat, lon, doy, hour, orbit):
+    """Integral of daylight cosine squared divided by integral of daylight cosine.
+
+    Interpolate the signed host cosine between equally spaced time nodes.
+    On each interval integrate only its sunlit fraction, including partial
+    intervals at sunrise and sunset. Equal endpoints also cover a zero-duration
+    diagnostic call (instantaneous geometry).
+    """
+    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+
+    mu = jax.vmap(lambda d, h: cos_zenith_angle(lat, lon, d, h, orbit=orbit))(doy, hour)
+    low = jnp.minimum(mu[:-1], mu[1:])
+    high = jnp.maximum(mu[:-1], mu[1:])
+    # For a crossing, the daylight duration fraction is high / (high - low).
+    crosses = (low < 0.0) & (high > 0.0)
+    fraction = jnp.where(crosses, high / jnp.where(crosses, high - low, 1.0), 1.0)
+    a, b = jnp.maximum(low, 0.0), jnp.maximum(high, 0.0)
+    first = jnp.sum(fraction * (a + b) / 2.0, axis=0)
+    second = jnp.sum(fraction * (a * a + a * b + b * b) / 3.0, axis=0)
+    return second / jnp.where(first > 0.0, first, 1.0)
+
+
 def _total_ice_sic(ice_state):
     """Total sea-ice concentration [0-1] on the grid, from either a scalar
     :class:`SeaIceState` (``concentration`` is grid-shaped) or a multi-category
@@ -183,6 +206,49 @@ def _restore_pytree_from_npz(state, data, prefix: str, ckpt_name: str,
     )
 
 
+def check_soil_layer_checkpoint(sfc_state, checkpoint_keys) -> bool:
+    """Refuse a two-layer slab checkpoint for a single-layer run.
+
+    Its ``T_soil`` is the TOP layer only; restored as the whole slab it would
+    create or destroy heat (RULE 0).  Returns whether the checkpoint carries
+    the lower layer.  Call BEFORE restoring, so a refusal mutates nothing.
+    """
+    from legoesm.land.state import LandState
+
+    has_low = any(k.startswith("sfc_") and "T_soil_low" in k for k in checkpoint_keys)
+    land = sfc_state.land
+    if isinstance(land, LandState) and land.T_soil_low is None and has_low:
+        raise ValueError(
+            "Coupled checkpoint carries a two-layer slab soil (land.T_soil_low) "
+            "but this run is single-layer (LandConfig.two_layer_soil=False): "
+            "restoring its top-layer T_soil as the whole slab would change the "
+            "stored heat.  Restart with two_layer_soil=True.")
+    return has_low
+
+
+def seed_lower_soil_layer(sfc_state, checkpoint_keys):
+    """Two-layer slab soil restarted from a checkpoint without the lower layer.
+
+    A single-layer checkpoint restored into a ``LandConfig.two_layer_soil`` run
+    leaves ``land.T_soil_low`` at its fresh-init value (``_restore_pytree_from_npz``
+    warns and keeps absent leaves); seed it from the RESTORED ``T_soil`` instead,
+    so switching the two-layer soil on at a restart starts with no inter-layer
+    gradient.  No-op when the checkpoint carries the lower layer or the run is
+    single-layer / multilayer.  A two-layer checkpoint restored into a
+    single-layer run is refused (its T_soil is the top layer, not the slab).
+    KNOWN LIMITATION: ``d_top`` is not stored, so a restart with a different
+    ``d_top`` reweights the stored heat.
+    """
+    land = sfc_state.land
+    has_low = check_soil_layer_checkpoint(sfc_state, checkpoint_keys)
+    if getattr(land, "T_soil_low", None) is None or has_low:
+        return sfc_state
+    logger.warning("Coupled checkpoint has no lower soil layer: seeding "
+                   "land.T_soil_low from the restored T_soil.")
+    return sfc_state._replace(land=land._replace(
+        T_soil_low=land.T_soil_low.replace(data=jnp.copy(land.T_soil.data))))
+
+
 class CoupledESMDriver:
     """Coupled atmosphere + ocean + land + carbon driver.
 
@@ -316,7 +382,20 @@ class CoupledESMDriver:
                 "JAX x64 (JAX_ENABLE_X64=1 or "
                 "jax.config.update('jax_enable_x64', True)) before setup.")
 
-        # 1. Atmosphere
+        # 1. Atmosphere (under atm_owns_surface with the 3-D WOA ocean, its
+        #    land fraction takes the ocean's dry cells as land before setup
+        #    packs its land columns)
+        cfg = self.coupled_cfg
+        if (cfg.atm_owns_surface and cfg.ocean_mode == "dynamic"
+                and cfg.ocean_ic == "woa"):
+            if self._ocean_grid_arg is not None:
+                # vote 2026-11-25 (3-0): one partition needs the ocean on the
+                # cells the atmosphere's land fraction is defined on
+                raise ValueError(
+                    "atm_owns_surface with the WOA 3-D ocean needs the ocean on "
+                    "the atmosphere's own lat-lon cells; an explicit ocean grid "
+                    "cannot share the atmosphere's land/sea partition.")
+            self._atm._land_fraction_hook = self._owned_land_fraction_hook
         self._atm.setup()
 
         # 2. Ocean (slab / two-layer)
@@ -412,6 +491,62 @@ class CoupledESMDriver:
             np.asarray(g.grid_lon),
             radius_m=np.pi * constants.R_earth, scheme="nearest")
 
+    def _default_ocean_grid(self):
+        """The atmosphere's grid; for the 3-D ocean under the lat-lon column
+        lane, the lat-lon grid those columns ravel (the 3-D ocean steps on a
+        lat-lon grid, the remap between the two is a reshape)."""
+        from legoesm.grids.column_mesh import ColumnMesh
+        native = getattr(self._atm, "_latlon_native_grid", None)
+        if (self.coupled_cfg.ocean_mode == "dynamic" and native is not None
+                and isinstance(self._atm.grid, ColumnMesh)):
+            return native
+        return self._atm.grid
+
+    def _woa_geometry(self, grid):
+        """``(model_z_coord, H_snap, wet)`` of the WOA partial-cell ocean on
+        ``grid`` (``wet``: 1 = ocean).  Computed once: the atmosphere's land
+        fraction (atm_owns_surface) and the ocean initialisation read the same
+        domain."""
+        cache = getattr(self, "_woa_geometry_cache", None)
+        if cache is not None and cache[0] is grid:
+            return cache[1]
+        from legoesm.ocean.init_latlon_cgrid import make_partial_cell_latlon
+        from legoesm.ocean.init_woa import woa_ocean_bathymetry, woa_ocean_mask
+        from legoesm.ocean.vertical import create_ocean_z_star
+        cfg = self.coupled_cfg
+        if not cfg.woa_t_path or not cfg.woa_s_path:
+            raise ValueError(
+                "ocean_ic='woa' requires woa_t_path and woa_s_path "
+                f"(got woa_t_path={cfg.woa_t_path!r}, "
+                f"woa_s_path={cfg.woa_s_path!r}).")
+        z_star = create_ocean_z_star(cfg.ocean_nlev, H_max=cfg.ocean_H_max_m)
+        ocean_mask = woa_ocean_mask(grid, cfg.woa_t_path)
+        H_woa = woa_ocean_bathymetry(grid, cfg.woa_t_path, H_max=cfg.ocean_H_max_m)
+        # Smooth + thin-cell snap + shallow-mask -> partial-cell coordinate
+        # (this is the coord the MODEL steps on, NOT the plain z-star).
+        geom = make_partial_cell_latlon(z_star, H_woa, ocean_mask)
+        self._woa_geometry_cache = (grid, geom)
+        return geom
+
+    def _owned_land_fraction_hook(self, atm, f_land):
+        """atm_owns_surface + 3-D WOA ocean: cells the ocean holds dry are land
+        for the atmosphere too (user decision 2026-11-25), so the atmosphere
+        and the ocean share one land/sea partition.  Runs inside the
+        atmosphere's setup, before it packs its land columns."""
+        native = getattr(atm, "_latlon_native_grid", None)
+        grid = native if native is not None else atm.grid
+        wet = np.asarray(self._woa_geometry(grid)[2]).reshape(np.shape(f_land)) > 0.5
+        from legoesm.grids.topography import snap_land_fraction_roundoff
+        # the snapped value: the driver snaps roundoff-below-1 to land next
+        n_bad = int(np.sum(wet & (np.asarray(
+            snap_land_fraction_roundoff(f_land)) >= 1.0)))
+        if n_bad:
+            # vote 2026-11-25 (3-0): such a cell would get no atmospheric forcing
+            raise ValueError(
+                f"{n_bad} cells are wet for the 3-D ocean but full land in the "
+                "atmosphere's land mask; the two cannot share one partition.")
+        return jnp.where(jnp.asarray(wet), f_land, 1.0).astype(f_land.dtype)
+
     def _init_ocean(self):
         """Initialize the slab/two-layer ocean (on the ocean grid)."""
         from legoesm.coupler.grid_remap import make_grid_remapper, remap_field
@@ -422,7 +557,7 @@ class CoupledESMDriver:
         # differentiable atm<->ocean remap once here (host).  When the ocean
         # defaults to the atmosphere grid the remapper is the identity and every
         # remap below is a byte-identical pass-through (standard single-grid run).
-        self._ocean_grid = self._ocean_grid_arg or self._atm.grid
+        self._ocean_grid = self._ocean_grid_arg or self._default_ocean_grid()
         self._grid_remapper = make_grid_remapper(self._atm.grid, self._ocean_grid)
         shape_2d = self._ocean_grid.grid_shape_2d
         # Per-cell ocean area weights for the global-mean SST / drift metric.
@@ -436,6 +571,16 @@ class CoupledESMDriver:
         sst_init_atm, _ = self._atm.get_sst_sic(0.0)
         sst_init = remap_field(sst_init_atm, self._grid_remapper.a2o)
         T_sfc_mean = float(jnp.mean(sst_init))
+
+        from legoesm.grids.voronoi import VoronoiMesh
+        if cfg.ocean_vertical_mixing is not None and not (
+                cfg.ocean_mode == "dynamic"
+                and isinstance(self._ocean_grid, VoronoiMesh)):
+            raise ValueError(
+                f"ocean_vertical_mixing={cfg.ocean_vertical_mixing!r} is wired "
+                "for the co-located MPAS dynamic ocean only; got ocean_mode="
+                f"{cfg.ocean_mode!r} on a {type(self._ocean_grid).__name__} "
+                "ocean grid.  Leave it unset (None) for the lane's own closure.")
 
         # Dispatch on ocean_mode (explicit; ValueError on unknown — no silent
         # else->slab, per the CLAUDE.md dispatch-hardening rule).
@@ -513,6 +658,10 @@ class CoupledESMDriver:
         if isinstance(self._ocean_grid, VoronoiMesh):
             self._init_mpas_dynamic_ocean(T_sfc_mean)
             return
+        if self._atm.config.geography:
+            raise ValueError(
+                "geography with a lat-lon/tripole dynamic ocean is not supported "
+                "yet (only the co-located MPAS ocean reads it); refusing")
         from legoesm.grids.latlon import LatLonGrid
         from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
             LatLonCGridOceanModel,
@@ -541,6 +690,13 @@ class CoupledESMDriver:
                 f"remap; got ocean grid {type(self._ocean_grid).__name__}. "
                 "Cube / MPAS ocean grids need the deferred cross-family "
                 "spherical-overlap remap.")
+        if self._grid_remapper.reshape and not cfg.atm_owns_surface:
+            # vote 2026-11-25 (3-0): the blended path's cross-grid fractions
+            # were never audited for the column lane's shapes and budgets.
+            raise ValueError(
+                "the 3-D ocean under the lat-lon column lane runs only with "
+                "atm_owns_surface=True (the atmosphere owns land and open "
+                "water); the coupler-blended surface is not supported there.")
         if _is_tripole_grid:
             # Tripole ocean: build with the OMIP-validated cold-start recipe
             # (NOT the lat-lon smc03/rk3 recipe below — they differ and mixing
@@ -579,25 +735,9 @@ class CoupledESMDriver:
             #     pycnocline seeds the geostrophic-adjustment blow-up);
             #   * apply_balanced_init (geostrophic / level-of-no-motion balance);
             #   * the CFL-capped Laplacian-Smagorinsky viscosity (set in ocfg).
-            from legoesm.ocean.init_woa import (
-                woa_ocean_mask, woa_ocean_bathymetry, init_ocean_from_woa,
-            )
-            from legoesm.ocean.init_latlon_cgrid import (
-                apply_balanced_init, make_partial_cell_latlon,
-            )
-            if not cfg.woa_t_path or not cfg.woa_s_path:
-                raise ValueError(
-                    "ocean_ic='woa' requires woa_t_path and woa_s_path "
-                    f"(got woa_t_path={cfg.woa_t_path!r}, "
-                    f"woa_s_path={cfg.woa_s_path!r}).")
-            ocean_mask = woa_ocean_mask(self._ocean_grid, cfg.woa_t_path)
-            H_woa = woa_ocean_bathymetry(
-                self._ocean_grid, cfg.woa_t_path, H_max=cfg.ocean_H_max_m)
-            # Smooth + thin-cell snap + shallow-mask -> partial-cell coordinate
-            # (this is the coord the MODEL steps on, NOT the plain z-star).
-            model_z_coord, H_snap, land_np = make_partial_cell_latlon(
-                z_star, H_woa, ocean_mask,
-            )
+            from legoesm.ocean.init_woa import init_ocean_from_woa
+            from legoesm.ocean.init_latlon_cgrid import apply_balanced_init
+            model_z_coord, H_snap, land_np = self._woa_geometry(self._ocean_grid)
             land_mask = jnp.asarray(land_np, dtype=_sd)   # 1=ocean, 0=land
             _wet = land_np > 0.5
             # Bathymetry on the state: snapped depth on wet cells, H_max on land
@@ -931,7 +1071,7 @@ class CoupledESMDriver:
         from legoesm.ocean.fidelity.nemo_match_recipe import (
             nemo_match_mpas_model_config,
         )
-        from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+        from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
         from legoesm.ocean.vertical import create_ocean_z_star
         from legoesm import constants
 
@@ -962,6 +1102,30 @@ class CoupledESMDriver:
                     scheme="none")),
             normalize_freshwater=True,
         )
+        vmix = cfg.ocean_vertical_mixing
+        if vmix == "tke":
+            # The OMIP MPAS production card (--mpas-vmix tke --tke-surface-bc
+            # nemo_dirichlet --tke-mxl-choice 3 --tke-prognostic
+            # --tke-kappa-convention veros_sqrte), stated explicitly.  No IWM:
+            # its forcing map is Earth's internal-wave energy (VOTED V3 a/a/a).
+            from legoesm.ocean.fidelity.orca1_zdftke_card import (
+                mpas_tke_card_environment, orca1_zdftke_config,
+            )
+            from legoesm.ocean.physics.vertical_mixing.config import (
+                VerticalMixingConfig,
+            )
+            config = config._replace(physics=config.physics._replace(
+                vertical_mixing=VerticalMixingConfig(
+                    scheme="tke",
+                    tke=orca1_zdftke_config(
+                        surface_bc="nemo_dirichlet", mxl_choice=3,
+                        prognostic=True, kappa_convention="veros_sqrte"))))
+            # molecular backgrounds + no preset convection, as OMIP runs it
+            config = mpas_tke_card_environment(config)
+        elif vmix not in (None, "kpp"):
+            raise ValueError(
+                f"unknown ocean_vertical_mixing scheme {vmix!r}; must be one of "
+                "None, 'kpp', 'tke'.")
         self._ocean_model = MPASOceanModel(mesh, z_coord, config)
         # Stratified rest cold start (zero velocity/SSH, exponential T, uniform
         # S).  land_lat_threshold=90 => all-ocean, matching a co-located
@@ -969,11 +1133,72 @@ class CoupledESMDriver:
         # rationale as the lat-lon ocean_ic='rest' branch.  The surface layer
         # starts near the atmosphere's mean SST (T_sfc_mean [K] -> degC) so the
         # cold start is not shocked by a large air-sea temperature jump.
-        T_surf_C = float(T_sfc_mean) - float(constants.T_freeze)
+        if cfg.ocean_ic == "qobs":
+            from legoesm.forcing.analytical import qobs_sst_C
+            T_surf_C = qobs_sst_C(np.degrees(np.asarray(mesh.latCell)))
+            # cold-over-warm is unstable at 35 psu: deep water no warmer than
+            # the surface (VOTED a/a/c), so polar columns start neutral
+            T_deep_C = np.minimum(REST_T_DEEP_C, T_surf_C)
+        elif cfg.ocean_ic == "rest":
+            T_surf_C = float(T_sfc_mean) - float(constants.T_freeze)
+            T_deep_C = REST_T_DEEP_C
+        else:
+            raise ValueError(
+                f"MPAS ocean: ocean_ic must be 'rest' or 'qobs', got {cfg.ocean_ic!r}.")
         self._ocean_state = rest_state_mpas_ocean(
-            mesh, z_coord, T_water_init_C=T_surf_C, H_max=cfg.ocean_H_max_m,
+            mesh, z_coord, T_water_init_C=T_surf_C, T_deep=T_deep_C, H_max=cfg.ocean_H_max_m,
             land_lat_threshold=90.0,
         )
+        geo = self._atm.config.geography
+        if geo:
+            # depth from the geography, wet = atm f_land < 1 on the shared mesh
+            # (no air-sea flux lands on a dry ocean cell; user 2026-11-20).
+            # Built on the global mesh then sliced to this rank's cells, as the
+            # atm terrain is; then the OMIP realistic recipe: snap thin bottom
+            # cells, partial-cell coordinate, model rebuilt on it.
+            from legoesm.core.field import Field
+            from legoesm.grids.geography import geography_ocean_depth
+            from legoesm.ocean.bathymetry import BathymetryConfig, snap_partial_cells
+            from legoesm.ocean.vertical import create_partial_cell_coordinate
+            if mesh is not self._atm.grid:
+                raise ValueError(
+                    "geography with an MPAS ocean on its own mesh is not supported "
+                    "yet (the wet mask is the atmosphere's land fraction, cell by "
+                    "cell); refusing")
+            layout = getattr(self._atm, "_voronoi_layout", None)
+            if layout is not None:
+                # VOTED a/a/a, widened (codex r5): the dry->wet flux routing is
+                # built from the rank-local wet mask and the snap-to-zero
+                # refusal below counts rank-local cells, so either could fire on
+                # some ranks only; refused on every rank until both are global
+                raise ValueError(
+                    f"geography {geo} on a partitioned (multi-rank) MPAS ocean is "
+                    "not supported yet (dry-cell flux routing and the wet-cell "
+                    "checks are rank-local); run it on one process")
+            depth = geography_ocean_depth(
+                self._atm._grid_global if layout is not None else mesh, geo,
+                H_min=BathymetryConfig().H_min, H_max=cfg.ocean_H_max_m)
+            if layout is not None:
+                depth = depth[np.asarray(layout.partition.local_cells)]
+            wet = np.asarray(self._atm._f_land, dtype=np.float64).ravel() < 1.0
+            _sd = self._ocean_state.H_bathy.data.dtype
+            H = snap_partial_cells(jnp.asarray(np.where(wet, depth, 0.0), dtype=_sd),
+                                   z_coord)
+            n_dried = int(np.sum(wet & (np.asarray(H) <= 0.0)))
+            if n_dried:
+                raise ValueError(
+                    f"geography {geo}: {n_dried} ocean cells snap to zero depth "
+                    "(shallower than 30% of the top ocean level); the ocean wet "
+                    "mask would no longer match the atmosphere's land fraction")
+            z_coord = create_partial_cell_coordinate(z_coord, H)
+            self._ocean_model = MPASOceanModel(mesh, z_coord, config)
+            self._ocean_state = self._ocean_state._replace(
+                H_bathy=Field(data=H, name="H_bathy", dims=("nCells",), units="m"),
+                land_mask=Field(data=jnp.asarray(wet, dtype=_sd), name="land_mask",
+                                dims=("nCells",), units="1"))
+        # Prognostic TKE carry: None -> Field once, before the first step and
+        # before any restart load (the restore template must carry it).
+        self._ocean_state = self._ocean_model.seed_tke(self._ocean_state)
         self._ocean_step = self._ocean_model.step
         self._ocean_z_coord = z_coord
         self._ocean_land_mask = self._ocean_state.land_mask.data
@@ -986,7 +1211,7 @@ class CoupledESMDriver:
         self._ocean_S_target = None
         _ocean_frac = float(jnp.mean(self._ocean_land_mask))
         logger.info(
-            "  Ocean: mode=dynamic (3D MPASOceanModel, voronoi), ic=rest, "
+            f"  Ocean: mode=dynamic (3D MPASOceanModel, voronoi), ic={cfg.ocean_ic}, "
             f"ocean_frac={_ocean_frac:.2f}, nlev={cfg.ocean_nlev}, "
             f"ocean_dt={cfg.ocean_dt_s}s, surface_forcing=none(coupled), "
             "normalize_freshwater=True")
@@ -1004,6 +1229,53 @@ class CoupledESMDriver:
         cfg = self.coupled_cfg
         shape_2d = self._atm.grid.grid_shape_2d
         _sd = get_policy().storage
+        from legoesm.grids.geography import geography_has_land
+        if self._atm.config.geography and cfg.f_land_mode != "analytical":
+            # 'zero' would put ocean fluxes on dry cells, 'from_ocean' full
+            # ocean weight on fractional coasts
+            raise ValueError(
+                f"geography needs f_land_mode='analytical' (the coupler's land "
+                f"fraction is the geography's, read from the atmosphere); got "
+                f"{cfg.f_land_mode!r}")
+        if self._atm.config.geography and cfg.land_mode != "none":
+            # VOTED b/b/b: the coupler's land tile cannot close water/energy
+            # with the atmosphere on the MPAS column lane (no flux handback;
+            # each side computes its own land fluxes) and gives the slab's
+            # two-leaf canopy generic geometry; geography land is the
+            # atmosphere's own multilayer land
+            raise ValueError(
+                "geography with the coupler's own land tile is not supported: "
+                "use land_mode='none' with atm_owns_surface=True (the "
+                "atmosphere's multilayer land reads the geography)")
+        if (self._atm.config.geography and not cfg.atm_owns_surface
+                and geography_has_land(self._atm.config.geography)):
+            # land_mode='none' with analytical f_land would still step a generic
+            # slab over the geography's land; has-land is read from the file so
+            # every MPI rank agrees
+            raise ValueError(
+                "geography has land but no land model runs on it: use "
+                "atm_owns_surface=True (the atmosphere's land reads the geography)")
+        if (self._atm.config.geography and cfg.atm_owns_surface
+                and self._atm.config.use_multilayer_land
+                and not geography_has_land(self._atm.config.geography)):
+            # an all-ocean geography runs no land model (the ice/lake handback
+            # enters the atmosphere's flux kernel directly); a land model
+            # here would build no soil column; refused at setup, on every rank
+            raise ValueError(
+                f"geography {self._atm.config.geography} is all ocean: the "
+                "atmosphere's land model would build no land columns there. "
+                "Set use_multilayer_land=False (the coupler's ice/lake "
+                "handback needs no land model on an all-ocean geography).")
+        if (self._atm.config.geography and cfg.atm_owns_surface
+                and not self._atm.config.use_multilayer_land
+                and geography_has_land(self._atm.config.geography)):
+            # coupled, the atmosphere's slab land is switched off (the coupler
+            # owns land) and atm_owns_surface steps no coupler land tile, so
+            # only the atmosphere's multilayer land can run on the land cells
+            raise ValueError(
+                "geography has land and atm_owns_surface=True, but the "
+                "atmosphere runs no land model on it (use_multilayer_land=False); "
+                "land cells would be passive.  Set use_multilayer_land=True.")
 
         coupler_cfg = self._coupler_config or CouplerConfig()
         self._coupler_cfg = coupler_cfg  # reused by the 3D-ocean flux assembly
@@ -1206,8 +1478,11 @@ class CoupledESMDriver:
             f_land = jnp.zeros(shape_2d, dtype=_sd)
         elif cfg.f_land_mode == "analytical":
             # Use driver's land mask if non-trivial; otherwise generate one
-            # based on latitude (simple continents approximation).
-            if (self._atm._f_land is not None
+            # based on latitude (simple continents approximation).  A
+            # geography's mask is taken as-is, even all ocean.
+            if self._atm.config.geography:
+                f_land = self._atm._f_land   # no-land-model refusal: setup top
+            elif (self._atm._f_land is not None
                     and float(jnp.max(self._atm._f_land)) > 0):
                 f_land = self._atm._f_land
             elif cfg.land_mode != "none":
@@ -1708,8 +1983,14 @@ class CoupledESMDriver:
     # Coupling step
     # ==================================================================
 
-    def _build_atm_forcing(self, day: float):
-        """Build AtmToSurface from atmosphere state and physics."""
+    def _build_atm_forcing(self, day: float, *, segment_seconds: float = 0.0):
+        """Build surface forcing at the segment ending on ``day``.
+
+        With a daily cycle, ``cos_zenith`` is the insolation-weighted mean of
+        the host solar cosine over the segment; the downward radiation remains
+        the atmosphere's segment mean. Direct callers without a segment
+        duration get the cosine at the supplied instant.
+        """
         from legoesm.core.coupling_fields import AtmToSurface
         from legoesm.forcing.surface_utils import (
             blend_surface_temperature,
@@ -1908,22 +2189,31 @@ class CoupledESMDriver:
         lat = self._atm._grid_lat
         if lat is not None:
             from legoesm.atmosphere.physics.radiation.solar import (
-                daily_mean_insolation, earth_orbit, earth_sun_distance_factor,
+                daily_mean_insolation, earth_sun_distance_factor,
             )
             # Solar constant from legoesm.constants per CLAUDE.md.
             # ``acfg.S_0`` allows override for sensitivity studies.
             S_0 = acfg.S_0
             # Realistic orbit (Berger 1978) when enabled; None ⇒ circular.
-            _orbit = (earth_orbit()
-                      if getattr(acfg, "orbital_insolation", False) else None)
-            _eccf = (earth_sun_distance_factor(float(doy), _orbit)
-                     if _orbit is not None else 1.0)
-            Q_daily = daily_mean_insolation(lat, float(doy), S_0=S_0,
-                                            orbit=_orbit)
-            # cos_zen is a geometric optical-path cosine: use the orbital
-            # declination but divide out the (a/r)^2 flux factor so it stays
-            # <= 1.  _eccf == 1.0 on the circular orbit ⇒ bit-identical.
-            cos_zen = jnp.clip(Q_daily / (_eccf * S_0), 0.0, 1.0)
+            from legoesm.driver.orbit import experiment_orbit
+            _orbit = experiment_orbit(acfg)
+            if acfg.diurnal_cycle:
+                # Five-minute spacing limits linear interpolation error in the
+                # diurnal cosine to (2*pi*5/1440)^2 / 8, below 6e-5.
+                intervals = max(1, int(np.ceil(segment_seconds / 300.0)))
+                days = np.linspace(day - segment_seconds / _SECONDS_PER_DAY,
+                                   day, intervals + 1)
+                sun_doy, sun_seconds = self._atm._calendar_for_radiation(days)
+                cos_zen = _insolation_weighted_cosine(
+                    lat, self._atm._grid_lon, sun_doy, sun_seconds / 3600.0, _orbit)
+            else:
+                _eccf = (earth_sun_distance_factor(float(doy), _orbit)
+                         if _orbit is not None else 1.0)
+                Q_daily = daily_mean_insolation(lat, float(doy), S_0=S_0,
+                                                orbit=_orbit)
+                # Geometric optical-path cosine: divide out the orbital
+                # (a/r)^2 flux factor. Preserve the daily-mean path exactly.
+                cos_zen = jnp.clip(Q_daily / (_eccf * S_0), 0.0, 1.0)
         else:
             cos_zen = jnp.full_like(p_s, 0.5)
 
@@ -2016,14 +2306,67 @@ class CoupledESMDriver:
         import math
         n_o = max(1, math.ceil(dt / self.coupled_cfg.ocean_dt_s))
         odt = dt / n_o
-        for _ in range(n_o):
-            self._ocean_state = self._ocean_step(
-                self._ocean_state, odt, freshwater=fw, surface_forcing=sf,
+        _om = getattr(self, "_ocean_model", None)
+        if (
+            n_o > 1
+            and _om is not None
+            and hasattr(_om, "_step_impl")
+            and self._ocean_step == getattr(_om, "step", None)
+            and not bool(getattr(getattr(_om, "config", None), "tidal_forcing", None)
+                         and _om.config.tidal_forcing.enabled)
+        ):
+            if hasattr(_om, "_seed_tke_preclosure_carry"):
+                self._ocean_state = _om._seed_tke_preclosure_carry(self._ocean_state)
+            if hasattr(_om, "prime_step_caches"):
+                _om.prime_step_caches(self._ocean_state)
+            if (
+                hasattr(_om, "check_vorticity_filter_stability")
+                and not getattr(_om, "_vf_checked", True)
+            ):
+                _om.check_vorticity_filter_stability(float(odt))
+                _om._vf_checked = True
+            _scan_cache = getattr(self, "_ocean_subcycle_cache", None)
+            if _scan_cache is None:
+                _scan_cache = {}
+                self._ocean_subcycle_cache = _scan_cache
+            _skey = (
+                n_o,
+                jax.tree.structure(self._ocean_state),
+                jax.tree.structure(fw),
+                jax.tree.structure(sf),
             )
+            _sub_fn = _scan_cache.get(_skey)
+            if _sub_fn is None:
+                @jax.jit
+                def _sub_fn(st_in, odt_in, fw_in, sf_in):
+                    def _sub_body(st, _):
+                        return _om._step_impl(
+                            st, odt_in, freshwater=fw_in, surface_forcing=sf_in,
+                        ), None
+                    st_out, _ = jax.lax.scan(_sub_body, st_in, xs=None, length=n_o)
+                    return st_out
+                _scan_cache[_skey] = _sub_fn
+            self._ocean_state = _sub_fn(
+                self._ocean_state,
+                jnp.asarray(odt, dtype=self._ocean_state.eta.data.dtype),
+                fw,
+                sf,
+            )
+        else:
+            for _ in range(n_o):
+                self._ocean_state = self._ocean_step(
+                    self._ocean_state, odt, freshwater=fw, surface_forcing=sf,
+                )
         # Optional WOA surface T/S restoring (coupled spin-up anchor) — applied
         # once per coupling step over the full dt; no-op when the restoring
         # timescales are 0 or no WOA target was loaded (byte-identical).
         self._apply_ocean_restoring(dt)
+
+    def _ocean_ice_concentration(self, like):
+        """Sea-ice concentration [0-1] on the ocean grid, shaped like ``like``
+        (0 with no ice state).  Read only by closures with an under-ice option
+        switched on (the TKE card's eice=3); every other consumer gates on it."""
+        return jnp.zeros_like(like) + (1.0 - self._slab_open_water_frac())
 
     def _slab_open_water_frac(self):
         """Ice-free fraction of the slab's water area, on the ocean grid.
@@ -2471,6 +2814,7 @@ class CoupledESMDriver:
         sf = OceanSurfaceForcing(
             sw_down=sw_pen, q_net=q_net,
             tau_x=tau_x, tau_y=tau_y, salt_flux=salt_flux, freshwater=None,
+            ice_concentration=self._ocean_ice_concentration(q_net),
         )
         return sf, fw
 
@@ -2631,7 +2975,8 @@ class CoupledESMDriver:
             ice_fw=to_o(prev.ice_lake_freshwater_flux))
         sf = OceanSurfaceForcing(
             sw_down=to_o(sw_cell), q_net=q_net, tau_x=tau_x, tau_y=tau_y,
-            salt_flux=to_o(prev.salt_flux), freshwater=None)
+            salt_flux=to_o(prev.salt_flux), freshwater=None,
+            ice_concentration=self._ocean_ice_concentration(q_net))
         self._owned_exchange_tripwire(
             {"heat": (q_cell, to_o(q_cell)), "sw": (sw_cell, sf.sw_down),
              "evap": (aux["seg_evap_ow"], fw.evap),
@@ -2677,7 +3022,7 @@ class CoupledESMDriver:
                 f"atm_owns_surface: segment {dt_segment} s != coupling_dt "
                 f"{win} s; the atmosphere's exports are the means of ONE "
                 "coupling window.")
-        atm_forcing = self._build_atm_forcing(day)
+        atm_forcing = self._build_atm_forcing(day, segment_seconds=dt_segment)
         self._last_atm_precip = atm_forcing.precip_total
         q_flux_now = None
         if getattr(self, "_qflux_forcing", None) is not None:
@@ -2718,7 +3063,7 @@ class CoupledESMDriver:
 
         from legoesm.coupler.grid_remap import remap_field, remap_surface_fields
 
-        atm_forcing = self._build_atm_forcing(day)
+        atm_forcing = self._build_atm_forcing(day, segment_seconds=dt_segment)
         # F2 (C1) tripwire: stash the precip RATE the coupler is about to
         # deliver so the segment-boundary moisture-budget residual can compare
         # it against the atmosphere's OWN column-water-vapour drain (an
@@ -2824,6 +3169,32 @@ class CoupledESMDriver:
         # Diagnostics (once per segment, not per sub-step)
         self._log_coupled_diag(day, dt_segment)
 
+    def _land_water_per_cell(self, f_land):
+        """Whole-cell land water [kg/m^2] of the land model that is stepped:
+        the atmosphere's own land under ``atm_owns_surface`` (the coupler's
+        land tile is never stepped there), else the coupler's land tile."""
+        from legoesm.diagnostics.water_budget import (
+            land_water_content_multilayer, land_water_content_slab)
+        from legoesm.land.state import MultiLayerLandState
+        if self.coupled_cfg.atm_owns_surface:
+            land = self._atm._land_ml_state
+            fl = f_land.reshape(-1)
+            w = land_water_content_multilayer(
+                land.theta_soil, self._atm._land_soil_dz(), land.snow_depth,
+                fl, surface_water=land.surface_water)
+            if land.W_canopy is not None:
+                w = w + fl * land.W_canopy
+            return w
+        land = self._sfc_state.land
+        if isinstance(land, MultiLayerLandState):
+            from legoesm.land.soil_grid import make_soil_grid
+            dz = make_soil_grid(self._land_cfg.soil_grid).dz
+            return land_water_content_multilayer(
+                land.theta_soil, dz, land.snow_depth, f_land.reshape(-1),
+                surface_water=land.surface_water)
+        return land_water_content_slab(
+            land.W_bucket.data, land.snow_depth.data, f_land)
+
     def _log_coupled_diag(self, day, dt_segment=0.0):
         """Record coupled diagnostics for this segment.
 
@@ -2904,8 +3275,9 @@ class CoupledESMDriver:
             cwv_now = column_water_vapor(
                 _qv, _ps, jnp.asarray(self._atm.sigma.dsigma),
             )
+            _pending_scalars: dict[str, object] = {}
             if self._cwv_prev is not None:
-                diag["water_atm_residual_kg_m2_s_global"] = float(
+                _pending_scalars["water_atm_residual_kg_m2_s_global"] = (
                     atm_moisture_residual(
                         cwv_now, self._cwv_prev,
                         self._last_sfc_response.surface_mass_flux,
@@ -2914,14 +3286,25 @@ class CoupledESMDriver:
                     )
                 )
             self._cwv_prev = cwv_now
+        else:
+            _pending_scalars = {}
         for _k, _v in (getattr(self, "_last_owned_exchange_residual", None)
                        or {}).items():
-            diag[f"owned_{_k}_residual_global"] = float(_v)
+            _pending_scalars[f"owned_{_k}_residual_global"] = _v
         _rexp = getattr(self, "_last_runoff_export_integral_ranklocal", None)
         _rapp = getattr(self, "_last_runoff_applied_integral_ranklocal", None)
         if _rexp is not None and _rapp is not None:
-            diag["water_runoff_residual_kg_s_global"] = (
-                float(_rexp) - float(_rapp))
+            _pending_scalars["__rexp"] = _rexp
+            _pending_scalars["__rapp"] = _rapp
+        if _pending_scalars:
+            _keys = list(_pending_scalars.keys())
+            _vals = jax.device_get(tuple(_pending_scalars[k] for k in _keys))
+            _host_map = {k: float(v) for k, v in zip(_keys, _vals)}
+            if "__rexp" in _host_map:
+                diag["water_runoff_residual_kg_s_global"] = (
+                    _host_map.pop("__rexp") - _host_map.pop("__rapp")
+                )
+            diag.update(_host_map)
 
         # --- F2 closed water-INVENTORY residual (tripwire C: ice-fraction
         #     precip destroyed, H2).  DIAGNOSTIC-ONLY, host-side float() off the
@@ -2947,12 +3330,9 @@ class CoupledESMDriver:
                 from legoesm.diagnostics.water_budget import (
                     area_integral,
                     ice_water_content,
-                    land_water_content_multilayer,
-                    land_water_content_slab,
                     water_inventory_residual,
                 )
                 from legoesm.ice.state import DynamicSeaIceState
-                from legoesm.land.state import MultiLayerLandState
                 atm_area = getattr(self._atm.grid, "grid_area", None)
                 if atm_area is not None and self._tile_config is not None:
                     p_s = self._atm.state.p_s.data
@@ -2979,17 +3359,7 @@ class CoupledESMDriver:
                     w_ice = ice_water_content(
                         ice.h_ice.data, ice.concentration.data, f_water,
                         h_snow=_hsnow)
-                    land = self._sfc_state.land
-                    if isinstance(land, MultiLayerLandState):
-                        from legoesm.land.soil_grid import make_soil_grid
-                        dz = make_soil_grid(self._land_cfg.soil_grid).dz
-                        w_land = land_water_content_multilayer(
-                            land.theta_soil, dz, land.snow_depth,
-                            f_land.reshape(-1),
-                            surface_water=land.surface_water)
-                    else:
-                        w_land = land_water_content_slab(
-                            land.W_bucket.data, land.snow_depth.data, f_land)
+                    w_land = self._land_water_per_cell(f_land)
                     # W_lake = 0 (fixed-depth two-layer lake stores no water).
                     # Flatten every per-cell term so a multilayer land (ncol,)
                     # and the spatial atm/ice terms integrate uniformly on the
@@ -3134,10 +3504,11 @@ class CoupledESMDriver:
         elapsed_day = day - self.atm_config.start_day
         coupled_path = self.output_dir / f"coupled_day_{int(elapsed_day):04d}.npz"
         arrays = self.coupled_checkpoint_arrays()
-        if arrays:
+        if arrays and jax.process_index() == 0:
             # The atmosphere step this file pairs with: sub-daily saves can
             # reuse this name under a different atmosphere file name, and the
-            # resume refuses a mismatched pair (P5b).
+            # resume refuses a mismatched pair (P5b).  Root-gated to match
+            # self._atm.save_checkpoint under multi-process SPMD/MPI.
             arrays["_atm_step"] = np.asarray(int(step), dtype=np.int64)
             np.savez(coupled_path, **arrays)
             logger.info(f"  Coupled checkpoint: {coupled_path.name}")
@@ -3371,8 +3742,11 @@ class CoupledESMDriver:
         # flattened pytree leaves — atomic + drift-warned via the same helper
         # used to save it (and to save/restore the dynamic ocean above).
         if self._sfc_state is not None:
+            # Refuse a layer-incompatible checkpoint BEFORE restoring anything.
+            check_soil_layer_checkpoint(self._sfc_state, data.files)
             self._sfc_state, _ = _restore_pytree_from_npz(
                 self._sfc_state, data, "sfc_", coupled_path.name)
+            self._sfc_state = seed_lower_soil_layer(self._sfc_state, data.files)
 
         # Coupling-lag surface response (ckpt v3): restore the one-sub-step lag
         # buffer so the first coupled sub-step after --resume delivers the SAME

@@ -62,10 +62,10 @@ class HardwareConfig(NamedTuple):
     recommended_batch_size: int
 
 
-# Backends that lack float64/complex128 support.  ``mps`` is the Apple GPU
+# Backends that lack native float64/complex128 support.  ``mps`` is the Apple GPU
 # (jax-mps / MLX, float32-only); ``metal`` is kept as the legacy Apple-GPU
-# platform alias so a stale backend string can never bypass the no-f64 guard.
-_NO_F64_BACKENDS = frozenset({"mps", "metal"})
+# platform alias; ``tpu`` lacks native float64 hardware (VPU software emulation).
+_NO_F64_BACKENDS = frozenset({"mps", "metal", "tpu"})
 
 # Known GPU memory sizes (GB) by platform string.
 # NVIDIA GPUs.
@@ -174,6 +174,7 @@ def detect_devices() -> HardwareConfig:
     # mutating XLA_FLAGS is silently ineffective on most JAX versions.
     try:
         from legoesm.runtime.backend import (
+            detect_backend_pre_init,
             detect_gpu_vendor_pre_init,
             NVIDIA_GPU_XLA_FLAGS,
             AMD_GPU_XLA_FLAGS,
@@ -181,8 +182,7 @@ def detect_devices() -> HardwareConfig:
             set_xla_flags,
         )
 
-        _platforms = os.environ.get("JAX_PLATFORMS", "").lower()
-        if "tpu" in _platforms:
+        if detect_backend_pre_init() == "tpu":
             set_xla_flags(TPU_XLA_FLAGS)
         else:
             _vendor = detect_gpu_vendor_pre_init()

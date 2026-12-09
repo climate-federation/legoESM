@@ -210,6 +210,10 @@ def build_vertical_mixing_config_from_args(
         tke_cfg = tke_fesom2_card()
     else:
         raise ValueError(f"unknown --tke-card {tke_card!r}")
+    if args.kpp_bld_structure == "cvmix" and args.kpp_vt2_velocity_scale != "candidate":
+        raise ValueError(
+            "--kpp-bld-structure cvmix requires --kpp-vt2-velocity-scale candidate "
+            f"(got {args.kpp_vt2_velocity_scale!r})")
     return VerticalMixingConfig(
         scheme=scheme,
         tke=tke_cfg,
@@ -219,9 +223,14 @@ def build_vertical_mixing_config_from_args(
             K_bg=args.kpp_k_bg,
             K_conv=args.kpp_k_conv,
             A_bg=args.kpp_a_bg,
+            bld_structure=args.kpp_bld_structure,
             enable_langmuir=args.langmuir,
             langmuir_coeff=args.langmuir_coeff,
             langmuir_number_default=args.langmuir_number_default,
+            vt2_velocity_scale=args.kpp_vt2_velocity_scale,
+            actual_buoyancy_flux=args.kpp_actual_buoyancy_flux,
+            gradient_surrogates=args.kpp_gradient_surrogates,
+            monin_obukhov_limit=args.kpp_monin_obukhov_limit,
         ),
         iwm=build_iwm_config_from_args(args),
         ddm=build_ddm_config_from_args(args),
@@ -787,7 +796,7 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--water-type", type=str, default="II",
                    choices=["I", "IA", "IB", "II", "III"])
     p.add_argument("--sw-penetration", type=str, default="auto",
-                   choices=["auto", "jerlov_2band", "sweeney_2band"],
+                   choices=["auto", "jerlov_2band", "sweeney_2band", "ohlmann_2003"],
                    help=("Column shortwave scheme on the JRA55 MPAS/tripole lanes: "
                          "'auto' = the lanes' historical two-band type-II with the "
                          "0.94 skin split (byte-identical); 'jerlov_2band' = two-band "
@@ -795,7 +804,13 @@ def parse_args(argv: list[str] | None = None):
                          "two-band (needs --chl-clim; 0.54 of the NET shortwave "
                          "penetrates). Explicit schemes hand the forcing the "
                          "post-albedo shortwave, as FESOM2 does; sweeney_2band "
-                         "also deposits the surface part on the live top thickness."))
+                         "also deposits the surface part on the live top thickness; "
+                         "'ohlmann_2003' = Ohlmann (2003) chlorophyll double "
+                         "exponential (tripole lane; needs --chl-clim)."))
+    p.add_argument("--sw-skin-fraction", type=float, default=None,
+                   help=("Tripole lane: fraction of the net shortwave 'jerlov_2band' keeps in the "
+                         "surface cell (default: the kernel's 0.06; 0 = all through "
+                         "the two-band profile, as ROMS/CROCO)."))
     p.add_argument("--chl-clim", type=str, default=None,
                    help=("Monthly surface chlorophyll climatology (Sweeney 2005 "
                          "NetCDF, variable 'chl', 12 x 180 x 360 on the forcing-cache "
@@ -825,6 +840,26 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--langmuir-number-default", type=float,
                    default=_DEFAULT_KPP_CONFIG.langmuir_number_default,
                    help="Fallback turbulent Langmuir number (no Stokes-drift input)")
+    p.add_argument("--kpp-vt2-velocity-scale", type=str,
+                   default=_DEFAULT_KPP_CONFIG.vt2_velocity_scale,
+                   choices=["column", "candidate"],
+                   help="KPP velocity scale inside the unresolved shear V_t^2: "
+                        "'candidate' (default, CVMix/MOM6 form) or 'column' (old "
+                        "form, scaled with the full column depth)")
+    p.add_argument("--kpp-monin-obukhov-limit", action=argparse.BooleanOptionalAction,
+                   default=_DEFAULT_KPP_CONFIG.monin_obukhov_limit,
+                   help="KPP: under stabilising surface buoyancy forcing the boundary "
+                        "layer is no deeper than the Monin-Obukhov length (LMD94; CVMix "
+                        "lMonOb); --no-kpp-monin-obukhov-limit removes the limit")
+    p.add_argument("--kpp-actual-buoyancy-flux", action=argparse.BooleanOptionalAction,
+                   default=_DEFAULT_KPP_CONFIG.actual_buoyancy_flux,
+                   help="KPP velocity scales from the actual surface buoyancy "
+                        "flux (default; CVMix form). --no-kpp-actual-buoyancy-flux "
+                        "restores the legacy float32-epsilon floor")
+    p.add_argument("--kpp-gradient-surrogates", action="store_true",
+                   help="KPP: logistic-blend backward pass through the "
+                        "boundary-layer-base and convective switches (forward "
+                        "unchanged; gradient is a surrogate, not the exact derivative)")
     p.add_argument("--kpp-k-max", type=float,
                    default=_DEFAULT_KPP_CONFIG.K_max,
                    help="KPP maximum diffusivity [m^2/s]")
@@ -837,6 +872,11 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-a-bg", type=float,
                    default=_DEFAULT_KPP_CONFIG.A_bg,
                    help="KPP background viscosity [m^2/s]")
+    p.add_argument("--kpp-bld-structure", type=str,
+                   default=_DEFAULT_KPP_CONFIG.bld_structure,
+                   choices=("legacy", "cvmix"),
+                   help="KPP boundary-layer structure: legacy, or cvmix "
+                        "(CVMix/MOM6 reference, crossing and interface K)")
     # --- wide-halo split-explicit barotropic (scaling-audit item 3) ---
     p.add_argument("--mpas-k-zeta-bih", type=float, default=None,
                    dest="mpas_k_zeta_bih",
@@ -1787,7 +1827,8 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   mpas_lloyd: int = 50,
                   mpas_k_zeta_bih: float | None = None,
                   sw_scheme: str = "auto",
-                  B_h_gamma0: float | None = None):
+                  B_h_gamma0: float | None = None,
+                  sw_skin_fraction: float | None = None):
     """Create grid, z_coord, config, model for any grid type.
 
     ``spmd_n_devices > 1`` (MPAS only, ``--enable-mpas-spmd``) reorders + pads
@@ -2124,7 +2165,8 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
         if forcing_mode == "jra55_do_tropical":
             sf_config = SurfaceForcingConfig(
                 scheme="none", shortwave_scheme=sw_scheme,
-                shortwave_water_type=water_type)
+                shortwave_water_type=water_type,
+                shortwave_skin_fraction=sw_skin_fraction)
         else:
             sf_config = SurfaceForcingConfig(
                 scheme="combined",
@@ -2254,7 +2296,8 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
         if forcing_mode == "jra55_do_tropical":
             sf_config = SurfaceForcingConfig(
                 scheme="none", shortwave_scheme=sw_scheme,
-                shortwave_water_type=water_type)
+                shortwave_water_type=water_type,
+                shortwave_skin_fraction=sw_skin_fraction)
         else:
             sf_config = SurfaceForcingConfig(
                 scheme="restoring",
@@ -2775,11 +2818,12 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         and S_woa is not None
         and z_coord is not None
     )
-    if getattr(args, "sw_penetration", "auto") == "sweeney_2band":
+    _chl_sw = getattr(args, "sw_penetration", "auto")
+    if _chl_sw in ("sweeney_2band", "ohlmann_2003"):
         if not getattr(args, "chl_clim", None):
-            raise ValueError("--sw-penetration sweeney_2band needs --chl-clim <Sweeney_2005.nc>")
+            raise ValueError(f"--sw-penetration {_chl_sw} needs --chl-clim <Sweeney_2005.nc>")
         if regrid_weights is None or grid_type == "latlon":
-            raise ValueError("--sw-penetration sweeney_2band needs the JRA55 regrid "
+            raise ValueError(f"--sw-penetration {_chl_sw} needs the JRA55 regrid "
                              "weights (MPAS / tripole lanes).")
         state["chl_monthly"] = jnp.asarray(_load_monthly_clim_target(
             args.chl_clim, "chl", regrid_weights,
@@ -4943,7 +4987,7 @@ def _join_restart_writer():
 # ``_SLOT_POLICY`` (PR #1444, ``mass_flux_u``/``mass_flux_v`` -> DIAGNOSTIC);
 # this is the older npz lane, which has no such policy table.
 _RESTART_DIAGNOSTIC_SLOTS = ("mass_flux_u", "mass_flux_v", "mass_flux_w",
-                             "salt_flux_u_int", "salt_flux_v_int")
+                             "salt_flux_u_int", "salt_flux_v_int", "tbudget")
 
 
 # Restart provenance for the MPAS SPMD lane (module slot: the loop's restart
@@ -6105,6 +6149,20 @@ def _save_output(output_dir: Path, diag, args, grid_type, wall_time, ok,
 # Single-grid runner
 # ===========================================================================
 
+def check_shortwave_options(args, grid_type: str) -> None:
+    """Refuse shortwave options the selected lane would never read."""
+    tripole_jra55 = (grid_type == "tripole"
+                     and getattr(args, "forcing_mode", "restoring") == "jra55_do_tropical")
+    sw = getattr(args, "sw_penetration", "auto")
+    if getattr(args, "sw_skin_fraction", None) is not None and (
+            sw != "jerlov_2band" or not tripole_jra55):
+        raise ValueError("--sw-skin-fraction is read only by --sw-penetration "
+                         "jerlov_2band on the tripole lane with jra55_do_tropical forcing")
+    if sw == "ohlmann_2003" and not tripole_jra55:
+        raise ValueError("--sw-penetration ohlmann_2003 is implemented on the "
+                         "tripole lane with jra55_do_tropical forcing only")
+
+
 def run_omip_single(grid_type: str, args) -> dict:
     """Run OMIP simulation on a single grid type."""
     # Apply precision BEFORE any model state is built. Idempotent + safe for
@@ -6225,6 +6283,7 @@ def run_omip_single(grid_type: str, args) -> dict:
     # Restart provenance for THIS run (0 = serial cell order): set for every
     # run so an earlier SPMD run in the same interpreter cannot leak its count.
     _MPAS_SPMD_N_DEVICES[0] = int(_mpas_spmd_nd) if _mpas_spmd_nd > 1 else 0
+    check_shortwave_options(args, grid_type)
     if getattr(args, "B_h_gamma0", None) is not None and grid_type != "tripole":
         raise SystemExit(
             f"--B-h-gamma0 is wired for --grid tripole only (2-D face metrics); "
@@ -6233,6 +6292,7 @@ def run_omip_single(grid_type: str, args) -> dict:
         grid_type, resolution, args.nlev, args.H_max,
         args.physics, args.water_type,
         sw_scheme=getattr(args, "sw_penetration", "auto"),
+        sw_skin_fraction=getattr(args, "sw_skin_fraction", None),
         B_h_gamma0=getattr(args, "B_h_gamma0", None),
         spmd_n_devices=_mpas_spmd_nd,
         mpas_lloyd=int(getattr(args, "mpas_lloyd", 50)),
@@ -6752,23 +6812,9 @@ def run_omip_single(grid_type: str, args) -> dict:
             ocean_mask = ocean_mask * cap_mask
 
         # Snap thin partial cells to nearest interface (30% threshold)
-        snap_frac = 0.30
-        abs_z_half = jnp.abs(z_coord.z_half_ref)
-        nlev = z_coord.n_levels
-        n_above = jnp.sum(
-            abs_z_half[None, :] < H_bathy_raw[:, None], axis=1)
-        bottom_level = jnp.clip(n_above - 1, 0, nlev - 1)
-        dz_at_bottom = z_coord.dz_ref[bottom_level]
-        partial_thick = H_bathy_raw - abs_z_half[bottom_level]
-        frac = partial_thick / jnp.maximum(dz_at_bottom, 1e-10)
-        z_upper = abs_z_half[bottom_level]
-        z_lower = abs_z_half[jnp.minimum(bottom_level + 1, nlev)]
-        H_snapped = jnp.where(
-            H_bathy_raw - z_upper < z_lower - H_bathy_raw,
-            z_upper, z_lower)
-        needs_snap = (frac < snap_frac) & (frac > 0) & (H_bathy_raw > 0)
-        H_bathy_final = jnp.where(needs_snap, H_snapped, H_bathy_raw)
-        H_bathy_final = jnp.where(H_bathy_final <= 0, 0.0, H_bathy_final)
+        from legoesm.ocean.bathymetry import PARTIAL_CELL_SNAP_FRAC, snap_partial_cells
+        snap_frac = PARTIAL_CELL_SNAP_FRAC
+        H_bathy_final = snap_partial_cells(H_bathy_raw, z_coord, snap_frac)
         ocean_mask = jnp.where(H_bathy_final > 0, ocean_mask, 0.0)
 
         # Isolated basin removal is handled inside load_bathymetry_mpas
@@ -6824,21 +6870,9 @@ def run_omip_single(grid_type: str, args) -> dict:
         mask_raw = jnp.asarray(mask_raw, dtype=jnp.float64)
 
         # Snap thin partial cells to the nearest interface (30% threshold).
-        snap_frac = 0.30
-        abs_z_half = jnp.abs(z_coord.z_half_ref)
-        nlev = z_coord.n_levels
-        Hf = H_raw.ravel()
-        n_above = jnp.sum(abs_z_half[None, :] < Hf[:, None], axis=1)
-        bottom_level = jnp.clip(n_above - 1, 0, nlev - 1)
-        dzb = z_coord.dz_ref[bottom_level]
-        partial_thick = Hf - abs_z_half[bottom_level]
-        frac = partial_thick / jnp.maximum(dzb, 1e-10)
-        z_upper = abs_z_half[bottom_level]
-        z_lower = abs_z_half[jnp.minimum(bottom_level + 1, nlev)]
-        Hs = jnp.where(Hf - z_upper < z_lower - Hf, z_upper, z_lower)
-        needs_snap = (frac < snap_frac) & (frac > 0) & (Hf > 0)
-        H_snap = jnp.where(needs_snap, Hs, Hf)
-        H_snap = jnp.where(H_snap <= 0, 0.0, H_snap).reshape(H_raw.shape)
+        from legoesm.ocean.bathymetry import PARTIAL_CELL_SNAP_FRAC, snap_partial_cells
+        snap_frac = PARTIAL_CELL_SNAP_FRAC
+        H_snap = snap_partial_cells(H_raw.ravel(), z_coord, snap_frac).reshape(H_raw.shape)
         mask_snap = jnp.where(H_snap > 0, mask_raw, 0.0)
 
         # Partial-cell coordinate + model rebuild (the eta-stretched
@@ -7657,36 +7691,45 @@ def main():
         print(f"  Physics: {args.physics}")
         print(f"  Precision: {args.precision}")
 
-    for grid_type in grids:
-        try:
-            run_omip_single(grid_type, args)
-        except SystemExit:
-            # A refused configuration (SystemExit) can be raised INSIDE the
-            # host-side build context, and SystemExit is not an Exception, so
-            # the handler below would not run: the CPU would stay the default
-            # device for the next grid and for anything else in this process.
-            _exit_build_ctx()
-            raise
-        except Exception:
-            _exit_build_ctx()      # never leave the CPU as default for the next grid
-            print(f"\n  !! ERROR running {grid_type}:")
-            traceback.print_exc()
-            ALL_RESULTS.append({
-                "grid_type": grid_type,
-                "resolution": args.resolution or GRID_DEFAULTS[grid_type]["resolution"],
-                "status": "ERROR",
-                "wall_time_s": 0.0,
-                "final_SST": None,
-                "final_SSS": None,
-                "final_SSH": None,
-            })
-        finally:
-            if getattr(args, "enable_mpas_spmd", False):
-                # The MPAS SPMD layout arms a process-global "spmd" halo backend
-                # + device mesh; a following grid / serial run in this process
-                # must not inherit it (psum outside shard_map).
-                from legoesm.parallel.voronoi_spmd_ocean import disarm_mpas_ocean_spmd
-                disarm_mpas_ocean_spmd()
+    import contextlib
+    from legoesm.core.numerics_mode import current_numerics, numerics_scope
+
+    _num_ctx = (
+        numerics_scope("nemo_fast")
+        if current_numerics() is None and os.environ.get("LEGOESM_NEMO_EXACT", "0") != "1"
+        else contextlib.nullcontext()
+    )
+    with _num_ctx:
+        for grid_type in grids:
+            try:
+                run_omip_single(grid_type, args)
+            except SystemExit:
+                # A refused configuration (SystemExit) can be raised INSIDE the
+                # host-side build context, and SystemExit is not an Exception, so
+                # the handler below would not run: the CPU would stay the default
+                # device for the next grid and for anything else in this process.
+                _exit_build_ctx()
+                raise
+            except Exception:
+                _exit_build_ctx()      # never leave the CPU as default for the next grid
+                print(f"\n  !! ERROR running {grid_type}:")
+                traceback.print_exc()
+                ALL_RESULTS.append({
+                    "grid_type": grid_type,
+                    "resolution": args.resolution or GRID_DEFAULTS[grid_type]["resolution"],
+                    "status": "ERROR",
+                    "wall_time_s": 0.0,
+                    "final_SST": None,
+                    "final_SSS": None,
+                    "final_SSH": None,
+                })
+            finally:
+                if getattr(args, "enable_mpas_spmd", False):
+                    # The MPAS SPMD layout arms a process-global "spmd" halo backend
+                    # + device mesh; a following grid / serial run in this process
+                    # must not inherit it (psum outside shard_map).
+                    from legoesm.parallel.voronoi_spmd_ocean import disarm_mpas_ocean_spmd
+                    disarm_mpas_ocean_spmd()
 
     if _root:
         print_summary()

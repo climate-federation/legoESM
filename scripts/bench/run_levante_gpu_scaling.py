@@ -6,16 +6,17 @@ wall-clock time per step and SYPD across varying GPU counts and resolutions.
 
 Supported grids:
   spectral      -- Gaussian grid + spectral PE dycore (default)
-  cubed-sphere  -- Cubed-sphere C-D grid + FV3 PE dycore
   icosahedral   -- MPAS Voronoi mesh + TRiSK PE dycore
   latlon        -- Lat-lon finite-volume grid + FV PE dycore
+
+The cubed sphere is NOT offered (#2777): the legacy cube core this harness
+drove was retired (PR 2513) and FV3 duo, the only cube core, is not wired
+here.  Benchmark the duo with scripts/bench/bench_fv3_duo_spmd_scaling.py.
 
 Multi-rank MPI scaling support (iter-13/14 honest-sweep guards):
   icosahedral   -- mesh graph-partition decomposition (any rank count)
   latlon        -- latitude-band decomposition, pole_bc='wall' +
                    diagnostic physics (make_latlon_mpi_step, #641 Grid 3)
-  cubed-sphere  -- genuine <=6-face decomposition via --cs-mpi-scatter;
-                   default (no flag) is replicated dynamics, refused
   spectral      -- single-rank only (no MPI path)
 
 Two modes:
@@ -26,15 +27,15 @@ Two modes:
 
 Usage
 -----
-Single-node SPMD (1-6 face-sharded devices on a single process,
-``shard_map`` backend, no MPI)::
+Single-node SPMD (devices on a single process, ``shard_map`` backend, no
+MPI; multi-device only on icosahedral)::
 
     python scripts/bench/run_levante_gpu_scaling.py --mode weak --precision float32
-    python scripts/bench/run_levante_gpu_scaling.py --grid cubed-sphere \\
+    python scripts/bench/run_levante_gpu_scaling.py --grid icosahedral \\
         --mode strong --precision both
 
 Multi-rank via MPI -- icosahedral / latlon (validated domain decomposition;
-cubed-sphere needs --cs-mpi-scatter; see the support matrix above)::
+see the support matrix above)::
 
     mpirun -np 4 python scripts/bench/run_levante_gpu_scaling.py \\
         --grid icosahedral --mode strong --n-gpus 4
@@ -261,9 +262,8 @@ PHYSICS_CHOICES = ("none", "held_suarez", "moist", "gray_sbm", "rrtmg_full")
 #
 #   "gray_sbm" / "rrtmg_full" add radiation + SBM convection and are routed
 #   through the ModelDriver AMIP *segment* path (no MPI step yet), so they
-#   stay cubed-sphere / lat-lon only (single-node SPMD).
+#   stay lat-lon only (single-node SPMD).
 _SUPPORTED_PHYSICS = {
-    "cubed-sphere": {"none", "held_suarez", "moist", "gray_sbm", "rrtmg_full"},
     "latlon": {"none", "held_suarez", "moist", "gray_sbm", "rrtmg_full"},
     "icosahedral": {"none", "held_suarez", "moist"},
     "spectral": {"none", "held_suarez", "moist"},
@@ -352,7 +352,7 @@ class ScalingReport:
             self.timestamp_utc = datetime.now(timezone.utc).isoformat()
 
 
-GRID_CHOICES = ("spectral", "cubed-sphere", "icosahedral", "latlon")
+GRID_CHOICES = ("spectral", "icosahedral", "latlon")
 
 # ===========================================================================
 # Resolution/GPU ladders
@@ -890,13 +890,20 @@ def _auto_dt(n_grid: int, grid_type: str = "cubed-sphere") -> float:
 
 def _validate_physics(grid_type: str, physics_level: str) -> None:
     """Raise if the grid/physics combination is not supported."""
+    if grid_type == "cubed-sphere":
+        raise ValueError(
+            "grid 'cubed-sphere' is not offered by this harness (#2777): the "
+            "legacy cube core it drove was retired and FV3 duo, the only cube "
+            "core, is not wired here. Use "
+            "scripts/bench/bench_fv3_duo_spmd_scaling.py."
+        )
     supported = _SUPPORTED_PHYSICS.get(grid_type, set())
     if physics_level not in supported:
         raise ValueError(
             f"Physics level {physics_level!r} is not supported for "
             f"grid {grid_type!r}. Supported: {sorted(supported)}. "
             f"Radiative tiers (gray_sbm, rrtmg_full) run only on the "
-            f"cubed-sphere / lat-lon AMIP segment path; the grid-agnostic "
+            f"lat-lon AMIP segment path; the grid-agnostic "
             f"'moist' (Kessler) tier runs on every grid."
         )
 
@@ -2561,7 +2568,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--grid", choices=list(GRID_CHOICES), default="spectral",
-        help="Grid / dycore type.",
+        help="Grid / dycore type.  No cubed sphere: benchmark the FV3 duo "
+             "cube core with scripts/bench/bench_fv3_duo_spmd_scaling.py.",
     )
     p.add_argument(
         "--physics", choices=list(PHYSICS_CHOICES), default="none",
@@ -2569,7 +2577,7 @@ def build_parser() -> argparse.ArgumentParser:
              "'held_suarez' and 'moist' (Kessler warm-rain, no radiation) "
              "work on all grids — 'moist' is the grid-agnostic tier for a "
              "fair cross-grid many-GPU comparison (incl. icosahedral MPI). "
-             "'gray_sbm' and 'rrtmg_full' require cubed-sphere or latlon.",
+             "'gray_sbm' and 'rrtmg_full' require latlon.",
     )
     p.add_argument(
         "--mode", choices=["weak", "strong", "both"], default="both",
@@ -2602,8 +2610,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--strong-resolutions", type=str, default=None,
         help="Comma-separated resolutions for strong scaling "
-             "(default: 42,85,170 spectral / 48,96,192 cubed-sphere / "
-             "4,5,6 icosahedral).",
+             "(default: 42,85,170 spectral / 4,5,6 icosahedral).",
     )
     p.add_argument(
         "--output-dir", type=str, default="results/scaling",
@@ -2626,11 +2633,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--cs-mpi-scatter", action="store_true",
-        help="Cubed-sphere MPI: scatter the 6 faces across ranks for TRUE "
-             "domain decomposition (each rank owns 6/nranks faces) instead of "
-             "replicating full state on every rank.  Face-only ranks (1/2/3/6). "
-             "Without this, cubed-sphere MPI multi-rank timings are "
-             "replicated-dynamics noise.  No effect on non-cubed-sphere grids.",
+        help="RETIRED (#2777): cubed-sphere is no longer offered, so this "
+             "flag has no effect on any grid.",
     )
     return p
 
@@ -2761,10 +2765,8 @@ def main() -> int:
             print(
                 f"ERROR: {grid_type} MPI multi-rank scaling is not "
                 f"validated in this script. Supported MPI grids are "
-                f"{sorted(_MPI_SUPPORTED_GRIDS)}.  Default cubed-sphere MPI "
-                "is replicated-dynamics-only (pass ``--cs-mpi-scatter`` for "
-                "genuine <=6-face decomposition); spectral has no MPI path. "
-                "Run with a single MPI rank, add ``--cs-mpi-scatter``, or use "
+                f"{sorted(_MPI_SUPPORTED_GRIDS)}.  Spectral has no MPI path. "
+                "Run with a single MPI rank, or use "
                 "``--grid icosahedral``/``--grid latlon`` for genuine "
                 "multi-rank scaling.",
                 flush=True,

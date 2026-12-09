@@ -767,31 +767,48 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
         dt_ = jnp.result_type(*[c.dtype for c in cells])
         cpack, cmeta = _pack(cells + [jnp.asarray(x) for x in cell_forcing], dt_)
         # shard_map wants array args: an absent rho_ref_z rides as an empty array.
+        # Concrete dt stays constant-folded for bit-identity; traced dt (jit/scan/grad)
+        # rides as a 0-D P() scalar array without calling float(dt).
         rho = (jnp.zeros((0,), dtype=dt_) if state.rho_ref_z is None
                else state.rho_ref_z.data)
+        traced_dt = isinstance(dt, jax.core.Tracer)
+        dt_key = ("traced", jnp.asarray(dt).dtype) if traced_dt else ("const", float(dt))
         key = (tuple(kinds), n_state_cells, tuple(m[0] for m in cmeta),
-               len(static_cells), state.rho_ref_z is None, float(dt),
-               forcing_tree)
+               len(static_cells), state.rho_ref_z is None, dt_key, forcing_tree)
         fn = _cache.get(key)
         if fn is None:
             n_rep = len(rep_leaves)
             n_stat = len(static_cells)
             n_z = len(aux_z)
+            if traced_dt:
+                def _body(u_o, cpack_o, rho_ref, dt_s, *rest):
+                    rep = rest[:n_rep]
+                    stat = rest[n_rep:n_rep + n_stat]
+                    z_sl = rest[n_rep + n_stat:n_rep + n_stat + n_z]
+                    mesh_sl, halo_sl, vhalo_sl, upup_sl = rest[n_rep + n_stat + n_z:]
+                    return _local_step(u_o, cpack_o, rho_ref, rep, stat, z_sl, dt_s,
+                                       cmeta, kinds, forcing_tree, n_state_cells,
+                                       mesh_sl, halo_sl, vhalo_sl,
+                                       None if len(upup_sl) == 0 else upup_sl)
+                dt_specs = (P(),)
+            else:
+                dt_const = float(dt)
 
-            def _body(u_o, cpack_o, rho_ref, *rest):
-                rep = rest[:n_rep]
-                stat = rest[n_rep:n_rep + n_stat]
-                z_sl = rest[n_rep + n_stat:n_rep + n_stat + n_z]
-                mesh_sl, halo_sl, vhalo_sl, upup_sl = rest[n_rep + n_stat + n_z:]
-                return _local_step(u_o, cpack_o, rho_ref, rep, stat, z_sl, dt,
-                                   cmeta, kinds, forcing_tree, n_state_cells,
-                                   mesh_sl, halo_sl, vhalo_sl,
-                                   None if len(upup_sl) == 0 else upup_sl)
+                def _body(u_o, cpack_o, rho_ref, *rest):
+                    rep = rest[:n_rep]
+                    stat = rest[n_rep:n_rep + n_stat]
+                    z_sl = rest[n_rep + n_stat:n_rep + n_stat + n_z]
+                    mesh_sl, halo_sl, vhalo_sl, upup_sl = rest[n_rep + n_stat + n_z:]
+                    return _local_step(u_o, cpack_o, rho_ref, rep, stat, z_sl, dt_const,
+                                       cmeta, kinds, forcing_tree, n_state_cells,
+                                       mesh_sl, halo_sl, vhalo_sl,
+                                       None if len(upup_sl) == 0 else upup_sl)
+                dt_specs = ()
 
             n_out = 5 + (1 if has_tke else 0)
             fn = shard_map(
                 _body, mesh=jax_mesh,
-                in_specs=(P(SPMD_AXIS), P(SPMD_AXIS), P(),
+                in_specs=(P(SPMD_AXIS), P(SPMD_AXIS), P(), *dt_specs,
                           *([P()] * n_rep), *([P(SPMD_AXIS)] * n_stat),
                           *([P(SPMD_AXIS)] * n_z),
                           jax.tree.map(lambda _: P(SPMD_AXIS), layout.stacked_meshes),
@@ -805,7 +822,8 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
             # runs ONE compiled program per step, not op-by-op dispatch.
             fn = jax.jit(fn)
             _cache[key] = fn
-        out = fn(state.u.data, cpack, rho, *rep_leaves, *static_cells, *aux_z,
+        dt_args = (jnp.asarray(dt, dtype=dt_),) if traced_dt else ()
+        out = fn(state.u.data, cpack, rho, *dt_args, *rep_leaves, *static_cells, *aux_z,
                  aux_meshes, aux_halo, aux_vhalo, aux_upup)
         u_n, T_n, S_n, eta_n, w_n = out[:5]
         new = state._replace(

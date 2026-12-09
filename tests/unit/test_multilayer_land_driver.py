@@ -155,19 +155,14 @@ def _small_cfg():
     )
 
 
-#: The canopy schemes need per-plant-type structure parameters, and the driver
-#: refuses to start them without the harmonized surface-data file rather than
-#: fall back to generic constants. It is a large staged input, not part of the
-#: checkout, so the tests that deliberately select a canopy skip without it --
-#: the same pattern tests/unit/test_land_calibrated_physics.py uses.
-_CANOPY_SURFDATA = "data/legoesm_surfdata_c260716.nc"
-
-
 def _canopy_cfg():
-    import os
-    if not os.path.exists(_CANOPY_SURFDATA):
-        pytest.skip("harmonized surfdata not staged in this checkout")
-    return _small_cfg()._replace(surfdata_path=_CANOPY_SURFDATA)
+    """Config for the tests that deliberately select a canopy scheme.
+
+    Never skips: ``_patch_land_loaders`` supplies the per-plant canopy
+    parameters synthetically, so the staged harmonized surfdata file is never
+    read. A file-existence skip here hid a broken CLM-ML setup import (#2732).
+    """
+    return _small_cfg()
 
 def test_setup_wires_multilayer_land(monkeypatch, tmp_path):
     """use_multilayer_land -> pipeline land_ml_* attrs + a seeded MultiLayerLandState."""
@@ -1218,6 +1213,37 @@ def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_
                    "flipped": (False, True, True)}
 
 
+def test_canopy_snow_reaches_the_mpas_land(monkeypatch, tmp_path):
+    """``land_canopy_snow`` (with the masking it needs) survives the
+    calibration bake, carries its widths into CanopySnowConfig and allocates
+    the canopy snow store; off leaves neither."""
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.canopy.interception import CanopySnowConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True, turbulence="louis", land_calibrated_physics=True,
+        land_stomatal_beta=False, land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True, land_canopy_snow_masking=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+    )
+    got = {}
+    for arm, kw in {"off": {}, "on": dict(
+            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25)}.items():
+        cfg = base._replace(**kw)
+        cfg.validate_strict()
+        drv = ModelDriver(cfg, output_dir=tmp_path / arm)
+        drv.setup()
+        cs = drv.physics.land_ml_cfg.canopy_snow
+        got[arm] = (cs, drv._land_ml_state.W_canopy_snow is not None)
+    assert got["off"] == (None, False)
+    assert got["on"] == (CanopySnowConfig(temperature_width_K=0.25), True)
+
+
 def test_two_leaf_land_stress_reaches_clubb_winds(monkeypatch, tmp_path):
     """land_stress_from_land on the production pairing: the TWO-LEAF
     canopy's solved stress handed to CLUBB on the mesh lane.  The run must
@@ -1505,7 +1531,7 @@ def test_land_ic_file_below_the_dry_floor_is_refused(monkeypatch, tmp_path):
 
 def test_every_land_forcing_field_is_classed_extensive_or_intensive():
     """A new AtmToSurface field must be classed: an amount the land books
-    over its step (scaled at the bootstrap) or a state it reads as is."""
+    over its step or a state it reads as is."""
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.driver.model_driver import (
         LAND_EXTENSIVE_FORCING, LAND_INTENSIVE_FORCING)
@@ -1515,10 +1541,11 @@ def test_every_land_forcing_field_is_classed_extensive_or_intensive():
 
 
 def test_bootstrap_then_regular_call_books_each_sample_once():
-    """Energy and water booking across a start: the bootstrap call (one
-    sample, advances K*DT) plus the next regular call (samples 2..K+1, K*DT)
-    book exactly the sum of the samples' amounts x DT for rain, snow and
-    downward SW/LW."""
+    """Water booking across a start: the bootstrap call (one sample, advances
+    K*DT) plus the next regular call (samples 2..K+1, K*DT) book exactly the
+    sum of the samples' rain and snow x DT.  Downward SW/LW reach the
+    bootstrap call unscaled (user 2026-11-19), so the radiation booked is the
+    samples' plus (K-1) x the first sample."""
     import jax
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.driver.model_driver import land_bootstrap_forcing
@@ -1532,10 +1559,25 @@ def test_bootstrap_then_regular_call_books_each_sample_once():
     boot = land_bootstrap_forcing(s[0], 1, K)
     reg = jax.tree_util.tree_map(lambda *x: sum(x) / K, *s[1:])
     # named here, not read from the module, so dropping one there fails here
-    for f in ("sw_down", "lw_down", "precip_total", "precip_snow"):
+    for f in ("precip_total", "precip_snow"):
         booked = (np.asarray(getattr(boot, f))
                   + np.asarray(getattr(reg, f))) * K * DT
         fell = sum(np.asarray(getattr(x, f)) for x in s) * DT
         np.testing.assert_allclose(booked, fell, rtol=1e-12, err_msg=f)
+    for f in ("sw_down", "lw_down"):
+        np.testing.assert_array_equal(np.asarray(getattr(boot, f)),
+                                      np.asarray(getattr(s[0], f)), err_msg=f)
+        booked = (np.asarray(getattr(boot, f))
+                  + np.asarray(getattr(reg, f))) * K * DT
+        fell = sum(np.asarray(getattr(x, f)) for x in s) * DT
+        np.testing.assert_allclose(
+            booked - fell, (K - 1) * np.asarray(getattr(s[0], f)) * DT,
+            rtol=1e-12, err_msg=f)
     np.testing.assert_array_equal(np.asarray(boot.T_lowest),
                                   np.asarray(s[0].T_lowest))
+    # n > 1 samples (a start mid-interval): water x n/K, radiation as is
+    boot2 = land_bootstrap_forcing(s[1], 2, 4)
+    np.testing.assert_allclose(np.asarray(boot2.precip_total),
+                               np.asarray(s[1].precip_total) * 0.5, rtol=1e-15)
+    np.testing.assert_array_equal(np.asarray(boot2.sw_down),
+                                  np.asarray(s[1].sw_down))
