@@ -297,6 +297,15 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # matching moist pressure work; False = dry dynamics.  Filled from
     # ``DycoreConfig.dynamics_virtual_temperature``.  Appended at the END.
     virtual_temperature: bool = False
+    # Own base del2 coefficient of the top sponge [m²/s].  0.0 (default) =
+    # the sponge multiplies ``nu_del2`` as before, byte-identical.  > 0: on
+    # the top ``sponge_del2_top_layers`` levels the del2 viscosity is
+    # ``sponge_del2_base * sponge_del2_profile`` INSTEAD of
+    # ``nu_del2 * sponge_del2_profile``; levels below keep ``nu_del2``
+    # (0 there when the background Laplacian is off).  With
+    # sponge_del2_base == nu_del2 the tendency is identical to the default.
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    sponge_del2_base: float = 0.0
 
 
 # ============================================================================
@@ -629,14 +638,23 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     # ``vector_laplacian_del2_3d`` call (1 div + 1 curl + 1 grad +
     # 1 tangential-curl difference) per RHS evaluation.  Same exploit
     # as Loop 135 for the latlon ocean K_h+K_bih sharing.
-    _nu2 = config.nu_del2 * sponge_del2_profile(
-        u_3d.shape[-1], config.sponge_del2_top_layers,
+    _nlev = u_3d.shape[-1]
+    _prof = sponge_del2_profile(
+        _nlev, config.sponge_del2_top_layers,
         config.sponge_del2_top_factor).astype(u_3d.dtype)
-    if config.nu_del2 > 0 and config.nu_del4 > 0:
+    _nu2 = config.nu_del2 * _prof
+    # Sponge with its own base coefficient: on the sponge levels only, the
+    # sponge's base replaces nu_del2 (static Python float; 0 = off).
+    _sponge_own = config.sponge_del2_base > 0 and config.sponge_del2_top_layers > 0
+    if _sponge_own:
+        _nu2 = jnp.where(jnp.arange(_nlev) < config.sponge_del2_top_layers,
+                         config.sponge_del2_base * _prof, _nu2)
+    _del2_on = config.nu_del2 > 0 or _sponge_own
+    if _del2_on and config.nu_del4 > 0:
         _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
         du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(_del2_u)
         du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
-    elif config.nu_del2 > 0:
+    elif _del2_on:
         du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(vector_laplacian_del2_3d(u_3d, mesh))
     elif config.nu_del4 > 0:
         du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))

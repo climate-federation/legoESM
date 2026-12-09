@@ -107,3 +107,92 @@ def test_tendency_applies_the_profile_only_to_the_top_layers(nu_del4):
                                    rtol=1e-9, atol=1e-14)
         assert not np.array_equal(du_off, du_off_del2_only)      # del4 term is active
     assert np.abs(increment).max() > 0.0
+
+
+# --- the sponge's own base del2 coefficient (sponge_del2_base) -------------
+
+def _tendency_fn():
+    import importlib.util
+    import pathlib
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
+    from legoesm.grids.vertical import create_sigma_coordinate
+    helpers_path = pathlib.Path(__file__).with_name("test_mpas_atmosphere.py")
+    spec = importlib.util.spec_from_file_location("_mpas_atm_helpers", helpers_path)
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+    nlev = 8
+    mesh = helpers._make_mesh(level=2)
+    sig = create_sigma_coordinate(nlev, dtype=jnp.float64)
+    state = helpers._add_perturbation_hydro(helpers._make_hydrostatic_state(mesh, nlev), mesh, nlev)
+
+    def du(cfg):
+        return np.asarray(mpas_pe_tendencies(state, mesh, sig, cfg, vertical_form="legacy").du_dt.data)
+    return du
+
+
+_A = 2.01e5          # m2/s, the order of the production a_h_scale=0.375 coefficient
+_SPONGE = dict(sponge_del2_top_layers=2, sponge_del2_top_factor=8.0)
+
+
+@pytest.mark.parametrize("nu_del4", [0.0, 1.0e17])
+def test_own_base_off_by_default_and_equal_base_is_bit_identical(nu_del4):
+    """Default 0.0 = today's sponge; a base equal to nu_del2 reproduces
+    today's momentum tendency bit-for-bit on every level."""
+    assert MPASPrimitiveEquationConfig().sponge_del2_base == 0.0
+    du = _tendency_fn()
+    today = MPASPrimitiveEquationConfig(nu_del2=_A, nu_del4=nu_del4, **_SPONGE)
+    assert np.array_equal(du(today), du(today._replace(sponge_del2_base=0.0)))
+    assert np.array_equal(du(today), du(today._replace(sponge_del2_base=_A)))
+    # the field is live: another base changes the top layers only
+    other = du(today._replace(sponge_del2_base=2.0 * _A))
+    assert not np.array_equal(other[:, :2], du(today)[:, :2])
+    assert np.array_equal(other[:, 2:], du(today)[:, 2:])
+
+
+@pytest.mark.parametrize("nu_del4", [0.0, 1.0e17])
+def test_own_base_with_background_off_is_the_baseline_sponge_on_top_only(nu_del4):
+    """nu_del2 = 0 + own base A: the top two layers carry exactly the del2
+    term today's sponge (nu_del2 = A) applies there; below, no del2 at all."""
+    du = _tendency_fn()
+    zero = MPASPrimitiveEquationConfig(nu_del2=0.0, nu_del4=nu_del4)
+    today = MPASPrimitiveEquationConfig(nu_del2=_A, nu_del4=nu_del4, **_SPONGE)
+    new = zero._replace(sponge_del2_base=_A, **_SPONGE)
+    du_zero, du_today, du_new = du(zero), du(today), du(new)
+    visc_today, visc_new = du_today - du_zero, du_new - du_zero
+    assert np.abs(visc_today[:, :2]).max() > 0.0                 # non-vacuous
+    # del4 on: the del2 branch reuses the inner Laplacian (round-off only)
+    tol = dict(rtol=1e-9, atol=1e-14 * np.abs(du_zero).max())
+    np.testing.assert_allclose(visc_new[:, :2], visc_today[:, :2], **tol)
+    np.testing.assert_allclose(du_new[:, 2:], du_zero[:, 2:], **tol)
+    if nu_del4 == 0.0:
+        assert np.array_equal(du_new[:, 2:], du_zero[:, 2:])
+    assert np.abs(visc_today[:, 2:]).max() > 0.0                 # today has del2 below
+
+
+def test_own_base_coefficient_matches_a_h_formula_bitwise():
+    from types import SimpleNamespace
+    from legoesm.driver.component_factory import compute_diffusion, mpas_sponge_del2_base
+    grid = SimpleNamespace(dcEdge=np.array([2.3e5, 2.21e5, 2.4e5]))
+    dc = DycoreConfig(discretization="mpas", dt=225.0, a_h_scale=0.375,
+                      mpas_sponge_del2_base_scale=0.375)
+    assert mpas_sponge_del2_base(grid, dc) == compute_diffusion(grid, dc).A_h
+    assert mpas_sponge_del2_base(grid, dc._replace(mpas_sponge_del2_base_scale=0.0)) == 0.0
+
+
+def test_own_base_validation_and_cli():
+    assert DycoreConfig().mpas_sponge_del2_base_scale == 0.0
+    grid = GridConfig(grid_type="mpas", vertical_coord="sigma", nlev=36, resolution=6)
+    mpas = dict(discretization="mpas", mpas_sponge_del2_top_layers=2,
+                mpas_sponge_del2_top_factor=8.0)
+    ExperimentConfig(dycore=DycoreConfig(a_h_scale=0.0, mpas_sponge_del2_base_scale=0.375,
+                                         **mpas), grid=grid).validate_strict()
+    for bad in (dict(a_h_scale=0.0),
+                dict(mpas_sponge_del2_base_scale=-1.0),
+                dict(mpas_sponge_del2_base_scale=float("nan")),
+                dict(mpas_sponge_del2_base_scale=0.375, mpas_sponge_del2_top_layers=0)):
+        with pytest.raises(ValueError, match="mpas_sponge_del2"):
+            ExperimentConfig(dycore=DycoreConfig(**{**mpas, **bad}), grid=grid).validate_strict()
+    parser = build_arg_parser()
+    assert build_config_from_args(parser.parse_args([])).dycore.mpas_sponge_del2_base_scale == 0.0
+    cfg = build_config_from_args(parser.parse_args(["--mpas-sponge-del2-base-scale", "0.375"]))
+    assert cfg.dycore.mpas_sponge_del2_base_scale == 0.375
