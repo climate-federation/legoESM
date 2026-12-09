@@ -787,6 +787,16 @@ def build_spmd_train_step(
                 inv_acc = 1.0 / float(n_acc)
                 grad_arr = jax.tree.map(lambda g: g * inv_acc, g_sum)
                 loss_i = l_sum * inv_acc
+                # Also guard against overflow during cross-microbatch summation
+                final_flags = [
+                    jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
+                ]
+                final_ok = (
+                    jnp.isfinite(loss_i) & jnp.all(jnp.stack(final_flags))
+                    if final_flags
+                    else jnp.isfinite(loss_i)
+                )
+                local_ok = local_ok & final_ok
 
             global_ok = jax.lax.pmin(
                 jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), axis,

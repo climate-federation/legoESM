@@ -1742,7 +1742,7 @@ def global_dry_mass(grid, lnps_hat) -> jnp.ndarray:
     """
     from legoesm.core.conservation import conservation_accumulator
     p_s_grid = jnp.exp(sh_synthesis(grid, lnps_hat))
-    acc = conservation_accumulator()
+    acc = conservation_accumulator(lnps_hat)
     return jnp.sum(p_s_grid.astype(acc) * grid.grid_area.astype(acc))
 
 
@@ -1761,7 +1761,7 @@ def anchor_lnps_to_mass(grid, state, target_mass):
     stored on an object.
     """
     from legoesm.core.conservation import conservation_accumulator
-    acc = conservation_accumulator()
+    acc = conservation_accumulator(state.lnps_hat.data)
     mass_now = global_dry_mass(grid, state.lnps_hat.data)
     log_scale = jnp.log(jnp.asarray(target_mass, dtype=acc) / mass_now)
     sqrt_4pi = jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=acc))
@@ -1776,7 +1776,7 @@ def spectral_dry_mass(grid, sigma_coord, state) -> jnp.ndarray:
     dry surface pressure (``conservation.dry_surface_pressure``) over the
     state's grid-space water tracers; ``∫ p_s dA`` when it carries none."""
     from legoesm.core.conservation import conservation_accumulator, dry_surface_pressure
-    acc = conservation_accumulator()
+    acc = conservation_accumulator(state.lnps_hat.data)
     p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data)).astype(acc)
     dry = dry_surface_pressure(p_s, state.tracers, sigma_coord)
     return jnp.sum(dry * grid.grid_area.astype(acc))
@@ -1797,7 +1797,7 @@ def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass):
     ``s = target / ∫ p_s dA``, identical to :func:`anchor_lnps_to_mass`.
     Differentiable and jit-safe (``target_dry_mass`` traced)."""
     from legoesm.core.conservation import conservation_accumulator, dry_surface_pressure
-    acc = conservation_accumulator()
+    acc = conservation_accumulator(state.lnps_hat.data)
     area = grid.grid_area.astype(acc)
     p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data)).astype(acc)
     d1 = jnp.sum(dry_surface_pressure(p_s, state.tracers, sigma_coord) * area)
@@ -3241,7 +3241,7 @@ def isothermal_rest_state_spectral(
     dims_2d = ("spectral",)
 
     from legoesm.core.conservation import conservation_accumulator
-    _rdt = conservation_accumulator()
+    _rdt = conservation_accumulator(grid.Pnm)
     _cdt = jnp.complex128 if _rdt == jnp.float64 else jnp.complex64
 
     # Zero winds -> zero vorticity and divergence

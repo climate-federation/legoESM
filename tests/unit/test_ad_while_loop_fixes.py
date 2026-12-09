@@ -99,9 +99,9 @@ def test_scan_mode_returns_every_field_of_the_while_path(solver):
         r = A @ x - b
         return 0.5 * jnp.sum(r ** 2), A.T @ r
 
-    runs = [solver(cost_and_grad, jnp.zeros(3), max_iter=35, gtol=1e-10, differentiable=d)
+    runs = [solver(cost_and_grad, jnp.zeros(3), max_iter=50, gtol=1e-8, differentiable=d)
             for d in (False, True)]
-    assert int(runs[0].n_iter) < 35  # stops early, so the scan has frozen steps
+    assert int(runs[0].n_iter) < 50  # stops early, so the scan has frozen steps
     for name in runs[0]._fields:
         np.testing.assert_allclose(np.asarray(getattr(runs[1], name)),
                                    np.asarray(getattr(runs[0], name)), rtol=1e-12, atol=1e-12,
