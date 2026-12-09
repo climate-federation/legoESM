@@ -82,6 +82,8 @@ from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
     update_physics_state,
 )
+from legoesm.atmosphere.physics.tofd import (TOFDParameters, TOFD_DIAGNOSTICS, make_tofd_physics,
+    refresh_tofd_state, validate_tofd_parameters)
 from legoesm.atmosphere.physics._shared import zero_like_tracers
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
@@ -127,6 +129,8 @@ class PhysicsConfig(NamedTuple):
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
+    tofd_beljaars: bool = False
+    tofd: TOFDParameters = TOFDParameters()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -189,6 +193,7 @@ def make_physics(
     cirrus_aerosol=None,
     five=None,
     five_host_coord=None,
+    tofd_halo_exchange=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
 
@@ -299,6 +304,13 @@ def make_physics(
             or isinstance(cld_macmic_num_steps, bool) or cld_macmic_num_steps < 1):
         raise ValueError(
             f"cld_macmic_num_steps must be an int >= 1, got {cld_macmic_num_steps!r}")
+    if not isinstance(config.tofd_beljaars, bool):
+        raise ValueError("tofd_beljaars must be bool")
+    validate_tofd_parameters(config.tofd)
+    if config.tofd_beljaars and config.microphysics.scheme == "ifs_cloudsc":
+        raise ValueError("tofd_beljaars cannot use ifs_cloudsc's prior-state turbulence split")
+    if config.tofd_beljaars and model_type != "mpas":
+        raise ValueError("tofd_beljaars requires the native MPAS physics lane")
     if cld_macmic_num_steps != 1 and model_type not in (
             "hydrostatic", "mpas", "spectral_pe"):
         raise ValueError(
@@ -442,6 +454,7 @@ def make_physics(
             surface_bulk_coeffs=surface_bulk_coeffs,
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
+            tofd_halo_exchange=tofd_halo_exchange,
             cirrus_aerosol=cirrus_aerosol,
             momentum_rows=momentum_rows)
     else:
@@ -846,7 +859,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                mynn_initflag=None,
                                convection_override=None,
                                cirrus_aerosol=None,
-                               momentum_rows: bool = False) -> Callable:
+                               momentum_rows: bool = False,
+                               tofd_halo_exchange=None) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -1091,6 +1105,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
         tagged_fns.append((make_cariolle_physics(config.cariolle, dt), False, None))
+    if config.tofd_beljaars:
+        tagged_fns.append((make_tofd_physics(dt, config.tofd, tofd_halo_exchange), False, None))
     # Macmic group of each module, PARALLEL to ``tagged_fns`` (same append
     # order): "pre" = applied to the intermediate state before the loop
     # (deep convection), "sub" = sub-cycled (turbulence, microphysics),
@@ -1114,6 +1130,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _macmic_group.append("once")
     if config.cariolle.enabled:
         _macmic_group.append("once")
+    if config.tofd_beljaars:
+        _macmic_group.append("tofd")
     if len(_macmic_group) != len(tagged_fns):
         raise AssertionError(
             f"macmic group map has {len(_macmic_group)} entries for "
@@ -1159,6 +1177,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if config.methox.enabled:
             _ledger_row_of.append(ROW_OTHER)
         if config.cariolle.enabled:
+            _ledger_row_of.append(ROW_OTHER)
+        if config.tofd_beljaars:
             _ledger_row_of.append(ROW_OTHER)
         # Drift guard: the row list is built by REPEATING the append order
         # above, so a module added to tagged_fns without a matching row here
@@ -1278,7 +1298,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "shflx_ow", "lhflx_ow", "evap_ow", "taux_ow",
                         "tauy_ow", "shflx_ice", "lhflx_ice",
                         "taux_sfc", "tauy_sfc", "precip_conv_sfc",
-                        "rad_absorbed_above_top")
+                        "rad_absorbed_above_top") + TOFD_DIAGNOSTICS
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
         _mom = None
@@ -1490,7 +1510,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     if k in tracer_tends else f)
                 for k, f in state.tracers.items()
             }
-        return state._replace(**kw)
+        advanced = state._replace(**kw)
+        return (refresh_tofd_state(advanced, tofd_halo_exchange)
+                if config.tofd_beljaars else advanced)
 
     def _add_scaled(acc, r, w):
         """``acc + w * r`` over the ``_accumulate`` result tuple (None-aware).
@@ -1551,12 +1573,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         ``held_rad``: the cached radiative heating [K/s] on a held-radiation
         step (radiation not in ``fns``); CAM's radiation_tend applies it to
         the post-macmic state, so the "once" modules after it see it."""
-        if _n_macmic == 1 and not _cloudsc:
+        if _n_macmic == 1 and not _cloudsc and not config.tofd_beljaars:
             return _accumulate(fns, state, grid, sigma_coord, phys_state,
                                forcing, ledger_rows=ledger_rows)
         rows = ledger_rows if ledger_rows is not None else [None] * len(fns)
         sel = {g: [(f, r) for f, gg, r in zip(fns, groups, rows) if gg == g]
-               for g in ("once", "pre", "sub")}
+               for g in ("once", "pre", "sub", "tofd")}
 
         def _run(fns_rows, st, ps, frc=forcing):
             return _accumulate([f for f, _ in fns_rows], st, grid, sigma_coord,
@@ -1577,6 +1599,18 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         ps_m = phys_state
         dlf = None
         cloudsc_conv = None
+        if _n_macmic == 1 and config.tofd_beljaars and not _cloudsc:
+            # Keep the legacy N=1 pre/sub parallel calculation intact. Apply
+            # that completed macmic increment before the new split operator.
+            batch = [(f, r) for f, gg, r in zip(fns, groups, rows)
+                     if gg in ("pre", "sub")]
+            if batch:
+                r_b = _run(batch, state_m, ps_m)
+                parts.append((r_b, 1.0))
+                state_m = _advance_state(state_m, r_b[0], r_b[1], r_b[2],
+                                         r_b[3], r_b[5], dt)
+                ps_m = _carry_within_call(ps_m, r_b[6])
+            sel = {**sel, "pre": [], "sub": []}
         if sel["pre"]:
             r_pre = _run(sel["pre"], state, phys_state)
             if _cloudsc:
@@ -1667,6 +1701,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 ps_m = _carry_within_call(ps_m, r_sub[6])
                 parts.append((r_sub, 1.0 / _n_macmic))
         once = []
+        for _fr in sel["tofd"]:
+            r_t = _run([_fr], state_m, ps_m)
+            state_m = _advance_state(state_m, r_t[0], r_t[1], r_t[2],
+                                     r_t[3], r_t[5], dt)
+            parts.append((r_t, 1.0))
         if _cloudsc:
             # IFS lane: radiation, turbulence and GWD stay on the start-of-step
             # state (the IFS order, not CAM's tphysbc/tphysac).
