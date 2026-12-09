@@ -2846,6 +2846,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 prognostic droplet number with CAM6 "
                              "prescribed-aerosol activation (MPAS lane). "
                              "Needs --cam6-aerosol-dir.")
+    parser.add_argument("--morrison-mg2-snow-accretes-ice",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_snow_accretes_ice"],
+                        dest="morrison_mg2_snow_accretes_ice",
+                        help="CAM6 MG2 accrete_cloud_ice_snow: snow collects "
+                             "cloud ice (prai/nprai). Read only in the CAM6 MG2 "
+                             "mode (in-cloud warm rain + prognostic snow "
+                             "number). Default off = no such sink.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3836,6 +3845,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_prognostic_droplet_number=args.morrison_prognostic_droplet_number,
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
+        morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
