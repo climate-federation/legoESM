@@ -789,7 +789,7 @@ def build_spmd_train_step(
                 g_zero = jax.tree.map(jnp.zeros_like, pa)
                 micro0 = eqx.combine(
                     jax.tree.map(lambda x: x[0], sa_local), s_static)
-                l_dtype = jax.eval_shape(loss_fn, p_full, micro0).dtype
+                l_dtype = eqx.filter_eval_shape(loss_fn, p_full, micro0).dtype
                 (grad_arr, loss_i, local_ok), _ = jax.lax.scan(
                     _accum_body,
                     (g_zero, jnp.zeros((), dtype=l_dtype), jnp.bool_(True)),

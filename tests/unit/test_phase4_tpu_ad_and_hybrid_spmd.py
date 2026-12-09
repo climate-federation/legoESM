@@ -195,6 +195,31 @@ class TestSpmdReductionDoesNotOverflow:
                             NamedSharding(mesh, P("data")))
         self._check(step_fn, xs, mesh)
 
+    def test_hybrid_sum_overflow_skips_update_on_every_device(self):
+        """Spatial SUM of four finite 2e38 fp32 gradients is not
+        representable: the step must skip (NaN loss) and leave params and
+        optimizer state unchanged on every device."""
+        jax.config.update("jax_enable_x64", True)
+        if len(jax.devices()) < 4:
+            pytest.skip("requires >= 4 JAX devices")
+        mesh = create_hybrid_mesh(2, 2, devices=jax.devices()[:4])
+        opt = optax.adam(1e-3)
+        step_fn = build_hybrid_spmd_train_step(
+            self._loss_fn, opt, mesh, spatial_grad_reduce="sum")
+        params0 = {"p": jnp.zeros((), dtype=jnp.float32)}
+        opt_state0 = opt.init(params0)
+        rep = NamedSharding(mesh, P())
+        xs = jax.device_put(jnp.full((2,), 2e38, dtype=jnp.float32),
+                            NamedSharding(mesh, P("data")))
+        p_new, o_new, loss = step_fn(
+            jax.tree.map(lambda a: jax.device_put(a, rep), params0),
+            jax.tree.map(lambda a: jax.device_put(a, rep), opt_state0), xs)
+        assert np.isnan(float(loss))
+        for new, old in ((p_new, params0), (o_new, opt_state0)):
+            for a, b in zip(jax.tree.leaves(new), jax.tree.leaves(old)):
+                for shard in a.addressable_shards:
+                    np.testing.assert_array_equal(np.asarray(shard.data), np.asarray(b))
+
 
 class TestHybrid2DSpmdTraining:
     @pytest.mark.parametrize("reduce_mode", ["mean", "sum", "none", "none_psum"])

@@ -347,6 +347,7 @@ class TestGenBETransform:
         # a NaN eigenvalue still poisons the output (0 * NaN), never maps to 0
         lam_nan = params.vert_eig_val.at[0, -1].set(jnp.nan)
         assert not bool(jnp.all(jnp.isfinite(_with(lam_nan).sqrt_multiply(v))))
+        assert not bool(jnp.all(jnp.isfinite(_with(lam_nan)._inverse(v))))
 
     def test_sqrt_multiply_finite(self):
         """sqrt_multiply returns a finite array."""
