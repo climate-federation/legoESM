@@ -6915,8 +6915,14 @@ def sea_ice_flux_split_eligibility(cfg) -> tuple[bool, str]:
     """Is ``sea_ice_flux_split=True`` live in ``cfg``?
     ``(eligible, reason_if_not)``: the non-land fluxes on the ocean/ice
     surface (the anchor the split replaces) and the prognostic ice skin it
-    drives (off on a coupled driver, whose sea-ice model owns the ice)."""
-    if not resolve_ocean_flux_on_ocean_surface(cfg):
+    drives (off on a coupled driver, whose sea-ice model owns the ice).
+    Prescribed land with prescribed sensible AND latent heat
+    (land_prescribed_channels='ts_fluxes') has no ocean/ice-surface anchor
+    (that needs the land model's own stress); there the split takes its tiles
+    as offsets from the land-blended anchor (turbulence/integration.py)."""
+    _presc_fluxes = (cfg.land_prescribed_channels == "ts_fluxes"
+                     and bool(cfg.land_prescribed_flux_file))
+    if not _presc_fluxes and not resolve_ocean_flux_on_ocean_surface(cfg):
         _why = ("ocean_flux_on_ocean_surface is off"
                 if cfg.ocean_flux_on_ocean_surface is False
                 else ocean_flux_surface_eligibility(cfg)[1])
