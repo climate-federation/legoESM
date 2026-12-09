@@ -7,6 +7,7 @@ from pathlib import Path
 
 import jax
 import numpy as np
+import pytest
 import xarray as xr
 
 from tests.atmosphere.nonhydrostatic.unit.test_fv3_duo_era5_nh_ic import DT, _build
@@ -26,6 +27,22 @@ def test_start_times_rotate_the_hour_and_shards_partition_them():
     assert sorted(set(hours.tolist())) == [0, 6, 12, 18]
     parts = np.sort(np.concatenate([t[i::3] for i in range(3)]))
     assert np.array_equal(parts, t)
+
+
+def test_at_pressure_is_np_interp_with_nan_outside():
+    rng = np.random.default_rng(0)
+    lnp = np.cumsum(rng.uniform(0.05, 0.3, (7, 9)), axis=1) + 5.0
+    x = rng.normal(size=(7, 9))
+    targets = np.exp(np.concatenate([[4.0, 99.0], lnp[3, [0, 4, -1]],
+                                     rng.uniform(5.0, 7.5, 6)]))
+    want = np.array([np.interp(np.log(targets), lnp[i], x[i], left=np.nan, right=np.nan)
+                     for i in range(7)])
+    got = gen.probe.at_pressure(x, lnp, targets)
+    assert np.isnan(want).any() and np.isfinite(want).any()
+    np.testing.assert_allclose(got, want, rtol=1e-13, atol=0.0, equal_nan=True)
+    assert got[3, 2] == x[3, 0] and got[3, 4] == x[3, -1]       # exact end points
+    with pytest.raises(ValueError, match="ascending"):
+        gen.probe.at_pressure(x, lnp[:, ::-1], targets)
 
 
 def test_one_sample_holds_the_advanced_state_and_its_budgets(tmp_path):
@@ -50,7 +67,7 @@ def test_one_sample_holds_the_advanced_state_and_its_budgets(tmp_path):
     assert not np.array_equal(ds["in_u"].values, ds["out_u"].values, equal_nan=True)
     assert attrs["budgets_end"]["energy"] == gen.probe.budgets(dyn, ref, view)["energy"]
     assert attrs["budgets_start"]["dry_mass"] == gen.probe.budgets(dyn, ic, view)["dry_mass"]
-    assert len(attrs["input_state_sha256_fp32"]) == 64
+    assert len(attrs["input_state_sha256_fp64"]) == 64
     ds.attrs["sample"] = json.dumps(attrs)
     ds.to_zarr(str(tmp_path / "s.zarr"))
     back = xr.open_zarr(str(tmp_path / "s.zarr"))

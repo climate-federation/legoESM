@@ -205,6 +205,8 @@ def at_pressure(x, lnp, targets_pa):
     """Columns ``x`` (ncol, nk) at ascending ``lnp`` (ncol, nk) -> (ncol, nt)
     at ``targets_pa``, linear in ln p; NaN where a target is outside the
     column (below the surface or above the top)."""
+    if not (np.diff(lnp, axis=1) > 0.0).all():
+        raise ValueError("at_pressure needs strictly ascending pressure in every column")
     t = np.log(np.asarray(targets_pa, dtype=np.float64))
     hi = np.clip((lnp[:, :, None] < t).sum(1), 1, lnp.shape[1] - 1)
     take = lambda a, i: np.take_along_axis(a, i, 1)  # noqa: E731

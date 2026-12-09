@@ -8,7 +8,8 @@ One Zarr store per start time, ``<out-dir>/<YYYY-MM-DDTHH>.zarr``:
   on pressure levels (``ps`` z t u v w q; NaN outside the column), fp32;
 * ``state_*``: the full native model-level state at t0 + ``--hours`` exactly
   as the dycore carries it (halo included), fp32.  The model-level INPUT is
-  not stored: the state build is deterministic, its sha256 is in the attrs;
+  not stored: the state build is deterministic, the sha256 of its fp64 bytes
+  is in the attrs;
 * attrs: fp64 global budgets (mass, vapour, energy, angular momentum) at
   both ends, per-stage wall times, the configuration and the git sha.
 
@@ -59,7 +60,7 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
     b0, p0 = probe.budgets(dyn, ic, view), probe.pressure_levels(dyn, ic, view, plevs_pa)
     digest = hashlib.sha256()
     for leaf in jax.tree_util.tree_leaves({"state": ic["state"], "q": ic["q"]}):
-        digest.update(np.ascontiguousarray(np.asarray(leaf, dtype=np.float32)).tobytes())
+        digest.update(np.ascontiguousarray(np.asarray(leaf, dtype=np.float64)).tobytes())
     t1 = time.perf_counter()
     b = ic
     for _ in range(n_steps):
@@ -77,9 +78,12 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
     data.update({f"state_{k}": (tuple(f"{k}_dim{i}" for i in range(np.ndim(v))), f32(v))
                  for k, v in native.items()})
     ds = xr.Dataset(data, coords={"plev": np.asarray(plevs_pa, dtype=np.float64)})
+    ds["plev"].attrs["units"] = "Pa"
+    ds.attrs["missing"] = ("NaN in in_*/out_* = the pressure level is below the "
+                           "surface or above the model top in that column")
     attrs = {"budgets_start": {k: float(v) for k, v in b0.items()},
              "budgets_end": {k: float(v) for k, v in b1.items()},
-             "input_state_sha256_fp32": digest.hexdigest(),
+             "input_state_sha256_fp64": digest.hexdigest(),
              "seconds": {"diagnostics_start": t1 - t0, "advance": t2 - t1,
                          "diagnostics_end": time.perf_counter() - t2}}
     return ds, attrs
@@ -106,7 +110,8 @@ def main(argv=None):
         FV3DuoConfig, FV3DuoDynamicsModel)
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
     from legoesm.io.git_provenance import git_provenance
-    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle, load_era5_ic
+    from legoesm.training.era5_to_state import (
+        era5_to_fv3_duo_bundle, load_era5_ic, open_era5_zarr)
     prep = _script(_HERE / "prep_levante_era5_ic.py")
 
     n_steps = round(args.hours * 3600.0 / args.dt)
@@ -127,11 +132,17 @@ def main(argv=None):
         store = out / f"{tag}.zarr"
         if store.exists():
             continue
+        if (out / f"{tag}.NONFINITE").exists():      # deterministic: no retry
+            failed += 1
+            continue
         tic = time.perf_counter()
         day = t.astype("datetime64[D]").astype(object)
         hour = int((t - t.astype("datetime64[D]")) / np.timedelta64(1, "h"))
         src = prep.build_era5_ic_zarr(day.year, day.month, day.day, tmp / f"era5_{tag}.zarr",
                                       hour=hour, grid="gaussian", with_geopotential=True)
+        held = np.atleast_1d(open_era5_zarr(str(src)).time.values)
+        if held.size != 1 or held[0] != t:
+            raise SystemExit(f"{src} does not hold exactly {tag}")
         t_prep = time.perf_counter()
         era5 = load_era5_ic(str(src), day.year, day.month, day.day, hour)
         if dyn is None:                  # ERA5's orography is time-invariant
@@ -155,6 +166,9 @@ def main(argv=None):
         attrs["seconds"].update(era5_from_pool=t_prep - tic, read_and_state_build=t_ic - t_prep)
         ds.attrs.update(time=tag, hours=args.hours, dt=args.dt, n_steps=n_steps,
                         resolution=args.resolution, config=str(cfg), git_sha=sha,
+                        era5_source=f"{prep.ERA5_ROOT} hourly analysis, 37 pressure "
+                                    f"levels, grid=gaussian, via {prep.CDO}",
+                        units="dt s, hours h, plev Pa, fields SI",
                         terrain_filter_iter=args.terrain_filter_iter,
                         sample=json.dumps(attrs))
         part = tmp / f"{tag}.zarr"
