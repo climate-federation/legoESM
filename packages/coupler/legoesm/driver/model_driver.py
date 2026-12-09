@@ -6997,8 +6997,7 @@ class ModelDriver:
         dc = self._device_config
         if (cfg.grid.grid_type == "cubed_sphere" and dc is not None
                 and dc.mesh is not None
-                and tuple(getattr(dc, "tiling", (1, 1))) != (1, 1)
-                and not getattr(cfg, "enable_tiled_dycore", False)):
+                and tuple(getattr(dc, "tiling", (1, 1))) != (1, 1)):
             return True                     # tile pipeline / default Kessler
         return False
 
@@ -7192,11 +7191,6 @@ class ModelDriver:
             f.write(f"step={abs_step} " + " ".join(
                 f"{k}={_h(v)}" for k, v in parts.items()) + "\n")
 
-
-    def _maybe_build_tiled_step(self, dt):
-        if self.config.enable_tiled_dycore:
-            raise ValueError("fv3_duo replaces the retired tiled C/D-grid atmosphere lane.")
-        return None
 
     def _bootstrap_runtime(self) -> None:
         """Bootstrap the full runtime: precision, backend, devices, MPI.
@@ -7642,12 +7636,8 @@ class ModelDriver:
         grids, unsupported device counts, and no-mesh are skipped
         silently (they cannot benefit from the SPMD halo collectives).
         Sub-face tiling (>6 devices) never activates THIS backend (the
-        tiled dycore stage carries its own in-stage shard_map halos) but
-        is surfaced loudly either way: an INFO receipt when
-        ``enable_tiled_dycore`` routes dynamics through the tiled stage
-        (P4 increment 1b, experimental), or a WARNING that the run
-        stays on the GSPMD-auto sliced step with local halos and will
-        not strong-scale past 6 devices — never a silent degrade.
+        blocked tiled cube loop carries its own in-stage halos) but is
+        surfaced loudly with an INFO receipt — never a silent degrade.
 
         For supported configurations, activation must either succeed
         or fail loudly.  Both import failures and activation failures
@@ -7686,38 +7676,10 @@ class ModelDriver:
             # parity-proven (cubesphere_exchange, 24-proc), but this
             # SPMD halo backend is NOT the tiled paths' exchange layer
             # (both tiled lanes carry their own in-stage / mesh-bound
-            # halos) — so it stays off either way.  What changes is the
-            # DYNAMICS routing: with enable_tiled_dycore the compiled
-            # segment runs the tiled D-grid core (P4 increment 1b,
-            # experimental); without it run() dispatches these device
+            # halos) — so it stays off.  run() dispatches these device
             # counts to the BLOCKED tiled cube loop
             # (_run_tiled_cube_spmd).  Inform loudly instead of
-            # returning silently (codex P1, 2026-06-13; message split
-            # when the flag landed).
-            if getattr(self.config, "enable_tiled_dycore", False):
-                # The build-time env gate lives in _maybe_build_tiled_step
-                # (which runs later) — don't log an ACTIVE receipt for a
-                # run that gate will refuse (codex round-16 Low).
-                import os as _os
-                if (_os.environ.get("LEGOESM_TILED_DYCORE_EXPERIMENTAL")
-                        == "1"):
-                    logger.info(
-                        "Sub-face tiling %s (%d devices): tiled dycore "
-                        "step ACTIVE (enable_tiled_dycore, P4 increment "
-                        "1b — experimental); the tiled stage uses its "
-                        "own in-stage halos (the ppermute SPMD backend "
-                        "stays off).",
-                        dc.tiling, dc.n_devices,
-                    )
-                else:
-                    logger.warning(
-                        "Sub-face tiling %s (%d devices): "
-                        "enable_tiled_dycore is set but "
-                        "LEGOESM_TILED_DYCORE_EXPERIMENTAL=1 is not — "
-                        "the segment build will refuse loudly.",
-                        dc.tiling, dc.n_devices,
-                    )
-                return
+            # returning silently (codex P1, 2026-06-13).
             logger.info(
                 "SPMD halo backend not armed for sub-face tiling %s "
                 "(%d devices): run() dispatches these device counts to "
@@ -10677,18 +10639,12 @@ class ModelDriver:
                     and self._device_config is not None
                     and self._device_config.mesh is not None
                     and tuple(getattr(self._device_config, "tiling",
-                                      (1, 1))) != (1, 1)
-                    and not getattr(self.config, "enable_tiled_dycore",
-                                    False)):
+                                      (1, 1))) != (1, 1)):
                 # Sub-face-tiled cube SPMD (6*kt^2 > 6 devices): the BLOCKED
                 # persistent tiled loop (same dedicated-lane precedent as the
                 # lat-lon branch above).  Out-of-envelope configs are refused
                 # loudly inside — never a silent fall-through to the
-                # non-tile-aware compiled path.  With enable_tiled_dycore the
-                # compiled segment IS tile-aware (P4 increment 1b): the run
-                # falls through to the compiled lane below, which routes
-                # dynamics through make_tiled_cc_step
-                # (_maybe_build_tiled_step) instead of this blocked loop.
+                # non-tile-aware compiled path.
                 self._reject_coupled_lane(
                     "sub-face-tiled cube SPMD (6*kt^2 > 6 devices)",
                     "a blocked tiled / tiled operator-split envelope",
@@ -20433,7 +20389,6 @@ class ModelDriver:
             model=self.model,
             persistent_dgrid=self._persistent_dgrid_active(),   # #1028
             persistent_cgrid=self._persistent_cgrid_active(),
-            tiled_step_fn=self._maybe_build_tiled_step(DT),
             step_unified=step_unified,
             step_unified_no_rad=None,
             grid=self.grid,
@@ -20727,7 +20682,6 @@ class ModelDriver:
                 model=self.model,
                 persistent_dgrid=self._persistent_dgrid_active(),   # #1028
                 persistent_cgrid=self._persistent_cgrid_active(),
-                tiled_step_fn=self._maybe_build_tiled_step(DT),
                 step_unified=_su,
                 step_unified_no_rad=_su_norad,
                 grid=self.grid,
@@ -21494,7 +21448,6 @@ class ModelDriver:
                         model=self.model, step_unified=step_unified,
                         persistent_dgrid=self._persistent_dgrid_active(),  # #1028
                         persistent_cgrid=self._persistent_cgrid_active(),
-                        tiled_step_fn=self._maybe_build_tiled_step(DT),
                         step_unified_no_rad=step_unified_no_rad,
                         grid=self.grid, sigma_full=sigma_full, dsigma=dsigma,
                         dt=DT, rad_update_steps=RAD_UPDATE_STEPS,
