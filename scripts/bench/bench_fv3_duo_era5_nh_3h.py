@@ -102,11 +102,17 @@ def budgets(dyn, bundle, view):
     cv = FV3_CP_AIR - FV3_RDGAS
     ke_col = lambda cpt: _ke_column_jax(delp, st["u"], st["v"], stk("rsin2"),  # noqa: E731
                                         stk("cosa_s"), cp_times=cpt, n=n, ng=ng)
-    te2 = _audit().fv3_nh_column_energy(pt, delp, jnp.asarray(st["delz"]), w, hs,
+    delz = jnp.asarray(st["delz"])
+    te2 = _audit().fv3_nh_column_energy(pt, delp, delz, w, hs,
                                         ke_col, cv=cv, grav=FV3_GRAV)
+    # the lid is a constant-pressure surface: moving it up by dz costs the
+    # column ptop*dz of work, so E + ptop * (volume under the lid) is the
+    # closed total; g*z_top = hs - g*sum(delz), in te2's units (x area / g)
+    lid = float(dyn._ak[0]) * (hs - FV3_GRAV * jnp.sum(delz, -1))
     tot = lambda col: float(global_area_sum(col, cells)) / FV3_GRAV  # noqa: E731
     # the same integral's parts (potential = energy - internal - kinetic)
     return {"energy": tot(te2),
+            "lid_pv": tot(lid),
             "internal_energy": tot(jnp.sum(delp * cv * pt, -1)),
             "kinetic_energy": tot(ke_col(0.5 * w * w)),
             "dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
@@ -413,11 +419,13 @@ def main(argv=None):
     from legoesm.grids.fv3_native_gridstruct import FV3_RADIUS_M
     cell_s = 4.0 * np.pi * FV3_RADIUS_M ** 2 * args.hours * 3600.0
     de = {k: series[k][-1] - series[k][0]
-          for k in ("energy", "internal_energy", "kinetic_energy")}
+          for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv")}
     say(f"[ENERGY] mean rate over {args.hours:g} h, W/m2: total "
         f"{de['energy'] / cell_s:+.3f} = internal {de['internal_energy'] / cell_s:+.3f} "
         f"+ kinetic {de['kinetic_energy'] / cell_s:+.3f} + potential "
-        f"{(de['energy'] - de['internal_energy'] - de['kinetic_energy']) / cell_s:+.3f}")
+        f"{(de['energy'] - de['internal_energy'] - de['kinetic_energy']) / cell_s:+.3f}"
+        f"; work on the constant-pressure lid {de['lid_pv'] / cell_s:+.3f}, "
+        f"total + lid {(de['energy'] + de['lid_pv']) / cell_s:+.3f}")
     say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
     say("[BUDGET] fixers active: none (energy fixer and d_con are "

@@ -143,6 +143,12 @@ def test_energy_instrument_sees_vertical_motion_in_one_cell(dry):
     b0, b1 = probe.budgets(dyn, b, view), probe.budgets(dyn, {**b, "state": st}, view)
     np.testing.assert_allclose(b1["kinetic_energy"] - b0["kinetic_energy"], got, rtol=1e-6)
     assert b1["internal_energy"] == b0["internal_energy"]
+    # lid term: raising one column's top layer by 10 m adds ptop * area * 10 m
+    st2 = dict(b["state"])
+    st2["delz"] = st2["delz"].at[2, 4, 5, 0].add(-10.0)
+    np.testing.assert_allclose(
+        probe.budgets(dyn, {**b, "state": st2}, view)["lid_pv"] - b0["lid_pv"],
+        float(dyn._ak[0]) * area * 10.0, rtol=1e-6)
     from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_RDGAS
     mass = b0["dry_mass"] / (1.0 - Q_CONST)
     np.testing.assert_allclose(b0["internal_energy"],
