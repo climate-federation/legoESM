@@ -2898,6 +2898,74 @@ def rain_freezing_bigg_mg2(q_ric, N_ric, lamr, T, rho, precip_frac, config):
             jnp.where(active, cold * nnuccr * precip_frac * rho, 0.0))
 
 
+# --- MG2 droplet immersion / contact freezing (micro_mg_utils.F90 immersion_freezing,
+#     contact_freezing; identical in CESM 2.2.2 micro_pumas_utils) -- MG2's own literals ---
+_MG2_IMM_SHAPE_DIV = 6.0              # pi/6 in nnuccc and mnuccc
+_MG2_CONTACT_T_REF_K = 270.16         # tcnt = (270.16 - T)**1.3
+_MG2_CONTACT_T_EXP = 1.3
+_MG2_AIR_VISC = 1.8e-5                # viscosity = 1.8e-5 (T/298)**0.85 [kg/(m s)]
+_MG2_AIR_VISC_T_REF_K = 298.0
+_MG2_AIR_VISC_EXP = 0.85
+_MG2_AIR_MOLAR_MASS = 28.96e-3        # [kg/mol], mean free path
+_MG2_R_UNIVERSAL = 8.314409           # [J/(mol K)], mean free path
+_MG2_BOLTZMANN = 1.381e-23            # [J/K], aerosol Brownian diffusivity
+_MG2_SLIP = (1.257, 0.4, 1.1)         # Cunningham slip correction
+_MG2_CONTACT_MASS_DIV = 3.0           # pi/3 in mnucct
+# microp_aero.F90 bulk branch: rn_dst [m], the contact-nuclei radii of the four dust bins
+MG2_DUST_CONTACT_RADII_M = (0.258e-6, 0.717e-6, 1.576e-6, 3.026e-6)
+
+
+def _rising3(x):
+    """``rising_factorial(x, 3)`` (micro_mg_utils.F90 rising_factorial_integer)."""
+    return x * (x + 1.0) * (x + 2.0)
+
+
+def mg2_droplet_freezing(T, p, q_cic, N_cic, pgam, lamc, relvar, nacon, config):
+    """CAM6 MG2 heterogeneous freezing of CLOUD DROPLETS under CAM's bulk-aerosol
+    configuration (use_hetfrz_classnuc = .false.): Bigg immersion freezing
+    ``immersion_freezing`` and contact freezing on dust ``contact_freezing``
+    (micro_mg_utils.F90; microp_uniform = .false.).  In-cloud rates
+    ``(mnuccc, nnuccc, mnucct, nnucct)`` [kg/kg/s, 1/kg/s]::
+
+        nnuccc = pi/6 ncic rf(pgam+1,3) bimm (exp(aimm (T_freeze - T)) - 1)/lamc^3
+        mnuccc = var_coef(relvar,2) nnuccc pi/6 rhow rf(pgam+4,3)/lamc^3
+        contact = sum_b ndfaer_b nacon_b (270.16 - T)^1.3,  ndfaer = kB T nslip/(6 pi mu r)
+        mnucct = var_coef(relvar,4/3) contact pi ncic (pgam+1)/lamc pi/3 rhow rf(pgam+2,3)/lamc^3
+        nnucct = var_coef(relvar,1/3) 2 contact pi ncic (pgam+1)/lamc
+
+    where ``qcic >= qsmall``, times :func:`bigg_cold_step` (MG2's ``T < 269.15 K``,
+    the rain-freezing step and width; hard at ``melt_sharpness = inf``).  ``N_cic``
+    [1/kg] in-cloud, ``pgam``/``lamc`` from :func:`mg2_size_dist_liq`, ``nacon``
+    (4, ...) [1/m^3] dust number per bin with radii :data:`MG2_DUST_CONTACT_RADII_M`.
+    The ``qcic >= qsmall`` gate stays hard, as in the other MG2 droplet kernels
+    (vote 2026-12-09 V5: author A, codex A).  The runaway limit on nnuccc
+    (micro_mg2_0.F90:1549-1557) is the caller's: it needs MG2's nnuccd."""
+    active = (q_cic >= MG2_QSMALL) & (lamc > 0.0)
+    cold = bigg_cold_step(T, config)
+    lc = jnp.where(active, lamc, 1.0)
+    lam3 = lc ** 3
+    dt_ = T.dtype
+    nnuccc = (jnp.pi / _MG2_IMM_SHAPE_DIV * N_cic * _rising3(pgam + 1.0) * config.bigg_bimm
+              * (jnp.exp(config.bigg_aimm * (constants.T_freeze - T)) - 1.0) / lam3)
+    mnuccc = (mg2_var_coef(relvar, 2.0, dt_) * nnuccc * jnp.pi / _MG2_IMM_SHAPE_DIV
+              * constants.rho_water * _rising3(pgam + 4.0) / lam3)
+    tcnt = jnp.maximum(_MG2_CONTACT_T_REF_K - T, 0.0) ** _MG2_CONTACT_T_EXP
+    visc = _MG2_AIR_VISC * (T / _MG2_AIR_VISC_T_REF_K) ** _MG2_AIR_VISC_EXP
+    mfp = 2.0 * visc / (p * jnp.sqrt(8.0 * _MG2_AIR_MOLAR_MASS / (jnp.pi * _MG2_R_UNIVERSAL * T)))
+    a, b, c = _MG2_SLIP
+    contact = jnp.zeros_like(T)
+    for k, r in enumerate(MG2_DUST_CONTACT_RADII_M):      # dot_product, bin order
+        nslip = 1.0 + (mfp / r) * (a + b * jnp.exp(-(c * r / mfp)))
+        ndfaer = _MG2_BOLTZMANN * T * nslip / (6.0 * jnp.pi * visc * r)
+        contact = contact + ndfaer * (nacon[k] * tcnt)
+    contact_factor = contact * jnp.pi * N_cic * (pgam + 1.0) / lc
+    mnucct = (mg2_var_coef(relvar, 4.0 / 3.0, dt_) * contact_factor * jnp.pi
+              / _MG2_CONTACT_MASS_DIV * constants.rho_water * _rising3(pgam + 2.0) / lam3)
+    nnucct = mg2_var_coef(relvar, 1.0 / 3.0, dt_) * 2.0 * contact_factor
+    on = lambda x: jnp.where(active, cold * x, 0.0)  # noqa: E731
+    return on(mnuccc), on(nnuccc), on(mnucct), on(nnucct)
+
+
 def snow_deposition_m2005(q_v, q_s, N_s, q_sat_i, T, p, rho, config, dt=None):
     """SAM M2005 snow vapor deposition / sublimation PRDS (module_mp_graupel
     .f90:2039/3476) — the snow analog of the cloud-ice deposition::

@@ -648,6 +648,11 @@ def _make_hydrostatic_microphysics(
                          "aerosol setup (cirrus_aerosol) and warm_rain_incloud=True.")
     if cirrus_aerosol is not None and not _cirrus_lp:
         raise ValueError('cirrus_aerosol is read only under cirrus_nucleation="cam6_liu_penner".')
+    _bulk_frz = getattr(scheme_config, "cirrus_mixed_phase_standin", "cooper") == "cam6_bulk"
+    if _bulk_frz and not _bulk_act:
+        raise ValueError('cirrus_mixed_phase_standin="cam6_bulk" (CAM\'s bulk-aerosol droplet '
+                         "freezing) needs bulk droplet activation (a Cam6BulkActivation), whose "
+                         "aerosol supplies the contact nuclei.")
 
     def physics_fn(
         state: HydrostaticState,
@@ -867,10 +872,16 @@ def _make_hydrostatic_microphysics(
                 # decision 2026-10-24, 2), on this sub-step's post-CLUBB state.
                 _ast = _kw["cloud_fraction"]
                 if _bulk_act:
-                    _npccn = cam6_bulk_activation_npccn(
+                    _npccn, _bulk_mmr = cam6_bulk_activation_npccn(
                         T_col, p_full_col, p_half_col, _n["N_c"], hydrometeors.q_c,
                         hydrometeors.q_i, _ast, phys_state, forcing, cam6_activation, dt,
                         jnp.asarray(grid.latCell).reshape(ncol))
+                    if _bulk_frz:
+                        from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
+                            cam6_bulk_contact_nacon)
+                        _kw["nacon"] = cam6_bulk_contact_nacon(
+                            _bulk_mmr, T_col, p_full_col, cam6_activation.props,
+                            cam6_activation.top_lev)
                 else:
                     _npccn = cam6_activation_npccn(
                         T_col, q_v_col, p_full_col, p_half_col, _n["N_c"],
@@ -889,7 +900,8 @@ def _make_hydrostatic_microphysics(
                     hydrometeors.q_i, _get_tracer("N_i"), _kw["cloud_fraction"],
                     phys_state, forcing, cirrus_aerosol,
                     jnp.asarray(grid.latCell).reshape(ncol),
-                    scheme_config.cirrus_T_width_K, scheme_config.cirrus_rel_width)
+                    scheme_config.cirrus_T_width_K, scheme_config.cirrus_rel_width,
+                    meyers=_bulk_frz)
             _kw.update(sundqvist_lane_kwargs(
                 scheme_name, grid, ncol,
                 state.tracers is not None and "q_i" in state.tracers,
@@ -1066,9 +1078,9 @@ def cam6_activation_npccn(T_col, q_v_col, p_full_col, p_half_col, N_c_per_kg, q_
 
 def cam6_bulk_activation_npccn(T_col, p_full_col, p_half_col, N_c_per_kg, q_c, q_i, ast,
                                phys_state, forcing, setup, dtmicro, lat_rad):
-    """CAM6 ``microp_aero_run`` bulk-aerosol npccn [1/kg/s] from the CAM radiation
-    aerosol in ``forcing`` (the same species and mixing ratios radiation reads) and
-    CLUBB's wp2 carry."""
+    """CAM6 ``microp_aero_run`` bulk-aerosol ``(npccn [1/kg/s], mmr)`` from the CAM
+    radiation aerosol in ``forcing`` (the same species and mixing ratios radiation reads,
+    returned as ``mmr`` for the contact nuclei) and CLUBB's wp2 carry."""
     from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (
         cam6_microp_aero_inputs)
     from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import cam6_bulk_npccn
@@ -1081,11 +1093,11 @@ def cam6_bulk_activation_npccn(T_col, p_full_col, p_half_col, N_c_per_kg, q_c, q
                                       setup.top_lev)
     return cam6_bulk_npccn(N_c_per_kg, T_col, p_full_col, q_c, wsub, ast, mmr, setup.props,
                            setup.top_lev, dtmicro, setup.qc_log_width,
-                           setup.cf_log_width)
+                           setup.cf_log_width), mmr
 
 
 def cam6_cirrus_naai(T_col, q_v_col, p_full_col, p_half_col, q_c, q_i, N_i, ast,
-                     phys_state, forcing, setup, lat_rad, T_width_K, rel_width):
+                     phys_state, forcing, setup, lat_rad, T_width_K, rel_width, meyers=False):
     """CAM6 activated ice number naai [1/kg] (microp_aero_run's wsubi and
     nucleate_ice_cam_calc) from ``forcing["cirrus_aerosol"]``, CLUBB's wp2 carry,
     the CAM chem tropopause and ``ast``."""
@@ -1108,7 +1120,7 @@ def cam6_cirrus_naai(T_col, q_v_col, p_full_col, p_half_col, q_c, q_i, N_i, ast,
     wsubi = wsubi_from_wp2(wp2.reshape(ncol, nlev + 1), setup.top_lev)
     return cam6_naai(T_col, q_v_col, p_full_col, q_c, q_i, N_i, ast, wsubi,
                      a["num_a1"], a["num_a2"], a["num_a3"], a["dst_a3"], a["ncl_a3"],
-                     a["so4_a3"], troplev, setup.top_lev, T_width_K, rel_width)
+                     a["so4_a3"], troplev, setup.top_lev, T_width_K, rel_width, meyers=meyers)
 
 
 # ===========================================================================

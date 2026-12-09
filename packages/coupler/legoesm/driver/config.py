@@ -2545,8 +2545,10 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.mg2_snow_accretes_rain: CAM6 MG2 snow collects rain
     # (pracs/npracs), read only in the CAM6 MG2 mode; default = the leaf (off).
     morrison_mg2_snow_accretes_rain: bool = False
-    # MorrisonConfig.cirrus_mixed_phase_standin: "cooper" (default) | "none";
-    # read only under morrison_cirrus_nucleation="cam6_liu_penner".
+    # MorrisonConfig.cirrus_mixed_phase_standin: "cooper" (default) | "none" |
+    # "cam6_bulk" (CAM's bulk-aerosol droplet freezing: Meyers in naai + MG2
+    # immersion and contact freezing; needs bulk droplet activation); read
+    # only under morrison_cirrus_nucleation="cam6_liu_penner".
     morrison_cirrus_mixed_phase_standin: str = "cooper"
     # MorrisonConfig.cirrus_number_cap: "none" (default) | "mg2_nimax" (MG2's
     # cap of the ice-number process tendency at the nuclei limit); read only
@@ -5931,9 +5933,17 @@ class ExperimentConfig(NamedTuple):
             elif _bw != ExperimentConfig._field_defaults[_bn] and _act != "cam6_bulk":
                 errors.append(f"{_bn} is read only with "
                               "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
-        if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none"):
+        if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none", "cam6_bulk"):
             errors.append("morrison_cirrus_mixed_phase_standin="
-                          f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper' or 'none'")
+                          f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper', "
+                          "'none' or 'cam6_bulk'")
+        elif (self.morrison_cirrus_mixed_phase_standin == "cam6_bulk"
+              and not (self.morrison_prognostic_droplet_number
+                       and self.morrison_droplet_activation == "cam6_bulk")):
+            errors.append("morrison_cirrus_mixed_phase_standin='cam6_bulk' needs "
+                          "morrison_prognostic_droplet_number=true with "
+                          "morrison_droplet_activation='cam6_bulk' (its aerosol gives the "
+                          "contact nuclei).")
         elif (self.morrison_cirrus_mixed_phase_standin != "cooper"
               and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
             errors.append("morrison_cirrus_mixed_phase_standin is read only with "

@@ -12,6 +12,5 @@ morrison_melt_sharpness: 40.0
 # CAM6 MG2 snow collects cloud ice (prai/nprai) and rain (pracs/npracs).
 morrison_mg2_snow_accretes_ice: true
 morrison_mg2_snow_accretes_rain: true
-# NOT YET SELECTABLE HERE: the Cooper stand-in off
-# (morrison_cirrus_mixed_phase_standin: none) needs the nuclei from CAM's
-# bulk-aerosol path, which the driver does not provide yet.
+# The Cooper stand-in is replaced by CAM's bulk-aerosol freezing
+# (morrison_cirrus_mixed_phase_standin: cam6_bulk) in amip_production_cam6_faithful.yaml.

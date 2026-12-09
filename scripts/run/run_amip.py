@@ -2978,13 +2978,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "'mg2_nimax' caps the ice-number process tendency at "
                              "the nuclei limit as CAM6 MG2 does; 'none' = no cap.")
     parser.add_argument("--morrison-cirrus-mixed-phase-standin",
-                        choices=["cooper", "none"],
+                        choices=["cooper", "none", "cam6_bulk"],
                         default=ExperimentConfig._field_defaults[
                             "morrison_cirrus_mixed_phase_standin"],
                         dest="morrison_cirrus_mixed_phase_standin",
                         help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
                              "'cooper' keeps the Cooper source above 235.15 K as "
-                             "the mixed-phase stand-in; 'none' turns it off.")
+                             "the mixed-phase stand-in; 'none' turns it off; "
+                             "'cam6_bulk' is CAM's bulk-aerosol droplet freezing "
+                             "(Meyers + MG2 immersion and contact; needs bulk "
+                             "droplet activation).")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[

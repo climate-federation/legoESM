@@ -1253,8 +1253,10 @@ class MorrisonConfig(NamedTuple):
     mg2_snow_accretes_rain: bool = False
     # What stands in for CAM6's mixed-phase freezing scheme under
     # cirrus_nucleation="cam6_liu_penner": "cooper" (default) keeps the Cooper
-    # deposition source above 235.15 K; "none" turns it off (CAM's bulk-aerosol
-    # configuration runs no such scheme: its naai already holds the Meyers term).
+    # deposition source above 235.15 K; "none" turns it off; "cam6_bulk" is
+    # CAM's prescribed bulk-aerosol configuration (use_hetfrz_classnuc false):
+    # Cooper off, the Meyers term in naai, MG2 Bigg immersion freezing of cloud
+    # droplets (limited by nnuccd) and contact freezing on bulk dust (nacon).
     cirrus_mixed_phase_standin: str = "cooper"
     # MG2's cap of the ice-number process tendency at the nuclei limit
     # nimax = naai x ice-cloud fraction inside the nucleation gate, 0 outside
@@ -1280,7 +1282,7 @@ CIRRUS_NUMBER_CAPS = ("none", "mg2_nimax")
 # MorrisonConfig.cirrus_nucleation values (validated by the applier and the scheme).
 CIRRUS_NUCLEATION_SCHEMES = ("fixed", "cam6_liu_penner")
 # MorrisonConfig.cirrus_mixed_phase_standin values (validated by the applier and the scheme).
-CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none")
+CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none", "cam6_bulk")
 
 
 class ThompsonConfig(NamedTuple):

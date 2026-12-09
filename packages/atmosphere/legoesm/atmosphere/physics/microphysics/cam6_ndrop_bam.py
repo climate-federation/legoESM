@@ -106,6 +106,25 @@ def load_bulk_aerosol_props(paths) -> BulkAerosolProps:
     return BulkAerosolProps(*(tuple(c) for c in zip(*rows)))
 
 
+# microp_aero.F90 bulk branch: contact nuclei nacon(:,:,1:4) = 0, DUST2, DUST3, DUST4 number
+CONTACT_DUST_SPECIES = (None, "DUST2", "DUST3", "DUST4")
+
+
+def cam6_bulk_contact_nacon(mmr, tair, pmid, props: BulkAerosolProps, top_lev,
+                            sulfate_scale=SULFATE_BULK_SCALE):
+    """MG2 contact-freezing nuclei ``nacon`` (4, ncol, nlev) [1/m^3] from the bulk aerosol
+    mixing ratios ``mmr`` (nspecies, ncol, nlev) in ``props`` order (microp_aero_run bulk
+    branch; the same number bulk activation uses).  Zero above ``top_lev`` (static).  CAM
+    also zeroes it at T >= 269.15 K; that gate is the freezing kernels' own
+    (:func:`_warm_rain.mg2_droplet_freezing`).  A missing dust species raises."""
+    rho = pmid / (constants.R_d * tair)
+    na, _ = bulk_number_and_mass(mmr, rho, props, sulfate_scale)
+    below = (jnp.arange(tair.shape[-1]) >= top_lev).astype(tair.dtype)
+    z = jnp.zeros_like(tair)
+    return jnp.stack([z if n is None else na[props.names.index(n)] * below
+                      for n in CONTACT_DUST_SPECIES])
+
+
 class Cam6BulkActivation(NamedTuple):
     """Start-up constants of bulk droplet activation: the CAM radiation aerosol setup
     (``Cam6RadiationAerosol``: files, species order), the species' bulk properties in
