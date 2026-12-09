@@ -98,9 +98,8 @@ export SST_FILE=/data/tosbcs_input4MIPs_*_PCMDI-AMIP-1-1-9_gn_187001-202112.nc
 bash scripts/run/run_amip30y_allgrids_local.sh   # era5 IC + real SST + dt-auto
 ```
 
-The launcher's cubed-sphere row (`cubed_sphere finite_volume 36`) selects
-the retired cube and is refused; the lat-lon, Gaussian and Voronoi rows
-are unaffected by that refusal.
+The launcher has no cubed-sphere row: its old `cubed_sphere finite_volume 36`
+row selected the retired finite_volume cube and was refused, so it was removed (#2782).
 
 The units-attribute guard in `legoesm.forcing.amip` cross-checks the SST
 file's Kelvin/Celsius and percent/fraction against the deck flags, so a

@@ -19027,6 +19027,21 @@ for _citation, _lines in (
 ):
     _merge_resolution_repin(_citation, _lines)
 
+# The round-342 year driver now compiles its CORE regrid (nine lines added
+# above these spans); they only moved.
+_R342_DRIVER = (
+    'scripts/validate/ocean_fidelity/orca2_l4/'
+    'nemo_testcase_l4_orca2_round342_s4_year_driver.py'
+)
+for _span, _lines in (
+    ('234-299', '243-308'),
+    ('234-323', '243-332'),
+    ('302-312', '311-321'),
+    ('302-560', '311-569'),
+    ('585-588', '594-597'),
+):
+    _merge_resolution_repin(f'{_R342_DRIVER}:{_span}', _lines)
+
 def audit_map() -> list[dict]:
     """EVERY entry in the map must resolve cleanly, cited this round or not.
 

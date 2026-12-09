@@ -9085,7 +9085,8 @@ class ModelDriver:
                 if (isinstance(self._carry_aux, dict)
                         and (any(k in self._carry_aux
                                  for k in ("tke", "qke", "gwd_spectrum",
-                                           "tiedtke_turb_dq_v_prev"))
+                                           "tiedtke_turb_dq_v_prev",
+                                           "sundqvist_zc_T_prev"))
                              or (_conv_is_carry
                                  and "conv_prog" in self._carry_aux))):
                     raise ValueError(
@@ -9247,7 +9248,8 @@ class ModelDriver:
             and isinstance(self._carry_aux, dict)
             and (any(k in self._carry_aux
                      for k in ("tke", "qke", "gwd_spectrum",
-                               "tiedtke_turb_dq_v_prev"))
+                               "tiedtke_turb_dq_v_prev",
+                                           "sundqvist_zc_T_prev"))
                  or (_conv_is_carry and "conv_prog" in self._carry_aux))
         ):
             raise ValueError(
@@ -10395,7 +10397,8 @@ class ModelDriver:
             if isinstance(self._carry_aux, dict) and (
                 any(k in self._carry_aux
                     for k in ("tke", "qke", "gwd_spectrum",
-                              "tiedtke_turb_dq_v_prev"))
+                              "tiedtke_turb_dq_v_prev",
+                                           "sundqvist_zc_T_prev"))
                 or (_conv_is_carry and "conv_prog" in self._carry_aux)
             ):
                 raise ValueError(
@@ -20359,7 +20362,8 @@ class ModelDriver:
         production segment.  Single-rank / single-device only (the carry has no
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
-            pack_carry, tiedtke_lag_seeds, build_segment_fn, pack_forcing,
+            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
+            build_segment_fn, pack_forcing,
         )
         if (self._device_config is not None
                 and getattr(self._device_config, "is_distributed", False)):
@@ -20480,6 +20484,8 @@ class ModelDriver:
                 if isinstance(self.tracers, dict) else {}
             ),
             **tiedtke_lag_seeds(cfg.convection, self.q_v, self.state.p_s),
+            **sundqvist_carry_seeds(cfg.microphysics, self.q_v,
+                                    self.state.p_s),
         )
 
         if self.get_sst_sic is not None:
@@ -20523,7 +20529,7 @@ class ModelDriver:
         """
         from legoesm.forcing.external import get_solar_forcing_at_time
         from legoesm.driver.compiled_segments import (
-            pack_carry, tiedtke_lag_seeds, unpack_carry,
+            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds, unpack_carry,
             compute_segment_length, build_segment_fn, pack_forcing,
             shard_forcing, segment_accum_to_rate,
         )
@@ -20980,6 +20986,13 @@ class ModelDriver:
                     self.config.convection, self.q_v, self.state.p_s,
                     prev=(self._carry_aux.get("tiedtke_turb_dq_v_prev"),
                           self._carry_aux.get("tiedtke_evap_sfc_prev"))),
+                # Sundqvist's gscond state: carried across segments AND
+                # restarts via carry_aux; zeros (fresh start) on a cold start.
+                **sundqvist_carry_seeds(
+                    self.config.microphysics, self.q_v, self.state.p_s,
+                    prev=tuple(self._carry_aux.get(f"sundqvist_{k}")
+                               for k in ("zc_T_prev", "zc_q_v_prev",
+                                         "zc_p_s_prev"))),
             )
 
             # Shard carry across devices for SPMD execution
@@ -21231,6 +21244,9 @@ class ModelDriver:
             if carry.turb_dq_v_prev is not None:
                 self._carry_aux["tiedtke_turb_dq_v_prev"] = carry.turb_dq_v_prev
                 self._carry_aux["tiedtke_evap_sfc_prev"] = carry.evap_sfc_prev
+            if carry.zc_T_prev is not None:
+                for _k in ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"):
+                    self._carry_aux[f"sundqvist_{_k}"] = getattr(carry, _k)
 
             current_step = seg_end_step
 
