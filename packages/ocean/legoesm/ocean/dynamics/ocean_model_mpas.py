@@ -666,6 +666,25 @@ class MPASOceanModel(IntegrationMixin):
         r_tr = (None if self._tracer_dt_ratio is None
                 else jnp.asarray(self._tracer_dt_ratio, dtype=state.T.data.dtype))
         dt_tr = dt if r_tr is None else dt * r_tr
+        if r_tr is not None:
+            if state.accel_heat is None or state.accel_salt is None:
+                raise ValueError(
+                    "tracer_dt_level_ratio is set but the state carries no "
+                    "accel_heat/accel_salt sink: call "
+                    "MPASOceanModel.seed_accel_sink(state) once before stepping.")
+            # Content the acceleration adds beyond the dt step, per column
+            # (sum_k h * extra increment on active cells), stage by stage.
+            # Every stage before advection holds the start-of-step thickness.
+            _act = active_3d > 0.5
+            _h0 = compute_layer_thickness(
+                state.eta.data, state.H_bathy.data, z_coord,
+                min_water_column_m=config.min_water_column_m)
+
+            def _extra(inc, h):
+                return jnp.sum(jnp.where(_act, h * inc, 0.0), axis=-1)
+
+            acc_T = _extra((dt_tr - dt) * tend.dT_dt.data, _h0)
+            acc_S = _extra((dt_tr - dt) * tend.dS_dt.data, _h0)
 
         # 2. Update tracers (forward Euler)
         T_new = state.T.data + dt_tr * tend.dT_dt.data
@@ -957,6 +976,12 @@ class MPASOceanModel(IntegrationMixin):
             )
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).
+            if r_tr is not None:
+                # The dt solve conserves sum dz*T on a closed column, so
+                # the row-scaled solve's whole content change is the
+                # acceleration's own.
+                acc_T = acc_T + _extra(T_solved - T_solve, dz_cell)
+                acc_S = acc_S + _extra(S_solved - S_solve, dz_cell)
             T_new = jnp.where(active_3d > 0.5, T_solved, T_new)
             S_new = jnp.where(active_3d > 0.5, S_solved, S_new)
 
@@ -975,6 +1000,9 @@ class MPASOceanModel(IntegrationMixin):
             )
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
+            if r_tr is not None:
+                acc_T = acc_T + _extra((dt_tr - dt) * dT_gm, _h0)
+                acc_S = acc_S + _extra((dt_tr - dt) * dS_gm, _h0)
 
         # 2c. Fox-Kemper MLE submesoscale restratification (forward-Euler
         # bolus tracer tendency, same additive pattern as GM/Redi above).
@@ -991,6 +1019,9 @@ class MPASOceanModel(IntegrationMixin):
             )
             T_new = T_new + dt_tr * dT_mle * active_3d
             S_new = S_new + dt_tr * dS_mle * active_3d
+            if r_tr is not None:
+                acc_T = acc_T + _extra((dt_tr - dt) * dT_mle, _h0)
+                acc_S = acc_S + _extra((dt_tr - dt) * dS_mle, _h0)
 
         # 3b. Forward-backward (trapezoidal predictor-corrector) Coriolis
         # on the 3D perturbation velocity. Unconditionally stable for
@@ -1285,9 +1316,14 @@ class MPASOceanModel(IntegrationMixin):
                 # The freshwater share of h_new (z-star spreads it over every
                 # layer; w does not carry it) stays at dt, paired with the
                 # real-freshwater dilution below, so the two keep cancelling.
-                tr_new = tr_new - (r_tr - 1.0) * dt * (
+                adv_extra = -(r_tr - 1.0) * dt * (
                     vert_flux_div + div_hut - tr * mass_div
                 ) / jnp.maximum(h_k_new, 1e-10)
+                tr_new = tr_new + adv_extra
+                if tr_name == 'T':
+                    acc_T = acc_T + _extra(adv_extra, h_k_new)
+                else:
+                    acc_S = acc_S + _extra(adv_extra, h_k_new)
             # Preserve pre-step land values instead of zeroing them.
             # Zeroing T, S on land each step and then averaging those
             # zeros into coastal cells via the Neumann fill produced a
@@ -1355,6 +1391,10 @@ class MPASOceanModel(IntegrationMixin):
             # overwrites the DATA; this preserves the STRUCTURE on every
             # intermediate state (conservation fixer, freeze floor).
             tke=state.tke,
+            accel_heat=(state.accel_heat if r_tr is None else
+                        state.accel_heat.replace(data=state.accel_heat.data + acc_T)),
+            accel_salt=(state.accel_salt if r_tr is None else
+                        state.accel_salt.replace(data=state.accel_salt.data + acc_S)),
         )
 
         # 10. Conservation fixers (#166: pass expected forcing so fixer
@@ -1473,6 +1513,24 @@ class MPASOceanModel(IntegrationMixin):
                     data=_tke_new.astype(_tke_in_dtype)))
 
         return cast_pytree(state_new, None, "storage")
+
+    def seed_accel_sink(self, state: MPASOceanState) -> MPASOceanState:
+        """Seed the depth-dependent tracer step's sink carry to zero.
+
+        Call ONCE on the initial state before stepping when
+        ``tracer_dt_level_ratio`` is set (the step carry must be
+        pytree-stable).  No-op when the ratio is off or the carry is already
+        seeded (e.g. restored from a checkpoint).
+        """
+        if self._tracer_dt_ratio is None:
+            return state
+        if state.accel_heat is not None and state.accel_salt is not None:
+            return state
+        from legoesm.core.field import Field
+        z = jnp.zeros(state.T.data.shape[:-1], dtype=state.T.data.dtype)
+        return state._replace(
+            accel_heat=Field(data=z, name="accel_heat", dims=("nCells",), units="K m"),
+            accel_salt=Field(data=z, name="accel_salt", dims=("nCells",), units="psu m"))
 
     def seed_tke(self, state: MPASOceanState) -> MPASOceanState:
         """Seed the prognostic TKE carry (``MPASOceanState.tke``) if needed.

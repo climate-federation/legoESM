@@ -638,9 +638,13 @@ class MPASOceanConfig(NamedTuple):
     # the implicit vertical-diffusion row, the transport part of advection)
     # advance with dt * ratio[k]; momentum, free surface, TKE and the
     # freshwater thickness/dilution pair keep dt.  None = off (every level at
-    # dt).  One float per level, ratio[0] == 1, all >= 1.  NOT conservative
-    # where the ratio varies between levels; refused with the conservation
-    # fixer.  Appended at the END: positional callers stay valid.
+    # dt).  One float per level, ratio[0] == 1, all >= 1.  It creates and
+    # destroys heat and salt where the ratio varies between levels; that
+    # content is routed to the explicit sink carried in the state
+    # (MPASOceanState.accel_heat / accel_salt, seeded by
+    # MPASOceanModel.seed_accel_sink), so sum A*(sum_k h*T - accel_heat)
+    # closes.  Refused with the conservation fixer.  Appended at the END:
+    # positional callers stay valid.
     tracer_dt_level_ratio: tuple | None = None
 
 class MPASSimpleOceanConfig(NamedTuple):

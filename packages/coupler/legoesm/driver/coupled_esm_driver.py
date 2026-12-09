@@ -1274,6 +1274,7 @@ class CoupledESMDriver:
         # Prognostic TKE carry: None -> Field once, before the first step and
         # before any restart load (the restore template must carry it).
         self._ocean_state = self._ocean_model.seed_tke(self._ocean_state)
+        self._ocean_state = self._ocean_model.seed_accel_sink(self._ocean_state)
         self._ocean_step = self._ocean_model.step
         self._ocean_z_coord = z_coord
         self._ocean_land_mask = self._ocean_state.land_mask.data

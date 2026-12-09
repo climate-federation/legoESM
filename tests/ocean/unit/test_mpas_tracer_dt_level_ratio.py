@@ -95,7 +95,8 @@ def test_model_implicit_diffusion_keeps_the_row_scaled_invariant(mesh, z_coord):
     s0 = _state(mesh, z_coord)
     dz = np.asarray(z_coord.dz_ref)
     r = np.asarray(R)
-    on = _model(mesh, z_coord, R, K_v=1e-2).step(s0, 3600.0)
+    m = _model(mesh, z_coord, R, K_v=1e-2)
+    on = m.step(m.seed_accel_sink(s0), 3600.0)
     T0, T1 = np.asarray(s0.T.data), np.asarray(on.T.data)
     assert np.abs(T1 - T0)[:, 2:].max() > 1e-3       # the deep column did mix
     np.testing.assert_allclose((T1 * dz / r).sum(-1), (T0 * dz / r).sum(-1),
@@ -147,7 +148,7 @@ def test_explicit_tendency_advances_with_r_k(mesh, z_coord, monkeypatch, slot):
                 return t._replace(dT_dt=t.dT_dt.replace(
                     data=jnp.full_like(t.dT_dt.data, 1e-6)))
             m.tendencies = frozen
-        incs.append(np.asarray(m.step(s0, dt).T.data - s0.T.data))
+        incs.append(np.asarray(m.step(m.seed_accel_sink(s0), dt).T.data - s0.T.data))
     wet = np.asarray(s0.land_mask.data) > 0.5
     d_off, d_on = incs[0][wet], incs[1][wet]
     np.testing.assert_allclose(d_off, 1e-6 * dt, rtol=1e-9)
@@ -178,7 +179,8 @@ def test_uniform_tracer_under_rain_matches_unaccelerated(mesh, z_coord, closure)
     # the accelerated levels (that part is checked by the matrix test)
     kw = dict(tracer_advection="tvd", K_v=0.0, freshwater_closure=closure)
     off = _model(mesh, z_coord, None, **kw).step(s0, 600.0, freshwater=fw)
-    on = _model(mesh, z_coord, R, **kw).step(s0, 600.0, freshwater=fw)
+    m = _model(mesh, z_coord, R, **kw)
+    on = m.step(m.seed_accel_sink(s0), 600.0, freshwater=fw)
     deep_change = np.abs(np.asarray(off.T.data - s0.T.data))[:, 2:].max()
     assert deep_change > 1e-6       # the freshwater spread really reaches depth
     np.testing.assert_allclose(np.asarray(on.T.data), np.asarray(off.T.data),
@@ -197,8 +199,8 @@ def test_advective_increment_is_linear_in_r_minus_1(mesh, z_coord):
     s0 = s0._replace(T=s0.T.replace(data=jnp.asarray(T)))
     kw = dict(tracer_advection="upwind", K_v=0.0, A_h=0.0)
     R2 = tuple(2.0 * r - 1.0 for r in R)
-    T_off, T_r, T_2 = (np.asarray(_model(mesh, z_coord, ratio, **kw).step(s0, 600.0).T.data)
-                       for ratio in (None, R, R2))
+    T_off, T_r, T_2 = (np.asarray(m.step(m.seed_accel_sink(s0), 600.0).T.data)
+                       for m in (_model(mesh, z_coord, ratio, **kw) for ratio in (None, R, R2)))
     assert np.abs(T_r - T_off)[:, 2:].max() > 1e-6
     np.testing.assert_allclose(T_2 - T_off, 2.0 * (T_r - T_off), rtol=0.0, atol=1e-12)
     # Signed: S is uniform and has no tendency, so S_off/S0 = (h_old - dt*D)/h_new
@@ -218,7 +220,8 @@ def test_model_hands_the_per_level_dt_to_the_vertical_tvd(mesh, z_coord, monkeyp
         return orig(tr, w, h, dt, **k)
     monkeypatch.setattr(omm, "flux_form_vertical_tracer_advection_tvd", spy)
     s0, _ = _moving_state_and_rain(mesh, z_coord)
-    _model(mesh, z_coord, R, tracer_advection="tvd")._step_impl(s0, 600.0)
+    m = _model(mesh, z_coord, R, tracer_advection="tvd")
+    m._step_impl(m.seed_accel_sink(s0), 600.0)
     assert len(seen) == 2                        # T and S
     for dt in seen:
         np.testing.assert_array_equal(dt, 600.0 * np.asarray(R))
@@ -229,15 +232,18 @@ def test_all_ones_is_bitwise_off(mesh, z_coord):
     s0 = s0._replace(T=s0.T.replace(data=_state(mesh, z_coord).T.data))
     kw = dict(tracer_advection="tvd")
     off = _model(mesh, z_coord, None, **kw).step(s0, 600.0, freshwater=fw)
-    ones = _model(mesh, z_coord, (1.0,) * NLEV, **kw).step(s0, 600.0, freshwater=fw)
+    m1 = _model(mesh, z_coord, (1.0,) * NLEV, **kw)
+    ones = m1.step(m1.seed_accel_sink(s0), 600.0, freshwater=fw)
     for a, b in ((off.T, ones.T), (off.S, ones.S), (off.u, ones.u), (off.eta, ones.eta)):
         np.testing.assert_array_equal(np.asarray(a.data), np.asarray(b.data))
+    assert not np.any(np.asarray(ones.accel_heat.data)) and not np.any(np.asarray(ones.accel_salt.data))
 
 
 def test_jit_matches_eager(mesh, z_coord):
     s0, fw = _moving_state_and_rain(mesh, z_coord)
     s0 = s0._replace(T=s0.T.replace(data=_state(mesh, z_coord).T.data))
     m = _model(mesh, z_coord, R, tracer_advection="tvd")
+    s0 = m.seed_accel_sink(s0)
     eager = m._step_impl(s0, 600.0, freshwater=fw)
     jitted = m.step(s0, 600.0, freshwater=fw)
     np.testing.assert_allclose(np.asarray(jitted.T.data), np.asarray(eager.T.data),
@@ -259,3 +265,76 @@ def test_conservation_fixer_refused(mesh, z_coord):
     cfg = MPASOceanConfig(use_conservation_fixer=True, tracer_dt_level_ratio=R)
     with pytest.raises(ValueError, match="not conservative"):
         MPASOceanModel(mesh, z_coord, cfg)
+
+
+# --- RULE 0: the acceleration's own heat/salt goes to an explicit sink -------
+# (accel_heat / accel_salt, per column, sum_k h * extra increment; vote b/b/a
+# on #2807 after the #2751 precedent).
+
+def _content(model, s, field):
+    from legoesm.ocean.vertical import compute_layer_thickness
+    h = np.asarray(compute_layer_thickness(
+        s.eta.data, s.H_bathy.data, model.z_coord,
+        min_water_column_m=model.config.min_water_column_m))
+    wet = np.asarray(s.land_mask.data)[:, None] > 0.5
+    area = np.asarray(model.mesh.areaCell)[:, None]
+    return float(np.sum(np.where(wet, area * h * np.asarray(getattr(s, field).data), 0.0)))
+
+
+def _sink(model, s, field):
+    return float(np.sum(np.asarray(model.mesh.areaCell) * np.asarray(getattr(s, field).data)))
+
+
+def _varied_state(mesh, z_coord):
+    s0, _ = _moving_state_and_rain(mesh, z_coord)
+    lat = np.asarray(mesh.latCell)[:, None]
+    T = np.asarray(_state(mesh, z_coord).T.data) + np.sin(3.0 * lat)
+    S = np.asarray(s0.S.data) + 0.5 * np.cos(2.0 * lat)
+    return s0._replace(T=s0.T.replace(data=jnp.asarray(T)),
+                       S=s0.S.replace(data=jnp.asarray(S)))
+
+
+@pytest.mark.parametrize("extra", [{}, {"gm_redi": GMRediConfig()}, {"mle": MLEConfig()}])
+def test_accel_sink_closes_heat_and_salt(mesh, z_coord, extra):
+    """One step, no surface or freshwater forcing, every accelerated stage
+    active (explicit diffusion, implicit vertical diffusion, TVD advection,
+    optionally GM/Redi).  The unaccelerated step conserves heat and salt
+    (in - out - d(storage) = 0); with the ratio on, the physical inventory
+    moves and the sink carries exactly that move:
+    d(sum A h T) - d(sum A accel_heat) = 0 to round-off, same for salt."""
+    s0 = _varied_state(mesh, z_coord)
+    kw = dict(tracer_advection="tvd", K_v=1e-2, **extra)
+    off_m = _model(mesh, z_coord, None, **kw)
+    on_m = _model(mesh, z_coord, R, **kw)
+    off = off_m.step(s0, 3600.0)
+    s_on = on_m.seed_accel_sink(s0)
+    on = on_m.step(s_on, 3600.0)
+    for tr, sink in (("T", "accel_heat"), ("S", "accel_salt")):
+        q0 = _content(off_m, s0, tr)
+        scale = 1e-13 * abs(q0)
+        d_off = _content(off_m, off, tr) - q0
+        d_on = _content(on_m, on, tr) - q0
+        d_sink = _sink(on_m, on, sink) - _sink(on_m, s_on, sink)
+        assert abs(d_off) <= scale                     # dt step conserves
+        assert abs(d_on) > 1e3 * scale                 # the acceleration does not
+        assert abs(d_on - d_sink) <= scale             # ... and the sink holds it
+
+
+def test_accel_sink_accumulates_and_is_off_when_ratio_off(mesh, z_coord):
+    s0 = _varied_state(mesh, z_coord)
+    kw = dict(tracer_advection="tvd", K_v=1e-2)
+    off_m = _model(mesh, z_coord, None, **kw)
+    assert off_m.seed_accel_sink(s0) is s0             # no carry without the ratio
+    assert off_m.step(s0, 600.0).accel_heat is None
+    on_m = _model(mesh, z_coord, R, **kw)
+    s1 = on_m.step(on_m.seed_accel_sink(s0), 600.0)
+    s2 = on_m.step(s1, 600.0)
+    q = [_content(on_m, s, "T") for s in (s0, s1, s2)]
+    a = [_sink(on_m, s, "accel_heat") for s in (s1, s2)]
+    np.testing.assert_allclose(a[1] - 0.0, (q[2] - q[0]), rtol=0, atol=1e-13 * abs(q[0]))
+
+
+def test_ratio_without_seeded_sink_refuses(mesh, z_coord):
+    s0 = _state(mesh, z_coord)
+    with pytest.raises(ValueError, match="seed_accel_sink"):
+        _model(mesh, z_coord, R)._step_impl(s0, 600.0)
