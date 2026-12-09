@@ -1,0 +1,43 @@
+# AGU 2026 ATMOSPHERE-ONLY campaign deck on MAIN (2026-11-23).  Reproduces the
+# deck chain of the frozen campaign tree (wt-agu-snowtv aa70bb3bc6:
+# agu2026_prescribed_land.yaml -> agu2026_simple_land.yaml ->
+# timing_simple_seb.yaml -> amip_production.yaml) on top of MAIN's production
+# deck.  Every row main's production deck changed since that tree is KEPT at
+# main's value (listed in the campaign's resolved-config diff, not chosen here).
+#
+# The prescribed-land rows (ERA5 skin temperature + sensible/latent heat +
+# albedo, ice-sheet land-tile sensible heat, no land model) come from main's
+# amip_prescribed_land.yaml (#2591).  The rows below are the AGU campaign's
+# own levers on top of it.
+#
+# Baseline launch flags (run-level, as in amip_runs/snowtv_1123/
+# baseline_flags_snow.txt) stay on the command line: stability functions,
+# sea-ice flux split, surface-pressure hyperdiffusion off, droplet number,
+# --params file, virtual temperature, CAM6 snow in radiation.
+include: amip_prescribed_land.yaml
+
+# ---- AGU 2026 levers (agu2026_simple_land.yaml of the campaign tree) --------
+# ice-to-snow autoconversion size; the baseline run overrides it with
+# --morrison-ice-snow-d-auto 0.00040.
+morrison_ice_snow_d_auto: 250.0e-6
+clubb_c8: 6.0
+# CAM6 MG2 snow collects cloud ice (accrete_cloud_ice_snow): on in the
+# campaign tree's baseline (its code default there); off by default on main.
+morrison_mg2_snow_accretes_ice: true
+
+# ---- turbulent orographic form drag (Beljaars 2004, CAM6 do_tms) -----------
+# OFF in the campaign baseline (named, equals the code default).  To switch it
+# on at mesh level 5: --tofd-beljaars --tofd-sgh30-file <res-5 SGH30 asset>
+# --tofd-sgh30-sha256 764e9f87932312b59375af0e3d4f971a7ed3137e25f8ca15114027f288b42324
+tofd_beljaars: false
+
+# ---- land momentum roughness under prescribed land ----------------------------
+# OFF (named, equals the code default): the land fraction's stress is the
+# ocean (Charnock) bulk law.  On: the land-tile Monin-Obukhov law at the ERA5
+# fsr climatology z0m, which needs the flux file WITH z0m:
+# data/prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg.nc
+# (ts/hfss/hfls/albedo bitwise equal to the file without z0m).
+land_prescribed_z0m_from_file: false
+
+# Gravity-wave drag: strictly CAM6 (user decision 2026-11-23): orographic only,
+# the production `mcfarlane` row inherited unchanged; no non-orographic member.
