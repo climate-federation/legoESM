@@ -556,7 +556,7 @@ class TestTOFD:
             cell_owner=partition_cells_geometric(mesh,n_ranks))
         g0=baroclinic_wave_init_mpas(mesh,sig,perturbed=True,moist=True)
         cfg=MPASPrimitiveEquationConfig(nu_del4=0.,nu_del4_ps=0.,fix_mass=True,
-            time_integrator='ssp_rk3',vertical_form='as83',virtual_temperature=True)
+            time_integrator='ssp_rk3',vertical_form='as83')
         dt=60.
         def run(on):
             pc=PhysicsConfig(radiation=RadiationConfig(scheme='none'),

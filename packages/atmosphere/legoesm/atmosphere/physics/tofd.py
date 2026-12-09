@@ -58,9 +58,21 @@ class TOFDParameters(NamedTuple):
 __param_spec__ = {
     "TOFDParameters": {
         "scheme_key": "atm.tofd.TOFDParameters",
-        "excluded": {k: ("voted RULE 5 wind norm width; zero is CAM hard limit"
-                          if k == "wind_width_ms" else "pinned CAM empirical fit coefficient")
-                     for k in TOFDParameters._fields},
+        "excluded": {
+            "alpha": "pinned CAM empirical fit coefficient",
+            "beta": "pinned CAM empirical fit coefficient",
+            "cmd": "pinned CAM empirical fit coefficient",
+            "ccorr": "pinned CAM empirical fit coefficient",
+            "n1": "pinned CAM empirical fit coefficient",
+            "n2": "pinned CAM empirical fit coefficient",
+            "kflt": "pinned CAM empirical fit coefficient",
+            "k1": "pinned CAM empirical fit coefficient",
+            "ih": "pinned CAM empirical fit coefficient",
+            "fit": "pinned CAM empirical fit coefficient",
+            "height_scale_m": "pinned CAM empirical fit coefficient",
+            "height_power": "pinned CAM empirical fit coefficient",
+            "wind_width_ms": "voted RULE 5 wind norm width; zero is CAM hard limit",
+        },
         "params": {},
     },
 }
