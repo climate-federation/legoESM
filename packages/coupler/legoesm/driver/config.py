@@ -2562,11 +2562,11 @@ class ExperimentConfig(NamedTuple):
         _mpas_core = (d.discretization == "mpas"
                       or normalize_grid_type(g.grid_type) == "mpas")
         if self.mpas_radiation_ocean_emissivity:
-            if not _mpas_core or self.radiation != "rrtmgp" \
+            if not _mpas_core or self.radiation not in ("rrtmg", "rrtmgp") \
                     or not self.dynamic_albedo:
                 errors.append(
                     "mpas_radiation_ocean_emissivity is wired on the MPAS "
-                    "column lane with rrtmgp radiation and dynamic_albedo "
+                    "column lane with rrtmg/rrtmgp radiation and dynamic_albedo "
                     "(the open-ocean fraction channel) only; got "
                     f"grid_type={g.grid_type!r}, radiation={self.radiation!r}, "
                     f"dynamic_albedo={self.dynamic_albedo!r}.")

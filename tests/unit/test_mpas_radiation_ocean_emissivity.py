@@ -122,7 +122,7 @@ def test_switch_changes_the_run_and_off_ignores_sfc_emissivity(
 
 @pytest.mark.parametrize("over,match", [
     (dict(dynamic_albedo=False), "dynamic_albedo"),
-    (dict(radiation="gray"), "rrtmgp"),
+    (dict(radiation="gray"), "rrtmg/rrtmgp"),
     (dict(sfc_emissivity=1.01), r"\(0, 1\]"),
 ])
 def test_validate_strict_refuses_unusable_settings(over, match):
@@ -133,7 +133,8 @@ def test_validate_strict_refuses_unusable_settings(over, match):
               dycore=DycoreConfig(discretization="mpas", dt=300.0),
               radiation="rrtmgp", dynamic_albedo=True, sfc_emissivity=1.0,
               mpas_radiation_ocean_emissivity=True)
-    ExperimentConfig(**kw).validate_strict()      # the usable combination
+    ExperimentConfig(**kw).validate_strict()      # the usable combinations
+    ExperimentConfig(**{**kw, "radiation": "rrtmg"}).validate_strict()
     with pytest.raises(ValueError, match=match):
         ExperimentConfig(**{**kw, **over}).validate_strict()
 
