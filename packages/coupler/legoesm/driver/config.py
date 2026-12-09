@@ -941,6 +941,10 @@ class ExperimentConfig(NamedTuple):
     # CAM RRTMG-style transported layer above the model top (see
     # ``RRTMGPConfig.overhead_layer``).  False = off (byte-identical).
     rrtmgp_overhead_layer: bool = False
+    # Delta-scale (f = g**2) the SW aerosol optics, grey and volcanic, as
+    # CAM6/RRTMG does (``RRTMGPConfig.aerosol_delta_scaling``).
+    # False = off (byte-identical).
+    rrtmgp_aerosol_delta_scaling: bool = False
     # RRTMGP gas-optics table set: "reduced" (LW g128 / SW g112, the module
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
@@ -2393,6 +2397,15 @@ class ExperimentConfig(NamedTuple):
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
+    # Tropospheric aerosol optics in the radiation: "macv2sp_grey" (the grey
+    # MACv2-SP column, current behaviour) or "cam6_modal" (CAM6 MAM4 per-band
+    # SW/LW optics with water uptake from the cam6_aerosol_dir climatology;
+    # radiation/cam6_aerosol_optics.py; rrtmgp on the MPAS lane, needs
+    # morrison_prognostic_droplet_number, whose climatology it reuses).
+    tropospheric_aerosol_optics: str = "macv2sp_grey"
+    # cam6_modal only: scale each column's visible-band CAM6 aerosol optical
+    # depth to the MACv2-SP tropospheric visible column of the date (not CAM).
+    cam6_aerosol_rescale_macv2sp: bool = False
     # MorrisonConfig.cirrus_nucleation: "fixed" (Koop threshold, fixed number)
     # or "cam6_liu_penner" (CAM6 nucleate_ice with pre-existing ice; MPAS lane;
     # needs cirrus_aerosol_file).
@@ -3626,6 +3639,13 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "rrtmgp_overhead_layer=True needs radiation rrtmgp/rrtmg; "
                 f"radiation={self.radiation!r} would silently ignore it."
+            )
+        if (self.rrtmgp_aerosol_delta_scaling
+                and self.radiation not in ("rrtmgp", "rrtmg")):
+            errors.append(
+                "rrtmgp_aerosol_delta_scaling=True needs radiation "
+                f"rrtmgp/rrtmg; radiation={self.radiation!r} would silently "
+                "ignore it."
             )
         # Cross-field: the diagnostic-condensate FLOOR exists only for the
         # sub-grid diagnostic-fraction schemes (sundqvist / xu_randall); 'none'
@@ -5346,6 +5366,27 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        if self.tropospheric_aerosol_optics not in ("macv2sp_grey", "cam6_modal"):
+            errors.append(
+                f"tropospheric_aerosol_optics={self.tropospheric_aerosol_optics!r}; "
+                "choose 'macv2sp_grey' or 'cam6_modal'.")
+        elif self.tropospheric_aerosol_optics == "cam6_modal":
+            if not (self.morrison_prognostic_droplet_number is True and self.cam6_aerosol_dir):
+                errors.append(
+                    "tropospheric_aerosol_optics='cam6_modal' needs "
+                    "morrison_prognostic_droplet_number=True and cam6_aerosol_dir "
+                    "(it reads the same held CAM6 aerosol climatology).")
+            if (self.radiation != "rrtmgp"
+                    or normalize_grid_type(self.grid.grid_type) != "mpas"):
+                errors.append(
+                    "tropospheric_aerosol_optics='cam6_modal' is wired for "
+                    "radiation='rrtmgp' on the MPAS lane only, got "
+                    f"radiation={self.radiation!r}, grid_type={self.grid.grid_type!r}.")
+        if (self.cam6_aerosol_rescale_macv2sp is not False
+                and self.tropospheric_aerosol_optics != "cam6_modal"):
+            errors.append(
+                "cam6_aerosol_rescale_macv2sp=True is read only with "
+                "tropospheric_aerosol_optics='cam6_modal' (it would be silently inert).")
         if self.morrison_cirrus_nucleation not in ("fixed", "cam6_liu_penner"):
             errors.append(f"morrison_cirrus_nucleation={self.morrison_cirrus_nucleation!r}; "
                           "choose 'fixed' or 'cam6_liu_penner'.")
@@ -6003,6 +6044,8 @@ class ExperimentConfig(NamedTuple):
             volcanic_aerosol_lw=getattr(amip_cfg, 'volcanic_aerosol_lw', False),
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
+            rrtmgp_aerosol_delta_scaling=getattr(
+                amip_cfg, "rrtmgp_aerosol_delta_scaling", False),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,

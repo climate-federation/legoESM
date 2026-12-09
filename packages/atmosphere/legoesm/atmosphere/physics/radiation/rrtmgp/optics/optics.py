@@ -52,6 +52,33 @@ LookupVolumeMixingRatio: TypeAlias = (
 _EPSILON = 1e-6
 
 
+def delta_scale_sw_optics(optical_depth, ssa, g) -> dict[str, Array]:
+  """Delta-scale shortwave (tau, ssa, g) with forward fraction f = g**2.
+
+  The RRTMG/RRTMGP form used for clouds (and, behind
+  ``RRTMGPConfig.aerosol_delta_scaling``, for aerosol): with wf = ssa * g**2,
+  tau' = (1 - wf) tau, ssa' = (ssa - wf) / (1 - wf), g' = (g - g**2) / (1 - g**2).
+  Elementwise with broadcasting (scalar ssa/g with an array tau is fine).
+  """
+  # Apply delta scaling.  Use ``safe_divide`` instead of
+  # ``num / jnp.maximum(denom, eps)`` for the two divides — the
+  # latter is forward-safe but has a ``-num / denom**2`` reverse-
+  # mode VJP that overflows when ``denom`` is at the floor
+  # (``denom**2 = eps**2 = 1e-12`` underflows to 0 under fp64).
+  # Same pattern as the iter-14 restoration of commit 59407953;
+  # codex iter-18 review flagged this as a survivor.
+  wf = ssa * g**2
+  cloud_tau = (1 - wf) * optical_depth
+  cloud_ssa = safe_divide(ssa - wf, 1 - wf, eps=_EPSILON, fill=0.0)
+  cloud_asy = safe_divide(g - g**2, 1 - g**2, eps=_EPSILON, fill=0.0)
+
+  return {
+      'optical_depth': cloud_tau,
+      'ssa': cloud_ssa,
+      'asymmetry_factor': cloud_asy,
+  }
+
+
 class RRTMOptics(optics_base.OpticsScheme):
   """The Rapid Radiative Transfer Model (RRTM) optics scheme implementation."""
 
@@ -246,27 +273,11 @@ class RRTMOptics(optics_base.OpticsScheme):
       cloud_optical_props: Mapping[str, Array],
   ) -> dict[str, Array]:
     """Delta-scales optical properties for shortwave bands."""
-    optical_depth = cloud_optical_props['optical_depth']
-    ssa = cloud_optical_props['ssa']
-    g = cloud_optical_props['asymmetry_factor']
-
-    # Apply delta scaling.  Use ``safe_divide`` instead of
-    # ``num / jnp.maximum(denom, eps)`` for the two divides — the
-    # latter is forward-safe but has a ``-num / denom**2`` reverse-
-    # mode VJP that overflows when ``denom`` is at the floor
-    # (``denom**2 = eps**2 = 1e-12`` underflows to 0 under fp64).
-    # Same pattern as the iter-14 restoration of commit 59407953;
-    # codex iter-18 review flagged this as a survivor.
-    wf = ssa * g**2
-    cloud_tau = (1 - wf) * optical_depth
-    cloud_ssa = safe_divide(ssa - wf, 1 - wf, eps=_EPSILON, fill=0.0)
-    cloud_asy = safe_divide(g - g**2, 1 - g**2, eps=_EPSILON, fill=0.0)
-
-    return {
-        'optical_depth': cloud_tau,
-        'ssa': cloud_ssa,
-        'asymmetry_factor': cloud_asy,
-    }
+    return delta_scale_sw_optics(
+        cloud_optical_props['optical_depth'],
+        cloud_optical_props['ssa'],
+        cloud_optical_props['asymmetry_factor'],
+    )
 
   def add_cloud_optical_properties(
       self,

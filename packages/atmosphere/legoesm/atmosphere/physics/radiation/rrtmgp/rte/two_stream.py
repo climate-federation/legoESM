@@ -378,6 +378,7 @@ def solve_lw(
     clear_sky: bool = False,
     level_temperature: Array | None = None,
     cloud_snow=None,
+    aerosol_absorption_optical_depth_bands: Array | None = None,
 ) -> dict[str, Array]:
   """Solves two-stream radiative transfer equation over the longwave spectrum.
 
@@ -422,6 +423,10 @@ def solve_lw(
       (1 − ω) before passing it here.  ``None`` (the default) leaves the
       longwave solution byte-identical.
     use_scan: Whether to use scan or for loops for the recurrent operation.
+    aerosol_absorption_optical_depth_bands: Optional per-LW-band aerosol
+      absorption optical depth ``(n_bnd_lw, *layer_shape)`` (CAM6 modal
+      aerosol); each g-point adds its band's slice to
+      ``aerosol_absorption_optical_depth`` (pure absorber, as above).
     level_temperature: ``(ncol, 1, nlev+1)`` level (interface) temperature
       [K], surface first: the host's tlev (``rrtmgp.cam_interface_temperature``).
 
@@ -462,7 +467,8 @@ def solve_lw(
   def _lw_gpoint_fluxes(igpt, precomputed_props, liq_g, ice_g,
                         planck_srcs=None):
     """One g-point's LW fluxes from its optics (gas, or gas + cloud)."""
-    if aerosol_absorption_optical_depth is not None:
+    if (aerosol_absorption_optical_depth is not None
+        or aerosol_absorption_optical_depth_bands is not None):
       # Prescribed longwave aerosol as a pure-absorbing layer
       # (single-scattering albedo 0): add its absorption optical depth to
       # the background gas+cloud optical depth and dilute the combined ssa
@@ -476,7 +482,13 @@ def solve_lw(
       # ``safe_divide`` avoids the -a/b^2 VJP overflow at the tau floor
       # (same rationale as the shortwave aerosol mix in ``solve_sw``).
       tau_bg = jnp.maximum(precomputed_props['optical_depth'], 1.0e-12)
-      tau_aer = jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      if aerosol_absorption_optical_depth_bands is None:
+        tau_aer = jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      else:
+        tau_aer = jnp.maximum(aerosol_absorption_optical_depth_bands[
+            optics_lib.gas_optics_lw.g_point_to_bnd[igpt]], 0.0)
+        if aerosol_absorption_optical_depth is not None:
+          tau_aer = tau_aer + jnp.maximum(aerosol_absorption_optical_depth, 0.0)
       tau_tot = tau_bg + tau_aer
       w_tot = jnp.clip(
           safe_divide(

@@ -28,6 +28,8 @@ from legoesm.atmosphere.physics.radiation.simple_lw import (
 
 if TYPE_CHECKING:
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.radiation.cam6_aerosol_optics import (
+        Cam6AerosolOpticsConfig)
     from legoesm.atmosphere.physics.radiation.solar import OrbitalParameters
 
 
@@ -322,6 +324,14 @@ class RRTMGPConfig(NamedTuple):
     # ~2 W/m2 SW absorbed above the model top leaves the column budget.
     # False (default) = byte-identical.  Appended last (positional binding).
     overhead_layer: bool = False
+    # Delta-scale the SW aerosol optics (grey aerosol and the volcanic
+    # per-band moments) with forward fraction f = g**2 before mixing, as
+    # CAM6/RRTMG does for the whole clear-sky column (rrtmg_sw_spcvmc.f90);
+    # the clouds are already delta-scaled.  Not available with per-band grey
+    # ssa/g (aerosol_ssa_bands/aerosol_g_bands) -- the scaled grey optical
+    # depth would then differ per band.  False (default) = byte-identical.
+    # Appended last (positional binding).
+    aerosol_delta_scaling: bool = False
 
 
 class OzoneProfileConfig(NamedTuple):
@@ -475,3 +485,9 @@ class RadiationConfig(NamedTuple):
     # OpenIFS 49r1 ecRad lane settings (``scheme="ecrad_ifs"``, MPAS column
     # lane only; see radiation/ecrad_ifs/config.py).  Read by no other scheme.
     ecrad_ifs: EcradIFSConfig = EcradIFSConfig()
+    # CAM6 modal (MAM4) tropospheric aerosol optics (cam6_aerosol_optics.py):
+    # per-band SW moments and per-band LW absorption from the CAM6 PPE
+    # climatology with Kohler water uptake, REPLACING the grey tropospheric
+    # ``forcing["aerosol_od"]`` in the radiation solve (volcanic unchanged).
+    # Hydrostatic/MPAS rrtmgp lane only.  ``None`` (default) = byte-identical.
+    cam6_aerosol: "Cam6AerosolOpticsConfig | None" = None

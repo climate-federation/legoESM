@@ -993,6 +993,8 @@ def _call_radiation_backend(
     q_snow: jnp.ndarray | None = None,
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
+    cam6_aerosol_forcing: dict | None = None,
+    cam6_aod_vis_target: jnp.ndarray | None = None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1071,6 +1073,21 @@ def _call_radiation_backend(
             "aerosol_sw_volc (volcanic SW per-band optics) is wired for the "
             f"rrtmgp solver only; scheme {radiation_config.scheme!r} would "
             "silently drop the volcanic shortwave aerosol.")
+    _cam6_aer_cfg = getattr(radiation_config, "cam6_aerosol", None)
+    if _cam6_aer_cfg is not None:
+        if radiation_config.scheme != "rrtmgp":
+            raise ValueError(
+                "RadiationConfig.cam6_aerosol (CAM6 modal aerosol optics) is "
+                f"wired for the rrtmgp solver only, not {radiation_config.scheme!r}.")
+        if cam6_aerosol_forcing is None:
+            raise ValueError(
+                "RadiationConfig.cam6_aerosol is set but no CAM6 aerosol "
+                "climatology (forcing['cam6_aerosol']) reached this radiation "
+                "call; this lane does not supply it.")
+        if aerosol_od is not None:
+            raise ValueError(
+                "RadiationConfig.cam6_aerosol replaces the grey tropospheric "
+                "aerosol; got both it and aerosol_od (double counting).")
     if radiation_config.scheme == "simple_lw":
         return _simple_lw_radiation(
             T=T, p_half=p_half, q_v=q_v, q_cloud=q_cloud, q_ice=q_ice,
@@ -1211,6 +1228,25 @@ def _call_radiation_backend(
         # resurface at a third call site.
         cloud_kwargs = cloud_props.to_rrtmg_kwargs()
 
+    # CAM6 modal tropospheric aerosol: per-band SW moments added to the
+    # per-band (volcanic) slot, per-band LW absorption in its own slot.  The
+    # clear-sky part of the humidity takes this call's cloud fraction.
+    _aer_lw_bands = None
+    if _cam6_aer_cfg is not None:
+        from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+            aerosol_at_model_levels)
+        from legoesm.atmosphere.physics.radiation.cam6_aerosol_optics import (
+            cam6_aerosol_optics, load_cam6_aerosol_optics_tables)
+        _tab = load_cam6_aerosol_optics_tables(_cam6_aer_cfg.data_dir)
+        _num, _mmr = aerosol_at_model_levels(cam6_aerosol_forcing, _tab, p_full)
+        _cf = (cloud_props.cloud_fraction if cloud_props is not None
+               else jnp.zeros_like(T))
+        _cam6 = cam6_aerosol_optics(_tab, _cam6_aer_cfg, _num, _mmr, T, p_full,
+                                    p_half, q_v_safe, _cf, cam6_aod_vis_target)
+        aerosol_sw_volc = (_cam6.moments_sw if aerosol_sw_volc is None
+                           else aerosol_sw_volc + _cam6.moments_sw)
+        _aer_lw_bands = _cam6.abs_lw
+
     # RRTMGP path: use solver directly (config is baked in).
     if rrtmgp_solver is None:
         # Fallback: construct a solver on the fly (e.g. called without
@@ -1237,6 +1273,8 @@ def _call_radiation_backend(
     )
     if aerosol_sw_volc is not None:
         _rad_kwargs["aerosol_volcanic_moments_sw"] = aerosol_sw_volc
+    if _aer_lw_bands is not None:
+        _rad_kwargs["aerosol_absorption_optical_depth_lw_bands"] = _aer_lw_bands
     if cloud_config is not None:
         # One bulk ice density for the PSD radius and the optics size (CAM6).
         _rad_kwargs["cloud_rho_ice"] = cloud_config.rho_cloud_ice
@@ -1779,6 +1817,7 @@ def _make_hydrostatic_radiation(
     # a second solve; gray/simple_lw keep the second pass.
     _clr_sky_fused = (_clr_sky_cfg is not None
                       and radiation_config.scheme not in ("gray", "simple_lw"))
+    _cam6_aer = getattr(radiation_config, "cam6_aerosol", None) is not None
 
     def physics_fn(state, grid_or_mesh, sigma_coord,
                    forcing=None, phys_state=None) -> HydrostaticTendencies:
@@ -1830,6 +1869,16 @@ def _make_hydrostatic_radiation(
             forcing.get("aerosol_sw_volc") if forcing is not None else None
         )
         _ghg_ext = forcing.get("ghg_vmr") if forcing is not None else None
+        # CAM6 modal aerosol (RadiationConfig.cam6_aerosol): the held PPE
+        # climatology records of this step (the droplet activation's) and,
+        # for the optional rescale, the MACv2-SP visible tropospheric column.
+        _cam6_kw = {}
+        if _cam6_aer:
+            _cam6_kw["cam6_aerosol_forcing"] = (
+                forcing.get("cam6_aerosol") if forcing is not None else None)
+            if radiation_config.cam6_aerosol.rescale_to_macv2sp_vis:
+                _cam6_kw["cam6_aod_vis_target"] = (
+                    forcing.get("aerosol_ccn_aod") if forcing is not None else None)
         # Tile-blended SURFACE SHORTWAVE ALBEDO as a per-step TRACED forcing
         # (same channel as T_sfc / o3 / ghg above, so the JIT'd step never
         # retraces when the daily ocean/ice/land blend changes).
@@ -2148,7 +2197,7 @@ def _make_hydrostatic_radiation(
             ml_ozone_coefs=ml_ozone_coefs,
             o3_vmr_override=_o3_ext,
             o3_top_vmr=_o3_top_ext,
-            aerosol_od=_aer_ext,
+            aerosol_od=None if _cam6_aer else _aer_ext,
             aerosol_lw_od=_aer_lw_ext,
             aerosol_sw_volc=_aer_volc_ext,
             ghg_vmr_override=_ghg_ext,
@@ -2165,6 +2214,7 @@ def _make_hydrostatic_radiation(
             q_snow=q_snow_col,
             n_snow=n_snow_col,
             n_cloud_specified=_nc_specified,
+            **_cam6_kw,
         )
 
         # #843 lean-lane clear-sky second pass: SAME column state and

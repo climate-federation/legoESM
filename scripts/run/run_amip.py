@@ -875,6 +875,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-aerosol-delta-scaling", action="store_true",
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
+                        help="Delta-scale the shortwave aerosol optics (grey and "
+                             "volcanic, forward fraction g^2) as CAM6/RRTMG "
+                             "does. Off = byte-identical.")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -2775,6 +2780,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Directory of the CAM6 PPE member-000 aerosol "
                              "climatology and MAM4 property files (sha256-pinned) "
                              "read by --morrison-prognostic-droplet-number.")
+    parser.add_argument("--tropospheric-aerosol-optics", choices=["macv2sp_grey", "cam6_modal"],
+                        default=ExperimentConfig._field_defaults["tropospheric_aerosol_optics"],
+                        dest="tropospheric_aerosol_optics",
+                        help="Tropospheric aerosol in the radiation: grey MACv2-SP "
+                             "column, or CAM6 MAM4 per-band SW/LW optics with water "
+                             "uptake from the --cam6-aerosol-dir climatology "
+                             "(rrtmgp, MPAS; needs --morrison-prognostic-droplet-number).")
+    parser.add_argument("--cam6-aerosol-rescale-macv2sp", action="store_true",
+                        default=ExperimentConfig._field_defaults["cam6_aerosol_rescale_macv2sp"],
+                        dest="cam6_aerosol_rescale_macv2sp",
+                        help="With --tropospheric-aerosol-optics cam6_modal: scale each "
+                             "column's visible-band CAM6 aerosol depth to the MACv2-SP "
+                             "tropospheric visible column of the date.")
     parser.add_argument("--morrison-cirrus-nucleation", choices=["fixed", "cam6_liu_penner"],
                         default=ExperimentConfig._field_defaults["morrison_cirrus_nucleation"],
                         dest="morrison_cirrus_nucleation",
@@ -3482,6 +3500,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_gpoint_checkpoint=args.rrtmgp_gpoint_checkpoint,
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
+        rrtmgp_aerosol_delta_scaling=args.rrtmgp_aerosol_delta_scaling,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
@@ -3708,6 +3727,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
         cam6_aerosol_dir=args.cam6_aerosol_dir,
+        tropospheric_aerosol_optics=args.tropospheric_aerosol_optics,
+        cam6_aerosol_rescale_macv2sp=args.cam6_aerosol_rescale_macv2sp,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,

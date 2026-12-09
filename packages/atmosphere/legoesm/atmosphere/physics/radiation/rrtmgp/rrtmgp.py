@@ -20,6 +20,7 @@ from typing import TypeAlias
 
 import jax
 import jax.numpy as jnp
+from legoesm.atmosphere.physics._shared import safe_divide
 from legoesm.atmosphere.physics.radiation.rrtmgp import constants
 from legoesm.atmosphere.physics.radiation.rrtmgp.config.radiative_transfer import (
     OpticsParameters,
@@ -31,6 +32,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics import constants as opti
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.lookup_volume_mixing_ratio import (
     LookupVolumeMixingRatio,
 )
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics.optics import delta_scale_sw_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.optics import optics_factory
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream
 
@@ -462,6 +464,8 @@ class RRTMGP:
           _hashable(config.sfc_albedo_direct),
           # CAM-style overhead layer changes the solved column (nlev+1).
           getattr(config, "overhead_layer", False),
+          # Aerosol delta-scaling changes the SW aerosol optics.
+          getattr(config, "aerosol_delta_scaling", False),
       )
 
   @staticmethod
@@ -618,6 +622,7 @@ class RRTMGP:
       snow_optics=None,
       cloud_snow_weight: jnp.ndarray | None = None,
       aerosol_volcanic_moments_sw: jnp.ndarray | None = None,
+      aerosol_absorption_optical_depth_lw_bands: jnp.ndarray | None = None,
   ):
       """Compute radiation for legoESM column arrays.
 
@@ -685,6 +690,11 @@ class RRTMGP:
           ``(tau, tau*ssa, tau*ssa*g)``, bands in ascending wavenumber (the
           SW gas-optics band order).  Mixed with the grey
           ``aerosol_optical_depth`` as a second component.  ``None`` = absent.
+      aerosol_absorption_optical_depth_lw_bands : jnp.ndarray | None
+          Longwave aerosol ABSORPTION optical depth per layer and LW band
+          ``(ncol, nlev, n_bnd_lw)`` (bands in the LW gas-optics order, CAM6
+          modal aerosol), added to ``aerosol_absorption_optical_depth`` for
+          every g-point of the band.  ``None`` = absent (byte-identical).
       ghg_vmr_override : dict | None
           Runtime GHG VMR overrides (e.g. ``{"co2": 4.15e-4}``).
       mcica_cloud_fraction : jnp.ndarray | None
@@ -767,6 +777,9 @@ class RRTMGP:
       if aerosol_volcanic_moments_sw is not None:
           aerosol_volcanic_moments_sw = jnp.asarray(
               aerosol_volcanic_moments_sw).astype(_table_dtype)
+      if aerosol_absorption_optical_depth_lw_bands is not None:
+          aerosol_absorption_optical_depth_lw_bands = jnp.asarray(
+              aerosol_absorption_optical_depth_lw_bands).astype(_table_dtype)
       if cloud_path_liq is not None:
           cloud_path_liq = jnp.asarray(cloud_path_liq).astype(_table_dtype)
       if cloud_path_ice is not None:
@@ -882,6 +895,8 @@ class RRTMGP:
               aerosol_volcanic_moments_sw = jnp.concatenate(
                   [jnp.zeros_like(aerosol_volcanic_moments_sw[:, :1]),
                    aerosol_volcanic_moments_sw], axis=1)
+          aerosol_absorption_optical_depth_lw_bands = _zero(
+              aerosol_absorption_optical_depth_lw_bands)
           if cloud_r_eff_liq is not None:
               cloud_r_eff_liq = _top(cloud_r_eff_liq, cloud_r_eff_liq[:, :1])
           if cloud_r_eff_ice is not None:
@@ -1114,6 +1129,44 @@ class RRTMGP:
           lw_path_fn = _mcica_paths(optics_lib.n_gpt_lw)
           sw_path_fn = _mcica_paths(optics_lib.n_gpt_sw)
 
+      # Aerosol SW single-scattering albedo + asymmetry: scalar (grey, default)
+      # or per-shortwave-band arrays (config.aerosol_ssa_bands/aerosol_g_bands).
+      # Resolved once here and shared by the MC-optics short-circuit and the
+      # full SW solve so the per-band selection is defined in exactly one place.
+      aer_ssa, aer_g = _resolve_aerosol_sw_optics(config, optics_lib)
+
+      # Optional delta-scaling (f = g**2) of the SW aerosol optics, applied to
+      # the column inputs before the halos (the grey OD scaling is linear, so
+      # the halo order does not matter for it).  Grey: tau' = tau (1 - ssa g^2)
+      # with scaled scalar ssa'/g'.  Volcanic: on (tau, ssa, g) recovered from
+      # its moments, then back to moments.
+      if getattr(config, "aerosol_delta_scaling", False):
+          if jnp.ndim(aer_ssa) or jnp.ndim(aer_g):
+              raise ValueError(
+                  "RRTMGPConfig.aerosol_delta_scaling needs scalar aerosol "
+                  "ssa/g; with aerosol_ssa_bands/aerosol_g_bands the scaled "
+                  "grey optical depth would differ per band.")
+          # Static config floats -> keep them Python floats (as unscaled);
+          # evaluated eagerly so this also works when traced under jit.
+          with jax.ensure_compile_time_eval():
+              _ds = {k: float(v) for k, v in delta_scale_sw_optics(
+                  jnp.asarray(1.0), jnp.asarray(aer_ssa),
+                  jnp.asarray(aer_g)).items()}
+          if aerosol_optical_depth is not None:
+              aerosol_optical_depth = aerosol_optical_depth * _ds['optical_depth']
+          aer_ssa, aer_g = _ds['ssa'], _ds['asymmetry_factor']
+          if aerosol_volcanic_moments_sw is not None:
+              _m0, _m1, _m2 = (aerosol_volcanic_moments_sw[..., k, :]
+                               for k in range(3))
+              _vds = delta_scale_sw_optics(
+                  _m0,
+                  safe_divide(_m1, _m0, eps=1.0e-30, fill=0.0),
+                  safe_divide(_m2, _m1, eps=1.0e-30, fill=0.0))
+              _t = _vds['optical_depth']
+              _w = _t * _vds['ssa']
+              aerosol_volcanic_moments_sw = jnp.stack(
+                  [_t, _w, _w * _vds['asymmetry_factor']], axis=-2)
+
       # Optional aerosol optical depth (shortwave).  Clip AFTER ``_add_halos``
       # (same fix class as q_v / o3 / cf / cloud paths): linear halo
       # extrapolation can drive a boundary aerosol OD negative, which is an
@@ -1124,12 +1177,6 @@ class RRTMGP:
           )
       else:
           aerosol_od_3d = None
-
-      # Aerosol SW single-scattering albedo + asymmetry: scalar (grey, default)
-      # or per-shortwave-band arrays (config.aerosol_ssa_bands/aerosol_g_bands).
-      # Resolved once here and shared by the MC-optics short-circuit and the
-      # full SW solve so the per-band selection is defined in exactly one place.
-      aer_ssa, aer_g = _resolve_aerosol_sw_optics(config, optics_lib)
 
       # Per-band aerosol component (volcanic): (ncol, nlev, 3, n_bnd) ->
       # (3, n_bnd, ncol, 1, nlev+2), the same halo / bottom-first layout as
@@ -1158,6 +1205,22 @@ class RRTMGP:
           )
       else:
           aerosol_od_lw_3d = None
+      # Per-LW-band aerosol absorption (CAM6 modal): (ncol, nlev, n_bnd) ->
+      # (n_bnd, ncol, 1, nlev+2), the halo / clip treatment of the grey LW OD.
+      if aerosol_absorption_optical_depth_lw_bands is not None:
+          n_bnd_lw = int(optics_lib.gas_optics_lw.n_bnd)
+          if aerosol_absorption_optical_depth_lw_bands.shape[-1] != n_bnd_lw:
+              raise ValueError(
+                  "aerosol_absorption_optical_depth_lw_bands has "
+                  f"{aerosol_absorption_optical_depth_lw_bands.shape[-1]} bands, "
+                  f"expected {n_bnd_lw} for this LW gas-optics table.")
+          _nc, _nl = aerosol_absorption_optical_depth_lw_bands.shape[:2]
+          _lb = jnp.moveaxis(aerosol_absorption_optical_depth_lw_bands, 2, 0)
+          _lb = _add_halos(_lb[..., ::-1].reshape(n_bnd_lw * _nc, 1, _nl))
+          aerosol_od_lw_bands_3d = jnp.clip(
+              _lb.reshape(n_bnd_lw, _nc, 1, _nl + 2), 0.0, None)
+      else:
+          aerosol_od_lw_bands_3d = None
 
       # Optional spectral solar forcing
       if solar_spectral_fraction is not None:
@@ -1225,6 +1288,10 @@ class RRTMGP:
       # depth + Planck sources instead of solving transport. Default path
       # (lw_optical_field_only=False) is byte-identical.
       if lw_optical_field_only:
+          if aerosol_od_lw_bands_3d is not None:
+              raise ValueError(
+                  "aerosol_absorption_optical_depth_lw_bands is not wired into "
+                  "the LW optical-field (3D MC) path.")
           lw_props = two_stream.compute_lw_optical_field(
               p_3d, T_3d, molecules, optics_lib, sfc_T_2d, vmr_fields,
               level_temperature=T_lev_3d,
@@ -1267,6 +1334,8 @@ class RRTMGP:
           cloud_path_ice=cpi_lw_3d,
           cloud_fraction=cf_3d,
           aerosol_absorption_optical_depth=aerosol_od_lw_3d,
+          **({} if aerosol_od_lw_bands_3d is None else
+             {'aerosol_absorption_optical_depth_bands': aerosol_od_lw_bands_3d}),
           use_scan=config.use_scan,
           use_optimal_angle=getattr(config, "use_optimal_angle", False),
           gpoint_batch_size=getattr(config, "gpoint_batch_size", 0),

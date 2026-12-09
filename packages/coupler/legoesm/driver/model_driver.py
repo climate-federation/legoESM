@@ -571,6 +571,21 @@ def trace_windows(spec: str | None, rank: str, n_windows: str | None = None,
             for k in range(nw)]
 
 
+def _cam6_aerosol_optics_config(cfg):
+    """RadiationConfig.cam6_aerosol from --tropospheric-aerosol-optics (None = grey MACv2-SP)."""
+    if cfg.tropospheric_aerosol_optics == "macv2sp_grey":
+        return None
+    if cfg.tropospheric_aerosol_optics != "cam6_modal":
+        raise ValueError(
+            f"tropospheric_aerosol_optics={cfg.tropospheric_aerosol_optics!r}; "
+            "choose 'macv2sp_grey' or 'cam6_modal'.")
+    from legoesm.atmosphere.physics.radiation.cam6_aerosol_optics import (
+        Cam6AerosolOpticsConfig)
+    return Cam6AerosolOpticsConfig(
+        data_dir=str(cfg.cam6_aerosol_dir),
+        rescale_to_macv2sp_vis=bool(cfg.cam6_aerosol_rescale_macv2sp))
+
+
 def _standalone_cloud_config(cfg, cloud_scheme: str,
                              allow_convective_cloud: bool = False):
     """Tuned ``CloudConfig`` for the standalone (MPAS/spectral) radiation path.
@@ -13893,6 +13908,10 @@ class ModelDriver:
                 # misconfigured run does not pay 2x radiation for a
                 # discarded diagnostic.
                 clear_sky_diag=bool(self._mpas_clear_sky_effective),
+                # --tropospheric-aerosol-optics cam6_modal: CAM6 MAM4 per-band
+                # optics replace the grey tropospheric column in the solve
+                # (validate_strict: rrtmgp, MPAS, CAM6 activation climatology).
+                cam6_aerosol=_cam6_aerosol_optics_config(cfg),
             ),
             # grid_dx_m: SCVT sqrt(mean cell area) [m] — auto-fills Bechtold's
             # IFS ZTAURES resolution factor (codex 2026-07-23 finding A;
