@@ -343,6 +343,14 @@ def refuse_unsupported_spmd_config(config) -> None:
             "MPAS ocean SPMD: runoff_depth_spread_levels is unsupported — the "
             "model bakes this per-cell static in at construction, so it is "
             "not re-sliced per device.")
+    if getattr(config, "tracer_dt_level_ratio", None) is not None:
+        # The local-state rebuild and packed cell list in the step carry no
+        # accel_heat/accel_salt sink; refuse rather than drop it (VOTED a/a/b
+        # on #2807).
+        raise NotImplementedError(
+            "MPAS ocean SPMD: tracer_dt_level_ratio is unsupported — its "
+            "accel_heat/accel_salt sink is not carried on this lane; run it "
+            "single-process or on the MPI lane.")
 
 
 # ---------------------------------------------------------------------------
@@ -747,13 +755,6 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
             aux = default_aux
         aux_meshes, aux_halo, aux_vhalo, aux_upup, aux_z = aux
         model_state_template = state
-        if state.accel_heat is not None or state.accel_salt is not None:
-            # The local-state rebuild and the packed cell list below carry
-            # no sink; refuse rather than drop it (VOTED a/a/b on #2807).
-            raise NotImplementedError(
-                "MPAS ocean SPMD: the depth-dependent tracer step "
-                "(tracer_dt_level_ratio) and its accel_heat/accel_salt sink "
-                "are not wired on this lane; run it single-process or MPI.")
         has_tke = state.tke is not None
         cells = [state.T.data, state.S.data, state.eta.data, state.w.data,
                  state.H_bathy.data, state.land_mask.data]
