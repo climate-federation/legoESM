@@ -72,8 +72,11 @@ from legoesm.thermo import (
     saturation_mixing_ratio_goff,
     saturation_mixing_ratio_ice,
     saturation_specific_humidity,
+    saturation_specific_humidity_goff_gratch,
     saturation_vapor_pressure_goff,
+    saturation_vapor_pressure_goff_gratch,
     saturation_vapor_pressure_ice_flatau,
+    saturation_vapor_pressure_ice_goff_gratch,
 )
 from legoesm import constants
 
@@ -232,6 +235,12 @@ class CloudProperties(NamedTuple):
     cldfsnow: jnp.ndarray | None = None
     icswp: jnp.ndarray | None = None
     des: jnp.ndarray | None = None
+    # Shape mu of MG2's droplet size distribution (CAM pbuf ``MU``), set on the
+    # CAM6 in-cloud droplet branch only; with it r_eff_liq = (mu+3)/(2 lambda),
+    # so (mu, r_eff_liq) is the pair CAM's gamma-distribution liquid optics
+    # read.  Not part of ``to_rrtmg_kwargs``: the radiation call hands it to
+    # the solver only when that table is selected.
+    liq_mu: jnp.ndarray | None = None
 
     def to_rrtmg_kwargs(self) -> dict:
         """Return cloud kwargs dict for ``rrtmgp_radiation`` / ``solve_columns``.
@@ -934,10 +943,12 @@ def cam6_ice_stratus_fraction(
     (clubb_intr.F90:2536); legoESM's MG2 runs on every level, so there the
     term is blended to 1 (qsfm = 1) by the same top taper as aist.
 
-    DEPARTURE (curves): CAM's ``qs`` is Goff-Gratch liquid (``qsat_water``)
-    and ``esi`` Goff-Gratch ice; here ``qs``/``esl`` are the shared Goff
-    liquid curve and ``esi`` the Flatau (1992) ice polynomial (< 0.5 % apart
-    over 200-273 K).  Shapes (ncol, nlev); ``lat_rad`` (ncol,) [rad];
+    DEPARTURE (curves) at the default ``config.cam6_saturation_curves =
+    "legoesm"``: CAM's ``qs`` is Goff-Gratch liquid (``qsat_water``) and
+    ``esi`` Goff-Gratch ice; here ``qs``/``esl`` are the shared Goff liquid
+    curve and ``esi`` the Flatau (1992) ice polynomial (< 0.5 % apart over
+    200-273 K).  ``"goff_gratch"`` uses CAM's three curves (``qs`` with its
+    ``q = 1`` cap, smooth by the thermo default).  Shapes (ncol, nlev); ``lat_rad`` (ncol,) [rad];
     ``p_top`` (ncol, nlev) is each layer's top-interface pressure [Pa].
 
     Top cutoff: clubb_intr.F90:2535 ``aist(:,:top_lev-1) = 0`` above CLUBB's
@@ -958,9 +969,19 @@ def cam6_ice_stratus_fraction(
     the cut level can differ by one layer and a layer exactly at the top
     pressure keeps weight 0.5.
     """
-    q_s = mixing_ratio_to_specific_humidity(saturation_mixing_ratio_goff(T, p_full))
-    esl = saturation_vapor_pressure_goff(T)
-    esi = saturation_vapor_pressure_ice_flatau(T)
+    if config.cam6_saturation_curves == "goff_gratch":
+        # CAM's own: qsat_water, svp_water, svp_ice (cldfrc2m.F90:1010, :1023-1024)
+        q_s = saturation_specific_humidity_goff_gratch(T, p_full)
+        esl = saturation_vapor_pressure_goff_gratch(T)
+        esi = saturation_vapor_pressure_ice_goff_gratch(T)
+    elif config.cam6_saturation_curves == "legoesm":
+        q_s = mixing_ratio_to_specific_humidity(saturation_mixing_ratio_goff(T, p_full))
+        esl = saturation_vapor_pressure_goff(T)
+        esi = saturation_vapor_pressure_ice_flatau(T)
+    else:
+        raise ValueError(
+            "CloudConfig cam6_saturation_curves must be one of ('legoesm', "
+            f"'goff_gratch'); got {config.cam6_saturation_curves!r}")
     rhi = (q_v + q_i) / jnp.maximum(q_s, 1.0e-30) * (esl / jnp.maximum(esi, 1.0e-30))
     strat = p_top <= cam6_tropopause_analytic(lat_rad)[:, None]
     rhmini = jnp.where(strat, config.cam6_rhminis, config.cam6_rhmini)
@@ -1289,6 +1310,14 @@ def compute_cloud_properties(
         raise ValueError(
             "CloudConfig.cam6_rad_specified_nc needs the microphysics' "
             "specified droplet number (n_cloud_specified = MG2 ncnst, Nc_0).")
+    if config.cam6_rad_prognostic_nc and (
+            config.scheme != "cam6_clubb" or n_cloud is None or n_cloud_in_cloud
+            or config.cam6_rad_specified_nc):
+        raise ValueError(
+            "CloudConfig.cam6_rad_prognostic_nc takes CAM6's radiation radii from "
+            "the prognostic GRID-MEAN droplet number: it needs scheme "
+            "'cam6_clubb', the N_c tracer, and neither an in-cloud (aerosol) "
+            "number nor cam6_rad_specified_nc.")
     if n_cloud_specified is not None and not config.cam6_rad_specified_nc:
         raise ValueError(
             "n_cloud_specified given but CloudConfig.cam6_rad_specified_nc is "
@@ -1675,6 +1704,15 @@ def compute_cloud_properties(
                     / jnp.maximum(_ast_cam6, MG2_MINCLD))
         n_cloud = _ncic_kg * compute_rho(jnp.maximum(T, 1.0), p_full, q_v)
         _cam6_rel_liq = True
+    if config.cam6_rad_prognostic_nc:
+        # CAM6 ncic = NUMLIQ / max(mincld, ast) (micro_mg_cam.F90:2539; cesm-jax
+        # micro_mg_cam.py).  n_cloud is the grid-mean tracer per volume at the
+        # moist density; the per-volume in-cloud number at the same density is
+        # the form the REL branch below converts from (the density cancels).
+        from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_MINCLD
+        n_cloud = n_cloud / jnp.maximum(_ast_cam6, MG2_MINCLD)
+        _cam6_rel_liq = True
+    liq_mu = None
     if n_cloud is not None:
         # RAD-1-liq: SAM+Morrison M2005 cloud-water effective RADIUS from the
         # gamma PSD, ``reffc = (PGAM+3)/(2·LAMC)`` (module_mp_graupel.f90:495).
@@ -1711,7 +1749,10 @@ def compute_cloud_properties(
         # r_eff_liq rather than the PSD.  Radiatively irrelevant at those water
         # paths, but the gate and the PSD do look at different condensate.
         _nc_is_specified = n_cloud <= 1.0
-        n_cloud = jnp.where(n_cloud > 1.0, n_cloud, config.Nc_default)
+        if not config.cam6_rad_prognostic_nc:
+            # CAM6 hands the prognostic number to its bounded PSD as it is
+            # (micro_mg_cam.F90:2539), so the switch takes no constant fallback.
+            n_cloud = jnp.where(n_cloud > 1.0, n_cloud, config.Nc_default)
         # MOIST density, same basis as the bridges that produced ``n_cloud``
         # from the per-mass tracer: a dry rho here un-does that conversion
         # with a different density and biases nc_permass — hence LAMC and
@@ -1730,7 +1771,9 @@ def compute_cloud_properties(
             from legoesm.atmosphere.physics.microphysics._warm_rain import (
                 KK2000_CAM6_QC_MAX,
                 MG2_MINCLD,
+                MG2_QSMALL,
                 mg2_droplet_effective_radius,
+                mg2_droplet_psd,
             )
             from legoesm.atmosphere.physics.microphysics._warm_rain import (
                 mg2_size_bounded_nc,
@@ -1759,6 +1802,11 @@ def compute_cloud_properties(
             n_vol = mg2_size_bounded_nc(q_c_ic, n_vol, rho_dry, **psd_widths)
             r_eff_liq = mg2_droplet_effective_radius(q_c_ic, n_vol, rho_dry,
                                                      **psd_widths)
+            # CAM's MU (micro_mg_cam.F90:2543-2554): the shape of the same
+            # distribution, 0 where the in-cloud water is below qsmall.
+            liq_mu = jnp.where(
+                q_c_ic >= MG2_QSMALL,
+                mg2_droplet_psd(q_c_ic, n_vol, rho_dry, **psd_widths)[1], 0.0)
         else:
             _cf_psd = jnp.clip(cf, _INHOM_CF_FLOOR, 1.0)
             q_c_psd = jnp.where(_nc_is_specified, q_c / _cf_psd, q_c)
@@ -1825,7 +1873,7 @@ def compute_cloud_properties(
                    else jnp.zeros_like(T))
         q_i_pos = jnp.maximum(q_i_trc, 1.0e-15)
         n_i_pos = jnp.maximum(jnp.clip(n_ice, 0.0), 1.0e-15)
-        if n_cloud_in_cloud and _ast_cam6 is not None:
+        if (n_cloud_in_cloud or config.cam6_rad_prognostic_nc) and _ast_cam6 is not None:
             # CAM6 MG2 effi (micro_mg2_0.F90:2742-2763, 2772-2786; follow-up
             # row 52) on the tracer ice: in-cloud over ast floored at mincld,
             # the 5 g/kg in-cloud cap and the ice slope bounds 1/[2 dcs, 1 um]
@@ -1842,17 +1890,26 @@ def compute_cloud_properties(
             )
             _icldm = jnp.maximum(_ast_cam6, MG2_MINCLD)
             _tiny = jnp.finfo(jnp.result_type(q_i_pos)).tiny
+            # the actual tracer ice, not the 1e-15 floor of the SAM branch: the
+            # qsmall gate below admits in-cloud ice down to 1e-18 (codex P2)
             q_i_ic = jnp.exp(smooth_min(
-                jnp.log(jnp.maximum(q_i_pos / _icldm, _tiny)),
+                jnp.log(jnp.maximum(q_i_trc / _icldm, _tiny)),
                 math.log(_MG2_ICE_QIC_MAX),
                 rule5_sharpness(config.mg2_ice_cap_log_width)))
             _, lami = mg2_ice_slope(q_i_ic, n_i_pos / _icldm,
                                     config.rho_cloud_ice, mg2_ice_dcs_m,
                                     mg2_ice_slope_log_width)
+            # MG2's effi gate is IN-CLOUD ice >= qsmall = 1e-18
+            # (micro_mg2_0.F90:2742-2763; cesm-jax micro_mg3_0.py:528), not
+            # SAM's grid-mean 1e-14.  Hard, as the liquid MU gate above.
+            from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
+            has_trc_ice = q_i_trc / _icldm >= MG2_QSMALL
+            has_ice = jnp.clip(q_i, 0.0) / _icldm >= MG2_QSMALL
         else:
             lami = (cons12 * n_i_pos / q_i_pos) ** (1.0 / 3.0)
+            has_trc_ice = q_i_trc > 1.0e-14               # SAM QSMALL
+            has_ice = jnp.clip(q_i, 0.0) > 1.0e-14        # SAM QSMALL
         r_eff_ice_psd = _R_EFF_ICE_PSD_COEFF / jnp.clip(lami, 1.0e-30)
-        has_trc_ice = q_i_trc > 1.0e-14                   # SAM QSMALL
         m_psd = jnp.where(has_trc_ice, q_i_trc, 0.0)
         m_flr = jnp.maximum(q_i - m_psd, 0.0)
         r_const = jnp.asarray(config.r_eff_ice, dtype=_scalar_dtype)
@@ -1869,7 +1926,6 @@ def compute_cloud_properties(
             (m_psd + m_flr) / jnp.where(m_flr > 0.0, jnp.maximum(_ext, 1.0e-30), 1.0),
             r_eff_ice_psd,
         )
-        has_ice = jnp.clip(q_i, 0.0) > 1.0e-14            # SAM QSMALL
         r_eff_ice = jnp.where(has_ice, r_eff_ice_blend, _R_EFF_ICE_DEFAULT_M)
     else:
         r_eff_ice = jnp.broadcast_to(
@@ -1979,6 +2035,7 @@ def compute_cloud_properties(
         cldfsnow=_cldfsnow,
         icswp=_icswp,
         des=_des,
+        liq_mu=liq_mu,
     )
 
 

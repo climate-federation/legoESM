@@ -1142,6 +1142,39 @@ def test_sea_ice_flux_split_flag_flows_to_config():
         assert cfg.sea_ice_flux_split is want
 
 
+def test_dynamics_virtual_temperature_flag_flows_to_config():
+    """--dynamics-virtual-temperature round-trip; unset = off."""
+    parser = build_arg_parser()
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_default.dycore.dynamics_virtual_temperature is False
+    for flag, want in (("--dynamics-virtual-temperature", True),
+                       ("--no-dynamics-virtual-temperature", False)):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", flag]), parser))
+        assert cfg.dycore.dynamics_virtual_temperature is want
+
+
+def test_dynamics_virtual_temperature_refusals():
+    """validate_strict refuses the switch off MPAS/as83 and accepts it there,
+    distributed included (MPI/native parity: tests/distributed/test_voronoi_mpi.py,
+    tests/parallel/test_mpas_atm_native_step.py)."""
+    import pytest
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--dynamics-virtual-temperature"]), parser))
+    with pytest.raises(ValueError, match="dynamics_virtual_temperature=True is wired"):
+        cfg.validate_strict()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--grid-type", "voronoi", "--discretization", "mpas",
+        "--vertical-form", "as83", "--dynamics-virtual-temperature"]), parser))
+    for c in (cfg, cfg._replace(distributed=True)):
+        try:
+            c.validate_strict()
+        except ValueError as e:
+            assert "dynamics_virtual_temperature" not in str(e), e
+
+
 def test_land_surface_scheme_validate_strict_rejects_unknown():
     """validate_strict() rejects an unknown surface scheme (dispatch hardening —
     a typo must fail early, not silently fall through in model_driver)."""
@@ -6573,6 +6606,44 @@ def test_large_yeager_width_flags_thread_to_config():
     assert cfg.surface_large_yeager_cd_cutoff_width == 0.25
 
 
+def test_cam_dew_limiter_round_trips():
+    """--cam-dew-limiter and its band reach ExperimentConfig, survive the AMIP
+    flat round-trip and are validated."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam-dew-limiter",
+        "--cam-dew-limiter-rel-width", "0.0"]), parser))
+    assert on.cam_dew_limiter is True and on.cam_dew_limiter_rel_width == 0.0
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam_dew_limiter is False and off.cam_dew_limiter_rel_width == 0.01
+    back = ExperimentConfig.from_amip_config(on.to_amip_config())
+    assert back.cam_dew_limiter is True and back.cam_dew_limiter_rel_width == 0.0
+    for bad in (dict(cam_dew_limiter="true"), dict(cam_dew_limiter_rel_width=1.0)):
+        with pytest.raises(ValueError, match="cam_dew_limiter"):
+            ExperimentConfig(**bad).validate_strict()
+
+
+def test_cam_dry_adjustment_round_trips():
+    """--cam-dry-adjustment and its gate width reach ExperimentConfig, survive
+    the AMIP flat round-trip and are validated."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam-dry-adjustment",
+        "--cam-dry-adjustment-gate-width-k", "0.0"]), parser))
+    assert on.cam_dry_adjustment is True and on.cam_dry_adjustment_gate_width_K == 0.0
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam_dry_adjustment is False and off.cam_dry_adjustment_gate_width_K == 0.1
+    back = ExperimentConfig.from_amip_config(on.to_amip_config())
+    assert back.cam_dry_adjustment is True and back.cam_dry_adjustment_gate_width_K == 0.0
+    for bad in (dict(cam_dry_adjustment="true"), dict(cam_dry_adjustment_gate_width_K=-1.0)):
+        with pytest.raises(ValueError, match="cam_dry_adjustment"):
+            ExperimentConfig(**bad).validate_strict()
+
+
 def test_ifs_methox_round_trips():
     """--ifs-methox reaches ExperimentConfig, the pipeline switch and the AMIP
     flat round-trip."""
@@ -6587,6 +6658,24 @@ def test_ifs_methox_round_trips():
     for flag in (True, False):
         cfg = ExperimentConfig(ifs_methox=flag)
         assert ExperimentConfig.from_amip_config(cfg.to_amip_config()).ifs_methox is flag
+
+
+def test_rrtmgp_ghg_trcmix_width_reaches_the_config():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--rrtmgp-ghg-trcmix-width", "0"]), parser))
+    assert cfg.rrtmgp_ghg_trcmix_width == 0.0
+
+
+def test_cam6_h2o_ch4ox_file_round_trips():
+    """--cam6-h2o-ch4ox-file reaches ExperimentConfig; unset = no source."""
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam6-h2o-ch4ox-file", "/x/h2o.nc"]), parser))
+    assert on.cam6_h2o_ch4ox_file == "/x/h2o.nc"
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam6_h2o_ch4ox_file is None
 
 
 def test_ifs_ozone_chem_round_trips():

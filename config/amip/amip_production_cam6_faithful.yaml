@@ -1,0 +1,141 @@
+# CAM-FAITHFUL BASELINE on current main (user rulings 2026-12-02 and
+# 2026-12-05): the control deck plus every CAM6-matching choice whose code and
+# input files exist on this branch, switched on TOGETHER.  A labelled new
+# baseline, not a one-variable arm: compare it with
+# amip_production_cam6_control.yaml as a whole, never row by row.
+# Smooth switches keep their smooth defaults (differentiability rule).
+# Parameters are the deck's CAM values; run it without a --params file.
+#
+# NOT in this deck (recorded departures, see cam6_parity/faithful_main):
+#   droplet freezing by CAM6's classical-nucleation scheme (not ported; a
+#   Cooper formula stands in).
+#
+# LAUNCHER: source config/amip/amip_production_cam6_faithful.sh (NOT
+# amip_production.sh): it names CAM6's own greenhouse-gas set (CFC-11
+# equivalent; CFC-22, CCl4, CF4, CO, NO2 zero) and CAM6's WACCM ozone.  File
+# paths are launcher flags, which override deck keys.
+include: amip_production_cam6_control.yaml
+
+# ---- heights, saturation curves, parcel heat capacities ---------------------
+physics_height_form: cam_fv            # CAM finite-volume geopotential heights
+cam_saturation_curves: goff_gratch     # CLUBB + ice-stratus fraction
+zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel entropy
+
+# ---- CLUBB host interface ---------------------------------------------------
+clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
+clubb_host_thetal_form: cam22          # CESM 2.2 liquid-water potential temperature
+clubb_host_omega: true                 # host vertical velocity handed to CLUBB
+
+# ---- deep convection --------------------------------------------------------
+positivity_after_zm: true              # conservative positivity where CAM runs qneg3
+
+# ---- microphysics (as amip_production_cam6_faithful_micro.yaml) -------------
+morrison_melt_sharpness: 40.0          # 0.1 K melt/freeze ramp (user ruling 2026-12-03)
+morrison_mg2_snow_accretes_ice: true   # prai / nprai
+morrison_mg2_snow_accretes_rain: true  # pracs / npracs
+cloud_cam6_do_subgrid_growth: true     # ice super-saturation factor passed to MG2
+
+# ---- what radiation sees ----------------------------------------------------
+cloud_cam6_conv_water_in_rad: 1
+cloud_cam6_conv_water_frac_limit: 0.01 # NAMED, equals the code default (CAM6 namelist)
+cloud_cam6_snow_in_rad: true
+cloud_cam6_snow_optics_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
+cloud_cam6_rad_gate_log_width: 0.01    # NAMED, equals the code default (RULE 5 width)
+
+# ---- RADIATION rows of the departures table (branch fix/cam6-fm-rad) --------
+# CAM6 cloud optics tables, open-ocean emissivity, in-cloud fraction floor and
+# the mass-rescaled held heating.  Each is off in amip_production.yaml.
+rrtmgp_ice_optics: cam6_mitchell       # cloud ice on CAM's Mitchell table (LW depth capped at 50)
+rrtmgp_mitchell_ice_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
+rrtmgp_ice_lw_cap_width: 0.25          # NAMED, equals the code default (RULE 5 width; 0 = CAM's hard min)
+rrtmgp_liquid_optics: cam6_gammadist   # cloud liquid on CAM's gamma-distribution table (MG2 mu, lambda)
+rrtmgp_cam6_liquid_file: /work/bb1596/b309178/diffESM/data_cam_physprops/F_nwvl200_mu20_lam50_res64_t298_c080428.nc
+rrtmgp_ocean_emissivity: 1.0           # open ocean emits sigma*T^4 (shr_flux_mod.F90:445)
+cloud_rad_incloud_cf_floor: 1.0e-4     # cloud_diagnostics.F90:391 (default 1e-3)
+rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp held, /pdel each step
+# ---- end RADIATION rows ------------------------------------------------------
+
+# ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
+rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
+# MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
+# validator ceiling.  Inert so far: at most 41 sub-steps were needed in the
+# control and faithful 30-day pairs (cap 256 never reached).
+morrison_sed_cfl_substeps_max: 1024
+# CAM6 h2o_ch4ox_ext_file (build-namelist "for cam6 add h2o source from methane
+# oxidation"), adapted by scripts/data/adapt_cesm_forcing.py h2o_ch4ox
+# (zonal mean, fixed plev, CAM fill_in_months; votes V1-V6).
+cam6_h2o_ch4ox_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing/h2o_ch4ox_cam6_plev_zm_1978-2015.nc
+
+
+# ---- orographic gravity waves: CAM6 ridge scheme ----------------------------
+# use_gw_oro = .false., use_gw_rdg_beta = .true.; mcfarlane_effgw_oro is inert.
+gravity_wave_drag: cam6_ridge
+oro_ridge_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_topo/cam6_ridges_f09_c170103.npz
+cam6_ridge_n_rdg: 10            # n_rdg_beta
+cam6_ridge_effgw_rdg: 1.0       # effgw_rdg_beta
+cam6_ridge_effgw_rdg_max: 1.0   # effgw_rdg_beta_max
+cam6_ridge_cd_llb: 1.0          # rdg_beta_cd_llb
+cam6_ridge_c_gammamax: 2.0      # gw_rdg_C_GammaMax
+cam6_ridge_frx0: 2.0            # gw_rdg_Frx0
+cam6_ridge_frx1: 3.0            # gw_rdg_Frx1
+cam6_ridge_fr_c: 1.0            # gw_rdg_Fr_c (do_divstream)
+cam6_ridge_orohmin_m: 0.01      # gw_rdg_orohmin [m]
+cam6_ridge_orostratmin: 0.002   # gw_rdg_orostratmin [1/s]
+cam6_ridge_orom2min: 0.1        # gw_rdg_orom2min
+cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
+
+# ==== AEROSOL AND CLOUD NUMBER (fix/cam6-fm-aer) =============================
+# ---- radiation aerosol: CAM's prescribed aerosol replaces the external one --
+# Bulk tropospheric climatology + three-mode stratospheric sulfate (which
+# carries CAM's volcanic aerosol: the external aerosol AND the external
+# volcanic file are dropped from radiation; votes A/C/A).  The droplet-number
+# proxy is off below, so nothing else reads the external aerosol.
+cam6_radiation_aerosol_bulk_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/chem/trop_mozart_aero/aero/aero_1.9x2.5_L26_2000clim_c091112.nc
+cam6_radiation_aerosol_strat_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/ozone_strataero/ozone_strataero_WACCM_L70_zm5day_18500101-20150103_CMIP6ensAvg_c180923.nc
+cam6_radiation_aerosol_strat_cyclic: false       # serial 1850-2015 record
+cam6_radiation_aerosol_strat_use_chemtrop: true  # CAM6 tropopause for the cut
+cam6_radiation_aerosol_strat_cut_width_pa: 1000.0  # RULE 5 ramp (0 = CAM's step; votes A/A/B)
+cam6_radiation_aerosol_physprops_dir: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/physprops
+cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
+cam6_radiation_aerosol_rh_cap_width: 0.01        # RULE 5 width (0 = CAM's min(rh, 1))
+
+# ---- droplet number: CAM6 prognostic number, BULK activation (ndrop_bam) ----
+# on the CAM prescribed aerosol radiation reads (bulk file + the three
+# stratospheric volcanic modes), as CAM6's bulk-aerosol configuration does
+# (microp_aero_run, clim_modal_aero false).  User ruling 2026-12-05: bulk.
+# Replaces the specified-number droplet sedimentation switch of the
+# microphysics block (MG2 nccons).
+aerosol_ccn: false
+morrison_prognostic_droplet_number: true
+morrison_droplet_activation: cam6_bulk
+cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539)
+morrison_bulk_activation_qc_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
+morrison_bulk_activation_cf_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
+morrison_mg2_drop_readjust_log_width: 0.01     # NAMED, code default (RULE 5)
+morrison_mg2_drop_early_reset_log_width: 0.01  # NAMED, code default (RULE 5)
+morrison_mg2_drop_sed_reset_log_width: 0.01    # NAMED, code default (RULE 5)
+
+# ---- cirrus ice nucleation: CAM6 Liu-Penner with pre-existing ice -----------
+# Aerosol = CAM's MAM3 climatology mam3_1.9x2.5_L30_2000clim_c130319.nc
+# (sha256 04c170b4...9384bd5afbd) mapped to the 40962 cells by
+# cam6_cirrus_aerosol.map_to_cells (job 29507365); npz sha256
+# c0cc1c222d1789d5381153f2a3299b6f67f295dc039dee81438bffa4d896bc8c.
+morrison_cirrus_nucleation: cam6_liu_penner
+cirrus_aerosol_file: /work/bb1596/b309178/diffESM/amip_cam6bias_2026-11/cam6_parity/inputdata/mam3_2000clim_mpas6.npz
+morrison_cirrus_T_width_K: 0.1    # NAMED, code default (RULE 5)
+morrison_cirrus_rel_width: 0.01   # NAMED, code default (RULE 5)
+# MG2's cap of the ice-number process tendency at the CAM6 nuclei limit
+# (micro_mg2_0.F90:1117-1136, :1974-1976); needs the Liu-Penner nuclei above.
+# Joined 2026-12-08 with the gas rows (vote: author A, GLM A).
+morrison_cirrus_number_cap: mg2_nimax
+
+# ---- physics driver (tphysbc): dry adjustment of the top 3 layers -----------
+# ADDED 2026-12-05 (branch fix/cam6-fm-adj).  CAM dadadj, nlvdry = 3, niter = 15.
+cam_dry_adjustment: true
+cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 width; 0 = CAM)
+# ---- dew limiter (tphysac qneg4) on the land-coupled surface flux ------------
+# ADDED 2026-12-07 (user ruling: build per vote, water routed to the non-land
+# share only).  Measured: binds in 0 of 4096 July columns.
+cam_dew_limiter: true
+cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)

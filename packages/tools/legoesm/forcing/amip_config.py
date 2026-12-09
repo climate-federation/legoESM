@@ -118,7 +118,15 @@ class AMIPExperimentConfig(NamedTuple):
     # the AMIP round-trip carries it across a restart.
     bechtold_use_ifs_ascent: bool = False
     # OpenIFS 49r1 methane oxidation water source (flat schema, round-trip).
+    tofd_beljaars: bool = False
+    tofd_sgh30_path: str = ""
+    tofd_sgh30_sha256: str = ""
+    tofd: dict | None = None
     ifs_methox: bool = False
+    cam_dry_adjustment: bool = False  # CAM6 dadadj, top 3 layers, first in the physics
+    cam_dry_adjustment_gate_width_K: float = 0.1  # RULE 5 width [K]; 0 = CAM's hard test
+    cam_dew_limiter: bool = False  # CAM6 qneg4 on the land-coupled MPAS surface flux
+    cam_dew_limiter_rel_width: float = 0.01  # RULE 5 band, fraction of |limit|; 0 = CAM
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).
     ifs_ozone_chem: bool = False
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90; default ON

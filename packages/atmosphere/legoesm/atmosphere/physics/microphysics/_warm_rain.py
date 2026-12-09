@@ -2722,6 +2722,105 @@ def ice_autoconversion_mg2(q_i, N_i, lami, dcs, T, cold_width_K):
     return jnp.where(on, cold * prci, 0.0), jnp.where(on, cold * nprci, 0.0)
 
 
+def mg2_accrete_cloud_ice_snow(T, rho, q_iic, N_iic, q_sic, lams, n0s, config,
+                               cold_width_K, presence_top):
+    """MG2 ``accrete_cloud_ice_snow`` (micro_mg_utils.F90:1356-1414): cloud ice
+    collected by snow, in-cloud ``(prai [kg/kg/s], nprai)``::
+
+        rate = pi/4 eii asn rho n0s Gamma(bs+3)/lams^(bs+3)
+        prai = rate qiic,  nprai = rate niic
+
+    where ``qsic >= qsmall`` and ``qiic >= qsmall`` and ``T <= T_freeze``;
+    ``eii`` (:186) is ``config.snow_aggregation_eii``, the one MG2 constant
+    shared with :func:`mg2_snow_self_aggregation`.  ``N_iic`` in whatever
+    units the caller wants ``nprai`` in.
+
+    RULE 5 (no hard switch on traced state): the two presence tests are
+    :func:`mg2_presence` (C2 step, 0 at qsmall, 1 from ``presence_top``; CAM's
+    hard test at ``presence_top <= qsmall``), and MG2's ``T <= T_freeze`` is
+    the C2 cold step of the other MG2 snow collection
+    (:func:`mg2_accrete_cloud_water_snow`), 0 at 0 C and full by
+    -``cold_width_K``.  KNOWN DIFFERENCE: the cold step is exactly 0 AT
+    T_freeze at every width, where MG2 collects, and within ``cold_width_K``
+    below 0 C the rate is reduced (2 K in production); ``melt_sharpness ->
+    inf`` recovers MG2 below T_freeze.  The slope ``lams`` is replaced by 1 only
+    where the snow presence factor is already exactly 0 (a value guard, not a
+    switch), so the rate is continuous and finite in value and gradient."""
+    on = mg2_presence(q_sic, presence_top) * mg2_presence(q_iic, presence_top)
+    cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    ls = jnp.where(q_sic > MG2_QSMALL, lams, 1.0)
+    _, asn = mg2_snow_rhof_asn(rho, config)
+    bs = config.fall_b_s
+    rate = (jnp.pi / 4.0 * config.snow_aggregation_eii * asn * rho * n0s
+            * math.gamma(bs + 3.0) / ls ** (bs + 3.0))
+    w = on * cold * rate
+    return w * jnp.clip(q_iic, 0.0), w * jnp.clip(N_iic, 0.0)
+
+
+# --- CAM6 MG2 accrete_rain_snow (micro_mg_utils.F90; Ikawa and Saito 1991) ---
+_PRACS_ECR = 1.0                       # collection efficiency ecr
+_PRACS_NV_C1, _PRACS_NV_C2 = 1.7, 0.3  # number velocity difference sqrt(1.7 (unr-uns)^2 + 0.3 unr uns)
+_PRACS_M_C0 = 5.0                      # mass bracket (0.5 d + 2) d + 5, d = lamr/lams
+
+
+def mg2_rain_fall_speeds(lamr, rho, config):
+    """MG2 rain mass- and number-weighted fall speeds ``(umr, unr)`` on the slope
+    ``lamr > 0`` [1/m]: ``min(arn Gamma(4+br)/6 | Gamma(1+br) lamr^-br, 9.1 rhof)``,
+    ``arn = fall_a_r rhof``, ``rhof = (rho_su/rho)^0.54`` (no density floor, as MG2)."""
+    rhof = safe_pow(config.rho_su / rho, _FALL_RHO_EXPONENT)
+    lam_b = safe_pow(lamr, -config.fall_b_r)
+    cap = _UMR_FALL_CAP * rhof
+    umr = jnp.minimum(config.fall_a_r * (math.gamma(4.0 + config.fall_b_r) / 6.0) * lam_b * rhof, cap)
+    unr = jnp.minimum(config.fall_a_r * math.gamma(1.0 + config.fall_b_r) * lam_b * rhof, cap)
+    return umr, unr
+
+
+def mg2_presence_at(q, threshold, top):
+    """:func:`mg2_presence` for a test at ``q >= threshold`` instead of qsmall: the same
+    C2 step over the same number of decades (``threshold`` to ``threshold top/qsmall``);
+    hard where ``top <= qsmall``."""
+    return mg2_presence(q * (MG2_QSMALL / threshold), top)
+
+
+def mg2_accrete_rain_snow(T, rho, q_ric, q_sic, lamr, n0r, lams, n0s, config,
+                          cold_width_K, presence_top):
+    """MG2 ``accrete_rain_snow``: rain collected by snow, in-precip
+    ``(pracs [kg/kg/s], npracs [1/kg/s])``::
+
+        F      = pi ecr rho n0r n0s / (lamr^3 lams),   d = lamr/lams
+        pracs  = F pi rho_w sqrt((1.2 umr - 0.95 ums)^2 + 0.08 ums umr) / lamr^3 ((0.5 d + 2) d + 5)
+        npracs = F/2 sqrt(1.7 (unr - uns)^2 + 0.3 unr uns) ((d + 1) d + 1)
+
+    where ``qric >= icsmall`` and ``qsic >= icsmall`` (1e-8) and ``T <= T_freeze``.
+    ``n0r``, ``n0s`` per kg; fall speeds from :func:`mg2_rain_fall_speeds` and
+    :func:`mg2_snow_fall_speeds` on the same slopes.  Rain mass goes to snow (with
+    the heat of fusion), the collected drops leave the rain number; no snow-number
+    source.
+
+    RULE 5: the two presence tests are :func:`mg2_presence_at` (C2 step from icsmall
+    over the decades of ``presence_top``; hard at ``presence_top <= qsmall``) and
+    ``T <= T_freeze`` is the C2 cold step of the other MG2 snow collections.  KNOWN
+    DIFFERENCE: exactly 0 AT T_freeze at every width, where MG2 collects; reduced
+    within ``cold_width_K`` below 0 C and for rain or snow between 1e-8 and
+    1e-8 presence_top/qsmall.  Slopes are replaced by 1 only where the presence
+    factor is exactly 0 (a value guard)."""
+    on = (mg2_presence_at(q_ric, _KK2000_CAM6_QC_MIN, presence_top)
+          * mg2_presence_at(q_sic, _KK2000_CAM6_QC_MIN, presence_top))
+    cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    has = (q_ric >= _KK2000_CAM6_QC_MIN) & (q_sic >= _KK2000_CAM6_QC_MIN) & (lamr > 0.0) & (lams > 0.0)
+    lr, ls = jnp.where(has, lamr, 1.0), jnp.where(has, lams, 1.0)
+    umr, unr = mg2_rain_fall_speeds(lr, rho, config)
+    ums, uns = mg2_snow_fall_speeds(ls, rho, config)
+    common = jnp.pi * _PRACS_ECR * rho * n0r * n0s / (lr ** 3 * ls)
+    d = lr / ls
+    vm = jnp.sqrt(jnp.where(has, (_VDIFF_C1 * umr - _VDIFF_C2 * ums) ** 2 + _VDIFF_C3 * ums * umr, 1.0))
+    vn = jnp.sqrt(jnp.where(has, _PRACS_NV_C1 * (unr - uns) ** 2 + _PRACS_NV_C2 * unr * uns, 1.0))
+    pracs = common * jnp.pi * constants.rho_water * vm / lr ** 3 * ((0.5 * d + 2.0) * d + _PRACS_M_C0)
+    npracs = common * 0.5 * vn * ((d + 1.0) * d + 1.0)
+    w = jnp.where(has, on * cold, 0.0)
+    return w * pracs, w * npracs
+
+
 def bigg_cold_step(T, config):
     """How much of the Bigg rain-freezing rate is on: SAM and CAM6 MG2 freeze
     rain only where ``T < 269.15 K`` (hard).  Here the C2 step, 0 at 269.15 K

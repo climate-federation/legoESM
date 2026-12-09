@@ -1020,3 +1020,125 @@ def test_latlon_fp32_state_gives_fp32_tendencies(form):
     out = cgrid_latlon_pe_tendencies(s32, grid, coord, CGridLatLonPrimitiveEquationConfig(),
                                      dt=600.0, vertical_form=form)
     assert [str(x.dtype) for x in out[:4]] == ["float32"] * 4
+
+
+# ===========================================================================
+# Vapour buoyancy (virtual theta) in the AS83 core, MPAS
+# ===========================================================================
+
+def _humid_case(form, seed=7):
+    ops, T, vel, p_s, phis, area, coord, _ = _noisy_jw("mpas", form)
+    from legoesm.grids import vertical as vt
+    _, pi, _ = vt.as83_layer_exner(coord, p_s)
+    r = np.random.RandomState(seed)
+    q = jnp.asarray(0.02 * r.rand(*T.shape)) * pi ** 6   # moist low, dry aloft
+    return ops, T, vel, p_s, phis, area, coord, q
+
+
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_virtual_T_energy_closes(form):
+    """Semi-discrete total energy (dry c_p, the fixer's invariant) closes to
+    round-off with vapour in the hydrostatics; dropping the moist work term
+    breaks it (non-vacuity)."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
+    ops, T, vel, p_s, phis, area, coord, q = _humid_case(form)
+    dvel, dT, dps, _, ctx = g.primitive_equation_tendencies(T, vel, p_s, phis, coord, ops, q_v=q)
+    E = _energy_fn("mpas", ops, coord, area, phis)
+    total = float(jax.jvp(E, (T, vel, p_s), (dT, dvel, dps))[1])
+    Q = ctx["terms"]["conv_vgl"]
+    without = float(jax.jvp(E, (T, vel, p_s), (dT - Q, dvel, dps))[1])
+    _, _, _, _, gross, _ = _energy_groups("mpas", form)
+    print(f"\nvirtual T {form}: total/gross {total / gross:.3e}, without Q {without / gross:.3e}")
+    assert abs(total) < 1e-12 * gross
+    assert abs(without) > 1e-6 * gross
+
+
+def test_virtual_T_dry_limit_and_thickness():
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
+    ops, T, vel, p_s, phis, area, coord, q = _humid_case("as83")
+    dry = g.primitive_equation_tendencies(T, vel, p_s, phis, coord, ops)
+    zero = g.primitive_equation_tendencies(T, vel, p_s, phis, coord, ops, q_v=jnp.zeros_like(T))
+    for a, b in zip(jax.tree_util.tree_leaves(dry[:3]), jax.tree_util.tree_leaves(zero[:3])):
+        assert np.array_equal(np.asarray(a), np.asarray(b))
+    moist = g.primitive_equation_tendencies(T, vel, p_s, phis, coord, ops, q_v=q)
+    dPhi = moist[4]["Phi"] - dry[4]["Phi"]
+    assert float(dPhi[:, 0].min()) > 0.0        # vapour thickens every column aloft
+
+
+def test_virtual_T_gradient_through_q():
+    from jax.test_util import check_grads
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
+    ops, T, vel, p_s, phis, area, coord, q = _humid_case("as83")
+
+    def f(qq):
+        _, dT, _, _, _ = g.primitive_equation_tendencies(T, vel, p_s, phis, coord, ops, q_v=qq)
+        return jnp.sum(dT * jnp.cos(jnp.arange(dT.size).reshape(dT.shape)))
+    gq = jax.grad(f)(q)
+    assert np.isfinite(np.asarray(gq)).all() and float(jnp.abs(gq).max()) > 0.0
+    check_grads(f, (q,), order=1, modes=("rev",), atol=1e-6, rtol=1e-5)
+
+    def h(ps, u):   # the moist work term's gradient flows through pressure and wind
+        _, dT, _, _, _ = g.primitive_equation_tendencies(T, (u,), ps, phis, coord, ops, q_v=q)
+        return jnp.sum(dT * jnp.sin(jnp.arange(dT.size).reshape(dT.shape)))
+    check_grads(h, (p_s, vel[0]), order=1, modes=("rev",), atol=1e-6, rtol=1e-5)
+
+
+def test_virtual_T_refusals():
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
+    ops, T, vel, p_s, phis, area, coord, q = _humid_case("as83")
+    with pytest.raises(ValueError, match="cell_area"):
+        g.primitive_equation_tendencies(T, vel, p_s, phis, coord, ops._replace(cell_area=None), q_v=q)
+    sb = _noisy_jw("mpas", "sb81_theta")[0]
+    with pytest.raises(ValueError, match="AS vertical"):
+        g.primitive_equation_tendencies(T, vel, p_s, phis, coord, sb, q_v=q)
+    *_, (mesh, cfg, s) = _jw_case("mpas", "as83")
+    with pytest.raises(ValueError, match="AS83"):
+        g.mpas_pe_tendencies(s, mesh, coord, cfg._replace(virtual_temperature=True),
+                             vertical_form="sb81_theta")
+
+
+@pytest.mark.parametrize("n_ranks", [2, 4])
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_virtual_T_work_term_on_rank_local_mesh(form, n_ranks):
+    """The moist work term (an adjoint) computed on each rank's local mesh
+    (production halo depth 2) equals the global one on owned cells to
+    round-off; corrupting the halo surface pressure changes it on owned boundary cells
+    (so the comparison exercises the partition boundary); and the dry path
+    (no work term) fails the comparison (planted missing-work control)."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
+    from legoesm.parallel.voronoi_partition import (
+        build_local_mesh, partition_cells_geometric, partition_voronoi_mesh, scatter_to_local)
+    *_, (mesh, cfg, _) = _jw_case("mpas", form)
+    ops, T, vel, p_s, phis, area, coord, q = _humid_case(form)
+
+    def work(o, T_, u_, ps_, ph_, q_):
+        _, dT, _, _, ctx = g.primitive_equation_tendencies(T_, (u_,), ps_, ph_, coord, o, q_v=q_)
+        return ctx["terms"]["conv_vgl"], dT
+    Qg, dTg = work(ops, T, vel[0], p_s, phis, q)
+    scale = float(jnp.abs(Qg).max())
+    assert scale > 0.0
+    owner = partition_cells_geometric(mesh, n_ranks)
+    worst = worst_halo = worst_dry = 0.0
+    for rank in range(n_ranks):
+        part = partition_voronoi_mesh(mesh, n_ranks, rank, halo_depth=2, cell_owner=owner)
+        assert part.n_owned_cells < part.n_local_cells < mesh.nCells
+        lm = build_local_mesh(mesh, part)
+        lo = g.mpas_pe_operators(lm, cfg, None, 600.0, vertical_form=form)
+        c = lambda f: scatter_to_local(f, part, "cell")
+        no, gi = part.n_owned_cells, np.asarray(part.local_cells[:part.n_owned_cells])
+        Tl, ul = c(T), scatter_to_local(vel[0], part, "edge")
+        Ql, dTl = work(lo, Tl, ul, c(p_s), c(phis), c(q))
+        worst = max(worst, float(jnp.abs(Ql[:no] - Qg[gi]).max()) / scale)
+        worst = max(worst, float(jnp.abs(dTl[:no] - dTg[gi]).max()) / float(jnp.abs(dTg).max()))
+        psh = c(p_s).at[no:].add(100.0)       # corrupt halo pressure (Dpi/Dt reads it)
+        Qh, _ = work(lo, Tl, ul, psh, c(phis), c(q))
+        worst_halo = max(worst_halo, float(jnp.abs(Qh[:no] - Qg[gi]).max()) / scale)
+        _, dTd = g.primitive_equation_tendencies(Tl, (ul,), c(p_s), c(phis), coord, lo)[:2]
+        worst_dry = max(worst_dry, float(jnp.abs(dTd[:no] - dTg[gi]).max())
+                        / float(jnp.abs(dTg).max()))
+    print(f"\nwork term local vs global {form} {n_ranks} ranks: {worst:.2e}; "
+          f"halo corrupted {worst_halo:.2e}; dry path vs moist global dT {worst_dry:.2e}")
+    assert worst < 1e-10
+    assert worst_halo > 1e-6
+    assert worst_dry > 1e-6

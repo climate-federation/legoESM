@@ -182,8 +182,29 @@ def mitchell_band_sw(table: MitchellIceOptics, ibnd, path, d_eff):
     return tuple(jnp.where(on, x, 0.0) for x in (tau, tau_w, tau_w_g))
 
 
-def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=1.0):
+def cap_lw_abs_od(raw, cap, cap_width=0.0):
+    """CAM's ``min(abs_od, cap)`` (cloud_rad_props.F90:654).  ``cap_width`` > 0
+    is the smooth form ``raw - w*[softplus((raw - cap)/w) - softplus(-cap/w)]``
+    (RULE 5), written on the nearer side so a very large depth returns the cap
+    without cancellation.  The offset makes f(0) = 0 and f' > 0, so the depth
+    is never negative for raw >= 0 at any width (vote 2026-12-05, A/A/A); it
+    lifts the large-depth limit by w*softplus(-cap/w) (1e-87 at w = 0.25).
+    KNOWN DIFFERENCE at w = 0.25, cap = 50: -0.0045 at depth 49 and 51,
+    -0.1733 (= -w ln 2) at 50, 0 far from the cap; ``cap_width=0`` recovers
+    CAM."""
+    if cap_width == 0:
+        return jnp.minimum(raw, cap)
+    off = cap_width * jax.nn.softplus(-cap / cap_width)
+    return off + jnp.where(
+        raw <= cap,
+        raw - cap_width * jax.nn.softplus((raw - cap) / cap_width),
+        cap - cap_width * jax.nn.softplus((cap - raw) / cap_width))
+
+
+def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=1.0,
+                            cap_width=0.0):
     """``mitchell_lw_abs_od`` for ONE LW band ``ibnd`` (may be traced).
+    ``cap_width``: see :func:`cap_lw_abs_od` (0 = CAM's hard cap).
 
     ``weight``: the fraction weight already in ``path`` (CAM6 cldfsnow /
     cldfprime).  CAM caps the IN-CLOUD optical depth at 50 and then weights
@@ -195,7 +216,14 @@ def mitchell_band_lw_abs_od(table: MitchellIceOptics, ibnd, path, d_eff, weight=
     d_eff = jnp.where(on, d_eff, table.d_eff[0])
     path = jnp.where(on, path, 0.0)
     absor = cam_lininterp.interp1(table.d_eff, table.lw_abs[ibnd], d_eff)
-    return jnp.where(on, jnp.minimum(path * absor, _LW_ABS_OD_MAX * weight), 0.0)
+    if cap_width == 0:
+        return jnp.where(on, jnp.minimum(path * absor, _LW_ABS_OD_MAX * weight), 0.0)
+    # smooth cap on the IN-CLOUD depth, then the weight (a width left unscaled
+    # against a cap of 50*weight would go negative as the weight goes to 0)
+    weight = jnp.asarray(weight, path.dtype)
+    w_safe = jnp.where(weight > 0.0, weight, 1.0)
+    return jnp.where(on & (weight > 0.0), weight * cap_lw_abs_od(
+        path * absor / w_safe, _LW_ABS_OD_MAX, cap_width), 0.0)
 
 
 def cast_table(table: MitchellIceOptics, dtype) -> MitchellIceOptics:

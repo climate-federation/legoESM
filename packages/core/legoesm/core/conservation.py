@@ -539,7 +539,18 @@ def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
     # global total is non-positive (nothing exists to borrow anywhere).
     factor = jnp.where(live, 1.0 - resid / safe_total,
                        jnp.where(pos_total > 0.0, 1.0, 0.0))
-    return q_col * jnp.clip(factor, 0.0, 1.0).astype(q.dtype), created
+    # A non-finite total fails BOTH comparisons above, which used to multiply
+    # every finite cell by zero (one NaN cell deleted the whole field's
+    # budget, measured 2026-12-01).  Refuse instead: no rescale, nothing is
+    # moved, and every non-finite INPUT cell is handed back as it came (the
+    # clip alone would turn -inf into a clean-looking 0) for the driver's
+    # finite guard to stop the run.  Finite fields are untouched bit for bit.
+    # KNOWN LIMIT: a total that overflows over all-finite cells also takes
+    # this branch and is then invisible to a per-cell finite guard.
+    factor = jnp.where(jnp.isfinite(pos_total) & jnp.isfinite(resid),
+                       factor, 1.0)
+    out = q_col * jnp.clip(factor, 0.0, 1.0).astype(q.dtype)
+    return jnp.where(jnp.isfinite(q), out, q), created
 
 
 def restore_level_mass(q_new, q_ref, dp, area, *, clip, owned_mask=None,

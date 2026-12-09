@@ -148,6 +148,8 @@ EXCLUDED: frozenset[str] = frozenset(
         # lininterp they and the Mitchell optics use (engine, like cloud_optics.py).
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/cam6_liquid_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/cam_lininterp.py",
+        # CAM6 bulk-aerosol property-file loader + band optics (engine, like cam6_liquid_optics.py).
+        "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/cam6_bulk_aerosol_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/gas_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/lookup_cloud_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/lookup_gas_optics_base.py",

@@ -63,6 +63,8 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "morrison_warm_rain_scheme",
         # MG2 relvar source (cam6_clubb | boutle2014).
         "morrison_relvar_scheme",
+        # Morrison prognostic-number droplet activation (cam6_modal | cam6_bulk).
+        "morrison_droplet_activation",
         "sea_ice_albedo_scheme",
         "convection",
         "turbulence",

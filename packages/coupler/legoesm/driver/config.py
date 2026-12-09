@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple, get_type_hints
 
 from legoesm import constants
+from legoesm.atmosphere.physics.tofd import TOFDParameters, validate_tofd_parameters
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
@@ -539,6 +540,10 @@ class DycoreConfig(NamedTuple):
     # carries its own SpectralPEConfig.frictional_heating, default on).
     # Appended at the tuple END (positional ABI).
     latlon_frictional_heating: bool = True
+    # Vapour buoyancy in the MPAS AS83 dynamics: virtual theta in the
+    # geopotential and PGF plus the matching moist pressure work (energy
+    # closes with dry c_p).  False = dry dynamics.  MPAS + as83* only.
+    dynamics_virtual_temperature: bool = False
 
 
 class EvaluationConfig(NamedTuple):
@@ -670,9 +675,16 @@ VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_club
 # ``gravity_wave_drag`` additionally accepts a ``+``-joined COMPOSITION of these
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
 VALID_GWD = (
-    "rayleigh", "lindzen", "mcfarlane", "hines",
+    "rayleigh", "lindzen", "mcfarlane", "cam6_ridge", "hines",
     "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "none",
 )
+
+# ExperimentConfig rows ``cam6_ridge_<field>`` -> ``CAM6RidgeConfig.<field>``.
+CAM6_RIDGE_DECK_FIELDS = (
+    "n_rdg", "effgw_rdg", "effgw_rdg_max", "cd_llb", "c_gammamax", "frx0",
+    "frx1", "fr_c", "orohmin_m", "orostratmin", "orom2min", "prndl",
+)
+
 
 def parse_gwd_spec(value: str) -> str:
     """argparse ``type=`` for ``--gravity-wave-drag``.
@@ -711,6 +723,9 @@ def parse_gwd_spec(value: str) -> str:
         _parts = value.split("+")
         _probe = ({"e3sm_cam_source": "background", "e3sm_cam_pgwv": 1}
                   if "e3sm_cam" in _parts and len(_parts) > 1 else {})
+        if "cam6_ridge" in _parts:
+            # same: the ridge table path is its own flag, checked at build time
+            _probe["oro_ridge_path"] = "<probe>"
         ExperimentConfig(gravity_wave_drag=value, **_probe).validate_strict()
     except ValueError as exc:
         # Report ONLY a genuine gravity_wave_drag complaint. validate_strict
@@ -782,6 +797,21 @@ ZM_WIDTH_FIELDS = {
 # zhang_mcfarlane.validate_trigger_width.  None = the scheme default.
 ZM_TRIGGER_FIELDS = {
     "zm_trigger_width_J_kg": "trigger_width_J_kg",
+}
+# Flat ExperimentConfig name -> ZhangMcFarlaneConfig string choice, read
+# wherever convection == zhang_mcfarlane.  The legal names are
+# zhang_mcfarlane.PARCEL_HEAT_CAPACITIES.  None = the scheme default.
+# cam_saturation_curves name -> CLUBBConfig.saturation_formula (the same name
+# is CloudConfig.cam6_saturation_curves).
+CAM_SATURATION_CURVES = {"legoesm": "flatau", "goff_gratch": "gfdl"}
+# Flat ExperimentConfig name -> (CLUBBConfig string field, legal values): the
+# host-interface choices of prognostic CLUBB.  None = the scheme default.
+CLUBB_HOST_CHOICES = {
+    "clubb_mixing_length_thvm": ("mixing_length_thvm", ("host", "clubb")),
+    "clubb_host_thetal_form": ("host_thetal_form", ("cam21", "cam22")),
+}
+ZM_CHOICE_FIELDS = {
+    "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
 CLUBB_SCALAR_FIELDS = {
     "clubb_c14": "C14",
@@ -986,10 +1016,42 @@ class ExperimentConfig(NamedTuple):
     # CAM RRTMG-style transported layer above the model top (see
     # ``RRTMGPConfig.overhead_layer``).  False = off (byte-identical).
     rrtmgp_overhead_layer: bool = False
+    # Vertical profile of CH4, N2O, CFC-11, CFC-12 in radiation: "uniform"
+    # (default) or "cam_trcmix" (CAM6 ghg_data trcmix, see
+    # ``RRTMGPConfig.ghg_profile``).  Needs rrtmgp/rrtmg and external GHG.
+    rrtmgp_ghg_profile: str = "uniform"
+    # RULE 5 width of trcmix's tropopause min in p/p_trop
+    # (``RRTMGPConfig.ghg_trcmix_width``); 0 = CAM's hard min.
+    rrtmgp_ghg_trcmix_width: float = 0.01
     # RRTMGP gas-optics table set: "reduced" (LW g128 / SW g112, the module
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
     rrtmgp_gas_tables: str = "reduced"
+    # Cloud-ice optics table: "rrtmgp" (RRTMGP's own table, medium roughness;
+    # production) or "cam6_mitchell" (CAM6's Mitchell table; needs
+    # ``rrtmgp_mitchell_ice_file``, the sha256-pinned iceoptics_c080917.nc).
+    rrtmgp_ice_optics: str = "rrtmgp"
+    rrtmgp_mitchell_ice_file: str = ""
+    # Cloud-liquid optics table: "rrtmgp" (RRTMGP's own; production) or
+    # "cam6_gammadist" (CAM6's gamma-distribution table on MG2's droplet shape
+    # and slope; needs ``rrtmgp_cam6_liquid_file``, the sha256-pinned
+    # F_nwvl200_mu20_lam50_res64_t298_c080428.nc, and the cam6_clubb cloud
+    # scheme with an in-cloud droplet number).
+    rrtmgp_liquid_optics: str = "rrtmgp"
+    rrtmgp_cam6_liquid_file: str = ""
+    # Emissivity of OPEN WATER in the radiating surface the MPAS column loop
+    # hands RRTMGP (multilayer land + sea_ice_flux_split): the sea part of a
+    # cell radiates at (1 - ice cover)*this + ice cover*RRTMGPConfig.
+    # sfc_emissivity.  None = RRTMGPConfig.sfc_emissivity for open water too
+    # (0.98, the behaviour before the switch).  CESM's open ocean emits
+    # sigma*T^4, i.e. 1.0 (shr_flux_mod.F90:445, :536).
+    rrtmgp_ocean_emissivity: float | None = None
+    # Held radiative heating rescaled by layer mass on every step between
+    # radiation calls (CAM's Q*dp hold); False = held in K/s.
+    rad_held_heating_mass_rescale: bool = False
+    # Smoothing width of CAM's cap of 50 on the Mitchell cloud-ice LW
+    # absorption depth (0 = CAM's hard min); read with cam6_mitchell only.
+    rrtmgp_ice_lw_cap_width: float = 0.25
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -1182,10 +1244,19 @@ class ExperimentConfig(NamedTuple):
     # feeds and nothing removes.  Needs cloud_scheme='cam6_clubb', Morrison
     # with morrison_prognostic_droplet_number=False and aerosol_ccn off.
     cloud_cam6_rad_specified_nc: bool = False
+    # Radiation radii under the PROGNOSTIC droplet number
+    # (CloudConfig.cam6_rad_prognostic_nc): CAM6's REL and effi from the
+    # grid-mean N_c in cloud over max(ast, mincld).  Needs cloud_scheme=
+    # 'cam6_clubb', Morrison with morrison_prognostic_droplet_number=True and
+    # aerosol_ccn off.  False = the older M2005/Martin radius, as before.
+    cloud_cam6_rad_prognostic_nc: bool = False
     # RULE 5 width (ln space) of the CAM6 convective-water and snow-in-radiation
     # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
     # hard switches.
     cloud_cam6_rad_gate_log_width: float | None = None
+    # Floor on the cloud fraction dividing the water path handed to radiation
+    # (CloudConfig.rad_incloud_cf_floor; CAM 1e-4).  None => 1e-3.
+    cloud_rad_incloud_cf_floor: float | None = None
     # Polar-cap radiative cloud floor (CloudConfig.cap_floor_*): an attribution
     # lever for the 2026-09 Arctic self-isolation A/B, radiation-only, MPAS /
     # spectral standalone radiation path only (the FV pipeline refuses it).
@@ -1566,6 +1637,32 @@ class ExperimentConfig(NamedTuple):
     # mountains, ~0 over ocean) instead of the scalar ``McFarlaneConfig.h_topo``
     # = 500 m everywhere.  Empty → scalar fallback (legacy behaviour).
     subgrid_orography_path: str = ""
+    tofd_beljaars: bool = False
+    tofd_sgh30_path: str = ""
+    tofd_sgh30_sha256: str = ""
+    tofd: TOFDParameters = TOFDParameters()
+    # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
+    # the form drag on the MPAS lane: "pressure_thickness" (dz from dp/p_mid,
+    # full levels midway between interfaces) or "cam_fv" (CAM finite-volume
+    # geopotential_t: log-pressure interfaces, pressure-weighted mid height).
+    physics_height_form: str = "pressure_thickness"
+    # Saturation curves of the CAM6 physics where they are not CAM's already:
+    # CLUBB's liquid curve (CLUBBConfig.saturation_formula: "legoesm" = flatau,
+    # "goff_gratch" = gfdl) and the cldfrc2m ice-stratus fraction's three
+    # curves (CloudConfig.cam6_saturation_curves).  None = the scheme defaults
+    # ("legoesm").  ZM and MG2 use CAM's Goff-Gratch regardless.
+    cam_saturation_curves: str | None = None
+    # CLUBBConfig.mixing_length_thvm: "host" | "clubb" (CLUBB's own
+    # calculate_thvm from the pre-advance PDF liquid).  None = the scheme
+    # default ("host").  Prognostic CLUBB with the liquid partition only.
+    clubb_mixing_length_thvm: str | None = None
+    # CLUBBConfig.host_thetal_form: "cam21" | "cam22" (the host map between T
+    # and liquid-water potential temperature).  None = the scheme default
+    # ("cam21").  Prognostic CLUBB with the liquid partition only.
+    clubb_host_thetal_form: str | None = None
+    # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
+    # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
+    oro_ridge_path: str = ""
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -1804,6 +1901,20 @@ class ExperimentConfig(NamedTuple):
     mcfarlane_k_wave: float = 2.0 * math.pi / 100e3  # McFarlaneConfig.k_wave [1/m]
     mcfarlane_directional_spread: float = 1.0   # McFarlaneConfig.directional_spread
     mcfarlane_effgw_oro: float = 0.125          # McFarlaneConfig.effgw_oro [1] (#1712)
+    # CAM6 ridge scheme (gravity_wave_drag="cam6_ridge"): the CAM6 f09
+    # namelist values, one row per CAM6RidgeConfig field of the same name.
+    cam6_ridge_n_rdg: int = 10                  # n_rdg_beta
+    cam6_ridge_effgw_rdg: float = 1.0           # effgw_rdg_beta
+    cam6_ridge_effgw_rdg_max: float = 1.0       # effgw_rdg_beta_max
+    cam6_ridge_cd_llb: float = 1.0              # rdg_beta_cd_llb
+    cam6_ridge_c_gammamax: float = 2.0          # gw_rdg_C_GammaMax
+    cam6_ridge_frx0: float = 2.0                # gw_rdg_Frx0
+    cam6_ridge_frx1: float = 3.0                # gw_rdg_Frx1
+    cam6_ridge_fr_c: float = 1.0                # gw_rdg_Fr_c (do_divstream)
+    cam6_ridge_orohmin_m: float = 0.01          # gw_rdg_orohmin [m]
+    cam6_ridge_orostratmin: float = 0.002       # gw_rdg_orostratmin [1/s]
+    cam6_ridge_orom2min: float = 0.1            # gw_rdg_orom2min
+    cam6_ridge_prndl: float = 0.5               # gw_prndl with use_gw_rdg_beta
     # Morrison ice-microphysics tunables (active when microphysics='morrison'
     # — silently filtered out by hasattr when Sundqvist/Kessler is active).
     morrison_bergeron_rate: float = 1e-3        # MorrisonConfig.bergeron_rate [1/s]
@@ -1910,6 +2021,16 @@ class ExperimentConfig(NamedTuple):
     # OpenIFS 49r1 METHOX stratospheric water source (methane oxidation +
     # photolysis, methane_oxidation.py); limit from the run's CH4 (vote M2a).
     ifs_methox: bool = False
+    # CAM6 dry adiabatic adjustment of the top 3 layers, first in the physics
+    # sequence (dry_adjustment.py, CAM dadadj); gate width [K] is the RULE 5
+    # width of its instability test (0 = CAM's hard test).
+    cam_dry_adjustment: bool = False
+    cam_dry_adjustment_gate_width_K: float = 0.1
+    # CAM6 qneg4 dew limiter on the land-coupled MPAS surface flux
+    # (turbulence/dew_limiter.py); rel width = RULE 5 band as a fraction of
+    # |limit| (0 = CAM's hard max).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
     # OpenIFS 49r1 Cariolle ozone chemistry on an advected o3_ifs tracer
     # (tracer only: radiation keeps its own ozone; user 2026-11-10).
     ifs_ozone_chem: bool = False
@@ -2401,10 +2522,31 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.prognostic_droplet_number: CAM6 MG2 prognostic droplet
     # number with prescribed-aerosol activation (microp_aero_run); MPAS lane.
     morrison_prognostic_droplet_number: bool = False
+    # Droplet activation feeding that number (modal: dropmixnuc on
+    # cam6_aerosol_dir; bulk: ndrop_bam on the CAM radiation aerosol of
+    # cam6_radiation_aerosol_bulk_file / _strat_file).
+    morrison_droplet_activation: str = "cam6_modal"  # cam6_modal | cam6_bulk
+    # RULE 5 log widths of the bulk activation's q_c >= qsmall gate (qc) and
+    # max(ast, mincld) floor (cf); 0 = that CAM hard switch.  Read only under cam6_bulk.
+    morrison_bulk_activation_qc_log_width: float = 0.01
+    morrison_bulk_activation_cf_log_width: float = 0.01
     # MorrisonConfig.specified_nc_droplet_sedimentation: CAM6 MG2 cloud-droplet
     # sedimentation with the specified droplet number (MG2 nccons=.true.).
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
     morrison_specified_nc_droplet_sedimentation: bool = False
+    # MorrisonConfig.mg2_snow_accretes_ice: CAM6 MG2 snow collects cloud ice
+    # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (off).
+    morrison_mg2_snow_accretes_ice: bool = False
+    # MorrisonConfig.mg2_snow_accretes_rain: CAM6 MG2 snow collects rain
+    # (pracs/npracs), read only in the CAM6 MG2 mode; default = the leaf (off).
+    morrison_mg2_snow_accretes_rain: bool = False
+    # MorrisonConfig.cirrus_mixed_phase_standin: "cooper" (default) | "none";
+    # read only under morrison_cirrus_nucleation="cam6_liu_penner".
+    morrison_cirrus_mixed_phase_standin: str = "cooper"
+    # MorrisonConfig.cirrus_number_cap: "none" (default) | "mg2_nimax" (MG2's
+    # cap of the ice-number process tendency at the nuclei limit); read only
+    # under morrison_cirrus_nucleation="cam6_liu_penner".
+    morrison_cirrus_number_cap: str = "none"
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
@@ -2415,6 +2557,31 @@ class ExperimentConfig(NamedTuple):
     # npz of a CAM prescribed MAM3 aerosol climatology mapped onto the run's
     # cells (cam6_cirrus_aerosol.map_to_cells); None = unset.
     cirrus_aerosol_file: str | None = None
+    # CAM's prescribed aerosol as the radiation solver's aerosol (rrtmgp, MPAS
+    # lane), REPLACING the external aerosol there (the aerosol-CCN proxy still
+    # reads the external one).  Either file switches it on; None = off.
+    #   bulk_file: aero_1.9x2.5_L26_2000clim_c091112.nc (13 bulk species,
+    #     per-species CAM optics with humidity growth);
+    #   strat_file: a CAM zonal-mean three-mode stratospheric sulfate file
+    #     (so4mass_a1-3, diamwet_a1-3), read CYCLICAL or SERIAL
+    #     (strat_cyclic), cut at CAM's tropopause rule (strat_use_chemtrop:
+    #     prescribed_strataero_use_chemtrop) with a smooth width [Pa] (0 = CAM);
+    #   physprops_dir: CESM inputdata atm/cam/physprops;
+    #   delta_scale: delta-scale the aerosol with CAM's forward-scattering term
+    #     before the two-stream solve;
+    #   rh_cap_width: smooth width of CAM's min(q/qs, 1) (0 = CAM).
+    cam6_radiation_aerosol_bulk_file: str | None = None
+    cam6_radiation_aerosol_strat_file: str | None = None
+    cam6_radiation_aerosol_strat_cyclic: bool | None = None
+    cam6_radiation_aerosol_strat_use_chemtrop: bool | None = None
+    cam6_radiation_aerosol_strat_cut_width_pa: float = 1000.0
+    cam6_radiation_aerosol_physprops_dir: str | None = None
+    cam6_radiation_aerosol_delta_scale: bool | None = None
+    cam6_radiation_aerosol_rh_cap_width: float = 0.01
+    # CAM6 h2o_ch4ox_ext_file adapted by scripts/data/adapt_cesm_forcing.py
+    # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
+    # None = off.
+    cam6_h2o_ch4ox_file: str | None = None
     # Sea-ice shortwave albedo (#2106).
     #   "auto" (default)      -> resolved per run by resolve_sea_ice_albedo_scheme:
     #     "maykut_untersteiner" when the lane carries the prognostic ice skin,
@@ -2467,6 +2634,10 @@ class ExperimentConfig(NamedTuple):
     # [0, 1], checked in validate_strict.
     morrison_cirrus_T_width_K: float = 0.1
     morrison_cirrus_rel_width: float = 0.01
+    # MorrisonConfig.melt_sharpness [1/K]: RULE 5 sharpness of the switches at
+    # the melting point (ramp width = 4/sharpness K: 2 K at the default 2.0);
+    # larger = closer to the hard switches of SAM/CAM.  Must be > 0.
+    morrison_melt_sharpness: float = 2.0
     # CanopyConfig.solve_group: columns per batch of the two-leaf canopy Newton
     # solve, 0 = one batch per GPU (same placement and None semantics as
     # land_canopy_most_n_iters; the production deck names it).
@@ -2475,6 +2646,10 @@ class ExperimentConfig(NamedTuple):
     # of the deep-convection trigger [J/kg]; 0 = CAM's hard switch.  None = the
     # scheme default; the production deck names it.
     zm_trigger_width_J_kg: float | None = None
+    # ZhangMcFarlaneConfig.parcel_heat_capacities (ZM_CHOICE_FIELDS): "legoesm"
+    # or "cam6" (CAM's cpliq / cpwv in the parcel entropy).  None = the scheme
+    # default.
+    zm_parcel_heat_capacities: str | None = None
     # BechtoldConfig.snow_refill_width_kg_m2_s: RULE 5 width of the legacy
     # Bechtold sub-cloud snow refill [kg/m^2/s]; 0 = the oracle's hard switch.
     # None = the scheme default; decks running legacy Bechtold name it.
@@ -2524,6 +2699,9 @@ class ExperimentConfig(NamedTuple):
     clubb_mf_alphturb: float | None = None
     # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
     clubb_c6rtb: float | None = None
+    # MorrisonConfig.mg2_berg_eff_factor = CAM micro_mg_berg_eff_factor; read
+    # only on the MG2 snow path (needs morrison_warm_rain_incloud).
+    morrison_mg2_berg_eff_factor: float = 1.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2607,6 +2785,83 @@ class ExperimentConfig(NamedTuple):
                               f"{self.geography_barrier_width_cells}")
         elif self.geography_regrid or self.geography_barrier_width_cells != 1:
             errors.append("geography_regrid / geography_barrier_width_cells need geography")
+        if self.cam_saturation_curves is not None:
+            if self.cam_saturation_curves not in CAM_SATURATION_CURVES:
+                errors.append(
+                    "cam_saturation_curves must be one of "
+                    f"{tuple(CAM_SATURATION_CURVES)}; got "
+                    f"{self.cam_saturation_curves!r}")
+            elif self.turbulence != "clubb" or self.cloud_scheme != "cam6_clubb":
+                errors.append(
+                    "cam_saturation_curves selects the curves of CLUBB and of "
+                    "the cam6_clubb ice-stratus fraction; got turbulence="
+                    f"{self.turbulence!r}, cloud_scheme={self.cloud_scheme!r} "
+                    "(it would be partly or wholly inert)")
+        for _f in CLUBB_HOST_CHOICES:
+            _v = getattr(self, _f)
+            if _v is None:
+                continue
+            if _v not in CLUBB_HOST_CHOICES[_f][1]:
+                errors.append(f"{_f} must be one of {CLUBB_HOST_CHOICES[_f][1]}; "
+                              f"got {_v!r}")
+            elif (self.turbulence != "clubb" or not self.clubb_prognostic
+                    or not self.clubb_liquid_partition
+                    or self.turbulence_override is not None):
+                errors.append(
+                    f"{_f} is read only by prognostic CLUBB with the liquid "
+                    f"partition; got turbulence={self.turbulence!r}, "
+                    f"clubb_prognostic={self.clubb_prognostic!r}, "
+                    f"clubb_liquid_partition={self.clubb_liquid_partition!r}"
+                    + (" and a turbulence_override, which bypasses the "
+                       "threading" if self.turbulence_override is not None else "")
+                    + " (it would be inert)")
+        if self.physics_height_form not in ("pressure_thickness", "cam_fv"):
+            errors.append(
+                "physics_height_form must be one of ('pressure_thickness', "
+                f"'cam_fv'); got {self.physics_height_form!r}")
+        elif self.physics_height_form == "cam_fv":
+            if (g.grid_type != "mpas" or d.discretization != "mpas"
+                    or d.model_type != "hydrostatic" or d.column_lane):
+                errors.append("physics_height_form='cam_fv' requires native "
+                              "hydrostatic MPAS physics (the only lane wired)")
+            if g.vertical_coord != "cam_l32":
+                errors.append(
+                    "physics_height_form='cam_fv' takes the log of the top "
+                    "interface pressure and is audited on vertical_coord="
+                    "'cam_l32' only (top 225.5 Pa); got "
+                    f"{g.vertical_coord!r}")
+            if (self.convection != "zhang_mcfarlane" or self.turbulence != "clubb"
+                    or self.gravity_wave_drag not in ("mcfarlane", "cam6_ridge", "none")):
+                errors.append(
+                    "physics_height_form='cam_fv' is audited for convection="
+                    "'zhang_mcfarlane', turbulence='clubb' and gravity_wave_drag="
+                    "'mcfarlane' / 'cam6_ridge' only; got "
+                    f"convection={self.convection!r}, turbulence={self.turbulence!r}, "
+                    f"gravity_wave_drag={self.gravity_wave_drag!r}")
+        if not isinstance(self.tofd_beljaars, bool):
+            errors.append("tofd_beljaars must be bool")
+        if self.tofd_beljaars:
+            if (g.grid_type != "mpas" or d.discretization != "mpas"
+                    or d.model_type != "hydrostatic" or d.column_lane):
+                errors.append("tofd_beljaars requires native hydrostatic MPAS physics")
+            if not self.tofd_sgh30_path or not os.path.isfile(self.tofd_sgh30_path):
+                errors.append("tofd_beljaars requires an existing tofd_sgh30_path")
+            if (len(self.tofd_sgh30_sha256) != 64 or any(
+                    x not in "0123456789abcdef" for x in self.tofd_sgh30_sha256)):
+                errors.append("tofd_beljaars requires tofd_sgh30_sha256")
+            if (self.tofd_sgh30_path and os.path.isfile(self.tofd_sgh30_path)
+                    and len(self.tofd_sgh30_sha256) == 64):
+                from legoesm.grids.topography import load_tofd_sgh30
+                try:
+                    load_tofd_sgh30(None, self.tofd_sgh30_path, self.tofd_sgh30_sha256)
+                except (ValueError, OSError) as exc:
+                    errors.append(f"tofd_sgh30_path: {exc}")
+        if self.tofd_beljaars and self.microphysics == "ifs_cloudsc":
+            errors.append("tofd_beljaars cannot use ifs_cloudsc's prior-state turbulence split")
+        try:
+            validate_tofd_parameters(self.tofd)
+        except ValueError as exc:
+            errors.append(str(exc))
         if (normalize_grid_type(g.grid_type) == "cubed_sphere"
                 and d.discretization != "fv3_duo"):
             errors.append(
@@ -2663,6 +2918,15 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+            if self.cam_dry_adjustment:
+                errors.append(
+                    "cam_dry_adjustment runs only on the MPAS column lane")
+            if self.cam_dew_limiter:
+                errors.append(
+                    "cam_dew_limiter runs only on the MPAS column lane")
+            if self.cam6_h2o_ch4ox_file:
+                errors.append(
+                    "cam6_h2o_ch4ox_file runs only on the MPAS column lane")
         if self.ifs_ozone_chem and (not self.column_loop_lane
                                     or bool(self.dycore.column_lane)):
             errors.append(
@@ -3302,6 +3566,24 @@ class ExperimentConfig(NamedTuple):
                 f"zm_transport_cloud_tracers must be a bool, got "
                 f"{self.zm_transport_cloud_tracers!r}"
             )
+        if not isinstance(self.cam_dry_adjustment, bool):
+            errors.append(
+                f"cam_dry_adjustment must be a bool, got "
+                f"{self.cam_dry_adjustment!r}"
+            )
+        try:
+            from legoesm.core.smooth import validate_smoothing_width
+            validate_smoothing_width("cam_dry_adjustment_gate_width_K",
+                                     self.cam_dry_adjustment_gate_width_K)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if not isinstance(self.cam_dew_limiter, bool):
+            errors.append(
+                f"cam_dew_limiter must be a bool, got {self.cam_dew_limiter!r}")
+        _dw = self.cam_dew_limiter_rel_width
+        if not (isinstance(_dw, float) and 0.0 <= _dw < 1.0):
+            errors.append(
+                f"cam_dew_limiter_rel_width must be a float in [0, 1), got {_dw!r}")
         if not isinstance(self.positivity_after_zm, bool):
             errors.append(
                 f"positivity_after_zm must be a bool, got "
@@ -3509,6 +3791,105 @@ class ExperimentConfig(NamedTuple):
                 f"rrtmgp_gas_tables={self.rrtmgp_gas_tables!r} is read only by "
                 f"the rrtmg/rrtmgp radiation; radiation={self.radiation!r} "
                 "would ignore it."
+            )
+        _valid_ice_optics = ("rrtmgp", "cam6_mitchell")
+        if self.rrtmgp_ice_optics not in _valid_ice_optics:
+            errors.append(
+                f"rrtmgp_ice_optics must be one of {_valid_ice_optics}, "
+                f"got {self.rrtmgp_ice_optics!r}"
+            )
+        elif self.rrtmgp_ice_optics != "rrtmgp":
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    f"rrtmgp_ice_optics={self.rrtmgp_ice_optics!r} is read only by "
+                    f"the rrtmg/rrtmgp radiation; radiation={self.radiation!r} "
+                    "would ignore it."
+                )
+            if not self.rrtmgp_mitchell_ice_file:
+                errors.append(
+                    "rrtmgp_ice_optics='cam6_mitchell' needs rrtmgp_mitchell_ice_file"
+                )
+        _valid_liquid_optics = ("rrtmgp", "cam6_gammadist")
+        if self.rrtmgp_liquid_optics not in _valid_liquid_optics:
+            errors.append(
+                f"rrtmgp_liquid_optics must be one of {_valid_liquid_optics}, "
+                f"got {self.rrtmgp_liquid_optics!r}"
+            )
+        elif self.rrtmgp_liquid_optics != "rrtmgp":
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    f"rrtmgp_liquid_optics={self.rrtmgp_liquid_optics!r} is read "
+                    f"only by the rrtmg/rrtmgp radiation; radiation="
+                    f"{self.radiation!r} would ignore it."
+                )
+            if not self.rrtmgp_cam6_liquid_file:
+                errors.append(
+                    "rrtmgp_liquid_optics='cam6_gammadist' needs "
+                    "rrtmgp_cam6_liquid_file"
+                )
+        if self.rrtmgp_ocean_emissivity is not None:
+            if not 0.0 < self.rrtmgp_ocean_emissivity <= 1.0:
+                errors.append(
+                    "rrtmgp_ocean_emissivity must be in (0, 1], got "
+                    f"{self.rrtmgp_ocean_emissivity!r}"
+                )
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    "rrtmgp_ocean_emissivity is read only by the rrtmg/rrtmgp "
+                    f"radiation; radiation={self.radiation!r} would ignore it."
+                )
+        if not 0.0 <= self.rrtmgp_ice_lw_cap_width <= 10.0:
+            errors.append(
+                "rrtmgp_ice_lw_cap_width must be in [0, 10], got "
+                f"{self.rrtmgp_ice_lw_cap_width!r}")
+        if self.rad_held_heating_mass_rescale and self.radiation not in (
+                "rrtmg", "rrtmgp"):
+            errors.append(
+                "rad_held_heating_mass_rescale is read only by the rrtmg/rrtmgp "
+                f"radiation; radiation={self.radiation!r} would ignore it.")
+        _mpas_only = [n for n, on in (
+            ("rrtmgp_liquid_optics", self.rrtmgp_liquid_optics != "rrtmgp"),
+            ("rrtmgp_ocean_emissivity", self.rrtmgp_ocean_emissivity is not None),
+            ("rad_held_heating_mass_rescale", self.rad_held_heating_mass_rescale),
+            ("cloud_rad_incloud_cf_floor", self.cloud_rad_incloud_cf_floor is not None)) if on]
+        if _mpas_only and not (d.discretization == "mpas"
+                               and normalize_grid_type(g.grid_type) == "mpas"):
+            errors.append(
+                ", ".join(_mpas_only) + " are wired on the native MPAS column "
+                "loop only; this lane would ignore them or fail in the solver.")
+        _v = self.cloud_rad_incloud_cf_floor
+        if _v is not None and not 1.0e-6 <= _v <= 1.0:
+            errors.append(
+                f"cloud_rad_incloud_cf_floor must be in [1e-06, 1.0], got {_v!r}")
+        if _v is not None and self.radiation not in ("rrtmg", "rrtmgp"):
+            errors.append(
+                "cloud_rad_incloud_cf_floor is read only by the rrtmg/rrtmgp "
+                f"radiation; radiation={self.radiation!r} would ignore it.")
+        _valid_ghg_profile = ("uniform", "cam_trcmix")
+        from legoesm.core.smooth import validate_smoothing_width
+        try:
+            validate_smoothing_width("rrtmgp_ghg_trcmix_width",
+                                     self.rrtmgp_ghg_trcmix_width)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if self.rrtmgp_ghg_trcmix_width > 2.0:
+            # the C1 band min(p/p_trop, 1) stays positive for p >= 0 only up
+            # to width 2; beyond, the profile's base goes negative (NaN power)
+            errors.append("rrtmgp_ghg_trcmix_width must be <= 2 (positivity of "
+                          f"the smoothed p/p_trop); got {self.rrtmgp_ghg_trcmix_width!r}")
+        if self.rrtmgp_ghg_profile not in _valid_ghg_profile:
+            errors.append(
+                f"rrtmgp_ghg_profile must be one of {_valid_ghg_profile}, "
+                f"got {self.rrtmgp_ghg_profile!r}"
+            )
+        elif self.rrtmgp_ghg_profile != "uniform" and (
+                self.radiation not in ("rrtmg", "rrtmgp")
+                or self.ghg_forcing != "external"):
+            errors.append(
+                f"rrtmgp_ghg_profile={self.rrtmgp_ghg_profile!r} is applied to "
+                "the external gas dictionary of the rrtmg/rrtmgp radiation; "
+                f"radiation={self.radiation!r}, ghg_forcing="
+                f"{self.ghg_forcing!r} would ignore it."
             )
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
@@ -3759,6 +4140,20 @@ class ExperimentConfig(NamedTuple):
                                          self.bechtold_snow_refill_width_kg_m2_s)
             except ValueError as exc:
                 errors.append(str(exc))
+        for _f in ZM_CHOICE_FIELDS:
+            _v = getattr(self, _f)
+            if _v is None:
+                continue
+            if self.convection != "zhang_mcfarlane":
+                errors.append(f"{_f} is a Zhang-McFarlane field; got "
+                              f"convection={self.convection!r}")
+            from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+                parcel_heat_capacities,
+            )
+            try:
+                parcel_heat_capacities(_v)
+            except ValueError as exc:
+                errors.append(f"{_f}: {exc}")
         for _f in ZM_TRIGGER_FIELDS:
             _v = getattr(self, _f)
             if _v is None:
@@ -4935,6 +5330,14 @@ class ExperimentConfig(NamedTuple):
             width = getattr(d, name)
             if not math.isfinite(width) or width < 0.0:
                 errors.append(f"dycore.{name} must be finite and nonnegative")
+        if d.dynamics_virtual_temperature:
+            from legoesm.driver.component_factory import resolve_vertical_form
+            if (driver_solver_name(self) != "mpas_primitive_equations"
+                    or not resolve_vertical_form(self).startswith("as83")):
+                errors.append(
+                    "dycore.dynamics_virtual_temperature=True is wired into the MPAS "
+                    "hydrostatic dycore with an as83 vertical form only; elsewhere "
+                    "it would be silently inert.")
         if d.mpas_vert_advection_scheme not in _vert_adv_options:
             errors.append(
                 f"dycore.mpas_vert_advection_scheme must be one of "
@@ -5197,6 +5600,7 @@ class ExperimentConfig(NamedTuple):
             ("morrison_hom_ice_nuc_N", 1.0e4, 1.0e7),
             ("morrison_autocon_fact", 0.1, 20.0),
             ("morrison_accre_enhan_fact", 0.1, 10.0),
+            ("morrison_mg2_berg_eff_factor", 0.0, 1.5),
         ):
             _v = getattr(self, _f)
             if _v is None and _f == "morrison_ice_snow_d_auto":
@@ -5233,6 +5637,14 @@ class ExperimentConfig(NamedTuple):
                 "morrison_hom_ice_nuc_N override requires "
                 "homogeneous_ice_nucleation=True — the leaf is consumed only "
                 "by the hom-nucleation branch and would be silently inert.")
+        # ponytail: checks the in-cloud warm-rain switch only; the MG2 snow
+        # path also needs a prognostic snow number, known only from the state.
+        if ("morrison_mg2_berg_eff_factor" in _morrison_touched
+                and not self.morrison_warm_rain_incloud):
+            raise ValueError(
+                "morrison_mg2_berg_eff_factor override requires "
+                "morrison_warm_rain_incloud=True (MG2 path); elsewhere it "
+                "would be silently inert.")
         _wrs = ("kk2000", "kk2000_cam6", "seifert_beheng",
                 "seifert_beheng_sb2001")
         if self.morrison_warm_rain_scheme not in (None, *_wrs):
@@ -5323,7 +5735,9 @@ class ExperimentConfig(NamedTuple):
                 "false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
-                    "morrison_prognostic_droplet_number"):
+                    "morrison_prognostic_droplet_number",
+                    "morrison_mg2_snow_accretes_ice",
+                    "morrison_mg2_snow_accretes_rain"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")
@@ -5366,6 +5780,16 @@ class ExperimentConfig(NamedTuple):
                 "needs cloud_scheme='cam6_clubb', microphysics='morrison', "
                 "morrison_prognostic_droplet_number=False and aerosol_ccn "
                 "(nc_from_aerosol) off.")
+        if self.cloud_cam6_rad_prognostic_nc and (
+                self.cloud_scheme != "cam6_clubb"
+                or self.microphysics != "morrison"
+                or not self.morrison_prognostic_droplet_number
+                or self.nc_from_aerosol):
+            errors.append(
+                "cloud_cam6_rad_prognostic_nc=True is for the prognostic droplet "
+                "number: it needs cloud_scheme='cam6_clubb', microphysics="
+                "'morrison', morrison_prognostic_droplet_number=True and "
+                "aerosol_ccn (nc_from_aerosol) off.")
         if self.clubb_mf_alphturb is not None and not self.clubb_mf:
             errors.append(
                 "clubb_mf_alphturb needs clubb_mf=True (it scales the plume "
@@ -5450,6 +5874,12 @@ class ExperimentConfig(NamedTuple):
                 lambda: _morr and self.morrison_cirrus_nucleation == "cam6_liu_penner",
                 "microphysics='morrison' and morrison_cirrus_nucleation='cam6_liu_penner'"),
         }
+        _ms = self.morrison_melt_sharpness
+        if (isinstance(_ms, bool) or not isinstance(_ms, (int, float))
+                or not math.isfinite(_ms) or not _ms > 0.0):
+            errors.append(f"morrison_melt_sharpness must be a finite float > 0, got {_ms!r}")
+        elif _ms != type(self)._field_defaults["morrison_melt_sharpness"] and not _morr:
+            errors.append("morrison_melt_sharpness is read only with microphysics='morrison'.")
         for _rn, (_read, _where) in _reads.items():
             _rw = getattr(self, _rn)
             if (isinstance(_rw, bool) or not isinstance(_rw, (int, float))
@@ -5461,11 +5891,43 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_rn}={_rw} is read only with {_where} "
                     "(it would be silently inert)")
-        if self.morrison_prognostic_droplet_number is True and not self.cam6_aerosol_dir:
+        _act = self.morrison_droplet_activation
+        if self.morrison_droplet_activation not in ("cam6_modal", "cam6_bulk"):
+            errors.append(f"morrison_droplet_activation={_act!r}; choose 'cam6_modal' or 'cam6_bulk'")
+        elif _act == "cam6_bulk" and not (self.morrison_prognostic_droplet_number is True
+                                          and self.cam6_radiation_aerosol_bulk_file):
+            errors.append("morrison_droplet_activation='cam6_bulk' needs "
+                          "morrison_prognostic_droplet_number=True and "
+                          "cam6_radiation_aerosol_bulk_file (its aerosol)")
+        if (self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"
+                and not self.cam6_aerosol_dir):
             # user decision 2026-10-24, 3
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        for _bn in ("morrison_bulk_activation_qc_log_width", "morrison_bulk_activation_cf_log_width"):
+            _bw = getattr(self, _bn)
+            if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
+                    or not math.isfinite(_bw) or not 0.0 <= _bw <= 2.0 * math.log(2.0)):
+                errors.append(f"{_bn} must be a finite float in "
+                              f"[0, 2 ln 2] (0 = CAM's hard switch), got {_bw!r}")
+            elif _bw != ExperimentConfig._field_defaults[_bn] and _act != "cam6_bulk":
+                errors.append(f"{_bn} is read only with "
+                              "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
+        if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none"):
+            errors.append("morrison_cirrus_mixed_phase_standin="
+                          f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper' or 'none'")
+        elif (self.morrison_cirrus_mixed_phase_standin != "cooper"
+              and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_cirrus_mixed_phase_standin is read only with "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        if self.morrison_cirrus_number_cap not in ("none", "mg2_nimax"):
+            errors.append("morrison_cirrus_number_cap="
+                          f"{self.morrison_cirrus_number_cap!r}; choose 'none' or 'mg2_nimax'")
+        elif (self.morrison_cirrus_number_cap != "none"
+              and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_cirrus_number_cap is read only with "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
         if self.morrison_cirrus_nucleation not in ("fixed", "cam6_liu_penner"):
             errors.append(f"morrison_cirrus_nucleation={self.morrison_cirrus_nucleation!r}; "
                           "choose 'fixed' or 'cam6_liu_penner'.")
@@ -5478,6 +5940,32 @@ class ExperimentConfig(NamedTuple):
         if self.cirrus_aerosol_file and self.morrison_cirrus_nucleation != "cam6_liu_penner":
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        _cra = "cam6_radiation_aerosol_"
+        _cra_on = bool(self.cam6_radiation_aerosol_bulk_file
+                       or self.cam6_radiation_aerosol_strat_file)
+        if _cra_on:
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(f"{_cra}*_file needs radiation rrtmg/rrtmgp, got {self.radiation!r}")
+            if not self.column_loop_lane:
+                errors.append(f"{_cra}*_file is read only on the MPAS column lane; "
+                              "this lane would silently keep its external aerosol")
+            if not self.cam6_radiation_aerosol_physprops_dir:
+                errors.append(f"{_cra}*_file needs {_cra}physprops_dir")
+            if self.cam6_radiation_aerosol_delta_scale is None:
+                errors.append(f"{_cra}*_file needs {_cra}delta_scale set (true or false)")
+        if self.cam6_radiation_aerosol_strat_file and (
+                self.cam6_radiation_aerosol_strat_cyclic is None
+                or self.cam6_radiation_aerosol_strat_use_chemtrop is None):
+            errors.append(f"{_cra}strat_file needs {_cra}strat_cyclic and {_cra}strat_use_chemtrop set")
+        for _n in ("strat_cyclic", "strat_use_chemtrop", "physprops_dir", "delta_scale"):
+            if getattr(self, _cra + _n) is not None and not _cra_on:
+                errors.append(f"{_cra}{_n} is read only with a {_cra}*_file (it would be silently inert)")
+        for _n in ("strat_cut_width_pa", "rh_cap_width"):
+            _w = getattr(self, _cra + _n)
+            if isinstance(_w, bool) or not isinstance(_w, (int, float)) or not math.isfinite(_w) or _w < 0.0:
+                errors.append(f"{_cra}{_n} must be a finite float >= 0 (0 = CAM's hard form), got {_w!r}")
+            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_on:
+                errors.append(f"{_cra}{_n}={_w} is read only with a {_cra}*_file (it would be silently inert)")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):
             errors.append(
@@ -5744,6 +6232,26 @@ class ExperimentConfig(NamedTuple):
                 f"e3sm_cam_effgw must be a finite efficiency <= 1.0, "
                 f"got {self.e3sm_cam_effgw!r}"
             )
+        if self.gravity_wave_drag == "cam6_ridge" and not self.oro_ridge_path:
+            errors.append(
+                "gravity_wave_drag='cam6_ridge' needs oro_ridge_path (the "
+                "ridge table built by scripts/data/build_cam6_ridges.py)")
+        # Structural limits of the ridge scheme (CAM gw_rdg_readnl: Fr_c <= 1;
+        # the Fr2(Frx) ramp divides by frx1 - frx0, Frx by fr_c).
+        _rd = [getattr(self, f"cam6_ridge_{f}") for f in CAM6_RIDGE_DECK_FIELDS]
+        if not all(math.isfinite(x) for x in _rd):
+            errors.append(f"cam6_ridge_* rows must be finite, got {_rd!r}")
+        elif not (0.0 < self.cam6_ridge_fr_c <= 1.0
+                  and self.cam6_ridge_frx1 > self.cam6_ridge_frx0
+                  and self.cam6_ridge_n_rdg >= 1
+                  and self.cam6_ridge_prndl > 0.0
+                  and min(self.cam6_ridge_effgw_rdg, self.cam6_ridge_effgw_rdg_max,
+                          self.cam6_ridge_cd_llb, self.cam6_ridge_c_gammamax,
+                          self.cam6_ridge_orohmin_m, self.cam6_ridge_orostratmin) >= 0.0):
+            errors.append(
+                "cam6_ridge rows need 0 < fr_c <= 1, frx1 > frx0, n_rdg >= 1, "
+                "prndl > 0 and non-negative efficiencies, drag coefficient, "
+                f"c_gammamax and floors; got {_rd!r}")
         # Same [0, 1] as McFarlaneConfig.__param_spec__ (one range, #1712).
         if not (math.isfinite(self.mcfarlane_effgw_oro)
                 and 0.0 <= self.mcfarlane_effgw_oro <= 1.0):
@@ -6131,6 +6639,16 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
+            rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
+            rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),
+            rrtmgp_liquid_optics=getattr(amip_cfg, "rrtmgp_liquid_optics", "rrtmgp"),
+            rrtmgp_cam6_liquid_file=getattr(amip_cfg, "rrtmgp_cam6_liquid_file", ""),
+            rrtmgp_ocean_emissivity=getattr(amip_cfg, "rrtmgp_ocean_emissivity", None),
+            rad_held_heating_mass_rescale=getattr(
+                amip_cfg, "rad_held_heating_mass_rescale", False),
+            rrtmgp_ice_lw_cap_width=getattr(amip_cfg, "rrtmgp_ice_lw_cap_width", 0.25),
+            cloud_rad_incloud_cf_floor=getattr(amip_cfg, "cloud_rad_incloud_cf_floor", None),
+            rrtmgp_ghg_profile=getattr(amip_cfg, "rrtmgp_ghg_profile", "uniform"),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,
             convection=getattr(amip_cfg, 'convection', 'sbm'),
@@ -6216,7 +6734,17 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_cape_closure', True),
             bechtold_use_ifs_ascent=getattr(
                 amip_cfg, 'bechtold_use_ifs_ascent', False),
+            tofd_beljaars=getattr(amip_cfg, 'tofd_beljaars', False),
+            tofd_sgh30_path=getattr(amip_cfg, 'tofd_sgh30_path', ''),
+            tofd_sgh30_sha256=getattr(amip_cfg, 'tofd_sgh30_sha256', ''),
+            tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
+            cam_dry_adjustment=getattr(amip_cfg, 'cam_dry_adjustment', False),
+            cam_dry_adjustment_gate_width_K=getattr(
+                amip_cfg, 'cam_dry_adjustment_gate_width_K', 0.1),
+            cam_dew_limiter=getattr(amip_cfg, 'cam_dew_limiter', False),
+            cam_dew_limiter_rel_width=getattr(
+                amip_cfg, 'cam_dew_limiter_rel_width', 0.01),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
             bechtold_use_ifs_subcloud_evap=getattr(
                 amip_cfg, 'bechtold_use_ifs_subcloud_evap', True),
@@ -6406,7 +6934,15 @@ class ExperimentConfig(NamedTuple):
             bechtold_downdraft_rh_min=self.bechtold_downdraft_rh_min,
             bechtold_use_ifs_cape_closure=self.bechtold_use_ifs_cape_closure,
             bechtold_use_ifs_ascent=self.bechtold_use_ifs_ascent,
+            tofd_beljaars=self.tofd_beljaars,
+            tofd_sgh30_path=self.tofd_sgh30_path,
+            tofd_sgh30_sha256=self.tofd_sgh30_sha256,
+            tofd=self.tofd._asdict(),
             ifs_methox=self.ifs_methox,
+            cam_dry_adjustment=self.cam_dry_adjustment,
+            cam_dry_adjustment_gate_width_K=self.cam_dry_adjustment_gate_width_K,
+            cam_dew_limiter=self.cam_dew_limiter,
+            cam_dew_limiter_rel_width=self.cam_dew_limiter_rel_width,
             ifs_ozone_chem=self.ifs_ozone_chem,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,
             bechtold_use_ifs_inplume_precip=self.bechtold_use_ifs_inplume_precip,
@@ -6495,6 +7031,7 @@ _SUB_CONFIGS = {
     "grid": GridConfig,
     "dycore": DycoreConfig,
     "output": OutputConfig,
+    "tofd": TOFDParameters,
 }
 
 

@@ -813,6 +813,10 @@ class ZhangMcFarlaneConfig(NamedTuple):
     # (core.conservation.after_convection_positivity), a documented
     # departure.  False (default) = no positivity stage after ZM.
     positivity_after_zm: bool = False
+    # Liquid-water / vapour heat capacities of the parcel entropy
+    # (zhang_mcfarlane.PARCEL_HEAT_CAPACITIES): "legoesm" = constants.c_pw /
+    # c_pv (4218 / 1846), "cam6" = CAM's cpliq / cpwv (4188 / 1810).
+    parcel_heat_capacities: str = "legoesm"
 
 
 class KainFritschConfig(NamedTuple):

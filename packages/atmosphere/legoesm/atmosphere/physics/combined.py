@@ -54,7 +54,12 @@ from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig, resolve_warm_rain_scheme)
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+from legoesm.atmosphere.physics.dry_adjustment import (
+    DryAdjustmentConfig,
+    make_dry_adjustment_physics,
+)
 from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig, make_methox_physics
+from legoesm.atmosphere.physics.cam6_h2o_ch4ox import make_cam6_h2o_ch4ox_physics
 from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
     OzoneCariolleConfig, make_cariolle_physics)
 
@@ -82,7 +87,10 @@ from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
     update_physics_state,
 )
-from legoesm.atmosphere.physics._shared import zero_like_tracers
+from legoesm.atmosphere.physics.tofd import (TOFDParameters, TOFD_DIAGNOSTICS, make_tofd_physics,
+    refresh_tofd_state, validate_tofd_parameters)
+from legoesm.atmosphere.physics._shared import (
+    require_positive_top_pressure, validate_height_form, zero_like_tracers)
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
@@ -124,9 +132,19 @@ class PhysicsConfig(NamedTuple):
     gravity_wave_drag: GravityWaveDragConfig = GravityWaveDragConfig()
     # OpenIFS 49r1 METHOX water source (MPAS lane only; enabled=False = off).
     methox: MethoxConfig = MethoxConfig()
+    # CAM6 prescribed H2O source from CH4 oxidation (forcing["h2o_ch4ox_*"], every step).
+    cam6_h2o_ch4ox: bool = False
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
+    tofd_beljaars: bool = False
+    # CAM6 dadadj, first in the physics sequence (MPAS lane only; enabled=False = off).
+    dry_adjustment: DryAdjustmentConfig = DryAdjustmentConfig()
+    tofd: TOFDParameters = TOFDParameters()
+    # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
+    # the form drag (``_shared.HEIGHT_FORMS``; MPAS lane only).  Microphysics
+    # keeps the pressure-thickness depth, as CAM's MG2 does.
+    height_form: str = "pressure_thickness"
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -185,10 +203,12 @@ def make_physics(
     surface_bulk_coeffs="default",
     momentum_rows: bool = False,
     cam6_activation=None,
+    cam6_radiation_aerosol=None,
     mynn_initflag=None,
     cirrus_aerosol=None,
     five=None,
     five_host_coord=None,
+    tofd_halo_exchange=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
 
@@ -299,6 +319,27 @@ def make_physics(
             or isinstance(cld_macmic_num_steps, bool) or cld_macmic_num_steps < 1):
         raise ValueError(
             f"cld_macmic_num_steps must be an int >= 1, got {cld_macmic_num_steps!r}")
+    if not isinstance(config.tofd_beljaars, bool):
+        raise ValueError("tofd_beljaars must be bool")
+    validate_tofd_parameters(config.tofd)
+    if config.tofd_beljaars and config.microphysics.scheme == "ifs_cloudsc":
+        raise ValueError("tofd_beljaars cannot use ifs_cloudsc's prior-state turbulence split")
+    if config.tofd_beljaars and model_type != "mpas":
+        raise ValueError("tofd_beljaars requires the native MPAS physics lane")
+    if validate_height_form(config.height_form) == "cam_fv":
+        if model_type != "mpas":
+            raise ValueError("height_form='cam_fv' is wired on the MPAS lane only; "
+                             f"got model_type={model_type!r}")
+        if (config.convection.scheme not in ("zhang_mcfarlane", "none")
+                or config.turbulence.scheme not in ("clubb", "none")
+                or config.gravity_wave_drag.scheme not in ("mcfarlane", "cam6_ridge", "none")):
+            raise ValueError(
+                "height_form='cam_fv' is audited for convection='zhang_mcfarlane', "
+                "turbulence='clubb' and gravity_wave_drag='mcfarlane' / 'cam6_ridge' only (their "
+                "hosts follow CAM's layer-mass convention); got convection="
+                f"{config.convection.scheme!r}, turbulence="
+                f"{config.turbulence.scheme!r}, gravity_wave_drag="
+                f"{config.gravity_wave_drag.scheme!r}")
     if cld_macmic_num_steps != 1 and model_type not in (
             "hydrostatic", "mpas", "spectral_pe"):
         raise ValueError(
@@ -400,10 +441,28 @@ def make_physics(
     if config.methox.enabled and model_type != "mpas":
         raise ValueError("ifs_methox runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
+    if config.dry_adjustment.enabled and (
+            model_type != "mpas" or int(cld_macmic_num_steps) < 2
+            or config.microphysics.scheme == "ifs_cloudsc"):
+        raise ValueError(
+            "cam_dry_adjustment runs first in the CAM sequential physics order: "
+            "it needs the MPAS column lane with cld_macmic_num_steps >= 2 and "
+            f"not ifs_cloudsc; got model_type={model_type!r}, "
+            f"cld_macmic_num_steps={cld_macmic_num_steps!r}, "
+            f"microphysics={config.microphysics.scheme!r}")
+    if config.cam6_h2o_ch4ox and model_type != "mpas":
+        raise ValueError("cam6_h2o_ch4ox runs only on the MPAS column lane; "
+                         f"got model_type={model_type!r}")
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
     if five is not None and five.enabled:
+        if cam6_radiation_aerosol is not None:
+            raise ValueError("FIVE is not built with CAM's prescribed radiation aerosol")
+        if config.dry_adjustment.enabled:
+            raise ValueError("FIVE is not built with cam_dry_adjustment (its "
+                             "convection replay is evaluated on the pre-physics "
+                             "state, before the adjustment)")
         # Refused before the host build (votes: GLM/Claude refuse, codex allow).
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
@@ -413,6 +472,8 @@ def make_physics(
             raise ValueError("FIVE is not built with cirrus_nucleation="
                              f"{config.microphysics.morrison.cirrus_nucleation!r} "
                              "(the cirrus aerosol is on the host levels)")
+    if cam6_radiation_aerosol is not None and model_type != "mpas":
+        raise ValueError("CAM prescribed aerosol for radiation is wired on the MPAS / column lane only")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
@@ -442,6 +503,8 @@ def make_physics(
             surface_bulk_coeffs=surface_bulk_coeffs,
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
+            cam6_radiation_aerosol=cam6_radiation_aerosol,
+            tofd_halo_exchange=tofd_halo_exchange,
             cirrus_aerosol=cirrus_aerosol,
             momentum_rows=momentum_rows)
     else:
@@ -772,6 +835,19 @@ def _with_physics_cache(physics_fn, n_steps=1):
     return _copy_physics_fn_attrs(cached_physics_fn, physics_fn)
 
 
+def rescale_held_heating(heating, p_s_rad, p_s_now, sigma_coord):
+    """Held radiative heating [K/s], (ncol, nlev), rescaled by layer mass:
+    ``heating * dp(p_s_rad) / dp(p_s_now)``, CAM's Q*dp hold
+    (rrtmg/radiation.F90 radiation_tend, conserve_energy), so
+    ``sum(heating * dp)`` of the held step is that of the radiation step.
+    A column with ``p_s_rad == 0`` (no radiation step yet) is returned as held.
+    """
+    seen = (p_s_rad > 0.0)[:, None]
+    dp_rad = sigma_coord.layer_thickness_dp(jnp.where(p_s_rad > 0.0, p_s_rad, p_s_now))
+    out = heating * dp_rad / sigma_coord.layer_thickness_dp(p_s_now)
+    return jnp.where(seen, out, heating).astype(heating.dtype)
+
+
 def held_physics_variant(physics_fn):
     """The held-physics step: ``PhysicsState.held_physics`` with the STATE
     tendencies zeroed (the whole physics increment was applied on the physics
@@ -843,10 +919,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                cld_macmic_num_steps: int = 1,
                                surface_bulk_coeffs=None,
                                cam6_activation=None,
+                               cam6_radiation_aerosol=None,
                                mynn_initflag=None,
                                convection_override=None,
                                cirrus_aerosol=None,
-                               momentum_rows: bool = False) -> Callable:
+                               momentum_rows: bool = False,
+                               tofd_halo_exchange=None) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -968,6 +1046,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 cloud_fraction_tracer=(
                     "cloud_fraction_ifs"
                     if config.microphysics.scheme == "ifs_cloudsc" else None),
+                cam6_radiation_aerosol=cam6_radiation_aerosol,
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
@@ -1020,7 +1099,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.convection.scheme != "none":
         tagged_fns.append((make_convection_physics(
             config.convection, model_type, dt,
-            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc)
+            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
+            height_form=config.height_form)
             if convection_override is None else convection_override,
             True, "conv_prog_profile"))
     _turb_entry = None
@@ -1041,7 +1121,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 f_land=f_land, land_beta=land_beta,
                 zm_config=(config.convection.zhang_mcfarlane
                            if _defer_dlf else None),
-                mynn_initflag=mynn_initflag),
+                mynn_initflag=mynn_initflag,
+                height_form=config.height_form),
             True,
             _turb_field,
         ))
@@ -1072,7 +1153,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 and resolve_warm_rain_scheme(
                     config.microphysics.morrison) == "kk2000_cam6"),
             cam6_activation=cam6_activation,
-            cirrus_aerosol=cirrus_aerosol)
+            cirrus_aerosol=cirrus_aerosol,
+            height_form=config.height_form)
         # CAM6 droplet activation writes the CLDO carry (cloud_fraction_old),
         # Sundqvist its gscond previous-step carry (zc_*), both as a dict.
         _micro_carry = getattr(_micro_fn, "_writes_phys_state", False)
@@ -1080,17 +1162,28 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                            "cloud_fraction_old" if _micro_carry else None))
         _micro_entry = tagged_fns[-1]
     if config.gravity_wave_drag.scheme != "none":
-        tagged_fns.append((make_gwd_physics(config.gravity_wave_drag, model_type, dt), True, "gwd_spectrum"))
+        tagged_fns.append((make_gwd_physics(
+            config.gravity_wave_drag, model_type, dt,
+            height_form=config.height_form), True, "gwd_spectrum"))
     if config.methox.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_methox runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
         tagged_fns.append((make_methox_physics(config.methox), False, None))
+    if config.cam6_h2o_ch4ox:
+        tagged_fns.append((make_cam6_h2o_ch4ox_physics(), False, None))
     if config.cariolle.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
         tagged_fns.append((make_cariolle_physics(config.cariolle, dt), False, None))
+    if config.tofd_beljaars:
+        tagged_fns.append((make_tofd_physics(
+            dt, config.tofd, tofd_halo_exchange,
+            height_form=config.height_form), False, None))
+    if config.dry_adjustment.enabled:
+        tagged_fns.append((make_dry_adjustment_physics(
+            config.dry_adjustment, dt), False, None))
     # Macmic group of each module, PARALLEL to ``tagged_fns`` (same append
     # order): "pre" = applied to the intermediate state before the loop
     # (deep convection), "sub" = sub-cycled (turbulence, microphysics),
@@ -1112,8 +1205,15 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _macmic_group.append("once")
     if config.methox.enabled:
         _macmic_group.append("once")
+    if config.cam6_h2o_ch4ox:
+        _macmic_group.append("once")
     if config.cariolle.enabled:
         _macmic_group.append("once")
+    if config.tofd_beljaars:
+        _macmic_group.append("tofd")
+    if config.dry_adjustment.enabled:
+        # CAM tphysbc: dadadj first, every later module on the adjusted state
+        _macmic_group.append("first")
     if len(_macmic_group) != len(tagged_fns):
         raise AssertionError(
             f"macmic group map has {len(_macmic_group)} entries for "
@@ -1127,6 +1227,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # the held-radiation variant (``need_rad=False``) re-uses.
     # ``_non_rad_fns`` is the module list with radiation removed.
     _has_rad = config.radiation.scheme != "none"
+    _held_rad_rescale = bool(config.radiation.rrtmgp.held_heating_mass_rescale)
     _non_rad_fns = tagged_fns[1:] if _has_rad else tagged_fns
     _non_rad_groups = _macmic_group[1:] if _has_rad else _macmic_group
 
@@ -1158,7 +1259,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             _ledger_row_of.append(ROW_OTHER)
         if config.methox.enabled:
             _ledger_row_of.append(ROW_OTHER)
+        if config.cam6_h2o_ch4ox:
+            _ledger_row_of.append(ROW_OTHER)
         if config.cariolle.enabled:
+            _ledger_row_of.append(ROW_OTHER)
+        if config.tofd_beljaars:
+            _ledger_row_of.append(ROW_OTHER)
+        if config.dry_adjustment.enabled:
             _ledger_row_of.append(ROW_OTHER)
         # Drift guard: the row list is built by REPEATING the append order
         # above, so a module added to tagged_fns without a matching row here
@@ -1278,7 +1385,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "shflx_ow", "lhflx_ow", "evap_ow", "taux_ow",
                         "tauy_ow", "shflx_ice", "lhflx_ice",
                         "taux_sfc", "tauy_sfc", "precip_conv_sfc",
-                        "rad_absorbed_above_top")
+                        "rad_absorbed_above_top") + TOFD_DIAGNOSTICS
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
         _mom = None
@@ -1490,7 +1597,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     if k in tracer_tends else f)
                 for k, f in state.tracers.items()
             }
-        return state._replace(**kw)
+        advanced = state._replace(**kw)
+        return (refresh_tofd_state(advanced, tofd_halo_exchange)
+                if config.tofd_beljaars else advanced)
 
     def _add_scaled(acc, r, w):
         """``acc + w * r`` over the ``_accumulate`` result tuple (None-aware).
@@ -1551,12 +1660,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         ``held_rad``: the cached radiative heating [K/s] on a held-radiation
         step (radiation not in ``fns``); CAM's radiation_tend applies it to
         the post-macmic state, so the "once" modules after it see it."""
-        if _n_macmic == 1 and not _cloudsc:
+        if _n_macmic == 1 and not _cloudsc and not config.tofd_beljaars:
             return _accumulate(fns, state, grid, sigma_coord, phys_state,
                                forcing, ledger_rows=ledger_rows)
         rows = ledger_rows if ledger_rows is not None else [None] * len(fns)
         sel = {g: [(f, r) for f, gg, r in zip(fns, groups, rows) if gg == g]
-               for g in ("once", "pre", "sub")}
+               for g in ("once", "pre", "sub", "tofd", "first")}
 
         def _run(fns_rows, st, ps, frc=forcing):
             return _accumulate([f for f, _ in fns_rows], st, grid, sigma_coord,
@@ -1577,8 +1686,26 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         ps_m = phys_state
         dlf = None
         cloudsc_conv = None
+        if sel["first"]:
+            r_f = _run(sel["first"], state, phys_state)
+            parts.append((r_f, 1.0))
+            state_m = _advance_state(state_m, r_f[0], r_f[1], r_f[2],
+                                     r_f[3], r_f[5], dt)
+            ps_m = _carry_within_call(ps_m, r_f[6])
+        if _n_macmic == 1 and config.tofd_beljaars and not _cloudsc:
+            # Keep the legacy N=1 pre/sub parallel calculation intact. Apply
+            # that completed macmic increment before the new split operator.
+            batch = [(f, r) for f, gg, r in zip(fns, groups, rows)
+                     if gg in ("pre", "sub")]
+            if batch:
+                r_b = _run(batch, state_m, ps_m)
+                parts.append((r_b, 1.0))
+                state_m = _advance_state(state_m, r_b[0], r_b[1], r_b[2],
+                                         r_b[3], r_b[5], dt)
+                ps_m = _carry_within_call(ps_m, r_b[6])
+            sel = {**sel, "pre": [], "sub": []}
         if sel["pre"]:
-            r_pre = _run(sel["pre"], state, phys_state)
+            r_pre = _run(sel["pre"], state_m, ps_m)
             if _cloudsc:
                 # CUMASTRN -> CLOUDSC hand-off, not carried state.
                 _upd = dict(r_pre[6])
@@ -1667,6 +1794,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 ps_m = _carry_within_call(ps_m, r_sub[6])
                 parts.append((r_sub, 1.0 / _n_macmic))
         once = []
+        for _fr in sel["tofd"]:
+            r_t = _run([_fr], state_m, ps_m)
+            state_m = _advance_state(state_m, r_t[0], r_t[1], r_t[2],
+                                     r_t[3], r_t[5], dt)
+            parts.append((r_t, 1.0))
         if _cloudsc:
             # IFS lane: radiation, turbulence and GWD stay on the start-of-step
             # state (the IFS order, not CAM's tphysbc/tphysac).
@@ -1688,6 +1820,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return acc
 
     def physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None):
+        if config.height_form == "cam_fv":
+            require_positive_top_pressure(sigma_coord)
         has_v = state.v is not None
 
         # ---- Held-radiation sub-cycle variant (need_rad=False) ----
@@ -1699,6 +1833,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if (not need_rad) and _has_rad and not _ecrad_rad:
             cached_rad = (phys_state.rad_heating
                           if phys_state is not None else None)
+            if (cached_rad is not None and _held_rad_rescale
+                    and phys_state.rad_heating_p_s is not None):
+                cached_rad = rescale_held_heating(
+                    cached_rad, phys_state.rad_heating_p_s,
+                    state.p_s.data.reshape(-1), sigma_coord)
             if not _non_rad_fns:
                 # Radiation was the only active module: held heating only.
                 zt = _zero_mom_rows(_zero_tendencies(state, has_v))
@@ -1777,6 +1916,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             # consumers below reshape it back to native before adding.
             _rad = first.dT_dt.data
             phys_updates["rad_heating"] = _rad.reshape(-1, _rad.shape[-1])
+            if _held_rad_rescale and phys_state.rad_heating_p_s is not None:
+                phys_updates["rad_heating_p_s"] = state.p_s.data.reshape(-1).astype(
+                    phys_state.rad_heating_p_s.dtype)
         combined = _build_combined(
             first, du_dt, dv_dt, dT_dt, dp_s_dt, dphis_dt,
             combined_tracer_tends)

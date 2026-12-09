@@ -277,6 +277,7 @@ __param_spec__ = {
             "q_i_min_growth": {"units": "kg/kg", "bounds": (3e-10, 3e-09), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             "rho_cloud_ice": {"units": "kg/m^3", "bounds": (100.0, 917.0), "tunable_tier": 3, "transform": "sigmoid", "category": "size_distribution", "reference": "Morrison et al. (2005)", "shape": None},
             "bergeron_rate": {"units": "1/s", "bounds": (0.0001, 0.01), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
+            "mg2_berg_eff_factor": {"units": "1", "bounds": (0.0, 1.5), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "Gettelman & Morrison (2015) MG2, micro_mg_berg_eff_factor", "shape": None},
             "T_center": {"units": "K", "bounds": (248.0, 268.0), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             "T_width": {"units": "K", "bounds": (3.0, 30.0), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             # --- Riming ---
@@ -814,6 +815,14 @@ class MorrisonConfig(NamedTuple):
     bergeron_rate: float = 1e-3      # heuristic Bergeron conversion rate [1/s]
     T_center: float = 258.0          # Bergeron T window center [K]
     T_width: float = 10.0            # Bergeron T window width [K]
+    # CAM MG2 micro_mg_berg_eff_factor (micro_mg_utils.F90:1531, :1540):
+    # multiplies both MG2 Bergeron transfers (liquid -> cloud ice, liquid ->
+    # snow) before the q_c limiter.  CAM6 namelist value 1.  MG2 path only.
+    # KNOWN DIFFERENCE: MG2 then scales vap_dep by (1 - qc limiter ratio)
+    # (micro_mg2_0.F90:1588-1593), zeroing direct deposition in liquid cloud
+    # when the limiter is inactive; legoESM does not, so this factor moves
+    # mixed-phase ice less than it does in CAM.
+    mg2_berg_eff_factor: float = 1.0
     # Riming
     rime_coeff: float = 1.0          # Riming collection efficiency
     # Rain freezing (Bigg 1953 immersion freezing of supercooled rain):
@@ -1230,6 +1239,30 @@ class MorrisonConfig(NamedTuple):
     # 0.11): smoothstep width in cloud fraction; 0 = the published hard jump
     # (KNOWN DIFFERENCE in _warm_rain.boutle2014_fsd).
     boutle_overcast_ramp_width: float = 0.01
+    # CAM6 MG2 accrete_cloud_ice_snow (micro_mg_utils.F90:1356-1414,
+    # prai/nprai; APPENDED AT THE TUPLE END, positional ABI): snow collects
+    # cloud ice (mass to snow, the collected crystals lost), collection
+    # efficiency snow_aggregation_eii.  Read ONLY in the CAM6 MG2 mode
+    # (warm_rain_incloud=True with a prognostic snow number).  False (default)
+    # = no such sink (byte-identical); True = MG2.
+    mg2_snow_accretes_ice: bool = False
+    # CAM6 MG2 accrete_rain_snow (pracs/npracs; appended, positional ABI): snow
+    # collects rain below freezing (mass to snow with the heat of fusion, the
+    # collected drops leave the rain number).  Read ONLY in the CAM6 MG2 mode.
+    # False (default) = no such sink (byte-identical); True = MG2.
+    mg2_snow_accretes_rain: bool = False
+    # What stands in for CAM6's mixed-phase freezing scheme under
+    # cirrus_nucleation="cam6_liu_penner": "cooper" (default) keeps the Cooper
+    # deposition source above 235.15 K; "none" turns it off (CAM's bulk-aerosol
+    # configuration runs no such scheme: its naai already holds the Meyers term).
+    cirrus_mixed_phase_standin: str = "cooper"
+    # MG2's cap of the ice-number process tendency at the nuclei limit
+    # nimax = naai x ice-cloud fraction inside the nucleation gate, 0 outside
+    # (micro_mg2_0.F90:1117-1136, :1974-1976): "none" (default, unchanged) or
+    # "mg2_nimax".  Read only under cirrus_nucleation="cam6_liu_penner"; smooth
+    # factor of width cirrus_rel_width (0 = MG2's hard cap); the removed
+    # crystals are returned as MicrophysicsOutput.ni_cap_sink.
+    cirrus_number_cap: str = "none"
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1242,8 +1275,12 @@ RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
 # validators (GLM 2026-09-22: three independent 1024s can drift apart).
 SED_CFL_SUBSTEPS_MAX_LIMIT = 1024
 
+# MorrisonConfig.cirrus_number_cap values (validated by the applier and the scheme).
+CIRRUS_NUMBER_CAPS = ("none", "mg2_nimax")
 # MorrisonConfig.cirrus_nucleation values (validated by the applier and the scheme).
 CIRRUS_NUCLEATION_SCHEMES = ("fixed", "cam6_liu_penner")
+# MorrisonConfig.cirrus_mixed_phase_standin values (validated by the applier and the scheme).
+CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none")
 
 
 class ThompsonConfig(NamedTuple):
@@ -1414,6 +1451,10 @@ def apply_microphysics_experiment_flags(
     morrison_specified_nc_droplet_sedimentation: bool | None = None,
     morrison_cirrus_nucleation: str | None = None,
     morrison_relvar_scheme: str | None = None,
+    morrison_mg2_snow_accretes_ice: bool | None = None,
+    morrison_mg2_snow_accretes_rain: bool | None = None,
+    morrison_cirrus_mixed_phase_standin: str | None = None,
+    morrison_cirrus_number_cap: str | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1616,6 +1657,48 @@ def apply_microphysics_experiment_flags(
                 f"morrison scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             specified_nc_droplet_sedimentation=morrison_specified_nc_droplet_sedimentation)
+    if morrison_mg2_snow_accretes_ice is not None:
+        if not isinstance(morrison_mg2_snow_accretes_ice, bool):
+            raise TypeError("morrison_mg2_snow_accretes_ice must be a bool, got "
+                            f"{morrison_mg2_snow_accretes_ice!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_snow_accretes_ice is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            mg2_snow_accretes_ice=morrison_mg2_snow_accretes_ice)
+    if morrison_mg2_snow_accretes_rain is not None:
+        if not isinstance(morrison_mg2_snow_accretes_rain, bool):
+            raise TypeError("morrison_mg2_snow_accretes_rain must be a bool, got "
+                            f"{morrison_mg2_snow_accretes_rain!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_snow_accretes_rain is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            mg2_snow_accretes_rain=morrison_mg2_snow_accretes_rain)
+    if morrison_cirrus_mixed_phase_standin is not None:
+        if morrison_cirrus_mixed_phase_standin not in CIRRUS_MIXED_PHASE_STANDINS:
+            raise ValueError(
+                f"morrison_cirrus_mixed_phase_standin={morrison_cirrus_mixed_phase_standin!r}; "
+                f"choose one of {CIRRUS_MIXED_PHASE_STANDINS}.")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_cirrus_mixed_phase_standin is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            cirrus_mixed_phase_standin=morrison_cirrus_mixed_phase_standin)
+    if morrison_cirrus_number_cap is not None:
+        if morrison_cirrus_number_cap not in CIRRUS_NUMBER_CAPS:
+            raise ValueError(
+                f"morrison_cirrus_number_cap={morrison_cirrus_number_cap!r}; "
+                f"choose one of {CIRRUS_NUMBER_CAPS}.")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_cirrus_number_cap is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            cirrus_number_cap=morrison_cirrus_number_cap)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

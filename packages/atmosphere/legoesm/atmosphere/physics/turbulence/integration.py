@@ -493,6 +493,8 @@ def _prognostic_clubb_lat_kwargs(carry_field, lat_fn):
 
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma as _compute_heights_from_sigma,
+    layer_mass_density as _layer_mass_density,
+    require_height_form as _require_height_form,
     compute_rho as _compute_rho,
     exner_function as _exner_function,
 )
@@ -772,6 +774,7 @@ def make_turbulence_physics(
     *,
     zm_config=None,
     mynn_initflag=None,
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create a physics function for turbulence matching a model's signature.
 
@@ -872,6 +875,11 @@ def make_turbulence_physics(
                 "lane does not route to a condensate tracer, so the liquid the "
                 "closure removed from vapour would be destroyed. Use "
                 "model_type='mpas', or extend this lane to apply dq_c_dt.")
+        if _srf is not None and getattr(_srf, "cam_dew_limiter", False):
+            raise NotImplementedError(
+                "SurfaceLayerConfig.cam_dew_limiter acts on the MPAS lane's "
+                f"land-coupled surface flux; the {model_type!r} turbulence "
+                "factory would not apply it.")
         if _srf is not None and getattr(_srf, "ocean_q_sfc_saline", False):
             raise NotImplementedError(
                 "SurfaceLayerConfig.ocean_q_sfc_saline needs a land fraction "
@@ -880,6 +888,8 @@ def make_turbulence_physics(
                 "the MPAS bridge's knob). Pass surface=...\n"
                 "._replace(ocean_q_sfc_saline=False) on this lane, or extend "
                 "the lane to carry a land fraction.")
+    _require_height_form(height_form, model_type, turbulence_config.scheme,
+                         ("clubb", "none"))
     if model_type in ("hydrostatic", "mpas"):
         # the lanes that route mynn25; the others keep their own refusal
         _check_mynn_initflag(turbulence_config.scheme, mynn_initflag)
@@ -902,7 +912,8 @@ def make_turbulence_physics(
         # supplied, so the surface sensible/latent fluxes are SST-driven.
         _mpas_turb_fn = _make_mpas_turbulence(
             turbulence_config, dt, f_land=f_land, land_beta=land_beta,
-            zm_config=zm_config, mynn_initflag=mynn_initflag)
+            zm_config=zm_config, mynn_initflag=mynn_initflag,
+            height_form=height_form)
         # Forcing-aware: the combined-physics dispatcher forwards
         # ``forcing["T_sfc"]`` to fns advertising this (mirrors radiation).
         _mpas_turb_fn._wants_forcing = True
@@ -1113,6 +1124,7 @@ def _make_mpas_turbulence(
     land_beta: float = 1.0,
     zm_config=None,
     mynn_initflag=None,
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create turbulence physics_fn for MPASPrimitiveEquationModel.
 
@@ -1235,8 +1247,14 @@ def _make_mpas_turbulence(
             _qc_col = (_qc_raw.data if hasattr(_qc_raw, "data")
                        else _qc_raw).reshape(nCells, nlev)
 
-        z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
-        rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
+        z_full, z_half = _compute_heights_from_sigma(
+            T_col, p_half_col, q_v=q_v_col, form=height_form)
+        if height_form == "cam_fv":
+            # As CAM's CLUBB host: the equation-of-state density does not
+            # carry the layer mass on log-form depths.
+            rho = _layer_mass_density(p_half_col, z_half)
+        else:
+            rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
         # Surface temperature for the bulk fluxes: the prescribed SST from the
         # per-step traced ``forcing["T_sfc"]`` (AMIP path) when supplied, so
@@ -1522,6 +1540,41 @@ def _make_mpas_turbulence(
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
             _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
+            if getattr(_surf, "cam_dew_limiter", False):
+                # CAM6 qneg4 (dew_limiter.py).  The column's extra water goes to
+                # the non-land share only, the same per-area amount on ice and
+                # open water, each tile's latent heat raised by that water
+                # times the latent heat its bulk law charged and its sensible
+                # heat lowered by the same (CAM: shflx += excess*latvap), so
+                # the exports, the blend and the kernel all carry one value.
+                # Land debits its own flux and keeps it (votes A/A/A).
+                if _hb is not None:
+                    raise ValueError(
+                        "cam_dew_limiter routes its water to the bulk non-land "
+                        "share; with the coupler ice/lake handback that share is "
+                        "debited by the coupler, which the limiter does not tell.")
+                from legoesm.atmosphere.physics.turbulence.dew_limiter import (
+                    dew_limit_increase,
+                )
+                _dew = dew_limit_increase(
+                    _ev_blend, q_v_col[:, -1],
+                    p_half_col[:, -1] - p_half_col[:, -2], dt,
+                    float(_surf.cam_dew_limiter_rel_width))
+                _has_bulk = _w_bulk > 0.0
+                _d_area = jnp.where(_has_bulk, _dew / jnp.where(_has_bulk, _w_bulk, 1.0), 0.0)
+                _bs = step_config.surface.bulk_scheme
+                if _sic_split is None:
+                    _dq = _d_area * charged_latent_heat(_bs, _T_bulk)
+                    _lh, _sh = _lh + _dq, _sh - _dq
+                else:
+                    _dq_i = _d_area * charged_latent_heat(_bs, _T_ice_t)
+                    _dq_w = _d_area * charged_latent_heat(_bs, _T_wat_t)
+                    _lh_ice, _sh_ice = _lh_ice + _dq_i, _sh_ice - _dq_i
+                    _lh_w, _sh_w = _lh_w + _dq_w, _sh_w - _dq_w
+                    _sh, _lh = _mix(_sh_ice, _sh_w), _mix(_lh_ice, _lh_w)
+                    _ice_flux = (_sh_ice, _lh_ice)
+                _ev_bulk = _ev_bulk + _d_area
+                _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
             step_config = step_config._replace(surface=step_config.surface._replace(
                 prescribed_evap_kg_m2_s=_ev_blend))
             _sh_land = (_zero_land if _hb_only else jnp.where(
@@ -1586,6 +1639,11 @@ def _make_mpas_turbulence(
                 "consumed together with the land's own heat fluxes "
                 "(forcing['shflx_land']); without them it would be ignored.")
 
+        if getattr(_surf, "cam_dew_limiter", False) and _surface_flux is None:
+            raise ValueError(
+                "cam_dew_limiter acts on the land-coupled surface flux (the "
+                "land model's own fluxes in forcing['shflx_land']); here the "
+                "kernel computes its own flux, which the limiter cannot route.")
         # Forwarded on BOTH branches: clubb and clubb_lite carry a prognostic
         # energy field and still accept the flux, so gating this on the carry
         # would drop the land coupling for exactly those two.
@@ -1708,7 +1766,7 @@ def _make_mpas_turbulence(
             _T_p = T_col + dt * turb_out.dT_dt
             _q_p = q_v_col + dt * turb_out.dq_v_dt
             _zf_p, _zh_p = _compute_heights_from_sigma(
-                _T_p, p_half_col, q_v=_q_p)
+                _T_p, p_half_col, q_v=_q_p, form=height_form)
             turb_out = turb_out._replace(h_pbl=cam_pblintd_height(
                 _T_p, _q_p, u_col + dt * turb_out.du_dt,
                 v_col + dt * turb_out.dv_dt, p_full_col, _zf_p, _zh_p,

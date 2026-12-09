@@ -1,0 +1,17 @@
+# Production deck + the CAM-faithful microphysics choices, non-default arm; to be
+# included by the CAM-faithful baseline deck (amip_cam6_faithful.yaml, which lives
+# on branch fix/cam6-faithful).  Everything else is amip_production.yaml.
+include: amip_production.yaml
+# Melting/freezing ramp width 0.1 K instead of production's 2 K (user ruling
+# 2026-12-03, CAM-faithful deck only): sharpness = 4 / width.  Measured on 3000
+# July columns against cesm-jax micro_mg_tend, rms gap of the rain / snow /
+# temperature tendencies: 92 / 80 / 34 % at 2 K, 9.7 / 8.8 / 4.0 % at 0.1 K,
+# 5.6 / 7.2 / 2.9 % at the hard switch; gradients finite at every width
+# (cam6_parity/actnuc/WHOLE_CALL_ramp.md).
+morrison_melt_sharpness: 40.0
+# CAM6 MG2 snow collects cloud ice (prai/nprai) and rain (pracs/npracs).
+morrison_mg2_snow_accretes_ice: true
+morrison_mg2_snow_accretes_rain: true
+# NOT YET SELECTABLE HERE: the Cooper stand-in off
+# (morrison_cirrus_mixed_phase_standin: none) needs the nuclei from CAM's
+# bulk-aerosol path, which the driver does not provide yet.

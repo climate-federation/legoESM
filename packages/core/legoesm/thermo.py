@@ -1180,10 +1180,11 @@ def relative_humidity(
 def latent_heat_vaporization(
     T: jax.Array,
     c_liquid: float = constants.c_pw,
+    c_vapour: float = constants.c_pv,
 ) -> jax.Array:
     """Latent heat of vaporization at ``T`` [J/kg], Kirchhoff form.
 
-    ``L_v(T) = L_v - (c_liquid - c_pv) (T - T_freeze)``: equals ``constants.L_v``
+    ``L_v(T) = L_v - (c_liquid - c_vapour) (T - T_freeze)``: equals ``constants.L_v``
     at 0 degC and falls by ``c_pw - c_pv`` = 2372 J/kg per kelvin (about 3 %
     lower at 30 degC).  The one latent-heat family of the codebase
     (``latent_heat_sublimation``, ``latent_heat_fusion``, ``surface_latent_heat``):
@@ -1193,9 +1194,11 @@ def latent_heat_vaporization(
     ``tests/test_no_bare_latent_heat.py`` for migration; the DifferBESS canopy
     slope (2361) was retired for this formula too.
     ``c_liquid`` exists for Emanuel's CONVECT port, which carries its own tunable
-    liquid heat capacity.  Dtype-preserving.
+    liquid heat capacity; ``c_vapour`` for the CAM6 Zhang-McFarlane parcel
+    entropy, which can take CAM's pair (``c_pw_cam``, ``c_pv_cam``).
+    Dtype-preserving.
     """
-    return constants.L_v - (c_liquid - constants.c_pv) * (T - constants.T_freeze)
+    return constants.L_v - (c_liquid - c_vapour) * (T - constants.T_freeze)
 
 
 def latent_heat_sublimation(T: jax.Array) -> jax.Array:

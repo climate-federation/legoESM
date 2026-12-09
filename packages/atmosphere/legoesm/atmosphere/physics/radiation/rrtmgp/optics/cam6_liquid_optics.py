@@ -151,3 +151,18 @@ def cam6_liquid_lw_abs_od(table: Cam6LiquidOptics, path, lamc, mu):
     on, path, lamc, mu = _on_and_safe(table, path, lamc, mu)
     at = _bilinear(table, mu, lamc)
     return jnp.where(on, path * jax.vmap(at)(table.lw_abs), 0.0)
+
+
+def cam6_liquid_band_optics(table: Cam6LiquidOptics, path, lamc, mu, ibnd, lw: bool):
+    """One band ``ibnd`` (RRTMGP order) of ``gam_liquid_sw`` / ``gam_liquid_lw``:
+    the same weights and guards as the all-band functions above, evaluated on
+    the single table row a g-point needs.  ``lw`` False -> (tau, tau_w, tau_w_g);
+    True -> the absorption optical depth."""
+    on, path, lamc, mu = _on_and_safe(table, path, lamc, mu)
+    at = _bilinear(table, mu, lamc)
+    if lw:
+        return jnp.where(on, path * at(table.lw_abs[ibnd]), 0.0)
+    tau = path * at(table.sw_ext[ibnd])
+    tau_w = tau * at(table.sw_ssa[ibnd])
+    tau_w_g = tau_w * at(table.sw_asm[ibnd])
+    return tuple(jnp.where(on, x, 0.0) for x in (tau, tau_w, tau_w_g))

@@ -1,0 +1,7 @@
+# amip_production_cam6_cirrus.yaml + MG2's cap of the ice-number process
+# tendency at the nuclei limit (micro_mg2_0.F90:1117-1136, :1974-1976),
+# non-default arm.  The cap needs the CAM6 nuclei (naai);
+# amip_production_cam6_faithful.yaml selects it next to its cirrus nucleation.
+# Smooth width = morrison_cirrus_rel_width.
+include: amip_production_cam6_cirrus.yaml
+morrison_cirrus_number_cap: mg2_nimax

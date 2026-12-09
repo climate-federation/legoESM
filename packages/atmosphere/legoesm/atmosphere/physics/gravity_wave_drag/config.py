@@ -195,6 +195,38 @@ __param_spec__ = {
             "umcfac": {"units": "1", "bounds": (0.1, 0.9), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "CAM6 gw_common umcfac no-reversal limiter", "shape": None},
         },
     },
+    "CAM6RidgeConfig": {
+        "scheme_key": "atm.gwd.CAM6RidgeConfig",
+        "excluded": {
+            "softmin_sharpness": "p of the p-norm smooth min (displacement caps, min(tauoro, tausat), the profile's stress cap, the tendency limiters); a differentiability/smoothing width, not a closure",
+            "crit_level_sharpness": "sigmoid sharpness of the smooth critical-level filter; a differentiability/smoothing width, not a closure",
+            "crit_level_floor": "offset of the smooth critical-level sign tests (CAM c = 0); a smoothing/regulariser offset, not a closure",
+            "m2_gate_sharpness": "sigmoid sharpness of the smooth m2src > orom2min gate; a differentiability/smoothing width, not a closure",
+            "frx_ramp_width": "width of the C1 clip of the Fr2(Frx) ramp; a differentiability/smoothing width, not a closure",
+            "height_clip_sharpness": "sharpness of the C1 max(., 0) of the flow-diversion / linear-wave heights; a differentiability/smoothing width, not a closure",
+            "orohmin_m": "minimum ridge height for any drag (CAM gw_rdg_orohmin); a numerics floor on static ridge data",
+            "orostratmin": "minimum interface N for the source saturation stress (CAM gw_rdg_orostratmin); a numerics floor that cannot bind above gw_prof's n2min",
+            "orom2min": "minimum normalised vertical wavenumber squared for wave behaviour (CAM gw_rdg_orom2min); a regime threshold of the numerics, not a closure",
+            "umcfac_abs_width": "numerics: width of the smooth |ubm| in the umcfac tendency limit (RULE 5; 0 = CAM's |x|), McFarlane's value, voted A/A/A author/GLM/codex 2026-12-04",
+            "umcfac_sign_width": "numerics: width of the smooth sign(-ubm) of the limited tendency (RULE 5; 0 = CAM's sign), McFarlane's value, voted A/A/A 2026-12-04",
+            "taumin_ramp_width": "numerics: width [Pa] of the smooth taumin stress zeroing (RULE 5; 0 = CAM's hard zeroing), McFarlane's value, voted A/A/A 2026-12-04",
+            "effgw_rdg_max": "upper cap on the per-ridge area-fraction efficiency (CAM effgw_rdg_beta_max); a cap, not a closure",
+        },
+        "params": {
+            # --- efficiency / low-level drag ---
+            "effgw_rdg": {"units": "1", "bounds": (0.0, 2.0), "tunable_tier": 1, "transform": "sigmoid", "category": "efficiency", "reference": "CAM6 effgw_rdg_beta (build-namelist: 1.0)", "shape": None},
+            "cd_llb": {"units": "1", "bounds": (0.0, 4.0), "tunable_tier": 2, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 rdg_beta_cd_llb low-level flow-diversion drag coefficient (1.0)", "shape": None},
+            # --- dividing-streamline regime (DS2017) ---
+            "c_gammamax": {"units": "1", "bounds": (0.0, 4.0), "tunable_tier": 2, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_C_GammaMax max ratio Fr2:Fr1 - 1 (2.0)", "shape": None},
+            "frx0": {"units": "1", "bounds": (1.0, 2.9), "tunable_tier": 3, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_Frx0 (2.0)", "shape": None},
+            "frx1": {"units": "1", "bounds": (3.0, 6.0), "tunable_tier": 3, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_Frx1 (3.0)", "shape": None},
+            "fr_c": {"units": "1", "bounds": (0.5, 1.0), "tunable_tier": 3, "transform": "sigmoid", "category": "saturation", "reference": "CAM6 gw_rdg_Fr_c critical inverse Froude number (1.0 with do_divstream; must be <= 1)", "shape": None},
+            # --- diffusion / tendency limiters ---
+            "prndl": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "CAM6 gw_prndl inverse Prandtl number with use_gw_rdg_beta (build-namelist: 0.5)", "shape": None},
+            "tndmax_per_day": {"units": "m/s/day", "bounds": (100.0, 1000.0), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "CAM6 gw_common tndmax = 400 m/s/day (cam_cesm2_1_rel_60)", "shape": None},
+            "umcfac": {"units": "1", "bounds": (0.1, 0.9), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "CAM6 gw_common umcfac no-reversal limiter", "shape": None},
+        },
+    },
     "PrognosticSpectralConfig": {
         "scheme_key": "atm.gwd.PrognosticSpectralConfig",
         "excluded": {
@@ -478,6 +510,78 @@ class McFarlaneConfig(NamedTuple):
     tndmax_per_day: float = 400.0
     umcfac: float = 0.5
     effgw_oro: float = 0.125
+    umcfac_abs_width: float = 0.01
+    umcfac_sign_width: float = 1.0e-3
+    taumin_ramp_width: float = 1.0e-10
+
+
+class CAM6RidgeConfig(NamedTuple):
+    """Configuration for the CAM6 ridge orographic GWD (``cam6_ridge``).
+
+    Defaults are the CAM6 f09 L32 (cam_cesm2_1_rel_60) namelist values; see
+    ``cam6_ridge.py`` for the algorithm, the CAM branches that are not
+    ported and each smoothing field's hard-switch limit.
+
+    Fields
+    ------
+    n_rdg : int
+        Ridges used per column (CAM ``n_rdg_beta`` = 10 of the file's 16).
+    effgw_rdg, effgw_rdg_max : float
+        Efficiency and its cap; the per-ridge efficiency is
+        ``min(effgw_rdg_max, effgw_rdg*hwdth*clngt/gbxar)`` (CAM 1.0, 1.0).
+    cd_llb : float
+        Low-level flow-diversion drag coefficient (CAM ``rdg_beta_cd_llb``).
+    c_gammamax, frx0, frx1, fr_c : float
+        Dividing-streamline regime: ``Fr2 = fr_c*(1 + c_gammamax*anixy*ramp)``,
+        ``ramp = clip((frx1 - Frx)/(frx1 - frx0), 0, 1)`` (CAM 2, 2, 3, 1).
+    orohmin_m, orostratmin, orom2min : float
+        CAM limiters: minimum ridge height [m], interface N [1/s] and
+        normalised vertical wavenumber squared for wave behaviour.
+    prndl : float
+        Inverse Prandtl number of the gravity-wave diffusion (CAM 0.5 with
+        the ridge scheme).
+    tndmax_per_day, umcfac : float
+        Tendency limiters, as ``McFarlaneConfig``.
+    softmin_sharpness, crit_level_sharpness, crit_level_floor : float
+        Smoothing shared with ``McFarlaneConfig`` (same values; hard limit
+        1e12, 1e12, 0).
+    m2_gate_sharpness : float
+        Sigmoid sharpness of the ``m2src > orom2min`` gate (default 50;
+        ``math.inf`` = CAM's step).
+    frx_ramp_width : float
+        Width, in ramp units, of the C1 clip of the ``Fr2(Frx)`` ramp
+        (default 0.1; 0 = CAM's clip).
+    height_clip_sharpness : float
+        Sharpness [1/m] of the C1 ``max(., 0)`` of the flow-diversion and
+        linear-wave heights (default 1; ``math.inf`` = CAM's ``max``).
+    umcfac_abs_width, umcfac_sign_width : float
+        Widths [m/s] of the smooth ``|0 - ubm|`` and ``sign(0 - ubm)`` of the
+        umcfac tendency limit (``x*tanh(x/w)``, ``tanh(x/w)``; 0 = CAM's
+        ``abs`` and sign).  McFarlane's values (votes A/A/A 2026-12-04).
+    taumin_ramp_width : float
+        Width [Pa] of the smooth zeroing of stresses at or below taumin
+        (1e-10 Pa; 0 = CAM's hard zeroing).  McFarlane's value.
+    """
+    n_rdg: int = 10
+    effgw_rdg: float = 1.0
+    effgw_rdg_max: float = 1.0
+    cd_llb: float = 1.0
+    c_gammamax: float = 2.0
+    frx0: float = 2.0
+    frx1: float = 3.0
+    fr_c: float = 1.0
+    orohmin_m: float = 0.01
+    orostratmin: float = 0.002
+    orom2min: float = 0.1
+    prndl: float = 0.5
+    tndmax_per_day: float = 400.0
+    umcfac: float = 0.5
+    softmin_sharpness: float = 50.0
+    crit_level_sharpness: float = 10.0
+    crit_level_floor: float = 0.0
+    m2_gate_sharpness: float = 50.0
+    frx_ramp_width: float = 0.1
+    height_clip_sharpness: float = 1.0
     umcfac_abs_width: float = 0.01
     umcfac_sign_width: float = 1.0e-3
     taumin_ramp_width: float = 1.0e-10
@@ -1071,7 +1175,7 @@ class GravityWaveDragConfig(NamedTuple):
     Fields
     ------
     scheme : str
-        Active GWD scheme: "rayleigh", "lindzen", "mcfarlane",
+        Active GWD scheme: "rayleigh", "lindzen", "mcfarlane", "cam6_ridge",
         "hines", "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms",
         or "none".
     rayleigh : RayleighConfig
@@ -1080,6 +1184,8 @@ class GravityWaveDragConfig(NamedTuple):
         Configuration for Lindzen orographic scheme.
     mcfarlane : McFarlaneConfig
         Configuration for McFarlane orographic scheme.
+    cam6_ridge : CAM6RidgeConfig
+        Configuration for the CAM6 ridge orographic scheme.
     hines : HinesConfig
         Configuration for Hines Doppler-spread scheme.
     prognostic_spectral : PrognosticSpectralConfig
@@ -1100,3 +1206,4 @@ class GravityWaveDragConfig(NamedTuple):
     e3sm_cam: E3SMCAMConfig = E3SMCAMConfig()
     ml_emulator: GWDMLEmulatorConfig = GWDMLEmulatorConfig()
     ifs_wms: IFSWMSConfig = IFSWMSConfig()
+    cam6_ridge: CAM6RidgeConfig = CAM6RidgeConfig()

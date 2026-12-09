@@ -114,6 +114,10 @@ class MicrophysicsOutput(NamedTuple):
     # reports PRE-clamp rates and cannot close the budget (codex review,
     # 2026-09-23).  The terms sum to ``dq_c_dt`` by construction.
     qc_budget: dict | None = None
+    # Optional: ice crystals removed by MG2's cap of the ice-number process
+    # tendency at the nuclei limit [1/(kg s), >= 0]; the explicit sink of the
+    # ice-number budget.  None unless MorrisonConfig.cirrus_number_cap is on.
+    ni_cap_sink: jax.Array | None = None
     # MG2-style CFL sub-stepping (``sedimentation_tendency(n_substeps_max>1)``):
     # per-column max over species of the REQUIRED sub-step count, unclipped.
     # Above the scheme's static cap the loop clamped (mass conserved, the

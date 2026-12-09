@@ -72,6 +72,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import functools
+
 import jax
 import jax.numpy as jnp
 
@@ -83,8 +85,8 @@ from legoesm.thermo import (
     saturation_vapor_pressure_goff_gratch,
 )
 from legoesm.atmosphere.physics.convection._zm_dilute import (
-    invert_entropy,
-    moist_entropy,
+    invert_entropy as _invert_entropy,
+    moist_entropy as _moist_entropy,
 )
 
 __all__ = (
@@ -286,12 +288,21 @@ class DiluteBuoyancy(NamedTuple):
 
 
 def buoyan_dilute(q, t, p, z, pf, pblt, tpert, msg, *, num_cin, dmpdz,
-                  tiedke_add, lwmax):
-    """Port of ``buoyan_dilute``/``parcel_dilute`` (p, pf in hPa)."""
+                  tiedke_add, lwmax, c_liquid=constants.c_pw,
+                  c_vapour=constants.c_pv):
+    """Port of ``buoyan_dilute``/``parcel_dilute`` (p, pf in hPa).
+
+    ``c_liquid`` / ``c_vapour`` [J/kg/K] (static floats) are the parcel
+    entropy's liquid-water and vapour heat capacities, CAM ``cpliq`` /
+    ``cpwv`` (zm_conv.F90:4507, :4576, :4583)."""
+    moist_entropy = functools.partial(_moist_entropy, c_liquid=c_liquid,
+                                      c_vapour=c_vapour)
+    invert_entropy = functools.partial(_invert_entropy, c_liquid=c_liquid,
+                                       c_vapour=c_vapour)
     ncol, nlev = t.shape
     K = _lev(nlev)
     cp, g, rl, rd = constants.c_pd, constants.g, constants.L_v, constants.R_d
-    cpliq, latice, tfreez = constants.c_pw, constants.L_f, constants.T_freeze
+    cpliq, latice, tfreez = c_liquid, constants.L_f, constants.T_freeze
     dtype = t.dtype
     msg1 = (msg + 1)[:, None]
 
@@ -932,7 +943,8 @@ class ZMConvr(NamedTuple):
 
 def zm_convr(t, qh, p_full, p_half, z, zf, landfrac, dt, *, pblh, tpert,
              capelmt, tau, num_cin, dmpdz, tiedke_add, lwmax, c0_lnd, c0_ocn,
-             alfa, limcnv_p_pa, trigger_width, pref_edge=None):
+             alfa, limcnv_p_pa, trigger_width, pref_edge=None,
+             c_liquid=constants.c_pw, c_vapour=constants.c_pv):
     """Port of ``zm_convr`` (``delt = 0.5*dt`` as in ``zm_conv_tend``).
 
     ``trigger_width`` [J/kg] (static float) is the RULE 5 width of the CAPE
@@ -989,7 +1001,8 @@ def zm_convr(t, qh, p_full, p_half, z, zf, landfrac, dt, *, pblh, tpert,
     s = t + (g / cp) * z
     tpert_arr = jnp.broadcast_to(jnp.asarray(tpert, dtype), (ncol,))
     bd = buoyan_dilute(q, t, p, z, pf, pblt, tpert_arr, msg, num_cin=num_cin,
-                       dmpdz=dmpdz, tiedke_add=tiedke_add, lwmax=lwmax)
+                       dmpdz=dmpdz, tiedke_add=tiedke_add, lwmax=lwmax,
+                       c_liquid=c_liquid, c_vapour=c_vapour)
     cape, lcl, lel, maxg, tl, tp, qstp = (bd.cape, bd.lcl, bd.lel, bd.mx, bd.tl,
                                            bd.tp, bd.qstp)
     ideep = cape > capelmt

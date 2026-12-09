@@ -1,0 +1,24 @@
+# Production deck + CAM6's ridge orographic gravity-wave drag (CAM6 f09:
+# use_gw_oro = .false., use_gw_rdg_beta = .true.) in place of the McFarlane
+# gw_oro member.  One-change arm for the CAM6 parity work (2026-11-24);
+# production keeps mcfarlane until the 30-day January + July pair passes.
+# Everything else is amip_production.yaml.
+include: amip_production.yaml
+gravity_wave_drag: cam6_ridge
+# CAM's own f09 ridge table (scripts/data/build_cam6_ridges.py from
+# fv_0.9x1.25_nc3000_Nsw042_Nrs008_Co060_Fi001_ZR_sgh30_24km_GRNL_c170103.nc);
+# each MPAS cell takes the FV box containing its centre.
+oro_ridge_file: data/amip/cam6_ridges_f09_c170103.npz
+# CAM6 f09 namelist values, NAMED (each equals the code default).
+cam6_ridge_n_rdg: 10            # n_rdg_beta
+cam6_ridge_effgw_rdg: 1.0       # effgw_rdg_beta
+cam6_ridge_effgw_rdg_max: 1.0   # effgw_rdg_beta_max
+cam6_ridge_cd_llb: 1.0          # rdg_beta_cd_llb
+cam6_ridge_c_gammamax: 2.0      # gw_rdg_C_GammaMax
+cam6_ridge_frx0: 2.0            # gw_rdg_Frx0
+cam6_ridge_frx1: 3.0            # gw_rdg_Frx1
+cam6_ridge_fr_c: 1.0            # gw_rdg_Fr_c (do_divstream)
+cam6_ridge_orohmin_m: 0.01      # gw_rdg_orohmin [m]
+cam6_ridge_orostratmin: 0.002   # gw_rdg_orostratmin [1/s]
+cam6_ridge_orom2min: 0.1        # gw_rdg_orom2min
+cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta

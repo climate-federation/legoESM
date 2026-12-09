@@ -293,6 +293,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_ref_stiffness: float = 0.0
     # Appended after existing fields to preserve positional construction.
     tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
+    # Vapour buoyancy in the AS83 hydrostatics/PGF (virtual theta) with the
+    # matching moist pressure work; False = dry dynamics.  Filled from
+    # ``DycoreConfig.dynamics_virtual_temperature``.  Appended at the END.
+    virtual_temperature: bool = False
 
 
 # ============================================================================
