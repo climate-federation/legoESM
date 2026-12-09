@@ -88,3 +88,45 @@ def test_da_minimizer_differentiable_mode_matches_while_and_has_accurate_grad(so
 
     g_at_opt = jax.grad(_loss_from_opt)(lam0)
     assert jnp.isfinite(g_at_opt)
+
+
+@pytest.mark.parametrize("solver", [minimize_lbfgs, minimize_cg])
+def test_scan_mode_returns_every_field_of_the_while_path(solver):
+    A = jnp.array([[2.0, 0.3, 0.0], [0.3, 1.5, -0.2], [0.0, -0.2, 1.8]], dtype=jnp.float64)
+    b = jnp.array([1.0, -0.5, 0.8], dtype=jnp.float64)
+
+    def cost_and_grad(x):
+        r = A @ x - b
+        return 0.5 * jnp.sum(r ** 2), A.T @ r
+
+    runs = [solver(cost_and_grad, jnp.zeros(3), max_iter=35, gtol=1e-10, differentiable=d)
+            for d in (False, True)]
+    assert int(runs[0].n_iter) < 35  # stops early, so the scan has frozen steps
+    for name in runs[0]._fields:
+        np.testing.assert_allclose(np.asarray(getattr(runs[1], name)),
+                                   np.asarray(getattr(runs[0], name)), rtol=1e-12, atol=1e-12,
+                                   err_msg=name)
+
+
+@pytest.mark.parametrize("solver", [minimize_lbfgs, minimize_cg])
+def test_gradient_stays_finite_after_exact_convergence(solver):
+    # f = 0.5 |x - theta|^2 from x0 = 0: the first unit step lands exactly on
+    # the minimum (g = 0), so every later scan step is frozen. Running the body
+    # there differentiates norm(g) at g = 0 and leaks NaN through a where-mask.
+    def outer(theta):
+        res = solver(lambda x: (0.5 * jnp.sum((x - theta) ** 2), x - theta),
+                     jnp.zeros(3), max_iter=10, gtol=1e-10, differentiable=True)
+        return jnp.sum(res.x ** 2)
+
+    theta = jnp.asarray(0.5, dtype=jnp.float64)
+    g = jax.jit(jax.grad(outer))(theta)
+    np.testing.assert_allclose(float(g), 6.0 * float(theta), rtol=1e-12)
+
+
+@pytest.mark.parametrize("solver", [minimize_lbfgs, minimize_cg])
+@pytest.mark.parametrize("differentiable", [False, True])
+def test_nan_gradient_is_never_reported_converged(solver, differentiable):
+    res = solver(lambda x: (0.5 * jnp.sum(x ** 2), jnp.full_like(x, jnp.nan)),
+                 jnp.ones(3), max_iter=5, gtol=1e-10, differentiable=differentiable)
+    assert not bool(res.converged)
+    assert not np.isfinite(float(res.grad_norm))

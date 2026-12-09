@@ -1,7 +1,11 @@
 """On-device minimization for 4D-Var inner loop.
 
 Both L-BFGS and CG run entirely inside jax.lax.while_loop for
-full JIT compilation — no Python-side optimizer loops.
+full JIT compilation — no Python-side optimizer loops. With
+``differentiable=True`` they run as fixed-length scans instead, so
+reverse-mode AD works. That gradient is the derivative of the executed
+iterations (accept/stop decisions held fixed); it approaches the implicit
+derivative of the minimizer only as the run converges.
 """
 
 from __future__ import annotations
@@ -12,6 +16,25 @@ import jax
 import jax.numpy as jnp
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
+
+
+def _while(cond_fn, body_fn, init, max_steps: int, differentiable: bool):
+    """``lax.while_loop``, or with ``differentiable`` a fixed ``max_steps`` scan.
+
+    The scan runs ``body_fn`` only while ``cond_fn`` holds (``lax.cond``, not
+    a ``where`` mask), so a converged state never enters the body and its
+    undefined derivatives (norms at zero, invalid trial points) cannot reach
+    the cotangent as 0 * NaN. Under ``vmap`` the cond lowers to a select and
+    that protection is lost. ``max_steps`` must bound the while loop's own
+    iteration count, so both paths return the same state.
+    """
+    if not differentiable:
+        return jax.lax.while_loop(cond_fn, body_fn, init)
+
+    def step(state, _):
+        return jax.lax.cond(cond_fn(state), body_fn, lambda s: s, state), None
+
+    return jax.lax.scan(step, init, xs=None, length=max_steps)[0]
 
 
 class MinimizationResult(NamedTuple):
@@ -31,13 +54,6 @@ class MinimizationResult(NamedTuple):
 # ---------------------------------------------------------------------------
 # Backtracking line search (Armijo condition)
 # ---------------------------------------------------------------------------
-
-def _safe_norm(v: jax.Array) -> jax.Array:
-    """AD-safe Euclidean norm with finite (zero) gradient when ``v == 0``."""
-    sq = jnp.sum(v * v)
-    pos = sq > 0.0
-    return jnp.where(pos, jnp.sqrt(jnp.where(pos, sq, 1.0)), 0.0)
-
 
 def _backtracking_line_search(
     cost_and_grad_fn: Callable,
@@ -81,14 +97,7 @@ def _backtracking_line_search(
         jnp.array(0),
     )
 
-    if differentiable:
-        def _ls_scan(state, _):
-            nxt = jax.lax.cond(ls_cond(state), ls_body, lambda s: s, state)
-            return nxt, None
-
-        final, _ = jax.lax.scan(_ls_scan, init_state, xs=None, length=max_backtracks)
-    else:
-        final = jax.lax.while_loop(ls_cond, ls_body, init_state)
+    final = _while(ls_cond, ls_body, init_state, max_backtracks, differentiable)
     armijo_ok = final.f_new <= f + c1 * final.alpha * slope
     return final.alpha, final.f_new, final.g_new, final.x_new, armijo_ok
 
@@ -127,6 +136,11 @@ def minimize_lbfgs(
         L-BFGS memory (number of correction pairs).
     line_search : str
         "backtracking" (only option currently).
+    differentiable : bool
+        Run as a fixed-length scan (reverse-mode differentiable) instead of
+        ``while_loop``; same result. The backward pass keeps every iteration's
+        residuals, including its line-search steps (up to ``max_iter`` x
+        ``max_backtracks`` cost evaluations).
     """
     if line_search != "backtracking":
         # Dispatch hardening: the loop calls _backtracking_line_search
@@ -171,7 +185,7 @@ def minimize_lbfgs(
     )
 
     def cond_fn(state):
-        grad_small = _safe_norm(state.g) < gtol
+        grad_small = jnp.linalg.norm(state.g) < gtol
         f_decrease_small = (
             jnp.abs(state.f_prev - state.f)
             / jnp.maximum(jnp.abs(state.f), 1.0)
@@ -212,7 +226,7 @@ def minimize_lbfgs(
             state.n_pairs > 0,
             jnp.sum(state.S[last_idx] * state.Y[last_idx])
             / jnp.maximum(jnp.sum(state.Y[last_idx] * state.Y[last_idx]), _TINY),
-            jnp.minimum(1.0, 1.0 / jnp.maximum(_safe_norm(state.g), _TINY)),
+            jnp.minimum(1.0, 1.0 / jnp.maximum(jnp.linalg.norm(state.g), _TINY)),
         )
         r = gamma * q
 
@@ -254,7 +268,7 @@ def minimize_lbfgs(
         new_k = state.k + 1
         history_new = state.history.at[jnp.minimum(new_k, max_iter - 1)].set(f_new)
 
-        converged = _safe_norm(g_new) < gtol
+        converged = jnp.linalg.norm(g_new) < gtol
 
         return LBFGSState(
             x=x_new, f=f_new, g=g_new,
@@ -267,19 +281,12 @@ def minimize_lbfgs(
             stalled=~armijo_ok,
         )
 
-    if differentiable:
-        def _iter_scan(state, _):
-            nxt = jax.lax.cond(cond_fn(state), body_fn, lambda s: s, state)
-            return nxt, None
-
-        final, _ = jax.lax.scan(_iter_scan, init_state, xs=None, length=max_iter)
-    else:
-        final = jax.lax.while_loop(cond_fn, body_fn, init_state)
+    final = _while(cond_fn, body_fn, init_state, max_iter, differentiable)
 
     return MinimizationResult(
         x=final.x,
         fun=final.f,
-        grad_norm=_safe_norm(final.g),
+        grad_norm=jnp.linalg.norm(final.g),
         n_iter=final.k,
         converged=final.converged,
         history=final.history,
@@ -313,6 +320,11 @@ def minimize_cg(
         Gradient norm tolerance.
     preconditioner : callable or None
         P^{-1} @ g. If None, identity preconditioning.
+    differentiable : bool
+        Run as a fixed-length scan (reverse-mode differentiable) instead of
+        ``while_loop``; same result. The backward pass keeps every iteration's
+        residuals, including its line-search steps (up to ``max_iter`` x
+        ``max_backtracks`` cost evaluations).
     """
     f0, g0 = cost_and_grad_fn(x0)
 
@@ -347,7 +359,7 @@ def minimize_cg(
     )
 
     def cond_fn(state):
-        return ((_safe_norm(state.g) >= gtol) & (state.k < max_iter)
+        return ((jnp.linalg.norm(state.g) >= gtol) & (state.k < max_iter)
                 & (~state.converged) & (~state.stalled))
 
     def body_fn(state):
@@ -360,7 +372,7 @@ def minimize_cg(
         d_try = jnp.where(
             state.retry,
             state.d * jnp.minimum(
-                1.0, 1.0 / jnp.maximum(_safe_norm(state.d), _TINY)),
+                1.0, 1.0 / jnp.maximum(jnp.linalg.norm(state.d), _TINY)),
             state.d,
         )
         _, f_ls, g_ls, x_ls, armijo_ok = _backtracking_line_search(
@@ -387,7 +399,7 @@ def minimize_cg(
 
         new_k = state.k + 1
         history_new = state.history.at[jnp.minimum(new_k, max_iter - 1)].set(f_new)
-        converged = _safe_norm(g_new) < gtol
+        converged = jnp.linalg.norm(g_new) < gtol
 
         return CGState(
             x=x_new, f=f_new, g=g_new, z=z_new, d=d_new,
@@ -398,19 +410,12 @@ def minimize_cg(
             stalled=(~armijo_ok) & state.retry,
         )
 
-    if differentiable:
-        def _iter_scan(state, _):
-            nxt = jax.lax.cond(cond_fn(state), body_fn, lambda s: s, state)
-            return nxt, None
-
-        final, _ = jax.lax.scan(_iter_scan, init_state, xs=None, length=max_iter)
-    else:
-        final = jax.lax.while_loop(cond_fn, body_fn, init_state)
+    final = _while(cond_fn, body_fn, init_state, max_iter, differentiable)
 
     return MinimizationResult(
         x=final.x,
         fun=final.f,
-        grad_norm=_safe_norm(final.g),
+        grad_norm=jnp.linalg.norm(final.g),
         n_iter=final.k,
         converged=final.converged,
         history=final.history,
