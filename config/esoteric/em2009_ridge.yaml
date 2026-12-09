@@ -7,4 +7,7 @@ zm_land_fraction: required             # ZM refuses 'required' on an all-ocean m
 # dTtracerLev): tracer dt = ocean_dt x ratio per level.  Upper 8 levels
 # (centres <= 792 m) unaccelerated, then 20**((k-7)/12), k = 8..19, to 20x at
 # the bottom (VOTED a/a/a).  Spin-up only: not conservative across the ramp.
+# Measured (2-day ON/OFF smoke from prod1yr day 360, PR #2807): ON - OFF ocean
+# heat change = -78.1 W/m2, in levels 16-19; it shrinks as the deep tendencies
+# go to zero.  Remove this row (or set it to all 1.0) once spun up.
 ocean_tracer_dt_level_ratio: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.2836, 1.6475, 2.1147, 2.7144, 3.4841, 4.4721, 5.7403, 7.3681, 9.4574, 12.1392, 15.5816, 20.0]
