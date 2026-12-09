@@ -111,7 +111,7 @@ def budgets(dyn, bundle, view):
         # hydrostatic arm: FV3's hydrostatic compute_total_energy; cp T plus
         # its boundary terms is the same cv T + geopotential integral as the
         # NH total (hypsometric column), so the two arms are comparable.  The
-        # lid term is not computed on this arm.
+        # lid height is the routine's own hypsometric phiz at the top.
         from legoesm.core.fv3_dynamics import total_energy_2d_hydrostatic_jax
         hs_full = (jnp.zeros((6, n + 2 * ng, n + 2 * ng)) if hs6 is None else
                    jnp.asarray(np.stack([np.asarray(h) for h in hs6])))
@@ -120,7 +120,10 @@ def budgets(dyn, bundle, view):
             jnp.asarray(bundle["press"]["pe"]), jnp.asarray(bundle["press"]["peln"]),
             hs_full, stk("rsin2"), stk("cosa_s"), cp=FV3_CP_AIR, rg=FV3_RDGAS,
             n=n, ng=ng, km=km)
-        return {"energy": tot(te0), "lid_pv": float("nan"),
+        peln = jnp.asarray(bundle["press"]["peln"])            # (6, n, km+1, n)
+        dln = jnp.transpose(peln[:, :, 1:, :] - peln[:, :, :-1, :], (0, 1, 3, 2))
+        lid = float(dyn._ak[0]) * (hs + FV3_RDGAS * jnp.sum(pt * dln, -1))
+        return {"energy": tot(te0), "lid_pv": tot(lid),
                 "internal_energy": tot(jnp.sum(delp * cv * pt, -1)),
                 "kinetic_energy": tot(ke_col(0.0)), **masses}
     w = jnp.asarray(st["w"])[:, ci, ci]
@@ -164,6 +167,9 @@ def health(dyn, bundle, view, dt, top_pa=200.0):
     pmid = 0.5 * (ak[:-1] + ak[1:]) + 0.5 * (bk[:-1] + bk[1:]) * 1.0e5
     top = pmid < top_pa
     t_top = np.asarray(bundle["state"]["pt"])[:, ci, ci][..., top]
+    if not top.any():                    # a low-top table has no such layer
+        t_top = speed = np.full((1, 1), np.nan)
+        top = np.array([True])
     vmax, cfl, _ = max_wind_cfl(dyn, bundle, view, dt)
     return {"max_wind": vmax, "cfl": cfl,
             "max_w": (float(np.abs(np.asarray(bundle["state"]["w"])).max())
@@ -294,6 +300,9 @@ def main(argv=None):
     ap.add_argument("--hydrostatic", action="store_true",
                     help="attribution arm: the same deck and start state on the "
                          "hydrostatic core (FV3 hydrostatic total energy; no maps)")
+    ap.add_argument("--d-con", type=float, default=0.0,
+                    help="FV3 dissipative heating (0 = off, the model default; "
+                         "ported on the hydrostatic core only)")
     ap.add_argument("--dump-state", default=None,
                     help="write the final global state (npz) for a parity diff")
     ap.add_argument("--budget-every", type=int, default=1,
@@ -362,6 +371,8 @@ def main(argv=None):
     grid = create_fv3_duo_grid(args.resolution, phis_fn=phis_fn,
                                phis_filter_iter=args.terrain_filter_iter)
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
+    if args.d_con:
+        common.update(d_con=args.d_con)
     if args.damping == "off":
         common.update(d4_bg=0.0, vtdm4=0.0, sponge_del2_top_layers=0)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
@@ -463,7 +474,8 @@ def main(argv=None):
         say(f"[WIND] {tag}: max |V| {vm:.1f} m/s, advective CFL {cfl:.3f} per "
               f"outer step ({cfl / (cfg.k_split * cfg.n_split):.4f} per dynamics "
               f"substep (dt / (k_split * n_split))), dx_min {dxm:.0f} m")
-    say(f"[HEALTH] over the run: max CFL {max(series['cfl']):.3f}, max |w| "
+    say(f"[HEALTH] maxima over the {len(series['t_s'])} samples (every "
+        f"{args.budget_every} steps, not every step): max CFL {max(series['cfl']):.3f}, max |w| "
         f"{max(series['max_w']):.2f} m/s, max wind {max(series['max_wind']):.1f} m/s; "
         f"layers above 2 hPa: max wind {series['top_max_wind'][0]:.1f} -> "
         f"{series['top_max_wind'][-1]:.1f} m/s (peak {max(series['top_max_wind']):.1f}), "

@@ -179,6 +179,11 @@ def test_hydrostatic_arm_energy_matches_the_nh_total_at_rest_start(dry):
     st["u"] = st["u"] + 10.0
     assert probe.budgets(hydro, {**hb, "state": st}, view)["energy"] > eh["energy"]
     assert probe.health(hydro, hb, view, 100.0, top_pa=7.0e4)["max_w"] == 0.0
+    # the lid term is the same p*V on both arms; a table with no layer above
+    # 2 hPa reports NaN for the top-layer samples instead of failing
+    np.testing.assert_allclose(eh["lid_pv"], en["lid_pv"], rtol=1e-3)
+    low = probe.health(hydro, hb, view, 100.0)
+    assert np.isnan(low["top_t_mean"]) and np.isnan(low["top_max_wind"]) and low["max_wind"] >= 0.0
 
 
 def test_max_wind_and_cfl_on_a_solid_body_wind():
