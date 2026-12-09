@@ -134,6 +134,26 @@ def max_wind_cfl(dyn, bundle, view, dt):
     return vmax, vmax * dt / dx_min, dx_min
 
 
+def health(dyn, bundle, view, dt, top_pa=200.0):
+    """Stability samples: max wind and advective CFL, max |w|, and for the
+    layers whose reference mid pressure (p_s = 1000 hPa) is above
+    ``top_pa``: max wind and the temperature range."""
+    n, ng = dyn.grid.n, dyn.grid.ng
+    ci = slice(ng, ng + n)
+    ua, va, _ = view(bundle["state"])
+    speed = np.sqrt(np.asarray(ua)[:, ci, ci] ** 2 + np.asarray(va)[:, ci, ci] ** 2)
+    ak, bk = np.asarray(dyn.ak), np.asarray(dyn.bk)
+    pmid = 0.5 * (ak[:-1] + ak[1:]) + 0.5 * (bk[:-1] + bk[1:]) * 1.0e5
+    top = pmid < top_pa
+    t_top = np.asarray(bundle["state"]["pt"])[:, ci, ci][..., top]
+    vmax, cfl, _ = max_wind_cfl(dyn, bundle, view, dt)
+    return {"max_wind": vmax, "cfl": cfl,
+            "max_w": float(np.abs(np.asarray(bundle["state"]["w"])).max()),
+            "top_max_wind": float(speed[..., top].max()),
+            "top_t_min": float(t_top.min()), "top_t_max": float(t_top.max()),
+            "top_t_mean": float(t_top.mean())}
+
+
 def fields_500(dyn, bundle, view, p_pa=5.0e4):
     """Cell lon/lat [deg] and maps: p_s [Pa], z500 [m], u500/v500 [m/s],
     w500 [m/s].  Heights from the NH ``delz`` up from ``zs``; everything
@@ -359,7 +379,8 @@ def main(argv=None):
 
     b = ic
     hb = host(b)
-    series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, hb, view).items()}}
+    sample = lambda h: {**budgets(dyn, h, view), **health(dyn, h, view, args.dt)}  # noqa: E731
+    series = {"t_s": [0.0], **{k: [v] for k, v in sample(hb).items()}}
     if args.dump_state and rank0:
         _dump(args.dump_state + ".t0.npz", hb)
     f0 = fields_500(dyn, hb, view) if args.plot_dir else None
@@ -380,7 +401,7 @@ def main(argv=None):
             say(f"[ADVANCE] NONFINITE by step {i + 1}/{n_steps}", flush=True)
             return 2
         series["t_s"].append((i + 1) * args.dt)
-        for k, v in budgets(dyn, hb, view).items():
+        for k, v in sample(hb).items():
             series[k].append(v)
     if sharded:
         face_sharded(b, shard, "after the last step")
@@ -413,6 +434,13 @@ def main(argv=None):
         say(f"[WIND] {tag}: max |V| {vm:.1f} m/s, advective CFL {cfl:.3f} per "
               f"outer step ({cfl / (cfg.k_split * cfg.n_split):.4f} per dynamics "
               f"substep (dt / (k_split * n_split))), dx_min {dxm:.0f} m")
+    say(f"[HEALTH] over the run: max CFL {max(series['cfl']):.3f}, max |w| "
+        f"{max(series['max_w']):.2f} m/s, max wind {max(series['max_wind']):.1f} m/s; "
+        f"layers above 2 hPa: max wind {series['top_max_wind'][0]:.1f} -> "
+        f"{series['top_max_wind'][-1]:.1f} m/s (peak {max(series['top_max_wind']):.1f}), "
+        f"T range {series['top_t_min'][0]:.1f}..{series['top_t_max'][0]:.1f} -> "
+        f"{series['top_t_min'][-1]:.1f}..{series['top_t_max'][-1]:.1f} K, mean "
+        f"{series['top_t_mean'][0]:.2f} -> {series['top_t_mean'][-1]:.2f} K")
     for k in BUDGET_KEYS:
         x0, x1 = series[k][0], series[k][-1]
         say(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")

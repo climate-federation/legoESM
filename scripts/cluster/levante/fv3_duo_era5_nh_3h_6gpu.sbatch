@@ -17,7 +17,7 @@
 # differs by more than PARITY_TOL of its maximum), then C${RES}.
 # Every task sees its node's three GPUs; jax.distributed picks the one whose
 # index is the task's SLURM_LOCALID (so no --gpus-per-task binding).
-# Usage: WT=<worktree> [RES=384] sbatch <this file>
+# Usage: WT=<worktree> [RES=384] [HOURS=3] [PARITY=0 to skip the pair] sbatch <this file>
 set -uo pipefail
 WT=${WT:?set WT to the worktree}
 cd "$WT" || exit 1
@@ -45,6 +45,7 @@ export -f probe; export PY
 # srun then refuses as a conflict; state the request once, on each srun.
 unset SLURM_CPUS_PER_TASK SLURM_TRES_PER_TASK
 SR="srun --cpus-per-task=16 --kill-on-bad-exit=1 --time=${STEP_MINUTES:-100}"
+if [ "${PARITY:-1}" = 1 ]; then
 PR=${PARITY_RES:-96}; PH=${PARITY_HOURS:-3}
 echo "=== parity C$PR $PH h, one GPU"
 $SR --nodes=1 --ntasks=1 --gres=gpu:1 bash -c 'probe "$1" "$2" 1 "$0/one" 1 "$0/one/state.npz"' "$OUT" $PR $PH || { echo "parity one-GPU run failed"; exit 3; }
@@ -61,7 +62,8 @@ for s in (a, b):
 worst = 0.0
 for k in a:
     if k != "t_s":
-        d = max(abs(y / x - 1.0) for x, y in zip(a[k], b[k]))
+        d = max(abs(y - x) / abs(x) if x else (0.0 if y == 0 else float("inf"))
+                for x, y in zip(a[k], b[k]))
         worst = max(worst, d)
         print(f"[PARITY] budget {k}: max relative difference six vs one GPU, {len(a[k])} samples: {d:.3e}")
 for k, x in np.load(f"{out}/one/state.npz.t0.npz").items():   # report only
@@ -79,7 +81,8 @@ for k in sa.files:
     print(f"[PARITY] state {k}: max|six - one| / max|one| = {d:.3e}")
 sys.exit(0 if worst <= tol else f"[PARITY] FAILED: {worst:.3e} > {tol:g}")
 PYEOF
-echo "=== C${RES:-384}, six GPUs"; $SR --ntasks=6 bash -c 'probe "$1" 3 12 "$0/run" 6' "$OUT" "${RES:-384}"
+fi
+echo "=== C${RES:-384} ${HOURS:-3} h, six GPUs"; $SR --ntasks=6 bash -c 'probe "$1" "$2" 12 "$0/run" 6' "$OUT" "${RES:-384}" "${HOURS:-3}"
 RC=$?
 echo "run_rc=$RC"
 exit $RC

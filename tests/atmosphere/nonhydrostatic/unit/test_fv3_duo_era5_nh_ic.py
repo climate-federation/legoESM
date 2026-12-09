@@ -164,6 +164,12 @@ def test_max_wind_and_cfl_on_a_solid_body_wind():
     np.testing.assert_allclose(vmax, 20.0, rtol=2e-2)
     np.testing.assert_allclose(cfl, vmax * 100.0 / dx_min, rtol=1e-12)
     assert 2.0e5 < dx_min < 1.0e6        # C12: about 500 to 800 km
+    # health: nothing in the 5-level column is above 2 hPa unless asked; the
+    # isothermal column's top layers are 280 K and carry the solid-body wind
+    h = probe.health(dyn, b, view, 100.0, top_pa=7.0e4)
+    assert h["max_wind"] == vmax and h["cfl"] == cfl and h["max_w"] == 0.0
+    np.testing.assert_allclose([h["top_t_min"], h["top_t_max"], h["top_t_mean"]], 280.0, rtol=1e-6)
+    assert 0.9 * vmax < h["top_max_wind"] <= vmax
     # both components count: a (3, 4) m/s wind is 5 m/s
     ua = np.asarray(view(b["state"])[0])
     three_four = lambda st: (np.full_like(ua, 3.0), np.full_like(ua, 4.0), None)  # noqa: E731
