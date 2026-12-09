@@ -213,3 +213,127 @@ def test_slash_in_run_name_gives_flat_output_names(tmp_path, monkeypatch):
     assert tmp_path / "cmip6_rms_rank_exp_1__off.png" in saved
     assert tmp_path / "cmip6_bias_maps_exp_1__off.png" in saved
     assert all(p.parent == tmp_path for p in saved)
+
+
+# ---------------------------------------------- multi-model page cache ----
+def _nc(tmp_path, name, var, time, data, lat, lon, units, plev=None):
+    xr = pytest.importorskip("xarray")
+    dims = ("time", "lat", "lon") if plev is None else ("time", "plev", "lat", "lon")
+    coords = {"time": time, "lat": lat, "lon": lon}
+    if plev is not None:
+        coords["plev"] = plev
+    da = xr.DataArray(data, dims=dims, coords=coords, attrs={"units": units})
+    p = tmp_path / name
+    da.to_dataset(name=var).to_netcdf(p)
+    return str(p)
+
+
+def test_read_window_keeps_window_order_and_levels(tmp_path):
+    cftime = pytest.importorskip("cftime")
+    ce = _load()
+    lat, lon = np.array([-45.0, 45.0]), np.array([90.0, 270.0])
+    plev = np.array([100000.0, 50000.0, 25000.0])
+    time = [cftime.DatetimeNoLeap(1979, m, 16) for m in (1, 2, 3)]
+    data = (np.arange(3)[:, None, None, None] * 10.0
+            + np.arange(3)[None, :, None, None] + np.zeros((3, 3, 2, 2)))
+    f = _nc(tmp_path, "ta_Amon_M_amip_r1i1p1f1_gn_197901-197903.nc", "ta", time,
+            data, lat, lon, "K", plev)
+    got, _, _ = ce.read_window([f], "ta", [(1979, 3), (1979, 1)], [25000.0, 100000.0])
+    np.testing.assert_allclose(got[:, :, 0, 0], [[22.0, 20.0], [2.0, 0.0]])
+    with pytest.raises(LookupError, match="plev 85000"):
+        ce.read_window([f], "ta", [(1979, 1)], [85000.0])
+    # window_mean is the mean of read_window, unchanged for a single level
+    m, _, _ = ce.window_mean([f], "ta", [(1979, 1), (1979, 2)], plev=50000.0)
+    np.testing.assert_allclose(m, 6.0)
+
+
+def test_read_year_days_whole_model_year_and_missing_day(tmp_path):
+    cftime = pytest.importorskip("cftime")
+    ce = _load()
+    lat, lon = np.array([-45.0, 45.0]), np.array([90.0, 270.0])
+    t360 = [cftime.Datetime360Day(1980, m, d) for m in range(1, 13) for d in range(1, 31)]
+    f = _nc(tmp_path, "rlut_day_M_amip_r1i1p1f1_gn_19800101-19801230.nc", "rlut",
+            t360, np.ones((360, 2, 2)), lat, lon, "W m-2")
+    a, dates, *_rest, cal = ce.read_year_days([f], "rlut", [1980])
+    assert a.shape == (360, 2, 2) and cal == "360_day" and dates[-1] == (1980, 12, 30)
+    assert ce.days_in_year(1980, "standard") == 366
+    assert ce.days_in_year(1980, "noleap") == 365
+    tnl = [t for t in (cftime.DatetimeNoLeap(1979, 1, 1) + __import__("datetime").timedelta(days=i)
+                       for i in range(365)) if not (t.month == 7 and t.day == 4)]
+    g = _nc(tmp_path, "rlut_day_N_amip_r1i1p1f1_gn_19790101-19791231.nc", "rlut",
+            tnl, np.ones((364, 2, 2)), lat, lon, "W m-2")
+    with pytest.raises(LookupError, match="364 daily steps"):
+        ce.read_year_days([g], "rlut", [1979])
+
+
+def test_covers_refuses_a_coarser_native_grid():
+    ce = _load()
+    mlat = np.arange(-88.75, 90.0, 2.5)
+    mlon = np.arange(0.0, 360.0, 2.5)
+    fine = (np.arange(-89.5, 90.0, 1.0), np.arange(0.5, 360.0, 1.0))
+    t63 = (np.linspace(-87.86, 87.86, 64), np.arange(128) * 2.8125)
+    assert ce.covers(*fine, mlat, mlon)
+    assert not ce.covers(*t63, mlat, mlon)
+
+
+def test_lat_bin_zonal_known_answer_and_nan():
+    ce = _load()
+    src = np.array([-3.0, -1.0, 1.0, 3.0])
+    zm = np.array([[1.0, 2.0, 3.0, 4.0], [1.0, np.nan, 3.0, 4.0]])
+    got = ce.lat_bin_zonal(zm, src, np.array([-2.0, 2.0]))
+    w = np.cos(np.deg2rad(src))
+    np.testing.assert_allclose(got[0], [(w[0] + 2 * w[1]) / (w[0] + w[1]), (3 * w[2] + 4 * w[3]) / (w[2] + w[3])])
+    assert np.isnan(got[1, 0]) and np.isfinite(got[1, 1])
+    assert np.isnan(ce.lat_bin_zonal(zm, src, np.array([-20.0, -16.0]))).all()
+
+
+def test_fixed_set_ignores_only_the_exempt_cloud_water():
+    ce = _load()
+    mon, day = ce.mmm_keys()
+    full = {k: "ok" for k in mon}
+    st = {"A": dict(full), "B": dict(full, mon_clwvi="no Amon clwvi"),
+          "C": dict(full, mon_tauu="no Amon tauu"), "D": dict(full, **{k: "x" for k in day})}
+    assert ce.fixed_set(st) == ["A", "B", "D"]
+    assert "mon_clivi" in mon and "zm_va" in mon and "lev_zg500" in mon
+
+
+def test_bin_failure_excludes_the_model_instead_of_stopping():
+    pytest.importorskip("xarray")
+    ce = _load()
+    mlat = np.arange(-87.5, 90.0, 5.0)
+    mlon = np.arange(2.5, 360.0, 5.0)
+    f = np.ones((36, 72))
+    f[3, :] = np.nan                               # a whole row of cells empty
+    with pytest.raises(LookupError, match="no reference data"):
+        ce._bin_or_exclude(f, mlat, mlon, mlat, mlon, "M x")
+
+
+def test_reference_first_year_selects_one_calendar_year(tmp_path):
+    xr = pytest.importorskip("xarray")
+    ce = _load()
+    lat = np.arange(-87.5, 90.0, 5.0)
+    lon = np.arange(2.5, 360.0, 5.0)
+    time = xr.date_range("1979-01-01", periods=36, freq="MS", use_cftime=False) + np.timedelta64(14, "D")
+    year = np.array([t.year for t in time.to_pydatetime()], float)
+    (tmp_path / "tas").mkdir()
+    xr.Dataset({"tas": (("time", "lat", "lon"), np.broadcast_to(year[:, None, None], (36, lat.size, lon.size)).copy())},
+               coords={"time": time, "lat": lat, "lon": lon}).to_netcdf(tmp_path / "tas" / "tas.nc")
+    one = ce.rb._ref_clim("tas", [1, 2], lat, lon, src=str(tmp_path), first_year=1980, last_year=1980)
+    np.testing.assert_allclose(one, 1980.0)
+    both = ce.rb._ref_clim("tas", [1], lat, lon, src=str(tmp_path), last_year=1980)   # default start 1979
+    np.testing.assert_allclose(both, 1979.5)
+
+
+def test_stationary_eddy_flux_known_answer_and_below_ground():
+    ce = _load()
+    lon = np.deg2rad(np.arange(0.0, 360.0, 10.0))
+    v = 2.0 + 3.0 * np.cos(lon)
+    t = 250.0 + 4.0 * np.cos(lon) + 1.0 * np.sin(lon)
+    got = ce.stationary_eddy_flux(v[None], t[None])
+    np.testing.assert_allclose(got, [6.0], rtol=1e-12)          # mean of 3 cos * 4 cos = 6
+    vn, tn = v.copy(), t.copy()
+    vn[:18] = np.nan                                            # half the circle below ground
+    ok = np.isfinite(vn)
+    want = np.mean((v[ok] - v[ok].mean()) * (t[ok] - t[ok].mean()))
+    np.testing.assert_allclose(ce.stationary_eddy_flux(vn[None], tn[None]), [want], rtol=1e-12)
+    assert np.isnan(ce.stationary_eddy_flux(np.full((1, 36), np.nan), t[None]))[0]

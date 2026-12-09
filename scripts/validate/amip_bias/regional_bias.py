@@ -211,13 +211,17 @@ def bin_to_model(arr, rlat, rlon, mlat, mlon, label="reference",
     return (num / den).reshape(mlat.size, mlon.size)
 
 
-def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False):
+def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False, last_year=None,
+              first_year=None):
     """Reference monthly climatology BINNED onto the model grid, >=REF_MIN_YEAR.
 
     ``src`` overrides the default dataset directory for ``var`` (``_SOURCE``),
     so a caller can score the SAME variable against a different observational
     dataset -- e.g. ESACCI-CLOUD rather than ERA5 for ``clt`` -- without a
-    second copy of this loader.
+    second copy of this loader.  ``last_year`` caps the record (e.g. 1979 for a
+    year-matched AMIP comparison); default None keeps the full record.
+    ``first_year`` likewise starts it later (default REF_MIN_YEAR); with
+    ``first_year == last_year`` the reference is that one calendar year.
     """
     src = _SOURCE.get(var) if src is None else src
     if src is None:
@@ -229,7 +233,8 @@ def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False):
         else xr.open_dataset(fs[0])
     if var not in d:
         return None
-    v = d[var].sel(time=slice(f"{REF_MIN_YEAR}-01-01", None))
+    v = d[var].sel(time=slice(f"{REF_MIN_YEAR if first_year is None else first_year}-01-01",
+                              None if last_year is None else f"{last_year}-12-31"))
     if v.time.size == 0:
         return None
     # HONOUR valid_min / valid_max BEFORE averaging.  GPCP stores its

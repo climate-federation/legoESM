@@ -36,6 +36,7 @@ import os
 import pathlib
 import re
 import sys
+import warnings
 
 import numpy as np
 
@@ -55,7 +56,11 @@ VARS = ["albedo", "rsut", "rlut", "clt", "tas", "prw", "evspsbl", "pr"]
 # be a silent unit error, not a bias.
 _UNITS = {"rsut": "W m-2", "rsdt": "W m-2", "rlut": "W m-2", "clt": "%",
           "tas": "K", "prw": "kg m-2", "evspsbl": "kg m-2 s-1",
-          "pr": "kg m-2 s-1"}
+          "pr": "kg m-2 s-1", "psl": "Pa", "ua": "m s-1", "zg": "m",
+          "rsutcs": "W m-2", "rlutcs": "W m-2", "hfls": "W m-2",
+          "hfss": "W m-2", "rsds": "W m-2", "rsus": "W m-2", "rlds": "W m-2",
+          "rlus": "W m-2", "tauu": "Pa", "clwvi": "kg m-2", "clivi": "kg m-2",
+          "ta": "K", "va": "m s-1", "hus": "1", "hur": "%"}
 # Published CMIP6 fields whose stored values contradict their own metadata.
 # User decision 2026-10-15: CORRECT these, and only these -- the key is exact
 # (model, variable, member, version directory), so a re-published version or
@@ -168,9 +173,10 @@ def list_models(root=CMIP6_AMIP):
     return out
 
 
-def model_files(root, inst, model, member, var):
-    """(grid, version, files) for one variable; None if not published."""
-    base = f"{root}/{inst}/{model}/amip/{member}/Amon/{var}"
+def model_files(root, inst, model, member, var, table="Amon"):
+    """(grid, version, files) for one variable of one CMOR table (``Amon``,
+    ``day``); None if not published."""
+    base = f"{root}/{inst}/{model}/amip/{member}/{table}/{var}"
     grids = sorted(os.listdir(base)) if os.path.isdir(base) else []
     if not grids:
         return None
@@ -182,7 +188,7 @@ def model_files(root, inst, model, member, var):
     # second time as "<var>_Amon_amip_<model>_...", so a bare *.nc glob reads
     # each month twice.
     files = sorted(glob.glob(f"{base}/{grids[0]}/{vers[-1]}/"
-                             f"{var}_Amon_{model}_amip_{member}_{grids[0]}_*.nc"))
+                             f"{var}_{table}_{model}_amip_{member}_{grids[0]}_*.nc"))
     return grids[0], vers[-1], files
 
 
@@ -195,47 +201,148 @@ def _overlaps(path, window):
     return any(a <= y * 100 + mo <= b for y, mo in window)
 
 
-def window_mean(files, var, window):
-    """Mean over the window months of one CMIP6 variable on its native grid.
+def _select_levels(ds, v, plevs):
+    """``v`` restricted to the pressure levels ``plevs`` [Pa], in that order;
+    each must be in the file to within 1 Pa (no interpolation)."""
+    if set(v.dims) != {"time", "plev", "lat", "lon"}:
+        raise LookupError(f"not a (time, plev, lat, lon) field (dims {v.dims})")
+    pf = np.asarray(ds["plev"], float)
+    idx = []
+    for p in plevs:
+        k = np.flatnonzero(np.abs(pf - p) < 1.0)
+        if k.size != 1:
+            raise LookupError(f"plev {p:g} Pa not in the file")
+        idx.append(int(k[0]))
+    return v.isel(plev=idx).transpose("time", "plev", "lat", "lon")
 
-    Returns ``(field[lat, lon], lat, lon)``; raises ``LookupError`` with the
-    reason when the model cannot be used (missing month, wrong unit, grid that
-    is not a 1-D lat/lon product).
+
+def _read_steps(files, var, key_of, want, plevs=None):
+    """{key: field} for every time step whose ``key_of(time)`` is in ``want``.
+
+    Shared by the monthly window reader and the daily-year reader: unit check,
+    level selection, (time, lat, lon) check, identical lat/lon across files,
+    duplicate time steps refused.  Fields are float64 on the native grid,
+    ``(lat, lon)`` or ``(plev, lat, lon)``.
     """
     import xarray as xr
-    if not files:
-        raise LookupError("no CMOR-named file in the version directory")
-    files = [f for f in files if _overlaps(f, window)]
-    if not files:
-        raise LookupError("no file covers the window")
-    want = set(window)
-    slices, seen, lat, lon = [], [], None, None
-    for path in files:              # no dask here: read only the window slices
+    got, lat, lon, cal = {}, None, None, None
+    for path in files:              # no dask here: read only the wanted slices
         with xr.open_dataset(path, decode_times=xr.coders.CFDatetimeCoder(
                 use_cftime=True)) as ds:
             v = ds[var]
             units = v.attrs.get("units")
             if units != _UNITS[var]:
                 raise LookupError(f"units {units!r}, expected {_UNITS[var]!r}")
-            if set(v.dims) != {"time", "lat", "lon"}:
+            if plevs is not None:
+                v = _select_levels(ds, v, plevs)
+            elif set(v.dims) != {"time", "lat", "lon"}:
                 raise LookupError(f"not a (time, lat, lon) field (dims {v.dims})")
-            ym = list(zip(v["time"].dt.year.values.tolist(),
-                          v["time"].dt.month.values.tolist()))
-            pick = [i for i, x in enumerate(ym) if x in want]
-            if pick:
-                seen += [ym[i] for i in pick]
-                slices.append(np.asarray(v.isel(time=pick).transpose(
-                    "time", "lat", "lon"), dtype=np.float64))
-                la = np.asarray(ds["lat"], dtype=np.float64)
-                lo = np.asarray(ds["lon"], dtype=np.float64) % 360.0
-                if lat is not None and not (np.array_equal(la, lat)
-                                            and np.array_equal(lo, lon)):
-                    raise LookupError("lat/lon differ between files")
-                lat, lon = la, lo
-    if sorted(seen) != sorted(window):
+            else:
+                v = v.transpose("time", "lat", "lon")
+            keys = [key_of(t) for t in v["time"].values]
+            pick = [i for i, k in enumerate(keys) if k in want]
+            if not pick:
+                continue
+            a = np.asarray(v.isel(time=pick), dtype=np.float64)
+            for i, row in zip(pick, a):
+                if keys[i] in got:
+                    raise LookupError(f"time step {keys[i]} duplicated")
+                got[keys[i]] = row
+            la = np.asarray(ds["lat"], dtype=np.float64)
+            lo = np.asarray(ds["lon"], dtype=np.float64) % 360.0
+            if lat is not None and not (np.array_equal(la, lat)
+                                        and np.array_equal(lo, lon)):
+                raise LookupError("lat/lon differ between files")
+            lat, lon = la, lo
+            cal = v["time"].values[0].calendar
+    return got, lat, lon, cal
+
+
+def read_window(files, var, window, plevs=None):
+    """One CMIP6 variable at each window month, native grid.
+
+    Returns ``(fields[n_window, (n_plev,) lat, lon], lat, lon)`` in window
+    order; raises ``LookupError`` with the reason when the model cannot be
+    used (missing or duplicated month, wrong unit, grid that is not a 1-D
+    lat/lon product, a level not in the file).
+    """
+    if not files:
+        raise LookupError("no CMOR-named file in the version directory")
+    files = [f for f in files if _overlaps(f, window)]
+    if not files:
+        raise LookupError("no file covers the window")
+    got, lat, lon, _ = _read_steps(files, var, lambda t: (t.year, t.month),
+                                   set(window), plevs)
+    if sorted(got) != sorted(window):
         raise LookupError(f"window months missing or duplicated: got "
-                          f"{sorted(seen)}, need {sorted(window)}")
-    return np.concatenate(slices).mean(axis=0), lat, lon
+                          f"{sorted(got)}, need {sorted(window)}")
+    return np.stack([got[k] for k in window]), lat, lon
+
+
+def window_mean(files, var, window, plev=None):
+    """Mean over the window months of one CMIP6 variable on its native grid.
+
+    Returns ``(field[lat, lon], lat, lon)``; raises ``LookupError`` with the
+    reason when the model cannot be used (missing month, wrong unit, grid that
+    is not a 1-D lat/lon product).  ``plev`` [Pa] selects one pressure level of
+    a (time, plev, lat, lon) field; the file must carry that level exactly.
+    """
+    f, lat, lon = read_window(files, var, window,
+                              None if plev is None else [plev])
+    return (f if plev is None else f[:, 0]).mean(axis=0), lat, lon
+
+
+def _overlaps_years(path, years):
+    """Does a daily CMOR filename's YYYYMMDD-YYYYMMDD range touch the years?"""
+    m = re.search(r"_(\d{8})-(\d{8})\.nc$", path)
+    if m is None:
+        return True
+    a, b = int(m.group(1)[:4]), int(m.group(2)[:4])
+    return any(a <= y <= b for y in years)
+
+
+def days_in_year(year, calendar):
+    """Number of days of ``year`` in a CF calendar (365_day, 360_day, ...)."""
+    import cftime
+    return (cftime.datetime(year + 1, 1, 1, calendar=calendar)
+            - cftime.datetime(year, 1, 1, calendar=calendar)).days
+
+
+def read_year_days(files, var, years, plev=None):
+    """Every daily step of the calendar ``years`` in the model's OWN calendar.
+
+    The model's year is used whole (360, 365 or 366 days): band-pass and
+    wave statistics need its continuous daily sequence, and a model calendar
+    cannot be mapped day by day onto another.  Returns ``(fields[n_day, lat,
+    lon], dates[(y, m, d)], lat, lon, calendar)``; a missing or duplicated day
+    is a ``LookupError`` (the model is excluded, never patched).
+    """
+    if not files:
+        raise LookupError("no CMOR-named file in the version directory")
+    files = [f for f in files if _overlaps_years(f, years)]
+    if not files:
+        raise LookupError("no file covers the window years")
+    got, lat, lon, cal = _read_steps(
+        files, var, lambda t: (t.year, t.month, t.day), _AnyDayOf(years),
+        None if plev is None else [plev])
+    if not got:
+        raise LookupError(f"no daily step in {list(years)}")
+    need = sum(days_in_year(y, cal) for y in years)
+    if len(got) != need:
+        raise LookupError(f"{len(got)} daily steps in {list(years)}, the "
+                          f"{cal} calendar has {need}")
+    dates = sorted(got)
+    a = np.stack([got[k] for k in dates])
+    return (a if plev is None else a[:, 0]), dates, lat, lon, cal
+
+
+class _AnyDayOf:
+    """Membership test 'time step falls in one of the years' for _read_steps."""
+    def __init__(self, years):
+        self.years = set(years)
+
+    def __contains__(self, key):
+        return key[0] in self.years
 
 
 def model_field(var, files_by_var, window, mlat, mlon, factors=None):
@@ -253,6 +360,295 @@ def model_field(var, files_by_var, window, mlat, mlon, factors=None):
     if var == "albedo":
         return bm._toa_albedo(binned("rsut"), binned("rsdt"))[0]
     return binned(var)
+
+
+# ------------------------------------------- multi-model page: per-model cache ----
+# What the "legoESM vs CMIP6 multi-model" page reads from every CMIP6 model,
+# computed ONCE per window (the run's (year, month) pairs) on the legoESM CMOR
+# grid and stored one file per model, so every run of the same window reuses it.
+MMM_MON2D = ["rsdt", "rsut", "rlut", "rsutcs", "rlutcs", "clt", "tas", "prw",
+             "pr", "evspsbl", "psl", "hfls", "hfss", "rsds", "rsus", "rlds",
+             "rlus", "tauu", "clwvi", "clivi"]
+MMM_MON3D = ["ta", "ua", "va", "hus", "hur", "zg"]
+# single pressure levels [Pa] of a 3-D variable also kept as full maps
+MMM_LEVEL_MAPS = {"ua": (85000.0, 25000.0, 20000.0), "zg": (50000.0,), "ta": (85000.0, 20000.0),
+                  "hus": (85000.0,)}
+# daily: variable -> pressure level [Pa] (None = 2-D); what the suite's daily
+# figures read (tropical OLR Hovmoller, storm tracks at the run's zg level)
+MMM_DAILY = {"rlut": None, "zg": 85000.0}
+# left out of the FIXED-set definition (user rule: only these two, and only
+# because they shrink the set markedly); still plotted with their own N
+MMM_FIXED_EXEMPT = ("clwvi", "clivi")
+MMM_HOV_LAT = 15.0          # suite sec_hovmoller: 15S-15N band
+
+
+def level_key(var, plev):
+    return f"lev_{var}{int(round(plev / 100.0))}"
+
+
+def mmm_keys():
+    """Every cache key, monthly keys first; the fixed set needs all MONTHLY
+    keys except those of MMM_FIXED_EXEMPT."""
+    mon = ([f"mon_{v}" for v in MMM_MON2D] + [f"zm_{v}" for v in MMM_MON3D] + ["zm_vT"]
+           + [level_key(v, p) for v, ps in MMM_LEVEL_MAPS.items() for p in ps])
+    day = [f"day_{v}" for v in MMM_DAILY]
+    return mon, day
+
+
+def covers(rlat, rlon, mlat, mlon):
+    """True when every target lat band and lon band receives at least one
+    native grid point (the bin_to_model cell assignment).  A native grid
+    coarser than the target leaves empty bands; such a model is excluded, as
+    bin_to_model refuses to fill them."""
+    dlat, dlon = float(mlat[1] - mlat[0]), float(mlon[1] - mlon[0])
+    iy = ((np.asarray(rlat) - (mlat[0] - dlat / 2)) // dlat).astype(int)
+    ix = ((np.asarray(rlon) - (mlon[0] - dlon / 2)) % 360.0 // dlon).astype(int)
+    iy = iy[(iy >= 0) & (iy < mlat.size)]
+    return (np.unique(iy).size == mlat.size
+            and np.unique(np.clip(ix, 0, mlon.size - 1)).size == mlon.size)
+
+
+def lat_bin_zonal(zm, src_lat, mlat):
+    """(..., n_src_lat) zonal means -> (..., n_model_lat): cos-lat weighted
+    mean of the source latitudes inside each model latitude band
+    [lat - dlat/2, lat + dlat/2).  NaN propagates (a band with one NaN source
+    latitude is NaN); a band with no source latitude is NaN.  src_lat must be
+    ascending.  Used for the ERA5 sections in the validation suite too."""
+    zm = np.asarray(zm, float)
+    src_lat = np.asarray(src_lat, float)
+    dl = float(mlat[1] - mlat[0])
+    out = np.full(zm.shape[:-1] + (mlat.size,), np.nan)
+    for i, la in enumerate(mlat):
+        sel = (src_lat >= la - dl / 2) & (src_lat < la + dl / 2)
+        if not sel.any():
+            continue
+        w = np.cos(np.deg2rad(src_lat[sel]))
+        out[..., i] = (zm[..., sel] * w).sum(-1) / w.sum()
+    return out
+
+
+def stationary_eddy_flux(v, t):
+    """Zonal mean of v*T* over longitude (last axis), * = deviation from the zonal mean over the longitudes
+    where BOTH are finite (below-ground points left out); NaN where none is.  Applied to monthly means it is
+    the stationary-eddy part only: transient eddies need daily or sub-daily v and T."""
+    v, t = np.asarray(v, float), np.asarray(t, float)
+    ok = np.isfinite(v) & np.isfinite(t)
+    n = ok.sum(-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        vm = np.where(ok, v, 0.0).sum(-1) / n
+        tm = np.where(ok, t, 0.0).sum(-1) / n
+        out = np.where(ok, (v - vm[..., None]) * (t - tm[..., None]), 0.0).sum(-1) / n
+    return np.where(n > 0, out, np.nan)
+
+
+def _ascending(f, lat):
+    lat = np.asarray(lat, float)
+    return (f[..., ::-1, :], lat[::-1]) if lat[0] > lat[-1] else (f, lat)
+
+
+def _bin_or_exclude(f, lat, lon, mlat, mlon, label, allow_gaps=False):
+    """rb.bin_to_model, with its FATAL refusals turned into an exclusion of
+    this one model (LookupError) instead of a stop of the whole build."""
+    try:
+        return rb.bin_to_model(f, lat, lon, mlat, mlon, label=label,
+                               allow_gaps=allow_gaps)
+    except SystemExit as exc:
+        raise LookupError(str(exc)) from None
+
+
+def _plausible(a, label):
+    """Refuse a field carrying an undecoded fill value (|x| >= 1e15)."""
+    if np.nanmax(np.abs(a)) >= 1e15:
+        raise LookupError(f"{label}: values >= 1e15 (undecoded fill value)")
+
+
+def _why(exc):
+    """Exclusion reason: the message of a LookupError, else type + message."""
+    return str(exc) if isinstance(exc, LookupError) else f"{type(exc).__name__}: {exc}"
+
+
+def cache_model(model, inst, member, window, mlat, mlon, plevs,
+                root=CMIP6_AMIP):
+    """Every page field of one CMIP6 model on the legoESM grid.
+
+    Returns ``(arrays, status)``: ``arrays`` maps cache keys to float32 arrays,
+    ``status`` maps every key to ``"ok"`` or the exclusion reason, plus
+    ``grid_version`` and ``correction`` notes.  Keys:
+      mon_<v>      (n_window, lat, lon) monthly maps, CORRECTIONS applied
+      zm_<v>       (n_window, n_plev, lat) zonal means on ``plevs``
+                   (longitudes below the model's ground are NaN in CMIP6 output
+                   and left out of its zonal mean; NaN when all are)
+      lev_<v><hPa> (n_window, lat, lon) single-level maps
+      day_rlut     (n_day, lon) 15S-15N cos-lat mean, interpolated to mlon
+                   (suite sec_hovmoller's treatment of ERA5)
+      day_zg       (n_day, lat, lon) binned daily height at MMM_DAILY level
+                   (a cell is NaN unless every native sample in it has data)
+    """
+    arrays, status, notes, keep3d = {}, {}, {}, {}
+    years = sorted({y for y, _ in window})
+
+    def files(v, table="Amon"):
+        try:
+            got = model_files(root, inst, model, member, v, table)
+        except SystemExit as exc:          # e.g. two grids published: not ours to choose
+            raise LookupError(str(exc)) from None
+        if got is None:
+            raise LookupError(f"no {table} {v} published")
+        notes[f"{table}:{v}"] = f"{got[0]}/{got[1]}"
+        return got
+
+    def native(v, plevs_=None):
+        g, ver, fs = files(v)
+        a, lat, lon = read_window(fs, v, window, plevs_)
+        fac, why = correction(model, v, member, ver)
+        if why is not None:
+            a = a * fac
+            notes[f"correction:{v}"] = f"x {fac:g}: {why}"
+        _plausible(a, v)
+        a, lat = _ascending(a, lat)
+        if not covers(lat, lon, mlat, mlon):
+            raise LookupError(f"native grid {lat.size}x{lon.size} coarser than "
+                              f"the {mlat.size}x{mlon.size} comparison grid")
+        return a, lat, lon
+
+    for v in MMM_MON2D:
+        try:
+            a, lat, lon = native(v)
+            arrays[f"mon_{v}"] = np.stack([_bin_or_exclude(x, lat, lon, mlat, mlon, f"{model} {v}")
+                                           for x in a]).astype(np.float32)
+            status[f"mon_{v}"] = "ok"
+        except (LookupError, OSError, ValueError, KeyError, SystemExit) as exc:
+            status[f"mon_{v}"] = _why(exc)
+    for v in MMM_MON3D:
+        lev = MMM_LEVEL_MAPS.get(v, ())
+        keys = [f"zm_{v}"] + [level_key(v, p) for p in lev]
+        try:
+            a, lat, lon = native(v, list(plevs))            # (n, plev, lat, lon)
+            with warnings.catch_warnings():         # all-NaN rows -> NaN, by design
+                warnings.simplefilter("ignore", RuntimeWarning)
+                zm = np.nanmean(a, axis=-1)                # (n, plev, src_lat)
+            arrays[f"zm_{v}"] = lat_bin_zonal(zm, lat, mlat).astype(np.float32)
+            status[f"zm_{v}"] = "ok"
+            if v in ("ta", "va"):
+                keep3d[v] = (a, lat, lon)
+            for p, k in zip(lev, keys[1:]):
+                j = int(np.flatnonzero(np.abs(np.asarray(plevs) - p) < 1.0)[0])
+                try:
+                    # a cell is NaN unless every native point in it has a value (850 hPa lies below
+                    # some models' ground there); the comparison then keeps only cells all carry
+                    arrays[k] = np.stack([_bin_or_exclude(x, lat, lon, mlat, mlon, f"{model} {k}", allow_gaps=True)
+                                          for x in a[:, j]]).astype(np.float32)
+                    status[k] = "ok"
+                except LookupError as exc:
+                    status[k] = str(exc)
+        except (LookupError, OSError, ValueError, KeyError, SystemExit) as exc:
+            for k in keys:
+                status[k] = _why(exc)
+    # stationary-eddy heat flux [v*T*] of the monthly means (zonal deviations of the monthly fields)
+    if "ta" in keep3d and "va" in keep3d:
+        (t3, lat_t, lon_t), (v3, lat_v, lon_v) = keep3d["ta"], keep3d["va"]
+        if t3.shape == v3.shape and np.array_equal(lat_t, lat_v) and np.array_equal(lon_t, lon_v):
+            arrays["zm_vT"] = lat_bin_zonal(stationary_eddy_flux(v3, t3), lat_t, mlat).astype(np.float32)
+            status["zm_vT"] = "ok"
+        else:
+            status["zm_vT"] = "ta and va on different grids"
+    else:
+        status["zm_vT"] = "needs zm_ta and zm_va"
+    keep3d.clear()
+    for v, p in MMM_DAILY.items():
+        k = f"day_{v}"
+        try:
+            g, ver, fs = files(v, "day")
+            a, dates, lat, lon, cal = read_year_days(fs, v, years, p)
+            _plausible(a, k)
+            a, lat = _ascending(a, lat)
+            if not covers(lat, lon, mlat, mlon):
+                raise LookupError(f"native grid {lat.size}x{lon.size} coarser than "
+                                  f"the {mlat.size}x{mlon.size} comparison grid")
+            if v == "rlut":
+                sel = np.abs(lat) <= MMM_HOV_LAT
+                w = np.cos(np.deg2rad(lat[sel]))
+                h = np.tensordot(a[:, sel, :], w / w.sum(), axes=([1], [0]))
+                if not np.isfinite(h).all():
+                    raise LookupError("non-finite daily OLR in 15S-15N")
+                o = np.argsort(lon)
+                arrays[k] = np.stack([np.interp(mlon, lon[o], x[o], period=360.0)
+                                      for x in h]).astype(np.float32)
+            else:
+                arrays[k] = np.stack([_bin_or_exclude(x, lat, lon, mlat, mlon, f"{model} {k}",
+                                                      allow_gaps=True) for x in a]).astype(np.float32)
+            arrays[f"{k}_dates"] = np.asarray(dates, dtype=np.int32)
+            notes[f"{k}_calendar"] = cal
+            status[k] = "ok"
+        except (LookupError, OSError, ValueError, KeyError, SystemExit) as exc:
+            status[k] = _why(exc)
+    return arrays, {"status": status, "notes": notes, "member": member,
+                    "institute": inst}
+
+
+def _cache_job(args):
+    model, inst, member, window, mlat, mlon, plevs, root, out = args
+    import json
+    import time
+    t0 = time.time()
+    arrays, meta = cache_model(model, inst, member, window, mlat, mlon, plevs, root)
+    np.savez(out / f"{model}.npz", **arrays)
+    meta["seconds"] = round(time.time() - t0, 1)
+    json.dump(meta, open(out / f"{model}.json", "w"), indent=1)
+    return model, meta
+
+
+def fixed_set(status_by_model):
+    """Models whose every MONTHLY key is "ok", except MMM_FIXED_EXEMPT keys."""
+    mon, _ = mmm_keys()
+    # zm_vT is derived from ta and va (it needs both on ONE grid, which staggered-grid models do not publish),
+    # so it is not a published variable and does not define the set
+    need = [k for k in mon if k != "zm_vT" and not any(k == f"mon_{v}" for v in MMM_FIXED_EXEMPT)]
+    return sorted(m for m, st in status_by_model.items()
+                  if all(st.get(k) == "ok" for k in need))
+
+
+def build_cache(run, out, root=CMIP6_AMIP, workers=8, only=None):
+    """Write <out>/<model>.npz + .json for every model and <out>/inventory.json.
+
+    The window, grid and pressure levels are the run's (``run_window``,
+    its tas grid, its ta levels); every run with the same window reuses the
+    files.  ``only`` limits the build to some models (a partial inventory is
+    then written; the fixed set is only defined on a full build).
+    """
+    import json
+    from multiprocessing import Pool
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    window = run_window(run)
+    check_window(window)
+    d = rb._load_model(run, "tas")
+    mlat, mlon = np.asarray(d.lat, float), np.asarray(d.lon, float) % 360.0
+    plevs = np.asarray(rb._load_model(run, "ta")["plev"], float)
+    models = list_models(root)
+    unusable = sorted({d.split("/")[-2] for d in glob.glob(f"{root}/*/*/amip")}
+                      - set(models))
+    todo = [m for m in models if only is None or m in only]
+    jobs = [(m, *models[m], window, mlat, mlon, plevs, root, out) for m in todo]
+    print(f"cache {len(jobs)} models, window {window_label(window)}, grid "
+          f"{mlat.size}x{mlon.size}, {plevs.size} levels, {workers} workers",
+          flush=True)
+    res = {}
+    with Pool(workers) as p:
+        for m, meta in p.imap_unordered(_cache_job, jobs):
+            bad = sorted(k for k, s in meta["status"].items() if s != "ok")
+            print(f"  {m:<20} {meta['seconds']:7.1f}s  not usable: {bad}", flush=True)
+            res[m] = meta
+    inv = {"window": window, "label": window_label(window), "run": str(run),
+           "lat": mlat.tolist(), "lon": mlon.tolist(), "plev": plevs.tolist(),
+           "keys": mmm_keys(), "fixed_exempt": list(MMM_FIXED_EXEMPT),
+           "complete": only is None, "no_r1_member": unusable,
+           "models": {m: res[m] for m in sorted(res)}}
+    if only is None:
+        inv["fixed_set"] = fixed_set({m: r["status"] for m, r in res.items()})
+        print(f"fixed set: {len(inv['fixed_set'])} models", flush=True)
+    json.dump(inv, open(out / "inventory.json", "w"), indent=1)
+    return inv
 
 
 # ------------------------------------------------------------ statistics ----
@@ -529,7 +925,17 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--build-cache", dest="build_cache", action="store_true",
+                    help="write the multi-model page cache (one file per CMIP6 "
+                         "model, the run's window and grid) to --out and stop")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--only", default=None,
+                    help="comma-separated models (cache build only; partial)")
     args = ap.parse_args(argv)
+    if args.build_cache:
+        build_cache(args.run, args.out, workers=args.workers,
+                    only=None if args.only is None else args.only.split(","))
+        return 0
     window, rows, excluded, meta = collect(args.run, VARS)
     instrument_check(rows)
     print("  spread percentiles (min, 1, 50) and z summary:")
