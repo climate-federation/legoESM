@@ -98,13 +98,17 @@ def budgets(dyn, bundle, view):
     hs6 = dyn.grid.ctx_np.get("hs6")
     hs = (jnp.zeros((6, n, n)) if hs6 is None else
           jnp.asarray(np.stack([np.asarray(h)[ci, ci] for h in hs6])))
-    te2 = _audit().fv3_nh_column_energy(
-        jnp.asarray(st["pt"])[:, ci, ci], delp, jnp.asarray(st["delz"]),
-        jnp.asarray(st["w"])[:, ci, ci], hs,
-        lambda cpt: _ke_column_jax(delp, st["u"], st["v"], stk("rsin2"),
-                                   stk("cosa_s"), cp_times=cpt, n=n, ng=ng),
-        cv=FV3_CP_AIR - FV3_RDGAS, grav=FV3_GRAV)
-    return {"energy": float(global_area_sum(te2, cells)) / FV3_GRAV,
+    pt, w = jnp.asarray(st["pt"])[:, ci, ci], jnp.asarray(st["w"])[:, ci, ci]
+    cv = FV3_CP_AIR - FV3_RDGAS
+    ke_col = lambda cpt: _ke_column_jax(delp, st["u"], st["v"], stk("rsin2"),  # noqa: E731
+                                        stk("cosa_s"), cp_times=cpt, n=n, ng=ng)
+    te2 = _audit().fv3_nh_column_energy(pt, delp, jnp.asarray(st["delz"]), w, hs,
+                                        ke_col, cv=cv, grav=FV3_GRAV)
+    tot = lambda col: float(global_area_sum(col, cells)) / FV3_GRAV  # noqa: E731
+    # the same integral's parts (potential = energy - internal - kinetic)
+    return {"energy": tot(te2),
+            "internal_energy": tot(jnp.sum(delp * cv * pt, -1)),
+            "kinetic_energy": tot(ke_col(0.5 * w * w)),
             "dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
             "vapour_mass": float(global_area_sum(jnp.sum(delp * q, -1), cells)) / FV3_GRAV,
             "aam": float(jnp.sum(aam))}
@@ -399,6 +403,14 @@ def main(argv=None):
     for k in BUDGET_KEYS:
         x0, x1 = series[k][0], series[k][-1]
         say(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
+    from legoesm.grids.fv3_native_gridstruct import FV3_RADIUS_M
+    cell_s = 4.0 * np.pi * FV3_RADIUS_M ** 2 * args.hours * 3600.0
+    de = {k: series[k][-1] - series[k][0]
+          for k in ("energy", "internal_energy", "kinetic_energy")}
+    say(f"[ENERGY] mean rate over {args.hours:g} h, W/m2: total "
+        f"{de['energy'] / cell_s:+.3f} = internal {de['internal_energy'] / cell_s:+.3f} "
+        f"+ kinetic {de['kinetic_energy'] / cell_s:+.3f} + potential "
+        f"{(de['energy'] - de['internal_energy'] - de['kinetic_energy']) / cell_s:+.3f}")
     say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
     say("[BUDGET] fixers active: none (energy fixer and d_con are "

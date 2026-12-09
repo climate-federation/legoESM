@@ -139,6 +139,14 @@ def test_energy_instrument_sees_vertical_motion_in_one_cell(dry):
     area = float(np.asarray(dyn.grid.ctx_np["gs6"][2]["area"])[NG + 4, NG + 5])
     dp = float(np.asarray(b["state"]["delp"])[2, NG + 4, NG + 5, 1])
     np.testing.assert_allclose(got, 4.5 * dp * area / FV3_GRAV, rtol=1e-6)
+    # the parts: that energy is kinetic; internal is cv T mass for 280 K
+    b0, b1 = probe.budgets(dyn, b, view), probe.budgets(dyn, {**b, "state": st}, view)
+    np.testing.assert_allclose(b1["kinetic_energy"] - b0["kinetic_energy"], got, rtol=1e-6)
+    assert b1["internal_energy"] == b0["internal_energy"]
+    from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_RDGAS
+    mass = b0["dry_mass"] / (1.0 - Q_CONST)
+    np.testing.assert_allclose(b0["internal_energy"],
+                               (FV3_CP_AIR - FV3_RDGAS) * 280.0 * mass, rtol=1e-3)
 
 
 def test_max_wind_and_cfl_on_a_solid_body_wind():
