@@ -125,6 +125,33 @@ def test_mass_instrument_sees_one_cell(dry):
     np.testing.assert_allclose(got, area * (1.0 - Q_CONST) / FV3_GRAV, rtol=1e-6)
 
 
+def test_energy_instrument_sees_vertical_motion_in_one_cell(dry):
+    """Non-vacuity of the energy wiring: w = 3 m/s in one cell of a w = 0
+    state adds exactly 0.5 w^2 delp area / g."""
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, b = dry
+    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    e0 = probe.budgets(dyn, b, view)["energy"]
+    assert np.isfinite(e0) and e0 > 0.0
+    st = dict(b["state"])
+    st["w"] = st["w"].at[2, NG + 4, NG + 5, 1].set(3.0)
+    got = probe.budgets(dyn, {**b, "state": st}, view)["energy"] - e0
+    area = float(np.asarray(dyn.grid.ctx_np["gs6"][2]["area"])[NG + 4, NG + 5])
+    dp = float(np.asarray(b["state"]["delp"])[2, NG + 4, NG + 5, 1])
+    np.testing.assert_allclose(got, 4.5 * dp * area / FV3_GRAV, rtol=1e-6)
+
+
+def test_max_wind_and_cfl_on_a_solid_body_wind():
+    """u = U cos(lat): the reported maximum is U and CFL = U dt / dx_min."""
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, b = _build(u_solid=20.0)
+    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    vmax, cfl, dx_min = probe.max_wind_cfl(dyn, b, view, 100.0)
+    np.testing.assert_allclose(vmax, 20.0, rtol=2e-2)
+    np.testing.assert_allclose(cfl, vmax * 100.0 / dx_min, rtol=1e-12)
+    assert 2.0e5 < dx_min < 1.0e6        # C12: about 500 to 800 km
+
+
 def test_aam_helper_converges_to_solid_body_analytic():
     """Uniform layer mass on the sphere: AAM = (2/3) R M (Omega R + U) for
     u_east = U cos(lat), to round-off at C12 and C24 (measured 1.4e-14 and

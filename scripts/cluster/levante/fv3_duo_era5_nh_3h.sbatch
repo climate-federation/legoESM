@@ -30,8 +30,8 @@ echo "host $(hostname) sha $(git -c safe.directory='*' rev-parse HEAD) dirty $(g
 nvidia-smi -L
 "$PY" -c "import legoesm.atmosphere, legoesm.training, legoesm.core; print('paths', legoesm.atmosphere.__path__, legoesm.training.__path__, legoesm.core.__path__)"
 "$PY" scripts/bench/bench_fv3_duo_era5_nh_3h.py \
-  --era5-zarr gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr \
-  --date 2020-01-01T00 --resolution 384 --eta fv3_l64_gfs --km 64 \
+  --era5-zarr "${ERA5_ZARR:-/scratch/b/b381103/sfno_era5_pool/era5_2020-01-01T00.zarr}" \
+  --date 2020-01-01T00 --resolution "${RES:-192}" --eta fv3_l64_gfs --km 64 \
   --dt 150 --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours 3 \
   --plot-dir "$OUT" &
 PID=$!

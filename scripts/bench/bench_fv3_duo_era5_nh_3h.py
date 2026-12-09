@@ -7,11 +7,14 @@ Reports, in one ``[ADVANCE]`` line meant to be shared with other dycore
 arms (MPAS later): seconds of wall per simulated 3 h (compile timed
 separately, by one discarded step from the IC), devices, precision,
 cells, levels.  Then ``[BUDGET]`` lines, start -> end relative change:
-dry-air mass, water-vapour mass, axial angular momentum (FV3
-``compute_aam`` on its own ``c2l_ord2`` geographic winds).  Total energy has NO
-INSTRUMENT on the NH duo state (only the hydrostatic
-``compute_total_energy`` branch is ported) and the energy fixer / d_con
-heating are hydrostatic-only, so NO fixer runs in this step.
+dry-air mass, water-vapour mass, total energy (the NH branch of FV3
+``compute_total_energy``, the conservation audit's validated
+``fv3_nh_column_energy``) and axial angular momentum (FV3 ``compute_aam``
+on its own ``c2l_ord2`` geographic winds).  The energy fixer and d_con
+heating are hydrostatic-only, so NO fixer runs in this step: the energy
+change printed is the raw one.  ``[RATE]`` adds the per-sample reader and
+state-build time, GPU-seconds and samples per GPU-hour; ``[WIND]`` the
+maximum wind and advective CFL at t = 0 and at the end.
 
 ``--plot-dir`` writes maps (t = 0 and 3 h: surface pressure, 500 hPa
 height + wind, 500 hPa w; the 3 h surface-pressure change) and the
@@ -26,6 +29,20 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+
+BUDGET_KEYS = ("dry_mass", "vapour_mass", "energy", "aam")
+
+
+def _audit():
+    """The conservation audit's instrument module (one energy formula)."""
+    import importlib.util
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[1] / "validate/nh_dycore_conservation_audit.py"
+    spec = importlib.util.spec_from_file_location("nh_dycore_conservation_audit", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 OKABE_ITO = ("#000000", "#E69F00", "#56B4E9", "#009E73", "#F0E442",
              "#0072B2", "#D55E00", "#CC79A7")
@@ -49,10 +66,14 @@ def make_view(dyn, amat6):
 
 
 def budgets(dyn, bundle, view):
-    """fp64 global totals of a FACE bundle: dry-air and vapour mass [kg]
-    and axial angular momentum [kg m^2/s]; FV3 constants throughout."""
+    """fp64 global totals of a FACE bundle: dry-air and vapour mass [kg],
+    total energy [J] (FV3 NH ``compute_total_energy``: c_v T + interface-mean
+    geopotential + w^2/2 + D-grid KE) and axial angular momentum
+    [kg m^2/s]; FV3 constants throughout."""
     import jax.numpy as jnp
     from legoesm.core.conservation import global_area_sum
+    from legoesm.core.fv3_dynamics import _ke_column_jax
+    from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_RDGAS
     from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_GRAV, FV3_OMEGA, FV3_RADIUS_M)
@@ -67,9 +88,35 @@ def budgets(dyn, bundle, view):
     ua2 = view(bundle["state"])[2]
     aam = aam_column_from_layer_mass(ua2[:, ci, ci], delp, lat, area,
                                      FV3_RADIUS_M, g=FV3_GRAV, omega=FV3_OMEGA)
-    return {"dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
+    st = bundle["state"]
+    stk = lambda k: jnp.stack([jnp.asarray(g[k]) for g in gs])  # noqa: E731
+    hs6 = dyn.grid.ctx_np.get("hs6")
+    hs = (jnp.zeros((6, n, n)) if hs6 is None else
+          jnp.asarray(np.stack([np.asarray(h)[ci, ci] for h in hs6])))
+    te2 = _audit().fv3_nh_column_energy(
+        jnp.asarray(st["pt"])[:, ci, ci], delp, jnp.asarray(st["delz"]),
+        jnp.asarray(st["w"])[:, ci, ci], hs,
+        lambda cpt: _ke_column_jax(delp, st["u"], st["v"], stk("rsin2"),
+                                   stk("cosa_s"), cp_times=cpt, n=n, ng=ng),
+        cv=FV3_CP_AIR - FV3_RDGAS, grav=FV3_GRAV)
+    return {"energy": float(global_area_sum(te2, cells)) / FV3_GRAV,
+            "dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
             "vapour_mass": float(global_area_sum(jnp.sum(delp * q, -1), cells)) / FV3_GRAV,
             "aam": float(jnp.sum(aam))}
+
+
+def max_wind_cfl(dyn, bundle, view, dt):
+    """Maximum geographic wind speed [m/s] and the advective Courant number
+    ``|V|max * dt / dx_min`` of the outer step (the compute window)."""
+    n, ng = dyn.grid.n, dyn.grid.ng
+    ci = slice(ng, ng + n)
+    ua, va, _ = view(bundle["state"])
+    vmax = float(np.sqrt(np.asarray(ua)[:, ci, ci] ** 2
+                         + np.asarray(va)[:, ci, ci] ** 2).max())
+    gs = dyn.grid.ctx_np["gs6"]
+    dx_min = min(float(min(np.asarray(g["dx"])[ci, ci].min(),
+                           np.asarray(g["dy"])[ci, ci].min())) for g in gs)
+    return vmax, vmax * dt / dx_min, dx_min
 
 
 def fields_500(dyn, bundle, view, p_pa=5.0e4):
@@ -145,11 +192,10 @@ def plot(out_dir, f0, f1, series):
 
     fig, ax = plt.subplots(figsize=(7, 4.5))
     t_h = np.asarray(series["t_s"]) / 3600.0
-    for c, key in zip(OKABE_ITO[1:], ("dry_mass", "vapour_mass", "aam")):
+    for c, key in zip(OKABE_ITO[1:], BUDGET_KEYS):
         x = np.asarray(series[key])
         ax.semilogy(t_h[1:], np.maximum(np.abs(x[1:] / x[0] - 1.0), 1e-17),
                     color=c, label=key)
-    ax.semilogy([], [], " ", label="total energy: NO INSTRUMENT (NH)")
     ax.set_xlabel("hours")
     ax.set_ylabel("|relative change from t=0| (floor 1e-17)")
     ax.legend(fontsize=8)
@@ -202,7 +248,9 @@ def main(argv=None):
     if want not in open_era5_zarr(args.era5_zarr).time.values:
         raise SystemExit(f"{args.date} is not a time in {args.era5_zarr}; the "
                          f"loader would silently take the nearest one")
+    t_read = time.perf_counter()
     era5 = load_era5_ic(args.era5_zarr, int(y), int(mo), int(d), int(h))
+    read_s = time.perf_counter() - t_read
     print(f"[IC] {args.era5_zarr} time {want} (exact) "
           f"plev {np.asarray(era5.plev_Pa).size} lat {np.asarray(era5.lat).size}",
           flush=True)
@@ -220,7 +268,10 @@ def main(argv=None):
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
     cfg = FV3DuoConfig(hydrostatic=False, **common)
     dyn = FV3DuoDynamicsModel(grid, cfg)
+    t_ic = time.perf_counter()
     ic = era5_to_fv3_duo_bundle(era5, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=dyn)
+    jax.block_until_ready(ic)
+    ic_s = time.perf_counter() - t_ic
     del hydro
     view = make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
     sha = git_provenance(Path(__file__)).commit[:12]
@@ -236,6 +287,7 @@ def main(argv=None):
     series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, b, view).items()}}
     f0 = fields_500(dyn, b, view) if args.plot_dir else None
     wmax0 = float(np.abs(np.asarray(b["state"]["w"])).max())
+    wind0 = max_wind_cfl(dyn, b, view, args.dt)
     steps_s = []
     for i in range(n_steps):
         t = time.perf_counter()
@@ -261,13 +313,27 @@ def main(argv=None):
     print(f"[MEMORY] peak device bytes in use "
           f"{mem.get('peak_bytes_in_use', float('nan')) / 2**30:.2f} GiB "
           f"(jax allocator; NaN = backend reports none)", flush=True)
-    for k in ("dry_mass", "vapour_mass", "aam"):
+    n_dev = 1
+    per_sample = run_s + read_s + ic_s
+    print(f"[RATE] reader {read_s:.1f} s + state build (remap to the cube, "
+          f"vertical interpolation, NH start) {ic_s:.1f} s + advance "
+          f"{run_s:.1f} s = {per_sample:.1f} s per sample on {n_dev} device(s): "
+          f"{run_s * n_dev:.1f} GPU-s advance, "
+          f"{3600.0 / (per_sample * n_dev):.1f} samples per GPU-hour "
+          f"(compile excluded; state build includes its own one-off compiles)",
+          flush=True)
+    wind1 = max_wind_cfl(dyn, b, view, args.dt)
+    for tag, (vm, cfl, dxm) in (("t=0", wind0), ("t=end", wind1)):
+        print(f"[WIND] {tag}: max |V| {vm:.1f} m/s, advective CFL {cfl:.3f} per "
+              f"outer step ({cfl / (cfg.k_split * cfg.n_split):.4f} per acoustic "
+              f"substep), dx_min {dxm:.0f} m")
+    for k in BUDGET_KEYS:
         x0, x1 = series[k][0], series[k][-1]
         print(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
     print("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
-    print("[BUDGET] total_energy: NO INSTRUMENT (no NH total-energy routine); "
-          "fixers active: none (energy fixer and d_con are hydrostatic-only)")
+    print("[BUDGET] fixers active: none (energy fixer and d_con are "
+          "hydrostatic-only); the energy change is the raw one")
     print(f"[W] max|w| t=0 {wmax0:.3e} t=end "
           f"{float(np.abs(np.asarray(b['state']['w'])).max()):.3e} m/s", flush=True)
     if args.plot_dir:
