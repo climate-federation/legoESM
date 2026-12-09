@@ -82,6 +82,14 @@ from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
     update_physics_state,
 )
+from legoesm.atmosphere.physics.gradient import (
+    PhysicsGradientConfig,
+    apply_freeze,
+    require_default_gradient,
+    require_gradient_targets,
+    validate_physics_gradient,
+    wrap_physics_fn,
+)
 from legoesm.atmosphere.physics._shared import zero_like_tracers
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
@@ -116,6 +124,10 @@ class PhysicsConfig(NamedTuple):
         Gravity wave drag configuration (schemes: "rayleigh", "lindzen",
         "mcfarlane", "hines", "prognostic_spectral", "e3sm_cam",
         "ml_emulator", "none").
+    gradient : PhysicsGradientConfig
+        How the physics is differentiated (frozen modules, gradient stops,
+        kernel backward overrides); never changes forward values.  Default:
+        the exact derivative.  Hydrostatic/MPAS builder only.
     """
     radiation: RadiationConfig = RadiationConfig()
     convection: ConvectionConfig = ConvectionConfig()
@@ -127,6 +139,8 @@ class PhysicsConfig(NamedTuple):
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
+    # Derivative treatment of the physics (gradient.py); default = exact.
+    gradient: PhysicsGradientConfig = PhysicsGradientConfig()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -413,6 +427,9 @@ def make_physics(
             raise ValueError("FIVE is not built with cirrus_nucleation="
                              f"{config.microphysics.morrison.cirrus_nucleation!r} "
                              "(the cirrus aerosol is on the host levels)")
+    validate_physics_gradient(config.gradient)
+    if model_type not in ("hydrostatic", "mpas"):
+        require_default_gradient(config.gradient, f"model_type={model_type!r}")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
@@ -955,9 +972,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # radiation and MG2 alike.
     _clubb_cfg = resolved_clubb_config(config.turbulence)
     _ecrad_rad = config.radiation.scheme == "ecrad_ifs"
+    # Derivative treatment (gradient.py): never changes a forward value; the
+    # default (exact derivative) leaves every module and kernel unwrapped.
+    _grad = config.gradient
     if config.radiation.scheme != "none":
         tagged_fns.append((
-            make_radiation_physics(
+            apply_freeze("radiation", make_radiation_physics(
                 config.radiation, model_type, column_mesh=column_mesh,
                 nc_from_aerosol=_nc_from_aerosol,
                 activation_config=_activation_cfg,
@@ -971,7 +991,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
-            ),
+                gradient=_grad,
+            ), _grad),
             _ecrad_rad,
             "ecrad_carry" if _ecrad_rad else None,
         ))
@@ -985,6 +1006,15 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     _defer_dlf = (model_type == "mpas" and _n_macmic >= 2
                   and config.convection.scheme == "zhang_mcfarlane"
                   and config.turbulence.scheme == "clubb")
+    require_gradient_targets(
+        _grad,
+        modules={m: getattr(config, m).scheme != "none" for m in (
+            "radiation", "convection", "turbulence", "microphysics", "gravity_wave_drag")},
+        kernels={"morrison": config.microphysics.scheme == "morrison",
+                 "clubb": _clubb_cfg is not None and bool(_clubb_cfg.prognostic)},
+        sites={"cloud_properties": (config.radiation.scheme == "rrtmgp"
+                                    and config.radiation.cloud_scheme != "none"),
+               "zm_detrain_phase": _defer_dlf})
     # IFS CLOUDSC (votes VC2-VC30): CUMASTRN's raw detrainment and mass
     # fluxes are THIS step's hand-off to CLOUDSC, so the convection runs
     # first and CLOUDSC once, at the full step, on the post-convection state
@@ -1018,10 +1048,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         and config.turbulence.scheme == "clubb"
                         and bool(getattr(config.turbulence, "host_omega", False)))
     if config.convection.scheme != "none":
-        tagged_fns.append((make_convection_physics(
+        tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
             defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc)
-            if convection_override is None else convection_override,
+            if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
     _turb_entry = None
     _micro_entry = None
@@ -1036,12 +1066,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
         tagged_fns.append((
-            make_turbulence_physics(
+            apply_freeze("turbulence", make_turbulence_physics(
                 config.turbulence, model_type, _dt_sub,
                 f_land=f_land, land_beta=land_beta,
                 zm_config=(config.convection.zhang_mcfarlane
                            if _defer_dlf else None),
-                mynn_initflag=mynn_initflag),
+                mynn_initflag=mynn_initflag, gradient=_grad), _grad),
             True,
             _turb_field,
         ))
@@ -1072,7 +1102,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 and resolve_warm_rain_scheme(
                     config.microphysics.morrison) == "kk2000_cam6"),
             cam6_activation=cam6_activation,
-            cirrus_aerosol=cirrus_aerosol)
+            cirrus_aerosol=cirrus_aerosol, gradient=_grad)
+        _micro_fn = apply_freeze("microphysics", _micro_fn, _grad)
         # CAM6 droplet activation writes the CLDO carry (cloud_fraction_old),
         # Sundqvist its gscond previous-step carry (zc_*), both as a dict.
         _micro_carry = getattr(_micro_fn, "_writes_phys_state", False)
@@ -1080,7 +1111,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                            "cloud_fraction_old" if _micro_carry else None))
         _micro_entry = tagged_fns[-1]
     if config.gravity_wave_drag.scheme != "none":
-        tagged_fns.append((make_gwd_physics(config.gravity_wave_drag, model_type, dt), True, "gwd_spectrum"))
+        tagged_fns.append((apply_freeze("gravity_wave_drag", make_gwd_physics(
+            config.gravity_wave_drag, model_type, dt), _grad), True, "gwd_spectrum"))
     if config.methox.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_methox runs only on the MPAS column lane; "
@@ -1798,6 +1830,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return combined, phys_state_out
 
     physics_fn = _attach_lifecycle_hooks(physics_fn, tagged_fns)
+    # inside the cadence cache, so the cached tendencies carry the stops too
+    physics_fn = wrap_physics_fn(physics_fn, _grad)
     if physics_cadence == "write":
         physics_fn = _with_physics_cache(physics_fn, physics_cadence_steps)
     return physics_fn

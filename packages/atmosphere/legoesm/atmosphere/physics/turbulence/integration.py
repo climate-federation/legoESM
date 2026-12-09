@@ -66,6 +66,11 @@ from legoesm.atmosphere.physics.turbulence.edmf import edmf_turbulence
 from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
     cam6_detrain_condensate,
 )
+from legoesm.atmosphere.physics.gradient import (
+    apply_kernel_backward,
+    apply_stop_site,
+    require_default_gradient,
+)
 from legoesm.thermo import saturation_specific_humidity
 from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
@@ -772,6 +777,7 @@ def make_turbulence_physics(
     *,
     zm_config=None,
     mynn_initflag=None,
+    gradient=None,
 ) -> Callable:
     """Create a physics function for turbulence matching a model's signature.
 
@@ -801,6 +807,10 @@ def make_turbulence_physics(
         run's cold-start step (WRF MYNN-EDMF ``initflag``, mym_initialize),
         ``False`` every later step.  The loop driver peels the one True step
         (vote M3/N4).  Must be None for every other scheme.
+    gradient : PhysicsGradientConfig or None
+        Derivative treatment (``PhysicsConfig.gradient``): the prognostic
+        CLUBB kernel's backward override and, MPAS only, the
+        ``zm_detrain_phase`` stop.  hydrostatic/mpas lanes only.
 
     Returns
     -------
@@ -883,9 +893,11 @@ def make_turbulence_physics(
     if model_type in ("hydrostatic", "mpas"):
         # the lanes that route mynn25; the others keep their own refusal
         _check_mynn_initflag(turbulence_config.scheme, mynn_initflag)
+    else:
+        require_default_gradient(gradient, f"the {model_type!r} turbulence lane")
     if model_type == "hydrostatic":
         return _make_hydrostatic_turbulence(turbulence_config, dt,
-                                            mynn_initflag)
+                                            mynn_initflag, gradient=gradient)
     if model_type == "nonhydrostatic":
         return _make_nonhydrostatic_turbulence(turbulence_config, dt)
     elif model_type == "spectral_pe":
@@ -902,7 +914,7 @@ def make_turbulence_physics(
         # supplied, so the surface sensible/latent fluxes are SST-driven.
         _mpas_turb_fn = _make_mpas_turbulence(
             turbulence_config, dt, f_land=f_land, land_beta=land_beta,
-            zm_config=zm_config, mynn_initflag=mynn_initflag)
+            zm_config=zm_config, mynn_initflag=mynn_initflag, gradient=gradient)
         # Forcing-aware: the combined-physics dispatcher forwards
         # ``forcing["T_sfc"]`` to fns advertising this (mirrors radiation).
         _mpas_turb_fn._wants_forcing = True
@@ -922,6 +934,7 @@ def _make_hydrostatic_turbulence(
     turbulence_config: TurbulenceConfig,
     dt: float,
     mynn_initflag=None,
+    gradient=None,
 ) -> Callable:
     """Create turbulence physics_fn for PrimitiveEquationModel.
 
@@ -936,6 +949,8 @@ def _make_hydrostatic_turbulence(
     and the moisture tendency ``dq_v_dt`` is returned via ``tracer_tendencies``.
     """
     scheme_name, turb_fn, scheme_config = get_turbulence_fn(turbulence_config)
+    if scheme_name == "clubb" and scheme_config.prognostic:
+        turb_fn = apply_kernel_backward("clubb", turb_fn, gradient)
     needs_tke = turbulence_scheme_traits(scheme_name).carries_energy
     carry_field = turbulence_carry_field(scheme_name, scheme_config)
     _mynn = scheme_name == "mynn25"
@@ -1113,6 +1128,7 @@ def _make_mpas_turbulence(
     land_beta: float = 1.0,
     zm_config=None,
     mynn_initflag=None,
+    gradient=None,
 ) -> Callable:
     """Create turbulence physics_fn for MPASPrimitiveEquationModel.
 
@@ -1134,6 +1150,8 @@ def _make_mpas_turbulence(
     Audit 2026-05-12 finding MEDIUM #10.
     """
     scheme_name, turb_fn, scheme_config = get_turbulence_fn(turbulence_config)
+    if scheme_name == "clubb" and scheme_config.prognostic:
+        turb_fn = apply_kernel_backward("clubb", turb_fn, gradient)
     needs_tke = turbulence_scheme_traits(scheme_name).carries_energy
     carry_field = turbulence_carry_field(scheme_name, scheme_config)
     # Resolved once here from the static kernel, so an unsupported scheme
@@ -1695,7 +1713,7 @@ def _make_mpas_turbulence(
                     f"the state lacks {_missing}, whose tendencies the MPAS "
                     "step would drop.")
             _det = cam6_detrain_condensate(
-                T_col + dt * turb_out.dT_dt,
+                apply_stop_site("zm_detrain_phase", T_col + dt * turb_out.dT_dt, gradient),
                 jnp.asarray(_dlf).reshape(nCells, nlev), zm_config)
             turb_out = turb_out._replace(dT_dt=turb_out.dT_dt + _det[0])
         if scheme_name == "clubb" and _surface_flux is not None:
