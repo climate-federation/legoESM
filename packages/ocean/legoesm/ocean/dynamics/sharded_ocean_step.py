@@ -755,6 +755,11 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
     # rank-local check can raise or return (codex round-2).
     _agree_ocean_spmd_entry(model, mesh, where="make_sharded_ocean_step")
     if mesh is None:                   # single-device: plain step
+        if donate_state:
+            raise ValueError(
+                "make_sharded_ocean_step(donate_state=True) needs a mesh: the "
+                "single-device step is not a compiled program, so there is no "
+                "buffer to donate")
         return lambda state, dt, **forcing_kwargs: model.step(
             state, dt, **forcing_kwargs)
 

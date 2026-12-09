@@ -5,9 +5,12 @@ Verifies:
    output to ``donate_state=False`` over multiple steps on 2 devices, and
    non-vacuously donates the input state buffer (raising on reuse when
    ``donate_state=True`` while keeping the buffer live when ``donate_state=False``).
-2. ``make_sharded_atm_latlon_segment(..., donate_state=True)`` (both sharded on
-   2 devices and serial ``mesh=None``) matches ``donate_state=False`` bit-for-bit
-   and donates the input state buffer.
+2. ``make_sharded_atm_latlon_segment(..., donate_state=True)`` (sharded on
+   2 devices, and the serial compiled ``mesh=None`` segment) matches
+   ``donate_state=False`` bit-for-bit in every state field and donates the input
+   state buffer.
+3. The single-device ``mesh=None`` steps are not compiled programs, so they
+   refuse ``donate_state=True`` instead of silently ignoring it.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
 from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
     gather_state_atm_latlon,
     make_sharded_atm_latlon_segment,
+    make_sharded_atm_latlon_step,
+    make_sharded_atm_latlon_step_2d,
     shard_state_atm_latlon,
 )
 from legoesm.atmosphere.forcing.idealized.held_suarez import (
@@ -52,12 +57,21 @@ from legoesm.ocean.vertical import create_ocean_z_star
 @pytest.fixture(autouse=True)
 def _fp64_policy():
     prev = get_policy()
+    prev_x64 = jax.config.read("jax_enable_x64")
     jax.config.update("jax_enable_x64", True)
     set_policy(PrecisionPolicy.fp64())
     try:
         yield
     finally:
         set_policy(prev)
+        jax.config.update("jax_enable_x64", prev_x64)
+
+
+def _assert_trees_equal(a, b):
+    la, lb = jax.tree.leaves(a), jax.tree.leaves(b)
+    assert jax.tree.structure(a) == jax.tree.structure(b) and la
+    for x, y in zip(la, lb):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 
 
 def test_sharded_ocean_step_donate_state_bit_identical_and_donates():
@@ -105,8 +119,7 @@ def test_sharded_ocean_step_donate_state_bit_identical_and_donates():
     s_don_2 = step_donate(s_don_1, 150.0)
     g_keep = gather_state_latlon(s_keep_2, mesh)
     g_don = gather_state_latlon(s_don_2, mesh)
-    np.testing.assert_array_equal(np.asarray(g_don.T.data), np.asarray(g_keep.T.data))
-    np.testing.assert_array_equal(np.asarray(g_don.eta.data), np.asarray(g_keep.eta.data))
+    _assert_trees_equal(g_don, g_keep)
 
 
 def test_sharded_atm_segment_donate_state_bit_identical_and_donates():
@@ -142,5 +155,44 @@ def test_sharded_atm_segment_donate_state_bit_identical_and_donates():
 
     g_keep = gather_state_atm_latlon(c_keep_1, mesh)
     g_don = gather_state_atm_latlon(c_don_1, mesh)
-    np.testing.assert_array_equal(np.asarray(g_don.T), np.asarray(g_keep.T))
-    np.testing.assert_array_equal(np.asarray(g_don.p_s), np.asarray(g_keep.p_s))
+    _assert_trees_equal(g_don, g_keep)
+
+
+def _small_atm():
+    grid = create_latlon_grid(
+        n_lat=8, n_lon=16, radius=constants.R_earth, omega=constants.Omega,
+    )
+    sigma = create_sigma_coordinate(n_levels=4)
+    cfg = CGridLatLonPrimitiveEquationConfig(
+        fix_mass=True, use_polar_filter=False, use_ppm_transport=True,
+        time_integrator="ssp_rk3",
+    )
+    model = CGridLatLonPrimitiveEquationModel(grid, sigma, cfg)
+    return model, hydrostatic_to_cgrid(held_suarez_init_latlon(grid, sigma), grid)
+
+
+def test_serial_atm_segment_donate_state_bit_identical_and_donates():
+    model, c0 = _small_atm()
+    seg_keep = make_sharded_atm_latlon_segment(model, None, n_steps=2, donate_state=False)
+    seg_don = make_sharded_atm_latlon_segment(model, None, n_steps=2, donate_state=True)
+    c_keep_0 = jax.tree.map(jnp.array, c0)
+    c_don_0 = jax.tree.map(jnp.array, c0)
+    c_keep_1, ok_keep = seg_keep(c_keep_0, 100.0)
+    c_don_1, ok_don = seg_don(c_don_0, 100.0)
+    assert bool(ok_keep) and bool(ok_don)
+    assert c_don_0.T.is_deleted()
+    assert not c_keep_0.T.is_deleted()
+    _assert_trees_equal(c_don_1, c_keep_1)
+
+
+def test_single_device_steps_refuse_donation():
+    model, _ = _small_atm()
+    with pytest.raises(ValueError, match="needs a mesh"):
+        make_sharded_atm_latlon_step(model, None, donate_state=True)
+    with pytest.raises(ValueError, match="needs a mesh"):
+        make_sharded_atm_latlon_step_2d(model, None, donate_state=True)
+    grid = create_latlon_grid(n_lat=8, n_lon=16)
+    z = create_ocean_z_star(n_levels=4, H_max=4000.0)
+    om = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat())
+    with pytest.raises(ValueError, match="needs a mesh"):
+        make_sharded_ocean_step(om, None, donate_state=True)

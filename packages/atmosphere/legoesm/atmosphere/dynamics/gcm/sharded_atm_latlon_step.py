@@ -1024,6 +1024,11 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
         refuse_unthreaded_stateful_physics)
 
     if mesh is None:                       # single-device: plain C-grid step
+        if donate_state:
+            raise ValueError(
+                "make_sharded_atm_latlon_step(donate_state=True) needs a mesh: "
+                "the single-device step is not a compiled program, so there is "
+                "no buffer to donate")
         def _serial_step(c_state, dt, phys_state=None):
             refuse_unthreaded_stateful_physics(
                 physics_fn, phys_state, where="atm lat-band SPMD step")
@@ -1903,7 +1908,8 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
 
     if mesh is None:                       # single-device: plain C-grid step
         return make_sharded_atm_latlon_step(model, None,
-                                            physics_fn=physics_fn)
+                                            physics_fn=physics_fn,
+                                            donate_state=donate_state)
 
     p_lat, p_lon = _check_2d_mesh(mesh)
     _refuse_unsupported_spmd_config_2d(model, p_lon)
