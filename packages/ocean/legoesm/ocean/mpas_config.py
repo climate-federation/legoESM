@@ -642,9 +642,15 @@ class MPASOceanConfig(NamedTuple):
     # destroys heat and salt where the ratio varies between levels; that
     # content is routed to the explicit sink carried in the state
     # (MPASOceanState.accel_heat / accel_salt, seeded by
-    # MPASOceanModel.seed_accel_sink), so sum A*(sum_k h*T - accel_heat)
-    # closes.  Refused with the conservation fixer.  Appended at the END:
-    # positional callers stay valid.
+    # MPASOceanModel.seed_accel_sink): the sink holds exactly the
+    # acceleration's own content, so with it sum A*(sum_k h*T - accel_heat)
+    # closes wherever the unaccelerated step does.  Outside it (they act
+    # with the ratio off too): the S >= 0 clamp, the optional freeze floor,
+    # the 1e-10 thickness floors.  The sink accumulates in the storage dtype:
+    # under fp32 storage small late increments are lost against a large
+    # running total (the production spin-up is fp64).  Refused with the
+    # conservation fixer and on the MPAS ocean SPMD lane.  Appended at the
+    # END: positional callers stay valid.
     tracer_dt_level_ratio: tuple | None = None
 
 class MPASSimpleOceanConfig(NamedTuple):

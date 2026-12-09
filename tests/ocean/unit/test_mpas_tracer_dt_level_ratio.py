@@ -285,8 +285,15 @@ def _sink(model, s, field):
     return float(np.sum(np.asarray(model.mesh.areaCell) * np.asarray(getattr(s, field).data)))
 
 
-def _varied_state(mesh, z_coord):
-    s0, _ = _moving_state_and_rain(mesh, z_coord)
+def _varied_state(mesh, z_coord, land_lat=None):
+    if land_lat is None:
+        s0, _ = _moving_state_and_rain(mesh, z_coord)
+    else:   # polar land caps (coasts, land fill), built natively, water at rest
+        s0 = rest_state_mpas_ocean(mesh, z_coord, T_water_init_C=20.0, T_deep=2.0,
+                                   S_uniform=35.0, H_max=500.0,
+                                   land_lat_threshold=land_lat)
+        s0 = jax.tree_util.tree_map(
+            lambda x: x.astype(jnp.float64) if jnp.issubdtype(x.dtype, jnp.floating) else x, s0)
     lat = np.asarray(mesh.latCell)[:, None]
     T = np.asarray(_state(mesh, z_coord).T.data) + np.sin(3.0 * lat)
     S = np.asarray(s0.S.data) + 0.5 * np.cos(2.0 * lat)
@@ -294,15 +301,18 @@ def _varied_state(mesh, z_coord):
                        S=s0.S.replace(data=jnp.asarray(S)))
 
 
-@pytest.mark.parametrize("extra", [{}, {"gm_redi": GMRediConfig()}, {"mle": MLEConfig()}])
-def test_accel_sink_closes_heat_and_salt(mesh, z_coord, extra):
+@pytest.mark.parametrize("extra, land_lat", [({}, None), ({"gm_redi": GMRediConfig()}, None),
+                                             ({"mle": MLEConfig()}, None), ({}, 60.0)])
+def test_accel_sink_closes_heat_and_salt(mesh, z_coord, extra, land_lat):
     """One step, no surface or freshwater forcing, every accelerated stage
     active (explicit diffusion, implicit vertical diffusion, TVD advection,
     optionally GM/Redi).  The unaccelerated step conserves heat and salt
     (in - out - d(storage) = 0); with the ratio on, the physical inventory
     moves and the sink carries exactly that move:
     d(sum A h T) - d(sum A accel_heat) = 0 to round-off, same for salt."""
-    s0 = _varied_state(mesh, z_coord)
+    s0 = _varied_state(mesh, z_coord, land_lat)
+    if land_lat is not None:
+        assert 0 < float(np.mean(np.asarray(s0.land_mask.data))) < 1
     kw = dict(tracer_advection="tvd", K_v=1e-2, **extra)
     off_m = _model(mesh, z_coord, None, **kw)
     on_m = _model(mesh, z_coord, R, **kw)
@@ -329,9 +339,11 @@ def test_accel_sink_accumulates_and_is_off_when_ratio_off(mesh, z_coord):
     on_m = _model(mesh, z_coord, R, **kw)
     s1 = on_m.step(on_m.seed_accel_sink(s0), 600.0)
     s2 = on_m.step(s1, 600.0)
-    q = [_content(on_m, s, "T") for s in (s0, s1, s2)]
-    a = [_sink(on_m, s, "accel_heat") for s in (s1, s2)]
-    np.testing.assert_allclose(a[1] - 0.0, (q[2] - q[0]), rtol=0, atol=1e-13 * abs(q[0]))
+    for tr, sink in (("T", "accel_heat"), ("S", "accel_salt")):
+        q = [_content(on_m, s, tr) for s in (s0, s1, s2)]
+        a = [_sink(on_m, s, sink) for s in (s1, s2)]
+        assert abs(a[1] - a[0]) > 0.1 * abs(a[0]) > 0   # the second step adds to it
+        np.testing.assert_allclose(a[1], q[2] - q[0], rtol=0, atol=1e-13 * abs(q[0]))
 
 
 def test_ratio_without_seeded_sink_refuses(mesh, z_coord):
