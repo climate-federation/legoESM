@@ -33,15 +33,20 @@ import numpy as np
 BUDGET_KEYS = ("dry_mass", "vapour_mass", "energy", "aam")
 
 
-def _audit():
-    """The conservation audit's instrument module (one energy formula)."""
+def _script(rel):
+    """A sibling script as a module (reuse, not a second implementation)."""
     import importlib.util
     from pathlib import Path
-    p = Path(__file__).resolve().parents[1] / "validate/nh_dycore_conservation_audit.py"
-    spec = importlib.util.spec_from_file_location("nh_dycore_conservation_audit", p)
+    p = Path(__file__).resolve().parents[1] / rel
+    spec = importlib.util.spec_from_file_location(p.stem, p)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _audit():
+    """The conservation audit's instrument module (one energy formula)."""
+    return _script("validate/nh_dycore_conservation_audit.py")
 
 
 OKABE_ITO = ("#000000", "#E69F00", "#56B4E9", "#009E73", "#F0E442",
@@ -224,10 +229,39 @@ def main(argv=None):
     ap.add_argument("--terrain-filter-iter", type=int, required=True)
     ap.add_argument("--hours", type=float, default=3.0)
     ap.add_argument("--plot-dir", default=None)
+    ap.add_argument("--devices", type=int, choices=(1, 6), default=1,
+                    help="6 = one cube face per GPU (srun, 6 processes with "
+                         "one GPU each); budgets and maps are computed from "
+                         "the gathered global state by the same code")
+    ap.add_argument("--budget-every", type=int, default=1,
+                    help="steps between budget samples (the last step always)")
     args = ap.parse_args(argv)
 
     import jax
+    sharded = args.devices == 6
+    if sharded:
+        jax.distributed.initialize(initialization_timeout=180)
     jax.config.update("jax_enable_x64", True)
+    rank0 = jax.process_index() == 0
+    if sharded and (jax.device_count() != 6 or jax.process_count() != 6
+                    or jax.local_device_count() != 1):
+        raise SystemExit(
+            f"--devices 6 needs 6 processes with one GPU each; got "
+            f"device_count={jax.device_count()} process_count="
+            f"{jax.process_count()} local={jax.local_device_count()}")
+    from jax.experimental import multihost_utils as mhu
+
+    def say(*a, **k):                    # one voice: every rank computes,
+        if rank0:                        # rank 0 reports
+            print(*a, **k)
+
+    def host(b):
+        """The global bundle on this host (sharded: gathered from all)."""
+        return mhu.process_allgather(b) if sharded else b
+
+    def wall(sec):
+        """Wall time of a step = the slowest rank."""
+        return float(np.max(mhu.process_allgather(np.asarray(sec)))) if sharded else sec
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel)
@@ -251,7 +285,7 @@ def main(argv=None):
     t_read = time.perf_counter()
     era5 = load_era5_ic(args.era5_zarr, int(y), int(mo), int(d), int(h))
     read_s = time.perf_counter() - t_read
-    print(f"[IC] {args.era5_zarr} time {want} (exact) "
+    say(f"[IC] {args.era5_zarr} time {want} (exact) "
           f"plev {np.asarray(era5.plev_Pa).size} lat {np.asarray(era5.lat).size}",
           flush=True)
 
@@ -274,71 +308,99 @@ def main(argv=None):
     ic_s = time.perf_counter() - t_ic
     del hydro
     view = make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
+    stepper = dyn                        # dyn itself stays the diagnostics model
+    if sharded:
+        from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+        mesh = Mesh(np.array(jax.devices()), ("face",))
+        shard = NamedSharding(mesh, P("face"))
+        stepper = FV3DuoDynamicsModel(grid, cfg, step_out_shardings=shard,
+                                      step_spmd_mesh=mesh, step_face_batched=True)
+
+        def _put(x):
+            h = np.asarray(x)
+            return jax.make_array_from_callback(h.shape, shard, lambda idx: h[idx])
+        ic = jax.tree.map(_put, ic)
+    face_sharded = _script("bench/bench_fv3_duo_spmd_scaling.py")._assert_face_sharded
     sha = git_provenance(Path(__file__)).commit[:12]
-    print(f"[CONFIG] sha={sha} {cfg} dt={args.dt} steps={n_steps} "
+    say(f"[CONFIG] sha={sha} {cfg} dt={args.dt} steps={n_steps} "
           f"terrain_filter_iter={args.terrain_filter_iter} "
           f"device={jax.devices()[0]} backend={jax.default_backend()}", flush=True)
 
     t0 = time.perf_counter()
-    jax.block_until_ready(dyn.step(ic, args.dt))
-    compile_s = time.perf_counter() - t0
+    warm = stepper.step(ic, args.dt)
+    jax.block_until_ready(warm)
+    compile_s = wall(time.perf_counter() - t0)
+    if sharded:
+        face_sharded(warm, shard, "after the compile step")
+    del warm
 
     b = ic
-    series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, b, view).items()}}
-    f0 = fields_500(dyn, b, view) if args.plot_dir else None
-    wmax0 = float(np.abs(np.asarray(b["state"]["w"])).max())
-    wind0 = max_wind_cfl(dyn, b, view, args.dt)
+    hb = host(b)
+    series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, hb, view).items()}}
+    f0 = fields_500(dyn, hb, view) if args.plot_dir else None
+    wmax0 = float(np.abs(np.asarray(hb["state"]["w"])).max())
+    wind0 = max_wind_cfl(dyn, hb, view, args.dt)
     steps_s = []
     for i in range(n_steps):
+        if sharded:
+            mhu.sync_global_devices(f"step{i}")     # barrier before the clock
         t = time.perf_counter()
-        b = dyn.step(b, args.dt)
+        b = stepper.step(b, args.dt)
         jax.block_until_ready(b)
-        steps_s.append(time.perf_counter() - t)
-        if not _finite(b, jax):
-            print(f"[ADVANCE] NONFINITE at step {i + 1}/{n_steps}", flush=True)
+        steps_s.append(wall(time.perf_counter() - t))
+        if (i + 1) % args.budget_every and i + 1 != n_steps:
+            continue
+        hb = host(b)
+        if not _finite(hb, jax):
+            say(f"[ADVANCE] NONFINITE by step {i + 1}/{n_steps}", flush=True)
             return 2
         series["t_s"].append((i + 1) * args.dt)
-        for k, v in budgets(dyn, b, view).items():
+        for k, v in budgets(dyn, hb, view).items():
             series[k].append(v)
+    if sharded:
+        face_sharded(b, shard, "after the last step")
 
     run_s = float(np.sum(steps_s))
     cells = 6 * args.resolution ** 2
-    print(f"[ADVANCE] model=fv3_duo_nh C{args.resolution} cells={cells} "
-          f"levels={args.km} precision={cfg.storage_dtype} devices=1 "
+    say(f"[ADVANCE] model=fv3_duo_nh C{args.resolution} cells={cells} "
+          f"levels={args.km} precision={cfg.storage_dtype} devices={args.devices} "
           f"({jax.devices()[0].device_kind}) dt={args.dt} steps={n_steps}: "
           f"{run_s:.2f} s wall per {args.hours:g} h simulated "
           f"(compile+first step {compile_s:.1f} s, excluded); per step p50 "
           f"{np.median(steps_s):.3f} max {np.max(steps_s):.3f} s", flush=True)
-    mem = jax.devices()[0].memory_stats() or {}
-    print(f"[MEMORY] peak device bytes in use "
-          f"{mem.get('peak_bytes_in_use', float('nan')) / 2**30:.2f} GiB "
+    mem = jax.local_devices()[0].memory_stats() or {}
+    say(f"[MEMORY] peak bytes in use per device (largest of {args.devices}) "
+          f"{wall(mem.get('peak_bytes_in_use', float('nan'))) / 2**30:.2f} GiB "
           f"(jax allocator; NaN = backend reports none)", flush=True)
-    n_dev = 1
+    n_dev = args.devices
     per_sample = run_s + read_s + ic_s
-    print(f"[RATE] reader {read_s:.1f} s + state build (remap to the cube, "
+    say(f"[RATE] reader {read_s:.1f} s + state build (remap to the cube, "
           f"vertical interpolation, NH start) {ic_s:.1f} s + advance "
           f"{run_s:.1f} s = {per_sample:.1f} s per sample on {n_dev} device(s): "
           f"{run_s * n_dev:.1f} GPU-s advance, "
           f"{3600.0 / (per_sample * n_dev):.1f} samples per GPU-hour "
           f"(compile excluded; state build includes its own one-off compiles)",
           flush=True)
-    wind1 = max_wind_cfl(dyn, b, view, args.dt)
+    wind1 = max_wind_cfl(dyn, hb, view, args.dt)
     for tag, (vm, cfl, dxm) in (("t=0", wind0), ("t=end", wind1)):
-        print(f"[WIND] {tag}: max |V| {vm:.1f} m/s, advective CFL {cfl:.3f} per "
+        say(f"[WIND] {tag}: max |V| {vm:.1f} m/s, advective CFL {cfl:.3f} per "
               f"outer step ({cfl / (cfg.k_split * cfg.n_split):.4f} per acoustic "
               f"substep), dx_min {dxm:.0f} m")
     for k in BUDGET_KEYS:
         x0, x1 = series[k][0], series[k][-1]
-        print(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
-    print("[BUDGET] aam is not conserved here: mountain torque and the "
+        say(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")
+    say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
-    print("[BUDGET] fixers active: none (energy fixer and d_con are "
+    say("[BUDGET] fixers active: none (energy fixer and d_con are "
           "hydrostatic-only); the energy change is the raw one")
-    print(f"[W] max|w| t=0 {wmax0:.3e} t=end "
-          f"{float(np.abs(np.asarray(b['state']['w'])).max()):.3e} m/s", flush=True)
-    if args.plot_dir:
-        for p in plot(args.plot_dir, f0, fields_500(dyn, b, view), series):
-            print(f"[PLOT] {p}")
+    say(f"[W] max|w| t=0 {wmax0:.3e} t=end "
+          f"{float(np.abs(np.asarray(hb['state']['w'])).max()):.3e} m/s", flush=True)
+    if args.plot_dir and rank0:
+        import json
+        with open(Path(args.plot_dir) / "series.json", "w") as fh:
+            json.dump(series, fh)
+        for p in plot(args.plot_dir, f0, fields_500(dyn, hb, view), series):
+            say(f"[PLOT] {p}")
     return 0
 
 
