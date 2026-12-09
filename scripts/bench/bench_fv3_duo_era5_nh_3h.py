@@ -213,6 +213,7 @@ def at_pressure(x, lnp, targets_pa):
     lo_p, hi_p = take(lnp, hi - 1), take(lnp, hi)
     a = (t - lo_p) / (hi_p - lo_p)
     out = take(x, hi - 1) + a * (take(x, hi) - take(x, hi - 1))
+    out = np.where(a == 1.0, take(x, hi), out)       # the node itself, exactly
     return np.where((a >= 0.0) & (a <= 1.0), out, np.nan)
 
 
@@ -359,7 +360,7 @@ def main(argv=None):
     ap.add_argument("--hydrostatic", action="store_true",
                     help="attribution arm: the same deck and start state on the "
                          "hydrostatic core (FV3 hydrostatic total energy; no maps)")
-    ap.add_argument("--stage-diag", action="store_true",
+    ap.add_argument("--pre-remap-diag", action="store_true",
                     help="budget the energy change of each step in two parts: "
                          "before the vertical remap (acoustic loop, damping, "
                          "tracer transport) and the remap itself")
@@ -428,7 +429,7 @@ def main(argv=None):
         common.update(d_con=args.d_con)
     if args.pre_remap_diag:
         if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
-            raise SystemExit("--stage-diag is a one-device NH arm with k_split 1 "
+            raise SystemExit("--pre-remap-diag is a one-device NH arm with k_split 1 "
                              "and a budget sample every step")
         common.update(pre_remap_diag=True)
     if args.damping == "off":

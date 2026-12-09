@@ -117,11 +117,22 @@ def main(argv=None):
     n_steps = round(args.hours * 3600.0 / args.dt)
     if abs(n_steps * args.dt - args.hours * 3600.0) > 1e-9:
         raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
+    if not 0 <= args.shard < args.n_shards:
+        raise SystemExit(f"--shard {args.shard} is not in 0..{args.n_shards - 1}")
     times = start_times(args.first, args.last, args.gap_hours)[args.shard::args.n_shards]
     times = times[:args.limit]
     out = Path(args.out_dir)
     tmp = out / f"tmp_shard{args.shard}"
     tmp.mkdir(parents=True, exist_ok=True)
+    # one directory = one configuration: a resumed or sibling shard with
+    # other settings would mix incompatible samples under the same names
+    settings = json.dumps({k: v for k, v in sorted(vars(args).items())
+                           if k not in ("shard", "limit", "out_dir")})
+    try:
+        (out / "settings.json").open("x").write(settings)
+    except FileExistsError:
+        if (out / "settings.json").read_text() != settings:
+            raise SystemExit(f"{out}/settings.json holds other settings than this run")
     plevs_pa = [100.0 * p for p in args.plevs_hpa]
     sha = git_provenance(Path(__file__)).commit
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
@@ -145,18 +156,20 @@ def main(argv=None):
             raise SystemExit(f"{src} does not hold exactly {tag}")
         t_prep = time.perf_counter()
         era5 = load_era5_ic(str(src), day.year, day.month, day.day, hour)
-        if dyn is None:                  # ERA5's orography is time-invariant
-            grid = probe.make_grid(era5, args.resolution, args.terrain_filter_iter)
-            cfg = FV3DuoConfig(hydrostatic=False, **common)
-            dyn = FV3DuoDynamicsModel(grid, cfg)
-            col = FV3DuoColumnModel(FV3DuoDynamicsModel(
-                grid, FV3DuoConfig(hydrostatic=True, **common)))
-            view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
-        ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn)
-        jax.block_until_ready(ic)
-        t_ic = time.perf_counter()
-        made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa)
-        shutil.rmtree(src)
+        try:
+            if dyn is None:              # ERA5's orography is time-invariant
+                grid = probe.make_grid(era5, args.resolution, args.terrain_filter_iter)
+                cfg = FV3DuoConfig(hydrostatic=False, **common)
+                dyn = FV3DuoDynamicsModel(grid, cfg)
+                col = FV3DuoColumnModel(FV3DuoDynamicsModel(
+                    grid, FV3DuoConfig(hydrostatic=True, **common)))
+                view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
+            ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn)
+            jax.block_until_ready(ic)
+            t_ic = time.perf_counter()
+            made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa)
+        finally:
+            shutil.rmtree(src)
         if made is None:
             failed += 1
             (out / f"{tag}.NONFINITE").write_text(f"sha {sha}\n")

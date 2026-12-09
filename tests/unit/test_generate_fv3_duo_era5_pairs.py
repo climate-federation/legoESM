@@ -41,6 +41,9 @@ def test_at_pressure_is_np_interp_with_nan_outside():
     assert np.isnan(want).any() and np.isfinite(want).any()
     np.testing.assert_allclose(got, want, rtol=1e-13, atol=0.0, equal_nan=True)
     assert got[3, 2] == x[3, 0] and got[3, 4] == x[3, -1]       # exact end points
+    # codex: lo + 1 * (hi - lo) is not hi in floating point
+    tiny = gen.probe.at_pressure(np.array([[1.0, 1e-20]]), np.log([[100.0, 1000.0]]), [1000.0])
+    assert tiny[0, 0] == 1e-20
     with pytest.raises(ValueError, match="ascending"):
         gen.probe.at_pressure(x, lnp[:, ::-1], targets)
 
