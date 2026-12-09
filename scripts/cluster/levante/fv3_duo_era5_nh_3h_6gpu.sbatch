@@ -47,6 +47,8 @@ import numpy as np
 out, tol = sys.argv[1], float(sys.argv[2])
 a, b = (json.load(open(f"{out}/{d}/series.json")) for d in ("one", "six"))
 assert a.keys() == b.keys() and a["t_s"] == b["t_s"], "series differ in keys or times"
+for s in (a, b):
+    assert all(len(v) == len(s["t_s"]) and np.isfinite(v).all() for v in s.values()), "short or non-finite series"
 worst = 0.0
 for k in a:
     if k != "t_s":
@@ -57,7 +59,8 @@ assert set(sa.files) == set(sb.files)
 for k in sa.files:
     x, y = sa[k], sb[k]
     assert x.shape == y.shape and np.isfinite(x).all() and np.isfinite(y).all(), k
-    d = float(np.abs(y - x).max() / np.abs(x).max()) if np.abs(x).max() > 0 else float(np.abs(y).max())
+    ref = float(np.abs(x).max())
+    d = float(np.abs(y - x).max()) / ref if ref > 0 else (0.0 if not np.abs(y).max() else float("inf"))
     worst = max(worst, d)
     print(f"[PARITY] state {k}: max|six - one| / max|one| = {d:.3e}")
 sys.exit(0 if worst <= tol else f"[PARITY] FAILED: {worst:.3e} > {tol:g}")

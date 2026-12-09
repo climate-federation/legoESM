@@ -233,6 +233,10 @@ def main(argv=None):
                     help="6 = one cube face per GPU (srun, 6 processes with "
                          "one GPU each); budgets and maps are computed from "
                          "the gathered global state by the same code")
+    ap.add_argument("--damping", choices=("production", "off"), default="production",
+                    help="off = divergence damping (d4_bg), vorticity damping "
+                         "(vtdm4) and the top del-2 sponge all zero: the arm "
+                         "that attributes the energy loss")
     ap.add_argument("--dump-state", default=None,
                     help="write the final global state (npz) for a parity diff")
     ap.add_argument("--budget-every", type=int, default=1,
@@ -301,6 +305,8 @@ def main(argv=None):
     grid = create_fv3_duo_grid(args.resolution, phis_fn=phis_fn,
                                phis_filter_iter=args.terrain_filter_iter)
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
+    if args.damping == "off":
+        common.update(d4_bg=0.0, vtdm4=0.0, sponge_del2_top_layers=0)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
     cfg = FV3DuoConfig(hydrostatic=False, **common)
     dyn = FV3DuoDynamicsModel(grid, cfg)

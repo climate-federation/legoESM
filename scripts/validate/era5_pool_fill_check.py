@@ -48,7 +48,7 @@ _FILLS = {"linear (reference)": False, "prep script p_s": True}
 # name -> (lat_min, lat_max, lon_min, lon_max) in degrees, lon in 0..360
 _REGIONS = {
     "all reduced rows": (-90.0, 90.0, 0.0, 360.0),
-    "Greenland": (60.0, 84.0, 287.0, 350.0),
+    "Greenland": (60.0, 84.0, 287.0, 350.0),  # const-ok: longitudes in degrees east
     "Antarctic margin": (-80.0, -65.0, 0.0, 360.0),
 }
 
