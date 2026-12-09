@@ -772,9 +772,12 @@ def build_spmd_train_step(
                     return (g_next, l_next, ok_so_far & m_ok), None
 
                 g_zero = jax.tree.map(jnp.zeros_like, pa)
-                # Infer loss dtype from first microbatch shape without extra trace
-                p_leaves = jax.tree.leaves(pa)
-                l_dtype = p_leaves[0].dtype if p_leaves else jnp.float32
+                # Infer loss dtype from first inexact parameter leaf (ignore int/bool leaves)
+                p_inexact = [
+                    a for a in jax.tree.leaves(pa)
+                    if jnp.issubdtype(a.dtype, jnp.inexact)
+                ]
+                l_dtype = p_inexact[0].dtype if p_inexact else jnp.float32
                 (g_sum, l_sum, local_ok), _ = jax.lax.scan(
                     _accum_body,
                     (g_zero, jnp.zeros((), dtype=l_dtype), jnp.bool_(True)),
@@ -993,8 +996,11 @@ def build_hybrid_spmd_train_step(
                         jax.lax.psum(li, spatial_axis), data_axis,
                     )
                 else:
-                    g_red = jax.lax.pmean(gi_arr, data_axis)
-                    l_red = jax.lax.pmean(li, data_axis)
+                    # Enforce spatial consensus via pmean so replicated params/opt_state
+                    # can never diverge across spatial shards even if loss_fn is shard-local;
+                    # identity when every spatial shard already holds the full gradient.
+                    g_red = jax.lax.pmean(gi_arr, both_axes)
+                    l_red = jax.lax.pmean(li, both_axes)
 
                 g_mean = eqx.combine(g_red, p_static)
                 p_cur = eqx.combine(pa_c, p_static)

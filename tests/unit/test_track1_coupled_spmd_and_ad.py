@@ -204,6 +204,8 @@ class TestCoupledDriverSharded3DOcean:
                 output_dir=tmp_path,
             )
             drv._ocean_surface_KuvC = CoupledESMDriver._ocean_surface_KuvC.__get__(drv)
+            drv._ocean_ice_concentration = CoupledESMDriver._ocean_ice_concentration.__get__(drv)
+            drv._slab_open_water_frac = CoupledESMDriver._slab_open_water_frac.__get__(drv)
             drv._assemble_ocean_forcing = CoupledESMDriver._assemble_ocean_forcing.__get__(drv)
             drv._apply_ocean_restoring = CoupledESMDriver._apply_ocean_restoring.__get__(drv)
             drv._maybe_init_ocean_spmd = CoupledESMDriver._maybe_init_ocean_spmd.__get__(drv)

@@ -488,25 +488,25 @@ def build_band_regrid_weights(
     )
 
 
-def remap_field_sharded(
-    field,
-    weights: ConservativeRegridWeights | None,
-    mesh,
-):
-    """Apply conservative remap producing a destination-band sharded ``P(..., 'lat', None)`` array.
+class ShardedRegridWeights1D(NamedTuple):
+    """Pre-sharded 1-D lat-band conservative regrid weights (safe inside multi-host jit/grad)."""
 
-    Partitions ``weights`` by destination latitude band on ``mesh`` (1-D ``('lat',)``
-    mesh) so each device evaluates ``segment_sum`` ONLY on its own destination
-    latitude rows without materializing the full global destination grid.
-    Padding entries target an out-of-band dummy segment ``n_dst_cells_band``
-    that is sliced away, keeping both forward values and reverse-mode
-    ``jax.grad`` bit-identical to :func:`remap_field`.
-    """
-    if weights is None or mesh is None:
-        return remap_field(field, weights)
+    src_idx_sh: jax.Array
+    dst_idx_sh: jax.Array
+    w_sh: jax.Array
+    src_shape: tuple[int, ...]
+    band_dst_shape: tuple[int, int]
+    n_dst_cells_band: int
+
+
+def prepare_sharded_regrid_weights(
+    weights: ConservativeRegridWeights,
+    mesh,
+) -> ShardedRegridWeights1D:
+    """Pre-shard 1-D lat-band weights onto ``mesh`` outside ``jax.jit`` / ``jax.grad``."""
     if len(mesh.axis_names) != 1:
         raise ValueError(
-            "remap_field_sharded requires a 1-D latitude mesh, got "
+            "prepare_sharded_regrid_weights requires a 1-D latitude mesh, got "
             f"axis_names={mesh.axis_names!r}"
         )
     from jax.sharding import NamedSharding, PartitionSpec as P
@@ -517,13 +517,6 @@ def remap_field_sharded(
     n_bands = int(mesh.devices.size)
     band_weights = build_band_regrid_weights(weights, n_bands)
     assert band_weights is not None
-
-    nd = len(weights.src_shape)
-    if tuple(field.shape[-nd:]) != tuple(weights.src_shape):
-        raise ValueError(
-            f"field trailing shape {field.shape[-nd:]} does not match "
-            f"weights.src_shape {weights.src_shape}"
-        )
 
     band_dst_shape = band_weights[0].dst_shape
     n_dst_cells_band = int(band_weights[0].n_dst_cells)
@@ -541,14 +534,74 @@ def remap_field_sharded(
             w_pad[b, :k] = np.asarray(bw.weights, dtype=np.float64)
 
     sh_band = NamedSharding(mesh, P(axis, None))
-    src_idx_sh = addressable_shard_put(jnp.asarray(src_pad, dtype=jnp.int32), sh_band)
-    dst_idx_sh = addressable_shard_put(jnp.asarray(dst_pad, dtype=jnp.int32), sh_band)
-    w_sh = addressable_shard_put(jnp.asarray(w_pad, dtype=w_dtype), sh_band)
+    return ShardedRegridWeights1D(
+        src_idx_sh=addressable_shard_put(jnp.asarray(src_pad, dtype=jnp.int32), sh_band),
+        dst_idx_sh=addressable_shard_put(jnp.asarray(dst_pad, dtype=jnp.int32), sh_band),
+        w_sh=addressable_shard_put(jnp.asarray(w_pad, dtype=w_dtype), sh_band),
+        src_shape=tuple(weights.src_shape),
+        band_dst_shape=(int(band_dst_shape[0]), int(band_dst_shape[1])),
+        n_dst_cells_band=n_dst_cells_band,
+    )
+
+
+def remap_field_sharded(
+    field,
+    weights: ConservativeRegridWeights | ShardedRegridWeights1D | None,
+    mesh,
+    *,
+    src_is_sharded: bool | None = None,
+):
+    """Apply conservative remap producing a destination-band sharded ``P(..., 'lat', None)`` array.
+
+    Partitions ``weights`` by destination latitude band on ``mesh`` (1-D ``('lat',)``
+    mesh) so each device evaluates ``segment_sum`` ONLY on its own destination
+    latitude rows without materializing the full global destination grid.
+    Padding entries target an out-of-band dummy segment ``n_dst_cells_band``
+    that is sliced away, keeping both forward values and reverse-mode
+    ``jax.grad`` bit-identical to :func:`remap_field`.
+
+    For multi-host ``jax.jit`` / ``jax.grad`` paths, call
+    :func:`prepare_sharded_regrid_weights` once outside the trace and pass the
+    returned :class:`ShardedRegridWeights1D` here.
+    """
+    if weights is None or mesh is None:
+        return remap_field(field, weights)
+    if len(mesh.axis_names) != 1:
+        raise ValueError(
+            "remap_field_sharded requires a 1-D latitude mesh, got "
+            f"axis_names={mesh.axis_names!r}"
+        )
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    axis = mesh.axis_names[0]
+    n_bands = int(mesh.devices.size)
+    sw = (
+        weights
+        if isinstance(weights, ShardedRegridWeights1D)
+        else prepare_sharded_regrid_weights(weights, mesh)
+    )
+
+    nd = len(sw.src_shape)
+    if tuple(field.shape[-nd:]) != tuple(sw.src_shape):
+        raise ValueError(
+            f"field trailing shape {field.shape[-nd:]} does not match "
+            f"weights.src_shape {sw.src_shape}"
+        )
 
     leading = field.shape[:-nd]
-    src_is_lat_sharded = (
-        nd == 2 and int(weights.src_shape[0]) % n_bands == 0
-    )
+    divisible_lat = nd == 2 and int(sw.src_shape[0]) % n_bands == 0
+    if src_is_sharded is None:
+        sh = getattr(field, "sharding", None)
+        if isinstance(sh, NamedSharding):
+            spec = tuple(sh.spec)
+            src_is_lat_sharded = (
+                divisible_lat and len(spec) >= 2 and spec[-2] == axis
+            )
+        else:
+            src_is_lat_sharded = divisible_lat
+    else:
+        src_is_lat_sharded = bool(src_is_sharded) and divisible_lat
+
     if src_is_lat_sharded:
         in_field_spec = P(*([None] * len(leading)), axis, None)
     else:
@@ -559,9 +612,9 @@ def remap_field_sharded(
         src_flat = src_2d.reshape(-1)
         contrib = src_flat[s_idx] * w_loc
         seg = jax.ops.segment_sum(
-            contrib, d_idx, num_segments=n_dst_cells_band + 1,
-        )[:n_dst_cells_band]
-        return seg.reshape(band_dst_shape)
+            contrib, d_idx, num_segments=sw.n_dst_cells_band + 1,
+        )[:sw.n_dst_cells_band]
+        return seg.reshape(sw.band_dst_shape)
 
     def _band_body(f_part, s_idx_b, d_idx_b, w_b):
         if src_is_lat_sharded:
@@ -575,11 +628,11 @@ def remap_field_sharded(
         w_loc = w_b[0]
         if len(leading) == 0:
             return _apply_one_2d(f_full, s_idx, d_idx, w_loc)
-        flat = f_full.reshape((-1,) + tuple(weights.src_shape))
+        flat = f_full.reshape((-1,) + tuple(sw.src_shape))
         out = jax.vmap(_apply_one_2d, in_axes=(0, None, None, None))(
             flat, s_idx, d_idx, w_loc,
         )
-        return out.reshape(leading + tuple(band_dst_shape))
+        return out.reshape(leading + tuple(sw.band_dst_shape))
 
     return jax.shard_map(
         _band_body,
@@ -587,7 +640,7 @@ def remap_field_sharded(
         in_specs=(in_field_spec, P(axis, None), P(axis, None), P(axis, None)),
         out_specs=out_spec,
         check_vma=False,
-    )(field, src_idx_sh, dst_idx_sh, w_sh)
+    )(field, sw.src_idx_sh, sw.dst_idx_sh, sw.w_sh)
 
 
 def remap_surface_fields(obj, weights: ConservativeRegridWeights | None):

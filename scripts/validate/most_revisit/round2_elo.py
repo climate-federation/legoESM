@@ -16,6 +16,8 @@ import numpy as np
 
 START, K = 1200.0, 32.0
 DUPLICATE_TOL = 1e-4  # per-site log-RMSE agreement counted as the same formulation
+N_BOOT = 1000
+TIE = 1e-9  # per-site log-RMSE difference counted as a draw in the objective Elo (round2.SCORE_TIE)
 PANELS = ("m_stable", "m_unstable", "h_stable", "h_unstable")
 STANDARD_FORMS = {
     "businger1971": "Kansas: phi_m 1+4.7z / (1-15z)^-1/4; phi_h 0.74+4.7z / 0.74(1-9z)^-1/2 (kappa 0.35)",
@@ -41,8 +43,9 @@ def _j3_j17(bench):
     return {"J3_global": f"; fitted {j3}", "J17_global": f"; fitted lambda {g['J17']['lambda']:.4f}"}
 
 
-def entrants(bench, cands, top):
-    """{panel: {name: {"scores": {site: v}, "form": str, "n_params": int}}}; candidates: top-N screen-passing per panel."""
+def entrants(bench, cands, top, incumbents=None):
+    """{panel: {name: {"scores": {site: v}, "form": str, "n_params": int}}}; candidates: top-N screen-passing per panel,
+    plus the best screen-passing incumbent (earlier rounds) per panel."""
     out = {p: {} for p in PANELS}
     for s, v in bench["sites"].items():
         for panel, sc in v["offset_corrected"].items():
@@ -53,16 +56,9 @@ def entrants(bench, cands, top):
                                                      "n_params": "fixed published" if name not in ("J3_global", "J17_global") else "fitted"})
                     e["scores"][s] = val
     for panel in PANELS:
-        kind = panel[0]
-        ok = [(c["rank"][panel]["median_rank"], n, c) for n, c in cands.items()
-              if c.get("kind") == kind and c.get("screen", {}).get("pass") and panel in c.get("rank", {})]
-        kept = []
-        for rk, n, c in sorted(ok, key=lambda t: t[0]):  # collapse candidates whose panel scores coincide (algebraic duplicates)
-            if any(set(c["scores"][panel]) == set(k["scores"][panel]) and
-                   all(abs(c["scores"][panel][s] - k["scores"][panel][s]) < DUPLICATE_TOL for s in c["scores"][panel]) for _, _, k in kept):
-                continue
-            kept.append((rk, n, c))
-        for _, n, c in kept[:top]:
+        for _, n, c in _top(cands, panel, top) + _top(incumbents or {}, panel, 1):
+            if n in out[panel]:
+                raise ValueError(f"{panel}: entrant name {n!r} is used twice")
             side = panel.split("_")[1]
             out[panel][n] = {"scores": c["scores"][panel], "form": f"stable {c['spec']['stable']}; unstable {c['spec']['unstable']}; "
                              f"fitted {json.dumps({k: round(v, 4) for k, v in c['params'].items()})}; local exponent d ln phi/d ln|zeta| at 10: "
@@ -77,6 +73,63 @@ def entrants(bench, cands, top):
                     del out[panel][n]
                     break
     return out
+
+
+def _top(cands, panel, top):
+    """Best `top` screen-passing candidates of a panel by median rank, algebraic duplicates (same panel scores) collapsed."""
+    ok = [(c["rank"][panel]["median_rank"], n, c) for n, c in cands.items()
+          if c.get("kind") == panel[0] and c.get("screen", {}).get("pass") and panel in c.get("rank", {})]
+    kept = []
+    for rk, n, c in sorted(ok, key=lambda t: t[0]):
+        if any(_same(c["scores"][panel], k["scores"][panel]) for _, _, k in kept):
+            continue
+        kept.append((rk, n, c))
+    return kept[:top]
+
+
+def replay(games, names, order):
+    """Ratings from START after playing games [(a, b, score of a)] in the given order."""
+    r = dict.fromkeys(names, START)
+    for i in order:
+        a, b, s = games[i]
+        d = K * (s - expected(r[a], r[b]))
+        r[a] += d
+        r[b] -= d
+    return r
+
+
+def order_bootstrap(state, panel, n_boot=N_BOOT, seed=0):
+    """Judged Elo replayed over random permutations of its game order: {name: [2.5, 50, 97.5] percentile}."""
+    games = [(g[1], g[2], g[4]) for g in state["games"] if g[0] == panel]
+    names = sorted(state["ratings"].get(panel, {}))
+    rng = np.random.default_rng(seed)
+    runs = [replay(games, names, rng.permutation(len(games))) for _ in range(n_boot)]
+    runs = np.array([[r[x] for x in names] for r in runs])
+    return {x: np.percentile(runs[:, i], [2.5, 50, 97.5]).tolist() for i, x in enumerate(names)} if games else {}
+
+
+def objective(entries, n_boot=N_BOOT, seed=0):
+    """Judge-free Elo: every pair plays every site both scored finitely (lower held-out log-RMSE wins, within TIE a
+    draw), in random order. Sites resampled with replacement per draw (an entrant absent from a draw keeps START).
+    {name: {"pct": [2.5, 50, 97.5] percentile, "n_games": games on the full site set}}."""
+    names = sorted(entries)
+    sites = sorted(set().union(*(entries[x]["scores"] for x in names)))
+    pairs = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]]
+    rng = np.random.default_rng(seed)
+    runs = []
+    for _ in range(n_boot):
+        games = []
+        for s in rng.choice(sites, len(sites)):
+            for a, b in pairs:
+                sa, sb = entries[a]["scores"].get(s, np.nan), entries[b]["scores"].get(s, np.nan)
+                if np.isfinite(sa) and np.isfinite(sb):
+                    games.append((a, b, 0.5 if abs(sa - sb) <= TIE else float(sa < sb)))
+        r = replay(games, names, rng.permutation(len(games)))
+        runs.append([r[x] for x in names])
+    runs = np.array(runs)
+    n_games = {x: sum(np.isfinite(entries[x]["scores"].get(s, np.nan)) and np.isfinite(entries[y]["scores"].get(s, np.nan))
+                      for s in sites for y in names if y != x) for x in names}
+    return {x: {"pct": np.percentile(runs[:, i], [2.5, 50, 97.5]).tolist(), "n_games": int(n_games[x])} for i, x in enumerate(names)}
 
 
 def _same(a, b):
@@ -149,7 +202,7 @@ def parse(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("mode", choices=("pair", "update", "table"))
+    ap.add_argument("mode", choices=("pair", "update", "table", "boot"))
     ap.add_argument("--state", required=True)
     ap.add_argument("--bench", required=True)
     ap.add_argument("--cands", nargs="*", default=[])
@@ -157,12 +210,19 @@ def main():
     ap.add_argument("--games")
     ap.add_argument("--prompt")
     ap.add_argument("--verdicts", nargs="*", default=[])
+    ap.add_argument("--incumbents", nargs="*", default=[], help="earlier rounds' results: best one per panel joins the pool")
+    ap.add_argument("--out", help="boot: json of order-bootstrap and objective Elo percentiles")
     a = ap.parse_args()
+    if a.mode == "boot" and not a.out:
+        ap.error("boot needs --out")
     bench = json.load(open(a.bench))
     cands = {}
     for f in a.cands:
         cands.update(json.load(open(f)))
-    pool = entrants(bench, cands, a.top)
+    inc = {}
+    for f in a.incumbents:
+        inc.update(json.load(open(f)))
+    pool = entrants(bench, cands, a.top, inc)
     try:
         state = json.load(open(a.state))
     except FileNotFoundError:
@@ -176,6 +236,13 @@ def main():
     elif a.mode == "update":
         update(state, json.load(open(a.games)), [parse(p) for p in a.verdicts])
         json.dump(state, open(a.state, "w"), indent=1)
+    elif a.mode == "boot":
+        out = {p: {"judged_order": order_bootstrap(state, p), "objective_site": objective(pool[p])} for p in PANELS}
+        json.dump(out, open(a.out, "w"), indent=1)
+        for p in PANELS:
+            o = out[p]["objective_site"]
+            print(p, "objective", " ".join(f"{x}:{o[x]['pct'][1]:.0f}[{o[x]['pct'][0]:.0f},{o[x]['pct'][2]:.0f}]n{o[x]['n_games']}"
+                                           for x in sorted(o, key=lambda x: -o[x]["pct"][1])))
     for panel in PANELS:
         r = state["ratings"].get(panel, {})
         n = {x: sum(x in g[1:3] for g in state["games"] if g[0] == panel) for x in r}

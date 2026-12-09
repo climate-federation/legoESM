@@ -3490,9 +3490,9 @@ class ModelDriver:
             raise NotImplementedError(
                 "shallow-water is not runnable via ModelDriver: it builds a "
                 "hydrostatic primitive-equation state, not a shallow-water "
-                "state.  Use `legoesm test williamson` or "
+                "state.  Use "
                 "`scripts/matrix/run_atmosphere_test_matrix.py --only sw` "
-                "(both construct the SW model + initial state directly).")
+                "(it constructs the SW model + initial state directly).")
 
     def _resolve_ice_skin(self) -> None:
         """Resolve the ice skin and the sea-ice albedo "auto" settings (#2106).
@@ -3555,8 +3555,17 @@ class ModelDriver:
                         f" ({sea_ice_flux_split_eligibility(self.config)[1]})")
         self.config.validate_strict()
 
-    def setup(self) -> None:
-        """Initialize grid, dycore, physics, forcing, and state."""
+    def preflight_build(self) -> None:
+        """Run :meth:`setup`'s own steps up to and including dycore
+        construction, so every refusal made on the way fires, WITHOUT
+        creating the output directory, run manifest or saved config (#2779).
+        Forcing, state, physics and parallel setup are not built.  Same
+        runtime-singleton caveat as :meth:`static_topography_phis`."""
+        self._setup_through_dycore(make_output_dir=False)
+
+    def _setup_through_dycore(self, *, make_output_dir: bool) -> None:
+        """:meth:`setup` up to and including ``_create_dycore`` (shared with
+        :meth:`preflight_build` so the two cannot drift)."""
         # SW is not a runnable ModelDriver equation set — reject before any
         # dycore/state construction so the failure is clear, not a downstream
         # scale-guard or shape crash (codex M2 review).
@@ -3593,11 +3602,15 @@ class ModelDriver:
             logger.warning(f"  Config: {w}")
 
         # Only rank 0 creates output directory (or single-rank)
-        if self._mpi_rank is None or self._mpi_rank == 0:
+        if make_output_dir and (self._mpi_rank is None or self._mpi_rank == 0):
             self._output_dir.mkdir(parents=True, exist_ok=True)
         self._create_grid()
         self._create_topography()
         self._create_dycore()
+
+    def setup(self) -> None:
+        """Initialize grid, dycore, physics, forcing, and state."""
+        self._setup_through_dycore(make_output_dir=True)
         # D-REX-1 on the EFFECTIVE timestep: _create_dycore may have clamped
         # dt (CFL / factory), and checkpoint-radiation alignment is a
         # property of the steps the run actually takes.  Config-only, so
@@ -6984,8 +6997,7 @@ class ModelDriver:
         dc = self._device_config
         if (cfg.grid.grid_type == "cubed_sphere" and dc is not None
                 and dc.mesh is not None
-                and tuple(getattr(dc, "tiling", (1, 1))) != (1, 1)
-                and not getattr(cfg, "enable_tiled_dycore", False)):
+                and tuple(getattr(dc, "tiling", (1, 1))) != (1, 1)):
             return True                     # tile pipeline / default Kessler
         return False
 
@@ -7179,11 +7191,6 @@ class ModelDriver:
             f.write(f"step={abs_step} " + " ".join(
                 f"{k}={_h(v)}" for k, v in parts.items()) + "\n")
 
-
-    def _maybe_build_tiled_step(self, dt):
-        if self.config.enable_tiled_dycore:
-            raise ValueError("fv3_duo replaces the retired tiled C/D-grid atmosphere lane.")
-        return None
 
     def _bootstrap_runtime(self) -> None:
         """Bootstrap the full runtime: precision, backend, devices, MPI.
@@ -7629,12 +7636,8 @@ class ModelDriver:
         grids, unsupported device counts, and no-mesh are skipped
         silently (they cannot benefit from the SPMD halo collectives).
         Sub-face tiling (>6 devices) never activates THIS backend (the
-        tiled dycore stage carries its own in-stage shard_map halos) but
-        is surfaced loudly either way: an INFO receipt when
-        ``enable_tiled_dycore`` routes dynamics through the tiled stage
-        (P4 increment 1b, experimental), or a WARNING that the run
-        stays on the GSPMD-auto sliced step with local halos and will
-        not strong-scale past 6 devices — never a silent degrade.
+        blocked tiled cube loop carries its own in-stage halos) but is
+        surfaced loudly with an INFO receipt — never a silent degrade.
 
         For supported configurations, activation must either succeed
         or fail loudly.  Both import failures and activation failures
@@ -7673,38 +7676,10 @@ class ModelDriver:
             # parity-proven (cubesphere_exchange, 24-proc), but this
             # SPMD halo backend is NOT the tiled paths' exchange layer
             # (both tiled lanes carry their own in-stage / mesh-bound
-            # halos) — so it stays off either way.  What changes is the
-            # DYNAMICS routing: with enable_tiled_dycore the compiled
-            # segment runs the tiled D-grid core (P4 increment 1b,
-            # experimental); without it run() dispatches these device
+            # halos) — so it stays off.  run() dispatches these device
             # counts to the BLOCKED tiled cube loop
             # (_run_tiled_cube_spmd).  Inform loudly instead of
-            # returning silently (codex P1, 2026-06-13; message split
-            # when the flag landed).
-            if getattr(self.config, "enable_tiled_dycore", False):
-                # The build-time env gate lives in _maybe_build_tiled_step
-                # (which runs later) — don't log an ACTIVE receipt for a
-                # run that gate will refuse (codex round-16 Low).
-                import os as _os
-                if (_os.environ.get("LEGOESM_TILED_DYCORE_EXPERIMENTAL")
-                        == "1"):
-                    logger.info(
-                        "Sub-face tiling %s (%d devices): tiled dycore "
-                        "step ACTIVE (enable_tiled_dycore, P4 increment "
-                        "1b — experimental); the tiled stage uses its "
-                        "own in-stage halos (the ppermute SPMD backend "
-                        "stays off).",
-                        dc.tiling, dc.n_devices,
-                    )
-                else:
-                    logger.warning(
-                        "Sub-face tiling %s (%d devices): "
-                        "enable_tiled_dycore is set but "
-                        "LEGOESM_TILED_DYCORE_EXPERIMENTAL=1 is not — "
-                        "the segment build will refuse loudly.",
-                        dc.tiling, dc.n_devices,
-                    )
-                return
+            # returning silently (codex P1, 2026-06-13).
             logger.info(
                 "SPMD halo backend not armed for sub-face tiling %s "
                 "(%d devices): run() dispatches these device counts to "
@@ -9085,7 +9060,8 @@ class ModelDriver:
                 if (isinstance(self._carry_aux, dict)
                         and (any(k in self._carry_aux
                                  for k in ("tke", "qke", "gwd_spectrum",
-                                           "tiedtke_turb_dq_v_prev"))
+                                           "tiedtke_turb_dq_v_prev",
+                                           "sundqvist_zc_T_prev"))
                              or (_conv_is_carry
                                  and "conv_prog" in self._carry_aux))):
                     raise ValueError(
@@ -9247,7 +9223,8 @@ class ModelDriver:
             and isinstance(self._carry_aux, dict)
             and (any(k in self._carry_aux
                      for k in ("tke", "qke", "gwd_spectrum",
-                               "tiedtke_turb_dq_v_prev"))
+                               "tiedtke_turb_dq_v_prev",
+                                           "sundqvist_zc_T_prev"))
                  or (_conv_is_carry and "conv_prog" in self._carry_aux))
         ):
             raise ValueError(
@@ -10395,7 +10372,8 @@ class ModelDriver:
             if isinstance(self._carry_aux, dict) and (
                 any(k in self._carry_aux
                     for k in ("tke", "qke", "gwd_spectrum",
-                              "tiedtke_turb_dq_v_prev"))
+                              "tiedtke_turb_dq_v_prev",
+                                           "sundqvist_zc_T_prev"))
                 or (_conv_is_carry and "conv_prog" in self._carry_aux)
             ):
                 raise ValueError(
@@ -10661,18 +10639,12 @@ class ModelDriver:
                     and self._device_config is not None
                     and self._device_config.mesh is not None
                     and tuple(getattr(self._device_config, "tiling",
-                                      (1, 1))) != (1, 1)
-                    and not getattr(self.config, "enable_tiled_dycore",
-                                    False)):
+                                      (1, 1))) != (1, 1)):
                 # Sub-face-tiled cube SPMD (6*kt^2 > 6 devices): the BLOCKED
                 # persistent tiled loop (same dedicated-lane precedent as the
                 # lat-lon branch above).  Out-of-envelope configs are refused
                 # loudly inside — never a silent fall-through to the
-                # non-tile-aware compiled path.  With enable_tiled_dycore the
-                # compiled segment IS tile-aware (P4 increment 1b): the run
-                # falls through to the compiled lane below, which routes
-                # dynamics through make_tiled_cc_step
-                # (_maybe_build_tiled_step) instead of this blocked loop.
+                # non-tile-aware compiled path.
                 self._reject_coupled_lane(
                     "sub-face-tiled cube SPMD (6*kt^2 > 6 devices)",
                     "a blocked tiled / tiled operator-split envelope",
@@ -20348,7 +20320,8 @@ class ModelDriver:
         production segment.  Single-rank / single-device only (the carry has no
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
-            pack_carry, tiedtke_lag_seeds, build_segment_fn, pack_forcing,
+            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
+            build_segment_fn, pack_forcing,
         )
         if (self._device_config is not None
                 and getattr(self._device_config, "is_distributed", False)):
@@ -20405,7 +20378,6 @@ class ModelDriver:
             model=self.model,
             persistent_dgrid=self._persistent_dgrid_active(),   # #1028
             persistent_cgrid=self._persistent_cgrid_active(),
-            tiled_step_fn=self._maybe_build_tiled_step(DT),
             step_unified=step_unified,
             step_unified_no_rad=None,
             grid=self.grid,
@@ -20469,6 +20441,8 @@ class ModelDriver:
                 if isinstance(self.tracers, dict) else {}
             ),
             **tiedtke_lag_seeds(cfg.convection, self.q_v, self.state.p_s),
+            **sundqvist_carry_seeds(cfg.microphysics, self.q_v,
+                                    self.state.p_s),
         )
 
         if self.get_sst_sic is not None:
@@ -20512,7 +20486,7 @@ class ModelDriver:
         """
         from legoesm.forcing.external import get_solar_forcing_at_time
         from legoesm.driver.compiled_segments import (
-            pack_carry, tiedtke_lag_seeds, unpack_carry,
+            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds, unpack_carry,
             compute_segment_length, build_segment_fn, pack_forcing,
             shard_forcing, segment_accum_to_rate,
         )
@@ -20697,7 +20671,6 @@ class ModelDriver:
                 model=self.model,
                 persistent_dgrid=self._persistent_dgrid_active(),   # #1028
                 persistent_cgrid=self._persistent_cgrid_active(),
-                tiled_step_fn=self._maybe_build_tiled_step(DT),
                 step_unified=_su,
                 step_unified_no_rad=_su_norad,
                 grid=self.grid,
@@ -20969,6 +20942,13 @@ class ModelDriver:
                     self.config.convection, self.q_v, self.state.p_s,
                     prev=(self._carry_aux.get("tiedtke_turb_dq_v_prev"),
                           self._carry_aux.get("tiedtke_evap_sfc_prev"))),
+                # Sundqvist's gscond state: carried across segments AND
+                # restarts via carry_aux; zeros (fresh start) on a cold start.
+                **sundqvist_carry_seeds(
+                    self.config.microphysics, self.q_v, self.state.p_s,
+                    prev=tuple(self._carry_aux.get(f"sundqvist_{k}")
+                               for k in ("zc_T_prev", "zc_q_v_prev",
+                                         "zc_p_s_prev"))),
             )
 
             # Shard carry across devices for SPMD execution
@@ -21220,6 +21200,9 @@ class ModelDriver:
             if carry.turb_dq_v_prev is not None:
                 self._carry_aux["tiedtke_turb_dq_v_prev"] = carry.turb_dq_v_prev
                 self._carry_aux["tiedtke_evap_sfc_prev"] = carry.evap_sfc_prev
+            if carry.zc_T_prev is not None:
+                for _k in ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"):
+                    self._carry_aux[f"sundqvist_{_k}"] = getattr(carry, _k)
 
             current_step = seg_end_step
 
@@ -21454,7 +21437,6 @@ class ModelDriver:
                         model=self.model, step_unified=step_unified,
                         persistent_dgrid=self._persistent_dgrid_active(),  # #1028
                         persistent_cgrid=self._persistent_cgrid_active(),
-                        tiled_step_fn=self._maybe_build_tiled_step(DT),
                         step_unified_no_rad=step_unified_no_rad,
                         grid=self.grid, sigma_full=sigma_full, dsigma=dsigma,
                         dt=DT, rad_update_steps=RAD_UPDATE_STEPS,

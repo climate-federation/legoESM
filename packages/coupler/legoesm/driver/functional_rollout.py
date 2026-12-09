@@ -200,16 +200,40 @@ def _apply_atm_surface_flux_tendency(
     q_new = q_v.at[..., -1].add(inv_mass * evap * dt)
 
     updates = {"T": _replace_data(atm_state.T, T_new)}
-    if apply_momentum and getattr(atm_state, "u", None) is not None and getattr(atm_state, "v", None) is not None:
-        u_arr = _get_data(atm_state.u)
-        v_arr = _get_data(atm_state.v)
-        if u_arr.shape[:2] == tau_x.shape and v_arr.shape[:2] == tau_y.shape:
-            updates["u"] = _replace_data(
-                atm_state.u, u_arr.at[..., -1].add(-inv_mass * tau_x * dt)
-            )
-            updates["v"] = _replace_data(
-                atm_state.v, v_arr.at[..., -1].add(-inv_mass * tau_y * dt)
-            )
+    if apply_momentum:
+        du_low = -inv_mass * tau_x * dt
+        dv_low = -inv_mass * tau_y * dt
+        if getattr(atm_state, "u_f", None) is not None and getattr(atm_state, "v_f", None) is not None:
+            u_f_arr = _get_data(atm_state.u_f)
+            v_f_arr = _get_data(atm_state.v_f)
+            if u_f_arr.shape[0] == du_low.shape[0] and u_f_arr.shape[1] == du_low.shape[1] + 1:
+                du_face = 0.5 * (
+                    jnp.concatenate([du_low[:, -1:], du_low], axis=1)
+                    + jnp.concatenate([du_low, du_low[:, :1]], axis=1)
+                )
+                updates["u_f"] = _replace_data(
+                    atm_state.u_f, u_f_arr.at[..., -1].add(du_face)
+                )
+            elif u_f_arr.shape[:2] == du_low.shape:
+                updates["u_f"] = _replace_data(
+                    atm_state.u_f, u_f_arr.at[..., -1].add(du_low)
+                )
+            if v_f_arr.shape[0] == dv_low.shape[0] + 1 and v_f_arr.shape[1] == dv_low.shape[1]:
+                dv_face = jnp.zeros_like(v_f_arr[..., -1])
+                dv_face = dv_face.at[1:-1, :].set(0.5 * (dv_low[:-1, :] + dv_low[1:, :]))
+                updates["v_f"] = _replace_data(
+                    atm_state.v_f, v_f_arr.at[..., -1].add(dv_face)
+                )
+        elif getattr(atm_state, "u", None) is not None and getattr(atm_state, "v", None) is not None:
+            u_arr = _get_data(atm_state.u)
+            v_arr = _get_data(atm_state.v)
+            if u_arr.shape[:2] == tau_x.shape and v_arr.shape[:2] == tau_y.shape:
+                updates["u"] = _replace_data(
+                    atm_state.u, u_arr.at[..., -1].add(du_low)
+                )
+                updates["v"] = _replace_data(
+                    atm_state.v, v_arr.at[..., -1].add(dv_low)
+                )
     return atm_state._replace(**updates), q_new
 
 
