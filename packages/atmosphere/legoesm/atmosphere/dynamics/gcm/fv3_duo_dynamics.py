@@ -216,6 +216,12 @@ class FV3DuoConfig(NamedTuple):
     #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
     #: (dyn_core's n_con = npz arm); both checked at construction.
     d_con: float = 0.0
+    #: DIAGNOSTIC (default False = the same program): keep the whole
+    #: Lagrangian state the step's last vertical remap starts from as
+    #: ``last_pre_remap`` (u, v, delp, theta_v as ``pt``, and w / delz on
+    #: the NH arm), for per-operator budgets.  Prognostic fields are
+    #: unchanged.
+    stage_diag: bool = False
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -630,6 +636,7 @@ class FV3DuoDynamicsModel:
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
             fill=config.fill, omega_diag=config.omega_diag,
+            stage_diag=config.stage_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
         )

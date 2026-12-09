@@ -441,7 +441,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      dp2_seam_blend: bool = True,
                      hydrostatic_logp: bool = False,
                      beta: float = 0.0,
-                     omega_diag: bool = False) -> dict:
+                     omega_diag: bool = False,
+                     stage_diag: bool = False) -> dict:
     """One ``fv_dynamics`` call: ``bdt`` of model time (:451-674), functional.
 
     C4/D4 returns ``{"state", "press", "q", "omga", "nh", "stages",
@@ -878,6 +879,13 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             om = om.at[:, ia:ia + n, ia:ia + n, :].set(
                 ((pe_bot - pem_bot) / mdt).astype(om.dtype))
             pre_remap = {"u": st["u"], "v": st["v"]}
+        if stage_diag and last_step:
+            # DIAGNOSTIC (static, default False = the same program): the
+            # whole Lagrangian state the last remap starts from, so an
+            # instrument can budget "dynamics" and "remap" separately.
+            # ``pt`` is theta_v here.  Prognostic fields are unchanged.
+            pre_remap = {k: st[k] for k in ("u", "v", "pt", "delp", "w", "delz")
+                         if k in st}
         if hydrostatic:
             if "pk_remap" not in g:
                 raise RuntimeError(
@@ -1084,7 +1092,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         carry, _ = lax.scan(_mid, carry0, None, length=k_split - 1)
         carry, (stages, pre_remap) = _n_map(carry, True)
     state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
-    extra = {"pre_remap": pre_remap} if omega_diag else {}
+    extra = {"pre_remap": pre_remap} if (omega_diag or stage_diag) else {}
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
             # gate and works on this dict unchanged.
@@ -1112,7 +1120,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               dp2_seam_blend: bool = True,
                               hydrostatic_logp: bool = False,
                               beta: float = 0.0,
-                              omega_diag: bool = False):
+                              omega_diag: bool = False,
+                              stage_diag: bool = False):
     """Static (C3/D5): ctx, km and every DECK constant.  Dynamic: only
     state, press, q, bdt, omga and nh.
 
@@ -1138,7 +1147,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             z_tracer=z_tracer, inline_q=inline_q, batched=batched,
             dp2_seam_blend=dp2_seam_blend,
             hydrostatic_logp=hydrostatic_logp, beta=beta,
-            omega_diag=omega_diag)
+            omega_diag=omega_diag, stage_diag=stage_diag)
 
     # THE RETURN CARRIES TWO NON-ARRAY LEAVES -- `pt_units` (a str) and
     # `omga_is_meaningless` (a bool) -- and jit refuses to return either

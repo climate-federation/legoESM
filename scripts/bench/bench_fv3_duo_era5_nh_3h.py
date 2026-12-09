@@ -141,6 +141,28 @@ def budgets(dyn, bundle, view):
             "kinetic_energy": tot(ke_col(0.5 * w * w)), **masses}
 
 
+def pre_remap_bundle(dyn, bundle):
+    """The NH state the step's last remap started from (``stage_diag``), as
+    a bundle ``budgets`` can integrate: the dycore carries theta there, so
+    T = theta * pkz with FV3's NH pkz = (-(R/g) delp theta / delz)^(R/cv)
+    (dry: this probe runs zvir = 0).  Tracers are the post-step ones, so
+    only the energy keys of its budgets mean anything."""
+    import jax.numpy as jnp
+    from legoesm.core.fv3_dynamics import nh_pkz_log_arg
+    from legoesm.grids.fv3_native_gridstruct import (
+        FV3_CP_AIR, FV3_GRAV, FV3_RDGAS)
+    if dyn.zvir != 0.0:
+        raise SystemExit("the pre-remap energy is written for the dry arm")
+    pre = dyn.last_pre_remap
+    n, ng = dyn.grid.n, dyn.grid.ng
+    ci = slice(ng, ng + n)
+    theta = jnp.asarray(pre["pt"])[:, ci, ci]
+    arg = nh_pkz_log_arg(-FV3_RDGAS / FV3_GRAV, jnp.asarray(pre["delp"])[:, ci, ci],
+                         theta, jnp.asarray(pre["delz"]))
+    t = theta * jnp.exp(FV3_RDGAS / (FV3_CP_AIR - FV3_RDGAS) * jnp.log(arg))
+    return {**bundle, "state": {**pre, "pt": jnp.asarray(pre["pt"]).at[:, ci, ci].set(t)}}
+
+
 def max_wind_cfl(dyn, bundle, view, dt):
     """Maximum geographic wind speed [m/s] and the advective Courant number
     ``|V|max * dt / dx_min`` of the outer step (the compute window)."""
@@ -300,6 +322,10 @@ def main(argv=None):
     ap.add_argument("--hydrostatic", action="store_true",
                     help="attribution arm: the same deck and start state on the "
                          "hydrostatic core (FV3 hydrostatic total energy; no maps)")
+    ap.add_argument("--stage-diag", action="store_true",
+                    help="budget the energy change of each step in two parts: "
+                         "before the vertical remap (acoustic loop, damping, "
+                         "tracer transport) and the remap itself")
     ap.add_argument("--d-con", type=float, default=0.0,
                     help="FV3 dissipative heating (0 = off, the model default; "
                          "ported on the hydrostatic core only)")
@@ -373,6 +399,11 @@ def main(argv=None):
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
     if args.d_con:
         common.update(d_con=args.d_con)
+    if args.stage_diag:
+        if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
+            raise SystemExit("--stage-diag is a one-device NH arm with k_split 1 "
+                             "and a budget sample every step")
+        common.update(stage_diag=True)
     if args.damping == "off":
         common.update(d4_bg=0.0, vtdm4=0.0, sponge_del2_top_layers=0)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
@@ -443,6 +474,10 @@ def main(argv=None):
         series["t_s"].append((i + 1) * args.dt)
         for k, v in sample(hb).items():
             series[k].append(v)
+        if args.stage_diag:
+            pre = budgets(dyn, pre_remap_bundle(stepper, hb), view)
+            for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
+                series.setdefault(k + "_pre_remap", [series[k][0]]).append(pre[k])
     if sharded:
         face_sharded(b, shard, "after the last step")
 
@@ -495,6 +530,18 @@ def main(argv=None):
         f"{(de['energy'] - de['internal_energy'] - de['kinetic_energy']) / cell_s:+.3f}"
         f"; work on the constant-pressure lid {de['lid_pv'] / cell_s:+.3f}, "
         f"total + lid {(de['energy'] + de['lid_pv']) / cell_s:+.3f}")
+    if args.stage_diag:
+        parts = {}
+        for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
+            end, pre = np.asarray(series[k]), np.asarray(series[k + "_pre_remap"])
+            parts[k] = (float(np.sum(pre[1:] - end[:-1])) / cell_s,
+                        float(np.sum(end[1:] - pre[1:])) / cell_s)
+        for i, name in enumerate(("before the remap (acoustic loop, damping, "
+                                  "tracer transport)", "vertical remap")):
+            e, ie, ke, lid = (parts[k][i] for k in (
+                "energy", "internal_energy", "kinetic_energy", "lid_pv"))
+            say(f"[STAGES] {name}, W/m2: total {e:+.3f} = internal {ie:+.3f} "
+                f"+ kinetic {ke:+.3f} + potential {e - ie - ke:+.3f}; lid {lid:+.3f}")
     say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
     say("[BUDGET] fixers active: none (energy fixer and d_con are "
