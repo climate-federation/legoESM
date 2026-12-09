@@ -734,3 +734,54 @@ def slice_regrid_weights_dst_rows(
         dst_shape=(n_band_rows, n_dst_lon),
         n_dst_cells=n_band_rows * n_dst_lon,
     )
+
+
+def slice_regrid_weights_dst_tile(
+    weights: ConservativeRegridWeights,
+    row_start: int,
+    row_end: int,
+    col_start: int,
+    col_end: int,
+) -> ConservativeRegridWeights:
+    """Slice ``weights`` to a 2-D destination tile ``[row_start:row_end, col_start:col_end)``.
+
+    Preserves every overlap pair targeting the selected ``(lat, lon)``
+    destination tile with identical source indices and float64 overlap weights
+    while rebasing ``dst_idx_flat`` into ``[0, n_tile_lat * n_tile_lon)``.
+    Assembling all tiles into the global ``(n_dst_lat, n_dst_lon)`` array is
+    IEEE-754 bit-identical to :func:`apply_conservative_regrid` and preserves
+    global flux conservation to machine precision.
+    """
+    if len(weights.dst_shape) != 2:
+        raise ValueError(
+            "slice_regrid_weights_dst_tile requires a 2-D (n_dst_lat, n_dst_lon) "
+            f"destination grid; got dst_shape={weights.dst_shape!r}"
+        )
+    n_dst_lat, n_dst_lon = int(weights.dst_shape[0]), int(weights.dst_shape[1])
+    rs, re = int(row_start), int(row_end)
+    cs, ce = int(col_start), int(col_end)
+    if rs < 0 or re < rs or re > n_dst_lat:
+        raise ValueError(
+            f"invalid destination row slice [{rs}:{re}] for n_dst_lat={n_dst_lat}"
+        )
+    if cs < 0 or ce < cs or ce > n_dst_lon:
+        raise ValueError(
+            f"invalid destination col slice [{cs}:{ce}] for n_dst_lon={n_dst_lon}"
+        )
+    src_np = np.asarray(weights.src_idx_flat, dtype=np.int32)
+    dst_np = np.asarray(weights.dst_idx_flat, dtype=np.int32)
+    w_np = np.asarray(weights.weights)
+    dst_row = dst_np // n_dst_lon
+    dst_col = dst_np % n_dst_lon
+    mask = (dst_row >= rs) & (dst_row < re) & (dst_col >= cs) & (dst_col < ce)
+    n_t_lat = re - rs
+    n_t_lon = ce - cs
+    rebased_dst = (dst_row[mask] - rs) * n_t_lon + (dst_col[mask] - cs)
+    return ConservativeRegridWeights(
+        src_idx_flat=jnp.asarray(src_np[mask], dtype=jnp.int32),
+        dst_idx_flat=jnp.asarray(rebased_dst, dtype=jnp.int32),
+        weights=jnp.asarray(w_np[mask], dtype=weights.weights.dtype),
+        src_shape=weights.src_shape,
+        dst_shape=(n_t_lat, n_t_lon),
+        n_dst_cells=n_t_lat * n_t_lon,
+    )
