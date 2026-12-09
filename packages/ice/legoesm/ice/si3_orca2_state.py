@@ -168,6 +168,14 @@ class SI3CategoryBounds(NamedTuple):
     hi_mean: Field
 
 
+def _si3_default_dtype(dtype: Any = None):
+    """Resolve default SI3 floating dtype (fp64 on native x64, fp32 on TPU/MPS)."""
+    if dtype is not None:
+        return dtype
+    from legoesm.core.conservation import conservation_accumulator
+    return conservation_accumulator()
+
+
 class SI3PratherMoments(NamedTuple):
     """Five second-order Prather advection moments (`src/ICE/icedyn_adv_pra.F90:36-46`)."""
 
@@ -178,8 +186,8 @@ class SI3PratherMoments(NamedTuple):
     sxy: Field
 
     @classmethod
-    def zeros(cls, shape: tuple[int, ...], dtype: Any = jnp.float64) -> "SI3PratherMoments":
-        z = jnp.zeros(shape, dtype=dtype)
+    def zeros(cls, shape: tuple[int, ...], dtype: Any = None) -> "SI3PratherMoments":
+        z = jnp.zeros(shape, dtype=_si3_default_dtype(dtype))
         return cls(sx=z, sy=z, sxx=z, syy=z, sxy=z)
 
 
@@ -211,8 +219,9 @@ class SI3AllPratherMoments(NamedTuple):
         jpl: int = 5,
         nlay_i: int = 10,
         nlay_s: int = 5,
-        dtype: Any = jnp.float64,
+        dtype: Any = None,
     ) -> "SI3AllPratherMoments":
+        dtype = _si3_default_dtype(dtype)
         s3 = (jpi, jpj, jpl)
         s4_s = (jpi, jpj, nlay_s, jpl)
         s4_i = (jpi, jpj, nlay_i, jpl)
@@ -256,8 +265,9 @@ class SI3EquivalentVars(NamedTuple):
         jpl: int = 5,
         nlay_i: int = 10,
         nlay_s: int = 5,
-        dtype: Any = jnp.float64,
+        dtype: Any = None,
     ) -> "SI3EquivalentVars":
+        dtype = _si3_default_dtype(dtype)
         s3 = (jpi, jpj, jpl)
         s4_i = (jpi, jpj, nlay_i, jpl)
         s4_s = (jpi, jpj, nlay_s, jpl)
@@ -305,8 +315,8 @@ class SI3AggregatedVars(NamedTuple):
     hm_il: Field
 
     @classmethod
-    def zeros(cls, jpi: int, jpj: int, dtype: Any = jnp.float64) -> "SI3AggregatedVars":
-        z2 = jnp.zeros((jpi, jpj), dtype=dtype)
+    def zeros(cls, jpi: int, jpj: int, dtype: Any = None) -> "SI3AggregatedVars":
+        z2 = jnp.zeros((jpi, jpj), dtype=_si3_default_dtype(dtype))
         return cls(
             vt_i=z2,
             vt_s=z2,
@@ -373,8 +383,9 @@ class SI3State(NamedTuple):
         jpi: int,
         jpj: int,
         config: SI3ORCA2StateConfig | None = None,
-        dtype: Any = jnp.float64,
+        dtype: Any = None,
     ) -> "SI3State":
+        dtype = _si3_default_dtype(dtype)
         cfg = config if config is not None else SI3ORCA2StateConfig()
         s2 = (jpi, jpj)
         s3 = (jpi, jpj, cfg.jpl)
@@ -429,8 +440,10 @@ class SI3State(NamedTuple):
     ) -> "SI3State":
         """Promote a lane-3 1-category `SI3ColumnState` into `SI3State` (`jpl = 1`)."""
 
+        dtype = _si3_default_dtype()
+
         def _unwrap(f: Any) -> jax.Array:
-            return jnp.asarray(f.data if hasattr(f, "data") else f, dtype=jnp.float64)
+            return jnp.asarray(f.data if hasattr(f, "data") else f, dtype=dtype)
 
         a_i_raw = _unwrap(col.concentration)
         if a_i_raw.ndim == 0:
@@ -449,7 +462,6 @@ class SI3State(NamedTuple):
             if config is not None
             else SI3ORCA2StateConfig.for_lane3_c1d(nlay_i=nlay_i, nlay_s=nlay_s)
         )
-        dtype = jnp.float64
 
         def _to_3d(x: Any) -> Field:
             return _unwrap(x).reshape(jpi, jpj, 1)
@@ -630,14 +642,16 @@ def _hfn_bisection_primal(
 ) -> tuple[Field, Field]:
     """Execute NEMO's exact `ice_itd_init` category-bound computation (`src/ICE/iceitd.F90:721-764`)."""
     sr = nemo_source_round
-    rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=jnp.float64)
+    _dt = _si3_default_dtype()
+    _bisect_tol = 1.0e-10 if _dt == jnp.float64 else 1.0e-5
+    rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=_dt)
     if opt_hips == 1:
-        hi_max_list = [jnp.asarray(0.0, dtype=jnp.float64)]
+        hi_max_list = [jnp.asarray(0.0, dtype=_dt)]
         hi_mean_list = []
         znum = sr(
             sr(float(jpl) * sr(3.0 * float(jpl) + 1.0)) * rn_himean_f64
         )
-        zden = jnp.asarray(1.0, dtype=jnp.float64)
+        zden = jnp.asarray(1.0, dtype=_dt)
         denom_const = float(jpl * (jpl + 1))
         for jl in range(1, jpl + 1):
             zden = sr(zden + sr(sr(6.0 * float(jl - 1)) / float(jpl)))
@@ -645,23 +659,23 @@ def _hfn_bisection_primal(
             h_curr = sr(h_prev + sr(znum / sr(zden * denom_const)))
             hi_max_list.append(h_curr)
             hi_mean_list.append(sr(sr(h_curr + h_prev) * 0.5))
-        hi_max_list[-1] = jnp.asarray(_HI_MAX_SENTINEL, dtype=jnp.float64)
+        hi_max_list[-1] = jnp.asarray(_HI_MAX_SENTINEL, dtype=_dt)
         return jnp.stack(hi_max_list), jnp.stack(hi_mean_list)
 
     if opt_hips != 2:
         raise ValueError(f"Unsupported opt_hips={opt_hips}; expected 1 or 2")
 
-    zden = jnp.asarray(float(jpl * jpl + 1), dtype=jnp.float64)
-    rjpl = jnp.asarray(float(jpl), dtype=jnp.float64)
+    zden = jnp.asarray(float(jpl * jpl + 1), dtype=_dt)
+    rjpl = jnp.asarray(float(jpl), dtype=_dt)
 
     def _eval_from_zhmax(zhmax: Field) -> tuple[Field, Field, Field]:
-        h_prev = jnp.asarray(0.0, dtype=jnp.float64)
-        zhm = jnp.asarray(0.0, dtype=jnp.float64)
+        h_prev = jnp.asarray(0.0, dtype=_dt)
+        zhm = jnp.asarray(0.0, dtype=_dt)
         h_max_vals = [h_prev]
         h_mean_vals = []
         zhmax_sq = sr(zhmax * zhmax)
         for jl in range(1, jpl + 1):
-            znum = jnp.asarray(2.0 * float(jl) - 1.0, dtype=jnp.float64)
+            znum = jnp.asarray(2.0 * float(jl) - 1.0, dtype=_dt)
             rad = sr(sr(h_prev * h_prev) + sr(sr(zhmax_sq * znum) / zden))
             h_curr = sr(jnp.sqrt(rad))
             h_m = sr(sr(h_curr + h_prev) * 0.5)
@@ -671,17 +685,17 @@ def _hfn_bisection_primal(
             h_prev = h_curr
         return jnp.stack(h_max_vals), jnp.stack(h_mean_vals), zhm
 
-    init_z1 = jnp.asarray(_HFN_BISECTION_LOWER_M, dtype=jnp.float64)
-    init_z2 = jnp.asarray(100.0, dtype=jnp.float64)
-    init_zhm = jnp.asarray(0.0, dtype=jnp.float64)
-    init_zhmax = jnp.asarray(0.0, dtype=jnp.float64)
-    init_hi_max = jnp.zeros((jpl + 1,), dtype=jnp.float64)
-    init_hi_mean = jnp.zeros((jpl,), dtype=jnp.float64)
+    init_z1 = jnp.asarray(_HFN_BISECTION_LOWER_M, dtype=_dt)
+    init_z2 = jnp.asarray(100.0, dtype=_dt)
+    init_zhm = jnp.asarray(0.0, dtype=_dt)
+    init_zhmax = jnp.asarray(0.0, dtype=_dt)
+    init_hi_max = jnp.zeros((jpl + 1,), dtype=_dt)
+    init_hi_mean = jnp.zeros((jpl,), dtype=_dt)
 
     def _cond(carry: tuple[Field, Field, Field, Field, Field, Field]) -> Field:
         z1, z2, zhm, _zhmax, _hmax, _hmean = carry
-        return (jnp.abs(sr(zhm - rn_himean_f64)) > 1.0e-10) & (
-            jnp.abs(sr(z2 - z1)) > 1.0e-10
+        return (jnp.abs(sr(zhm - rn_himean_f64)) > _bisect_tol) & (
+            jnp.abs(sr(z2 - z1)) > _bisect_tol
         )
 
     def _body(
@@ -702,7 +716,7 @@ def _hfn_bisection_primal(
         _body,
         (init_z1, init_z2, init_zhm, init_zhmax, init_hi_max, init_hi_mean),
     )
-    hi_max = hi_max_raw.at[jpl].set(jnp.asarray(_HI_MAX_SENTINEL, dtype=jnp.float64))
+    hi_max = hi_max_raw.at[jpl].set(jnp.asarray(_HI_MAX_SENTINEL, dtype=_dt))
     return hi_max, hi_mean
 
 
