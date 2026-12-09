@@ -22,6 +22,7 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from legoesm.coupler.grid_remap import remap_field
 from legoesm.coupler.grid_remap_2d import (
     build_tile_regrid_weights_2d,
+    prepare_sharded_regrid_weights_2d,
     remap_field_sharded_2d,
 )
 from legoesm.grids.conservative_regrid import compute_overlap_weights
@@ -85,12 +86,21 @@ def test_2d_tile_sharded_regrid_bit_identical_conservative_and_grad():
     out_3d_ref = remap_field(src_3d, weights)
     np.testing.assert_allclose(np.asarray(out_3d_sh), np.asarray(out_3d_ref), rtol=0, atol=1e-15)
 
-    # Reverse-mode jax.grad parity
+    # Reverse-mode jax.grad parity using pre-sharded weights inside jax.jit
+    sw = prepare_sharded_regrid_weights_2d(weights, mesh)
     w_loss = jnp.asarray(rng.standard_normal((8, 16)), dtype=jnp.float64)
     w_loss_sh = jax.device_put(w_loss, NamedSharding(mesh, P("lat", "lon")))
     g_ref = jax.grad(lambda x: jnp.sum(remap_field(x, weights) * w_loss))(src_field)
-    g_sh = jax.grad(lambda x: jnp.sum(remap_field_sharded_2d(x, weights, mesh) * w_loss_sh))(src_sh)
+    g_sh = jax.jit(
+        jax.grad(lambda x: jnp.sum(remap_field_sharded_2d(x, sw, mesh, src_is_sharded=True) * w_loss_sh))
+    )(src_sh)
     np.testing.assert_allclose(np.asarray(g_sh), np.asarray(g_ref), rtol=1e-14, atol=1e-14)
+
+    # Replicated input field also produces exact P('lat', 'lon') output
+    src_rep = jax.device_put(src_field, NamedSharding(mesh, P()))
+    out_from_rep = remap_field_sharded_2d(src_rep, sw, mesh)
+    assert out_from_rep.sharding.spec == P("lat", "lon")
+    np.testing.assert_array_equal(np.asarray(out_from_rep), np.asarray(global_out))
 
 
 def test_create_3d_hybrid_mesh():

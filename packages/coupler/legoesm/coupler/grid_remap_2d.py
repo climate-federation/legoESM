@@ -6,9 +6,15 @@ tile grid so each device evaluates ``segment_sum`` ONLY on its own
 destination grid, producing a ``P(..., 'lat', 'lon')`` sharded output that is
 IEEE-754 bit-identical to global :func:`remap_field` in both forward values and
 reverse-mode ``jax.grad``.
+
+For multi-host ``jax.jit`` / ``jax.grad`` paths, call
+:func:`prepare_sharded_regrid_weights_2d` once outside the trace and pass the
+returned :class:`ShardedRegridWeights2D` into :func:`remap_field_sharded_2d`.
 """
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -19,6 +25,17 @@ from legoesm.grids.conservative_regrid import (
     ConservativeRegridWeights,
     slice_regrid_weights_dst_tile,
 )
+
+
+class ShardedRegridWeights2D(NamedTuple):
+    """Pre-sharded 2-D tile conservative regrid weights (safe inside multi-host jit/grad)."""
+
+    src_idx_sh: jax.Array
+    dst_idx_sh: jax.Array
+    w_sh: jax.Array
+    src_shape: tuple[int, ...]
+    tile_dst_shape: tuple[int, int]
+    n_dst_cells_tile: int
 
 
 def build_tile_regrid_weights_2d(
@@ -63,18 +80,15 @@ def build_tile_regrid_weights_2d(
     )
 
 
-def remap_field_sharded_2d(
-    field,
-    weights: ConservativeRegridWeights | None,
+def prepare_sharded_regrid_weights_2d(
+    weights: ConservativeRegridWeights,
     mesh,
-):
-    """Apply conservative remap on a 2-D ``('lat', 'lon')`` mesh -> ``P(..., 'lat', 'lon')``."""
-    if weights is None or mesh is None:
-        return remap_field(field, weights)
+) -> ShardedRegridWeights2D:
+    """Pre-shard 2-D tile weights onto ``mesh`` outside ``jax.jit`` / ``jax.grad``."""
     if len(mesh.axis_names) != 2:
         raise ValueError(
-            "remap_field_sharded_2d requires a 2-D (lat, lon) mesh, got "
-            f"axis_names={mesh.axis_names!r}"
+            "prepare_sharded_regrid_weights_2d requires a 2-D (lat, lon) mesh, "
+            f"got axis_names={mesh.axis_names!r}"
         )
     from jax.sharding import NamedSharding, PartitionSpec as P
     from legoesm.parallel.geometry_consistency import addressable_shard_put
@@ -84,13 +98,6 @@ def remap_field_sharded_2d(
     p_lat, p_lon = int(mesh.devices.shape[0]), int(mesh.devices.shape[1])
     tile_weights = build_tile_regrid_weights_2d(weights, p_lat, p_lon)
     assert tile_weights is not None
-
-    nd = len(weights.src_shape)
-    if tuple(field.shape[-nd:]) != tuple(weights.src_shape):
-        raise ValueError(
-            f"field trailing shape {field.shape[-nd:]} does not match "
-            f"weights.src_shape {weights.src_shape}"
-        )
 
     tile_dst_shape = tile_weights[0][0].dst_shape
     n_dst_cells_tile = int(tile_weights[0][0].n_dst_cells)
@@ -117,16 +124,65 @@ def remap_field_sharded_2d(
                 w_pad[i, j, :k] = np.asarray(tw.weights, dtype=np.float64)
 
     sh_tile = NamedSharding(mesh, P(lat_ax, lon_ax, None))
-    src_idx_sh = addressable_shard_put(jnp.asarray(src_pad, dtype=jnp.int32), sh_tile)
-    dst_idx_sh = addressable_shard_put(jnp.asarray(dst_pad, dtype=jnp.int32), sh_tile)
-    w_sh = addressable_shard_put(jnp.asarray(w_pad, dtype=w_dtype), sh_tile)
+    return ShardedRegridWeights2D(
+        src_idx_sh=addressable_shard_put(jnp.asarray(src_pad, dtype=jnp.int32), sh_tile),
+        dst_idx_sh=addressable_shard_put(jnp.asarray(dst_pad, dtype=jnp.int32), sh_tile),
+        w_sh=addressable_shard_put(jnp.asarray(w_pad, dtype=w_dtype), sh_tile),
+        src_shape=tuple(weights.src_shape),
+        tile_dst_shape=(int(tile_dst_shape[0]), int(tile_dst_shape[1])),
+        n_dst_cells_tile=n_dst_cells_tile,
+    )
+
+
+def remap_field_sharded_2d(
+    field,
+    weights: ConservativeRegridWeights | ShardedRegridWeights2D | None,
+    mesh,
+    *,
+    src_is_sharded: bool | None = None,
+):
+    """Apply conservative remap on a 2-D ``('lat', 'lon')`` mesh -> ``P(..., 'lat', 'lon')``."""
+    if weights is None or mesh is None:
+        return remap_field(field, weights)
+    if len(mesh.axis_names) != 2:
+        raise ValueError(
+            "remap_field_sharded_2d requires a 2-D (lat, lon) mesh, got "
+            f"axis_names={mesh.axis_names!r}"
+        )
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    lat_ax, lon_ax = mesh.axis_names
+    p_lat, p_lon = int(mesh.devices.shape[0]), int(mesh.devices.shape[1])
+
+    if isinstance(weights, ShardedRegridWeights2D):
+        sw = weights
+    else:
+        sw = prepare_sharded_regrid_weights_2d(weights, mesh)
+
+    nd = len(sw.src_shape)
+    if tuple(field.shape[-nd:]) != tuple(sw.src_shape):
+        raise ValueError(
+            f"field trailing shape {field.shape[-nd:]} does not match "
+            f"weights.src_shape {sw.src_shape}"
+        )
 
     leading = field.shape[:-nd]
-    src_2d_tileable = (
+    divisible_2d = (
         nd == 2
-        and int(weights.src_shape[0]) % p_lat == 0
-        and int(weights.src_shape[1]) % p_lon == 0
+        and int(sw.src_shape[0]) % p_lat == 0
+        and int(sw.src_shape[1]) % p_lon == 0
     )
+    if src_is_sharded is None:
+        sh = getattr(field, "sharding", None)
+        if isinstance(sh, NamedSharding):
+            spec = tuple(sh.spec)
+            trailing_spec = spec[-2:] if len(spec) >= 2 else ()
+            src_2d_tileable = divisible_2d and trailing_spec == (lat_ax, lon_ax)
+        else:
+            src_2d_tileable = divisible_2d
+    else:
+        src_2d_tileable = bool(src_is_sharded) and divisible_2d
+
     if src_2d_tileable:
         in_field_spec = P(*([None] * len(leading)), lat_ax, lon_ax)
     else:
@@ -137,9 +193,9 @@ def remap_field_sharded_2d(
         src_flat = src_2d.reshape(-1)
         contrib = src_flat[s_idx] * w_loc
         seg = jax.ops.segment_sum(
-            contrib, d_idx, num_segments=n_dst_cells_tile + 1,
-        )[:n_dst_cells_tile]
-        return seg.reshape(tile_dst_shape)
+            contrib, d_idx, num_segments=sw.n_dst_cells_tile + 1,
+        )[:sw.n_dst_cells_tile]
+        return seg.reshape(sw.tile_dst_shape)
 
     def _tile_body(f_part, s_idx_t, d_idx_t, w_t):
         if src_2d_tileable:
@@ -156,11 +212,11 @@ def remap_field_sharded_2d(
         w_loc = w_t[0, 0]
         if len(leading) == 0:
             return _apply_one_2d(f_full, s_idx, d_idx, w_loc)
-        flat = f_full.reshape((-1,) + tuple(weights.src_shape))
+        flat = f_full.reshape((-1,) + tuple(sw.src_shape))
         out = jax.vmap(_apply_one_2d, in_axes=(0, None, None, None))(
             flat, s_idx, d_idx, w_loc,
         )
-        return out.reshape(leading + tuple(tile_dst_shape))
+        return out.reshape(leading + tuple(sw.tile_dst_shape))
 
     return jax.shard_map(
         _tile_body,
@@ -173,4 +229,4 @@ def remap_field_sharded_2d(
         ),
         out_specs=out_spec,
         check_vma=False,
-    )(field, src_idx_sh, dst_idx_sh, w_sh)
+    )(field, sw.src_idx_sh, sw.dst_idx_sh, sw.w_sh)
