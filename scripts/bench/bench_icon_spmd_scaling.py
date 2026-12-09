@@ -33,6 +33,9 @@ def main() -> int:
                    help="step [s]; default 600 * 2**(6 - level)")
     p.add_argument("--multicontroller", action="store_true")
     p.add_argument("--out", type=str, required=True)
+    p.add_argument("--profile-dir", type=str, default=None,
+                   help="after timing, trace 3 more steps into <dir>/rank<k>/ "
+                        "(for analyze_jax_trace_gaps.py)")
     a = p.parse_args()
 
     import jax
@@ -83,6 +86,16 @@ def main() -> int:
         s, _ = sh.step(s, dt)
         jax.block_until_ready(s)
         ms.append((time.perf_counter() - t0) * 1e3)
+    if a.profile_dir:
+        # Separate from the timed loop so the trace never perturbs ms_per_step.
+        import pathlib
+        pdir = pathlib.Path(a.profile_dir) / f"rank{jax.process_index()}"
+        pdir.mkdir(parents=True, exist_ok=True)
+        jax.profiler.start_trace(str(pdir))
+        for _ in range(3):
+            s, _ = sh.step(s, dt)
+        jax.block_until_ready(s)
+        jax.profiler.stop_trace()
     if jax.process_count() > 1:
         # A step ends when its slowest controller does.
         from jax.experimental.multihost_utils import process_allgather
