@@ -330,6 +330,7 @@ class DiagnosticCollector:
         surface_unstable_scheme: str = "native",
         surface_most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH,
         surface_gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH,
+        surface_z0_land: float | None = None,
         clubb_config=None,
         cmip_drs_tree: bool = False,
         cmip_institution_id: str = "CU",
@@ -351,6 +352,13 @@ class DiagnosticCollector:
         self.surface_unstable_scheme = surface_unstable_scheme
         self.surface_most_zeta_cap_width = surface_most_zeta_cap_width
         self.surface_gfs_unstable_join_width = surface_gfs_unstable_join_width
+        # Land roughness [m] for the prescribed-flux 2 m profile over land
+        # (``_tas_2m(shflx_land=...)``); None = the lane has no land roughness
+        # and that leg refuses rather than borrowing the ocean's.
+        self.surface_z0_land = surface_z0_land
+        # Sharpness of the skin/level bracket on the flux-driven land leg
+        # (smooth.smooth_clamp; inf = hard clamp).
+        self.tas_flux_profile_bracket_sharpness = 100.0
         # surface_bulk_scheme="none": no surface layer exists, so the 2 m
         # temperature (and its daily extremes) is not produced at all rather
         # than published from a profile of an exchange that never happens.
@@ -850,7 +858,8 @@ class DiagnosticCollector:
         return idx_lo, idx_hi, alpha
 
     def _tas_2m(self, state, q_v, sst, sic, T_ice, u_low=None, v_low=None,
-                *, T_land=None, q_land=None, land_fraction=None):
+                *, T_land=None, q_land=None, land_fraction=None,
+                shflx_land=None, z0_land=None):
         """2 m air temperature for CMIP ``tas`` from the MOST surface-layer
         similarity profile (interpolate the lowest model level down to 2 m).
         Returns the lowest-level T when the surface inputs (SST / sigma) are
@@ -963,7 +972,37 @@ class DiagnosticCollector:
         # frozen ground.
         q_sfc_land = (saturation_mixing_ratio(T_land, p_s) if q_land is None
                       else q_land)
-        T_2m_land = _profile_to_2m(T_land, q_sfc_land, ocean=False)
+        if shflx_land is not None:
+            # Prescribed-flux land (option b): the 2 m value is the profile
+            # consistent with the sensible heat the air ACTUALLY received,
+            # integrated from the lowest level with the land roughness and the
+            # lane's stability functions.  The skin is not an anchor here:
+            # under prescribed fluxes it never heated this air, and a bulk law
+            # between a climatological skin and model air published 2 m
+            # values 3 K below the skin where ERA5 sits 1 K above it (January
+            # 30-60N land, measured on the frozen baseline).
+            from legoesm.core.bulk_flux import two_metre_temperature_from_flux
+            z0 = self.surface_z0_land if z0_land is None else z0_land
+            if z0 is None:
+                raise ValueError(
+                    "_tas_2m(shflx_land=...) needs a land roughness: pass "
+                    "z0_land or construct the collector with surface_z0_land.")
+            T_2m_land = two_metre_temperature_from_flux(
+                u_low, v_low, theta_low, z_low, shflx_land, rho_low, z0,
+                stability_scheme=self.surface_stability_scheme)
+            # A prescribed flux can exceed what the lowest layer's turbulence
+            # can carry (calm, strongly stable air: u* -> 0 with a finite
+            # downward flux), where the similarity gradient has no physical
+            # limit.  The 2 m air lies between the surface and the lowest level
+            # in every monotone profile, so the skin bounds the value without
+            # anchoring it.  Smooth clamp (RULE 5); the hard form is sharpness
+            # = inf.  Author's pick: codex/GLM were unavailable for the vote.
+            from legoesm.core.smooth import smooth_clamp
+            T_2m_land = smooth_clamp(
+                T_2m_land, jnp.minimum(T_land, T_low), jnp.maximum(T_land, T_low),
+                self.tas_flux_profile_bracket_sharpness)
+        else:
+            T_2m_land = _profile_to_2m(T_land, q_sfc_land, ocean=False)
         T_2m_sea = _profile_to_2m(T_sfc_sea, q_sfc_sea, ocean=True)
         f_land = jnp.clip(jnp.asarray(land_fraction, dtype=T_2m_land.dtype),
                           0.0, 1.0)
