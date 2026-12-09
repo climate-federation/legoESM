@@ -4,8 +4,8 @@ All numerical work/tests ran through `sbatch`, account bb1596, partition compute
 CPU, JAX_ENABLE_X64=1, with the requested worktree/PYTHONPATH and Python paths.
 No forecast, tuning experiment, production deck change or push was performed.
 The committed offline probe is `scripts/validate/atmosphere/tofd_offline.py`.
-Full logs/scripts/NPZs/JSON live at:
-`/work/bb1596/b309178/diffESM/amip_cam6bias_2026-11/tuning_strategy/virtual_T/tofd/impl/`.
+Full logs/scripts/NPZs/JSON were kept in the campaign working folder (not in
+the repository).
 
 ## Passing gates
 

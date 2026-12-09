@@ -1,7 +1,7 @@
 # CAM6 Beljaars TOFD implementation pre-registration
 
 Production base 0be5e7ca017ba2305d1fd1b24ef92176f986c084. Default OFF.
-Specification: /work/bb1596/b309178/diffESM/amip_cam6bias_2026-11/tuning_strategy/virtual_T/tofd/SPEC_TOFD.md.
+Specification: `SPEC_TOFD.md` (campaign working note, not in the repository).
 User-authorized ballot: 1A,2C,3A (native energy-adjoint),4B,5A,6A,7A,8A,9A.
 Author + independent codex reviewer agreed each; initial GLM vote recorded by user separately.
 

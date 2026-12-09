@@ -11,8 +11,12 @@ The asset carries the remap method, pinned CAM/source hash and mesh fingerprint.
 `__param_spec__` marks the fit coefficients as pinned empirical constants and
 the wind width as voted numerics, rather than inventing calibration bounds.
 
-SGH30 asset (metres, all MPAS cells, no coastal renormalization):
-`/work/bb1596/b309178/diffESM/legoesm_ap/data/orography/cam6/sgh30_cam_a03b84b7c4_3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1_bilinear_variance.nc`
+SGH30 asset (metres, all MPAS cells, no coastal renormalization): file
+`sgh30_cam_a03b84b7c4_3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1_bilinear_variance.nc`,
+identified by the asset SHA256 below. It is not committed to the repository
+and has no shared location yet: whoever runs the deck must provide it at
+`data/orography/cam6/` relative to the run directory (the path the opt-in deck
+names) or pass `--tofd-sgh30-file`; the checksum is enforced at setup.
 
 * Asset SHA256: `525f93a717ba618ed1f659f370b2e7b56eceab66ed0449cdc6d869e3a13be327`.
 * Mesh SHA256: `3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1`.

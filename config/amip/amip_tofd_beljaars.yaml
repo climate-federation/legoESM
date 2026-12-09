@@ -2,6 +2,9 @@
 # Pinned subdivision-6, 50-Lloyd MPAS asset; other meshes must build their own.
 include: amip_production.yaml
 tofd_beljaars: true
-tofd_sgh30_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/orography/cam6/sgh30_cam_a03b84b7c4_3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1_bilinear_variance.nc
+# The SGH30 file is not committed (data, like the other decks' data/ inputs):
+# provide it at this path relative to the run directory, or pass
+# --tofd-sgh30-file; the run refuses any file whose SHA256 differs.
+tofd_sgh30_file: data/orography/cam6/sgh30_cam_a03b84b7c4_3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1_bilinear_variance.nc
 tofd_sgh30_sha256: 525f93a717ba618ed1f659f370b2e7b56eceab66ed0449cdc6d869e3a13be327
 tofd_wind_width_ms: 0.1
