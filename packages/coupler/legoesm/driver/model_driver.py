@@ -8547,6 +8547,61 @@ class ModelDriver:
                 "bit-identical to an uninterrupted run.")
         return lifted
 
+    def _checkpoint_cloud_fraction(self, save: dict) -> dict:
+        """Checkpoint DIAGNOSTIC fields: the total layer cloud fraction.
+
+        ``cloud_fraction_total`` [1, 0-1] is the per-layer cloud fraction of
+        the model's own cloud scheme -- the field whose maximum-random overlap
+        is the CMOR ``clt`` (cam6_clubb: CLD = min(max(CLUBB liquid, ice
+        stratus) + deep convective, 1); the snow fraction the McICA sampler
+        also sees is EXCLUDED).  ``cloud_fraction_stratiform`` [1] is the
+        cam6_clubb stratiform part max(liquid, ice stratus) (absent for other
+        schemes).  Both come from :meth:`DiagnosticCollector.
+        cloud_fraction_layers` -- the same call ``clt`` uses -- applied to the
+        SAVED state and physics carry, i.e. current-state sampling, not the
+        (up to one radiation interval older) state the last radiation call
+        saw.  Shape ``(nCells, nlev)`` like ``T``.
+
+        Host-side and read by nothing in the model, so the trajectory is
+        unchanged.  A failure is logged and the fields are skipped: a
+        diagnostic must never abort the checkpoint (same rule as the CMOR
+        feed).  Returns ``{}`` when the run has no cloud scheme or no
+        moisture tracers.
+        """
+        diag = getattr(self, "diagnostics", None)
+        if diag is None or "trc_q_v" not in save or "trc_q_c" not in save:
+            return {}
+        try:
+            kw = {}
+            if getattr(self.config, "cloud_scheme", None) == "cam6_clubb":
+                kw = dict(
+                    cloud_fraction=save.get("physstate_cloud_fraction"),
+                    conv_mass_flux_up=save.get("physstate_conv_mass_flux_up"),
+                    conv_icwmr=save.get("physstate_conv_icwmr"))
+            elif "trc_cloud_fraction_ifs" in save:
+                kw = dict(cloud_fraction=save["trc_cloud_fraction_ifs"])
+            grid = (self._grid_global if self._grid_global is not None
+                    else self.grid)
+            layers = diag.cloud_fraction_layers(
+                save["T"], save["p_s"], save["trc_q_v"], save["trc_q_c"],
+                save.get("trc_q_i"),
+                lat_deg=np.degrees(np.asarray(grid.latCell)), **kw)
+            if layers is None:
+                return {}
+            props = layers[0]
+            shape = np.shape(save["T"])
+            out = {"cloud_fraction_total": np.reshape(
+                np.asarray(props.cloud_fraction), shape)}
+            if props.ast is not None:
+                out["cloud_fraction_stratiform"] = np.reshape(
+                    np.asarray(props.ast), shape)
+            return out
+        except Exception as exc:  # pragma: no cover - defensive diag guard
+            logger.error(
+                "  checkpoint cloud_fraction_total FAILED (checkpoint written "
+                "without it): %s", exc)
+            return {}
+
     def save_checkpoint(self, step: int, day: float) -> None:
         """Save checkpoint to output directory using unified restart API.
 
@@ -8850,6 +8905,12 @@ class ModelDriver:
                 _save["number_convention"] = np.asarray("per_mass")
                 for _k in trc_d:
                     _save[f"trc_{_k}"] = np.asarray(trc_d[_k])
+            # DIAGNOSTIC (not restart state; the loader never reads it): the
+            # layer cloud fraction behind clt, so a checkpoint carries the
+            # total cloud fraction and not only the CLUBB liquid
+            # ``physstate_cloud_fraction``.  Host-side, from the arrays just
+            # saved; see ``_checkpoint_cloud_fraction``.
+            _save.update(self._checkpoint_cloud_fraction(_save))
             # Multilayer (Richards) land columns (MPAS port): same namespaced
             # ``land_ml_<field>`` payload as the coupled carry_aux channel
             # (_checkpoint_carry_aux), so the loader can reuse the shared

@@ -199,8 +199,9 @@ _DIM_ORDER = {"time": 0, "basin": 1, "plev": 2, "lev": 2, "depth": 2, "lat": 3, 
 # fields to ``plev19`` before writing, so the emitted files carry a
 # pressure axis.  Relabelling the axis would be a lie about the data and
 # emitting model levels would require new diagnostics, so the deviation
-# stands and is reported.
-ALEVEL_EMITTED_ON_PLEV: Tuple[str, ...] = ("cli", "clw")
+# stands and is reported.  ``cl`` (cloud fraction, added with the
+# total-cloud-fraction output) is in the same position.
+ALEVEL_EMITTED_ON_PLEV: Tuple[str, ...] = ("cl", "cli", "clw")
 
 # UNITS DEVIATIONS -- variables where adopting the official ``units``
 # string would MISREPRESENT the data currently produced, so the writer
