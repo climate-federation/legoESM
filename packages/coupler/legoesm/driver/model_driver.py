@@ -3490,9 +3490,9 @@ class ModelDriver:
             raise NotImplementedError(
                 "shallow-water is not runnable via ModelDriver: it builds a "
                 "hydrostatic primitive-equation state, not a shallow-water "
-                "state.  Use `legoesm test williamson` or "
+                "state.  Use "
                 "`scripts/matrix/run_atmosphere_test_matrix.py --only sw` "
-                "(both construct the SW model + initial state directly).")
+                "(it constructs the SW model + initial state directly).")
 
     def _resolve_ice_skin(self) -> None:
         """Resolve the ice skin and the sea-ice albedo "auto" settings (#2106).

@@ -39,6 +39,21 @@ All notable changes to legoESM. Format roughly follows
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
 
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
+
+### Removed
+
+- **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
+  drove the retired legacy cubed-sphere core and had been left as stubs that
+  always raised `ValueError`; argparse now rejects them (exit code 2). For
+  shallow-water test cases use
+  `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
+
 ### Fixed
 
 - **Installs no longer pick Python 3.15.** `requires-python` is now
