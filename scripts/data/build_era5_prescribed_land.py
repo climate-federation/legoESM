@@ -11,6 +11,10 @@ year, for ``run_amip.py --land-prescribed-channels ... --land-prescribed-flux-fi
 ERA5 sources (DKRZ /pool/data/ERA5/E5, GRIB, N320 reduced Gaussian):
   sf/an/1M/235  skt   monthly mean of analyses [K]
   sf/an/1M/243  fal   forecast albedo, monthly mean of analyses [-] (snow/ice aware)
+  sf/an/1M/244  fsr   forecast surface roughness, monthly mean of analyses [m]:
+                      the aerodynamic roughness length for MOMENTUM (over land
+                      from vegetation type and snow cover; ECMWF parameter
+                      database 244), written as ``z0m``
   sf/fc/1M/146  sshf  monthly mean of DAILY forecast accumulations [J m-2 per 24 h],
   sf/fc/1M/147  slhf  ECMWF sign: positive DOWNWARD (checked 2026-11-06: Jan 1979
                       global mean slhf -6.89e6 J m-2 -> -79.7 W m-2 downward =
@@ -39,7 +43,7 @@ NOLEAP_MID_MONTH = (np.asarray(NOLEAP_MONTH_STARTS[:12], dtype=np.float64)
                     + 0.5 * np.asarray(NOLEAP_DAYS_PER_MONTH, dtype=np.float64))
 # (kind, ECMWF code) of each output variable
 SOURCES = {"ts": ("an", 235), "albedo": ("an", 243),
-           "hfss": ("fc", 146), "hfls": ("fc", 147)}
+           "hfss": ("fc", 146), "hfls": ("fc", 147), "z0m": ("an", 244)}
 # January global-mean plausibility window of the built file (units/sign guard)
 PLAUSIBLE_JAN = {"ts": (280.0, 292.0), "hfss": (12.0, 25.0),
                  "hfls": (60.0, 100.0), "albedo": (0.12, 0.25)}
@@ -77,6 +81,11 @@ def build_dataset(raw: dict, lat, lon, years: str) -> xr.Dataset:
     """The reader's file from the cdo climatologies ``raw`` (ERA5 units)."""
     f = {"ts": raw["ts"], "albedo": raw["albedo"],
          "hfss": upward_flux_w_m2(raw["hfss"]), "hfls": upward_flux_w_m2(raw["hfls"])}
+    if "z0m" in raw:
+        f["z0m"] = np.asarray(raw["z0m"], dtype=np.float64)
+        if not (np.all(np.isfinite(f["z0m"])) and f["z0m"].min() > 0.0):
+            raise ValueError(
+                f"z0m (fsr) must be finite and > 0 m; got min {f['z0m'].min()}")
     if f["ts"].shape[0] != 12:
         raise ValueError(f"expected 12 climatological months, got {f['ts'].shape[0]}")
     w = np.cos(np.deg2rad(np.asarray(lat)))[:, None]
@@ -92,11 +101,13 @@ def build_dataset(raw: dict, lat, lon, years: str) -> xr.Dataset:
         {"ts": (dims, f["ts"], {"units": "K", "long_name": "ERA5 skin temperature, climatological month mean"}),
          "hfss": (dims, f["hfss"], dict(up, long_name="ERA5 surface sensible heat flux")),
          "hfls": (dims, f["hfls"], dict(up, long_name="ERA5 surface latent heat flux")),
-         "albedo": (dims, f["albedo"], {"units": "1", "long_name": "ERA5 forecast albedo (fal), climatological month mean"})},
+         "albedo": (dims, f["albedo"], {"units": "1", "long_name": "ERA5 forecast albedo (fal), climatological month mean"})}
+        | ({"z0m": (dims, f["z0m"], {"units": "m", "long_name": "ERA5 forecast surface roughness (fsr, momentum), climatological month mean"})}
+           if "z0m" in f else {}),
         coords={"time": ("time", NOLEAP_MID_MONTH, {"units": "days since 0001-01-01", "calendar": "noleap",
                                                      "long_name": "mid-month day of a 365-day climatological year"}),
                 "lat": np.asarray(lat), "lon": np.asarray(lon)},
-        attrs={"source": "ERA5 monthly means, DKRZ /pool/data/ERA5/E5 (skt 235, fal 243 an; sshf 146, slhf 147 fc)",
+        attrs={"source": "ERA5 monthly means, DKRZ /pool/data/ERA5/E5 (skt 235, fal 243, fsr 244 an; sshf 146, slhf 147 fc)",
                "years": years, "sign_convention": "fluxes positive upward (model land convention); ERA5 sign flipped",
                "built_by": "scripts/data/build_era5_prescribed_land.py"})
 

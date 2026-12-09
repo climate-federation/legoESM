@@ -11,7 +11,8 @@ from scripts.data import build_era5_prescribed_land as b
 _LAT = np.arange(-89.5, 90.0, 1.0)
 _LON = np.arange(0.5, 360.0, 1.0)
 # ERA5-convention January-like values: accumulations positive DOWNWARD [J m-2/day]
-_ERA5 = {235: 286.0, 243: 0.17, 146: -15.0 * 86400.0, 147: -80.0 * 86400.0}
+_ERA5 = {235: 286.0, 243: 0.17, 146: -15.0 * 86400.0, 147: -80.0 * 86400.0,
+         244: 0.12}
 
 
 def _fake_ymonmean(sign=1.0):
@@ -42,6 +43,7 @@ def test_build_writes_the_reader_contract_with_fluxes_positive_up(tmp_path, monk
     pl = load_prescribed_land(str(out), _G())
     np.testing.assert_allclose(pl.hfls, 80.0)
     np.testing.assert_allclose(pl.albedo, 0.17)
+    np.testing.assert_allclose(pl.z0m, 0.12)       # ERA5 fsr -> z0m [m]
 
 
 def test_build_refuses_an_unflipped_sign(tmp_path, monkeypatch):

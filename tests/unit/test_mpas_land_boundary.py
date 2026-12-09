@@ -1856,3 +1856,108 @@ def test_ice_skin_is_charged_the_exported_ice_tile_flux():
         ice_skin_turbulent_fluxes(sd0, True)
     held = merge_physics_cache(tend, tend._replace(shflx_ice=fld(-7.0)))
     np.testing.assert_array_equal(np.asarray(held.shflx_ice.data), -7.0)
+
+
+# ---------------------------------------------------------------------------
+# Prescribed land, land_prescribed_z0m_from_file: the land fraction's stress
+# from the land-tile Monin-Obukhov law at the file's momentum roughness
+# (forcing["z0m_land_presc"], ERA5 fsr), momentum only.
+# ---------------------------------------------------------------------------
+def _z0m_out(fn, st, mesh, sigma, ncell, z0m):
+    f = _land_forcing(ncell, 40.0, 90.0)
+    if z0m is not None:
+        f["z0m_land_presc"] = jnp.full((ncell,), z0m)
+    out = fn(st, mesh, sigma, forcing=f)
+    out = out[0] if isinstance(out, tuple) else out
+    tau = np.hypot(np.asarray(out.taux_sfc.data), np.asarray(out.tauy_sfc.data))
+    return out, tau
+
+
+def test_presc_z0m_land_stress_follows_the_roughness_heat_untouched(
+        mpas_mesh, sigma_coord, mpas_state):
+    """All-land columns: the stress grows with the file's roughness and
+    differs from the ocean-law bulk stress; heat and water fluxes are
+    exactly those of the run without the key (momentum only).  All-ocean
+    columns: the key is never read (identical to the run without it)."""
+    st = _windy(mpas_state)
+    ncell = st.T.data.shape[0]
+    land = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                                 f_land=jnp.ones((ncell,)))
+    base, tau_bulk = _z0m_out(land, st, mpas_mesh, sigma_coord, ncell, None)
+    taus = []
+    for z0 in (1.0e-3, 0.1, 1.0):
+        out, tau = _z0m_out(land, st, mpas_mesh, sigma_coord, ncell, z0)
+        taus.append(tau)
+        for k in ("shflx_sfc", "lhflx_sfc", "evap_sfc"):
+            np.testing.assert_allclose(np.asarray(getattr(out, k).data),
+                                       np.asarray(getattr(base, k).data),
+                                       rtol=1e-12, atol=0, err_msg=k)
+    assert (taus[0] < taus[1]).all() and (taus[1] < taus[2]).all()
+    assert not np.allclose(taus[1], tau_bulk, rtol=1e-3)
+    ocean = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                                  f_land=jnp.zeros((ncell,)))
+    o0, _ = _z0m_out(ocean, st, mpas_mesh, sigma_coord, ncell, None)
+    o1, _ = _z0m_out(ocean, st, mpas_mesh, sigma_coord, ncell, 1.0)
+    for k in ("taux_sfc", "tauy_sfc", "du_dt", "dT_dt"):
+        np.testing.assert_array_equal(np.asarray(getattr(o1, k).data),
+                                      np.asarray(getattr(o0, k).data))
+
+
+def test_presc_z0m_gradient(mpas_mesh, sigma_coord, state64):
+    # float64 state: on the fp32 fixture the central differences carry fp32
+    # noise (AD-FD error grew as eps shrank, 1.3e-4 -> 5.8e-3 for eps 1e-4 ->
+    # 1e-6, while eps 1e-3 agreed to 2e-5).
+    st = _windy(state64)
+    ncell = st.T.data.shape[0]
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=jnp.asarray(np.linspace(0.2, 1.0, ncell)))
+    base = _land_forcing(ncell, 40.0, 90.0)
+
+    def loss(log_z0):
+        out = fn(st, mpas_mesh, sigma_coord,
+                 forcing=dict(base, z0m_land_presc=jnp.exp(log_z0)))
+        out = out[0] if isinstance(out, tuple) else out
+        return jnp.sum(out.taux_sfc.data ** 2 + out.tauy_sfc.data ** 2)
+
+    from jax.test_util import check_grads
+    x = jnp.full((ncell,), np.log(0.1))
+    check_grads(loss, (x,), order=1, modes=["rev"], rtol=1e-5)
+    g = np.asarray(jax.grad(loss)(x))
+    assert np.isfinite(g).all() and (g > 0).any()
+
+
+def test_presc_z0m_refusals(mpas_mesh, sigma_coord, mpas_state):
+    ncell = mpas_state.T.data.shape[0]
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=jnp.ones((ncell,)))
+    with pytest.raises(ValueError, match="both"):
+        fn(mpas_state, mpas_mesh, sigma_coord, forcing=dict(
+            _stress_forcing(ncell, 1.0), z0m_land_presc=jnp.full((ncell,), 0.1)))
+    with pytest.raises(ValueError, match="z0m_land_presc"):
+        fn(mpas_state, mpas_mesh, sigma_coord, forcing=dict(
+            _land_forcing(ncell), z0m_land_presc=jnp.full((ncell,), 0.1)))
+
+
+@pytest.mark.parametrize("mode,ok", [("ts_fluxes", True), ("ts_lh", True),
+                                     ("ts", False), ("off", False)])
+def test_presc_z0m_config_selection(mode, ok):
+    from legoesm.driver.config import ExperimentConfig
+    assert ExperimentConfig().land_prescribed_z0m_from_file is False
+    kw = dict(land_prescribed_channels=mode, land_prescribed_z0m_from_file=True)
+    if mode == "off":
+        kw["land_prescribed_flux_file"] = ""
+    errs = [e for e in _strict_errors(_presc_cfg(**kw))
+            if "land_prescribed_z0m_from_file" in e]
+    assert (errs == []) is ok, errs
+
+
+def test_presc_z0m_cli_flag_round_trip():
+    from scripts.run.run_amip import (
+        _postprocess_args, build_arg_parser, build_config_from_args)
+    p = build_arg_parser()
+    off = build_config_from_args(_postprocess_args(
+        p.parse_args(["--dataset", "analytical"]), p))
+    on = build_config_from_args(_postprocess_args(p.parse_args(
+        ["--dataset", "analytical", "--land-prescribed-z0m-from-file"]), p))
+    assert off.land_prescribed_z0m_from_file is False
+    assert on.land_prescribed_z0m_from_file is True
