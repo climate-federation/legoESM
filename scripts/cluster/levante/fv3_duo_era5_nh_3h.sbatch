@@ -15,7 +15,7 @@
 # budgets, maps.  Detail choices by vote (author/GLM/codex, see the commit):
 # FV3 GFS L64 table (the L40 table cannot hold Tibet: its second-lowest layer
 # is 57 Pa thick at 505 hPa), dt 150 s, k_split 1 / n_split 8, production damping deck (FV3DuoConfig
-# defaults), 1 GPU, WeatherBench2 0.25 deg 2020-01-01T00, ERA5 terrain + 4
+# defaults), 1 GPU, 37-level Levante pool ERA5 snapshot 2020-01-01T00 (C192 unless RES is set), ERA5 terrain + 4
 # filter passes.  Usage: WT=<worktree> sbatch <this file>
 set -uo pipefail
 WT=${WT:?set WT to the worktree}
