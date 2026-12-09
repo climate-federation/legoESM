@@ -326,8 +326,8 @@ def test_independent_widths_conserve_and_preserve_constants(q_width, flux_width)
 def _number_tracer_column_batch(coord_kind, ncol=642):
     """fp32 batch of the column that NaN'd a 2026-11-28 sigma AMIP run: rain
     number N_r = 1.365 /kg in the bottom layer only, ascent everywhere."""
-    from legoesm.grids.vertical import create_sigma_coordinate, sigma_as_hybrid
     if coord_kind == "sigma_twin":
+        from legoesm.grids.vertical import create_sigma_coordinate, sigma_as_hybrid
         coord = sigma_as_hybrid(create_sigma_coordinate(20, dtype=jnp.float32))
         mf = np.array([0., -2.9873548e-4, -4.6483302e-4, -4.8308074e-4, -4.690288e-4,
                        -4.4416514e-4, -4.1605034e-4, -3.8858972e-4, -3.625237e-4,
@@ -350,7 +350,10 @@ def _number_tracer_column_batch(coord_kind, ncol=642):
             jnp.full(ncol, p_s, jnp.float32))
 
 
-@pytest.mark.parametrize("coord_kind", ["sigma_twin", "cam_l32"])
+# AGU candidate tree (agu2026/fixes-1209): the sigma A = 0 twin needs
+# grids.vertical.sigma_as_hybrid, which this tree does not have; the CAM L32
+# case (the lane production uses) is kept.
+@pytest.mark.parametrize("coord_kind", ["cam_l32"])
 def test_number_tracer_is_finite_in_fp32_batched_jit(coord_kind):
     """The default limiter's smooth median runs smooth_max at sharpness 1e10;
     on an O(1) number concentration its old logsumexp form overflowed in the
