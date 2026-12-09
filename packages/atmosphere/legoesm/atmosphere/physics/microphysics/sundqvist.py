@@ -193,6 +193,8 @@ class SundqvistProcessRates(NamedTuple):
     precipitation: jax.Array
     # part of ``condensation`` heated with L_v + L_f (gscond's ice-water id)
     ice_condensation: jax.Array
+    # gscond carry for the next call (:func:`sundqvist_carry`); appended last
+    carry: dict | None = None
 
 
 class ZhaoCarrPrecpdResult(NamedTuple):
@@ -743,6 +745,7 @@ def diagnose_sundqvist_process_rates(
         autoconversion=zc.autoconversion,
         evaporation=zc.evaporation,
         precipitation=zc.rain_sfc + zc.snow_sfc,
+        carry=sundqvist_carry(gs, p_half),
     )
 
 

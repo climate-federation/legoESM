@@ -1227,8 +1227,8 @@ def prognostic_carry_seeds(
 
     The warm-rain carry (``q_v``/``q_c``/``q_r`` + diagnostic turbulence)
     needs nothing beyond the three microphysics slots every ERA5 carry
-    already passes, so for ``kessler``/``sundqvist`` + a diagnostic
-    turbulence scheme this returns ``{}`` and the carry pytree is
+    already passes, so for ``kessler`` + a diagnostic turbulence scheme
+    this returns ``{}`` and the carry pytree is
     BYTE-IDENTICAL to the legacy warm-rain carry (``q_i``…``N_i``/``tke``/
     ``qke`` stay ``None`` ⇒ the ``lax.scan`` carry structure and the
     ``_dm_upd(None tendency)`` path are unchanged).  Seeding non-``None``
@@ -1306,6 +1306,11 @@ def prognostic_carry_seeds(
     from legoesm.driver.compiled_segments import tiedtke_lag_seeds
     seeds.update(tiedtke_lag_seeds(
         convection, jnp.zeros(shape_3d), jnp.zeros(shape_3d[:-1])))
+    # Sundqvist (Zhao-Carr gscond): previous-step T / q_v / p_s carry, zeros
+    # = the scheme's fresh start (the pipeline refuses the scheme without it).
+    from legoesm.driver.compiled_segments import sundqvist_carry_seeds
+    seeds.update(sundqvist_carry_seeds(
+        microphysics, jnp.zeros(shape_3d), jnp.zeros(shape_3d[:-1])))
 
     return seeds
 

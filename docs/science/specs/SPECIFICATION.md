@@ -2105,11 +2105,11 @@ coupler:
 # Run a simulation
 legoesm run config/weather_forecast.yaml
 
-# Run Williamson test case
-legoesm test williamson --case 2 --resolution C48 --days 5
+# Re-run from a run manifest and bit-check the result
+legoesm reproduce run_manifest.json --check
 
-# Benchmark performance
-legoesm benchmark --grid C384 --n-steps 100 --devices 4
+# Interactive configuration wizard
+legoesm wizard
 ```
 
 ---

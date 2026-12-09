@@ -347,6 +347,13 @@ class SegmentCarry(NamedTuple):
     # (the driver seeds zeros then) => byte-identical legacy carry.
     turb_dq_v_prev: jax.Array = None
     evap_sfc_prev: jax.Array = None
+    # Sundqvist (Zhao-Carr gscond) previous-step state: post-gscond T [K] and
+    # q_v [kg/kg] (T shape) and p_s [Pa] (p_s shape).  None unless
+    # microphysics is sundqvist (the driver seeds zeros = the scheme's fresh
+    # start then) => byte-identical legacy carry.
+    zc_T_prev: jax.Array = None
+    zc_q_v_prev: jax.Array = None
+    zc_p_s_prev: jax.Array = None
     # FROZEN part of the surface precip [kg/m²/s] (review 2026-10-10 F29):
     # ``precip_frozen_prev`` lags it one step (like ``conv_precip_prev``) for
     # the radiation-step multilayer land tile's snowfall;
@@ -378,7 +385,8 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                conv_prog_nlev=None, budget_ledger_accum=None,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
-               ice_T_skin=None):
+               ice_T_skin=None, zc_T_prev=None, zc_q_v_prev=None,
+               zc_p_s_prev=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -552,6 +560,12 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                         else _promote(turb_dq_v_prev, storage)),
         evap_sfc_prev=(None if evap_sfc_prev is None
                        else _promote(evap_sfc_prev, storage)),
+        zc_T_prev=(None if zc_T_prev is None
+                   else _promote(zc_T_prev, storage)),
+        zc_q_v_prev=(None if zc_q_v_prev is None
+                     else _promote(zc_q_v_prev, storage)),
+        zc_p_s_prev=(None if zc_p_s_prev is None
+                     else _promote(zc_p_s_prev, storage)),
     )
 
 
@@ -573,6 +587,31 @@ def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
     p_s = getattr(p_s, "data", p_s)
     return {"turb_dq_v_prev": jnp.zeros_like(q_v),
             "evap_sfc_prev": jnp.zeros_like(p_s)}
+
+
+_SUNDQVIST_CARRY = ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev")
+
+
+def sundqvist_carry_seeds(microphysics, q_v, p_s, prev=None):
+    """``pack_carry`` kwargs seeding Sundqvist's gscond carry: ``prev`` (a
+    ``(zc_T_prev, zc_q_v_prev, zc_p_s_prev)`` triple persisted from the
+    previous segment / checkpoint) when given, else zeros shaped like ``q_v``
+    (= the T shape) / ``p_s`` (the scheme's fresh start); ``{}`` for any other microphysics
+    (carry pytree unchanged)."""
+    if microphysics != "sundqvist":
+        return {}
+    if prev is not None and any(x is None for x in prev) and not all(
+            x is None for x in prev):
+        raise ValueError(
+            "sundqvist carry: restored set has only some of "
+            "(zc_T_prev, zc_q_v_prev, zc_p_s_prev); a checkpoint carries all "
+            "three or none")
+    if prev is not None and prev[0] is not None:
+        return dict(zip(_SUNDQVIST_CARRY, prev))
+    q_v = getattr(q_v, "data", q_v)
+    p_s = getattr(p_s, "data", p_s)
+    return {"zc_T_prev": jnp.zeros_like(q_v), "zc_q_v_prev": jnp.zeros_like(q_v),
+            "zc_p_s_prev": jnp.zeros_like(p_s)}
 
 
 def unpack_carry(carry, state_template):
@@ -1328,6 +1367,7 @@ class _SplitStepLocals(NamedTuple):
     ice_T_skin_new: object = None
     phys_turb_dq_v: object = None
     phys_evap_sfc: object = None
+    phys_sundqvist_carry: object = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -1619,6 +1659,10 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         _dm_in["dq_v_dt_dyn"] = (moist["q_v"] - carry.q_v) / statics.dt
         _dm_in["turb_dq_v_prev"] = carry.turb_dq_v_prev
         _dm_in["evap_sfc_prev"] = carry.evap_sfc_prev
+    if carry.zc_T_prev is not None:
+        # Sundqvist gscond: the previous step's post-condensation state.
+        for _nm in _SUNDQVIST_CARRY:
+            _dm_in[_nm] = getattr(carry, _nm)
     _ret = statics.step_unified(
         need_rad,
         T_new, p_s_new,
@@ -1858,6 +1902,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         ice_T_skin_new=ice_T_skin_new,
         phys_turb_dq_v=getattr(phys_out, "turb_dq_v_dt", None),
         phys_evap_sfc=getattr(phys_out, "evap_sfc", None),
+        phys_sundqvist_carry=getattr(phys_out, "sundqvist_carry", None),
     )
 
 
@@ -2076,8 +2121,20 @@ def finalize_split_step(carry, lz, statics):
                        else _match_dtype(_required_lag(
                            lz.phys_evap_sfc, "surface water flux evap_sfc"),
                            carry.evap_sfc_prev)),
+        **({} if carry.zc_T_prev is None else {
+            _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
+                              getattr(carry, _nm))
+            for _nm in _SUNDQVIST_CARRY}),
     )
     return new_carry
+
+
+def _required_sundqvist(value):
+    if value is None:
+        raise ValueError(
+            "the carry holds Sundqvist's gscond state, but this step's physics "
+            "published none (microphysics is not sundqvist?)")
+    return value
 
 
 def _required_lag(value, what):
@@ -2444,9 +2501,9 @@ def build_segment_fn(
             step_idx = carry.step_index
 
             # --- Dynamics ---
-            # P4 increment 1b: ``tiled_step_fn`` (built by the driver via
-            # ``make_tiled_cc_step`` when enable_tiled_dycore + sub-face
-            # tiling) replaces ONLY the dynamics core — same cc
+            # ``tiled_step_fn`` (optional; no driver lane passes one since
+            # the tiled C/D-grid core was retired, #2775) replaces ONLY the
+            # dynamics core — same cc
             # HydrostaticState contract as ``_dynamics_model.step`` (dt is
             # baked into the tiled stage at build; the driver passes the
             # SAME dt to both).  Physics / fixers / tracers in this scan
@@ -2577,6 +2634,11 @@ def build_segment_fn(
                         "convection='tiedtke' is wired on the single-rank compiled "
                         "segment only; the MPI owned-face physics does not thread its "
                         "dynamics / lagged turbulence inputs")
+                if carry.zc_T_prev is not None:
+                    raise NotImplementedError(
+                        "microphysics='sundqvist' is wired on the single-rank "
+                        "compiled segment only; the MPI owned-face physics does "
+                        "not thread its gscond carry")
                 # MPI replicated dynamics: physics on owned faces only.
                 # Dynamics state is full (6, n, n, ...) but physics inputs
                 # (forcing, lat/lon) are rank-local.  Extract owned faces
@@ -3094,6 +3156,11 @@ def build_segment_fn(
                     "convection='tiedtke' is wired on the single-rank compiled "
                     "segment only; the MPI owned-face physics does not thread its "
                     "dynamics / lagged turbulence inputs")
+            if carry.zc_T_prev is not None:
+                raise NotImplementedError(
+                    "microphysics='sundqvist' is wired on the single-rank "
+                    "compiled segment only; the MPI owned-face physics does "
+                    "not thread its gscond carry")
             _ofi = owned_face_ids
             _T_land_in = (carry.T_land[_ofi]
                           if carry.T_land is not None else None)

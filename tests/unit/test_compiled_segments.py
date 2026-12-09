@@ -159,6 +159,7 @@ _OPTIONAL_CARRY_FIELDS = (
     "tke", "qke", "gwd_spectrum", "cloud_fraction", "land_ml", "w_land", "snow",
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
+    "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev",
 )
 
 
@@ -222,6 +223,12 @@ def _mock_step_unified_stateful(
         phys_out = phys_out._replace(
             gwd_spectrum=(0.5 * gwd_spectrum).astype(gwd_spectrum.dtype),
         )
+    if kwargs.get("zc_T_prev") is not None:
+        # Sundqvist gscond carry (#2781): advance each member by a distinct
+        # increment so a dropped / reseeded / swapped member is observable.
+        phys_out = phys_out._replace(sundqvist_carry={
+            k: kwargs[k] + inc for k, inc in (
+                ("zc_T_prev", 1.0), ("zc_q_v_prev", 2.0), ("zc_p_s_prev", 3.0))})
     return phys_out, held_new, _T_land
 
 
@@ -1247,6 +1254,29 @@ class TestStatefulPhysicsCarry:
                                   np.asarray(out_b.tke)), (
             "Output carry is independent of the input carry (issue #405)"
         )
+
+    def test_sundqvist_carry_advances_across_scan_and_segments(self):
+        """#2781: the Sundqvist gscond carry is fed to step_unified and written
+        back every step: n steps (in one or two segments) from the zero seed
+        give n increments; a carry the physics does not publish refuses."""
+        from legoesm.driver.compiled_segments import sundqvist_carry_seeds
+        run_segment = build_segment_fn(**self._stateful_args())
+
+        def carry0():
+            c = self._make_stateful_carry()
+            return c._replace(**sundqvist_carry_seeds(
+                "sundqvist", c.q_v, c.p_s))
+
+        r5 = run_segment(carry0(), 5, _FORCING)
+        r2 = run_segment(run_segment(carry0(), 3, _FORCING), 2, _FORCING)
+        for out in (r5, r2):
+            np.testing.assert_allclose(np.asarray(out.zc_T_prev), 5.0)
+            np.testing.assert_allclose(np.asarray(out.zc_q_v_prev), 10.0)
+            np.testing.assert_allclose(np.asarray(out.zc_p_s_prev), 15.0)
+            assert out.zc_p_s_prev.shape == out.p_s.shape
+        args = _make_segment_fn_args()   # stateless mock publishes no carry
+        with pytest.raises(ValueError, match="gscond state"):
+            build_segment_fn(**args)(carry0(), 1, _FORCING)
 
     def test_segmented_matches_single_segment_stateful(self):
         """2 segments of 3 == 1 segment of 6 with the carry active."""

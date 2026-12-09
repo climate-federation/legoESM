@@ -139,6 +139,26 @@ def test_amip_menus_subset_of_run_amip_parser(wc):
     assert set(wc.AMIP_INTEGRATORS) <= set(choices["--time-integrator"])
 
 
+def test_coupled_grids_subset_of_run_coupled_parser(wc):
+    """COUPLED_GRIDS must be legal run_coupled.py --grid choices (subprocess:
+    the launcher reconfigures stdout at import, like run_amip.py)."""
+    import json
+    import subprocess
+    code = (
+        "import json,importlib.util,pathlib;"
+        f"p=pathlib.Path(r'{_REPO_ROOT}')/'scripts'/'run'/'run_coupled.py';"
+        "s=importlib.util.spec_from_file_location('_rc',p);"
+        "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+        "a=next(a for a in m.build_parser()._actions if '--grid' in a.option_strings);"
+        "print(json.dumps(list(a.choices)))"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                         text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"})
+    assert res.returncode == 0, res.stderr
+    choices = json.loads(res.stdout.strip().splitlines()[-1])
+    assert set(wc.COUPLED_GRIDS) <= set(choices)
+
+
 def test_coupled_presets_match_registry(wc):
     from legoesm.driver.coupled_config import PRESETS
     keys = [k for k, _ in wc.coupled_presets()]
@@ -165,24 +185,24 @@ def test_templates_and_machines_discovered(wc):
 
 def test_legal_discretizations(wc):
     sw = wc.legal_discretizations("shallow_water")
-    assert "cdgrid" in sw and "sfno" not in sw
+    assert "latlon_cgrid" in sw and "sfno" not in sw
     hy = wc.legal_discretizations("hydrostatic")
     assert "spectral" in hy
 
 
 def test_legal_grids_spectral_is_gaussian_only(wc):
     assert wc.legal_grids("hydrostatic", "spectral") == ["gaussian"]
-    assert "cubed_sphere" in wc.legal_grids("shallow_water", "cdgrid")
+    assert wc.legal_grids("shallow_water", "latlon_cgrid") == ["latlon"]
 
 
 def test_is_supported(wc):
-    assert wc.is_supported("hydrostatic", "cdgrid", "cubed_sphere")
+    assert wc.is_supported("hydrostatic", "fv3_duo", "cubed_sphere")
     assert not wc.is_supported("shallow_water", "spectral", "cubed_sphere")
 
 
 def test_legal_integrators_spectral_pe_locked(wc):
     assert wc.legal_integrators("hydrostatic", "spectral") == ["ssp_rk54"]
-    assert wc.legal_integrators("hydrostatic", "cdgrid") == wc.integrator_options()
+    assert wc.legal_integrators("hydrostatic", "latlon_cgrid") == wc.integrator_options()
 
 
 def test_backend_and_mpi_helpers(wc):
@@ -265,13 +285,14 @@ def test_build_atm_global_rejects_unsupported_combo(wc):
 def test_build_coupled_land_complexity(wc):
     ans = {
         "objective": "simulate", "component": "coupled", "preset": "slab_richards",
-        "resolution": 16, "nlev": 20, "days": 30, "radiation": "gray",
+        "grid_type": "latlon", "resolution": 16, "nlev": 20, "days": 30, "radiation": "gray",
         "precision_bits": 64, "backend": "cpu",
     }
     plan = wc.build_plan(ans)
     assert plan.kind == "coupled" and plan.config is None
     assert "run_coupled.py" in plan.run_cmd
     assert "--preset slab_richards" in plan.run_cmd
+    assert "--grid latlon" in plan.run_cmd  # #2783: never run_coupled's cube default
     assert plan.enable_x64 is True
 
 
@@ -282,14 +303,64 @@ def test_build_coupled_rejects_unknown_preset(wc):
         wc.build_plan(ans)
 
 
+def test_build_coupled_requires_launchable_grid(wc):
+    # #2783: no grid (run_coupled would fall to its refused cube default) or the
+    # cube itself must fail fast instead of emitting a run.sh that aborts.
+    base = {"objective": "simulate", "component": "coupled", "preset": "slab_simple",
+            "precision_bits": 64, "backend": "cpu"}
+    for grid in (None, "cubed_sphere", "gaussian"):
+        with pytest.raises(ValueError):
+            wc.build_plan({**base, "grid_type": grid})
+
+
+def test_default_resolution_mpas_is_production_subdivision(wc):
+    # #2783: on MPAS --resolution is the SCVT subdivision level; 16 would ask
+    # for ~4e10 cells.  6 = config/amip/amip_production.yaml.
+    import yaml
+    deck = yaml.safe_load((_REPO_ROOT / "config/amip/amip_production.yaml").read_text())
+    assert deck["grid_type"] == "voronoi"
+    assert wc.default_resolution("voronoi") == wc.default_resolution("mpas") == deck["resolution"]
+    assert wc.default_resolution("latlon") == 16
+    plan = wc.build_plan({"objective": "simulate", "component": "coupled",
+                          "preset": "slab_simple", "grid_type": "voronoi",
+                          "precision_bits": 64, "backend": "cpu"})
+    assert f"--resolution {deck['resolution']}" in plan.run_cmd
+
+
+def test_full_physics_menus_refuse_cube_and_gaussian(wc):
+    # Without --column-lane the fv3_duo and spectral dycores refuse the default
+    # energy fixer at construction, so these AMIP/coupled runs always fail.
+    assert wc.legal_amip_discretizations() == ["latlon_cgrid", "mpas"]
+    for disc, grid in (("fv3_duo", "cubed_sphere"), ("spectral", "gaussian")):
+        assert grid not in wc.legal_amip_grids(disc)
+        with pytest.raises(ValueError):
+            wc.build_plan(_amip_answers(wc, discretization=disc, grid=grid))
+    assert set(wc.COUPLED_GRIDS) == {"latlon", "voronoi"}
+
+
+def test_full_physics_refused_grids_match_energy_fixer_wiring(wc):
+    # Pin the refused set to the model, both ways: a hydrostatic grid is refused
+    # exactly when its default lane (no --column-lane) leaves the default
+    # energy_fixer=True unwired, which the driver refuses at construction.
+    from legoesm.driver.component_factory import energy_fixer_wired
+    from legoesm.driver.config import ExperimentConfig
+    cfg = ExperimentConfig()
+    assert cfg.dycore.energy_fixer and not cfg.dycore.column_lane
+    for c in wc.driver_combos():
+        if c["model_type"] != "hydrostatic" or c["grid_type"] == "plane":
+            continue
+        refused = c["grid_type"] in wc._FULL_PHYSICS_REFUSED_GRIDS
+        assert energy_fixer_wired(cfg, c["solver"]) is not refused, c
+
+
 def test_ocean_case_grids_derived_per_case(wc):
     cg = wc.ocean_case_grids()
     assert cg, "no ocean cases discovered"
     # A global case runs on the global grids...
-    assert "cubed_sphere" in cg.get("barotropic_wave", [])
+    assert "mpas" in cg.get("barotropic_wave", [])
     # ...but a regional gyre case does NOT (this is the bug the gating fixes).
     dg = cg.get("barotropic_double_gyre", [])
-    assert dg and "cubed_sphere" not in dg
+    assert dg and "mpas" not in dg
     assert wc.legal_ocean_grids("barotropic_wave") == cg["barotropic_wave"]
 
 
@@ -360,7 +431,7 @@ def test_build_plan_unknown_combo_raises(wc):
                        "atm_kind": "nope"})
 
 
-def _amip_answers(wc, *, discretization="cdgrid", grid="cubed_sphere",
+def _amip_answers(wc, *, discretization="latlon_cgrid", grid="latlon",
                   bits=32, backend="cpu"):
     """A valid AMIP answer set; (disc, grid) is a driver-supported triple."""
     integ = wc.legal_amip_integrators(discretization)[0]
@@ -381,17 +452,10 @@ def test_build_amip(wc):
     assert plan.kind == "amip" and plan.config is None
     assert "run_amip.py" in plan.run_cmd
     assert "--dataset analytical" in plan.run_cmd
-    assert "--grid-type cubed_sphere" in plan.run_cmd
-    assert "--discretization cdgrid" in plan.run_cmd  # explicit, not inferred
+    assert "--grid-type latlon" in plan.run_cmd
+    assert "--discretization latlon_cgrid" in plan.run_cmd  # explicit, not inferred
     assert "--radiation gray" in plan.run_cmd
     assert plan.enable_x64 is False  # 32-bit, non-Gaussian
-
-
-def test_build_amip_gaussian_forces_x64(wc):
-    plan = wc.build_plan(_amip_answers(wc, discretization="spectral", grid="gaussian", bits=32))
-    assert plan.enable_x64 is True  # spectral transform requires x64
-    assert "--discretization spectral" in plan.run_cmd
-    assert "--time-integrator ssp_rk54" in plan.run_cmd
 
 
 def test_build_amip_rejects_unsupported_combo(wc):
@@ -404,8 +468,8 @@ def test_build_amip_rejects_unsupported_combo(wc):
 def test_legal_amip_integrators_excludes_non_run_amip(wc):
     # run_amip.py has no ssp_rk54_scan, so the AMIP menu must not offer it even
     # though the general dispatch table (integrator_options) does.
-    cdg = wc.legal_amip_integrators("cdgrid")
-    assert cdg, "no AMIP integrators for cdgrid"
+    cdg = wc.legal_amip_integrators("latlon_cgrid")
+    assert cdg, "no AMIP integrators for latlon_cgrid"
     assert set(cdg) <= set(wc.AMIP_INTEGRATORS)
     if "ssp_rk54_scan" in wc.integrator_options():
         assert "ssp_rk54_scan" not in cdg
@@ -414,7 +478,7 @@ def test_legal_amip_integrators_excludes_non_run_amip(wc):
 
 
 def test_build_amip_rejects_non_run_amip_integrator(wc):
-    ans = _amip_answers(wc, discretization="cdgrid")
+    ans = _amip_answers(wc)
     ans["integrator"] = "ssp_rk54_scan"  # valid dispatch key, not a run_amip choice
     with pytest.raises(ValueError):
         wc.build_plan(ans)
@@ -486,7 +550,7 @@ def test_build_aimip_rejects_unlaunchable_variant(wc, monkeypatch):
 def test_emit_coupled_bundle(wc, tmp_path):
     import yaml
     ans = {"objective": "simulate", "component": "coupled", "preset": "slab_simple",
-           "resolution": 16, "nlev": 20, "days": 30, "radiation": "gray",
+           "grid_type": "latlon", "resolution": 16, "nlev": 20, "days": 30, "radiation": "gray",
            "precision_bits": 64, "backend": "cpu"}
     plan = wc.build_plan(ans)
     out = tmp_path / "run1"
@@ -555,7 +619,7 @@ def test_emit_aimip_bundle(wc, tmp_path):
 
 def test_emit_refuses_nonempty_dir(wc, tmp_path):
     ans = {"objective": "simulate", "component": "ocean",
-           "ocean_case": "overflow", "ocean_grid": "cubed_sphere",
+           "ocean_case": "overflow", "ocean_grid": "latlon",
            "quick": True, "precision_bits": 64, "backend": "cpu"}
     plan = wc.build_plan(ans)
     out = tmp_path / "busy"

@@ -428,8 +428,8 @@ def fb_m1_preset_config(
 
 
 # ---------------------------------------------------------------------------
-# Resolution-scaling helpers used by both the production matrix runner and
-# the ``legoesm test williamson`` CLI.  Iter-1030 calibration values; matching
+# Resolution-scaling helpers used by the production matrix runner (and, until
+# its removal in #2780, the ``legoesm test williamson`` CLI).  Iter-1030 calibration values; matching
 # constants in ``scripts/run_atmosphere_test_matrix.py`` (``_hyperdiff_cube``,
 # ``_div_damp_cube``) and ``tests/test_iter921_w2_v_vs_h_pareto_sentinel.py``
 # (``_div_damp_cube``) must stay in sync — these are the single source of
@@ -559,7 +559,7 @@ def williamson_cli_calibration(
     div_damp_factor: float = 2.0,
 ) -> CDGridShallowWaterConfig:
     """Pre-built ``CDGridShallowWaterConfig`` for the
-    ``legoesm test williamson`` CLI (#269).
+    former ``legoesm test williamson`` CLI (#269; CLI removed in #2780).
 
     Differences from ``iter1009_dual_target_config`` (which targets C36
     dual W2/W5 acceptance and is unstable at C48 with its 8×
