@@ -150,6 +150,10 @@ def test_max_wind_and_cfl_on_a_solid_body_wind():
     np.testing.assert_allclose(vmax, 20.0, rtol=2e-2)
     np.testing.assert_allclose(cfl, vmax * 100.0 / dx_min, rtol=1e-12)
     assert 2.0e5 < dx_min < 1.0e6        # C12: about 500 to 800 km
+    # both components count: a (3, 4) m/s wind is 5 m/s
+    ua = np.asarray(view(b["state"])[0])
+    three_four = lambda st: (np.full_like(ua, 3.0), np.full_like(ua, 4.0), None)  # noqa: E731
+    np.testing.assert_allclose(probe.max_wind_cfl(dyn, b, three_four, 100.0)[0], 5.0)
 
 
 def test_aam_helper_converges_to_solid_body_analytic():
@@ -219,7 +223,8 @@ def test_plots_are_written(dry, tmp_path):
     f = probe.fields_500(dyn, b, probe.make_view(
         dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0]))
     series = {"t_s": [0.0, DT], "dry_mass": [1.0, 1.0 + 1e-15],
-              "vapour_mass": [1.0, 1.0], "aam": [1.0, 1.0 + 1e-9]}
+              "vapour_mass": [1.0, 1.0], "energy": [1.0, 1.0 - 1e-7],
+              "aam": [1.0, 1.0 + 1e-9]}
     paths = probe.plot(str(tmp_path), f, f, series)
     assert len(paths) == 3 and all(Path(p).stat().st_size > 0 for p in paths)
 
