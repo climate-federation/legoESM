@@ -155,6 +155,8 @@ def test_experiment_config_cli_round_trip_and_validation():
             return str(e)
         return ""
     assert "tropospheric_aerosol_optics" not in errs()
+    # "rrtmg" (the production decks' alias of the RRTMGP builder) is accepted too.
+    assert "tropospheric_aerosol_optics" not in errs(radiation="rrtmg")
     assert "choose 'macv2sp_grey' or 'cam6_modal'" in errs(tropospheric_aerosol_optics="cam6")
     assert "needs morrison_prognostic_droplet_number" in errs(morrison_prognostic_droplet_number=False)
     assert "MPAS lane only" in errs(radiation="gray")

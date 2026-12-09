@@ -5376,11 +5376,13 @@ class ExperimentConfig(NamedTuple):
                     "tropospheric_aerosol_optics='cam6_modal' needs "
                     "morrison_prognostic_droplet_number=True and cam6_aerosol_dir "
                     "(it reads the same held CAM6 aerosol climatology).")
-            if (self.radiation != "rrtmgp"
+            # "rrtmg" is this driver's alias for the RRTMGP builder (the
+            # production AMIP decks select it); both build the rrtmgp solver.
+            if (self.radiation not in ("rrtmgp", "rrtmg")
                     or normalize_grid_type(self.grid.grid_type) != "mpas"):
                 errors.append(
                     "tropospheric_aerosol_optics='cam6_modal' is wired for "
-                    "radiation='rrtmgp' on the MPAS lane only, got "
+                    "radiation='rrtmgp'/'rrtmg' on the MPAS lane only, got "
                     f"radiation={self.radiation!r}, grid_type={self.grid.grid_type!r}.")
         if (self.cam6_aerosol_rescale_macv2sp is not False
                 and self.tropospheric_aerosol_optics != "cam6_modal"):
