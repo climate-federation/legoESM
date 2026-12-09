@@ -24,6 +24,11 @@ cd "$WT" || exit 1
 export PYTHONPATH="$WT/src:$(ls -d "$WT"/packages/*/ | tr '\n' ':')$WT"
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 PYTHONUNBUFFERED=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
+# XLA's autotuner deadlocks when several ranks compile (job 29590856 sat 3.5 h
+# in Autotuner::Autotune waiting on the coordination service; same as
+# scripts/cluster/fv3_native/gpu_deck_ladder.sbatch).  Both parity arms get
+# the flag, so the pair still differs in the device count only.
+export XLA_FLAGS="${XLA_FLAGS:+$XLA_FLAGS }--xla_gpu_autotune_level=0"
 PY=${PY:-/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python}
 OUT=/scratch/b/b381103/duo_era5_nh_3h/$SLURM_JOB_ID
 mkdir -p "$OUT/one" "$OUT/six" "$OUT/run"
@@ -39,7 +44,7 @@ export -f probe; export PY
 # --mem makes Slurm raise SLURM_CPUS_PER_TASK above the requested 16, which
 # srun then refuses as a conflict; state the request once, on each srun.
 unset SLURM_CPUS_PER_TASK SLURM_TRES_PER_TASK
-SR="srun --cpus-per-task=16 --kill-on-bad-exit=1"
+SR="srun --cpus-per-task=16 --kill-on-bad-exit=1 --time=${STEP_MINUTES:-100}"
 PR=${PARITY_RES:-96}; PH=${PARITY_HOURS:-3}
 echo "=== parity C$PR $PH h, one GPU"
 $SR --nodes=1 --ntasks=1 --gres=gpu:1 bash -c 'probe "$1" "$2" 1 "$0/one" 1 "$0/one/state.npz"' "$OUT" $PR $PH || { echo "parity one-GPU run failed"; exit 3; }
