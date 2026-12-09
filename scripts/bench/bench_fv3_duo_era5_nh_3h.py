@@ -220,6 +220,11 @@ def _finite(bundle, jax):
                for a in jax.tree_util.tree_leaves(bundle))
 
 
+def _dump(path, hb):
+    np.savez(path, **{k: np.asarray(v) for k, v in hb["state"].items()},
+             q0=np.asarray(hb["q"][0]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--era5-zarr", required=True)
@@ -349,6 +354,8 @@ def main(argv=None):
     b = ic
     hb = host(b)
     series = {"t_s": [0.0], **{k: [v] for k, v in budgets(dyn, hb, view).items()}}
+    if args.dump_state and rank0:
+        _dump(args.dump_state + ".t0.npz", hb)
     f0 = fields_500(dyn, hb, view) if args.plot_dir else None
     wmax0 = float(np.abs(np.asarray(hb["state"]["w"])).max())
     wind0 = max_wind_cfl(dyn, hb, view, args.dt)
@@ -418,8 +425,7 @@ def main(argv=None):
     say(f"[W] max|w| t=0 {wmax0:.3e} t=end "
           f"{float(np.abs(np.asarray(hb['state']['w'])).max()):.3e} m/s", flush=True)
     if args.dump_state and rank0:
-        np.savez(args.dump_state, **{k: np.asarray(v) for k, v in hb["state"].items()},
-                 q0=np.asarray(hb["q"][0]))
+        _dump(args.dump_state, hb)
     if args.plot_dir and rank0:
         import json
         Path(args.plot_dir).mkdir(parents=True, exist_ok=True)

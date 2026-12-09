@@ -59,6 +59,10 @@ for k in a:
         d = max(abs(y / x - 1.0) for x, y in zip(a[k], b[k]))
         worst = max(worst, d)
         print(f"[PARITY] budget {k}: max relative difference six vs one GPU, {len(a[k])} samples: {d:.3e}")
+for k, x in np.load(f"{out}/one/state.npz.t0.npz").items():   # report only
+    y = np.load(f"{out}/six/state.npz.t0.npz")[k]
+    print(f"[PARITY] start state {k}: max|six - one| / max|one| = "
+          f"{float(np.abs(y - x).max()) / max(float(np.abs(x).max()), 1e-300):.3e}")
 sa, sb = (np.load(f"{out}/{d}/state.npz") for d in ("one", "six"))
 assert set(sa.files) == set(sb.files)
 for k in sa.files:
