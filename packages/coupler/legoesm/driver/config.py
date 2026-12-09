@@ -1748,6 +1748,15 @@ class ExperimentConfig(NamedTuple):
     albedo_ocean: float = 0.06
     sfc_emissivity: float = constants.emissivity_ocean
     emissivity_ice: float = constants.emissivity_ice
+    # MPAS column lane, rrtmgp: give the radiation's OPEN-OCEAN part this
+    # config's ``sfc_emissivity`` (the ocean emissivity the cube/general lane
+    # already reads), weighted per column by the open-ocean area fraction
+    # ``(1 - f_land) * (1 - sic)``; sea ice and land keep the radiation's own
+    # ``rrtmgp.sfc_emissivity``.  CAM6/CESM2: ocean upward LW = sigma*T^4,
+    # i.e. emissivity 1 (shr_flux_mod.F90:409).  False = every column at the
+    # radiation's own emissivity (today's behaviour, byte-identical).
+    # Issue #2826.  Needs dynamic_albedo (the open-ocean fraction channel).
+    mpas_radiation_ocean_emissivity: bool = False
     tau_equator: float = 7.2
     tau_pole: float = 1.8
     tau_moist_coeff: float = 0.0115        # gray-rad moisture LW optical depth [m²/kg]
@@ -2552,6 +2561,19 @@ class ExperimentConfig(NamedTuple):
         errors: list[str] = []
         _mpas_core = (d.discretization == "mpas"
                       or normalize_grid_type(g.grid_type) == "mpas")
+        if self.mpas_radiation_ocean_emissivity:
+            if not _mpas_core or self.radiation != "rrtmgp" \
+                    or not self.dynamic_albedo:
+                errors.append(
+                    "mpas_radiation_ocean_emissivity is wired on the MPAS "
+                    "column lane with rrtmgp radiation and dynamic_albedo "
+                    "(the open-ocean fraction channel) only; got "
+                    f"grid_type={g.grid_type!r}, radiation={self.radiation!r}, "
+                    f"dynamic_albedo={self.dynamic_albedo!r}.")
+            if not 0.0 < float(self.sfc_emissivity) <= 1.0:
+                errors.append(
+                    "mpas_radiation_ocean_emissivity: sfc_emissivity must be "
+                    f"in (0, 1], got {self.sfc_emissivity!r}.")
         if self.mpas_virtual_temperature and (not _mpas_core or self.distributed):
             errors.append(
                 "mpas_virtual_temperature is implemented on the single-device MPAS "

@@ -15044,6 +15044,34 @@ class ModelDriver:
               f"(land_stress_from_land="
               f"{getattr(cfg, 'land_stress_from_land', None)!r}"
               f"{' -> auto' if getattr(cfg, 'land_stress_from_land', None) is None else ''})")
+        # Open-ocean emissivity in radiation (#2826, default off): the
+        # radiation's open-ocean part emits at the config's ocean emissivity
+        # ``sfc_emissivity``; sea ice and land keep the radiation's own
+        # ``_E_sfc_rad``.  Per column, weighted by the open-ocean area
+        # fraction ``open_ocean_frac = (1 - f_land) * (1 - sic)`` (the
+        # channel dynamic_albedo already feeds radiation).  Passed as the
+        # existing radiating-surface pair (T_sfc_rad = the anchor T_sfc,
+        # sfc_emissivity), exactly as the multilayer-land cold start does.
+        _ocn_emis_on = bool(cfg.mpas_radiation_ocean_emissivity)
+        _E_ocn_rad = float(cfg.sfc_emissivity)
+        if _ocn_emis_on:
+            from legoesm.forcing.surface_utils import blend_surface_property
+            _oe_missing = [_nm for _nm, _ok in (
+                ("rrtmgp radiation", _rad_scheme == "rrtmgp"),
+                ("the SST surface forcing", _sst_forcing),
+                ("dynamic_albedo (the open-ocean fraction channel)",
+                 _cesm_ocean_alb and _sfc_albedo_on),
+                ("no multilayer-land radiating surface", not _land_rad_bc_on),
+                ("no coupler handback", _hb_fn is None),
+            ) if not _ok]
+            if _oe_missing:
+                raise ValueError(
+                    "mpas_radiation_ocean_emissivity needs "
+                    + ", ".join(_oe_missing) + " on the MPAS column loop.")
+        print(f"  Radiation surface emissivity: open ocean "
+              f"{_E_ocn_rad if _ocn_emis_on else _E_sfc_rad}, sea ice and "
+              f"land {_E_sfc_rad} (mpas_radiation_ocean_emissivity="
+              f"{_ocn_emis_on})")
         _land_a2s_sum = None           # cadence: running forcing sum
         _land_a2s_n = 0                # cadence: steps accumulated
         if _land_ml_on:
@@ -17004,6 +17032,14 @@ class ModelDriver:
                                   _bnd["T_sfc_rad"])
                     if "open_ocean_frac" in _forcing:
                         _forcing["open_ocean_frac"] = _fow
+                if _ocn_emis_on:
+                    # Same formula as the 8 Dec replay (variant D_ocn1):
+                    # E*(1 - f_ow) + eps_ocean*f_ow, f_ow the open-ocean
+                    # fraction; T_sfc_rad is the turbulent/anchor T_sfc, so
+                    # only the emissivity changes.
+                    _forcing["T_sfc_rad"] = _forcing["T_sfc"]
+                    _forcing["sfc_emissivity"] = blend_surface_property(
+                        _forcing["open_ocean_frac"], _E_ocn_rad, _E_sfc_rad)
             # Radiation sub-cycle: solve RRTMGP on step 0 (cache warm-up,
             # always) and every RAD_UPDATE_STEPS-th step; reuse the held
             # heating (PhysicsState.rad_heating) in between.  ``step`` is

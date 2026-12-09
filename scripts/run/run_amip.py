@@ -2935,6 +2935,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_EXPERIMENT_DEFAULTS.sfc_emissivity)
     parser.add_argument("--emissivity-ice", type=float,
                         default=_EXPERIMENT_DEFAULTS.emissivity_ice)
+    parser.add_argument("--mpas-radiation-ocean-emissivity",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.mpas_radiation_ocean_emissivity,
+                        help="MPAS lane, rrtmgp: the open-ocean part of each "
+                             "column radiates at --sfc-emissivity (weighted "
+                             "by the open-ocean fraction); sea ice and land "
+                             "keep the radiation's own emissivity. Off = "
+                             "every column at the radiation's emissivity. "
+                             "Needs --dynamic-albedo. Issue #2826.")
     parser.add_argument("--k-bl-max-per-day", type=float,
                         default=_EXPERIMENT_DEFAULTS.k_BL_max_per_day)
     parser.add_argument("--k-free-per-day", type=float,
@@ -3800,6 +3809,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_ocean=args.albedo_ocean,
         sfc_emissivity=args.sfc_emissivity,
         emissivity_ice=args.emissivity_ice,
+        mpas_radiation_ocean_emissivity=args.mpas_radiation_ocean_emissivity,
         k_BL_max_per_day=args.k_bl_max_per_day,
         k_free_per_day=args.k_free_per_day,
         experiment=args.experiment,
