@@ -14,8 +14,6 @@ returned :class:`ShardedRegridWeights2D` into :func:`remap_field_sharded_2d`.
 
 from __future__ import annotations
 
-from typing import NamedTuple
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -27,15 +25,45 @@ from legoesm.grids.conservative_regrid import (
 )
 
 
-class ShardedRegridWeights2D(NamedTuple):
-    """Pre-sharded 2-D tile conservative regrid weights (safe inside multi-host jit/grad)."""
+@jax.tree_util.register_pytree_node_class
+class ShardedRegridWeights2D:
+    """Pre-sharded 2-D tile conservative regrid weights (safe as ``jax.jit`` arg).
 
-    src_idx_sh: jax.Array
-    dst_idx_sh: jax.Array
-    w_sh: jax.Array
-    src_shape: tuple[int, ...]
-    tile_dst_shape: tuple[int, int]
-    n_dst_cells_tile: int
+    Only the three sharded device arrays are pytree children; grid shapes and
+    cell counts are static aux_data so passing this object into ``jax.jit``
+    never traces integer metadata.
+    """
+
+    def __init__(
+        self,
+        src_idx_sh: jax.Array,
+        dst_idx_sh: jax.Array,
+        w_sh: jax.Array,
+        src_shape: tuple[int, ...],
+        tile_dst_shape: tuple[int, int],
+        n_dst_cells_tile: int,
+    ):
+        self.src_idx_sh = src_idx_sh
+        self.dst_idx_sh = dst_idx_sh
+        self.w_sh = w_sh
+        self.src_shape = tuple(int(s) for s in src_shape)
+        self.tile_dst_shape = (int(tile_dst_shape[0]), int(tile_dst_shape[1]))
+        self.n_dst_cells_tile = int(n_dst_cells_tile)
+
+    def tree_flatten(self):
+        return (
+            (self.src_idx_sh, self.dst_idx_sh, self.w_sh),
+            (self.src_shape, self.tile_dst_shape, self.n_dst_cells_tile),
+        )
+
+    @classmethod
+    def tree_unflatten(cls, aux_data, children):
+        src_idx_sh, dst_idx_sh, w_sh = children
+        src_shape, tile_dst_shape, n_dst_cells_tile = aux_data
+        return cls(
+            src_idx_sh, dst_idx_sh, w_sh,
+            src_shape, tile_dst_shape, n_dst_cells_tile,
+        )
 
 
 def build_tile_regrid_weights_2d(
