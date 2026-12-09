@@ -111,6 +111,18 @@ _CLT_NOTE = ("Stratiform layer cloud fraction (model's own "
              "reduced by maximum-random vertical overlap.")
 
 
+# File comment for the MPAS-lane 3-D ``cl``, stamped with the same gate as
+# ``_CLT_NOTE``; see ``DiagnosticCollector.cloud_fraction_layers``.
+_CL_NOTE = ("Layer cloud fraction of the model's own cloud scheme "
+            "(cam6_clubb: min(max(CLUBB liquid, ice stratus) + deep "
+            "convective, 1)), the field whose maximum-random overlap is clt. "
+            "Excludes the snow fraction the radiation McICA sampler also "
+            "sees. Diagnosed on the sampled state and physics carry, not on "
+            "the state of the last radiation call. Model levels interpolated "
+            "in log pressure to plev19 like ta/hur (below-ground levels take "
+            "the lowest model level).")
+
+
 def _build_structured_regrid_weights(
     src_lat_rad: np.ndarray,
     src_lon_rad: np.ndarray,
@@ -1054,6 +1066,44 @@ class DiagnosticCollector:
         readout of what the radiation integrated: do not difference it against
         a shortwave bias and call the residual an overlap error.
         """
+        layers = self.cloud_fraction_layers(
+            T, p_s, q_v, q_c, q_i, cloud_fraction=cloud_fraction,
+            conv_mass_flux_up=conv_mass_flux_up, conv_icwmr=conv_icwmr,
+            lat_deg=lat_deg)
+        return None if layers is None else self._clt_from_layers(layers)
+
+    @staticmethod
+    def _clt_from_layers(layers):
+        """``clt`` [%] from :meth:`cloud_fraction_layers` output: maximum-random
+        overlap of the per-layer cloud fraction (``cloud_props.cloud_fraction``)."""
+        cloud_props, horiz_shape = layers
+        return np.asarray(
+            jnp.reshape(maximum_random_overlap(cloud_props.cloud_fraction),
+                        horiz_shape)
+        ) * 100.0  # CMIP units: %
+
+    def cloud_fraction_layers(self, T, p_s, q_v, q_c, q_i=None, *,
+                              cloud_fraction=None, conv_mass_flux_up=None,
+                              conv_icwmr=None, lat_deg=None):
+        """The per-layer cloud diagnosis behind ``clt``, or ``None``.
+
+        Returns ``(cloud_props, horiz_shape)``: the
+        ``compute_cloud_properties`` result in the ``(ncol, nlev)`` column
+        layout, and the horizontal shape to reshape it back to.  This is the
+        ONE call the ``clt`` reduction (:meth:`_clt_percent`), the monthly 3-D
+        ``cl`` and the checkpoint ``cloud_fraction_total`` all read, so the
+        three cannot disagree for a given state.  Same arguments and ``None``
+        cases as :meth:`_clt_percent`.
+
+        ``cloud_props.cloud_fraction`` is the layer cloud fraction the cloud
+        scheme hands to radiation as its cloud cover (cam6_clubb: CLD =
+        min(max(CLUBB liquid, ice stratus) + deep convective, 1)); it EXCLUDES
+        the CAM6 snow fraction that the McICA sampler additionally sees
+        (max(CLD, cldfsnow)) when ``CloudConfig.cam6_snow_in_rad`` is on.  It
+        is evaluated on the state and physics carry handed in (current-state
+        sampling), not on the possibly older state the last radiation call
+        saw -- see :meth:`_cam6_cloud_kwargs`.
+        """
         if self._cloud_config is None or q_c is None or q_v is None:
             return None
         from legoesm.atmosphere.physics.clouds.cloud_fraction import (
@@ -1087,10 +1137,7 @@ class DiagnosticCollector:
                 cloud_fraction, conv_mass_flux_up, conv_icwmr, lat_deg,
                 p_s, ncol, nlev),
         )
-        return np.asarray(
-            jnp.reshape(maximum_random_overlap(cloud_props.cloud_fraction),
-                        horiz_shape)
-        ) * 100.0  # CMIP units: %
+        return cloud_props, horiz_shape
 
     def collect(
         self,
@@ -2216,16 +2263,24 @@ class DiagnosticCollector:
             # ``collect`` path uses, so the MPAS lane cannot report a
             # different cloud cover for an identical state.  Skipped (not
             # zeroed) on a cloud-free run -- see ``_clt_percent``.
+            # The same per-layer cloud fraction, as a percentage, is also
+            # published as the 3-D ``cl`` below (plev19, like hur).
+            cl_np = None
             if include_state:
-                clt_field = self._clt_percent(
+                _cl_layers = self.cloud_fraction_layers(
                     T_np, p_s_np, q_v_np, q_c_np, q_i_np,
                     cloud_fraction=cloud_fraction,
                     conv_mass_flux_up=conv_mass_flux_up,
                     conv_icwmr=conv_icwmr, lat_deg=lat_deg)
+                clt_field = (None if _cl_layers is None
+                             else self._clt_from_layers(_cl_layers))
                 if clt_field is not None:
                     r = self._regrid_to_latlon_2d(clt_field)
                     if r is not None:
                         fields_2d['clt'] = r
+                    cl_np = 100.0 * np.reshape(
+                        np.asarray(_cl_layers[0].cloud_fraction),
+                        T_np.shape)  # CMIP units: %
 
             # Cloud water paths (clwvi / clivi) from the model's OWN
             # diagnostic cloud fraction + RADIATIVE condensate — one
@@ -2325,6 +2380,7 @@ class DiagnosticCollector:
                 ('ta', T_np),
                 ('hus', q_v_np),
                 ('hur', hur_np),
+                ('cl', cl_np),
                 ('ua', u_east_np),
                 ('va', v_north_np),
                 # Pressure vertical velocity: same plev19 + regrid path as the
@@ -2962,6 +3018,7 @@ class DiagnosticCollector:
                           "the clwvi column integral above, with the same "
                           "inclusions and exclusions."),
                 "clt": _CLT_NOTE,
+                "cl": _CL_NOTE,
             }
             _notes_on = getattr(self, "_cloud_paths_radiative", False)
 
@@ -3011,6 +3068,7 @@ class DiagnosticCollector:
                         lat=lat,
                         lon=lon,
                         plev=plev,
+                        extra_attrs=_attrs_for(var_name),
                     )
                 except (KeyError, ValueError):
                     pass
