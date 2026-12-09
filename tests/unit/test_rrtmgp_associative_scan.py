@@ -4,9 +4,11 @@ Verifies:
 1. ``affine_scan_with_halos`` matches ``recurrent_op_with_halos`` in both forward
    values and reverse-mode ``jax.grad`` for forward/backward affine and pure
    multiplicative recurrences (with non-vacuous halo boundary checks).
-2. ``monochromatic_two_stream.sw_transport`` and ``lw_transport`` produce exact
-   physical fluxes (finite, non-negative, energy-bounded) and finite ``jax.grad``
-   matching central finite differences wrt layer optical depth and transmittance.
+2. ``_solve_rte_2stream`` and the ``sw_cell_source`` direct beam match an
+   independent copy of the previous sequential (``lax.scan``) formulation to
+   fp64 round-off, including strongly reflecting columns.
+3. ``_solve_rte_2stream`` has a finite ``jax.grad`` wrt diffuse transmittance
+   that matches a central finite difference.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.atmosphere.physics._shared import safe_divide
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import (
     monochromatic_two_stream as mts,
     rte_utils,
@@ -24,7 +27,86 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.rte import (
 
 @pytest.fixture(autouse=True)
 def _enable_x64():
+    prev = jax.config.read("jax_enable_x64")
     jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", prev)
+
+
+def _beta(denom):
+    return safe_divide(
+        jnp.ones_like(denom), denom, eps=mts._EPSILON, fill=1.0 / mts._EPSILON,
+    )
+
+
+def _solve_sequential_reference(t_diff, r_diff, src_up, src_down, toa, sfc_em, sfc_refl):
+    """The pre-associative-scan solver (three lax.scan recurrences), verbatim."""
+    def albedo_op(albedo_below, r_diff, t_diff):
+        out = r_diff + t_diff**2 * _beta(1 - r_diff * albedo_below) * albedo_below
+        return out, out
+
+    _, albedo = rte_utils.recurrent_op_with_halos(
+        albedo_op, sfc_refl, {"r_diff": r_diff, "t_diff": t_diff},
+        forward=True, use_scan=True)
+
+    def emission_op(e_below, src_up, src_down, t_diff, r_diff, albedo):
+        out = src_up + t_diff * _beta(1 - r_diff * albedo) * (e_below + src_down * albedo)
+        return out, out
+
+    _, emission_up = rte_utils.recurrent_op_with_halos(
+        emission_op, sfc_em,
+        {"src_up": src_up, "src_down": src_down, "t_diff": t_diff,
+         "r_diff": r_diff, "albedo": mts._shift_up(albedo)},
+        forward=True, use_scan=True)
+
+    def flux_down_op(f_above, emiss_up, src_down, t_diff, r_diff, albedo):
+        out = (t_diff * f_above + r_diff * emiss_up + src_down) * _beta(1 - r_diff * albedo)
+        return out, out
+
+    _, flux_down = rte_utils.recurrent_op_with_halos(
+        flux_down_op, toa,
+        {"emiss_up": mts._shift_up(emission_up), "src_down": src_down,
+         "t_diff": t_diff, "r_diff": r_diff, "albedo": mts._shift_up(albedo)},
+        forward=False, use_scan=True)
+    flux_up = flux_down * mts._shift_up(albedo) + mts._shift_up(emission_up)
+    return flux_up, flux_down
+
+
+@pytest.mark.parametrize("r_hi, sfc_alb", [(0.12, 0.15), (0.6, 0.95)])
+def test_solver_matches_sequential_reference(r_hi, sfc_alb):
+    rng = np.random.default_rng(11)
+    shape = (4, 3, 52)  # 50 interior levels + 2 halos
+    r_diff = jnp.asarray(rng.uniform(0.0, r_hi, shape))
+    t_diff = jnp.asarray(rng.uniform(0.0, 1.0, shape)) * (1.0 - r_diff)
+    src_up = jnp.asarray(rng.uniform(0.0, 5.0, shape))
+    src_dn = jnp.asarray(rng.uniform(0.0, 5.0, shape))
+    toa = jnp.asarray(rng.uniform(0.0, 400.0, shape[:2]))
+    sfc_em = jnp.asarray(rng.uniform(0.0, 400.0, shape[:2]))
+    sfc_refl = jnp.full(shape[:2], sfc_alb)
+
+    up_ref, dn_ref = _solve_sequential_reference(
+        t_diff, r_diff, src_up, src_dn, toa, sfc_em, sfc_refl)
+    res = mts._solve_rte_2stream(t_diff, r_diff, src_up, src_dn, toa, sfc_em, sfc_refl)
+    np.testing.assert_allclose(np.asarray(res["flux_up"]), np.asarray(up_ref), rtol=1e-12, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(res["flux_down"]), np.asarray(dn_ref), rtol=1e-12, atol=1e-10)
+
+
+def test_sw_direct_beam_matches_sequential_reference():
+    rng = np.random.default_rng(5)
+    shape = (4, 3, 52)
+    tau = jnp.asarray(rng.uniform(0.0, 0.3, shape))
+    toa = jnp.asarray(rng.uniform(100.0, 1360.0, shape[:2]))
+    zenith = 0.7
+    out = mts.sw_cell_source(
+        jnp.zeros(shape), jnp.zeros(shape), tau, toa, jnp.full(shape[:2], 0.2), zenith)
+
+    def op(carry, w):
+        return w * carry, w * carry
+
+    _, ref = rte_utils.recurrent_op_with_halos(
+        op, toa * jnp.cos(zenith), {"w": jnp.exp(-tau / jnp.cos(zenith))},
+        forward=False, use_scan=True)
+    np.testing.assert_allclose(np.asarray(out["flux_down_dir"]), np.asarray(ref), rtol=1e-12, atol=1e-10)
 
 
 @pytest.mark.parametrize("forward", [True, False])
