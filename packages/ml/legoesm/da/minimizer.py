@@ -41,6 +41,7 @@ def _backtracking_line_search(
     alpha_init: float = 1.0,
     c1: float = 1e-4,
     max_backtracks: int = 20,
+    differentiable: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Backtracking line search with Armijo sufficient decrease.
 
@@ -73,7 +74,16 @@ def _backtracking_line_search(
         jnp.array(0),
     )
 
-    final = jax.lax.while_loop(ls_cond, ls_body, init_state)
+    if differentiable:
+        def _ls_scan(state, _):
+            active = ls_cond(state)
+            cand = ls_body(state)
+            nxt = jax.tree.map(lambda c, o: jnp.where(active, c, o), cand, state)
+            return nxt, None
+
+        final, _ = jax.lax.scan(_ls_scan, init_state, xs=None, length=max_backtracks)
+    else:
+        final = jax.lax.while_loop(ls_cond, ls_body, init_state)
     armijo_ok = final.f_new <= f + c1 * final.alpha * slope
     return final.alpha, final.f_new, final.g_new, final.x_new, armijo_ok
 
@@ -90,6 +100,7 @@ def minimize_lbfgs(
     ftol: float = 1e-8,
     m: int = 10,
     line_search: str = "backtracking",
+    differentiable: bool = False,
 ) -> MinimizationResult:
     """L-BFGS minimization via jax.lax.while_loop.
 
@@ -215,6 +226,7 @@ def minimize_lbfgs(
         # the current point and stop (the loop exits on ``stalled``).
         _, f_ls, g_ls, x_ls, armijo_ok = _backtracking_line_search(
             cost_and_grad_fn, state.x, state.f, state.g, d,
+            differentiable=differentiable,
         )
         x_new = jnp.where(armijo_ok, x_ls, state.x)
         f_new = jnp.where(armijo_ok, f_ls, state.f)
@@ -250,7 +262,16 @@ def minimize_lbfgs(
             stalled=~armijo_ok,
         )
 
-    final = jax.lax.while_loop(cond_fn, body_fn, init_state)
+    if differentiable:
+        def _iter_scan(state, _):
+            active = cond_fn(state)
+            cand = body_fn(state)
+            nxt = jax.tree.map(lambda c, o: jnp.where(active, c, o), cand, state)
+            return nxt, None
+
+        final, _ = jax.lax.scan(_iter_scan, init_state, xs=None, length=max_iter)
+    else:
+        final = jax.lax.while_loop(cond_fn, body_fn, init_state)
 
     return MinimizationResult(
         x=final.x,
@@ -273,6 +294,7 @@ def minimize_cg(
     max_iter: int = 50,
     gtol: float = 1e-5,
     preconditioner: Callable | None = None,
+    differentiable: bool = False,
 ) -> MinimizationResult:
     """Preconditioned conjugate gradient (Polak-Ribière).
 
@@ -340,6 +362,7 @@ def minimize_cg(
         )
         _, f_ls, g_ls, x_ls, armijo_ok = _backtracking_line_search(
             cost_and_grad_fn, state.x, state.f, state.g, d_try,
+            differentiable=differentiable,
         )
         x_new = jnp.where(armijo_ok, x_ls, state.x)
         f_new = jnp.where(armijo_ok, f_ls, state.f)
@@ -372,7 +395,16 @@ def minimize_cg(
             stalled=(~armijo_ok) & state.retry,
         )
 
-    final = jax.lax.while_loop(cond_fn, body_fn, init_state)
+    if differentiable:
+        def _iter_scan(state, _):
+            active = cond_fn(state)
+            cand = body_fn(state)
+            nxt = jax.tree.map(lambda c, o: jnp.where(active, c, o), cand, state)
+            return nxt, None
+
+        final, _ = jax.lax.scan(_iter_scan, init_state, xs=None, length=max_iter)
+    else:
+        final = jax.lax.while_loop(cond_fn, body_fn, init_state)
 
     return MinimizationResult(
         x=final.x,
