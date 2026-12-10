@@ -756,8 +756,8 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
     converts the result back to the ``v_lower`` representation.
 
     ``donate_state=True`` (forward runs only) donates the input state
-    buffers to the compiled call, so the caller's input arrays are deleted
-    after it returns. Never use it under ``jax.grad``/``vjp`` or when the
+    buffers to the compiled call, so the caller must treat its input arrays as
+    consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or when the
     caller keeps the input state, and the state must not share arrays with
     any other argument. A mesh-less (single-device) step is not a compiled
     program and refuses the flag.

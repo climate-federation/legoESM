@@ -999,8 +999,8 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
     ``tests/parallel/test_atm_latlon_segment.py``).
 
     ``donate_state=True`` (forward runs only) donates the input state (and
-    physics carry) buffers to the compiled call, so the caller's input arrays
-    are deleted after it returns. Never use it under ``jax.grad``/``vjp`` or
+    physics carry) buffers to the compiled call, so the caller must treat its input
+    arrays as consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or
     when the caller keeps the input state, and the state must not share
     arrays with any other argument. A mesh-less (single-device) step is not a
     compiled program and refuses the flag.
@@ -1189,8 +1189,8 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
     per-step lane — never a silent precision change.
 
     ``donate_state=True`` (forward runs only) donates the input state (and
-    physics carry) buffers to the compiled call, so the caller's input arrays
-    are deleted after it returns. Never use it under ``jax.grad``/``vjp`` or
+    physics carry) buffers to the compiled call, so the caller must treat its input
+    arrays as consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or
     when the caller keeps the input state, and the state must not share
     arrays with any other argument. With no mesh the serial compiled
     segment donates the same way.
@@ -1910,7 +1910,7 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
     Same tile values either way (bit-identical numerics).
 
     ``donate_state``: as in the 1-D factory (forward runs only; never under
-    ``jax.grad``; the input state is deleted after the call).
+    ``jax.grad``; the input state is consumed by the call).
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1988,7 +1988,7 @@ def make_sharded_atm_latlon_segment_2d(model, mesh, n_steps: int,
     ``mesh=None`` -> the single-device compiled twin).
 
     ``donate_state``: as in the 1-D factory (forward runs only; never under
-    ``jax.grad``; the input state is deleted after the call).
+    ``jax.grad``; the input state is consumed by the call).
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
