@@ -82,7 +82,7 @@ for k in sa.files:
 sys.exit(0 if worst <= tol else f"[PARITY] FAILED: {worst:.3e} > {tol:g}")
 PYEOF
 fi
-echo "=== C${RES:-384} ${HOURS:-3} h, six GPUs"; $SR --ntasks=6 bash -c 'probe "$1" "$2" 12 "$0/run" 6' "$OUT" "${RES:-384}" "${HOURS:-3}"
+echo "=== C${RES:-384} ${HOURS:-3} h, six GPUs"; $SR --ntasks=6 bash -c 'probe "$1" "$2" "$3" "$0/run" 6 ${DUMP:+"$0/run/state.npz"}' "$OUT" "${RES:-384}" "${HOURS:-3}" "${EVERY:-12}"
 RC=$?
 echo "run_rc=$RC"
 exit $RC

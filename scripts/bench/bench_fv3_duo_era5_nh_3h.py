@@ -193,12 +193,29 @@ def health(dyn, bundle, view, dt, top_pa=200.0):
         t_top = speed = np.full((1, 1), np.nan)
         top = np.array([True])
     vmax, cfl, _ = max_wind_cfl(dyn, bundle, view, dt)
-    return {"max_wind": vmax, "cfl": cfl,
-            "max_w": (float(np.abs(np.asarray(bundle["state"]["w"])).max())
-                      if "delz" in bundle["state"] else 0.0),
-            "top_max_wind": float(speed[..., top].max()),
-            "top_t_min": float(t_top.min()), "top_t_max": float(t_top.max()),
-            "top_t_mean": float(t_top.mean())}
+    out = {"max_wind": vmax, "cfl": cfl,
+           "max_w": (float(np.abs(np.asarray(bundle["state"]["w"])).max())
+                     if "delz" in bundle["state"] else 0.0),
+           "top_max_wind": float(speed[..., top].max()),
+           "top_t_min": float(t_top.min()), "top_t_max": float(t_top.max()),
+           "top_t_mean": float(t_top.mean()),
+           # one spot or widespread: the 99th percentile next to the maximum
+           "top_wind_p99": float(np.percentile(speed[..., top], 99.0)),
+           "top_t_p99": float(np.percentile(t_top, 99.0))}
+    if "delz" in bundle["state"] and top.size == pmid.size:
+        from legoesm.core.fv3_native_mapz import W_MAX_MAPZ, W_MIN_MAPZ
+        gs = dyn.grid.ctx_np["gs6"]
+        deg = lambda key: np.rad2deg(np.stack(  # noqa: E731
+            [np.asarray(g[key])[ci, ci] for g in gs]))
+        lat, lon = deg("agrid_lat"), deg("agrid_lon")
+        w = np.asarray(bundle["state"]["w"])[:, ci, ci]
+        for tag, field in (("w", np.abs(w)), ("wind", speed)):
+            f, i, j, k = np.unravel_index(int(np.argmax(field)), field.shape)
+            out.update({f"{tag}_lat": float(lat[f, i, j]), f"{tag}_lon": float(lon[f, i, j]),
+                        f"{tag}_level": float(k), f"{tag}_p_hpa": float(pmid[k] / 100.0)})
+        # cells sitting on a bound of FV3's remap w limiter (it leaves them there)
+        out["w_cells_at_limiter"] = float(np.sum((w <= W_MIN_MAPZ) | (w >= W_MAX_MAPZ)))
+    return out
 
 
 def at_pressure(x, lnp, targets_pa):
@@ -545,6 +562,17 @@ def main(argv=None):
         f"T range {series['top_t_min'][0]:.1f}..{series['top_t_max'][0]:.1f} -> "
         f"{series['top_t_min'][-1]:.1f}..{series['top_t_max'][-1]:.1f} K, mean "
         f"{series['top_t_mean'][0]:.2f} -> {series['top_t_mean'][-1]:.2f} K")
+    if "w_lat" in series:
+        for i in sorted({int(np.argmax(series["max_w"])), int(np.argmax(series["max_wind"])),
+                         len(series["t_s"]) - 1}):
+            g = lambda k: series[k][i]  # noqa: E731
+            say(f"[WHERE] t={g('t_s') / 3600.0:.2f} h: max |w| {g('max_w'):.2f} m/s at "
+                f"lat {g('w_lat'):+.1f} lon {g('w_lon'):.1f} level {g('w_level'):.0f} "
+                f"({g('w_p_hpa'):.2f} hPa), cells at the w limiter {g('w_cells_at_limiter'):.0f}; "
+                f"max wind {g('max_wind'):.1f} m/s at lat {g('wind_lat'):+.1f} lon "
+                f"{g('wind_lon'):.1f} level {g('wind_level'):.0f} ({g('wind_p_hpa'):.2f} hPa); "
+                f"above 2 hPa: wind 99th percentile {g('top_wind_p99'):.1f} m/s, "
+                f"T 99th percentile {g('top_t_p99'):.1f} K, T max {g('top_t_max'):.1f} K")
     for k in BUDGET_KEYS:
         x0, x1 = series[k][0], series[k][-1]
         say(f"[BUDGET] {k}: {x0:.12e} -> {x1:.12e} rel {x1 / x0 - 1.0:+.3e}")

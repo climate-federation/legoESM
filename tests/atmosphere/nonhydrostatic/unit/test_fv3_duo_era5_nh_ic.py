@@ -231,6 +231,13 @@ def test_max_wind_and_cfl_on_a_solid_body_wind():
     # health: nothing in the 5-level column is above 2 hPa unless asked; the
     # isothermal column's top layers are 280 K and carry the solid-body wind
     h = probe.health(dyn, b, view, 100.0, top_pa=7.0e4)
+    # where: one cell pushed past FV3's w limiter bound is found and counted
+    spot = jax.numpy.asarray(b["state"]["w"]).at[2, NG + 1, NG + 2, 3].set(-61.0)
+    hw = probe.health(dyn, {**b, "state": {**b["state"], "w": spot}}, view, 100.0, top_pa=7.0e4)
+    gs = dyn.grid.ctx_np["gs6"][2]
+    assert hw["max_w"] == 61.0 and hw["w_level"] == 3.0 and hw["w_cells_at_limiter"] == 1.0
+    assert hw["w_lat"] == pytest.approx(np.rad2deg(np.asarray(gs["agrid_lat"])[NG + 1, NG + 2]))
+    assert h["w_cells_at_limiter"] == 0.0 and h["top_wind_p99"] <= h["top_max_wind"]
     assert h["max_wind"] == vmax and h["cfl"] == cfl and h["max_w"] == 0.0
     np.testing.assert_allclose([h["top_t_min"], h["top_t_max"], h["top_t_mean"]], 280.0, rtol=1e-6)
     assert 0.9 * vmax < h["top_max_wind"] <= vmax
