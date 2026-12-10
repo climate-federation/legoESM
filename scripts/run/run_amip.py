@@ -3922,6 +3922,51 @@ _SPECTRAL_PROGNOSTIC_CONVECTION = frozenset({
     "edmf", "emanuel"})
 
 
+# Lat-lon AMIP default convection (issue #2781, vote author/GLM kain_fritsch,
+# codex sbm): the global default WRF Tiedtke needs a pure-sigma omega, so the
+# lat-lon lane on its default hybrid coordinate could not start.
+LATLON_DEFAULT_CONVECTION = "kain_fritsch"
+
+
+def _convection_given_on_cli(parser: argparse.ArgumentParser, argv) -> bool:
+    """True iff ``argv`` sets --convection, resolved by argparse itself (so an
+    abbreviation such as ``--convec sbm`` counts): re-parse with the option's
+    default suppressed and see whether it lands in the namespace."""
+    saved = parser.get_default("convection")
+    parser.set_defaults(convection=argparse.SUPPRESS)
+    try:
+        ns, _ = parser.parse_known_args(list(argv))
+    finally:
+        parser.set_defaults(convection=saved)
+    # set_defaults also files the SUPPRESS sentinel itself as a namespace
+    # default, so "not given" shows up as the sentinel, not as absence.
+    return getattr(ns, "convection", argparse.SUPPRESS) != argparse.SUPPRESS
+
+
+def _apply_latlon_convection_default(args: argparse.Namespace, argv,
+                                     parser: argparse.ArgumentParser):
+    """Lat-lon runs whose convection was chosen by nobody (no ``--convection``
+    flag in ``argv``, no ``convection:`` key in a ``--config`` file) get
+    ``LATLON_DEFAULT_CONVECTION`` instead of the parser's global default.
+    ``argv=None`` (a caller that did not pass the command line) is left
+    untouched."""
+    from legoesm.driver.config import normalize_grid_type
+    if getattr(args, "grid_type", None) is None or normalize_grid_type(
+            args.grid_type) != "latlon":
+        return args
+    if argv is None:      # caller gave no argv: cannot tell who chose it
+        return args
+    if _convection_given_on_cli(parser, argv):
+        return args
+    if "convection" in getattr(args, "_config_keys", frozenset()):
+        return args
+    print(f"[run_amip] lat-lon default convection -> "
+          f"'{LATLON_DEFAULT_CONVECTION}' (pass --convection to override).",
+          flush=True)
+    args.convection = LATLON_DEFAULT_CONVECTION
+    return args
+
+
 def _apply_spectral_scheme_fallback(args: argparse.Namespace, argv,
                                     parser: argparse.ArgumentParser | None = None
                                     ) -> argparse.Namespace:
@@ -3994,6 +4039,8 @@ def _apply_spectral_scheme_fallback(args: argparse.Namespace, argv,
 
 def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
                       argv: list[str] | None = None) -> argparse.Namespace:
+    # before any check that reads args.convection
+    _apply_latlon_convection_default(args, argv, parser)
     if not args.subgrid_orography_file:
         args.subgrid_orography_file = args.default_subgrid_orography_file
     # Auto-detect MPI environment.

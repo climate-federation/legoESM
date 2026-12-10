@@ -6967,3 +6967,28 @@ def test_clubb_mf_alphturb_flag_reaches_the_clubb_config():
             ExperimentConfig()._replace(clubb_mf_alphturb=edge, clubb_mf=True).validate_strict()
         except ValueError as e:
             assert "clubb_mf_alphturb" not in str(e)
+
+
+def test_latlon_default_convection_is_kain_fritsch():
+    """#2781: a lat-lon run nobody picked convection for gets kain_fritsch
+    (Tiedtke, the global default, needs pure sigma); an explicit flag, a
+    config-file key, other grids and argv=None callers are untouched."""
+    from scripts.run.run_amip import LATLON_DEFAULT_CONVECTION
+
+    def conv(argv, pass_argv=True, config_keys=None):
+        p = build_arg_parser()
+        a = p.parse_args(argv)
+        if config_keys is not None:
+            a._config_keys = frozenset(config_keys)
+        return _postprocess_args(a, p, argv if pass_argv else None).convection
+
+    assert LATLON_DEFAULT_CONVECTION == "kain_fritsch"
+    assert conv(["--grid-type", "latlon"]) == "kain_fritsch"
+    assert conv(["--grid-type", "latlon", "--convection", "tiedtke"]) == "tiedtke"
+    assert conv(["--grid-type", "latlon", "--convection=sbm"]) == "sbm"
+    # argparse abbreviations are explicit choices too (codex r1)
+    assert conv(["--grid-type", "latlon", "--convectio", "sbm"]) == "sbm"
+    assert conv(["--grid-type", "latlon", "--convectio=tiedtke"]) == "tiedtke"
+    assert conv(["--grid-type", "latlon"], config_keys={"convection"}) == "tiedtke"
+    assert conv(["--grid-type", "latlon"], pass_argv=False) == "tiedtke"
+    assert conv(["--grid-type", "cubed_sphere"]) == "tiedtke"

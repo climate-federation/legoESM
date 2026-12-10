@@ -2700,7 +2700,8 @@ class ModelDriver:
         self._persistent_cgrid = False
         self.tracers: dict[str, jax.Array] = {}
         self.tracer_registry: TracerRegistry = moisture_registry_for(
-            config.microphysics, registry_scheme_config(config))
+            config.microphysics, registry_scheme_config(config),
+            convection=getattr(config, "convection", None))
         if getattr(config, "ifs_ozone_chem", False):
             # IFS Cariolle ozone (tracer only), a passenger after the water
             # slots like cloud_fraction_ifs.

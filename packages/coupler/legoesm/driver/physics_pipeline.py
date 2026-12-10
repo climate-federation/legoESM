@@ -4714,14 +4714,26 @@ def required_microphysics_tracer_slots(
         ) from exc
 
 
-def moisture_registry_for(scheme_name: str, scheme_config=None):
+# Convection schemes that detrain cloud ICE (``dq_i_conv_dt``): a warm-trio
+# microphysics then needs the q_i slot to receive it (issue #2781).
+_ICE_DETRAINING_CONVECTION = ("tiedtke",)
+
+
+def moisture_registry_for(scheme_name: str, scheme_config=None,
+                          convection=None):
     """The driver's tracer registry for a microphysics scheme: the
     warm-rain trio unless the scheme needs the ice/number slots, then the
     full nine (ten, + the snow number N_s, for Morrison's CAM6 MG2 mode --
     pass the run's ``scheme_config``, :func:`registry_scheme_config`).  ONE
     selector for the MPAS lane's driver and the fv3_duo
     column model's slot list, so both carry the same names in the same
-    order (the duo's q_<i> is a slot index)."""
+    order (the duo's q_<i> is a slot index).
+
+    ``convection`` (optional): with ``microphysics='sundqvist'`` and an
+    ice-detraining convection scheme (WRF Tiedtke) the registry is the warm
+    trio plus q_i (slot [3], the full layout's prefix) so the detrained ice is
+    carried and Sundqvist condenses / precipitates it (issue #2781); every
+    other combination is unchanged."""
     from legoesm.core.tracers import (
         TracerInfo, TracerRegistry, make_full_moisture_registry,
         make_moisture_registry)
@@ -4737,6 +4749,9 @@ def moisture_registry_for(scheme_name: str, scheme_config=None):
     if need > warm.n_tracers:
         return make_full_moisture_registry(
             snow_number=need > make_full_moisture_registry().n_tracers)
+    if scheme_name == "sundqvist" and convection in _ICE_DETRAINING_CONVECTION:
+        return TracerRegistry(
+            tracers=make_full_moisture_registry().tracers[:warm.n_tracers + 1])
     return warm
 
 

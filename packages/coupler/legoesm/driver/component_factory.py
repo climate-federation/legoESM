@@ -596,7 +596,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
     _scheme_cfg = registry_scheme_config(config)
-    registry = moisture_registry_for(config.microphysics, _scheme_cfg)
+    registry = moisture_registry_for(config.microphysics, _scheme_cfg,
+                                     convection=config.convection)
     validate_microphysics_tracer_slots(
         config.microphysics, registry.n_tracers,
         context="fv3_duo column lane tracer slots",
