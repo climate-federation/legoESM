@@ -563,6 +563,9 @@ def main(argv=None):
         series["t_s"].append((i + 1) * args.dt)
         for k, v in sample(hb).items():
             series[k].append(v)
+        if heat_diag:                    # cumulative; in the six-GPU parity check
+            series.setdefault("heat_withheld_j", [0.0]).append(lim["heat_j"])
+            series.setdefault("heat_withheld_abs_j", [0.0]).append(lim["heat_abs_j"])
         if args.pre_remap_diag:
             pre = budgets(dyn, pre_remap_bundle(stepper, hb), view)
             for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
