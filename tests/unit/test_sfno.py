@@ -447,3 +447,48 @@ class TestPerDegreeSFNO:
         g = eqx.filter_grad(lambda m: jnp.sum(m(x, grid_t10) ** 2))(model)
         for leaf in jax.tree.leaves(g):
             assert bool(jnp.all(jnp.isfinite(leaf))) and bool(jnp.any(leaf != 0.0))
+
+
+# =============================================================================
+# Single-precision transforms (grid built with run_dtype=float32)
+# =============================================================================
+
+class TestSinglePrecisionPath:
+
+    @pytest.fixture(scope="class")
+    def grid32(self):
+        return create_gaussian_grid(n_max=10, run_dtype=jnp.float32)
+
+    def test_transform_round_trip_error_single_vs_double(self, grid_t10, grid32):
+        from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+        _, f = _axis_field(grid_t10, (0.6, 0.48, 0.64))          # band-limited
+        back64 = sh_synthesis_3d(grid_t10, sh_analysis_3d(grid_t10, f))
+        c32 = sh_analysis_3d(grid32, f.astype(jnp.float32))
+        back32 = sh_synthesis_3d(grid32, c32)
+        assert c32.dtype == jnp.complex64 and back32.dtype == jnp.float32
+        e64 = float(jnp.max(jnp.abs(back64 - f)))
+        e32 = float(jnp.max(jnp.abs(back32 - f)))
+        assert e64 < 1e-12
+        assert 1e-9 < e32 < 2e-5                                 # single-precision round-off
+
+    @pytest.mark.parametrize("weights", ["per_degree", "per_coefficient"])
+    def test_model_follows_the_grid_precision(self, grid_t10, grid32, key, weights):
+        cfg = SFNOConfig(in_channels=5, out_channels=3, embed_dim=8, n_blocks=2,
+                         spectral_weights=weights)
+        model = SFNO(cfg, grid_t10, key=key)                     # double-trained weights
+        x = jax.random.normal(key, (grid_t10.n_lat, grid_t10.n_lon, 5), dtype=jnp.float32)
+        from legoesm.ml.s2s.sfno_slab.training import cast_model_to_float32
+        model32 = cast_model_to_float32(model)
+        y64, y32 = model(x, grid_t10), model32(x, grid32)
+        assert y32.dtype == jnp.float32
+        err = float(jnp.max(jnp.abs(y32 - y64)) / jnp.max(jnp.abs(y64)))    # relative
+        assert 0.0 < err < 1e-4
+        # nothing inside runs in double: no float64 / complex128 ARRAY in the
+        # traced program (scalar grid constants are cast on entry)
+        import re
+        double = re.compile(r"(f64|c128)\[\d")
+        assert not double.search(str(jax.make_jaxpr(lambda m, v: m(v, grid32))(model32, x)))
+        assert double.search(str(jax.make_jaxpr(lambda m, v: m(v, grid_t10))(model, x)))  # control
+        g = eqx.filter_grad(lambda m: jnp.sum(m(x, grid32) ** 2))(model32)
+        assert all(bool(jnp.all(jnp.isfinite(v))) and bool(jnp.any(v != 0.0))
+                   for v in jax.tree.leaves(g))

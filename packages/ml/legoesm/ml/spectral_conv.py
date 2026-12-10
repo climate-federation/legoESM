@@ -127,8 +127,11 @@ class SpectralConv(eqx.Module):
             dense = jnp.zeros(
                 (self.n_degrees, self.n_degrees, self.in_channels), coeffs.dtype
             ).at[ls, ms].set(coeffs)
-            return jnp.einsum("loi,lmi->lmo", self.weight_real, dense)[ls, ms]
-        W = self.weight_real + 1j * self.weight_imag  # (n_sh, out, in)
+            return jnp.einsum(
+                "loi,lmi->lmo", self.weight_real.astype(coeffs.real.dtype), dense
+            )[ls, ms]
+        # (cast: a no-op for complex128 input, single precision for complex64)
+        W = (self.weight_real + 1j * self.weight_imag).astype(coeffs.dtype)
         # Einstein summation: for each SH coefficient k,
         # out[k, o] = sum_i W[k, o, i] * coeffs[k, i]
         return jnp.einsum("koi,ki->ko", W, coeffs)

@@ -124,8 +124,10 @@ class SFNOBlock(eqx.Module):
 
         # 2. SH analysis: grid → spectral
         # sh_analysis_3d expects (n_lat, n_lon, nlev) and returns (n_sh, nlev)
-        # Cast to float64 for SHT accuracy (matching existing spectral model pattern)
-        x_f64 = x.astype(jnp.float64)
+        # The transforms run in the grid's precision: float64 by default; a
+        # grid built with ``run_dtype=jnp.float32`` runs them (and the
+        # spectral weights, cast at the call) in single precision.
+        x_f64 = x.astype(grid.Pnm.dtype)
         coeffs = sh_analysis_3d(grid, x_f64)  # (n_sh, embed_dim) complex128
 
         # 3. Learned spectral convolution

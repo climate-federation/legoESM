@@ -1,0 +1,77 @@
+"""The emulator scorer: reductions, the energy proxy, and one end-to-end run."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+
+from tests.unit.test_train_sfno_dycore_emulator import _args, data, trainer  # noqa: F401
+
+_spec = importlib.util.spec_from_file_location(
+    "evaluate_sfno_dycore_emulator",
+    Path(__file__).resolve().parents[2] / "scripts/validate/evaluate_sfno_dycore_emulator.py")
+ev = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ev)
+
+
+def test_area_mean_ignores_missing_cells():
+    w = np.array([1.0, 3.0])
+    f = np.array([[2.0, np.nan], [4.0, 4.0]])
+    np.testing.assert_allclose(ev.area_mean(f, w), (2.0 + 3 * 4 + 3 * 4) / 7.0)
+
+
+def test_column_energy_is_the_trapezoid_over_valid_levels():
+    from legoesm import constants
+    plev = np.array([1e4, 5e4, 1e5])
+    state = np.zeros((1, 1, 1 + 6 * 3))
+    state[..., 4:7] = 250.0                              # t
+    state[..., 7:10] = 10.0                              # u
+    valid = np.ones((1, 1, 3), dtype=bool)
+    per_kg = float(constants.c_pd) * 250.0 + 50.0
+    np.testing.assert_allclose(ev.column_energy(state, plev, valid),
+                               per_kg * 9e4 / float(constants.g), rtol=1e-12)
+    valid[..., 2] = False                                # lowest level below ground
+    state[..., 6] = np.nan
+    np.testing.assert_allclose(ev.column_energy(state, plev, valid),
+                               per_kg * 4e4 / float(constants.g), rtol=1e-12)
+
+
+def test_scores_a_run_and_persistence_is_the_input(data, tmp_path):  # noqa: F811
+    root, grid = data
+    # a copy whose validation input misses values its target has
+    import shutil
+    import xarray as xr
+    held = tmp_path / "data"
+    shutil.copytree(root, held)
+    x, y = (a.astype(np.float64) for a in trainer.load_pair(root / "1958-01-01T00.zarr"))
+    x[5:7, :, 3] = np.nan
+    shutil.rmtree(held / "1958-01-01T00.zarr")
+    xr.Dataset({"x": (("lat", "lon", "channel"), x.astype(np.float32)),
+                "y": (("lat", "lon", "channel"), y.astype(np.float32))}
+               ).to_zarr(str(held / "1958-01-01T00.zarr"), mode="w")
+    x, y = (a.astype(np.float64) for a in trainer.load_pair(held / "1958-01-01T00.zarr"))
+    run = tmp_path / "run"
+    trainer.main(_args(held, run, 1))
+    out = tmp_path / "eval"
+    common = ["--run", str(run), "--split", "validation", "--hours", "3", "--timing-calls", "2"]
+    ev.main(common + ["--out-dir", str(out), "--precision", "double"])
+    s = json.loads((out / "scores.json").read_text())
+    assert s["n_samples"] == 1 and s["epoch"] == 0 and s["grid"] == [grid.n_lat, grid.n_lon]
+    ok = np.isfinite(y) & np.isfinite(x)                 # common support
+    w = np.asarray(grid.weights)[:, None, None] * ok
+    want = np.sqrt((np.where(ok, x - y, 0.0) ** 2 * w).sum((0, 1)) / w.sum((0, 1)))
+    np.testing.assert_allclose(list(s["rmse_persistence"].values()), want, rtol=1e-10)
+    cover = np.array(list(s["scored_area_fraction"].values()))
+    assert abs(cover[0] - 1.0) < 1e-12 and cover[3] < cover[1] - 0.01
+    assert all(np.isfinite(v) and v > 0 for v in s["rmse"].values())
+    assert np.isfinite(s["energy_proxy_error_w_m2"]["mean"]) and s["seconds_per_step"]["median"] > 0
+    assert all((out / f).stat().st_size > 0 for f in ("loss.png", "skill.png", "maps.png"))
+    # the same weights with single-precision transforms: close, not identical
+    ev.main(common + ["--out-dir", str(tmp_path / "eval32"), "--precision", "single"])
+    s32 = json.loads((tmp_path / "eval32" / "scores.json").read_text())
+    assert s32["precision"] == "single" and s["precision"] == "double"
+    a, b = np.array(list(s["rmse"].values())), np.array(list(s32["rmse"].values()))
+    np.testing.assert_allclose(b, a, rtol=1e-3)
+    assert not np.array_equal(a, b)
