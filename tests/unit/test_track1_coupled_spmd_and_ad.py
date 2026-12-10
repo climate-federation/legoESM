@@ -32,7 +32,7 @@ from legoesm.core.state import HydrostaticState
 from legoesm.coupler.config import CouplerConfig
 from legoesm.coupler.functional_rollout import (
     CoupledFunctionalCarry,
-    coupled_moist_enthalpy_total,
+    coupled_total_energy,
     integrate_coupled_functional,
     make_coupled_functional_step,
 )
@@ -448,8 +448,8 @@ class TestFunctionalDifferentiableCoupledRollout:
 
         atm_area = _spherical_cap_area(atm_grid)
         ocn_area = _spherical_cap_area(ocn_grid)
-        E0 = coupled_moist_enthalpy_total(c0, sigma, atm_area, ocn_area, slab_cfg)
-        E1 = coupled_moist_enthalpy_total(c_end, sigma, atm_area, ocn_area, slab_cfg)
+        E0 = coupled_total_energy(c0, sigma, atm_area, ocn_area, slab_cfg)
+        E1 = coupled_total_energy(c_end, sigma, atm_area, ocn_area, slab_cfg)
         ext_in = jnp.sum(ocn_area * (c_end.net_rad_abs_int + c_end.freeze_int))
         residual = float((E1 - E0) - ext_in)
         # Relative to total stored energy (~1e24 J) E1 - E0 is float64 machine precision,
@@ -461,7 +461,10 @@ class TestFunctionalDifferentiableCoupledRollout:
             atm_area
             * jnp.sum(
                 (constants.c_pd * (c_end.atm_state.T.data - c0.atm_state.T.data)
-                 + constants.L_v * (c_end.q_v - c0.q_v)) * (dp0 / constants.g),
+                 + constants.L_v * (c_end.q_v - c0.q_v)
+                 + 0.5 * (c_end.atm_state.u.data ** 2 - c0.atm_state.u.data ** 2
+                          + c_end.atm_state.v.data ** 2 - c0.atm_state.v.data ** 2))
+                * (dp0 / constants.g),
                 axis=-1,
             )
         )
@@ -474,7 +477,7 @@ class TestFunctionalDifferentiableCoupledRollout:
 
         # Non-vacuous control: omitting the atmospheric moisture tendency leaks L_v * E!
         c_broken = c_end._replace(q_v=q_v0)
-        E1_broken = coupled_moist_enthalpy_total(c_broken, sigma, atm_area, ocn_area, slab_cfg)
+        E1_broken = coupled_total_energy(c_broken, sigma, atm_area, ocn_area, slab_cfg)
         assert abs(float((E1_broken - E0) - ext_in)) / abs(float(ext_in)) > 0.05
 
         # End-to-end jax.grad wrt initial SST perturbation matches central finite differences
