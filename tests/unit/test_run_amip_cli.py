@@ -6983,6 +6983,7 @@ def test_physics_gradient_default_is_the_exact_derivative():
 
 def test_physics_gradient_cli_json_flows_to_config_and_round_trips():
     import json
+
     from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
     from legoesm.driver.config import (
         experiment_config_from_dict,
@@ -7048,6 +7049,17 @@ def test_physics_gradient_refused_off_the_column_lane():
     except ValueError as exc:
         errs = [e for e in str(exc).splitlines() if "column lane only" in e]
     assert errs == []
+
+
+def test_physics_gradient_frozen_module_without_a_scheme_is_refused_early():
+    """validate_strict (before IC load / mesh build) refuses a frozen module
+    whose scheme is 'none'; the physics build would refuse it too, but late."""
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--column-lane", "--turbulence", "none",
+        "--physics-gradient", '{"freeze_modules": ["turbulence"]}']), parser))
+    with pytest.raises(ValueError, match="nothing to freeze"):
+        cfg.validate_strict()
 
 
 def test_dynamics_only_gradient_deck_freezes_every_module():

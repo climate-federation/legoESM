@@ -2098,7 +2098,9 @@ class ExperimentConfig(NamedTuple):
     # kept as plain data (JSON-native) and resolved by
     # ``physics_pipeline.physics_gradient_config_for``.  Never changes a
     # forward value.  None = the exact derivative (default).  Column lane
-    # (MPAS grid or ``dycore.column_lane``) only; other lanes refuse it.
+    # (MPAS grid or ``dycore.column_lane``) only; other lanes refuse it.  A
+    # deck that sets the key replaces an included deck's mapping WHOLE (the
+    # include merge is per key, not per field).
     physics_gradient: dict | None = None
 
     # Reproducibility (Stage A1).  Master RNG seed for the run: every random key
@@ -2604,6 +2606,11 @@ class ExperimentConfig(NamedTuple):
             except ValueError as exc:
                 errors.append(str(exc))
             else:
+                _idle = [m for m in _pg.freeze_modules if getattr(self, m) == "none"]
+                if _idle:
+                    errors.append(
+                        f"physics_gradient.freeze_modules lists {_idle}, whose scheme "
+                        "is 'none' in this run (nothing to freeze)")
                 if _pg != type(_pg)() and not (d.column_lane or g.grid_type == "mpas"):
                     errors.append(
                         "physics_gradient is wired on the column lane only (an MPAS "
