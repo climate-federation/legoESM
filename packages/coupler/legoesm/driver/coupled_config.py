@@ -170,6 +170,15 @@ class CoupledConfig(NamedTuple):
     # (explicit coupling), exactly like ``couple_surface_radiation``.
     couple_surface_fluxes: bool = False
 
+    # The atmosphere owns the land and open-water surface fluxes (P5c, design
+    # D4; MPAS column loop only).  The coupler steps only sea ice and lakes,
+    # with the radiation the atmosphere booked for them, and hands their
+    # fluxes back; the ocean is forced by the atmosphere's open-water
+    # exchange, the rivers by the atmosphere land's runoff.  False keeps the
+    # coupler owning every tile (its own second land model and ocean bulk
+    # flux), under which water and energy cannot close on the column lane.
+    atm_owns_surface: bool = False
+
     # Warm-start the land soil at the atmosphere's lat-structured near-surface
     # air temperature (t=0) instead of the uniform 280 K default.  The uniform
     # default makes tropical land soil start ~18 K too cold, and the (slow)
@@ -194,6 +203,19 @@ class CoupledConfig(NamedTuple):
     # alone (measured: 15d still drifts -92 K/yr); restoring is the complement.
     ocean_restore_sst_tau_days: float = 0.0   # surface T relaxation [days]
     ocean_restore_sss_tau_days: float = 0.0   # surface S relaxation [days]
+    # Dynamic-ocean vertical mixing (last field: positional calls unchanged).
+    # None = the lane's built-in closure (KPP on MPAS and tripole, constant K
+    # on lat-lon).  "kpp" / "tke" are accepted on the co-located MPAS ocean
+    # only; "tke" = the OMIP MPAS production NEMO ORCA1 zdftke card
+    # (prognostic, Dirichlet surface TKE, nn_mxl=3, eice=3).
+    ocean_vertical_mixing: str | None = None
+    # Lat-band SPMD sharding for the prognostic 3D ocean (ocean_mode=="dynamic").
+    # When True (or LEGOESM_COUPLED_OCEAN_SPMD=1) and multiple JAX devices
+    # evenly divide ocean_grid.n_lat, CoupledESMDriver shards the 3D ocean state
+    # across Mesh(jax.devices(), ("lat",)), steps it via make_sharded_ocean_step,
+    # and gathers ONLY the 2D top layer (SST, u_0, v_0) for surface coupling.
+    # Default False keeps single-device and existing runs byte-identical.
+    ocean_spmd: bool = False
 
 
 # ============================================================================

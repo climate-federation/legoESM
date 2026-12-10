@@ -33,12 +33,12 @@ from jax.sharding import PartitionSpec as P
 from legoesm.parallel.shard_map_compat import shard_map
 
 # Reference halo depth for the topology chooser's pole-fold cost model: the
-# widest production halo (the PPM halo-2 exchange).  The chooser's score is
+# widest production halo (the PPM halo-3 exchange).  The chooser's score is
 # otherwise normalized per unit halo depth; the partner fold's h-quadratic
 # E/W-extension strips are charged at this reference so the constant stays
 # honest without threading the runtime halo through the chooser (see
 # choose_latlon_2d_topology).
-_FOLD_REF_HALO = 2
+_FOLD_REF_HALO = 3
 
 
 def _resolve_halo_nocomm(env_value: str) -> str:
@@ -515,8 +515,9 @@ def partner_pole_fold_window(edge, lon_index, mesh, halo: int, negate: bool):
 
     ``w >= 2*halo`` required (the E/W extension strips must fit the
     neighbour tile); ``min_tile`` in :func:`choose_latlon_2d_topology`
-    already enforces ``w >= 2`` and production halos are ``<= 2``, so the
-    guard only fires on hand-built degenerate meshes.
+    enforces only ``w >= 3`` while the PPM halo is 3, so tiles with
+    ``3 <= w < 6`` take the gather fold (``make_latlon_2d_pad_body``) or are
+    refused by the packed 2-D body.
 
     AD-safe: ``ppermute`` is self-transposing; the window ``take`` is a
     gather with a defined transpose (scatter-add).
@@ -646,7 +647,7 @@ def make_latlon_2d_pad_body(mesh, halo: int = 1, negate: bool = False):
       columns of its lat-EXTENDED block carry its own lat-ghost rows, which
       originate on the receiver's DIAGONAL tile.  No explicit corner message:
       every consumer stencil (vertex circulation, 4-pt Coriolis averages,
-      PPM halo-2 reconstruction) reads corners only through this two-pass
+      PPM halo-3 reconstruction) reads corners only through this two-pass
       composition, matching the serial pad's corner values exactly (both are
       pure data movement — no arithmetic, so bit-equal).
     * poles: the PHYSICAL pole tiles (``axis_index("lat") == 0`` / ``p_lat-1``)
@@ -1452,8 +1453,9 @@ def choose_latlon_2d_topology(
     n_lat: int,
     n_lon: int,
     *,
-    min_tile: int = 2,
+    min_tile: int = 3,
     band_preference: float = 1.25,
+    min_band_rows: int | None = None,
 ) -> tuple[int, int]:
     """Choose the ``(p_lat, p_lon)`` factorization of ``n_devices`` for the
     2-D lat-lon SPMD tiling — minimizing the modeled per-tile halo
@@ -1465,7 +1467,7 @@ def choose_latlon_2d_topology(
       * ``p_lat * p_lon == n_devices``;
       * ``n_lat % p_lat == 0`` and ``n_lon % p_lon == 0``;
       * every SPLIT dimension keeps at least ``min_tile`` cells per tile
-        (default 2 — the widest production halo, the PPM ``halo=2``
+        (default 3 — the widest production halo, the PPM ``halo=3``
         exchange, moves edge blocks of that depth in ONE ppermute hop).
 
     Score = the per-tile RECEIVED communication volume of one full halo pad,
@@ -1490,7 +1492,7 @@ def choose_latlon_2d_topology(
           2h-wide E/W extension strips (``2 * h*2h``) plus the antipodal
           ``(h, w+4h)`` block; both folds / 2h -> ``w + 8*_FOLD_REF_HALO``
           with the ``h``-quadratic strip terms charged at the widest
-          production halo (``_FOLD_REF_HALO = 2``, the PPM halo-2
+          production halo (``_FOLD_REF_HALO = 3``, the PPM halo-3
           exchange — the score is otherwise halo-normalized).  NO cap at
           the gather cost: the runtime never falls back to the gather on
           this branch, so capping would undercharge forced-partner
@@ -1536,7 +1538,7 @@ def choose_latlon_2d_topology(
                 # the partner path whenever (even p_lon, w >= 2h), even
                 # where the gather would move fewer bytes (codex r1 #3 —
                 # a min() cap undercharged forced-partner candidates and
-                # could select a worse topology).  h_ref=2 is the widest
+                # could select a worse topology).  h_ref=3 is the widest
                 # production halo; smaller runtime halos cost less.
                 fold = float(w + 8 * _FOLD_REF_HALO)
             else:
@@ -1553,16 +1555,30 @@ def choose_latlon_2d_topology(
             f"p_lat*p_lon == n_devices with n_lat % p_lat == 0, "
             f"n_lon % p_lon == 0, and >= {min_tile} cells per split "
             f"dimension per tile).")
+    import os as _os
+    eff_min_band = min_band_rows
+    if eff_min_band is None and _os.environ.get("LEGOESM_LATLON_AUTO_2D", "") == "1":
+        eff_min_band = 15
+
     band = (n_devices, 1)
     if band in feasible:
-        # The band stays the default production lane WHENEVER feasible
-        # (the M3a contract — sharded_atm_latlon_step's lane routing and
-        # every existing scaling receipt assume it).  With the partner
-        # fold, 2-D candidates are now genuinely competitive at large
-        # n_lon by the model below, but flipping the produced topology is
-        # MEASUREMENT-GATED (M4 doctrine): unlock only with >=16-rank
-        # hardware receipts.  ``band_preference`` is retained for that
-        # future unlock.
+        if eff_min_band is None or (n_lat // n_devices) >= eff_min_band:
+            return band
+        # Thin-band regime (< eff_min_band rows/device): unlock 2-D tiling when
+        # a 2-D factorization achieves thicker latitude strips or beats the
+        # 1-D band's halo volume by ``band_preference``.
+        two_d = [
+            (topo, cost) for topo, cost in feasible.items() if topo != band
+        ]
+        if not two_d:
+            return band
+        best_2d = min(two_d, key=lambda kv: (kv[1], kv[0][1]))
+        if (
+            (n_lat // best_2d[0][0]) >= eff_min_band
+            or best_2d[1] * band_preference <= feasible[band]
+            or (n_lat // best_2d[0][0]) > (n_lat // n_devices)
+        ):
+            return best_2d[0]
         return band
     # Band infeasible: best modeled volume among the 2-D candidates
     # (honest partner/gather fold costs); ties break toward smaller

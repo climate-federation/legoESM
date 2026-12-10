@@ -393,6 +393,11 @@ def build_band_grids_atm(grid, n_devices: int):
             f"atm lat-band SPMD requires n_lat ({n_lat}) divisible by "
             f"n_devices ({n_devices}) so every band is uniform (one shard_map "
             f"program). Pick n_devices among the divisors of {n_lat}.")
+    if n_devices > 1 and n_lat // n_devices < 3:
+        raise ValueError(
+            f"atm lat-band SPMD needs >= 3 lat rows per band (PPM halo=3 "
+            f"single-hop exchange); got {n_lat // n_devices} from "
+            f"n_lat={n_lat} on {n_devices} devices.")
     fold = getattr(grid, "fold", None)
     return [
         slice_latlon_grid_to_band(
@@ -860,6 +865,15 @@ def _refuse_unsupported_spmd_config(model) -> None:
     if fold_active:
         raise NotImplementedError(
             "atm lat-band SPMD: tripole north-fold is a follow-up.")
+    import os
+    if (os.environ.get("LEGOESM_LATLON_PACKED_EXCHANGE", "") == "1"
+            and model.config.vertical_form != "legacy"):
+        raise NotImplementedError(
+            "atm lat-band SPMD: the packed exchange "
+            "(LEGOESM_LATLON_PACKED_EXCHANGE=1) is a legacy-body optimisation; "
+            f"vertical_form={model.config.vertical_form!r} needs "
+            "vertical_form='legacy' (DycoreConfig / --vertical-form) or the "
+            "variable unset.")
     if anchor:
         raise NotImplementedError(
             "atm lat-band SPMD: anchor_mass_to_initial uses a band-local "
@@ -939,7 +953,8 @@ def _latlon_spmd_armed(mesh):
 
 
 def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
-                                 shard_geometry: bool = False):
+                                 shard_geometry: bool = False,
+                                 donate_state: bool = False):
     """Return ``step(c_state, dt) -> c_state`` running the C-grid hydrostatic atm
     step lat-band-SPMD over the 1-D ``"lat"`` mesh.
 
@@ -1084,15 +1099,21 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
         if fn is None:
             in_spec = jax.tree.map(lat_spec, c_state)
             if phys_state is None:
-                fn = jax.jit(shard_map(
-                    _body, mesh=mesh, in_specs=(in_spec, stacks_spec, P()),
-                    out_specs=in_spec, check_vma=False))
+                fn = jax.jit(
+                    shard_map(
+                        _body, mesh=mesh, in_specs=(in_spec, stacks_spec, P()),
+                        out_specs=in_spec, check_vma=False),
+                    donate_argnums=(0,) if donate_state else (),
+                )
             else:
                 ps_spec = jax.tree.map(_ps_spec_leaf, phys_state)
-                fn = jax.jit(shard_map(
-                    _body_with_carry, mesh=mesh,
-                    in_specs=(in_spec, stacks_spec, P(), ps_spec),
-                    out_specs=(in_spec, ps_spec), check_vma=False))
+                fn = jax.jit(
+                    shard_map(
+                        _body_with_carry, mesh=mesh,
+                        in_specs=(in_spec, stacks_spec, P(), ps_spec),
+                        out_specs=(in_spec, ps_spec), check_vma=False),
+                    donate_argnums=(0, 3) if donate_state else (),
+                )
             _cache[key] = fn
         # Arm the SPMD band halo around the call ONLY (see _latlon_spmd_armed).
         with _latlon_spmd_armed(mesh):
@@ -1106,7 +1127,8 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
 
 def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
                                     physics_fn=None, *,
-                                    shard_geometry: bool = True):
+                                    shard_geometry: bool = True,
+                                    donate_state: bool = False):
     """Return ``segment(c_state, dt) -> (c_state, all_finite)`` advancing
     ``n_steps`` C-grid steps in ONE compiled program — a ``lax.scan`` of the
     band step inside a single jitted ``shard_map``, built once and reused
@@ -1192,7 +1214,10 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
             out, ps_out = _scan_steps(_step_sp, c_state, ps)
             return out, state_finite_scalar(out), ps_out
 
-        fn_serial = jax.jit(_serial_seg)
+        fn_serial = jax.jit(
+            _serial_seg,
+            donate_argnums=(0,) if donate_state else (),
+        )
 
         def serial_segment(c_state, dt, phys_state=None):
             _refuse_carry(phys_state)
@@ -1251,16 +1276,22 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
         if fn is None:
             in_spec = jax.tree.map(lat_spec, c_state)
             if phys_state is None:
-                fn = jax.jit(shard_map(
-                    _seg_body, mesh=mesh,
-                    in_specs=(in_spec, stacks_spec, P()),
-                    out_specs=(in_spec, P()), check_vma=False))
+                fn = jax.jit(
+                    shard_map(
+                        _seg_body, mesh=mesh,
+                        in_specs=(in_spec, stacks_spec, P()),
+                        out_specs=(in_spec, P()), check_vma=False),
+                    donate_argnums=(0,) if donate_state else (),
+                )
             else:
                 ps_spec = jax.tree.map(_ps_spec_leaf, phys_state)
-                fn = jax.jit(shard_map(
-                    _seg_body_with_carry, mesh=mesh,
-                    in_specs=(in_spec, stacks_spec, P(), ps_spec),
-                    out_specs=(in_spec, P(), ps_spec), check_vma=False))
+                fn = jax.jit(
+                    shard_map(
+                        _seg_body_with_carry, mesh=mesh,
+                        in_specs=(in_spec, stacks_spec, P(), ps_spec),
+                        out_specs=(in_spec, P(), ps_spec), check_vma=False),
+                    donate_argnums=(0, 3) if donate_state else (),
+                )
             _cache[key] = fn
         with _latlon_spmd_armed(mesh):
             if phys_state is None:
@@ -1624,8 +1655,8 @@ def build_tile_grids_atm_2d(grid, p_lat: int, p_lon: int):
     sector).  ``skip_total_area_reduce=True`` keeps ``total_area`` the GLOBAL
     full-sphere sum on EVERY tile (the mass-fixer denominator stays global).
     Requires ``n_lat % p_lat == 0`` and ``n_lon % p_lon == 0`` (uniform tiles
-    -> one shard_map program) and at least 2 cells per SPLIT dimension per
-    tile (the widest production halo — the PPM ``halo=2`` exchange — moves
+    -> one shard_map program) and at least 3 cells per SPLIT dimension per
+    tile (the widest production halo — the PPM ``halo=3`` exchange — moves
     edge blocks of that depth in one ppermute hop).
     """
     from legoesm.parallel.latlon_mpi import (
@@ -1640,10 +1671,10 @@ def build_tile_grids_atm_2d(grid, p_lat: int, p_lon: int):
             f"({p_lat}) == 0 and n_lon ({n_lon}) % p_lon ({p_lon}) == 0 so "
             f"every tile is uniform (one shard_map program).")
     nl, w = n_lat // p_lat, n_lon // p_lon
-    if (p_lat > 1 and nl < 2) or (p_lon > 1 and w < 2):
+    if (p_lat > 1 and nl < 3) or (p_lon > 1 and w < 3):
         raise ValueError(
-            f"atm 2-D SPMD tiling: tiles must keep >= 2 cells per split "
-            f"dimension (PPM halo=2 single-hop exchange); got "
+            f"atm 2-D SPMD tiling: tiles must keep >= 3 cells per split "
+            f"dimension (PPM halo=3 single-hop exchange); got "
             f"{nl}x{w} tiles from ({p_lat}, {p_lon}) on {n_lat}x{n_lon}.")
     fold = getattr(grid, "fold", None)
     return [
@@ -1823,7 +1854,8 @@ def _refuse_unsupported_spmd_config_2d(model, p_lon: int) -> None:
 
 
 def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
-                                    shard_geometry: bool = True):
+                                    shard_geometry: bool = True,
+                                    donate_state: bool = False):
     """Return ``step(c_state, dt) -> c_state`` running the C-grid hydrostatic
     atm step 2-D-tile-SPMD over a ``("lat", "lon")`` mesh — the M3a native
     2-D tiling twin of :func:`make_sharded_atm_latlon_step`.
@@ -1905,9 +1937,12 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
         fn = _cache.get(key)
         if fn is None:
             in_spec = jax.tree.map(tile_spec, c_state)
-            fn = jax.jit(shard_map(
-                _body, mesh=mesh, in_specs=(in_spec, stacks_spec, P()),
-                out_specs=in_spec, check_vma=False))
+            fn = jax.jit(
+                shard_map(
+                    _body, mesh=mesh, in_specs=(in_spec, stacks_spec, P()),
+                    out_specs=in_spec, check_vma=False),
+                donate_argnums=(0,) if donate_state else (),
+            )
             _cache[key] = fn
         with _latlon_spmd_armed(mesh):
             return fn(c_state, stacks, jnp.asarray(dt))
@@ -1918,7 +1953,8 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
 
 def make_sharded_atm_latlon_segment_2d(model, mesh, n_steps: int,
                                        physics_fn=None, *,
-                                       shard_geometry: bool = True):
+                                       shard_geometry: bool = True,
+                                       donate_state: bool = False):
     """Return ``segment(c_state, dt) -> (c_state, all_finite)`` advancing
     ``n_steps`` C-grid steps in ONE compiled ``lax.scan`` over the 2-D
     ``("lat", "lon")`` tile mesh — the M3a twin of
@@ -1944,7 +1980,8 @@ def make_sharded_atm_latlon_segment_2d(model, mesh, n_steps: int,
 
     if mesh is None:                       # single-device compiled segment
         return make_sharded_atm_latlon_segment(model, None, n_steps,
-                                               physics_fn=physics_fn)
+                                               physics_fn=physics_fn,
+                                               donate_state=donate_state)
 
     p_lat, p_lon = _check_2d_mesh(mesh)
     _refuse_unsupported_spmd_config_2d(model, p_lon)
@@ -1990,10 +2027,13 @@ def make_sharded_atm_latlon_segment_2d(model, mesh, n_steps: int,
         fn = _cache.get(key)
         if fn is None:
             in_spec = jax.tree.map(tile_spec, c_state)
-            fn = jax.jit(shard_map(
-                _seg_body, mesh=mesh,
-                in_specs=(in_spec, stacks_spec, P()),
-                out_specs=(in_spec, P()), check_vma=False))
+            fn = jax.jit(
+                shard_map(
+                    _seg_body, mesh=mesh,
+                    in_specs=(in_spec, stacks_spec, P()),
+                    out_specs=(in_spec, P()), check_vma=False),
+                donate_argnums=(0,) if donate_state else (),
+            )
             _cache[key] = fn
         with _latlon_spmd_armed(mesh):
             return fn(c_state, stacks, jnp.asarray(dt))

@@ -62,7 +62,8 @@ _BALANCED_TOL_MS = 1e-6   # terrain-PGF cancels discretely; only fp64 round-off
 
 
 def _face_max_wind_after_rest_run(coord, *, stratified: bool = False,
-                                  n_steps: int = _N_STEPS, h_0: float = 2000.0
+                                  n_steps: int = _N_STEPS, h_0: float = 2000.0,
+                                  form: str = "legacy",
                                   ) -> tuple[float, float, bool]:
     """(max(|u|,|v|) over faces at t=0, after _N_STEPS, all-finite) for
     rest-over-topo.
@@ -90,10 +91,15 @@ def _face_max_wind_after_rest_run(coord, *, stratified: bool = False,
     import jax.numpy as jnp
 
     grid = create_latlon_grid(_N_LAT, _N_LON)
+    # The #1029 gate is the LEGACY (SB81 ln p) form's discrete balance; the
+    # model default since 2026-11-28 is Arakawa-Suarez, which is energy-exact
+    # but NOT isothermal-rest-exact over terrain (primitive_eq_generic KNOWN
+    # DIFFERENCE #1029: measured here 0.2 m/s after 200 steps), so the form
+    # is pinned.
     cfg = CGridLatLonPrimitiveEquationConfig(
         A_h=0.0,                       # no diffusion masking the imbalance
         fix_mass=True, anchor_mass_to_initial=True,
-        use_polar_filter=True,
+        use_polar_filter=True, vertical_form=form,
     )
     model = CGridLatLonPrimitiveEquationModel(grid, coord, cfg, dt=_DT)
     if stratified:
@@ -129,6 +135,25 @@ def test_sigma_rest_over_topo_is_balanced():
     assert vN < _BALANCED_TOL_MS, (
         f"sigma rest-over-topo drifted to {vN:.3e} m/s (should be ~0) — the "
         f"harness/time loop is not the source of #1029")
+
+
+# Arakawa-Suarez (the model default since 2026-11-28) on the same isothermal
+# DCMIP mountain: NOT machine rest (the hybrid / sigma column quadrature is not
+# isothermal-exact, primitive_eq_generic KNOWN DIFFERENCE #1029).  Measured
+# after 200 steps (2026-11-29): sigma 0.2109, standard hybrid 0.1950 m/s.
+# Bound at 1.5x the measured drift so a regression of the default is caught.
+_AS83_REST_DRIFT_MS = {"sigma": 0.2109, "hybrid": 0.1950}
+
+
+@pytest.mark.parametrize("kind", ["sigma", "hybrid"])
+def test_as83_rest_over_topo_drift_is_bounded(kind):
+    from legoesm.grids.vertical import create_sigma_coordinate, standard_hybrid_levels
+    coord = (create_sigma_coordinate(_NLEV) if kind == "sigma"
+             else standard_hybrid_levels(_NLEV))
+    v0, vN, finite = _face_max_wind_after_rest_run(coord, form="as83")
+    assert finite and v0 == 0.0
+    assert vN < 1.5 * _AS83_REST_DRIFT_MS[kind], (kind, vN)
+    assert vN > 0.5 * _AS83_REST_DRIFT_MS[kind], (kind, vN)   # pin is current
 
 
 def test_hybrid_A0_same_B_is_balanced():
@@ -187,16 +212,16 @@ def _initial_pgf_residual(coord, *, stratified: bool, h_0: float = 2000.0,
                           n_lat: int = _N_LAT, n_lon: int = _N_LON) -> float:
     """max(|du/dt|, |dv/dt|) at t=0 from exact rest [m/s^2].
 
-    Calls ``cgrid_latlon_hydrostatic_tendencies`` directly, so no filter, mass
+    Calls ``cgrid_latlon_pe_tendencies`` (legacy form) directly, so no filter, mass
     fixer or time integration can add to or subtract from the answer.
     """
     import jax.numpy as jnp
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig,
-        cgrid_latlon_hydrostatic_tendencies,
         hydrostatic_to_cgrid,
     )
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
     from tests.test_cases.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon,
         rest_state_topography_init_latlon,
@@ -207,11 +232,11 @@ def _initial_pgf_residual(coord, *, stratified: bool, h_0: float = 2000.0,
             if stratified else
             rest_state_topography_init_latlon(grid, coord, h_0=h_0))
     state = hydrostatic_to_cgrid(init, grid)
-    du, dv, _dT, _dps, _dq = cgrid_latlon_hydrostatic_tendencies(
+    du, dv, _dT, _dps, _dq = cgrid_latlon_pe_tendencies(
         state, grid, coord,
         CGridLatLonPrimitiveEquationConfig(
             A_h=0.0, fix_mass=True, anchor_mass_to_initial=True,
-            use_polar_filter=True))
+            use_polar_filter=True), vertical_form="legacy")
     return float(jnp.maximum(jnp.max(jnp.abs(du)), jnp.max(jnp.abs(dv))))
 
 
@@ -332,6 +357,7 @@ def test_sb81_omega_conversion_rest_balanced_and_gate_live():
     cfg_on = CGridLatLonPrimitiveEquationConfig(
         A_h=0.0, fix_mass=True, anchor_mass_to_initial=True,
         use_polar_filter=True, sb81_omega_conversion=True,
+        vertical_form="legacy",   # the SB81 omega conversion is a legacy switch
     )
     model_on = CGridLatLonPrimitiveEquationModel(grid, coord, cfg_on, dt=_DT)
     s = state0
@@ -347,6 +373,7 @@ def test_sb81_omega_conversion_rest_balanced_and_gate_live():
     cfg_off = CGridLatLonPrimitiveEquationConfig(
         A_h=0.0, fix_mass=True, anchor_mass_to_initial=True,
         use_polar_filter=True, sb81_omega_conversion=False,
+        vertical_form="legacy",
     )
     model_off = CGridLatLonPrimitiveEquationModel(grid, coord, cfg_off, dt=_DT)
     u_wave = jnp.sin(jnp.linspace(0.0, 2.0 * jnp.pi, state0.u.shape[1]))

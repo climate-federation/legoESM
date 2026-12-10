@@ -185,6 +185,10 @@ class MPASOceanConfig(NamedTuple):
     barotropic_damping: float = 0.0
     barotropic_diffusion_alpha: float = 0.01
     barotropic_diffusion_dt_ref: float = 60.0
+    # True: the eta damping's volume flux is booked into the time-averaged
+    # transport the tracers are advected with (explicit_substep only).
+    # False: the pre-2026-11-25 behaviour, tracers never see that water.
+    barotropic_diffusion_book_transport: bool = True
     barotropic_div_damp: float = 0.0  # Divergence damping on barotropic velocity (dimensionless)
     barotropic_u_viscosity: float = 0.0  # Lateral viscosity on u_bar [m²/s].
                                          # Damps the TRiSK rotational null branch
@@ -620,6 +624,14 @@ class MPASOceanConfig(NamedTuple):
     # 2026-10-27, RULE 5); math.inf = NEMO's hard MAX.  Appended to preserve
     # positional callers.
     runoff_temperature_floor_sharpness: float = 100.0
+
+    # Vertical momentum advection (appended at the END: positional callers stay
+    # valid). "upwind_perturbation" (default, bit-identical) = 1st-order upwind
+    # flux form of u' = u - u_bar; "nemo_advective" = NEMO dynzad, centered
+    # advective form w*du/dz on the FULL velocity with the cell-area-weighted w
+    # at the edge (NEMO ln_dynadv_vec; explicit, as NEMO is below Aimp's Courant
+    # threshold).
+    vertical_momentum_scheme: str = "upwind_perturbation"
 
 class MPASSimpleOceanConfig(NamedTuple):
     """Configuration for simplified ocean on Voronoi mesh.

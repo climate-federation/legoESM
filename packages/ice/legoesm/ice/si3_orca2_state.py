@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any, Mapping, NamedTuple
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -167,6 +168,14 @@ class SI3CategoryBounds(NamedTuple):
     hi_mean: Field
 
 
+def _si3_default_dtype(dtype: Any = None):
+    """Resolve default SI3 floating dtype (fp64 on native x64, fp32 on TPU/MPS)."""
+    if dtype is not None:
+        return dtype
+    from legoesm.core.conservation import conservation_accumulator
+    return conservation_accumulator()
+
+
 class SI3PratherMoments(NamedTuple):
     """Five second-order Prather advection moments (`src/ICE/icedyn_adv_pra.F90:36-46`)."""
 
@@ -177,8 +186,8 @@ class SI3PratherMoments(NamedTuple):
     sxy: Field
 
     @classmethod
-    def zeros(cls, shape: tuple[int, ...], dtype: Any = jnp.float64) -> "SI3PratherMoments":
-        z = jnp.zeros(shape, dtype=dtype)
+    def zeros(cls, shape: tuple[int, ...], dtype: Any = None) -> "SI3PratherMoments":
+        z = jnp.zeros(shape, dtype=_si3_default_dtype(dtype))
         return cls(sx=z, sy=z, sxx=z, syy=z, sxy=z)
 
 
@@ -210,8 +219,9 @@ class SI3AllPratherMoments(NamedTuple):
         jpl: int = 5,
         nlay_i: int = 10,
         nlay_s: int = 5,
-        dtype: Any = jnp.float64,
+        dtype: Any = None,
     ) -> "SI3AllPratherMoments":
+        dtype = _si3_default_dtype(dtype)
         s3 = (jpi, jpj, jpl)
         s4_s = (jpi, jpj, nlay_s, jpl)
         s4_i = (jpi, jpj, nlay_i, jpl)
@@ -255,8 +265,9 @@ class SI3EquivalentVars(NamedTuple):
         jpl: int = 5,
         nlay_i: int = 10,
         nlay_s: int = 5,
-        dtype: Any = jnp.float64,
+        dtype: Any = None,
     ) -> "SI3EquivalentVars":
+        dtype = _si3_default_dtype(dtype)
         s3 = (jpi, jpj, jpl)
         s4_i = (jpi, jpj, nlay_i, jpl)
         s4_s = (jpi, jpj, nlay_s, jpl)
@@ -304,8 +315,8 @@ class SI3AggregatedVars(NamedTuple):
     hm_il: Field
 
     @classmethod
-    def zeros(cls, jpi: int, jpj: int, dtype: Any = jnp.float64) -> "SI3AggregatedVars":
-        z2 = jnp.zeros((jpi, jpj), dtype=dtype)
+    def zeros(cls, jpi: int, jpj: int, dtype: Any = None) -> "SI3AggregatedVars":
+        z2 = jnp.zeros((jpi, jpj), dtype=_si3_default_dtype(dtype))
         return cls(
             vt_i=z2,
             vt_s=z2,
@@ -372,8 +383,9 @@ class SI3State(NamedTuple):
         jpi: int,
         jpj: int,
         config: SI3ORCA2StateConfig | None = None,
-        dtype: Any = jnp.float64,
+        dtype: Any = None,
     ) -> "SI3State":
+        dtype = _si3_default_dtype(dtype)
         cfg = config if config is not None else SI3ORCA2StateConfig()
         s2 = (jpi, jpj)
         s3 = (jpi, jpj, cfg.jpl)
@@ -428,8 +440,10 @@ class SI3State(NamedTuple):
     ) -> "SI3State":
         """Promote a lane-3 1-category `SI3ColumnState` into `SI3State` (`jpl = 1`)."""
 
+        dtype = _si3_default_dtype()
+
         def _unwrap(f: Any) -> jax.Array:
-            return jnp.asarray(f.data if hasattr(f, "data") else f, dtype=jnp.float64)
+            return jnp.asarray(f.data if hasattr(f, "data") else f, dtype=dtype)
 
         a_i_raw = _unwrap(col.concentration)
         if a_i_raw.ndim == 0:
@@ -448,7 +462,6 @@ class SI3State(NamedTuple):
             if config is not None
             else SI3ORCA2StateConfig.for_lane3_c1d(nlay_i=nlay_i, nlay_s=nlay_s)
         )
-        dtype = jnp.float64
 
         def _to_3d(x: Any) -> Field:
             return _unwrap(x).reshape(jpi, jpj, 1)
@@ -629,14 +642,16 @@ def _hfn_bisection_primal(
 ) -> tuple[Field, Field]:
     """Execute NEMO's exact `ice_itd_init` category-bound computation (`src/ICE/iceitd.F90:721-764`)."""
     sr = nemo_source_round
-    rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=jnp.float64)
+    _dt = _si3_default_dtype()
+    _bisect_tol = 1.0e-10 if _dt == jnp.float64 else 1.0e-5
+    rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=_dt)
     if opt_hips == 1:
-        hi_max_list = [jnp.asarray(0.0, dtype=jnp.float64)]
+        hi_max_list = [jnp.asarray(0.0, dtype=_dt)]
         hi_mean_list = []
         znum = sr(
             sr(float(jpl) * sr(3.0 * float(jpl) + 1.0)) * rn_himean_f64
         )
-        zden = jnp.asarray(1.0, dtype=jnp.float64)
+        zden = jnp.asarray(1.0, dtype=_dt)
         denom_const = float(jpl * (jpl + 1))
         for jl in range(1, jpl + 1):
             zden = sr(zden + sr(sr(6.0 * float(jl - 1)) / float(jpl)))
@@ -644,23 +659,23 @@ def _hfn_bisection_primal(
             h_curr = sr(h_prev + sr(znum / sr(zden * denom_const)))
             hi_max_list.append(h_curr)
             hi_mean_list.append(sr(sr(h_curr + h_prev) * 0.5))
-        hi_max_list[-1] = jnp.asarray(_HI_MAX_SENTINEL, dtype=jnp.float64)
+        hi_max_list[-1] = jnp.asarray(_HI_MAX_SENTINEL, dtype=_dt)
         return jnp.stack(hi_max_list), jnp.stack(hi_mean_list)
 
     if opt_hips != 2:
         raise ValueError(f"Unsupported opt_hips={opt_hips}; expected 1 or 2")
 
-    zden = jnp.asarray(float(jpl * jpl + 1), dtype=jnp.float64)
-    rjpl = jnp.asarray(float(jpl), dtype=jnp.float64)
+    zden = jnp.asarray(float(jpl * jpl + 1), dtype=_dt)
+    rjpl = jnp.asarray(float(jpl), dtype=_dt)
 
     def _eval_from_zhmax(zhmax: Field) -> tuple[Field, Field, Field]:
-        h_prev = jnp.asarray(0.0, dtype=jnp.float64)
-        zhm = jnp.asarray(0.0, dtype=jnp.float64)
+        h_prev = jnp.asarray(0.0, dtype=_dt)
+        zhm = jnp.asarray(0.0, dtype=_dt)
         h_max_vals = [h_prev]
         h_mean_vals = []
         zhmax_sq = sr(zhmax * zhmax)
         for jl in range(1, jpl + 1):
-            znum = jnp.asarray(2.0 * float(jl) - 1.0, dtype=jnp.float64)
+            znum = jnp.asarray(2.0 * float(jl) - 1.0, dtype=_dt)
             rad = sr(sr(h_prev * h_prev) + sr(sr(zhmax_sq * znum) / zden))
             h_curr = sr(jnp.sqrt(rad))
             h_m = sr(sr(h_curr + h_prev) * 0.5)
@@ -670,17 +685,17 @@ def _hfn_bisection_primal(
             h_prev = h_curr
         return jnp.stack(h_max_vals), jnp.stack(h_mean_vals), zhm
 
-    init_z1 = jnp.asarray(_HFN_BISECTION_LOWER_M, dtype=jnp.float64)
-    init_z2 = jnp.asarray(100.0, dtype=jnp.float64)
-    init_zhm = jnp.asarray(0.0, dtype=jnp.float64)
-    init_zhmax = jnp.asarray(0.0, dtype=jnp.float64)
-    init_hi_max = jnp.zeros((jpl + 1,), dtype=jnp.float64)
-    init_hi_mean = jnp.zeros((jpl,), dtype=jnp.float64)
+    init_z1 = jnp.asarray(_HFN_BISECTION_LOWER_M, dtype=_dt)
+    init_z2 = jnp.asarray(100.0, dtype=_dt)
+    init_zhm = jnp.asarray(0.0, dtype=_dt)
+    init_zhmax = jnp.asarray(0.0, dtype=_dt)
+    init_hi_max = jnp.zeros((jpl + 1,), dtype=_dt)
+    init_hi_mean = jnp.zeros((jpl,), dtype=_dt)
 
     def _cond(carry: tuple[Field, Field, Field, Field, Field, Field]) -> Field:
         z1, z2, zhm, _zhmax, _hmax, _hmean = carry
-        return (jnp.abs(sr(zhm - rn_himean_f64)) > 1.0e-10) & (
-            jnp.abs(sr(z2 - z1)) > 1.0e-10
+        return (jnp.abs(sr(zhm - rn_himean_f64)) > _bisect_tol) & (
+            jnp.abs(sr(z2 - z1)) > _bisect_tol
         )
 
     def _body(
@@ -701,7 +716,7 @@ def _hfn_bisection_primal(
         _body,
         (init_z1, init_z2, init_zhm, init_zhmax, init_hi_max, init_hi_mean),
     )
-    hi_max = hi_max_raw.at[jpl].set(jnp.asarray(_HI_MAX_SENTINEL, dtype=jnp.float64))
+    hi_max = hi_max_raw.at[jpl].set(jnp.asarray(_HI_MAX_SENTINEL, dtype=_dt))
     return hi_max, hi_mean
 
 
@@ -718,6 +733,7 @@ def si3_hfn_category_bounds(
     Supports end-to-end `jax.jit`, `jax.jvp`, and `jax.grad` with respect to
     `rn_himean`.
     """
+    _dt = _si3_default_dtype()
     if opt_hips in (1, 2):
         @jax.custom_jvp
         def _solve(himean_arg: Field) -> SI3CategoryBounds:
@@ -732,27 +748,27 @@ def si3_hfn_category_bounds(
             (himean_t,) = tangents
             primal_out = _solve(himean_p)
             safe_himean = jnp.where(jnp.abs(himean_p) > _EPSI20, himean_p, 1.0)
-            scale = himean_t / safe_himean
+            scale = (himean_t / safe_himean).astype(primal_out.hi_max.dtype)
             d_hi_max = (primal_out.hi_max * scale).at[0].set(0.0).at[jpl].set(0.0)
             d_hi_mean = primal_out.hi_mean * scale
             return primal_out, SI3CategoryBounds(hi_max=d_hi_max, hi_mean=d_hi_mean)
 
-        return _solve(jnp.asarray(rn_himean, dtype=jnp.float64))
+        return _solve(jnp.asarray(rn_himean, dtype=_dt))
 
     if opt_hips != 0:
         raise ValueError(f"Unsupported opt_hips={opt_hips}; expected 0 (NEMO 5.0.2 np_cathfn), 1, or 2")
 
     sr = nemo_source_round
-    himean_f64 = jnp.asarray(rn_himean, dtype=jnp.float64)
-    himax_f64 = jnp.asarray(rn_himax, dtype=jnp.float64)
-    zalpha = jnp.asarray(_HFN_ALPHA, dtype=jnp.float64)
+    himean_f64 = jnp.asarray(rn_himean, dtype=_dt)
+    himax_f64 = jnp.asarray(rn_himax, dtype=_dt)
+    zalpha = jnp.asarray(_HFN_ALPHA, dtype=_dt)
     inv_zalpha = jnp.asarray(
-        np.float64(np.float32(1.0)) / np.float64(_HFN_ALPHA), dtype=jnp.float64
+        np.float64(np.float32(1.0)) / np.float64(_HFN_ALPHA), dtype=_dt
     )
     zhmax = sr(3.0 * himean_f64)
     zhmax_p1_pow = sr(jnp.power(sr(zhmax + 1.0), zalpha))
 
-    hi_max_list = [jnp.asarray(0.0, dtype=jnp.float64)]
+    hi_max_list = [jnp.asarray(0.0, dtype=_dt)]
     for jl in range(1, jpl + 1):
         znum = sr(float(jpl) * zhmax_p1_pow)
         zden = sr(sr(float(jpl - jl) * zhmax_p1_pow) + float(jl))
@@ -1169,21 +1185,45 @@ def si3_var_agg(
     sm_i = sr(st_i * z1_vt_i) * interior
 
     r1_nlay_i = sr(jnp.asarray(1.0 / float(nlay_i), dtype=dtype))
-    tm_i_acc = jnp.zeros((jpi, jpj), dtype=dtype)
-    for jl in range(jpl):
-        v_i_cat = v_i[:, :, jl]
-        for jk in range(nlay_i):
-            contrib = sr(sr(sr(r1_nlay_i * t_i[:, :, jk, jl]) * v_i_cat) / vt_i_safe)
-            tm_i_acc = jnp.where(vt_i > _EPSI20, sr(tm_i_acc + contrib), rt0)
-
     r1_nlay_s = sr(jnp.asarray(1.0 / float(nlay_s), dtype=dtype))
     vt_s_safe = jnp.where(vt_s > _EPSI20, vt_s, 1.0)
+    tm_i_acc = jnp.zeros((jpi, jpj), dtype=dtype)
     tm_s_acc = jnp.zeros((jpi, jpj), dtype=dtype)
-    for jl in range(jpl):
-        v_s_cat = v_s[:, :, jl]
-        for jk in range(nlay_s):
-            contrib = sr(sr(sr(r1_nlay_s * t_s[:, :, jk, jl]) * v_s_cat) / vt_s_safe)
-            tm_s_acc = jnp.where(vt_s > _EPSI20, sr(tm_s_acc + contrib), rt0)
+    if _si3_traced(v_i, v_s, vt_i, vt_s, t_i, t_s):
+        # DECISION 198: traced callers run the `DO jl = 1, jpl` / `DO jk = 1, nlay_i`
+        # (`src/ICE/icevar.F90:181-191`) and `DO jl = 1, jpl` / `DO jk = 1, nlay_s`
+        # (`src/ICE/icevar.F90:192-200`) accumulations as static-trip `lax.scan`
+        # carries in exact `(jl, jk)` order; eager calls keep the Python loops.
+        def _scan_layer_temp(
+            acc0: Field, t_arr: Field, v_arr: Field, vt_arr: Field, vt_safe: Field, r1_nlay: Field, nlay: int
+        ) -> Field:
+            has_vol = vt_arr > _EPSI20
+            t_seq = jnp.moveaxis(t_arr, (3, 2), (0, 1)).reshape(jpl * nlay, jpi, jpj)
+            v_seq = jnp.broadcast_to(
+                jnp.moveaxis(v_arr, 2, 0)[:, None, :, :], (jpl, nlay, jpi, jpj)
+            ).reshape(jpl * nlay, jpi, jpj)
+
+            def _step(acc: Field, xs: tuple[Field, Field]) -> tuple[Field, None]:
+                t_lay, v_cat = xs
+                contrib = sr(sr(sr(r1_nlay * t_lay) * v_cat) / vt_safe)
+                return jnp.where(has_vol, sr(acc + contrib), rt0), None
+
+            out, _ = jax.lax.scan(_step, acc0, (t_seq, v_seq))
+            return out
+
+        tm_i_acc = _scan_layer_temp(tm_i_acc, t_i, v_i, vt_i, vt_i_safe, r1_nlay_i, nlay_i)
+        tm_s_acc = _scan_layer_temp(tm_s_acc, t_s, v_s, vt_s, vt_s_safe, r1_nlay_s, nlay_s)
+    else:
+        for jl in range(jpl):
+            v_i_cat = v_i[:, :, jl]
+            for jk in range(nlay_i):
+                contrib = sr(sr(sr(r1_nlay_i * t_i[:, :, jk, jl]) * v_i_cat) / vt_i_safe)
+                tm_i_acc = jnp.where(vt_i > _EPSI20, sr(tm_i_acc + contrib), rt0)
+        for jl in range(jpl):
+            v_s_cat = v_s[:, :, jl]
+            for jk in range(nlay_s):
+                contrib = sr(sr(sr(r1_nlay_s * t_s[:, :, jk, jl]) * v_s_cat) / vt_s_safe)
+                tm_s_acc = jnp.where(vt_s > _EPSI20, sr(tm_s_acc + contrib), rt0)
 
     no_ice = at_i <= _EPSI20
     tm_si = jnp.where(no_ice, rt0, tm_si_raw) * interior
@@ -2616,7 +2656,10 @@ def _si3_one_pra_subcycle_step(
         jnp.concatenate(m_list, axis=2) for m_list in m_3d_lists
     )
 
-    if x_first:
+    # Alternating sweep order (`:267-367`).  DECISION 198: a traced ``x_first``
+    # (the subcycle scan) selects the order with ``lax.cond``; a Python bool
+    # (eager calls) runs the same branch directly.
+    def _sweep_x_then_y(_):
         zarea_mid, c_mid, m_mid = si3_adv_x(
             ihls,
             zdt,
@@ -2645,7 +2688,9 @@ def _si3_one_pra_subcycle_step(
             _plant_omit_donor_readjust=_plant_omit_donor_readjust,
             _plant_corrupt_receiver_flux=_plant_corrupt_receiver_flux,
         )
-    else:
+        return c_packed_out, m_packed_out
+
+    def _sweep_y_then_x(_):
         zarea_mid, c_mid, m_mid = si3_adv_y(
             ihls,
             zdt,
@@ -2674,6 +2719,12 @@ def _si3_one_pra_subcycle_step(
             _plant_omit_donor_readjust=_plant_omit_donor_readjust,
             _plant_corrupt_receiver_flux=_plant_corrupt_receiver_flux,
         )
+        return c_packed_out, m_packed_out
+
+    if isinstance(x_first, bool):
+        c_packed_out, m_packed_out = (_sweep_x_then_y if x_first else _sweep_y_then_x)(None)
+    else:
+        c_packed_out, m_packed_out = jax.lax.cond(x_first, _sweep_x_then_y, _sweep_y_then_x, None)
 
     swept_map: dict[str, tuple[Field, SI3PratherMoments]] = {}
     offset = 0
@@ -3082,11 +3133,16 @@ def _si3_pra_subcycle_cond_dispatch(
 ):
     moment_signs = _moment_nfd_signs(_plant_wrong_nfd_sign, dtype=h_i.dtype)
 
-    def _call_step(op, jt_val: int, ihls_val: int | Field):
-        x_first = int(kt_parity) == ((jt_val - 1) % 2)
-        if _plant_invert_sweep_order:
-            x_first = not x_first
-        return _si3_one_pra_subcycle_step(
+    def _call_step(op, jt_val: int, ihls_val: int | Field, x_first: bool | Field | None = None):
+        if x_first is None:
+            x_first = int(kt_parity) == ((jt_val - 1) % 2)
+            if _plant_invert_sweep_order:
+                x_first = not x_first
+        # A traced sweep parity cannot be a jit static argument: the scan body
+        # calls the unjitted step, which the enclosing trace inlines.
+        step = (_si3_one_pra_subcycle_step if isinstance(x_first, bool)
+                else _si3_one_pra_subcycle_step.__wrapped__)
+        return step(
             op,
             jnp.asarray(ihls_val, dtype=jnp.int32),
             x_first=x_first,
@@ -3121,6 +3177,25 @@ def _si3_pra_subcycle_cond_dispatch(
         jnp.int32(0),
         jnp.int32(max(0, nn_hls - 1)),
     )
+    if any(isinstance(leaf, jax.core.Tracer)
+           for leaf in jax.tree_util.tree_leaves((init_ops, icycle_arr, kt_parity))):
+        # DECISION 198: traced callers run `DO jt = 1, icycle` (`:156-498`) as one
+        # three-step lax.scan with the same per-jt ihls, sweep parity and
+        # `icycle >= jt` selection as the unrolled calls below; the body is
+        # checkpointed so reverse mode keeps only the carry.  Eager calls keep
+        # the unrolled calls.
+        ihls_tab = jnp.stack([ihls_1, jnp.int32(max(0, nn_hls - 2)), jnp.int32(max(0, nn_hls - 3))])
+
+        def _subcycle(carry, jt):
+            x_first = jnp.int32(kt_parity) == (jt - 1) % 2
+            if _plant_invert_sweep_order:
+                x_first = ~x_first
+            new = _call_step((carry,) + init_ops[1:], 0, ihls_tab[jt - 1], x_first=x_first)[0]
+            keep = icycle_arr >= jt
+            return jax.tree_util.tree_map(lambda n, o: jnp.where(keep, n, o), new, carry), None
+
+        out, _ = jax.lax.scan(jax.checkpoint(_subcycle), init_carry, jnp.arange(1, 4, dtype=jnp.int32))
+        return out
     ops_1 = _call_step(init_ops, 1, ihls_1)
     ops_2_cand = _call_step(ops_1, 2, jnp.int32(max(0, nn_hls - 2)))
     cond_2 = icycle_arr >= jnp.int32(2)
@@ -3138,7 +3213,7 @@ def _si3_pra_subcycle_cond_dispatch(
 
 
 def si3_dyn_adv_pra_orca2(
-    kt: int,
+    kt: int | Field,
     u_ice: Field,
     v_ice: Field,
     h_i: Field,
@@ -3224,7 +3299,14 @@ def si3_dyn_adv_pra_orca2(
     if not isinstance(config, SI3ORCA2StateConfig):
         raise ValueError("si3_dyn_adv_pra_orca2 requires an explicit SI3ORCA2StateConfig")
     cfg = config
-    if kt < 1 or cfg.nn_fsbc < 1:
+    traced_kt = isinstance(kt, jax.core.Tracer)
+    concrete_kt = kt if traced_kt else np.asarray(kt)
+    if (
+        concrete_kt.shape != ()
+        or concrete_kt.dtype.kind not in "iu"
+        or (not traced_kt and int(concrete_kt) < 1)
+        or cfg.nn_fsbc < 1
+    ):
         raise ValueError("si3_dyn_adv_pra_orca2 requires kt >= 1 and nn_fsbc >= 1")
     sr = nemo_source_round
     consts = cfg.ice_constants
@@ -3252,7 +3334,15 @@ def si3_dyn_adv_pra_orca2(
 
     zudy = sr(u_ice * grid.e2u)
     zvdx = sr(v_ice * grid.e1v)
-    kt_parity = ((int(kt) - 1) // int(cfg.nn_fsbc)) % 2
+    if traced_kt:
+        kt_checked = eqx.error_if(
+            jnp.asarray(kt),
+            kt <= 0,
+            "si3_dyn_adv_pra_orca2 requires kt >= 1",
+        )
+        kt_parity = ((kt_checked - 1) // int(cfg.nn_fsbc)) % 2
+    else:
+        kt_parity = ((int(kt) - 1) // int(cfg.nn_fsbc)) % 2
 
     init_carry = (
         ato_i,
@@ -3387,6 +3477,7 @@ def si3_dyn_orca2(
     diag_adv_mass: Field,
     diag_adv_salt: Field,
     diag_adv_heat: Field,
+    dynamics_path: str = "np_dynADV2D",
     _plant_invert_sweep_order: bool = False,
     _plant_perturb_hbig_cap: bool = False,
     _plant_omit_subcycle_lbc: bool = False,
@@ -3395,7 +3486,7 @@ def si3_dyn_orca2(
     _plant_wrong_nfd_sign: bool | str = False,
     _plant_ignore_mppdelay: bool = False,
 ) -> tuple[SI3State, SI3AdvectionDiagnostics]:
-    """Execute NEMO SI3 `ice_dyn` (`ORCA2_SAS_ICE_O1_REF/BLD/ppsrc/nemo/icedyn.f90:126-265`).
+    """Execute NEMO SI3 Prather advection within the selected ``ice_dyn`` path.
 
     Follows NEMO's exact statement order:
     1. Pre-advection intensive thickness recovery (`icedyn.f90:156-170`)
@@ -3405,8 +3496,11 @@ def si3_dyn_orca2(
        `icedyn_adv_pra.f90:70-510`)
     4. Transport diagnostics `diag_trp_ei, diag_trp_es, diag_trp_sv, diag_trp_vi, diag_trp_vs`
        on `A2D(0)` (`icedyn_adv.f90:156-164`)
-    5. `ice_var_zapsmall` (`icedyn.f90:225`, `icevar.f90:615-737`)
-    6. End-of-`ice_dyn` `lbc_lnk(..., ldfull = .TRUE.)` (`icedyn.f90:254-260`).
+    5. For ``np_dynADV2D``, `ice_var_zapsmall` (`icedyn.f90:167`) before the
+       common end-of-`ice_dyn` halo exchange (`icedyn.f90:191-201`).
+
+    ``np_dynALL`` returns at `icedyn.f90:133`, before ridging, correction (whose
+    `ice_var_zapsmall` is `icecor.f90:111-115`), and the common halo exchange.
 
     ``rn_uice``/``rn_vice`` both given select the `np_dynADV2D` velocities; both
     explicitly ``None`` replay ``state.u_ice``/``state.v_ice`` as exact input.
@@ -3419,6 +3513,8 @@ def si3_dyn_orca2(
         raise ValueError("si3_dyn_orca2 requires an explicit SI3ORCA2StateConfig")
     if (rn_uice is None) != (rn_vice is None):
         raise ValueError("si3_dyn_orca2 requires rn_uice and rn_vice both given or both None")
+    if dynamics_path not in {"np_dynADV2D", "np_dynALL"}:
+        raise ValueError(f"unknown SI3 dynamics path {dynamics_path!r}")
     cfg = config
     sr = nemo_source_round
     consts = cfg.ice_constants
@@ -3574,74 +3670,87 @@ def si3_dyn_orca2(
         _SI3_PRA_ZERO,
     )
 
-    # 5. `ice_var_zapsmall` (`icedyn.f90:225`, `icevar.f90:615-737`)
-    (
-        v_i,
-        v_s,
-        sv_i,
-        oa_i,
-        a_i,
-        a_ip,
-        v_ip,
-        v_il,
-        t_su,
-        h_i_post,
-        h_s_post,
-        h_ip_post,
-        h_il_post,
-        e_s,
-        e_i,
-        szv_i,
-        sz_i_post,
-        t_i_post,
-        t_s_post,
-        at_i_post,
-        vt_i_post,
-        ato_i_dyn,
-        wfx_res,
-        hfx_res,
-        sfx_res,
-    ) = si3_var_zapsmall(
-        v_i=v_i,
-        v_s=v_s,
-        sv_i=sv_i,
-        oa_i=oa_i,
-        a_i=a_i,
-        a_ip=a_ip,
-        v_ip=v_ip,
-        v_il=v_il,
-        t_su=state.t_su,
-        h_i=h_i_pre,
-        h_s=h_s_pre,
-        h_ip=h_ip_pre,
-        h_il=h_il_pre,
-        e_s=e_s,
-        e_i=e_i,
-        szv_i=szv_i,
-        sz_i=state.equivalent.sz_i,
-        t_i=state.equivalent.t_i,
-        t_s=state.equivalent.t_s,
-        at_i=state.aggregated.at_i,
-        vt_i=state.aggregated.vt_i,
-        ato_i=ato_i_adv,
-        wfx_res=wfx_res,
-        hfx_res=hfx_res,
-        sfx_res=sfx_res,
-        rDt_ice=rDt_ice,
-        sss_m=sss_m,
-        sst_m=sst_m,
-        nn_hls=nn_hls,
-        nn_icesal=cfg.nn_icesal,
-        rn_simin=cfg.rn_simin,
-        rn_sinew=cfg.rn_sinew,
-        rt0=consts.T0,
-        rhoi=consts.rho_ice,
-        rhos=consts.rho_snow,
-        rhow=canonical_constants.rho_water,
-    )
+    # Only the ADV2D diagnostic path zaps here (icedyn.F90:159-167).
+    # np_dynALL continues to ridging and zaps inside ice_cor(kt,1), after it
+    # (icedyn.F90:130-135; icecor.F90:111-115).
+    if dynamics_path == "np_dynADV2D":
+        (
+            v_i,
+            v_s,
+            sv_i,
+            oa_i,
+            a_i,
+            a_ip,
+            v_ip,
+            v_il,
+            t_su,
+            h_i_post,
+            h_s_post,
+            h_ip_post,
+            h_il_post,
+            e_s,
+            e_i,
+            szv_i,
+            sz_i_post,
+            t_i_post,
+            t_s_post,
+            at_i_post,
+            vt_i_post,
+            ato_i_dyn,
+            wfx_res,
+            hfx_res,
+            sfx_res,
+        ) = si3_var_zapsmall(
+            v_i=v_i,
+            v_s=v_s,
+            sv_i=sv_i,
+            oa_i=oa_i,
+            a_i=a_i,
+            a_ip=a_ip,
+            v_ip=v_ip,
+            v_il=v_il,
+            t_su=state.t_su,
+            h_i=h_i_pre,
+            h_s=h_s_pre,
+            h_ip=h_ip_pre,
+            h_il=h_il_pre,
+            e_s=e_s,
+            e_i=e_i,
+            szv_i=szv_i,
+            sz_i=state.equivalent.sz_i,
+            t_i=state.equivalent.t_i,
+            t_s=state.equivalent.t_s,
+            at_i=state.aggregated.at_i,
+            vt_i=state.aggregated.vt_i,
+            ato_i=ato_i_adv,
+            wfx_res=wfx_res,
+            hfx_res=hfx_res,
+            sfx_res=sfx_res,
+            rDt_ice=rDt_ice,
+            sss_m=sss_m,
+            sst_m=sst_m,
+            nn_hls=nn_hls,
+            nn_icesal=cfg.nn_icesal,
+            rn_simin=cfg.rn_simin,
+            rn_sinew=cfg.rn_sinew,
+            rt0=consts.T0,
+            rhoi=consts.rho_ice,
+            rhos=consts.rho_snow,
+            rhow=canonical_constants.rho_water,
+        )
+    else:
+        h_i_post, h_s_post = h_i_pre, h_s_pre  # icedyn.F90:132-134
+        h_ip_post, h_il_post = h_ip_pre, h_il_pre  # icedyn.F90:132-134
+        t_su = state.t_su  # icedyn.F90:132-134
+        sz_i_post = state.equivalent.sz_i  # icedyn.F90:132-134
+        t_i_post, t_s_post = state.equivalent.t_i, state.equivalent.t_s  # icedyn.F90:132-134
+        at_i_post = fortran_sum_categories(a_i, axis=-1)  # icedyn_rdgrft.F90:209
+        vt_i_post = fortran_sum_categories(v_i, axis=-1)  # icedyn.F90:132-134
+        ato_i_dyn = ato_i_adv  # icedyn.F90:133-134
 
-    # 6. End-of-`ice_dyn` `lbc_lnk(..., ldfull = .TRUE.)` (`icedyn.f90:254-260`)
-    if not _plant_omit_subcycle_lbc:
+    # np_dynALL reaches this common exchange only after rdgrft + ice_cor(kt,1)
+    # (icedyn.F90:132-135,191-201); O17 applies it at that production boundary.
+    if dynamics_path == "np_dynADV2D" and not _plant_omit_subcycle_lbc:
         dyn_entries: list[tuple[Field, tuple[int, ...]]] = [
             (a_i, a_i.shape),
             (v_i, v_i.shape),
@@ -4034,6 +4143,7 @@ class SI3O2InitConfig(NamedTuple):
     - `cfgs/SHARED/namelist_ice_ref:65-95`
     """
 
+    ln_teos10: bool
     ln_iceini: bool = True
     nn_iceini_file: int = 0
     rn_thres_sst: float = 2.0
@@ -4061,7 +4171,6 @@ class SI3O2InitConfig(NamedTuple):
     rn_amax_s: float = 0.997
     ln_pnd: bool = True
     ln_pnd_lids: bool = True
-    ln_teos10: bool = True
     ln_ice_embd: bool = False
     ln_rstart: bool = False
     nn_hls: int = 2
@@ -4069,8 +4178,13 @@ class SI3O2InitConfig(NamedTuple):
 
     @classmethod
     def for_orca2_sas_ice(cls, **overrides: Any) -> "SI3O2InitConfig":
-        """Return the NEMO 5.0.2 `ORCA2_SAS_ICE` rung-O2 `&namini` configuration."""
-        base = cls()
+        """Return the NEMO 5.0.2 `ORCA2_SAS_ICE` rung-O2 configuration.
+
+        The resolved ``ln_teos10`` is true:
+        ``cfgs/ORCA2_SAS_ICE/EXPREF/namelist_cfg:144-147`` overrides
+        ``cfgs/SHARED/namelist_ref:878-882``.
+        """
+        base = cls(ln_teos10=True)
         return base._replace(**overrides) if overrides else base
 
     @classmethod
@@ -4206,7 +4320,7 @@ def si3_glob_2dsum_ddpdd(
 def si3_eos_fzp(
     sss_m: Field,
     *,
-    ln_teos10: bool = True,
+    ln_teos10: bool,
     kbnd: int = 2,
     nn_hls: int = 2,
     _plant_wrong_eos: bool = False,
@@ -4218,6 +4332,8 @@ def si3_eos_fzp(
     - `ORCA2_OMIP_L4/BLD/ppsrc/nemo/eosbn2.f90:1787-1848`
     - `src/ICE/iceistate.F90:125`, `:263`
     """
+    if type(ln_teos10) is not bool:
+        raise TypeError("si3_eos_fzp ln_teos10 selector must be a static bool")
     sr = nemo_source_round
     sss = jnp.asarray(sss_m, dtype=jnp.float64)
     dtype = sss.dtype
@@ -4578,10 +4694,10 @@ def si3_o2_scalar_initial_state(
             "O2 requires ORCA2_SAS_ICE namelist initialization "
             "(ln_iceini=True, nn_iceini_file=0)"
         )
-    if not cfg.ln_teos10:
-        raise ValueError("O2 ORCA2_SAS_ICE requires ln_teos10=True")
+    if type(cfg.ln_teos10) is not bool:
+        raise TypeError("O2 ln_teos10 selector must be a static bool")
     if cfg.ln_ice_embd:
-        raise ValueError("O2 owns only ORCA2_SAS_ICE's levitating-ice branch")
+        raise ValueError("O2 owns only the ORCA2 levitating-ice branch")
     if cfg.ln_rstart:
         raise ValueError("O2 ice_istate is not entered on a restart")
     nn_hls = int(cfg.nn_hls)
@@ -4946,6 +5062,10 @@ def si3_ice_cons_hsm_check(
         and cd_routine not in ("icedyn_adv", "icedyn_rdgrft")
     )
     return {"diag": diag, "violations": violations}
+
+
+def _si3_traced(*xs: object) -> bool:
+    return any(isinstance(x, jax.core.Tracer) for x in xs)
 
 
 __all__.extend((

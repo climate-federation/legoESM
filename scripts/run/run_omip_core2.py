@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import types
 import time
 import warnings
 from pathlib import Path
@@ -52,6 +53,7 @@ if not _FP32:
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
 from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
 
 _SEC_PER_DAY = 86400.0
@@ -661,620 +663,9 @@ def make_partial_cell(z_coord, H_bathy, land_mask, thin_threshold=0.3,
     return zc, H_snapped, lm_out
 
 
-# Single source of truth for --tke-mxl-choice, consumed by BOTH argparse
-# (choices=) and orca1_zdftke_config's guard.  Codex 2026-08-07 #4: a finite
-# -2..9 sweep in the test is a nearby-mutation check, NOT set equality -- it
-# still passes if the builder accepts 10 while argparse does not.  Sharing one
-# constant makes divergence impossible by construction instead of policed.
-TKE_MXL_CHOICES = (2, 3, 4)   # 2=Veros BL, 3=NEMO nn_mxl=3, 4=NEMO nn_mxl=2
-
-
-def orca1_zdftke_config(iwm_enabled: bool = False, surface_bc: str | None = None,
-                        surface_bc_level: str | None = None,
-                        mxl_choice: int | None = None,
-                        n2_mode: str | None = None,
-                        n2_eos_form: str | None = None,
-                        prognostic: bool | None = None,
-                        kappa_convention: str | None = None,
-                        shear_production: str | None = None,
-                        lc: bool | None = None,
-                        etau_mode: str | None = None,
-                        preclosure_coeff_source: str | None = None):
-    """NEMO ORCA1 ``&namzdf_tke`` mapped onto :class:`TKEConfig`, value by value.
-
-    Source of truth: ``cfgs/ORCA1/EXP00/RUN_REF/namelist_cfg`` overrides on top
-    of ``namelist_ref`` defaults (NEMO 5.0.1).  Structural conventions
-    (diagnostic Mode-B TKE, insitu N², gaspar amplitude, Veros mixing-length
-    construction) follow the validated DINO NEMO-faithful recipe
-    (``ocean/experiments/dino.py::_dino_vertical_mixing_config``); ONLY the
-    namelist values change for ORCA1.
-
-    Mapping (namelist -> field):
-      rn_ediff = 0.1   -> c_k          (avm = c·mxl·sqrt(e); see amplitude note)
-      rn_ediss = 0.7   -> c_eps        (Kolmogorov dissipation coefficient)
-      rn_emin  = 1e-6  -> tke_background   [m²/s²]
-      rn_emin0 = 1e-4  -> tke_surface_min  [m²/s²]
-      nn_pdl   = 1     -> prandtl_mode="richardson" with prandtl_ri_coeff =
-                          1/ri_cri, ri_cri = 2/(2 + rn_ediss/rn_ediff) = 2/9
-                          (zdftke.F90:772,399: Pr = clamp(Ri/ri_cri, 1, 10) ==
-                          clamp(4.5·Ri, 1, 10) — exactly _prandtl_number's form)
-      nn_mxl   = 2     -> tke_mxl_choice=4 (NOT 2: the choice numbering is
-                          Veros-derived, so choice 2 is Veros Bougeault-
-                          Lacarrere and choice 4 is NEMO nn_mxl=2)
-      ln_lc    = T     -> lc=True
-      rn_lc    = 0.25  -> lc_coeff       (namelist_cfg override of 0.15)
-      nn_etau  = 1     -> etau_mode="below_ml"
-      rn_efr   = 0.08  -> etau_frac      (namelist_cfg override of 0.05)
-      nn_htau  = 1     -> etau_htau_mode="latitude" (0.5–30 m, 45·|sinφ|)
-      rn_ebb   = 67.83 -> tke.py module constant _NEMO_TKE_EBB (etau e_sfc;
-                          identical value, no config field)
-      &namzdf rn_avm0/rn_avt0 (1.2e-4/1.2e-5 backgrounds) -> kappaM_min /
-                          kappaH_min.  NEMO composes avm = max(closure, avmb)
-                          and avt = max(pdl·avt, avtb) (zdftke.F90:715,723);
-                          compute_K_from_tke applies EXACTLY that max via the
-                          kappaM_min/kappaH_min floors, so the namzdf
-                          backgrounds live INSIDE the closure and build_tripole
-                          forces the model-level additive A_v/K_v to molecular
-                          (residual +1.4e-6/+1e-10 add — negligible, flagged).
-                          With --iwm, NEMO's zdfiwm_init forces avmb/avtb to
-                          molecular (rnu=1.4e-6, 1e-10): ``iwm_enabled=True``
-                          switches the floors to those values so the wave
-                          field is the interior background, as in NEMO.
-      nn_avb   = 0     -> bg_diff_scale=0.0 (no Bryan-Lewis depth profile;
-                          abyssal mixing comes from zdfiwm as in NEMO)
-
-    nn_eice  = 3     -> eice=3 (under-ice attenuation of lc/etau: the
-                          kernels' (1-ice_frac) factor fed max(0,1-4*fi) via
-                          surface_forcing.ice_concentration — CLOSED
-                          2026-07-18; was a flagged no-ice_frac gap).
-
-    NO TKEConfig counterpart (fidelity gaps, flagged not stubbed):
-      ln_mxl0=T / rn_mxl0=0.04  surface mixing length = F(wind stress);
-      nn_mxlice=2               under-ice mixing-length scaling;
-      rn_bshear=1e-20           background-shear floor (legoESM uses 1e-12);
-      surface TKE BC            NEMO Dirichlet e_sfc=rn_ebb·|τ|/ρ0 vs legoESM
-                                flux (|τ|/ρ0)^{3/2} (Veros/Wallace form);
-      prognostic en carry       NEMO integrates en prognostically; this runs
-                                the DINO-validated quasi-steady diagnostic
-                                Mode-B (3 backward-Euler iterations).
-    """
-    from legoesm import constants as _const
-    from legoesm.ocean.physics.vertical_mixing.config import TKEConfig
-
-    rn_ediff = 0.1        # namelist_ref &namzdf_tke default (ORCA1 keeps it)
-    rn_ediss = 0.7        # namelist_ref &namzdf_tke default (ORCA1 keeps it)
-    # zdftke.F90:772 — ri_cri deduced from rn_ediff/rn_ediss; Pr slope = 1/ri_cri.
-    pr_ri_slope = (2.0 + rn_ediss / rn_ediff) / 2.0     # = 4.5
-    if iwm_enabled:
-        # zdfiwm_init: avmb = rnu = 1.4e-6 m²/s, avtb = 1e-10 m²/s — the
-        # wave field IS the interior background (matches the model-level
-        # A_v/K_v override in the build_tripole iwm block).
-        avmb, avtb = _const.nu_ocean_molecular, 1.0e-10
-        # zdftke.F90:840-843 — ln_zdfiwm ALSO forces the TKE and mixing-length
-        # FLOORS, overriding &namzdf_tke: rn_emin 1e-6 -> 1e-10 and rmxl_min ->
-        # 1e-3 (associated avt minimum = molecular salt diffusivity 1e-9). ORCA1
-        # runs ln_zdfiwm=T, so these are the run's real floors. Without them our
-        # equatorial en pins at rn_emin=1e-6, ~100x NEMO's ~1e-8, over-mixing the
-        # 65-105 m entrainment zone (avm 15x) and damping the EUC -> warm cold
-        # tongue. Localised by the frozen-column TKE twin + state-swap
-        # decomposition (2026-08-27); NEMO's avm_k uses en floored at rn_emin
-        # (order zdftke.F90:182-184,469).
-        rn_emin, rmxl_min = 1.0e-10, 1.0e-3
-    else:
-        avmb, avtb = 1.2e-4, 1.2e-5     # &namzdf rn_avm0 / rn_avt0
-        rn_emin, rmxl_min = 1.0e-6, 1.0e-8   # rn_emin (standard); model mxl_min default
-    _cfg = TKEConfig(
-        c_k=rn_ediff,
-        c_eps=rn_ediss,
-        tke_background=rn_emin,         # rn_emin (1e-10 under ln_zdfiwm, else 1e-6)
-        mxl_min=rmxl_min,               # rmxl_min (1e-3 under ln_zdfiwm, else model default)
-        # Both arms above already carry NEMO's OWN rmxl_min, so the card must
-        # NOT re-derive it: zdf_tke_init evaluates 1e-6/(rn_ediff*SQRT(rn_emin))
-        # only on the ln_zdfiwm=.FALSE. arm (zdftke.F90:846), and ORCA1 runs
-        # ln_zdfiwm=.TRUE., where :841-843 FORCES rmxl_min=1e-3.
-        nemo_derived_mxl_min=False,
-        # DECISION 72 (user, 2026-09-28): this ORCA1 card keeps MAIN's
-        # calm-column ln_mxl0 surface floor, the namelist rn_mxl0 = 0.04 m,
-        # stated here by value rather than left to a default.  NEMO itself
-        # OVERWRITES rn_mxl0 with the active mixing-length floor whenever
-        # ln_mxl0 is true -- 1.0e-3 m on this ORCA1 arm, because ln_zdfiwm
-        # forces rmxl_min = 1.0e-3 (shipped zdftke.F90:859-862 and :841-843;
-        # GYRE ppsrc:828-831 and :810-812) -- and that transcription stays
-        # available, but only to the NEMO-literal cards, which select it with
-        # nemo_mxl0_rmxl_min_overwrite=True.  The two arms differ ONLY where
-        # the wind anchor does not already exceed the floor, i.e. on calm and
-        # land columns; every windy column is identical.  Same principle as
-        # decisions 66 and 68: this card is not ours to switch, and the PR body
-        # states NEMO's own value so Pierre can decide.  False is also the
-        # library default, so both lines are a record of the choice, not a
-        # behaviour change.  Pinned by tests/ocean/unit/
-        # test_nemo_card_opt_in_defaults.py::
-        # test_orca1_card_keeps_mains_rn_mxl0_surface_floor.
-        mxl0_min_m=0.04,
-        nemo_mxl0_rmxl_min_overwrite=False,
-        # DECISION 66 (user, 2026-09-28): this ORCA1 card keeps its PREVIOUS,
-        # UNMASKED ln_mxl0 surface anchor.  NEMO's compiled statement does
-        # multiply the stress by tmask(:,:,1) (zdftke.F90:602), and that
-        # transcription stays available -- but only to the NEMO-literal cards,
-        # which select it with nemo_mxl0_surface_tmask=True.  tmask(:,:,1) is 1
-        # on every WET column, so the two arms differ on LAND columns only, and
-        # the user's instruction is to leave this card alone: "only switch it in
-        # the stuff that impacts our work, no need to touch his."  False is also
-        # the library default, so this line is a record of the choice, not a
-        # behaviour change.  Pinned by
-        # tests/ocean/unit/test_nemo_card_opt_in_defaults.py::
-        # test_orca1_card_keeps_the_unmasked_ln_mxl0_anchor.
-        nemo_mxl0_surface_tmask=False,
-        tke_surface_min=1.0e-4,         # rn_emin0
-        # nn_mxl: choice=3 IS the NEMO nn_mxl construction (lup/ldown |dl/dz|<=e3t
-        # sweeps) WITH the ln_mxl0 wind-stress surface anchor that NEMO ORCA1 runs
-        # (ln_mxl0=T).  choice=2 (Veros Bougeault-Lacarrere, no ln_mxl0) was the
-        # flagged fidelity gap; =3 closes it.  See the A/B campaign (2026-07-24).
-        # ORCA1's namelist_cfg sets `nn_mxl = 2` (EXP00/namelist_cfg:444), which
-        # is choice 4, NOT 3.  The card carried 3 while its own comment above
-        # said 4 was the ORCA1 value -- flagged by codex 9405117 as a direct
-        # card inconsistency that invalidates one-step parity.  Choices 3 and 4
-        # share l_k = min(lup,ldn) and differ only in the dissipation length
-        # (3: sqrt(lup*ldn), 4: min(lup,ldn)), so 4 dissipates more.
-        tke_mxl_choice=4,
-        # ---- what survived codex 9405307, which REFUTED three of five ------
-        # The cumulative offline test (job 9405195) put all five at 0.854
-        # Antarctic / 0.930 Arctic and I wired them as a new baseline. Codex
-        # refuted three of them and the headline. Reverted, with the reasons
-        # kept here so nobody re-wires them:
-        #
-        # veros_dz_slots=True -- REVERTED. The interior solver does map
-        #   dz_cell<->e3t and dz_half<->e3w, but on --partial-cell the tripole
-        #   caller supplies dz_ref*J while the real bottom thickness is
-        #   h_partial*J, so the partial metric is silently discarded. It is
-        #   not an e3t/e3w mapping at partial bottoms. It ALSO used to collide
-        #   with nemo_z0 (both overloaded dz_surface, one as a Veros surface
-        #   half-volume and one as a top-cell face-gradient distance, a factor
-        #   2 apart on the centred grid) -- #1704 removed that collision by
-        #   giving nemo_z0 its own face distance derived from
-        #   dz_ref[0]*jacobian, so only the partial-bottom objection above
-        #   still stands.
-        #
-        # n2_mode="nemo_bn2" -- REVERTED, and this one was simply wrong.
-        #   ORCA1 selects TEOS-10 (namelist_cfg:307). legoESM's `nemo_bn2`
-        #   calls nemo_seos_alpha_beta and its own docstring says "exact bn2
-        #   (S-EOS)". That is a DIFFERENT N2, not ORCA1's rn2. Closing this
-        #   properly needs a TEOS-10 rab/bn2, not a config flip.
-        #
-        # tke_surface_bc_level="nemo_z0" -- was reverted here for a REAL
-        #   metric defect (dz_surface = -z_full_ref[0]*J is the top cell's
-        #   MIDPOINT, half dz_ref[0], while NEMO's jk=2 lower coefficient
-        #   needs the full top-cell e3t(1), which doubled the virtual-surface
-        #   coupling).  #1704 FIXED that metric -- the face distance is now
-        #   derived as dz_ref[0]*jacobian inside the kernel -- and the option
-        #   is ON below (#1690).  Kept here only so the old reason is not
-        #   mistaken for a live objection.
-        #
-        # ALSO REVERTED BY THE SAME REVIEW: --grid mpas shares this card and
-        # mpas_integration.py:686 fail-loud rejects BOTH n2_mode != "insitu"
-        # and veros_dz_slots=True, so the five-field card could not run on
-        # MPAS at all. The user's standing ask is three-grid agreement; a card
-        # that only one grid can execute is not a baseline.
-        # ---- the two the review confirmed --------------------------------
-        # Job 9405195, our K_M vs NEMO's own avm after one matched 3600 s step
-        # from NEMO's state and en, Antarctic 491743 interfaces: the card as it
-        # stood was ~2.6x NEMO, the amplitude fix took it to 1.846, alpha_tke=1
-        # OVERSHOT to 0.634, and these five together land it at 0.854
-        # (Arctic 0.930) -- inside the pre-registered 0.85-1.20 band.  They
-        # converge rather than trade: alpha alone undershoots and these lift it
-        # back.  This block is therefore a deliberate NEW BASELINE, not five
-        # independent one-variable edits, and must not be compared term-by-term
-        # against arms that predate it.
-        #
-        # veros_dz_slots: NEMO's zzd = -0.5*rn_Dt*mean(avm)/(e3t*e3w) is
-        #   flux-form -- gradient across the intervening T cell (/e3t),
-        #   divergence into the W control volume (/e3w).  legoESM maps
-        #   dz_cell<->e3t and dz_half<->e3w ONLY in this branch; the legacy
-        #   default uses dz_half for BOTH, so the coefficient was NEMO's while
-        #   the stencil was not (codex 9405117 #2).  Alone: 0.627.
-        # n2_mode: the clipped in-situ N2 carries a compressibility bias
-        #   (+4.3e-5 measured in a prior session -- enough to stop the EVD
-        #   trigger firing in the Arctic at all).  It sets BOTH the buoyancy
-        #   length and the buoyancy sink.  k_profiles threads the gdept /
-        #   interior-gdepw ladders when this mode is selected.  Alone: 0.808.
-        # dissipation_discretization: NEMO linearises the Kolmogoroff sink as a
-        #   NEWTON split -- zfact2 = 1.5*rn_Dt*rn_ediss on the diagonal
-        #   (zdftke.F90:241,414) plus zfact3 = 0.5*rn_ediss added back
-        #   explicitly (:242,:419) -- the correct Jacobian for eps ~ e^{3/2}.
-        #   Plain backward Euler puts 1.0 on the diagonal with no add-back.
-        #   Codex 9405117 predicted the direction before it was run ("retains
-        #   more TKE than plain BE"); alone it lifts 0.634 -> 0.739.
-        dissipation_discretization="nemo_1p5_split",
-        # tke_surface_bc_level: NEMO holds en(1) at the z=0 W-point and SOLVES
-        #   the tridiagonal from jk=2 (zdftke.F90:264,403-410).
-        #   "interior_pinned" pins the Dirichlet value AT the first interior
-        #   interface instead -- one w-level too deep.  Worth only ~4% on its
-        #   own (measured, and it REFUTED a root-cause hypothesis of mine), but
-        #   the z=0 placement is what NEMO does, and this card now selects it.
-        #   It requires the surface Dirichlet value, which this card sets; the
-        #   face distance it needs is NEMO's e3t(1), derived inside the closure
-        #   from the (dz_ref, jacobian) pair both the C-grid and the MPAS
-        #   bridge already thread (#1704) -- it is NOT dz_surface, which is the
-        #   top cell's midpoint depth and doubled the coupling before #1704.
-        # STILL NOT NEMO: tke_shear_production stays "squared_centered".
-        # NEMO's zdf_sh2 is face-native with a now x before velocity product
-        # and DOUBLES production adjacent to coasts via (2 - umask*umask)
-        # (zdfsh2.F90).  "nemo_face_native"/"_now2" implement exactly that and
-        # need the raw C-grid face state plus per-level wumask/wvmask/coast
-        # masks, which no offline column probe can supply.
-        # NO LONGER UNTESTED -- this comment used to say it was, and the
-        # tripole run it asked for has since happened: the one-variable arm
-        # `_trp_shear_d30.sbatch` (nemo_face_native_now2 off trp_base2_d30,
-        # user-approved 2026-09-08) ran to day 30 as job 9689614 on 2026-09-10.
-        # It MISSED its pre-registered primary: the 20-60 m tracer diffusivity
-        # rose 1.22x where 10x was needed, the 220E undercurrent core stayed at
-        # 0.199 m/s against the oracle's 0.546, and nino3 bias came in at +1.15
-        # against a <= +1.10 guardrail.  The shear DISCRETISATION is therefore
-        # eliminated as a bias lever (one of eleven; the cold-tongue cause is
-        # still open and upstream of the closure -- weak resolved jet, hence
-        # weak shear, hence weak production).
-        # WHAT REMAINS TRUE is the FIDELITY statement, and it is now the only
-        # open item on this card: ORCA1 builds with key_RK3, so the oracle runs
-        # the "_now2" face-native form while this card runs a centred-average
-        # one.  Averaging before differencing smooths, so we are systematically
-        # weaker than NEMO near coasts.  Selecting it is a live user choice --
-        # faithful but measurably slightly worse on nino3 -- so the default is
-        # left alone rather than moved silently; --tke-shear-production selects
-        # it per-run.
-        # NEMO nn_bc_surf=1: en(1)=max(rn_emin0, rn_ebb·|τ|/ρ0) Dirichlet surface
-        # TKE.  The Veros flux (|τ|/ρ0)^{3/2} default was a flagged gap; the
-        # Dirichlet form matches NEMO and cuts the summer-hemisphere warm SST.
-        surface_bc="nemo_dirichlet",
-        # WHERE that Dirichlet value is held.  NEMO holds en(1) at the z=0
-        # W-point and solves the tridiagonal from jk=2, leaving the first
-        # interior interface (~10 m) on the interior floor rn_emin
-        # (zdftke.F90:361,564-565).  "interior_pinned" -- the library default
-        # this card used to inherit -- pins the FULL surface value (~6.6e-3
-        # m2/s2 under typical wind) one W-level too deep, i.e. ~66x the
-        # displacement of the DINO floor bug fixed in #1689.  The metric
-        # defect that forced the earlier revert (dz_surface = the top cell's
-        # MIDPOINT, half e3t(1), which doubled the virtual-surface coupling)
-        # was fixed in #1704: the face distance is now derived as
-        # dz_ref[0]*jacobian inside the kernel, with ONE owner, and the MPAS
-        # bridge threads the same (dz_ref, jacobian) pair, so this card still
-        # runs on --grid mpas.  Controlled d30 A/B on the tripole (#1690):
-        # NOT WORSE on the pre-registered falsifier -- global MLD rmse, median
-        # bias, correlation and the subpolar band unchanged, Southern Ocean a
-        # hair better, largest move anywhere +0.3 m in the tropics against a
-        # 42 m rmse; final-state gate metrics move in the 4th digit.  Set
-        # EXPLICITLY (never inherited) because it is a scientific choice.
-        # Revert with --tke-surface-bc-level interior_pinned (added with this
-        # change, so BOTH axes of the surface-TKE choice appear in the run's
-        # own command line rather than one of them moving implicitly).
-        tke_surface_bc_level="nemo_z0",
-        # NEMO integrates `en` PROGNOSTICALLY (one backward-Euler step/model-step
-        # carrying OceanState.tke).  The quasi-steady diagnostic Mode-B was the
-        # flagged gap; prognostic accumulates the tropical mixing energy and
-        # RECOVERS the tropical SST (+0.55→+0.12; SST rmse 1.44→0.90, MLD 74→38 in
-        # the controlled tripole d30 A/B) — the faithful tropical fix.  Revert any
-        # lever via --tke-surface-bc/--tke-mxl-choice/--tke-prognostic.
-        prognostic=True,
-        prandtl_mode="richardson",      # nn_pdl=1
-        prandtl_ri_coeff=pr_ri_slope,   # 1/ri_cri = 4.5 (NOT the Veros 6.6)
-        # TKE VERTICAL-DIFFUSION COEFFICIENT.  NEMO diffuses `en` with the
-        # PLAIN viscosity: zzd_up = -0.5*rn_Dt*(avm(k+1)+avm(k))/(e3t*e3w)
-        # (zdftke.F90:407-409) is a face coefficient of mean(avm), i.e. x1.
-        # TKEConfig's default is the Veros/Gaspar 30.0 -- as its own
-        # __param_spec__ reference says outright, "NEMO avm x1 (zdftke);
-        # Veros/Gaspar 30" -- so the card was diffusing TKE THIRTY TIMES too
-        # fast against a NEMO oracle.  MEASURED on NEMO's own state and `en`,
-        # one 3600 s step, Antarctic, 491743 interfaces, scored against NEMO's
-        # avm (EVD-free: nn_evdm=0), job 9405026:
-        #     zero step                          K_M/avm 0.861
-        #     alpha_tke=30 (was the card)  e 3.20x, K_M/avm 1.846
-        #     alpha_tke=1.0 (NEMO)         e 0.95x, K_M/avm 0.634
-        # Arctic 1.666 -> 0.673.  Nothing else in the closure came within an
-        # order of it: Langmuir, nn_etau, the mixing-length choice, the surface
-        # BC placement and the dissipation split are each worth 2-9%.
-        # HONEST CAVEAT: 1.0 overshoots the other way -- over that hour NEMO's
-        # avm rises 5% and ours then FALLS 22%.  1.0 is still the faithful
-        # value (it is what NEMO's discretisation computes); a residual of the
-        # same order as the 0.861 zero-step offset remains, and the dissipation
-        # split moves the wrong way for it.
-        # No CLI flag: alpha_tke carries a __param_spec__ (tier 2, bounds
-        # 1-90), so `--params vertical_mixing.tke.alpha_tke=30` reverts it.
-        alpha_tke=1.0,                  # NEMO zdftke: TKE diffused by avm x1
-        # STRATIFICATION. Precise statement, after GLM-5.2 pushed back and
-        # zdftke.F90:650 settled it: BOTH forms floor N2 inside the length --
-        # NEMO evaluates zrn2 = MAX(rn2, rsmall) and legoESM's choice-3/4
-        # branch takes sqrt(max(N2, 1e-12)). So this is NOT "signed vs
-        # clipped"; the floor is on both sides. What changes is the N2 VALUE.
-        # The in-situ density gradient carries a POSITIVE compressibility bias
-        # (+4.3e-5 measured in a prior session) that keeps N2 comfortably
-        # above the floor even in neutral water, so the buoyancy length stays
-        # SHORT. The adiabatic form reaches the floor where the water really
-        # is neutral, the length runs to the sweep bound, and that is NEMO's
-        # long zmxlm. Same mechanism as described below, correctly named.
-        #
-        # Carried from the same review, not acted on: the stacked MIN sweeps
-        # make the diffusivity non-differentiable at the mixed-layer base, and
-        # in neutral layers the limiter IS effectively the convection
-        # parameterisation (length set by ramp geometry, not closure physics)
-        # -- the documented resolution-sensitivity of convective mixing in
-        # ORCA-type runs. ORCA1 sets no Galperin cap (no rn_clim_galp in the
-        # namelist), so NEMO lives with this too; matching it is the goal here.
-        #
-        # ORIGINAL NOTE: the card computed N2 from the in-situ
-        # density gradient CLIPPED at zero; NEMO's rn2 is SIGNED. In
-        # convectively neutral water the signed form gives N -> 0, the
-        # buoyancy length sqrt(2e)/N blows up, and the lup/ldown sweeps set a
-        # LONG length -- which is what NEMO's zmxlm does there. Clipping
-        # suppresses exactly those, and job 9407791 showed that is the whole
-        # remaining mixing-length deficit: seeding the length with a signed N2
-        # moved our zero-step length ratio against NEMO's own from 0.897 to
-        # 0.997 (Southern Ocean), 0.914 to 0.998 (tropics) and 0.792 to 1.004
-        # (Arctic). The largest correction is the Arctic, the most convective
-        # band -- the mechanism's own prediction.
-        #
-        # This is also the counterpart of alpha_tke: at day 30 the sqrt(2) and
-        # alpha fixes drove the Southern Ocean mixed layer from +1.5 m to
-        # -19.7 m, because removing two large over-mixing errors left the
-        # short-length under-mixing error uncompensated. This is that error.
-        #
-        # n2_eos_form: ORCA1 runs ln_teos10=.true. (namelist_cfg:308), so the
-        # alpha/beta come from the Roquet polynomial with the TEOS-10
-        # coefficient set. A previous revision set n2_mode alone and codex
-        # 9405307 refuted it -- the bn2 helper defaulted to S-EOS, so the
-        # TEOS-10 path was unreachable. Both fields are needed.
-        n2_mode="nemo_bn2",
-        n2_eos_form="teos10",
-        # K-from-TKE AMPLITUDE.  NEMO zdftke tke_avn computes
-        #     zsqen = SQRT(en) ; zav = rn_ediff*zmxlm*zsqen
-        #     p_avm = MAX(zav, avmb)*wmask
-        # -- the sqrt carries `en`, NOT `2*en`; the factor 2 lives in the
-        # LENGTH, zmxlm = SQRT(2*en/rn2) (zdftke.F90:651).  (NEMO's own header
-        # comment at :150/:553 writes the momentum floor as `avtb`; the CODE
-        # uses `avmb` and `avtb` is the TRACER floor -- codex 9400815 #1.
-        # nn_pdl=1 changes only avt, and NOT as pdlr*avm: the tracer floor
-        # avtb is applied AFTER the Prandtl reduction, which
-        # compute_K_from_tke mirrors as K_H = max(kappaH_min, K_M_raw/Pr).)
-        # legoESM's `gaspar_sqrt2e` DEFAULT applies sqrt(2*e) in the amplitude
-        # as well, and the nn_mxl=2/3 branch already builds the length from
-        # sqrt(2)*sqrt(e)/N (tke.py:698-702), so the default DOUBLE-COUNTS the
-        # sqrt(2) on exactly the path this card selects.  MEASURED on NEMO's
-        # own state (Stage A, commit 39ce0701c, Arctic calm columns):
-        #     gaspar_sqrt2e  K_H 4.048e-2 = 4.81x NEMO avt 8.410e-3
-        #     veros_sqrte    K_H 2.730e-2 = 3.25x
-        # SCOPE OF "exact", stated narrowly on purpose (codex 9400815 #2):
-        # `veros_sqrte` is c_k*l_k*sqrt(max(0,e)) and is EXACT against NEMO on
-        # wet rows of this card's normal trajectory, because positivity="floor"
-        # ends every solve at e >= tke_background = rn_emin (1e-6, or 1e-10 under
-        # --iwm per zdftke.F90:840), so
-        # sqrt(max(0,e)) == sqrt(e) there.  It is NOT globally identical: NEMO
-        # zeroes dry rows via *wmask while this card leaves tke_dry_wmask=False
-        # and keeps the background there, and the e<=0 branch differs (ours
-        # returns 0, floored back up by kappaM_min/kappaH_min; NEMO floors en
-        # first).  Neither is reachable on the floored path this card runs.
-        # SIGN, also narrowly: at fixed e/l_k/N2/shear the pin divides K by
-        # sqrt(2).  It does NOT follow that the mixed layer shallows by any
-        # particular amount -- the prognostic solve is coupled (lower K_M cuts
-        # shear production and reinforces; lower K_H cuts buoyancy destruction
-        # and offsets), so the integrated response is what the day-90 A/B
-        # measures, not something the algebra gives.
-        # Revert with --tke-kappa-convention, which reaches the tripole and
-        # (since 2026-08-22) the MPAS grid as well, so the same A/B can be run
-        # on either.
-        kappa_convention="veros_sqrte",
-        lc=True,                        # ln_lc
-        lc_coeff=0.25,                  # rn_lc (namelist_cfg override)
-        etau_mode="below_ml",           # nn_etau=1
-        etau_frac=0.08,                 # rn_efr (namelist_cfg override)
-        etau_htau_mode="latitude",      # nn_htau=1 (namelist_ref default)
-        eice=3,                         # nn_eice=3 — under-ice lc/etau attenuation
-        kappaM_min=avmb,                # NEMO avm = max(closure, avmb)
-        kappaH_min=avtb,                # NEMO avt = max(pdl·avt, avtb)
-        bg_diff_scale=0.0,              # nn_avb=0 — no depth-profile background
-    )
-    # Surface TKE boundary condition (``--tke-surface-bc``).  DEFAULT keeps the
-    # TKEConfig default (``veros_flux``, the flagged fidelity gap listed above).
-    # ``nemo_dirichlet`` selects the NEMO ``en(1)=max(rn_emin0, rn_ebb·|τ|/ρ0)``
-    # Dirichlet condition (rn_ebb=67.83; tke.py ``_surface_tke_dirichlet``) —
-    # closing the surface-BC gap so wind energy enters the near-surface TKE at
-    # the NEMO rate rather than the weaker Veros flux ``(|τ|/ρ0)^{3/2}`` form.
-    if surface_bc is not None:
-        if surface_bc not in ("veros_flux", "nemo_dirichlet"):
-            raise ValueError(
-                f"orca1_zdftke_config surface_bc {surface_bc!r} invalid; "
-                "expected 'veros_flux' or 'nemo_dirichlet' (NEMO nn_bc_surf).")
-        _cfg = _cfg._replace(surface_bc=surface_bc)
-    # WHERE the surface TKE is held (``--tke-surface-bc-level``).  The card
-    # selects NEMO's z=0 W-point (#1690); this knob is how an A/B arm asks for
-    # the old interior placement back.
-    if surface_bc_level is not None:
-        if surface_bc_level not in ("interior_pinned", "nemo_z0"):
-            raise ValueError(
-                f"orca1_zdftke_config surface_bc_level {surface_bc_level!r} "
-                "invalid; expected 'interior_pinned' or 'nemo_z0'.")
-        _cfg = _cfg._replace(tke_surface_bc_level=surface_bc_level)
-    # The z=0 placement places a HELD Dirichlet surface value.  The Veros flux
-    # form supplies none, and the closure raises on that pair -- so refuse it
-    # HERE, at config build, naming the flag that resolves it.  Quietly
-    # swapping the placement instead would move TWO axes on an arm whose whole
-    # purpose is to isolate ONE (the BC form), which is how an A/B stops
-    # measuring what it claims (GLM review; the crash itself was codex's).
-    if (_cfg.surface_bc != "nemo_dirichlet"
-            and _cfg.tke_surface_bc_level == "nemo_z0"):
-        raise ValueError(
-            "tke_surface_bc_level='nemo_z0' holds a Dirichlet surface TKE "
-            f"value at the z=0 W-point, but surface_bc={_cfg.surface_bc!r} "
-            "supplies no held value (the closure raises on this pair). "
-            "Run the legacy flux arm with "
-            "--tke-surface-bc veros_flux --tke-surface-bc-level interior_pinned "
-            "so BOTH axes are recorded in the run's own configuration.")
-    # Langmuir + surface-TKE penetration overrides (``--tke-lc``/``--tke-etau``).
-    # DEFAULT keeps the ORCA1 card (ln_lc=T, nn_etau=1).  The OFF settings
-    # exist to build a "fesom-mimic" card: fesom-jax's CVMix TKE has no
-    # Langmuir and no etau penetration, and quantifying the FESOM2 skill gap
-    # requires running OUR physics with THOSE branches off (2026-08-18).
-    if lc is not None:
-        _cfg = _cfg._replace(lc=bool(lc))
-    if etau_mode is not None:
-        if etau_mode not in ("below_ml", "none"):
-            raise ValueError(f"orca1_zdftke_config etau_mode {etau_mode!r} "
-                             "invalid; expected 'below_ml' or 'none'.")
-        _cfg = _cfg._replace(etau_mode=etau_mode)
-    # K-from-TKE amplitude (``--tke-kappa-convention``).  DEFAULT keeps the
-    # card value (``veros_sqrte`` = NEMO's ``rn_ediff*zmxlm*sqrt(en)``);
-    # ``gaspar_sqrt2e`` restores the legacy sqrt(2)-double-counting amplitude
-    # so the fix can be A/B'd against every arm that predates it.
-    if kappa_convention is not None:
-        if kappa_convention not in ("veros_sqrte", "gaspar_sqrt2e"):
-            raise ValueError(
-                f"orca1_zdftke_config kappa_convention {kappa_convention!r} "
-                "invalid; expected 'veros_sqrte' (NEMO avm = rn_ediff*zmxlm*"
-                "sqrt(en)) or 'gaspar_sqrt2e' (the legacy double-count).")
-        _cfg = _cfg._replace(kappa_convention=kappa_convention)
-    # Shear-production discretisation (``--tke-shear-production``).  DEFAULT
-    # keeps the card value (``squared_centered``).  ``nemo_face_native`` is
-    # NEMO's zdf_sh2: face-native differences, a now x before velocity
-    # product, and production DOUBLED adjacent to coasts via
-    # (2 - umask*umask) (zdfsh2.F90:78-94).  It is the LAST unclosed gap on
-    # this card and the only one the offline column probe cannot evaluate --
-    # it needs the raw C-grid face state, which k_profiles supplies on the
-    # tripole under --partial-cell.
-    if shear_production is not None:
-        if shear_production not in ("squared_centered", "nemo_face_native",
-                                    "nemo_face_native_now2",
-                                    "nemo_face_native_nbb2", "nemo_burchard"):
-            raise ValueError(
-                f"orca1_zdftke_config shear_production {shear_production!r} "
-                "invalid; expected 'squared_centered', 'nemo_face_native' "
-                "(NEMO zdf_sh2, leap-frog family), 'nemo_face_native_nbb2' "
-                "(same face geometry at Nbb^2 -- the key_RK3 step-entry arm) "
-                "or its legacy alias 'nemo_face_native_now2', or "
-                "'nemo_burchard'.")
-        _cfg = _cfg._replace(tke_shear_production=shear_production)
-    # Coefficient lifetime (``--tke-preclosure-coeff-source``).  DEFAULT keeps
-    # the card value ("current_subiteration").  NEMO's zdf_tke consumes the
-    # SAVE'd avm_k/avt_k pair in zdf_sh2, the Prandtl ratio, the TKE matrix and
-    # the RHS, and overwrites that pair only AFTER the solve (zdftke.F90); it
-    # never evaluates production against a coefficient recomputed in the same
-    # call.  "carried_previous_step" is that lifetime, and it is what the DINO
-    # NEMO-oracle preset selects (experiments/dino.py).  The memory it needs
-    # (tke_avm/tke_avt/tke_avm_surface, plus tke_dissl under the literal
-    # matrix) lives on LatLonCGridOceanState only, so the caller restricts this
-    # to the tripole; the model seeds it at cold start from zdf_phy_init's
-    # background-times-wmask construction and bridges it across restarts.
-    if preclosure_coeff_source is not None:
-        if preclosure_coeff_source not in ("current_subiteration",
-                                           "carried_previous_step"):
-            raise ValueError(
-                "orca1_zdftke_config preclosure_coeff_source "
-                f"{preclosure_coeff_source!r} invalid; expected "
-                "'current_subiteration' (recompute within the call) or "
-                "'carried_previous_step' (NEMO's avm_k/avt_k lifetime).")
-        _cfg = _cfg._replace(
-            tke_preclosure_coeff_source=preclosure_coeff_source)
-    # Mixing-length formulation (``--tke-mxl-choice``).  DEFAULT keeps the card
-    # value (2 = Veros Bougeault-Lacarrere, the current production).  3 selects
-    # NEMO nn_mxl=3: the lup/ldown |dl/dz|<=e3t sweeps WITH the ln_mxl0 wind-
-    # stress surface anchor (l_sfc=max(rn_mxl0, vkarmn*2e5/(rho0*g)*|tau|)) that
-    # choice 2 omits — a larger upper-ocean mixing length -> more mixed-layer
-    # mixing -> cooler SST (the tropical-warm fix candidate).  The tripole
-    # k_profiles path already threads dz_ref/jacobian/taum so choice 3 is live.
-    # 4 selects NEMO nn_mxl=2 — the value ORCA1's namelist_cfg ACTUALLY sets
-    # (`nn_mxl = 2`, verified in RUN_GATEWAY/namelist_cfg).  Choices 3 and 4
-    # share the lup/ldown sweeps and the same eddy-coefficient LENGTH
-    # l_k = min(lup,ldn); they differ only in the dissipation length
-    # (tke.py:764-785): choice 3 uses l_eps = sqrt(lup*ldn), choice 4 uses
-    # l_eps = l_k = min(lup,ldn).  Since min <= sqrt(product), choice 4
-    # dissipates MORE (eps = c_eps*e^{3/2}/l_eps).
-    # NOTE (codex 2026-08-07 r1+r2, correcting an earlier claim of mine):
-    # do NOT say the diffusivity is identical.  Only the LENGTH l_k is
-    # shared.  A shorter l_eps raises the dissipation coefficient at fixed
-    # positive TKE (tke.py:1007), and K is recomputed from the updated TKE
-    # (tke.py:2153), so choice 4 CAN reduce TKE and alter K.  It need not:
-    # the two lengths can be equal, later trajectories differ in l_k too,
-    # and K can coincide at the floors/ceilings (tke.py:1530).  'Can alter',
-    # never 'must'.  Until 2026-08-06 argparse accepted 4 while this
-    # builder raised on it, so `--tke-mxl-choice 4` crashed the run.
-    if mxl_choice is not None:
-        # int(4.9) would silently truncate to 4; argparse blocks that via
-        # type=int but a PROGRAMMATIC caller does not (codex 2026-08-07 #5).
-        # Reject non-integral numerics (int(4.9)->4 would run choice-4 physics
-        # under a nonsense value) and anything outside the SHARED set.  bool is
-        # excluded explicitly: True == 1 would otherwise sneak through int().
-        if (isinstance(mxl_choice, bool)
-                or not isinstance(mxl_choice, (int, np.integer))
-                or int(mxl_choice) not in TKE_MXL_CHOICES):
-            raise ValueError(
-                f"orca1_zdftke_config mxl_choice {mxl_choice!r} invalid; expected "
-                f"an int in {TKE_MXL_CHOICES} (2=Veros Bougeault-Lacarrere, "
-                "3=NEMO nn_mxl=3, 4=NEMO nn_mxl=2 -- the value ORCA1's "
-                "namelist_cfg actually runs).")
-        _cfg = _cfg._replace(tke_mxl_choice=int(mxl_choice))
-    if n2_mode is not None:
-        # Scheme Literal -> validate at config-build time on the STATIC value,
-        # never a silent fallback (dispatch hardening).
-        _N2_MODES = ("insitu", "insitu_signed", "adiabatic", "nemo_bn2")
-        if n2_mode not in _N2_MODES:
-            raise ValueError(
-                f"orca1_zdftke_config n2_mode {n2_mode!r} invalid; expected "
-                f"one of {_N2_MODES}")
-        _cfg = _cfg._replace(n2_mode=n2_mode)
-    if n2_eos_form is not None:
-        _EOS_FORMS = ("seos", "teos10")
-        if n2_eos_form not in _EOS_FORMS:
-            raise ValueError(
-                f"orca1_zdftke_config n2_eos_form {n2_eos_form!r} invalid; "
-                f"expected one of {_EOS_FORMS}")
-        _cfg = _cfg._replace(n2_eos_form=n2_eos_form)
-    # Prognostic vs diagnostic TKE (``--tke-prognostic``).  DEFAULT keeps the
-    # card value (False = the DINO-validated quasi-steady Mode-B diagnostic, 3
-    # backward-Euler iters).  True selects NEMO's PROGNOSTIC en integration
-    # (Mode-A, one backward-Euler step/model-step carrying OceanState.tke) — the
-    # closure ACCUMULATES the diurnal-SW + wind TKE that mixes the tropical ML,
-    # the candidate for the tropical warm that the mixing-length levers can't
-    # touch.  The tripole implicit path carries state.tke
-    # (_tke_prognostic_active gates it) so this is live.
-    if prognostic is not None:
-        _cfg = _cfg._replace(prognostic=bool(prognostic))
-    # ORDERING: this block runs LAST because it VALIDATES AGAINST the
-    # resolved card -- surface_bc and tke_mxl_choice may themselves have
-    # been overridden above, and checking them before they are applied
-    # read the card defaults instead of the requested values (its own
-    # precondition test caught that).
-    # Surface TKE boundary PLACEMENT (``--tke-surface-bc-level``).  DEFAULT
-    # keeps the card value ("interior_pinned").  NEMO holds en(1) at the z=0
-    # W-point and SOLVES the tridiagonal from jk=2 (zdftke.F90:264,403-410),
-    # so its first interior interface is a genuinely solved row that receives
-    # downward TKE transport; "interior_pinned" pins that row itself, one
-    # w-level too deep, and a pinned row can receive no transport at all.
-    #
-    # The 2026-09-08 revert of this option is SUPERSEDED: it was reverted
-    # because the virtual-surface face distance was taken from dz_surface
-    # (the top cell's MIDPOINT depth, half e3t(1)), which doubled the surface
-    # coupling.  #1690 gave that face its own metric -- tke.py derives
-    # dz_face_surface = dz_ref[0]*jacobian internally, and k_profiles already
-    # threads dz_ref and the Jacobian on this path -- so the metric objection
-    # no longer applies.  The measured "~4% on its own" caveat DOES still
-    # stand; it came from an offline column probe, not a run.
-    if surface_bc_level is not None:
-        if surface_bc_level not in ("interior_pinned", "nemo_z0"):
-            raise ValueError(
-                f"orca1_zdftke_config surface_bc_level {surface_bc_level!r} "
-                "invalid; expected 'interior_pinned' (pin the first interior "
-                "interface) or 'nemo_z0' (NEMO's held z=0 row, solved from "
-                "jk=2).")
-        if (surface_bc_level == "nemo_z0"
-                and _cfg.surface_bc != "nemo_dirichlet"):
-            raise ValueError(
-                "tke_surface_bc_level='nemo_z0' requires "
-                "surface_bc='nemo_dirichlet': the virtual surface row IS the "
-                f"held Dirichlet value, and this card has {_cfg.surface_bc!r}.")
-        if surface_bc_level == "nemo_z0" and _cfg.tke_mxl_choice not in (3, 4):
-            raise ValueError(
-                "tke_surface_bc_level='nemo_z0' requires tke_mxl_choice 3 or "
-                "4: the surface viscosity comes from the ln_mxl0 anchor, and "
-                f"this card has tke_mxl_choice={_cfg.tke_mxl_choice}.")
-        _cfg = _cfg._replace(tke_surface_bc_level=surface_bc_level)
-
-    return _cfg
+from legoesm.ocean.fidelity.orca1_zdftke_card import (  # noqa: E402
+    TKE_MXL_CHOICES, mpas_tke_card_environment, orca1_zdftke_config,
+)
 
 
 def ah_profile_from_file(grid, path, A_h_base: float):
@@ -1309,6 +700,215 @@ def ah_profile_from_file(grid, path, A_h_base: float):
           f"{lat_deg[int(np.argmin(prof))]:.1f}) max {prof.max():.4f}; "
           f"A_h_base {A_h_base:g}")
     return tuple(float(x) for x in prof)
+
+
+def attach_nemo_ldf_fields(z_coord, grid, mesh_path, ldf_path, domcfg_path,
+                           rn_shlat: float):
+    """NEMO nn_ahm_ijk_t=-30 lateral viscosity on the full eORCA1 tripole.
+
+    ``eddy_viscosity_3D.nc`` and ``domain_cfg.nc`` hold NEMO's INNER domain
+    (331 x 360, no halo): file (r, c) is mesh-mask (jj=r, ji=c+1).  The model
+    carries the full 332 x 362 mesh, so T (j, i) = file (j, i-1) and the
+    vertex (j, i) -- SW corner of T (j, i), i.e. NEMO F (ji=i-1, jj=j-1) --
+    = file (j-1, i-2); cyclic halo columns wrap mod 360.  Both mappings are
+    checked against the mesh coordinates before use.  The top (fold halo) row
+    copies the row below: the file is uniform there (asserted).
+
+    ahmt is multiplied by tmask and ahmf by NEMO's rn_shlat fmask
+    (ldfdyn.F90:329-330, dommsk.F90:207-210).  The coefficient read itself is
+    the shared NEMO -30 reader (``build_orca2_ldf_dyn_coefficients``, halo
+    layout); this wrapper adds the eORCA1 checks and e3f_0.
+    """
+    import netCDF4 as nc4
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+        nemo_shlat_vertex_mask, per_level_viscosity_masks)
+    from legoesm.ocean.fidelity.nemo_testcase_recipe import (
+        build_orca2_ldf_dyn_coefficients)
+
+    def _read(path, names):
+        ds = nc4.Dataset(path)
+        try:
+            return [np.asarray(ds.variables[n][:], dtype=np.float64).squeeze()
+                    for n in names]
+        finally:
+            ds.close()
+
+    ahmt_f, ahmf_f, lat_f = _read(ldf_path, ("ahmt_3d", "ahmf_3d", "nav_lat"))
+    e3f_f, gphif_d = _read(domcfg_path, ("e3f_0", "gphif"))
+    gphit_m, gphif_m = _read(mesh_path, ("gphit", "gphif"))
+    nk = int(z_coord.n_levels)
+    n_lat, n_lon = int(grid.n_lat), int(grid.n_lon)
+    if (n_lat, n_lon) != (332, 362) or ahmt_f.shape != (nk, 331, 360) \
+            or e3f_f.shape != (nk, 331, 360):
+        raise SystemExit(
+            f"--nemo-ldf-file expects the full 332x362 eORCA1 tripole and "
+            f"({nk},331,360) inner-domain files; got grid {(n_lat, n_lon)}, "
+            f"ldf {ahmt_f.shape}, domain_cfg {e3f_f.shape}")
+    ci_t = (np.arange(n_lon) - 1) % 360            # T col i  -> file col
+    ci_f = (np.arange(n_lon + 1) - 2) % 360        # vertex col i -> file col
+    # coordinate checks (degrees; files are float32)
+    d_t = np.max(np.abs(lat_f[:, ci_t] - gphit_m[:331]))
+    d_f = np.max(np.abs(gphif_d[:, ci_f[1:]] - gphif_m[:331, :]))  # vertex i -> mesh F col i-1
+    if d_t > 1e-4 or d_f > 1e-4:
+        raise SystemExit(f"--nemo-ldf-file index mapping failed: T {d_t:.2e}, F {d_f:.2e} deg")
+    for nm, a in (("ahmt_3d", ahmt_f), ("ahmf_3d", ahmf_f)):
+        if np.ptp(a[:, -3:]) != 0.0:
+            raise SystemExit(f"{ldf_path}: {nm} not uniform in the top rows; "
+                             "the fold-row copy would not be exact")
+
+    def _to_F(a, south):                            # -> (333,363,nk)
+        out = a[:, :, ci_f].transpose(1, 2, 0)
+        return np.concatenate([south, out, out[-1:]], axis=0)
+
+    dtype = z_coord.h_partial.dtype
+    tmask = np.asarray(z_coord.is_active, dtype=np.float64)
+    _, _um3, _vm3, _vx3 = per_level_viscosity_masks(
+        z_coord.is_active, grid, None, None, None, None, jnp.float64)
+    fmask = np.asarray(nemo_shlat_vertex_mask(_vx3, _um3, _vm3, rn_shlat,
+                                              grid=grid), dtype=np.float64)
+    ahmt, ahmf = build_orca2_ldf_dyn_coefficients(
+        ldf_path, tmask, fmask, halo_layout=True)
+    e3f = _to_F(e3f_f, np.broadcast_to(np.asarray(z_coord.dz_ref, np.float64),
+                                       (1, n_lon + 1, nk)))
+    print(f"[nemo-ldf] {ldf_path}: ahmt {ahmt[tmask > 0].min():g}..{ahmt.max():g} "
+          f"m2/s; rn_shlat={rn_shlat:g}: coastal F points "
+          f"{int(((fmask > 0) & (fmask != 1)).sum())}, wet-interior "
+          f"{int((fmask == 1).sum())}; e3f_0 from {domcfg_path}")
+    return z_coord._replace(nemo_ldf_ahmt=jnp.asarray(ahmt, dtype),
+                            nemo_ldf_ahmf=jnp.asarray(ahmf, dtype),
+                            nemo_e3f_0=jnp.asarray(e3f, dtype))
+
+
+def nemo_ldf_nearest(ldf_path, domcfg_path, lat_rad, lon_rad, lev_idx):
+    """ahmt_3d / ahmf_3d of eddy_viscosity_3D.nc at the NEAREST NEMO T / F point
+    of each target (lat_rad, lon_rad), at NEMO level ``lev_idx[k]`` for target
+    layer k.  Returns two (n_target, len(lev_idx)) arrays.  The ORCA1 file is
+    positive everywhere (NEMO masks it after reading, ldfdyn.F90:329-330), so a
+    land source point still carries a smooth, sane value.
+    ponytail: nearest neighbour; the file is piecewise smooth (1000..20000 m2/s
+    ramps over >5 degrees) at ~1-degree spacing, so bilinear buys little.
+    """
+    import netCDF4 as nc4
+    from legoesm.grids.regridding import inverse_distance_weights, latlon_to_xyz
+
+    def _read(path, names):
+        ds = nc4.Dataset(path)
+        try:
+            return [np.asarray(ds.variables[n][:], dtype=np.float64).squeeze()
+                    for n in names]
+        finally:
+            ds.close()
+
+    ahmt_f, ahmf_f, tlat, tlon = _read(
+        ldf_path, ("ahmt_3d", "ahmf_3d", "nav_lat", "nav_lon"))
+    flat, flon = _read(domcfg_path, ("gphif", "glamf"))
+    if ahmt_f.shape[1:] != (331, 360) or flat.shape != (331, 360):
+        raise SystemExit(f"--nemo-ldf-file expects (nk,331,360) ldf and (331,360) "
+                         f"domain_cfg; got {ahmt_f.shape}, {flat.shape}")
+    lev_idx = np.asarray(lev_idx, dtype=int)
+    tgt = latlon_to_xyz(np.asarray(lat_rad), np.asarray(lon_rad))
+    out = []
+    for fld, la, lo in ((ahmt_f, tlat, tlon), (ahmf_f, flat, flon)):
+        i, _ = inverse_distance_weights(
+            latlon_to_xyz(np.radians(la.ravel()), np.radians(lo.ravel())), tgt, 1)
+        out.append(fld.reshape(fld.shape[0], -1)[lev_idx][:, i[:, 0]].T)
+    return out[0], out[1]
+
+
+def attach_nemo_ldf_fields_mpas(z_coord, mesh, ldf_path, domcfg_path,
+                                rn_shlat: float):
+    """NEMO nn_ahm_ijk_t=-30 viscosity on the MPAS Voronoi mesh.
+
+    ahmt_3d at the nearest NEMO T point of each cell centre, ahmf_3d at the
+    nearest NEMO F point of each vertex (``nemo_ldf_nearest``), same 75
+    levels.  ahmt * cell activity; ahmf * nemo_vertex_shlat_factor_3d (NEMO
+    fmask carried to triangles by wet kite area).
+    """
+    from legoesm.core.operators_voronoi import nemo_vertex_shlat_factor_3d
+
+    nk = int(z_coord.n_levels)
+    if nk != 75:
+        raise SystemExit(f"--nemo-ldf-file on MPAS expects NEMO's 75 levels; got {nk}")
+    lev = np.arange(nk)
+    ahmt, _ = nemo_ldf_nearest(ldf_path, domcfg_path, mesh.latCell,
+                                   mesh.lonCell, lev)            # (nCells, nk)
+    _, ahmf = nemo_ldf_nearest(ldf_path, domcfg_path, mesh.latVertex,
+                                   mesh.lonVertex, lev)          # (nVertices, nk)
+    act = np.asarray(z_coord.is_active, dtype=np.float64)
+    fac = np.asarray(nemo_vertex_shlat_factor_3d(z_coord.is_active, mesh, rn_shlat),
+                     dtype=np.float64)
+    dtype = z_coord.h_partial.dtype
+    print(f"[nemo-ldf] MPAS {ldf_path}: ahmt {ahmt[act > 0].min():g}..{ahmt.max():g} "
+          f"m2/s at {ahmt.shape[0]} cells; rn_shlat={rn_shlat:g}: coastal vertex "
+          f"factor range {fac[(fac > 0) & (fac != 1)].min() if np.any((fac > 0) & (fac != 1)) else 0:.3f}"
+          f"..{fac.max():.3f}")
+    return z_coord._replace(nemo_ldf_ahmt=jnp.asarray(ahmt * act, dtype),
+                            nemo_ldf_ahmf=jnp.asarray(ahmf * fac, dtype))
+
+
+def nemo_ldf_fesom(mesh, ldf_path, domcfg_path, rn_shlat: float):
+    """(ahm_node (nod2D, nl), rn_shlat) for fesom_jax's ``visc_nemo`` (element-edge
+    harmonic viscosity, fesom_jax.momentum.visc_nemo_elem).
+
+    Horizontal: nearest NEMO T / F point of each node (geographic coords).
+    Vertical: each FESOM layer takes the NEMO level whose nav_lev is nearest its
+    mid-depth (the file varies up to 20x with depth). ahm = 0.5 (ahmt + ahmf)
+    (one coefficient for the edge Laplacian), times the node layer mask; the
+    wall condition is rn_shlat on edges with one wet side.
+    """
+    import netCDF4 as nc4
+
+    ds = nc4.Dataset(ldf_path)
+    try:
+        nav_lev = np.asarray(ds.variables["nav_lev"][:], dtype=np.float64)
+    finally:
+        ds.close()
+    zmid = np.abs(np.asarray(mesh.Z, dtype=np.float64))              # (nl-1,)
+    lev = np.abs(zmid[:, None] - nav_lev[None, :]).argmin(axis=1)
+    lev = np.append(lev, lev[-1])                                    # pad slot
+    geo = np.asarray(mesh.geo_coord_nod2D)
+    ahmt, ahmf = nemo_ldf_nearest(ldf_path, domcfg_path, geo[:, 1], geo[:, 0], lev)
+    lm = np.asarray(mesh.node_layer_mask, dtype=np.float64)
+    ahm = 0.5 * (ahmt + ahmf) * lm
+    print(f"[nemo-ldf] FESOM {ldf_path}: ahm {ahm[lm > 0].min():g}..{ahm.max():g} "
+          f"m2/s at {ahm.shape[0]} nodes x {ahm.shape[1]} slots; rn_shlat={rn_shlat:g} "
+          "on element walls")
+    return jnp.asarray(ahm), jnp.asarray(float(rn_shlat))
+
+
+def renormalise_ah_profile(lv, A_h_new: float):
+    """Change A_h without changing the viscosity the A_h profile specifies.
+
+    ``A_h_lat_profile`` holds RATIOS to the A_h in force and the Laplacian
+    applies the PRODUCT, so replacing A_h alone silently rescales the whole
+    profile by ``A_h_new / A_h_old``.  A viscosity schedule of 1e4 against a
+    profile normalised at 2e4 therefore applied HALF of the viscosity the
+    profile file named, for every segment, with nothing in the log saying so.
+
+    Returns a LateralViscosityConfig with ``A_h`` set to ``A_h_new`` and the
+    profile (both faces) rescaled so ``A_h * profile`` is unchanged.  Only the
+    Laplacian is touched -- the biharmonic rides on ``B_h`` and its own cosine
+    scaling and never sees this profile.
+    """
+    out = lv._replace(A_h=A_h_new)
+    if lv.A_h_lat_profile is None or float(A_h_new) == float(lv.A_h):
+        return out
+    if float(A_h_new) <= 0.0:
+        # codex: the schedule parser accepts A_h=0 ("no lateral viscosity"),
+        # which has no finite renormalisation -- it would divide by zero eight
+        # days into an eleven-hour job.  Refuse at the boundary and say what
+        # the two coherent choices are.
+        raise SystemExit(
+            f"--visc-schedule sets A_h={A_h_new:g} while --A-h-profile-file "
+            "prescribes a viscosity profile: switching the Laplacian off and "
+            "prescribing its magnitude from a file are contradictory. Drop "
+            "the profile file, or give the segment a positive A_h.")
+    r = float(lv.A_h) / float(A_h_new)
+    return out._replace(
+        A_h_lat_profile=tuple(float(p) * r for p in lv.A_h_lat_profile),
+        A_h_lat_profile_v=(None if lv.A_h_lat_profile_v is None
+                           else tuple(float(p) * r
+                                      for p in lv.A_h_lat_profile_v)))
 
 
 _EVD_TRIGGER_DESTS = ("convection_n2_mode", "convection_n2_eos",
@@ -1448,6 +1048,83 @@ def _checked_kappah_min(value):
         raise ValueError(f"--tke-kappah-min {value!r} must be >= 0")
     return v
 
+def assert_slow_forcing_pair_resolved(bt_cfg) -> None:
+    """Refuse NEMO's reference-thickness slow-forcing mean on a split-explicit
+    window without the carried external mode: there NEMO pairs the two
+    (dynspg_ts.F90:296,485-489) and the half pair is a hybrid over partial
+    cells.  Under the implicit-CN free surface there is no window to seed, so
+    the reference-thickness mean alone is the whole statement (user
+    2026-10-05).  Checked on the RESOLVED config so a --config YAML cannot
+    bypass it."""
+    if (getattr(bt_cfg, "barotropic_slow_forcing_depth_evaluation", "") == "nemo_literal"
+            and getattr(bt_cfg, "barotropic_solver", "explicit_substep") == "explicit_substep"
+            and not getattr(bt_cfg, "nemo_prognostic_barotropic_state", False)):
+        raise SystemExit("barotropic_slow_forcing_depth_evaluation=nemo_literal on "
+                         "the split-explicit solver needs the carried external mode "
+                         "(--nemo-carried-external-mode)")
+    if (getattr(bt_cfg, "barotropic_slow_forcing_depth_evaluation", "") == "nemo_literal"
+            and getattr(bt_cfg, "barotropic_solver", "") == "implicit_unsplit"):
+        # implicit_unsplit bypasses _step_impl, where the depth mean is built:
+        # the setting would be inert.
+        raise SystemExit("barotropic_slow_forcing_depth_evaluation=nemo_literal is "
+                         "inert under barotropic_solver='implicit_unsplit'")
+
+
+def attach_nemo_carried_pair(state, config, *, balanced_init=False, n_gpus=1):
+    """Allocate NEMO's carried external mode when the RESOLVED config selects it.
+
+    NEMO initialises uu_b/vv_b as the reference-thickness depth mean of the
+    initial velocity (istate.F90:149-152); every OMIP card starts from rest,
+    so that mean is exactly zero.  A non-rest start would need the reduction
+    and is refused rather than seeded wrong.  A restart then fills the pair
+    from its archive (the loader refuses an archive that never carried it).
+    """
+    from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
+        nemo_carried_barotropic_state_active)
+    if config is None or not nemo_carried_barotropic_state_active(config):
+        return state
+    # Checked on the RESOLVED config so a --config YAML cannot bypass them.
+    _solver = config.barotropic.barotropic_solver
+    if _solver != "explicit_substep":
+        raise SystemExit(f"carried external mode needs the split-explicit barotropic "
+                         f"solver; barotropic_solver={_solver!r} never rewrites uu_b/vv_b")
+    if balanced_init or (n_gpus or 1) > 1:
+        # ponytail: balanced init moves u/v after the zero pair is attached, and
+        # the latitude-sharded step has no v-face rule for vv_b; seed-after-init
+        # and a v-staggered vv_b entry are the upgrades if either is needed.
+        raise SystemExit("carried external mode is refused with --balanced-init "
+                         "or --n-gpus > 1")
+    _have = (getattr(state, "uu_b", None) is not None,
+             getattr(state, "vv_b", None) is not None)
+    if all(_have):
+        return state
+    if any(_have):
+        raise SystemExit("--nemo-carried-external-mode: the state carries only half "
+                         "of the uu_b/vv_b pair")
+    if bool(np.any(np.asarray(state.u.data) != 0)) or bool(np.any(np.asarray(state.v.data) != 0)):
+        raise SystemExit("--nemo-carried-external-mode: the initial velocity is not "
+                         "at rest, so a zero uu_b/vv_b would not be its depth mean")
+    from legoesm.core.field import Field
+    return state._replace(
+        uu_b=Field(data=jnp.zeros(state.u.data.shape[:-1], dtype=state.u.data.dtype),
+                   name="uu_b", dims=state.u.dims[:-1], units="m/s", staggering="edge"),
+        vv_b=Field(data=jnp.zeros(state.v.data.shape[:-1], dtype=state.v.data.dtype),
+                   name="vv_b", dims=state.v.dims[:-1], units="m/s", staggering="edge"))
+
+
+def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
+    """--config ocean.* is applied AFTER the builders; refuse a YAML that
+    resolves either Coriolis flag to a different value than the CLI asked for
+    (same contract as the --kpp-ri-crit / --gateway-transports conflicts)."""
+    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving"):
+        want, got = getattr(args, name), resolved_cfg.flat_get(name)
+        if want is not None and got != want:
+            raise ValueError(
+                f"--{name.replace('_', '-')}={want!r} conflicts with --config: "
+                f"the YAML ocean block resolves {name} to {got!r} after the "
+                "builder applied the flag. Drop one of the two.")
+
+
 def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
     """Refuse a z=0 surface-TKE placement without a held Dirichlet value.
 
@@ -1478,9 +1155,12 @@ def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
                               tke_n2_mode=None, tke_n2_eos_form=None,
                               tke_prognostic=None, tke_kappa_convention=None,
                               tke_shear_production=None, tke_lc=None,
-                              tke_etau=None,
+                              tke_etau=None, tke_shear_avm_weighting=None,
+                              tke_prandtl_mode=None,
                               tke_preclosure_coeff_source=None,
-                              tke_kappah_min=None):
+                              tke_kappah_min=None, tke_buoyancy_sink=None,
+                              tke_step_evaluation=None,
+                              tke_langmuir_rhs_coupling=None):
     """``VerticalMixingConfig`` for ``--tripole-vmix`` (+ optional zdfiwm).
 
     ``tripole_vmix``: "none" (byte-identical no-closure default), "tke"
@@ -1517,9 +1197,14 @@ def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
                     ("--tke-prognostic", tke_prognostic),
                     ("--tke-kappa-convention", tke_kappa_convention),
                     ("--tke-shear-production", tke_shear_production),
+                    ("--tke-shear-avm-weighting", tke_shear_avm_weighting),
+                    ("--tke-prandtl-mode", tke_prandtl_mode),
                     ("--tke-preclosure-coeff-source",
                      tke_preclosure_coeff_source),
-                    ("--tke-kappah-min", tke_kappah_min)):
+                    ("--tke-kappah-min", tke_kappah_min),
+                    ("--tke-buoyancy-sink", tke_buoyancy_sink),
+                    ("--tke-step-evaluation", tke_step_evaluation),
+                    ("--tke-langmuir-rhs-coupling", tke_langmuir_rhs_coupling)):
         if _v is not None and tripole_vmix != "tke":
             raise ValueError(
                 f"{_fl} {_v!r} requires --tripole-vmix tke; got --tripole-vmix "
@@ -1536,9 +1221,17 @@ def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
                                    prognostic=tke_prognostic,
                                    kappa_convention=tke_kappa_convention,
                                    shear_production=tke_shear_production,
+                                   shear_avm_weighting=tke_shear_avm_weighting,
+                                   prandtl_mode=tke_prandtl_mode,
                                    lc=tke_lc, etau_mode=tke_etau,
                                    preclosure_coeff_source=(
-                                       tke_preclosure_coeff_source))
+                                       tke_preclosure_coeff_source),
+                                   buoyancy_sink=tke_buoyancy_sink,
+                                   step_evaluation=tke_step_evaluation,
+                                   langmuir_rhs_coupling=tke_langmuir_rhs_coupling)
+        print(f"[setup] TKE shear production: {_tke.tke_shear_production}, "
+              f"avm weighting: {_tke.tke_shear_avm_weighting}, "
+              f"Prandtl: {_tke.prandtl_mode}", flush=True)
         if tke_eice is not None:
             if int(tke_eice) not in (0, 1, 2, 3):
                 raise ValueError(
@@ -1575,13 +1268,20 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   woa_init: bool = False, woa_t=None, woa_s=None, n_gpus: int = 1,
                   pgf_scheme=None, A_h=None, B_h=None, K_bih=None, flat_bottom=False, A_h_eq_boost=None, A_h_eq_sigma_deg=None,
                   ke_gradient_scheme=None, partial_cell=False,
+                  nemo_een_coriolis=False,
+                  vertical_momentum_scheme=None,
                   lateral_side_bc=None, barotropic_coriolis=None,
                   lateral_viscosity_mask_levels=None, lateral_shlat=None,
                   adaptive_implicit_vertadv=None, bathy_smoothing_passes=0,
                   momentum_time_integrator=None, barotropic_solver=None,
                   barotropic_pcg_variant=None,
                   barotropic_diffusion_alpha=None, n_barotropic_substeps=None,
+                  barotropic_diffusion_book_transport=None,
+                  coriolis_baroclinic_operator=None,
+                  coriolis_energy_conserving=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
+                  barotropic_slow_forcing_depth_evaluation=None,
+                  nemo_carried_external_mode=None,
                   C_smag=None, C_leith=None, C_smag_lap=None,
                   momentum_advection=None, slope_foot_alpha=None,
                   slope_foot_n_levels=None, slope_foot_threshold=None,
@@ -1592,6 +1292,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   freeze_floor=None, freezing=None, ew_cyclic_overlap=None,
                   runoff_depth_spread_m=None, tracer_advection=None,
                   mle=None, dz_ref_override=None, t_depth_ref_override=None,
+                  attach_nemo_ladders=False,
                   bottom_drag_scheme=None, bottom_drag_cd0=None,
                   bottom_drag_cdmax=None, bottom_drag_z0=None,
                   bottom_drag_ke0=None, iwm=None, iwm_forcing_file=None,
@@ -1601,10 +1302,13 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   tke_mxl_choice=None, tke_prognostic=None,
                   tke_n2_mode=None, tke_n2_eos_form=None,
                   tke_kappa_convention=None, tke_shear_production=None,
+                  tke_shear_avm_weighting=None, tke_prandtl_mode=None,
                   tke_lc=None, tke_etau=None,
                   tke_preclosure_coeff_source=None,
-                  tke_kappah_min=None,
-                  A_h_profile_file=None,
+                  tke_kappah_min=None, tke_buoyancy_sink=None,
+                  tke_step_evaluation=None,
+                  tke_langmuir_rhs_coupling=None,
+                  A_h_profile_file=None, nemo_ldf_file=None,
                   gm_treguier=False, gm_aei0=_GM_AEI0_DEFAULT,
                   gm_kappa_min=_GM_KAPPA_MIN_DEFAULT,
                   gm_slope_scheme=None, gm_bolus_advection=None,
@@ -1672,7 +1376,12 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         forcing_mode="jra55_do_tropical",
         dz_ref_override=dz_ref_override,
         t_depth_ref_override=t_depth_ref_override,
+        attach_nemo_ladders=attach_nemo_ladders,
     )
+    # nemo_div_curl (the read-file path) builds its own per-level masks; main's
+    # vector-Laplacian per_level masks do not apply there.
+    if lateral_viscosity_mask_levels is None and nemo_ldf_file:
+        lateral_viscosity_mask_levels = "surface"
     # Optional dycore-stability overrides (for WOA cold-start tuning): rebuild
     # the config + model from run_omip's validated tripole base, changing only
     # the requested knobs (e.g. pgf_scheme="smc03", higher A_h/B_h).
@@ -1681,18 +1390,37 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("A_h_eq_boost", A_h_eq_boost),
                               ("A_h_eq_sigma_deg", A_h_eq_sigma_deg),
                               ("ke_gradient_scheme", ke_gradient_scheme),
+                              ("vertical_momentum_scheme", vertical_momentum_scheme),
                               ("lateral_side_bc", lateral_side_bc),
                               ("lateral_viscosity_mask_levels", lateral_viscosity_mask_levels),
                               ("lateral_shlat", lateral_shlat),
                               ("barotropic_coriolis", barotropic_coriolis),
+                              ("lateral_viscosity_operator",
+                               "nemo_div_curl" if nemo_ldf_file else None),
+                              ("lateral_viscosity_e3_weighting",
+                               "nemo_e3" if nemo_ldf_file else None),
+                              ("lateral_viscosity_coefficient_source",
+                               "nemo_ahm_3d_file" if nemo_ldf_file else None),
+                              ("lateral_viscosity_file_coastal",
+                               "nemo_fmask" if nemo_ldf_file else None),
                               ("adaptive_implicit_vertadv", adaptive_implicit_vertadv),
                               ("momentum_time_integrator", momentum_time_integrator),
                               ("barotropic_solver", barotropic_solver),
                               ("barotropic_implicit_pcg_variant",
                                barotropic_pcg_variant),
                               ("barotropic_diffusion_alpha", barotropic_diffusion_alpha),
+                              ("barotropic_diffusion_book_transport",
+                               barotropic_diffusion_book_transport),
+                              ("coriolis_baroclinic_operator",
+                               coriolis_baroclinic_operator),
+                              ("coriolis_energy_conserving",
+                               coriolis_energy_conserving),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
+                              ("barotropic_slow_forcing_depth_evaluation",
+                               barotropic_slow_forcing_depth_evaluation),
+                              ("nemo_prognostic_barotropic_state",
+                               nemo_carried_external_mode),
                               ("bottom_drag_r", bottom_drag_r),
                               ("bottom_drag_scheme", bottom_drag_scheme),
                               ("bottom_drag_cd0", bottom_drag_cd0),
@@ -1715,6 +1443,17 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("tracer_advection", tracer_advection),
                               ("prescribed_flow", prescribed_flow),
                               ) if v is not None}
+    if nemo_een_coriolis:
+        # NEMO ORCA1 &namdyn_vor ln_dynvor_een: planetary f rides the EEN triad
+        # with the relative vorticity (een_total), which needs the Matsuno split
+        # OFF (explicit_ab2) or f is applied twice, and vor_een's face-width
+        # weighting (dynvor.F90:791-806). ponytail: vertex f = tripole f_v (v-face
+        # mean), exact where lat depends on j only; NEMO ff_f(gphif) north of the
+        # ORCA distortion is the upgrade if this goes to production.
+        _ovr.update(vorticity_scheme="een_total", coriolis_scheme="explicit_ab2",
+                    een_metric_weighting="nemo")
+        print("[setup] tripole Coriolis: NEMO EEN (een_total + explicit_ab2 + "
+              "nemo face-width weighting)")
     if pgf_scheme == "nemo_sco":
         # NOT a free choice, and the same shape as the msc_stabilize pairing
         # below: the PGF raises unless pgf_quadrature="nemo_trapezoid",
@@ -1881,8 +1620,13 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
             tke_n2_mode=tke_n2_mode, tke_n2_eos_form=tke_n2_eos_form,
             tke_kappa_convention=tke_kappa_convention,
             tke_shear_production=tke_shear_production,
+            tke_shear_avm_weighting=tke_shear_avm_weighting,
+            tke_prandtl_mode=tke_prandtl_mode,
             tke_lc=tke_lc, tke_etau=tke_etau,
             tke_preclosure_coeff_source=tke_preclosure_coeff_source,
+            tke_buoyancy_sink=tke_buoyancy_sink,
+            tke_step_evaluation=tke_step_evaluation,
+            tke_langmuir_rhs_coupling=tke_langmuir_rhs_coupling,
             tke_kappah_min=tke_kappah_min)
         if _use_vmix:
             print(f"[setup] tripole vertical-mixing closure: {tripole_vmix}"
@@ -2049,6 +1793,14 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
             z_coord, H_bathy, land_mask, smoothing_passes=bathy_smoothing_passes,
             min_levels=min_levels)
         model = LatLonCGridOceanModel(grid, z_coord, config)
+    if nemo_ldf_file:
+        from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+            LatLonCGridOceanModel,
+        )
+        z_coord = attach_nemo_ldf_fields(
+            z_coord, model.grid, mesh_path, nemo_ldf_file, nemo_domain_cfg,
+            rn_shlat={"no_slip": 2.0, "free_slip": 0.0}[lateral_side_bc])
+        model = LatLonCGridOceanModel(grid, z_coord, config)
     if iwm is not None and iwm.enabled:
         # FINAL model build with the zdfiwm maps (after every config /
         # z_coord rebuild above).  On the eORCA1 tripole the forcing file
@@ -2108,7 +1860,12 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   momentum_time_integrator=None, barotropic_solver=None,
                   barotropic_pcg_variant=None,
                   barotropic_diffusion_alpha=None, n_barotropic_substeps=None,
+                  barotropic_diffusion_book_transport=None,
+                  coriolis_baroclinic_operator=None,
+                  coriolis_energy_conserving=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
+                  barotropic_slow_forcing_depth_evaluation=None,
+                  nemo_carried_external_mode=None,
                   C_smag=None, C_leith=None, C_smag_lap=None,
                   momentum_advection=None, slope_foot_alpha=None,
                   slope_foot_n_levels=None, slope_foot_threshold=None,
@@ -2165,8 +1922,18 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                               ("barotropic_implicit_pcg_variant",
                                barotropic_pcg_variant),
                               ("barotropic_diffusion_alpha", barotropic_diffusion_alpha),
+                              ("barotropic_diffusion_book_transport",
+                               barotropic_diffusion_book_transport),
+                              ("coriolis_baroclinic_operator",
+                               coriolis_baroclinic_operator),
+                              ("coriolis_energy_conserving",
+                               coriolis_energy_conserving),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
+                              ("barotropic_slow_forcing_depth_evaluation",
+                               barotropic_slow_forcing_depth_evaluation),
+                              ("nemo_prognostic_barotropic_state",
+                               nemo_carried_external_mode),
                               ("bottom_drag_r", bottom_drag_r),
                               ("bottom_drag_scheme", bottom_drag_scheme),
                               ("bottom_drag_cd0", bottom_drag_cd0),
@@ -2446,7 +2213,9 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                        bathy_smoothing_passes=0,
                        smc03_bottom_2nd_order=None,
                        barotropic_sw_div_damp_factor=None,
-                       barotropic_sw_damp_v=None):
+                       barotropic_sw_damp_v=None,
+                       tracer_advection_constant_preserving=None,
+                       tracer_diffusion_no_flux_coast=None):
     """Build a cubed-sphere ocean (FV3 C-D grid baroclinic backend) with NEMO's
     OWN eORCA1 bathymetry/land-mask regridded onto the cube cell centres, for the
     faithful CORE-II comparison. The 3rd grid; reuses run_omip._create_setup (FC +
@@ -2513,6 +2282,10 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                               ("div_damp_4", div_damp_4),
                               ("baroclinic_rk3", baroclinic_rk3),
                               ("velocity_ceiling", velocity_ceiling),
+                              ("tracer_advection_constant_preserving",
+                               tracer_advection_constant_preserving),
+                              ("tracer_diffusion_no_flux_coast",
+                               tracer_diffusion_no_flux_coast),
                               ("pgf_scheme", pgf_scheme),
                               ("bottom_drag_r", bottom_drag_r),
                               ("bottom_drag_bbl_thickness",
@@ -2618,12 +2391,20 @@ _FESOM_WIRED_DESTS = frozenset({
     # non-default dest that is not listed here, so omitting them made both
     # flags UNREACHABLE on this lane while looking wired (codex, gap 12).
     "ice_exchange", "forcing_time_interp", "chl_remap",
+    # threaded into the fesom loop's surface, ice and freshwater samplers;
+    # nemo_scrip still dies in the sampler's tripole-shape guard.
+    "forcing_remap",
     "grid", "fesom_mesh_dir", "fesom_ic_dir", "fesom_unforced", "dt", "years",
     # vertical-mixing closure + the zdftke card knobs it consumes (same set
     # the MPAS lane threads; _validate_tke_card_grid gates them):
-    "fesom_vmix", "tke_eice", "tke_surface_bc", "tke_mxl_choice",
+    "fesom_vmix", "tke_eice", "tke_surface_bc", "tke_surface_bc_level", "tke_mxl_choice",
+    # NEMO zdfevd on the legoesm_tke bridge (apply_nemo_evd)
+    "convection", "convection_K_conv", "convection_K_bg",
+    "convection_n2_mode", "convection_n2_eos", "convection_trigger",
+    "convection_n2_threshold", "convection_evd_composition",
     "tke_prognostic", "tke_n2_mode", "tke_n2_eos_form", "tke_kappa_convention",
-    "tke_shear_production", "tke_lc", "tke_etau",
+    "tke_shear_production", "tke_lc", "tke_etau", "tke_langmuir_rhs_coupling",
+    "tke_prandtl_mode", "tke_shear_avm_weighting",
     "snapshot_every_days", "output", "smoke",
     # B2+B3 forcing selectors, wired through the fesom forced loop:
     "emp_freshwater", "dm2dc", "sw_rgb_chl", "chl_file", "forcing_path",
@@ -2631,6 +2412,7 @@ _FESOM_WIRED_DESTS = frozenset({
     # B4 — prognostic sea ice (legoESM ice, free-drift, 1 category):
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
+    "ice_ocean_heat_scheme",
     # B4 — SSS restoring, both channels: water_flux (NEMO nn_sssr=2) enters
     # via fw.restoring, tracer is the post-step edit through
     # with_surface_salinity:
@@ -2639,14 +2421,21 @@ _FESOM_WIRED_DESTS = frozenset({
     "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_regions",
     # B4 — Dai-Trenberth runoff (node-adjacency coastal spread from
     # mesh.edges via FesomOceanGrid.cellsOnCell):
-    "runoff", "runoff_spread_passes", "river_mouth_restoring_gate",
+    "runoff", "runoff_spread_passes", "runoff_regrid", "river_mouth_restoring_gate",
     # NEMO zdfiwm (ln_zdfiwm=T in ORCA1): spliced additively onto the legoESM
     # closure by the FESOM TKE bridge, exactly as MPASOceanModel does.
     "iwm", "iwm_forcing_file",
+    # IWM N2 input, read by build_iwm_config_from_args; the FESOM bridge
+    # computes nemo_bn2 on its own layers (fesom_integration.py):
+    "iwm_n2_mode", "iwm_n2_eos_form",
     # B4 — NEMO-monthly / WOA initial condition (--nemo-init-tint is the
     # Dec/Jan blend NEMO itself starts from; build_fesom_ocean takes it):
     "nemo_monthly_init", "nemo_init_month", "nemo_init_tint",
     "woa_init", "woa_t", "woa_s",
+    "nemo_ldf_file", "lateral_side_bc", "nemo_domain_cfg",
+    "state_accumulate", "mld_accumulate",
+    # NEMO dynzad vertical momentum on FESOM elements (fesom_jax vertical="nemo_advective")
+    "vertical_momentum_scheme",
 })
 
 # B4 selectors that CONSUME the forced loop's forcing/coupling — meaningless
@@ -2658,10 +2447,11 @@ _FESOM_FORCED_ONLY_DESTS = (
     "dm2dc", "sw_rgb_chl", "chl_file",
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
+    "ice_ocean_heat_scheme",
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
     "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_regions",
-    "runoff", "runoff_spread_passes", "river_mouth_restoring_gate",
+    "runoff", "runoff_spread_passes", "runoff_regrid", "river_mouth_restoring_gate",
     # NEMO zdfiwm (ln_zdfiwm=T in ORCA1): spliced additively onto the legoESM
     # closure by the FESOM TKE bridge, exactly as MPASOceanModel does.
     "iwm", "iwm_forcing_file",
@@ -2752,7 +2542,12 @@ def build_fesom_ocean(mesh_dir: str, dt: float, ic_dir: str | None = None, *,
                       nemo_init_tint: bool = False,
                       woa_init: bool = False, woa_t=None, woa_s=None,
                       vertical_mixing: str = "fesom", vmix_config=None,
-                      iwm_forcing_file: str | None = None):
+                      iwm_forcing_file: str | None = None,
+                      nemo_ldf_file: str | None = None,
+                      nemo_domain_cfg: str | None = None,
+                      lateral_side_bc: str | None = None,
+                      vertical_momentum_scheme: str | None = None,
+                      evd_config=None):
     """FESOM core in the OMIP driver (three-grid unification B1; IC B4).
 
     Loads the REAL-bathymetry fesom_jax mesh (NOT the idealized
@@ -2792,7 +2587,9 @@ def build_fesom_ocean(mesh_dir: str, dt: float, ic_dir: str | None = None, *,
                               dz_ref=_dz_ref)
     config = FesomOceanConfig(dt=float(dt), vertical_coordinate="zstar",
                               constants="legoesm",
-                              vertical_mixing=str(vertical_mixing))
+                              vertical_mixing=str(vertical_mixing),
+                              **({"vertical_momentum_scheme": vertical_momentum_scheme}
+                                 if vertical_momentum_scheme is not None else {}))
     # zdfiwm maps on the node cloud (paired lat/lon, the MPAS pattern): the
     # atlas is remapped here, K_iwm is recomputed from FESOM's own N2 inside
     # the closure bridge.
@@ -2808,8 +2605,13 @@ def build_fesom_ocean(mesh_dir: str, dt: float, ic_dir: str | None = None, *,
             land_mask=np.asarray(mesh.node_layer_mask[:, 0], dtype=np.float64),
             paired_cells=True)
         print(f"[setup] fesom zdfiwm ENABLED (maps={iwm_forcing_file})")
+    _visc_nemo = (nemo_ldf_fesom(
+        mesh, nemo_ldf_file, nemo_domain_cfg,
+        rn_shlat={"no_slip": 2.0, "free_slip": 0.0}[lateral_side_bc])
+        if nemo_ldf_file else None)
     model = FesomOceanModel(mesh, z_coord, config, vmix_config=vmix_config,
-                            iwm_forcing=_iwm_maps)
+                            iwm_forcing=_iwm_maps, visc_nemo=_visc_nemo,
+                            evd_config=evd_config)
     if ic_dir:
         from fesom_jax.phc_ic import cold_start_state
         # seed_sea_ice=False: the PHC cold start would seed a static
@@ -3047,6 +2849,8 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             ice_config = ice_config._replace(
                 ocean_heat_transfer_coeff=float(args.ice_ocean_heat_coeff))
         ice_config = ice_config._replace(
+            ocean_heat_flux_scheme=str(args.ice_ocean_heat_scheme))
+        ice_config = ice_config._replace(
             lead_freeze_source=str(args.ice_lead_freeze_source))
         # Gap 11: named oracle exchange-coefficient set. None = unchanged.
         ice_config = apply_ice_exchange_set(ice_config, args.ice_exchange)
@@ -3132,9 +2936,13 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
                 and int(args.runoff_spread_passes) < 0:
             raise SystemExit("--runoff-spread-passes must be >= 0 "
                              f"(got {args.runoff_spread_passes})")
-        # Default 8 passes, matching the MPAS unstructured default (same
-        # mechanism: the IDW k=4 regrid concentrates each river into ~4
-        # cells; see the MPAS spread-passes sensitivity note in main()).
+        # Default 8 passes, now the default on EVERY grid rather than on the
+        # unstructured ones only (harmonized 2026-09-23, user decision; see
+        # the note at the main path's resolution). The mechanism argued here
+        # originally -- the IDW k=4 regrid concentrates each river into ~4
+        # cells -- is real but was reasoning by analogy from MPAS; the
+        # measured sensitivity is still MPAS's, and no equivalent sweep has
+        # ever been run on this lane.
         _spread = (int(args.runoff_spread_passes)
                    if args.runoff_spread_passes is not None else 8)
         # Wet mask for the spread = TOP-LAYER wet nodes
@@ -3148,7 +2956,8 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             land_mask=_wet_top, spread_passes=_spread,
             # --isf is not wired on the fesom lane (gate-rejected), so the
             # surface runoff keeps the ice-shelf-melt component.
-            exclude_isf=False)
+            exclude_isf=False,
+            regrid=args.runoff_regrid)
 
     print(f"[fesom-forced] CORE-II bulk injection (B2+B3+B4): {n_steps} "
           f"steps of dt={dt}s, {n_rec} forcing records, "
@@ -3161,6 +2970,45 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
     manifest_path = _write_fesom_manifest(out, args, model,
                                           "fesom_b4_core2_forced",
                                           n_steps, dt, total_days)
+    # 5-day window means, as NEMO writes and the host lanes score
+    # (--state-accumulate / --mld-accumulate): same accumulator, node columns.
+    _facc = (_SurfaceFluxAccumulator()
+             if (args.state_accumulate or args.mld_accumulate) else None)
+    if _facc is not None:
+        _nreal = int(np.asarray(model.mesh.Z).size)
+        _zc_f = -jnp.asarray(model.mesh.Z)                        # positive-down
+        _Hb_f = -jnp.asarray(model.mesh.depth)
+        _wet_f = ((_zc_f[None, :] < _Hb_f[:, None])
+                  & jnp.asarray(model.mesh.node_layer_mask[:, :1])).astype(_zc_f.dtype)
+
+    def _fesom_acc_add(st):
+        inner = st.inner
+        mld = None
+        if args.mld_accumulate:
+            from legoesm.ocean.diagnostics import mixed_layer_depth
+            mld = mixed_layer_depth(inner.T[:, :_nreal], inner.S[:, :_nreal], _zc_f,
+                                    delta_sigma=0.01, wet_mask=_wet_f,
+                                    bottom_depth=_Hb_f)
+        facade = (types.SimpleNamespace(T=types.SimpleNamespace(data=inner.T),
+                                        S=types.SimpleNamespace(data=inner.S))
+                  if args.state_accumulate else None)
+        _facc.add(None, mld=mld, state=facade,
+                  dz=inner.hnode if args.state_accumulate else None)
+
+    _facc_last = {}
+
+    def _fesom_acc_drain():
+        # The final snapshot coincides with the last day snapshot when the run
+        # ends on a boundary; the window was drained there, so reuse it.
+        if _facc is None:
+            return None
+        got = {k: (v[:, :_nreal] if v.ndim == 2 and v.shape[1] == model.mesh.nl else v)
+               for k, v in _facc.drain(dt).items()}
+        if got:
+            _facc_last.clear()
+            _facc_last.update(got)
+        return dict(_facc_last)
+
     for step in range(1, n_steps + 1):
         it = _idx_t(step, dt, n_rec)
         _dm2dc_win = None
@@ -3186,6 +3034,8 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             state, forcing=forcing, idx_t=it,
             grid=grid, grid_type="fesom",
             dm2dc_window=_dm2dc_win,
+            forcing_remap=args.forcing_remap,
+            zeta_cap_width=args.most_zeta_cap_width,
         )
         if ramp < 1.0:
             sf = sf._replace(tau_x=sf.tau_x * ramp, tau_y=sf.tau_y * ramp,
@@ -3196,7 +3046,8 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
         # --- prognostic ice step (B4; mirrors the host loop's block) ------
         ice_resp = None
         if ice_config is not None:
-            forc_ice = sample_omip2_forcing(forcing, it, grid, "fesom")
+            forc_ice = sample_omip2_forcing(forcing, it, grid, "fesom",
+                                            forcing_remap=args.forcing_remap)
             if _dm2dc_win is not None:
                 # SAME diurnal SW modulation the ocean forcing gets — the
                 # ice tile must not integrate the raw daily-mean SW while
@@ -3236,7 +3087,9 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             fw = compute_omip2_freshwater_forcing(
                 state, forcing=forcing, idx_t=it, grid=grid,
                 grid_type="fesom", runoff_R=_R,
-                emp=args.emp_freshwater, ramp=ramp)
+                emp=args.emp_freshwater, ramp=ramp,
+                forcing_remap=args.forcing_remap,
+                zeta_cap_width=args.most_zeta_cap_width)
         if ice_resp is not None:
             # ONE shared, mask-aware partition (coupler.ocean_forcing):
             # open-water stress/evap/heat/SW x f_open=(1-A); ice basal
@@ -3315,14 +3168,18 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
                 state, S_target=_sss_tgt_step, ice_concentration=_sss_ice,
                 config=sss_restore_cfg, grid=grid, dt=dt,
                 river_runoff=_R_gate)
+        if _facc is not None:
+            _fesom_acc_add(state)
         if snap_every and step % snap_every == 0:
             d = int(round(step * dt / 86400.0))
-            write_snapshot(out, f"day{d:04d}", state.inner, model.mesh)
+            write_snapshot(out, f"day{d:04d}", state.inner, model.mesh,
+                           extra=_fesom_acc_drain())
     _T_fin = np.asarray(state.inner.T)
     if not np.all(np.isfinite(_T_fin)):
         raise SystemExit("fesom forced loop: non-finite temperature after "
                          f"{n_steps} steps — refusing to report success.")
-    write_snapshot(out, "final", state.inner, model.mesh)
+    write_snapshot(out, "final", state.inner, model.mesh,
+                   extra=_fesom_acc_drain())
     if ice_state is not None:
         # Final prognostic-ice state next to the ocean snapshot (the ice is
         # not part of the fesom inner state, so the ocean snapshot alone
@@ -3349,6 +3206,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      partial_cell=False, dz_ref_override=None,
                      n_barotropic_substeps=None,
                      barotropic_solver=None, barotropic_pcg_variant=None,
+                     barotropic_diffusion_book_transport=None,
                      freeze_floor=None, freezing=None,
                      runoff_depth_spread_m=None, mle=None,
                      bottom_drag_scheme=None, bottom_drag_cd0=None,
@@ -3358,7 +3216,9 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      vertical_mixing=None, ew_cyclic_overlap=False,
                      no_gm_redi=False, K_zeta_bih=None,
                      gm_treguier=False, gm_aei0=_GM_AEI0_DEFAULT,
-                     gm_kappa_min=0.0):
+                     gm_kappa_min=0.0, nemo_ldf_file=None,
+                     lateral_side_bc=None, vertical_momentum_scheme=None,
+                     convection_cfg=None):
     """Build an MPAS (icosahedral Voronoi) ocean for the faithful CORE-II NEMO
     comparison — the 4th grid.  Reuses ``run_omip._create_setup('mpas', ...)``
     (the wired MPASOceanModel: KPP + GM/Redi + smc03 PGF + implicit-CN
@@ -3417,21 +3277,34 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
         #    convection (K_conv up to 1) that the tripole card does NOT run;
         #    under TKE the closure itself convects (kappaM_max ceiling), so
         #    the preset EVD would be a second, tripole-absent mixer.
-        from legoesm import constants as _const
         from legoesm.ocean.physics.convection.config import (
             OceanConvectionConfig,
         )
-        phys_tke = config.physics._replace(
-            convection=OceanConvectionConfig(scheme="none"),
-        )
-        config = config._replace(
-            physics=phys_tke,
-            A_v=_const.nu_ocean_molecular,   # same pair the tripole forces
-            K_v=1.0e-10)                     # NEMO avtb
+        # NEMO's zdfevd (ln_zdfevd=T on ORCA1) is the one convective mixer the
+        # card may add back: it REPLACES the closure K where bn2 fires
+        # (evd_composition="nemo_replace", ocean_model_mpas -> apply_nemo_evd).
+        if convection_cfg is None:
+            _conv = OceanConvectionConfig(scheme="none")
+        else:
+            from legoesm.ocean.physics.convection.enhanced_diffusion import (
+                resolve_evd_composition,
+            )
+            if resolve_evd_composition(convection_cfg) != "nemo_replace":
+                raise SystemExit(
+                    "MPAS TKE card: --convection enhanced_diffusion is wired "
+                    "only as NEMO's zdfevd (--convection-evd-composition "
+                    "nemo_replace --convection-n2-mode nemo_bn2).")
+            _conv = OceanConvectionConfig(scheme="enhanced_diffusion",
+                                          enhanced_diffusion=convection_cfg)
+        config = mpas_tke_card_environment(config, _conv)   # = tripole pair
 
         print("[setup] mpas TKE card: molecular backgrounds "
               "(A_v=1.4e-6, K_v=1e-10) + preset convection stripped "
-              "(tripole-equivalent closure environment)")
+              "(tripole-equivalent closure environment); convection="
+              f"{_conv.scheme}")
+    elif convection_cfg is not None:
+        raise SystemExit("MPAS: --convection enhanced_diffusion is wired only "
+                         "with --mpas-vmix tke (NEMO zdfevd on the TKE card).")
     if ddm is not None and ddm.enabled:
         raise SystemExit(
             "--double-diffusion is not wired on the MPAS vertical-mixing "
@@ -3452,9 +3325,12 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                               ("barotropic_solver", barotropic_solver),
                               ("barotropic_implicit_pcg_variant",
                                barotropic_pcg_variant),
+                              ("barotropic_diffusion_book_transport",
+                               barotropic_diffusion_book_transport),
                               ("freeze_floor", freeze_floor),
                               ("freezing", freezing),
-                              ("runoff_depth_spread_m", runoff_depth_spread_m))
+                              ("runoff_depth_spread_m", runoff_depth_spread_m),
+                              ("vertical_momentum_scheme", vertical_momentum_scheme))
             if v is not None}
     if _ovr:
         config = config._replace(**_ovr)
@@ -3554,6 +3430,10 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
         # min_levels=1 only: the make_partial_cell min_levels>1 path assumes a
         # 2-D leading axis; MPAS cells are 1-D (nCells,).
         z_coord, H_bathy, land_mask = make_partial_cell(z_coord, H_bathy, land_mask)
+    if nemo_ldf_file:
+        z_coord = attach_nemo_ldf_fields_mpas(
+            z_coord, mesh, nemo_ldf_file, nemo_domain_cfg,
+            rn_shlat={"no_slip": 2.0, "free_slip": 0.0}[lateral_side_bc])
 
     _iwm_maps = None
     if iwm is not None and iwm.enabled and iwm_forcing_file:
@@ -3823,6 +3703,9 @@ def _validate_tke_card_grid(grid, tripole_vmix="none", tke_eice=None,
                             tke_n2_mode=None, tke_n2_eos_form=None,
                             tke_lc=None, tke_etau=None,
                             tke_preclosure_coeff_source=None,
+                            tke_buoyancy_sink=None,
+                            tke_step_evaluation=None,
+                            tke_langmuir_rhs_coupling=None,
                             mpas_vmix="kpp",
                             fesom_vmix="fesom"):
     """Reject the zdftke card knobs unless the tke closure is active.
@@ -3883,6 +3766,44 @@ def _validate_tke_card_grid(grid, tripole_vmix="none", tke_eice=None,
     # tke_dissl) and nowhere else, so on MPAS or FESOM the flag would be
     # accepted and then quietly do nothing -- the exact silent-no-op this
     # validator exists to prevent.
+    if tke_buoyancy_sink is not None and not (
+            (grid == "tripole" and tripole_vmix == "tke")
+            or (grid == "mpas" and mpas_vmix == "tke")):
+        raise SystemExit(
+            "--tke-buoyancy-sink selects how the TKE closure discretises its "
+            "-K_T*N2 term; it takes effect ONLY where that closure runs "
+            "(--grid tripole --tripole-vmix tke, or --grid mpas --mpas-vmix "
+            f"tke). Got --grid {grid!r} --tripole-vmix {tripole_vmix!r} "
+            f"--mpas-vmix {mpas_vmix!r}.")
+    # The coupling lives in tke_vertical_mixing, the pre-mixing solve the
+    # tripole, MPAS (mpas_integration) and FESOM (fesom_integration) TKE
+    # bridges all call; anywhere else the flag would be a silent no-op.
+    if tke_langmuir_rhs_coupling is not None and not (
+            (grid == "tripole" and tripole_vmix == "tke")
+            or (grid == "mpas" and mpas_vmix == "tke")
+            or (grid == "fesom" and fesom_vmix == "legoesm_tke")):
+        raise SystemExit(
+            "--tke-langmuir-rhs-coupling takes effect ONLY where the legoESM "
+            "TKE closure runs (--grid tripole --tripole-vmix tke, --grid mpas "
+            "--mpas-vmix tke, --grid fesom --fesom-vmix legoesm_tke); got "
+            f"--grid {grid!r} --tripole-vmix {tripole_vmix!r} --mpas-vmix "
+            f"{mpas_vmix!r} --fesom-vmix {fesom_vmix!r}.")
+    if tke_step_evaluation is not None and not (
+            grid == "tripole" and tripole_vmix == "tke"):
+        raise SystemExit(
+            "--tke-step-evaluation selects the zdftke matrix/solver pair; it "
+            "takes effect ONLY on --grid tripole --tripole-vmix tke (the carried "
+            "avm_k/dissl it needs live on LatLonCGridOceanState). Got --grid "
+            f"{grid!r} --tripole-vmix {tripole_vmix!r}.")
+    if tke_step_evaluation == "nemo_literal" and not (
+            tke_surface_bc_level == "nemo_z0"
+            and tke_preclosure_coeff_source == "carried_previous_step"):
+        raise SystemExit(
+            "--tke-step-evaluation nemo_literal needs the NEMO z=0 surface row "
+            "and the carried avm_k/dissl: pass --tke-surface-bc-level nemo_z0 "
+            "--tke-preclosure-coeff-source carried_previous_step (got "
+            f"{tke_surface_bc_level!r} / {tke_preclosure_coeff_source!r}); the "
+            "closure would otherwise raise after the model is built.")
     if tke_preclosure_coeff_source is not None and not (
             grid == "tripole" and tripole_vmix == "tke"):
         raise SystemExit(
@@ -3954,8 +3875,24 @@ def _sum_runoff_components(fields, exclude_isf: bool):
     return total
 
 
+def _nearest_wet_target(src_lat_deg, src_lon_deg, tgt_lat_deg, tgt_lon_deg):
+    """Index into the target arrays of the nearest target point (great-circle
+    chord) for every source point, and that chord distance."""
+    from scipy.spatial import cKDTree
+    from legoesm.grids.regridding import latlon_to_xyz
+
+    def _xyz(lat, lon):
+        return latlon_to_xyz(np.deg2rad(np.asarray(lat, float)),
+                             np.deg2rad(np.asarray(lon, float)))
+
+    d, idx = cKDTree(_xyz(tgt_lat_deg, tgt_lon_deg)).query(
+        _xyz(src_lat_deg, src_lon_deg), k=1)
+    return idx, d
+
+
 def load_runoff_monthly(grid, grid_type, lat2d_deg, lon2d_deg, mesh_path,
-                        land_mask=None, spread_passes=2, exclude_isf=False):
+                        land_mask=None, spread_passes=8, exclude_isf=False,
+                        regrid="idw4"):
     """Load NEMO's Dai-Trenberth runoff (the SAME file NEMO ORCA1 uses) and regrid
     each climatological month onto the model grid. Total freshwater = rivers
     incl. iceberg melt (sorunoff) + ice-shelf melt (sornfisf) [kg/m²/s, +INTO
@@ -3964,6 +3901,12 @@ def load_runoff_monthly(grid, grid_type, lat2d_deg, lon2d_deg, mesh_path,
     the SSS comparison (runoff=0 made SSS only informational). Curvilinear ->
     model grid via the same IDW used for bathy; eORCA1 nav_lat/lon are the runoff
     file's own coords."""
+    if regrid not in ("idw4", "volume_nearest", "native"):
+        raise ValueError(f"runoff regrid {regrid!r}: expected 'idw4', 'volume_nearest' or 'native'")
+    if regrid == "native" and (grid_type != "tripole" or spread_passes != 0):
+        raise ValueError(
+            "runoff regrid 'native' is the eORCA1 file on its own grid: tripole only, "
+            f"with --runoff-spread-passes 0 (got grid {grid_type!r}, {spread_passes} passes)")
     import xarray as xr
     from legoesm.ocean.bathymetry import (
         laplacian_smooth_2d, laplacian_smooth_voronoi)
@@ -3995,11 +3938,60 @@ def load_runoff_monthly(grid, grid_type, lat2d_deg, lon2d_deg, mesh_path,
             f"runoff source area {A_src.shape} != runoff field {total.shape[1:]}: "
             f"domain_cfg e1t/e2t must match the Dai-Trenberth grid")
     A_tgt = np.asarray(grid.areaCell if hasattr(grid, "areaCell") else grid.area)
+    if regrid == "volume_nearest":
+        # Each discharge cell's VOLUME goes to its nearest wet target cell, so
+        # every river is conserved locally.  idw4 averages INTENSITY over the
+        # 4 nearest discharge cells and lets the global renorm move the deficit
+        # elsewhere (FESOM White Sea received 203 of NEMO's 3018 m3/s).
+        _tgt_wet = (ocean if ocean is not None
+                    else np.ones(np.asarray(lat2d_deg).shape, dtype=bool)).ravel()
+        _tgt_idx = np.flatnonzero(_tgt_wet)
+        _src_flat = np.flatnonzero(src_valid.ravel())
+        _dest, _ = _nearest_wet_target(
+            src_lat.ravel()[_src_flat], src_lon.ravel()[_src_flat],
+            np.asarray(lat2d_deg).ravel()[_tgt_idx],
+            np.asarray(lon2d_deg).ravel()[_tgt_idx])
+        _dest = _tgt_idx[_dest]
+        _A_tgt_flat = A_tgt.ravel()
+    if regrid == "native":
+        # NEMO reads sn_rnf with no weights file: the field IS on eORCA1 T points.
+        # File rows/cols = mesh rows 0..330, cols 1..360. The 2 cyclic halo columns
+        # stay 0: --ew-cyclic-overlap slaves their state each step, and a copy there
+        # would count the same river twice in every global freshwater sum.
+        # No renorm: interior cells carry NEMO's values exactly.
+        ny, nx = total.shape[1:]
+        if out.shape[1:] != (ny + 1, nx + 2):
+            raise ValueError(f"runoff native: grid {out.shape[1:]} != file {(ny, nx)} + (1 row, 2 halo cols)")
+        _dlat = np.abs(np.asarray(lat2d_deg)[:ny, 1:nx + 1] - src_lat)
+        _dlon = np.abs((np.asarray(lon2d_deg)[:ny, 1:nx + 1] - src_lon + 180.0) % 360.0 - 180.0)
+        if max(_dlat.max(), _dlon.max()) > 1e-3:
+            raise ValueError(f"runoff native: grid T points differ from the file's nav_lat/nav_lon "
+                             f"by up to {max(_dlat.max(), _dlon.max()):.3g} deg")
+        out[:, :ny, 1:nx + 1] = total
+        if ocean is not None:
+            # NEMO sbcrnf.F90:128: rnf = sf_rnf * smask0 -- discharge on land is dropped silently.
+            _dry = (out.sum(axis=0) > 0) & ~ocean
+            if _dry.any():
+                _lost = float((out.mean(axis=0) * A_tgt)[_dry].sum()) / 1.0e9
+                print(f"[setup] runoff native: {int(_dry.sum())} discharge cells on land dropped "
+                      f"(NEMO rnf*smask0), {_lost:.2e} Sv")
+            out[:, ~ocean] = 0.0
+        _src = float((total.mean(axis=0) * A_src).sum()) / 1.0e9
+        _tgt = float((out.mean(axis=0) * A_tgt).sum()) / 1.0e9
+        print(f"[setup] runoff: NATIVE eORCA1 field, {int(src_valid.sum())} discharge cells, "
+              f"no regrid/spread/renorm | src={_src:.4f} Sv target={_tgt:.4f} Sv")
+        return out
     for m in range(12):
-        # k=4 (NOT k=1: _regrid_curv_to_points assumes 2-D kNN -> k=1 crashes, codex HIGH)
-        Rm, _ = _regrid_curv_to_points(
-            total[m], src_lat, src_lon, src_valid,
-            lat2d_deg, lon2d_deg, k=4, max_deg=2.0)
+        if regrid == "volume_nearest":
+            _V = total[m].ravel()[_src_flat] * A_src.ravel()[_src_flat]   # kg/s
+            _acc = np.bincount(_dest, weights=_V, minlength=_A_tgt_flat.size)
+            Rm = (_acc / np.where(_A_tgt_flat > 0, _A_tgt_flat, 1.0)).reshape(
+                np.asarray(lat2d_deg).shape)
+        else:
+            # k=4 (NOT k=1: _regrid_curv_to_points assumes 2-D kNN -> k=1 crashes, codex HIGH)
+            Rm, _ = _regrid_curv_to_points(
+                total[m], src_lat, src_lon, src_valid,
+                lat2d_deg, lon2d_deg, k=4, max_deg=2.0)
         Rm = np.maximum(Rm, 0.0)
         # COASTAL SPREAD (codex conservation flag + SSS-quality): the NN/IDW
         # regrid concentrates each river in ~1 model cell -> over-fresh spots that
@@ -5895,6 +5887,15 @@ def _mht_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc: bool = True
         print(f"[transports] MHT diag skipped: {type(e).__name__}: {e}")
 
 
+def _day_tag(day: float) -> str:
+    """Snapshot tag: ``dayNNNN`` on whole days (unchanged for every existing
+    consumer), ``dayNNNN.fff`` for a sub-daily cadence, which previously
+    rounded to the integer and OVERWROTE the earlier snapshots of that day."""
+    if abs(day - round(day)) < 1e-6:
+        return f"day{int(round(day)):04d}"
+    return f"day{day:08.3f}"
+
+
 def _save_snapshot(out_dir: Path, tag: str, state, lat2d, lon2d, z_coord=None,
                    io_proc: bool = True, ice_state=None, grid=None,
                    step: int | None = None, day: float | None = None,
@@ -5959,12 +5960,20 @@ def _save_snapshot(out_dir: Path, tag: str, state, lat2d, lon2d, z_coord=None,
         _lm = np.asarray(state.land_mask.data, dtype=np.float64)
         _ic = np.asarray(ice_state.concentration.data, dtype=np.float64)
         _ih = np.asarray(ice_state.h_ice.data, dtype=np.float64)
+        _s = getattr(ice_state, "S_ice", None)
+        _is = None if _s is None else np.asarray(_s.data, dtype=np.float64)
         if _ic.ndim > _lm.ndim:  # multi-category: aggregate (n/a in this runner)
-            _vol = (_ic * _ih).sum(axis=-1)
+            _vc = _ic * _ih
+            _vol = _vc.sum(axis=-1)
+            if _is is not None:   # volume-weighted, so S_ice*c*h keeps the salt
+                _is = np.where(_vol > 0.0, (_vc * _is).sum(axis=-1)
+                               / np.maximum(_vol, 1.0e-30), 0.0)
             _ic = _ic.sum(axis=-1)
             _ih = np.where(_ic > 0.0, _vol / np.maximum(_ic, 1.0e-12), 0.0)
         save_kw["ice_concentration"] = _ic * _lm
         save_kw["ice_thickness"] = _ih * _lm
+        if _is is not None:
+            save_kw["ice_salinity"] = _is * _lm
     # MPAS has no separate v field; the scorer reads T/S/land_mask/lat_T/lon_T only.
     if getattr(state, "v", None) is not None:
         save_kw["v"] = np.asarray(state.v.data)
@@ -6037,6 +6046,236 @@ def _save_snapshot(out_dir: Path, tag: str, state, lat2d, lon2d, z_coord=None,
         return
     out_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out_dir / f"snapshot_{tag}.npz", **save_kw)
+
+
+class _SurfaceFluxAccumulator:
+    """Running mean of the APPLIED ocean surface fluxes over a snapshot window.
+
+    A snapshot pair gives the STATE change but not the boundary fluxes that
+    drove it, so no heat budget can be closed from snapshots alone -- see
+    ``omip_conservation_closure.py``, which refuses to fake the missing term.
+    This accumulates what the ocean was actually handed, at every step, and the
+    snapshot writer emits the window mean.
+
+    The fields are taken from the forcing object HANDED TO THE STEP, which on
+    the ice lane is the post-``blend_ice_ocean_forcing`` value, i.e. the
+    ice-partitioned flux the ocean really receives rather than the atmospheric
+    flux before partition.
+
+    Sums stay as device arrays so the hot loop never synchronises; the divide
+    and the host transfer happen once per window, in ``drain``.
+    """
+
+    _FIELDS = ("q_net", "sw_down", "tau_x", "tau_y")
+
+    def __init__(self):
+        self._sums = {}
+        self._n = 0
+
+    _STATE_FIELDS = ("T", "S")
+    # Plain window means of the velocities too (NEMO's uo/vo/wo are 5-day
+    # means; an instantaneous w against them read 6x at day 5). Staggered
+    # shapes, so no thickness weighting; skipped when the state lacks one.
+    _STATE_VEL_FIELDS = ("u", "v", "mass_flux_w")
+
+    def add(self, sf, mld=None, state=None, dz=None):
+        """Accumulate one step. ``mld`` and ``state`` are optional and share
+        the window; ``state`` contributes the 3-D T and S (the window mean the
+        oracle's 5-day output IS -- an instantaneous snapshot against it
+        aliases the diurnal cycle and the sampling phase).
+
+        The step count is incremented ONCE here, so a caller that supplies
+        only ``mld`` still gets a correctly normalised mean -- and a window
+        that mixes stepped-with-mld and stepped-without would show it, because
+        the mld sum would then cover fewer steps than the count says. The
+        driver adds both together at a single site so that cannot happen.
+        """
+        if sf is not None:
+            for name in self._FIELDS:
+                v = getattr(sf, name, None)
+                if v is None:
+                    continue
+                v = jnp.asarray(v)
+                prev = self._sums.get(name)
+                self._sums[name] = v if prev is None else prev + v
+        if mld is not None:
+            v = jnp.asarray(mld)
+            prev = self._sums.get("mld")
+            self._sums["mld"] = v if prev is None else prev + v
+        if state is not None:
+            # Sum in the widest available dtype: a float32 running sum of
+            # ~30 C over 2880 steps carries up to ~1e-3 C in the mean.
+            _acc_dtype = jax.dtypes.canonicalize_dtype(jnp.float64)
+            h = None if dz is None else jnp.asarray(dz, dtype=_acc_dtype)
+            for name in self._STATE_FIELDS:
+                v = jnp.asarray(getattr(state, name).data, dtype=_acc_dtype)
+                prev = self._sums.get(name)
+                self._sums[name] = v if prev is None else prev + v
+                if h is not None:
+                    # Sum(T h) / Sum(h) at drain = NEMO's @toce_e3t/@e3t.
+                    prev = self._sums.get(name + "_h")
+                    self._sums[name + "_h"] = v * h if prev is None else prev + v * h
+            if h is not None:
+                prev = self._sums.get("h")
+                self._sums["h"] = h if prev is None else prev + h
+            for name in self._STATE_VEL_FIELDS:
+                f = getattr(state, name, None)
+                if f is None:
+                    continue
+                v = jnp.asarray(getattr(f, "data", f), dtype=_acc_dtype)
+                prev = self._sums.get(name)
+                self._sums[name] = v if prev is None else prev + v
+        if sf is None and mld is None and state is None:
+            return
+        self._n += 1
+
+    def drain(self, dt=None):
+        """Window means as numpy, then reset for the next window.
+
+        Returns an empty dict when no step has been accumulated, so a window
+        that saw nothing writes NO key rather than a zero -- a zero flux is a
+        physically meaningful value and must never be manufactured by the
+        instrument.
+
+        ``dt`` is recorded so the window's ELAPSED TIME is recoverable from the
+        file alone (codex: the step count plus the endpoint step identify the
+        interval but not its duration, and a budget needs seconds).
+        """
+        if self._n == 0:
+            return {}
+        out = {f"{k}_mean": np.asarray(v / self._n)
+               for k, v in self._sums.items() if not k.endswith("_h")}
+        if "h" in self._sums:
+            # Thickness-weighted window means (NaN where the column is dry).
+            for name in self._STATE_FIELDS:
+                out[f"{name}_mean_hw"] = np.asarray(
+                    self._sums[name + "_h"] / self._sums["h"])
+        out["flux_mean_n_steps"] = np.asarray(self._n)
+        if dt is not None:
+            out["flux_mean_window_s"] = np.asarray(float(dt) * self._n)
+        self._sums, self._n = {}, 0
+        return out
+
+
+class _ZdfTrendAccumulator:
+    """Host-side running mean of the implicit vertical-diffusion T tendency.
+
+    The model hands each step's solve change ``(T_new - T_in)/dt`` [degC/s]
+    through ``io_callback`` (NEMO's ``ttrd_zdf``); the snapshot writes the
+    window mean as ``ttrd_zdf_mean``, plus the solve's diffusivity at interfaces
+    before the K33/ddm terms (``K_trd_mean``, NEMO avt - avt_evd).  Read-only.
+    """
+
+    _NSER = 30   # top levels kept in the per-step box series
+
+    def __init__(self, box_weight=None):
+        self._sum, self._ksum, self._n, self._total = None, None, 0, 0
+        # Optional (ny, nx) area weight of one box: per-step box-mean
+        # profiles (ttrd_series / K_series) for diurnal phasing.
+        self._w = None if box_weight is None else box_weight / box_weight.sum()
+        self._ser, self._kser = [], []
+
+    def __call__(self, x, k):
+        x = np.asarray(x, dtype=np.float64)
+        k = np.asarray(k, dtype=np.float64)
+        self._sum = x.copy() if self._sum is None else self._sum + x
+        self._ksum = k.copy() if self._ksum is None else self._ksum + k
+        if self._w is not None:
+            n = self._NSER
+            self._ser.append(np.tensordot(self._w, x[..., :n], axes=([0, 1], [0, 1])))
+            self._kser.append(np.tensordot(self._w, k[..., :n - 1], axes=([0, 1], [0, 1])))
+        self._n += 1
+        self._total += 1
+
+    def set_columns(self, mask):
+        """(ny, nx) bool: also keep every step's post-solve column at these cells."""
+        self._cj, self._ci = np.nonzero(mask)
+        self._col = {k: [] for k in ("col_T", "col_S", "col_u", "col_v", "col_K", "col_A",
+                                     "col_e", "col_eshear", "col_estrat", "col_ediss",
+                                     "col_bapplied")}
+
+    def col(self, T, S, u, v, K, A, e, eshear, estrat, ediss, bapplied):
+        """K/A: assembled solve coefficients (closure + IWM + backgrounds);
+        e: the updated TKE at the same interior interfaces (NEMO en(k+1));
+        eshear/estrat/ediss: TKE budget terms as NEMO's eshear_k/estrat_k/
+        ediss_k; bapplied: the buoyancy work the solve applied (NaN where the
+        lane does not return them)."""
+        n = self._NSER   # float32: storage; profiles only need ~1e-7 relative
+        for key, x, m in (("col_T", T, n), ("col_S", S, n), ("col_u", u, n),
+                          ("col_v", v, n), ("col_K", K, n - 1), ("col_A", A, n - 1),
+                          ("col_e", e, n - 1), ("col_eshear", eshear, n - 1),
+                          ("col_estrat", estrat, n - 1), ("col_ediss", ediss, n - 1),
+                          ("col_bapplied", bapplied, n - 1)):
+            self._col[key].append(np.asarray(x)[self._cj, self._ci, :m].astype(np.float32))
+
+    def drain(self, dt=None):
+        jax.effects_barrier()   # ordered callbacks are async: land them first
+        if self._n == 0 and self._total > 0:
+            return {}   # final snapshot right after a drained window
+        if self._n == 0:
+            raise SystemExit(
+                "--trd-accumulate: no vertical-diffusion tendency reached the "
+                "accumulator this window; this lane does not emit it (only the "
+                "prognostic-TKE implicit solve of the lat-lon/tripole step does)")
+        out = {"ttrd_zdf_mean": self._sum / self._n,
+               "K_trd_mean": self._ksum / self._n,
+               "ttrd_zdf_n_steps": np.asarray(self._n)}
+        if self._w is not None:
+            out["ttrd_series"] = np.asarray(self._ser)
+            out["K_series"] = np.asarray(self._kser)
+            self._ser, self._kser = [], []
+        if getattr(self, "_col", None) is not None:
+            out.update({k: np.asarray(v) for k, v in self._col.items()})
+            out["col_j"], out["col_i"] = self._cj, self._ci
+            self._col = {k: [] for k in self._col}
+        self._sum, self._ksum, self._n = None, None, 0
+        return out
+
+
+def _mld_now(state, z_coord):
+    """MLD at this state, in the THREE-WAY SCORER'S OWN CONVENTION.
+
+    Matched to compare_three_way_nemo.py deliberately rather than chosen here:
+    delta_sigma 0.01 (NEMO ORCA1 writes mldr10_1 at 0.01 wrt 10 m, and the
+    library default of 0.03 would bias the model deep), the same wet mask
+    built from z_centre < H_bathy and land_mask > 0.5, and the same
+    bottom_depth. A 5-day mean computed on a different threshold than the
+    field it is compared against would be a new confound in place of the
+    snapshot-versus-mean one it exists to remove.
+    """
+    from legoesm.ocean.diagnostics import mixed_layer_depth
+
+    zh = getattr(z_coord, "z_half_ref", None)
+    if zh is None:
+        # Returning None here would leave the accumulator with no mld sum and
+        # the snapshot with no mld_mean, while the run reported success -- the
+        # silently-inert-flag class this campaign has now been bitten by eight
+        # times. Refuse on the first step instead.
+        raise SystemExit(
+            "--mld-accumulate needs the vertical coordinate's interface "
+            "depths (z_half_ref) and this lane's z_coord has none; drop "
+            "--mld-accumulate on this configuration.")
+    z_c = jnp.abs(0.5 * (jnp.asarray(zh)[:-1] + jnp.asarray(zh)[1:]))
+    T = getattr(state.T, "data", state.T)
+    S = getattr(state.S, "data", state.S)
+    Hb = getattr(state.H_bathy, "data", state.H_bathy)
+    mask = getattr(state.land_mask, "data", state.land_mask)
+    wet = ((z_c[(None,) * jnp.ndim(Hb) + (slice(None),)] < Hb[..., None])
+           & (mask[..., None] > 0.5)).astype(T.dtype)
+    return mixed_layer_depth(T, S, z_c, delta_sigma=0.01,
+                             wet_mask=wet, bottom_depth=Hb)
+
+
+def _snapshot_extra(args, model, state, sf, dt, z_coord, flux_acc):
+    """Merge the caller-supplied snapshot diagnostics into one dict."""
+    extra = {}
+    if args.kprofile_snapshots:
+        extra.update(_kprofiles(model, state, sf, dt, z_coord) or {})
+    if flux_acc is not None:
+        extra.update(flux_acc.drain(dt))
+    if getattr(model, "_trd_callback", None) is not None:
+        extra.update(model._trd_callback.drain(dt))
+    return extra or None
 
 
 def _kprofiles(model, state, sf, dt, z_coord):
@@ -6516,6 +6755,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--cube-velocity-ceiling", type=float, default=None,
                    help="cube: clip |u|,|v| to this [m/s] each step -- bounds the sub-grid "
                         "marginal-sea jet spikes (caveated open-ocean run).")
+    p.add_argument("--cube-tracer-constant-preserving",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="cube: add q*div_h(u) to the FCT tracer tendency so a uniform "
+                        "tracer stays uniform (config default True). --no-... selects the "
+                        "pre-2026-11-26 operator, where uniform salinity drifts wherever "
+                        "the flow is divergent.")
+    p.add_argument("--cube-tracer-diffusion-no-flux",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="cube: horizontal tracer diffusion with land/seafloor faces closed "
+                        "(C-grid, thickness-weighted; config default True). --no-... selects "
+                        "the pre-2026-11-30 A-grid Laplacian, which diffuses across one-cell "
+                        "land strips.")
     p.add_argument("--cube-mask-marginal-seas", action="store_true",
                    help="cube: mask poorly-resolved semi-enclosed marginal seas "
                         "(Med/Black/Red/Gulf/Baltic/Hudson) to land — their sub-grid "
@@ -6533,6 +6784,24 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Initialise T/S from WOA18 (faithful IC) vs rest state.")
     p.add_argument("--woa-t", type=str, default="data/woa18/woa18_decav_t00_01.nc")
     p.add_argument("--woa-s", type=str, default="data/woa18/woa18_decav_s00_01.nc")
+    p.add_argument("--vertical-momentum-scheme", type=str, default=None,
+                   choices=["nemo_advective"],
+                   help="Tripole and MPAS: vertical momentum advection. 'nemo_advective' "
+                        "= NEMO dynzad (centered advective form on the full velocity; "
+                        "with --adaptive-implicit-vertadv it is the explicit part of "
+                        "the Courant split, as ln_zad_Aimp). Default (None) keeps the "
+                        "1st-order upwind of the baroclinic perturbation.")
+    p.add_argument("--dm2dc-hold-s", type=float, default=None,
+                   help="With --dm2dc: average the diurnal shortwave over blocks of "
+                        "this many seconds aligned at 00 UTC and hold it (NEMO "
+                        "nn_fsbc*rn_Dt; ORCA1 = 4*3600 = 14400). Default None keeps "
+                        "the per-step window. Shortwave only (NEMO also holds qns/tau/emp). "
+                        "Must divide a day and be a multiple of --dt.")
+    p.add_argument("--nemo-een-coriolis", action="store_true",
+                   help="Tripole only: NEMO ln_dynvor_een Coriolis -- planetary f "
+                        "inside the EEN vorticity triad (vorticity_scheme=een_total, "
+                        "coriolis_scheme=explicit_ab2, NEMO face-width weighting). "
+                        "Off (default) keeps the 4-point-averaged Matsuno split.")
     p.add_argument("--ke-gradient-scheme", type=str, default=None,
                    choices=["centered", "hollingsworth"],
                    help="KE-gradient discretization for the vector-invariant "
@@ -6636,6 +6905,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "A_h shape from the oracle's own momentum-viscosity "
                         "file (zonal median, ratio to --A-h). Replaces "
                         "--A-h-eq-boost. Tripole only.")
+    p.add_argument("--nemo-ldf-file", type=str, default=None,
+                   help="ORCA1 eddy_viscosity_3D.nc: run NEMO's own lateral "
+                        "momentum viscosity (nn_ahm_ijk_t=-30, ln_dynldf_lap + "
+                        "ln_dynldf_lev): the file's 3-D ahmt/ahmf used "
+                        "directly in the e3-weighted rotation-divergence "
+                        "operator, with NEMO's fmask (--lateral-side-bc "
+                        "no_slip -> rn_shlat=2, free_slip -> 0). Needs "
+                        "--grid tripole|mpas --partial-cell --nemo-domain-mask "
+                        "--A-h 0 --lateral-side-bc, and excludes "
+                        "--A-h-profile-file/--visc-schedule/--B-h.")
     p.add_argument("--adaptive-implicit-vertadv", action="store_true",
                    help="Enable adaptive-implicit vertical momentum advection "
                         "(Shchepetkin 2015 / NEMO ln_zad_Aimp) -- removes the vertical-CFL "
@@ -6703,6 +6982,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--iwm-tsdiff", action="store_true",
                    help="zdfiwm ln_tsdiff differential T/S mixing (ORCA1: off; "
                         "raises — unsupported on the shared-K solve)")
+    p.add_argument("--iwm-n2-mode", choices=("insitu", "nemo_bn2"), default=None,
+                   help="N^2 the zdfiwm formula reads: nemo_bn2 (default since "
+                        "2026-10-06; NEMO rn2, zdfiwm.F90:185-211) or insitu "
+                        "(old behaviour: compressibility keeps neutral layers "
+                        "'stable', so the 1e-2 cap never engages).")
+    p.add_argument("--iwm-n2-eos-form", choices=("seos", "teos10"), default=None,
+                   help="alpha/beta for nemo_bn2 (default teos10 = ORCA1).")
     p.add_argument("--iwm-forcing-file", type=str, default=None,
                    help="de Lavergne power/decay maps (zdfiwm_forcing_TRA.nc "
                         "layout; the ORCA1 INPUTS copy works).  Omit for the "
@@ -6736,10 +7022,49 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "default is implicit_cn (Crank-Nicolson, NEUTRAL -- no fast-gravity-wave damping).")
     p.add_argument("--barotropic-diffusion-alpha", type=float, default=None,
                    help="Barotropic 2D Laplacian damping coefficient (explicit_substep).")
+    p.add_argument("--barotropic-diffusion-book-transport",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="Tripole, lat-lon and MPAS grids: book the explicit_substep eta "
+                        "damping's volume flux into the tracer transport (config default True). --no-... selects the "
+                        "pre-2026-11-25 unbooked behaviour, where tracers never see "
+                        "the water the damping moves.")
+    p.add_argument("--coriolis-baroclinic-operator", default=None,
+                   choices=["four_point", "energy_conserving"],
+                   help="Tripole and lat-lon grids: spatial operator of the 3-D "
+                        "(Matsuno-split) Coriolis rotation. 'energy_conserving' is the "
+                        "CROCO cell-centre pair form, whose spatial operator is energy "
+                        "neutral to round-off (the forward-backward time update can "
+                        "still change energy). It does not support the tripolar fold "
+                        "and raises when the rotation first runs on --grid tripole, so "
+                        "it is lat-lon only in practice. 'four_point' is the 4-point "
+                        "face average. Default (None) keeps the config.")
+    p.add_argument("--coriolis-energy-conserving",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="Tripole and lat-lon grids: energy-conserving (shared vertex f) "
+                        "barotropic Coriolis in the implicit_cn solver. Raises on the "
+                        "tripolar fold, so lat-lon only in practice. Inert on "
+                        "explicit_substep (its knob is barotropic_coriolis=een_metric; "
+                        "--barotropic-coriolis reaches --grid tripole only); True is "
+                        "refused under explicit_ab2 Coriolis. Default (None) keeps "
+                        "the config.")
     p.add_argument("--n-barotropic-substeps", type=int, default=None,
                    help="Number of barotropic substeps (explicit_substep).")
     p.add_argument("--barotropic-time-filter", default=None, choices=[None,"box","cosine"],
                    help="Barotropic time-average filter (cosine = more dissipative for fast modes).")
+    p.add_argument("--barotropic-slow-forcing-depth-evaluation", default=None,
+                   choices=["nemo_literal", "min_rule_live"],
+                   help="How the slow forcing is depth-averaged onto the barotropic "
+                        "faces (NEMO stp2d.F90:177-186). No default: an RK3 momentum "
+                        "card must state it (decision 90). nemo_literal = NEMO's "
+                        "reference e3u_0 / hu_0; min_rule_live = per-level min of the "
+                        "two live thicknesses (legoESM before 2026-10-03).")
+    p.add_argument("--nemo-carried-external-mode", action="store_true",
+                   help="Carry NEMO's prognostic external mode uu_b/vv_b (oce.F90:39,99) "
+                        "as model state: the barotropic window seeds from it "
+                        "(dynspg_ts.F90:484-500) and the loop-entry Coriolis "
+                        "subtraction reads it (:292). Cold start from rest only "
+                        "(zero pair = the reference depth mean of zero velocity); "
+                        "tripole/latlon with --momentum-rk3.")
     p.add_argument("--barotropic-pcg-variant", default=None,
                    choices=[None, "standard", "single_reduce"],
                    help="Implicit-CN barotropic PCG reduction strategy "
@@ -6801,7 +7126,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "The 6-hourly winds and the radiation fields are "
                         "ln_tint=.FALSE. in the oracle, so they are HELD by "
                         "both models and this flag does not touch them.")
-    p.add_argument("--forcing-remap", choices=("bilinear", "nemo_scrip"),
+    p.add_argument("--forcing-remap",
+                   choices=("bilinear", "nemo_scrip", "nemo_weights"),
                    default="bilinear",
                    help="How the CORE-II/JRA55 atmospheric fields are remapped "
                         "onto the model grid. 'bilinear' (default, unchanged) "
@@ -6811,7 +7137,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "for u10/v10 and bilinear for the rest, which is what "
                         "namsbc_blk selects. Tripole only: the weights encode "
                         "one destination grid and the sampler refuses any "
-                        "other.")
+                        "other. 'nemo_weights' is the same split (bicubic "
+                        "winds, bilinear rest) computed at the cell centres "
+                        "of ANY point grid (tripole, MPAS, FESOM, cube); on "
+                        "the tripole it equals 'nemo_scrip' to <1e-6. Applies "
+                        "to the heat/momentum, freshwater and sea-ice "
+                        "forcing alike.")
     p.add_argument("--chl-remap", choices=("idw", "nemo_scrip"),
                    default="idw",
                    help="How the ESACCI chlorophyll climatology is remapped. "
@@ -6841,6 +7172,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "exchange — ~60-80 approximates NEMO's summer "
                         "marginal-ice-zone melt rate pending the faithful "
                         "u*-dependent scheme.")
+    p.add_argument("--ice-ocean-heat-scheme", type=str, default="constant",
+                   choices=["constant", "nemo_ustar"],
+                   help="SeaIceConfig.ocean_heat_flux_scheme for "
+                        "--prognostic-sea-ice. constant (default, unchanged): "
+                        "--ice-ocean-heat-coeff x max(SST - Tf, 0). nemo_ustar: "
+                        "NEMO SI3 icesbc.F90:327-386, rho0*cp*0.0057*u_star*"
+                        "(SST - Tf) with u_star^2 = Cd_io*|u_ice - u_ocean|^2 "
+                        "(Cd_io = the ice-ocean drag, 5e-3 under --ice-exchange "
+                        "nemo_si3), capped so the top cell cannot cool below "
+                        "freezing in one step; --ice-ocean-heat-coeff is then "
+                        "unused.")
     p.add_argument("--prognostic-sea-ice", action="store_true",
                    help="Wire legoESM's REAL prognostic sea-ice model "
                         "(legoesm.ice.step_sea_ice: thermo + dynamics + brine) into "
@@ -6947,15 +7289,28 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "single surface cell — fixes the too-fresh/too-shallow "
                         "Amazon-type plume. Column-integral salt unchanged. "
                         "Default None = legacy top-cell (bit-exact).")
+    p.add_argument("--runoff-regrid", type=str, default="idw4",
+                   choices=["idw4", "volume_nearest", "native"],
+                   help="How NEMO's Dai-Trenberth runoff reaches the model grid. "
+                        "'idw4' (default, unchanged) averages runoff INTENSITY from "
+                        "the 4 nearest discharge cells, then a global renorm; it "
+                        "is not conservative river by river (FESOM White Sea got "
+                        "203 of 3018 m3/s). 'volume_nearest' sends each discharge "
+                        "cell's volume to its nearest wet model cell, then the "
+                        "same spread passes and renorm.")
     p.add_argument("--runoff-spread-passes", type=int, default=None,
                    help="HORIZONTAL coastal-spread passes for the regridded "
                         "runoff (ocean-masked neighbour-average; Voronoi-topology "
                         "on MPAS, structured laplacian elsewhere). Default None = "
-                        "8 on MPAS (big rivers over-concentrate in ~4 IDW cells; "
-                        "spread-passes sensitivity-tuned), "
-                        "2 on lat-lon/cube. The area-conservative renorm keeps the "
-                        "global total exact. Distinct from --runoff-depth-spread-m "
-                        "(VERTICAL spread).")
+                        "8 on EVERY grid, harmonized 2026-09-23: it was 8 on the "
+                        "unstructured meshes and 2 on the structured ones, which "
+                        "no run command ever selected, so the OMIP grids ran "
+                        "different river treatments by accident. 8 is the value "
+                        "with a measured sensitivity behind it (Amazon SSS bias "
+                        "-1.04 at 2 passes against -0.335 at 8; global SSS rmse "
+                        "1.046 against 0.990). The area-conservative renorm keeps "
+                        "the global total exact. Distinct from "
+                        "--runoff-depth-spread-m (VERTICAL spread).")
     p.add_argument("--river-mouth-restoring-gate",
                    # Also declares --no-river-mouth-restoring-gate.
                    action=argparse.BooleanOptionalAction, default=False,
@@ -7269,6 +7624,48 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "payload checksum, so an edit to an array's VALUES at "
                         "the same shape resumes silently, and forcing/mesh "
                         "inputs are pinned by PATH, not by content hash.")
+    p.add_argument("--mld-accumulate", action="store_true",
+                   help="Accumulate the mixed-layer depth at every step and write the mean over each snapshot window as mld_mean. Uses the three-way scorer's own convention (delta_sigma 0.01, the NEMO mldr10_1 threshold) so the two are the same diagnostic. Without this, a snapshot MLD is compared against NEMO's 5-day mean -- the snapshot-versus-mean confound that has produced retracted numbers in this campaign twice. Read-only; excluded from the restart fingerprint.")
+    p.add_argument("--state-accumulate", action="store_true",
+                   help="Accumulate the 3-D temperature and salinity at every "
+                        "step and write their means over each snapshot window "
+                        "as T_mean / S_mean beside the instantaneous T / S. "
+                        "This is the quantity NEMO's 5-day output holds; an "
+                        "instantaneous 00 UTC snapshot against it carries the "
+                        "diurnal phase (nino3 SST +0.49 at 00 UTC vs +0.12 "
+                        "window-matched, 2026-09-25).")
+    p.add_argument("--trd-accumulate", action="store_true",
+                   help="Tripole only: write the window mean of the implicit "
+                        "vertical-diffusion temperature tendency (NEMO "
+                        "ttrd_zdf, degC/s) into each snapshot as "
+                        "ttrd_zdf_mean. Read-only diagnostic; costs one "
+                        "device-to-host copy of T per step.")
+    p.add_argument("--trd-series-box", type=float, nargs=3, default=None,
+                   metavar=("LON0", "LON1", "HALFLAT"),
+                   help="With --trd-accumulate: also store the per-step "
+                        "area-mean profile (top 30 levels) of the trend and "
+                        "diffusivity over the box LON0..LON1 (degE), |lat| <= "
+                        "HALFLAT, as ttrd_series / K_series in each snapshot.")
+    p.add_argument("--trd-columns", type=float, nargs=3, default=None,
+                   metavar=("LON0", "LON1", "HALFLAT"),
+                   help="With --trd-accumulate: also store EVERY step's post-"
+                        "solve column (top 30 levels: T, S, u, v, closure K, "
+                        "viscosity A; float32) at each ocean cell in LON0..LON1 "
+                        "(degE), |lat| <= HALFLAT, as col_* in each snapshot.")
+    p.add_argument("--flux-accumulate", action="store_true",
+                   help="Accumulate the APPLIED ocean surface heat flux "
+                        "(q_net, sw_down) and wind stress (tau_x, tau_y) at "
+                        "every step and write the mean over each snapshot "
+                        "window into the snapshot as q_net_mean/sw_down_mean/"
+                        "tau_x_mean/tau_y_mean plus flux_mean_n_steps. With "
+                        "--snapshot-every-days 5 that mean matches the NEMO "
+                        "5-day output window, which is what a matched heat "
+                        "budget needs: a snapshot pair gives the state change "
+                        "but not the boundary fluxes that drove it, so no "
+                        "budget can be closed without this. Read-only -- the "
+                        "trajectory is unchanged, and the flag is excluded "
+                        "from the restart fingerprint so turning it on does "
+                        "not break a chained leg.")
     p.add_argument("--kprofile-snapshots", action="store_true",
                    help="Store the vertical viscosity and diffusivity the "
                         "implicit solve consumes (K_M_diag/K_H_diag, with "
@@ -7440,6 +7837,29 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Surface-TKE penetration mode (NEMO nn_etau). None "
                         "keeps the ORCA1 card (below_ml). 'none' for the "
                         "fesom-mimic card (fesom-jax has no etau term).")
+    p.add_argument("--tke-prandtl-mode", type=str, default=None,
+                   choices=["richardson", "nemo_ri"],
+                   help="TKE Prandtl number for --grid tripole --tripole-vmix "
+                        "tke. None (default) keeps the card value "
+                        "('richardson': clamp(Ri/ri_cri,1,10) on the gradient "
+                        "Ri = N2/shear^2). 'nemo_ri' is NEMO nn_pdl=1 "
+                        "(zdftke.F90): zri = rn2b*avm/(p_sh2+rn_bshear) on the "
+                        "avm-weighted shear production. Tripole, MPAS (tke) "
+                        "and FESOM (legoesm_tke).")
+    p.add_argument("--tke-shear-avm-weighting", type=str, default=None,
+                   choices=["tpoint", "nemo_face"],
+                   help="How K_M enters TKE shear production for --grid tripole "
+                        "--tripole-vmix tke. None (default) keeps the card "
+                        "value ('tpoint': one T-point K_M times the "
+                        "T-collapsed shear). 'nemo_face' is NEMO zdf_sh2 "
+                        "(zdfsh2.F90:80-94): avm(i+1)+avm(i) summed on each "
+                        "u/v face, times that face's shear, then the 0.25 "
+                        "coast-doubled T combine. Tripole: requires a "
+                        "face-native --tke-shear-production "
+                        "(nemo_face_native_nbb2 on the key_RK3 ORCA1 card). "
+                        "MPAS (--mpas-vmix tke): the same sum on the Voronoi "
+                        "edges; FESOM (--fesom-vmix legoesm_tke): on the "
+                        "triangle elements, node = area-weighted mean.")
     p.add_argument("--tke-shear-production", type=str, default=None,
                    choices=["squared_centered", "nemo_face_native",
                             "nemo_face_native_now2",
@@ -7478,6 +7898,31 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "matrix) lives on LatLonCGridOceanState; the model "
                         "seeds it cold from zdf_phy_init's background-times-"
                         "wmask construction and bridges it across restarts.")
+    p.add_argument("--tke-buoyancy-sink", type=str, default=None,
+                   choices=["implicit_linearized", "nemo_explicit"],
+                   help="How the TKE closure discretises its buoyancy term "
+                        "-K_T*N2, where the tke closure runs. None (default) "
+                        "keeps the card value ('implicit_linearized': the "
+                        "stable part is charged against the NEW e on the "
+                        "diagonal). 'nemo_explicit' is zdftke.F90:417-420: the "
+                        "whole signed term on the RHS with the previous-step "
+                        "K_T, relying on the post-solve rn_emin floor.")
+    p.add_argument("--tke-step-evaluation", type=str, default=None,
+                   choices=["factored", "nemo_literal"],
+                   help="Which TKE tridiagonal step runs on --tripole-vmix tke. "
+                        "None (default) keeps the card ('factored' matrix + "
+                        "'shared_thomas' solver). 'nemo_literal' is the DINO-"
+                        "certified transcription of zdftke.F90:403-455 (matrix "
+                        "AND recurrences); it requires --tke-surface-bc-level "
+                        "nemo_z0 and --tke-preclosure-coeff-source "
+                        "carried_previous_step (the closure raises otherwise).")
+    p.add_argument("--tke-langmuir-rhs-coupling", type=str, default=None,
+                   choices=["separate", "nemo_pre_solve"],
+                   help="Langmuir TKE source vs the explicit dissipation "
+                        "add-back on --tripole-vmix tke. None (default) keeps "
+                        "the card ('separate'). 'nemo_pre_solve' is "
+                        "zdftke.F90:367,419: the source is added to en before "
+                        "the RHS, so 0.5*rn_ediss*dissl*en also acts on it.")
     p.add_argument("--tke-kappa-convention", type=str, default=None,
                    choices=["veros_sqrte", "gaspar_sqrt2e"],
                    help="Amplitude of K from TKE for --tripole-vmix tke. "
@@ -7669,6 +8114,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "damps mesoscale (eddy-killing). Shorthand for "
                         "--wind-vfac 1.0. lat-lon / tripole / mpas only "
                         "(cubed_sphere parked). Default off (absolute wind).")
+    p.add_argument("--most-zeta-cap-width", type=float,
+                   default=MOST_ZETA_CAP_WIDTH,
+                   help="Half-width of the smooth C2 cap on |z/L| at 10 in the "
+                        "NCAR bulk transfer coefficients (0 = NEMO's hard "
+                        "clip). Default: the shared MOST cap width.")
     p.add_argument("--wind-vfac", type=float, default=None,
                    help="NEMO rn_vfac current-feedback fraction in [0, 1] "
                         "(0=absolute wind=default; 1=full feedback="
@@ -7754,6 +8204,71 @@ def main() -> int:
     # preserving for existing callers.
     p = _build_arg_parser()
     args = p.parse_args()
+    if args.tke_shear_avm_weighting is not None and not (
+            (args.grid == "tripole" and args.tripole_vmix == "tke")
+            or (args.grid == "mpas" and args.mpas_vmix == "tke")
+            or (args.grid == "fesom" and args.fesom_vmix == "legoesm_tke")):
+        raise SystemExit(
+            "--tke-shear-avm-weighting is wired for --grid tripole "
+            "--tripole-vmix tke (C-grid faces), --grid mpas --mpas-vmix tke "
+            "(Voronoi edges) and --grid fesom --fesom-vmix legoesm_tke "
+            f"(triangle elements); got --grid {args.grid!r}.")
+    # The tripole builds zdf_sh2 from its C-grid face arrays, which only the
+    # face-native shear geometries supply; MPAS builds it from its own edges.
+    if (args.grid == "tripole" and args.tke_shear_avm_weighting == "nemo_face"
+            and args.tke_shear_production not in (
+                "nemo_face_native", "nemo_face_native_now2",
+                "nemo_face_native_nbb2")):
+        raise SystemExit(
+            "--tke-shear-avm-weighting nemo_face on the tripole needs a "
+            "face-native --tke-shear-production (nemo_face_native_nbb2 on the "
+            f"key_RK3 ORCA1 card); got {args.tke_shear_production!r}.")
+    if args.tke_prandtl_mode is not None and not (
+            (args.grid == "tripole" and args.tripole_vmix == "tke")
+            or (args.grid == "mpas" and args.mpas_vmix == "tke")
+            or (args.grid == "fesom" and args.fesom_vmix == "legoesm_tke")):
+        raise SystemExit(
+            "--tke-prandtl-mode needs the TKE closure (--tripole-vmix tke, "
+            "--mpas-vmix tke or --fesom-vmix legoesm_tke); got --grid "
+            f"{args.grid!r}.")
+    if args.vertical_momentum_scheme is not None and args.grid not in ("tripole", "mpas") and not (
+            args.grid == "fesom" and args.vertical_momentum_scheme == "nemo_advective"):
+        raise SystemExit("--vertical-momentum-scheme is wired on --grid tripole and mpas, and "
+                         "on fesom for nemo_advective only "
+                         f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}); "
+                         "it would be silently ignored.")
+    if args.dm2dc_hold_s is not None:
+        _h = float(args.dm2dc_hold_s)
+        if (not args.dm2dc or _h <= 0 or 86400.0 % _h != 0.0
+                or (_h / float(args.dt)) % 1.0 != 0.0):
+            raise SystemExit("--dm2dc-hold-s needs --dm2dc, a positive divisor of "
+                             "86400 s and a multiple of --dt")
+    if args.nemo_een_coriolis and args.momentum_rk3:
+        raise SystemExit("--nemo-een-coriolis with --momentum-rk3 is refused: the "
+                         "implicit_cn barotropic solve then steps the barotropic "
+                         "Coriolis forward-Euler (unstable rotation).")
+    if args.trd_series_box is not None and not args.trd_accumulate:
+        raise SystemExit("--trd-series-box needs --trd-accumulate")
+    if (args.iwm_n2_mode is not None or args.iwm_n2_eos_form is not None) and not args.iwm:
+        raise SystemExit("--iwm-n2-mode/--iwm-n2-eos-form need --iwm")
+    if args.nemo_carried_external_mode and (args.grid not in ("tripole", "latlon_bathy")
+                                            or not args.momentum_rk3):
+        raise SystemExit("--nemo-carried-external-mode is wired on --grid tripole/"
+                         "latlon with --momentum-rk3 only; elsewhere it would be "
+                         "silently ignored")
+    if (args.barotropic_slow_forcing_depth_evaluation is not None
+            and args.grid not in ("tripole", "latlon_bathy")):
+        raise SystemExit("--barotropic-slow-forcing-depth-evaluation is wired on "
+                         f"--grid tripole/latlon_bathy only (got {args.grid!r}); it "
+                         "would be silently ignored.")
+    if args.trd_columns is not None and not args.trd_accumulate:
+        raise SystemExit("--trd-columns needs --trd-accumulate")
+    if args.trd_accumulate and args.grid != "tripole":
+        raise SystemExit("--trd-accumulate is wired on --grid tripole only "
+                         f"(got {args.grid!r}); it would be silently ignored.")
+    if args.nemo_een_coriolis and args.grid != "tripole":
+        raise SystemExit("--nemo-een-coriolis is wired on --grid tripole only "
+                         f"(got {args.grid!r}); it would be silently ignored.")
     _validate_omip_redi_selection(
         args.redi_coefficient, args.gm_slope_positions, args.gm_slope_scheme,
         args.gm_treguier, args.gm_kappa_min, args.no_gm_redi, args.redi_aht0,
@@ -7768,17 +8283,16 @@ def main() -> int:
     if args.sss_restore_regions is not None and not args.sss_restore:
         raise ValueError("--sss-restore-regions requires --sss-restore")
 
-    # EVD trigger flags: validated once here (raise under --convection none)
-    # and consumed by build_tripole only -- on any other grid they would be
-    # accepted and dropped, so refuse them there.
+    # Enhanced diffusion (and its trigger flags) is validated once here (raise
+    # under --convection none) and consumed only by build_tripole,
+    # build_mpas_ocean and the FESOM TKE bridge (NEMO zdfevd via
+    # apply_nemo_evd); the other grids' builders never receive it, so refuse
+    # --convection enhanced_diffusion there instead of dropping it.
     if (build_enhanced_diffusion_config(args) is not None
-            and args.grid != "tripole"
-            and any(_flag_set(getattr(args, d, None))
-                    for d in _EVD_TRIGGER_DESTS)):
+            and args.grid not in ("tripole", "mpas", "fesom")):
         raise SystemExit(
-            "--convection-n2-mode/--convection-n2-eos/--convection-trigger/"
-            "--convection-n2-threshold/--convection-two-level are wired for "
-            f"--grid tripole only, not {args.grid!r}")
+            "--convection enhanced_diffusion (and its --convection-* flags) is "
+            f"wired for --grid tripole/mpas/fesom only, not {args.grid!r}")
     if args.evd_occupancy_every_hours is not None:
         if args.grid != "tripole":
             raise SystemExit("--evd-occupancy-every-hours is wired for "
@@ -7793,6 +8307,17 @@ def main() -> int:
     # ignored (dispatch footgun) — reject whenever the flag was typed
     # EXPLICITLY, even with the 'kpp' default value (codex LOW: an explicit
     # `--mpas-vmix kpp --grid tripole` is still a user error worth surfacing).
+    if (args.ice_ocean_heat_scheme != "constant"
+            and not args.prognostic_sea_ice):
+        raise SystemExit(
+            "--ice-ocean-heat-scheme configures the prognostic sea-ice model "
+            "and requires --prognostic-sea-ice (otherwise silently unused).")
+    if (args.ice_ocean_heat_scheme != "constant"
+            and args.ice_ocean_heat_coeff is not None):
+        raise SystemExit(
+            "--ice-ocean-heat-coeff sets the 'constant' scheme's coefficient "
+            "and is unused under --ice-ocean-heat-scheme "
+            f"{args.ice_ocean_heat_scheme!r}; drop one of them.")
     if (args.ice_ocean_heat_coeff is not None
             and not args.prognostic_sea_ice):
         raise SystemExit(
@@ -7840,8 +8365,11 @@ def main() -> int:
     # NEMO's SCRIP weights target the eORCA1 tripole; on latlon_bathy /
     # cubed_sphere / mpas the shared sampler raises only at the first forcing
     # step, after the model build (user 2026-10-15, decisions 8 + 6) -- refuse
-    # every non-tripole grid here instead.
-    if args.grid != "tripole" and args.forcing_remap != "bilinear":
+    # nemo_scrip on every non-tripole grid here instead.  nemo_weights (the
+    # bicubic-wind point sampler) is wired on every point grid; latlon_bathy
+    # uses the conservative regrid, so it takes bilinear only.
+    if ((args.grid != "tripole" and args.forcing_remap == "nemo_scrip")
+            or (args.grid == "latlon_bathy" and args.forcing_remap != "bilinear")):
         raise SystemExit(
             f"--forcing-remap {args.forcing_remap} is wired for --grid tripole "
             f"only (NEMO's weight files target eORCA1), not --grid "
@@ -8073,6 +8601,34 @@ def main() -> int:
     # --grid tripole --tripole-vmix tke; reject every other context (they are
     # silently discarded there) — the --tripole-vmix guard above misses them at
     # its "none" default and under the kpp closure.
+    if args.grid == "fesom" and not args.nemo_ldf_file and (
+            args.lateral_side_bc or args.nemo_domain_cfg):
+        raise SystemExit("--lateral-side-bc / --nemo-domain-cfg on FESOM act only "
+                         "through --nemo-ldf-file; alone they would be silently "
+                         "dropped.")
+    if args.nemo_ldf_file and args.grid == "fesom":
+        # fesom's own viscosity has no A_h/B_h/Smagorinsky flags in this lane;
+        # the NEMO operator replaces it wholesale, single device.
+        _bad = [f for f, bad in (
+            ("--lateral-side-bc", args.lateral_side_bc is None),
+            ("--n-gpus 1", int(args.n_gpus or 1) != 1)) if bad]
+        if _bad:
+            raise SystemExit("--nemo-ldf-file on FESOM requires: " + ", ".join(_bad))
+    elif args.nemo_ldf_file:
+        _bad = [f for f, bad in (
+            ("--grid tripole|mpas", args.grid not in ("tripole", "mpas")),
+            ("--partial-cell", not args.partial_cell),
+            ("--nemo-domain-mask", not args.nemo_domain_mask),
+            ("--A-h 0", args.A_h is None or float(args.A_h) != 0.0),
+            ("--lateral-side-bc", args.lateral_side_bc is None),
+            ("no --A-h-profile-file", args.A_h_profile_file is not None),
+            ("no --visc-schedule", args.visc_schedule is not None),
+            ("no --B-h (or --B-h 0)", args.B_h not in (None, 0.0)),
+            # NEMO ORCA1 has no Smagorinsky; the MPAS recipe default is 0.33.
+            ("--C-smag-lap 0", args.C_smag_lap is None or float(args.C_smag_lap) != 0.0),
+            ("--n-gpus 1", int(args.n_gpus or 1) != 1)) if bad]
+        if _bad:
+            raise SystemExit("--nemo-ldf-file requires: " + ", ".join(_bad))
     if args.A_h_profile_file and args.grid != "tripole":
         raise SystemExit("--A-h-profile-file is tripole-only (the profile is "
                          "built on the eORCA nominal latitude rows).")
@@ -8086,6 +8642,9 @@ def main() -> int:
                             tke_lc=args.tke_lc, tke_etau=args.tke_etau,
                             tke_preclosure_coeff_source=(
                                 args.tke_preclosure_coeff_source),
+                            tke_buoyancy_sink=args.tke_buoyancy_sink,
+                            tke_step_evaluation=args.tke_step_evaluation,
+                            tke_langmuir_rhs_coupling=args.tke_langmuir_rhs_coupling,
                             mpas_vmix=args.mpas_vmix,
                             fesom_vmix=args.fesom_vmix)
     # --gm-treguier is applied in build_tripole's GM/Redi override only; on any
@@ -8131,6 +8690,55 @@ def main() -> int:
             f"{' and '.join(_gm_op_flags)} and --no-gm-redi are mutually "
             "exclusive: the former select the GM/Redi operator, the latter "
             "disables GM/Redi entirely.")
+    # SAME CLASS AGAIN, found by a manifest audit on 2026-09-20. These six are
+    # read only inside build_tripole (the two Redi knobs) or build_tripole and
+    # build_fesom (the other four); build_mpas_ocean does not accept them at
+    # all. Passing them with --grid mpas therefore changed NOTHING while the
+    # run reported success -- which is how the MPAS lane came to run library
+    # defaults for the whole lateral-mixing and GM/Redi stack while its sbatch
+    # card looked harmonized with the tripole's. Every "MPAS confirms"
+    # statement in the cross-grid campaign rests on that silence.
+    #
+    # Each test fires only when the flag was actually SET, so a default-valued
+    # MPAS run is untouched.
+    _tripole_only = [n for n, v in (("--redi-coefficient", args.redi_coefficient),
+                                    ("--redi-aht0", args.redi_aht0))
+                     if v is not None]
+    if _tripole_only and args.grid != "tripole":
+        raise SystemExit(
+            f"{' and '.join(_tripole_only)} is wired for --grid tripole only "
+            f"(the Redi coefficient lives in build_tripole); got --grid "
+            f"{args.grid!r}. It would have been silently discarded.")
+    _latlon_family_only = [n for n, v in (
+        ("--coriolis-baroclinic-operator", args.coriolis_baroclinic_operator),
+        ("--coriolis-energy-conserving", args.coriolis_energy_conserving))
+        if v is not None]
+    if _latlon_family_only and args.grid not in ("tripole", "latlon_bathy"):
+        raise SystemExit(
+            f"{' and '.join(_latlon_family_only)} is wired for --grid tripole and "
+            f"latlon_bathy only; got --grid {args.grid!r}. It would have been silently "
+            "discarded.")
+    _not_on_mpas = [n for n, v in (("--momentum-rk3", args.momentum_rk3 or None),
+                                   ("--adaptive-implicit-vertadv",
+                                    args.adaptive_implicit_vertadv or None),
+                                   ("--min-levels",
+                                    args.min_levels if args.min_levels != 1
+                                    else None),
+                                   ("--smag-cfl-safety", args.smag_cfl_safety),
+                                   # SUPPORTED_APP_GRIDS for the stored flux is
+                                   # ("tripole", "latlon"); the MPAS branch
+                                   # never sets store_mass_flux, so the gateway
+                                   # diagnostic would reconstruct nothing.
+                                   ("--gateway-transports",
+                                    getattr(args, "gateway_transports", False)
+                                    or None))
+                    if v is not None]
+    if _not_on_mpas and args.grid == "mpas":
+        raise SystemExit(
+            f"{' and '.join(_not_on_mpas)} is not wired into the MPAS lane "
+            f"(build_mpas_ocean does not accept it); it would have been "
+            f"silently discarded. Drop the flag, or wire it through the "
+            f"builder first.")
     # ORDERED MOST-SPECIFIC-FIRST, and this one is the most specific: a
     # channel selected for a restoring that is switched off.  The previous
     # ordering fixed only the closure check, so `water_flux` ALONE still
@@ -8297,7 +8905,10 @@ def main() -> int:
             flat_bottom=args.flat_bottom, A_h_eq_boost=args.A_h_eq_boost,
             A_h_eq_sigma_deg=args.A_h_eq_sigma_deg,
             A_h_profile_file=args.A_h_profile_file,
+            nemo_ldf_file=args.nemo_ldf_file,
             ke_gradient_scheme=args.ke_gradient_scheme,
+            nemo_een_coriolis=args.nemo_een_coriolis,
+            vertical_momentum_scheme=args.vertical_momentum_scheme,
             lateral_side_bc=args.lateral_side_bc,
             lateral_viscosity_mask_levels=args.lateral_viscosity_mask_levels,
             lateral_shlat=args.lateral_shlat,
@@ -8313,8 +8924,13 @@ def main() -> int:
             barotropic_solver=args.barotropic_solver,
             barotropic_pcg_variant=args.barotropic_pcg_variant,
             barotropic_diffusion_alpha=args.barotropic_diffusion_alpha,
+            barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
+            coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
+            coriolis_energy_conserving=args.coriolis_energy_conserving,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
+            barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
+            nemo_carried_external_mode=(True if args.nemo_carried_external_mode else None),
             bottom_drag_r=args.bottom_drag_r,
             C_smag=args.C_smag, C_leith=args.C_leith, C_smag_lap=args.C_smag_lap,
             momentum_advection=args.momentum_advection,
@@ -8332,6 +8948,7 @@ def main() -> int:
             tracer_advection=args.tracer_advection,
             mle=mle_cfg, dz_ref_override=_nemo_dz,
             t_depth_ref_override=_nemo_t_depth,
+            attach_nemo_ladders=(args.tke_step_evaluation == "nemo_literal"),
             bottom_drag_scheme=args.bottom_drag_scheme,
             bottom_drag_cd0=args.bottom_drag_cd0,
             bottom_drag_cdmax=args.bottom_drag_cdmax,
@@ -8351,9 +8968,14 @@ def main() -> int:
             tke_prognostic=args.tke_prognostic,
             tke_kappa_convention=args.tke_kappa_convention,
             tke_shear_production=args.tke_shear_production,
+            tke_shear_avm_weighting=args.tke_shear_avm_weighting,
+            tke_prandtl_mode=args.tke_prandtl_mode,
             tke_lc=(None if args.tke_lc is None else args.tke_lc == "on"),
             tke_etau=args.tke_etau,
             tke_preclosure_coeff_source=args.tke_preclosure_coeff_source,
+            tke_buoyancy_sink=args.tke_buoyancy_sink,
+            tke_step_evaluation=args.tke_step_evaluation,
+            tke_langmuir_rhs_coupling=args.tke_langmuir_rhs_coupling,
             gm_treguier=args.gm_treguier,
             gm_aei0=args.gm_aei0,
             gm_kappa_min=args.gm_kappa_min,
@@ -8382,6 +9004,8 @@ def main() -> int:
             mask_marginal_seas=args.cube_mask_marginal_seas,
             dt=args.dt,
             velocity_ceiling=args.cube_velocity_ceiling,
+            tracer_advection_constant_preserving=args.cube_tracer_constant_preserving,
+            tracer_diffusion_no_flux_coast=args.cube_tracer_diffusion_no_flux,
             partial_cell=args.partial_cell,
             pgf_scheme=args.cube_pgf_scheme,
             bottom_drag_r=args.cube_bottom_drag_r,
@@ -8414,8 +9038,10 @@ def main() -> int:
             mle=mle_cfg, dz_ref_override=_nemo_dz,
             barotropic_solver=args.barotropic_solver,
             barotropic_pcg_variant=args.barotropic_pcg_variant,
+            barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             gm_treguier=args.gm_treguier, gm_aei0=args.gm_aei0,
             gm_kappa_min=args.gm_kappa_min,
+            convection_cfg=build_enhanced_diffusion_config(args),
             # Cross-grid parity (2026-07-18 manifest audit): these two flags
             # were silently IGNORED on MPAS — the call site never passed
             # them, so mpas8_corr ran tvd + adcroft while the tripole ran
@@ -8428,6 +9054,9 @@ def main() -> int:
             # these overrides but the call never passed them.
             A_h=args.A_h, B_h=args.B_h, K_bih=args.K_bih,
             C_smag_lap=args.C_smag_lap, K_zeta_bih=args.K_zeta_bih,
+            nemo_ldf_file=args.nemo_ldf_file,
+            lateral_side_bc=args.lateral_side_bc,
+            vertical_momentum_scheme=args.vertical_momentum_scheme,
             bottom_drag_scheme=args.bottom_drag_scheme,
             bottom_drag_cd0=args.bottom_drag_cd0,
             bottom_drag_cdmax=args.bottom_drag_cdmax,
@@ -8458,6 +9087,7 @@ def main() -> int:
                     tke_eice=args.tke_eice,
                     tke_surface_bc=args.tke_surface_bc,
                     tke_surface_bc_level=args.tke_surface_bc_level,
+                    tke_buoyancy_sink=args.tke_buoyancy_sink,
                     tke_mxl_choice=args.tke_mxl_choice,
                     tke_prognostic=args.tke_prognostic,
                     tke_n2_mode=args.tke_n2_mode,
@@ -8465,7 +9095,10 @@ def main() -> int:
                     tke_kappa_convention=args.tke_kappa_convention,
                     tke_shear_production=args.tke_shear_production,
                     tke_lc=args.tke_lc, tke_etau=args.tke_etau,
-                    tke_kappah_min=args.tke_kappah_min)
+                    tke_kappah_min=args.tke_kappah_min,
+                    tke_langmuir_rhs_coupling=args.tke_langmuir_rhs_coupling,
+                    tke_prandtl_mode=args.tke_prandtl_mode,
+                    tke_shear_avm_weighting=args.tke_shear_avm_weighting)
                 if args.mpas_vmix == "tke"
                 else _kpp_vmix_override(args.kpp_ri_crit, args.kpp_cv,
                                         args.kpp_eice)),
@@ -8490,10 +9123,16 @@ def main() -> int:
             # builder + knobs the tripole/MPAS lanes use.
             vertical_mixing=args.fesom_vmix,
             iwm_forcing_file=args.iwm_forcing_file,
+            nemo_ldf_file=args.nemo_ldf_file,
+            nemo_domain_cfg=args.nemo_domain_cfg or _NEMO_DOMAIN_CFG,
+            lateral_side_bc=args.lateral_side_bc,
+            vertical_momentum_scheme=args.vertical_momentum_scheme,
+            evd_config=build_enhanced_diffusion_config(args),
             vmix_config=(build_tripole_vmix_config(
                 "tke", iwm=_iwm_cfg,
                 tke_eice=args.tke_eice,
                 tke_surface_bc=args.tke_surface_bc,
+                tke_surface_bc_level=args.tke_surface_bc_level,
                 tke_mxl_choice=args.tke_mxl_choice,
                 tke_prognostic=args.tke_prognostic,
                 tke_n2_mode=args.tke_n2_mode,
@@ -8501,7 +9140,10 @@ def main() -> int:
                 tke_kappa_convention=args.tke_kappa_convention,
                 tke_shear_production=args.tke_shear_production,
                 tke_lc=args.tke_lc, tke_etau=args.tke_etau,
-                tke_kappah_min=args.tke_kappah_min)
+                tke_kappah_min=args.tke_kappah_min,
+                tke_langmuir_rhs_coupling=args.tke_langmuir_rhs_coupling,
+                tke_prandtl_mode=args.tke_prandtl_mode,
+                tke_shear_avm_weighting=args.tke_shear_avm_weighting)
                 if args.fesom_vmix == "legoesm_tke" else None))
         if args.fesom_unforced:
             run_fesom_b1_smoke(args, grid, z_coord, model, state)
@@ -8540,8 +9182,13 @@ def main() -> int:
             barotropic_solver=args.barotropic_solver,
             barotropic_pcg_variant=args.barotropic_pcg_variant,
             barotropic_diffusion_alpha=args.barotropic_diffusion_alpha,
+            barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
+            coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
+            coriolis_energy_conserving=args.coriolis_energy_conserving,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
+            barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
+            nemo_carried_external_mode=(True if args.nemo_carried_external_mode else None),
             bottom_drag_r=args.bottom_drag_r,
             C_smag=args.C_smag, C_leith=args.C_leith, C_smag_lap=args.C_smag_lap,
             momentum_advection=args.momentum_advection,
@@ -8623,9 +9270,12 @@ def main() -> int:
                                       or args.kpp_cv is not None
                                       or args.kpp_eice is not None
                                       or args.tke_surface_bc is not None
-                                      or args.tke_surface_bc_level is not None):
+                                      or args.tke_surface_bc_level is not None
+                                      or args.tke_buoyancy_sink is not None
+                                      or args.tke_step_evaluation is not None
+                                      or args.tke_langmuir_rhs_coupling is not None):
                 raise ValueError(
-                    "--kpp-ri-crit/--kpp-cv/--kpp-eice conflict with a --config "
+                    "--kpp-ri-crit/--kpp-cv/--kpp-eice/--tke-buoyancy-sink/--tke-step-evaluation conflict with a --config "
                     "ocean.physics block: the YAML physics config would overwrite "
                     "the CLI KPP override. Set Ri_crit/Cv/eice in the YAML "
                     "(ocean.physics.vertical_mixing.kpp) OR drop the ocean.physics "
@@ -8664,8 +9314,10 @@ def main() -> int:
                     "exact-salt capture ON (require_salt=True in the gateway "
                     "accumulator), and the YAML would turn it back off AFTER "
                     "the builder. Drop one of the two.")
+            _yaml_resolved = model.config.replace_flat(**_ovr)
+            reject_yaml_undoing_coriolis_flags(args, _yaml_resolved)
             model = LatLonCGridOceanModel(
-                grid, z_coord, model.config.replace_flat(**_ovr),
+                grid, z_coord, _yaml_resolved,
                 # Preserve the zdfiwm maps through the YAML rebuild (codex
                 # r2 #2: dropping them silently reverts file-map IWM to the
                 # uniform fallback).
@@ -8676,6 +9328,12 @@ def main() -> int:
             assert_tke_surface_pair_resolved(
                 getattr(model.config.physics, "vertical_mixing", None))
             print(f"[setup] --config {args.config} ocean override: {sorted(_ovr)}")
+
+    assert_slow_forcing_pair_resolved(
+        getattr(getattr(model, "config", None), "barotropic", None))
+    state = attach_nemo_carried_pair(state, getattr(model, "config", None),
+                                     balanced_init=args.balanced_init,
+                                     n_gpus=args.n_gpus)
 
     # OMIP-2 weak SSS restoring toward the WOA surface-salinity climatology (the
     # protocol NEMO ORCA1 uses).  Bounds the multi-year surface-freshwater drift
@@ -8998,14 +9656,27 @@ def main() -> int:
             raise SystemExit(
                 "--runoff-spread-passes must be >= 0 "
                 f"(got {args.runoff_spread_passes})")
+        # HARMONIZED 2026-09-23 (user decision): 8 on EVERY grid, not 8 on
+        # MPAS and 2 elsewhere. The per-grid branch that used to live here was
+        # a hidden choice -- nothing in any run command selected either value,
+        # and the three OMIP grids therefore ran three different river
+        # treatments that nobody had picked. 8 is the value with measured
+        # support (the MPAS sensitivity recorded above), so the harmonization
+        # goes UP to it rather than down to 2.
+        #
+        # This also moves the lat-lon and cube lanes from 2 to 8. Said out
+        # loud because it is a behaviour change beyond the three OMIP grids
+        # the decision was about; the area-conservative renorm keeps the
+        # global total exact on every lane either way.
         _spread = int(args.runoff_spread_passes) if args.runoff_spread_passes is not None \
-            else (8 if app_grid_type == "mpas" else 2)
+            else 8
         runoff_monthly = load_runoff_monthly(
             grid, app_grid_type, lat2d, lon2d, args.mesh,
             land_mask=np.asarray(state.land_mask.data), spread_passes=_spread,
             # --isf deposits the SAME file's sornfisf at depth -> drop it from
             # the surface runoff or the ice-shelf melt is counted twice.
-            exclude_isf=args.isf)
+            exclude_isf=args.isf,
+            regrid=args.runoff_regrid)
     if ((args.runoff_dep_max is not None or args.runoff_rnf_max is not None)
             and not args.runoff_depth_nemo_ini):
         raise SystemExit(
@@ -9287,6 +9958,8 @@ def main() -> int:
             ice_config = ice_config._replace(
                 ocean_heat_transfer_coeff=float(args.ice_ocean_heat_coeff))
         ice_config = ice_config._replace(
+            ocean_heat_flux_scheme=str(args.ice_ocean_heat_scheme))
+        ice_config = ice_config._replace(
             lead_freeze_source=str(args.ice_lead_freeze_source))
         # Gap 11: named oracle exchange-coefficient set. None = unchanged.
         ice_config = apply_ice_exchange_set(ice_config, args.ice_exchange)
@@ -9424,6 +10097,11 @@ def main() -> int:
         # (it did: a two-day diurnal control could not resume its own
         # baseline because the sampler flag was hashed).
         "evd_occupancy_every_hours", "kprofile_snapshots",
+        # Same class again: the surface-flux accumulator only READS the
+        # forcing it is handed, so enabling it must not make a parent leg's
+        # restart un-resumable.
+        "flux_accumulate", "mld_accumulate", "state_accumulate",
+        "trd_accumulate", "trd_columns",
         "restart_branch_from_different_config",
     })
     # Path-valued args are normalised before hashing so an equivalent relative
@@ -10050,6 +10728,9 @@ def main() -> int:
                 and not args.sss_restore
                 and not _tide_enabled
                 and _tti != "ab2")
+    if args.trd_accumulate and use_scan:
+        raise SystemExit("--trd-accumulate is refused with --scan-block: the "
+                         "scan lane's snapshot writer does not drain it.")
     if args.kprofile_snapshots and use_scan:
         # The scan-block lane does not thread the per-snapshot K dump, so
         # honouring --kprofile-snapshots there would silently write no
@@ -10059,6 +10740,31 @@ def main() -> int:
             "--kprofile-snapshots is not wired into the --scan-block lane; "
             "drop --scan-block (the standard per-step loop dumps the "
             "diffusivities) or drop --kprofile-snapshots.")
+    if args.flux_accumulate and use_scan:
+        # Same class, found by codex: the scan-block lane returns before the
+        # accumulator is even constructed, so the flag would be SILENTLY
+        # inert and the snapshots would carry no flux means while the run
+        # looked successful. Refuse rather than mislead.
+        raise SystemExit(
+            "--flux-accumulate is not wired into the --scan-block lane; "
+            "drop --scan-block (the standard per-step loop accumulates the "
+            "applied surface fluxes) or drop --flux-accumulate.")
+    if args.mld_accumulate and use_scan:
+        # Same accumulator, same lane, same silent-inert failure.
+        raise SystemExit(
+            "--mld-accumulate is not wired into the --scan-block lane; "
+            "drop --scan-block (the standard per-step loop accumulates the "
+            "mixed-layer depth) or drop --mld-accumulate.")
+    if args.state_accumulate and use_scan:
+        raise SystemExit(
+            "--state-accumulate is not wired into the --scan-block lane; "
+            "drop --scan-block or drop --state-accumulate.")
+    if args.forcing_remap == "nemo_weights" and use_scan:
+        # The scan body samples its own device forcing stack bilinearly, so
+        # the flag would be silently inert there.
+        raise SystemExit(
+            "--forcing-remap nemo_weights is not wired into the --scan-block "
+            "lane; drop --scan-block.")
     if _evd_occ_every is not None and use_scan:
         raise SystemExit(
             "--evd-occupancy-every-hours samples inside the per-step loop; "
@@ -10150,7 +10856,9 @@ def main() -> int:
         # Scan blocks trace _step_impl directly — prime build-once
         # caches from the concrete state first (vertex-mask constant).
         model.prime_step_caches(state)
-        block_fn = build_omip2_scan_block_fn(model, dt, gshape, ramp_s=ramp_s)
+        block_fn = build_omip2_scan_block_fn(
+            model, dt, gshape, ramp_s=ramp_s,
+            zeta_cap_width=args.most_zeta_cap_width)
         bsz = int(args.scan_block)
         print(f"[run] lax.scan block-stepping: block<={bsz} steps, split at "
               f"diag/snapshot/year boundaries so output cadence matches the "
@@ -10197,7 +10905,7 @@ def main() -> int:
                     _close_csv()
                     return 1
             if snap_every > 0 and step % snap_every == 0 and step != n_steps:
-                _save_snapshot(out_dir, f"day{int(round(day)):04d}",
+                _save_snapshot(out_dir, _day_tag(day),
                                state, lat2d, lon2d, z_coord=z_coord,
                                io_proc=_is_io_proc(), grid=grid,
                                step=step, day=day)
@@ -10389,6 +11097,37 @@ def main() -> int:
         _evd_box = ((np.asarray(state.land_mask.data) > 0.5)
                     & (np.abs(_evd_lat) <= 2.0)
                     & (_evd_lon >= 220.0) & (_evd_lon < 240.0))
+    _flux_acc = (_SurfaceFluxAccumulator()
+                 if (args.flux_accumulate or args.mld_accumulate
+                     or args.state_accumulate)
+                 else None)
+    # Attached HERE, after every setup-time rebuild of the model (a hook set at
+    # build time was silently dropped by those rebuilds).
+    if args.trd_accumulate:
+        _trd_w = None
+        if args.trd_series_box is not None:
+            _l0, _l1, _hl = args.trd_series_box
+            _lon = np.asarray(lon2d) % 360.0
+            _trd_w = (np.asarray(getattr(grid.area_T, "data", grid.area_T))
+                      * (np.asarray(state.land_mask.data) > 0.5)
+                      * (np.abs(np.asarray(lat2d)) <= _hl)
+                      * (_lon >= _l0) * (_lon <= _l1))
+            if _trd_w.sum() <= 0:
+                raise SystemExit("--trd-series-box selects no ocean cell")
+        model._trd_callback = _ZdfTrendAccumulator(_trd_w)
+        if args.trd_columns is not None:
+            _c0, _c1, _chl = args.trd_columns
+            _lonc = np.asarray(lon2d) % 360.0
+            _cm = ((np.asarray(state.land_mask.data) > 0.5)
+                   & (np.abs(np.asarray(lat2d)) <= _chl)
+                   & (_lonc >= _c0) & (_lonc <= _c1))
+            if not _cm.any():
+                raise SystemExit("--trd-columns selects no ocean cell")
+            model._trd_callback.set_columns(_cm)
+            model._col_callback = model._trd_callback.col
+    # Device-resident bathymetry for the per-step thickness (codex: the
+    # tripole builder returns NumPy; converting it every step is an upload).
+    _Hb_dev = jnp.asarray(H_bathy) if args.state_accumulate else None
     for step in range(start_step + 1, n_steps + 1):
         it = _idx_t(step, dt, n_rec)
         _t_sec = jnp.asarray((step - 1) * dt) if _tide_on else None
@@ -10403,22 +11142,47 @@ def main() -> int:
         if visc_schedule and visc_seg_idx < len(visc_schedule):
             _day0, _ah, _cs = visc_schedule[visc_seg_idx]
             if (step - 1) * dt >= _day0 * 86400.0:
-                if (_ah, _cs) != (float(model.config.lateral_viscosity.A_h),
-                                  float(model.config.lateral_viscosity.C_smag_lap)):
+                _lv_now = model.config.lateral_viscosity
+                if (_ah, _cs) != (float(_lv_now.A_h),
+                                  float(_lv_now.C_smag_lap)):
                     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid \
                         import LatLonCGridOceanModel
+                    # Renormalise the A_h profile against the new A_h so the
+                    # schedule moves the viscosity knob without rescaling the
+                    # viscosity the profile file named.
+                    _lv_new = renormalise_ah_profile(
+                        _lv_now, _ah)._replace(C_smag_lap=_cs)
+                    _trd_keep = getattr(model, "_trd_callback", None)
                     model = LatLonCGridOceanModel(
                         grid, z_coord,
-                        model.config._replace(lateral_viscosity=model.config.lateral_viscosity._replace(A_h=_ah, C_smag_lap=_cs)),
+                        model.config._replace(lateral_viscosity=_lv_new),
                         # keep the zdfiwm maps through the mid-run rebuild
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
+                    model._trd_callback = _trd_keep
+                    if _trd_keep is not None and getattr(_trd_keep, "_col", None) is not None:
+                        model._col_callback = _trd_keep.col
                     # Free the previous segment's compiled step before the new
                     # one compiles: without this the old executable stays in
                     # JAX's compilation cache and the rebuild OOMs the GPU
                     # (CUDA_ERROR_OUT_OF_MEMORY at the day-8 segment, 2026-08-29).
                     jax.clear_caches()
+                # Print the EFFECTIVE Laplacian viscosity, not just the knob:
+                # with a profile in play the applied value is A_h * profile,
+                # and quoting A_h alone is exactly how the halving above went
+                # unnoticed for a whole campaign.
+                _lv_eff = model.config.lateral_viscosity
+                _eff = ""
+                if _lv_eff.A_h_lat_profile is not None:
+                    _pp = [float(p) * float(_lv_eff.A_h)
+                           for p in _lv_eff.A_h_lat_profile]
+                    # Say the consequence too (codex): with a profile file the
+                    # schedule's A_h column is a normaliser, so it cannot ramp
+                    # the prescribed viscosity -- only C_smag_lap moves.
+                    _eff = (f" effective A_h {min(_pp):.4g}-{max(_pp):.4g}"
+                            " m2/s [pinned by --A-h-profile-file; the A_h"
+                            " column normalises it and cannot ramp it]")
                 print(f"[visc-schedule] day {(step-1)*dt/86400.0:.1f}: "
-                      f"A_h={_ah:g} C_smag_lap={_cs:g} "
+                      f"A_h={_ah:g} C_smag_lap={_cs:g}{_eff} "
                       f"(segment {visc_seg_idx + 1}/{len(visc_schedule)})",
                       flush=True)
                 visc_seg_idx += 1
@@ -10470,11 +11234,19 @@ def main() -> int:
             _t_mid = (step - 0.5) * dt
             _sec_of_day = _t_mid % _SEC_PER_DAY
             _t_lo = (_sec_of_day - 0.5 * dt) / _SEC_PER_DAY
+            _win = dt
+            if args.dm2dc_hold_s is not None:
+                # NEMO nn_fsbc: sbcdcy averages the diurnal SW over the whole
+                # SBC interval (nn_fsbc*rn_Dt, aligned at 00 UTC) and holds it.
+                _win = float(args.dm2dc_hold_s)
+                _blk = ((step - 1) * dt // _win) * _win
+                _t_mid = _blk + 0.5 * _win
+                _t_lo = (_blk % _SEC_PER_DAY) / _SEC_PER_DAY
             _dm2dc_win = (
                 int((_t_mid / _SEC_PER_DAY) % 365.0) + 1,   # day_of_year
                 365.0,
                 _t_lo,
-                _t_lo + dt / _SEC_PER_DAY,
+                _t_lo + _win / _SEC_PER_DAY,
             )
         # NEMO ln_crt_dwn relative-wind current feedback (rn_vfac): rotate the
         # beginning-of-step ocean surface current to GEOGRAPHIC (the frame the
@@ -10496,6 +11268,7 @@ def main() -> int:
             u_oce=_u_oce, v_oce=_v_oce,
             wind_current_feedback_vfac=_wind_vfac,
             forcing_remap=args.forcing_remap,
+            zeta_cap_width=args.most_zeta_cap_width,
         )
         if ramp < 1.0:
             sf = sf._replace(tau_x=sf.tau_x * ramp, tau_y=sf.tau_y * ramp,
@@ -10625,7 +11398,8 @@ def main() -> int:
                     emp=args.emp_freshwater, ramp=ramp,
                     u_oce=_u_oce, v_oce=_v_oce,
                     wind_current_feedback_vfac=_wind_vfac,
-                    forcing_remap=args.forcing_remap)
+                    forcing_remap=args.forcing_remap,
+                    zeta_cap_width=args.most_zeta_cap_width)
                 sf = sf._replace(freshwater=net_freshwater_flux(fw))
             state = model.step(state, dt, surface_forcing=sf,
                                t_seconds=_t_sec)
@@ -10641,7 +11415,8 @@ def main() -> int:
                     emp=args.emp_freshwater, ramp=ramp,
                     u_oce=_u_oce, v_oce=_v_oce,
                     wind_current_feedback_vfac=_wind_vfac,
-                    forcing_remap=args.forcing_remap)
+                    forcing_remap=args.forcing_remap,
+                    zeta_cap_width=args.most_zeta_cap_width)
             if ice_resp is not None:
                 # ONE shared, mask-aware partition (coupler.ocean_forcing):
                 # open-water stress/evap/heat/SW x f_open=(1-A) at the SINGLE
@@ -10901,6 +11676,9 @@ def main() -> int:
                         freshwater=(_fw_restore if sf.freshwater is None
                                     else sf.freshwater + _fw_restore))
             state = _ensure_sharded_state(state)
+            # Accumulated from the forcing HANDED TO THE STEP, so on the ice
+            # lane this is the post-blend, ice-partitioned flux. MLD rides
+            # the same window and the same single count.
             state = _ocean_step(state, sf, fw, _t_sec)
         if _gw_acc is not None:
             # READ-ONLY: `state` is never reassigned here, so the trajectory
@@ -11126,6 +11904,27 @@ def main() -> int:
             # honest accounting; device-side drag is scaling-M2 increment 2).
             _pers_res.count_leaf_full(gathers=len(_upd), uploads=len(_upd))
             state = state._replace(**_upd)
+        if _flux_acc is not None:
+            # After EVERY update of this step (step, SSS restoring, freezing
+            # relaxation, geothermal, ISF, BBL, nudging, drag): XIOS averages
+            # the COMPLETED state of each step (stprk3.F90:207-238), so the
+            # window is T_1..T_n and the snapshot's T_n is its last member.
+            # `sf` is the forcing applied over this same step.  The live
+            # thickness gives the thickness-weighted mean NEMO's 3-D to/so
+            # are (@toce_e3t/@e3t); tos/sos are plain means.
+            _dz_acc = None
+            if args.state_accumulate:
+                from legoesm.ocean.vertical import compute_layer_thickness
+                _eta_acc = getattr(state, "eta", None)
+                _dz_acc = compute_layer_thickness(
+                    (_eta_acc.data if _eta_acc is not None
+                     else jnp.zeros_like(_Hb_dev)),
+                    _Hb_dev, z_coord)
+            _flux_acc.add(sf if args.flux_accumulate else None,
+                          mld=(_mld_now(state, z_coord)
+                               if args.mld_accumulate else None),
+                          state=(state if args.state_accumulate else None),
+                          dz=_dz_acc)
         if _evd_occ_every is not None and step % _evd_occ_every == 0:
             # The TRIGGER, from a slice of the top levels: NEMO's bn2 there is
             # exactly what zdf_evd tests, so under the hard trigger this IS
@@ -11188,8 +11987,12 @@ def main() -> int:
                 # persistent lane: the snapshot needs the full staggered-v
                 # global layout (abort boundary — one gather, then exit).
                 state = _ensure_global_state(state)
+                # codex: draining here too, so an abort keeps the partial
+                # window instead of discarding it silently.
                 _save_snapshot(out_dir, f"blowup_step{step}", state, lat2d, lon2d,
-                               grid=grid, io_proc=_is_io_proc(), ice_state=ice_state)
+                               grid=grid, io_proc=_is_io_proc(), ice_state=ice_state,
+                               extra=(_flux_acc.drain(dt)
+                                      if _flux_acc is not None else None))
                 _close_csv()
                 # Dump what the accumulator reached before the abort: the last
                 # cadence row alone would understate the run, and the run-end
@@ -11203,12 +12006,12 @@ def main() -> int:
             # state is gathered here (counted) and re-sharded lazily at the
             # next step's _ensure_sharded_state.
             state = _ensure_global_state(state)
-            _save_snapshot(out_dir, f"day{int(round(day)):04d}", state, lat2d,
+            _save_snapshot(out_dir, _day_tag(day), state, lat2d,
                            lon2d, z_coord=z_coord, io_proc=_is_io_proc(),
                            ice_state=ice_state, grid=grid,
                            step=step, day=day,
-                           extra=(_kprofiles(model, state, sf, dt, z_coord)
-                                  if args.kprofile_snapshots else None))
+                           extra=_snapshot_extra(args, model, state, sf, dt,
+                                                 z_coord, _flux_acc))
             print(f"[snapshot] day {day:.0f} saved", flush=True)
             # Same cadence as the snapshot, and AFTER this step's
             # gateway_step, so the row's n_steps matches the snapshot's day.
@@ -11222,12 +12025,22 @@ def main() -> int:
             # when the snapshot block above already did).
             state = _ensure_global_state(state)
             _write_run_restart(step, step * dt / _SEC_PER_DAY, state, ice_state)
-        if not args.smoke and steps_per_year > 0 and step % steps_per_year == 0:
+        # The final step is written after the loop, together with
+        # snapshot_final, so the window means are drained once and land in
+        # both files (#2525: draining here left snapshot_final without them).
+        if (not args.smoke and steps_per_year > 0 and step % steps_per_year == 0
+                and step != n_steps):
             yr = step // steps_per_year
             state = _ensure_global_state(state)
+            # codex: drain here as well, or a window silently SPANS the
+            # annual snapshot and the next cadence mean covers too long.
             _save_snapshot(out_dir, f"year{yr:03d}", state, lat2d, lon2d,
                            z_coord=z_coord, grid=grid, io_proc=_is_io_proc(),
-                           ice_state=ice_state)
+                           ice_state=ice_state,
+                           extra=({**(_flux_acc.drain(dt) if _flux_acc is not None else {}),
+                                   **(model._trd_callback.drain(dt)
+                                      if getattr(model, "_trd_callback", None) is not None else {})}
+                                  or None))
             print(f"[snapshot] year {yr} saved", flush=True)
 
     state = jax.block_until_ready(state)
@@ -11235,11 +12048,18 @@ def main() -> int:
     # state digest all need the full staggered-v global layout (one gather).
     state = _ensure_global_state(state)
     _io = _is_io_proc()
+    _final_extra = _snapshot_extra(args, model, state, sf, dt, z_coord,
+                                   _flux_acc)
+    _final_day = n_steps * dt / _SEC_PER_DAY
     _save_snapshot(out_dir, "final", state, lat2d, lon2d, z_coord=z_coord,
                    io_proc=_io, ice_state=ice_state, grid=grid,
-                   step=step, day=day,
-                   extra=(_kprofiles(model, state, sf, dt, z_coord)
-                          if args.kprofile_snapshots else None))
+                   step=n_steps, day=_final_day, extra=_final_extra)
+    if not args.smoke and steps_per_year > 0 and n_steps % steps_per_year == 0:
+        _save_snapshot(out_dir, f"year{n_steps // steps_per_year:03d}", state,
+                       lat2d, lon2d, z_coord=z_coord, grid=grid, io_proc=_io,
+                       ice_state=ice_state, step=n_steps, day=_final_day,
+                       extra=_final_extra)
+        print(f"[snapshot] year {n_steps // steps_per_year} saved", flush=True)
     _write_run_restart(n_steps, n_steps * dt / _SEC_PER_DAY, state, ice_state)
     _amoc26n_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)
     _acc_drake_diag(state, grid, z_coord, app_grid_type, out_dir, io_proc=_io)

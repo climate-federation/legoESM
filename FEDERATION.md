@@ -1,10 +1,18 @@
 # Federation — the uv-workspace carve (Stage D)
 
 legoESM ships today as one installable package (`legoesm`), but its internal
-layering is already a clean, acyclic dependency DAG: the three import-linter
-contracts in `pyproject.toml` are **zero-ignore** (`tests/test_import_boundaries.py`
-gates them), which *proves* the boundaries below hold — including deferred /
-function-scope imports (grimp sees those too). So the carve into a
+layering is already a clean, acyclic dependency DAG: the four import-linter
+contracts in `pyproject.toml` hold (`tests/test_import_boundaries.py` gates them),
+which *proves* the boundaries below hold, up to the baselined edges listed next —
+including deferred / function-scope imports (grimp sees those too). Only the
+component-independence contract (#2) is zero-ignore; the other three carry exact
+`ignore_imports` baselines (a stale entry fails:
+`unmatched_ignore_imports_alerting = "error"`). In #1/#4 the baselined edges stay
+inside the legoesm-core member (deferred `core -> runtime.backend` imports and
+`core.operators_*latlon* -> grids.halo_latlon`); in #3 they are the
+component -> `ml` / `diagnostics` / `forcing` edges declared as the optional
+`legoesm-atmosphere[ml]`, `legoesm-ocean[ml]` and `legoesm-ocean[tools]` extras.
+So the carve into a
 [uv workspace](https://docs.astral.sh/uv/concepts/workspaces/) of independently
 installable members is **mechanical, not architectural**: no import has to move,
 only files.
@@ -89,7 +97,8 @@ extra gating, and entry-point dycore sharing. Dev wiring is proper editable inst
 
 ## Already done toward federation
 
-- The three import-linter contracts (zero-ignore) + the `test_import_boundaries`
+- The four import-linter contracts (#2 zero-ignore, #1/#3/#4 exact `ignore_imports`
+  baselines) + the `test_import_boundaries`
   gate — the separability proof.
 - The import inversions that made it true: `coupling_fields`, `bulk_flux`,
   `surface_energy`, `PhysicsOutput`, `grid_adapters` → `core`; the SW state →

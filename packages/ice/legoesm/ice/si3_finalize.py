@@ -175,7 +175,7 @@ class SI3StressInputs(NamedTuple):
     taum: Field
     utau_oce: Field
     vtau_oce: Field
-    # Level-1 T mask; read only by the implicit arm (rCdU_ice, iceupdate.F90:391 in NEMO 5.0.1).
+    # Level-1 T mask; read only by the implicit arm (NEMO 5.0.2 iceupdate.F90:391).
     tmask_k1: Field | None = None
 
 
@@ -186,7 +186,7 @@ class SI3StressOutputs(NamedTuple):
     tmod_io: Field
     utau_oce: Field
     vtau_oce: Field
-    # Implicit ice-ocean top drag (< 0, m/s) on DO_2D(1,1,1,1); None on the explicit arm (NEMO does not set it there).
+    # Implicit top drag (< 0, m/s), NEMO 5.0.2 iceupdate.F90:388-392.
     rCdU_ice: Field | None = None
 
 
@@ -438,6 +438,10 @@ def _shift_boundary(
     return a_i, v_i, v_s, sv_i, oa_i, a_ip, v_ip, v_il, t_su, e_s, e_i, szv_i, h_i
 
 
+def _si3_traced(*trees) -> bool:
+    return any(isinstance(x, jax.core.Tracer) for x in jax.tree_util.tree_leaves(trees))
+
+
 def _ice_itd_reb(
     state: SI3State,
     rn_amax_2d: Field,
@@ -448,6 +452,63 @@ def _ice_itd_reb(
     """Production ``ice_itd_reb``/``itd_shiftice`` for five categories."""
     if config.jpl <= 1:
         return state
+    if _si3_traced(state, rn_amax_2d) and _materialize_transfer_statements:
+        # DECISION 198: traced callers route through Round 3's static-trip
+        # `fori_loop` `si3_ice_itd_reb` / `_si3_itd_shiftice` (`src/ICE/iceitd.F90:432-690`).
+        from legoesm.ice.itd import SI3IceCorConfig, si3_ice_itd_reb
+
+        cor_cfg = SI3IceCorConfig(
+            rn_himin=0.1,  # coeff-ok: frozen ORCA2_SAS_ICE rn_himin deck value
+            rn_simin=config.rn_simin,
+            rn_sinew=config.rn_sinew,
+            nn_icesal=config.nn_icesal,
+            ln_pnd=config.ln_pnd,
+            ln_pnd_lids=config.ln_pnd_lids,
+            rdt_ice=config.rDt_ice,
+            rhoi=config.ice_constants.rho_ice,
+            rhos=config.ice_constants.rho_snow,
+            rhow=canonical_constants.rho_water,
+            rt0=config.ice_constants.T0,
+        )
+        s = si3_ice_itd_reb(
+            {
+                "a_i": state.a_i,
+                "v_i": state.v_i,
+                "v_s": state.v_s,
+                "sv_i": state.sv_i,
+                "oa_i": state.oa_i,
+                "a_ip": state.a_ip,
+                "v_ip": state.v_ip,
+                "v_il": state.v_il,
+                "t_su": state.t_su,
+                "e_s": state.e_s,
+                "e_i": state.e_i,
+                "szv_i": state.szv_i,
+                "h_i": state.equivalent.h_i,
+            },
+            interior=jnp.ones(state.a_i.shape[:2], dtype=bool),
+            hi_max=state.bounds.hi_max,
+            hi_mean=state.bounds.hi_mean,
+            amax=rn_amax_2d,
+            cfg=cor_cfg,
+            traced=True,
+        )
+        eqv = state.equivalent._replace(h_i=s["h_i"], a_i=s["a_i"], v_s=s["v_s"])
+        return state._replace(
+            a_i=s["a_i"],
+            v_i=s["v_i"],
+            v_s=s["v_s"],
+            sv_i=s["sv_i"],
+            oa_i=s["oa_i"],
+            a_ip=s["a_ip"],
+            v_ip=s["v_ip"],
+            v_il=s["v_il"],
+            t_su=s["t_su"],
+            e_s=s["e_s"],
+            e_i=s["e_i"],
+            szv_i=s["szv_i"],
+            equivalent=eqv,
+        )
     a_i, v_i, v_s, sv_i = state.a_i, state.v_i, state.v_s, state.sv_i
     oa_i, a_ip, v_ip, v_il = state.oa_i, state.a_ip, state.v_ip, state.v_il
     t_su, e_s, e_i, szv_i = state.t_su, state.e_s, state.e_i, state.szv_i
@@ -607,6 +668,95 @@ def si3_ice_cor(
         )
 
     dtype = state.a_i.dtype
+    if _si3_traced(state, fluxes, sss_m, sst_m, rn_amax_2d) and not _plant_strip_transfer_barriers:
+        # DECISION 198: traced callers route the 50-step salinity bounds
+        # (`src/ICE/icecor.F90:114-122`) and `ice_var_zapsmall` (`src/ICE/icevar.F90:619-735`)
+        # through Round 3's static-trip `fori_loop` helpers in `itd.py`.
+        from legoesm.ice.itd import (
+            SI3IceCorConfig,
+            si3_ice_cor_salinity_bounds,
+            si3_var_zapsmall as _itd_var_zapsmall,
+        )
+
+        cor_cfg = SI3IceCorConfig(
+            rn_himin=rn_himin,
+            rn_simin=config.rn_simin,
+            rn_sinew=config.rn_sinew,
+            nn_icesal=config.nn_icesal,
+            ln_pnd=config.ln_pnd,
+            ln_pnd_lids=config.ln_pnd_lids,
+            rdt_ice=config.rDt_ice,
+            rhoi=config.ice_constants.rho_ice,
+            rhos=config.ice_constants.rho_snow,
+            rhow=canonical_constants.rho_water,
+            rt0=config.ice_constants.T0,
+        )
+        eqv = state.equivalent
+        agg = state.aggregated
+        int_bool = interior.astype(bool)
+        sss_arr = jnp.asarray(sss_m, dtype=dtype)
+        sst_arr = jnp.asarray(sst_m, dtype=dtype)
+        s = {
+            "a_i": state.a_i,
+            "v_i": state.v_i,
+            "v_s": state.v_s,
+            "sv_i": state.sv_i,
+            "oa_i": state.oa_i,
+            "a_ip": state.a_ip,
+            "v_ip": state.v_ip,
+            "v_il": state.v_il,
+            "e_s": state.e_s,
+            "e_i": state.e_i,
+            "szv_i": state.szv_i,
+            "sz_i": eqv.sz_i,
+            "t_su": state.t_su,
+            "t_i": eqv.t_i,
+            "t_s": eqv.t_s,
+            "h_i": eqv.h_i,
+            "h_s": eqv.h_s,
+            "h_ip": eqv.h_ip,
+            "h_il": eqv.h_il,
+            "at_i": agg.at_i,
+            "vt_i": agg.vt_i,
+            "ato_i": agg.ato_i,
+            "sfx_res": fluxes.sfx_res,
+            "hfx_res": fluxes.hfx_res,
+            "wfx_res": fluxes.wfx_res,
+        }
+        s = si3_ice_cor_salinity_bounds(s, interior=int_bool, sss_m=sss_arr, cfg=cor_cfg, traced=True)
+        s = _itd_var_zapsmall(s, interior=int_bool, sss_m=sss_arr, sst_m=sst_arr, cfg=cor_cfg, traced=True)
+        eqv = eqv._replace(
+            h_i=s["h_i"],
+            h_s=s["h_s"],
+            h_ip=s["h_ip"],
+            h_il=s["h_il"],
+            sz_i=s["sz_i"],
+            t_i=s["t_i"],
+            t_s=s["t_s"],
+            a_i=s["a_i"],
+            v_s=s["v_s"],
+        )
+        agg = agg._replace(at_i=s["at_i"], vt_i=s["vt_i"], ato_i=s["ato_i"])
+        state = state._replace(
+            v_i=s["v_i"],
+            v_s=s["v_s"],
+            sv_i=s["sv_i"],
+            oa_i=s["oa_i"],
+            a_i=s["a_i"],
+            a_ip=s["a_ip"],
+            v_ip=s["v_ip"],
+            v_il=s["v_il"],
+            t_su=s["t_su"],
+            e_s=s["e_s"],
+            e_i=s["e_i"],
+            szv_i=s["szv_i"],
+            equivalent=eqv,
+            aggregated=agg,
+        )
+        return SI3CorrectionResult(
+            state=state,
+            fluxes=fluxes._replace(wfx_res=s["wfx_res"], hfx_res=s["hfx_res"], sfx_res=s["sfx_res"]),
+        )
     r1_nlay_i = sr(jnp.asarray(_ONE / float(config.nlay_i), dtype=dtype))
     r1_dt = sr(jnp.asarray(_ONE / config.rDt_ice, dtype=dtype))
     rhoi = jnp.asarray(config.ice_constants.rho_ice, dtype=dtype)
@@ -1008,18 +1158,32 @@ def si3_ice_update_tau(
     *,
     config: SI3ORCA2StateConfig,
     ln_drgice_imp: bool,
-    ice_step: bool = True,
+    nn_fsbc: int,
+    kt: int,
 ) -> SI3StressOutputs:
-    """``ice_update_tau`` (NEMO 5.0.1 ``iceupdate.F90:345-405``; same statements in the 5.0.2 deck).
+    """``ice_update_tau`` (NEMO 5.0.2 ``iceupdate.F90:361-407``).
 
-    ``ice_step`` is NEMO's ``MOD(kt-1, nn_fsbc) == 0`` (a static Python bool, decided by the caller).  True recomputes
-    ``tmod_io`` and ``taum`` and saves ``utau_oce``/``vtau_oce``; False (an ocean step between two ice steps, only
-    possible when ``nn_fsbc > 1``) carries ``inputs.tmod_io``, ``inputs.taum``, ``inputs.utau_oce`` and
-    ``inputs.vtau_oce`` unchanged and redoes only the every-ocean-step blend.  Under ``ln_drgice_imp`` the
+    ``nn_fsbc`` and ``kt`` are explicit static Python integers.  NEMO's
+    ``MOD(kt-1, nn_fsbc) == 0`` block (:361-385) recomputes ``tmod_io`` and
+    ``taum`` and saves ``utau_oce``/``vtau_oce``; intervening ocean steps carry
+    those four private fields unchanged.  Both parities execute the stress
+    blend (:387-407).  Under ``ln_drgice_imp`` the
     every-ocean-step block also returns ``rCdU_ice = -tmod_io*at_i*tmask/rho0`` on ``DO_2D(1,1,1,1)`` (the array
     shrunk by ``nn_hls-1`` per side), the drag the ocean's implicit top friction consumes; the implicit arm
     requires ``inputs.tmask_k1``.
     """
+    if type(nn_fsbc) is not int or type(config.nn_fsbc) is not int:
+        raise TypeError("ice_update_tau nn_fsbc and config.nn_fsbc must be static Python integers")
+    if type(kt) is not int:
+        raise TypeError("ice_update_tau kt must be a static Python integer")
+    if nn_fsbc != config.nn_fsbc:
+        raise ValueError(
+            "ice_update_tau nn_fsbc must equal config.nn_fsbc: "
+            f"{nn_fsbc} != {config.nn_fsbc}"
+        )
+    if nn_fsbc < 1 or kt < 1:
+        raise ValueError("ice_update_tau requires positive static nn_fsbc and kt")
+    refresh_private_stress = (kt - 1) % nn_fsbc == 0
     h = int(config.nn_hls)
     if h < 1:
         raise ValueError("ice_update_tau requires at least one halo cell")
@@ -1050,7 +1214,7 @@ def si3_ice_update_tau(
     below = (slice(h, -h), slice(h - 1, -h - 1))
     at_i = inputs.at_i[sl]
 
-    if ice_step:
+    if refresh_private_stress:
         # ``IF( MOD( kt-1, nn_fsbc ) == 0 )`` block (:362-385)
         zu = sr(sr(inputs.u_ice[1:-1, 1:-1] + inputs.u_ice[:-2, 1:-1]) -
                 sr(inputs.u_oce[1:-1, 1:-1] + inputs.u_oce[:-2, 1:-1]))

@@ -83,6 +83,40 @@ _MEVP_BETA_DEFAULT = 500.0
 # dynamics (distinct from the h_ice_min thickness floor).
 _ICE_PRESENCE_THRESHOLD = 0.01
 
+
+def _sqrt_checkpointed_subcycle(substep_fn, init_carry, n_steps: int):
+    """Run ``n_steps`` subcycles with 2-level ``sqrt(N)`` nested ``jax.checkpoint``.
+
+    Forward values are bit-identical to a flat ``jax.lax.scan``, while reverse-mode
+    AD saves ``O(sqrt(N))`` subcycle states (~22 at ``N=120``) instead of ``O(N)``.
+    """
+    import math as _math
+
+    def _scan_body(carry, _):
+        return substep_fn(0, carry), None
+
+    n_int = int(n_steps)
+    if n_int <= 3:
+        out, _ = jax.lax.scan(_scan_body, init_carry, xs=None, length=n_int)
+        return out
+
+    k = max(2, int(_math.isqrt(n_int)))
+    n_outer = n_int // k
+    rem = n_int - n_outer * k
+    inner_step = jax.checkpoint(_scan_body, prevent_cse=False)
+
+    def _chunk_fn(carry, _):
+        carry, _ = jax.lax.scan(inner_step, carry, xs=None, length=k)
+        return carry, None
+
+    chunk_fn = jax.checkpoint(_chunk_fn, prevent_cse=False)
+    carry = init_carry
+    if n_outer > 0:
+        carry, _ = jax.lax.scan(chunk_fn, carry, xs=None, length=n_outer)
+    if rem > 0:
+        carry, _ = jax.lax.scan(inner_step, carry, xs=None, length=rem)
+    return carry
+
 # NEMO 5.0.2 SI3 C-grid aEVP coefficients.  These are named here because the
 # coefficient ratchet forbids burying published/source values in expressions.
 # Source: src/ICE/icedyn_rhg_evp.F90:164-166,189-192,235-247,401-510,
@@ -851,16 +885,8 @@ def evp_solver(
     init_carry = (u_ice, v_ice, sigma_11, sigma_22, sigma_12)
 
     if differentiable:
-
-        def scan_body(carry, _):
-            new_carry = substep_body(0, carry)
-            return new_carry, None
-
-        (u_f, v_f, s11_f, s22_f, s12_f), _ = jax.lax.scan(
-            scan_body,
-            init_carry,
-            xs=None,
-            length=N_evp,
+        u_f, v_f, s11_f, s22_f, s12_f = _sqrt_checkpointed_subcycle(
+            substep_body, init_carry, N_evp,
         )
     else:
         u_f, v_f, s11_f, s22_f, s12_f = jax.lax.fori_loop(
@@ -988,6 +1014,45 @@ def si3_orca_cgrid_metrics(domain_cfg) -> SI3CGridMetrics:
         value = jnp.pad(inner.T, halo)
         value = si3_orca_f_pivot_halo(value, point, 1.0)
         value = value.at[:, halo - 1].set(value[:, halo]).at[:, halo - 2].set(value[:, halo + 1])
+        out[name] = value
+    return SI3CGridMetrics(
+        **out,
+        area_t=out["e1t"] * out["e2t"],
+        area_u=out["e1u"] * out["e2u"],
+        area_v=out["e1v"] * out["e2v"],
+        area_f=out["e1f"] * out["e2f"],
+    )
+
+
+def si3_orca2_cgrid_metrics(domain_cfg, fold) -> SI3CGridMetrics:
+    """ORCA2 T-pivot SI3 metrics from its own no-halo domain arrays.
+
+    ``iom_get(..., kfill=jpfillcopy)`` preserves the two closed-south metric
+    rows, while the north and cyclic halos use the same T-pivot LBC program as
+    SI3.  Metric values are scalars even at U/V points, so their fold sign is
+    always positive.
+    """
+
+    from legoesm.ice.si3_orca2_state import si3_lbc_lnk_orca2
+
+    halo = int(fold.nn_hls)
+    if halo != _SI3_REQUIRED_HALO:
+        raise ValueError("ORCA2 SI3 metrics require nn_hls=2")
+    out = {}
+    for name, point in _SI3_ORCA_METRIC_POINTS:
+        inner = jnp.asarray(domain_cfg[name], dtype=jnp.float64)
+        if inner.ndim != 2:
+            raise ValueError(f"ORCA2 metric {name} must be 2-D; got {inner.shape}")
+        value = jnp.pad(inner.T, halo)
+        value = si3_lbc_lnk_orca2(
+            value,
+            point,
+            1.0,
+            nn_hls=halo,
+            ldfull=fold.nfd_full_when_absent,
+        )
+        value = value.at[:, halo - 1].set(value[:, halo])
+        value = value.at[:, halo - 2].set(value[:, halo + 1])
         out[name] = value
     return SI3CGridMetrics(
         **out,
@@ -1440,6 +1505,8 @@ def si3_lane_cgrid_deformation(
     forcing: SI3CGridAEVPForcing,
     metrics: SI3CGridMetrics,
     config: SI3CGridAEVPConfig,
+    *,
+    fold: SI3ORCA2FoldProgram | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Return final C-grid divergence and deformation for redistribution.
 
@@ -1450,12 +1517,15 @@ def si3_lane_cgrid_deformation(
     their halos before ``icedyn_rdgrft.F90:234-237`` packs physical cells.
     """
 
-    _validate_si3_cgrid_aevp_static(config)
+    if config.category_count not in (1, 5):
+        raise ValueError("SI3 C-grid deformation owns only admitted category counts 1 and 5")
+    _validate_si3_cgrid_aevp_static(config, category_count=config.category_count)
     shape = state.u_ice_u.shape
-    leaves = (*state, *forcing, *metrics)
+    leaves = tuple(value for value in (*state, *forcing, *metrics) if hasattr(value, "shape"))
     if len(shape) != 2 or any(value.shape != shape for value in leaves):
         raise ValueError("SI3 C-grid deformation requires same-shape 2-D leaves")
-    fimask = _si3_orca2_cgrid_fmask(forcing, config, state.u_ice_u.dtype, _si3_lane3_halo)
+    halo = _si3_lane3_halo if fold is None else _si3_orca2_halo(fold, frozenset())
+    fimask = _si3_orca2_cgrid_fmask(forcing, config, state.u_ice_u.dtype, halo)
     shear_f = _si3_f_shear(
         state.u_ice_u,
         state.v_ice_v,
@@ -1466,13 +1536,21 @@ def si3_lane_cgrid_deformation(
     divergence, tension, shear_square = _si3_t_deformation(
         state.u_ice_u, state.v_ice_v, shear_f, metrics
     )
-    ice_mask = (forcing.concentration_t >= _SI3_ICE_PRESENCE).astype(state.u_ice_u.dtype)
+    ice_mask = jax.lax.optimization_barrier(
+        (forcing.concentration_t >= _SI3_ICE_PRESENCE).astype(state.u_ice_u.dtype)
+    )
     divergence = divergence * ice_mask
+    # NEMO's gfortran build evaluates icedyn_rhg_evp.F90:827 without FMA.
+    # Materialize products so LLVM x86-64 cannot contract multiply-plus-add.
+    divergence_square = nemo_source_round(divergence * divergence)
+    tension_square = nemo_source_round(tension * tension)
+    strain_square = tension_square + shear_square
+    eccentricity = jnp.asarray(config.eccentricity, dtype=state.u_ice_u.dtype)
+    eccentricity_square = eccentricity * eccentricity
+    inverse_eccentricity_square = _SI3_ONE / eccentricity_square
+    scaled_strain_square = nemo_source_round(strain_square * inverse_eccentricity_square)
     deformation = (
-        _si3_sqrt(
-            divergence * divergence
-            + (tension * tension + shear_square) / (config.eccentricity * config.eccentricity)
-        )
+        _si3_sqrt(divergence_square + scaled_strain_square)
         * ice_mask
     )
     interior = slice(2, -2)
@@ -3474,16 +3552,8 @@ def mevp_solver(
     init_carry = (u_ice, v_ice, sigma_11, sigma_22, sigma_12)
 
     if differentiable:
-
-        def scan_body(carry, _):
-            new_carry = substep_body(0, carry)
-            return new_carry, None
-
-        (u_f, v_f, s11_f, s22_f, s12_f), _ = jax.lax.scan(
-            scan_body,
-            init_carry,
-            xs=None,
-            length=N_mevp,
+        u_f, v_f, s11_f, s22_f, s12_f = _sqrt_checkpointed_subcycle(
+            substep_body, init_carry, N_mevp,
         )
     else:
         u_f, v_f, s11_f, s22_f, s12_f = jax.lax.fori_loop(
