@@ -58,6 +58,11 @@ class SFNOConfig(NamedTuple):
         for **MC-Dropout** ensembling — the U-Cast recipe (arXiv:2604.09041,
         10 %, flat across 5–15 %).  0.0 (default) is an exact no-op: the
         network stays deterministic and needs no key.
+    spectral_weights : str
+        ``"per_coefficient"`` (default): one complex weight matrix per
+        spherical-harmonic coefficient.  ``"per_degree"``: one real matrix
+        per total wavenumber (rotation-equivariant; size grows with n_max
+        rather than n_max**2).  Anything else raises.
     """
     in_channels: int = 4
     out_channels: int = 4
@@ -67,6 +72,7 @@ class SFNOConfig(NamedTuple):
     residual_prediction: bool = True
     gradient_checkpoint: bool = False
     dropout: float = 0.0
+    spectral_weights: str = "per_coefficient"
 
 
 class SFNO(eqx.Module):
@@ -109,6 +115,7 @@ class SFNO(eqx.Module):
                 embed_dim=config.embed_dim,
                 mlp_expansion=config.mlp_expansion,
                 dropout=config.dropout,
+                spectral_weights=config.spectral_weights,
                 key=block_keys[i],
             )
             for i in range(config.n_blocks)

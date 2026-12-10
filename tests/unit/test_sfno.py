@@ -307,3 +307,143 @@ class TestSFNO:
         out = model(x, grid_t10)
         assert not jnp.any(jnp.isnan(out))
         assert jnp.all(jnp.isfinite(out))
+
+
+# =============================================================================
+# Per-degree spectral weights (one real matrix per total wavenumber)
+# =============================================================================
+
+def _layer(grid, conv, field):
+    """Grid field (n_lat, n_lon, c) -> analysis -> conv -> synthesis."""
+    from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+    return sh_synthesis_3d(grid, conv(sh_analysis_3d(grid, field), grid.ls, grid.ms))
+
+
+def _axis_field(grid, axis):
+    """Two channels, each a cubic in the cosine of the angle to ``axis``."""
+    lat, lon = np.meshgrid(np.asarray(grid.lat), np.asarray(grid.lon), indexing="ij")
+    t = (np.cos(lat) * np.cos(lon) * axis[0] + np.cos(lat) * np.sin(lon) * axis[1]
+         + np.sin(lat) * axis[2])
+    return t, jnp.asarray(np.stack([t**3 - 0.4 * t + 0.2, 0.7 * t**2 + t], axis=-1))
+
+
+class TestPerDegreeSpectralConv:
+
+    def test_parameter_count_and_shape(self, grid_t10, key):
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 8, 16, key=key, n_degrees=n_deg)
+        leaves = jax.tree.leaves(eqx.filter(conv, eqx.is_array))
+        assert [x.shape for x in leaves] == [(n_deg, 16, 8)]
+        assert conv.weight_imag is None and not jnp.iscomplexobj(conv.weight_real)
+        coeffs = jnp.ones((grid_t10.n_sh, 8), dtype=jnp.complex128)
+        out = jax.jit(lambda c, x: c(x, grid_t10.ls, grid_t10.ms))(conv, coeffs)
+        assert out.shape == (grid_t10.n_sh, 16)
+
+    def test_matches_the_definition(self, grid_t10, key):
+        """out[k, o] = sum_i W[n(k), o, i] in[k, i], by an explicit gather."""
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 3, 5, key=key, n_degrees=n_deg)
+        k1, k2 = jax.random.split(key)
+        coeffs = (jax.random.normal(k1, (grid_t10.n_sh, 3))
+                  + 1j * jax.random.normal(k2, (grid_t10.n_sh, 3)))
+        ref = jnp.einsum("koi,ki->ko", conv.weight_real[grid_t10.ls], coeffs)
+        np.testing.assert_allclose(conv(coeffs, grid_t10.ls, grid_t10.ms), ref,
+                                   rtol=1e-13, atol=1e-13)
+
+    def test_needs_the_degree_index(self, grid_t10, key):
+        conv = SpectralConv(grid_t10.n_sh, 2, 2, key=key, n_degrees=11)
+        with pytest.raises(ValueError, match="ls and ms"):
+            conv(jnp.ones((grid_t10.n_sh, 2), dtype=jnp.complex128))
+
+    @pytest.mark.parametrize("per_degree", [True, False])
+    def test_commutes_with_rotations(self, grid_t10, key, per_degree):
+        """A field depending only on the angle to an axis must come out as the
+        SAME function of that angle whatever the axis.  The per-coefficient
+        layer does not do this (control)."""
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 2, 2, key=key,
+                            n_degrees=n_deg if per_degree else None)
+        t0, f0 = _axis_field(grid_t10, (0.0, 0.0, 1.0))
+        t1, f1 = _axis_field(grid_t10, (0.6, 0.48, 0.64))
+        out0, out1 = _layer(grid_t10, conv, f0), _layer(grid_t10, conv, f1)
+        err = 0.0
+        for c in range(2):
+            poly = np.polyfit(t0.ravel(), np.asarray(out0[..., c]).ravel(), 3)
+            err = max(err, float(np.max(np.abs(np.polyval(poly, t1) - out1[..., c]))))
+        scale = float(np.max(np.abs(out1)))
+        if per_degree:
+            assert err < 1e-10 * scale
+        else:
+            assert err > 1e-2 * scale
+
+    def test_initial_weights_keep_the_field_variance(self, grid_t10, key):
+        """Area-mean square out / in is O(1) at initialisation (it would be
+        ~1/n_sh with the per-coefficient layer's scale)."""
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 64, 64, key=key, n_degrees=n_deg)
+        k1, k2 = jax.random.split(jax.random.PRNGKey(7))
+        coeffs = (jax.random.normal(k1, (grid_t10.n_sh, 64))
+                  + 1j * jax.random.normal(k2, (grid_t10.n_sh, 64)))
+        from legoesm.grids.gaussian import sh_synthesis_3d
+        w = np.asarray(grid_t10.weights)[:, None, None]
+        ms_in = float(np.mean(np.asarray(sh_synthesis_3d(grid_t10, coeffs)) ** 2 * w))
+        out = conv(coeffs, grid_t10.ls, grid_t10.ms)
+        ms_out = float(np.mean(np.asarray(sh_synthesis_3d(grid_t10, out)) ** 2 * w))
+        assert 0.6 < ms_out / ms_in < 1.6, ms_out / ms_in
+
+    def test_gradient(self, grid_t10, key):
+        from jax.test_util import check_grads
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 2, 2, key=key, n_degrees=n_deg)
+        _, f = _axis_field(grid_t10, (0.6, 0.48, 0.64))
+
+        def loss(w):
+            c = eqx.tree_at(lambda m: m.weight_real, conv, w)
+            return jnp.sum(_layer(grid_t10, c, f) ** 2)
+
+        check_grads(loss, (conv.weight_real,), order=2, modes=("rev",))
+        g = jax.grad(loss)(conv.weight_real)
+        # f is a cubic: degrees 0..3 carry gradient, higher ones see no input.
+        assert bool(jnp.all(jnp.any(g[:4] != 0.0, axis=(1, 2))))
+
+
+class TestPerDegreeSFNO:
+
+    def test_unknown_selection_raises(self, grid_t10, key):
+        with pytest.raises(ValueError, match="spectral_weights"):
+            SFNO(SFNOConfig(embed_dim=8, n_blocks=1, spectral_weights="per_order"),
+                 grid_t10, key=key)
+
+    def test_default_is_unchanged(self, grid_t10, key):
+        assert SFNOConfig().spectral_weights == "per_coefficient"
+        model = SFNO(SFNOConfig(embed_dim=8, n_blocks=1), grid_t10, key=key)
+        conv = model.blocks[0].spectral_conv
+        assert conv.n_degrees is None
+        assert conv.weight_real.shape == conv.weight_imag.shape == (grid_t10.n_sh, 8, 8)
+
+    def test_default_layer_is_bit_identical_to_the_original(self, grid_t10, key):
+        """Weights and output against the layer as it was, rebuilt here."""
+        import math
+        n_sh = grid_t10.n_sh
+        conv = SpectralConv(n_sh, 3, 5, key=key)
+        k_r, k_i = jax.random.split(key)
+        scale = 1.0 / math.sqrt(n_sh * 3)
+        w_r = scale * jax.random.normal(k_r, (n_sh, 5, 3), dtype=jnp.float64)
+        w_i = scale * jax.random.normal(k_i, (n_sh, 5, 3), dtype=jnp.float64)
+        assert bool(jnp.all(conv.weight_real == w_r)) and bool(jnp.all(conv.weight_imag == w_i))
+        coeffs = jax.random.normal(key, (n_sh, 3)) + 1j * jax.random.normal(k_r, (n_sh, 3))
+        ref = jnp.einsum("koi,ki->ko", w_r + 1j * w_i, coeffs)
+        assert bool(jnp.all(conv(coeffs) == ref))
+        assert bool(jnp.all(conv(coeffs, grid_t10.ls, grid_t10.ms) == ref))
+
+    def test_forward_and_every_leaf_gets_gradient(self, grid_t10, key):
+        cfg = SFNOConfig(in_channels=5, out_channels=3, embed_dim=8, n_blocks=2,
+                         spectral_weights="per_degree")
+        model = SFNO(cfg, grid_t10, key=key)
+        n_deg = int(grid_t10.ls.max()) + 1
+        assert model.blocks[0].spectral_conv.weight_real.shape == (n_deg, 8, 8)
+        x = jax.random.normal(key, (grid_t10.n_lat, grid_t10.n_lon, 5), dtype=jnp.float32)
+        assert model(x, grid_t10).shape == (grid_t10.n_lat, grid_t10.n_lon, 3)
+        g = eqx.filter_grad(lambda m: jnp.sum(m(x, grid_t10) ** 2))(model)
+        for leaf in jax.tree.leaves(g):
+            assert bool(jnp.all(jnp.isfinite(leaf))) and bool(jnp.any(leaf != 0.0))

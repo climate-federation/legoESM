@@ -10,6 +10,13 @@ The operation is:
 
 where k indexes SH coefficients, o indexes output channels, and i
 indexes input channels. W is complex-valued.
+
+With ``n_degrees`` set, the layer instead holds one REAL weight matrix per
+total wavenumber (degree) n, shared by every zonal wavenumber m:
+    out[k, o] = sum_i W[n(k), o, i] * in[k, i]
+This is the FourCastNet-style spherical convolution: it commutes with every
+rotation of the sphere (a real weight acts alike on the stored m >= 0 and the
+implied m < 0 coefficients), and its size grows with n_max, not n_max**2.
 """
 
 from __future__ import annotations
@@ -38,12 +45,18 @@ class SpectralConv(eqx.Module):
         Number of output channels.
     key : jax.random.PRNGKey
         Random key for initialization.
+    n_degrees : int or None
+        None (default): one complex weight matrix per coefficient.  An int
+        (n_max + 1): one real weight matrix per degree, shape
+        (n_degrees, out_channels, in_channels), scale 1/sqrt(in_channels);
+        ``weight_imag`` is then None and the call needs ``ls`` and ``ms``.
     """
-    weight_real: jnp.ndarray  # (n_sh, out_channels, in_channels)
-    weight_imag: jnp.ndarray  # (n_sh, out_channels, in_channels)
+    weight_real: jnp.ndarray  # (n_sh | n_degrees, out_channels, in_channels)
+    weight_imag: jnp.ndarray | None  # (n_sh, out_channels, in_channels)
     n_sh: int = eqx.field(static=True)
     in_channels: int = eqx.field(static=True)
     out_channels: int = eqx.field(static=True)
+    n_degrees: int | None = eqx.field(static=True, default=None)
 
     def __init__(
         self,
@@ -52,10 +65,12 @@ class SpectralConv(eqx.Module):
         out_channels: int,
         *,
         key: jax.Array,
+        n_degrees: int | None = None,
     ):
         self.n_sh = n_sh
         self.in_channels = in_channels
         self.out_channels = out_channels
+        self.n_degrees = n_degrees
 
         # Xavier-like initialization scaled by spectral dimension
         scale = 1.0 / math.sqrt(n_sh * in_channels)
@@ -73,6 +88,14 @@ class SpectralConv(eqx.Module):
                 "spectral weights must be float64/complex128. Enable x64 before "
                 "building the SFNO spectral path."
             )
+        if n_degrees is not None:
+            # One weight acts on a whole degree, and the degree projections of
+            # a field are orthogonal, so 1/sqrt(in) keeps the field's variance.
+            self.weight_real = jax.random.normal(
+                key_r, (n_degrees, out_channels, in_channels), dtype=jnp.float64
+            ) / math.sqrt(in_channels)
+            self.weight_imag = None
+            return
         self.weight_real = scale * jax.random.normal(
             key_r, (n_sh, out_channels, in_channels), dtype=jnp.float64
         )
@@ -80,19 +103,31 @@ class SpectralConv(eqx.Module):
             key_i, (n_sh, out_channels, in_channels), dtype=jnp.float64
         )
 
-    def __call__(self, coeffs: jnp.ndarray) -> jnp.ndarray:
+    def __call__(self, coeffs: jnp.ndarray, ls=None, ms=None) -> jnp.ndarray:
         """Apply spectral convolution.
 
         Parameters
         ----------
         coeffs : complex array, shape (n_sh, in_channels)
             Input spectral coefficients.
+        ls, ms : int arrays, shape (n_sh,)
+            Degree and order of each coefficient (``grid.ls``, ``grid.ms``);
+            required by the per-degree form, unused otherwise.
 
         Returns
         -------
         complex array, shape (n_sh, out_channels)
             Output spectral coefficients.
         """
+        if self.n_degrees is not None:
+            if ls is None or ms is None:
+                raise ValueError("per-degree SpectralConv needs ls and ms")
+            # Through the dense (degree, order) layout, so the weights are
+            # never gathered to (n_sh, out, in).
+            dense = jnp.zeros(
+                (self.n_degrees, self.n_degrees, self.in_channels), coeffs.dtype
+            ).at[ls, ms].set(coeffs)
+            return jnp.einsum("loi,lmi->lmo", self.weight_real, dense)[ls, ms]
         W = self.weight_real + 1j * self.weight_imag  # (n_sh, out, in)
         # Einstein summation: for each SH coefficient k,
         # out[k, o] = sum_i W[k, o, i] * coeffs[k, i]

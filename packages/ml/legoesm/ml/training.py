@@ -369,8 +369,10 @@ def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid)
     Returns
     -------
     callable
-        ``(model, opt_state, batch_input, batch_target) ->
+        ``(model, opt_state, batch_input, batch_target, batch_mask=None) ->
         (model, opt_state, loss)`` wrapped in ``eqx.filter_jit(donate="warn")``.
+        ``batch_mask`` is :func:`area_weighted_mse`'s ``mask`` (spatial, or of
+        the prediction's shape: per-entry loss weights in [0, 1]).
     """
 
     @eqx.filter_jit(donate="warn")
@@ -379,6 +381,7 @@ def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid)
         opt_state: optax.OptState,
         batch_input: jnp.ndarray,
         batch_target: jnp.ndarray,
+        batch_mask: jnp.ndarray | None = None,
     ) -> tuple[eqx.Module, optax.OptState, jnp.ndarray]:
         """Single JIT-compiled training step.
 
@@ -396,6 +399,7 @@ def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid)
             return area_weighted_mse(
                 pred, batch_target,
                 grid.weights,
+                batch_mask,
             )
 
         loss, grads = eqx.filter_value_and_grad(loss_fn)(model)
