@@ -120,7 +120,7 @@ def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
         # (no fallback, #2085).  feat/zm-cmt-latlon builds both.  Require
         # exactly that error, then xfail; any other error, or the call
         # succeeding, fails the test, so that PR must remove this branch.
-        with pytest.raises(ValueError, match=r"no PBL height \(pblh\)"):
+        with pytest.raises(ValueError, match=r"^zm_convr: no PBL height \(pblh\)"):
             pipe.physics_step_no_rad(*args, **step_kw)
         pytest.xfail("ZM pipeline lane unbuilt on main (refused, no pblh); "
                      "feat/zm-cmt-latlon")
