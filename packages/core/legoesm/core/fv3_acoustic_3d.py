@@ -999,9 +999,13 @@ def clamp_c1_rel(x, bound, width_frac: float):
     ``+-bound`` beyond ``bound*(1 + width_frac/2)``, monotone and never
     outside ``[-bound, bound]`` (:func:`legoesm.core.smooth.smooth_min_c1`
     on ``x/bound``).  ``width_frac = 0`` is the hard clip."""
+    if width_frac == 0:
+        return jnp.clip(x, -bound, bound)
     y = x / bound
-    return bound * smooth_max_c1(smooth_min_c1(y, 1.0, width_frac), -1.0,
-                                 width_frac)
+    c = bound * smooth_max_c1(smooth_min_c1(y, 1.0, width_frac), -1.0,
+                              width_frac)
+    # x itself (not bound*(x/bound)) wherever the limiter is not acting
+    return jnp.where(jnp.abs(y) <= 1.0 - 0.5 * width_frac, x, c)
 
 
 def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,

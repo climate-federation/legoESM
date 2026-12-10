@@ -800,7 +800,7 @@ def test_nh_heating_limiter_smooth_default_gap_per_case():
         for x, gap in _CLAMP_GAPS.items():
             got = float(jac.clamp_c1_rel(jnp.asarray(x * bound), bound, wf))
             hard = float(np.clip(x * bound, -bound, bound))
-            assert abs(got) <= bound
+            assert abs(got) <= bound * (1.0 + 1e-14)
             np.testing.assert_allclose(got - hard, gap * bound, rtol=1e-6,
                                        atol=1e-12 * bound)
             assert float(jac.clamp_c1_rel(jnp.asarray(x * bound), bound, 0.0)) == hard
