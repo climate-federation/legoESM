@@ -84,7 +84,7 @@ def _random_columns(r_lo, r_hi, sfc_alb, dtype):
 
 
 # last case: 1 - r_diff * albedo reaches the 1e-6 clamp of the adding
-# denominator; beta ~1e6-1e7 amplifies the reordering round-off (measured max
+# denominator; beta hits its 1e6 cap and amplifies the reordering round-off (measured max
 # relative 8.5e-11), so that case is held to 1e-9 (vote: author A, codex A, GLM C)
 @pytest.mark.parametrize("r_lo, r_hi, sfc_alb, rtol",
                          [(0.0, 0.12, 0.15, 1e-12), (0.0, 0.6, 0.95, 1e-12),
