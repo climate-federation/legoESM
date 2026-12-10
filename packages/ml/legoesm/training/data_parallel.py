@@ -27,6 +27,10 @@ __all__ = [
     "mpi_data_parallel_training_loop",
     "data_parallel_value_and_grad",
     "data_parallel_training_loop",
+    "build_spmd_train_step",
+    "spmd_data_parallel_training_loop",
+    "create_hybrid_mesh",
+    "build_hybrid_spmd_train_step",
     "mpi_abort_on_uncaught",
 ]
 
@@ -659,7 +663,14 @@ def data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
     return params, opt_state, history
 
 
-def build_spmd_train_step(loss_fn, optimizer, mesh=None):
+def build_spmd_train_step(
+    loss_fn,
+    optimizer,
+    mesh=None,
+    *,
+    n_accum: int = 1,
+    donate: bool = False,
+):
     """Build a single-program XLA-fused multi-GPU / Cloud TPU Pod training step.
 
     Uses ``jax.sharding.Mesh`` + ``shard_map`` with ``jax.lax.pmin`` (global
@@ -667,6 +678,25 @@ def build_spmd_train_step(loss_fn, optimizer, mesh=None):
     reduction) fused with ``optimizer.update`` + ``optax.apply_updates`` inside
     ONE ``eqx.filter_jit`` executable — eliminating ``mpi4jax`` host-staging on
     multi-node GPUs and working natively on Cloud TPU Pods.
+
+    Parameters
+    ----------
+    loss_fn : callable
+        ``loss_fn(params, sample) -> scalar loss``.
+    optimizer : optax.GradientTransformation
+        Optax optimizer.
+    mesh : jax.sharding.Mesh or None
+        1-D data-parallel mesh (defaults to ``Mesh(jax.devices(), ('data',))``).
+    n_accum : int
+        Number of microbatches to accumulate inside ``jax.lax.scan`` before a
+        single cross-device ``pmean`` and optimizer update (default ``1``).
+        When ``n_accum > 1``, each batch leaf has shape
+        ``(n_devices, n_accum, ...)`` sharded over axis 0.
+    donate : bool
+        When True, donates ``params`` and ``opt_state`` input buffers via
+        ``eqx.filter_jit(..., donate="all-except-first")`` to avoid peak 2×
+        HBM duplication during optimizer updates (``batched_sample`` is never
+        donated).
 
     Each batch passed to ``step_fn(params, opt_state, sharded_batch)`` has a
     leading axis of size ``mesh.devices.size`` sharded over ``("data",)`` (one
@@ -681,6 +711,9 @@ def build_spmd_train_step(loss_fn, optimizer, mesh=None):
     from jax.sharding import Mesh, PartitionSpec as P
     from legoesm.parallel.shard_map_compat import shard_map
 
+    n_acc = int(n_accum)
+    if n_acc < 1:
+        raise ValueError(f"n_accum must be >= 1, got {n_accum!r}")
     if mesh is None:
         mesh = Mesh(jax.devices(), ("data",))
     axis = mesh.axis_names[0]
@@ -692,7 +725,7 @@ def build_spmd_train_step(loss_fn, optimizer, mesh=None):
 
     vg_fn = jax.value_and_grad(_per_sample)
 
-    def _fused_step(params, opt_state, batched_sample):
+    def _fused_step(batched_sample, params, opt_state):
         p_arr, p_static = eqx.partition(params, eqx.is_array)
         o_arr, o_static = eqx.partition(opt_state, eqx.is_array)
         s_arr, s_static = eqx.partition(batched_sample, eqx.is_array)
@@ -706,19 +739,65 @@ def build_spmd_train_step(loss_fn, optimizer, mesh=None):
 
         def _shard_body(pa, oa, sa):
             p_full = eqx.combine(pa, p_static)
-            o_full = eqx.combine(oa, o_static)
-            sa_one = jax.tree.map(lambda x: x[0] if x.ndim >= 1 else x, sa)
-            s_full = eqx.combine(sa_one, s_static)
-            loss_i, grad_i = vg_fn(p_full, s_full)
-            grad_arr, _ = eqx.partition(grad_i, eqx.is_array)
-            leaf_flags = [
-                jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
-            ]
-            local_ok = (
-                jnp.isfinite(loss_i) & jnp.all(jnp.stack(leaf_flags))
-                if leaf_flags
-                else jnp.isfinite(loss_i)
-            )
+            sa_local = jax.tree.map(lambda x: x[0] if x.ndim >= 1 else x, sa)
+
+            if n_acc == 1:
+                s_full = eqx.combine(sa_local, s_static)
+                loss_i, grad_i = vg_fn(p_full, s_full)
+                grad_arr, _ = eqx.partition(grad_i, eqx.is_array)
+                leaf_flags = [
+                    jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
+                ]
+                local_ok = (
+                    jnp.isfinite(loss_i) & jnp.all(jnp.stack(leaf_flags))
+                    if leaf_flags
+                    else jnp.isfinite(loss_i)
+                )
+            else:
+                def _accum_body(carry, micro_sa):
+                    g_sum, l_sum, ok_so_far = carry
+                    s_micro = eqx.combine(micro_sa, s_static)
+                    l_m, g_m = vg_fn(p_full, s_micro)
+                    g_m_arr, _ = eqx.partition(g_m, eqx.is_array)
+                    flags = [
+                        jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(g_m_arr)
+                    ]
+                    m_ok = (
+                        jnp.isfinite(l_m) & jnp.all(jnp.stack(flags))
+                        if flags
+                        else jnp.isfinite(l_m)
+                    )
+                    g_next = jax.tree.map(lambda a, b: a + b, g_sum, g_m_arr)
+                    l_next = l_sum + l_m.astype(l_sum.dtype)
+                    return (g_next, l_next, ok_so_far & m_ok), None
+
+                g_zero = jax.tree.map(jnp.zeros_like, pa)
+                # Infer loss dtype from first inexact parameter leaf (ignore int/bool leaves)
+                p_inexact = [
+                    a for a in jax.tree.leaves(pa)
+                    if jnp.issubdtype(a.dtype, jnp.inexact)
+                ]
+                l_dtype = p_inexact[0].dtype if p_inexact else jnp.float32
+                (g_sum, l_sum, local_ok), _ = jax.lax.scan(
+                    _accum_body,
+                    (g_zero, jnp.zeros((), dtype=l_dtype), jnp.bool_(True)),
+                    sa_local,
+                    length=n_acc,
+                )
+                inv_acc = 1.0 / float(n_acc)
+                grad_arr = jax.tree.map(lambda g: g * inv_acc, g_sum)
+                loss_i = l_sum * inv_acc
+                # Also guard against overflow during cross-microbatch summation
+                final_flags = [
+                    jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
+                ]
+                final_ok = (
+                    jnp.isfinite(loss_i) & jnp.all(jnp.stack(final_flags))
+                    if final_flags
+                    else jnp.isfinite(loss_i)
+                )
+                local_ok = local_ok & final_ok
+
             global_ok = jax.lax.pmin(
                 jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), axis,
             ) > 0
@@ -756,13 +835,223 @@ def build_spmd_train_step(loss_fn, optimizer, mesh=None):
         )(p_arr, o_arr, s_arr)
         return eqx.combine(new_pa, p_static), eqx.combine(new_oa, o_static), out_loss
 
-    jitted = eqx.filter_jit(_fused_step)
+    jitted = eqx.filter_jit(
+        _fused_step,
+        donate="all-except-first" if donate else "none",
+    )
 
     def step_fn(params, opt_state, batched_sample):
-        return jitted(params, opt_state, batched_sample)
+        return jitted(batched_sample, params, opt_state)
 
     step_fn.n_traces = lambda: traces["n"]
     step_fn.mesh = mesh
+    step_fn.n_accum = n_acc
+    step_fn.donate = bool(donate)
+    return step_fn
+
+
+def create_hybrid_mesh(
+    n_data: int,
+    n_spatial: int,
+    *,
+    devices=None,
+    axis_names: tuple[str, str] = ("data", "spatial"),
+):
+    """Build a 2-D ``(data, spatial)`` SPMD device mesh for hybrid training.
+
+    Maps ``n_data * n_spatial`` devices into a ``(n_data, n_spatial)`` grid so
+    each data-parallel replica spans ``n_spatial`` contiguous devices (keeping
+    halo collectives on fast intra-node NVLink / ICI links while data-parallel
+    gradient all-reduces span the outer ``data`` axis).
+    """
+    import jax
+    import numpy as np
+    from jax.sharding import Mesh
+
+    nd = int(n_data)
+    ns = int(n_spatial)
+    if nd < 1 or ns < 1:
+        raise ValueError(f"n_data and n_spatial must be >= 1, got ({nd}, {ns})")
+    devs = list(jax.devices() if devices is None else devices)
+    need = nd * ns
+    if len(devs) < need:
+        raise ValueError(
+            f"create_hybrid_mesh({nd}, {ns}) needs {need} devices, "
+            f"only {len(devs)} available"
+        )
+    return Mesh(np.array(devs[:need]).reshape(nd, ns), axis_names)
+
+
+def build_hybrid_spmd_train_step(
+    loss_fn,
+    optimizer,
+    mesh,
+    *,
+    spatial_grad_reduce: str = "mean",
+    batch_spatial_axis: int | None = None,
+    donate: bool = False,
+):
+    """Build a 2-D ``(data, spatial)`` hybrid SPMD XLA-fused training step.
+
+    Combines data parallelism along ``mesh.axis_names[0]`` with spatial domain
+    decomposition along ``mesh.axis_names[1]`` inside a single ``shard_map`` +
+    ``eqx.filter_jit`` executable.  Parameters and optimizer state stay
+    replicated across the full 2-D mesh; each batch leaf is sharded along
+    ``data_axis`` on axis 0 and (when ``batch_spatial_axis`` is set) along
+    ``spatial_axis`` on ``batch_spatial_axis``.
+
+    Parameters
+    ----------
+    loss_fn : callable
+        ``loss_fn(params, local_sample) -> scalar loss`` evaluated on each
+        ``(data, spatial)`` shard (may invoke ``jax.lax.ppermute`` / ``psum``
+        along ``spatial_axis``).
+    optimizer : optax.GradientTransformation
+        Optax optimizer.
+    mesh : jax.sharding.Mesh
+        2-D mesh with axes ``(data_axis, spatial_axis)``.
+    spatial_grad_reduce : {'mean', 'sum', 'none'}
+        How to combine gradients/losses across ``spatial_axis`` before the
+        ``data_axis`` ``pmean``:
+        - ``'mean'``: average across both ``(data_axis, spatial_axis)``
+          (when each spatial shard computes a local mean loss).
+        - ``'sum'``: sum across ``spatial_axis``, then mean across ``data_axis``
+          (when each spatial shard computes a domain-partitioned sum loss).
+        - ``'none'``: ``loss_fn`` already all-reduced its loss across
+          ``spatial_axis``; only ``pmean`` across ``data_axis``.
+    batch_spatial_axis : int or None
+        Optional batch tensor axis (>= 1) to shard along ``spatial_axis``
+        (e.g. ``1`` for ``(n_data, n_lat, n_lon, ...)``).
+    donate : bool
+        When True, donates ``params`` and ``opt_state`` buffers.
+    """
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import optax
+    from jax.sharding import PartitionSpec as P
+    from legoesm.parallel.shard_map_compat import shard_map
+
+    if len(mesh.axis_names) != 2:
+        raise ValueError(
+            "build_hybrid_spmd_train_step requires a 2-D mesh, got "
+            f"axis_names={mesh.axis_names!r}"
+        )
+    if spatial_grad_reduce not in ("mean", "sum", "none"):
+        raise ValueError(
+            f"spatial_grad_reduce must be 'mean', 'sum', or 'none'; "
+            f"got {spatial_grad_reduce!r}"
+        )
+    if batch_spatial_axis is not None and int(batch_spatial_axis) < 1:
+        raise ValueError(
+            f"batch_spatial_axis must be >= 1 (axis 0 is data), got {batch_spatial_axis!r}"
+        )
+
+    data_axis, spatial_axis = mesh.axis_names
+    both_axes = (data_axis, spatial_axis)
+    traces = {"n": 0}
+
+    def _per_shard(params, sample):
+        traces["n"] += 1
+        return loss_fn(params, sample)
+
+    vg_fn = jax.value_and_grad(_per_shard)
+
+    def _make_batch_spec(x):
+        if x.ndim == 0:
+            return P()
+        axes = [None] * x.ndim
+        axes[0] = data_axis
+        if batch_spatial_axis is not None and batch_spatial_axis < x.ndim:
+            axes[batch_spatial_axis] = spatial_axis
+        return P(*axes)
+
+    def _fused_step(batched_sample, params, opt_state):
+        p_arr, p_static = eqx.partition(params, eqx.is_array)
+        o_arr, o_static = eqx.partition(opt_state, eqx.is_array)
+        s_arr, s_static = eqx.partition(batched_sample, eqx.is_array)
+
+        p_spec = jax.tree.map(lambda _: P(), p_arr)
+        o_spec = jax.tree.map(lambda _: P(), o_arr)
+        s_spec = jax.tree.map(_make_batch_spec, s_arr)
+
+        def _shard_body(pa, oa, sa):
+            p_full = eqx.combine(pa, p_static)
+            sa_one = jax.tree.map(lambda x: x[0] if x.ndim >= 1 else x, sa)
+            s_full = eqx.combine(sa_one, s_static)
+            loss_i, grad_i = vg_fn(p_full, s_full)
+            grad_arr, _ = eqx.partition(grad_i, eqx.is_array)
+            leaf_flags = [
+                jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
+            ]
+            local_ok = (
+                jnp.isfinite(loss_i) & jnp.all(jnp.stack(leaf_flags))
+                if leaf_flags
+                else jnp.isfinite(loss_i)
+            )
+            global_ok = jax.lax.pmin(
+                jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), both_axes,
+            ) > 0
+
+            def _do_update(carry):
+                pa_c, oa_c, gi_arr, li = carry
+                if spatial_grad_reduce == "mean":
+                    g_red = jax.lax.pmean(gi_arr, both_axes)
+                    l_red = jax.lax.pmean(li, both_axes)
+                elif spatial_grad_reduce == "sum":
+                    g_red = jax.lax.pmean(
+                        jax.lax.psum(gi_arr, spatial_axis), data_axis,
+                    )
+                    l_red = jax.lax.pmean(
+                        jax.lax.psum(li, spatial_axis), data_axis,
+                    )
+                else:
+                    # Enforce spatial consensus via pmean so replicated params/opt_state
+                    # can never diverge across spatial shards even if loss_fn is shard-local;
+                    # identity when every spatial shard already holds the full gradient.
+                    g_red = jax.lax.pmean(gi_arr, both_axes)
+                    l_red = jax.lax.pmean(li, both_axes)
+
+                g_mean = eqx.combine(g_red, p_static)
+                p_cur = eqx.combine(pa_c, p_static)
+                o_cur = eqx.combine(oa_c, o_static)
+                upd, o_next = optimizer.update(g_mean, o_cur, p_cur)
+                p_next = optax.apply_updates(p_cur, upd)
+                pa_next, _ = eqx.partition(p_next, eqx.is_array)
+                oa_next, _ = eqx.partition(o_next, eqx.is_array)
+                return pa_next, oa_next, l_red
+
+            def _skip_update(carry):
+                pa_c, oa_c, _gi_arr, li = carry
+                return pa_c, oa_c, jnp.full((), jnp.nan, dtype=li.dtype)
+
+            return jax.lax.cond(
+                global_ok,
+                _do_update,
+                _skip_update,
+                (pa, oa, grad_arr, loss_i),
+            )
+
+        new_pa, new_oa, out_loss = shard_map(
+            _shard_body,
+            mesh=mesh,
+            in_specs=(p_spec, o_spec, s_spec),
+            out_specs=(p_spec, o_spec, P()),
+            check_vma=False,
+        )(p_arr, o_arr, s_arr)
+        return eqx.combine(new_pa, p_static), eqx.combine(new_oa, o_static), out_loss
+
+    jitted = eqx.filter_jit(
+        _fused_step,
+        donate="all-except-first" if donate else "none",
+    )
+
+    def step_fn(params, opt_state, batched_sample):
+        return jitted(batched_sample, params, opt_state)
+
+    step_fn.n_traces = lambda: traces["n"]
+    step_fn.mesh = mesh
+    step_fn.donate = bool(donate)
     return step_fn
 
 

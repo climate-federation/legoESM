@@ -306,6 +306,8 @@ class CoupledESMDriver:
         self._sfc_state = None
         self._ocean_state = None
         self._ocean_step = None
+        self._ocean_spmd_mesh = None
+        self._sharded_ocean_step = None
         # WOA surface T/S restoring targets (set by the dynamic-ocean WOA init;
         # None => no target => relaxation skipped).
         self._ocean_T_target = None
@@ -572,6 +574,16 @@ class CoupledESMDriver:
         sst_init = remap_field(sst_init_atm, self._grid_remapper.a2o)
         T_sfc_mean = float(jnp.mean(sst_init))
 
+        from legoesm.grids.voronoi import VoronoiMesh
+        if cfg.ocean_vertical_mixing is not None and not (
+                cfg.ocean_mode == "dynamic"
+                and isinstance(self._ocean_grid, VoronoiMesh)):
+            raise ValueError(
+                f"ocean_vertical_mixing={cfg.ocean_vertical_mixing!r} is wired "
+                "for the co-located MPAS dynamic ocean only; got ocean_mode="
+                f"{cfg.ocean_mode!r} on a {type(self._ocean_grid).__name__} "
+                "ocean grid.  Leave it unset (None) for the lane's own closure.")
+
         # Dispatch on ocean_mode (explicit; ValueError on unknown — no silent
         # else->slab, per the CLAUDE.md dispatch-hardening rule).
         if cfg.ocean_mode in ("slab", "two_layer", "fixed"):
@@ -797,6 +809,7 @@ class CoupledESMDriver:
         self._ocean_z_coord = model_z_coord
         self._ocean_land_mask = land_mask
         self._is_dynamic_ocean = True
+        self._maybe_init_ocean_spmd()
         _ocean_frac = float(jnp.mean(land_mask))
         logger.info(
             "  Ocean: mode=dynamic (3D LatLonCGridOceanModel), "
@@ -804,6 +817,66 @@ class CoupledESMDriver:
             f"nlev={cfg.ocean_nlev}, ocean_dt={cfg.ocean_dt_s}s, "
             f"barotropic={ocfg.barotropic.barotropic_solver}, "
             f"momentum={ocfg.momentum_time_integrator}, pgf={ocfg.pgf_scheme}")
+
+    def _maybe_init_ocean_spmd(self) -> None:
+        """Optionally shard the 3D lat-lon/tripole ocean across JAX devices.
+
+        Enabled when ``CoupledConfig.ocean_spmd`` is True or
+        ``LEGOESM_COUPLED_OCEAN_SPMD=1`` and ``len(jax.devices()) > 1`` evenly
+        divides ``ocean_grid.n_lat``.  Keeps the full 3D ocean state sharded on
+        ``Mesh(jax.devices(), ('lat',))`` across coupling windows and gathers
+        only the 2D top layer in :meth:`_ocean_surface_KuvC`.
+        """
+        import os
+
+        want_spmd = (
+            bool(getattr(self.coupled_cfg, "ocean_spmd", False))
+            or os.environ.get("LEGOESM_COUPLED_OCEAN_SPMD", "0") == "1"
+        )
+        if not want_spmd or getattr(self, "_ocean_is_mpas", False):
+            return
+        devs = jax.devices()
+        n_dev = len(devs)
+        n_lat = int(self._ocean_grid.n_lat)
+        if n_dev <= 1 or n_lat % n_dev != 0:
+            if n_dev > 1:
+                logger.info(
+                    "  Coupled ocean SPMD skipped: ocean n_lat=%d not divisible "
+                    "by n_devices=%d",
+                    n_lat, n_dev,
+                )
+            return
+        from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+        from legoesm.ocean.dynamics.sharded_ocean_step import (
+            make_sharded_ocean_step,
+            shard_state_latlon,
+        )
+        from legoesm.parallel.geometry_consistency import addressable_shard_put
+
+        om = self._ocean_model
+        if hasattr(om, "_seed_tke_preclosure_carry"):
+            self._ocean_state = om._seed_tke_preclosure_carry(self._ocean_state)
+        if hasattr(om, "prime_step_caches"):
+            om.prime_step_caches(self._ocean_state)
+        if hasattr(om, "_ensure_vertex_mask"):
+            om._ensure_vertex_mask(self._ocean_state)
+
+        mesh = Mesh(np.array(devs), ("lat",))
+        self._sharded_ocean_step = make_sharded_ocean_step(om, mesh)
+        self._ocean_state = shard_state_latlon(self._ocean_state, mesh)
+        if self._ocean_T_target is not None:
+            self._ocean_T_target = addressable_shard_put(
+                self._ocean_T_target, NamedSharding(mesh, P("lat", None)),
+            )
+        if self._ocean_S_target is not None:
+            self._ocean_S_target = addressable_shard_put(
+                self._ocean_S_target, NamedSharding(mesh, P("lat", None)),
+            )
+        self._ocean_spmd_mesh = mesh
+        logger.info(
+            "  Coupled 3D ocean sharded across %d device(s) on ('lat',) mesh",
+            n_dev,
+        )
 
     def _build_latlon_ocean_config(self):
         """The lat-lon 3-D ocean card: ``coupled_cfg.ocean_config`` (default
@@ -1033,6 +1106,7 @@ class CoupledESMDriver:
         self._ocean_z_coord = model_z_coord
         self._ocean_land_mask = land_mask
         self._is_dynamic_ocean = True
+        self._maybe_init_ocean_spmd()
         _ocean_frac = float(jnp.mean(land_mask))
         logger.info(
             "  Ocean: mode=dynamic (3D LatLonCGridOceanModel, TRIPOLE), "
@@ -1092,6 +1166,30 @@ class CoupledESMDriver:
                     scheme="none")),
             normalize_freshwater=True,
         )
+        vmix = cfg.ocean_vertical_mixing
+        if vmix == "tke":
+            # The OMIP MPAS production card (--mpas-vmix tke --tke-surface-bc
+            # nemo_dirichlet --tke-mxl-choice 3 --tke-prognostic
+            # --tke-kappa-convention veros_sqrte), stated explicitly.  No IWM:
+            # its forcing map is Earth's internal-wave energy (VOTED V3 a/a/a).
+            from legoesm.ocean.fidelity.orca1_zdftke_card import (
+                mpas_tke_card_environment, orca1_zdftke_config,
+            )
+            from legoesm.ocean.physics.vertical_mixing.config import (
+                VerticalMixingConfig,
+            )
+            config = config._replace(physics=config.physics._replace(
+                vertical_mixing=VerticalMixingConfig(
+                    scheme="tke",
+                    tke=orca1_zdftke_config(
+                        surface_bc="nemo_dirichlet", mxl_choice=3,
+                        prognostic=True, kappa_convention="veros_sqrte"))))
+            # molecular backgrounds + no preset convection, as OMIP runs it
+            config = mpas_tke_card_environment(config)
+        elif vmix not in (None, "kpp"):
+            raise ValueError(
+                f"unknown ocean_vertical_mixing scheme {vmix!r}; must be one of "
+                "None, 'kpp', 'tke'.")
         self._ocean_model = MPASOceanModel(mesh, z_coord, config)
         # Stratified rest cold start (zero velocity/SSH, exponential T, uniform
         # S).  land_lat_threshold=90 => all-ocean, matching a co-located
@@ -1162,6 +1260,9 @@ class CoupledESMDriver:
                 H_bathy=Field(data=H, name="H_bathy", dims=("nCells",), units="m"),
                 land_mask=Field(data=jnp.asarray(wet, dtype=_sd), name="land_mask",
                                 dims=("nCells",), units="1"))
+        # Prognostic TKE carry: None -> Field once, before the first step and
+        # before any restart load (the restore template must carry it).
+        self._ocean_state = self._ocean_model.seed_tke(self._ocean_state)
         self._ocean_step = self._ocean_model.step
         self._ocean_z_coord = z_coord
         self._ocean_land_mask = self._ocean_state.land_mask.data
@@ -2270,7 +2371,32 @@ class CoupledESMDriver:
         n_o = max(1, math.ceil(dt / self.coupled_cfg.ocean_dt_s))
         odt = dt / n_o
         _om = getattr(self, "_ocean_model", None)
-        if (
+        if self._sharded_ocean_step is not None and self._ocean_spmd_mesh is not None:
+            from legoesm.ocean.dynamics.sharded_ocean_step import (
+                shard_forcing_latlon,
+            )
+            if bool(
+                getattr(getattr(_om, "config", None), "tidal_forcing", None)
+                and _om.config.tidal_forcing.enabled
+            ):
+                raise ValueError(
+                    "CoupledESMDriver sharded 3-D ocean stepping requires an "
+                    "explicit tidal clock (t_seconds) when tidal_forcing is enabled"
+                )
+            if (
+                _om is not None
+                and hasattr(_om, "check_vorticity_filter_stability")
+                and not getattr(_om, "_vf_checked", True)
+            ):
+                _om.check_vorticity_filter_stability(float(odt))
+                _om._vf_checked = True
+            fw_s = shard_forcing_latlon(fw, self._ocean_spmd_mesh)
+            sf_s = shard_forcing_latlon(sf, self._ocean_spmd_mesh)
+            for _ in range(n_o):
+                self._ocean_state = self._sharded_ocean_step(
+                    self._ocean_state, odt, freshwater=fw_s, surface_forcing=sf_s,
+                )
+        elif (
             n_o > 1
             and _om is not None
             and hasattr(_om, "_step_impl")
@@ -2324,6 +2450,12 @@ class CoupledESMDriver:
         # once per coupling step over the full dt; no-op when the restoring
         # timescales are 0 or no WOA target was loaded (byte-identical).
         self._apply_ocean_restoring(dt)
+
+    def _ocean_ice_concentration(self, like):
+        """Sea-ice concentration [0-1] on the ocean grid, shaped like ``like``
+        (0 with no ice state).  Read only by closures with an under-ice option
+        switched on (the TKE card's eice=3); every other consumer gates on it."""
+        return jnp.zeros_like(like) + (1.0 - self._slab_open_water_frac())
 
     def _slab_open_water_frac(self):
         """Ice-free fraction of the slab's water area, on the ocean grid.
@@ -2400,12 +2532,35 @@ class CoupledESMDriver:
                 self._ocean_state.u.data[..., 0], self._ocean_grid)
             return sst, u_east, v_north
         from legoesm import constants
-        T = self._ocean_state.T.data                 # (n_lat, n_lon, nlev) [°C]
-        sst = T[..., 0] + constants.T_freeze         # top level → K
-        u = self._ocean_state.u.data                 # (n_lat, n_lon+1, nlev)
-        v = self._ocean_state.v.data                 # (n_lat+1, n_lon, nlev)
-        u_c = 0.5 * (u[:, :-1, 0] + u[:, 1:, 0])      # lon-faces → centres (grid-i)
-        v_c = 0.5 * (v[:-1, :, 0] + v[1:, :, 0])      # lat-faces → centres (grid-j)
+        if self._ocean_spmd_mesh is not None:
+            from jax.sharding import NamedSharding, PartitionSpec as P
+            from legoesm.ocean.dynamics.sharded_ocean_step import (
+                append_vface_wall_row,
+            )
+            from legoesm.parallel.latlon_spmd import replicate_leaf
+
+            rep = NamedSharding(self._ocean_spmd_mesh, P())
+            _mp = jax.process_count() > 1
+            T_0 = replicate_leaf(
+                self._ocean_state.T.data[..., 0], rep, multiprocess=_mp,
+            )
+            u_0 = replicate_leaf(
+                self._ocean_state.u.data[..., 0], rep, multiprocess=_mp,
+            )
+            v_lower_0 = replicate_leaf(
+                self._ocean_state.v.data[..., 0], rep, multiprocess=_mp,
+            )
+            v_0 = append_vface_wall_row(v_lower_0)
+            sst = T_0 + constants.T_freeze
+            u_c = 0.5 * (u_0[:, :-1] + u_0[:, 1:])
+            v_c = 0.5 * (v_0[:-1, :] + v_0[1:, :])
+        else:
+            T = self._ocean_state.T.data                 # (n_lat, n_lon, nlev) [°C]
+            sst = T[..., 0] + constants.T_freeze         # top level → K
+            u = self._ocean_state.u.data                 # (n_lat, n_lon+1, nlev)
+            v = self._ocean_state.v.data                 # (n_lat+1, n_lon, nlev)
+            u_c = 0.5 * (u[:, :-1, 0] + u[:, 1:, 0])      # lon-faces → centres (grid-i)
+            v_c = 0.5 * (v[:-1, :, 0] + v[1:, :, 0])      # lat-faces → centres (grid-j)
         # Tripole bipolar cap: the prognostic currents are GRID-ALIGNED (i, j);
         # the atmosphere expects geographic east/north.  Rotate on the ocean
         # grid BEFORE the o2a remap (the remap is per-component scalar only once
@@ -2771,6 +2926,7 @@ class CoupledESMDriver:
         sf = OceanSurfaceForcing(
             sw_down=sw_pen, q_net=q_net,
             tau_x=tau_x, tau_y=tau_y, salt_flux=salt_flux, freshwater=None,
+            ice_concentration=self._ocean_ice_concentration(q_net),
         )
         return sf, fw
 
@@ -2931,7 +3087,8 @@ class CoupledESMDriver:
             ice_fw=to_o(prev.ice_lake_freshwater_flux))
         sf = OceanSurfaceForcing(
             sw_down=to_o(sw_cell), q_net=q_net, tau_x=tau_x, tau_y=tau_y,
-            salt_flux=to_o(prev.salt_flux), freshwater=None)
+            salt_flux=to_o(prev.salt_flux), freshwater=None,
+            ice_concentration=self._ocean_ice_concentration(q_net))
         self._owned_exchange_tripwire(
             {"heat": (q_cell, to_o(q_cell)), "sw": (sw_cell, sf.sw_down),
              "evap": (aux["seg_evap_ow"], fw.evap),
@@ -3388,6 +3545,16 @@ class CoupledESMDriver:
 
     @property
     def ocean_state(self):
+        if self._ocean_spmd_mesh is not None and self._ocean_state is not None:
+            from legoesm.ocean.dynamics.sharded_ocean_step import (
+                gather_state_latlon,
+            )
+            return gather_state_latlon(self._ocean_state, self._ocean_spmd_mesh)
+        return self._ocean_state
+
+    @property
+    def sharded_ocean_state(self):
+        """Raw device-resident ocean state (band-sharded when ``ocean_spmd`` is active)."""
         return self._ocean_state
 
     @property
@@ -3485,10 +3652,18 @@ class CoupledESMDriver:
                 # land/u/v mask triple — is saved together so the restore is
                 # atomic and mask-consistent (a partial mask restore would
                 # leak mass through walls; CLAUDE.md "Land/face masks").
+                _ost = self._ocean_state
+                if self._ocean_spmd_mesh is not None:
+                    from legoesm.ocean.dynamics.sharded_ocean_step import (
+                        gather_state_latlon,
+                    )
+                    _ost = gather_state_latlon(
+                        _ost, self._ocean_spmd_mesh, to_host=True,
+                    )
                 arrays["_ckpt_ocean3d_shape"] = np.asarray(
-                    self._ocean_state.T.data.shape, dtype=np.int64)
+                    _ost.T.data.shape, dtype=np.int64)
                 arrays.update(
-                    _flatten_pytree_to_npz(self._ocean_state, "ocean3d_"))
+                    _flatten_pytree_to_npz(_ost, "ocean3d_"))
             else:
                 arrays["_ckpt_ocean_shape"] = np.asarray(
                     self._ocean_state.T_sfc.data.shape, dtype=np.int64)
@@ -3641,6 +3816,11 @@ class CoupledESMDriver:
                 # init (not the npz) makes a same-shape config change a no-op on
                 # geometry rather than a silent cache desync.
                 fresh = self._ocean_state
+                if self._ocean_spmd_mesh is not None:
+                    from legoesm.ocean.dynamics.sharded_ocean_step import (
+                        gather_state_latlon,
+                    )
+                    fresh = gather_state_latlon(fresh, self._ocean_spmd_mesh)
                 restored, _ = _restore_pytree_from_npz(
                     fresh, data, "ocean3d_", coupled_path.name, strict=True)
                 # Reset the static geometry to the deterministic fresh-init
@@ -3655,6 +3835,13 @@ class CoupledESMDriver:
                 if hasattr(fresh, "u_mask"):
                     self._ocean_state = self._ocean_state._replace(
                         u_mask=fresh.u_mask, v_mask=fresh.v_mask)
+                if self._ocean_spmd_mesh is not None:
+                    from legoesm.ocean.dynamics.sharded_ocean_step import (
+                        shard_state_latlon,
+                    )
+                    self._ocean_state = shard_state_latlon(
+                        self._ocean_state, self._ocean_spmd_mesh,
+                    )
 
         if "ocean_T_sfc" in data.files and self._ocean_state is not None:
             saved_shape = tuple(int(s) for s in data["ocean_T_sfc"].shape)

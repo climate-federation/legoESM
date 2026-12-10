@@ -1198,8 +1198,13 @@ class PhysicsPipeline:
                             T_ice_skin=None, cell_area=None,
                             dq_v_dt_dyn=None, turb_dq_v_prev=None,
                             evap_sfc_prev=None, mynn_initflag=None,
-                            pblh_prev=None):
+                            sundqvist_prev=None, pblh_prev=None):
         """Convection + microphysics + BL exchange with held radiation.
+
+        ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
+        step's gscond carry ``{"zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}``,
+        grid shape (zeros = fresh start); the updated carry rides the returned
+        ``PhysicsOutput.sundqvist_carry``.  None makes the scheme refuse.
 
         ``pblh_prev`` (convection='zhang_mcfarlane' only, p_s shape): the
         previous step's PBL height (CAM pbuf ``pblh``, zeros = CAM's cold
@@ -1744,6 +1749,8 @@ class PhysicsPipeline:
         # CFL sedimentation sub-steps the scheme required this step; None
         # unless the scheme publishes it (Morrison with sub-stepping on).
         _sed_req = None
+        # Sundqvist's next-step gscond carry (grid shape); None otherwise.
+        _sundqvist_carry = None
 
         if micro_out_ml is not None:
             dT_dt_micro = ad.unflatten_3d(micro_out_ml.dT_dt)
@@ -1853,9 +1860,12 @@ class PhysicsPipeline:
                     carries_q_i=q_i is not None,
                     cell_area=self._sundqvist_kwargs(
                         ad, None, cell_area).get("cell_area"),
+                    prev_state=self._sundqvist_kwargs(
+                        ad, None, cell_area, sundqvist_prev).get("prev_state"),
                 )
             else:
-                _sq_kw = self._sundqvist_kwargs(ad, q_i, cell_area)
+                _sq_kw = self._sundqvist_kwargs(ad, q_i, cell_area,
+                                                sundqvist_prev)
                 from legoesm.atmosphere.physics._shared import (
                     diagnose_grid_w_from_omega,
                 )
@@ -1914,6 +1924,11 @@ class PhysicsPipeline:
             dN_r_dt = ad.unflatten_3d(micro_out.dN_r_dt)
             dN_i_dt = ad.unflatten_3d(micro_out.dN_i_dt)
             _sed_req = getattr(micro_out, "sed_substeps_required", None)
+            if getattr(micro_out, "carry", None) is not None:
+                _sundqvist_carry = {
+                    k: (ad.unflatten_2d(v) if k == "zc_p_s_prev"
+                        else ad.unflatten_3d(v))
+                    for k, v in micro_out.carry.items()}
             if _sed_req is not None:
                 _sed_req = ad.unflatten_2d(_sed_req)
             _c = micro_out.dq_v_to_qc_dt
@@ -2192,7 +2207,8 @@ class PhysicsPipeline:
             # winds, so momtran's seten misses the finite-step cross-work
             # dt*(du_cmt*du_other + dv_cmt*dv_other) with turbulence / GWD /
             # surface stress (the same term every other pair here already
-            # carries); measured size in the PR adding ZM CMT to this lane.
+            # carries); measured size and the fix that would route it into
+            # the heating: issue #2846.
             du_dt = du_dt + ad.unflatten_3d(conv_out.du_dt_conv)
             dv_dt = dv_dt + ad.unflatten_3d(conv_out.dv_dt_conv)
 
@@ -2751,6 +2767,7 @@ class PhysicsPipeline:
             pblh=(None if self._conv_scheme != "zhang_mcfarlane"
                   else pblh_prev if turb_out is None
                   else ad.unflatten_2d(turb_out.h_pbl)),
+            sundqvist_carry=_sundqvist_carry,
         )
 
     def _mynn_kwargs(self, ad, nlev, u, v, p_s, T_col, p_full_col, q_v_col,
@@ -2904,18 +2921,23 @@ class PhysicsPipeline:
             mf_cldfrac_fac=getattr(self, "_cloud_clubb_mf_cldfrac_fac", None),
         )
 
-    def _sundqvist_kwargs(self, ad, q_i, cell_area=None):
-        """Sundqvist's extra inputs on this lane: the cell area per column and
-        whether q_i is carried; ``{}`` for every other scheme.  ``cell_area``
-        (the band's / tile's own areas, grid shape) overrides the pipeline's
-        build-time ``grid_area`` on lanes that share one build across bands."""
+    def _sundqvist_kwargs(self, ad, q_i, cell_area=None, prev=None):
+        """Sundqvist's extra inputs on this lane: the cell area per column,
+        whether q_i is carried, and the gscond previous-step carry ``prev``
+        (grid shape, flattened here; None = the scheme refuses); ``{}`` for
+        every other scheme.  ``cell_area`` (the band's / tile's own areas, grid
+        shape) overrides the pipeline's build-time ``grid_area`` on lanes that
+        share one build across bands."""
         from legoesm.atmosphere.physics.microphysics.config import SundqvistConfig
         if not isinstance(self.micro_config, SundqvistConfig):
             return {}
         area = self.grid_area if cell_area is None else cell_area
         return dict(
             cell_area=None if area is None else ad.flatten_2d(jnp.asarray(area)),
-            carries_q_i=q_i is not None)
+            carries_q_i=q_i is not None,
+            prev_state=None if prev is None else {
+                k: (ad.flatten_2d(v) if k == "zc_p_s_prev" else ad.flatten_3d(v))
+                for k, v in prev.items()})
 
     def compute_radiation_core(self, T, p_s, q_v, sst, sic, lat, lon,
                                day_of_year, seconds_of_day,
@@ -3596,7 +3618,20 @@ class PhysicsPipeline:
                          conv_precip_frozen=None, ice_T_skin=None,
                          cell_area=None, dq_v_dt_dyn=None,
                          turb_dq_v_prev=None, evap_sfc_prev=None,
-                         zm_pblh_prev=None):
+                         zm_pblh_prev=None,
+                         zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None):
+
+            # Sundqvist gscond carry (grid shape); all three or none.
+            _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
+            if any(x is None for x in _zc_in) and not all(
+                    x is None for x in _zc_in):
+                raise ValueError(
+                    "step_unified: the Sundqvist carry is all of zc_T_prev, "
+                    "zc_q_v_prev, zc_p_s_prev or none of them")
+            sundqvist_prev = (None if zc_T_prev is None else
+                              {"zc_T_prev": zc_T_prev,
+                               "zc_q_v_prev": zc_q_v_prev,
+                               "zc_p_s_prev": zc_p_s_prev})
 
             if pipeline.ice_skin_prognostic and ice_T_skin is None:
                 raise ValueError(
@@ -3714,6 +3749,7 @@ class PhysicsPipeline:
                     land_ml_params=land_ml_params, cloud_fraction=cloud_fraction,
                     T_ice_skin=ice_T_skin, mynn_initflag=mynn_initflag,
                     pblh_prev=zm_pblh_prev,
+                    sundqvist_prev=sundqvist_prev,
                 )
 
                 # Cast to storage dtype so both lax.cond branches match.
@@ -3788,6 +3824,7 @@ class PhysicsPipeline:
                     land_ml_params=land_ml_params, cloud_fraction=cloud_fraction,
                     T_ice_skin=ice_T_skin, mynn_initflag=mynn_initflag,
                     pblh_prev=zm_pblh_prev,
+                    sundqvist_prev=sundqvist_prev,
                 )
 
                 # Cast to storage dtype — must match _rad_branch

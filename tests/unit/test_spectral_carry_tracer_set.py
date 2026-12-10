@@ -86,7 +86,9 @@ def test_a_nine_species_scheme_gets_nine_slots_from_the_loader():
     from legoesm.training.era5_to_state import prognostic_carry_seeds
 
     assert set(prognostic_carry_seeds("morrison", "none", (4, 8, 3))) == set(_EXTRA)
-    assert prognostic_carry_seeds("sundqvist", "none", (4, 8, 3)) == {}
+    # sundqvist: no extra species, only its gscond previous-step carry
+    assert set(prognostic_carry_seeds("sundqvist", "none", (4, 8, 3))) == {
+        "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}
 
 
 def test_a_state_that_cannot_hold_the_scheme_is_refused_at_build_time():
