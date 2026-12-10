@@ -596,8 +596,7 @@ def _tracer_advection_gaussian(
         Tracer tendency ``∂q/∂t`` on grid (no physics added).
     """
     a = grid.radius
-    from legoesm.core.conservation import conservation_accumulator
-    im_over_a = 1j * grid.ms.astype(conservation_accumulator(q_grid)) / a
+    im_over_a = 1j * grid.ms.astype(q_grid.dtype) / a
     one_over_a = 1.0 / a
 
     # Horizontal flux ``q·v_h`` with cos-φ weighting absorbed; pair the
@@ -835,8 +834,7 @@ def spectral_pe_tendencies(
         dp_s_dt_grid = p_s * dlnps_dt_grid
 
     # --- 9. Spectral operators ---
-    from legoesm.core.conservation import conservation_accumulator
-    im_over_a = 1j * grid.ms.astype(conservation_accumulator(p_s)) / a  # (n_sh,)
+    im_over_a = 1j * grid.ms.astype(p_s.dtype) / a  # (n_sh,)
     one_over_a = 1.0 / a
 
     # --- 10. Vorticity fluxes: (zeta+f)*u*cos, (zeta+f)*v*cos ---

@@ -193,8 +193,7 @@ def tracer_tendencies_spectral(
     q_hat = state.tracers.data                     # (n_sh, nlev, n_tracers)
     n_sh, nlev, n_tracers = q_hat.shape
     a = grid.radius
-    from legoesm.core.conservation import conservation_accumulator
-    im_over_a = 1j * grid.ms.astype(conservation_accumulator(q_hat)) / a   # (n_sh,)
+    im_over_a = 1j * grid.ms.astype(jnp.real(q_hat).dtype) / a   # (n_sh,)
     one_over_a = 1.0 / a
     coslat = grid.cos_lat[:, None, None]           # (n_lat, 1, 1)
 
