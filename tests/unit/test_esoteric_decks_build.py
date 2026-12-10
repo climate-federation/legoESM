@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -41,6 +42,14 @@ def test_deck_builds(deck, tmp_path):
     assert a.zm_land_fraction == ("none" if shape == "aquaplanet" else "required")
     assert a.ic == "standard" and a.T_init == 300.0
     assert c.ocean_vertical_mixing == "tke"
+    r = c.ocean_tracer_dt_level_ratio
+    if shape == "ridge":
+        r = np.asarray(r)
+        assert r.shape == (20,) and r[:8].tolist() == [1.0] * 8 and r[-1] == 20.0
+        np.testing.assert_allclose(r[8:], 20.0 ** ((np.arange(8, 20) - 7) / 12),
+                                   rtol=1e-4)
+    else:
+        assert r is None
     assert a.sponge_enabled and a.sponge_coeff_per_day == 0.2 and a.sponge_sigma_top == 0.0471
     assert not a.dycore.column_lane   # the column-lane validator refuses the sponge
     a.validate_strict()      # the run validates the resolved config; so must the deck
@@ -63,4 +72,14 @@ def test_ocean_vertical_mixing_flag_defaults_unset_and_refuses_other_lanes(tmp_p
     assert rc.build_parser().parse_args([]).ocean_vertical_mixing is None
     with pytest.raises(SystemExit, match="MPAS dynamic ocean only"):
         rc.main(["--ocean-vertical-mixing", "tke", "--ocean", "slab",
+                 "--output", str(tmp_path / "run"), "--days", "1"], build_only=True)
+
+
+def test_tracer_dt_ratio_flag_defaults_unset_and_refuses_other_lanes(tmp_path):
+    p = rc.build_parser()
+    assert p.parse_args([]).ocean_tracer_dt_level_ratio is None
+    assert p.parse_args(["--ocean-tracer-dt-level-ratio", "1", "2.5"]
+                        ).ocean_tracer_dt_level_ratio == [1.0, 2.5]
+    with pytest.raises(SystemExit, match="MPAS dynamic ocean only"):
+        rc.main(["--ocean-tracer-dt-level-ratio", "1", "2", "--ocean", "slab",
                  "--output", str(tmp_path / "run"), "--days", "1"], build_only=True)

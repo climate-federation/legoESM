@@ -1468,3 +1468,29 @@ def test_a_pre_format_5_archive_is_refused_by_name_for_a_run_that_reads_it(
     with pytest.raises(ValueError, match="eta_rk3_after"):
         load_run_restart(old, _base_state()[2], grid_type="latlon",
                          carries_rk3_after_ssh=True)
+
+
+def test_mpas_accel_sink_round_trips_and_absent_stays_absent(tmp_path):
+    """The MPAS depth-dependent tracer step's sink (accel_heat / accel_salt)
+    persists bit-exact; unset (ratio off) it is recorded absent and stays
+    None."""
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+    from legoesm.ocean.vertical import create_ocean_z_star
+
+    mesh = create_voronoi_mesh(subdivision_level=2)
+    off = rest_state_mpas_ocean(mesh, create_ocean_z_star(n_levels=4))
+    rng = np.random.default_rng(3)
+    on = off._replace(
+        accel_heat=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells)), name="accel_heat"),
+        accel_salt=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells)), name="accel_salt"))
+    for i, st in enumerate((off, on)):
+        path = tmp_path / f"r{i}.npz"
+        save_run_restart(path, st, step=3, time_days=1.0, grid_type="mpas")
+        got, _, _ = load_run_restart(path, st, grid_type="mpas")
+        for name in ("accel_heat", "accel_salt"):
+            if getattr(st, name) is None:
+                assert getattr(got, name) is None
+            else:
+                np.testing.assert_array_equal(np.asarray(getattr(got, name).data),
+                                              np.asarray(getattr(st, name).data))
