@@ -84,20 +84,15 @@ class ICONShardedStep:
             if len({a.dtype for a in cells + edges}) > 1:
                 raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
 
-            def pack(fields):
-                return jnp.concatenate([a.reshape(a.shape[0], -1) for a in fields], axis=1)
-
-            def unpack(buf, fields, n):
-                out, i = [], 0
-                for a in fields:
-                    w = int(np.prod(a.shape[1:]))
-                    out.append(buf[:, i:i + w].reshape((n,) + a.shape[1:]))
-                    i += w
-                return tuple(out)
-            cl, el = ppermute_halo_fill(pack(cells), pack(edges), halo_sl, perms,
+            def repair(fields, fix):
+                # Same values as a[fix]: fix is the identity on real rows and
+                # points every unused row at row fix[0].
+                real = fix == jnp.arange(fix.shape[0])
+                return tuple(jnp.where(real.reshape((-1,) + (1,) * (a.ndim - 1)),
+                                       a, a[fix[0]]) for a in fields)
+            cl, el = ppermute_halo_fill(tuple(cells), tuple(edges), halo_sl, perms,
                                         max_l["c"], max_l["e"])
-            return (unpack(cl[cfix], cells, max_l["c"]),
-                    unpack(el[efix], edges, max_l["e"]))
+            return repair(cl, cfix), repair(el, efix)
 
         def body(state, dt, sh, halo_sl, cfix, efix):
             sh, cfix, efix = [a[0] for a in sh], cfix[0], efix[0]
