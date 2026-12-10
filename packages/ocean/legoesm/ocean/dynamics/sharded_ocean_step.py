@@ -754,11 +754,23 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
     ``v_mask`` carried as the ``n_lat``-row ``v_lower``).  The body reconstructs
     each band's ``nl+1`` v-faces, runs the step on the band geometry, and
     converts the result back to the ``v_lower`` representation.
+
+    ``donate_state=True`` (forward runs only) donates the input state
+    buffers to the compiled call, so the caller must treat its input arrays as
+    consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or when the
+    caller keeps the input state, and the state must not share arrays with
+    any other argument. A mesh-less (single-device) step is not a compiled
+    program and refuses the flag.
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2).
     _agree_ocean_spmd_entry(model, mesh, where="make_sharded_ocean_step")
     if mesh is None:                   # single-device: plain step
+        if donate_state:
+            raise ValueError(
+                "make_sharded_ocean_step(donate_state=True) needs a mesh: the "
+                "single-device step is not a compiled program, so there is no "
+                "buffer to donate")
         return lambda state, dt, **forcing_kwargs: model.step(
             state, dt, **forcing_kwargs)
 
