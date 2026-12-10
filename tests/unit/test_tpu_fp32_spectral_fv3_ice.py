@@ -134,7 +134,7 @@ def _changes_when_accumulator_is_float32(fn):
 
     ref = fn()
     with mock.patch.object(spectral_pe, "conservation_accumulator",
-                           return_value=jnp.float32), \
+                           return_value=jnp.float32, create=True), \
          mock.patch("legoesm.core.conservation.conservation_accumulator",
                     return_value=jnp.float32):
         low = fn()
