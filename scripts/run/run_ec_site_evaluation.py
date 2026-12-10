@@ -53,7 +53,12 @@ from legoesm.thermo import latent_heat_vaporization
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from run_ec_site import (  # noqa: E402
-    _build_land_config, _texture_lookup, _DEFAULT_TEXTURE_CSV, ec_site_physics)
+    _build_land_config, _texture_lookup, _DEFAULT_TEXTURE_CSV, ec_site_physics,
+    _scale_two_leaf_params, _site_mean_vcmax25, _clmml_land_params, _CLMML_SAI,
+    clm_pft_for_site, _any_nonfinite, _is_array_leaf)
+from legoesm.land.canopy.config import CLMMLCanopyConfig  # noqa: E402
+
+CANOPY_SCHEMES = ("two_leaf", "clmml")
 
 _GC_PER_UMOL_CO2 = 12.0e-6   # gC per umol CO2 (canopy GPP is gC/m2/s; obs is umol)
 # Physical-plausibility bounds for the FLUXNET closure-corrected observations, used
@@ -74,10 +79,102 @@ def _find_driver(driver_dir: str, site: str) -> str:
         f"no {site}_driver_v2[_gapfree|_etcorr].nc in {driver_dir!r}")
 
 
+# Big-leaf site inputs handed to CLM-ML as the SAME physical quantity (user
+# decision 2026-12-10; voted a/a/a): foliage clumping index and leaf optics.
+_CLMML_SITE_FIELDS = ("CI", "leaf_rho_vis", "leaf_tau_vis", "leaf_rho_nir", "leaf_tau_nir")
+
+
+def _clmml_site_tables(cp, sl) -> dict:
+    """Window means of the big-leaf clumping index and leaf optics for CLM-ML."""
+    out = {}
+    for k in _CLMML_SITE_FIELDS:
+        a = getattr(cp, k, None)
+        a = np.asarray(a, dtype=float).ravel()[sl] if a is not None else np.array([])
+        a = a[np.isfinite(a)]
+        if not a.size:
+            raise ValueError(f"no finite big-leaf {k} in the window for CLM-ML")
+        out[k] = float(a.mean())
+    return out
+
+
+def _install_clmml_site_tables(pft: int, slope_scale: float, tables: dict | None) -> None:
+    """Install CLM-ML's per-PFT tables for ``pft``: Ball-Berry slope x
+    ``slope_scale`` and, when ``tables`` is given, the site clumping index and
+    leaf optics (``None`` = the stock tables).
+
+    The backend modules hold BY-VALUE copies of ``MLpftcon`` / ``pftcon``, so each
+    consumer's copy is replaced; tables are rebuilt from a fresh ``Init`` so calls
+    never compound.  ``CanopyNitrogenProfile`` is jitted and bakes the clumping
+    in at trace time, so its cache is cleared.  Process-global: one table set at a
+    time.
+    """
+    from legoesm.land.canopy.clm_ml_backend.multilayer_canopy import (
+        MLLeafPhotosynthesisMod as _photo, MLSolarRadiationMod as _rad,
+        MLCanopyNitrogenProfileMod as _nit, MLpftconMod as _pftmod)
+    from legoesm.land.canopy.clm_ml_backend.clm_src_main import (
+        pftconMod as _pcmod, clm_varpar as _vp)
+    ml = _pftmod.Init()
+    ml = ml._replace(g1_BB=ml.g1_BB.at[pft].set(ml.g1_BB[pft] * slope_scale))
+    pc = _pcmod.Init()
+    if tables is not None:
+        ml = ml._replace(clump_fac=ml.clump_fac.at[pft].set(tables["CI"]))
+        pc = pc._replace(
+            rhol=pc.rhol.at[pft, _vp.ivis].set(tables["leaf_rho_vis"])
+                        .at[pft, _vp.inir].set(tables["leaf_rho_nir"]),
+            taul=pc.taul.at[pft, _vp.ivis].set(tables["leaf_tau_vis"])
+                        .at[pft, _vp.inir].set(tables["leaf_tau_nir"]))
+    _photo.MLpftcon = _rad.MLpftcon = _nit.MLpftcon = ml
+    _rad.pftcon = pc
+    _nit.CanopyNitrogenProfile.clear_cache()
+
+
 def run_evaluation(site: str, out_path: str, driver_dir: str,
                    year_lo: int = 0, year_hi: int = 9999,
-                   stress_b0: bool = False, sw_scheme: str = "ryu") -> str:
-    """Run the site and write the evaluation NetCDF; returns the output path."""
+                   stress_b0: bool = False, sw_scheme: str = "ryu",
+                   canopy: str = "two_leaf", vcmax_scale: float = 1.0,
+                   slope_scale: float = 1.0, **window) -> str:
+    """Run the site and write the evaluation NetCDF; returns the output path.
+
+    Thin wrapper: :func:`prepare_site` (driver, configs, initial state, step,
+    observations) -> :func:`simulate` -> :func:`write_output`.  The calibration
+    driver reuses the first two so it differentiates exactly this forward.
+    """
+    ctx = prepare_site(site, driver_dir, year_lo, year_hi, stress_b0=stress_b0,
+                       sw_scheme=sw_scheme, canopy=canopy, vcmax_scale=vcmax_scale,
+                       slope_scale=slope_scale, **window)
+    return write_output(ctx, simulate(ctx), out_path)
+
+
+def prepare_site(site: str, driver_dir: str, year_lo: int = 0, year_hi: int = 9999,
+                 stress_b0: bool = False, sw_scheme: str = "ryu",
+                 canopy: str = "two_leaf", vcmax_scale: float = 1.0,
+                 slope_scale: float = 1.0, start: str | None = None,
+                 ndays: int = 0, spinup_days: int = 0,
+                 site_tables: bool = True) -> dict:
+    """Everything one site run needs, as a dict (see :func:`run_evaluation`).
+
+    ``canopy`` selects the surface scheme: ``two_leaf`` (big-leaf sunlit/shaded,
+    jit ``lax.scan``) or ``clmml`` (CLM-ML multilayer, run EAGERLY one step at a
+    time because its interface reads the per-step canopy structure on the host).
+    The CLM-ML canopy gets the same site inputs ``run_ec_site.py`` gives it: PFT
+    from the site IGBP + climate, the window-mean driver Vcmax25, Ball-Berry
+    stomata, stem area ``_CLMML_SAI``.  Soil, rooting, tower height, forcing, NaN
+    guard and output schema are shared by both schemes.
+
+    ``vcmax_scale`` / ``slope_scale`` multiply the photosynthetic capacity
+    (Vcmax25) and the Ball-Berry stomatal slope of the chosen scheme (two-leaf:
+    the driver's C3 and C4 values; CLM-ML: the site Vcmax25 override and the
+    site PFT's ``g1_BB``).  1.0 is a no-op; used by the per-site calibration.
+
+    ``start`` (a date) selects a short window instead of ``year_lo..year_hi``:
+    ``ndays`` scored days from the first step at/after ``start``, preceded by
+    ``spinup_days`` unscored days (the run starts there, soil from the observed
+    SWC).  ``ctx["score"]`` marks the scored steps.  With ``site_tables`` CLM-ML
+    gets the big-leaf clumping index and leaf optics (window means over the
+    scored days); ``False`` keeps CLM-ML's stock tables (before/after check).
+    """
+    if canopy not in CANOPY_SCHEMES:
+        raise ValueError(f"canopy {canopy!r} not supported {CANOPY_SCHEMES}")
     nc = _find_driver(driver_dir, site)
     t = pd.DatetimeIndex(xr.open_dataset(nc)["time"].values)
     # The prognostic scan advances the soil state one fixed dt per row, so the
@@ -88,6 +185,34 @@ def run_evaluation(site: str, out_path: str, driver_dir: str,
     if not np.all(np.diff(t.values.astype("i8")) > 0):
         raise ValueError(f"{site}: driver time axis is not strictly increasing")
     d = read_ec_site_driver(nc)
+    if start is not None:
+        spd = int(round(86400.0 / float(d.dt_s)))
+        if spd * float(d.dt_s) != 86400.0:
+            raise ValueError(f"{site}: dt {d.dt_s} s does not divide a day")
+        i0 = int(np.searchsorted(t.values, np.datetime64(start)))
+        lo, hi = i0 - spinup_days * spd, i0 + ndays * spd
+        if ndays <= 0 or spinup_days < 0 or lo < 0 or hi > len(t):
+            raise ValueError(f"{site}: window {start} -{spinup_days}/+{ndays} d "
+                             f"is not inside the driver ({t[0]} .. {t[-1]})")
+        # daily means reshape the window into rows of spd steps: the cadence must
+        # be uniform and every scored day must start on its calendar date
+        step = np.diff(t.values[lo:hi]).astype("timedelta64[s]").astype(float)
+        if not np.all(step == float(d.dt_s)) or (
+                pd.Timestamp(t[i0]) - pd.Timestamp(start)).total_seconds() >= float(d.dt_s):
+            raise ValueError(f"{site}: window {start} is not on a uniform "
+                             f"{d.dt_s} s cadence starting that day")
+        sl, ssl = slice(lo, hi), slice(i0, hi)
+        t = t[sl]
+        n = len(t)
+        score = np.arange(lo, hi) >= i0
+    else:
+        sl, t, n = _year_slice(site, t, year_lo, year_hi)
+        ssl, score = sl, np.ones(n, dtype=bool)
+    return _prepare(site, nc, d, sl, ssl, t, n, score, stress_b0, sw_scheme, canopy,
+                    vcmax_scale, slope_scale, site_tables)
+
+
+def _year_slice(site, t, year_lo, year_hi):
     yr = t.year.to_numpy()
     idx = np.nonzero((yr >= year_lo) & (yr <= year_hi))[0]
     if idx.size == 0:
@@ -99,15 +224,34 @@ def run_evaluation(site: str, out_path: str, driver_dir: str,
             f"{site}: year window [{year_lo}, {year_hi}] selects a non-contiguous "
             "span of the time axis; refusing to run")
     sl = slice(int(idx[0]), int(idx[-1] + 1))
-    t = t[sl]
-    n = len(t)
+    return sl, t[sl], len(t[sl])
 
+
+def _prepare(site, nc, d, sl, ssl, t, n, score, stress_b0, sw_scheme, canopy,
+             vcmax_scale, slope_scale, site_tables) -> dict:
     phys = ec_site_physics(site)
     tex = _texture_lookup(site, _DEFAULT_TEXTURE_CSV)
     # stress_b0=False keeps the Ball-Berry cuticular intercept unstressed (the
     # validated default: a live canopy sustains a baseline transpiration; a
     # dormant/deciduous canopy self-limits via LAI -> 0).
-    cc = TwoLeafCanopyConfig(max_iters=30, stress_b0=stress_b0, sw_scheme=sw_scheme)
+    is_clmml = canopy == "clmml"
+    if is_clmml:
+        win = jax.tree_util.tree_map(lambda a: a[ssl], d.canopy_params)
+        vc = _site_mean_vcmax25(d._replace(canopy_params=win))
+        if vc is None:
+            raise ValueError(f"{site}: no finite Vcmax25 in the window for CLM-ML")
+        pft = clm_pft_for_site(d.igbp, d.climate)
+        cc = CLMMLCanopyConfig(pft_clm=pft, turbulence_scheme="rsl_bonan",
+                               stomatal_model="ball_berry",
+                               vcmax25_override=vc * vcmax_scale).validate()
+        tables = _clmml_site_tables(d.canopy_params, ssl) if site_tables else None
+        params = _clmml_land_params(d.canopy_params, _CLMML_SAI)
+        lat = jnp.asarray([np.rad2deg(d.lat_rad)])
+    else:
+        cc = TwoLeafCanopyConfig(max_iters=30, stress_b0=stress_b0, sw_scheme=sw_scheme)
+        d = _scale_two_leaf_params(d, vcmax_scale, vcmax_scale, slope_scale, slope_scale)
+        params = d.canopy_params
+        lat = None
     land = _build_land_config(
         cc, soil="auto", bottom_bc="free_drainage", depth_m=phys["soil_depth_m"],
         root_depth=phys["root_depth"], z_ref=phys["z_ref"], texture=tex)
@@ -124,17 +268,24 @@ def run_evaluation(site: str, out_path: str, driver_dir: str,
         1, land, T_init=T_init, theta_init=theta_init,
         TgC_init=T_init - constants.T_freeze)
 
-    def _nonfinite(s):
-        return jnp.any(jnp.stack([~jnp.all(jnp.isfinite(getattr(s, k)))
-                                  for k in s._asdict() if getattr(s, k) is not None]))
-
     def step(state, xs):
         f, p, doy = xs
         ns, _r, _c, out = step_multilayer_land_with_diagnostics(
-            state, f, land, 1.0, d.dt_s, lat=None, carbon_state=None,
+            state, f, land, 1.0, d.dt_s, lat=lat, carbon_state=None,
             doy=doy, land_params=p)
-        rev = _nonfinite(ns)                     # revert to last good state on NaN
-        safe = jax.tree_util.tree_map(lambda a, b: jnp.where(rev, b, a), ns, state)
+        if (jax.tree_util.tree_structure(ns)
+                == jax.tree_util.tree_structure(state)):
+            rev = _any_nonfinite(ns)             # revert to last good state on NaN
+            safe = jax.tree_util.tree_map(
+                lambda a, b: jnp.where(rev, b, a) if _is_array_leaf(a) else a,
+                ns, state)
+        else:
+            # CLM-ML cold start grows the carry (canopy_state None -> CanopyState):
+            # no same-structure state to revert to, so a poisoned cold start is fatal.
+            if bool(_any_nonfinite(ns)):
+                raise FloatingPointError(
+                    f"{site}: CLM-ML cold-start step produced a non-finite state")
+            rev, safe = jnp.asarray(False), ns
         # A held column already kept its state, but ``out`` still carries its
         # rejected fallback fluxes; emit it as reverted, never as model output.
         held = jnp.any(out.held) if out.held is not None else jnp.array(False)
@@ -154,11 +305,61 @@ def run_evaluation(site: str, out_path: str, driver_dir: str,
         return safe, emit
 
     xs = (jax.tree_util.tree_map(lambda a: a[sl], d.forcing),
-          jax.tree_util.tree_map(lambda a: a[sl], d.canopy_params), d.doy[sl])
-    _f, out = jax.jit(lambda s, x: jax.lax.scan(step, s, x))(state0, xs)
-    gpp, le, lec, les, h, ustar, theta_p, reverted = [np.asarray(a) for a in out]
-    gpp = gpp.ravel() / _GC_PER_UMOL_CO2                       # gC/m2/s -> umol/m2/s
+          jax.tree_util.tree_map(lambda a: a[sl], params), d.doy[sl])
+    ctx = dict(site=site, canopy=canopy, is_clmml=is_clmml, step=step,
+               state0=state0, xs=xs, n=n, t=t, nc=nc, d=d, sl=sl, land=land,
+               znode=znode, tsat=tsat, tr=tr, sw_scheme=sw_scheme,
+               vcmax_scale=vcmax_scale, slope_scale=slope_scale,
+               clmml_pft=(pft if is_clmml else None),
+               clmml_tables=(tables if is_clmml else None), score=score)
+    ctx.update(_observations(nc, d, sl, n))
+    return ctx
 
+
+# The eager CLM-ML step recompiles three closure-built ``lax.scan`` /
+# ``fori_loop`` bodies (soil Richards + Thomas sweeps) EVERY step: measured 24
+# compiles and +168 process memory maps per step, so a run dies with "LLVM ...
+# Cannot allocate memory" at the 65,530-map limit after ~350 steps (half-hourly
+# 12-day windows = 576).  Dropping the compilation caches returns the map count to
+# its start value (measured 1354); the cost is one re-trace (~3700 compiles).
+_CLMML_CLEAR_EVERY = 200
+_CLMML_STEPS = [0]            # eager CLM-ML steps since process start
+
+
+def simulate(ctx: dict, xs=None) -> list:
+    """Run the site forward; returns the 8 emitted series as numpy arrays
+    (gpp [umol/m2/s], le, le_canopy, le_soil, h, ustar, theta profile, reverted).
+    ``xs`` overrides the prepared per-step inputs (same structure)."""
+    step, state0, n = ctx["step"], ctx["state0"], ctx["n"]
+    xs = ctx["xs"] if xs is None else xs
+    if ctx["is_clmml"]:
+        # ponytail: eager per-step loop (CLM-ML host-side structure reads); switch
+        # to lax.scan once the CLM-ML per-step structure is de-hosted.
+        # The slope lives in a process-global table: install THIS run's value for
+        # the run only, and restore the table afterwards.
+        _install_clmml_site_tables(ctx["clmml_pft"], ctx["slope_scale"],
+                                   ctx["clmml_tables"])
+        try:
+            state, emits = state0, []
+            for i in range(n):
+                state, e = step(state, jax.tree_util.tree_map(lambda a: a[i], xs))
+                emits.append([np.asarray(v) for v in e])
+                _CLMML_STEPS[0] += 1           # process-wide: caches outlive a run
+                if _CLMML_STEPS[0] % _CLMML_CLEAR_EVERY == 0:
+                    jax.block_until_ready(state)
+                    jax.clear_caches()
+        finally:
+            _install_clmml_site_tables(ctx["clmml_pft"], 1.0, None)
+        out = [np.stack(v) for v in zip(*emits)]
+    else:
+        _f, out = jax.jit(lambda s, x: jax.lax.scan(step, s, x))(state0, xs)
+    out = [np.asarray(a) for a in out]
+    out[0] = out[0].ravel() / _GC_PER_UMOL_CO2                 # gC/m2/s -> umol/m2/s
+    return out
+
+
+def _observations(nc, d, sl, n) -> dict:
+    """Raw tower obs and the closure-corrected LE/H for the window."""
     obs = {k: np.asarray(d.obs[k]).ravel()[sl] for k in d.obs}
     # Energy-balance-closure-corrected turbulent fluxes (FLUXNET ET_CORR/H_CORR);
     # ET_CORR is mm/day -> W/m2 via L_v(TA)/86400 at the site air temperature.  Mask only clearly-corrupt DAYTIME
@@ -181,7 +382,15 @@ def run_evaluation(site: str, out_path: str, driver_dir: str,
     le_obs_corr = (np.where(bad, np.nan, etc)
                    * np.asarray(latent_heat_vaporization(ta_kelvin)) / 86400.0)
     h_obs_corr = np.where(bad, np.nan, hcorr)
+    return dict(obs=obs, le_obs_corr=le_obs_corr, h_obs_corr=h_obs_corr)
 
+
+def write_output(ctx: dict, out: list, out_path: str) -> str:
+    """Write the evaluation NetCDF the plotter reads; returns ``out_path``."""
+    gpp, le, lec, les, h, ustar, theta_p, reverted = out
+    d, sl, n, t, obs = ctx["d"], ctx["sl"], ctx["n"], ctx["t"], ctx["obs"]
+    le_obs_corr, h_obs_corr = ctx["le_obs_corr"], ctx["h_obs_corr"]
+    site, canopy, land = ctx["site"], ctx["canopy"], ctx["land"]
     ds = xr.Dataset(
         {"gpp_mod": ("time", gpp), "le_mod": ("time", le.ravel()),
          "le_canopy": ("time", lec.ravel()), "le_soil": ("time", les.ravel()),
@@ -196,11 +405,15 @@ def run_evaluation(site: str, out_path: str, driver_dir: str,
          "swc_obs": ("time", np.asarray(d.theta_soil).ravel()[sl]),
          "lai": ("time", np.asarray(d.canopy_params.LAI).ravel()[sl]),
          "reverted": ("time", reverted.ravel()),
-         "valid": ("time", np.asarray(d.valid).ravel()[sl].astype(float))},
-        coords={"time": t.values, "z": znode})
+         "score": ("time", ctx["score"].astype(float)),     # 0 = spin-up
+         "valid": ("time", (np.asarray(d.valid).ravel()[sl].astype(bool)
+                            & ctx["score"]).astype(float))},
+        coords={"time": t.values, "z": ctx["znode"]})
     ds.attrs.update(site=site, dt_s=float(d.dt_s), pft=str(getattr(d, "pft", "?")),
-                    canopy_sw_scheme=sw_scheme,
-                    theta_sat=tsat, theta_r=tr,
+                    canopy_sw_scheme=ctx["sw_scheme"], canopy=canopy,
+                    vcmax_scale=float(ctx["vcmax_scale"]),
+                    slope_scale=float(ctx["slope_scale"]),
+                    theta_sat=ctx["tsat"], theta_r=ctx["tr"],
                     theta_fc=float(land.theta_fc), theta_wp=float(land.theta_wp))
     # Lossless zlib: keeps the checked-in example outputs small without changing values.
     ds.to_netcdf(out_path, encoding={v: {"zlib": True, "complevel": 5} for v in ds.data_vars})
@@ -221,10 +434,28 @@ def main() -> int:
     ap.add_argument("--canopy-sw-scheme", choices=VALID_SW_SCHEMES, default="ryu",
                     help="canopy shortwave partition: ryu (default) or two_stream "
                          "(Sellers two-stream with CLM5 per-PFT leaf optics)")
+    ap.add_argument("--canopy", choices=CANOPY_SCHEMES, default="two_leaf",
+                    help="surface canopy scheme: two_leaf (big-leaf, default) or "
+                         "clmml (CLM-ML multilayer, eager, slow)")
+    ap.add_argument("--vcmax-scale", type=float, default=1.0,
+                    help="multiply the scheme's Vcmax25 (1.0 = no-op)")
+    ap.add_argument("--start", default=None,
+                    help="short-window mode: first scored day (YYYY-MM-DD)")
+    ap.add_argument("--ndays", type=int, default=0, help="scored days (with --start)")
+    ap.add_argument("--spinup-days", type=int, default=0,
+                    help="unscored days before --start (with --start)")
+    ap.add_argument("--no-site-tables", action="store_true",
+                    help="CLM-ML keeps its stock clumping / leaf optics "
+                         "(before/after check of the site-input fix)")
+    ap.add_argument("--slope-scale", type=float, default=1.0,
+                    help="multiply the scheme's Ball-Berry stomatal slope (1.0 = no-op)")
     args = ap.parse_args()
     p = run_evaluation(args.site, args.out, args.driver_dir,
                        args.year_lo, args.year_hi, stress_b0=args.stress_b0,
-                       sw_scheme=args.canopy_sw_scheme)
+                       sw_scheme=args.canopy_sw_scheme, canopy=args.canopy,
+                       vcmax_scale=args.vcmax_scale, slope_scale=args.slope_scale,
+                       start=args.start, ndays=args.ndays, spinup_days=args.spinup_days,
+                       site_tables=not args.no_site_tables)
     ds = xr.open_dataset(p)
     print(f"saved {p}  n={ds.dims['time']}  site={ds.attrs['site']} pft={ds.attrs['pft']}")
     return 0
