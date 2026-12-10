@@ -690,8 +690,10 @@ def test_del2_cubed_3d_two_passes_equal_two_single_passes_inside(jctx):
 def _nh_heat_fixture(jctx, scale=50.0):
     heat, _, st = _heat_fixture(jctx, KM)
     w = slice(NG, NG + N)
-    # any negative delz: rdg*delp/delz*pt > 0
-    delz = -0.3 * st["delp"][:, w, w, :] * st["pt"][:, w, w, :] / 250.0
+    # the (negative) delz that makes T = pt*pkz = 250 K everywhere
+    pt = st["pt"][:, w, w, :]
+    rdg = -AKAP * CP_AIR / jac.FV3_GRAV
+    delz = rdg * st["delp"][:, w, w, :] * pt / (250.0 / pt) ** ((1.0 - AKAP) / AKAP)
     return heat * (scale / 50.0), {**st, "delz": delz}
 
 

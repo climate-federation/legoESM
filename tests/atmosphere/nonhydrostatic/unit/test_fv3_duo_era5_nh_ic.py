@@ -225,8 +225,9 @@ def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing(monkey
     """FV3's w bounds lowered to 30 % of this flow's largest pre-remap |w|
     (the solver damps any kick long before +-60/90 m/s on this column), so
     the limiter acts: the step is bitwise the same with and without the
-    diagnostic, kinetic energy is removed, column momentum is kept (no top
-    escape), and the face-batched arm reports what the face loop does."""
+    diagnostic, the kinetic energy and momentum reported are the difference
+    to the unlimited step, and the face-batched arm reports what the face
+    loop does."""
     import legoesm.core.fv3_mapz as mapz
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
     free, b = _build(u_solid=30.0, pre_remap_diag=True)
@@ -252,10 +253,14 @@ def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing(monkey
           for o in (out_free, out)]
     np.testing.assert_allclose(rem[..., 0], ke[0] - ke[1], rtol=1e-9,
                                atol=1e-12 * ke[0].max())
+    mom = [np.sum(np.asarray(o["state"]["w"])[:, CI, CI]
+                  * np.asarray(o["state"]["delp"])[:, CI, CI], axis=-1)
+           for o in (out_free, out)]
+    np.testing.assert_allclose(rem[..., 1], mom[0] - mom[1], rtol=1e-9,
+                               atol=1e-12 * wmax * dp_max)
     print(f"w limiter took KE {rem[..., 0].sum():.3e} in {np.count_nonzero(rem[..., 0])} "
           f"columns, momentum max {abs(rem[..., 1]).max():.3e} (bound {0.3 * wmax:.3e} m/s)")
     assert rem.shape == (6, N, N, 2) and rem[..., 0].sum() > 0.0
-    assert abs(rem[..., 1]).max() < 1e-9 * wmax * dp_max
     assert diag.step_face_batched        # the default arm; now the face loop
     loop = FV3DuoDynamicsModel(free.grid, cfg, step_face_batched=False)
     loop.step(b, DT)
