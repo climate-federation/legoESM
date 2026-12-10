@@ -190,7 +190,8 @@ def test_uniform_tracer_under_rain_matches_unaccelerated(mesh, z_coord, closure)
         return np.asarray(compute_layer_thickness(
             s.eta.data, s.H_bathy.data, z_coord,
             min_water_column_m=m.config.min_water_column_m))
-    assert np.abs(_h(off) - _h(s0))[:, 2:].max() > 1e-3
+    assert np.abs(_h(off) - _h(s0))[:, 2:].max() > 1e-3          # 4.5e-3 measured
+    assert np.abs(np.asarray(off.S.data - s0.S.data))[:, 0].max() > 1e-3  # rain acts (2.3e-3)
     np.testing.assert_allclose(np.asarray(on.T.data), np.asarray(off.T.data),
                                rtol=0.0, atol=1e-12)
     np.testing.assert_allclose(np.asarray(on.S.data), np.asarray(off.S.data),
