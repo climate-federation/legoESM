@@ -652,3 +652,12 @@ def test_unseeded_pipeline_paths_refuse_zm_at_entry():
     mesh = SimpleNamespace(devices=SimpleNamespace(size=1))
     with pytest.raises(NotImplementedError, match="zhang_mcfarlane.*lat-band SPMD"):
         ModelDriver._run_operator_split_spmd(drv, 0, None, mesh)
+
+
+def test_zm_refused_with_latlon_spmd_at_validation():
+    """validate_strict refuses ZM with enable_latlon_spmd (vote Q2, GLM final
+    review): the lat-band SPMD carry has no ZM PBL-height slot."""
+    cfg = _zm_driver_config("latlon", 8, {"dt": 600.0})
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="zhang_mcfarlane.*lat-band SPMD"):
+        cfg._replace(enable_latlon_spmd=True).validate_strict()
