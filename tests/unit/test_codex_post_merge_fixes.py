@@ -13,8 +13,8 @@ Covers:
 5. ``ShardedRegridWeights1D`` and ``ShardedRegridWeights2D`` can be passed as
    explicit ``jax.jit`` arguments (not closed over) without
    ``TracerBoolConversionError``.
-6. ``build_spmd_train_step(..., n_accum=2)`` skips parameter update when two
-   finite microbatch gradients overflow to ``inf`` upon summation.
+6. ``build_spmd_train_step(..., n_accum=2)`` applies the representable mean
+   of two finite microbatch gradients whose plain sum would overflow.
 7. ``conservation_accumulator(ref)`` preserves ``float64`` for 64-bit / CPU
    reference arrays even when the default backend lacks float64 (e.g. Apple
    MPS with CPU spectral fallback).
@@ -264,7 +264,8 @@ def test_sharded_regrid_weights_1d_and_2d_as_jit_arguments():
 
 
 def test_spmd_train_step_n_accum_catches_sum_overflow():
-    """Two finite microbatch grads that overflow to inf on sum must skip update."""
+    """Two finite microbatch grads whose plain sum overflows are averaged as a
+    running mean, so the representable mean (1e308) is applied, not inf."""
     devices = jax.devices()
     mesh = Mesh(np.array(devices[:1]), ("data",))
 
@@ -283,8 +284,8 @@ def test_spmd_train_step_n_accum_catches_sum_overflow():
     batch = jnp.full((1, 2, 1), 1e308, dtype=jnp.float64)
 
     params1, _, loss = train_step(params0, opt_state0, batch)
-    assert np.isnan(float(loss))
-    np.testing.assert_allclose(np.asarray(params1["w"]), np.asarray(params0["w"]))
+    np.testing.assert_allclose(float(loss), 1e308, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(params1["w"]), [1.0 - 1e308], rtol=1e-12)
 
 
 def test_conservation_accumulator_preserves_float64_for_cpu_ref_on_no_f64_default():
