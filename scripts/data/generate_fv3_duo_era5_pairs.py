@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import time
@@ -128,13 +129,18 @@ def main(argv=None):
     # other settings would mix incompatible samples under the same names
     settings = json.dumps({k: v for k, v in sorted(vars(args).items())
                            if k not in ("shard", "limit", "out_dir")})
-    try:
-        (out / "settings.json").open("x").write(settings)
+    (tmp / "settings.json").write_text(settings)
+    try:                                 # atomic: a sibling shard never sees it half-written
+        os.link(tmp / "settings.json", out / "settings.json")
     except FileExistsError:
         if (out / "settings.json").read_text() != settings:
             raise SystemExit(f"{out}/settings.json holds other settings than this run")
     plevs_pa = [100.0 * p for p in args.plevs_hpa]
-    sha = git_provenance(Path(__file__)).commit
+    prov = git_provenance(Path(__file__))
+    if prov.dirty or not prov.commit:
+        raise SystemExit("generate from a clean checkout: the stores are stamped with "
+                         "the commit, and uncommitted changes would make that a lie")
+    sha = prov.commit
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
     dyn = col = view = None
     failed = 0

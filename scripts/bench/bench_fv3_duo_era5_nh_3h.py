@@ -597,7 +597,7 @@ def main(argv=None):
             g = lambda k: series[k][i]  # noqa: E731
             say(f"[WHERE] t={g('t_s') / 3600.0:.2f} h: max |w| {g('max_w'):.2f} m/s at "
                 f"lat {g('w_lat'):+.1f} lon {g('w_lon'):.1f} level {g('w_level'):.0f} "
-                f"({g('w_p_hpa'):.2f} hPa), cells at the w limiter {g('w_cells_at_limiter'):.0f}; "
+                f"({g('w_p_hpa'):.2f} hPa reference), cells at the w limiter {g('w_cells_at_limiter'):.0f}; "
                 f"max wind {g('max_wind'):.1f} m/s at lat {g('wind_lat'):+.1f} lon "
                 f"{g('wind_lon'):.1f} level {g('wind_level'):.0f} ({g('wind_p_hpa'):.2f} hPa); "
                 f"above 2 hPa: wind 99th percentile {g('top_wind_p99'):.1f} m/s, "
@@ -617,7 +617,7 @@ def main(argv=None):
         f"total + lid {(de['energy'] + de['lid_pv']) / cell_s:+.3f}")
     if args.w_limiter_diag:
         say(f"[LIMITER] FV3 remap w limiter over {n_steps} steps: acted in {lim['steps']} "
-            f"steps, {lim['column_steps']} column-steps; kinetic energy removed "
+            f"steps, {lim['column_steps']} column-steps; net kinetic energy of w removed "
             f"{lim['ke_j']:.3e} J = {lim['ke_j'] / cell_s:.2e} W/m2 mean (no heat returned); "
             f"vertical momentum removed {lim['mom']:.3e} kg m/s (non-zero only through "
             f"the top escape valve); largest single step {lim['worst'][0]:.3e} J at step "
@@ -636,7 +636,7 @@ def main(argv=None):
                 f"+ kinetic {ke:+.3f} + potential {e - ie - ke:+.3f}; lid {lid:+.3f}")
     say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
-    if args.d_con:
+    if args.d_con > 1.0e-5:              # the model's own activation threshold
         say(f"[BUDGET] dissipative heating ON (d_con={args.d_con}): the energy "
             f"removed by the explicit damping is returned as heat; no energy fixer")
     else:
