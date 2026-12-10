@@ -10,6 +10,8 @@ One Zarr store per start time, ``<out-dir>/<YYYY-MM-DDTHH>.zarr``:
   as the dycore carries it (halo included), fp32.  The model-level INPUT is
   not stored: the state build is deterministic, the sha256 of its fp64 bytes
   is in the attrs;
+* ``grid_static.npz`` (once per directory): cell longitude, latitude, area,
+  surface height and the level table;
 * attrs: fp64 global budgets (mass, vapour, energy, angular momentum) at
   both ends, per-stage wall times, the configuration and the git sha.
 
@@ -88,6 +90,24 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
              "seconds": {"diagnostics_start": t1 - t0, "advance": t2 - t1,
                          "diagnostics_end": time.perf_counter() - t2}}
     return ds, attrs
+
+
+def _write_static(grid, dyn, tmp, out):
+    """``grid_static.npz``, once per directory: what every sample shares.
+    Cell order is the stores' ``cell`` axis (face-major, then i, j)."""
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    ci = slice(grid.ng, grid.ng + grid.n)
+    cell = lambda key, src="gs6": np.stack(  # noqa: E731
+        [np.asarray(g[key] if src == "gs6" else g)[ci, ci]
+         for g in (grid.ctx_np["gs6"] if src == "gs6" else grid.ctx_np[src])]).ravel()
+    np.savez(tmp / "grid_static.npz",
+             lon_deg=np.rad2deg(cell("agrid_lon")), lat_deg=np.rad2deg(cell("agrid_lat")),
+             area_m2=cell("area"), surface_height_m=cell(None, "hs6") / FV3_GRAV,
+             ak_pa=np.asarray(dyn.ak), bk=np.asarray(dyn.bk), ptop_pa=float(dyn.ptop))
+    try:
+        os.link(tmp / "grid_static.npz", out / "grid_static.npz")
+    except FileExistsError:
+        pass
 
 
 def main(argv=None):
@@ -170,6 +190,7 @@ def main(argv=None):
                 col = FV3DuoColumnModel(FV3DuoDynamicsModel(
                     grid, FV3DuoConfig(hydrostatic=True, **common)))
                 view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
+                _write_static(grid, dyn, tmp, out)
             ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn)
             jax.block_until_ready(ic)
             t_ic = time.perf_counter()
