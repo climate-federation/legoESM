@@ -44,7 +44,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.fv3_acoustic_3d import D_CON_NH_CLOSURES, build_nh_carry
+from legoesm.core.fv3_acoustic_3d import (
+    D_CON_NH_CLOSURES, build_nh_carry, validate_d_con_limiter_width_frac)
 from legoesm.core.fv3_cgrid_phase_3d import state_3d_to_jax
 from legoesm.core.fv3_dynamics import (
     make_fv_dynamics_step_jit,
@@ -58,7 +59,6 @@ from legoesm.core.fv3_native_dcmip16_ic import (
 )
 from legoesm.core.fv3_native_eta import set_eta_analytic
 from legoesm.core.fv3_native_state_3d import field_shape
-from legoesm.core.smooth import validate_smoothing_width
 from legoesm.core.fv3_tracer2d import check_nsplt_schedule
 from legoesm.grids.fv3_native_gridstruct import (FV3_CP_AIR, FV3_KAPPA,
                                                  FV3_RDGAS, FV3_RVGAS)
@@ -234,7 +234,7 @@ class FV3DuoConfig(NamedTuple):
     #: ``d_con > 0`` with ``hydrostatic=False`` only (RULE 5): width of
     #: the C1 form of dyn_core's heating-rate limiter (dyn_core.F90:1796)
     #: as a fraction of the limit ``|dt/k_split|*1 K/s`` (x0.1, x0.5 on
-    #: the top two levels); 0 = the Fortran's hard limit.  KNOWN
+    #: the top two levels); 0 = the Fortran's hard limit, at most 1.  KNOWN
     #: DIFFERENCE and the withheld-heat output: see
     #: ``fv3_acoustic_3d.apply_dissipative_heating_3d``.
     d_con_limiter_width_frac: float = 0.1
@@ -537,8 +537,9 @@ class FV3DuoDynamicsModel:
                     f"d_con_nh_closure in {D_CON_NH_CLOSURES} (no default: "
                     f"'fortran' deposits cp/cv times the heat, 'energy' "
                     f"exactly the heat), got {config.d_con_nh_closure!r}")
-            validate_smoothing_width("FV3DuoConfig.d_con_limiter_width_frac",
-                                     config.d_con_limiter_width_frac)
+            validate_d_con_limiter_width_frac(
+                "FV3DuoConfig.d_con_limiter_width_frac",
+                config.d_con_limiter_width_frac)
             if not _vt > 1.0e-4:
                 raise NotImplementedError(
                     f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "

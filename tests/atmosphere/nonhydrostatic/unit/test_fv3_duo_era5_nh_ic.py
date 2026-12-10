@@ -250,10 +250,11 @@ def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing():
                         * np.asarray(pre["delp"])[:, ci, ci], axis=-1)
     print(f"w limiter took KE {rem[..., 0].sum():.3e} of {ke_w.sum():.3e} in "
           f"{np.count_nonzero(rem[..., 0])} columns, momentum max {abs(rem[..., 1]).max():.3e}")
-    hit = ((w_pre < -60.0) | (w_pre > 90.0)).any(axis=-1)
-    assert rem.shape == (6, N, N, 2) and (rem[..., 0][hit] > 0.0).all()
-    assert not rem[..., 0][~hit].any() and (rem[..., 0] >= 0.0).all()
-    assert (rem[..., 0] <= ke_w * (1.0 + 1e-9)).all()
+    # the limiter acts on the REMAPPED w, so the pre-remap w only says
+    # where it can have acted: nowhere outside the fast columns
+    fast = (np.abs(w_pre) > 30.0).any(axis=-1)
+    assert rem.shape == (6, N, N, 2) and rem[..., 0].max() > 0.0
+    assert not rem[..., 0][~fast].any() and (rem[..., 0] >= 0.0).all()
     assert diag.step_face_batched        # the default arm; now the face loop
     loop = FV3DuoDynamicsModel(dyn.grid, cfg, step_face_batched=False)
     loop.step(hot, DT)

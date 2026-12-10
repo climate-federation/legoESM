@@ -993,12 +993,22 @@ def del2_cubed_3d(ctx, q, km: int, *, cd: float, nmax: int):
 D_CON_NH_CLOSURES = ("fortran", "energy")
 
 
+def validate_d_con_limiter_width_frac(name: str, w) -> None:
+    """0 (the Fortran's hard limit) or a legal smoothing width no larger
+    than 1: above 2 the two bands of :func:`clamp_c1_rel` overlap (it
+    would return non-zero at 0 and exceed the bound)."""
+    validate_smoothing_width(name, w)
+    if w > 1.0:
+        raise ValueError(f"{name} must be at most 1, got {w!r}")
+
+
 def clamp_c1_rel(x, bound, width_frac: float):
     """``clip(x, -bound, bound)`` (``bound > 0``) as a C1 function (RULE 5):
     exactly ``x`` for ``|x| <= bound*(1 - width_frac/2)``, exactly
     ``+-bound`` beyond ``bound*(1 + width_frac/2)``, monotone and never
     outside ``[-bound, bound]`` (:func:`legoesm.core.smooth.smooth_min_c1`
-    on ``x/bound``).  ``width_frac = 0`` is the hard clip."""
+    on ``x/bound``).  ``width_frac = 0`` is the hard clip; ``width_frac``
+    in (0, 1] (see :func:`validate_d_con_limiter_width_frac`)."""
     if width_frac == 0:
         return jnp.clip(x, -bound, bound)
     y = x / bound
@@ -1053,12 +1063,17 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
       order, i.e. deposits ``cp/cv = 1.4`` times the heat it was given.
       ``"energy"`` instead sets ``pt *= (1 + dtmp/T)**(cv/cp)``, which
       warms T by exactly the limited ``dtmp``, so ``cv_air*dT*delp``
-      equals the heat to round-off.
-    * the w-damping part of ``heat`` is per level here; the split-loop
-      Fortran this lane's oracle was built from shares ONE 2-D ``heat_s``
-      workspace between its d_sw2 and d_sw6 level loops
-      (dyn_core.F90:914-966, :1218-1260), so every level would get the
-      bottom level's w heat there.
+      equals the heat to round-off.  A limited cooling larger than T
+      itself (``T + dtmp <= 0``; possible only for |bdt|*delt_max > T)
+      gives NaN there, not a clipped value.
+    * the w-damping part of ``heat`` is per level here (each level's
+      d_sw6 reads that level's d_sw2 heat, as in single-loop FV3); the
+      split-loop Fortran this lane's oracle was built from shares ONE 2-D
+      ``heat_s`` workspace between its d_sw2 and d_sw6 level loops
+      (dyn_core.F90:914-966, :1218-1260), so a level does not read its
+      own w heat there.
+    * ``heat_limiter_removed`` covers this call only: with ``k_split > 1``
+      ``fv_dynamics_step`` keeps the last remap cycle's.
     """
     if not hydrostatic:
         return _apply_dissipative_heating_nh(ctx, state, heat, km, cfg=cfg,
@@ -1120,8 +1135,8 @@ def _apply_dissipative_heating_nh(ctx, state, heat, km: int, *, cfg, cp_air,
         raise ValueError(
             f"d_con > 0 on the non-hydrostatic arm needs d_con_nh_closure in "
             f"{D_CON_NH_CLOSURES}, got {cfg.d_con_nh_closure!r}")
-    validate_smoothing_width("d_con_limiter_width_frac",
-                             cfg.d_con_limiter_width_frac)
+    validate_d_con_limiter_width_frac("d_con_limiter_width_frac",
+                                      cfg.d_con_limiter_width_frac)
     if akap is None:
         raise ValueError("apply_dissipative_heating_3d: the NH arm needs akap")
     ng, n = ctx.ng, ctx.n

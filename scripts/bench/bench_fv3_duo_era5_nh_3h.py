@@ -651,7 +651,10 @@ def main(argv=None):
         say(f"[BUDGET] dissipative heating ON (d_con={args.d_con}"
             f"{'' if args.hydrostatic else ', closure ' + str(args.d_con_nh_closure)}): "
             f"FV3's estimate of the energy its explicit damping removes is returned "
-            f"as heat; no energy fixer")
+            f"as heat; no energy fixer"
+            + ("" if args.hydrostatic or args.w_limiter_diag else
+               "; heat withheld by the rate limiter NOT measured in this run "
+               "(--w-limiter-diag measures it)"))
     else:
         say("[BUDGET] fixers active: none; the energy change is the raw one")
     say(f"[W] max|w| t=0 {series['max_w'][0]:.3e} t=end "

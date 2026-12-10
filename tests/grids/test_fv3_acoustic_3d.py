@@ -751,9 +751,14 @@ def test_nh_dissipative_heating_needs_a_closure_and_a_legal_width(jctx):
         _nh_apply(jctx, st, heat)
     with pytest.raises(ValueError, match="d_con_nh_closure"):
         _nh_apply(jctx, st, heat, d_con_nh_closure="cp")
-    with pytest.raises(ValueError, match="d_con_limiter_width_frac"):
-        _nh_apply(jctx, st, heat, d_con_nh_closure="energy",
-                  d_con_limiter_width_frac=-0.1)
+    for bad in (-0.1, 1.5, 4.0):         # above 2 the clamp's bands overlap
+        with pytest.raises(ValueError, match="d_con_limiter_width_frac"):
+            _nh_apply(jctx, st, heat, d_con_nh_closure="energy",
+                      d_con_limiter_width_frac=bad)
+    for wf in (0.1, 1.0):                # 0 stays 0, bounded, monotone
+        x = jnp.linspace(-3.0, 3.0, 601)
+        c = np.asarray(jac.clamp_c1_rel(x, 1.0, wf))
+        assert c[300] == 0.0 and np.abs(c).max() <= 1.0 and (np.diff(c) >= 0.0).all()
 
 
 def test_nh_heating_limiter_hard_limit_is_the_fortran_line(jctx):
