@@ -137,6 +137,7 @@ def test_functional_rollout_native_cgrid_staggered_uv_and_nonuniform_ps():
         T_sfc=jnp.full((n_lat, n_lon), 288.0, dtype=jnp.float64),
         T_deep=jnp.full((n_lat, n_lon), 278.0, dtype=jnp.float64),
     )
+    cell_area = jnp.ones((n_lat, n_lon), dtype=jnp.float64)
 
     step_fn = make_coupled_functional_step(
         atm_step_fn=lambda s, dt: s,
@@ -145,6 +146,7 @@ def test_functional_rollout_native_cgrid_staggered_uv_and_nonuniform_ps():
         n_atm_substeps=1,
         slab_ocean_config=SimpleOceanConfig(),
         coupler_config=CouplerConfig(),
+        atm_cell_area=cell_area,
     )
     carry_final = integrate_coupled_functional(
         CoupledFunctionalCarry(atm_state=atm0, ocean_state=ocn0),
@@ -169,8 +171,9 @@ def test_functional_rollout_native_cgrid_staggered_uv_and_nonuniform_ps():
     dt = 100.0
     atm_upd, _ = _apply_atm_surface_flux_tendency(
         atm0, q_v, dp_low,
-        shflx=zeros, lhflx=zeros, evap=zeros,
-        tau_x=tau_x, tau_y=zeros, dt=dt, apply_momentum=True,
+        shflx=zeros, lhflx=zeros, evap=zeros, precip=zeros,
+        tau_x=tau_x, tau_y=zeros, u_sfc=zeros, v_sfc=zeros, dt=dt,
+        cell_area=cell_area,
     )
     # Every u-face straddles a 5000 Pa and a 15000 Pa column -> dp_face = 10000 Pa.
     expected_du = (constants.g / 10000.0) * (-0.2) * dt

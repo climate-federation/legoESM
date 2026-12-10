@@ -1274,6 +1274,17 @@ def make_sharded_ocean_segment(
     if n_s < 1:
         raise ValueError(f"n_steps must be >= 1, got {n_steps!r}")
 
+    def _require_tide_clock(t_seconds):
+        # Same fail-fast as ``model.step``: an enabled tide with no clock
+        # would otherwise be silently inert for the whole segment.
+        _tf = getattr(model.config, "tidal_forcing", None)
+        if _tf is not None and _tf.enabled and t_seconds is None:
+            raise ValueError(
+                "tidal_forcing.enabled=True but the ocean segment was called "
+                "without t_seconds; pass the elapsed model time so the "
+                "equilibrium tide is applied."
+            )
+
     def _state_local_finite(st_loc):
         return (
             jnp.all(jnp.isfinite(st_loc.T.data))
@@ -1309,8 +1320,9 @@ def make_sharded_ocean_segment(
 
             def _one(st, i_step):
                 t_i = None if t0_in is None else (t0_in + i_step.astype(dt_in.dtype) * dt_in)
-                return model._step_impl(
-                    st, dt_in, freshwater=fw_in, surface_forcing=sf_in,
+                return _step_body(
+                    model, st, dt_in, grid=None, vertex_mask=None,
+                    freshwater=fw_in, surface_forcing=sf_in,
                     sponge=sp_in, t_seconds=t_i,
                 )
 
@@ -1332,6 +1344,7 @@ def make_sharded_ocean_segment(
             *,
             aux=None,
         ):
+            _require_tide_clock(t_seconds)
             state = seed_mass_flux_carry(
                 state, getattr(model.config, "store_mass_flux", False)
             )
@@ -1394,6 +1407,7 @@ def make_sharded_ocean_segment(
         *,
         aux=None,
     ):
+        _require_tide_clock(t_seconds)
         forcing = (freshwater, surface_forcing, sponge, t_seconds)
         _agree_ocean_spmd_call(
             mesh, state, forcing, where="make_sharded_ocean_segment.segment", aux=aux
