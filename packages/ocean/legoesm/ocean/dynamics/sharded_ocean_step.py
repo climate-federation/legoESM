@@ -595,11 +595,13 @@ def gather_cell_pytree_latlon(tree, mesh, *, to_host: bool = False):
 _OCEAN_SPMD_ENTRY_FLAGS = (
     "has_mesh", "n_dev", "n_axes", "axis_names", "axis_sizes",
     "grid_n_lat", "grid_n_lon", "geom_schema", "fold_active",
-    "config_digest", "has_vertex_mask",
+    "config_digest", "has_vertex_mask", "n_steps", "donate_state",
 )
 
 
-def _agree_ocean_spmd_entry(model, mesh, *, where: str) -> None:
+def _agree_ocean_spmd_entry(
+    model, mesh, *, where: str, n_steps=None, donate_state: bool = False
+) -> None:
     """Agree every rank-local input, as the FIRST statement of a public factory.
 
     #1362 / codex round 2, ocean twin of the atmosphere's
@@ -663,6 +665,8 @@ def _agree_ocean_spmd_entry(model, mesh, *, where: str) -> None:
         # agreed first or an unprimed rank dies while its peer blocks
         # (codex round-4, blocker 4).
         float(getattr(model, "_vertex_mask", None) is not None),
+        _count(n_steps, "n_steps"),
+        float(bool(donate_state)),
     )
     assert_flags_agree(_OCEAN_SPMD_ENTRY_FLAGS, flags, context=where)
     # AFTER the collective only: symmetric on every rank (see atm twin).
@@ -1230,11 +1234,272 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
             set_spmd_mesh(_prev_mesh)
             set_halo_backend(_prev_backend, _prev_topo)
 
-    # Expose the stacks so outer-jit callers can pass them as arguments
-    # (see the ``aux`` note in the signature).
+    # Expose the stacks, band body, and forcing validator so outer-jit / segment
+    # callers can reuse them without duplicating geometry setup.
     sharded_step.aux = (geom_stacks, vmask_stack, zc_stacks, iwm_stacks,
                         cfg_stacks)
+    sharded_step._band_body = _body
+    sharded_step._validate_forcing_layout = _validate_forcing_layout
     return sharded_step
+
+
+def make_sharded_ocean_segment(
+    model,
+    mesh,
+    n_steps: int,
+    *,
+    donate_state: bool = False,
+):
+    """Return ``segment(state, dt, surface_forcing=None, freshwater=None, sponge=None, t_seconds=None) -> (state, all_finite)``
+    advancing ``n_steps`` lat-band-SPMD ocean steps in ONE compiled ``jax.jit(shard_map(lax.scan))``.
+
+    - Handles ``mesh is None`` via a single-device compiled serial segment.
+    - Agrees on ``(model, mesh, n_steps)`` across multi-host processes before
+      rank-local validation.
+    - Seeds ``store_mass_flux`` / ``store_salt_flux`` carries and unrolls to the
+      carry dtype fixed point before entering ``lax.scan``.
+    - Advances ``t_seconds + i * dt`` on substep ``i`` so time-varying forcing
+      (e.g. equilibrium tides) never freezes across the segment.
+    - Checks ``T``, ``S``, ``eta``, ``u``, and ``v`` for finiteness across all
+      shards once per segment.
+    """
+    from legoesm.grids.halo import (
+        get_halo_backend,
+        get_mpi_topology,
+        get_spmd_mesh,
+        set_halo_backend,
+        set_spmd_mesh,
+    )
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+        seed_mass_flux_carry,
+        seed_salt_flux_carry,
+    )
+    from legoesm.parallel.shard_map_compat import shard_map
+
+    # Multi-host agreement BEFORE any rank-local validation/branching
+    _agree_ocean_spmd_entry(
+        model, mesh, where="make_sharded_ocean_segment",
+        n_steps=n_steps, donate_state=donate_state,
+    )
+
+    n_s = int(n_steps)
+    if n_s < 1:
+        raise ValueError(f"n_steps must be >= 1, got {n_steps!r}")
+
+    def _require_tide_clock(t_seconds):
+        # Same fail-fast as ``model.step``: an enabled tide with no clock
+        # would otherwise be silently inert for the whole segment.
+        _tf = getattr(model.config, "tidal_forcing", None)
+        if _tf is not None and _tf.enabled and t_seconds is None:
+            raise ValueError(
+                "tidal_forcing.enabled=True but the ocean segment was called "
+                "without t_seconds; pass the elapsed model time so the "
+                "equilibrium tide is applied."
+            )
+
+    def _state_local_finite(st_loc):
+        return (
+            jnp.all(jnp.isfinite(st_loc.T.data))
+            & jnp.all(jnp.isfinite(st_loc.S.data))
+            & jnp.all(jnp.isfinite(st_loc.eta.data))
+            & jnp.all(jnp.isfinite(st_loc.u.data))
+            & jnp.all(jnp.isfinite(st_loc.v.data))
+        )
+
+    def _unroll_to_stable_carry(step_with_idx, st_in, total_steps):
+        """Unroll leading steps until carry pytree + leaf dtypes reach a fixed point."""
+        st = st_in
+        idx = 0
+        while idx < total_steps:
+            st_next = step_with_idx(st, jnp.asarray(idx, dtype=jnp.int32))
+            idx += 1
+            same_struct = jax.tree.structure(st_next) == jax.tree.structure(st)
+            same_dtypes = same_struct and all(
+                jnp.result_type(a) == jnp.result_type(b)
+                for a, b in zip(jax.tree.leaves(st_next), jax.tree.leaves(st))
+            )
+            st = st_next
+            if same_dtypes:
+                break
+        return st, idx
+
+    # Standard single-device fallback when create_latlon_mesh() returns None
+    if mesh is None:
+        _serial_cache: dict = {}
+
+        def _serial_body(state_in, forcing_in, dt_in):
+            fw_in, sf_in, sp_in, t0_in = forcing_in
+
+            def _one(st, i_step):
+                t_i = None if t0_in is None else (t0_in + i_step.astype(dt_in.dtype) * dt_in)
+                return _step_body(
+                    model, st, dt_in, grid=None, vertex_mask=None,
+                    freshwater=fw_in, surface_forcing=sf_in,
+                    sponge=sp_in, t_seconds=t_i,
+                )
+
+            st_cur, done = _unroll_to_stable_carry(_one, state_in, n_s)
+            if done < n_s:
+                rem_idx = jnp.arange(done, n_s, dtype=jnp.int32)
+                st_cur, _ = jax.lax.scan(
+                    lambda s, i_s: (_one(s, i_s), None), st_cur, rem_idx
+                )
+            return st_cur, _state_local_finite(st_cur)
+
+        def serial_segment(
+            state,
+            dt,
+            surface_forcing=None,
+            freshwater=None,
+            sponge=None,
+            t_seconds=None,
+            *,
+            aux=None,
+        ):
+            _require_tide_clock(t_seconds)
+            state = seed_mass_flux_carry(
+                state, getattr(model.config, "store_mass_flux", False)
+            )
+            state = seed_salt_flux_carry(
+                state, getattr(model.config, "store_salt_flux", False)
+            )
+            forcing = (freshwater, surface_forcing, sponge, t_seconds)
+            key = (jax.tree.structure(state), jax.tree.structure(forcing))
+            fn = _serial_cache.get(key)
+            if fn is None:
+                fn = jax.jit(
+                    _serial_body,
+                    donate_argnums=(0,) if donate_state else (),
+                )
+                _serial_cache[key] = fn
+            return fn(state, forcing, jnp.asarray(dt))
+
+        serial_segment.aux = None
+        serial_segment.n_steps = n_s
+        serial_segment.donate_state = bool(donate_state)
+        return serial_segment
+
+    base = make_sharded_ocean_step(model, mesh, donate_state=False)
+    band_body = base._band_body
+    validate_forcing_layout = base._validate_forcing_layout
+    geom_stacks, vmask_stack, zc_stacks, iwm_stacks, cfg_stacks = base.aux
+    axis = mesh.axis_names[0]
+    _cache: dict = {}
+
+    def _seg_body(state_local, forcing_local, geom_s, vmask_s, zc_s, iwm_s, cfg_s, dt):
+        fw_l, sf_l, sp_l, t0_l = forcing_local
+
+        def _one_band(st, i_step):
+            t_i = None if t0_l is None else (t0_l + i_step.astype(dt.dtype) * dt)
+            return band_body(
+                st, (fw_l, sf_l, sp_l, t_i), geom_s, vmask_s, zc_s, iwm_s, cfg_s, dt
+            )
+
+        out_local, done = _unroll_to_stable_carry(_one_band, state_local, n_s)
+        if done < n_s:
+            rem_idx = jnp.arange(done, n_s, dtype=jnp.int32)
+            out_local, _ = jax.lax.scan(
+                lambda st, i_s: (_one_band(st, i_s), None),
+                out_local,
+                rem_idx,
+            )
+        local_ok = _state_local_finite(out_local)
+        all_ok = (
+            jax.lax.pmin(jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), axis) > 0
+        )
+        return out_local, all_ok
+
+    def segment(
+        state,
+        dt,
+        surface_forcing=None,
+        freshwater=None,
+        sponge=None,
+        t_seconds=None,
+        *,
+        aux=None,
+    ):
+        forcing = (freshwater, surface_forcing, sponge, t_seconds)
+        _agree_ocean_spmd_call(
+            mesh, state, forcing, where="make_sharded_ocean_segment.segment", aux=aux
+        )
+        # After the multi-host agreement, so every rank raises together.
+        _require_tide_clock(t_seconds)
+        state = seed_mass_flux_carry(
+            state, getattr(model.config, "store_mass_flux", False)
+        )
+        state = seed_salt_flux_carry(
+            state, getattr(model.config, "store_salt_flux", False)
+        )
+        validate_forcing_layout((freshwater, surface_forcing, sponge))
+        forcing_ndims = tuple(
+            getattr(x, "ndim", -1) for x in jax.tree.leaves(forcing)
+        )
+        import os as _os
+        _fused_halo = _os.environ.get(
+            "LEGOESM_LATLON_SPMD_FUSED_HALO", "1"
+        ) != "0"
+        key = (
+            jax.tree.structure(state),
+            jax.tree.structure(forcing),
+            forcing_ndims,
+            _fused_halo,
+        )
+        fn = _cache.get(key)
+        if fn is None:
+            in_spec = jax.tree.map(_lat_spec, state)
+            forcing_spec = jax.tree.map(_lat_spec, forcing)
+            geom_spec = jax.tree.map(lambda _x: P("lat"), geom_stacks)
+            vmask_spec = P("lat")
+            zc_spec = jax.tree.map(lambda _x: P("lat"), zc_stacks)
+            cfg_spec = jax.tree.map(lambda _x: P("lat"), cfg_stacks)
+            iwm_spec = (
+                jax.tree.map(lambda _x: P("lat"), iwm_stacks)
+                if iwm_stacks is not None
+                else None
+            )
+            fn = jax.jit(
+                shard_map(
+                    _seg_body,
+                    mesh=mesh,
+                    in_specs=(
+                        in_spec,
+                        forcing_spec,
+                        geom_spec,
+                        vmask_spec,
+                        zc_spec,
+                        iwm_spec,
+                        cfg_spec,
+                        P(),
+                    ),
+                    out_specs=(in_spec, P()),
+                    check_vma=False,
+                ),
+                donate_argnums=(0,) if donate_state else (),
+            )
+            _cache[key] = fn
+
+        _prev_backend = get_halo_backend()
+        _prev_topo = get_mpi_topology()
+        _prev_mesh = get_spmd_mesh()
+        activate_latlon_spmd_halo(mesh)
+        try:
+            _geom, _vmask, _zcS, _iwmS, _cfgS = (
+                aux
+                if aux is not None
+                else (geom_stacks, vmask_stack, zc_stacks, iwm_stacks, cfg_stacks)
+            )
+            return fn(
+                state, forcing, _geom, _vmask, _zcS, _iwmS, _cfgS, jnp.asarray(dt)
+            )
+        finally:
+            set_spmd_mesh(_prev_mesh)
+            set_halo_backend(_prev_backend, _prev_topo)
+
+    segment.aux = base.aux
+    segment.n_steps = n_s
+    segment.donate_state = bool(donate_state)
+    return segment
 
 
 def make_sharded_ocean_step_global(model, mesh):
