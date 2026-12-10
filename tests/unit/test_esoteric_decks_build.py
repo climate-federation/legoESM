@@ -50,6 +50,8 @@ def test_deck_builds(deck, tmp_path):
                                    rtol=1e-4)
     else:
         assert r is None
+    assert a.sponge_enabled and a.sponge_coeff_per_day == 0.2 and a.sponge_sigma_top == 0.0471
+    assert not a.dycore.column_lane   # the column-lane validator refuses the sponge
     a.validate_strict()      # the run validates the resolved config; so must the deck
 
 

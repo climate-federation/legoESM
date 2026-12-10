@@ -111,14 +111,17 @@ def _extract_atm_surface_fields(
     q_low = q_v[..., -1]
 
     if getattr(atm_state, "u_f", None) is not None and getattr(atm_state, "v_f", None) is not None:
-        # C-grid face velocities -> cell centres on lowest level
+        # C-grid face velocities (u_f / v_f) -> cell centres on lowest level
         u_f = _get_data(atm_state.u_f)[..., -1]
         v_f = _get_data(atm_state.v_f)[..., -1]
         u_low = 0.5 * (u_f[:, :-1] + u_f[:, 1:]) if u_f.shape[1] == p_s.shape[1] + 1 else u_f
-        v_low = 0.5 * (v_f[:-1, :] + v_f[1:, :])
+        v_low = 0.5 * (v_f[:-1, :] + v_f[1:, :]) if v_f.shape[0] == p_s.shape[0] + 1 else v_f
     else:
-        u_low = _get_data(atm_state.u)[..., -1]
-        v_low = _get_data(atm_state.v)[..., -1]
+        # Native CGridLatLonHydrostaticState stores staggered faces on u/v directly
+        u_raw = _get_data(atm_state.u)[..., -1]
+        v_raw = _get_data(atm_state.v)[..., -1]
+        u_low = 0.5 * (u_raw[:, :-1] + u_raw[:, 1:]) if u_raw.shape[1] == p_s.shape[1] + 1 else u_raw
+        v_low = 0.5 * (v_raw[:-1, :] + v_raw[1:, :]) if v_raw.shape[0] == p_s.shape[0] + 1 else v_raw
 
     p_half = sigma.pressure_at_half(p_s)
     p_full = sigma.pressure_at_full(p_s)
@@ -201,39 +204,53 @@ def _apply_atm_surface_flux_tendency(
 
     updates = {"T": _replace_data(atm_state.T, T_new)}
     if apply_momentum:
-        du_low = -inv_mass * tau_x * dt
-        dv_low = -inv_mass * tau_y * dt
+        # ``ocean_tile_response`` returns surface stress ON the atmosphere
+        # (eastward wind -> negative tau_x -> decelerates eastward wind), so
+        # atmospheric tendency is +tau * g / dp_low * dt.
+        def _apply_uv(u_field, v_field, u_key, v_key):
+            u_arr = _get_data(u_field)
+            v_arr = _get_data(v_field)
+            if u_arr.shape[0] == dp_low.shape[0] and u_arr.shape[1] == dp_low.shape[1] + 1:
+                # Interpolate stress and lowest-layer pressure thickness separately
+                # to C-grid u-faces so unequal neighboring column masses conserve
+                # equal-and-opposite momentum exchange (g * tau_face / dp_face).
+                tau_u_face = 0.5 * (
+                    jnp.concatenate([tau_x[:, -1:], tau_x], axis=1)
+                    + jnp.concatenate([tau_x, tau_x[:, :1]], axis=1)
+                )
+                dp_u_face = 0.5 * (
+                    jnp.concatenate([dp_low[:, -1:], dp_low], axis=1)
+                    + jnp.concatenate([dp_low, dp_low[:, :1]], axis=1)
+                )
+                du_face = (constants.g / dp_u_face) * tau_u_face * dt
+                updates[u_key] = _replace_data(
+                    u_field, u_arr.at[..., -1].add(du_face.astype(u_arr.dtype))
+                )
+            elif u_arr.shape[:2] == dp_low.shape:
+                du_low = inv_mass * tau_x * dt
+                updates[u_key] = _replace_data(
+                    u_field, u_arr.at[..., -1].add(du_low.astype(u_arr.dtype))
+                )
+            if v_arr.shape[0] == dp_low.shape[0] + 1 and v_arr.shape[1] == dp_low.shape[1]:
+                tau_v_face = 0.5 * (tau_y[:-1, :] + tau_y[1:, :])
+                dp_v_face = 0.5 * (dp_low[:-1, :] + dp_low[1:, :])
+                dv_face = jnp.zeros_like(v_arr[..., -1])
+                dv_face = dv_face.at[1:-1, :].set(
+                    ((constants.g / dp_v_face) * tau_v_face * dt).astype(v_arr.dtype)
+                )
+                updates[v_key] = _replace_data(
+                    v_field, v_arr.at[..., -1].add(dv_face)
+                )
+            elif v_arr.shape[:2] == dp_low.shape:
+                dv_low = inv_mass * tau_y * dt
+                updates[v_key] = _replace_data(
+                    v_field, v_arr.at[..., -1].add(dv_low.astype(v_arr.dtype))
+                )
+
         if getattr(atm_state, "u_f", None) is not None and getattr(atm_state, "v_f", None) is not None:
-            u_f_arr = _get_data(atm_state.u_f)
-            v_f_arr = _get_data(atm_state.v_f)
-            if u_f_arr.shape[0] == du_low.shape[0] and u_f_arr.shape[1] == du_low.shape[1] + 1:
-                du_face = 0.5 * (
-                    jnp.concatenate([du_low[:, -1:], du_low], axis=1)
-                    + jnp.concatenate([du_low, du_low[:, :1]], axis=1)
-                )
-                updates["u_f"] = _replace_data(
-                    atm_state.u_f, u_f_arr.at[..., -1].add(du_face)
-                )
-            elif u_f_arr.shape[:2] == du_low.shape:
-                updates["u_f"] = _replace_data(
-                    atm_state.u_f, u_f_arr.at[..., -1].add(du_low)
-                )
-            if v_f_arr.shape[0] == dv_low.shape[0] + 1 and v_f_arr.shape[1] == dv_low.shape[1]:
-                dv_face = jnp.zeros_like(v_f_arr[..., -1])
-                dv_face = dv_face.at[1:-1, :].set(0.5 * (dv_low[:-1, :] + dv_low[1:, :]))
-                updates["v_f"] = _replace_data(
-                    atm_state.v_f, v_f_arr.at[..., -1].add(dv_face)
-                )
+            _apply_uv(atm_state.u_f, atm_state.v_f, "u_f", "v_f")
         elif getattr(atm_state, "u", None) is not None and getattr(atm_state, "v", None) is not None:
-            u_arr = _get_data(atm_state.u)
-            v_arr = _get_data(atm_state.v)
-            if u_arr.shape[:2] == tau_x.shape and v_arr.shape[:2] == tau_y.shape:
-                updates["u"] = _replace_data(
-                    atm_state.u, u_arr.at[..., -1].add(du_low)
-                )
-                updates["v"] = _replace_data(
-                    atm_state.v, v_arr.at[..., -1].add(dv_low)
-                )
+            _apply_uv(atm_state.u, atm_state.v, "u", "v")
     return atm_state._replace(**updates), q_new
 
 
@@ -274,6 +291,13 @@ def make_coupled_functional_step(
     slab_step = make_ocean(slab_cfg)
 
     if ocean_model is not None:
+        _ocfg = getattr(ocean_model, "config", None)
+        if bool(getattr(_ocfg, "tidal_forcing", None) and _ocfg.tidal_forcing.enabled):
+            raise ValueError(
+                "make_coupled_functional_step does not thread an explicit tidal "
+                "clock t_seconds into ocean_model._step_impl; disable "
+                "tidal_forcing or pass a clocked step wrapper."
+            )
         odt_cfg = float(ocean_dt) if ocean_dt is not None else coupling_dt
         if odt_cfg <= 0.0:
             raise ValueError(f"ocean_dt must be > 0, got {odt_cfg!r}")
@@ -282,6 +306,13 @@ def make_coupled_functional_step(
     else:
         n_ocean = 1
         odt = coupling_dt
+
+    if step_surface_fn is not None:
+        raise NotImplementedError(
+            "make_coupled_functional_step currently supports open-ocean "
+            "coupling (step_surface_fn=None) so land/lake/ice tile heat is "
+            "never double-charged to the ocean budget."
+        )
 
     def step_segment(carry: CoupledFunctionalCarry) -> CoupledFunctionalCarry:
         T_init = _get_data(carry.atm_state.T)
@@ -350,8 +381,11 @@ def make_coupled_functional_step(
             - lw_up_atm
         )
         q_net_atm = r_abs_atm - shflx_atm - lhflx_atm
-        q_net_ocn = remap_field(q_net_atm, a2o_weights)
-        r_abs_ocn = remap_field(r_abs_atm, a2o_weights)
+        # Preserve ocean state dtype across cross-grid float64 remap weights
+        # so lax.scan carry dtypes stay stable under fp32 ocean states.
+        _ocn_dt = sst_ocn.dtype
+        q_net_ocn = remap_field(q_net_atm, a2o_weights).astype(_ocn_dt)
+        r_abs_ocn = remap_field(r_abs_atm, a2o_weights).astype(_ocn_dt)
 
         if not is_3d:
             ocean_new, _, _, _ = slab_step(
@@ -361,24 +395,27 @@ def make_coupled_functional_step(
                 surface_flux=q_net_ocn,
             )
             q_freeze_step = (
-                _get_data(ocean_new.Q_freeze)
+                _get_data(ocean_new.Q_freeze).astype(_ocn_dt)
                 if ocean_new.Q_freeze is not None
                 else jnp.zeros_like(sst_ocn)
             )
-            q_flux_prescribed = slab_cfg.Q_flux
+            q_flux_prescribed = jnp.asarray(slab_cfg.Q_flux, dtype=_ocn_dt)
+            wet_atm = jnp.ones_like(shflx_atm)
         else:
             if ocean_model is None:
                 raise ValueError(
                     "ocean_model is required when ocean_state is a 3-D ocean state"
                 )
-            tau_x_ocn = remap_field(tau_x_atm, a2o_weights)
-            tau_y_ocn = remap_field(tau_y_atm, a2o_weights)
+            tau_x_ocn = remap_field(tau_x_atm, a2o_weights).astype(_ocn_dt)
+            tau_y_ocn = remap_field(tau_y_atm, a2o_weights).astype(_ocn_dt)
             sw_ocn = remap_field(
                 atm_forcing.sw_down * (1.0 - albedo_atm), a2o_weights,
-            )
-            pr_ocn = remap_field(atm_forcing.precip_total, a2o_weights)
-            ev_ocn = remap_field(evap_atm, a2o_weights)
-            land_mask = _get_data(carry.ocean_state.land_mask)
+            ).astype(_ocn_dt)
+            pr_ocn = remap_field(atm_forcing.precip_total, a2o_weights).astype(_ocn_dt)
+            ev_ocn = remap_field(evap_atm, a2o_weights).astype(_ocn_dt)
+            land_mask = _get_data(carry.ocean_state.land_mask).astype(_ocn_dt)
+            r_abs_ocn = r_abs_ocn * land_mask
+            wet_atm = remap_field(land_mask, o2a_weights).astype(shflx_atm.dtype)
             sf = OceanSurfaceForcing(
                 tau_x=tau_x_ocn * land_mask,
                 tau_y=tau_y_ocn * land_mask,
@@ -391,7 +428,7 @@ def make_coupled_functional_step(
                 runoff=jnp.zeros_like(pr_ocn),
                 ice_fw=jnp.zeros_like(pr_ocn),
             )
-            odt_traced = jnp.asarray(odt, dtype=sst_ocn.dtype)
+            odt_traced = jnp.asarray(odt, dtype=_ocn_dt)
 
             def _ocn_body(ost, _):
                 return ocean_model._step_impl(
@@ -402,17 +439,17 @@ def make_coupled_functional_step(
                 _ocn_body, carry.ocean_state, xs=None, length=n_ocean,
             )
             q_freeze_step = jnp.zeros_like(sst_ocn)
-            q_flux_prescribed = 0.0
+            q_flux_prescribed = jnp.asarray(0.0, dtype=_ocn_dt)
 
         atm_new, q_v_new = _apply_atm_surface_flux_tendency(
             atm_after_dyn,
             q_v,
             dp_low,
-            shflx=shflx_atm,
-            lhflx=lhflx_atm,
-            evap=evap_atm,
-            tau_x=tau_x_atm,
-            tau_y=tau_y_atm,
+            shflx=shflx_atm * wet_atm,
+            lhflx=lhflx_atm * wet_atm,
+            evap=evap_atm * wet_atm,
+            tau_x=tau_x_atm * wet_atm,
+            tau_y=tau_y_atm * wet_atm,
             dt=coupling_dt,
             apply_momentum=apply_momentum_tendency,
         )
@@ -427,8 +464,9 @@ def make_coupled_functional_step(
             if carry.freeze_int is not None
             else jnp.zeros_like(sst_ocn)
         )
-        net_rad_next = prev_rad + (r_abs_ocn + q_flux_prescribed) * coupling_dt
-        freeze_next = prev_frz + q_freeze_step * coupling_dt
+        _cdt = jnp.asarray(coupling_dt, dtype=_ocn_dt)
+        net_rad_next = prev_rad + (r_abs_ocn + q_flux_prescribed) * _cdt
+        freeze_next = prev_frz + q_freeze_step * _cdt
 
         return CoupledFunctionalCarry(
             atm_state=atm_new,
