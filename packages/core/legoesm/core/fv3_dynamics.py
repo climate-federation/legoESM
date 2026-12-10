@@ -861,7 +861,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     .set(g["pk"])
             # SEVEN elements, like the other return: the carry gained
             # nsplt/nsplt_exceeded and this early branch was missed.
-            return (st, newpr, qq, om, nhc, nspl, nexc), (ac["stages"], None)
+            # THREE aux elements, like the other return (no remap: no
+            # pre-remap diagnostics, so no withheld-heat one either)
+            return (st, newpr, qq, om, nhc, nspl, nexc), (ac["stages"], None, None)
 
         # press refresh hoisted out of the spec's per-face loop: each
         # face's update touches only that face's slices and no face reads
