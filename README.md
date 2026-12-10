@@ -26,16 +26,16 @@ Steps 1–2 were run on a fresh clone of `main` on 2026-10-12, on a 2-core,
 3.9 GB slice of a Linux CPU node (DKRZ Levante); their disk, memory and time
 figures are from that walkthrough and were not re-measured (no committed run
 record). Steps 3–6 were re-run on
-`main` at `da9d4a82b2` on 2026-12-03 on 2 cores of a Levante CPU node; the
-times quoted are from those runs, except where marked. macOS, Windows/WSL2 and
+`main` at `da9d4a82b2` on 2026-12-03 on 2 cores of a Levante CPU node, and
+step 4 again on the #2779 branch on 2026-12-10; the times quoted are from
+those runs, except where marked. macOS, Windows/WSL2 and
 GPU setups were **not** re-verified for this walkthrough.
 
-> **The Held–Suarez template does not run as written on current `main`.** Since
-> the FV3 duo-grid became the only cubed-sphere atmosphere core
-> ([docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)),
-> `legoesm run` refuses the template's cubed-sphere configuration at setup:
-> `ValueError: DycoreConfig.energy_fixer=True, but the dycore total-energy fixer is wired only on the MPAS, lat-lon C-grid hydrostatic and FV3-duo / spectral column lanes; 'fv3_duo_primitive_equations' would run WITHOUT it ...`.
-> Step 4 therefore runs it on the lat-lon C-grid.
+> **The Held–Suarez template runs on the MPAS icosahedral core** (level 5,
+> about 240 km). It was moved off the cubed sphere in #2779, after the FV3
+> duo-grid became the only cubed-sphere atmosphere core
+> ([docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)).
+> Step 4 runs it on a coarse lat-lon C-grid so the walkthrough stays short.
 
 ### 1. What you need
 
@@ -106,19 +106,20 @@ Held–Suarez (1994) is the standard dry-dynamical-core climate benchmark: the
 3-D hydrostatic atmosphere relaxed towards a zonally symmetric equilibrium
 temperature, with surface friction. It needs no external data.
 Experiments start from versioned **templates** in `config/templates/`. The
-Held–Suarez template is written for the cubed sphere, which current `main`
-refuses (see the note above), so this step runs it on the lat-lon C-grid and
-shortens it from 100 to 10 days:
+Held–Suarez template runs on the MPAS icosahedral grid (see the note above);
+this step runs it on a coarse lat-lon C-grid instead and shortens it from 100
+to 10 days:
 
 ```bash
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
     --name hs10 --output-dir runs/hs10 \
-    -o grid.type=latlon -o atmosphere.discretization=latlon_cgrid \
-    -o atmosphere.persistent_dgrid=false -o time.duration_hours=240
+    -o grid.type=latlon -o grid.resolution=36 \
+    -o atmosphere.discretization=latlon_cgrid -o time.duration_hours=240
 ```
 
-All four overrides are needed: the template's `persistent_dgrid: true`
-(a retired cubed-sphere option) is refused on every grid. This writes three files:
+The three grid overrides go together: `grid.resolution=36` means 36 x 72
+lat-lon cells here (the template's `5` is an icosahedral level). This writes
+three files:
 
 - `runs/hs10/config.yaml`: the resolved configuration.
 - `runs/hs10/run.yaml`: the template, overrides, machine profile and time.
@@ -135,14 +136,14 @@ echo "exit code: $?"
 ```
 
 You get one `Day N:` line per simulated day, each followed by a `CFL max:`
-line. Re-run on `main` at `da9d4a82b2` on 2026-12-03 (2 cores of a Levante CPU
-node), the first segment including JIT compilation took 35 s and the whole run
-536 s. **It worked if** the log ends like this:
+line. Re-run on the #2779 branch on 2026-12-10 (2 cores of a Levante CPU
+node), the first simulated day including JIT compilation took 74 s and the
+whole run 540 s. **It worked if** the log ends like this:
 
 ```
 INFO:   Day     10: T=289.9K, max_v=4.5m/s, ETA 0.0h
 INFO:     CFL max: 0.01
-INFO: Done: 536.1s wall time, status=COMPLETED
+INFO: Done: 540.3s wall time, status=COMPLETED
 INFO:   Results saved to output/held_suarez
 ...
 INFO: Simulation completed: COMPLETED
@@ -161,7 +162,7 @@ Expected in that log:
   column energy change with top-of-atmosphere radiation, and Held–Suarez has
   no radiation, so the residual is the Held–Suarez cooling (+178 W/m² against
   dE/dt of −178 W/m² in the run above). The moisture budget reports `PASS`.
-- **Time-step warnings.** The template's `dt_seconds: 600` is clamped to the
+- **Time-step warnings.** The template's `dt_seconds: 240` is clamped to the
   pole-cell CFL limit of this grid (64.7 s) and then reduced to 30 s by the
   driver's generic CFL check, each with a `WARNING` line.
 - **Other start-up warnings:** `hybrid levels ... carry NEGATIVE layer mass for
@@ -220,15 +221,14 @@ python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
 More things to try:
 
 - **The full 100-day spin-up.** Drop the `-o time.duration_hours=240`. At the
-  measured ≈ 54 s per simulated day on 2 cores this is about 1.5 h; an
+  measured ≈ 52 s per simulated day on 2 cores this is about 1.5 h; an
   estimate, not timed.
 - **Read the template** (`config/templates/3d_idealized/held_suarez.yaml`) to
   see which fields exist: grid, dycore, physics switches, time, output.
 - **List every template** and whether it validates:
   `python scripts/experiment/validate_templates.py`. Prints one PASS/FAIL line
-  per template; all 33 pass on 2026-12-03. This check is structural: the
-  Held–Suarez template validates although `legoesm run` refuses it on the
-  cubed sphere.
+  per template; all 33 pass on 2026-12-10. Atmosphere recipe templates are
+  also built through dycore construction, but not run.
 - **Other entry points:** the single-column model
   ([docs/user-guide/scm.md](docs/user-guide/scm.md)), AMIP
   ([docs/user-guide/amip.md](docs/user-guide/amip.md)), and
@@ -252,14 +252,12 @@ More things to try:
 | `ERROR: --output-dir runs/... exists and is not empty` | `init_experiment` never overwrites. Pick a new `--output-dir` or remove the old one. |
 | `ERROR: resolved config is invalid: ... grid.vertical_coord must be one of ('sigma', 'hybrid', 'cam_l32'); got 'none'` | `none` is not a vertical coordinate. Shallow water does not run through `legoesm run`: launch a `2d/` template with `init_experiment.py` and `bash run.sh`, which call the matrix runner; see [Known issues](#known-issues-in-the-getting-started-path). |
 | Spectral solver fails on Apple Silicon | Metal has no `float64`; run with `JAX_PLATFORMS=cpu`. Not re-verified here; see [Apple Silicon](#apple-silicon-metalmps-backend). |
-| Run seems to hang at the start | The first segment includes JIT compilation (35 s for the step-4 Held–Suarez run on 2 cores). On the CPU backend the compile cache is **off** by default, so every run compiles again; see the log's first line and [Performance & Compile-Cache](#performance--compile-cache). |
+| Run seems to hang at the start | The first segment includes JIT compilation (the step-4 Held–Suarez run on 2 cores logs its first day 74 s after start). On the CPU backend the compile cache is **off** by default, so every run compiles again; see the log's first line and [Performance & Compile-Cache](#performance--compile-cache). |
 
 ### Known issues in the getting-started path
 
-Found while writing this walkthrough (2026-10-12, updated 2026-12-03).
+Found while writing this walkthrough (2026-10-12, updated 2026-12-10).
 
-- **The Held–Suarez template is refused as written** (see the note at the top
-  of this section); step 4 overrides its grid.
 - **Shallow water does not run through `legoesm run`.** The
   `2d/williamson2_sw` and `2d/williamson5_sw` templates therefore name the
   matrix cases (`init_experiment.py 2d/williamson2_sw ...` writes a `run.sh`
@@ -267,8 +265,8 @@ Found while writing this walkthrough (2026-10-12, updated 2026-12-03).
   `setup.grid`) and `output.path`, only `setup.duration_days`,
   `setup.resolution` and `setup.quick` can be set; the rest is the matrix
   case's. There is no `run_manifest.json` / `legoesm reproduce` for them.
-- **Held–Suarez ran at dt=30 s** although its template says
-  `dt_seconds: 600`. The lat-lon pole-cell limit and the driver's generic
+- **Held–Suarez ran at dt=30 s** in step 4 although its template says
+  `dt_seconds: 240`. The lat-lon pole-cell limit and the driver's generic
   time-step check reduced it, each with a `WARNING` in the log. The first line of `results.txt` reads
   "legoESM AMIP run" for every `ModelDriver` run, including this one.
 
@@ -555,12 +553,12 @@ python scripts/experiment/fetch_data.py check 3d_idealized/held_suarez
 
 # 2. materialize a runnable dir from a template + dotted overrides + machine profile
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez \
-    --name hs_c24 --output-dir ./runs/hs_c24 \
-    -o grid.resolution=24 -o time.duration_hours=120
+    --name hs_ico4 --output-dir ./runs/hs_ico4 \
+    -o grid.resolution=4 -o time.duration_hours=120
 #    -> writes config.yaml (resolved), run.sh (launcher), run.yaml (intent)
 
 # 3. run it (config.yaml is fed to `legoesm run`)
-cd ./runs/hs_c24 && bash run.sh
+cd ./runs/hs_ico4 && bash run.sh
 
 # 4. rerun a past run from its manifest; --check compares the final-state digest
 legoesm reproduce output/held_suarez/run_manifest.json --check
