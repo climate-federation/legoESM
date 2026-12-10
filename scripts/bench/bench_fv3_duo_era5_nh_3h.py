@@ -153,7 +153,7 @@ def pre_remap_bundle(dyn, bundle):
         FV3_CP_AIR, FV3_GRAV, FV3_RDGAS)
     if dyn.zvir != 0.0:
         raise SystemExit("the pre-remap energy is written for the dry arm")
-    pre = dyn.last_pre_remap
+    pre = {k: v for k, v in dyn.last_pre_remap.items() if k != "w_limiter_removed"}
     n, ng = dyn.grid.n, dyn.grid.ng
     ci = slice(ng, ng + n)
     theta = jnp.asarray(pre["pt"])[:, ci, ci]
@@ -384,6 +384,9 @@ def main(argv=None):
     ap.add_argument("--hord-dyn", type=int, default=None,
                     help="attribution arm: FV3 horizontal transport scheme of the "
                          "dynamics (5, 6 = the deck, 8); unset = the deck")
+    ap.add_argument("--w-limiter-diag", action="store_true",
+                    help="sum, every step, the kinetic energy and vertical momentum "
+                         "FV3's remap w limiter removes (works on six devices)")
     ap.add_argument("--d-con", type=float, default=0.0,
                     help="FV3 dissipative heating (0 = off, the model default; "
                          "ported on the hydrostatic core only)")
@@ -451,6 +454,10 @@ def main(argv=None):
         common.update(d_con=args.d_con)
     if args.hord_dyn is not None:
         common.update(hord_dyn=args.hord_dyn)
+    if args.w_limiter_diag:
+        if args.hydrostatic or args.k_split != 1:
+            raise SystemExit("--w-limiter-diag is an NH arm with k_split 1")
+        common.update(pre_remap_diag=True)
     if args.pre_remap_diag:
         if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
             raise SystemExit("--pre-remap-diag is a one-device NH arm with k_split 1 "
@@ -510,6 +517,11 @@ def main(argv=None):
     f0 = fields_500(dyn, hb, view) if maps else None
     wind0 = max_wind_cfl(dyn, hb, view, args.dt)
     steps_s = []
+    lim = {"ke_j": 0.0, "mom": 0.0, "steps": 0, "column_steps": 0, "worst": (0.0, -1)}
+    if args.w_limiter_diag:
+        from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+        ci_ = slice(grid.ng, grid.ng + grid.n)
+        area6 = np.stack([np.asarray(g["area"])[ci_, ci_] for g in grid.ctx_np["gs6"]])
     for i in range(n_steps):
         if sharded:
             mhu.sync_global_devices(f"step{i}")     # barrier before the clock
@@ -517,6 +529,16 @@ def main(argv=None):
         b = stepper.step(b, args.dt)
         jax.block_until_ready(b)
         steps_s.append(wall(time.perf_counter() - t))
+        if args.w_limiter_diag:
+            rem = np.asarray(host(stepper.last_pre_remap["w_limiter_removed"]))
+            ke = float(np.sum(rem[..., 0] * area6) / FV3_GRAV)
+            lim["ke_j"] += ke
+            lim["mom"] += float(np.sum(rem[..., 1] * area6) / FV3_GRAV)
+            hit = int(np.count_nonzero(rem[..., 0]))
+            lim["steps"] += hit > 0
+            lim["column_steps"] += hit
+            if abs(ke) > abs(lim["worst"][0]):
+                lim["worst"] = (ke, i + 1)
         if (i + 1) % args.budget_every and i + 1 != n_steps:
             continue
         hb = host(b)
@@ -593,6 +615,13 @@ def main(argv=None):
         f"{(de['energy'] - de['internal_energy'] - de['kinetic_energy']) / cell_s:+.3f}"
         f"; work on the constant-pressure lid {de['lid_pv'] / cell_s:+.3f}, "
         f"total + lid {(de['energy'] + de['lid_pv']) / cell_s:+.3f}")
+    if args.w_limiter_diag:
+        say(f"[LIMITER] FV3 remap w limiter over {n_steps} steps: acted in {lim['steps']} "
+            f"steps, {lim['column_steps']} column-steps; kinetic energy removed "
+            f"{lim['ke_j']:.3e} J = {lim['ke_j'] / cell_s:.2e} W/m2 mean (no heat returned); "
+            f"vertical momentum removed {lim['mom']:.3e} kg m/s (non-zero only through "
+            f"the top escape valve); largest single step {lim['worst'][0]:.3e} J at step "
+            f"{lim['worst'][1]} (t = {lim['worst'][1] * args.dt / 3600.0:.2f} h)")
     if args.pre_remap_diag:
         parts = {}
         for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):

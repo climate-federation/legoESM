@@ -940,7 +940,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     rdgas=(None if hydrostatic else _FV3_RDGAS),
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
-                    do_adiabatic_init=False, defer_close=_defer)
+                    do_adiabatic_init=False, defer_close=_defer,
+                    w_limiter_diag=pre_remap_diag)
 
             _nh_ops = (() if hydrostatic
                        else (st["w"], st["delz"], g["ws"]))
@@ -953,6 +954,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # loop arm's jnp.stack builds, and the same carry-contract
             # rules apply (w/delz only on NH; unowned keys carried
             # through; q back to a LIST -- the callee returns a tuple).
+            if pre_remap is not None and o.w_limiter_removed is not None:
+                pre_remap = {**pre_remap, "w_limiter_removed": o.w_limiter_removed}
             _st_in = st
             st = {"delp": o.delp, "pt": o.pt, "u": o.u, "v": o.v}
             if not hydrostatic:
@@ -988,7 +991,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
                     do_adiabatic_init=False,
-                    defer_close=(bool(last_step) and abs(consv_te) > _CONSV_MIN)))
+                    defer_close=(bool(last_step) and abs(consv_te) > _CONSV_MIN),
+                    w_limiter_diag=pre_remap_diag))
             # PYTREE STRUCTURE IS PART OF THE CARRY CONTRACT. The remap owns
             # delp/pt/u/v always and w/delz only on the NH arm, so rebuilding
             # from scratch DROPS a hydrostatic run's `w` -- which the state
@@ -998,6 +1002,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # difference {'w'}". Any key the remap does not own is carried
             # through untouched rather than recreated, so the structure is
             # whatever the caller handed in.
+            if pre_remap is not None and fs[0].w_limiter_removed is not None:
+                pre_remap = {**pre_remap, "w_limiter_removed": jnp.stack(
+                    [o.w_limiter_removed for o in fs])}
             _st_in = st
             st = {"delp": jnp.stack([o.delp for o in fs]),
                   "pt": jnp.stack([o.pt for o in fs]),

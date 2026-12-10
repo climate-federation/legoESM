@@ -199,7 +199,19 @@ def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
     for x, y in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(ref)):
         assert np.array_equal(np.asarray(x), np.asarray(y))
     assert dyn.last_pre_remap is None and set(diag.last_pre_remap) == {
-        "u", "v", "pt", "delp", "w", "delz"}
+        "u", "v", "pt", "delp", "w", "delz", "w_limiter_removed"}
+    assert not np.asarray(diag.last_pre_remap["w_limiter_removed"]).any()   # no hit at rest
+    # the limiter's take: a cell far past the bound loses kinetic energy there
+    # and nowhere else, and (mid column, no top escape) no column momentum
+    hot = {**b, "state": {**b["state"], "w": jax.numpy.asarray(b["state"]["w"])
+                          .at[2, NG + 3, NG + 4, 2].set(-200.0)}}
+    diag.step(hot, DT)
+    rem = np.asarray(diag.last_pre_remap["w_limiter_removed"])
+    print(f"w limiter took KE {rem[..., 0].sum():.3e} in {np.count_nonzero(rem[..., 0])} "
+          f"columns, momentum max {abs(rem[..., 1]).max():.3e}")
+    assert rem.shape == (6, N, N, 2) and rem[2, 3, 4, 0] > 0.0
+    assert np.count_nonzero(rem[..., 0]) < 30 and (rem[..., 0] >= 0.0).all()
+    assert abs(rem[..., 1]).max() < 1e-9 * 200.0 * float(np.asarray(b["state"]["delp"]).max())
     view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
     e0 = probe.budgets(dyn, b, view)["energy"]
     e1 = probe.budgets(dyn, out, view)["energy"]
