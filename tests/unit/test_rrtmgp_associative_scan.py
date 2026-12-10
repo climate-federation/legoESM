@@ -83,15 +83,18 @@ def _random_columns(r_lo, r_hi, sfc_alb, dtype):
     return tuple(jnp.asarray(x, dtype=dtype) for x in args)
 
 
-# last case: 1 - r_diff * albedo reaches the 1e-6 clamp of the adding denominator
-@pytest.mark.parametrize("r_lo, r_hi, sfc_alb",
-                         [(0.0, 0.12, 0.15), (0.0, 0.6, 0.95), (1 - 1e-6, 1 - 1e-7, 1 - 1e-7)])
-def test_solver_matches_sequential_reference(r_lo, r_hi, sfc_alb):
+# last case: 1 - r_diff * albedo reaches the 1e-6 clamp of the adding
+# denominator; beta ~1e6-1e7 amplifies the reordering round-off (measured max
+# relative 8.5e-11), so that case is held to 1e-9 (vote: author A, codex A, GLM C)
+@pytest.mark.parametrize("r_lo, r_hi, sfc_alb, rtol",
+                         [(0.0, 0.12, 0.15, 1e-12), (0.0, 0.6, 0.95, 1e-12),
+                          (1 - 1e-6, 1 - 1e-7, 1 - 1e-7, 1e-9)])
+def test_solver_matches_sequential_reference(r_lo, r_hi, sfc_alb, rtol):
     args = _random_columns(r_lo, r_hi, sfc_alb, jnp.float64)
     up_ref, dn_ref = _solve_sequential_reference(*args)
     res = mts._solve_rte_2stream(*args)
-    np.testing.assert_allclose(np.asarray(res["flux_up"]), np.asarray(up_ref), rtol=1e-12, atol=1e-10)
-    np.testing.assert_allclose(np.asarray(res["flux_down"]), np.asarray(dn_ref), rtol=1e-12, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(res["flux_up"]), np.asarray(up_ref), rtol=rtol, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(res["flux_down"]), np.asarray(dn_ref), rtol=rtol, atol=1e-10)
 
 
 def test_solver_matches_sequential_reference_fp32():
