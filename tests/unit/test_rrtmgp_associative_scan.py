@@ -72,23 +72,36 @@ def _solve_sequential_reference(t_diff, r_diff, src_up, src_down, toa, sfc_em, s
     return flux_up, flux_down
 
 
-@pytest.mark.parametrize("r_hi, sfc_alb", [(0.12, 0.15), (0.6, 0.95)])
-def test_solver_matches_sequential_reference(r_hi, sfc_alb):
+def _random_columns(r_lo, r_hi, sfc_alb, dtype):
     rng = np.random.default_rng(11)
     shape = (4, 3, 52)  # 50 interior levels + 2 halos
-    r_diff = jnp.asarray(rng.uniform(0.0, r_hi, shape))
-    t_diff = jnp.asarray(rng.uniform(0.0, 1.0, shape)) * (1.0 - r_diff)
-    src_up = jnp.asarray(rng.uniform(0.0, 5.0, shape))
-    src_dn = jnp.asarray(rng.uniform(0.0, 5.0, shape))
-    toa = jnp.asarray(rng.uniform(0.0, 400.0, shape[:2]))
-    sfc_em = jnp.asarray(rng.uniform(0.0, 400.0, shape[:2]))
-    sfc_refl = jnp.full(shape[:2], sfc_alb)
+    r_diff = rng.uniform(r_lo, r_hi, shape)
+    t_diff = rng.uniform(0.0, 1.0, shape) * (1.0 - r_diff)
+    args = (t_diff, r_diff, rng.uniform(0.0, 5.0, shape), rng.uniform(0.0, 5.0, shape),
+            rng.uniform(0.0, 400.0, shape[:2]), rng.uniform(0.0, 400.0, shape[:2]),
+            np.full(shape[:2], sfc_alb))
+    return tuple(jnp.asarray(x, dtype=dtype) for x in args)
 
-    up_ref, dn_ref = _solve_sequential_reference(
-        t_diff, r_diff, src_up, src_dn, toa, sfc_em, sfc_refl)
-    res = mts._solve_rte_2stream(t_diff, r_diff, src_up, src_dn, toa, sfc_em, sfc_refl)
+
+# last case: 1 - r_diff * albedo reaches the 1e-6 clamp of the adding denominator
+@pytest.mark.parametrize("r_lo, r_hi, sfc_alb",
+                         [(0.0, 0.12, 0.15), (0.0, 0.6, 0.95), (1 - 1e-6, 1 - 1e-7, 1 - 1e-7)])
+def test_solver_matches_sequential_reference(r_lo, r_hi, sfc_alb):
+    args = _random_columns(r_lo, r_hi, sfc_alb, jnp.float64)
+    up_ref, dn_ref = _solve_sequential_reference(*args)
+    res = mts._solve_rte_2stream(*args)
     np.testing.assert_allclose(np.asarray(res["flux_up"]), np.asarray(up_ref), rtol=1e-12, atol=1e-10)
     np.testing.assert_allclose(np.asarray(res["flux_down"]), np.asarray(dn_ref), rtol=1e-12, atol=1e-10)
+
+
+def test_solver_matches_sequential_reference_fp32():
+    """Production radiation runs fp32: tree-order rounding stays at fp32 round-off."""
+    args = _random_columns(0.0, 0.6, 0.95, jnp.float32)
+    up_ref, dn_ref = _solve_sequential_reference(*args)
+    res = mts._solve_rte_2stream(*args)
+    assert res["flux_up"].dtype == jnp.float32
+    np.testing.assert_allclose(np.asarray(res["flux_up"]), np.asarray(up_ref), rtol=1e-5, atol=1e-3)
+    np.testing.assert_allclose(np.asarray(res["flux_down"]), np.asarray(dn_ref), rtol=1e-5, atol=1e-3)
 
 
 def test_sw_direct_beam_matches_sequential_reference():
