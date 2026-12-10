@@ -6,7 +6,8 @@ round-off for water, momentum and energy (moist enthalpy + kinetic energy):
 
 * slab ocean, cell-centred winds: the slab's water and momentum accumulators;
 * slab ocean, C-grid winds (pole rows, unequal cell areas);
-* 3-D ocean with land: the forcing handed to the ocean step, recorded.
+* 3-D ocean with land and a surface current, same grid and cross grid: the
+  forcing handed to the ocean step, recorded.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from legoesm.coupler.functional_rollout import (
     integrate_coupled_functional,
     make_coupled_functional_step,
 )
+from legoesm.coupler.grid_remap import make_grid_remapper
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
@@ -148,28 +150,41 @@ def _atm_energy(atm, q_v, sigma, area):
     return coupled_total_energy(carry, sigma, area, area, slab)
 
 
-def test_3d_ocean_rollout_closes_with_land_rain_and_friction_heat():
-    grid = create_latlon_grid(n_lat=N_LAT, n_lon=N_LON)
-    area = np.asarray(grid.area)
-    a = jnp.asarray(area)
+@pytest.mark.parametrize("cross_grid", [False, True], ids=["same_grid", "cross_grid"])
+def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross_grid):
+    a_grid = create_latlon_grid(n_lat=N_LAT, n_lon=N_LON)
+    o_grid = create_latlon_grid(n_lat=8, n_lon=16) if cross_grid else a_grid
+    a = jnp.asarray(a_grid.area)
+    o_area = np.asarray(o_grid.area)
     sigma = create_sigma_coordinate(n_levels=N_LEV)
     z = create_ocean_z_star(n_levels=3, H_max=3000.0)
-    H, mask = idealized_bathymetry_latlon_cgrid(grid, H_max=3000.0, land_lat_threshold=45.0)
-    model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
+    H, mask = idealized_bathymetry_latlon_cgrid(o_grid, H_max=3000.0, land_lat_threshold=45.0)
+    model = LatLonCGridOceanModel(o_grid, z, LatLonCGridOceanConfig.from_flat(
         barotropic_solver="explicit_substep", n_barotropic_substeps=3,
         momentum_time_integrator="euler", pgf_scheme="smc03",
         implicit_vertical_mixing=True, A_h=2.0e4,
     ))
     ost = rest_state_latlon_cgrid_ocean(
-        grid, z, T_water_init_C=16.0, T_deep=4.0, S_uniform=35.0,
+        o_grid, z, T_water_init_C=16.0, T_deep=4.0, S_uniform=35.0,
         land_mask_override=mask, H_bathy_override=H,
+    )
+    # A wet-only surface current, so the stress does work on the ocean and a
+    # coastal atmosphere cell sees a partly-dry current.
+    ost = ost._replace(
+        u=ost.u.replace(data=ost.u.data.at[..., 0].set(0.3 * ost.u_mask.data)),
+        v=ost.v.replace(data=ost.v.data.at[..., 0].set(-0.2 * ost.v_mask.data)),
     )
     model.prime_step_caches(ost)
     model._ensure_vertex_mask(ost)
     rec = _Recorder(model)
+    kw = {}
+    if cross_grid:
+        remapper = make_grid_remapper(a_grid, o_grid)
+        kw = dict(a2o_weights=remapper.a2o, o2a_weights=remapper.o2a)
     step = make_coupled_functional_step(
         atm_step_fn=lambda s, _dt: s, sigma=sigma, atm_dt=DT, n_atm_substeps=1,
         ocean_model=rec, ocean_dt=DT, sw_down=200.0, lw_down=330.0, precip_total=PRECIP,
+        **kw,
     )
     atm0 = _atm(False)
     q0 = jnp.full(atm0.T.shape, 0.008)
@@ -181,13 +196,20 @@ def test_3d_ocean_rollout_closes_with_land_rain_and_friction_heat():
     assert float(np.max(np.abs(pr))) > 0.0 and float(np.min(np.asarray(mask))) == 0.0
 
     dw, dmx, dmy = _water_and_momentum_change(atm0, q0, c1.atm_state, c1.q_v, sigma, a)
-    ocean_water = np.sum(area * (pr - ev)) * DT
-    assert _rel(dw + ocean_water, np.sum(area * pr) * DT) < 1e-12
+    ocean_water = np.sum(o_area * (pr - ev)) * DT
+    assert _rel(dw + ocean_water, np.sum(o_area * pr) * DT) < 1e-12
     # The ocean core applies -tau (stress ON the atmosphere convention).
-    assert _rel(dmx - np.sum(area * tx) * DT, np.sum(area * tx) * DT) < 1e-12
-    assert _rel(dmy - np.sum(area * ty) * DT, np.sum(area * ty) * DT) < 1e-12
+    assert _rel(dmx - np.sum(o_area * tx) * DT, np.sum(o_area * tx) * DT) < 1e-12
+    assert _rel(dmy - np.sum(o_area * ty) * DT, np.sum(o_area * ty) * DT) < 1e-12
 
-    # Ocean at rest: no work on the current, so all lost kinetic energy is heat.
+    # Energy: atmospheric moist enthalpy + KE change, plus the turbulent heat
+    # and the work the stress does on the (cell-centred) ocean current.
+    u = np.asarray(ost.u.data)[..., 0]
+    v = np.asarray(ost.v.data)[..., 0]
+    u_c = 0.5 * (u[:, :-1] + u[:, 1:])
+    v_c = 0.5 * (v[:-1] + v[1:])
+    work_into_ocean = -np.sum(o_area * (tx * u_c + ty * v_c)) * DT
+    assert abs(work_into_ocean) > 0.0
     dE_atm = _atm_energy(c1.atm_state, c1.q_v, sigma, a) - _atm_energy(atm0, q0, sigma, a)
-    turb_into_ocean = np.sum(area * q_net) * DT - float(jnp.sum(a * c1.net_rad_abs_int))
-    assert _rel(dE_atm + turb_into_ocean, turb_into_ocean) < 1e-8
+    turb_into_ocean = np.sum(o_area * q_net) * DT - float(np.sum(o_area * c1.net_rad_abs_int))
+    assert _rel(dE_atm + turb_into_ocean + work_into_ocean, turb_into_ocean) < 1e-8

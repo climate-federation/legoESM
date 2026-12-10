@@ -1407,11 +1407,12 @@ def make_sharded_ocean_segment(
         *,
         aux=None,
     ):
-        _require_tide_clock(t_seconds)
         forcing = (freshwater, surface_forcing, sponge, t_seconds)
         _agree_ocean_spmd_call(
             mesh, state, forcing, where="make_sharded_ocean_segment.segment", aux=aux
         )
+        # After the multi-host agreement, so every rank raises together.
+        _require_tide_clock(t_seconds)
         state = seed_mass_flux_carry(
             state, getattr(model.config, "store_mass_flux", False)
         )

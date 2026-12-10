@@ -139,10 +139,12 @@ def test_sharded_ocean_segment_matches_per_step_donates_and_detects_nan():
 
 
 def _ab2_polar_model():
-    grid = create_latlon_grid(n_lat=8, n_lon=16)
+    # 48 longitudes at dt=900 s: the polar filter cuts zonal wavenumbers above
+    # ~12 poleward of 60 deg, and the k=20 perturbation below sits in that band.
+    grid = create_latlon_grid(n_lat=24, n_lon=48)
     z = create_ocean_z_star(n_levels=4, H_max=4000.0)
     H_bathy, land_mask = idealized_bathymetry_latlon_cgrid(
-        grid, H_max=4000.0, land_lat_threshold=90.0,
+        grid, H_max=4000.0, land_lat_threshold=85.0,
     )
     ocfg = LatLonCGridOceanConfig.from_flat(
         barotropic_solver="explicit_substep",
@@ -162,8 +164,8 @@ def _ab2_polar_model():
     )
     lat2d = jnp.asarray(grid.grid_lat)
     lon2d = jnp.asarray(grid.grid_lon)
-    dT = 1.5 * jnp.cos(lat2d)[..., None] * jnp.sin(lon2d)[..., None] * jnp.linspace(1.0, 0.2, 4)
-    st0 = st0._replace(T=st0.T.replace(data=st0.T.data + dT))
+    dT = (1.5 * jnp.cos(lat2d) * jnp.sin(lon2d) + 0.5 * jnp.sin(20.0 * lon2d))[..., None]
+    st0 = st0._replace(T=st0.T.replace(data=st0.T.data + dT * jnp.linspace(1.0, 0.2, 4)))
     om = LatLonCGridOceanModel(grid, z, ocfg)
     om.prime_step_caches(st0)
     om._ensure_vertex_mask(st0)
@@ -176,9 +178,9 @@ def test_serial_segment_runs_the_model_step_dispatch_and_post_steps():
     om, st0 = _ab2_polar_model()
     s_ref = st0
     for i in range(3):
-        s_ref = om.step(s_ref, 150.0, t_seconds=float(i) * 150.0)
+        s_ref = om.step(s_ref, 900.0, t_seconds=float(i) * 900.0)
     seg = make_sharded_ocean_segment(om, None, n_steps=3, donate_state=False)
-    s_seg, ok = seg(st0, 150.0, t_seconds=0.0)
+    s_seg, ok = seg(st0, 900.0, t_seconds=0.0)
     assert bool(ok)
     for name in ("T", "S", "eta", "u", "v"):
         np.testing.assert_allclose(

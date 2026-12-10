@@ -222,8 +222,7 @@ def _apply_atm_surface_flux_tendency(
     precip: jax.Array,
     tau_x: jax.Array,
     tau_y: jax.Array,
-    u_sfc: jax.Array,
-    v_sfc: jax.Array,
+    work_sfc: jax.Array,
     dt: float,
     cell_area: jax.Array | None = None,
 ):
@@ -234,7 +233,8 @@ def _apply_atm_surface_flux_tendency(
     ``precip`` [kg/m²/s] positive downward (leaves the atmosphere); ``tau`` is
     the stress ON the atmosphere (``ocean_tile_response`` convention), so the
     atmospheric tendency is ``+tau * g / dp_low`` and the surface receives
-    ``-tau``.  ``(u_sfc, v_sfc)`` is the surface current on this grid.
+    ``-tau``.  ``work_sfc`` [J/m²] is the work that stress does on the surface
+    current over ``dt``, on this grid.
 
     * Water: ``dq_low = (g / dp_low) * (evap - precip) * dt``.
     * Precipitation condenses in the lowest layer before leaving: it heats the
@@ -248,13 +248,12 @@ def _apply_atm_surface_flux_tendency(
       ``half of each neighbour's A * dp_low / g``, so face momentum sums to the
       cell impulses; ``cell_area`` [m²] is required there.
     * Friction heating: the kinetic energy the layer loses beyond the work done
-      on the surface current (``-tau . u_sfc * dt``) heats the same layer, so
+      on the surface current (``work_sfc``) heats the same layer, so
       atmospheric total energy changes by exactly the turbulent heat input
       minus the work given to the surface.
     """
     inv_mass = constants.g / dp_low
     m_low = dp_low / constants.g
-    work_sfc = -(tau_x * u_sfc + tau_y * v_sfc) * dt         # [J/m²] into the surface
 
     def _face_fields():
         if getattr(atm_state, "u_f", None) is not None and getattr(atm_state, "v_f", None) is not None:
@@ -471,6 +470,7 @@ def make_coupled_functional_step(
             )
             q_flux_prescribed = jnp.asarray(slab_cfg.Q_flux, dtype=_ocn_dt)
             wet_atm = jnp.ones_like(shflx_atm)
+            work_atm = jnp.zeros_like(shflx_atm)       # slab has no current
             slab_water_step = atm_forcing.precip_total - evap_atm
             slab_mom_step = -jnp.stack([tau_x_atm, tau_y_atm])
         else:
@@ -500,6 +500,12 @@ def make_coupled_functional_step(
                 runoff=jnp.zeros_like(pr_ocn),
                 ice_fw=jnp.zeros_like(pr_ocn),
             )
+            # Work done on the ocean current, formed on the ocean grid (where
+            # the stress acts; the core applies -tau) and conservatively
+            # remapped, so the atmosphere loses exactly the work the ocean gets.
+            work_atm = remap_field(
+                -(sf.tau_x * u_ocn + sf.tau_y * v_ocn) * coupling_dt, o2a_weights,
+            ).astype(shflx_atm.dtype)
             odt_traced = jnp.asarray(odt, dtype=_ocn_dt)
 
             def _ocn_body(ost, _):
@@ -525,8 +531,7 @@ def make_coupled_functional_step(
             precip=atm_forcing.precip_total * wet_atm,
             tau_x=tau_x_atm * wet_atm,
             tau_y=tau_y_atm * wet_atm,
-            u_sfc=u_atm,
-            v_sfc=v_atm,
+            work_sfc=work_atm,
             dt=coupling_dt,
             cell_area=atm_cell_area,
         )

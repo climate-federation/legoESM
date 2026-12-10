@@ -4,6 +4,10 @@ Small x64 cases, identity atmosphere step, so every atmosphere change is the
 coupling.  Ocean side = the forcing actually handed to ``ocean_model._step_impl``
 (recorded via ``jax.debug.callback``).  Prints per-coupling-step imbalances in
 J / kg / N s and as global-mean fluxes (W/m², kg/m²/s, N/m²).
+
+On main b6abac2487 (before the closure fix) it measured rain +5.0e-6 kg/m²/s,
+C-grid meridional stress 1.0e-3 N/m², apply_momentum_tendency=False 0.031
+N/m² (flag since removed), unreturned friction heat 0.23 W/m².
 """
 
 from __future__ import annotations
@@ -110,7 +114,7 @@ def _atm_totals(atm, q_v, sigma, area, cgrid):
     return H, W, jnp.sum(m_u * atm.u[:, :-1]), jnp.sum(m_v * atm.v[1:-1])
 
 
-def _case(name, *, cgrid=False, cross_grid=False, slab=False, apply_mom=True):
+def _case(name, *, cgrid=False, cross_grid=False, slab=False):
     a_grid = create_latlon_grid(n_lat=6, n_lon=12)
     o_grid = create_latlon_grid(n_lat=8, n_lon=16) if cross_grid else a_grid
     sigma = create_sigma_coordinate(n_levels=N_LEV)
@@ -131,7 +135,7 @@ def _case(name, *, cgrid=False, cross_grid=False, slab=False, apply_mom=True):
     step = make_coupled_functional_step(
         atm_step_fn=lambda s, _dt: s, sigma=sigma, atm_dt=DT, n_atm_substeps=1,
         sw_down=200.0, lw_down=330.0, precip_total=PRECIP,
-        apply_momentum_tendency=apply_mom, **kw,
+        atm_cell_area=a_area, **kw,
     )
     atm0 = _atm(a_grid.n_lat, a_grid.n_lon, cgrid)
     q0 = jnp.full(atm0.T.shape, 0.008)
@@ -191,5 +195,4 @@ if __name__ == "__main__":
     _case("A same-grid collocated 3D ocean, land poleward of 45")
     _case("B cross-grid 6x12 atm / 8x16 ocean, land", cross_grid=True)
     _case("C same-grid C-grid atm, 3D ocean", cgrid=True)
-    _case("D apply_momentum_tendency=False, 3D ocean", apply_mom=False)
     _case("E slab ocean, collocated atm", slab=True)

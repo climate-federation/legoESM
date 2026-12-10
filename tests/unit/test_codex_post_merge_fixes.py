@@ -172,7 +172,7 @@ def test_functional_rollout_native_cgrid_staggered_uv_and_nonuniform_ps():
     atm_upd, _ = _apply_atm_surface_flux_tendency(
         atm0, q_v, dp_low,
         shflx=zeros, lhflx=zeros, evap=zeros, precip=zeros,
-        tau_x=tau_x, tau_y=zeros, u_sfc=zeros, v_sfc=zeros, dt=dt,
+        tau_x=tau_x, tau_y=zeros, work_sfc=zeros, dt=dt,
         cell_area=cell_area,
     )
     # Every u-face straddles a 5000 Pa and a 15000 Pa column -> dp_face = 10000 Pa.
