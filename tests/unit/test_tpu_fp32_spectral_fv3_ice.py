@@ -123,3 +123,35 @@ def test_si3_state_and_bisection_bounds_respect_tpu_no_float64():
             (2.0,), (1.0,),
         )
         assert t.dtype == jnp.float32 and bool(jnp.all(jnp.isfinite(t)))
+
+
+def test_spectral_derivative_factor_follows_the_accumulator_not_the_state():
+    """Mixed policy (fp32 state, x64 on): the i*m/a factor stays float64 on a
+    float64-capable backend (main's behaviour); it drops to float32 only where
+    the accumulator does."""
+    from legoesm.atmosphere.dynamics.gcm import spectral_pe
+
+    grid = create_gaussian_grid(n_max=8)
+    sigma = create_sigma_coordinate(n_levels=4)
+    rng = np.random.default_rng(3)
+    shp = (grid.n_lat, grid.n_lon, 4)
+    q, u, v = (jnp.asarray(rng.uniform(0.0, 1.0, shp)) for _ in range(3))
+    args = (q, u, v, jnp.zeros(shp), jnp.zeros(shp[:2] + (5,)), sigma, grid)
+
+    ref = spectral_pe._tracer_advection_gaussian(*args)
+    with mock.patch.object(spectral_pe, "conservation_accumulator",
+                           return_value=jnp.float32):
+        lowered = spectral_pe._tracer_advection_gaussian(*args)
+    # same float64 state: only the factor's dtype changed, and it shows
+    assert not np.array_equal(np.asarray(lowered), np.asarray(ref))
+    np.testing.assert_allclose(np.asarray(lowered), np.asarray(ref), rtol=1e-4, atol=1e-6)
+
+
+def test_fv3_omga_stays_float64_under_fp32_storage_with_x64():
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.grids.factory import create_fv3_duo_grid
+
+    dyn = FV3DuoDynamicsModel(create_fv3_duo_grid(12, 3),
+                              FV3DuoConfig(km=5, n_split=2, storage_dtype="float32"))
+    assert dyn.dcmip16_initial_state(n_tracers=1)["omga"].dtype == jnp.float64
