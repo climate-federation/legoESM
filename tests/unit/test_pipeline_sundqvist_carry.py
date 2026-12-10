@@ -204,3 +204,122 @@ def test_learned_rebuild_publishes_the_physical_carry():
     for k in _KEYS:
         np.testing.assert_array_equal(np.asarray(ml.carry[k]),
                                       np.asarray(phys.carry[k]))
+
+
+# ---------------------------------------------------------------------------
+# Cloud ice from WRF Tiedtke on the Sundqvist lane (#2781 follow-up)
+# ---------------------------------------------------------------------------
+NLEV_T = 30
+
+
+def _tiedtke_setup(T_top=200.0):
+    """Moist, conditionally unstable column (index -1 = surface) whose top is
+    cold enough (200 K) for WRF Tiedtke to detrain ice in every column."""
+    from legoesm.grids.vertical import create_sigma_coordinate
+    grid = create_latlon_grid(4, 8)
+    sigma = create_sigma_coordinate(NLEV_T, sigma_top=0.02, dtype=jnp.float64)
+    s2 = grid.grid_lat.shape
+    s3 = (*s2, NLEV_T)
+    rng = np.random.default_rng(0)
+    Tprof = 300.0 - (300.0 - T_top) * np.linspace(0, 1, NLEV_T)[::-1]
+    T = jnp.asarray(np.broadcast_to(Tprof, s3) + rng.normal(0, 0.3, s3))
+    qprof = 18e-3 * np.exp(-3 * np.linspace(0, 1, NLEV_T)[::-1])
+    q_v = jnp.asarray(np.broadcast_to(qprof, s3) * (1 + 0.05 * rng.normal(0, 1, s3)))
+    z2, z3 = jnp.zeros(s2), jnp.zeros(s3)
+    lev = jnp.arange(NLEV_T) >= NLEV_T - 4          # low-level convergence
+    f = dict(T=T, p_s=jnp.full(s2, 1.0e5), q_v=q_v, q_c=z3, q_r=z3,
+             u=z3, v=z3, sst=jnp.full(s2, 302.0), sic=z2,
+             lat=jnp.asarray(grid.grid_lat), z2=z2, z3=z3,
+             dqdyn=jnp.broadcast_to(jnp.where(lev, 3.0e-8, 0.0), s3),
+             turb=z3, evap=jnp.full(s2, 3.0e-5))
+    return grid, sigma, f
+
+
+def _tiedtke_pipe(grid, sigma, convection, microphysics):
+    # turbulence off: it mixes dry static energy, not c_pd T, and would hide
+    # the enthalpy budget; surface exchange is overridden to zero below.
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=4, nlev=NLEV_T),
+        radiation="none", convection=convection, microphysics=microphysics,
+        turbulence="none", diurnal_cycle=False)
+    return build_physics_pipeline(grid, sigma, cfg)
+
+
+def _tiedtke_step(pipe, f, q_i, q_c=None):
+    z2 = f["z2"]
+    s3 = f["T"].shape
+    prev = {"zc_T_prev": jnp.zeros(s3), "zc_q_v_prev": jnp.zeros(s3),
+            "zc_p_s_prev": jnp.zeros(z2.shape)}
+    return pipe.physics_step_no_rad(
+        f["T"], f["p_s"], f["q_v"], f["q_c"] if q_c is None else q_c, f["q_r"],
+        None, f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
+        f["z3"], z2, z2, z2, z2, z2, q_i=q_i,
+        dq_v_dt_dyn=f["dqdyn"], turb_dq_v_prev=f["turb"], evap_sfc_prev=f["evap"],
+        # no surface exchange: the column is closed but for precipitation
+        sfc_shflx_override=z2, sfc_lhflx_override=z2, sfc_evap_override=z2,
+        sfc_taux_override=z2, sfc_tauy_override=z2, sundqvist_prev=prev)
+
+
+def _budgets(out, f, sigma):
+    """Per-column water residual int(dq_all) dp/g + precip [kg/m2/s], its
+    scale int|dq_v| dp/g, and the frozen moist enthalpy tendency
+    int(c_pd dT + L_v dq_v - L_f dq_frozen) dp/g [W/m2] with its scale."""
+    dp_g = sigma.layer_thickness_dp(f["p_s"]) / constants.g
+    dW = jnp.sum((out.dq_v_dt + out.dq_c_dt + out.dq_r_dt + out.dq_i_dt
+                  + out.dq_s_dt + out.dq_g_dt) * dp_g, axis=-1)
+    dH = jnp.sum((constants.c_pd * out.dT_dt + constants.L_v * out.dq_v_dt
+                  - constants.L_f * (out.dq_i_dt + out.dq_s_dt + out.dq_g_dt))
+                 * dp_g, axis=-1)
+    return (dW + out.precip, jnp.sum(jnp.abs(out.dq_v_dt) * dp_g, axis=-1),
+            dH, jnp.sum(jnp.abs(constants.c_pd * out.dT_dt) * dp_g, axis=-1))
+
+
+def test_registry_carries_q_i_only_for_sundqvist_with_tiedtke():
+    """The run's tracer set gains q_i (slot [3]) exactly when Sundqvist runs
+    with ice-detraining convection; that set is what the segment carry and
+    the restart file (dmtr_q_i) persist.  Fails if the carry is reverted."""
+    from legoesm.driver.physics_pipeline import moisture_registry_for
+    warm = moisture_registry_for("sundqvist").names
+    ice = moisture_registry_for("sundqvist", convection="tiedtke").names
+    assert "q_i" not in warm
+    assert ice == (*warm, "q_i") and ice[3] == "q_i"
+    for other in ("kain_fritsch", "sbm", None):
+        assert moisture_registry_for("sundqvist", convection=other).names == warm
+    assert (moisture_registry_for("kessler", convection="tiedtke").names
+            == moisture_registry_for("kessler").names)
+
+
+def test_tiedtke_ice_reaches_the_carried_q_i_and_water_closes():
+    """RULE 0, x64: Tiedtke's detrained ice lands in the carried q_i and the
+    column's total water (v + c + r + i + surface precipitation) closes to
+    round-off in this deep, every-column-active case.  (Tiedtke's own water
+    leak in weak convection and its missing fusion heat are issue #2850.)
+    Without q_i the lane refuses rather than dropping the ice."""
+    grid, sigma, f = _tiedtke_setup()
+    pipe = _tiedtke_pipe(grid, sigma, "tiedtke", "sundqvist")
+    s3 = f["T"].shape
+    with pytest.raises(ValueError, match="carries no q_i"):
+        _tiedtke_step(pipe, f, None)
+    out = _tiedtke_step(pipe, f, jnp.zeros(s3))
+    assert float(jnp.min(jnp.max(out.dq_i_dt, axis=-1))) > 0.0, \
+        "a column's convective ice never reached q_i"
+    rw, scale, _, _ = _budgets(out, f, sigma)
+    assert float(jnp.max(jnp.abs(rw) / scale)) <= 1e-12
+
+
+def test_sundqvist_carried_ice_closes_water_and_fusion_enthalpy():
+    """RULE 0, x64: Sundqvist condensing / re-splitting carried ice (no
+    convection, no surface exchange, no snow reaching the ground at this 240 K
+    top) closes column water as the warm lane does, and conserves
+    c_pd T + L_v q_v - L_f q_i, all to round-off."""
+    grid, sigma, f = _tiedtke_setup(T_top=240.0)
+    pipe = _tiedtke_pipe(grid, sigma, "none", "sundqvist")
+    cold = (f["T"] < constants.T_freeze).astype(f["T"].dtype)
+    out = _tiedtke_step(pipe, f, 2e-5 * cold, q_c=1e-5 * (1 - cold))
+    warm = _tiedtke_step(pipe, f, None, q_c=1e-5 * (1 - cold) + 2e-5 * cold)
+    assert float(jnp.max(jnp.abs(out.dq_i_dt))) > 0.0
+    rw, scale, dH, h_scale = _budgets(out, f, sigma)
+    rw_warm, _, _, _ = _budgets(warm, f, sigma)
+    assert float(jnp.max(jnp.abs(rw) / scale)) <= 1e-12
+    assert float(jnp.max(jnp.abs(rw_warm) / scale)) <= 1e-12
+    assert float(jnp.max(jnp.abs(dH) / h_scale)) <= 1e-12
