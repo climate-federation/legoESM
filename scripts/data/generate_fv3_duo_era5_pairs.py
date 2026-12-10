@@ -185,8 +185,10 @@ def main(argv=None):
                         terrain_filter_iter=args.terrain_filter_iter,
                         sample=json.dumps(attrs))
         part = tmp / f"{tag}.zarr"
+        t_w = time.perf_counter()
         ds.to_zarr(str(part), mode="w")
         part.rename(store)
+        attrs["seconds"]["write"] = time.perf_counter() - t_w   # log only
         e0, e1 = attrs["budgets_start"], attrs["budgets_end"]
         print(f"[SAMPLE] {tag} total {time.perf_counter() - tic:.1f} s "
               f"{json.dumps({k: round(v, 1) for k, v in attrs['seconds'].items()})}; "
