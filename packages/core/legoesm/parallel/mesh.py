@@ -1112,3 +1112,34 @@ def stack_tiled_sliceable_metrics(cdgrid, kt: int):
         stacks[name] = jnp.stack(blocks, axis=0)
     deferred.sort()
     return stacks, deferred
+
+
+def create_3d_hybrid_mesh(
+    n_data: int,
+    n_lat: int,
+    n_lon: int,
+    *,
+    devices=None,
+    axis_names: tuple[str, str, str] = ("data", "lat", "lon"),
+) -> Mesh:
+    """Build a 3-D ``(data, lat, lon)`` SPMD device mesh for high-res hybrid runs.
+
+    Maps ``n_data * n_lat * n_lon`` devices into a ``(n_data, n_lat, n_lon)``
+    mesh so each data-parallel replica owns a contiguous 2-D ``(lat, lon)``
+    spatial tile grid (keeping halo exchanges on fast intra-node NVLink / TPU
+    ICI links while data-parallel gradient reductions span the outer ``data``
+    axis).
+    """
+    nd, nla, nlo = int(n_data), int(n_lat), int(n_lon)
+    if nd < 1 or nla < 1 or nlo < 1:
+        raise ValueError(
+            f"n_data, n_lat, n_lon must all be >= 1, got ({nd}, {nla}, {nlo})"
+        )
+    devs = list(jax.devices() if devices is None else devices)
+    need = nd * nla * nlo
+    if len(devs) < need:
+        raise ValueError(
+            f"create_3d_hybrid_mesh({nd}, {nla}, {nlo}) needs {need} devices, "
+            f"only {len(devs)} available"
+        )
+    return Mesh(np.array(devs[:need]).reshape(nd, nla, nlo), axis_names)
