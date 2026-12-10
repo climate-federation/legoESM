@@ -203,9 +203,9 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
     assert _rel(dmy - np.sum(o_area * ty) * DT, np.sum(o_area * ty) * DT) < 1e-12
 
     # Energy: atmospheric moist enthalpy + KE change, plus the turbulent heat
-    # and the work the stress does on the (cell-centred) ocean current.
-    u = np.asarray(ost.u.data)[..., 0]
-    v = np.asarray(ost.v.data)[..., 0]
+    # and the work the stress does on the time-centred cell-centre ocean current.
+    u = 0.5 * (np.asarray(ost.u.data) + np.asarray(c1.ocean_state.u.data))[..., 0]
+    v = 0.5 * (np.asarray(ost.v.data) + np.asarray(c1.ocean_state.v.data))[..., 0]
     u_c = 0.5 * (u[:, :-1] + u[:, 1:])
     v_c = 0.5 * (v[:-1] + v[1:])
     work_into_ocean = -np.sum(o_area * (tx * u_c + ty * v_c)) * DT

@@ -29,6 +29,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (  # noqa:
 from legoesm.core.state import HydrostaticState  # noqa: E402
 from legoesm.coupler.functional_rollout import (  # noqa: E402
     CoupledFunctionalCarry,
+    coupled_total_energy,
     integrate_coupled_functional,
     make_coupled_functional_step,
 )
@@ -170,13 +171,17 @@ def _case(name, *, cgrid=False, cross_grid=False, slab=False):
         C = sp.rho_ocean * sp.c_ocean * sp.h_mix
         dTs = c1.ocean_state.T_sfc.data - c0.ocean_state.T_sfc.data
         H_o = float(jnp.sum(o_area * C * dTs)) - rad
-        W_o = Mx_o = My_o = 0.0
-    if not cgrid:
-        ph = sigma.pressure_at_half(atm0.p_s)
-        m3 = (ph[..., 1:] - ph[..., :-1]) / constants.g * a_area[..., None]
-        ke = lambda st: float(jnp.sum(m3 * 0.5 * (st.u ** 2 + st.v ** 2)))
-        print(f"  atm KE change {(ke(c1.atm_state) - ke(atm0)) / A / DT:+.4e} W/m2 "
-              "(frictional dissipation not returned as heat)", flush=True)
+        W_o = float(jnp.sum(a_area * c1.slab_water_int))         # into slab reservoir
+        Mx_o, My_o = (float(x) for x in jnp.sum(a_area * c1.slab_momentum_int, axis=(1, 2)))
+
+    def _e_atm(st, q):  # moist enthalpy + kinetic energy of the atmosphere only
+        zero = init_slab_state(st.p_s.shape, T_sfc_init=0.0)
+        c = CoupledFunctionalCarry(atm_state=st, ocean_state=zero, q_v=q)
+        return float(coupled_total_energy(c, sigma, a_area, a_area, SimpleOceanConfig()))
+
+    dKE = (_e_atm(c1.atm_state, c1.q_v) - _e_atm(atm0, q0)) - dH
+    print(f"  atm KE change {dKE / A / DT:+.4e} W/m2 (included in heat)", flush=True)
+    dH = dH + dKE
     res = dict(heat=dH + H_o, water=dW + W_o, mx=dMx + Mx_o, my=dMy + My_o)
     print(
         f"{name}: per step heat {res['heat']:+.4e} J = {res['heat']/A/DT:+.4e} W/m2 "

@@ -500,12 +500,6 @@ def make_coupled_functional_step(
                 runoff=jnp.zeros_like(pr_ocn),
                 ice_fw=jnp.zeros_like(pr_ocn),
             )
-            # Work done on the ocean current, formed on the ocean grid (where
-            # the stress acts; the core applies -tau) and conservatively
-            # remapped, so the atmosphere loses exactly the work the ocean gets.
-            work_atm = remap_field(
-                -(sf.tau_x * u_ocn + sf.tau_y * v_ocn) * coupling_dt, o2a_weights,
-            ).astype(shflx_atm.dtype)
             odt_traced = jnp.asarray(odt, dtype=_ocn_dt)
 
             def _ocn_body(ost, _):
@@ -516,6 +510,19 @@ def make_coupled_functional_step(
             ocean_new, _ = jax.lax.scan(
                 _ocn_body, carry.ocean_state, xs=None, length=n_ocean,
             )
+            # Work done on the ocean current, formed on the ocean grid (where
+            # the stress acts; the core applies -tau) with the time-centred
+            # cell-centre surface current, then conservatively remapped so the
+            # atmosphere loses the same total.  KNOWN RESIDUAL: the after-step
+            # current also carries the ocean's other tendencies, and the
+            # ocean's own viscosity/drag dissipate without heating; that
+            # ocean-internal kinetic-energy budget is not closed here.
+            _, u_ocn1, v_ocn1, _ = _extract_ocean_surface_Kuv(ocean_new)
+            work_atm = remap_field(
+                -(sf.tau_x * 0.5 * (u_ocn + u_ocn1) + sf.tau_y * 0.5 * (v_ocn + v_ocn1))
+                * coupling_dt,
+                o2a_weights,
+            ).astype(shflx_atm.dtype)
             q_freeze_step = jnp.zeros_like(sst_ocn)
             q_flux_prescribed = jnp.asarray(0.0, dtype=_ocn_dt)
             slab_water_step = jnp.zeros_like(shflx_atm)
