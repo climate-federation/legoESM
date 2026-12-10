@@ -196,3 +196,27 @@ def test_single_device_steps_refuse_donation():
     om = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat())
     with pytest.raises(ValueError, match="needs a mesh"):
         make_sharded_ocean_step(om, None, donate_state=True)
+
+
+def test_serial_atm_segment_donates_the_physics_carry_too():
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_latlon)
+
+    def phys(hs, grid, sigma_coord, ps):
+        return held_suarez_forcing_latlon(hs, grid, sigma_coord), {"n": ps["n"] + 1.0}
+    phys._requires_phys_state = True
+
+    model, c0 = _small_atm()
+    n_col = model.grid.n_lat * model.grid.n_lon
+    seg_keep = make_sharded_atm_latlon_segment(
+        model, None, n_steps=2, physics_fn=phys, donate_state=False)
+    seg_don = make_sharded_atm_latlon_segment(
+        model, None, n_steps=2, physics_fn=phys, donate_state=True)
+    ps_keep, ps_don = {"n": jnp.zeros(n_col)}, {"n": jnp.zeros(n_col)}
+    c_keep, ok_keep, ps_keep_1 = seg_keep(jax.tree.map(jnp.array, c0), 100.0, phys_state=ps_keep)
+    c_don, ok_don, ps_don_1 = seg_don(jax.tree.map(jnp.array, c0), 100.0, phys_state=ps_don)
+    assert bool(ok_keep) and bool(ok_don)
+    assert ps_don["n"].is_deleted()
+    assert not ps_keep["n"].is_deleted()
+    np.testing.assert_array_equal(np.asarray(ps_don_1["n"]), 2.0)
+    _assert_trees_equal((c_don, ps_don_1), (c_keep, ps_keep_1))

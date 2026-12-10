@@ -1235,7 +1235,7 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
 
         fn_serial = jax.jit(
             _serial_seg,
-            donate_argnums=(0,) if donate_state else (),
+            donate_argnums=(0, 2) if donate_state else (),
         )
 
         def serial_segment(c_state, dt, phys_state=None):
