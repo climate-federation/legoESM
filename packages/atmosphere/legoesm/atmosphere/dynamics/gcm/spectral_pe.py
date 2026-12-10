@@ -1184,7 +1184,6 @@ def spectral_pe_tendencies(
             # water, so the physics leaves the global dry mass untouched
             # (the anchor's factor then stays the dynamics' share, which the
             # transport fixer removes).
-            from legoesm.core.conservation import conservation_accumulator
             _accp = conservation_accumulator()
             _Px = sh_synthesis(grid, _phys_dps_lnps_hat if _dealias is None
                                else _phys_dps_lnps_hat * _dealias)
@@ -1240,7 +1239,6 @@ def spectral_pe_tendencies(
         # Proportional, so positivity is untouched; physics tendencies are
         # added after and are not corrected.  The residual is the time
         # integrator's error on this bilinear invariant.
-        from legoesm.core.conservation import conservation_accumulator
         _acc = conservation_accumulator()
         _w_tr = grid.grid_area.astype(_acc)[..., None]
         _dp_tr = sigma_coord.layer_thickness_dp(p_s).astype(_acc)
@@ -1741,7 +1739,6 @@ def global_dry_mass(grid, lnps_hat) -> jnp.ndarray:
     reduction whose whole purpose is to resolve a slow secular drift, and an
     fp32 sum over ~10^4 cells loses exactly the digits being measured.
     """
-    from legoesm.core.conservation import conservation_accumulator
     p_s_grid = jnp.exp(sh_synthesis(grid, lnps_hat))
     acc = conservation_accumulator()
     return jnp.sum(p_s_grid.astype(acc) * grid.grid_area.astype(acc))
@@ -1761,7 +1758,6 @@ def anchor_lnps_to_mass(grid, state, target_mass):
     Differentiable and jit-safe: ``target_mass`` is a traced argument, never
     stored on an object.
     """
-    from legoesm.core.conservation import conservation_accumulator
     acc = conservation_accumulator()
     mass_now = global_dry_mass(grid, state.lnps_hat.data)
     log_scale = jnp.log(jnp.asarray(target_mass, dtype=acc) / mass_now)
@@ -1776,7 +1772,7 @@ def spectral_dry_mass(grid, sigma_coord, state) -> jnp.ndarray:
     """``∫ dry p_s dA`` [Pa m^2] (fp64) of a spectral state: the coordinate's
     dry surface pressure (``conservation.dry_surface_pressure``) over the
     state's grid-space water tracers; ``∫ p_s dA`` when it carries none."""
-    from legoesm.core.conservation import conservation_accumulator, dry_surface_pressure
+    from legoesm.core.conservation import dry_surface_pressure
     acc = conservation_accumulator()
     p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data)).astype(acc)
     dry = dry_surface_pressure(p_s, state.tracers, sigma_coord)
@@ -1797,7 +1793,7 @@ def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass):
     drift it removes is the dynamics' ``sum A dp_s/dt``).  No tracers:
     ``s = target / ∫ p_s dA``, identical to :func:`anchor_lnps_to_mass`.
     Differentiable and jit-safe (``target_dry_mass`` traced)."""
-    from legoesm.core.conservation import conservation_accumulator, dry_surface_pressure
+    from legoesm.core.conservation import dry_surface_pressure
     acc = conservation_accumulator()
     area = grid.grid_area.astype(acc)
     p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data)).astype(acc)
@@ -2179,7 +2175,6 @@ class SpectralPrimitiveEquationModel:
             # to its pre-filter value with one multiplicative factor (a
             # global factor, not per level: sparse condensate levels make a
             # per-level ratio ill-conditioned).
-            from legoesm.core.conservation import conservation_accumulator
             _acc = conservation_accumulator()
             _w = self.grid.grid_area.astype(_acc)[..., None]
             out = {}
@@ -2594,7 +2589,6 @@ class SpectralPrimitiveEquationModel:
             # dynamics only: no physics call, no increments (the configured
             # energy fixer above still runs)
             tend, pout = None, phys_state
-            from legoesm.core.conservation import conservation_accumulator
             zero = jnp.zeros((), dtype=conservation_accumulator())
             diag = {"dry_mass_trunc_rel_max": zero,
                     "dry_mass_trunc_rel_mean": zero}
@@ -3241,7 +3235,6 @@ def isothermal_rest_state_spectral(
     dims_3d = ("spectral", "level")
     dims_2d = ("spectral",)
 
-    from legoesm.core.conservation import conservation_accumulator
     _rdt = conservation_accumulator()
     _cdt = jnp.complex128 if _rdt == jnp.float64 else jnp.complex64
 
@@ -3422,7 +3415,6 @@ def apply_grid_physics_increments(state: SpectralHydrostaticState, tend, dt,
     is that per-column dry-mass residual, ``|p_s_eff - p_s_new| / p_s_new``,
     max and area-mean, budgeted by the lane's gate.
     """
-    from legoesm.core.conservation import conservation_accumulator
     _acc = conservation_accumulator()
     dt = jnp.asarray(dt, dtype=_acc)
     dT_hat = sh_analysis_3d(grid, dt * tend.dT_dt.data)

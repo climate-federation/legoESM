@@ -167,9 +167,10 @@ def test_spectral_derivative_factors_follow_the_accumulator_not_the_state():
     vor = (rng.standard_normal(st.vor_hat.data.shape)
            + 1j * rng.standard_normal(st.vor_hat.data.shape)) * 1e-6
     st = st._replace(vor_hat=st.vor_hat.replace(data=jnp.asarray(vor)))
-    assert _changes_when_accumulator_is_float32(
-        lambda: spectral_pe.spectral_pe_tendencies(
-            st, grid, sigma, spectral_pe.SpectralPEConfig()))
+    def pe_wind_tendencies():
+        t = spectral_pe.spectral_pe_tendencies(st, grid, sigma, spectral_pe.SpectralPEConfig())
+        return t.vor_hat.data, t.div_hat.data  # only the flux-divergence terms
+    assert _changes_when_accumulator_is_float32(pe_wind_tendencies)
 
     # 3. standalone spectral tracer transport (solid-body wind)
     q_hat = jnp.zeros((grid.ls.shape[0], 1, 1), dtype=jnp.complex128).at[5, 0, 0].set(1.0)
