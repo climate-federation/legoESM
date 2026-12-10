@@ -997,6 +997,13 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
     bytes, :func:`atm_latlon_geometry_bytes`).  The body consumes the SAME
     band values either way, so the step is bit-identical (gated by
     ``tests/parallel/test_atm_latlon_segment.py``).
+
+    ``donate_state=True`` (forward runs only) donates the input state (and
+    physics carry) buffers to the compiled call, so the caller's input arrays
+    are deleted after it returns. Never use it under ``jax.grad``/``vjp`` or
+    when the caller keeps the input state, and the state must not share
+    arrays with any other argument. A mesh-less (single-device) step is not a
+    compiled program and refuses the flag.
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1180,6 +1187,13 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
     absorbs silently; an already-stable state unrolls NOTHING and scans all
     ``n_steps``.  Zero extra casts, zero numerical difference vs the
     per-step lane — never a silent precision change.
+
+    ``donate_state=True`` (forward runs only) donates the input state (and
+    physics carry) buffers to the compiled call, so the caller's input arrays
+    are deleted after it returns. Never use it under ``jax.grad``/``vjp`` or
+    when the caller keeps the input state, and the state must not share
+    arrays with any other argument. With no mesh the serial compiled
+    segment donates the same way.
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1894,6 +1908,9 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
     per-device tile geometry slices (``P("lat", "lon")`` stacks);
     ``False`` replicates the all-tile stacks (indexed at the axis indices).
     Same tile values either way (bit-identical numerics).
+
+    ``donate_state``: as in the 1-D factory (forward runs only; never under
+    ``jax.grad``; the input state is deleted after the call).
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1968,7 +1985,11 @@ def make_sharded_atm_latlon_segment_2d(model, mesh, n_steps: int,
     ``n_steps``, replicated in-graph finite scalar psum'd over BOTH mesh
     axes, leading steps unrolled to the scan-carry dtype fixed point via
     :func:`unroll_to_dtype_fixed_point`, STATELESS physics only,
-    ``mesh=None`` -> the single-device compiled twin)."""
+    ``mesh=None`` -> the single-device compiled twin).
+
+    ``donate_state``: as in the 1-D factory (forward runs only; never under
+    ``jax.grad``; the input state is deleted after the call).
+    """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
     _agree_spmd_entry(model, mesh, n_steps=n_steps,
