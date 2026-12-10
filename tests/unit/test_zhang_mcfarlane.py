@@ -636,3 +636,19 @@ def test_pipeline_lanes_accept_zm(grid_type, resolution):
     (test_pipeline_profile_convection::test_zm_cmt_reaches_pipeline_winds), so
     validation no longer refuses ZM there (refused 2026-10-10 .. 2026-12-05)."""
     _zm_driver_config(grid_type, resolution, {"dt": 600.0}).validate_strict()
+
+
+def test_unseeded_pipeline_paths_refuse_zm_at_entry():
+    """The lat-band SPMD lane and the per-step reference loop do not carry
+    ZM's lagged PBL height, so they refuse ZM at entry (vote Q2: setup-time
+    refusal, b/a/a), not at the first physics trace."""
+    from types import SimpleNamespace
+    from legoesm.driver.model_driver import ModelDriver
+
+    drv = SimpleNamespace(config=SimpleNamespace(convection="zhang_mcfarlane"),
+                          _hyperdiffusion_3d_fn=None)
+    with pytest.raises(NotImplementedError, match="zhang_mcfarlane.*per-step"):
+        ModelDriver._run_per_step(drv)
+    mesh = SimpleNamespace(devices=SimpleNamespace(size=1))
+    with pytest.raises(NotImplementedError, match="zhang_mcfarlane.*lat-band SPMD"):
+        ModelDriver._run_operator_split_spmd(drv, 0, None, mesh)

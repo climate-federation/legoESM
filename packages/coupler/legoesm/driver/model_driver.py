@@ -19378,6 +19378,11 @@ class ModelDriver:
                 "its omega is a horizontal divergence the band-local physics "
                 "grid cannot form across band edges; use the single-rank "
                 "compiled lane")
+        if cfg.convection == "zhang_mcfarlane":
+            raise NotImplementedError(
+                "convection='zhang_mcfarlane' is not wired on the lat-band SPMD "
+                "lane: its carry does not seed or thread ZM's lagged PBL height "
+                "(pblh); use the single-rank compiled lane")
         if self._ensemble_size > 1:
             raise NotImplementedError(
                 "operator-split lat-band SPMD does not support ensembles (the "
@@ -21541,6 +21546,11 @@ class ModelDriver:
                 "convection='tiedtke' is wired on the compiled-segment and "
                 "column lanes only; this per-step reference loop does not "
                 "carry its dynamics q_v tendency / lagged turbulence inputs")
+        if self.config.convection == "zhang_mcfarlane":
+            raise NotImplementedError(
+                "convection='zhang_mcfarlane' is wired on the compiled-segment "
+                "and column lanes only; this per-step reference loop does not "
+                "carry its lagged PBL height (pblh)")
         if getattr(self.config, "turbulence", "none") == "mynn25":
             raise NotImplementedError(
                 "turbulence='mynn25' (WRF MYNN-EDMF) is wired on the compiled-"

@@ -2209,6 +2209,15 @@ class PhysicsPipeline:
             # surface stress (the same term every other pair here already
             # carries); measured size and the fix that would route it into
             # the heating: issue #2846.
+            # KNOWN NON-CONSERVING PATH (RULE 0, vote Q1 B/C/B): the compiled
+            # lat-lon lane lifts these cell-centre increments onto the C-grid
+            # faces with no heating correction, so seten (closed against the
+            # CELL KE) misses the dycore's TRiSK FACE KE and face column
+            # momentum: -2.6e-4 W/m2 global, 0.56 W/m2 max column, 3.4 %
+            # relative, measured ONLY on the 16x32 L8, 600 s, fp64 noisy-wind
+            # fixture of test_pipeline_profile_convection::
+            # test_zm_cmt_latlon_face_lift_gap_recorded (production size
+            # unmeasured); shared by every physics wind tendency; #2862.
             du_dt = du_dt + ad.unflatten_3d(conv_out.du_dt_conv)
             dv_dt = dv_dt + ad.unflatten_3d(conv_out.dv_dt_conv)
 
