@@ -231,7 +231,7 @@ def at_pressure(x, lnp, targets_pa):
     a = (t - lo_p) / (hi_p - lo_p)
     out = take(x, hi - 1) + a * (take(x, hi) - take(x, hi - 1))
     out = np.where(a == 1.0, take(x, hi), out)       # the node itself, exactly
-    return np.where((a >= 0.0) & (a <= 1.0), out, np.nan)
+    return np.where((t >= lnp[:, :1]) & (t <= lnp[:, -1:]), out, np.nan)
 
 
 def pressure_levels(dyn, bundle, view, plevs_pa):

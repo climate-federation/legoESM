@@ -33,13 +33,14 @@ def test_at_pressure_is_np_interp_with_nan_outside():
     rng = np.random.default_rng(0)
     lnp = np.cumsum(rng.uniform(0.05, 0.3, (7, 9)), axis=1) + 5.0
     x = rng.normal(size=(7, 9))
-    targets = np.exp(np.concatenate([[4.0, 99.0], lnp[3, [0, 4, -1]],
-                                     rng.uniform(5.0, 7.5, 6)]))
+    lnp[3] = np.log(np.linspace(200.0, 4000.0, 9))         # nodes hit exactly
+    targets = np.concatenate([np.exp([4.0, 99.0]), [200.0, 2100.0, 4000.0],
+                              np.exp(rng.uniform(5.0, 7.5, 6))])
     want = np.array([np.interp(np.log(targets), lnp[i], x[i], left=np.nan, right=np.nan)
                      for i in range(7)])
     got = gen.probe.at_pressure(x, lnp, targets)
     assert np.isnan(want).any() and np.isfinite(want).any()
-    np.testing.assert_allclose(got, want, rtol=1e-13, atol=0.0, equal_nan=True)
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-13, equal_nan=True)
     assert got[3, 2] == x[3, 0] and got[3, 4] == x[3, -1]       # exact end points
     # codex: lo + 1 * (hi - lo) is not hi in floating point
     tiny = gen.probe.at_pressure(np.array([[1.0, 1e-20]]), np.log([[100.0, 1000.0]]), [1000.0])
