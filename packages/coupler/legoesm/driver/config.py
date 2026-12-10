@@ -2090,6 +2090,16 @@ class ExperimentConfig(NamedTuple):
     # "policy": microphysics follows ``precision``.
     microphysics_compute_precision: str = "policy"
     gradient_checkpoint: bool = False  # wrap scan body with jax.checkpoint for AD
+    # How the combined physics is differentiated (``PhysicsConfig.gradient``,
+    # ``legoesm.atmosphere.physics.gradient.PhysicsGradientConfig``): one
+    # mapping with that NamedTuple's fields (``freeze_modules``,
+    # ``stop_condensate``, ``stop_carries``, ``stop_sites``,
+    # ``kernel_backward`` as ``[[kernel, treatment], ...]``, ``param_partials``),
+    # kept as plain data (JSON-native) and resolved by
+    # ``physics_pipeline.physics_gradient_config_for``.  Never changes a
+    # forward value.  None = the exact derivative (default).  Column lane
+    # (MPAS grid or ``dycore.column_lane``) only; other lanes refuse it.
+    physics_gradient: dict | None = None
 
     # Reproducibility (Stage A1).  Master RNG seed for the run: every random key
     # descends from this via ``legoesm.runtime.rng.split_keys``, so the run is
@@ -2587,6 +2597,18 @@ class ExperimentConfig(NamedTuple):
             validate_orbit_fields(self)
         except ValueError as exc:
             errors.append(str(exc))
+        if self.physics_gradient is not None:
+            from legoesm.driver.physics_pipeline import physics_gradient_config_for
+            try:
+                _pg = physics_gradient_config_for(self)
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                if _pg != type(_pg)() and not (d.column_lane or g.grid_type == "mpas"):
+                    errors.append(
+                        "physics_gradient is wired on the column lane only (an MPAS "
+                        "grid or dycore.column_lane); this lane would ignore "
+                        f"{self.physics_gradient!r}")
         if self.geography:
             from legoesm.grids.geography import REGRID_MODES
             if self.geography_regrid not in REGRID_MODES:

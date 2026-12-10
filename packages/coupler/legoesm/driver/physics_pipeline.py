@@ -5548,6 +5548,42 @@ def _resolve_turbulence(config):
 # Gravity wave drag resolver
 # ---------------------------------------------------------------------------
 
+def physics_gradient_config_for(config):
+    """The ``PhysicsGradientConfig`` (``PhysicsConfig.gradient``) a lane builds
+    its combined physics with, from ``ExperimentConfig.physics_gradient``.
+
+    That field is the run YAML's ``physics_gradient:`` mapping kept as plain
+    data (JSON-native, so a checkpoint round-trips it unchanged); here its
+    lists become the NamedTuple's tuples (``kernel_backward`` pairs included).
+    ``None`` is the default config, the exact derivative.  An unknown key, a
+    non-mapping value, or an unknown name raises ``ValueError`` (the gradient
+    module's own validation), so a typo cannot select a different derivative.
+    """
+    from legoesm.atmosphere.physics.gradient import (
+        PhysicsGradientConfig,
+        validate_physics_gradient,
+    )
+    raw = getattr(config, "physics_gradient", None)
+    if raw is None:
+        return PhysicsGradientConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("physics_gradient must be a mapping of PhysicsGradientConfig "
+                         f"fields, got {raw!r}")
+    unknown = sorted(set(raw) - set(PhysicsGradientConfig._fields))
+    if unknown:
+        raise ValueError(f"physics_gradient: unknown key(s) {unknown}; choose from "
+                         f"{list(PhysicsGradientConfig._fields)}")
+
+    def as_tuple(v):
+        if isinstance(v, (list, tuple)):
+            return tuple(as_tuple(x) for x in v)
+        return v
+
+    cfg = PhysicsGradientConfig(**{k: as_tuple(v) for k, v in raw.items()})
+    validate_physics_gradient(cfg)
+    return cfg
+
+
 def gwd_config_for(config):
     """The ``GravityWaveDragConfig`` (scheme + tuned per-scheme leaves) to
     build a gravity-wave-drag kernel from.
