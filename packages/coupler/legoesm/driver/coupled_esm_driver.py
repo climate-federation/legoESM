@@ -2386,6 +2386,14 @@ class CoupledESMDriver:
             from legoesm.ocean.dynamics.sharded_ocean_step import (
                 shard_forcing_latlon,
             )
+            if bool(
+                getattr(getattr(_om, "config", None), "tidal_forcing", None)
+                and _om.config.tidal_forcing.enabled
+            ):
+                raise ValueError(
+                    "CoupledESMDriver sharded 3-D ocean stepping requires an "
+                    "explicit tidal clock (t_seconds) when tidal_forcing is enabled"
+                )
             if (
                 _om is not None
                 and hasattr(_om, "check_vorticity_filter_stability")

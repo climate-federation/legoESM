@@ -610,7 +610,7 @@ def _accumulation_dtype():
     return target
 
 
-def conservation_accumulator():
+def conservation_accumulator(ref=None):
     """Accumulator dtype for *budget* sums (mass, energy, tracer).
 
     Distinct from :func:`_accumulation_dtype` — promotes to ``float64``
@@ -623,6 +623,12 @@ def conservation_accumulator():
     precision and lets the "skip per-stage ``zero_mean_tendency`` when
     end-step fixer is on" scaling optimisation be lossless even in
     float32 storage/compute mode.
+
+    When *ref* (a JAX/NumPy array) is provided, float64 capability is
+    checked against *ref*'s dtype and placement device first so that
+    CPU-placed 64-bit computations on hosts whose default backend lacks
+    float64 (e.g., Apple Silicon MPS with CPU spectral fallback) keep
+    their full float64/complex128 accuracy.
 
     Returns f64 whenever x64 is enabled — a higher dtype than fp32 storage. The
     mass fixers KEEP the correction in f64 and add it to ``p_s`` WITHOUT rounding
@@ -646,8 +652,18 @@ def conservation_accumulator():
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
     from legoesm.runtime.backend import supports_float64
-    if jax.config.read("jax_enable_x64") and supports_float64():
-        return jnp.float64
+    if jax.config.read("jax_enable_x64"):
+        if supports_float64():
+            return jnp.float64
+        if ref is not None:
+            dt = getattr(ref, "dtype", None)
+            if isinstance(ref, jax.core.Tracer):
+                if dt in (jnp.float64, jnp.complex128):
+                    return jnp.float64
+            elif getattr(ref, "committed", False):
+                dev = getattr(ref, "device", None)
+                if dev is not None and supports_float64(getattr(dev, "platform", None)):
+                    return jnp.float64
     return _accumulation_dtype()
 
 

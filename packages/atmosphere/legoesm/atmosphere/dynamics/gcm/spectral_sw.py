@@ -341,10 +341,13 @@ class SpectralShallowWaterModel:
             # device float64 op, then stored at the grid's runtime dtype.
             alpha = -np.log(float(self.config.spectral_filter_cutoff))
             ratio = np.asarray(self.grid.ls, dtype=np.float64) / float(self.grid.n_max)
-            self._spectral_filter = jnp.asarray(
+            flt = jnp.asarray(
                 np.exp(-alpha * ratio ** self.config.spectral_filter_order),
                 dtype=self.grid.Pnm.dtype,
             )
+            if getattr(self.grid.Pnm, "committed", False):
+                flt = jax.device_put(flt, self.grid.Pnm.device)
+            self._spectral_filter = flt
         else:
             self._spectral_filter = None
 
@@ -386,7 +389,7 @@ class SpectralShallowWaterModel:
         """
         from legoesm.core.conservation import conservation_accumulator
         from legoesm.grids.gaussian import sh_synthesis
-        acc = conservation_accumulator()
+        acc = conservation_accumulator(state.phi_hat.data)
         phi_grid = sh_synthesis(self.grid, state.phi_hat.data)
         h_grid = phi_grid / constants.g
         return jnp.sum(
@@ -761,7 +764,7 @@ def compute_spectral_diagnostics(
     # a pure fp32 run without x64 gets fp32 sums and larger drift).
     from legoesm.core.conservation import conservation_accumulator
     _diag = jnp.sum(
-        _intg.astype(conservation_accumulator()), axis=tuple(range(dA.ndim))
+        _intg.astype(conservation_accumulator(_intg)), axis=tuple(range(dA.ndim))
     )
     mass, energy, enstrophy = _diag[0], _diag[1], _diag[2]
 

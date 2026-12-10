@@ -91,10 +91,10 @@ class SemiImplicitData(NamedTuple):
     sigma_range: jax.Array
 
 
-def _si_dtype():
-    """Return float64 when x64 and native float64 hardware are active, else float32."""
+def _si_dtype(ref=None):
+    """Return float64 when x64 and native float64 hardware (or 64-bit *ref*) are active, else float32."""
     from legoesm.core.conservation import conservation_accumulator
-    return conservation_accumulator()
+    return conservation_accumulator(ref)
 
 
 def compute_tau_matrix(
@@ -151,7 +151,7 @@ def compute_tau_matrix(
     nlev = sigma_coord.n_levels
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
 
-    _dt = _si_dtype()
+    _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
     if _hybrid:
         dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
         sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
@@ -243,7 +243,7 @@ def compute_Gamma_matrix(
 
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
 
-    _dt = _si_dtype()
+    _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
     if _hybrid:
         dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
         ln_ratio = jnp.asarray(sigma_coord.ln_ratio_ref, dtype=_dt)
@@ -344,7 +344,7 @@ def precompute_si_matrices(
     Gamma = compute_Gamma_matrix(sigma_coord, T_ref, tau=tau)
 
     # Eigenvalues of -nabla^2: n(n+1)/a^2
-    _dt = _si_dtype()
+    _dt = _si_dtype(getattr(grid, "Pnm", None))
     ns = jnp.arange(n_max + 1, dtype=_dt)
     eigenvalues = ns * (ns + 1) / a**2
 
@@ -561,7 +561,7 @@ def ssp_rk3_step_si(
                 + b.astype(jnp.real(yi).dtype) * yi),
             state, y_step), None
 
-    _dt = _si_dtype()
+    _dt = _si_dtype(si_data.Gamma)
     weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=_dt),
                jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt))
     # scan needs a type-stable carry; a lane whose SI matrices promote the
