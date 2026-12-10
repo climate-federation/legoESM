@@ -1238,7 +1238,8 @@ class GenBETransform:
             """Apply V @ diag(sqrt(λ)) to (ncol, nlev) mode array."""
             lam = params.vert_eig_val[group_idx]
             pos = lam > 0.0
-            sqrt_lam = jnp.where(pos, jnp.sqrt(jnp.where(pos, lam, 1.0)), 0.0)
+            sqrt_lam = jnp.where(pos, jnp.sqrt(jnp.where(pos, lam, 1.0)),
+                                 jnp.where(jnp.isnan(lam), lam, 0.0))
             V = params.vert_eig_vec[group_idx]  # (nlev, nlev)
             # phys = modes_col @ (D @ V^T) = modes_col @ (V.T * sqrt_lam[:, None])
             return modes_col @ (V.T * sqrt_lam[:, None])
@@ -1317,7 +1318,8 @@ class GenBETransform:
             """Apply V @ diag(1/sqrt(λ)) to (ncol, nlev)."""
             lam = params.vert_eig_val[group_idx]
             pos = lam > 0.0
-            sqrt_lam = jnp.where(pos, jnp.sqrt(jnp.where(pos, lam, 1.0)), 0.0)
+            sqrt_lam = jnp.where(pos, jnp.sqrt(jnp.where(pos, lam, 1.0)),
+                                 jnp.where(jnp.isnan(lam), lam, 0.0))
             V = params.vert_eig_vec[group_idx]
             # modes = phys_col @ V @ diag(1/sqrt(λ)) = phys_col @ (V / sqrt_lam[None, :])
             return phys_col @ (V / jnp.maximum(sqrt_lam[None, :], 1e-30))

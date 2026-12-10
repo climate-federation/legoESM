@@ -555,6 +555,10 @@ class CoupledESMDriver:
         from legoesm.ocean.simple_ocean import init_slab_state, make_ocean
 
         cfg = self.coupled_cfg
+        if cfg.ocean_spmd and cfg.ocean_mode != "dynamic":
+            raise ValueError(
+                f"ocean_spmd=True shards the 3D dynamic ocean only; "
+                f"ocean_mode={cfg.ocean_mode!r}")
         # The ocean may live on a DIFFERENT grid than the atmosphere.  Build the
         # differentiable atm<->ocean remap once here (host).  When the ocean
         # defaults to the atmosphere grid the remapper is the identity and every
@@ -658,6 +662,10 @@ class CoupledESMDriver:
         # early-return.
         from legoesm.grids.voronoi import VoronoiMesh
         if isinstance(self._ocean_grid, VoronoiMesh):
+            if self.coupled_cfg.ocean_spmd:
+                raise ValueError(
+                    "ocean_spmd=True is supported only for the lat-lon/tripole "
+                    "3D ocean, not the MPAS ocean")
             self._init_mpas_dynamic_ocean(T_sfc_mean)
             return
         if self._atm.config.geography:
@@ -819,33 +827,36 @@ class CoupledESMDriver:
             f"momentum={ocfg.momentum_time_integrator}, pgf={ocfg.pgf_scheme}")
 
     def _maybe_init_ocean_spmd(self) -> None:
-        """Optionally shard the 3D lat-lon/tripole ocean across JAX devices.
+        """Shard the 3D lat-lon/tripole ocean across JAX devices when
+        ``CoupledConfig.ocean_spmd`` is True.
 
-        Enabled when ``CoupledConfig.ocean_spmd`` is True or
-        ``LEGOESM_COUPLED_OCEAN_SPMD=1`` and ``len(jax.devices()) > 1`` evenly
-        divides ``ocean_grid.n_lat``.  Keeps the full 3D ocean state sharded on
-        ``Mesh(jax.devices(), ('lat',))`` across coupling windows and gathers
-        only the 2D top layer in :meth:`_ocean_surface_KuvC`.
+        Keeps the full 3D ocean state sharded on ``Mesh(jax.devices(),
+        ('lat',))`` across coupling windows and gathers only the 2D top layer
+        in :meth:`_ocean_surface_KuvC`.  A request that cannot be honoured
+        (MPAS ocean, one device, or ``n_lat`` not divisible by the device
+        count) raises instead of silently running unsharded.
         """
-        import os
-
-        want_spmd = (
-            bool(getattr(self.coupled_cfg, "ocean_spmd", False))
-            or os.environ.get("LEGOESM_COUPLED_OCEAN_SPMD", "0") == "1"
-        )
-        if not want_spmd or getattr(self, "_ocean_is_mpas", False):
+        if not self.coupled_cfg.ocean_spmd:
             return
         devs = jax.devices()
         n_dev = len(devs)
         n_lat = int(self._ocean_grid.n_lat)
         if n_dev <= 1 or n_lat % n_dev != 0:
-            if n_dev > 1:
-                logger.info(
-                    "  Coupled ocean SPMD skipped: ocean n_lat=%d not divisible "
-                    "by n_devices=%d",
-                    n_lat, n_dev,
-                )
-            return
+            raise ValueError(
+                f"ocean_spmd=True needs more than one JAX device dividing the "
+                f"ocean n_lat={n_lat}; found {n_dev} device(s)"
+            )
+        _oi = self._ocean_model.config.outer_integrator
+        if _oi != "forward_euler":
+            # the sharded step runs forward Euler or AB2 only, and the lat-band
+            # carrier does not split AB2's v-staggered v_incr_prev (n_lat+1 rows)
+            raise ValueError(
+                "ocean_spmd=True supports only outer_integrator="
+                f"'forward_euler'; got {_oi!r}")
+        if self._ocean_model.config.tidal_forcing.enabled:
+            # the sharded step gets no elapsed time, so tides would be inert
+            # (the serial model.step raises on the same missing time)
+            raise ValueError("ocean_spmd=True does not support tidal_forcing")
         from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
         from legoesm.ocean.dynamics.sharded_ocean_step import (
             make_sharded_ocean_step,
@@ -2403,6 +2414,15 @@ class CoupledESMDriver:
             and self._ocean_step == getattr(_om, "step", None)
             and not bool(getattr(getattr(_om, "config", None), "tidal_forcing", None)
                          and _om.config.tidal_forcing.enabled)
+            # _step_impl is the forward-Euler body only: model.step dispatches
+            # every other outer integrator and adds the polar-filter /
+            # freeze-floor / ew-cyclic post-steps, so those take the loop below
+            and getattr(_om.config, "outer_integrator", "forward_euler")
+            == "forward_euler"
+            and not getattr(getattr(_om.config, "polar_filter", None),
+                            "use_polar_filter", False)
+            and not getattr(_om.config, "freeze_floor", False)
+            and not getattr(_om.config, "ew_cyclic_overlap", False)
         ):
             if hasattr(_om, "_seed_tke_preclosure_carry"):
                 self._ocean_state = _om._seed_tke_preclosure_carry(self._ocean_state)

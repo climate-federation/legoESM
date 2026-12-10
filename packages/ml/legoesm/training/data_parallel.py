@@ -663,6 +663,16 @@ def data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
     return params, opt_state, history
 
 
+def _all_finite(tree, loss):
+    import jax
+    import jax.numpy as jnp
+
+    ok = jnp.isfinite(loss)
+    for leaf in jax.tree.leaves(tree):
+        ok = ok & jnp.all(jnp.isfinite(leaf))
+    return ok
+
+
 def build_spmd_train_step(
     loss_fn,
     optimizer,
@@ -767,45 +777,45 @@ def build_spmd_train_step(
                         if flags
                         else jnp.isfinite(l_m)
                     )
-                    g_next = jax.tree.map(lambda a, b: a + b, g_sum, g_m_arr)
-                    l_next = l_sum + l_m.astype(l_sum.dtype)
+                    # running MEAN: each term scaled before adding, so a sum
+                    # of finite microbatch gradients cannot overflow when
+                    # their mean is representable
+                    g_next = jax.tree.map(
+                        lambda a, b: a + b * inv_acc, g_sum, g_m_arr)
+                    l_next = l_sum + l_m.astype(l_sum.dtype) * inv_acc
                     return (g_next, l_next, ok_so_far & m_ok), None
 
+                inv_acc = 1.0 / float(n_acc)
                 g_zero = jax.tree.map(jnp.zeros_like, pa)
-                # Infer loss dtype from first inexact parameter leaf (ignore int/bool leaves)
-                p_inexact = [
-                    a for a in jax.tree.leaves(pa)
-                    if jnp.issubdtype(a.dtype, jnp.inexact)
-                ]
-                l_dtype = p_inexact[0].dtype if p_inexact else jnp.float32
-                (g_sum, l_sum, local_ok), _ = jax.lax.scan(
+                micro0 = eqx.combine(
+                    jax.tree.map(lambda x: x[0], sa_local), s_static)
+                l_dtype = eqx.filter_eval_shape(loss_fn, p_full, micro0).dtype
+                (grad_arr, loss_i, local_ok), _ = jax.lax.scan(
                     _accum_body,
                     (g_zero, jnp.zeros((), dtype=l_dtype), jnp.bool_(True)),
                     sa_local,
                     length=n_acc,
                 )
-                inv_acc = 1.0 / float(n_acc)
-                grad_arr = jax.tree.map(lambda g: g * inv_acc, g_sum)
-                loss_i = l_sum * inv_acc
-                # Also guard against overflow during cross-microbatch summation
-                final_flags = [
+                acc_flags = [
                     jnp.all(jnp.isfinite(g)) for g in jax.tree.leaves(grad_arr)
                 ]
-                final_ok = (
-                    jnp.isfinite(loss_i) & jnp.all(jnp.stack(final_flags))
-                    if final_flags
-                    else jnp.isfinite(loss_i)
-                )
-                local_ok = local_ok & final_ok
+                local_ok = local_ok & jnp.isfinite(loss_i)
+                if acc_flags:
+                    local_ok = local_ok & jnp.all(jnp.stack(acc_flags))
 
+            # mean over devices as a sum of pre-scaled terms, checked finite
+            # AFTER the reduction (pmean sums first and can overflow)
+            inv_n = 1.0 / float(mesh.shape[axis])
+            g_red = jax.lax.psum(
+                jax.tree.map(lambda g: g * inv_n, grad_arr), axis)
+            l_red = jax.lax.psum(loss_i * inv_n, axis)
             global_ok = jax.lax.pmin(
-                jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), axis,
+                jnp.where(local_ok & _all_finite(g_red, l_red),
+                          jnp.int32(1), jnp.int32(0)), axis,
             ) > 0
 
             def _do_update(carry):
-                pa_c, oa_c, gi_arr, li = carry
-                g_mean_arr = jax.lax.pmean(gi_arr, axis)
-                l_mean = jax.lax.pmean(li, axis)
+                pa_c, oa_c, g_mean_arr, l_mean = carry
                 g_mean = eqx.combine(g_mean_arr, p_static)
                 p_cur = eqx.combine(pa_c, p_static)
                 o_cur = eqx.combine(oa_c, o_static)
@@ -823,7 +833,7 @@ def build_spmd_train_step(
                 global_ok,
                 _do_update,
                 _skip_update,
-                (pa, oa, grad_arr, loss_i),
+                (pa, oa, g_red, l_red),
             )
 
         new_pa, new_oa, out_loss = shard_map(
@@ -918,7 +928,9 @@ def build_hybrid_spmd_train_step(
         - ``'sum'``: sum across ``spatial_axis``, then mean across ``data_axis``
           (when each spatial shard computes a domain-partitioned sum loss).
         - ``'none'``: ``loss_fn`` already all-reduced its loss across
-          ``spatial_axis``; only ``pmean`` across ``data_axis``.
+          ``spatial_axis`` (``psum`` or all-gathered inputs); gradients are
+          averaged over both axes, which yields the global gradient in
+          either case.
     batch_spatial_axis : int or None
         Optional batch tensor axis (>= 1) to shard along ``spatial_axis``
         (e.g. ``1`` for ``(n_data, n_lat, n_lon, ...)``).
@@ -989,29 +1001,24 @@ def build_hybrid_spmd_train_step(
                 if leaf_flags
                 else jnp.isfinite(loss_i)
             )
+            # 'sum' = spatial sum then data mean; 'mean'/'none' = mean over
+            # both axes (a psum'd loss differentiates to n_spatial * the local
+            # gradient per shard, whose spatial mean is the global gradient; a
+            # loss built from all-gathered inputs has identical per-shard
+            # gradients).  Pre-scaled sum, checked finite after the reduction.
+            n_d = float(mesh.shape[data_axis])
+            n_s = float(mesh.shape[spatial_axis])
+            scale = 1.0 / n_d if spatial_grad_reduce == "sum" else 1.0 / (n_d * n_s)
+            g_red = jax.lax.psum(
+                jax.tree.map(lambda g: g * scale, grad_arr), both_axes)
+            l_red = jax.lax.psum(loss_i * scale, both_axes)
             global_ok = jax.lax.pmin(
-                jnp.where(local_ok, jnp.int32(1), jnp.int32(0)), both_axes,
+                jnp.where(local_ok & _all_finite(g_red, l_red),
+                          jnp.int32(1), jnp.int32(0)), both_axes,
             ) > 0
 
             def _do_update(carry):
-                pa_c, oa_c, gi_arr, li = carry
-                if spatial_grad_reduce == "mean":
-                    g_red = jax.lax.pmean(gi_arr, both_axes)
-                    l_red = jax.lax.pmean(li, both_axes)
-                elif spatial_grad_reduce == "sum":
-                    g_red = jax.lax.pmean(
-                        jax.lax.psum(gi_arr, spatial_axis), data_axis,
-                    )
-                    l_red = jax.lax.pmean(
-                        jax.lax.psum(li, spatial_axis), data_axis,
-                    )
-                else:
-                    # Enforce spatial consensus via pmean so replicated params/opt_state
-                    # can never diverge across spatial shards even if loss_fn is shard-local;
-                    # identity when every spatial shard already holds the full gradient.
-                    g_red = jax.lax.pmean(gi_arr, both_axes)
-                    l_red = jax.lax.pmean(li, both_axes)
-
+                pa_c, oa_c, g_red, l_red = carry
                 g_mean = eqx.combine(g_red, p_static)
                 p_cur = eqx.combine(pa_c, p_static)
                 o_cur = eqx.combine(oa_c, o_static)
@@ -1029,7 +1036,7 @@ def build_hybrid_spmd_train_step(
                 global_ok,
                 _do_update,
                 _skip_update,
-                (pa, oa, grad_arr, loss_i),
+                (pa, oa, g_red, l_red),
             )
 
         new_pa, new_oa, out_loss = shard_map(
