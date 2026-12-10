@@ -9061,7 +9061,7 @@ class ModelDriver:
                         and (any(k in self._carry_aux
                                  for k in ("tke", "qke", "gwd_spectrum",
                                            "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev"))
+                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
                              or (_conv_is_carry
                                  and "conv_prog" in self._carry_aux))):
                     raise ValueError(
@@ -9224,7 +9224,7 @@ class ModelDriver:
             and (any(k in self._carry_aux
                      for k in ("tke", "qke", "gwd_spectrum",
                                "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev"))
+                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
                  or (_conv_is_carry and "conv_prog" in self._carry_aux))
         ):
             raise ValueError(
@@ -10373,7 +10373,7 @@ class ModelDriver:
                 any(k in self._carry_aux
                     for k in ("tke", "qke", "gwd_spectrum",
                               "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev"))
+                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
                 or (_conv_is_carry and "conv_prog" in self._carry_aux)
             ):
                 raise ValueError(
@@ -19378,6 +19378,11 @@ class ModelDriver:
                 "its omega is a horizontal divergence the band-local physics "
                 "grid cannot form across band edges; use the single-rank "
                 "compiled lane")
+        if cfg.convection == "zhang_mcfarlane":
+            raise NotImplementedError(
+                "convection='zhang_mcfarlane' is not wired on the lat-band SPMD "
+                "lane: its carry does not seed or thread ZM's lagged PBL height "
+                "(pblh); use the single-rank compiled lane")
         if self._ensemble_size > 1:
             raise NotImplementedError(
                 "operator-split lat-band SPMD does not support ensembles (the "
@@ -20325,7 +20330,7 @@ class ModelDriver:
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
-            build_segment_fn, pack_forcing,
+            zm_pblh_seeds, build_segment_fn, pack_forcing,
         )
         if (self._device_config is not None
                 and getattr(self._device_config, "is_distributed", False)):
@@ -20445,6 +20450,7 @@ class ModelDriver:
                 if isinstance(self.tracers, dict) else {}
             ),
             **tiedtke_lag_seeds(cfg.convection, self.q_v, self.state.p_s),
+            **zm_pblh_seeds(cfg.convection, self.state.p_s),
             **sundqvist_carry_seeds(cfg.microphysics, self.q_v,
                                     self.state.p_s),
         )
@@ -20490,7 +20496,8 @@ class ModelDriver:
         """
         from legoesm.forcing.external import get_solar_forcing_at_time
         from legoesm.driver.compiled_segments import (
-            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds, unpack_carry,
+            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
+            zm_pblh_seeds, unpack_carry,
             compute_segment_length, build_segment_fn, pack_forcing,
             shard_forcing, segment_accum_to_rate,
         )
@@ -20946,6 +20953,11 @@ class ModelDriver:
                     self.config.convection, self.q_v, self.state.p_s,
                     prev=(self._carry_aux.get("tiedtke_turb_dq_v_prev"),
                           self._carry_aux.get("tiedtke_evap_sfc_prev"))),
+                # ZM's lagged PBL height (CAM pbuf pblh): carried across
+                # segments AND restarts via carry_aux; zeros on a cold start.
+                **zm_pblh_seeds(
+                    self.config.convection, self.state.p_s,
+                    prev=self._carry_aux.get("zm_pblh_prev")),
                 # Sundqvist's gscond state: carried across segments AND
                 # restarts via carry_aux; zeros (fresh start) on a cold start.
                 **sundqvist_carry_seeds(
@@ -21204,6 +21216,8 @@ class ModelDriver:
             if carry.turb_dq_v_prev is not None:
                 self._carry_aux["tiedtke_turb_dq_v_prev"] = carry.turb_dq_v_prev
                 self._carry_aux["tiedtke_evap_sfc_prev"] = carry.evap_sfc_prev
+            if carry.zm_pblh_prev is not None:
+                self._carry_aux["zm_pblh_prev"] = carry.zm_pblh_prev
             if carry.zc_T_prev is not None:
                 for _k in ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"):
                     self._carry_aux[f"sundqvist_{_k}"] = getattr(carry, _k)
@@ -21532,6 +21546,11 @@ class ModelDriver:
                 "convection='tiedtke' is wired on the compiled-segment and "
                 "column lanes only; this per-step reference loop does not "
                 "carry its dynamics q_v tendency / lagged turbulence inputs")
+        if self.config.convection == "zhang_mcfarlane":
+            raise NotImplementedError(
+                "convection='zhang_mcfarlane' is wired on the compiled-segment "
+                "and column lanes only; this per-step reference loop does not "
+                "carry its lagged PBL height (pblh)")
         if getattr(self.config, "turbulence", "none") == "mynn25":
             raise NotImplementedError(
                 "turbulence='mynn25' (WRF MYNN-EDMF) is wired on the compiled-"

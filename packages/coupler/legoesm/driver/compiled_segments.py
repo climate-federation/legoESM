@@ -354,6 +354,11 @@ class SegmentCarry(NamedTuple):
     zc_T_prev: jax.Array = None
     zc_q_v_prev: jax.Array = None
     zc_p_s_prev: jax.Array = None
+    # Zhang-McFarlane's lagged PBL height [m] (p_s shape; CAM pbuf ``pblh``):
+    # the last physics step's turbulence ``h_pbl``.  None unless convection
+    # is zhang_mcfarlane (the driver seeds zeros = CAM's cold start then)
+    # => byte-identical legacy carry.
+    zm_pblh_prev: jax.Array = None
     # FROZEN part of the surface precip [kg/m²/s] (review 2026-10-10 F29):
     # ``precip_frozen_prev`` lags it one step (like ``conv_precip_prev``) for
     # the radiation-step multilayer land tile's snowfall;
@@ -385,8 +390,8 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                conv_prog_nlev=None, budget_ledger_accum=None,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
-               ice_T_skin=None, zc_T_prev=None, zc_q_v_prev=None,
-               zc_p_s_prev=None):
+               ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
+               zc_q_v_prev=None, zc_p_s_prev=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -560,6 +565,8 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                         else _promote(turb_dq_v_prev, storage)),
         evap_sfc_prev=(None if evap_sfc_prev is None
                        else _promote(evap_sfc_prev, storage)),
+        zm_pblh_prev=(None if zm_pblh_prev is None
+                      else _promote(zm_pblh_prev, storage)),
         zc_T_prev=(None if zc_T_prev is None
                    else _promote(zc_T_prev, storage)),
         zc_q_v_prev=(None if zc_q_v_prev is None
@@ -587,6 +594,19 @@ def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
     p_s = getattr(p_s, "data", p_s)
     return {"turb_dq_v_prev": jnp.zeros_like(q_v),
             "evap_sfc_prev": jnp.zeros_like(p_s)}
+
+
+def zm_pblh_seeds(convection, p_s, prev=None):
+    """``pack_carry`` kwargs seeding Zhang-McFarlane's lagged PBL height:
+    ``prev`` (persisted from the previous segment / checkpoint) when given,
+    else zeros shaped like ``p_s`` (CAM's cold start, physpkg.F90:419-424, as
+    ``init_physics_state`` on the column lanes); ``{}`` for any other
+    convection scheme (carry pytree unchanged)."""
+    if convection != "zhang_mcfarlane":
+        return {}
+    if prev is not None:
+        return {"zm_pblh_prev": prev}
+    return {"zm_pblh_prev": jnp.zeros_like(getattr(p_s, "data", p_s))}
 
 
 _SUNDQVIST_CARRY = ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev")
@@ -1368,6 +1388,7 @@ class _SplitStepLocals(NamedTuple):
     phys_turb_dq_v: object = None
     phys_evap_sfc: object = None
     phys_sundqvist_carry: object = None
+    phys_pblh: object = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -1659,6 +1680,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         _dm_in["dq_v_dt_dyn"] = (moist["q_v"] - carry.q_v) / statics.dt
         _dm_in["turb_dq_v_prev"] = carry.turb_dq_v_prev
         _dm_in["evap_sfc_prev"] = carry.evap_sfc_prev
+    if carry.zm_pblh_prev is not None:
+        # Zhang-McFarlane: the previous step's PBL height (CAM pbuf pblh).
+        _dm_in["zm_pblh_prev"] = carry.zm_pblh_prev
     if carry.zc_T_prev is not None:
         # Sundqvist gscond: the previous step's post-condensation state.
         for _nm in _SUNDQVIST_CARRY:
@@ -1902,6 +1926,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         ice_T_skin_new=ice_T_skin_new,
         phys_turb_dq_v=getattr(phys_out, "turb_dq_v_dt", None),
         phys_evap_sfc=getattr(phys_out, "evap_sfc", None),
+        phys_pblh=getattr(phys_out, "pblh", None),
         phys_sundqvist_carry=getattr(phys_out, "sundqvist_carry", None),
     )
 
@@ -2121,6 +2146,10 @@ def finalize_split_step(carry, lz, statics):
                        else _match_dtype(_required_lag(
                            lz.phys_evap_sfc, "surface water flux evap_sfc"),
                            carry.evap_sfc_prev)),
+        zm_pblh_prev=(None if carry.zm_pblh_prev is None
+                      else _match_dtype(_required_lag(
+                          lz.phys_pblh, "PBL height pblh"),
+                          carry.zm_pblh_prev)),
         **({} if carry.zc_T_prev is None else {
             _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
                               getattr(carry, _nm))
@@ -2140,9 +2169,9 @@ def _required_sundqvist(value):
 def _required_lag(value, what):
     if value is None:
         raise ValueError(
-            f"convection='tiedtke' carries the previous step's {what}, but "
-            "this step's physics published none (no turbulence scheme / "
-            "surface flux?)")
+            f"the carry holds the previous step's {what} (convection="
+            "'tiedtke' / 'zhang_mcfarlane'), but this step's physics "
+            "published none (no turbulence scheme / surface flux?)")
     return value
 
 
@@ -2634,6 +2663,11 @@ def build_segment_fn(
                         "convection='tiedtke' is wired on the single-rank compiled "
                         "segment only; the MPI owned-face physics does not thread its "
                         "dynamics / lagged turbulence inputs")
+                if carry.zm_pblh_prev is not None:
+                    raise NotImplementedError(
+                        "convection='zhang_mcfarlane' is wired on the single-rank "
+                        "compiled segment only; the MPI owned-face physics does not "
+                        "thread its lagged PBL-height carry")
                 if carry.zc_T_prev is not None:
                     raise NotImplementedError(
                         "microphysics='sundqvist' is wired on the single-rank "
@@ -3156,6 +3190,11 @@ def build_segment_fn(
                     "convection='tiedtke' is wired on the single-rank compiled "
                     "segment only; the MPI owned-face physics does not thread its "
                     "dynamics / lagged turbulence inputs")
+            if carry.zm_pblh_prev is not None:
+                raise NotImplementedError(
+                    "convection='zhang_mcfarlane' is wired on the single-rank "
+                    "compiled segment only; the MPI owned-face physics does not "
+                    "thread its lagged PBL-height carry")
             if carry.zc_T_prev is not None:
                 raise NotImplementedError(
                     "microphysics='sundqvist' is wired on the single-rank "
