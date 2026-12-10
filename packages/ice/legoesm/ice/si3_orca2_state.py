@@ -643,6 +643,8 @@ def _hfn_bisection_primal(
     """Execute NEMO's exact `ice_itd_init` category-bound computation (`src/ICE/iceitd.F90:721-764`)."""
     sr = nemo_source_round
     _dt = _si3_default_dtype()
+    # fp32: 1e-5 exceeds the float32 spacing (~7.6e-6) on the bracket
+    # [_HFN_BISECTION_LOWER_M, 100]; re-check it if that bracket grows.
     _bisect_tol = 1.0e-10 if _dt == jnp.float64 else 1.0e-5
     rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=_dt)
     if opt_hips == 1:
