@@ -643,8 +643,6 @@ def _hfn_bisection_primal(
     """Execute NEMO's exact `ice_itd_init` category-bound computation (`src/ICE/iceitd.F90:721-764`)."""
     sr = nemo_source_round
     _dt = _si3_default_dtype()
-    # fp32: 1e-5 exceeds the float32 spacing (~7.6e-6) on the bracket
-    # [_HFN_BISECTION_LOWER_M, 100]; re-check it if that bracket grows.
     _bisect_tol = 1.0e-10 if _dt == jnp.float64 else 1.0e-5
     rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=_dt)
     if opt_hips == 1:
@@ -735,6 +733,7 @@ def si3_hfn_category_bounds(
     Supports end-to-end `jax.jit`, `jax.jvp`, and `jax.grad` with respect to
     `rn_himean`.
     """
+    _dt = _si3_default_dtype()
     if opt_hips in (1, 2):
         @jax.custom_jvp
         def _solve(himean_arg: Field) -> SI3CategoryBounds:
@@ -749,18 +748,17 @@ def si3_hfn_category_bounds(
             (himean_t,) = tangents
             primal_out = _solve(himean_p)
             safe_himean = jnp.where(jnp.abs(himean_p) > _EPSI20, himean_p, 1.0)
-            scale = himean_t / safe_himean
+            scale = (himean_t / safe_himean).astype(primal_out.hi_max.dtype)
             d_hi_max = (primal_out.hi_max * scale).at[0].set(0.0).at[jpl].set(0.0)
             d_hi_mean = primal_out.hi_mean * scale
             return primal_out, SI3CategoryBounds(hi_max=d_hi_max, hi_mean=d_hi_mean)
 
-        return _solve(jnp.asarray(rn_himean, dtype=_si3_default_dtype()))
+        return _solve(jnp.asarray(rn_himean, dtype=_dt))
 
     if opt_hips != 0:
         raise ValueError(f"Unsupported opt_hips={opt_hips}; expected 0 (NEMO 5.0.2 np_cathfn), 1, or 2")
 
     sr = nemo_source_round
-    _dt = _si3_default_dtype()
     himean_f64 = jnp.asarray(rn_himean, dtype=_dt)
     himax_f64 = jnp.asarray(rn_himax, dtype=_dt)
     zalpha = jnp.asarray(_HFN_ALPHA, dtype=_dt)

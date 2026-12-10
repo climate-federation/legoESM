@@ -84,19 +84,59 @@ def _make_setup(nlev):
     return grid, sigma, fields, state
 
 
+def _assert_only_zm_cmt_refusal(config):
+    """validate_strict must fail with exactly one error: the ZM CMT refusal."""
+    with pytest.raises(ValueError) as exc:
+        config.validate_strict()
+    errors = str(exc.value).split("\n  ")[1:]
+    assert len(errors) == 1 and "convective momentum transport" in errors[0], errors
+
+
 def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
+    # The fixture is all ocean with no land fraction: ZM must be told it runs
+    # an aquaplanet (its land-fraction policy otherwise refuses, aae8053ba3).
+    zm_kw = ({"zm_land_fraction": "none"} if scheme == "zhang_mcfarlane"
+             else {})
     config = ExperimentConfig(
         grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
-        convection=scheme, radiation="none", microphysics="none",
+        convection=scheme, radiation="none", microphysics="none", **zm_kw,
     )
-    config.validate_strict()
+    # ZM is refused on this lane by validate_strict (its CMT would be dropped)
+    # until the ZM-CMT pipeline wiring lands (feat/zm-cmt-latlon), which
+    # removes this branch.  Until then require that refusal to be the ONLY
+    # error, so every other strict check still guards these configs.
+    if scheme == "zhang_mcfarlane":
+        _assert_only_zm_cmt_refusal(config)
+    else:
+        config.validate_strict()
     pipe = build_physics_pipeline(grid, sigma, config)
-    return pipe.physics_step_no_rad(
-        f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], conv_prog,
-        f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
-        f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"], **step_kw,
+    args = (f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], conv_prog,
+            f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
+            f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"])
+    if scheme == "zhang_mcfarlane":
+        # ZM on this lane is unbuilt on main: besides the refusal above, the
+        # pipeline never passes ZM the carried PBL height, which ZM requires
+        # (no fallback, #2085).  feat/zm-cmt-latlon builds both.  Require
+        # exactly that error, then xfail; any other error, or the call
+        # succeeding, fails the test, so that PR must remove this branch.
+        with pytest.raises(ValueError, match=r"^zm_convr: no PBL height \(pblh\)"):
+            pipe.physics_step_no_rad(*args, **step_kw)
+        pytest.xfail("ZM pipeline lane unbuilt on main (refused, no pblh); "
+                     "feat/zm-cmt-latlon")
+    return pipe.physics_step_no_rad(*args, **step_kw)
+
+
+def test_zm_refused_on_pipeline_lane():
+    """validate_strict refuses ZM on the PhysicsPipeline lane: ZM always
+    computes CMT and the pipeline's du/dv sum never reads it.  If the refusal
+    is lifted, the validate_strict skip in ``_pipeline_step`` must go too."""
+    config = ExperimentConfig(
+        grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
+        convection="zhang_mcfarlane", radiation="none", microphysics="none",
     )
+    _assert_only_zm_cmt_refusal(config)
 
 
 def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
@@ -126,8 +166,12 @@ class TestBridgeEquivalence:
         pipe_dT = out.dT_dt - base.dT_dt
         pipe_dq = out.dq_v_dt - base.dq_v_dt
 
+        conv_cfg = ConvectionConfig(scheme=scheme)
+        if scheme == "zhang_mcfarlane":   # aquaplanet, as in _pipeline_step
+            conv_cfg = conv_cfg._replace(zhang_mcfarlane=(
+                conv_cfg.zhang_mcfarlane._replace(land_fraction="none")))
         bridge_fn = make_convection_physics(
-            ConvectionConfig(scheme=scheme), model_type="hydrostatic", dt=DT,
+            conv_cfg, model_type="hydrostatic", dt=DT,
         )
         ncol = int(np.prod(f["p_s"].shape))
         if scheme == "kuo":
@@ -338,6 +382,9 @@ def _bechtold_step_pe(grid, sigma, f, precip_efficiency):
         bechtold_use_ifs_downdraft=False,
         bechtold_use_ifs_capdcycl=False,
         bechtold_use_ifs_land_rhebc=False,
+        # In-plume rain (default ON since 2026-07-16) forms rain independent
+        # of precip_efficiency, so it too must be off for the PE=0 premise.
+        bechtold_use_ifs_inplume_precip=False,
     )
     config.validate_strict()
     pipe = build_physics_pipeline(grid, sigma, config)

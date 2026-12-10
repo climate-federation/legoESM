@@ -112,18 +112,15 @@ def test_si3_state_and_bisection_bounds_respect_tpu_no_float64():
             np.asarray(b_64.hi_mean),
             rtol=1e-4,
         )
-
-        # default bounds (opt_hips=0, NEMO np_cathfn) are fp32 too
-        st_def = SI3State.zeros(4, 4)
-        assert st_def.bounds.hi_max.dtype == jnp.float32
-        assert st_def.bounds.hi_mean.dtype == jnp.float32
-        # the custom JVP's tangents match the fp32 primal
-        _, t = jax.jvp(
-            lambda h: si3_hfn_category_bounds(jpl=5, rn_himean=h, opt_hips=2).hi_mean,
-            (2.0,), (1.0,),
-        )
-        assert t.dtype == jnp.float32 and bool(jnp.all(jnp.isfinite(t)))
-
+        # Default opt_hips=0 AND custom_jvp opt_hips=1/2 both stay fp32 & grad-safe
+        b0_32 = si3_hfn_category_bounds(jpl=5, rn_himean=2.0, opt_hips=0)
+        assert b0_32.hi_max.dtype == jnp.float32
+        assert b0_32.hi_mean.dtype == jnp.float32
+        g_32 = jax.grad(
+            lambda x: jnp.sum(si3_hfn_category_bounds(5, x, opt_hips=2).hi_mean)
+        )(jnp.asarray(2.0, dtype=jnp.float32))
+        assert g_32.dtype == jnp.float32
+        assert jnp.isfinite(g_32)
 
 
 def _changes_when_accumulator_is_float32(fn):

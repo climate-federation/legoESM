@@ -12,12 +12,12 @@ domain-decomposed at the dycore level):
                    needs >=3 lat rows per rank for the halo=3
                    PPM exchange)
 
-Single-rank only (listed but their MPI paths are not domain-decomposed
-at the dycore level — see iter 13/14 honest-sweep guards):
-  cubed-sphere  -- C-D grid + FV3 PE dycore (replicated dynamics
-                   under MPI; iter 3 added scattered halo support but
-                   driver-side state scatter is not yet implemented)
+Single-rank only:
   spectral      -- Gaussian + spectral PE dycore (no MPI path at all)
+
+The cubed sphere is NOT offered: the legacy cube core this script drove was
+retired (PR 2513).  Benchmark FV3 duo, the only cube core, with
+scripts/bench/bench_fv3_duo_spmd_scaling.py.
 
 Physics levels:
   held_suarez   -- Newtonian relaxation (cheapest, no I/O)
@@ -40,7 +40,7 @@ Multi-rank MPI scaling (icosahedral or latlon)::
 Single-rank case (any grid)::
 
     python scripts/run_cpu_mpi_scaling.py \\
-        --grid cubed-sphere --resolution 48 --physics held_suarez
+        --grid spectral --resolution 42 --physics held_suarez
 
 Sweep mode (generate case list, no execution)::
 
@@ -259,7 +259,7 @@ class ScalingReport:
 # Grid choices and resolution ladders
 # ===========================================================================
 
-GRID_CHOICES = ("cubed-sphere", "latlon", "icosahedral", "spectral")
+GRID_CHOICES = ("latlon", "icosahedral", "spectral")
 PHYSICS_CHOICES = ("none", "held_suarez", "gray_sbm", "rrtmg_full", "moist")
 
 # Grid/physics support matrix.  Moist tiers require tracer storage
@@ -274,13 +274,10 @@ _SUPPORTED_PHYSICS = {
     # benchmark dycore-only with the moist-physics label.
     # "moist" = moisture (q_v/q_c/q_r) + Kessler warm-rain condensation,
     # NO radiation: the moist baroclinic-wave case.  Wired for every grid whose
-    # dycore advects tracers: the cubed-sphere FV3 C-D grid (advective form,
-    # consistent with T — single-rank + full-state MPI; NOT the cs-spmd
-    # sub-face path, which still rejects non-"none" physics), the lat-lon C-grid
-    # (mass-weighted flux form, serial + band/2-D-pencil MPI), and
+    # dycore advects tracers: the lat-lon C-grid
+    # (mass-weighted flux form, serial + band/2-D-pencil MPI) and
     # icosahedral/MPAS.  Kessler is column-local, so it adds NO horizontal halo
     # coupling beyond the dycore's tracer exchange (moist scales like dry).
-    "cubed-sphere": {"none", "held_suarez", "moist"},
     "latlon": {"none", "held_suarez", "moist"},
     "icosahedral": {"none", "held_suarez", "moist"},
     # spectral "moist" = q_v/q_c/q_r + Kessler warm-rain (no radiation), the
@@ -1273,14 +1270,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "~1M events per process.")
     p.add_argument(
         "--cs-spmd", action="store_true",
-        help="Cubed-sphere TRUE domain decomposition via jax.distributed "
-             "multi-controller SPMD (global face mesh + multiface "
-             "ppermute; the A1 path).  Replaces the replicated-dynamics "
-             "refusal: launch with srun -n {2,3,6} (must divide 6).  "
-             "Uses jax.distributed ONLY — the mpi4jax halo backend is "
-             "never armed in this mode (mixed stacks deadlock).  "
-             "Parity receipt: scripts/tmp/_probe_spmd_cube_parity.py "
-             "(shard-local vs serial = 6.7e-10 @5 steps, job 8462928).",
+        help="RETIRED: cubed-sphere-only, and cubed-sphere is no longer "
+             "offered (legacy cube core retired), so this flag is always "
+             "refused.  Benchmark FV3 duo with "
+             "scripts/bench/bench_fv3_duo_spmd_scaling.py.",
     )
     p.add_argument(
         "--latlon-2d", action="store_true",
