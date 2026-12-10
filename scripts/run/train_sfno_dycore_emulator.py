@@ -1,0 +1,293 @@
+#!/usr/bin/env python
+"""Train an SFNO to emulate one 3 h step of the dynamical core.
+
+Data: the stores ``scripts/data/remap_fv3_duo_pairs_to_gaussian.py`` writes
+(``x`` = state at the start, ``y`` = state after the step, on a Gaussian
+grid, NaN where a pressure level has no value).  The grid and the model size
+are arguments; nothing here fixes them.
+
+Network input, per cell: the normalised state (missing values filled with
+zero, i.e. the channel mean), one validity flag per pressure level, the
+surface height and sin/cos latitude.  Output: the normalised state after the
+step, as input + correction.
+
+A state channel that is the same constant in every training input carries no
+information (the vertical velocity: ERA5 start states have none, so it is
+zero in every input and non-zero after the step).  Such a channel is not fed
+to the network, the correction is its whole prediction, and it is normalised
+with the statistics of the targets (vote author / GLM / codex, 2-1).
+
+Loss: the shared area-weighted squared error, with per-entry weights
+``valid(target) * 1 / variance(3 h change of that channel)`` (scaled so the
+largest channel weight is one), so every channel's 3 h change counts alike
+and no missing value is scored.
+
+Held-out whole years (vote author / GLM / codex, 2-1 for the spread):
+validation 1958, 1978, 1998, 2018; test 1959, 1979, 1999, 2020.  The test
+years are never read here.
+
+Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
+full resumable state.  ``run.json`` records the settings, the sample lists
+and the hashes of the statistics and of the grid file; ``--resume`` refuses anything that differs.  The first step refuses to train if any trainable leaf
+has an identically zero or non-finite gradient.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+
+import equinox as eqx
+import numpy as np
+
+VALIDATION_YEARS = (1958, 1978, 1998, 2018)
+TEST_YEARS = (1959, 1979, 1999, 2020)
+N_STATIC = 3  # surface height, sin(lat), cos(lat)
+# Environment switches that change how the transforms are summed; part of the
+# run's identity.
+SH_ENV = ("LEGOESM_SH_GEMM", "LEGOESM_SH_GEMM_BF16", "LEGOESM_SH_CHUNK_SIZE")
+
+
+def split_stores(data_dir):
+    """``{"train": [...], "validation": [...], "test": [...]}`` by start year."""
+    out = {"train": [], "validation": [], "test": []}
+    for p in sorted(Path(data_dir).glob("*.zarr")):
+        year = int(p.name[:4])
+        out["validation" if year in VALIDATION_YEARS else
+            "test" if year in TEST_YEARS else "train"].append(p)
+    return out
+
+
+def load_pair(store):
+    import xarray as xr
+    ds = xr.open_zarr(str(store))
+    return ds["x"].values, ds["y"].values
+
+
+def compute_stats(stores, lat_weights):
+    """Per channel, over the valid cells of ``stores`` (area weighted): mean and
+    std of the input state, of the 3 h change, and of the target state."""
+    w = np.asarray(lat_weights, dtype=np.float64)[:, None, None]
+    acc = np.zeros((3, 3) + (load_pair(stores[0])[0].shape[-1],))
+    for store in stores:
+        x, y = (a.astype(np.float64) for a in load_pair(store))
+        for i, a in enumerate((x, y - x, y)):
+            ok = np.isfinite(a)
+            a = np.where(ok, a, 0.0)
+            acc[i] += [(ok * w).sum((0, 1)), (a * w).sum((0, 1)), (a * a * w).sum((0, 1))]
+    out = {}
+    for name, (n, s1, s2) in zip(("", "change_", "target_"), acc):
+        out[name + "mean"] = s1 / n
+        # a constant channel is exactly zero, not round-off
+        out[name + "std"] = np.sqrt(np.maximum(s2 / n - (s1 / n) ** 2, 0.0))
+    return out
+
+
+def constant_inputs(stats):
+    """State channels with no spread over the training inputs."""
+    return stats["std"] == 0.0
+
+
+def normalisation(stats):
+    """``(mean, std)`` per state channel: the inputs' own, or the targets' for
+    a constant input channel."""
+    const = constant_inputs(stats)
+    return (np.where(const, stats["target_mean"], stats["mean"]),
+            np.where(const, stats["target_std"], stats["std"]))
+
+
+def make_features(stats, static, n_plev):
+    """``(x, y) -> (network input, target, loss weights)``, all fp32 numpy.
+    The input keeps every state channel (zeros for the constant ones, see
+    :class:`Emulator`), then the level flags and the fixed fields."""
+    const = constant_inputs(stats)
+    mean, std = normalisation(stats)
+    for key, v in (("std", std), ("change_std", stats["change_std"])):
+        bad = np.flatnonzero(~(np.isfinite(v) & (v > 0.0)))
+        if bad.size:
+            raise ValueError(f"{key} is not positive and finite for channels {bad.tolist()}")
+    cw = (std / stats["change_std"]) ** 2
+    cw = (cw / cw.max()).astype(np.float32)
+    lat = np.deg2rad(static["lat_deg"])[:, None]
+    oro = np.asarray(static["surface_height_m"], dtype=np.float64)
+    if not oro.std() > 0.0:
+        raise ValueError("surface height is flat or not finite")
+    fixed = np.stack(np.broadcast_arrays(oro / oro.std(), np.sin(lat), np.cos(lat)),
+                     axis=-1).astype(np.float32)
+
+    def features(x, y):
+        valid_y = np.isfinite(y)
+        xn = np.where(np.isfinite(x) & ~const, (x - mean) / std, 0.0).astype(np.float32)
+        yn = np.where(valid_y, (y - mean) / std, 0.0).astype(np.float32)
+        # level validity: the temperature channels (u, v, w, q have the same
+        # pattern; z is valid wherever they are, and slightly further down)
+        flags = np.isfinite(x[..., 1 + n_plev:1 + 2 * n_plev]).astype(np.float32)
+        return np.concatenate([xn, flags, fixed], axis=-1), yn, valid_y * cw
+
+    return features
+
+
+class Emulator(eqx.Module):
+    """``state + network(the input channels in ``keep``)``: the constant state
+    channels are not shown to the network and get the correction alone."""
+    net: eqx.Module
+    keep: tuple = eqx.field(static=True)
+    n_state: int = eqx.field(static=True)
+
+    def __call__(self, x, grid):
+        import jax.numpy as jnp
+        return x[..., :self.n_state] + self.net(x[..., jnp.asarray(self.keep)], grid)
+
+
+def named_leaves(tree):
+    import jax
+    return {jax.tree_util.keystr(p): v
+            for p, v in jax.tree.leaves_with_path(eqx.filter(tree, eqx.is_array))}
+
+
+def build(run, n_state, n_plev, const, grid):
+    """``(model, optimizer)`` of the run recorded in ``run`` (run.json);
+    ``const`` = indices of the constant input state channels."""
+    import jax
+    from legoesm.ml.sfno import SFNO, SFNOConfig
+    from legoesm.ml.training import TrainingConfig, create_optimizer
+    drop = set(np.asarray(const).tolist())
+    keep = tuple(i for i in range(n_state + n_plev + N_STATIC) if i not in drop)
+    config = SFNOConfig(in_channels=len(keep), out_channels=n_state,
+                        embed_dim=run["embed_dim"], n_blocks=run["n_blocks"],
+                        mlp_expansion=4, residual_prediction=False,   # added in Emulator
+                        gradient_checkpoint=False, dropout=0.0,
+                        spectral_weights=run["spectral_weights"])
+    steps_per_epoch = -(-len(run["train"]) // run["batch_size"])
+    tconf = TrainingConfig(warmup_steps=run["warmup_steps"],
+                           total_steps=run["epochs"] * steps_per_epoch)
+    print(f"[CONFIG] {config} {tconf} grid {grid.n_lat}x{grid.n_lon} "
+          f"batch {run['batch_size']} seed {run['seed']}", flush=True)
+    model = Emulator(SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), keep, n_state)
+    return model, create_optimizer(tconf)
+
+
+def require_finite(tree, what):
+    """Every element of every leaf, not one per leaf."""
+    import jax.numpy as jnp
+    bad = [k for k, v in named_leaves(tree).items() if not bool(jnp.all(jnp.isfinite(v)))]
+    if bad:
+        raise SystemExit(f"non-finite {what}: {bad}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--data", required=True, help="directory of remapped stores")
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--embed-dim", type=int, required=True)
+    ap.add_argument("--n-blocks", type=int, required=True)
+    ap.add_argument("--spectral-weights", required=True)
+    ap.add_argument("--epochs", type=int, required=True)
+    ap.add_argument("--batch-size", type=int, required=True)
+    ap.add_argument("--warmup-steps", type=int, required=True)
+    ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--resume", action="store_true",
+                    help="continue from the newest epoch_NNNN.eqx in --out-dir")
+    args = ap.parse_args(argv)
+
+    import jax
+    import jax.numpy as jnp
+    jax.config.update("jax_enable_x64", True)
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.ml.loss import area_weighted_mse
+    from legoesm.ml.training import load_checkpoint, make_train_step, save_checkpoint
+    from legoesm.training.inert_params import assert_no_inert
+
+    data, out = Path(args.data), Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    static = np.load(data / "grid_static.npz")
+    grid = create_gaussian_grid(int(static["n_max"]), dealiasing=str(static["dealiasing"]))
+    n_plev, n_state = static["plev_pa"].size, static["channels"].size
+    stores = split_stores(data)
+    train, val = stores["train"], stores["validation"]
+    if not train:
+        raise SystemExit(f"no training samples in {data}")
+    print(f"[SPLIT] train {len(train)} validation {len(val)} "
+          f"test {len(stores['test'])} (not read)", flush=True)
+
+    # run.json is the run's identity: settings, sample lists, statistics.  A
+    # resume must match it exactly (the schedule length, the shuffling and the
+    # normalisation all follow from it).
+    stats_file, run_file = out / "stats.npz", out / "run.json"
+    saved = sorted(out.glob("epoch_*.eqx"))
+    if not args.resume:
+        if saved or run_file.exists():
+            raise SystemExit(f"{out} holds a run; pass --resume or use a new directory")
+        np.savez(stats_file, **compute_stats(train, grid.weights))
+    elif not (saved and run_file.exists() and stats_file.exists()):
+        raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
+    run = {**{k: v for k, v in vars(args).items() if k != "resume"},
+           "train": [p.name for p in train], "validation": [p.name for p in val],
+           "sh_env": {k: os.environ.get(k, "") for k in SH_ENV},
+           "stats_sha256": hashlib.sha256(stats_file.read_bytes()).hexdigest(),
+           "grid_static_sha256": hashlib.sha256(
+               (data / "grid_static.npz").read_bytes()).hexdigest()}
+    if run["sh_env"]["LEGOESM_SH_GEMM_BF16"] not in ("", "0"):
+        raise SystemExit("LEGOESM_SH_GEMM_BF16 is for inference only; unset it to train")
+    if args.resume:
+        if json.loads(run_file.read_text()) != run:
+            raise SystemExit(f"--resume: settings, samples or statistics differ from {run_file}")
+    else:
+        run_file.write_text(json.dumps(run, indent=1))
+    stats = dict(np.load(stats_file))
+    features = make_features(stats, static, n_plev)
+    const = np.flatnonzero(constant_inputs(stats))
+    print(f"[INPUT] constant in every training input, not fed to the network: "
+          f"{[str(static['channels'][i]) for i in const]}", flush=True)
+
+    def batch(paths):
+        cols = zip(*(features(*load_pair(p)) for p in paths))
+        return tuple(jnp.asarray(np.stack(c)) for c in cols)
+
+    model, optimizer = build(run, n_state, n_plev, const, grid)
+    opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
+    first = 0
+    if args.resume:
+        model, opt_state, done = load_checkpoint((model, opt_state, jnp.asarray(0)), saved[-1])
+        first = int(done) + 1
+        print(f"[RESUME] {saved[-1].name}", flush=True)
+
+    def loss_of(m, x, y, w):
+        return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)
+
+    if first == 0:
+        order = np.random.default_rng([args.seed, 0]).permutation(len(train))
+        grads = eqx.filter_grad(loss_of)(model, *batch([train[i] for i in order[:args.batch_size]]))
+        assert_no_inert(named_leaves(grads))
+        require_finite(grads, "gradient at step one")
+        print(f"[GRADCHECK] {len(named_leaves(grads))} trainable leaves, "
+              "all with non-zero finite gradient", flush=True)
+
+    step = make_train_step(optimizer, grid)
+    validate = eqx.filter_jit(loss_of)
+    for epoch in range(first, args.epochs):
+        tic = time.perf_counter()
+        order = np.random.default_rng([args.seed, epoch]).permutation(len(train))
+        losses = []
+        for s in range(0, len(train), args.batch_size):
+            model, opt_state, loss = step(
+                model, opt_state, *batch([train[i] for i in order[s:s + args.batch_size]]))
+            losses.append(float(loss))
+            if not np.isfinite(losses[-1]):
+                raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
+        row = {"epoch": epoch, "train_loss": float(np.mean(losses)),
+               "validation_loss": (float(np.mean([float(validate(model, *batch([p])))
+                                                  for p in val])) if val else None),
+               "seconds": time.perf_counter() - tic}
+        require_finite((model, opt_state), f"state after epoch {epoch} (not checkpointed)")
+        save_checkpoint((model, opt_state, jnp.asarray(epoch)), out / f"epoch_{epoch:04d}.eqx")
+        with open(out / "metrics.jsonl", "a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(f"[EPOCH] {json.dumps(row)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

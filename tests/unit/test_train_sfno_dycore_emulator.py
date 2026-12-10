@@ -1,0 +1,209 @@
+"""The dycore-emulator trainer: split, statistics, features, checkpoints, resume."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import equinox as eqx
+import jax
+import numpy as np
+import pytest
+import xarray as xr
+
+jax.config.update("jax_enable_x64", True)
+
+from legoesm.grids.gaussian import create_gaussian_grid  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "train_sfno_dycore_emulator",
+    Path(__file__).resolve().parents[2] / "scripts/run/train_sfno_dycore_emulator.py")
+trainer = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = trainer          # the module's dataclass needs to find it
+_spec.loader.exec_module(trainer)
+
+N_PLEV, N_STATE = 2, 13
+W = [9, 10]            # ps, z z, t t, u u, v v, w w, q q
+TAGS = ("1957-01-01T00", "1957-06-01T06", "1958-01-01T00", "1959-01-01T00", "1960-03-01T12")
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    root = tmp_path_factory.mktemp("gauss")
+    grid = create_gaussian_grid(6, dealiasing="quadratic")
+    lat = np.rad2deg(np.asarray(grid.lat))
+    rng = np.random.default_rng(0)
+    np.savez(root / "grid_static.npz", lat_deg=lat, lon_deg=np.rad2deg(np.asarray(grid.lon)),
+             surface_height_m=rng.uniform(0.0, 2000.0, (grid.n_lat, grid.n_lon)).astype(np.float32),
+             channels=np.array([f"c{i}" for i in range(N_STATE)]),
+             plev_pa=np.array([5e4, 1e5]), n_max=6, dealiasing="quadratic")
+    scale = np.linspace(1.0, 50.0, N_STATE)
+    for tag in TAGS:
+        x = (rng.normal(size=(grid.n_lat, grid.n_lon, N_STATE)) * scale + 10.0 * scale)
+        x[..., W] = 0.0                                      # no vertical velocity at the start
+        y = x + 0.1 * scale * rng.normal(size=x.shape)
+        for a in (x, y):
+            a[:2, :5, 2::2] = np.nan                         # lower level missing there
+        xr.Dataset({"x": (("lat", "lon", "channel"), x.astype(np.float32)),
+                    "y": (("lat", "lon", "channel"), y.astype(np.float32))}
+                   ).to_zarr(str(root / f"{tag}.zarr"), mode="w")
+    return root, grid
+
+
+def _args(root, out, epochs, *extra):
+    return ["--data", str(root), "--out-dir", str(out), "--embed-dim", "4", "--n-blocks", "1",
+            "--spectral-weights", "per_degree", "--epochs", str(epochs), "--batch-size", "2",
+            "--warmup-steps", "1", "--seed", "3", *extra]
+
+
+def test_split_holds_out_whole_years(data):
+    root, _ = data
+    s = trainer.split_stores(root)
+    assert [p.name[:4] for p in s["train"]] == ["1957", "1957", "1960"]
+    assert [p.name[:4] for p in s["validation"]] == ["1958"]
+    assert [p.name[:4] for p in s["test"]] == ["1959"]
+    assert not set(trainer.VALIDATION_YEARS) & set(trainer.TEST_YEARS)
+
+
+def test_stats_are_the_masked_area_weighted_moments(data):
+    root, grid = data
+    stores = trainer.split_stores(root)["train"]
+    got = trainer.compute_stats(stores, grid.weights)
+    x = np.stack([trainer.load_pair(p)[0] for p in stores]).astype(np.float64)
+    y = np.stack([trainer.load_pair(p)[1] for p in stores]).astype(np.float64)
+    w = np.broadcast_to(np.asarray(grid.weights)[None, :, None, None], x.shape)
+    for key, a in (("", x), ("change_", y - x), ("target_", y)):
+        ok = np.isfinite(a)
+        mean = np.nansum(a * w, axis=(0, 1, 2)) / (ok * w).sum((0, 1, 2))
+        var = np.nansum((a - mean) ** 2 * w, axis=(0, 1, 2)) / (ok * w).sum((0, 1, 2))
+        np.testing.assert_allclose(got[key + "mean"], mean, rtol=1e-9, atol=1e-9)
+        np.testing.assert_allclose(got[key + "std"], np.sqrt(var), rtol=1e-7, atol=1e-12)
+    assert np.flatnonzero(trainer.constant_inputs(got)).tolist() == W
+
+
+def test_features_fill_flag_and_weight(data):
+    root, grid = data
+    stores = trainer.split_stores(root)["train"]
+    stats = trainer.compute_stats(stores, grid.weights)
+    static = np.load(root / "grid_static.npz")
+    x, y = trainer.load_pair(stores[0])
+    inp, target, weight = trainer.make_features(stats, static, N_PLEV)(x, y)
+    assert inp.shape == (grid.n_lat, grid.n_lon, N_STATE + N_PLEV + 3)
+    assert target.shape == weight.shape == x.shape
+    assert all(a.dtype == np.float32 for a in (inp, target, weight))
+    assert np.all(np.isfinite(inp)) and np.all(np.isfinite(target))
+    missing = np.isnan(x)
+    assert missing.any() and np.all(inp[..., :N_STATE][missing] == 0.0)
+    assert np.all(weight[np.isnan(y)] == 0.0) and weight.max() == 1.0
+    np.testing.assert_array_equal(inp[..., N_STATE:N_STATE + N_PLEV],
+                                  np.isfinite(x[..., 1 + N_PLEV:1 + 2 * N_PLEV]))
+    # a constant input channel: zeros in, target normalised by the targets' statistics
+    assert np.all(inp[..., W] == 0.0)
+    keep = np.isfinite(y[..., W[0]])
+    np.testing.assert_allclose(
+        target[..., W[0]][keep],
+        ((y[..., W[0]] - stats["target_mean"][W[0]]) / stats["target_std"][W[0]])[keep], rtol=1e-5)
+    # weight of a channel = (std / std of its change)^2, largest scaled to one
+    std = np.where(trainer.constant_inputs(stats), stats["target_std"], stats["std"])
+    cw = (std / stats["change_std"]) ** 2
+    np.testing.assert_allclose(weight[-1, -1], cw / cw.max(), rtol=1e-6)
+    np.testing.assert_allclose(inp[..., -2], np.sin(np.deg2rad(static["lat_deg"]))[:, None]
+                               * np.ones(grid.n_lon), rtol=1e-6)
+
+
+def _leaves(path, template):
+    return jax.tree.leaves(eqx.tree_deserialise_leaves(str(path), template))
+
+
+def test_train_checkpoints_every_epoch_and_resumes_exactly(data, tmp_path, capsys, monkeypatch):
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, grid = data
+    a, b = tmp_path / "a", tmp_path / "b"
+    trainer.main(_args(root, a, 2))
+    log = capsys.readouterr().out
+    assert "[GRADCHECK]" in log and "train 3 validation 1 test 1 (not read)" in log
+    assert "not fed to the network: ['c9', 'c10']" in log
+    rows = [json.loads(line) for line in (a / "metrics.jsonl").read_text().splitlines()]
+    assert [r["epoch"] for r in rows] == [0, 1]
+    assert all(np.isfinite(r["train_loss"]) and np.isfinite(r["validation_loss"]) for r in rows)
+    assert sorted(p.name for p in a.glob("epoch_*.eqx")) == ["epoch_0000.eqx", "epoch_0001.eqx"]
+    with pytest.raises(SystemExit, match="--resume"):
+        trainer.main(_args(root, a, 2))
+    # a resume that is not the same run is refused: schedule length, seed
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(root, a, 3, "--resume"))
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(root, a, 2, "--resume")[:-2] + ["9", "--resume"])
+    # ... nor one whose static inputs (surface height) changed
+    import shutil
+    other = tmp_path / "other_data"
+    shutil.copytree(root, other)
+    st = dict(np.load(other / "grid_static.npz"))
+    np.savez(other / "grid_static.npz", **{**st, "surface_height_m": st["surface_height_m"] + 1})
+    run = json.loads((a / "run.json").read_text())
+    (a / "run.json").write_text(json.dumps({**run, "data": str(other)}, indent=1))
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(other, a, 2, "--resume"))
+    (a / "run.json").write_text(json.dumps(run, indent=1))
+    # ... nor one with another transform summation
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(root, a, 2, "--resume"))
+    monkeypatch.delenv("LEGOESM_SH_GEMM")
+    monkeypatch.setenv("LEGOESM_SH_GEMM_BF16", "1")
+    with pytest.raises(SystemExit, match="inference only"):
+        trainer.main(_args(root, tmp_path / "bf16", 2))
+    monkeypatch.delenv("LEGOESM_SH_GEMM_BF16")
+    with pytest.raises(SystemExit, match="no complete run"):
+        trainer.main(_args(root, tmp_path / "empty", 2, "--resume"))
+
+    # the same run, stopped after epoch 0 and resumed: the same epoch 1
+    trainer.main(_args(root, b, 2))
+    (b / "epoch_0001.eqx").unlink()
+    trainer.main(_args(root, b, 2, "--resume"))
+    assert "[RESUME] epoch_0000.eqx" in capsys.readouterr().out
+    import jax.numpy as jnp
+    model, opt = trainer.build(json.loads((a / "run.json").read_text()), N_STATE, N_PLEV, W, grid)
+    # the network never sees the constant channels; the state passes through
+    x = jax.random.normal(jax.random.PRNGKey(1), (grid.n_lat, grid.n_lon, N_STATE + N_PLEV + 3),
+                          dtype=jnp.float32)
+    np.testing.assert_allclose(model(x, grid), model(x.at[..., jnp.asarray(W)].add(5.0), grid)
+                               - 5.0 * np.isin(np.arange(N_STATE), W), atol=1e-5)
+    template = (model, opt.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0))
+    la, lb = _leaves(a / "epoch_0001.eqx", template), _leaves(b / "epoch_0001.eqx", template)
+    l0 = _leaves(a / "epoch_0000.eqx", template)
+    assert len(la) == len(lb) > 5
+    for x, y in zip(la, lb):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
+    assert any(not np.array_equal(np.asarray(x), np.asarray(y)) for x, y in zip(la, l0))
+
+
+def test_an_inert_leaf_stops_the_run_before_any_step(data, tmp_path, monkeypatch):
+    root, _ = data
+    import legoesm.training.inert_params as ip
+
+    def refuse(grads):
+        assert len(grads) > 5 and all(np.all(np.isfinite(v)) for v in grads.values())
+        raise RuntimeError("inert leaf")
+
+    monkeypatch.setattr(ip, "assert_no_inert", refuse)
+    with pytest.raises(RuntimeError, match="inert leaf"):
+        trainer.main(_args(root, tmp_path / "c", 1))
+    assert not list((tmp_path / "c").glob("epoch_*.eqx"))
+
+
+def test_degenerate_statistics_and_partly_bad_leaves_are_refused(data):
+    root, grid = data
+    stats = trainer.compute_stats(trainer.split_stores(root)["train"], grid.weights)
+    static = dict(np.load(root / "grid_static.npz"))
+    flat = {**stats, "change_std": np.where(np.arange(N_STATE) == 4, 0.0, stats["change_std"])}
+    with pytest.raises(ValueError, match=r"change_std .* \[4\]"):
+        trainer.make_features(flat, static, N_PLEV)
+    with pytest.raises(ValueError, match="surface height"):
+        trainer.make_features(stats, {**static, "surface_height_m": np.ones((3, 3))}, N_PLEV)
+    import jax.numpy as jnp
+    trainer.require_finite({"a": jnp.ones(3)}, "x")
+    with pytest.raises(SystemExit, match="non-finite x"):       # one bad element is enough
+        trainer.require_finite({"a": jnp.array([1.0, jnp.nan, 2.0])}, "x")
