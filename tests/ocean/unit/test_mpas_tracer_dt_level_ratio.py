@@ -347,6 +347,8 @@ def test_accel_sink_closes_heat_and_salt(mesh, z_coord, monkeypatch, variant):
         d_sink = _sink(on_m, on, sink) - _sink(on_m, s_on, sink)
         if variant in ("base", "land"):
             assert abs(d_off) <= tol                   # the dt step conserves
+        else:
+            assert abs(d_off) > 1e3 * tol              # the forcing really acts
         assert abs(d_on - d_off) > 1e3 * tol           # the acceleration does not
         assert abs(d_on - d_sink - d_off) <= tol       # ... and the sink holds it
 
