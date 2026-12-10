@@ -334,7 +334,7 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
     # would pass through _replace UNSLICED silently — fail loudly so
     # the scatter/gather pair is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
     if set(global_state._fields) != _expected:
         raise ValueError(
             "scatter_state_mpas_ocean: MPASOceanState schema changed "
@@ -357,6 +357,11 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
         # Prognostic TKE carry: cell-centered (nCells, nlev-1); None when the
         # prognostic TKE closure is off (none-safe — slice only when seeded).
         tke=(None if global_state.tke is None else _cell(global_state.tke)),
+        # Depth-dependent tracer step sink carries: per column, None when off.
+        accel_heat=(None if global_state.accel_heat is None
+                    else _cell(global_state.accel_heat)),
+        accel_salt=(None if global_state.accel_salt is None
+                    else _cell(global_state.accel_salt)),
     )
     return new
 
@@ -379,6 +384,10 @@ def gather_state_mpas_ocean(local_state, partition: VoronoiPartition):
         land_mask=_g(local_state.land_mask, "cell"),
         tke=(None if local_state.tke is None
              else _g(local_state.tke, "cell")),
+        accel_heat=(None if local_state.accel_heat is None
+                    else _g(local_state.accel_heat, "cell")),
+        accel_salt=(None if local_state.accel_salt is None
+                    else _g(local_state.accel_salt, "cell")),
     )
 
 
@@ -409,12 +418,14 @@ def exchange_state_mpas_ocean(local_state, layout: VoronoiPartitionLayout):
     # field would silently pass through UNEXCHANGED — fail loudly so the
     # scatter/gather/exchange triple is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
     # ``tke`` (prognostic TKE carry) is deliberately NOT exchanged: the TKE
     # closure is COLUMN-LOCAL (no lateral stencil reads the carry), halo
     # columns are seeded at scatter, and each rank advances its own columns —
     # a halo copy would be dead traffic. Revisit if TKE advection
-    # (advection_scheme != 'none') ever lands on MPAS.
+    # (advection_scheme != 'none') ever lands on MPAS.  ``accel_heat`` /
+    # ``accel_salt`` (the depth-dependent tracer step's sink) are column
+    # sums each rank adds to from its own columns; not exchanged either.
     if set(local_state._fields) != _expected:
         raise ValueError(
             "exchange_state_mpas_ocean: MPASOceanState schema changed "
