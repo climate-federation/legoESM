@@ -54,7 +54,7 @@ def test_one_sample_holds_the_advanced_state_and_its_budgets(tmp_path):
     dyn, ic = _build(u_solid=20.0)
     view = gen.probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
     ps = float(np.asarray(gen.probe.pressure_levels(dyn, ic, view, [5.0e4])["ps"]).mean())
-    plevs = [0.5 * ps, 2.0 * ps]                     # one inside, one below ground
+    plevs = [0.9 * ps, 2.0 * ps]                     # one inside, one below ground
     ds, attrs = gen.make_sample(dyn, view, ic, DT, 2, plevs)
     ref = dyn.step(dyn.step(ic, DT), DT)
     for k, v in ref["state"].items():
