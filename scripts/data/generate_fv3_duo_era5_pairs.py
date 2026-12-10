@@ -200,6 +200,7 @@ def main(argv=None):
                 grid = probe.make_grid(era5, args.resolution, args.terrain_filter_iter)
                 cfg = FV3DuoConfig(hydrostatic=False, **common)
                 dyn = FV3DuoDynamicsModel(grid, cfg)
+                print(f"[CONFIG] {dyn.config} dt={args.dt}", flush=True)   # resolved
                 col = FV3DuoColumnModel(FV3DuoDynamicsModel(
                     grid, FV3DuoConfig(hydrostatic=True, **common)))
                 view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
