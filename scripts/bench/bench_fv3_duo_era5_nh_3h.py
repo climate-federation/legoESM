@@ -461,7 +461,7 @@ def main(argv=None):
             raise SystemExit("--w-limiter-diag is an NH arm with k_split 1")
         common.update(pre_remap_diag=True)
     # every NH heating run accounts for the heat its rate limiter withholds
-    heat_diag = args.d_con > 1.0e-5 and not args.hydrostatic and args.k_split == 1
+    heat_diag = args.d_con > 1.0e-5 and not args.hydrostatic
     if heat_diag:
         common.update(pre_remap_diag=True)
     if args.pre_remap_diag:
@@ -661,9 +661,7 @@ def main(argv=None):
         say(f"[BUDGET] dissipative heating ON (d_con={args.d_con}"
             f"{'' if args.hydrostatic else ', closure ' + str(args.d_con_nh_closure)}): "
             f"FV3's estimate of the energy its explicit damping removes is returned "
-            f"as heat; no energy fixer"
-            + ("" if args.hydrostatic or heat_diag else
-               "; heat withheld by the rate limiter NOT measured (k_split > 1)"))
+            f"as heat; no energy fixer")
     else:
         say("[BUDGET] fixers active: none; the energy change is the raw one")
     say(f"[W] max|w| t=0 {series['max_w'][0]:.3e} t=end "

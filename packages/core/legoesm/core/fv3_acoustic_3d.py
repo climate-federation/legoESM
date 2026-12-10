@@ -942,6 +942,11 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
 #: dissipative heating rate", K/s); dyn_core.F90:1773-1774 caps the
 #: k >= 3 heating at ``abs(bdt)*delt_max``.
 FV3_DELT_MAX = 1.0
+#: closure "energy" only: the largest cooling one call may apply, as a
+#: fraction of T (the closure's power law has no value at T + dT <= 0).
+#: Not in the Fortran, whose line has no such limit; the cooling it holds
+#: back is part of ``heat_limiter_removed``.
+D_CON_ENERGY_MAX_COOLING_FRAC = 0.5
 
 
 def del2_cubed_3d(ctx, q, km: int, *, cd: float, nmax: int):
@@ -1063,9 +1068,10 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
       order, i.e. deposits ``cp/cv = 1.4`` times the heat it was given.
       ``"energy"`` instead sets ``pt *= (1 + dtmp/T)**(cv/cp)``, which
       warms T by exactly the limited ``dtmp``, so ``cv_air*dT*delp``
-      equals the heat to round-off.  A limited cooling larger than T
-      itself (``T + dtmp <= 0``; possible only for |bdt|*delt_max > T)
-      gives NaN there, not a clipped value.
+      equals the heat to round-off.  A cooling beyond
+      ``D_CON_ENERGY_MAX_COOLING_FRAC`` of T (possible only for
+      |bdt|*delt_max of that size) is held there and the rest reported
+      as withheld.
     * the w-damping part of ``heat`` is per level here (each level's
       d_sw6 reads that level's d_sw2 heat, as in single-loop FV3); the
       split-loop Fortran this lane's oracle was built from shares ONE 2-D
@@ -1073,8 +1079,8 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
       (dyn_core.F90:914-966, :1218-1260), so a level does not read its
       own w heat there.
     * ``heat_limiter_removed`` (``(6, n, n, 2)``: net and sum over levels
-      of the magnitudes, Pa m2/s2) covers this call only, so
-      ``fv_dynamics_step`` reports it for ``k_split == 1`` alone.
+      of the magnitudes, Pa m2/s2) covers this call;
+      ``fv_dynamics_step`` sums it over the step's remap cycles.
     """
     if not hydrostatic:
         return _apply_dissipative_heating_nh(ctx, state, heat, km, cfg=cfg,
@@ -1163,9 +1169,17 @@ def _apply_dissipative_heating_nh(ctx, state, heat, km: int, *, cfg, cp_air,
     if cfg.d_con_nh_closure == "fortran":
         pt_new = ptw + dlim / pkz                            # :1796
     else:
+        # cooling held to D_CON_ENERGY_MAX_COOLING_FRAC of T (C1, same
+        # relative width); exactly dlim above the band
+        tw = ptw * pkz
+        wf = cfg.d_con_limiter_width_frac
+        y = dlim / (D_CON_ENERGY_MAX_COOLING_FRAC * tw)
+        dlim = jnp.where(
+            y >= -1.0 + 0.5 * wf, dlim,
+            D_CON_ENERGY_MAX_COOLING_FRAC * tw * smooth_max_c1(y, -1.0, wf))
         # T = pt*pkz and pkz ~ pt**k1k at fixed delp, delz: this warms T
         # by exactly dlim (1 - akap = cv/cp)
-        pt_new = ptw * (1.0 + dlim / (ptw * pkz)) ** (1.0 - akap)
+        pt_new = ptw * (1.0 + dlim / tw) ** (1.0 - akap)
     # withheld heat per column, [net, sum of |.|]: levels of opposite sign
     # cancel in the net, never in the second; exactly 0 where dlim is dtmp
     cut = cv_air * delp * (dtmp - dlim)

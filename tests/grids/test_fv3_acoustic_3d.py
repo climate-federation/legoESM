@@ -703,12 +703,45 @@ def _nh_T(st):
     return pt * np.exp(AKAP / (1.0 - AKAP) * np.log(rdg * dp / np.asarray(st["delz"]) * pt))
 
 
-def _nh_apply(jctx, st, heat, **kw):
+def _nh_apply(jctx, st, heat, bdt=DT_ATMOS, **kw):
     from legoesm.core.fv3_duo_stepper import SWConfig
     cfg = SWConfig(damp_v=0.2, nord=1, d_con=1.0, **kw)
     return cfg, jac.apply_dissipative_heating_3d(
-        jctx, st, heat, None, KM, cfg=cfg, cp_air=CP_AIR, bdt=DT_ATMOS,
+        jctx, st, heat, None, KM, cfg=cfg, cp_air=CP_AIR, bdt=bdt,
         hydrostatic=False, akap=AKAP)
+
+
+@pytest.mark.parametrize("wf", [0.0, 0.1])
+def test_nh_energy_closure_holds_a_cooling_larger_than_T_and_reports_it(jctx, wf):
+    """A cooling the rate limit lets through (huge |bdt|) but larger
+    than T: theta stays finite, T keeps at least
+    (1 - D_CON_ENERGY_MAX_COOLING_FRAC) of itself, and heat applied + heat
+    reported withheld is the heat asked for, per column (RULE 0)."""
+    heat, st = _nh_heat_fixture(jctx, scale=5.0e6)
+    w = slice(NG, NG + N)
+    cv = CP_AIR * (1.0 - AKAP)
+    dp = np.asarray(st["delp"])[:, w, w, :]
+    t0 = _nh_T(st)
+    heat = heat * 2.0e4                  # dT of order -1e4..+1e4 K asked
+    cfg, (out, _, cut) = _nh_apply(jctx, st, heat, bdt=1.0e7, d_con_nh_closure="energy",
+                                   d_con_limiter_width_frac=wf)
+    want = np.asarray(jac._smoothed_heat_window(jctx, heat, KM, cfg))
+    assert (want / (cv * dp) < -1.2 * t0).any()         # the case is reached
+    t1 = _nh_T(out)
+    assert np.isfinite(t1).all()
+    assert (t1 >= (1.0 - jac.D_CON_ENERGY_MAX_COOLING_FRAC) * t0 * (1.0 - 1e-12)).all()
+    got = (cv * (t1 - t0) * dp).sum(-1) + np.asarray(cut)[..., 0]
+    np.testing.assert_allclose(got, want.sum(-1), rtol=1e-9,
+                               atol=1e-9 * np.abs(want).sum(-1).max())
+    assert np.asarray(cut)[..., 1].max() > 0.0
+
+    def tot(a):                          # differentiable through the hold
+        o = _nh_apply(jctx, st, a * heat, bdt=1.0e7, d_con_nh_closure="energy",
+                      d_con_limiter_width_frac=wf)[1][0]
+        return jnp.sum((o["pt"] - st["pt"]) ** 2)
+    g = float(jax.grad(tot)(1.0))
+    fd = float((tot(1.0 + 1e-6) - tot(1.0 - 1e-6)) / 2e-6)
+    assert np.isfinite(g) and g != 0.0 and abs(g - fd) <= 1e-5 * abs(g)
 
 
 def test_nh_dissipative_heating_energy_closure_and_the_fortran_line(jctx):

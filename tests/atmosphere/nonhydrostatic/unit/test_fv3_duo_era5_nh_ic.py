@@ -477,3 +477,23 @@ def test_l64_table_holds_high_terrain_where_l40_cannot():
             km, ak / constants.p_ref, bk, p_ref=constants.p_ref))
     print(f"p_s floors [Pa]: {floors}")
     assert floors["fv3_l40"] > 50550.0 > floors["fv3_l64_gfs"]
+
+
+def test_withheld_heat_is_summed_over_the_remap_cycles(monkeypatch):
+    """k_split = 2: each remap cycle's limiter-withheld heat is in the
+    step's ``heat_limiter_removed`` (a stand-in of 1 per cycle sums to 2)."""
+    import jax.numpy as jnp
+    import legoesm.core.fv3_acoustic_3d as jac
+    real = jac._apply_dissipative_heating_nh
+
+    def ones(*a, **k):
+        state, pkz, cut = real(*a, **k)
+        return state, pkz, jnp.ones_like(cut)
+    monkeypatch.setattr(jac, "_apply_dissipative_heating_nh", ones)
+    for k_split in (1, 2):
+        dyn, b = _build(u_solid=30.0, pre_remap_diag=True, k_split=k_split,
+                        d_con=1.0, d_con_nh_closure="energy")
+        dyn.step(b, DT)
+        cut = np.asarray(dyn.last_pre_remap["heat_limiter_removed"])
+        assert cut.shape == (6, N, N, 2) and (cut == float(k_split)).all()
+
