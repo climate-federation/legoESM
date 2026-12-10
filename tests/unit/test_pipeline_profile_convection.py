@@ -42,21 +42,6 @@ PROFILE_SCHEMES = (
     "zhang_mcfarlane", "kain_fritsch", "emanuel", "bechtold",
 )
 
-# ZM on the cube/lat-lon PhysicsPipeline lane is unbuilt on main: the lane is
-# refused (CMT would be dropped) and the pipeline never passes ZM the carried
-# PBL height, which ZM requires (no fallback, #2085).  feat/zm-cmt-latlon
-# builds both.  strict + raises=ValueError: once the refusal is lifted the
-# refusal assertion in ``_pipeline_step`` fails instead of raising ValueError,
-# so these go red and that PR must make them pass and drop this mark.
-_ZM_UNBUILT = pytest.mark.xfail(
-    strict=True, raises=ValueError,
-    reason="ZM pipeline lane unbuilt on main (refused, no pblh); feat/zm-cmt-latlon")
-
-
-def _zm_xfail(*schemes):
-    return [pytest.param(s, marks=_ZM_UNBUILT) if s == "zhang_mcfarlane" else s
-            for s in schemes]
-
 
 @pytest.fixture(scope="module")
 def setup():
@@ -126,11 +111,20 @@ def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
     else:
         config.validate_strict()
     pipe = build_physics_pipeline(grid, sigma, config)
-    return pipe.physics_step_no_rad(
-        f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], conv_prog,
-        f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
-        f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"], **step_kw,
-    )
+    args = (f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], conv_prog,
+            f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
+            f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"])
+    if scheme == "zhang_mcfarlane":
+        # ZM on this lane is unbuilt on main: besides the refusal above, the
+        # pipeline never passes ZM the carried PBL height, which ZM requires
+        # (no fallback, #2085).  feat/zm-cmt-latlon builds both.  Require
+        # exactly that error, then xfail; any other error, or the call
+        # succeeding, fails the test, so that PR must remove this branch.
+        with pytest.raises(ValueError, match=r"no PBL height \(pblh\)"):
+            pipe.physics_step_no_rad(*args, **step_kw)
+        pytest.xfail("ZM pipeline lane unbuilt on main (refused, no pblh); "
+                     "feat/zm-cmt-latlon")
+    return pipe.physics_step_no_rad(*args, **step_kw)
 
 
 def test_zm_refused_on_pipeline_lane():
@@ -145,7 +139,6 @@ def test_zm_refused_on_pipeline_lane():
     _assert_only_zm_cmt_refusal(config)
 
 
-@_ZM_UNBUILT
 def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
     """CAM6 ZM evaporates convective rain at ``ke*(1-cldfrc)*(1-RH)*sqrt(flx)``
     with the previous step's total cloud fraction.  The pipeline threads the
@@ -165,7 +158,7 @@ def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
 
 class TestBridgeEquivalence:
 
-    @pytest.mark.parametrize("scheme", _zm_xfail(*PROFILE_SCHEMES, "kuo"))
+    @pytest.mark.parametrize("scheme", PROFILE_SCHEMES + ("kuo",))
     def test_pipeline_matches_bridge(self, setup, scheme):
         grid, sigma, f, state = setup
         base = _pipeline_step(grid, sigma, f, "none")
@@ -242,7 +235,7 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
 
 class TestCarryAndFiring:
 
-    @pytest.mark.parametrize("scheme", _zm_xfail(*PROFILE_SCHEMES))
+    @pytest.mark.parametrize("scheme", PROFILE_SCHEMES)
     def test_profile_carry_shape_stable(self, setup, scheme):
         grid, sigma, f, _ = setup
         ncol = int(np.prod(f["p_s"].shape))
@@ -253,7 +246,7 @@ class TestCarryAndFiring:
         assert bool(jnp.all(jnp.isfinite(out2.conv_prog)))
 
     @pytest.mark.parametrize(
-        "scheme", _zm_xfail("zhang_mcfarlane", "kain_fritsch", "bechtold"),
+        "scheme", ["zhang_mcfarlane", "kain_fritsch", "bechtold"],
     )
     def test_scheme_fires_on_unstable_column(self, setup, scheme):
         grid, sigma, f, _ = setup
