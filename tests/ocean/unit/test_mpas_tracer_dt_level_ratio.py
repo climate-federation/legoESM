@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import legoesm.ocean.dynamics.ocean_model_mpas as omm
 import numpy as np
 import pytest
-
-import legoesm.ocean.dynamics.ocean_model_mpas as omm
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
 from legoesm.ocean.freshwater import FreshwaterForcing
@@ -24,6 +23,7 @@ from legoesm.ocean.physics.lateral_mixing.mle import MLEConfig
 from legoesm.ocean.physics.vertical_mixing.implicit_solver import (
     implicit_vertical_diffusion_ocean,
 )
+from legoesm.ocean.sponge import SpongeForcing
 from legoesm.ocean.vertical import (
     create_ocean_z_star,
     flux_form_vertical_tracer_advection_tvd,
@@ -236,7 +236,11 @@ def test_all_ones_is_bitwise_off(mesh, z_coord):
     ones = m1.step(m1.seed_accel_sink(s0), 600.0, freshwater=fw)
     for a, b in ((off.T, ones.T), (off.S, ones.S), (off.u, ones.u), (off.eta, ones.eta)):
         np.testing.assert_array_equal(np.asarray(a.data), np.asarray(b.data))
-    assert not np.any(np.asarray(ones.accel_heat.data)) and not np.any(np.asarray(ones.accel_salt.data))
+    # All-ones: the (r-1) terms are exactly 0; the implicit term records only
+    # the dt solve's own round-off (still part of the closed inventory).
+    for tr, sink in (("T", ones.accel_heat), ("S", ones.accel_salt)):
+        col = np.abs(np.asarray(getattr(s0, tr).data)).sum(-1).max() * 500.0
+        assert np.abs(np.asarray(sink.data)).max() <= 1e-13 * col
 
 
 def test_jit_matches_eager(mesh, z_coord):
@@ -301,33 +305,50 @@ def _varied_state(mesh, z_coord, land_lat=None):
                        S=s0.S.replace(data=jnp.asarray(S)))
 
 
-@pytest.mark.parametrize("extra, land_lat", [({}, None), ({"gm_redi": GMRediConfig()}, None),
-                                             ({"mle": MLEConfig()}, None), ({}, 60.0)])
-def test_accel_sink_closes_heat_and_salt(mesh, z_coord, extra, land_lat):
-    """One step, no surface or freshwater forcing, every accelerated stage
-    active (explicit diffusion, implicit vertical diffusion, TVD advection,
-    optionally GM/Redi).  The unaccelerated step conserves heat and salt
-    (in - out - d(storage) = 0); with the ratio on, the physical inventory
-    moves and the sink carries exactly that move:
-    d(sum A h T) - d(sum A accel_heat) = 0 to round-off, same for salt."""
-    s0 = _varied_state(mesh, z_coord, land_lat)
-    if land_lat is not None:
+@pytest.mark.parametrize("variant", ["base", "land", "sponge", "gm", "mle"])
+def test_accel_sink_closes_heat_and_salt(mesh, z_coord, monkeypatch, variant):
+    """One step from the same state, unaccelerated (OFF) and accelerated
+    (ON): every term the two arms share cancels, so
+    d(sum A h T)_ON - d(sum A accel_heat) = d(sum A h T)_OFF to round-off,
+    same for salt.  "base"/"land": explicit horizontal diffusion, implicit
+    vertical diffusion, TVD advection, no forcing, so OFF also conserves.
+    "sponge": restoring in the explicit tendency at accelerated levels.
+    "gm"/"mle": that slot frozen to a constant tendency (it acts at every
+    level, so its accelerated extra is non-zero)."""
+    s0 = _varied_state(mesh, z_coord, 60.0 if variant == "land" else None)
+    if variant == "land":
         assert 0 < float(np.mean(np.asarray(s0.land_mask.data))) < 1
-    kw = dict(tracer_advection="tvd", K_v=1e-2, **extra)
+    kw = dict(tracer_advection="tvd", K_v=1e-2)
+    step_kw = {}
+
+    def const_tend(T, S, *a, **k):
+        return jnp.full_like(T, 1e-6), jnp.full_like(S, 1e-7)
+    if variant == "gm":
+        monkeypatch.setattr(omm, "gm_redi_tracer_tendency_mpas", const_tend)
+        kw["gm_redi"] = GMRediConfig()
+    if variant == "mle":
+        monkeypatch.setattr(mle_mpas, "mle_tracer_tendency_mpas", const_tend)
+        kw["mle"] = MLEConfig()
+    if variant == "sponge":
+        lat = np.degrees(np.asarray(mesh.latCell))
+        step_kw["sponge"] = SpongeForcing(
+            gamma=jnp.asarray(np.where(np.abs(lat) > 45.0, 1.0 / 86400.0, 0.0)),
+            T_ref=s0.T.data + 1.0, S_ref=s0.S.data + 0.1)
     off_m = _model(mesh, z_coord, None, **kw)
     on_m = _model(mesh, z_coord, R, **kw)
-    off = off_m.step(s0, 3600.0)
+    off = off_m.step(s0, 3600.0, **step_kw)
     s_on = on_m.seed_accel_sink(s0)
-    on = on_m.step(s_on, 3600.0)
+    on = on_m.step(s_on, 3600.0, **step_kw)
     for tr, sink in (("T", "accel_heat"), ("S", "accel_salt")):
         q0 = _content(off_m, s0, tr)
-        scale = 1e-13 * abs(q0)
+        tol = 1e-13 * abs(q0)
         d_off = _content(off_m, off, tr) - q0
         d_on = _content(on_m, on, tr) - q0
         d_sink = _sink(on_m, on, sink) - _sink(on_m, s_on, sink)
-        assert abs(d_off) <= scale                     # dt step conserves
-        assert abs(d_on) > 1e3 * scale                 # the acceleration does not
-        assert abs(d_on - d_sink) <= scale             # ... and the sink holds it
+        if variant in ("base", "land"):
+            assert abs(d_off) <= tol                   # the dt step conserves
+        assert abs(d_on - d_off) > 1e3 * tol           # the acceleration does not
+        assert abs(d_on - d_sink - d_off) <= tol       # ... and the sink holds it
 
 
 def test_accel_sink_accumulates_and_is_off_when_ratio_off(mesh, z_coord):
