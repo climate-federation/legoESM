@@ -2909,6 +2909,7 @@ _MG2_AIR_VISC_EXP = 0.85
 _MG2_AIR_MOLAR_MASS = 28.96e-3        # [kg/mol], mean free path
 _MG2_R_UNIVERSAL = 8.314409           # [J/(mol K)], mean free path
 _MG2_BOLTZMANN = 1.381e-23            # [J/K], aerosol Brownian diffusivity
+_MG2_MFP_SPEED_FACTOR = 8.0           # mean thermal speed sqrt(8 R T/(pi M)) in the mean free path
 _MG2_SLIP = (1.257, 0.4, 1.1)         # Cunningham slip correction
 _MG2_CONTACT_MASS_DIV = 3.0           # pi/3 in mnucct
 # microp_aero.F90 bulk branch: rn_dst [m], the contact-nuclei radii of the four dust bins
@@ -2951,7 +2952,7 @@ def mg2_droplet_freezing(T, p, q_cic, N_cic, pgam, lamc, relvar, nacon, config):
               * constants.rho_water * _rising3(pgam + 4.0) / lam3)
     tcnt = jnp.maximum(_MG2_CONTACT_T_REF_K - T, 0.0) ** _MG2_CONTACT_T_EXP
     visc = _MG2_AIR_VISC * (T / _MG2_AIR_VISC_T_REF_K) ** _MG2_AIR_VISC_EXP
-    mfp = 2.0 * visc / (p * jnp.sqrt(8.0 * _MG2_AIR_MOLAR_MASS / (jnp.pi * _MG2_R_UNIVERSAL * T)))
+    mfp = 2.0 * visc / (p * jnp.sqrt(_MG2_MFP_SPEED_FACTOR * _MG2_AIR_MOLAR_MASS / (jnp.pi * _MG2_R_UNIVERSAL * T)))
     a, b, c = _MG2_SLIP
     contact = jnp.zeros_like(T)
     for k, r in enumerate(MG2_DUST_CONTACT_RADII_M):      # dot_product, bin order
