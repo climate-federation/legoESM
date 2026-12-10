@@ -1066,6 +1066,9 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
       function of ``pt`` at fixed ``delp``/``delz`` (``T = pt*pkz ~
       pt**(cp/cv)``), that line warms T by ``(cp/cv)*dtmp`` to first
       order, i.e. deposits ``cp/cv = 1.4`` times the heat it was given.
+      MEASURED 2026-12-10, C192 L64, 3 h from ERA5, double precision,
+      global energy rate: heating off -0.532, ``"energy"`` -0.261,
+      ``"fortran"`` -0.153 W/m2 (heat returned 0.271 vs 0.379 = 1.40x).
       ``"energy"`` instead sets ``pt *= (1 + dtmp/T)**(cv/cp)``, which
       warms T by exactly the limited ``dtmp``, so ``cv_air*dT*delp``
       equals the heat to round-off.  A cooling beyond
