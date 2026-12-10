@@ -381,6 +381,9 @@ def main(argv=None):
                     help="budget the energy change of each step in two parts: "
                          "before the vertical remap (acoustic loop, damping, "
                          "tracer transport) and the remap itself")
+    ap.add_argument("--hord-dyn", type=int, default=None,
+                    help="attribution arm: FV3 horizontal transport scheme of the "
+                         "dynamics (5, 6 = the deck, 8); unset = the deck")
     ap.add_argument("--d-con", type=float, default=0.0,
                     help="FV3 dissipative heating (0 = off, the model default; "
                          "ported on the hydrostatic core only)")
@@ -446,6 +449,8 @@ def main(argv=None):
         if not args.hydrostatic:
             raise SystemExit("--d-con is ported on the hydrostatic core only")
         common.update(d_con=args.d_con)
+    if args.hord_dyn is not None:
+        common.update(hord_dyn=args.hord_dyn)
     if args.pre_remap_diag:
         if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
             raise SystemExit("--pre-remap-diag is a one-device NH arm with k_split 1 "

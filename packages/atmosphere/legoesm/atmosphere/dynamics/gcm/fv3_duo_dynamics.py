@@ -222,6 +222,12 @@ class FV3DuoConfig(NamedTuple):
     #: the NH arm), for per-operator budgets.  Prognostic fields are
     #: unchanged.
     pre_remap_diag: bool = False
+    #: ATTRIBUTION SWITCH (default None = the deck's 6, the same program):
+    #: FV3's horizontal transport scheme for momentum, vorticity, mass and
+    #: heat (hord_mt / hord_vt / hord_dp / hord_tm) -- 5 = the unlimited
+    #: scheme with the weakest 2-dx filter, 6 = the deck, 8 = monotone
+    #: PPM.  Outside the certified deck; tracers keep the deck's scheme.
+    hord_dyn: int | None = None
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -240,7 +246,7 @@ def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
 def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
                 sponge_del2_top_layers: int = 0,
                 sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0,
-                d_con: float = 0.0):
+                d_con: float = 0.0, hord_dyn: int | None = None):
     """The duo's ``SWConfig`` deck with the B2 knobs applied: the union of
     the transport deck (``DUO_DECK_CFG``) and the tail deck
     (``DUO_TAIL_CFG``) -- disjoint except for the three keys they share
@@ -288,8 +294,12 @@ def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
         vtdm4 = float(d4_bg) / 3.0
     if not (np.isfinite(vtdm4) and vtdm4 >= 0.0):
         raise ValueError(f"vtdm4 must be finite and >= 0, got {vtdm4}")
+    if hord_dyn not in (None, 5, 6, 8):
+        raise ValueError(f"hord_dyn must be None, 5, 6 or 8, got {hord_dyn!r}")
+    hords = ({} if hord_dyn is None else
+             {k: int(hord_dyn) for k in ("hord_mt", "hord_vt", "hord_tm", "hord_dp")})
     deck = SWConfig.from_mapping({
-        **DUO_DECK_CFG, **DUO_TAIL_CFG, "nord": int(nord), "d4_bg": float(d4_bg),
+        **DUO_DECK_CFG, **DUO_TAIL_CFG, **hords, "nord": int(nord), "d4_bg": float(d4_bg),
         "nord_v": nord_v, "damp_v": float(vtdm4),
         "sponge_del2_top_layers": int(sponge_del2_top_layers),
         "sponge_del2_top_factor": float(sponge_del2_top_factor),
@@ -625,7 +635,8 @@ class FV3DuoDynamicsModel:
                 nord=config.nord, d4_bg=config.d4_bg, vtdm4=config.vtdm4,
                 sponge_del2_top_layers=config.sponge_del2_top_layers,
                 sponge_del2_top_factor=config.sponge_del2_top_factor,
-                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con),
+                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con,
+                hord_dyn=config.hord_dyn),
             ptop=self._ptop, ak=self._ak, bk=self._bk,
             akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
             kord_mt=config.kord_mt, kord_tm=config.kord_tm,

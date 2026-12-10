@@ -219,6 +219,25 @@ def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
     assert abs(probe.budgets(dyn, wrong, view)["energy"] / e0 - 1.0) > 1e-2
 
 
+def test_hord_dyn_is_the_deck_unless_set_and_then_changes_the_step():
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoDynamicsModel, duo_sw_deck)
+    kw = dict(nord=1, d4_bg=0.05)
+    deck = duo_sw_deck(**kw)
+    assert duo_sw_deck(hord_dyn=None, **kw) == deck == duo_sw_deck(hord_dyn=6, **kw)
+    five = duo_sw_deck(hord_dyn=5, **kw)
+    assert (five.hord_mt, five.hord_vt, five.hord_tm, five.hord_dp) == (5, 5, 5, 5)
+    assert five.hord_tr == deck.hord_tr and five._replace(
+        hord_mt=6, hord_vt=6, hord_tm=6, hord_dp=6) == deck
+    with pytest.raises(ValueError, match="hord_dyn"):
+        duo_sw_deck(hord_dyn=7, **kw)
+    dyn, b = _build(u_solid=20.0)
+    ref = dyn.step(b, DT)
+    out = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(hord_dyn=5)).step(b, DT)
+    assert np.isfinite(np.asarray(out["state"]["u"])).all()
+    assert not np.array_equal(np.asarray(out["state"]["u"]), np.asarray(ref["state"]["u"]))
+
+
 def test_max_wind_and_cfl_on_a_solid_body_wind():
     """u = U cos(lat): the reported maximum is U and CFL = U dt / dx_min."""
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
