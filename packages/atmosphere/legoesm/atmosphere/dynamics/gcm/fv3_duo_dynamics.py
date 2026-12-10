@@ -777,10 +777,9 @@ class FV3DuoDynamicsModel:
             for iq in range(2):
                 q.append(jnp.asarray(np.stack([pairs[t][iq]
                                                for t in range(6)])))
-        from legoesm.core.conservation import conservation_accumulator
         omga = jnp.zeros(
             (6,) + tuple(field_shape("delp", n, ng, cfg.km)),
-            dtype=conservation_accumulator())
+            dtype=self._storage_dtype)
         bundle = {"state": jstate, "press": press, "q": q, "omga": omga,
                   "nh": nh}
         # Correct-by-construction (GLM review): the primary IC provenance

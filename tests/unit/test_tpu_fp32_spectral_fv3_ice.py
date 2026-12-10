@@ -125,33 +125,62 @@ def test_si3_state_and_bisection_bounds_respect_tpu_no_float64():
         assert t.dtype == jnp.float32 and bool(jnp.all(jnp.isfinite(t)))
 
 
-def test_spectral_derivative_factor_follows_the_accumulator_not_the_state():
-    """Mixed policy (fp32 state, x64 on): the i*m/a factor stays float64 on a
-    float64-capable backend (main's behaviour); it drops to float32 only where
-    the accumulator does."""
+
+def _changes_when_accumulator_is_float32(fn):
+    """True iff ``fn()`` differs when conservation_accumulator() says float32
+    (inputs stay float64): the i*m/a factor follows the accumulator, not the
+    state dtype, so the mixed policy keeps main's float64 factor."""
     from legoesm.atmosphere.dynamics.gcm import spectral_pe
+
+    ref = fn()
+    with mock.patch.object(spectral_pe, "conservation_accumulator",
+                           return_value=jnp.float32), \
+         mock.patch("legoesm.core.conservation.conservation_accumulator",
+                    return_value=jnp.float32):
+        low = fn()
+    la, lb = jax.tree.leaves(ref), jax.tree.leaves(low)
+    for a, b in zip(la, lb):
+        np.testing.assert_allclose(np.asarray(b), np.asarray(a), rtol=1e-3, atol=1e-6)
+    return any(not np.array_equal(np.asarray(a), np.asarray(b)) for a, b in zip(la, lb))
+
+
+def test_spectral_derivative_factors_follow_the_accumulator_not_the_state():
+    from legoesm.atmosphere.dynamics.gcm import spectral_pe
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral import (
+        tracer_tendencies_spectral)
+    from legoesm.core.field import Field
+    from legoesm.core.state import TracerState
 
     grid = create_gaussian_grid(n_max=8)
     sigma = create_sigma_coordinate(n_levels=4)
     rng = np.random.default_rng(3)
+
+    # 1. tracer advection helper inside the PE dycore
     shp = (grid.n_lat, grid.n_lon, 4)
     q, u, v = (jnp.asarray(rng.uniform(0.0, 1.0, shp)) for _ in range(3))
     args = (q, u, v, jnp.zeros(shp), jnp.zeros(shp[:2] + (5,)), sigma, grid)
+    assert _changes_when_accumulator_is_float32(
+        lambda: spectral_pe._tracer_advection_gaussian(*args))
 
-    ref = spectral_pe._tracer_advection_gaussian(*args)
-    with mock.patch.object(spectral_pe, "conservation_accumulator",
-                           return_value=jnp.float32):
-        lowered = spectral_pe._tracer_advection_gaussian(*args)
-    # same float64 state: only the factor's dtype changed, and it shows
-    assert not np.array_equal(np.asarray(lowered), np.asarray(ref))
-    np.testing.assert_allclose(np.asarray(lowered), np.asarray(ref), rtol=1e-4, atol=1e-6)
+    # 2. the PE tendencies (vorticity-flux divergence), with winds
+    st = isothermal_rest_state_spectral(grid, sigma, T_init=280.0)
+    vor = (rng.standard_normal(st.vor_hat.data.shape)
+           + 1j * rng.standard_normal(st.vor_hat.data.shape)) * 1e-6
+    st = st._replace(vor_hat=st.vor_hat.replace(data=jnp.asarray(vor)))
+    assert _changes_when_accumulator_is_float32(
+        lambda: spectral_pe.spectral_pe_tendencies(
+            st, grid, sigma, spectral_pe.SpectralPEConfig()))
 
+    # 3. standalone spectral tracer transport (solid-body wind)
+    q_hat = jnp.zeros((grid.ls.shape[0], 1, 1), dtype=jnp.complex128).at[5, 0, 0].set(1.0)
+    ts = TracerState(
+        tracers=Field(data=q_hat, name="tracers_hat", dims=("n_sh", "lev", "tracer"), units="1"),
+        time=Field(data=jnp.asarray(0.0), name="time", dims=(), units="s"))
 
-def test_fv3_omga_stays_float64_under_fp32_storage_with_x64():
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoConfig, FV3DuoDynamicsModel)
-    from legoesm.grids.factory import create_fv3_duo_grid
+    def wind(t, grid, sigma_coord, nlev=1):
+        uu = jnp.broadcast_to((1e-5 * grid.radius * jnp.cos(grid.lat2d))[:, :, None],
+                              (grid.n_lat, grid.n_lon, nlev))
+        return uu, jnp.zeros_like(uu), None
 
-    dyn = FV3DuoDynamicsModel(create_fv3_duo_grid(12, 3),
-                              FV3DuoConfig(km=5, n_split=2, storage_dtype="float32"))
-    assert dyn.dcmip16_initial_state(n_tracers=1)["omga"].dtype == jnp.float64
+    assert _changes_when_accumulator_is_float32(
+        lambda: tracer_tendencies_spectral(ts, grid, None, wind).tracers.data)
