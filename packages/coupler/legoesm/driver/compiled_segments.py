@@ -1387,8 +1387,8 @@ class _SplitStepLocals(NamedTuple):
     ice_T_skin_new: object = None
     phys_turb_dq_v: object = None
     phys_evap_sfc: object = None
-    phys_pblh: object = None
     phys_sundqvist_carry: object = None
+    phys_pblh: object = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")

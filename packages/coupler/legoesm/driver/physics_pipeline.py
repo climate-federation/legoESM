@@ -3618,8 +3618,8 @@ class PhysicsPipeline:
                          conv_precip_frozen=None, ice_T_skin=None,
                          cell_area=None, dq_v_dt_dyn=None,
                          turb_dq_v_prev=None, evap_sfc_prev=None,
-                         zm_pblh_prev=None,
-                         zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None):
+                         zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None,
+                         zm_pblh_prev=None):
 
             # Sundqvist gscond carry (grid shape); all three or none.
             _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
