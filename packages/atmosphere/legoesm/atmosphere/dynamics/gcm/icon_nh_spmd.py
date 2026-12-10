@@ -84,15 +84,12 @@ class ICONShardedStep:
             if len({a.dtype for a in cells + edges}) > 1:
                 raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
 
-            def repair(fields, fix):
-                # Same values as a[fix]: fix is the identity on real rows and
-                # points every unused row at row fix[0].
-                real = fix == jnp.arange(fix.shape[0])
-                return tuple(jnp.where(real.reshape((-1,) + (1,) * (a.ndim - 1)),
-                                       a, a[fix[0]]) for a in fields)
+            # Per-field row gather. A mask select carrying the same values
+            # (fix is identity on real rows) broke the bitwise parity test at
+            # ~1e-11 relative on CPU, so the gather stays.
             cl, el = ppermute_halo_fill(tuple(cells), tuple(edges), halo_sl, perms,
                                         max_l["c"], max_l["e"])
-            return repair(cl, cfix), repair(el, efix)
+            return tuple(a[cfix] for a in cl), tuple(a[efix] for a in el)
 
         def body(state, dt, sh, halo_sl, cfix, efix):
             sh, cfix, efix = [a[0] for a in sh], cfix[0], efix[0]
