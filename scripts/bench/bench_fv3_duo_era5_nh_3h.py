@@ -646,7 +646,9 @@ def main(argv=None):
             f"{lim['heat_cols']} column-steps; net heat withheld {lim['heat_j']:.3e} J = "
             f"{lim['heat_j'] / cell_s:.2e} W/m2 mean, sum of magnitudes "
             f"{lim['heat_abs_j']:.3e} J = {lim['heat_abs_j'] / cell_s:.2e} W/m2 "
-            f"(heat the damping removed and the limiter did not return)")
+            f"(heat the damping removed and the limiter did not return"
+            + ("; FV3's line deposits cp/cv times the heat it applies, an excess "
+               "that is not in this number)" if args.d_con_nh_closure == "fortran" else ")"))
     if args.pre_remap_diag:
         parts = {}
         for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
