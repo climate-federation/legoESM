@@ -181,8 +181,16 @@ def test_uniform_tracer_under_rain_matches_unaccelerated(mesh, z_coord, closure)
     off = _model(mesh, z_coord, None, **kw).step(s0, 600.0, freshwater=fw)
     m = _model(mesh, z_coord, R, **kw)
     on = m.step(m.seed_accel_sink(s0), 600.0, freshwater=fw)
-    deep_change = np.abs(np.asarray(off.T.data - s0.T.data))[:, 2:].max()
-    assert deep_change > 1e-6       # the freshwater spread really reaches depth
+    # The z-star spread really reaches the accelerated levels: their
+    # thickness changes.  (Under real_freshwater the deep layers keep T and S
+    # by design, so a tracer change there is not the right witness.)
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    def _h(s):
+        return np.asarray(compute_layer_thickness(
+            s.eta.data, s.H_bathy.data, z_coord,
+            min_water_column_m=m.config.min_water_column_m))
+    assert np.abs(_h(off) - _h(s0))[:, 2:].max() > 1e-3
     np.testing.assert_allclose(np.asarray(on.T.data), np.asarray(off.T.data),
                                rtol=0.0, atol=1e-12)
     np.testing.assert_allclose(np.asarray(on.S.data), np.asarray(off.S.data),
