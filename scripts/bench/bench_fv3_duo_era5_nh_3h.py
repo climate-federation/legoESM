@@ -443,6 +443,8 @@ def main(argv=None):
     grid = make_grid(era5, args.resolution, args.terrain_filter_iter)
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
     if args.d_con:
+        if not args.hydrostatic:
+            raise SystemExit("--d-con is ported on the hydrostatic core only")
         common.update(d_con=args.d_con)
     if args.pre_remap_diag:
         if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
@@ -452,15 +454,15 @@ def main(argv=None):
     if args.damping == "off":
         common.update(d4_bg=0.0, vtdm4=0.0, sponge_del2_top_layers=0)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=True, **common))
-    cfg = FV3DuoConfig(hydrostatic=False, **common)
-    dyn = FV3DuoDynamicsModel(grid, cfg)
-    t_ic = time.perf_counter()
     if args.hydrostatic:
         if sharded or args.plot_dir is None:
             raise SystemExit("--hydrostatic is a one-device arm and needs --plot-dir "
                              "(for series.json)")
-        dyn = hydro
-        cfg = dyn.config
+        dyn = hydro                      # the NH model refuses d_con: never built here
+    else:
+        dyn = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=False, **common))
+    cfg = dyn.config
+    t_ic = time.perf_counter()
     ic = era5_to_fv3_duo_bundle(era5, FV3DuoColumnModel(hydro), n_tracers=1,
                                 nh_dyn=None if args.hydrostatic else dyn)
     jax.block_until_ready(ic)
@@ -600,8 +602,12 @@ def main(argv=None):
                 f"+ kinetic {ke:+.3f} + potential {e - ie - ke:+.3f}; lid {lid:+.3f}")
     say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
-    say("[BUDGET] fixers active: none (energy fixer and d_con are "
-          "hydrostatic-only); the energy change is the raw one")
+    if args.d_con:
+        say(f"[BUDGET] dissipative heating ON (d_con={args.d_con}): the energy "
+            f"removed by the explicit damping is returned as heat; no energy fixer")
+    else:
+        say("[BUDGET] fixers active: none (energy fixer and d_con are "
+            "hydrostatic-only); the energy change is the raw one")
     say(f"[W] max|w| t=0 {series['max_w'][0]:.3e} t=end "
           f"{series['max_w'][-1]:.3e} m/s", flush=True)
     if args.dump_state and rank0:
