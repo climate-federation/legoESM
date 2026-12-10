@@ -206,7 +206,10 @@ def test_aimip_latlon_variants_pass_the_sample_clock(variant, monkeypatch,
     monkeypatch.setattr(td, "train_neural_gcm", trainer)
     monkeypatch.setattr(td, "build_training_segment", seg)
     monkeypatch.setattr(ra, "evaluate", lambda *a, **k: {})
-    monkeypatch.setattr(ra.eqx, "tree_serialise_leaves", lambda *a, **k: None)
+    # the save path stamps a dycore record from the payload file, so the stub
+    # must leave one behind
+    monkeypatch.setattr(ra.eqx, "tree_serialise_leaves",
+                        lambda path, *a, **k: open(path, "wb").close())
     monkeypatch.setattr(ra, "trainable_constraints_for_scheme",
                         lambda *a: None, raising=False)
     import legoesm.training.trainable_params as tp
@@ -223,8 +226,9 @@ def test_aimip_latlon_variants_pass_the_sample_clock(variant, monkeypatch,
         nn_layers=2, nn_seed=0, nn_residual_scale=0.01, convection="none",
         turbulence="none", clouds="none", gravity_wave_drag="none",
         radiation="gray")
+    from legoesm.driver.config import DycoreConfig
     config = SimpleNamespace(convection="none", radiation="gray",
-                             turbulence="none")
+                             turbulence="none", dycore=DycoreConfig())
     ra.train_variant(variant, None, None, None, pipeline, config, [], [], [],
                      ([], [], []), None, args, tmp_path)
     assert got == [True, True], got

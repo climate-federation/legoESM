@@ -1925,10 +1925,11 @@ def finalize_split_step(carry, lz, statics):
         p_full = p_s_new[..., None] * statics.sigma_full
         # Converged on-curve adjustment, specific humidity vs specific
         # saturation, C1 at saturation (width statics.sat_adjust_rh_width).
+        l_v = constants.L_v          # one latent heat for the solve and the heating
         excess = saturation_adjustment_increment(
             T_upd, q_v_upd, p_full, statics.dt,
-            rh_width=statics.sat_adjust_rh_width)
-        T_upd = T_upd + constants.L_v * excess / constants.c_pd
+            rh_width=statics.sat_adjust_rh_width, l_over_cp=l_v / constants.c_pd)
+        T_upd = T_upd + l_v * excess / constants.c_pd
         # The condensed excess rains out WITH its mass (F13): p_s falls by
         # the column's excess and every moisture field is re-weighted, so
         # the dry mass is untouched (removing it at fixed p_s left the rain

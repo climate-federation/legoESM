@@ -688,5 +688,7 @@ def test_explicit_tiedtke_is_still_refused_on_the_spectral_lane():
     from legoesm.training.scale_build import build_mode_components
 
     yml = dict(_yml(), classical={"convection": "tiedtke"})
+    _, _, _, params, make_run_seg, _, _ = build_mode_components(_cfg("physics"), yml)
+    # The physics (and so the convection factory's refusal) is built lazily.
     with pytest.raises(ValueError, match="spectral lane does not supply"):
-        build_mode_components(_cfg("physics"), yml)
+        make_run_seg(params)

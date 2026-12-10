@@ -15,7 +15,6 @@ convection: "sbm"
 nlev: 8
 dt: 300.0
 radiation: "rrtmgp"
-smoke_radiation: "gray"
 era5_zarr: "gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr"
 cache_dir: ".cache/wb_campaign_era5_smoke"
 train_years: [2020]

@@ -209,13 +209,16 @@ def test_cli_round_trip_and_factory_wiring():
     # Conserving form is the DEFAULT (owner decision 2026-08-16); the
     # legacy mass-creating clamp is the explicit opt-out for
     # bit-comparison against older runs.
-    on = build_config_from_args(_postprocess_args(
-        parser.parse_args(["--dataset", "analytical"]), parser))
+    # The default (cubed-sphere) lane has no convection default (user decision
+    # 2026-11-06): name main's former default, tiedtke (vote 2026-12-09, 3-0).
+    on = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--convection", "tiedtke"]), parser))
     assert on.dycore.mpas_conservative_tracer_clamp is True
     on.validate_strict()
 
     off = build_config_from_args(_postprocess_args(parser.parse_args(
-        ["--dataset", "analytical", "--no-mpas-conservative-tracer-clamp"]),
+        ["--dataset", "analytical", "--convection", "tiedtke",
+         "--no-mpas-conservative-tracer-clamp"]),
         parser))
     assert off.dycore.mpas_conservative_tracer_clamp is False
 

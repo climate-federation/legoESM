@@ -3039,10 +3039,12 @@ class ModelDriver:
             # Same converged adjustment as the compiled lane's tail.
             from legoesm.atmosphere.physics.microphysics._warm_rain import (
                 saturation_adjustment_increment)
+            l_v = constants.L_v      # one latent heat for the solve and the heating
             excess = saturation_adjustment_increment(
                 new_T, moist["q_v"], lay.pressure_at_full(p_s), DT,
-                rh_width=self.config.sat_adjust_rh_width)
-            new_T = new_T + constants.L_v * excess / constants.c_pd
+                rh_width=self.config.sat_adjust_rh_width,
+                l_over_cp=l_v / constants.c_pd)
+            new_T = new_T + l_v * excess / constants.c_pd
             # The condensed excess rains out WITH its mass [kg/m2/s, +down].
             precip_ls = (jnp.sum(lay.layer_thickness_dp(p_s) * excess, axis=-1)
                          / (constants.g * DT))

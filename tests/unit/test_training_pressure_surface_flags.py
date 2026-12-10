@@ -309,7 +309,10 @@ def _wb_cfg():
 def test_wb_latlon_core_key():
     from legoesm.training.scale_build import build_latlon_config
     cfg = _wb_cfg()
-    base = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0, "radiation": "gray"}
+    # The lat-lon lane needs a named convection scheme (user decision
+    # 2026-11-06); sbm as in the sibling WB smoke deck (vote 2026-12-09, 3-0).
+    base = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0, "radiation": "gray",
+            "convection": "sbm"}
     off = build_latlon_config(cfg, dict(base))
     on = build_latlon_config(cfg, dict(base, **{_LL: True}))
     assert off.dycore.latlon_ah_pressure_surfaces is False

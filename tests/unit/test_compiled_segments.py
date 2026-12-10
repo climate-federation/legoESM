@@ -834,7 +834,8 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             excess = saturation_adjustment_increment(
                 T_upd, q_v_upd, p_full, dt,
                 rh_width=args.get("sat_adjust_rh_width",
-                                  SEGMENT_SAT_ADJUST_RH_WIDTH))
+                                  SEGMENT_SAT_ADJUST_RH_WIDTH),
+                l_over_cp=constants.L_v / constants.c_pd)
             T_upd = T_upd + constants.L_v * excess / constants.c_pd
             # the condensate rains out WITH its mass (F13): p_s falls by the
             # column excess, every moisture field is re-weighted

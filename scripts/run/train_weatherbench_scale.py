@@ -1962,12 +1962,17 @@ def _main(argv=None):
         if _partial_opt is not None or start_epoch > 0:
             _ema_src = (_partial_ema if _partial_opt is not None
                         else _ema_path(cfg.out_dir, start_epoch - 1))
+            # EMA files carry no knob record: use the one of the params
+            # checkpoint saved with them (same modules, same ranges).
+            _ema_rec = (_ppath if _partial_opt is not None
+                        else _checkpoint_paths(cfg.out_dir, start_epoch - 1)[0])
             try:
                 if _ema_src is None or not _os.path.exists(_ema_src):
                     raise FileNotFoundError("no EMA file saved with this checkpoint")
+                from legoesm.ml.checkpoint_io import deserialise_knob_aware
                 _ema_full = load_checked(
-                    _ema_src, _dyo, lambda: eqx.tree_deserialise_leaves(
-                        _ema_src, eqx.combine(arr, static)),
+                    _ema_src, _dyo, lambda: deserialise_knob_aware(
+                        _ema_src, eqx.combine(arr, static), record_path=_ema_rec),
                     what="EMA weights")
                 _ema["tree"] = eqx.filter(_ema_full, jax.tree.map(
                     lambda x: x is not None, arr, is_leaf=lambda x: x is None))

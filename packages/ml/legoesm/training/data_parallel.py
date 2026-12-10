@@ -489,7 +489,7 @@ def _get_jitted_opt_step(optimizer):
     def _opt_apply(grad, opt_state, params):
         updates, new_opt_state = optimizer.update(grad, opt_state, params)
         new_params = apply_param_updates(params, updates)
-        return new_params, new_opt_state
+        return new_params, new_opt_state, updates
 
     fn = eqx.filter_jit(_opt_apply)
     if len(_OPT_STEP_CACHE) >= _OPT_STEP_CACHE_MAX:
@@ -571,7 +571,7 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
     grad = all_reduce_grad_mean(grad, num_processes, comm=comm,
                                 grad_reduce=grad_reduce)
     phases("grad_allreduce", grad)
-    params, opt_state = _get_jitted_opt_step(optimizer)(grad, opt_state, params)
+    params, opt_state, _ = optimizer_step(optimizer, grad, opt_state, params)
     phases("optimizer_update", params)
     if num_processes > 1:
         from legoesm.parallel.reductions import global_sum_mpi
@@ -613,6 +613,15 @@ def _phase_clock():
         "dp phases (s): %s", " ".join(rows))
     clock.on = True
     return clock
+
+
+def optimizer_step(optimizer, grad, opt_state, params):
+    """``optimizer.update`` + :func:`apply_param_updates`, compiled once per
+    optimizer: returns ``(params, opt_state, updates)``.  The ONE compiled
+    update the training step and the gradient-access gate share, so the
+    gate's rehearsed steps are the run's steps bit for bit (an eager copy
+    rounds differently from the compiled one)."""
+    return _get_jitted_opt_step(optimizer)(grad, opt_state, params)
 
 
 def apply_param_updates(params, updates):
@@ -920,8 +929,8 @@ def data_parallel_training_loop(loss_fn, params, opt_state, optimizer,
         for batched_args in sample_batches:
             mean_loss, mean_grad = data_parallel_value_and_grad(
                 loss_fn, params, batched_args)
-            params, opt_state = _get_jitted_opt_step(optimizer)(
-                mean_grad, opt_state, params)
+            params, opt_state, _ = optimizer_step(
+                optimizer, mean_grad, opt_state, params)
             epoch_losses.append(float(mean_loss))
         mean_epoch_loss = sum(epoch_losses) / max(len(epoch_losses), 1)
         history.append(mean_epoch_loss)

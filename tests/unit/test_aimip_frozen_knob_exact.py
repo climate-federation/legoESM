@@ -236,6 +236,25 @@ def test_a_checkpoint_without_a_record_is_refused(tmp_path):
         deserialise_knob_aware(tmp_path / "c.eqx", _frozen_rate_params()[1])
 
 
+def test_a_recordless_file_loads_with_its_paired_record(tmp_path):
+    """The WB EMA is saved without a record; it loads exactly through the
+    record of the params checkpoint saved with it (record_path)."""
+    import equinox as eqx
+
+    from legoesm.ml.checkpoint_io import deserialise_knob_aware
+    from legoesm.ml.training import checkpoint_view, save_checkpoint
+    c, p = _frozen_rate_params()
+    save_checkpoint(p, tmp_path / "params.eqx")
+    eqx.tree_serialise_leaves(tmp_path / "ema.eqx", checkpoint_view(p))
+    with pytest.raises(ValueError, match="no knob record"):
+        deserialise_knob_aware(tmp_path / "ema.eqx", _frozen_rate_params()[1])
+    back = deserialise_knob_aware(tmp_path / "ema.eqx", _frozen_rate_params()[1],
+                                  record_path=tmp_path / "params.eqx")
+    assert type(back.raw_values[c.name]) is float
+    for k, v in p.raw_values.items():
+        assert np.array_equal(np.asarray(back.raw_values[k]), np.asarray(v)), k
+
+
 def test_a_record_with_other_ranges_is_an_error(tmp_path):
     import json
 

@@ -286,17 +286,20 @@ def knob_filter_spec(path, skeleton):
         skeleton, is_leaf=has)
 
 
-def deserialise_knob_aware(path, skeleton):
+def deserialise_knob_aware(path, skeleton, *, record_path=None):
     """For loaders that call equinox directly (trainer mid-epoch and EMA
     resume, WB resume and FD check): ``eqx.tree_deserialise_leaves`` with the
     same knob spec as :func:`load_checkpoint_or_fail`, so the dtype and range
     rules match it (non-AIMIP leaves, e.g. optimizer moments, keep equinox's
-    exact-dtype check, as there).  Errors propagate unwrapped; no
-    trailing-bytes check."""
+    exact-dtype check, as there).  ``record_path``: read the knob record
+    beside that file instead (a file saved without its own record, e.g. the
+    WB EMA, beside the params checkpoint of the same save).  Errors propagate
+    unwrapped; no trailing-bytes check."""
     import equinox as eqx
 
     return eqx.tree_deserialise_leaves(
-        str(checkpoint_path(path)), skeleton, knob_filter_spec(path, skeleton))
+        str(checkpoint_path(path)), skeleton,
+        knob_filter_spec(record_path or path, skeleton))
 
 
 def checkpoint_path(path) -> Path:

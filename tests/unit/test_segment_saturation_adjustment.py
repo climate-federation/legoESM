@@ -91,7 +91,7 @@ def _exact_reference(T, q_v, p):
 def test_hard_limit_matches_exact_adjustment():
     T, q_v, p = _state()
     dq = np.asarray(saturation_adjustment_increment(T, q_v, p, DT,
-                                                    rh_width=0.0))
+                                                    rh_width=0.0, l_over_cp=L_OVER_CP))
     ref = _exact_reference(T, q_v, p)
     np.testing.assert_allclose(dq, ref, rtol=1e-9, atol=1e-15)
     # Lands on the curve: post-adjustment state saturated where it condensed.
@@ -104,8 +104,8 @@ def test_hard_limit_matches_exact_adjustment():
 def _default_gaps():
     T, q_v, p = _state()
     soft = saturation_adjustment_increment(
-        T, q_v, p, DT, rh_width=SEGMENT_SAT_ADJUST_RH_WIDTH)
-    hard = saturation_adjustment_increment(T, q_v, p, DT, rh_width=0.0)
+        T, q_v, p, DT, rh_width=SEGMENT_SAT_ADJUST_RH_WIDTH, l_over_cp=L_OVER_CP)
+    hard = saturation_adjustment_increment(T, q_v, p, DT, rh_width=0.0, l_over_cp=L_OVER_CP)
     return np.asarray(soft - hard)
 
 
@@ -120,7 +120,7 @@ def test_gradient_through_switch_at_default():
 
     def f(T, q_v):
         return saturation_adjustment_increment(
-            T, q_v, p, DT, rh_width=SEGMENT_SAT_ADJUST_RH_WIDTH)
+            T, q_v, p, DT, rh_width=SEGMENT_SAT_ADJUST_RH_WIDTH, l_over_cp=L_OVER_CP)
 
     # Finite-difference steps scaled per argument (T ~ 300 K, q_v ~ 1e-2).
     check_grads(lambda t: f(t, q_v), (T,), order=1, modes=("rev",),
@@ -135,9 +135,9 @@ def test_gradient_through_switch_at_default():
 @pytest.mark.parametrize("w", [1e-50, 1e-22])  # s underflows / s**2 does
 def test_tiny_width_is_finite_in_fp32(w):
     T, q_v, p = (x.astype(jnp.float32) for x in _state())
-    dq = saturation_adjustment_increment(T, q_v, p, DT, rh_width=w)
+    dq = saturation_adjustment_increment(T, q_v, p, DT, rh_width=w, l_over_cp=L_OVER_CP)
     g = jax.grad(lambda t, q, pp: jnp.sum(saturation_adjustment_increment(
-        t, q, pp, DT, rh_width=w)), argnums=(0, 1, 2))(T, q_v, p)
+        t, q, pp, DT, rh_width=w, l_over_cp=L_OVER_CP)), argnums=(0, 1, 2))(T, q_v, p)
     assert np.all(np.isfinite(np.asarray(dq)))
     assert all(np.all(np.isfinite(np.asarray(x))) for x in g)
 

@@ -107,13 +107,16 @@ def test_cli_and_yaml_round_trip_and_manifest_record(cli, flag, tmp_path):
     from scripts.run import run_amip
     other = next(f for f in _FLAGS if f != flag)
     p = run_amip.build_arg_parser()
-    on = run_amip.build_config_from_args(p.parse_args([cli]))
+    # The default (cubed-sphere) lane has no convection default (user decision
+    # 2026-11-06): name main's former default, tiedtke (vote 2026-12-09, 3-0).
+    conv = ["--convection", "tiedtke"]
+    on = run_amip.build_config_from_args(p.parse_args([cli, *conv]))
     deck = tmp_path / "deck.yaml"
     deck.write_text(f"{flag}: true\n")
     p2 = run_amip.build_arg_parser()
     p2.set_defaults(**load_yaml_config(deck, p2))
-    on_yaml = run_amip.build_config_from_args(p2.parse_args([]))
-    off = run_amip.build_config_from_args(run_amip.build_arg_parser().parse_args([]))
+    on_yaml = run_amip.build_config_from_args(p2.parse_args(conv))
+    off = run_amip.build_config_from_args(run_amip.build_arg_parser().parse_args(conv))
     for cfg in (on, on_yaml):
         assert getattr(cfg.dycore, flag) is True and getattr(cfg.dycore, other) is False
         rec = resolved_config_record(cfg)["dycore"]

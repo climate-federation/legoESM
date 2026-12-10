@@ -558,8 +558,9 @@ def gradient_access_gate(steps, start, optimizer, schedule, *,
 
     Each rehearsal step mirrors ``mpi_data_parallel_train_step``: local value
     and gradient, cross-rank MEAN (by the run's own ``grad_reduce``, see
-    ``all_reduce_grad_mean``), ``optimizer.update``, the shared
-    ``apply_param_updates``.  With ``g`` the post-mean gradient,
+    ``all_reduce_grad_mean``), then the run's own compiled
+    ``optimizer_step`` (the movement probe below applies through the shared
+    ``apply_param_updates``).  With ``g`` the post-mean gradient,
     ``du = optimizer.update(g, s, zeros)`` (decay-free update) and
     ``ulp = |spacing(p)|``, an element passes when it ever has ``g != 0`` AND
     ever ``du != 0`` AND, on every step where ``du != 0`` and ``|du| >= ulp``,
@@ -625,6 +626,7 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
     from legoesm.training.data_parallel import (
         all_reduce_grad_mean,
         apply_param_updates,
+        optimizer_step,
     )
 
     def fail(msg):
@@ -777,15 +779,25 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
                 acc["exgrad"][i] |= ex[i] & host(gi != 0)
                 del mi, chk
             del du, moved
-            upd, s = optimizer.update(g, s, p)
+            # The run's own compiled step (shared with the training loop, so
+            # this rehearsal is the run's step bit for bit).
+            p_new, s, upd = optimizer_step(optimizer, g, s, p)
             del g
-            p_new = apply_param_updates(p, upd)
-            # The run's own application must write the FULL update: p + upd
-            # exactly (what optax.apply_updates computes), leaf by leaf.
+            # It must write the FULL update: p + upd, leaf by leaf, to within
+            # one unit in the last place (the compiled add may contract with
+            # the update's last multiply).  One ulp alone would pass a dropped
+            # update of exactly one ulp, so an element whose update is
+            # checkable (the movement probe's rule: |upd| >= ulp, which moves
+            # p past half the gap to either neighbour) must also have moved
+            # (vote 2026-12-08: author A, codex A, GLM A).
             for i, (x, pi, ui) in enumerate(zip(treedef.flatten_up_to(p_new),
                                                 treedef.flatten_up_to(p),
                                                 treedef.flatten_up_to(upd))):
-                if not bool(jnp.all(x == (pi + ui).astype(pi.dtype))):
+                r = (pi + ui).astype(pi.dtype)
+                stuck = ((ui != 0) & (jnp.abs(ui) >= jnp.abs(jnp.spacing(pi)))
+                         & (x == pi))
+                if (not bool(jnp.all(jnp.abs(x - r) <= jnp.abs(jnp.spacing(r))))
+                        or bool(jnp.any(stuck))):
                     err = f"the update was not applied to {names[i]}"
             del upd
             p = p_new

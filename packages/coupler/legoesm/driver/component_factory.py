@@ -1623,17 +1623,24 @@ def create_atmosphere_dycore(
             SFNOPrimitiveEquationConfig,
             SFNOPrimitiveEquationModel,
         )
+        from legoesm.ml.channel_packing import PE3DChannelSpec
+
         # Do NOT take the bare config default here: it leaves
         # spectral_filter_strength at 0.0, and an undamped state_update rollout
         # is known-divergent (|u850| 33 -> 969 m/s by macro step 4, NaN by step
         # 12 on a trained T63 checkpoint; measured 2026-07-28). A user picking
         # this solver from a config must not get the divergent variant by
         # default. 0.01 / order 8 are the dycore's own filter settings, verified
-        # to hold a 240 h rollout physical.
+        # to hold a 240 h rollout physical.  The network is sized to the
+        # experiment's nlev (the default is the 13-level 54-channel set), as
+        # for U-Cast below; the model ctor refuses any other width.
+        base = SFNOPrimitiveEquationConfig(
+            spectral_filter_strength=0.01, spectral_filter_order=8)
+        n_ch = PE3DChannelSpec(nlev=sigma.n_levels).n_channels
         return SFNOPrimitiveEquationModel(
             grid=grid, sigma_coord=sigma,
-            config=SFNOPrimitiveEquationConfig(
-                spectral_filter_strength=0.01, spectral_filter_order=8),
+            config=base._replace(sfno_config=base.sfno_config._replace(
+                in_channels=n_ch, out_channels=n_ch)),
         )
 
     # ----- U-Cast data-driven (convolutional U-Net emulator) -----

@@ -421,16 +421,18 @@ def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
 SEGMENT_SAT_ADJUST_RH_WIDTH = 1.0 / 300.0
 
 
-def saturation_adjustment_increment(T, q_v, p_full, dt, *, rh_width,
+def saturation_adjustment_increment(T, q_v, p_full, dt, *, rh_width, l_over_cp,
                                     max_heating_K=_DEFAULT_HARD_SAT_MAX_HEATING_K):
     """Vapour condensed [kg/kg] (>= 0) by the post-step saturation adjustment
     that the grid-point segment tails run when no microphysics scheme is
     selected (``microphysics == "none"``).
 
     ``T`` [K], ``q_v`` SPECIFIC humidity [kg/kg] (the model state's), ``p_full``
-    [Pa].  The converged on-curve solve of :func:`hard_saturation_blend`
-    (implicit-function gradient; ``c_pd T + L_v q_v`` conserved by the caller's
-    ``T += L_v/c_pd * dq``), compared like with like against
+    [Pa].  ``l_over_cp`` [K per kg/kg] is the caller's ``L_v / c_pd``, the
+    SAME value its ``T += L_v/c_pd * dq`` applies (so ``c_pd T + L_v q_v`` is
+    conserved with one latent heat at both ends).  The converged on-curve
+    solve of :func:`hard_saturation_blend` (implicit-function gradient),
+    compared like with like against
     ``saturation_specific_humidity``, the reviewed 5 K per-step heating cap,
     and the switch at saturation smoothed to C1 (3-way vote 2026-11-06)::
 
@@ -460,7 +462,7 @@ def saturation_adjustment_increment(T, q_v, p_full, dt, *, rh_width,
     d = dt * hard_saturation_blend(
         jnp.zeros_like(q_v), T, q_v, p_full, dt, q_sat, 1.0, max_heating_K,
         sat_fn=saturation_specific_humidity, hard_step=True,
-        l_over_cp=constants.L_v / constants.c_pd)  # = both callers' heating
+        l_over_cp=l_over_cp)
     if rh_width == 0.0:
         return d
     # Where a tiny width leaves s**2 unrepresentable (vote r13: no NaN, else

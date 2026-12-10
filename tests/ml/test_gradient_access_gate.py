@@ -166,38 +166,36 @@ def test_update_below_precision_everywhere_is_apply_unverified():
 
 
 def test_update_lost_in_the_movement_probe_aborts(monkeypatch):
-    # Per step the first tree-level apply is the movement probe (decay-free
-    # update du).  An application that loses du must abort as not_moved, even
-    # though the run's own update (second call) is applied correctly.
+    # The movement probe (decay-free update du) applies eagerly through the
+    # shared tree-level apply; the run's own update applies inside the
+    # compiled step, which traces that function once.  Losing du only in the
+    # eager (probe) calls must abort as not_moved, though the run's update is
+    # applied correctly.
     real = dp.apply_param_updates
-    n = [0]
 
     def lose_probe(p, u):
-        n[0] += 1
-        return p if n[0] % 2 == 1 else real(p, u)
+        traced = any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(u))
+        return real(p, u) if traced else p
     monkeypatch.setattr(dp, "apply_param_updates", lose_probe)
     _fails(r"not_moved=[1-9]")
 
 
 def test_every_rehearsal_step_matches_the_loop_bitwise(monkeypatch):
-    # Record the gate's parameters after each of its run-form updates: per
-    # step the first tree-level apply is the du movement probe, the second
-    # the run's own update.
+    # Record the gate's parameters after each of its run-form updates.
     seen = []
-    real = dp.apply_param_updates
+    real = dp.optimizer_step
 
-    def rec(p, u):
-        out = real(p, u)
-        seen.append(out)
+    def rec(*a):
+        out = real(*a)
+        seen.append(out[0])
         return out
-    monkeypatch.setattr(dp, "apply_param_updates", rec)
+    monkeypatch.setattr(dp, "optimizer_step", rec)
     opt, p0 = create_optimizer(TC), _params()
     s0 = opt.init(p0)
     units = _units()
     rep = _gate(params=p0, opt=opt, state=s0, units=units)
-    monkeypatch.setattr(dp, "apply_param_updates", real)
-    assert len(seen) == 2 * rep["k"]
-    seen = seen[1::2]
+    monkeypatch.setattr(dp, "optimizer_step", real)
+    assert len(seen) == rep["k"]
     p, s = p0, s0
     for j, (vg, x) in enumerate(units[:rep["k"]]):
         p, s, _ = dp.mpi_data_parallel_train_step(vg, p, s, opt, x, 1)
@@ -207,32 +205,61 @@ def test_every_rehearsal_step_matches_the_loop_bitwise(monkeypatch):
                                      s, rep["opt_state"]))
 
 
-def test_loop_and_gate_share_the_apply_function(monkeypatch):
-    calls = []
-    real = dp.apply_param_updates
+def test_loop_and_gate_share_the_update(monkeypatch):
+    # The run's update: one shared compiled step per gate step and per loop
+    # step.  The movement probe: one eager shared apply per gate step.
+    steps, applies = [], []
+    real_step, real_apply = dp.optimizer_step, dp.apply_param_updates
 
-    def counted(p, u):
-        calls.append(1)
-        return real(p, u)
-    monkeypatch.setattr(dp, "apply_param_updates", counted)
+    def counted_step(*a):
+        steps.append(1)
+        return real_step(*a)
+
+    def counted_apply(p, u):
+        if not any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(u)):
+            applies.append(1)
+        return real_apply(p, u)
+    monkeypatch.setattr(dp, "optimizer_step", counted_step)
+    monkeypatch.setattr(dp, "apply_param_updates", counted_apply)
     rep = _gate()
-    n_gate = len(calls)
-    # per step: the movement probe and the run-form update, both tree-level
-    assert n_gate == 2 * rep["k"]
+    assert len(steps) == rep["k"] and len(applies) == rep["k"]
     opt, p = create_optimizer(TC), _params()
     dp.mpi_data_parallel_train_step(jax.value_and_grad(_loss), p, opt.init(p),
                                     opt, X, 1)
-    assert len(calls) == n_gate + 1
+    assert len(steps) == rep["k"] + 1
 
 
 def test_run_update_dropped_while_probe_works_aborts(monkeypatch):
-    # Per step the gate applies twice: movement probe, then the run's update.
-    # Dropping ONLY the run's update must still abort (codex round 3 plant).
-    real = dp.apply_param_updates
-    n = [0]
+    # The run's compiled step returns its update but leaves the parameters
+    # unchanged; the movement probe still works.  Must abort.
+    real = dp.optimizer_step
 
-    def drop_every_second(p, u):
-        n[0] += 1
-        return p if n[0] % 2 == 0 else real(p, u)
-    monkeypatch.setattr(dp, "apply_param_updates", drop_every_second)
+    def drop(opt, g, s, p):
+        _, s2, u = real(opt, g, s, p)
+        return p, s2, u
+    monkeypatch.setattr(dp, "optimizer_step", drop)
+    _fails("the update was not applied")
+
+
+def test_run_update_of_one_ulp_dropped_aborts(monkeypatch):
+    # A dropped update of exactly one ulp sits within the one-ulp tolerance
+    # of p + upd; the element must still be required to move.
+    real = dp.optimizer_step
+
+    def drop_one_ulp(opt, g, s, p):
+        _, s2, _ = real(opt, g, s, p)
+        return p, s2, jax.tree.map(jnp.spacing, p)
+    monkeypatch.setattr(dp, "optimizer_step", drop_one_ulp)
+    _fails("the update was not applied")
+
+
+def test_run_update_truncated_by_more_than_one_ulp_aborts(monkeypatch):
+    # Half of the update written: misses p + upd by far more than one unit
+    # in the last place, so the tolerance must not hide it.
+    real = dp.optimizer_step
+
+    def half(opt, g, s, p):
+        _, s2, u = real(opt, g, s, p)
+        return jax.tree.map(lambda a, b: a + 0.5 * b, p, u), s2, u
+    monkeypatch.setattr(dp, "optimizer_step", half)
     _fails("the update was not applied")
