@@ -1072,8 +1072,9 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
       ``heat_s`` workspace between its d_sw2 and d_sw6 level loops
       (dyn_core.F90:914-966, :1218-1260), so a level does not read its
       own w heat there.
-    * ``heat_limiter_removed`` covers this call only: with ``k_split > 1``
-      ``fv_dynamics_step`` keeps the last remap cycle's.
+    * ``heat_limiter_removed`` (``(6, n, n, 2)``: net and sum over levels
+      of the magnitudes, Pa m2/s2) covers this call only, so
+      ``fv_dynamics_step`` reports it for ``k_split == 1`` alone.
     """
     if not hydrostatic:
         return _apply_dissipative_heating_nh(ctx, state, heat, km, cfg=cfg,
@@ -1165,7 +1166,11 @@ def _apply_dissipative_heating_nh(ctx, state, heat, km: int, *, cfg, cp_air,
         # T = pt*pkz and pkz ~ pt**k1k at fixed delp, delz: this warms T
         # by exactly dlim (1 - akap = cv/cp)
         pt_new = ptw * (1.0 + dlim / (ptw * pkz)) ** (1.0 - akap)
-    heat_cut = jnp.sum(hw - cv_air * delp * dlim, axis=-1)
+    # withheld heat per column, [net, sum of |.|]: levels of opposite sign
+    # cancel in the net, never in the second; exactly 0 where dlim is dtmp
+    cut = cv_air * delp * (dtmp - dlim)
+    heat_cut = jnp.stack([jnp.sum(cut, axis=-1),
+                          jnp.sum(jnp.abs(cut), axis=-1)], axis=-1)
     pt = state["pt"].at[:, w, w, :].set(pt_new)
     return {**state, "pt": pt}, pkz, heat_cut
 

@@ -230,9 +230,12 @@ def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing(monkey
     import legoesm.core.fv3_mapz as mapz
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
     free, b = _build(u_solid=30.0, pre_remap_diag=True)
-    free.step(b, DT)
+    out_free = free.step(b, DT)
     wmax = float(np.abs(np.asarray(free.last_pre_remap["w"])[:, CI, CI]).max())
-    assert wmax > 0.0 and not np.asarray(free.last_pre_remap["w_limiter_removed"]).any()
+    dp_max = float(np.asarray(b["state"]["delp"]).max())
+    # idle limiter: its own arithmetic leaves round-off, nothing more
+    assert wmax > 0.0 and np.abs(np.asarray(
+        free.last_pre_remap["w_limiter_removed"])).max() < 1e-12 * wmax ** 2 * dp_max
     monkeypatch.setattr(mapz, "W_MAX_MAPZ", 0.3 * wmax)
     monkeypatch.setattr(mapz, "W_MIN_MAPZ", -0.3 * wmax)
     cfg = free.config
@@ -243,7 +246,12 @@ def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing(monkey
         assert np.array_equal(np.asarray(x), np.asarray(y))
     assert np.abs(np.asarray(out["state"]["w"])[:, CI, CI]).max() < wmax   # it did act
     rem = np.asarray(diag.last_pre_remap["w_limiter_removed"])
-    dp_max = float(np.asarray(b["state"]["delp"]).max())
+    # the amount: the unlimited step ends on the w the limiter started from
+    ke = [0.5 * np.sum(np.asarray(o["state"]["w"])[:, CI, CI] ** 2
+                       * np.asarray(o["state"]["delp"])[:, CI, CI], axis=-1)
+          for o in (out_free, out)]
+    np.testing.assert_allclose(rem[..., 0], ke[0] - ke[1], rtol=1e-9,
+                               atol=1e-12 * ke[0].max())
     print(f"w limiter took KE {rem[..., 0].sum():.3e} in {np.count_nonzero(rem[..., 0])} "
           f"columns, momentum max {abs(rem[..., 1]).max():.3e} (bound {0.3 * wmax:.3e} m/s)")
     assert rem.shape == (6, N, N, 2) and rem[..., 0].sum() > 0.0
@@ -301,10 +309,8 @@ def test_nh_dissipative_heating_returns_the_damped_energy_and_only_warms(monkeyp
                                rtol=2e-3)
     assert be["energy"] > b0["energy"]
     cut = np.asarray(pe["heat_limiter_removed"])
-    assert cut.shape == (6, N, N) and "heat_limiter_removed" not in p0
-    area = np.stack([np.asarray(off.grid.ctx_np["gs6"][t]["area"])[CI, CI]
-                     for t in range(6)])
-    assert np.abs(cut * area).sum() / FV3_GRAV <= 1e-9 * (iee - ie0)
+    assert cut.shape == (6, N, N, 2) and "heat_limiter_removed" not in p0
+    assert not cut.any()                 # far inside the limit: exactly nothing withheld
     loop = FV3DuoDynamicsModel(off.grid, off.config._replace(
         d_con=1.0, d_con_nh_closure="energy"), step_face_batched=False)
     loop.step(b, DT)

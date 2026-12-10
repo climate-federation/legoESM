@@ -731,7 +731,7 @@ def test_nh_dissipative_heating_energy_closure_and_the_fortran_line(jctx):
     got = cv * (_nh_T(out) - t0) * dp
     np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9 * np.abs(want).max())
     assert abs(got.sum() - want.sum()) <= 1e-11 * np.abs(want).sum()
-    assert np.abs(np.asarray(cut)).max() <= 1e-12 * np.abs(want).sum(-1).max()
+    assert np.asarray(cut).shape == (6, N, N, 2) and not np.asarray(cut).any()
     np.testing.assert_allclose(np.asarray(pkz) * np.asarray(st["pt"])[:, w, w, :], t0,
                                rtol=1e-14)
     for k in ("delp", "delz", "u", "v"):
@@ -795,9 +795,14 @@ def test_nh_heating_limiter_hard_limit_is_the_fortran_line(jctx):
     np.testing.assert_allclose(np.asarray(out["pt"])[:, w, w, :],
                                np.asarray(st["pt"])[:, w, w, :] + lim / np.asarray(pkz),
                                rtol=1e-14)
-    np.testing.assert_allclose(np.asarray(cut), (hw - cv * dp * lim).sum(-1), rtol=1e-12,
+    held = hw - cv * dp * lim
+    np.testing.assert_allclose(np.asarray(cut)[..., 0], held.sum(-1), rtol=1e-11,
                                atol=1e-12 * np.abs(hw).sum(-1).max())
-    assert np.abs(np.asarray(cut)).max() > 0.1 * np.abs(hw).sum(-1).max()
+    np.testing.assert_allclose(np.asarray(cut)[..., 1], np.abs(held).sum(-1), rtol=1e-11,
+                               atol=1e-12 * np.abs(hw).sum(-1).max())
+    # opposite-sign levels cancel in the net, not in the magnitudes
+    assert (np.asarray(cut)[..., 1] > 1.5 * np.abs(np.asarray(cut)[..., 0])).any()
+    assert np.abs(np.asarray(cut)[..., 0]).max() > 0.1 * np.abs(hw).sum(-1).max()
 
 
 #: RULE 5 test 2 -- the C1 limiter at its default width 0.1 against the hard

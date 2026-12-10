@@ -460,6 +460,10 @@ def main(argv=None):
         if args.hydrostatic or args.k_split != 1:
             raise SystemExit("--w-limiter-diag is an NH arm with k_split 1")
         common.update(pre_remap_diag=True)
+    # every NH heating run accounts for the heat its rate limiter withholds
+    heat_diag = args.d_con > 1.0e-5 and not args.hydrostatic and args.k_split == 1
+    if heat_diag:
+        common.update(pre_remap_diag=True)
     if args.pre_remap_diag:
         if sharded or args.hydrostatic or args.k_split != 1 or args.budget_every != 1:
             raise SystemExit("--pre-remap-diag is a one-device NH arm with k_split 1 "
@@ -520,7 +524,7 @@ def main(argv=None):
     wind0 = max_wind_cfl(dyn, hb, view, args.dt)
     steps_s = []
     lim = {"ke_j": 0.0, "mom": 0.0, "steps": 0, "column_steps": 0, "worst": (0.0, -1)}
-    if args.w_limiter_diag:
+    if args.w_limiter_diag or heat_diag:
         from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
         ci_ = slice(grid.ng, grid.ng + grid.n)
         area6 = np.stack([np.asarray(g["area"])[ci_, ci_] for g in grid.ctx_np["gs6"]])
@@ -536,15 +540,20 @@ def main(argv=None):
             ke = float(np.sum(rem[..., 0] * area6) / FV3_GRAV)
             lim["ke_j"] += ke
             lim["mom"] += float(np.sum(rem[..., 1] * area6) / FV3_GRAV)
-            if "heat_limiter_removed" in stepper.last_pre_remap:
-                cut = np.asarray(host(stepper.last_pre_remap["heat_limiter_removed"]))
-                lim["heat_j"] = lim.get("heat_j", 0.0) + float(np.sum(cut * area6) / FV3_GRAV)
-                lim["heat_cols"] = lim.get("heat_cols", 0) + int(np.count_nonzero(cut))
             hit = int(np.count_nonzero(rem[..., 0]))
             lim["steps"] += hit > 0
             lim["column_steps"] += hit
             if abs(ke) > abs(lim["worst"][0]):
                 lim["worst"] = (ke, i + 1)
+        if heat_diag:
+            cut = np.asarray(host(stepper.last_pre_remap["heat_limiter_removed"]))
+            if not np.isfinite(cut).all():
+                raise SystemExit(f"non-finite withheld heat at step {i + 1}")
+            lim["heat_j"] = lim.get("heat_j", 0.0) + float(
+                np.sum(cut[..., 0] * area6) / FV3_GRAV)
+            lim["heat_abs_j"] = lim.get("heat_abs_j", 0.0) + float(
+                np.sum(cut[..., 1] * area6) / FV3_GRAV)
+            lim["heat_cols"] = lim.get("heat_cols", 0) + int(np.count_nonzero(cut[..., 1]))
         if (i + 1) % args.budget_every and i + 1 != n_steps:
             continue
         hb = host(b)
@@ -628,11 +637,12 @@ def main(argv=None):
             f"vertical momentum removed {lim['mom']:.3e} kg m/s (non-zero only through "
             f"the top escape valve); largest single step {lim['worst'][0]:.3e} J at step "
             f"{lim['worst'][1]} (t = {lim['worst'][1] * args.dt / 3600.0:.2f} h)")
-        if "heat_j" in lim:
-            say(f"[HEATLIM] dissipative-heating rate limiter over {n_steps} steps: withheld "
-                f"{lim['heat_j']:.3e} J = {lim['heat_j'] / cell_s:.2e} W/m2 mean in "
-                f"{lim['heat_cols']} column-steps (heat the damping removed and the "
-                f"limiter did not return; 0 = the limiter never acted)")
+    if heat_diag:
+        say(f"[HEATLIM] dissipative-heating rate limiter over {n_steps} steps: acted in "
+            f"{lim['heat_cols']} column-steps; net heat withheld {lim['heat_j']:.3e} J = "
+            f"{lim['heat_j'] / cell_s:.2e} W/m2 mean, sum of magnitudes "
+            f"{lim['heat_abs_j']:.3e} J = {lim['heat_abs_j'] / cell_s:.2e} W/m2 "
+            f"(heat the damping removed and the limiter did not return)")
     if args.pre_remap_diag:
         parts = {}
         for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
@@ -652,9 +662,8 @@ def main(argv=None):
             f"{'' if args.hydrostatic else ', closure ' + str(args.d_con_nh_closure)}): "
             f"FV3's estimate of the energy its explicit damping removes is returned "
             f"as heat; no energy fixer"
-            + ("" if args.hydrostatic or args.w_limiter_diag else
-               "; heat withheld by the rate limiter NOT measured in this run "
-               "(--w-limiter-diag measures it)"))
+            + ("" if args.hydrostatic or heat_diag else
+               "; heat withheld by the rate limiter NOT measured (k_split > 1)"))
     else:
         say("[BUDGET] fixers active: none; the energy change is the raw one")
     say(f"[W] max|w| t=0 {series['max_w'][0]:.3e} t=end "
