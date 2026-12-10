@@ -151,7 +151,7 @@ python scripts/experiment/init_experiment.py 2d/williamson2_sw --name w2long --o
 
 # higher resolution + longer (a `legoesm run` template: any config field is overridable)
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez --name hshi --output-dir ./runs/hshi \
-    -o grid.resolution=96 -o time.duration_hours=240
+    -o grid.resolution=6 -o time.duration_hours=240
 
 # data-gated template (the one template with a data list; the run itself is
 # idealized — for AMIP use config/amip/amip_production.yaml via run_amip.py)

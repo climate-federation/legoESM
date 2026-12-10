@@ -123,12 +123,10 @@ duration          240 h
 → legoesm run config.yaml          (config.yaml strict-validated before writing)
 ```
 
-The wizard writes this bundle, but on current `main` the run stops at launch
-on every grid: the `3d_idealized/held_suarez` template sets
-`atmosphere.persistent_dgrid: true`, which the driver now rejects
-("legacy persistent_dgrid is retired"). On the cubed sphere the `fv3_duo`
-main lane additionally needs fp64, 5 or 10 levels and the energy fixer off,
-and runs no physics beyond Held–Suarez forcing or Kessler microphysics alone.
+The `3d_idealized/held_suarez` template itself runs on the MPAS icosahedral
+grid (#2779). Choosing the cubed sphere here selects the `fv3_duo` main lane,
+which needs fp64, 5 or 10 levels and the energy fixer off, and runs no physics
+beyond Held–Suarez forcing or Kessler microphysics alone.
 
 ### AMIP (prescribed observed SST)
 

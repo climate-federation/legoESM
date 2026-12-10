@@ -94,9 +94,9 @@ def test_init_applies_overrides(mod, tmp_path):
     from legoesm.config import Config
     out = tmp_path / "hshi"
     init.main(["3d_idealized/held_suarez", "--name", "hshi", "--output-dir", str(out),
-               "--machine", "default", "-o", "grid.resolution=96"])
+               "--machine", "default", "-o", "grid.resolution=6"])
     cfg = Config.from_yaml(str(out / "config.yaml"))
-    assert cfg.get("grid.resolution") == 96
+    assert cfg.get("grid.resolution") == 6
 
 
 def test_init_bad_override_fails_fast_no_dir(mod, tmp_path):

@@ -76,9 +76,9 @@ python scripts/matrix/run_atmosphere_test_matrix.py --only sw --grid cubed_spher
 
 The last line runs Williamson test case 2 through the atmosphere test matrix.
 `legoesm test` no longer runs: it drove the retired legacy cubed-sphere core.
-The Held–Suarez template (`config/templates/3d_idealized/held_suarez.yaml`) is
-refused at setup on current `main`; see the note in the README's Getting
-started section.
+The Held–Suarez template (`config/templates/3d_idealized/held_suarez.yaml`)
+runs on the MPAS icosahedral core (level 5); see the README's Getting started
+section.
 
 ## The three Lego axes
 
