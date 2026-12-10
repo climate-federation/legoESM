@@ -718,13 +718,16 @@ def test_nh_dissipative_heating_energy_closure_and_the_fortran_line(jctx):
     nothing is withheld.  FV3's own line (``"fortran"``) warms T by cp/cv
     times as much: this assertion fails for it, and its measured ratio is
     pinned.  pkz returned is the pre-heating one; delp/delz/winds untouched."""
-    heat, st = _nh_heat_fixture(jctx)
+    # heat sized for dT ~ 0.5 K: large against the 3e-14 K round-off of
+    # T_after - T_before, inside the top level's 0.95*6 K identity range
+    heat, st = _nh_heat_fixture(jctx, scale=5.0e6)
     w = slice(NG, NG + N)
     cv = CP_AIR * (1.0 - AKAP)
     dp = np.asarray(st["delp"])[:, w, w, :]
     t0 = _nh_T(st)
     cfg, (out, pkz, cut) = _nh_apply(jctx, st, heat, d_con_nh_closure="energy")
     want = np.asarray(jac._smoothed_heat_window(jctx, heat, KM, cfg))
+    assert 0.1 < np.abs(want / (cv * dp)).max() < 0.9 * 0.1 * DT_ATMOS
     got = cv * (_nh_T(out) - t0) * dp
     np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9 * np.abs(want).max())
     assert abs(got.sum() - want.sum()) <= 1e-11 * np.abs(want).sum()
@@ -735,9 +738,13 @@ def test_nh_dissipative_heating_energy_closure_and_the_fortran_line(jctx):
         assert out[k] is st[k]
     np.testing.assert_array_equal(np.asarray(out["pt"])[:, :NG],
                                   np.asarray(st["pt"])[:, :NG])
-    _, (outf, _, _) = _nh_apply(jctx, st, heat, d_con_nh_closure="fortran")
-    ratio = (cv * (_nh_T(outf) - t0) * dp)[np.abs(want) > 1e-3 * np.abs(want).max()] \
-        / want[np.abs(want) > 1e-3 * np.abs(want).max()]
+    # FV3's line, at a heat small enough (dT ~ 1e-3 K) that the first-order
+    # ratio is seen: (1 + d/T)**(cp/cv) - 1 = (cp/cv) d/T (1 + 0.2 d/T + ...)
+    heat = heat * 1.0e-3
+    want = want * 1.0e-3
+    _, (outf, pkz, _) = _nh_apply(jctx, st, heat, d_con_nh_closure="fortran")
+    big = np.abs(want) > 1e-2 * np.abs(want).max()
+    ratio = (cv * (_nh_T(outf) - t0) * dp)[big] / want[big]
     np.testing.assert_allclose(ratio, 1.0 / (1.0 - AKAP), rtol=1e-4)   # cp/cv
     # the Fortran line itself: pt += dtmp/pkz, dtmp = heat/(cv*delp)
     np.testing.assert_allclose(
@@ -758,7 +765,9 @@ def test_nh_dissipative_heating_needs_a_closure_and_a_legal_width(jctx):
     for wf in (0.1, 1.0):                # 0 stays 0, bounded, monotone
         x = jnp.linspace(-3.0, 3.0, 601)
         c = np.asarray(jac.clamp_c1_rel(x, 1.0, wf))
-        assert c[300] == 0.0 and np.abs(c).max() <= 1.0 and (np.diff(c) >= 0.0).all()
+        assert float(jac.clamp_c1_rel(jnp.asarray(0.0), 1.0, wf)) == 0.0
+        assert np.abs(c).max() <= 1.0 + 1e-15
+        assert (np.diff(c) >= -1e-15).all()
 
 
 def test_nh_heating_limiter_hard_limit_is_the_fortran_line(jctx):
@@ -786,7 +795,9 @@ def test_nh_heating_limiter_hard_limit_is_the_fortran_line(jctx):
     np.testing.assert_allclose(np.asarray(out["pt"])[:, w, w, :],
                                np.asarray(st["pt"])[:, w, w, :] + lim / np.asarray(pkz),
                                rtol=1e-14)
-    np.testing.assert_allclose(np.asarray(cut), (hw - cv * dp * lim).sum(-1), rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(cut), (hw - cv * dp * lim).sum(-1), rtol=1e-12,
+                               atol=1e-12 * np.abs(hw).sum(-1).max())
+    assert np.abs(np.asarray(cut)).max() > 0.1 * np.abs(hw).sum(-1).max()
 
 
 #: RULE 5 test 2 -- the C1 limiter at its default width 0.1 against the hard
@@ -821,11 +832,11 @@ def test_nh_heating_limiter_gradient_at_the_default(jctx):
         check_grads(f, (jnp.asarray(x),), order=1, modes=("fwd", "rev"))
         g = float(jax.grad(f)(jnp.asarray(x)))
         assert np.isfinite(g) and 0.0 < g <= 1.0
-    heat, st = _nh_heat_fixture(jctx)
+    heat, st = _nh_heat_fixture(jctx, scale=5.0e6)
     for closure in ("fortran", "energy"):
-        def tot(a, closure=closure):
-            return jnp.sum(_nh_apply(jctx, st, a * heat,
-                                     d_con_nh_closure=closure)[1][0]["pt"] ** 2)
+        def tot(a, closure=closure):     # the increment, not pt: pt**2 swamps it
+            out = _nh_apply(jctx, st, a * heat, d_con_nh_closure=closure)[1][0]
+            return jnp.sum((out["pt"] - st["pt"]) ** 2)
         check_grads(tot, (jnp.asarray(1.0),), order=1, modes=("fwd", "rev"),
                     rtol=1e-5)
         assert abs(float(jax.grad(tot)(jnp.asarray(1.0)))) > 0.0

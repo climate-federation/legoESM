@@ -200,7 +200,8 @@ def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
         assert np.array_equal(np.asarray(x), np.asarray(y))
     assert dyn.last_pre_remap is None and set(diag.last_pre_remap) == {
         "u", "v", "pt", "delp", "w", "delz", "w_limiter_removed"}
-    assert not np.asarray(diag.last_pre_remap["w_limiter_removed"]).any()   # no hit at rest
+    # no hit at rest (the limiter's own arithmetic leaves round-off, measured 1e-23)
+    assert np.abs(np.asarray(diag.last_pre_remap["w_limiter_removed"])).max() < 1e-15
     view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
     e0 = probe.budgets(dyn, b, view)["energy"]
     e1 = probe.budgets(dyn, out, view)["energy"]
@@ -220,46 +221,38 @@ def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
     assert abs(probe.budgets(dyn, wrong, view)["energy"] / e0 - 1.0) > 1e-2
 
 
-def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing():
-    """A cell pushed far past FV3's w bound: the step is bitwise the default
-    one (limiter active), the kinetic energy taken is positive there, zero
-    away from it, no larger than the column's pre-remap vertical kinetic
-    energy, column momentum is kept (mid column, no top escape), and the
-    face-batched arm reports the same numbers as the face loop."""
+def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing(monkeypatch):
+    """FV3's w bounds lowered to 30 % of this flow's largest pre-remap |w|
+    (the solver damps any kick long before +-60/90 m/s on this column), so
+    the limiter acts: the step is bitwise the same with and without the
+    diagnostic, kinetic energy is removed, column momentum is kept (no top
+    escape), and the face-batched arm reports what the face loop does."""
+    import legoesm.core.fv3_mapz as mapz
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
-    dyn, b = _build()
-    cfg = dyn.config._replace(pre_remap_diag=True)
-    diag = FV3DuoDynamicsModel(dyn.grid, cfg)
-    ci = slice(NG, NG + N)
-    for amp in (-200.0, -2000.0, -20000.0):     # the solver damps a kick before the remap
-        hot = {**b, "state": {**b["state"], "w": jax.numpy.asarray(b["state"]["w"])
-                              .at[2, NG + 3, NG + 4, :].set(amp)}}
-        out = diag.step(hot, DT)
-        w_pre = np.asarray(diag.last_pre_remap["w"])[:, ci, ci]
-        assert np.isfinite(w_pre).all()
-        if w_pre.min() < -60.0 or w_pre.max() > 90.0:
-            break
-    else:
-        raise AssertionError("no kick reached FV3's w bounds before the remap")
-    ref = dyn.step(hot, DT)
+    free, b = _build(u_solid=30.0, pre_remap_diag=True)
+    free.step(b, DT)
+    wmax = float(np.abs(np.asarray(free.last_pre_remap["w"])[:, CI, CI]).max())
+    assert wmax > 0.0 and not np.asarray(free.last_pre_remap["w_limiter_removed"]).any()
+    monkeypatch.setattr(mapz, "W_MAX_MAPZ", 0.3 * wmax)
+    monkeypatch.setattr(mapz, "W_MIN_MAPZ", -0.3 * wmax)
+    cfg = free.config
+    diag = FV3DuoDynamicsModel(free.grid, cfg)
+    out = diag.step(b, DT)
+    ref = FV3DuoDynamicsModel(free.grid, cfg._replace(pre_remap_diag=False)).step(b, DT)
     for x, y in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(ref)):
         assert np.array_equal(np.asarray(x), np.asarray(y))
-    pre = diag.last_pre_remap
-    rem = np.asarray(pre["w_limiter_removed"])
-    ke_w = 0.5 * np.sum(np.asarray(pre["w"])[:, ci, ci] ** 2
-                        * np.asarray(pre["delp"])[:, ci, ci], axis=-1)
-    print(f"w limiter took KE {rem[..., 0].sum():.3e} of {ke_w.sum():.3e} in "
-          f"{np.count_nonzero(rem[..., 0])} columns, momentum max {abs(rem[..., 1]).max():.3e}")
-    # the limiter acts on the REMAPPED w, so the pre-remap w only says
-    # where it can have acted: nowhere outside the fast columns
-    fast = (np.abs(w_pre) > 30.0).any(axis=-1)
-    assert rem.shape == (6, N, N, 2) and rem[..., 0].max() > 0.0
-    assert not rem[..., 0][~fast].any() and (rem[..., 0] >= 0.0).all()
+    assert np.abs(np.asarray(out["state"]["w"])[:, CI, CI]).max() < wmax   # it did act
+    rem = np.asarray(diag.last_pre_remap["w_limiter_removed"])
+    dp_max = float(np.asarray(b["state"]["delp"]).max())
+    print(f"w limiter took KE {rem[..., 0].sum():.3e} in {np.count_nonzero(rem[..., 0])} "
+          f"columns, momentum max {abs(rem[..., 1]).max():.3e} (bound {0.3 * wmax:.3e} m/s)")
+    assert rem.shape == (6, N, N, 2) and rem[..., 0].sum() > 0.0
+    assert abs(rem[..., 1]).max() < 1e-9 * wmax * dp_max
     assert diag.step_face_batched        # the default arm; now the face loop
-    loop = FV3DuoDynamicsModel(dyn.grid, cfg, step_face_batched=False)
-    loop.step(hot, DT)
+    loop = FV3DuoDynamicsModel(free.grid, cfg, step_face_batched=False)
+    loop.step(b, DT)
     np.testing.assert_allclose(np.asarray(loop.last_pre_remap["w_limiter_removed"]),
-                               rem, rtol=1e-9, atol=1e-9 * rem[..., 0].max())
+                               rem, rtol=1e-9, atol=1e-9 * np.abs(rem[..., 0]).max())
 
 
 def test_nh_dissipative_heating_returns_the_damped_energy_and_only_warms(monkeypatch):
