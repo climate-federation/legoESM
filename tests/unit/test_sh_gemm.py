@@ -75,7 +75,7 @@ def test_flat_to_bym_strided_equivalence():
 def test_analysis_gemm_matches_default(monkeypatch):
     grid = _grid()
     field = _rand_field(grid)
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     c_def = sh_analysis_3d(grid, field)
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     assert _sh_gemm_enabled()
@@ -88,7 +88,7 @@ def test_analysis_gemm_matches_default(monkeypatch):
 def test_synthesis_gemm_matches_default(monkeypatch):
     grid = _grid()
     coeffs = _rand_coeffs(grid)
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     f_def = sh_synthesis_3d(grid, coeffs)
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     f_gemm = sh_synthesis_3d(grid, coeffs)
@@ -103,7 +103,7 @@ def test_gemm_round_trip(monkeypatch):
     round-trip to fp round-off."""
     grid = _grid()
     coeffs = _rand_coeffs(grid)
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     rt_def = sh_analysis_3d(grid, sh_synthesis_3d(grid, coeffs))
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     rt_gemm = sh_analysis_3d(grid, sh_synthesis_3d(grid, coeffs))
@@ -136,7 +136,7 @@ def test_gemm_synthesis_grad_matches_default(monkeypatch):
     def loss(c):
         return jnp.sum(sh_synthesis_3d(grid, c) ** 2)
 
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     g_def = jax.grad(loss, holomorphic=False)(coeffs)
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     g_gemm = jax.grad(loss, holomorphic=False)(coeffs)
@@ -163,8 +163,8 @@ def test_sh_gemm_env_falsey(monkeypatch):
 # ----------------------------------------------------------------------
 
 def _parity_off_on(monkeypatch, fn):
-    """Return (default_result, gemm_result) for a zero-arg ``fn``."""
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    """Return (legacy_result, gemm_result) for a zero-arg ``fn``."""
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     res_def = fn()
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     res_gemm = fn()
@@ -249,7 +249,7 @@ def test_synthesis_H_grad_matches_default(monkeypatch):
     def loss(c):
         return jnp.sum(sh_synthesis_H_3d(grid, c) ** 2)
 
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     g_def = jax.grad(loss, holomorphic=False)(coeffs)
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     g_gemm = jax.grad(loss, holomorphic=False)(coeffs)
@@ -266,7 +266,7 @@ def test_analysis_dmu_grad_matches_default(monkeypatch):
     def loss(x):
         return jnp.sum(jnp.abs(sh_analysis_dmu_3d(grid, x)) ** 2)
 
-    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
     g_def = jax.grad(loss)(field)
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     g_gemm = jax.grad(loss)(field)
@@ -338,3 +338,66 @@ def test_sh_gemm_bf16_grad_finite(monkeypatch):
 
     g = jax.grad(loss)(field)
     assert bool(jnp.all(jnp.isfinite(g))), "bf16 analysis grad non-finite"
+
+
+@pytest.mark.parametrize("n_max", [11, 12])
+def test_hemisphere_gemm_all_variants_and_grad_parity(monkeypatch, n_max):
+    """Hemisphere-symmetric GEMM matches legacy forward + jax.grad across both
+    even and odd n_max for value (Pnm/wPnm/wPnm_oc2) and derivative (Hnm/wDnm)
+    transforms, with a non-vacuous parity-flip control."""
+    from legoesm.grids.gaussian import _synthesis_legendre_gemm
+
+    grid = create_gaussian_grid(n_max)
+    field = _rand_field(grid, nlev=3, seed=7)
+    coeffs = _rand_coeffs(grid, nlev=3, seed=9)
+
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
+    ref_h = sh_synthesis_H_3d(grid, coeffs)
+    ref_oc2, ref_dmu = sh_analysis_oc2_dmu_3d(grid, field)
+    g_ref_syn = jax.grad(lambda c: jnp.sum(sh_synthesis_H_3d(grid, c) ** 2))(coeffs)
+    g_ref_ana = jax.grad(
+        lambda x: jnp.sum(jnp.abs(sh_analysis_dmu_3d(grid, x)) ** 2)
+    )(field)
+
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
+    got_h = sh_synthesis_H_3d(grid, coeffs)
+    got_oc2, got_dmu = sh_analysis_oc2_dmu_3d(grid, field)
+    g_got_syn = jax.grad(lambda c: jnp.sum(sh_synthesis_H_3d(grid, c) ** 2))(coeffs)
+    g_got_ana = jax.grad(
+        lambda x: jnp.sum(jnp.abs(sh_analysis_dmu_3d(grid, x)) ** 2)
+    )(field)
+
+    for got, ref, name in (
+        (got_h, ref_h, "synthesis_H"),
+        (got_oc2, ref_oc2, "analysis_oc2"),
+        (got_dmu, ref_dmu, "analysis_dmu"),
+        (g_got_syn, g_ref_syn, "grad_synthesis_H"),
+        (g_got_ana, g_ref_ana, "grad_analysis_dmu"),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(got), np.asarray(ref), rtol=1e-11, atol=1e-11, err_msg=name,
+        )
+
+    # Non-vacuous control: omitting parity_flip on Hnm must produce a large error.
+    f_wrong = _synthesis_legendre_gemm(
+        grid.Hnm, coeffs, grid.ms, grid.ls, grid.n_max, parity_flip=False,
+    )
+    f_right = _synthesis_legendre_gemm(
+        grid.Hnm, coeffs, grid.ms, grid.ls, grid.n_max, parity_flip=True,
+    )
+    assert float(jnp.max(jnp.abs(f_wrong - f_right))) > 1e-1
+
+
+def test_sh_gemm_auto_enabled_on_gpu_tpu(monkeypatch):
+    """Unset LEGOESM_SH_GEMM defaults to True on GPU/TPU and False on CPU/MPS."""
+    from unittest import mock
+
+    monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
+    for b, expected in (("gpu", True), ("tpu", True), ("cpu", False), ("mps", False)):
+        with mock.patch("legoesm.runtime.backend.get_backend", return_value=b):
+            assert _sh_gemm_enabled() is expected, b
+
+    # Explicit env override wins even on GPU/TPU.
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
+    with mock.patch("legoesm.runtime.backend.get_backend", return_value="tpu"):
+        assert _sh_gemm_enabled() is False

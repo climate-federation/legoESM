@@ -253,7 +253,8 @@ jobs:
       - run: pip install -e ".[dev]"
       - name: Atmosphere integration smoke
         run: |
+          set -o pipefail
           python -m pytest tests/atmosphere/ -x --timeout=600 \
             -k "test_williamson or test_held_suarez" \
-            --tb=short -q 2>&1 | head -50
+            --tb=short -q 2>&1 | tail -50
         timeout-minutes: 30
