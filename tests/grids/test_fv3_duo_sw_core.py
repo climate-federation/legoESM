@@ -2555,9 +2555,6 @@ def test_d_sw5_duo_guards(chain, geo_dsw):
         duo.d_sw5_duo(*args, dt=geo.dt, hord_vt=14)
     with pytest.raises(NotImplementedError, match="oracle lane only"):
         duo.d_sw5_duo(*args, dt=geo.dt, nord=3)
-    with pytest.raises(NotImplementedError, match="hydrostatic arm only"):
-        duo.d_sw5_duo(*args, dt=geo.dt, d_con=0.5, hydrostatic=False,
-                      w=jnp.asarray(f["delp"]))
     with pytest.raises(ValueError, match="NH arm needs w"):
         duo.d_sw5_duo(*args, dt=geo.dt, hydrostatic=False)
     with pytest.raises(TypeError, match="float64"):
@@ -3164,3 +3161,30 @@ def test_d_sw6_heat_is_minus_the_damping_ke_change(chain, geo_dsw, sponge):
     np.testing.assert_allclose(got, want, rtol=1e-10,
                                atol=1e-12 * np.abs(want).max())
     assert np.abs(want).max() > 0.0
+
+
+@pytest.mark.parametrize("d_con", [1.0, 0.5])
+def test_d_sw6_adds_the_w_damping_heat_unscaled_by_d_con(chain, geo_dsw, d_con):
+    """NH arm, sw_core.F90:1087 -> :1980: d_sw2's w-damping heat (per unit
+    mass) enters as ``delp*heat_w`` whatever d_con is (only the horizontal
+    part carries the 0.25*d_con factor).  Fails if heat_w is dropped (the
+    pre-port behaviour) or multiplied by d_con."""
+    geo = geo_dsw
+    f, _, args = _d_sw6_dcon_args(chain, geo)
+    bd = geo.bd
+    rng = np.random.default_rng(11)
+    nci = bd.ie - bd.is_ + 1
+    ub = jnp.asarray(rng.normal(0.0, 1e3, (nci + 1, nci + 1)))
+    vb = jnp.asarray(rng.normal(0.0, 1e3, (nci + 1, nci + 1)))
+    hw = jnp.asarray(rng.normal(0.0, 5.0, (nci, nci)))
+    kw = dict(nord_v=1, damp_v=0.2, d_con=d_con, delp=jnp.asarray(f["delp"]),
+              ub=ub, vb=vb)
+    base = np.asarray(duo.d_sw6_duo(*args, **kw)["heat_source"])
+    got = np.asarray(duo.d_sw6_duo(*args, heat_w=hw, **kw)["heat_source"])
+    ci = slice(bd.is_ - bd.isd, bd.ie + 1 - bd.isd)
+    want = np.asarray(f["delp"])[ci, ci] * np.asarray(hw)
+    np.testing.assert_allclose(got - base, want, rtol=1e-9,
+                               atol=1e-12 * np.abs(base).max())
+    assert np.abs(want).max() > 1e-3 * np.abs(base).max()
+    with pytest.raises(ValueError, match="heat_w"):
+        duo.d_sw6_duo(*args, heat_w=hw[:-1], **kw)

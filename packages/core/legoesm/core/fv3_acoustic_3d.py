@@ -93,6 +93,8 @@ from legoesm.grids.fv3_duo_halos import (
     ext_scalar_sixface_allk,
     ext_vector_dgrid_sixface_allk,
 )
+from legoesm.core.smooth import (
+    smooth_max_c1, smooth_min_c1, validate_smoothing_width)
 from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
 
 __all__ = [
@@ -915,16 +917,25 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
             _check_substep_state(state, ctx, km, n_split, n_split,
                                  hydrostatic, remap_follows)
 
+    extra = {}
     if heat is not None:
         # dyn_core.F90:1754-1777, after the n_split loop: smooth, then
         # heat pt (theta_v here) with the remap-step pkz
-        state = apply_dissipative_heating_3d(
-            ctx, state, heat, press["pkz"], km, cfg=cfg, cp_air=cp_air,
-            bdt=dt_atmos)
+        if hydrostatic:
+            state = apply_dissipative_heating_3d(
+                ctx, state, heat, press["pkz"], km, cfg=cfg, cp_air=cp_air,
+                bdt=dt_atmos)
+        else:
+            state, pkz_nh, heat_cut = apply_dissipative_heating_3d(
+                ctx, state, heat, None, km, cfg=cfg, cp_air=cp_air,
+                bdt=dt_atmos, hydrostatic=False, akap=akap)
+            # dyn_core.F90:1791 stores the pre-heating pkz it recomputed
+            press = {**press, "pkz": pkz_nh}
+            extra = {"heat_limiter_removed": heat_cut}
 
     return {"state": state, "nh": nh, "flux_cap": flux_cap,
             "press": press,
-            "stages": {"first": stages_first, "last": stages_last}}
+            "stages": {"first": stages_first, "last": stages_last}, **extra}
 
 
 #: FV3 namelist ``delt_max`` default (fv_arrays.F90:492, "limiter for
@@ -977,9 +988,26 @@ def del2_cubed_3d(ctx, q, km: int, *, cd: float, nmax: int):
     return q
 
 
+#: ``SWConfig.d_con_nh_closure`` selections (NH arm of
+#: :func:`apply_dissipative_heating_3d`).
+D_CON_NH_CLOSURES = ("fortran", "energy")
+
+
+def clamp_c1_rel(x, bound, width_frac: float):
+    """``clip(x, -bound, bound)`` (``bound > 0``) as a C1 function (RULE 5):
+    exactly ``x`` for ``|x| <= bound*(1 - width_frac/2)``, exactly
+    ``+-bound`` beyond ``bound*(1 + width_frac/2)``, monotone and never
+    outside ``[-bound, bound]`` (:func:`legoesm.core.smooth.smooth_min_c1`
+    on ``x/bound``).  ``width_frac = 0`` is the hard clip."""
+    y = x / bound
+    return bound * smooth_max_c1(smooth_min_c1(y, 1.0, width_frac), -1.0,
+                                 width_frac)
+
+
 def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
-                                 cp_air: float, bdt):
-    """dyn_core.F90:1754-1777 (hydrostatic arm): the accumulated
+                                 cp_air: float, bdt, hydrostatic: bool = True,
+                                 akap=None):
+    """dyn_core.F90:1754-1802.  Hydrostatic arm (:1757-1777): the accumulated
     ``heat_source`` (compute window, ``(6, n, n, km)``) is smoothed by
     :func:`del2_cubed_3d` (``cd = 0.20*da_min``, ``nf_ke = min(3,
     nord+1)``) and added to ``pt`` (theta_v here) on ``k <= n_con``::
@@ -991,7 +1019,47 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
     ``convert_ke`` / ``d2_bg_k1`` arm, so a deck with ``vtdm4 <= 1e-4``
     is refused.  ``delp`` and ``pkz`` are the post-loop values (the remap
     step's pkz), as in the Fortran.
+
+    NON-hydrostatic arm (``hydrostatic=False``, :1779-1801; ``pkz`` is not
+    read, ``akap`` is required), every level::
+
+        delt = |bdt|*delt_max            (k = 1: 0.1*delt; k = 2: 0.5*delt)
+        pkz  = exp(k1k*log(rdg*delp/delz*pt))      k1k = akap/(1 - akap)
+        dtmp = heat/(cv_air*delp)                  cv_air = cp_air - rdgas
+        pt  += sign(min(delt, |dtmp|), dtmp)/pkz
+
+    and returns ``(state, pkz, heat_limiter_removed)``: the pre-heating
+    ``pkz`` the Fortran stores, and per column ``(6, n, n)`` the heat the
+    limiter withheld, ``sum_k (heat - cv_air*delp*limited dtmp)``
+    [Pa m2/s2; /g = J/m2] -- energy the damping removed that is NOT
+    returned (RULE 0: a known non-conserving path, zero while the limiter
+    does not bind).
+
+    KNOWN DIFFERENCES from the Fortran, NH arm:
+
+    * limiter (RULE 5): ``sign(min(delt, |dtmp|), dtmp)`` is ported as
+      :func:`clamp_c1_rel` of width ``cfg.d_con_limiter_width_frac``
+      (0.1): identical while ``|dtmp| <= 0.95*delt``, at most
+      ``delt*width/8`` inside the hard value in the band.
+      ``d_con_limiter_width_frac = 0`` is the Fortran's hard limit.
+    * ``cfg.d_con_nh_closure`` (must be chosen, no default):
+      ``"fortran"`` is the line above.  Because the NH ``pkz`` is a
+      function of ``pt`` at fixed ``delp``/``delz`` (``T = pt*pkz ~
+      pt**(cp/cv)``), that line warms T by ``(cp/cv)*dtmp`` to first
+      order, i.e. deposits ``cp/cv = 1.4`` times the heat it was given.
+      ``"energy"`` instead sets ``pt *= (1 + dtmp/T)**(cv/cp)``, which
+      warms T by exactly the limited ``dtmp``, so ``cv_air*dT*delp``
+      equals the heat to round-off.
+    * the w-damping part of ``heat`` is per level here; the split-loop
+      Fortran this lane's oracle was built from shares ONE 2-D ``heat_s``
+      workspace between its d_sw2 and d_sw6 level loops
+      (dyn_core.F90:914-966, :1218-1260), so every level would get the
+      bottom level's w heat there.
     """
+    if not hydrostatic:
+        return _apply_dissipative_heating_nh(ctx, state, heat, km, cfg=cfg,
+                                             cp_air=cp_air, bdt=bdt,
+                                             akap=akap)
     from legoesm.core.fv3_duo_stepper import SWConfig
     if not isinstance(cfg, SWConfig):
         raise TypeError("apply_dissipative_heating_3d: cfg must be the "
@@ -1001,15 +1069,8 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
             "apply_dissipative_heating_3d: n_con needs vtdm4 > 1e-4 "
             "(dyn_core.F90:323-333's d2_bg_k1/k2 arms are not ported)")
     ng, n = ctx.ng, ctx.n
-    nb = batch_size(ctx)
-    m_a = n + 2 * ng
     w = slice(ng, ng + n)
-    # gridstruct%da_min is the GLOBAL minimum cell area
-    da_min = min(float(ctx.flags6[t].da_min) for t in range(nb))
-    q = jnp.zeros((nb, m_a, m_a, km), heat.dtype).at[:, w, w, :].set(heat)
-    q = del2_cubed_3d(ctx, q, km, cd=0.20 * da_min,
-                      nmax=min(3, cfg.nord + 1))
-    hw = q[:, w, w, :]
+    hw = _smoothed_heat_window(ctx, heat, km, cfg)
     delp = state["delp"][:, w, w, :]
     pkz = jnp.asarray(pkz)
     if pkz.shape != hw.shape:
@@ -1024,6 +1085,70 @@ def apply_dissipative_heating_3d(ctx, state, heat, pkz, km: int, *, cfg,
     pt = state["pt"].at[:, w, w, :].add(
         jnp.where(jnp.arange(km) < 2, top, low))
     return {**state, "pt": pt}
+
+
+def _smoothed_heat_window(ctx, heat, km: int, cfg):
+    """dyn_core.F90:1755-1756: ``del2_cubed`` on the accumulated heat
+    (``cd = 0.20*da_min``, ``nf_ke = min(3, nord+1)``), compute window."""
+    ng, n = ctx.ng, ctx.n
+    nb = batch_size(ctx)
+    m_a = n + 2 * ng
+    w = slice(ng, ng + n)
+    # gridstruct%da_min is the GLOBAL minimum cell area
+    da_min = min(float(ctx.flags6[t].da_min) for t in range(nb))
+    q = jnp.zeros((nb, m_a, m_a, km), heat.dtype).at[:, w, w, :].set(heat)
+    q = del2_cubed_3d(ctx, q, km, cd=0.20 * da_min,
+                      nmax=min(3, cfg.nord + 1))
+    return q[:, w, w, :]
+
+
+def _apply_dissipative_heating_nh(ctx, state, heat, km: int, *, cfg, cp_air,
+                                  bdt, akap):
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    if not isinstance(cfg, SWConfig):
+        raise TypeError("apply_dissipative_heating_3d: cfg must be the "
+                        "SWConfig deck that produced the heat")
+    if not cfg.damp_v > 1.0e-4:
+        raise NotImplementedError(
+            "apply_dissipative_heating_3d: n_con needs vtdm4 > 1e-4 "
+            "(dyn_core.F90:323-333's d2_bg_k1/k2 arms are not ported)")
+    if cfg.d_con_nh_closure not in D_CON_NH_CLOSURES:
+        raise ValueError(
+            f"d_con > 0 on the non-hydrostatic arm needs d_con_nh_closure in "
+            f"{D_CON_NH_CLOSURES}, got {cfg.d_con_nh_closure!r}")
+    validate_smoothing_width("d_con_limiter_width_frac",
+                             cfg.d_con_limiter_width_frac)
+    if akap is None:
+        raise ValueError("apply_dissipative_heating_3d: the NH arm needs akap")
+    ng, n = ctx.ng, ctx.n
+    w = slice(ng, ng + n)
+    hw = _smoothed_heat_window(ctx, heat, km, cfg)
+    delp = state["delp"][:, w, w, :]
+    delz = jnp.asarray(state["delz"])
+    ptw = state["pt"][:, w, w, :]
+    if delz.shape != hw.shape:
+        raise ValueError(f"apply_dissipative_heating_3d: delz shape "
+                         f"{delz.shape} != heat window {hw.shape}")
+    rdgas = akap * cp_air
+    cv_air = cp_air - rdgas                                  # :255
+    k1k = akap / (1.0 - akap)                                # :265
+    rdg = -rdgas / FV3_GRAV                                  # :254
+    pkz = jnp.exp(k1k * jnp.log(rdg * delp / delz * ptw))    # :1791
+    # :1784-1787, a static per-level profile (level index, not state)
+    fac = np.ones(km)
+    fac[:2] = (0.1, 0.5)[:min(km, 2)]
+    delt = jnp.abs(bdt) * FV3_DELT_MAX * jnp.asarray(fac, hw.dtype)
+    dtmp = hw / (cv_air * delp)                              # :1795
+    dlim = clamp_c1_rel(dtmp, delt, cfg.d_con_limiter_width_frac)
+    if cfg.d_con_nh_closure == "fortran":
+        pt_new = ptw + dlim / pkz                            # :1796
+    else:
+        # T = pt*pkz and pkz ~ pt**k1k at fixed delp, delz: this warms T
+        # by exactly dlim (1 - akap = cv/cp)
+        pt_new = ptw * (1.0 + dlim / (ptw * pkz)) ** (1.0 - akap)
+    heat_cut = jnp.sum(hw - cv_air * delp * dlim, axis=-1)
+    pt = state["pt"].at[:, w, w, :].set(pt_new)
+    return {**state, "pt": pt}, pkz, heat_cut
 
 
 def make_acoustic_loop_3d_jit(ctx, km, *, n_split, ptop, akap, cp_air,

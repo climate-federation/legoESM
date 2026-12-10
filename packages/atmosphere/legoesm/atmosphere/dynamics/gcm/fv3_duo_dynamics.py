@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.fv3_acoustic_3d import build_nh_carry
+from legoesm.core.fv3_acoustic_3d import D_CON_NH_CLOSURES, build_nh_carry
 from legoesm.core.fv3_cgrid_phase_3d import state_3d_to_jax
 from legoesm.core.fv3_dynamics import (
     make_fv_dynamics_step_jit,
@@ -58,6 +58,7 @@ from legoesm.core.fv3_native_dcmip16_ic import (
 )
 from legoesm.core.fv3_native_eta import set_eta_analytic
 from legoesm.core.fv3_native_state_3d import field_shape
+from legoesm.core.smooth import validate_smoothing_width
 from legoesm.core.fv3_tracer2d import check_nsplt_schedule
 from legoesm.grids.fv3_native_gridstruct import (FV3_CP_AIR, FV3_KAPPA,
                                                  FV3_RDGAS, FV3_RVGAS)
@@ -213,8 +214,10 @@ class FV3DuoConfig(NamedTuple):
     #: top sponge) removes is returned to ``pt`` locally (sw_core.F90
     #: d_sw6 heat_source, dyn_core.F90:1754-1777).  0.0 (DEFAULT) = the
     #: certified oracle decks (d_con = 0), bitwise the pre-port step; GFDL
-    #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
-    #: (dyn_core's n_con = npz arm); both checked at construction.
+    #: production runs 1.0.  Needs vtdm4 > 1e-4 (dyn_core's n_con = npz
+    #: arm), checked at construction.  With ``hydrostatic=False`` the heat
+    #: also carries the w damping's (sw_core.F90:1087) and goes through
+    #: dyn_core.F90:1779-1801, which needs ``d_con_nh_closure``.
     d_con: float = 0.0
     #: DIAGNOSTIC (default False = the same program): keep the whole
     #: Lagrangian state the step's last vertical remap starts from as
@@ -228,6 +231,18 @@ class FV3DuoConfig(NamedTuple):
     #: scheme with the weakest 2-dx filter, 6 = the deck, 8 = monotone
     #: PPM.  Outside the certified deck; tracers keep the deck's scheme.
     hord_dyn: int | None = None
+    #: ``d_con > 0`` with ``hydrostatic=False`` only (RULE 5): width of
+    #: the C1 form of dyn_core's heating-rate limiter (dyn_core.F90:1796)
+    #: as a fraction of the limit ``|dt/k_split|*1 K/s`` (x0.1, x0.5 on
+    #: the top two levels); 0 = the Fortran's hard limit.  KNOWN
+    #: DIFFERENCE and the withheld-heat output: see
+    #: ``fv3_acoustic_3d.apply_dissipative_heating_3d``.
+    d_con_limiter_width_frac: float = 0.1
+    #: ``d_con > 0`` with ``hydrostatic=False`` only, NO default (the run
+    #: must choose; construction raises on None): ``"fortran"`` =
+    #: dyn_core.F90:1795-1796 verbatim, which deposits cp/cv = 1.4 times
+    #: the heat it is given; ``"energy"`` deposits exactly that heat.
+    d_con_nh_closure: str | None = None
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -246,7 +261,9 @@ def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
 def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
                 sponge_del2_top_layers: int = 0,
                 sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0,
-                d_con: float = 0.0, hord_dyn: int | None = None):
+                d_con: float = 0.0, hord_dyn: int | None = None,
+                d_con_limiter_width_frac: float = 0.1,
+                d_con_nh_closure: str | None = None):
     """The duo's ``SWConfig`` deck with the B2 knobs applied: the union of
     the transport deck (``DUO_DECK_CFG``) and the tail deck
     (``DUO_TAIL_CFG``) -- disjoint except for the three keys they share
@@ -303,7 +320,9 @@ def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
         "nord_v": nord_v, "damp_v": float(vtdm4),
         "sponge_del2_top_layers": int(sponge_del2_top_layers),
         "sponge_del2_top_factor": float(sponge_del2_top_factor),
-        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con)})
+        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con),
+        "d_con_limiter_width_frac": d_con_limiter_width_frac,
+        "d_con_nh_closure": d_con_nh_closure})
     if deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0 and deck.dddmp != 0.0:
         # d_sw5 takes max(d2_bg, dddmp*|vort|): a Smagorinsky del-2 would
         # swallow the sponge increment unevenly; the duo deck runs dddmp=0.
@@ -508,13 +527,18 @@ class FV3DuoDynamicsModel:
                              f"[0, 1], got {_dc!r}")
         if float(_dc) > 1.0e-5:
             # dyn_core's n_con = npz needs vtdm4 > 1e-4 (:323-324); the
-            # d2_bg_k1/k2 arms and the NH heating are not ported
+            # d2_bg_k1/k2 arms are not ported
             _vt = (config.d4_bg / 3.0 if config.vtdm4 is None
                    else config.vtdm4)
-            if not config.hydrostatic:
-                raise NotImplementedError(
-                    "FV3DuoConfig.d_con > 0 is ported on the hydrostatic "
-                    "arm only")
+            if not config.hydrostatic and \
+                    config.d_con_nh_closure not in D_CON_NH_CLOSURES:
+                raise ValueError(
+                    f"FV3DuoConfig.d_con > 0 with hydrostatic=False needs "
+                    f"d_con_nh_closure in {D_CON_NH_CLOSURES} (no default: "
+                    f"'fortran' deposits cp/cv times the heat, 'energy' "
+                    f"exactly the heat), got {config.d_con_nh_closure!r}")
+            validate_smoothing_width("FV3DuoConfig.d_con_limiter_width_frac",
+                                     config.d_con_limiter_width_frac)
             if not _vt > 1.0e-4:
                 raise NotImplementedError(
                     f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
@@ -637,7 +661,9 @@ class FV3DuoDynamicsModel:
                 sponge_del2_top_layers=config.sponge_del2_top_layers,
                 sponge_del2_top_factor=config.sponge_del2_top_factor,
                 sponge_d2_top=config.sponge_d2_top, d_con=config.d_con,
-                hord_dyn=config.hord_dyn),
+                hord_dyn=config.hord_dyn,
+                d_con_limiter_width_frac=config.d_con_limiter_width_frac,
+                d_con_nh_closure=config.d_con_nh_closure),
             ptop=self._ptop, ak=self._ak, bk=self._bk,
             akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
             kord_mt=config.kord_mt, kord_tm=config.kord_tm,

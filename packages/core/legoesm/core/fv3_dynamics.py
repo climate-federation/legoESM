@@ -886,6 +886,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # ``pt`` is theta_v here.  Prognostic fields are unchanged.
             pre_remap = {k: st[k] for k in ("u", "v", "pt", "delp", "w", "delz")
                          if k in st}
+            if "heat_limiter_removed" in ac:   # NH d_con, this remap cycle
+                pre_remap["heat_limiter_removed"] = ac["heat_limiter_removed"]
         if hydrostatic:
             if "pk_remap" not in g:
                 raise RuntimeError(

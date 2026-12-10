@@ -353,8 +353,18 @@ class SWConfig(NamedTuple):
     #: accumulate / ``del2_cubed`` / ``pt += heat/(cp*delp*pkz)`` closure
     #: (dyn_core.F90:318-321, :1280-1286, :1754-1777), hydrostatic arm
     #: only.  0.0 (DEFAULT, every oracle deck) skips all of it -- bitwise
-    #: the pre-d_con step.
+    #: the pre-d_con step.  The NH arm (dyn_core.F90:1779-1801) also
+    #: returns d_sw2's w-damping heat and needs ``d_con_nh_closure``.
     d_con: float = 0.0
+    #: NH ``d_con`` only (RULE 5): width of the C1 form of dyn_core's
+    #: heating-rate limiter as a fraction of the limit; 0 = the Fortran's
+    #: hard ``sign(min(delt, |dtmp|), dtmp)``.  See
+    #: ``fv3_acoustic_3d.apply_dissipative_heating_3d``.
+    d_con_limiter_width_frac: float = 0.1
+    #: NH ``d_con`` only, NO default (a run must choose): ``"fortran"`` =
+    #: dyn_core.F90:1795-1796 verbatim, which deposits cp/cv times the
+    #: heat; ``"energy"`` deposits exactly the heat.
+    d_con_nh_closure: str | None = None
 
     @classmethod
     def from_mapping(cls, cfg) -> SWConfig:

@@ -681,3 +681,146 @@ def test_del2_cubed_3d_two_passes_equal_two_single_passes_inside(jctx):
                                rtol=1e-12, atol=1e-13)
     once = np.asarray(one)
     assert np.abs(two[:, inner, inner] - once[:, inner, inner]).max() > 1e-6
+
+
+# ---------------------------------------------------------------------
+# FV3 d_con, NON-hydrostatic closure (dyn_core.F90:1779-1801)
+# ---------------------------------------------------------------------
+
+def _nh_heat_fixture(jctx, scale=50.0):
+    heat, _, st = _heat_fixture(jctx, KM)
+    w = slice(NG, NG + N)
+    # any negative delz: rdg*delp/delz*pt > 0
+    delz = -0.3 * st["delp"][:, w, w, :] * st["pt"][:, w, w, :] / 250.0
+    return heat * (scale / 50.0), {**st, "delz": delz}
+
+
+def _nh_T(st):
+    """T = pt*pkz with FV3's NH pkz (fv3_mapz's own conversion)."""
+    w = slice(NG, NG + N)
+    rdg = -AKAP * CP_AIR / jac.FV3_GRAV
+    pt, dp = np.asarray(st["pt"])[:, w, w, :], np.asarray(st["delp"])[:, w, w, :]
+    return pt * np.exp(AKAP / (1.0 - AKAP) * np.log(rdg * dp / np.asarray(st["delz"]) * pt))
+
+
+def _nh_apply(jctx, st, heat, **kw):
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    cfg = SWConfig(damp_v=0.2, nord=1, d_con=1.0, **kw)
+    return cfg, jac.apply_dissipative_heating_3d(
+        jctx, st, heat, None, KM, cfg=cfg, cp_air=CP_AIR, bdt=DT_ATMOS,
+        hydrostatic=False, akap=AKAP)
+
+
+def test_nh_dissipative_heating_energy_closure_and_the_fortran_line(jctx):
+    """RULE 0 budget, per cell: with ``d_con_nh_closure="energy"`` the
+    internal energy gained, cv*dT*delp (T recomputed from the heated theta
+    exactly as the remap does), IS the smoothed heat, to round-off -- and
+    nothing is withheld.  FV3's own line (``"fortran"``) warms T by cp/cv
+    times as much: this assertion fails for it, and its measured ratio is
+    pinned.  pkz returned is the pre-heating one; delp/delz/winds untouched."""
+    heat, st = _nh_heat_fixture(jctx)
+    w = slice(NG, NG + N)
+    cv = CP_AIR * (1.0 - AKAP)
+    dp = np.asarray(st["delp"])[:, w, w, :]
+    t0 = _nh_T(st)
+    cfg, (out, pkz, cut) = _nh_apply(jctx, st, heat, d_con_nh_closure="energy")
+    want = np.asarray(jac._smoothed_heat_window(jctx, heat, KM, cfg))
+    got = cv * (_nh_T(out) - t0) * dp
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9 * np.abs(want).max())
+    assert abs(got.sum() - want.sum()) <= 1e-11 * np.abs(want).sum()
+    assert np.abs(np.asarray(cut)).max() <= 1e-12 * np.abs(want).sum(-1).max()
+    np.testing.assert_allclose(np.asarray(pkz) * np.asarray(st["pt"])[:, w, w, :], t0,
+                               rtol=1e-14)
+    for k in ("delp", "delz", "u", "v"):
+        assert out[k] is st[k]
+    np.testing.assert_array_equal(np.asarray(out["pt"])[:, :NG],
+                                  np.asarray(st["pt"])[:, :NG])
+    _, (outf, _, _) = _nh_apply(jctx, st, heat, d_con_nh_closure="fortran")
+    ratio = (cv * (_nh_T(outf) - t0) * dp)[np.abs(want) > 1e-3 * np.abs(want).max()] \
+        / want[np.abs(want) > 1e-3 * np.abs(want).max()]
+    np.testing.assert_allclose(ratio, 1.0 / (1.0 - AKAP), rtol=1e-4)   # cp/cv
+    # the Fortran line itself: pt += dtmp/pkz, dtmp = heat/(cv*delp)
+    np.testing.assert_allclose(
+        np.asarray(outf["pt"])[:, w, w, :],
+        np.asarray(st["pt"])[:, w, w, :] + want / (cv * dp) / np.asarray(pkz), rtol=1e-14)
+
+
+def test_nh_dissipative_heating_needs_a_closure_and_a_legal_width(jctx):
+    heat, st = _nh_heat_fixture(jctx)
+    with pytest.raises(ValueError, match="d_con_nh_closure"):
+        _nh_apply(jctx, st, heat)
+    with pytest.raises(ValueError, match="d_con_nh_closure"):
+        _nh_apply(jctx, st, heat, d_con_nh_closure="cp")
+    with pytest.raises(ValueError, match="d_con_limiter_width_frac"):
+        _nh_apply(jctx, st, heat, d_con_nh_closure="energy",
+                  d_con_limiter_width_frac=-0.1)
+
+
+def test_nh_heating_limiter_hard_limit_is_the_fortran_line(jctx):
+    """RULE 5 test 1: ``d_con_limiter_width_frac = 0`` is dyn_core.F90:1784-
+    1796, both signs, with the 0.1 / 0.5 factors on the top two levels; and
+    the withheld heat is what the clip removed."""
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    heat, st = _nh_heat_fixture(jctx)
+    w = slice(NG, NG + N)
+    cv = CP_AIR * (1.0 - AKAP)
+    dp = np.asarray(st["delp"])[:, w, w, :]
+    delt = abs(DT_ATMOS) * jac.FV3_DELT_MAX * np.array([0.1, 0.5] + [1.0] * (KM - 2))
+    # the smoothing is linear and level-by-level: scale each level's heat
+    # so its limited quantity has the spread of that level's limit
+    h1 = np.asarray(jac._smoothed_heat_window(jctx, heat, KM, SWConfig(nord=1)))
+    heat = heat * jnp.asarray(delt / (h1 / (cv * dp)).std(axis=(0, 1, 2)))
+    cfg, (out, pkz, cut) = _nh_apply(jctx, st, heat, d_con_nh_closure="fortran",
+                                     d_con_limiter_width_frac=0.0)
+    hw = np.asarray(jac._smoothed_heat_window(jctx, heat, KM, cfg))
+    dtmp = hw / (cv * dp)
+    lim = np.sign(dtmp) * np.minimum(delt, np.abs(dtmp))
+    for k in range(KM):          # every level binds somewhere, both signs, and not everywhere
+        assert (dtmp[..., k] > delt[k]).any() and (dtmp[..., k] < -delt[k]).any()
+        assert (np.abs(dtmp[..., k]) < delt[k]).any()
+    np.testing.assert_allclose(np.asarray(out["pt"])[:, w, w, :],
+                               np.asarray(st["pt"])[:, w, w, :] + lim / np.asarray(pkz),
+                               rtol=1e-14)
+    np.testing.assert_allclose(np.asarray(cut), (hw - cv * dp * lim).sum(-1), rtol=1e-12)
+
+
+#: RULE 5 test 2 -- the C1 limiter at its default width 0.1 against the hard
+#: clip, per case (x/bound -> smooth - hard, in units of the bound).  Closed
+#: form of smooth_min_c1: inside the band y = x - 1 + w/2 in (0, w) the value
+#: is x - y**2/(2w).  Re-derive if the form or the default width changes.
+_CLAMP_GAPS = {0.5: 0.0, 0.95: 0.0, 0.97: -0.002, 1.0: -0.0125, 1.04: -0.0005,
+               1.05: 0.0, 3.0: 0.0, -0.97: 0.002, -1.0: 0.0125, -3.0: 0.0}
+
+
+def test_nh_heating_limiter_smooth_default_gap_per_case():
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    wf = SWConfig().d_con_limiter_width_frac
+    assert wf == 0.1
+    for bound in (1.0, 15.0, 150.0):
+        for x, gap in _CLAMP_GAPS.items():
+            got = float(jac.clamp_c1_rel(jnp.asarray(x * bound), bound, wf))
+            hard = float(np.clip(x * bound, -bound, bound))
+            assert abs(got) <= bound
+            np.testing.assert_allclose(got - hard, gap * bound, rtol=1e-6,
+                                       atol=1e-12 * bound)
+            assert float(jac.clamp_c1_rel(jnp.asarray(x * bound), bound, 0.0)) == hard
+
+
+def test_nh_heating_limiter_gradient_at_the_default(jctx):
+    """RULE 5 test 3: finite, non-zero derivative through the limiter at
+    the default width, inside the band on both sides, and through the whole
+    NH heating (both closures) with respect to the heat."""
+    from jax.test_util import check_grads
+    f = lambda x: jac.clamp_c1_rel(x, 15.0, 0.1)  # noqa: E731
+    for x in (0.3, 14.6, 15.2, -14.9):
+        check_grads(f, (jnp.asarray(x),), order=1, modes=("fwd", "rev"))
+        g = float(jax.grad(f)(jnp.asarray(x)))
+        assert np.isfinite(g) and 0.0 < g <= 1.0
+    heat, st = _nh_heat_fixture(jctx)
+    for closure in ("fortran", "energy"):
+        def tot(a, closure=closure):
+            return jnp.sum(_nh_apply(jctx, st, a * heat,
+                                     d_con_nh_closure=closure)[1][0]["pt"] ** 2)
+        check_grads(tot, (jnp.asarray(1.0),), order=1, modes=("fwd", "rev"),
+                    rtol=1e-5)
+        assert abs(float(jax.grad(tot)(jnp.asarray(1.0)))) > 0.0

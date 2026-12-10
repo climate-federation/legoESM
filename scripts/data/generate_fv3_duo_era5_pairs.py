@@ -118,6 +118,11 @@ def main(argv=None):
                  "--terrain-filter-iter", "--shard", "--n-shards"):
         ap.add_argument(name, type=int, required=True)
     ap.add_argument("--dt", type=float, required=True)
+    ap.add_argument("--d-con", type=float, required=True,
+                    help="FV3 dissipative heating (0 = off)")
+    ap.add_argument("--d-con-nh-closure", choices=("fortran", "energy", "none"),
+                    required=True, help="how the heat enters the non-hydrostatic "
+                    "temperature; 'none' only with --d-con 0")
     ap.add_argument("--hours", type=float, required=True)
     ap.add_argument("--plevs-hpa", type=float, nargs="+", required=True)
     ap.add_argument("--limit", type=int, default=None,
@@ -149,19 +154,27 @@ def main(argv=None):
     # other settings would mix incompatible samples under the same names
     settings = json.dumps({k: v for k, v in sorted(vars(args).items())
                            if k not in ("shard", "limit", "out_dir")})
-    (tmp / "settings.json").write_text(settings)
+    stage = tmp / "settings.json"
+    stage.unlink(missing_ok=True)        # never write through a link to the published file
+    stage.write_text(settings)
     try:                                 # atomic: a sibling shard never sees it half-written
-        os.link(tmp / "settings.json", out / "settings.json")
+        os.link(stage, out / "settings.json")
     except FileExistsError:
         if (out / "settings.json").read_text() != settings:
             raise SystemExit(f"{out}/settings.json holds other settings than this run")
+    finally:
+        stage.unlink()
     plevs_pa = [100.0 * p for p in args.plevs_hpa]
     prov = git_provenance(Path(__file__))
     if prov.dirty or not prov.commit:
         raise SystemExit("generate from a clean checkout: the stores are stamped with "
                          "the commit, and uncommitted changes would make that a lie")
     sha = prov.commit
-    common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
+    if (args.d_con_nh_closure == "none") != (args.d_con == 0.0):
+        raise SystemExit("--d-con-nh-closure is 'none' exactly when --d-con is 0")
+    common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split,
+                  d_con=args.d_con,
+                  d_con_nh_closure=None if args.d_con == 0.0 else args.d_con_nh_closure)
     dyn = col = view = None
     failed = 0
     for t in times:

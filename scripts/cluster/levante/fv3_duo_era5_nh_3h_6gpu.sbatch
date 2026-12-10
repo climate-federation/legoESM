@@ -38,7 +38,7 @@ probe() { # resolution, hours, budget-every, out dir, devices
     --era5-zarr "${ERA5_ZARR:-/scratch/b/b381103/sfno_era5_pool/era5_2020-01-01T00.zarr}" \
     --date 2020-01-01T00 --resolution "$1" --eta fv3_l64_gfs --km 64 \
     --dt 150 --k-split 1 --n-split 8 --terrain-filter-iter 4 --hours "$2" \
-    --budget-every "$3" --plot-dir "$4" --devices "$5" ${6:+--dump-state "$6"} ${WLIM:+--w-limiter-diag}
+    --budget-every "$3" --plot-dir "$4" --devices "$5" ${6:+--dump-state "$6"} ${WLIM:+--w-limiter-diag} ${DCON:+--d-con "$DCON"} ${DCLOSE:+--d-con-nh-closure "$DCLOSE"}
 }
 export -f probe; export PY
 # --mem makes Slurm raise SLURM_CPUS_PER_TASK above the requested 16, which

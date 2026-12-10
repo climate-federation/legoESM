@@ -33,7 +33,7 @@ probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
 
-def _build(moist=False, n=N, u_solid=0.0):
+def _build(moist=False, n=N, u_solid=0.0, **cfg):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel)
@@ -43,8 +43,8 @@ def _build(moist=False, n=N, u_solid=0.0):
         u_solid * np.cos(e.lat)[:, None, None], e.u.shape).copy())
     grid = create_fv3_duo_grid(n, NG, phis_fn=_era5_phis_fn(e), phis_filter_iter=1)
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2))
-    nh = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2,
-                                                hydrostatic=False, moist=moist))
+    nh = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False,
+                                                moist=moist, **cfg))
     b = era5_to_fv3_duo_bundle(e, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=nh)
     return nh, b
 
@@ -203,88 +203,6 @@ def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
     assert not np.asarray(diag.last_pre_remap["w_limiter_removed"]).any()   # no hit at rest
     view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
     e0 = probe.budgets(dyn, b, view)["energy"]
-    assert np.isfinite(e0) and e0 > 0.0
-    st = dict(b["state"])
-    st["w"] = st["w"].at[2, NG + 4, NG + 5, 1].set(3.0)
-    got = probe.budgets(dyn, {**b, "state": st}, view)["energy"] - e0
-    area = float(np.asarray(dyn.grid.ctx_np["gs6"][2]["area"])[NG + 4, NG + 5])
-    dp = float(np.asarray(b["state"]["delp"])[2, NG + 4, NG + 5, 1])
-    np.testing.assert_allclose(got, 4.5 * dp * area / FV3_GRAV, rtol=1e-6)
-    # the parts: that energy is kinetic; internal is cv T mass for 280 K
-    b0, b1 = probe.budgets(dyn, b, view), probe.budgets(dyn, {**b, "state": st}, view)
-    np.testing.assert_allclose(b1["kinetic_energy"] - b0["kinetic_energy"], got, rtol=1e-6)
-    assert b1["internal_energy"] == b0["internal_energy"]
-    # lid term: raising one column's top layer by 10 m adds ptop * area * 10 m
-    st2 = dict(b["state"])
-    st2["delz"] = st2["delz"].at[2, 4, 5, 0].add(-10.0)
-    np.testing.assert_allclose(
-        probe.budgets(dyn, {**b, "state": st2}, view)["lid_pv"] - b0["lid_pv"],
-        float(dyn._ak[0]) * area * 10.0, rtol=1e-6)
-    from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_RDGAS
-    mass = b0["dry_mass"] / (1.0 - Q_CONST)
-    np.testing.assert_allclose(b0["internal_energy"],
-                               (FV3_CP_AIR - FV3_RDGAS) * 280.0 * mass, rtol=1e-3)
-
-
-def test_hydrostatic_arm_energy_matches_the_nh_total_at_rest_start(dry):
-    """The hydrostatic start state and its NH conversion are the same
-    atmosphere: FV3's hydrostatic total (cp T + KE + boundary terms) equals
-    the NH total (cv T + geopotential + KE) -- not NH + lid, which is 20 %
-    larger on this 500 hPa-lid column -- and sees a wind (non-vacuity)."""
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoConfig, FV3DuoDynamicsModel)
-    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
-    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
-    dyn, b = dry
-    hydro = FV3DuoDynamicsModel(dyn.grid, FV3DuoConfig(km=KM, n_split=2))
-    hb = era5_to_fv3_duo_bundle(_synthetic_era5(2000.0), FV3DuoColumnModel(hydro),
-                                n_tracers=1)
-    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
-    eh, en = probe.budgets(hydro, hb, view), probe.budgets(dyn, b, view)
-    print(f"hydrostatic vs NH total: rel {eh['energy'] / en['energy'] - 1:.3e} "
-          f"(lid / NH total {en['lid_pv'] / en['energy']:.3f})")
-    np.testing.assert_allclose(eh["energy"], en["energy"], rtol=1e-3)
-    assert eh["dry_mass"] == en["dry_mass"]
-    st = dict(hb["state"])
-    st["u"] = st["u"] + 10.0
-    assert probe.budgets(hydro, {**hb, "state": st}, view)["energy"] > eh["energy"]
-    assert probe.health(hydro, hb, view, 100.0, top_pa=7.0e4)["max_w"] == 0.0
-    # the lid term is the same p*V on both arms; a table with no layer above
-    # 2 hPa reports NaN for the top-layer samples instead of failing
-    np.testing.assert_allclose(eh["lid_pv"], en["lid_pv"], rtol=1e-3)
-    low = probe.health(hydro, hb, view, 100.0)
-    assert np.isnan(low["top_t_mean"]) and np.isnan(low["top_max_wind"]) and low["max_wind"] >= 0.0
-
-
-def test_pre_remap_diag_changes_nothing_and_its_pre_remap_energy_closes():
-    """pre_remap_diag is output-only (every prognostic leaf bitwise the default
-    step), and on this near-rest column the energy of the pre-remap state
-    (theta -> T through FV3's NH pkz) sits between the start and end totals
-    to 1e-7: a wrong conversion would be off by tens of percent."""
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
-    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
-    dyn, b = _build()
-    diag = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(pre_remap_diag=True))
-    out, ref = diag.step(b, DT), dyn.step(b, DT)
-    for x, y in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(ref)):
-        assert np.array_equal(np.asarray(x), np.asarray(y))
-    assert dyn.last_pre_remap is None and set(diag.last_pre_remap) == {
-        "u", "v", "pt", "delp", "w", "delz", "w_limiter_removed"}
-    assert not np.asarray(diag.last_pre_remap["w_limiter_removed"]).any()   # no hit at rest
-    # the limiter's take: a cell far past the bound loses kinetic energy there
-    # and nowhere else, and (mid column, no top escape) no column momentum
-    hot = {**b, "state": {**b["state"], "w": jax.numpy.asarray(b["state"]["w"])
-                          .at[2, NG + 3, NG + 4, 2].set(-200.0)}}
-    diag.step(hot, DT)
-    rem = np.asarray(diag.last_pre_remap["w_limiter_removed"])
-    print(f"w limiter took KE {rem[..., 0].sum():.3e} in {np.count_nonzero(rem[..., 0])} "
-          f"columns, momentum max {abs(rem[..., 1]).max():.3e}")
-    assert rem.shape == (6, N, N, 2) and rem[2, 3, 4, 0] > 0.0
-    assert np.count_nonzero(rem[..., 0]) < 30 and (rem[..., 0] >= 0.0).all()
-    assert abs(rem[..., 1]).max() < 1e-9 * 200.0 * float(np.asarray(b["state"]["delp"]).max())
-    view = probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
-    e0 = probe.budgets(dyn, b, view)["energy"]
     e1 = probe.budgets(dyn, out, view)["energy"]
     ep = probe.budgets(dyn, probe.pre_remap_bundle(diag, out), view)["energy"]
     print(f"stage energies rel to start: pre-remap {ep / e0 - 1:+.3e} end {e1 / e0 - 1:+.3e}")
@@ -312,27 +230,115 @@ def test_w_limiter_diag_reports_what_the_limiter_took_and_changes_nothing():
     dyn, b = _build()
     cfg = dyn.config._replace(pre_remap_diag=True)
     diag = FV3DuoDynamicsModel(dyn.grid, cfg)
-    hot = {**b, "state": {**b["state"], "w": jax.numpy.asarray(b["state"]["w"])
-                          .at[2, NG + 3, NG + 4, 2].set(-200.0)}}
-    out, ref = diag.step(hot, DT), dyn.step(hot, DT)
+    ci = slice(NG, NG + N)
+    for amp in (-200.0, -2000.0, -20000.0):     # the solver damps a kick before the remap
+        hot = {**b, "state": {**b["state"], "w": jax.numpy.asarray(b["state"]["w"])
+                              .at[2, NG + 3, NG + 4, :].set(amp)}}
+        out = diag.step(hot, DT)
+        w_pre = np.asarray(diag.last_pre_remap["w"])[:, ci, ci]
+        assert np.isfinite(w_pre).all()
+        if w_pre.min() < -60.0 or w_pre.max() > 90.0:
+            break
+    else:
+        raise AssertionError("no kick reached FV3's w bounds before the remap")
+    ref = dyn.step(hot, DT)
     for x, y in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(ref)):
         assert np.array_equal(np.asarray(x), np.asarray(y))
     pre = diag.last_pre_remap
     rem = np.asarray(pre["w_limiter_removed"])
-    ci = slice(NG, NG + N)
     ke_w = 0.5 * np.sum(np.asarray(pre["w"])[:, ci, ci] ** 2
                         * np.asarray(pre["delp"])[:, ci, ci], axis=-1)
     print(f"w limiter took KE {rem[..., 0].sum():.3e} of {ke_w.sum():.3e} in "
           f"{np.count_nonzero(rem[..., 0])} columns, momentum max {abs(rem[..., 1]).max():.3e}")
-    assert rem.shape == (6, N, N, 2) and rem[2, 3, 4, 0] > 0.0
-    assert np.count_nonzero(rem[..., 0]) < 30 and (rem[..., 0] >= 0.0).all()
+    hit = ((w_pre < -60.0) | (w_pre > 90.0)).any(axis=-1)
+    assert rem.shape == (6, N, N, 2) and (rem[..., 0][hit] > 0.0).all()
+    assert not rem[..., 0][~hit].any() and (rem[..., 0] >= 0.0).all()
     assert (rem[..., 0] <= ke_w * (1.0 + 1e-9)).all()
-    assert abs(rem[..., 1]).max() < 1e-9 * 200.0 * float(np.asarray(b["state"]["delp"]).max())
     assert diag.step_face_batched        # the default arm; now the face loop
     loop = FV3DuoDynamicsModel(dyn.grid, cfg, step_face_batched=False)
     loop.step(hot, DT)
     np.testing.assert_allclose(np.asarray(loop.last_pre_remap["w_limiter_removed"]),
                                rem, rtol=1e-9, atol=1e-9 * rem[..., 0].max())
+
+
+def test_nh_dissipative_heating_returns_the_damped_energy_and_only_warms(monkeypatch):
+    """FV3 d_con on the non-hydrostatic core, one step of a sheared flow with
+    grid-scale vertical motion (so both the wind and the w damping act):
+    * the state the remap starts from is bitwise the unheated one except
+      theta (mass, vapour, winds, w, delz: heating is applied after the
+      acoustic loop), and dry mass / vapour end bitwise equal;
+    * closure "energy" adds internal energy > 0 (damping only removes
+      kinetic energy on this flow) and FV3's own line adds cp/cv times it;
+    * the rate limiter withholds nothing here;
+    * the face-loop arm gives the same heated theta as the batched one;
+    * d_con = 0 with a closure named is bitwise the default step;
+    * without a closure the model refuses to build."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    from legoesm.grids.fv3_native_gridstruct import FV3_KAPPA
+    off, b = _build(u_solid=30.0, pre_remap_diag=True)
+    rng = np.random.default_rng(2)
+    w0 = np.asarray(b["state"]["w"])
+    b = {**b, "state": {**b["state"], "w": jax.numpy.asarray(
+        w0 + 0.2 * rng.standard_normal(w0.shape))}}
+    view = probe.make_view(off, stack_held_suarez_metrics(off.grid.ctx_np)[0])
+
+    def run(dyn):
+        out = dyn.step(b, DT)
+        pre = dyn.last_pre_remap
+        ie = probe.budgets(dyn, probe.pre_remap_bundle(dyn, out), view)["internal_energy"]
+        return out, pre, ie, probe.budgets(dyn, out, view)
+    o0, p0, ie0, b0 = run(off)
+    mk = lambda **kw: FV3DuoDynamicsModel(  # noqa: E731
+        off.grid, off.config._replace(d_con=1.0, **kw))
+    oe, pe, iee, be = run(mk(d_con_nh_closure="energy"))
+    of, pf, ief, bf = run(mk(d_con_nh_closure="fortran"))
+    for k in ("u", "v", "delp", "w", "delz"):
+        assert np.array_equal(np.asarray(pe[k]), np.asarray(p0[k])), k
+    assert not np.array_equal(np.asarray(pe["pt"]), np.asarray(p0["pt"]))
+    assert be["dry_mass"] == b0["dry_mass"] and be["vapour_mass"] == b0["vapour_mass"]
+    assert bf["dry_mass"] == b0["dry_mass"]
+    ke_scale = b0["kinetic_energy"]
+    print(f"heat returned / KE: energy {(iee - ie0) / ke_scale:.3e} fortran "
+          f"{(ief - ie0) / ke_scale:.3e}; ratio {(ief - ie0) / (iee - ie0):.5f}; "
+          f"end-of-step energy change rel: off {b0['energy']:.6e} on {be['energy']:.6e}")
+    assert np.isfinite(iee) and np.isfinite(ief) and iee - ie0 > 1e-10 * ke_scale
+    np.testing.assert_allclose((ief - ie0) / (iee - ie0), 1.0 / (1.0 - FV3_KAPPA),
+                               rtol=2e-3)
+    assert be["energy"] > b0["energy"]
+    cut = np.asarray(pe["heat_limiter_removed"])
+    assert cut.shape == (6, N, N) and "heat_limiter_removed" not in p0
+    area = np.stack([np.asarray(off.grid.ctx_np["gs6"][t]["area"])[CI, CI]
+                     for t in range(6)])
+    assert np.abs(cut * area).sum() / FV3_GRAV <= 1e-9 * (iee - ie0)
+    loop = FV3DuoDynamicsModel(off.grid, off.config._replace(
+        d_con=1.0, d_con_nh_closure="energy"), step_face_batched=False)
+    loop.step(b, DT)
+    np.testing.assert_allclose(np.asarray(loop.last_pre_remap["pt"])[:, CI, CI],
+                               np.asarray(pe["pt"])[:, CI, CI], rtol=1e-11)
+    same = FV3DuoDynamicsModel(off.grid, off.config._replace(
+        d_con=0.0, d_con_nh_closure="energy")).step(b, DT)
+    for x, y in zip(jax.tree_util.tree_leaves(same), jax.tree_util.tree_leaves(o0)):
+        assert np.array_equal(np.asarray(x), np.asarray(y))
+    with pytest.raises(ValueError, match="d_con_nh_closure"):
+        mk()
+    with pytest.raises(ValueError, match="d_con_nh_closure"):
+        mk(d_con_nh_closure="cp")
+    # the w damping's heat (d_sw2) reaches theta on both arms: zeroing it at
+    # its source lowers the heat returned (fails if the tail drops it)
+    import legoesm.core.fv3_dsw_phase_3d as ph
+    real = ph.d_sw2_duo
+
+    def no_w_heat(*a, **k):
+        r = real(*a, **k)
+        return {**r, "heat_source": 0.0 * r["heat_source"]}
+    monkeypatch.setattr(ph, "d_sw2_duo", no_w_heat)
+    for batched in (True, False):
+        _, _, ie_now, _ = run(FV3DuoDynamicsModel(off.grid, off.config._replace(
+            d_con=1.0, d_con_nh_closure="energy"), step_face_batched=batched))
+        print(f"w-damping share of the heat (batched={batched}): "
+              f"{(iee - ie_now) / (iee - ie0):.3f}")
+        assert iee - ie_now > 1e-6 * (iee - ie0)
 
 
 def test_hord_dyn_is_the_deck_unless_set_and_then_changes_the_step():

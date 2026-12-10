@@ -153,7 +153,8 @@ def pre_remap_bundle(dyn, bundle):
         FV3_CP_AIR, FV3_GRAV, FV3_RDGAS)
     if dyn.zvir != 0.0:
         raise SystemExit("the pre-remap energy is written for the dry arm")
-    pre = {k: v for k, v in dyn.last_pre_remap.items() if k != "w_limiter_removed"}
+    pre = {k: v for k, v in dyn.last_pre_remap.items()
+           if k not in ("w_limiter_removed", "heat_limiter_removed")}
     n, ng = dyn.grid.n, dyn.grid.ng
     ci = slice(ng, ng + n)
     theta = jnp.asarray(pre["pt"])[:, ci, ci]
@@ -388,8 +389,11 @@ def main(argv=None):
                     help="sum, every step, the kinetic energy and vertical momentum "
                          "FV3's remap w limiter removes (works on six devices)")
     ap.add_argument("--d-con", type=float, default=0.0,
-                    help="FV3 dissipative heating (0 = off, the model default; "
-                         "ported on the hydrostatic core only)")
+                    help="FV3 dissipative heating (0 = off, the model default)")
+    ap.add_argument("--d-con-nh-closure", choices=("fortran", "energy"), default=None,
+                    help="non-hydrostatic --d-con only, required there: 'fortran' = "
+                         "FV3's own line (deposits cp/cv times the heat), 'energy' = "
+                         "deposits exactly the heat")
     ap.add_argument("--dump-state", default=None,
                     help="write the final global state (npz) for a parity diff")
     ap.add_argument("--budget-every", type=int, default=1,
@@ -449,9 +453,7 @@ def main(argv=None):
     grid = make_grid(era5, args.resolution, args.terrain_filter_iter)
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split)
     if args.d_con:
-        if not args.hydrostatic:
-            raise SystemExit("--d-con is ported on the hydrostatic core only")
-        common.update(d_con=args.d_con)
+        common.update(d_con=args.d_con, d_con_nh_closure=args.d_con_nh_closure)
     if args.hord_dyn is not None:
         common.update(hord_dyn=args.hord_dyn)
     if args.w_limiter_diag:
@@ -470,7 +472,7 @@ def main(argv=None):
         if sharded or args.plot_dir is None:
             raise SystemExit("--hydrostatic is a one-device arm and needs --plot-dir "
                              "(for series.json)")
-        dyn = hydro                      # the NH model refuses d_con: never built here
+        dyn = hydro
     else:
         dyn = FV3DuoDynamicsModel(grid, FV3DuoConfig(hydrostatic=False, **common))
     cfg = dyn.config
@@ -534,6 +536,10 @@ def main(argv=None):
             ke = float(np.sum(rem[..., 0] * area6) / FV3_GRAV)
             lim["ke_j"] += ke
             lim["mom"] += float(np.sum(rem[..., 1] * area6) / FV3_GRAV)
+            if "heat_limiter_removed" in stepper.last_pre_remap:
+                cut = np.asarray(host(stepper.last_pre_remap["heat_limiter_removed"]))
+                lim["heat_j"] = lim.get("heat_j", 0.0) + float(np.sum(cut * area6) / FV3_GRAV)
+                lim["heat_cols"] = lim.get("heat_cols", 0) + int(np.count_nonzero(cut))
             hit = int(np.count_nonzero(rem[..., 0]))
             lim["steps"] += hit > 0
             lim["column_steps"] += hit
@@ -599,7 +605,7 @@ def main(argv=None):
                 f"lat {g('w_lat'):+.1f} lon {g('w_lon'):.1f} level {g('w_level'):.0f} "
                 f"({g('w_p_hpa'):.2f} hPa reference), cells at the w limiter {g('w_cells_at_limiter'):.0f}; "
                 f"max wind {g('max_wind'):.1f} m/s at lat {g('wind_lat'):+.1f} lon "
-                f"{g('wind_lon'):.1f} level {g('wind_level'):.0f} ({g('wind_p_hpa'):.2f} hPa); "
+                f"{g('wind_lon'):.1f} level {g('wind_level'):.0f} ({g('wind_p_hpa'):.2f} hPa reference); "
                 f"above 2 hPa: wind 99th percentile {g('top_wind_p99'):.1f} m/s, "
                 f"T 99th percentile {g('top_t_p99'):.1f} K, T max {g('top_t_max'):.1f} K")
     for k in BUDGET_KEYS:
@@ -622,6 +628,11 @@ def main(argv=None):
             f"vertical momentum removed {lim['mom']:.3e} kg m/s (non-zero only through "
             f"the top escape valve); largest single step {lim['worst'][0]:.3e} J at step "
             f"{lim['worst'][1]} (t = {lim['worst'][1] * args.dt / 3600.0:.2f} h)")
+        if "heat_j" in lim:
+            say(f"[HEATLIM] dissipative-heating rate limiter over {n_steps} steps: withheld "
+                f"{lim['heat_j']:.3e} J = {lim['heat_j'] / cell_s:.2e} W/m2 mean in "
+                f"{lim['heat_cols']} column-steps (heat the damping removed and the "
+                f"limiter did not return; 0 = the limiter never acted)")
     if args.pre_remap_diag:
         parts = {}
         for k in ("energy", "internal_energy", "kinetic_energy", "lid_pv"):
@@ -637,11 +648,12 @@ def main(argv=None):
     say("[BUDGET] aam is not conserved here: mountain torque and the "
           "damping change it; dry_mass and vapour_mass are")
     if args.d_con > 1.0e-5:              # the model's own activation threshold
-        say(f"[BUDGET] dissipative heating ON (d_con={args.d_con}): the energy "
-            f"removed by the explicit damping is returned as heat; no energy fixer")
+        say(f"[BUDGET] dissipative heating ON (d_con={args.d_con}"
+            f"{'' if args.hydrostatic else ', closure ' + str(args.d_con_nh_closure)}): "
+            f"FV3's estimate of the energy its explicit damping removes is returned "
+            f"as heat; no energy fixer")
     else:
-        say("[BUDGET] fixers active: none (energy fixer and d_con are "
-            "hydrostatic-only); the energy change is the raw one")
+        say("[BUDGET] fixers active: none; the energy change is the raw one")
     say(f"[W] max|w| t=0 {series['max_w'][0]:.3e} t=end "
           f"{series['max_w'][-1]:.3e} m/s", flush=True)
     if args.dump_state and rank0:
