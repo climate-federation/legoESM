@@ -205,3 +205,100 @@ def test_nonfinite_salt_is_fatal():
     b["ice_salinity"][3, 3] = np.nan
     with pytest.raises(SystemExit, match="non-finite"):
         _close([a, b])
+
+
+def _cli_json(run_dir, *extra):
+    import json
+    from omip_tripole_heat_closure import main
+    out = run_dir / "closure.json"
+    rc = main(["--run-dir", str(run_dir), "--domain-cfg", str(run_dir / "domain_cfg.nc"),
+               "--max-residual-wm2", "1e-6", "--json-out", str(out), *extra])
+    return rc, json.loads(out.read_text())
+
+
+@pytest.mark.parametrize("flags", ["", "--ew-cyclic-overlap"])
+def test_restart_start_window_equals_the_snapshot_window(tmp_path, flags):
+    import shutil
+    (tmp_path / "ref").mkdir()
+    ref = _run_dir(tmp_path / "ref", Q, extra_flags=flags)
+    for tag, sal, h in (("day0005", 4.0, 1.0), ("day0010", 4.0, 1.2)):
+        with np.load(ref / f"snapshot_{tag}.npz") as z:
+            snap = dict(z)
+        snap.update(S=np.full((NY, NX, 3), 35.0), ice_concentration=np.full((NY, NX), 0.5),
+                    ice_thickness=np.full((NY, NX), h), ice_salinity=np.full((NY, NX), sal))
+        np.savez(ref / f"snapshot_{tag}.npz", **snap)
+    rc_ref, js_ref = _cli_json(ref, "--max-salt-rel", "1.0")
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    for f in ("domain_cfg.nc", "run_manifest.json", "run.log", "snapshot_day0010.npz"):
+        shutil.copy(ref / f, rec / f)
+    with np.load(ref / "snapshot_day0005.npz") as a:
+        np.savez(rec / "restart_leg1.npz", T=a["T"], S=a["S"], eta=a["eta"],
+                 H_bathy=a["H_bathy"], land_mask=a["land_mask"],
+                 ice_concentration=a["ice_concentration"], ice_h_ice=a["ice_thickness"],
+                 ice_S_ice=a["ice_salinity"], _step=a["step"], _time_days=a["time_days"])
+    rc, js = _cli_json(rec, "--restart-start", str(rec / "restart_leg1.npz"),
+                       "--max-salt-rel", "1.0")
+    assert rc == rc_ref == 0
+    assert js["worst_abs_residual_wm2"] == pytest.approx(js_ref["worst_abs_residual_wm2"],
+                                                        abs=1e-12)
+    assert js["worst_abs_salt_rel"] == pytest.approx(js_ref["worst_abs_salt_rel"], abs=1e-15)
+    assert js_ref["worst_abs_salt_rel"] > 1e-6     # the ice term is live in this case
+
+
+def test_restart_start_after_an_earlier_snapshot_skips_only_its_ending_window(tmp_path):
+    """An earlier snapshot before the restart: the window ending at the restart
+    has no flux means and is skipped; the restart-started window still closes."""
+    import shutil
+    (tmp_path / "ref").mkdir()
+    ref = _run_dir(tmp_path / "ref", Q)
+    rc_ref, js_ref = _cli_json(ref)
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    for f in ("domain_cfg.nc", "run_manifest.json", "run.log", "snapshot_day0010.npz"):
+        shutil.copy(ref / f, rec / f)
+    with np.load(ref / "snapshot_day0005.npz") as a:
+        early = dict(a)
+        early.update(step=a["step"] - 100, time_days=a["time_days"] - 1.0)
+        np.savez(rec / "snapshot_day0004.npz", **early)
+        np.savez(rec / "restart_leg1.npz", T=a["T"], eta=a["eta"],
+                 H_bathy=a["H_bathy"], land_mask=a["land_mask"],
+                 _step=a["step"], _time_days=a["time_days"])
+    rc, js = _cli_json(rec, "--restart-start", str(rec / "restart_leg1.npz"))
+    assert rc == rc_ref == 0
+    assert js["worst_abs_residual_wm2"] == pytest.approx(js_ref["worst_abs_residual_wm2"],
+                                                        abs=1e-12)
+
+
+def test_restart_start_refuses_a_restart_from_another_grid(tmp_path):
+    (tmp_path / "r").mkdir()
+    run = _run_dir(tmp_path / "r", Q)
+    with np.load(run / "snapshot_day0005.npz") as a:
+        np.savez(run / "rs.npz", T=a["T"], eta=a["eta"], H_bathy=a["H_bathy"] + 1.0,
+                 land_mask=a["land_mask"], _step=np.float64(1000), _time_days=np.float64(2))
+    with pytest.raises(SystemExit, match="H_bathy differs"):
+        _cli_json(run, "--restart-start", str(run / "rs.npz"))
+
+
+@pytest.mark.parametrize("overlap", ["", " --ew-cyclic-overlap"])
+def test_domain_cfg_cells_with_a_thick_bottom_cell_close(tmp_path, overlap):
+    """Two wet levels, the bottom one 800 m against a 300 m reference: only the
+    domain_cfg rebuild closes; the interface rule would count a third level."""
+    import json
+    run = _run_dir(tmp_path, Q, extra_flags="--nemo-geometry domain_cfg" + overlap)
+    d = (Q + GEO) * DT_WIN / (RHO * CP * 900.0)
+    for tag, T0 in (("day0005", 10.0), ("day0010", 10.0 + d)):
+        with np.load(run / f"snapshot_{tag}.npz") as z:
+            s = dict(z)
+        s["H_bathy"] = np.full((NY, NX), 900.0)
+        s["bottom_level"] = np.full((NY, NX), 1.0)
+        T = np.full((NY, NX, 3), T0)
+        T[..., 2] = 0.0                       # the dry third level
+        s["T"] = T
+        np.savez(run / f"snapshot_{tag}.npz", **s)
+    assert _cli(run, 1e-6) == 0
+    m = json.loads((run / "run_manifest.json").read_text())
+    m["run"]["command_line"] = m["run"]["command_line"].replace("--nemo-geometry domain_cfg", "")
+    (run / "run_manifest.json").write_text(json.dumps(m))
+    with pytest.raises(SystemExit, match="bottom levels differ"):
+        _cli(run, 1e-6)                       # interface rule: a level the run lacks
