@@ -210,3 +210,148 @@ def test_thomas_shared_matches_single_rhs_bitwise():
             np.testing.assert_array_equal(np.asarray(x2), np.asarray(single(a, b, c, d2)))
             y1, y2 = wrap(lambda b, d1, d2: thomas_solve_shared(0 * b, b, 0 * b, (d1, d2)))(b[:, :1], d1[:, :1], d2[:, :1])
             np.testing.assert_array_equal(np.asarray(y1), np.asarray(single(0 * b[:, :1], b[:, :1], 0 * b[:, :1], d1[:, :1])))
+
+
+
+_NEMO_ORDERS = ("nemo_unnormalised", "nemo_unnormalised_unrounded")
+
+
+def _nemo_order_np(a, b, c, d):
+    """NEMO's elimination and back substitution (icethd_zdf_bl99), one rounding
+    per NumPy statement and no fused multiply-add."""
+    a, b, c, d = (np.array(x) for x in np.broadcast_arrays(a, b, c, d))
+    diag, rhs = b, d
+    for k in range(1, b.shape[-1]):
+        diag[..., k] = diag[..., k] - (a[..., k] * c[..., k - 1]) / diag[..., k - 1]
+        rhs[..., k] = rhs[..., k] - (a[..., k] * rhs[..., k - 1]) / diag[..., k - 1]
+    x = np.empty_like(rhs)
+    x[..., -1] = rhs[..., -1] / diag[..., -1]
+    for k in range(b.shape[-1] - 2, -1, -1):
+        x[..., k] = (rhs[..., k] - c[..., k] * x[..., k + 1]) / diag[..., k]
+    return x
+
+
+def _bl99_like_system(shp, rng):
+    """Diagonally dominant rows with the BL99 surface row's negative pivot, plus
+    b = s * t and d = u * v as factors a caller could hand over unmultiplied."""
+    a = rng.uniform(-2, 0, shp); a[..., 0] = 0
+    c = rng.uniform(-2, 0, shp); c[..., -1] = 0
+    s = 1.0 + rng.uniform(0, 1, shp) + np.abs(a) + np.abs(c)
+    s[..., 0] = -rng.uniform(1, 50, shp[:-1])
+    t = 1.0 + rng.uniform(0, 1e-3, shp)
+    u, v = rng.normal(0, 30, shp), rng.normal(0, 10, shp)
+    return a, s, t, c, u, v
+
+
+def _d_cotangent(order):
+    def pullback(a, b, c, d, g):
+        return jax.vjp(lambda d: thomas_solve(a, b, c, d, order), d)[1](g)[0]
+    return pullback
+
+
+def test_nemo_order_solve_has_no_loop_over_rows():
+    """The SI3 heat loop runs this solve up to 200 times per step; a loop over
+    its rows launched several GPU kernels per row, so the rows are unrolled."""
+    a = b = c = d = jnp.ones((7, 16))
+    for order in _NEMO_ORDERS:
+        def solve(a, b, c, d):
+            return thomas_solve(a, b, c, d, order)
+        primal = str(jax.make_jaxpr(solve)(a, b + 3.0, c, d))
+        adjoint = str(jax.make_jaxpr(
+            jax.grad(lambda d: solve(a, b + 3.0, c, d).sum()))(d))
+        for text in (primal, adjoint):
+            assert "div" in text  # the solve body is printed, so the check bites
+            assert "scan" not in text and "while" not in text, order
+        assert "scatter" not in primal and "dynamic_update_slice" not in primal
+
+
+def test_nemo_order_solve_is_bit_exact_with_guards_live():
+    """With the rounding guards live the arm reproduces NEMO's statements bit
+    for bit, eagerly and under jit, and so does the adjoint's transposed solve,
+    also when b, d or the cotangent are products XLA could fuse into it."""
+    rng = np.random.default_rng(5)
+    a, s, t, c, u, v = _bl99_like_system((33, 16), rng)
+    b, d, g = s * t, u * v, v * u
+    order = "nemo_unnormalised"
+
+    def solve(a, s, t, c, u, v):
+        return thomas_solve(a, s * t, c, u * v, order)
+
+    def adjoint(a, b, c, d, u, v):
+        return _d_cotangent(order)(a, b, c, d, v * u)
+
+    aT = np.concatenate([np.zeros_like(c[:, :1]), c[:, :-1]], axis=-1)
+    cT = np.concatenate([a[:, 1:], np.zeros_like(a[:, :1])], axis=-1)
+    for wrap in (lambda f: f, jax.jit):
+        got = wrap(solve)(*map(jnp.asarray, (a, s, t, c, u, v)))
+        np.testing.assert_array_equal(np.asarray(got), _nemo_order_np(a, b, c, d))
+        got = wrap(adjoint)(*map(jnp.asarray, (a, b, c, d, u, v)))
+        np.testing.assert_array_equal(np.asarray(got), _nemo_order_np(aT, b, cT, g))
+        for n in (1, 2):
+            sub = [x[:, :n].copy() for x in (a, b, c, d)]
+            sub[0][:, 0] = 0; sub[2][:, -1] = 0
+            got = wrap(lambda *x: thomas_solve(*x, order))(*map(jnp.asarray, sub))
+            np.testing.assert_array_equal(np.asarray(got), _nemo_order_np(*sub))
+
+
+def test_nemo_order_caller_products_do_not_fuse_into_the_solve():
+    """The old row loop buffered b, d and the adjoint's cotangent.  In BOTH
+    orders the entry rounds must do the same while the guards are live, so a
+    caller forming them as products inside the same jit gets the bits it would
+    get from stored arrays (the 7-row SI3 step always uses the unrounded order)."""
+    rng = np.random.default_rng(7)
+    a, s, t, c, u, v = _bl99_like_system((64, 7), rng)
+    b, d, g = s * t, u * v, v * u
+    for order in _NEMO_ORDERS:
+        fused = jax.jit(lambda a, s, t, c, u, v: thomas_solve(a, s * t, c, u * v, order))
+        stored = jax.jit(lambda a, b, c, d: thomas_solve(a, b, c, d, order))
+        np.testing.assert_array_equal(
+            np.asarray(fused(*map(jnp.asarray, (a, s, t, c, u, v)))),
+            np.asarray(stored(*map(jnp.asarray, (a, b, c, d)))))
+        fused_bar = jax.jit(lambda a, b, c, d, u, v: _d_cotangent(order)(a, b, c, d, v * u))
+        stored_bar = jax.jit(_d_cotangent(order))
+        np.testing.assert_array_equal(
+            np.asarray(fused_bar(*map(jnp.asarray, (a, b, c, d, u, v)))),
+            np.asarray(stored_bar(*map(jnp.asarray, (a, b, c, d, g)))))
+
+
+def test_nemo_order_solve_broadcasts_operands():
+    """Like the other arms, the output is the full broadcast shape, and the row
+    count is read after broadcasting."""
+    rng = np.random.default_rng(8)
+    a, b, c, d = _random_dd_system(16, rng)
+    D = rng.uniform(-1, 1, (5, 16))
+    for order in _NEMO_ORDERS:
+        x = np.asarray(thomas_solve(*map(jnp.asarray, (a, b, c, D)), order))
+        assert x.shape == (5, 16)
+        np.testing.assert_allclose(x, _nemo_order_np(a, b, c, D), rtol=1e-13, atol=1e-15)
+        one = thomas_solve(jnp.zeros((5, 1)), jnp.full((1, 1), 2.0),
+                           jnp.zeros((1, 1)), jnp.ones((1, 1)), order)
+        assert one.shape == (5, 1)
+        np.testing.assert_array_equal(np.asarray(one), np.full((5, 1), 0.5))
+        x = np.asarray(thomas_solve(*map(jnp.asarray, (a, b[:1] * 0 + 4.0, c, d)), order))
+        assert x.shape == (16,)
+        np.testing.assert_allclose(x, _nemo_order_np(a, np.full(16, 4.0), c, d),
+                                   rtol=1e-13, atol=1e-15)
+
+
+def test_nemo_order_solve_gradients():
+    """Second-order reverse mode in all four operands, forward-over-reverse,
+    and the unrounded order's primal, for both NEMO-order arms (plain forward
+    mode stays refused by the custom_vjp)."""
+    from jax.test_util import check_grads
+
+    rng = np.random.default_rng(6)
+    a, b, c, d = map(jnp.asarray, _random_dd_system(16, rng))
+    for order in _NEMO_ORDERS:
+        def solve(a, b, c, d):
+            return thomas_solve(a, b, c, d, order)
+        np.testing.assert_allclose(np.asarray(solve(a, b, c, d)),
+                                   _nemo_order_np(*map(np.asarray, (a, b, c, d))),
+                                   rtol=1e-13, atol=1e-15)
+        check_grads(solve, (a, b, c, d), order=2, modes=["rev"])
+        grad = jax.grad(lambda d: jnp.sum(solve(a, b, c, d) ** 3))
+        _, hvp = jax.jvp(grad, (d,), (jnp.ones_like(d),))
+        eps = 1e-6
+        fd = (grad(d + eps) - grad(d - eps)) / (2 * eps)
+        np.testing.assert_allclose(np.asarray(hvp), np.asarray(fd), rtol=1e-6, atol=1e-9)

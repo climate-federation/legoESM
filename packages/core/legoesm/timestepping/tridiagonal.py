@@ -29,8 +29,15 @@ from legoesm.core.source_rounding import nemo_source_round
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 
+# The ``matvec`` of every ``custom_linear_solve`` below is rematerialised: its
+# shifted, cast or broadcast copies of the bands and of ``x`` are recomputed in
+# the backward pass instead of being saved, so reverse mode keeps the residuals
+# the former custom VJPs kept (bands and ``x``).  Without it, the gradient of
+# a scan of 8 solves (10242 x 32, float64, CPU) needed 85 MB of temporaries
+# instead of 47 MB; with it, 45 MB.
+_recompute = partial(jax.checkpoint, policy=jax.checkpoint_policies.nothing_saveable)
 
-@partial(jax.custom_vjp, nondiff_argnums=(4,))
+
 def thomas_solve(
     a: jax.Array,
     b: jax.Array,
@@ -61,15 +68,18 @@ def thomas_solve(
     The leading dimensions ``...`` are batched over (column-parallel).
     The last dimension is the tridiagonal system size.
 
-    Differentiability: a ``custom_vjp`` supplies the *analytic* adjoint of the
-    linear solve (differentiate the solution, not the algorithm).  The reverse
-    mode of the raw Thomas recursion divides by ``denom**2`` per pivot, so a
-    pivot clamped to ``_TINY`` (a near-singular system — e.g. an implicit
-    soil-thermal matrix whose heat capacity collapses) makes the *forward*
-    finite but the *backward* overflow to NaN.  The adjoint here instead solves
-    the transposed tridiagonal system ``Aᵀ λ = x̄`` with the SAME stable forward
-    Thomas sweep, then forms the band/RHS cotangents from ``λ`` and ``x`` — no
-    ``1/denom**2`` term ever appears, and the forward values are bit-identical.
+    Differentiability: the sweep runs inside ``jax.lax.custom_linear_solve``
+    (``solve`` = this sweep, ``transpose_solve`` = the same sweep on the
+    transposed bands, ``matvec`` = the tridiagonal product), so JAX
+    differentiates the *linear solve*, not the algorithm, in every mode:
+    forward ``ẋ = A⁻¹(ḋ − Ȧ x)``, reverse ``d̄ = λ = A⁻ᵀ x̄`` and
+    ``Ā = −λ xᵀ`` on the three bands.  The derivative of the raw Thomas
+    recursion divides by ``denom**2`` per pivot, so a pivot clamped to
+    ``_TINY`` (a near-singular system — e.g. an implicit soil-thermal matrix
+    whose heat capacity collapses) makes the *forward* finite but the
+    *derivative* overflow to NaN.  Here every derivative is a further solve
+    with the SAME stable sweep — no ``1/denom**2`` term ever appears, and the
+    forward values are bit-identical to the sweep.
 
     ``operation_order``:
       * ``"normalised"`` (default) divides by ``b + _TINY`` / ``denom +
@@ -90,30 +100,61 @@ def thomas_solve(
         clamp.  Caller: CLUBB (``tridiag_solve_method = lapack``).
 
     Limitations (by design, not bugs):
-      * The adjoint is the VJP of the IDEAL solve ``A⁻¹d``.  Where the forward
+      * The derivative is that of the IDEAL solve ``A⁻¹d``.  Where the forward
         clamps a (near-singular) pivot to ``_TINY`` it is a surrogate, not the
         exact derivative of the clamped map — that is the whole point (the exact
         derivative is the NaN we are avoiding), and on a well-conditioned system
         it equals the raw element-wise autodiff to machine precision.
-      * Reverse-only: ``jax.jvp``/``jacfwd`` through ``thomas_solve`` raise
-        (a ``custom_vjp`` defines no JVP).  Pinned by
-        ``test_thomas_solve_custom_vjp.py``.
-      * FORWARD-OVER-REVERSE (``jax.jvp`` of ``jax.grad``) DOES work, because
-        this rule's ``λ`` solve calls the undecorated impl rather than
-        re-entering the wrapper (#1736).  An earlier version of this docstring
-        claimed "no production/test path forward-diffs this solver"; that was
-        false -- ``da/curvature.py``'s ``hvp``, ``gauss_newton_hvp`` and
-        ``dense_hessian`` are all forward-over-reverse, and all three raised
-        here.  It also claimed the LAPACK ``thomas_solve_batched`` "keeps both
-        modes"; its CPU default is ``vmap(thomas_solve)``, so that is only true
-        under ``LEGOESM_TRIDIAG=lapack|pcr``.
-      * The price of the line above: higher-order reverse mode no longer
-        recurses through this rule, so a SECOND derivative taken where a pivot
-        is clamped differentiates the raw ``1/denom**2`` and can overflow in
-        float32.  float64 is unaffected, and the measured pivot margin on the
-        production soil column is ~7e33 above the clamp.  Pinned by test.
+      * All modes come from that one rule: ``jax.jvp``/``jacfwd``, ``jax.grad``,
+        forward-over-reverse (``da/curvature.py``'s ``hvp``,
+        ``gauss_newton_hvp`` and ``dense_hessian``) and reverse-over-reverse.
+        A higher-order derivative is again a solve with the sweep, never a
+        derivative of it, so a second derivative at a near-singular pivot
+        (1e-30, where the raw sweep's ``1/denom**2`` overflows float32) stays
+        finite in float32 too (the #1736 forward-over-reverse differentiated
+        the raw sweep there and gave NaN).  Pinned by
+        ``test_thomas_solve_custom_vjp.py`` and
+        ``tests/timestepping/test_linear_solves_forward_mode.py``.
+      * A second derivative is still a solve of a solve: at a pivot near
+        1e-25 its intermediates reach ~1/pivot**2 (1e50) and
+        overflow float32 even where the Hessian-vector product itself is
+        O(1) (measured; float64 is exact there).  The first-order derivative
+        in either mode stays finite.
     """
-    return _thomas_solve_impl(a, b, c, d, operation_order)
+    shape = jnp.broadcast_shapes(*(jnp.shape(v) for v in (a, b, c, d)))
+    rhs = jnp.broadcast_to(jnp.asarray(d, jnp.result_type(a, b, c, d)), shape)
+
+    def solve(_matvec, r):
+        return _thomas_solve_impl(a, b, c, r, operation_order)
+
+    def transpose_solve(_vecmat, r):
+        a_t, c_t = _transposed_bands(a, c, shape)
+        return _thomas_solve_impl(a_t, jnp.broadcast_to(b, shape), c_t, r,
+                                  operation_order)
+
+    x = jax.lax.custom_linear_solve(partial(_tridiag_matvec, a, b, c), rhs,
+                                    solve, transpose_solve)
+    return jax.lax.convert_element_type(x, d.dtype)
+
+
+@_recompute
+def _tridiag_matvec(a, b, c, x):
+    """``A x`` for the bands of :func:`thomas_solve` (system on the last axis;
+    ``a[..., 0]`` and ``c[..., -1]`` multiply nothing).  ``custom_linear_solve``
+    only differentiates it in the bands (``Ȧ x``) and transposes it (``Aᵀ``)."""
+    a, b, c = (jnp.broadcast_to(jnp.asarray(v, x.dtype), x.shape) for v in (a, b, c))
+    lead = [(0, 0)] * (x.ndim - 1)
+    return (b * x
+            + jnp.pad(a[..., 1:] * x[..., :-1], lead + [(1, 0)])
+            + jnp.pad(c[..., :-1] * x[..., 1:], lead + [(0, 1)]))
+
+
+def _transposed_bands(a, c, shape):
+    """Sub- and super-diagonal of ``Aᵀ`` (same main diagonal):
+    ``aᵀ[k] = c[k-1]``, ``cᵀ[k] = a[k+1]``, on the full system axis."""
+    a, c = jnp.broadcast_to(a, shape), jnp.broadcast_to(c, shape)
+    return (jnp.concatenate([jnp.zeros_like(c[..., :1]), c[..., :-1]], axis=-1),
+            jnp.concatenate([a[..., 1:], jnp.zeros_like(a[..., :1])], axis=-1))
 
 
 def _thomas_solve_impl(
@@ -142,8 +183,6 @@ def _thomas_solve_impl(
     d = jnp.asarray(d, work_dtype)
 
     if operation_order in ("nemo_unnormalised", "nemo_unnormalised_unrounded"):
-        diagonal = b
-        rhs = d
         # Materialize every intermediate of NEMO's statements so XLA cannot
         # contract or reassociate them: `b - (a * c) / prev` forward
         # (`icethd_zdf_bl99.f90:537-538`), `(r - c * x) / diag` backward (`:548-567`).
@@ -152,38 +191,26 @@ def _thomas_solve_impl(
             if operation_order == "nemo_unnormalised"
             else (lambda x: x)
         )
-
-        def unnormalised_forward(k, carry):
-            diagonal_k, rhs_k = carry
-            previous = diagonal_k[..., k - 1]
-            diagonal_k = diagonal_k.at[..., k].set(
-                diagonal_k[..., k]
-                - round_prod(round_prod(a[..., k] * c[..., k - 1]) / previous)
-            )
-            rhs_k = rhs_k.at[..., k].set(
-                rhs_k[..., k]
-                - round_prod(round_prod(a[..., k] * rhs_k[..., k - 1]) / previous)
-            )
-            return diagonal_k, rhs_k
-
-        diagonal, rhs = jax.lax.fori_loop(
-            1, n, unnormalised_forward, (diagonal, rhs)
-        )
-        solution = jnp.zeros_like(rhs)
-        solution = solution.at[..., -1].set(
-            rhs[..., -1] / diagonal[..., -1]
-        )
-        def unnormalised_backward(reverse_k, current):
-            k = n - 2 - reverse_k
-            return current.at[..., k].set(
-                round_prod(rhs[..., k] - round_prod(c[..., k] * current[..., k + 1]))
-                / diagonal[..., k]
-            )
-
-        solution = jax.lax.fori_loop(
-            0, n - 1, unnormalised_backward, solution
-        )
-        return jax.lax.convert_element_type(solution, out_dtype)
+        # Rows are unrolled (n is static): a loop over them launched several GPU
+        # kernels per row.  In both orders b and d are rounded on entry (a no-op
+        # under nemo_fast): the loop buffer used to keep a caller's products, and
+        # the adjoint's cotangent, out of the first subtractions.
+        a, b, c, d = jnp.broadcast_arrays(a, b, c, d)
+        n = b.shape[-1]
+        diagonal = [nemo_source_round(b[..., k]) for k in range(n)]
+        rhs = [nemo_source_round(d[..., k]) for k in range(n)]
+        for k in range(1, n):
+            previous = diagonal[k - 1]
+            diagonal[k] = diagonal[k] - round_prod(
+                round_prod(a[..., k] * c[..., k - 1]) / previous)
+            rhs[k] = rhs[k] - round_prod(
+                round_prod(a[..., k] * rhs[k - 1]) / previous)
+        solution = [None] * (n - 1) + [rhs[-1] / diagonal[-1]]
+        for k in range(n - 2, -1, -1):  # NEMO's back substitution
+            solution[k] = round_prod(
+                rhs[k] - round_prod(c[..., k] * solution[k + 1])) / diagonal[k]
+        return jax.lax.convert_element_type(
+            jnp.stack(solution, axis=-1), out_dtype)
 
     if operation_order == "e3sm_vd_lu":
         # E3SM vdiff_lu_solver.F90 (v3.0.1) vd_lu_decomp + vd_lu_solve: the
@@ -285,80 +312,6 @@ def _thomas_solve_impl(
     return jax.lax.convert_element_type(x, out_dtype)
 
 
-def _thomas_solve_fwd(a, b, c, d, operation_order):
-    x = _thomas_solve_impl(a, b, c, d, operation_order)
-    return x, (a, b, c, x, d.shape)
-
-
-def _thomas_solve_bwd(operation_order, res, x_bar):
-    """Adjoint of ``A x = d`` (A tridiagonal): d̄ = A⁻ᵀ x̄ =: λ, and the band
-    cotangents from ``x = A⁻¹ d`` ⇒ Ā = -λ xᵀ restricted to the three bands:
-    ā[k] = -λ[k] x[k-1], b̄[k] = -λ[k] x[k], c̄[k] = -λ[k] x[k+1]."""
-    a, b, c, x, res_d_shape = res
-    work = jnp.result_type(a, b, c, x, x_bar)
-    aw = jnp.asarray(a, work); bw = jnp.asarray(b, work); cw = jnp.asarray(c, work)
-    xw = jnp.asarray(x, work); xbar = jnp.asarray(x_bar, work)
-    # The primal broadcasts its operands before sweeping; the band shifts below
-    # must act on the FULL system axis, so a singleton band (a constant sub- or
-    # super-diagonal) is expanded first and its cotangent reduced back at the end.
-    aw, bw, cw, xw, xbar = jnp.broadcast_arrays(aw, bw, cw, xw, xbar)
-
-    # Transposed system Aᵀ λ = x̄.  Aᵀ has sub-diag aT[k]=c[k-1], super-diag
-    # cT[k]=a[k+1], same main diag b.  Solve with the SAME stable forward sweep,
-    # calling the UNDECORATED impl rather than re-entering the wrapper (#1736).
-    #
-    # WHY NOT THE WRAPPER: re-entering it makes this rule's own body contain a
-    # custom_vjp call, and forward-differentiating a custom_vjp is undefined in
-    # JAX.  That made ``jax.jvp(jax.grad(f))`` -- i.e. every forward-over-reverse
-    # second-order operator in da/curvature.py -- raise on any objective
-    # containing this solve.  Measured: the refusal is raised HERE, at this
-    # line, not at the primal call; routing this one solve to the impl makes
-    # the land-column HVP finite and match a central finite difference to
-    # rel 3.6e-09 against the test's 5e-3 bar, with the first-order gradient
-    # bit-unchanged.
-    #
-    # WHAT IT COSTS: higher-order reverse mode no longer recurses through this
-    # rule, so a SECOND derivative taken where a pivot is clamped differentiates
-    # the raw recursion's 1/denom**2 and can overflow in float32 (float64 is
-    # fine).  That trade is pinned by a test rather than left to prose; see
-    # tests/unit/test_thomas_solve_custom_vjp.py.  The first-order adjoint
-    # below is unaffected -- it never forms 1/denom**2.
-    zc = jnp.zeros_like(cw[..., :1])
-    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
-    cT = jnp.concatenate([aw[..., 1:], jnp.zeros_like(aw[..., :1])], axis=-1)
-    lam = _thomas_solve_impl(aT, bw, cT, xbar, operation_order)
-
-    x_km1 = jnp.concatenate([jnp.zeros_like(xw[..., :1]), xw[..., :-1]], axis=-1)
-    x_kp1 = jnp.concatenate([xw[..., 1:], jnp.zeros_like(xw[..., :1])], axis=-1)
-    a_bar = -lam * x_km1
-    b_bar = -lam * xw
-    c_bar = -lam * x_kp1
-    a_bar = a_bar.at[..., 0].set(0.0)    # a[..., 0] is unused (structurally 0)
-    c_bar = c_bar.at[..., -1].set(0.0)   # c[..., -1] is unused (structurally 0)
-    d_bar = lam
-
-    # The primal broadcasts a/b/c/d to a common shape; a cotangent must come
-    # back in each PRIMAL's shape, summed over the axes broadcasting added.
-    return (jnp.asarray(_sum_to_shape(a_bar, a.shape), a.dtype),
-            jnp.asarray(_sum_to_shape(b_bar, b.shape), b.dtype),
-            jnp.asarray(_sum_to_shape(c_bar, c.shape), c.dtype),
-            jnp.asarray(_sum_to_shape(d_bar, res_d_shape), x.dtype))
-
-
-def _sum_to_shape(g: jax.Array, shape: tuple[int, ...]) -> jax.Array:
-    """Reduce a full-broadcast cotangent to the primal's ``shape`` (the
-    transpose of ``jnp.broadcast_to``)."""
-    if g.shape == tuple(shape):
-        return g
-    lead = g.ndim - len(shape)
-    g = jnp.sum(g, axis=tuple(range(lead)))
-    keep = tuple(i for i, (n, m) in enumerate(zip(g.shape, shape)) if n != m)
-    return jnp.sum(g, axis=keep, keepdims=True) if keep else g
-
-
-thomas_solve.defvjp(_thomas_solve_fwd, _thomas_solve_bwd)
-
-
 def _sweep_levels_first(b0, c0, rhs, xs, bands):
     """Normalised Thomas sweep over a LEADING level axis, with the bands of
     level k (k >= 1) computed inside the scan by ``bands(xs_k)``.  Same
@@ -397,7 +350,6 @@ def _diffusion_xs(dtf, inv, extra):
     return xs + ((extra[1:],) if extra.ndim else ()), dtf_bot
 
 
-@jax.custom_vjp
 def diffusion_thomas_solve(dtf, inv, extra, rhs):
     """Backward-Euler diffusion solve ``(1 - dt d/dz K d/dz + extra) x = rhs``
     with the LEVEL axis FIRST and the matrix built inside the sweep.
@@ -411,16 +363,23 @@ def diffusion_thomas_solve(dtf, inv, extra, rhs):
     ``thomas_solve`` on those bands to rounding.
 
     Building the bands per level inside the scan avoids materialising and
-    transposing four (columns, n) band arrays.  The VJP solves A^T lambda = x_bar
-    with the bands rebuilt the same way and only plain JAX ops, so
-    forward-over-reverse works (as for ``thomas_solve``).
+    transposing four (columns, n) band arrays.  Differentiated as
+    :func:`thomas_solve` is (``jax.lax.custom_linear_solve``, every mode): the
+    transposed solve ``Aᵀ λ = x̄`` runs the same sweep with the bands rebuilt
+    the same way.
     """
     if rhs.shape[0] < 2:
         raise ValueError(f"need at least 2 levels, got {rhs.shape[0]}")
     if jnp.ndim(extra) and jnp.shape(extra) != rhs.shape:
         raise ValueError(f"extra must be a scalar or shaped like rhs {rhs.shape}, "
                          f"got {jnp.shape(extra)}")
-    return _diffusion_solve_impl(dtf, inv, extra, rhs)
+    extra = jnp.asarray(extra)
+    trail = jnp.broadcast_shapes(jnp.shape(dtf)[1:], jnp.shape(inv)[1:], rhs.shape[1:])
+    return jax.lax.custom_linear_solve(
+        partial(_diffusion_matvec, dtf, inv, extra),
+        jnp.broadcast_to(rhs, rhs.shape[:1] + trail),
+        lambda _matvec, r: _diffusion_solve_impl(dtf, inv, extra, r),
+        lambda _vecmat, r: _diffusion_solve_transposed(dtf, inv, extra, r))
 
 
 def _diffusion_solve_impl(dtf, inv, extra, rhs):
@@ -443,15 +402,10 @@ def _diffusion_solve_impl(dtf, inv, extra, rhs):
     return _sweep_levels_first(b0, (-beta0).astype(w), rhs, xs, bands)
 
 
-def _diffusion_solve_fwd(dtf, inv, extra, rhs):
-    x = _diffusion_solve_impl(dtf, inv, extra, rhs)
-    return x, (dtf, inv, extra, x)
-
-
-def _diffusion_solve_bwd(res, x_bar):
-    dtf, inv, extra, x = res
-    extra = jnp.asarray(extra)
-    w = x.dtype
+def _diffusion_solve_transposed(dtf, inv, extra, rhs):
+    """``Aᵀ λ = rhs`` for the matrix of ``_diffusion_solve_impl``, its bands
+    rebuilt per level inside the same sweep."""
+    w = rhs.dtype
     xs, dtf_bot = _diffusion_xs(dtf, inv, extra)
     inv_next = jnp.concatenate([inv[2:], inv[-1:]])   # multiplied by dtf_bot = 0 at the bottom
 
@@ -467,26 +421,30 @@ def _diffusion_solve_bwd(res, x_bar):
 
     xs_t = (dtf, dtf_bot, inv[1:], inv[:-1], inv_next) + xs[3:]
     b0 = (1.0 + dtf[0] * inv[0] + (extra[0] if extra.ndim else extra)).astype(w)
-    lam = _sweep_levels_first(b0, (-(dtf[0] * inv[1])).astype(w),
-                              x_bar.astype(w), xs_t, bands_t)
-
-    zero = jnp.zeros_like(x[:1])
-    x_km1 = jnp.concatenate([zero, x[:-1]])
-    x_kp1 = jnp.concatenate([x[1:], zero])
-    # a_bar = -lam x[k-1], b_bar = -lam x[k], c_bar = -lam x[k+1];
-    # alpha enters a (-1) and b (+1), beta enters b (+1) and c (-1).
-    b_bar = -lam * x
-    alpha_bar = lam * x_km1 + b_bar
-    beta_bar = b_bar + lam * x_kp1
-    dtf_bar = alpha_bar[1:] * inv[1:] + beta_bar[:-1] * inv[:-1]
-    inv_bar = (jnp.concatenate([zero, alpha_bar[1:] * dtf])
-               + jnp.concatenate([beta_bar[:-1] * dtf, zero]))
-    extra_bar = b_bar if extra.ndim else jnp.sum(b_bar)
-    return (dtf_bar.astype(dtf.dtype), inv_bar.astype(inv.dtype),
-            jnp.asarray(extra_bar, extra.dtype), lam.astype(x.dtype))
+    return _sweep_levels_first(b0, (-(dtf[0] * inv[1])).astype(w), rhs, xs_t, bands_t)
 
 
-diffusion_thomas_solve.defvjp(_diffusion_solve_fwd, _diffusion_solve_bwd)
+@_recompute
+def _diffusion_matvec(dtf, inv, extra, x):
+    """``A x`` for the matrix of :func:`diffusion_thomas_solve` (levels first),
+    with the bands ``_diffusion_solve_impl`` builds.  Coefficients broadcast
+    against ``x`` as they do per level inside the sweep."""
+    w = x.dtype
+
+    def per_level(v):              # (n, *t) -> (n, 1.., *t): right-align t on x[k]
+        return v.reshape(v.shape[:1] + (1,) * (x.ndim - v.ndim) + v.shape[1:])
+
+    def pad_levels(v, top, bottom):
+        return jnp.pad(v, [(top, bottom)] + [(0, 0)] * (v.ndim - 1))
+
+    dtf, inv = per_level(jnp.asarray(dtf)), per_level(jnp.asarray(inv))
+    alpha = dtf * inv[1:]          # level k >= 1:     dtf[k-1] * inv[k]
+    beta = dtf * inv[:-1]          # level k <= n - 2: dtf[k] * inv[k]
+    extra = per_level(extra) if extra.ndim else extra
+    diag = 1.0 + pad_levels(alpha, 1, 0) + pad_levels(beta, 0, 1) + extra
+    return (diag.astype(w) * x
+            + pad_levels((-alpha).astype(w) * x[:-1], 1, 0)
+            + pad_levels((-beta).astype(w) * x[1:], 0, 1))
 
 
 def pcr_solve_batched(
@@ -530,10 +488,11 @@ def pcr_solve_batched(
 
     AD memory cost
     --------------
-    Uses an analytic ``custom_vjp`` solving ``Aᵀ λ = x̄`` via the undecorated
-    PCR implementation, so reverse-mode AD saves only ``(a, b, c, x)`` (4
-    arrays per substep instead of ~60 per-level intermediates) and supports
-    forward-over-reverse HVP (``jax.jvp(jax.grad(f))``).
+    Differentiated as :func:`thomas_solve` is (``jax.lax.custom_linear_solve``,
+    every mode, the transposed solve ``Aᵀ λ = x̄`` by the same PCR), so
+    reverse-mode AD saves only ``(a, b, c, x)`` (4 arrays per substep instead
+    of ~60 per-level intermediates), and ``jax.jvp``/``jacfwd`` and
+    forward-over-reverse HVP (``jax.jvp(jax.grad(f))``) work.
 
     Division-in-graph caveat
     ------------------------
@@ -564,7 +523,18 @@ def pcr_solve_batched(
         raise ValueError(
             f"pcr_solve_batched requires n>=2 on trailing axis; got {a.shape[-1]}"
         )
-    return _pcr_solve_batched_vjp(a, b, c, d)
+    # Only the right-hand side is promoted up front (the sweep promotes it at
+    # its first level anyway, exactly); the bands keep their dtypes so the
+    # sweep's arithmetic is the same as before with mixed-dtype bands.
+    rhs = jnp.asarray(d, jnp.result_type(a, b, c, d))
+
+    def transpose_solve(_vecmat, r):
+        a_t, c_t = _transposed_bands(a, c, a.shape)
+        return _pcr_solve_batched_impl(a_t, b, c_t, r)
+
+    return jax.lax.custom_linear_solve(
+        partial(_tridiag_matvec, a, b, c), rhs,
+        lambda _matvec, r: _pcr_solve_batched_impl(a, b, c, r), transpose_solve)
 
 
 def _pcr_solve_batched_impl(
@@ -622,40 +592,6 @@ def _pcr_solve_batched_impl(
     return x
 
 
-@jax.custom_vjp
-def _pcr_solve_batched_vjp(a, b, c, d):
-    return _pcr_solve_batched_impl(a, b, c, d)
-
-
-def _pcr_solve_batched_fwd(a, b, c, d):
-    x = _pcr_solve_batched_impl(a, b, c, d)
-    return x, (a, b, c, x)
-
-
-def _pcr_solve_batched_bwd(res, x_bar):
-    a, b, c, x = res
-    work = jnp.result_type(a, b, c, x, x_bar)
-    aw, bw, cw, xw, xbar = (jnp.asarray(v, work) for v in (a, b, c, x, x_bar))
-    zc = jnp.zeros_like(cw[..., :1])
-    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
-    cT = jnp.concatenate([aw[..., 1:], zc], axis=-1)
-    lam = _pcr_solve_batched_impl(aT, bw, cT, xbar)
-    x_km1 = jnp.concatenate([zc, xw[..., :-1]], axis=-1)
-    x_kp1 = jnp.concatenate([xw[..., 1:], zc], axis=-1)
-    a_bar = (-lam * x_km1).at[..., 0].set(0.0)
-    b_bar = -lam * xw
-    c_bar = (-lam * x_kp1).at[..., -1].set(0.0)
-    return (
-        jnp.asarray(a_bar, a.dtype),
-        jnp.asarray(b_bar, b.dtype),
-        jnp.asarray(c_bar, c.dtype),
-        jnp.asarray(lam, d_dtype := x.dtype),
-    )
-
-
-_pcr_solve_batched_vjp.defvjp(_pcr_solve_batched_fwd, _pcr_solve_batched_bwd)
-
-
 def thomas_solve_shared(
     a: jax.Array,
     b: jax.Array,
@@ -676,11 +612,11 @@ def thomas_solve_shared(
     (vmix is memory-bandwidth-bound — building/sweeping the
     coefficients once is the saving; jobs 8458934/8459136).
 
-    Differentiability: carries a shared-factorization analytic ``custom_vjp``
-    matching :func:`thomas_solve`, solving ``Aᵀ λ_k = x̄_k`` in a single shared
-    factorization without forming ``1/denom**2`` (so clamped near-singular
-    pivots stay finite in float32 reverse mode, and forward-over-reverse HVP
-    works).
+    Differentiability: as :func:`thomas_solve` (``jax.lax.custom_linear_solve``,
+    every mode), every derivative solve shares one factorization across the
+    right-hand sides: ``Aᵀ λ_k = x̄_k`` in reverse, ``A ẋ_k = ḋ_k − Ȧ x_k``
+    in forward mode, never forming ``1/denom**2`` (so clamped near-singular
+    pivots stay finite in float32).
 
     Falls back to per-RHS :func:`thomas_solve` when the RHS dtypes
     differ (a shared work dtype would change the promotion of the
@@ -704,7 +640,18 @@ def thomas_solve_shared(
         return ()
     if len(ds) == 1 or len({d.dtype for d in ds}) != 1:
         return tuple(thomas_solve(a, b, c, d) for d in ds)
-    return _thomas_solve_shared_vjp(a, b, c, ds)
+    shape = jnp.broadcast_shapes(*(jnp.shape(v) for v in (a, b, c, *ds)))
+    work = jnp.result_type(a, b, c, ds[0])
+    rhs = tuple(jnp.broadcast_to(jnp.asarray(d, work), shape) for d in ds)
+
+    def transpose_solve(_vecmat, rs):
+        a_t, c_t = _transposed_bands(a, c, shape)
+        return _thomas_solve_shared_impl(a_t, jnp.broadcast_to(b, shape), c_t, rs)
+
+    xs = jax.lax.custom_linear_solve(
+        lambda xs_: tuple(_tridiag_matvec(a, b, c, x) for x in xs_), rhs,
+        lambda _matvec, rs: _thomas_solve_shared_impl(a, b, c, rs), transpose_solve)
+    return tuple(jax.lax.convert_element_type(x, ds[0].dtype) for x in xs)
 
 
 def _thomas_solve_shared_impl(
@@ -774,61 +721,6 @@ def _thomas_solve_shared_impl(
     return tuple(
         jax.lax.convert_element_type(x, out_dtype) for x in xs
     )
-
-
-@jax.custom_vjp
-def _thomas_solve_shared_vjp(a, b, c, ds):
-    return _thomas_solve_shared_impl(a, b, c, ds)
-
-
-def _thomas_solve_shared_fwd(a, b, c, ds):
-    xs = _thomas_solve_shared_impl(a, b, c, ds)
-    return xs, (a, b, c, xs, tuple(d.shape for d in ds))
-
-
-def _thomas_solve_shared_bwd(res, x_bars):
-    a, b, c, xs, d_shapes = res
-    d_dtype = xs[0].dtype
-    work = jnp.result_type(a, b, c, *xs, *x_bars)
-    m = len(xs)
-    bcast = jnp.broadcast_arrays(
-        jnp.asarray(a, work),
-        jnp.asarray(b, work),
-        jnp.asarray(c, work),
-        *(jnp.asarray(x, work) for x in xs),
-        *(jnp.asarray(xb, work) for xb in x_bars),
-    )
-    aw, bw, cw = bcast[0], bcast[1], bcast[2]
-    xws = bcast[3:3 + m]
-    xbars = tuple(bcast[3 + m:])
-
-    zc = jnp.zeros_like(cw[..., :1])
-    aT = jnp.concatenate([zc, cw[..., :-1]], axis=-1)
-    cT = jnp.concatenate([aw[..., 1:], zc], axis=-1)
-    lams = _thomas_solve_shared_impl(aT, bw, cT, xbars)
-
-    a_bar = sum(
-        -lam * jnp.concatenate([zc, xw[..., :-1]], axis=-1)
-        for lam, xw in zip(lams, xws)
-    ).at[..., 0].set(0.0)
-    b_bar = sum(-lam * xw for lam, xw in zip(lams, xws))
-    c_bar = sum(
-        -lam * jnp.concatenate([xw[..., 1:], zc], axis=-1)
-        for lam, xw in zip(lams, xws)
-    ).at[..., -1].set(0.0)
-    d_bars = tuple(
-        jnp.asarray(_sum_to_shape(lam, d_shp), d_dtype)
-        for lam, d_shp in zip(lams, d_shapes)
-    )
-    return (
-        jnp.asarray(_sum_to_shape(a_bar, a.shape), a.dtype),
-        jnp.asarray(_sum_to_shape(b_bar, b.shape), b.dtype),
-        jnp.asarray(_sum_to_shape(c_bar, c.shape), c.dtype),
-        d_bars,
-    )
-
-
-_thomas_solve_shared_vjp.defvjp(_thomas_solve_shared_fwd, _thomas_solve_shared_bwd)
 
 
 def thomas_solve_batched(

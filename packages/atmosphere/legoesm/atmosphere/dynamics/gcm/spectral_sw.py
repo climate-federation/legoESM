@@ -336,13 +336,18 @@ class SpectralShallowWaterModel:
         # topography in Williamson TC5).  Applied after each time step.
         # Uses self.grid which is now on CPU when Metal is active.
         if self.config.spectral_filter_order > 0:
-            alpha = -jnp.log(jnp.float64(self.config.spectral_filter_cutoff))
-            ratio = self.grid.ls.astype(jnp.float64) / self.grid.n_max
-            # Built in f64 (one-time), stored at the grid's runtime dtype so
-            # the per-step multiply does not promote a complex64 state.
-            self._spectral_filter = jnp.exp(
-                -alpha * ratio ** self.config.spectral_filter_order
-            ).astype(self.grid.Pnm.dtype)
+            import numpy as np
+            # Built in host numpy float64 (one-time) so TPU/MPS never sees a
+            # device float64 op, then stored at the grid's runtime dtype.
+            alpha = -np.log(float(self.config.spectral_filter_cutoff))
+            ratio = np.asarray(self.grid.ls, dtype=np.float64) / float(self.grid.n_max)
+            flt = jnp.asarray(
+                np.exp(-alpha * ratio ** self.config.spectral_filter_order),
+                dtype=self.grid.Pnm.dtype,
+            )
+            if getattr(self.grid.Pnm, "committed", False):
+                flt = jax.device_put(flt, self.grid.Pnm.device)
+            self._spectral_filter = flt
         else:
             self._spectral_filter = None
 
@@ -382,12 +387,14 @@ class SpectralShallowWaterModel:
         across W2/W5/W6), but exposing the helper keeps the public
         anchor API uniform across all four SW grids.
         """
+        from legoesm.core.conservation import conservation_accumulator
         from legoesm.grids.gaussian import sh_synthesis
+        acc = conservation_accumulator(state.phi_hat.data)
         phi_grid = sh_synthesis(self.grid, state.phi_hat.data)
         h_grid = phi_grid / constants.g
         return jnp.sum(
-            h_grid.astype(jnp.float64)
-            * self.grid.grid_area.astype(jnp.float64),
+            h_grid.astype(acc)
+            * self.grid.grid_area.astype(acc),
         )
 
     @partial(jax.jit, static_argnums=(0,))
@@ -755,7 +762,10 @@ def compute_spectral_diagnostics(
     # Retained-f64 reduction: mass/energy/enstrophy are near-cancelling
     # extensive sums, so accumulate in float64 (real when x64 is enabled;
     # a pure fp32 run without x64 gets fp32 sums and larger drift).
-    _diag = jnp.sum(_intg.astype(jnp.float64), axis=tuple(range(dA.ndim)))
+    from legoesm.core.conservation import conservation_accumulator
+    _diag = jnp.sum(
+        _intg.astype(conservation_accumulator(_intg)), axis=tuple(range(dA.ndim))
+    )
     mass, energy, enstrophy = _diag[0], _diag[1], _diag[2]
 
     # One device→host transfer instead of three separate ``float(...)``

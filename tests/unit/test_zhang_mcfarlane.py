@@ -630,12 +630,34 @@ def test_driver_zm_land_policy_on_the_mpas_lane(tmp_path):
     assert driver.run() == "COMPLETED"
 
 
-@pytest.mark.parametrize("policy", ["required", "none"])
-def test_cubed_sphere_pipeline_lane_refuses_zm_for_any_land_policy(tmp_path, policy):
-    """The cubed-sphere PhysicsPipeline lane would discard ZM's momentum
-    transport, so it refuses ZM at setup before any land policy applies."""
+@pytest.mark.parametrize("grid_type,resolution", [("cubed_sphere", 8), ("latlon", 8)])
+def test_pipeline_lanes_accept_zm(grid_type, resolution):
+    """The cube / lat-lon PhysicsPipeline lanes sum ZM's momentum transport
+    (test_pipeline_profile_convection::test_zm_cmt_reaches_pipeline_winds), so
+    validation no longer refuses ZM there (refused 2026-10-10 .. 2026-12-05)."""
+    _zm_driver_config(grid_type, resolution, {"dt": 600.0}).validate_strict()
+
+
+def test_unseeded_pipeline_paths_refuse_zm_at_entry():
+    """The lat-band SPMD lane and the per-step reference loop do not carry
+    ZM's lagged PBL height, so they refuse ZM at entry (vote Q2: setup-time
+    refusal, b/a/a), not at the first physics trace."""
+    from types import SimpleNamespace
     from legoesm.driver.model_driver import ModelDriver
 
-    cfg = _zm_driver_config("cubed_sphere", 8, {"dt": 1.0})
-    with pytest.raises(ValueError, match="convective momentum transport"):
-        ModelDriver(cfg._replace(zm_land_fraction=policy), output_dir=tmp_path).setup()
+    drv = SimpleNamespace(config=SimpleNamespace(convection="zhang_mcfarlane"),
+                          _hyperdiffusion_3d_fn=None)
+    with pytest.raises(NotImplementedError, match="zhang_mcfarlane.*per-step"):
+        ModelDriver._run_per_step(drv)
+    mesh = SimpleNamespace(devices=SimpleNamespace(size=1))
+    with pytest.raises(NotImplementedError, match="zhang_mcfarlane.*lat-band SPMD"):
+        ModelDriver._run_operator_split_spmd(drv, 0, None, mesh)
+
+
+def test_zm_refused_with_latlon_spmd_at_validation():
+    """validate_strict refuses ZM with enable_latlon_spmd (vote Q2, GLM final
+    review): the lat-band SPMD carry has no ZM PBL-height slot."""
+    cfg = _zm_driver_config("latlon", 8, {"dt": 600.0})
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="zhang_mcfarlane.*lat-band SPMD"):
+        cfg._replace(enable_latlon_spmd=True).validate_strict()

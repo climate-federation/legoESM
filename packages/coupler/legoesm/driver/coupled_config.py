@@ -203,6 +203,23 @@ class CoupledConfig(NamedTuple):
     # alone (measured: 15d still drifts -92 K/yr); restoring is the complement.
     ocean_restore_sst_tau_days: float = 0.0   # surface T relaxation [days]
     ocean_restore_sss_tau_days: float = 0.0   # surface S relaxation [days]
+    # Dynamic-ocean vertical mixing (last field: positional calls unchanged).
+    # None = the lane's built-in closure (KPP on MPAS and tripole, constant K
+    # on lat-lon).  "kpp" / "tke" are accepted on the co-located MPAS ocean
+    # only; "tke" = the OMIP MPAS production NEMO ORCA1 zdftke card
+    # (prognostic, Dirichlet surface TKE, nn_mxl=3, eice=3).
+    ocean_vertical_mixing: str | None = None
+    # Lat-band SPMD sharding for the prognostic 3D ocean (ocean_mode=="dynamic").
+    # When True, CoupledESMDriver shards the 3D ocean state
+    # across Mesh(jax.devices(), ("lat",)), steps it via make_sharded_ocean_step,
+    # and gathers ONLY the 2D top layer (SST, u_0, v_0) for surface coupling;
+    # it raises if that is impossible (MPAS ocean, one device, or n_lat not
+    # divisible by the device count).  Default False keeps runs byte-identical.
+    ocean_spmd: bool = False
+    # Depth-dependent tracer time step for the co-located MPAS ocean
+    # (MPASOceanConfig.tracer_dt_level_ratio, MITgcm dTtracerLev): one
+    # ratio per ocean level, None = off.  Appended: positional calls unchanged.
+    ocean_tracer_dt_level_ratio: tuple | None = None
 
 
 # ============================================================================

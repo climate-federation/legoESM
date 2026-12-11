@@ -39,17 +39,52 @@ All notable changes to legoESM. Format roughly follows
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
 
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
+- **Tridiagonal and banded solves are forward-differentiable (`jax.jvp`,
+  `jacfwd`).** `thomas_solve`, `diffusion_thomas_solve`, `pcr_solve_batched`
+  and `thomas_solve_shared` (`legoesm.timestepping.tridiagonal`) and
+  `lapack_band_solve` (`legoesm.timestepping.banded`) were reverse-only
+  `custom_vjp`s; each is now a `jax.lax.custom_linear_solve` whose `solve` is
+  the existing sweep (forward values bit-identical) and whose
+  `transpose_solve` is the same sweep on the transposed bands (what the VJP
+  rules did). Forward, reverse and higher-order derivatives all come from that
+  one rule, the derivative of the ideal solve, so tangent-linear runs no longer
+  need to swap in the undecorated primal. Reverse gradients are bit-identical
+  to the old VJPs when bands and right-hand side share a dtype (under jit the
+  shared and diffusion solves can differ by 1 ulp); with mixed dtypes they
+  move at most at the narrow dtype's rounding (the band cotangents now use the
+  unrounded solution). Reverse mode saves the same residuals as
+  before (the `matvec` is rematerialised). Their backward is now traced with
+  the forward, under the forward's numerics mode (the `numerics_mode` known
+  hole no longer applies to them), and a float32 second derivative at a
+  near-singular Thomas pivot (1e-30) is finite (NaN since #1736). The band
+  solve's
+  skip-free elimination (`_finite_or_skipping`), which existed only to make
+  its VJP rule differentiable, is removed; its reverse pass now runs two band
+  solves instead of four. `test_advection_grad_underflow.py::
+  test_model_rollout_grads_finite_f32`, held for the missing JVP, passes.
+
+### Removed
+
+- **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
+  drove the retired legacy cubed-sphere core and had been left as stubs that
+  always raised `ValueError`; argparse now rejects them (exit code 2). For
+  shallow-water test cases use
+  `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
+
 ### Fixed
 
-- **MPAS prognostic sea-ice skin (`self._ice_T_skin`) initialized in the state storage dtype.**
-  In `ModelDriver._run_column`, cold-start `self._ice_T_skin` previously called
-  `jnp.full(_ncell, constants.T_freeze_ocean)` without an explicit `dtype=`,
-  creating a weak-typed array (`weak_type=True`) that promoted to a strong array
-  after step 0 and triggered redundant step-1 JAX tracing cache misses for
-  `_step_jit` (via `forcing["T_sfc_ice"]` under `sea_ice_flux_split`),
-  `mpas_surface_anchors`, and `advance_ice_skin`. Staged checkpoint skins on
-  resume also lacked an explicit cast to the state storage dtype. Both paths now
-  use `self.state.T.data.dtype`, matching the compiled-segment lane.
+- **Installs no longer pick Python 3.15.** `requires-python` is now
+  `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`
+  chose 3.15 when it was installed and then failed. The cap can be lifted
+  once jaxlib publishes 3.15 wheels. `uv.lock` regenerated (this also brings
+  it back in line with `pyproject.toml` and updates its format, so a recent
+  uv is needed).
 
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
   The shared implicit Levenberg–Marquardt solver in `legoesm.core.nonlinear`
