@@ -700,3 +700,22 @@ def test_unconverged_steps_are_reported_not_hidden(tmp_path, monkeypatch, mode):
         assert metrics[flux]["converged_only"]["n"] == 0
     ds = xr.open_dataset(pathlib.Path(out_dir) / f"SYN-Test_ec_{mode}.nc")
     assert not ds.converged.values.any()
+
+
+def test_prognostic_writes_closed_et_partition(tmp_path):
+    """Prognostic output carries the ET partition and carbon inputs; the three
+    ET components sum to the model's total LE (canopy + soil; no other term)."""
+    driver_nc = str(tmp_path / "SYN-Test_driver_v2.nc")
+    _make_driver(driver_nc)
+    mod = _load_driver_module()
+    mod.run_site(driver_nc, "prognostic", str(tmp_path / "o"), chunk=96,
+                 interception=True)
+    ds = xr.open_dataset(tmp_path / "o" / "SYN-Test_ec_prognostic.nc")
+    for k in ("le_tr", "le_int", "le_soil", "t_soil0", "beta_soil"):
+        assert k in ds, k
+    v = ds.valid.values.astype(bool)
+    assert v.any() and np.all(np.isfinite(ds.le_int.values[v]))
+    tot = ds.le_tr.values + ds.le_int.values + ds.le_soil.values
+    np.testing.assert_allclose(tot[v], ds.le_mod.values[v], rtol=1e-6, atol=1e-6)
+    b = ds.beta_soil.values[v]
+    assert np.all((b >= 0) & (b <= 1))

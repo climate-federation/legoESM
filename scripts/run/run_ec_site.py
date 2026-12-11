@@ -38,6 +38,9 @@ from legoesm.land.boundary_data.ec_site import read_ec_site_driver, ECSiteDriver
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     init_multilayer_land_state,
+    liquid_soil_water,
+    resolve_plant_wilting_point,
+    root_zone_moisture_stress,
     step_multilayer_land_with_diagnostics,
 )
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
@@ -508,7 +511,8 @@ def _scale_two_leaf_params(d: ECSiteDriver, vcmax_c3_scale: float,
 def _prognostic_fluxes(d: ECSiteDriver,
                        canopy_config: TwoLeafCanopyConfig | CLMMLCanopyConfig,
                        land_config: MultiLayerLandConfig, U_min: float,
-                       nudge_tau_days: float = 0.0, clmml_sai: float = _CLMML_SAI):
+                       nudge_tau_days: float = 0.0, clmml_sai: float = _CLMML_SAI,
+                       partition_out: dict | None = None):
     """Integrate the FULL multilayer land forward in time (``lax.scan``).
 
     Unlike diagnostic mode (per-step ``vmap`` with the soil PRESCRIBED), the soil
@@ -537,6 +541,14 @@ def _prognostic_fluxes(d: ECSiteDriver,
     Returns (gpp_gC, le_wm2, h_wm2, t_surface, reverted, ts_soil, swc_soil,
     ustar, converged) each shape (n_time,).  ``converged`` is the canopy
     root-solve flag (two-leaf), or ``None`` for CLM-ML, which reports none.
+
+    ``partition_out`` (a dict, filled in place) receives the per-step ET
+    partition [W/m2] -- ``le_tr`` transpiration, ``le_int`` wet-leaf
+    (interception) evaporation (NaN for CLM-ML, which has no wet-leaf split),
+    ``le_soil`` ground latent = reported lhflx - canopy LE -- plus the
+    carbon-model inputs ``t_soil0`` (top soil layer T [K]) and ``beta_soil``
+    (end-of-step root-zone moisture stress, the model's own helper), so an
+    offline DifferLand pass can rebuild autotrophic + heterotrophic respiration.
     """
     is_clmml = isinstance(canopy_config, CLMMLCanopyConfig)
     # Canopy-param C3/C4 scaling (the GPP / Bowen levers) is applied once in
@@ -571,6 +583,7 @@ def _prognostic_fluxes(d: ECSiteDriver,
     # (T / moisture) evaluation against the driver's shallowest TS/SWC.
     _znode = np.asarray(make_soil_grid(land_config.soil_grid).z_node)
     _i5 = int(np.argmin(np.abs(_znode - 0.05)))
+    _zn = jnp.asarray(_znode)
 
     # The CLM-ML multilayer canopy needs the site latitude (host-side CLM solar
     # geometry); the two-leaf canopy takes its radiation straight from the driver.
@@ -631,12 +644,27 @@ def _prognostic_fluxes(d: ECSiteDriver,
         u_star = jnp.sqrt(
             jnp.sqrt(out.tau_x ** 2 + out.tau_y ** 2)
             / jnp.maximum(forcing_t.rho_lowest, 1e-3))
+        # ET partition: canopy LE = transpiration + wet-leaf evaporation; the
+        # ground term is the residual of the REPORTED (supply-limited) lhflx, so
+        # it carries any soil-supply cap and snow sublimation and the three
+        # terms close on lhflx.  CLM-ML reports no wet-leaf split -> NaN.
+        le_int = (out.LE_wet_canopy if out.LE_wet_canopy is not None
+                  else jnp.full_like(out.LE_canopy, jnp.nan))
+        beta_soil = root_zone_moisture_stress(
+            liquid_soil_water(safe_state.theta_soil, safe_state.T_soil,
+                              land_config),
+            land_config.beta_min, land_config.root_depth,
+            resolve_plant_wilting_point(params_t, land_config),
+            land_config.theta_fc, _zn, 1)[0]
+        part = dict(le_tr=masked(out.LE_canopy - le_int), le_int=masked(le_int),
+                    le_soil=masked(out.lhflx - out.LE_canopy), t_soil0=safe_state.T_soil[:, 0],
+                    beta_soil=beta_soil)
         emit = (masked(out.gpp), masked(out.lhflx), masked(out.shflx),
                 masked(out.T_surface), reverted.astype(jnp.float64),
                 safe_state.T_soil[:, _i5], safe_state.theta_soil[:, _i5],
                 masked(u_star),
                 (jnp.asarray(True) if is_clmml
-                 else jnp.all(out.converged)))
+                 else jnp.all(out.converged)), part)
         return safe_state, emit
 
     params = (_clmml_land_params(d.canopy_params, clmml_sai) if is_clmml
@@ -658,13 +686,19 @@ def _prognostic_fluxes(d: ECSiteDriver,
             emits.append(jax.tree_util.tree_map(np.asarray, e))
             if (i + 1) % 200 == 0:
                 print(f"  clmml step {i + 1}/{n_steps}", flush=True)
+        gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv, part = (
+            [e[k] for e in emits] for k in range(10))
         gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv = (
-            np.stack(v) for v in zip(*emits))
+            np.stack(v) for v in (gpp, le, h, ts, reverted, ts_soil, swc_soil,
+                                  ustar, conv))
+        part = {k: np.stack([p[k] for p in part]) for k in part[0]}
     else:
         run = jax.jit(lambda s0, x: jax.lax.scan(_scan_step, s0, x))
-        _final, (gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv) = run(
-            state0, xs)
+        _final, (gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv,
+                 part) = run(state0, xs)
     rav = lambda a: np.asarray(a).ravel()
+    if partition_out is not None:
+        partition_out.update({k: rav(v) for k, v in part.items()})
     return (rav(gpp), rav(le), rav(h), rav(ts), rav(reverted),
             rav(ts_soil), rav(swc_soil), rav(ustar),
             None if is_clmml else rav(conv).astype(bool))
@@ -725,6 +759,9 @@ def _write_output(out_dir: str, d: ECSiteDriver, model: dict,
         data["swc_obs"] = ("time", np.asarray(d.theta_soil).ravel())
         data["ustar_mod"] = ("time", model["ustar"])
         data["ustar_obs"] = ("time", np.asarray(d.obs["ustar"]).ravel())
+    for k in ("le_tr", "le_int", "le_soil", "t_soil0", "beta_soil"):
+        if k in model:   # ET partition [W/m2] + carbon inputs (T [K], beta [-])
+            data[k] = ("time", model[k])
     if reverted is not None:
         # prognostic: per-step flag, 1 where the soil update was NaN-reverted.
         data["reverted"] = ("time", np.asarray(reverted).astype("i1"))
@@ -960,6 +997,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
 
     reverted = None
     ts_soil = swc_soil = ustar = None
+    partition: dict = {}   # ET partition + carbon inputs (plain prognostic only)
     if mode == "diagnostic":
         gpp_gC, le, h, _, converged = _diagnostic_fluxes(d, canopy_config, land_config, chunk,
                                               mosaic=mosaic_cfg)
@@ -991,7 +1029,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         (gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar,
          converged) = _prognostic_fluxes(
             d, canopy_config, land_config, u_min, nudge_tau_days=nudge_tau_days,
-            clmml_sai=clmml_sai)
+            clmml_sai=clmml_sai, partition_out=partition)
     # Trim the spin-up window from BOTH the model arrays and the driver ``d``
     # (obs/valid/provenance) so scoring, output and provenance all cover the
     # evaluation window only, while the carried soil state that reaches it was
@@ -1001,6 +1039,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         gpp_gC, le, h = _tr(gpp_gC), _tr(le), _tr(h)
         reverted, ts_soil, converged = _tr(reverted), _tr(ts_soil), _tr(converged)
         swc_soil, ustar = _tr(swc_soil), _tr(ustar)
+        partition = {k: _tr(v) for k, v in partition.items()}
         d = _slice_driver(d, n_spinup, int(d.forcing.T_lowest.shape[0]) - n_spinup)
 
     model = {
@@ -1011,6 +1050,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         model["ts_soil"] = ts_soil       # top (~5 cm) model soil T [K]
         model["swc_soil"] = swc_soil     # top (~5 cm) model soil moisture [m3/m3]
         model["ustar"] = ustar           # friction velocity [m/s]
+    model.update(partition)              # le_tr/le_int/le_soil, t_soil0, beta_soil
     # Score on genuinely-OBSERVED forcing: when running a gap-free driver, exclude
     # steps whose forcing was gap-filled so skill is not credited to synthesised
     # forcing.  Atmospheric fill (met_filled) is per-step forcing in BOTH modes.

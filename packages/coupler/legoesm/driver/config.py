@@ -2151,14 +2151,9 @@ class ExperimentConfig(NamedTuple):
     # STATELESS physics (Held-Suarez / per-column); a stateful PhysicsState
     # carry is not yet SPMD-routed.  Default off preserves all existing paths.
     enable_latlon_spmd: bool = False
-    # P4 (cube >6 devices): opt-in sub-face-TILED dynamics — the compiled
-    # segment's dynamics core routes through
-    # ``make_tiled_cc_step`` (tiled D-grid SSP-RK3 on a (6,kt,kt) mesh)
-    # when the device layout is sub-face tiled (n_devices = 6*kt^2 > 6).
-    # Dynamics-only swap: physics/fixers/tracers in the segment are
-    # untouched.  The adapter refuses configs outside the tiled base-cut
-    # envelope (non-ssp_rk3 integrator, any extra damping term, duogrid)
-    # LOUDLY.  Default off preserves every existing path.
+    # RETIRED (#2775): the tiled C/D-grid cube lane is gone (fv3_duo
+    # replaces it).  Kept only so serialized configs load; validate_strict
+    # refuses True.
     enable_tiled_dycore: bool = False
     # M2b (scaling): run each lat-lon SPMD segment as ONE compiled
     # ``lax.scan`` (``make_sharded_atm_latlon_segment`` — band-sharded
@@ -3095,22 +3090,10 @@ class ExperimentConfig(NamedTuple):
             # sites are root-gated via ``_mpi_rank = jax.process_index()``.
             pass
         if self.enable_tiled_dycore:
-            # P4 sub-face-tiled cube dynamics (single-controller multi-device;
-            # (6,kt,kt) mesh).  Cube-only; mpi4jax-distributed runs have no
-            # tiled device mesh (the driver helper also fails loudly there).
-            if g.grid_type != "cubed_sphere":
-                errors.append(
-                    "enable_tiled_dycore=True requires "
-                    f"grid.grid_type='cubed_sphere' (got {g.grid_type!r}): "
-                    "the tiled step is the cube sub-face decomposition"
-                )
-            if self.distributed and self.distributed_mode == "mpi":
-                errors.append(
-                    "enable_tiled_dycore=True is a device-mesh (SPMD) path "
-                    "and cannot run under the mpi4jax replicated-faces mode "
-                    "(distributed_mode='mpi'); use single-process multi-GPU "
-                    "or distributed_mode='spmd'"
-                )
+            errors.append(
+                "enable_tiled_dycore=True is retired: fv3_duo replaces the "
+                "tiled C/D-grid atmosphere lane (no run can use it)"
+            )
 
         if self.enable_latlon_spmd:
             # Single-process multi-device lat-band path (NOT distributed_mode).
@@ -4486,9 +4469,24 @@ class ExperimentConfig(NamedTuple):
                     f"{_where}: its radiation solves grid-mean cloud paths "
                     "only (no McICA / max-random subcolumns). Use the MPAS / "
                     "FV3-duo column lane or spectral, or 'none'.")
-            if (self.convection == "zhang_mcfarlane"
-                    or (self.convection == "bechtold"
-                        and self.bechtold_enable_cmt)
+            # zhang_mcfarlane is not refused: the pipeline sums its CMT
+            # (du_dt_conv) like Tiedtke's since 2026-12-05.
+            if self.convection == "zhang_mcfarlane" and self.enable_latlon_spmd:
+                errors.append(
+                    "convection='zhang_mcfarlane' is not wired on the lat-band "
+                    "SPMD lane (enable_latlon_spmd=True): its carry does not "
+                    "seed or thread ZM's lagged PBL height; use the "
+                    "single-rank compiled lane.")
+            if self.convection == "zhang_mcfarlane" and g.grid_type == "latlon":
+                _wlog.warning(
+                    "NON-CONSERVING path: ZM's momentum transport reaches the "
+                    "lat-lon C-grid faces through the physics wind lift, "
+                    "which has no heating correction (energy -2.6e-4 W/m2 "
+                    "global, 0.56 W/m2 max column, 3.4 % face column momentum "
+                    "on a 16x32 L8 test fixture; production size unmeasured; "
+                    "issue #2862).")
+            if ((self.convection == "bechtold"
+                    and self.bechtold_enable_cmt)
                     or (self.convection == "emanuel"
                         and self.emanuel_enable_cmt)):
                 errors.append(_cmt)

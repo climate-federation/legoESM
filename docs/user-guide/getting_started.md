@@ -93,8 +93,8 @@ JAX_ENABLE_X64=1 .venv/bin/python scripts/matrix/run_atmosphere_test_matrix.py \
 This runs Williamson Test Case 2 (geostrophically balanced flow) on the C36
 cubed sphere with the FV3 duo-grid core, prints a PASS/FAIL summary table and
 writes `results/atmosphere/summary.json`. It is a quick check that your
-install and JAX backend work. (`legoesm test williamson` no longer runs: it
-drove the retired legacy cubed-sphere core and now exits with an error.)
+install and JAX backend work. (The former `legoesm test williamson` command drove
+the retired legacy cubed-sphere core and has been removed.)
 
 ### b. A radiative-convective equilibrium column (SCM)
 
