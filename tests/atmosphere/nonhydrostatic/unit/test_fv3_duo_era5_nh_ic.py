@@ -33,7 +33,7 @@ probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
 
-def _build(moist=False, n=N, u_solid=0.0, **cfg):
+def _build(moist=False, n=N, u_solid=0.0, delta_t_k=0.0, **cfg):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel)
@@ -45,7 +45,8 @@ def _build(moist=False, n=N, u_solid=0.0, **cfg):
     hydro = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2))
     nh = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False,
                                                 moist=moist, **cfg))
-    b = era5_to_fv3_duo_bundle(e, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=nh)
+    b = era5_to_fv3_duo_bundle(e, FV3DuoColumnModel(hydro), n_tracers=1, nh_dyn=nh,
+                               delta_t_k=delta_t_k)
     return nh, b
 
 
@@ -502,3 +503,28 @@ def test_withheld_heat_is_summed_over_the_remap_cycles(monkeypatch):
         cut = np.asarray(dyn.last_pre_remap["heat_limiter_removed"])
         assert cut.shape == (6, N, N, 2) and (cut == float(k_split)).all()
 
+
+def test_temperature_shift_holds_relative_humidity():
+    from legoesm.thermo import (
+        saturation_vapor_pressure_trans, vapor_pressure_from_specific_humidity)
+    from legoesm.training.era5_to_state import shift_temperature_fixed_rh
+    T = np.array([200.0, 240.0, 263.0, 275.0, 300.0])
+    p = np.array([5e3, 2e4, 5e4, 8.5e4, 1e5])
+    q = np.array([3e-6, 1e-4, 1.2e-3, 4e-3, 1.8e-2])
+    rh = lambda T, q: (vapor_pressure_from_specific_humidity(q, p)  # noqa: E731
+                       / saturation_vapor_pressure_trans(T))
+    for dT in (-4.0, -2.0, 2.0, 4.0):
+        T1, q1 = shift_temperature_fixed_rh(T, q, p, dT)
+        np.testing.assert_allclose(T1, T + dT, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(rh(T1, q1), rh(T, q), rtol=1e-12)
+        assert np.all(np.sign(q1 - q) == np.sign(dT))
+
+
+def test_shifted_bundle_keeps_layer_masses_and_shifts_temperature(dry):
+    _, b0 = dry
+    _, b1 = _build(delta_t_k=2.0)
+    s0, s1 = b0["state"], b1["state"]
+    np.testing.assert_array_equal(np.asarray(s1["delp"]), np.asarray(s0["delp"]))
+    np.testing.assert_allclose(np.asarray(s1["pt"])[:, CI, CI] - np.asarray(s0["pt"])[:, CI, CI],
+                               2.0, rtol=0, atol=1e-9)
+    assert np.all(np.asarray(b1["q"][0])[:, CI, CI] > np.asarray(b0["q"][0])[:, CI, CI])

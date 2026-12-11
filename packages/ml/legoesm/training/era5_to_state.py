@@ -2076,8 +2076,24 @@ def era5_terrain_product(era5: ERA5Slice, grid, passes: int = 4):
     out = masked_diffusion(raw.ravel(), np.ones(area.shape), nb, area, passes=passes)
     return jnp.asarray(out.reshape(raw.shape))
 
+
+def shift_temperature_fixed_rh(T, q, p, delta_t_k):
+    """``(T + delta_t_k, q')`` with relative humidity held: the vapour
+    pressure scales with the saturation curve,
+    ``e' = e * e_sat(T + dT) / e_sat(T)``, on CAM's liquid-ice transition
+    curve (Goff-Gratch; ice below -20 C, blended to 0 C).  ``T``, ``q``
+    (specific humidity) and ``p`` [Pa] broadcast together."""
+    from legoesm.thermo import (
+        saturation_vapor_pressure_trans, vapor_pressure_from_specific_humidity)
+    eps = constants.epsilon
+    T_new = T + delta_t_k
+    e = vapor_pressure_from_specific_humidity(q, p) * (
+        saturation_vapor_pressure_trans(T_new) / saturation_vapor_pressure_trans(T))
+    return T_new, eps * e / (p - (1.0 - eps) * e)
+
+
 def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3,
-                           nh_dyn=None):
+                           nh_dyn=None, delta_t_k: float = 0.0):
     """ERA5 slice -> the FV3 duo's native six-face bundle through the
     column model (route A, M4).
 
@@ -2107,6 +2123,10 @@ def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3,
     ak/bk as ``col_model`` (the column model itself is hydrostatic-only);
     the bundle is then returned as that model's NH IC via its
     ``nh_from_hydrostatic_bundle`` (FV3 ``make_nh``).
+
+    ``delta_t_k``: the same temperature shift at every pressure level, at
+    fixed relative humidity (``shift_temperature_fixed_rh``), applied after
+    the p_s move to the grid orography, so p_s is the unshifted one.
     """
     if nh_dyn is not None and (
             nh_dyn.grid is not col_model.dyn.grid
@@ -2135,6 +2155,9 @@ def era5_to_fv3_duo_bundle(era5: ERA5Slice, col_model, *, n_tracers: int = 3,
     phis_grid = jnp.asarray(col_model._phis)
     T_sfc = T_c[..., -1]                      # 1000 hPa (plev ascending)
     p_s = p_s * jnp.exp((phis_raw - phis_grid) / (constants.R_d * T_sfc))
+    if delta_t_k:
+        T_c, q_c = shift_temperature_fixed_rh(
+            T_c, q_c, jnp.asarray(era5.plev_Pa), delta_t_k)
     floor = _hybrid_p_s_floor(sigma, dp_floor=100.0)
     n_low = int(jnp.sum(p_s < floor))
     if n_low:

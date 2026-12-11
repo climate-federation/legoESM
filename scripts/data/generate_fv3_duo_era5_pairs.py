@@ -124,6 +124,9 @@ def main(argv=None):
                     required=True, help="how the heat enters the non-hydrostatic "
                     "temperature; 'none' only with --d-con 0")
     ap.add_argument("--hours", type=float, required=True)
+    ap.add_argument("--delta-t-k", type=float, required=True,
+                    help="ERA5 temperature shift [K], same at every level, at "
+                    "fixed relative humidity and fixed surface pressure (0 = ERA5)")
     ap.add_argument("--plevs-hpa", type=float, nargs="+", required=True)
     ap.add_argument("--limit", type=int, default=None,
                     help="stop after this many start times of the shard (dry run)")
@@ -152,8 +155,10 @@ def main(argv=None):
     tmp.mkdir(parents=True, exist_ok=True)
     # one directory = one configuration: a resumed or sibling shard with
     # other settings would mix incompatible samples under the same names
+    # delta_t_k only when set: the unshifted directories predate the flag
     settings = json.dumps({k: v for k, v in sorted(vars(args).items())
-                           if k not in ("shard", "limit", "out_dir")})
+                           if k not in ("shard", "limit", "out_dir")
+                           and not (k == "delta_t_k" and v == 0.0)})
     stage = tmp / "settings.json"
     stage.unlink(missing_ok=True)        # never write through a link to the published file
     stage.write_text(settings)
@@ -205,7 +210,8 @@ def main(argv=None):
                     grid, FV3DuoConfig(hydrostatic=True, **common)))
                 view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
                 _write_static(grid, dyn, tmp, out)
-            ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn)
+            ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn,
+                                        delta_t_k=args.delta_t_k)
             jax.block_until_ready(ic)
             t_ic = time.perf_counter()
             made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa)
@@ -224,6 +230,7 @@ def main(argv=None):
                                     f"levels, grid=gaussian, via {prep.CDO}",
                         units="dt s, hours h, plev Pa, fields SI",
                         terrain_filter_iter=args.terrain_filter_iter,
+                        delta_t_k=args.delta_t_k,
                         sample=json.dumps(attrs))
         part = tmp / f"{tag}.zarr"
         t_w = time.perf_counter()
