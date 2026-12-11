@@ -39,6 +39,8 @@ from legoesm.da.observation import (
 )
 from legoesm.da.cost_function import (
     build_cost_fn,
+    build_weak_constraint_cost_fn,
+    model_error_injections,
     build_cost_and_grad_fn,
     build_vspace_cost_fn,
 )
@@ -79,6 +81,8 @@ __all__ = [
     "generate_synthetic_obs",
     # cost_function
     "build_cost_fn",
+    "build_weak_constraint_cost_fn",
+    "model_error_injections",
     "build_cost_and_grad_fn",
     "build_vspace_cost_fn",
     # minimizer

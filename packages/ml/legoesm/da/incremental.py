@@ -106,6 +106,12 @@ def incremental_4dvar(
     -------
     (analysis_state, IncrementalDiagnostics)
     """
+    if n_steps == 0:
+        # The innovation-RMS rollout below would scan zero steps and report 0.
+        raise ValueError(
+            "incremental_4dvar needs n_steps >= 1; for 3D-Var (n_steps=0) use "
+            "build_cost_and_grad_fn(..., n_steps=0) with minimize_lbfgs/minimize_cg."
+        )
     vspace = _uses_vspace_background(B)
     if vspace and not config.use_preconditioning:
         raise ValueError(
