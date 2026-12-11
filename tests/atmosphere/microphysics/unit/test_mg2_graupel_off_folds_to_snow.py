@@ -56,6 +56,7 @@ def test_entry_graupel_moves_to_snow_and_budgets_close(smooth):
     np.testing.assert_allclose(np.asarray(with_g.dq_s_dt - no_g.dq_s_dt), np.asarray(q_g) / DT,
                                rtol=1e-12, atol=1e-12 * float(q_g.max()) / DT)
     # nothing else depends on the entry graupel
-    for f in ("dT_dt", "dq_v_dt", "dq_c_dt", "dq_r_dt", "dq_i_dt", "dN_s_dt", "precipitation"):
+    for f in ("dT_dt", "dq_v_dt", "dq_c_dt", "dq_r_dt", "dq_i_dt", "dN_c_dt", "dN_r_dt", "dN_i_dt", "dN_s_dt",
+              "precipitation", "precip_frozen"):
         np.testing.assert_array_equal(np.asarray(getattr(with_g, f)), np.asarray(getattr(no_g, f)), err_msg=f)
 
