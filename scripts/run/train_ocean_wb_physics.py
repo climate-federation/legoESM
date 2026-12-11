@@ -719,6 +719,114 @@ def region_fd_probe(a, O, params, base_cfg, state0, run_day, day_inputs, loss_fn
                 for e in fds), flush=True)
 
 
+def adjoint_day_probe(O, params, base_cfg, state0, run_day, day_inputs, ref_raw, ref_loss, x, kn,
+                      check, label):
+    """PROBE ONLY: the deterministic loss's reverse pass unrolled one model day at a time.
+    Prints, per day k, the parameter-gradient contribution of day k's step and the largest
+    entries of the state cotangent dL/ds_k (leaf, max |.|, argmax index), so a jump in the
+    adjoint names its day, field and cell.  The per-day contributions must add up to the
+    whole-loss gradient ``ref_raw`` (checked, rtol 1e-6).  ``OWB_ADJ_CELL="j,i"`` also prints
+    that column's state and cotangent (top 10 levels) every day."""
+    frc, D = day_inputs(x), x["tgt"]["T"].shape[0]
+    at = lambda tree, k: jax.tree.map(lambda v: v[k], tree)
+    step = jax.jit(lambda c, p_, f: run_day(c, p_.to_latlon_config(base_cfg), f))
+    if os.environ.get("OWB_ADJ_KCELL"):   # mixing coefficients at one column, every call, to see the K_max cap
+        import legoesm.ocean.physics.vertical_mixing.integration as VMI
+        kj, ki = (int(v) for v in os.environ["OWB_ADJ_KCELL"].split(","))
+        kpp_orig = VMI.kpp_vertical_mixing
+        def kpp_logged(*args, **kw):
+            out = kpp_orig(*args, **kw)
+            jax.debug.callback(lambda kv, av: print(
+                f"[{label}] ADJ KCELL K_v {np.array2string(np.asarray(kv), precision=16)} "
+                f"A_v {np.array2string(np.asarray(av), precision=16)}", flush=True),
+                out.K_v[kj, ki, :6], out.A_v[kj, ki, :6])
+            return out
+        VMI.kpp_vertical_mixing = kpp_logged
+        if os.environ.get("OWB_ADJ_KBL"):   # BL-depth switch margins at the same column
+            import legoesm.ocean.physics.vertical_mixing.kpp as KPPM
+            bld_orig = KPPM._boundary_layer_depth
+            def bld_logged(*args, **kw):
+                h, d = bld_orig(*args, **{**kw, "return_intermediates": True})
+                jax.debug.callback(lambda h_, hc, bl, ws, ri, bf: print(
+                    f"[{label}] ADJ KBL h {float(h_):.12e} h_cross {float(hc):.12e} blend {float(bl):.12e} "
+                    f"w_sum {float(ws):.12e} B_f {float(bf):.12e} Ri_b {np.array2string(np.asarray(ri), precision=10)}",
+                    flush=True),
+                    h[kj, ki], d["h_crossing"][kj, ki], d["blend"][kj, ki], d["w_sum"][kj, ki],
+                    args[8][kj, ki], d["Ri_b"][kj, ki, :10])
+                return h
+            KPPM._boundary_layer_depth = bld_logged
+    remat = jax.checkpoint if os.environ.get("OWB_ADJ_REMAT") else (lambda g: g)   # as loss_fn wraps each day
+    step_vjp = jax.jit(lambda c, p_, f, lam: jax.vjp(
+        lambda c_, q: (lambda cfg: remat(lambda c2: run_day(c2, cfg, f)))(q.to_latlon_config(base_cfg))(c_),
+        c, p_)[1](lam))
+    day_loss_grad = jax.jit(jax.grad(lambda c, t, w: O.l1_loss(O.state_fields(c), t, w, x["std"]),
+                                     allow_int=True))
+    isf = lambda v: jnp.issubdtype(v.dtype, jnp.inexact)   # integer/bool state leaves: float0 cotangent
+    def top_cot(lam, n=4):   # largest |entry| per float leaf, top n leaves: name, value, index
+        top = []
+        for path, v in jax.tree_util.tree_flatten_with_path(lam)[0]:
+            v = np.asarray(v)
+            if v.dtype.kind == "f" and v.size and np.any(v):
+                j = int(np.argmax(np.abs(v)))
+                top.append((float(np.abs(v).ravel()[j]), jax.tree_util.keystr(path),
+                            tuple(int(i) for i in np.unravel_index(j, v.shape))))
+        top.sort(key=lambda t: t[0], reverse=True)
+        return "; ".join(f"{nm} {m:.3e} at {ix}" for m, nm, ix in top[:n])
+
+    def l2(lam):   # L2 norm per float leaf
+        return {jax.tree_util.keystr(pa): float(np.linalg.norm(np.asarray(v)))
+                for pa, v in jax.tree_util.tree_flatten_with_path(lam)[0]
+                if np.asarray(v).dtype.kind == "f"}
+
+    cell = os.environ.get("OWB_ADJ_CELL")
+    cj, ci = (int(v) for v in cell.split(",")) if cell else (None, None)
+
+    def col(tree, tag, k):   # one column of T, S, u, v (top 10 levels) and eta
+        if cell is None:
+            return
+        f = O.state_fields(tree)
+        for nm in ("T", "S", "u", "v", "eta"):
+            v = np.asarray(f[nm])[cj, ci]
+            print(f"[{label}] ADJ CELL {tag} day {k} {nm}: " + (f"{float(v):+.4e}" if v.ndim == 0 else
+                  " ".join(f"{float(e):+.3e}" for e in v.ravel()[:10])), flush=True)
+
+    cs = [O.set_state_fields(state0, x["ic"])]
+    for k in range(D):
+        cs.append(step(cs[-1], params, at(frc, k)))
+    for k in range(D + 1):
+        col(cs[k], "state", k)
+    day_loss = jax.jit(lambda c, t, w: O.l1_loss(O.state_fields(c), t, w, x["std"]))
+    lu = sum(float(day_loss(cs[k], at(x["tgt"], k - 1), at(x["w"], k - 1))) for k in range(1, D + 1)) / D
+    print(f"[{label}] ADJ loss unrolled per day {lu:.15e} | scanned loss_fn {float(ref_loss):.15e} "
+          f"| rel diff {abs(lu - float(ref_loss)) / abs(float(ref_loss)):.3e}", flush=True)
+    lam = jax.tree.map(lambda v: jnp.zeros_like(v) if isf(v) else np.zeros(v.shape, jax.dtypes.float0),
+                       cs[-1])
+    idx = [kn.index(n) for n in check]
+    total = np.zeros(len(idx))
+    for k in range(D, 0, -1):
+        dl = day_loss_grad(cs[k], at(x["tgt"], k - 1), at(x["w"], k - 1))
+        lam = jax.tree.map(lambda a_, b_: a_ + b_ / D if a_.dtype != jax.dtypes.float0 else a_, lam, dl)   # dL/ds_k incl. day k's own term
+        print(f"[{label}] ADJ top |dL/ds_{k}|: {top_cot(lam)}", flush=True)
+        col(lam, "dL/ds", k)
+        n_in = l2(lam)
+        lam, pbar = step_vjp(cs[k - 1], params, at(frc, k - 1), lam)
+        n_out = l2(lam)   # per-leaf growth of the cotangent across day k's step (unit-free)
+        print(f"[{label}] ADJ day {k} step amplification |dL/ds_{k - 1}|/|dL/ds_{k}| per leaf: "
+              + "; ".join(f"{nm} {n_out[nm] / n_in[nm]:.3e}" for nm in n_in if n_in[nm] and nm in n_out),
+              flush=True)
+        contrib = np.asarray(pbar.raw)[idx]
+        total += contrib
+        print(f"[{label}] ADJ day {k}: param grad from this day's step "
+              + " ".join(f"{n} {c:+.4e}" for n, c in zip(check, contrib)), flush=True)
+    print(f"[{label}] ADJ top |dL/ds_0|: {top_cot(lam)}", flush=True)
+    col(lam, "dL/ds", 0)
+    ref = np.asarray(ref_raw)[idx]
+    print(f"[{label}] ADJ sum over days " + " ".join(f"{n} {t:+.10e}" for n, t in zip(check, total))
+          + " | grad(loss_fn) " + " ".join(f"{n} {r:+.10e}" for n, r in zip(check, ref)), flush=True)
+    if not (np.all(np.isfinite(total)) and np.allclose(total, ref, rtol=1e-6, atol=0.0)):
+        raise SystemExit(f"[{label}] ADJ per-day contributions do not add up to the whole-loss gradient")
+
+
 def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place, lat_rad, lon_rad,
               z_full, lat_c):
     """PROBE ONLY: members ``OWB_ENS_MEMBERS`` ("i-j") of an ``OWB_ENSEMBLE``-member ensemble from
@@ -1104,8 +1212,11 @@ def main(argv=None):
               flush=True)
         raise SystemExit(0)
     if os.environ.get("OWB_FD_CHECK") or os.environ.get("OWB_GRAD_ONLY"):   # PROBE ONLY
+        g_all, l_all = [], []
         for j, xs in enumerate(samples):
             ls, gs = vg(params, xs)
+            g_all.append(gs)
+            l_all.append(ls)
             print(f"[{label}] sample {j} ({dates[j]}) days {a.days} loss {float(ls):.6f} raw-space grad "
                   f"{ {n: float(gs.raw[i]) for i, n in enumerate(kn)} }", flush=True)
         if os.environ.get("OWB_GRAD_ONLY"):   # gradient size vs rollout length only
@@ -1146,6 +1257,12 @@ def main(argv=None):
                 return tot / D
             lf0 = jax.jit(trunc_ref_loss)
             lf = lambda p_, x: lf0(p_, params, x)
+        if os.environ.get("OWB_ADJ_DAYS"):   # PROBE ONLY: per-day adjoint localization
+            if a.tbptt_days or os.environ.get("OWB_FD_STAT"):
+                raise SystemExit("OWB_ADJ_DAYS needs --tbptt-days 0 and the deterministic loss")
+            adjoint_day_probe(O, params, base_cfg, state0, run_day, day_inputs, g_all[js].raw, l_all[js], x, kn,
+                              os.environ["OWB_FD_CHECK"].split(","), label)
+            raise SystemExit(0)
         if os.environ.get("OWB_FD_REGIONS"):   # PROBE ONLY: AD vs FD of each region's loss share
             region_fd_probe(a, O, params, base_cfg, state0, run_day, day_inputs, loss_fn, x, kn,
                             os.environ["OWB_FD_CHECK"].split(","), lat_c,
