@@ -747,9 +747,10 @@ def adjoint_day_probe(O, params, base_cfg, state0, run_day, day_inputs, ref_raw,
             bld_orig = KPPM._boundary_layer_depth
             def bld_logged(*args, **kw):
                 h, d = bld_orig(*args, **{**kw, "return_intermediates": True})
+                fmt = lambda a: np.array2string(np.ravel(np.asarray(a)), precision=12)
                 jax.debug.callback(lambda h_, hc, bl, ws, ri, bf: print(
-                    f"[{label}] ADJ KBL h {float(h_):.12e} h_cross {float(hc):.12e} blend {float(bl):.12e} "
-                    f"w_sum {float(ws):.12e} B_f {float(bf):.12e} Ri_b {np.array2string(np.asarray(ri), precision=10)}",
+                    f"[{label}] ADJ KBL h {fmt(h_)} h_cross {fmt(hc)} blend {fmt(bl)} "
+                    f"w_sum {fmt(ws)} B_f {fmt(bf)} Ri_b {fmt(ri)}".replace("\n", " "),
                     flush=True),
                     h[kj, ki], d["h_crossing"][kj, ki], d["blend"][kj, ki], d["w_sum"][kj, ki],
                     args[8][kj, ki], d["Ri_b"][kj, ki, :10])
