@@ -1,13 +1,28 @@
 {
+ "_meta": {
+  "argv": [
+   "scripts/data/landbench/audit_holdings.py",
+   "docs/landbench/holdings_manifest.json"
+  ],
+  "git_sha": "de09228d2f29321a570bb4337ea2564fd7da75bb",
+  "host": "g139",
+  "utc": "2026-12-11T20:37:50+00:00"
+ },
  "ameriflux_2025": {
   "class": "target",
   "dt": "30min",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/AMERIFLUX_20250415.zip"
+  ],
   "gapfill_hint": true,
   "glob": "/burg-archive/glab/users/jf3423/data/AMERIFLUX_20250415.zip",
   "grid_res": null,
   "n_files": 1,
+  "n_members": 2881,
+  "n_members_scanned": 1200,
+  "span_scope": "all_members",
   "time_end": "2023-12-31T23:30",
-  "time_start": "2021-01-01",
+  "time_start": "1991-01-01",
   "variables": [
    "TIMESTAMP_START",
    "TIMESTAMP_END",
@@ -247,22 +262,32 @@
  "beck_koppen": {
   "class": "ancillary",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/Beck_KG_V1_present_0p0083.tif"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/jf3423/data/Beck_KG_V1_present_0p0083.tif",
   "grid_res": null,
   "n_files": 1,
+  "span_scope": "single_file",
   "time_end": null,
   "time_start": null,
   "variables": [],
   "version_hint": null
  },
  "csif_v2": {
-  "class": "target",
+  "class": "optional_eval",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/CSIF/CSIF_v2/OCO2.SIF.clear.inst.2015001.v2.nc",
+   "/burg-archive/glab/users/rg3390/data/CSIF/CSIF_v2/OCO2.SIF.clear.inst.2017365.v2.nc",
+   "/burg-archive/glab/users/rg3390/data/CSIF/CSIF_v2/OCO2.SIF.clear.inst.2017001.v2.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/CSIF/CSIF_v2/*.nc",
   "grid_res": 0.05,
   "n_files": 93,
+  "span_scope": "first_last_file",
   "time_end": null,
   "time_start": null,
   "variables": [
@@ -274,10 +299,16 @@
  "era5land_daily": {
   "class": "forcing",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/ERA5/era5land_annual_cycle/era5land_daily_2003.nc",
+   "/burg-archive/glab/users/rg3390/data/ERA5/era5land_annual_cycle/era5land_daily_2016.nc",
+   "/burg-archive/glab/users/rg3390/data/ERA5/era5land_annual_cycle/era5land_daily_2004.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/ERA5/era5land_annual_cycle/era5land_daily_*.nc",
   "grid_res": 0.25,
   "n_files": 14,
+  "span_scope": "first_last_file",
   "time_end": null,
   "time_start": null,
   "variables": [
@@ -286,13 +317,39 @@
   ],
   "version_hint": null
  },
+ "era5land_hourly": {
+  "class": "forcing",
+  "dt": "1h",
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/ERA5/era5land_hourly_tmp/era5land_200301.nc",
+   "/burg-archive/glab/users/rg3390/data/ERA5/era5land_hourly_tmp/era5land_200312.nc"
+  ],
+  "gapfill_hint": false,
+  "glob": "/burg-archive/glab/users/rg3390/data/ERA5/era5land_hourly_tmp/era5land_*.nc",
+  "grid_res": 0.25,
+  "n_files": 12,
+  "span_scope": "first_last_file",
+  "time_end": "2003-12-31T23:00",
+  "time_start": "2003-01-01",
+  "variables": [
+   "t2m",
+   "ssrd"
+  ],
+  "version_hint": null
+ },
  "esa_cci_biomass": {
-  "class": "optional_eval",
+  "class": "target",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/ESA_CCI_Biomass/original/cci_agb_2019_A.tif",
+   "/burg-archive/glab/users/rg3390/data/ESA_CCI_Biomass/original/cci_agb_2020_B.tif",
+   "/burg-archive/glab/users/rg3390/data/ESA_CCI_Biomass/original/cci_agb_2019_B.tif"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/ESA_CCI_Biomass/original/cci_agb_*.tif",
   "grid_res": null,
   "n_files": 4,
+  "span_scope": "first_last_file",
   "time_end": null,
   "time_start": null,
   "variables": [],
@@ -301,22 +358,31 @@
  "esacci_sm": {
   "class": "target",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/os2328/data/ESACCI/esacci_xr_all.zarr"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/os2328/data/ESACCI/esacci_xr_all.zarr",
   "grid_res": null,
   "n_files": 1,
+  "span_scope": "single_file",
   "time_end": null,
   "time_start": null,
   "variables": [],
-  "version_hint": null
+  "version_hint": "variant_unknown"
  },
  "fluxcom_rs_le": {
-  "class": "target",
+  "class": "optional_eval",
   "dt": "1M",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/FLUXCOM/LE.RS.EBC-ALL.MLM-ALL.METEO-NONE.4320_2160.monthly.2001.nc",
+   "/burg-archive/glab/users/jf3423/data/FLUXCOM/LE.RS.EBC-ALL.MLM-ALL.METEO-NONE.4320_2160.monthly.2010.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/jf3423/data/FLUXCOM/LE.*.nc",
   "grid_res": 0.083333,
   "n_files": 10,
+  "span_scope": "first_last_file",
   "time_end": "2010-12-16",
   "time_start": "2001-01-16",
   "variables": [
@@ -331,10 +397,15 @@
  "fluxcom_xbase_sites": {
   "class": "optional_eval",
   "dt": "1D",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/FLUXCOM_XBASE_DATA/AR-SLu_FLUXCOM_XBASE.nc",
+   "/burg-archive/glab/users/jf3423/data/FLUXCOM_XBASE_DATA/ZM-Mon_FLUXCOM_XBASE.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/jf3423/data/FLUXCOM_XBASE_DATA/*_FLUXCOM_XBASE.nc",
   "grid_res": null,
   "n_files": 206,
+  "span_scope": "first_last_file",
   "time_end": "2021-12-31",
   "time_start": "2001-01-01",
   "variables": [
@@ -345,10 +416,17 @@
  "fluxnet2015": {
   "class": "target",
   "dt": "30min",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/FLUXNET2015/FLX_AR-SLu_FLUXNET2015_FULLSET_2009-2011_1-4.zip",
+   "/burg-archive/glab/users/jf3423/data/FLUXNET2015/FLX_ZM-Mon_FLUXNET2015_FULLSET_2000-2009_2-4.zip"
+  ],
   "gapfill_hint": true,
   "glob": "/burg-archive/glab/users/jf3423/data/FLUXNET2015/FLX_*_FULLSET_*.zip",
   "grid_res": null,
   "n_files": 279,
+  "n_members": 12,
+  "n_members_scanned": 1,
+  "span_scope": "first_last_file",
   "time_end": "2011-12-31T23:30",
   "time_start": "2000-01-01",
   "variables": [
@@ -577,13 +655,52 @@
   ],
   "version_hint": null
  },
+ "gedi_l2a_rh": {
+  "class": "target",
+  "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/GEDI_L2A_rh/original/rh_per_shot_raw.parquet"
+  ],
+  "gapfill_hint": false,
+  "glob": "/burg-archive/glab/users/rg3390/data/GEDI_L2A_rh/original/*.parquet",
+  "grid_res": null,
+  "n_files": 1,
+  "span_scope": "single_file",
+  "time_end": null,
+  "time_start": null,
+  "variables": [],
+  "version_hint": null
+ },
+ "gedi_l4b": {
+  "class": "target",
+  "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/GEDI_L4B/original/l4b_mu_A.tif",
+   "/burg-archive/glab/users/rg3390/data/GEDI_L4B/original/l4b_se_B.tif",
+   "/burg-archive/glab/users/rg3390/data/GEDI_L4B/original/l4b_mu_B.tif"
+  ],
+  "gapfill_hint": false,
+  "glob": "/burg-archive/glab/users/rg3390/data/GEDI_L4B/original/*.tif",
+  "grid_res": null,
+  "n_files": 9,
+  "span_scope": "first_last_file",
+  "time_end": null,
+  "time_start": null,
+  "variables": [],
+  "version_hint": null
+ },
  "glab_vod": {
   "class": "target",
   "dt": "18D",
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/GLAB_VOD/GLABVOD_regrid_025deg_2002.nc",
+   "/burg-archive/glab/users/rg3390/data/GLAB_VOD/GLABVOD_regrid_025deg_2020.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/GLAB_VOD/GLABVOD_regrid_025deg_*.nc",
   "grid_res": 0.25,
   "n_files": 19,
+  "span_scope": "first_last_file",
   "time_end": "2020-12-23",
   "time_start": "2002-06-19",
   "variables": [
@@ -594,10 +711,15 @@
  "gleam_v38": {
   "class": "optional_eval",
   "dt": "1D",
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/GLEAM/v3.8/E_2000_GLEAM_v3.8a.nc",
+   "/burg-archive/glab/users/rg3390/data/GLEAM/v3.8/E_2020_GLEAM_v3.8a.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/GLEAM/v3.8/E_*_GLEAM_v3.8a.nc",
   "grid_res": 0.25,
   "n_files": 21,
+  "span_scope": "first_last_file",
   "time_end": "2020-12-31",
   "time_start": "2000-01-01",
   "variables": [
@@ -606,12 +728,17 @@
   "version_hint": "v3.8a"
  },
  "gleam_v42_025_monthly": {
-  "class": "target",
+  "class": "optional_eval",
   "dt": "1M",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/GLEAM/E_2001_GLEAM_v4.2a_MO_025deg.nc",
+   "/burg-archive/glab/users/jf3423/data/GLEAM/E_2023_GLEAM_v4.2a_MO_025deg.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/jf3423/data/GLEAM/E_*_GLEAM_v4.2a_MO_025deg.nc",
   "grid_res": 0.25,
   "n_files": 23,
+  "span_scope": "first_last_file",
   "time_end": "2023-12-31",
   "time_start": "2001-01-31",
   "variables": [
@@ -620,12 +747,17 @@
   "version_hint": "v4.2a"
  },
  "gleam_v42_native": {
-  "class": "target",
+  "class": "optional_eval",
   "dt": "1D",
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/GLEAM/v4.2/E_2000_GLEAM_v4.2a.nc",
+   "/burg-archive/glab/users/rg3390/data/GLEAM/v4.2/E_2019_GLEAM_v4.2a.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/GLEAM/v4.2/E_*_GLEAM_v4.2a.nc",
   "grid_res": 0.1,
   "n_files": 20,
+  "span_scope": "first_last_file",
   "time_end": "2019-12-31",
   "time_start": "2000-01-01",
   "variables": [
@@ -636,10 +768,14 @@
  "grace": {
   "class": "target",
   "dt": "23D",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/GRACE/GRCTellus.JPL.200204_202501.GLO.RL06.3M.MSCNv04CRI.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/jf3423/data/GRACE/GRCTellus*.nc",
   "grid_res": 0.5,
   "n_files": 1,
+  "span_scope": "single_file",
   "time_end": "2025-01-16T12:00",
   "time_start": "2002-04-17T12:00",
   "variables": [
@@ -658,12 +794,18 @@
  "icos_2025": {
   "class": "target",
   "dt": "30min",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/ICOS_20250415.zip"
+  ],
   "gapfill_hint": true,
   "glob": "/burg-archive/glab/users/jf3423/data/ICOS_20250415.zip",
   "grid_res": null,
   "n_files": 1,
-  "time_end": "2022-12-31T23:30",
-  "time_start": "2012-01-01",
+  "n_members": 1359,
+  "n_members_scanned": 565,
+  "span_scope": "all_members",
+  "time_end": "2023-12-31T23:30",
+  "time_start": "1996-01-01",
   "variables": [
    "TIMESTAMP_START",
    "TIMESTAMP_END",
@@ -911,25 +1053,61 @@
   ],
   "version_hint": "20250415"
  },
- "lcsif": {
+ "ismn": {
   "class": "target",
+  "glob": "/burg-archive/glab/users/wz2481/*/ismn/**/*.stm",
+  "n_files": 0
+ },
+ "lcsif": {
+  "class": "optional_eval",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/rg3390/data/LCSIF/LCSIF_regrid_025deg_200301a.nc.gz",
+   "/burg-archive/glab/users/rg3390/data/LCSIF/LCSIF_regrid_025deg_annqt_2002_2020.nc.gz",
+   "/burg-archive/glab/users/rg3390/data/LCSIF/LCSIF_regrid_025deg_200301b.nc.gz"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/rg3390/data/LCSIF/LCSIF_regrid_025deg_*.nc.gz",
   "grid_res": null,
   "n_files": 338,
+  "span_scope": "first_last_file",
   "time_end": null,
   "time_start": null,
   "variables": [],
   "version_hint": null
  },
+ "modis_lai": {
+  "class": "target",
+  "dt": "1M",
+  "files_opened": [
+   "/burg-archive/glab/users/pg2328/legoESM/data/obs_ilamb/lai/MODIS/lai_0.5x0.5.nc"
+  ],
+  "gapfill_hint": false,
+  "glob": "/burg-archive/glab/users/pg2328/legoESM/data/obs_ilamb/lai/MODIS/*.nc",
+  "grid_res": 0.5,
+  "n_files": 1,
+  "span_scope": "single_file",
+  "time_end": "2005-12-16T12:00",
+  "time_start": "2000-01-16T12:00",
+  "variables": [
+   "time_bounds",
+   "lai"
+  ],
+  "version_hint": null
+ },
  "mswep": {
   "class": "forcing",
   "dt": "1D",
+  "files_opened": [
+   "/burg-archive/glab/projects/ET_proj/MSWEP/1979/1979_01_02.nc",
+   "/burg-archive/glab/projects/ET_proj/MSWEP/2020/2020_12_30.nc",
+   "/burg-archive/glab/projects/ET_proj/MSWEP/1979/1979_01_03.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/projects/ET_proj/MSWEP/*/*.nc",
   "grid_res": 0.099998,
   "n_files": 15339,
+  "span_scope": "first_last_file",
   "time_end": "2020-12-30",
   "time_start": "1979-01-02",
   "variables": [
@@ -940,10 +1118,15 @@
  "ozflux_2025": {
   "class": "target",
   "dt": "1D",
+  "files_opened": [
+   "/burg-archive/glab/users/jf3423/data/OZ_20250415/AdelaideRiver_L6_Daily.nc",
+   "/burg-archive/glab/users/jf3423/data/OZ_20250415/YarramundiIrrigated_L6_Daily.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/jf3423/data/OZ_20250415/*_L6_Daily.nc",
   "grid_res": null,
   "n_files": 39,
+  "span_scope": "first_last_file",
   "time_end": "2023-07-30T00:30",
   "time_start": "2007-10-18T00:30",
   "variables": [
@@ -988,10 +1171,16 @@
  "sapfluxnet": {
   "class": "target",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/projects/SAPFLUXNET/processed/per_site/AU-Cum/whole_day.csv",
+   "/burg-archive/glab/projects/SAPFLUXNET/processed/per_site/US-UMd/whole_day.csv",
+   "/burg-archive/glab/projects/SAPFLUXNET/processed/per_site/CA-TP3/whole_day.csv"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/projects/SAPFLUXNET/processed/per_site/*/whole_day.csv",
   "grid_res": null,
   "n_files": 13,
+  "span_scope": "first_last_file",
   "time_end": null,
   "time_start": null,
   "variables": [
@@ -1005,15 +1194,42 @@
  "smap_9km_monthly": {
   "class": "target",
   "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/os2328/data/smap_9km_2018_2021_monthly.nc"
+  ],
   "gapfill_hint": false,
   "glob": "/burg-archive/glab/users/os2328/data/smap_9km_2018_2021_monthly.nc",
   "grid_res": 0.079018,
   "n_files": 1,
+  "span_scope": "single_file",
   "time_end": null,
   "time_start": null,
   "variables": [
    "sm_am"
   ],
   "version_hint": null
+ },
+ "tropomi_sif": {
+  "class": "target",
+  "glob": "/burg-archive/glab/users/pg2328/legoESM/data/obs_sif/*.nc",
+  "n_files": 0
+ },
+ "vodca": {
+  "class": "target",
+  "dt": null,
+  "files_opened": [
+   "/burg-archive/glab/users/os2328/data/VODCA-related/vodca/VODCA_C-band_2002-2018_v01.0.0.zip"
+  ],
+  "gapfill_hint": false,
+  "glob": "/burg-archive/glab/users/os2328/data/VODCA-related/vodca/VODCA_*.zip",
+  "grid_res": null,
+  "n_files": 1,
+  "n_members": 6058,
+  "n_members_scanned": 0,
+  "span_scope": "all_members",
+  "time_end": "2018-12-31",
+  "time_start": "2002-06-19",
+  "variables": [],
+  "version_hint": "v01.0.0"
  }
 }
