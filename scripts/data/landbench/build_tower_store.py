@@ -191,9 +191,14 @@ def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=pri
                     coords={"site": names, "time": time, "lat": ("site", lat), "lon": ("site", lon),
                             "igbp": ("site", igbp), "koppen": ("site", kop),
                             "dt_native": ("site", np.zeros(len(names), "int32"))}, attrs=attrs)
+    years = np.arange(time[0].year, time[-1].year + 1)
+    ds["dt_native_year"] = (("site", "year"), da.zeros((len(names), years.size), dtype="int32"))
+    ds = ds.assign_coords(year=years)
     ds.to_zarr(out, mode="w", compute=False)
     g = zarr.open_group(out, mode="r+")
     dt = np.zeros(len(names), "int32")
+    dt_year = np.zeros((len(names), time[-1].year - time[0].year + 1), "int32")
+    mixed: list[str] = []
     labels: list[str] = []
     src, tot, kept = {}, dict.fromkeys(VARS, 0), dict.fromkeys(VARS, 0)
     n_dup = n_outside = n_fallback = 0
@@ -223,11 +228,16 @@ def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=pri
         for v in VARS:
             ok = df[v].notna().to_numpy()
             used |= set(zip(df["source_" + v][ok], df.index.year[ok]))
-        dts = {dt_native_minutes(fr[l].index[fr[l].index.year == y]) for l, y in used
-               if (fr[l].index.year == y).sum() > 1}
-        if len(dts) > 1:
-            raise ValueError(f"{s}: mixed native time steps {sorted(dts)} min across used site-years")
-        dt[i] = dts.pop() if dts else dt_native_minutes(frames[-1][1].index)  # no measured value at all: newest release
+        by_year: dict[int, set] = {}
+        for l, y in used:
+            n = fr[l].index.year == y
+            if n.sum() > 1:
+                by_year.setdefault(y, set()).add(dt_native_minutes(fr[l].index[n]))
+        for y, d in by_year.items():
+            dt_year[i, y - time[0].year] = min(d)
+            if len(d) > 1:
+                mixed.append(f"{s}:{y}")
+        dt[i] = dt_year[i][dt_year[i] > 0].min() if (dt_year[i] > 0).any() else dt_native_minutes(frames[-1][1].index)
         for v in VARS:
             a = np.full(time.size, np.nan, "float32")
             a[pos] = df[v].to_numpy()
@@ -240,10 +250,11 @@ def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=pri
         src[s] = sy
         log(f"{i + 1}/{len(names)} {s} rows={len(df)} dt={dt[i]} fallbacks={df.attrs['n_fallback']}")
     g["dt_native"][:] = dt
+    g["dt_native_year"][:] = dt_year
     g.attrs.update({"run_end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                     "time_convention": TIME_CONVENTION, "time_range": [t0, t1],
                     "release_labels": labels, "source_by_site_year_var": json.dumps(src),
-                    "n_duplicate_timestamps_dropped": n_dup, "n_rows_outside_axis_dropped": n_outside,
+                    "site_years_mixed_dt_min_used": mixed, "n_duplicate_timestamps_dropped": n_dup, "n_rows_outside_axis_dropped": n_outside,
                     "n_site_year_var_older_release": n_fallback,
                     "fraction_kept_of_rows": json.dumps({v: kept[v] / max(tot[v], 1) for v in VARS})})
     zarr.consolidate_metadata(out)

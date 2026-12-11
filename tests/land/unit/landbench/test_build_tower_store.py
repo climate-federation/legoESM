@@ -168,7 +168,8 @@ def test_build_store_end_to_end(m, tmp_path):
     assert ds.attrs["release_labels"][srcmap["AA-Hr1"]["2014"]["LE_F_MDS"]].startswith("fluxnet2015:")
 
 
-def test_site_mixing_hr_and_hh_fails_loudly(m, tmp_path):
+def test_site_mixing_hr_and_hh_recorded_per_site_year(m, tmp_path):
+    import xarray as xr
     old = pd.read_csv(io.StringIO(_csv(60, 48)))  # hourly release carries the only SWC
     old["SWC_F_MDS_1"], old["SWC_F_MDS_1_QC"] = 5.0, 0
     pz = tmp_path / "old.zip"
@@ -177,6 +178,29 @@ def test_site_mixing_hr_and_hh_fails_loudly(m, tmp_path):
         z.writestr(name, old.to_csv(index=False))
     new = _zip(tmp_path, "AA-Mix", "HH", _csv(30, 96))  # newest, half-hourly, no SWC: LE from here, SWC from old
     sites = {"AA-Mix": [("fluxnet2015:old.zip", str(pz), name), new]}
-    with pytest.raises(ValueError, match="mixed native time steps"):
-        m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), str(tmp_path / "m.zarr"),
-                      t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
+    out = str(tmp_path / "m.zarr")
+    m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), out,
+                  t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
+    ds = xr.open_zarr(out).load()
+    assert ds.dt_native_year.sel(site="AA-Mix", year=2014).item() == 30  # finest step used in the year
+    assert ds.attrs["site_years_mixed_dt_min_used"] == ["AA-Mix:2014"]
+
+
+def test_dt_native_year_differs_between_years(m, tmp_path):
+    import xarray as xr
+    t = pd.date_range("2014-12-31 00:00", periods=96, freq="60min")  # hourly in 2014 and 2015 (4 days)
+    a = pd.DataFrame({"TIMESTAMP_START": t.strftime("%Y%m%d%H%M"), "LE_F_MDS": 1.0, "LE_F_MDS_QC": 0})
+    t2 = pd.date_range("2016-01-01 00:00", periods=96, freq="30min")
+    b = pd.DataFrame({"TIMESTAMP_START": t2.strftime("%Y%m%d%H%M"), "LE_F_MDS": 1.0, "LE_F_MDS_QC": 0})
+    sites = {"AA-Chg": [_zip(tmp_path, "AA-Chg", "HR", a.to_csv(index=False))]}
+    zp = tmp_path / "second.zip"
+    nm = "FLX_AA-Chg_FLUXNET2015_FULLSET_HH_2016-2016_1-4.csv"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr(nm, b.to_csv(index=False))
+    sites["AA-Chg"].append(("fluxnet2015:second.zip", str(zp), nm))
+    out = str(tmp_path / "c.zarr")
+    m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), out,
+                  t0="2014-12-31 00:00", t1="2016-01-04 23:30", log=lambda *_: None)
+    ds = xr.open_zarr(out).load()
+    assert [ds.dt_native_year.sel(site="AA-Chg", year=y).item() for y in (2014, 2015, 2016)] == [60, 60, 30]
+    assert ds.attrs["site_years_mixed_dt_min_used"] == []
