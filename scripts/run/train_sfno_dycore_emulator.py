@@ -48,6 +48,7 @@ TEST_YEARS = (1959, 1979, 1999, 2020)
 N_STATIC = 3  # surface height, sin(lat), cos(lat)
 # Environment switches that change how the transforms are summed; part of the
 # run's identity.
+PRECISIONS = ("double", "single")
 SH_ENV = ("LEGOESM_SH_GEMM", "LEGOESM_SH_GEMM_BF16", "LEGOESM_SH_CHUNK_SIZE")
 
 
@@ -148,9 +149,29 @@ def named_leaves(tree):
             for p, v in jax.tree.leaves_with_path(eqx.filter(tree, eqx.is_array))}
 
 
+def make_grid(static, precision):
+    """The data's Gaussian grid with transforms in ``precision``."""
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import create_gaussian_grid
+    return create_gaussian_grid(
+        int(static["n_max"]), dealiasing=str(static["dealiasing"]),
+        run_dtype={"double": jnp.float64, "single": jnp.float32}[precision])
+
+
+def cast_precision(tree, precision):
+    """Every floating-point array leaf of ``tree`` in ``precision``."""
+    import jax
+    import jax.numpy as jnp
+    dtype = {"double": jnp.float64, "single": jnp.float32}[precision]
+    return jax.tree.map(
+        lambda a: a.astype(dtype)
+        if eqx.is_array(a) and jnp.issubdtype(a.dtype, jnp.floating) else a, tree)
+
+
 def build(run, n_state, n_plev, const, grid):
-    """``(model, optimizer)`` of the run recorded in ``run`` (run.json);
-    ``const`` = indices of the constant input state channels."""
+    """``(model, optimizer)`` of the run recorded in ``run`` (run.json), the
+    model in the run's precision; ``const`` = indices of the constant input
+    state channels.  ``grid`` must be in the same precision."""
     import jax
     from legoesm.ml.sfno import SFNO, SFNOConfig
     from legoesm.ml.training import TrainingConfig, create_optimizer
@@ -165,9 +186,11 @@ def build(run, n_state, n_plev, const, grid):
     tconf = TrainingConfig(warmup_steps=run["warmup_steps"],
                            total_steps=run["epochs"] * steps_per_epoch)
     print(f"[CONFIG] {config} {tconf} grid {grid.n_lat}x{grid.n_lon} "
-          f"batch {run['batch_size']} seed {run['seed']}", flush=True)
+          f"batch {run['batch_size']} seed {run['seed']} precision {run['precision']}",
+          flush=True)
+    # same initial weights in either precision (drawn in double, then cast)
     model = Emulator(SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), keep, n_state)
-    return model, create_optimizer(tconf)
+    return cast_precision(model, run["precision"]), create_optimizer(tconf)
 
 
 def require_finite(tree, what):
@@ -189,6 +212,8 @@ def main(argv=None):
     ap.add_argument("--batch-size", type=int, required=True)
     ap.add_argument("--warmup-steps", type=int, required=True)
     ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--precision", required=True, choices=PRECISIONS,
+                    help="precision of the whole network (weights, transforms, loss)")
     ap.add_argument("--resume", action="store_true",
                     help="continue from the newest epoch_NNNN.eqx in --out-dir")
     args = ap.parse_args(argv)
@@ -196,7 +221,6 @@ def main(argv=None):
     import jax
     import jax.numpy as jnp
     jax.config.update("jax_enable_x64", True)
-    from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.ml.loss import area_weighted_mse
     from legoesm.ml.training import load_checkpoint, make_train_step, save_checkpoint
     from legoesm.training.inert_params import assert_no_inert
@@ -204,7 +228,7 @@ def main(argv=None):
     data, out = Path(args.data), Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     static = np.load(data / "grid_static.npz")
-    grid = create_gaussian_grid(int(static["n_max"]), dealiasing=str(static["dealiasing"]))
+    grid = make_grid(static, args.precision)
     n_plev, n_state = static["plev_pa"].size, static["channels"].size
     stores = split_stores(data)
     train, val = stores["train"], stores["validation"]

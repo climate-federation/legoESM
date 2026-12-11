@@ -54,7 +54,7 @@ def data(tmp_path_factory):
 def _args(root, out, epochs, *extra):
     return ["--data", str(root), "--out-dir", str(out), "--embed-dim", "4", "--n-blocks", "1",
             "--spectral-weights", "per_degree", "--epochs", str(epochs), "--batch-size", "2",
-            "--warmup-steps", "1", "--seed", "3", *extra]
+            "--warmup-steps", "1", "--seed", "3", "--precision", "double", *extra]   # a later --precision wins
 
 
 def test_split_holds_out_whole_years(data):
@@ -135,7 +135,7 @@ def test_train_checkpoints_every_epoch_and_resumes_exactly(data, tmp_path, capsy
     with pytest.raises(SystemExit, match="differ"):
         trainer.main(_args(root, a, 3, "--resume"))
     with pytest.raises(SystemExit, match="differ"):
-        trainer.main(_args(root, a, 2, "--resume")[:-2] + ["9", "--resume"])
+        trainer.main([("9" if v == "3" else v) for v in _args(root, a, 2, "--resume")])
     # ... nor one whose static inputs (surface height) changed
     import shutil
     other = tmp_path / "other_data"
@@ -207,3 +207,31 @@ def test_degenerate_statistics_and_partly_bad_leaves_are_refused(data):
     trainer.require_finite({"a": jnp.ones(3)}, "x")
     with pytest.raises(SystemExit, match="non-finite x"):       # one bad element is enough
         trainer.require_finite({"a": jnp.array([1.0, jnp.nan, 2.0])}, "x")
+
+
+def test_single_precision_run_is_single_throughout_and_close_to_double(data, tmp_path, capsys,
+                                                                       monkeypatch):
+    root, grid = data
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    trainer.main(_args(root, tmp_path / "d", 2))
+    trainer.main(_args(root, tmp_path / "s", 2, "--precision", "single"))
+    assert "[GRADCHECK]" in capsys.readouterr().out          # gradient + finiteness gate ran
+    run = json.loads((tmp_path / "s" / "run.json").read_text())
+    assert run["precision"] == "single"
+    import jax.numpy as jnp
+    static = np.load(root / "grid_static.npz")
+    model, opt = trainer.build(run, N_STATE, N_PLEV, W, trainer.make_grid(static, "single"))
+    template = (model, opt.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0))
+    leaves = _leaves(tmp_path / "s" / "epoch_0001.eqx", template)
+    assert all(v.dtype != jnp.float64 for v in leaves)
+    rows = [[json.loads(line) for line in (tmp_path / k / "metrics.jsonl").read_text().splitlines()]
+            for k in ("d", "s")]
+    for d, s in zip(*rows):                                  # same seed, same data order
+        np.testing.assert_allclose(s["train_loss"], d["train_loss"], rtol=2e-3)
+        np.testing.assert_allclose(s["validation_loss"], d["validation_loss"], rtol=2e-3)
+    losses = [[(r["train_loss"], r["validation_loss"]) for r in k] for k in rows]
+    assert losses[0] != losses[1]                            # the precision reached the numbers
+    # a double run cannot be resumed as single
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(root, tmp_path / "d", 2, "--precision", "single", "--resume"))

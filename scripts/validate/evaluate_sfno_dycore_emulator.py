@@ -9,8 +9,8 @@ the remapped stores it was trained on, and writes to ``--out-dir``:
   which is zero in every input), over the entries of the ``--split`` samples
   where both the target and the input have a value; the error of the global-mean surface pressure (mass);
   a pressure-level energy PROXY (see ``column_energy``); seconds per step.
-  ``--precision single`` runs the same weights with single-precision
-  transforms.
+  ``--precision`` is the precision of the inference (weights cast,
+  transforms on a grid of that precision), whatever the run trained in.
 * ``loss.png`` (epoch means), ``skill.png`` (RMSE / persistence RMSE),
   ``maps.png`` (truth change, predicted change, error for one sample).
 
@@ -80,7 +80,6 @@ def main(argv=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.ml.training import load_checkpoint
     tr = _trainer()
 
@@ -92,22 +91,18 @@ def main(argv=None):
     run = json.loads((run_dir / "run.json").read_text())
     data = Path(run["data"])
     static = np.load(data / "grid_static.npz")
-    grid = create_gaussian_grid(
-        int(static["n_max"]), dealiasing=str(static["dealiasing"]),
-        run_dtype=jnp.float64 if args.precision == "double" else jnp.float32)
+    grid = tr.make_grid(static, args.precision)      # the precision evaluated
     plev, names = static["plev_pa"], [str(c) for c in static["channels"]]
     n_plev, n_state = plev.size, len(names)
     stats = dict(np.load(run_dir / "stats.npz"))
     mean, std = tr.normalisation(stats)
     features = tr.make_features(stats, static, n_plev)
     const = np.flatnonzero(tr.constant_inputs(stats))
-    model, optimizer = tr.build(run, n_state, n_plev, const, grid)
+    model, optimizer = tr.build(run, n_state, n_plev, const, tr.make_grid(static, run["precision"]))
     newest = sorted(run_dir.glob("epoch_*.eqx"))[-1]
     model, _, epoch = load_checkpoint(
         (model, optimizer.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0)), newest)
-    if args.precision == "single":
-        from legoesm.ml.s2s.sfno_slab.training import cast_model_to_float32
-        model = cast_model_to_float32(model)
+    model = tr.cast_precision(model, args.precision)
     stores = [data / name for name in run[args.split]]
     if not stores:
         raise SystemExit(f"the run has no {args.split} samples")
@@ -158,7 +153,7 @@ def main(argv=None):
                                           "max_abs": float(np.max(np.abs(energy_err)))},
               "seconds_per_step": {"median": float(np.median(times)), "min": float(np.min(times)),
                                    "calls": args.timing_calls},
-              "precision": args.precision}
+              "precision": args.precision, "trained_in": run["precision"]}
     (out / "scores.json").write_text(json.dumps(scores, indent=1))
     print(f"[SCORES] {json.dumps({k: scores[k] for k in ('epoch', 'precision', 'n_samples', 'ps_mean_error_pa', 'energy_proxy_error_w_m2', 'seconds_per_step')})}")
 
