@@ -6330,7 +6330,16 @@ class ExperimentConfig(NamedTuple):
 
         Used at serialization boundaries (checkpoint save, legacy config
         export) — not in core runtime paths.
+
+        Refuses a config with ``physics_gradient`` set: the legacy format has
+        no such field, so the conversion would silently return the run to the
+        exact derivative.  (The reverse, ``from_amip_config``, is faithful: a
+        legacy config cannot carry it.)
         """
+        if self.physics_gradient is not None:
+            raise ValueError(
+                "to_amip_config: the legacy AMIP config format cannot carry "
+                f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
         _amip_kwargs = dict(
             resolution=self.grid.resolution,

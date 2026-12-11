@@ -85,6 +85,7 @@ from legoesm.atmosphere.physics.physics_state import (
 from legoesm.atmosphere.physics.gradient import (
     PhysicsGradientConfig,
     apply_freeze,
+    apply_freeze_update,
     require_default_gradient,
     require_gradient_targets,
     validate_physics_gradient,
@@ -1014,7 +1015,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                  "clubb": _clubb_cfg is not None and bool(_clubb_cfg.prognostic)},
         sites={"cloud_properties": (config.radiation.scheme == "rrtmgp"
                                     and config.radiation.cloud_scheme != "none"),
-               "zm_detrain_phase": _defer_dlf})
+               "zm_detrain_phase": _defer_dlf},
+        complete=True)
     # IFS CLOUDSC (votes VC2-VC30): CUMASTRN's raw detrainment and mass
     # fluxes are THIS step's hand-off to CLOUDSC, so the convection runs
     # first and CLOUDSC once, at the full step, on the post-convection state
@@ -1635,6 +1637,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 _dp = sigma_coord.layer_thickness_dp(state_m.p_s.data)
                 _tr_out, _T_out, _ = after_convection_positivity(
                     _tr_in, state_m.T.data, _dp)
+                # The borrow belongs to convection: frozen with it, the
+                # correction is a constant for the derivative (forward unchanged).
+                _T_out = apply_freeze_update("convection", _T_out, state_m.T.data, _grad)
+                _tr_out = {k: (apply_freeze_update("convection", v, _tr_in[k], _grad)
+                               if k in _tr_in else v) for k, v in _tr_out.items()}
                 _tr_t = dict(r_pre[5])
                 for _k, _v in _tr_out.items():
                     if _k in _tr_t:

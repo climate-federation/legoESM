@@ -70,6 +70,7 @@ from legoesm.atmosphere.physics.gradient import (
     apply_kernel_backward,
     apply_stop_site,
     require_default_gradient,
+    require_gradient_targets,
 )
 from legoesm.thermo import saturation_specific_humidity
 from legoesm.atmosphere.physics.thermodynamics import (
@@ -893,6 +894,16 @@ def make_turbulence_physics(
     if model_type in ("hydrostatic", "mpas"):
         # the lanes that route mynn25; the others keep their own refusal
         _check_mynn_initflag(turbulence_config.scheme, mynn_initflag)
+        if gradient is not None:
+            # this factory's own targets only: a CLUBB override needs
+            # prognostic CLUBB; the ZM detrainment site is booked only on the
+            # MPAS lane with ZM's dlf handed to CLUBB (zm_config given)
+            _cl = resolved_clubb_config(turbulence_config)
+            _prog_clubb = _cl is not None and bool(_cl.prognostic)
+            require_gradient_targets(
+                gradient, modules={}, kernels={"clubb": _prog_clubb},
+                sites={"zm_detrain_phase": (model_type == "mpas" and zm_config is not None
+                                            and turbulence_config.scheme == "clubb")})
     else:
         require_default_gradient(gradient, f"the {model_type!r} turbulence lane")
     if model_type == "hydrostatic":

@@ -66,6 +66,7 @@ from legoesm.atmosphere.physics.thermodynamics import (
 from legoesm.atmosphere.physics.gradient import (
     apply_stop_site,
     require_default_gradient,
+    require_gradient_targets,
 )
 
 
@@ -1511,6 +1512,12 @@ def make_radiation_physics(
     """
     if model_type not in ("hydrostatic", "mpas"):
         require_default_gradient(gradient, f"the {model_type!r} radiation lane")
+    elif gradient is not None:
+        # this factory's own target only: the cloud-properties site is reached
+        # by RRTMGP with a cloud scheme
+        require_gradient_targets(gradient, modules={}, kernels={}, sites={
+            "cloud_properties": (radiation_config.scheme == "rrtmgp"
+                                 and radiation_config.cloud_scheme != "none")})
     # Cloud-radiation gate consistency — single chokepoint every standalone
     # dycore radiation factory (incl. combined.py / AIMIP spectral_pe) passes
     # through.  See ``_validate_cloud_gate`` for why this is required.

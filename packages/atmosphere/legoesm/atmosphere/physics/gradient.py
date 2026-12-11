@@ -5,7 +5,17 @@ the code it wraps, bit for bit.  Only what reverse-mode AD sees is changed, at
 build time and only where :class:`PhysicsGradientConfig` lists it:
 
 * **frozen modules** -- a physics module's output is a constant for the
-  derivative (``freeze_modules``; all five = the dynamics-only derivative);
+  derivative (``freeze_modules``), including a combined-level correction that
+  belongs to the module (the post-ZM positivity borrow goes with
+  ``convection``).  All five frozen = the dynamics-only derivative ONLY when no
+  other contribution is built: the bulk surface exchange of a lane without
+  turbulence (``surface_bulk_coeffs``), IFS methane oxidation
+  (``methox``) and Cariolle ozone chemistry (``cariolle``) are not freezable
+  and keep their derivative.  Also outside the freeze: on a held-radiation
+  step the cached heating carry is added as it is, so a derivative with
+  respect to an INITIAL ``rad_heating`` carry passes (within a trajectory the
+  frozen radiation writes that carry as a constant); and the budget-ledger
+  diagnostics keep a surface-pressure derivative through their layer weights;
 * **gradient stops** -- no adjoint on the condensate and number tracers
   (``q_*`` except ``q_v``, ``N_*``) at entry and exit of each physics call,
   on listed ``PhysicsState`` carries, and at named internal sites
@@ -151,16 +161,26 @@ def validate_physics_gradient(cfg: PhysicsGradientConfig) -> None:
 
 
 def require_gradient_targets(cfg: PhysicsGradientConfig, *, modules: dict,
-                             kernels: dict, sites: dict) -> None:
+                             kernels: dict, sites: dict, complete: bool = False) -> None:
     """Refuse a listed module / kernel / site this build does not run (it
     would be silently inert).  Each dict maps a registry name to whether the
-    build runs it."""
+    build runs it; a name absent from the dict is not this caller's to judge
+    (a single-module factory passes only its own kernel and sites).
+    ``complete=True`` (the combined builder) requires every registry name in
+    the dicts, so a name added to a registry is never silently skipped."""
+    if complete:
+        for given, known, what in ((modules, PHYSICS_MODULES, "modules"),
+                                   (kernels, BACKWARD_KERNELS, "kernels"),
+                                   (sites, GRADIENT_STOP_SITES, "sites")):
+            if set(given) != set(known):
+                raise ValueError(f"require_gradient_targets(complete=True): {what} "
+                                 f"{sorted(given)} != registry {sorted(known)}")
     listed = (("freeze_modules", cfg.freeze_modules, modules),
               ("stop_sites", cfg.stop_sites, sites),
               ("kernel_backward",
                tuple(k for k, t in cfg.kernel_backward if t != "exact"), kernels))
     for field, names, built in listed:
-        idle = [n for n in names if not built[n]]
+        idle = [n for n in names if n in built and not built[n]]
         if idle:
             raise ValueError(f"PhysicsGradientConfig.{field} lists {idle}, which this "
                              "physics build does not run (it would be silently inert)")
@@ -237,6 +257,39 @@ def wrap_physics_fn(physics_fn, cfg: PhysicsGradientConfig):
             return tend
         return tend, stop_carries(ps_out, names)
     return stopped_physics_fn
+
+
+@jax.custom_jvp
+def _pass_through(new, old):
+    return new
+
+
+@_pass_through.defjvp
+def _pass_through_jvp(primals, tangents):
+    # forward rule (JAX transposes it for reverse mode): the tangent of ``old``
+    # passes, ``new``'s is dropped; so jax.jvp / jacfwd keep working (the TLM)
+    # The primal output is the pass-through again, so an outer derivative
+    # (Hessian-vector products, jvp of grad) also sees the identity, not the
+    # correction's own Jacobian: frozen at every order, like stop_gradient.
+    new, old = primals
+    _, d_old = tangents
+    return _pass_through(new, old), jax.lax.convert_element_type(d_old, new.dtype)
+
+
+def apply_freeze_update(module: str, new, old, cfg):
+    """``new`` (a state another step computed from ``old``, e.g. a positivity
+    correction belonging to ``module``), with the correction ``new - old`` a
+    constant for the derivative when ``module`` is frozen: forward ``new``
+    bit for bit, derivative that of ``old`` (identity).  ``new`` itself when
+    ``module`` is not frozen."""
+    if module not in PHYSICS_MODULES:
+        raise ValueError(f"unknown physics module {module!r}")
+    if cfg is None or module not in cfg.freeze_modules:
+        return new
+    return jax.tree_util.tree_map(
+        lambda n, o: (_pass_through(n, o)
+                      if hasattr(n, "dtype") and jnp.issubdtype(n.dtype, jnp.inexact) else n),
+        new, old)
 
 
 def apply_stop_site(site: str, value, cfg):

@@ -431,6 +431,99 @@ def test_one_module_frozen_equals_the_sum_of_the_others(mpas, frozen):
                for a, b in zip(grads["frozen"], grads["exact"]))
 
 
+def _borrowing_state(state):
+    """The harness state with a negative q_c on the top level of every column
+    (q_c below is positive), so the post-ZM positivity borrow acts."""
+    qc = state.tracers["q_c"].data.at[:, 0].set(-1.0e-7)
+    return state._replace(tracers={**state.tracers, "q_c": state.tracers["q_c"].replace(data=qc)})
+
+
+def test_positivity_borrow_is_frozen_with_convection(mpas, monkeypatch):
+    """The post-ZM positivity borrow is a combined-level correction outside the
+    convection wrapper; frozen with convection, all five frozen still give a
+    zero state derivative.  Controls: the borrow acts on this state (forward
+    differs from the run without it), and without the freeze of the borrow the
+    derivative is non-zero (the leak this pins)."""
+    from legoesm.atmosphere.physics import combined as CB
+    mesh, sigma, state = mpas
+    state = _borrowing_state(state)
+    zm_pos = _ZM._replace(positivity_after_zm=True)
+
+    def cfg(grad, pos=True):
+        c = _cam6_cfg(grad)
+        return c._replace(convection=c.convection._replace(
+            zhang_mcfarlane=zm_pos if pos else _ZM))
+    ps = _ps(state, cfg(DEFAULT))
+    run = lambda c: jax.jit(lambda s, p, fn=_build(c): fn(s, mesh, sigma, phys_state=p))  # noqa: E731
+    on = run(cfg(DEFAULT))(state, ps)[0]
+    off = run(cfg(DEFAULT, pos=False))(state, ps)[0]
+    assert not np.array_equal(np.asarray(on.dT_dt.data), np.asarray(off.dT_dt.data)), \
+        "control: the borrow must act on this state"
+    frozen = PhysicsGradientConfig(freeze_modules=ALL_MODULES)
+    outs = ("dT_dt", "du_dt", "q_v", "q_c", "q_i", "N_c", "carry:clubb_moments")
+    g = jax.jit(jax.grad(_loss(_build(cfg(frozen)), mesh, sigma, state, ps, outs),
+                         argnums=(0, 1, 2)))(*_args(state, ps))
+    assert all(float(jnp.max(jnp.abs(x))) == 0.0 for x in jax.tree_util.tree_leaves(g))
+    # forward with the freeze is the run's own, bit for bit
+    assert _leaves_equal(run(cfg(frozen))(state, ps), run(cfg(DEFAULT))(state, ps))
+    monkeypatch.setattr(CB, "apply_freeze_update", lambda module, new, old, c: new)
+    g_leak = jax.jit(jax.grad(_loss(_build(cfg(frozen)), mesh, sigma, state, ps, outs),
+                              argnums=(0, 1, 2)))(*_args(state, ps))
+    assert any(float(jnp.max(jnp.abs(x))) > 0.0 for x in jax.tree_util.tree_leaves(g_leak)), \
+        "control: without freezing the borrow, a derivative leaks through it"
+
+
+def test_apply_freeze_update_is_forward_exact_and_identity_derivative():
+    old = jnp.array([1.0, -2.0, 3.0])
+    new_fn = lambda x: jnp.maximum(x, 0.0) * 1.5  # noqa: E731
+    frozen = PhysicsGradientConfig(freeze_modules=("convection",))
+    y = G.apply_freeze_update("convection", new_fn(old), old, frozen)
+    np.testing.assert_array_equal(np.asarray(y), np.asarray(new_fn(old)))
+    f = lambda x: G.apply_freeze_update("convection", new_fn(x), x, frozen)  # noqa: E731
+    np.testing.assert_array_equal(np.asarray(jax.jacfwd(f)(old)), np.eye(3))   # forward mode
+    np.testing.assert_array_equal(np.asarray(jax.jacrev(f)(old)), np.eye(3))   # reverse mode
+    np.testing.assert_array_equal(np.asarray(jax.jit(f)(old)), np.asarray(new_fn(old)))
+    # second order: frozen at every order (the correction's own curvature never
+    # enters), so the Hessian of sum(f^2) is 2 I in both nesting orders
+    x0 = jnp.array([1.0, 0.5, 3.0])
+    new_sq = lambda x: 2.0 * jnp.sqrt(x)  # noqa: E731
+    h = lambda x: jnp.sum(G.apply_freeze_update("convection", new_sq(x), x, frozen) ** 2)  # noqa: E731
+    for H in (jax.jacfwd(jax.jacrev(h))(x0), jax.jacrev(jax.jacrev(h))(x0)):
+        np.testing.assert_allclose(np.asarray(H), 2.0 * np.eye(3), rtol=0, atol=1e-12)
+    assert G.apply_freeze_update("convection", old, old * 2, DEFAULT) is old
+    with pytest.raises(ValueError, match="unknown physics module"):
+        G.apply_freeze_update("conv", old, old, frozen)
+    with pytest.raises(ValueError, match="complete=True"):
+        G.require_gradient_targets(DEFAULT, modules={}, kernels={}, sites={}, complete=True)
+
+
+def test_single_module_factories_refuse_their_inert_targets():
+    from legoesm.atmosphere.physics.microphysics.integration import make_microphysics_physics
+    from legoesm.atmosphere.physics.radiation.integration import make_radiation_physics
+    from legoesm.atmosphere.physics.turbulence.integration import make_turbulence_physics
+    mg2_frozen = PhysicsGradientConfig(kernel_backward=(("morrison", "frozen"),))
+    clubb_frozen = PhysicsGradientConfig(kernel_backward=(("clubb", "frozen"),))
+    with pytest.raises(ValueError, match="silently inert"):
+        make_microphysics_physics(MicrophysicsConfig(scheme="kessler"), "mpas", 600.0,
+                                  gradient=mg2_frozen)
+    with pytest.raises(ValueError, match="silently inert"):
+        make_turbulence_physics(TurbulenceConfig(scheme="tke"), "mpas", 600.0,
+                                gradient=clubb_frozen)
+    with pytest.raises(ValueError, match="silently inert"):         # no ZM dlf handed over
+        make_turbulence_physics(
+            TurbulenceConfig(scheme="clubb", clubb=C.CLUBBConfig(prognostic=True)), "mpas", 600.0,
+            gradient=PhysicsGradientConfig(stop_sites=("zm_detrain_phase",)))
+    with pytest.raises(ValueError, match="silently inert"):
+        make_radiation_physics(RadiationConfig(scheme="gray"), "mpas",
+                               gradient=PhysicsGradientConfig(stop_sites=("cloud_properties",)))
+    # another module's target is not this factory's to judge
+    make_microphysics_physics(MicrophysicsConfig(scheme="kessler"), "mpas", 600.0,
+                              gradient=clubb_frozen)
+    make_microphysics_physics(MicrophysicsConfig(
+        scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000")), "mpas", 600.0,
+        gradient=mg2_frozen)
+
+
 def test_frozen_module_keeps_the_dispatch_markers():
     def mod(state, grid, sigma, phys_state=None, forcing=None):
         return state
@@ -746,17 +839,21 @@ def test_clubb_frozen_keeps_exact_parameter_partials_and_no_forcing_leak():
 
 def test_clubb_scalar_config_outside_params_is_not_a_parameter():
     """Only CLUBBConfig.params counts: a traced scalar elsewhere in the config
-    (pdf_variance_scale) gets a zero cotangent under the override."""
+    gets a zero cotangent under the override.  w_tol (the w variance floor)
+    is read by the PROGNOSTIC kernel as a traced value, and its exact
+    derivative is checked non-zero first, so the zero is the override's."""
     wrapped = G.apply_kernel_backward("clubb", C.clubb_turbulence_prognostic, _FROZEN)
     p0 = _p0(("C14",), _CL_CFG.params)
 
     def L(fn, s):
-        c = _CL_CFG._replace(pdf_variance_scale=s)
+        c = _CL_CFG._replace(w_tol=s)
         o, _ = fn(_CL_U, 0.3 * _CL_U, _CL_T, _CL_QV, _CL_MOM, _CL_PF, _CL_PH, _ZF, _ZH, _CL_TS,
                   _CL_QS, _CL_RHO, _DT, c._replace(params=c.params._replace(**p0)),
                   surface_flux=_CL_SFC, q_c=_CL_QC)
-        return jnp.sum(o.dT_dt)
-    s0 = float(_CL_CFG.pdf_variance_scale)
+        return 1e3 * jnp.sum(o.dq_v_dt) + jnp.sum(o.dT_dt)
+    s0 = float(_CL_CFG.w_tol)
+    exact = float(jax.jit(jax.grad(lambda s: L(C.clubb_turbulence_prognostic, s)))(s0))
+    assert exact != 0.0, "control: the prognostic kernel must depend on w_tol"
     assert float(jax.jit(jax.grad(lambda s: L(wrapped, s)))(s0)) == 0.0
 
 

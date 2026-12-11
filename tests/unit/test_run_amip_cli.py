@@ -7072,3 +7072,11 @@ def test_dynamics_only_gradient_deck_freezes_every_module():
     assert set(_pg_resolved(cfg).freeze_modules) == {
         "radiation", "convection", "turbulence", "microphysics", "gravity_wave_drag"}
     assert cfg.grid.grid_type == "mpas"
+
+
+def test_physics_gradient_refuses_the_lossy_legacy_export():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    with pytest.raises(ValueError, match="physics_gradient"):
+        cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
