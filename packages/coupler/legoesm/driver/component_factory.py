@@ -158,6 +158,14 @@ def _grid_cell_area(grid, dx_min: float) -> float:
     return float(dx_min) ** 2
 
 
+def mpas_sponge_del2_base(grid, dc: DycoreConfig) -> float:
+    """Own base del2 coefficient [m²/s] of the MPAS top sponge: the ``A_h``
+    formula of :func:`compute_diffusion` with ``mpas_sponge_del2_base_scale``
+    in place of ``a_h_scale`` (same operation order, so equal scales give the
+    bit-identical coefficient).  0.0 when the scale is 0 (off)."""
+    return float(dc.mpas_sponge_del2_base_scale * 3.0e-3 * _grid_min_dx(grid) ** 2 / dc.dt)
+
+
 def compute_diffusion(grid, dc: DycoreConfig) -> DiffusionCoeffs:
     """Compute physical diffusion coefficients from grid and config.
 
@@ -1132,6 +1140,8 @@ def create_atmosphere_dycore(
             vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
+            # The sponge's own base del2 [m2/s] (0 = off, byte-identical).
+            sponge_del2_base=mpas_sponge_del2_base(coeff_grid, dc),
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
             # vector del2/del4 above damp rotational and divergent modes
             # alike; this one is the piece CAM applies at every level and we
