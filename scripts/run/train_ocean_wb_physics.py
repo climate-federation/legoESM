@@ -1212,6 +1212,17 @@ def main(argv=None):
               f"{first_nonfinite(step, lcfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
               flush=True)
         raise SystemExit(0)
+    if os.environ.get("OWB_FREEZE_COL"):   # PROBE ONLY: no gradient through KPP outputs at one column
+        import legoesm.ocean.physics.vertical_mixing.integration as VMI
+        fj, fi = (int(v) for v in os.environ["OWB_FREEZE_COL"].split(","))
+        kpp_unfrozen = VMI.kpp_vertical_mixing
+        def kpp_frozen(*args, **kw):
+            out = kpp_unfrozen(*args, **kw)
+            print(f"[{label}] FREEZE traced at ({fj},{fi})", flush=True)
+            return out._replace(**{f: (v.at[fj, fi].set(jax.lax.stop_gradient(v[fj, fi]))
+                                       if hasattr(v, "ndim") and v.ndim >= 2 else v)
+                                   for f, v in out._asdict().items()})
+        VMI.kpp_vertical_mixing = kpp_frozen
     if os.environ.get("OWB_FD_CHECK") or os.environ.get("OWB_GRAD_ONLY"):   # PROBE ONLY
         g_all, l_all = [], []
         for j, xs in enumerate(samples):
