@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --account=glab
-#SBATCH -p short
+#SBATCH -p glab1
 #SBATCH -c 2
 #SBATCH --mem=48G
 #SBATCH -t 24:00:00
