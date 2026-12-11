@@ -1,0 +1,1089 @@
+"""SPEEDY dynamical core: spectral primitive equations, pure JAX.
+
+The hydrostatic dynamical core of SPEEDY (Molteni 2003; Kucharski et al.
+2013), the ICTP intermediate-complexity GCM: spectral vorticity-divergence
+primitive equations on sigma levels, 3-level leapfrog with a semi-implicit
+treatment of the gravity-wave terms, a Robert-Asselin-Williams time filter and
+backward-implicit scale-selective horizontal diffusion.  Default
+configuration: T30L8 on a 96 x 48 Gaussian grid, 2400 s step.
+
+Reuses the legoESM Gaussian-grid spectral transforms
+(:mod:`legoesm.grids.gaussian`), the spectral state
+(:class:`~legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralHydrostaticState`)
+and the shared Gaussian grid.  The RAW filter is SPEEDY's own sequential
+form (see :func:`speedy_raw_filter`), not the shared textbook filter.
+Everything that defines SPEEDY's numerics is SPEEDY's own, term by term:
+
+* sigma half levels ``hsg`` (kx = 5, 7, 8 tables), full levels the layer
+  MIDPOINTS (not the Simmons-Burridge levels);
+* the reference temperature of the semi-implicit scheme
+  ``Tref(k) = 288 max(0.2, sigma_k)^(R gamma / g)``, ``gamma = 6 K/km``,
+  subtracted from T in the explicit terms (``T' = T - Tref(k)``);
+* the explicit (nonlinear) tendencies at level ``n``: centred sigma-dot
+  vertical advection ``-(sd_{k+1/2} dX_{k+1/2} + sd_{k-1/2} dX_{k-1/2}) /
+  (2 dsigma_k)``, the ``puv = (v - vbar).grad(ln p_s)`` / ``sigm`` split of
+  sigma-dot, ``kappa T omega/p`` as ``kappa/(2 sigma_k) T' (sd_{k+1/2} +
+  sd_{k-1/2}) + kappa (T puv - T' Dbar)`` + reference terms;
+* the linear (gravity-wave) terms -- ``-lap(Phi + R Tref ln p_s)``, the
+  reference-profile T terms and ``-Dbar`` -- and the physics at level
+  ``n - 1``, then SPEEDY's implicit correction (``alph = 0.5``: trapezoid
+  between ``n - 1`` and ``n + 1``) with matrices built from the SAME
+  discrete linear operators;
+* the geopotential (hydrostatic half-layer integration + the lapse-rate
+  correction of the zonal modes, levels 2 .. kx-1);
+* ``d ln p_s / dt = -vbar.grad(ln p_s) - Dbar``; SPEEDY sets its global-mean
+  (n = 0) part to zero, which conserves int ln p_s instead of the mass.
+  legoESM keeps it by default (mass conservation; departure documented in
+  docs/speedy_dycore.md); ``speedy_mean_lnps_invariant=True`` is SPEEDY;
+* horizontal diffusion of the tendencies against the ``n - 1`` fields,
+  backward-implicit over the step: del^(2 npowhd) on vor / T (``thd``) and div
+  (``thdd``), T diffused with SPEEDY's orographic correction; the
+  "stratospheric" del^2 (``thds``) and the zonal-mean drag on vor / div
+  (``tdrs``) on the top level;
+* the startup: forward half step, centred full step, then leapfrog ``2 dt``
+  with the RAW filter (``rob = 0.05``, ``wil = 0.53``).
+
+Tracers (humidity, condensate) are transported in flux form on their mass
+``p_s q`` (legoESM departure from SPEEDY's advective humidity; conserves
+tracer mass to round-off), and water enters buoyancy through the density
+temperature (legoESM departure).  No mass, energy or humidity fixer of any
+kind (legoESM rule: conservation, never fixers).
+
+Attribution / licence
+---------------------
+Algorithm, levels and coefficients follow the SPEEDY model (F. Molteni,
+F. Kucharski; ICTP) as documented in Molteni (2003, Clim. Dyn. 20, 175-191)
+and in the Fortran sources of SPEEDY v41 / speedy.f90 (Copyright (c) 2020
+Fred Kucharski, Franco Molteni, Sam Hatfield; licensed for research,
+educational and other non-commercial purposes).  This module is an
+independent re-implementation from the equations: no Fortran code was
+copied.  See docs/speedy_dycore.md for the term-by-term mapping.
+"""
+
+from __future__ import annotations
+
+from functools import partial
+from typing import Callable, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm import constants
+from legoesm.core.field import Field
+from legoesm.grids.gaussian import (
+    GaussianGrid,
+    create_gaussian_grid,
+    sh_analysis,
+    sh_analysis_3d,
+    sh_synthesis,
+    sh_synthesis_3d,
+    spectral_gradient_3d,
+    uv_from_vordiv_3d,
+    vordiv_from_uv_3d,
+)
+from legoesm.grids.vertical import HybridSigmaPressureCoordinate, SigmaCoordinate
+from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralHydrostaticState
+from legoesm.atmosphere.dynamics.gcm.gaussian_fv_transport import gaussian_fv_metrics
+
+# --- SPEEDY constants (speedy.f90 physical_constants / ICTP indyns) ---------
+SPEEDY_REARTH = constants.R_earth_speedy    # [m]
+SPEEDY_OMEGA = constants.Omega               # [1/s] (SPEEDY's equals ours)
+SPEEDY_GRAV = constants.g_speedy             # [m/s^2]
+SPEEDY_AKAP = constants.kappa_speedy         # R/c_p
+SPEEDY_CP = constants.c_p_speedy             # [J/kg/K]
+SPEEDY_RGAS = SPEEDY_AKAP * SPEEDY_CP        # [J/kg/K] = 286.857...
+
+#: SPEEDY half (sigma-dot) levels, top to bottom, per level count.
+SPEEDY_HALF_LEVELS = {
+    5: (0.000, 0.150, 0.350, 0.650, 0.900, 1.000),
+    7: (0.020, 0.140, 0.260, 0.420, 0.600, 0.770, 0.900, 1.000),
+    8: (0.000, 0.050, 0.140, 0.260, 0.420, 0.600, 0.770, 0.900, 1.000),
+}
+
+#: SPEEDY reference T30 transform grid (ix = 96, il = 48) and time step.
+SPEEDY_T30_NLAT = 48
+SPEEDY_T30_DT = 86400.0 / 36.0
+
+# --- SPEEDY rest atmosphere (speedy.f90 prognostics initialize_from_rest_state)
+_SPEEDY_REST_T_STRAT = 216.0     # [K] two top levels
+_SPEEDY_REST_P_SEA = 1013.0e2    # [Pa] sea-level pressure (rlog0 = log 1.013)
+
+
+class SpeedyDycoreConfig(NamedTuple):
+    """SPEEDY dynamical-core coefficients (defaults: speedy.f90 / SPEEDY v41).
+
+    Time scheme: ``rob`` (Robert filter), ``wil`` (Williams), ``alph``
+    (semi-implicit centring).  Diffusion: damping times [h] at the
+    truncation wavenumber of del^(2 npowhd) on vorticity and temperature
+    (``thd``), divergence (``thdd``), the top-level del^2 (``thds``) and the
+    top-level zonal-mean drag (``tdrs``); ``strat_diffusion_levels`` levels
+    from the top get the del^2: 1 = SPEEDY v41 (``hordif(1, ...)``, also ICTP
+    v32); None = every level, as the speedy.f90 port (0ebfdbfc) does -- that
+    erodes the tropospheric jet (docs/speedy_dycore.md).  ``gamma`` [K/km] is the reference lapse
+    rate of the semi-implicit Tref and of the orographic T-diffusion
+    correction.  Physical constants are SPEEDY's own.
+    """
+    rob: float = 0.05
+    wil: float = 0.53
+    alph: float = 0.5
+    thd: float = 2.4
+    thdd: float = 2.4
+    thds: float = 12.0
+    tdrs: float = 24.0 * 30.0
+    npowhd: int = 4
+    strat_diffusion_levels: int | None = 1
+    gamma: float = 6.0
+    tref_surface: float = 288.0
+    tref_sigma_floor: float = 0.2
+    orographic_T_diffusion_correction: bool = True
+    lapse_rate_geopotential_correction: bool = True
+    rgas: float = SPEEDY_RGAS
+    akap: float = SPEEDY_AKAP
+    grav: float = SPEEDY_GRAV
+    # (appended last: positional ABI)
+    # SPEEDY zeroes the global-mean (n = 0) ln p_s tendency, which makes
+    # int ln p_s dA -- not the mass -- the invariant.  legoESM DEPARTURE (user
+    # decision 2026-12-01, mass must be conserved): default False keeps the
+    # n = 0 tendency of -vbar.grad(ln p_s) - Dbar; True = faithful SPEEDY.
+    speedy_mean_lnps_invariant: bool = False
+    # Tracer transport (legoESM departure, docs/speedy_dycore.md): forward
+    # FV sub-steps per model step (static: the positivity / q = 1 margin needs
+    # every cell to export < 1/(1 + width/2) of its air per sub-step) and the
+    # width of the C1 positive-definite limiter (0 = the hard min, RULE 5).
+    tracer_substeps: int = 8
+    tracer_limiter_width: float = 0.05
+
+    @property
+    def time_integrator(self) -> str:
+        """SPEEDY's time scheme for the driver's integrator checks: a
+        semi-implicit leapfrog that evaluates the physics once per step."""
+        return "leapfrog_si"
+
+
+# =============================================================================
+# Vertical coordinate and reference profiles
+# =============================================================================
+
+def speedy_sigma_coordinate(n_levels: int = 8) -> SigmaCoordinate:
+    """SPEEDY's sigma levels as a legoESM :class:`SigmaCoordinate`.
+
+    ``sigma_full`` are the layer midpoints (SPEEDY ``fsg``).  ``alpha`` is
+    ``ln(hsg_{k+1}/fsg_k)`` (SPEEDY ``xgeop1 / R``); ``ln_ratio`` is
+    ``ln(hsg_{k+1}/hsg_k)`` except for a zero top half level, where it is
+    undefined: SPEEDY's hydrostatic integral never integrates the top layer
+    across its full depth, and that entry is set to ``2 alpha_0`` (finite, used
+    by no SPEEDY term).
+    """
+    if not jax.config.jax_enable_x64:
+        raise RuntimeError("the SPEEDY dycore needs JAX_ENABLE_X64=1 (fp64)")
+    if n_levels not in SPEEDY_HALF_LEVELS:
+        raise ValueError(f"SPEEDY defines kx in {sorted(SPEEDY_HALF_LEVELS)}, "
+                         f"got {n_levels}")
+    hsg = np.asarray(SPEEDY_HALF_LEVELS[n_levels], dtype=np.float64)
+    fsg = 0.5 * (hsg[1:] + hsg[:-1])
+    dhs = np.diff(hsg)
+    alpha = np.log(hsg[1:] / fsg)
+    with np.errstate(divide="ignore"):
+        ln_ratio = np.where(hsg[:-1] > 0, np.log(hsg[1:] / np.where(
+            hsg[:-1] > 0, hsg[:-1], 1.0)), 2.0 * alpha)
+    frac = (hsg[1:] - hsg[0]) / (1.0 - hsg[0])
+    f64 = partial(jnp.asarray, dtype=jnp.float64)
+    return SigmaCoordinate(
+        n_levels=n_levels, sigma_full=f64(fsg), sigma_half=f64(hsg),
+        dsigma=f64(dhs), ln_ratio=f64(ln_ratio), alpha=f64(alpha),
+        fractional_sigma=f64(frac), dsigma_full=f64(np.diff(fsg)))
+
+
+def create_speedy_grid(n_max: int = 30, *, n_lat: int | None = None,
+                       radius: float = SPEEDY_REARTH,
+                       omega: float = SPEEDY_OMEGA) -> GaussianGrid:
+    """SPEEDY's transform grid: T30 on 96 x 48 (``n_lat`` default 48 at T30,
+    else the legoESM quadratic rule), SPEEDY's radius and rotation rate."""
+    if n_lat is None and n_max == 30:
+        n_lat = SPEEDY_T30_NLAT
+    return create_gaussian_grid(n_max, radius=radius, omega=omega, n_lat=n_lat)
+
+
+class SpeedyOperators(NamedTuple):
+    """Static (dt-independent) SPEEDY operators of one (grid, levels, config)."""
+    hsg: jax.Array        # (kx+1,) half levels
+    fsg: jax.Array        # (kx,) full levels
+    dhs: jax.Array        # (kx,) layer thickness
+    tref: jax.Array       # (kx,) semi-implicit reference temperature
+    xgeop1: jax.Array     # (kx,) R ln(hsg_{k+1}/fsg_k)
+    xgeop2: jax.Array     # (kx,) R ln(fsg_k/hsg_k) (entry 0 unused)
+    corf: jax.Array       # (kx,) lapse-rate correction factor (0 at ends)
+    tcorv: jax.Array      # (kx,) vertical orographic T-diffusion profile
+    C: jax.Array          # (kx, kx) linear T tendency per unit D (dT = C D)
+    XD: jax.Array         # (kx, kx) linear hydrostatic matrix (Phi = XD T)
+    dmp: jax.Array        # (n_sh,) del^(2p) rate, vor/T [1/s]
+    dmpd: jax.Array       # (n_sh,) del^(2p) rate, div [1/s]
+    dmps: jax.Array       # (n_sh,) del^2 rate, top levels [1/s]
+    eig: jax.Array        # (n_sh,) n(n+1)/a^2
+    eig_l: jax.Array      # (n_max+1,) l(l+1)/a^2 per total wavenumber
+    zonal: jax.Array      # (n_sh,) 1.0 on m = 0 modes
+    ls: jax.Array         # (n_sh,) total wavenumber
+    sdrag: float          # zonal-mean drag rate [1/s]
+    sigma: object = None  # the SigmaCoordinate (layer masses for physics water)
+    fv: object = None     # gaussian_fv_transport.GaussianFVMetrics (tracers)
+
+
+def speedy_reference_temperature(fsg, cfg: SpeedyDycoreConfig) -> jax.Array:
+    """SPEEDY ``tref(k) = 288 max(0.2, sigma_k)^(R gamma / (1000 g))``."""
+    rgam = cfg.rgas * cfg.gamma / (1000.0 * cfg.grav)
+    return cfg.tref_surface * jnp.maximum(cfg.tref_sigma_floor,
+                                          jnp.asarray(fsg)) ** rgam
+
+
+def _half_level_terms(sd, X):
+    """SPEEDY's centred vertical-advection pair: interface products
+    ``sd_{k+1/2} (X_{k+1} - X_k)`` at the kx-1 interior interfaces, zero at
+    the top and bottom (shape ``(..., kx+1)``)."""
+    inner = sd[..., 1:-1] * (X[..., 1:] - X[..., :-1])
+    pad = [(0, 0)] * (inner.ndim - 1) + [(1, 1)]
+    return jnp.pad(inner, pad)
+
+
+def _layer_sum(temp, dhs):
+    """``(temp_{k+1} + temp_k) / (2 dhs_k)`` from interface values."""
+    return (temp[..., 1:] + temp[..., :-1]) * (0.5 / dhs)
+
+
+def speedy_linear_T_tendency(D, ops_v):
+    """SPEEDY's linear temperature tendency of divergence ``D`` (``(..., kx)``,
+    real or spectral): reference-profile vertical advection by the
+    divergence part of sigma-dot, ``kappa Tref sigma-dot / sigma`` and
+    ``-kappa Tref Dbar``.  ``ops_v = (dhs, fsg, tref, akap)``."""
+    dhs, fsg, tref, akap = ops_v
+    Dbar = jnp.sum(D * dhs, axis=-1, keepdims=True)
+    inner = -jnp.cumsum(dhs[:-1] * (D[..., :-1] - Dbar), axis=-1)
+    zero = jnp.zeros_like(Dbar)
+    sdc = jnp.concatenate([zero, inner, zero], axis=-1)   # (..., kx+1), ends 0
+    dumk = _half_level_terms(sdc, jnp.broadcast_to(tref, D.shape))
+    tref3 = akap / (2.0 * fsg) * tref
+    return (-_layer_sum(dumk, dhs) + tref3 * (sdc[..., 1:] + sdc[..., :-1])
+            - akap * tref * Dbar)
+
+
+def speedy_geopotential(T, phis, ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
+                        zonal=None):
+    """SPEEDY geopotential of ``T`` (``(n_sh, kx)`` spectral or ``(..., kx)``)
+    over surface geopotential ``phis`` (``(n_sh,)`` / ``(...)``): half-layer
+    hydrostatic integration from the surface, then the lapse-rate
+    correction ``corf_k (T_{k+1} - T_{k-1})`` of the ZONAL (m = 0) spectral
+    modes of levels 2 .. kx-1 (``zonal``: 1 on those modes; None = no
+    correction, the linear operator of the implicit scheme)."""
+    layer = ops.xgeop1 * T                                  # own half layer
+    below = (ops.xgeop2[1:] + ops.xgeop1[1:]) * T[..., 1:]  # full layers below
+    # Phi_k = phis + xgeop1_k T_k + sum_{j>k} (xgeop1_j + xgeop2_j) T_j
+    rev_cum = jnp.flip(jnp.cumsum(jnp.flip(below, -1), axis=-1), -1)
+    rev_cum = jnp.concatenate([rev_cum, jnp.zeros_like(T[..., :1])], axis=-1)
+    phi = phis[..., None] + layer + rev_cum
+    if zonal is not None and cfg.lapse_rate_geopotential_correction:
+        corr = jnp.zeros_like(phi).at[..., 1:-1].set(
+            ops.corf[1:-1] * (T[..., 2:] - T[..., :-2]))
+        phi = phi + zonal[:, None] * corr
+    return phi
+
+
+def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
+                     cfg: SpeedyDycoreConfig) -> SpeedyOperators:
+    """Precompute SPEEDY's static operators (all fp64)."""
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        raise ValueError("the SPEEDY dycore runs on sigma levels only")
+    hsg = np.asarray(sigma_coord.sigma_half, dtype=np.float64)
+    fsg = np.asarray(sigma_coord.sigma_full, dtype=np.float64)
+    if not np.allclose(fsg, 0.5 * (hsg[1:] + hsg[:-1]), rtol=0, atol=1e-12):
+        raise ValueError("SPEEDY full levels are the layer midpoints; build "
+                         "the coordinate with speedy_sigma_coordinate()")
+    if abs(hsg[-1] - 1.0) > 1e-12 or abs(hsg[0]) > 0.5:
+        raise ValueError("SPEEDY sigma half levels must end at 1")
+    dhs = np.diff(hsg)
+    kx = fsg.size
+    rgas, akap = cfg.rgas, cfg.akap
+    tref = np.asarray(speedy_reference_temperature(fsg, cfg))
+    xgeop1 = rgas * np.log(hsg[1:] / fsg)
+    xgeop2 = np.zeros(kx)
+    xgeop2[1:] = rgas * np.log(fsg[1:] / hsg[1:-1])
+    corf = np.zeros(kx)
+    for k in range(1, kx - 1):
+        corf[k] = (xgeop1[k] * 0.5 * np.log(hsg[k + 1] / fsg[k])
+                   / np.log(fsg[k + 1] / fsg[k - 1]))
+    rgam = rgas * cfg.gamma / (1000.0 * cfg.grav)
+    tcorv = fsg ** rgam
+    tcorv[0] = 0.0
+    f64 = partial(jnp.asarray, dtype=jnp.float64)
+    ops_v = (f64(dhs), f64(fsg), f64(tref), akap)
+    C = jax.jacfwd(lambda d: speedy_linear_T_tendency(d, ops_v))(
+        jnp.zeros(kx, jnp.float64))
+    base = SpeedyOperators(
+        hsg=f64(hsg), fsg=f64(fsg), dhs=f64(dhs), tref=f64(tref),
+        xgeop1=f64(xgeop1), xgeop2=f64(xgeop2), corf=f64(corf),
+        tcorv=f64(tcorv), C=C, XD=jnp.zeros((kx, kx)),
+        dmp=None, dmpd=None, dmps=None, eig=None, eig_l=None, zonal=None,
+        ls=None, sdrag=0.0)
+    XD = jax.jacfwd(lambda t: speedy_geopotential(
+        t, jnp.zeros(()), base, cfg))(jnp.zeros(kx, jnp.float64))
+    ls = np.asarray(grid.ls)
+    ntr = grid.n_max
+    elap = ls * (ls + 1.0) / float(ntr * (ntr + 1))
+    a = float(grid.radius)
+    l_all = np.arange(grid.n_max + 1, dtype=np.float64)
+    return base._replace(
+        XD=XD,
+        dmp=f64(elap ** cfg.npowhd / (cfg.thd * 3600.0)),
+        dmpd=f64(elap ** cfg.npowhd / (cfg.thdd * 3600.0)),
+        dmps=f64(elap / (cfg.thds * 3600.0)),
+        eig=f64(ls * (ls + 1.0) / a ** 2),
+        eig_l=f64(l_all * (l_all + 1.0) / a ** 2),
+        zonal=f64(np.asarray(grid.ms) == 0),
+        ls=jnp.asarray(ls),
+        sdrag=1.0 / (cfg.tdrs * 3600.0),
+        sigma=sigma_coord,
+        fv=gaussian_fv_metrics(grid))
+
+
+def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
+                             dt: float):
+    """Inverse implicit matrices ``(I + xi^2 l(l+1)/a^2 (R tref dhs^T - XD C))^-1``
+    per total wavenumber l (``xi = alph * dt``, ``dt`` the step length:
+    ``dt/2``, ``dt`` in the startup, ``2 dt`` in the leapfrog)."""
+    xi = cfg.alph * dt
+    kx = ops.fsg.shape[0]
+    G = cfg.rgas * jnp.outer(ops.tref, ops.dhs) - ops.XD @ ops.C
+    A = (jnp.eye(kx)[None] + (xi * xi) * ops.eig_l[:, None, None] * G[None])
+    return jnp.linalg.inv(A)
+
+
+def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
+                          cfg: SpeedyDycoreConfig, dt: float, Ainv=None):
+    """SPEEDY implicit correction of the explicit spectral tendencies
+    (``alph`` weighting of the linear terms at the new level): solve for the
+    divergence tendency, then update ``ln p_s`` and T consistently.  The
+    l = 0 divergence tendency is zero."""
+    xi = cfg.alph * dt
+    if Ainv is None:
+        Ainv = speedy_implicit_matrices(ops, cfg, dt)
+    ye = tdt @ ops.XD.T + (cfg.rgas * ops.tref)[None, :] * psdt[:, None]
+    yf = divdt + (xi * ops.eig)[:, None] * ye
+    div_new = jnp.einsum("sij,sj->si", Ainv[ops.ls].astype(yf.dtype), yf)
+    div_new = jnp.where((ops.ls == 0)[:, None], 0.0, div_new)
+    psdt = psdt - xi * (div_new @ ops.dhs)
+    tdt = tdt + xi * (div_new @ ops.C.T)
+    return div_new, tdt, psdt
+
+
+# =============================================================================
+# Tendencies
+# =============================================================================
+
+def speedy_density_temperature_increment(T, tracers):
+    """``T_rho - T`` [K] on the grid: vapour through the shared
+    :func:`legoesm.thermo.virtual_temperature` (specific-humidity form
+    ``T (1 + (1/eps - 1) q_v)``) minus the condensate loading
+    ``T sum q_cond`` over :data:`legoesm.core.conservation.CONDENSATE_TRACERS`
+    present in ``tracers``.  ``None`` for a state without tracers (the dry
+    path, untouched).  With every water species exactly 0 the increment is
+    exactly 0.
+
+    LEGOESM DEPARTURE from SPEEDY (project rule: moisture always enters
+    buoyancy in every dycore): SPEEDY integrates the hydrostatic equation and
+    the ``R T' grad ln p_s`` pressure gradient with the dry T; this dycore
+    uses T_rho in both.  The thermodynamic equation, the semi-implicit
+    reference (Tref) and the diffusion keep T."""
+    if not tracers:
+        return None
+    from legoesm.core.conservation import CONDENSATE_TRACERS
+    from legoesm.thermo import virtual_temperature
+
+    def get(name):
+        x = tracers[name]
+        return getattr(x, "data", x)
+
+    q_v = get("q_v") if "q_v" in tracers else jnp.zeros_like(T)
+    dT = virtual_temperature(T, q_v) - T
+    for name in CONDENSATE_TRACERS:
+        if name in tracers:
+            dT = dT - T * get(name)
+    return dT
+
+
+class _Tend(NamedTuple):
+    vor: jax.Array
+    div: jax.Array
+    T: jax.Array
+    lnps: jax.Array
+
+
+def _tr_data(x):
+    return getattr(x, "data", x)
+
+
+def _surface_pressure(state, grid):
+    return jnp.exp(sh_synthesis(grid, state.lnps_hat.data))
+
+
+def speedy_tracer_mass(state, grid, dsigma) -> dict:
+    """Grid tracer masses ``W_k = p_s dsigma_k q_k`` [Pa] (n_lat, n_lon, nlev)
+    of every tracer of ``state`` (``{}`` for a dry state)."""
+    if not state.tracers:
+        return {}
+    ps = _surface_pressure(state, grid)[..., None] * jnp.asarray(dsigma)
+    return {k: ps * _tr_data(v) for k, v in sorted(state.tracers.items())}
+
+
+def _with_tracer_mass(state, W: dict, grid, dsigma):
+    """Grid tracers ``q = W / (p_s dsigma)`` on ``state``'s own p_s."""
+    if not W:
+        return state
+    air = _surface_pressure(state, grid)[..., None] * jnp.asarray(dsigma)
+    new = {}
+    for k, v in state.tracers.items():
+        q = (W[k] / air).astype(_tr_data(v).dtype)
+        new[k] = v.replace(data=q) if hasattr(v, "replace") else q
+    return state._replace(tracers=new)
+
+
+def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
+                               state_lin: SpectralHydrostaticState,
+                               grid: GaussianGrid, ops: SpeedyOperators,
+                               cfg: SpeedyDycoreConfig) -> _Tend:
+    """SPEEDY ``get_tendencies`` before the implicit correction: grid-point
+    (nonlinear) tendencies of ``state_nl`` (level n) + spectral (linear)
+    tendencies of ``state_lin`` (level n-1)."""
+    rgas, akap = cfg.rgas, cfg.akap
+    dhs, tref = ops.dhs, ops.tref
+    vor_h, div_h, T_h = (state_nl.vor_hat.data, state_nl.div_hat.data,
+                         state_nl.T_hat.data)
+    kx = T_h.shape[-1]
+    # --- grid fields at level n ---
+    stack = jnp.concatenate([vor_h, div_h, T_h], axis=-1)
+    g = sh_synthesis_3d(grid, stack)
+    vor, div, T = g[..., :kx], g[..., kx:2 * kx], g[..., 2 * kx:]
+    u_cos, v_cos = uv_from_vordiv_3d(grid, vor_h, div_h)
+    cos3 = grid.cos_lat[:, None, None]
+    u, v = u_cos / cos3, v_cos / cos3
+    absvor = vor + grid.f[..., None]
+    px, py = spectral_gradient_3d(grid, state_nl.lnps_hat.data[:, None])
+    px, py = px[..., 0], py[..., 0]
+    umean = jnp.sum(u * dhs, -1)
+    vmean = jnp.sum(v * dhs, -1)
+    dmean = jnp.sum(div * dhs, -1)
+    psdt_g = -umean * px - vmean * py
+    puv = (u - umean[..., None]) * px[..., None] + (v - vmean[..., None]) * py[..., None]
+    zero = jnp.zeros_like(dmean)[..., None]
+    sigdt = jnp.concatenate([zero, -jnp.cumsum(
+        dhs * (puv + div - dmean[..., None]), axis=-1)], axis=-1)
+    sigm = jnp.concatenate([zero, -jnp.cumsum(dhs * puv, axis=-1)], axis=-1)
+    Tp = T - tref
+    # Buoyancy (pressure-gradient) temperature: T_rho = T_v - T q_cond when
+    # the state carries water (legoESM departure from SPEEDY's dry T, see
+    # speedy_density_temperature_increment); exactly Tp for a dry state.
+    dT_rho = speedy_density_temperature_increment(T, state_nl.tracers)
+    Tp_pgf = Tp if dT_rho is None else Tp + dT_rho.astype(Tp.dtype)
+    utend = (v * absvor - Tp_pgf * rgas * px[..., None]
+             - _layer_sum(_half_level_terms(sigdt, u), dhs))
+    vtend = (-u * absvor - Tp_pgf * rgas * py[..., None]
+             - _layer_sum(_half_level_terms(sigdt, v), dhs))
+    temp = (_half_level_terms(sigdt, Tp)
+            + _half_level_terms(sigm, jnp.broadcast_to(tref, Tp.shape)))
+    fsgr = akap / (2.0 * ops.fsg)
+    ttend = (Tp * div - _layer_sum(temp, dhs)
+             + fsgr * Tp * (sigdt[..., 1:] + sigdt[..., :-1])
+             + fsgr * tref * (sigm[..., 1:] + sigm[..., :-1])
+             + akap * (T * puv - Tp * dmean[..., None]))
+    # --- to spectral ---
+    vordt, divdt = vordiv_from_uv_3d(grid, utend, vtend)
+    ke = 0.5 * (u * u + v * v)
+    an = sh_analysis_3d(grid, jnp.concatenate([ke, ttend], axis=-1))
+    ke_h, ttend_h = an[..., :kx], an[..., kx:]
+    divdt = divdt - grid.lap[:, None] * ke_h
+    _, flux_div = vordiv_from_uv_3d(grid, -u * Tp, -v * Tp)
+    tdt = flux_div + ttend_h
+    psdt = sh_analysis(grid, psdt_g)
+    # --- linear terms at level n-1 ---
+    div_l = state_lin.div_hat.data
+    dmeanc = div_l @ dhs
+    psdt = psdt - dmeanc
+    if cfg.speedy_mean_lnps_invariant:   # faithful SPEEDY: psdt(1,1) = 0
+        psdt = jnp.where(ops.ls == 0, 0.0, psdt)
+    tdt = tdt + speedy_linear_T_tendency(div_l, (dhs, ops.fsg, tref, akap))
+    T_geo = state_lin.T_hat.data
+    if state_lin.tracers:   # hydrostatic integral of T_rho (moist departure)
+        dT_lin = speedy_density_temperature_increment(
+            sh_synthesis_3d(grid, T_geo), state_lin.tracers)
+        T_geo = T_geo + sh_analysis_3d(grid, dT_lin).astype(T_geo.dtype)
+    phi = speedy_geopotential(T_geo, state_lin.phis_hat.data,
+                              ops, cfg, zonal=ops.zonal)
+    divdt = divdt - grid.lap[:, None] * (
+        phi + rgas * tref * state_lin.lnps_hat.data[:, None])
+    return _Tend(vordt, divdt, tdt, psdt)
+
+
+def speedy_diffuse(tend: _Tend, state_lin: SpectralHydrostaticState,
+                   ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
+                   dt: float, grid: GaussianGrid | None = None) -> _Tend:
+    """SPEEDY horizontal diffusion of the tendencies against the ``n-1``
+    fields, backward-implicit over the step ``dt``: del^(2 npowhd) on all
+    levels; the zonal-mean drag on vor/div and the del^2 on vor/div/T of the
+    top ``strat_diffusion_levels`` levels."""
+    def hordif(fdt, field, dmp):
+        return (fdt - dmp[:, None] * field) / (1.0 + dmp[:, None] * dt)
+
+    vor_l, div_l = state_lin.vor_hat.data, state_lin.div_hat.data
+    ctmp = state_lin.T_hat.data
+    if cfg.orographic_T_diffusion_correction:
+        tcorh = (cfg.gamma / (1000.0 * cfg.grav)) * state_lin.phis_hat.data
+        ctmp = ctmp + tcorh[:, None] * ops.tcorv[None, :]
+    vordt = hordif(tend.vor, vor_l, ops.dmp)
+    divdt = hordif(tend.div, div_l, ops.dmpd)
+    tdt = hordif(tend.T, ctmp, ops.dmp)
+    # zonal-mean drag, top level
+    zon = ops.zonal * ops.sdrag
+    vordt = vordt.at[:, 0].add(-zon * vor_l[:, 0])
+    divdt = divdt.at[:, 0].add(-zon * div_l[:, 0])
+    kx = vor_l.shape[-1]
+    ns = kx if cfg.strat_diffusion_levels is None else int(cfg.strat_diffusion_levels)
+    if ns > 0:
+        sl = slice(0, ns)
+        vordt = vordt.at[:, sl].set(hordif(vordt[:, sl], vor_l[:, sl], ops.dmps))
+        divdt = divdt.at[:, sl].set(hordif(divdt[:, sl], div_l[:, sl], ops.dmps))
+        tdt = tdt.at[:, sl].set(hordif(tdt[:, sl], ctmp[:, sl], ops.dmps))
+    return _Tend(vordt, divdt, tdt, tend.lnps)
+
+
+def _check_alph(cfg: SpeedyDycoreConfig) -> None:
+    """0 < alph < 0.5: SPEEDY v41 runs it implicit (explicit only at
+    alph == 0), speedy.f90 explicit (alph < 0.5) -- the references
+    disagree, so it is refused (static config check)."""
+    if not (cfg.alph == 0.0 or 0.5 <= cfg.alph <= 1.0):
+        raise ValueError(f"alph must be 0 or in [0.5, 1], got {cfg.alph!r}")
+
+
+def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
+                         physics_tend=None) -> _Tend:
+    """Full SPEEDY tendency of one step of length ``dt`` (SPEEDY ``step``
+    without the time integration): explicit dynamics, physics at n-1,
+    implicit correction, horizontal diffusion.  ``grid``, ``ops`` and
+    ``cfg`` are static: close over them (or mark them static) under
+    ``jax.jit`` -- the config drives Python branches."""
+    _check_alph(cfg)
+    # alph = 0: explicit gravity waves, linear terms at level n (SPEEDY
+    # ``get_spectral_tendencies(..., j2)``); else at n-1 + implicit solve.
+    t = speedy_explicit_tendencies(
+        state_nl, state_nl if cfg.alph == 0 else state_lin, grid, ops, cfg)
+    if physics_tend is not None:
+        # SPEEDY's own physics has no surface-pressure tendency; legoESM
+        # physics can (water mass sources/sinks), so its lnps leaf is added:
+        # dropping it would leave the column water/mass budget open.
+        unknown = set(physics_tend.tracers or {}) - set(state_lin.tracers or {})
+        if unknown:
+            raise ValueError(
+                f"physics returned tendencies for tracers {sorted(unknown)} the "
+                f"state does not carry; declare them in the initial state")
+        dlnps_phys = physics_tend.lnps_hat.data
+        ptr = physics_tend.tracers or {}
+        if ptr and state_lin.tracers:
+            # the physics' WATER moves p_s (the spectral PE's convention,
+            # shared helper); its tracer-mass sources are applied by the FV
+            # tracer step (speedy_tracer_step)
+            from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+                physics_water_lnps_tendency_hat)
+            water = physics_water_lnps_tendency_hat(
+                grid, ops.sigma, _surface_pressure(state_lin, grid),
+                state_lin.tracers, ptr)
+            if water is not None:
+                dlnps_phys = dlnps_phys + water
+        t = _Tend(t.vor + physics_tend.vor_hat.data,
+                  t.div + physics_tend.div_hat.data,
+                  t.T + physics_tend.T_hat.data,
+                  t.lnps)
+    else:
+        dlnps_phys = None
+    if cfg.alph > 0:
+        div, tdt, psdt = speedy_implicit_terms(t.div, t.T, t.lnps, ops, cfg, dt)
+        t = _Tend(t.vor, div, tdt, psdt)
+    if dlnps_phys is not None:
+        # The physics surface-pressure source (legoESM water physics; SPEEDY's
+        # physics has none) is added AFTER the semi-implicit solve: inside it,
+        # the solve would turn part of it into gravity-wave adjustment and
+        # the column-mass change would no longer equal the physics water
+        # (measured 4.2e-4 of the source at a 5 % ln p_s anomaly).
+        t = t._replace(lnps=t.lnps + dlnps_phys)
+    return speedy_diffuse(t, state_lin, ops, cfg, dt, grid)
+
+
+def _advance(state_lin, tend: _Tend, dt, grid=None):
+    """``F_new = F(n-1) + dt * tendency`` on the prognostic spectral fields
+    (the tracers are advanced separately by :func:`speedy_tracer_step`)."""
+    return state_lin._replace(
+        vor_hat=state_lin.vor_hat.replace(data=state_lin.vor_hat.data + dt * tend.vor),
+        div_hat=state_lin.div_hat.replace(data=state_lin.div_hat.data + dt * tend.div),
+        T_hat=state_lin.T_hat.replace(data=state_lin.T_hat.data + dt * tend.T),
+        lnps_hat=state_lin.lnps_hat.replace(data=state_lin.lnps_hat.data + dt * tend.lnps),
+    )
+
+
+def _prognostic(state):
+    """The prognostic leaves the RAW filter acts on (phis_hat is static)."""
+    return (state.vor_hat.data, state.div_hat.data, state.T_hat.data,
+            state.lnps_hat.data)
+
+
+def _with_prognostic(state, leaves):
+    vor, div, T, lnps = leaves
+    return state._replace(vor_hat=state.vor_hat.replace(data=vor),
+                          div_hat=state.div_hat.replace(data=div),
+                          T_hat=state.T_hat.replace(data=T),
+                          lnps_hat=state.lnps_hat.replace(data=lnps))
+
+
+def _grid_winds(state, grid):
+    u_cos, v_cos = uv_from_vordiv_3d(grid, state.vor_hat.data, state.div_hat.data)
+    c = grid.cos_lat[:, None, None]
+    return u_cos / c, v_cos / c
+
+
+def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
+                       physics_tend=None, lag=None):
+    """Advance the tracer masses ``W0`` (paired with ``start``'s p_s) to the
+    dycore's ``end`` level over ``dt``: the consistent, conservative, positive
+    FV transport of :mod:`gaussian_fv_transport` driven by the dycore's actual
+    air change ``dsigma (p_s(end) - p_s(start)) / dt``, with the time-centred
+    winds and p_s of the two levels.  Physics (evaluated at ``lag``) supplies
+    the tracer-mass sources ``p_s(lag) dsigma dq/dt`` and the air source of
+    its water species.  Returns ``(W1, end with q = W1 / (p_s dsigma), sub-steps
+    needed, R)``: the count keeping a uniform tracer off the limiter (a step
+    needing more than ``tracer_substeps`` loses the q = 1 guarantee), and
+    ``R`` [Pa] per tracer per column the mass that left through the surface
+    with the dycore's residual air flux (the surface reservoir's gain).
+    legoESM departure from SPEEDY's spectral humidity (docs/speedy_dycore.md)."""
+    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+    from legoesm.core.conservation import WATER_MASS_SPECIES
+    if not W0:
+        return {}, end, jnp.zeros(()), {}
+    m = ops.fv
+    ds = ops.dhs
+    ps0, ps1 = _surface_pressure(start, grid), _surface_pressure(end, grid)
+    u0, v0 = _grid_winds(start, grid)
+    u1, v1 = _grid_winds(end, grid)
+    uf, vf = fv.face_winds(0.5 * (u0 + u1), 0.5 * (v0 + v1))
+    psm = 0.5 * (ps0 + ps1)
+    ps_u = 0.5 * (psm + jnp.roll(psm, 1, axis=1))
+    ps_v = jnp.concatenate([psm[:1], 0.5 * (psm[1:] + psm[:-1]), psm[-1:]], axis=0)
+    A = (ps1 - ps0)[..., None] * ds / dt
+    src, S, S_expl = None, None, None
+    if physics_tend is not None:
+        # Physics, evaluated at ``lag`` (the spectral PE's convention):
+        # * a tracer dq/dt (per total mass) is a tracer-mass source
+        #   p_s dsigma dq/dt; the WATER species' sum is also an air source;
+        # * an explicit physics ln p_s tendency adds air of the local
+        #   composition: an air source p_s dsigma dlnps carrying q of every
+        #   tracer (mixing ratios kept).
+        ps_l = _surface_pressure(lag, grid)[..., None] * ds
+        src = {k: ps_l * _tr_data(v) for k, v in (physics_tend.tracers or {}).items()}
+        water = [src[k] for k in WATER_MASS_SPECIES if k in src]
+        S = sum(water) if water else jnp.zeros_like(A)
+        S_expl = ps_l * sh_synthesis(grid, physics_tend.lnps_hat.data)[..., None]
+        S = S + S_expl          # S_expl carries every tracer at its current q
+    air = fv.consistent_air_fluxes(m, uf, vf, ps_u, ps_v, ds, A, S)
+    Pi0 = ps0[..., None] * ds
+    width = float(cfg.tracer_limiter_width)
+    need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width, S_expl)
+    W1, R = fv.transport_step(W0, Pi0, air, m, ops.sigma, dt,
+                              int(cfg.tracer_substeps), width,
+                              source=src, air_source=S, composition_source=S_expl)
+    return W1, _with_tracer_mass(end, W1, grid, ds), need, R
+
+
+def speedy_raw_filter(f_nm1, f_n, f_np1, rob: float, wil: float):
+    """SPEEDY's Robert-Asselin-Williams filter, in its sequential form
+    (speedy.f90 ``step_field_2d``: the level-n field is filtered IN PLACE
+    before the n+1 correction reads it)::
+
+        F(n)'   = F(n)   + wil rob (F(n-1) - 2 F(n) + F(n+1))
+        F(n+1)' = F(n+1) - (1 - wil) rob (F(n)' - 2 F(n) + F(n+1))
+
+    The second difference reuses the filtered ``F(n)'``; the textbook RAW
+    (Williams 2009) uses the unfiltered ``F(n-1) - 2 F(n) + F(n+1)`` in both
+    corrections, so the two differ in ``F(n+1)'`` by
+    ``-(1 - wil) rob (F(n)' - F(n-1))``.  Kept as SPEEDY runs it (vote
+    2026-12-01, docs/speedy_dycore.md)."""
+    def one(fm, fn, fp):
+        fn_f = fn + wil * rob * (fm - 2.0 * fn + fp)
+        fp_f = fp - (1.0 - wil) * rob * (fn_f - 2.0 * fn + fp)
+        return fn_f, fp_f
+    pairs = [one(a, b, c) for a, b, c in zip(f_nm1, f_n, f_np1)]
+    return tuple(p[0] for p in pairs), tuple(p[1] for p in pairs)
+
+
+class SpeedyCarry(NamedTuple):
+    """Two time levels of the leapfrog: ``prev`` (filtered n-1), ``curr`` (n),
+    and the grid tracer masses ``W = p_s dsigma q`` (the conserved tracer
+    prognostic; ``w_curr`` is paired with ``curr``'s p_s, ``w_prev`` the
+    previous step's; the states' ``q`` are diagnostic copies).  Empty ``w_*``
+    with tracers present = recompute from the states.""" 
+    prev: SpectralHydrostaticState
+    curr: SpectralHydrostaticState
+    w_prev: dict = {}
+    w_curr: dict = {}
+    # sub-steps the last tracer step needed (see speedy_tracer_step)
+    tracer_substeps_needed: object = 0.0
+    # DIAGNOSED surface reservoir [Pa] per tracer, (n_lat, n_lon): the tracer
+    # mass that has left the atmosphere through the surface with the dycore's
+    # residual air flux since the start (+ = out of the atmosphere), so
+    # d(sum W) + sum(reservoir) = physics sources, to round-off.  Diagnostic
+    # only: nothing reads it back into the model.
+    reservoir: dict = {}
+
+
+def _physics(physics_fn, state, grid, sigma_coord):
+    if physics_fn is None:
+        return None
+    r = physics_fn(state, grid, sigma_coord)
+    return r[0] if type(r) is tuple else r
+
+
+def speedy_carry(prev, curr, grid, dsigma) -> SpeedyCarry:
+    """A complete carry from two states: fills the tracer masses (``dsigma``:
+    the layer thicknesses), so the carry keeps one PyTree structure through
+    ``jax.lax.scan``."""
+    w_curr = speedy_tracer_mass(curr, grid, dsigma)
+    return SpeedyCarry(prev, curr, speedy_tracer_mass(prev, grid, dsigma),
+                       w_curr, jnp.zeros((), jnp.float64),
+                       {k: jnp.zeros_like(v[..., 0]) for k, v in w_curr.items()})
+
+
+def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
+                   physics_fn=None, physics_tend=None) -> SpeedyCarry:
+    """SPEEDY ``first_step``: forward ``dt/2`` (all terms at level 0), then a
+    centred ``dt`` step (nonlinear at the half level, linear / physics /
+    diffusion at level 0); no time filter.  Returns ``(prev=X0, curr=X1)``."""
+    # physics (at level 0, once for both stages): a precomputed
+    # ``physics_tend`` (driver path: forcing / prognostic carry) wins
+    ph0 = (physics_tend if physics_tend is not None
+           else _physics(physics_fn, state0, grid, sigma_coord))
+    W0 = speedy_tracer_mass(state0, grid, ops.dhs)
+    half = _advance(state0, speedy_step_tendency(
+        state0, state0, grid, ops, cfg, 0.5 * dt, ph0), 0.5 * dt)
+    x1 = _advance(state0, speedy_step_tendency(
+        half, state0, grid, ops, cfg, dt, ph0), dt)
+    W1, x1, need, R = speedy_tracer_step(state0, W0, x1, grid, ops, cfg, dt,
+                                         ph0, state0)
+    return SpeedyCarry(prev=state0, curr=x1, w_prev=W0, w_curr=W1,
+                       tracer_substeps_needed=jnp.asarray(need, jnp.float64),
+                       reservoir=R)
+
+
+def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
+                         physics_fn=None, physics_tend=None) -> SpeedyCarry:
+    """One SPEEDY leapfrog step ``2 dt`` with SPEEDY's RAW filter."""
+    prev, curr, w_prev, w_curr = carry[:4]
+    if sorted(prev.tracers or {}) != sorted(curr.tracers or {}):
+        raise ValueError("the two leapfrog levels carry different tracers")
+    if curr.tracers and not w_curr:
+        w_curr = speedy_tracer_mass(curr, grid, ops.dhs)
+    ph = (physics_tend if physics_tend is not None
+          else _physics(physics_fn, prev, grid, sigma_coord))
+    new = _advance(prev, speedy_step_tendency(
+        curr, prev, grid, ops, cfg, 2.0 * dt, ph), 2.0 * dt)
+    curr_f = curr
+    if cfg.rob > 0:
+        f_n, f_np1 = speedy_raw_filter(
+            _prognostic(prev), _prognostic(curr), _prognostic(new),
+            cfg.rob, cfg.wil)
+        curr_f = _with_prognostic(curr, f_n)      # keeps curr's q
+        new = _with_prognostic(new, f_np1)
+    # tracers: from level n as the tracer saw it (curr, paired with w_curr)
+    # to the FINAL n+1 (filtered), so the air change includes the filter
+    w_new, new, need, R = speedy_tracer_step(curr, w_curr, new, grid, ops, cfg,
+                                             dt, ph, prev)
+    res = carry.reservoir if carry.reservoir else {
+        k: jnp.zeros_like(v) for k, v in R.items()}
+    return SpeedyCarry(prev=curr_f, curr=new, w_prev=w_curr, w_curr=w_new,
+                       tracer_substeps_needed=jnp.asarray(need, jnp.float64),
+                       reservoir={k: res[k] + R[k] for k in R})
+
+
+# =============================================================================
+# Model
+# =============================================================================
+
+class SpeedyPrimitiveEquationModel:
+    """SPEEDY dynamical core with the legoESM ``step(state, dt)`` contract.
+
+    ``step`` returns level n+1 from level n; the model keeps the filtered
+    level n-1 (SPEEDY's ``F(1)``).  The first call (or the first after
+    :meth:`reset`) runs SPEEDY's startup.  ``physics_fn(state, grid,
+    sigma_coord) -> SpectralHydrostaticState`` of spectral tendencies is
+    evaluated at level n-1, as SPEEDY's physics.  For jit / scan / AD use
+    the pure functions :func:`speedy_startup` and :func:`speedy_leapfrog_step`
+    (see :meth:`integrate_carry`).
+    """
+
+    def __init__(self, grid: GaussianGrid, sigma_coord: SigmaCoordinate,
+                 config: SpeedyDycoreConfig | None = None):
+        self.grid = grid
+        self.sigma_coord = sigma_coord
+        self.config = config or SpeedyDycoreConfig()
+        cfg = self.config
+        _check_alph(cfg)
+        if cfg.strat_diffusion_levels is not None and not (
+                0 <= cfg.strat_diffusion_levels <= sigma_coord.n_levels):
+            raise ValueError("strat_diffusion_levels out of range")
+        self.ops = speedy_operators(grid, sigma_coord, cfg)
+        self._carry = None
+        self._dt = None
+        # driver side channels (the spectral lane's contract): the advanced
+        # prognostic physics carry and the applied physics' surface precip
+        self._phys_state = None
+        self._sfc_precip = None
+
+    # -- jitted pure steps (self static: the operators are fixed) ----------
+    @partial(jax.jit, static_argnums=(0, 3))
+    def _startup_jit(self, state, dt, physics_fn):
+        return speedy_startup(state, self.grid, self.sigma_coord, self.ops,
+                              self.config, dt, physics_fn)
+
+    @partial(jax.jit, static_argnums=(0, 3))
+    def _leapfrog_jit(self, carry, dt, physics_fn):
+        return speedy_leapfrog_step(carry, self.grid, self.sigma_coord,
+                                    self.ops, self.config, dt, physics_fn)
+
+    def reset(self) -> None:
+        """Forget the n-1 level: the next step re-runs SPEEDY's startup."""
+        self._carry = None
+        self._dt = None
+
+    def step(self, state: SpectralHydrostaticState, dt: float,
+             physics_fn: Callable | None = None, forcing_data=None,
+             phys_state=None) -> SpectralHydrostaticState:
+        """Advance ``state`` (level n) by ``dt``; returns level n+1."""
+        dt = float(dt)
+        if self._carry is not None and dt != self._dt:
+            raise ValueError(f"SPEEDY leapfrog step changed dt {self._dt} -> "
+                             f"{dt}; call reset() to restart from this level")
+        if self._carry is not None and state is not self._carry.curr:
+            raise ValueError(
+                "SPEEDY leapfrog step got a state that is not the level this "
+                "model last returned (its n-1 level belongs to that one); "
+                "call reset() to restart from this state")
+        self._phys_state = phys_state
+        self._sfc_precip = None
+        lag = state if self._carry is None else self._carry.prev
+        emits = bool(getattr(physics_fn, "_emits_sfc_precip", False))
+        if physics_fn is not None and (forcing_data is not None
+                                       or phys_state is not None or emits):
+            # Driver physics (the spectral lane's calling conventions): the
+            # physics is evaluated ONCE per step at SPEEDY's physics level
+            # (n-1; level 0 in the startup) and its tendency enters the step.
+            ptend = self._eval_physics(physics_fn, lag, forcing_data,
+                                       phys_state, emits)
+            if self._carry is None:
+                carry = self._startup_ph_jit(state, dt, ptend)
+            else:
+                carry = self._leapfrog_ph_jit(self._carry, dt, ptend)
+        elif self._carry is None:
+            carry = self._startup_jit(state, dt, physics_fn)
+        else:
+            carry = self._leapfrog_jit(self._carry, dt, physics_fn)
+        need = carry.tracer_substeps_needed
+        if (carry.curr.tracers and not isinstance(need, jax.core.Tracer)
+                and not (float(need) <= self.config.tracer_substeps)):   # NaN too
+            raise RuntimeError(
+                f"SPEEDY tracer transport needed {float(need)} sub-steps "
+                f"this step (tracer_substeps={self.config.tracer_substeps}): a "
+                "cell exported more air than the uniform-tracer bound allows, "
+                "so q = 1 is no longer kept exactly; raise "
+                "SpeedyDycoreConfig.tracer_substeps")
+        # committed only after the check (the model keeps the last good
+        # level; traced callers must check SpeedyCarry.tracer_substeps_needed)
+        self._carry, self._dt = carry, dt
+        return carry.curr
+
+    def _eval_physics(self, physics_fn, lag, forcing_data, phys_state, emits):
+        """Physics tendency at ``lag``; publishes ``self._phys_state`` (the
+        advanced prognostic carry) and ``self._sfc_precip`` (eager values
+        only).  Conventions of the spectral PE lane: stateless
+        ``physics_fn(state, grid, sigma[, forcing_data])``, prognostic
+        ``physics_fn(state, grid, sigma, phys_state=, forcing=)`` returning
+        ``(tendency, new carry[, sfc precip])``."""
+        kw = {"return_sfc_precip": True} if emits else {}
+        if phys_state is not None:
+            if lag.tracers and "q_v" in lag.tracers:
+                dT, dq = self._dyn_tendency_grid_jit(lag)
+                phys_state = phys_state._replace(dyn_tendency_T=dT,
+                                                 dyn_tendency_qv=dq)
+            r = physics_fn(lag, self.grid, self.sigma_coord,
+                           phys_state=phys_state, forcing=forcing_data, **kw)
+            tend, self._phys_state = r[0], r[1]
+            sfc = r[2] if emits else None
+        else:
+            tend, sfc = self._physics_jit(physics_fn, lag, forcing_data, emits)
+        if sfc is not None and not any(isinstance(x, jax.core.Tracer)
+                                       for x in jax.tree.leaves(sfc)):
+            self._sfc_precip = sfc
+        return tend
+
+    @partial(jax.jit, static_argnums=(0, 1, 4))
+    def _physics_jit(self, physics_fn, state, forcing_data, emits):
+        kw = {"return_sfc_precip": True} if emits else {}
+        if forcing_data is None:
+            r = physics_fn(state, self.grid, self.sigma_coord, **kw)
+        else:
+            r = physics_fn(state, self.grid, self.sigma_coord, forcing_data, **kw)
+        if emits:
+            return r[0], r[-1]
+        return (r[0] if type(r) is tuple else r), None
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _dyn_tendency_grid_jit(self, state):
+        """Dynamics-only ``(dT/dt, dq_v/dt)`` at ``state``, grid space (what
+        the physics' process-coupled consumers read), as the spectral PE
+        supplies it: the explicit dynamics tendency evaluated entirely at the
+        physics level (``state`` = n-1), without the semi-implicit correction
+        or diffusion (the leapfrog applies those across n-1 -> n+1).  q_v from
+        the FV tracer transport of the air fluxes consistent with that
+        explicit ln p_s tendency (unlimited fluxes, instantaneous rate):
+        ``dq/dt = (dW/dt - q dPi/dt) / Pi``."""
+        from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+        t = speedy_explicit_tendencies(state, state, self.grid, self.ops,
+                                       self.config)
+        ds = self.ops.dhs
+        ps = _surface_pressure(state, self.grid)
+        q = _tr_data(state.tracers["q_v"])
+        A = (ps * sh_synthesis(self.grid, t.lnps))[..., None] * ds
+        u, v = _grid_winds(state, self.grid)
+        uf, vf = fv.face_winds(u, v)
+        ps_u = 0.5 * (ps + jnp.roll(ps, 1, axis=1))
+        ps_v = jnp.concatenate([ps[:1], 0.5 * (ps[1:] + ps[:-1]), ps[-1:]], axis=0)
+        air = fv.consistent_air_fluxes(self.ops.fv, uf, vf, ps_u, ps_v, ds, A)
+        Pi = ps[..., None] * ds
+        dW = fv.transport_rate(q, air, self.ops.fv, self.ops.sigma)
+        dq = (dW - q * A) / Pi
+        return sh_synthesis_3d(self.grid, t.T), dq
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _startup_ph_jit(self, state, dt, ptend):
+        return speedy_startup(state, self.grid, self.sigma_coord, self.ops,
+                              self.config, dt, physics_tend=ptend)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _leapfrog_ph_jit(self, carry, dt, ptend):
+        return speedy_leapfrog_step(carry, self.grid, self.sigma_coord,
+                                    self.ops, self.config, dt,
+                                    physics_tend=ptend)
+
+    @property
+    def carry(self) -> SpeedyCarry | None:
+        """The full two-level carry (both levels + tracer masses): what a
+        bit-exact restart must save (``set_carry`` restores it)."""
+        return self._carry
+
+    def set_carry(self, carry: SpeedyCarry, dt: float) -> None:
+        """Resume from a saved carry: the next ``step(carry.curr, dt)``
+        continues the leapfrog exactly.  The carry must come from
+        ``step`` / ``integrate_carry`` (a leapfrog history), with its tracer
+        masses filled when it carries tracers."""
+        if carry.curr.tracers and not carry.w_curr:
+            raise ValueError("set_carry: a moist carry needs its tracer masses "
+                             "(w_prev / w_curr); build it with speedy_carry()")
+        if set(carry.reservoir) != set(carry.w_curr):
+            raise ValueError("set_carry: the surface reservoir must hold every "
+                             "tracer of the carry; build it with speedy_carry()")
+        self._carry, self._dt = carry, float(dt)
+
+    def integrate_carry(self, state0, n_steps: int, dt: float,
+                        physics_fn=None) -> SpeedyCarry:
+        """Pure (jit/scan/AD-friendly) integration from a single level:
+        startup + ``n_steps - 1`` leapfrog steps via ``lax.scan``.  A
+        zero-step 'carry' would be no leapfrog history, so n_steps >= 1."""
+        if int(n_steps) != n_steps or n_steps < 1:
+            raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
+        carry = speedy_startup(state0, self.grid, self.sigma_coord, self.ops,
+                               self.config, dt, physics_fn)
+
+        def body(c, _):
+            c = speedy_leapfrog_step(c, self.grid, self.sigma_coord,
+                                     self.ops, self.config, dt, physics_fn)
+            return c, c.tracer_substeps_needed
+        need0 = carry.tracer_substeps_needed
+        carry, needs = jax.lax.scan(body, carry, None, length=int(n_steps) - 1)
+        # the WORST step of the trajectory, not the last: one step over the
+        # bound already lost the uniform-tracer guarantee
+        return carry._replace(tracer_substeps_needed=jnp.maximum(
+            need0, jnp.max(needs, initial=0.0)))
+
+    def compute_mass(self, state) -> jax.Array:
+        """Global ``int p_s dA / g`` [kg] (SPEEDY g), fp64."""
+        return speedy_global_mass(state, self.grid, self.config)
+
+
+# =============================================================================
+# Diagnostics and initial states
+# =============================================================================
+
+def speedy_global_mass(state, grid, cfg: SpeedyDycoreConfig | None = None):
+    cfg = cfg or SpeedyDycoreConfig()
+    ps = jnp.exp(sh_synthesis(grid, state.lnps_hat.data))
+    return jnp.sum(ps * grid.grid_area) / cfg.grav
+
+
+def speedy_total_energy(state, grid, sigma_coord,
+                        cfg: SpeedyDycoreConfig | None = None):
+    """Global dry total energy ``int [sum_k (c_p T + K) dsigma_k p_s + phis
+    p_s] / g dA`` [J] with SPEEDY's c_p = R/kappa and g."""
+    cfg = cfg or SpeedyDycoreConfig()
+    kx = state.T_hat.data.shape[-1]
+    T = sh_synthesis_3d(grid, state.T_hat.data)
+    u_cos, v_cos = uv_from_vordiv_3d(grid, state.vor_hat.data, state.div_hat.data)
+    c2 = grid.cos_lat[:, None, None] ** 2
+    ke = 0.5 * (u_cos ** 2 + v_cos ** 2) / c2
+    ps = jnp.exp(sh_synthesis(grid, state.lnps_hat.data))
+    phis = sh_synthesis(grid, state.phis_hat.data)
+    cp = cfg.rgas / cfg.akap
+    dsig = jnp.asarray(sigma_coord.dsigma)
+    col = jnp.sum((cp * T + ke) * dsig, -1) * ps + phis * ps
+    del kx
+    return jnp.sum(col * grid.grid_area) / cfg.grav
+
+
+def speedy_rest_state(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
+                      phis_grid=None, cfg: SpeedyDycoreConfig | None = None,
+                      ) -> SpectralHydrostaticState:
+    """SPEEDY ``initialize_from_rest_state``: at rest; T = 216 K in the two
+    top levels, 288 K - gamma z (via ``surfs sigma^rgam``) below; ``ln p_s``
+    of a 1013 hPa sea-level reference with the same lapse rate over
+    ``phis_grid`` [m^2/s^2] (flat if None).  ``ln p_s`` is in ln(Pa)
+    (legoESM convention; SPEEDY carries ln(p_s/p0): the same gradients)."""
+    cfg = cfg or SpeedyDycoreConfig()
+    kx = sigma_coord.n_levels
+    fsg = np.asarray(sigma_coord.sigma_full)
+    gam1 = cfg.gamma / (1000.0 * cfg.grav)
+    rgam = cfg.rgas * gam1
+    if phis_grid is None:
+        phis_grid = jnp.zeros((grid.n_lat, grid.n_lon))
+    phis_grid = jnp.asarray(phis_grid, jnp.float64)
+    phis_hat = sh_analysis(grid, phis_grid)
+    surfs = sh_analysis(grid, jnp.full_like(phis_grid, cfg.tref_surface)) - gam1 * phis_hat
+    T_top = sh_analysis(grid, jnp.full_like(phis_grid, _SPEEDY_REST_T_STRAT))
+    cols = [T_top if k < 2 else surfs * fsg[k] ** rgam for k in range(kx)]
+    T_hat = jnp.stack(cols, axis=-1)
+    gam2 = gam1 / cfg.tref_surface
+    if cfg.gamma == 0.0:   # isothermal limit of the lapse-rate profile
+        lnps = jnp.log(_SPEEDY_REST_P_SEA) - phis_grid / (cfg.rgas * cfg.tref_surface)
+    else:
+        lnps = (jnp.log(_SPEEDY_REST_P_SEA) + (1.0 / rgam) * jnp.log(1.0 - gam2 * phis_grid))
+    lnps_hat = sh_analysis(grid, lnps)
+    zeros = jnp.zeros((grid.n_sh, kx), jnp.complex128)
+    return SpectralHydrostaticState(
+        vor_hat=Field(data=zeros, name="vor_hat", dims=("spectral", "level"), units="1/s"),
+        div_hat=Field(data=zeros, name="div_hat", dims=("spectral", "level"), units="1/s"),
+        T_hat=Field(data=T_hat.astype(jnp.complex128), name="T_hat",
+                    dims=("spectral", "level"), units="K"),
+        lnps_hat=Field(data=lnps_hat.astype(jnp.complex128), name="lnps_hat",
+                       dims=("spectral",), units=""),
+        phis_hat=Field(data=phis_hat.astype(jnp.complex128), name="phis_hat",
+                       dims=("spectral",), units="m^2/s^2"),
+        tracers=None)

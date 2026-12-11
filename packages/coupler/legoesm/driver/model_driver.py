@@ -32,7 +32,7 @@ from legoesm.core.tracers import (
     TracerRegistry,
     init_tracers,
 )
-from legoesm.driver.config import ExperimentConfig
+from legoesm.driver.config import SPECTRAL_LANE_DISCRETIZATIONS, ExperimentConfig
 from legoesm.core.precision import cast_pytree, match_leaf_dtypes
 from legoesm.driver.physics_pipeline import (
     refuse_cap_floor_on_fv,
@@ -3852,6 +3852,12 @@ class ModelDriver:
                 # mesh; topography, diagnostics, CMOR and the cell partition
                 # all take self.grid / self._grid_global from here.
                 global_grid = self._load_mpas_mesh_file(gc, lloyd_iterations=50)
+            elif self.config.dycore.discretization == "speedy":
+                # SPEEDY's transform grid (T30: 96 x 48) and its radius /
+                # rotation rate, the ones the SPEEDY dycore integrates on
+                from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
+                    create_speedy_grid)
+                global_grid = create_speedy_grid(int(gc.resolution))
             else:
                 global_grid = create_grid(gc.grid_type, gc.resolution, **kwargs)
             # MPAS / Voronoi cell-partition MPI: partition the global mesh
@@ -3897,9 +3903,14 @@ class ModelDriver:
         elif gc.vertical_coord == "cam_l32":
             from legoesm.grids.vertical import make_cam6_l32_levels
             self.sigma = make_cam6_l32_levels()
+        elif gc.vertical_coord == "speedy":
+            from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
+                speedy_sigma_coordinate)
+            self.sigma = speedy_sigma_coordinate(gc.nlev)
         elif gc.vertical_coord != "sigma":
             raise ValueError(
-                f"unknown vertical_coord {gc.vertical_coord!r}; expected 'sigma', 'hybrid' or 'cam_l32'")
+                f"unknown vertical_coord {gc.vertical_coord!r}; expected 'sigma', "
+                "'hybrid', 'cam_l32' or 'speedy'")
         else:
             from legoesm.grids.vertical import create_sigma_coordinate
             self.sigma = create_sigma_coordinate(
@@ -4001,7 +4012,7 @@ class ModelDriver:
                 self._phis_data, self._f_land = terrain(
                     self.grid, config=topo_config
                 )
-            if self.config.dycore.discretization == "spectral":
+            if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
                 # the spectral dynamics feel the TRUNCATED field; the product
                 # (dynamics, CMOR orog, restart check) is that field, once
                 # round-tripped so the carry's own truncation is idempotent
@@ -4445,7 +4456,11 @@ class ModelDriver:
             "nonhydrostatic": "compressible",
         }
         cfl_model = model_type_map.get(dc.model_type, "primitive_eq")
-        dt_safe = cfl_check_and_adjust(
+        # The SPEEDY dycore is semi-implicit for the gravity waves (its T30
+        # reference step is 2400 s); the generic advective + 340 m/s acoustic
+        # heuristic below does not describe it, so it does not clamp its dt.
+        _skip_generic_cfl = dc.discretization == "speedy"
+        dt_safe = dc.dt if _skip_generic_cfl else cfl_check_and_adjust(
             dc.dt, gc.resolution, model_type=cfl_model,
             radius=getattr(self.grid, 'radius', constants.R_earth),
             grid_type=gc.grid_type,
@@ -4728,6 +4743,22 @@ class ModelDriver:
                 self.state = self.state._replace(
                     phis=self.state.phis.replace(data=self._phis_data),
                 )
+        elif cfg.dycore.discretization == "speedy":
+            # SPEEDY's own rest atmosphere (216 K top levels, 288 K - 6 K/km
+            # below, 1013 hPa sea level over phis): an isothermal T_init start
+            # violates the semi-implicit Tref stability condition
+            # (docs/speedy_dycore.md), so T_init is not read and is refused
+            # when set.
+            if cfg.T_init != type(cfg)().T_init:
+                raise ValueError(
+                    "T_init is not read by the SPEEDY dycore, which starts from "
+                    "SPEEDY's rest atmosphere; leave it at its default")
+            from legoesm.atmosphere.dynamics.gcm.speedy_pe import speedy_rest_state
+            shape_3d = (self.grid.n_lat, self.grid.n_lon, NLEV)
+            self.state = speedy_rest_state(
+                self.grid, self.sigma,
+                jnp.reshape(self._phis_data, (self.grid.n_lat, self.grid.n_lon)),
+                self.model.config)
         elif cfg.dycore.discretization == "spectral":
             from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
             shape_3d = (self.grid.n_lat, self.grid.n_lon, NLEV)
@@ -4838,7 +4869,7 @@ class ModelDriver:
         # combined physics (convection/microphysics) can read + update
         # them.  Gated on moist physics — a dry spectral run (e.g. the
         # AIMIP gray path) keeps tracers=None, byte-for-byte unchanged.
-        if cfg.dycore.discretization == "spectral":
+        if cfg.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
             _moist = (cfg.microphysics != "none" or cfg.convection != "none"
                       or cfg.turbulence != "none")
             if _moist:
@@ -6994,7 +7025,7 @@ class ModelDriver:
             return True                     # Held-Suarez / default Kessler
         if cfg.grid.grid_type == "mpas":
             return True
-        if disc == "spectral":
+        if disc in SPECTRAL_LANE_DISCRETIZATIONS:
             return True                     # unified physics / dry gray path
         if cfg.enable_latlon_spmd and cfg.grid.grid_type == "latlon":
             return True                     # band pipeline / no schemes
@@ -8919,7 +8950,7 @@ class ModelDriver:
         # held-radiation carry, so this payload is complete for
         # bit-exact continuation.  Single-process only (spectral
         # transforms are global; the path is never MPI-sharded).
-        if self.config.dycore.discretization == "spectral":
+        if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
             ckpt_path = (self._output_dir
                          / f"checkpoint_day_{int(round(day)):04d}.npz")
             s = self.state
@@ -8962,6 +8993,29 @@ class ModelDriver:
             # persisted here, so a leapfrog_si resume re-bootstraps via the
             # forward-Euler startup branch and is NOT bitwise (a separate,
             # pre-existing gap; checkpointing that history is the follow-up).
+            if self.config.dycore.discretization == "speedy":
+                # SPEEDY leapfrog history: the filtered n-1 level and both
+                # spectral tracer masses (the conserved tracer prognostic),
+                # so the resumed run continues bit for bit.
+                _c = self.model.carry
+                if _c is None or _c.curr is not s:
+                    raise RuntimeError(
+                        "SPEEDY checkpoint: the model's carry is not the "
+                        "driver's current state")
+                _p = _c.prev
+                for _n in ("vor_hat", "div_hat", "T_hat", "lnps_hat"):
+                    _save[f"speedy_prev_{_n}"] = np.asarray(getattr(_p, _n).data)
+                for _k in sorted(_c.w_prev):
+                    _save[f"speedy_wprev_{_k}"] = np.asarray(_c.w_prev[_k])
+                    _save[f"speedy_wcurr_{_k}"] = np.asarray(_c.w_curr[_k])
+                    _save[f"speedy_resv_{_k}"] = np.asarray(_c.reservoir[_k])
+                    _save[f"speedy_prev_trc_{_k}"] = np.asarray(
+                        getattr(_p.tracers[_k], "data", _p.tracers[_k]))
+                _save["speedy_dt"] = np.asarray(float(self.model._dt))
+                # grid tracer masses p_s dsigma q (FV transport) plus the
+                # diagnosed surface reservoir (v3); earlier layouts are
+                # refused on load
+                _save["speedy_tracer_layout"] = np.asarray("grid_mass_v3")
             np.savez(ckpt_path, **_save)
             logger.info(f"  Checkpoint: {ckpt_path.name} (spectral)")
             self._save_cmor_accumulator_sidecar(day)
@@ -10156,7 +10210,7 @@ class ModelDriver:
         # + optional grid-space tracers) with Field metadata taken from
         # the current state; the generic ``load_restart`` reads
         # grid-layout fields and cannot deserialise it.
-        if self.config.dycore.discretization == "spectral":
+        if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
             if not path.is_file():
                 raise FileNotFoundError(
                     f"spectral checkpoint not found (or is a directory): "
@@ -10169,6 +10223,13 @@ class ModelDriver:
             # metadata + validate shapes + refuse to drop water); the standalone
             # ``load_restart`` uses the SAME helper with template=None (iter 92).
             with np.load(path) as d:
+                if ("speedy_dt" in d.files) != (
+                        self.config.dycore.discretization == "speedy"):
+                    raise ValueError(
+                        f"spectral checkpoint {path.name}: written by the "
+                        f"{'SPEEDY' if 'speedy_dt' in d.files else 'spectral PE'} "
+                        f"dycore, this run is discretization="
+                        f"{self.config.dycore.discretization!r}")
                 self.state, step, day = reconstruct_spectral_state_from_npz(
                     d, template=self.state)
                 # #1310: restore the anchored mass-fixer target so the resumed
@@ -10181,6 +10242,8 @@ class ModelDriver:
                     import jax.numpy as _jnp
                     self.model.set_target_mass(
                         _jnp.asarray(d["target_dry_mass"], dtype=_jnp.float64))
+                if self.config.dycore.discretization == "speedy":
+                    self._restore_speedy_carry(d)
             logger.info(
                 f"  Loaded spectral checkpoint: step={step}, day={day:.2f}")
             self._loaded_checkpoint_step_day = (step, day)
@@ -10537,7 +10600,7 @@ class ModelDriver:
                 and tuple(getattr(self._device_config, "tiling", (1, 1))) != (1, 1)
             )
             # (the spectral COLUMN lane runs the column loop, which carries it)
-            _spectral = (_disc == "spectral"
+            _spectral = (_disc in SPECTRAL_LANE_DISCRETIZATIONS
                          and not self.config.dycore.column_lane)
             if _spectral or _latlon_spmd or _tiled_cube:
                 raise NotImplementedError(
@@ -10618,7 +10681,7 @@ class ModelDriver:
             elif self.config.grid.grid_type == "mpas":
                 self._reject_unconsumed_flux_override("the MPAS column loop")
                 status = self._run_column(start_step, start_day)
-            elif self.config.dycore.discretization == "spectral":
+            elif self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
                 self._reject_unconsumed_flux_override("the spectral lane")
                 warn_sed_substeps_unreported(
                     self.config, "spectral",
@@ -18139,6 +18202,41 @@ class ModelDriver:
                 "driver path that threads PhysicsState (the MPAS, "
                 "compiled, and per-step loops)."
             )
+
+    def _restore_speedy_carry(self, d) -> None:
+        """Rebuild the SPEEDY leapfrog carry (filtered n-1 level, both
+        spectral tracer masses, dt) from a spectral checkpoint and hand it to
+        the model, with ``self.state`` as its level n (bit-exact resume)."""
+        import jax.numpy as _jnp
+        from legoesm.atmosphere.dynamics.gcm.speedy_pe import SpeedyCarry
+        if "speedy_dt" not in d.files:
+            raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
+                             "history (not written by the SPEEDY lane)")
+        cur = self.state
+        if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
+            raise ValueError(
+                "SPEEDY restart: this checkpoint predates the grid tracer masses "
+                "with the surface reservoir (layout grid_mass_v3); restart it "
+                "from a run of this version")
+        prev = cur._replace(**{
+            _n: getattr(cur, _n).replace(data=_jnp.asarray(d[f"speedy_prev_{_n}"]))
+            for _n in ("vor_hat", "div_hat", "T_hat", "lnps_hat")})
+        w_prev, w_curr, resv = {}, {}, {}
+        if cur.tracers:
+            _tr = {}
+            for _k, _v in cur.tracers.items():
+                _a = _jnp.asarray(d[f"speedy_prev_trc_{_k}"])
+                _tr[_k] = _v.replace(data=_a) if hasattr(_v, "replace") else _a
+                w_prev[_k] = _jnp.asarray(d[f"speedy_wprev_{_k}"])
+                w_curr[_k] = _jnp.asarray(d[f"speedy_wcurr_{_k}"])
+                resv[_k] = _jnp.asarray(d[f"speedy_resv_{_k}"])
+            prev = prev._replace(tracers=_tr)
+        dt = float(d["speedy_dt"])
+        if dt != float(self.config.dycore.dt):
+            raise ValueError(f"SPEEDY restart: checkpoint dt {dt} != run dt "
+                             f"{self.config.dycore.dt}")
+        self.model.set_carry(SpeedyCarry(prev, cur, w_prev, w_curr,
+                                         _jnp.zeros((), _jnp.float64), resv), dt)
 
     def _run_spectral(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run spectral PE model with physics coupling.

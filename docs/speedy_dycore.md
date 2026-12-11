@@ -1,0 +1,445 @@
+# SPEEDY dynamical core (`speedy_pe.py`)
+
+The hydrostatic dynamical core of SPEEDY (Molteni 2003, Clim. Dyn. 20:175;
+Kucharski et al. 2013), re-implemented in pure JAX on legoESM's Gaussian-grid
+spectral transforms. It is fp64 and differentiable end to end, and it carries
+moisture (flux-form tracer transport, density-temperature buoyancy).
+
+- Code: `packages/atmosphere/legoesm/atmosphere/dynamics/gcm/speedy_pe.py`
+- Driver row: `(hydrostatic, speedy, gaussian)` -> `speedy_primitive_equations`
+- Matrix lane: `--grid speedy`
+- Validation: `scripts/validate/speedy_dycore_validation.py`,
+  `scripts/validate/speedy_mass_attribution.py`,
+  `scripts/validate/speedy_mass_budget_terms.py`
+
+## References and licences
+
+| source | what | licence | use |
+|---|---|---|---|
+| samhatfield/speedy.f90 @ 0ebfdbfc | modern Fortran port of v41 | MIT-style text restricted to "research, educational and other non-commercial purposes" (not OSI MIT) | read only; re-implemented from the equations, no code copied; attribution in the module header |
+| eapax/speedy (SPEEDY v41, via L. Saffin, with F. Molteni's permission) | v41 F90 source | no licence file | read only; used to settle v41 behaviour |
+| takemasa-miyoshi/letkf `speedy/model` (SPEEDY v32) | ICTP F77 source | none stated | read only |
+| climate-analytics-lab/jax-gcm (`jcm`) | Apache-2.0 | | NOT SPEEDY's dycore: it wraps Google `dinosaur` (IMEX / semi-Lagrangian) + SPEEDY physics + mass fixers. Nothing ported. |
+
+The jcm mass, humidity and surface-pressure fixers are not ported (rule:
+conservation, never fixers).
+
+## Design (vote 2026-12-01: codex + author; GLM was not reachable this session)
+
+| # | question | codex | author | outcome |
+|---|---|---|---|---|
+| 1 | own module reusing the transforms vs a config variant of `spectral_pe` vs `primitive_eq_generic` | own module | own module | own module. SPEEDY differs term by term from `spectral_pe`; `primitive_eq_generic` is grid-point and face-based, not spectral. Shared: `GaussianGrid` transforms, `SpectralHydrostaticState`, `spectral_pe_to_grid`. |
+| 2 | driver selection | distinct row | distinct row | `discretization="speedy"` |
+| 2b | factory refuses `fix_mass=True` (the DycoreConfig default) | refuse | refuse | refused: no silent ignore |
+| 2c | ModelDriver loop | factory-only + clear refusal OK | same | refused; open item |
+| 2d | matrix HS start | SPEEDY rest + 1 K noise | same | (isothermal 300 K is SI-unstable for SPEEDY's Tref) |
+| 2e | JW-family constants | legoESM (the case's) | same | HS keeps SPEEDY's |
+| 2f | HS matrix mass gate | leave FAIL, report | same | superseded by the user decision below: HS now passes with the n = 0 tendency kept |
+| 3 | leapfrog's two time levels | model keeps n-1, pure carry API for jit/AD | same | `step(state, dt)` keeps the filtered n-1 level; `speedy_startup` / `speedy_leapfrog_step` / `integrate_carry` are pure and scan/grad-friendly. |
+| 4 | RAW filter | SPEEDY's sequential in-place form, not the shared textbook filter (HIGH) | agreed after reading v41 | `speedy_raw_filter`: `F(n)' = F(n) + wil rob (F(n-1) - 2F(n) + F(n+1))`, `F(n+1)' = F(n+1) - (1-wil) rob (F(n)' - 2F(n) + F(n+1))`; rob 0.05, wil 0.53 |
+| 5 | stratospheric del2 levels | round 1: all levels (speedy.f90); round 2, with the evidence: top level | top level (v41) | top level. v41 (`hordif(1, ...)`) and v32 diffuse the top level only; speedy.f90 applies it to all 8. Measured: all levels erode the steady JW-family jet 27.3 -> 22.6 m/s in 10 days (u-error L2 2.24 vs 0.25 m/s). Default 1 (v41); `strat_diffusion_levels=None` selects speedy.f90. |
+| 6 | constants | SPEEDY's | SPEEDY's | `constants.*_speedy` (R = 2/7 * 1004, g 9.81, a 6.371e6) |
+| 7 | grid | add `n_lat` override | same | `create_gaussian_grid(..., n_lat=48)`: T30 on 96 x 48; default `None` is bit-identical |
+| 8 | global-mean ln p_s tendency zeroed | keep, measure | keep | **superseded (user, 2026-12-01)**: kept by default, so mass is conserved; SPEEDY's zeroing is behind `speedy_mean_lnps_invariant` |
+| 9 | tracers | refuse | refuse | **superseded (user, 2026-12-01)**: flux-form tracer transport, see below |
+| 10 | geopotential lapse-rate correction on m = 0 modes | keep, not in SI matrices | same | kept |
+
+## SPEEDY routine -> legoESM mapping
+
+| SPEEDY (speedy.f90 / v41) | legoESM |
+|---|---|
+| `geometry` hsg/fsg/dhs | `speedy_sigma_coordinate` (kx 5/7/8 tables) |
+| `implicit.initialize_implicit` xa/xb/xc/xd/xe/xf/xj | `speedy_operators` (C = d(T tend)/dD, XD by `jax.jacfwd` of the same discrete operators), `speedy_implicit_matrices` |
+| `implicit.implicit_terms` | `speedy_implicit_terms` |
+| `tendencies.get_grid_point_tendencies` | `speedy_explicit_tendencies` (first half) |
+| `tendencies.get_spectral_tendencies` | `speedy_explicit_tendencies` (linear terms at n-1; at n when `alph=0`) |
+| `geopotential` | `speedy_geopotential` |
+| `horizontal_diffusion` + `time_stepping.step` sect. diffusion | `speedy_diffuse` |
+| `time_stepping.step_field_2d` (Williams filter) | `speedy_raw_filter` |
+| `time_stepping.first_step` | `speedy_startup` |
+| `prognostics.initialize_from_rest_state` | `speedy_rest_state` |
+| spectral transforms, `uvspec`/`vdspec`/`grad`/`laplacian` | `legoesm.grids.gaussian` (reused, not ported) |
+
+Gaps (not implemented):
+
+- SPEEDY's humidity orographic diffusion correction (`qcorh`, built from
+  SST and land temperature, which the dycore does not have);
+- ERA5 initial conditions on the SPEEDY lane (the driver refuses them);
+- SPEEDY physics (out of scope: dycore only).
+
+## Known differences and properties
+
+- **Transforms:** legoESM's Gaussian transforms replace SPEEDY's (`nx = trunc
+  + 2` vector storage, `trunct`). The spectral space is the same triangular
+  T30 truncation.
+- **ln p_s units:** ln(Pa), not SPEEDY's ln(p_s/p0). Gradients and every
+  tendency are identical; only the n = 0 coefficient differs by a constant.
+- **`alph`:** 0 (explicit, linear terms at level n) or [0.5, 1]. For
+  0 < alph < 0.5, v41 runs implicit and speedy.f90 explicit; that range is
+  refused.
+- **`step()` continuity:** the model holds level n-1. `step` accepts only the
+  state it last returned; anything else needs `reset()` first.
+- **Physics surface-pressure tendency:** SPEEDY physics returns none, so the
+  `lnps` leaf of a physics tendency is not read.
+- **Semi-implicit stability:** the scheme is unstable when the actual
+  temperature exceeds SPEEDY's Tref (217 K at the top) by much (Simmons,
+  Hoskins and Burridge 1978). An isothermal 300 K rest state blows up in
+  about 30 steps. The same state with an isothermal 300 K Tref, or an
+  isothermal 200 K state, stays at rest. Held-Suarez therefore starts from
+  SPEEDY's own rest atmosphere (216 K stratosphere) + 1 K noise.
+- **JW-family tests** use the repo's DCMIP-2016 / Ullrich (2014) balanced
+  state (the matrix's `baroclinic` / `baroclinic_steady`). The JW 2006
+  analytic state is not in the repo. That state is balanced in legoESM's
+  constants, so those runs set `rgas/akap/grav`, radius and Omega to the
+  legoESM values. SPEEDY's numerics are unchanged.
+
+## legoESM departure: moisture in buoyancy (project rule)
+
+Project rule: moisture always enters buoyancy in every dycore. SPEEDY
+integrates the hydrostatic equation and the `R T' grad ln p_s` pressure
+gradient with the dry T. This dycore uses the density temperature instead:
+
+    T_rho = T (1 + (1/eps - 1) q_v) - T sum q_cond
+
+- Vapour goes through the shared `legoesm.thermo.virtual_temperature`.
+- Condensate covers every `legoesm.core.conservation.CONDENSATE_TRACERS`
+  species the state carries.
+- It enters the geopotential at level n-1, through a grid-space increment
+  added to the spectral T (lapse-rate correction included). It also enters
+  the `R (T_rho - Tref) grad ln p_s` term at level n.
+- The thermodynamic equation, the semi-implicit reference and the diffusion
+  keep T.
+
+**Finding:** legoESM's `spectral_pe.py` has no virtual-temperature path; its
+geopotential and pressure gradient use dry T. There was therefore nothing to
+reuse there, and the shared `thermo.virtual_temperature` is used instead.
+`spectral_pe` itself does not satisfy the rule (not changed here).
+
+**Reachability:** the moist path runs in integrations, through the tracer
+transport below (`test_moisture_feeds_back_in_integration`, including a
+gradient with respect to q_v).
+
+Tests:
+- A moist anomaly at equal T moves the divergence tendency exactly as the
+  dry tendency of T_rho does (to transform round-off).
+- The pressure-gradient change equals curl/div of `-R (T_rho - T) grad ln p_s`,
+  and leaves the T and ln p_s tendencies untouched.
+- With every water species equal to 0, the result is bitwise the dry one.
+- Each of the first two tests fails when the moist path is reverted.
+- `speedy_total_energy` is a dry diagnostic: c_p T + K + phis. The moist
+  energy budget is not evaluated (open, with the transport).
+
+## legoESM departure: tracer (humidity) transport (user decision 2026-12-01)
+
+SPEEDY carries humidity as a spectral mixing ratio in advective form: neither
+mass-conserving nor positive. legoESM replaces it with a finite-volume
+transport of the tracer MASS `W_k = p_s dsigma_k q_k` on the Gaussian grid's
+own cells (`gaussian_fv_transport.py`). The transport is driven by the
+dycore's ACTUAL air change.
+
+How it works:
+- **Cells.** Row j spans the Gaussian weight w_j in sin(lat), so the cell
+  areas a^2 dlon w_j sum the Gaussian quadrature exactly.
+- **Air fluxes.** The face fluxes are p_s x face wind x dsigma x face length,
+  from the time-centred winds and p_s of levels n and n+1. Two corrections
+  make the discrete layer continuity reproduce the dycore's
+  `A_k = dsigma_k (p_s(n+1) - p_s(n)) / dt` exactly. A includes the
+  semi-implicit solve, the exp map and the RAW filter.
+  - An exact FV Poisson correction (zonal DFT x dense per-wavenumber inverse
+    in latitude) removes the column residual minus its area mean.
+  - The interface fluxes follow from the layer continuity.
+  - The area-mean residual is the dycore's own global air-mass error. It
+    leaves as a uniform surface flux.
+- **Tracer step.** A forward step from level n (paired with the carried W)
+  to the final n+1, in `tracer_substeps` sub-steps (default 8). The air of
+  each sub-step evolves with the same fluxes.
+  - Tracer flux = air flux x van Leer upwind face value (longitude,
+    latitude with polar fold, sigma).
+  - A positive-definite limiter (Skamarock 2006) scales each cell's outgoing
+    flux by `smooth_min_c1(1, avail / outflow, width)`. It uses the C1 form,
+    exact outside its band; `tracer_limiter_width` = 0.05, and 0 is the hard
+    min (RULE 5). Here `avail` = W minus the reserved physics sink.
+  - KNOWN DIFFERENCE from the smooth default: the face reconstruction reads
+    max(q, 0) and the limiter max(avail, 0), both hard. They bind only at
+    q = 0 or when a physics sink exceeds the mass left; the shared van Leer
+    faces are a hard limiter too. Vote: author keep, GLM keep, codex smooth.
+  - A uniform tracer has face value 1 and a limiter factor of exactly 1
+    whenever every cell exports less than 1/(1 + width/2) of its air per
+    sub-step. `step()` checks that bound every step, using the smaller of the
+    two endpoint air masses. If it needs more sub-steps than configured,
+    `step()` raises rather than silently losing q = 1.
+- **Physics** is evaluated at n-1, as in SPEEDY.
+  - A tracer dq/dt is a mass source p_s dsigma dq/dt.
+  - The water species' sum is also an air source.
+  - An explicit physics ln p_s tendency adds air of the local composition,
+    which keeps mixing ratios.
+- **Known residuals** (codex round 11, documented):
+  - SPEEDY applies the lagged physics over 2 dt in the leapfrog; the tracer
+    step applies it over dt from level n. A time-varying air source therefore
+    leaves a small mismatch, which exits through the surface flux.
+  - A physics sink larger than the tracer mass left is infeasible input. The
+    cell then exports nothing (factor 0), and the deficit stays visible.
+  - The sub-step bound includes local-composition air sinks.
+  - A refused step is not committed. Traced callers must check
+    `SpeedyCarry.tracer_substeps_needed` themselves.
+- **Diffusion.** SPEEDY's spectral humidity diffusion is dropped: it is not
+  positive. Vote: codex D1, author D1.
+
+Guarantees and measured results (Held-Suarez T30L8, tracers q_v =
+0.015 cos^2(lat) sigma^3, q = 1, and a 0/1 band):
+- **q = 1** stays 1 to round-off: max |q - 1| is 1.5e-14 at 20 d, and
+  2.05e-14 over 300 d with 8 sub-steps. Tests require <= 1e-12.
+  - With 4 sub-steps it stayed at 1.5e-14 until day 185, then reached 1.7e-4
+    at day 190. A between-sample air-export peak crossed the limiter band:
+    sampled maxima were 0.87 with 4 sub-steps and 0.38 with 8. Hence the
+    default of 8 and the per-step check.
+- **Positivity**: min q_v is 5.9e-10 or more over 300 d, and the 0/1 band
+  stays within [0, 1]. No clipping and no fixer.
+- **Mass (claim C1, codex agreed).** A q = 1 tracer's mass IS the air mass.
+  So exact tracer-mass conservation together with q = 1 exact is impossible
+  while the dycore's air drifts.
+  - Each tracer's mass changes only through the surface outflow of the
+    dycore's own global air error, times its bottom-layer value.
+  - The q = 1 tracer tracks the air exactly: -8.30e-8 for both at 20 d, and
+    -1.30e-5 for both at 300 d.
+  - q_v (surface-heavy): -2.9e-7 at 20 d, -1.43e-5 at 300 d.
+  - With the dycore's air conserved, tracer mass would be exact.
+  - **Surface reservoir (user decision 2026-12-03).** That surface
+    exchange is accumulated per tracer and column in
+    `SpeedyCarry.reservoir` [Pa] (+ = out of the atmosphere), a diagnostic
+    nothing reads back. Atmosphere plus reservoir closes to round-off:
+    10 Held-Suarez steps, change 2.6e-7 (q_v) and 7.6e-8 (q = 1) of the
+    mass, closure 9e-17. Votes: per column (3-0), saved in checkpoints with
+    layout v3 (author, codex; GLM: accept v2), sign + = out (3-0).
+  - Re-measured 2026-12-03 (300 d Held-Suarez, T30L8, 8 sub-steps, probe
+    `speedy_tracer_transport_probe.py --days 300 --every 20`, run from
+    6255998f2d): air -1.34e-5, q_v -1.47e-5 with reservoir +1.47e-5; budget
+    (atmosphere + reservoir) closes to 4.4e-16 for q_v, q = 1 and the band
+    tracer at every 20-day sample.
+- A run carrying zero humidity reproduces the dry dynamics bit for bit.
+- Restart: `model.carry` (both levels and the grid tracer masses) plus
+  `set_carry` continue bit for bit. Checkpoints carry
+  `speedy_tracer_layout = grid_mass_v3` (with the surface reservoir); the earlier spectral layout is
+  refused.
+
+## ModelDriver integration
+
+`dycore.discretization="speedy"` with `grid.vertical_coord="speedy"` (nlev 5,
+7 or 8; `validate_strict` requires the pair) runs through the driver's
+spectral lane (`_run_spectral`).
+
+- `run_amip`: `--discretization speedy --truncation 30 --nlev 8
+  --vertical-coord speedy --dt 2400 --no-fix-mass --no-energy-fixer`.
+- Grid: SPEEDY's (`create_speedy_grid`: T30 on 96 x 48, SPEEDY radius and
+  Omega).
+- Start: SPEEDY's rest atmosphere over the run's terrain. `T_init` is refused
+  if set: an isothermal start is unstable for SPEEDY's semi-implicit Tref.
+- Moist runs: the driver attaches q_v, q_c and q_r exactly as on the
+  spectral lane, and the dycore transports them (flux form, above).
+- Physics: the spectral lane's conventions.
+  - Stateless `physics_fn(state, grid, sigma[, forcing_data])`, and prognostic
+    `physics_fn(..., phys_state=, forcing=)`, with the dynamics tendencies
+    `dyn_tendency_T/qv` supplied.
+  - The physics is evaluated once per step at SPEEDY's physics level (n-1;
+    level 0 in the startup).
+  - It publishes `_phys_state` and `_sfc_precip`.
+  - Water mass (legoESM departure; SPEEDY's own physics has no ln p_s
+    tendency). It follows the spectral PE's convention through the helper
+    shared with it (`physics_water_lnps_tendency_hat`, extracted verbatim;
+    spectral PE tendencies are bitwise identical):
+    - a physics dq/dt moves the tracer mass by p_s dq/dt;
+    - the water species' net dq/dt moves p_s;
+    - an explicit physics ln p_s tendency keeps the mixing ratios.
+  - The physics p_s source is added after the semi-implicit solve. Inside
+    the solve, 4.2e-4 of it turned into gravity-wave adjustment, and the
+    column-mass change no longer equalled the water. After the solve, the
+    global mass TENDENCY matches the water to 1e-12 (test). A finite step
+    still carries the exp nonlinearity of the ln p_s increment: about
+    1/2 dt S relative, 2.4e-5 of the source at S = 1e-8 /s, dt = 4800 s. It
+    is the same limit as the dynamics' mass (above).
+- Time step: the driver's generic advective + 340 m/s acoustic CFL clamp is
+  skipped for SPEEDY, which is semi-implicit for gravity waves. The clamp cut
+  2400 s to 600 s.
+- Restart: the checkpoint adds SPEEDY's leapfrog history:
+  - `speedy_prev_*`: the filtered n-1 level;
+  - `speedy_wprev_*` and `speedy_wcurr_*`: the tracer masses;
+  - `speedy_dt`.
+  `load_checkpoint` restores it with `model.set_carry`.
+- Tests:
+  - `test_model_driver_speedy_bitexact_restart`: a 1+1-day chain equals the
+    2-day straight run bitwise. The same resume without the restored history
+    differs (non-vacuous).
+  - A 2-day moist (SBM convection) driver smoke run.
+  - Measured (not in CI): 10-day moist runs with SBM, and with SBM + Louis +
+    Kessler, finish stable and precipitate.
+
+## Results (fp64, CPU, T30L8, dt 2400 s)
+
+| test | result | reference |
+|---|---|---|
+| SI operator vs SPEEDY's own xa/xb/xc and xd construction | equal to 1e-13 | `implicit.f90` |
+| implicit solve = trapezoid (n-1, n+1) | to 1e-10 (l = 1, 5, 30) | analytic |
+| SI amplification | modulus 1 to 1e-10, phase 2 atan(w dt/2) to 1e-7 | analytic |
+| RAW filter | equals speedy.f90 `step_field_2d` line by line | Fortran |
+| diffusion response | closed form to 1e-13; del8 e-folding 2.4 h at n = 30 | coefficients |
+| geopotential, isothermal | Phi_k = R T ln(1/sigma_k) to 1e-11 | analytic |
+| rest state, 6 steps | |vor|,|div| < 1e-14 | |
+| AD: grad through startup + 2 leapfrog steps | matches central FD to 1e-5 | |
+| Held-Suarez 1200 d (mean of days 200-1200) | zonal-mean jet 34.5 m/s at 42.7 deg, sigma 0.2; T_sfc 307 K (eq.), 264 K (pole) | Held and Suarez (1994) T63L20: ~30 m/s near 45 deg, 250 hPa |
+| JW-family steady, 10 d | u-error L2 0.25 m/s; jet 27.34 -> 27.36 m/s | |
+| JW-family baroclinic wave | min p_s 978 hPa (d 9), 958 hPa (d 10), 926 hPa (d 12) | |
+
+No executable SPEEDY oracle was run (no installs allowed). The comparison to
+the published climatology is qualitative.
+
+## legoESM departure: the global-mean ln p_s tendency (user decision 2026-12-01)
+
+SPEEDY zeroes the n = 0 coefficient of the ln p_s tendency
+(`psdt(1,1) = 0`). That makes the area-mean ln p_s, not the mass
+int p_s dA, the scheme's invariant. The user's decision is that the dycore
+must conserve mass. The legoESM default therefore keeps the n = 0
+coefficient of `-vbar.grad(ln p_s) - Dbar`, the continuity equation as
+written. SPEEDY's behaviour is `SpeedyDycoreConfig(speedy_mean_lnps_invariant=True)`
+(default off).
+
+## Conservation
+
+| quantity | default (n = 0 kept) | faithful flag | attribution |
+|---|---|---|---|
+| mass, HS 30 d | -1.38e-7 | +2.683e-5 | faithful: **CONFIRMED** = the Jensen term of the fixed ln p_s mean (prediction 2.6830e-5); `scripts/validate/speedy_mass_attribution.py` |
+| area-mean ln p_s, HS 30 d | -2.7e-5 | 0 (round-off) | the flag's invariant |
+| mass, gate deck (20 steps, rest + 0.1 K) | 1.18e-9 | 3.11e-10 (Jensen prediction 3.11e-10) | see limits below |
+| energy, gate deck (proxy) | 6.8e-10 | 7.5e-10 | not diffusion (8.5e-10 without it) and not the RAW filter (8.6e-10 without either; measured on the faithful arm): SPEEDY's T equation and vertical scheme are not energy-conserving (not the SB81 form), plus leapfrog |
+| matrix quick | HS 1.38e-7, baroclinic 8.6e-9, steady 8.3e-9: all PASS | HS 2.68e-5 FAIL; baroclinic 5.6e-10, steady 3.5e-10 | |
+| mass, HS 1200 d | not rerun | max 5.7e-5, end 3.8e-5 | |
+
+**Why the default does not reach 1e-12 on the gate deck** (measured with
+`scripts/validate/speedy_mass_budget_terms.py`, per leapfrog step, as a
+fraction of M0):
+
+| term | size | meaning |
+|---|---|---|
+| spatial | ~1e-19 | `2 dt int p_s(n) psdt_n` with the all-at-level-n tendency: the spatial discretisation (transforms, truncation) conserves mass to round-off |
+| si | up to 1.05e-9 | `-2 dt int p_s(n) (Dbar_applied - Dbar(n))`: the semi-implicit update applies the trapezoid of Dbar at n-1 and n+1, while the advective term and the p_s weight sit at level n. This carries the first-order (`lin`) term. |
+| nonlin | 0.7-3e-10, positive | the exponential (convex) map from the ln p_s increment to p_s |
+| raw | 0.6-3e-11 | the RAW filter (on levels n and n+1) |
+| startup (step 1) | -1.4e-10 | half-step + centred step |
+
+Max |dM/M| over the same 48000 s of model time:
+
+| dt [s] | max \|dM/M\| |
+|---|---|
+| 2400 | 1.18e-9 |
+| 1200 | 2.78e-10 |
+| 600 | 6.82e-11 |
+
+That is second order in dt (ratios 4.25 and 4.08). The limit is therefore
+the time discretisation (SPEEDY's semi-implicit leapfrog), not the space
+discretisation.
+
+Reaching 1e-12 at 2400 s would need a continuity update whose ln p_s
+increment has zero p_s-weighted mean at every step. That means a different
+time scheme for the pressure equation; it is not a coefficient change.
+Codex proposed centring the flux with the SI-implied velocity, which is
+unverified and would depart further from SPEEDY. Not done.
+
+On this quiet deck the faithful flag drifts less (3.1e-10, pure Jensen of a
+tiny ln p_s variance). On Held-Suarez the default is 190x better. No fixer
+and no waiver were added.
+
+## Dycore-gate snippet (apply after PR #2750 merges)
+
+`tests/dycore_gate/registry.py`:
+
+```python
+    _G + "speedy_pe.SpeedyPrimitiveEquationModel":
+        Entry(GATED, {"": ("pe_speedy",)}, "speedy",
+              reason="SPEEDY dycore (Molteni 2003) with the n = 0 ln p_s "
+                     "tendency kept (mass-conserving continuity, legoESM "
+                     "departure); ln p_s prognostic: mass to O(dt) "
+                     "(docs/speedy_dycore.md)"),
+# DRIVER_ROWS:
+    ("hydrostatic", "speedy", "gaussian"):
+        (_G + "speedy_pe.SpeedyPrimitiveEquationModel", ""),
+# CASE_FAMILIES:
+    "speedy": {"sw": frozenset(), "cosine_bell": frozenset(),
+               "pe": frozenset({_G + "speedy_pe.SpeedyPrimitiveEquationModel|"}),
+               "transport": frozenset(), "nh": frozenset()},
+```
+
+`scripts/matrix/conservation_probes.py`:
+
+```python
+def probe_pe_speedy(n_steps=20, dt=2400.0):
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    grid = sp.create_speedy_grid(30)
+    sigma = sp.speedy_sigma_coordinate(8)
+    s = sp.speedy_rest_state(grid, sigma)
+    noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0,
+                                           perturbation_amplitude=0.1)
+    state = promote_fp64(s._replace(T_hat=s.T_hat.replace(
+        data=s.T_hat.data + noise.T_hat.data)))
+    model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+
+    def diags(st):
+        return (sp.speedy_global_mass(st, grid, model.config),
+                sp.speedy_total_energy(st, grid, sigma, model.config))
+
+    return integrate("pe_speedy",
+                     evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat, st.lnps_hat),
+                     model=model, variant="T30L8", state=state, diags=diags,
+                     n_steps=n_steps, dt=dt, energy_diagnostic="proxy",
+                     notes="SPEEDY rest atmosphere + 0.1 K noise, T30L8 96x48")
+```
+
+Measured with the #2750 harness (`integrate` from the branch), legoESM
+default:
+- solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
+- variant: `T30L8 cfg=7db0ab6f33` (measured at 074f1e6f42+; the digest moves with any code change)
+- mass_rel_max 1.181e-9, energy_rel_max 6.786e-10
+- liveness true, fixer scan clean
+- mass0 5.267026605959354e18, energy0 1.3279854979770653e24
+
+`budgets.json`: treated like ICON-NH (user decision 2026-12-01). The mass is
+time-scheme limited (dt^2 evidence above), so the entry gets a
+scheme-specific budget of measured x 1.25, marked pending improvement:
+
+```json
+"pe_speedy": {
+  "kind": "target",
+  "pending_improvement": true,
+  "mass_rel_max": 1.5e-09,
+  "energy_rel_max": 8.5e-10,
+  "energy_diagnostic": "proxy",
+  "source_sink": "Scheme-specific budget, PENDING IMPROVEMENT (mass above the 1e-12 target; the pressure time scheme is kept by decision). SPEEDY T30L8 legoESM default (n=0 ln p_s tendency kept), probe T30L8 rest + 0.1 K, 20 x 2400 s: measured max |dM/M| 1.181e-9 (x1.25 -> 1.5e-9), max |dE/E| 6.79e-10 (x1.25 -> 8.5e-10). Mass attribution (scripts/validate/speedy_mass_budget_terms.py): spatial residual ~1e-19; semi-implicit time-level mixing of the continuity up to 1.05e-9 per step; exp map of the ln p_s increment 0.7-3e-10; RAW 1e-11; O(dt^2): 1.18e-9 / 2.78e-10 / 6.82e-11 at dt 2400 / 1200 / 600 s. Energy: not diffusion (8.5e-10 without it) nor RAW (8.6e-10 without either): SPEEDY's non-energy-conserving T/vertical scheme plus leapfrog (proxy diagnostic)."
+}
+```
+
+The #2750 freeze hashes `create_atmosphere_dycore`'s routing source, and
+this branch adds a branch there.
+
+## Oracle proposal (not run: needs the user's go-ahead)
+
+A compiled speedy.f90 gives a term-by-term oracle (gfortran + netCDF-Fortran
+in a throwaway prefix). Commands, from a scratch dir:
+
+```
+git clone --depth 1 https://github.com/samhatfield/speedy.f90 && cd speedy.f90
+# needs gfortran and libnetcdff (e.g. conda create -p ./env -c conda-forge gfortran netcdf-fortran)
+export NETCDF=$PWD/env && ./build.sh
+./run.sh            # 1-day default; namelist.nml nsteps_out=1 for per-step output
+```
+
+The comparison would start from SPEEDY's rest state with orography and its
+physics switched off. That needs a small patch (`get_physical_tendencies`
+returning zero), so the oracle is dycore-only. Compare vor/div/T/ps after 1,
+2 and 36 steps. Use `strat_diffusion_levels=None` to match speedy.f90.
+
+## Open items
+
+1. Mass at the gate target (1e-12) needs a different pressure time scheme (kept by decision; budget pending improvement).
+2. ERA5 initial conditions on the SPEEDY lane.
+3. Tracer mass is exact only up to the dycore's air error (C1).
+4. The Fortran oracle above (would also settle the speedy.f90 all-level
+   del2, which the default does not follow).
