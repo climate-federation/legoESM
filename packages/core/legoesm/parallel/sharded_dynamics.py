@@ -2408,8 +2408,10 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         return _out()
 
     for r, (sc, rc, se, re) in enumerate(halo_sl):
-        sends = ([jnp.take(a, sc[0], axis=ax) for a in cs]
-                 + [jnp.take(a, se[0], axis=ax) for a in us])
+        if tup:
+            sends = [a[..., sc[0]] for a in cs] + [a[..., se[0]] for a in us]
+        else:
+            sends = [a[sc[0]] for a in cs] + [a[se[0]] for a in us]
         send_packed = jnp.concatenate([s.ravel() for s in sends])
         if ballast > 1:
             # MEASUREMENT ONLY: multiply the bytes on the wire by
