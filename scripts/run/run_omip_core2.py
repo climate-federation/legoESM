@@ -2212,14 +2212,14 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                        harmonic_cfl_safety=None,
                        bathy_smoothing_passes=0,
                        smc03_bottom_2nd_order=None,
-                       barotropic_sw_div_damp_factor=None,
-                       barotropic_sw_damp_v=None,
+                       barotropic_duo_d4_bg=None,
+                       barotropic_duo_beta=None,
                        tracer_advection_constant_preserving=None,
                        tracer_diffusion_no_flux_coast=None):
     """Build a cubed-sphere ocean (FV3 C-D grid baroclinic backend) with NEMO's
     OWN eORCA1 bathymetry/land-mask regridded onto the cube cell centres, for the
     faithful CORE-II comparison. The 3rd grid; reuses run_omip._create_setup (FC +
-    fv3sw barotropic + face-edge-stability A_h/K_h) and the OMIP-2 applicator
+    FV3 duo barotropic + face-edge-stability A_h/K_h) and the OMIP-2 applicator
     (grid_type='cubed_sphere'). NOTE: the cube OceanModel still has the documented
     PGF-over-bathy instability (docs/ocean/experiments/cubed_sphere_pgf_stability.md)
     that FC + elevated diffusion only delay; this builder is the harness to drive
@@ -2294,10 +2294,10 @@ def build_cubed_sphere(nlev: int, H_max: float, mesh_path: str, n: int = 48,
                                bottom_drag_bg_velocity),
                               ("smc03_bottom_2nd_order",
                                smc03_bottom_2nd_order),
-                              ("barotropic_sw_div_damp_factor",
-                               barotropic_sw_div_damp_factor),
-                              ("barotropic_sw_damp_v",
-                               barotropic_sw_damp_v)) if v is not None}
+                              ("barotropic_duo_d4_bg",
+                               barotropic_duo_d4_bg),
+                              ("barotropic_duo_beta",
+                               barotropic_duo_beta)) if v is not None}
     if _ovr:
         config = config._replace(**_ovr)
         print(f"[setup] cube config override: {_ovr}")
@@ -6734,11 +6734,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(cube-seam-aware), reducing the r-factor / per-cell slope that "
                         "seeds the partial-cell PGF cold-start blowup at under-resolved "
                         "marginal seas. Proven NEMO/ROMS technique.")
-    p.add_argument("--cube-baro-divdamp", type=float, default=None,
-                   help="cube fv3sw barotropic divergence-damping factor (default 120). "
-                        "Crank to test/damp the bathy-driven barotropic cold-start mode 2.")
-    p.add_argument("--cube-baro-dampv", type=float, default=None,
-                   help="cube fv3sw barotropic vorticity-damping coeff (default 0.030).")
+    p.add_argument("--cube-baro-d4-bg", type=float, default=None,
+                   help="cube FV3 duo barotropic del-6 divergence damping d4_bg "
+                        "(OceanConfig.barotropic_duo_d4_bg, default 0.12).")
+    p.add_argument("--cube-baro-beta", type=float, default=None,
+                   help="cube FV3 duo barotropic PG off-centering beta "
+                        "(OceanConfig.barotropic_duo_beta, default 0.4).")
     p.add_argument("--cube-smc03-bottom-2nd", action="store_true",
                    help="cube: smc03 PGF uses the 3-point 2nd-order backward bottom-cell "
                         "density slope (curvature-accurate under the pressure-dependent "
@@ -9014,8 +9015,8 @@ def main() -> int:
             harmonic_cfl_safety=args.cube_harmonic_cfl_safety,
             bathy_smoothing_passes=args.cube_bathy_smoothing,
             smc03_bottom_2nd_order=(True if args.cube_smc03_bottom_2nd else None),
-            barotropic_sw_div_damp_factor=args.cube_baro_divdamp,
-            barotropic_sw_damp_v=args.cube_baro_dampv,
+            barotropic_duo_d4_bg=args.cube_baro_d4_bg,
+            barotropic_duo_beta=args.cube_baro_beta,
         )
         app_grid_type = "cubed_sphere"
     elif args.grid == "mpas":

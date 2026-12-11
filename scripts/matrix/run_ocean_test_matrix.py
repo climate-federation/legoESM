@@ -2843,9 +2843,9 @@ def _create_ocean_setup(tc: TestCase, nlev: int | None = None,
         from legoesm.ocean.state import OceanConfig
 
         n = params["n"]
-        grid = create_cubed_sphere(n)
-        # Cubed-sphere ocean: FV3 C-D grid backend + FV3-faithful fv3sw
-        # barotropic.  The cube cold-start stabilization (60 barotropic
+        grid = create_cubed_sphere(n, gnomonic="ed")
+        # Cubed-sphere ocean: FV3 C-D grid backend + FV3 duo barotropic
+        # (gnomonic_ed cube, the cells the duo runs on).  The cube cold-start stabilization (60 barotropic
         # substeps, raised A_h/K_h, conservation fixer, ``cube_light_diffusion``
         # for wave tests) is the single shared
         # ``cube_matrix_ocean_config_kwargs`` block in

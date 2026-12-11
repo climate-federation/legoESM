@@ -296,10 +296,11 @@ def probe_ocean_cubed_sphere(n_steps=20, dt=600.0, with_fixers=False):
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.state import OceanConfig
 
-    grid = create_cubed_sphere(12)
+    grid = create_cubed_sphere(12, gnomonic="ed")
     z = create_ocean_z_star(8, H_max=4000.0)
     state = rest_state_ocean(grid, z)
-    config = OceanConfig(use_conservation_fixer=with_fixers)
+    config = OceanConfig(use_conservation_fixer=with_fixers,
+                         barotropic_staggering="fv3_duo")
     model = OceanModel(grid, z, config)
     area = grid.area
 
@@ -312,7 +313,8 @@ def probe_ocean_cubed_sphere(n_steps=20, dt=600.0, with_fixers=False):
     v1, hs1 = _ocean_diags_cell(state, grid, z, area, "land_mask")
     return _row("ocean_cubed_sphere_rest", _rel_drift(v0, v1),
                 _rel_drift(hs0, hs1), wall, "OK",
-                f"C12/8L, fixers={with_fixers}; mass=vol, energy=heat+salt")
+                f"C12ed/8L fv3_duo baro, fixers={with_fixers}; mass=vol, "
+                f"energy=heat+salt")
 
 
 def probe_ocean_latlon(n_steps=20, dt=600.0, with_fixers=False):
