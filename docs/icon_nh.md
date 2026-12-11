@@ -98,7 +98,8 @@ oracle was run (see the report's oracle proposal).
 * Not ported: moist physics coupling, IAU, limited area / nesting / nudging,
   vertical nesting, deep atmosphere, adaptive ndyn_substeps (CFL watch mode),
   the extra initial diffusion call of real-data runs, multi-device.
-* Driver: the factory builds the model (flat ground, ICON `sleve_nml` defaults,
+* Driver: the factory builds the model (the driver's terrain product as the
+  SLEVE surface on the column lane, flat otherwise; ICON `sleve_nml` defaults,
   the run's level count) and refuses settings it would ignore (mass / energy
   fixers, `hyperdiff_scale`, `div_damp_scale`, `a_h_scale`).  The ModelDriver
   runs it on the nonhydrostatic COLUMN lane only (next section); without
@@ -114,7 +115,46 @@ column lanes:
 
 * columns = the ICON triangles (`build_icon_column_mesh`); the driver builds
   the ICON grid at grid creation, so every setup-time regrid lands on them;
-* IC: isothermal 300 K rest state, discretely balanced (`isothermal_rest`);
+* terrain: the driver's terrain product on the triangles (`_phis_data / g`)
+  is the SLEVE surface (`icon_topography` to the factory); the column mesh
+  carries its edge neighbours (`cellsOnCell = c2e2c.T`), so `topo_smoothing`
+  passes of the masked diffusion run on the triangles as on the Voronoi lane;
+  a terrain file is binned with exact triangle ownership (the corner ring
+  repeats a vertex; up to 12 corner neighbours per triangle);
+* IC: `ic="default"` isothermal `T_init` rest state over the terrain,
+  discretely balanced (`isothermal_rest`); `ic="era5"` the reanalysis on the
+  model heights (`era5_to_height_columns`, then `state_from_columns`):
+  regrid to the triangle centres, p_s moved barometrically to the terrain
+  with the deepest level's T (every lane's rule), node heights hypsometric
+  from the surface (T_v moist, T dry) over the levels above ground plus the
+  surface (values there by the lanes' log-p rule), T q u v ln p linear in z
+  onto `z_mc`, held constant above the store's top level (ln p isothermal;
+  the 13-level production store tops at 50 hPa, ~20.6 km, under this lane's
+  23.5 km lid), winds to the edges as ICON maps physics winds (each cell's
+  east/north wind on the edge normal in its own frame, `c_lin_e` weighted:
+  `edge_normal_tendency`), `w` from `init_w`, ICON's hydrostatic adjustment
+  (T_v kept).
+  Moist: ERA5's vapour is `q_v`, the other species zero.  Not ICON's own
+  `ifs2icon` (model-level input, its own extrapolation); `ic="standard"`
+  stays refused;
+* `turbulence="none"` surface exchange is IMPLICIT on this lane: the shared
+  bulk law (`make_surface_bulk_physics`) lands on ICON's 50 m bottom layer as
+  heat at fixed volume, relaxing `T_low` to `T_sfc` with
+  `tau ~ dz / ((c_pd/c_vd) C_H sqrt(u^2 + v^2 + 1))`, ~740 s at C_H 4.4e-3 and
+  11 m/s.  The explicit kick overshot `T_sfc` at any `dt > tau` (measured,
+  flat, 230 K air, 10 m/s, analytical SST: +179 K at 1800 s tripped the
+  driver's 400 K bound; 1200/1600 overshot then settled).  The lane sets
+  `ICONColumnModel.surface_heat_gain = c_pd/c_vd`; the driver then builds the
+  exchange as one linearised backward-Euler step over the physics dt with the
+  coefficient frozen (derivative in `T_sfc` / `q_low`, where the law is
+  linear at fixed density), fluxes and rates scaled alike, so sensible heat
+  never carries the layer across the skin and vapour never across
+  `q_sat(T_sfc)`.  (Moist, the charged latent heat's enthalpy correction
+  shifts the heat balance point off `T_sfc` by design.)  Every other lane
+  takes the same implicit step with gain 1 (heat at fixed pressure), via
+  `surface_layer.implicit_bulk_surface_fluxes`; measured, the explicit law
+  crossed the skin there too above 15-19 m/s at an 1800 s physics step on
+  L32/L40 (44 m/s at 600 s);
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)
@@ -210,7 +250,7 @@ column lanes:
   Measured (res 2, 8 levels, Kessler + gray radiation, dt 1800 s, 2 days):
   dry mass rel change < 1e-13; restart 1 + 1 day bitwise (incl. tracers).
   The dry path is bitwise unchanged (6-step dry run vs the previous HEAD).
-* scope: single device, flat terrain; terrain and MPI are refused by name.
+* scope: single device; MPI is refused by name.
 * Hydrostatic lanes unchanged: MPAS, spectral-column and lat-lon decks (4
   steps, gray radiation, fp64) end bitwise identical to the pre-change HEAD.
 * MPAS-NH is NOT wired into the driver (it needs its own adapter; not

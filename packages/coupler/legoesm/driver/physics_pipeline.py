@@ -2048,13 +2048,15 @@ class PhysicsPipeline:
         # bottom-layer T/q kick when no turbulence scheme owns surface
         # exchange.  If turbulence is active, its TurbulenceOutput.shflx /
         # lhflx overrides the bulk values further below.
+        # Implicit over ``dt`` (the interval this tendency is applied over):
+        # sensible heat never carries the lowest layer past T_sfc.
         from legoesm.atmosphere.physics.turbulence.surface_layer import (
-            bottom_layer_surface_kick, constant_bulk_surface_fluxes)
+            bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
         dp_low = self.sigma_coord.layer_thickness_dp(p_s)[..., -1]
-        shflx, lhflx = constant_bulk_surface_fluxes(
+        shflx, lhflx = implicit_bulk_surface_fluxes(
             T[..., -1], q_v[..., -1], u[..., -1], v[..., -1],
             self.sigma_coord.pressure_at_full(p_s)[..., -1], p_s, T_sfc,
-            _C_H, _C_E)
+            _C_H, _C_E, dp_low, dt)
         evap_sfc = None   # the water flux actually applied to the column (set below)
 
         turb_owns_surface = (
@@ -2156,7 +2158,7 @@ class PhysicsPipeline:
         dT_dt = dT_dt_rad + dT_dt_conv + dT_dt_micro
         dq_v_dt = dq_v_dt_conv + dq_v_dt_micro
 
-        # Apply the explicit bottom-level surface kick from the bulk path OR
+        # Apply the bottom-level surface kick from the (implicit) bulk path OR
         # the coupler override — only when NO scheme owns surface exchange
         # (``not turb_owns_surface``); a turbulence scheme instead receives
         # the prescribed flux as its diffusion bottom BC via the config fold

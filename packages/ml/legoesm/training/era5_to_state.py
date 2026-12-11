@@ -2037,6 +2037,106 @@ def era5_to_mpas_carry(
     )
 
 
+def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
+                           moist: bool) -> dict:
+    """ERA5 pressure levels -> columns on HEIGHT levels (a height-based core,
+    e.g. ICON-NH).
+
+    1. KD-tree inverse-distance regrid of T, q, u, v (geographic), p_s and the
+       raw surface geopotential to the column centres ``lat``/``lon`` [rad]
+       (the MPAS / FV3-duo route).
+    2. p_s moved barometrically from the raw ERA5 terrain to the model's
+       dynamics terrain ``z_s`` [m] with the deepest level's T
+       (:func:`_apply_phis_hydrostatic_adjustment`, the rule of every lane;
+       a zero-filled raw geopotential under real terrain is refused there).
+    3. Column nodes: the ERA5 levels strictly above ground (``p < p_s``) plus
+       the surface ``(p_s, z_s)``, whose T, q, u, v come from the lanes'
+       log-p rule (:func:`interp_pressure_to_sigma` at ``p = p_s``: linear in
+       ln p between the bracketing levels, constant beyond the deepest).
+       Below-ground levels are not used.
+    4. Node heights: the shared hydrostatic geopotential
+       (:func:`hydrostatic_geopotential`, exact in ln p per layer) with the
+       nodes as half levels and the layer T, q the nodes' mean; dry: q = 0
+       (the dry core's balance has no vapour).
+    5. Above the top ERA5 level T, q, u, v are held constant and ln p
+       continues isothermally at the top node's ``T_v`` -- the lanes'
+       hold-constant rule (vote 2026-12-05, author/codex/GLM: B/B/B).
+    6. T, q, u, v and ln p linear in z onto ``z_target`` (``jnp.interp`` per
+       column; exact for an isothermal atmosphere, where ln p is linear in z).
+
+    ``z_target`` ``(nC, nlev)`` [m] must lie above ``z_s``.  Returns numpy
+    (dtype from JAX's x64 setting: float64 under x64, else float32) ``T, q, u, v, p`` ``(nC, nlev)`` (q specific, >= 0) and
+    ``n_above_top`` (target points above the top ERA5 level).
+    """
+    import jax
+
+    from legoesm.atmosphere.physics._shared import (
+        hydrostatic_geopotential, virtual_temperature,
+    )
+    from legoesm.grids.regridding import (
+        compute_latlon_to_voronoi_weights, regrid_scalar,
+    )
+
+    w = compute_latlon_to_voronoi_weights(
+        np.asarray(era5.lat), np.asarray(era5.lon), np.asarray(lat), np.asarray(lon))
+
+    def rg(a):
+        return np.asarray(regrid_scalar(jnp.asarray(a), w), dtype=np.float64)
+
+    T, q, u, v = rg(era5.T), np.maximum(rg(era5.q), 0.0), rg(era5.u), rg(era5.v)
+    z_s = np.asarray(z_s, dtype=np.float64)
+    _, p_s = _apply_phis_hydrostatic_adjustment(
+        rg(era5.phis), constants.g * z_s, rg(era5.p_s), T[:, -1],
+        sigma=None, is_hybrid=False)
+    p_s = np.asarray(p_s, dtype=np.float64)
+    plev = np.asarray(era5.plev_Pa, dtype=np.float64)        # ascending
+
+    def at_ps(f):
+        return np.asarray(interp_pressure_to_sigma(
+            jnp.asarray(f), jnp.asarray(plev), jnp.asarray(p_s), None,
+            p_full=jnp.asarray(p_s)[:, None]))[:, 0]
+
+    above = plev[None, :] < p_s[:, None]
+    P = np.concatenate([np.where(above, plev[None, :], p_s[:, None]), p_s[:, None]], axis=1)
+
+    def nodes(f):
+        fs = at_ps(f)
+        return np.concatenate([np.where(above, f, fs[:, None]), fs[:, None]], axis=1)
+
+    fields = {"T": nodes(T), "q": nodes(q), "u": nodes(u), "v": nodes(v)}
+    # node heights: the nodes are the integrator's half levels, the layers'
+    # T, q the two nodes' mean (q = 0 dry: the dry core's balance has no
+    # vapour); below-ground nodes sit at p_s (zero thickness)
+    q_bal = fields["q"] if moist else np.zeros_like(fields["q"])
+    _, geo_half = hydrostatic_geopotential(
+        0.5 * (fields["T"][:, :-1] + fields["T"][:, 1:]),
+        0.5 * (q_bal[:, :-1] + q_bal[:, 1:]), P)
+    z = z_s[:, None] + np.asarray(geo_half) / constants.g
+    z_target = np.asarray(z_target, dtype=np.float64)
+    if np.any(z_target < z_s[:, None]):
+        raise ValueError("era5_to_height_columns: a target height lies below "
+                         "the model terrain z_s")
+    n_above_top = int(np.sum(z_target > z[:, :1]))
+    # extension node above every target: T, q, u, v held, p barometric at the
+    # top node's T_v
+    z_ext = max(float(np.max(z_target)), float(np.max(z[:, 0]))) + 1000.0
+    _, p_ext = _apply_phis_hydrostatic_adjustment(
+        constants.g * z[:, 0], constants.g * z_ext, P[:, 0],
+        virtual_temperature(fields["T"][:, 0], q_bal[:, 0]),
+        sigma=None, is_hybrid=False)
+    z = np.concatenate([np.full_like(z_s, z_ext)[:, None], z], axis=1)
+    fields = {k: np.concatenate([f[:, :1], f], axis=1) for k, f in fields.items()}
+    fields["lnP"] = np.log(np.concatenate([np.asarray(p_ext)[:, None], P], axis=1))
+    # linear in z, column by column (nodes reversed: z increasing)
+    interp = jax.vmap(jnp.interp)
+    zn = jnp.asarray(z[:, ::-1])
+    out = {k: np.asarray(interp(jnp.asarray(z_target), zn, jnp.asarray(f[:, ::-1])))
+           for k, f in fields.items()}
+    out["p"] = np.exp(out.pop("lnP"))
+    out["n_above_top"] = n_above_top
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

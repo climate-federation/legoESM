@@ -38,8 +38,7 @@ import math
 
 import jax.numpy as jnp
 
-from legoesm.atmosphere.physics._shared import virtual_temperature
-from legoesm.constants import R_d
+from legoesm.atmosphere.physics._shared import hydrostatic_geopotential
 
 from ._ifs_cumastrn import IfsTunables, cumastrn
 from .._ifs_thermo import lego_thermo, satur_qsat
@@ -80,20 +79,6 @@ _NOSUPPLY_FIELDS = ("ifs_shallow_nosupply", "ifs_shallow_supply_width_w_m2",
                     "ifs_hard_switches", "ifs_openifs_cloud_top_fixer",
                     "ifs_enthalpy_conservation")
 _READ_FIELDS = ("use_ifs_ascent", "dx_m") + _TUNABLES + _NOSUPPLY_FIELDS
-
-
-def _hydrostatic_geopotential(T, q_v, p_half):
-    """Surface-relative hydrostatic geopotential, surface-last.
-
-    geo_half[:, nlev] = 0; layer increments R_d*Tv*ln(p_lo/p_hi) are summed
-    from the surface upward; geo_full is the half-level midpoint.
-    """
-    geo_half = jnp.zeros_like(p_half)
-    Tv = virtual_temperature(T, q_v)
-    dphi = R_d * Tv * jnp.log(p_half[:, 1:] / p_half[:, :-1])
-    geo_half = geo_half.at[:, :-1].set(jnp.cumsum(dphi[:, ::-1], axis=1)[:, ::-1])
-    geo_full = 0.5 * (geo_half[:, :-1] + geo_half[:, 1:])
-    return geo_full, geo_half
 
 
 def _check_config(config):
@@ -157,7 +142,7 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     lhf_w_m2 = jnp.asarray(lhf_w_m2, T.dtype)
     zero = jnp.zeros_like(T)
     z = lambda a: zero if a is None else a
-    geo_full, geo_half = _hydrostatic_geopotential(T, q_v, p_half)
+    geo_full, geo_half = hydrostatic_geopotential(T, q_v, p_half)
     ptent, ptenq = z(dT_dt_other), z(dq_dt_other)
     ncol = T.shape[0]
     pgaw = jnp.full((ncol,), (config.dx_m / (2.0 * th.RA)) ** 2 / math.pi, T.dtype)

@@ -1056,9 +1056,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 "so both would apply it.")
         from legoesm.atmosphere.physics.turbulence.integration import (
             make_surface_bulk_physics)
-        _C_H, _C_E, _latent = surface_bulk_coeffs
-        tagged_fns.append((make_surface_bulk_physics(_C_H, _C_E, _latent),
-                           False, None))
+        _C_H, _C_E, _latent, _gain, _bulk_dt = _surface_bulk_args(
+            surface_bulk_coeffs, dt)
+        tagged_fns.append((make_surface_bulk_physics(
+            _C_H, _C_E, _latent, _bulk_dt, _gain), False, None))
     if config.microphysics.scheme != "none":
         # The run's BUILT cloud config (MPAS lane: _standalone_cloud_config),
         # never a default one: the aist rh ramps are run parameters.
@@ -1937,6 +1938,21 @@ def _sfc_add(acc, sfc, w=1.0):
             None if (acc[1] is None or pf is None) else acc[1] + w * pf)
 
 
+def _surface_bulk_args(coeffs, dt):
+    """``(C_H, C_E, latent[, heat_gain[, implicit_dt]])`` ->
+    ``(C_H, C_E, latent, heat_gain, implicit_dt)``.  ``heat_gain`` defaults
+    to 1 (heat added at fixed pressure); ``implicit_dt`` to the physics
+    ``dt``, override it where the lane applies the tendency over a longer
+    interval (leapfrog: ``2 dt``)."""
+    if len(coeffs) not in (3, 4, 5):
+        raise ValueError(
+            "surface_bulk_coeffs is (C_H, C_E, latent[, heat_gain[, "
+            f"implicit_dt]]); got {len(coeffs)} entries")
+    C_H, C_E, latent, *rest = coeffs
+    gain = float(rest[0]) if rest else 1.0
+    return C_H, C_E, latent, gain, float(rest[1]) if len(rest) > 1 else dt
+
+
 def _make_spectral_pe_combined(
     config: PhysicsConfig, dt: float,
     sfc_albedo_override=None, sfc_emissivity_override=None,
@@ -2006,8 +2022,14 @@ def _make_spectral_pe_combined(
                 "so both would apply it.")
         from legoesm.atmosphere.physics.turbulence.integration import (
             make_spectral_surface_bulk_physics)
+        _C_H, _C_E, _latent, _gain, _bulk_dt = _surface_bulk_args(
+            surface_bulk_coeffs, dt)
+        if _gain != 1.0:
+            raise ValueError(
+                f"surface_bulk_coeffs heat_gain={_gain}: the spectral lane "
+                "adds heat at fixed pressure (gain 1)")
         tagged_fns.append((make_spectral_surface_bulk_physics(
-            *surface_bulk_coeffs), False, None))
+            _C_H, _C_E, _latent, _bulk_dt), False, None))
     if config.microphysics.scheme != "none":
         # The run's built cloud config: the aist rh ramps are run parameters.
         _micro_fn = make_microphysics_physics(

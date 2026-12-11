@@ -4343,7 +4343,10 @@ class ModelDriver:
             self.config, self.grid, self.sigma, coeff_grid=coeff_grid,
             fv3_duo_bundle=getattr(self, "_fv3_duo_bundle", None),
             latlon_native_grid=getattr(self, "_latlon_native_grid", None),
-            icon_native_grid=getattr(self, "_icon_native_grid", None))
+            icon_native_grid=getattr(self, "_icon_native_grid", None),
+            icon_topography=(
+                None if getattr(self, "_icon_native_grid", None) is None
+                else np.asarray(self._phis_data, dtype=np.float64) / constants.g))
         from legoesm.driver.component_factory import refuse_unwired_driver_lane
         refuse_unwired_driver_lane(self.model)
         if self._column_model() is not None:
@@ -13019,6 +13022,27 @@ class ModelDriver:
             raise NotImplementedError(
                 "fv3_duo column lane threads no ensemble axis")
 
+    def _era5_height_columns(self, lat, lon, z_s, z_target, *, moist):
+        """The run's ERA5 IC (``ic_path`` at ``start_year``) on a height-based
+        lane's columns: :func:`era5_to_height_columns` (the ICON-NH column
+        lane)."""
+        from legoesm.training.era5_to_state import (
+            era5_to_height_columns, load_era5_ic,
+        )
+        cfg = self.config
+        if not cfg.ic_path:
+            raise ValueError("ic='era5' needs ic_path")
+        col = era5_to_height_columns(
+            load_era5_ic(cfg.ic_path, cfg.start_year,
+                         allow_flat_phis=cfg.era5_allow_flat_phis),
+            lat, lon, z_s, z_target, moist=moist)
+        logger.info(
+            "  ERA5 IC on height levels: %s year %s; %d of %d points above the "
+            "store's top level (held constant); lowest-level p [%.0f, %.0f] Pa",
+            cfg.ic_path, cfg.start_year, col["n_above_top"], col["T"].size,
+            float(np.min(col["p"][:, -1])), float(np.max(col["p"][:, -1])))
+        return col
+
     def _latlon_column_init_state(self, col) -> None:
         """The lat-lon / spectral column lane's fresh IC: the native lane's
         own IC (``_init_state`` on the NATIVE grid with the native-shaped
@@ -14274,6 +14298,11 @@ class ModelDriver:
             if (cfg.turbulence == "none" and cfg.surface_bulk_scheme == "constant"
                 and cfg.physics_parameterization == "none")
             else None)
+        # ICON-NH adds the heat at fixed volume: its implicit step needs the
+        # c_pd/c_vd gain (every other lane: 1)
+        _sfc_gain = getattr(self.model, "surface_heat_gain", None)
+        if _sfc_bulk_coeffs is not None and _sfc_gain is not None:
+            _sfc_bulk_coeffs = _sfc_bulk_coeffs + (float(_sfc_gain),)
         if cfg.cld_macmic_num_steps > 1:
             logger.info(
                 f"  CAM macmic sub-cycle: turbulence + microphysics run "
@@ -18273,6 +18302,11 @@ class ModelDriver:
             if (cfg.turbulence == "none" and cfg.surface_bulk_scheme == "constant"
                 and cfg.physics_parameterization == "none")
             else None)
+        # implicit surface exchange over the interval the tendency is applied
+        # (leapfrog: 2 DT, as the spectral implicit hyperdiffusion; the
+        # Euler start-up step then over-damps, never crosses)
+        _sp_bulk_dt = (2.0 * DT if "leapfrog" in str(getattr(
+            self.model.config, "time_integrator", "ssp_rk3")).lower() else DT)
 
         # Precompute spectral transform constants
         _im_over_a = 1j * self.grid.ms.astype(jnp.float64) / a
@@ -18346,14 +18380,15 @@ class ModelDriver:
 
             if _sp_bulk is not None:
                 from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    bottom_layer_surface_kick, constant_bulk_surface_fluxes)
+                    bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
                 _zero_low = jnp.zeros_like(T_g[..., -1])
-                _shflx, _ = constant_bulk_surface_fluxes(
+                _dp_low = self.sigma.layer_thickness_dp(p_s_g)[..., -1]
+                _shflx, _ = implicit_bulk_surface_fluxes(
                     T_g[..., -1], _zero_low, u_g[..., -1], v_g[..., -1],
-                    p_full[..., -1], p_s_g, T_sfc, *_sp_bulk)
+                    p_full[..., -1], p_s_g, T_sfc, *_sp_bulk, _dp_low,
+                    _sp_bulk_dt)
                 _dT_low, _, _ = bottom_layer_surface_kick(
-                    _shflx, _zero_low, T_sfc,
-                    self.sigma.layer_thickness_dp(p_s_g)[..., -1])
+                    _shflx, _zero_low, T_sfc, _dp_low)
                 dT_dt_rad = dT_dt_rad.at[..., -1].add(_dT_low)
 
             # Rayleigh friction
@@ -18474,7 +18509,7 @@ class ModelDriver:
             _combined_fn = make_physics(
                 phys_cfg, model_type="spectral_pe", dt=DT,
                 surface_bulk_coeffs=(None if _sp_bulk is None
-                                     else (*_sp_bulk, True)),
+                                     else (*_sp_bulk, True, 1.0, _sp_bulk_dt)),
             )
 
             def _amip_physics_fn(state, grid, sigma_coord, forcing_data=None,
@@ -19208,7 +19243,8 @@ class ModelDriver:
         from legoesm.atmosphere.physics.turbulence.integration import (
             make_surface_bulk_physics)
         from legoesm.forcing.surface_utils import blend_surface_temperature
-        bulk = make_surface_bulk_physics(float(cfg.C_H), float(cfg.C_E))
+        bulk = make_surface_bulk_physics(float(cfg.C_H), float(cfg.C_E), True,
+                                         float(cfg.dycore.dt))
         n_lat, n_lon = int(self.grid.n_lat), int(self.grid.n_lon)
 
         def _flat(x):

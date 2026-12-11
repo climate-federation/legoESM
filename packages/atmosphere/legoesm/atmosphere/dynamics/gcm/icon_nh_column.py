@@ -188,7 +188,8 @@ def build_icon_column_mesh(grid, omega: float) -> ColumnMesh:
         nCells=int(grid.n_cells), grid_lat=lat, grid_lon=lon,
         grid_shape_2d=(int(grid.n_cells),), lat=lat, lon=lon,
         cornerLat=jnp.asarray(vlat[ring]), cornerLon=jnp.asarray(vlon[ring]),
-        radius=float(grid.radius), omega=float(omega))
+        radius=float(grid.radius), omega=float(omega),
+        cellsOnCell=jnp.asarray(np.asarray(grid.c2e2c).T))
 
 
 def _cell_basis(g):
@@ -239,6 +240,12 @@ class ICONColumnState(NamedTuple):
 
 class ICONColumnModel:
     """An :class:`ICONNonhydrostaticModel` behind the column loop's contract."""
+
+    #: temperature change per unit of a physics ``dT``: heat lands at fixed
+    #: volume (apply_tendencies).  The driver hands it to the bulk surface
+    #: exchange, which then steps implicitly; the moist lane's c_v (>= c_vd)
+    #: makes the real gain smaller, so the step over-damps, never crosses
+    surface_heat_gain = constants.c_pd / constants.c_vd
 
     def __init__(self, dyn: ICONNonhydrostaticModel, sigma_coord, mesh: ColumnMesh,
                  tracer_names=(), T_init: float = 300.0):
@@ -334,14 +341,15 @@ class ICONColumnModel:
         return self._native_of(state)
 
     def init_state(self, driver) -> None:
-        """Fresh IC: isothermal (``T_init``) atmosphere at rest over the run's
-        terrain, discretely balanced (ICON's adjustment); tracers zero."""
+        """Fresh IC over the run's terrain, discretely balanced (ICON's
+        adjustment): ``ic="era5"`` the reanalysis (:meth:`_era5_ic`), else an
+        isothermal (``T_init``) atmosphere at rest; tracers zero but ERA5's
+        vapour."""
         from .icon_nh_ic import isothermal_rest
         # dry deck: the registry's water names are not carried (the lat-lon /
         # spectral / MPAS lanes' rule); moist schemes are refused at the
         # factory, and a tracer tendency the lane does not carry raises at
         # the first physics trace (apply_tendencies)
-        nat = isothermal_rest(self.grid, self.dyn.metrics, T0=self.T_init)
         cfg = driver.config
         if (cfg.microphysics != "none" or cfg.convection != "none"
                 or cfg.turbulence != "none"):
@@ -355,14 +363,43 @@ class ICONColumnModel:
             self.tracer_names = tuple(driver.tracer_registry.names)
             self.moist = True
             self._fns = {}
-            nat = self._moist_ic(nat, driver)
-        elif self.tracer_names:
-            nat = nat._replace(
-                tracers=jnp.zeros(nat.rho.shape + (len(self.tracer_names),), nat.rho.dtype),
-                marchuk_even=jnp.asarray(0.0, nat.rho.dtype))
+        if cfg.ic == "era5":
+            nat = self._era5_ic(driver)
+        elif self.moist:
+            nat = self._moist_ic(isothermal_rest(self.grid, self.dyn.metrics,
+                                                 T0=self.T_init), driver)
+        else:
+            nat = isothermal_rest(self.grid, self.dyn.metrics, T0=self.T_init)
+            if self.tracer_names:
+                nat = nat._replace(
+                    tracers=jnp.zeros(nat.rho.shape + (len(self.tracer_names),),
+                                      nat.rho.dtype),
+                    marchuk_even=jnp.asarray(0.0, nat.rho.dtype))
         driver.state = self._view(nat)
         driver.tracers = {nm: f.data for nm, f in (driver.state.tracers or {}).items()}
         driver._state_template = driver.state
+
+    def _era5_ic(self, driver):
+        """The driver's ERA5 IC on this lane's heights
+        (``driver._era5_height_columns``: p_s moved to the dynamics terrain,
+        held constant above the store's top level), then
+        :func:`state_from_columns`.  Moist: ``T_v`` from ERA5's vapour (the
+        ``q_v`` slot), the other species zero; dry: vapour dropped."""
+        from .icon_nh_ic import state_from_columns
+        g, m = self.grid, self.dyn.metrics
+        col = driver._era5_height_columns(g.cell_lat, g.cell_lon, m.topography, m.z_mc,
+                                          moist=self.moist)
+        trc, T_v = None, col["T"]
+        if self.tracer_names:
+            trc = np.zeros(col["T"].shape + (len(self.tracer_names),))
+            if self.moist and "q_v" in self.tracer_names:
+                trc[:, :, self.tracer_names.index("q_v")] = col["q"]
+            trc = jnp.asarray(trc)
+            if self.moist:
+                T_v = col["T"] * np.asarray(tv_factor(trc, self.tracer_names))
+        # cell (east, north) wind to the edges as ICON maps physics winds
+        vn = edge_normal_tendency(jnp.asarray(col["u"]), jnp.asarray(col["v"]), g)
+        return state_from_columns(g, m, T_v=T_v, p=col["p"], vn=vn, tracers=trc)
 
     def _moist_ic(self, nat, driver):
         """Moist IC: the driver's humidity rule on this column (``q_v = rh_init
