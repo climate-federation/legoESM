@@ -1595,3 +1595,99 @@ def load_real_topography(
     phis = jnp.asarray(constants.g * z_s.reshape(shape))
     f_land = jnp.asarray(np.clip(f_land, 0.0, 1.0).reshape(shape))
     return phis, f_land
+
+
+TOFD_SGH30_METHOD = "periodic_polar_bilinear_on_variance"
+
+# CAM SGH30 is independent of the GWD SSO product: no scale heuristic,
+# threshold, land renormalization or second interpolation is appropriate.
+def tofd_mesh_sha256(mesh):
+    """Fingerprint the canonical fp64 MPAS geometry and cell/edge ordering."""
+    import hashlib
+    h = hashlib.sha256()
+    for key in ("latCell", "lonCell", "areaCell", "dcEdge", "dvEdge", "angleEdge",
+                "edgesOnCell", "cellsOnEdge"):
+        a = np.asarray(getattr(mesh, key))
+        a = np.ascontiguousarray(a, dtype="<i8" if a.dtype.kind in "iu" else "<f8")
+        h.update(key.encode())
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
+def build_tofd_sgh30_asset(mesh, source_path, output_path):
+    """Create a separate MPAS SGH30 asset using periodic/polar bilinear variance.
+
+    Source is the user-pinned CESM FV product. Returns the output SHA256.
+    The public loader below validates identity; this builder owns use of the
+    existing private remapper within its defining module.
+    """
+    import hashlib
+    from pathlib import Path
+    import xarray as xr
+    source_path, output_path = Path(source_path), Path(output_path)
+    source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    pinned = "52eeed85b744338998987c01dbf84419c505023233fb1232db5a4b45a437924b"
+    if source_sha != pinned:
+        raise ValueError("TOFD SGH30 source checksum mismatch")
+    with xr.open_dataset(source_path) as ds:
+        h = ds["SGH30"]
+        if h.dims != ("lat", "lon") or h.attrs.get("units") != "m":
+            raise ValueError("SGH30 must be metres on (lat, lon), without transposition")
+        a = np.asarray(h)
+        if not np.all(np.isfinite(a)) or np.any(a < 0):
+            raise ValueError("SGH30 must be finite and nonnegative")
+        lat, lon = np.asarray(ds.lat), np.asarray(ds.lon)
+        if not np.all(np.diff(lat) > 0) or not np.all(np.diff(lon) > 0):
+            raise ValueError("SGH30 axes must be increasing")
+        variance = _regrid_to_target(lat, lon, a*a,
+                                    np.rad2deg(np.asarray(mesh.latCell)),
+                                    np.rad2deg(np.asarray(mesh.lonCell)) % 360)
+    target = xr.Dataset(
+        {"SGH30": (("nCells",), np.sqrt(variance), {"units": "m"}),
+         "cell_id": (("nCells",), np.arange(mesh.nCells, dtype=np.int64)),
+         "latCell": (("nCells",), np.asarray(mesh.latCell, dtype=np.float64)),
+         "lonCell": (("nCells",), np.asarray(mesh.lonCell, dtype=np.float64))},
+        attrs={"mesh_sha256": tofd_mesh_sha256(mesh), "source_sha256": source_sha,
+               "source_basename": source_path.name,
+               "cam_commit": "a03b84b7c4e34f965b115686f22a043b85739e56",
+               "remap_method": TOFD_SGH30_METHOD,
+               "known_difference": "remapped FV product; not native MPAS sub-3km topography"})
+    target.to_netcdf(output_path)
+    sha = hashlib.sha256(output_path.read_bytes()).hexdigest()
+    output_path.with_suffix(output_path.suffix + ".sha256").write_text(sha + "  " + output_path.name + "\n")
+    return sha
+
+
+def load_tofd_sgh30(mesh, path, expected_sha256):
+    """Load checksummed MPAS SGH30; mesh=None checks the file before grid setup."""
+    import hashlib
+    from pathlib import Path
+    import xarray as xr
+    if not path or not Path(path).is_file():
+        raise ValueError("tofd_beljaars requires an existing tofd_sgh30_path")
+    if (len(expected_sha256) != 64
+            or any(x not in "0123456789abcdef" for x in expected_sha256)):
+        raise ValueError("tofd_beljaars requires a lowercase SHA256 tofd_sgh30_sha256")
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError("TOFD SGH30 asset checksum mismatch")
+    with xr.open_dataset(path) as ds:
+        required = {"SGH30", "cell_id", "latCell", "lonCell"}
+        if not required.issubset(ds.variables):
+            raise ValueError("TOFD SGH30 asset is missing SGH30 or mesh identity fields")
+        if ds.attrs.get("remap_method") != TOFD_SGH30_METHOD:
+            raise ValueError("unknown TOFD SGH30 remap method")
+        if mesh is not None and ds.attrs.get("mesh_sha256") != tofd_mesh_sha256(mesh):
+            raise ValueError("TOFD SGH30 mesh checksum mismatch")
+        if ds.SGH30.dims != ("nCells",) or ds.SGH30.attrs.get("units") != "m":
+            raise ValueError("TOFD SGH30 must be metres on nCells")
+        ncell = ds.sizes["nCells"] if mesh is None else mesh.nCells
+        if not np.array_equal(ds.cell_id, np.arange(ncell)):
+            raise ValueError("TOFD SGH30 cell IDs mismatch")
+        for key in ("latCell", "lonCell"):
+            if mesh is not None and not np.array_equal(ds[key], np.asarray(getattr(mesh, key))):
+                raise ValueError("TOFD SGH30 coordinates mismatch")
+        a = np.asarray(ds.SGH30)
+        if not np.all(np.isfinite(a)) or np.any(a < 0):
+            raise ValueError("TOFD SGH30 must be finite nonnegative metres")
+        return jnp.asarray(a)
