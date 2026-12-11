@@ -11,10 +11,11 @@ It exists so a port whose oracle solves its band systems with LAPACK (CLUBB
 
 The column range ``j..JU`` of ``dgbtf2`` and the reference BLAS skips of an
 exactly-zero ``y`` (``dger``) or ``x(j)`` (``dtbsv``) are reproduced, so an
-overflowing multiplier never meets a ``0`` it would turn into ``NaN``; the
-reverse pass is the analytic adjoint below, so these selections never reach a
-derivative.  The pivot choice is a selection between two exact eliminations of
-the same system, not a limit on the solution, so it is not smoothed.
+overflowing multiplier never meets a ``0`` it would turn into ``NaN``; every
+derivative is a further solve by the same elimination (below), so these
+selections never reach a derivative.  The pivot choice is a selection between
+two exact eliminations of the same system, not a limit on the solution, so it
+is not smoothed.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ import jax.numpy as jnp
 from jax import lax
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(2, 3))
 def lapack_band_solve(bands: jax.Array, rhs: jax.Array, kl: int, ku: int) -> jax.Array:
     """Solve ``A x = rhs`` for a banded ``A`` as reference LAPACK ``dgbsv``.
 
@@ -45,18 +45,25 @@ def lapack_band_solve(bands: jax.Array, rhs: jax.Array, kl: int, ku: int) -> jax
     -------
     jax.Array, shape ``(*batch, n)``
 
-    Differentiability: a ``custom_vjp`` gives the adjoint of the linear solve
-    (``λ = A⁻ᵀ x̄`` by the same routine on the transposed bands, ``Ā = −λ xᵀ``
-    on the band), not of the elimination, so a tiny pivot cannot overflow the
-    reverse pass the way ``1/pivot²`` in raw autodiff does.  Reverse mode only.
+    Differentiability: ``jax.lax.custom_linear_solve`` differentiates the
+    linear solve, not the elimination, in every mode (``jax.jvp``/``jacfwd``,
+    ``jax.grad`` and higher orders): forward ``ẋ = A⁻¹(ṙ − Ȧ x)``, reverse
+    ``λ = A⁻ᵀ x̄`` (this routine on the transposed bands) and ``Ā = −λ xᵀ`` on
+    the band, so a tiny pivot cannot overflow a derivative the way ``1/pivot²``
+    in raw autodiff does.
     """
-    return _band_solve_impl(bands, rhs, kl, ku)
-
-
-def _band_solve_impl(bands, rhs, kl, ku, skips=True):
     nb = ku + kl + 1
     if bands.shape != (nb, *rhs.shape):
         raise ValueError(f"bands shape {bands.shape} != {(nb, *rhs.shape)}")
+    return lax.custom_linear_solve(
+        partial(_band_matvec, bands, kl=kl, ku=ku),
+        jnp.asarray(rhs, jnp.result_type(bands, rhs)),
+        lambda _matvec, r: _band_solve_impl(bands, r, kl, ku),
+        lambda _vecmat, r: _band_solve_impl(_transposed_bands(bands, kl, ku), r, ku, kl))
+
+
+def _band_solve_impl(bands, rhs, kl, ku):
+    nb = ku + kl + 1
     n = bands.shape[-1]
     batch = rhs.shape[:-1]
     dtype = jnp.result_type(bands, rhs)
@@ -95,10 +102,10 @@ def _band_solve_impl(bands, rhs, kl, ku, skips=True):
         cand = jnp.where(live[:, None], jnp.abs(blk[:, 0]), -1.0)
         jp = jnp.argmax(cand, axis=0)                           # idamax: first max
         prow = jnp.take_along_axis(blk, jp[None, None, :], axis=0)[0]
-        nz = (prow[0] != 0.0) | (not skips)                     # else singular: skip
+        nz = prow[0] != 0.0                                     # else singular: skip
         jp = jp.astype(ju.dtype)
         ju = jnp.where(nz, jnp.maximum(ju, jnp.minimum(j + ku + jp, n - 1)).astype(ju.dtype), ju)
-        cols = ((j + b_idx)[:, None] <= ju[None, :]) | (not skips)  # (kv+1, B): j..JU
+        cols = (j + b_idx)[:, None] <= ju[None, :]              # (kv+1, B): j..JU
         is_p = a_idx[:, None] == jp[None, :]
         swap = nz[None, None, :] & cols[None]
         blk = jnp.where(swap & (a_idx == 0)[:, None, None], prow[None],
@@ -108,7 +115,7 @@ def _band_solve_impl(bands, rhs, kl, ku, skips=True):
         mult = jnp.where(rows, blk[1:, 0] * (1.0 / piv), blk[1:, 0])   # dscal by 1/pivot
         y = blk[0, 1:]
         upd = blk[1:, 1:] + mult[:, None] * (-y)[None]          # dger, alpha = -1
-        keep = rows[:, None, :] & (cols[1:] & ((y != 0.0) | (not skips)))[None]  # dger skips y == 0
+        keep = rows[:, None, :] & (cols[1:] & (y != 0.0))[None]  # dger skips y == 0
         blk = blk.at[1:, 0].set(mult).at[1:, 1:].set(jnp.where(keep, upd, blk[1:, 1:]))
         win = win.at[r_idx, c_idx].set(blk)
         ab = lax.dynamic_update_slice_in_dim(ab, win, j, axis=1)
@@ -131,7 +138,7 @@ def _band_solve_impl(bands, rhs, kl, ku, skips=True):
         lcol = lax.dynamic_index_in_dim(ab, j, axis=1, keepdims=False)[kv + 1:]
         lm = jnp.minimum(kl, n - 1 - j)
         upd = w[1:] + lcol * (-w[0])[None]
-        keep = (a_idx[1:] <= lm)[:, None] & ((w[0] != 0.0) | (not skips))[None]  # dger skips y == 0
+        keep = (a_idx[1:] <= lm)[:, None] & (w[0] != 0.0)[None]  # dger skips y == 0
         w = w.at[1:].set(jnp.where(keep, upd, w[1:]))
         return lax.dynamic_update_slice_in_dim(xp, w, j, axis=0)
 
@@ -143,7 +150,7 @@ def _band_solve_impl(bands, rhs, kl, ku, skips=True):
         j = n - 1 - t
         w = lax.dynamic_slice_in_dim(xb, j, kv + 1, axis=0)     # x[j-kv .. j]
         col = lax.dynamic_index_in_dim(ab, j, axis=1, keepdims=False)[:kv + 1]
-        go = (w[kv] != 0.0) | (not skips)                      # dtbsv skips x(j) == 0
+        go = w[kv] != 0.0                                      # dtbsv skips x(j) == 0
         xj = jnp.where(go, w[kv] / jnp.where(go, col[kv], 1.0), w[kv])
         w = w.at[kv].set(xj).at[:kv].set(
             jnp.where(go[None], w[:kv] - xj[None] * col[:kv], w[:kv]))
@@ -166,42 +173,28 @@ def _shift(v, s):
     return v
 
 
-def _band_solve_fwd(bands, rhs, kl, ku):
-    # Under differentiation the primal is the skip-free elimination (equal to
-    # the skipping one up to the sign of a zero when finite), so a higher-order
-    # pass differentiating this rule sees no zero-selection; the skipping solve
-    # is used only when the skip-free one overflowed.
-    x = _finite_or_skipping(bands, rhs, kl, ku)
-    return x, (bands, x, jnp.zeros((), rhs.dtype))
-
-
-def _finite_or_skipping(bands, rhs, kl, ku):
-    ok = jnp.all(jnp.isfinite(lax.stop_gradient(
-        _band_solve_impl(bands, rhs, kl, ku, skips=False))))
-    # Whole-solve switch (not per entry): an overflow inside the skip-free
-    # elimination poisons its derivatives everywhere, finite entries included.
-    # Both solves sit INSIDE the branches so the overflowed one never enters
-    # the derivative.
-    return lax.cond(ok, lambda: _band_solve_impl(bands, rhs, kl, ku, skips=False),
-                    lambda: _band_solve_impl(bands, rhs, kl, ku))
-
-
-def _band_solve_bwd(kl, ku, res, x_bar):
-    bands, x, rhs_dtype_tag = res
+def _transposed_bands(bands, kl, ku):
+    """Band storage of ``Aᵀ`` (``kl' = ku``, ``ku' = kl``): band ``b'`` holds
+    ``Aᵀ[k, k+kl-b'] = A[k+kl-b', k] = bands[nb-1-b'][k+kl-b']``."""
     nb = kl + ku + 1
-    # Aᵀ is banded with kl' = ku, ku' = kl: band b' holds Aᵀ[k, k+kl-b'] =
-    # A[k+kl-b', k] = bands[nb-1-b'][k+kl-b'].
-    bands_t = jnp.stack([_shift(bands[nb - 1 - b], kl - b) for b in range(nb)])
-    # Skip-free adjoint solve (overflow aside): BLAS zero-skips would cut the
-    # derivative a second-order reverse pass takes here (A = 2I, rhs = 0).
-    lam = _finite_or_skipping(bands_t, x_bar, ku, kl)
-    bands_bar = jnp.stack([-lam * _shift(x, ku - b) for b in range(nb)])
-    # entries outside the matrix carry no derivative
+    return jnp.stack([_shift(bands[nb - 1 - b], kl - b) for b in range(nb)])
+
+
+def _band_matvec(bands, x, kl, ku):
+    """``A x`` for the band storage of :func:`lapack_band_solve`; entries outside
+    the matrix multiply nothing.  ``custom_linear_solve`` only differentiates it
+    in the bands (``Ȧ x``) and transposes it (``Aᵀ``).  Rematerialised, so
+    reverse mode saves the bands and ``x`` only, not the masked and shifted
+    copies (as ``tridiagonal._tridiag_matvec``)."""
+    return jax.checkpoint(partial(_band_product, kl=kl, ku=ku),
+                          policy=jax.checkpoint_policies.nothing_saveable)(bands, x)
+
+
+def _band_product(bands, x, kl, ku):
+    nb = kl + ku + 1
     n = x.shape[-1]
     k = jnp.arange(n)
     valid = jnp.stack([(k + ku - b >= 0) & (k + ku - b < n) for b in range(nb)])
-    bands_bar = jnp.where(valid.reshape((nb,) + (1,) * (x.ndim - 1) + (n,)), bands_bar, 0.0)
-    return bands_bar.astype(bands.dtype), lam.astype(rhs_dtype_tag.dtype)
-
-
-lapack_band_solve.defvjp(_band_solve_fwd, _band_solve_bwd)
+    bands = jnp.where(valid.reshape((nb,) + (1,) * (x.ndim - 1) + (n,)),
+                      jnp.asarray(bands, x.dtype), 0.0)
+    return jnp.sum(bands * jnp.stack([_shift(x, ku - b) for b in range(nb)]), axis=0)
