@@ -2362,9 +2362,15 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         raise TypeError("cell_pack and u_shard must both be arrays or both tuples")
     cs = cell_pack if tup else (cell_pack,)
     us = u_shard if tup else (u_shard,)
+    if tup:  # rows on the LAST axis, matching the level-major GPU layout
+        cs = tuple(jnp.moveaxis(a, 0, -1) for a in cs)
+        us = tuple(jnp.moveaxis(a, 0, -1) for a in us)
+    ax = -1 if tup else 0
 
     def _pad(a, n):
-        return jnp.pad(a, ((0, n + 1 - a.shape[0]),) + ((0, 0),) * (a.ndim - 1))
+        w = [(0, 0)] * a.ndim
+        w[ax] = (0, n + 1 - a.shape[ax])
+        return jnp.pad(a, w)
 
     # +1 garbage slot for padded scatter targets (trimmed at the end):
     # schedule rows are padded to the round's max halo count, and padding
@@ -2373,9 +2379,10 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     u_local = [_pad(a, max_le) for a in us]
 
     def _out():
-        c = tuple(a[:max_lc] for a in cell_local)
-        u = tuple(a[:max_le] for a in u_local)
-        return (c, u) if tup else (c[0], u[0])
+        if tup:
+            return (tuple(jnp.moveaxis(a[..., :max_lc], -1, 0) for a in cell_local),
+                    tuple(jnp.moveaxis(a[..., :max_le], -1, 0) for a in u_local))
+        return cell_local[0][:max_lc], u_local[0][:max_le]
 
     ballast = _resolve_halo_ballast(
         _os_ballast.environ.get("LEGOESM_MPAS_HALO_BALLAST", ""))
@@ -2401,7 +2408,8 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         return _out()
 
     for r, (sc, rc, se, re) in enumerate(halo_sl):
-        sends = [a[sc[0]] for a in cs] + [a[se[0]] for a in us]
+        sends = ([jnp.take(a, sc[0], axis=ax) for a in cs]
+                 + [jnp.take(a, se[0], axis=ax) for a in us])
         send_packed = jnp.concatenate([s.ravel() for s in sends])
         if ballast > 1:
             # MEASUREMENT ONLY: multiply the bytes on the wire by
@@ -2440,8 +2448,12 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
             recv.append(recv_packed[i:i + s.size].reshape(s.shape))
             i += s.size
         nc = len(cs)
-        cell_local = [a.at[rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
-        u_local = [a.at[re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
+        if tup:
+            cell_local = [a.at[..., rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
+            u_local = [a.at[..., re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
+        else:
+            cell_local = [a.at[rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
+            u_local = [a.at[re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
 
     return _out()
 
