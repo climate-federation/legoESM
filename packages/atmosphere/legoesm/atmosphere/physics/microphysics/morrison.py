@@ -588,6 +588,7 @@ def morrison_microphysics(
     # adjusted state and the scheme's own smooth condensation is off.  The
     # adjustment increment is added to the returned tendencies at the end.
     gsam_satadj = config.morrison_flavor == "sam"
+    q_g_entry = hydrometeors.q_g
     if gsam_satadj:
         _reject_fields_without_gsam_counterpart(config)
         T_in, q_v_in, q_c_in, hyd0 = T, q_v, hydrometeors.q_c, hydrometeors
@@ -3190,6 +3191,18 @@ def morrison_microphysics(
         dN_s_dt = dN_s_dt + (N_s - N_s0) / dt
         dq_r_dt = dq_r_dt + (q_r - q_r0) / dt
         dN_r_dt = dN_r_dt + (N_r - N_r0) / dt
+
+    if not config.do_graupel:
+        # Graupel off: no process makes or removes graupel, so graupel present
+        # on entry (a graupel-on restart; the positivity borrow refilling a
+        # negative q_g from vapour) would stay as an inert pool that only
+        # grows.  It joins snow, the same ice phase: no latent heat, total
+        # water and frozen static energy unchanged, linear in the state.  The
+        # snow number is unchanged (no graupel number to move); q_g + dt*dq_g_dt
+        # may keep ~1 ulp of q_g, folded again next call.
+        _fold = q_g_entry / dt + dq_g_dt
+        dq_s_dt = dq_s_dt + _fold
+        dq_g_dt = dq_g_dt - _fold
 
     out = MicrophysicsOutput(
         dT_dt=dT_dt,
