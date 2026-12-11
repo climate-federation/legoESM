@@ -1,0 +1,193 @@
+"""Nothing in the gate's committed limits loosens against the protected base
+branch (CI sets DYCORE_GATE_BASE_REF to the PR / merge-group base commit)."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.dycore_gate.checks import check_ratchet
+
+HERE = Path(__file__).parent
+REPO = HERE.parents[1]
+FILES = ("budgets.json", "matrix_manifest.json")
+
+
+def _base(ref: str, name: str):
+    rel = f"tests/dycore_gate/{name}"
+    proc = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=REPO,
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        if "exists on disk, but not in" in proc.stderr or \
+                "does not exist in" in proc.stderr:
+            return None                     # first introduction of the file
+        raise RuntimeError(f"git show {ref}:{rel} failed: {proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_no_loosening_against_base(name):
+    ref = os.environ.get("DYCORE_GATE_BASE_REF")
+    if not ref:
+        pytest.skip("DYCORE_GATE_BASE_REF unset (CI sets it)")
+    base = _base(ref, name)
+    if base is None:
+        pytest.skip(f"{name} not on {ref} yet (introducing commit)")
+    head = json.loads((HERE / name).read_text())
+    from tests.dycore_gate.test_budget_freeze import FROZEN_NEW_CASE_LIMITS
+    errs = check_ratchet(base, head, name, FROZEN_NEW_CASE_LIMITS)
+    assert not errs, "\n".join(errs)
+
+
+# ---- planted ---------------------------------------------------------------
+
+BASE = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13,
+                         "energy_rel_max": 1e-9, "energy_diagnostic": "exact"}},
+        "grids": {"g": {"cases": {"c": {
+            "resolution": "T21",
+            "conservation": {"mass": {"mode": "rel", "max": 1e-12,
+                                      "measured": 0.0}},
+            "identity": {"legoesm.x.Core|": 40},
+            "artifacts": {
+                "snapshots_latlon.npz": {"T_3d": [[2, 4, 8], 0, "<f8", None]},
+                "mean_timeseries.csv": {"columns": ["step", "T"], "rows": 9,
+                                        "nonfinite": {}, "ragged_rows": 0}},
+            "range_waivers": {"snapshots_latlon.npz:T_3d": {
+                "min": 99.7, "max": 292.0, "frac": 0.125,
+                "bounds": [150.0, 350.0]}}}}}}}
+_C = ("grids", "g", "cases", "c")
+
+
+def _case(d):
+    return d["grids"]["g"]["cases"]["c"]
+
+
+@pytest.mark.parametrize("mutate,expect", [
+    (lambda d: d["probes"]["p"].update(mass_rel_max=1e-12), "raised"),
+    (lambda d: d["probes"]["p"].update(kind="legacy"), "weaker"),
+    (lambda d: d["probes"].pop("p"), "removed"),
+    (lambda d: d["grids"]["g"]["cases"]["c"].pop("conservation"), "removed"),
+    (lambda d: d["grids"]["g"]["cases"]["c"]["conservation"]["mass"].update(
+        max=1e-11, measured=1e-11), "raised"),
+    (lambda d: d["grids"]["g"]["cases"]["c"].update(
+        allowed_skip={"reason": "x", "note_prefix": "y"}), "new SKIP"),
+    (lambda d: d["grids"]["g"]["cases"]["c"].update(resolution="T10"),
+     "changed contract"),
+    (lambda d: _case(d)["identity"].update({"legoesm.x.Core|": 1}),
+     "identity changed"),
+    (lambda d: _case(d)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        frac=0.5), "waiver widened"),
+    (lambda d: _case(d)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        min=50.0), "waiver widened"),
+    (lambda d: _case(d)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        bounds=[100.0, 350.0]), "waiver widened"),
+    (lambda d: _case(d)["range_waivers"].update(
+        {"snapshots_native.npz:u": {"min": 0, "max": 900, "frac": 1,
+                                    "bounds": [-200, 200]}}), "new range"),
+    (lambda d: _case(d)["artifacts"]["snapshots_latlon.npz"].update(
+        T_3d=[[2, 4, 8], 5, "<f8", "abc"]), "schema loosened"),
+    (lambda d: _case(d)["artifacts"]["snapshots_latlon.npz"].update(
+        T_3d=[[1, 4, 8], 0, "<f8", None]), "schema loosened"),
+    (lambda d: _case(d)["artifacts"].pop("mean_timeseries.csv"),
+     "no longer required"),
+    (lambda d: _case(d)["artifacts"]["mean_timeseries.csv"].update(rows=1),
+     "columns/rows changed"),
+    (lambda d: _case(d)["artifacts"]["mean_timeseries.csv"].update(
+        nonfinite={"T": [0, 1, 2]}), "allowance raised"),
+])
+def test_planted_ratchet_failures(mutate, expect):
+    head = json.loads(json.dumps(BASE))
+    mutate(head)
+    errs = check_ratchet(BASE, head, "x")
+    assert any(expect in e for e in errs), errs
+
+
+def test_tightening_passes():
+    head = json.loads(json.dumps(BASE))
+    head["probes"]["p"]["mass_rel_max"] = 1e-14
+    head["probes"]["q"] = {"kind": "target", "mass_rel_max": 1e-13}
+    _case(head)["range_waivers"]["snapshots_latlon.npz:T_3d"].update(
+        min=120.0, frac=0.05)
+    assert check_ratchet(BASE, head, "x") == []
+    _case(head).pop("range_waivers")                 # waiver fixed away
+    assert check_ratchet(BASE, head, "x") == []
+
+
+def test_legacy_to_target_and_skip_to_pass_are_tightening():
+    base = {"probes": {"p": {"kind": "legacy", "mass_rel_max": 1e-9,
+                             "energy_rel_max": None,
+                             "energy_diagnostic": "none"}},
+            "grids": {"g": {"cases": {"s": {"resolution": "C36",
+                                            "allowed_skip": {"reason": "r",
+                                                             "skip_note": "n"}}}}}}
+    head = json.loads(json.dumps(base))
+    head["probes"]["p"].update(kind="target", mass_rel_max=1e-13,
+                               energy_rel_max=1e-9, energy_diagnostic="exact")
+    head["grids"]["g"]["cases"]["s"] = {
+        "resolution": "C36", "artifacts": {"mean_timeseries.csv": {
+            "columns": ["step"], "rows": 2, "nonfinite": {}, "ragged_rows": 0}}}
+    assert check_ratchet(base, head, "x") == []
+
+
+def test_planted_legacy_identity_transfer():
+    base = {"probes": {"p": {"kind": "legacy", "mass_rel_max": 1e-9,
+                             "measured": {"solver": "legoesm.x.Old",
+                                          "variant": "T21 cfg=aaa"}}}}
+    head = json.loads(json.dumps(base))
+    head["probes"]["p"]["measured"]["solver"] = "legoesm.x.New"
+    assert any("legacy identity changed" in e
+               for e in check_ratchet(base, head, "x"))
+    head["probes"]["p"]["kind"] = "target"           # a new core: allowed
+    head["probes"]["p"]["mass_rel_max"] = 1e-13
+    assert check_ratchet(base, head, "x") == []
+
+
+def test_planted_new_probe_cannot_be_legacy():
+    base = {"probes": {"p": {"kind": "target", "mass_rel_max": 1e-13}}}
+    head = json.loads(json.dumps(base))
+    head["probes"]["q"] = {"kind": "legacy", "mass_rel_max": 1e-6}
+    assert any("NEW probe cannot be legacy" in e
+               for e in check_ratchet(base, head, "x"))
+
+
+def test_planted_new_matrix_case_needs_a_reviewed_limit():
+    base = {"grids": {"g": {"cases": {"sw/skip/none": {"allowed_skip": "x"}}}}}
+    case = {"conservation": {"n_samples_baseline": 25, "t_end_days": 1.0,
+                             "times_days": [i / 24 for i in range(25)],
+                             "mass": {"mode": "rel", "max": 1e-12},
+                             "energy": {"mode": "rel", "max": 0.5}},
+            "artifacts": {"s.npz": {"h": [[4], 0, "float64", "x"]}}}
+    for key in ("sw/new/none", "sw/skip/none"):     # new case; SKIP -> PASS
+        head = {"grids": {"g": {"cases": {"sw/skip/none": {"allowed_skip": "x"},
+                                          key: case}}}}
+        assert any("no reviewed entry" in e
+                   for e in check_ratchet(base, head, "x")), key
+        rev = {f"g:{key}": {"mass": 1e-12, "energy": 0.01, "min_samples": 25,
+                            "min_days": 1.0,
+                            "mode": {"mass": "rel", "energy": "rel"}}}
+        assert any("exceeds" in e for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["energy"] = 0.5
+        assert check_ratchet(base, head, "x", rev) == [], key
+        rev[f"g:{key}"]["min_samples"] = 100          # one-transition smoke
+        assert any("minimum schedule" in e
+                   for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["min_samples"] = 25
+        rev[f"g:{key}"]["min_days"] = 2.0              # same samples, shorter
+        assert any("model time" in e for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["min_days"] = 1.0
+        late = json.loads(json.dumps(case))          # late start, short span
+        late["conservation"]["times_days"] = [9.0 + i / 240 for i in range(25)]
+        late["conservation"]["t_end_days"] = 10.0
+        head["grids"]["g"]["cases"][key] = late
+        assert any("model time" in e for e in check_ratchet(base, head, "x", rev))
+        head["grids"]["g"]["cases"][key] = case
+        rev[f"g:{key}"]["mode"] = {"mass": "rel", "energy": "abs"}
+        assert any("drift mode" in e for e in check_ratchet(base, head, "x", rev))
+        rev[f"g:{key}"]["mode"] = {"mass": "rel", "energy": "rel"}
+        bad = json.loads(json.dumps(case))
+        bad["artifacts"]["s.npz"]["h"][1] = 3           # non-finite cells
+        head["grids"]["g"]["cases"][key] = bad
+        assert any("non-finite" in e for e in check_ratchet(base, head, "x", rev))

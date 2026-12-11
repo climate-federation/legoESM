@@ -1,0 +1,20 @@
+# Dycore acceptance gate (docs/dycore_acceptance.md): changing the registry,
+# budgets, frozen legacy limits, matrix manifest, probes, validator or the
+# workflow needs code-owner review (enable "Require review from Code Owners"
+# in branch protection for this to bind).
+/tests/dycore_gate/                       @gentine
+/scripts/matrix/conservation_probes.py    @gentine
+/scripts/matrix/moist_buoyancy_probes.py  @gentine
+/scripts/matrix/check_conservation_all.py @gentine
+/scripts/matrix/dycore_gate.py            @gentine
+/.github/workflows/dycore-gate.yml        @gentine
+/.github/CODEOWNERS                       @gentine
+/docs/dycore_acceptance.md                @gentine
+# what the gate runs and measures: the matrix runner, its cube adapters, the
+# report checks the validator reuses, and the shared test-case ICs
+/scripts/matrix/run_atmosphere_test_matrix.py @gentine
+/scripts/matrix/_cube_duo_adapters.py         @gentine
+/scripts/matrix/validate_matrix_report.py     @gentine
+/tests/test_cases/                            @gentine
+/scripts/matrix/_gate_matrix_shim.py          @gentine
+/tests/atmosphere/shallow_water/test_cases/      @gentine
