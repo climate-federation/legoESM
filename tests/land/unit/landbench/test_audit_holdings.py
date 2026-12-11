@@ -76,7 +76,35 @@ def test_missing_glob_does_not_raise(tmp_path):
 
 def test_holdings_schema():
     h = _load("holdings").HOLDINGS
-    assert h
+    optional = {k for k, v in h.items() if v["class"] == "optional_eval"}
+    assert optional == {"fluxcom_xbase_sites", "gleam_v38", "gleam_v42_025_monthly", "gleam_v42_native",
+                        "fluxcom_rs_le", "csif_v2", "lcsif"}
+    assert h["esa_cci_biomass"]["class"] == "target"
     for v in h.values():
         assert v["class"] in {"target", "optional_eval", "forcing", "ancillary"}
         assert v["glob"].startswith("/")
+
+
+def test_single_zip_scans_all_tower_members(tmp_path):
+    m = _load("audit_holdings")
+
+    def hh(start, n):
+        ts = pd.date_range(start, periods=n, freq="30min")
+        return pd.DataFrame({"TIMESTAMP_START": ts.strftime("%Y%m%d%H%M"), "LE_F_MDS": 1.0}).to_csv(index=False)
+
+    z = tmp_path / "AMF_20250415.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("A/AMF_A_FLUXNET_FULLSET_HH_2001.csv", hh("2001-01-01", 48))
+        zf.writestr("A/AMF_B_FLUXNET_FULLSET_HH_2005.csv", hh("2005-06-01", 48))
+        zf.writestr("A/AMF_B_FLUXNET_ERA5_HH_1981.csv", hh("1981-01-01", 48))  # reanalysis: excluded
+    r = m.audit_one("amf", str(z))
+    assert (r["time_start"], r["time_end"]) == ("2001-01-01", "2005-06-01T23:30")
+    assert (r["n_members"], r["n_members_scanned"], r["span_scope"]) == (3, 2, "all_members")
+    assert r["files_opened"] == [str(z)] and r["version_hint"] == "20250415"
+
+
+def test_esacci_variant_hint(tmp_path):
+    m = _load("audit_holdings")
+    _write_year(tmp_path / "ESACCI_SM_COMBINED_2001.nc", 2001)
+    assert m.audit_one("esacci_sm", str(tmp_path / "*.nc"))["version_hint"] == "COMBINED"
+    assert m.audit_one("esacci_sm", str(tmp_path / "*.nc"))["files_opened"] == [str(tmp_path / "ESACCI_SM_COMBINED_2001.nc")]

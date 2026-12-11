@@ -2,6 +2,8 @@
 
 Opens only the first and last file of each product (plus the second file when the first
 holds a single time step, to get dt). Zip: CSV header + first/last data rows, streamed.
+A single-zip product (many members) is scanned member by member (headers + first/last
+row only) for a product-wide span; multi-zip products stay first/last-zip ("sample").
 Writes docs/landbench/holdings_manifest.json. Run via scripts/cluster/landbench/audit_holdings.sbatch.
 """
 
@@ -14,6 +16,8 @@ import io
 import json
 import os
 import re
+import socket
+import subprocess
 import sys
 import zipfile
 
@@ -22,7 +26,9 @@ import xarray as xr
 
 _TIME_NAMES = ("time", "Time", "valid_time", "date")
 _LAT_NAMES = ("lat", "latitude", "Latitude", "y")
-_TS_FMT = {12: "%Y%m%d%H%M", 8: "%Y%m%d", 6: "%Y%m"}
+_TS_FMT = {12: "%Y%m%d%H%M", 8: "%Y%m%d", 6: "%Y%m", 4: "%Y"}
+_NOT_TOWER = re.compile(r"ERA5|ERAI|AUXMETEO|AUXNEE|BIF")  # reanalysis/aux members are not tower obs
+_CCI_VARIANTS = ("COMBINED", "ACTIVE", "PASSIVE", "GAPFILLED")
 _ZIP_MEMBER_PREF = ("FULLSET_HH", "_HH_", "FULLSET", "")
 
 
@@ -64,28 +70,27 @@ def _nc_info(path):
         res = None
         if lname is not None and ds[lname].size > 1:
             res = round(float(abs(np.median(np.diff(ds[lname].values)))), 6)  # median: coords may be irregular
-        return list(ds.data_vars), t, res
+        return list(ds.data_vars), t, res, " ".join(str(v) for v in ds.attrs.values())
 
 
 def _csv_info(f):
-    """f: text file object. Returns (header, (first, last, dt)). Streams; keeps only 2 rows + last."""
-    rd = csv.reader(f)
-    header = next(rd)
+    """f: text file object. Returns (header, (first, last, dt)). Streams lines; keeps 2 rows + last."""
+    header = next(csv.reader([f.readline()]))
     col = header.index("TIMESTAMP_START") if "TIMESTAMP_START" in header else (header.index("TIMESTAMP") if "TIMESTAMP" in header else 0)
     first = second = last = None
-    for row in rd:
-        if not row:
+    for line in f:
+        if len(line) < 2:
             continue
+        v = line.split(",")[col]
         if first is None:
-            first = row[col]
+            first = v
         elif second is None:
-            second = row[col]
-        last = row[col]
-    if first is None:
-        return header, (None, None, None)
-    fmt = _TS_FMT.get(len(first))
+            second = v
+        last = v
+    fmt = _TS_FMT.get(len(first or ""))
     if fmt is None:
         return header, (None, None, None)
+
     def to(s):
         return np.datetime64(datetime.datetime.strptime(s, fmt), "s")
 
@@ -94,68 +99,101 @@ def _csv_info(f):
     return header, (t0, t1, dt)
 
 
-def _zip_info(path):
+def _zip_info(path, scan_all):
+    """-> (header, (first, last, dt), member, n_members, n_scanned).
+
+    scan_all: scan every tower CSV member for the product-wide span (dt/header from the
+    preferred member); else only the preferred member (a sample).
+    """
     with zipfile.ZipFile(path) as zf:
         names = [n for n in zf.namelist() if n.endswith(".csv")]
-        if not names:
-            return [], (None, None, None), None
-        member = next(n for p in _ZIP_MEMBER_PREF for n in names if p in n)
-        with zf.open(member) as raw:
-            header, t = _csv_info(io.TextIOWrapper(raw, encoding="utf-8"))
-        return header, t, member
+        if not names:  # e.g. netCDF members: take the span from dates in member names
+            d = sorted(re.findall(r"\d{4}-\d{2}-\d{2}", " ".join(zf.namelist())))
+            t = (np.datetime64(d[0], "s"), np.datetime64(d[-1], "s"), None) if d else (None, None, None)
+            return [], t, None, len(zf.namelist()), 0
+        tower = [n for n in names if not _NOT_TOWER.search(n)] or names
+        member = next((n for p in _ZIP_MEMBER_PREF for n in tower if p in n), tower[0])
+        scan = tower if scan_all else [member]
+        starts, ends, header, dt = [], [], [], None
+        for n in [member] + [m for m in scan if m != member]:
+            with zf.open(n) as raw:
+                h, (t0, t1, d) = _csv_info(io.TextIOWrapper(raw, encoding="utf-8"))
+            if n == member:
+                header, dt = h, d
+            if t0 is not None:
+                starts.append(t0)
+                ends.append(t1)
+        t = (min(starts), max(ends), dt) if starts else (None, None, dt)
+        return header, t, member, len(names), len(scan)
 
 
-def _file_info(path):
-    """-> (variables, (first, last, dt), grid_res, member_name_or_None)."""
+def _file_info(path, scan_all=False):
+    """-> dict(variables, t=(first,last,dt), res, member, n_members, n_scanned, attrs)."""
+    r = dict(variables=[], t=(None, None, None), res=None, member=None, n_members=None, n_scanned=None, attrs="")
     if path.endswith((".nc", ".zarr")):
-        v, t, r = _nc_info(path)
-        return v, t, r, None
-    if path.endswith(".zip"):
-        v, t, m = _zip_info(path)
-        return v, t, None, m
-    if path.endswith(".csv"):
-        with open(path, newline="") as f:
-            v, t = _csv_info(f)
-        return v, t, None, None
-    return [], (None, None, None), None, None  # unsupported format (tif, gz): only counted
+        r["variables"], r["t"], r["res"], r["attrs"] = _nc_info(path)
+    elif path.endswith(".zip"):
+        r["variables"], r["t"], r["member"], r["n_members"], r["n_scanned"] = _zip_info(path, scan_all)
+    elif path.endswith(".csv"):
+        with open(path) as f:
+            r["variables"], r["t"] = _csv_info(f)
+    return r  # other formats (tif, gz, parquet): only counted
 
 
 def audit_one(product: str, glob_pattern: str) -> dict:
     files = sorted(glob.glob(glob_pattern, recursive=True))
     if not files:
         return {"n_files": 0}
-    infos = [_file_info(files[0])]
-    if len(files) > 1:
-        infos.append(_file_info(files[-1]))
-        if infos[0][1][2] is None:  # single time step in first file: need second file for dt
-            infos.append(_file_info(files[1]))
-    starts = [i[1][0] for i in infos if i[1][0] is not None]
-    ends = [i[1][1] for i in infos if i[1][1] is not None]
-    dts = [i[1][2] for i in infos if i[1][2] is not None]
-    if len(files) > 1 and infos[0][1][2] is None and infos[0][1][0] is not None and len(infos) == 3:
-        d = float((infos[2][1][0] - infos[0][1][0]) / np.timedelta64(1, "s"))  # spacing between consecutive files
+    scan_all = len(files) == 1  # single zip with many members: product-wide span
+    opened = [files[0]] + ([files[-1]] if len(files) > 1 else [])
+    infos = [_file_info(f, scan_all) for f in opened]
+    if len(files) > 1 and infos[0]["t"][2] is None:  # single time step in first file: need second file for dt
+        opened.append(files[1])
+        infos.append(_file_info(files[1]))
+    starts = [i["t"][0] for i in infos if i["t"][0] is not None]
+    ends = [i["t"][1] for i in infos if i["t"][1] is not None]
+    dts = [i["t"][2] for i in infos if i["t"][2] is not None]
+    if infos[0]["t"][2] is None and infos[0]["t"][0] is not None and len(infos) == 3:
+        d = float((infos[2]["t"][0] - infos[0]["t"][0]) / np.timedelta64(1, "s"))  # spacing between consecutive files
         dts = [d] if d > 0 else dts
-    names = [os.path.basename(f) for f in files] + [i[3] for i in infos if i[3]]
-    variables = infos[0][0]
-    ver = re.search(r"v\d+(?:\.\d+)*[a-z]?|20\d{6}", " ".join(names[:1]) + " " + files[0])
+    names = [os.path.basename(f) for f in files] + [i["member"] for i in infos if i["member"]]
+    variables = infos[0]["variables"]
+    ver = re.search(r"v\d+(?:\.\d+)*[a-z]?|20\d{6}", os.path.basename(files[0]) + " " + files[0])
+    hint = ver.group(0) if ver else None
+    if product.startswith("esacci"):  # ESA CCI SM: COMBINED / ACTIVE / PASSIVE / GAPFILLED
+        text = " ".join(names + [i["attrs"] for i in infos]).upper()
+        found = [v for v in _CCI_VARIANTS if v in text]
+        hint = "+".join(found) if found else "variant_unknown"
+    n_members = infos[0]["n_members"]
     return {
         "n_files": len(files),
+        "files_opened": opened,
         "variables": [str(v) for v in variables],
         "time_start": _fmt_time(min(starts)) if starts else None,
         "time_end": _fmt_time(max(ends)) if ends else None,
         "dt": _fmt_dt(dts[0]) if dts else None,
-        "grid_res": next((i[2] for i in infos if i[2] is not None), None),
-        "version_hint": ver.group(0) if ver else None,
+        "grid_res": next((i["res"] for i in infos if i["res"] is not None), None),
+        "version_hint": hint,
         "gapfill_hint": any(re.search("gapfill", n, re.I) for n in names)
         or any("_F_MDS" in str(v) for v in variables),
+        **({"n_members": n_members, "n_members_scanned": infos[0]["n_scanned"]} if n_members is not None else {}),
+        "span_scope": "all_members" if scan_all and n_members else ("first_last_file" if len(files) > 1 else "single_file"),
     }
+
+
+def _meta():
+    here = os.path.dirname(os.path.abspath(__file__))
+    sha = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return {"git_sha": sha, "argv": sys.argv,
+            "utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "host": socket.gethostname()}
 
 
 def main(out="docs/landbench/holdings_manifest.json"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from holdings import HOLDINGS
 
-    manifest = {}
+    manifest = {"_meta": _meta()}
     for name, h in HOLDINGS.items():
         try:
             r = audit_one(name, h["glob"])
