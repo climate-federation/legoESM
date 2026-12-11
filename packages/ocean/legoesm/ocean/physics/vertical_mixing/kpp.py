@@ -596,7 +596,8 @@ def _boundary_layer_depth(
         # request would otherwise be silently ignored
         raise ValueError(
             "KPPConfig.bld_structure='cvmix' requires vt2_velocity_scale='candidate', "
-            f"got {cfg.vt2_velocity_scale!r}.")
+            f"got {cfg.vt2_velocity_scale!r}; the column scale needs "
+            "bld_structure='legacy'.")
     # Buoyancy (density) and velocity differences from the surface for the
     # bulk Richardson number.  LMD94 Eq. 21 requires density referenced to a
     # COMMON pressure: the previous ``rho - rho[..., :1]`` differenced two
