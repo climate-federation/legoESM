@@ -41,6 +41,7 @@ from legoesm.driver.physics_pipeline import (
     convection_config_for,
     build_physics_pipeline,
     gwd_config_for,
+    physics_gradient_config_for,
     mean_grid_spacing_m,
     moisture_registry_for,
     registry_scheme_config,
@@ -13944,6 +13945,8 @@ class ModelDriver:
                 ch4_vmr_constant=(cfg.ch4_ppbv * 1e-9
                                   if cfg.ghg_forcing == "constant" else None)),
             cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem)),
+            # Derivative treatment of the physics (forward unchanged).
+            gradient=physics_gradient_config_for(cfg),
         )
         self._record_resolved_physics(
             convection=phys_cfg.convection,
@@ -18424,6 +18427,9 @@ class ModelDriver:
                 turbulence=turbulence_config_for(cfg),
                 microphysics=_spectral_micro_config(cfg),
                 gravity_wave_drag=gwd_config_for(cfg),
+                # passed so a non-default setting is refused by make_physics
+                # (spectral builder), never silently ignored
+                gradient=physics_gradient_config_for(cfg),
             )
             self._record_resolved_physics(
                 convection=phys_cfg.convection,

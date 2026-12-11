@@ -63,6 +63,11 @@ from legoesm.atmosphere.physics.thermodynamics import (
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.atmosphere.physics.gradient import (
+    apply_stop_site,
+    require_default_gradient,
+    require_gradient_targets,
+)
 
 
 # Briegleb (1992) clear-sky ocean-albedo formula constants + ice fallback (fixed).
@@ -1000,6 +1005,7 @@ def _call_radiation_backend(
     q_snow: jnp.ndarray | None = None,
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
+    gradient=None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1210,6 +1216,7 @@ def _call_radiation_backend(
             n_snow=n_snow,
             n_cloud_specified=n_cloud_specified,
         )
+        cloud_props = apply_stop_site("cloud_properties", cloud_props, gradient)
         if cloud_config.cap_floor_on:
             from legoesm.atmosphere.physics.clouds.cloud_fraction import apply_cap_cloud_floor
             cloud_props = apply_cap_cloud_floor(cloud_props, lat, p_full, dp, cloud_config)
@@ -1460,6 +1467,7 @@ def make_radiation_physics(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    gradient=None,
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
 
@@ -1493,12 +1501,23 @@ def make_radiation_physics(
         column count = ``6 · n · n`` on the cubed sphere) must be
         divisible by the mesh's device count.  Default ``None``
         preserves single-mesh behavior bit-exact.
+    gradient : PhysicsGradientConfig or None
+        Derivative treatment (``PhysicsConfig.gradient``): the
+        ``cloud_properties`` stop.  hydrostatic/mpas lanes only.
 
     Returns
     -------
     Callable
         Physics function with the correct signature for the model.
     """
+    if model_type not in ("hydrostatic", "mpas"):
+        require_default_gradient(gradient, f"the {model_type!r} radiation lane")
+    elif gradient is not None:
+        # this factory's own target only: the cloud-properties site is reached
+        # by RRTMGP with a cloud scheme
+        require_gradient_targets(gradient, modules={}, kernels={}, sites={
+            "cloud_properties": (radiation_config.scheme == "rrtmgp"
+                                 and radiation_config.cloud_scheme != "none")})
     # Cloud-radiation gate consistency — single chokepoint every standalone
     # dycore radiation factory (incl. combined.py / AIMIP spectral_pe) passes
     # through.  See ``_validate_cloud_gate`` for why this is required.
@@ -1618,7 +1637,8 @@ def make_radiation_physics(
                                             activation_config=activation_config,
                                             use_clubb_cloud_fraction=use_clubb_cloud_fraction,
                                             clubb_config=clubb_config,
-                                            micro_leaf_config=micro_leaf_config)
+                                            micro_leaf_config=micro_leaf_config,
+                                            gradient=gradient)
     elif model_type == "nonhydrostatic":
         return _make_nonhydrostatic_radiation(radiation_config, rrtmgp_solver,
                                                ml_ozone_coefs=ml_ozone_coefs)
@@ -1647,7 +1667,8 @@ def make_radiation_physics(
                                      clubb_config=clubb_config,
                                      micro_leaf_config=micro_leaf_config,
                                      cloud_fraction_tracer=cloud_fraction_tracer,
-                                     ecrad_ifs_full_call=ecrad_ifs_full_call)
+                                     ecrad_ifs_full_call=ecrad_ifs_full_call,
+                                     gradient=gradient)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -1686,6 +1707,7 @@ def _make_hydrostatic_radiation(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    gradient=None,
 ) -> Callable:
     """Create radiation physics_fn for any hydrostatic model.
 
@@ -2185,6 +2207,7 @@ def _make_hydrostatic_radiation(
             q_snow=q_snow_col,
             n_snow=n_snow_col,
             n_cloud_specified=_nc_specified,
+            gradient=gradient,
         )
 
         # #843 lean-lane clear-sky second pass: SAME column state and
