@@ -717,6 +717,14 @@ def _make_hydrostatic_microphysics(
         # SDM column's reconstructed droplet mass) by ~0.6·q_v.
         rho = _compute_rho(T_col, p_full_col, q_v_col)
         dz = _compute_heights_from_sigma(T_col, p_half_col, q_v_col)
+        # A coordinate that knows the column's actual density and layer
+        # thickness (the ICON-NH lane's ICONPressureCoord: rho dz = dp/g
+        # exactly) supplies them, so a scheme's sedimentation fluxes and the
+        # dycore's layer masses agree; every other coordinate has none.
+        _rho_dz = getattr(sigma_coord, "column_rho_dz", None)
+        if _rho_dz is not None:
+            rho, dz = (jnp.asarray(a_, dtype=rho.dtype).reshape(rho.shape)
+                       for a_ in _rho_dz)
 
         if _incloud and (state.tracers is None or "N_s" not in state.tracers):
             # CAM6 MG2 mode carries the snow number; without it the scheme
@@ -969,6 +977,13 @@ def _make_hydrostatic_microphysics(
                 None if micro_out.sed_substeps_required is None else Field(
                     data=micro_out.sed_substeps_required.reshape(shape_2d),
                     name="sed_substeps_required", dims=dims_2d, units="1")),
+            # half-level sedimentation mass fluxes (kg m-2 s-1, +down), when
+            # the scheme reports them; None otherwise
+            sed_flux_half=(
+                None if getattr(micro_out, "sed_flux_half", None) is None else Field(
+                    data=micro_out.sed_flux_half.reshape(
+                        shape_2d + micro_out.sed_flux_half.shape[-2:]),
+                    name="sed_flux_half", dims=(), units="kg/m^2/s")),
         )
         if _prog_nc:
             return tend, {"cloud_fraction_old": _cldo_new.reshape(

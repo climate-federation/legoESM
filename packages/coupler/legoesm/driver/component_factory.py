@@ -61,6 +61,8 @@ _DRIVER_SUPPORTED: dict[tuple[str, str, str], str] = {
     # boundary via driver.config.normalize_grid_type. ---
     ("hydrostatic",   "mpas",           "mpas"):        "mpas_primitive_equations",
     ("nonhydrostatic","mpas",           "mpas"):        "mpas_compressible_euler",
+    # ICON-NH: triangular C-grid on the same icosahedral mesh (its dual).
+    ("nonhydrostatic","icon",           "mpas"):        "icon_nh",
 
     # --- FV3 six-face duo cube (certified fv_dynamics JAX lane) ---
     # ONE solver serves both arms: the certified lane is a single program
@@ -837,6 +839,47 @@ def warn_if_vapour_floor_creates_water(config: ExperimentConfig,
             "but CREATES the clipped water (%s).", solver_name)
 
 
+def _icon_moist_refusals(config) -> None:
+    """The ICON-NH moist lane moves water between layers only through a
+    scheme's REPORTED sedimentation fluxes (momentum, energy and mass then
+    close; owner decision 2026-12-03, PR 2754).  Refused at build time, by
+    scheme capability (static config, never traced values):
+
+    * convection / turbulence: they move water between layers without
+      reporting those fluxes (the winds would keep that water's momentum);
+    * a microphysics scheme whose driver config does not report them
+      (``conserving_sedimentation`` is the reporting switch; Kessler's is on).
+
+    What remains carries every water species it can make nonzero: the run's
+    tracer registry IS the microphysics scheme's own (``moisture_registry_for``),
+    and convection / turbulence (which could make other species) are refused;
+    the combined physics' structurally-zero entries for the other species
+    are dropped by the lane."""
+    moist = (config.microphysics != "none" or config.convection != "none"
+             or config.turbulence != "none")
+    if not moist:
+        return
+    bad = [f"{k}={getattr(config, k)!r}" for k in ("convection", "turbulence")
+           if getattr(config, k) != "none"]
+    if config.physics_update_steps != 1:
+        # the cadence scales the water tendencies, not the sedimentation
+        # fluxes (vote A: author, codex, GLM)
+        raise NotImplementedError(
+            "icon_nh column lane: physics_update_steps != 1 would apply sedimentation "
+            "fluxes that no longer match the water moved; the moist lane needs 1")
+    if bad:
+        raise NotImplementedError(
+            f"icon_nh column lane: {bad} move water between layers without "
+            "reporting sedimentation fluxes; the moist lane needs them (set to 'none')")
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    scheme = config.microphysics
+    leaf = getattr(MicrophysicsConfig(scheme=scheme), scheme, None)
+    if getattr(leaf, "conserving_sedimentation", False) is not True:
+        raise NotImplementedError(
+            f"icon_nh column lane: microphysics={scheme!r} does not report "
+            "sedimentation fluxes; the moist lane needs them (kessler does)")
+
+
 def create_atmosphere_dycore(
     config: ExperimentConfig,
     grid,
@@ -844,6 +887,7 @@ def create_atmosphere_dycore(
     coeff_grid=None,
     fv3_duo_bundle=None,
     latlon_native_grid=None,
+    icon_native_grid=None,
 ) -> Any:
     """Resolve and instantiate the configured atmosphere dynamical core.
 
@@ -1194,6 +1238,67 @@ def create_atmosphere_dycore(
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
         )
         return MPASCompressibleEulerModel(grid, height_coord, terrain_metric, nh_cfg)
+
+    if solver_name == "icon_nh":
+        _reject_unselectable_time_integrator("ICON non-hydrostatic")
+        if dc.fix_mass and dc.conservation_fixer:
+            # ICON-NH conserves mass to round-off by construction (flux form);
+            # it has no mass fixer, so a requested one is refused, not ignored.
+            raise ValueError(
+                "icon_nh has no mass fixer (mass is conserved to round-off); set "
+                "dycore.fix_mass=False or dycore.conservation_fixer=False")
+        _defaults = type(dc)()
+        _unused = [k for k in ("hyperdiff_scale", "div_damp_scale",
+                               "a_h_scale") if getattr(dc, k) != getattr(_defaults, k)]
+        if dc.energy_fixer:
+            _unused.append("energy_fixer")
+        if _unused:
+            raise ValueError(
+                "icon_nh runs ICON's own diffusion / divergence damping (ICONNHConfig) and "
+                f"has no energy fixer; these dycore settings would be ignored: "
+                f"{sorted(set(_unused))}")
+        from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
+            ICONVerticalConfig, build_icon_metrics)
+        from legoesm.grids.icon_grid import build_icon_grid
+        # The ICON grid is the dual of the MPAS Voronoi mesh the driver built;
+        # vertical grid = ICON sleve_nml defaults with the run's level count;
+        # flat ground (as the MPAS non-hydrostatic branch).
+        nlev = sigma.sigma_full.shape[0] if hasattr(sigma, "sigma_full") else None
+        if nlev is None:
+            raise ValueError("icon_nh needs the run's level count (sigma.sigma_full)")
+        if not dc.column_lane:
+            icon_grid = build_icon_grid(grid)
+            metrics = build_icon_metrics(icon_grid, ICONVerticalConfig(num_levels=int(nlev)))
+            return ICONNonhydrostaticModel(icon_grid, metrics)
+        # ICON-NH COLUMN lane (the driver's nonhydrostatic lane): built on the
+        # ICON grid the driver made at grid creation (``grid`` is its column
+        # mesh).  The column physics is coupled through ICON's own pressures
+        # (ICONColumnModel); moist schemes carry the registry's specific
+        # tracers (moisture in theta_v and rho); terrain and MPI are refused.
+        if icon_native_grid is None:
+            raise ValueError("icon_nh column lane: the driver built no ICON grid "
+                             "(grid_type must be 'mpas')")
+        _active = []
+        if str(getattr(config, "topography", "flat")) != "flat":
+            _active.append("topography")
+        if getattr(config, "held_suarez_forcing", False):
+            _active.append("held_suarez_forcing")
+        if config.distributed:
+            _active.append("distributed")
+        if config.ic != "default":
+            # the lane builds only the isothermal rest IC at T_init
+            _active.append(f"ic={config.ic!r}")
+        _icon_moist_refusals(config)
+        if _active:
+            raise NotImplementedError(
+                "icon_nh column lane is single device, flat terrain; not wired: "
+                f"{sorted(_active)}")
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
+        metrics = build_icon_metrics(icon_native_grid,
+                                     ICONVerticalConfig(num_levels=int(nlev)))
+        return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
+                               sigma, grid, T_init=float(config.T_init))
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":
@@ -2046,3 +2151,16 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
         land_config=rungs.land,
         ice_config=ice_complexity_config(rungs.ice),
     )
+
+
+def refuse_unwired_driver_lane(model) -> None:
+    """Raise for a dycore the factory builds but the ModelDriver experiment loop
+    cannot run (ICON-NH: its state is ICON's, not the MPAS ``Field`` state, and
+    initialization / physics coupling are not wired)."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+    if isinstance(model, ICONNonhydrostaticModel):
+        raise NotImplementedError(
+            "icon_nh runs in the ModelDriver only on its column lane "
+            "(dycore.column_lane=True; dry dynamics); step ICONNonhydrostaticModel "
+            "directly (see docs/icon_nh.md) or use "
+            "scripts/matrix/run_atmosphere_test_matrix.py --grid icon")

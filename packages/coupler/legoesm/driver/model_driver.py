@@ -3820,6 +3820,24 @@ class ModelDriver:
                 nx=gc.resolution, ny=gc.resolution, nlev=gc.nlev,
                 dx=10_000.0, dy=10_000.0,
             )
+        elif (gc.grid_type == "mpas" and self.config.dycore.column_lane
+              and self.config.dycore.discretization == "icon"):
+            # ICON-NH column lane: the columns are the ICON TRIANGLES (the
+            # dual of the Voronoi mesh built here with the driver's Lloyd
+            # default), so every setup-time regrid lands on the cells the
+            # model steps; the ICON grid goes to the dycore factory.
+            if getattr(gc, "mpas_mesh_file", ""):
+                raise NotImplementedError(
+                    "ICON-NH column lane: mpas_mesh_file is not wired (the "
+                    "ICON grid is built from the generated SCVT mesh)")
+            from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
+                build_icon_column_mesh,
+            )
+            from legoesm.grids.icon_grid import build_icon_grid
+            self._icon_native_grid = build_icon_grid(
+                create_grid("mpas", gc.resolution, lloyd_iterations=50))
+            self.grid = build_icon_column_mesh(
+                self._icon_native_grid, constants.Omega)
         elif (gc.grid_type == "cubed_sphere"
               and self.config.dycore.column_lane):
             # M6: the FV3 duo column lane's grid IS the duo's column mesh
@@ -4341,7 +4359,10 @@ class ModelDriver:
         self.model = create_atmosphere_dycore(
             self.config, self.grid, self.sigma, coeff_grid=coeff_grid,
             fv3_duo_bundle=getattr(self, "_fv3_duo_bundle", None),
-            latlon_native_grid=getattr(self, "_latlon_native_grid", None))
+            latlon_native_grid=getattr(self, "_latlon_native_grid", None),
+            icon_native_grid=getattr(self, "_icon_native_grid", None))
+        from legoesm.driver.component_factory import refuse_unwired_driver_lane
+        refuse_unwired_driver_lane(self.model)
         if self._column_model() is not None:
             # the model's own mesh (same values as the grid built in
             # _create_grid, by construction -- asserted) and the hybrid
@@ -8878,6 +8899,18 @@ class ModelDriver:
             # coefficients, so the coefficients (driver post-step T edits
             # written back as an SH increment) and the anchored dry-mass
             # target ride along; T above stays the column view the run held
+            _icc = self._icon_column_model()
+            if _icc is not None:
+                # the full native ICON state (any pending column T / tracer
+                # edit written back), so the resumed step is the continuous
+                # run's bitwise
+                _nat = _icc.to_bundle(s)
+                _save["iconcol_schema"] = np.asarray("iconcol_ckpt_v1")
+                _save["iconcol_tracer_names"] = np.asarray(list(_icc.tracer_names))
+                _save["iconcol_grid_digest"] = np.asarray(_icc.grid_digest())
+                for _k in self._ICONCOL_FIELDS:
+                    if getattr(_nat, _k) is not None:
+                        _save[f"iconcol_{_k}"] = np.asarray(getattr(_nat, _k))
             _spc = self._spectral_column_model()
             if _spc is not None:
                 _nat = _spc.to_bundle(s)
@@ -9718,6 +9751,47 @@ class ModelDriver:
                         "differs from this run's; restart on the same "
                         "--topography / --topo-smoothing or start fresh")
                 self.state = _llc.from_bundle(_nat)
+                self._fv3_duo_column_restored = True
+            elif self._icon_column_model() is not None:
+                _icc = self._icon_column_model()
+                if "iconcol_schema" not in d.files:
+                    raise ValueError(
+                        f"MPAS checkpoint {path.name} carries no ICON-NH state "
+                        "(iconcol_schema absent): only a checkpoint written by "
+                        "the ICON-NH column lane can restart it.")
+                if str(d["iconcol_schema"]) != "iconcol_ckpt_v1":
+                    raise ValueError(
+                        f"MPAS checkpoint {path.name}: unknown ICON column "
+                        f"schema {str(d['iconcol_schema'])!r}")
+                if ("iconcol_grid_digest" not in d.files
+                        or str(d["iconcol_grid_digest"]) != _icc.grid_digest()):
+                    raise ValueError(
+                        f"MPAS checkpoint {path.name}: ICON grid / vertical "
+                        "metrics digest differs from this run's (another mesh "
+                        "or level set); restart on the same grid")
+                _cur = self.state.native
+                _names = [str(n) for n in d["iconcol_tracer_names"]]
+                if _names != list(_icc.tracer_names):
+                    raise ValueError(
+                        f"MPAS checkpoint {path.name} tracers {_names} != the "
+                        f"run's {list(_icc.tracer_names)}")
+                _upd = {}
+                for _k in self._ICONCOL_FIELDS:
+                    _c = getattr(_cur, _k)
+                    _key = f"iconcol_{_k}"
+                    if (_c is None) != (_key not in d.files):
+                        raise ValueError(
+                            f"MPAS checkpoint {path.name}: ICON field {_k} "
+                            f"{'missing' if _c is not None else 'unexpected'}")
+                    if _c is None:
+                        continue
+                    _a = jnp.asarray(d[_key], dtype=jnp.asarray(_c).dtype)
+                    if _a.shape != jnp.shape(_c):
+                        raise ValueError(
+                            f"MPAS checkpoint {path.name}: ICON {_k} shape "
+                            f"{_a.shape} != the run's {jnp.shape(_c)}")
+                    _upd[_k] = _a
+                self.state = _icc.from_bundle(_cur._replace(**_upd))
                 self._fv3_duo_column_restored = True
             elif self._spectral_column_model() is not None:
                 _spc = self._spectral_column_model()
@@ -12830,6 +12904,17 @@ class ModelDriver:
 
     _SPECTRALCOL_COEFFS = ("vor_hat", "div_hat", "T_hat", "lnps_hat",
                            "phis_hat")
+
+    def _icon_column_model(self):
+        """The ICONColumnModel when the driver runs the ICON-NH column lane,
+        else None."""
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
+        m = getattr(self, "model", None)
+        return m if isinstance(m, ICONColumnModel) else None
+
+    #: ICONNHState fields an ICON-NH column checkpoint carries (all of them)
+    _ICONCOL_FIELDS = ("vn", "w", "rho", "exner", "theta_v", "exner_pr",
+                       "ddt_w_adv", "initial", "tracers", "marchuk_even")
 
     def _spectral_column_model(self):
         """The SpectralColumnModel when the driver runs the spectral column

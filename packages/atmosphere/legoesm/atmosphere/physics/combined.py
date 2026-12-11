@@ -1278,7 +1278,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "shflx_ow", "lhflx_ow", "evap_ow", "taux_ow",
                         "tauy_ow", "shflx_ice", "lhflx_ice",
                         "taux_sfc", "tauy_sfc", "precip_conv_sfc",
-                        "rad_absorbed_above_top")
+                        "rad_absorbed_above_top", "sed_flux_half")
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
         _mom = None

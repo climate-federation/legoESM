@@ -2878,11 +2878,18 @@ class ExperimentConfig(NamedTuple):
                           f"got {d.corner_fill!r}")
         if d.column_lane:
             _native_grid = {"latlon_cgrid": "latlon", "spectral": "gaussian"}
-            if d.discretization not in ("fv3_duo", *_native_grid):
+            if d.discretization not in ("fv3_duo", "icon", *_native_grid):
                 errors.append(
                     "dycore.column_lane: no column adapter for "
                     f"dycore.discretization={d.discretization!r} "
-                    "(fv3_duo, latlon_cgrid, spectral)")
+                    "(fv3_duo, icon, latlon_cgrid, spectral)")
+            if d.discretization == "icon" and (
+                    normalize_grid_type(g.grid_type) != "mpas"
+                    or d.model_type != "nonhydrostatic"):
+                errors.append(
+                    "dycore.column_lane with icon needs grid_type='mpas' and "
+                    f"model_type='nonhydrostatic' (got {g.grid_type!r}, "
+                    f"{d.model_type!r})")
             if d.discretization in _native_grid:
                 _ng = _native_grid[d.discretization]
                 if (g.grid_type != _ng or d.model_type != "hydrostatic"):
