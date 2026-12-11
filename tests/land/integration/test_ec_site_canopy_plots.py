@@ -98,3 +98,61 @@ def test_comparison_rejects_mismatched_masks(tmp_path):
     mod = _load("plot_ec_site_canopy_comparison")
     with pytest.raises(SystemExit, match="controlled"):
         mod.main(big, ml, drv, 0, n, str(tmp_path / "x.png"), "SYN")
+
+
+def _cal_window_nc(path, start, seed, spinup=48, ndays=3):
+    """One cached calibration-window run (run_ec_site_evaluation schema)."""
+    rng = np.random.default_rng(seed)
+    n = spinup + 48 * ndays
+    t = np.datetime64(start) - np.timedelta64(30 * spinup, "m") \
+        + np.arange(n) * np.timedelta64(30, "m")
+    hour = (np.arange(n) * 0.5) % 24.0
+    day = np.clip(np.sin(np.pi * (hour - 6.0) / 12.0), 0.0, None)
+    s = lambda sc: ("time", sc * day + rng.normal(0, 0.1 * sc + 1e-3, n))
+    score = (np.arange(n) >= spinup).astype(float)
+    xr.Dataset({"le_mod": s(200.0), "le_obs_corr": s(180.0), "h_mod": s(120.0),
+                "h_obs_corr": s(90.0), "gpp_mod": s(20.0), "gpp_obs": s(18.0),
+                "le_canopy": s(150.0), "le_soil": s(30.0),
+                "theta_prof": (("time", "z"), np.full((n, 3), 0.3)),
+                "swc_obs": ("time", np.full(n, 0.28)),
+                # gap-filled drivers on every other step: scoring ignores the flag
+                "valid": ("time", score * (np.arange(n) % 2)),
+                "score": ("time", score)},
+               coords={"time": t, "z": [0.05, 0.15, 0.5]},
+               attrs={"dt_s": 1800.0}).to_netcdf(path)
+
+
+def _daily_rmse(files, mv, ov):
+    d = []
+    for f in files:
+        ds = xr.open_dataset(f).isel(time=slice(48, None))
+        d.append(ds[mv].values.reshape(-1, 48).mean(1) - ds[ov].values.reshape(-1, 48).mean(1))
+    return float(np.sqrt(np.mean(np.concatenate(d) ** 2)))
+
+
+def test_calibration_figure_checks_its_rmse_against_the_scored_json(tmp_path):
+    import json
+    mod = _load("plot_ec_canopy_calibration")
+    site = tmp_path / "US-MMS"
+    site.mkdir()
+    wins = ("2017-01-15", "2017-07-15")
+    for s, (_c, held, best) in mod.RUNS.items():
+        pt = (0.731234, 1.5) if s == "big" else (2.0, 0.5)
+        json.dump({"vcmax_scale": pt[0] + 1e-9, "slope_scale": pt[1]},
+                  open(site / best, "w"))
+        recs = []
+        for p in ((1.0, 1.0), pt):
+            (site / f"{held}.cache").mkdir(exist_ok=True)
+            fs = [site / f"{held}.cache" / f"vc{p[0]!r}_m{p[1]!r}_{w}.nc" for w in wins]
+            for i, f in enumerate(fs):
+                _cal_window_nc(f, wins[i], seed=hash((s, p, i)) % 1000)
+            recs.append({"vcmax_scale": p[0], "slope_scale": p[1], **{
+                k: {"rmse": _daily_rmse(fs, *mod.FLUX[k]), "nse": 0.5} for k in mod.FLUX}})
+        json.dump(recs, open(site / f"{held}.json", "w"))
+    out = tmp_path / "fig.png"
+    assert mod.main(str(tmp_path), str(out)) == 0
+    assert out.stat().st_size > 10_000
+    recs[1]["LE"]["rmse"] *= 1.01                      # scored != plotted -> refuse
+    json.dump(recs, open(site / f"{mod.RUNS['ml'][1]}.json", "w"))
+    with pytest.raises(AssertionError, match="figure RMSE"):
+        mod.main(str(tmp_path), str(out))

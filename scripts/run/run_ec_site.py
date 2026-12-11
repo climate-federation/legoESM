@@ -499,12 +499,12 @@ def _scale_two_leaf_params(d: ECSiteDriver, vcmax_c3_scale: float,
     temporal correlation (the savanna GPP-``r`` gap is a two-source phenology
     limitation of the single canopy, which no scalar knob fixes).
     """
+    # Unconditional multiply (x * 1.0 == x exactly), so the scales may be traced
+    # (the EC-site calibration differentiates through them).
     cp = d.canopy_params
-    if vcmax_c3_scale != 1.0 or vcmax_c4_scale != 1.0:
-        cp = cp._replace(Vcmax25_C3_leaf=cp.Vcmax25_C3_leaf * vcmax_c3_scale,
-                         Vcmax25_C4_leaf=cp.Vcmax25_C4_leaf * vcmax_c4_scale)
-    if m_c3_scale != 1.0 or m_c4_scale != 1.0:
-        cp = cp._replace(m_C3=cp.m_C3 * m_c3_scale, m_C4=cp.m_C4 * m_c4_scale)
+    cp = cp._replace(Vcmax25_C3_leaf=cp.Vcmax25_C3_leaf * vcmax_c3_scale,
+                     Vcmax25_C4_leaf=cp.Vcmax25_C4_leaf * vcmax_c4_scale,
+                     m_C3=cp.m_C3 * m_c3_scale, m_C4=cp.m_C4 * m_c4_scale)
     return d._replace(canopy_params=cp)
 
 

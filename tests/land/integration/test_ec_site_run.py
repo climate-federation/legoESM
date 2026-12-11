@@ -27,11 +27,13 @@ def _load_driver_module():
 
 
 def _make_driver(path: str, n: int = 96, igbp: float = 3.0,
-                 fc4: float = 0.0) -> None:
+                 fc4: float = 0.0, canopy_height: float = 20.0) -> None:
     """A minimal valid v2 driver: n half-hourly steps over a diurnal cycle.
 
     ``igbp``/``fc4`` default to a pure-C3 DBF; pass ``igbp=8, fc4=0.5`` for a
     woody-savanna (SAV) fixture with a C3-tree + C4-grass canopy mix.
+    ``canopy_height`` must sit below the 10 m default tower for CLM-ML, which
+    aborts when the forcing height is inside the canopy.
     """
     rng = np.arange(n)
     hour = (rng * 0.5) % 24.0
@@ -56,7 +58,7 @@ def _make_driver(path: str, n: int = 96, igbp: float = 3.0,
             "Albedo_BSA_nir": var(0.30 * ones), "Albedo_WSA_nir": var(0.32 * ones),
             "IGBP": var(igbp * ones),
             "CLIMATE": var(2.0 * ones), "C4": var(fc4 * ones),
-            "CANOPY_HEIGHT": var(20.0 * ones), "LAT": var(39.0 * ones),
+            "CANOPY_HEIGHT": var(canopy_height * ones), "LAT": var(39.0 * ones),
             "LONG": var(-86.0 * ones), "ELEVATION": var(275.0 * ones),
             # observed fluxes (only daytime "measured" for GPP/H; ET in mm/day)
             "GPP_DT": var(np.where(day > 0.1, 12.0 * day, 0.0)),

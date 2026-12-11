@@ -184,3 +184,100 @@ def test_non_monotonic_time_axis_raises(tmp_path):
     run = _load("run_ec_site_evaluation", _RUNNER_PY)
     with pytest.raises(ValueError, match="strictly increasing"):
         run.run_evaluation("SYN-Test", str(tmp_path / "o.nc"), str(tmp_path))
+
+
+def test_unknown_canopy_is_error(tmp_path):
+    _make_driver(str(tmp_path / "SYN-Test_driver_v2.nc"), n=48)
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    with pytest.raises(ValueError, match="not supported"):
+        run.run_evaluation("SYN-Test", str(tmp_path / "o.nc"), str(tmp_path),
+                           canopy="big_leaf")
+
+
+def test_two_leaf_scales_are_noop_at_one_and_act_otherwise(tmp_path):
+    """vcmax/slope scales of 1.0 reproduce the default run exactly; other values
+    change GPP/LE and are recorded in the output attrs."""
+    _make_driver(str(tmp_path / "SYN-Test_driver_v2.nc"), n=96)
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    a = xr.open_dataset(run.run_evaluation("SYN-Test", str(tmp_path / "a.nc"), str(tmp_path)))
+    b = xr.open_dataset(run.run_evaluation("SYN-Test", str(tmp_path / "b.nc"), str(tmp_path),
+                                           vcmax_scale=1.0, slope_scale=1.0))
+    c = xr.open_dataset(run.run_evaluation("SYN-Test", str(tmp_path / "c.nc"), str(tmp_path),
+                                           vcmax_scale=1.5, slope_scale=0.6))
+    for k in ("gpp_mod", "le_mod", "h_mod"):
+        np.testing.assert_array_equal(a[k].values, b[k].values)
+    v = a.valid.values.astype(bool)
+    assert np.nanmax(np.abs(a.gpp_mod.values[v] - c.gpp_mod.values[v])) > 1e-3
+    assert np.nanmax(np.abs(a.le_mod.values[v] - c.le_mod.values[v])) > 1e-3
+    assert c.attrs["vcmax_scale"] == 1.5 and c.attrs["slope_scale"] == 0.6
+    assert a.attrs["canopy"] == "two_leaf"
+
+
+def test_clmml_site_tables_set_only_site_pft_and_never_compound():
+    """Slope x scale and the site clumping/optics reach every by-value consumer
+    of the CLM-ML tables, only for the site PFT, and the stock tables return."""
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    pytest.importorskip("legoesm.land.canopy.clm_ml_backend.multilayer_canopy")
+    from legoesm.land.canopy.clm_ml_backend.multilayer_canopy import (
+        MLLeafPhotosynthesisMod as photo, MLSolarRadiationMod as rad,
+        MLCanopyNitrogenProfileMod as nit, MLpftconMod as pftmod)
+    from legoesm.land.canopy.clm_ml_backend.clm_src_main import pftconMod as pcmod
+    base, pc0 = pftmod.Init(), pcmod.Init()
+    tab = dict(CI=0.55, leaf_rho_vis=0.11, leaf_tau_vis=0.06, leaf_rho_nir=0.41,
+               leaf_tau_nir=0.21)
+    try:
+        run._install_clmml_site_tables(7, 2.0, tab)
+        run._install_clmml_site_tables(7, 2.0, tab)       # must not compound to 4x
+        for mod in (photo, rad, nit):
+            got = mod.MLpftcon
+            assert float(got.g1_BB[7]) == pytest.approx(2.0 * float(base.g1_BB[7]))
+            assert float(got.clump_fac[7]) == 0.55
+            np.testing.assert_array_equal(np.delete(np.asarray(got.g1_BB), 7),
+                                          np.delete(np.asarray(base.g1_BB), 7))
+            np.testing.assert_array_equal(np.delete(np.asarray(got.clump_fac), 7),
+                                          np.delete(np.asarray(base.clump_fac), 7))
+        assert [float(rad.pftcon.rhol[7, j]) for j in (1, 2)] == [0.11, 0.41]
+        assert [float(rad.pftcon.taul[7, j]) for j in (1, 2)] == [0.06, 0.21]
+        np.testing.assert_array_equal(np.delete(np.asarray(rad.pftcon.rhol), 7, axis=0),
+                                      np.delete(np.asarray(pc0.rhol), 7, axis=0))
+    finally:
+        run._install_clmml_site_tables(7, 1.0, None)
+    for mod in (photo, rad, nit):
+        np.testing.assert_array_equal(np.asarray(mod.MLpftcon.g1_BB), np.asarray(base.g1_BB))
+        np.testing.assert_array_equal(np.asarray(mod.MLpftcon.clump_fac),
+                                      np.asarray(base.clump_fac))
+    np.testing.assert_array_equal(np.asarray(rad.pftcon.rhol), np.asarray(pc0.rhol))
+
+
+def test_window_selects_spinup_plus_scored_days(tmp_path):
+    """``start``/``ndays``/``spinup_days`` slice spin-up + scored days and only the
+    scored days are marked valid in the output."""
+    _make_driver(str(tmp_path / "SYN-Test_driver_v2.nc"), n=48 * 5)
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    ctx = run.prepare_site("SYN-Test", str(tmp_path), start="2015-06-03",
+                           ndays=2, spinup_days=1)
+    assert ctx["n"] == 48 * 3 and ctx["score"].sum() == 48 * 2
+    assert not ctx["score"][:48].any() and str(ctx["t"][48])[:10] == "2015-06-03"
+    ds = xr.open_dataset(run.write_output(ctx, run.simulate(ctx), str(tmp_path / "w.nc")))
+    assert not ds.valid.values[:48].any()
+    with pytest.raises(ValueError, match="not inside the driver"):
+        run.prepare_site("SYN-Test", str(tmp_path), start="2015-06-01", ndays=2,
+                         spinup_days=1)
+
+
+def test_run_ec_site_evaluation_clmml_smoke(tmp_path):
+    """The CLM-ML lane runs through the same harness and writes the plotter schema
+    with finite fluxes; its LE partition sums to the total."""
+    pytest.importorskip("legoesm.land.canopy.clm_ml_backend.multilayer_canopy")
+    _make_driver(str(tmp_path / "SYN-Test_driver_v2.nc"), n=48, canopy_height=5.0)
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    ds = xr.open_dataset(run.run_evaluation("SYN-Test", str(tmp_path / "m.nc"),
+                                            str(tmp_path), canopy="clmml"))
+    assert _PLOTTER_VARS <= set(ds.data_vars)
+    assert ds.attrs["canopy"] == "clmml"
+    v = ds.valid.values.astype(bool) & ~ds.reverted.values.astype(bool)
+    assert v.any()
+    for k in ("gpp_mod", "le_mod", "h_mod", "le_canopy", "le_soil"):
+        assert np.all(np.isfinite(ds[k].values[v])), k
+    part = ds.le_canopy.values[v] + ds.le_soil.values[v]
+    assert np.nanmax(np.abs(part - ds.le_mod.values[v])) < 1.0

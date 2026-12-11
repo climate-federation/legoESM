@@ -1136,15 +1136,16 @@ def _build_stubs(
     root_frac_np = np.exp(-z_centers / root_depth)
     root_frac_np = root_frac_np / root_frac_np.sum()
 
-    # Pad root fraction to nlevsoi layers and renormalize so sum == 1.0.
-    # When n_layers < nlevsoi, the deepest legoESM fraction is replicated into
-    # extra CLM layers; without renormalization sum(rootfr) > 1 and btran is
-    # overweighted.
+    # Root fraction on the nlevsoi CLM layers: the legoESM layers carry their
+    # fractions, the extra CLM layers carry NONE.  Those layers lie below
+    # ``nbedrock = n_layers`` and are masked out of root uptake, so a fraction
+    # placed there was simply lost from the uptake calculation (~17% of the roots
+    # at 8 legoESM layers / 20 CLM layers when the deepest fraction was
+    # replicated into them).  Renormalised so the active layers sum to 1.0.
     n_clm_soil = nlevsoi
     rootfr_padded = np.zeros(n_clm_soil, dtype=np.float64)
-    for j in range(n_clm_soil):
-        jl = min(j, n_layers - 1)
-        rootfr_padded[j] = float(root_frac_np[jl])
+    n_act = min(n_layers, n_clm_soil)
+    rootfr_padded[:n_act] = root_frac_np[:n_act]
     rootfr_total = rootfr_padded.sum()
     if rootfr_total > 0:
         rootfr_padded /= rootfr_total  # guarantee sum == 1.0
