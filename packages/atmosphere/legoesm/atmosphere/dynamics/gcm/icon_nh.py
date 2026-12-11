@@ -691,11 +691,28 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig):
 # full model step
 # =========================================================================== #
 
+def _refresh_carry(halo, c: _SubCarry, acc=None):
+    cells = (c.w, c.rho, c.exner, c.theta_v, c.exner_pr, c.ddt_w_corr)
+    edges = (c.vn, c.vt, c.ddt_vn_corr)
+    if acc is not None:
+        cells, edges = cells + (acc[2],), edges + (acc[0], acc[1])
+    cells, edges = halo(cells, edges)
+    c = c._replace(w=cells[0], rho=cells[1], exner=cells[2], theta_v=cells[3],
+                   exner_pr=cells[4], ddt_w_corr=cells[5], vn=edges[0], vt=edges[1],
+                   ddt_vn_corr=edges[2])
+    return c if acc is None else (c, (edges[3], edges[4], cells[6]))
+
+
 def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
-                 tracer_cfg=None, lsq_pinv=None):
+                 tracer_cfg=None, lsq_pinv=None, halo=None):
     """One ICON-NH step of length ``dt`` (``ndyn_substeps`` dynamics substeps of
     ``dt / ndyn_substeps``, then diffusion with ``dt``).  Returns
-    ``(new_state, ICONPrepAdv)``."""
+    ``(new_state, ICONPrepAdv)``.
+
+    ``halo(cell_fields, edge_fields)``, on a device-local grid, refreshes the
+    halo rows of every field from their owners: before each later substep
+    and once before diffusion and transport.  The state must arrive with its
+    halo filled."""
     nsub = cfg.ndyn_substeps
     dts = dt / nsub
     m = metrics
@@ -710,11 +727,15 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     if nsub > 1:
         def body(carry, _):
             cc, (a0, a1, a2) = carry
+            if halo is not None:
+                cc = _refresh_carry(halo, cc)
             cc, (b0, b1, b2) = solve_nonhydro_substep(cc, grid=grid, m=m, cfg=cfg, dt=dts,
                                                       first=False,
                                                       w_adv_from_carry=jnp.asarray(1.0))
             return (cc, (a0 + b0, a1 + b1, a2 + b2)), None
         (c, acc), _ = jax.lax.scan(body, (c, acc), None, length=nsub - 1)
+    if halo is not None:
+        c, acc = _refresh_carry(halo, c, acc)
     prep = ICONPrepAdv(*(a / nsub for a in acc))
     vn, w, th, ex = c.vn, c.w, c.theta_v, c.exner
     if cfg.apply_diffusion:
