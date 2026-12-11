@@ -41,8 +41,15 @@ def test_all_targets_covered(m):
     assert set(m.QC_TARGETS) | {"NETRAD"} == set(m.TARGETS)
 
 
-@pytest.fixture(params=sorted(["LE_F_MDS", "H_F_MDS", "G_F_MDS", "NEE_VUT_REF", "GPP_NT_VUT_REF",
-                               "RECO_NT_VUT_REF", "SWC_F_MDS_1", "TS_F_MDS_1"]))
+def _qc_targets():  # derived from the module so a new target cannot escape the parametrisation
+    p = _REPO / "scripts/data/landbench/build_tower_store.py"
+    spec = importlib.util.spec_from_file_location("build_tower_store_params", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return sorted(mod.QC_TARGETS)
+
+
+@pytest.fixture(params=_qc_targets())
 def qc_var(request):
     return request.param
 
@@ -204,3 +211,51 @@ def test_dt_native_year_differs_between_years(m, tmp_path):
     ds = xr.open_zarr(out).load()
     assert [ds.dt_native_year.sel(site="AA-Chg", year=y).item() for y in (2014, 2015, 2016)] == [60, 60, 30]
     assert ds.attrs["site_years_mixed_dt_min_used"] == []
+
+
+def test_site_with_no_rows_in_axis_is_dropped(m, tmp_path):
+    import xarray as xr
+    sites = {"AA-Hh1": [_zip(tmp_path, "AA-Hh1", "HH", _csv(30, 96))]}
+    old = _csv(30, 96).replace("2014", "1995")  # all rows before the axis
+    sites["AA-Old"] = [_zip(tmp_path, "AA-Old", "HH", old)]
+    out = str(tmp_path / "d.zarr")
+    m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), out,
+                  t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
+    ds = xr.open_zarr(out).load()
+    assert list(ds.site.values) == ["AA-Hh1"]
+    assert ds.attrs["sites_dropped_no_rows_in_axis"] == ["AA-Old"] and ds.attrs["n_sites_dropped_no_rows_in_axis"] == 1
+    assert ds.attrs["n_rows_outside_axis_dropped"] == 96  # the dropped site's rows are still counted
+
+
+def test_hh_and_hr_members_of_one_zip_keep_their_own_rows(m, tmp_path):
+    import xarray as xr
+    hr = _csv(60, 48)  # 2014-01-01..02 hourly, LE = 0..47
+    t = pd.date_range("2015-01-01", periods=96, freq="30min")
+    hh = pd.DataFrame({"TIMESTAMP_START": t.strftime("%Y%m%d%H%M"), "LE_F_MDS": 7.0, "LE_F_MDS_QC": 0}).to_csv(index=False)
+    zp = tmp_path / "AMERIFLUX_X.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("X/AMF_AA-Two_FLUXNET_FULLSET_HR_2014-2014_3-5.csv", hr)
+        z.writestr("X/AMF_AA-Two_FLUXNET_FULLSET_HH_2015-2015_3-5.csv", hh)
+    found = m.discover({"fluxnet2015": {"glob": str(tmp_path / "none*")}, "ameriflux_2025": {"glob": str(zp)},
+                        "icos_2025": {"glob": str(tmp_path / "none*")}})
+    labels = [l for l, _, _ in found["AA-Two"]]
+    assert len(labels) == 2 and len(set(labels)) == 2  # one label per member, not per zip
+    out = str(tmp_path / "t.zarr")
+    m.build_store(found, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), out,
+                  t0="2014-01-01 00:00", t1="2015-01-02 23:30", log=lambda *_: None)
+    ds = xr.open_zarr(out).load()
+    le = ds.LE_F_MDS.sel(site="AA-Two")
+    assert le.sel(time="2014-01-01 00:00").item() == 0.0 and le.sel(time="2014-01-01 01:00").item() == 1.0
+    assert np.isnan(le.sel(time="2014-01-01 00:30").item())  # hourly member: no half-hour value
+    assert le.sel(time="2015-01-01 00:30").item() == 7.0
+    assert [ds.dt_native_year.sel(site="AA-Two", year=y).item() for y in (2014, 2015)] == [60, 30]
+    labs = ds.attrs["release_labels"]
+    sm = __import__("json").loads(ds.attrs["source_by_site_year_var"])["AA-Two"]
+    assert labs[sm["2014"]["LE_F_MDS"]].endswith("HR_2014-2014_3-5.csv") and labs[sm["2015"]["LE_F_MDS"]].endswith("HH_2015-2015_3-5.csv")
+
+
+def test_duplicate_member_labels_raise(m, tmp_path):
+    z = _zip(tmp_path, "AA-Dup", "HH", _csv(30, 96))
+    with pytest.raises(ValueError, match="duplicate member labels"):
+        m.build_store({"AA-Dup": [z, z]}, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path),
+                      str(tmp_path / "x.zarr"), t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)

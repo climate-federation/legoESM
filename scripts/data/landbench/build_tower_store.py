@@ -133,14 +133,14 @@ def read_member(fobj) -> pd.DataFrame:
 
 
 def discover(holdings=HOLDINGS) -> dict[str, list[tuple[str, str, str]]]:
-    """site -> [(label, zip path, member)] in release order (fluxnet2015 zips, ameriflux, icos)."""
+    """site -> [(label, zip path, member)] in release order (fluxnet2015 zips, ameriflux, icos); labels unique per member."""
     sites: dict[str, list] = {}
     for prod in ("fluxnet2015", "ameriflux_2025", "icos_2025"):
         for zp in sorted(glob.glob(holdings[prod]["glob"])):
-            for m in zipfile.ZipFile(zp).namelist():
+            for m in sorted(zipfile.ZipFile(zp).namelist()):  # ties inside one zip (HH vs HR): member-name order
                 hit = _MEMBER.match(m.rsplit("/", 1)[-1])
-                if hit:
-                    sites.setdefault(hit.group(1), []).append((f"{prod}:{pathlib.Path(zp).name}", zp, m))
+                if hit:  # label unique per member (a zip can hold several members of one site)
+                    sites.setdefault(hit.group(1), []).append((f"{prod}:{pathlib.Path(zp).name}:{m.rsplit('/', 1)[-1]}", zp, m))
     return sites
 
 
@@ -168,94 +168,124 @@ def _git_sha() -> str:
     return subprocess.run(["git", "-C", str(_REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 
+def _site_arrays(s, members, time, log):
+    """Read + merge one site. {"drop": True, counts} if no row falls inside the axis, else a dict of results."""
+    labels_here = [l for l, _, _ in members]
+    if len(set(labels_here)) != len(labels_here):
+        raise ValueError(f"{s}: duplicate member labels {labels_here}")
+    frames, n_dup, n_out = [], 0, 0
+    for label, zp, m in members:
+        with zipfile.ZipFile(zp) as z, z.open(m) as f:
+            raw = read_member(f)
+        dup = raw.index.duplicated()  # keep first
+        n_dup += int(dup.sum())
+        tf = target_frame(raw[~dup])
+        inside = (tf.index >= time[0]) & (tf.index <= time[-1])
+        n_out += int((~inside).sum())
+        if inside.any():
+            frames.append((label, tf[inside]))
+    if not frames:
+        return {"drop": True, "n_dup": n_dup, "n_out": n_out}
+    df = merge_releases(frames)
+    pos = time.get_indexer(df.index)
+    if (pos < 0).any():
+        raise ValueError(f"{s}: timestamps off the 30-min axis")
+    fr = dict(frames)
+    used = set()
+    for v in VARS:
+        ok = df[v].notna().to_numpy()
+        used |= set(zip(df["source_" + v][ok], df.index.year[ok]))
+    dt_year, mixed = {}, []
+    for y in sorted({y for _, y in used}):
+        d = set()
+        for l, yy in used:
+            n = fr[l].index.year == y
+            if yy == y and n.sum() > 1:
+                d.add(dt_native_minutes(fr[l].index[n]))
+        if d:
+            dt_year[y] = min(d)
+            if len(d) > 1:
+                mixed.append(f"{s}:{y}")
+    arrays = {}
+    for v in VARS:
+        a = np.full(time.size, np.nan, "float32")
+        a[pos] = df[v].to_numpy()
+        arrays[v] = a
+    sy = {str(y): {v: grp["source_" + v].iloc[0] for v in VARS} for y, grp in df.groupby(df.index.year)}
+    log(f"{s} rows={len(df)} dt_year={sorted(set(dt_year.values()))} fallbacks={df.attrs['n_fallback']}")
+    return {"arrays": arrays, "rows": len(df), "kept": {v: int(df[v].notna().sum()) for v in VARS},
+            "dt_year": dt_year, "mixed": mixed, "sy": sy, "n_dup": n_dup, "n_out": n_out,
+            "n_fallback": df.attrs["n_fallback"],
+            "dt_fallback": dt_native_minutes(frames[-1][1].index)}
+
+
 def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=print):
+    """Two phases: read+merge every site in memory (float32, ~1.7 MB/variable/site), drop sites with
+    no row inside the axis, then create the zarr for the kept sites and write them."""
     import dask.array as da
     import xarray as xr
     import zarr
     from PIL import Image
 
+    start = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    time = pd.date_range(t0, t1, freq="30min")
+    res, dropped, n_dup, n_out = {}, [], 0, 0
+    for s in sorted(sites):
+        r = _site_arrays(s, sites[s], time, log)
+        n_dup += r["n_dup"]
+        n_out += r["n_out"]
+        if r.get("drop"):
+            dropped.append(s)
+            log(f"{s} DROPPED: no rows inside {t0}..{t1}")
+        else:
+            res[s] = r
+    names = sorted(res)
     Image.MAX_IMAGE_PIXELS = None
     img = Image.open(beck_path)
-    time = pd.date_range(t0, t1, freq="30min")
-    names = sorted(sites)
     lat = np.array([meta.lat.get(s, np.nan) for s in names], float)
     lon = np.array([meta.lon.get(s, np.nan) for s in names], float)
     igbp = np.array([str(meta.igbp.get(s, "")) if pd.notna(meta.igbp.get(s, np.nan)) else "" for s in names])
     kop = np.array([koppen_of(img, a, b) for a, b in zip(lat, lon)])
-    start = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    nyear = time[-1].year - time[0].year + 1
+    dt_year = np.zeros((len(names), nyear), "int32")
+    for i, s in enumerate(names):
+        for y, d in res[s]["dt_year"].items():
+            dt_year[i, y - time[0].year] = d
+    dt = np.array([dt_year[i][dt_year[i] > 0].min() if (dt_year[i] > 0).any() else res[s]["dt_fallback"]
+                   for i, s in enumerate(names)], "int32")
     attrs = {"git_sha": _git_sha(), "argv": " ".join(sys.argv), "run_start_utc": start,
-             "netrad_range": list(NETRAD_RANGE), "qc_rule": "value kept only where own QC==0; GPP/RECO by NEE_VUT_REF_QC",
+             "netrad_range": list(NETRAD_RANGE),
+             "qc_rule": "value kept only where own QC==0; GPP/RECO by NEE_VUT_REF_QC",
              "time_convention": TIME_CONVENTION}
-    empty = lambda dt: da.full((len(names), time.size), np.nan, dtype=dt, chunks=(1, TIME_CHUNK))
+    empty = lambda dtype: da.full((len(names), time.size), np.nan, dtype=dtype, chunks=(1, TIME_CHUNK))
     ds = xr.Dataset({v: (("site", "time"), empty("float32")) for v in VARS},
                     coords={"site": names, "time": time, "lat": ("site", lat), "lon": ("site", lon),
-                            "igbp": ("site", igbp), "koppen": ("site", kop),
-                            "dt_native": ("site", np.zeros(len(names), "int32"))}, attrs=attrs)
-    years = np.arange(time[0].year, time[-1].year + 1)
-    ds["dt_native_year"] = (("site", "year"), da.zeros((len(names), years.size), dtype="int32"))
-    ds = ds.assign_coords(year=years)
+                            "igbp": ("site", igbp), "koppen": ("site", kop), "dt_native": ("site", dt),
+                            "year": np.arange(time[0].year, time[-1].year + 1)}, attrs=attrs)
+    ds["dt_native_year"] = (("site", "year"), da.from_array(dt_year, chunks=dt_year.shape))
     ds.to_zarr(out, mode="w", compute=False)
     g = zarr.open_group(out, mode="r+")
-    dt = np.zeros(len(names), "int32")
-    dt_year = np.zeros((len(names), time[-1].year - time[0].year + 1), "int32")
-    mixed: list[str] = []
+    g["dt_native_year"][:] = dt_year
+    g["dt_native"][:] = dt
     labels: list[str] = []
     src, tot, kept = {}, dict.fromkeys(VARS, 0), dict.fromkeys(VARS, 0)
-    n_dup = n_outside = n_fallback = 0
     for i, s in enumerate(names):
-        frames = []
-        for label, zp, m in sites[s]:
-            with zipfile.ZipFile(zp) as z, z.open(m) as f:
-                raw = read_member(f)
-            dup = raw.index.duplicated()  # keep first
-            n_dup += int(dup.sum())
-            tf = target_frame(raw[~dup])
-            inside = (tf.index >= time[0]) & (tf.index <= time[-1])
-            n_outside += int((~inside).sum())
-            if inside.any():
-                frames.append((label, tf[inside]))
-        if not frames:
-            log(f"{i + 1}/{len(names)} {s} no rows inside the axis")
-            continue
-        df = merge_releases(frames)
-        n_fallback += df.attrs["n_fallback"]
-        pos = time.get_indexer(df.index)
-        if (pos < 0).any():
-            raise ValueError(f"{s}: timestamps off the 30-min axis")
-        fr = dict(frames)
-        labels.extend(l for l, _ in frames if l not in labels)
-        used = set()
+        r = res[s]
         for v in VARS:
-            ok = df[v].notna().to_numpy()
-            used |= set(zip(df["source_" + v][ok], df.index.year[ok]))
-        by_year: dict[int, set] = {}
-        for l, y in used:
-            n = fr[l].index.year == y
-            if n.sum() > 1:
-                by_year.setdefault(y, set()).add(dt_native_minutes(fr[l].index[n]))
-        for y, d in by_year.items():
-            dt_year[i, y - time[0].year] = min(d)
-            if len(d) > 1:
-                mixed.append(f"{s}:{y}")
-        dt[i] = dt_year[i][dt_year[i] > 0].min() if (dt_year[i] > 0).any() else dt_native_minutes(frames[-1][1].index)
-        for v in VARS:
-            a = np.full(time.size, np.nan, "float32")
-            a[pos] = df[v].to_numpy()
-            g[v][i, :] = a
-            tot[v] += len(df)
-            kept[v] += int(df[v].notna().sum())
-        sy = {}
-        for y, grp in df.groupby(df.index.year):
-            sy[str(y)] = {v: labels.index(l) for v in VARS for l in [grp["source_" + v].iloc[0]]}
-        src[s] = sy
-        log(f"{i + 1}/{len(names)} {s} rows={len(df)} dt={dt[i]} fallbacks={df.attrs['n_fallback']}")
-    g["dt_native"][:] = dt
-    g["dt_native_year"][:] = dt_year
+            g[v][i, :] = r["arrays"][v]
+            tot[v] += r["rows"]
+            kept[v] += r["kept"][v]
+        for lab in {l for d in r["sy"].values() for l in d.values()}:
+            if lab not in labels:
+                labels.append(lab)
+        src[s] = {y: {v: labels.index(l) for v, l in d.items()} for y, d in r["sy"].items()}
     g.attrs.update({"run_end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                    "time_convention": TIME_CONVENTION, "time_range": [t0, t1],
-                    "release_labels": labels, "source_by_site_year_var": json.dumps(src),
-                    "site_years_mixed_dt_min_used": mixed, "n_duplicate_timestamps_dropped": n_dup, "n_rows_outside_axis_dropped": n_outside,
-                    "n_site_year_var_older_release": n_fallback,
+                    "time_range": [t0, t1], "release_labels": labels, "source_by_site_year_var": json.dumps(src),
+                    "site_years_mixed_dt_min_used": [m for s in names for m in res[s]["mixed"]],
+                    "sites_dropped_no_rows_in_axis": dropped, "n_sites_dropped_no_rows_in_axis": len(dropped),
+                    "n_duplicate_timestamps_dropped": n_dup,
+                    "n_rows_outside_axis_dropped": n_out,
+                    "n_site_year_var_older_release": sum(r["n_fallback"] for r in res.values()),
                     "fraction_kept_of_rows": json.dumps({v: kept[v] / max(tot[v], 1) for v in VARS})})
     zarr.consolidate_metadata(out)
     return kept, tot
