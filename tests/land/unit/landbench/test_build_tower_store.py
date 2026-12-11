@@ -37,32 +37,73 @@ def test_sentinel_is_nan(m):
     assert np.isnan(out[0]) and out[1] == 7.0
 
 
-def test_gpp_masked_by_nee_qc(m):
+def test_all_targets_covered(m):
+    assert set(m.QC_TARGETS) | {"NETRAD"} == set(m.TARGETS)
+
+
+@pytest.fixture(params=sorted(["LE_F_MDS", "H_F_MDS", "G_F_MDS", "NEE_VUT_REF", "GPP_NT_VUT_REF",
+                               "RECO_NT_VUT_REF", "SWC_F_MDS_1", "TS_F_MDS_1"]))
+def qc_var(request):
+    return request.param
+
+
+def test_every_target_keeps_only_own_qc0(m, qc_var):
+    """Every QC column is bad (1) except the one QC_TARGETS maps this variable to ([0, 1, 0])."""
     idx = pd.date_range("2014-01-01", periods=3, freq="30min")
-    raw = pd.DataFrame({"NEE_VUT_REF": [1.0, 2, 3], "NEE_VUT_REF_QC": [0, 2, 0],
-                        "GPP_NT_VUT_REF": [9.0, 9, 9], "RECO_NT_VUT_REF": [8.0, 8, 8],
-                        "NETRAD": [100.0, -9999, 5000], "SW_IN_POT": [0.0, 50, -9999]}, index=idx)
+    raw = pd.DataFrame({v: [10.0, 20, 30] for v in m.QC_TARGETS}, index=idx)
+    for qc in set(m.QC_TARGETS.values()):
+        raw[qc] = 1
+    raw[m.QC_TARGETS[qc_var]] = [0, 1, 0]
     t = m.target_frame(raw)
-    np.testing.assert_array_equal(t.GPP_NT_VUT_REF, [9, np.nan, 9])
-    np.testing.assert_array_equal(t.RECO_NT_VUT_REF, [8, np.nan, 8])
-    np.testing.assert_array_equal(t.NETRAD, [100, np.nan, np.nan])  # sentinel and out-of-range dropped
+    np.testing.assert_array_equal(t[qc_var], [10, np.nan, 30])
+    for other in m.QC_TARGETS:
+        if m.QC_TARGETS[other] != m.QC_TARGETS[qc_var]:
+            assert t[other].isna().all()  # a different QC column (all bad) must not leak through
+
+
+def test_value_without_qc_column_is_nan(m):
+    idx = pd.date_range("2014-01-01", periods=2, freq="30min")
+    raw = pd.DataFrame({v: [1.0, 2.0] for v in m.QC_TARGETS}, index=idx)  # no QC columns at all
+    t = m.target_frame(raw)
+    assert t[list(m.QC_TARGETS)].isna().all().all()
+
+
+def test_netrad_range_and_ancillary(m):
+    idx = pd.date_range("2014-01-01", periods=3, freq="30min")
+    raw = pd.DataFrame({"NETRAD": [100.0, -9999, 5000], "SW_IN_POT": [0.0, 50, -9999]}, index=idx)
+    t = m.target_frame(raw)
+    np.testing.assert_array_equal(t.NETRAD, [100, np.nan, np.nan])
     np.testing.assert_array_equal(t.SW_IN_POT, [0, 50, np.nan])
-    assert t.LE_F_MDS.isna().all()  # absent columns -> NaN, not error
 
 
-def test_merge_releases_later_release_wins_per_site_year(m):
-    def frame(start, end, val):
-        i = pd.date_range(start, end, freq="30min", inclusive="left", name="time")
-        return pd.DataFrame({"LE_F_MDS": val}, index=i)
-    old = frame("2013-12-31", "2015-01-02", 1.0)  # straddles 2013-2015
-    new = frame("2014-01-01", "2015-01-01", 2.0)  # overlap year 2014 only
+def _frame(start, end, **cols):
+    i = pd.date_range(start, end, freq="30min", inclusive="left", name="time")
+    return pd.DataFrame({k: v for k, v in cols.items()}, index=i).astype(float)
+
+
+def test_merge_newer_wins_per_variable_year_not_per_timestep(m):
+    old = _frame("2014-01-01", "2015-01-01", LE=1.0, H=1.0)
+    # newer release covers only the first half of 2014; its LE is entirely missing (QC -> NaN)
+    new = _frame("2014-01-01", "2014-07-01", LE=np.nan, H=2.0)
     out = m.merge_releases([("old", old), ("new", new)])
+    y = out[out.index.year == 2014]
     assert out.index.is_unique and out.index.is_monotonic_increasing
-    assert (out[out.index.year == 2014].source == "new").all()
-    assert (out[out.index.year == 2014].LE_F_MDS == 2.0).all()
-    assert (out[out.index.year == 2013].source == "old").all()
-    assert (out[out.index.year == 2015].source == "old").all()
-    assert len(out[out.index.year == 2014]) == len(new)  # no splice, no duplicates
+    # H: newer has values in 2014 -> whole year from new: old rows after new's span NOT kept
+    assert (y.source_H == "new").all()
+    assert (y.H[y.index < "2014-07-01"] == 2.0).all() and y.H[y.index >= "2014-07-01"].isna().all()
+    # LE: newer has zero kept values in 2014 -> whole year from old
+    assert (y.source_LE == "old").all() and (y.LE == 1.0).all()
+    assert out.attrs["n_fallback"] == 1
+
+
+def test_merge_unique_years_and_dedup_contract(m):
+    a = _frame("2013-12-31", "2014-01-02", LE=1.0)
+    b = _frame("2014-01-01", "2014-01-03", LE=2.0)
+    out = m.merge_releases([("a", a), ("b", b)])
+    assert (out[out.index.year == 2013].source_LE == "a").all()
+    assert (out[out.index.year == 2014].source_LE == "b").all()
+    with pytest.raises(ValueError):
+        m.merge_releases([("dup", pd.concat([a, a]))])
 
 
 def _csv(step_min, n, tag="HH"):
@@ -85,30 +126,57 @@ def test_hr_site_keeps_hourly_dt(m, tmp_path):
     assert m.dt_native_minutes(raw.index) == 60
 
 
-def test_build_store_end_to_end(m, tmp_path):
-    import xarray as xr
+def _beck(tmp_path):
     from PIL import Image
-    zp = tmp_path / "FLX_AA-Hr1_FLUXNET2015_FULLSET_2014-2014_1-4.zip"
-    with zipfile.ZipFile(zp, "w") as z:
-        z.writestr("FLX_AA-Hr1_FLUXNET2015_FULLSET_HR_2014-2014_1-4.csv", _csv(60, 48))
-    zq = tmp_path / "FLX_AA-Hh1_FLUXNET2015_FULLSET_2014-2014_1-4.zip"
-    with zipfile.ZipFile(zq, "w") as z:
-        z.writestr("FLX_AA-Hh1_FLUXNET2015_FULLSET_HH_2014-2014_1-4.csv", _csv(30, 96))
-    sites = {"AA-Hr1": [("fluxnet2015:a", str(zp), "FLX_AA-Hr1_FLUXNET2015_FULLSET_HR_2014-2014_1-4.csv")],
-             "AA-Hh1": [("fluxnet2015:b", str(zq), "FLX_AA-Hh1_FLUXNET2015_FULLSET_HH_2014-2014_1-4.csv")]}
-    meta = pd.DataFrame({"lat": [10.5], "lon": [20.5], "igbp": ["ENF"]}, index=["AA-Hr1"])  # AA-Hh1 has no meta
-    beck = tmp_path / "beck.tif"
     pix = np.zeros((180, 360), np.uint8)
     pix[79, 200] = 27  # lat 10.5 -> row 79, lon 20.5 -> col 200 (1 deg pixels)
-    im = Image.fromarray(pix, mode="P")
-    im.save(beck)
+    beck = tmp_path / "beck.tif"
+    Image.fromarray(pix, mode="P").save(beck)
+    return str(beck)
+
+
+def _zip(tmp_path, site, tag, text):
+    zp = tmp_path / f"FLX_{site}_FLUXNET2015_FULLSET_2014-2014_1-4.zip"
+    name = f"FLX_{site}_FLUXNET2015_FULLSET_{tag}_2014-2014_1-4.csv"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr(name, text)
+    return (f"fluxnet2015:{zp.name}", str(zp), name)
+
+
+def test_build_store_end_to_end(m, tmp_path):
+    import xarray as xr
+    hh = _csv(30, 96)
+    # one duplicated timestamp row + 2 rows before the axis start
+    lines = hh.splitlines()
+    early = ["201312312330,1.0,0,1.0", "201312312300,1.0,0,1.0"]
+    hh = "\n".join([lines[0], *early, *lines[1:], lines[3]]) + "\n"
+    sites = {"AA-Hr1": [_zip(tmp_path, "AA-Hr1", "HR", _csv(60, 48))], "AA-Hh1": [_zip(tmp_path, "AA-Hh1", "HH", hh)]}
+    meta = pd.DataFrame({"lat": [10.5], "lon": [20.5], "igbp": ["ENF"]}, index=["AA-Hr1"])  # AA-Hh1 has no meta
     out = str(tmp_path / "s.zarr")
-    kept, tot = m.build_store(sites, meta, str(beck), out, t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
-    ds = xr.open_zarr(out, consolidated=False).load()
+    m.build_store(sites, meta, _beck(tmp_path), out, t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
+    ds = xr.open_zarr(out).load()  # DEFAULT (consolidated) open must see the end-of-run attrs
     assert ds.koppen.sel(site="AA-Hr1").item() == "Dfc" and ds.koppen.sel(site="AA-Hh1").item() == ""
     assert ds.dt_native.sel(site="AA-Hr1").item() == 60 and ds.dt_native.sel(site="AA-Hh1").item() == 30
     le = ds.LE_F_MDS.sel(site="AA-Hr1").values
     assert np.isfinite(le[0::2][:48]).all() and np.isnan(le[1::2][:48]).all()  # hourly stamps only
     assert np.isfinite(ds.LE_F_MDS.sel(site="AA-Hh1").values[:96]).all()
     assert np.isnan(ds.LE_F_MDS.sel(site="AA-Hh1").values[96:]).all()
-    assert "git_sha" in ds.attrs and "run_start_utc" in ds.attrs
+    assert "git_sha" in ds.attrs and "run_start_utc" in ds.attrs and "run_end_utc" in ds.attrs
+    assert ds.attrs["time_convention"] == "TIMESTAMP_START, local standard time"
+    assert ds.attrs["n_duplicate_timestamps_dropped"] == 1 and ds.attrs["n_rows_outside_axis_dropped"] == 2
+    srcmap = __import__("json").loads(ds.attrs["source_by_site_year_var"])
+    assert ds.attrs["release_labels"][srcmap["AA-Hr1"]["2014"]["LE_F_MDS"]].startswith("fluxnet2015:")
+
+
+def test_site_mixing_hr_and_hh_fails_loudly(m, tmp_path):
+    old = pd.read_csv(io.StringIO(_csv(60, 48)))  # hourly release carries the only SWC
+    old["SWC_F_MDS_1"], old["SWC_F_MDS_1_QC"] = 5.0, 0
+    pz = tmp_path / "old.zip"
+    name = "FLX_AA-Mix_FLUXNET2015_FULLSET_HR_2014-2014_1-4.csv"
+    with zipfile.ZipFile(pz, "w") as z:
+        z.writestr(name, old.to_csv(index=False))
+    new = _zip(tmp_path, "AA-Mix", "HH", _csv(30, 96))  # newest, half-hourly, no SWC: LE from here, SWC from old
+    sites = {"AA-Mix": [("fluxnet2015:old.zip", str(pz), name), new]}
+    with pytest.raises(ValueError, match="mixed native time steps"):
+        m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), str(tmp_path / "m.zarr"),
+                      t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)

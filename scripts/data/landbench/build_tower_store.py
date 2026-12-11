@@ -4,8 +4,10 @@ Reads FLUXNET2015 (many zips), AmeriFlux-2025 and ICOS-2025 (one zip each) half-
 FULLSET csv members and writes a (site, time) zarr on a common 30-min axis. A value is
 kept only where its own *_QC == 0; GPP/RECO (partitioned from NEE) only where
 NEE_VUT_REF_QC == 0; NETRAD (no QC column) only inside NETRAD_RANGE. Hourly (HR) sites keep
-hourly stamps (NaN at the half hours) and dt_native=60.  Release overlap: the later release
-wins per SITE-YEAR (never spliced inside a year); `source` per site-year is stored in attrs.
+hourly stamps (NaN at the half hours) and dt_native=60.  Release overlap: per (site-year, VARIABLE)
+the newest release wins unless it has zero kept values for that variable in that year, then the
+next older one (never spliced inside one variable-year); the source is stored per site-year-variable
+in attrs.  Timestamps stay FLUXNET local standard time (TIMESTAMP_START).
 OzFlux (daily L6, gap-filled, no QC flags) is NOT ingested: no measured-only mask exists.
 
 Needs PYTHONPATH with the repo packages/*/ and src (clean_fluxnet lives in a script that
@@ -54,8 +56,9 @@ VARS = TARGETS + [ANCILLARY]
 # NETRAD has no QC column (never gap-filled); physical bounds [W m-2]: lower ~ clear-sky
 # night longwave deficit with margin, upper ~ below the solar constant (1361) at the surface.
 NETRAD_RANGE = (-300.0, 1100.0)
-# Common 30-min axis (inclusive); data outside it raises.
-TIME_START, TIME_END = "1990-01-01 00:00", "2024-12-31 23:30"
+# Common 30-min axis (inclusive, LandBench benchmark period); rows outside are dropped and counted.
+TIME_START, TIME_END = "2000-01-01 00:00", "2023-12-31 23:30"
+TIME_CONVENTION = "TIMESTAMP_START, local standard time"
 TIME_CHUNK = 35040  # 2 years of 30-min steps
 SITE_META = ["/burg-archive/glab/users/jf3423/data/site_meta.csv",
              "/burg-archive/glab/users/jf3423/data/combined_meta_post_2010.csv"]
@@ -87,18 +90,33 @@ def target_frame(raw: pd.DataFrame) -> pd.DataFrame:
 
 
 def merge_releases(frames: list[tuple[str, pd.DataFrame]]) -> pd.DataFrame:
-    """Later release wins per site-year (never mixed inside a year); adds constant-per-year `source`."""
-    owner = {}
-    for i, (_, df) in enumerate(frames):
+    """Per (year, variable): newest release wins unless it has no finite value for that variable in
+    that year, then the next older one; whole variable-years are taken from ONE release (rows of
+    other releases in that year are ignored, even where the chosen one has no row).  Adds
+    `source_<var>` columns (release label, constant within a year).  `.attrs["n_fallback"]` counts
+    variable-years served by an older release than the newest one present."""
+    for _, df in frames:
         if not df.index.is_unique:
             raise ValueError("duplicate timestamps inside one release frame")
-        for y in df.index.year.unique():
-            owner[y] = i
-    parts = []
-    for i, (label, df) in enumerate(frames):
-        keep = pd.Series(df.index.year, index=df.index).map(owner).to_numpy() == i
-        parts.append(df[keep].assign(source=label))
-    return pd.concat(parts).sort_index()
+    cols = sorted(set().union(*[set(d.columns) for _, d in frames]))
+    idx = frames[0][1].index
+    for _, d in frames[1:]:
+        idx = idx.union(d.index)
+    out = pd.DataFrame(np.nan, index=idx, columns=cols)
+    for c in cols:
+        out["source_" + c] = None
+    by_year = [{y: g.reindex(columns=cols) for y, g in d.groupby(d.index.year)} for _, d in frames]
+    n_fallback = 0
+    for y in idx.year.unique():
+        avail = [i for i in range(len(frames)) if y in by_year[i]]  # oldest -> newest
+        for c in cols:
+            pick = next((i for i in reversed(avail) if by_year[i][y][c].notna().any()), avail[-1])
+            n_fallback += pick != avail[-1]
+            g = by_year[pick][y][c]
+            out.loc[g.index, c] = g.to_numpy()
+            out.loc[idx.year == y, "source_" + c] = frames[pick][0]
+    out.attrs["n_fallback"] = int(n_fallback)
+    return out
 
 
 def dt_native_minutes(index: pd.DatetimeIndex) -> int:
@@ -166,7 +184,8 @@ def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=pri
     kop = np.array([koppen_of(img, a, b) for a, b in zip(lat, lon)])
     start = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     attrs = {"git_sha": _git_sha(), "argv": " ".join(sys.argv), "run_start_utc": start,
-             "netrad_range": list(NETRAD_RANGE), "qc_rule": "value kept only where own QC==0; GPP/RECO by NEE_VUT_REF_QC"}
+             "netrad_range": list(NETRAD_RANGE), "qc_rule": "value kept only where own QC==0; GPP/RECO by NEE_VUT_REF_QC",
+             "time_convention": TIME_CONVENTION}
     empty = lambda dt: da.full((len(names), time.size), np.nan, dtype=dt, chunks=(1, TIME_CHUNK))
     ds = xr.Dataset({v: (("site", "time"), empty("float32")) for v in VARS},
                     coords={"site": names, "time": time, "lat": ("site", lat), "lon": ("site", lon),
@@ -175,29 +194,59 @@ def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=pri
     ds.to_zarr(out, mode="w", compute=False)
     g = zarr.open_group(out, mode="r+")
     dt = np.zeros(len(names), "int32")
+    labels: list[str] = []
     src, tot, kept = {}, dict.fromkeys(VARS, 0), dict.fromkeys(VARS, 0)
+    n_dup = n_outside = n_fallback = 0
     for i, s in enumerate(names):
         frames = []
         for label, zp, m in sites[s]:
             with zipfile.ZipFile(zp) as z, z.open(m) as f:
-                frames.append((label, target_frame(read_member(f))))
+                raw = read_member(f)
+            dup = raw.index.duplicated()  # keep first
+            n_dup += int(dup.sum())
+            tf = target_frame(raw[~dup])
+            inside = (tf.index >= time[0]) & (tf.index <= time[-1])
+            n_outside += int((~inside).sum())
+            if inside.any():
+                frames.append((label, tf[inside]))
+        if not frames:
+            log(f"{i + 1}/{len(names)} {s} no rows inside the axis")
+            continue
         df = merge_releases(frames)
+        n_fallback += df.attrs["n_fallback"]
         pos = time.get_indexer(df.index)
         if (pos < 0).any():
-            raise ValueError(f"{s}: timestamps outside/off the 30-min axis {t0}..{t1}")
-        dt[i] = dt_native_minutes(df.index[df.source == df.source.iloc[-1]])
+            raise ValueError(f"{s}: timestamps off the 30-min axis")
+        fr = dict(frames)
+        labels.extend(l for l, _ in frames if l not in labels)
+        used = set()
+        for v in VARS:
+            ok = df[v].notna().to_numpy()
+            used |= set(zip(df["source_" + v][ok], df.index.year[ok]))
+        dts = {dt_native_minutes(fr[l].index[fr[l].index.year == y]) for l, y in used
+               if (fr[l].index.year == y).sum() > 1}
+        if len(dts) > 1:
+            raise ValueError(f"{s}: mixed native time steps {sorted(dts)} min across used site-years")
+        dt[i] = dts.pop() if dts else dt_native_minutes(frames[-1][1].index)  # no measured value at all: newest release
         for v in VARS:
             a = np.full(time.size, np.nan, "float32")
             a[pos] = df[v].to_numpy()
             g[v][i, :] = a
             tot[v] += len(df)
             kept[v] += int(df[v].notna().sum())
-        src[s] = {str(y): str(x) for y, x in df.groupby(df.index.year).source.first().items()}
-        log(f"{i + 1}/{len(names)} {s} rows={len(df)} dt={dt[i]} sources={sorted(set(src[s].values()))}")
+        sy = {}
+        for y, grp in df.groupby(df.index.year):
+            sy[str(y)] = {v: labels.index(l) for v in VARS for l in [grp["source_" + v].iloc[0]]}
+        src[s] = sy
+        log(f"{i + 1}/{len(names)} {s} rows={len(df)} dt={dt[i]} fallbacks={df.attrs['n_fallback']}")
     g["dt_native"][:] = dt
     g.attrs.update({"run_end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                    "source_by_site_year": json.dumps(src),
+                    "time_convention": TIME_CONVENTION, "time_range": [t0, t1],
+                    "release_labels": labels, "source_by_site_year_var": json.dumps(src),
+                    "n_duplicate_timestamps_dropped": n_dup, "n_rows_outside_axis_dropped": n_outside,
+                    "n_site_year_var_older_release": n_fallback,
                     "fraction_kept_of_rows": json.dumps({v: kept[v] / max(tot[v], 1) for v in VARS})})
+    zarr.consolidate_metadata(out)
     return kept, tot
 
 
