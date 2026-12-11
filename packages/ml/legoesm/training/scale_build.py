@@ -730,6 +730,8 @@ def _spectral_pe_config(yml):
     """
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
     from legoesm.training.campaign_driver import pressure_surface_flags
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_species)
 
     _PE_DEFAULTS = SpectralPEConfig()
     spec = dict(yml.get("spectral", {}))
@@ -761,6 +763,10 @@ def _spectral_pe_config(yml):
         T_damping_pressure_surfaces=pressure_surface_flags(
             yml, "spectral", where="WB campaign YAML")[
                 "spectral_t_damping_pressure_surfaces"],
+        # the classical physics' condensate-mass declaration (P3: rime
+        # slots are not mass); same key and default as the scheme build
+        condensate_species=condensate_mass_species(str(
+            yml.get("classical", {}).get("microphysics", "sundqvist"))),
     )
 
 

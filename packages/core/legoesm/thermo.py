@@ -1013,6 +1013,38 @@ def virtual_temperature(
     return T * (1.0 + (1.0 / constants.epsilon - 1.0) * q)
 
 
+def density_temperature(
+    T: jax.Array,
+    q_v: jax.Array,
+    q_cond: jax.Array | float = 0.0,
+) -> jax.Array:
+    """Density temperature [K]: ``T_rho = T (1 + (R_v/R_d - 1) q_v - q_cond)``.
+
+    ``q_v`` and ``q_cond`` (total condensate) are MASS FRACTIONS of the moist
+    air (specific humidity / specific condensate).  Exact for that
+    convention: the moist gas constant is ``R = (1 - q_v - q_cond) R_d +
+    q_v R_v`` so ``p = rho R_d T_rho`` with the TOTAL density.  Vapour
+    lightens, condensate loads; ``q_cond = 0`` is :func:`virtual_temperature`
+    and all water zero returns ``T`` bit for bit.
+    """
+    return T * (1.0 + (1.0 / constants.epsilon - 1.0) * q_v - q_cond)
+
+
+def modified_moist_potential_temperature(
+    theta: jax.Array,
+    r_v: jax.Array,
+) -> jax.Array:
+    """MPAS modified moist potential temperature ``theta_m`` [K].
+
+    ``theta_m = theta (1 + (R_v/R_d) r_v)`` with ``r_v`` the water-vapour
+    MIXING ratio (per kg of dry air); the MPAS nonhydrostatic equation of
+    state is ``p = p_0 (R_d rho_d theta_m / p_0)^(c_p/c_v)`` with the DRY
+    density ``rho_d`` (Skamarock et al. 2012, MWR 140, eqs. 4-5).  With
+    ``r_v = 0`` the result is ``theta`` bit for bit.
+    """
+    return theta * (1.0 + (constants.R_v / constants.R_d) * r_v)
+
+
 def moist_air_density(
     T: jax.Array,
     p: jax.Array,
