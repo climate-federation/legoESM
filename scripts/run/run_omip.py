@@ -233,6 +233,7 @@ def build_vertical_mixing_config_from_args(
             zeta_join_width=args.kpp_zeta_join_width,
             n2_floor_width=args.kpp_n2_floor_width,
             crossing_weight_floor=args.kpp_crossing_weight_floor,
+            crossing_sharpness=args.kpp_crossing_sharpness,
             crossing_linear_interp=args.kpp_crossing_linear_interp,
             bl_search_wet_only=args.kpp_bl_search_wet_only,
             bf_floor=args.kpp_bf_floor,
@@ -889,6 +890,9 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-crossing-weight-floor", type=float,
                    default=_DEFAULT_KPP_CONFIG.crossing_weight_floor,
                    help="KPP boundary-layer crossing-weight normaliser floor (0 = max(w_sum, eps))")
+    p.add_argument("--kpp-crossing-sharpness", type=float,
+                   default=_DEFAULT_KPP_CONFIG.crossing_sharpness,
+                   help="KPP sigmoid sharpness of the Ri_b crossing-level selector of h_bl")
     p.add_argument("--kpp-crossing-linear-interp", action="store_true",
                    default=_DEFAULT_KPP_CONFIG.crossing_linear_interp,
                    help="KPP: interpolate the Ri_b crossing depth linearly between levels (LMD94)")

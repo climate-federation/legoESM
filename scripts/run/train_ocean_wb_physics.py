@@ -39,7 +39,12 @@ MESH_MASK = Path("/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/data/grids/eOR
 # KPP smooth-switch widths of the six-case AD/FD check (AD/FD 0.98-1.01 for K_v, K_h, A_h)
 KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "conv_n2_width": 4e-6, "zeta_join_width": 0.2,
                     "nonlocal_gate_width": 4e-8, "stability_branch_width": 4e-8,
-                    "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01}
+                    "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01,
+                    # 20 (KPP default) leaves a 2-step h_bl cycle in shallow well-mixed columns
+                    # whose tangent-linear model is unstable (6-day K_v AD/FD -1.4, A_v -32);
+                    # 5: AD/FD 1.000 +- 0.001 at 6 and 8 days, loss 0.1567299 vs 0.1567315.
+                    "crossing_sharpness": 5.0}
+FD_GATE_EPS = (1e-5, 1e-6)   # both must agree: 1e-4 is finite-difference truncation noise for A_v
 KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WIDTHS.items()),
                   "--kpp-crossing-linear-interp"]
 
@@ -1305,10 +1310,10 @@ def main(argv=None):
                 fd = (lp - lm) / (2 * eps)
                 print(f"[{label}] FD {n}: eps {eps:g} raw-space AD {float(g.raw[i]):+.6e} "
                       f"FD {fd:+.6e} ratio {float(g.raw[i]) / fd if fd else float('nan'):.4f}", flush=True)
-                if eps == 1e-4 and not fd_agrees(float(g.raw[i]), fd):
-                    bad.append(n)   # pass rule of the six-case AD/FD table: eps 1e-4, +-2%
+                if eps in FD_GATE_EPS and not fd_agrees(float(g.raw[i]), fd) and n not in bad:
+                    bad.append(n)
         if bad:
-            raise SystemExit(f"[{label}] FD check FAILED (eps 1e-4, |AD/FD - 1| > 0.02): {bad}")
+            raise SystemExit(f"[{label}] FD check FAILED (eps {FD_GATE_EPS}, |AD/FD - 1| > 0.02): {bad}")
         raise SystemExit(0)
     for j, x in enumerate(samples):
         l0, g = vg(params, x)
