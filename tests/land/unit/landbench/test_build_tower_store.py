@@ -68,6 +68,36 @@ def test_every_target_keeps_only_own_qc0(m, qc_var):
             assert t[other].isna().all()  # a different QC column (all bad) must not leak through
 
 
+def test_qc_mapping_hardcoded_and_opposing_flags(m):
+    expected = {"LE_F_MDS": "LE_F_MDS_QC", "H_F_MDS": "H_F_MDS_QC", "G_F_MDS": "G_F_MDS_QC",
+                "NEE_VUT_REF": "NEE_VUT_REF_QC", "GPP_NT_VUT_REF": "NEE_VUT_REF_QC",
+                "RECO_NT_VUT_REF": "NEE_VUT_REF_QC", "SWC_F_MDS_1": "SWC_F_MDS_1_QC", "TS_F_MDS_1": "TS_F_MDS_1_QC"}
+    assert m.QC_TARGETS == expected
+    idx = pd.date_range("2014-01-01", periods=2, freq="30min")
+    raw = pd.DataFrame({v: [10.0, 10.0] for v in expected}, index=idx)
+    for qc in set(expected.values()):
+        raw[qc] = 1
+    raw["NEE_VUT_REF_QC"] = [0, 1]  # NEE good at t0 only
+    raw["LE_F_MDS_QC"] = [1, 0]  # LE good at t1 only (opposite)
+    t = m.target_frame(raw)
+    for v in ("NEE_VUT_REF", "GPP_NT_VUT_REF", "RECO_NT_VUT_REF"):
+        np.testing.assert_array_equal(t[v], [10, np.nan])
+    np.testing.assert_array_equal(t.LE_F_MDS, [np.nan, 10])
+    for v in ("H_F_MDS", "G_F_MDS", "SWC_F_MDS_1", "TS_F_MDS_1"):
+        assert t[v].isna().all()
+
+
+def test_inf_is_nan_and_does_not_block_fallback(m):
+    df = pd.DataFrame({"LE_F_MDS": [np.inf, -np.inf, 3.0], "LE_F_MDS_QC": [0, 0, 0]})
+    np.testing.assert_array_equal(m.measured_only(df, "LE_F_MDS", "LE_F_MDS_QC"), [np.nan, np.nan, 3])
+    idx = pd.date_range("2014-01-01", periods=4, freq="30min", name="time")
+    old = m.target_frame(pd.DataFrame({"LE_F_MDS": 1.0, "LE_F_MDS_QC": 0}, index=idx))
+    new = m.target_frame(pd.DataFrame({"LE_F_MDS": np.inf, "LE_F_MDS_QC": 0}, index=idx))  # +inf with QC 0
+    assert new.LE_F_MDS.isna().all()
+    out = m.merge_releases([("old", old), ("new", new)])
+    assert (out.source_LE_F_MDS == "old").all() and (out.LE_F_MDS == 1.0).all()
+
+
 def test_value_without_qc_column_is_nan(m):
     idx = pd.date_range("2014-01-01", periods=2, freq="30min")
     raw = pd.DataFrame({v: [1.0, 2.0] for v in m.QC_TARGETS}, index=idx)  # no QC columns at all
@@ -175,8 +205,7 @@ def test_build_store_end_to_end(m, tmp_path):
     assert ds.attrs["release_labels"][srcmap["AA-Hr1"]["2014"]["LE_F_MDS"]].startswith("fluxnet2015:")
 
 
-def test_site_mixing_hr_and_hh_recorded_per_site_year(m, tmp_path):
-    import xarray as xr
+def test_site_mixing_hr_and_hh_raises(m, tmp_path):
     old = pd.read_csv(io.StringIO(_csv(60, 48)))  # hourly release carries the only SWC
     old["SWC_F_MDS_1"], old["SWC_F_MDS_1_QC"] = 5.0, 0
     pz = tmp_path / "old.zip"
@@ -186,11 +215,9 @@ def test_site_mixing_hr_and_hh_recorded_per_site_year(m, tmp_path):
     new = _zip(tmp_path, "AA-Mix", "HH", _csv(30, 96))  # newest, half-hourly, no SWC: LE from here, SWC from old
     sites = {"AA-Mix": [("fluxnet2015:old.zip", str(pz), name), new]}
     out = str(tmp_path / "m.zarr")
-    m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), out,
-                  t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
-    ds = xr.open_zarr(out).load()
-    assert ds.dt_native_year.sel(site="AA-Mix", year=2014).item() == 30  # finest step used in the year
-    assert ds.attrs["site_years_mixed_dt_min_used"] == ["AA-Mix:2014"]
+    with pytest.raises(ValueError, match=r"AA-Mix.*2014"):  # HR (only SWC) + HH (LE) contribute in one site-year
+        m.build_store(sites, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), out,
+                      t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
 
 
 def test_dt_native_year_differs_between_years(m, tmp_path):
@@ -210,7 +237,6 @@ def test_dt_native_year_differs_between_years(m, tmp_path):
                   t0="2014-12-31 00:00", t1="2016-01-04 23:30", log=lambda *_: None)
     ds = xr.open_zarr(out).load()
     assert [ds.dt_native_year.sel(site="AA-Chg", year=y).item() for y in (2014, 2015, 2016)] == [60, 60, 30]
-    assert ds.attrs["site_years_mixed_dt_min_used"] == []
 
 
 def test_site_with_no_rows_in_axis_is_dropped(m, tmp_path):
@@ -305,8 +331,46 @@ def test_daily_all_night_measured_day_085(m):
     meas[16] = True
     hh, sw, dt = _day(m, measured=meas)
     d = m.daily_from_measured(hh, 0.8, sw, dt)
-    assert d.item() == pytest.approx(float(hh.values[meas].mean()))
+    v, k = hh.values, np.arange(48)
+    day, night = (k >= 12) & (k < 36), ~((k >= 12) & (k < 36))
+    assert d.item() == pytest.approx((24 * v[meas & day].mean() + 24 * v[meas & night].mean()) / 48)
     assert d.coverage_day.item() == pytest.approx(20 / 24)
+
+
+def test_daily_stratified_differs_from_plain_mean(m):
+    meas = np.ones(48, bool)
+    meas[:4] = False  # 20/24 night measured (0.833 >= 0.8)
+    hh, sw, dt = _day(m, measured=meas)
+    hh.values[:] = np.where((np.arange(48) >= 12) & (np.arange(48) < 36), 10.0, 0.0)
+    hh.values[~meas] = np.nan
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert float(np.nanmean(hh.values)) == pytest.approx(240 / 44)  # plain mean of measured: NOT the answer
+    assert d.item() == pytest.approx(5.0)  # (24*10 + 24*0) / 48
+
+
+def test_daily_inf_is_not_measured(m):
+    hh, sw, dt = _day(m)
+    hh.values[:10] = np.inf  # 10 night steps unmeasured: night 14/24 -> NaN
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert np.isnan(d.item()) and d.coverage_night.item() == pytest.approx(14 / 24)
+
+
+def test_daily_every_interval_must_be_30_min(m):
+    hh, sw, dt = _day(m, n_days=1)
+    t = hh.time.values.copy()
+    t[30:] = t[30:] + np.timedelta64(30, "m")  # a gap after row 29: 48 rows, first interval fine
+    with pytest.raises(AssertionError, match="30 min"):
+        m.daily_from_measured(hh.assign_coords(time=t), 0.8, sw.assign_coords(time=t), dt)
+
+
+def test_build_daily_store_refuses_store_without_qc_rule(m, tmp_path):
+    import xarray as xr
+    t = pd.date_range("2014-01-01", periods=48, freq="30min")
+    src = xr.Dataset({v: (("site", "time"), np.zeros((1, 48), "float32")) for v in m.VARS},
+                     coords={"site": ["a"], "time": t, "year": [2014]})
+    src.to_zarr(str(tmp_path / "n.zarr"))
+    with pytest.raises(ValueError, match="qc_rule"):
+        m.build_daily_store(str(tmp_path / "n.zarr"), str(tmp_path / "o.zarr"), log=lambda *_: None)
 
 
 def test_daily_exactly_at_threshold_passes(m):
@@ -402,5 +466,28 @@ def test_daily_store_empty_site_list_does_not_crash(m, tmp_path):
                      coords={"site": np.array([], str), "time": t, "year": [2014], "lat": ("site", []), "lon": ("site", []),
                              "igbp": ("site", np.array([], str)), "koppen": ("site", np.array([], str))})
     src["dt_native_year"] = (("site", "year"), np.zeros((0, 1), "int32"))
+    src.attrs["qc_rule"] = "x"
     src.to_zarr(str(tmp_path / "e.zarr"))
     m.build_daily_store(str(tmp_path / "e.zarr"), str(tmp_path / "o.zarr"), log=lambda *_: None)
+
+
+def _disc(tmp_path, zips):
+    for n in zips:
+        with zipfile.ZipFile(tmp_path / n, "w") as z:
+            z.writestr(f"FLX_GF-Guy_FLUXNET2015_FULLSET_HH_{n[:-4]}.csv", "x")
+    none = {"glob": str(tmp_path / "none*")}
+    return {"fluxnet2015": {"glob": str(tmp_path / "*.zip")}, "ameriflux_2025": none, "icos_2025": none}
+
+
+def test_discover_drops_beta_archive(m, tmp_path):
+    h = _disc(tmp_path, ["FLX_GF-Guy_FLUXNET2015_FULLSET_2004-2014_2-4.zip", "FLX_GF-Guy_FLUXNET2015_FULLSET_2004-2020_beta-3.zip"])
+    msgs = []
+    found = m.discover(h, log=msgs.append)
+    assert [pathlib.Path(z).name for _, z, _ in found["GF-Guy"]] == ["FLX_GF-Guy_FLUXNET2015_FULLSET_2004-2014_2-4.zip"]
+    assert len(msgs) == 1 and "beta" in msgs[0]
+
+
+def test_discover_two_non_beta_archives_raise(m, tmp_path):
+    h = _disc(tmp_path, ["FLX_GF-Guy_FLUXNET2015_FULLSET_2004-2014_2-4.zip", "FLX_GF-Guy_FLUXNET2015_FULLSET_2004-2020_3-1.zip"])
+    with pytest.raises(ValueError, match="GF-Guy"):
+        m.discover(h, log=lambda *_: None)

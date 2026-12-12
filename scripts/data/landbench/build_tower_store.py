@@ -61,7 +61,9 @@ NETRAD_RANGE = (-300.0, 1100.0)
 TIME_START, TIME_END = "2000-01-01 00:00", "2023-12-31 23:30"
 TIME_CONVENTION = "TIMESTAMP_START, local standard time"
 MIN_DAILY_COVERAGE = 0.8  # voted; day AND night native steps must each reach this measured fraction
-DAILY_RULE = ("daily value = mean of measured native steps, only if measured fraction >= MIN_DAILY_COVERAGE "
+DAILY_RULE = ("daily value = day/night-stratified mean (n_day_native*mean_day_measured + n_night_native*"
+              "mean_night_measured)/(n_day_native+n_night_native), each part's mean over its measured native steps "
+              "(a part that does not occur has weight 0); only if measured fraction >= MIN_DAILY_COVERAGE "
               "among daytime (SW_IN_POT>0) native steps AND among nighttime (SW_IN_POT<=0) native steps, each "
               "evaluated where it occurs; native steps = 48/day (30 min) or 24/day (60 min, per site-year "
               "dt_native_year); NaN if SW_IN_POT missing on any native step of the day or dt_native_year==0")
@@ -78,6 +80,7 @@ _MEMBER = re.compile(r"^(?:FLX|AMF)_([A-Z]{2}-[A-Za-z0-9]+)_FLUXNET\w*?_FULLSET_
 def measured_only(df: pd.DataFrame, var: str, qc_var: str) -> np.ndarray:
     """var as float64 with FLUXNET sentinels and every sample whose qc_var != 0 set to NaN."""
     v = clean_fluxnet(df[var].to_numpy())
+    v = np.where(np.isfinite(v), v, np.nan)  # +-inf is never a measurement
     return np.where(df[qc_var].to_numpy() == 0, v, np.nan)
 
 
@@ -91,7 +94,8 @@ def target_frame(raw: pd.DataFrame) -> pd.DataFrame:
         nr = clean_fluxnet(raw["NETRAD"].to_numpy())
         out["NETRAD"] = np.where((nr >= NETRAD_RANGE[0]) & (nr <= NETRAD_RANGE[1]), nr, np.nan)
     if ANCILLARY in raw:
-        out[ANCILLARY] = clean_fluxnet(raw[ANCILLARY].to_numpy())
+        sw = clean_fluxnet(raw[ANCILLARY].to_numpy())
+        out[ANCILLARY] = np.where(np.isfinite(sw), sw, np.nan)
     return out
 
 
@@ -138,15 +142,27 @@ def read_member(fobj) -> pd.DataFrame:
     return raw
 
 
-def discover(holdings=HOLDINGS) -> dict[str, list[tuple[str, str, str]]]:
-    """site -> [(label, zip path, member)] in release order (fluxnet2015 zips, ameriflux, icos); labels unique per member."""
+def discover(holdings=HOLDINGS, log=print) -> dict[str, list[tuple[str, str, str]]]:
+    """site -> [(label, zip path, member)] in release order (fluxnet2015 zips, ameriflux, icos); labels unique per member.
+    Inside one product a site must have ONE archive: "beta" archives are dropped when a non-beta one exists, else ValueError."""
     sites: dict[str, list] = {}
     for prod in ("fluxnet2015", "ameriflux_2025", "icos_2025"):
+        arch: dict[str, dict[str, list]] = {}  # site -> zip -> members
         for zp in sorted(glob.glob(holdings[prod]["glob"])):
             for m in sorted(zipfile.ZipFile(zp).namelist()):  # ties inside one zip (HH vs HR): member-name order
                 hit = _MEMBER.match(m.rsplit("/", 1)[-1])
-                if hit:  # label unique per member (a zip can hold several members of one site)
-                    sites.setdefault(hit.group(1), []).append((f"{prod}:{pathlib.Path(zp).name}:{m.rsplit('/', 1)[-1]}", zp, m))
+                if hit:
+                    arch.setdefault(hit.group(1), {}).setdefault(zp, []).append(m)
+        for s, zips in arch.items():
+            if len(zips) > 1 and any("beta" not in pathlib.Path(z).name.lower() for z in zips):
+                for z in [z for z in zips if "beta" in pathlib.Path(z).name.lower()]:
+                    log(f"{s}: dropping beta archive {pathlib.Path(z).name} ({prod})")
+                    del zips[z]
+            if len(zips) > 1:
+                raise ValueError(f"{s}: {len(zips)} archives in product {prod}: {sorted(map(str, zips))}")
+            for zp, ms in zips.items():
+                for m in ms:  # label unique per member (a zip can hold several members of one site)
+                    sites.setdefault(s, []).append((f"{prod}:{pathlib.Path(zp).name}:{m.rsplit('/', 1)[-1]}", zp, m))
     return sites
 
 
@@ -178,7 +194,7 @@ def daily_from_measured(hh, min_frac: float = MIN_DAILY_COVERAGE, sw_in_pot=None
     missing on a native step of the day, in which case the value is NaN too)."""
     import xarray as xr
     n = hh.time.size
-    assert n % 48 == 0 and (np.diff(hh.time.values[:2]) == np.timedelta64(30, "m")).all(), "need whole 30-min days"
+    assert n % 48 == 0 and (np.diff(hh.time.values) == np.timedelta64(30, "m")).all(), "need whole days of EVERY interval 30 min"
     assert pd.Timestamp(hh.time.values[0]).time() == datetime.time(0, 0), "time[0] must be 00:00"
     assert sw_in_pot.time.equals(hh.time), "sw_in_pot must have the same time axis as hh"
     days = hh.time.values[::48]
@@ -191,13 +207,14 @@ def daily_from_measured(hh, min_frac: float = MIN_DAILY_COVERAGE, sw_in_pot=None
     sw = sw_in_pot.values.reshape(-1, 48).astype(float)
     on_hour = (np.arange(48) % 2 == 0)[None, :]
     native = (dtd[:, None] == 30) | ((dtd[:, None] == 60) & on_hour)
-    sw_ok = ~np.isnan(sw)[native.nonzero()[0], native.nonzero()[1]]
+    sw_ok = np.isfinite(sw)[native.nonzero()[0], native.nonzero()[1]]
     sw_bad_day = np.bincount(native.nonzero()[0][~sw_ok], minlength=days.size) > 0
-    meas = ~np.isnan(h) & native
+    meas = np.isfinite(h) & native
     day, night = native & (sw > 0), native & (sw <= 0)
     with np.errstate(invalid="ignore", divide="ignore"):
         cov = {k: np.where(f.sum(1) > 0, (f & meas).sum(1) / f.sum(1), np.nan) for k, f in (("day", day), ("night", night))}
-        mean = np.where(meas.sum(1) > 0, np.where(meas, h, 0.0).sum(1) / meas.sum(1), np.nan)
+        part = lambda f: np.where(f.sum(1) > 0, f.sum(1) * np.where(f & meas, h, 0.0).sum(1) / (f & meas).sum(1), 0.0)
+        mean = (part(day) + part(night)) / (day.sum(1) + night.sum(1))  # stratified; NaN where no native step
     ok = (day.sum(1) + night.sum(1) > 0) & ~sw_bad_day
     for c in cov.values():
         ok &= np.isnan(c) | (c >= min_frac)
@@ -213,6 +230,8 @@ def build_daily_store(src, out, min_frac=MIN_DAILY_COVERAGE, log=print):
     """towers_hh.zarr -> towers_daily.zarr: <var> (site, day) plus <var>_coverage_day / <var>_coverage_night."""
     import xarray as xr
     hh = xr.open_zarr(src)
+    if "qc_rule" not in hh.attrs:
+        raise ValueError(f"{src}: source store has no qc_rule attr; not a measured-only store")
     start = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     sw_all = hh[ANCILLARY].load()
     dtn = hh.dt_native_year.load()
@@ -273,17 +292,17 @@ def _site_arrays(s, members, time, log):
     for v in VARS:
         ok = df[v].notna().to_numpy()
         used |= set(zip(df["source_" + v][ok], df.index.year[ok]))
-    dt_year, mixed = {}, []
+    dt_year = {}
     for y in sorted({y for _, y in used}):
         d = set()
         for l, yy in used:
             n = fr[l].index.year == y
             if yy == y and n.sum() > 1:
                 d.add(dt_native_minutes(fr[l].index[n]))
+        if len(d) > 1:
+            raise ValueError(f"{s}: year {y}: contributing members have different native dt {sorted(d)} min")
         if d:
-            dt_year[y] = min(d)
-            if len(d) > 1:
-                mixed.append(f"{s}:{y}")
+            dt_year[y] = d.pop()
     arrays = {}
     for v in VARS:
         a = np.full(time.size, np.nan, "float32")
@@ -292,7 +311,7 @@ def _site_arrays(s, members, time, log):
     sy = {str(y): {v: grp["source_" + v].iloc[0] for v in VARS} for y, grp in df.groupby(df.index.year)}
     log(f"{s} rows={len(df)} dt_year={sorted(set(dt_year.values()))} fallbacks={df.attrs['n_fallback']}")
     return {"arrays": arrays, "rows": len(df), "kept": {v: int(df[v].notna().sum()) for v in VARS},
-            "dt_year": dt_year, "mixed": mixed, "sy": sy, "n_dup": n_dup, "n_out": n_out,
+            "dt_year": dt_year, "sy": sy, "n_dup": n_dup, "n_out": n_out,
             "n_fallback": df.attrs["n_fallback"],
             "dt_fallback": dt_native_minutes(frames[-1][1].index)}
 
@@ -359,7 +378,6 @@ def build_store(sites, meta, beck_path, out, t0=TIME_START, t1=TIME_END, log=pri
         src[s] = {y: {v: labels.index(l) for v, l in d.items()} for y, d in r["sy"].items()}
     g.attrs.update({"run_end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                     "time_range": [t0, t1], "release_labels": labels, "source_by_site_year_var": json.dumps(src),
-                    "site_years_mixed_dt_min_used": [m for s in names for m in res[s]["mixed"]],
                     "sites_dropped_no_rows_in_axis": dropped, "n_sites_dropped_no_rows_in_axis": len(dropped),
                     "n_duplicate_timestamps_dropped": n_dup,
                     "n_rows_outside_axis_dropped": n_out,

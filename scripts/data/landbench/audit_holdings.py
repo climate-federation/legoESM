@@ -165,6 +165,8 @@ def audit_one(product: str, glob_pattern: str) -> dict:
         found = [v for v in _CCI_VARIANTS if v in text]
         hint = "+".join(found) if found else "variant_unknown"
     n_members = infos[0]["n_members"]
+    gapfill = (any(re.search("gapfill", n, re.I) or "_L6_" in n for n in names)  # OzFlux L6 = gap-filled product
+               or any("_F_MDS" in str(v) for v in variables))
     return {
         "n_files": len(files),
         "files_opened": opened,
@@ -174,8 +176,8 @@ def audit_one(product: str, glob_pattern: str) -> dict:
         "dt": _fmt_dt(dts[0]) if dts else None,
         "grid_res": next((i["res"] for i in infos if i["res"] is not None), None),
         "version_hint": hint,
-        "gapfill_hint": any(re.search("gapfill", n, re.I) for n in names)
-        or any("_F_MDS" in str(v) for v in variables),
+        "gapfill_hint": gapfill,
+        "gapfill_status": "known_filled" if gapfill else "unknown",  # "unknown" = not verified, NOT "measured only"
         **({"n_members": n_members, "n_members_scanned": infos[0]["n_scanned"]} if n_members is not None else {}),
         "span_scope": "all_members" if scan_all and n_members else ("first_last_file" if len(files) > 1 else "single_file"),
     }

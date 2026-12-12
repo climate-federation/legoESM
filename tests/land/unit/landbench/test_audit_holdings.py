@@ -108,3 +108,13 @@ def test_esacci_variant_hint(tmp_path):
     _write_year(tmp_path / "ESACCI_SM_COMBINED_2001.nc", 2001)
     assert m.audit_one("esacci_sm", str(tmp_path / "*.nc"))["version_hint"] == "COMBINED"
     assert m.audit_one("esacci_sm", str(tmp_path / "*.nc"))["files_opened"] == [str(tmp_path / "ESACCI_SM_COMBINED_2001.nc")]
+
+
+def test_gapfill_status_ozflux_l6_known_filled_others_unknown(tmp_path):
+    m = _load("audit_holdings")
+    _write_year(tmp_path / "Site_L6_Daily.nc", 2001)
+    r = m.audit_one("ozflux", str(tmp_path / "*_L6_Daily.nc"))
+    assert r["gapfill_hint"] is True and r["gapfill_status"] == "known_filled"
+    _write_year(tmp_path / "sm_2001.nc", 2001)
+    r = m.audit_one("sm", str(tmp_path / "sm_*.nc"))
+    assert r["gapfill_hint"] is False and r["gapfill_status"] == "unknown"
