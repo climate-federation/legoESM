@@ -1021,13 +1021,16 @@ class KPPConfig(NamedTuple):
     # pre-2026-11-19 behaviour), where a 25 m shelf column got h_bl ~ 5 km.
     # A coordinate without is_active (plain z*) is all-wet: no change there.
     bl_search_wet_only: bool = True
-    # True: the non-local flux shape G(z / h_bl) reads h_bl through
-    # stop_gradient.  Forward values are unchanged (bit-identical); only the
-    # derivative d(non-local flux)/d(h_bl) is dropped.  For gradient training:
-    # in a shallow well-mixed column that path swings the cotangent ~1e3 up and
-    # down per day and round-off decided a 6-day K_v gradient (AD 7.6e-3,
-    # compile-dependent, vs finite difference 3e-5; job adjmech_29688261).
-    nonlocal_detach_h_bl: bool = False
+    # True: the boundary-layer depth h_bl enters the mixing coefficients and the
+    # non-local flux through stop_gradient.  Forward values are unchanged
+    # (bit-identical); only derivatives through h_bl are dropped.  For gradient
+    # training: in a shallow well-mixed column h_bl flips between two values
+    # every step (1.55 <-> 2.76 m, job adjkbl_29674376), the tangent-linear
+    # model about that 2-step cycle is unstable, and round-off decided a 6-day
+    # K_v gradient (AD 7.6e-3, compile-dependent, vs finite difference 3e-5).
+    # Detaching only the non-local use is far worse (AD 1e12+, adjdet_29689341):
+    # the uses of h_bl cancel each other.
+    detach_h_bl: bool = False
     # Timestep [s] used to derive the explicit-diffusion CFL ceiling
     # A_v_max = 0.25 * min(dz_k, dz_k+1)^2 / cfl_cap_dt_s on the MPAS path.
     # MUST be set to the ocean dynamics dt for the cap to be correct: a

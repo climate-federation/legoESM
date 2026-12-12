@@ -301,11 +301,11 @@ def test_bl_search_wet_only_gradient():
     check_grads(f, (0.0,), order=1, modes=("rev",), eps=1e-4, rtol=2e-3)
 
 
-def test_nonlocal_detach_h_bl_keeps_the_forward_and_cuts_only_the_gradient():
+def test_detach_h_bl_keeps_the_forward_and_cuts_only_the_gradient():
     """Budget: the flag touches no value, so heat and salt (the non-local term sums to
-    zero over the column) are unchanged bit for bit; only d(dT_dt)/dT loses the h_bl path."""
-    assert KPPConfig().nonlocal_detach_h_bl is False
-    base, det = KPPConfig(**PROPOSED), KPPConfig(**PROPOSED, nonlocal_detach_h_bl=True)
+    zero over the column) are unchanged bit for bit; only derivatives through h_bl are dropped."""
+    assert KPPConfig().detach_h_bl is False
+    base, det = KPPConfig(**PROPOSED), KPPConfig(**PROPOSED, detach_h_bl=True)
     a, c = run(base)
     b, _ = run(det)
     for f in FIELDS:
