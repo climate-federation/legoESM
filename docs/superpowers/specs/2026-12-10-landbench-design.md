@@ -45,6 +45,7 @@ Anti-goals (failure even if it "works")
 | Forcing | ERA5 hourly 0.25° (native grid), precip bias-corrected to MSWEP; AI models get same forcing (hourly or daily mean) |
 | Split | Space+time blocks: test years 2018–2023; ~20% sites/regions held out, stratified by Köppen climate × PFT; scored separately as new-time / new-place / both |
 | MSWEP gap | Download 2021–2023 (cluster copy ends 2020) |
+| Precip reference | MSWEP kept (prefer V3 hourly 0.1°, one version 2000–2023). PARDIG-LR rejected: fails ≤10% annual-total agreement vs MSWEP outside gauge-dense regions (tropics, Alps, Rockies); probe `scripts/validate/landbench/compare_pardig_mswep.py` on branch feat/landbench-pardig-check, magnitudes HOLD per codex+GLM (user 2026-12-12) |
 | Missing datasets | Download all listed gaps in v1 |
 
 Sites use **site-observed met** as forcing (FLUXNET-style), gridded runs use ERA5+MSWEP.
