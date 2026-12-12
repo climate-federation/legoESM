@@ -1337,7 +1337,8 @@ def main(argv=None):
         bad = []
         for n in os.environ["OWB_FD_CHECK"].split(","):
             i = kn.index(n)
-            for eps in (1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
+            for eps in ([float(e) for e in os.environ["OWB_FD_EPS"].split(",")] if os.environ.get("OWB_FD_EPS")
+                        else (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)):   # OWB_FD_EPS: probe-only step sweep
                 lp, lm = (float(lf(eqx.tree_at(lambda q: q.raw, params, params.raw.at[i].add(e)), x))
                           for e in (eps, -eps))
                 fd = (lp - lm) / (2 * eps)
