@@ -66,7 +66,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--run", required=True, help="the trainer's --out-dir")
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--split", required=True, choices=("validation", "train"))
+    ap.add_argument("--split", required=True, choices=("validation", "train", "all"),
+                    help="'all' = every sample of --data, which is then required")
+    ap.add_argument("--data", default=None,
+                    help="another remapped directory on the run's grid (e.g. shifted "
+                    "ERA5 starts) to score instead of the run's own data; only with "
+                    "--split all, and never the run's own directory (its test years)")
     ap.add_argument("--hours", type=float, required=True, help="length of the emulated step")
     ap.add_argument("--timing-calls", type=int, required=True)
     ap.add_argument("--precision", required=True, choices=("double", "single"),
@@ -89,8 +94,17 @@ def main(argv=None):
     run_dir, out = Path(args.run), Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     run = json.loads((run_dir / "run.json").read_text())
-    data = Path(run["data"])
+    data = Path(args.data or run["data"])
+    if (args.split == "all") != (args.data is not None):
+        raise SystemExit("--split all goes with --data, and --data with --split all")
+    if args.data is not None and data.resolve() == Path(run["data"]).resolve():
+        raise SystemExit("--data is the run's own directory: score its splits instead")
     static = np.load(data / "grid_static.npz")
+    own = np.load(Path(run["data"]) / "grid_static.npz")
+    # source_settings (how the samples were generated) may differ; the grid may not
+    if sorted(static.files) != sorted(own.files) or not all(
+            np.array_equal(static[k], own[k]) for k in own.files if k != "source_settings"):
+        raise SystemExit(f"{data} is not on the grid the run was trained on")
     grid = tr.make_grid(static, args.precision)      # the precision evaluated
     plev, names = static["plev_pa"], [str(c) for c in static["channels"]]
     n_plev, n_state = plev.size, len(names)
@@ -103,7 +117,8 @@ def main(argv=None):
     model, _, epoch = load_checkpoint(
         (model, optimizer.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0)), newest)
     model = tr.cast_precision(model, args.precision)
-    stores = [data / name for name in run[args.split]]
+    stores = (sorted(data.glob("*.zarr")) if args.split == "all"
+              else [data / name for name in run[args.split]])
     if not stores:
         raise SystemExit(f"the run has no {args.split} samples")
     forward = eqx.filter_jit(lambda m, x: m(x, grid))
@@ -141,7 +156,7 @@ def main(argv=None):
         times.append(time.perf_counter() - tic)
 
     scores = {"run": str(run_dir), "checkpoint": newest.name, "epoch": int(epoch),
-              "split": args.split, "n_samples": len(stores),
+              "split": args.split, "data": str(data.resolve()), "n_samples": len(stores),
               "grid": [grid.n_lat, grid.n_lon], "device": str(jax.devices()[0]),
               "sh_env": sh_env, "scored_area_fraction": dict(zip(names, coverage.tolist())),
               "rmse": dict(zip(names, rmse.tolist())),

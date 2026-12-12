@@ -75,3 +75,53 @@ def test_scores_a_run_and_persistence_is_the_input(data, tmp_path):  # noqa: F81
     a, b = np.array(list(s["rmse"].values())), np.array(list(s32["rmse"].values()))
     np.testing.assert_allclose(b, a, rtol=1e-3)
     assert not np.array_equal(a, b)
+
+
+def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa: F811
+    import shutil
+    import pytest
+    root = tmp_path / "own"                     # a copy: the fixture is shared
+    shutil.copytree(data[0], root)
+    run = tmp_path / "run"
+    trainer.main(_args(root, run, 1))
+    other = tmp_path / "shifted"
+    shutil.copytree(root, other)
+    import xarray as xr
+    num = den = 0.0                         # persistence RMSE^2 of the altered copy
+    w_lat = None
+    for store in sorted(other.glob("*.zarr")):
+        x, y = (v.astype(np.float64) for v in trainer.load_pair(store))
+        y = y + 1.0                         # differs from the run's own samples
+        shutil.rmtree(store)
+        xr.Dataset({"x": (("lat", "lon", "channel"), x.astype(np.float32)),
+                    "y": (("lat", "lon", "channel"), y.astype(np.float32))}
+                   ).to_zarr(str(store), mode="w")
+        x, y = (v.astype(np.float64) for v in trainer.load_pair(store))
+        if w_lat is None:
+            w_lat = np.asarray(trainer.make_grid(np.load(root / "grid_static.npz"),
+                                                 "double").weights)
+        ok = np.isfinite(x) & np.isfinite(y)
+        w = w_lat[:, None, None] * ok
+        num = num + (np.where(ok, x - y, 0.0) ** 2 * w).sum((0, 1))
+        den = den + w.sum((0, 1))
+    common = ["--run", str(run), "--hours", "3", "--timing-calls", "1", "--precision", "double"]
+    ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "e")])
+    s = json.loads((tmp_path / "e" / "scores.json").read_text())
+    assert s["data"] == str(other.resolve()) and s["n_samples"] == len(list(other.glob("*.zarr")))
+    np.testing.assert_allclose(list(s["rmse_persistence"].values()), np.sqrt(num / den),
+                               rtol=1e-10)
+    for bad in (["--split", "all"], ["--split", "validation", "--data", str(other)],
+                ["--split", "all", "--data", str(root)]):
+        with pytest.raises(SystemExit):
+            ev.main(common + bad + ["--out-dir", str(tmp_path / "x")])
+    g = dict(np.load(other / "grid_static.npz"))
+    g["source_settings"] = np.array('{"delta_t_k": 2.0}')     # generation may differ
+    np.savez(other / "grid_static.npz", **g)
+    st = dict(np.load(root / "grid_static.npz"))
+    st["source_settings"] = np.array("{}")
+    np.savez(root / "grid_static.npz", **st)
+    ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "f")])
+    g["lat_deg"] = g["lat_deg"] + 1.0
+    np.savez(other / "grid_static.npz", **g)
+    with pytest.raises(SystemExit, match="not on the grid"):
+        ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "y")])
