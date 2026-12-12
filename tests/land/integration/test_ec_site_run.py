@@ -190,6 +190,19 @@ def test_texture_config_builds_van_genuchten_hydraulics():
     assert float(clay.hydraulics.K_sat) < float(cfg.hydraulics.K_sat)
 
 
+def test_every_site_soil_has_clm5_top_layer_at_its_depth():
+    """CLM5's 2 cm top layer (the SL14 dry-layer input) at every EC site; the
+    column depth is the site's own (10 m) or the default grid's 6.375 m."""
+    from legoesm.land.soil_grid import make_soil_grid
+    mod = _load_driver_module()
+    for depth, want in ((0.0, 6.375), (10.0, 10.0)):
+        cfg = mod._build_land_config(mod.TwoLeafCanopyConfig(), soil="auto",
+                                     bottom_bc="free_drainage", depth_m=depth)
+        dz = np.asarray(make_soil_grid(cfg.soil_grid).dz)
+        assert dz[0] == 0.02 and dz.size == 8
+        np.testing.assert_allclose(dz.sum(), want, rtol=1e-10)
+
+
 def test_texture_lookup_reads_site_table():
     """``_texture_lookup`` resolves a site to its (sand, clay) from the committed
     table, and returns None for an unknown site (loam-default fallback path)."""

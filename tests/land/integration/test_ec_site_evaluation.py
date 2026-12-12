@@ -255,7 +255,7 @@ def test_window_selects_spinup_plus_scored_days(tmp_path):
     _make_driver(str(tmp_path / "SYN-Test_driver_v2.nc"), n=48 * 5)
     run = _load("run_ec_site_evaluation", _RUNNER_PY)
     ctx = run.prepare_site("SYN-Test", str(tmp_path), start="2015-06-03",
-                           ndays=2, spinup_days=1)
+                           ndays=2, spinup_days=1, soil_spinup_days=1)
     assert ctx["n"] == 48 * 3 and ctx["score"].sum() == 48 * 2
     assert not ctx["score"][:48].any() and str(ctx["t"][48])[:10] == "2015-06-03"
     ds = xr.open_dataset(run.write_output(ctx, run.simulate(ctx), str(tmp_path / "w.nc")))
@@ -263,6 +263,89 @@ def test_window_selects_spinup_plus_scored_days(tmp_path):
     with pytest.raises(ValueError, match="not inside the driver"):
         run.prepare_site("SYN-Test", str(tmp_path), start="2015-06-01", ndays=2,
                          spinup_days=1)
+
+
+def test_window_soil_is_spun_up_and_the_same_for_both_schemes(tmp_path):
+    """A window starts from the soil the default big-leaf lane reaches over the
+    ``soil_spinup_days`` before it (forcing cycled forward when the driver does
+    not reach back), identical for both schemes; 0 = sensor-uniform cold start."""
+    pytest.importorskip("legoesm.land.canopy.clm_ml_backend.multilayer_canopy")
+    _make_driver(str(tmp_path / "SYN-Test_driver_v2.nc"), n=48 * 5, canopy_height=5.0)
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    kw = dict(start="2015-06-03", ndays=1, spinup_days=1, soil_spinup_days=1)
+    tl = run.prepare_site("SYN-Test", str(tmp_path), **kw)["state0"]
+    ml = run.prepare_site("SYN-Test", str(tmp_path), canopy="clmml", **kw)["state0"]
+    for f in ("T_soil", "psi_soil", "theta_soil"):
+        np.testing.assert_array_equal(np.asarray(getattr(tl, f)), np.asarray(getattr(ml, f)))
+    # the spun-up soil is the state a plain 1-day big-leaf run of 2015-06-01 ends in
+    day1 = run.prepare_site("SYN-Test", str(tmp_path), start="2015-06-01", ndays=1,
+                            soil_spinup_days=0)
+    np.testing.assert_allclose(run.simulate(day1)[6][-1], np.asarray(tl.theta_soil)[0],
+                               rtol=0, atol=1e-14)
+    # cycled: a window at the driver start takes the day after it, the same day here
+    cyc = run.prepare_site("SYN-Test", str(tmp_path), start="2015-06-01", ndays=1,
+                           soil_spinup_days=1)["state0"]
+    np.testing.assert_array_equal(np.asarray(cyc.theta_soil), np.asarray(tl.theta_soil))
+    cold = run.prepare_site("SYN-Test", str(tmp_path), soil_spinup_days=0,
+                            **{k: v for k, v in kw.items() if k != "soil_spinup_days"})
+    assert np.ptp(np.asarray(cold["state0"].theta_soil)) == 0.0
+    assert np.ptp(np.asarray(tl.theta_soil)) > 0.0
+    with pytest.raises(ValueError, match="do not fit"):
+        run.prepare_site("SYN-Test", str(tmp_path), soil_spinup_days=10,
+                         **{k: v for k, v in kw.items() if k != "soil_spinup_days"})
+
+
+def test_soil_spinup_refuses_failed_or_ragged_steps_and_stale_cache(tmp_path, monkeypatch):
+    """The spun-up soil starts both schemes, so it is never built from reverted or
+    held steps (V32) or a non-uniform cadence (V33), and a replaced driver file is
+    never answered from the cache (V34)."""
+    nc = str(tmp_path / "SYN-Test_driver_v2.nc")
+    _make_driver(nc, n=48 * 5)
+    run = _load("run_ec_site_evaluation", _RUNNER_PY)
+    kw = dict(start="2015-06-03", ndays=1, spinup_days=1, soil_spinup_days=1)
+    run._spun_up_soil.cache_clear()
+    run.prepare_site("SYN-Test", str(tmp_path), **kw)
+    hits = run._spun_up_soil.cache_info()
+    run.prepare_site("SYN-Test", str(tmp_path), **kw)
+    assert run._spun_up_soil.cache_info().hits == hits.hits + 1
+    st = __import__("os").stat(nc)
+    __import__("os").utime(nc, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    run.prepare_site("SYN-Test", str(tmp_path), **kw)
+    assert run._spun_up_soil.cache_info().misses == hits.misses + 1
+
+    real = run.step_multilayer_land_with_diagnostics
+
+    def fake(state, f, *a, **k):
+        ns, r, c, out = real(state, f, *a, **k)
+        return ns, r, c, out._replace(held=jnp.ones_like(jnp.asarray(out.lhflx), bool))
+    monkeypatch.setattr(run, "step_multilayer_land_with_diagnostics", fake)
+    run._spun_up_soil.cache_clear()
+    with pytest.raises(FloatingPointError, match="reverted or held"):
+        run.prepare_site("SYN-Test", str(tmp_path), **kw)
+    monkeypatch.undo()
+
+    ds = xr.open_dataset(nc).load()
+    t = ds["time"].values.copy()
+    with pytest.raises(ValueError, match="soil_spinup_days must be >= 0"):
+        run.prepare_site("SYN-Test", str(tmp_path), **{**kw, "soil_spinup_days": -1})
+
+    def ragged(i):
+        """Shift steps ``i`` by 10 min (window = steps 48..143, spin-up = 0..47)."""
+        ds = xr.open_dataset(nc).load()
+        t = ds["time"].values.copy()
+        t[i] = t[i] - np.timedelta64(10, "m")
+        ds.close()
+        ds.assign_coords(time=t).to_netcdf(nc + ".tmp")
+        __import__("os").replace(nc + ".tmp", nc)  # the runner may still hold nc open
+        run._spun_up_soil.cache_clear()
+    _make_driver(nc + ".orig", n=48 * 5)
+    # one step inside the spin-up; the whole spin-up earlier (only its gap to the
+    # window start is off-cadence)
+    for i in (slice(10, 11), slice(0, 48)):
+        __import__("shutil").copyfile(nc + ".orig", nc)
+        ragged(i)
+        with pytest.raises(ValueError, match="spin-up steps .* uniform"):
+            run.prepare_site("SYN-Test", str(tmp_path), **kw)
 
 
 def test_run_ec_site_evaluation_clmml_smoke(tmp_path):

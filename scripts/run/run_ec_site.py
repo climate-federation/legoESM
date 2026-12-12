@@ -118,6 +118,11 @@ EC_SITE_PHYSICS: dict[str, dict[str, float]] = {
 # Generic fallbacks for a site not in the table (matches the model/CLI defaults).
 _EC_SITE_DEFAULTS = {"z_ref": 10.0, "root_depth": 1.0, "soil_depth_m": 0.0}
 
+# Soil column of every EC site: CLM5's 2 cm top layer; sites without their own
+# depth keep the depth of the default 8-layer grid (0.025 m x (2^8 - 1) = 6.375 m).
+_EC_SOIL_DZ_TOP_M = 0.02
+_EC_SOIL_DEFAULT_DEPTH_M = 6.375
+
 
 # DifferBESS IGBP (0-indexed) + Koppen climate -> CLM4.5 multilayer-canopy PFT
 # index (1-based, MLpftconMod: 1 NET-temperate, 2 NET-boreal, 3 NDT-boreal,
@@ -211,8 +216,12 @@ def _build_land_config(canopy_config: TwoLeafCanopyConfig, soil: str,
         # Separate PLANT wilting point (transpiration extraction) from the soil
         # wilting point — deep-rooted vegetation extracts below the soil cutoff.
         kw["theta_wp_plant"] = float(plant_wilting_point)
-    if depth_m > 0:
-        kw["soil_grid"] = SoilGridConfig(total_depth=depth_m)
+    # CLM5 top soil layer (dzsoi(1) = 0.02 m, initVerticalMod) at every site, so
+    # the SL14 dry surface layer reads CLM's layer (user 2026-12-11); the growth
+    # factor is solved to keep the site's column depth (votes V37/V38).
+    kw["soil_grid"] = SoilGridConfig(
+        dz_top=_EC_SOIL_DZ_TOP_M, fill_depth_by="growth_factor",
+        total_depth=depth_m if depth_m > 0 else _EC_SOIL_DEFAULT_DEPTH_M)
     if bottom_bc != "free_drainage":
         # Only the bottom boundary changes; every other Richards setting
         # (incl. the field-capacity drainage limiter) stays the land default.
@@ -220,13 +229,17 @@ def _build_land_config(canopy_config: TwoLeafCanopyConfig, soil: str,
             bottom_bc=bottom_bc)
     if texture is not None:
         from legoesm.land import soil_texture as _st
+        from legoesm.land.pedotransfer import cosby_hydraulic_params
         sand, clay = float(texture[0]), float(texture[1])
         vg = _st.vg_params_from_index(int(_st.usda_texture_index(sand, clay)))
         kw["hydraulics"] = SoilHydraulicsConfig(
             retention_curve="van_genuchten",
             theta_r=float(vg["theta_r"]), theta_sat=float(vg["theta_sat"]),
             alpha_vg=float(vg["alpha_vg"]), n_vg=float(vg["n_vg"]),
-            K_sat=float(vg["K_sat"]), k_sat_decay_m=k_sat_decay_m)
+            K_sat=float(vg["K_sat"]), k_sat_decay_m=k_sat_decay_m,
+            # Clapp-Hornberger b is not read by the vG retention; it is the
+            # tortuosity exponent of the CLM-ML SL14 soil resistance (vote V25).
+            b_ch=float(cosby_hydraulic_params(sand, clay).b_ch))
         wp, fc = _st.wilting_field_capacity(
             vg, vg_air_entry_m=kw["hydraulics"].vg_air_entry_m)
         kw["theta_fc"], kw["theta_wp"] = float(fc), float(wp)
