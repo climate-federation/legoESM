@@ -47,6 +47,7 @@ class ICONShardLayout(NamedTuple):
     fix: dict          # entity -> (n_dev, max_l) local row each row copies after a fill
     real: dict         # entity -> (n_dev, max_l) bool, row is a real local entity
     schedule: dict     # ppermute_schedule_from_maps output (cells + edges)
+    ring: dict         # "c"/"e" -> (n_dev, max_l) halo ring (0 owned, -1 unused)
 
 
 def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
@@ -63,6 +64,7 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         raise ValueError(f"{n_dev} devices leave a device without triangles ({nC} cells)")
 
     rows = {k: [] for k in "cev"}        # per device: (owned list, halo list)
+    rings = {"c": [], "e": []}           # per device: ring of each halo row
     for d in range(n_dev):
         own_c = np.flatnonzero(owner["c"] == d)
         in_set = np.zeros(nC, bool)
@@ -74,6 +76,10 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
             front = nb[~in_set[nb]]
             in_set[front] = True
             halo_c.append(front)
+        ring_c = np.full(nC, depth + 1, np.int64)
+        ring_c[own_c] = 0
+        for i, f in enumerate(halo_c):
+            ring_c[f] = i + 1
         halo_c = np.concatenate(halo_c) if halo_c else np.zeros(0, np.int64)
         loc_c = np.concatenate([own_c, halo_c])
         e_all = np.unique(c2e[loc_c])
@@ -82,15 +88,20 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
             raise AssertionError("an owned edge is not an edge of an owned triangle")
         rows["c"].append((own_c, halo_c))
         rows["e"].append((own_e, e_all[owner["e"][e_all] != d]))
+        # A halo edge sits in the ring of its innermost local triangle (>= 1).
+        rings["c"].append(ring_c[halo_c])
+        rings["e"].append(np.maximum(1, ring_c[e2c[rows["e"][-1][1]]].min(axis=1)))
         rows["v"].append((np.unique(c2v[loc_c]), np.zeros(0, np.int64)))
 
-    per, max_l, src, fix, real, pos = {}, {}, {}, {}, {}, {}
+    per, max_l, src, fix, real, pos, ring = {}, {}, {}, {}, {}, {}, {}
     for k in "cev":
         per[k] = max(len(o) for o, _ in rows[k])
         max_l[k] = per[k] + max(len(h) for _, h in rows[k]) + 1     # + dummy
         src[k] = np.empty((n_dev, max_l[k]), np.int64)
         fix[k] = np.zeros((n_dev, max_l[k]), np.int64)
         real[k] = np.zeros((n_dev, max_l[k]), bool)
+        if k in rings:
+            ring[k] = np.full((n_dev, max_l[k]), -1, np.int64)
         pos[k] = []
         for d, (o, h) in enumerate(rows[k]):
             p = np.concatenate([np.arange(len(o)), per[k] + np.arange(len(h))])
@@ -100,6 +111,8 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
             src[k][d] = np.concatenate([o, h])[0]
             src[k][d, p] = np.concatenate([o, h])
             real[k][d, p] = True
+            if k in rings:
+                ring[k][d, p] = np.concatenate([np.zeros(len(o), np.int64), rings[k][d]])
             fix[k][d] = p[0]
             fix[k][d, p] = p
             pos[k].append(dict(zip(np.concatenate([o, h]).tolist(), p.tolist())))
@@ -118,7 +131,7 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
     schedule = ppermute_schedule_from_maps(
         comm_pairs, maps["c"][0], maps["c"][1], maps["e"][0], maps["e"][1],
         n_dev, max_l["c"], max_l["e"])
-    return ICONShardLayout(n_dev, depth, per, max_l, src, fix, real, schedule)
+    return ICONShardLayout(n_dev, depth, per, max_l, src, fix, real, schedule, ring)
 
 
 def local_tables(tree, layout: ICONShardLayout, sizes: dict, nlev: int):
