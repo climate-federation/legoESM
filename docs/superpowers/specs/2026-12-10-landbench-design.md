@@ -41,6 +41,7 @@ Anti-goals (failure even if it "works")
 |---|---|
 | Task | Forced simulation first; forecasting later |
 | Gridded targets | 0.25°, daily, global land, 2000–2023 |
+| ERA5 storage | Land points only (~2 TB), user 2026-12-12 |
 | Forcing | ERA5 hourly 0.25° (native grid), precip bias-corrected to MSWEP; AI models get same forcing (hourly or daily mean) |
 | Split | Space+time blocks: test years 2018–2023; ~20% sites/regions held out, stratified by Köppen climate × PFT; scored separately as new-time / new-place / both |
 | MSWEP gap | Download 2021–2023 (cluster copy ends 2020) |
