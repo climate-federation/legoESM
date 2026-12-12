@@ -906,7 +906,7 @@ def main(argv=None):
                  "--output", str(a.out / "omip_setup")]
     import os
     extra = os.environ.get("OWB_EXTRA_OMIP_ARGV", "").split()   # PROBE ONLY: overrides the argv above
-    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM",
+    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_KPP_OVERRIDE", "OWB_FREEZE_COL", "OWB_FREEZE_HBL", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM",
                                  "OWB_SAMPLE_DATES")
                      if os.environ.get(v)]
     if probe_physics and not any(os.environ.get(v) for v in ("OWB_FD_CHECK", "OWB_GRAD_ONLY", "OWB_ENSEMBLE")):
@@ -973,10 +973,14 @@ def main(argv=None):
         enhanced_diffusion=_ph.convection.enhanced_diffusion._replace(
             n2_mode="adiabatic", **({"sigmoid_sharpness": float(os.environ["OWB_CONV_SHARPNESS"])}
                                     if os.environ.get("OWB_CONV_SHARPNESS") else {}))))   # PROBE ONLY
+    if os.environ.get("OWB_KPP_OVERRIDE"):   # PROBE ONLY: "field=value,..." on the KPP config
+        _ov = {k: float(v) for k, v in (kv.split("=") for kv in os.environ["OWB_KPP_OVERRIDE"].split(","))}
+        _ph = _ph._replace(vertical_mixing=_ph.vertical_mixing._replace(
+            kpp=_ph.vertical_mixing.kpp._replace(**_ov)))
     model = type(model)(model.grid, model.z_coord, model.config.replace_flat(physics=_ph),
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
     kpp = model.config.physics.vertical_mixing.kpp
-    assert extra or all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
+    assert extra or os.environ.get("OWB_KPP_OVERRIDE") or all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
     assert model.config.physics.convection.enhanced_diffusion.n2_mode == "adiabatic"
     print(f"[{label}] resolved KPP config: {kpp}; convective trigger N2 adiabatic; vertical mixing "
           f"{model.config.physics.vertical_mixing.scheme}; convection "
@@ -1224,6 +1228,15 @@ def main(argv=None):
                                        if hasattr(v, "ndim") and v.ndim >= 2 and f in ff else v)
                                    for f, v in out._asdict().items()})
         VMI.kpp_vertical_mixing = kpp_frozen
+    if os.environ.get("OWB_FREEZE_HBL"):   # PROBE ONLY: no gradient through the KPP boundary-layer depth at one column
+        import legoesm.ocean.physics.vertical_mixing.kpp as KPPM
+        hj, hi = (int(v) for v in os.environ["OWB_FREEZE_HBL"].split(","))
+        bld_unfrozen = KPPM._boundary_layer_depth
+        def bld_frozen(*args, **kw):
+            h = bld_unfrozen(*args, **kw)
+            print(f"[{label}] FREEZE h_bl traced at ({hj},{hi})", flush=True)
+            return h.at[hj, hi].set(jax.lax.stop_gradient(h[hj, hi]))
+        KPPM._boundary_layer_depth = bld_frozen
     if os.environ.get("OWB_FD_CHECK") or os.environ.get("OWB_GRAD_ONLY"):   # PROBE ONLY
         g_all, l_all = [], []
         for j, xs in enumerate(samples):
