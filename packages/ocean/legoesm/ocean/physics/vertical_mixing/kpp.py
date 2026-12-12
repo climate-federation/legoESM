@@ -797,8 +797,7 @@ def kpp_vertical_mixing(
         nl_gate = jnp.where(B_f > 0.0, 1.0, 0.0)
 
     # G(sigma) at interior interfaces (half levels between full levels)
-    h_nl = jax.lax.stop_gradient(h_bl) if cfg.nonlocal_detach_h_bl else h_bl   # static flag
-    sigma_half_full = z_half_depth / jnp.maximum(h_nl[..., jnp.newaxis], eps)
+    sigma_half_full = z_half_depth / jnp.maximum(h_bl[..., jnp.newaxis], eps)
     sigma_half_clip = jnp.clip(sigma_half_full, 0.0, 1.0)
     G_half = sigma_half_clip * (1.0 - sigma_half_clip) ** 2  # (..., nlev-1)
 
