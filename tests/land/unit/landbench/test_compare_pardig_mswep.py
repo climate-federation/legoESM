@@ -124,3 +124,94 @@ def test_high_lat_boundary_is_55N():
     lat = np.array([54.0, 56.0]); lon = np.array([100.0])
     c = m.class_masks(lat, lon, np.zeros((2, 1)), np.ones((2, 1), bool))
     assert (not c["high_lat"][0, 0]) and c["high_lat"][1, 0]
+
+
+# ---- spatial-permutation controls (global conservation / self-comparison cannot catch these)
+def _toy():
+    tlat = np.arange(-87.5, 90, 5.0); tlon = np.arange(-180.0, 180, 5.0)
+    land = np.zeros((tlat.size, tlon.size), bool); orog = np.full(land.shape, 100.0)
+    for k, (la, lo) in m.POINTS.items():
+        i, j = m.nearest_cell(tlat, tlon, la, lo)
+        land[i, j] = k != "N_Pacific_ocean"
+    orog[m.nearest_cell(tlat, tlon, *m.POINTS["Tibet"])] = 5000.0
+    return tlat, tlon, land, orog
+
+
+def _checks(tlat, tlon, orog, land):
+    return m.point_checks(tlat, tlon, m.class_masks(tlat, tlon, orog, land), orog, land)
+
+
+def test_point_checks_pass_on_correct_orientation():
+    tlat, tlon, land, orog = _toy()
+    assert _checks(tlat, tlon, orog, land) == []
+
+
+def test_point_checks_catch_latitude_reversal():
+    tlat, tlon, land, orog = _toy()
+    assert _checks(tlat, tlon, orog[::-1], land[::-1]) != []
+
+
+def test_point_checks_catch_longitude_roll():
+    tlat, tlon, land, orog = _toy()
+    assert _checks(tlat, tlon, np.roll(orog, 36, axis=1), np.roll(land, 36, axis=1)) != []
+
+
+def test_point_checks_catch_0_360_longitude():
+    tlat, tlon, land, orog = _toy()
+    assert any("lon" in x for x in _checks(tlat, tlon % 360.0, orog, land))
+
+
+def test_regrid_orientation_analytic_field():
+    # asymmetric smooth field: reversed lat / rolled lon / wrong 0-360 handling would break this
+    pytest.importorskip("jax")
+    def f(la, lo):
+        return 50 * np.sin(np.deg2rad(la))[:, None] + 30 * np.cos(np.deg2rad(lo))[None, :] * np.cos(np.deg2rad(la))[:, None]
+    slat = np.arange(89.95, -90, -0.1); slon = np.arange(0.0, 360, 0.1)   # descending lat, lon 0..360
+    tlat = np.arange(-89.875, 90, 0.25); tlon = np.arange(-180.0, 180, 0.25)
+    out = m.make_regridder(slat, slon, tlat, tlon)(f(slat, slon))
+    assert np.abs(out - f(tlat, tlon)).max() < 0.05
+    wrong = m.make_regridder(slat[::-1], slon, tlat, tlon)(f(slat, slon))   # planted lat reversal
+    assert np.abs(wrong - f(tlat, tlon)).max() > 1.0
+
+
+def test_check_consecutive():
+    t0 = np.datetime64("2001-01-01T00:00")
+    t = t0 + np.arange(96) * np.timedelta64(15, "m")
+    m.check_consecutive(t)
+    bad = t.copy(); bad[50:] += np.timedelta64(15, "m")        # one gap mid-day, first/last still look fine-ish
+    with pytest.raises(ValueError):
+        m.check_consecutive(bad)
+    with pytest.raises(ValueError):
+        m.check_consecutive(t[:95])
+
+
+def test_grid_hash_sensitive_to_flip_and_roll():
+    x = np.arange(10.0)
+    assert m.grid_hash(x) == m.grid_hash(x.copy())
+    assert m.grid_hash(x) != m.grid_hash(x[::-1]) and m.grid_hash(x) != m.grid_hash(np.roll(x, 1))
+
+
+def test_zero_fraction():
+    a = np.zeros((4, 2, 2)); a[:2, 0, 0] = 1.0
+    assert m.zero_fraction(a, np.ones((2, 2), bool)) == pytest.approx(14 / 16)
+    assert m.zero_fraction(a, np.array([[True, False], [False, False]])) == pytest.approx(0.5)
+
+
+def test_ice_masks_and_shares():
+    lat = np.array([-70.0, 10.0, 70.0]); lon = np.array([-40.0, 20.0])
+    land = np.ones((3, 2), bool)
+    ice = m.ice_masks(lat, lon, land)
+    assert ice[0].all() and ice[2, 0] and not ice[2, 1] and not ice[1].any()   # Antarctica; Greenland box only at lon -40
+    Mm = np.full((3, 2), 100.0); Pm = Mm.copy(); Pm[0] = 50.0                    # deficit only on Antarctica
+    s = m.ice_shares(Mm, Pm, land, ice, lat)
+    assert s["deficit_share"] == pytest.approx(1.0)
+    assert 0 < s["area_share"] < 1 and 0 < s["mswep_volume_share"] < 1
+
+
+def test_subregion_masks_and_thresholds():
+    lat = np.array([45.0, 60.0]); lon = np.array([10.0])
+    land = np.ones((2, 1), bool)
+    s = m.subregion_masks(lat, lon, np.array([[1000.0], [1000.0]]), land)
+    assert not s["alps"].any() and s["scandinavia"][1, 0] and not s["scandinavia"][0, 0]   # >800 only for Scandinavia
+    s = m.subregion_masks(lat, lon, np.array([[2000.0], [0.0]]), land)
+    assert s["alps"][0, 0] and not s["rockies"].any()
