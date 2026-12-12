@@ -70,6 +70,7 @@ orig_fill = spmd.ppermute_halo_fill
 
 
 SITES = ("start", "refresh", "final")
+payload = []        # ppermute elements per traced fill, last run
 FULL = {"start": ({k: 3 for k in spmd._CELL}, (3,)),
         "refresh": ((3,) * 6, (3,) * 3), "final": ((3,) * 7, (3,) * 5)}
 
@@ -86,9 +87,24 @@ def run(targets=(), kind="nan", table=FULL):
     ``(site, entity, field, depth)`` in ``targets``; ``table`` is the ring
     table the step itself uses (FULL = whole halo for every field)."""
     sizes = []          # per traced fill site: (n cell fields, n edge fields)
+    payload.clear()
 
     def fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=None):
-        cl, el = orig_fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=rows)
+        # Payload check: what ppermute really carries vs what rows promise.
+        sent, real_pp = [], jax.lax.ppermute
+        jax.lax.ppermute = lambda x, *a, **k: (sent.append(x.size), real_pp(x, *a, **k))[1]
+        try:
+            cl, el = orig_fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=rows)
+        finally:
+            jax.lax.ppermute = real_pp
+        rc_n, re_n = rows if rows is not None else ((None,) * len(cells), (None,) * len(edges))
+        want = [sum((n[r] if n is not None else sl[col].shape[-1]) * (a.size // a.shape[0])
+                    for fields, ns, col in ((cells, rc_n, 0), (edges, re_n, 2))
+                    for a, n in zip(fields, ns))
+                for r, sl in enumerate(halo_sl)]
+        if sent != want:
+            raise AssertionError(f"ppermute payload {sent} != row counts {want}")
+        payload.append(sum(sent))
         site = len(sizes)
         sizes.append((len(cells), len(edges)))
         out = {"c": list(cl), "e": list(el)}
@@ -152,10 +168,13 @@ if a.joint:
         rings = site_rings(table, SITES[si], nc)
         for ent, nf in (("c", nc), ("e", ne)):
             targets += [(si, ent, fi, rings[ent][fi]) for fi in range(nf) if rings[ent][fi] < 3]
+    full = sum(payload)     # whole-halo payload of the last run (ref)
     res = {"production": same(ref, run((), "nan", table)[0])}
+    shipped = sum(payload)
     res.update({kind: same(ref, run(targets, kind, table)[0]) for kind in ("nan", "rand")})
     print(json.dumps({"level": a.level, "n_devices": a.n_devices, "steps": a.steps,
-                      "lower": a.lower, "n_targets": len(targets), "joint_bitwise": res}))
+                      "lower": a.lower, "n_targets": len(targets), "joint_bitwise": res,
+                      "payload": {"shipped": shipped, "full": full}}))
     raise SystemExit(0)
 
 for site, (nc, ne) in enumerate(n_fields):

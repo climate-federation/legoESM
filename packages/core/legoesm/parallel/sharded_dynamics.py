@@ -2380,7 +2380,7 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     for ns, col in ((rc_n, 0), (re_n, 2)):
         for n in ns:
             if n is not None and not all(
-                    isinstance(c, int) and 0 <= c <= halo_sl[r][col].shape[-1]
+                    type(c) is int and 0 <= c <= halo_sl[r][col].shape[-1]
                     for r, c in enumerate(n)):
                 raise ValueError(f"row counts {n} outside the round widths")
 
