@@ -1216,11 +1216,12 @@ def main(argv=None):
         import legoesm.ocean.physics.vertical_mixing.integration as VMI
         fj, fi = (int(v) for v in os.environ["OWB_FREEZE_COL"].split(","))
         kpp_unfrozen = VMI.kpp_vertical_mixing
+        ff = set(os.environ.get("OWB_FREEZE_FIELDS", "du_dt,dv_dt,dT_dt,dS_dt,K_v,A_v").split(","))
         def kpp_frozen(*args, **kw):
             out = kpp_unfrozen(*args, **kw)
-            print(f"[{label}] FREEZE traced at ({fj},{fi})", flush=True)
+            print(f"[{label}] FREEZE traced at ({fj},{fi}) fields {sorted(ff)}", flush=True)
             return out._replace(**{f: (v.at[fj, fi].set(jax.lax.stop_gradient(v[fj, fi]))
-                                       if hasattr(v, "ndim") and v.ndim >= 2 else v)
+                                       if hasattr(v, "ndim") and v.ndim >= 2 and f in ff else v)
                                    for f, v in out._asdict().items()})
         VMI.kpp_vertical_mixing = kpp_frozen
     if os.environ.get("OWB_FD_CHECK") or os.environ.get("OWB_GRAD_ONLY"):   # PROBE ONLY
