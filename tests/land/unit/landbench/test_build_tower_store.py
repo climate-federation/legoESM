@@ -259,3 +259,121 @@ def test_duplicate_member_labels_raise(m, tmp_path):
     with pytest.raises(ValueError, match="duplicate member labels"):
         m.build_store({"AA-Dup": [z, z]}, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path),
                       str(tmp_path / "x.zarr"), t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
+
+
+# ---- daily re-aggregation from measured steps (Task 3) ----
+def _day(m_, n_days=1, dt=30, measured=None, polar=False):
+    """(hh, sw, dt_minutes): hh = step index (float), sw>0 for steps 12..35 (day), else night; polar -> all day."""
+    import xarray as xr
+    t = pd.date_range("2014-01-01", periods=48 * n_days, freq="30min")
+    k = np.arange(t.size) % 48
+    sw = np.where((k >= 12) & (k < 36), 500.0, 0.0)
+    if polar:
+        sw = np.full(t.size, 500.0)
+    hh = np.arange(t.size, dtype=float)
+    if dt == 60:
+        hh[k % 2 == 1] = np.nan
+        sw[k % 2 == 1] = np.nan
+    if measured is not None:
+        hh[~measured] = np.nan
+    mk = lambda a: xr.DataArray(a, dims="time", coords={"time": t})
+    return mk(hh), mk(sw), dt
+
+
+def test_daily_full_day_equals_mean(m):
+    hh, sw, dt = _day(m)
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert d.item() == pytest.approx(float(hh.mean()))
+    assert d.coverage_day.item() == 1.0 and d.coverage_night.item() == 1.0
+
+
+def test_daily_night_gap_fails_even_if_overall_above_threshold(m):
+    meas = np.ones(48, bool)
+    meas[[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]] = False  # 10 of 24 night steps missing: 38/48 = 0.79 overall, night 14/24
+    hh, sw, dt = _day(m, measured=meas)
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert np.isnan(d.item())
+    assert d.coverage_night.item() == pytest.approx(14 / 24) and d.coverage_day.item() == 1.0
+
+
+def test_daily_all_night_measured_day_085(m):
+    meas = np.ones(48, bool)
+    meas[[12, 13, 14, 15]] = False  # 20/24 = 0.8333 day
+    meas[[16]] = False  # 19/24 = 0.79 -> fails
+    hh, sw, dt = _day(m, measured=meas)
+    assert np.isnan(m.daily_from_measured(hh, 0.8, sw, dt).item())
+    meas[16] = True
+    hh, sw, dt = _day(m, measured=meas)
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert d.item() == pytest.approx(float(hh.values[meas].mean()))
+    assert d.coverage_day.item() == pytest.approx(20 / 24)
+
+
+def test_daily_exactly_at_threshold_passes(m):
+    # 10-step toy: 8/10 measured must pass (exact 0.8)
+    import xarray as xr
+    t = pd.date_range("2014-01-01", periods=48, freq="30min")
+    sw2 = np.where(np.arange(48) < 10, 500.0, 0.0)  # 10 day steps, 38 night
+    h = np.arange(48.0)
+    h[[0, 1]] = np.nan
+    mk = lambda a: xr.DataArray(a, dims="time", coords={"time": t})
+    assert np.isfinite(m.daily_from_measured(mk(h), 0.8, mk(sw2), 30).item())
+
+
+def test_daily_hourly_site_off_hours_not_missing(m):
+    hh, sw, dt = _day(m, dt=60)
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert d.item() == pytest.approx(float(np.nanmean(hh.values)))
+    assert d.coverage_day.item() == 1.0 and d.coverage_night.item() == 1.0
+
+
+def test_daily_polar_day_only_day_rule(m):
+    meas = np.ones(48, bool)
+    meas[:9] = False  # 39/48 = 0.8125
+    hh, sw, dt = _day(m, measured=meas, polar=True)
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert d.item() == pytest.approx(float(hh.values[meas].mean()))
+    assert np.isnan(d.coverage_night.item())
+    meas[:10] = False  # 38/48 = 0.79
+    hh, sw, dt = _day(m, measured=meas, polar=True)
+    assert np.isnan(m.daily_from_measured(hh, 0.8, sw, dt).item())
+
+
+def test_daily_missing_sw_gives_nan_and_two_days_independent(m):
+    hh, sw, dt = _day(m, n_days=2)
+    sw[5] = np.nan  # day 1 only
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert np.isnan(d.values[0]) and np.isfinite(d.values[1])
+    assert str(d.time.values[1])[:10] == "2014-01-02"
+
+
+def test_daily_dt_per_year_zero_gives_nan(m):
+    import xarray as xr
+    hh, sw, _ = _day(m)
+    dty = xr.DataArray([0], dims="year", coords={"year": [2014]})
+    assert np.isnan(m.daily_from_measured(hh, 0.8, sw, dty).item())
+
+
+def test_daily_default_min_frac_is_named_constant(m):
+    assert m.MIN_DAILY_COVERAGE == 0.8
+    import inspect
+    assert inspect.signature(m.daily_from_measured).parameters["min_frac"].default == m.MIN_DAILY_COVERAGE
+
+
+def test_build_daily_store_end_to_end(m, tmp_path):
+    import xarray as xr
+    hh = _csv(30, 96)  # 2 days of LE 0..95, QC 0, SW_IN_POT = 1 (all "day")
+    z = _zip(tmp_path, "AA-Day", "HH", hh)
+    src = str(tmp_path / "hh.zarr")
+    m.build_store({"AA-Day": [z]}, pd.DataFrame(columns=["lat", "lon", "igbp"]), _beck(tmp_path), src,
+                  t0="2014-01-01 00:00", t1="2014-01-03 23:30", log=lambda *_: None)
+    out = str(tmp_path / "daily.zarr")
+    m.build_daily_store(src, out, log=lambda *_: None)
+    ds = xr.open_zarr(out).load()
+    le = ds.LE_F_MDS.sel(site="AA-Day").values
+    assert le[0] == pytest.approx(np.arange(48).mean()) and le[1] == pytest.approx(np.arange(48, 96).mean())
+    assert np.isnan(le[2])  # third day has no data
+    assert ds.LE_F_MDS_coverage_day.sel(site="AA-Day").values[:2].tolist() == [1.0, 1.0]
+    assert np.isnan(ds.LE_F_MDS_coverage_day.sel(site="AA-Day").values[2])  # sw missing -> unclassifiable
+    assert np.isnan(ds.LE_F_MDS_coverage_night.sel(site="AA-Day").values[0])  # no night steps
+    assert ds.attrs["min_daily_coverage"] == 0.8 and "rule" in ds.attrs and ds.attrs["git_sha"]

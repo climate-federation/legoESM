@@ -12,6 +12,7 @@ OzFlux (daily L6, gap-filled, no QC flags) is NOT ingested: no measured-only mas
 
 Needs PYTHONPATH with the repo packages/*/ and src (clean_fluxnet lives in a script that
 imports legoesm).  Run: python build_tower_store.py OUT.zarr
+  python build_tower_store.py --daily towers_hh.zarr towers_daily.zarr
 """
 from __future__ import annotations
 
@@ -59,6 +60,11 @@ NETRAD_RANGE = (-300.0, 1100.0)
 # Common 30-min axis (inclusive, LandBench benchmark period); rows outside are dropped and counted.
 TIME_START, TIME_END = "2000-01-01 00:00", "2023-12-31 23:30"
 TIME_CONVENTION = "TIMESTAMP_START, local standard time"
+MIN_DAILY_COVERAGE = 0.8  # voted; day AND night native steps must each reach this measured fraction
+DAILY_RULE = ("daily value = mean of measured native steps, only if measured fraction >= MIN_DAILY_COVERAGE "
+              "among daytime (SW_IN_POT>0) native steps AND among nighttime (SW_IN_POT<=0) native steps, each "
+              "evaluated where it occurs; native steps = 48/day (30 min) or 24/day (60 min, per site-year "
+              "dt_native_year); NaN if SW_IN_POT missing on any native step of the day or dt_native_year==0")
 TIME_CHUNK = 35040  # 2 years of 30-min steps
 SITE_META = ["/burg-archive/glab/users/jf3423/data/site_meta.csv",
              "/burg-archive/glab/users/jf3423/data/combined_meta_post_2010.csv"]
@@ -162,6 +168,76 @@ def koppen_of(img, lat: float, lon: float) -> str:
     x = min(int((lon + 180.0) * w / 360.0), w - 1)
     y = min(int((90.0 - lat) * h / 180.0), h - 1)
     return KOPPEN[img.getpixel((x, y))]
+
+
+def daily_from_measured(hh, min_frac: float = MIN_DAILY_COVERAGE, sw_in_pot=None, dt_minutes=30):
+    """Daily mean of one site's measured steps (never filled). hh, sw_in_pot: DataArrays over a regular
+    30-min `time` axis of whole days starting at 00:00. dt_minutes: int, or DataArray over `year`
+    (0 = no data that year).  Returns a DataArray over the day with coords coverage_day / coverage_night
+    (measured fraction of native day / night steps; NaN where that part does not occur or SW_IN_POT is
+    missing on a native step of the day, in which case the value is NaN too)."""
+    import xarray as xr
+    n = hh.time.size
+    assert n % 48 == 0 and (np.diff(hh.time.values[:2]) == np.timedelta64(30, "m")).all(), "need whole 30-min days"
+    days = hh.time.values[::48]
+    years = pd.DatetimeIndex(days).year
+    if isinstance(dt_minutes, xr.DataArray):
+        dtd = dt_minutes.reindex(year=np.asarray(years), fill_value=0).values
+    else:
+        dtd = np.full(days.size, int(dt_minutes))
+    h = hh.values.reshape(-1, 48).astype(float)
+    sw = sw_in_pot.values.reshape(-1, 48).astype(float)
+    on_hour = (np.arange(48) % 2 == 0)[None, :]
+    native = (dtd[:, None] == 30) | ((dtd[:, None] == 60) & on_hour)
+    sw_ok = ~np.isnan(sw)[native.nonzero()[0], native.nonzero()[1]]
+    sw_bad_day = np.bincount(native.nonzero()[0][~sw_ok], minlength=days.size) > 0
+    meas = ~np.isnan(h) & native
+    day, night = native & (sw > 0), native & (sw <= 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cov = {k: np.where(f.sum(1) > 0, (f & meas).sum(1) / f.sum(1), np.nan) for k, f in (("day", day), ("night", night))}
+        mean = np.where(meas.sum(1) > 0, np.where(meas, h, 0.0).sum(1) / meas.sum(1), np.nan)
+    ok = (day.sum(1) + night.sum(1) > 0) & ~sw_bad_day
+    for c in cov.values():
+        ok &= np.isnan(c) | (c >= min_frac)
+    for c in cov.values():
+        c[sw_bad_day] = np.nan
+    out = xr.DataArray(np.where(ok, mean, np.nan), dims="time", coords={"time": days}, name=hh.name)
+    out = out.assign_coords(coverage_day=("time", cov["day"]), coverage_night=("time", cov["night"]))
+    out.attrs["n_sw_missing_days_with_data"] = int((sw_bad_day & (meas.sum(1) > 0)).sum())
+    return out
+
+
+def build_daily_store(src, out, min_frac=MIN_DAILY_COVERAGE, log=print):
+    """towers_hh.zarr -> towers_daily.zarr: <var> (site, day) plus <var>_coverage_day / <var>_coverage_night."""
+    import xarray as xr
+    hh = xr.open_zarr(src)
+    start = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    sw_all = hh[ANCILLARY].load()
+    dtn = hh.dt_native_year.load()
+    names = list(hh.site.values)
+    res = {f"{v}{k}": [] for v in TARGETS for k in ("", "_coverage_day", "_coverage_night")}
+    n_sw = dict.fromkeys(TARGETS, 0)
+    for s in names:
+        sw, dty = sw_all.sel(site=s), dtn.sel(site=s)
+        for v in TARGETS:
+            d = daily_from_measured(hh[v].sel(site=s).load(), min_frac, sw, dty)
+            res[v].append(d.values.astype("float32"))
+            res[v + "_coverage_day"].append(d.coverage_day.values.astype("float32"))
+            res[v + "_coverage_night"].append(d.coverage_night.values.astype("float32"))
+            n_sw[v] += d.attrs["n_sw_missing_days_with_data"]
+        log(f"{s} done")
+    days = d.time.values
+    ds = xr.Dataset({k: (("site", "time"), np.stack(a)) for k, a in res.items()},
+                    coords={"site": names, "time": days, **{c: ("site", hh[c].values) for c in ("lat", "lon", "igbp", "koppen")}})
+    n_val = {v: int(np.isfinite(ds[v].values).sum()) for v in TARGETS}
+    ds.attrs.update({"git_sha": _git_sha(), "argv": " ".join(sys.argv), "run_start_utc": start,
+                     "run_end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                     "min_daily_coverage": min_frac, "rule": DAILY_RULE, "source_store": str(src),
+                     "time_convention": hh.attrs.get("time_convention", TIME_CONVENTION) + "; day = local standard day",
+                     "n_site_days_with_value": json.dumps(n_val),
+                     "n_sw_missing_days_with_data": json.dumps(n_sw)})
+    ds.to_zarr(out, mode="w")
+    return n_val, ds.sizes["site"] * ds.sizes["time"]
 
 
 def _git_sha() -> str:
@@ -300,4 +376,8 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1] == "--daily":  # --daily SRC.zarr OUT.zarr
+        n_val, n_all = build_daily_store(sys.argv[2], sys.argv[3])
+        print(json.dumps({v: [n, n / n_all] for v, n in n_val.items()}))
+    else:
+        main(sys.argv[1])
