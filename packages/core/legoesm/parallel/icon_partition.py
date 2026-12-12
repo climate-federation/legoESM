@@ -123,7 +123,9 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         own_pos = [dict(zip(o.tolist(), range(len(o)))) for o, _ in rows[k]]
         send, recv = maps[k]
         for d, (_, h) in enumerate(rows[k]):
-            for g in h.tolist():
+            # Ring order, so every message lists inner rings first and a
+            # field needing fewer rings sends a prefix (halo_ring_counts).
+            for g in h[np.argsort(rings[k][d], kind="stable")].tolist():
                 o = int(owner[k][g])
                 send[(o, d)].append(own_pos[o][g])
                 recv[(d, o)].append(pos[k][d][g])
@@ -132,6 +134,23 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         comm_pairs, maps["c"][0], maps["c"][1], maps["e"][0], maps["e"][1],
         n_dev, max_l["c"], max_l["e"])
     return ICONShardLayout(n_dev, depth, per, max_l, src, fix, real, schedule, ring)
+
+
+def halo_ring_counts(layout: ICONShardLayout, k: str, d: int) -> tuple:
+    """Per exchange round, the message prefix (rows) that carries every halo
+    row of entity ``k`` in rings <= ``d`` on every device: messages list rows
+    in ring order, so a field needing ``d`` rings sends only this prefix."""
+    pos = layout.schedule["recv_cell_pos" if k == "c" else "recv_edge_pos"]
+    out = []
+    for rp in pos:
+        rp = np.asarray(rp)
+        ring = np.take_along_axis(layout.ring[k], np.minimum(rp, layout.max_l[k] - 1), axis=1)
+        inner = (rp < layout.max_l[k]) & (ring >= 1) & (ring <= d)
+        n = inner.sum(axis=1)
+        if not np.array_equal(inner, np.arange(rp.shape[1]) < n[:, None]):
+            raise AssertionError(f"{k} halo message is not in ring order")
+        out.append(int(n.max()))
+    return tuple(out)
 
 
 def local_tables(tree, layout: ICONShardLayout, sizes: dict, nlev: int):

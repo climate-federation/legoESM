@@ -696,7 +696,7 @@ def _refresh_carry(halo, c: _SubCarry, acc=None):
     edges = (c.vn, c.vt, c.ddt_vn_corr)
     if acc is not None:
         cells, edges = cells + (acc[2],), edges + (acc[0], acc[1])
-    cells, edges = halo(cells, edges)
+    cells, edges = halo(cells, edges, "refresh" if acc is None else "final")
     c = c._replace(w=cells[0], rho=cells[1], exner=cells[2], theta_v=cells[3],
                    exner_pr=cells[4], ddt_w_corr=cells[5], vn=edges[0], vt=edges[1],
                    ddt_vn_corr=edges[2])
@@ -709,9 +709,11 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     ``dt / ndyn_substeps``, then diffusion with ``dt``).  Returns
     ``(new_state, ICONPrepAdv)``.
 
-    ``halo(cell_fields, edge_fields)``, on a device-local grid, refreshes the
-    halo rows of every field from their owners: before each later substep
-    and once before diffusion and transport.  The state must arrive with its
+    ``halo(cell_fields, edge_fields, site)``, on a device-local grid, refreshes
+    the halo rows of the fields from their owners: before each later substep
+    (``site="refresh"``) and once before diffusion and transport
+    (``site="final"``); a caller may refresh only the rings each field needs
+    at that site.  The state must arrive with its
     halo filled."""
     nsub = cfg.ndyn_substeps
     dts = dt / nsub

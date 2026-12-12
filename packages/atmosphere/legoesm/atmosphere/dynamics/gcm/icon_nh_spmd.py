@@ -20,7 +20,8 @@ from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 
 from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONPrepAdv, icon_nh_step
-from legoesm.parallel.icon_partition import local_tables, partition_icon_grid
+from legoesm.parallel.icon_partition import (halo_ring_counts, local_tables,
+                                             partition_icon_grid)
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
 
@@ -29,6 +30,19 @@ _AX = "device"
 # global step: depth 2 misses by 3e-3..3e-2 (tests/parallel/test_icon_nh_spmd_parity.py).
 MIN_HALO_DEPTH = 3
 _CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
+# Halo rings each field needs at each fill site, measured with
+# scripts/bench/probe_icon_halo_reach.py (poison the rings beyond, owned
+# outputs must stay bitwise) and gated jointly by
+# tests/parallel/test_icon_halo_rings.py.  Order: "start" cells by name, then
+# vn; "refresh" / "final" in icon_nh._refresh_carry order (cells: w, rho,
+# exner, theta_v, exner_pr, ddt_w_corr[, mass_flx_ic]; edges: vn, vt,
+# ddt_vn_corr[, vn_traj, mass_flx_me]).
+HALO_RINGS = {
+    "start": ({"w": 3, "rho": 3, "exner": 3, "theta_v": 3, "exner_pr": 3,
+               "ddt_w_adv": 2, "tracers": 2}, (3,)),
+    "refresh": ((2, 3, 3, 3, 3, 2), (2, 2, 2)),
+    "final": ((1, 0, 0, 1, 0, 0, 2), (3, 0, 0, 1, 1)),
+}
 
 
 def _check_env():
@@ -79,7 +93,10 @@ class ICONShardedStep:
         perms, per, max_l = sched["ppermute_perms"], lay.per, lay.max_l
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
 
-        def fill(cells, edges, halo_sl, cfix, efix):
+        def counts(k, rings):
+            return tuple(None if d >= lay.depth else halo_ring_counts(lay, k, d) for d in rings)
+
+        def fill(cells, edges, halo_sl, cfix, efix, rows):
             _check_env()
             if len({a.dtype for a in cells + edges}) > 1:
                 raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
@@ -88,7 +105,7 @@ class ICONShardedStep:
             # (fix is identity on real rows) broke the bitwise parity test at
             # ~1e-11 relative on CPU, so the gather stays.
             cl, el = ppermute_halo_fill(tuple(cells), tuple(edges), halo_sl, perms,
-                                        max_l["c"], max_l["e"])
+                                        max_l["c"], max_l["e"], rows=rows)
             return tuple(a[cfix] for a in cl), tuple(a[efix] for a in el)
 
         def body(state, dt, sh, halo_sl, cfix, efix):
@@ -98,13 +115,17 @@ class ICONShardedStep:
             grid_l, m_l, lsq_l = treedef.unflatten(
                 [next(it_sh) if f else next(it_st) for f in flags])
 
-            def halo(cells, edges):
+            def halo(cells, edges, site):
+                rc, re = HALO_RINGS[site]
                 return fill(tuple(a[:per["c"]] for a in cells),
-                            tuple(a[:per["e"]] for a in edges), halo_sl, cfix, efix)
+                            tuple(a[:per["e"]] for a in edges), halo_sl, cfix, efix,
+                            (counts("c", rc), counts("e", re)))
 
             names = [n for n in _CELL if getattr(state, n) is not None]
+            rc, re = HALO_RINGS["start"]
             cl, (vn,) = fill(tuple(getattr(state, n) for n in names), (state.vn,),
-                             halo_sl, cfix, efix)
+                             halo_sl, cfix, efix,
+                             (counts("c", [rc[n] for n in names]), counts("e", re)))
             loc_state = state._replace(vn=vn, **dict(zip(names, cl)))
             new, prep = icon_nh_step(loc_state, dt, grid=grid_l, metrics=m_l, cfg=cfg,
                                      tracer_cfg=tcfg, lsq_pinv=lsq_l, halo=halo)

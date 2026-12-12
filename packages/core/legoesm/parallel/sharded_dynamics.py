@@ -2327,7 +2327,7 @@ def _unpack_cell_state(cell_buf, nlev):
 
 
 def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
-                        max_lc, max_le):
+                        max_lc, max_le, rows=None):
     """Fill (owned + halo) local buffers from owned shards via ppermute.
 
     Runs INSIDE ``shard_map``.  ``cell_pack`` ``(cells_per, W)`` is the
@@ -2353,7 +2353,10 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     scattered on its own and tuples come back. Same single message per
     round, same bytes. Packing a whole state into one row-major buffer
     costs a layout transpose of every field on GPU, which tuple mode
-    avoids.
+    avoids. ``rows=(cell_rows, edge_rows)`` (tuple mode only) gives, per
+    field, ``None`` (whole halo) or a static row count per round: the field
+    sends and receives only that prefix of each round's message; its halo
+    rows beyond the prefix keep the padded input (zero).
     """
     import os as _os_ballast
 
@@ -2366,6 +2369,13 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         cs = tuple(jnp.moveaxis(a, 0, -1) for a in cs)
         us = tuple(jnp.moveaxis(a, 0, -1) for a in us)
     ax = -1 if tup else 0
+    if rows is not None and not tup:
+        raise TypeError("per-field rows need tuple mode")
+    nr = len(halo_sl)
+    rc_n, re_n = rows if rows is not None else ((None,) * len(cs), (None,) * len(us))
+    if len(rc_n) != len(cs) or len(re_n) != len(us) or any(
+            n is not None and len(n) != nr for n in rc_n + re_n):
+        raise ValueError("rows must give one entry per field and one count per round")
 
     def _pad(a, n):
         w = [(0, 0)] * a.ndim
@@ -2409,7 +2419,8 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
 
     for r, (sc, rc, se, re) in enumerate(halo_sl):
         if tup:
-            sends = [a[..., sc[0]] for a in cs] + [a[..., se[0]] for a in us]
+            sends = ([a[..., sc[0][:n[r]] if n is not None else sc[0]] for a, n in zip(cs, rc_n)]
+                     + [a[..., se[0][:n[r]] if n is not None else se[0]] for a, n in zip(us, re_n)])
         else:
             sends = [a[sc[0]] for a in cs] + [a[se[0]] for a in us]
         send_packed = jnp.concatenate([s.ravel() for s in sends])
@@ -2451,8 +2462,10 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
             i += s.size
         nc = len(cs)
         if tup:
-            cell_local = [a.at[..., rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
-            u_local = [a.at[..., re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
+            cell_local = [a.at[..., rc[0][:n[r]] if n is not None else rc[0]].set(v)
+                          for a, v, n in zip(cell_local, recv[:nc], rc_n)]
+            u_local = [a.at[..., re[0][:n[r]] if n is not None else re[0]].set(v)
+                       for a, v, n in zip(u_local, recv[nc:], re_n)]
         else:
             cell_local = [a.at[rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
             u_local = [a.at[re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
