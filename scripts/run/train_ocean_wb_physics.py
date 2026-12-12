@@ -911,7 +911,7 @@ def main(argv=None):
                  "--output", str(a.out / "omip_setup")]
     import os
     extra = os.environ.get("OWB_EXTRA_OMIP_ARGV", "").split()   # PROBE ONLY: overrides the argv above
-    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_KPP_OVERRIDE", "OWB_FREEZE_COL", "OWB_FREEZE_HBL", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM",
+    probe_physics = [v for v in ("OWB_EXTRA_OMIP_ARGV", "OWB_KPP_OVERRIDE", "OWB_FREEZE_COL", "OWB_FREEZE_HBL", "OWB_HBL_CYCLE", "OWB_CONV_SHARPNESS", "OWB_STAT_TERM",
                                  "OWB_SAMPLE_DATES")
                      if os.environ.get(v)]
     if probe_physics and not any(os.environ.get(v) for v in ("OWB_FD_CHECK", "OWB_GRAD_ONLY", "OWB_ENSEMBLE")):
@@ -1233,6 +1233,14 @@ def main(argv=None):
                                        if hasattr(v, "ndim") and v.ndim >= 2 and f in ff else v)
                                    for f, v in out._asdict().items()})
         VMI.kpp_vertical_mixing = kpp_frozen
+    if os.environ.get("OWB_HBL_CYCLE"):   # PROBE ONLY: record h_bl of every KPP call of one forward rollout
+        import legoesm.ocean.physics.vertical_mixing.kpp as KPPM
+        hbl_calls, bld_plain = [], KPPM._boundary_layer_depth
+        def bld_recorded(*args, **kw):
+            h = bld_plain(*args, **kw)
+            jax.debug.callback(lambda h_: hbl_calls.append(np.asarray(h_)), h, ordered=True)
+            return h
+        KPPM._boundary_layer_depth = bld_recorded
     if os.environ.get("OWB_FREEZE_HBL"):   # PROBE ONLY: no gradient through the KPP boundary-layer depth at one column
         import legoesm.ocean.physics.vertical_mixing.kpp as KPPM
         hj, hi = (int(v) for v in os.environ["OWB_FREEZE_HBL"].split(","))
@@ -1288,6 +1296,31 @@ def main(argv=None):
                 return tot / D
             lf0 = jax.jit(trunc_ref_loss)
             lf = lambda p_, x: lf0(p_, params, x)
+        if os.environ.get("OWB_HBL_CYCLE"):   # PROBE ONLY: how many columns have a 2-step h_bl cycle
+            hbl_calls.clear()
+            float(lf(params, x))
+            steps = a.days * int(round(86400 / a.dt))
+            per = len(hbl_calls) / steps
+            print(f"[{label}] HBL calls {len(hbl_calls)} steps {steps} calls/step {per}", flush=True)
+            if per != int(per):
+                raise SystemExit("h_bl calls are not a whole number per step")
+            h = np.stack(hbl_calls).reshape(steps, int(per), *hbl_calls[0].shape)
+            np.save(a.out / "hbl_calls.npy", h.astype(np.float32))
+            for slot in range(int(per)):
+                hs = h[-2 * int(round(86400 / a.dt)):, slot]          # last two days, one call slot
+                d = np.diff(hs, axis=0)
+                moving = np.abs(d).max(0) > 0                          # h_bl changes at all (wet columns)
+                flip = (d[1:] * d[:-1] < 0).mean(0)                    # share of steps whose change reverses
+                amp = np.abs(d).mean(0) / hs.mean(0)                   # mean step change / mean depth
+                print(f"[{label}] HBL slot {slot}: columns with changing h_bl {int(moving.sum())}; "
+                      + "; ".join(f"flip>={f:.1f} & amp>={q:g}: {int((moving & (flip >= f) & (amp >= q)).sum())}"
+                                  for f in (0.9, 0.5) for q in (0.3, 0.1, 0.01)), flush=True)
+                jj, ii = np.unravel_index(np.argmax(np.where(flip >= 0.9, amp, 0)), amp.shape)
+                print(f"[{label}] HBL slot {slot}: largest cycle at ({jj},{ii}) amp {amp[jj, ii]:.3f} "
+                      f"h last 8 steps {np.array2string(hs[-8:, jj, ii], precision=3)}; "
+                      f"(102,101) flip {flip[102, 101]:.2f} amp {amp[102, 101]:.3f} "
+                      f"last 8 {np.array2string(hs[-8:, 102, 101], precision=3)}", flush=True)
+            raise SystemExit(0)
         if os.environ.get("OWB_ADJ_DAYS"):   # PROBE ONLY: per-day adjoint localization
             if a.tbptt_days or os.environ.get("OWB_FD_STAT"):
                 raise SystemExit("OWB_ADJ_DAYS needs --tbptt-days 0 and the deterministic loss")
