@@ -299,3 +299,28 @@ def test_bl_search_wet_only_gradient():
     g = float(jax.grad(f)(0.0))
     assert np.isfinite(g)
     check_grads(f, (0.0,), order=1, modes=("rev",), eps=1e-4, rtol=2e-3)
+
+
+def test_nonlocal_detach_h_bl_keeps_the_forward_and_cuts_only_the_gradient():
+    """Budget: the flag touches no value, so heat and salt (the non-local term sums to
+    zero over the column) are unchanged bit for bit; only d(dT_dt)/dT loses the h_bl path."""
+    assert KPPConfig().nonlocal_detach_h_bl is False
+    base, det = KPPConfig(**PROPOSED), KPPConfig(**PROPOSED, nonlocal_detach_h_bl=True)
+    a, c = run(base)
+    b, _ = run(det)
+    for f in FIELDS:
+        np.testing.assert_array_equal(np.asarray(a[f]), np.asarray(b[f]))
+    dz = np.asarray(c["z_coord"].dz_ref)
+    for f in ("dT_dt", "dS_dt"):
+        t = np.asarray(b[f])
+        assert np.abs(t).max() > 0.0
+        assert np.all(np.abs((t * dz).sum(-1)) <= 1e-13 * (np.abs(t) * dz).sum(-1) + 1e-30)
+
+    def top_tendency(d, cfg):   # warm level 1 by d: moves h_bl, hence G(z / h_bl)
+        T = c["T"].at[:, 1].add(d)
+        rho = _RHO0 * (1.0 - _ALPHA * (T - 20.0) + _BETA * (c["S"] - 35.0))
+        return jnp.sum(_kpp(c | {"T": T, "rho": rho}, cfg).dT_dt[:, 0])
+
+    g0, g1 = (float(jax.grad(top_tendency)(0.0, cfg)) for cfg in (base, det))
+    assert np.isfinite(g0) and np.isfinite(g1)
+    assert abs(g0 - g1) > 1e-3 * abs(g0), (g0, g1)   # fails if the stop_gradient is removed

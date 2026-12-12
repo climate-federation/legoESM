@@ -235,6 +235,7 @@ def build_vertical_mixing_config_from_args(
             crossing_weight_floor=args.kpp_crossing_weight_floor,
             crossing_linear_interp=args.kpp_crossing_linear_interp,
             bl_search_wet_only=args.kpp_bl_search_wet_only,
+            nonlocal_detach_h_bl=args.kpp_nonlocal_detach_h_bl,
             bf_floor=args.kpp_bf_floor,
         ),
         iwm=build_iwm_config_from_args(args),
@@ -899,6 +900,10 @@ def parse_args(argv: list[str] | None = None):
                    default=_DEFAULT_KPP_CONFIG.bl_search_wet_only,
                    help="KPP boundary-layer search over wet levels only (default on); "
                         "--no-kpp-bl-search-wet-only = all levels to H_max (pre-2026-11-19)")
+    p.add_argument("--kpp-nonlocal-detach-h-bl", action="store_true",
+                   default=_DEFAULT_KPP_CONFIG.nonlocal_detach_h_bl,
+                   help="KPP: no gradient through h_bl in the non-local flux shape "
+                        "(forward unchanged; for gradient training)")
     # --- wide-halo split-explicit barotropic (scaling-audit item 3) ---
     p.add_argument("--mpas-k-zeta-bih", type=float, default=None,
                    dest="mpas_k_zeta_bih",
