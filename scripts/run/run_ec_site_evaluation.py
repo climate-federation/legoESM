@@ -30,6 +30,7 @@ Vcmax and the observed fluxes). See docs/land/ec_site_evaluation_runbook.md.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 import warnings
@@ -150,7 +151,8 @@ def prepare_site(site: str, driver_dir: str, year_lo: int = 0, year_hi: int = 99
                  canopy: str = "two_leaf", vcmax_scale: float = 1.0,
                  slope_scale: float = 1.0, start: str | None = None,
                  ndays: int = 0, spinup_days: int = 0,
-                 site_tables: bool = True) -> dict:
+                 site_tables: bool = True,
+                 soil_spinup_days: int | None = None) -> dict:
     """Everything one site run needs, as a dict (see :func:`run_evaluation`).
 
     ``canopy`` selects the surface scheme: ``two_leaf`` (big-leaf sunlit/shaded,
@@ -172,6 +174,11 @@ def prepare_site(site: str, driver_dir: str, year_lo: int = 0, year_hi: int = 99
     SWC).  ``ctx["score"]`` marks the scored steps.  With ``site_tables`` CLM-ML
     gets the big-leaf clumping index and leaf optics (window means over the
     scored days); ``False`` keeps CLM-ML's stock tables (before/after check).
+
+    A window run starts from a spun-up soil (:func:`_spun_up_soil`, the same for
+    both schemes): ``soil_spinup_days`` (None = ``_SOIL_SPINUP_DAYS``) of the
+    default big-leaf lane, ending where the run starts; 0 = the whole column at
+    the first observed (shallowest-sensor) SWC.
     """
     if canopy not in CANOPY_SCHEMES:
         raise ValueError(f"canopy {canopy!r} not supported {CANOPY_SCHEMES}")
@@ -205,11 +212,67 @@ def prepare_site(site: str, driver_dir: str, year_lo: int = 0, year_hi: int = 99
         t = t[sl]
         n = len(t)
         score = np.arange(lo, hi) >= i0
+        if soil_spinup_days is not None and soil_spinup_days < 0:
+            raise ValueError(f"soil_spinup_days must be >= 0 (0 = cold start); "
+                             f"got {soil_spinup_days}")
+        nsp = (_SOIL_SPINUP_DAYS if soil_spinup_days is None else soil_spinup_days) * spd
+        soil_ic = _spun_up_soil_cached(nc, site, lo, nsp) if nsp > 0 else None
     else:
         sl, t, n = _year_slice(site, t, year_lo, year_hi)
         ssl, score = sl, np.ones(n, dtype=bool)
+        soil_ic = None
     return _prepare(site, nc, d, sl, ssl, t, n, score, stress_b0, sw_scheme, canopy,
-                    vcmax_scale, slope_scale, site_tables)
+                    vcmax_scale, slope_scale, site_tables, soil_ic)
+
+
+# Soil spin-up before every window (user 2026-12-10, votes V21/V22/V29): one year
+# of the default big-leaf lane, forced by the observed driver; its soil T, psi and
+# theta profiles start BOTH schemes (controlled comparison).
+_SOIL_SPINUP_DAYS = 365
+
+
+def _spun_up_soil_cached(nc: str, site: str, lo: int, nsteps: int) -> tuple:
+    """Cache key is the driver's resolved path, mtime and size (vote V34), so a
+    replaced driver file is never answered from a stale spin-up."""
+    st = os.stat(nc)
+    return _spun_up_soil(os.path.realpath(nc), st.st_mtime_ns, st.st_size,
+                         site, lo, nsteps)
+
+
+@functools.lru_cache(maxsize=None)
+def _spun_up_soil(nc: str, _mtime_ns: int, _size: int, site: str, lo: int,
+                  nsteps: int) -> tuple:
+    """Soil ``(T_soil, psi_soil, theta_soil)`` after ``nsteps`` steps of the
+    default big-leaf lane (scales 1, cold start at the first observed SWC) that
+    end at driver step ``lo``.  When the driver does not reach back that far the
+    ``nsteps`` steps starting at ``lo`` are used instead (forcing cycled: for
+    365 days, the spin-up ends on the window's calendar date one year later, a
+    day off after a 29 February).  Cached per process
+    (vote V30); the result does not depend on the scheme being run.  Raises on a
+    non-uniform cadence (V33) or any reverted/held spin-up step (V32)."""
+    d = read_ec_site_driver(nc)
+    t = pd.DatetimeIndex(xr.open_dataset(nc)["time"].values)
+    a = lo - nsteps if lo >= nsteps else lo
+    if a + nsteps > len(t):
+        raise ValueError(f"{site}: {nsteps} soil spin-up steps do not fit the driver "
+                         f"before or after step {lo}")
+    sl = slice(a, a + nsteps)
+    # preceding forcing: the spin-up must also join the window start on cadence
+    end = a + nsteps + 1 if a + nsteps == lo and lo < len(t) else a + nsteps
+    step = np.diff(t.values[a:end]).astype("timedelta64[s]").astype(float)
+    if not np.all(step == float(d.dt_s)):
+        raise ValueError(f"{site}: soil spin-up steps {a}..{a + nsteps} are not on a "
+                         f"uniform {d.dt_s} s cadence")
+    ctx = _prepare(site, nc, d, sl, sl, t[sl], nsteps,
+                   np.ones(nsteps, dtype=bool), False, "ryu", "two_leaf", 1.0, 1.0,
+                   False, None)
+    final, emits = jax.jit(lambda s, x: jax.lax.scan(ctx["step"], s, x))(
+        ctx["state0"], ctx["xs"])
+    nrev = int(np.sum(np.asarray(emits[-1]) > 0))
+    if nrev:
+        raise FloatingPointError(f"{site}: {nrev} of {nsteps} soil spin-up steps "
+                                 "reverted or held; no soil IC produced")
+    return final.T_soil, final.psi_soil, final.theta_soil
 
 
 def _year_slice(site, t, year_lo, year_hi):
@@ -228,7 +291,7 @@ def _year_slice(site, t, year_lo, year_hi):
 
 
 def _prepare(site, nc, d, sl, ssl, t, n, score, stress_b0, sw_scheme, canopy,
-             vcmax_scale, slope_scale, site_tables) -> dict:
+             vcmax_scale, slope_scale, site_tables, soil_ic=None) -> dict:
     phys = ec_site_physics(site)
     tex = _texture_lookup(site, _DEFAULT_TEXTURE_CSV)
     # stress_b0=False keeps the Ball-Berry cuticular intercept unstressed (the
@@ -267,6 +330,12 @@ def _prepare(site, nc, d, sl, ssl, t, n, score, stress_b0, sw_scheme, canopy,
     state0 = init_multilayer_land_state(
         1, land, T_init=T_init, theta_init=theta_init,
         TgC_init=T_init - constants.T_freeze)
+    if soil_ic is not None:
+        T_ic, psi_ic, theta_ic = soil_ic
+        if T_ic.shape != state0.T_soil.shape:
+            raise ValueError(f"{site}: spun-up soil {T_ic.shape} does not match the "
+                             f"run's soil column {state0.T_soil.shape}")
+        state0 = state0._replace(T_soil=T_ic, psi_soil=psi_ic, theta_soil=theta_ic)
 
     def step(state, xs):
         f, p, doy = xs

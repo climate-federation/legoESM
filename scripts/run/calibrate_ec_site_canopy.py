@@ -168,6 +168,7 @@ def _check_identity(args) -> None:
     ident = dict(mode=args.mode, site=args.site, canopy=args.canopy,
                  driver_dir=os.path.abspath(args.driver_dir), windows=_windows(args),
                  ndays=args.ndays, spinup_days=args.spinup_days,
+                 soil_spinup_days=E._SOIL_SPINUP_DAYS,
                  site_tables=not args.no_site_tables, lr=args.lr,
                  lo=SCALE_LO, hi=SCALE_HI)
     p = args.out + ".meta.json"

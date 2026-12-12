@@ -177,6 +177,11 @@ VALID_LE_MODULES = ("BT", "PM")
 # applies the scheme and the config validator share one source of truth.
 VALID_CLM_ML_TURBULENCE_SCHEMES = ("rsl_bonan", "most")
 
+# CLM-ML soil evaporative resistance (``CLMMLCanopyConfig.soil_resistance_scheme``):
+# "sl14" = Swenson & Lawrence (2014) dry surface layer from the top soil layer's
+# water (CLM5 default); "fixed" = the constant ``soilresis_default_s_m``.
+VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES = ("sl14", "fixed")
+
 # CLM-ML leaf stomatal-conductance model (``CLMMLCanopyConfig.stomatal_model``)
 # → backend ``gs_type`` integer.  "wue" (default) is the backend default; only
 # "medlyn" wires the traced per-site ``vcmaxpft_jax`` injection path (used for
@@ -485,6 +490,42 @@ __param_spec__ = {
                 "transform": "none",
                 "category": "soil",
                 "reference": "silty clay loam at moderate dryness",
+                "shape": None,
+            },
+            "sl14_liq_floor_width_kg_m2": {
+                "units": "kg/m2",
+                "bounds": (0.0, 1.0e-7),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 liquid floor (1e-6); 0 = CLM",
+                "shape": None,
+            },
+            "sl14_deficit_floor_width": {
+                "units": "m3/m3",
+                "bounds": (0.0, 1.0e-4),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 dryness-deficit floor (0.001); 0 = CLM",
+                "shape": None,
+            },
+            "sl14_dsl_cap_width_mm": {
+                "units": "mm",
+                "bounds": (0.0, 20.0),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 dry-layer cap (200 mm); 0 = CLM",
+                "shape": None,
+            },
+            "sl14_rs_cap_width_s_m": {
+                "units": "s/m",
+                "bounds": (0.0, 1.0e5),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 resistance cap (1e6 s/m); 0 = CLM",
                 "shape": None,
             },
             "soilresis_default_s_m": {
@@ -823,12 +864,25 @@ class CLMMLCanopyConfig(NamedTuple):
     # moderate dryness.  The prior default (1e-4) was 10× too high.
     hk_default_mm_s: float = 1.0e-5
 
-    # Default soil evaporative resistance [s/m] when soil texture is not known.
+    # Constant soil evaporative resistance [s/m], used ONLY with
+    # soil_resistance_scheme="fixed" (the default "sl14" raises without soil
+    # hydraulics; it never falls back to this value).
     # Sellers-Lockwood formula with silty clay loam parameters and Se≈0.15
     # (corresponding to smp_default_mm = -50000 mm) gives rs ≈ 1927 s/m.
     # Using 2000 s/m as a round number.  Previous default (100 s/m) matched
     # saturated conditions only and was ~20× too low for the new dry default.
     soilresis_default_s_m: float = 2000.0
+
+    # Soil evaporative resistance scheme (VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES).
+    # "sl14" (default, user 2026-12-10): CLM5 Swenson & Lawrence (2014) from the
+    # top soil layer's water; "fixed": the constant soilresis_default_s_m.
+    soil_resistance_scheme: str = "sl14"
+    # RULE 5 widths of the SL14 switches on traced soil water (C1 smooth min/max,
+    # 1% of each switch's scale; 0 = CLM hard form, vote V28).
+    sl14_liq_floor_width_kg_m2: float = 1.0e-8
+    sl14_deficit_floor_width: float = 1.0e-5
+    sl14_dsl_cap_width_mm: float = 2.0
+    sl14_rs_cap_width_s_m: float = 1.0e4
 
     # Default fine root biomass per unit ground area [g/m²].
     # Used by CLM-ML SoilResistance to compute root length density and soil
@@ -1045,6 +1099,19 @@ class CLMMLCanopyConfig(NamedTuple):
                 f"one of {VALID_CLM_ML_STOMATAL_MODELS} "
                 "('wue'=water-use-efficiency optimization (default), "
                 "'medlyn'=Medlyn 2011, 'ball_berry'=Ball-Berry)")
+        if self.soil_resistance_scheme not in VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES:
+            raise ValueError(
+                f"unknown CLM-ML soil_resistance_scheme {self.soil_resistance_scheme!r}; "
+                f"must be one of {VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES}")
+        for _f in ("sl14_liq_floor_width_kg_m2", "sl14_deficit_floor_width",
+                   "sl14_dsl_cap_width_mm", "sl14_rs_cap_width_s_m"):
+            validate_smoothing_width(_f, getattr(self, _f))
+            # <= 10% of the switch's own scale (vote V35): a wider band lets the
+            # smooth cap undershoot (negative dry-layer thickness / resistance).
+            _hi = __param_spec__["CLMMLCanopyConfig"]["params"][_f]["bounds"][1]
+            if getattr(self, _f) > _hi:
+                raise ValueError(f"{_f} must be <= {_hi:g} (10% of its switch's "
+                                 f"scale); got {getattr(self, _f)!r}")
         _eps = self.dew_limit_smoothing_mol
         if isinstance(_eps, bool) or not (math.isfinite(_eps) and _eps >= 0.0):
             raise ValueError(
