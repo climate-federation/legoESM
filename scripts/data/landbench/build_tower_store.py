@@ -179,6 +179,8 @@ def daily_from_measured(hh, min_frac: float = MIN_DAILY_COVERAGE, sw_in_pot=None
     import xarray as xr
     n = hh.time.size
     assert n % 48 == 0 and (np.diff(hh.time.values[:2]) == np.timedelta64(30, "m")).all(), "need whole 30-min days"
+    assert pd.Timestamp(hh.time.values[0]).time() == datetime.time(0, 0), "time[0] must be 00:00"
+    assert sw_in_pot.time.equals(hh.time), "sw_in_pot must have the same time axis as hh"
     days = hh.time.values[::48]
     years = pd.DatetimeIndex(days).year
     if isinstance(dt_minutes, xr.DataArray):
@@ -226,8 +228,8 @@ def build_daily_store(src, out, min_frac=MIN_DAILY_COVERAGE, log=print):
             res[v + "_coverage_night"].append(d.coverage_night.values.astype("float32"))
             n_sw[v] += d.attrs["n_sw_missing_days_with_data"]
         log(f"{s} done")
-    days = d.time.values
-    ds = xr.Dataset({k: (("site", "time"), np.stack(a)) for k, a in res.items()},
+    days = pd.date_range(hh.time.values[0], periods=hh.time.size // 48, freq="D").values
+    ds = xr.Dataset({k: (("site", "time"), np.array(a, "float32").reshape(len(names), days.size)) for k, a in res.items()},
                     coords={"site": names, "time": days, **{c: ("site", hh[c].values) for c in ("lat", "lon", "igbp", "koppen")}})
     n_val = {v: int(np.isfinite(ds[v].values).sum()) for v in TARGETS}
     ds.attrs.update({"git_sha": _git_sha(), "argv": " ".join(sys.argv), "run_start_utc": start,

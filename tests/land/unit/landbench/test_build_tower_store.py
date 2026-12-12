@@ -289,11 +289,11 @@ def test_daily_full_day_equals_mean(m):
 
 def test_daily_night_gap_fails_even_if_overall_above_threshold(m):
     meas = np.ones(48, bool)
-    meas[[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]] = False  # 10 of 24 night steps missing: 38/48 = 0.79 overall, night 14/24
+    meas[[0, 1, 2, 3, 4, 5, 6, 7, 8]] = False  # 9 of 24 night steps missing: 39/48 = 0.81 overall (a combined rule passes), night 15/24
     hh, sw, dt = _day(m, measured=meas)
     d = m.daily_from_measured(hh, 0.8, sw, dt)
     assert np.isnan(d.item())
-    assert d.coverage_night.item() == pytest.approx(14 / 24) and d.coverage_day.item() == 1.0
+    assert d.coverage_night.item() == pytest.approx(15 / 24) and d.coverage_day.item() == 1.0
 
 
 def test_daily_all_night_measured_day_085(m):
@@ -377,3 +377,30 @@ def test_build_daily_store_end_to_end(m, tmp_path):
     assert np.isnan(ds.LE_F_MDS_coverage_day.sel(site="AA-Day").values[2])  # sw missing -> unclassifiable
     assert np.isnan(ds.LE_F_MDS_coverage_night.sel(site="AA-Day").values[0])  # no night steps
     assert ds.attrs["min_daily_coverage"] == 0.8 and "rule" in ds.attrs and ds.attrs["git_sha"]
+
+
+def test_daily_all_steps_missing_sw_present(m):
+    hh, sw, dt = _day(m, measured=np.zeros(48, bool))
+    d = m.daily_from_measured(hh, 0.8, sw, dt)
+    assert np.isnan(d.item()) and d.coverage_day.item() == 0.0 and d.coverage_night.item() == 0.0
+
+
+def test_daily_axis_asserts(m):
+    hh, sw, dt = _day(m, n_days=2)
+    with pytest.raises(AssertionError, match="00:00"):
+        m.daily_from_measured(hh.isel(time=slice(1, 49)), 0.8, sw.isel(time=slice(1, 49)), dt)
+    with pytest.raises(AssertionError, match="same time"):
+        m.daily_from_measured(hh, 0.8, sw.assign_coords(time=sw.time + np.timedelta64(30, "m")), dt)
+    with pytest.raises(AssertionError, match="whole"):
+        m.daily_from_measured(hh.isel(time=slice(0, 47)), 0.8, sw.isel(time=slice(0, 47)), dt)
+
+
+def test_daily_store_empty_site_list_does_not_crash(m, tmp_path):
+    import xarray as xr
+    t = pd.date_range("2014-01-01", periods=48, freq="30min")
+    src = xr.Dataset({v: (("site", "time"), np.zeros((0, 48), "float32")) for v in m.VARS},
+                     coords={"site": np.array([], str), "time": t, "year": [2014], "lat": ("site", []), "lon": ("site", []),
+                             "igbp": ("site", np.array([], str)), "koppen": ("site", np.array([], str))})
+    src["dt_native_year"] = (("site", "year"), np.zeros((0, 1), "int32"))
+    src.to_zarr(str(tmp_path / "e.zarr"))
+    m.build_daily_store(str(tmp_path / "e.zarr"), str(tmp_path / "o.zarr"), log=lambda *_: None)
