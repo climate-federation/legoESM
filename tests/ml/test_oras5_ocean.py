@@ -276,6 +276,9 @@ def test_fd_check_pass_rule():
     assert T.fd_agrees(1.01, 1.0) and T.fd_agrees(-0.99, -1.0) and T.fd_agrees(0.0, 0.0)
     assert not T.fd_agrees(1.03, 1.0) and not T.fd_agrees(-0.35, 1.0)
     assert not T.fd_agrees(1e-6, 0.0) and not T.fd_agrees(float("nan"), 1.0)
+    # the 2009-03-01 K_h case: 2.2% apart but inside the finite difference's scatter
+    assert T.fd_agrees(3.834152e-07, 3.920891e-07) and not T.fd_agrees(3.0e-07, 3.9e-07)
+    assert not T.fd_agrees(3.834152e-07, 3.920891e-07, atol=0.0)
 
 
 def test_trainer_kpp_flags_reach_the_kpp_config():

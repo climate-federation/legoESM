@@ -116,9 +116,13 @@ def parse_args(argv=None):
     return a
 
 
-def fd_agrees(ad, fd, tol=0.02):
-    """Pass rule of the AD/FD check: |AD/FD - 1| <= tol; an exact zero needs AD == 0."""
-    return ad == 0.0 if fd == 0.0 else abs(ad / fd - 1.0) <= tol
+FD_NOISE = 1e-8   # measured scatter of the central difference itself (fdeps_29691442: 2e-9..1.6e-8)
+
+
+def fd_agrees(ad, fd, tol=0.02, atol=FD_NOISE):
+    """Pass rule of the AD/FD check: |AD/FD - 1| <= tol, or |AD - FD| inside the finite
+    difference's own measured scatter; an exact zero needs AD == 0."""
+    return ad == 0.0 if fd == 0.0 else abs(ad / fd - 1.0) <= tol or abs(ad - fd) <= atol
 
 
 def write_dz_file(mesh_mask, path):
