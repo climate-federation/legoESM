@@ -1347,7 +1347,8 @@ def main(argv=None):
                           for e in (eps, -eps))
                 fd = (lp - lm) / (2 * eps)
                 print(f"[{label}] FD {n}: eps {eps:g} raw-space AD {float(g.raw[i]):+.6e} "
-                      f"FD {fd:+.6e} ratio {float(g.raw[i]) / fd if fd else float('nan'):.4f}", flush=True)
+                      f"FD {fd:+.6e} ratio {float(g.raw[i]) / fd if fd else float('nan'):.4f} "
+                      f"one-sided {(lp - float(l0)) / eps:+.6e} {(float(l0) - lm) / eps:+.6e}", flush=True)
                 if eps in FD_GATE_EPS and not fd_agrees(float(g.raw[i]), fd) and n not in bad:
                     bad.append(n)
         if bad:
