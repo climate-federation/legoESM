@@ -117,8 +117,10 @@ class ICONShardedStep:
 
             def halo(cells, edges, site):
                 rc, re = HALO_RINGS[site]
-                return fill(tuple(a[:per["c"]] for a in cells),
-                            tuple(a[:per["e"]] for a in edges), halo_sl, cfix, efix,
+                # Whole local arrays: rings a field does not need keep their
+                # previous (finite) local values instead of zeros, which
+                # would divide by zero (theta_v) in rows nobody reads.
+                return fill(tuple(cells), tuple(edges), halo_sl, cfix, efix,
                             (counts("c", rc), counts("e", re)))
 
             names = [n for n in _CELL if getattr(state, n) is not None]

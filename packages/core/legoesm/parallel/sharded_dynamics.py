@@ -2355,8 +2355,9 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     costs a layout transpose of every field on GPU, which tuple mode
     avoids. ``rows=(cell_rows, edge_rows)`` (tuple mode only) gives, per
     field, ``None`` (whole halo) or a static row count per round: the field
-    sends and receives only that prefix of each round's message; its halo
-    rows beyond the prefix keep the padded input (zero).
+    sends and receives only that prefix of each round's message; its rows
+    beyond the prefix keep the input's values (zero where the input stops
+    short of the local length).
     """
     import os as _os_ballast
 
@@ -2374,8 +2375,14 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     nr = len(halo_sl)
     rc_n, re_n = rows if rows is not None else ((None,) * len(cs), (None,) * len(us))
     if len(rc_n) != len(cs) or len(re_n) != len(us) or any(
-            n is not None and len(n) != nr for n in rc_n + re_n):
+            n is not None and len(n) != nr for n in tuple(rc_n) + tuple(re_n)):
         raise ValueError("rows must give one entry per field and one count per round")
+    for ns, col in ((rc_n, 0), (re_n, 2)):
+        for n in ns:
+            if n is not None and not all(
+                    isinstance(c, int) and 0 <= c <= halo_sl[r][col].shape[-1]
+                    for r, c in enumerate(n)):
+                raise ValueError(f"row counts {n} outside the round widths")
 
     def _pad(a, n):
         w = [(0, 0)] * a.ndim

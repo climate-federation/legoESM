@@ -11,9 +11,9 @@ poisons: NaN (propagates through arithmetic) and a large random change
     JAX_ENABLE_X64=1 python scripts/bench/probe_icon_halo_reach.py --level 3 --n-devices 2
 
 Prints one JSON line per (site, entity, field): the smallest passing depth.
-``--joint`` instead runs the step with icon_nh_spmd.HALO_RINGS, poisons every
-skipped ring of every field at every fill at once, and reports whether the
-owned outputs still match the whole-halo run bitwise.
+``--joint`` instead runs the step with icon_nh_spmd.HALO_RINGS, as is and
+with every skipped ring of every field poisoned at every fill at once, and
+reports whether the owned outputs still match the whole-halo run bitwise.
 CPU only (virtual devices); a measurement, not a proof for other states.
 """
 import argparse
@@ -152,7 +152,8 @@ if a.joint:
         rings = site_rings(table, SITES[si], nc)
         for ent, nf in (("c", nc), ("e", ne)):
             targets += [(si, ent, fi, rings[ent][fi]) for fi in range(nf) if rings[ent][fi] < 3]
-    res = {kind: same(ref, run(targets, kind, table)[0]) for kind in ("nan", "rand")}
+    res = {"production": same(ref, run((), "nan", table)[0])}
+    res.update({kind: same(ref, run(targets, kind, table)[0]) for kind in ("nan", "rand")})
     print(json.dumps({"level": a.level, "n_devices": a.n_devices, "steps": a.steps,
                       "lower": a.lower, "n_targets": len(targets), "joint_bitwise": res}))
     raise SystemExit(0)
