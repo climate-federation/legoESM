@@ -139,6 +139,8 @@ No gap-filled values in any target product. Consequences:
 - Missing values are NaN in the store and excluded from training loss and scores.
 - Tower GPP/Reco (model-partitioned from NEE): headline targets, kept only where
   NEE_VUT_REF_QC == 0 (user, 2026-12-11).
+- Tower carbon (NEE/GPP/Reco) is scored on half-hourly measured values; daily carbon
+  only where the day/night coverage rule passes (~1.8% of site-days) (user, 2026-12-12).
 - Rule covers TARGETS. Site met forcing gaps are filled from ERA5 at the site
   (LSMs need continuous forcing); filled steps flagged in the store.
 - Reconstructed / gap-filled products (CSIF, LCSIF, smoothed or filled LAI) kept as
