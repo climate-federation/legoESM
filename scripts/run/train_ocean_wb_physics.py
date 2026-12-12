@@ -1251,6 +1251,31 @@ def main(argv=None):
             return h.at[hj, hi].set(jax.lax.stop_gradient(h[hj, hi]))
         KPPM._boundary_layer_depth = bld_frozen
     if os.environ.get("OWB_FD_CHECK") or os.environ.get("OWB_GRAD_ONLY"):   # PROBE ONLY
+        if os.environ.get("OWB_HBL_CYCLE"):   # PROBE ONLY: how many columns have a 2-step h_bl cycle
+            x = samples[int(os.environ.get("OWB_FD_SAMPLE", "0"))]
+            float(jax.jit(loss_any)(params, x))   # forward only: the recorder does not survive reverse mode on GPU
+            steps = a.days * int(round(86400 / a.dt))
+            per = len(hbl_calls) / steps
+            print(f"[{label}] HBL calls {len(hbl_calls)} steps {steps} calls/step {per}", flush=True)
+            if per != int(per):
+                raise SystemExit("h_bl calls are not a whole number per step")
+            h = np.stack(hbl_calls).reshape(steps, int(per), *hbl_calls[0].shape)
+            np.save(a.out / "hbl_calls.npy", h.astype(np.float32))
+            for slot in range(int(per)):
+                hs = h[-2 * int(round(86400 / a.dt)):, slot]          # last two days, one call slot
+                d = np.diff(hs, axis=0)
+                moving = np.abs(d).max(0) > 0                          # h_bl changes at all (wet columns)
+                flip = (d[1:] * d[:-1] < 0).mean(0)                    # share of steps whose change reverses
+                amp = np.abs(d).mean(0) / hs.mean(0)                   # mean step change / mean depth
+                print(f"[{label}] HBL slot {slot}: columns with changing h_bl {int(moving.sum())}; "
+                      + "; ".join(f"flip>={f:.1f} & amp>={q:g}: {int((moving & (flip >= f) & (amp >= q)).sum())}"
+                                  for f in (0.9, 0.5) for q in (0.3, 0.1, 0.01)), flush=True)
+                jj, ii = np.unravel_index(np.argmax(np.where(flip >= 0.9, amp, 0)), amp.shape)
+                print(f"[{label}] HBL slot {slot}: largest cycle at ({jj},{ii}) amp {amp[jj, ii]:.3f} "
+                      f"h last 8 steps {np.array2string(hs[-8:, jj, ii], precision=3)}; "
+                      f"(102,101) flip {flip[102, 101]:.2f} amp {amp[102, 101]:.3f} "
+                      f"last 8 {np.array2string(hs[-8:, 102, 101], precision=3)}", flush=True)
+            raise SystemExit(0)
         g_all, l_all = [], []
         for j, xs in enumerate(samples):
             ls, gs = vg(params, xs)
@@ -1296,31 +1321,6 @@ def main(argv=None):
                 return tot / D
             lf0 = jax.jit(trunc_ref_loss)
             lf = lambda p_, x: lf0(p_, params, x)
-        if os.environ.get("OWB_HBL_CYCLE"):   # PROBE ONLY: how many columns have a 2-step h_bl cycle
-            hbl_calls.clear()
-            float(lf(params, x))
-            steps = a.days * int(round(86400 / a.dt))
-            per = len(hbl_calls) / steps
-            print(f"[{label}] HBL calls {len(hbl_calls)} steps {steps} calls/step {per}", flush=True)
-            if per != int(per):
-                raise SystemExit("h_bl calls are not a whole number per step")
-            h = np.stack(hbl_calls).reshape(steps, int(per), *hbl_calls[0].shape)
-            np.save(a.out / "hbl_calls.npy", h.astype(np.float32))
-            for slot in range(int(per)):
-                hs = h[-2 * int(round(86400 / a.dt)):, slot]          # last two days, one call slot
-                d = np.diff(hs, axis=0)
-                moving = np.abs(d).max(0) > 0                          # h_bl changes at all (wet columns)
-                flip = (d[1:] * d[:-1] < 0).mean(0)                    # share of steps whose change reverses
-                amp = np.abs(d).mean(0) / hs.mean(0)                   # mean step change / mean depth
-                print(f"[{label}] HBL slot {slot}: columns with changing h_bl {int(moving.sum())}; "
-                      + "; ".join(f"flip>={f:.1f} & amp>={q:g}: {int((moving & (flip >= f) & (amp >= q)).sum())}"
-                                  for f in (0.9, 0.5) for q in (0.3, 0.1, 0.01)), flush=True)
-                jj, ii = np.unravel_index(np.argmax(np.where(flip >= 0.9, amp, 0)), amp.shape)
-                print(f"[{label}] HBL slot {slot}: largest cycle at ({jj},{ii}) amp {amp[jj, ii]:.3f} "
-                      f"h last 8 steps {np.array2string(hs[-8:, jj, ii], precision=3)}; "
-                      f"(102,101) flip {flip[102, 101]:.2f} amp {amp[102, 101]:.3f} "
-                      f"last 8 {np.array2string(hs[-8:, 102, 101], precision=3)}", flush=True)
-            raise SystemExit(0)
         if os.environ.get("OWB_ADJ_DAYS"):   # PROBE ONLY: per-day adjoint localization
             if a.tbptt_days or os.environ.get("OWB_FD_STAT"):
                 raise SystemExit("OWB_ADJ_DAYS needs --tbptt-days 0 and the deterministic loss")
