@@ -733,12 +733,12 @@
   "CA-Man": false,
   "CA-NS5": false,
   "CA-SF1": false,
-  "CH-Fru": true,
+  "CH-Fru": false,
   "CN-Din": false,
   "CN-Du2": false,
   "CN-Qia": false,
   "CZ-wet": true,
-  "DE-Akm": true,
+  "DE-Akm": false,
   "DE-Geb": true,
   "DE-Kli": true,
   "DE-Lkb": false,
@@ -801,7 +801,7 @@
  "seed": 20261211,
  "frac": 0.2,
  "min_stratum": 5,
- "git_sha": "540d39f7315113df1fe2be0de6ee1a05c966be89",
+ "git_sha": "a46043aa87e8a113a859d48fa9986511ef545d37",
  "source_store": "/burg/glab/projects/LandBench/towers_daily.zarr",
- "utc_time": "2026-12-12T00:12:37+00:00"
+ "utc_time": "2026-12-12T01:03:42+00:00"
 }

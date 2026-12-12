@@ -4,9 +4,9 @@
    "scripts/data/landbench/audit_holdings.py",
    "docs/landbench/holdings_manifest.json"
   ],
-  "git_sha": "de09228d2f29321a570bb4337ea2564fd7da75bb",
-  "host": "g139",
-  "utc": "2026-12-11T20:37:50+00:00"
+  "git_sha": "a46043aa87e8a113a859d48fa9986511ef545d37",
+  "host": "g059",
+  "utc": "2026-12-12T00:23:01+00:00"
  },
  "ameriflux_2025": {
   "class": "target",
@@ -15,6 +15,7 @@
    "/burg-archive/glab/users/jf3423/data/AMERIFLUX_20250415.zip"
   ],
   "gapfill_hint": true,
+  "gapfill_status": "known_filled",
   "glob": "/burg-archive/glab/users/jf3423/data/AMERIFLUX_20250415.zip",
   "grid_res": null,
   "n_files": 1,
@@ -266,6 +267,7 @@
    "/burg-archive/glab/users/jf3423/data/Beck_KG_V1_present_0p0083.tif"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/jf3423/data/Beck_KG_V1_present_0p0083.tif",
   "grid_res": null,
   "n_files": 1,
@@ -284,6 +286,7 @@
    "/burg-archive/glab/users/rg3390/data/CSIF/CSIF_v2/OCO2.SIF.clear.inst.2017001.v2.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/CSIF/CSIF_v2/*.nc",
   "grid_res": 0.05,
   "n_files": 93,
@@ -305,6 +308,7 @@
    "/burg-archive/glab/users/rg3390/data/ERA5/era5land_annual_cycle/era5land_daily_2004.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/ERA5/era5land_annual_cycle/era5land_daily_*.nc",
   "grid_res": 0.25,
   "n_files": 14,
@@ -325,6 +329,7 @@
    "/burg-archive/glab/users/rg3390/data/ERA5/era5land_hourly_tmp/era5land_200312.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/ERA5/era5land_hourly_tmp/era5land_*.nc",
   "grid_res": 0.25,
   "n_files": 12,
@@ -346,6 +351,7 @@
    "/burg-archive/glab/users/rg3390/data/ESA_CCI_Biomass/original/cci_agb_2019_B.tif"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/ESA_CCI_Biomass/original/cci_agb_*.tif",
   "grid_res": null,
   "n_files": 4,
@@ -362,6 +368,7 @@
    "/burg-archive/glab/users/os2328/data/ESACCI/esacci_xr_all.zarr"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/os2328/data/ESACCI/esacci_xr_all.zarr",
   "grid_res": null,
   "n_files": 1,
@@ -379,6 +386,7 @@
    "/burg-archive/glab/users/jf3423/data/FLUXCOM/LE.RS.EBC-ALL.MLM-ALL.METEO-NONE.4320_2160.monthly.2010.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/jf3423/data/FLUXCOM/LE.*.nc",
   "grid_res": 0.083333,
   "n_files": 10,
@@ -402,6 +410,7 @@
    "/burg-archive/glab/users/jf3423/data/FLUXCOM_XBASE_DATA/ZM-Mon_FLUXCOM_XBASE.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/jf3423/data/FLUXCOM_XBASE_DATA/*_FLUXCOM_XBASE.nc",
   "grid_res": null,
   "n_files": 206,
@@ -421,6 +430,7 @@
    "/burg-archive/glab/users/jf3423/data/FLUXNET2015/FLX_ZM-Mon_FLUXNET2015_FULLSET_2000-2009_2-4.zip"
   ],
   "gapfill_hint": true,
+  "gapfill_status": "known_filled",
   "glob": "/burg-archive/glab/users/jf3423/data/FLUXNET2015/FLX_*_FULLSET_*.zip",
   "grid_res": null,
   "n_files": 279,
@@ -662,6 +672,7 @@
    "/burg-archive/glab/users/rg3390/data/GEDI_L2A_rh/original/rh_per_shot_raw.parquet"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/GEDI_L2A_rh/original/*.parquet",
   "grid_res": null,
   "n_files": 1,
@@ -680,6 +691,7 @@
    "/burg-archive/glab/users/rg3390/data/GEDI_L4B/original/l4b_mu_B.tif"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/GEDI_L4B/original/*.tif",
   "grid_res": null,
   "n_files": 9,
@@ -697,6 +709,7 @@
    "/burg-archive/glab/users/rg3390/data/GLAB_VOD/GLABVOD_regrid_025deg_2020.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/GLAB_VOD/GLABVOD_regrid_025deg_*.nc",
   "grid_res": 0.25,
   "n_files": 19,
@@ -716,6 +729,7 @@
    "/burg-archive/glab/users/rg3390/data/GLEAM/v3.8/E_2020_GLEAM_v3.8a.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/GLEAM/v3.8/E_*_GLEAM_v3.8a.nc",
   "grid_res": 0.25,
   "n_files": 21,
@@ -735,6 +749,7 @@
    "/burg-archive/glab/users/jf3423/data/GLEAM/E_2023_GLEAM_v4.2a_MO_025deg.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/jf3423/data/GLEAM/E_*_GLEAM_v4.2a_MO_025deg.nc",
   "grid_res": 0.25,
   "n_files": 23,
@@ -754,6 +769,7 @@
    "/burg-archive/glab/users/rg3390/data/GLEAM/v4.2/E_2019_GLEAM_v4.2a.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/GLEAM/v4.2/E_*_GLEAM_v4.2a.nc",
   "grid_res": 0.1,
   "n_files": 20,
@@ -772,6 +788,7 @@
    "/burg-archive/glab/users/jf3423/data/GRACE/GRCTellus.JPL.200204_202501.GLO.RL06.3M.MSCNv04CRI.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/jf3423/data/GRACE/GRCTellus*.nc",
   "grid_res": 0.5,
   "n_files": 1,
@@ -798,6 +815,7 @@
    "/burg-archive/glab/users/jf3423/data/ICOS_20250415.zip"
   ],
   "gapfill_hint": true,
+  "gapfill_status": "known_filled",
   "glob": "/burg-archive/glab/users/jf3423/data/ICOS_20250415.zip",
   "grid_res": null,
   "n_files": 1,
@@ -1067,6 +1085,7 @@
    "/burg-archive/glab/users/rg3390/data/LCSIF/LCSIF_regrid_025deg_200301b.nc.gz"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/rg3390/data/LCSIF/LCSIF_regrid_025deg_*.nc.gz",
   "grid_res": null,
   "n_files": 338,
@@ -1083,6 +1102,7 @@
    "/burg-archive/glab/users/pg2328/legoESM/data/obs_ilamb/lai/MODIS/lai_0.5x0.5.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/pg2328/legoESM/data/obs_ilamb/lai/MODIS/*.nc",
   "grid_res": 0.5,
   "n_files": 1,
@@ -1104,6 +1124,7 @@
    "/burg-archive/glab/projects/ET_proj/MSWEP/1979/1979_01_03.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/projects/ET_proj/MSWEP/*/*.nc",
   "grid_res": 0.099998,
   "n_files": 15339,
@@ -1122,7 +1143,8 @@
    "/burg-archive/glab/users/jf3423/data/OZ_20250415/AdelaideRiver_L6_Daily.nc",
    "/burg-archive/glab/users/jf3423/data/OZ_20250415/YarramundiIrrigated_L6_Daily.nc"
   ],
-  "gapfill_hint": false,
+  "gapfill_hint": true,
+  "gapfill_status": "known_filled",
   "glob": "/burg-archive/glab/users/jf3423/data/OZ_20250415/*_L6_Daily.nc",
   "grid_res": null,
   "n_files": 39,
@@ -1177,6 +1199,7 @@
    "/burg-archive/glab/projects/SAPFLUXNET/processed/per_site/CA-TP3/whole_day.csv"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/projects/SAPFLUXNET/processed/per_site/*/whole_day.csv",
   "grid_res": null,
   "n_files": 13,
@@ -1198,6 +1221,7 @@
    "/burg-archive/glab/users/os2328/data/smap_9km_2018_2021_monthly.nc"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/os2328/data/smap_9km_2018_2021_monthly.nc",
   "grid_res": 0.079018,
   "n_files": 1,
@@ -1221,6 +1245,7 @@
    "/burg-archive/glab/users/os2328/data/VODCA-related/vodca/VODCA_C-band_2002-2018_v01.0.0.zip"
   ],
   "gapfill_hint": false,
+  "gapfill_status": "unknown",
   "glob": "/burg-archive/glab/users/os2328/data/VODCA-related/vodca/VODCA_*.zip",
   "grid_res": null,
   "n_files": 1,
