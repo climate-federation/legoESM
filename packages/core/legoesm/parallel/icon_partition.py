@@ -91,6 +91,8 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
         # A halo edge sits in the ring of its innermost local triangle (>= 1).
         rings["c"].append(ring_c[halo_c])
         rings["e"].append(np.maximum(1, ring_c[e2c[rows["e"][-1][1]]].min(axis=1)))
+        if rings["e"][-1].size and rings["e"][-1].max() > depth:
+            raise AssertionError("a halo edge has no local triangle")
         rows["v"].append((np.unique(c2v[loc_c]), np.zeros(0, np.int64)))
 
     per, max_l, src, fix, real, pos, ring = {}, {}, {}, {}, {}, {}, {}
