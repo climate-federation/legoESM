@@ -10240,8 +10240,14 @@ class ModelDriver:
                         f"{'SPEEDY' if 'speedy_dt' in d.files else 'spectral PE'} "
                         f"dycore, this run is discretization="
                         f"{self.config.dycore.discretization!r}")
-                self.state, step, day = reconstruct_spectral_state_from_npz(
+                _new_state, step, day = reconstruct_spectral_state_from_npz(
                     d, template=self.state)
+                if self.config.dycore.discretization == "speedy":
+                    # validate + hand the leapfrog history to the model BEFORE
+                    # publishing the state: a refused checkpoint leaves the
+                    # driver and the dycore on the same (old) level
+                    self._restore_speedy_carry(d, _new_state)
+                self.state = _new_state
                 # #1310: restore the anchored mass-fixer target so the resumed
                 # run pins to the SAME mass as the straight run (see the save
                 # branch).  set_target_mass pre-seeds it, so the model's
@@ -10252,8 +10258,6 @@ class ModelDriver:
                     import jax.numpy as _jnp
                     self.model.set_target_mass(
                         _jnp.asarray(d["target_dry_mass"], dtype=_jnp.float64))
-                if self.config.dycore.discretization == "speedy":
-                    self._restore_speedy_carry(d)
             logger.info(
                 f"  Loaded spectral checkpoint: step={step}, day={day:.2f}")
             self._loaded_checkpoint_step_day = (step, day)
@@ -18213,16 +18217,17 @@ class ModelDriver:
                 "compiled, and per-step loops)."
             )
 
-    def _restore_speedy_carry(self, d) -> None:
+    def _restore_speedy_carry(self, d, cur=None) -> None:
         """Rebuild the SPEEDY leapfrog carry (filtered n-1 level, both
         spectral tracer masses, dt) from a spectral checkpoint and hand it to
-        the model, with ``self.state`` as its level n (bit-exact resume)."""
+        the model, with ``cur`` (default ``self.state``) as its level n
+        (bit-exact resume).  Every check runs before ``set_carry``."""
         import jax.numpy as _jnp
         from legoesm.atmosphere.dynamics.gcm.speedy_pe import SpeedyCarry
         if "speedy_dt" not in d.files:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
-        cur = self.state
+        cur = self.state if cur is None else cur
         if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
             raise ValueError(
                 "SPEEDY restart: this checkpoint predates the grid tracer masses "

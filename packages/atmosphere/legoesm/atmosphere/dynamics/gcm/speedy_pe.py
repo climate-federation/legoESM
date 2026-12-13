@@ -62,6 +62,7 @@ copied.  See docs/speedy_dycore.md for the term-by-term mapping.
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from typing import Callable, NamedTuple
 
@@ -730,6 +731,11 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     air = fv.consistent_air_fluxes(m, uf, vf, ps_u, ps_v, ds, A, S)
     Pi0 = ps0[..., None] * ds
     width = float(cfg.tracer_limiter_width)
+    if not (math.isfinite(width) and width >= 0.0):
+        # a negative width halves the sub-step bound and disables the donor
+        # scaling ((1 + width) out selects the limited cells)
+        raise ValueError(f"tracer_limiter_width must be finite and >= 0, "
+                         f"got {width!r}")
     need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width, S_expl)
     W1, R, deficit = fv.transport_step(
         W0, Pi0, air, m, ops.sigma, dt, int(cfg.tracer_substeps), width,

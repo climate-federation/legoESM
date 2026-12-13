@@ -157,6 +157,18 @@ def test_checkpoint_dycore_mismatch_refused(tmp_path):
     sp_drv.setup()
     with pytest.raises(ValueError, match="SPEEDY"):
         sp_drv.load_checkpoint(ck)
+    # a SPEEDY checkpoint whose history is refused (here: another dt) leaves
+    # the driver's state AND the model's carry as they were (codex round 6)
+    with np.load(ck) as z:
+        arrs = {k: z[k] for k in z.files}
+    arrs["speedy_dt"] = np.asarray(1200.0)
+    bad = tmp_path / "bad_dt.npz"
+    np.savez(bad, **arrs)
+    d2 = _driver(tmp_path / "c", 1.0)
+    state0, carry0 = d2.state, d2.model.carry
+    with pytest.raises(ValueError, match="dt"):
+        d2.load_checkpoint(str(bad))
+    assert d2.state is state0 and d2.model.carry is carry0
 
 
 def test_config_speedy_levels_validated():

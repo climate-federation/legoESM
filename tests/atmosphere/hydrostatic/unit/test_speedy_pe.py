@@ -879,6 +879,17 @@ def test_sigma_dot_matches_the_fortran_recursion(kx):
         assert np.abs(old).max() > 1e-9
 
 
+@pytest.mark.parametrize("width", [-1.0, float("nan"), float("inf")])
+def test_limiter_width_domain_is_enforced(setup, width):
+    """A negative or non-finite tracer_limiter_width is refused (it would halve
+    the sub-step bound and disable the donor scaling; codex round 6)."""
+    grid, sigma, cfg, _ = setup
+    bad = cfg._replace(tracer_limiter_width=width)
+    ops = sp.speedy_operators(grid, sigma, bad)
+    with pytest.raises(ValueError, match="tracer_limiter_width"):
+        sp.speedy_startup(_wet_state(grid, sigma), grid, sigma, ops, bad, 2400.0)
+
+
 def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
     """A step whose air export needs more sub-steps than configured (the
     uniform tracer would meet the limiter) is refused by step()."""

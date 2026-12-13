@@ -31,7 +31,7 @@ conservation, never fixers).
 | 1 | own module reusing the transforms vs a config variant of `spectral_pe` vs `primitive_eq_generic` | own module | own module | own module. SPEEDY differs term by term from `spectral_pe`; `primitive_eq_generic` is grid-point and face-based, not spectral. Shared: `GaussianGrid` transforms, `SpectralHydrostaticState`, `spectral_pe_to_grid`. |
 | 2 | driver selection | distinct row | distinct row | `discretization="speedy"` |
 | 2b | factory refuses `fix_mass=True` (the DycoreConfig default) | refuse | refuse | refused: no silent ignore |
-| 2c | ModelDriver loop | factory-only + clear refusal OK | same | refused; open item |
+| 2c | ModelDriver loop | factory-only + clear refusal OK | same | superseded: the driver runs SPEEDY through `_run_spectral` (two-level restart, physics coupling; see ModelDriver integration) |
 | 2d | matrix HS start | SPEEDY rest + 1 K noise | same | (isothermal 300 K is SI-unstable for SPEEDY's Tref) |
 | 2e | JW-family constants | legoESM (the case's) | same | HS keeps SPEEDY's |
 | 2f | HS matrix mass gate | leave FAIL, report | same | superseded by the user decision below: HS now passes with the n = 0 tendency kept |
