@@ -6,7 +6,7 @@ spectral):
 
 - ``CompressibleEulerConfig`` — base configuration NamedTuple
 - ``compute_exner_perturbation`` — Exner function perturbation from EOS
-- ``sponge_profile`` — Rayleigh damping profile
+- (the Rayleigh sponge profile lives in ``legoesm.core.sponge``)
 - ``acoustic_substeps`` — forward-backward acoustic substeps
 - ``acoustic_substeps_semi_implicit`` — tridiagonal implicit acoustic substeps
 
@@ -599,45 +599,6 @@ def compute_exner_perturbation(
     theta_rel = 1.0 + theta_prime / jnp.clip(theta_0, 50.0, None)
     ratio = jnp.clip(rho_rel * theta_rel, 1.0e-12, 1.0e12)
     return pi_0 * jnp.expm1(exponent * jnp.log(ratio))
-
-
-# ==============================================================================
-# Sponge layer
-# ==============================================================================
-
-def sponge_profile(
-    z_full: jax.Array,
-    H: float,
-    sponge_width: float,
-    sponge_coeff: float,
-    shape: str = "sin2",
-) -> jax.Array:
-    """Compute Rayleigh damping coefficient profile.
-
-    Increases from 0 to ``sponge_coeff`` over the top ``sponge_width`` metres.
-    ``shape`` (static config string) selects the taper:
-
-    * ``"sin2"`` (default) — ``sin²(0.5π·frac)``, a gentle ramp.
-    * ``"sam_rational"`` — SAM ``damping.f90``: ``zzz/(1+zzz)`` with
-      ``zzz=100·frac²`` (``frac=(ν−nub)/(1−nub)`` exactly, since the sponge
-      base ``H−sponge_width`` ⇔ SAM ``nub``). Ramps FAST after the base (≈half
-      strength by ``frac=0.1``) — concentrates the damping in the lower sponge,
-      unlike sin²'s upward-shifted profile. SAM-faithful CRM runs use this.
-
-    Returns shape (nlev,).
-    """
-    z_sponge_bottom = H - sponge_width
-    # Fraction into sponge layer: 0 below, 1 at top
-    frac = jnp.clip((z_full - z_sponge_bottom) / sponge_width, 0.0, 1.0)
-    if shape == "sam_rational":
-        zzz = 100.0 * frac ** 2
-        return sponge_coeff * zzz / (1.0 + zzz)
-    if shape == "sin2":
-        return sponge_coeff * jnp.sin(0.5 * jnp.pi * frac) ** 2
-    raise ValueError(
-        f"Unknown sponge profile shape: {shape!r}. Expected "
-        f"'sin2' or 'sam_rational'."
-    )
 
 
 # ==============================================================================

@@ -1058,6 +1058,24 @@ def spectral_hyperdiffusion(
     return damping.astype(_rdt) * coeffs
 
 
+def exponential_spectral_filter(ls, n_max, order=8, cutoff_fraction=0.65, *, xp=jnp):
+    """Exponential spectral filter ``exp(-alpha (n/n_max)^order)``, with
+    ``alpha = -ln(cutoff_fraction)`` so the filter equals ``cutoff_fraction``
+    at ``n = n_max`` and is exactly 1 at ``n = 0`` (global means untouched).
+
+    The single implementation behind every spectral dycore's post-step filter
+    (spectral PE, spectral SW, spectral NH). ``xp`` selects the array module:
+    ``jnp`` (traced/device) or ``np`` (host float64, the spectral-SW
+    one-time build that keeps float64 ops off TPU/MPS). The caller casts
+    ``ls`` / ``n_max`` beforehand; the expression is the same for both.
+
+    Returns a multiplicative ``(n_sh,)`` filter in ``[cutoff_fraction, 1]``.
+    """
+    alpha = -xp.log(cutoff_fraction)
+    ratio = ls / n_max
+    return xp.exp(-alpha * ratio**order)
+
+
 def dealiasing_mask(grid: GaussianGrid, fraction: float = 0.667) -> jax.Array:
     """Orszag 2/3-rule de-aliasing mask for spectral nonlinear products.
 
