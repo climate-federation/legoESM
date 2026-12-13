@@ -23,12 +23,17 @@ def m():
     return mod
 
 
+def _sample(v, rng, n):
+    # physically plausible values inside the pack range of each synthetic variable
+    return (rng.random((n, 3, 4)) * 30 + 260 if v == "2m_temperature" else rng.random((n, 3, 4)) * 1e-3).astype(np.float32)
+
+
 def _ds(n_hours=48, start="2000-01-01", nan_hours=()):
     t = pd.date_range(start, periods=n_hours, freq="h")
     lat, lon = np.array([10.0, 0.0, -10.0]), np.array([0.0, 90.0, 180.0, 270.0])
     rng = np.random.default_rng(0)
     d = {v: (("time", "latitude", "longitude"),
-             rng.random((n_hours, 3, 4), dtype=np.float32) + 1) for v in VARS}
+             _sample(v, rng, n_hours)) for v in VARS}
     lsm = np.zeros((n_hours, 3, 4), np.float32)
     lsm[:, 0, 1] = 1.0
     lsm[:, 1, 2] = 0.2
@@ -103,7 +108,10 @@ def test_store_layout_and_coords(m, tmp_path):
     ds = _ds()
     path, idx = _make(m, tmp_path, ds)
     st = xr.open_zarr(path)
-    assert st[VARS[0]].dims == ("time", "cell") and st[VARS[0]].dtype == np.float32
+    assert st[VARS[0]].dims == ("time", "cell")
+    raw = xr.open_zarr(path, consolidated=False, mask_and_scale=False)
+    assert raw[VARS[0]].dtype == np.int16 and raw[VARS[0]].attrs["_FillValue"] == -32768
+    assert raw[VARS[0]].attrs["scale_factor"] == 0.01 and raw[VARS[0]].attrs["add_offset"] == 273.15
     assert st.sizes == {"time": 48, "cell": 3}
     np.testing.assert_array_equal(st.lat.values, [10.0, 0.0, -10.0])
     np.testing.assert_array_equal(st.lon.values, [90.0, 180.0, 270.0])
@@ -119,7 +127,7 @@ def test_fill_writes_values_and_resume_skips(m, tmp_path, monkeypatch):
     st = xr.open_zarr(path)
     for v in VARS:
         ref = ds[v].values.reshape(48, -1)[:, idx]
-        np.testing.assert_array_equal(st[v].values, ref)
+        assert np.abs(st[v].values - ref).max() <= m.PACK[v][0] / 2 * (1 + 1e-6) + 1e-6
     assert (zarr.open_group(path)["hour_status"][:] == 1).all()
     seen = []
     monkeypatch.setattr(m, "extract_hour", lambda *a, **k: seen.append(1))
@@ -144,6 +152,8 @@ def test_missing_hour_recorded_not_zero_filled(m, tmp_path):
     assert g["hour_status"][7] == m.MISSING and (g["hour_status"][:7] == 1).all()
     st = xr.open_zarr(path)
     assert np.isnan(st[VARS[0]].values[7]).all()
+    raw = zarr.open_group(path)[VARS[0]][:]
+    assert (raw[7] == -32768).all() and (np.delete(raw, 7, axis=0) != -32768).all()  # fill only for the missing hour
     assert m.audit(path) == ["2000-01-01T07:00"]
     assert xr.open_zarr(path).attrs["missing_hours"] == ["2000-01-01T07:00"]
 
@@ -162,3 +172,44 @@ def test_create_store_rejects_mismatched_existing(m, tmp_path):
         m.create_store(path, ds, VARS, idx[:1], pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x")
     # identical re-create is a no-op
     m.create_store(path, ds, VARS, idx, pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x")
+
+
+PACKED = [
+    "2m_temperature", "2m_dewpoint_temperature", "surface_pressure", "10m_u_component_of_wind",
+    "10m_v_component_of_wind", "surface_solar_radiation_downwards", "surface_thermal_radiation_downwards",
+    "total_precipitation"]
+
+
+def test_pack_table_is_the_voted_one(m):
+    from legoesm import constants
+    assert constants.T_freeze == 273.15
+    assert m.PACK == {
+        "2m_temperature": (0.01, constants.T_freeze), "2m_dewpoint_temperature": (0.01, constants.T_freeze),
+        "surface_pressure": (2.0, 77500.0), "10m_u_component_of_wind": (0.005, 0.0),
+        "10m_v_component_of_wind": (0.005, 0.0), "surface_solar_radiation_downwards": (360.0, 1.17e7),
+        "surface_thermal_radiation_downwards": (360.0, 1.17e7), "total_precipitation": (5e-6, 0.1638)}
+    assert list(m.VARS) == PACKED
+
+
+@pytest.mark.parametrize("v", PACKED)
+def test_pack_roundtrip_within_half_scale(m, v):
+    sc, off = m.PACK[v]
+    x = off + np.random.default_rng(1).uniform(-32000, 32000, 5000) * sc
+    code = m.pack(v, x.astype(np.float32))
+    assert code.dtype == np.int16
+    assert np.abs(m.unpack(v, code) - x).max() <= sc / 2 + abs(x).max() * 1.2e-7  # + float32 input rounding
+
+
+@pytest.mark.parametrize("v", PACKED)
+def test_pack_out_of_range_raises_no_clip(m, v):
+    sc, off = m.PACK[v]
+    for bad in (off + 32767.6 * sc, off - 32767.6 * sc, np.nan):
+        with pytest.raises(ValueError):
+            m.pack(v, np.array([off, bad]))
+    m.pack(v, np.array([off + 32767 * sc, off - 32767 * sc]))  # edge codes are legal
+    assert m.pack(v, np.array([off - 32767 * sc]))[0] == -32767  # never the fill code
+
+
+def test_pack_uses_round_half_even(m):
+    sc, off = m.PACK["10m_u_component_of_wind"]
+    assert list(m.pack("10m_u_component_of_wind", np.array([0.5 * sc, 1.5 * sc, 2.5 * sc]))) == [0, 2, 2]

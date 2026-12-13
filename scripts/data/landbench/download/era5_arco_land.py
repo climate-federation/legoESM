@@ -1,8 +1,8 @@
 """ERA5 hourly land-only store from the public ARCO-ERA5 Zarr (no account).
 
-Store dims (time, cell): one column per ERA5 0.25 deg cell with land_sea_mask > 0 (ice sheets and
-fractional coastal cells included), values are the raw ARCO fields (float32, ARCO units:
-K, Pa, m/s, J/m2 accumulations since the previous 00/12 UTC reset, m accumulated total precip).
+Store dims (time, cell), int16 CF-packed (see PACK): one column per ERA5 0.25 deg cell with land_sea_mask > 0 (ice sheets and
+fractional coastal cells included), values are ARCO fields (ARCO units:
+K, Pa, m/s, J m-2 per hour, m per hour; no unit conversion).
 `hour_status` (time,) uint8: 0 not written, 1 ok, 2 missing in ARCO (data left NaN, never zero-filled).
 Run: era5_arco_land.py {init,fill,audit} --store PATH --start ISO --end ISO [--year Y] [--threads N]
 """
@@ -22,10 +22,22 @@ import pandas as pd
 import xarray as xr
 import zarr
 
+from legoesm import constants  # run with PYTHONPATH=packages/*/:src (see the sbatch)
+
 ARCO_URL = "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
 VARS = ["2m_temperature", "2m_dewpoint_temperature", "surface_pressure", "10m_u_component_of_wind",
         "10m_v_component_of_wind", "surface_solar_radiation_downwards",
         "surface_thermal_radiation_downwards", "total_precipitation"]
+# CF packing int16: value = code * scale_factor + add_offset; _FillValue -32768 only for missing hours.
+# Table VOTED (author + codex + GLM, 2026-12-13). ssrd/strd are J m-2 and tp is m per hour.
+FILL = -32768
+CODE_MAX = 32767
+PACK = {
+    "2m_temperature": (0.01, constants.T_freeze), "2m_dewpoint_temperature": (0.01, constants.T_freeze),
+    "surface_pressure": (2.0, 77500.0), "10m_u_component_of_wind": (0.005, 0.0),
+    "10m_v_component_of_wind": (0.005, 0.0), "surface_solar_radiation_downwards": (360.0, 1.17e7),
+    "surface_thermal_radiation_downwards": (360.0, 1.17e7), "total_precipitation": (5e-6, 0.1638)}
+assert constants.T_freeze == 273.15
 LSM_TIME = "2000-01-01T00"
 START, END = "2000-01-01T00", "2023-12-31T23"
 RETRIES = 4
@@ -67,6 +79,22 @@ def extract_hour(ds, t, vars, idx) -> dict[str, np.ndarray]:
     return out
 
 
+def pack(v, a) -> np.ndarray:
+    """float -> int16 code, np.rint (round half to even). Raises (never clips) if any value is NaN or its
+    code is outside [-32767, 32767], so a value can never land on the fill code."""
+    sc, off = PACK[v]
+    c = np.rint((np.asarray(a, np.float64) - off) / sc)
+    if not (np.abs(c) <= CODE_MAX).all():  # also catches NaN
+        bad = a[~(np.abs(c) <= CODE_MAX)]
+        raise ValueError(f"{v}: {bad.size} values outside the int16 pack range or NaN, e.g. {bad[:3]}")
+    return c.astype(np.int16)
+
+
+def unpack(v, code) -> np.ndarray:
+    sc, off = PACK[v]
+    return np.asarray(code, np.float64) * sc + off
+
+
 def _git_sha() -> str:
     try:
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=pathlib.Path(__file__).parent,
@@ -100,9 +128,10 @@ def create_store(path, ds, vars, idx, times, source) -> None:
     tmpl.attrs.update({
         "source": source, "lsm_rule": f"land_sea_mask at {LSM_TIME} > 0", "git_sha": _git_sha(),
         "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "grid_shape": [ds.sizes["latitude"], nlon],
-        "note": "raw ARCO values; tp in m and ssrd/strd in J m-2 are accumulations (not converted); "
+        "note": "ARCO units, int16 CF-packed; tp in m and ssrd/strd in J m-2 (per-hour increments, not converted); "
                 "hour_status 0=unwritten 1=ok 2=missing in ARCO (data NaN)"})
-    enc = {v: {"chunks": chunks} for v in vars}
+    enc = {v: {"chunks": chunks, "dtype": "int16", "scale_factor": PACK[v][0], "add_offset": PACK[v][1],
+              "_FillValue": FILL} for v in vars}
     tmpl.to_zarr(path, mode="w-", compute=False, consolidated=False, encoding=enc)
     zarr.open_group(path).create_array("hour_status", shape=(len(times),), chunks=(TIME_CHUNK,),
                                        dtype="u1", fill_value=0, dimension_names=("time",))
@@ -127,14 +156,14 @@ def fill_range(path, ds, vars, idx, start, end, threads=16, block="M") -> int:
         lo, hi = pos[a], pos[b - 1] + 1
         if (status[lo:hi] != 0).all():
             continue
-        buf = {v: np.full((hi - lo, len(idx)), np.nan, np.float32) for v in vars}
+        buf = {v: np.full((hi - lo, len(idx)), FILL, np.int16) for v in vars}
         st = np.zeros(hi - lo, np.uint8)
 
         def one(i):
             try:
                 r = extract_hour(ds, t_store[lo + i].to_datetime64(), vars, idx)
                 for v in vars:
-                    buf[v][i] = r[v]
+                    buf[v][i] = pack(v, r[v])  # ValueError (out of range / NaN) is fatal for the job
                 st[i] = OK
             except MissingHour as e:
                 st[i] = MISSING

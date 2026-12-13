@@ -11,4 +11,5 @@
 cd "${SLURM_SUBMIT_DIR:?}"
 : "${CMD:?}" "${STORE:?}"
 if [ "$CMD" = fill ] && [ -n "$SLURM_ARRAY_TASK_ID" ]; then EXTRA="--year $((2000 + SLURM_ARRAY_TASK_ID)) $EXTRA"; fi
-/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python -I scripts/data/landbench/download/era5_arco_land.py "$CMD" --store "$STORE" --threads 16 $EXTRA
+export PYTHONPATH="$(ls -d packages/*/ src | tr "\n" ":")"
+/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python scripts/data/landbench/download/era5_arco_land.py "$CMD" --store "$STORE" --threads 16 $EXTRA
