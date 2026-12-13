@@ -181,7 +181,9 @@ def test_semi_implicit_amplification_is_analytic(setup, l):
 def test_raw_filter_is_speedy_sequential_form():
     rob, wil = 0.05, 0.53
     fm, fn, fp = (np.array([1.0, 2.0]), np.array([1.5, -1.0]), np.array([0.7, 3.0]))
-    fn_f, fp_f = sp.speedy_raw_filter((fm,), (fn,), (fp,), rob, wil)
+    from legoesm.timestepping.time_filters import raw_filter_sequential
+    assert sp.raw_filter_sequential is raw_filter_sequential   # speedy uses the shared form
+    fn_f, fp_f = raw_filter_sequential((fm,), (fn,), (fp,), rob, wil)
     # speedy.f90 step_field_2d, line by line on arrays
     out1 = fn + wil * rob * (fm - 2 * fn + fp)
     out2 = fp - (1 - wil) * rob * (out1 - 2 * fn + fp)

@@ -147,6 +147,16 @@ class MicrophysicsOutput(NamedTuple):
     # Scheme state the next call reads (Sundqvist: the gscond previous-step
     # state, keyed by PhysicsState field name); None for stateless schemes.
     carry: dict | None = None
+    # Appended LAST (positional constructors keep their slots).
+    # Optional SEDIMENTATION mass fluxes at half levels, step-mean, positive
+    # DOWNWARD [kg m-2 s-1], shape (ncol, nlev+1, 6) in
+    # ``conservation.WATER_MASS_SPECIES`` order (q_v, q_c, q_r, q_i, q_s, q_g;
+    # the q_v slot stays zero): half level 0 is the model top (0), half level
+    # nlev the surface (= that species' surface precipitation).  The flux
+    # divergence is the species' sedimentation mass change, so a coupler can
+    # move momentum and enthalpy with the falling water.  None = the scheme
+    # does not report it (the coupling then keeps winds and enthalpy in place).
+    sed_flux_half: jax.Array | None = None
 
 
 def make_zero_hydrometeors(

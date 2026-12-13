@@ -31,6 +31,7 @@ import numpy as np  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (  # noqa: E402
     isothermal_rest_state_spectral)
+from legoesm.timestepping.time_filters import raw_filter_sequential  # noqa: E402
 from legoesm.grids.gaussian import (  # noqa: E402
     sh_synthesis, spectral_gradient_3d, uv_from_vordiv_3d)
 
@@ -79,8 +80,8 @@ def decompose(n_steps: int, dt: float):
         si = -2 * dt * float((p_n * (d_applied - dbar(curr)) * area).sum()) / M0
         tn = sp.speedy_explicit_tendencies(curr, curr, grid, ops, c0)
         spatial = 2 * dt * float((p_n * syn(tn.lnps) * area).sum()) / M0
-        f_n, f_np1 = sp.speedy_raw_filter(sp._prognostic(prev), sp._prognostic(curr),
-                                          sp._prognostic(new_pre), cfg.rob, cfg.wil)
+        f_n, f_np1 = raw_filter_sequential(sp._prognostic(prev), sp._prognostic(curr),
+                                           sp._prognostic(new_pre), cfg.rob, cfg.wil)
         curr_f = sp._with_prognostic(curr, f_n)
         new_f = sp._with_prognostic(new_pre, f_np1)
         raw_n = (M(curr_f) - M(curr)) / M0

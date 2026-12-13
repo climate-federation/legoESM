@@ -29,6 +29,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.precision import cast_pytree
 from legoesm.core.smooth import validate_smoothing_width
+from legoesm.timestepping.time_filters import asselin_filter
 from legoesm.grids.latlon import (
     LatLonGrid,
     compute_v_face_coords,
@@ -3531,7 +3532,7 @@ def _thickness_weighted_asselin(now, before, after,
     ztc_n = e3_now * now
     ztc_b = e3_before * before
     ztc_a = e3_after * after
-    ztc_f = ztc_n + gamma * (ztc_b - 2.0 * ztc_n + ztc_a)
+    ztc_f = asselin_filter(ztc_b, ztc_n, ztc_a, gamma)
     e3_f_safe = jnp.maximum(e3_f, 1.0e-30)
     # Dry/below-seafloor cells CARRY the now concentration (not 0): a zeroed
     # tracer in a dry cell is stencil poison on 3-D staircase coords (#480).
@@ -17762,7 +17763,7 @@ class LatLonCGridOceanModel:
         #    heat/salt content is conserved under the moving z* coordinate
         #    (residual #2 close).
         def _asselin(now, before, after, m):
-            return (now + gamma * (before - 2.0 * now + after)) * m
+            return asselin_filter(before, now, after, gamma) * m
         kmm_u, kmm_v = state.u.data, state.v.data
         _raw_cycle_refs = (
             "nemo_e3t_0", "nemo_hu_0", "nemo_hv_0", "nemo_e1e2t",
@@ -18130,7 +18131,7 @@ class LatLonCGridOceanModel:
         #    the continuous masking above already committed every write, so no
         #    extra step is inserted here (see the finalize_lbc docstring note).
         def _asselin(now, before, after, m):
-            return (now + gamma * (before - 2.0 * now + after)) * m
+            return asselin_filter(before, now, after, gamma) * m
         kmm_u, kmm_v = state.u.data, state.v.data
         _raw_cycle_refs = (
             "nemo_e3t_0", "nemo_hu_0", "nemo_hv_0", "nemo_e1e2t",

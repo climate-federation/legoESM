@@ -39,6 +39,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
+from legoesm.core.sponge import sigma_sponge_taper
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
     moist_density_temperature)
 from legoesm.parallel.metal import place_spectral_grid
@@ -92,9 +93,9 @@ from legoesm.timestepping.semi_implicit import (
     euler_si_step,
     leapfrog_si_step,
     precompute_si_matrices,
-    robert_asselin_filter,
     ssp_rk3_step_si,
 )
+from legoesm.timestepping.time_filters import robert_asselin_filter
 from legoesm import constants
 from legoesm.core.conservation import CONDENSATE_TRACERS
 
@@ -1344,16 +1345,14 @@ def compute_sponge_factor(sigma_full, sponge_sigma, sponge_tau, dt):
     """Compute multiplicative sponge damping factor per level.
 
     Returns exp(-damping_rate * dt) where damping_rate uses a sin² profile
-    ramping from zero at sponge_sigma to 1/sponge_tau at sigma=0.
+    ramping from zero at sponge_sigma to 1/sponge_tau at sigma=0 (the shared
+    :func:`legoesm.core.sponge.sigma_sponge_taper`).
     This is an implicit (unconditionally stable) sponge filter applied
     after each time step.
 
     Returns shape (nlev,) array of damping factors in [0, 1].
     """
-    sponge_arg = jnp.clip(
-        (sponge_sigma - sigma_full) / sponge_sigma, 0.0, 1.0,
-    )
-    damping_rate = jnp.sin(0.5 * jnp.pi * sponge_arg) ** 2 / sponge_tau
+    damping_rate = sigma_sponge_taper(sigma_full, sponge_sigma) / sponge_tau
     return jnp.exp(-damping_rate * dt)
 
 

@@ -226,6 +226,13 @@ class HydrostaticTendencies(NamedTuple):
     # cache keeps them under a physics cadence.  ``make_physics(
     # momentum_rows=True)`` only; None = off.  Appended LAST.
     momentum_rows: Field | None = None
+    # Half-level SEDIMENTATION mass fluxes of the water species [kg/m^2/s,
+    # +downward], data (ncol, nlev+1, 6) in conservation.WATER_MASS_SPECIES
+    # order, step-mean; top 0, bottom = surface precipitation.  Published by
+    # microphysics that report it (Kessler, conserving form); read by the
+    # ICON-NH column lane to move momentum / enthalpy with falling water.
+    # None = not reported.  Appended LAST.
+    sed_flux_half: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH

@@ -8479,6 +8479,12 @@ def main() -> int:
                   f"global jax.device_count()={jax.device_count()}, "
                   f"local={jax.local_device_count()}", flush=True)
 
+    # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off unless
+    # LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via LEGOESM_JIT_CACHE_DIR="").
+    # Placed after jax.distributed bootstrap and before any JIT compilation.
+    from legoesm.runtime.backend import enable_persistent_compile_cache
+    enable_persistent_compile_cache()
+
     def _is_io_proc() -> bool:
         """Only process 0 writes to the shared output dir (manifest / CSV /
         snapshots / transports / digest) — under --distributed every process runs

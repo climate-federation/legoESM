@@ -98,9 +98,9 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.field import Field
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
-    sponge_profile,
     acoustic_substeps,
     acoustic_substeps_semi_implicit,
     compute_exner_perturbation,

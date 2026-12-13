@@ -56,7 +56,7 @@ conservation, never fixers).
 | `tendencies.get_spectral_tendencies` | `speedy_explicit_tendencies` (linear terms at n-1; at n when `alph=0`) |
 | `geopotential` | `speedy_geopotential` |
 | `horizontal_diffusion` + `time_stepping.step` sect. diffusion | `speedy_diffuse` |
-| `time_stepping.step_field_2d` (Williams filter) | `speedy_raw_filter` |
+| `time_stepping.step_field_2d` (Williams filter) | `legoesm.timestepping.time_filters.raw_filter_sequential` |
 | `time_stepping.first_step` | `speedy_startup` |
 | `prognostics.initialize_from_rest_state` | `speedy_rest_state` |
 | spectral transforms, `uvspec`/`vdspec`/`grad`/`laplacian` | `legoesm.grids.gaussian` (reused, not ported) |

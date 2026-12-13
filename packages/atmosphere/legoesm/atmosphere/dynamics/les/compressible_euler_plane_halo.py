@@ -77,8 +77,9 @@ import jax.numpy as jnp
 
 from legoesm.atmosphere.dynamics.les import plane_operators_halo as oh
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-    CompressibleEulerConfig, sponge_profile, compute_exner_perturbation,
+    CompressibleEulerConfig, compute_exner_perturbation,
 )
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     centered_advection, full_level_centred_d_dz, moisture_buoyancy_w_half,
     plane_total_density, safe_sqrt_strain, sgs_brunt_vaisala_sq,
