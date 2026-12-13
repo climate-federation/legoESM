@@ -53,6 +53,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
+from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
@@ -360,9 +361,7 @@ def _ddy_c(f, dy):
 def _hlap(f, g: PseudoIncompressibleGrid):
     """Horizontal 5-point Laplacian ∇²_h f on periodic x,y (roll). Vertical untouched,
     so it applies unchanged to centre fields (…,nz) and z-face w (…,nz+1)."""
-    d2x = (jnp.roll(f, -1, axis=_AX) - 2.0 * f + jnp.roll(f, 1, axis=_AX)) / g.dx ** 2
-    d2y = (jnp.roll(f, -1, axis=_AY) - 2.0 * f + jnp.roll(f, 1, axis=_AY)) / g.dy ** 2
-    return d2x + d2y
+    return horizontal_laplacian(f, g.dx, g.dy, x_axis=_AX, y_axis=_AY)
 
 
 def _hyperdiff(f, g: PseudoIncompressibleGrid):
