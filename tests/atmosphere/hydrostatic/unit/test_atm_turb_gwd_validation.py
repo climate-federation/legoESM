@@ -269,7 +269,10 @@ def test_conservation_moisture_equals_surface_flux(name):
     out = _run_turb(fn, mk(), d)
     rdz = d["rho"] * jnp.abs(d["z_half"][:, :-1] - d["z_half"][:, 1:])
     dq_int = jnp.sum(rdz * out.dq_v_dt, axis=1)
-    sfc_qflux = out.lhflx / constants.L_v
+    # the water flux the kernel used as its moisture BC (lhflx / L_v(T_sfc)
+    # since the one-latent-heat interface; never lhflx / constant L_v)
+    assert out.evap_sfc is not None, f"{name}: no evap_sfc channel"
+    sfc_qflux = out.evap_sfc
     np.testing.assert_allclose(np.array(dq_int), np.array(sfc_qflux), rtol=1e-6)
 
 

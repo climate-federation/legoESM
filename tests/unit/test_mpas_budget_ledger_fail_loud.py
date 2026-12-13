@@ -1,15 +1,15 @@
-"""#1311: --budget-ledger on the MPAS lean loop must FAIL LOUDLY.
+"""#1311: --budget-ledger on the MPAS lean loop must never be SILENTLY inert.
 
-The per-process ledger accumulates inside the FV compiled segments
-(SegmentCarry); the MPAS lean loop never wired it, so the flag used to be
-SILENTLY inert — the 2026-07-23 1-yr chains passed ``--budget-ledger`` and
-got no ledger (and no conv-pairing gate) with no trace.  Dispatch-hardening
-doctrine: a requested diagnostic that cannot run is an error, not a no-op.
+The 2026-07-23 1-yr chains passed ``--budget-ledger`` and got no ledger (and
+no conv-pairing gate) with no trace, so the flag was first made to fail
+loudly.  The MPAS lane now writes its own per-column ledger
+(``budget_ledger_columns.npz``, #1311 MPAS port / #2171), so the guard is:
+a requested ledger is written, finite, one row per cell.
 """
 
 from __future__ import annotations
 
-import pytest
+import numpy as np
 
 from legoesm.driver.config import (
     ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
@@ -17,7 +17,7 @@ from legoesm.driver.config import (
 from legoesm.driver.model_driver import ModelDriver
 
 
-def test_budget_ledger_on_mpas_refused(tmp_path):
+def test_budget_ledger_on_mpas_is_written(tmp_path):
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=3, nlev=8,
                         vertical_coord="hybrid"),
@@ -30,5 +30,12 @@ def test_budget_ledger_on_mpas_refused(tmp_path):
     )
     d = ModelDriver(cfg, output_dir=str(tmp_path))
     d.setup()
-    with pytest.raises(ValueError, match="budget-ledger.*MPAS|MPAS.*ledger"):
-        d.run()
+    d.run()
+    files = sorted(tmp_path.rglob("budget_ledger_columns.npz"))
+    assert len(files) == 1, f"requested MPAS ledger not written: {files}"
+    z = np.load(files[0], allow_pickle=False)
+    rates = z["ledger_rates"]
+    assert rates.shape == (z["area_cell"].shape[0], z["processes"].shape[0],
+                           z["columns"].shape[0])
+    assert int(z["n_steps"]) >= 1
+    assert np.isfinite(rates).all()

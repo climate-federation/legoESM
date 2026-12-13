@@ -114,8 +114,10 @@ class TestMoistureBudgetTracker:
         # After 3 updates, we should have 3 entries
         assert len(tracker.times) == 3
         assert len(tracker.dW_dt) == 3
-        # First dW/dt is 0 (no previous), second should be negative (drying)
-        assert tracker.dW_dt[0] == 0.0
+        # First dW/dt is NaN (no previous sample: no tendency is measured, and
+        # a 0.0 would read as a closed budget), second negative (drying)
+        assert np.isnan(tracker.dW_dt[0])
+        assert np.isnan(tracker.residual[0])
         assert tracker.dW_dt[1] < 0.0  # q decreased
 
     def test_summary_format(self):
