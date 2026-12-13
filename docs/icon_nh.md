@@ -382,7 +382,19 @@ derivative at rest is the donor's mixing ratio.  RULE 5: upwind side (width
 `upwind_width`), `min(1, ratio)` of the limiter and the PPM slope / parabola
 limiters (width `limiter_width`, relative); `max(0, outflow)` and the
 flux-sign donor selection are kept exact (continuous).  Positivity: see
-above (every width).
+above (every width).  Reference property kept (codex 2026-12-13 vote: author
+A / codex MEDIUM, not changed): the horizontal positive-definite limiter's
+absolute `dbl_eps` in `r_m = min(1, q m / (outflow + dbl_eps))` (icon4py
+`compute_positive_definite_horizontal_multiplicative_flux_factor`, ICON
+`hflx_limiter_pd`) perturbs the free stream only for tracer outflows below
+~1e-16 kg m-2; tracer mass still closes to round-off.
+
+Strict-path guard (codex 2026-12-13): `guard_inadmissible` puts the
+`error_if` + NaN poison on EVERY floating output of the step (state and
+advection fluxes) and its derivative carries NaN times the tangents of every
+input, so neither a dynamics-only consumer nor `jit(grad(.))` of any output
+can see a rejected step as finite.  The PPM column scale `qscale` is
+differentiated (no `stop_gradient`): the flux is homogeneous of degree 1 in q.
 
 ## Dissipative heating (legoESM addition, `ICONNHConfig.dissipative_heating`)
 
