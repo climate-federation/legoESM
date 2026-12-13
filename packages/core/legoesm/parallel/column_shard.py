@@ -49,6 +49,8 @@ __all__ = (
     "shard_columns",
     "replicate",
     "pad_to_shardable",
+    "pad_columns_repeat",
+    "unpad_columns",
 )
 
 
@@ -146,3 +148,90 @@ def replicate(field: jax.Array, mesh: Mesh) -> jax.Array:
     """Place ``field`` replicated across every device in ``mesh``."""
     from legoesm.parallel.mesh import multiprocess_safe_device_put
     return multiprocess_safe_device_put(field, NamedSharding(mesh, P()))
+
+
+def pad_columns_repeat(tree, ncol: int, n_devices: int):
+    """Pad leading-``ncol`` array leaves to a multiple of ``n_devices`` by
+    repeating the last real column (``ncol - 1``).
+
+    Unlike zero-padding, repeating a valid column avoids division-by-zero or
+    NaN states in physical column models (e.g. soil/canopy solvers) whose
+    parameters or states cannot be zero.  Non-column leaves (scalars or arrays
+    whose leading dimension != ``ncol``) pass through untouched.
+
+    Returns ``(padded_tree, pad, padded_mask)`` where ``padded_mask`` is a
+    boolean pytree matching ``tree`` that records which leaves were padded so
+    :func:`unpad_columns` never truncates an unrelated leaf whose original
+    leading dimension already happened to equal ``ncol + pad``.
+
+    Differentiability: pair with :func:`unpad_columns` BEFORE computing any
+    loss so the padded tail is sliced away and contributes zero cotangent to
+    column ``ncol - 1``.
+    """
+    import jax.numpy as jnp
+
+    _padded_ncol, pad = pad_to_shardable(ncol, n_devices)
+    leaves, treedef = jax.tree_util.tree_flatten(tree)
+    if pad == 0:
+        mask = jax.tree_util.tree_unflatten(treedef, [False] * len(leaves))
+        return tree, 0, mask
+    if ncol < 1:
+        raise ValueError(
+            f"pad_columns_repeat requires ncol >= 1 when padding is needed; got ncol={ncol}"
+        )
+
+    out_leaves = []
+    mask_leaves = []
+    for x in leaves:
+        is_col = (
+            hasattr(x, "shape")
+            and getattr(x, "ndim", 0) >= 1
+            and int(x.shape[0]) == ncol
+        )
+        if is_col:
+            tail = jnp.repeat(x[-1:], pad, axis=0)
+            out_leaves.append(jnp.concatenate([x, tail], axis=0))
+            mask_leaves.append(True)
+        else:
+            out_leaves.append(x)
+            mask_leaves.append(False)
+
+    return (
+        jax.tree_util.tree_unflatten(treedef, out_leaves),
+        pad,
+        jax.tree_util.tree_unflatten(treedef, mask_leaves),
+    )
+
+
+def unpad_columns(tree, ncol: int, pad: int, padded_mask=None):
+    """Inverse of :func:`pad_columns_repeat`: strip ``pad`` trailing rows.
+
+    ``padded_mask`` (returned by :func:`pad_columns_repeat`) is required
+    whenever ``pad > 0`` so unrelated leaves whose leading axis already equals
+    ``ncol + pad`` are never silently truncated.
+    """
+    if pad < 0:
+        raise ValueError(f"unpad_columns requires pad >= 0, got {pad}")
+    if pad == 0:
+        return tree
+    if padded_mask is None:
+        raise ValueError(
+            "unpad_columns requires padded_mask (from pad_columns_repeat) "
+            "whenever pad > 0"
+        )
+    expected = ncol + pad
+
+    return jax.tree_util.tree_map(
+        lambda x, was_padded: (
+            x[:ncol]
+            if (
+                was_padded
+                and hasattr(x, "shape")
+                and getattr(x, "ndim", 0) >= 1
+                and int(x.shape[0]) == expected
+            )
+            else x
+        ),
+        tree,
+        padded_mask,
+    )

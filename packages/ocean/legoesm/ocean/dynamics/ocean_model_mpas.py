@@ -59,6 +59,7 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
 )
 from legoesm.ocean.physics.vertical_mixing import (
     implicit_vertical_diffusion_ocean,
+    implicit_vertical_diffusion_ocean_pair,
     build_dz_half,
 )
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -968,11 +969,8 @@ class MPASOceanModel(IntegrationMixin):
             # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
             # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
             dz_cell_tr = dz_cell if r_tr is None else dz_cell / r_tr
-            T_solved = implicit_vertical_diffusion_ocean(
-                T_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
-            )
-            S_solved = implicit_vertical_diffusion_ocean(
-                S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
+            T_solved, S_solved = implicit_vertical_diffusion_ocean_pair(
+                T_solve, S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
             )
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).

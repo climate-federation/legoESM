@@ -527,8 +527,8 @@ def fv_dynamics_step(ctx: dict, state: list, press: list, *,
 
     THE RETURNED ``press["pkz"]`` IS DRY, ALWAYS.  The remap writes it
     from the post-remap state with no ``(1+dp1)`` (``fv_mapz.F90:
-    479-481``), and on the moist NH arm the NEXT call overwrites it at
-    ``fv_dynamics.F90:299-322``.  That is exactly what the oracle
+    479-481``), and on EITHER NH arm the NEXT call overwrites it at
+    ``fv_dynamics.F90:295-341``.  That is exactly what the oracle
     exposes between calls, so it is not a divergence -- but a consumer
     that stops BETWEEN steps and assumes "moist run implies moist pkz"
     would be wrong, which is why it is stated here rather than only in
@@ -724,45 +724,31 @@ def fv_dynamics_step(ctx: dict, state: list, press: list, *,
 
     # :396-408  T -> theta_v, once per fv_dynamics call, on every face.
     for t in range(6):
-        if zvir != 0.0:
-            # dp1 = zvir*q(i,j,k,sphum) (fv_dynamics.F90:291), formed once
-            # per face BEFORE the k_split loop -- from the step-initial q,
-            # exactly as :281-294 precedes :451. Sliced to the COMPUTE
-            # WINDOW because pkz is (n, n, km) and pt_to_theta_v expects
-            # dp1 already matching it.
-            dp1 = zvir * q[t][sphum_index][ng:ng + n, ng:ng + n, :]
-            if not hydrostatic:
-                # :299-322 is INSIDE fv_dynamics and runs on every call
-                # on BOTH NH arms -- but only the MOIST one is recomputed
-                # here. The dry NH arm still trusts the caller's pkz,
-                # which is covered by the certified dry parity and is
-                # deliberately left alone; do not read this comment as
-                # licence to recompute there (GLM, job 9442483). Moist:
-                # on the NH moist arm it OVERWRITES pkz with
-                # exp(kappa*log(rdg*delp*pt*(1.+dp1)/delz)) from the
-                # step-entry state, while pt is still TEMPERATURE. The
-                # caller's pkz -- built dry by p_var_nonhydrostatic, or
-                # carried over from the previous step's remap -- is
-                # missing the virtual factor, so it is recomputed here
-                # rather than trusted. The dry NH lane never enters this
-                # branch and keeps its certified expression untouched.
-                press[t]["pkz"][:] = p_var_nonhydrostatic(
-                    state[t]["delp"], state[t]["delz"], state[t]["pt"],
-                    ptop=ptop, akap=akap, n=n, ng=ng, km=km,
-                    dp1=dp1)["pkz"]
-            pt_to_theta_v(state[t]["pt"], press[t]["pkz"], n=n, ng=ng,
-                          dp1=dp1)
-        else:
-            # dp1=None is the ORACLE's shape: fv_dynamics.F90:281-294
-            # forms no dp1 at all when zvir = 0, so there is nothing to
-            # multiply by. NOT a rounding argument -- an earlier version
-            # of this comment claimed a zeros array 'rounds twice', which
-            # was true of the OLD association `(1.+dp1)/pkz` and became
-            # FALSE when it was corrected: 1.0+0.0 is exactly 1.0 and
-            # win*1.0 is exact, so zeros is now bit-identical. Measured,
-            # job 9442478. The branch stays because it is the oracle's
-            # structure and skips a whole-field multiply.
-            pt_to_theta_v(state[t]["pt"], press[t]["pkz"], n=n, ng=ng)
+        # dp1 = zvir*q(i,j,k,sphum) (fv_dynamics.F90:291), formed once per
+        # face BEFORE the k_split loop -- from the step-initial q, exactly
+        # as :281-294 precedes :451. Sliced to the COMPUTE WINDOW because
+        # pkz is (n, n, km) and pt_to_theta_v expects dp1 matching it.
+        # dp1=None stands for the oracle's zero factor on the zvir = 0 arm
+        # (:291 forms dp1 = zvir*q = 0 hydrostatic; NH :335 writes dp1 = 0.) and
+        # elides the multiply by (1.+0.), which is exact anyway: a zeros
+        # array is bit-identical (measured job 9442478).
+        dp1 = (zvir * q[t][sphum_index][ng:ng + n, ng:ng + n, :]
+               if zvir != 0.0 else None)
+        if not hydrostatic:
+            # fv_dynamics.F90:295-341: on the NH arm pkz is RECOMPUTED
+            # from the step-entry state (pt still TEMPERATURE) on EVERY
+            # call and on BOTH moist_phys arms -- :314 moist
+            # exp(kappa*log(rdg*delp*pt*(1.+dp1)/delz)), :336 dry
+            # exp(kappa*log(rdg*delp*pt/delz)).  The carried pkz
+            # (p_var's, or the previous call's remap, fv_mapz.F90:481,
+            # with a different association) is never trusted on either
+            # arm, so a moist run with q = 0 is bitwise the dry run.
+            press[t]["pkz"][:] = p_var_nonhydrostatic(
+                state[t]["delp"], state[t]["delz"], state[t]["pt"],
+                ptop=ptop, akap=akap, n=n, ng=ng, km=km,
+                dp1=dp1)["pkz"]
+        pt_to_theta_v(state[t]["pt"], press[t]["pkz"], n=n, ng=ng,
+                      dp1=dp1)
 
     remapped = km > REMAP_MIN_NPZ
     # fv_mapz.F90:985: on the NH arm the closing T_v -> T conversion is
