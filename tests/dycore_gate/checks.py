@@ -595,10 +595,22 @@ def check_moist_coverage(registry: dict[str, Entry], moist_probes: set,
             errs.append(f"MOIST_PENDING {p}: {exc}")
         legs = set(probe_legs.get(p.split(" ")[0], ()))
         classes = list(item.get("fails", []))
-        if not classes or set(classes) - legs - {"dry_bitwise"}:
+        # a direct entry may hold no class of its own only while it holds a
+        # driver-route class or a driver-state gap (the probe then runs as
+        # a plain pass)
+        direct_empty_ok = " " not in p and bool(
+            (item.get("driver_route") or {}).get("fails")
+            or item.get("driver_state"))
+        if (not classes and not direct_empty_ok) or \
+                set(classes) - legs - {"dry_bitwise"}:
             errs.append(f"MOIST_PENDING {p}: fails {classes!r} must be a "
                         f"non-empty subset of its legs {sorted(legs)} and "
                         f"'dry_bitwise'")
+        ds = item.get("driver_state")
+        if ds is not None and not (isinstance(ds, dict) and str(
+                ds.get("reason", "")).strip() and set(ds) == {"reason"}):
+            errs.append(f"MOIST_PENDING {p}: driver_state {ds!r} must be "
+                        f"{{'reason': <text>}}")
         held_legs = set(classes) & legs
         hr = item.get("held_ratio", {})
         if not isinstance(hr, dict) or set(hr) != held_legs or not all(
@@ -682,6 +694,9 @@ def check_moist_result(result, registry: dict[str, Entry],
 
 def _ratchet_entry(p: str, b: dict, item: dict) -> list[str]:
     errs = []
+    if item.get("driver_state") and not b.get("driver_state"):
+        errs.append(f"MOIST_PENDING {p}: new driver_state hold (the list "
+                    f"may only shrink)")
     extra = set(item.get("fails", [])) - set(b.get("fails", []))
     if extra:
         errs.append(f"MOIST_PENDING {p}: new failure classes "
@@ -857,7 +872,8 @@ def driver_route_verdict_failures(route_verdict: str,
     factory config) must get the verdict the direct probe is held to:
     ``pass`` for a core not in MOIST_PENDING, ``xfail`` (the same held
     failure signatures) for a pending one."""
-    want = "xfail" if direct_pending else "pass"
+    want = "xfail" if (route_pending(direct_pending) or {}).get("fails") \
+        else "pass"
     if route_verdict == want:
         return []
     return [f"driver route verdict {route_verdict!r} != the direct probe's "

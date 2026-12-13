@@ -356,10 +356,11 @@ tier 1.
       moisture (`tracers=None`; the driver holds it in `driver.tracers`),
       so moisture is passive in the lane by construction. Held as
       `DRIVER_STATE_NO_MOISTURE`, xfail(strict) only while
-      `moist_pe_latlon` is MOIST_PENDING with every leg held passive;
-      attaching the moisture XPASSes until the rows are removed, and
-      leaving the probe's pending entry while the driver still drops it
-      fails hard.
+      `moist_pe_latlon` carries a MOIST_PENDING `driver_state` hold
+      (removable only, frozen in `FROZEN_DRIVER_STATE_PENDING`);
+      attaching the moisture XPASSes until the rows and the hold are
+      removed, and dropping the hold while the driver still drops the
+      moisture fails hard. Still open after #2756 (re-measured 2026-12-13).
     - NH spectral, NH MPAS: `setup()` initializes a HYDROSTATIC state
       container, which the NH class step cannot consume
       (`jrho_prime_hat` / `rho_prime` missing); plane: `setup()` refuses
@@ -625,11 +626,19 @@ diagnostics; see "Known debt"):
 
 ## Known debt (open)
 
-- STRICT moist-buoyancy rule: 7 of the 9 in-scope probes are
-  `MOIST_PENDING` (tracking branch `work/moist-buoyancy`). Moisture is
-  passive in the spectral, lat-lon and MPAS PE cores and in the spectral and
-  MPAS NH cores. FV3 duo has virtual temperature but no condensate loading,
-  and its NH arm with zero moisture is not bit-identical to the dry arm.
+- STRICT moist-buoyancy rule: since #2756 (merged 2026-12-13) the
+  spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
+  pass and left `MOIST_PENDING`. Still held:
+  - FV3 duo (both arms): virtual temperature but no condensate loading;
+    its NH arm with zero moisture is not bit-identical to the dry arm.
+  - driver route of the spectral and MPAS PE: the production mass fixer
+    makes zero moisture differ from no tracers at round-off
+    (`dry_bitwise`: lnps_hat 7.1e-15, p_s 5.8e-11 Pa).
+  - driver state of the three lat-lon PE rows: the driver keeps the
+    moisture outside the dycore state, so the lane's buoyancy never sees
+    it (`driver_state`).
+  An entry may now hold no direct class (`fails: []`) only while it
+  holds a driver-route class or a driver-state gap.
 - The retired cube shallow-water classes, measured as the cube-ocean
   barotropic core, with fixers off over 20 steps:
   - CDGrid loses 3.2e-7 of its mass;

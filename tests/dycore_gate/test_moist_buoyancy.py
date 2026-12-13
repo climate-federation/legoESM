@@ -57,12 +57,14 @@ def _legs(species):
             + ("mixed",))
 
 
+#: shrunk 2026-12-13 after #2756 (moisture in buoyancy) merged: the
+#: spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
+#: pass; the PE entries stay only for their driver-route / driver-state
+#: holds below
 FROZEN_MOIST_PENDING = {
-    "moist_pe_spectral": _legs(_BULK),
-    "moist_pe_latlon": _legs(_BULK),
-    "moist_pe_mpas": _legs(_BULK),
-    "moist_nh_spectral": _legs(_KESSLER),
-    "moist_nh_mpas": _legs(_KESSLER),
+    "moist_pe_spectral": (),
+    "moist_pe_latlon": (),
+    "moist_pe_mpas": (),
     "moist_pe_cubed_sphere": _legs(_KESSLER)[1:],
     "moist_nh_cubed_sphere": _legs(_KESSLER)[1:] + ("dry_bitwise",),
 }
@@ -136,6 +138,11 @@ FROZEN_ROUTE_PENDING = {
 }
 
 
+#: the driver-state holds as introduced (shrink only): the lat-lon driver
+#: lane keeps the moisture outside the dycore state
+FROZEN_DRIVER_STATE_PENDING = frozenset({"moist_pe_latlon"})
+
+
 def test_moist_pending_within_frozen():
     for p, item in PENDING.items():
         assert p in FROZEN_MOIST_PENDING, f"new MOIST_PENDING entry {p!r}"
@@ -144,6 +151,9 @@ def test_moist_pending_within_frozen():
         dr = set((item.get("driver_route") or {}).get("fails", []))
         extra = dr - set(FROZEN_ROUTE_PENDING.get(p, ()))
         assert not extra, f"MOIST_PENDING {p} route: new {sorted(extra)}"
+        assert not item.get("driver_state") or \
+            p in FROZEN_DRIVER_STATE_PENDING, \
+            f"MOIST_PENDING {p}: new driver_state hold"
 
 
 def _base_pending(ref: str):
@@ -172,7 +182,7 @@ def test_moist_pending_only_shrinks_against_base():
 # ---- the probes -------------------------------------------------------------
 
 def _param(name):
-    if name in PENDING:
+    if PENDING.get(name, {}).get("fails"):
         return pytest.param(name, marks=pytest.mark.xfail(
             strict=True, raises=MoistPending,
             reason=f"MOIST_PENDING ({PENDING[name]['branch']}): "
@@ -306,9 +316,9 @@ DRIVER_STATE_UNAVAILABLE = {
 }
 #: rows whose driver-initialized DYCORE state carries no moisture at all
 #: (the driver holds it only in ``driver.tracers``): moisture is passive
-#: there by construction.  Held open only while the row's probe is
-#: MOIST_PENDING with EVERY leg held passive (strict xfail: attaching the
-#: moisture XPASSes until the row is removed).
+#: there by construction.  Held open only while the row's probe carries a
+#: MOIST_PENDING ``driver_state`` hold (strict xfail: attaching the
+#: moisture XPASSes until the row and the hold are removed).
 DRIVER_STATE_NO_MOISTURE = frozenset({
     ("hydrostatic", "finite_volume", "latlon"),
     ("hydrostatic", "centered", "latlon"),
@@ -316,16 +326,13 @@ DRIVER_STATE_NO_MOISTURE = frozenset({
 })
 
 
-def _all_passive_pending(probe) -> bool:
-    item = PENDING.get(probe) or {}
-    held = item.get("held_ratio") or {}
-    return bool(held) and set(held) == _PROBE_LEGS[probe] and all(
-        v == 0.0 for v in held.values())
+def _driver_state_pending(probe) -> bool:
+    return bool((PENDING.get(probe) or {}).get("driver_state"))
 
 
 def _driver_state_param(row):
     probe = DRIVER_MOIST_ROUTES[row][0]
-    if row in DRIVER_STATE_NO_MOISTURE and _all_passive_pending(probe):
+    if row in DRIVER_STATE_NO_MOISTURE and _driver_state_pending(probe):
         return pytest.param(row, marks=pytest.mark.xfail(
             strict=True, raises=MoistPending,
             reason=f"MOIST_PENDING ({PENDING[probe]['branch']}): the driver "
@@ -422,7 +429,7 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path):
         msg = (f"{row}: the driver-initialized dycore state carries NO "
                f"moisture (the driver holds {names} outside the dycore "
                f"state): moisture is passive in this lane")
-        if row in DRIVER_STATE_NO_MOISTURE and _all_passive_pending(probe):
+        if row in DRIVER_STATE_NO_MOISTURE and _driver_state_pending(probe):
             raise MoistPending(msg)
         pytest.fail(msg)
     assert row not in DRIVER_STATE_NO_MOISTURE, (
@@ -831,6 +838,40 @@ def test_planted_bad_pending_entry_fails():
                           "held_ratio": {}, "held_dry": {"w": [1e-12, 1e-13]}}},
         _PROBE_LEGS)
     assert ok == []
+
+
+_TB = "work/moist-buoyancy"
+_ROUTE_ONLY = {"fails": [], "branch": _TB, "reason": "x", "driver_route": {
+    "fails": ["dry_bitwise"], "held_dry": {"p_s": [1e-11, 1e-11]},
+    "reason": "y"}}
+_STATE_ONLY = {"fails": [], "branch": _TB, "reason": "x",
+               "driver_state": {"reason": "z"}}
+
+
+def test_planted_route_or_state_only_pending_entries():
+    """An entry with no direct class is valid only while it holds a
+    driver-route class or a driver-state gap; a driver_state needs a
+    reason; a new driver_state hold fails the ratchet; the route verdict
+    a route-only entry expects is xfail, a state-only one pass."""
+    reg, probes = REGISTRY, set(MOIST_PROBES)
+    assert check_moist_coverage(reg, probes, {
+        "moist_pe_mpas": _ROUTE_ONLY, "moist_pe_latlon": _STATE_ONLY},
+        _PROBE_LEGS) == []
+    bare = {"fails": [], "branch": _TB, "reason": "x"}
+    assert any("non-empty subset" in e for e in check_moist_coverage(
+        reg, probes, {"moist_pe_latlon": bare}, _PROBE_LEGS))
+    bad = dict(_STATE_ONLY, driver_state={"reason": " "})
+    assert any("driver_state" in e for e in check_moist_coverage(
+        reg, probes, {"moist_pe_latlon": bad}, _PROBE_LEGS))
+    assert any("new driver_state" in e for e in check_moist_pending_ratchet(
+        {"moist_pe_latlon": bare}, {"moist_pe_latlon": _STATE_ONLY}))
+    assert check_moist_pending_ratchet(
+        {"moist_pe_latlon": _STATE_ONLY}, {"moist_pe_latlon": _STATE_ONLY}) \
+        == []
+    assert driver_route_verdict_failures("xfail", _ROUTE_ONLY, []) == []
+    assert driver_route_verdict_failures("pass", _ROUTE_ONLY, [])
+    assert driver_route_verdict_failures("pass", _STATE_ONLY, []) == []
+    assert driver_route_verdict_failures("xfail", _STATE_ONLY, [])
 
 
 class _SelCfg(NamedTuple):
