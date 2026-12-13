@@ -516,12 +516,79 @@ def test_single_module_factories_refuse_their_inert_targets():
     with pytest.raises(ValueError, match="silently inert"):
         make_radiation_physics(RadiationConfig(scheme="gray"), "mpas",
                                gradient=PhysicsGradientConfig(stop_sites=("cloud_properties",)))
-    # another module's target is not this factory's to judge
+    # another module's target, or a combined-level option, would be inert in a
+    # standalone factory: refused; an "exact" listing (the no-op) is accepted
+    with pytest.raises(ValueError, match="acts only on"):
+        make_microphysics_physics(MicrophysicsConfig(scheme="kessler"), "mpas", 600.0,
+                                  gradient=clubb_frozen)
+    for foreign in (PhysicsGradientConfig(freeze_modules=("radiation",)),
+                    PhysicsGradientConfig(stop_condensate=True),
+                    PhysicsGradientConfig(stop_carries=("clubb_moments",)),
+                    PhysicsGradientConfig(stop_sites=("cloud_properties",))):
+        with pytest.raises(ValueError, match="acts only on"):
+            make_turbulence_physics(TurbulenceConfig(scheme="tke"), "mpas", 600.0, gradient=foreign)
     make_microphysics_physics(MicrophysicsConfig(scheme="kessler"), "mpas", 600.0,
-                              gradient=clubb_frozen)
+                              gradient=PhysicsGradientConfig(kernel_backward=(("clubb", "exact"),)))
+    with pytest.raises(ValueError, match="acts only on"):
+        make_microphysics_physics(MicrophysicsConfig(scheme="kessler"), "mpas", 600.0,
+                                  gradient=PhysicsGradientConfig(stop_condensate=True))
+    for foreign in (clubb_frozen, PhysicsGradientConfig(stop_sites=("zm_detrain_phase",)),
+                    PhysicsGradientConfig(freeze_modules=("convection",))):
+        with pytest.raises(ValueError, match="acts only on"):
+            make_radiation_physics(RadiationConfig(scheme="gray"), "mpas", gradient=foreign)
+    with pytest.raises(ValueError, match="unknown"):          # a typo is reported as a typo
+        make_radiation_physics(RadiationConfig(scheme="gray"), "mpas",
+                               gradient=PhysicsGradientConfig(stop_sites=("cloud_propertis",)))
     make_microphysics_physics(MicrophysicsConfig(
         scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000")), "mpas", 600.0,
         gradient=mg2_frozen)
+    # the combined builder hands each factory its own slice
+    full = PhysicsGradientConfig(freeze_modules=("radiation",), stop_condensate=True,
+                                 stop_sites=("cloud_properties", "zm_detrain_phase"),
+                                 kernel_backward=(("morrison", "frozen"), ("clubb", "frozen")),
+                                 param_partials=False)
+    assert G.gradient_slice(full, "microphysics") == PhysicsGradientConfig(
+        kernel_backward=(("morrison", "frozen"),), param_partials=False)
+    assert G.gradient_slice(full, "turbulence") == PhysicsGradientConfig(
+        kernel_backward=(("clubb", "frozen"),), stop_sites=("zm_detrain_phase",),
+        param_partials=False)
+    assert G.gradient_slice(full, "radiation") == PhysicsGradientConfig(
+        stop_sites=("cloud_properties",), param_partials=False)
+    assert G.gradient_slice(None, "radiation") is None
+
+
+def test_factory_scopes_cover_the_registries_and_the_call_sites():
+    """FACTORY_SCOPE is what the combined builder slices by: every registered
+    kernel and site belongs to exactly one factory, and every
+    apply_kernel_backward / apply_stop_site call inside a factory module names
+    a target of that factory (else the slice would drop it: silently inert)."""
+    import ast
+    import pathlib
+    scopes = G.FACTORY_SCOPE
+    kernels = [k for sc in scopes.values() for k in sc["kernels"]]
+    sites = [s for sc in scopes.values() for s in sc["sites"]]
+    assert sorted(kernels) == sorted(G.BACKWARD_KERNELS) and len(set(kernels)) == len(kernels)
+    assert sorted(sites) == sorted(G.GRADIENT_STOP_SITES) and len(set(sites)) == len(sites)
+    root = pathlib.Path(G.__file__).parent
+    for factory, rel in (("microphysics", "microphysics/integration.py"),
+                         ("turbulence", "turbulence/integration.py"),
+                         ("radiation", "radiation/integration.py")):
+        tree = ast.parse((root / rel).read_text())
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in ("apply_kernel_backward", "apply_stop_site")):
+                name = node.args[0].value
+                key = "kernels" if node.func.id == "apply_kernel_backward" else "sites"
+                assert name in scopes[factory][key], (factory, node.func.id, name)
+
+
+def test_five_refuses_a_non_default_gradient():
+    """FIVE wraps the combined physics from outside, around the gradient stops,
+    so its fine-grid carry and condensate would bypass them: refused."""
+    from legoesm.atmosphere.physics import five as F
+    with pytest.raises(ValueError, match="outside the gradient stops"):
+        make_physics(_cam6_cfg(PhysicsGradientConfig(stop_condensate=True)), model_type="mpas",
+                     dt=600.0, cld_macmic_num_steps=2, five=F.FiveConfig(enabled=True))
 
 
 def test_frozen_module_keeps_the_dispatch_markers():

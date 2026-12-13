@@ -70,6 +70,7 @@ from legoesm.atmosphere.physics.gradient import (
     apply_kernel_backward,
     apply_stop_site,
     require_default_gradient,
+    require_factory_scope,
     require_gradient_targets,
 )
 from legoesm.thermo import saturation_specific_humidity
@@ -898,6 +899,7 @@ def make_turbulence_physics(
             # this factory's own targets only: a CLUBB override needs
             # prognostic CLUBB; the ZM detrainment site is booked only on the
             # MPAS lane with ZM's dlf handed to CLUBB (zm_config given)
+            require_factory_scope(gradient, "turbulence")
             _cl = resolved_clubb_config(turbulence_config)
             _prog_clubb = _cl is not None and bool(_cl.prognostic)
             require_gradient_targets(

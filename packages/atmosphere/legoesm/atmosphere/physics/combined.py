@@ -86,6 +86,7 @@ from legoesm.atmosphere.physics.gradient import (
     PhysicsGradientConfig,
     apply_freeze,
     apply_freeze_update,
+    gradient_slice,
     require_default_gradient,
     require_gradient_targets,
     validate_physics_gradient,
@@ -431,6 +432,11 @@ def make_physics(
     validate_physics_gradient(config.gradient)
     if model_type not in ("hydrostatic", "mpas"):
         require_default_gradient(config.gradient, f"model_type={model_type!r}")
+    if five is not None and five.enabled:
+        # FIVE wraps the combined physics from outside, around the gradient
+        # stops: its fine-grid carry and condensate would bypass them.
+        require_default_gradient(config.gradient, "FIVE (the fine-grid wrapper sits "
+                                 "outside the gradient stops)")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
@@ -992,7 +998,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
-                gradient=_grad,
+                gradient=gradient_slice(_grad, "radiation"),
             ), _grad),
             _ecrad_rad,
             "ecrad_carry" if _ecrad_rad else None,
@@ -1073,7 +1079,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 f_land=f_land, land_beta=land_beta,
                 zm_config=(config.convection.zhang_mcfarlane
                            if _defer_dlf else None),
-                mynn_initflag=mynn_initflag, gradient=_grad), _grad),
+                mynn_initflag=mynn_initflag,
+                gradient=gradient_slice(_grad, "turbulence")), _grad),
             True,
             _turb_field,
         ))
@@ -1104,7 +1111,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 and resolve_warm_rain_scheme(
                     config.microphysics.morrison) == "kk2000_cam6"),
             cam6_activation=cam6_activation,
-            cirrus_aerosol=cirrus_aerosol, gradient=_grad)
+            cirrus_aerosol=cirrus_aerosol,
+            gradient=gradient_slice(_grad, "microphysics"))
         _micro_fn = apply_freeze("microphysics", _micro_fn, _grad)
         # CAM6 droplet activation writes the CLDO carry (cloud_fraction_old),
         # Sundqvist its gscond previous-step carry (zc_*), both as a dict.

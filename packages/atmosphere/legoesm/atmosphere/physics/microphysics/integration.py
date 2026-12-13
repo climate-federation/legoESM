@@ -88,6 +88,7 @@ from legoesm.atmosphere.physics.thermodynamics import (
 from legoesm.atmosphere.physics.gradient import (
     apply_kernel_backward,
     require_default_gradient,
+    require_factory_scope,
     require_gradient_targets,
 )
 
@@ -340,6 +341,7 @@ def make_microphysics_physics(
         require_default_gradient(gradient, f"the {model_type!r} microphysics lane")
     elif gradient is not None:
         # this factory's own target only: a Morrison override needs Morrison
+        require_factory_scope(gradient, "microphysics")
         require_gradient_targets(gradient, modules={}, sites={},
                                  kernels={"morrison": microphysics_config.scheme == "morrison"})
     if model_type in ("hydrostatic", "mpas"):

@@ -66,6 +66,7 @@ from legoesm.atmosphere.physics.thermodynamics import (
 from legoesm.atmosphere.physics.gradient import (
     apply_stop_site,
     require_default_gradient,
+    require_factory_scope,
     require_gradient_targets,
 )
 
@@ -1515,6 +1516,7 @@ def make_radiation_physics(
     elif gradient is not None:
         # this factory's own target only: the cloud-properties site is reached
         # by RRTMGP with a cloud scheme
+        require_factory_scope(gradient, "radiation")
         require_gradient_targets(gradient, modules={}, kernels={}, sites={
             "cloud_properties": (radiation_config.scheme == "rrtmgp"
                                  and radiation_config.cloud_scheme != "none")})

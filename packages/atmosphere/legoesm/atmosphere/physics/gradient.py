@@ -186,6 +186,49 @@ def require_gradient_targets(cfg: PhysicsGradientConfig, *, modules: dict,
                              "physics build does not run (it would be silently inert)")
 
 
+# What each single-module factory acts on (its kernel overrides and sites).
+FACTORY_SCOPE = {
+    "microphysics": dict(kernels=("morrison",), sites=()),
+    "turbulence": dict(kernels=("clubb",), sites=("zm_detrain_phase",)),
+    "radiation": dict(kernels=(), sites=("cloud_properties",)),
+}
+
+
+def gradient_slice(cfg, factory: str):
+    """The part of ``cfg`` the ``factory`` acts on (its kernel overrides and
+    stop sites, ``param_partials``): what the combined builder hands each
+    factory.  None stays None."""
+    if cfg is None:
+        return None
+    sc = FACTORY_SCOPE[factory]
+    return PhysicsGradientConfig(
+        kernel_backward=tuple((k, t) for k, t in cfg.kernel_backward if k in sc["kernels"]),
+        stop_sites=tuple(s for s in cfg.stop_sites if s in sc["sites"]),
+        param_partials=cfg.param_partials)
+
+
+def require_factory_scope(cfg, factory: str) -> None:
+    """Refuse what a single-module factory cannot act on: another module's
+    kernel override or stop site, and the combined-level options (frozen
+    modules, condensate and carry stops) -- each would be silently inert
+    there.  An ``exact`` listing is the no-op and is accepted."""
+    if cfg is None:
+        return
+    validate_physics_gradient(cfg)          # a misspelled name is reported as such
+    sc = FACTORY_SCOPE[factory]
+    foreign = ([f"kernel_backward {k}={t}" for k, t in cfg.kernel_backward
+                if k not in sc["kernels"] and t != "exact"]
+               + [f"stop_sites {s}" for s in cfg.stop_sites if s not in sc["sites"]]
+               + (["freeze_modules"] if cfg.freeze_modules else [])
+               + (["stop_condensate"] if cfg.stop_condensate else [])
+               + (["stop_carries"] if cfg.stop_carries else []))
+    if foreign:
+        raise ValueError(f"the {factory} factory acts only on kernels {list(sc['kernels'])} "
+                         f"and sites {list(sc['sites'])}; {foreign} would be "
+                         "silently inert here (set them on PhysicsConfig.gradient and "
+                         "build through make_physics)")
+
+
 def require_default_gradient(cfg, where: str) -> None:
     """Refuse a non-default config on a lane that does not implement it."""
     if cfg is not None and cfg != PhysicsGradientConfig():
