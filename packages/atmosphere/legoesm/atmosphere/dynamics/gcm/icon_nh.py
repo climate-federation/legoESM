@@ -1,3 +1,7 @@
+# Derived from ICON4Py (https://github.com/C2SM/icon4py)
+# Copyright (c) 2022-2024, ETH Zurich and MeteoSwiss. All rights reserved.
+# Used under the BSD-3-Clause license; the full notice, conditions and
+# disclaimer are in ICON4PY_LICENSE in this directory.
 """ICON nonhydrostatic dynamical core (ICON-NH) in pure JAX.
 
 Port of the ICON dynamical core (Zaengl, Reinert, Ripodas & Baldauf 2015,
@@ -764,7 +768,9 @@ class ICONNonhydrostaticModel:
         return self._step(state, jnp.asarray(dt, state.rho.dtype))
 
     def compute_dry_mass(self, state: ICONNHState) -> jax.Array:
-        """Total air mass ``sum(area * dz * rho)`` [kg]."""
+        """Air mass ``sum(area * dz * rho)`` [kg] of the dry core (the dycore
+        does not know which tracers are water; the moist column lane's
+        :meth:`ICONColumnModel.compute_dry_mass` takes them out)."""
         return total_mass(state, self.grid, self.metrics)
 
     def compute_total_energy(self, state: ICONNHState) -> jax.Array:

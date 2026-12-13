@@ -1,3 +1,7 @@
+# Derived from ICON4Py (https://github.com/C2SM/icon4py)
+# Copyright (c) 2022-2024, ETH Zurich and MeteoSwiss. All rights reserved.
+# Used under the BSD-3-Clause license; the full notice, conditions and
+# disclaimer are in ICON4PY_LICENSE in this directory.
 """ICON tracer transport (pure JAX port of icon4py ``tracer_advection``).
 
 ICON ``mo_advection_stepping`` with the configuration icon4py implements:
@@ -13,7 +17,15 @@ ICON ``mo_advection_stepping`` with the configuration icon4py implements:
 * Godunov (Marchuk) splitting whose order alternates every step; the
   intermediate air mass is built from the same dycore fluxes
   (``apply_density_increment``), so ``airmass_new = rho_new * dz`` closes the
-  continuity equation and a constant mixing ratio is kept to round-off.
+  continuity equation and a constant mixing ratio is kept to round-off.  A
+  non-positive intermediate mass fails the step (strict path,
+  :func:`advect_tracers`; icon4py has no guard).
+
+Positivity (legoESM addition, ``vertical_positivity``): each cell's PPM
+parabola is scaled about its mean (Zhang & Shu 2010) so it is non-negative
+on the cell, at every RULE 5 width; the smoothed semi-monotone limiter alone
+let q go negative (q = [1, 0, 1e-4], downward transfer 0.1: -2.34e-6).
+Identity wherever ICON's parabola is already non-negative (outside the band).
 
 Tracer mass ``sum(area * q * rho dz)`` is conserved to round-off (flux form,
 antisymmetric ``geofac_div * area``, zero boundary fluxes).
@@ -23,9 +35,12 @@ limiter's outflow selection use the dycore's ``upwind_width``; the limiter's
 ``min(1, .)`` and the PPM slope / parabola limiters use ``limiter_width``
 (0 = reference).  The Courant-number integer split (``floor``) is kept exact:
 the swept flux is continuous across integer Courant numbers, and it is a
-static-shape selection.  KNOWN DIFFERENCES: exact positivity (and the
-semi-monotonicity of PPM) hold at width 0; with the smooth default an
-undershoot is bounded by the band (see ``docs/icon_nh.md``).
+static-shape selection.  KNOWN DIFFERENCES: the semi-monotonicity of PPM
+holds at width 0; at the smooth default the semi-monotone limiter alone can
+undershoot, and the positivity scaling (``vertical_positivity``, not in ICON)
+keeps q >= 0 at every width; it changes ICON's parabola only where that
+parabola dips below zero on the cell, or within the band (see
+``docs/icon_nh.md``).
 """
 
 from __future__ import annotations
@@ -56,6 +71,11 @@ class ICONTracerConfig(NamedTuple):
     horizontal_limiter: str = "positive_definite"   # itype_hlimit = 4
     vertical: str = "ppm"                # ivadv_tracer = 3
     vertical_limiter: str = "semi_monotonic"        # itype_vlimit = 1
+    # legoESM addition (vote 2026-12-02, codex B / author B): Zhang-Shu
+    # positivity-preserving scaling of each cell's PPM parabola after the
+    # semi-monotone limiter (cell mean kept; identity where the parabola is
+    # already >= 0).  "none" = ICON.  See ``_positive_parabola``.
+    vertical_positivity: str = "parabola_scaling"
     upwind_width: float = 1e-3           # [m/s] RULE 5 (same as the dycore)
     limiter_width: float = 1e-3          # [-]   RULE 5 (ratios / mixing-ratio units)
 
@@ -69,6 +89,8 @@ def validate_tracer_config(cfg: ICONTracerConfig) -> None:
         raise ValueError(f"vertical tracer scheme {cfg.vertical!r}: only 'ppm'")
     if cfg.vertical_limiter not in ("semi_monotonic", "none"):
         raise ValueError(f"vertical_limiter {cfg.vertical_limiter!r}")
+    if cfg.vertical_positivity not in ("parabola_scaling", "none"):
+        raise ValueError(f"vertical_positivity {cfg.vertical_positivity!r}")
     validate_smoothing_width("upwind_width", cfg.upwind_width)
     validate_smoothing_width("limiter_width", cfg.limiter_width)
 
@@ -176,6 +198,34 @@ def _shift_up(x, j, fill=0.0):
     return jnp.concatenate([pad, x[:, :-j]], axis=1)
 
 
+def _positive_parabola(q, f_up, f_low, qscale, width):
+    """Zhang & Shu (2010) positivity-preserving scaling of a cell's PPM
+    parabola: ``theta`` in [0, 1] with ``q + theta (p - q) >= 0`` on the whole
+    cell for ``q >= 0``, applied to the parabola's deviation from its mean (so
+    the cell mean is unchanged: conservative, not a fixer).
+
+    ``p(x) = f_low + x (D + a6 (1 - x))`` on ``x`` in [0, 1] (``D = f_up -
+    f_low``, ``a6 = 6 (q - (f_up + f_low)/2)``); its exact minimum over the
+    cell is the smallest of the two faces and the value at the clipped
+    vertex (the clip is exact: the minimum over a closed interval is a
+    continuous function of the coefficients).  ``theta = min(1, q / (q -
+    p_min))``; the RULE 5 forms (``smooth_min_c1``, width ``width``,
+    relative) never exceed the hard ``min``, so positivity holds at every
+    width; width 0 is the hard switch.  ``theta = 1`` (identity) wherever the
+    parabola is already non-negative, outside the band."""
+    D = f_up - f_low
+    a6 = 6.0 * (q - 0.5 * (f_up + f_low))
+    safe = jnp.where(a6 != 0.0, a6, 1.0)
+    xs = jnp.where(a6 != 0.0, jnp.clip((D + a6) / (2.0 * safe), 0.0, 1.0), 0.0)
+    p_vert = f_low + xs * (D + a6 * (1.0 - xs))
+    sm = lambda a, b: smooth_min_c1(a / qscale, b / qscale, width) * qscale  # noqa: E731
+    p_min = sm(sm(f_up, f_low), p_vert)
+    den = q - p_min
+    pos = den > 0.0
+    ratio = jnp.where(pos, jnp.maximum(q, 0.0) / jnp.where(pos, den, 1.0), 2.0)
+    return smooth_min_c1(ratio, 1.0, width)
+
+
 def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfig):
     """Upward tracer mass flux at half levels ``(nC, nlev+1)`` (icon4py
     ``PiecewiseParabolicMethod._compute_numerical_flux``)."""
@@ -240,6 +290,12 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         f_low = lim * ll + (1 - lim) * f_low
     dq = 0.5 * (f_up - f_low)
     a1 = q - 0.5 * (f_up + f_low)
+    if cfg.vertical_positivity == "parabola_scaling":
+        # the parabola's deviation from the mean scaled by theta (both its
+        # odd and even parts): every swept fraction draws a non-negative
+        # amount, nested in the swept length, so q stays >= 0 at any Courant
+        theta = _positive_parabola(q, f_up, f_low, qscale, w)
+        dq, a1 = theta * dq, theta * a1
 
     # ---- Courant number at half levels (icon4py _compute_ppm4gpu_courant_number)
     z_mass = dt * mass_flx_ic                                   # (nC, nlev+1)
@@ -333,11 +389,21 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
 # 3-D step (Godunov / Marchuk splitting)
 # --------------------------------------------------------------------------- #
 
+def intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt):
+    """icon4py ``apply_density_increment``: the Marchuk intermediate air mass,
+    ``(vertical-first, horizontal-first)`` = ``(m_now + dt dF_v,
+    max(0.1 m_new, m_new) - dt dF_v)``."""
+    vinc = dt * (mass_flx_ic[:, 1:] - mass_flx_ic[:, :-1])    # bottom minus top
+    return airmass_now + vinc, jnp.maximum(0.1 * airmass_new, airmass_new) - vinc
+
+
 def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new, dt,
                   even, grid, dz, pinv, cfg: ICONTracerConfig):
     """One tracer step (icon4py ``GodunovSplittingAdvection._advect``).
-    ``even`` (traced 0/1): vertical first when 1, horizontal first when 0."""
-    vinc = dt * (mass_flx_ic[:, 1:] - mass_flx_ic[:, :-1])    # bottom minus top
+    ``even`` (traced 0/1): vertical first when 1, horizontal first when 0.
+    The intermediate air mass must be positive (checked by
+    :func:`advect_tracers`)."""
+    m_vfirst, m_hfirst = intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt)
     div_h = lambda f: op.divergence(f, grid)                  # noqa: E731
 
     def h_step(qq, m_now, m_new):
@@ -349,20 +415,63 @@ def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new
         return (qq * m_now + dt * (fl[:, 1:] - fl[:, :-1])) / m_new
 
     def vert_first(_):
-        m_ast = airmass_now + vinc
-        return h_step(v_step(q, airmass_now, m_ast), m_ast, airmass_new)
+        return h_step(v_step(q, airmass_now, m_vfirst), m_vfirst, airmass_new)
 
     def horiz_first(_):
-        m_ast = jnp.maximum(0.1 * airmass_new, airmass_new) - vinc
-        return v_step(h_step(q, airmass_now, m_ast), m_ast, airmass_new)
+        return v_step(h_step(q, airmass_now, m_hfirst), m_hfirst, airmass_new)
 
     return jax.lax.cond(even > 0.5, vert_first, horiz_first, None)
 
 
 def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metrics, pinv,
                    cfg: ICONTracerConfig):
-    """All tracers ``(nC, nlev, ntr)`` (vmapped over the tracer axis)."""
+    """All tracers ``(nC, nlev, ntr)`` (vmapped over the tracer axis).
+
+    STRICT PATH (vote 2026-12-02, codex A / author A; horizontal part codex
+    review r1): positive air masses
+    before and after the step do not make the Marchuk intermediate mass of
+    the selected order positive (a vertical mass-flux Courant number >= 1
+    against the horizontal increment).  icon4py has no guard; here a
+    non-positive intermediate mass of the order actually taken fails the
+    step (``equinox.error_if`` + a NaN poison on the tracers, the repo's
+    Kessler / Morrison strict pattern: ``error_if`` sits outside AD, so the
+    poison keeps ``jit(grad(.))`` from returning a finite gradient of an
+    invalid step) instead of dividing by it."""
+    import equinox as eqx
     f = lambda qq: advect_tracer(qq, prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic,  # noqa: E731
                                  airmass_now, airmass_new, dt, even, grid,
                                  metrics.ddqz_z_full, pinv, cfg)
-    return jax.vmap(f, in_axes=2, out_axes=2)(tracers)
+    out = jax.vmap(f, in_axes=2, out_axes=2)(tracers)
+    m_v, m_h = intermediate_airmass(prep.mass_flx_ic, airmass_now, airmass_new, dt)
+    vfirst = even > 0.5
+    # every air mass a sweep divides by: the selected intermediate one and the
+    # endpoints (codex r2: positive intermediates with a zero final mass)
+    bad_mid = (jnp.any(jnp.where(vfirst, m_v, m_h) <= 0.0) | jnp.any(airmass_new <= 0.0)
+               | jnp.any(airmass_now <= 0.0))
+    # horizontal admissibility (codex merge review r1): Miura is a one-cell
+    # scheme, so the AIR leaving a cell through its edges in the step must be
+    # less than the air mass the horizontal sweep starts from (m_now when
+    # horizontal-first, the vertical-first intermediate mass otherwise);
+    # beyond it the positive-definite limiter caps the tracer outflow below
+    # the air outflow and a constant mixing ratio is no longer kept
+    # ... with the limiter's smooth band (codex r2): the free stream needs
+    # m / out >= 1 + limiter_width / 2, where smooth_min_c1(ratio, 1) is
+    # exactly 1 (at width 0: m > out)
+    out_h = dt * jnp.sum(jnp.maximum(
+        0.0, prep.mass_flx_me[grid.c2e] * grid.geofac_div[:, :, None]), axis=1)
+    m_h_in = jnp.where(vfirst, m_v, airmass_now)
+    if cfg.horizontal_limiter == "positive_definite":
+        bad_h = jnp.any(out_h * (1.0 + 0.5 * cfg.limiter_width) >= m_h_in)
+    else:
+        bad_h = jnp.any(out_h >= m_h_in)
+    bad = bad_mid | bad_h
+    out = eqx.error_if(
+        out, bad,
+        "ICON tracer transport: inadmissible step -- the Marchuk intermediate "
+        "air mass of the selected splitting order is non-positive (vertical "
+        "mass-flux Courant number >= 1 against the horizontal mass increment), "
+        "or a final air mass is non-positive, or a cell's horizontal air "
+        "outflow reaches the air mass the horizontal sweep starts from (less "
+        "the limiter's smoothing band: horizontal Courant number >= 1); "
+        "shorten the step")
+    return out * jnp.where(bad, jnp.nan, 1.0).astype(out.dtype)

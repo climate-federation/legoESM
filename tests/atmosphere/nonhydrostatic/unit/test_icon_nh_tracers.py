@@ -125,3 +125,176 @@ def test_coupled_dycore_free_stream():
         st = model.step(st, 900.0)
     assert float(jnp.max(jnp.abs(st.tracers - 1.0))) < 1e-12
     assert float(jnp.abs(nh.tracer_mass(st, g, m) / Q0 - 1.0)[0]) < 1e-13
+
+
+# --------------------------------------------------------------------------- #
+# positivity of the vertical PPM at the smooth default (codex merge review)
+# --------------------------------------------------------------------------- #
+
+def _v_update(q, F, m, cfg, dz=None):
+    dz = jnp.ones_like(m) if dz is None else dz
+    fl = tr.vertical_tracer_flux(q, F, m, 1.0, dz, cfg)
+    return (q * m + (fl[:, 1:] - fl[:, :-1])) / (m + (F[:, 1:] - F[:, :-1])), fl
+
+
+#: RULE 5 fixture columns for the positivity scaling's min(1, .) switch:
+#: (q, upward face flux), unit masses / thicknesses
+_POS_CASES = {
+    "codex": ([1.0, 0.0, 1e-4], [0.0, 0.0, -0.1, 0.0]),
+    "smooth": ([1.0, 1.2, 1.5, 1.3, 0.9], [0.0, 0.3, -0.2, 0.4, 0.1, 0.0]),
+    "spike": ([0.0, 0.0, 2e-3, 0.0, 5e-4], [0.0, -0.4, 0.3, -0.2, 0.45, 0.0]),
+}
+
+
+def test_ppm_positive_at_the_smooth_default_codex_counterexample():
+    """q = [1, 0, 1e-4], unit masses, downward transfer 0.1 out of the empty
+    middle layer: the smoothed semi-monotone limiter alone gave -2.34e-6
+    there; with the parabola scaling q stays >= 0 (exactly 0 here)."""
+    q, F = (jnp.asarray([v]) for v in _POS_CASES["codex"])
+    m = jnp.ones_like(q)
+    qn, _ = _v_update(q, F, m, tr.ICONTracerConfig())
+    assert float(qn.min()) >= 0.0, qn
+    bad, _ = _v_update(q, F, m, tr.ICONTracerConfig(vertical_positivity="none"))
+    assert float(bad[0, 1]) < -2e-6                # the reviewed defect, planted
+
+
+def test_ppm_positive_on_random_columns_at_the_default():
+    """4000 random non-negative columns (half the cells empty, magnitudes
+    1e-6 .. 1), random masses / thicknesses, mixed-sign face fluxes with
+    each face moving < 0.45 of either neighbour's mass: q_new >= 0 at the
+    default; without the scaling it goes negative."""
+    rng = np.random.default_rng(0)
+    nC, nl = 4000, 12
+    m = rng.uniform(0.3, 3.0, (nC, nl))
+    dz = jnp.asarray(rng.uniform(0.5, 2.0, (nC, nl)))
+    q = jnp.asarray(rng.uniform(0, 1, (nC, nl)) * (rng.uniform(size=(nC, nl)) < 0.5)
+                    * 10.0 ** rng.integers(-6, 1, (nC, nl)))
+    F = np.zeros((nC, nl + 1))
+    F[:, 1:-1] = rng.uniform(-1, 1, (nC, nl - 1)) * 0.45 * np.minimum(m[:, :-1], m[:, 1:])
+    m, F = jnp.asarray(m), jnp.asarray(F)
+    qn, _ = _v_update(q, F, m, tr.ICONTracerConfig(), dz)
+    assert float(qn.min()) >= 0.0, float(qn.min())
+    bad, _ = _v_update(q, F, m, tr.ICONTracerConfig(vertical_positivity="none"), dz)
+    assert float(bad.min()) < -1e-6
+
+
+def test_ppm_positivity_scaling_hard_limit_is_identity_where_icon_is_positive():
+    """RULE 5 (1/3), width 0: theta = min(1, .) exactly; on a column whose
+    ICON parabolas are non-negative the flux is bitwise ICON's."""
+    q, F = (jnp.asarray([v]) for v in _POS_CASES["smooth"])
+    m = jnp.ones_like(q)
+    a = tr.vertical_tracer_flux(q, F, m, 1.0, m, tr.ICONTracerConfig(limiter_width=0.0))
+    b = tr.vertical_tracer_flux(q, F, m, 1.0, m, tr.ICONTracerConfig(
+        limiter_width=0.0, vertical_positivity="none"))
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+#: RULE 5 (2/3): recorded max |flux(scaling) - flux(ICON)| per fixture column
+#: at the smooth default width (measured 2026-12-02)
+_POS_GAPS = {"codex": 2.1049875e-06, "smooth": 0.0, "spike": 0.0}
+
+
+@pytest.mark.parametrize("case", sorted(_POS_CASES))
+def test_ppm_positivity_scaling_recorded_gap_at_the_default(case):
+    q, F = (jnp.asarray([v]) for v in _POS_CASES[case])
+    m = jnp.ones_like(q)
+    a = tr.vertical_tracer_flux(q, F, m, 1.0, m, tr.ICONTracerConfig())
+    b = tr.vertical_tracer_flux(q, F, m, 1.0, m,
+                                tr.ICONTracerConfig(vertical_positivity="none"))
+    gap = float(jnp.max(jnp.abs(a - b)))
+    np.testing.assert_allclose(gap, _POS_GAPS[case], rtol=1e-6, atol=1e-12)
+
+
+def test_ppm_positivity_scaling_gradient_at_the_default():
+    """RULE 5 (3/3): finite, non-zero derivative through the scaling switch."""
+    from jax.test_util import check_grads
+    q, F = (jnp.asarray([v]) for v in _POS_CASES["codex"])
+    m = jnp.ones_like(q)
+
+    def f(qq):
+        return tr.vertical_tracer_flux(qq, F, m, 1.0, m, tr.ICONTracerConfig())[:, 2]
+    g = jax.jacrev(f)(q)
+    assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0
+    check_grads(f, (q + 1e-5,), order=1, modes=("rev",), eps=1e-7)
+
+
+# --------------------------------------------------------------------------- #
+# Marchuk intermediate air mass (strict path)
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("transfer", [2.0, 1.0])
+@pytest.mark.parametrize("even", [0.0, 1.0])
+def test_nonpositive_marchuk_intermediate_mass_fails_the_step(dcmip11, transfer, even):
+    """Codex counterexample: masses [1, 1, 1] in one column, a downward
+    transfer of 2 (or exactly 1: zero denominator) from layer 0 to layer 1
+    against an opposite horizontal increment (endpoint masses unchanged):
+    the intermediate mass of either order is <= 0 -> the step fails loudly
+    instead of dividing by it.  An admissible step (transfer 0.5) passes."""
+    g, m, _, q, m0 = dcmip11
+    ok_mass = m0[0, 0]
+    F = jnp.zeros((g.n_cells, NLEV + 1)).at[0, 1].set(-transfer * ok_mass / 900.0)
+    prep = nh.ICONPrepAdv(vn_traj=jnp.zeros((g.n_edges, NLEV)),
+                          mass_flx_me=jnp.zeros((g.n_edges, NLEV)), mass_flx_ic=F)
+    pinv = tr.lsq_pseudoinverse(g)
+    m_now = m0.at[0, 1].set(ok_mass)
+    with pytest.raises(Exception, match="inadmissible step"):
+        out = tr.advect_tracers(q, prep, m_now, m_now, 900.0, even, g, m, pinv,
+                                tr.ICONTracerConfig())
+        jax.block_until_ready(out)
+    prep_ok = prep._replace(mass_flx_ic=0.5 * F / transfer)
+    out = tr.advect_tracers(q, prep_ok, m_now, m_now, 900.0, even, g, m, pinv,
+                            tr.ICONTracerConfig())
+    assert bool(jnp.all(jnp.isfinite(out)))
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+def test_horizontal_outflow_beyond_the_cell_air_mass_fails_the_step(dcmip11, even):
+    """Codex r1: positive Marchuk masses do not keep the horizontal free
+    stream when a cell's air outflow exceeds its air mass (the limiter caps
+    the tracer outflow at the cell's tracer content: q = 1 is lost).  A cell
+    whose edges all export, in total, twice its air mass fails the step;
+    with half its mass it passes and q = 1 is kept."""
+    g, m, _, _, m0 = dcmip11
+    c = 0
+    e = np.asarray(g.c2e[c])
+    gd = np.asarray(g.geofac_div[c])                # edge length * orientation / area
+    pinv = tr.lsq_pseudoinverse(g)
+    q1 = jnp.ones((g.n_cells, NLEV, 1))
+
+    def run(frac):
+        # outward air flux on each edge of cell c: sum = frac * m0[c] / dt
+        f = np.zeros((g.n_edges, NLEV))
+        for j in range(3):
+            f[e[j]] = frac * np.asarray(m0[c]) / (900.0 * 3 * abs(gd[j])) * np.sign(gd[j])
+        mfl = jnp.asarray(f)
+        prep = nh.ICONPrepAdv(vn_traj=jnp.zeros((g.n_edges, NLEV)), mass_flx_me=mfl,
+                              mass_flx_ic=jnp.zeros((g.n_cells, NLEV + 1)))
+        mnew = m0 - 900.0 * op.divergence(mfl, g)
+        return tr.advect_tracers(q1, prep, m0, mnew, 900.0, even, g, m, pinv,
+                                 tr.ICONTracerConfig()), mnew
+    for ok in (0.5, 0.999):            # 0.999: just outside the smooth band
+        out, mnew = run(ok)
+        assert float(mnew.min()) > 0.0
+        np.testing.assert_allclose(np.asarray(out), 1.0, rtol=1e-12)
+    # 0.99975: inside the limiter's band (codex r2: q -> 1.125 there), 2.0
+    for bad in (0.99975, 2.0):
+        with pytest.raises(Exception, match="inadmissible step"):
+            jax.block_until_ready(run(bad)[0])
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+def test_zero_final_air_mass_fails_the_step(dcmip11, even):
+    """Codex r2: masses [1, 1, 1], zero horizontal flux, a downward transfer
+    of exactly the top layer's mass: horizontal-first intermediate masses are
+    positive, the FINAL top mass is 0 -> the step fails, not 0/0."""
+    g, m, _, q, m0 = dcmip11
+    mass = m0.at[0, 1].set(m0[0, 0])
+    F = jnp.zeros((g.n_cells, NLEV + 1)).at[0, 1].set(-m0[0, 0] / 900.0)
+    prep = nh.ICONPrepAdv(vn_traj=jnp.zeros((g.n_edges, NLEV)),
+                          mass_flx_me=jnp.zeros((g.n_edges, NLEV)), mass_flx_ic=F)
+    mnew = mass + 900.0 * (F[:, 1:] - F[:, :-1])
+    assert float(mnew[0, 0]) == 0.0
+    with pytest.raises(Exception, match="inadmissible step"):
+        jax.block_until_ready(tr.advect_tracers(q, prep, mass, mnew, 900.0, even, g, m,
+                                                tr.lsq_pseudoinverse(g),
+                                                tr.ICONTracerConfig()))
