@@ -59,6 +59,10 @@ from legoesm.grids.gaussian import (
     sh_synthesis_H,
     spectral_gradient_3d,
 )
+# Spectral PE's name for the shared exponential filter (one implementation in
+# grids.gaussian, also used by spectral SW / NH); kept under this name because
+# the AIMIP / SFNO / training drivers import it from here.
+from legoesm.grids.gaussian import exponential_spectral_filter as compute_spectral_filter
 from legoesm.core.conservation import (
     apply_physics_water_mass,
     gridded_energy_fixer_dT,
@@ -1335,33 +1339,6 @@ def spectral_pe_tendencies(
         phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
         tracers=tracers_tend,
     )
-
-
-def compute_spectral_filter(ls, n_max, order=8, cutoff_fraction=0.65):
-    """Compute an exponential spectral filter.
-
-    Applies exp(-alpha * (n/n_max)^order) where alpha is chosen so that
-    the filter value at n_max equals cutoff_fraction.
-
-    Parameters
-    ----------
-    ls : jax.Array, shape (n_sh,)
-        Total wavenumber for each spectral coefficient.
-    n_max : int
-        Maximum wavenumber.
-    order : int
-        Filter order (higher = sharper cutoff).
-    cutoff_fraction : float
-        Filter value at n=n_max.
-
-    Returns
-    -------
-    filter : jax.Array, shape (n_sh,)
-        Multiplicative filter in [cutoff_fraction, 1].
-    """
-    alpha = -jnp.log(cutoff_fraction)
-    ratio = ls / n_max
-    return jnp.exp(-alpha * ratio**order)
 
 
 def compute_sponge_factor(sigma_full, sponge_sigma, sponge_tau, dt):
