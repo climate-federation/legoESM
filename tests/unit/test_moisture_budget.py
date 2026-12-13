@@ -136,10 +136,16 @@ class TestMoistureBudgetTracker:
         tracker.update(jnp.full((2, 2, 3), 0.008), p_s, dsigma, zero,
                        evap=zero, elapsed_seconds=1800.0)
         assert np.isnan(tracker.dW_dt[2])
+        assert np.isnan(tracker.residual[2])
         # a real interval afterwards measures a finite (drying) tendency again
         tracker.update(jnp.full((2, 2, 3), 0.007), p_s, dsigma, zero,
                        evap=zero, elapsed_seconds=5400.0)
         assert np.isfinite(tracker.dW_dt[3]) and tracker.dW_dt[3] < 0.0
+        # the NaN branch still advances the stored sample: dt = 5400 - 1800
+        np.testing.assert_allclose(
+            tracker.dW_dt[3],
+            (tracker.column_water[3] - tracker.column_water[2]) / 3600.0,
+            rtol=1e-12)
         assert np.isfinite(tracker.residual[3])
 
     def test_summary_format(self):
