@@ -1177,14 +1177,17 @@ class SpectralCompressibleEulerModel:
                     "spectral_filter_order must be a positive int, got "
                     f"{self.config.spectral_filter_order!r}")
             # Host float64 build, stored at the grid's runtime dtype (the
-            # spectral-SW recipe: no device float64 op on TPU/MPS).
-            self._spectral_filter = jnp.asarray(
+            # spectral-SW recipe: no device float64 op on TPU/MPS) and on the
+            # grid's device, like the dealias mask (CPU when Metal places
+            # the spectral grid there).
+            self._spectral_filter = jax.device_put(
                 exponential_spectral_filter(
                     np.asarray(self.grid.ls, dtype=np.float64),
                     float(self.grid.n_max),
                     order=self.config.spectral_filter_order,
-                    cutoff_fraction=float(_sfs), xp=np),
-                dtype=self.grid.Pnm.dtype)
+                    cutoff_fraction=float(_sfs), xp=np,
+                ).astype(np.dtype(self.grid.Pnm.dtype)),
+                next(iter(self.grid.Pnm.devices())))
         self._dealias_state = None
         if self.config.dealiasing_fraction > 0.0:
             self._dealias_state = dealiasing_mask(

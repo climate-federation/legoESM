@@ -106,6 +106,7 @@ def test_nh_filter_off_by_default(grid):
     assert m._spectral_filter is None
     on, _ = _nh(grid, spectral_filter_strength=0.1)
     assert on._spectral_filter.dtype == on.grid.Pnm.dtype
+    assert on._spectral_filter.devices() == on.grid.Pnm.devices()   # lives with the grid
     out = m._apply_spectral_filter(st)
     assert out is st
 
