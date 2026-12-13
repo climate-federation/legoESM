@@ -471,3 +471,16 @@ def test_strict_predicate_rejects_an_overflowing_intermediate_mass(dcmip11):
     assert not bool(jnp.all(jnp.isfinite(m_v)))
     assert bool(tr.inadmissible_transport_step(prep, m0, m0, 300.0, 1.0, g,
                                                tr.ICONTracerConfig()))
+
+
+def test_ppm_count_and_fraction_carried_apart_float32():
+    """Codex r6: masses [1, 1-e, 1] (e = 2^-24), unit tracer and timestep,
+    upward face fluxes [0, 1, 2e, 0] in float32: packing the swept-cell count
+    and the fraction into one float rounded the count up and doubled the
+    constant tracer; carried apart, the free stream holds."""
+    e = np.float32(2.0 ** -24)
+    m = jnp.asarray([[1.0, 1.0 - e, 1.0]], jnp.float32)
+    F = jnp.asarray([[0.0, 1.0, 2.0 * e, 0.0]], jnp.float32)
+    q = jnp.ones((1, 3), jnp.float32)
+    qn, _ = _v_update(q, F, m, tr.ICONTracerConfig(), jnp.ones((1, 3), jnp.float32))
+    np.testing.assert_allclose(np.asarray(qn), 1.0, rtol=1e-5)

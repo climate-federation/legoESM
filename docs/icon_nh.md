@@ -399,6 +399,16 @@ advection fluxes) and its derivative carries NaN times the tangents of every
 input, so neither a dynamics-only consumer nor `jit(grad(.))` of any output
 can see a rejected step as finite.  The PPM column scale `qscale` is
 differentiated (no `stop_gradient`): the flux is homogeneous of degree 1 in q.
+The positivity bound is `p_min = smooth_min(f_up, f_low) - g`, `g` the convex
+vertex's dip below the lower face (0 when clipped or concave): continuous
+through zero curvature (codex r5).  Known gap (codex r6 MEDIUM, recorded, not
+changed): the hard face minimum inside `g` leaves a derivative kink where the
+faces tie while the convex vertex is active; a C1 replacement must stay a
+LOWER bound on the parabola's minimum (positivity) and none was found that is
+also continuous at zero curvature.  The PPM Courant count and fraction are
+carried apart (codex r6: packed into icon4py's single `z_cfl`, float32 rounded
+the count up and doubled a constant tracer); bitwise icon4py's for
+|Courant| < 1.
 
 ## Dissipative heating (legoESM addition, `ICONNHConfig.dissipative_heating`)
 

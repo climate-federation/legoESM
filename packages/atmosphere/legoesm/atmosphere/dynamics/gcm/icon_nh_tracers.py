@@ -358,7 +358,12 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     # guarded denominators (the wall faces have zero-padded donors): no 0/0,
     # so reverse mode stays finite at the lid and the surface
     frac_b = jnp.where(pos, _qdiv(zm, jnp.where(pos & (jks_mass_b > 0), jks_mass_b, 1.0)), 0.0)
-    cfl_b = cfl + jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
+    # the swept-cell COUNT and the fractional remainder are carried apart
+    # (codex r6): packed into one float (icon4py's z_cfl) the fraction is lost
+    # to rounding near integer Courant numbers in float32 and the integer part
+    # can round up (a constant tracer then doubled); identical in exact
+    # arithmetic, and bitwise icon4py's for |Courant| < 1
+    cnt_b, frc_b = cfl, jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
     neg = ~pos
     zm = z_mass
     cfl = jnp.zeros_like(z_mass)
@@ -372,16 +377,15 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         jks_mass_a = jnp.where(hit, m_above[j + 1], jks_mass_a)
         flag = hit
     frac_a = jnp.where(neg, _qdiv(zm, jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0)), 0.0)
-    cfl_a = cfl + jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
-    z_cfl = jnp.where(pos, cfl_b, 0.0) + jnp.where(neg, cfl_a, 0.0)
+    cnt_a, frc_a = cfl, jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
     inner = (kk >= 1) & (kk <= nlev - 1)
-    z_cfl = jnp.where(inner, z_cfl, 0.0)
 
     # ---- fractional flux (icon4py _compute_ppm4gpu_fractional_flux)
     wsign = jnp.where(pos, 1.0, -1.0)
-    abs_cfl = wsign * z_cfl                 # = |z_cfl|, with a nonzero slope at 0
-    js = jnp.floor(abs_cfl)
-    cfrac = abs_cfl - js
+    # |z_cfl| = js + cfrac: the count (exact integer) and the fraction (with a
+    # nonzero slope at 0) taken apart, never through floor(js + cfrac)
+    js = jnp.where(inner, jnp.where(pos, cnt_b, -cnt_a), 0.0)
+    cfrac = jnp.where(inner, jnp.where(pos, frc_b, -frc_a), 0.0)
     # icon4py masks cfrac == 0; its contribution is then exactly 0 in value, so
     # the donor is kept active there (a nonzero derivative at zero / integer
     # Courant numbers, e.g. for AD from a state at rest)
@@ -444,11 +448,11 @@ def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new
 
     def h_step(qq, m_now, m_new):
         fl = horizontal_tracer_flux(qq, vn_traj, mass_flx_me, m_now, dt, grid, pinv, cfg)
-        return (qq * m_now - dt * div_h(fl)) / m_new
+        return _qdiv(qq * m_now - dt * div_h(fl), m_new)
 
     def v_step(qq, m_now, m_new):
         fl = vertical_tracer_flux(qq, mass_flx_ic, m_now, dt, dz, cfg)
-        return (qq * m_now + dt * (fl[:, 1:] - fl[:, :-1])) / m_new
+        return _qdiv(qq * m_now + dt * (fl[:, 1:] - fl[:, :-1]), m_new)
 
     def vert_first(_):
         return h_step(v_step(q, airmass_now, m_vfirst), m_vfirst, airmass_new)
