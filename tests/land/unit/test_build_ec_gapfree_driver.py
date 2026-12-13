@@ -31,7 +31,7 @@ def _synthetic_hourly(days: int = 40):
 
 def test_clean_fluxnet_sentinel():
     m = _mod()
-    out = m._clean_fluxnet(np.array([1.0, -9999.0, 3.0, -9999.0]))
+    out = m.clean_fluxnet(np.array([1.0, -9999.0, 3.0, -9999.0]))
     assert np.isnan(out[1]) and np.isnan(out[3])
     assert out[0] == 1.0 and out[2] == 3.0
 

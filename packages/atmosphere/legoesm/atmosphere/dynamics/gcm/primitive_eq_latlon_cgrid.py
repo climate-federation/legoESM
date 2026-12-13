@@ -117,6 +117,7 @@ from legoesm.core.operators_fv_latlon import (
 
 from legoesm.grids.halo_latlon import pad_halo_latlon_3d
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 import inspect
 
 
@@ -370,6 +371,10 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # False is the pre-2026-11-28 open budget (byte-identical).  Appended
     # LAST.
     frictional_heating: bool = True
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -993,11 +998,19 @@ def latlon_legacy_pe_tendencies(
     else:
         p_full = pressure_from_sigma(sigma_coord.sigma_full, p_s)
 
+    # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
+    # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
+    # advected variable stays T.  No q_v: Tv IS T (the dry path, bitwise).
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        moist_density_temperature)
+    Tv = moist_density_temperature(T, tracers, config.condensate_species)
+    _is_moist = Tv is not T
+
     # --- 2. Geopotential via hydrostatic integration ---
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     # --- 3. KE at cell centres from C-grid face velocities ---
     u_c = _face_to_cell_u(u)
@@ -1148,8 +1161,10 @@ def latlon_legacy_pe_tendencies(
         _T_lat_pad, _u_lat_pad, _dp_lat_pad = pad_with_pole_bc_lat_multi(
             (T, u, dp), halo=1)
 
-    T_u = interp_cell_to_uface(T)
-    T_v = interp_cell_to_vface_halo(T, f_pad=_T_lat_pad)
+    # PGF face temperatures: T_v (the halo pad is T's; a moist T_v pads itself)
+    T_u = interp_cell_to_uface(Tv)
+    T_v = (interp_cell_to_vface_halo(T, f_pad=_T_lat_pad) if not _is_moist
+           else interp_cell_to_vface_halo(Tv))
 
     # Momentum pressure-gradient correction ``-R_d T grad_eta(ln p)``:
     # sigma:  grad_eta(ln p) = grad(ln p_s) — exact.
@@ -1310,7 +1325,7 @@ def latlon_legacy_pe_tendencies(
         # below (shared field).  Default OFF pending the #1029(b) lid
         # treatment — see the config-field comment.
         from legoesm.grids.vertical import sb81_omega_over_p_dyn
-        adiabatic = kappa * T * sb81_omega_over_p_dyn(
+        adiabatic = kappa * Tv * sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
     else:
         if _hybrid:
@@ -1321,7 +1336,7 @@ def latlon_legacy_pe_tendencies(
         # Tiny epsilon prevents division by zero without suppressing physics
         # at the model top (the old p_floor=100 Pa clamp distorted heating
         # for all levels with p < 100 Pa).
-        adiabatic = kappa * T * omega / (p_full + 1e-10)
+        adiabatic = kappa * Tv * omega / (p_full + 1e-10)
 
     # v · grad_eta(ln p) at cell centres (average face gradients to centres).
     # #1029: the thermodynamic conversion MUST difference the SAME discrete
@@ -1342,7 +1357,7 @@ def latlon_legacy_pe_tendencies(
         dln_dy_cc = _face_to_cell_v(
             jnp.broadcast_to(dln_dy[:, :, jnp.newaxis], v.shape))
         v_dot_grad_lnps = u_c * dln_dx_cc + v_c * dln_dy_cc
-    adiabatic = adiabatic + kappa * T * v_dot_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
 
     dT_dt = horiz_adv_T + vert_adv_T + adiabatic
     tracer_tends = latlon_tracer_tendencies(
@@ -1518,7 +1533,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         from legoesm.core.conservation import dry_surface_pressure
         acc = conservation_accumulator()
         _grid = self.grid if grid is None else grid
-        ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord)
+        ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord,
+                                      water_names=("q_v",) + tuple(self.config.condensate_species))
         return jnp.sum(ps_dry.astype(acc) * _grid.area.astype(acc))
 
     def tendencies(self, state: CGridLatLonHydrostaticState):
@@ -1940,8 +1956,16 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if _as83 and as83_lid_moves(sigma_coord):
                 # Moving lid (as83 on sigma): the lid work of the window is a
                 # physical exchange, kept by the fixer target (E(pre) + W).
+                # moist: the lid geopotential is that of the T_v column (the
+                # core's hydrostatics), so the window work takes T_v.
+                from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+                    moist_density_temperature as _tv)
                 _lid = as83_lid_window_work(
-                    sigma_coord, _pre[0], _pre[3], state_new.T, state_new.p_s,
+                    sigma_coord,
+                    _tv(_pre[0], state_c.tracers, self.config.condensate_species),
+                    _pre[3],
+                    _tv(state_new.T, state_new.tracers, self.config.condensate_species),
+                    state_new.p_s,
                     state_new.phis)
             _dT_fix = gridded_energy_fixer_dT(
                 _pre, _cc(state_new), grid, sigma_coord, lid_work=_lid, ke=_ke)
@@ -2094,7 +2118,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # (GLM 2026-09-28: D on dp(p_s+dps) would be silently
             # inconsistent with the scheme's diagnosed precipitation)
             tracers_new, p_s_new = apply_physics_water_mass(
-                state.tracers, dq_dt, state.p_s, sigma_coord, dt)
+                state.tracers, dq_dt, state.p_s, sigma_coord, dt,
+                water_names=("q_v",) + tuple(self.config.condensate_species))
         p_s_new = p_s_new + dps
         v_new = self.wall_v(v_new, pole_v_bc_masks)
         return state._replace(u=u_new, v=v_new, T=T_new, p_s=p_s_new,
@@ -2147,7 +2172,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # column through the physics and the fixer must not refill it
             # (user decision 2026-09-28; the MPAS-lane fixers likewise)
             from legoesm.core.conservation import dry_surface_pressure
-            ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord)
+            ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord,
+                                          water_names=("q_v",) + tuple(self.config.condensate_species))
             if target_mass is not None:
                 # Closure-constant target → only ``mass_new`` is reduced.
                 area = grid.area.astype(acc)
@@ -2160,7 +2186,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # this via ``batch_global_area_sums``).  Under lat-band SPMD
                 # this psum's across the "lat" axis (the global numerator).
                 pre_dry = dry_surface_pressure(
-                    pre_state.p_s, pre_state.tracers or None, sigma_coord)
+                    pre_state.p_s, pre_state.tracers or None, sigma_coord,
+                    water_names=("q_v",) + tuple(self.config.condensate_species))
                 mass_target, mass_new = batch_global_area_sums(
                     [pre_dry, ps_dry], grid,
                 )
@@ -2254,7 +2281,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # partition-independent reference: the GLOBAL mean cell area
                 area_ref=(latlon_decomposition_sum(grid.area)
                           / latlon_decomposition_sum(jnp.ones_like(grid.area))),
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                condensate=self.config.condensate_species)
             state = state._replace(tracers=_tr_out, T=_T_out)
 
         # #1675: the mass fixer's accumulate-dtype correction promotes ``p_s``
@@ -2327,7 +2355,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 acc = conservation_accumulator()
                 _tr = ({k: f.data for k, f in state.tracers.items()}
                        if state.tracers else None)
-                _ps_dry = dry_surface_pressure(state.p_s.data, _tr, self.sigma_coord)
+                _ps_dry = dry_surface_pressure(state.p_s.data, _tr, self.sigma_coord,
+                                               water_names=("q_v",) + tuple(self.config.condensate_species))
                 self._target_mass = jnp.sum(
                     _ps_dry.astype(acc) * self.grid.area.astype(acc)
                 )

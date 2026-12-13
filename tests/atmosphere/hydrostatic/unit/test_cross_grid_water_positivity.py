@@ -216,7 +216,10 @@ def test_mpas_step_positivity_global_residual_is_area_weighted():
     state = MPASHydrostaticState(
         u=Field(jnp.zeros((mesh.nEdges, nlev)), name="u",
                 dims=("nEdges", "nlev"), units="m/s"),
-        T=Field(jnp.full((nc, nlev), 300.0), name="T",
+        # Moisture enters the buoyancy (density temperature): a VIRTUALLY
+        # isothermal rest state (T_v = 300 K everywhere) keeps the column at
+        # rest, so positivity stays the only tracer change of the step.
+        T=Field(300.0 / (1.0 + (1.0 / constants.epsilon - 1.0) * qv), name="T",
                 dims=("nCells", "nlev"), units="K"),
         p_s=Field(jnp.full((nc,), 1.0e5), name="p_s", dims=("nCells",),
                   units="Pa"),

@@ -331,6 +331,13 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # above covers both canopy configs) and the applier itself.
         ("packages/land/legoesm/land/canopy/clm_ml_interface.py",
          "_apply_turbulence_scheme"),
+        # CLM-ML soil_resistance_scheme ("sl14" | "fixed"): a typo would silently
+        # run the fixed 2000 s/m (no soil-water response).  Guarded at the
+        # config validate() and in the stub builder.
+        ("packages/land/legoesm/land/canopy/clm_ml_interface.py", "_build_stubs"),
+        # SoilGridConfig.fill_depth_by ("dz_top" | "growth_factor"): a typo
+        # would silently keep the old top layer.
+        ("packages/land/legoesm/land/soil_grid.py", "make_soil_grid"),
         # GenBE horizontal_scheme ("explicit" | "implicit_matern", #1819).
         ("packages/ml/legoesm/da/gen_be.py", "__init__"),
         ("packages/ml/legoesm/ml/physics/model.py", "_validate_microphysics_scheme"),

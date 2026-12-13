@@ -91,8 +91,13 @@ class TestZeroMeanTendency:
         uncorrected_sum = abs(float(global_area_sum(data, small_grid)))
         corrected = zero_mean_tendency(data, small_grid)
         corrected_sum = abs(float(global_area_sum(corrected, small_grid)))
-        # Correction should reduce the global sum by at least 6 orders of magnitude
-        assert corrected_sum < uncorrected_sum * 1e-6 or corrected_sum < 0.1
+        # Correction should reduce the global sum by at least 6 orders of
+        # magnitude, or to the rounding floor of the area-weighted sum (fp32:
+        # with exact float64-built areas the residual is ~eps * sum|a*x|).
+        roundoff = 4 * float(jnp.finfo(data.dtype).eps) * float(
+            jnp.sum(jnp.abs(small_grid.area * data)))
+        assert (corrected_sum < uncorrected_sum * 1e-6 or corrected_sum < 0.1
+                or corrected_sum <= roundoff)
 
     def test_3d_zero_mean(self, small_grid):
         """3D tendency: correction reduces per-level global integrals."""
@@ -150,7 +155,10 @@ class TestConservationFixers:
         fixed = fix_mass_hydrostatic_target(state_new, target_mass, small_grid)
         mass_fixed = global_integral(fixed.p_s, small_grid)
         rel_err = float(jnp.abs(mass_fixed - target_mass) / target_mass)
-        assert rel_err < 1e-10, f"Relative error = {rel_err}"
+        # fp32 (x64 off): exact to rounding, not to 1e-10.
+        tol = (1e-10 if mass_fixed.dtype == jnp.float64
+               else 2 * float(jnp.finfo(mass_fixed.dtype).eps))
+        assert rel_err < tol, f"Relative error = {rel_err}"
 
 
 class TestDifferentiability:

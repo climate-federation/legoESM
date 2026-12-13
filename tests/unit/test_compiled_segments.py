@@ -159,7 +159,7 @@ _OPTIONAL_CARRY_FIELDS = (
     "tke", "qke", "gwd_spectrum", "cloud_fraction", "land_ml", "w_land", "snow",
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
-    "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev",
+    "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev", "zm_pblh_prev",
 )
 
 
@@ -223,6 +223,10 @@ def _mock_step_unified_stateful(
         phys_out = phys_out._replace(
             gwd_spectrum=(0.5 * gwd_spectrum).astype(gwd_spectrum.dtype),
         )
+    if kwargs.get("zm_pblh_prev") is not None:
+        # ZM's lagged PBL height: advance by 1 m per step so a dropped /
+        # reseeded carry is observable.
+        phys_out = phys_out._replace(pblh=kwargs["zm_pblh_prev"] + 1.0)
     if kwargs.get("zc_T_prev") is not None:
         # Sundqvist gscond carry (#2781): advance each member by a distinct
         # increment so a dropped / reseeded / swapped member is observable.
@@ -1276,6 +1280,28 @@ class TestStatefulPhysicsCarry:
             assert out.zc_p_s_prev.shape == out.p_s.shape
         args = _make_segment_fn_args()   # stateless mock publishes no carry
         with pytest.raises(ValueError, match="gscond state"):
+            build_segment_fn(**args)(carry0(), 1, _FORCING)
+
+    def test_zm_pblh_carry_advances_across_scan_and_segments(self):
+        """ZM's lagged PBL height is fed to step_unified and written back
+        every step: n steps (one or two segments) from the zero cold-start
+        seed give n m; a carry the physics does not publish refuses."""
+        from legoesm.driver.compiled_segments import zm_pblh_seeds
+        run_segment = build_segment_fn(**self._stateful_args())
+
+        def carry0():
+            c = self._make_stateful_carry()
+            return c._replace(**zm_pblh_seeds("zhang_mcfarlane", c.p_s))
+
+        assert not np.any(np.asarray(carry0().zm_pblh_prev))
+        r5 = run_segment(carry0(), 5, _FORCING)
+        r2 = run_segment(run_segment(carry0(), 3, _FORCING), 2, _FORCING)
+        for out in (r5, r2):
+            np.testing.assert_allclose(np.asarray(out.zm_pblh_prev), 5.0)
+            assert out.zm_pblh_prev.shape == out.p_s.shape
+        assert zm_pblh_seeds("tiedtke", carry0().p_s) == {}
+        args = _make_segment_fn_args()   # stateless mock publishes no pblh
+        with pytest.raises(ValueError, match="PBL height"):
             build_segment_fn(**args)(carry0(), 1, _FORCING)
 
     def test_segmented_matches_single_segment_stateful(self):

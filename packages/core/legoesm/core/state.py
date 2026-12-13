@@ -747,6 +747,14 @@ class MPASOceanState(NamedTuple):
     # chain): zero behaviour change for every existing MPAS run/restart.
     # APPENDED LAST so positional/tuple consumers keep their field order.
     tke: Field | None = None
+    # Explicit sink/source of the depth-dependent tracer step
+    # (MPASOceanConfig.tracer_dt_level_ratio): per column, the cumulative
+    # content the acceleration itself added, sum_k h*dT [K m] and sum_k h*dS
+    # [psu m] (RULE 0 sink: area * (sum_k h*T - accel_heat) closes wherever
+    # the unaccelerated step conserves; see MPASOceanConfig).  Seeded to zero by MPASOceanModel.seed_accel_sink when the
+    # ratio is set; None otherwise (no change to any other run's carry).
+    accel_heat: Field | None = None
+    accel_salt: Field | None = None
 
 
 class MPASOceanTendencies(NamedTuple):

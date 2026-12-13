@@ -19,13 +19,17 @@ At every coupling boundary of duration ``coupling_dt``:
   ``(g / dp_low) * evap * coupling_dt`` while removing latent heat
   ``lhflx = L_v * evap`` from the ocean/surface and subtracting ``evap`` from
   ocean freshwater ``precip - evap``.
-* Surface wind stress ``(tau_x, tau_y)`` decelerates the lowest atmospheric
-  wind by ``-(g / dp_low) * tau * coupling_dt`` and accelerates the 3-D ocean
-  surface layer by the equal-and-opposite stress.
+* Prescribed precipitation ``precip_total`` leaves ``q_v[..., -1]`` over wet
+  cells, condensing there (heating by ``L_v * precip``) so it leaves at zero
+  moist enthalpy, and enters the ocean freshwater (or ``slab_water_int``).
+* Surface wind stress ``(tau_x, tau_y)`` changes the lowest atmospheric
+  momentum by ``tau * coupling_dt`` per unit area and the ocean by the
+  equal-and-opposite stress (or ``slab_momentum_int``).  Kinetic energy the
+  layer loses beyond the work done on the surface current is returned as heat.
 
-Consequently, over every coupling window:
+Consequently, over every coupling window (slab ocean, ocean at rest):
 
-    ΔH_atm_dry + ΔH_atm_latent + ΔH_ocean - ∫ Q_freeze dt == ∫ (R_abs + Q_flux) dt
+    ΔH_atm_dry + ΔH_atm_latent + ΔKE_atm + ΔH_ocean - ∫ Q_freeze dt == ∫ (R_abs + Q_flux) dt
 
 closes to IEEE-754 floating-point round-off (``~1e-13`` relative in ``float64``).
 """
@@ -72,6 +76,12 @@ class CoupledFunctionalCarry(NamedTuple):
         [J/m²] on the ocean grid for exact budget verification.
     freeze_int : jax.Array or None
         Area-local time-integrated slab freezing clamp energy [J/m²].
+    slab_water_int : jax.Array or None
+        Atmosphere-grid time-integrated water into the slab, ``∫(P - E) dt``
+        [kg/m²]; zero for a 3-D ocean, which stores its own freshwater.
+    slab_momentum_int : jax.Array or None
+        Atmosphere-grid time-integrated momentum into the slab, ``∫ -tau dt``
+        [N s/m²], shape ``(2, ...)`` for (x, y); zero for a 3-D ocean.
     """
 
     atm_state: Any
@@ -80,6 +90,8 @@ class CoupledFunctionalCarry(NamedTuple):
     sfc_state: SurfaceState | None = None
     net_rad_abs_int: jax.Array | None = None
     freeze_int: jax.Array | None = None
+    slab_water_int: jax.Array | None = None
+    slab_momentum_int: jax.Array | None = None
 
 
 def _get_data(x):
@@ -175,6 +187,30 @@ def _extract_ocean_surface_Kuv(ocean_state) -> tuple[jax.Array, jax.Array, jax.A
     return sst, u_c, v_c, True
 
 
+def _cgrid_face_impulse(impulse, mass, axis):
+    """Cell impulses [N s] and column masses [kg] -> (face impulse, face mass) on
+    the INTERIOR faces along ``axis``: each cell gives half its impulse to each
+    adjacent face.  ``axis=1`` is periodic (n faces, face i between cells i-1
+    and i); ``axis=0`` has pole walls, so a pole row gives ALL of its impulse to
+    its single interior face (faces 1..n-1).  Face impulses sum exactly to the
+    cell impulses, and face mass is half of each neighbour's mass."""
+    if axis == 1:
+        return (0.5 * (jnp.roll(impulse, 1, axis=1) + impulse),
+                0.5 * (jnp.roll(mass, 1, axis=1) + mass))
+    north = (0.5 * impulse).at[0].set(impulse[0])
+    south = (0.5 * impulse).at[-1].set(impulse[-1])
+    return north[:-1] + south[1:], 0.5 * (mass[:-1] + mass[1:])
+
+
+def _cgrid_face_ke_to_cells(dke_face, axis):
+    """Face kinetic-energy changes [J] -> cells, half to each adjacent cell
+    (exact partition of the face total)."""
+    if axis == 1:
+        return 0.5 * (dke_face + jnp.roll(dke_face, -1, axis=1))
+    pad = jnp.zeros_like(dke_face[:1])
+    return 0.5 * (jnp.concatenate([pad, dke_face]) + jnp.concatenate([dke_face, pad]))
+
+
 def _apply_atm_surface_flux_tendency(
     atm_state,
     q_v: jax.Array,
@@ -183,74 +219,101 @@ def _apply_atm_surface_flux_tendency(
     shflx: jax.Array,
     lhflx: jax.Array,
     evap: jax.Array,
+    precip: jax.Array,
     tau_x: jax.Array,
     tau_y: jax.Array,
+    work_sfc: jax.Array,
     dt: float,
-    apply_momentum: bool = True,
+    cell_area: jax.Array | None = None,
 ):
-    """Apply conservative surface heat, moisture, and momentum tendencies to lowest atm level.
+    """Apply the surface exchange to the lowest atmospheric layer, closing
+    water, moist enthalpy plus kinetic energy, and momentum exactly.
 
-    When the bulk scheme uses Kirchhoff temperature-dependent ``L_v(T_sfc)``,
-    ``lhflx`` differs slightly from ``constants.L_v * evap``; crediting the
-    exact remainder ``lhflx - constants.L_v * evap`` to dry enthalpy preserves
-    ``c_pd * dT + constants.L_v * dq_v == (g / dp_low) * (shflx + lhflx) * dt``
-    to machine precision across the air-sea interface.
+    Signs: ``shflx``/``lhflx``/``evap`` positive upward (into the atmosphere);
+    ``precip`` [kg/m²/s] positive downward (leaves the atmosphere); ``tau`` is
+    the stress ON the atmosphere (``ocean_tile_response`` convention), so the
+    atmospheric tendency is ``+tau * g / dp_low`` and the surface receives
+    ``-tau``.  ``work_sfc`` [J/m²] is the work that stress does on the surface
+    current over ``dt``, on this grid.
+
+    * Water: ``dq_low = (g / dp_low) * (evap - precip) * dt``.
+    * Precipitation condenses in the lowest layer before leaving: it heats the
+      layer by ``L_v * precip`` so ``c_pd T + L_v q_v`` is unchanged by its
+      removal and the rain leaves at zero enthalpy.
+    * ``lhflx - L_v * evap`` (Kirchhoff ``L_v(T_sfc)`` remainder) is credited to
+      dry enthalpy, so ``c_pd dT + L_v dq_v`` equals the turbulent heat input.
+    * Momentum: the column impulse ``tau * dt`` per unit area.  On C-grid faces
+      each cell's impulse ``A * tau * dt`` is split half to each adjacent face
+      (pole rows: all to their one interior face) and divided by the face mass
+      ``half of each neighbour's A * dp_low / g``, so face momentum sums to the
+      cell impulses; ``cell_area`` [m²] is required there.
+    * Friction heating: the kinetic energy the layer loses beyond the work done
+      on the surface current (``work_sfc``) heats the same layer, so
+      atmospheric total energy changes by exactly the turbulent heat input
+      minus the work given to the surface.
     """
     inv_mass = constants.g / dp_low
-    T_arr = _get_data(atm_state.T)
-    dT = inv_mass * ((shflx + lhflx - constants.L_v * evap) / constants.c_pd) * dt
-    T_new = T_arr.at[..., -1].add(dT)
-    q_new = q_v.at[..., -1].add(inv_mass * evap * dt)
+    m_low = dp_low / constants.g
 
-    updates = {"T": _replace_data(atm_state.T, T_new)}
-    if apply_momentum:
-        # ``ocean_tile_response`` returns surface stress ON the atmosphere
-        # (eastward wind -> negative tau_x -> decelerates eastward wind), so
-        # atmospheric tendency is +tau * g / dp_low * dt.
-        def _apply_uv(u_field, v_field, u_key, v_key):
-            u_arr = _get_data(u_field)
-            v_arr = _get_data(v_field)
-            if u_arr.shape[0] == dp_low.shape[0] and u_arr.shape[1] == dp_low.shape[1] + 1:
-                # Interpolate stress and lowest-layer pressure thickness separately
-                # to C-grid u-faces so unequal neighboring column masses conserve
-                # equal-and-opposite momentum exchange (g * tau_face / dp_face).
-                tau_u_face = 0.5 * (
-                    jnp.concatenate([tau_x[:, -1:], tau_x], axis=1)
-                    + jnp.concatenate([tau_x, tau_x[:, :1]], axis=1)
-                )
-                dp_u_face = 0.5 * (
-                    jnp.concatenate([dp_low[:, -1:], dp_low], axis=1)
-                    + jnp.concatenate([dp_low, dp_low[:, :1]], axis=1)
-                )
-                du_face = (constants.g / dp_u_face) * tau_u_face * dt
-                updates[u_key] = _replace_data(
-                    u_field, u_arr.at[..., -1].add(du_face.astype(u_arr.dtype))
-                )
-            elif u_arr.shape[:2] == dp_low.shape:
-                du_low = inv_mass * tau_x * dt
-                updates[u_key] = _replace_data(
-                    u_field, u_arr.at[..., -1].add(du_low.astype(u_arr.dtype))
-                )
-            if v_arr.shape[0] == dp_low.shape[0] + 1 and v_arr.shape[1] == dp_low.shape[1]:
-                tau_v_face = 0.5 * (tau_y[:-1, :] + tau_y[1:, :])
-                dp_v_face = 0.5 * (dp_low[:-1, :] + dp_low[1:, :])
-                dv_face = jnp.zeros_like(v_arr[..., -1])
-                dv_face = dv_face.at[1:-1, :].set(
-                    ((constants.g / dp_v_face) * tau_v_face * dt).astype(v_arr.dtype)
-                )
-                updates[v_key] = _replace_data(
-                    v_field, v_arr.at[..., -1].add(dv_face)
-                )
-            elif v_arr.shape[:2] == dp_low.shape:
-                dv_low = inv_mass * tau_y * dt
-                updates[v_key] = _replace_data(
-                    v_field, v_arr.at[..., -1].add(dv_low.astype(v_arr.dtype))
-                )
-
+    def _face_fields():
         if getattr(atm_state, "u_f", None) is not None and getattr(atm_state, "v_f", None) is not None:
-            _apply_uv(atm_state.u_f, atm_state.v_f, "u_f", "v_f")
-        elif getattr(atm_state, "u", None) is not None and getattr(atm_state, "v", None) is not None:
-            _apply_uv(atm_state.u, atm_state.v, "u", "v")
+            return atm_state.u_f, atm_state.v_f, "u_f", "v_f"
+        return atm_state.u, atm_state.v, "u", "v"
+
+    u_field, v_field, u_key, v_key = _face_fields()
+    u_arr = _get_data(u_field)
+    v_arr = _get_data(v_field)
+    u_low = u_arr[..., -1]
+    v_low = v_arr[..., -1]
+    updates = {}
+    if u_low.shape == dp_low.shape and v_low.shape == dp_low.shape:
+        du = (inv_mass * tau_x * dt).astype(u_arr.dtype)
+        dv = (inv_mass * tau_y * dt).astype(v_arr.dtype)
+        dke = m_low * (u_low * du + 0.5 * du * du + v_low * dv + 0.5 * dv * dv)
+        u_new = u_arr.at[..., -1].add(du)
+        v_new = v_arr.at[..., -1].add(dv)
+    elif (u_low.shape == (dp_low.shape[0], dp_low.shape[1] + 1)
+          and v_low.shape == (dp_low.shape[0] + 1, dp_low.shape[1])):
+        if cell_area is None:
+            raise ValueError(
+                "C-grid atmosphere winds need atm_cell_area so the surface "
+                "stress impulse is split onto the faces conservatively."
+            )
+        mass = cell_area * m_low
+        iu, mu = _cgrid_face_impulse(cell_area * tau_x * dt, mass, axis=1)
+        iv, mv = _cgrid_face_impulse(cell_area * tau_y * dt, mass, axis=0)
+        du = (iu / mu).astype(u_arr.dtype)
+        dv = (iv / mv).astype(v_arr.dtype)
+        u_int = u_low[:, :-1]
+        v_int = v_low[1:-1]
+        dke_cell = (
+            _cgrid_face_ke_to_cells(mu * (u_int * du + 0.5 * du * du), axis=1)
+            + _cgrid_face_ke_to_cells(mv * (v_int * dv + 0.5 * dv * dv), axis=0)
+        )
+        dke = dke_cell / cell_area
+        du_full = jnp.concatenate([du, du[:, :1]], axis=1)     # shared wrap face
+        dv_full = jnp.concatenate(
+            [jnp.zeros_like(dv[:1]), dv, jnp.zeros_like(dv[:1])], axis=0,
+        )                                                       # pole walls stay 0
+        u_new = u_arr.at[..., -1].add(du_full)
+        v_new = v_arr.at[..., -1].add(dv_full)
+    else:
+        raise ValueError(
+            f"Unsupported atmosphere wind layout u{u_low.shape} v{v_low.shape} "
+            f"for cell grid {dp_low.shape}; the surface stress would be dropped."
+        )
+    updates[u_key] = _replace_data(u_field, u_new)
+    updates[v_key] = _replace_data(v_field, v_new)
+
+    friction_heat = -dke - work_sfc                             # [J/m²]
+    T_arr = _get_data(atm_state.T)
+    dT = (
+        inv_mass * ((shflx + lhflx - constants.L_v * evap + constants.L_v * precip)
+                    / constants.c_pd) * dt
+        + friction_heat / (constants.c_pd * m_low)
+    )
+    updates["T"] = _replace_data(atm_state.T, T_arr.at[..., -1].add(dT.astype(T_arr.dtype)))
+    q_new = q_v.at[..., -1].add((inv_mass * (evap - precip) * dt).astype(q_v.dtype))
     return atm_state._replace(**updates), q_new
 
 
@@ -272,7 +335,7 @@ def make_coupled_functional_step(
     precip_total: jax.Array | float = 0.0,
     precip_snow: jax.Array | float = 0.0,
     cos_zenith: jax.Array | float = 0.5,
-    apply_momentum_tendency: bool = True,
+    atm_cell_area: jax.Array | None = None,
 ) -> Callable[[CoupledFunctionalCarry], CoupledFunctionalCarry]:
     """Build a single pure-JAX coupled segment step ``carry -> carry``.
 
@@ -281,6 +344,12 @@ def make_coupled_functional_step(
     ``coupling_dt = n_atm_substeps * atm_dt``, updates the atmosphere lowest
     layer and slab or 3-D ocean (subcycled in ``jax.lax.scan`` at ``ocean_dt``),
     and tracks exact energy budget accumulators.
+
+    ``precip_total`` is removed from the atmosphere over wet cells (see
+    :func:`_apply_atm_surface_flux_tendency`).  ``atm_cell_area`` [m²] is
+    required for C-grid atmosphere winds.  A slab ocean stores no water or
+    momentum, so the water ``P - E`` and momentum ``-tau`` it receives are
+    integrated into ``slab_water_int`` / ``slab_momentum_int`` instead.
     """
     if n_atm_substeps < 1:
         raise ValueError(f"n_atm_substeps must be >= 1, got {n_atm_substeps!r}")
@@ -401,6 +470,9 @@ def make_coupled_functional_step(
             )
             q_flux_prescribed = jnp.asarray(slab_cfg.Q_flux, dtype=_ocn_dt)
             wet_atm = jnp.ones_like(shflx_atm)
+            work_atm = jnp.zeros_like(shflx_atm)       # slab has no current
+            slab_water_step = atm_forcing.precip_total - evap_atm
+            slab_mom_step = -jnp.stack([tau_x_atm, tau_y_atm])
         else:
             if ocean_model is None:
                 raise ValueError(
@@ -438,8 +510,23 @@ def make_coupled_functional_step(
             ocean_new, _ = jax.lax.scan(
                 _ocn_body, carry.ocean_state, xs=None, length=n_ocean,
             )
+            # Work done on the ocean current, formed on the ocean grid (where
+            # the stress acts; the core applies -tau) with the time-centred
+            # cell-centre surface current, then conservatively remapped so the
+            # atmosphere loses the same total.  KNOWN RESIDUAL: the after-step
+            # current also carries the ocean's other tendencies, and the
+            # ocean's own viscosity/drag dissipate without heating; that
+            # ocean-internal kinetic-energy budget is not closed here.
+            _, u_ocn1, v_ocn1, _ = _extract_ocean_surface_Kuv(ocean_new)
+            work_atm = remap_field(
+                -(sf.tau_x * 0.5 * (u_ocn + u_ocn1) + sf.tau_y * 0.5 * (v_ocn + v_ocn1))
+                * coupling_dt,
+                o2a_weights,
+            ).astype(shflx_atm.dtype)
             q_freeze_step = jnp.zeros_like(sst_ocn)
             q_flux_prescribed = jnp.asarray(0.0, dtype=_ocn_dt)
+            slab_water_step = jnp.zeros_like(shflx_atm)
+            slab_mom_step = jnp.zeros((2,) + shflx_atm.shape, dtype=shflx_atm.dtype)
 
         atm_new, q_v_new = _apply_atm_surface_flux_tendency(
             atm_after_dyn,
@@ -448,10 +535,12 @@ def make_coupled_functional_step(
             shflx=shflx_atm * wet_atm,
             lhflx=lhflx_atm * wet_atm,
             evap=evap_atm * wet_atm,
+            precip=atm_forcing.precip_total * wet_atm,
             tau_x=tau_x_atm * wet_atm,
             tau_y=tau_y_atm * wet_atm,
+            work_sfc=work_atm,
             dt=coupling_dt,
-            apply_momentum=apply_momentum_tendency,
+            cell_area=atm_cell_area,
         )
 
         prev_rad = (
@@ -467,6 +556,13 @@ def make_coupled_functional_step(
         _cdt = jnp.asarray(coupling_dt, dtype=_ocn_dt)
         net_rad_next = prev_rad + (r_abs_ocn + q_flux_prescribed) * _cdt
         freeze_next = prev_frz + q_freeze_step * _cdt
+        _atm_dt = _get_data(carry.atm_state.p_s).dtype
+        water_next = (slab_water_step * coupling_dt).astype(_atm_dt)
+        if carry.slab_water_int is not None:
+            water_next = carry.slab_water_int + water_next
+        mom_next = (slab_mom_step * coupling_dt).astype(_atm_dt)
+        if carry.slab_momentum_int is not None:
+            mom_next = carry.slab_momentum_int + mom_next
 
         return CoupledFunctionalCarry(
             atm_state=atm_new,
@@ -475,6 +571,8 @@ def make_coupled_functional_step(
             sfc_state=sfc_state_new,
             net_rad_abs_int=net_rad_next,
             freeze_int=freeze_next,
+            slab_water_int=water_next,
+            slab_momentum_int=mom_next,
         )
 
     return step_segment
@@ -512,6 +610,17 @@ def integrate_coupled_functional(
             init_carry.freeze_int
             if init_carry.freeze_int is not None
             else jnp.zeros_like(sst_0)
+        ),
+        slab_water_int=(
+            init_carry.slab_water_int
+            if init_carry.slab_water_int is not None
+            else jnp.zeros_like(_get_data(init_carry.atm_state.p_s))
+        ),
+        slab_momentum_int=(
+            init_carry.slab_momentum_int
+            if init_carry.slab_momentum_int is not None
+            else jnp.zeros((2,) + _get_data(init_carry.atm_state.p_s).shape,
+                           dtype=_get_data(init_carry.atm_state.p_s).dtype)
         ),
     )
     if n_seg == 0:
@@ -558,26 +667,41 @@ def integrate_coupled_functional(
     return carry_after_chunks
 
 
-def coupled_moist_enthalpy_total(
+def coupled_total_energy(
     carry: CoupledFunctionalCarry,
     sigma,
     atm_area: jax.Array,
     ocean_area: jax.Array,
     slab_config: SimpleOceanConfig,
 ) -> jax.Array:
-    """Global moist enthalpy + slab ocean heat storage [J] for conservation audits.
+    """Global atmospheric moist enthalpy + kinetic energy + slab ocean heat [J].
 
     Computes:
-      ∫_atm (c_pd * T + L_v * q_v) (dp / g) dA_atm
+      ∫_atm (c_pd * T + L_v * q_v + ½|V|²) (dp / g) dA_atm
       + ∫_ocean C_mix * T_sfc dA_ocean  (+ C_deep * T_deep when two_layer)
+
+    C-grid winds use the face masses of :func:`_cgrid_face_impulse` (half of
+    each neighbour's column mass; the duplicated wrap u-face and the pole-wall
+    v-faces are excluded).
     """
     p_s = _get_data(carry.atm_state.p_s)
     T = _get_data(carry.atm_state.T)
     q_v = carry.q_v if carry.q_v is not None else jnp.zeros_like(T)
     p_half = sigma.pressure_at_half(p_s)
     dp = p_half[..., 1:] - p_half[..., :-1]
-    col_atm = jnp.sum((constants.c_pd * T + constants.L_v * q_v) * (dp / constants.g), axis=-1)
-    e_atm = jnp.sum(atm_area * col_atm)
+    mass = atm_area[..., None] * (dp / constants.g)
+    e_atm = jnp.sum(mass * (constants.c_pd * T + constants.L_v * q_v))
+    st = carry.atm_state
+    if getattr(st, "u_f", None) is not None and getattr(st, "v_f", None) is not None:
+        u, v = _get_data(st.u_f), _get_data(st.v_f)
+    else:
+        u, v = _get_data(st.u), _get_data(st.v)
+    if u.shape == T.shape:
+        e_atm = e_atm + jnp.sum(0.5 * mass * (u * u + v * v))
+    else:
+        m_u = 0.5 * (jnp.roll(mass, 1, axis=1) + mass)
+        m_v = 0.5 * (mass[:-1] + mass[1:])
+        e_atm = e_atm + jnp.sum(0.5 * m_u * u[:, :-1] ** 2) + jnp.sum(0.5 * m_v * v[1:-1] ** 2)
 
     C_mix = slab_config.rho_ocean * slab_config.c_ocean * slab_config.h_mix
     e_ocn = jnp.sum(ocean_area * C_mix * _get_data(carry.ocean_state.T_sfc))

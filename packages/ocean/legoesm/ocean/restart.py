@@ -292,6 +292,10 @@ _SLOT_POLICY: dict[str, str] = {
     "tke_avm": _SLOT_PROGNOSTIC, "tke_avt": _SLOT_PROGNOSTIC,
     "tke_dissl": _SLOT_PROGNOSTIC, "tke_avm_surface": _SLOT_PROGNOSTIC,
     "dtke": _SLOT_PROGNOSTIC, "eke_diss": _SLOT_PROGNOSTIC,
+    # MPAS depth-dependent tracer step's explicit heat/salt sink (RULE 0):
+    # cumulative per column; a resume that cold-started it at zero would
+    # drop the run's whole prior acceleration content from the budget.
+    "accel_heat": _SLOT_PROGNOSTIC, "accel_salt": _SLOT_PROGNOSTIC,
     # NEMO zdftke closure memory read by the NEXT step's matrix (avm_k/avt_k
     # under carried_previous_step, SAVE'd dissl, surface avm_k): carried
     # state, not a diagnostic -- dropping it changes the first restarted step.

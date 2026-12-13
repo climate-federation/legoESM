@@ -216,6 +216,10 @@ class CoupledConfig(NamedTuple):
     # it raises if that is impossible (MPAS ocean, one device, or n_lat not
     # divisible by the device count).  Default False keeps runs byte-identical.
     ocean_spmd: bool = False
+    # Depth-dependent tracer time step for the co-located MPAS ocean
+    # (MPASOceanConfig.tracer_dt_level_ratio, MITgcm dTtracerLev): one
+    # ratio per ocean level, None = off.  Appended: positional calls unchanged.
+    ocean_tracer_dt_level_ratio: tuple | None = None
 
 
 # ============================================================================

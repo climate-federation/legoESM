@@ -6496,6 +6496,82 @@ class _PersistentStateResidency:
         return self._gather_fn(st)
 
 
+@jax.jit
+def _woa_nudge_kernel(T, S, nudge_T, nudge_S, nudge_m3, alpha):
+    """Pure-JAX device-resident 3-D WOA tracer nudging (scaling-M2 inc. 2).
+
+    Preserves input sharding (e.g. ``P("lat", None, None)`` under
+    ``--spmd-persistent-state``) with zero host gathers/uploads.
+    """
+    a_t = jnp.asarray(alpha, dtype=T.dtype)
+    a_s = jnp.asarray(alpha, dtype=S.dtype)
+    m_t = nudge_m3.astype(T.dtype)
+    m_s = nudge_m3.astype(S.dtype)
+    T_new = T + a_t * (nudge_T.astype(T.dtype) - T) * m_t
+    S_new = S + a_s * (nudge_S.astype(S.dtype) - S) * m_s
+    return T_new, S_new
+
+
+@jax.jit
+def _spinup_drag_kernel(arr, decay_factor):
+    """Pure-JAX device-resident 3-D Rayleigh spin-up velocity drag."""
+    return arr * jnp.asarray(decay_factor, dtype=arr.dtype)
+
+
+def _stage_woa_nudge_device(nudge_T, nudge_S, nudge_m3, *,
+                            T_dtype=None, S_dtype=None, mesh=None):
+    """Stage static 3-D WOA nudging arrays onto device once at setup.
+
+    When ``mesh`` is provided (``--spmd-persistent-state``), places each array
+    directly from host NumPy onto ``NamedSharding(mesh, P("lat", None, None))``
+    (matching ``state.T.data``/``state.S.data``) without materializing a full
+    global copy on GPU 0, so per-step nudging stays 100% device-resident with
+    zero host transfers.
+    """
+    t_np = np.asarray(nudge_T, dtype=T_dtype) if T_dtype is not None else np.asarray(nudge_T)
+    s_np = np.asarray(nudge_S, dtype=S_dtype) if S_dtype is not None else np.asarray(nudge_S)
+    m_np = np.asarray(nudge_m3, dtype=t_np.dtype)
+    if mesh is not None:
+        from jax.sharding import NamedSharding, PartitionSpec as P
+        ax_name = mesh.axis_names[0]
+
+        def _put_lat(a_np):
+            spec = P(ax_name, *((None,) * (a_np.ndim - 1)))
+            return jax.device_put(a_np, NamedSharding(mesh, spec))
+
+        return _put_lat(t_np), _put_lat(s_np), _put_lat(m_np)
+    return jnp.asarray(t_np), jnp.asarray(s_np), jnp.asarray(m_np)
+
+
+def _apply_woa_nudge_device(state, nudge_T_dev, nudge_S_dev, nudge_m3_dev, alpha):
+    """Apply 3-D WOA T/S nudging on device without host gathers or uploads.
+
+    Uses ``Field.replace(data=...)`` so all Field metadata (dims, units,
+    staggering) is preserved.  Computes in each tracer's native dtype (fp64
+    under ``JAX_ENABLE_X64=1`` fp64 state; fp32 under fp32 state without
+    promoting fp32 state to fp64).
+    """
+    T_new, S_new = _woa_nudge_kernel(
+        state.T.data, state.S.data, nudge_T_dev, nudge_S_dev, nudge_m3_dev, alpha,
+    )
+    return state._replace(
+        T=state.T.replace(data=T_new),
+        S=state.S.replace(data=S_new),
+    )
+
+
+def _apply_spinup_drag_device(state, decay_factor):
+    """Apply 3-D Rayleigh velocity decay on device without host gathers/uploads.
+
+    Handles both lat-lon (``u`` and ``v``/``v_lower``) and MPAS (``v is None``,
+    preserving ``staggering="edge"`` via ``Field.replace``).
+    """
+    _upd = {"u": state.u.replace(data=_spinup_drag_kernel(state.u.data, decay_factor))}
+    if getattr(state, "v", None) is not None:
+        _upd["v"] = state.v.replace(data=_spinup_drag_kernel(state.v.data, decay_factor))
+    return state._replace(**_upd)
+
+
 def _record_final_state_digest(manifest_path, state, ice_state=None) -> None:
     """Record the final ocean state digest into the run manifest (#376 Phase 4).
 
@@ -10504,6 +10580,7 @@ def main() -> int:
     # --spmd-persistent-state lane state (scaling-M2): OFF by default so the
     # residency helpers below are no-ops and the loop is byte-identical.
     _spmd_persistent = False
+    _spmd_mesh = None
     _pers_shard_fn = _pers_gather_fn = None
     if args.n_gpus > 1:
         if app_grid_type not in ("tripole", "latlon"):
@@ -10655,12 +10732,12 @@ def main() -> int:
     # flag OFF both are exact no-ops (byte-identical default path).
     #
     # Host-op classification (scaling-M2 audit):
-    # (a) sharded-safe, UNCHANGED on the persistent state: the leaf-wise host
-    #     BCs (SSS restore / ice-thermo freeze relax / WOA nudge / spin-up
-    #     drag) read+write single cell-centred leaves via np.asarray — an
-    #     addressable sharded array assembles to the identical host values,
-    #     and the drag's v touch operates on ``v_lower`` exactly (the dropped
-    #     pole row is identically 0 and 0*decay == 0); the jnp per-column BCs
+    # (a) sharded-safe on the persistent state: the 2-D surface-slice host BCs
+    #     (SSS restore / ice-thermo freeze relax) slice the surface layer before
+    #     converting to NumPy and write back device-side; 3-D WOA nudging and
+    #     spin-up drag run device-side directly on the sharded T/S/u/v_lower
+    #     arrays (0 full-3-D host gathers/uploads; the dropped v pole row is
+    #     identically 0 and 0*decay == 0); the jnp per-column BCs
     #     (geothermal / ISF) are sharding-transparent under GSPMD; BBL is
     #     value-exact too, but its static lat-neighbour slice updates may make
     #     XLA insert device-side collectives / replicate T,S under eager GSPMD
@@ -10689,6 +10766,20 @@ def main() -> int:
     # tests/unit/test_run_omip_core2_spmd_persistent_cli.py); main() only
     # binds it to this run's shard/gather layout flips.
     # ------------------------------------------------------------------
+    # Non-persistent multi-GPU keeps ``state`` in host NumPy between steps to
+    # avoid holding a full global copy on GPU 0 (eORCA025 memory ledger); in
+    # single-device and --spmd-persistent-state, ``state`` is device-resident
+    # so 3-D WOA nudging and spin-up drag run on device with 0 host transfers.
+    _host_resident_spmd = (_spmd_mesh is not None and not _spmd_persistent)
+    nudge_T_dev = nudge_S_dev = nudge_m3_dev = None
+    if nudge_tau_s > 0 and not _host_resident_spmd:
+        nudge_T_dev, nudge_S_dev, nudge_m3_dev = _stage_woa_nudge_device(
+            nudge_T, nudge_S, nudge_m3,
+            T_dtype=jnp.asarray(state.T.data).dtype,
+            S_dtype=jnp.asarray(state.S.data).dtype,
+            mesh=(_spmd_mesh if _spmd_persistent else None),
+        )
+
     _pers_res = _PersistentStateResidency(
         _spmd_persistent, _pers_shard_fn, _pers_gather_fn)
     _ensure_sharded_state = _pers_res.ensure_sharded
@@ -10998,12 +11089,15 @@ def main() -> int:
                 "ice-thermo T-surface pull + write-back"
                 + (" (+ per-cell liquidus S-surface pull, --freeze-scheme)"
                    if args.freeze_scheme != "constant" else ""))
-        if nudge_tau_s > 0:
-            _leaf_srcs.append(
-                "WOA-nudge FULL-3D T,S gather + re-upload (while active)")
-        if drag_tau_s > 0:
-            _leaf_srcs.append(
-                "spin-up-drag FULL-3D u,v gather + re-upload (while active)")
+        if nudge_tau_s > 0 or drag_tau_s > 0:
+            _dev_ops = []
+            if nudge_tau_s > 0:
+                _dev_ops.append("WOA-nudge 3-D T,S")
+            if drag_tau_s > 0:
+                _dev_ops.append("spin-up-drag 3-D u,v")
+            print(f"[spmd-persistent] {' + '.join(_dev_ops)} run DEVICE-SIDE "
+                  f"on the sharded state (0 full-3D host gathers/uploads).",
+                  flush=True)
         print(f"[spmd-persistent] per-step LEAF host transfers remain "
               f"(counted separately, totals at [done]): "
               f"{'; '.join(_leaf_srcs)}; plus T,S surface + FULL-3D u,v "
@@ -11873,37 +11967,39 @@ def main() -> int:
                     nlev=int(args.nlev))
         if nudge_tau_s > 0 and (nudge_release_s <= 0 or step * dt < nudge_release_s):
             a = dt / nudge_tau_s
-            # WOA nudging is genuinely FULL-3-D (every level relaxes toward
-            # the climatology), so this is an honest full-leaf host round
-            # trip: T and S gathered + re-uploaded every nudging step —
-            # counted, never hidden behind full_state_gathers=0 (codex
-            # batch4 HIGH).  Device-side nudging is scaling-M2 increment 2.
-            _pers_res.count_leaf_full(gathers=2, uploads=2)
-            Tn = np.asarray(state.T.data)
-            Sn = np.asarray(state.S.data)
-            Tn = Tn + a * (nudge_T - Tn) * nudge_m3
-            Sn = Sn + a * (nudge_S - Sn) * nudge_m3
-            state = state._replace(
-                T=Field(jnp.asarray(Tn), name=state.T.name,
-                        dims=state.T.dims, units=state.T.units),
-                S=Field(jnp.asarray(Sn), name=state.S.name,
-                        dims=state.S.dims, units=state.S.units),
-            )
+            if _host_resident_spmd:
+                # Non-persistent multi-GPU holds state in host NumPy to avoid a
+                # full global copy on GPU 0; keep NumPy backing without device upload.
+                Tn = np.asarray(state.T.data)
+                Sn = np.asarray(state.S.data)
+                Tn = (Tn + a * (nudge_T - Tn) * nudge_m3).astype(Tn.dtype, copy=False)
+                Sn = (Sn + a * (nudge_S - Sn) * nudge_m3).astype(Sn.dtype, copy=False)
+                state = state._replace(
+                    T=state.T.replace(data=Tn),
+                    S=state.S.replace(data=Sn),
+                )
+            else:
+                # Device-resident (single-device or --spmd-persistent-state):
+                # runs directly on the sharded T/S arrays with 0 host transfers.
+                state = _apply_woa_nudge_device(
+                    state, nudge_T_dev, nudge_S_dev, nudge_m3_dev, a)
+        elif nudge_T_dev is not None and nudge_release_s > 0 and step * dt >= nudge_release_s:
+            # Release device memory once the nudging window has ended.
+            nudge_T_dev = nudge_S_dev = nudge_m3_dev = None
         if drag_tau_s > 0 and step * dt < drag_days_s:
             df = float(np.exp(-dt / drag_tau_s))   # Rayleigh decay factor
-            _upd = {"u": Field(jnp.asarray(np.asarray(state.u.data) * df),
-                               name=state.u.name, dims=state.u.dims,
-                               units=state.u.units)}
-            # MPAS has no separate v field (u is edge-normal).
-            if getattr(state, "v", None) is not None:
-                _upd["v"] = Field(jnp.asarray(np.asarray(state.v.data) * df),
-                                  name=state.v.name, dims=state.v.dims,
-                                  units=state.v.units)
-            # Full-3-D leaf round trips (host scalar multiply of u and v) —
-            # counted while the spin-up drag is active (codex batch4 HIGH:
-            # honest accounting; device-side drag is scaling-M2 increment 2).
-            _pers_res.count_leaf_full(gathers=len(_upd), uploads=len(_upd))
-            state = state._replace(**_upd)
+            if _host_resident_spmd:
+                un = np.asarray(state.u.data)
+                _upd = {"u": state.u.replace(data=(un * df).astype(un.dtype, copy=False))}
+                # MPAS has no separate v field (u is edge-normal).
+                if getattr(state, "v", None) is not None:
+                    vn = np.asarray(state.v.data)
+                    _upd["v"] = state.v.replace(data=(vn * df).astype(vn.dtype, copy=False))
+                state = state._replace(**_upd)
+            else:
+                # Device-resident (single-device or --spmd-persistent-state):
+                # runs directly on the sharded u/v_lower arrays with 0 host transfers.
+                state = _apply_spinup_drag_device(state, df)
         if _flux_acc is not None:
             # After EVERY update of this step (step, SSS restoring, freezing
             # relaxation, geothermal, ISF, BBL, nudging, drag): XIOS averages
@@ -12102,8 +12198,8 @@ def main() -> int:
               f"from the forcing builders), surface-slice "
               f"write-backs={_pers_res.leaf_slice_writes}, FULL-3D leaf "
               f"gathers={_pers_res.leaf_full_gathers} "
-              f"uploads={_pers_res.leaf_full_uploads} (WOA nudge / spin-up "
-              f"drag while active + diag-cadence u,v).", flush=True)
+              f"uploads={_pers_res.leaf_full_uploads} (diag-cadence u,v; "
+              f"WOA nudge & spin-up drag run device-side).", flush=True)
     print(f"[done] {n_steps - start_step} steps this leg (absolute step "
           f"{n_steps}) @ {rate:.2f} steps/s; final: {_diag(state, lat2d, lon2d, edge_latlon=_edge_ll)}")
     if args.smoke:

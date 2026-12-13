@@ -45,6 +45,29 @@ All notable changes to legoESM. Format roughly follows
   PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
   The root package metadata now matches the component packages, which already
   declared MIT. Bundled third-party code keeps its own license.
+- **Tridiagonal and banded solves are forward-differentiable (`jax.jvp`,
+  `jacfwd`).** `thomas_solve`, `diffusion_thomas_solve`, `pcr_solve_batched`
+  and `thomas_solve_shared` (`legoesm.timestepping.tridiagonal`) and
+  `lapack_band_solve` (`legoesm.timestepping.banded`) were reverse-only
+  `custom_vjp`s; each is now a `jax.lax.custom_linear_solve` whose `solve` is
+  the existing sweep (forward values bit-identical) and whose
+  `transpose_solve` is the same sweep on the transposed bands (what the VJP
+  rules did). Forward, reverse and higher-order derivatives all come from that
+  one rule, the derivative of the ideal solve, so tangent-linear runs no longer
+  need to swap in the undecorated primal. Reverse gradients are bit-identical
+  to the old VJPs when bands and right-hand side share a dtype (under jit the
+  shared and diffusion solves can differ by 1 ulp); with mixed dtypes they
+  move at most at the narrow dtype's rounding (the band cotangents now use the
+  unrounded solution). Reverse mode saves the same residuals as
+  before (the `matvec` is rematerialised). Their backward is now traced with
+  the forward, under the forward's numerics mode (the `numerics_mode` known
+  hole no longer applies to them), and a float32 second derivative at a
+  near-singular Thomas pivot (1e-30) is finite (NaN since #1736). The band
+  solve's
+  skip-free elimination (`_finite_or_skipping`), which existed only to make
+  its VJP rule differentiable, is removed; its reverse pass now runs two band
+  solves instead of four. `test_advection_grad_underflow.py::
+  test_model_rollout_grads_finite_f32`, held for the missing JVP, passes.
 
 ### Removed
 

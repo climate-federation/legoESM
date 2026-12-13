@@ -352,14 +352,17 @@ class TestAirSeaBudgetCloses:
         # water credited at the column's reference L_v and the physical lhflx.
         from legoesm.thermo import latent_heat_vaporization
         evap = lh_ovr / latent_heat_vaporization(inp["sst"])
-        assert jnp.allclose(col_dE, sh_ovr + lh_ovr - constants.L_v * evap, rtol=1e-9, atol=1e-9)
+        # Exact to rounding: 1e-9 in float64; a few ulp in float32 (x64 off).
+        rtol = (1e-9 if col_dE.dtype == jnp.float64
+                else 2 * float(jnp.finfo(col_dE.dtype).eps))
+        assert jnp.allclose(col_dE, sh_ovr + lh_ovr - constants.L_v * evap, rtol=rtol, atol=1e-9)
 
         # Column-integrated water-mass change == evap == lhflx / L_v.
         col_dW = jnp.sum(
             (dp / constants.g) * (out.dq_v_dt - out0.dq_v_dt), axis=-1)
-        assert jnp.allclose(col_dW, evap, rtol=1e-9, atol=1e-12)
+        assert jnp.allclose(col_dW, evap, rtol=rtol, atol=1e-12)
         # Physical closure: c_p dT + L_v dq over the column == shflx + lhflx exactly.
-        assert jnp.allclose(col_dE + constants.L_v * col_dW, sh_ovr + lh_ovr, rtol=1e-9, atol=1e-9)
+        assert jnp.allclose(col_dE + constants.L_v * col_dW, sh_ovr + lh_ovr, rtol=rtol, atol=1e-9)
 
 
 class TestTurbulenceLowerBC:

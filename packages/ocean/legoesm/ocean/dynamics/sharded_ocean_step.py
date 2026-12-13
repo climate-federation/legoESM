@@ -754,11 +754,23 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
     ``v_mask`` carried as the ``n_lat``-row ``v_lower``).  The body reconstructs
     each band's ``nl+1`` v-faces, runs the step on the band geometry, and
     converts the result back to the ``v_lower`` representation.
+
+    ``donate_state=True`` (forward runs only) donates the input state
+    buffers to the compiled call, so the caller must treat its input arrays as
+    consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or when the
+    caller keeps the input state, and the state must not share arrays with
+    any other argument. A mesh-less (single-device) step is not a compiled
+    program and refuses the flag.
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2).
     _agree_ocean_spmd_entry(model, mesh, where="make_sharded_ocean_step")
     if mesh is None:                   # single-device: plain step
+        if donate_state:
+            raise ValueError(
+                "make_sharded_ocean_step(donate_state=True) needs a mesh: the "
+                "single-device step is not a compiled program, so there is no "
+                "buffer to donate")
         return lambda state, dt, **forcing_kwargs: model.step(
             state, dt, **forcing_kwargs)
 
@@ -1274,6 +1286,17 @@ def make_sharded_ocean_segment(
     if n_s < 1:
         raise ValueError(f"n_steps must be >= 1, got {n_steps!r}")
 
+    def _require_tide_clock(t_seconds):
+        # Same fail-fast as ``model.step``: an enabled tide with no clock
+        # would otherwise be silently inert for the whole segment.
+        _tf = getattr(model.config, "tidal_forcing", None)
+        if _tf is not None and _tf.enabled and t_seconds is None:
+            raise ValueError(
+                "tidal_forcing.enabled=True but the ocean segment was called "
+                "without t_seconds; pass the elapsed model time so the "
+                "equilibrium tide is applied."
+            )
+
     def _state_local_finite(st_loc):
         return (
             jnp.all(jnp.isfinite(st_loc.T.data))
@@ -1309,8 +1332,9 @@ def make_sharded_ocean_segment(
 
             def _one(st, i_step):
                 t_i = None if t0_in is None else (t0_in + i_step.astype(dt_in.dtype) * dt_in)
-                return model._step_impl(
-                    st, dt_in, freshwater=fw_in, surface_forcing=sf_in,
+                return _step_body(
+                    model, st, dt_in, grid=None, vertex_mask=None,
+                    freshwater=fw_in, surface_forcing=sf_in,
                     sponge=sp_in, t_seconds=t_i,
                 )
 
@@ -1332,6 +1356,7 @@ def make_sharded_ocean_segment(
             *,
             aux=None,
         ):
+            _require_tide_clock(t_seconds)
             state = seed_mass_flux_carry(
                 state, getattr(model.config, "store_mass_flux", False)
             )
@@ -1398,6 +1423,8 @@ def make_sharded_ocean_segment(
         _agree_ocean_spmd_call(
             mesh, state, forcing, where="make_sharded_ocean_segment.segment", aux=aux
         )
+        # After the multi-host agreement, so every rank raises together.
+        _require_tide_clock(t_seconds)
         state = seed_mass_flux_carry(
             state, getattr(model.config, "store_mass_flux", False)
         )

@@ -803,3 +803,99 @@ def check_spectral_backend(*, allow_unsupported: bool = False) -> None:
         )
         return
     raise ValueError(msg)
+
+
+# ---------------------------------------------------------------------------
+# TPU 128-lane minor-axis layout alignment helpers
+# ---------------------------------------------------------------------------
+
+#: Native TPU MXU/VMEM minor-axis lane alignment (v4 / v5e / v5p / v6e).
+TPU_MINOR_ALIGN = 128
+
+
+def tpu_pad_minor(
+    x,
+    *,
+    align: int = TPU_MINOR_ALIGN,
+    axis: int = -1,
+    constant_values: float = 0.0,
+    backend: str | None = None,
+    force: bool = False,
+):
+    """Pad *axis* of *x* up to a multiple of *align* on TPU (no-op on CPU/GPU).
+
+    TPU XLA tiles the minor (last) axis in 128-lane VMEM/MXU chunks; unaligned
+    minor extents (e.g. ``n_lev=32`` or ``n_lon=96``) waste VMEM bandwidth and
+    emit extra copy/re-layout ops.  Wrapping a kernel with
+    ``tpu_pad_minor`` / :func:`tpu_unpad_minor` aligns the tensor on TPU while
+    remaining a zero-overhead no-op on CPU/GPU/MPS (unless ``force=True``).
+
+    Pass ``backend`` explicitly (e.g. ``backend="cpu"`` or ``backend="tpu"``)
+    when targeting a non-default device under ``jax.jit``; otherwise committed
+    concrete arrays use their placement platform and traced/uncommitted arrays
+    fall back to :func:`get_backend`.
+
+    Pure, JIT-safe (with static ``align``, ``axis``, ``backend``, ``force``),
+    and reverse-mode ``jax.grad``-compatible.
+
+    Returns
+    -------
+    tuple[jax.Array, int]
+        ``(x_padded, orig_len)`` where ``orig_len`` is the unpadded extent of
+        *axis* to pass to :func:`tpu_unpad_minor`.
+    """
+    align_i = int(align)
+    if align_i < 1:
+        raise ValueError(f"align must be >= 1, got {align!r}")
+    ndim = x.ndim
+    ax = axis if axis >= 0 else ndim + axis
+    if not (0 <= ax < ndim):
+        raise ValueError(f"axis {axis!r} out of range for ndim={ndim}")
+
+    orig_len = int(x.shape[ax])
+    if not force:
+        if backend is not None:
+            target_backend = backend.lower()
+        elif getattr(x, "committed", False) and getattr(x, "device", None) is not None:
+            target_backend = str(getattr(x.device, "platform", "")).lower()
+        else:
+            target_backend = get_backend()
+        if target_backend != "tpu":
+            return x, orig_len
+
+    rem = orig_len % align_i
+    if rem == 0:
+        return x, orig_len
+
+    import jax.numpy as jnp
+
+    pad_right = align_i - rem
+    pad_width = [(0, 0)] * ndim
+    pad_width[ax] = (0, pad_right)
+    cval = jnp.asarray(constant_values, dtype=x.dtype)
+    return jnp.pad(x, pad_width, mode="constant", constant_values=cval), orig_len
+
+
+def tpu_unpad_minor(x, orig_len: int, *, axis: int = -1):
+    """Inverse of :func:`tpu_pad_minor`: slice *axis* back to *orig_len*.
+
+    Zero-copy no-op when ``x.shape[axis] == orig_len``.  Pure, JIT-safe (when
+    ``orig_len`` and ``axis`` are static Python ints, e.g. via
+    ``static_argnames=("orig_len", "axis")``), and reverse-mode
+    ``jax.grad``-compatible.
+    """
+    ndim = x.ndim
+    ax = axis if axis >= 0 else ndim + axis
+    if not (0 <= ax < ndim):
+        raise ValueError(f"axis {axis!r} out of range for ndim={ndim}")
+    target = int(orig_len)
+    if target < 0 or target > int(x.shape[ax]):
+        raise ValueError(
+            f"orig_len={orig_len!r} out of range for shape[{ax}]={x.shape[ax]}"
+        )
+    if target == int(x.shape[ax]):
+        return x
+
+    import jax
+
+    return jax.lax.slice_in_dim(x, 0, target, axis=ax)

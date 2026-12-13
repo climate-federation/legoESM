@@ -38,7 +38,10 @@ from legoesm.ice.si3_orca2_state import (
 
 @pytest.fixture(autouse=True)
 def _enable_x64():
+    prev = jax.config.read("jax_enable_x64")
     jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", prev)
 
 
 def test_spectral_pe_and_sw_respect_tpu_no_float64():

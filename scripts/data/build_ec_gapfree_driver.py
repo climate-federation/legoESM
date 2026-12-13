@@ -85,7 +85,7 @@ _ATM_FORCING = ("TA", "VPD", "SW_IN", "LW_IN", "PA")
 _SOIL_FIELDS = ("TS", "SWC")
 
 
-def _clean_fluxnet(series: np.ndarray) -> np.ndarray:
+def clean_fluxnet(series: np.ndarray) -> np.ndarray:
     """FLUXNET sentinel (-9999) -> NaN, as float64."""
     a = np.asarray(series, dtype=np.float64)
     return np.where(a <= _FLUXNET_MISSING, np.nan, a)
@@ -224,7 +224,7 @@ def build(driver_nc: str, fullset_csv: str, out_nc: str) -> xr.Dataset:
         if dv not in ds.data_vars:
             raise KeyError(f"{dv!r} not in driver (expected to substitute)")
         orig = np.asarray(ds[dv].values, dtype=np.float64).ravel()
-        new = _clean_fluxnet(fl[fv].to_numpy())
+        new = clean_fluxnet(fl[fv].to_numpy())
 
         # "Observed" is defined the SAME way the reader decides validity: finite
         # AND within the physical range (a finite out-of-range sentinel/extreme is
