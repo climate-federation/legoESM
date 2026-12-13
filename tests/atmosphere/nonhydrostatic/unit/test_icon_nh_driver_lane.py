@@ -683,3 +683,24 @@ def test_dropped_sedimentation_flux_is_caught(tmp_path):
     P = np.asarray(out.sed_flux_half[:, NLEV // 2, 2])
     assert P.max() > 1e-6
     assert np.abs(np.asarray(led["S"])).max() > 0.5 * DT * P.max()
+
+
+def test_moist_lane_buoyancy_uses_the_shared_density_temperature(monkeypatch):
+    """Reuse rule (#2756): the ICON lane's virtual-temperature factor is the
+    shared ``moist_density_temperature`` (thermo.density_temperature), not a
+    private copy -- equal to it, and it follows the shared symbol."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_column as icol
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
+    from legoesm.thermo import density_temperature
+    names = ("q_v", "q_c", "q_r", "foo")
+    rng = np.random.default_rng(1)
+    tr_ = jnp.asarray(rng.uniform(0, 0.02, (5, 4, 4)))
+    want = density_temperature(jnp.ones((5, 4)), tr_[:, :, 0], tr_[:, :, 1] + tr_[:, :, 2])
+    np.testing.assert_allclose(np.asarray(icol.tv_factor(tr_, names)), np.asarray(want),
+                               rtol=1e-15)
+    seen = []
+    real = peg.moist_density_temperature
+    monkeypatch.setattr(peg, "moist_density_temperature",
+                        lambda T, d, *a, **k: seen.append(sorted(d)) or real(T, d, *a, **k))
+    icol.tv_factor(tr_, names)
+    assert seen and "q_v" in seen[0]

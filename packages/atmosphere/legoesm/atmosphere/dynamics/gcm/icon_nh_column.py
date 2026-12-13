@@ -71,15 +71,18 @@ def _pressures(nat, m):
 
 def tv_factor(tracers, names):
     """ICON's ``T_v / T = 1 + (R_v/R_d - 1) q_v - sum(condensate)`` (icon4py
-    ``compute_virtual_temperature_and_temperature``; condensate = the water
-    species other than vapour) of a ``(nC, nlev, ntr)`` tracer array."""
-    f = 1.0
-    for i, nm in enumerate(names):
-        if nm == "q_v":
-            f = f + (constants.R_v / constants.R_d - 1.0) * tracers[:, :, i]
-        elif nm in WATER_MASS_SPECIES:
-            f = f - tracers[:, :, i]
-    return f
+    ``compute_virtual_temperature_and_temperature``) of a ``(nC, nlev, ntr)``
+    tracer array, through the repo's SHARED moist-buoyancy path
+    (``primitive_eq_generic.moist_density_temperature`` ->
+    ``thermo.density_temperature``, the density temperature every dycore's
+    hydrostatics / PGF use; #2756) applied to ``T = 1``: one formula and one
+    condensate set for all lanes.  No water species carried: exactly 1."""
+    from . import primitive_eq_generic as peg
+    if not names:
+        return 1.0
+    one = jnp.ones_like(tracers[:, :, 0])
+    return peg.moist_density_temperature(
+        one, {nm: tracers[:, :, i] for i, nm in enumerate(names)})
 
 
 def cv_moist(tracers, names):
