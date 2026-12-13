@@ -379,13 +379,14 @@ def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
 # =============================================================================
 
 def speedy_density_temperature_increment(T, tracers):
-    """``T_rho - T`` [K] on the grid: vapour through the shared
-    :func:`legoesm.thermo.virtual_temperature` (specific-humidity form
-    ``T (1 + (1/eps - 1) q_v)``) minus the condensate loading
-    ``T sum q_cond`` over :data:`legoesm.core.conservation.CONDENSATE_TRACERS`
-    present in ``tracers``.  ``None`` for a state without tracers (the dry
-    path, untouched).  With every water species exactly 0 the increment is
-    exactly 0.
+    """``T_rho - T`` [K] on the grid, through the SHARED
+    :func:`legoesm.atmosphere.dynamics.gcm.primitive_eq_generic.moist_density_temperature`
+    (``legoesm.thermo.density_temperature``:
+    ``T (1 + (R_v/R_d - 1) q_v - q_cond)``, q_cond = the condensate species
+    of :data:`legoesm.core.conservation.CONDENSATE_TRACERS` present), the
+    form the spectral PE and the generic PE use.  ``None`` for a state
+    without tracers (the dry path, untouched).  With every water species
+    exactly 0 the increment is exactly 0.
 
     LEGOESM DEPARTURE from SPEEDY (project rule: moisture always enters
     buoyancy in every dycore): SPEEDY integrates the hydrostatic equation and
@@ -394,19 +395,9 @@ def speedy_density_temperature_increment(T, tracers):
     reference (Tref) and the diffusion keep T."""
     if not tracers:
         return None
-    from legoesm.core.conservation import CONDENSATE_TRACERS
-    from legoesm.thermo import virtual_temperature
-
-    def get(name):
-        x = tracers[name]
-        return getattr(x, "data", x)
-
-    q_v = get("q_v") if "q_v" in tracers else jnp.zeros_like(T)
-    dT = virtual_temperature(T, q_v) - T
-    for name in CONDENSATE_TRACERS:
-        if name in tracers:
-            dT = dT - T * get(name)
-    return dT
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        moist_density_temperature)
+    return moist_density_temperature(T, tracers) - T
 
 
 class _Tend(NamedTuple):

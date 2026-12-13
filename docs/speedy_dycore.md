@@ -103,7 +103,7 @@ gradient with the dry T. This dycore uses the density temperature instead:
 
     T_rho = T (1 + (1/eps - 1) q_v) - T sum q_cond
 
-- Vapour goes through the shared `legoesm.thermo.virtual_temperature`.
+- Vapour and condensate go through the shared `moist_density_temperature`.
 - Condensate covers every `legoesm.core.conservation.CONDENSATE_TRACERS`
   species the state carries.
 - It enters the geopotential at level n-1, through a grid-space increment
@@ -112,11 +112,11 @@ gradient with the dry T. This dycore uses the density temperature instead:
 - The thermodynamic equation, the semi-implicit reference and the diffusion
   keep T.
 
-**Finding:** legoESM's `spectral_pe.py` has no virtual-temperature path; its
-geopotential and pressure gradient use dry T. There was therefore nothing to
-reuse there, and the shared `thermo.virtual_temperature` is used instead.
-`spectral_pe` itself does not satisfy the rule; this PR does not modify
-`spectral_pe.py` (PR #2756 adds T_rho there and merges first).
+**Reuse:** since PR #2756 (merged into this branch 2026-12-13) the spectral
+PE and the generic PE share `primitive_eq_generic.moist_density_temperature`
+(`legoesm.thermo.density_temperature`). `speedy_density_temperature_increment`
+is that shared T_rho minus T (enforcement test monkeypatches the shared
+symbol). This PR does not modify `spectral_pe.py`.
 
 **Reachability:** the moist path runs in integrations, through the tracer
 transport below (`test_moisture_feeds_back_in_integration`, including a

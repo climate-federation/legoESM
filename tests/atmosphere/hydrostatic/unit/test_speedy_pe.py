@@ -469,6 +469,21 @@ def test_moist_buoyancy_pressure_gradient(setup):
     np.testing.assert_array_equal(np.asarray(a.lnps), np.asarray(d.lnps))
 
 
+def test_moist_buoyancy_reuses_the_shared_density_temperature(setup, monkeypatch):
+    """Reuse rule: T_rho comes from the shared moist_density_temperature (the
+    spectral PE's and generic PE's), not a SPEEDY copy."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
+    grid, sigma, _, _ = setup
+    s, tr = _moist_pair(grid, sigma, np.random.default_rng(14))
+    T = jnp.asarray(sh_synthesis_3d_(grid, s.T_hat.data))
+    np.testing.assert_allclose(
+        np.asarray(sp.speedy_density_temperature_increment(T, tr)),
+        np.asarray(peg.moist_density_temperature(T, tr) - T), rtol=0, atol=0)
+    monkeypatch.setattr(peg, "moist_density_temperature", lambda T, tr: T + 7.0)
+    np.testing.assert_array_equal(
+        np.asarray(sp.speedy_density_temperature_increment(T, tr)), 7.0)
+
+
 def test_moist_buoyancy_zero_water_is_bitwise_dry(setup):
     grid, sigma, cfg, ops = setup
     s, tr = _moist_pair(grid, sigma, np.random.default_rng(13))
