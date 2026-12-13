@@ -55,6 +55,11 @@ ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
         "legoesm.atmosphere.dynamics.gcm.spectral_pe",
     ),
     SolverEntry(
+        "atmosphere", "hydrostatic", "speedy_gaussian",
+        "speedy_primitive_equations", "SpeedyPrimitiveEquationModel",
+        "legoesm.atmosphere.dynamics.gcm.speedy_pe",
+    ),
+    SolverEntry(
         "atmosphere", "nonhydrostatic", "spectral_gaussian",
         "spectral_compressible_euler", "SpectralCompressibleEulerModel",
         "legoesm.atmosphere.dynamics.gcm.spectral_nh",
