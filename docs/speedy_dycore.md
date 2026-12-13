@@ -194,7 +194,9 @@ How it works:
   - `sum(dsigma)` is 1 at L5/L8 and 0.98 at L7 (top at sigma 0.02). The
     tracer step carries the layer air `p_s dsigma_k`, so at L7 p_s moves by
     `S_col / 0.98`; moving it by `S_col` leaked 2 % of every source through
-    the surface (codex round 1, 2026-12-13).
+    the surface (codex round 1, 2026-12-13). `compute_mass()` stays
+    `int p_s dA / g`; `compute_modelled_air_mass()` is the budgeted
+    `sum(dsigma) int p_s dA / g` (equal at L5/L8).
   - The lag level (n-1, where the physics is evaluated) carries the
     increment in p_s but keeps its q, exactly as the RAW filter already
     changes p_s of n-1 and keeps q. The physics' mass sources are weighted
@@ -218,11 +220,12 @@ How it works:
 - **Infeasible sinks are refused.** A lagged physics sink can exceed the
   tracer mass left after transport. `transport_step` reports the largest
   excess (the sink deficit, Pa; a sink draining a cell exactly is not one up
-  to 8 ulp of sink x dt). A column air sink larger than the column's air
+  to the round-off accumulated over the sub-steps, 8 n_sub ulp of
+  |W0| + n_sub x sink x dt_sub). A column air sink larger than the column's air
   (the ln p_s increment's log1p out of its domain) is reported the same way,
   also in dry runs. `step()` raises if the deficit is > 0 or NaN; the step
   is not committed and its physics outputs (`_phys_state`, `_sfc_precip`)
-  are not published. No clipping: limiting the sink would break the
+  are not published (nor on any other exception inside `step()`). No clipping: limiting the sink would break the
   physics' own water accounting (its precipitation is already computed).
 - **Running maxima.** `SpeedyCarry.tracer_substeps_needed` and
   `tracer_sink_deficit` are maxima since the startup, so a traced trajectory

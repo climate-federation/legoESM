@@ -323,11 +323,18 @@ def test_exactly_draining_sink_is_not_a_deficit(case):
     dt = 2400.0
     still, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
     Pi0 = ps0[..., None] * ds
-    w = 0.6460176991150443
-    assert (w / dt) * dt - w > 0.0                 # the round-off case
-    W = jnp.zeros_like(Pi0).at[3, 4, 5].set(w)
-    sink = -W / dt
-    W1, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 1, 0.05,
-                                 source={"q": sink})
-    assert float(d) == 0.0
-    assert abs(float(W1["q"][3, 4, 5])) <= 1e-15
+    # one sub-step: sink * dt exceeds W by 1.1e-16 Pa; eight sub-steps: the
+    # inventory carries the round-off of seven updates (codex round 2)
+    for w, n_sub in ((0.6460176991150443, 1), (42.823008849557525, 8),
+                     (0.6460176991150443, 8)):
+        W = jnp.zeros_like(Pi0).at[3, 4, 5].set(w)
+        sink = -W / dt
+        W1, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, n_sub,
+                                     0.05, source={"q": sink})
+        assert float(d) == 0.0, (w, n_sub, float(d))
+        assert abs(float(W1["q"][3, 4, 5])) <= 1e-13 * w
+    # a sink 1e-9 larger than the cell holds is still refused
+    W = jnp.zeros_like(Pi0).at[3, 4, 5].set(42.823008849557525)
+    _, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 8, 0.05,
+                                source={"q": -(1 + 1e-9) * W / dt})
+    assert float(d) > 0.0

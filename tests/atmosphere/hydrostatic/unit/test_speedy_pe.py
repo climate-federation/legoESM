@@ -725,6 +725,13 @@ def test_constant_uniform_lnps_source_is_time_consistent(setup, kx):
         errs.append(q_err(c, c0))
     # the source keeps q (the old in-leapfrog source drifted 1.2e-5 .. 3.1e-4)
     assert max(errs) <= 1e-12, errs
+    # the model's modelled-air diagnostic is the mass budgeted here
+    mdl = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    np.testing.assert_allclose(
+        float(mdl.compute_modelled_air_mass(c.curr)),
+        sumds * float(mdl.compute_mass(c.curr)), rtol=1e-15)
+    np.testing.assert_allclose(float(mdl.compute_modelled_air_mass(c.curr)),
+                               mass(c.curr) / cfg.grav, rtol=1e-12)
     # nothing left through the surface: the reservoir is round-off of the
     # tracer mass (0.02 of the source, ~1e-7 of the mass, before the fix)
     wtot = float((np.asarray(c.w_curr["q_v"]).sum(-1) * area).sum())

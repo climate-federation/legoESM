@@ -302,6 +302,7 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     if air_source is not None:
         air_rate = air_rate + air_source
     names = sorted(W)
+    W0 = W
 
     def body(_, carry):
         Pi, Ws, Rs, deficit = carry
@@ -318,12 +319,14 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                 # (NaN-propagating: a NaN is never "feasible").  A round-off-
                 # negative W left by the limiter (~1e-14 relative) in a cell
                 # without a sink is not a sink deficit, nor is a sink that
-                # drains the cell exactly up to the round-off of sink * dts
-                # (8 ulp of it).
+                # drains the cell exactly up to the round-off accumulated
+                # over the sub-steps (n_sub updates of an inventory of at
+                # most |W0| + n_sub sink dts: 8 n_sub ulp of that).
                 take = sink * dts
                 eps = jnp.finfo(take.dtype).eps
+                tol = 8.0 * n_sub * eps * (jnp.abs(W0[k]) + n_sub * take)
                 deficit = jnp.maximum(deficit, jnp.max(
-                    take - jnp.maximum(Wk, 0.0) - 8.0 * eps * take))
+                    take - jnp.maximum(Wk, 0.0) - tol))
             dW, f_sfc = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width,
                                           sink)
             if src is not None:

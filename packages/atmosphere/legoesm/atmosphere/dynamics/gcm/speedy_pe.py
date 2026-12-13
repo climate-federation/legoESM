@@ -934,47 +934,50 @@ class SpeedyPrimitiveEquationModel:
                 "model last returned (its n-1 level belongs to that one); "
                 "call reset() to restart from this state")
         published = (self._phys_state, self._sfc_precip)
-        self._phys_state = phys_state
-        self._sfc_precip = None
-        lag = state if self._carry is None else self._carry.prev
-        emits = bool(getattr(physics_fn, "_emits_sfc_precip", False))
-        if physics_fn is not None and (forcing_data is not None
-                                       or phys_state is not None or emits):
-            # Driver physics (the spectral lane's calling conventions): the
-            # physics is evaluated ONCE per step at SPEEDY's physics level
-            # (n-1; level 0 in the startup) and its tendency enters the step.
-            ptend = self._eval_physics(physics_fn, lag, forcing_data,
-                                       phys_state, emits)
-            if self._carry is None:
-                carry = self._startup_ph_jit(state, dt, ptend)
+        try:
+            self._phys_state = phys_state
+            self._sfc_precip = None
+            lag = state if self._carry is None else self._carry.prev
+            emits = bool(getattr(physics_fn, "_emits_sfc_precip", False))
+            if physics_fn is not None and (forcing_data is not None
+                                           or phys_state is not None or emits):
+                # Driver physics (the spectral lane's calling conventions): the
+                # physics is evaluated ONCE per step at SPEEDY's physics level
+                # (n-1; level 0 in the startup) and its tendency enters the step.
+                ptend = self._eval_physics(physics_fn, lag, forcing_data,
+                                           phys_state, emits)
+                if self._carry is None:
+                    carry = self._startup_ph_jit(state, dt, ptend)
+                else:
+                    carry = self._leapfrog_ph_jit(self._carry, dt, ptend)
+            elif self._carry is None:
+                carry = self._startup_jit(state, dt, physics_fn)
             else:
-                carry = self._leapfrog_ph_jit(self._carry, dt, ptend)
-        elif self._carry is None:
-            carry = self._startup_jit(state, dt, physics_fn)
-        else:
-            carry = self._leapfrog_jit(self._carry, dt, physics_fn)
-        need = carry.tracer_substeps_needed
-        deficit = carry.tracer_sink_deficit
-        msg = None
-        if (carry.curr.tracers and not isinstance(need, jax.core.Tracer)
-                and not (float(need) <= self.config.tracer_substeps)):   # NaN too
-            msg = (f"SPEEDY tracer transport needed {float(need)} sub-steps "
-                   f"this step (tracer_substeps={self.config.tracer_substeps}): "
-                   "a cell exported more air than the uniform-tracer bound "
-                   "allows, so q = 1 is no longer kept exactly; raise "
-                   "SpeedyDycoreConfig.tracer_substeps")
-        elif (not isinstance(deficit, jax.core.Tracer)
-                and not (float(deficit) <= 0.0)):                     # NaN too
-            # also without tracers: a column air sink beyond the column's air
-            msg = (f"SPEEDY step infeasible: a physics sink exceeded the mass "
-                   f"being advanced by {float(deficit)!r} Pa (the lagged "
-                   "physics removes more tracer or air than the cell holds; "
-                   "the update would go negative and is refused, not clipped)")
-        if msg is not None:
-            # not committed: the physics outputs of the refused step are not
-            # published either
+                carry = self._leapfrog_jit(self._carry, dt, physics_fn)
+            need = carry.tracer_substeps_needed
+            deficit = carry.tracer_sink_deficit
+            msg = None
+            if (carry.curr.tracers and not isinstance(need, jax.core.Tracer)
+                    and not (float(need) <= self.config.tracer_substeps)):   # NaN too
+                msg = (f"SPEEDY tracer transport needed {float(need)} sub-steps "
+                       f"this step (tracer_substeps={self.config.tracer_substeps}): "
+                       "a cell exported more air than the uniform-tracer bound "
+                       "allows, so q = 1 is no longer kept exactly; raise "
+                       "SpeedyDycoreConfig.tracer_substeps")
+            elif (not isinstance(deficit, jax.core.Tracer)
+                    and not (float(deficit) <= 0.0)):                     # NaN too
+                # also without tracers: a column air sink beyond the column's air
+                msg = (f"SPEEDY step infeasible: a physics sink exceeded the mass "
+                       f"being advanced by {float(deficit)!r} Pa (the lagged "
+                       "physics removes more tracer or air than the cell holds; "
+                       "the update would go negative and is refused, not clipped)")
+            if msg is not None:
+                raise RuntimeError(msg)
+        except BaseException:
+            # not committed: the physics outputs of a refused or failed step
+            # are not published either (the last committed step's stay)
             self._phys_state, self._sfc_precip = published
-            raise RuntimeError(msg)
+            raise
         # committed only after the checks (the model keeps the last good
         # level; traced callers must check SpeedyCarry.tracer_substeps_needed
         # and SpeedyCarry.tracer_sink_deficit, running maxima)
@@ -1095,6 +1098,14 @@ class SpeedyPrimitiveEquationModel:
     def compute_mass(self, state) -> jax.Array:
         """Global ``int p_s dA / g`` [kg] (SPEEDY g), fp64."""
         return speedy_global_mass(state, self.grid, self.config)
+
+    def compute_modelled_air_mass(self, state) -> jax.Array:
+        """Global air mass of the model layers, ``sum(dsigma) int p_s dA / g``
+        [kg], fp64: the mass the physics air source and the tracer step
+        budget (equal to :meth:`compute_mass` at L5/L8; 0.98 of it at L7,
+        whose top is sigma = 0.02)."""
+        return (jnp.sum(jnp.asarray(self.ops.dhs, jnp.float64))
+                * self.compute_mass(state))
 
 
 # =============================================================================
