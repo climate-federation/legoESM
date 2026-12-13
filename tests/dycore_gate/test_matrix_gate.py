@@ -16,10 +16,16 @@ MANIFEST = json.loads(dg.MANIFEST.read_text())
 
 # ---- the committed manifest ----------------------------------------------
 
+#: reviewed per-grid case-count floor (default 20)
+MIN_CASES = {"speedy": 3}
+
+
 def test_manifest_covers_every_matrix_grid():
     assert set(MANIFEST["grids"]) == set(dg.GRIDS)
     for grid, entry in MANIFEST["grids"].items():
-        assert len(entry["cases"]) >= 20, grid
+        # SPEEDY's variant lane runs its 3 dry PE cases only (the matrix's
+        # speedy grid: held_suarez, baroclinic, baroclinic_steady)
+        assert len(entry["cases"]) >= MIN_CASES.get(grid, 20), grid
 
 
 def test_manifest_budgets_follow_the_legacy_rule():
@@ -496,6 +502,10 @@ def test_planted_frozen_identity_failures(baseline):
     short = [dict(recs[0], solver_steps={sw: 3}), recs[1]]
     errs = dg.identity_failures(short, GRID, REGISTRY, cases)
     assert any("frozen identity" in e for e in errs), errs
+    # the re-freeze path (--freeze-identity) tolerates the changed count
+    # (then written by freeze_identity; the ratchet flags the diff)
+    assert not any("frozen identity" in e for e in dg.identity_failures(
+        short, GRID, REGISTRY, cases, allow_missing=True))
     cases["shallow_water/williamson2/none"].pop("identity")
     errs = dg.identity_failures(recs, GRID, REGISTRY, cases)
     assert any("no frozen identity" in e for e in errs), errs
@@ -689,6 +699,7 @@ def test_planted_corrupted_steady_field_fails(ref_baseline):
 @pytest.mark.parametrize("notes,expect", [
     ("L2=5.00e-05, Linf=2.00e-05", "exceeds its frozen limit"),
     ("L2=nan, Linf=2.00e-05", "exceeds its frozen limit"),
+    ("L2=-1.00e-05, Linf=2.00e-05", "exceeds its frozen limit"),
     ("Linf=2.00e-05", "no longer reported"),
     ("L2=1.00e-05, Linf=2.00e-05, L1=1.0e-06", "not in the manifest"),
 ])
@@ -756,3 +767,8 @@ def test_planted_missing_required_analytic_norm_fails(ref_baseline):
     errs = dg.validate(tmp_path / "run", GRID, manifest,
                        check_artifacts=False, require_identity=False)
     assert any("'Linf' not reported" in e for e in errs), errs
+
+
+def test_freeze_refuses_a_negative_norm():
+    with pytest.raises(ValueError, match="non-negative"):
+        dg.freeze_reference_entry({"L2": (-1e-5, "notes")})

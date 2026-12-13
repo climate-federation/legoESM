@@ -124,9 +124,17 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 2.5042542889016987e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=b2eee4b08d"
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e4709d1ba5",
+    "energy_component_rel_max": [
+     2.5042542889016987e-08,
+     1.2880113400840255e-08
+    ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy components (H = te + p_top*Phi_top, te0_2d) bounded separately: H x1.25 of its first measurement, te0_2d at its previous frozen limit",
+   "energy_component_rel_max": [
+    3.2e-08,
+    1.7e-08
+   ]
   },
   "pe_latlon": {
    "kind": "legacy",
@@ -188,9 +196,17 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 2.4596890366488584e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=b26a3add17"
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b",
+    "energy_component_rel_max": [
+     2.4596890366488584e-08,
+     1.2769071499750496e-08
+    ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET; energy components (H = te + p_top*Phi_top, te0_2d) bounded separately: H x1.25 of its first measurement, te0_2d at its previous frozen limit",
+   "energy_component_rel_max": [
+    3.1e-08,
+    1.6e-08
+   ]
   },
   "ocean_cubed_sphere": {
    "kind": "legacy",
@@ -254,7 +270,7 @@
     "mass_rel_max": 3.732739522800831e-16,
     "energy_rel_max": 5.119152734215188e-16,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=9b4336cd19"
+    "variant": "ico3L8 cfg=83cbb92cb3"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
   },

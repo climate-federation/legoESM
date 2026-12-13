@@ -107,6 +107,18 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   - `target`: every new core. Mass ≤ 1e-12. Energy uses a scheme-specific
     limit ≤ 1e-8 with an `exact` diagnostic and needs a `source_sink`
     statement accounting for any dissipation or forcing.
+  - `target` + `pending_improvement: true`: a new core whose scheme cannot
+    reach those values, admitted by a user decision per core (SPEEDY,
+    2026-12-01: its semi-implicit leapfrog continuity is O(dt^2) in mass,
+    1.18e-9 at dt 2400 s; `docs/speedy_dycore.md`). Exempt from the target
+    values and the exact-diagnostic rule ONLY while listed in the frozen
+    `FROZEN_PENDING_TARGET` (`test_budget_freeze.py`), bound to its
+    solver and variant, limits measured x1.25 and shrink-only, with a
+    `source_sink` attribution. Removing the flag (the core then meets the
+    plain target) is a tightening; re-adding it is refused.
+  - A budget may also bound each component of a multi-component energy
+    (`energy_component_rel_max`, in the order of the deck's `energy0`):
+    the FV3 duo pair (H, te0_2d), each with its own frozen limit.
   - No budget may exceed 1e-5.
   - **Ratchet:** in CI, no limit in `budgets.json` or the manifest may loosen
     against the base commit. It catches:
@@ -115,7 +127,11 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - a dropped artifact, or a loosened artifact schema;
     - a changed frozen identity, schedule or deck, or a legacy allowance
       moved to another solver or variant;
-    - a weaker energy diagnostic.
+    - a weaker or different energy diagnostic (only an upgrade to `exact`
+      is a tightening);
+    - a new grid's or a new case's first conservation budget without a
+      reviewed `FROZEN_NEW_CASE_LIMITS` entry;
+    - a re-introduced `pending_improvement`.
     Tightening is allowed: legacy to target, a SKIP that becomes a registered
     PASS, a waiver that is dropped, or an ungated limit that becomes gated.
 - **Tracer-only exemptions** are bound to their reviewed step path: the
@@ -277,9 +293,24 @@ tier 1.
     of half the response; round-off reads about 2.2; measured at most
     0.007, except FV3 NH w 0.27, a weak 4e-6 m/s response, the one
     reviewed exception at 50 %);
+  - the same comparison after TWO steps (`ratio2`, `cos2`: cumulative
+    response, minus the zero-moisture state stepped twice) and of the
+    SECOND TRANSITION itself (`ratio_t`, `cos_t`: step two minus step one,
+    less the zero-moisture transition), same bounds. The dry equivalent's
+    second transition must be resolvable, so a core that stalls after one
+    step in every branch (the cumulative comparison would then repeat the
+    first step's) fails. Planted: a moist-only stall, a common stall;
+    a core that creates water in an empty slot errors. Measured on the
+    passing cores: 0.995 to 1.008 for all three ratios;
   - `dry_bitwise`: the moist-capable step with zero moisture equals the
     core's dry configuration (no moisture slots; moisture switch off where
-    the core has one) byte for byte, and finite, on every dry prognostic.
+    the core has one) byte for byte, and finite, on every dry prognostic,
+    after one step and after two (a step-two mismatch is keyed
+    `<field>@2`).
+  - A run resets a core's run-anchored state at its first step, as a
+    production run starts: a first-step mass-fixer target snapshot (MPAS
+    `anchor_mass_to_initial`) and a leapfrog core's previous level
+    (SPEEDY `reset()`).
   - The probe steps `type(model).step` and reports `solver_id(model)` and a
     variant built from the stepped config (plus its digest), which must
     match the registry entry.
@@ -287,7 +318,8 @@ tier 1.
   `work/moist-buoyancy`. Each entry names the failure classes it holds
   open (its legs, `dry_bitwise`), a reason, and the failure signatures:
   `held_ratio` per held leg (0.0 = passive: moisture leaves the gated
-  fields bit-unchanged; else `[ratio, cos]` per field, kept within 0.02,
+  fields bit-unchanged, after one and two steps; else `[ratio, cos,
+  ratio2, cos2, ratio_t, cos_t]` per field, each kept within 0.02,
   so a perpendicular spurious response also fails) and, for a held
   `dry_bitwise`, `held_dry` (`[max, rms]` |diff| per field: no new field,
   no growth beyond 2x; tier 1 runs on CPU, where the step is
@@ -664,9 +696,11 @@ diagnostics; see "Known debt"):
   matrix's hydrostatic cube rows run FV3's dissipative heating
   (`d_con = 1`, hydrostatic arm only) and report H = te + p_top*Phi_top.
   The probes gate BOTH H (the energy a constant-p_top column conserves)
-  and FV3's own `te0_2d` (what FV3's `consv_te` closes); the drift is the
-  larger of the two. Re-frozen 2026-12-13 on that pair: hydrostatic
-  2.50e-8 (H; te 1.29e-8), NH 2.46e-8 (hydrostatic form: a proxy). The
+  and FV3's own `te0_2d` (what FV3's `consv_te` closes), each against
+  its own limit: H frozen 2026-12-13 at measured x1.25 (hydrostatic
+  2.50e-8 -> 3.2e-8, NH 2.46e-8 -> 3.1e-8, NH in hydrostatic form: a
+  proxy), te0_2d kept at its previous limit (1.7e-8 / 1.6e-8; measured
+  1.29e-8 / 1.28e-8). The
   `d_con = 1` deck is gated by tier 2 (cube matrix rows). At `d_con = 0`
   the dissipated kinetic energy is not returned as heat, so neither form
   closes exactly: legacy debt.

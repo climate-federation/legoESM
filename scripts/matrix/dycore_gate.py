@@ -444,8 +444,9 @@ def freeze_reference_entry(got: dict) -> dict:
     under the ratchet."""
     out = {}
     for k, (v, mode) in sorted(got.items()):
-        if not math.isfinite(v):
-            raise ValueError(f"reference error {k!r} is not finite ({v!r})")
+        if not (math.isfinite(v) and v >= 0.0):
+            raise ValueError(f"reference error {k!r} is not a finite "
+                             f"non-negative norm ({v!r})")
         out[k] = {"mode": mode, "measured": v, "max": legacy_budget(v)}
     return out
 
@@ -463,7 +464,7 @@ def reference_error_failures(frozen: dict | None, got: dict) -> list[str]:
         if mode != b["mode"]:
             fails.append(f"reference error {k!r} mode {mode} != manifest "
                          f"{b['mode']}")
-        if not (v <= b["max"]):            # NaN fails
+        if not (0.0 <= v <= b["max"]):     # NaN and negative norms fail
             fails.append(f"reference error {k!r} = {v!r} exceeds its "
                          f"frozen limit {b['max']!r} (measured "
                          f"{b['measured']!r})")
@@ -609,7 +610,10 @@ def identity_failures(records: list[dict], grid: str, registry,
                 if not allow_missing:
                     fails.append(f"{key}: no frozen identity in the manifest "
                                  f"(record it with --freeze-identity)")
-            elif steps != frozen:
+            elif steps != frozen and not allow_missing:
+                # (--freeze-identity re-freezes a changed identity: the
+                # change is then a reviewed manifest diff, and the ratchet
+                # flags it against the base branch)
                 fails.append(f"{key}: stepped {steps}, frozen identity "
                              f"{frozen}")
     for cls, e in registry.items():
@@ -932,7 +936,9 @@ def main(argv=None) -> int:
     p.add_argument("--freeze-identity", action="store_true",
                    help="with --validate-only on a shim run that passes every "
                         "other check: write each case's recorded solver "
-                        "identity into --manifest as its frozen identity")
+                        "identity into --manifest as its frozen identity "
+                        "(a missing one, or a changed one: re-freeze; the "
+                        "ratchet flags a changed identity against the base)")
     p.add_argument("--freeze-reference-errors", action="store_true",
                    help="with --validate-only on a run that passes every "
                         "other check: write each case's analytic/reference "

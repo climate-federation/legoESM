@@ -66,10 +66,14 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     # pe/nh_cubed_sphere re-frozen 2026-12-13 on the (H, te0_2d) energy
     # pair (H = te + p_top*Phi_top, the constant-lid conserved form; codex
     # round 1 of 2026-12-13): max drift 2.504e-08 / 2.460e-08 (H), te alone
-    # 1.29e-08 / 1.28e-08 as before
+    # 1.29e-08 / 1.28e-08 as before.  Each component keeps its own limit
+    # (H, te0_2d): H frozen x1.25 from its first measurement, te0_2d at
+    # its PREVIOUS frozen limit (1.7e-08 / 1.6e-08), so the new H bound
+    # cannot loosen te0_2d (codex round 2)
     "pe_cubed_sphere": (1e-13, 3.2e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=b2eee4b08d"),
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e4709d1ba5",
+        (3.2e-08, 1.7e-08)),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
         "36x72L8 cfg=d045c25c6d"),
@@ -78,16 +82,19 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "ico4L8 cfg=ed2eba1900"),
     "nh_cubed_sphere": (1e-13, 3.1e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=b26a3add17"),
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b",
+        (3.1e-08, 1.6e-08)),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
         "C12L8 cfg=fbc066568f"),
     "ocean_latlon": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
         "36x72L8 cfg=1d802c4df3"),
+    # re-bound 2026-12-13 (main 7092460cda: shared (T,S) vertical-mixing
+    # factorization); mass/heat-salt drifts identical to all 17 digits
     "ocean_mpas": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=9b4336cd19"),
+        "ico3L8 cfg=83cbb92cb3"),
     "nh_spectral": (1e-13, 4.7e-06,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
         "T21L20 cfg=1ec9996199"),
@@ -216,30 +223,36 @@ def test_planted_new_case_exception_fails():
 #: gate change, reviewed here, not a silent switch away from what the
 #: probes and the matrix exercise
 FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
+    # lat-lon + MPAS rows re-bound 2026-12-13 (codex round 3): products are
+    # now built under the deck's fp64 precision policy (the process default
+    # is fp32, which built fp32 grids -- and made the digest depend on test
+    # order).  The ONLY changes are grid-spacing-derived diffusion floats:
+    # lat-lon A_h 150352.37148972717 -> 150352.36568795177; MPAS K_h /
+    # nu_del2 / nu_del4(_ps) at the 8th digit.  Spectral/cube unchanged.
     # 7 rows re-bound 2026-12-13 after #2756 (moisture in buoyancy): the
     # ONLY config change is the new water declaration -- hydrostatic
     # condensate_species=(q_c, q_r, q_i, q_s, q_g); NH condensate_slots=
     # (1..5) + water_vapour_slot=0 (the canonical configs at dd882730e5 and
     # af834478ce differ in exactly those fields)
-    ('hydrostatic', 'centered', 'latlon'): "62222c28df",
-    ('hydrostatic', 'finite_volume', 'latlon'): "62222c28df",
+    ('hydrostatic', 'centered', 'latlon'): "1a4e2c9b14",
+    ('hydrostatic', 'finite_volume', 'latlon'): "1a4e2c9b14",
     # fv3_duo rows re-bound 2026-12-13 (b8be833c1c -> 5841569936,
     # 7d342166da -> d3bce8d068): the ONLY change is the new field
     # FV3DuoConfig.d_con = 0.0 (#2748); the canonical config with d_con
     # removed hashes to the old digests exactly
     ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "5841569936",
-    ('hydrostatic', 'latlon_cgrid', 'latlon'): "62222c28df",
-    ('hydrostatic', 'mpas', 'mpas'): "bcb30bdc5e",
+    ('hydrostatic', 'latlon_cgrid', 'latlon'): "1a4e2c9b14",
+    ('hydrostatic', 'mpas', 'mpas'): "7f64bb8f90",
     ('hydrostatic', 'sfno', 'gaussian'): "7019f5e1a0",
     ('hydrostatic', 'spectral', 'gaussian'): "0ee4a4095d",
     ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
     ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "d3bce8d068",
-    ('nonhydrostatic', 'mpas', 'mpas'): "4daec31510",
+    ('nonhydrostatic', 'mpas', 'mpas'): "580d1ee8a4",
     ('nonhydrostatic', 'plane', 'plane'): "f7f2645cca",
     ('nonhydrostatic', 'spectral', 'gaussian'): "6f97a8cbc5",
-    ('shallow_water', 'centered', 'latlon'): "1810356668",
-    ('shallow_water', 'finite_volume', 'latlon'): "1810356668",
-    ('shallow_water', 'latlon_cgrid', 'latlon'): "1810356668",
+    ('shallow_water', 'centered', 'latlon'): "ea5eac5fc9",
+    ('shallow_water', 'finite_volume', 'latlon'): "ea5eac5fc9",
+    ('shallow_water', 'latlon_cgrid', 'latlon'): "ea5eac5fc9",
     ('shallow_water', 'sfno', 'gaussian'): "60d6be7ebb",
     ('shallow_water', 'spectral', 'gaussian'): "65be77b570",
     # #2755 (SPEEDY, 2026-12-13): the factory builds the default
@@ -271,7 +284,7 @@ def test_matrix_exceptions_are_the_frozen_ones():
 
 
 def test_frozen_values_are_under_the_ceiling():
-    for name, (m, e, _, _) in FROZEN_LEGACY.items():
+    for name, (m, e, *_) in FROZEN_LEGACY.items():
         assert 0 < m <= CEILING, name
         assert e is None or 0 < e <= CEILING, name
 

@@ -83,6 +83,10 @@ class ProbeResult:
     #: initial-condition / grid fingerprint
     mass0: float = math.nan
     energy0: list = dataclasses.field(default_factory=list)
+    #: per-component max relative energy drift (the order of ``energy0``):
+    #: a budget may bound each component separately
+    #: (``energy_component_rel_max``)
+    energy_component_rel_max: list = dataclasses.field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -962,6 +966,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         raise ValueError(f"{name}: empty energy diagnostic")
     m_max = e_max = 0.0
     m_rel = e_rel = 0.0
+    e_comp = [0.0] * len(e0)
     bad_state = False
     def _schema(st):
         return {jax.tree_util.keystr(p): (np.shape(x), getattr(x, "dtype", None))
@@ -994,14 +999,17 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         m_d, e_d = diags(state)
         m_rel = rel_drift(m0, _components(m_d)[0])
         e_rel = 0.0
-        for a, b in zip(e0, _components(e_d), strict=True):
-            e_rel = _latch_max(e_rel, rel_drift(a, b))
+        for j, (a, b) in enumerate(zip(e0, _components(e_d), strict=True)):
+            d = rel_drift(a, b)
+            e_rel = _latch_max(e_rel, d)
+            e_comp[j] = _latch_max(e_comp[j], d)
         m_max = _latch_max(m_max, m_rel)
         e_max = _latch_max(e_max, e_rel)
     jax.block_until_ready(jax.tree.leaves(state))
     wall = time.time() - t0
     if bad_state:
         m_max = e_max = math.nan       # a non-finite / non-fp64 state fails
+        e_comp = [math.nan] * len(e0)
     changed = live            # an exact periodic return is not a stall
     return ProbeResult(name=name, solver=solver, variant=variant,
                        mass_rel_max=m_max, energy_rel_max=e_max,
@@ -1009,7 +1017,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                        n_steps=n_steps, wall=wall, x64=True, notes=notes,
                        energy_diagnostic=energy_diagnostic,
                        state_changed=changed, dt=float(dt),
-                       mass0=m0, energy0=list(e0))
+                       mass0=m0, energy0=list(e0),
+                       energy_component_rel_max=list(e_comp))
 
 
 @contextlib.contextmanager

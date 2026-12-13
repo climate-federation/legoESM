@@ -44,48 +44,66 @@ def product_failures(row, model) -> list[str]:
     return errs
 
 
-def _build(row, microphysics: str = "none", res: int | None = None):
-    """The production factory's product for ``row`` (``microphysics``:
-    "none" = the dry deck; "kessler" = the moist selection the
-    moist-buoyancy driver-route probes use; ``res``: the horizontal
-    resolution, default :data:`_RES` -- the factory scales its diffusion
-    to the grid it is given)."""
-    from legoesm.driver.component_factory import create_atmosphere_dycore
+def deck_config(row, microphysics: str = "none", res: int | None = None):
+    """The physics-free, fixer-off fp64 deck of ``row`` (the ONE deck the
+    factory-product, driver-route and driver-state tests share): dry
+    unless a microphysics scheme is selected.  SPEEDY runs only on its own
+    T30 96x48 grid and L8 sigma at its 2400 s step, and its factory refuses
+    the (DycoreConfig default) mass fixer: the core has none
+    (tests/unit/test_speedy_driver_factory.py)."""
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
-    from legoesm.grids.vertical import create_sigma_coordinate
     model_type, disc, grid_type = row
     if disc == "speedy":
-        # SPEEDY runs only on its own T30 96x48 grid and L8 sigma, and the
-        # factory refuses the (DycoreConfig default) mass fixer: the core
-        # has none (tests/unit/test_speedy_driver_factory.py)
+        res, nlev, dyc = 30, 8, {"dt": 2400.0, "fix_mass": False}
+        grd = {"vertical_coord": "speedy"}
+    else:
+        res = 8 if grid_type == "plane" else (
+            _RES[grid_type] if res is None else res)
+        nlev, dyc, grd = _NLEV, {"dt": 300.0}, {}
+    return ExperimentConfig(
+        grid=GridConfig(grid_type=grid_type, resolution=res, nlev=nlev,
+                        **grd),
+        dycore=DycoreConfig(model_type=model_type, discretization=disc,
+                            energy_fixer=False, **dyc),
+        days=1, radiation="none", convection="none",
+        microphysics=microphysics,
+        turbulence="none", gravity_wave_drag="none", precision="fp64")
+
+
+def _build(row, microphysics: str = "none", res: int | None = None):
+    """The production factory's product for ``row`` on its
+    :func:`deck_config` (``microphysics``: "none" = the dry deck;
+    "kessler" = the moist selection the moist-buoyancy driver-route probes
+    use; ``res``: the horizontal resolution, default :data:`_RES` -- the
+    factory scales its diffusion to the grid it is given)."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    # the deck is fp64: build under the fp64 policy the driver's bootstrap
+    # sets for it (the process default is fp32, which builds fp32 grids),
+    # and restore the caller's policy so the build cannot leak into, or
+    # depend on, any other test in the process
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        return _build_fp64(row, microphysics, res)
+    finally:
+        set_policy(prev)
+
+
+def _build_fp64(row, microphysics: str, res: int | None):
+    from legoesm.driver.component_factory import create_atmosphere_dycore
+    from legoesm.grids.vertical import create_sigma_coordinate
+    cfg = deck_config(row, microphysics, res)
+    _, disc, grid_type = row
+    if disc == "speedy":
         from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
-        cfg = ExperimentConfig(
-            grid=GridConfig(grid_type=grid_type, resolution=30, nlev=8),
-            dycore=DycoreConfig(model_type=model_type, discretization=disc,
-                                dt=2400.0, energy_fixer=False,
-                                fix_mass=False),
-            days=1, radiation="none", convection="none",
-            microphysics=microphysics,
-            turbulence="none", gravity_wave_drag="none", precision="fp64")
         return create_atmosphere_dycore(cfg, sp.create_speedy_grid(30),
                                         sp.speedy_sigma_coordinate(8))
     if grid_type == "plane":
         from legoesm.grids.plane import create_plane_grid
         grid = create_plane_grid(nx=8, ny=4, nlev=_NLEV, dx=200.0, dy=200.0)
-        res = 8
     else:
         from legoesm.grids.factory import create_grid
-        res = _RES[grid_type] if res is None else res
-        grid = create_grid(grid_type, res)
-    # physics-free, fixer-off decks (the energy fixer is not wired on every
-    # lane); dry unless a microphysics scheme is selected
-    cfg = ExperimentConfig(
-        grid=GridConfig(grid_type=grid_type, resolution=res, nlev=_NLEV),
-        dycore=DycoreConfig(model_type=model_type, discretization=disc,
-                            dt=300.0, energy_fixer=False),
-        days=1, radiation="none", convection="none",
-        microphysics=microphysics,
-        turbulence="none", gravity_wave_drag="none", precision="fp64")
+        grid = create_grid(grid_type, cfg.grid.resolution)
     return create_atmosphere_dycore(cfg, grid, create_sigma_coordinate(_NLEV))
 
 

@@ -200,6 +200,18 @@ def check_probe_result(result, budget: dict | None,
         if not (math.isfinite(val) and val <= lim):
             errs.append(f"{name}: max {q} drift {val:.3e} > budget {lim:.3e} "
                         f"({budget['kind']})")
+    # separately bounded energy components (order of the deck's energy0)
+    comp = budget.get("energy_component_rel_max")
+    if comp is not None:
+        got = list(getattr(result, "energy_component_rel_max", []) or [])
+        if len(got) != len(comp):
+            errs.append(f"{name}: {len(got)} energy components measured, the "
+                        f"budget bounds {len(comp)}")
+        else:
+            for j, (v, lim) in enumerate(zip(got, comp)):
+                if not (math.isfinite(v) and v <= lim):
+                    errs.append(f"{name}: max energy drift of component {j} "
+                                f"{v:.3e} > its budget {lim:.3e}")
     return errs
 
 
@@ -320,6 +332,18 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
                                                    meas.get("variant")):
                 errs.append(f"{name}: frozen legacy identity != the budget's "
                             f"measured identity")
+            fc = frozen_legacy[name][4] if len(frozen_legacy[name]) > 4 \
+                else None
+            bc = b.get("energy_component_rel_max")
+            if fc is not None and not (
+                    isinstance(bc, list) and len(bc) == len(fc)
+                    and all(isinstance(x, (int, float)) and x <= y
+                            for x, y in zip(bc, fc))):
+                errs.append(f"{name}: legacy energy component limits {bc!r} "
+                            f"missing or raised above the frozen {list(fc)}")
+            if fc is None and bc is not None:
+                errs.append(f"{name}: energy component limits without a "
+                            f"frozen entry")
             fm, fe = frozen_legacy[name][:2]
             bm, be = b.get("mass_rel_max"), b.get("energy_rel_max")
             raised = not isinstance(bm, (int, float)) or bm > fm
@@ -457,6 +481,16 @@ def check_ratchet(base: dict, head: dict, what: str,
                             _has_nonfinite(hc.get("artifacts") or {}):
                         errs.append(f"{what}{path}/{k}: baseline non-finite "
                                     f"artifact values need explicit approval")
+            if path == "/grids":
+                # a NEW grid: its cases' first budgets need the same
+                # reviewed entries as a new case on an existing grid
+                for g in sorted(set(h) - set(b)):
+                    walk({"cases": {}}, h[g], f"{path}/{g}")
+            if path.startswith("/probes/") and path.count("/") == 2 and \
+                    "pending_improvement" in h and \
+                    "pending_improvement" not in b:
+                errs.append(f"{what}{path}/pending_improvement: (re)introduced "
+                            f"on an existing probe (relaxation)")
             if path == "/probes":
                 for k in sorted(set(h) - set(b)):
                     if (h[k] or {}).get("kind") == "legacy":
@@ -479,6 +513,9 @@ def check_ratchet(base: dict, head: dict, what: str,
                                             f"legacy identity changed")
                     continue
                 if k not in h:
+                    if k == "pending_improvement" and \
+                            path.startswith("/probes/"):
+                        continue        # pending -> plain target: tightening
                     if k == "allowed_skip" and h.get("artifacts"):
                         continue        # SKIP -> registered PASS: tightening
                     if k == "range_waivers":
@@ -495,9 +532,13 @@ def check_ratchet(base: dict, head: dict, what: str,
             elif not (isinstance(h, (int, float)) and h <= b):
                 errs.append(f"{what}{path}: {b!r} -> {h!r} (raised)")
         elif path.endswith("/energy_diagnostic"):
+            # bound to the reviewed kind: only an upgrade to "exact" (or
+            # from "none" to a gated kind) is a tightening; a same-rank swap
+            # (proxy <-> content) changes what is measured
             rank = {"none": 0, "proxy": 1, "content": 1, "exact": 2}
-            if rank.get(h, -1) < rank.get(b, 0):
-                errs.append(f"{what}{path}: {b!r} -> {h!r} (weaker)")
+            if h != b and not (rank.get(h, -1) > rank.get(b, 3)):
+                errs.append(f"{what}{path}: {b!r} -> {h!r} (weaker or "
+                            f"another kind)")
         elif path.endswith("/kind"):
             if b == "target" and h != "target":
                 errs.append(f"{what}{path}: target -> {h!r} (weaker)")
@@ -569,7 +610,7 @@ def _held_sig_ok(v) -> bool:
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return v == 0.0
     return (isinstance(v, dict) and bool(v) and all(
-        isinstance(rc, (list, tuple)) and len(rc) == 2 and all(
+        isinstance(rc, (list, tuple)) and len(rc) == 6 and all(
             isinstance(x, (int, float)) and math.isfinite(x) for x in rc)
         for rc in v.values()))
 
@@ -652,7 +693,8 @@ def check_moist_coverage(registry: dict[str, Entry], moist_probes: set,
                 _held_sig_ok(v) for v in hr.values()):
             errs.append(f"MOIST_PENDING {p}: held_ratio {hr!r} must give, "
                         f"for exactly the held legs {sorted(held_legs)}, "
-                        f"0.0 (passive) or {{field: [ratio, cos]}}")
+                        f"0.0 (passive) or {{field: [ratio, cos, ratio2, cos2, "
+                        f"ratio_t, cos_t]}}")
         hd = item.get("held_dry")
         if ("dry_bitwise" in classes) != (hd is not None) or (
                 hd is not None and not (isinstance(hd, dict) and hd and all(
@@ -733,6 +775,26 @@ def check_moist_result(result, registry: dict[str, Entry],
                 out[leg].append(
                     f"{name}: {leg} {f}: TWO-STEP moist response / "
                     f"prediction ratio={r2:.4g} cos={c2:.4g} (need "
+                    f"{MOIST_RATIO_LO}..{MOIST_RATIO_HI}, cos >= "
+                    f"{MOIST_COS_MIN})")
+            # the second transition itself (a common stall of every branch
+            # leaves the cumulative comparison intact; it is caught here and
+            # by the transition's resolvability)
+            if "ratio_t" not in m or "cos_t" not in m:
+                out["probe"].append(f"{name}: {leg} {f}: no second-"
+                                    f"transition response measured")
+                continue
+            if not m.get("transition_resolvable"):
+                out["probe"].append(f"{name}: {leg} {f}: the dry-equivalent "
+                                    f"SECOND transition is not resolvable "
+                                    f"(a stalled second step?)")
+            rt, ct = m["ratio_t"], m["cos_t"]
+            if not (math.isfinite(rt) and math.isfinite(ct)
+                    and MOIST_RATIO_LO <= rt <= MOIST_RATIO_HI
+                    and ct >= MOIST_COS_MIN):
+                out[leg].append(
+                    f"{name}: {leg} {f}: SECOND-TRANSITION moist response / "
+                    f"prediction ratio={rt:.4g} cos={ct:.4g} (need "
                     f"{MOIST_RATIO_LO}..{MOIST_RATIO_HI}, cos >= "
                     f"{MOIST_COS_MIN})")
     if not result.dry_bitwise:
@@ -830,19 +892,22 @@ def moist_gate_verdict(failures: dict, pending: dict | None, result):
         want = sig.get(leg)
         for f, m in sorted(result.legs.get(leg, {}).items()):
             if want == 0.0 and not isinstance(want, dict):
-                if m.get("moist_rms") != 0.0:
+                if m.get("moist_rms") != 0.0 or m.get("moist_rms2") != 0.0:
                     hard.append(f"{result.name}: {leg} {f} is held open as "
                                 f"PASSIVE but now responds to moisture "
                                 f"wrongly (ratio {m.get('ratio'):.4g}): "
                                 f"finish the fix (a held signature may not "
                                 f"be re-baselined)")
                 continue
+            # [ratio, cos] after one step, [ratio2, cos2] after two, and
+            # [ratio_t, cos_t] of the second transition: all held
             rc = want.get(f) if isinstance(want, dict) else None
-            if rc is None or not (
-                    abs(m.get("ratio", math.nan) - rc[0]) <= MOIST_HELD_TOL
-                    and abs(m.get("cos", math.nan) - rc[1]) <= MOIST_HELD_TOL):
-                hard.append(f"{result.name}: {leg} {f} (ratio "
-                            f"{m.get('ratio'):.4g}, cos {m.get('cos'):.4g}) "
+            keys = ("ratio", "cos", "ratio2", "cos2", "ratio_t", "cos_t")
+            if rc is None or len(rc) != len(keys) or not all(
+                    abs(m.get(k, math.nan) - v) <= MOIST_HELD_TOL
+                    for k, v in zip(keys, rc)):
+                got = [round(m.get(k, math.nan), 4) for k in keys]
+                hard.append(f"{result.name}: {leg} {f} ({dict(zip(keys, got))}) "
                             f"left its held failure signature {rc}: finish "
                             f"the fix (a held signature may not be "
                             f"re-baselined)")

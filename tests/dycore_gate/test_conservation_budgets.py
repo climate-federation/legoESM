@@ -52,6 +52,36 @@ def _ok(name="pe_latlon", **kw):
     return dataclasses.replace(base, **kw)
 
 
+def _cube(**kw):
+    b = BUDGETS["pe_cubed_sphere"]
+    kw.setdefault("energy_component_rel_max",
+                  list(b["measured"]["energy_component_rel_max"]))
+    return _ok("pe_cubed_sphere", solver=b["measured"]["solver"], **kw)
+
+
+def test_planted_fv3_energy_components_gated_separately():
+    """The FV3 duo energy is the pair (H, te0_2d): te0_2d keeps its own
+    (previous) limit, so a run where only te0_2d grows past it fails even
+    though the pair's max is under the H-derived overall limit."""
+    b = BUDGETS["pe_cubed_sphere"]
+    lim_h, lim_te = b["energy_component_rel_max"]
+    assert check_probe_result(_cube(), b, REGISTRY, FROZEN_LEGACY) == []
+    bad = _cube(energy_rel_max=1.1 * lim_te,
+                energy_component_rel_max=[0.5 * lim_h, 1.1 * lim_te])
+    assert bad.energy_rel_max <= b["energy_rel_max"]
+    errs = check_probe_result(bad, b, REGISTRY, FROZEN_LEGACY)
+    assert any("component 1" in e for e in errs), errs
+    errs = check_probe_result(_cube(energy_component_rel_max=[1e-9]), b,
+                              REGISTRY, FROZEN_LEGACY)
+    assert any("energy components measured" in e for e in errs), errs
+    # the component limits are frozen: raising te0_2d's is refused
+    t = _table(pe_cubed_sphere={**b, "energy_component_rel_max":
+                                [lim_h, 2 * lim_te]})
+    errs = check_budget_table(t, FROZEN_LEGACY, set(PROBES),
+                              FROZEN_PENDING_TARGET)
+    assert any("energy component limits" in e for e in errs), errs
+
+
 def test_planted_baseline_result_passes():
     assert check_probe_result(_ok(), BUDGETS["pe_latlon"], REGISTRY,
                               FROZEN_LEGACY) == []

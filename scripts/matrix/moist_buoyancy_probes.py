@@ -417,9 +417,26 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             # moist response on its second step fails here
             ratio2, cos2 = _ratio_cos(_arr(fm2[k]) - f02[k],
                                       _arr(fd2[k]) - f02[k])
+            # ... and the SECOND TRANSITION itself (step 2 minus step 1,
+            # less the zero-moisture transition): the cumulative comparison
+            # above still passes when EVERY branch stalls after one step
+            # (the differences then equal the first step's); the dry
+            # equivalent's transition must be resolvable
+            tz = f02[k] - f0[k]
+            tm = (_arr(fm2[k]) - _arr(fm[k])) - tz
+            td = (_arr(fd2[k]) - _arr(fd[k])) - tz
+            scale2 = max(float(np.max(np.abs(f02[k]))) if f02[k].size else 0.0,
+                         float(np.max(np.abs(td))) if td.size else 0.0)
+            ok_t = bool(math.isfinite(_rms(td)) and _rms(td)
+                        > RESOLVE_ULPS * np.finfo(np.float64).eps * scale2)
+            resolvable = resolvable and ok_t
+            ratio_t, cos_t = _ratio_cos(tm, td)
             per[k] = {"ratio": ratio, "cos": cos, "moist_rms": _rms(rm),
                       "dry_rms": _rms(rd), "nonlinearity": lin,
-                      "ratio2": ratio2, "cos2": cos2}
+                      "ratio2": ratio2, "cos2": cos2,
+                      "moist_rms2": _rms(_arr(fm2[k]) - f02[k]),
+                      "ratio_t": ratio_t, "cos_t": cos_t,
+                      "transition_resolvable": ok_t}
         out_legs[leg] = per
     # (c) zero moisture == the dry configuration, byte for byte
     dry1 = _step(dry_model, dry_base, fresh=True)
@@ -437,7 +454,9 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                            for k, v in mismatch.items())
         + tuple(f"{k} (second step): max|diff|={v[0]:.3e} rms={v[1]:.3e}"
                 for k, v in mismatch2.items()),
-        dry_maxdiff=mismatch,
+        # both steps' signatures: a step-two mismatch is keyed "<field>@2"
+        dry_maxdiff={**mismatch,
+                     **{f"{k}@2": v for k, v in mismatch2.items()}},
         resolvable=bool(resolvable), moisture=moist_out,
         wall=time.time() - t0,
         x64=bool(jax.config.jax_enable_x64), notes=notes)

@@ -45281,6 +45281,1545 @@
     }
    },
    "source": "mx_m2/spectral"
+  },
+  "speedy": {
+   "cases": {
+    "hydrostatic/held_suarez/speedy": {
+     "resolution": "T30",
+     "artifacts": {
+      "snapshots_latlon.npz": {
+       "steps": [
+        [
+         11
+        ],
+        0,
+        "<i8",
+        null
+       ],
+       "times_days": [
+        [
+         11
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "lat": [
+        [
+         181
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "lon": [
+        [
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "wind_speed": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "T_3d": [
+        [
+         11,
+         181,
+         360,
+         8
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "p_s": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ]
+      },
+      "snapshots_native.npz": {
+       "steps": [
+        [
+         11
+        ],
+        0,
+        "<i8",
+        null
+       ],
+       "times_days": [
+        [
+         11
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "wind_speed": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "T_3d": [
+        [
+         11,
+         48,
+         96,
+         8
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "p_s": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ]
+      },
+      "mean_timeseries.csv": {
+       "columns": [
+        "step",
+        "time_days",
+        "mass",
+        "total_energy",
+        "max_wind",
+        "mean_T",
+        "ps_perturbation"
+       ],
+       "rows": 121,
+       "nonfinite": {},
+       "ragged_rows": 0
+      },
+      "conservation_timeseries.csv": {
+       "columns": [
+        "time_days",
+        "mass_proxy",
+        "energy_proxy",
+        "mass_plot",
+        "energy_plot"
+       ],
+       "rows": 121,
+       "nonfinite": {},
+       "ragged_rows": 0
+      }
+     },
+     "snapshot_checks": {
+      "snapshots_latlon.npz": {
+       "steps": [
+        0,
+        108,
+        216,
+        324,
+        432,
+        540,
+        648,
+        756,
+        864,
+        972,
+        1080
+       ],
+       "times_days": [
+        0.0,
+        3.0,
+        6.0,
+        9.0,
+        12.0,
+        15.0,
+        18.0,
+        21.0,
+        24.0,
+        27.0,
+        30.0
+       ],
+       "first": {
+        "wind_speed": [
+         0.0,
+         0.0
+        ],
+        "T_3d": [
+         247.17035943820508,
+         27.333080041183706
+        ],
+        "v": [
+         0.0,
+         0.0
+        ],
+        "p_s": [
+         101300.00000007206,
+         2.8085434890591045e-07
+        ],
+        "u": [
+         0.0,
+         0.0
+        ]
+       },
+       "evolves": [
+        "wind_speed",
+        "T_3d",
+        "v",
+        "p_s",
+        "u"
+       ],
+       "changes": {
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "T_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "p_s": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ]
+       }
+      },
+      "snapshots_native.npz": {
+       "steps": [
+        0,
+        108,
+        216,
+        324,
+        432,
+        540,
+        648,
+        756,
+        864,
+        972,
+        1080
+       ],
+       "times_days": [
+        0.0,
+        3.0,
+        6.0,
+        9.0,
+        12.0,
+        15.0,
+        18.0,
+        21.0,
+        24.0,
+        27.0,
+        30.0
+       ],
+       "first": {
+        "wind_speed": [
+         0.0,
+         0.0
+        ],
+        "T_3d": [
+         247.17030649648424,
+         27.333116503220303
+        ],
+        "v": [
+         0.0,
+         0.0
+        ],
+        "p_s": [
+         101300.00000005252,
+         2.557642639167388e-07
+        ],
+        "u": [
+         0.0,
+         0.0
+        ]
+       },
+       "evolves": [
+        "wind_speed",
+        "T_3d",
+        "v",
+        "p_s",
+        "u"
+       ],
+       "changes": {
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "T_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "p_s": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ]
+       }
+      }
+     },
+     "conservation": {
+      "n_samples_baseline": 121,
+      "t_end_days": 30.0,
+      "times_days": [
+       0.0,
+       0.25,
+       0.5,
+       0.75,
+       1.0,
+       1.25,
+       1.5,
+       1.75,
+       2.0,
+       2.25,
+       2.5,
+       2.75,
+       3.0,
+       3.25,
+       3.5,
+       3.75,
+       4.0,
+       4.25,
+       4.5,
+       4.75,
+       5.0,
+       5.25,
+       5.5,
+       5.75,
+       6.0,
+       6.25,
+       6.5,
+       6.75,
+       7.0,
+       7.25,
+       7.5,
+       7.75,
+       8.0,
+       8.25,
+       8.5,
+       8.75,
+       9.0,
+       9.25,
+       9.5,
+       9.75,
+       10.0,
+       10.25,
+       10.5,
+       10.75,
+       11.0,
+       11.25,
+       11.5,
+       11.75,
+       12.0,
+       12.25,
+       12.5,
+       12.75,
+       13.0,
+       13.25,
+       13.5,
+       13.75,
+       14.0,
+       14.25,
+       14.5,
+       14.75,
+       15.0,
+       15.25,
+       15.5,
+       15.75,
+       16.0,
+       16.25,
+       16.5,
+       16.75,
+       17.0,
+       17.25,
+       17.5,
+       17.75,
+       18.0,
+       18.25,
+       18.5,
+       18.75,
+       19.0,
+       19.25,
+       19.5,
+       19.75,
+       20.0,
+       20.25,
+       20.5,
+       20.75,
+       21.0,
+       21.25,
+       21.5,
+       21.75,
+       22.0,
+       22.25,
+       22.5,
+       22.75,
+       23.0,
+       23.25,
+       23.5,
+       23.75,
+       24.0,
+       24.25,
+       24.5,
+       24.75,
+       25.0,
+       25.25,
+       25.5,
+       25.75,
+       26.0,
+       26.25,
+       26.5,
+       26.75,
+       27.0,
+       27.25,
+       27.5,
+       27.75,
+       28.0,
+       28.25,
+       28.5,
+       28.75,
+       29.0,
+       29.25,
+       29.5,
+       29.75,
+       30.0
+      ],
+      "mass": {
+       "mode": "rel",
+       "measured": 1.3826214132037217e-07,
+       "max": 1.8e-07,
+       "min": 6.913107066018608e-08,
+       "x0": 5.166953100446e+19
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 0.01061663970102026,
+       "max": 0.014,
+       "min": 0.00530831985051013,
+       "x0": 247.1705436559
+      }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel|": 1080
+     }
+    },
+    "hydrostatic/baroclinic/speedy": {
+     "resolution": "T30",
+     "artifacts": {
+      "snapshots_latlon.npz": {
+       "steps": [
+        [
+         11
+        ],
+        0,
+        "<i8",
+        null
+       ],
+       "times_days": [
+        [
+         11
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "lat": [
+        [
+         181
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "lon": [
+        [
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "wind_speed": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "T_3d": [
+        [
+         11,
+         181,
+         360,
+         8
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "p_s": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ]
+      },
+      "snapshots_native.npz": {
+       "steps": [
+        [
+         11
+        ],
+        0,
+        "<i8",
+        null
+       ],
+       "times_days": [
+        [
+         11
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "wind_speed": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "T_3d": [
+        [
+         11,
+         48,
+         96,
+         8
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "p_s": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ]
+      },
+      "mean_timeseries.csv": {
+       "columns": [
+        "step",
+        "time_days",
+        "mass",
+        "total_energy",
+        "max_wind",
+        "mean_T",
+        "ps_perturbation"
+       ],
+       "rows": 9,
+       "nonfinite": {},
+       "ragged_rows": 0
+      },
+      "conservation_timeseries.csv": {
+       "columns": [
+        "time_days",
+        "mass_proxy",
+        "energy_proxy",
+        "mass_plot",
+        "energy_plot"
+       ],
+       "rows": 9,
+       "nonfinite": {},
+       "ragged_rows": 0
+      }
+     },
+     "snapshot_checks": {
+      "snapshots_latlon.npz": {
+       "steps": [
+        0,
+        7,
+        14,
+        21,
+        28,
+        36,
+        43,
+        50,
+        57,
+        64,
+        72
+       ],
+       "times_days": [
+        0.0,
+        0.19444444444444445,
+        0.3888888888888889,
+        0.5833333333333334,
+        0.7777777777777778,
+        1.0,
+        1.1944444444444444,
+        1.3888888888888888,
+        1.5833333333333333,
+        1.7777777777777777,
+        2.0
+       ],
+       "first": {
+        "wind_speed": [
+         1.0654785591741525,
+         0.7753095230239345
+        ],
+        "T_3d": [
+         236.94065239709363,
+         35.16603089726664
+        ],
+        "v": [
+         -3.918611309855623e-07,
+         0.0017243723731398492
+        ],
+        "p_s": [
+         100000.0000000711,
+         2.770509123772135e-07
+        ],
+        "u": [
+         1.0654619672489287,
+         0.7753294961877665
+        ]
+       },
+       "evolves": [
+        "wind_speed",
+        "T_3d",
+        "v",
+        "p_s",
+        "u"
+       ],
+       "changes": {
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "T_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "p_s": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ]
+       }
+      },
+      "snapshots_native.npz": {
+       "steps": [
+        0,
+        7,
+        14,
+        21,
+        28,
+        36,
+        43,
+        50,
+        57,
+        64,
+        72
+       ],
+       "times_days": [
+        0.0,
+        0.19444444444444445,
+        0.3888888888888889,
+        0.5833333333333334,
+        0.7777777777777778,
+        1.0,
+        1.1944444444444444,
+        1.3888888888888888,
+        1.5833333333333333,
+        1.7777777777777777,
+        2.0
+       ],
+       "first": {
+        "wind_speed": [
+         1.0824418641985138,
+         0.7744188225967239
+        ],
+        "T_3d": [
+         237.15573013770265,
+         35.3624132598927
+        ],
+        "v": [
+         -4.132814921811607e-20,
+         0.0020190450621856465
+        ],
+        "p_s": [
+         100000.00000005182,
+         2.523076265860564e-07
+        ],
+        "u": [
+         1.0824277847077155,
+         0.7744358698507157
+        ]
+       },
+       "evolves": [
+        "wind_speed",
+        "T_3d",
+        "v",
+        "p_s",
+        "u"
+       ],
+       "changes": {
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "T_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "p_s": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ]
+       }
+      }
+     },
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "times_days": [
+       0.0,
+       0.25,
+       0.5,
+       0.75,
+       1.0,
+       1.25,
+       1.5,
+       1.75,
+       2.0
+      ],
+      "mass": {
+       "mode": "rel",
+       "measured": 1.4526138844115244e-08,
+       "max": 1.9e-08,
+       "min": 7.263069422057622e-09,
+       "x0": 5.101011402078e+19
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.4680147252688878e-06,
+       "max": 1.9e-06,
+       "min": 7.340073626344439e-07,
+       "x0": 1.302104786188e+24
+      }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel|": 72
+     }
+    },
+    "hydrostatic/baroclinic_steady/speedy": {
+     "resolution": "T30",
+     "artifacts": {
+      "snapshots_latlon.npz": {
+       "steps": [
+        [
+         11
+        ],
+        0,
+        "<i8",
+        null
+       ],
+       "times_days": [
+        [
+         11
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "lat": [
+        [
+         181
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "lon": [
+        [
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "wind_speed": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "T_3d": [
+        [
+         11,
+         181,
+         360,
+         8
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "p_s": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ]
+      },
+      "snapshots_native.npz": {
+       "steps": [
+        [
+         11
+        ],
+        0,
+        "<i8",
+        null
+       ],
+       "times_days": [
+        [
+         11
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "wind_speed": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "T_3d": [
+        [
+         11,
+         48,
+         96,
+         8
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "p_s": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         48,
+         96
+        ],
+        0,
+        "<f8",
+        null
+       ]
+      },
+      "mean_timeseries.csv": {
+       "columns": [
+        "step",
+        "time_days",
+        "mass",
+        "total_energy",
+        "max_wind",
+        "mean_T",
+        "ps_perturbation"
+       ],
+       "rows": 9,
+       "nonfinite": {},
+       "ragged_rows": 0
+      },
+      "conservation_timeseries.csv": {
+       "columns": [
+        "time_days",
+        "mass_proxy",
+        "energy_proxy",
+        "mass_plot",
+        "energy_plot"
+       ],
+       "rows": 9,
+       "nonfinite": {},
+       "ragged_rows": 0
+      }
+     },
+     "snapshot_checks": {
+      "snapshots_latlon.npz": {
+       "steps": [
+        0,
+        7,
+        14,
+        21,
+        28,
+        36,
+        43,
+        50,
+        57,
+        64,
+        72
+       ],
+       "times_days": [
+        0.0,
+        0.19444444444444445,
+        0.3888888888888889,
+        0.5833333333333334,
+        0.7777777777777778,
+        1.0,
+        1.1944444444444444,
+        1.3888888888888888,
+        1.5833333333333333,
+        1.7777777777777777,
+        2.0
+       ],
+       "first": {
+        "wind_speed": [
+         1.0642173915538315,
+         0.7728369127913889
+        ],
+        "T_3d": [
+         236.94065239709363,
+         35.16603089726664
+        ],
+        "v": [
+         0.0,
+         0.0
+        ],
+        "p_s": [
+         100000.0000000711,
+         2.770509123772135e-07
+        ],
+        "u": [
+         1.0642173915538315,
+         0.7728369127913889
+        ]
+       },
+       "evolves": [
+        "wind_speed",
+        "T_3d",
+        "v",
+        "p_s",
+        "u"
+       ],
+       "changes": {
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "T_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "p_s": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ]
+       }
+      },
+      "snapshots_native.npz": {
+       "steps": [
+        0,
+        7,
+        14,
+        21,
+        28,
+        36,
+        43,
+        50,
+        57,
+        64,
+        72
+       ],
+       "times_days": [
+        0.0,
+        0.19444444444444445,
+        0.3888888888888889,
+        0.5833333333333334,
+        0.7777777777777778,
+        1.0,
+        1.1944444444444444,
+        1.3888888888888888,
+        1.5833333333333333,
+        1.7777777777777777,
+        2.0
+       ],
+       "first": {
+        "wind_speed": [
+         1.0811380652194478,
+         0.7718675876070202
+        ],
+        "T_3d": [
+         237.15573013770265,
+         35.3624132598927
+        ],
+        "v": [
+         0.0,
+         0.0
+        ],
+        "p_s": [
+         100000.00000005182,
+         2.523076265860564e-07
+        ],
+        "u": [
+         1.0811380652194478,
+         0.7718675876070202
+        ]
+       },
+       "evolves": [
+        "wind_speed",
+        "T_3d",
+        "v",
+        "p_s",
+        "u"
+       ],
+       "changes": {
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "T_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "p_s": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ]
+       }
+      }
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.07913533915098024,
+       "max": 0.099
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 3.0891927546993014,
+       "max": 3.9
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.18764713708229697,
+       "max": 0.24
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.0339218087310233,
+       "max": 0.043
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.1877667968846205,
+       "max": 0.24
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.07967625999355835,
+       "max": 0.1
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 3.0597195174402563,
+       "max": 3.9
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.18953788856078113,
+       "max": 0.24
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.03609831535845159,
+       "max": 0.046
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.1897220919726924,
+       "max": 0.24
+      }
+     },
+     "conservation": {
+      "n_samples_baseline": 9,
+      "t_end_days": 2.0,
+      "times_days": [
+       0.0,
+       0.25,
+       0.5,
+       0.75,
+       1.0,
+       1.25,
+       1.5,
+       1.75,
+       2.0
+      ],
+      "mass": {
+       "mode": "rel",
+       "measured": 1.4372443873960772e-08,
+       "max": 1.8e-08,
+       "min": 7.186221936980386e-09,
+       "x0": 5.101011402078e+19
+      },
+      "energy": {
+       "mode": "rel",
+       "measured": 1.478174509129958e-06,
+       "max": 1.9e-06,
+       "min": 7.39087254564979e-07,
+       "x0": 1.302104716494e+24
+      }
+     },
+     "identity": {
+      "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel|": 72
+     }
+    }
+   }
   }
  }
 }

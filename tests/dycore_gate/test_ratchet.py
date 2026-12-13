@@ -191,3 +191,44 @@ def test_planted_new_matrix_case_needs_a_reviewed_limit():
         bad["artifacts"]["s.npz"]["h"][1] = 3           # non-finite cells
         head["grids"]["g"]["cases"][key] = bad
         assert any("non-finite" in e for e in check_ratchet(base, head, "x", rev))
+
+
+def test_planted_new_grid_cases_need_reviewed_limits():
+    """A whole new grid (not only a new case on an existing grid): each of
+    its cases' first conservation budgets needs a reviewed entry."""
+    base = {"grids": {"g": {"cases": {}}}}
+    case = {"conservation": {"n_samples_baseline": 25, "t_end_days": 1.0,
+                             "times_days": [i / 24 for i in range(25)],
+                             "mass": {"mode": "rel", "max": 1e-12},
+                             "energy": {"mode": "rel", "max": 0.5}},
+            "artifacts": {"s.npz": {"h": [[4], 0, "float64", "x"]}}}
+    head = {"grids": {"g": {"cases": {}},
+                      "new": {"cases": {"pe/c/none": case}}}}
+    assert any("/grids/new/cases/pe/c/none: first conservation budget" in e
+               for e in check_ratchet(base, head, "x")), \
+        check_ratchet(base, head, "x")
+    rev = {"new:pe/c/none": {"mass": 1e-12, "energy": 0.5, "min_samples": 25,
+                             "min_days": 1.0,
+                             "mode": {"mass": "rel", "energy": "rel"}}}
+    assert check_ratchet(base, head, "x", rev) == []
+
+
+def test_planted_pending_improvement_removal_and_reintroduction():
+    p = {"kind": "target", "pending_improvement": True, "mass_rel_max": 1e-9,
+         "energy_rel_max": 1e-9, "energy_diagnostic": "proxy"}
+    base = {"probes": {"p": dict(p)}}
+    head = {"probes": {"p": {k: v for k, v in p.items()
+                             if k != "pending_improvement"}}}
+    assert check_ratchet(base, head, "x") == []          # removal: tightening
+    errs = check_ratchet(head, base, "x")                # reintroduction
+    assert any("pending_improvement: (re)introduced" in e for e in errs), errs
+
+
+@pytest.mark.parametrize("b,h,ok", [
+    ("proxy", "content", False), ("content", "proxy", False),
+    ("exact", "proxy", False), ("proxy", "exact", True),
+    ("none", "proxy", True), ("proxy", "proxy", True)])
+def test_planted_energy_diagnostic_kind_is_bound(b, h, ok):
+    base = {"probes": {"p": {"kind": "target", "energy_diagnostic": b}}}
+    head = {"probes": {"p": {"kind": "target", "energy_diagnostic": h}}}
+    assert (check_ratchet(base, head, "x") == []) is ok

@@ -370,7 +370,7 @@ def _leaves_finite(state) -> list[str]:
 @pytest.mark.parametrize("row", [_driver_state_param(r)
                                  for r in sorted(DRIVER_MOIST_ROUTES)],
                          ids=lambda r: "-".join(r))
-def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path):
+def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, request):
     """``ModelDriver(<Kessler deck>).setup()``: the driver's dycore is the
     factory product (same class, variant and config digest), and its OWN
     initialized state carries the driver's tracer layout
@@ -378,7 +378,6 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path):
     class step, driven twice from that state, keeps every prognostic
     finite and returns the moisture finite, non-negative and not zeroed or
     dropped (``_moisture_checked``)."""
-    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
     from legoesm.driver.model_driver import ModelDriver
 
     from scripts.matrix.conservation_probes import config_digest
@@ -388,21 +387,21 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path):
         _moisture_checked,
     )
     from tests.dycore_gate.test_factory_products import (
-        _NLEV,
-        _RES,
         _build,
+        deck_config,
         product_failures,
     )
     assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
     model_type, disc, grid_type = row
-    cfg = ExperimentConfig(
-        grid=GridConfig(grid_type=grid_type,
-                        resolution=_RES.get(grid_type, 8), nlev=_NLEV),
-        dycore=DycoreConfig(model_type=model_type, discretization=disc,
-                            dt=300.0, energy_fixer=False),
-        days=1, radiation="none", convection="none", microphysics="kessler",
-        turbulence="none", gravity_wave_drag="none", precision="fp64")
+    # the SAME deck as the factory product (SPEEDY: T30/L8, 2400 s, no
+    # fixer); the driver builds its grid and levels from it
+    cfg = deck_config(row, "kessler")
     unavailable = DRIVER_STATE_UNAVAILABLE.get(row)
+    from legoesm.core.precision import get_policy, set_policy
+    # ModelDriver.setup() installs the deck's precision policy process-wide;
+    # restore it afterwards so no later test builds under a leaked policy
+    prev = get_policy()
+    request.addfinalizer(lambda: set_policy(prev))
     d = ModelDriver(cfg, output_dir=str(tmp_path))
     if unavailable is not None and row[2] == "plane":
         with pytest.raises(unavailable[0], match=unavailable[1]):
@@ -544,10 +543,13 @@ class FakeMoistCore:
             from scripts.matrix.moist_buoyancy_probes import Q_AMP
             q = q.at[:, 1].add(0.1 * Q_AMP)
         out = state._replace(w=state.w + dt * b, T=T, q=q)
-        if q.shape[1] and qb == "stalls_when_moist":
+        if qb in ("stalls_when_moist", "stalls_always"):
             # right first-step buoyancy, then a moist state is handed back
-            # unchanged (a dry state keeps stepping)
-            stall = jnp.any(state.w != 0.0) & jnp.any(state.q != 0.0)
+            # unchanged (a dry state keeps stepping) -- or EVERY stepped
+            # (moving) state is, moist or dry
+            stall = jnp.any(state.w != 0.0)
+            if qb == "stalls_when_moist":
+                stall = stall & jnp.any(state.q != 0.0)
             out = jax.tree_util.tree_map(
                 lambda a, o: jnp.where(stall, a, o), state, out)
         return out
@@ -669,6 +671,33 @@ def test_planted_second_step_stall_fails():
     assert not any(ok.values()), ok
 
 
+def test_planted_common_second_step_stall_fails():
+    """EVERY branch (moist, zero-moisture, dry equivalent) stalls after one
+    step: the cumulative two-step differences equal the first step's, so
+    only the second-transition check sees it (unresolvable reference)."""
+    r = _fake_result("correct", q_bug="stalls_always")
+    fails = check_moist_result(r, _FAKE_REG, _FAKE_FIELDS)
+    assert any("SECOND transition is not resolvable" in m
+               for m in fails["probe"]), fails
+    m = r.legs["vapour"]["w"]
+    assert abs(m["ratio2"] - 1.0) < 0.1     # the cumulative check is blind
+
+
+def test_planted_step_two_only_dry_mismatch_on_a_held_route():
+    """A held dry_bitwise whose step-two mismatch appears in a field not
+    held (keyed "<field>@2") fails: signatures are held per step."""
+    import dataclasses
+    nb = _fake_result("not_bitwise")
+    f = check_moist_result(nb, _FAKE_REG, _FAKE_FIELDS)
+    held = _held(["dry_bitwise"], held_ratio={}, held_dry=dict(
+        nb.dry_maxdiff))
+    assert moist_gate_verdict(f, held, nb)[0] == "xfail"
+    extra = dataclasses.replace(nb, dry_maxdiff={**nb.dry_maxdiff,
+                                                 "T@2": [1e-15, 1e-16]})
+    v, msgs = moist_gate_verdict(f, held, extra)
+    assert v == "fail" and any("T@2" in x for x in msgs), msgs
+
+
 def run_moist_probe_fn(fn):
     """``run_moist_probe`` on an ad-hoc probe function."""
     import scripts.matrix.moist_buoyancy_probes as mbp
@@ -748,6 +777,9 @@ def _held(fails, **kw):
 _ALL_LEGS = ("vapour", "condensate:q_c", "condensate:q_r", "mixed")
 
 
+_SIG = ("ratio", "cos", "ratio2", "cos2", "ratio_t", "cos_t")
+
+
 def test_planted_pending_verdicts():
     held = _held(_ALL_LEGS, held_ratio={leg: 0.0 for leg in _ALL_LEGS})
     passive = _fake_result("passive")
@@ -764,9 +796,12 @@ def test_planted_pending_verdicts():
     m = nocond.legs["mixed"]["w"]
     sig = _held(_ALL_LEGS[1:], held_ratio={
         "condensate:q_c": 0.0, "condensate:q_r": 0.0,
-        "mixed": {"w": [m["ratio"], m["cos"]]}})
+        "mixed": {"w": [m[k] for k in _SIG]}})
     assert moist_gate_verdict(nfails, sig, nocond)[0] == "xfail"
-    for bad in ([0.5, m["cos"]], [m["ratio"], m["cos"] - 0.5]):
+    full = [m[k] for k in _SIG]
+    # each of the six numbers is held; the old two-number form is refused
+    bads = [full[:j] + [full[j] + 0.5] + full[j + 1:] for j in range(6)]
+    for bad in bads + [full[:2]]:
         moved = {**sig, "held_ratio": {**sig["held_ratio"],
                                        "mixed": {"w": bad}}}
         assert moist_gate_verdict(nfails, moved, nocond)[0] == "fail"
@@ -789,11 +824,14 @@ def test_planted_pending_dry_bitwise_signature():
     nb = _fake_result("not_bitwise")
     f = check_moist_result(nb, _FAKE_REG, _FAKE_FIELDS)
     d = nb.dry_maxdiff["w"]
-    assert min(d) > 0 and set(nb.dry_maxdiff) == {"w"}
-    held = _held(["dry_bitwise"], held_ratio={}, held_dry={"w": d})
+    assert min(d) > 0 and set(nb.dry_maxdiff) == {"w", "w@2"}
+    held = _held(["dry_bitwise"], held_ratio={},
+                 held_dry={"w": d, "w@2": nb.dry_maxdiff["w@2"]})
     assert moist_gate_verdict(f, held, nb)[0] == "xfail"
-    for hd in ({"w": [d[0] / 3.0, d[1]]}, {"w": [d[0], d[1] / 3.0]},
-               {"T": d}):
+    d2 = nb.dry_maxdiff["w@2"]
+    for hd in ({"w": [d[0] / 3.0, d[1]], "w@2": d2},
+               {"w": [d[0], d[1] / 3.0], "w@2": d2}, {"T": d, "w@2": d2},
+               {"w": d}):
         assert moist_gate_verdict(f, {**held, "held_dry": hd}, nb)[0] == "fail"
 
 
