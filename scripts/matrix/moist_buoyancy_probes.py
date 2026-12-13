@@ -252,13 +252,38 @@ def _moisture_checked(name: str, what: str, before: dict, after: dict,
                              f"{float(np.min(av)):.3e} < {floor:.3e} "
                              f"(negative / corrupted)")
         rb = _rms(bv)
-        ret = _rms(av - bv) / rb if rb > 0.0 else 0.0
+        if rb == 0.0:
+            # an EMPTY slot stays (near) empty: the dycore has no
+            # microphysics, so water appearing in it is created
+            ret = float(np.max(np.abs(av))) / Q_AMP
+            if not ret <= MOIST_NEG_TOL:
+                raise ValueError(f"{name}: moisture {k} after {what} was "
+                                 f"empty and now reaches "
+                                 f"{float(np.max(np.abs(av))):.3e} "
+                                 f"(> {MOIST_NEG_TOL} of the anomaly): "
+                                 f"water created")
+            out[k] = [float(np.min(av)), ret]
+            continue
+        ret = _rms(av - bv) / rb
         if not ret <= retain_tol:
             raise ValueError(f"{name}: moisture {k} after {what} changed by "
                              f"{ret:.3g} of its RMS (> {retain_tol}): "
                              f"zeroed, dropped or corrupted")
         out[k] = [float(np.min(av)), ret]
     return out
+
+
+def _ratio_cos(rm, rd):
+    """Projection ratio and cosine of a moist response ``rm`` on its
+    dry-equivalent prediction ``rd`` (NaN when the prediction is 0; cosine
+    0 for a zero moist response)."""
+    dd = float(np.sum(rd * rd))
+    mm = float(np.sum(rm * rm))
+    md = float(np.sum(rm * rd))
+    ratio = md / dd if dd > 0.0 else math.nan
+    cos = (md / math.sqrt(mm * dd)) if mm > 0.0 and dd > 0.0 \
+        else (0.0 if dd > 0.0 else math.nan)
+    return ratio, cos
 
 
 def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
@@ -299,15 +324,30 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         raise TypeError(f"{name}: the dry configuration must be the SAME "
                         f"core ({solver_id(dry_model)} != {solver_id(model)})")
 
-    def _step(m, st):
+    def _step(m, st, fresh=False):
+        # fresh = the first step of a new run from ``st``: a core that
+        # snapshots its mass-fixer target on its first step (MPAS
+        # ``anchor_mass_to_initial``: ``_target_mass``) anchors to THIS
+        # run's initial state, as a production run does -- not to the
+        # state of whichever earlier probe run stepped the instance first
+        # (that pulled the dry-equivalent's added dry mass back out)
+        if fresh and getattr(m, "_target_mass", None) is not None:
+            m._target_mass = None
         return type(m).step(m, st, dt)
 
     t0 = time.time()
     base = promote_fp64(base)
     dry_base = promote_fp64(dry_base)
-    fz = _finite(name, "the zero-moisture step", dynamics(_step(model, base)))
+    z1 = _step(model, base, fresh=True)
+    fz = _finite(name, "the zero-moisture step", dynamics(z1))
     sch0 = _schema(fz)
     f0 = {k: _arr(v) for k, v in fz.items()}
+    # the two-step references: zero moisture stepped twice (the baseline
+    # of every leg's two-step response) and the dry configuration stepped
+    # twice (the zero-moisture parity after a step from a stepped state)
+    fz2 = _finite(name, "the second zero-moisture step",
+                  dynamics(_step(model, z1)), sch0)
+    f02 = {k: _arr(v) for k, v in fz2.items()}
     d0 = dynamics(base)
     missing = sorted({k for v in response_fields.values() for k in v} - set(f0))
     if missing:
@@ -329,7 +369,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             raise RuntimeError(f"{name}: add_moisture({leg!r}) changed "
                                f"nothing")
         q_in = moisture(moist)
-        s1 = _step(model, moist)
+        s1 = _step(model, moist, fresh=True)
         fm = _finite(name, f"the {leg} step", dynamics(s1), sch0)
         q1 = moisture(s1)
         m1 = _moisture_checked(name, f"the {leg} step", q_in, q1,
@@ -337,23 +377,24 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         # drive a second step from the first's output (a core that hands
         # back a state it cannot step again fails here)
         s2 = _step(model, s1)
-        _finite(name, f"the second {leg} step", dynamics(s2), sch0)
+        fm2 = _finite(name, f"the second {leg} step", dynamics(s2), sch0)
         moist_out[leg] = {"1": m1, "2": _moisture_checked(
             name, f"the second {leg} step", q1, moisture(s2))}
-        fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(
-            _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)))),
-            sch0)
+        sd1 = _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)),
+                    fresh=True)
+        fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(sd1),
+                     sch0)
+        fd2 = _finite(name, f"the second {leg} dry-equivalent step",
+                      dynamics(_step(model, sd1)), sch0)
         fh = (_finite(name, "the half-amplitude step", dynamics(
             _step(model, promote_fp64(
-                dry_equivalent(base, leg, 0.5 * Q_AMP)))), sch0)
+                dry_equivalent(base, leg, 0.5 * Q_AMP)), fresh=True)), sch0)
             if leg == "vapour" else None)
         per = {}
         for k in response_fields[leg_kind(leg)]:
             rm = _arr(fm[k]) - f0[k]
             rd = _arr(fd[k]) - f0[k]
             dd = float(np.sum(rd * rd))
-            mm = float(np.sum(rm * rm))
-            md = float(np.sum(rm * rd))
             scale = max(float(np.max(np.abs(f0[k]))) if f0[k].size else 0.0,
                         float(np.max(np.abs(rd))) if rd.size else 0.0)
             ok_res = (math.isfinite(dd) and dd > 0.0 and _rms(rd)
@@ -366,24 +407,32 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                 lin = _rms(resid) / (0.5 * _rms(rd))
                 ok_res = lin <= (linearity_tol or {}).get(k, LINEARITY_TOL)
             resolvable = resolvable and ok_res
-            ratio = md / dd if dd > 0.0 else math.nan
-            cos = (md / math.sqrt(mm * dd)) if mm > 0.0 and dd > 0.0 \
-                else (0.0 if dd > 0.0 else math.nan)
+            ratio, cos = _ratio_cos(rm, rd)
+            # the same comparison after TWO steps (each from the previous
+            # step's output): a core that stalls, reverts or drops the
+            # moist response on its second step fails here
+            ratio2, cos2 = _ratio_cos(_arr(fm2[k]) - f02[k],
+                                      _arr(fd2[k]) - f02[k])
             per[k] = {"ratio": ratio, "cos": cos, "moist_rms": _rms(rm),
-                      "dry_rms": _rms(rd), "nonlinearity": lin}
+                      "dry_rms": _rms(rd), "nonlinearity": lin,
+                      "ratio2": ratio2, "cos2": cos2}
         out_legs[leg] = per
     # (c) zero moisture == the dry configuration, byte for byte
-    mismatch = _mismatch(fz, _finite(name, "the dry step", dynamics(
-        _step(dry_model, dry_base))))
+    dry1 = _step(dry_model, dry_base, fresh=True)
+    mismatch = _mismatch(fz, _finite(name, "the dry step", dynamics(dry1)))
+    mismatch2 = _mismatch(fz2, _finite(name, "the second dry step",
+                                       dynamics(_step(dry_model, dry1))))
     cfg = getattr(model, "config", None)
     variant = f"{variant} cfg={config_digest(cfg)}" if cfg is not None \
         else variant
     return MoistProbeResult(
         name=name, solver=solver_id(model), variant=variant,
         convention=convention, legs=out_legs,
-        dry_bitwise=not mismatch,
+        dry_bitwise=not mismatch and not mismatch2,
         dry_mismatch=tuple(f"{k}: max|diff|={v[0]:.3e} rms={v[1]:.3e}"
-                           for k, v in mismatch.items()),
+                           for k, v in mismatch.items())
+        + tuple(f"{k} (second step): max|diff|={v[0]:.3e} rms={v[1]:.3e}"
+                for k, v in mismatch2.items()),
         dry_maxdiff=mismatch,
         resolvable=bool(resolvable), moisture=moist_out,
         wall=time.time() - t0,

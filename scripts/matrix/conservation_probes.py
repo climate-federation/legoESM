@@ -1290,7 +1290,8 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     # dissipative heating (d_con = 1, #2748), which is ported on the
     # hydrostatic arm only (the NH arm refuses it); the budgets below were
     # frozen on d_con = 0, and the matrix (tier 2) gates the d_con = 1
-    # deck.  Vote recorded in docs/dycore_acceptance.md.
+    # deck.  Vote recorded in docs/dycore_acceptance.md.  The budgets were
+    # re-frozen 2026-12-13 on the (H, te) pair (codex round 1 of that day).
     model = FV3DuoDynamicsModel(duo.grid, duo.model.config._replace(
         hydrostatic=hydrostatic, d_con=FV3_PROBE_D_CON))
     if hydrostatic:
@@ -1307,15 +1308,16 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     energy_pair = m._duo_pe_energy_fn(duo)
 
     def energy(b):
-        # the matrix returns (H, te): FV3's own te0_2d (compute_total_energy,
-        # fv_mapz.F90:1128-1151) is the diagnostic these budgets were frozen
-        # on; H (te + the lid work p_top*Phi_top) is the matrix's tier-2
-        # energy
+        # BOTH components, drift = the max of the two (they cannot cancel):
+        # H (te + the lid work p_top*Phi_top) is the energy a constant-p_top
+        # hydrostatic column conserves and the matrix's tier-2 energy;
+        # te is FV3's own te0_2d (compute_total_energy,
+        # fv_mapz.F90:1128-1151), the diagnostic FV3's consv_te closes
         pair = energy_pair(b)
         if not (isinstance(pair, tuple) and len(pair) == 2):
             raise TypeError(f"{name}: _duo_pe_energy_fn returned {pair!r}, "
                             f"expected (H, te)")
-        return pair[1]
+        return pair
     area = duo.area
     sl = slice(duo.grid.ng, duo.grid.ng + duo.grid.n)
 
@@ -1331,10 +1333,11 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     note = note.replace(f"d_con={duo.model.config.d_con:g}",
                         f"d_con={FV3_PROBE_D_CON:g} (probe; matrix deck "
                         f"{duo.model.config.d_con:g})")
-    note += "; energy = FV3 te0_2d (compute_total_energy)"
+    note += ("; energy = max drift of H (te + p_top*Phi_top, the "
+             "constant-lid conserved form) and FV3's te0_2d")
     if not hydrostatic:
-        note += ("; energy = FV3 hydrostatic te0_2d form (no NH energy "
-                 "diagnostic is ported: w KE and delz PE are not counted)")
+        note += ("; both in the HYDROSTATIC form (no NH energy diagnostic "
+                 "is ported: w KE and delz PE are not counted)")
     return integrate(name, model=model, variant=variant,
                      # every prognostic: delp, pt, u, v, the tracer; NH adds
                      # w and delz (hydrostatic w is unused and stationary)

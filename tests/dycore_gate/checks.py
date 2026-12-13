@@ -685,6 +685,21 @@ def check_moist_result(result, registry: dict[str, Entry],
                     f"temperature prediction ratio={r:.4g} cos={c:.4g} "
                     f"(need {MOIST_RATIO_LO}..{MOIST_RATIO_HI}, cos >= "
                     f"{MOIST_COS_MIN}){' -- moisture is PASSIVE' if r == 0 else ''}")
+            # the same bound after two steps (the second from the first's
+            # output); not measured = a probe failure, never pending-able
+            if "ratio2" not in m or "cos2" not in m:
+                out["probe"].append(f"{name}: {leg} {f}: no two-step "
+                                    f"response measured")
+                continue
+            r2, c2 = m["ratio2"], m["cos2"]
+            if not (math.isfinite(r2) and math.isfinite(c2)
+                    and MOIST_RATIO_LO <= r2 <= MOIST_RATIO_HI
+                    and c2 >= MOIST_COS_MIN):
+                out[leg].append(
+                    f"{name}: {leg} {f}: TWO-STEP moist response / "
+                    f"prediction ratio={r2:.4g} cos={c2:.4g} (need "
+                    f"{MOIST_RATIO_LO}..{MOIST_RATIO_HI}, cos >= "
+                    f"{MOIST_COS_MIN})")
     if not result.dry_bitwise:
         out["dry_bitwise"].append(
             f"{name}: zero moisture is not bit-identical to the dry "

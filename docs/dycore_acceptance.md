@@ -303,20 +303,21 @@ tier 1.
     the fixed class is removed; a held leg whose response changes in any
     other way (sign flip, half a fix) fails hard. A probe error, an
     identity mismatch or a failure outside the entry is a hard failure.
-- **Measured 2026-12-01** (one step; ratio = moist response / predicted
-  density-temperature response, first gated field):
+- **Measured 2026-12-13** on the merged tree (main 967e59df9f, #2756):
+  ratio = moist response / predicted density-temperature response, first
+  gated field, after one step / after two steps:
 
   | probe | vapour | each condensate species | mixed | q=0 bitwise | status |
   |---|---|---|---|---|---|
-  | `moist_pe_spectral` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_pe_latlon` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_pe_mpas` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_pe_cubed_sphere` (FV3 duo, moist=True) | 0.9999 | 0 | 1.88 (vapour only) | yes | PENDING (condensate, mixed) |
-  | `moist_nh_cubed_sphere` (FV3 duo, moist=True) | 0.9999 | 0 | 1.88 (vapour only; w -0.27) | no (6e-11 Pa) | PENDING (condensate, mixed, bitwise) |
-  | `moist_nh_spectral` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_nh_mpas` | 0 | 0 | 0 | yes | PENDING |
-  | `moist_nh_plane` | 1.0032 | 1.0032 | 1.0037 | yes | PASS |
-  | `moist_nh_plane_spectral` | 1.0032 | 1.0032 | 1.0037 | yes | PASS |
+  | `moist_pe_spectral` | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | yes | PASS |
+  | `moist_pe_latlon` | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | yes | PASS |
+  | `moist_pe_mpas` | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | yes | PASS |
+  | `moist_pe_cubed_sphere` (FV3 duo, moist=True) | 0.9999 / 0.9999 | 0 / 0 | 1.88 / 1.97 (vapour only) | yes | PENDING (condensate, mixed) |
+  | `moist_nh_cubed_sphere` (FV3 duo, moist=True) | 0.9999 / 0.9999 | 0 / 0 | 1.88 / 1.97 (vapour only) | yes | PENDING (condensate, mixed) |
+  | `moist_nh_spectral` | 1.0009 / 1.0018 | 1.001 / 1.0023 | 1.0023 / 1.0041 | yes | PASS |
+  | `moist_nh_mpas` | 1.0002 / 1.0003 | 0.9978 / 0.9973 | 1.0002 / 1.0003 | yes | PASS |
+  | `moist_nh_plane` | 1.0032 / 1.0038 | 1.0032 / 1.0038 | 1.0037 / 1.0043 | yes | PASS |
+  | `moist_nh_plane_spectral` | 1.0032 / 1.0038 | 1.0032 / 1.0038 | 1.0037 / 1.0045 | yes | PASS |
 
   Tier-1 cost: see the commit message (FV3 duo C12 dominates).
 - **Driver route** (`test_driver_route_selects_the_moist_arm`). Every
@@ -383,7 +384,7 @@ tier 1.
   - condensate required for every in-scope core: AGREE; codex asked to
     cover every production species and a mixed case (adopted).
   - FV3 NH q=0 not bitwise held as pending `dry_bitwise`, byte equality
-    kept: AGREE.
+    kept: AGREE (released 2026-12-13: bitwise after #2756).
   - MPAS NH `dry_density` convention: AGREE.
   - plane `anelastic_buoyancy`, compare w: AGREE with an exact isobaric
     density adjustment (adopted).
@@ -468,6 +469,11 @@ The gate fails on any of these:
     `rotated_steady`, `rest_state_topo`), whose analytic reference is the
     initial state, the RMS departure of the last saved frame from the
     first, per saved field, in the field's units (`steady_errors`).
+  - the analytic cases must report their evolved-field norms
+    (`EXPECTED_REFERENCE_NOTES`: Williamson 2 `L2`/`Linf`, both cosine
+    bells `L1`/`L2`/`Linf`, DCMIP 1-2 `q1 L1/L2/Linf`); a run or a freeze
+    missing one fails. DCMIP 1-1 and 1-3 report only an IC-projection norm
+    on the quick deck (no evolved-tracer reference): frozen, not required.
   - Limits follow the legacy rule (measured x1.25, 2 significant digits up,
     1e-12 floor), frozen from the reviewed run with
     `--freeze-reference-errors`; the ratchet lets them only shrink (a
@@ -614,7 +620,12 @@ at most):
 **Residuals** (need a full matrix run, repository settings, or new model
 diagnostics; see "Known debt"):
 - Repository settings: required checks, CODEOWNERS enforcement, runner
-  capacity.
+  capacity. GitHub Actions is DISABLED for this repository
+  (`GET /repos/climate-federation/legoESM/actions/permissions` ->
+  `"enabled": false`, 2026-12-13), so neither tier runs on any PR until an
+  admin enables Actions and marks `dycore-gate` and
+  `dycore-gate-matrix-verdict` required. Until then the gate is run
+  locally with the commands under "Run locally".
 - Tier-2 identities and reference errors are frozen from full shim runs on
   one workstation; a fresh freeze is needed whenever a merge changes a
   dycore's matrix output beyond the frozen limits.
@@ -629,8 +640,9 @@ diagnostics; see "Known debt"):
 - STRICT moist-buoyancy rule: since #2756 (merged 2026-12-13) the
   spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
   pass and left `MOIST_PENDING`. Still held:
-  - FV3 duo (both arms): virtual temperature but no condensate loading;
-    its NH arm with zero moisture is not bit-identical to the dry arm.
+  - FV3 duo (both arms): virtual temperature but no condensate loading
+    (its NH arm's zero-moisture parity with the dry arm passes since
+    #2756).
   - driver route of the spectral and MPAS PE: the production mass fixer
     makes zero moisture differ from no tracers at round-off
     (`dry_bitwise`: lnps_hat 7.1e-15, p_s 5.8e-11 Pa).
@@ -648,18 +660,16 @@ diagnostics; see "Known debt"):
 - The spectral ocean is probed as an aquaplanet. With land it drifts about 4e-5
   (Gibbs ringing, issue #99), which is above the ceiling.
 - FV3 duo probes (`pe_cubed_sphere`, `nh_cubed_sphere`) run `d_con = 0`
-  (FV3DuoConfig's default, the driver factory's product) and gate FV3's
-  own `te0_2d`, the diagnostic their budgets were frozen on. #2748 made the
+  (FV3DuoConfig's default, the driver factory's product). #2748 made the
   matrix's hydrostatic cube rows run FV3's dissipative heating
-  (`d_con = 1`, ported on the hydrostatic arm only: the NH arm refuses it)
-  and report H = te + p_top*Phi_top as the matrix energy. Picking those up
-  silently made the NH probe error and the hydrostatic probe gate
-  max(H, te) (H 2.1e-8 at d_con = 1, 2.5e-8 at d_con = 0, against the
-  1.7e-8 te budget). At d_con = 0 with te the run is bitwise the frozen
-  one (drifts identical to every digit); only the variant digest moved
-  (the new config field), re-bound in `test_budget_freeze.py`. The
-  `d_con = 1` deck and H are gated by tier 2 (cube matrix rows). Vote
-  (author + codex) recorded in the PR.
+  (`d_con = 1`, hydrostatic arm only) and report H = te + p_top*Phi_top.
+  The probes gate BOTH H (the energy a constant-p_top column conserves)
+  and FV3's own `te0_2d` (what FV3's `consv_te` closes); the drift is the
+  larger of the two. Re-frozen 2026-12-13 on that pair: hydrostatic
+  2.50e-8 (H; te 1.29e-8), NH 2.46e-8 (hydrostatic form: a proxy). The
+  `d_con = 1` deck is gated by tier 2 (cube matrix rows). At `d_con = 0`
+  the dissipated kinetic energy is not returned as heat, so neither form
+  closes exactly: legacy debt.
 - The NH energy of the spectral and MPAS probes is an approximate proxy:
   temperature comes from the reference Exner function. The FV3 NH probe uses
   the hydrostatic energy form.

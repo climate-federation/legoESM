@@ -89,7 +89,11 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 #: sha256[:16] over the source of ``create_atmosphere_dycore`` and every
 #: helper in its module it reaches (the production scheme-selection path:
 #: a new resolution- or coordinate-dependent dispatch is a reviewed change)
-FROZEN_DRIVER_FACTORY_SOURCE = "4cc2f585bb607203"
+#: re-bound 2026-12-13 (#2756): the path only gained the microphysics
+#: water declaration (condensate_mass_species / _slots) passed into the
+#: same configs; no new dispatch (products re-checked in
+#: test_factory_products, config digests re-bound in test_budget_freeze)
+FROZEN_DRIVER_FACTORY_SOURCE = "8c1d4b7e406ea56c"
 
 
 def driver_factory_source_hash() -> str:

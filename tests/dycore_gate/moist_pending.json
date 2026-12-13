@@ -85,8 +85,7 @@
       "fails": [
         "condensate:q_c",
         "condensate:q_r",
-        "mixed",
-        "dry_bitwise"
+        "mixed"
       ],
       "held_ratio": {
         "condensate:q_c": 0.0,
@@ -106,34 +105,8 @@
           ]
         }
       },
-      "held_dry": {
-        "delp": [
-          6.37e-11,
-          2.21e-12
-        ],
-        "delz": [
-          1.26e-11,
-          4.67e-13
-        ],
-        "pt": [
-          3.07e-12,
-          7.11e-14
-        ],
-        "u": [
-          5.33e-13,
-          2.34e-14
-        ],
-        "v": [
-          6.27e-13,
-          2.44e-14
-        ],
-        "w": [
-          1.2e-12,
-          2.97e-14
-        ]
-      },
       "branch": "work/moist-buoyancy",
-      "reason": "vapour PASSES (ratio 0.9999); NO condensate loading (response to a cloud or rain anomaly exactly 0; mixed leg ratio 1.88 u, 1.63 v, -0.27 w); and moist=True with q=0 is NOT bit-identical to moist=False (max |diff| delp 6.4e-11 Pa, w 1.2e-12 m/s after one step; independent of the tracer count; PLAUSIBLE cause: the moist NH arm takes the non-adiabatic remap branch)"
+      "reason": "vapour PASSES (ratio 0.9999); NO condensate loading (response to a cloud or rain anomaly exactly 0; mixed leg ratio 1.88 u, 1.63 v, -0.27 w) (zero-moisture parity with the dry arm PASSES since #2756, re-measured 2026-12-13)"
     }
   }
 }

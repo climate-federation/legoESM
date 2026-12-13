@@ -147,8 +147,11 @@ FROZEN_WRAPPER_SOURCE = {
         "a05e19dabb2a2f0c",
     "legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column."
     "LatLonCGridColumnModel": "cd3b46de8d4856f8",
+    # re-bound 2026-12-13 (#2756): the wrapper only gained the
+    # water_mass_slots declaration forwarded to its physics coupling; the
+    # dynamics is still delegated to its core
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
-        "025f29150d81450f",
+        "d6d99319b00692f4",
 }
 
 

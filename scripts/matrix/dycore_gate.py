@@ -349,6 +349,18 @@ _ERR_TOKEN = re.compile(r"^(L1|L2|Linf)=([^\s,;()]+)$")
 #: (JW06 steady state and its rotated form; DCMIP 2012 2-0 rest over
 #: terrain)
 STEADY_CASES = ("baroclinic_steady", "rotated_steady", "rest_state_topo")
+#: the evolved-field error norms each analytic case MUST report (a run, or
+#: a freeze, missing one fails): Williamson 2 against its steady analytic
+#: solution, the cosine bells after one revolution, DCMIP 1-2 against its
+#: analytic final tracer.  DCMIP 1-1 and 1-3 report only an IC-projection
+#: norm on the quick deck (no evolved reference): gated as frozen, not
+#: required here.
+EXPECTED_REFERENCE_NOTES = {
+    "williamson2": ("L2", "Linf"),
+    "cosine_bell": ("L1", "L2", "Linf"),
+    "cosine_bell_a0": ("L1", "L2", "Linf"),
+    "dcmip_transport_12": ("q1 L1", "q1 L2", "q1 Linf"),
+}
 
 
 def note_errors(notes) -> dict[str, float]:
@@ -405,6 +417,15 @@ def steady_errors(cdir: Path) -> dict[str, tuple[float, str]]:
                 out[f"steady {name}:{k}"] = (err if math.isfinite(err)
                                              else math.nan, "abs")
     return out
+
+
+def expected_reference_failures(rec: dict, got: dict) -> list[str]:
+    """The required evolved-field norms of an analytic case
+    (:data:`EXPECTED_REFERENCE_NOTES`) all reported."""
+    want = EXPECTED_REFERENCE_NOTES.get(rec.get("test"), ())
+    return [f"analytic error norm {k!r} not reported (required for "
+            f"{rec.get('test')})" for k in want
+            if got.get(k, (None, None))[1] != "notes"]
 
 
 def reference_errors(cdir: Path, rec: dict) -> dict[str, tuple[float, str]]:
@@ -725,9 +746,10 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                                    snapshot_checks(cdir))
     # the evolved fields' error against the analytic / reference solution
     # (skipped only while freezing them: the strict re-validation checks)
+    refs = reference_errors(cdir, rec)
+    fails += expected_reference_failures(rec, refs)
     if not allow_unfrozen_reference:
-        fails += reference_error_failures(exp.get("reference_errors"),
-                                          reference_errors(cdir, rec))
+        fails += reference_error_failures(exp.get("reference_errors"), refs)
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
     if budget is None and "no_conservation" not in exp:

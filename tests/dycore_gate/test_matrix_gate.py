@@ -112,7 +112,14 @@ def _ids(solvers):
             "solver_steps": {k: 40 for k in solvers}}
 
 
-def _case(eq, test, vert, status="PASS", notes="ok", wall=1.0, solvers=None):
+#: notes of a planted case: the required analytic norms where the case has
+#: them (dg.EXPECTED_REFERENCE_NOTES), else a plain "ok"
+_W2_NOTES = "L2=1.00e-05, Linf=2.00e-05"
+
+
+def _case(eq, test, vert, status="PASS", notes=None, wall=1.0, solvers=None):
+    if notes is None:
+        notes = _W2_NOTES if test == "williamson2" else "ok"
     return {"test": test, "grid": GRID, "equation_set": eq,
             "resolution": "72x144", "vertical_coord": vert,
             "status": status, "wall_time": wall, "notes": notes,
@@ -731,7 +738,21 @@ def test_manifest_reference_errors_follow_the_legacy_rule():
                     grid, key, name)
             if key.split("/")[1] in dg.STEADY_CASES:
                 assert any(n.startswith("steady ") for n in refs), (grid, key)
-            if key.split("/")[1] in ("williamson2", "cosine_bell",
-                                     "cosine_bell_a0", "dcmip_transport_12"):
-                assert any(b["mode"] == "notes" for b in refs.values()), (
-                    grid, key)
+            for name in dg.EXPECTED_REFERENCE_NOTES.get(key.split("/")[1],
+                                                         ()):
+                assert refs.get(name, {}).get("mode") == "notes", (
+                    grid, key, name)
+
+
+def test_planted_missing_required_analytic_norm_fails(ref_baseline):
+    """A Williamson 2 run that stops reporting a required norm fails even
+    when the manifest never froze it (a freeze cannot drop it)."""
+    import numpy as np
+    tmp_path, manifest = ref_baseline
+    case = manifest["grids"][GRID]["cases"]["shallow_water/williamson2/none"]
+    case["reference_errors"].pop("Linf")
+    _write_ref(tmp_path / "run", [dict(_W2, notes="L2=1.00e-05"), _STEADY],
+               2e-3 * np.ones((4, 8)))
+    errs = dg.validate(tmp_path / "run", GRID, manifest,
+                       check_artifacts=False, require_identity=False)
+    assert any("'Linf' not reported" in e for e in errs), errs
