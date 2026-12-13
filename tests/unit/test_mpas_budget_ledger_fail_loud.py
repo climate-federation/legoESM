@@ -35,7 +35,13 @@ def test_budget_ledger_on_mpas_is_written(tmp_path):
     assert len(files) == 1, f"requested MPAS ledger not written: {files}"
     z = np.load(files[0], allow_pickle=False)
     rates = z["ledger_rates"]
-    assert rates.shape == (z["area_cell"].shape[0], z["processes"].shape[0],
-                           z["columns"].shape[0])
+    n_cells = 10 * 4 ** cfg.grid.resolution + 2      # icosahedral Voronoi mesh
+    procs = list(z["processes"])
+    assert rates.shape == (n_cells, len(procs), z["columns"].shape[0])
+    assert z["area_cell"].shape == (n_cells,)
     assert int(z["n_steps"]) >= 1
     assert np.isfinite(rates).all()
+    # the flag really accumulates: gray radiation heats/cools every column, so
+    # its energy row is non-zero (an all-zero ledger would pass the shape checks)
+    e = list(z["columns"]).index("energy_W_m2")
+    assert np.abs(rates[:, procs.index("radiation"), e]).max() > 1.0

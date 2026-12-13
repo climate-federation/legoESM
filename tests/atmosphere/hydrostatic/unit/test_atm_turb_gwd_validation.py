@@ -38,7 +38,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio
+from legoesm.thermo import charged_latent_heat, saturation_mixing_ratio
 from legoesm.atmosphere.physics.turbulence.config import (
     SurfaceLayerConfig,
     SmagorinskyConfig,
@@ -274,6 +274,14 @@ def test_conservation_moisture_equals_surface_flux(name):
     assert out.evap_sfc is not None, f"{name}: no evap_sfc channel"
     sfc_qflux = out.evap_sfc
     np.testing.assert_allclose(np.array(dq_int), np.array(sfc_qflux), rtol=1e-6)
+    # and that BC is the water the bulk law charged its latent heat for
+    # (no coupler-prescribed evaporation here), independently of the kernel
+    cfg = mk()
+    assert getattr(cfg.surface, "prescribed_evap_kg_m2_s", None) is None
+    L = charged_latent_heat(cfg.surface.bulk_scheme, d["T_sfc"])
+    np.testing.assert_allclose(np.array(out.evap_sfc), np.array(out.lhflx / L),
+                               rtol=1e-12)
+    assert np.all(np.array(out.evap_sfc) > 0.0), "unstable column must evaporate"
 
 
 @pytest.mark.parametrize("name", list(TURB_SCHEMES))
