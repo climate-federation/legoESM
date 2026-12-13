@@ -298,7 +298,9 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     (no clipping: the deficit is the physics' budget error)."""
     if int(n_sub) != n_sub or n_sub < 1:
         raise ValueError(f"n_sub must be an int >= 1, got {n_sub!r}")
-    if not (math.isfinite(float(width)) and width >= 0.0):
+    # ``width`` is STATIC (a Python number): the limiter branches on it
+    # (smooth_min_c1's width == 0 hard-min case), so it cannot be traced
+    if not (math.isfinite(float(width)) and float(width) >= 0.0):
         # a negative width makes ``avail < (1 + width) out`` false for every
         # cell: the donor scaling (positivity) would be switched off
         raise ValueError(f"limiter width must be finite and >= 0, got {width!r}")
@@ -347,6 +349,10 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     _, Ws, Rs, deficit = jax.lax.fori_loop(
         0, n_sub, body,
         (Pi0, tuple(W[k] for k in names), R0, jnp.zeros((), Pi0.dtype)))
+    # a non-finite inventory (any tracer, source or not) is never feasible:
+    # the deficit is NaN so step() refuses it
+    for Wk in Ws:
+        deficit = jnp.where(jnp.all(jnp.isfinite(Wk)), deficit, jnp.nan)
     return dict(zip(names, Ws)), dict(zip(names, Rs)), deficit
 
 

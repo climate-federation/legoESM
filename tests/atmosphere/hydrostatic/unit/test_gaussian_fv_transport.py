@@ -371,3 +371,17 @@ def test_transport_step_refuses_bad_limiter_width(case, width):
     Pi0 = ps0[..., None] * ds
     with pytest.raises(ValueError, match="width"):
         fv.transport_step({"q": Pi0}, Pi0, air, m, sigma, 2400.0, 1, width)
+
+
+def test_nan_passive_tracer_reports_nan_deficit(case):
+    """A NaN in a passive tracer with no source makes the deficit NaN, so
+    step() refuses it (codex round 8)."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    air, _ = _fluxes(m, u, v, ps0, ps1, ds, 2400.0)
+    Pi0 = ps0[..., None] * ds
+    _, _, d0 = fv.transport_step({"q": Pi0}, Pi0, air, m, sigma, 2400.0, 1, 0.05)
+    assert float(d0) == 0.0
+    _, _, d = fv.transport_step({"q": Pi0.at[1, 2, 3].set(jnp.nan)}, Pi0, air, m,
+                                sigma, 2400.0, 1, 0.05)
+    assert np.isnan(float(d))
