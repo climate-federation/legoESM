@@ -49,12 +49,12 @@ def rows_from_response(doc: list, network="SNTL") -> list[list]:
             if se["storedUnitCode"] != want:
                 raise FetchError(f"{st['stationTriplet']} {se['elementCode']}: unit {se['storedUnitCode']!r}, "
                                  f"expected {want!r} (refusing to mix units)")
+            if network == "SCAN" and (se["elementCode"] != "SMS" or se.get("heightDepth") is None):  # even with 0 values
+                raise FetchError(f"{st['stationTriplet']}: SCAN series must be SMS with heightDepth, got "
+                                 f"{se['elementCode']!r} depth {se.get('heightDepth')!r}")
             for v in el["values"]:
                 val = v.get("value")  # flagged nulls kept: blank value, flag retained
                 if network == "SCAN":
-                    if se["elementCode"] != "SMS" or se.get("heightDepth") is None:
-                        raise FetchError(f"{st['stationTriplet']}: SCAN series must be SMS with heightDepth, got "
-                                         f"{se['elementCode']!r} depth {se.get('heightDepth')!r}")
                     rows.append([st["stationTriplet"], se["elementCode"], se["ordinal"], se["heightDepth"], v["date"],
                                  "" if val is None else val, v.get("qcFlag", "")])
                     continue
@@ -74,9 +74,11 @@ def expected_depths(station: dict, start: str, end: str) -> set[float]:
 def scan_audit(path, stations: list[dict], start: str, end: str) -> tuple[list, list]:
     """From the written CSV (so cached batches are audited too): (pairs_without_data, expected depths with no series).
     No series for a station -> 'trip:SMS'; series with only null values -> 'trip:SMS:depth'; metadata depth with no
-    series in the CSV -> 'trip:SMS:depth' in the second list."""
+    series in the CSV -> 'trip:SMS:depth' in both lists (the second is the metadata-specific one)."""
     seen, nonnull = set(), set()
     for r in list(csv.reader(open(path)))[1:]:
+        if r[1] != "SMS":
+            raise FetchError(f"{path}: SCAN row for {r[0]} has element {r[1]!r}, expected 'SMS'")
         k = (r[0], float(r[3]))
         seen.add(k)
         if r[5] != "":
@@ -86,7 +88,7 @@ def scan_audit(path, stations: list[dict], start: str, end: str) -> tuple[list, 
     nodata += [f"{t}:SMS:{d:g}" for t, d in sorted(seen - nonnull)]
     missing = [f"{st['stationTriplet']}:SMS:{d:g}" for st in stations
                for d in sorted(expected_depths(st, start, end)) if (st["stationTriplet"], d) not in seen]
-    return nodata, missing
+    return nodata + missing, missing
 
 
 def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, network="SNTL") -> int:
@@ -97,7 +99,6 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     stations = snotel_stations(session, network)[:limit]
-    write_atomic(out / "stations.json", json.dumps(stations))
     prev = read_manifest_rows(out)
     files, nodata, nodepth = [], [], []
     for i in range(0, len(stations), BATCH):
@@ -109,7 +110,9 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
             meta = {m["stationTriplet"]: m for m in get_json(f"{BASE}/stations", {
                 "stationTriplets": ",".join(trip), "returnStationElements": "true", "activeOnly": "false"}, session=session)}
             for st in stations[i:i + BATCH]:
-                st["stationElements"] = meta[st["stationTriplet"]].get("stationElements", [])
+                if "stationElements" not in meta.get(st["stationTriplet"], {}):
+                    raise FetchError(f"{st['stationTriplet']}: station metadata has no stationElements (audit impossible)")
+                st["stationElements"] = meta[st["stationTriplet"]]["stationElements"]
             sleep(PAUSE_S)
         rec = batch_current(p, params)
         if rec is None:
@@ -126,7 +129,7 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
         else:
             nodata += rec["pairs_without_data"]
         files.append(file_entry(p, f"{BASE}/data", prev.get(p.name), stations=trip))
-    write_atomic(out / "stations.json", json.dumps(stations))  # SCAN: now with stationElements
+    write_atomic(out / "stations.json", json.dumps(stations))  # only after every batch succeeded; SCAN: with stationElements
     files.append(file_entry(out / "stations.json", f"{BASE}/stations", prev.get("stations.json")))
     extra = ({"unit_conversion": None, "expected_depths_without_series": nodepth,
               "note": "SMS = daily soil moisture, percent volumetric, one series per sensor depth "

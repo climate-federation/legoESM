@@ -35,6 +35,9 @@ def parse_index(html: str) -> list[tuple[str, int]]:
         if len(links) != 1 or len(cells) < 3 or not cells[2].strip().isdigit():
             raise FetchError(f"unparseable index row for {data[0]}: {row.strip()[:200]!r}")
         out.append((data[0], int(cells[2].strip())))
+    n_links = len(re.findall(r'<a href="CRND0103-\d{4}-[^/"]+\.txt"', html))
+    if n_links != len(out):  # e.g. a data row missing its </tr>
+        raise FetchError(f"directory index: {n_links} data links but {len(out)} parsed rows")
     return out
 
 

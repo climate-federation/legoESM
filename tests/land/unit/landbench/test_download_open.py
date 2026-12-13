@@ -552,8 +552,8 @@ def test_scan_non_pct_unit_aborts():
 def test_scan_run_filters_to_scan_requests_sms_all_depths(tmp_path):
     m = _load("snotel")
     stations = [{"stationTriplet": "1000:OR:SNTL", "networkCode": "SNTL"},
-                {"stationTriplet": "2057:AL:SCAN", "networkCode": "SCAN"},
-                {"stationTriplet": "2058:AL:SCAN", "networkCode": "SCAN"}]
+                {"stationTriplet": "2057:AL:SCAN", "networkCode": "SCAN", "stationElements": []},
+                {"stationTriplet": "2058:AL:SCAN", "networkCode": "SCAN", "stationElements": []}]
     s = Sess(lambda u, h, p: Resp(json_obj=stations) if u.endswith("/stations") else Resp(json_obj=_awdb_scan()))
     assert m.run(tmp_path, session=s, sleep=nosleep, network="SCAN") == 0
     assert [x["stationTriplet"] for x in json.loads((tmp_path / "stations.json").read_text())] == ["2057:AL:SCAN", "2058:AL:SCAN"]
@@ -751,7 +751,8 @@ def test_scan_depth_audit_nodata_keys_and_expected_depths_from_metadata(tmp_path
     s = Sess(awdb_site(st, data))
     m.run(tmp_path, session=s, sleep=nosleep, network="SCAN")
     man = json.loads((tmp_path / "manifest.json").read_text())
-    assert man["pairs_without_data"] == ["2058:AL:SCAN:SMS", "2057:AL:SCAN:SMS:-4"]  # no series; all-null depth
+    assert man["pairs_without_data"] == ["2058:AL:SCAN:SMS", "2057:AL:SCAN:SMS:-4",
+                                         "2057:AL:SCAN:SMS:-8"]  # no series; all-null depth; expected depth with no series
     assert man["expected_depths_without_series"] == ["2057:AL:SCAN:SMS:-8"]  # HOURLY and pre-2000 depths not expected
     assert any(c[2].get("returnStationElements") == "true" and c[2].get("stationTriplets") == "2057:AL:SCAN,2058:AL:SCAN"
                for c in s.calls)
@@ -773,3 +774,56 @@ def test_scan_series_must_be_sms_with_depth():
     bad[0]["data"][0]["stationElement"]["heightDepth"] = None
     with pytest.raises(C.FetchError, match="must be SMS"):
         m.rows_from_response(bad, "SCAN")
+
+
+# ---- review round 2 ----
+def test_uscrn_data_link_count_must_equal_parsed_rows():
+    m = _load("uscrn")
+    ok = _index([("CRND0103-2023-AK_A.txt", 5), ("CRND0103-2023-AK_B.txt", 6)])
+    i = ok.rindex("<tr>")
+    broken = ok[:i] + '<tr class="x">' + ok[i + 4:]  # last data row's <tr> altered: row invisible to the row regex
+    assert broken.count("<tr>") == 1
+    with pytest.raises(C.FetchError, match="data links"):
+        m.parse_index(broken)
+
+
+def test_scan_zero_value_series_still_validated_and_cached_rows_checked(tmp_path):
+    m = _load("snotel")
+    doc = _awdb_scan()
+    doc[0]["data"].append({"stationElement": {"elementCode": "SMV", "ordinal": 1, "heightDepth": -8, "storedUnitCode": "pct"},
+                           "values": []})
+    with pytest.raises(C.FetchError, match="must be SMS"):
+        m.rows_from_response(doc, "SCAN")
+    doc = _awdb_scan()
+    doc[0]["data"].append({"stationElement": {"elementCode": "SMS", "ordinal": 1, "heightDepth": None, "storedUnitCode": "pct"},
+                           "values": []})
+    with pytest.raises(C.FetchError, match="must be SMS"):
+        m.rows_from_response(doc, "SCAN")
+    p = tmp_path / "c.csv"
+    p.write_text(",".join(m.HEADER_SCAN) + "\n2057:AL:SCAN,SMV,1,-2,2023-06-01,1.0,V\n")
+    with pytest.raises(C.FetchError, match="expected 'SMS'"):
+        m.scan_audit(p, [{"stationTriplet": "2057:AL:SCAN"}], "2000-01-01", "2023-12-31")
+
+
+def test_scan_station_without_stationelements_field_is_error_and_stations_json_untouched(tmp_path):
+    m = _load("snotel")
+    st, data = _scan_site()
+    m.run(tmp_path, session=Sess(awdb_site(st, data)), sleep=nosleep, network="SCAN")
+    good = (tmp_path / "stations.json").read_text()
+    assert "stationElements" in good
+    def route(u, h, p):
+        r = awdb_site(st, data)(u, h, p)
+        if "stationTriplets" in p and "returnStationElements" in p:
+            r = Resp(json_obj=[{k: v for k, v in x.items() if k != "stationElements"} for x in r.json()])
+        return r
+    with pytest.raises(C.FetchError, match="no stationElements"):
+        m.run(tmp_path, session=Sess(route), sleep=nosleep, network="SCAN")
+    assert (tmp_path / "stations.json").read_text() == good  # failed rerun must not overwrite it
+    def boom(u, h, p):  # failure at the data call of a later run
+        if u.endswith("/data"):
+            return Resp(status=403)
+        return awdb_site(st, data)(u, h, p)
+    (tmp_path / "scan_daily_000.csv").unlink()
+    with pytest.raises(C.FetchError):
+        m.run(tmp_path, session=Sess(boom), sleep=nosleep, network="SCAN")
+    assert (tmp_path / "stations.json").read_text() == good
