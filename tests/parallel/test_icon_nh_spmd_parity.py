@@ -134,9 +134,9 @@ def _worst(r):
     return max(v for k, v in r.items() if "@" in k and not k.startswith("bitwise_"))
 
 
-# (0, 16): ranks 3, 11, 13, 15 own no edges, so their unused edge rows copy a
+# (1, 80): nine ranks (0, 4, 12, ...) own no edges, so their unused edge rows copy a
 # halo edge, not row 0.
-@pytest.mark.parametrize("level,n_dev", [(3, 2), (3, 4), (3, 8), (4, 4), (0, 16)])
+@pytest.mark.parametrize("level,n_dev", [(3, 2), (3, 4), (3, 8), (4, 4), (1, 80)])
 def test_sharded_step_matches_global(level, n_dev):
     r = _run(level, n_dev, HALO_DEPTH)
     assert r["rounds"] >= 1

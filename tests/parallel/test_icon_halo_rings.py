@@ -31,7 +31,7 @@ def _joint(level, n_dev, lower=""):
     return json.loads(line[-1])
 
 
-@pytest.mark.parametrize("level,n_dev", [(3, 2), (3, 4), (4, 4), (0, 16)])
+@pytest.mark.parametrize("level,n_dev", [(3, 2), (3, 4), (4, 4), (1, 80)])
 def test_skipped_rings_never_reach_owned_rows(level, n_dev):
     r = _joint(level, n_dev)
     assert r["n_targets"] > 0, r
