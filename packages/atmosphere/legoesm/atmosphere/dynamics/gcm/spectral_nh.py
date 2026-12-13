@@ -1165,13 +1165,13 @@ class SpectralCompressibleEulerModel:
         # mass / tracer integrals) is never touched.
         self._spectral_filter = None
         _sfs = self.config.spectral_filter_strength
-        if isinstance(_sfs, bool) or _sfs != 0.0:
-            if isinstance(_sfs, bool) or not (0.0 < _sfs <= 1.0):
+        if isinstance(_sfs, (bool, np.bool_)) or _sfs != 0.0:
+            if isinstance(_sfs, (bool, np.bool_)) or not (0.0 < _sfs <= 1.0):
                 raise ValueError(
                     "spectral_filter_strength is the filter value at n_max: "
                     f"0 (off) or in (0, 1], got {_sfs!r}")
             _sfo = self.config.spectral_filter_order
-            if (isinstance(_sfo, bool) or not isinstance(_sfo, int)
+            if (isinstance(_sfo, (bool, np.bool_)) or not isinstance(_sfo, int)
                     or _sfo <= 0):
                 raise ValueError(
                     "spectral_filter_order must be a positive int, got "

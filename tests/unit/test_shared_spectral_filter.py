@@ -164,7 +164,8 @@ def test_nh_filter_damps_small_scales(grid):
                                  dict(spectral_filter_strength=-0.1),
                                  dict(spectral_filter_strength=0.1, spectral_filter_order=0),
                                  dict(spectral_filter_strength=0.1, spectral_filter_order=True),
-                                 dict(spectral_filter_strength=True)])
+                                 dict(spectral_filter_strength=True),
+                                 dict(spectral_filter_strength=np.bool_(False))])
 def test_nh_filter_rejects_bad_config(grid, bad):
     with pytest.raises(ValueError, match="spectral_filter"):
         _nh(grid, **bad)
