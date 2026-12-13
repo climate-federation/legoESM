@@ -232,3 +232,21 @@ def test_planted_energy_diagnostic_kind_is_bound(b, h, ok):
     base = {"probes": {"p": {"kind": "target", "energy_diagnostic": b}}}
     head = {"probes": {"p": {"kind": "target", "energy_diagnostic": h}}}
     assert (check_ratchet(base, head, "x") == []) is ok
+
+
+@pytest.mark.parametrize("h,ok", [
+    ([3.2e-8, 1.5e-8], True),           # te0_2d tightened
+    ([3.2e-8, 1.7e-8], False),          # ... then restored to the old cap
+    ([3.3e-8, 1.5e-8], False),          # H raised
+    ([3.2e-8], False),                  # a component dropped
+    ([3.2e-8, 1.5e-8, 1e-8], False),    # reshaped
+])
+def test_planted_energy_component_limits_ratchet_elementwise(h, ok):
+    """Per-component FV3 energy limits (H, te0_2d) only tighten, element by
+    element: restoring a tightened te0_2d to its earlier cap is refused even
+    though the scalar energy_rel_max is untouched (codex round 3)."""
+    base = {"probes": {"p": {"kind": "legacy", "energy_rel_max": 3.2e-8,
+                             "energy_component_rel_max": [3.2e-8, 1.5e-8]}}}
+    head = {"probes": {"p": {"kind": "legacy", "energy_rel_max": 3.2e-8,
+                             "energy_component_rel_max": h}}}
+    assert (check_ratchet(base, head, "x") == []) is ok

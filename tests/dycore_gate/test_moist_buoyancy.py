@@ -542,7 +542,23 @@ class FakeMoistCore:
             # condensate appears in an empty slot (no microphysics here)
             from scripts.matrix.moist_buoyancy_probes import Q_AMP
             q = q.at[:, 1].add(0.1 * Q_AMP)
+        elif q.shape[1] > 1 and qb == "creates_cloud_when_dry":
+            # water appears only when a ZERO-moisture state is stepped
+            # after it started moving (the second zero-moisture step)
+            from scripts.matrix.moist_buoyancy_probes import Q_AMP
+            q = jnp.where(jnp.all(q == 0.0) & jnp.any(state.w != 0.0),
+                          q.at[:, 1].add(0.1 * Q_AMP), q)
         out = state._replace(w=state.w + dt * b, T=T, q=q)
+        if qb == "stalls_unless_zero_moisture":
+            # the moist AND dry-equivalent runs stall after one step while
+            # the zero-moisture run (q == 0, T == the base T) keeps going
+            n = T.shape[0]
+            x = jnp.arange(n) / n
+            T_base = _T_REF + 5.0 * jnp.sin(2 * jnp.pi * x)
+            stall = jnp.any(state.w != 0.0) & (
+                jnp.any(state.q != 0.0) | jnp.any(T != T_base))
+            out = jax.tree_util.tree_map(
+                lambda a, o: jnp.where(stall, a, o), state, out)
         if qb in ("stalls_when_moist", "stalls_always"):
             # right first-step buoyancy, then a moist state is handed back
             # unchanged (a dry state keeps stepping) -- or EVERY stepped
@@ -647,6 +663,10 @@ def test_correct_fake_core_keeps_its_moisture_over_two_steps():
     ("fp32", TypeError, "not fp64"),
     ("nan_on_second_step", FloatingPointError, "after the second"),
     ("creates_cloud", ValueError, "water created"),
+    ("creates_cloud_when_dry", ValueError,
+     "second zero-moisture step.*water created"),
+    ("stalls_when_moist", RuntimeError, "stalled integration"),
+    ("stalls_unless_zero_moisture", RuntimeError, "stalled integration"),
 ])
 def test_planted_moisture_state_bugs_error(q_bug, exc, match):
     """A core whose buoyancy is right but whose RETURNED moisture is
@@ -657,18 +677,6 @@ def test_planted_moisture_state_bugs_error(q_bug, exc, match):
     r = run_moist_probe_fn(lambda: _fake_result("correct", q_bug=q_bug))
     assert r.status == "ERROR"
     assert check_moist_result(r, _FAKE_REG, _FAKE_FIELDS)["probe"]
-
-
-def test_planted_second_step_stall_fails():
-    """A core with the right first-step buoyancy that hands a moist state
-    back unchanged on its second step fails the two-step response bound
-    (a leg failure: the moist response no longer tracks the prediction)."""
-    r = _fake_result("correct", q_bug="stalls_when_moist")
-    fails = check_moist_result(r, _FAKE_REG, _FAKE_FIELDS)
-    assert any("TWO-STEP" in m for m in fails["vapour"]), fails
-    assert not fails["probe"]
-    ok = check_moist_result(_fake_result("correct"), _FAKE_REG, _FAKE_FIELDS)
-    assert not any(ok.values()), ok
 
 
 def test_planted_common_second_step_stall_fails():

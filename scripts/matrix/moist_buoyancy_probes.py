@@ -349,9 +349,15 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     # the two-step references: zero moisture stepped twice (the baseline
     # of every leg's two-step response) and the dry configuration stepped
     # twice (the zero-moisture parity after a step from a stepped state)
-    fz2 = _finite(name, "the second zero-moisture step",
-                  dynamics(_step(model, z1)), sch0)
+    z2 = _step(model, z1)
+    fz2 = _finite(name, "the second zero-moisture step", dynamics(z2), sch0)
     f02 = {k: _arr(v) for k, v in fz2.items()}
+    # the zero-moisture runs' own moisture: same checks as every leg (a
+    # core that creates water on either zero-moisture step fails here)
+    _moisture_checked(name, "the zero-moisture step", moisture(base),
+                      moisture(z1))
+    _moisture_checked(name, "the second zero-moisture step", moisture(z1),
+                      moisture(z2))
     d0 = dynamics(base)
     missing = sorted({k for v in response_fields.values() for k in v} - set(f0))
     if missing:
@@ -427,8 +433,24 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             td = (_arr(fd2[k]) - _arr(fd[k])) - tz
             scale2 = max(float(np.max(np.abs(f02[k]))) if f02[k].size else 0.0,
                          float(np.max(np.abs(td))) if td.size else 0.0)
-            ok_t = bool(math.isfinite(_rms(td)) and _rms(td)
-                        > RESOLVE_ULPS * np.finfo(np.float64).eps * scale2)
+            floor2 = RESOLVE_ULPS * np.finfo(np.float64).eps * scale2
+            ok_t = bool(math.isfinite(_rms(td)) and _rms(td) > floor2)
+            # liveness of the ACTUAL second transitions: when the moist and
+            # dry-equivalent runs both stall while the zero-moisture run
+            # advances, tm == td == -tz and the corrected comparison is a
+            # perfect 1; a run whose state did not move on step 2 while the
+            # zero-moisture run did fails (a rest state that stays at rest
+            # is not a stall)
+            tz_live = _rms(tz) > floor2
+            for lbl, a2, a1 in (("moist", fm2, fm), ("dry-equivalent", fd2,
+                                                     fd)):
+                raw = _arr(a2[k]) - _arr(a1[k])
+                if not math.isfinite(_rms(raw)) or (
+                        tz_live and not _rms(raw) > floor2):
+                    raise RuntimeError(
+                        f"{name}: the {leg} {lbl} run did not advance on its "
+                        f"second step ({k}: rms change {_rms(raw):.3e}): "
+                        f"stalled integration")
             resolvable = resolvable and ok_t
             ratio_t, cos_t = _ratio_cos(tm, td)
             per[k] = {"ratio": ratio, "cos": cos, "moist_rms": _rms(rm),

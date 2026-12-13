@@ -531,6 +531,15 @@ def check_ratchet(base: dict, head: dict, what: str,
                 pass                    # an ungated limit may become gated
             elif not (isinstance(h, (int, float)) and h <= b):
                 errs.append(f"{what}{path}: {b!r} -> {h!r} (raised)")
+        elif isinstance(b, list) and path.endswith(
+                "/energy_component_rel_max"):
+            # per-component limits ratchet ELEMENT-WISE (the scalar rule
+            # above only sees numbers): same length, no component raised
+            if not (isinstance(h, list) and len(h) == len(b) and all(
+                    isinstance(y, (int, float)) and not isinstance(y, bool)
+                    and y <= x for x, y in zip(b, h))):
+                errs.append(f"{what}{path}: {b!r} -> {h!r} (raised or "
+                            f"reshaped)")
         elif path.endswith("/energy_diagnostic"):
             # bound to the reviewed kind: only an upgrade to "exact" (or
             # from "none" to a gated kind) is a tightening; a same-rank swap
