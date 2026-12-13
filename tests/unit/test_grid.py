@@ -6,6 +6,17 @@ import pytest
 
 from legoesm import constants
 from legoesm.grids.cubed_sphere import create_cubed_sphere, CubedSphereGrid
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+
+
+@pytest.fixture(autouse=True)
+def _default_fp32_policy():
+    """Pin the default fp32 policy: an unpinned grid takes its storage dtype
+    from the global policy, which other test files may leave at fp64."""
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp32())
+    yield
+    set_policy(prev)
 
 
 class TestCubedSphereGrid:
