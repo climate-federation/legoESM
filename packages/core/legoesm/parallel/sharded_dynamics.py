@@ -2327,7 +2327,7 @@ def _unpack_cell_state(cell_buf, nlev):
 
 
 def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
-                        max_lc, max_le, rows=None):
+                        max_lc, max_le, rows=None, trim=True):
     """Fill (owned + halo) local buffers from owned shards via ppermute.
 
     Runs INSIDE ``shard_map``.  ``cell_pack`` ``(cells_per, W)`` is the
@@ -2357,7 +2357,10 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     field, ``None`` (whole halo) or a static row count per round: the field
     sends and receives only that prefix of each round's message; its rows
     beyond the prefix keep the input's values (zero where the input stops
-    short of the local length).
+    short of the local length). ``trim=False`` (tuple mode) returns the
+    buffers with the padded-scatter slot still attached (``max_lc + 1`` rows),
+    so a caller whose last local row is spare can pass full-length arrays and
+    skip the pad and trim copies.
     """
     import os as _os_ballast
 
@@ -2395,10 +2398,14 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     cell_local = [_pad(a, max_lc) for a in cs]
     u_local = [_pad(a, max_le) for a in us]
 
+    if not trim and not tup:
+        raise TypeError("trim=False needs tuple mode")
+    nc_out, ne_out = (max_lc, max_le) if trim else (max_lc + 1, max_le + 1)
+
     def _out():
         if tup:
-            return (tuple(jnp.moveaxis(a[..., :max_lc], -1, 0) for a in cell_local),
-                    tuple(jnp.moveaxis(a[..., :max_le], -1, 0) for a in u_local))
+            return (tuple(jnp.moveaxis(a[..., :nc_out], -1, 0) for a in cell_local),
+                    tuple(jnp.moveaxis(a[..., :ne_out], -1, 0) for a in u_local))
         return cell_local[0][:max_lc], u_local[0][:max_le]
 
     ballast = _resolve_halo_ballast(

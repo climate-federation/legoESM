@@ -100,12 +100,16 @@ class ICONShardedStep:
             _check_env()
             if len({a.dtype for a in cells + edges}) > 1:
                 raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
-
+            # The schedule's padded receives target the last (dummy) row, so
+            # full-length buffers need no pad or trim.
+            cl, el = ppermute_halo_fill(tuple(cells), tuple(edges), halo_sl, perms,
+                                        max_l["c"] - 1, max_l["e"] - 1, rows=rows,
+                                        trim=False)
+            if cfix is None:
+                return cl, el
             # Per-field row gather. A mask select carrying the same values
             # (fix is identity on real rows) broke the bitwise parity test at
             # ~1e-11 relative on CPU, so the gather stays.
-            cl, el = ppermute_halo_fill(tuple(cells), tuple(edges), halo_sl, perms,
-                                        max_l["c"], max_l["e"], rows=rows)
             return tuple(a[cfix] for a in cl), tuple(a[efix] for a in el)
 
         def body(state, dt, sh, halo_sl, cfix, efix):
@@ -117,10 +121,13 @@ class ICONShardedStep:
 
             def halo(cells, edges, site):
                 rc, re = HALO_RINGS[site]
-                # Whole local arrays: rings a field does not need keep their
-                # previous (finite) local values instead of zeros, which
-                # would divide by zero (theta_v) in rows nobody reads.
-                return fill(tuple(cells), tuple(edges), halo_sl, cfix, efix,
+                # Whole local arrays: rings a field does not need, and unused
+                # rows, keep their previous finite local values (unused rows
+                # copy a real row since the start fill and compute that row's
+                # stencil), so no row-fix gather; the dummy row holds a padded
+                # receive, also finite.  Zeros there would divide by zero
+                # (theta_v) in rows nobody reads.
+                return fill(tuple(cells), tuple(edges), halo_sl, None, None,
                             (counts("c", rc), counts("e", re)))
 
             names = [n for n in _CELL if getattr(state, n) is not None]

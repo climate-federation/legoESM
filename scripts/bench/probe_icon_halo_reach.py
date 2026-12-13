@@ -89,12 +89,13 @@ def run(targets=(), kind="nan", table=FULL):
     sizes = []          # per traced fill site: (n cell fields, n edge fields)
     payload.clear()
 
-    def fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=None):
+    def fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=None, trim=True):
         # Payload check: what ppermute really carries vs what rows promise.
         sent, real_pp = [], jax.lax.ppermute
         jax.lax.ppermute = lambda x, *a, **k: (sent.append(x.size), real_pp(x, *a, **k))[1]
         try:
-            cl, el = orig_fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=rows)
+            cl, el = orig_fill(cells, edges, halo_sl, perms, max_lc, max_le, rows=rows,
+                               trim=trim)
         finally:
             jax.lax.ppermute = real_pp
         rc_n, re_n = rows if rows is not None else ((None,) * len(cells), (None,) * len(edges))

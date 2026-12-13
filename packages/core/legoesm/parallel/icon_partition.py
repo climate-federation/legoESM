@@ -134,7 +134,7 @@ def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:
                 comm_pairs.add((min(o, d), max(o, d)))
     schedule = ppermute_schedule_from_maps(
         comm_pairs, maps["c"][0], maps["c"][1], maps["e"][0], maps["e"][1],
-        n_dev, max_l["c"], max_l["e"])
+        n_dev, max_l["c"] - 1, max_l["e"] - 1)   # padded receives land on the dummy row
     return ICONShardLayout(n_dev, depth, per, max_l, src, fix, real, schedule, ring)
 
 
@@ -147,7 +147,7 @@ def halo_ring_counts(layout: ICONShardLayout, k: str, d: int) -> tuple:
     for rp in pos:
         rp = np.asarray(rp)
         ring = np.take_along_axis(layout.ring[k], np.minimum(rp, layout.max_l[k] - 1), axis=1)
-        inner = (rp < layout.max_l[k]) & (ring >= 1) & (ring <= d)
+        inner = (ring >= 1) & (ring <= d)     # padding targets the dummy row (ring -1)
         n = inner.sum(axis=1)
         if not np.array_equal(inner, np.arange(rp.shape[1]) < n[:, None]):
             raise AssertionError(f"{k} halo message is not in ring order")
