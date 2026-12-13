@@ -755,7 +755,7 @@ def test_positive_definite_limiter_fp32_storage_both_orders(fp32_columns, case, 
     assert qn.dtype == jnp.float32 and float(qn.min()) >= 0.0, qn[0]
 
 
-#: measured 2026-12-13 (float64, width 1e-3 default)
+#: measured 2026-12-13 (float64; ICON's exact min)
 _R8_PD_MIN = 0.6428571769169399
 
 
@@ -787,3 +787,42 @@ def test_icon_vertical_transport_calls_the_shared_limiter(monkeypatch):
     assert not calls                                            # off by default
     tr.vertical_step(q, F, m, mn, 1.0, m, tr.ICONTracerConfig(positive_definite_limiter=True))
     assert calls
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+def test_positive_definite_limiter_r12_through_the_full_step_fp64(fp32_columns, even):
+    """The r12 column (7.4e-12 of air left, above the refusal floor) through
+    the real step in both Marchuk orders, float64 storage, limiter on:
+    q >= 0 (-3.75e-6 without it); r11 (2^-52 of air) is refused by design."""
+    from types import SimpleNamespace
+    g, pinv = fp32_columns
+    q, m, F, dt = _FP64_CASES["r12"]
+    nC = g.n_cells
+    col = lambda x: jnp.tile(jnp.asarray([x], jnp.float64), (nC, 1))  # noqa: E731
+    q, m, F = col(q), col(m), col(F)
+    mn = m + dt * (F[:, 1:] - F[:, :-1])
+    met = SimpleNamespace(ddqz_z_full=jnp.ones((nC, 3)))
+    step = lambda pdl: tr.advect_tracers(  # noqa: E731
+        q[:, :, None], _flat_prep(g, F), m, mn, dt, even, g, met, pinv,
+        tr.ICONTracerConfig(positive_definite_limiter=pdl))[:, :, 0]
+    assert float(step(False).min()) < -1e-6
+    assert float(step(True).min()) >= 0.0
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+def test_positive_definite_limiter_leaves_a_non_overdrawing_drained_layer_exact(
+        fp32_columns, even):
+    """Codex r13 HIGH: unit q and air, fluxes [0, 0.5, -0.5 + 2^-38, 0] (both
+    face Courant numbers < 0.5, the middle layer keeps 3.6e-12 of air): a
+    smoothed min(1, .) shrank r below 1 and left q = 3.4e7 there; ICON's
+    exact min leaves r = 1 and q = 1."""
+    from types import SimpleNamespace
+    g, pinv = fp32_columns
+    nC = g.n_cells
+    F = jnp.tile(jnp.asarray([[0.0, 0.5, -0.5 + 2.0 ** -38, 0.0]]), (nC, 1))
+    m = jnp.ones((nC, 3))
+    mn = m + (F[:, 1:] - F[:, :-1])
+    met = SimpleNamespace(ddqz_z_full=jnp.ones((nC, 3)))
+    qn = tr.advect_tracers(jnp.ones((nC, 3, 1)), _flat_prep(g, F), m, mn, 1.0, even, g, met,
+                           pinv, tr.ICONTracerConfig(positive_definite_limiter=True))
+    np.testing.assert_allclose(np.asarray(qn), 1.0, rtol=1e-12)

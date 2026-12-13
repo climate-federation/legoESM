@@ -100,10 +100,10 @@ class ICONTracerConfig(NamedTuple):
     # semi-monotone limiter (cell mean kept; identity where the parabola is
     # already >= 0).  "none" = ICON.  See ``_positive_parabola``.
     vertical_positivity: str = "parabola_scaling"
-    # ICON itype_vlimit = 3 (IFLUXL_VPD, vflx_limiter_pd) applied after the
-    # PPM flux, via the shared legoesm.core.positive_definite (same switch
-    # name for every dycore's tracer config).  ICON's own default is
-    # semi-monotone only (itype_vlimit = 1); legoESM default: see docs.
+    # ICON itype_vlimit = 3 (IFLUXL_VPD, vflx_limiter_pd, exact min) applied
+    # after the PPM flux, via the shared legoesm.core.positive_definite (same
+    # switch name for every dycore's tracer config).  Default off = ICON's
+    # namelist default itype_vlimit = 1 (vote r13 A/A/A).
     positive_definite_limiter: bool = False
     upwind_width: float = 1e-3           # [m/s] RULE 5 (same as the dycore)
     limiter_width: float = 1e-3          # [-]   RULE 5 (ratios / mixing-ratio units)
@@ -225,7 +225,8 @@ def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
         # where the selection switches); min(1, ratio) is the RULE 5 switch.
         p_m = jnp.sum(jnp.maximum(0.0, flux[grid.c2e] * grid.geofac_div[:, :, None] * dt),
                       axis=1)
-        r_m = pd.flux_factor(q * rhodz_now, p_m, cfg.limiter_width, _WP_EPS)
+        ratio = q * rhodz_now / (p_m + _WP_EPS)
+        r_m = smooth_min_c1(ratio, 1.0, cfg.limiter_width)
         e2c = grid.e2c
         flux = jnp.where(flux >= 0.0, flux * r_m[e2c[:, 0]], flux * r_m[e2c[:, 1]])
     return flux
@@ -487,7 +488,8 @@ def vertical_step(q, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig):
     """Vertical PPM half step: ``(q m_now + dt dF_tracer) / m_new``."""
     fl = vertical_tracer_flux(q, mass_flx_ic, m_now, dt, dz, cfg)
     if cfg.positive_definite_limiter:
-        fl = pd.limit_column_fluxes(q * m_now, fl, dt, width=cfg.limiter_width)
+        # ICON's exact min(1, .) (no RULE 5 band; user decision, codex r13)
+        fl = pd.limit_column_fluxes(q * m_now, fl, dt)
     return _qdiv(q * m_now + dt * (fl[:, 1:] - fl[:, :-1]), m_new)
 
 
