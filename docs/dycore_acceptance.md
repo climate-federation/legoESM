@@ -238,9 +238,24 @@ tier 1.
     when vapour is present, or mixes the two up, fails. The plane anomaly
     varies in x and y. Each leg puts a
     localized, non-negative 2 g/kg anomaly into the moisture slots, all dry
-    prognostics bit-unchanged (checked), and takes ONE step; every step's
-    dry prognostics must be finite, fp64 and of the reference keys and
-    shapes (else a hard probe error);
+    prognostics bit-unchanged (checked), and takes ONE step, then a SECOND
+    step from the first one's output; every step's dry prognostics must be
+    finite, fp64 and of the reference keys and shapes (else a hard probe
+    error);
+  - the moisture each of the two steps RETURNS (`_moisture_checked`): the
+    same slots and shapes as the leg's input, fp64, finite, non-negative
+    (no value more than `MOIST_NEG_TOL` = 1 % of the 2 g/kg anomaly below
+    the input's own minimum or 0) and not zeroed or dropped (each non-zero
+    slot's RMS change over the step at most a fraction of its input RMS; a
+    zeroed slot reads 1, a sign flip 2): `MOIST_RETAIN_TOL_FIRST` = 0.5
+    for the first step against the leg's grid-space input (the spectral
+    cores project it onto their dealiased band once: 0.152 spectral NH,
+    0.094 spectral plane, mass unchanged), `MOIST_RETAIN_TOL` = 0.1 for
+    the second step against the first one's output (measured <= 0.029,
+    FV3 duo C12 dt 1800 s; spectral <= 8.4e-5). A violation is a hard
+    probe error, never pending-able: a core with the right buoyancy that
+    then loses, zeroes or corrupts its moisture fails. Minimum measured
+    -7.3e-11 (FV3 duo);
   - one step from the dry-equivalent state (same pressure and total
     density): the temperature-like prognostic raised by the
     density-temperature increment `dT/T = (1/eps - 1) q_v - sum q_cond`.
@@ -327,9 +342,30 @@ tier 1.
     the cause is confirmed: the production mass fixer (`fix_mass=True`);
     with it off the step is bit-identical. FV3 duo's factory deck (km=5)
     holds its own mixed-leg signature.
-  - Residual (codex, open): the factory product itself is not stepped from
-    a driver-initialized state; the probe steps the same class with the
-    factory's configs on its own deck and state.
+  - **Driver-initialized state**
+    (`test_driver_initialized_state_carries_and_keeps_moisture`): for every
+    route row, `ModelDriver(<Kessler deck>).setup()` must hold the factory
+    product (same class, variant and config digest), and the DRIVER'S OWN
+    initialized dycore state (FV3 duo: `_fv3_duo_fresh_ic()`) must carry
+    the driver's tracer layout `moisture_registry_for("kessler")`
+    (`q_v, q_c, q_r`) with non-zero vapour. The product's class step,
+    driven twice from that state, keeps every leaf finite and returns the
+    moisture through `_moisture_checked`. Measured 2026-12-02 on main:
+    - spectral PE, MPAS PE and FV3 duo: pass.
+    - the three lat-lon PE rows: the driver's dycore state carries NO
+      moisture (`tracers=None`; the driver holds it in `driver.tracers`),
+      so moisture is passive in the lane by construction. Held as
+      `DRIVER_STATE_NO_MOISTURE`, xfail(strict) only while
+      `moist_pe_latlon` is MOIST_PENDING with every leg held passive;
+      attaching the moisture XPASSes until the rows are removed, and
+      leaving the probe's pending entry while the driver still drops it
+      fails hard.
+    - NH spectral, NH MPAS: `setup()` initializes a HYDROSTATIC state
+      container, which the NH class step cannot consume
+      (`jrho_prime_hat` / `rho_prime` missing); plane: `setup()` refuses
+      the plane grid. Pre-existing driver gaps (also on main), pinned in
+      `DRIVER_STATE_UNAVAILABLE`: if one starts working, the test fails
+      until the row is checked like the others.
   - Rows the driver refuses to run moist are listed with the refusal text
     (`DRIVER_MOIST_REFUSED`: FV3 duo NH, "Kessler is hydrostatic-only"); if
     the driver starts accepting one, the test fails until a route is added.
@@ -419,6 +455,26 @@ The gate fails on any of these:
   ratchet-protected: lowering it after a genuine conservation improvement
   needs a reviewed baseline measurement.
 
+- a reference error of the evolved fields above its frozen limit, a
+  frozen one no longer reported, or a new unregistered one
+  (`reference_errors` per case in the manifest):
+  - the analytic error norms the runner records in the case notes
+    (`note_errors`): Williamson 2 `L2`/`Linf`, the cosine bells'
+    `L1`/`L2`/`Linf`, DCMIP 1-2 `q1 L1/L2/Linf`, DCMIP 1-1/1-3
+    `IC-projection qN L2`. The name is the norm with up to two words
+    before it in its comma-separated segment (`q1 L2`);
+  - for the exact steady solutions (`STEADY_CASES`: `baroclinic_steady`,
+    `rotated_steady`, `rest_state_topo`), whose analytic reference is the
+    initial state, the RMS departure of the last saved frame from the
+    first, per saved field, in the field's units (`steady_errors`).
+  - Limits follow the legacy rule (measured x1.25, 2 significant digits up,
+    1e-12 floor), frozen from the reviewed run with
+    `--freeze-reference-errors`; the ratchet lets them only shrink (a
+    raised limit, a dropped metric or a changed mode fails). A distortion
+    that keeps the global integrals and the initial frame (a zero-mean
+    pattern on the last frame) fails here
+    (`test_planted_corrupted_steady_field_fails`).
+
 `build_grid_entry` refuses a PASS case with no snapshot evolution coverage,
 such as CSV-only output or a single saved frame.
 
@@ -457,6 +513,11 @@ for them:
 
 ## Run locally
 
+CI installs the workspace as the repository documents
+(`docs/user-guide/getting_started.md`): `uv sync --extra dev`, then runs
+`.venv/bin/python` (a bare `pip install -e ".[dev]"` cannot resolve the
+unpublished workspace members).
+
 ```bash
 export PYTHONPATH=$PWD:$(ls -d $PWD/packages/*/ | tr '\n' ':') JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
 python -m pytest tests/dycore_gate/ -q                       # tier 1
@@ -464,6 +525,8 @@ python scripts/matrix/check_conservation_all.py              # probe table
 python -m scripts.matrix.dycore_gate --grid latlon --output /tmp/gate_latlon   # tier 2 (1-3 h)
 # first run per grid: it fails with "no frozen identity" until you record it:
 python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon --freeze-identity
+# record the reviewed analytic/reference errors the same way:
+python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon --freeze-reference-errors
 # then commit the manifest and re-validate strictly:
 python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon
 # outputs written without the shim (the committed baselines): add --legacy-output
@@ -574,6 +637,19 @@ diagnostics; see "Known debt"):
   gate, and are recorded here for the ocean.
 - The spectral ocean is probed as an aquaplanet. With land it drifts about 4e-5
   (Gibbs ringing, issue #99), which is above the ceiling.
+- FV3 duo probes (`pe_cubed_sphere`, `nh_cubed_sphere`) run `d_con = 0`
+  (FV3DuoConfig's default, the driver factory's product) and gate FV3's
+  own `te0_2d`, the diagnostic their budgets were frozen on. #2748 made the
+  matrix's hydrostatic cube rows run FV3's dissipative heating
+  (`d_con = 1`, ported on the hydrostatic arm only: the NH arm refuses it)
+  and report H = te + p_top*Phi_top as the matrix energy. Picking those up
+  silently made the NH probe error and the hydrostatic probe gate
+  max(H, te) (H 2.1e-8 at d_con = 1, 2.5e-8 at d_con = 0, against the
+  1.7e-8 te budget). At d_con = 0 with te the run is bitwise the frozen
+  one (drifts identical to every digit); only the variant digest moved
+  (the new config field), re-bound in `test_budget_freeze.py`. The
+  `d_con = 1` deck and H are gated by tier 2 (cube matrix rows). Vote
+  (author + codex) recorded in the PR.
 - The NH energy of the spectral and MPAS probes is an approximate proxy:
   temperature comes from the reference Exner function. The FV3 NH probe uses
   the hydrostatic energy form.
@@ -592,11 +668,13 @@ diagnostics; see "Known debt"):
   mismatch between the probe's diagnostic and the model's operators; it is
   frozen as legacy debt until resolved.
 - The matrix baselines did not stamp a commit SHA.
-- **Tier 2 cannot pass yet.** The committed baselines predate the shim, so
-  no case has a frozen solver identity, and tier 2 fails closed. For each
-  grid, freeze one with the steps under "Run locally", from a reviewed
-  revision. This has been tried only on single cases (spectral W2 recorded
-  144 step calls of `SpectralShallowWaterModel`); no full shim run exists.
+- Tier-2 identities and reference errors are frozen from full shim runs of
+  all four grids (first 2026-12-01, efea1ade4d: 97 PASS + 4 allow-listed
+  SKIP, strict re-validation passes on every grid; re-frozen 2026-12-02
+  after merging main, see the PR).  Evolving cases without an analytic
+  reference (Held-Suarez, the baroclinic waves, the DCMIP 3-x waves) have
+  no spatial error bound; only their conservation, range, schedule and
+  evolution are gated.
 - Step counts are Python `step` calls. A step traced once inside a
   compiled loop counts once, and a discarded result is invisible to the
   shim. The frozen sample times and the drift floor are a guard, not a

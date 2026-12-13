@@ -31,9 +31,15 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "pe_spectral": (7.5e-12, 1.3e-11,
         "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
         "T21L8 cfg=8ac8f04d5d"),
+    # pe/nh_cubed_sphere variants re-bound 2026-12-02 (696756b95b ->
+    # 81052a85e3, f44f6f72b4 -> 0c3199cbbb): #2748 added FV3DuoConfig.d_con
+    # (and its step code), so the digest moved; at the probe's d_con = 0 the
+    # run is BITWISE the frozen one (mass and energy max drift identical to
+    # every digit: 1.6096006808988932e-16 / 1.2880113400840255e-08 and
+    # 3.2192013617977865e-16 / 1.2769071499750496e-08).  Limits unchanged.
     "pe_cubed_sphere": (1e-13, 1.7e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=696756b95b"),
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=81052a85e3"),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
         "36x72L8 cfg=bd55338be4"),
@@ -42,7 +48,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "ico4L8 cfg=6f5c43fd55"),
     "nh_cubed_sphere": (1e-13, 1.6e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=f44f6f72b4"),
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=0c3199cbbb"),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
         "C12L8 cfg=fbc066568f"),

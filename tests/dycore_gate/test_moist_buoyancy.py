@@ -276,6 +276,160 @@ def test_driver_route_selects_the_moist_arm(row):
     assert not errs, "\n".join(errs)
 
 
+# ---- the driver-initialized state (the factory product, the driver's IC) ---
+
+#: in-scope rows whose ``ModelDriver.setup()`` (Kessler deck) yields no state
+#: the factory product's class step can consume: row -> (exception, text).
+#: Measured 2026-12-02 on main: the driver initializes a HYDROSTATIC state
+#: container for the NH spectral and NH MPAS rows (the NH class step reads
+#: ``jrho_prime_hat`` / ``rho_prime``), and refuses the plane grid in
+#: setup.  Pre-existing driver gaps, outside the gate; if one starts
+#: working this test fails until the row is checked like the others.
+DRIVER_STATE_UNAVAILABLE = {
+    ("nonhydrostatic", "plane", "plane"):
+        (ValueError, "unknown grid_type 'plane'"),
+    ("nonhydrostatic", "spectral", "gaussian"):
+        (AttributeError, "jrho_prime_hat"),
+    ("nonhydrostatic", "mpas", "mpas"): (AttributeError, "rho_prime"),
+}
+#: rows whose driver-initialized DYCORE state carries no moisture at all
+#: (the driver holds it only in ``driver.tracers``): moisture is passive
+#: there by construction.  Held open only while the row's probe is
+#: MOIST_PENDING with EVERY leg held passive (strict xfail: attaching the
+#: moisture XPASSes until the row is removed).
+DRIVER_STATE_NO_MOISTURE = frozenset({
+    ("hydrostatic", "finite_volume", "latlon"),
+    ("hydrostatic", "centered", "latlon"),
+    ("hydrostatic", "latlon_cgrid", "latlon"),
+})
+
+
+def _all_passive_pending(probe) -> bool:
+    item = PENDING.get(probe) or {}
+    held = item.get("held_ratio") or {}
+    return bool(held) and set(held) == _PROBE_LEGS[probe] and all(
+        v == 0.0 for v in held.values())
+
+
+def _driver_state_param(row):
+    probe = DRIVER_MOIST_ROUTES[row][0]
+    if row in DRIVER_STATE_NO_MOISTURE and _all_passive_pending(probe):
+        return pytest.param(row, marks=pytest.mark.xfail(
+            strict=True, raises=MoistPending,
+            reason=f"MOIST_PENDING ({PENDING[probe]['branch']}): the driver "
+                   f"state carries no moisture"))
+    return row
+
+
+def _driver_moisture(row, state, names, grid):
+    """The moisture slots the driver-initialized dycore state carries
+    (``None``: none), in grid space."""
+    if row[1] == "fv3_duo":
+        q = state.get("q") if isinstance(state, dict) else None
+        if not q:
+            return None
+        if len(q) != len(names):
+            return {f"slot{i}": a for i, a in enumerate(q)}
+        n, ng = grid.n, grid.ng
+        return {k: q[i][:, ng:ng + n, ng:ng + n, :]
+                for i, k in enumerate(names)}
+    tr = getattr(state, "tracers", None)
+    return None if tr is None else dict(tr)
+
+
+def _leaves_finite(state) -> list[str]:
+    bad = []
+    for path, leaf in jax.tree_util.tree_leaves_with_path(state):
+        a = np.asarray(getattr(leaf, "data", leaf))
+        if a.dtype.kind in "fc" and not np.all(np.isfinite(a)):
+            bad.append(jax.tree_util.keystr(path))
+    return bad
+
+
+@pytest.mark.parametrize("row", [_driver_state_param(r)
+                                 for r in sorted(DRIVER_MOIST_ROUTES)],
+                         ids=lambda r: "-".join(r))
+def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path):
+    """``ModelDriver(<Kessler deck>).setup()``: the driver's dycore is the
+    factory product (same class, variant and config digest), and its OWN
+    initialized state carries the driver's tracer layout
+    (``moisture_registry_for("kessler")``: q_v, q_c, q_r).  The product's
+    class step, driven twice from that state, keeps every prognostic
+    finite and returns the moisture finite, non-negative and not zeroed or
+    dropped (``_moisture_checked``)."""
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+    from legoesm.driver.model_driver import ModelDriver
+
+    from scripts.matrix.conservation_probes import config_digest
+    from scripts.matrix.moist_buoyancy_probes import (
+        MOIST_RETAIN_TOL,
+        MOIST_RETAIN_TOL_FIRST,
+        _moisture_checked,
+    )
+    from tests.dycore_gate.test_factory_products import (
+        _NLEV,
+        _RES,
+        _build,
+        product_failures,
+    )
+    assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    model_type, disc, grid_type = row
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type=grid_type,
+                        resolution=_RES.get(grid_type, 8), nlev=_NLEV),
+        dycore=DycoreConfig(model_type=model_type, discretization=disc,
+                            dt=300.0, energy_fixer=False),
+        days=1, radiation="none", convection="none", microphysics="kessler",
+        turbulence="none", gravity_wave_drag="none", precision="fp64")
+    unavailable = DRIVER_STATE_UNAVAILABLE.get(row)
+    d = ModelDriver(cfg, output_dir=str(tmp_path))
+    if unavailable is not None and row[2] == "plane":
+        with pytest.raises(unavailable[0], match=unavailable[1]):
+            d.setup()
+        return
+    d.setup()
+    m = d.model
+    errs = product_failures(row, m)
+    product = _build(row, "kessler")
+    if config_digest(getattr(m, "config", None)) != \
+            config_digest(getattr(product, "config", None)):
+        errs.append(f"{row}: the driver's dycore config differs from the "
+                    f"factory product's")
+    assert not errs, "\n".join(errs)
+    state = d._fv3_duo_fresh_ic() if disc == "fv3_duo" else d.state
+    dt = float(d.config.dycore.dt)
+    if unavailable is not None:
+        with pytest.raises(unavailable[0], match=unavailable[1]):
+            type(m).step(m, state, dt)
+        return
+    names = tuple(d.tracer_registry.names)
+    assert names == ("q_v",) + _KESSLER, names
+    q0 = _driver_moisture(row, state, names, getattr(m, "grid", None))
+    if q0 is None:
+        probe = DRIVER_MOIST_ROUTES[row][0]
+        msg = (f"{row}: the driver-initialized dycore state carries NO "
+               f"moisture (the driver holds {names} outside the dycore "
+               f"state): moisture is passive in this lane")
+        if row in DRIVER_STATE_NO_MOISTURE and _all_passive_pending(probe):
+            raise MoistPending(msg)
+        pytest.fail(msg)
+    assert row not in DRIVER_STATE_NO_MOISTURE, (
+        f"{row} now carries moisture in its dycore state: remove it from "
+        f"DRIVER_STATE_NO_MOISTURE")
+    assert sorted(q0) == sorted(names), (row, sorted(q0))
+    assert float(np.max(np.asarray(getattr(q0["q_v"], "data", q0["q_v"])))) \
+        > 0.0, f"{row}: the driver initialized no vapour"
+    st, q_prev = state, q0
+    for k, tol in ((1, MOIST_RETAIN_TOL_FIRST), (2, MOIST_RETAIN_TOL)):
+        st = type(m).step(m, st, dt)
+        bad = _leaves_finite(st)
+        assert not bad, f"{row}: non-finite {bad} after driver step {k}"
+        q = _driver_moisture(row, st, names, getattr(m, "grid", None))
+        _moisture_checked(f"driver {row}", f"driver step {k}", q_prev, q,
+                          tol)
+        q_prev = q
+
+
 def test_probe_tracer_layouts_are_the_drivers():
     """The probes' moisture slot layouts are the production driver's
     tracer registries (a probe on the wrong slot would certify nothing)."""
@@ -300,6 +454,8 @@ _SPECIES = ("q_c", "q_r")
 class _FakeConfig(NamedTuple):
     mode: str = "correct"
     moist: bool = True
+    #: a moisture-state bug in the returned state (buoyancy itself correct)
+    q_bug: str = "none"
 
 
 class _FakeState(NamedTuple):
@@ -348,7 +504,21 @@ class FakeMoistCore:
         b = constants.g * (Tr - jnp.mean(Tr)) / _T_REF
         if self.config.moist and m == "not_bitwise":
             b = b + 1e-12            # the moist arm drifts off the dry one
-        return state._replace(w=state.w + dt * b, T=T)
+        qb = self.config.q_bug
+        if q.shape[1] and qb == "zeroed":
+            q = jnp.zeros_like(q)
+        elif q.shape[1] and qb == "negated":
+            q = -q
+        elif q.shape[1] and qb == "nan":
+            q = q.at[0, 0].set(jnp.nan)
+        elif q.shape[1] and qb == "dropped_slot":
+            q = q[:, :-1]
+        elif q.shape[1] and qb == "fp32":
+            q = q.astype(jnp.float32)
+        elif q.shape[1] and qb == "nan_on_second_step":
+            # the first step's output is fine, stepping it again is not
+            q = jnp.where(jnp.any(state.w != 0.0), q.at[0, 0].set(jnp.nan), q)
+        return state._replace(w=state.w + dt * b, T=T, q=q)
 
 
 _FAKE_KEY = solver_id(FakeMoistCore)
@@ -357,7 +527,7 @@ _FAKE_REG = {_FAKE_KEY: Entry(GATED, {"": ("p_fake",)}, None,
 _FAKE_FIELDS = _all(_SPECIES, "w")
 
 
-def _fake_result(mode, add_bug=False):
+def _fake_result(mode, add_bug=False, q_bug="none"):
     n = 32
     x = np.arange(n) / n
     pat = 0.5 * (np.cos(2 * np.pi * x) + 1.0)
@@ -377,11 +547,15 @@ def _fake_result(mode, add_bug=False):
         return st._replace(T=st.T * (1.0 + jnp.asarray(rel)))
 
     return measure(
-        "moist_fake", model=FakeMoistCore(_FakeConfig(mode=mode)),
+        "moist_fake", model=FakeMoistCore(_FakeConfig(mode=mode,
+                                                       q_bug=q_bug)),
         dry_model=FakeMoistCore(_FakeConfig(mode=mode, moist=False)),
         base=base, dry_base=dry, dt=10.0, add_moisture=add,
         dry_equivalent=dry_eq,
         dynamics=lambda s: {"w": s.w, "T": s.T},
+        moisture=lambda s: {k: s.q[:, i] for i, k in
+                            enumerate(("q_v",) + _SPECIES)
+                            if i < s.q.shape[1]},
         response_fields={"vapour": ("w",), "condensate": ("w",),
                          "mixed": ("w",)},
         condensate=_SPECIES, convention="hydrostatic", variant="toy")
@@ -419,6 +593,45 @@ def test_planted_magnitude_bounds_are_tight_enough():
     r = _fake_result("rv_over_rd").legs["vapour"]["w"]["ratio"]
     assert abs(r - (1.0 + EPS_V) / EPS_V) < 0.01 and r > MOIST_RATIO_HI
     assert MOIST_RATIO_LO > 0.0          # passive (ratio 0) can never pass
+
+
+def test_correct_fake_core_keeps_its_moisture_over_two_steps():
+    r = _fake_result("correct")
+    assert set(r.moisture) == set(r.legs)
+    for steps in r.moisture.values():
+        assert set(steps) == {"1", "2"}
+        for slots in steps.values():
+            assert set(slots) == {"q_v", "q_c", "q_r"}
+            assert all(v[1] == 0.0 and v[0] >= 0.0 for v in slots.values())
+
+
+@pytest.mark.parametrize("q_bug,exc,match", [
+    ("zeroed", ValueError, "zeroed, dropped or corrupted"),
+    ("negated", ValueError, "negative / corrupted"),
+    ("nan", FloatingPointError, "non-finite moisture"),
+    ("dropped_slot", RuntimeError, "dropped or renamed"),
+    ("fp32", TypeError, "not fp64"),
+    ("nan_on_second_step", FloatingPointError, "after the second"),
+])
+def test_planted_moisture_state_bugs_error(q_bug, exc, match):
+    """A core whose buoyancy is right but whose RETURNED moisture is
+    zeroed, sign-flipped, non-finite, short a slot, downcast, or breaks on
+    the second step fails as a probe error (never pending-able)."""
+    with pytest.raises(exc, match=match):
+        _fake_result("correct", q_bug=q_bug)
+    r = run_moist_probe_fn(lambda: _fake_result("correct", q_bug=q_bug))
+    assert r.status == "ERROR"
+    assert check_moist_result(r, _FAKE_REG, _FAKE_FIELDS)["probe"]
+
+
+def run_moist_probe_fn(fn):
+    """``run_moist_probe`` on an ad-hoc probe function."""
+    import scripts.matrix.moist_buoyancy_probes as mbp
+    mbp.MOIST_PROBES["moist_fake"] = fn
+    try:
+        return mbp.run_moist_probe("moist_fake")
+    finally:
+        mbp.MOIST_PROBES.pop("moist_fake")
 
 
 def test_planted_moisture_builder_touching_dry_state_errors():

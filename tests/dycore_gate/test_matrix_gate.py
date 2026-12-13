@@ -583,3 +583,155 @@ def test_planted_resolved_directory_collision(tmp_path, baseline):
                        or tmp_path / "run", GRID, manifest,
                        check_artifacts=False)
     assert any("shares its artifact directory" in e for e in errs), errs
+
+
+# ---- reference (analytic) errors of the evolved fields ---------------------
+
+def test_note_errors_parse_the_matrix_notes():
+    """The runner's real note strings (2026-12-01 tier-2 run)."""
+    assert dg.note_errors("L2=3.61e-08, Linf=4.78e-08") == {
+        "L2": 3.61e-08, "Linf": 4.78e-08}
+    assert dg.note_errors(
+        "q1 L1=3.2416e-01 L2=2.4836e-01 Linf=4.0551e-01, IC-projection q1 "
+        "L2=1.0324e-07, mass[q dsigma] q1 M0=5.86e+13 rel=+3.7e-04") == {
+        "q1 L1": 0.32416, "q1 L2": 0.24836, "q1 Linf": 0.40551,
+        "IC-projection q1 L2": 1.0324e-07}
+    assert dg.note_errors(
+        "IC-projection q1 L2=9.8203e-02, q2 L2=4.5146e-03, mass q1 M0=1") == {
+        "IC-projection q1 L2": 0.098203, "q2 L2": 0.0045146}
+    # a vertical table label is not an error norm
+    assert dg.note_errors("vertical table: dcmip2012_gw31_l10 (L10, 10 km "
+                          "lid), max|v|=20.4") == {}
+    assert math.isnan(dg.note_errors("L2=oops")["L2"])
+
+
+_STEADY = _case("hydrostatic", "baroclinic_steady", "sigma",
+                notes="mass drift=0.0, max|v|=27", solvers=[])
+_W2 = _case("shallow_water", "williamson2", "none",
+            notes="L2=1.00e-05, Linf=2.00e-05", solvers=[])
+
+
+def _steady_frames(last_offset):
+    import numpy as np
+    x = np.linspace(0.0, 1.0, 32).reshape(4, 8)
+    u0 = 10.0 + np.sin(2 * np.pi * x)
+    frames = [u0, u0 + 1e-3, u0 + last_offset]
+    return np.stack(frames)
+
+
+def _write_ref(run_dir, recs, last_offset):
+    import numpy as np
+    _write(run_dir, recs, {})
+    t = np.arange(3.0)
+    for rec in recs:
+        np.savez(dg.case_dir(run_dir, rec) / "snapshots_latlon.npz",
+                 steps=t, times_days=t / 4, u=_steady_frames(last_offset))
+
+
+@pytest.fixture
+def ref_baseline(tmp_path):
+    import numpy as np
+    _write_ref(tmp_path / "base", [_W2, _STEADY], 2e-3 * np.ones((4, 8)))
+    entry = dg.build_grid_entry(tmp_path / "base", GRID, {})
+    return tmp_path, {"grids": {GRID: entry}}
+
+
+def test_reference_errors_are_frozen_by_the_builder(ref_baseline):
+    _, manifest = ref_baseline
+    cases = manifest["grids"][GRID]["cases"]
+    w2 = cases["shallow_water/williamson2/none"]["reference_errors"]
+    assert w2 == {"L2": {"mode": "notes", "measured": 1e-05,
+                         "max": 1.3e-05},
+                  "Linf": {"mode": "notes", "measured": 2e-05,
+                           "max": 2.5e-05}}
+    st = cases["hydrostatic/baroclinic_steady/sigma"]["reference_errors"]
+    assert set(st) == {"steady snapshots_latlon.npz:u"}
+    assert st["steady snapshots_latlon.npz:u"]["measured"] == \
+        pytest.approx(2e-3)
+
+
+def _ref_validate(tmp_path, manifest, recs, last_offset):
+    _write_ref(tmp_path / "run", recs, last_offset)
+    return [e for e in dg.validate(tmp_path / "run", GRID, manifest,
+                                   check_artifacts=False,
+                                   require_identity=False)
+            if "reference error" in e]
+
+
+def test_reference_errors_baseline_passes(ref_baseline):
+    import numpy as np
+    tmp_path, manifest = ref_baseline
+    assert _ref_validate(tmp_path, manifest, [_W2, _STEADY],
+                         2e-3 * np.ones((4, 8))) == []
+
+
+def test_planted_corrupted_steady_field_fails(ref_baseline):
+    """A spatial distortion of the evolved field that keeps its mean (the
+    global integral the conservation check reads) and the initial frame
+    (the IC fingerprint) fails on the reference error alone."""
+    import numpy as np
+    tmp_path, manifest = ref_baseline
+    d = 2e-3 * np.ones((4, 8))
+    d[:, :4] += 0.05
+    d[:, 4:] -= 0.05                  # zero-mean distortion
+    errs = _ref_validate(tmp_path, manifest, [_W2, _STEADY], d)
+    assert any("baroclinic_steady" in e and "exceeds its frozen limit" in e
+               for e in errs), errs
+
+
+@pytest.mark.parametrize("notes,expect", [
+    ("L2=5.00e-05, Linf=2.00e-05", "exceeds its frozen limit"),
+    ("L2=nan, Linf=2.00e-05", "exceeds its frozen limit"),
+    ("Linf=2.00e-05", "no longer reported"),
+    ("L2=1.00e-05, Linf=2.00e-05, L1=1.0e-06", "not in the manifest"),
+])
+def test_planted_reference_note_failures(ref_baseline, notes, expect):
+    import numpy as np
+    tmp_path, manifest = ref_baseline
+    errs = _ref_validate(tmp_path, manifest, [dict(_W2, notes=notes), _STEADY],
+                         2e-3 * np.ones((4, 8)))
+    assert any(expect in e for e in errs), errs
+
+
+def test_reference_error_limits_only_shrink():
+    from tests.dycore_gate.checks import check_ratchet
+    base = {"grids": {GRID: {"cases": {"c": {"reference_errors": {
+        "L2": {"mode": "notes", "measured": 1e-5, "max": 1.3e-5}}}}}}}
+    import copy
+    raised = copy.deepcopy(base)
+    raised["grids"][GRID]["cases"]["c"]["reference_errors"]["L2"]["max"] = 2e-5
+    assert any("raised" in e for e in check_ratchet(base, raised, "m"))
+    dropped = copy.deepcopy(base)
+    dropped["grids"][GRID]["cases"]["c"]["reference_errors"].pop("L2")
+    assert any("removed" in e for e in check_ratchet(base, dropped, "m"))
+    gone = copy.deepcopy(base)
+    gone["grids"][GRID]["cases"]["c"].pop("reference_errors")
+    assert any("removed" in e for e in check_ratchet(base, gone, "m"))
+    mode = copy.deepcopy(base)
+    mode["grids"][GRID]["cases"]["c"]["reference_errors"]["L2"]["mode"] = "x"
+    assert any("changed contract" in e for e in check_ratchet(base, mode, "m"))
+    tight = copy.deepcopy(base)
+    tight["grids"][GRID]["cases"]["c"]["reference_errors"]["L2"]["max"] = 1e-5
+    assert check_ratchet(base, tight, "m") == []
+
+
+def test_manifest_reference_errors_follow_the_legacy_rule():
+    """Every committed reference-error limit is the legacy rule of its
+    measured value, and every steady case and every PASS case whose notes
+    carry an error norm has them frozen."""
+    for grid, entry in MANIFEST["grids"].items():
+        for key, case in entry["cases"].items():
+            if "allowed_skip" in case:
+                continue
+            refs = case.get("reference_errors", {})
+            for name, b in refs.items():
+                assert b["mode"] in ("notes", "abs"), (grid, key, name)
+                assert math.isfinite(b["measured"]), (grid, key, name)
+                assert b["max"] <= dg.legacy_budget(b["measured"]), (
+                    grid, key, name)
+            if key.split("/")[1] in dg.STEADY_CASES:
+                assert any(n.startswith("steady ") for n in refs), (grid, key)
+            if key.split("/")[1] in ("williamson2", "cosine_bell",
+                                     "cosine_bell_a0", "dcmip_transport_12"):
+                assert any(b["mode"] == "notes" for b in refs.values()), (
+                    grid, key)

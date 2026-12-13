@@ -338,6 +338,120 @@ def snapshot_failures(base: dict, got: dict) -> list[str]:
     return fails
 
 
+# ---- reference (analytic) errors of the evolved fields --------------------
+
+#: an analytic / reference error norm the matrix runner records in a case's
+#: notes (Williamson 2 ``L2=``/``Linf=``, the cosine bell's ``L1=/L2=/Linf=``,
+#: DCMIP 1-2 ``q1 L1=...``, the DCMIP 1-x ``IC-projection qN L2=``)
+_ERR_TOKEN = re.compile(r"^(L1|L2|Linf)=([^\s,;()]+)$")
+#: exact steady solutions: the analytic reference is the initial state, so
+#: the error is the departure of the last saved frame from the first
+#: (JW06 steady state and its rotated form; DCMIP 2012 2-0 rest over
+#: terrain)
+STEADY_CASES = ("baroclinic_steady", "rotated_steady", "rest_state_topo")
+
+
+def note_errors(notes) -> dict[str, float]:
+    """``{name: value}`` of the error norms in a case's notes.  The name is
+    the norm with up to two words before it in its comma-separated
+    segment (``"q1 L2"``, ``"IC-projection q1 L2"``); a repeated name gets
+    ``#2``, ``#3``.  An unparsable value reads NaN (and fails)."""
+    out: dict[str, float] = {}
+    for seg in str(notes or "").split(","):
+        words: list[str] = []
+        for tok in seg.split():
+            m = _ERR_TOKEN.match(tok)
+            if m is None:
+                words.append(tok)
+                continue
+            name = " ".join(words[-2:] + [m.group(1)])
+            key, i = name, 1
+            while key in out:
+                i += 1
+                key = f"{name}#{i}"
+            try:
+                out[key] = float(m.group(2))
+            except ValueError:
+                out[key] = math.nan
+    return out
+
+
+def steady_errors(cdir: Path) -> dict[str, tuple[float, str]]:
+    """``{"steady <file>:<array>": (error, "abs")}``: the RMS departure of
+    the last saved frame from the first, in the field's units (absolute: a
+    relative norm is undefined for a reference at rest, such as the
+    rest-state winds or the JW06 meridional wind).  Non-finite cells make
+    the error NaN (and fail)."""
+    import numpy as np
+    out = {}
+    for name in ("snapshots_latlon.npz", "snapshots_native.npz"):
+        f = cdir / name
+        if not f.is_file():
+            continue
+        try:
+            d = np.load(f, allow_pickle=False)
+        except Exception:  # noqa: BLE001 -- schema_failures reports it
+            continue
+        with d:
+            n_t = int(d["steps"].shape[0]) if "steps" in d.files else 0
+            for k in d.files:
+                a = d[k]
+                if k in ("steps", "times_days") or a.dtype.kind != "f" or \
+                        n_t < 2 or a.ndim < 2 or a.shape[0] != n_t:
+                    continue
+                first = a[0].astype(np.float64)
+                last = a[-1].astype(np.float64)
+                err = float(np.sqrt(np.mean((last - first) ** 2)))
+                out[f"steady {name}:{k}"] = (err if math.isfinite(err)
+                                             else math.nan, "abs")
+    return out
+
+
+def reference_errors(cdir: Path, rec: dict) -> dict[str, tuple[float, str]]:
+    """Every reference error the gate reads for one case:
+    :func:`note_errors` (mode ``notes``) and, for :data:`STEADY_CASES`,
+    :func:`steady_errors`."""
+    out = {k: (v, "notes") for k, v in note_errors(rec.get("notes")).items()}
+    if rec.get("test") in STEADY_CASES:
+        out.update(steady_errors(cdir))
+    return out
+
+
+def freeze_reference_entry(got: dict) -> dict:
+    """Manifest ``reference_errors`` of a reviewed run: the legacy rule
+    (measured x1.25, 2 significant digits up, 1e-12 floor), shrink-only
+    under the ratchet."""
+    out = {}
+    for k, (v, mode) in sorted(got.items()):
+        if not math.isfinite(v):
+            raise ValueError(f"reference error {k!r} is not finite ({v!r})")
+        out[k] = {"mode": mode, "measured": v, "max": legacy_budget(v)}
+    return out
+
+
+def reference_error_failures(frozen: dict | None, got: dict) -> list[str]:
+    """Each frozen reference error reported, finite and within its limit;
+    no new, unregistered one."""
+    frozen = frozen or {}
+    fails = []
+    for k, b in sorted(frozen.items()):
+        if k not in got:
+            fails.append(f"reference error {k!r} no longer reported")
+            continue
+        v, mode = got[k]
+        if mode != b["mode"]:
+            fails.append(f"reference error {k!r} mode {mode} != manifest "
+                         f"{b['mode']}")
+        if not (v <= b["max"]):            # NaN fails
+            fails.append(f"reference error {k!r} = {v!r} exceeds its "
+                         f"frozen limit {b['max']!r} (measured "
+                         f"{b['measured']!r})")
+    for k in sorted(set(got) - set(frozen)):
+        fails.append(f"reference error {k!r} = {got[k][0]!r} is not in the "
+                     f"manifest (register it from a reviewed run)")
+    return fails
+
+
 #: the gate's own physical-range policy (frozen copy of the matrix report's
 #: ATMO_RANGES on 2026-12-01) and its FAIL threshold (out-of-range fraction
 #: of finite values, the report's rule); computed here directly so a
@@ -507,10 +621,28 @@ def freeze_identity(run_dir: Path, grid: str, manifest: dict) -> dict:
     return manifest
 
 
+def freeze_reference_errors(run_dir: Path, grid: str, manifest: dict) -> dict:
+    """Write each PASS case's :func:`reference_errors` into the manifest as
+    its frozen ``reference_errors`` (only for a run that passes every other
+    check)."""
+    summary = json.loads((run_dir / "summary.json").read_text())
+    cases = manifest["grids"][grid]["cases"]
+    for rec in summary["results"]:
+        key = case_key(rec)
+        if rec.get("status") == "PASS" and key in cases:
+            got = reference_errors(case_dir(run_dir, rec), rec)
+            if got:
+                cases[key]["reference_errors"] = freeze_reference_entry(got)
+            else:
+                cases[key].pop("reference_errors", None)
+    return manifest
+
+
 def validate(run_dir: Path, grid: str, manifest: dict,
              *, check_artifacts: bool = True,
              require_identity: bool = True,
-             allow_missing_identity: bool = False) -> list[str]:
+             allow_missing_identity: bool = False,
+             allow_unfrozen_reference: bool = False) -> list[str]:
     """All gate failures for one grid's matrix output (empty = pass)."""
     fails: list[str] = []
     expected = manifest["grids"].get(grid)
@@ -548,7 +680,7 @@ def validate(run_dir: Path, grid: str, manifest: dict,
     for key in sorted(set(seen) & set(cases)):
         fails += [f"{key}: {m}" for m in
                   _validate_case(run_dir, seen[key], cases[key],
-                                 check_artifacts)]
+                                 check_artifacts, allow_unfrozen_reference)]
     if require_identity:
         from tests.dycore_gate.registry import REGISTRY
         fails += identity_failures(records, grid, REGISTRY, cases,
@@ -557,7 +689,8 @@ def validate(run_dir: Path, grid: str, manifest: dict,
 
 
 def _validate_case(run_dir: Path, rec: dict, exp: dict,
-                   check_artifacts: bool) -> list[str]:
+                   check_artifacts: bool,
+                   allow_unfrozen_reference: bool = False) -> list[str]:
     fails: list[str] = []
     status = rec.get("status")
     if rec.get("resolution") != exp["resolution"]:
@@ -590,6 +723,11 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
         fails += waiver_failures(waivers, range_fails(cdir, rec, waivers))
         fails += snapshot_failures(exp.get("snapshot_checks", {}),
                                    snapshot_checks(cdir))
+    # the evolved fields' error against the analytic / reference solution
+    # (skipped only while freezing them: the strict re-validation checks)
+    if not allow_unfrozen_reference:
+        fails += reference_error_failures(exp.get("reference_errors"),
+                                          reference_errors(cdir, rec))
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
     if budget is None and "no_conservation" not in exp:
@@ -661,6 +799,9 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             if ranges:
                 entry["range_waivers"] = ranges
             entry["snapshot_checks"] = snapshot_checks(cdir)
+            refs = reference_errors(cdir, rec)
+            if refs:
+                entry["reference_errors"] = freeze_reference_entry(refs)
             if not any(v["evolves"] for v in entry["snapshot_checks"].values()):
                 raise ValueError(f"{key}: PASS case without snapshot evolution "
                                  f"coverage (no saved frames, or no field "
@@ -770,6 +911,11 @@ def main(argv=None) -> int:
                    help="with --validate-only on a shim run that passes every "
                         "other check: write each case's recorded solver "
                         "identity into --manifest as its frozen identity")
+    p.add_argument("--freeze-reference-errors", action="store_true",
+                   help="with --validate-only on a run that passes every "
+                        "other check: write each case's analytic/reference "
+                        "errors into --manifest (legacy rule x1.25; the "
+                        "ratchet then only lets them shrink)")
     p.add_argument("--legacy-output", action="store_true",
                    help="--validate-only of output written WITHOUT the "
                         "identity shim (the committed baselines): skips the "
@@ -798,14 +944,23 @@ def main(argv=None) -> int:
                 for f in validate(run_dir, args.grid, manifest):
                     print(f"FAIL {args.grid}: {f}")
             return 1
-    if args.freeze_identity:
+    if args.freeze_reference_errors and (not args.validate_only
+                                         or args.legacy_output):
+        p.error("--freeze-reference-errors needs --validate-only of a shim "
+                "run")
+    if args.freeze_identity or args.freeze_reference_errors:
         fails = validate(run_dir, args.grid, manifest,
-                         allow_missing_identity=True)
+                         allow_missing_identity=args.freeze_identity,
+                         allow_unfrozen_reference=args.freeze_reference_errors)
         if not fails:
-            freeze_identity(run_dir, args.grid, manifest)
+            if args.freeze_identity:
+                freeze_identity(run_dir, args.grid, manifest)
+            if args.freeze_reference_errors:
+                freeze_reference_errors(run_dir, args.grid, manifest)
             Path(args.manifest).write_text(json.dumps(manifest, indent=1))
-            print(f"froze solver identities for {args.grid} into "
-                  f"{args.manifest}")
+            print(f"froze {'solver identities ' if args.freeze_identity else ''}"
+                  f"{'reference errors ' if args.freeze_reference_errors else ''}"
+                  f"for {args.grid} into {args.manifest}")
     else:
         fails = validate(run_dir, args.grid, manifest,
                          require_identity=not args.legacy_output)

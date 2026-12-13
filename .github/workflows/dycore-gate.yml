@@ -47,7 +47,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      # the repo's documented workspace install (docs/user-guide/
+      # getting_started.md): a bare `pip install -e ".[dev]"` cannot resolve
+      # the unpublished workspace members (legoesm-core~=1.0.0, ...)
+      - run: python -m pip install uv
+      - run: uv sync --extra dev --python 3.11
       - name: Tier 1 (registry, fp64 conservation probes, gate self-tests)
         env:
           JAX_ENABLE_X64: "1"
@@ -57,9 +61,9 @@ jobs:
         # two processes: one session holding every probe AND factory build
         # peaks at ~6.5 GB (2026-12-01); split, each stays well below
         run: |
-          python -m pytest tests/dycore_gate/ --timeout=1800 --tb=short -q \
+          .venv/bin/python -m pytest tests/dycore_gate/ --timeout=1800 --tb=short -q \
             --ignore=tests/dycore_gate/test_factory_products.py
-          python -m pytest tests/dycore_gate/test_factory_products.py \
+          .venv/bin/python -m pytest tests/dycore_gate/test_factory_products.py \
             --timeout=1800 --tb=short -q
 
   classify:
@@ -115,14 +119,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      # the repo's documented workspace install (docs/user-guide/
+      # getting_started.md): a bare `pip install -e ".[dev]"` cannot resolve
+      # the unpublished workspace members (legoesm-core~=1.0.0, ...)
+      - run: python -m pip install uv
+      - run: uv sync --extra dev --python 3.11
       - name: Tier 2 quick matrix + strict validation
         env:
           JAX_ENABLE_X64: "1"
           JAX_PLATFORMS: "cpu"
         # dycore_gate.py's own timeout (330 min) fires before the job's 350
         run: |
-          python -m scripts.matrix.dycore_gate --grid ${{ matrix.grid }} \
+          .venv/bin/python -m scripts.matrix.dycore_gate --grid ${{ matrix.grid }} \
             --output results/dycore_gate/${{ matrix.grid }} --timeout-min 330
       - if: always()
         uses: actions/upload-artifact@v4

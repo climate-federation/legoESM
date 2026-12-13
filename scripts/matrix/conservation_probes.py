@@ -1269,6 +1269,10 @@ def probe_pe_mpas(n_steps=20, dt=300.0):
                      notes="HS isothermal rest IC (no forcing), fixers off")
 
 
+#: FV3 duo probes' ``d_con`` (dissipative heating): FV3DuoConfig's default
+FV3_PROBE_D_CON = 0.0
+
+
 def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     """FV3 duo ``FV3DuoDynamicsModel`` on the matrix's C36 CAM6-L32 deck
     (``build_duo_hydro``: dt_atmos 1920 s, n_split 8), DCMIP16 baroclinic
@@ -1280,18 +1284,38 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     from scripts.matrix._cube_duo_adapters import build_duo_hydro
     m = _matrix()
     duo = build_duo_hydro(36, perturbed=True)
-    model, dt = duo.model, duo.dt
-    if not hydrostatic:
-        model = FV3DuoDynamicsModel(
-            duo.grid, model.config._replace(hydrostatic=False))
+    dt = duo.dt
+    # d_con = 0 (FV3DuoConfig's default: the driver factory's product and
+    # the oracle decks).  The matrix's hydrostatic rows run FV3's
+    # dissipative heating (d_con = 1, #2748), which is ported on the
+    # hydrostatic arm only (the NH arm refuses it); the budgets below were
+    # frozen on d_con = 0, and the matrix (tier 2) gates the d_con = 1
+    # deck.  Vote recorded in docs/dycore_acceptance.md.
+    model = FV3DuoDynamicsModel(duo.grid, duo.model.config._replace(
+        hydrostatic=hydrostatic, d_con=FV3_PROBE_D_CON))
+    if hydrostatic:
+        state = duo.state              # the IC does not depend on d_con
+    else:
         state = model.dcmip16_initial_state(
             do_pert=True, use_dcmip2016_perturbation=True)
-    else:
-        state = duo.state
-    if bool(model.config.hydrostatic) != hydrostatic:
+    if bool(model.config.hydrostatic) != hydrostatic or \
+            float(model.config.d_con) != FV3_PROBE_D_CON:
         raise RuntimeError(f"{name}: built hydrostatic="
-                           f"{model.config.hydrostatic}, wanted {hydrostatic}")
-    energy = m._duo_pe_energy_fn(duo)
+                           f"{model.config.hydrostatic} d_con="
+                           f"{model.config.d_con}, wanted {hydrostatic}, "
+                           f"{FV3_PROBE_D_CON}")
+    energy_pair = m._duo_pe_energy_fn(duo)
+
+    def energy(b):
+        # the matrix returns (H, te): FV3's own te0_2d (compute_total_energy,
+        # fv_mapz.F90:1128-1151) is the diagnostic these budgets were frozen
+        # on; H (te + the lid work p_top*Phi_top) is the matrix's tier-2
+        # energy
+        pair = energy_pair(b)
+        if not (isinstance(pair, tuple) and len(pair) == 2):
+            raise TypeError(f"{name}: _duo_pe_energy_fn returned {pair!r}, "
+                            f"expected (H, te)")
+        return pair[1]
     area = duo.area
     sl = slice(duo.grid.ng, duo.grid.ng + duo.grid.n)
 
@@ -1304,6 +1328,10 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     variant = f"hydrostatic={cfg.hydrostatic} km={cfg.km} eta={cfg.eta} C36"
     note = duo.note if hydrostatic else duo.note.replace(
         "hydrostatic,", "NONHYDROSTATIC,")
+    note = note.replace(f"d_con={duo.model.config.d_con:g}",
+                        f"d_con={FV3_PROBE_D_CON:g} (probe; matrix deck "
+                        f"{duo.model.config.d_con:g})")
+    note += "; energy = FV3 te0_2d (compute_total_energy)"
     if not hydrostatic:
         note += ("; energy = FV3 hydrostatic te0_2d form (no NH energy "
                  "diagnostic is ported: w KE and delz PE are not counted)")

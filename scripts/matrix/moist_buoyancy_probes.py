@@ -118,6 +118,10 @@ class MoistProbeResult:
     #: the dry-equivalent response of every gated field is resolvable
     #: (non-degenerate probe)
     resolvable: bool = False
+    #: leg -> step ("1", "2") -> slot -> [min, retention]: the returned
+    #: moisture of the leg's two consecutive steps (see
+    #: :func:`_moisture_checked`)
+    moisture: dict = field(default_factory=dict)
     wall: float = math.nan
     x64: bool = False
     status: str = "OK"
@@ -198,11 +202,70 @@ LINEARITY_TOL = 0.1
 #: the ONE reviewed exception (codex + author vote, round 3): FV3 NH w
 LINEARITY_TOL_FV3_NH_W = 0.5
 
+#: the moisture a step returns: no value below the input's own minimum
+#: (or 0) by more than this fraction of :data:`Q_AMP` (a sign flip or a
+#: corrupted slot reads ~1), and each non-zero slot RETAINED: the RMS
+#: change over a step at most a fraction of the slot's input RMS (a zeroed
+#: or dropped slot reads 1, a sign flip 2).  The FIRST step from the
+#: probe's grid-space anomaly may project it onto the core's resolved
+#: (dealiased) band once -- measured 2026-12-02: 0.152 spectral NH, 0.094
+#: spectral plane on the sharper condensate shapes, mass unchanged, then
+#: <= 8.4e-5 per step -- so it gets ``MOIST_RETAIN_TOL_FIRST``; the
+#: SECOND step is measured against the first one's output and gets
+#: ``MOIST_RETAIN_TOL`` (measured <= 0.029, FV3 duo C12 dt 1800 s).
+MOIST_NEG_TOL = 1.0e-2
+MOIST_RETAIN_TOL_FIRST = 0.5
+MOIST_RETAIN_TOL = 0.1
+
+
+def _moisture_checked(name: str, what: str, before: dict, after: dict,
+                      retain_tol: float = MOIST_RETAIN_TOL) -> dict:
+    """The moisture a step returned, checked against its input: the same
+    slots and shapes, fp64, finite, non-negative (to :data:`MOIST_NEG_TOL`
+    of the anomaly, below the input's own minimum) and not zeroed or
+    dropped (``retain_tol``).  A violation raises: a core that
+    loses, zeroes or corrupts its moisture is a probe error, never a
+    pending-able buoyancy failure.  Returns ``{slot: [min, retention]}``."""
+    b = {k: _arr(v) for k, v in before.items()}
+    if not b:
+        raise ValueError(f"{name}: no moisture slots before {what}")
+    if after is None or sorted(after) != sorted(b):
+        raise RuntimeError(f"{name}: moisture slots after {what} "
+                           f"{None if after is None else sorted(after)} != "
+                           f"{sorted(b)} (dropped or renamed)")
+    out = {}
+    for k, bv in b.items():
+        raw = np.asarray(getattr(after[k], "data", after[k]))
+        if raw.dtype not in _FP64:
+            raise TypeError(f"{name}: moisture {k} after {what} is "
+                            f"{raw.dtype}, not fp64")
+        av = _arr(raw)
+        if av.shape != bv.shape:
+            raise ValueError(f"{name}: moisture {k} after {what} has shape "
+                             f"{av.shape}, input {bv.shape}")
+        if not np.all(np.isfinite(av)):
+            raise FloatingPointError(f"{name}: non-finite moisture {k} after "
+                                     f"{what}")
+        floor = min(0.0, float(np.min(bv))) - MOIST_NEG_TOL * Q_AMP
+        if float(np.min(av)) < floor:
+            raise ValueError(f"{name}: moisture {k} after {what} reaches "
+                             f"{float(np.min(av)):.3e} < {floor:.3e} "
+                             f"(negative / corrupted)")
+        rb = _rms(bv)
+        ret = _rms(av - bv) / rb if rb > 0.0 else 0.0
+        if not ret <= retain_tol:
+            raise ValueError(f"{name}: moisture {k} after {what} changed by "
+                             f"{ret:.3g} of its RMS (> {retain_tol}): "
+                             f"zeroed, dropped or corrupted")
+        out[k] = [float(np.min(av)), ret]
+    return out
+
 
 def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             add_moisture: Callable, dry_equivalent: Callable,
             dynamics: Callable, response_fields: dict, condensate: tuple,
-            convention: str, variant: str, linearity_tol: dict | None = None,
+            convention: str, variant: str, moisture: Callable,
+            linearity_tol: dict | None = None,
             notes: str = "") -> MoistProbeResult:
     """Run the protocol above.
 
@@ -212,6 +275,11 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     dry state of the leg's anomaly at amplitude ``amp``; ``dynamics(state)
     -> {name: array}`` reads the dry prognostics (the bitwise check covers
     all of them; every step's output must be finite in all of them).
+    ``moisture(state) -> {slot: array}`` reads the moisture slots in grid
+    space: every leg's moist state is stepped TWICE (the second step from
+    the first's output) and each step's returned moisture must pass
+    :func:`_moisture_checked` against the leg's input, its dry
+    prognostics stay finite, fp64 and of the reference schema.
     ``response_fields[kind]`` names the gated, directly excited fields of
     each leg kind (:data:`LEG_KINDS`); the legs are :func:`legs_for`
     ``(condensate)``.  Both
@@ -246,6 +314,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         raise ValueError(f"{name}: response fields {missing} not in dynamics")
     resolvable = True
     out_legs = {}
+    moist_out = {}
     for leg in legs:
         moist = promote_fp64(add_moisture(base, leg))
         # the moist state differs from base ONLY in moisture: every dry
@@ -259,8 +328,18 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                                    jax.tree_util.tree_leaves(base))):
             raise RuntimeError(f"{name}: add_moisture({leg!r}) changed "
                                f"nothing")
-        fm = _finite(name, f"the {leg} step",
-                     dynamics(_step(model, moist)), sch0)
+        q_in = moisture(moist)
+        s1 = _step(model, moist)
+        fm = _finite(name, f"the {leg} step", dynamics(s1), sch0)
+        q1 = moisture(s1)
+        m1 = _moisture_checked(name, f"the {leg} step", q_in, q1,
+                               MOIST_RETAIN_TOL_FIRST)
+        # drive a second step from the first's output (a core that hands
+        # back a state it cannot step again fails here)
+        s2 = _step(model, s1)
+        _finite(name, f"the second {leg} step", dynamics(s2), sch0)
+        moist_out[leg] = {"1": m1, "2": _moisture_checked(
+            name, f"the second {leg} step", q1, moisture(s2))}
         fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(
             _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)))),
             sch0)
@@ -306,7 +385,8 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         dry_mismatch=tuple(f"{k}: max|diff|={v[0]:.3e} rms={v[1]:.3e}"
                            for k, v in mismatch.items()),
         dry_maxdiff=mismatch,
-        resolvable=bool(resolvable), wall=time.time() - t0,
+        resolvable=bool(resolvable), moisture=moist_out,
+        wall=time.time() - t0,
         x64=bool(jax.config.jax_enable_x64), notes=notes)
 
 
@@ -376,6 +456,20 @@ def kessler_species():
     return tuple(KESSLER_TRACER_SLOTS[1:])
 
 
+def _tracer_dict(st):
+    """Moisture of a state carrying a tracer dict (``None`` if dropped)."""
+    tr = getattr(st, "tracers", None)
+    return None if tr is None else dict(tr)
+
+
+def _tracer_slots(st, slots):
+    """Moisture of a state carrying a ``(..., n_slot)`` tracer array."""
+    d = getattr(getattr(st, "tracers", None), "data", None)
+    if d is None or d.shape[-1] != len(slots):
+        return None
+    return {k: d[..., i] for i, k in enumerate(slots)}
+
+
 _PE_FIELDS = {kind: ("u", "v") for kind in LEG_KINDS}
 
 
@@ -427,6 +521,7 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
         # from rest the pressure gradient drives divergence; vorticity is
         # the secondary (Coriolis) response
         response_fields={leg: ("div_hat",) for leg in LEG_KINDS}, condensate=cond,
+        moisture=_tracer_dict,
         convention="hydrostatic", variant="T21L8",
         notes="isothermal 300 K rest; grid-space tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
@@ -474,7 +569,7 @@ def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None):
         dry_equivalent=dry_eq,
         dynamics=lambda s: {"u": s.u, "v": s.v, "T": s.T, "p_s": s.p_s},
         response_fields=_PE_FIELDS, convention="hydrostatic", condensate=cond,
-        variant="36x72L8",
+        moisture=_tracer_dict, variant="36x72L8",
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
 
@@ -521,6 +616,7 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
         dry_equivalent=dry_eq,
         dynamics=lambda s: {"u": s.u, "T": s.T, "p_s": s.p_s},
         response_fields={leg: ("u",) for leg in LEG_KINDS}, condensate=cond,
+        moisture=_tracer_dict,
         convention="hydrostatic", variant="ico4L8",
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
@@ -589,10 +685,21 @@ def _duo_moist(name: str, *, hydrostatic: bool, cfg=None, dry_cfg=None):
         return {k: s[k] for k in keys}
 
     resp = ("u", "v") if hydrostatic else ("u", "v", "w")
+    slots = ("q_v",) + cond
+
+    def moisture(st):
+        # the compute window (the halo is filled by the step itself)
+        q = st.get("q")
+        if q is None or len(q) != len(slots):
+            return None
+        return {k: q[i][:, ng:ng + n, ng:ng + n, :]
+                for i, k in enumerate(slots)}
+
     return measure(
         name, model=model, dry_model=dry_model, base=base, dry_base=dry,
         dt=_DUO_DT, add_moisture=add, dry_equivalent=dry_eq,
         dynamics=dyn, response_fields={leg: resp for leg in LEG_KINDS}, condensate=cond,
+        moisture=moisture,
         linearity_tol=(None if hydrostatic
                        else {"w": LINEARITY_TOL_FV3_NH_W}),
         convention=("hydrostatic" if hydrostatic else "total_density"),
@@ -663,6 +770,15 @@ def probe_moist_nh_spectral(n_max=21, nlev=20, *, cfg=None, dry_cfg=None):
     base = promote_fp64(state._replace(tracers_hat=state.tracers_hat.replace(
         data=jnp.zeros(tr0.shape[:-1] + (1 + len(cond),), tr0.dtype))))
     jr = jac[..., None] * rho_tot
+    slots = ("q_v",) + cond
+
+    def moisture(st):
+        # grid-space J*rho*q per slot (J*rho > 0: the sign and the
+        # retention of q)
+        d = getattr(getattr(st, "tracers_hat", None), "data", None)
+        if d is None or d.shape[-1] != len(slots):
+            return None
+        return {k: sh_synthesis_3d(g, d[..., i]) for i, k in enumerate(slots)}
 
     def add(st, leg):
         qd = leg_q(leg, pat, cond)
@@ -687,6 +803,7 @@ def probe_moist_nh_spectral(n_max=21, nlev=20, *, cfg=None, dry_cfg=None):
                             "theta_prime_hat": s.theta_prime_hat,
                             "jrho_prime_hat": s.jrho_prime_hat},
         response_fields={leg: ("div_hat", "w_hat") for leg in LEG_KINDS}, condensate=cond,
+        moisture=moisture,
         convention="total_density", variant=f"T{n_max}L{nlev}",
         notes="DCMIP25 TC1 flat; tracers J*rho*q (total rho) [q_v,q_c,q_r]")
 
@@ -754,6 +871,7 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         # its direct response is the loading on w (u is second order)
         response_fields={"vapour": ("u", "w"), "condensate": ("w",),
                          "mixed": ("u", "w")}, condensate=cond,
+        moisture=lambda st: _tracer_slots(st, ("q_v",) + cond),
         convention="dry_density", variant=f"ico{level}L{nlev}",
         notes="DCMIP25 TC1 flat; tracer mixing ratios [q_v, q_c, q_r]")
 
@@ -845,6 +963,9 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
             rho_prime=base_ph.rho_prime.replace(
                 data=base_ph.rho_prime.data + jnp.asarray(drho))))
 
+    def moisture(st):
+        return _tracer_slots(model.to_physical(st) if spectral else st, slots)
+
     if spectral:
         def dyn(st):
             out = {k: getattr(st, k) for k in (
@@ -862,6 +983,7 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
         dry_base=to_state(rest), dt=0.5, add_moisture=add,
         dry_equivalent=dry_eq, dynamics=dyn,
         response_fields={leg: ("w",) for leg in LEG_KINDS}, condensate=cond,
+        moisture=moisture,
         convention="anelastic_buoyancy", variant=f"16x4x16 {layout}",
         notes=("rest state; non-negative x-and-y-structured anomaly; "
                "moist_buoyancy=True vs the dry configuration "
