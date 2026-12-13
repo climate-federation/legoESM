@@ -18,34 +18,41 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "sw_spectral": (1e-13, 7.4e-09,
         "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
-        "T21 cfg=818951a5f7"),
+        "T21 cfg=4b7bdbf72e"),
     "sw_latlon": (1e-13, 3.1e-10,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
-        "72x144 cfg=a480e9a370"),
+        "72x144 cfg=88e6374b1d"),
     "sw_cubed_sphere": (1e-13, 9e-07,
         "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
-        "km=1 C24 cfg=311b92e8ed"),
+        "km=1 C24 cfg=1575414141"),
     "sw_mpas": (1e-13, 3e-12,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
-        "ico4 cfg=4d6948de3e"),
+        "ico4 cfg=07a9ed6ffb"),
     "pe_spectral": (7.5e-12, 1.3e-11,
         "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-        "T21L8 cfg=8ac8f04d5d"),
+        "T21L8 cfg=b0565b789f"),
     # pe/nh_cubed_sphere variants re-bound 2026-12-02 (696756b95b ->
     # 81052a85e3, f44f6f72b4 -> 0c3199cbbb): #2748 added FV3DuoConfig.d_con
     # (and its step code), so the digest moved; at the probe's d_con = 0 the
     # run is BITWISE the frozen one (mass and energy max drift identical to
     # every digit: 1.6096006808988932e-16 / 1.2880113400840255e-08 and
     # 3.2192013617977865e-16 / 1.2769071499750496e-08).  Limits unchanged.
+    # 2026-12-13 merge of upstream/main b8b5ffc843 re-bound 12 more digests
+    # (nh_mpas, nh_spectral, ocean_latlon/mpas/spectral, pe_latlon/mpas/
+    # spectral, sw_cubed_sphere/latlon/mpas/spectral): main added reachable
+    # defaults/helpers (acoustic-scan ``unroll=1``, static-terrain pinning
+    # #2704, sharded-step options), so the code digest moved; every probe's
+    # max mass AND energy drift is identical to the frozen ``measured``
+    # value to every printed digit (fp64, fixers off).  Limits unchanged.
     "pe_cubed_sphere": (1e-13, 1.7e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
         "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=81052a85e3"),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-        "36x72L8 cfg=bd55338be4"),
+        "36x72L8 cfg=1356ea219e"),
     "pe_mpas": (1e-13, 8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-        "ico4L8 cfg=6f5c43fd55"),
+        "ico4L8 cfg=ae0c074cee"),
     "nh_cubed_sphere": (1e-13, 1.6e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
         "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=0c3199cbbb"),
@@ -54,19 +61,19 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "C12L8 cfg=fbc066568f"),
     "ocean_latlon": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=baa4adbf1a"),
+        "36x72L8 cfg=1d802c4df3"),
     "ocean_mpas": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=f39e033d06"),
+        "ico3L8 cfg=9b4336cd19"),
     "nh_spectral": (1e-13, 4.7e-06,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-        "T21L20 cfg=4f93f63bc1"),
+        "T21L20 cfg=239b92f6ff"),
     "nh_mpas": (1e-13, 3.9e-06,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-        "ico4L20 cfg=9f47563bc4"),
+        "ico4L20 cfg=3d6971e7fd"),
     "ocean_spectral": (1e-13, 5.5e-13,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-        "T21L8 aquaplanet cfg=5c6a980013"),
+        "T21L8 aquaplanet cfg=019a58a251"),
     "nh_plane": (3.7e-06, None,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
         "20x4x20 cfg=6bf2563fc1"),
@@ -188,13 +195,17 @@ def test_planted_new_case_exception_fails():
 FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('hydrostatic', 'centered', 'latlon'): "3d09df9b3a",
     ('hydrostatic', 'finite_volume', 'latlon'): "3d09df9b3a",
-    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "b8be833c1c",
+    # fv3_duo rows re-bound 2026-12-13 (b8be833c1c -> 5841569936,
+    # 7d342166da -> d3bce8d068): the ONLY change is the new field
+    # FV3DuoConfig.d_con = 0.0 (#2748); the canonical config with d_con
+    # removed hashes to the old digests exactly
+    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "5841569936",
     ('hydrostatic', 'latlon_cgrid', 'latlon'): "3d09df9b3a",
     ('hydrostatic', 'mpas', 'mpas'): "8103874477",
     ('hydrostatic', 'sfno', 'gaussian'): "7019f5e1a0",
     ('hydrostatic', 'spectral', 'gaussian'): "20ff2fd7ec",
     ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
-    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "7d342166da",
+    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "d3bce8d068",
     ('nonhydrostatic', 'mpas', 'mpas'): "7530b9d106",
     ('nonhydrostatic', 'plane', 'plane'): "f7f2645cca",
     ('nonhydrostatic', 'spectral', 'gaussian'): "eebb420540",

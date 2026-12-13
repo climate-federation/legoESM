@@ -215,6 +215,17 @@ DRIVER_MOIST_ROUTES = {
     ("nonhydrostatic", "plane", "plane"):
         ("moist_nh_plane", {"moist_buoyancy": (True, True)}),
 }
+#: the direct probes' horizontal decks where they differ from the factory
+#: tests' minimal ones (test_factory_products._RES): the route builds the
+#: factory products ON the probe's grid, so the resolution-scaled
+#: diffusion the factory selects is the one that grid runs with.  Measured
+#: 2026-12-13 (with work/moist-buoyancy merged, i.e. non-zero winds after
+#: the first step): the MPAS PE product built for the level-2 mesh
+#: (nu_del4 1.0e20 m^4/s) and stepped on the probe's level-4 mesh at
+#: dt 300 s blows up on the second step (max|u| 2.1e11 m/s, p_s < 0).
+#: Gaussian T21 and cube C12 already match.
+ROUTE_DECK_RES = {"latlon": 36, "mpas": 4}
+
 #: rows whose moist (Kessler) driver deck carries a different tracer layout
 #: than the direct probe: the route re-runs the probe in the driver's
 #: layout (the plane's direct probe uses the six bulk slots; Kessler runs
@@ -258,7 +269,8 @@ def test_driver_route_selects_the_moist_arm(row):
     from tests.dycore_gate.test_factory_products import _build, product_failures
     assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
     probe, selection = DRIVER_MOIST_ROUTES[row]
-    dry, moist = _build(row, "none"), _build(row, "kessler")
+    res = ROUTE_DECK_RES.get(row[2])
+    dry, moist = _build(row, "none", res), _build(row, "kessler", res)
     errs = product_failures(row, moist)
     errs += driver_route_selection_failures(row, dry, moist, selection)
     assert not errs, "\n".join(errs)

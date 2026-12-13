@@ -44,10 +44,12 @@ def product_failures(row, model) -> list[str]:
     return errs
 
 
-def _build(row, microphysics: str = "none"):
+def _build(row, microphysics: str = "none", res: int | None = None):
     """The production factory's product for ``row`` (``microphysics``:
     "none" = the dry deck; "kessler" = the moist selection the
-    moist-buoyancy driver-route probes use)."""
+    moist-buoyancy driver-route probes use; ``res``: the horizontal
+    resolution, default :data:`_RES` -- the factory scales its diffusion
+    to the grid it is given)."""
     from legoesm.driver.component_factory import create_atmosphere_dycore
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
     from legoesm.grids.vertical import create_sigma_coordinate
@@ -58,7 +60,7 @@ def _build(row, microphysics: str = "none"):
         res = 8
     else:
         from legoesm.grids.factory import create_grid
-        res = _RES[grid_type]
+        res = _RES[grid_type] if res is None else res
         grid = create_grid(grid_type, res)
     # physics-free, fixer-off decks (the energy fixer is not wired on every
     # lane); dry unless a microphysics scheme is selected

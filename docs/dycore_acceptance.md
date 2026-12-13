@@ -614,8 +614,9 @@ at most):
 diagnostics; see "Known debt"):
 - Repository settings: required checks, CODEOWNERS enforcement, runner
   capacity.
-- Tier-2 identities need full shim runs to freeze; tier 2 fails closed until
-  then.
+- Tier-2 identities and reference errors are frozen from full shim runs on
+  one workstation; a fresh freeze is needed whenever a merge changes a
+  dycore's matrix output beyond the frozen limits.
 - The tier-2 shim records only FV3's hydrostatic switch as a variant.
 - Executed-transition counting inside compiled loops.
 - NH and ocean total-energy diagnostics; ocean tier 2; the cube NH matrix
