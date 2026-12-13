@@ -73,6 +73,16 @@ _WP_EPS = float(np.finfo(np.float64).eps)
 TRANSPORT_DTYPE = jnp.float64
 
 
+#: Drained-layer refusal (user decision 2026-12-13; threshold voted, see
+#: docs/icon_nh.md): the step is refused when a layer the sweeps divide by
+#: keeps less than this fraction of its column's mean layer air mass.  The
+#: vertical PPM flux (icon4py ``_compute_numerical_flux`` /
+#: ``_compute_ppm4gpu_integer_flux``) cancels to O(ulp) of the donor masses
+#: there, an O(1) relative error in q (fp64: q -> -0.125 at 2^-52, codex r11).
+#: A refusal, never a fixer: an admissible step is untouched.
+DRAINED_LAYER_RTOL = 1e-12
+
+
 def _wp(x):
     return jnp.asarray(x).astype(TRANSPORT_DTYPE)
 
@@ -544,6 +554,13 @@ def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
                | jnp.any(~(airmass_now > 0.0)) | ~(jnp.asarray(dt) > 0.0)
                | ~jnp.isfinite(jnp.asarray(dt)) | ~jnp.all(jnp.isfinite(airmass_new))
                | ~jnp.all(jnp.isfinite(airmass_now)))
+    # drained layers (see DRAINED_LAYER_RTOL): selected intermediate and final
+    floor = DRAINED_LAYER_RTOL * jnp.mean(airmass_now, axis=1, keepdims=True)
+    bad_mid = bad_mid | jnp.any(m_sel < floor) | jnp.any(airmass_new < floor)
+    # non-finite transport fluxes (codex r11: a NaN horizontal mass flux made
+    # the outflow test below false, so the guard stayed off)
+    bad_mid = bad_mid | ~jnp.all(jnp.array(
+        [jnp.all(jnp.isfinite(x)) for x in (prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic)]))
     # horizontal admissibility (codex merge review r1): Miura is a one-cell
     # scheme, so the AIR leaving a cell through its edges in the step must be
     # less than the air mass the horizontal sweep starts from (m_now when

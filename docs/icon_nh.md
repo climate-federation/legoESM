@@ -432,7 +432,34 @@ real step with float32 tracer storage.  Known limit: a drained layer's q is
 only as good as the air masses' continuity; a float32-rounded final air
 mass (dycore storage) of a layer keeping ~1 ulp of air is an O(1) relative
 error in q (r9 dt-round-trip case: q = 1 -> 1.5), which the transport does
-not create and cannot remove.  Recorded (codex r8 MEDIUM, author A): the
+not create and cannot remove.
+
+KNOWN LIMIT SHARED WITH ICON / icon4py, and its refusal guard (user decision
+2026-12-13).  The vertical tracer flux is icon4py's
+(`PiecewiseParabolicMethod._compute_numerical_flux` with
+`_compute_ppm4gpu_integer_flux`, ICON `mo_advection_vflux`
+`upwind_vflux_ppm4gpu`): the tracer left in a layer is the difference of
+fluxes of O(donor mass) magnitude, so a layer keeping a few ulps of its air
+gets an O(1) relative error in q at ANY working precision (codex r11, fp64:
+q = [0, f32(0.191), 0], masses [1, 1.0000965595245361, 5], upward fluxes
+[0, 1, 0.016188746318221092, 0], dt = 1.016553282737732 leave 2^-52 of air
+and give q = -0.125; ICON computes the same).  Not fixed here (ICON parity);
+instead the strict path REFUSES the step (same error + NaN poison of state,
+fluxes and gradients as a non-positive air mass) when the selected Marchuk
+intermediate or the final air mass of any layer is below
+`DRAINED_LAYER_RTOL = 1e-12` of its column's mean layer air mass.  A
+refusal, not a fixer: admissible steps are bitwise unchanged (DCMIP 1-1
+transport at widths 0 / 1e-3 and 3 coupled JW steps with tracers,
+array_equal to the previous head).  The strict predicate also rejects
+non-finite trajectory winds and mass fluxes (codex r11: a NaN horizontal
+mass flux made the outflow test false).
+
+Detail votes (author / codex / Inkling 2 Mini; GLM was not reachable from
+this session): refusal threshold 1e-12 of the column mean (A / A / B=1e-10:
+A); fixed float64 transport dtype rather than the precision policy's
+accumulate role (A / A / A); hard error without JAX x64 (A / A / A);
+float32 regression test with float64-built air masses so continuity closes
+(A / A / C=also assert the float32-air-mass error: A).  Recorded (codex r8 MEDIUM, author A): the
 relative band scale `qscale = max|q|` over the column has a derivative kink
 where two levels tie for the maximum (measured jump 5.2e-6 in a remote
 level's derivative); a smooth homogeneous norm would change every smoothing

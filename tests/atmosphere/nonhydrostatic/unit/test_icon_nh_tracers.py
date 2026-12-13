@@ -486,11 +486,11 @@ def test_ppm_count_and_fraction_carried_apart_float32():
     np.testing.assert_allclose(np.asarray(qn), 1.0, rtol=1e-5)
 
 
-def test_ppm_fractional_flux_uses_the_swept_mass_remainder_float32():
+def test_ppm_free_stream_of_a_nearly_drained_layer_float32():
     """Codex r7: float32 masses [1, 67/64, 1], unit tracer and timestep, face
     fluxes [0, 63/128, -(71/128 - 2^-23), 0]: the middle layer keeps 2^-23 of
     air; rebuilding the swept mass as mass * cfrac rounded its tracer to 0
-    (free stream lost).  The remainder itself keeps q = 1."""
+    (free stream lost).  The anchored flux keeps q = 1."""
     m = jnp.asarray([[1.0, 67 / 64, 1.0]], jnp.float32)
     F = jnp.asarray([[0.0, 63 / 128, -(71 / 128 - 2.0 ** -23), 0.0]], jnp.float32)
     q = jnp.ones((1, 3), jnp.float32)
@@ -619,3 +619,52 @@ def test_transport_refuses_to_run_without_x64(fp32_columns):
     z = jnp.zeros((1, 1, 1))
     with jax.enable_x64(False), pytest.raises(ValueError, match="x64"):
         tr.advect_tracers(z, None, None, None, 1.0, 0.0, g, None, pinv, tr.ICONTracerConfig())
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+def test_drained_layer_below_the_refusal_threshold_fails_the_step(fp32_columns, even):
+    """Codex r11 (fp64): q = [0, f32(0.191), 0], masses [1, 1.0000965595245361, 5],
+    upward fluxes [0, 1, 0.016188746318221092, 0], dt = 1.016553282737732 leave
+    the middle layer 2^-52 of air; the PPM flux (icon4py's formula) cancels to
+    q = -0.125 there.  Below DRAINED_LAYER_RTOL of the column mean the step is
+    refused (error + poisoned output and gradient), not computed."""
+    from types import SimpleNamespace
+    g, pinv = fp32_columns
+    nC, nE = g.n_cells, g.n_edges
+    col = lambda x: jnp.tile(jnp.asarray([x], jnp.float64), (nC, 1))  # noqa: E731
+    q = col([0.0, float(np.float32(0.191)), 0.0])
+    m, F = col([1.0, 1.0000965595245361, 5.0]), col([0.0, 1.0, 0.016188746318221092, 0.0])
+    dt = 1.016553282737732
+    mn = m + dt * (F[:, 1:] - F[:, :-1])
+    assert float(mn[0, 1]) == 2.0 ** -52
+    zero_e = jnp.zeros((nE, 3))
+    prep = nh.ICONPrepAdv(vn_traj=zero_e, mass_flx_me=zero_e, mass_flx_ic=F)
+    met = SimpleNamespace(ddqz_z_full=jnp.ones((nC, 3)))
+    cfg = tr.ICONTracerConfig()
+    assert bool(tr.inadmissible_transport_step(prep, m, mn, dt, even, g, cfg))
+    # just above the threshold the same column is admissible
+    lift = tr.DRAINED_LAYER_RTOL * float(jnp.mean(m[0])) * 2.0
+    m_ok = m.at[:, 1].add(lift)
+    assert not bool(tr.inadmissible_transport_step(prep, m_ok, m_ok + dt * (
+        F[:, 1:] - F[:, :-1]), dt, even, g, cfg))
+    step = lambda qq: tr.advect_tracers(qq, prep, m, mn, dt, even, g, met, pinv, cfg)  # noqa: E731
+    with pytest.raises(Exception, match="inadmissible step"):
+        jax.block_until_ready(step(q[:, :, None]))
+    try:            # the gradient program either raises or is all-NaN
+        gq = jax.jit(jax.grad(lambda qq: jnp.sum(step(qq))))(q[:, :, None])
+        assert bool(jnp.all(jnp.isnan(gq)))
+    except Exception as e:                                       # noqa: BLE001
+        assert "inadmissible step" in str(e)
+
+
+@pytest.mark.parametrize("field", ["vn_traj", "mass_flx_me", "mass_flx_ic"])
+def test_strict_predicate_rejects_nonfinite_transport_fluxes(dcmip11, field):
+    """Codex r11: a NaN horizontal mass flux made the outflow comparison false
+    and left the guard off; non-finite trajectory winds and mass fluxes are
+    now rejected by the shared predicate."""
+    g, m, fluxes, _, m0 = dcmip11
+    prep = fluxes(0.0, scale=0.01)
+    cfg = tr.ICONTracerConfig()
+    assert not bool(tr.inadmissible_transport_step(prep, m0, m0, 300.0, 0.0, g, cfg))
+    bad = prep._replace(**{field: getattr(prep, field).at[3, 2].set(jnp.nan)})
+    assert bool(tr.inadmissible_transport_step(bad, m0, m0, 300.0, 0.0, g, cfg))
