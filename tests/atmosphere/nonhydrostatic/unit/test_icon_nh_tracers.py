@@ -298,3 +298,26 @@ def test_zero_final_air_mass_fails_the_step(dcmip11, even):
         jax.block_until_ready(tr.advect_tracers(q, prep, mass, mnew, 900.0, even, g, m,
                                                 tr.lsq_pseudoinverse(g),
                                                 tr.ICONTracerConfig()))
+
+
+@pytest.mark.parametrize("keep", ["rho", "vn", "prep"])
+def test_inadmissible_transport_fails_the_whole_step(dcmip11, monkeypatch, keep):
+    """Codex 2026-12-13: the transport guard must not be dead code for a
+    jitted caller that keeps only the dynamics.  With the admissibility check
+    forced true, a jitted step returning ONLY rho / vn / the advection fluxes
+    still fails; with it false the same step is finite (rest state)."""
+    import functools
+    g, m, _, q, _ = dcmip11
+    s0 = ic.isothermal_rest(g, m)
+    s0 = s0._replace(tracers=q, marchuk_even=jnp.asarray(0.0))
+    step = functools.partial(nh.icon_nh_step, grid=g, metrics=m, cfg=nh.ICONNHConfig(),
+                             tracer_cfg=tr.ICONTracerConfig(),
+                             lsq_pinv=tr.lsq_pseudoinverse(g))
+    pick = {"rho": lambda o: o[0].rho, "vn": lambda o: o[0].vn,
+            "prep": lambda o: o[1].mass_flx_ic}[keep]
+    ok = jax.jit(lambda s: pick(step(s, 300.0)))(s0)
+    assert bool(jnp.all(jnp.isfinite(ok)))
+    monkeypatch.setattr(tr, "inadmissible_transport_step",
+                        lambda *a, **k: jnp.asarray(True))
+    with pytest.raises(Exception, match="inadmissible step"):
+        jax.block_until_ready(jax.jit(lambda s: pick(step(s, 300.0)))(s0))

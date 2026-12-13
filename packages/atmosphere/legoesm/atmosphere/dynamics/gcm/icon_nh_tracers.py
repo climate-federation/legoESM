@@ -437,11 +437,17 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
     Kessler / Morrison strict pattern: ``error_if`` sits outside AD, so the
     poison keeps ``jit(grad(.))`` from returning a finite gradient of an
     invalid step) instead of dividing by it."""
-    import equinox as eqx
-    f = lambda qq: advect_tracer(qq, prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic,  # noqa: E731
-                                 airmass_now, airmass_new, dt, even, grid,
-                                 metrics.ddqz_z_full, pinv, cfg)
-    out = jax.vmap(f, in_axes=2, out_axes=2)(tracers)
+    out = jax.vmap(lambda qq: advect_tracer(  # noqa: E731
+        qq, prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic, airmass_now, airmass_new,
+        dt, even, grid, metrics.ddqz_z_full, pinv, cfg), in_axes=2, out_axes=2)(tracers)
+    return guard_inadmissible(
+        out, inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg))
+
+
+def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
+                                cfg: ICONTracerConfig):
+    """Traced bool: the tracer step of these fluxes is inadmissible (see
+    :func:`advect_tracers`)."""
     m_v, m_h = intermediate_airmass(prep.mass_flx_ic, airmass_now, airmass_new, dt)
     vfirst = even > 0.5
     # every air mass a sweep divides by: the selected intermediate one and the
@@ -464,9 +470,17 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
         bad_h = jnp.any(out_h * (1.0 + 0.5 * cfg.limiter_width) >= m_h_in)
     else:
         bad_h = jnp.any(out_h >= m_h_in)
-    bad = bad_mid | bad_h
-    out = eqx.error_if(
-        out, bad,
+    return bad_mid | bad_h
+
+
+def guard_inadmissible(tree, bad):
+    """Fail (``equinox.error_if``) and NaN-poison EVERY floating leaf of
+    ``tree`` when ``bad``: whatever part of the step a caller keeps depends on
+    the check, so jit cannot drop it (codex review 2026-12-13: a guard on the
+    tracers alone is dead code for a caller that keeps only the dynamics)."""
+    import equinox as eqx
+    tree = eqx.error_if(
+        tree, bad,
         "ICON tracer transport: inadmissible step -- the Marchuk intermediate "
         "air mass of the selected splitting order is non-positive (vertical "
         "mass-flux Courant number >= 1 against the horizontal mass increment), "
@@ -474,4 +488,9 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
         "outflow reaches the air mass the horizontal sweep starts from (less "
         "the limiter's smoothing band: horizontal Courant number >= 1); "
         "shorten the step")
-    return out * jnp.where(bad, jnp.nan, 1.0).astype(out.dtype)
+
+    def poison(x):
+        if not jnp.issubdtype(jnp.result_type(x), jnp.floating):
+            return x
+        return x * jnp.where(bad, jnp.nan, 1.0).astype(jnp.result_type(x))
+    return jax.tree.map(poison, tree)

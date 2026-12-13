@@ -629,4 +629,11 @@ class ICONColumnModel:
         return h.hexdigest()
 
     def compute_dry_mass(self, state) -> jax.Array:
-        return self.dyn.compute_dry_mass(state.native)
+        """Dry-air mass ``sum(area dz rho (1 - q_water))`` [kg]: the carried
+        water species (specific on total air) taken out, so precipitation is
+        not dry-air loss; on a dry run (no water carried) the air mass."""
+        nat = state.native
+        g, m = self.grid, self.dyn.metrics
+        qw = sum((nat.tracers[:, :, i] for i, nm in enumerate(self.tracer_names)
+                  if nm in WATER_MASS_SPECIES), jnp.zeros_like(nat.rho))
+        return jnp.sum(g.cell_area[:, None] * m.ddqz_z_full * nat.rho * (1.0 - qw))

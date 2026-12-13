@@ -727,13 +727,20 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     if tracers is not None:
         # ICON transport: substep-averaged dycore fluxes, air mass before/after
         # the step (diffusion does not change rho), Marchuk order alternating
-        from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import advect_tracers
-        tracers = advect_tracers(tracers, prep, state.rho * m.ddqz_z_full,
-                                 c.rho * m.ddqz_z_full, dt, even, grid, m, lsq_pinv, tracer_cfg)
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import (
+            advect_tracers, guard_inadmissible, inadmissible_transport_step)
+        m_now, m_new = state.rho * m.ddqz_z_full, c.rho * m.ddqz_z_full
+        tracers = advect_tracers(tracers, prep, m_now, m_new, dt, even, grid, m, lsq_pinv,
+                                 tracer_cfg)
+        bad = inadmissible_transport_step(prep, m_now, m_new, dt, even, grid, tracer_cfg)
         even = 1.0 - even
     new = ICONNHState(vn=vn, w=w, rho=c.rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
                       ddt_w_adv=c.ddt_w_corr, initial=jnp.zeros_like(state.initial),
                       tracers=tracers, marchuk_even=even)
+    if tracers is not None:
+        # the WHOLE step fails, not only the tracers: a caller keeping only
+        # the dynamics must not get an inadmissible step (codex 2026-12-13)
+        new, prep = guard_inadmissible((new, prep), bad)
     return new, prep
 
 

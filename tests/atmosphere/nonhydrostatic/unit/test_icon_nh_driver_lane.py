@@ -207,7 +207,11 @@ def test_restart_is_bitwise(tmp_path):
               "initial"):
         np.testing.assert_array_equal(np.asarray(getattr(nb, k)),
                                       np.asarray(getattr(nc, k)), err_msg=k)
-    # a foreign (non-ICON) checkpoint is refused
+    # a foreign (non-ICON) checkpoint is refused (the writing run's manifest
+    # beside the edited copies: the reproducibility guard passes, the ICON
+    # checks are what refuse)
+    import shutil
+    shutil.copy(tmp_path / "a" / "run_manifest.json", tmp_path / "run_manifest.json")
     bad = tmp_path / "bad.npz"
     with np.load(ck) as f:
         np.savez(bad, **{k: f[k] for k in f.files if not k.startswith("iconcol_")})
@@ -423,6 +427,10 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
         if name == "c":
             dm1, dry1 = _masses(drv.model, drv.state.native)
             assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
+            # the public diagnostic is the DRY mass (water taken out), codex
+            # 2026-12-13: precipitation must not read as dry-air loss
+            np.testing.assert_allclose(float(drv.model.compute_dry_mass(drv.state)),
+                                       dry1.sum(), rtol=1e-13)
             assert abs(dm1.sum() / dm0.sum() - 1.0) > 1e-9      # water moved mass
     b = tmp_path / "b"
     b.mkdir()
