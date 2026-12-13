@@ -11,7 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from _common import FetchError, fetch, file_entry, read_manifest_rows, write_manifest  # noqa: E402
+from _common import FetchError, fetch, file_entry, get_json, read_manifest_rows, write_manifest  # noqa: E402
 
 BASE = "https://www.ncei.noaa.gov/pub/data/uscrn/products/daily01"
 START, END = 2000, 2023
@@ -29,10 +29,7 @@ def run(out, start=START, end=END, limit=None, session=None) -> int:
     for name in ("HEADERS.txt", "README.txt"):
         files.append(file_entry(p := fetch(f"{BASE}/{name}", out / name, session=session), f"{BASE}/{name}", prev.get(p.name)))
     for year in range(start, end + 1):
-        idx = out / f"_index_{year}.html"
-        idx.unlink(missing_ok=True)  # listing is always re-read; kept afterwards as provenance of what was requested
-        fetch(f"{BASE}/{year}/", idx, session=session)
-        rows = parse_index(idx.read_text())
+        rows = parse_index(get_json(f"{BASE}/{year}/", session=session, as_text=True))  # index has no Content-Length
         if not rows:
             raise FetchError(f"{BASE}/{year}/: no CRND0103 files in directory index")
         for name, size in rows[:limit]:

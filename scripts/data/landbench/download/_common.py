@@ -175,8 +175,8 @@ def _content_range(h):
     return (int(m[1]), int(m[2]), None if m[3] == "*" else int(m[3])) if m else (None, None, None)
 
 
-def get_json(url, params=None, session=None, retries=RETRIES, sleep=time.sleep):
-    """GET + json() with retry on network errors / 429 / 5xx; other 4xx and HTML bodies raise FetchError."""
+def get_json(url, params=None, session=None, retries=RETRIES, sleep=time.sleep, as_text=False):
+    """GET + json() (or the body text if as_text) with retry on network errors / 429 / 5xx; other 4xx and HTML bodies raise FetchError."""
     session = session or requests.Session()
     for k in range(retries):
         try:
@@ -189,6 +189,8 @@ def get_json(url, params=None, session=None, retries=RETRIES, sleep=time.sleep):
             continue
         if r.status_code >= 400:
             raise FetchError(f"{url}: HTTP {r.status_code}")
+        if as_text:
+            return r.text
         try:
             return r.json()
         except ValueError as e:

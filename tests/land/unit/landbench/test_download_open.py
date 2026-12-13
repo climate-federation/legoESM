@@ -39,6 +39,10 @@ class Resp:
         if self._cut is not None:
             raise requests.ConnectionError("cut")
 
+    @property
+    def text(self):
+        return self.content.decode()
+
     def json(self):
         if self._json is None:
             raise ValueError("no json")
@@ -584,7 +588,9 @@ def _uscrn_site(years, idx_override=None):
         if tail.endswith("/"):
             y = tail.rstrip("/")
             rows = [(k.split("/")[1], len(v)) for k, v in files.items() if k.startswith(y)]
-            return Resp(_index(idx_override or rows).encode(), headers={"content-type": "text/html"})
+            r = Resp(_index(idx_override or rows).encode(), headers={"content-type": "text/html"})
+            del r.headers["content-length"]  # NCEI directory indexes are served without Content-Length
+            return r
         return Resp(files[tail])
     return files, route
 
