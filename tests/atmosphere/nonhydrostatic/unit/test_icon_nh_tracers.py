@@ -500,3 +500,20 @@ def test_ppm_fractional_flux_uses_the_swept_mass_remainder_float32():
     assert float(mn[0, 1]) == 2.0 ** -23
     qn = (q * m + (fl[:, 1:] - fl[:, :-1])) / mn
     np.testing.assert_allclose(np.asarray(qn), 1.0, rtol=1e-6)
+
+
+def test_ppm_tracer_flux_is_anchored_to_the_air_flux_float32():
+    """Codex r8: float32 unit tracer, masses [1, 1.25+e, 0.5625+e/2, 0.625+e, 3]
+    (e = 2^-23), upward fluxes [0, 2.5, 1.25, 1.25, 1.25, 0]: summing the swept
+    donor masses apart from the remainder rounded the second layer's q to -1.
+    Anchored to the air flux, the constant tracer is kept exactly."""
+    e = 2.0 ** -23
+    m = jnp.asarray([[1, 1.25 + e, 0.5625 + e / 2, 0.625 + e, 3]], jnp.float32)
+    F = jnp.asarray([[0, 2.5, 1.25, 1.25, 1.25, 0]], jnp.float32)
+    q = jnp.ones((1, 5), jnp.float32)
+    fl = tr.vertical_tracer_flux(q, F, m, jnp.float32(1.0), jnp.ones((1, 5), jnp.float32),
+                                 tr.ICONTracerConfig())
+    mn = m + (F[:, 1:] - F[:, :-1])
+    assert float(mn.min()) > 0.0
+    np.testing.assert_allclose(np.asarray((q * m + (fl[:, 1:] - fl[:, :-1])) / mn), 1.0,
+                               rtol=1e-6)

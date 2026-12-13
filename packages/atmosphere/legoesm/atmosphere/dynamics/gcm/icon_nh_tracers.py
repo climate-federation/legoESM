@@ -424,13 +424,32 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     # ``mass_j * cfrac``.
     rem = jnp.where(pos, rem_b, rem_a)
     swept = jnp.where(rem >= 0.0, rem, mass_j * cfrac)
-    upflux = jnp.where(in_slev, wsign * swept * q_int / dt, 0.0)
     # ---- integer flux (icon4py _compute_ppm4gpu_integer_flux)
     jsi = js - 1.0
-    ge = lambda j: jsi >= j       # noqa: E731
-    qm = gather(q * rhodz_now, pos, ~pos, ge)
     in_slev_i = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - jsi >= 0.0)
-    upflux = upflux + jnp.where(in_slev_i, wsign * qm / dt, 0.0)
+    # ANCHORED to the air flux (codex r8): the tracer flux is
+    # ``q0 |F dt| + sum_j (q_j - q0) m_j + swept (q_int - q0)`` with ``q0``
+    # the adjacent donor's mixing ratio -- in exact arithmetic icon4py's
+    # ``sum_j q_j m_j + swept q_int`` (``|F dt| = sum_j m_j + swept``), but a
+    # uniform tracer now moves exactly with the air flux the air-mass update
+    # uses: the separate float sums of the swept donor masses and the
+    # remainder no longer round a constant tracer negative (float32 counter-
+    # example: q = 1 -> -1 in a layer that keeps positive air)
+    q0 = gather(q, m1, m2, lambda j: j == 0)
+    qb = [jnp.concatenate([_shift_down(q, j), jnp.zeros((nC, 1), q.dtype)], 1)
+          for j in range(_PPM_MAX_SWEEP + 1)]
+    qa = [jnp.concatenate([jnp.zeros((nC, 1), q.dtype), _shift_up(q, j)], 1)
+          for j in range(_PPM_MAX_SWEEP + 1)]
+    dev = jnp.zeros((nC, nlev + 1), q.dtype)
+    for j in range(_PPM_MAX_SWEEP + 1):
+        sel = jsi >= j
+        dev = dev + jnp.where(m1 & sel, (qb[j] - q0) * m_below[j], 0.0) \
+            + jnp.where(m2 & sel, (qa[j] - q0) * m_above[j], 0.0)
+    # wsign * z_mass = |F dt| with slope +1 at rest (upward branch), so the
+    # derivative at rest stays the donor's q_int
+    tracer_mass = (q0 * (wsign * z_mass) + jnp.where(in_slev_i, dev, 0.0)
+                   + jnp.where(in_slev, swept * (q_int - q0), 0.0))
+    upflux = wsign * tracer_mass / dt
     # no-flux lid and surface
     return jnp.where(inner, upflux, 0.0)
 
