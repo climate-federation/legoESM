@@ -75,7 +75,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     # --- Shared utilities (acoustic substeps, sponge, Exner) ---
     "CompressibleEulerConfig": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "CompressibleEulerConfig"),
     "compute_exner_perturbation": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "compute_exner_perturbation"),
-    "sponge_profile": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "sponge_profile"),
+    "sponge_profile": ("legoesm.core.sponge", "sponge_profile"),
     "acoustic_column_kernel": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "acoustic_column_kernel"),
     "semi_implicit_acoustic_column_kernel": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "semi_implicit_acoustic_column_kernel"),
     "acoustic_substeps": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "acoustic_substeps"),

@@ -93,8 +93,8 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     compute_exner_perturbation,
     moist_theta_factors,
     precompute_si_tridiag_bands,
-    sponge_profile,
 )
+from legoesm.core.sponge import sponge_profile, validate_sponge_shape
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 from legoesm.timestepping.split_explicit import (
@@ -186,6 +186,10 @@ class SpectralNHConfig(NamedTuple):
     # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
+    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
+    # unchanged) or "sam_rational" (SAM damping.f90) -- same name and meaning
+    # as CompressibleEulerConfig.sponge_profile_shape.
+    sponge_profile_shape: str = "sin2"
 
 
 
@@ -474,9 +478,11 @@ def spectral_nh_slow_tendencies(
     dtheta_p_hat = -flux_theta_div + theta_div_hat
 
     # --- 16. Sponge layer damping ---
+    validate_sponge_shape(config.sponge_profile_shape)   # static: typo raises even when off
     if config.sponge_coeff > 0:
         sponge = sponge_profile(
             height_coord.z_full, H, config.sponge_width, config.sponge_coeff,
+            shape=config.sponge_profile_shape,
         )  # (nlev,)
         # Damp vorticity, divergence, theta toward reference
         dvor_hat = dvor_hat - sponge * state.vor_hat.data
@@ -485,6 +491,7 @@ def spectral_nh_slow_tendencies(
         # Damp w at half-levels (matching cubed-sphere and MPAS dycores)
         sponge_half = sponge_profile(
             height_coord.z_half, H, config.sponge_width, config.sponge_coeff,
+            shape=config.sponge_profile_shape,
         )  # (nlev+1,)
         dw_hat = dw_hat - sponge_half * state.w_hat.data
 
