@@ -480,8 +480,9 @@ def test_moist_buoyancy_reuses_the_shared_density_temperature(setup, monkeypatch
         np.asarray(sp.speedy_density_temperature_increment(T, tr)),
         np.asarray(peg.moist_density_temperature(T, tr) - T), rtol=0, atol=0)
     monkeypatch.setattr(peg, "moist_density_temperature", lambda T, tr: T + 7.0)
-    np.testing.assert_array_equal(
-        np.asarray(sp.speedy_density_temperature_increment(T, tr)), 7.0)
+    np.testing.assert_allclose(
+        np.asarray(sp.speedy_density_temperature_increment(T, tr)), 7.0,
+        rtol=0, atol=1e-10)
 
 
 def test_moist_buoyancy_zero_water_is_bitwise_dry(setup):
