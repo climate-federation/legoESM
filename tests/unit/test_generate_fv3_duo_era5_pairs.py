@@ -86,3 +86,15 @@ def test_a_nonfinite_run_gives_no_sample():
     bad = {**ic, "state": {**ic["state"],
                            "pt": jax.numpy.asarray(ic["state"]["pt"]) * np.nan}}
     assert gen.make_sample(dyn, view, bad, DT, 1, [5.0e4]) is None
+
+
+def test_years_keep_only_those_start_times_and_the_1482_h_grid_is_the_old_shards():
+    old = gen.start_times("1940-01-01T00", "2024-01-01T00", 78)
+    old = np.sort(np.concatenate([old[i::152] for i in range(0, 152, 19)]))
+    new = gen.start_times("1940-01-01T00", "2024-01-01T00", 1482)
+    assert new.size == 497 and np.array_equal(new, old)
+    val = gen.start_times("1940-01-01T00", "2024-01-01T00", 1482, [1958, 1978, 1998, 2018])
+    years = val.astype("datetime64[Y]").astype(int) + 1970
+    assert val.size == 23 and set(years.tolist()) == {1958, 1978, 1998, 2018}
+    assert np.array_equal(val, new[np.isin(new.astype("datetime64[Y]").astype(int) + 1970,
+                                           [1958, 1978, 1998, 2018])])

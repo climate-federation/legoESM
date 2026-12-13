@@ -18,7 +18,8 @@ One Zarr store per start time, ``<out-dir>/<YYYY-MM-DDTHH>.zarr``:
 The run is fp64.  Reader, state build, budgets and interpolation are the
 3 h probe's (``scripts/bench/bench_fv3_duo_era5_nh_3h.py``).  Start times
 are ``--first`` + k ``--gap-hours``; a job array splits them with
-``--shard i --n-shards N`` (every N-th time, so each shard spans all years).
+``--shard i --n-shards N`` (every N-th time, so each shard spans all years);
+``--years`` keeps only the start times in those years (before sharding).
 Existing stores are skipped, so a resubmitted array resumes.
 """
 from __future__ import annotations
@@ -48,10 +49,12 @@ def _script(path):
 probe = _script(_HERE.parent / "bench" / "bench_fv3_duo_era5_nh_3h.py")
 
 
-def start_times(first, last, gap_hours):
-    """``first``, ``first`` + gap, ... up to and excluding ``last``."""
-    return np.arange(np.datetime64(first, "h"), np.datetime64(last, "h"),
-                     np.timedelta64(int(gap_hours), "h"))
+def start_times(first, last, gap_hours, years=None):
+    """``first``, ``first`` + gap, ... up to and excluding ``last``; only those
+    in ``years`` when given."""
+    t = np.arange(np.datetime64(first, "h"), np.datetime64(last, "h"),
+                  np.timedelta64(int(gap_hours), "h"))
+    return t if years is None else t[np.isin(t.astype("datetime64[Y]").astype(int) + 1970, years)]
 
 
 def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
@@ -128,6 +131,8 @@ def main(argv=None):
                     help="ERA5 temperature shift [K], same at every level, at "
                     "fixed relative humidity and fixed surface pressure (0 = ERA5)")
     ap.add_argument("--plevs-hpa", type=float, nargs="+", required=True)
+    ap.add_argument("--years", type=int, nargs="+", default=None,
+                    help="keep only start times in these years (absent: every year)")
     ap.add_argument("--limit", type=int, default=None,
                     help="stop after this many start times of the shard (dry run)")
     args = ap.parse_args(argv)
@@ -148,17 +153,16 @@ def main(argv=None):
         raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
     if not 0 <= args.shard < args.n_shards:
         raise SystemExit(f"--shard {args.shard} is not in 0..{args.n_shards - 1}")
-    times = start_times(args.first, args.last, args.gap_hours)[args.shard::args.n_shards]
+    times = start_times(args.first, args.last, args.gap_hours, args.years)[args.shard::args.n_shards]
     times = times[:args.limit]
     out = Path(args.out_dir)
     tmp = out / f"tmp_shard{args.shard}"
     tmp.mkdir(parents=True, exist_ok=True)
     # one directory = one configuration: a resumed or sibling shard with
     # other settings would mix incompatible samples under the same names
-    # delta_t_k only when set: the unshifted directories predate the flag
     settings = json.dumps({k: v for k, v in sorted(vars(args).items())
                            if k not in ("shard", "limit", "out_dir")
-                           and not (k == "delta_t_k" and v == 0.0)})
+                           and not (k == "years" and v is None)})
     stage = tmp / "settings.json"
     stage.unlink(missing_ok=True)        # never write through a link to the published file
     stage.write_text(settings)
