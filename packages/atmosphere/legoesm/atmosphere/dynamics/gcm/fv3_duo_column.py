@@ -114,7 +114,8 @@ class FV3DuoColumnModel:
                  conservative_tracer_clamp: bool = True,
                  energy_consistent_moisture_clip: bool = False,
                  energy_fixer: bool = False,
-                 momentum_budget_diag: bool = False):
+                 momentum_budget_diag: bool = False,
+                 water_mass_slots=None):
         if dyn.window_layout is not None and dyn.window_layout.nb == 6:
             raise NotImplementedError(
                 "FV3DuoColumnModel: kt=1 windows stack like six faces, so a "
@@ -126,6 +127,9 @@ class FV3DuoColumnModel:
                 "hydrostatic pressures (p_var_hydrostatic); NH is not wired")
         self.dyn = dyn
         self.config = dyn.config
+        # tracer slots (< nwat) that are water MASS: the microphysics
+        # scheme's declaration (P3 reuses snow/graupel for rime); None = all
+        self.water_mass_slots = water_mass_slots
         self.grid = dyn.grid
         self.n, self.ng, self.km = dyn.grid.n, dyn.grid.ng, dyn.config.km
         names = tuple(DUO_COLUMN_TRACER_NAMES if tracer_names is None
@@ -755,7 +759,9 @@ class FV3DuoColumnModel:
             st_in, faces["press"], list(faces["q"]), view,
             self._tab, self._wv6, u_dt_c, v_dt_c, t_dt_c, q_dt_c, dt=dt,
             n=self.n, ng=self.ng, km=self.km, ptop=self.dyn.ptop,
-            akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat)
+            akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat,
+            water_mass=(None if self.water_mass_slots is None else
+                        tuple(i for i in self.water_mass_slots if i < self.nwat)))
         q = self._positivity(st, q)
         new_bundle = self._rejoin(bundle, faces, st, press, q)
         sfc = (getattr(tend, "sw_net_sfc", None),

@@ -2948,7 +2948,8 @@ class ModelDriver:
         if isinstance(self.tracers, dict):
             moist.update({k: self.tracers.get(k) for k in ("q_i", "q_s", "q_g")})
         return segment_dry_mass(self.state.p_s.data, moist, self.grid,
-                                dsigma, owned_mask=owned_mask)
+                                dsigma, owned_mask=owned_mask,
+                                water_names=self._water_mass_names())
 
     def _per_step_moist(self):
         """``{name: array | None}`` of the per-step lane's moisture fields in
@@ -2970,6 +2971,12 @@ class ModelDriver:
         self.state = self.state._replace(
             p_s=self.state.p_s.replace(data=p_s))
 
+    def _water_mass_names(self):
+        """q_v + the run's microphysics condensate-MASS species."""
+        from legoesm.atmosphere.physics.microphysics.config import (
+            condensate_mass_species)
+        return ("q_v",) + condensate_mass_species(self.config.microphysics)
+
     def _per_step_fix_dry_mass(self, target_dry_mass, owned_mask):
         """The per-step lane's DRY-mass fixer after the dycore step (review
         2026-10-10 F13 remainder): the compiled lane's
@@ -2981,7 +2988,8 @@ class ModelDriver:
         p_s_pre = self.state.p_s.data
         p_s, moist = fix_segment_dry_mass(
             p_s_pre, self._per_step_moist(), target_dry_mass,
-            self.grid, self.sigma, owned_mask=owned_mask)
+            self.grid, self.sigma, owned_mask=owned_mask,
+            water_names=self._water_mass_names())
         # outside the dycore energy window: return its energy as heat (F15 V8)
         cc = self.cell_centre_state()
         dT = mass_fixer_energy_dT(
@@ -3024,7 +3032,8 @@ class ModelDriver:
 
         moist = self._per_step_moist()
         raw, p_s = segment_physics_water(
-            moist, phys_out, self.state.p_s.data, DT, lay)
+            moist, phys_out, self.state.p_s.data, DT, lay,
+            water_names=self._water_mass_names())
         if self.config.energy_consistent_moisture_clip:
             q_v, new_T = energy_consistent_moisture_floor(
                 raw["q_v"], new_T, _weight(p_s))
@@ -3036,7 +3045,8 @@ class ModelDriver:
             for k in raw if k != "q_v"}}
         # The floors' water change carries its mass too (the borrow moves
         # none except in net-negative columns).
-        moist, p_s = moist_change_with_mass(raw, floored, p_s, lay, DT)
+        moist, p_s = moist_change_with_mass(raw, floored, p_s, lay, DT,
+                                            water_names=self._water_mass_names())
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
@@ -19588,6 +19598,7 @@ class ModelDriver:
             owned_mask=None, qv_smooth_coeff=self._qv_smooth_coeff,
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
+            water_names=self._water_mass_names(),
         )
         _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))
         if _use_compiled_seg:
