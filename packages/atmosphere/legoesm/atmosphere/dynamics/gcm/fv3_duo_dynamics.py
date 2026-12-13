@@ -356,13 +356,14 @@ def duo_eta_table(eta: str, km: int):
     if eta == "sigma":
         # explicitly selected only (the matrix's sigma-labelled rows)
         import jax.numpy as jnp
+        from legoesm.core.conservation import conservation_accumulator
         from legoesm.grids.vertical import (
             create_sigma_coordinate, fv3_sigma_eta_table)
         if km < 2:
             raise ValueError(f"FV3DuoConfig(eta='sigma') needs km >= 2; "
                              f"got km={km}")
-        sig = create_sigma_coordinate(km, dtype=jnp.float64)
-        return fv3_sigma_eta_table(sig.sigma_half)
+        sig = create_sigma_coordinate(km, dtype=conservation_accumulator())
+        return fv3_sigma_eta_table(np.asarray(sig.sigma_half, dtype=np.float64))
     raise ValueError(
         f"FV3DuoConfig.eta={eta!r}: expected 'analytic', 'cam6_l32', "
         f"'fv3_l40', 'dcmip2012_l30', 'dcmip2012_gw31_l10' or 'sigma'")
@@ -778,7 +779,7 @@ class FV3DuoDynamicsModel:
                                                for t in range(6)])))
         omga = jnp.zeros(
             (6,) + tuple(field_shape("delp", n, ng, cfg.km)),
-            dtype=jnp.float64)
+            dtype=self._storage_dtype)
         bundle = {"state": jstate, "press": press, "q": q, "omga": omga,
                   "nh": nh}
         # Correct-by-construction (GLM review): the primary IC provenance

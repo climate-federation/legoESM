@@ -19,8 +19,7 @@ Versioned templates + provenance ergonomics layered on `legoesm run` /
 ## `tmp/` — throwaway staging (NOT for production)
 
 Debug/diagnostic/iteration scripts and archived artifacts live under
-`scripts/tmp/` (e.g. `tmp/dycore_iter_archive/`, the non-curated ralph-loop
-dycore tests). Nothing here is wired into CI; the directory is slated for
+`scripts/tmp/`. Nothing here is wired into CI; the directory is slated for
 eventual deletion. Do not add production scripts here.
 
 ## Layout
@@ -63,7 +62,7 @@ to an environment variable (machine-portable; no personal paths):
 
 | Script | Purpose |
 |--------|---------|
-| `run_atmosphere_test_matrix.py` | Master test suite: 64+ cases across SW/hydrostatic/NH × cubed-sphere/lat-lon/icosahedral/spectral. Use `--only sw`, `--only hydro`, `--only nh` to filter. |
+| `run_atmosphere_test_matrix.py` | Master test suite: SW/hydrostatic/NH cases on cubed-sphere, lat-lon, icosahedral (MPAS) and spectral grids. Filter with `--only {sw,hydro,nh}`, `--grid`, `--family`, `--test`; `--list` prints the cases. Cubed-sphere cases use the FV3 duo-grid core, the only cube atmosphere core (`docs/architecture/cube_duo_only_retirement.md`); `williamson2` was re-run on 2026-12-03 and passes (`--test williamson2 --quick`); other cube cases were not re-run, and adapters without a duo port refuse. |
 | `run_amip.py` | Production AMIP CLI wrapper around `ModelDriver`. Supports real forcing (COBE, HadISST), RRTMG radiation, checkpointing. |
 | `run_baroclinic_wave_benchmark.py` | Publication-quality baroclinic wave figures (replicates CliMA/Yatunin et al. 2026 Figure 3). |
 
@@ -71,7 +70,7 @@ to an environment variable (machine-portable; no personal paths):
 
 | Script | Purpose |
 |--------|---------|
-| `run_ocean_test_matrix.py` | Master test suite: 9 cases × 4 grids (cubed-sphere, lat-lon, MPAS, spectral). Use `--grid` and `--only` to filter. |
+| `run_ocean_test_matrix.py` | Master test suite on cubed-sphere, lat-lon, MPAS, tripolar, FESOM and spectral grids plus regional and channel variants. Use `--grid` and `--only` to filter. |
 | `run_ocean_spectral_tests.py` | Gaussian-grid spectral ocean tests (rest state, gravity wave, baroclinic front). |
 
 ## Convergence & Scaling
@@ -108,7 +107,7 @@ Each wrapper invokes the per-domain runner once per grid type
 consistent flags, then calls the matrix runner's
 ``--cross-grid-plots-only`` (atmosphere) or ``--replot`` (ocean) path
 to produce shared-colorbar / shared-projection comparison plots in a
-single output tree.  See `docs/CROSS_GRID_COMPARISON_REPORT.md` for
+single output tree.  See `docs/dev-notes/CROSS_GRID_COMPARISON_REPORT.md` for
 the bug-fix history and convention details.
 
 | Script | Purpose |
@@ -124,4 +123,4 @@ steady-state CMIP6 forcing in `run_atmosphere_test_matrix.py`:
 |------|--------|
 | `--co2-ppmv 280`, `--ch4-ppbv`, `--n2o-ppbv` | Override RRTMGP GHG concentrations (iter-31). |
 | `--cloud-scheme {none, sundqvist}` | RRTMGP cloud-radiation coupling (iter-34/36). |
-| `--ozone-source {standard, analytical, none}`, `--ozone-peak-hpa`, `--ozone-max-vmr` | Ozone profile selection (iter-39/40). |
+| `--ozone-source {standard, analytical, mls, none}`, `--ozone-peak-hpa`, `--ozone-max-vmr` | Ozone profile selection (iter-39/40). |
