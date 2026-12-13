@@ -268,6 +268,9 @@ def _training_loop(
     params : updated parameters
     loss_history : list[float]
     """
+    from legoesm.runtime.backend import enable_persistent_compile_cache
+    enable_persistent_compile_cache()
+
     opt_state = optimizer.init(eqx.filter(params, eqx.is_array))
     loss_history = []
 
