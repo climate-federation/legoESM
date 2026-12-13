@@ -723,16 +723,23 @@ diagnostics; see "Known debt"):
   frozen as legacy debt until resolved.
 - The matrix baselines did not stamp a commit SHA.
 - Tier-2 identities were first frozen from full shim runs of the four GCM
-  grids (2026-12-01, efea1ade4d).  Reference errors are frozen per grid from
-  full shim runs on the merged tree (2026-12-13): speedy and spectral so
-  far; a grid without them fails `test_manifest_reference_errors_follow_
-  the_legacy_rule` until its run is frozen.
-- Spectral `nonhydrostatic/dcmip_tc3/height` "energy" is the matrix's
+  grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five
+  grids from full shim runs on the merged tree (2026-12-13); strict
+  re-validation passes on every grid (speedy 3, spectral 26, lat-lon 23,
+  icosahedral 26, cubed-sphere 26 cases).
+- DCMIP TC3 (`nonhydrostatic/dcmip_tc3/height`) "energy" is the matrix's
   proxy, the unweighted domain-mean theta' (not a conserved quantity).
-  Its limit was re-frozen 1.3 -> 3.2 on 2026-12-13: max relative drift
-  1.0358 before #2756, 2.5436 after; the head tree with this core's water
-  slots made passive gives 1.0362, so the change is #2756 coupling the
-  squall line's moisture into the EOS / PGF / buoyancy.  Evolving cases without an analytic
+  #2756 coupled the squall line's moisture into the EOS / PGF / buoyancy
+  and the proxy's max relative drift grew; re-frozen 2026-12-13 by the
+  legacy rule.  Spectral 1.0358 -> 2.5436 (limit 1.3 -> 3.2), icosahedral
+  1.2041 -> 3.0643 (1.6 -> 3.9); the pre-#2756 tree reproduces the old
+  values exactly, and the head tree with the core's water slots made
+  passive gives 1.0362 / 1.2048.
+- Cube hydrostatic energy column: main #2748 made it H = te +
+  p_top*Phi_top (te moved to `total_energy_fv3_te`).  The ten affected
+  cases were re-frozen on H (initial te identical to the old baseline);
+  nine limits tightened, `rest_state_topo` 2.5e-6 -> 2.8e-6.
+- Evolving cases without an analytic
   reference (Held-Suarez, the baroclinic waves, the DCMIP 3-x waves) have
   no spatial error bound; only their conservation, range, schedule and
   evolution are gated.

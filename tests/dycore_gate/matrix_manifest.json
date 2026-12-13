@@ -22402,6 +22402,18 @@
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel|": 288
+     },
+     "reference_errors": {
+      "L2": {
+       "mode": "notes",
+       "measured": 7.55e-05,
+       "max": 9.5e-05
+      },
+      "Linf": {
+       "mode": "notes",
+       "measured": 0.000475,
+       "max": 0.0006
+      }
      }
     },
     "shallow_water/williamson5/none": {
@@ -23117,7 +23129,24 @@
        "x0": 1000.0
       }
      },
-     "identity": {}
+     "identity": {},
+     "reference_errors": {
+      "L1": {
+       "mode": "notes",
+       "measured": 0.0969,
+       "max": 0.13
+      },
+      "L2": {
+       "mode": "notes",
+       "measured": 0.0742,
+       "max": 0.093
+      },
+      "Linf": {
+       "mode": "notes",
+       "measured": 0.0797,
+       "max": 0.1
+      }
+     }
     },
     "shallow_water/cosine_bell_a0/none": {
      "resolution": "ico5",
@@ -23367,7 +23396,24 @@
        "x0": 1000.0
       }
      },
-     "identity": {}
+     "identity": {},
+     "reference_errors": {
+      "L1": {
+       "mode": "notes",
+       "measured": 0.0921,
+       "max": 0.12
+      },
+      "L2": {
+       "mode": "notes",
+       "measured": 0.0688,
+       "max": 0.086
+      },
+      "Linf": {
+       "mode": "notes",
+       "measured": 0.0683,
+       "max": 0.086
+      }
+     }
     },
     "shallow_water/williamson6/none": {
      "resolution": "ico5",
@@ -26873,6 +26919,58 @@
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.004458376485902221,
+       "max": 0.0056
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 1.0597101929576018,
+       "max": 1.4
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.011828195253987471,
+       "max": 0.015
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.011434902442603973,
+       "max": 0.015
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.011810951765792268,
+       "max": 0.015
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.004945147306296877,
+       "max": 0.0062
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 1.0597101929576018,
+       "max": 1.4
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.011828195253987471,
+       "max": 0.015
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.011434902442603973,
+       "max": 0.015
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.011810951765792268,
+       "max": 0.015
+      }
      }
     },
     "hydrostatic/dcmip_transport_11/sigma": {
@@ -27534,6 +27632,23 @@
      "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel|": 144
+     },
+     "reference_errors": {
+      "q1 L1": {
+       "mode": "notes",
+       "measured": 0.193,
+       "max": 0.25
+      },
+      "q1 L2": {
+       "mode": "notes",
+       "measured": 0.20586,
+       "max": 0.26
+      },
+      "q1 Linf": {
+       "mode": "notes",
+       "measured": 0.44521,
+       "max": 0.56
+      }
      }
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
@@ -29374,6 +29489,58 @@
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 864
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.009496173624321128,
+       "max": 0.012
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 2.4761465444699997,
+       "max": 3.1
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.017870595727413105,
+       "max": 0.023
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.018870157108089876,
+       "max": 0.024
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.016429081240222097,
+       "max": 0.021
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.010446158411543576,
+       "max": 0.014
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 2.4761465444699997,
+       "max": 3.1
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.017870595727413105,
+       "max": 0.023
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.018870157108089876,
+       "max": 0.024
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.016429081240222097,
+       "max": 0.021
+      }
      }
     },
     "hydrostatic/rest_state_topo/hybrid": {
@@ -29846,6 +30013,58 @@
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel|": 432
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.009252339981870422,
+       "max": 0.012
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 1.57635789753905,
+       "max": 2.0
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.030480179166152158,
+       "max": 0.039
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.02118977307764629,
+       "max": 0.027
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.03712206628250749,
+       "max": 0.047
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.018800453947875186,
+       "max": 0.024
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 1.57635789753905,
+       "max": 2.0
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.030480179166152158,
+       "max": 0.039
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.02118977307764629,
+       "max": 0.027
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.03712206628250749,
+       "max": 0.047
+      }
      }
     },
     "hydrostatic/held_suarez_topo/hybrid": {
@@ -33620,9 +33839,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.2040800965379916,
-       "max": 1.6,
-       "min": 0.6020400482689958,
+       "measured": 3.0642823468767424,
+       "max": 3.9,
+       "min": 1.5321411734383712,
        "x0": -0.1023462655434
       }
      },
