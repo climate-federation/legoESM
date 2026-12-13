@@ -120,6 +120,19 @@ class TestMoistureBudgetTracker:
         assert np.isnan(tracker.residual[0])
         assert tracker.dW_dt[1] < 0.0  # q decreased
 
+    def test_repeated_timestamp_is_nan_not_closed(self):
+        """Two samples at the same time give no interval: NaN, not a 0.0 tendency."""
+        tracker = MoistureBudgetTracker()
+        dsigma = jnp.full(3, 1.0 / 3)
+        p_s = jnp.full((2, 2), 100000.0)
+        zero = jnp.zeros((2, 2))
+        tracker.update(jnp.full((2, 2, 3), 0.01), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=3600.0)
+        tracker.update(jnp.full((2, 2, 3), 0.009), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=3600.0)
+        assert np.isnan(tracker.dW_dt[1])
+        assert np.isnan(tracker.residual[1])
+
     def test_summary_format(self):
         """Summary produces readable output."""
         tracker = self._make_tracker_with_data()
