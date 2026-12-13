@@ -110,6 +110,14 @@ REGISTRY: dict[str, Entry] = {
     _G + "spectral_nh.SpectralCompressibleEulerModel":
         Entry(GATED, {"": ("nh_spectral",)}, "spectral",
               moist={"": ("moist_nh_spectral",)}),
+    _G + "speedy_pe.SpeedyPrimitiveEquationModel":
+        Entry(GATED, {"": ("pe_speedy",)}, "speedy",
+              moist={"": ("moist_pe_speedy",)},
+              reason="SPEEDY dycore (Molteni 2003) with the n = 0 ln p_s "
+                     "tendency kept (mass-conserving continuity, legoESM "
+                     "departure); ln p_s prognostic, semi-implicit "
+                     "leapfrog: mass O(dt^2), a pending-improvement target "
+                     "budget (docs/speedy_dycore.md)"),
     _G + "spectral_column.SpectralColumnModel":
         Entry(EXEMPT, category="wrapper",
               wraps=_G + "spectral_pe.SpectralPrimitiveEquationModel",
@@ -266,6 +274,8 @@ DRIVER_ROWS: dict[tuple[str, str, str], tuple[str, str]] = {
     ("hydrostatic", "spectral", "gaussian"): (_SPE, ""),
     ("nonhydrostatic", "spectral", "gaussian"):
         (_G + "spectral_nh.SpectralCompressibleEulerModel", ""),
+    ("hydrostatic", "speedy", "gaussian"):
+        (_G + "speedy_pe.SpeedyPrimitiveEquationModel", ""),
     ("shallow_water", "finite_volume", "latlon"): (_LLSW, ""),
     ("hydrostatic", "finite_volume", "latlon"): (_LLPE, ""),
     ("shallow_water", "centered", "latlon"): (_LLSW, ""),
@@ -306,6 +316,12 @@ CASE_FAMILIES: dict[str, dict[str, frozenset]] = {
         "transport": frozenset({_G + "tracer_transport_spectral."
                                      "SpectralTracerTransportModel|"}),
         "nh": frozenset({_G + "spectral_nh.SpectralCompressibleEulerModel|"}),
+    },
+    # SPEEDY variant lane (T30 96x48, SPEEDY L8 sigma): dry PE cases only
+    "speedy": {
+        "sw": frozenset(), "cosine_bell": frozenset(),
+        "pe": frozenset({_G + "speedy_pe.SpeedyPrimitiveEquationModel|"}),
+        "transport": frozenset(), "nh": frozenset(),
     },
     "latlon": {
         "sw": frozenset({_LLSW + "|"}),

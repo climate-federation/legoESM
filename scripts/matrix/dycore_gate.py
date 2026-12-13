@@ -46,7 +46,7 @@ MANIFEST = REPO / "tests" / "dycore_gate" / "matrix_manifest.json"
 #: the matrix entry point: the solver-identity recording shim around
 #: run_atmosphere_test_matrix.py
 MATRIX = REPO / "scripts" / "matrix" / "_gate_matrix_shim.py"
-GRIDS = ("cubed_sphere", "latlon", "icosahedral", "spectral")
+GRIDS = ("cubed_sphere", "latlon", "icosahedral", "spectral", "speedy")
 
 #: the matrix's perturbation-mode threshold (``_PERTURBATION_THRESHOLD`` in
 #: run_atmosphere_test_matrix.py): below it the drift is absolute

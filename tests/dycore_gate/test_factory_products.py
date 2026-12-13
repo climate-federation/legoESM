@@ -54,6 +54,21 @@ def _build(row, microphysics: str = "none", res: int | None = None):
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
     from legoesm.grids.vertical import create_sigma_coordinate
     model_type, disc, grid_type = row
+    if disc == "speedy":
+        # SPEEDY runs only on its own T30 96x48 grid and L8 sigma, and the
+        # factory refuses the (DycoreConfig default) mass fixer: the core
+        # has none (tests/unit/test_speedy_driver_factory.py)
+        from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+        cfg = ExperimentConfig(
+            grid=GridConfig(grid_type=grid_type, resolution=30, nlev=8),
+            dycore=DycoreConfig(model_type=model_type, discretization=disc,
+                                dt=2400.0, energy_fixer=False,
+                                fix_mass=False),
+            days=1, radiation="none", convection="none",
+            microphysics=microphysics,
+            turbulence="none", gravity_wave_drag="none", precision="fp64")
+        return create_atmosphere_dycore(cfg, sp.create_speedy_grid(30),
+                                        sp.speedy_sigma_coordinate(8))
     if grid_type == "plane":
         from legoesm.grids.plane import create_plane_grid
         grid = create_plane_grid(nx=8, ny=4, nlev=_NLEV, dx=200.0, dy=200.0)

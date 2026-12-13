@@ -1207,6 +1207,38 @@ def probe_pe_spectral(n_steps=20, dt=600.0):
                      notes="isothermal rest + 0.1 K noise, T21/8L, fixers off")
 
 
+def probe_pe_speedy(n_steps=20, dt=2400.0):
+    """SPEEDY (``speedy_pe``) on its own T30 96x48 grid and L8 sigma: the
+    SPEEDY rest atmosphere + 0.1 K noise, legoESM default config (no fixer
+    exists on this core).  Mass ``speedy_global_mass``; energy the core's
+    dry ``speedy_total_energy`` (c_p T + K + phis: a proxy)."""
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        isothermal_rest_state_spectral,
+    )
+    grid = sp.create_speedy_grid(30)
+    sigma = sp.speedy_sigma_coordinate(8)
+    s = sp.speedy_rest_state(grid, sigma)
+    noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0,
+                                           perturbation_amplitude=0.1)
+    state = promote_fp64(s._replace(T_hat=s.T_hat.replace(
+        data=s.T_hat.data + noise.T_hat.data)))
+    model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+
+    def diags(st):
+        return (sp.speedy_global_mass(st, grid, model.config),
+                sp.speedy_total_energy(st, grid, sigma, model.config))
+
+    return integrate("pe_speedy",
+                     evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat,
+                                          st.lnps_hat),
+                     model=model, variant="T30L8", state=state, diags=diags,
+                     n_steps=n_steps, dt=dt, energy_diagnostic="proxy",
+                     notes="SPEEDY rest atmosphere + 0.1 K noise, T30L8 "
+                           "96x48, legoESM default (n = 0 ln p_s tendency "
+                           "kept)")
+
+
 def probe_pe_latlon(n_steps=20, dt=30.0):
     # Lat-lon C-grid PE is CFL-limited at poles where dx -> 0;
     # at 36x72 with the default polar filter dt=30 s is the stable bound.
@@ -1838,6 +1870,7 @@ PROBES: dict[str, Callable[[], ProbeResult]] = {
     "sw_cubed_sphere": probe_sw_cubed_sphere,
     "sw_mpas": probe_sw_mpas,
     "pe_spectral": probe_pe_spectral,
+    "pe_speedy": probe_pe_speedy,
     "pe_cubed_sphere": probe_pe_cubed_sphere,
     "pe_latlon": probe_pe_latlon,
     "pe_mpas": probe_pe_mpas,

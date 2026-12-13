@@ -113,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        grid: [cubed_sphere, latlon, icosahedral, spectral]
+        grid: [cubed_sphere, latlon, icosahedral, spectral, speedy]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

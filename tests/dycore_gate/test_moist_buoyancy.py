@@ -79,6 +79,7 @@ def _all(species, *f, condensate=None):
 #: probe dropping a leg, a species or a field is a gate change
 FROZEN_MOIST_FIELDS = {
     "moist_pe_spectral": _all(_BULK, "div_hat"),
+    "moist_pe_speedy": _all(_BULK, "div_hat"),
     "moist_pe_latlon": _all(_BULK, "u", "v"),
     "moist_pe_mpas": _all(_BULK, "u"),
     "moist_pe_cubed_sphere": _all(_KESSLER, "u", "v"),
@@ -214,6 +215,7 @@ def test_moist_probe(name):
 #: cores have no moist switch (moisture handling is intrinsic to the step).
 DRIVER_MOIST_ROUTES = {
     ("hydrostatic", "spectral", "gaussian"): ("moist_pe_spectral", {}),
+    ("hydrostatic", "speedy", "gaussian"): ("moist_pe_speedy", {}),
     ("hydrostatic", "finite_volume", "latlon"): ("moist_pe_latlon", {}),
     ("hydrostatic", "centered", "latlon"): ("moist_pe_latlon", {}),
     ("hydrostatic", "latlon_cgrid", "latlon"): ("moist_pe_latlon", {}),

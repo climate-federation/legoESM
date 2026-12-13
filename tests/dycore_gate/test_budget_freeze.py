@@ -15,6 +15,21 @@ from pathlib import Path
 
 from tests.dycore_gate.checks import CEILING
 
+#: PENDING-IMPROVEMENT targets (``pending_improvement: true`` in
+#: budgets.json): a NEW core whose scheme cannot reach the target values,
+#: admitted by a user decision per core with a measured attribution; limits
+#: may only decrease (tests/dycore_gate/checks.check_budget_table).
+#: pe_speedy: user decision 2026-12-01 (docs/speedy_dycore.md, "treated
+#: like ICON-NH"); SPEEDY's semi-implicit leapfrog continuity is O(dt^2)
+#: in mass (1.18e-9 / 2.78e-10 / 6.82e-11 at dt 2400 / 1200 / 600 s);
+#: measured 2026-12-13 (2 identical runs, fp64): mass 1.1811652990e-09,
+#: energy (proxy) 6.786227545e-10, x1.25 rounded up to 2 significant digits
+FROZEN_PENDING_TARGET: dict[str, tuple[float, float, str, str]] = {
+    "pe_speedy": (1.5e-09, 8.5e-10,
+        "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
+        "T30L8 cfg=2adc611abd"),
+}
+
 FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "sw_spectral": (1e-13, 7.4e-09,
         "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
@@ -227,6 +242,9 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('shallow_water', 'latlon_cgrid', 'latlon'): "1810356668",
     ('shallow_water', 'sfno', 'gaussian'): "60d6be7ebb",
     ('shallow_water', 'spectral', 'gaussian'): "65be77b570",
+    # #2755 (SPEEDY, 2026-12-13): the factory builds the default
+    # SpeedyDycoreConfig (the pe_speedy probe's config)
+    ("hydrostatic", "speedy", "gaussian"): "3f251c94ce",
 }
 
 

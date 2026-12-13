@@ -213,8 +213,18 @@ TARGET_MIN_DECK = {
 
 
 def check_budget_table(budgets: dict, frozen_legacy: dict,
-                       probes: set[str]) -> list[str]:
-    """Budget-policy failures: kinds, ceiling, targets, the legacy freeze."""
+                       probes: set[str],
+                       frozen_pending: dict | None = None) -> list[str]:
+    """Budget-policy failures: kinds, ceiling, targets, the legacy freeze.
+
+    ``frozen_pending[probe] = (mass_rel_max, energy_rel_max, solver,
+    variant)``: the reviewed PENDING-IMPROVEMENT targets
+    (``pending_improvement: true``; a user decision per core): a new core
+    whose scheme cannot reach the target (documented attribution in
+    ``source_sink``).  Such an entry is exempt from the target values and
+    the exact-diagnostic rule only while listed here, and its limits may
+    only decrease (below the ceiling as every budget)."""
+    frozen_pending = frozen_pending or {}
     errs = []
     for name in sorted(set(budgets) - probes):
         errs.append(f"budget for unknown probe {name!r}")
@@ -261,7 +271,32 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
             if v > CEILING:
                 errs.append(f"{name}: {q}_rel_max {v:.3e} above the "
                             f"{CEILING:g} ceiling")
-        if kind == "target":
+        pending = kind == "target" and b.get("pending_improvement") is True
+        if "pending_improvement" in b and not pending:
+            errs.append(f"{name}: pending_improvement only as `true` on a "
+                        f"target budget")
+        if pending:
+            frz = frozen_pending.get(name)
+            meas = b.get("measured") or {}
+            if frz is None:
+                errs.append(f"{name}: new pending-improvement target -- the "
+                            f"list is frozen (a reviewed user decision per "
+                            f"core)")
+            elif tuple(frz[2:4]) != (meas.get("solver"), meas.get("variant")):
+                errs.append(f"{name}: frozen pending-improvement identity != "
+                            f"the budget's measured identity")
+            elif not (isinstance(b.get("mass_rel_max"), (int, float))
+                      and b["mass_rel_max"] <= frz[0]
+                      and isinstance(b.get("energy_rel_max"), (int, float))
+                      and b["energy_rel_max"] <= frz[1]):
+                errs.append(f"{name}: pending-improvement limit raised above "
+                            f"the frozen ({frz[0]!r}, {frz[1]!r}); it may "
+                            f"only decrease")
+            ss = b.get("source_sink")
+            if not isinstance(ss, str) or not ss.strip():
+                errs.append(f"{name}: a pending-improvement target needs a "
+                            f"`source_sink` attribution statement")
+        elif kind == "target":
             if b.get("mass_rel_max", math.inf) > TARGET_MASS_MAX:
                 errs.append(f"{name}: target mass budget above "
                             f"{TARGET_MASS_MAX:g}")

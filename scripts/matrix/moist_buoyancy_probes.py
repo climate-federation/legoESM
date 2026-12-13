@@ -333,6 +333,10 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         # (that pulled the dry-equivalent's added dry mass back out)
         if fresh and getattr(m, "_target_mass", None) is not None:
             m._target_mass = None
+        # ... and a multi-level (leapfrog) core restarts from ``st`` (SPEEDY
+        # keeps level n-1 and refuses a state it did not return)
+        if fresh and callable(getattr(type(m), "reset", None)):
+            type(m).reset(m)
         return type(m).step(m, st, dt)
 
     t0 = time.time()
@@ -573,6 +577,53 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
         moisture=_tracer_dict,
         convention="hydrostatic", variant="T21L8",
         notes="isothermal 300 K rest; grid-space tracer dict q_v + "
+              "q_c/q_r/q_i/q_s/q_g")
+
+
+def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
+    """SPEEDY (``speedy_pe``) on its T30 96x48 grid and L8 sigma, from the
+    SPEEDY rest atmosphere (flat ln p_s, the SPEEDY lapse-rate T profile).
+    Moisture enters through the density temperature (geopotential at level
+    n-1, ``R (T_rho - Tref) grad ln p_s`` at level n); the dry equivalent
+    adds ``T * density_temperature_rel`` to T.  Grid-space tracer dict
+    q_v + every bulk condensate species (the core loads every
+    ``CONDENSATE_TRACERS`` species it carries).  The model is reset before
+    each run (its leapfrog keeps level n-1: :func:`measure`'s ``fresh``)."""
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+    grid = sp.create_speedy_grid(30)
+    sigma = sp.speedy_sigma_coordinate(8)
+    dry = promote_fp64(sp.speedy_rest_state(grid, sigma))
+    model = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    T = np.asarray(sh_synthesis_3d(grid, dry.T_hat.data))
+    pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
+           * level_profile(sigma.n_levels))
+    cond = bulk_species()
+
+    def tr(qd):
+        return {n: jnp.asarray(a) for n, a in qd.items()}
+    base = dry._replace(tracers=tr(leg_q("vapour", pat, cond, 0.0)))
+
+    def dry_eq(st, leg, amp):
+        dT = T * density_temperature_rel(leg_q(leg, pat, cond, amp), cond)
+        return st._replace(T_hat=st.T_hat.replace(
+            data=st.T_hat.data + sh_analysis_3d(grid, jnp.asarray(dT))))
+
+    return measure(
+        "moist_pe_speedy", model=model, base=base,
+        dry_model=(model if dry_cfg is None else
+                   sp.SpeedyPrimitiveEquationModel(grid, sigma, dry_cfg)),
+        dry_base=dry, dt=2400.0,
+        add_moisture=lambda st, leg: st._replace(
+            tracers=tr(leg_q(leg, pat, cond))),
+        dry_equivalent=dry_eq,
+        dynamics=lambda s: {"vor_hat": s.vor_hat, "div_hat": s.div_hat,
+                            "T_hat": s.T_hat, "lnps_hat": s.lnps_hat},
+        # from rest the pressure gradient drives divergence
+        response_fields={leg: ("div_hat",) for leg in LEG_KINDS},
+        condensate=cond, moisture=_tracer_dict,
+        convention="hydrostatic", variant="T30L8",
+        notes="SPEEDY rest atmosphere (flat); grid-space tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
 
 
@@ -1052,6 +1103,7 @@ def probe_moist_nh_plane_spectral(*, cfg=None, dry_cfg=None, layout="bulk"):
 
 MOIST_PROBES: dict[str, Callable[[], MoistProbeResult]] = {
     "moist_pe_spectral": probe_moist_pe_spectral,
+    "moist_pe_speedy": probe_moist_pe_speedy,
     "moist_pe_latlon": probe_moist_pe_latlon,
     "moist_pe_mpas": probe_moist_pe_mpas,
     "moist_pe_cubed_sphere": probe_moist_pe_cubed_sphere,

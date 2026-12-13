@@ -14,14 +14,15 @@ import pytest
 from scripts.matrix.conservation_probes import PROBES, ProbeResult, run_probe
 from tests.dycore_gate.checks import CEILING, check_budget_table, check_probe_result
 from tests.dycore_gate.registry import REGISTRY
-from tests.dycore_gate.test_budget_freeze import FROZEN_LEGACY
+from tests.dycore_gate.test_budget_freeze import FROZEN_LEGACY, FROZEN_PENDING_TARGET
 
 BUDGETS = json.loads(
     (Path(__file__).with_name("budgets.json")).read_text())["probes"]
 
 
 def test_budget_table_policy():
-    errs = check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES))
+    errs = check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES),
+                              FROZEN_PENDING_TARGET)
     assert not errs, "\n".join(errs)
 
 
@@ -140,6 +141,42 @@ def test_planted_budget_table_failures(override, expect):
     probes = set(PROBES) | {"new_core"}
     errs = check_budget_table(_table(**override), FROZEN_LEGACY, probes)
     assert any(expect in e for e in errs), errs
+
+
+_PS = BUDGETS["pe_speedy"]
+
+
+@pytest.mark.parametrize("override,expect", [
+    # a new core self-declaring pending improvement
+    ({"new_core": {**_PS}}, "new pending-improvement target"),
+    # the frozen pending limit raised
+    ({"pe_speedy": {**_PS, "mass_rel_max": 2 * _PS["mass_rel_max"]}},
+     "pending-improvement limit raised"),
+    # the frozen pending entry re-bound to another core / variant
+    ({"pe_speedy": {**_PS, "measured": {**_PS["measured"],
+                                        "variant": "T42L8 cfg=0"}}},
+     "pending-improvement identity"),
+    ({"pe_speedy": {**_PS, "source_sink": ""}}, "attribution statement"),
+    # the flag only as true on a target
+    ({"pe_speedy": {**_PS, "pending_improvement": "yes"}},
+     "pending_improvement only"),
+    ({"pe_latlon": {**BUDGETS["pe_latlon"], "pending_improvement": True}},
+     "pending_improvement only"),
+])
+def test_planted_pending_target_failures(override, expect):
+    probes = set(PROBES) | {"new_core"}
+    errs = check_budget_table(_table(**override), FROZEN_LEGACY, probes,
+                              FROZEN_PENDING_TARGET)
+    assert any(expect in e for e in errs), errs
+
+
+def test_pending_target_needs_the_frozen_list():
+    """Without the frozen list the same table fails (the exemption is the
+    list, not the flag)."""
+    assert check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES),
+                              FROZEN_PENDING_TARGET) == []
+    errs = check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES))
+    assert any("pe_speedy: new pending-improvement" in e for e in errs), errs
 
 
 # ---- the integration loop itself (driven with a toy core) -----------------

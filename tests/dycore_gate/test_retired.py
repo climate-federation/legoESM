@@ -93,7 +93,11 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 #: water declaration (condensate_mass_species / _slots) passed into the
 #: same configs; no new dispatch (products re-checked in
 #: test_factory_products, config digests re-bound in test_budget_freeze)
-FROZEN_DRIVER_FACTORY_SOURCE = "8c1d4b7e406ea56c"
+#: re-bound again 2026-12-13 (#2755 SPEEDY): one new branch for the
+#: ("hydrostatic", "speedy", "gaussian") row building
+#: SpeedyPrimitiveEquationModel (refuses the mass fixer, the column lane,
+#: an integrator choice and the unread diffusion scales); no other change
+FROZEN_DRIVER_FACTORY_SOURCE = "d256940d3e8fb10a"
 
 
 def driver_factory_source_hash() -> str:
