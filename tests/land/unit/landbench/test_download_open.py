@@ -499,3 +499,124 @@ def test_snotel_pairs_without_data_listed_and_batch_reuse_checks_membership(tmp_
     s2 = Sess(route(two[:1] + [{"stationTriplet": "3000:MT:SNTL", "networkCode": "SNTL"}]))
     m.run(tmp_path, session=s2, sleep=nosleep)  # same file name, different membership
     assert len(s2.calls) == 2
+
+
+# ---- GRDC-Caravan (caravan.py --source grdc_caravan) ----
+def test_grdc_caravan_fetches_only_nc_zip_from_its_record(tmp_path):
+    m = _load("caravan")
+    body = b"nc" * 20
+    def f(key, data):
+        return {"key": key, "size": len(data), "checksum": "md5:" + hashlib.md5(data).hexdigest(),
+                "links": {"self": f"https://zenodo.org/api/records/15349031/files/{key}/content"}}
+    api = {"doi": "10.5281/zenodo.15349031", "metadata": {"version": "0.6"},
+           "files": [f("GRDC_Caravan_extension_nc.zip", body), f("GRDC_Caravan_extension_csv.zip", b"csv" * 9)]}
+    s = Sess(lambda u, h, p: Resp(json_obj=api) if u.endswith("records/15349031") else Resp(body))
+    assert m.run(tmp_path, session=s, source="grdc_caravan") == 0
+    man = json.loads((tmp_path / "manifest.json").read_text())
+    assert man["source"] == "grdc_caravan" and man["record"] == "15349031" and man["doi"] == "10.5281/zenodo.15349031"
+    assert [x["file"] for x in man["files"]] == ["GRDC_Caravan_extension_nc.zip"]
+    assert not (tmp_path / "GRDC_Caravan_extension_csv.zip").exists()
+
+
+def test_caravan_unknown_source_raises(tmp_path):
+    with pytest.raises(ValueError, match="unknown source"):
+        _load("caravan").run(tmp_path, source="grdc")
+
+
+# ---- SCAN (snotel.py --network SCAN) ----
+def _awdb_scan(unit="pct"):
+    def el(depth, vals):
+        return {"stationElement": {"elementCode": "SMS", "ordinal": 1, "heightDepth": depth, "storedUnitCode": unit},
+                "values": vals}
+    return [{"stationTriplet": "2057:AL:SCAN", "data": [
+        el(-2, [{"date": "2023-06-01", "value": 16.7, "qcFlag": "V"}, {"date": "2023-06-02", "value": None, "qcFlag": "S"}]),
+        el(-4, [{"date": "2023-06-01", "value": 26.2, "qcFlag": "V"}])]}]
+
+
+def test_scan_rows_keep_depth_raw_pct_no_conversion():
+    rows = _load("snotel").rows_from_response(_awdb_scan(), "SCAN")
+    assert rows == [["2057:AL:SCAN", "SMS", 1, -2, "2023-06-01", 16.7, "V"],
+                    ["2057:AL:SCAN", "SMS", 1, -2, "2023-06-02", "", "S"],  # flagged null kept
+                    ["2057:AL:SCAN", "SMS", 1, -4, "2023-06-01", 26.2, "V"]]
+
+
+def test_scan_non_pct_unit_aborts():
+    with pytest.raises(C.FetchError, match="refusing to mix units"):
+        _load("snotel").rows_from_response(_awdb_scan(unit="in"), "SCAN")
+
+
+def test_scan_run_filters_to_scan_requests_sms_all_depths(tmp_path):
+    m = _load("snotel")
+    stations = [{"stationTriplet": "1000:OR:SNTL", "networkCode": "SNTL"},
+                {"stationTriplet": "2057:AL:SCAN", "networkCode": "SCAN"},
+                {"stationTriplet": "2058:AL:SCAN", "networkCode": "SCAN"}]
+    s = Sess(lambda u, h, p: Resp(json_obj=stations) if u.endswith("/stations") else Resp(json_obj=_awdb_scan()))
+    assert m.run(tmp_path, session=s, sleep=nosleep, network="SCAN") == 0
+    assert [x["stationTriplet"] for x in json.loads((tmp_path / "stations.json").read_text())] == ["2057:AL:SCAN", "2058:AL:SCAN"]
+    q = s.calls[-1][2]
+    assert q["stationTriplets"] == "2057:AL:SCAN,2058:AL:SCAN" and q["elements"] == "SMS:*" and q["duration"] == "DAILY"
+    assert (q["beginDate"], q["endDate"]) == ("2000-01-01", "2023-12-31") and s.calls[0][2]["networkCds"] == "SCAN"
+    man = json.loads((tmp_path / "manifest.json").read_text())
+    assert man["source"] == "scan" and man["source_unit"] == "pct" and man["unit_conversion"] is None
+    assert man["pairs_without_data"] == ["2058:AL:SCAN:SMS"]  # 2058 absent from response
+    assert list(csv.reader(open(tmp_path / "scan_daily_000.csv")))[0] == m.HEADER_SCAN
+    assert not (tmp_path / "snotel_daily_000.csv").exists()
+
+
+def test_snotel_unknown_network_raises(tmp_path):
+    with pytest.raises(ValueError, match="unknown network"):
+        _load("snotel").run(tmp_path, network="COOP")
+
+
+# ---- USCRN ----
+def _index(rows):
+    return "<table>" + "".join(
+        f'<tr><td><a href="{n}">{n}</a></td><td align="right">2026-05-14 11:41</td><td align="right">{z}</td><td> </td></tr>'
+        for n, z in rows) + "</table>"
+
+
+def _uscrn_site(years, idx_override=None):
+    files = {f"{y}/CRND0103-{y}-AK_A_1_N.txt": f"{y} data\n".encode() * 3 for y in years}
+    def route(u, h, p):
+        tail = u.split("daily01/")[1]
+        if tail in ("HEADERS.txt", "README.txt"):
+            return Resp(tail.encode())
+        if tail.endswith("/"):
+            y = tail.rstrip("/")
+            rows = [(k.split("/")[1], len(v)) for k, v in files.items() if k.startswith(y)]
+            return Resp(_index(idx_override or rows).encode(), headers={"content-type": "text/html"})
+        return Resp(files[tail])
+    return files, route
+
+
+def test_uscrn_downloads_year_files_with_listing_size_and_manifest(tmp_path):
+    m = _load("uscrn")
+    files, route = _uscrn_site([2000, 2001])
+    s = Sess(route)
+    assert m.run(tmp_path, 2000, 2001, session=s) == 0
+    man = json.loads((tmp_path / "manifest.json").read_text())
+    assert [x["file"] for x in man["files"]] == ["HEADERS.txt", "README.txt", "2000/CRND0103-2000-AK_A_1_N.txt",
+                                                 "2001/CRND0103-2001-AK_A_1_N.txt"]
+    assert (tmp_path / "2001/CRND0103-2001-AK_A_1_N.txt").read_bytes() == files["2001/CRND0103-2001-AK_A_1_N.txt"]
+    assert man["files"][2]["year"] == 2000 and man["source"] == "uscrn"
+
+
+def test_uscrn_limit_and_size_mismatch_and_empty_index(tmp_path):
+    m = _load("uscrn")
+    _, route = _uscrn_site([2000])
+    two = [("CRND0103-2000-AK_A_1_N.txt", 30), ("CRND0103-2000-ZZ_B_1_N.txt", 30)]
+    _, r2 = _uscrn_site([2000], idx_override=two)
+    s = Sess(r2)
+    m.run(tmp_path / "a", 2000, 2000, limit=1, session=s)
+    assert not (tmp_path / "a/2000/CRND0103-2000-ZZ_B_1_N.txt").exists()
+    _, r3 = _uscrn_site([2000], idx_override=[("CRND0103-2000-AK_A_1_N.txt", 5)])  # listing says 5, file is 30 bytes
+    with pytest.raises(C.FetchError):
+        m.run(tmp_path / "b", 2000, 2000, session=Sess(r3))
+    with pytest.raises(C.FetchError, match="no CRND0103 files"):
+        m.run(tmp_path / "c", 2005, 2005, session=Sess(lambda u, h, p: Resp(b"x") if u.endswith(".txt") else Resp(b"<table></table>")))
+
+
+def test_uscrn_parse_index_ignores_non_data_links():
+    m = _load("uscrn")
+    html = '<a href="..">Parent</a></td><td></td><td align="right">-</td>' + _index([("snapshot-2023-x.txt", 7), ("CRND0103-2023-AK_A.txt", 79205)])
+    assert m.parse_index(html) == [("CRND0103-2023-AK_A.txt", 79205)]
