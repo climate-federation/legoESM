@@ -1187,7 +1187,7 @@ class SpectralCompressibleEulerModel:
                     order=self.config.spectral_filter_order,
                     cutoff_fraction=float(_sfs), xp=np,
                 ).astype(np.dtype(self.grid.Pnm.dtype)),
-                next(iter(self.grid.Pnm.devices())))
+                self.grid.ls.sharding)   # same (n_sh,) layout as ls
         self._dealias_state = None
         if self.config.dealiasing_fraction > 0.0:
             self._dealias_state = dealiasing_mask(
