@@ -89,14 +89,23 @@ class ICONShardedStep:
         halo_args = tuple(tuple(_put(sched[k][r], dev) for k in (
             "send_cell_idx", "recv_cell_pos", "send_edge_idx", "recv_edge_pos"))
             for r in range(sched["n_rounds"]))
-        fix = tuple(_put(lay.fix[k], dev) for k in "ce")
+        # fix maps every unused row to row 0; "unused" lists those rows per
+        # device (padded with the dummy row, itself unused) for the cheap
+        # refresh-site repair.
+        n_un = {k: max(int((~lay.real[k][d]).sum()) for d in range(lay.n_dev)) for k in "ce"}
+        unused = {k: np.stack([np.pad(np.flatnonzero(~lay.real[k][d]), (0, n_un[k] - int((~lay.real[k][d]).sum())),
+                                      constant_values=lay.max_l[k] - 1) for d in range(lay.n_dev)])
+                  for k in "ce"}
+        if any(int(lay.fix[k][d][u]) != 0 for k in "ce" for d in range(lay.n_dev) for u in unused[k][d]):
+            raise AssertionError("fix must map every unused row to row 0")
+        fix = tuple(_put(lay.fix[k], dev) for k in "ce") + tuple(_put(unused[k], dev) for k in "ce")
         perms, per, max_l = sched["ppermute_perms"], lay.per, lay.max_l
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
 
         def counts(k, rings):
             return tuple(None if d >= lay.depth else halo_ring_counts(lay, k, d) for d in rings)
 
-        def fill(cells, edges, halo_sl, cfix, efix, rows):
+        def fill(cells, edges, halo_sl, cfix, efix, rows, cun=None, eun=None):
             _check_env()
             if len({a.dtype for a in cells + edges}) > 1:
                 raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
@@ -106,14 +115,17 @@ class ICONShardedStep:
                                         max_l["c"] - 1, max_l["e"] - 1, rows=rows,
                                         trim=False)
             if cfix is None:
-                return cl, el
+                # Unused rows back to row 0 (what the fix gather gives them),
+                # so nothing a skipped ring leaves there reaches owned rows.
+                return (tuple(a.at[cun].set(a[0]) for a in cl),
+                        tuple(a.at[eun].set(a[0]) for a in el))
             # Per-field row gather. A mask select carrying the same values
             # (fix is identity on real rows) broke the bitwise parity test at
             # ~1e-11 relative on CPU, so the gather stays.
             return tuple(a[cfix] for a in cl), tuple(a[efix] for a in el)
 
-        def body(state, dt, sh, halo_sl, cfix, efix):
-            sh, cfix, efix = [a[0] for a in sh], cfix[0], efix[0]
+        def body(state, dt, sh, halo_sl, cfix, efix, cun, eun):
+            sh, cfix, efix, cun, eun = [a[0] for a in sh], cfix[0], efix[0], cun[0], eun[0]
             halo_sl = tuple(tuple(a for a in r) for r in halo_sl)
             it_sh, it_st = iter(sh), iter(static)
             grid_l, m_l, lsq_l = treedef.unflatten(
@@ -121,14 +133,13 @@ class ICONShardedStep:
 
             def halo(cells, edges, site):
                 rc, re = HALO_RINGS[site]
-                # Whole local arrays: rings a field does not need, and unused
-                # rows, keep their previous finite local values (unused rows
-                # copy a real row since the start fill and compute that row's
-                # stencil), so no row-fix gather; the dummy row holds a padded
-                # receive, also finite.  Zeros there would divide by zero
-                # (theta_v) in rows nobody reads.
+                # Whole local arrays: rings a field does not need keep their
+                # previous finite local values (zeros would divide by zero,
+                # theta_v, in rows nobody reads). Unused rows are reset to
+                # row 0 instead of re-gathering every row; without that reset
+                # the poison gate fails (skipped rings reach owned rows).
                 return fill(tuple(cells), tuple(edges), halo_sl, None, None,
-                            (counts("c", rc), counts("e", re)))
+                            (counts("c", rc), counts("e", re)), cun, eun)
 
             names = [n for n in _CELL if getattr(state, n) is not None]
             rc, re = HALO_RINGS["start"]
@@ -161,7 +172,7 @@ class ICONShardedStep:
             fn = shard_map(self._body, mesh=self.mesh,
                            in_specs=(spec, P(), [P(_AX)] * len(self._sh_args),
                                      jax.tree.map(lambda _: P(_AX), self._halo_args),
-                                     P(_AX), P(_AX)),
+                                     P(_AX), P(_AX), P(_AX), P(_AX)),
                            out_specs=(spec, prep_spec))
             self._fns[key] = jax.jit(fn)
         return self._fns[key](state, jnp.asarray(dt, state.rho.dtype), self._sh_args, self._halo_args,
