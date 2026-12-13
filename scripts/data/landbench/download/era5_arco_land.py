@@ -12,11 +12,13 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -119,18 +121,46 @@ def _blocks(times: pd.DatetimeIndex, block: str):
         yield g.values[0], g.values[-1] + 1
 
 
-def canonical_fingerprint(zmeta: dict) -> str:
-    """sha256 of the ARCO .zmetadata JSON without the root .zattrs (its last_updated changes on every
-    rolling update); detects any change of array shapes/dtypes/chunking/attrs."""
-    md = {k: v for k, v in zmeta["metadata"].items() if k != ".zattrs"}
-    return hashlib.sha256(json.dumps(md, sort_keys=True).encode()).hexdigest()
+def canonical_fingerprint(zmeta: dict, lat, lon) -> str:
+    """sha256 of the ARCO store identity: root .zattrs minus `last_updated`, every array's .zarray/.zattrs
+    with the length of the `time` dimension removed (ARCO appends hours), and the actual latitude and
+    longitude coordinate values. Detects any change of dtype/chunking/packing attrs/grid."""
+    md = zmeta["metadata"]
+    out = {}
+    for k, v in md.items():
+        if k == ".zattrs":
+            v = {a: b for a, b in v.items() if a != "last_updated"}
+        elif k.endswith("/.zarray"):
+            dims = md.get(k[:-len(".zarray")] + ".zattrs", {}).get("_ARRAY_DIMENSIONS", [])
+            if dims and dims[0] == "time":
+                v = {**v, "shape": [None] + list(v["shape"][1:])}
+                if len(dims) == 1:  # the time axis itself: its chunking is its length
+                    v.pop("chunks", None)
+        out[k] = v
+    out["__latitude__"] = hashlib.sha256(np.asarray(lat, np.float64).tobytes()).hexdigest()
+    out["__longitude__"] = hashlib.sha256(np.asarray(lon, np.float64).tobytes()).hexdigest()
+    return hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
 
 
-def arco_fingerprint(url: str) -> tuple[str, str]:
-    """(canonical fingerprint, raw sha256 of the .zmetadata bytes)."""
+def arco_fingerprint(url: str, ds) -> tuple[str, str]:
+    """(canonical fingerprint, raw sha256 of the .zmetadata bytes; provenance only)."""
     import fsspec
     raw = fsspec.open(url.rstrip("/") + "/.zmetadata").open().read()
-    return canonical_fingerprint(json.loads(raw)), hashlib.sha256(raw).hexdigest()
+    return (canonical_fingerprint(json.loads(raw), ds.latitude.values, ds.longitude.values),
+            hashlib.sha256(raw).hexdigest())
+
+
+def _staging(path) -> pathlib.Path:
+    path = pathlib.Path(path)
+    return path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+
+
+def _layout_ok(path, vars, idx, times) -> bool:
+    st = xr.open_zarr(path, consolidated=False)
+    return (list(st[vars[0]].dims) == ["time", "cell"] and st.sizes["time"] == len(times)
+            and st.time.values[0] == times[0].to_datetime64()
+            and np.array_equal(st.cell_index.values, idx) and all(v in st for v in vars)
+            and "hour_status" in st)
 
 
 def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprint="") -> None:
@@ -144,26 +174,19 @@ def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprin
     lat = ds.latitude.values[idx // nlon]
     lon = ds.longitude.values[idx % nlon]
     if path.exists():
-        st = xr.open_zarr(path, consolidated=False)
-        same = (list(st[vars[0]].dims) == ["time", "cell"] and st.sizes["time"] == len(times)
-                and st.time.values[0] == times[0].to_datetime64()
-                and np.array_equal(st.cell_index.values, idx) and all(v in st for v in vars)
-                and "hour_status" in st)
-        if not same:
+        if not _layout_ok(path, vars, idx, times):
             raise ValueError(f"existing store {path} does not match requested layout")
         return
     shape, chunks = (len(times), len(idx)), (TIME_CHUNK, len(idx))
     tmpl = xr.Dataset(coords={"time": times, "lat": ("cell", lat), "lon": ("cell", lon),
                               "cell_index": ("cell", idx)})
     tmpl.attrs.update({
-        "source": source, "zmetadata_sha256": fingerprint, "zmetadata_raw_sha256": raw_fingerprint,
+        "source": source, "variables": list(vars), "zmetadata_sha256": fingerprint, "zmetadata_raw_sha256": raw_fingerprint,
         "lsm_rule": f"land_sea_mask at {LSM_TIME} > 0", "git_sha": _git_sha(),
         "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "grid_shape": [ds.sizes["latitude"], nlon],
         "note": "ARCO units, int16 CF-packed; tp in m and ssrd/strd in J m-2 (per-hour increments, not converted); "
                 "hour_status 0=unwritten 1=ok 2=missing in ARCO (data NaN)"})
-    tmp = path.with_name(path.name + ".tmp")
-    if tmp.exists():
-        shutil.rmtree(tmp)
+    tmp = _staging(path)
     tmpl.to_zarr(tmp, mode="w-", consolidated=False)
     g = zarr.open_group(tmp)
     for v in vars:  # array-level fill_value = FILL: an absent chunk decodes to NaN, never to the offset
@@ -173,7 +196,12 @@ def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprin
                                    "scale_factor": PACK[v][0], "add_offset": PACK[v][1], "_FillValue": FILL})
     g.create_array("hour_status", shape=(len(times),), chunks=(TIME_CHUNK,),
                    dtype="u1", fill_value=0, dimension_names=("time",))
-    tmp.rename(path)
+    try:
+        os.rename(tmp, path)  # fails if a competing init already published a (non-empty) store
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not (path.exists() and _layout_ok(path, vars, idx, times)):
+            raise
 
 
 def _verify_identity(path, ds, vars, idx, source, fingerprint) -> None:
@@ -185,6 +213,11 @@ def _verify_identity(path, ds, vars, idx, source, fingerprint) -> None:
         raise ValueError(f"ARCO fingerprint {fingerprint} != store fingerprint {a['zmetadata_sha256']}")
     if not np.array_equal(g["cell_index"][:], idx):
         raise ValueError("land cell set differs from the store's cell_index")
+    nlon = ds.sizes["longitude"]
+    if not np.array_equal(g["lat"][:], ds.latitude.values[idx // nlon].astype(g["lat"].dtype)):
+        raise ValueError("ARCO latitude values differ from the store's lat coordinate")
+    if not np.array_equal(g["lon"][:], ds.longitude.values[idx % nlon].astype(g["lon"].dtype)):
+        raise ValueError("ARCO longitude values differ from the store's lon coordinate")
     for v in list(vars) + ["land_sea_mask"]:
         if tuple(ds[v].dims) != DIMS:
             raise ValueError(f"{v} dims {ds[v].dims} != {DIMS}")
@@ -233,26 +266,35 @@ def fill_range(path, ds, vars, idx, start, end, source, fingerprint, threads=16,
     return done
 
 
-def audit(path) -> list[str]:
-    """Raise if any hour is unwritten or an OK hour's chunk object is absent on disk (an absent chunk
-    would silently read back as fill); else list missing hours into root attr `missing_hours`."""
-    path = pathlib.Path(path)
+def audit(path, vars=None) -> list[str]:
+    """Deep check, reads every data chunk once. Raise if: an hour is unwritten; a variable (store attr
+    `variables`, or `vars`) is absent; a chunk is unreadable/absent; an OK hour holds the FILL code
+    (absent chunks read back as FILL); a MISSING hour holds data. Else write attr `missing_hours`."""
+    t0 = time.time()
     g = zarr.open_group(path)
     s = g["hour_status"][:]
     if (s == 0).any():
         raise RuntimeError(f"{int((s == 0).sum())} unwritten hours")
-    gone = []
-    for v in (k for k in g.array_keys() if k in PACK):
-        enc = g[v].metadata.chunk_key_encoding
+    names = list(vars if vars is not None else g.attrs["variables"])
+    absent = [v for v in names if v not in g]
+    if absent:
+        raise RuntimeError(f"missing variable arrays: {absent}")
+    for v in names:
         for ti in range(-(-len(s) // TIME_CHUNK)):
-            if (s[ti * TIME_CHUNK:(ti + 1) * TIME_CHUNK] == OK).any() and not \
-                    (path / v / enc.encode_chunk_key((ti, 0))).exists():
-                gone.append(f"{v}[{ti}]")
-    if gone:
-        raise RuntimeError(f"{len(gone)} data chunk objects absent for OK hours, e.g. {gone[:5]}")
+            lo, hi = ti * TIME_CHUNK, min((ti + 1) * TIME_CHUNK, len(s))
+            try:
+                a = g[v][lo:hi]
+            except Exception as e:
+                raise RuntimeError(f"{v} chunk {ti} unreadable: {e!r}") from e
+            is_fill = (a == FILL).reshape(hi - lo, -1)
+            if is_fill[s[lo:hi] == OK].any():
+                raise RuntimeError(f"{v} chunk {ti}: FILL code inside an OK hour (absent or damaged chunk)")
+            if not is_fill[s[lo:hi] == MISSING].all():
+                raise RuntimeError(f"{v} chunk {ti}: data inside a MISSING hour")
     t = xr.open_zarr(path, consolidated=False).indexes["time"]
     miss = [x.strftime("%Y-%m-%dT%H:%M") for x in t[s == MISSING]]
     g.attrs["missing_hours"] = miss
+    print(f"audit read {len(names)} vars x {len(s)} h in {time.time() - t0:.0f} s", flush=True)
     return miss
 
 
@@ -267,17 +309,21 @@ def main(argv=None):
     p.add_argument("--url", default=ARCO_URL)
     a = p.parse_args(argv)
     if a.cmd == "audit":
-        miss = audit(a.store)
+        miss = audit(a.store, VARS)
         print(json.dumps({"n_missing": len(miss), "missing_hours": miss[:50]}))
         return
     ds = xr.open_zarr(a.url, consolidated=True, chunks=None)
     idx = land_index(ds.land_sea_mask.sel(time=LSM_TIME).values)
     print(f"{len(idx)} land cells", flush=True)
-    fp, raw_fp = arco_fingerprint(a.url)
+    fp, raw_fp = arco_fingerprint(a.url, ds)
     if a.cmd == "init":
         create_store(a.store, ds, VARS, idx, pd.date_range(a.start, a.end, freq="h"), source=a.url,
                      fingerprint=fp, raw_fingerprint=raw_fp)
     else:
+        stored_raw = zarr.open_group(a.store).attrs.get("zmetadata_raw_sha256")
+        if stored_raw != raw_fp:
+            print(f"NOTE raw .zmetadata sha256 {raw_fp} differs from the store's {stored_raw} "
+                  "(provenance only; canonical fingerprint matched or fill would refuse)", flush=True)
         s, e = (f"{a.year}-01-01T00", f"{a.year}-12-31T23") if a.year else (a.start, a.end)
         t0 = time.time()
         n = fill_range(a.store, ds, VARS, idx, s, e, source=a.url, fingerprint=fp, threads=a.threads)

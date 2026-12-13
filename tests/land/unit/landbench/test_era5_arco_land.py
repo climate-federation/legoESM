@@ -337,12 +337,110 @@ def test_fill_refuses_wrong_dims(m, tmp_path):
         _fill(m, path, bad, idx, threads=2)
 
 
-def test_fingerprint_ignores_volatile_root_attrs(m):
-    a = {"metadata": {".zattrs": {"last_updated": "x"}, "t/.zarray": {"shape": [1]}}}
-    b = {"metadata": {".zattrs": {"last_updated": "y"}, "t/.zarray": {"shape": [1]}}}
-    c = {"metadata": {".zattrs": {"last_updated": "x"}, "t/.zarray": {"shape": [2]}}}
+def _zmeta(n_time=10, dtype="<f4", chunks=(1, 3, 4), scale=1.0, last_updated="x", extra_root=None):
+    dims = {"_ARRAY_DIMENSIONS": ["time", "latitude", "longitude"]}
+    root = {"last_updated": last_updated, **(extra_root or {})}
+    return {"metadata": {
+        ".zattrs": root, ".zgroup": {"zarr_format": 2},
+        "time/.zarray": {"shape": [n_time], "dtype": "<i8", "chunks": [n_time]},
+        "time/.zattrs": {"_ARRAY_DIMENSIONS": ["time"]},
+        "latitude/.zarray": {"shape": [3], "dtype": "<f8", "chunks": [3]},
+        "latitude/.zattrs": {"_ARRAY_DIMENSIONS": ["latitude"]},
+        "t2m/.zarray": {"shape": [n_time, 3, 4], "dtype": dtype, "chunks": list(chunks)},
+        "t2m/.zattrs": {**dims, "scale": scale}}}
+
+
+LAT, LON = np.array([10.0, 0.0, -10.0]), np.array([0.0, 90.0, 180.0, 270.0])
+
+
+def test_fingerprint_tolerates_time_growth_and_last_updated_only(m):
     f = m.canonical_fingerprint
-    assert f(a) == f(b) != f(c)
+    base = f(_zmeta(), LAT, LON)
+    assert f(_zmeta(n_time=2000, last_updated="y"), LAT, LON) == base
+    for kw in ({"dtype": "<f8"}, {"chunks": (2, 3, 4)}, {"scale": 2.0}, {"extra_root": {"valid_time_stop": "z"}}):
+        assert f(_zmeta(**kw), LAT, LON) != base, kw
+    assert f(_zmeta(), LAT + 1e-3, LON) != base and f(_zmeta(), LAT, LON[::-1]) != base
+
+
+def test_fill_refuses_changed_latitude_values_same_shape(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    bad = ds.assign_coords(latitude=ds.latitude.values + 0.25)
+    with pytest.raises(ValueError, match="latitude"):
+        _fill(m, path, bad, idx, threads=2)
+
+
+def test_audit_requires_every_variable(m, tmp_path):
+    import shutil
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    _fill(m, path, ds, idx, threads=2)
+    shutil.rmtree(path / VARS[1])
+    with pytest.raises(RuntimeError, match="missing variable"):
+        m.audit(path)
+
+
+def _filled(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    _fill(m, path, ds, idx, threads=2)
+    return path
+
+
+def test_audit_detects_corrupt_chunk(m, tmp_path):
+    path = _filled(m, tmp_path)
+    f = path / VARS[0] / "c" / "0" / "0"
+    f.write_bytes(b"\x00garbage-not-a-zstd-frame" * 4)
+    with pytest.raises(RuntimeError, match="chunk"):
+        m.audit(path)
+
+
+def test_audit_detects_fill_code_inside_ok_hour(m, tmp_path):
+    path = _filled(m, tmp_path)
+    zarr.open_group(path)[VARS[1]][30, 1] = np.int16(-32768)
+    with pytest.raises(RuntimeError, match="FILL"):
+        m.audit(path)
+
+
+def test_audit_detects_data_inside_missing_hour(m, tmp_path):
+    path = _filled(m, tmp_path)
+    zarr.open_group(path)["hour_status"][5] = m.MISSING
+    with pytest.raises(RuntimeError, match="MISSING"):
+        m.audit(path)
+
+
+def test_mixed_status_block_is_redone_whole(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    g = zarr.open_group(path)
+    _fill(m, path, ds, idx, end="2000-01-01T23", threads=2)  # block 1 genuinely done
+    g["hour_status"][24:30] = 1  # block 2 half done: must NOT be skipped
+    assert _fill(m, path, ds, idx, threads=2, block="D") == 24
+    assert (g["hour_status"][:] == 1).all()
+    assert m.audit(path) == []
+
+
+def test_concurrent_init_race_one_store_layout_check_passes(m, tmp_path, monkeypatch):
+    ds = _ds()
+    idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
+    path = tmp_path / "r.zarr"
+    times = pd.date_range("2000-01-01", "2000-01-02T23", freq="h")
+    real, calls = m.os.rename, []
+
+    def rn(a, b):
+        if not calls:  # a competing process publishes its store just before ours
+            calls.append(1)
+            m.create_store(path, ds, VARS, idx, times, source="synthetic", fingerprint="fp")
+        return real(a, b)
+
+    monkeypatch.setattr(m.os, "rename", rn)
+    m.create_store(path, ds, VARS, idx, times, source="synthetic", fingerprint="fp")
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["r.zarr"]  # no stray staging dirs
+    assert "hour_status" in xr.open_zarr(path, consolidated=False)
+
+
+def test_staging_dir_names_are_unique(m, tmp_path):
+    assert m._staging(tmp_path / "a.zarr") != m._staging(tmp_path / "a.zarr")
 
 
 def test_interrupted_block_is_redone_with_correct_values(m, tmp_path, monkeypatch):
