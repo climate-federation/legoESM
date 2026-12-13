@@ -647,26 +647,14 @@ class FV3DuoDynamicsModel:
     # DycoreProtocol
     # ------------------------------------------------------------------
 
-    def step(self, state, dt):
-        """Advance the bundled pytree by ``dt`` seconds (one fv_dynamics
-        call: ``k_split`` remaps over ``k_split * n_split`` acoustic
-        sub-steps).  Pure ``state -> state``; the input bundle is not
-        mutated.
-
-        Per-step HOST SYNC: ``check_nsplt_schedule`` inspects a concrete
-        output scalar (``np.asarray`` + ``bool``), so every ``step`` call
-        carries one device-to-host transfer that acts as a completion
-        barrier -- the step is jitted but NOT async-dispatch-pipelined.
-        This is the accepted cost of the C5 fail-closed guard (an nsplt
-        above NSPLT_MAX would otherwise under-advect tracers silently); a
-        future alternative is a fused in-graph check with a sticky
-        failure flag read at a coarser (segment) cadence."""
+    def _validate_state(self, state, *, where: str) -> None:
+        """Validate bundle keys and boundary storage_dtype uniformity."""
         if not isinstance(state, dict) or set(state) != set(
                 FV3_DUO_STATE_KEYS):
             got = sorted(state) if isinstance(state, dict) else type(
                 state).__name__
             raise ValueError(
-                f"FV3DuoDynamicsModel.step: state must be a dict with keys "
+                f"{where}: state must be a dict with keys "
                 f"{sorted(FV3_DUO_STATE_KEYS)}, got {got}. Build it with "
                 f"dcmip16_initial_state().")
         # BOUNDARY dtype guard (2026-08-28, triple-review fix): the phase
@@ -686,12 +674,26 @@ class FV3DuoDynamicsModel:
             if _ldt is not None and jnp.issubdtype(_ldt, jnp.inexact) \
                     and np.dtype(_ldt) != self._storage_dtype:  # timestep arg
                 raise TypeError(
-                    f"FV3DuoDynamicsModel.step: a state leaf is {np.dtype(_ldt)} "
+                    f"{where}: a state leaf is {np.dtype(_ldt)} "
                     f"but the configured storage_dtype is "
                     f"{self._storage_dtype} -- refusing a silent precision "
                     f"change. Cast the bundle to storage_dtype (a stray "
                     f"float32 IC, e.g. a bare jnp.zeros or a restart read, "
                     f"is the usual cause).")
+
+    def step(self, state, dt):
+        """Advance the bundled pytree by ``dt`` seconds (one fv_dynamics
+        call: ``k_split`` remaps over ``k_split * n_split`` acoustic
+        sub-steps).  Pure ``state -> state``; the input bundle is not
+        mutated.
+
+        Per-step HOST SYNC: ``check_nsplt_schedule`` inspects a concrete
+        output scalar (``np.asarray`` + ``bool``), so every ``step`` call
+        carries one device-to-host transfer that acts as a completion
+        barrier -- the step is jitted but NOT async-dispatch-pipelined.
+        For multi-step device-resident execution with one sync per segment,
+        use :meth:`make_segment_fn`."""
+        self._validate_state(state, where="FV3DuoDynamicsModel.step")
         out = self._step_fn(state["state"], state["press"], state["q"],
                             dt, state["omga"], state["nh"])
         # C5, on concrete outputs OUTSIDE jit: an nsplt above NSPLT_MAX
@@ -710,6 +712,98 @@ class FV3DuoDynamicsModel:
                 f"remap did not run (km <= 4?); this wrapper's state "
                 f"contract is temperature.")
         return {k: out[k] for k in FV3_DUO_STATE_KEYS}
+
+    def make_segment_fn(self, n_steps: int, dt: float, *,
+                        donate_state: bool = False):
+        """Return ``segment(state) -> state`` advancing ``n_steps`` dynamics
+        steps inside ONE compiled ``jax.lax.scan`` with a sticky in-graph
+        ``nsplt`` overflow flag checked ONCE at segment exit.
+
+        Eliminates the per-step host sync of :meth:`step` while preserving
+        the C5 fail-closed ``check_nsplt_schedule`` guard: if ANY step in
+        the segment exceeds ``NSPLT_MAX``, the sticky flag stays ``True``
+        and ``segment`` raises ``ValueError`` before returning the state.
+
+        ``segment.raw(state) -> (state, nsplt_exceeded, max_nsplt, last_pre_remap)``
+        exposes the un-jitted, non-donating scan for ``jax.grad`` callers.
+        ``donate_state=True`` is for forward-only runs where the caller
+        treats the input bundle as consumed.
+        """
+        n_s = int(n_steps)
+        if n_s < 1:
+            raise ValueError(
+                f"FV3DuoDynamicsModel.make_segment_fn: n_steps must be >= 1, "
+                f"got {n_steps!r}")
+        dt_f = float(dt)
+        if dt_f <= 0.0:
+            raise ValueError(
+                f"FV3DuoDynamicsModel.make_segment_fn: dt must be > 0, "
+                f"got {dt!r}")
+
+        def _one_step(st):
+            out = self._step_fn(
+                st["state"], st["press"], st["q"],
+                dt_f, st["omga"], st["nh"],
+            )
+            if out["pt_units"] != "K":
+                raise RuntimeError(
+                    f"fv_dynamics left pt in {out['pt_units']!r}, not K "
+                    "— the remap did not run (km <= 4?); this wrapper's "
+                    "state contract is temperature.")
+            nxt = {k: out[k] for k in FV3_DUO_STATE_KEYS}
+            step_exc = jnp.asarray(out["nsplt_exceeded"], dtype=jnp.bool_)
+            step_ns = jnp.asarray(out["nsplt"], dtype=jnp.int32)
+            pre_remap = out.get("pre_remap") if self.config.omega_diag else None
+            return nxt, step_exc, step_ns, pre_remap
+
+        def _raw_segment(state):
+            # Step 0 runs before lax.scan so optional None leaves (omga=None,
+            # or nh=None on nonhydrostatic runs) normalize to their concrete
+            # array pytree structure before entering the scan carry.
+            st0, exc0, ns0, pre0 = _one_step(state)
+            if n_s == 1:
+                return st0, exc0, ns0, pre0
+
+            def _scan_body(carry, _):
+                st, exceeded, max_nsplt, _prev_pre = carry
+                nxt, step_exc, step_ns, pre = _one_step(st)
+                return (
+                    nxt,
+                    jnp.logical_or(exceeded, step_exc),
+                    jnp.maximum(max_nsplt, step_ns),
+                    pre,
+                ), None
+
+            (final_state, any_exceeded, max_nsplt, last_pre), _ = jax.lax.scan(
+                _scan_body, (st0, exc0, ns0, pre0), xs=None, length=n_s - 1,
+            )
+            return final_state, any_exceeded, max_nsplt, last_pre
+
+        jit_kw: dict = {}
+        if donate_state:
+            jit_kw["donate_argnums"] = (0,)
+        if self.step_out_shardings is not None:
+            jit_kw["out_shardings"] = (self.step_out_shardings, None, None, None)
+        compiled_seg = jax.jit(_raw_segment, **jit_kw)
+
+        def segment(state):
+            self._validate_state(
+                state, where="FV3DuoDynamicsModel.make_segment_fn")
+            final_state, any_exceeded, max_nsplt, last_pre = compiled_seg(state)
+            check_nsplt_schedule(
+                {"nsplt_exceeded": any_exceeded, "nsplt": max_nsplt}
+            )
+            # Per-level maximum nsplt across the segment; last_pre_remap is the
+            # final step's pre-remap diagnostic when omega_diag=True, else None.
+            self.last_nsplt = np.asarray(max_nsplt)
+            self.last_pre_remap = last_pre
+            return final_state
+
+        segment.raw = _raw_segment
+        segment.n_steps = n_s
+        segment.dt = dt_f
+        segment.donate_state = bool(donate_state)
+        return segment
 
     # ------------------------------------------------------------------
     # Initial condition (slice 1: DCMIP16 baroclinic wave only)
