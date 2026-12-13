@@ -610,7 +610,7 @@ def _accumulation_dtype():
     return target
 
 
-def conservation_accumulator():
+def conservation_accumulator(ref=None):
     """Accumulator dtype for *budget* sums (mass, energy, tracer).
 
     Distinct from :func:`_accumulation_dtype` — promotes to ``float64``
@@ -623,6 +623,12 @@ def conservation_accumulator():
     precision and lets the "skip per-stage ``zero_mean_tendency`` when
     end-step fixer is on" scaling optimisation be lossless even in
     float32 storage/compute mode.
+
+    When *ref* (a JAX/NumPy array) is provided, float64 capability is
+    checked against *ref*'s dtype and placement device first so that
+    CPU-placed 64-bit computations on hosts whose default backend lacks
+    float64 (e.g., Apple Silicon MPS with CPU spectral fallback) keep
+    their full float64/complex128 accuracy.
 
     Returns f64 whenever x64 is enabled — a higher dtype than fp32 storage. The
     mass fixers KEEP the correction in f64 and add it to ``p_s`` WITHOUT rounding
@@ -645,8 +651,19 @@ def conservation_accumulator():
       boundary by :func:`core.precision.finalize_to_storage`, which re-casts
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
+    from legoesm.runtime.backend import supports_float64
     if jax.config.read("jax_enable_x64"):
-        return jnp.float64
+        if supports_float64():
+            return jnp.float64
+        if ref is not None:
+            dt = getattr(ref, "dtype", None)
+            if isinstance(ref, jax.core.Tracer):
+                if dt in (jnp.float64, jnp.complex128):
+                    return jnp.float64
+            elif getattr(ref, "committed", False):
+                dev = getattr(ref, "device", None)
+                if dev is not None and supports_float64(getattr(dev, "platform", None)):
+                    return jnp.float64
     return _accumulation_dtype()
 
 
@@ -1134,7 +1151,14 @@ def fix_energy_shallow_water(
 
     KE_target = E_old - PE_new
     KE_target = jnp.maximum(KE_target, _EPS_ENERGY)
-    scale = jnp.where(KE_new > _tiny(KE_new), jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _tiny(KE_new)
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     u_fixed = state_new.u.replace(data=u_new * scale)
     v_fixed = state_new.v.replace(data=v_new * scale)
@@ -1368,7 +1392,8 @@ def fix_moisture_hydrostatic(
     jax.Array : Moisture-conserving q_v with same shape as input.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return q_v * scale
 
 
@@ -1398,7 +1423,8 @@ def diagnose_moisture_correction(
     tracking finding.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return {
         "current_mass": current,
         "target_mass": target_moisture,
@@ -1625,7 +1651,8 @@ def fix_total_water(
     """
     total_q = sum(tracers[n] for n in water_names if n in tracers)
     current = compute_global_moisture(total_q, p_s, dsigma, grid)
-    scale = jnp.where(current > _tiny(current), target_total_water / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_total_water / jnp.where(_live, current, 1.0), 1.0)
 
     result = dict(tracers)
     for name in water_names:
@@ -2340,7 +2367,14 @@ def fix_energy_mpas(state_new, state_old, mesh, g=constants.g):
     E_old = KE_old + PE_old
 
     KE_target = jnp.maximum(E_old - PE_new, 0.0)
-    scale = jnp.where(KE_new > _TINY, jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _TINY
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     # ``scale`` is dimensionless — cast back so ``u`` keeps its storage dtype.
     scale = scale.astype(state_new.u.data.dtype)

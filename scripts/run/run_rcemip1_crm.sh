@@ -8,7 +8,7 @@
 # Two phases, matching how the reference result was produced:
 #
 #   spinup      128^2 x 100, dx = 4 km, dt = 6 s, RRTMGP radiation + clouds,
-#               Kessler microphysics, band-limited theta' seed, run to 60 days.
+#               Morrison microphysics, band-limited theta' seed, run to 60 days.
 #               Gets the domain to a convecting, statistically steady RCE
 #               state; checkpoints every day.
 #   production  restart from that checkpoint with RRTMGP + clouds and the
@@ -80,7 +80,14 @@ DRIVER_FLAGS=${DRIVER_FLAGS:-}
 # production leg inherits that bias. Set SPINUP_RAD=gray to trade fidelity for
 # wall-clock.
 SPINUP_RAD=${SPINUP_RAD:-rrtmgp}
-SPINUP_MICRO=${SPINUP_MICRO:-kessler}
+# Morrison (two-moment, with ice) is the spin-up default, matching production:
+# Kessler is warm-only, so a Kessler spin-up equilibrates with no ice
+# microphysics and no ice-radiative effect and hands that biased upper
+# troposphere to the production leg (#2784). SPINUP_MICRO=kessler remains an
+# explicit opt-out. --restart latest does not check which scheme wrote the
+# checkpoint: use a fresh SPINUP_OUT rather than resuming a Kessler spin-up
+# directory under this default.
+SPINUP_MICRO=${SPINUP_MICRO:-morrison}
 # Pass --clouds explicitly only for the band model, where it means something.
 # run_rcemip_plane.py defaults --clouds ON regardless, so this controls the
 # command line, not the cloud setting (use --no-clouds to actually disable).

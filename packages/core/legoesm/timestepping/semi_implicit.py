@@ -91,6 +91,12 @@ class SemiImplicitData(NamedTuple):
     sigma_range: jax.Array
 
 
+def _si_dtype(ref=None):
+    """Return float64 when x64 and native float64 hardware (or 64-bit *ref*) are active, else float32."""
+    from legoesm.core.conservation import conservation_accumulator
+    return conservation_accumulator(ref)
+
+
 def compute_tau_matrix(
     sigma_coord: SigmaCoordinate | HybridSigmaPressureCoordinate,
     T_ref: float,
@@ -145,16 +151,17 @@ def compute_tau_matrix(
     nlev = sigma_coord.n_levels
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
 
+    _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
     if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=jnp.float64)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
+        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
     else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=jnp.float64)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
+        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
         sigma_range = 1.0 - sigma_top
 
-    sigma_full = jnp.asarray(sigma_coord.sigma_full, dtype=jnp.float64)
-    p_ref = jnp.asarray(constants.p_ref, dtype=jnp.float64)
+    sigma_full = jnp.asarray(sigma_coord.sigma_full, dtype=_dt)
+    p_ref = jnp.asarray(constants.p_ref, dtype=_dt)
     p_full = sigma_full * p_ref  # reference full-level pressure (p_ref cancels)
 
     def adiabatic_of_D(D: jax.Array) -> jax.Array:
@@ -169,7 +176,7 @@ def compute_tau_matrix(
 
     # ``adiabatic_of_D`` is EXACTLY linear in D, so its Jacobian is the
     # operator matrix; dT'/dt = -tau @ D  =>  tau = -d(adiabatic)/dD.
-    dadiab_dD = jax.jacfwd(adiabatic_of_D)(jnp.zeros(nlev, dtype=jnp.float64))
+    dadiab_dD = jax.jacfwd(adiabatic_of_D)(jnp.zeros(nlev, dtype=_dt))
     return -dadiab_dD
 
 
@@ -236,16 +243,17 @@ def compute_Gamma_matrix(
 
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
 
+    _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
     if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=jnp.float64)
-        ln_ratio = jnp.asarray(sigma_coord.ln_ratio_ref, dtype=jnp.float64)
-        alpha_sb = jnp.asarray(sigma_coord.alpha_ref, dtype=jnp.float64)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
+        ln_ratio = jnp.asarray(sigma_coord.ln_ratio_ref, dtype=_dt)
+        alpha_sb = jnp.asarray(sigma_coord.alpha_ref, dtype=_dt)
+        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
     else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=jnp.float64)
-        ln_ratio = jnp.asarray(sigma_coord.ln_ratio, dtype=jnp.float64)
-        alpha_sb = jnp.asarray(sigma_coord.alpha, dtype=jnp.float64)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
+        ln_ratio = jnp.asarray(sigma_coord.ln_ratio, dtype=_dt)
+        alpha_sb = jnp.asarray(sigma_coord.alpha, dtype=_dt)
+        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
         sigma_range = 1.0 - sigma_top
 
     if tau is None:
@@ -336,11 +344,12 @@ def precompute_si_matrices(
     Gamma = compute_Gamma_matrix(sigma_coord, T_ref, tau=tau)
 
     # Eigenvalues of -nabla^2: n(n+1)/a^2
-    ns = jnp.arange(n_max + 1, dtype=jnp.float64)
+    _dt = _si_dtype(getattr(grid, "Pnm", None))
+    ns = jnp.arange(n_max + 1, dtype=_dt)
     eigenvalues = ns * (ns + 1) / a**2
 
     # Build (I + alpha^2 * dt^2 * eigenvalue[n] * Gamma) for each n
-    I = jnp.eye(nlev, dtype=jnp.float64)
+    I = jnp.eye(nlev, dtype=_dt)
     coeff = alpha**2 * dt**2
 
     # Vectorized construction
@@ -348,11 +357,11 @@ def precompute_si_matrices(
 
     # Store dsigma and sigma_range for lnps correction
     if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=jnp.float64)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
+        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
     else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=jnp.float64)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
+        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
         sigma_range = 1.0 - sigma_top
 
     return SemiImplicitData(
@@ -552,8 +561,9 @@ def ssp_rk3_step_si(
                 + b.astype(jnp.real(yi).dtype) * yi),
             state, y_step), None
 
-    weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=jnp.float64),
-               jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=jnp.float64))
+    _dt = _si_dtype(si_data.Gamma)
+    weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=_dt),
+               jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt))
     # scan needs a type-stable carry; a lane whose SI matrices promote the
     # state (complex64 state, float64 matrices) keeps the unrolled stages.
     out = jax.eval_shape(lambda y: _stage(y, (weights[0][1], weights[1][1]))[0],

@@ -346,6 +346,15 @@ class SWConfig(NamedTuple):
     sponge_del2_top_layers: int = 0
     sponge_del2_top_factor: float = 8.0
     sponge_d2_top: float = 0.0
+    #: FV3 namelist ``d_con`` (appended last: positional construction is
+    #: unchanged): the dissipative-heating coefficient.  ``d_con > 1e-5``
+    #: turns on d_sw5's ``ub``/``vb`` strips and d_sw6's ``heat_source``
+    #: block (sw_core.F90:1824-1835, :1953-1986) and dyn_core's
+    #: accumulate / ``del2_cubed`` / ``pt += heat/(cp*delp*pkz)`` closure
+    #: (dyn_core.F90:318-321, :1280-1286, :1754-1777), hydrostatic arm
+    #: only.  0.0 (DEFAULT, every oracle deck) skips all of it -- bitwise
+    #: the pre-d_con step.
+    d_con: float = 0.0
 
     @classmethod
     def from_mapping(cls, cfg) -> SWConfig:

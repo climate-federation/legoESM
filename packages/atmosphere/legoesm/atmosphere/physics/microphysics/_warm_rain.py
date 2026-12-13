@@ -1515,6 +1515,27 @@ def _div_gated_tangent_jvp(primals, tangents):
     return r, jnp.where(live, t, jnp.zeros_like(t))
 
 
+def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
+    """MG2 conservation of snow number (micro_mg2_0.F90:1785-1801): the
+    self-aggregation sink ``nsagg`` (<= 0) may take ``N_s`` plus this step's
+    number sources ``nsrc``.  Returns ``(limited nsagg, skipped)``.
+
+    The ratio rescales the sink, so it is applied only where the sink is
+    non-zero.  With ``nsagg == 0`` there is nothing to rescale, and a negative
+    ``nsrc`` there (never the case in the Fortran) made the ratio
+    ``0 * (negative / 0)`` = NaN.  ``skipped`` marks those cells (limiter
+    triggered, sink zero): a non-zero count is an upstream sign error in a
+    snow-number source.  Forward bitwise unchanged wherever ``nsagg != 0``
+    (either sign) and for NaN inputs.
+    ``live`` gates the ratio's tangent (:func:`div_gated_tangent`)."""
+    N_avail = jnp.clip(N_s, 0.0)
+    trig = (-nsagg - nsrc) * dt > N_avail
+    act = trig & (nsagg != 0.0)
+    ratio = div_gated_tangent(N_avail / dt + nsrc,
+                              jnp.where(act, -nsagg, 1.0), live) * omsm
+    return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
+
+
 def mg2_absent_gradient_gate(x, mass):
     """``x`` unchanged in value; held constant for the gradient where the
     hydrometeor ``mass`` [kg/kg] is below ``MG2_QSMALL`` (MG2's own "absent"
@@ -2636,8 +2657,9 @@ def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):
 
     KNOWN DIFFERENCE (RULE 5): with ``width > 0``
     (``MorrisonConfig.mg2_qi_limit_width``) the factor is the LogSumExp
-    smooth minimum of 1 and that ratio, which never exceeds the hard
-    ``min(1, ratio)``, so q_i still cannot go negative; it trims the sinks by
+    smooth minimum of 1 and that ratio, floored at 0, so it lies in
+    ``[0, min(1, ratio)]``: q_i still cannot go negative and a limited sink
+    never changes sign (exactly 0 at no stock and no source); it trims the sinks by
     up to ``width ln 2`` where the ratio is near 1 and is 1 to rounding far
     from it (measured gaps: test_mg2_ice_snow_oracle.py).  ``width = 0`` is
     MG2's hard form exactly.  Default width 0.01 approved by user 2026-10-21.
@@ -2657,7 +2679,13 @@ def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):
                                          q_avail >= MG2_QSMALL) * omsm,
                   1.0e30)
     if width > 0.0:
-        return smooth_min(jnp.ones_like(r), r, 1.0 / width)
+        # max(., 0): the smooth min of 1 and r = 0 (no stock, no source) is
+        # -3.7e-46 at width 0.01, not 0; MG2's ratio is >= 0.  A negative
+        # factor turns the scaled sinks into sources of the opposite sign
+        # (ice autoconversion number then feeds snow NEGATIVE number, and
+        # the snow-number limiter divides by a zero aggregation sink:
+        # 0 * inf = NaN, T31 CAM6 spectral run 2026-12-01).
+        return jnp.maximum(smooth_min(jnp.ones_like(r), r, 1.0 / width), 0.0)
     return jnp.where((snk - src) * dt > q_avail, r, 1.0)
 
 

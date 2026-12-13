@@ -109,3 +109,73 @@ def test_traced_rdgrft_reverse_mode_matches_central_differences():
         if g == 0.0 or not relative <= 1.0e-6:
             failures.append((name, index, g, fd, relative))
     assert failures == []
+
+
+def _shift_inputs():
+    from legoesm.ice import ridging as rdg
+
+    s, divu, delta, sst, sss = o6._inputs()
+    st = {k: jnp.asarray(v, jnp.float64) for k, v in s.items()}
+    zdivu, zdelt = jnp.asarray(divu), jnp.asarray(delta)
+    cn = 0.5 * 0.5 * (zdelt - jnp.abs(zdivu)) - jnp.minimum(zdivu, 0.0)
+    prep = rdg._rdgrft_prep(st["a_i"], st["v_i"], st["ato_i"], cn, cn + zdivu, o6.RDG_CFG)
+    cells = jnp.ones((o6.JPI, o6.JPJ), bool).at[:o6.NN_HLS].set(False).at[:, :o6.NN_HLS].set(False)
+    return st, cells, tuple(prep), jnp.asarray(sst), jnp.asarray(sss), jnp.asarray(o6.HI_MAX)
+
+
+def test_traced_shift_skips_the_donor_loop_only_when_no_cell_donates():
+    from legoesm.ice import ridging as rdg
+
+    def shift(st, cells, prep, sst, sss, hi_max):
+        return rdg._rdgrft_shift(st, cells, prep, sst, sss, hi_max, o6.RDG_CFG)
+
+    x0 = _shift_inputs()
+    closed = jax.make_jaxpr(shift)(*x0)
+    top = closed.jaxpr.eqns
+    loops = ("scan", "while")  # a static-trip fori_loop traces to scan
+    assert not [e for e in top if e.primitive.name in loops]
+    # lax.cond(pred, run, skip) traces with branches[0] = skip (empty), branches[1] = run.
+    guarded = [n for n, e in enumerate(top) if e.primitive.name == "cond"
+               and [len(b.jaxpr.eqns) == 0 for b in e.params["branches"]] == [True, False]
+               and any(q.primitive.name in loops for q in e.params["branches"][1].jaxpr.eqns)]
+    assert len(guarded) == 1
+    branch_index = closed.jaxpr.replace(eqns=top[:guarded[0]], outvars=[top[guarded[0]].invars[0]])
+
+    st, cells, prep, sst, sss, hi_max = x0
+    apartf, cg = prep[0], prep[8]
+    jpl = st["a_i"].shape[-1]
+    i, j = (int(v) for v in np.argwhere(np.asarray(
+        cells & (cg > 0.0) & (apartf[..., 1:] > 0.0).all(axis=-1)))[0])
+    open_only = jnp.zeros_like(apartf).at[..., 0].set(1.0)
+    cg_all = jnp.full_like(cg, 1.0e-4)
+
+    def case(cells_=cells, apartf_=apartf, cg_=cg):
+        p = list(prep)
+        p[0], p[8] = apartf_, cg_
+        return st, cells_, tuple(p), sst, sss, hi_max
+
+    # Each skip case removes exactly one factor of the donor mask; "disjoint" has
+    # every factor somewhere but never all three in one cell (cell 0,0 is halo).
+    cases = [("donors", case(), True),
+             ("no closing", case(cg_=jnp.zeros_like(cg).at[i, j].set(-0.0)), False),
+             ("only open water", case(apartf_=open_only, cg_=cg_all), False),
+             ("no cells", case(cells_=jnp.zeros_like(cells), cg_=cg_all), False),
+             ("disjoint", case(apartf_=open_only.at[0, 0, 1:].set(0.2).at[i, j, 1:].set(0.2),
+                               cg_=jnp.zeros_like(cg).at[0, 0].set(1.0e-4).at[i, j + 1].set(1.0e-4)),
+              False)]
+    cases += [(f"only category {jl1}",
+               case(apartf_=jnp.zeros_like(apartf).at[i, j, jl1 + 1].set(apartf[i, j, jl1 + 1]),
+                    cg_=jnp.zeros_like(cg).at[i, j].set(cg[i, j])), True)
+              for jl1 in range(jpl)]
+
+    jitted = jax.jit(shift)
+    for label, x, runs in cases:
+        taken = jax.core.eval_jaxpr(branch_index, closed.consts, *jax.tree_util.tree_leaves(x))[0]
+        assert int(taken) == int(runs), label
+        with jax.disable_jit():  # eager: the Python donor loop always runs
+            eager = shift(*x)
+        compiled = jitted(*x)
+        assert bool((eager["a_i"] != x[0]["a_i"]).any()) == runs, label
+        for k in eager:
+            np.testing.assert_array_equal(np.asarray(compiled[k]).view(np.uint64),
+                                          np.asarray(eager[k]).view(np.uint64), err_msg=f"{label}: {k}")

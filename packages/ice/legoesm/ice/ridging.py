@@ -1339,7 +1339,11 @@ def _rdgrft_shift(s: dict, cells, prep, sst, sss, hi_max, cfg: SI3RdgrftConfig) 
             donor(jl1)
             return dict(s)
 
-        s.update(jax.lax.fori_loop(0, jpl, body, dict(s)))
+        # Every donor write is masked by ``ll``, so a pass with no donating
+        # cell (most passes: only ``ato_i`` still opens) skips the loop.
+        any_donor = jnp.any(cells & (cg > 0.0) & jnp.any(apartf[..., 1:] > 0.0, axis=-1))
+        s.update(jax.lax.cond(any_donor, lambda c: jax.lax.fori_loop(0, jpl, body, c),
+                              lambda c: c, dict(s)))
     else:
         for jl1 in range(jpl):  # :722
             donor(jl1)

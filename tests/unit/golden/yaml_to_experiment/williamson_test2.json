@@ -32,7 +32,7 @@
   "bechtold_dx_m": 0.0,
   "bechtold_enable_cmt": null,
   "bechtold_epsilon_deep": 0.00175,
-  "bechtold_ifs_enthalpy_conservation": false,
+  "bechtold_ifs_enthalpy_correction": "exact",
   "bechtold_ifs_hard_switches": false,
   "bechtold_ifs_openifs_cloud_top_fixer": false,
   "bechtold_ifs_shallow_nosupply": "zero",

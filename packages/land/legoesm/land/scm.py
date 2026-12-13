@@ -138,7 +138,8 @@ class LandColumnModel:
                 start_day_of_year=start_day_of_year,
             )
         if isinstance(config, LandConfig):
-            state = _init_slab_land_state(ncol, T_soil_init, W_bucket_init)
+            state = _init_slab_land_state(ncol, T_soil_init, W_bucket_init,
+                                          two_layer_soil=config.two_layer_soil)
             return cls(
                 step_fn=step_land, state=state, config=config,
                 forcing=forcing, dt=dt, u_min=u_min, multilayer=False, lat=lat,
@@ -205,8 +206,13 @@ class LandColumnModel:
         )
 
 
-def _init_slab_land_state(ncol, T_soil_init, W_bucket_init):  # noqa: N803
-    """Build a slab :class:`~legoesm.land.state.LandState` for ``ncol`` columns."""
+def _init_slab_land_state(ncol, T_soil_init, W_bucket_init,  # noqa: N803
+                          two_layer_soil=False):
+    """Build a slab :class:`~legoesm.land.state.LandState` for ``ncol`` columns.
+
+    ``two_layer_soil``: also carry the lower soil layer, started at
+    ``T_soil_init`` (``LandConfig.two_layer_soil``).
+    """
     from legoesm.core.field import Field
     from legoesm.land import LandState
 
@@ -218,4 +224,5 @@ def _init_slab_land_state(ncol, T_soil_init, W_bucket_init):  # noqa: N803
         W_bucket=field("W_bucket", W_bucket_init, "kg/m2"),
         snow_depth=field("snow_depth", 0.0, "kg/m2"),
         snow_age=field("snow_age", 0.0, "s"),
+        T_soil_low=field("T_soil_low", T_soil_init, "K") if two_layer_soil else None,
     )
