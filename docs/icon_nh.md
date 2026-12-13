@@ -454,6 +454,22 @@ array_equal to the previous head).  The strict predicate also rejects
 non-finite trajectory winds and mass fluxes (codex r11: a NaN horizontal
 mass flux made the outflow test false).
 
+Optional positive-definite vertical limiter (user decision 2026-12-13):
+`ICONTracerConfig.positive_definite_limiter` applies ICON's
+`vflx_limiter_pd` (`itype_vlimit = 3`) to the PPM flux, through the shared
+`legoesm.core.positive_definite.limit_column_fluxes` (docs/positive_definite_limiter.md).
+Smoothing is the existing `limiter_width`.  Default OFF, matching ICON's
+namelist default (`itype_vlimit = 1`); vote r13 author / codex / Inkling
+A / A / A.  With it on, every r6-r12 counterexample keeps q >= 0, in float64
+and with float32 tracer storage, in both Marchuk orders; r11 / r12 went to
+-0.125 / -3.75e-6 without it.  With it on, physical runs change only where
+the limiter acts (r < 1 near zero-tracer regions): DCMIP 1-1 max diff 3.4e-21
+(width 0) / 6.8e-21 (1e-3) in tracer 0; JW tracers 5.0e-41.  With it off
+(the default), runs are bitwise unchanged.  Known limit, shared with ICON:
+at |Courant| > 1 it throttles a uniform tracer (r8: q = 1 -> 0.643).  The
+refusal guard stays (vote r13 A / A / A) and now also floors the
+start-of-step air mass, a divisor of the PPM Courant fractions.
+
 Detail votes (author / codex / Inkling 2 Mini; GLM was not reachable from
 this session): refusal threshold 1e-12 of the column mean (A / A / B=1e-10:
 A); fixed float64 transport dtype rather than the precision policy's

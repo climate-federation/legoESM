@@ -668,3 +668,122 @@ def test_strict_predicate_rejects_nonfinite_transport_fluxes(dcmip11, field):
     assert not bool(tr.inadmissible_transport_step(prep, m0, m0, 300.0, 0.0, g, cfg))
     bad = prep._replace(**{field: getattr(prep, field).at[3, 2].set(jnp.nan)})
     assert bool(tr.inadmissible_transport_step(bad, m0, m0, 300.0, 0.0, g, cfg))
+
+
+def _flat_prep(g, F):
+    zero_e = jnp.zeros((g.n_edges, F.shape[1] - 1), F.dtype)
+    return nh.ICONPrepAdv(vn_traj=zero_e, mass_flx_me=zero_e, mass_flx_ic=F)
+
+
+def test_drained_selected_intermediate_alone_fails_only_its_order(fp32_columns):
+    """Codex r12 MEDIUM: start-of-step and final air masses healthy, the
+    vertical-first intermediate of one layer 1e-14 of the column mean (below
+    DRAINED_LAYER_RTOL), the horizontal-first one healthy: only the
+    vertical-first order is refused, by the intermediate-mass floor alone."""
+    g, _ = fp32_columns
+    t = 1e-14
+    a = (1.0 - t) / 3.0
+    F1 = -(1.0 - t)
+    F = jnp.tile(jnp.asarray([[0.0, F1, F1 + a, F1 + 2 * a, 0.0]]), (g.n_cells, 1))
+    m = jnp.ones((g.n_cells, 4))
+    cfg = tr.ICONTracerConfig()
+    m_v, m_h = tr.intermediate_airmass(F, m, m, 1.0)
+    assert 0.0 < float(m_v[0, 0]) < tr.DRAINED_LAYER_RTOL and float(m_h.min()) > 0.5
+    assert bool(tr.inadmissible_transport_step(_flat_prep(g, F), m, m, 1.0, 1.0, g, cfg))
+    assert not bool(tr.inadmissible_transport_step(_flat_prep(g, F), m, m, 1.0, 0.0, g, cfg))
+
+
+def test_drained_start_of_step_layer_fails_the_step(fp32_columns):
+    """Inkling advisory (vote r13 A/A/A): a start-of-step layer below the floor
+    (a divisor of the PPM Courant fractions) is refused even when the selected
+    intermediate and final air masses are healthy."""
+    g, _ = fp32_columns
+    t = 1e-16
+    F = jnp.tile(jnp.asarray([[0.0, -0.5, 0.5, 0.0]]), (g.n_cells, 1))
+    m = jnp.tile(jnp.asarray([[1.0, t, 1.0]]), (g.n_cells, 1))
+    m_v, _ = tr.intermediate_airmass(F, m, m, 1.0)
+    assert float(m_v.min()) > 0.4
+    assert bool(tr.inadmissible_transport_step(_flat_prep(g, F), m, m_v, 1.0, 1.0, g,
+                                               tr.ICONTracerConfig()))
+
+
+#: float64 replays of codex r11 / r12 (the r12 one above the refusal floor)
+_FP64_CASES = {
+    "r11": ([0.0, float(np.float32(0.191)), 0.0], [1, 1.0000965595245361, 5],
+            [0, 1, 0.016188746318221092, 0], 1.016553282737732),
+    "r12": ([0.0, float(np.float32(0.191)), 0.0], [1, 1.0000965595245361, 5],
+            [0, 1, 0.01618874632549705, 0], 1.016553282737732),
+}
+
+
+@pytest.mark.parametrize("width", [0.0, 1e-3])
+@pytest.mark.parametrize("case", sorted(_FP32_CASES) + sorted(_FP64_CASES))
+def test_positive_definite_limiter_keeps_q_nonnegative_r6_to_r12(case, width):
+    """ICON's vflx_limiter_pd (itype_vlimit = 3; shared core limiter) on the
+    PPM flux: every r6-r12 counterexample keeps q >= 0 in float64 (r11 /
+    r12: -0.125 / -3.75e-6 without it); tracer mass conserved."""
+    if case in _FP64_CASES:
+        q, m, F, dt = _FP64_CASES[case]
+    else:
+        q, m, F, dt, _ = _FP32_CASES[case]
+        q, m, F = ([float(np.float32(x)) for x in v] for v in (q, m, F))
+    q, m, F = (jnp.asarray([x], jnp.float64) for x in (q, m, F))
+    mn = m + dt * (F[:, 1:] - F[:, :-1])
+    cfg = tr.ICONTracerConfig(positive_definite_limiter=True, limiter_width=width,
+                              upwind_width=width)
+    qn = tr.vertical_step(q, F, m, mn, dt, jnp.ones_like(m), cfg)
+    assert float(qn.min()) >= 0.0, qn
+    np.testing.assert_allclose(float(jnp.sum(qn * mn)), float(jnp.sum(q * m)), rtol=1e-14)
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+@pytest.mark.parametrize("case", sorted(_FP32_CASES))
+def test_positive_definite_limiter_fp32_storage_both_orders(fp32_columns, case, even):
+    """Same, through the real step with float32 tracer storage, both orders."""
+    from types import SimpleNamespace
+    g, pinv = fp32_columns
+    q, m, F, dt, _ = _FP32_CASES[case]
+    nC, nlev = g.n_cells, len(q)
+    col = lambda x, d: jnp.tile(jnp.asarray([x], d), (nC, 1))  # noqa: E731
+    q32, F32 = col(q, jnp.float32), col(F, jnp.float32)
+    m64 = col(m, jnp.float32).astype(jnp.float64)
+    mn64 = m64 + dt * (F32.astype(jnp.float64)[:, 1:] - F32.astype(jnp.float64)[:, :-1])
+    met = SimpleNamespace(ddqz_z_full=jnp.ones((nC, nlev), jnp.float32))
+    qn = tr.advect_tracers(q32[:, :, None], _flat_prep(g, F32), m64, mn64, jnp.float32(dt),
+                           even, g, met, pinv,
+                           tr.ICONTracerConfig(positive_definite_limiter=True))[:, :, 0]
+    assert qn.dtype == jnp.float32 and float(qn.min()) >= 0.0, qn[0]
+
+
+#: measured 2026-12-13 (float64, width 1e-3 default)
+_R8_PD_MIN = 0.6428571769169399
+
+
+def test_positive_definite_limiter_recorded_free_stream_loss_above_courant_one():
+    """KNOWN DIFFERENCE (shared with ICON's vflx_limiter_pd): the limiter
+    compares a layer's outflow with its content only, so in a multi-cell sweep
+    (|Courant| > 1) it throttles a uniform tracer (r8: q = 1 -> recorded
+    minimum below).  Off by default (ICON itype_vlimit = 1; vote r13 A/A/A)."""
+    q, m, F, dt, _ = _FP32_CASES["r8_split_sums"]
+    q, m, F = (jnp.asarray([x], jnp.float64) for x in (q, m, F))
+    mn = m + dt * (F[:, 1:] - F[:, :-1])
+    qn = tr.vertical_step(q, F, m, mn, dt, jnp.ones_like(m),
+                          tr.ICONTracerConfig(positive_definite_limiter=True))
+    np.testing.assert_allclose(float(qn.min()), _R8_PD_MIN, rtol=1e-6, atol=1e-12)
+    off = tr.vertical_step(q, F, m, mn, dt, jnp.ones_like(m), tr.ICONTracerConfig())
+    np.testing.assert_allclose(np.asarray(off), 1.0, rtol=1e-12)
+
+
+def test_icon_vertical_transport_calls_the_shared_limiter(monkeypatch):
+    from legoesm.core import positive_definite as pd
+    calls = []
+    real = pd.limit_column_fluxes
+    monkeypatch.setattr(pd, "limit_column_fluxes",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    q = jnp.asarray([[0.0, 1.0, 0.0]])
+    m, F = jnp.ones((1, 3)), jnp.asarray([[0.0, 0.5, -0.4, 0.0]])
+    mn = m + (F[:, 1:] - F[:, :-1])
+    tr.vertical_step(q, F, m, mn, 1.0, m, tr.ICONTracerConfig())
+    assert not calls                                            # off by default
+    tr.vertical_step(q, F, m, mn, 1.0, m, tr.ICONTracerConfig(positive_definite_limiter=True))
+    assert calls

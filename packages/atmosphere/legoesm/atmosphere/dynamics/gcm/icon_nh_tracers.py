@@ -52,6 +52,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core import operators_icon as op
+from legoesm.core import positive_definite as pd
 from legoesm.core.smooth import smooth_min_c1, smoothstep_cubic, validate_smoothing_width
 
 #: ICON lsq_lin_set (mo_interpol_config): linear fit, 3 neighbours, weights 1/d^2
@@ -99,6 +100,11 @@ class ICONTracerConfig(NamedTuple):
     # semi-monotone limiter (cell mean kept; identity where the parabola is
     # already >= 0).  "none" = ICON.  See ``_positive_parabola``.
     vertical_positivity: str = "parabola_scaling"
+    # ICON itype_vlimit = 3 (IFLUXL_VPD, vflx_limiter_pd) applied after the
+    # PPM flux, via the shared legoesm.core.positive_definite (same switch
+    # name for every dycore's tracer config).  ICON's own default is
+    # semi-monotone only (itype_vlimit = 1); legoESM default: see docs.
+    positive_definite_limiter: bool = False
     upwind_width: float = 1e-3           # [m/s] RULE 5 (same as the dycore)
     limiter_width: float = 1e-3          # [-]   RULE 5 (ratios / mixing-ratio units)
 
@@ -114,6 +120,8 @@ def validate_tracer_config(cfg: ICONTracerConfig) -> None:
         raise ValueError(f"vertical_limiter {cfg.vertical_limiter!r}")
     if cfg.vertical_positivity not in ("parabola_scaling", "none"):
         raise ValueError(f"vertical_positivity {cfg.vertical_positivity!r}")
+    if not isinstance(cfg.positive_definite_limiter, bool):
+        raise ValueError(f"positive_definite_limiter {cfg.positive_definite_limiter!r}: bool")
     validate_smoothing_width("upwind_width", cfg.upwind_width)
     validate_smoothing_width("limiter_width", cfg.limiter_width)
     if cfg.limiter_width > 1.0:
@@ -217,8 +225,7 @@ def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
         # where the selection switches); min(1, ratio) is the RULE 5 switch.
         p_m = jnp.sum(jnp.maximum(0.0, flux[grid.c2e] * grid.geofac_div[:, :, None] * dt),
                       axis=1)
-        ratio = q * rhodz_now / (p_m + _WP_EPS)
-        r_m = smooth_min_c1(ratio, 1.0, cfg.limiter_width)
+        r_m = pd.flux_factor(q * rhodz_now, p_m, cfg.limiter_width, _WP_EPS)
         e2c = grid.e2c
         flux = jnp.where(flux >= 0.0, flux * r_m[e2c[:, 0]], flux * r_m[e2c[:, 1]])
     return flux
@@ -479,6 +486,8 @@ def intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt):
 def vertical_step(q, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig):
     """Vertical PPM half step: ``(q m_now + dt dF_tracer) / m_new``."""
     fl = vertical_tracer_flux(q, mass_flx_ic, m_now, dt, dz, cfg)
+    if cfg.positive_definite_limiter:
+        fl = pd.limit_column_fluxes(q * m_now, fl, dt, width=cfg.limiter_width)
     return _qdiv(q * m_now + dt * (fl[:, 1:] - fl[:, :-1]), m_new)
 
 
@@ -554,9 +563,12 @@ def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
                | jnp.any(~(airmass_now > 0.0)) | ~(jnp.asarray(dt) > 0.0)
                | ~jnp.isfinite(jnp.asarray(dt)) | ~jnp.all(jnp.isfinite(airmass_new))
                | ~jnp.all(jnp.isfinite(airmass_now)))
-    # drained layers (see DRAINED_LAYER_RTOL): selected intermediate and final
+    # drained layers (see DRAINED_LAYER_RTOL): start-of-step (a divisor of the
+    # PPM Courant fractions; vote r13 A/A/A), selected intermediate and final
+    # (the intermediate of the order not taken divides nothing)
     floor = DRAINED_LAYER_RTOL * jnp.mean(airmass_now, axis=1, keepdims=True)
-    bad_mid = bad_mid | jnp.any(m_sel < floor) | jnp.any(airmass_new < floor)
+    bad_mid = (bad_mid | jnp.any(airmass_now < floor) | jnp.any(m_sel < floor)
+               | jnp.any(airmass_new < floor))
     # non-finite transport fluxes (codex r11: a NaN horizontal mass flux made
     # the outflow test below false, so the guard stayed off)
     bad_mid = bad_mid | ~jnp.all(jnp.array(
@@ -598,8 +610,11 @@ def guard_inadmissible(tree, bad, inputs=()):
         "mass-flux Courant number >= 1 against the horizontal mass increment), "
         "or a final air mass is non-positive, or a cell's horizontal air "
         "outflow reaches the air mass the horizontal sweep starts from (less "
-        "the limiter's smoothing band: horizontal Courant number >= 1); "
-        "shorten the step")
+        "the limiter's smoothing band: horizontal Courant number >= 1), or a "
+        "layer's start-of-step, selected intermediate or final air mass is "
+        "below DRAINED_LAYER_RTOL of its column's mean layer mass (drained "
+        "layer), or dt, an air mass, a trajectory wind or a mass flux is "
+        "non-finite; shorten the step")
     floating = lambda x: (x is not None and  # noqa: E731
                           jnp.issubdtype(jnp.result_type(x), jnp.floating))
     anchor = [jnp.asarray(x) for x in jax.tree.leaves(inputs) if floating(x)]
