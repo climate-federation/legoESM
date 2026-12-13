@@ -323,7 +323,8 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                 # over the sub-steps (n_sub updates of an inventory of at
                 # most |W0| + n_sub sink dts: 8 n_sub ulp of that).
                 take = sink * dts
-                eps = jnp.finfo(take.dtype).eps
+                # the inventory update's precision (not the source's)
+                eps = jnp.finfo(jnp.result_type(Wk, take)).eps
                 tol = 8.0 * n_sub * eps * (jnp.abs(W0[k]) + n_sub * take)
                 deficit = jnp.maximum(deficit, jnp.max(
                     take - jnp.maximum(Wk, 0.0) - tol))

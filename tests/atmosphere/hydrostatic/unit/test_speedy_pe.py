@@ -810,6 +810,33 @@ def test_infeasible_air_sink_is_refused_without_tracers(setup):
     assert float(c.tracer_sink_deficit) > 0.0
 
 
+def test_failed_step_keeps_the_published_physics_outputs(setup):
+    """An exception AFTER the physics produced new outputs (here the dycore
+    rejecting an undeclared tracer tendency) leaves the last committed
+    carry and the published physics state untouched (codex round 3)."""
+    grid, sigma, cfg, _ = setup
+    s = sp.speedy_rest_state(grid, sigma)
+    z = jnp.zeros_like(s.vor_hat.data)
+    tend = s._replace(vor_hat=s.vor_hat.replace(data=z),
+                      div_hat=s.div_hat.replace(data=z),
+                      T_hat=s.T_hat.replace(data=z),
+                      lnps_hat=s.lnps_hat.replace(data=z[:, 0]))
+    bad = tend._replace(tracers={"undeclared": jnp.zeros((48, 96, 8))})
+
+    def good_phys(state, grid_, sigma_, phys_state=None, forcing=None):
+        return tend, "committed"
+
+    def bad_phys(state, grid_, sigma_, phys_state=None, forcing=None):
+        return bad, "from-the-failed-step"
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    s1 = m.step(s, 2400.0, physics_fn=good_phys, phys_state="in")
+    carry = m.carry
+    assert m._phys_state == "committed"
+    with pytest.raises(ValueError, match="undeclared"):
+        m.step(s1, 2400.0, physics_fn=bad_phys, phys_state="in")
+    assert m._phys_state == "committed" and m.carry is carry
+
+
 def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
     """A step whose air export needs more sub-steps than configured (the
     uniform tracer would meet the limiter) is refused by step()."""
