@@ -36,7 +36,9 @@ _make_driver = _load("test_ec_site_run", _DRIVER_TEST_PY)._make_driver
 @pytest.fixture(scope="module")
 def cal():
     sys.argv = [sys.argv[0], "/dev/null", "/dev/null"]   # plotter reads argv at import
-    return _load("calibrate_ec_site_canopy", _CAL_PY)
+    mod = _load("calibrate_ec_site_canopy", _CAL_PY)
+    mod.E._SOIL_SPINUP_DAYS = 2           # the synthetic driver is 21 days long
+    return mod
 
 
 @pytest.fixture(scope="module")

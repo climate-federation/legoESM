@@ -143,7 +143,8 @@ class TestSupportedMatrix:
         # (tracer_transport_spectral landed without bumping this count, CI
         # dark) while this assertion still said 17; fv3_duo_primitive_
         # equations (the certified duo-cube lane) makes it 19.
-        assert len(ATMOSPHERE_MATRIX) == 17
+        # + speedy_primitive_equations (the SPEEDY dycore, speedy_pe.py) = 18.
+        assert len(ATMOSPHERE_MATRIX) == 18
         assert len(OCEAN_MATRIX) == 5
 
     def test_canonical_solver_names_helper(self):
