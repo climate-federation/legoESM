@@ -312,3 +312,22 @@ def test_infeasible_lagged_sink_is_reported(case):
     _, _, d3 = fv.transport_step(Wn, Pi0, still, m, sigma, dt, 2, 0.05,
                               source={"q": sink_n})
     assert float(d3) == 0.0
+
+
+def test_exactly_draining_sink_is_not_a_deficit(case):
+    """A sink that removes exactly the cell's mass (sink = W / dt) is feasible:
+    the round-off of sink * dt (here +1.1e-16 Pa in binary64) is not reported
+    as a deficit (review 2755)."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 2400.0
+    still, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
+    Pi0 = ps0[..., None] * ds
+    w = 0.6460176991150443
+    assert (w / dt) * dt - w > 0.0                 # the round-off case
+    W = jnp.zeros_like(Pi0).at[3, 4, 5].set(w)
+    sink = -W / dt
+    W1, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 1, 0.05,
+                                 source={"q": sink})
+    assert float(d) == 0.0
+    assert abs(float(W1["q"][3, 4, 5])) <= 1e-15

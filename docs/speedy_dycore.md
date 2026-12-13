@@ -184,16 +184,29 @@ How it works:
   leapfrog tendency. As one, SPEEDY's sequential RAW filter damps it: a
   constant source grows p_s by 0.9884 of itself per step, while the tracer
   step adds all of it, so the difference left through the surface flux.
-  Instead `speedy_physics_lnps_increment` adds `ln(1 + dt S_col / p_s)`
-  (spectrally truncated, l = 0 shifted so the global air increment is
+  Instead `speedy_physics_lnps_increment` adds
+  `ln(1 + dt S_col / (p_s sum(dsigma)))` (spectrally truncated, l = 0
+  shifted so the global increment of the modelled air `p_s sum(dsigma)` is
   exactly `dt int S_col dA`) once per step, after the filter, to BOTH stored
   levels. The filter never sees it as curvature, and the n -> n+1 air change
   carries exactly the tracer step's source. The local truncation residual
   is moved by the consistent horizontal fluxes (tracer mass conserved).
-  - Test: a constant uniform ln p_s source through startup and leapfrog
-    grows the air by exactly dt x source each step, and changes a
-    vertically varying q by <= 1e-12 relative to the same run without the
-    source (3e-4 before).
+  - `sum(dsigma)` is 1 at L5/L8 and 0.98 at L7 (top at sigma 0.02). The
+    tracer step carries the layer air `p_s dsigma_k`, so at L7 p_s moves by
+    `S_col / 0.98`; moving it by `S_col` leaked 2 % of every source through
+    the surface (codex round 1, 2026-12-13).
+  - The lag level (n-1, where the physics is evaluated) carries the
+    increment in p_s but keeps its q, exactly as the RAW filter already
+    changes p_s of n-1 and keeps q. The physics' mass sources are weighted
+    by that p_s; the SAME weighted source moves p_s and the tracers, so the
+    budget is exact either way. Restoring an unincremented n-1 would break
+    the leapfrog: each of the two chains would get only every other
+    increment.
+  - Test (L8 and L7): a constant uniform ln p_s source through startup and
+    leapfrog grows the modelled air by exactly dt x source each step,
+    changes a vertically varying q by <= 1e-12 relative to the same run
+    without the source (3e-4 before), and sends nothing through the surface
+    (reservoir <= 1e-13 of the tracer mass).
   - Probe (2026-12-13, Held-Suarez T30L8 + a lagged q_v relaxation to a
     longitude-varying profile, tau 2 d, 20 d; physics water -3.4e-3 of the
     q_v mass): q_v budget (atmosphere + reservoir - physics water) closes
@@ -204,8 +217,13 @@ How it works:
     error alone (dry Held-Suarez: 8.3e-8 at 20 d).
 - **Infeasible sinks are refused.** A lagged physics sink can exceed the
   tracer mass left after transport. `transport_step` reports the largest
-  excess (the sink deficit, Pa); `step()` raises if it is > 0, and the step
-  is not committed. No clipping.
+  excess (the sink deficit, Pa; a sink draining a cell exactly is not one up
+  to 8 ulp of sink x dt). A column air sink larger than the column's air
+  (the ln p_s increment's log1p out of its domain) is reported the same way,
+  also in dry runs. `step()` raises if the deficit is > 0 or NaN; the step
+  is not committed and its physics outputs (`_phys_state`, `_sfc_precip`)
+  are not published. No clipping: limiting the sink would break the
+  physics' own water accounting (its precipitation is already computed).
 - **Running maxima.** `SpeedyCarry.tracer_substeps_needed` and
   `tracer_sink_deficit` are maxima since the startup, so a traced trajectory
   (`integrate_carry`) shows an earlier violation. `step()` checks both; the
@@ -280,8 +298,9 @@ spectral lane (`_run_spectral`).
     - an explicit physics ln p_s tendency keeps the mixing ratios.
   - The physics p_s source never enters the semi-implicit solve (inside
     it, 4.2e-4 of it turned into gravity-wave adjustment). The split
-    increment changes the global air mass by exactly dt x the physics water
-    (test, 1e-11 relative), with no exp-map residual.
+    increment changes the global modelled air mass (p_s sum(dsigma)) by
+    exactly dt x the physics water (test, 1e-14 of the mass), with no
+    exp-map residual.
 - Time step: the driver's generic advective + 340 m/s acoustic CFL clamp is
   skipped for SPEEDY, which is semi-implicit for gravity waves. The clamp cut
   2400 s to 600 s.

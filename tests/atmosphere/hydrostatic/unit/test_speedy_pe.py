@@ -651,7 +651,7 @@ def test_physics_water_moves_mass(setup):
         _, S, _ = sp.speedy_physics_air_sources(ph, st, grid, ops)
         water = (np.asarray(S).sum(-1) * area).sum()
         assert water < 0
-        d = sp.speedy_physics_lnps_increment(st, S, grid, ops, dt)
+        d, _ = sp.speedy_physics_lnps_increment(st, S, grid, ops, dt)
         ps0 = np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data)))
         ps1 = np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data + d)))
         # to round-off of the global mass sums (the exp-map residual of a
@@ -660,15 +660,23 @@ def test_physics_water_moves_mass(setup):
                                    atol=1e-14 * (ps0 * area).sum())
 
 
-def test_constant_uniform_lnps_source_is_time_consistent(setup):
+@pytest.mark.parametrize("kx", [8, 7])
+def test_constant_uniform_lnps_source_is_time_consistent(setup, kx):
     """A constant, uniform physics ln p_s source on a state at rest (review
     2755): the air grows by exactly dt x the tracer step's air source every
     step through the startup AND the RAW-filtered leapfrog, and the tracers
     (air of local composition) keep their mixing ratios exactly, even with a
     vertically varying q (no residual pushed through the surface flux).
     As a leapfrog tendency SPEEDY's sequential RAW filter damps it to 0.9884
-    of the source per step while the tracer step adds all of it."""
+    of the source per step while the tracer step adds all of it.
+    kx = 7 (sum dsigma = 0.98): the MODELLED air p_s sum(dsigma) gains the
+    source, so nothing leaves through the surface (review 2755: p_s moved by
+    S_col leaked 2 % of every source)."""
     grid, sigma, cfg, ops = setup
+    if kx != 8:
+        sigma = sp.speedy_sigma_coordinate(kx)
+        ops = sp.speedy_operators(grid, sigma, cfg)
+    sumds = float(np.sum(np.asarray(sigma.dsigma)))
     s = sp.speedy_rest_state(grid, sigma)        # flat: horizontally uniform
     s = s._replace(tracers={"q_v": jnp.asarray(       # varies only in the vertical
         (1e-3 + 0.015 * np.asarray(sigma.sigma_full) ** 3) * np.ones((48, 96, 1)))})
@@ -682,9 +690,12 @@ def test_constant_uniform_lnps_source_is_time_consistent(setup):
     dt = 2400.0
     area = np.asarray(grid.grid_area)
 
-    def mass(st):
-        return (np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data))) * area).sum()
-    tol = 1e-14 * mass(s)          # round-off of the global sums
+    def mass(st):            # the modelled air (p_s sum(dsigma))
+        return sumds * (np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data)))
+                        * area).sum()
+    # round-off of the exp map and the global sums (measured up to 1.0e-14,
+    # random sign, at L7 and L8)
+    tol = 3e-14 * mass(s)
 
     def source(lag):
         _, S, _ = sp.speedy_physics_air_sources(ph, lag, grid, ops)
@@ -714,6 +725,10 @@ def test_constant_uniform_lnps_source_is_time_consistent(setup):
         errs.append(q_err(c, c0))
     # the source keeps q (the old in-leapfrog source drifted 1.2e-5 .. 3.1e-4)
     assert max(errs) <= 1e-12, errs
+    # nothing left through the surface: the reservoir is round-off of the
+    # tracer mass (0.02 of the source, ~1e-7 of the mass, before the fix)
+    wtot = float((np.asarray(c.w_curr["q_v"]).sum(-1) * area).sum())
+    assert abs(float((np.asarray(c.reservoir["q_v"]) * area).sum())) <= 1e-13 * wtot
     # tracer mass = q x the dycore's own air, to round-off
     ps = np.exp(np.asarray(sh_synthesis(grid, c.curr.lnps_hat.data)))[..., None]
     np.testing.assert_allclose(np.asarray(c.w_curr["q_v"]),
@@ -758,6 +773,34 @@ def test_infeasible_sink_is_refused_by_step(setup, monkeypatch):
     with pytest.raises(RuntimeError, match="infeasible"):
         m.step(_wet_state(grid, sigma), 2400.0)
     assert m.carry is None
+
+
+def test_infeasible_air_sink_is_refused_without_tracers(setup):
+    """A dry run whose physics air sink exceeds the column air (log1p out of
+    its domain) is refused by step(), not committed, and the refused step's
+    physics outputs are not published (review 2755)."""
+    grid, sigma, cfg, _ = setup
+    s = sp.speedy_rest_state(grid, sigma)
+    assert not s.tracers
+    z = jnp.zeros_like(s.vor_hat.data)
+    dt = 2400.0
+    tend = s._replace(vor_hat=s.vor_hat.replace(data=z),
+                      div_hat=s.div_hat.replace(data=z),
+                      T_hat=s.T_hat.replace(data=z),
+                      lnps_hat=s.lnps_hat.replace(
+                          data=sh_analysis(grid, jnp.full((48, 96), -2.0 / dt))))
+
+    def phys(state, grid_, sigma_, phys_state=None, forcing=None):
+        return tend, "advanced-by-the-refused-step"
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    with pytest.raises(RuntimeError, match="infeasible"):
+        m.step(s, dt, physics_fn=phys, phys_state="input")
+    assert m.carry is None
+    assert m._phys_state is None and m._sfc_precip is None
+    # the pure step reports it too (traced callers)
+    c = sp.speedy_startup(s, grid, sigma, sp.speedy_operators(grid, sigma, cfg),
+                          cfg, dt, physics_tend=tend)
+    assert float(c.tracer_sink_deficit) > 0.0
 
 
 def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
@@ -820,7 +863,7 @@ def test_explicit_physics_lnps_keeps_mixing_ratios(setup):
                     tracers={})
     # the dycore applies the source through the split increment (exact air)
     _, S, _ = sp.speedy_physics_air_sources(ph, s, grid, ops)
-    end = sp._add_lnps(s, sp.speedy_physics_lnps_increment(s, S, grid, ops, 2400.0))
+    end = sp._add_lnps(s, sp.speedy_physics_lnps_increment(s, S, grid, ops, 2400.0)[0])
     W0 = sp.speedy_tracer_mass(s, grid, ops.dhs)
     W1, new, _, _, deficit = sp.speedy_tracer_step(s, W0, end, grid, ops, cfg,
                                                    2400.0, ph, s)

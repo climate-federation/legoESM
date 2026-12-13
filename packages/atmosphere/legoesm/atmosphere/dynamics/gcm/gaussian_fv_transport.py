@@ -317,9 +317,13 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                 # feasibility of the sink against the inventory advanced NOW
                 # (NaN-propagating: a NaN is never "feasible").  A round-off-
                 # negative W left by the limiter (~1e-14 relative) in a cell
-                # without a sink is not a sink deficit.
-                deficit = jnp.maximum(
-                    deficit, jnp.max(sink * dts - jnp.maximum(Wk, 0.0)))
+                # without a sink is not a sink deficit, nor is a sink that
+                # drains the cell exactly up to the round-off of sink * dts
+                # (8 ulp of it).
+                take = sink * dts
+                eps = jnp.finfo(take.dtype).eps
+                deficit = jnp.maximum(deficit, jnp.max(
+                    take - jnp.maximum(Wk, 0.0) - 8.0 * eps * take))
             dW, f_sfc = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width,
                                           sink)
             if src is not None:

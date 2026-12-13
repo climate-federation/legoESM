@@ -643,29 +643,40 @@ def speedy_physics_air_sources(physics_tend, lag, grid, ops):
 
 
 def speedy_physics_lnps_increment(base, S, grid, ops, dt):
-    """Spectral ln p_s increment that adds the physics air source ``S``
-    (layers, [Pa/s]) over ``dt`` to the level ``base``, applied ONCE per step
-    to both leapfrog levels (split, after the RAW filter).
+    """``(d_hat, air_deficit)``: the spectral ln p_s increment that adds the
+    physics air source ``S`` (layers, [Pa/s]) over ``dt`` to the MODELLED air
+    ``p_s sum(dsigma)`` of the level ``base``, applied ONCE per step to both
+    leapfrog levels (split, after the RAW filter); and the largest amount
+    [Pa] by which a column sink exceeds the column's modelled air (> 0 or NaN
+    = infeasible, the increment is then undefined and ``step()`` refuses it).
 
     legoESM departure (SPEEDY's physics has no p_s source): applying it as a
     leapfrog tendency lets SPEEDY's sequential RAW filter damp it (a constant
     source grows p_s by 0.9884 of itself per step at rob 0.05 / wil 0.53),
     while the FV tracer step adds the full ``dt S``, so water and dry air
     would both leak through the transport's surface flux.  Here the grid
-    increment ``ln(1 + dt S_col / p_s)`` is truncated spectrally and its
-    l = 0 coefficient is shifted so the GLOBAL (Gaussian-quadrature) air-mass
-    increment of ``base`` is exactly ``dt int S_col dA``; the local
-    truncation residual is moved by the transport's consistent horizontal
-    fluxes (tracer-mass conserving)."""
+    increment ``ln(1 + dt S_col / (p_s sum(dsigma)))`` is truncated
+    spectrally and its l = 0 coefficient is shifted so the GLOBAL
+    (Gaussian-quadrature) increment of the modelled air ``p_s sum(dsigma)``
+    of ``base`` is exactly ``dt int S_col dA``; the local truncation residual
+    is moved by the transport's consistent horizontal fluxes (tracer-mass
+    conserving).  ``sum(dsigma)`` is 1 at L5/L8 and 0.98 at L7 (top at
+    sigma = 0.02): there the layer air the tracer step carries is
+    ``p_s dsigma_k`` and ``p_s`` moves by ``S_col / 0.98``."""
     ps = _surface_pressure(base, grid)
     col = jnp.sum(S, axis=-1)
-    hat = sh_analysis(grid, jnp.log1p(dt * col / ps))
+    air = ps * jnp.sum(ops.dhs)                  # modelled column air [Pa]
+    margin = air + dt * col                      # column air after the source
+    # NaN-propagating: margin > 0 is False for NaN -> NaN deficit
+    air_deficit = jnp.max(jnp.where(margin > 0, 0.0,
+                                    jnp.finfo(margin.dtype).tiny - margin))
+    hat = sh_analysis(grid, jnp.log1p(dt * col / air))
     y = sh_synthesis(grid, hat)
     a = ops.fv.area[:, None]
-    c = jnp.log((jnp.sum(a * ps) + dt * jnp.sum(a * col))
-                / jnp.sum(a * ps * jnp.exp(y)))
+    c = jnp.log((jnp.sum(a * air) + dt * jnp.sum(a * col))
+                / jnp.sum(a * air * jnp.exp(y)))
     # an l = 0 coefficient sqrt(4 pi) synthesises to 1 (orthonormal SH)
-    return hat.at[0].add((c * jnp.sqrt(4.0 * jnp.pi)).astype(hat.dtype))
+    return hat.at[0].add((c * jnp.sqrt(4.0 * jnp.pi)).astype(hat.dtype)), air_deficit
 
 
 def _add_lnps(state, d_hat):
@@ -799,18 +810,20 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
         state0, state0, grid, ops, cfg, 0.5 * dt, ph0), 0.5 * dt)
     x1 = _advance(state0, speedy_step_tendency(
         half, state0, grid, ops, cfg, dt, ph0), dt)
-    prev = state0
+    prev, air_def = state0, jnp.zeros(())
     if ph0 is not None:
         # physics air source, split: the same increment on both levels
         _, S, _ = speedy_physics_air_sources(ph0, state0, grid, ops)
-        d = speedy_physics_lnps_increment(x1, S, grid, ops, dt)
+        d, air_def = speedy_physics_lnps_increment(x1, S, grid, ops, dt)
         prev, x1 = _add_lnps(state0, d), _add_lnps(x1, d)
     W1, x1, need, R, deficit = speedy_tracer_step(state0, W0, x1, grid, ops,
                                                   cfg, dt, ph0, state0)
     return SpeedyCarry(prev=prev, curr=x1, w_prev=W0, w_curr=W1,
                        tracer_substeps_needed=jnp.asarray(need, jnp.float64),
                        reservoir=R,
-                       tracer_sink_deficit=jnp.asarray(deficit, jnp.float64))
+                       tracer_sink_deficit=jnp.maximum(
+                           jnp.asarray(deficit, jnp.float64),
+                           jnp.asarray(air_def, jnp.float64)))
 
 
 def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
@@ -832,12 +845,13 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
             cfg.rob, cfg.wil)
         curr_f = _with_prognostic(curr, f_n)      # keeps curr's q
         new = _with_prognostic(new, f_np1)
+    air_def = jnp.zeros(())
     if ph is not None:
         # physics air source, split after the filter: the SAME increment on
         # both stored levels, so the filter never sees it as curvature and
         # the n -> n+1 air change carries exactly dt S (the tracer's source)
         _, S, _ = speedy_physics_air_sources(ph, prev, grid, ops)
-        d = speedy_physics_lnps_increment(new, S, grid, ops, dt)
+        d, air_def = speedy_physics_lnps_increment(new, S, grid, ops, dt)
         curr_f, new = _add_lnps(curr_f, d), _add_lnps(new, d)
     # tracers: from level n as the tracer saw it (curr, paired with w_curr)
     # to the FINAL n+1 (filtered), so the air change includes the filter
@@ -851,8 +865,9 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         tracer_substeps_needed=jnp.maximum(f64(carry.tracer_substeps_needed),
                                            f64(need)),
         reservoir={k: res[k] + R[k] for k in R},
-        tracer_sink_deficit=jnp.maximum(f64(carry.tracer_sink_deficit),
-                                        f64(deficit)))
+        tracer_sink_deficit=jnp.maximum(
+            f64(carry.tracer_sink_deficit),
+            jnp.maximum(f64(deficit), f64(air_def))))
 
 
 # =============================================================================
@@ -918,6 +933,7 @@ class SpeedyPrimitiveEquationModel:
                 "SPEEDY leapfrog step got a state that is not the level this "
                 "model last returned (its n-1 level belongs to that one); "
                 "call reset() to restart from this state")
+        published = (self._phys_state, self._sfc_precip)
         self._phys_state = phys_state
         self._sfc_precip = None
         lag = state if self._carry is None else self._carry.prev
@@ -938,22 +954,27 @@ class SpeedyPrimitiveEquationModel:
         else:
             carry = self._leapfrog_jit(self._carry, dt, physics_fn)
         need = carry.tracer_substeps_needed
+        deficit = carry.tracer_sink_deficit
+        msg = None
         if (carry.curr.tracers and not isinstance(need, jax.core.Tracer)
                 and not (float(need) <= self.config.tracer_substeps)):   # NaN too
-            raise RuntimeError(
-                f"SPEEDY tracer transport needed {float(need)} sub-steps "
-                f"this step (tracer_substeps={self.config.tracer_substeps}): a "
-                "cell exported more air than the uniform-tracer bound allows, "
-                "so q = 1 is no longer kept exactly; raise "
-                "SpeedyDycoreConfig.tracer_substeps")
-        deficit = carry.tracer_sink_deficit
-        if (carry.curr.tracers and not isinstance(deficit, jax.core.Tracer)
+            msg = (f"SPEEDY tracer transport needed {float(need)} sub-steps "
+                   f"this step (tracer_substeps={self.config.tracer_substeps}): "
+                   "a cell exported more air than the uniform-tracer bound "
+                   "allows, so q = 1 is no longer kept exactly; raise "
+                   "SpeedyDycoreConfig.tracer_substeps")
+        elif (not isinstance(deficit, jax.core.Tracer)
                 and not (float(deficit) <= 0.0)):                     # NaN too
-            raise RuntimeError(
-                f"SPEEDY tracer step infeasible: a physics sink exceeded the "
-                f"tracer mass being advanced by {float(deficit)!r} Pa (the "
-                "lagged physics removes more than the cell holds; the update "
-                "would make a tracer negative and is refused, not clipped)")
+            # also without tracers: a column air sink beyond the column's air
+            msg = (f"SPEEDY step infeasible: a physics sink exceeded the mass "
+                   f"being advanced by {float(deficit)!r} Pa (the lagged "
+                   "physics removes more tracer or air than the cell holds; "
+                   "the update would go negative and is refused, not clipped)")
+        if msg is not None:
+            # not committed: the physics outputs of the refused step are not
+            # published either
+            self._phys_state, self._sfc_precip = published
+            raise RuntimeError(msg)
         # committed only after the checks (the model keeps the last good
         # level; traced callers must check SpeedyCarry.tracer_substeps_needed
         # and SpeedyCarry.tracer_sink_deficit, running maxima)
