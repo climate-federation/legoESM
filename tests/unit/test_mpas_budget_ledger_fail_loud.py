@@ -14,6 +14,7 @@ import numpy as np
 from legoesm.driver.config import (
     ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
 )
+from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
 from legoesm.driver.model_driver import ModelDriver
 
 
@@ -36,9 +37,14 @@ def test_budget_ledger_on_mpas_is_written(tmp_path):
     z = np.load(files[0], allow_pickle=False)
     rates = z["ledger_rates"]
     n_cells = 10 * 4 ** cfg.grid.resolution + 2      # icosahedral Voronoi mesh
+    # the full per-process schema, both water and energy (not the file's own
+    # labels: a ledger that dropped a process or the water column must fail)
     procs = list(z["processes"])
-    assert rates.shape == (n_cells, len(procs), z["columns"].shape[0])
+    assert procs == list(LEDGER_PROCESSES)
+    assert list(z["columns"]) == ["water_kg_m2_s", "energy_W_m2"]
+    assert rates.shape == (n_cells, len(LEDGER_PROCESSES), 2)
     assert z["area_cell"].shape == (n_cells,)
+    assert np.all(np.isfinite(z["area_cell"])) and np.all(z["area_cell"] > 0)
     assert int(z["n_steps"]) >= 1
     assert np.isfinite(rates).all()
     # the flag really accumulates: gray radiation heats/cools every column, so
