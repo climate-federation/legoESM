@@ -425,3 +425,49 @@ def test_strict_predicate_rejects_bad_step_lengths_and_masses(dcmip11):
 def test_limiter_width_above_one_is_refused():
     with pytest.raises(ValueError, match="limiter_width"):
         tr.validate_tracer_config(tr.ICONTracerConfig(limiter_width=4.0))
+
+
+def test_ppm_positivity_bound_is_continuous_through_zero_curvature():
+    """Codex r5: q = [0, b, 1], dz = [1, 1, 19997], downward 0.5 through the
+    lower face; the bound on the parabola minimum switched which face the
+    smooth min counted twice when the curvature crossed zero (flux jump
+    1.33e-6 near b = 1.105133e-4).  Now no step of a fine b-scan exceeds
+    twice the median step (measured 7.5e-12 vs 7.1e-12)."""
+    m = jnp.ones((1, 3))
+    dz = jnp.asarray([[1.0, 1.0, 19997.0]])
+    F = jnp.asarray([[0.0, 0.0, -0.5, 0.0]])
+    f = jax.jit(jax.vmap(lambda b: tr.vertical_tracer_flux(
+        jnp.asarray([[0.0, 1.0, 0.0]]) * b + jnp.asarray([[0.0, 0.0, 1.0]]), F, m, 1.0, dz,
+        tr.ICONTracerConfig())[0, 2]))
+    bs = jnp.linspace(1.105133e-4 * (1 - 1e-3), 1.105133e-4 * (1 + 1e-3), 20001)
+    d = np.abs(np.diff(np.asarray(f(bs))))
+    assert d.max() <= 2.0 * np.median(d), (d.max(), np.median(d))
+
+
+def test_ppm_courant_fraction_gradient_finite_for_a_dilute_float32_donor():
+    """Codex r5: reverse mode w.r.t. the air mass through the fractional
+    Courant divisions stays finite for a float32 donor mass of 1e-20."""
+    q = jnp.ones((1, 3), jnp.float32)
+    F = jnp.asarray([[0.0, 0.0, -0.5e-20, 0.0]], jnp.float32)
+    dz = jnp.ones((1, 3), jnp.float32)
+
+    def loss(m):
+        return jnp.sum(tr.vertical_tracer_flux(q, F, m, jnp.float32(1.0), dz,
+                                               tr.ICONTracerConfig())) * 1e20
+    gm = jax.grad(loss)(jnp.full((1, 3), 1e-20, jnp.float32))
+    assert bool(jnp.all(jnp.isfinite(gm))), gm
+
+
+def test_strict_predicate_rejects_an_overflowing_intermediate_mass(dcmip11):
+    """Codex r5: finite endpoints whose Marchuk intermediate mass overflows
+    (+inf in one cell; the flux form puts -inf in another) are rejected; the
+    predicate also requires the selected intermediate mass to be finite."""
+    g, m, fluxes, _, m0 = dcmip11
+    prep = fluxes(0.0, scale=0.01)
+    big = jnp.finfo(m0.dtype).max
+    F = prep.mass_flx_ic.at[0, 1].set(-big).at[0, 2].set(big)
+    prep = prep._replace(mass_flx_ic=F)
+    m_v, _ = tr.intermediate_airmass(F, m0, m0, 300.0)
+    assert not bool(jnp.all(jnp.isfinite(m_v)))
+    assert bool(tr.inadmissible_transport_step(prep, m0, m0, 300.0, 1.0, g,
+                                               tr.ICONTracerConfig()))

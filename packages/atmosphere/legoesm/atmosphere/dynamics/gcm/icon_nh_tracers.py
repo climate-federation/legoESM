@@ -242,7 +242,17 @@ def _positive_parabola(q, f_up, f_low, qscale, width):
     xs = jnp.where(a6 != 0.0, jnp.clip(_qdiv(D + a6, 2.0 * safe), 0.0, 1.0), 0.0)
     p_vert = f_low + xs * (D + a6 * (1.0 - xs))
     sm = lambda a, b: smooth_min_c1(_qdiv(a, qscale), _qdiv(b, qscale), width) * qscale  # noqa: E731
-    p_min = sm(sm(f_up, f_low), p_vert)
+    # CONTINUOUS bound (codex r5): the smooth min of the two faces, lowered by
+    # how far a CONVEX parabola's vertex dips below the lower face.  g >= 0,
+    # and g = 0 exactly when the clipped vertex sits on a face (convex with
+    # the vertex outside the cell) or the parabola is concave (its stationary
+    # point is a maximum), so nothing switches at a6 = 0 (the former smooth
+    # min over {faces, clipped vertex} counted a different face twice on the
+    # two sides of zero curvature and jumped).  p_min <= the exact minimum
+    # (smooth min <= hard min), so positivity holds at every width; width 0
+    # is the exact minimum.
+    g = jnp.where(a6 < 0.0, jnp.maximum(jnp.minimum(f_up, f_low) - p_vert, 0.0), 0.0)
+    p_min = sm(f_up, f_low) - g
     den = q - p_min
     pos = den > 0.0
     ratio = jnp.where(pos, _qdiv(jnp.maximum(q, 0.0), jnp.where(pos, den, 1.0)), 2.0)
@@ -347,7 +357,7 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         flag = hit
     # guarded denominators (the wall faces have zero-padded donors): no 0/0,
     # so reverse mode stays finite at the lid and the surface
-    frac_b = jnp.where(pos, zm / jnp.where(pos & (jks_mass_b > 0), jks_mass_b, 1.0), 0.0)
+    frac_b = jnp.where(pos, _qdiv(zm, jnp.where(pos & (jks_mass_b > 0), jks_mass_b, 1.0)), 0.0)
     cfl_b = cfl + jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
     neg = ~pos
     zm = z_mass
@@ -361,7 +371,7 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         cfl = cfl - hit.astype(q.dtype)
         jks_mass_a = jnp.where(hit, m_above[j + 1], jks_mass_a)
         flag = hit
-    frac_a = jnp.where(neg, zm / jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0), 0.0)
+    frac_a = jnp.where(neg, _qdiv(zm, jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0)), 0.0)
     cfl_a = cfl + jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
     z_cfl = jnp.where(pos, cfl_b, 0.0) + jnp.where(neg, cfl_a, 0.0)
     inner = (kk >= 1) & (kk <= nlev - 1)
@@ -481,7 +491,8 @@ def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
     # endpoints (codex r2: positive intermediates with a zero final mass)
     # ``~(x > 0)`` also rejects NaN; a non-positive or non-finite step length
     # divides PPM's Courant numbers by zero (codex r4)
-    bad_mid = (jnp.any(~(jnp.where(vfirst, m_v, m_h) > 0.0)) | jnp.any(~(airmass_new > 0.0))
+    m_sel = jnp.where(vfirst, m_v, m_h)
+    bad_mid = (jnp.any(~(m_sel > 0.0)) | ~jnp.all(jnp.isfinite(m_sel)) | jnp.any(~(airmass_new > 0.0))
                | jnp.any(~(airmass_now > 0.0)) | ~(jnp.asarray(dt) > 0.0)
                | ~jnp.isfinite(jnp.asarray(dt)) | ~jnp.all(jnp.isfinite(airmass_new))
                | ~jnp.all(jnp.isfinite(airmass_now)))
