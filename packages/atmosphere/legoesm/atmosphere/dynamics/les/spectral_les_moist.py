@@ -3,7 +3,7 @@
 Connects the (Boussinesq) spectral LES core to the SWAPPABLE legoESM
 microphysics dispatch — the same per-scheme tendency interface the plane CRM
 uses (``microphysics/integration._get_microphysics_fn``), so Morrison (default),
-Kessler, Thompson, P3, SDM, … all swap by ``MicrophysicsConfig.scheme`` with no
+Kessler, Thompson, SDM, … all swap by ``MicrophysicsConfig.scheme`` with no
 core change. Two pieces:
 
 * :func:`make_anelastic_reference` — a FIXED hydrostatic reference column
@@ -208,7 +208,16 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
             "near-100% cloud cover and inflated LWP (BOMEX/DYCOMS/RICO measured "
             "cloud_cover ~0.9-1.0, LWP 20-43 g/m^2 vs 0.03-0.24 / 0.4-5 g/m^2 for "
             "the resolved-cloud schemes). Use a resolved-cloud microphysics: "
-            "kessler, seifert_beheng, morrison, thompson, p3, sdm, or fast_sbm.")
+            "kessler, seifert_beheng, morrison, thompson, sdm, or fast_sbm.")
+    if scheme_name == "p3":
+        # Vote 2026-12-03 (author/GLM/codex: B, B, B): refuse until the LES
+        # cores read the scheme's condensate-mass slots.
+        raise ValueError(
+            "spectral-LES microphysics adapter: 'p3' stores the rime MASS in "
+            "slot 4 (already inside ice, slot 3) and the rime VOLUME in slot "
+            "5, but the LES cores' buoyancy and SGS stability count slots 1-5 "
+            "as condensate mass (microphysics.config.condensate_mass_slots is "
+            "not yet threaded into them).  Use another resolved-cloud scheme.")
     if micro_fn is None:                                   # scheme "none"
         raise ValueError("microphysics scheme 'none' — build no adapter; run "
                          "the dry driver instead.")

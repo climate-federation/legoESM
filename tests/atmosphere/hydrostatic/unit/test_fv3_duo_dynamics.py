@@ -382,6 +382,45 @@ class TestFV3DuoDynamicsModel:
         assert float(np.abs(np.asarray(out["state"]["w"])).max()) > 0.0
 
 
+    def test_nh_moist_with_zero_water_is_bitwise_the_dry_run(self, bundle):
+        """fv_dynamics.F90:295-341 recomputes the NH ``pkz`` from the
+        step-entry state on EVERY call and on BOTH ``moist_phys`` arms
+        (:314 moist, :336 dry), so with every water species 0 the moist
+        NH run IS the dry NH run -- every carried leaf, bitwise, over
+        several steps.  The old lane recomputed only on the moist arm
+        and let the dry arm trust the carried pkz (p_var's eager build /
+        the previous remap's, fv_mapz.F90:481, different association):
+        delp then differed by ~6e-11 from the first step on."""
+        from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+            FV3DuoConfig,
+            FV3DuoDynamicsModel,
+        )
+        dry = FV3DuoDynamicsModel(
+            bundle, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False,
+                                 moist=False))
+        wet = FV3DuoDynamicsModel(
+            bundle, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False,
+                                 moist=True))
+        # anti-vacuity: the two runs take the dry and the moist arm
+        assert dry.zvir == 0.0 and wet.zvir != 0.0
+        ic = dry.dcmip16_initial_state()
+        ic["q"] = [jnp.zeros_like(x) for x in ic["q"]]
+        sd = sw = ic
+        for step in range(3):
+            sd, sw = dry.step(sd, BDT), wet.step(sw, BDT)
+            pd = jax.tree_util.tree_flatten_with_path(sd)
+            pw = jax.tree_util.tree_flatten_with_path(sw)
+            assert pd[1] == pw[1]
+            for (path, a), (_, b) in zip(pd[0], pw[0]):
+                a, b = np.asarray(a), np.asarray(b)
+                assert a.dtype == b.dtype and a.tobytes() == b.tobytes(), (
+                    f"step {step + 1}: {jax.tree_util.keystr(path)} "
+                    f"moist(q=0) != dry, max|d|="
+                    f"{float(np.abs(a - b).max()):.3e}")
+        # anti-vacuity: the run actually moved
+        assert float(np.abs(np.asarray(sd["state"]["delp"])
+                            - np.asarray(ic["state"]["delp"])).max()) > 0.0
+
     def test_moist_arm_routes_zvir_into_ic_and_step(self, bundle):
         """``moist=True`` = the oracle's zvir with tracer 0 as humidity:
         (1) the IC's pt is the dry IC's pt divided by (1 + zvir*q) on

@@ -61,7 +61,11 @@ from legoesm.core.operators_voronoi import (
     cell_to_edge_avg_3d,
     apvm_correction_3d,
 )
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+    mpas_pe_tendencies,
+    moist_density_temperature,
+    theta_form_vertical_conversion,
+)
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
     SigmaCoordinate,
@@ -90,6 +94,7 @@ from legoesm.timestepping.integration import (
 )
 from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 
 
 class MPASPrimitiveEquationConfig(NamedTuple):
@@ -293,6 +298,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_ref_stiffness: float = 0.0
     # Appended after existing fields to preserve positional construction.
     tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # ============================================================================
@@ -858,6 +867,12 @@ def mpas_legacy_pe_tendencies(
     T_3d.shape[-1]
     p_s = jnp.clip(p_s, config.p_floor, config.p_ceil)
 
+    # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
+    # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
+    # advected variable stays T.  No q_v: Tv IS T_3d (the dry path, bitwise).
+    Tv = moist_density_temperature(T_3d, state.tracers, config.condensate_species)
+    _is_moist = Tv is not T_3d
+
     # --- 1. Pressure at full levels ---
     if _hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)   # (nCells, nlev)
@@ -867,9 +882,9 @@ def mpas_legacy_pe_tendencies(
 
     # --- 2. Geopotential ---
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T_3d, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T_3d, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     ln_ps = jnp.log(p_s)
 
@@ -939,7 +954,8 @@ def mpas_legacy_pe_tendencies(
         ln_ps_edge_pre = _Tpd_pl_edge[:, -1]   # (nEdges,) — reused below
         B_full = sigma_coord.B_full  # (nlev,)
         hybrid_factor_edge = B_full * p_s_edge_scalar[:, None] / jnp.maximum(p_full_edge, 1e-10)
-        pg_corr_3d = R_d * T_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
+        Tv_edge_3d = T_edge_3d if not _is_moist else cell_to_edge_avg_3d(Tv, mesh)
+        pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
     else:
         # Batch (T_3d, p_s, ln_ps) into a single cell_to_edge_avg_3d call.
         # ``p_s`` rides as one extra passive slot so the σ-branch flux-form
@@ -959,7 +975,8 @@ def mpas_legacy_pe_tendencies(
             p_s_edge_scalar[:, None]
             * sigma_coord.dsigma.astype(p_s.dtype)[None, :]
         )  # (nEdges, nlev)
-        pg_corr_3d = R_d * T_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
+        Tv_edge_3d = T_edge_3d if not _is_moist else cell_to_edge_avg_3d(Tv, mesh)
+        pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
 
     # PV flux: h_proxy = dp/g (pressure thickness).  For the hybrid
     # branch ``dp_edge_3d`` was produced by the batched cell-to-edge
@@ -1181,7 +1198,7 @@ def mpas_legacy_pe_tendencies(
     # coordinate builders p_full stays well above ``p_floor`` at every full
     # level, so the two paths' top-level behaviour coincides in practice.)
     p_adiab = jnp.maximum(p_full, config.p_floor)
-    adiabatic = kappa * T_3d * omega_ps / p_adiab
+    adiabatic = kappa * Tv * omega_ps / p_adiab
 
     # v·∇(ln p_s) at cells: div(u * ln_ps_edge) - ln_ps * div(u).
     # ``div_flux_lnps`` was already computed via the batched divergence
@@ -1192,7 +1209,15 @@ def mpas_legacy_pe_tendencies(
     # so the adiabatic correction needs the same factor.
     if _hybrid:
         v_grad_lnps = v_grad_lnps * (sigma_coord.B_full * p_s[:, None] / p_adiab)
-    adiabatic = adiabatic + kappa * T_3d * v_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_grad_lnps
+    if _is_moist:
+        # vert_thermo_T carries kappa T F/p (theta form, and the ppm T_v
+        # remap too: measured, wet - dry = 0 at constant q_v); the moist
+        # vertical conversion adds kappa (T_v - T) F/p, on ppm via the
+        # conservative theta-form pair.
+        adiabatic = adiabatic + theta_form_vertical_conversion(
+            Tv - T_3d, mass_flux if _hybrid else sigma_dot, p_s, sigma_coord,
+            _hybrid, "sb" if _vert_scheme == "ppm" else _vert_scheme)
 
     dT_dt_3d = horiz_adv_T_3d + vert_thermo_T + adiabatic
     _thermo_terms = (ThermoTerms(horiz_adv=_horiz_adv_only,
@@ -1356,7 +1381,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         budget accumulator (what the fixer conserves)."""
         from legoesm.core.conservation import dry_surface_pressure
         ps_dry = dry_surface_pressure(state.p_s.data, state.tracers,
-                                      self.sigma_coord)
+                                      self.sigma_coord,
+                                      water_names=("q_v",) + tuple(self.config.condensate_species))
         return jnp.sum(
             ps_dry.astype(jnp.float64)
             * self.mesh.areaCell.astype(jnp.float64),
@@ -1612,7 +1638,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_new.tracers, _pt.tracer_tendencies, _ps_phys,
-                    self.sigma_coord, dt)
+                    self.sigma_coord, dt,
+                    water_names=("q_v",) + tuple(self.config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_new.u.replace(data=state_new.u.data + dt * _pt.du_dt.data),
                 T=state_new.T.replace(data=state_new.T.data + dt * _pt.dT_dt.data),
@@ -1643,6 +1670,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 total_area=self._total_area,
                 target_mass=target_mass,
                 sigma_coord=self.sigma_coord,
+                water_names=("q_v",) + tuple(self.config.condensate_species),
             )
             if self.config.energy_fixer:
                 # The dry-mass fixer runs OUTSIDE the energy window (after
@@ -1710,7 +1738,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=self.mesh.areaCell,
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                condensate=self.config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
@@ -1770,7 +1799,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
 
 def _fix_mass_mpas_hydro(
     state_new, state_old, mesh, total_area=None, target_mass=None,
-    sigma_coord=None,
+    sigma_coord=None, water_names=None,
 ):
     """Fix DRY-mass conservation: uniform additive correction to p_s.
 
@@ -1805,8 +1834,9 @@ def _fix_mass_mpas_hydro(
     area_acc = area.astype(acc)
     if sigma_coord is not None:
         from legoesm.core.conservation import dry_surface_pressure
-        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord)
-        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord)
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
     else:
         ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
     if target_mass is not None:

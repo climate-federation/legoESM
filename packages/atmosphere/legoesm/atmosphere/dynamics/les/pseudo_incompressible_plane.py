@@ -30,8 +30,11 @@ Hydrostatic base state ``(θ0, π0, ρ0)`` per LEX (``dπ0/dz=−g/(Cp θ0)``,
 
 Moisture / lego
 ---------------
-``cfg.moist`` switches the buoyancy to the density potential temperature
-``θ_ρ=θ·(1+reps·q_v)/(1+q_v)`` using tracer slot 0 (``q_v``). Water tracers (standard
+Moisture enters the buoyancy and the Poisson weighting through the density
+potential temperature ``θ_ρ=θ·(1+reps·q_v)/(1+q_t)`` (``q_v`` slot 0, ``q_t`` = vapour +
+the condensate slots 1-5 carried; LEX's vapour-only form when no condensate is
+carried).  ``cfg.moist=None`` (default, user rule "moisture always enters buoyancy")
+is moist whenever ``n_tracers >= 1``; an explicit ``False`` declares the tracers passive. Water tracers (standard
 microphysics slot layout ``[0]=q_v,[1]=q_c,…``) are transported by the same shared scalar
 operator, so any microphysics scheme swaps in unchanged via the existing factory (latent
 heating enters ``θ`` through the physics hook — wired with the moist cases). Dry runs
@@ -79,7 +82,8 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  spectral core; "central" needs a 2Δ de-noiser, see
     #                                  momentum_shapiro_coeff). None ⇒ FOLLOW `scheme`
     #                                  (bit-identical to before this field existed).
-    moist: bool = False              # θ_ρ buoyancy from tracer slot 0 (q_v)
+    moist: bool | None = None        # θ_ρ buoyancy from the water slots; None ⇒ moist
+    #                                  iff n_tracers>=1 (user rule); False ⇒ tracers passive
     n_tracers: int = 0               # water-tracer slots (0 ⇒ dry)
     poisson_tol: float = 1e-6
     poisson_atol: float = 1e-10
@@ -223,11 +227,27 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
 # --------------------------------------------------------------------------- #
 # Buoyancy + variable Poisson coefficient                                     #
 # --------------------------------------------------------------------------- #
+def is_moist(cfg) -> bool:
+    """Whether the run's water enters the dynamics: ``cfg.moist`` when set,
+    else (None, the default) whenever it carries water tracers."""
+    return bool(cfg.moist) if cfg.moist is not None else cfg.n_tracers >= 1
+
+
 def _theta_rho(theta, tracers, cfg):
-    """Density potential temperature θ_ρ = θ·(1+reps·q_v)/(1+q_v) (θ when dry)."""
-    if cfg.moist and tracers is not None:
+    """Density potential temperature ``θ_ρ = θ·(1+reps·q_v)/(1+q_t)`` (θ when
+    dry); ``q_t = q_v`` + the condensate slots 1-5 the state carries (slots
+    >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
+    n_state = 0 if tracers is None else tracers.shape[-1]
+    if n_state != cfg.n_tracers:
+        raise ValueError(f"state carries {n_state} tracer slots, config "
+                         f"n_tracers={cfg.n_tracers}")
+    if is_moist(cfg):
         qv = tracers[..., 0]
-        return theta * (1.0 + _REPS * qv) / (1.0 + qv)
+        qt = qv
+        for k in (1, 2, 3, 4, 5):
+            if tracers.shape[-1] > k:
+                qt = qt + tracers[..., k]
+        return theta * (1.0 + _REPS * qv) / (1.0 + qt)
     return theta
 
 
@@ -630,9 +650,9 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
 
     The latent heating enters θ through the reference Exner; total water is conserved by
     the scheme. Requires ``cfg.moist`` + enough ``n_tracers`` for the chosen scheme."""
-    if not g.cfg.moist or g.cfg.n_tracers < 1:
+    if not is_moist(g.cfg) or g.cfg.n_tracers < 1:
         raise ValueError(
-            "make_microphysics requires cfg.moist=True and n_tracers>=1 (the standard "
+            "make_microphysics requires a moist run (cfg.moist None/True) and n_tracers>=1 (the standard "
             f"q_v,... slot layout); got moist={g.cfg.moist}, n_tracers={g.cfg.n_tracers}.")
     from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
         make_anelastic_reference, make_les_microphysics_fn)

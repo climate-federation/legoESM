@@ -104,6 +104,7 @@ from legoesm.atmosphere.physics.turbulence.amd import (AMD_DENOM_FLOOR_WIDTH,
                                                         AMD_FLOOR_WIDTH)
 from legoesm.atmosphere.physics.turbulence.vreman import VREMAN_BBETA_GUARD_WIDTH
 from legoesm import constants
+from legoesm.thermo import density_temperature, modified_moist_potential_temperature
 
 
 class CompressibleEulerConfig(NamedTuple):
@@ -491,6 +492,68 @@ class CompressibleEulerConfig(NamedTuple):
 # ==============================================================================
 # Equation of state
 # ==============================================================================
+
+# ============================================================================
+# Moisture in the equation of state and the pressure gradient (MPAS / Skamarock-Klemp NH cores)
+# ============================================================================
+
+#: Default NH water-slot layout (the microphysics layout of the MPAS NH and
+#: spectral NH tracer arrays): slot 0 = q_v, slots 1-5 = q_c, q_r, q_i, q_s,
+#: q_g (mixing ratios per kg of dry air); slots >= 6 are number
+#: concentrations and carry no mass.  The cores take it from their config
+#: (``water_vapour_slot`` / ``condensate_slots``) so a run carrying passive
+#: tracers names its layout explicitly (``water_vapour_slot=None``: no water).
+NH_VAPOUR_SLOT = 0
+NH_CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
+
+
+def moist_theta_factors(theta_total, tracers, vapour_slot=NH_VAPOUR_SLOT,
+                        condensate_slots=NH_CONDENSATE_SLOTS, density="dry"):
+    """``(theta_eos - theta, theta_pgf)``: the potential temperature the
+    equation of state takes (``pi`` from ``rho theta_eos``) and the one the
+    pressure-gradient coefficient ``-c_p theta_pgf grad pi`` takes.
+
+    ``density="dry"`` -- the MPAS form (Skamarock et al. 2012, MWR 140,
+    eqs. 2-5): the core's density is DRY air, ``tracers`` are MIXING
+    ratios; ``theta_eos = theta_m = theta (1 + (R_v/R_d) q_v)`` and
+    ``-(rho_d/rho_m) grad p`` gives ``theta_pgf = theta_m / (1 + q_t)``,
+    ``q_t`` vapour + all condensate.
+    ``density="total"`` -- the core's density is the TOTAL (moist) density,
+    ``tracers`` mass fractions: ``p = rho R_d T_rho``, so ``theta_eos =
+    theta_pgf = theta_rho = theta (1 + (R_v/R_d - 1) q_v - q_cond)``
+    (``legoesm.thermo.density_temperature``).
+    ``tracers`` (..., n_tr); ``vapour_slot`` /
+    ``condensate_slots`` name the water slots (condensate slots past
+    ``n_tr`` are absent species).  ``None`` when the state carries no
+    tracers or ``vapour_slot is None`` (the dry path, bit for bit); with
+    all water zero both outputs are exact (``+0`` and ``theta``).  The
+    prognostic stays the dry ``theta`` (``theta_m`` diagnosed: the same
+    continuous system while water is only advected)."""
+    if vapour_slot is None or tracers.ndim < 3 or tracers.shape[-1] == 0:
+        return None
+    n_tr = tracers.shape[-1]
+    if not 0 <= vapour_slot < n_tr:
+        raise ValueError(f"water_vapour_slot {vapour_slot} outside the "
+                         f"{n_tr} tracer slots")
+    if (any(k < 0 for k in condensate_slots) or vapour_slot in condensate_slots
+            or len(set(condensate_slots)) != len(condensate_slots)):
+        raise ValueError(f"condensate_slots {condensate_slots} must be distinct, "
+                         f"non-negative and exclude the vapour slot {vapour_slot}")
+    q_v = tracers[..., vapour_slot]
+    q_t = q_v
+    q_cond = 0.0
+    for k in condensate_slots:
+        if k < n_tr:                       # absent trailing species
+            q_t = q_t + tracers[..., k]
+            q_cond = q_cond + tracers[..., k]
+    if density == "total":
+        theta_rho = density_temperature(theta_total, q_v, q_cond)
+        return theta_rho - theta_total, theta_rho
+    if density != "dry":
+        raise ValueError(f"density must be 'dry' or 'total', got {density!r}")
+    theta_m = modified_moist_potential_temperature(theta_total, q_v)
+    return theta_m - theta_total, theta_m / (1.0 + q_t)
+
 
 def compute_exner_perturbation(
     rho_prime: jax.Array,
