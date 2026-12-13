@@ -171,11 +171,11 @@ def test_checkpoint_dycore_mismatch_refused(tmp_path):
     with pytest.raises(ValueError, match="checkpoint dt 1200.0"):
         d2.load_checkpoint(str(bad))
     assert d2.state is state0 and d2.model.carry is carry0
-    # malformed history (a scalar surface reservoir) is refused, not broadcast
+    # malformed history (a scalar n-1 ln p_s; the same check covers the
+    # tracer masses and the surface reservoir) is refused, not broadcast
     arrs["speedy_dt"] = np.asarray(2400.0)
-    rk = next(k for k in arrs if k.startswith("speedy_resv_"))
-    arrs[rk] = np.asarray(0.0)
-    bad2 = os.path.join(os.path.dirname(ck), "bad_resv.npz")
+    arrs["speedy_prev_lnps_hat"] = np.asarray(0.0)
+    bad2 = os.path.join(os.path.dirname(ck), "bad_hist.npz")
     np.savez(bad2, **arrs)
     with pytest.raises(ValueError, match="wrong shape"):
         d2.load_checkpoint(bad2)
