@@ -73,68 +73,138 @@ def ranged(body):
 
 
 # ---- fetch (Review Focus 1, 2) ----
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch):
+    monkeypatch.setattr(C.time, "sleep", lambda s: None)
+
+
+def cr(a, b, total):
+    return {"content-range": f"bytes {a}-{b}/{total}"}
+
+
+def parts(tmp, name="a.bin", data=b""):
+    d = tmp / name
+    d.with_name(name + ".part").write_bytes(data)
+    return d, d.with_name(name + ".part")
+
+
+N = len(DATA)
+
+
+# ---- fetch: size known (resume allowed) ----
 def test_fetch_atomic_roundtrip(tmp_path):
     d = tmp_path / "a.bin"
-    C.fetch("u", d, expect_bytes=len(DATA), sha256=hashlib.sha256(DATA).hexdigest(), session=Sess(Resp(DATA)))
+    C.fetch("u", d, expect_bytes=N, sha256=hashlib.sha256(DATA).hexdigest(), session=Sess(Resp(DATA)))
     assert d.read_bytes() == DATA and not d.with_name("a.bin.part").exists()
 
 
-def test_truncated_stream_never_becomes_dest_and_resumes(tmp_path):
+def test_truncated_stream_resumes_with_range(tmp_path):
     d = tmp_path / "a.bin"
     s = Sess(Resp(DATA, cut=3000), ranged(DATA))
-    C.fetch("u", d, expect_bytes=len(DATA), session=s, sleep=nosleep)
-    assert d.read_bytes() == DATA
-    assert s.calls[1][1]["Range"] == "bytes=3000-"  # resumed, not restarted
+    C.fetch("u", d, expect_bytes=N, session=s)
+    assert d.read_bytes() == DATA and s.calls[1][1]["Range"] == "bytes=3000-"
 
 
 def test_interrupted_job_rerun_resumes_and_complete_file_not_refetched(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    d, _ = parts(tmp_path, data=DATA[:1000])
     s = Sess(ranged(DATA))
-    C.fetch("u", d, expect_bytes=len(DATA), session=s)
+    C.fetch("u", d, expect_bytes=N, session=s)
     assert d.read_bytes() == DATA and s.calls[0][1]["Range"] == "bytes=1000-"
     s2 = Sess(Resp(b"WRONG"))
-    C.fetch("u", d, expect_bytes=len(DATA), session=s2)
-    assert s2.calls == []  # complete file: no request at all
+    C.fetch("u", d, expect_bytes=N, session=s2)
+    assert s2.calls == []
 
 
-def test_206_with_wrong_content_range_start_discarded_and_restarted(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
-    bad = Resp(DATA[500:], 206, {"content-range": f"bytes 500-{len(DATA) - 1}/{len(DATA)}"})  # not offset 1000
-    s = Sess(bad, Resp(DATA))
-    C.fetch("u", d, expect_bytes=len(DATA), session=s, sleep=nosleep)
-    assert d.read_bytes() == DATA
-    assert "Range" not in s.calls[1][1]  # restarted from 0 after rejecting the 206
+def test_capped_206_ranges_complete_across_requests(tmp_path):
+    d, _ = parts(tmp_path, data=DATA[:1000])
+    # retries=2 would be exhausted by 3 capped ranges if progress counted as a failed attempt
+    s = Sess(Resp(DATA[1000:3000], 206, cr(1000, 2999, N)), Resp(DATA[3000:6000], 206, cr(3000, 5999, N)),
+             ranged(DATA))
+    C.fetch("u", d, expect_bytes=N, session=s, retries=2)
+    assert d.read_bytes() == DATA and [c[1].get("Range") for c in s.calls] == ["bytes=1000-", "bytes=3000-", "bytes=6000-"]
 
 
-def test_206_without_content_range_or_inconsistent_total_discarded(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
-    s = Sess(Resp(DATA[1000:], 206), Resp(DATA))
-    C.fetch("u", d, expect_bytes=len(DATA), session=s, sleep=nosleep)
+@pytest.mark.parametrize("hdr", [cr(500, N - 1, N), {}, cr(1000, N - 1, N + 7), {"content-range": f"bytes 1000-{N - 1}/*"}])
+def test_bad_206_discarded_and_restarted_from_zero(tmp_path, hdr):
+    d, _ = parts(tmp_path, data=DATA[:1000])
+    s = Sess(Resp(b"X" * (N - 1000), 206, hdr), Resp(DATA))
+    C.fetch("u", d, expect_bytes=N, session=s)
     assert d.read_bytes() == DATA and "Range" not in s.calls[1][1]
-    # total changes between attempts (no expect_bytes): the 206 body is from a different object -> discard
-    d2 = tmp_path / "b.bin"
-    odd = Resp(b"X" * (len(DATA) - 1000), 206, {"content-range": f"bytes 1000-{len(DATA) - 1}/{len(DATA) + 7}"})
-    C.fetch("u", d2, session=Sess(Resp(DATA, cut=1000), odd, Resp(DATA)), sleep=nosleep)
-    assert d2.read_bytes() == DATA
-
-
-def test_206_correct_content_range_accepted(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
-    s = Sess(ranged(DATA))
-    C.fetch("u", d, session=s)  # no expect_bytes: total comes from Content-Range only
-    assert d.read_bytes() == DATA and len(s.calls) == 1
 
 
 def test_html_at_offset_zero_after_part_exists_rejected(tmp_path):
-    d = tmp_path / "a.nc"
-    d.with_name("a.nc.part").write_bytes(DATA[:10])
+    d, part = parts(tmp_path, "a.nc", DATA[:10])
     with pytest.raises(C.FetchError, match="HTML"):
-        C.fetch("u", d, session=Sess(Resp(b"<html>nope</html>")))  # server ignores Range, sends 200 HTML
-    assert not d.exists() and not d.with_name("a.nc.part").exists()
+        C.fetch("u", d, session=Sess(Resp(b"<html>nope</html>")))
+    assert not d.exists() and not part.exists()
+
+
+def test_200_restarts_from_zero_and_needs_matching_content_length(tmp_path):
+    d, _ = parts(tmp_path, data=b"junk-prefix")
+    C.fetch("u", d, expect_bytes=N, session=Sess(Resp(DATA)))  # server ignored Range
+    assert d.read_bytes() == DATA
+    d2, part2 = parts(tmp_path, "b.bin", DATA[:100])
+    with pytest.raises(C.FetchError):  # complete 200 shorter than expect_bytes: rejected, nothing resumable left
+        C.fetch("u", d2, expect_bytes=N, session=Sess(Resp(DATA[:2000])), retries=2)
+    assert not d2.exists() and not part2.exists()
+    short = Resp(DATA)
+    del short.headers["content-length"]
+    with pytest.raises(C.FetchError, match="Content-Length"):
+        C.fetch("u", tmp_path / "c.bin", expect_bytes=N, session=Sess(short), retries=1)
+
+
+def test_body_longer_than_expected_raises_and_drops_part(tmp_path):
+    d, part = parts(tmp_path, data=DATA[:1000])
+    long = Resp(DATA[1000:] + b"EXTRA", 206, cr(1000, N - 1, N))
+    del long.headers["content-length"]
+    with pytest.raises(C.FetchError, match="expected"):
+        C.fetch("u", d, expect_bytes=N, session=Sess(long))
+    assert not d.exists() and not part.exists()
+
+
+def test_short_206_body_without_content_length_resumes(tmp_path):
+    d, _ = parts(tmp_path, data=DATA[:1000])
+    short = Resp(DATA[1000:5000], 206, cr(1000, N - 1, N))
+    del short.headers["content-length"]
+    s = Sess(short, ranged(DATA))
+    C.fetch("u", d, expect_bytes=N, session=s)
+    assert d.read_bytes() == DATA and s.calls[1][1]["Range"] == "bytes=5000-"
+
+
+def test_size_and_checksum_mismatch_leave_nothing(tmp_path):
+    with pytest.raises(C.FetchError):
+        C.fetch("u", tmp_path / "a.bin", expect_bytes=N + 1, session=Sess(Resp(DATA)), retries=1)
+    with pytest.raises(C.FetchError, match="md5"):
+        C.fetch("u", tmp_path / "b.bin", expect_bytes=N, md5="0" * 32, session=Sess(Resp(DATA)))
+    for n in "ab":
+        assert not (tmp_path / f"{n}.bin").exists() and not (tmp_path / f"{n}.bin.part").exists()
+
+
+# ---- fetch: size unknown (never resumes) ----
+def test_unknown_size_never_sends_range_and_restarts_from_zero(tmp_path):
+    d, _ = parts(tmp_path, data=DATA[:1000])  # stale .part from an old run
+    s = Sess(Resp(DATA, cut=1500), Resp(DATA))
+    C.fetch("u", d, session=s)
+    assert d.read_bytes() == DATA and all("Range" not in c[1] for c in s.calls) and len(s.calls) == 2
+
+
+def test_unknown_size_requires_content_length_and_full_body(tmp_path):
+    nocl = Resp(DATA)
+    del nocl.headers["content-length"]
+    with pytest.raises(C.FetchError, match="Content-Length"):
+        C.fetch("u", tmp_path / "a.bin", session=Sess(nocl), retries=2)
+    liar = Resp(DATA)
+    liar.headers["content-length"] = str(N + 10)  # clean EOF after fewer bytes than advertised
+    with pytest.raises(C.FetchError, match="Content-Length"):
+        C.fetch("u", tmp_path / "b.bin", session=Sess(liar), retries=2)
+    for n in "ab":
+        assert not (tmp_path / f"{n}.bin").exists() and not (tmp_path / f"{n}.bin.part").exists()
+
+
+def test_later_smaller_200_never_mixed_with_earlier_prefix(tmp_path):
+    d = tmp_path / "a.bin"
+    C.fetch("u", d, session=Sess(Resp(DATA, cut=1500), Resp(DATA[:2000])))
+    assert d.read_bytes() == DATA[:2000]
 
 
 def test_validate_existing_bad_file_refetched_and_fresh_bad_file_raises(tmp_path):
@@ -144,66 +214,12 @@ def test_validate_existing_bad_file_refetched_and_fresh_bad_file_raises(tmp_path
     C.fetch("u", d, validate=ok, session=Sess(Resp(DATA)))
     assert d.read_bytes() == DATA
     with pytest.raises(C.FetchError, match="validation"):
-        C.fetch("u", tmp_path / "b.bin", validate=ok, session=Sess(Resp(b"wrong")))
-    assert not (tmp_path / "b.bin").exists() and not (tmp_path / "b.bin.part").exists()  # no livelock resume
-    for kw in ({"expect_bytes": 3}, {"md5": "0" * 32}):
-        with pytest.raises(C.FetchError):
-            C.fetch("u", tmp_path / "c.bin", session=Sess(Resp(DATA)), retries=1, **kw)
-        assert not (tmp_path / "c.bin.part").exists()
-
-
-def test_206_range_end_must_match_total(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
-    short_end = Resp(b"X" * (len(DATA) - 1000), 206, {"content-range": f"bytes 1000-{len(DATA) - 2}/{len(DATA)}"})
-    C.fetch("u", d, session=Sess(short_end, Resp(DATA)), sleep=nosleep)
-    assert d.read_bytes() == DATA
-
-
-def test_body_longer_than_advertised_total_raises_and_drops_part(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
-    long = Resp(DATA[1000:] + b"EXTRA", 206, {"content-range": f"bytes 1000-{len(DATA) - 1}/{len(DATA)}"})
-    del long.headers["content-length"]
-    with pytest.raises(C.FetchError, match="advertised total"):
-        C.fetch("u", d, session=Sess(long))
-    assert not d.exists() and not d.with_name("a.bin.part").exists()
-
-
-def test_final_size_must_equal_advertised_total_even_without_expect_bytes(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(DATA[:1000])
-    # 206 advertises total len(DATA) but the body stops short and sends no Content-Length: must resume, not rename
-    short = Resp(DATA[1000:5000], 206, {"content-range": f"bytes 1000-{len(DATA) - 1}/{len(DATA)}"})
-    del short.headers["content-length"]
-    s = Sess(short, ranged(DATA))
-    C.fetch("u", d, session=s, sleep=nosleep)
-    assert d.read_bytes() == DATA and s.calls[1][1]["Range"] == "bytes=5000-"
-
-
-def test_later_200_with_smaller_length_restarts_cleanly(tmp_path):
-    d = tmp_path / "a.bin"
-    small = DATA[:2000]
-    C.fetch("u", d, session=Sess(Resp(DATA, cut=1500), Resp(small)), sleep=nosleep)
-    assert d.read_bytes() == small  # object changed: old prefix not mixed in
-
-
-def test_server_ignoring_range_restarts_from_zero(tmp_path):
-    d = tmp_path / "a.bin"
-    d.with_name("a.bin.part").write_bytes(b"junk-prefix")
-    C.fetch("u", d, expect_bytes=len(DATA), session=Sess(Resp(DATA)))
-    assert d.read_bytes() == DATA
-
-
-def test_size_mismatch_deletes_part_and_raises(tmp_path):
-    d = tmp_path / "a.bin"
-    with pytest.raises(C.FetchError):
-        C.fetch("u", d, expect_bytes=len(DATA) + 1, session=Sess(Resp(DATA)), retries=1)
-    assert not d.exists()
+        C.fetch("u", tmp_path / "b.bin", validate=ok, session=Sess(Resp(b"wrong")), retries=2)
+    assert not (tmp_path / "b.bin").exists() and not (tmp_path / "b.bin.part").exists()
 
 
 def test_checksum_mismatch_raises(tmp_path):
-    with pytest.raises(C.FetchError):
+    with pytest.raises(C.FetchError, match="md5"):
         C.fetch("u", tmp_path / "a.bin", md5="0" * 32, session=Sess(Resp(DATA)))
     assert not (tmp_path / "a.bin").exists() and not (tmp_path / "a.bin.part").exists()
 
@@ -224,7 +240,7 @@ def test_http_error_raises_and_5xx_retried(tmp_path):
     with pytest.raises(C.FetchError, match="404"):
         C.fetch("u", tmp_path / "a", session=Sess(Resp(b"", 404)))
     s = Sess(Resp(b"", 503), Resp(DATA))
-    C.fetch("u", tmp_path / "b", session=s, sleep=nosleep)
+    C.fetch("u", tmp_path / "b", session=s)
     assert (tmp_path / "b").read_bytes() == DATA
 
 

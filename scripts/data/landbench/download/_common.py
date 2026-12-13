@@ -53,15 +53,17 @@ def _is_html(chunk: bytes) -> bool:
 
 
 def fetch(url, dest, expect_bytes=None, sha256=None, *, md5=None, validate=None, session=None, retries=RETRIES,
-          sleep=time.sleep) -> pathlib.Path:
-    """Download url -> dest atomically. `dest` exists only when complete (written to dest.part, renamed after
-    size/checksum checks); an existing dest is verified and kept, never re-downloaded. An interrupted .part
-    resumes with a Range request. A 200 response that is an HTML page (content-type or body sniff) is refused
-    unless dest is .html. Mismatching size/checksum deletes the .part and raises FetchError.
-    A 206 must carry Content-Range starting at the bytes already on disk (and a total that agrees with earlier
-    attempts / expect_bytes), else the .part is discarded and the download restarts from 0.
-    `validate(path)` (raises on bad content) is the integrity check when the server gives no checksum: an
-    existing dest failing it is deleted and refetched; a fresh download failing it raises FetchError."""
+          sleep=None) -> pathlib.Path:
+    """Download url -> dest atomically; dest exists only when complete (dest.part is renamed after all checks).
+    An existing dest is verified (size/checksums/validate) and kept; if it fails `validate` it is deleted and
+    refetched. HTML served with HTTP 200 (content-type or body sniff) is refused unless dest is .html.
+    expect_bytes None (size unknown): never resumes. Each attempt starts at byte 0, requires Content-Length, the
+      final size must equal it; any failure deletes the .part and retries from 0.
+    expect_bytes given: an interrupted .part resumes with a Range request. A 206 must start at the bytes on disk
+      and carry a numeric total == expect_bytes (its end may be short of the total: request again for the rest);
+      a 200 restarts from 0 and its Content-Length must equal expect_bytes. Size > expect_bytes fails the size check (part deleted, raises).
+    Then sha256/md5 and `validate(path)` (raises on bad content) are checked; failure deletes the .part."""
+    sleep = sleep or time.sleep
     dest = pathlib.Path(dest)
     if dest.exists():
         _verify(dest, expect_bytes, sha256, md5)
@@ -72,82 +74,91 @@ def fetch(url, dest, expect_bytes=None, sha256=None, *, md5=None, validate=None,
     part = dest.with_name(dest.name + ".part")
     session = session or requests.Session()
     html_ok = dest.suffix.lower() in (".html", ".htm")
-    total_seen = expect_bytes
-    for k in range(retries):
+    resume = expect_bytes is not None
+    err = "no attempt"
+    k, progress = -1, False
+    while k + 1 < retries:  # a capped 206 that made progress does not use up an attempt
+        k += 1
+        if k and not progress:
+            sleep(_backoff(k - 1))
+        progress = False
         have = part.stat().st_size if part.exists() else 0
-        if expect_bytes is not None and have > expect_bytes:
+        if have > (expect_bytes if resume else 0):
             part.unlink()
             have = 0
-        if expect_bytes is not None and have == expect_bytes:
-            break
-        headers = {"Accept-Encoding": "identity", "User-Agent": USER_AGENT}
-        if have:
-            headers["Range"] = f"bytes={have}-"
-        try:
-            r = session.get(url, headers=headers, stream=True, timeout=TIMEOUT_S)
-        except requests.RequestException:
-            sleep(_backoff(k))
-            continue
-        try:
-            sc = r.status_code
-            if sc == 416:
-                part.unlink(missing_ok=True)
-                continue
-            if sc == 429 or sc >= 500:
-                sleep(_backoff(k))
-                continue
-            if sc >= 400:
-                raise FetchError(f"{url}: HTTP {sc}")
-            if not html_ok and "html" in r.headers.get("content-type", "").lower():
-                raise FetchError(f"{url}: HTML content-type with HTTP {sc}")
-            clen = r.headers.get("content-length")
-            clen = int(clen) if clen is not None else None
-            if sc == 206:
-                start, end, total = _content_range(r.headers.get("content-range"))
-                if (start != have or (total_seen is not None and total is not None and total != total_seen)
-                        or (total is not None and end != total - 1)):
-                    part.unlink(missing_ok=True)  # wrong offset / inconsistent total: restart from 0
-                    continue
-                total_seen = total if total is not None else total_seen
-            else:
-                have = 0  # server ignored Range (or fresh start): rewrite from byte 0
-                if clen is not None and expect_bytes is None:
-                    total_seen = clen
-            got, first = 0, have == 0
+        have0 = have
+        if not (resume and have == expect_bytes):
+            headers = {"Accept-Encoding": "identity", "User-Agent": USER_AGENT}
+            if have:
+                headers["Range"] = f"bytes={have}-"
             try:
-                with open(part, "wb" if have == 0 else "ab") as f:
-                    for c in r.iter_content(CHUNK):
-                        if first and not html_ok and _is_html(c):
-                            f.close()
-                            part.unlink(missing_ok=True)
-                            raise FetchError(f"{url}: HTML body with HTTP {sc}")
-                        first = False
-                        f.write(c)
-                        got += len(c)
-            except (requests.RequestException, OSError):
-                sleep(_backoff(k))
+                r = session.get(url, headers=headers, stream=True, timeout=TIMEOUT_S)
+            except requests.RequestException as e:
+                err = f"request failed: {e}"
                 continue
+            try:
+                sc = r.status_code
+                if sc == 429 or sc >= 500 or sc == 416:
+                    part.unlink(missing_ok=True) if sc == 416 else None
+                    err = f"HTTP {sc}"
+                    continue
+                if sc >= 400:
+                    raise FetchError(f"{url}: HTTP {sc}")
+                if not html_ok and "html" in r.headers.get("content-type", "").lower():
+                    raise FetchError(f"{url}: HTML content-type with HTTP {sc}")
+                clen = r.headers.get("content-length")
+                clen = int(clen) if clen is not None else None
+                if sc == 206:
+                    start, _end, total = _content_range(r.headers.get("content-range"))
+                    if not resume or have == 0 or start != have or total != expect_bytes:
+                        part.unlink(missing_ok=True)
+                        err = f"bad 206 Content-Range {r.headers.get('content-range')!r} (have {have})"
+                        continue
+                else:
+                    have = 0
+                    if clen is None or (resume and clen != expect_bytes):
+                        part.unlink(missing_ok=True)
+                        err = f"200 Content-Length {clen} (expected {expect_bytes}, required)"
+                        continue
+                first = have == 0
+                try:
+                    with open(part, "wb" if have == 0 else "ab") as f:
+                        for c in r.iter_content(CHUNK):
+                            if first and not html_ok and _is_html(c):
+                                f.close()
+                                part.unlink(missing_ok=True)
+                                raise FetchError(f"{url}: HTML body with HTTP {sc}")
+                            first = False
+                            f.write(c)
+                except (requests.RequestException, OSError) as e:
+                    if not resume:
+                        part.unlink(missing_ok=True)
+                    err = f"stream broke: {e}"
+                    continue
+            finally:
+                r.close()
             size = part.stat().st_size
-            if (clen is not None and got < clen) or (total_seen is not None and size < total_seen):
-                sleep(_backoff(k))  # truncated stream: keep .part, resume
+            if resume and size < expect_bytes:
+                err = f"{size} of {expect_bytes} bytes"
+                if size > have0:
+                    k, progress = k - 1, True
                 continue
-            if total_seen is not None and size > total_seen:
+            if not resume and size != clen:
                 part.unlink(missing_ok=True)
-                raise FetchError(f"{url}: {size} bytes on disk > advertised total {total_seen}")
-            break
-        finally:
-            r.close()
-    else:
-        raise FetchError(f"{url}: gave up after {retries} attempts (partial kept at {part})")
-    try:
-        _verify(part, expect_bytes, sha256, md5)
+                err = f"{size} bytes != Content-Length {clen}"
+                continue
+        try:
+            _verify(part, expect_bytes, sha256, md5)
+        except FetchError:
+            part.unlink(missing_ok=True)
+            raise
         if validate is not None and not _valid(validate, part):
-            raise FetchError(f"{url}: downloaded content failed validation")
-    except FetchError:
-        part.unlink(missing_ok=True)
-        raise
-    part.replace(dest)
-    return dest
+            part.unlink(missing_ok=True)
+            err = "downloaded content failed validation"
+            continue
+        part.replace(dest)
+        return dest
+    raise FetchError(f"{url}: gave up after {retries} attempts: {err}")
 
 
 def _valid(validate, path) -> bool:
