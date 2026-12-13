@@ -35,9 +35,8 @@ HEADER_SCAN = ["station", "element", "ordinal", "height_depth", "date", "value_p
 
 def snotel_stations(session=None, network="SNTL") -> list[dict]:
     """All stations of one network (the endpoint also returns SNOW courses etc.; filtered client-side).
-    SCAN also asks for stationElements (expected sensor depths, used by the coverage audit)."""
-    q = {"activeOnly": "false", "networkCds": network, **({"returnStationElements": "true"} if network == "SCAN" else {})}
-    st = get_json(f"{BASE}/stations", q, session=session)
+    (Station elements are requested per batch in run(): the API refuses them for a whole network.)"""
+    st = get_json(f"{BASE}/stations", {"activeOnly": "false", "networkCds": network}, session=session)
     return sorted((s for s in st if s["networkCode"] == network), key=lambda s: s["stationTriplet"])
 
 
@@ -106,6 +105,12 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
         p = out / f"{prefix}_daily_{i // BATCH:03d}.csv"
         params = {"stationTriplets": ",".join(trip), "elements": elements, "duration": "DAILY",
                   "beginDate": start, "endDate": end, "returnFlags": "true"}
+        if scan:  # expected sensor depths for the audit; attached to the station records (saved in stations.json)
+            meta = {m["stationTriplet"]: m for m in get_json(f"{BASE}/stations", {
+                "stationTriplets": ",".join(trip), "returnStationElements": "true"}, session=session)}
+            for st in stations[i:i + BATCH]:
+                st["stationElements"] = meta[st["stationTriplet"]].get("stationElements", [])
+            sleep(PAUSE_S)
         rec = batch_current(p, params)
         if rec is None:
             rows = rows_from_response(get_json(f"{BASE}/data", params, session=session), network)
@@ -121,6 +126,7 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
         else:
             nodata += rec["pairs_without_data"]
         files.append(file_entry(p, f"{BASE}/data", prev.get(p.name), stations=trip))
+    write_atomic(out / "stations.json", json.dumps(stations))  # SCAN: now with stationElements
     files.append(file_entry(out / "stations.json", f"{BASE}/stations", prev.get("stations.json")))
     extra = ({"unit_conversion": None, "expected_depths_without_series": nodepth,
               "note": "SMS = daily soil moisture, percent volumetric, one series per sensor depth "

@@ -698,8 +698,12 @@ def awdb_site(stations, data):
     qcFlag only with returnFlags=true; other required params must be present)."""
     def route(u, h, p):
         if u.endswith("/stations"):
-            rows = [s for s in stations if p.get("activeOnly") == "false" or s.get("active", True)]
-            return Resp(json_obj=[{k: v for k, v in s.items() if k != "active" and (k != "stationElements" or p.get("returnStationElements") == "true")} for s in rows])
+            els = p.get("returnStationElements") == "true"
+            if els and "stationTriplets" not in p:  # live API: too many elements for a whole network
+                return Resp(status=400)
+            rows = [s for s in stations if (s["stationTriplet"] in p["stationTriplets"].split(",") if "stationTriplets" in p
+                                            else p.get("activeOnly") == "false" or s.get("active", True))]
+            return Resp(json_obj=[{k: v for k, v in s.items() if k != "active" and (k != "stationElements" or els)} for s in rows])
         assert u.endswith("/data") and p["duration"] == "DAILY" and p["beginDate"] and p["endDate"] and p["elements"]
         want = set(p["stationTriplets"].split(","))
         doc = json.loads(json.dumps([d for d in data if d["stationTriplet"] in want]))
@@ -749,10 +753,11 @@ def test_scan_depth_audit_nodata_keys_and_expected_depths_from_metadata(tmp_path
     man = json.loads((tmp_path / "manifest.json").read_text())
     assert man["pairs_without_data"] == ["2058:AL:SCAN:SMS", "2057:AL:SCAN:SMS:-4"]  # no series; all-null depth
     assert man["expected_depths_without_series"] == ["2057:AL:SCAN:SMS:-8"]  # HOURLY and pre-2000 depths not expected
-    assert s.calls[0][2]["returnStationElements"] == "true"
+    assert any(c[2].get("returnStationElements") == "true" and c[2].get("stationTriplets") == "2057:AL:SCAN,2058:AL:SCAN"
+               for c in s.calls)
     n = len(s.calls)
     m.run(tmp_path, session=s, sleep=nosleep, network="SCAN")  # batch reused: audit must still run from CSV + metadata
-    assert len(s.calls) == n + 1
+    assert len(s.calls) == n + 2  # station list + element metadata; data batch reused
     man2 = json.loads((tmp_path / "manifest.json").read_text())
     assert (man2["pairs_without_data"], man2["expected_depths_without_series"]) == (
         man["pairs_without_data"], man["expected_depths_without_series"])
