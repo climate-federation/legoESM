@@ -1293,6 +1293,13 @@ class PhysicsPipeline:
         q_v_col = ad.flatten_3d(q_v)
         p_s_col = ad.flatten_2d(p_s)
         lat_col = ad.flatten_2d(lat)
+        if self.column_mesh is not None:
+            T_col, p_full_col, p_half_col, q_v_col, p_s_col, lat_col = (
+                self._shard_col_tree(
+                    (T_col, p_full_col, p_half_col, q_v_col, p_s_col, lat_col),
+                    ad.ncol,
+                )
+            )
 
         z_full_col = None
         z_half_col = None
@@ -1901,6 +1908,11 @@ class PhysicsPipeline:
                     N_c=(hydrometeors.N_c if _nc_aer_specified else
                          number_per_mass_to_per_volume(hydrometeors.N_c, _rho_n)),
                     N_r=number_per_mass_to_per_volume(hydrometeors.N_r, _rho_n))
+                if self.column_mesh is not None:
+                    hydrometeors = self._shard_col_tree(hydrometeors, ad.ncol)
+                    rho_col = self._shard_col_tree(rho_col, ad.ncol)
+                    dz_col = self._shard_col_tree(dz_col, ad.ncol)
+                    _sq_kw = self._shard_col_tree(_sq_kw, ad.ncol)
                 micro_out = self.micro_fn(
                     T=T_col, q_v=q_v_col, hydrometeors=hydrometeors,
                     p_full=p_full_col, p_half=p_half_col,
@@ -2407,12 +2419,16 @@ class PhysicsPipeline:
                     _turb_kwargs.update(self._mynn_kwargs(
                         ad, nlev, u, v, p_s, T_col, p_full_col, q_v_col, q_c,
                         q_i, cell_area, _winds_on_t_grid, mynn_initflag))
+                if self.column_mesh is not None:
+                    _turb_kwargs = self._shard_col_tree(_turb_kwargs, ad.ncol)
                 turb_out, _energy_new = self.turbulence_fn(**_turb_kwargs)
                 if self._turb_energy_field == "tke":
                     tke_out = _energy_new
                 else:
                     qke_out = _energy_new
             else:
+                if self.column_mesh is not None:
+                    _turb_kwargs = self._shard_col_tree(_turb_kwargs, ad.ncol)
                 turb_out = self.turbulence_fn(**_turb_kwargs)
             du_dt = du_dt + ad.unflatten_3d(turb_out.du_dt)
             dv_dt = dv_dt + ad.unflatten_3d(turb_out.dv_dt)
@@ -2860,6 +2876,45 @@ class PhysicsPipeline:
             cos_sza = cos_zenith_angle(lat, lon, day_of_year, hour, orbit=orbit)
             return s_0 * eccf * jnp.maximum(cos_sza, 0.0)
         return daily_mean_insolation(lat, day_of_year, s_0, orbit=orbit)
+
+    def _shard_col_tree(self, tree, ncol: int):
+        """Place column-leading leaves (axis-0 length ``ncol``) on
+        ``self.column_mesh`` when configured; no-op when ``self.column_mesh``
+        is ``None``.
+
+        Safe for both concrete arrays (``shard_columns``) and JAX tracers
+        inside ``jax.jit`` / ``jax.lax.scan`` (``jax.lax.with_sharding_constraint``).
+        """
+        if self.column_mesh is None:
+            return tree
+        n_dev = int(self.column_mesh.size)
+        if ncol % n_dev != 0:
+            raise ValueError(
+                f"column_mesh requires ncol={ncol} divisible by "
+                f"n_devices={n_dev}.  Pick an n_devices that divides "
+                f"the flattened column count, or disable column sharding."
+            )
+        from jax.sharding import NamedSharding, PartitionSpec as P
+        from legoesm.parallel.column_shard import shard_columns
+
+        names = self.column_mesh.axis_names
+        mesh_ax = names[0] if len(names) == 1 else tuple(names)
+
+        def _place(x):
+            if x is None or not hasattr(x, "shape") or getattr(x, "ndim", 0) < 1:
+                return x
+            if int(x.shape[0]) != ncol:
+                return x
+            if isinstance(x, jax.core.Tracer):
+                spec = (mesh_ax,) + (None,) * (x.ndim - 1)
+                return jax.lax.with_sharding_constraint(
+                    x, NamedSharding(self.column_mesh, P(*spec))
+                )
+            if isinstance(x, jax.Array):
+                return shard_columns(x, self.column_mesh)
+            return x
+
+        return jax.tree_util.tree_map(_place, tree)
 
     def _effective_cos_zenith(self, lat, lon, day_of_year, seconds_of_day, s_0):
         """Effective cos(solar zenith) in [0, 1] per grid cell for a surface canopy.
@@ -3351,36 +3406,24 @@ class PhysicsPipeline:
         # through the kernel automatically because the column ops are
         # purely functional; the kernel itself is unchanged.
         if self.column_mesh is not None:
-            from legoesm.parallel.column_shard import shard_columns
-            n_dev = self.column_mesh.shape["col"]
-            if ad.ncol % n_dev != 0:
-                raise ValueError(
-                    f"column_mesh requires ncol={ad.ncol} divisible by "
-                    f"n_devices={n_dev}.  Pick an n_devices that divides "
-                    f"the flattened column count, or disable "
-                    f"shard_radiation_columns."
-                )
-            _shard = lambda x: (
-                None if x is None else shard_columns(x, self.column_mesh)
+            (
+                T_col, p_full_col, p_half_col, q_v_col, T_sfc_col,
+                lat_col, lon_col, albedo_col, emis_col, open_ocean_frac_col,
+                o3_vmr_precomputed, aerosol_od_precomputed,
+                aerosol_lw_od_precomputed, aerosol_sw_volc_precomputed,
+                o3_top_vmr,
+            ) = self._shard_col_tree(
+                (
+                    T_col, p_full_col, p_half_col, q_v_col, T_sfc_col,
+                    lat_col, lon_col, albedo_col, emis_col, open_ocean_frac_col,
+                    o3_vmr_precomputed, aerosol_od_precomputed,
+                    aerosol_lw_od_precomputed, aerosol_sw_volc_precomputed,
+                    o3_top_vmr,
+                ),
+                ad.ncol,
             )
-            T_col = _shard(T_col)
-            p_full_col = _shard(p_full_col)
-            p_half_col = _shard(p_half_col)
-            q_v_col = _shard(q_v_col)
-            T_sfc_col = _shard(T_sfc_col)
-            lat_col = _shard(lat_col)
-            lon_col = _shard(lon_col)
-            albedo_col = _shard(albedo_col)
-            emis_col = _shard(emis_col)
-            open_ocean_frac_col = _shard(open_ocean_frac_col)
-            o3_vmr_precomputed = _shard(o3_vmr_precomputed)
-            aerosol_od_precomputed = _shard(aerosol_od_precomputed)
-            aerosol_lw_od_precomputed = _shard(aerosol_lw_od_precomputed)
-            aerosol_sw_volc_precomputed = _shard(aerosol_sw_volc_precomputed)
-            o3_top_vmr = _shard(o3_top_vmr)
             if cloud_kwargs:
-                cloud_kwargs = {k: (v if k == "cloud_rho_ice" else _shard(v))
-                                for k, v in cloud_kwargs.items()}
+                cloud_kwargs = self._shard_col_tree(cloud_kwargs, ad.ncol)
 
         rad_out = self.radiation_fn(
             T_col, p_full_col, p_half_col, q_v_col,
