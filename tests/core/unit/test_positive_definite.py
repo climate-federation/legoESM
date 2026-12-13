@@ -191,3 +191,51 @@ def test_face_form_ghost_fluxes_unequal_weights_repeated_donors():
                                                                             0.0))
     np.testing.assert_allclose(float(jnp.sum(area * (new - qm))), float(dt * gin),
                                rtol=1e-12, atol=1e-13)
+
+
+def test_public_flux_factor_refuses_float16():
+    """flux_factor is public: it must apply the same float16 guard as the
+    limiters (dbl_eps underflows -> 0/0 = NaN in a drained cell)."""
+    from legoesm.core.positive_definite import flux_factor
+    z = jnp.zeros(3, jnp.float16)
+    with pytest.raises(ValueError, match="dbl_eps"):
+        flux_factor(z, z)
+    np.testing.assert_array_equal(flux_factor(jnp.zeros(3, jnp.float32), jnp.zeros(3, jnp.float32)),
+                                  np.zeros(3, np.float32))
+
+
+def test_explicit_float64_without_x64_raises():
+    """dtype=float64 with x64 off must raise, not silently run float32."""
+    import subprocess
+    import sys
+    code = ("import jax; jax.config.update('jax_enable_x64', False)\n"
+            "import jax.numpy as jnp\n"
+            "from legoesm.core.positive_definite import limit_column_fluxes\n"
+            "try:\n"
+            "    limit_column_fluxes(jnp.ones(2), jnp.zeros(3), 1.0, dtype=jnp.float64)\n"
+            "except ValueError as e:\n"
+            "    assert 'silently run in float32' in str(e); print('RAISED')\n"
+            "out = limit_column_fluxes(jnp.ones(2), jnp.zeros(3), 1.0, dtype=jnp.float32)\n"
+            "assert out.dtype == jnp.float32; print('F32OK')\n")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                       env={**__import__("os").environ, "JAX_ENABLE_X64": "0",
+                            "JAX_PLATFORMS": "cpu"})
+    assert r.returncode == 0 and "RAISED" in r.stdout and "F32OK" in r.stdout, \
+        r.stdout + r.stderr
+
+
+def test_flux_factor_guards_the_arithmetic_dtype():
+    """Mixed float32 mass / float16 outflow runs the denominator in float16
+    (dbl_eps -> 0): refused.  Integer inputs promote to floating: accepted."""
+    from legoesm.core.positive_definite import flux_factor
+    with pytest.raises(ValueError, match="dbl_eps"):
+        flux_factor(jnp.zeros(3, jnp.float32), jnp.zeros(3, jnp.float16))
+    r = flux_factor(jnp.zeros(3, jnp.int32), jnp.zeros(3, jnp.int32))
+    assert jnp.issubdtype(r.dtype, jnp.floating) and bool(jnp.all(jnp.isfinite(r)))
+    assert float(flux_factor(0, 0)) == 0.0
+    with pytest.raises(ValueError, match="dbl_eps"):       # weak Python outflow
+        flux_factor(jnp.zeros(1, jnp.float16), 0)
+    r = flux_factor(np.zeros(1, np.float32), np.zeros(1, np.int32))   # NumPy inputs
+    assert bool(jnp.all(jnp.isfinite(r))) and float(r[0]) == 0.0
+    big = flux_factor(np.array([1e40]), np.array([2e40]))   # host float64 kept
+    assert float(big[0]) == 0.5
