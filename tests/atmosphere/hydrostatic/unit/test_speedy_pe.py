@@ -239,7 +239,8 @@ def test_rest_state_stays_at_rest(setup):
 def test_global_mean_lnps_tendency(setup):
     """n = 0 ln p_s tendency: legoESM default keeps it (= the n = 0 coefficient
     of -vbar.grad(ln p_s) - Dbar, nonzero here); ``speedy_mean_lnps_invariant``
-    zeroes it exactly as SPEEDY.  A physics lnps tendency is added."""
+    zeroes it exactly as SPEEDY.  A physics lnps tendency is NOT a leapfrog
+    tendency (it is applied split, speedy_physics_lnps_increment)."""
     grid, sigma, cfg, ops = setup
     s = sp.speedy_rest_state(grid, sigma)
     rng = np.random.default_rng(1)
@@ -264,9 +265,8 @@ def test_global_mean_lnps_tendency(setup):
     dt = 2 * sp.SPEEDY_T30_DT
     t = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt, ph)
     t0 = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt)
-    # a physics ln p_s tendency (legoESM water physics) is applied: its n = 0
-    # part passes the implicit solve unchanged (no l = 0 divergence)
-    np.testing.assert_allclose(complex(t.lnps[0] - t0.lnps[0]), 1.0, rtol=1e-12)
+    # a physics ln p_s source does not enter the leapfrog tendency (split)
+    np.testing.assert_array_equal(np.asarray(t.lnps), np.asarray(t0.lnps))
     dbar0 = complex((s.div_hat.data @ ops.dhs)[0])
     np.testing.assert_allclose(complex(t0.lnps[0]), adv0 - dbar0, rtol=1e-12)
     cf = cfg._replace(speedy_mean_lnps_invariant=True)
@@ -631,9 +631,9 @@ def test_scan_from_state_carry_and_tracer_gradient(setup):
 
 
 def test_physics_water_moves_mass(setup):
-    """Physics water (the spectral PE's convention, shared helper): a q_v sink
-    lowers the global air-mass TENDENCY by exactly the water removed, also
-    through the semi-implicit solve."""
+    """Physics water: a q_v sink lowers the global air mass of the level it is
+    applied to by EXACTLY dt x the water removed (the split ln p_s increment,
+    l = 0 shift), also on a non-uniform p_s."""
     grid, sigma, cfg, ops = setup
     s = _wet_state(grid, sigma)
     zeros = jnp.zeros_like(s.vor_hat.data)
@@ -643,26 +643,121 @@ def test_physics_water_moves_mass(setup):
                       T_hat=s.T_hat.replace(data=zeros),
                       lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)))
     ph = base._replace(tracers={"q_v": sink})
-    dt = 4800.0
-    t0 = sp.speedy_explicit_tendencies(s, s, grid, ops, cfg)
-    cfg0 = cfg._replace(alph=0.0)   # isolate: no implicit coupling of the extra psdt
-    ta = sp.speedy_step_tendency(s, s, grid, ops, cfg0, dt, ph)
-    tb = sp.speedy_step_tendency(s, s, grid, ops, cfg0, dt)
+    dt = 2400.0
     area = np.asarray(grid.grid_area)
-    ps = np.exp(np.asarray(sh_synthesis(grid, s.lnps_hat.data)))
-    dps = ps * np.asarray(sh_synthesis(grid, ta.lnps - tb.lnps))
-    water = (ps[..., None] * np.asarray(sigma.dsigma) * np.asarray(sink)).sum(-1)
-    np.testing.assert_allclose((dps * area).sum(), (water * area).sum(), rtol=1e-12)
-    # also through the semi-implicit solve, on a non-uniform p_s
     lowl = (np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 6)
-    s2 = s._replace(lnps_hat=s.lnps_hat.replace(
-        data=s.lnps_hat.data + 0.05 * jnp.asarray(lowl, float)))
-    ps2 = np.exp(np.asarray(sh_synthesis(grid, s2.lnps_hat.data)))
-    w2 = ((ps2[..., None] * np.asarray(sigma.dsigma) * np.asarray(sink)).sum(-1) * area).sum()
-    ta2 = sp.speedy_step_tendency(s2, s2, grid, ops, cfg, dt, ph)
-    tb2 = sp.speedy_step_tendency(s2, s2, grid, ops, cfg, dt)
-    d2 = (ps2 * np.asarray(sh_synthesis(grid, ta2.lnps - tb2.lnps)) * area).sum()
-    np.testing.assert_allclose(d2, w2, rtol=1e-12)
+    for st in (s, s._replace(lnps_hat=s.lnps_hat.replace(
+            data=s.lnps_hat.data + 0.05 * jnp.asarray(lowl, float)))):
+        _, S, _ = sp.speedy_physics_air_sources(ph, st, grid, ops)
+        water = (np.asarray(S).sum(-1) * area).sum()
+        assert water < 0
+        d = sp.speedy_physics_lnps_increment(st, S, grid, ops, dt)
+        ps0 = np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data)))
+        ps1 = np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data + d)))
+        # to round-off of the global mass sums (the exp-map residual of a
+        # linear increment was 2.4e-5 of the source, ~1e-10 of the mass)
+        np.testing.assert_allclose(((ps1 - ps0) * area).sum(), dt * water, rtol=0,
+                                   atol=1e-14 * (ps0 * area).sum())
+
+
+def test_constant_uniform_lnps_source_is_time_consistent(setup):
+    """A constant, uniform physics ln p_s source on a state at rest (review
+    2755): the air grows by exactly dt x the tracer step's air source every
+    step through the startup AND the RAW-filtered leapfrog, and the tracers
+    (air of local composition) keep their mixing ratios exactly, even with a
+    vertically varying q (no residual pushed through the surface flux).
+    As a leapfrog tendency SPEEDY's sequential RAW filter damps it to 0.9884
+    of the source per step while the tracer step adds all of it."""
+    grid, sigma, cfg, ops = setup
+    s = sp.speedy_rest_state(grid, sigma)        # flat: horizontally uniform
+    s = s._replace(tracers={"q_v": jnp.asarray(       # varies only in the vertical
+        (1e-3 + 0.015 * np.asarray(sigma.sigma_full) ** 3) * np.ones((48, 96, 1)))})
+    z = jnp.zeros_like(s.vor_hat.data)
+    rate = 1e-6                                       # d ln p_s / dt [1/s]
+    ph = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z),
+                    T_hat=s.T_hat.replace(data=z),
+                    lnps_hat=s.lnps_hat.replace(
+                        data=sh_analysis(grid, jnp.full((48, 96), rate))),
+                    tracers={})
+    dt = 2400.0
+    area = np.asarray(grid.grid_area)
+
+    def mass(st):
+        return (np.exp(np.asarray(sh_synthesis(grid, st.lnps_hat.data))) * area).sum()
+    tol = 1e-14 * mass(s)          # round-off of the global sums
+
+    def source(lag):
+        _, S, _ = sp.speedy_physics_air_sources(ph, lag, grid, ops)
+        return dt * (np.asarray(S).sum(-1) * area).sum()
+
+    q0 = np.asarray(s.tracers["q_v"])
+    # the same run without the source: the rest state's own transport
+    # round-off (measured up to 2.7e-11 of q, source or not) is common to
+    # both, so the SOURCE's effect on q is the difference of the two runs
+    ph0 = ph._replace(lnps_hat=ph.lnps_hat.replace(data=z[:, 0]))
+
+    def q_err(c, c0):
+        qa = np.asarray(c.curr.tracers["q_v"])
+        qb = np.asarray(c0.curr.tracers["q_v"])
+        np.testing.assert_allclose(qb, q0, rtol=1e-10)
+        return float(np.max(np.abs(qa - qb) / q0))
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph)
+    c0 = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph0)
+    np.testing.assert_allclose(mass(c.curr) - mass(s), source(s), rtol=0, atol=tol)
+    errs = [q_err(c, c0)]
+    for _ in range(6):
+        gain = source(c.prev)
+        before = mass(c.curr)
+        c = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, dt, physics_tend=ph)
+        c0 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=ph0)
+        np.testing.assert_allclose(mass(c.curr) - before, gain, rtol=0, atol=tol)
+        errs.append(q_err(c, c0))
+    # the source keeps q (the old in-leapfrog source drifted 1.2e-5 .. 3.1e-4)
+    assert max(errs) <= 1e-12, errs
+    # tracer mass = q x the dycore's own air, to round-off
+    ps = np.exp(np.asarray(sh_synthesis(grid, c.curr.lnps_hat.data)))[..., None]
+    np.testing.assert_allclose(np.asarray(c.w_curr["q_v"]),
+                               ps * np.asarray(sigma.dsigma)
+                               * np.asarray(c0.curr.tracers["q_v"]), rtol=1e-12)
+
+
+def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
+    """integrate_carry returns the MAXIMUM sub-step need and sink deficit of
+    the whole trajectory: a violation in an intermediate step (here the
+    startup) is still visible in the final carry (review 2755)."""
+    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+    grid, sigma, cfg, _ = setup
+    real_need, real_step = fv.required_substeps, fv.transport_step
+    calls = {"n": 0}
+
+    def need(*a, **k):
+        calls["n"] += 1
+        return jnp.asarray(99.0) if calls["n"] == 1 else real_need(*a, **k)
+
+    def step(*a, **k):
+        W, R, dfc = real_step(*a, **k)
+        return W, R, (jnp.asarray(5.0) if calls["n"] == 1 else dfc)
+    monkeypatch.setattr(fv, "required_substeps", need)
+    monkeypatch.setattr(fv, "transport_step", step)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    c = m.integrate_carry(_wet_state(grid, sigma), 3, 2400.0)
+    assert calls["n"] == 2                    # startup + the traced leapfrog
+    assert float(c.tracer_substeps_needed) == 99.0
+    assert float(c.tracer_sink_deficit) == 5.0
+
+
+def test_infeasible_sink_is_refused_by_step(setup, monkeypatch):
+    """A step whose physics sink exceeds the advanced inventory (transport's
+    deficit > 0) is refused by step() and not committed; no clipping."""
+    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+    grid, sigma, cfg, _ = setup
+    real_step = fv.transport_step
+    monkeypatch.setattr(fv, "transport_step",
+                        lambda *a, **k: (*real_step(*a, **k)[:2], jnp.asarray(1e-3)))
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    with pytest.raises(RuntimeError, match="infeasible"):
+        m.step(_wet_state(grid, sigma), 2400.0)
+    assert m.carry is None
 
 
 def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
@@ -723,15 +818,17 @@ def test_explicit_physics_lnps_keeps_mixing_ratios(setup):
     ph = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z),
                     T_hat=s.T_hat.replace(data=z), lnps_hat=s.lnps_hat.replace(data=dl),
                     tracers={})
-    end = s._replace(lnps_hat=s.lnps_hat.replace(data=s.lnps_hat.data + 2400.0 * dl))
+    # the dycore applies the source through the split increment (exact air)
+    _, S, _ = sp.speedy_physics_air_sources(ph, s, grid, ops)
+    end = sp._add_lnps(s, sp.speedy_physics_lnps_increment(s, S, grid, ops, 2400.0))
     W0 = sp.speedy_tracer_mass(s, grid, ops.dhs)
-    W1, new, _, _ = sp.speedy_tracer_step(s, W0, end, grid, ops, cfg, 2400.0, ph, s)
-    np.testing.assert_allclose(np.asarray(new.tracers["one"]), 1.0, atol=1e-10)
-    # q_v kept up to the exp-map residual of the dycore's p_s change vs the
-    # linear physics rate (2.4e-4 change, measured 1.3e-7 relative), which
-    # leaves through the surface flux at the bottom-layer composition
+    W1, new, _, _, deficit = sp.speedy_tracer_step(s, W0, end, grid, ops, cfg,
+                                                   2400.0, ph, s)
+    assert float(deficit) == 0.0
+    np.testing.assert_allclose(np.asarray(new.tracers["one"]), 1.0, atol=1e-13)
+    # q_v kept to round-off (the earlier exp-map residual, 1.3e-7, is gone)
     np.testing.assert_allclose(np.asarray(new.tracers["q_v"]),
-                               np.asarray(s.tracers["q_v"]), rtol=1e-6, atol=1e-16)
+                               np.asarray(s.tracers["q_v"]), rtol=1e-12, atol=1e-16)
 
 
 def test_unit_tracer_stays_one_over_20_days(setup):

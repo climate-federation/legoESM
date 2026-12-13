@@ -574,43 +574,23 @@ def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
     t = speedy_explicit_tendencies(
         state_nl, state_nl if cfg.alph == 0 else state_lin, grid, ops, cfg)
     if physics_tend is not None:
-        # SPEEDY's own physics has no surface-pressure tendency; legoESM
-        # physics can (water mass sources/sinks), so its lnps leaf is added:
-        # dropping it would leave the column water/mass budget open.
         unknown = set(physics_tend.tracers or {}) - set(state_lin.tracers or {})
         if unknown:
             raise ValueError(
                 f"physics returned tendencies for tracers {sorted(unknown)} the "
                 f"state does not carry; declare them in the initial state")
-        dlnps_phys = physics_tend.lnps_hat.data
-        ptr = physics_tend.tracers or {}
-        if ptr and state_lin.tracers:
-            # the physics' WATER moves p_s (the spectral PE's convention,
-            # shared helper); its tracer-mass sources are applied by the FV
-            # tracer step (speedy_tracer_step)
-            from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-                physics_water_lnps_tendency_hat)
-            water = physics_water_lnps_tendency_hat(
-                grid, ops.sigma, _surface_pressure(state_lin, grid),
-                state_lin.tracers, ptr)
-            if water is not None:
-                dlnps_phys = dlnps_phys + water
+        # SPEEDY's own physics has no surface-pressure tendency.  legoESM
+        # physics can (water mass, an explicit ln p_s source): that air
+        # source is NOT a leapfrog tendency here; it is applied once per
+        # step, split, by speedy_physics_lnps_increment (time-consistent with
+        # the tracer step, outside the RAW filter's trend damping).
         t = _Tend(t.vor + physics_tend.vor_hat.data,
                   t.div + physics_tend.div_hat.data,
                   t.T + physics_tend.T_hat.data,
                   t.lnps)
-    else:
-        dlnps_phys = None
     if cfg.alph > 0:
         div, tdt, psdt = speedy_implicit_terms(t.div, t.T, t.lnps, ops, cfg, dt)
         t = _Tend(t.vor, div, tdt, psdt)
-    if dlnps_phys is not None:
-        # The physics surface-pressure source (legoESM water physics; SPEEDY's
-        # physics has none) is added AFTER the semi-implicit solve: inside it,
-        # the solve would turn part of it into gravity-wave adjustment and
-        # the column-mass change would no longer equal the physics water
-        # (measured 4.2e-4 of the source at a 5 % ln p_s anomaly).
-        t = t._replace(lnps=t.lnps + dlnps_phys)
     return speedy_diffuse(t, state_lin, ops, cfg, dt, grid)
 
 
@@ -645,6 +625,54 @@ def _grid_winds(state, grid):
     return u_cos / c, v_cos / c
 
 
+def speedy_physics_air_sources(physics_tend, lag, grid, ops):
+    """The physics' mass sources of one step, evaluated at ``lag``: per-tracer
+    ``p_s(lag) dsigma dq/dt`` [Pa/s] (dict), the layer air source ``S`` [Pa/s]
+    (the WATER species' sum plus the explicit ln p_s source) and that explicit
+    part ``S_expl = p_s(lag) dsigma dlnps/dt`` (air of the local
+    composition).  ``(None, None, None)`` without physics."""
+    from legoesm.core.conservation import WATER_MASS_SPECIES
+    if physics_tend is None:
+        return None, None, None
+    ps_l = _surface_pressure(lag, grid)[..., None] * ops.dhs
+    src = {k: ps_l * _tr_data(v) for k, v in (physics_tend.tracers or {}).items()}
+    S_expl = ps_l * sh_synthesis(grid, physics_tend.lnps_hat.data)[..., None]
+    water = [src[k] for k in WATER_MASS_SPECIES if k in src]
+    S = (sum(water) + S_expl) if water else S_expl
+    return src, S, S_expl
+
+
+def speedy_physics_lnps_increment(base, S, grid, ops, dt):
+    """Spectral ln p_s increment that adds the physics air source ``S``
+    (layers, [Pa/s]) over ``dt`` to the level ``base``, applied ONCE per step
+    to both leapfrog levels (split, after the RAW filter).
+
+    legoESM departure (SPEEDY's physics has no p_s source): applying it as a
+    leapfrog tendency lets SPEEDY's sequential RAW filter damp it (a constant
+    source grows p_s by 0.9884 of itself per step at rob 0.05 / wil 0.53),
+    while the FV tracer step adds the full ``dt S``, so water and dry air
+    would both leak through the transport's surface flux.  Here the grid
+    increment ``ln(1 + dt S_col / p_s)`` is truncated spectrally and its
+    l = 0 coefficient is shifted so the GLOBAL (Gaussian-quadrature) air-mass
+    increment of ``base`` is exactly ``dt int S_col dA``; the local
+    truncation residual is moved by the transport's consistent horizontal
+    fluxes (tracer-mass conserving)."""
+    ps = _surface_pressure(base, grid)
+    col = jnp.sum(S, axis=-1)
+    hat = sh_analysis(grid, jnp.log1p(dt * col / ps))
+    y = sh_synthesis(grid, hat)
+    a = ops.fv.area[:, None]
+    c = jnp.log((jnp.sum(a * ps) + dt * jnp.sum(a * col))
+                / jnp.sum(a * ps * jnp.exp(y)))
+    # an l = 0 coefficient sqrt(4 pi) synthesises to 1 (orthonormal SH)
+    return hat.at[0].add((c * jnp.sqrt(4.0 * jnp.pi)).astype(hat.dtype))
+
+
+def _add_lnps(state, d_hat):
+    return state._replace(lnps_hat=state.lnps_hat.replace(
+        data=state.lnps_hat.data + d_hat))
+
+
 def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
                        physics_tend=None, lag=None):
     """Advance the tracer masses ``W0`` (paired with ``start``'s p_s) to the
@@ -653,16 +681,18 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     air change ``dsigma (p_s(end) - p_s(start)) / dt``, with the time-centred
     winds and p_s of the two levels.  Physics (evaluated at ``lag``) supplies
     the tracer-mass sources ``p_s(lag) dsigma dq/dt`` and the air source of
-    its water species.  Returns ``(W1, end with q = W1 / (p_s dsigma), sub-steps
-    needed, R)``: the count keeping a uniform tracer off the limiter (a step
-    needing more than ``tracer_substeps`` loses the q = 1 guarantee), and
-    ``R`` [Pa] per tracer per column the mass that left through the surface
-    with the dycore's residual air flux (the surface reservoir's gain).
+    its water species (``speedy_physics_air_sources``).  Returns ``(W1, end
+    with q = W1 / (p_s dsigma), sub-steps needed, R, sink deficit)``: the
+    count keeping a uniform tracer off the limiter (a step needing more than
+    ``tracer_substeps`` loses the q = 1 guarantee); ``R`` [Pa] per tracer per
+    column the mass that left through the surface with the dycore's residual
+    air flux (the surface reservoir's gain); and the largest physics sink in
+    excess of the advanced inventory [Pa] (> 0 = infeasible update, see
+    ``gaussian_fv_transport.transport_step``).
     legoESM departure from SPEEDY's spectral humidity (docs/speedy_dycore.md)."""
     from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
-    from legoesm.core.conservation import WATER_MASS_SPECIES
     if not W0:
-        return {}, end, jnp.zeros(()), {}
+        return {}, end, jnp.zeros(()), {}, jnp.zeros(())
     m = ops.fv
     ds = ops.dhs
     ps0, ps1 = _surface_pressure(start, grid), _surface_pressure(end, grid)
@@ -673,28 +703,23 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     ps_u = 0.5 * (psm + jnp.roll(psm, 1, axis=1))
     ps_v = jnp.concatenate([psm[:1], 0.5 * (psm[1:] + psm[:-1]), psm[-1:]], axis=0)
     A = (ps1 - ps0)[..., None] * ds / dt
-    src, S, S_expl = None, None, None
-    if physics_tend is not None:
-        # Physics, evaluated at ``lag`` (the spectral PE's convention):
-        # * a tracer dq/dt (per total mass) is a tracer-mass source
-        #   p_s dsigma dq/dt; the WATER species' sum is also an air source;
-        # * an explicit physics ln p_s tendency adds air of the local
-        #   composition: an air source p_s dsigma dlnps carrying q of every
-        #   tracer (mixing ratios kept).
-        ps_l = _surface_pressure(lag, grid)[..., None] * ds
-        src = {k: ps_l * _tr_data(v) for k, v in (physics_tend.tracers or {}).items()}
-        water = [src[k] for k in WATER_MASS_SPECIES if k in src]
-        S = sum(water) if water else jnp.zeros_like(A)
-        S_expl = ps_l * sh_synthesis(grid, physics_tend.lnps_hat.data)[..., None]
-        S = S + S_expl          # S_expl carries every tracer at its current q
+    # Physics, evaluated at ``lag`` (the spectral PE's convention):
+    # * a tracer dq/dt (per total mass) is a tracer-mass source
+    #   p_s dsigma dq/dt; the WATER species' sum is also an air source;
+    # * an explicit physics ln p_s tendency adds air of the local
+    #   composition: an air source p_s dsigma dlnps carrying q of every
+    #   tracer (mixing ratios kept).
+    # The same S moved p_s (speedy_physics_lnps_increment), so the step's
+    # air budget and the tracer sources share one discrete source.
+    src, S, S_expl = speedy_physics_air_sources(physics_tend, lag, grid, ops)
     air = fv.consistent_air_fluxes(m, uf, vf, ps_u, ps_v, ds, A, S)
     Pi0 = ps0[..., None] * ds
     width = float(cfg.tracer_limiter_width)
     need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width, S_expl)
-    W1, R = fv.transport_step(W0, Pi0, air, m, ops.sigma, dt,
-                              int(cfg.tracer_substeps), width,
-                              source=src, air_source=S, composition_source=S_expl)
-    return W1, _with_tracer_mass(end, W1, grid, ds), need, R
+    W1, R, deficit = fv.transport_step(
+        W0, Pi0, air, m, ops.sigma, dt, int(cfg.tracer_substeps), width,
+        source=src, air_source=S, composition_source=S_expl)
+    return W1, _with_tracer_mass(end, W1, grid, ds), need, R, deficit
 
 
 def speedy_raw_filter(f_nm1, f_n, f_np1, rob: float, wil: float):
@@ -728,7 +753,10 @@ class SpeedyCarry(NamedTuple):
     curr: SpectralHydrostaticState
     w_prev: dict = {}
     w_curr: dict = {}
-    # sub-steps the last tracer step needed (see speedy_tracer_step)
+    # RUNNING MAXIMA since the startup (so a trajectory reports any earlier
+    # violation, not just its last step): the sub-steps a tracer step needed
+    # (> tracer_substeps = q = 1 lost) and the physics sink in excess of the
+    # advanced inventory [Pa] (> 0 = infeasible update, W < 0).  NaN = failed.
     tracer_substeps_needed: object = 0.0
     # DIAGNOSED surface reservoir [Pa] per tracer, (n_lat, n_lon): the tracer
     # mass that has left the atmosphere through the surface with the dycore's
@@ -736,6 +764,7 @@ class SpeedyCarry(NamedTuple):
     # d(sum W) + sum(reservoir) = physics sources, to round-off.  Diagnostic
     # only: nothing reads it back into the model.
     reservoir: dict = {}
+    tracer_sink_deficit: object = 0.0
 
 
 def _physics(physics_fn, state, grid, sigma_coord):
@@ -752,7 +781,8 @@ def speedy_carry(prev, curr, grid, dsigma) -> SpeedyCarry:
     w_curr = speedy_tracer_mass(curr, grid, dsigma)
     return SpeedyCarry(prev, curr, speedy_tracer_mass(prev, grid, dsigma),
                        w_curr, jnp.zeros((), jnp.float64),
-                       {k: jnp.zeros_like(v[..., 0]) for k, v in w_curr.items()})
+                       {k: jnp.zeros_like(v[..., 0]) for k, v in w_curr.items()},
+                       jnp.zeros((), jnp.float64))
 
 
 def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
@@ -769,11 +799,18 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
         state0, state0, grid, ops, cfg, 0.5 * dt, ph0), 0.5 * dt)
     x1 = _advance(state0, speedy_step_tendency(
         half, state0, grid, ops, cfg, dt, ph0), dt)
-    W1, x1, need, R = speedy_tracer_step(state0, W0, x1, grid, ops, cfg, dt,
-                                         ph0, state0)
-    return SpeedyCarry(prev=state0, curr=x1, w_prev=W0, w_curr=W1,
+    prev = state0
+    if ph0 is not None:
+        # physics air source, split: the same increment on both levels
+        _, S, _ = speedy_physics_air_sources(ph0, state0, grid, ops)
+        d = speedy_physics_lnps_increment(x1, S, grid, ops, dt)
+        prev, x1 = _add_lnps(state0, d), _add_lnps(x1, d)
+    W1, x1, need, R, deficit = speedy_tracer_step(state0, W0, x1, grid, ops,
+                                                  cfg, dt, ph0, state0)
+    return SpeedyCarry(prev=prev, curr=x1, w_prev=W0, w_curr=W1,
                        tracer_substeps_needed=jnp.asarray(need, jnp.float64),
-                       reservoir=R)
+                       reservoir=R,
+                       tracer_sink_deficit=jnp.asarray(deficit, jnp.float64))
 
 
 def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
@@ -795,15 +832,27 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
             cfg.rob, cfg.wil)
         curr_f = _with_prognostic(curr, f_n)      # keeps curr's q
         new = _with_prognostic(new, f_np1)
+    if ph is not None:
+        # physics air source, split after the filter: the SAME increment on
+        # both stored levels, so the filter never sees it as curvature and
+        # the n -> n+1 air change carries exactly dt S (the tracer's source)
+        _, S, _ = speedy_physics_air_sources(ph, prev, grid, ops)
+        d = speedy_physics_lnps_increment(new, S, grid, ops, dt)
+        curr_f, new = _add_lnps(curr_f, d), _add_lnps(new, d)
     # tracers: from level n as the tracer saw it (curr, paired with w_curr)
     # to the FINAL n+1 (filtered), so the air change includes the filter
-    w_new, new, need, R = speedy_tracer_step(curr, w_curr, new, grid, ops, cfg,
-                                             dt, ph, prev)
+    w_new, new, need, R, deficit = speedy_tracer_step(curr, w_curr, new, grid,
+                                                      ops, cfg, dt, ph, prev)
     res = carry.reservoir if carry.reservoir else {
         k: jnp.zeros_like(v) for k, v in R.items()}
-    return SpeedyCarry(prev=curr_f, curr=new, w_prev=w_curr, w_curr=w_new,
-                       tracer_substeps_needed=jnp.asarray(need, jnp.float64),
-                       reservoir={k: res[k] + R[k] for k in R})
+    f64 = partial(jnp.asarray, dtype=jnp.float64)
+    return SpeedyCarry(
+        prev=curr_f, curr=new, w_prev=w_curr, w_curr=w_new,
+        tracer_substeps_needed=jnp.maximum(f64(carry.tracer_substeps_needed),
+                                           f64(need)),
+        reservoir={k: res[k] + R[k] for k in R},
+        tracer_sink_deficit=jnp.maximum(f64(carry.tracer_sink_deficit),
+                                        f64(deficit)))
 
 
 # =============================================================================
@@ -897,8 +946,17 @@ class SpeedyPrimitiveEquationModel:
                 "cell exported more air than the uniform-tracer bound allows, "
                 "so q = 1 is no longer kept exactly; raise "
                 "SpeedyDycoreConfig.tracer_substeps")
-        # committed only after the check (the model keeps the last good
-        # level; traced callers must check SpeedyCarry.tracer_substeps_needed)
+        deficit = carry.tracer_sink_deficit
+        if (carry.curr.tracers and not isinstance(deficit, jax.core.Tracer)
+                and not (float(deficit) <= 0.0)):                     # NaN too
+            raise RuntimeError(
+                f"SPEEDY tracer step infeasible: a physics sink exceeded the "
+                f"tracer mass being advanced by {float(deficit)!r} Pa (the "
+                "lagged physics removes more than the cell holds; the update "
+                "would make a tracer negative and is refused, not clipped)")
+        # committed only after the checks (the model keeps the last good
+        # level; traced callers must check SpeedyCarry.tracer_substeps_needed
+        # and SpeedyCarry.tracer_sink_deficit, running maxima)
         self._carry, self._dt = carry, dt
         return carry.curr
 
@@ -1007,13 +1065,11 @@ class SpeedyPrimitiveEquationModel:
         def body(c, _):
             c = speedy_leapfrog_step(c, self.grid, self.sigma_coord,
                                      self.ops, self.config, dt, physics_fn)
-            return c, c.tracer_substeps_needed
-        need0 = carry.tracer_substeps_needed
-        carry, needs = jax.lax.scan(body, carry, None, length=int(n_steps) - 1)
-        # the WORST step of the trajectory, not the last: one step over the
-        # bound already lost the uniform-tracer guarantee
-        return carry._replace(tracer_substeps_needed=jnp.maximum(
-            need0, jnp.max(needs, initial=0.0)))
+            return c, None
+        # the carry's tracer_substeps_needed / tracer_sink_deficit are
+        # running maxima: the result reports the WORST step of the trajectory
+        carry, _ = jax.lax.scan(body, carry, None, length=int(n_steps) - 1)
+        return carry
 
     def compute_mass(self, state) -> jax.Array:
         """Global ``int p_s dA / g`` [kg] (SPEEDY g), fp64."""

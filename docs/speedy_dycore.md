@@ -79,8 +79,9 @@ Gaps (not implemented):
   refused.
 - **`step()` continuity:** the model holds level n-1. `step` accepts only the
   state it last returned; anything else needs `reset()` first.
-- **Physics surface-pressure tendency:** SPEEDY physics returns none, so the
-  `lnps` leaf of a physics tendency is not read.
+- **Physics surface-pressure tendency:** SPEEDY physics returns none.
+  legoESM physics can (water mass, an explicit ln p_s source); it is
+  applied as the split air increment of the tracer section below.
 - **Semi-implicit stability:** the scheme is unstable when the actual
   temperature exceeds SPEEDY's Tref (217 K at the top) by much (Simmons,
   Hoskins and Burridge 1978). An isothermal 300 K rest state blows up in
@@ -113,7 +114,8 @@ gradient with the dry T. This dycore uses the density temperature instead:
 **Finding:** legoESM's `spectral_pe.py` has no virtual-temperature path; its
 geopotential and pressure gradient use dry T. There was therefore nothing to
 reuse there, and the shared `thermo.virtual_temperature` is used instead.
-`spectral_pe` itself does not satisfy the rule (not changed here).
+`spectral_pe` itself does not satisfy the rule; this PR does not modify
+`spectral_pe.py` (PR #2756 adds T_rho there and merges first).
 
 **Reachability:** the moist path runs in integrations, through the tracer
 transport below (`test_moisture_feeds_back_in_integration`, including a
@@ -146,7 +148,11 @@ How it works:
   `A_k = dsigma_k (p_s(n+1) - p_s(n)) / dt` exactly. A includes the
   semi-implicit solve, the exp map and the RAW filter.
   - An exact FV Poisson correction (zonal DFT x dense per-wavenumber inverse
-    in latitude) removes the column residual minus its area mean.
+    in latitude) removes the column residual minus its area mean. It is
+    distributed over the layers with weights dsigma_k / sum(dsigma), so the
+    whole correction reaches the column also at kx = 7 (sigma 0.02 .. 1,
+    sum 0.98; weights dsigma_k leaked 2 % of it through the surface, review
+    2755). For a column spanning 0 .. 1 the weights are dsigma_k bit for bit.
   - The interface fluxes follow from the layer continuity.
   - The area-mean residual is the dycore's own global air-mass error. It
     leaves as a uniform surface flux.
@@ -173,15 +179,38 @@ How it works:
   - The water species' sum is also an air source.
   - An explicit physics ln p_s tendency adds air of the local composition,
     which keeps mixing ratios.
-- **Known residuals** (codex round 11, documented):
-  - SPEEDY applies the lagged physics over 2 dt in the leapfrog; the tracer
-    step applies it over dt from level n. A time-varying air source therefore
-    leaves a small mismatch, which exits through the surface flux.
-  - A physics sink larger than the tracer mass left is infeasible input. The
-    cell then exports nothing (factor 0), and the deficit stays visible.
-  - The sub-step bound includes local-composition air sinks.
-  - A refused step is not committed. Traced callers must check
-    `SpeedyCarry.tracer_substeps_needed` themselves.
+- **Physics air source, split (review 2755).** The physics' air source
+  (water species' sum + explicit ln p_s source, at the lag level) is NOT a
+  leapfrog tendency. As one, SPEEDY's sequential RAW filter damps it: a
+  constant source grows p_s by 0.9884 of itself per step, while the tracer
+  step adds all of it, so the difference left through the surface flux.
+  Instead `speedy_physics_lnps_increment` adds `ln(1 + dt S_col / p_s)`
+  (spectrally truncated, l = 0 shifted so the global air increment is
+  exactly `dt int S_col dA`) once per step, after the filter, to BOTH stored
+  levels. The filter never sees it as curvature, and the n -> n+1 air change
+  carries exactly the tracer step's source. The local truncation residual
+  is moved by the consistent horizontal fluxes (tracer mass conserved).
+  - Test: a constant uniform ln p_s source through startup and leapfrog
+    grows the air by exactly dt x source each step, and changes a
+    vertically varying q by <= 1e-12 relative to the same run without the
+    source (3e-4 before).
+  - Probe (2026-12-13, Held-Suarez T30L8 + a lagged q_v relaxation to a
+    longitude-varying profile, tau 2 d, 20 d; physics water -3.4e-3 of the
+    q_v mass): q_v budget (atmosphere + reservoir - physics water) closes
+    to 1e-16 before and after. The q = 1 reservoir (the air that left with
+    the residual surface flux) was -7.8e-10 of the air before: the
+    RAW-damped physics air source (about -9e-8) cancelled the dycore's own
+    air error by chance. After the fix it is +8.9e-8, the dycore's own air
+    error alone (dry Held-Suarez: 8.3e-8 at 20 d).
+- **Infeasible sinks are refused.** A lagged physics sink can exceed the
+  tracer mass left after transport. `transport_step` reports the largest
+  excess (the sink deficit, Pa); `step()` raises if it is > 0, and the step
+  is not committed. No clipping.
+- **Running maxima.** `SpeedyCarry.tracer_substeps_needed` and
+  `tracer_sink_deficit` are maxima since the startup, so a traced trajectory
+  (`integrate_carry`) shows an earlier violation. `step()` checks both; the
+  driver restart resets them to 0 (every committed step was checked).
+- The sub-step bound includes local-composition air sinks.
 - **Diffusion.** SPEEDY's spectral humidity diffusion is dropped: it is not
   positive. Vote: codex D1, author D1.
 
@@ -244,19 +273,15 @@ spectral lane (`_run_spectral`).
     level 0 in the startup).
   - It publishes `_phys_state` and `_sfc_precip`.
   - Water mass (legoESM departure; SPEEDY's own physics has no ln p_s
-    tendency). It follows the spectral PE's convention through the helper
-    shared with it (`physics_water_lnps_tendency_hat`, extracted verbatim;
-    spectral PE tendencies are bitwise identical):
+    tendency). The spectral PE's convention, applied as the split increment
+    above (the spectral PE is not modified by this PR):
     - a physics dq/dt moves the tracer mass by p_s dq/dt;
     - the water species' net dq/dt moves p_s;
     - an explicit physics ln p_s tendency keeps the mixing ratios.
-  - The physics p_s source is added after the semi-implicit solve. Inside
-    the solve, 4.2e-4 of it turned into gravity-wave adjustment, and the
-    column-mass change no longer equalled the water. After the solve, the
-    global mass TENDENCY matches the water to 1e-12 (test). A finite step
-    still carries the exp nonlinearity of the ln p_s increment: about
-    1/2 dt S relative, 2.4e-5 of the source at S = 1e-8 /s, dt = 4800 s. It
-    is the same limit as the dynamics' mass (above).
+  - The physics p_s source never enters the semi-implicit solve (inside
+    it, 4.2e-4 of it turned into gravity-wave adjustment). The split
+    increment changes the global air mass by exactly dt x the physics water
+    (test, 1e-11 relative), with no exp-map residual.
 - Time step: the driver's generic advective + 340 m/s acoustic CFL clamp is
   skipped for SPEEDY, which is semi-implicit for gravity waves. The clamp cut
   2400 s to 600 s.

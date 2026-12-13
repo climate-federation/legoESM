@@ -18188,8 +18188,11 @@ class ModelDriver:
         if dt != float(self.config.dycore.dt):
             raise ValueError(f"SPEEDY restart: checkpoint dt {dt} != run dt "
                              f"{self.config.dycore.dt}")
+        # the carry's running maxima (sub-steps needed, sink deficit) restart
+        # at 0: every committed step was already checked by step()
         self.model.set_carry(SpeedyCarry(prev, cur, w_prev, w_curr,
-                                         _jnp.zeros((), _jnp.float64), resv), dt)
+                                         _jnp.zeros((), _jnp.float64), resv,
+                                         _jnp.zeros((), _jnp.float64)), dt)
 
     def _run_spectral(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run spectral PE model with physics coupling.

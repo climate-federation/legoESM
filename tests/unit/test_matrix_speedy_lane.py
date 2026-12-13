@@ -29,7 +29,8 @@ def test_speedy_lane_registered():
     # the lane never enters the cross-grid comparisons (own L8 table)
     assert "speedy" not in m.GRID_TYPES
     args = m.build_parser().parse_args(["--grid", "speedy", "--quick"])
-    assert all(t.grid_type == "speedy" for t in m.filter_tests(m._build_test_matrix(), args))
+    sel = m.filter_tests(m._build_test_matrix(), args)
+    assert len(sel) == 3 and all(t.grid_type == "speedy" for t in sel)
 
 
 def test_speedy_lane_builds_and_steps():

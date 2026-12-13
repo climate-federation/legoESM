@@ -16,8 +16,8 @@ Air-mass fluxes of one step (``consistent_air_fluxes``)
     The dycore hands the layer air change ``A_k = dsigma_k (p_s1 - p_s0)/dt``
     (every part of its time scheme included).  Horizontal fluxes ``H_k`` =
     face ``p_s`` x face wind x ``dsigma_k`` x face length, plus a correction
-    ``dsigma_k grad(chi)`` with ``L chi = r - mean(r)`` (``L`` = this module's
-    FV div o grad, solved EXACTLY: zonal DFT x per-wavenumber dense inverse
+    ``(dsigma_k / sum(dsigma)) grad(chi)`` with ``L chi = r - mean(r)``
+    (``L`` = this module's FV div o grad, solved EXACTLY: zonal DFT x per-wavenumber dense inverse
     in latitude), ``r`` the column residual of ``A + div H - S`` (``S`` the
     physics column source).  The interface fluxes ``G`` follow from the layer
     continuity; the surface one is the area-mean residual (the dycore's own
@@ -271,7 +271,7 @@ def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
 def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                    sigma_coord, dt: float, n_sub: int, width: float,
                    source: dict | None = None, air_source=None,
-                   composition_source=None) -> tuple[dict, dict]:
+                   composition_source=None) -> tuple[dict, dict, jax.Array]:
     """Advance tracer masses ``W`` [Pa] (name -> (n_lat, n_lon, nlev)) over
     ``dt`` in ``n_sub`` forward sub-steps on the air fluxes ``air``; the air
     of sub-step s is ``Pi0`` advanced by the same fluxes (so q = W / Pi).
@@ -286,7 +286,15 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     mass that left through the surface interface over ``dt`` (+ = out of the
     atmosphere), i.e. the surface reservoir's gain: with ``source`` the only
     other exchange, ``sum(W1 - W) = sum(source) dt - sum(R)`` per unit area
-    over the globe, to round-off."""
+    over the globe, to round-off.
+
+    ``deficit`` (third return) [Pa]: the largest amount by which a cell's
+    physics sink over a sub-step exceeded the (non-negative part of the)
+    tracer mass it held at that sub-step; 0 when every sink fits, NaN if any
+    input was.  A positive deficit means the update is INFEASIBLE (the sink,
+    e.g. computed by lagged physics, removes more than the inventory being
+    advanced) and W1 went negative there: the caller must refuse the update
+    (no clipping: the deficit is the physics' budget error)."""
     if int(n_sub) != n_sub or n_sub < 1:
         raise ValueError(f"n_sub must be an int >= 1, got {n_sub!r}")
     dts = dt / n_sub
@@ -296,7 +304,7 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     names = sorted(W)
 
     def body(_, carry):
-        Pi, Ws, Rs = carry
+        Pi, Ws, Rs, deficit = carry
         new, newr = [], []
         for k, Wk, Rk in zip(names, Ws, Rs):
             q = Wk / Pi
@@ -305,18 +313,26 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                 c = q * composition_source
                 src = c if src is None else src + c
             sink = None if src is None else jnp.maximum(-src, 0.0)
+            if sink is not None:
+                # feasibility of the sink against the inventory advanced NOW
+                # (NaN-propagating: a NaN is never "feasible").  A round-off-
+                # negative W left by the limiter (~1e-14 relative) in a cell
+                # without a sink is not a sink deficit.
+                deficit = jnp.maximum(
+                    deficit, jnp.max(sink * dts - jnp.maximum(Wk, 0.0)))
             dW, f_sfc = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width,
                                           sink)
             if src is not None:
                 dW = dW + src
             new.append(Wk + dts * dW)
             newr.append(Rk + dts * f_sfc)
-        return Pi + dts * air_rate, tuple(new), tuple(newr)
+        return Pi + dts * air_rate, tuple(new), tuple(newr), deficit
 
     R0 = tuple(jnp.zeros_like(W[k][..., 0]) for k in names)
-    _, Ws, Rs = jax.lax.fori_loop(0, n_sub, body,
-                                  (Pi0, tuple(W[k] for k in names), R0))
-    return dict(zip(names, Ws)), dict(zip(names, Rs))
+    _, Ws, Rs, deficit = jax.lax.fori_loop(
+        0, n_sub, body,
+        (Pi0, tuple(W[k] for k in names), R0, jnp.zeros((), Pi0.dtype)))
+    return dict(zip(names, Ws)), dict(zip(names, Rs)), deficit
 
 
 def required_substeps(Pi0, Pi1, air: AirFluxes, m: GaussianFVMetrics, dt: float,
