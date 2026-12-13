@@ -287,8 +287,8 @@ latlon SW (PE uses a wall/vertex-PV design).
 |---|---|---|---|
 | 1 | Sponge profiles S1-S6 | new `legoesm.core.sponge`; migrate S1-S6 bit-identically; add `sponge_profile_shape` to spectral NH + MPAS CE (default sin2) | PR #2879 (`refactor/shared-sponge`) |
 | 2 | LES top sponge gap | opt-in Rayleigh sponge via `legoesm.core.sponge` on spectral LES + pseudo-incompressible | candidate |
-| 3 | Time filters | new `legoesm.timestepping.time_filters`: plain Asselin (ocean), RAW simultaneous (spectral PE), SPEEDY sequential RAW, three explicit forms | PR `refactor/shared-time-filters` |
-| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR `refactor/shared-spectral-filter` (SH eigenvalue / implicit HD factor still candidate) |
+| 3 | Time filters | new `legoesm.timestepping.time_filters`: plain Asselin (ocean), RAW simultaneous (spectral PE), SPEEDY sequential RAW, three explicit forms | PR #2881 (`refactor/shared-time-filters`) |
+| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (`refactor/shared-spectral-filter`; SH eigenvalue / implicit HD factor still candidate) |
 | 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | candidate |
 | 6 | Geopotential body | one integration helper for sigma + hybrid | candidate |
 | 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` / one p_s del4 | candidate |
