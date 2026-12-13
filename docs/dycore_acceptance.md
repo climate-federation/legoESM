@@ -722,10 +722,17 @@ diagnostics; see "Known debt"):
   mismatch between the probe's diagnostic and the model's operators; it is
   frozen as legacy debt until resolved.
 - The matrix baselines did not stamp a commit SHA.
-- Tier-2 identities and reference errors are frozen from full shim runs of
-  all four grids (first 2026-12-01, efea1ade4d: 97 PASS + 4 allow-listed
-  SKIP, strict re-validation passes on every grid; re-frozen 2026-12-02
-  after merging main, see the PR).  Evolving cases without an analytic
+- Tier-2 identities were first frozen from full shim runs of the four GCM
+  grids (2026-12-01, efea1ade4d).  Reference errors are frozen per grid from
+  full shim runs on the merged tree (2026-12-13): speedy and spectral so
+  far; a grid without them fails `test_manifest_reference_errors_follow_
+  the_legacy_rule` until its run is frozen.
+- Spectral `nonhydrostatic/dcmip_tc3/height` "energy" is the matrix's
+  proxy, the unweighted domain-mean theta' (not a conserved quantity).
+  Its limit was re-frozen 1.3 -> 3.2 on 2026-12-13: max relative drift
+  1.0358 before #2756, 2.5436 after; the head tree with this core's water
+  slots made passive gives 1.0362, so the change is #2756 coupling the
+  squall line's moisture into the EOS / PGF / buoyancy.  Evolving cases without an analytic
   reference (Held-Suarez, the baroclinic waves, the DCMIP 3-x waves) have
   no spatial error bound; only their conservation, range, schedule and
   evolution are gated.
