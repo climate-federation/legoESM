@@ -165,9 +165,20 @@ def test_checkpoint_dycore_mismatch_refused(tmp_path):
     bad = os.path.join(os.path.dirname(ck), "bad_dt.npz")   # beside its run_manifest
     np.savez(bad, **arrs)
     d2 = _driver(tmp_path / "c", 1.0)
+    d2.load_checkpoint(ck)                   # seed a valid leapfrog history
     state0, carry0 = d2.state, d2.model.carry
-    with pytest.raises(ValueError, match="dt"):
+    assert carry0 is not None
+    with pytest.raises(ValueError, match="checkpoint dt 1200.0"):
         d2.load_checkpoint(str(bad))
+    assert d2.state is state0 and d2.model.carry is carry0
+    # malformed history (a scalar surface reservoir) is refused, not broadcast
+    arrs["speedy_dt"] = np.asarray(2400.0)
+    rk = next(k for k in arrs if k.startswith("speedy_resv_"))
+    arrs[rk] = np.asarray(0.0)
+    bad2 = os.path.join(os.path.dirname(ck), "bad_resv.npz")
+    np.savez(bad2, **arrs)
+    with pytest.raises(ValueError, match="wrong shape"):
+        d2.load_checkpoint(bad2)
     assert d2.state is state0 and d2.model.carry is carry0
 
 

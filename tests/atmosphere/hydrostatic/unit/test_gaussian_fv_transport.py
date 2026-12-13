@@ -359,3 +359,15 @@ def test_fp32_sink_on_fp64_inventory_is_promoted(case):
                                  source={"q": sink})
     assert float(d) == 0.0
     assert abs(float(W1["q"][3, 4, 5])) <= 1e-15
+
+
+@pytest.mark.parametrize("width", [-1.0, float("nan"), float("inf")])
+def test_transport_step_refuses_bad_limiter_width(case, width):
+    """The shared entry point refuses a width that would switch off the donor
+    scaling (codex round 7)."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    air, _ = _fluxes(m, u, v, ps0, ps1, ds, 2400.0)
+    Pi0 = ps0[..., None] * ds
+    with pytest.raises(ValueError, match="width"):
+        fv.transport_step({"q": Pi0}, Pi0, air, m, sigma, 2400.0, 1, width)

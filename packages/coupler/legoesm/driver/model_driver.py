@@ -18246,6 +18246,22 @@ class ModelDriver:
                 w_curr[_k] = _jnp.asarray(d[f"speedy_wcurr_{_k}"])
                 resv[_k] = _jnp.asarray(d[f"speedy_resv_{_k}"])
             prev = prev._replace(tracers=_tr)
+        # every history array must have its level-n counterpart's shape: a
+        # malformed checkpoint (e.g. a scalar reservoir) would otherwise be
+        # broadcast silently by the next step
+        _bad = [_n for _n in ("vor_hat", "div_hat", "T_hat", "lnps_hat")
+                if getattr(prev, _n).data.shape != getattr(cur, _n).data.shape]
+        for _k, _v in (cur.tracers or {}).items():
+            _shp = tuple(getattr(_v, "data", _v).shape)
+            _bad += [f"{_nm}[{_k}]" for _nm, _a, _want in (
+                ("speedy_prev_trc", prev.tracers[_k], _shp),
+                ("speedy_wprev", w_prev[_k], _shp),
+                ("speedy_wcurr", w_curr[_k], _shp),
+                ("speedy_resv", resv[_k], _shp[:-1]))
+                if tuple(getattr(_a, "data", _a).shape) != _want]
+        if _bad:
+            raise ValueError(f"SPEEDY restart: checkpoint history arrays with "
+                             f"the wrong shape: {_bad}")
         dt = float(d["speedy_dt"])
         if dt != float(self.config.dycore.dt):
             raise ValueError(f"SPEEDY restart: checkpoint dt {dt} != run dt "

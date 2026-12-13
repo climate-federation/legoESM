@@ -39,6 +39,7 @@ Pure JAX, differentiable (the limiter's smooth form is the default, RULE 5).
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import jax
@@ -297,6 +298,10 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     (no clipping: the deficit is the physics' budget error)."""
     if int(n_sub) != n_sub or n_sub < 1:
         raise ValueError(f"n_sub must be an int >= 1, got {n_sub!r}")
+    if not (math.isfinite(float(width)) and width >= 0.0):
+        # a negative width makes ``avail < (1 + width) out`` false for every
+        # cell: the donor scaling (positivity) would be switched off
+        raise ValueError(f"limiter width must be finite and >= 0, got {width!r}")
     dts = dt / n_sub
     air_rate = -_div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1])
     if air_source is not None:
