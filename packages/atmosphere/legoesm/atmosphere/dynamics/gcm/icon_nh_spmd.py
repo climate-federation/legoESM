@@ -89,15 +89,19 @@ class ICONShardedStep:
         halo_args = tuple(tuple(_put(sched[k][r], dev) for k in (
             "send_cell_idx", "recv_cell_pos", "send_edge_idx", "recv_edge_pos"))
             for r in range(sched["n_rounds"]))
-        # fix maps every unused row to row 0; "unused" lists those rows per
-        # device (padded with the dummy row, itself unused) for the cheap
-        # refresh-site repair.
+        # fix maps every unused row of a device to one real row (row 0, or
+        # the first halo row on a device owning no edges). "unused" holds
+        # that source row, then the unused rows (padded with the dummy row,
+        # itself unused), for the cheap refresh-site repair.
         n_un = {k: max(int((~lay.real[k][d]).sum()) for d in range(lay.n_dev)) for k in "ce"}
-        unused = {k: np.stack([np.pad(np.flatnonzero(~lay.real[k][d]), (0, n_un[k] - int((~lay.real[k][d]).sum())),
-                                      constant_values=lay.max_l[k] - 1) for d in range(lay.n_dev)])
-                  for k in "ce"}
-        if any(int(lay.fix[k][d][u]) != 0 for k in "ce" for d in range(lay.n_dev) for u in unused[k][d]):
-            raise AssertionError("fix must map every unused row to row 0")
+        unused = {k: np.stack([np.concatenate([
+            [lay.fix[k][d, -1]], np.flatnonzero(~lay.real[k][d]),
+            np.full(n_un[k] - int((~lay.real[k][d]).sum()), lay.max_l[k] - 1)])
+            for d in range(lay.n_dev)]) for k in "ce"}
+        for k in "ce":
+            for d, u in enumerate(unused[k]):
+                if not (lay.real[k][d, u[0]] and (lay.fix[k][d, u[1:]] == u[0]).all()):
+                    raise AssertionError("fix must map every unused row to one real row")
         fix = tuple(_put(lay.fix[k], dev) for k in "ce") + tuple(_put(unused[k], dev) for k in "ce")
         perms, per, max_l = sched["ppermute_perms"], lay.per, lay.max_l
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
@@ -115,10 +119,11 @@ class ICONShardedStep:
                                         max_l["c"] - 1, max_l["e"] - 1, rows=rows,
                                         trim=False)
             if cfix is None:
-                # Unused rows back to row 0 (what the fix gather gives them),
-                # so nothing a skipped ring leaves there reaches owned rows.
-                return (tuple(a.at[cun].set(a[0]) for a in cl),
-                        tuple(a.at[eun].set(a[0]) for a in el))
+                # Unused rows back to their fix source (what the fix gather
+                # gives them), so nothing a skipped ring leaves there reaches
+                # owned rows.
+                return (tuple(a.at[cun[1:]].set(a[cun[0]]) for a in cl),
+                        tuple(a.at[eun[1:]].set(a[eun[0]]) for a in el))
             # Per-field row gather. A mask select carrying the same values
             # (fix is identity on real rows) broke the bitwise parity test at
             # ~1e-11 relative on CPU, so the gather stays.
@@ -136,7 +141,7 @@ class ICONShardedStep:
                 # Whole local arrays: rings a field does not need keep their
                 # previous finite local values (zeros would divide by zero,
                 # theta_v, in rows nobody reads). Unused rows are reset to
-                # row 0 instead of re-gathering every row; without that reset
+                # their fix source instead of re-gathering every row; without that reset
                 # the poison gate fails (skipped rings reach owned rows).
                 return fill(tuple(cells), tuple(edges), halo_sl, None, None,
                             (counts("c", rc), counts("e", re)), cun, eun)

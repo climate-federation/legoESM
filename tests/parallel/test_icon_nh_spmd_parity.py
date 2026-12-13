@@ -122,7 +122,7 @@ def _run(level, n_dev, depth, kind="case"):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("SLURM_", "PMI", "PMIX", "OMPI_"))}
     env.update(JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
-               XLA_FLAGS="--xla_force_host_platform_device_count=8")
+               XLA_FLAGS=f"--xla_force_host_platform_device_count={max(8, n_dev)}")
     p = subprocess.run([sys.executable, "-c", CASE, kind, str(level), str(n_dev), str(depth)],
                        env=env, capture_output=True, text=True, timeout=3600)
     line = [x for x in p.stdout.splitlines() if x.startswith("RESULT ")]
@@ -134,7 +134,9 @@ def _worst(r):
     return max(v for k, v in r.items() if "@" in k and not k.startswith("bitwise_"))
 
 
-@pytest.mark.parametrize("level,n_dev", [(3, 2), (3, 4), (3, 8), (4, 4)])
+# (0, 16): ranks 3, 11, 13, 15 own no edges, so their unused edge rows copy a
+# halo edge, not row 0.
+@pytest.mark.parametrize("level,n_dev", [(3, 2), (3, 4), (3, 8), (4, 4), (0, 16)])
 def test_sharded_step_matches_global(level, n_dev):
     r = _run(level, n_dev, HALO_DEPTH)
     assert r["rounds"] >= 1
