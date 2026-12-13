@@ -739,6 +739,10 @@ diagnostics; see "Known debt"):
   p_top*Phi_top (te moved to `total_energy_fv3_te`).  The ten affected
   cases were re-frozen on H (initial te identical to the old baseline);
   nine limits tightened, `rest_state_topo` 2.5e-6 -> 2.8e-6.
+- The moisture probe bounds each slot's returned water by retention (RMS
+  change) and empty slots by a creation bound, not by a mass-weighted water
+  budget: a uniform few-percent gain in an occupied slot passes (codex
+  round 4).  Next step: a per-core water-mass diagnostic in each probe.
 - Evolving cases without an analytic
   reference (Held-Suarez, the baroclinic waves, the DCMIP 3-x waves) have
   no spatial error bound; only their conservation, range, schedule and
