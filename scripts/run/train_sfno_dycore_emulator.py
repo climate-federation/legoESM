@@ -26,6 +26,12 @@ Held-out whole years (vote author / GLM / codex, 2-1 for the spread):
 validation 1958, 1978, 1998, 2018; test 1959, 1979, 1999, 2020.  The test
 years are never read here.
 
+``--extra-data`` adds further directories on the same grid (e.g. starts
+shifted by a uniform temperature change), split by the same year rule and
+mixed uniformly into the training samples; the normalisation statistics come
+from the training samples of ``--data`` only, and the validation loss is also
+reported per directory (votes author / codex / GLM recorded in the commit).
+
 Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
 full resumable state.  ``run.json`` records the settings, the sample lists
 and the hashes of the statistics and of the grid file; ``--resume`` refuses anything that differs.  The first step refuses to train if any trainable leaf
@@ -60,6 +66,14 @@ def split_stores(data_dir):
         out["validation" if year in VALIDATION_YEARS else
             "test" if year in TEST_YEARS else "train"].append(p)
     return out
+
+
+def same_grid(a, b):
+    """Two ``grid_static.npz`` files agree in every entry except
+    ``source_settings`` (how the samples were generated)."""
+    a, b = np.load(a), np.load(b)
+    return sorted(a.files) == sorted(b.files) and all(
+        np.array_equal(a[k], b[k]) for k in a.files if k != "source_settings")
 
 
 def load_pair(store):
@@ -120,6 +134,9 @@ def make_features(stats, static, n_plev):
                      axis=-1).astype(np.float32)
 
     def features(x, y):
+        held = np.isfinite(x) & const       # not shown to the network: must really be constant
+        if not np.array_equal(x[held], np.broadcast_to(stats["mean"].astype(x.dtype), x.shape)[held]):
+            raise ValueError("an input channel constant over the training statistics varies here")
         valid_y = np.isfinite(y)
         xn = np.where(np.isfinite(x) & ~const, (x - mean) / std, 0.0).astype(np.float32)
         yn = np.where(valid_y, (y - mean) / std, 0.0).astype(np.float32)
@@ -204,6 +221,8 @@ def require_finite(tree, what):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", required=True, help="directory of remapped stores")
+    ap.add_argument("--extra-data", nargs="*", required=True,
+                    help="further directories of stores on the same grid (none: pass the flag empty)")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--embed-dim", type=int, required=True)
     ap.add_argument("--n-blocks", type=int, required=True)
@@ -230,12 +249,21 @@ def main(argv=None):
     static = np.load(data / "grid_static.npz")
     grid = make_grid(static, args.precision)
     n_plev, n_state = static["plev_pa"].size, static["channels"].size
-    stores = split_stores(data)
-    train, val = stores["train"], stores["validation"]
-    if not train:
-        raise SystemExit(f"no training samples in {data}")
-    print(f"[SPLIT] train {len(train)} validation {len(val)} "
-          f"test {len(stores['test'])} (not read)", flush=True)
+    dirs = [data, *map(Path, args.extra_data)]
+    if len({d.resolve() for d in dirs}) != len(dirs):
+        raise SystemExit("a data directory is given twice")
+    for d in dirs[1:]:
+        if not same_grid(d / "grid_static.npz", data / "grid_static.npz"):
+            raise SystemExit(f"{d} is not on the grid of {data}")
+    split = {d: split_stores(d) for d in dirs}
+    train = [p for d in dirs for p in split[d]["train"]]
+    val = [p for d in dirs for p in split[d]["validation"]]
+    for d in dirs:
+        if not split[d]["train"]:
+            raise SystemExit(f"no training samples in {d}")
+    for d in dirs:
+        print(f"[SPLIT] {d}: train {len(split[d]['train'])} validation "
+              f"{len(split[d]['validation'])} test {len(split[d]['test'])} (not read)", flush=True)
 
     # run.json is the run's identity: settings, sample lists, statistics.  A
     # resume must match it exactly (the schedule length, the shuffling and the
@@ -245,11 +273,13 @@ def main(argv=None):
     if not args.resume:
         if saved or run_file.exists():
             raise SystemExit(f"{out} holds a run; pass --resume or use a new directory")
-        np.savez(stats_file, **compute_stats(train, grid.weights))
+        np.savez(stats_file, **compute_stats(split[data]["train"], grid.weights))
     elif not (saved and run_file.exists() and stats_file.exists()):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
     run = {**{k: v for k, v in vars(args).items() if k != "resume"},
-           "train": [p.name for p in train], "validation": [p.name for p in val],
+           # resolved, so a scorer elsewhere recognises the directories trained on
+           "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
+           "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
            "sh_env": {k: os.environ.get(k, "") for k in SH_ENV},
            "stats_sha256": hashlib.sha256(stats_file.read_bytes()).hexdigest(),
            "grid_static_sha256": hashlib.sha256(
@@ -302,9 +332,11 @@ def main(argv=None):
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
+        by_dir = {str(d): [float(validate(model, *batch([p]))) for p in split[d]["validation"]]
+                  for d in dirs}
         row = {"epoch": epoch, "train_loss": float(np.mean(losses)),
-               "validation_loss": (float(np.mean([float(validate(model, *batch([p])))
-                                                  for p in val])) if val else None),
+               "validation_loss": (float(np.mean(sum(by_dir.values(), []))) if val else None),
+               "validation_loss_by_dir": {d: float(np.mean(v)) for d, v in by_dir.items() if v},
                "seconds": time.perf_counter() - tic}
         require_finite((model, opt_state), f"state after epoch {epoch} (not checkpointed)")
         save_checkpoint((model, opt_state, jnp.asarray(epoch)), out / f"epoch_{epoch:04d}.eqx")

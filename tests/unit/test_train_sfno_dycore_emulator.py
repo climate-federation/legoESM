@@ -52,7 +52,7 @@ def data(tmp_path_factory):
 
 
 def _args(root, out, epochs, *extra):
-    return ["--data", str(root), "--out-dir", str(out), "--embed-dim", "4", "--n-blocks", "1",
+    return ["--data", str(root), "--extra-data", "--out-dir", str(out), "--embed-dim", "4", "--n-blocks", "1",
             "--spectral-weights", "per_degree", "--epochs", str(epochs), "--batch-size", "2",
             "--warmup-steps", "1", "--seed", "3", "--precision", "double", *extra]   # a later --precision wins
 
@@ -235,3 +235,60 @@ def test_single_precision_run_is_single_throughout_and_close_to_double(data, tmp
     # a double run cannot be resumed as single
     with pytest.raises(SystemExit, match="differ"):
         trainer.main(_args(root, tmp_path / "d", 2, "--precision", "single", "--resume"))
+
+
+def test_extra_directories_train_and_validate_but_not_normalise(data, tmp_path, capsys,
+                                                                 monkeypatch):
+    import shutil
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = data
+    shifted = tmp_path / "shifted"
+    shutil.copytree(root, shifted)
+    for store in sorted(shifted.glob("*.zarr")):      # far from the main samples
+        x, y = (v + 100.0 for v in trainer.load_pair(store))
+        x[..., W] -= 100.0                            # still no vertical velocity at the start
+        shutil.rmtree(store)
+        xr.Dataset({"x": (("lat", "lon", "channel"), x), "y": (("lat", "lon", "channel"), y)}
+                   ).to_zarr(str(store), mode="w")
+    plain, both = tmp_path / "plain", tmp_path / "both"
+    trainer.main(_args(root, plain, 1))
+    trainer.main(_args(root, both, 1, "--extra-data", str(shifted)))
+    log = capsys.readouterr().out
+    assert f"[SPLIT] {shifted}: train 3 validation 1 test 1 (not read)" in log
+    run = json.loads((both / "run.json").read_text())
+    assert run["data"] == str(root.resolve()) and run["extra_data"] == [str(shifted.resolve())]
+    want = {d: sorted(str((d / f"{t}.zarr").resolve()) for t in TAGS if t[:4] in ("1957", "1960"))
+            for d in (root, shifted)}
+    assert sorted(run["train"]) == sorted(want[root] + want[shifted])
+    assert sorted(run["validation"]) == sorted(
+        str((d / "1958-01-01T00.zarr").resolve()) for d in (root, shifted))
+    for k, v in np.load(plain / "stats.npz").items():       # statistics: --data only
+        np.testing.assert_array_equal(np.load(both / "stats.npz")[k], v)
+    row = json.loads((both / "metrics.jsonl").read_text().splitlines()[0])
+    per = row["validation_loss_by_dir"]
+    assert sorted(per) == sorted([str(root), str(shifted)])
+    np.testing.assert_allclose(row["validation_loss"], np.mean(list(per.values())), rtol=1e-12)
+    assert per[str(shifted)] > 10 * per[str(root)]           # it really scored the shifted copy
+    for extra in ([str(root)], [str(shifted), str(shifted)]):
+        with pytest.raises(SystemExit, match="twice"):
+            trainer.main(_args(root, tmp_path / "x", 1, "--extra-data", *extra))
+    moving = tmp_path / "moving"                     # a dropped input channel that varies
+    shutil.copytree(shifted, moving)
+    store = moving / "1957-01-01T00.zarr"
+    x, y = trainer.load_pair(store)
+    x[..., W] += 1.0
+    shutil.rmtree(store)
+    xr.Dataset({"x": (("lat", "lon", "channel"), x), "y": (("lat", "lon", "channel"), y)}
+               ).to_zarr(str(store), mode="w")
+    with pytest.raises(ValueError, match="constant over the training statistics"):
+        trainer.main(_args(root, tmp_path / "m", 1, "--extra-data", str(moving)))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    shutil.copy(shifted / "grid_static.npz", empty)
+    with pytest.raises(SystemExit, match="no training samples"):
+        trainer.main(_args(root, tmp_path / "e", 1, "--extra-data", str(empty)))
+    g = dict(np.load(shifted / "grid_static.npz"))
+    np.savez(shifted / "grid_static.npz", **{**g, "lat_deg": g["lat_deg"] + 1.0})
+    with pytest.raises(SystemExit, match="not on the grid"):
+        trainer.main(_args(root, tmp_path / "y", 1, "--extra-data", str(shifted)))

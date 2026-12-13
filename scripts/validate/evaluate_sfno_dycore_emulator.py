@@ -97,14 +97,12 @@ def main(argv=None):
     data = Path(args.data or run["data"])
     if (args.split == "all") != (args.data is not None):
         raise SystemExit("--split all goes with --data, and --data with --split all")
-    if args.data is not None and data.resolve() == Path(run["data"]).resolve():
-        raise SystemExit("--data is the run's own directory: score its splits instead")
-    static = np.load(data / "grid_static.npz")
-    own = np.load(Path(run["data"]) / "grid_static.npz")
-    # source_settings (how the samples were generated) may differ; the grid may not
-    if sorted(static.files) != sorted(own.files) or not all(
-            np.array_equal(static[k], own[k]) for k in own.files if k != "source_settings"):
+    trained_on = [run["data"], *run.get("extra_data", [])]  # runs before --extra-data lack it
+    if args.data is not None and data.resolve() in {Path(d).resolve() for d in trained_on}:
+        raise SystemExit("--data is one of the run's own directories: score its splits instead")
+    if not tr.same_grid(data / "grid_static.npz", Path(run["data"]) / "grid_static.npz"):
         raise SystemExit(f"{data} is not on the grid the run was trained on")
+    static = np.load(data / "grid_static.npz")
     grid = tr.make_grid(static, args.precision)      # the precision evaluated
     plev, names = static["plev_pa"], [str(c) for c in static["channels"]]
     n_plev, n_state = plev.size, len(names)

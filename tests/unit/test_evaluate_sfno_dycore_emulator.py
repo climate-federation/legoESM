@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -114,6 +115,19 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
                 ["--split", "all", "--data", str(root)]):
         with pytest.raises(SystemExit):
             ev.main(common + bad + ["--out-dir", str(tmp_path / "x")])
+    trained = tmp_path / "run_extra"            # a directory the run trained on is refused
+    cwd = os.getcwd()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b" / "c").mkdir(parents=True)
+    try:
+        os.chdir(tmp_path / "a")                # trained with a relative path ("../shifted")
+        trainer.main(_args(root, trained, 1, "--extra-data", os.path.relpath(other)))
+        os.chdir(tmp_path / "b" / "c")          # scored from elsewhere, by its absolute path
+        with pytest.raises(SystemExit, match="own directories"):
+            ev.main(["--run", str(trained)] + common[2:] + ["--split", "all", "--data",
+                                                            str(other), "--out-dir", "z"])
+    finally:
+        os.chdir(cwd)
     g = dict(np.load(other / "grid_static.npz"))
     g["source_settings"] = np.array('{"delta_t_k": 2.0}')     # generation may differ
     np.savez(other / "grid_static.npz", **g)
