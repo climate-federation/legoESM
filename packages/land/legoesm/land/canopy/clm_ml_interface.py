@@ -46,6 +46,10 @@ from legoesm.thermo import saturation_specific_humidity
 # guard (or non-finite) as invalid padding and drop it from the SIF sum.
 _SPVAL_GUARD = 1.0e30
 
+# Air-dry matric potential of the SL14 soil resistance: CLM's sucsat/1e7 mm
+# reference, i.e. -1e7 mm = -1e4 m (Swenson & Lawrence 2014).
+_SL14_AIRDRY_PSI_M = -1.0e4
+
 if TYPE_CHECKING:
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.land.config import MultiLayerLandConfig
@@ -1199,16 +1203,41 @@ def _build_stubs(
 
             rootfr_patch = rootfr_patch.at[p, j].set(rootfr_padded[j - 1])
 
-    # ---- Soil evaporative resistance (Sellers-Lockwood formula) ----
-    # The CLM-ML SurfaceResistanceMod uses rs = exp(8.206 - 4.255*Se) [s/m]
-    # where Se = effective saturation.  For a silty clay loam with porosity 0.464
-    # and the default smp = -50000 mm = -0.49 MPa, Se ≈ 0.15, so
-    # rs ≈ exp(8.206 - 4.255*0.15) ≈ exp(7.568) ≈ 1927 s/m.
-    # For saturated soil (smp ≈ 0): rs ≈ exp(8.206 - 4.255) ≈ 52 s/m.
-    # We use 2000 s/m as the default to match the moderate-stress config default,
-    # replacing the previous 100 s/m (matched to saturated soil only).
-    _rs_base = float(canopy_config.soilresis_default_s_m)
-    soilresis_col = jnp.full(np_, _rs_base, dtype=jnp.float64)
+    # ---- Soil evaporative resistance ----
+    # "sl14" (default): CLM5 Swenson & Lawrence (2014) dry surface layer from the
+    # top legoESM layer's water and temperature (vote V26).  The column's own
+    # van Genuchten curve gives porosity and the air-dry water content (theta at
+    # psi = -1e7 mm, CLM's definition); Clapp-Hornberger b (SL14's tortuosity
+    # exponent only) comes from ``soil_hydraulics.b_ch`` (vote V25).  No soil ice
+    # in this lane, so the effective porosity is the porosity.
+    # "fixed": the constant ``soilresis_default_s_m``.
+    _rs_scheme = canopy_config.soil_resistance_scheme
+    if _rs_scheme == "fixed":
+        soilresis_col = jnp.full(np_, float(canopy_config.soilresis_default_s_m),
+                                 dtype=jnp.float64)
+    elif _rs_scheme == "sl14":
+        if soil_hydraulics is None or theta_soil is None:
+            raise ValueError("CLM-ML soil_resistance_scheme 'sl14' needs theta_soil "
+                             "and soil_hydraulics; pass them or select 'fixed'")
+        from legoesm.land.canopy.clm_ml_backend.clm_src_biogeophys.SurfaceResistanceMod import (
+            soil_resistance_sl14)
+        from legoesm.land.canopy.clm_ml_backend.clm_src_main.clm_varcon import denh2o
+        from legoesm.land.soil_hydraulics import theta_from_psi
+        soilresis_col = jnp.zeros(np_, dtype=jnp.float64)
+        for i in range(ncol):
+            hyd = _hydraulics_at(soil_hydraulics, i, 0)
+            dz1 = float(dz_soil[0])
+            t1 = T_soil_all[i, 0] if T_soil_all is not None else T_soil_top[i]
+            _dsl, rs = soil_resistance_sl14(
+                theta_soil[i, 0] * dz1 * denh2o, dz1, hyd.theta_sat, hyd.theta_sat,
+                theta_from_psi(jnp.asarray(_SL14_AIRDRY_PSI_M), hyd), hyd.b_ch, t1,
+                w_liq=float(canopy_config.sl14_liq_floor_width_kg_m2),
+                w_num=float(canopy_config.sl14_deficit_floor_width),
+                w_dsl=float(canopy_config.sl14_dsl_cap_width_mm),
+                w_rs=float(canopy_config.sl14_rs_cap_width_s_m))
+            soilresis_col = soilresis_col.at[i + 1].set(rs)
+    else:
+        raise ValueError(f"unknown CLM-ML soil_resistance_scheme {_rs_scheme!r}")
 
     # ---- Temperature ----
     # t_a10_patch is the 10-day running mean canopy air temperature [K].
