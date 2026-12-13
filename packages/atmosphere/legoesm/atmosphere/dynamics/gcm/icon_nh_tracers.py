@@ -364,6 +364,7 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     # can round up (a constant tracer then doubled); identical in exact
     # arithmetic, and bitwise icon4py's for |Courant| < 1
     cnt_b, frc_b = cfl, jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
+    rem_b = jnp.where(pos & (frac_b < 1.0), zm, -1.0)   # swept-mass remainder (>= 0)
     neg = ~pos
     zm = z_mass
     cfl = jnp.zeros_like(z_mass)
@@ -378,6 +379,7 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         flag = hit
     frac_a = jnp.where(neg, _qdiv(zm, jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0)), 0.0)
     cnt_a, frc_a = cfl, jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
+    rem_a = jnp.where(neg & (jnp.abs(frac_a) < 1.0), -zm, -1.0)  # |remainder| (>= 0)
     inner = (kk >= 1) & (kk <= nlev - 1)
 
     # ---- fractional flux (icon4py _compute_ppm4gpu_fractional_flux)
@@ -414,7 +416,15 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     # ``kk - js >= slev`` for both directions, which drops valid upward donors
     # below the second half level -- a deviation recorded in docs/icon_nh.md.)
     in_slev = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - js >= 0.0)
-    upflux = jnp.where(in_slev, wsign * mass_j * cfrac * q_int / dt, 0.0)
+    # the swept air mass of the fractional part is the REMAINDER itself (codex
+    # r7): ``mass_j * cfrac`` (icon4py) recomputes it as mass * (rem / mass),
+    # which in float32 can round a nearly drained layer's last air to a
+    # different value than the air-mass update uses (free stream lost); the
+    # same in exact arithmetic.  The clamped sweep-exhausted case keeps
+    # ``mass_j * cfrac``.
+    rem = jnp.where(pos, rem_b, rem_a)
+    swept = jnp.where(rem >= 0.0, rem, mass_j * cfrac)
+    upflux = jnp.where(in_slev, wsign * swept * q_int / dt, 0.0)
     # ---- integer flux (icon4py _compute_ppm4gpu_integer_flux)
     jsi = js - 1.0
     ge = lambda j: jsi >= j       # noqa: E731

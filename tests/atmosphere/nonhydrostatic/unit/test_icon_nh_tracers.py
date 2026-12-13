@@ -484,3 +484,19 @@ def test_ppm_count_and_fraction_carried_apart_float32():
     q = jnp.ones((1, 3), jnp.float32)
     qn, _ = _v_update(q, F, m, tr.ICONTracerConfig(), jnp.ones((1, 3), jnp.float32))
     np.testing.assert_allclose(np.asarray(qn), 1.0, rtol=1e-5)
+
+
+def test_ppm_fractional_flux_uses_the_swept_mass_remainder_float32():
+    """Codex r7: float32 masses [1, 67/64, 1], unit tracer and timestep, face
+    fluxes [0, 63/128, -(71/128 - 2^-23), 0]: the middle layer keeps 2^-23 of
+    air; rebuilding the swept mass as mass * cfrac rounded its tracer to 0
+    (free stream lost).  The remainder itself keeps q = 1."""
+    m = jnp.asarray([[1.0, 67 / 64, 1.0]], jnp.float32)
+    F = jnp.asarray([[0.0, 63 / 128, -(71 / 128 - 2.0 ** -23), 0.0]], jnp.float32)
+    q = jnp.ones((1, 3), jnp.float32)
+    fl = tr.vertical_tracer_flux(q, F, m, jnp.float32(1.0), jnp.ones((1, 3), jnp.float32),
+                                 tr.ICONTracerConfig())
+    mn = m + (F[:, 1:] - F[:, :-1])
+    assert float(mn[0, 1]) == 2.0 ** -23
+    qn = (q * m + (fl[:, 1:] - fl[:, :-1])) / mn
+    np.testing.assert_allclose(np.asarray(qn), 1.0, rtol=1e-6)

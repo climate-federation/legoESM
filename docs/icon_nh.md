@@ -408,7 +408,14 @@ LOWER bound on the parabola's minimum (positivity) and none was found that is
 also continuous at zero curvature.  The PPM Courant count and fraction are
 carried apart (codex r6: packed into icon4py's single `z_cfl`, float32 rounded
 the count up and doubled a constant tracer); bitwise icon4py's for
-|Courant| < 1.
+|Courant| < 1.  The fractional flux weights the swept air mass by the sweep's
+REMAINDER itself, not `mass * cfrac` (codex r7: in float32 a nearly drained
+layer's tracer rounded to 0).  Recorded (codex r7 MEDIUM, vote author A /
+RULE 5 precedent): the integer/fractional Courant split keeps ICON's hard
+donor boundaries, so at an integer Courant number the flux is continuous but
+its one-sided derivatives differ (the swept parabola's end value vs the next
+donor's start value); a smoothed cumulative integral would no longer be
+ICON's PPM at any width.
 
 ## Dissipative heating (legoESM addition, `ICONNHConfig.dissipative_heating`)
 
