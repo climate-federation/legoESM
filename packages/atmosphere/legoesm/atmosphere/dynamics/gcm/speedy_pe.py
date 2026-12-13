@@ -445,6 +445,22 @@ def _with_tracer_mass(state, W: dict, grid, dsigma):
     return state._replace(tracers=new)
 
 
+def speedy_sigma_dot(dhs, puv, div, dmean):
+    """SPEEDY's half-level ``sigdt`` (sigma-dot) and ``sigm`` (its p_s-advection
+    part), (..., kx+1): ``sigdt(1) = sigdt(kx+1) = 0`` and
+    ``sigdt(k+1) = sigdt(k) - dhs(k) (puv(k) + div(k) - dmean)`` for k = 1..kx-1
+    only (speedy.f90 ``get_grid_point_tendencies``).  The surface value is
+    ZERO, not the column sum, which is ``-(1 - sum(dhs)) (...)`` = -0.02 (...)
+    at L7 (top at sigma = 0.02)."""
+    zero = jnp.zeros_like(dmean)[..., None]
+    sigdt = jnp.concatenate([zero, -jnp.cumsum(
+        dhs[:-1] * (puv + div - dmean[..., None])[..., :-1], axis=-1), zero],
+        axis=-1)
+    sigm = jnp.concatenate([zero, -jnp.cumsum(dhs[:-1] * puv[..., :-1], axis=-1),
+                            zero], axis=-1)
+    return sigdt, sigm
+
+
 def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
                                state_lin: SpectralHydrostaticState,
                                grid: GaussianGrid, ops: SpeedyOperators,
@@ -472,10 +488,7 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     dmean = jnp.sum(div * dhs, -1)
     psdt_g = -umean * px - vmean * py
     puv = (u - umean[..., None]) * px[..., None] + (v - vmean[..., None]) * py[..., None]
-    zero = jnp.zeros_like(dmean)[..., None]
-    sigdt = jnp.concatenate([zero, -jnp.cumsum(
-        dhs * (puv + div - dmean[..., None]), axis=-1)], axis=-1)
-    sigm = jnp.concatenate([zero, -jnp.cumsum(dhs * puv, axis=-1)], axis=-1)
+    sigdt, sigm = speedy_sigma_dot(dhs, puv, div, dmean)
     Tp = T - tref
     # Buoyancy (pressure-gradient) temperature: T_rho = T_v - T q_cond when
     # the state carries water (legoESM departure from SPEEDY's dry T, see

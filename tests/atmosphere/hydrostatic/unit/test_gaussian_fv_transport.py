@@ -338,3 +338,24 @@ def test_exactly_draining_sink_is_not_a_deficit(case):
     _, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 8, 0.05,
                                 source={"q": -(1 + 1e-9) * W / dt})
     assert float(d) > 0.0
+
+
+def test_fp32_sink_on_fp64_inventory_is_promoted(case):
+    """An fp32 source on an fp64 inventory: the feasibility check and the
+    reserved budget use the promoted source times dt, i.e. exactly what the
+    update removes (codex round 4: sink * dts rounded in fp32 flagged an
+    inventory equal to the applied removal)."""
+    grid, sigma, m, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 300.0
+    still, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
+    Pi0 = ps0[..., None] * ds
+    s32 = jnp.float32(0.01)
+    w = float(jnp.float64(s32) * dt)              # what the update removes
+    assert w != float(s32 * jnp.float32(dt))      # the fp32 product differs
+    W = jnp.zeros_like(Pi0).at[3, 4, 5].set(w)
+    sink = jnp.zeros(Pi0.shape, jnp.float32).at[3, 4, 5].set(-s32)
+    W1, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 1, 0.05,
+                                 source={"q": sink})
+    assert float(d) == 0.0
+    assert abs(float(W1["q"][3, 4, 5])) <= 1e-15

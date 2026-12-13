@@ -238,7 +238,7 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
     # faces they feed are a hard limiter anyway.
     fu, fv, fw = _tracer_face_fluxes(jnp.maximum(q, 0.0), air, sigma_coord)
     out = _outflow(fu, fv, fw, m) * dt_sub
-    avail = W if sink is None else W - sink * dt_sub
+    avail = W if sink is None else W - sink.astype(jnp.result_type(W, sink)) * dt_sub
     # a physics sink larger than the mass left is infeasible input: the cell
     # then exports nothing (factor 0) instead of a sign-reversed flux; the
     # deficit stays visible as negative W (the physics' own budget error)
@@ -322,9 +322,11 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                 # drains the cell exactly up to the round-off accumulated
                 # over the sub-steps (n_sub updates of an inventory of at
                 # most |W0| + n_sub sink dts: 8 n_sub ulp of that).
-                take = sink * dts
-                # the inventory update's precision (not the source's)
-                eps = jnp.finfo(jnp.result_type(Wk, take)).eps
+                # in the inventory update's precision (not the source's):
+                # the update adds the promoted source times dts
+                wdt = jnp.result_type(Wk, sink)
+                take = sink.astype(wdt) * dts
+                eps = jnp.finfo(wdt).eps
                 tol = 8.0 * n_sub * eps * (jnp.abs(W0[k]) + n_sub * take)
                 deficit = jnp.maximum(deficit, jnp.max(
                     take - jnp.maximum(Wk, 0.0) - tol))

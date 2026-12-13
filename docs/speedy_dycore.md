@@ -43,6 +43,7 @@ conservation, never fixers).
 | 8 | global-mean ln p_s tendency zeroed | keep, measure | keep | **superseded (user, 2026-12-01)**: kept by default, so mass is conserved; SPEEDY's zeroing is behind `speedy_mean_lnps_invariant` |
 | 9 | tracers | refuse | refuse | **superseded (user, 2026-12-01)**: flux-form tracer transport, see below |
 | 10 | geopotential lapse-rate correction on m = 0 modes | keep, not in SI matrices | same | kept |
+| 10b | sigma-dot at the surface (L7: top at sigma 0.02, sum(dsigma) 0.98) | zero (speedy.f90 loop k = 1..kx-1) | same | `speedy_sigma_dot`: zero at top and surface (codex round 4, 2026-12-13: a cumsum through the bottom layer left -0.02 (puv + D - Dbar) at the L7 surface; round-off at L5/L8) |
 
 ## SPEEDY routine -> legoESM mapping
 

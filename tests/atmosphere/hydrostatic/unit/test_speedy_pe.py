@@ -837,6 +837,33 @@ def test_failed_step_keeps_the_published_physics_outputs(setup):
     assert m._phys_state == "committed" and m.carry is carry
 
 
+@pytest.mark.parametrize("kx", [5, 7, 8])
+def test_sigma_dot_matches_the_fortran_recursion(kx):
+    """speedy_sigma_dot is speedy.f90's loop: zero at the top AND at the
+    surface, recursion over k = 1..kx-1 only.  At L7 (sum dhs = 0.98) the
+    column sum is NOT zero, so a cumsum through the bottom layer left
+    -0.02 (puv + div - dmean) at the surface (codex round 4)."""
+    sigma = sp.speedy_sigma_coordinate(kx)
+    dhs = np.asarray(sigma.dsigma)
+    rng = np.random.default_rng(kx)
+    puv = rng.standard_normal((3, 4, kx)) * 1e-6
+    div = rng.standard_normal((3, 4, kx)) * 1e-5
+    dmean = (div * dhs).sum(-1)
+    ref_dt = np.zeros((3, 4, kx + 1))
+    ref_m = np.zeros((3, 4, kx + 1))
+    for k in range(kx - 1):                       # Fortran k = 1 .. kx-1
+        ref_dt[..., k + 1] = ref_dt[..., k] - dhs[k] * (puv[..., k] + div[..., k] - dmean)
+        ref_m[..., k + 1] = ref_m[..., k] - dhs[k] * puv[..., k]
+    sdt, sm = sp.speedy_sigma_dot(jnp.asarray(dhs), jnp.asarray(puv),
+                                  jnp.asarray(div), jnp.asarray(dmean))
+    np.testing.assert_allclose(np.asarray(sdt), ref_dt, rtol=1e-13, atol=1e-25)
+    np.testing.assert_allclose(np.asarray(sm), ref_m, rtol=1e-13, atol=1e-25)
+    assert np.all(np.asarray(sdt)[..., -1] == 0.0)
+    if kx == 7:       # the old column-sum value at the surface was not zero
+        old = -(dhs * (puv + div - dmean[..., None])).sum(-1)
+        assert np.abs(old).max() > 1e-9
+
+
 def test_tracer_substep_bound_is_enforced(setup, monkeypatch):
     """A step whose air export needs more sub-steps than configured (the
     uniform tracer would meet the limiter) is refused by step()."""
