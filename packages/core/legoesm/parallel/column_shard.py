@@ -131,14 +131,18 @@ def shard_columns(field: jax.Array, mesh: Mesh) -> jax.Array:
     The caller is responsible for ensuring ``field.shape[0]`` is divisible
     by ``mesh.size`` — use ``pad_to_shardable`` first if not.
     """
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
     if field.ndim == 0:
-        return jax.device_put(field, NamedSharding(mesh, P()))
+        return multiprocess_safe_device_put(field, NamedSharding(mesh, P()))
     names = mesh.axis_names
     axis = names[0] if len(names) == 1 else tuple(names)
     trailing = (None,) * (field.ndim - 1)
-    return jax.device_put(field, NamedSharding(mesh, P(axis, *trailing)))
+    return multiprocess_safe_device_put(
+        field, NamedSharding(mesh, P(axis, *trailing))
+    )
 
 
 def replicate(field: jax.Array, mesh: Mesh) -> jax.Array:
     """Place ``field`` replicated across every device in ``mesh``."""
-    return jax.device_put(field, NamedSharding(mesh, P()))
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
+    return multiprocess_safe_device_put(field, NamedSharding(mesh, P()))

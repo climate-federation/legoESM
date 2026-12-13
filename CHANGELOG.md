@@ -45,8 +45,46 @@ All notable changes to legoESM. Format roughly follows
   PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
   The root package metadata now matches the component packages, which already
   declared MIT. Bundled third-party code keeps its own license.
+- **Tridiagonal and banded solves are forward-differentiable (`jax.jvp`,
+  `jacfwd`).** `thomas_solve`, `diffusion_thomas_solve`, `pcr_solve_batched`
+  and `thomas_solve_shared` (`legoesm.timestepping.tridiagonal`) and
+  `lapack_band_solve` (`legoesm.timestepping.banded`) were reverse-only
+  `custom_vjp`s; each is now a `jax.lax.custom_linear_solve` whose `solve` is
+  the existing sweep (forward values bit-identical) and whose
+  `transpose_solve` is the same sweep on the transposed bands (what the VJP
+  rules did). Forward, reverse and higher-order derivatives all come from that
+  one rule, the derivative of the ideal solve, so tangent-linear runs no longer
+  need to swap in the undecorated primal. Reverse gradients are bit-identical
+  to the old VJPs when bands and right-hand side share a dtype (under jit the
+  shared and diffusion solves can differ by 1 ulp); with mixed dtypes they
+  move at most at the narrow dtype's rounding (the band cotangents now use the
+  unrounded solution). Reverse mode saves the same residuals as
+  before (the `matvec` is rematerialised). Their backward is now traced with
+  the forward, under the forward's numerics mode (the `numerics_mode` known
+  hole no longer applies to them), and a float32 second derivative at a
+  near-singular Thomas pivot (1e-30) is finite (NaN since #1736). The band
+  solve's
+  skip-free elimination (`_finite_or_skipping`), which existed only to make
+  its VJP rule differentiable, is removed; its reverse pass now runs two band
+  solves instead of four. `test_advection_grad_underflow.py::
+  test_model_rollout_grads_finite_f32`, held for the missing JVP, passes.
+
+### Removed
+
+- **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
+  drove the retired legacy cubed-sphere core and had been left as stubs that
+  always raised `ValueError`; argparse now rejects them (exit code 2). For
+  shallow-water test cases use
+  `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
 
 ### Fixed
+
+- **Installs no longer pick Python 3.15.** `requires-python` is now
+  `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`
+  chose 3.15 when it was installed and then failed. The cap can be lifted
+  once jaxlib publishes 3.15 wheels. `uv.lock` regenerated (this also brings
+  it back in line with `pyproject.toml` and updates its format, so a recent
+  uv is needed).
 
 - **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
   The shared implicit Levenberg–Marquardt solver in `legoesm.core.nonlinear`
@@ -77,14 +115,19 @@ All notable changes to legoESM. Format roughly follows
   when `diurnal_cycle=False` and the segment-mean radiation fluxes are
   unchanged.
 
-- **Hines gravity-wave drag no longer launches at the surface.** The launch
-  level now defaults to 700 hPa and must lie in 300–900 hPa; the surface-launch
-  path is removed (a surface-launched wave broke in the boundary layer and
-  deposited 55% of its momentum below 1 km). Affects every configuration that
-  selects Hines without setting `hines_launch_p`; production (McFarlane) is
-  unchanged. A launch level that would fall in a column's lowest model layer
-  gives that column no source. Configs carrying the old `hines_launch_p: 0.0`
-  (or a Hines override with `launch_p=None`) are now rejected by validation.
+## [1.0.1] - 2026-10-16
+
+All nine packages (root + eight members) move lockstep to `1.0.1` (#2015);
+the `v1.0.0` tag stays on the 2026-10-01 docs merge. The other PRs merged
+between the two tags (`git log v1.0.0..v1.0.1`) have no individual entries
+here.
+
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
 
 ## [1.0.0] - 2026-10-01
 
@@ -122,10 +165,19 @@ The earlier, previously-unreleased work follows, grouped by component.
   LES-tuned turbulence coefficients — default in the SCM, opt-in for AMIP via
   `--params` (#1448, #1670, #1694); trainable Businger–Dyer MOST coefficients
   (#1282, #1285).
-- **Gravity-wave drag**: optional Hines launch level (`hines_launch_p`, #1394;
-  the default still launches at the surface, and production uses McFarlane);
+- **Gravity-wave drag**: Hines launch level (`hines_launch_p`, #1394; production
+  uses McFarlane);
   E3SM frontogenesis source with the E3SM namelist threshold (#1229, #1234);
   real subgrid-orography file wired with a scale check (#1550, #1717, #1741).
+- **Hines gravity-wave drag no longer launches at the surface.** The launch
+  level now defaults to 700 hPa and must lie in 300–900 hPa; the surface-launch
+  path is removed (a surface-launched wave broke in the boundary layer and
+  deposited 55% of its momentum below 1 km). Affects every configuration that
+  selects Hines without setting `hines_launch_p`; production (McFarlane) is
+  unchanged. A launch level that would fall in a column's lowest model layer
+  gives that column no source. Configs carrying the old `hines_launch_p: 0.0`
+  (or a Hines override with `launch_p=None`) are now rejected by validation
+  (#1856).
 - **Dycores**: energy-conserving Simmons–Burridge vertical transport and
   frictional heating in the spectral PE core, removing a 0.48 K/day leak
   (#1569); opt-in monotone van Leer vertical advection on MPAS (#1505);

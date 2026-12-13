@@ -742,6 +742,48 @@ def acoustic_column_kernel(
     return (w_new, theta_p_new, rho_p_new)
 
 
+def _run_acoustic_scan(
+    substep_body,
+    init_carry: tuple[jax.Array, jax.Array, jax.Array],
+    n_substeps: int,
+    *,
+    unroll: int | bool = 1,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Run ``n_substeps`` acoustic iterations via ``jax.lax.scan``.
+
+    Uses ``jax.lax.scan(..., unroll=unroll)`` so XLA compiles one substep body
+    instead of duplicating HLO ``n_substeps`` times (keeping compile time O(1)
+    on GPU/TPU and reverse-mode ``jax.grad`` clean).  Falls back to a Python
+    loop only if ``substep_body`` changes carry dtypes/shapes on iteration 1
+    (mixed-precision promotion guard, matching ``semi_implicit.py``).
+    """
+    n = int(n_substeps)
+    if n < 0:
+        raise ValueError(f"n_substeps must be >= 0, got {n_substeps!r}")
+    if n == 0:
+        return init_carry
+    out_spec = jax.eval_shape(substep_body, init_carry)
+    if (
+        jax.tree.structure(out_spec) == jax.tree.structure(init_carry)
+        and all(
+            o.dtype == jnp.result_type(x) and o.shape == x.shape
+            for o, x in zip(jax.tree.leaves(out_spec), jax.tree.leaves(init_carry))
+        )
+    ):
+        final_carry, _ = jax.lax.scan(
+            lambda carry, _: (substep_body(carry), None),
+            init_carry,
+            xs=None,
+            length=n,
+            unroll=unroll,
+        )
+        return final_carry
+    carry = init_carry
+    for _ in range(n):
+        carry = substep_body(carry)
+    return carry
+
+
 def acoustic_substeps(
     state: NonHydrostaticState,
     slow_tend: NonHydrostaticTendencies,
@@ -751,6 +793,8 @@ def acoustic_substeps(
     height_coord: HeightCoordinate,
     terrain_metric: TerrainMetric,
     euler_config: CompressibleEulerConfig,
+    *,
+    unroll: int | bool = 1,
 ) -> NonHydrostaticState:
     """Run N acoustic substeps using forward-backward scheme.
 
@@ -799,13 +843,9 @@ def acoustic_substeps(
             height_coord, J, dt_s, beta, g,
         )
 
-    # Python-loop unroll (n_substeps is compile-time static via
-    # SplitExplicitConfig). See semi-implicit variant for full rationale.
-    w_final, theta_p_final, rho_p_final = (w, theta_p, rho_p)
-    for _i in range(int(n_substeps)):
-        w_final, theta_p_final, rho_p_final = substep_body(
-            (w_final, theta_p_final, rho_p_final),
-        )
+    w_final, theta_p_final, rho_p_final = _run_acoustic_scan(
+        substep_body, (w, theta_p, rho_p), n_substeps, unroll=unroll,
+    )
 
     return NonHydrostaticState(
         u=state.u,
@@ -1109,6 +1149,8 @@ def acoustic_substeps_semi_implicit(
     height_coord: HeightCoordinate,
     terrain_metric: TerrainMetric,
     euler_config: CompressibleEulerConfig,
+    *,
+    unroll: int | bool = 1,
 ) -> NonHydrostaticState:
     """Semi-implicit acoustic substeps using tridiagonal solve for w.
 
@@ -1267,15 +1309,9 @@ def acoustic_substeps_semi_implicit(
 
         return (w_new, theta_p_new, rho_p_new)
 
-    # Python-loop unroll: n_substeps is compile-time static so XLA can
-    # fuse the post-cuSPARSE tail of one substep with the pre-cuSPARSE
-    # head of the next. lax.fori_loop kept the substeps as a while-loop
-    # and prevented inter-iteration fusion.
-    w_final, theta_p_final, rho_p_final = (w, theta_p, rho_p)
-    for _i in range(int(n_substeps)):
-        w_final, theta_p_final, rho_p_final = substep_body(
-            (w_final, theta_p_final, rho_p_final),
-        )
+    w_final, theta_p_final, rho_p_final = _run_acoustic_scan(
+        substep_body, (w, theta_p, rho_p), n_substeps, unroll=unroll,
+    )
 
     return NonHydrostaticState(
         u=state.u,

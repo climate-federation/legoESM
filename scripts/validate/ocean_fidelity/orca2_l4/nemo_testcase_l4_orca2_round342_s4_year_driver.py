@@ -14,6 +14,7 @@ ORCA2X long-run metric card.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import sys
@@ -33,6 +34,7 @@ for _pkg in reversed((REPO_ROOT, REPO_ROOT / "packages/core", REPO_ROOT / "packa
         sys.path.insert(0, str(_pkg))
 
 from legoesm.core import transcendentals as transcendental_module  # noqa: E402
+from legoesm.core.numerics_mode import current_numerics  # noqa: E402
 from legoesm.core.precision import (  # noqa: E402
     PrecisionPolicy,
     get_policy,
@@ -132,6 +134,10 @@ def load_core_window_for_steps(
 
     mapped: dict[str, np.ndarray] = {}
     weights = {bicubic: o1.load_weights(deck_root, bicubic) for bicubic in (False, True)}
+    regrid = {b: functools.partial(o1.nemo_fld_interp, bicubic=b) for b in (False, True)}
+    # Compiled only while the rounding guards are live: under nemo_fast XLA:CPU contracts.
+    if current_numerics() != "nemo_fast":
+        regrid = {b: jax.jit(fn) for b, fn in regrid.items()}
     for field, filename, variable, bicubic in o1.FIELD_SPECS:
         with netCDF4.Dataset(deck_root / filename, "r") as ds:
             src_var = ds[variable]
@@ -140,8 +146,11 @@ def load_core_window_for_steps(
             require(count is not None, f"CORE cadence moved for {variable}: {src_var.shape}")
             raw_slice = np.asarray(src_var[:count].data, dtype=np.float64)
         indices, coefficients = weights[bicubic]
+        # nemo_fld_interp checks host indices only; a traced gather clamps silently.
+        require(int(np.max(indices)) < raw_slice[0].size,
+                f"CORE source index outside the {variable} record")
         mapped[field] = np.stack([
-            np.asarray(o1.nemo_fld_interp(raw_slice[idx], indices, coefficients, bicubic=bicubic))
+            np.asarray(regrid[bicubic](raw_slice[idx], indices, coefficients))
             for idx in range(count)
         ])
 

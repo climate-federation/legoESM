@@ -490,19 +490,20 @@ def shard_ensemble(
     pytree
         State with arrays sharded across devices.
     """
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
     sharding = NamedSharding(mesh, PartitionSpec('ensemble'))
     replicated = NamedSharding(mesh, PartitionSpec())
 
     def shard_leaf(x):
         if x.ndim == 0:
-            return jax.device_put(x, replicated)
-        return jax.device_put(x, sharding)
+            return multiprocess_safe_device_put(x, replicated)
+        return multiprocess_safe_device_put(x, sharding)
 
     return jax.tree.map(shard_leaf, batched_state)
 
 
 def gather_ensemble(sharded_state: Any) -> Any:
-    """Gather sharded ensemble state to a single device.
+    """Gather sharded ensemble state to a single device (or host under multi-process).
 
     Parameters
     ----------
@@ -512,12 +513,15 @@ def gather_ensemble(sharded_state: Any) -> Any:
     Returns
     -------
     pytree
-        State gathered to device 0.
+        State gathered to local device 0 (single-process) or host-replicated
+        across processes (multi-controller SPMD, where global ``devices()[0]``
+        is non-addressable on ranks > 0).
     """
-    # Hoist ``jax.devices()`` out of the tree.map closure so the
-    # device list isn't walked once per pytree leaf.  Atmospheric
-    # state has 30+ leaves; the lookup is cheap individually but adds
-    # measurable overhead at each gather call.
+    if jax.process_count() > 1:
+        from jax.experimental import multihost_utils
+        local_dev0 = jax.local_devices()[0]
+        gathered = multihost_utils.process_allgather(sharded_state, tiled=True)
+        return jax.tree.map(lambda x: jax.device_put(x, local_dev0), gathered)
     dev0 = jax.devices()[0]
     return jax.tree.map(lambda x: jax.device_put(x, dev0), sharded_state)
 

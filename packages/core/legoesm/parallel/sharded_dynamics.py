@@ -232,6 +232,8 @@ def shard_state(
     spec = _make_sharding_spec(config)
     mesh = config.mesh
 
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
+
     def _place(leaf):
         if not isinstance(leaf, (jax.Array, jnp.ndarray)):
             return leaf
@@ -241,24 +243,28 @@ def shard_state(
                 if config.tiling != (1, 1) and leaf.ndim >= 3:
                     pspec = spec.tiled_3d if leaf.ndim >= 4 else spec.tiled_2d
                     if pspec is not None:
-                        return jax.device_put(
+                        return multiprocess_safe_device_put(
                             leaf, NamedSharding(mesh, pspec)
                         )
                 pspec = spec.face_3d if leaf.ndim >= 4 else spec.face_2d
-                return jax.device_put(leaf, NamedSharding(mesh, pspec))
-            return jax.device_put(
+                return multiprocess_safe_device_put(
+                    leaf, NamedSharding(mesh, pspec)
+                )
+            return multiprocess_safe_device_put(
                 leaf, NamedSharding(mesh, spec.replicated)
             )
 
         elif grid_type == "latlon":
             if leaf.ndim >= 2:
                 pspec = P("lat", *([None] * (leaf.ndim - 1)))
-                return jax.device_put(leaf, NamedSharding(mesh, pspec))
-            return jax.device_put(
+                return multiprocess_safe_device_put(
+                    leaf, NamedSharding(mesh, pspec)
+                )
+            return multiprocess_safe_device_put(
                 leaf, NamedSharding(mesh, spec.replicated)
             )
 
-        return jax.device_put(
+        return multiprocess_safe_device_put(
             leaf, NamedSharding(mesh, spec.replicated)
         )
 
@@ -4468,7 +4474,7 @@ def make_voronoi_sharded_step(
     # whether or not the fixer is on.
     _area_for_mass = multiprocess_safe_device_put(
         np.asarray(global_mesh.areaCell), dev_sharding)
-    _total_area = (float(jnp.sum(global_mesh.areaCell.astype(jnp.float64)))
+    _total_area = (float(np.sum(np.asarray(global_mesh.areaCell, dtype=np.float64)))
                    if cfg.fix_mass else 1.0)
 
     # ------------------------------------------------------------------
@@ -4662,11 +4668,14 @@ def make_voronoi_sharded_step(
                 # single fused reduction: stacking the two weighted ps
                 # fields lets XLA emit ONE allreduce instead of two
                 # sequentially-dependent ones.
-                acc = jnp.float64
+                from legoesm.core.conservation import (
+                    conservation_accumulator,
+                    dry_surface_pressure,
+                )
+                acc = conservation_accumulator()
                 area_acc = area_arg.astype(acc)
                 # DRY mass (p_s - g*column water), the serial fixer's
                 # convention (user decision 2026-09-28)
-                from legoesm.core.conservation import dry_surface_pressure
                 ps_pair = jnp.stack([
                     dry_surface_pressure(state.p_s.data, state.tracers, sigma).astype(acc),
                     dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma).astype(acc),

@@ -2781,10 +2781,14 @@ def d_sw5_duo(delp, u, v, uc, vc, ua, va, divg_d, crx_adv, cry_adv,
     _validate_grid_type("d_sw5_duo", flags.grid_type)
     _require_bool("d_sw5_duo", "hydrostatic", hydrostatic)
     _require_bool("d_sw5_duo", "do_f3d", do_f3d)
-    if d_con > _D_CON_ON or nord not in (1, 2):
+    if nord not in (1, 2):
         raise NotImplementedError(
-            "d_sw5_duo: oracle lane only (d_con=0, nord in {1, 2}; "
-            "nord <= ng-1)")
+            "d_sw5_duo: oracle lane only (nord in {1, 2}; nord <= ng-1)")
+    if d_con > _D_CON_ON and not hydrostatic:
+        raise NotImplementedError(
+            "d_sw5_duo: d_con > 0 is ported on the hydrostatic arm only "
+            "(the NH arm's heat_source also carries d_sw2's w-damping "
+            "heating, sw_core.F90:1087, which this lane does not route)")
     if not hydrostatic and do_f3d:
         raise NotImplementedError(
             "d_sw5_duo: do_f3d needs the ROT3 build define, which the "
@@ -2937,7 +2941,19 @@ def d_sw5_duo(delp, u, v, uc, vc, ua, va, divg_d, crx_adv, cry_adv,
     ke = _fs(ke, isd, jsd, is_, ie + 1, js, je + 1,
              _fw(ke, isd, jsd, is_, ie + 1, js, je + 1) + vw)
 
-    # d_con = 0: the ub/vb dissipation strips are untouched.
+    # d_con > 0 (sw_core.F90:1824-1835): the divergence-damping
+    # increments the d_sw6 heating block converts, taken from the corner
+    # potential BEFORE the vorticity transport below overwrites ``vort``.
+    # d_con = 0: the ub/vb dissipation strips are untouched (sentinel).
+    ub = jnp.full((nci + 1, ncj + 1), workspace_sentinel, delp.dtype)
+    vb = jnp.full((nci + 1, ncj + 1), workspace_sentinel, delp.dtype)
+    if d_con > _D_CON_ON:
+        ub = _fs(ub, is_, js, is_, ie, js, je + 1,
+                 _fw(vort, isd, jsd, is_, ie, js, je + 1)
+                 - _fw(vort, isd, jsd, is_ + 1, ie + 1, js, je + 1))
+        vb = _fs(vb, is_, js, is_, ie + 1, js, je,
+                 _fw(vort, isd, jsd, is_, ie + 1, js, je)
+                 - _fw(vort, isd, jsd, is_, ie + 1, js + 1, je + 1))
 
     # ---- vorticity transport (sw_core.F90:1838-1862) ---------------
     vort = _fs(vort, isd, jsd, isd, ied, jsd, jed,
@@ -2952,8 +2968,6 @@ def d_sw5_duo(delp, u, v, uc, vc, ua, va, divg_d, crx_adv, cry_adv,
 
     # dtype follows storage (fp32/fp64), from delp
     ptc = jnp.full((nid, njd), workspace_sentinel, delp.dtype)
-    ub = jnp.full((nci + 1, ncj + 1), workspace_sentinel, delp.dtype)
-    vb = jnp.full((nci + 1, ncj + 1), workspace_sentinel, delp.dtype)
     return {"delpc": delpc, "divg_d": divg_d, "wk": wk, "ke": ke,
             "vortfluxx": vortfluxx, "vortfluxy": vortfluxy,
             "uc": uc, "vc": vc, "ut": ut, "vt": vt,
@@ -2972,7 +2986,8 @@ def d_sw6_duo(u, v, ut, vt, ke, wk, vortfluxx, vortfluxy, gs: dict,
               nord_v: int = 1, damp_v: float = 0.2, d_con: float = 0.0,
               sponge_on: bool = False, d2_sponge=0.0,
               duogrid: bool = True,
-              workspace_sentinel: float = 1.0e30):
+              workspace_sentinel: float = 1.0e30,
+              delp=None, ub=None, vb=None):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw6_duo``
     (sw_core.F90:1872-2006, oracle lane: ``damp_v = 0.2``,
     ``d_con = 0``).
@@ -3004,8 +3019,17 @@ def d_sw6_duo(u, v, ut, vt, ke, wk, vortfluxx, vortfluxy, gs: dict,
     """
     _validate_nord("d_sw6_duo", "nord_v", nord_v)
     _require_bool("d_sw6_duo", "duogrid", duogrid)
-    if d_con > _D_CON_ON:
-        raise NotImplementedError("d_sw6_duo: d_con=0 oracle lane only")
+    heat_on = d_con > _D_CON_ON
+    if heat_on and (delp is None or ub is None or vb is None):
+        raise ValueError(
+            "d_sw6_duo: d_con > 0 needs delp and d_sw5's ub/vb strips "
+            "(sw_core.F90:1953-1986)")
+    if heat_on and not damp_v > _DAMP_V_ON:
+        # with damp_v off the Fortran heating block reads d_sw5's stale
+        # ``vt = u*dx`` / ``ut = v*dy`` workspace as the vorticity-damping
+        # increment; refuse rather than port that aliasing
+        raise NotImplementedError(
+            "d_sw6_duo: d_con > 0 needs damp_v > 1e-5 on this lane")
     if not duogrid:
         raise NotImplementedError(
             "d_sw6_duo is the DUO-stage port; the plain path is the "
@@ -3059,12 +3083,6 @@ def d_sw6_duo(u, v, ut, vt, ke, wk, vortfluxx, vortfluxy, gs: dict,
             flags.se_corner, flags.nw_corner, flags.ne_corner, True,
             fx2=ut, fy2=vt)
 
-        # ---- add the diffusive fluxes (:1989-2000) -----------------
-        u = _fs(u, isd, jsd, is_, ie, js, je + 1,
-                rd(u, is_, ie, js, je + 1) + rd(vt, is_, ie, js, je + 1))
-        v = _fs(v, isd, jsd, is_, ie + 1, js, je,
-                rd(v, is_, ie + 1, js, je) - rd(ut, is_, ie + 1, js, je))
-
     # ---- decision B1: ADDITIVE del-2 sponge on the relative vorticity --
     # Twin of the NumPy lane's second nord=0 del6_vt_flux chain.
     # ``sponge_on`` is the STATIC gate (deck: layers > 0 and d2_top > 0);
@@ -3072,22 +3090,84 @@ def d_sw6_duo(u, v, ut, vt, ke, wk, vortfluxx, vortfluxy, gs: dict,
     # batched tail vmaps it over levels), exactly 0.0 below the sponge so
     # the added fluxes are exactly 0.0 there.  Zero-filled seeds: the
     # del-6 work arrays above are not reused (codex design review).
+    # ``wk`` is not written in between, so the fluxes are those of the
+    # former post-add call order; only the ADDS below are sequenced.
     if sponge_on:
         ut2, vt2 = del6_vt_flux(
             0, npx, npy, d2_sponge * flags.da_min_c, wk, bd, g["del6_u"],
             g["del6_v"], g["rarea"], flags.bounded_domain, flags.sw_corner,
             flags.se_corner, flags.nw_corner, flags.ne_corner, True,
             fx2=jnp.zeros_like(ut), fy2=jnp.zeros_like(vt))
+
+    # ---- heating due to damping, d_con > 0 (sw_core.F90:1953-1986) ---
+    # Verbatim FV3: dU = (ub + vt)*rdx, dV = (vb - ut)*rdy, U = u*rdx,
+    # V = v*rdy (u/v still WITHOUT the diffusive adds, which follow),
+    # heat = delp*(0 - 0.25*d_con*rsin2*(sum dU^2 + 2 sum U dU
+    #        - cosa_s*(u2*dv2 + v2*du2 + du2*dv2))), i.e. minus delp
+    # times K_D(U + dU) - K_D(U) in the te0_2d D-grid norm.  KNOWN FV3
+    # PROPERTY, kept for parity: U already contains the divergence-
+    # damping increment ub (ke picked it up in d_sw5), so this is not
+    # the exact KE change of the applied updates, K_D(U - ub + ... ) --
+    # the two agree to first order in the damping increments and differ
+    # at second order (codex review 2026-12-01).  The additive B1
+    # sponge's vorticity fluxes join ut/vt here (vote 2026-12-01, codex
+    # A / author A: the production deck treats the sponge as internal
+    # friction): they enter the heating formula together with the del-6
+    # increment (one quadratic, cross terms included).  Its divergence
+    # part already rides ub/vb (d2_bg increment in d_sw5).
+    heat_source = jnp.full((nci, ncj), workspace_sentinel, u.dtype)
+    if heat_on:
+        gh = _geom("d_sw6_duo[d_con]", gs, ("rdx", "rdy", "rsin2",
+                                             "cosa_s"))
+        dvt = rd(vt, is_, ie, js, je + 1)
+        dut = rd(ut, is_, ie + 1, js, je)
+        if sponge_on:
+            dvt = dvt + rd(vt2, is_, ie, js, je + 1)
+            dut = dut + rd(ut2, is_, ie + 1, js, je)
+        rdx_w = _fw(gh["rdx"], isd, jsd, is_, ie, js, je + 1)
+        rdy_w = _fw(gh["rdy"], isd, jsd, is_, ie + 1, js, je)
+        ubw = (_fw(jnp.asarray(ub), is_, js, is_, ie, js, je + 1)
+               + dvt) * rdx_w                          # (nci, ncj+1)
+        fyw = rd(u, is_, ie, js, je + 1) * rdx_w
+        gyw = fyw * ubw
+        vbw = (_fw(jnp.asarray(vb), is_, js, is_, ie + 1, js, je)
+               - dut) * rdy_w                          # (nci+1, ncj)
+        fxw = rd(v, is_, ie + 1, js, je) * rdy_w
+        gxw = fxw * vbw
+        damp = 0.25 * d_con
+        u2 = fyw[:, :-1] + fyw[:, 1:]
+        du2 = ubw[:, :-1] + ubw[:, 1:]
+        v2 = fxw[:-1, :] + fxw[1:, :]
+        dv2 = vbw[:-1, :] + vbw[1:, :]
+        heat_source = _fw(jnp.asarray(delp), isd, jsd, is_, ie, js, je) * (
+            0.0 - damp * _fw(gh["rsin2"], isd, jsd, is_, ie, js, je) * (
+                (ubw[:, :-1] ** 2 + ubw[:, 1:] ** 2
+                 + vbw[:-1, :] ** 2 + vbw[1:, :] ** 2)
+                + 2.0 * (gyw[:, :-1] + gyw[:, 1:]
+                         + gxw[:-1, :] + gxw[1:, :])
+                - _fw(gh["cosa_s"], isd, jsd, is_, ie, js, je)
+                * (u2 * dv2 + v2 * du2 + du2 * dv2)))
+
+    # ---- add the diffusive fluxes (:1989-2000), del-6 then sponge ----
+    if damp_v > _DAMP_V_ON:
+        u = _fs(u, isd, jsd, is_, ie, js, je + 1,
+                rd(u, is_, ie, js, je + 1) + rd(vt, is_, ie, js, je + 1))
+        v = _fs(v, isd, jsd, is_, ie + 1, js, je,
+                rd(v, is_, ie + 1, js, je) - rd(ut, is_, ie + 1, js, je))
+    if sponge_on:
         u = _fs(u, isd, jsd, is_, ie, js, je + 1,
                 rd(u, is_, ie, js, je + 1) + rd(vt2, is_, ie, js, je + 1))
         v = _fs(v, isd, jsd, is_, ie + 1, js, je,
                 rd(v, is_, ie + 1, js, je) - rd(ut2, is_, ie + 1, js, je))
 
-    # dtype follows storage (fp32/fp64), from u
-    ub = jnp.full((nci + 1, ncj + 1), workspace_sentinel, u.dtype)
-    vb = jnp.full((nci + 1, ncj + 1), workspace_sentinel, u.dtype)
-    heat_source = jnp.full((nci, ncj), workspace_sentinel, u.dtype)
-    return {"u": u, "v": v, "ut": ut, "vt": vt, "ub": ub, "vb": vb,
+    # dtype follows storage (fp32/fp64), from u; on the heating path the
+    # strips hold the metric-scaled increments, as the Fortran leaves them
+    ub_o = jnp.full((nci + 1, ncj + 1), workspace_sentinel, u.dtype)
+    vb_o = jnp.full((nci + 1, ncj + 1), workspace_sentinel, u.dtype)
+    if heat_on:
+        ub_o = _fs(ub_o, is_, js, is_, ie, js, je + 1, ubw)
+        vb_o = _fs(vb_o, is_, js, is_, ie + 1, js, je, vbw)
+    return {"u": u, "v": v, "ut": ut, "vt": vt, "ub": ub_o, "vb": vb_o,
             "heat_source": heat_source}
 
 

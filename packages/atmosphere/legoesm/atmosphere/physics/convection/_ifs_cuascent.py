@@ -886,7 +886,7 @@ def cuascn(th, K, dt, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo, pgeoh,
     ldc = jnp.where(st["kctop"] == -1, False, st["ldcum"])
     kcbot = jnp.maximum(st["kcbot"], st["kctop"])
     pw = sm.max(st["pwmean"] / jnp.maximum(ZDPMEAN_MIN, st["zdpmean"]), ZWMEAN_MIN, _W_VEL)
-    pwmean = jnp.where(ldc, jnp.sqrt(2.0 * pw), st["pwmean"])
+    pwmean = jnp.where(ldc, ssqrt(2.0 * pw), st["pwmean"])
     out = dict(st)
     out.update(ldcum=ldc, kcbot=kcbot, pwmean=pwmean)
     return out

@@ -1970,13 +1970,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "negative, #2594) instead of the corrected one. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_openifs_cloud_top_fixer}.")
-    parser.add_argument("--bechtold-ifs-enthalpy-conservation",
-                        dest="bechtold_ifs_enthalpy_conservation",
-                        action=argparse.BooleanOptionalAction,
-                        default=_EXPERIMENT_DEFAULTS.bechtold_ifs_enthalpy_conservation,
-                        help="Faithful IFS chain: OpenIFS's column enthalpy-"
-                             "conservation correction LMFENTHCONS (#2571). Default "
-                             f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_enthalpy_conservation}.")
+    parser.add_argument("--bechtold-ifs-enthalpy-correction",
+                        dest="bechtold_ifs_enthalpy_correction",
+                        choices=("exact", "openifs", "off"),
+                        default=_EXPERIMENT_DEFAULTS.bechtold_ifs_enthalpy_correction,
+                        help="Faithful IFS chain: CUDTDQN's column enthalpy "
+                             "correction LMFENTHCONS (#2571). 'exact' = the column's "
+                             "latent heating matches the surface rain and snow "
+                             "exactly; 'openifs' = the source's form (1e-3 "
+                             "regularizer, two fallbacks); 'off' = sucumf. Default "
+                             f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_enthalpy_correction}.")
     parser.add_argument("--bechtold-use-ifs-land-rhebc",
                         dest="bechtold_use_ifs_land_rhebc",
                         action=argparse.BooleanOptionalAction,
@@ -3151,13 +3154,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "single-controller, job 8686550; gate "
               "scripts/validate/validate_driver_cs_spmd_parity.py."))
     parser.add_argument(
-        "--enable-tiled-dycore", action="store_true", default=False,
-        help=("P4 (cube >6 devices): route the compiled segment's dynamics "
-              "through the sub-face-TILED cube step (make_tiled_cc_step, "
-              "(6,kt,kt) device mesh, n_devices=6*kt^2). Dynamics-only swap "
-              "(physics/fixers untouched); refuses configs outside the tiled "
-              "base-cut envelope. Requires --grid-type cubed_sphere."))
-    parser.add_argument(
         "--enable-latlon-spmd", action="store_true", default=False,
         help=("Multi-device lat-BAND SPMD for the lat-lon C-grid dycore (A1). "
               "Requires --grid-type latlon, n_lat %% n_devices == 0. Runs the "
@@ -3884,7 +3880,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_ifs_shallow_nosupply=args.bechtold_ifs_shallow_nosupply,
         bechtold_ifs_hard_switches=args.bechtold_ifs_hard_switches,
         bechtold_ifs_openifs_cloud_top_fixer=args.bechtold_ifs_openifs_cloud_top_fixer,
-        bechtold_ifs_enthalpy_conservation=args.bechtold_ifs_enthalpy_conservation,
+        bechtold_ifs_enthalpy_correction=args.bechtold_ifs_enthalpy_correction,
         bechtold_use_ifs_land_rhebc=args.bechtold_use_ifs_land_rhebc,
         bechtold_use_ifs_snow_melt=args.bechtold_use_ifs_snow_melt,
         bechtold_snow_refill_width_kg_m2_s=args.bechtold_snow_refill_width_kg_m2_s,
@@ -3903,7 +3899,6 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         gradient_checkpoint=args.gradient_checkpoint,
         distributed=args.distributed,
         distributed_mode=args.distributed_mode,
-        enable_tiled_dycore=args.enable_tiled_dycore,
         shard_radiation_columns=args.shard_radiation_columns,
         allow_level_fallback=args.allow_level_fallback,
         ensemble_size=args.ensemble_size,

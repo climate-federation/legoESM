@@ -839,6 +839,7 @@ _OCEAN_UNGATED = {
 
 _OPSPLIT_GATED = {
     "make_sharded_operator_split_step": "_agree_opsplit_spmd_entry",
+    "make_sharded_operator_split_segment": "_agree_opsplit_spmd_entry",
     "shard_operator_split_carry": "_agree_opsplit_mesh_entry",
     "shard_operator_split_forcing": "_agree_opsplit_mesh_entry",
 }
@@ -1021,6 +1022,8 @@ class TestReturnedClosuresAreGated:
          "_agree_ocean_spmd_call"),
         ("opsplit", "make_sharded_operator_split_step", "sharded_split_step",
          "_agree_opsplit_mesh_entry"),
+        ("opsplit", "make_sharded_operator_split_segment",
+         "sharded_split_segment", "_agree_opsplit_mesh_entry"),
     ]
 
     _MODULES = {"atm": _atm_module, "ocean": _ocean_module,

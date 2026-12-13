@@ -1076,13 +1076,14 @@ def _step_multilayer_land_impl(
         # sqrt(u^2 + v^2 + U_min^2) floor the two-leaf arm applies above.
         _wsp_floored = jnp.sqrt(
             forcing.u_lowest ** 2 + forcing.v_lowest ** 2 + U_min ** 2)
-        _wsp_raw = jnp.sqrt(forcing.u_lowest ** 2 + forcing.v_lowest ** 2)
-        _calm = _wsp_raw > 1e-6
+        _wsp_sq = forcing.u_lowest ** 2 + forcing.v_lowest ** 2
+        _calm = _wsp_sq > 1e-12
+        _wsp_raw = jnp.where(_calm, jnp.sqrt(jnp.where(_calm, _wsp_sq, 1.0)), 0.0)
         # Direction-preserving rescale to the floored magnitude; at (near-)calm the
         # direction is undefined, so fall back to (U_min, 0) — a nonzero magnitude
         # (=U_min) with an arbitrary but definite direction, so CLM-ML's
         # sqrt(u^2+v^2) never collapses to 0 the way the raw wind would.
-        _sc = jnp.where(_calm, _wsp_floored / jnp.maximum(_wsp_raw, 1e-6), 0.0)
+        _sc = jnp.where(_calm, _wsp_floored / jnp.where(_calm, _wsp_raw, 1.0), 0.0)
         clmml_forcing = forcing._replace(
             u_lowest=jnp.where(_calm, forcing.u_lowest * _sc, U_min),
             v_lowest=jnp.where(_calm, forcing.v_lowest * _sc, 0.0))

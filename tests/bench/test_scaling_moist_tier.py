@@ -41,7 +41,7 @@ def _load():
 
 rl = _load()
 
-_ALL_GRIDS = ("spectral", "latlon", "icosahedral", "cubed-sphere")
+_ALL_GRIDS = ("spectral", "latlon", "icosahedral")
 
 
 def test_moist_in_physics_choices():
@@ -75,14 +75,14 @@ def test_validate_physics_allows_icosahedral_moist():
 
 
 def test_validate_physics_still_blocks_icosahedral_radiative():
-    # The radiative tiers stay cubed-sphere / lat-lon only (segment path).
+    # The radiative tiers stay lat-lon only (segment path).
     with pytest.raises(ValueError):
         rl._validate_physics("icosahedral", "gray_sbm")
     with pytest.raises(ValueError):
         rl._validate_physics("spectral", "rrtmg_full")
 
 
-@pytest.mark.parametrize("grid", ["icosahedral", "cubed-sphere"])
+@pytest.mark.parametrize("grid", ["icosahedral"])
 def test_single_device_moist_benchmark_runs(grid):
     """End-to-end: a moist benchmark builds the IC tracers, threads the
     Kessler forcing into the step, and produces a finite positive timing."""
@@ -104,3 +104,15 @@ def test_single_device_moist_benchmark_runs(grid):
     assert r.time_per_step_ms == r.time_per_step_ms  # not NaN
     assert r.time_per_step_ms > 0.0
     assert r.total_cells > 0
+
+
+def test_cubed_sphere_not_offered():
+    # #2777: the legacy cube core this harness drove is retired, so the cube
+    # option always raised deep in run_benchmark.  It must not be offered,
+    # and a direct call must refuse up front naming the FV3 duo bench.
+    assert "cubed-sphere" not in rl.GRID_CHOICES
+    with pytest.raises(ValueError, match="bench_fv3_duo_spmd_scaling"):
+        rl._validate_physics("cubed-sphere", "none")
+    with pytest.raises(SystemExit) as exc:
+        rl.build_parser().parse_args(["--grid", "cubed-sphere"])
+    assert exc.value.code == 2  # argparse invalid choice

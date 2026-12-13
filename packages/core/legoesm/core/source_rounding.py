@@ -37,6 +37,8 @@ def nemo_source_round(value: jax.Array) -> jax.Array:
 
 def nemo_source_barrier(value: jax.Array) -> jax.Array:
     """Prevent XLA from rewriting one source operand before an FP operation."""
+    if current_numerics() == "nemo_fast":
+        return jnp.asarray(value)
     return jax.lax.optimization_barrier(jnp.asarray(value))
 
 
@@ -51,8 +53,11 @@ def nemo_source_store(fn, *operands):
     are the same ``fn``, so the predicate's value cannot change the result.
     The predicate reads one element of the first operand, which must be a
     runtime array: a compile-time-constant predicate is folded away, and the
-    store with it.
+    store with it.  Under ``"nemo_fast"`` evaluates ``fn(*operands)`` directly
+    so XLA can fuse across the boundary without a ``lax.cond`` or shard-0 read.
     """
+    if current_numerics() == "nemo_fast":
+        return fn(*operands)
     # ponytail: under vmap a batched predicate turns the cond into a select
     # that evaluates both branches; no caller vmaps today.
     first = jnp.ravel(jax.tree_util.tree_leaves(operands)[0])[0]

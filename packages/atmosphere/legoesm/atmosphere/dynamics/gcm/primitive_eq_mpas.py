@@ -1498,11 +1498,15 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         the others do not run.  Converging those paths onto operator-split is
         a future-consistency item, not a correctness issue here.
         """
+        phis_in = state.phis  # static terrain (#2704), input bytes
         state = cast_pytree(state, None, "compute")
 
         # --- 1. Dynamics: RK-integrate dynamics-only tendencies (physics OFF;
         #        tracer ADVECTION stays in the dynamics, mass-consistently). ---
         def dyn_tendency_fn(s):
+            # ``phis`` is static (#2704): SSP-RK stage combinations move it
+            # by ULPs, so every stage sees the step's input terrain.
+            s = s._replace(phis=state.phis)
             tend = mpas_model_tendencies(
                 s, self.mesh, self.sigma_coord, self.config,
                 physics_tendency=None, dt=dt,
@@ -1536,7 +1540,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
 
         state_new = dispatch_integrator(
             state, dyn_tendency_fn, dt, self.config.time_integrator,
-        )
+        )._replace(phis=state.phis)  # static terrain (#2704)
         if self.config.energy_fixer:
             # --- 1b. Dycore energy fixer (CAM check_energy_fix, F15): the
             # energy the dynamics window lost (damping KE, numerics) comes
@@ -1750,8 +1754,10 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # ``finalize_to_storage`` does, and keeps ``p_s`` at the accumulate
         # dtype (the exact mass correction is load-bearing). No-op wherever
         # storage == accumulate, i.e. every mode except mixed.
+        # #2704: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(
-                    cast_pytree(state_new, None, "storage")), phys_state_out,
+                    cast_pytree(state_new, None, "storage"))._replace(
+                        phis=phis_in), phys_state_out,
                 sfc_diag, _led_step)
 
     # integrate() and integrate_scan() inherited from IntegrationMixin

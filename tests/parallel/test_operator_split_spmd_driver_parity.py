@@ -179,6 +179,43 @@ def test_operator_split_spmd_segment_callback_fold_back(tmp_path):
         f"back into the sharded carry (dropped fold-back).")
 
 
+
+def test_operator_split_spmd_forcing_sees_current_temperature(tmp_path):
+    """Without a segment callback the lane skips the full gather between
+    segments, yet the next segment's external forcing (aerosol tropopause via
+    ``_owned_temp``) must read the temperature at the END of segment 1, not a
+    stale earlier one.  Reference: a no-op callback forces the full gather, so
+    the callback sees segment 1's end state."""
+    if len(jax.devices()) < N_DEV:
+        pytest.skip(f"needs --xla_force_host_platform_device_count={N_DEV}")
+
+    def _driver(sub):
+        d = ModelDriver(_make_cfg(str(tmp_path / sub), spmd=True,
+                                  dt=DT_FOLD, days=DAYS_FOLD),
+                        output_dir=str(tmp_path / sub))
+        d.setup()
+        return d
+
+    ref = _driver("ref")
+    after_seg = []
+    assert ref.run(compiled=True, segment_callback=lambda drv, day, dts:
+                   after_seg.append(np.asarray(drv.state.T.data))) == "COMPLETED"
+
+    drv = _driver("nocb")
+    seen = []
+    orig = drv._precompute_external_forcing
+
+    def _spy(*a, **k):
+        seen.append(np.asarray(drv.state.T.data))
+        return orig(*a, **k)
+
+    drv._precompute_external_forcing = _spy
+    assert drv.run(compiled=True) == "COMPLETED"
+    assert len(after_seg) >= 2 and len(seen) >= 1
+    # the last forcing refresh precedes the last segment -> end of the one before
+    np.testing.assert_allclose(seen[-1], after_seg[-2], rtol=0, atol=1e-12)
+    assert float(np.abs(seen[-1] - after_seg[-1]).max()) > 0.0
+
 def test_band_physics_takes_bechtold_dx_from_global_grid(tmp_path, monkeypatch):
     """#1968: the lane builds physics on ONE band grid; Bechtold's dx_m must
     still be the global spacing a serial run uses, not band 0's (polar)

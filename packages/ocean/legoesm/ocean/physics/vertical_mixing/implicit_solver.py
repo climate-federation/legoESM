@@ -348,16 +348,21 @@ def _nemo_ordered_solve(
     if nlev == 1:
         return rhs / pivot(diagonal)
 
+    from legoesm.core.numerics_mode import current_numerics
+    _bar = (
+        (lambda v: v)
+        if current_numerics() == "nemo_fast"
+        else jax.lax.optimization_barrier
+    )
+
     diag_inputs = tuple(jnp.moveaxis(x, -1, 0) for x in (
         lower[..., 1:], diagonal[..., 1:], upper[..., :-1]))
 
     def diagonal_step(previous, operands):
         current_lower, current_diagonal, previous_upper = operands
-        product = jax.lax.optimization_barrier(
-            current_lower * previous_upper)
-        quotient = jax.lax.optimization_barrier(product / pivot(previous))
-        current = jax.lax.optimization_barrier(
-            current_diagonal - quotient)
+        product = _bar(current_lower * previous_upper)
+        quotient = _bar(product / pivot(previous))
+        current = _bar(current_diagonal - quotient)
         return current, current
 
     _, diag_rows = jax.lax.scan(
@@ -371,11 +376,9 @@ def _nemo_ordered_solve(
     def rhs_step(previous, operands):
         source, current_lower, previous_diagonal = operands
         # NEMO writes division before multiplication in both routines.
-        quotient = jax.lax.optimization_barrier(
-            current_lower / pivot(previous_diagonal))
-        product = jax.lax.optimization_barrier(
-            _round_the_multiply(quotient * previous))
-        current = jax.lax.optimization_barrier(source - product)
+        quotient = _bar(current_lower / pivot(previous_diagonal))
+        product = _bar(_round_the_multiply(quotient * previous))
+        current = _bar(source - product)
         return current, current
 
     _, work_rows = jax.lax.scan(rhs_step, rhs[..., 0], rhs_inputs)
@@ -389,11 +392,9 @@ def _nemo_ordered_solve(
 
     def reverse_step(next_value, operands):
         source, current_upper, current_diagonal = operands
-        product = jax.lax.optimization_barrier(
-            _round_the_multiply(current_upper * next_value))
-        numerator = jax.lax.optimization_barrier(source - product)
-        current = jax.lax.optimization_barrier(
-            numerator / pivot(current_diagonal))
+        product = _bar(_round_the_multiply(current_upper * next_value))
+        numerator = _bar(source - product)
+        current = _bar(numerator / pivot(current_diagonal))
         return current, current
 
     _, reverse_rows = jax.lax.scan(

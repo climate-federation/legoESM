@@ -65,6 +65,44 @@ def test_elo_update_and_missing_verdict():
         elo.update(state, [["m_stable", "A", "B"]], [])
 
 
+def test_order_bootstrap_replays_the_judged_games():
+    state = {"ratings": {"m_stable": {"A": 1200.0, "B": 1200.0, "C": 1200.0}}, "games": []}
+    elo.update(state, [["m_stable", "A", "B"]], [{"G0": "A"}, {"G0": "A"}])
+    b = elo.order_bootstrap(state, "m_stable", n_boot=20)
+    assert b["A"] == pytest.approx([1216.0] * 3) and b["B"] == pytest.approx([1184.0] * 3) and b["C"] == pytest.approx([1200.0] * 3)
+    elo.update(state, [["m_stable", "B", "C"]], [{"G1": "A"}, {"G1": "A"}])
+    b = elo.order_bootstrap(state, "m_stable", n_boot=50)
+    assert b["A"][0] > 1200 > b["C"][2] and b["B"][0] < b["B"][2]  # order matters for B: an interval, not a point
+
+
+def test_objective_elo_follows_per_site_scores():
+    sites = {f"s{i}": 0.5 + 0.01 * i for i in range(8)}
+    entries = {"good": {"scores": {s: v - 0.1 for s, v in sites.items()}}, "bad": {"scores": dict(sites)},
+               "twin": {"scores": dict(sites)}, "partial": {"scores": {"s0": 9.0, "s1": np.nan}}}
+    o = {k: v["pct"] for k, v in elo.objective(entries, n_boot=200).items()}
+    assert o["good"][0] > o["bad"][2] and o["good"][0] > o["twin"][2]
+    # partial loses at s0 and plays nowhere else (its NaN at s1 is no game); resampled draws that omit s0 leave it at START
+    assert o["partial"][0] < 1200.0 and o["partial"][2] == pytest.approx(1200.0)
+    assert elo.objective(entries, n_boot=2)["partial"]["n_games"] == 3
+    tie = elo.objective({"a": {"scores": dict(sites)}, "b": {"scores": {s: v + 1e-12 for s, v in sites.items()}}}, n_boot=5)
+    assert tie["a"]["pct"] == pytest.approx([1200.0] * 3) and tie["b"]["pct"] == pytest.approx([1200.0] * 3)
+
+
+def test_best_incumbent_joins_the_pool():
+    bench = {"global_fit": {"J3": {"a0": 4.0, "a_inf": 0.5, "zc": 1.2, "pr0": 1.0}, "J17": {"lambda": 1.0}},
+             "sites": {"s": {"offset_corrected": {}}}}
+    def cand(rank, v):
+        return {"kind": "m", "rank": {"m_stable": {"median_rank": rank}}, "scores": {"m_stable": {"s": v}},
+                "screen": {"pass": True, "stable_exponent_at_10": 1.0, "unstable_exponent_at_10": -0.25, "stable_n_params": 1},
+                "spec": {"stable": "1 + a*z", "unstable": "1"}, "params": {"a": 5.0}}
+    failed = {**cand(0.5, 0.4), "screen": {**cand(0.5, 0.4)["screen"], "pass": False}}
+    pool = elo.entrants(bench, {"new": cand(3, 0.6)}, 6, {"old_failed": failed, "old_worse": cand(2, 0.55), "old_best": cand(1, 0.5)})
+    assert set(pool["m_stable"]) == {"new", "old_best"}
+    with pytest.raises(ValueError, match="used twice"):
+        elo.entrants(bench, {"old_best": cand(3, 0.6)}, 6, {"old_best": cand(1, 0.5)})
+    assert set(elo.entrants(bench, {"new": cand(3, 0.6)}, 6)["m_stable"]) == {"new"}
+
+
 def test_permutation_is_coherent_and_rescales_u_star():
     t = np.array([0.0, 0.0, 1800.0, 1800.0])  # two times, two level pairs each
     base = {"zeta": np.array([0.5, 1.0, 0.5, 1.0]), "phi": np.array([2.0, 3.0, 2.0, 3.0]), "ustar": np.array([0.2, 0.2, 0.4, 0.4]),
