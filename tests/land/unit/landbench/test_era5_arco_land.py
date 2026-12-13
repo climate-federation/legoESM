@@ -189,9 +189,9 @@ def test_create_store_rejects_mismatched_existing(m, tmp_path):
     ds = _ds()
     path, idx = _make(m, tmp_path, ds)
     with pytest.raises(ValueError):
-        m.create_store(path, ds, VARS, idx[:1], pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x", fingerprint="fp")
+        m.create_store(path, ds, VARS, idx[:1], pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="synthetic", fingerprint="fp")
     # identical re-create is a no-op
-    m.create_store(path, ds, VARS, idx, pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x", fingerprint="fp")
+    m.create_store(path, ds, VARS, idx, pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="synthetic", fingerprint="fp")
 
 
 PACKED = [
@@ -357,9 +357,54 @@ def test_fingerprint_tolerates_time_growth_and_last_updated_only(m):
     f = m.canonical_fingerprint
     base = f(_zmeta(), LAT, LON)
     assert f(_zmeta(n_time=2000, last_updated="y"), LAT, LON) == base
-    for kw in ({"dtype": "<f8"}, {"chunks": (2, 3, 4)}, {"scale": 2.0}, {"extra_root": {"valid_time_stop": "z"}}):
+    for kw in ({"dtype": "<f8"}, {"chunks": (2, 3, 4)}, {"scale": 2.0}, {"extra_root": {"other_root_attr": "z"}}):
         assert f(_zmeta(**kw), LAT, LON) != base, kw
     assert f(_zmeta(), LAT + 1e-3, LON) != base and f(_zmeta(), LAT, LON[::-1]) != base
+
+
+def test_fingerprint_valid_time_root_attrs_excluded_array_attrs_counted(m):
+    f = m.canonical_fingerprint
+    base = f(_zmeta(extra_root={"valid_time_stop_era5t": "2026-12-07"}), LAT, LON)
+    assert f(_zmeta(extra_root={"valid_time_stop_era5t": "2026-12-09", "valid_time_start": "1940"}), LAT, LON) == base
+    assert f(_zmeta(extra_root={"valid_time_stop_era5t": "2026-12-07", "other": 1}), LAT, LON) != base
+    a, b = _zmeta(), _zmeta()
+    a["metadata"]["t2m/.zattrs"]["valid_time_x"] = 1
+    b["metadata"]["t2m/.zattrs"]["valid_time_x"] = 2
+    assert f(a, LAT, LON) != f(b, LAT, LON)
+
+
+def test_volatile_attrs_extracts_root_only(m):
+    z = _zmeta(extra_root={"valid_time_stop": "a", "other": 1})
+    z["metadata"]["t2m/.zattrs"]["valid_time_x"] = 1
+    assert m.volatile_root_attrs(z) == {"last_updated": "x", "valid_time_stop": "a"}
+
+
+def test_existing_store_must_match_source_and_fingerprint(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    times = pd.date_range("2000-01-01", "2000-01-02T23", freq="h")
+    for kw in ({"source": "other", "fingerprint": "fp"}, {"source": "synthetic", "fingerprint": "zz"}):
+        with pytest.raises(ValueError, match="source|fingerprint"):
+            m.create_store(path, ds, VARS, idx, times, **kw)
+
+
+def test_losing_initializer_with_other_fingerprint_raises(m, tmp_path, monkeypatch):
+    ds = _ds()
+    idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
+    path = tmp_path / "r.zarr"
+    times = pd.date_range("2000-01-01", "2000-01-02T23", freq="h")
+    real, calls = m.os.rename, []
+
+    def rn(a, b):
+        if not calls:
+            calls.append(1)
+            m.create_store(path, ds, VARS, idx, times, source="synthetic", fingerprint="winner")
+        return real(a, b)
+
+    monkeypatch.setattr(m.os, "rename", rn)
+    with pytest.raises(ValueError, match="fingerprint"):
+        m.create_store(path, ds, VARS, idx, times, source="synthetic", fingerprint="loser")
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["r.zarr"]
 
 
 def test_fill_refuses_changed_latitude_values_same_shape(m, tmp_path):

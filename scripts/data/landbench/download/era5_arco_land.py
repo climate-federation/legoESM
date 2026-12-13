@@ -121,15 +121,21 @@ def _blocks(times: pd.DatetimeIndex, block: str):
         yield g.values[0], g.values[-1] + 1
 
 
+def volatile_root_attrs(zmeta: dict) -> dict:
+    """Root .zattrs entries excluded from the fingerprint: `last_updated` and `valid_time_*`."""
+    return {k: v for k, v in zmeta["metadata"].get(".zattrs", {}).items()
+            if k == "last_updated" or k.startswith("valid_time_")}
+
+
 def canonical_fingerprint(zmeta: dict, lat, lon) -> str:
-    """sha256 of the ARCO store identity: root .zattrs minus `last_updated`, every array's .zarray/.zattrs
+    """sha256 of the ARCO store identity: root .zattrs minus `last_updated` and `valid_time_*` (change on ARCO refreshes; root only), every array's .zarray/.zattrs
     with the length of the `time` dimension removed (ARCO appends hours), and the actual latitude and
     longitude coordinate values. Detects any change of dtype/chunking/packing attrs/grid."""
     md = zmeta["metadata"]
     out = {}
     for k, v in md.items():
         if k == ".zattrs":
-            v = {a: b for a, b in v.items() if a != "last_updated"}
+            v = {a: b for a, b in v.items() if a not in volatile_root_attrs(zmeta)}
         elif k.endswith("/.zarray"):
             dims = md.get(k[:-len(".zarray")] + ".zattrs", {}).get("_ARRAY_DIMENSIONS", [])
             if dims and dims[0] == "time":
@@ -142,12 +148,14 @@ def canonical_fingerprint(zmeta: dict, lat, lon) -> str:
     return hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
 
 
-def arco_fingerprint(url: str, ds) -> tuple[str, str]:
-    """(canonical fingerprint, raw sha256 of the .zmetadata bytes; provenance only)."""
+def arco_fingerprint(url: str, ds) -> tuple[str, str, dict]:
+    """(canonical fingerprint, raw sha256 of the .zmetadata bytes, volatile root attrs); the last two
+    are provenance only."""
     import fsspec
     raw = fsspec.open(url.rstrip("/") + "/.zmetadata").open().read()
-    return (canonical_fingerprint(json.loads(raw), ds.latitude.values, ds.longitude.values),
-            hashlib.sha256(raw).hexdigest())
+    z = json.loads(raw)
+    return (canonical_fingerprint(z, ds.latitude.values, ds.longitude.values),
+            hashlib.sha256(raw).hexdigest(), volatile_root_attrs(z))
 
 
 def _staging(path) -> pathlib.Path:
@@ -155,15 +163,19 @@ def _staging(path) -> pathlib.Path:
     return path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
 
 
-def _layout_ok(path, vars, idx, times) -> bool:
+def _layout_ok(path, vars, idx, times, source, fingerprint) -> bool:
     st = xr.open_zarr(path, consolidated=False)
+    if st.attrs.get("source") != source:
+        raise ValueError(f"existing store {path} has source {st.attrs.get('source')!r}, requested {source!r}")
+    if st.attrs.get("zmetadata_sha256") != fingerprint:
+        raise ValueError(f"existing store {path} has a different ARCO fingerprint; re-init into a new path")
     return (list(st[vars[0]].dims) == ["time", "cell"] and st.sizes["time"] == len(times)
             and st.time.values[0] == times[0].to_datetime64()
             and np.array_equal(st.cell_index.values, idx) and all(v in st for v in vars)
             and "hour_status" in st)
 
 
-def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprint="") -> None:
+def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprint="", volatile=None) -> None:
     """Create the empty store (NaN data, status 0) in a temp dir and rename it into place, so an
     interrupted init leaves no store; re-calling with an identical layout is a no-op."""
     path = pathlib.Path(path)
@@ -174,7 +186,7 @@ def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprin
     lat = ds.latitude.values[idx // nlon]
     lon = ds.longitude.values[idx % nlon]
     if path.exists():
-        if not _layout_ok(path, vars, idx, times):
+        if not _layout_ok(path, vars, idx, times, source, fingerprint):
             raise ValueError(f"existing store {path} does not match requested layout")
         return
     shape, chunks = (len(times), len(idx)), (TIME_CHUNK, len(idx))
@@ -182,6 +194,7 @@ def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprin
                               "cell_index": ("cell", idx)})
     tmpl.attrs.update({
         "source": source, "variables": list(vars), "zmetadata_sha256": fingerprint, "zmetadata_raw_sha256": raw_fingerprint,
+        "arco_volatile_attrs": json.dumps(volatile or {}),
         "lsm_rule": f"land_sea_mask at {LSM_TIME} > 0", "git_sha": _git_sha(),
         "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "grid_shape": [ds.sizes["latitude"], nlon],
         "note": "ARCO units, int16 CF-packed; tp in m and ssrd/strd in J m-2 (per-hour increments, not converted); "
@@ -200,7 +213,7 @@ def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprin
         os.rename(tmp, path)  # fails if a competing init already published a (non-empty) store
     except OSError:
         shutil.rmtree(tmp, ignore_errors=True)
-        if not (path.exists() and _layout_ok(path, vars, idx, times)):
+        if not (path.exists() and _layout_ok(path, vars, idx, times, source, fingerprint)):
             raise
 
 
@@ -315,12 +328,16 @@ def main(argv=None):
     ds = xr.open_zarr(a.url, consolidated=True, chunks=None)
     idx = land_index(ds.land_sea_mask.sel(time=LSM_TIME).values)
     print(f"{len(idx)} land cells", flush=True)
-    fp, raw_fp = arco_fingerprint(a.url, ds)
+    fp, raw_fp, vol = arco_fingerprint(a.url, ds)
     if a.cmd == "init":
         create_store(a.store, ds, VARS, idx, pd.date_range(a.start, a.end, freq="h"), source=a.url,
-                     fingerprint=fp, raw_fingerprint=raw_fp)
+                     fingerprint=fp, raw_fingerprint=raw_fp, volatile=vol)
     else:
-        stored_raw = zarr.open_group(a.store).attrs.get("zmetadata_raw_sha256")
+        sa = zarr.open_group(a.store).attrs
+        old_vol = json.loads(sa.get("arco_volatile_attrs", "{}"))
+        if old_vol != vol:
+            print(f"NOTE ARCO root attrs changed since init: {old_vol} -> {vol}", flush=True)
+        stored_raw = sa.get("zmetadata_raw_sha256")
         if stored_raw != raw_fp:
             print(f"NOTE raw .zmetadata sha256 {raw_fp} differs from the store's {stored_raw} "
                   "(provenance only; canonical fingerprint matched or fill would refuse)", flush=True)
