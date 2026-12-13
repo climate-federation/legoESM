@@ -88,9 +88,9 @@ from legoesm.timestepping.semi_implicit import (
     euler_si_step,
     leapfrog_si_step,
     precompute_si_matrices,
-    robert_asselin_filter,
     ssp_rk3_step_si,
 )
+from legoesm.timestepping.time_filters import robert_asselin_filter
 from legoesm import constants
 from legoesm.core.conservation import CONDENSATE_TRACERS
 

@@ -11,7 +11,8 @@ Reuses the legoESM Gaussian-grid spectral transforms
 (:mod:`legoesm.grids.gaussian`), the spectral state
 (:class:`~legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralHydrostaticState`)
 and the shared Gaussian grid.  The RAW filter is SPEEDY's own sequential
-form (see :func:`speedy_raw_filter`), not the shared textbook filter.
+form (:func:`legoesm.timestepping.time_filters.raw_filter_sequential`), not
+the simultaneous textbook RAW.
 Everything that defines SPEEDY's numerics is SPEEDY's own, term by term:
 
 * sigma half levels ``hsg`` (kx = 5, 7, 8 tables), full levels the layer
@@ -86,6 +87,7 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate, SigmaCoordinate
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralHydrostaticState
 from legoesm.atmosphere.dynamics.gcm.gaussian_fv_transport import gaussian_fv_metrics
+from legoesm.timestepping.time_filters import raw_filter_sequential
 
 # --- SPEEDY constants (speedy.f90 physical_constants / ICTP indyns) ---------
 SPEEDY_REARTH = constants.R_earth_speedy    # [m]
@@ -743,27 +745,6 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     return W1, _with_tracer_mass(end, W1, grid, ds), need, R, deficit
 
 
-def speedy_raw_filter(f_nm1, f_n, f_np1, rob: float, wil: float):
-    """SPEEDY's Robert-Asselin-Williams filter, in its sequential form
-    (speedy.f90 ``step_field_2d``: the level-n field is filtered IN PLACE
-    before the n+1 correction reads it)::
-
-        F(n)'   = F(n)   + wil rob (F(n-1) - 2 F(n) + F(n+1))
-        F(n+1)' = F(n+1) - (1 - wil) rob (F(n)' - 2 F(n) + F(n+1))
-
-    The second difference reuses the filtered ``F(n)'``; the textbook RAW
-    (Williams 2009) uses the unfiltered ``F(n-1) - 2 F(n) + F(n+1)`` in both
-    corrections, so the two differ in ``F(n+1)'`` by
-    ``-(1 - wil) rob (F(n)' - F(n-1))``.  Kept as SPEEDY runs it (vote
-    2026-12-01, docs/speedy_dycore.md)."""
-    def one(fm, fn, fp):
-        fn_f = fn + wil * rob * (fm - 2.0 * fn + fp)
-        fp_f = fp - (1.0 - wil) * rob * (fn_f - 2.0 * fn + fp)
-        return fn_f, fp_f
-    pairs = [one(a, b, c) for a, b, c in zip(f_nm1, f_n, f_np1)]
-    return tuple(p[0] for p in pairs), tuple(p[1] for p in pairs)
-
-
 class SpeedyCarry(NamedTuple):
     """Two time levels of the leapfrog: ``prev`` (filtered n-1), ``curr`` (n),
     and the grid tracer masses ``W = p_s dsigma q`` (the conserved tracer
@@ -850,7 +831,7 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         curr, prev, grid, ops, cfg, 2.0 * dt, ph), 2.0 * dt)
     curr_f = curr
     if cfg.rob > 0:
-        f_n, f_np1 = speedy_raw_filter(
+        f_n, f_np1 = raw_filter_sequential(
             _prognostic(prev), _prognostic(curr), _prognostic(new),
             cfg.rob, cfg.wil)
         curr_f = _with_prognostic(curr, f_n)      # keeps curr's q
