@@ -582,6 +582,18 @@
      },
      "identity": {
       "legoesm.core.fv3_duo_stepper.advance_duo_outer_step|": 24
+     },
+     "reference_errors": {
+      "L2": {
+       "mode": "notes",
+       "measured": 5.96e-05,
+       "max": 7.5e-05
+      },
+      "Linf": {
+       "mode": "notes",
+       "measured": 0.000145,
+       "max": 0.00019
+      }
      }
     },
     "shallow_water/williamson5/none": {
@@ -1412,7 +1424,24 @@
        "x0": 974.290092355
       }
      },
-     "identity": {}
+     "identity": {},
+     "reference_errors": {
+      "L1": {
+       "mode": "notes",
+       "measured": 0.0322,
+       "max": 0.041
+      },
+      "L2": {
+       "mode": "notes",
+       "measured": 0.036,
+       "max": 0.045
+      },
+      "Linf": {
+       "mode": "notes",
+       "measured": 0.0725,
+       "max": 0.091
+      }
+     }
     },
     "shallow_water/cosine_bell_a0/none": {
      "resolution": "C36",
@@ -1663,7 +1692,24 @@
        "x0": 974.290092355
       }
      },
-     "identity": {}
+     "identity": {},
+     "reference_errors": {
+      "L1": {
+       "mode": "notes",
+       "measured": 0.026,
+       "max": 0.033
+      },
+      "L2": {
+       "mode": "notes",
+       "measured": 0.0274,
+       "max": 0.035
+      },
+      "Linf": {
+       "mode": "notes",
+       "measured": 0.0457,
+       "max": 0.058
+      }
+     }
     },
     "shallow_water/williamson6/none": {
      "resolution": "C36",
@@ -3620,6 +3666,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -3903,10 +3950,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.3456319871791475e-07,
-       "max": 3e-07,
-       "min": 1.1728159935895737e-07,
-       "x0": 1.277357238899e+24
+       "measured": 2.015786127283055e-07,
+       "max": 2.6e-07,
+       "min": 1.0078930636415275e-07,
+       "x0": 1.291828515087e+24
       }
      },
      "identity": {
@@ -4655,6 +4702,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -4958,10 +5006,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.8961354264626374e-07,
-       "max": 3.7e-07,
-       "min": 1.4480677132313187e-07,
-       "x0": 1.294165999716e+24
+       "measured": 2.7064528204139327e-07,
+       "max": 3.4e-07,
+       "min": 1.3532264102069664e-07,
+       "x0": 1.298201089502e+24
       }
      },
      "identity": {
@@ -5136,6 +5184,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -5419,14 +5468,66 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.3400189603136023e-07,
-       "max": 3e-07,
-       "min": 1.1700094801568012e-07,
-       "x0": 1.277357172049e+24
+       "measured": 2.0061564702560244e-07,
+       "max": 2.6e-07,
+       "min": 1.0030782351280122e-07,
+       "x0": 1.291828448238e+24
       }
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.01621132393549067,
+       "max": 0.021
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 1.873204699002926,
+       "max": 2.4
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.017955483697915837,
+       "max": 0.023
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.022519342659747137,
+       "max": 0.029
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.01778332699885521,
+       "max": 0.023
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.015752342792279165,
+       "max": 0.02
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 2.2207661311015547,
+       "max": 2.8
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.023666060796919602,
+       "max": 0.03
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.02960366095688988,
+       "max": 0.038
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.02371720507886834,
+       "max": 0.03
+      }
      }
     },
     "hydrostatic/dcmip_transport_11/sigma": {
@@ -6098,7 +6199,24 @@
       }
      },
      "no_conservation": "the matrix writes no conservation series for this case (baseline); conservation is not gated for it",
-     "identity": {}
+     "identity": {},
+     "reference_errors": {
+      "q1 L1": {
+       "mode": "notes",
+       "measured": 0.18585,
+       "max": 0.24
+      },
+      "q1 L2": {
+       "mode": "notes",
+       "measured": 0.19281,
+       "max": 0.25
+      },
+      "q1 Linf": {
+       "mode": "notes",
+       "measured": 0.40075,
+       "max": 0.51
+      }
+     }
     },
     "hydrostatic/dcmip_transport_13/hybrid": {
      "resolution": "C36",
@@ -6750,6 +6868,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -7053,10 +7172,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.91714749889914e-07,
-       "max": 4.9e-07,
-       "min": 1.95857374944957e-07,
-       "x0": 1.294630851072e+24
+       "measured": 3.6986835370874415e-07,
+       "max": 4.7e-07,
+       "min": 1.8493417685437207e-07,
+       "x0": 1.298672879366e+24
       }
      },
      "identity": {
@@ -7231,6 +7350,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -7534,14 +7654,66 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.893519344905507e-07,
-       "max": 4.9e-07,
-       "min": 1.9467596724527536e-07,
-       "x0": 1.294630783569e+24
+       "measured": 3.7018253973382217e-07,
+       "max": 4.7e-07,
+       "min": 1.8509126986691109e-07,
+       "x0": 1.298672811863e+24
       }
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 90
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.009698897777653936,
+       "max": 0.013
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 3.014515153118781,
+       "max": 3.8
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.01898383093462672,
+       "max": 0.024
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.017550815428322618,
+       "max": 0.022
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.016336766750283716,
+       "max": 0.021
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.011200774338458966,
+       "max": 0.015
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 3.3711996751857507,
+       "max": 4.3
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.02176750042210026,
+       "max": 0.028
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.0210995244000928,
+       "max": 0.027
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.019451643116906815,
+       "max": 0.025
+      }
      }
     },
     "hydrostatic/rest_state_topo/hybrid": {
@@ -7712,6 +7884,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -8011,14 +8184,66 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.9315292651306585e-06,
-       "max": 2.5e-06,
-       "min": 9.657646325653292e-07,
-       "x0": 1.271623497724e+24
+       "measured": 2.2319690306303074e-06,
+       "max": 2.8e-06,
+       "min": 1.1159845153151537e-06,
+       "x0": 1.27527934347e+24
       }
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel|hydrostatic=True": 45
+     },
+     "reference_errors": {
+      "steady snapshots_latlon.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.02379710599063627,
+       "max": 0.03
+      },
+      "steady snapshots_latlon.npz:p_s": {
+       "mode": "abs",
+       "measured": 5.815309721472118,
+       "max": 7.3
+      },
+      "steady snapshots_latlon.npz:u": {
+       "mode": "abs",
+       "measured": 0.11241038308288755,
+       "max": 0.15
+      },
+      "steady snapshots_latlon.npz:v": {
+       "mode": "abs",
+       "measured": 0.09374753575872846,
+       "max": 0.12
+      },
+      "steady snapshots_latlon.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.23819241706781016,
+       "max": 0.3
+      },
+      "steady snapshots_native.npz:T_3d": {
+       "mode": "abs",
+       "measured": 0.03316479602184345,
+       "max": 0.042
+      },
+      "steady snapshots_native.npz:p_s": {
+       "mode": "abs",
+       "measured": 19.013560542742105,
+       "max": 24.0
+      },
+      "steady snapshots_native.npz:u": {
+       "mode": "abs",
+       "measured": 0.2204348523374428,
+       "max": 0.28
+      },
+      "steady snapshots_native.npz:v": {
+       "mode": "abs",
+       "measured": 0.18902326903354472,
+       "max": 0.24
+      },
+      "steady snapshots_native.npz:wind_speed": {
+       "mode": "abs",
+       "measured": 0.29038133611022254,
+       "max": 0.37
+      }
      }
     },
     "hydrostatic/held_suarez_topo/hybrid": {
@@ -8649,6 +8874,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -8972,10 +9198,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 6.901210526700971e-07,
-       "max": 8.7e-07,
-       "min": 3.4506052633504854e-07,
-       "x0": 5.688651266162e+19
+       "measured": 6.961652229947516e-08,
+       "max": 8.8e-08,
+       "min": 3.480826114973758e-08,
+       "x0": 6.582359835097e+19
       }
      },
      "identity": {
@@ -9150,6 +9376,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -9427,10 +9654,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.941400626125474e-08,
-       "max": 5e-08,
-       "min": 1.970700313062737e-08,
-       "x0": 1.558075568366e+24
+       "measured": 3.6866647351333476e-08,
+       "max": 4.7e-08,
+       "min": 1.8433323675666738e-08,
+       "x0": 1.564232284774e+24
       }
      },
      "identity": {
@@ -9605,6 +9832,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -9888,10 +10116,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.0372007563040342e-07,
-       "max": 1.3e-07,
-       "min": 5.186003781520171e-08,
-       "x0": 1.499777155636e+24
+       "measured": 6.52311645808215e-08,
+       "max": 8.2e-08,
+       "min": 3.261558229041075e-08,
+       "x0": 1.505691347934e+24
       }
      },
      "identity": {
@@ -10066,6 +10294,7 @@
         "time_days",
         "mass",
         "total_energy",
+        "total_energy_fv3_te",
         "max_wind",
         "ps_perturbation"
        ],
@@ -10369,10 +10598,10 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.369029462870459e-06,
-       "max": 1.8e-06,
-       "min": 6.845147314352295e-07,
-       "x0": 1.272366334884e+24
+       "measured": 1.2115929725165583e-06,
+       "max": 1.6e-06,
+       "min": 6.057964862582791e-07,
+       "x0": 1.275907037189e+24
       }
      },
      "identity": {
