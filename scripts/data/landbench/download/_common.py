@@ -103,8 +103,9 @@ def fetch(url, dest, expect_bytes=None, sha256=None, *, md5=None, validate=None,
             clen = r.headers.get("content-length")
             clen = int(clen) if clen is not None else None
             if sc == 206:
-                start, total = _content_range(r.headers.get("content-range"))
-                if start != have or (total_seen is not None and total is not None and total != total_seen):
+                start, end, total = _content_range(r.headers.get("content-range"))
+                if (start != have or (total_seen is not None and total is not None and total != total_seen)
+                        or (total is not None and end != total - 1)):
                     part.unlink(missing_ok=True)  # wrong offset / inconsistent total: restart from 0
                     continue
                 total_seen = total if total is not None else total_seen
@@ -126,9 +127,13 @@ def fetch(url, dest, expect_bytes=None, sha256=None, *, md5=None, validate=None,
             except (requests.RequestException, OSError):
                 sleep(_backoff(k))
                 continue
-            if clen is not None and got < clen:  # truncated stream: keep .part, resume
-                sleep(_backoff(k))
+            size = part.stat().st_size
+            if (clen is not None and got < clen) or (total_seen is not None and size < total_seen):
+                sleep(_backoff(k))  # truncated stream: keep .part, resume
                 continue
+            if total_seen is not None and size > total_seen:
+                part.unlink(missing_ok=True)
+                raise FetchError(f"{url}: {size} bytes on disk > advertised total {total_seen}")
             break
         finally:
             r.close()
@@ -154,9 +159,9 @@ def _valid(validate, path) -> bool:
 
 
 def _content_range(h):
-    """'bytes 100-199/1000' -> (100, 1000); unparsable/absent -> (None, None); '/*' total -> None."""
+    """'bytes 100-199/1000' -> (100, 199, 1000); unparsable/absent -> (None, None, None); '/*' total -> None."""
     m = re.fullmatch(r"\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*", h or "")
-    return (int(m[1]), None if m[3] == "*" else int(m[3])) if m else (None, None)
+    return (int(m[1]), int(m[2]), None if m[3] == "*" else int(m[3])) if m else (None, None, None)
 
 
 def get_json(url, params=None, session=None, retries=RETRIES, sleep=time.sleep):
@@ -218,7 +223,8 @@ def batch_current(path, params: dict):
     if not (path.exists() and side.exists()):
         return None
     rec = json.loads(side.read_text())
-    return rec if rec.get("params") == json.loads(json.dumps(params)) else None
+    ok = rec.get("params") == json.loads(json.dumps(params)) and rec.get("sha256") == sha256_file(path)
+    return rec if ok else None
 
 
 def write_batch(path, text: str, params: dict, **info) -> dict:
@@ -227,7 +233,7 @@ def write_batch(path, text: str, params: dict, **info) -> dict:
     side = path.with_name(path.name + ".request.json")
     side.unlink(missing_ok=True)
     write_atomic(path, text)
-    rec = {"params": json.loads(json.dumps(params)), **info}
+    rec = {"params": json.loads(json.dumps(params)), "sha256": sha256_file(path), **info}
     write_atomic(side, json.dumps(rec))
     return rec
 

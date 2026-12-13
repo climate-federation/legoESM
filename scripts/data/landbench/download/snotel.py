@@ -64,7 +64,7 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep) -
         rec = batch_current(p, params)
         if rec is None:
             rows = rows_from_response(get_json(f"{BASE}/data", params, session=session))
-            got = {(r[0], r[1]) for r in rows}
+            got = {(r[0], r[1]) for r in rows if r[4] != ""}  # pairs with at least one non-null value
             buf = io.StringIO()
             csv.writer(buf).writerows([HEADER] + rows)
             rec = write_batch(p, buf.getvalue(), params, pairs_without_data=[

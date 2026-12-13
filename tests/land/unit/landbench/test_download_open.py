@@ -145,7 +145,47 @@ def test_validate_existing_bad_file_refetched_and_fresh_bad_file_raises(tmp_path
     assert d.read_bytes() == DATA
     with pytest.raises(C.FetchError, match="validation"):
         C.fetch("u", tmp_path / "b.bin", validate=ok, session=Sess(Resp(b"wrong")))
-    assert not (tmp_path / "b.bin").exists()
+    assert not (tmp_path / "b.bin").exists() and not (tmp_path / "b.bin.part").exists()  # no livelock resume
+    for kw in ({"expect_bytes": 3}, {"md5": "0" * 32}):
+        with pytest.raises(C.FetchError):
+            C.fetch("u", tmp_path / "c.bin", session=Sess(Resp(DATA)), retries=1, **kw)
+        assert not (tmp_path / "c.bin.part").exists()
+
+
+def test_206_range_end_must_match_total(tmp_path):
+    d = tmp_path / "a.bin"
+    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    short_end = Resp(b"X" * (len(DATA) - 1000), 206, {"content-range": f"bytes 1000-{len(DATA) - 2}/{len(DATA)}"})
+    C.fetch("u", d, session=Sess(short_end, Resp(DATA)), sleep=nosleep)
+    assert d.read_bytes() == DATA
+
+
+def test_body_longer_than_advertised_total_raises_and_drops_part(tmp_path):
+    d = tmp_path / "a.bin"
+    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    long = Resp(DATA[1000:] + b"EXTRA", 206, {"content-range": f"bytes 1000-{len(DATA) - 1}/{len(DATA)}"})
+    del long.headers["content-length"]
+    with pytest.raises(C.FetchError, match="advertised total"):
+        C.fetch("u", d, session=Sess(long))
+    assert not d.exists() and not d.with_name("a.bin.part").exists()
+
+
+def test_final_size_must_equal_advertised_total_even_without_expect_bytes(tmp_path):
+    d = tmp_path / "a.bin"
+    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    # 206 advertises total len(DATA) but the body stops short and sends no Content-Length: must resume, not rename
+    short = Resp(DATA[1000:5000], 206, {"content-range": f"bytes 1000-{len(DATA) - 1}/{len(DATA)}"})
+    del short.headers["content-length"]
+    s = Sess(short, ranged(DATA))
+    C.fetch("u", d, session=s, sleep=nosleep)
+    assert d.read_bytes() == DATA and s.calls[1][1]["Range"] == "bytes=5000-"
+
+
+def test_later_200_with_smaller_length_restarts_cleanly(tmp_path):
+    d = tmp_path / "a.bin"
+    small = DATA[:2000]
+    C.fetch("u", d, session=Sess(Resp(DATA, cut=1500), Resp(small)), sleep=nosleep)
+    assert d.read_bytes() == small  # object changed: old prefix not mixed in
 
 
 def test_server_ignoring_range_restarts_from_zero(tmp_path):
@@ -350,6 +390,9 @@ def test_nwis_batch_reused_only_for_identical_request(tmp_path):
     (tmp_path / "nwis_dv_000.csv.request.json").unlink()
     m.run(tmp_path, ["01013500", "01022500"], start="2016-01-01", session=s, sleep=nosleep)
     assert len(s.calls) == 4  # no sidecar: never reused
+    (tmp_path / "nwis_dv_000.csv").write_text("tampered\n")
+    m.run(tmp_path, ["01013500", "01022500"], start="2016-01-01", session=s, sleep=nosleep)
+    assert len(s.calls) == 5  # params match but file content differs from recorded sha256: refetched
 
 
 def test_nwis_run_csv_and_missing_gauge_reported(tmp_path):
@@ -411,6 +454,17 @@ def test_snotel_run_filters_to_sntl_and_records_conversion(tmp_path):
     assert s.calls[-1][2]["stationTriplets"] == "1000:OR:SNTL" and s.calls[-1][2]["endDate"] == "2023-12-31"
     assert list(csv.reader(open(tmp_path / "snotel_daily_000.csv")))[0][4:6] == ["value_in", "value_mm"]
     assert "stations.json" in {f["file"] for f in man["files"]} and man["pairs_without_data"] == []
+
+
+def test_snotel_all_null_pair_counts_as_no_data(tmp_path):
+    m = _load("snotel")
+    doc = _awdb()
+    doc[0]["data"][1]["values"] = [{"date": "2023-01-01", "value": None, "qcFlag": "S"}]  # SNWD all null
+    st = [{"stationTriplet": "1000:OR:SNTL", "networkCode": "SNTL"}]
+    s = Sess(lambda u, h, p: Resp(json_obj=st) if u.endswith("/stations") else Resp(json_obj=doc))
+    m.run(tmp_path, session=s, sleep=nosleep)
+    assert json.loads((tmp_path / "manifest.json").read_text())["pairs_without_data"] == ["1000:OR:SNTL:SNWD"]
+    assert "1000:OR:SNTL,SNWD,1,2023-01-01,,,S" in (tmp_path / "snotel_daily_000.csv").read_text().replace("\r", "")
 
 
 def test_snotel_pairs_without_data_listed_and_batch_reuse_checks_membership(tmp_path):
