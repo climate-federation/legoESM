@@ -4,7 +4,8 @@
 #   sbatch --array=0-$((N_SHARDS-1)) --export=ALL,N_SHARDS=..,FIRST=..,LAST=..,GAP_HOURS=..,OUT=.. \
 #       scripts/cluster/levante/fv3_duo_era5_pairs.sbatch
 # Every setting is required (no defaults): RES ETA KM DT KSPLIT NSPLIT
-# TERRAIN HOURS DCON DCLOSE PLEVS (space-separated hPa) DELTA_T_K (K, 0 = ERA5); LIMIT is the dry-run cap.
+# TERRAIN HOURS DCON DCLOSE PLEVS (space-separated hPa) DELTA_T_K (K, 0 = ERA5); LIMIT is the dry-run cap;
+# YEARS (space-separated) keeps only start times in those years.
 #SBATCH --job-name=duo_era5_pairs
 #SBATCH --account=bb1596_gpu
 #SBATCH --partition=gpu
@@ -25,7 +26,7 @@ mkdir -p "$OUT"
 # shellcheck disable=SC2086
 $PY scripts/data/generate_fv3_duo_era5_pairs.py \
     --first "$FIRST" --last "$LAST" --gap-hours "$GAP_HOURS" \
-    --shard "$SLURM_ARRAY_TASK_ID" --n-shards "$N_SHARDS" ${LIMIT:+--limit "$LIMIT"} \
+    --shard "$SLURM_ARRAY_TASK_ID" --n-shards "$N_SHARDS" ${LIMIT:+--limit "$LIMIT"} ${YEARS:+--years $YEARS} \
     --out-dir "$OUT" --resolution "$RES" --eta "$ETA" --km "$KM" --dt "$DT" \
     --k-split "$KSPLIT" --n-split "$NSPLIT" --terrain-filter-iter "$TERRAIN" \
     --hours "$HOURS" --d-con "$DCON" --d-con-nh-closure "$DCLOSE" --plevs-hpa $PLEVS \
