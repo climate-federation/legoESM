@@ -39,6 +39,7 @@ from legoesm.core.conservation import (
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 
 from legoesm.core.field import Field
+from legoesm.core.sponge import del2_sponge_multiplier
 from legoesm.core.state import (
     with_dyn_tendencies,
     MPAS_SFC_DIAG_EXTRA_KEYS,
@@ -557,20 +558,6 @@ def vertical_del4_tracer_tendency_log(
     return vertical_del4_tracer_tendency_flux(g, nu_vert4, layer_mass, mobility=mobility)
 
 
-def sponge_del2_profile(nlev: int, n_layers: int, factor) -> jnp.ndarray:
-    """Per-level del2 viscosity multiplier of a CAM-style top diffusion sponge:
-    factor**((n_layers - k)/n_layers) for level k < n_layers (k = 0 is the
-    model top, so the top layer gets the full factor), 1.0 below; all ones when
-    n_layers <= 0 (byte-identical off state).  ``n_layers`` is a static config
-    value (Python int); ``factor`` may be traced."""
-    if n_layers <= 0:
-        return jnp.ones(nlev)
-    fac = jnp.asarray(factor)
-    k = jnp.arange(nlev)
-    exponent = jnp.maximum(n_layers - k, 0) / n_layers     # exactly 0 below the sponge
-    return fac ** exponent
-
-
 def edge_damping_scales(mesh, config):
     """Per-edge multipliers ``(f2, f4)`` of the del2 and del4 damping
     coefficients (``MPASPrimitiveEquationConfig.edge_scaled_damping``), or
@@ -634,7 +621,7 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     # ``vector_laplacian_del2_3d`` call (1 div + 1 curl + 1 grad +
     # 1 tangential-curl difference) per RHS evaluation.  Same exploit
     # as Loop 135 for the latlon ocean K_h+K_bih sharing.
-    _nu2 = config.nu_del2 * sponge_del2_profile(
+    _nu2 = config.nu_del2 * del2_sponge_multiplier(
         u_3d.shape[-1], config.sponge_del2_top_layers,
         config.sponge_del2_top_factor).astype(u_3d.dtype)
     if config.nu_del2 > 0 and config.nu_del4 > 0:

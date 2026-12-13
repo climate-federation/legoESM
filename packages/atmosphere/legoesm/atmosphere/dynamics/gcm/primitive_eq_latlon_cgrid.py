@@ -871,9 +871,7 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
     # only profile broadcasts over the horizontal (u/v have level as the last
     # axis).  OFF path adds nothing, so production stays bit-for-bit unchanged.
     if config.sponge_coeff > 0.0:
-        from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-            sponge_profile,
-        )
+        from legoesm.core.sponge import sponge_profile
         z_full = -config.sponge_scale_height_m * jnp.log(
             jnp.clip(sigma_coord.sigma_full, 1e-30, None))  # (nlev,), up = large z
         H_top = z_full[0]   # top level has the smallest sigma -> the largest z

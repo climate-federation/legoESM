@@ -6798,14 +6798,14 @@ class ModelDriver:
         # existing fric_decay tail (applied to u, v every step) absorbs
         # upward-propagating wave energy the hydrostatic latlon-cgrid dycore
         # otherwise reflects off the rigid ~35 hPa top.  sin^2 taper from 0 at
-        # sigma = sponge_sigma_top to sponge_coeff_per_day at the top (the same
-        # shape as dynamics.compressible_euler.sponge_profile, expressed in
-        # sigma).  Config-gated -> byte-identical when sponge_enabled is False.
+        # sigma = sponge_sigma_top to sponge_coeff_per_day at the top (the
+        # shared legoesm.core.sponge sin^2 taper, expressed in sigma).
+        # Config-gated -> byte-identical when sponge_enabled is False.
         if getattr(cfg, "sponge_enabled", False):
             k_sp_max = cfg.sponge_coeff_per_day / 86400.0
             _sig_top = max(cfg.sponge_sigma_top, 1e-6)  # coeff-ok: /~0 guard
-            frac = jnp.clip((_sig_top - sigma_full) / _sig_top, 0.0, 1.0)
-            k_f = k_f + k_sp_max * jnp.sin(0.5 * jnp.pi * frac) ** 2
+            from legoesm.core.sponge import sigma_sponge_taper
+            k_f = k_f + k_sp_max * sigma_sponge_taper(sigma_full, _sig_top)
         self._fric_decay = jnp.exp(-k_f * DT)
         self._qv_smooth_coeff = self._hyperdiff * 0.5
 
@@ -14508,8 +14508,8 @@ class ModelDriver:
             _k_sp_max = cfg.sponge_coeff_per_day / 86400.0
             _sig_top = max(cfg.sponge_sigma_top, 1e-6)  # coeff-ok: /~0 guard
             _sig_full = jnp.asarray(self.sigma.sigma_full)
-            _frac = jnp.clip((_sig_top - _sig_full) / _sig_top, 0.0, 1.0)
-            _k_sp = _k_sp_max * jnp.sin(0.5 * jnp.pi * _frac) ** 2
+            from legoesm.core.sponge import sigma_sponge_taper
+            _k_sp = _k_sp_max * sigma_sponge_taper(_sig_full, _sig_top)
             _sponge_decay = jnp.exp(-_k_sp * DT).astype(
                 self.state.u.data.dtype
             )

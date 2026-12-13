@@ -593,8 +593,8 @@ class FV3DuoDynamicsModel:
         self._ptop = float(ptop)
         # The resolved NH deck runs W_LIMITER=T (fv_mapz.F90:368); the core
         # refuses hydrostatic=False without an explicit choice.
-        from legoesm.core.fv3_duo_stepper import sponge_d2_profile
-        sponge_d2_profile(config.km, config.sponge_del2_top_layers,
+        from legoesm.core.sponge import del2_sponge_additive
+        del2_sponge_additive(config.km, config.sponge_del2_top_layers,
                           config.sponge_del2_top_factor, config.sponge_d2_top)
         self._step_fn = make_fv_dynamics_step_jit(
             self._ctx_jax, config.km,

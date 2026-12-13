@@ -4911,8 +4911,7 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
             # 2026-06 envelope at EVERY resolved level. Verify the real
             # profiles; raise on violation rather than ship a
             # silently-disabled or accidentally-strengthened run.
-            from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-                sponge_profile as _sponge_profile)
+            from legoesm.core.sponge import sponge_profile as _sponge_profile
             # Evaluate the lat-lon profile EXACTLY as the tendency does (codex R4):
             # from the NATIVE (policy-dtype, often fp32) sigma_full via jnp, so the
             # tripwire checks the same numbers the model runs -- not a fp64 re-eval.
