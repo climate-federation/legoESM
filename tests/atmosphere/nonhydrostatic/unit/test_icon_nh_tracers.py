@@ -321,3 +321,40 @@ def test_inadmissible_transport_fails_the_whole_step(dcmip11, monkeypatch, keep)
                         lambda *a, **k: jnp.asarray(True))
     with pytest.raises(Exception, match="inadmissible step"):
         jax.block_until_ready(jax.jit(lambda s: pick(step(s, 300.0)))(s0))
+
+
+def test_inadmissible_transport_poisons_the_gradient_of_any_kept_output(dcmip11, monkeypatch):
+    """Codex r2: jit(grad) of a DENSITY-only loss with respect to the input
+    TRACERS (rho does not depend on them) is NaN on a rejected step, finite
+    (and exactly zero) on an admissible one."""
+    import functools
+    g, m, _, q, _ = dcmip11
+    s0 = ic.isothermal_rest(g, m)._replace(tracers=q, marchuk_even=jnp.asarray(0.0))
+    step = functools.partial(nh.icon_nh_step, grid=g, metrics=m, cfg=nh.ICONNHConfig(),
+                             tracer_cfg=tr.ICONTracerConfig(),
+                             lsq_pinv=tr.lsq_pseudoinverse(g))
+
+    def loss(qq):
+        return jnp.sum(step(s0._replace(tracers=qq), 300.0)[0].rho)
+    gq = jax.jit(jax.grad(loss))(q)
+    assert bool(jnp.all(gq == 0.0))
+    monkeypatch.setattr(tr, "inadmissible_transport_step",
+                        lambda *a, **k: jnp.asarray(True))
+    gq = jax.jit(jax.grad(loss))(q)
+    assert bool(jnp.all(jnp.isnan(gq)))
+
+
+def test_ppm_flux_derivative_along_q_is_the_flux():
+    """Codex r2: the PPM flux (smoothed limiters relative to the column's
+    scale) is homogeneous of degree 1 in q, so its derivative along q is the
+    flux itself; a stop_gradient on the scale broke this inside the band
+    (q = [1, 2.5e-4, 5e-4], downward transfer 0.4 through the lower face)."""
+    q = jnp.asarray([[1.0, 2.5e-4, 5e-4]])
+    F = jnp.asarray([[0.0, 0.0, -0.4, 0.0]])
+    m = jnp.ones_like(q)
+    f = lambda qq: tr.vertical_tracer_flux(qq, F, m, 1.0, m, tr.ICONTracerConfig())  # noqa: E731
+    val, tan = jax.jvp(f, (q,), (q,))
+    np.testing.assert_allclose(np.asarray(tan), np.asarray(val), rtol=1e-9, atol=1e-15)
+    h = 1e-6
+    fd = (f(q * (1 + h)) - f(q * (1 - h))) / (2 * h)
+    np.testing.assert_allclose(np.asarray(tan), np.asarray(fd), rtol=1e-6, atol=1e-13)

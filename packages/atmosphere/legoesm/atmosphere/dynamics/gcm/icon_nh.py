@@ -740,7 +740,7 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     if tracers is not None:
         # the WHOLE step fails, not only the tracers: a caller keeping only
         # the dynamics must not get an inadmissible step (codex 2026-12-13)
-        new, prep = guard_inadmissible((new, prep), bad)
+        new, prep = guard_inadmissible((new, prep), bad, inputs=(state, dt))
     return new, prep
 
 

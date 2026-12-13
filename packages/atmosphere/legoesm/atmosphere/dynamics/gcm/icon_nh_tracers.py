@@ -234,7 +234,10 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     w = cfg.limiter_width
     # mixing-ratio switches are smoothed relative to the column's magnitude
     # (widths in q units would depend on the tracer's units)
-    qscale = jax.lax.stop_gradient(jnp.max(jnp.abs(q), axis=1, keepdims=True))
+    # differentiated (codex 2026-12-13: a stop_gradient here gave the wrong
+    # adjoint inside the smoothing band; the flux is homogeneous of degree 1
+    # in q, so its derivative along q must be the flux itself)
+    qscale = jnp.max(jnp.abs(q), axis=1, keepdims=True)
     qscale = jnp.where(qscale > 0, qscale, 1.0)      # all-zero column: any positive scale
     # ---- slope (k = 1..nlev-1; bottom uses the one-sided form)
     hm1, hp1 = _shift_up(dz, 1, 1.0), _shift_down(dz, 1, 1.0)
@@ -441,7 +444,8 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
         qq, prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic, airmass_now, airmass_new,
         dt, even, grid, metrics.ddqz_z_full, pinv, cfg), in_axes=2, out_axes=2)(tracers)
     return guard_inadmissible(
-        out, inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg))
+        out, inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg),
+        inputs=(tracers, prep, airmass_now, airmass_new))
 
 
 def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
@@ -473,11 +477,16 @@ def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
     return bad_mid | bad_h
 
 
-def guard_inadmissible(tree, bad):
+def guard_inadmissible(tree, bad, inputs=()):
     """Fail (``equinox.error_if``) and NaN-poison EVERY floating leaf of
     ``tree`` when ``bad``: whatever part of the step a caller keeps depends on
     the check, so jit cannot drop it (codex review 2026-12-13: a guard on the
-    tracers alone is dead code for a caller that keeps only the dynamics)."""
+    tracers alone is dead code for a caller that keeps only the dynamics).
+    The poison's DERIVATIVE also carries ``where(bad, nan, 0)`` times the
+    tangent of every floating leaf of ``inputs`` (the step's inputs), so a
+    ``jit(grad(.))`` of any kept output with respect to any input is NaN on
+    a rejected step, even where the output does not depend on that input
+    (codex r2).  Admissible step: values bitwise, derivatives exact."""
     import equinox as eqx
     tree = eqx.error_if(
         tree, bad,
@@ -488,9 +497,22 @@ def guard_inadmissible(tree, bad):
         "outflow reaches the air mass the horizontal sweep starts from (less "
         "the limiter's smoothing band: horizontal Courant number >= 1); "
         "shorten the step")
+    floating = lambda x: (x is not None and  # noqa: E731
+                          jnp.issubdtype(jnp.result_type(x), jnp.floating))
+    anchor = [jnp.asarray(x) for x in jax.tree.leaves(inputs) if floating(x)]
+    return jax.tree.map(lambda x: _poison(x, bad, anchor) if floating(x) else x, tree)
 
-    def poison(x):
-        if not jnp.issubdtype(jnp.result_type(x), jnp.floating):
-            return x
-        return x * jnp.where(bad, jnp.nan, 1.0).astype(jnp.result_type(x))
-    return jax.tree.map(poison, tree)
+
+@jax.custom_jvp
+def _poison(x, bad, anchor):
+    return x * jnp.where(bad, jnp.nan, 1.0).astype(jnp.result_type(x))
+
+
+@_poison.defjvp
+def _poison_jvp(primals, tangents):
+    x, bad, anchor = primals
+    tx, _, ta = tangents
+    dt_ = jnp.result_type(x)
+    nan0 = jnp.where(bad, jnp.nan, 0.0).astype(dt_)
+    t = sum((jnp.sum(b).astype(dt_) for b in ta), jnp.zeros((), dt_))
+    return _poison(x, bad, anchor), tx * jnp.where(bad, jnp.nan, 1.0).astype(dt_) + nan0 * t
