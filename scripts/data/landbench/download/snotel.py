@@ -107,7 +107,7 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
                   "beginDate": start, "endDate": end, "returnFlags": "true"}
         if scan:  # expected sensor depths for the audit; attached to the station records (saved in stations.json)
             meta = {m["stationTriplet"]: m for m in get_json(f"{BASE}/stations", {
-                "stationTriplets": ",".join(trip), "returnStationElements": "true"}, session=session)}
+                "stationTriplets": ",".join(trip), "returnStationElements": "true", "activeOnly": "false"}, session=session)}
             for st in stations[i:i + BATCH]:
                 st["stationElements"] = meta[st["stationTriplet"]].get("stationElements", [])
             sleep(PAUSE_S)

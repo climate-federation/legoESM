@@ -701,8 +701,8 @@ def awdb_site(stations, data):
             els = p.get("returnStationElements") == "true"
             if els and "stationTriplets" not in p:  # live API: too many elements for a whole network
                 return Resp(status=400)
-            rows = [s for s in stations if (s["stationTriplet"] in p["stationTriplets"].split(",") if "stationTriplets" in p
-                                            else p.get("activeOnly") == "false" or s.get("active", True))]
+            rows = [s for s in stations if (p.get("activeOnly") == "false" or s.get("active", True))  # live: inactive hidden by default
+                    and ("stationTriplets" not in p or s["stationTriplet"] in p["stationTriplets"].split(","))]
             return Resp(json_obj=[{k: v for k, v in s.items() if k != "active" and (k != "stationElements" or els)} for s in rows])
         assert u.endswith("/data") and p["duration"] == "DAILY" and p["beginDate"] and p["endDate"] and p["elements"]
         want = set(p["stationTriplets"].split(","))
