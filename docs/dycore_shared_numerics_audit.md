@@ -286,16 +286,62 @@ latlon SW (PE uses a wall/vertex-PV design).
 | # | Item | Action | Status |
 |---|---|---|---|
 | 1 | Sponge profiles S1-S6 | new `legoesm.core.sponge`; migrate S1-S6 bit-identically; add `sponge_profile_shape` to spectral NH + MPAS CE (default sin2) | PR #2879 (`refactor/shared-sponge`) |
-| 2 | LES top sponge gap | opt-in Rayleigh sponge via `legoesm.core.sponge` on spectral LES + pseudo-incompressible | candidate |
+| 2 | LES top sponge gap | opt-in SAM 6.11 sponge (u,v -> planar mean, w -> 0) via `legoesm.core.sponge` on spectral LES + pseudo-incompressible | PR #2897 (`feat/les-top-sponge`); FV3 duo `Rayleigh_Super` deferred (pressure-profile Fortran port, oracle-checked) |
 | 3 | Time filters | new `legoesm.timestepping.time_filters`: plain Asselin (ocean), RAW simultaneous (spectral PE), SPEEDY sequential RAW, three explicit forms | PR #2881 (`refactor/shared-time-filters`) |
-| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (`refactor/shared-spectral-filter`; SH eigenvalue / implicit HD factor still candidate) |
-| 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | candidate |
-| 6 | Geopotential body | one integration helper for sigma + hybrid | candidate |
-| 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` / one p_s del4 | candidate |
-| 8 | FD biharmonic (plane, pseudo-inc.) | one plane `biharmonic` helper | candidate |
-| 9 | Acoustic column kernel (6 copies) | one parameterised kernel | deferred: high risk, own series |
-| 10 | Positivity dups (`conserving_positive`, `clip_positive_compensated`) | -> `conservative_positive_clip` | deferred: touches conservation semantics (degenerate column), coordinate with conservation agent |
-| 11 | HS wrappers / init dedup | one p-sigma helper | candidate |
+| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (merged); SH hyperdiffusion 2-D/3-D damping pair -> PR #2892; spectral-PE implicit factors kept inline (weak-typed integer eigenvalue sets the tracer-filter dtype) |
+| 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | PR #2895 (`refactor/virtual-t-to-thermo`); `spectral_les_plane.virtual_theta` kept (not bit-identical) |
+| 6 | Geopotential body | one integration helper for sigma + hybrid | PR #2891 (`refactor/geopotential-sb81-helper`) |
+| 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` (+ opt-in `nu_div4`, top del2 sponge) | PR #2896 (`feat/mpas-ce-shared-dissipation`); p_s del4 kept (legacy MPAS A/B lane vs generic `gops` with edge scale: different operators) |
+| 8 | FD biharmonic (plane, pseudo-inc.) | one plane horizontal Laplacian (`plane_operators.horizontal_laplacian`) | PR #2894 (`refactor/plane-horizontal-laplacian`) |
+| 9 | Acoustic column kernel (6 copies) | one parameterised kernel | deferred: design note in section 11 |
+| 10 | Positivity dups (`conserving_positive`, `clip_positive_compensated`) | -> `conservative_positive_clip` | not done: NOT bit-identical (degenerate-column rule, `eps_eff` floor, trailing-axis only, global vs per-column borrow) -> would change default conservation behaviour |
+| 11 | HS wrappers / init dedup | one p-sigma helper | PR #2893 (`refactor/held-suarez-pressure-helper`); init functions kept (grid-specific) |
 | 12 | Dead code (S9, S10, `_smagorinsky_visc`, `default_div_damp_coeffs`, `biharmonic_spec`, `_future/vertical_remap`, `_fv3_lin_pgf`, `cubed_sphere.dcmip16_*`, `fix_total_water`, `tools/diagnostics/total_energy_*`) | delete or `_future/` | not done (deletion is the user's call) |
 | 13 | Positive-definite limiter, acceptance gate, conservation tests | owned by other agents | excluded |
 | 14 | FV3 oracle/twin lanes, fillz, SPEEDY, CAM-SE, SAM buoyancy, AS83, metric van Leer | keep | DELIB |
+
+## 11. Phase 2 (2026-12) -- moisture-in-buoyancy, positivity, deferred items
+
+**Moisture in buoyancy.**
+- Shared CE acoustic kernels: optional `theta_rho_fn` (total-density form), wired into
+  the lat-lon C-grid CE via `moist_density_temperature` -- PR #2889. (The cube C-D CE
+  was removed; the plane CE keeps SAM buoyancy, DELIB.)
+- FV3 duo (report only, defaults unchanged): `FV3DuoConfig.moist=False` is the dry-deck
+  default; the driver sets `moist=True` whenever moist physics runs
+  (`component_factory.py`), so virtual T (`zvir`, Fortran `moist_phys`) is already on in
+  every moist run. Condensate loading (`USE_COND`/`MOIST_CAPPA`) is PR #2758, pending its
+  oracle certification. Still missing beyond #2758: driver wiring of `use_cond`/`cond_nwat`
+  after certification; an NH moist production lane; a restart flag for `use_cond`/cappa;
+  `(1-q_con)` in the Kessler T diagnosis, `nh_p_grad` and `fast_sat_adj`.
+
+**Positive-definite limiter.** `core.positive_definite` dtype guards (fp16 NaN, fp64
+without x64) -- PR #2890. ICON's horizontal limiter is NOT unified with it: it uses
+`smooth_min_c1(ratio, 1, limiter_width)` and `_WP_EPS` with a c2e outflow sum, vs the
+core's exact `min`, `DBL_EPS` and `segment_sum` order (not bit-identical).
+
+**Acoustic column kernel (item 9) -- design note, not implemented.**
+Six forward-backward column loops: `acoustic_column_kernel`,
+`semi_implicit_acoustic_column_kernel`, the inlined body of
+`acoustic_substeps_semi_implicit` (all `compressible_euler.py`), the MPAS CE explicit
+loop (`compressible_euler_mpas.py`), and spectral NH explicit / SI (`spectral_nh.py`).
+They differ along four axes, each of which must become an explicit, static argument
+(never averaged):
+1. *moist form*: none / `theta_rho` total density (CE kernels, PR #2889) / MPAS `theta_m`
+   with `theta_m/(1+q_t)` PGF (`moist_theta_factors(density=...)` already names both);
+2. *off-centering* `beta` (CE kernels only; MPAS / spectral NH have none);
+3. *theta boundary rule* (CE: kernel default; MPAS: `dtheta/dz = 0`; spectral NH: its
+   own BC, deliberate per `spectral_nh.py:~694`);
+4. *implicit operator*: explicit, SI with precomputed `precompute_si_tridiag_bands`, SI
+   with in-kernel fallback band assembly (the verbatim DUP of the precompute), and SI
+   with `implicit_buoyancy`.
+Plan, one PR per step, each with a main-vs-branch raw-bit probe of every caller:
+(a) make the SI fallback band assembly call `precompute_si_tridiag_bands`; (b) make
+`acoustic_substeps_semi_implicit` scan `semi_implicit_acoustic_column_kernel` instead
+of its inlined copy (watch XLA fusion: a scan body change can move bits; probe under
+jit); (c) express the MPAS CE loop as the CE kernel with `beta=0`, `theta_m` moist form
+and its BC flag; (d) spectral NH last (spectral-space caller, deliberate BC). Steps
+(c)-(d) are only worth landing if (a)-(b) show the parameterised kernel stays
+bit-identical; otherwise keep them DELIB with the axis table above as documentation.
+
+**Dead code (item 12)** is left for the user.
+
