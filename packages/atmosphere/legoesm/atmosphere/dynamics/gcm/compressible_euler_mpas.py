@@ -45,8 +45,6 @@ from legoesm.core.operators_voronoi import (
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
     cell_to_edge_avg_3d,
-    vector_laplacian_del2_3d,
-    vector_laplacian_del4_3d,
 )
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import HeightCoordinate, TerrainMetric
@@ -57,6 +55,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     moist_theta_factors,
 )
 from legoesm.core.sponge import sponge_profile
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.timestepping.integration import (
     IntegrationMixin,
@@ -93,6 +92,12 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # unchanged) or "sam_rational" (SAM damping.f90); same name as
     # CompressibleEulerConfig.sponge_profile_shape.
     sponge_profile_shape: str = "sin2"
+    # --- OPT-IN, default off (bit-identical); same names / meaning as
+    # MPASPrimitiveEquationConfig, applied by the shared
+    # ``primitive_eq_mpas.mpas_momentum_dissipation``:
+    nu_div4: float = 0.0                 # divergence-selective del4 damping (CAM-FV ldiv4) [m^4/s]
+    sponge_del2_top_layers: int = 0      # MPAS/CAM top del2 sponge layers (0 = off)
+    sponge_del2_top_factor: float = 1.0  # nu_del2 multiplier at the top level
 
 
 # ============================================================================
@@ -233,25 +238,11 @@ def mpas_compressible_euler_slow_tendencies(
                    else cell_to_edge_avg_3d(_moist[1], mesh))
     du_dt_3d = pv_flux_3d - grad_ke_3d - c_p * theta_pgf_e * grad_pi_3d
 
-    # Viscosity — share the inner del2 between the explicit del2 and
-    # the biharmonic del4 when both are active.  Same Loop 135 exploit
-    # as the latlon ocean K_h+K_bih sharing — saves one full
-    # ``vector_laplacian_del2_3d`` (1 div + 1 curl + 1 grad +
-    # 1 tangential-curl difference) per RHS evaluation.
-    if config.nu_del2 > 0 and config.nu_del4 > 0:
-        _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
-        du_dt_3d = du_dt_3d + config.nu_del2 * _del2_u
-        du_dt_3d = du_dt_3d - config.nu_del4 * vector_laplacian_del2_3d(
-            _del2_u, mesh,
-        )
-    elif config.nu_del2 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del2 * vector_laplacian_del2_3d(
-            u_3d, mesh,
-        )
-    elif config.nu_del4 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del4 * vector_laplacian_del4_3d(
-            u_3d, mesh,
-        )
+    # Viscosity + optional div-4 damping: the SHARED MPAS momentum
+    # dissipation (del2 / del4 with the inner-del2 reuse, optional top
+    # del2 sponge, CAM-FV ldiv4) -- one body with the MPAS PE (sponge off:
+    # the same scalar ``nu_del2 * del2`` product as before, bit for bit).
+    du_dt_3d = mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config)
 
     # Horizontal divergences batched.  ``divergence_cell_3d`` does a
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
