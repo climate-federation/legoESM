@@ -63,6 +63,19 @@ def _max_sweep(nlev: int) -> int:
     return max(1, nlev - 1)
 _WP_EPS = float(np.finfo(np.float64).eps)
 
+#: Working precision of the tracer transport (ICON ``wp``): ICON runs
+#: ``mo_advection_*`` in double even in its mixed-precision (``vp`` = single)
+#: builds.  Fixed, not the precision policy's accumulate role, whose fp32
+#: default would keep the float32 cancellations of the vertical PPM flux
+#: (codex r6-r10: a nearly drained layer's q -> -8, a constant tracer -> -0.5).
+#: The transport promotes its inputs to this dtype and casts q back to the
+#: storage dtype once (:func:`advect_tracers`); needs ``jax_enable_x64``.
+TRANSPORT_DTYPE = jnp.float64
+
+
+def _wp(x):
+    return jnp.asarray(x).astype(TRANSPORT_DTYPE)
+
 
 class ICONTracerConfig(NamedTuple):
     """Tracer transport options (ICON defaults, the set icon4py implements)."""
@@ -453,6 +466,12 @@ def intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt):
     return airmass_now + vinc, jnp.maximum(0.1 * airmass_new, airmass_new) - vinc
 
 
+def vertical_step(q, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig):
+    """Vertical PPM half step: ``(q m_now + dt dF_tracer) / m_new``."""
+    fl = vertical_tracer_flux(q, mass_flx_ic, m_now, dt, dz, cfg)
+    return _qdiv(q * m_now + dt * (fl[:, 1:] - fl[:, :-1]), m_new)
+
+
 def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new, dt,
                   even, grid, dz, pinv, cfg: ICONTracerConfig):
     """One tracer step (icon4py ``GodunovSplittingAdvection._advect``).
@@ -467,8 +486,7 @@ def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new
         return _qdiv(qq * m_now - dt * div_h(fl), m_new)
 
     def v_step(qq, m_now, m_new):
-        fl = vertical_tracer_flux(qq, mass_flx_ic, m_now, dt, dz, cfg)
-        return _qdiv(qq * m_now + dt * (fl[:, 1:] - fl[:, :-1]), m_new)
+        return vertical_step(qq, mass_flx_ic, m_now, m_new, dt, dz, cfg)
 
     def vert_first(_):
         return h_step(v_step(q, airmass_now, m_vfirst), m_vfirst, airmass_new)
@@ -493,18 +511,28 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
     Kessler / Morrison strict pattern: ``error_if`` sits outside AD, so the
     poison keeps ``jit(grad(.))`` from returning a finite gradient of an
     invalid step) instead of dividing by it."""
+    if not jax.config.read("jax_enable_x64"):
+        raise ValueError("ICON tracer transport runs in float64 (ICON wp = double, "
+                         "TRANSPORT_DTYPE): enable JAX x64")
+    store = tracers.dtype
+    w_prep = jax.tree.map(_wp, prep)
+    w_now, w_new, w_dt = _wp(airmass_now), _wp(airmass_new), _wp(dt)
     out = jax.vmap(lambda qq: advect_tracer(  # noqa: E731
-        qq, prep.vn_traj, prep.mass_flx_me, prep.mass_flx_ic, airmass_now, airmass_new,
-        dt, even, grid, metrics.ddqz_z_full, pinv, cfg), in_axes=2, out_axes=2)(tracers)
+        qq, w_prep.vn_traj, w_prep.mass_flx_me, w_prep.mass_flx_ic, w_now, w_new,
+        w_dt, even, grid, _wp(metrics.ddqz_z_full), pinv, cfg), in_axes=2,
+        out_axes=2)(_wp(tracers))
     return guard_inadmissible(
-        out, inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg),
+        out.astype(store),
+        inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg),
         inputs=(tracers, prep, airmass_now, airmass_new, even, dt))
 
 
 def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
                                 cfg: ICONTracerConfig):
     """Traced bool: the tracer step of these fluxes is inadmissible (see
-    :func:`advect_tracers`)."""
+    :func:`advect_tracers`), judged at the transport's working precision."""
+    prep, airmass_now, airmass_new, dt = (
+        jax.tree.map(_wp, x) for x in (prep, airmass_now, airmass_new, dt))
     m_v, m_h = intermediate_airmass(prep.mass_flx_ic, airmass_now, airmass_new, dt)
     vfirst = even > 0.5
     # every air mass a sweep divides by: the selected intermediate one and the

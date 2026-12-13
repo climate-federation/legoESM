@@ -539,3 +539,83 @@ def test_ppm_tracer_flux_anchor_float32_r9(case):
     assert 0.0 < float(mn[0, 1]) < 1e-6
     qn = (q * m + dt * (fl[:, 1:] - fl[:, :-1])) / mn
     np.testing.assert_allclose(float(qn[0, 1]), want, atol=1e-6)
+
+
+#: codex r6-r10 float32 counterexamples of the vertical PPM flux: (q, air
+#: mass, upward face mass flux, dt, expected q_new or None = q kept).  Each
+#: leaves a layer with ~1 ulp of air; in float32 arithmetic they gave q_new =
+#: 2, 0, -1, -1/3, 0, -8, -3, -1, -0.5.
+_E23, _E24 = 2.0 ** -23, 2.0 ** -24
+_FP32_CASES = {
+    "r6_count_packing": ([1, 1, 1], [1, 1 - _E24, 1], [0, 1, 2 * _E24, 0], 1.0, None),
+    "r7_remainder": ([1, 1, 1], [1, 67 / 64, 1], [0, 63 / 128, -(71 / 128 - _E23), 0], 1.0,
+                     None),
+    "r8_split_sums": ([1] * 5, [1, 1.25 + _E23, 0.5625 + _E23 / 2, 0.625 + _E23, 3],
+                      [0, 2.5, 1.25, 1.25, 1.25, 0], 1.0, None),
+    "r9_drained_donor": ([0, 1, 0], [1, 1 - _E24, 5], [0, 4, 3 + 4 * _E24, 0], 1.0, 0.0),
+    "r9_dt_round_trip": ([1, 1, 1], [1, 0.75 + 3 * _E24, 1],
+                         [0, 1 / 16, -(3 / 16 + _E24 / 2), 0], 3.0, None),
+    "r10_sweep_up": ([0, 0, 1], [1.25, 1 / 16 + 2.0 ** -27, 2.5], [0, 0.9375, 0.875, 0], 1.0,
+                     None),
+    "r10_sweep_down": ([1, 0, 0], [2.25, 3 / 8 + 2.0 ** -25, 2.5], [0, -0.5, -0.625, 0], 3.0,
+                       None),
+    "r10_integer_dt": ([0, 1, 0], [2.25, 3 / 16 + 2.0 ** -26, 1.5], [0, -7 / 16, -0.5, 0], 3.0,
+                       0.0),
+    "r10_constant": ([3 / 8] * 3, [1, 15 / 4 + 12 * _E23, 1],
+                     [0, 1 / 16 + _E23, -11 / 16 - _E23, 0], 5.0, None),
+}
+
+
+@pytest.fixture(scope="module")
+def fp32_columns():
+    g = create_icon_grid(1)
+    return g, tr.lsq_pseudoinverse(g)
+
+
+@pytest.mark.parametrize("even", [0.0, 1.0])
+@pytest.mark.parametrize("case", sorted(_FP32_CASES))
+def test_fp32_storage_transport_keeps_drained_layers_r6_to_r10(fp32_columns, case, even):
+    """ICON runs tracer transport in double (wp) even in mixed-precision
+    builds: with float32 tracer storage the transport works in
+    TRANSPORT_DTYPE and casts q back once.  Every codex r6-r10 float32 counterexample, through
+    the real step (no horizontal flux), keeps q >= 0, a constant tracer
+    exact, and matches the column computed in float64 throughout."""
+    from types import SimpleNamespace
+    g, pinv = fp32_columns
+    q, m, F, dt, want = _FP32_CASES[case]
+    nC, nE, nlev = g.n_cells, g.n_edges, len(q)
+    f32 = jnp.float32
+    col = lambda x: jnp.tile(jnp.asarray([x], f32), (nC, 1))  # noqa: E731
+    q32, m32, F32 = col(q), col(m), col(F)
+    # the air masses close continuity with the stored fluxes exactly (built in
+    # float64 from the float32 values): a float32-rounded final air mass of a
+    # drained layer is the dycore's continuity error, not the transport's
+    # (r9_dt_round_trip: 3 (dF) rounds, q = 1 -> 1.5; recorded in docs)
+    f64 = lambda x: x.astype(jnp.float64)  # noqa: E731
+    m64 = f64(m32)
+    mn64 = m64 + dt * (f64(F32)[:, 1:] - f64(F32)[:, :-1])
+    assert float(mn64.min()) > 0.0 and float(mn64.min()) < 1e-6        # a drained layer
+    zero_e = jnp.zeros((nE, nlev), f32)
+    prep = nh.ICONPrepAdv(vn_traj=zero_e, mass_flx_me=zero_e, mass_flx_ic=F32)
+    met = SimpleNamespace(ddqz_z_full=jnp.ones((nC, nlev), f32))
+    step = lambda *a: tr.advect_tracers(  # noqa: E731
+        a[0][:, :, None], jax.tree.map(lambda x: x.astype(a[0].dtype), prep), *a[1:3],
+        a[0].dtype.type(dt), even, g, met, pinv, tr.ICONTracerConfig())[:, :, 0]
+    qn = step(q32, m64, mn64)
+    assert qn.dtype == f32
+    assert bool(jnp.all(jnp.isfinite(qn))) and float(qn.min()) >= 0.0, qn[0]
+    ref = step(f64(q32), m64, mn64)                   # float64 storage, same values
+    np.testing.assert_array_equal(np.asarray(qn), np.asarray(ref.astype(f32)))
+    if want is None and len(set(q)) == 1:
+        np.testing.assert_allclose(np.asarray(qn), q[0], rtol=2e-7)
+    if want is not None:
+        np.testing.assert_allclose(np.asarray(qn[:, 1]), want, atol=1e-6)
+
+
+def test_transport_refuses_to_run_without_x64(fp32_columns):
+    """The float64 working precision needs JAX x64; without it the transport
+    refuses instead of silently running in float32."""
+    g, pinv = fp32_columns
+    z = jnp.zeros((1, 1, 1))
+    with jax.enable_x64(False), pytest.raises(ValueError, match="x64"):
+        tr.advect_tracers(z, None, None, None, 1.0, 0.0, g, None, pinv, tr.ICONTracerConfig())

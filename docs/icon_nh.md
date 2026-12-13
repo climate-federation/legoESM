@@ -408,9 +408,7 @@ LOWER bound on the parabola's minimum (positivity) and none was found that is
 also continuous at zero curvature.  The PPM Courant count and fraction are
 carried apart (codex r6: packed into icon4py's single `z_cfl`, float32 rounded
 the count up and doubled a constant tracer); bitwise icon4py's for
-|Courant| < 1.  The fractional flux weights the swept air mass by the sweep's
-REMAINDER itself, not `mass * cfrac` (codex r7: in float32 a nearly drained
-layer's tracer rounded to 0).  Recorded (codex r7 MEDIUM, vote author A /
+|Courant| < 1.  Recorded (codex r7 MEDIUM, vote author A /
 RULE 5 precedent): the integer/fractional Courant split keeps ICON's hard
 donor boundaries, so at an integer Courant number the flux is continuous but
 its one-sided derivatives differ (the swept parabola's end value vs the next
@@ -420,8 +418,21 @@ air flux through the fractional donor, `q_int F + sum_j (q_j - q_int) m_j / dt`
 over the fully swept donors (icon4py's `(sum_j q_j m_j + swept q_int) / dt`
 in exact arithmetic): a uniform tracer moves exactly with the air flux and a
 fully swept donor enters with its own content (codex r8/r9 float32
-counterexamples: q = 1 -> -1, q = [0, 1, 0] -> -1/3, q = 1 -> 0; all exact
-now).  Recorded (codex r8 MEDIUM, author A): the
+counterexamples: q = 1 -> -1, q = [0, 1, 0] -> -1/3, q = 1 -> 0).
+FLOAT64 WORKING PRECISION (user decision 2026-12-13, ICON `wp` = double for
+tracer transport even in mixed-precision builds): `advect_tracers` promotes
+tracers, fluxes, air masses and dt to `TRANSPORT_DTYPE` (float64), runs the
+whole Marchuk step (PPM / Miura fluxes, swept sums, flux divergences,
+`q m` updates, strict predicate) there, and casts q back to the storage
+dtype once; it refuses to run without JAX x64.  With float64 storage this is
+bitwise the previous path.  In float32 the anchored formula still lost
+drained layers (codex r10: q -> -8, -3, -1, constant 3/8 -> -0.5); all
+r6-r10 counterexamples now keep q >= 0 and a constant tracer through the
+real step with float32 tracer storage.  Known limit: a drained layer's q is
+only as good as the air masses' continuity; a float32-rounded final air
+mass (dycore storage) of a layer keeping ~1 ulp of air is an O(1) relative
+error in q (r9 dt-round-trip case: q = 1 -> 1.5), which the transport does
+not create and cannot remove.  Recorded (codex r8 MEDIUM, author A): the
 relative band scale `qscale = max|q|` over the column has a derivative kink
 where two levels tie for the maximum (measured jump 5.2e-6 in a remote
 level's derivative); a smooth homogeneous norm would change every smoothing
