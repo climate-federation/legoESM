@@ -93,6 +93,12 @@ def validate_tracer_config(cfg: ICONTracerConfig) -> None:
         raise ValueError(f"vertical_positivity {cfg.vertical_positivity!r}")
     validate_smoothing_width("upwind_width", cfg.upwind_width)
     validate_smoothing_width("limiter_width", cfg.limiter_width)
+    if cfg.limiter_width > 1.0:
+        # smooth_min_c1(r, 1, w) of a ratio r >= 0 stays >= 0 only for w <= 2
+        # (above, the band reaches r = 0 and the multiplier goes negative,
+        # reversing an empty donor's outflow; codex r4); a ratio width > 1 is
+        # also no longer a smoothing of ICON's limiter
+        raise ValueError(f"limiter_width {cfg.limiter_width!r}: at most 1 (a ratio band)")
 
 
 def lsq_pseudoinverse(grid) -> jnp.ndarray:
@@ -115,6 +121,23 @@ def lsq_pseudoinverse(grid) -> jnp.ndarray:
     return jnp.asarray(pinv * w[:, None, :])
 
 
+@jax.custom_jvp
+def _qdiv(a, s):
+    """``a / s`` whose derivative is the STABLE quotient rule ``(da - (a/s)
+    ds) / s``: JAX's ``-a ds / s**2`` overflows in float32 for column scales
+    near 1e-20 (``s**2`` < tiny) and turns an admissible step's gradient NaN
+    (codex 2026-12-13).  Same value; same derivative in exact arithmetic."""
+    return a / s
+
+
+@_qdiv.defjvp
+def _qdiv_jvp(primals, tangents):
+    a, s = primals
+    ta, ts = tangents
+    r = a / s
+    return r, (ta - r * ts) / s
+
+
 def _step(x, width, strict=False):
     """C1 Heaviside; width 0 = the reference ``x >= 0`` (``x > 0`` if strict)."""
     if width == 0:
@@ -131,7 +154,7 @@ def _min_nonneg(a, b, width):
         return jnp.minimum(a, b)
     s = a + b
     safe = jnp.where(s > 0, s, 1.0)
-    return jnp.where(s > 0, smooth_min_c1(a / safe, b / safe, width) * s, 0.0)
+    return jnp.where(s > 0, smooth_min_c1(_qdiv(a, safe), _qdiv(b, safe), width) * s, 0.0)
 
 
 def _col(x, f):
@@ -216,13 +239,13 @@ def _positive_parabola(q, f_up, f_low, qscale, width):
     D = f_up - f_low
     a6 = 6.0 * (q - 0.5 * (f_up + f_low))
     safe = jnp.where(a6 != 0.0, a6, 1.0)
-    xs = jnp.where(a6 != 0.0, jnp.clip((D + a6) / (2.0 * safe), 0.0, 1.0), 0.0)
+    xs = jnp.where(a6 != 0.0, jnp.clip(_qdiv(D + a6, 2.0 * safe), 0.0, 1.0), 0.0)
     p_vert = f_low + xs * (D + a6 * (1.0 - xs))
-    sm = lambda a, b: smooth_min_c1(a / qscale, b / qscale, width) * qscale  # noqa: E731
+    sm = lambda a, b: smooth_min_c1(_qdiv(a, qscale), _qdiv(b, qscale), width) * qscale  # noqa: E731
     p_min = sm(sm(f_up, f_low), p_vert)
     den = q - p_min
     pos = den > 0.0
-    ratio = jnp.where(pos, jnp.maximum(q, 0.0) / jnp.where(pos, den, 1.0), 2.0)
+    ratio = jnp.where(pos, _qdiv(jnp.maximum(q, 0.0), jnp.where(pos, den, 1.0)), 2.0)
     return smooth_min_c1(ratio, 1.0, width)
 
 
@@ -281,9 +304,9 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         delta = f_up - f_low
         a6 = 6.0 * (q - 0.5 * (f_up + f_low))
         # icon4py: l_limit = |delta| < -a6; q < min(faces); f_up > f_low
-        lim = _step((-a6 - jnp.abs(delta)) / qscale, w, True)
-        under = _step((jnp.minimum(f_up, f_low) - q) / qscale, w, True)
-        upper = _step((f_up - f_low) / qscale, w, True)
+        lim = _step(_qdiv(-a6 - jnp.abs(delta), qscale), w, True)
+        under = _step(_qdiv(jnp.minimum(f_up, f_low) - q, qscale), w, True)
+        upper = _step(_qdiv(f_up - f_low, qscale), w, True)
         lu_a, ll_a = q, q
         lu_b, ll_b = 3.0 * q - 2.0 * f_low, f_low
         lu_c, ll_c = f_up, 3.0 * q - 2.0 * f_up
@@ -456,8 +479,12 @@ def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
     vfirst = even > 0.5
     # every air mass a sweep divides by: the selected intermediate one and the
     # endpoints (codex r2: positive intermediates with a zero final mass)
-    bad_mid = (jnp.any(jnp.where(vfirst, m_v, m_h) <= 0.0) | jnp.any(airmass_new <= 0.0)
-               | jnp.any(airmass_now <= 0.0))
+    # ``~(x > 0)`` also rejects NaN; a non-positive or non-finite step length
+    # divides PPM's Courant numbers by zero (codex r4)
+    bad_mid = (jnp.any(~(jnp.where(vfirst, m_v, m_h) > 0.0)) | jnp.any(~(airmass_new > 0.0))
+               | jnp.any(~(airmass_now > 0.0)) | ~(jnp.asarray(dt) > 0.0)
+               | ~jnp.isfinite(jnp.asarray(dt)) | ~jnp.all(jnp.isfinite(airmass_new))
+               | ~jnp.all(jnp.isfinite(airmass_now)))
     # horizontal admissibility (codex merge review r1): Miura is a one-cell
     # scheme, so the AIR leaving a cell through its edges in the step must be
     # less than the air mass the horizontal sweep starts from (m_now when

@@ -389,3 +389,39 @@ def test_standalone_transport_rejected_step_poisons_every_input_gradient(dcmip11
     _, tan = jax.jvp(lambda a: tr._poison(x, jnp.asarray(False), [a]),
                      (jnp.ones(2, jnp.float32),), (jnp.full(2, 2e38, jnp.float32),))
     assert bool(jnp.all(tan == 0.0))
+
+
+def test_ppm_gradient_is_finite_for_a_dilute_float32_column():
+    """Codex r4: the homogeneity fixture scaled to 1e-20 in float32 -- the
+    derivative of the scale divisions (stable quotient rule) stays finite
+    and equals the flux along q."""
+    q = jnp.asarray([[1.0, 2.5e-4, 5e-4]], jnp.float32) * jnp.float32(1e-20)
+    F = jnp.asarray([[0.0, 0.0, -0.4, 0.0]], jnp.float32)
+    m = jnp.ones((1, 3), jnp.float32)
+    f = lambda qq: tr.vertical_tracer_flux(qq, F, m, jnp.float32(1.0), m,  # noqa: E731
+                                           tr.ICONTracerConfig())
+    val, tan = jax.jvp(f, (q,), (q,))
+    assert bool(jnp.all(jnp.isfinite(tan))), tan
+    np.testing.assert_allclose(np.asarray(tan), np.asarray(val), rtol=1e-4, atol=1e-30)
+    g = jax.grad(lambda qq: jnp.sum(f(qq) * 1e20))(q)
+    assert bool(jnp.all(jnp.isfinite(g))), g
+
+
+def test_strict_predicate_rejects_bad_step_lengths_and_masses(dcmip11):
+    """Codex r4: dt <= 0 / non-finite and non-finite air masses are rejected
+    by the shared predicate itself; a valid step is not."""
+    g, m, fluxes, _, m0 = dcmip11
+    prep = fluxes(0.0, scale=0.01)
+    cfg = tr.ICONTracerConfig()
+    pred = lambda dt, mn: bool(tr.inadmissible_transport_step(  # noqa: E731
+        prep, m0, mn, dt, 0.0, g, cfg))
+    assert not pred(300.0, m0)
+    for dt in (0.0, -300.0, float("nan"), float("inf")):
+        assert pred(dt, m0), dt
+    assert pred(300.0, m0.at[0, 0].set(jnp.nan))
+    assert pred(300.0, m0.at[0, 0].set(jnp.inf))
+
+
+def test_limiter_width_above_one_is_refused():
+    with pytest.raises(ValueError, match="limiter_width"):
+        tr.validate_tracer_config(tr.ICONTracerConfig(limiter_width=4.0))

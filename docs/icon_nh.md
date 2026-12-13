@@ -386,8 +386,12 @@ above (every width).  Reference property kept (codex 2026-12-13 vote: author
 A / codex MEDIUM, not changed): the horizontal positive-definite limiter's
 absolute `dbl_eps` in `r_m = min(1, q m / (outflow + dbl_eps))` (icon4py
 `compute_positive_definite_horizontal_multiplicative_flux_factor`, ICON
-`hflx_limiter_pd`) perturbs the free stream only for tracer outflows below
-~1e-16 kg m-2; tracer mass still closes to round-off.
+`hflx_limiter_pd`) perturbs the free stream when the donor's tracer outflow is not large
+against `dbl_eps` -- its effect grows with the fraction of the donor's air
+mass leaving (horizontal Courant near 1: codex measured a doubled mixing
+ratio at Courant 0.999 and outflow 1e-13 kg m-2); tracer mass still closes
+to round-off.  `limiter_width` is bounded by 1 (ratio band; above 2 the
+smooth min of a ratio >= 0 would go negative).
 
 Strict-path guard (codex 2026-12-13): `guard_inadmissible` puts the
 `error_if` + NaN poison on EVERY floating output of the step (state and
