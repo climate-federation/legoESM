@@ -58,6 +58,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.parallel.metal import place_spectral_grid
@@ -77,6 +78,7 @@ from legoesm.grids.gaussian import (
     spectral_hyperdiffusion_3d,
     sh_synthesis_H_3d,
     dealiasing_mask,
+    exponential_spectral_filter,
     spectral_gradient_3d,
 )
 from legoesm.grids.vertical import (
@@ -186,6 +188,18 @@ class SpectralNHConfig(NamedTuple):
     # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
+    # Opt-in post-step exponential spectral filter (OFF by default =
+    # bit-identical): exp(-alpha (n/n_max)^order) with the value
+    # ``spectral_filter_strength`` at n_max -- the shared
+    # grids.gaussian.exponential_spectral_filter, same names and meaning as
+    # SpectralPEConfig.spectral_filter_{order,strength}.  Applied to vor, div,
+    # theta' and w; NOT to J*rho' or the tracer densities (the mass
+    # prognostics, cf. spectral PE leaving lnps unfiltered), so dry mass and
+    # tracer mass are untouched.  The filter is 1 at n = 0, so the unweighted
+    # global means of vor/div/theta'/w are preserved; the mass-weighted
+    # integral of J rho theta is not (theta' is filtered, J rho' is not).
+    spectral_filter_order: int = 8
+    spectral_filter_strength: float = 0.0
 
 
 
@@ -1149,6 +1163,28 @@ class SpectralCompressibleEulerModel:
         # enforces the band-limit at every stage;
         # exact no-op for band-limited states, and the n=0 row (global
         # mass / tracer integrals) is never touched.
+        self._spectral_filter = None
+        _sfs = self.config.spectral_filter_strength
+        if isinstance(_sfs, bool) or _sfs != 0.0:
+            if isinstance(_sfs, bool) or not (0.0 < _sfs <= 1.0):
+                raise ValueError(
+                    "spectral_filter_strength is the filter value at n_max: "
+                    f"0 (off) or in (0, 1], got {_sfs!r}")
+            _sfo = self.config.spectral_filter_order
+            if (isinstance(_sfo, bool) or not isinstance(_sfo, int)
+                    or _sfo <= 0):
+                raise ValueError(
+                    "spectral_filter_order must be a positive int, got "
+                    f"{self.config.spectral_filter_order!r}")
+            # Host float64 build, stored at the grid's runtime dtype (the
+            # spectral-SW recipe: no device float64 op on TPU/MPS).
+            self._spectral_filter = jnp.asarray(
+                exponential_spectral_filter(
+                    np.asarray(self.grid.ls, dtype=np.float64),
+                    float(self.grid.n_max),
+                    order=self.config.spectral_filter_order,
+                    cutoff_fraction=float(_sfs), xp=np),
+                dtype=self.grid.Pnm.dtype)
         self._dealias_state = None
         if self.config.dealiasing_fraction > 0.0:
             self._dealias_state = dealiasing_mask(
@@ -1271,6 +1307,21 @@ class SpectralCompressibleEulerModel:
             jrho_prime_hat=_cut(state.jrho_prime_hat),
             tracers_hat=_cut(state.tracers_hat),
         )
+
+    def _apply_spectral_filter(self, state):
+        """Opt-in post-step exponential filter on vor/div/theta'/w (see
+        ``SpectralNHConfig.spectral_filter_strength``); identity when off."""
+        if self._spectral_filter is None:
+            return state
+        sf = self._spectral_filter
+
+        def _f(f):
+            return f.replace(data=f.data * sf.reshape(
+                (-1,) + (1,) * (f.data.ndim - 1)).astype(f.data.real.dtype))
+
+        return state._replace(
+            vor_hat=_f(state.vor_hat), div_hat=_f(state.div_hat),
+            theta_prime_hat=_f(state.theta_prime_hat), w_hat=_f(state.w_hat))
 
     def _apply_mass_fixer(self, state, target_mass=None):
         """Anchor ``∫ (J · rho_ref + J rho') · dz · dA`` to ``target_mass``
@@ -1492,16 +1543,16 @@ class SpectralCompressibleEulerModel:
                 jax.device_put(state, self._cpu_device))
             # static terrain (#2704): the SSP-RK stage combinations move
             # phis_hat by ULPs; the step returns the input bytes
-            result_cpu = split_explicit_step(
+            result_cpu = self._apply_spectral_filter(split_explicit_step(
                 state_cpu, slow_tendency_fn, acoustic_update_fn,
                 dt, se_config,
-            )._replace(phis_hat=state_cpu.phis_hat)
+            )._replace(phis_hat=state_cpu.phis_hat))
             state_new = jax.device_put(result_cpu, self._default_device)
         else:
-            state_new = split_explicit_step(
+            state_new = self._apply_spectral_filter(split_explicit_step(
                 self._apply_state_truncation(state), slow_tendency_fn,
                 acoustic_update_fn, dt, se_config,
-            )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
+            )._replace(phis_hat=state.phis_hat))  # static terrain (#2704)
 
         # iter-9: anchored dry-mass fixer.  ``_target_mass`` is None
         # when disabled OR before the first ``step()`` call (snapshot
@@ -1532,10 +1583,10 @@ class SpectralCompressibleEulerModel:
         )
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions()
         slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
-        state_new = split_explicit_step(
+        state_new = self._apply_spectral_filter(split_explicit_step(
             self._apply_state_truncation(state), slow_tendency_fn,
             acoustic_update_fn, dt, se_config,
-        )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
+        )._replace(phis_hat=state.phis_hat))  # static terrain (#2704)
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
                 and target_mass is not None):
