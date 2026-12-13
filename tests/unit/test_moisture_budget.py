@@ -132,6 +132,15 @@ class TestMoistureBudgetTracker:
                        evap=zero, elapsed_seconds=3600.0)
         assert np.isnan(tracker.dW_dt[1])
         assert np.isnan(tracker.residual[1])
+        # backward timestamp: same branch, same NaN
+        tracker.update(jnp.full((2, 2, 3), 0.008), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=1800.0)
+        assert np.isnan(tracker.dW_dt[2])
+        # a real interval afterwards measures a finite (drying) tendency again
+        tracker.update(jnp.full((2, 2, 3), 0.007), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=5400.0)
+        assert np.isfinite(tracker.dW_dt[3]) and tracker.dW_dt[3] < 0.0
+        assert np.isfinite(tracker.residual[3])
 
     def test_summary_format(self):
         """Summary produces readable output."""
