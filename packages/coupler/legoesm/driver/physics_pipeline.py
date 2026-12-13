@@ -5774,8 +5774,9 @@ def cap_floor_lane_applies(config) -> bool:
     """True on the lanes whose radiation goes through the standalone backend
     (MPAS grid, spectral dycore), the only place the polar-cap cloud floor is
     applied; every other lane runs this pipeline's own radiation."""
+    from legoesm.driver.config import runs_spectral_lane
     return (config.grid.grid_type == "mpas"
-            or config.dycore.discretization == "spectral")
+            or runs_spectral_lane(config.dycore.discretization))
 
 
 def refuse_cap_floor_on_fv(config) -> None:
