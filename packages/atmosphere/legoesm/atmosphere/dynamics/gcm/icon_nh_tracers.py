@@ -445,7 +445,7 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
         dt, even, grid, metrics.ddqz_z_full, pinv, cfg), in_axes=2, out_axes=2)(tracers)
     return guard_inadmissible(
         out, inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg),
-        inputs=(tracers, prep, airmass_now, airmass_new))
+        inputs=(tracers, prep, airmass_now, airmass_new, even, dt))
 
 
 def inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid,
@@ -514,5 +514,7 @@ def _poison_jvp(primals, tangents):
     tx, _, ta = tangents
     dt_ = jnp.result_type(x)
     nan0 = jnp.where(bad, jnp.nan, 0.0).astype(dt_)
-    t = sum((jnp.sum(b).astype(dt_) for b in ta), jnp.zeros((), dt_))
+    # masked BEFORE the reduction: an admissible step sums exact zeros (no
+    # overflow of large finite tangents into inf * 0 = NaN; codex r3)
+    t = sum((jnp.sum(jnp.where(bad, b, 0.0)).astype(dt_) for b in ta), jnp.zeros((), dt_))
     return _poison(x, bad, anchor), tx * jnp.where(bad, jnp.nan, 1.0).astype(dt_) + nan0 * t

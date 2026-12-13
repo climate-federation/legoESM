@@ -358,3 +358,34 @@ def test_ppm_flux_derivative_along_q_is_the_flux():
     h = 1e-6
     fd = (f(q * (1 + h)) - f(q * (1 - h))) / (2 * h)
     np.testing.assert_allclose(np.asarray(tan), np.asarray(fd), rtol=1e-6, atol=1e-13)
+
+
+def test_standalone_transport_rejected_step_poisons_every_input_gradient(dcmip11, monkeypatch):
+    """Codex r3: through the standalone advect_tracers, jit(grad) w.r.t. the
+    float ``even`` and ``dt`` (which reach the output only through
+    comparisons / the guard) is NaN on a rejected step; on an admissible one
+    the poison's tangent stays finite even for float32-overflowing anchor
+    tangents (masked before the reduction)."""
+    g, m, fluxes, q, m0 = dcmip11
+    prep = fluxes(0.0, scale=0.01)
+    pinv = tr.lsq_pseudoinverse(g)
+
+    def loss(even, dt):
+        return jnp.sum(tr.advect_tracers(q, prep, m0, m0, dt, even, g, m, pinv,
+                                         tr.ICONTracerConfig()))
+    ge, gd = jax.jit(jax.grad(loss, argnums=(0, 1)))(0.0, 300.0)
+    assert np.isfinite(float(ge)) and np.isfinite(float(gd))
+    monkeypatch.setattr(tr, "inadmissible_transport_step",
+                        lambda *a, **k: jnp.asarray(True))
+    with pytest.raises(Exception, match="inadmissible step"):
+        jax.block_until_ready(jax.jit(loss)(0.0, 300.0))
+    try:            # the gradient program either raises or is all-NaN
+        ge, gd = jax.jit(jax.grad(loss, argnums=(0, 1)))(0.0, 300.0)
+        assert np.isnan(float(ge)) and np.isnan(float(gd))
+    except Exception as e:                                       # noqa: BLE001
+        assert "inadmissible step" in str(e)
+    # admissible: huge finite anchor tangents do not overflow into NaN
+    x = jnp.ones(3, jnp.float32)
+    _, tan = jax.jvp(lambda a: tr._poison(x, jnp.asarray(False), [a]),
+                     (jnp.ones(2, jnp.float32),), (jnp.full(2, 2e38, jnp.float32),))
+    assert bool(jnp.all(tan == 0.0))
