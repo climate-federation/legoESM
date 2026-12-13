@@ -364,7 +364,6 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     # can round up (a constant tracer then doubled); identical in exact
     # arithmetic, and bitwise icon4py's for |Courant| < 1
     cnt_b, frc_b = cfl, jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
-    rem_b = jnp.where(pos & (frac_b < 1.0), zm, -1.0)   # swept-mass remainder (>= 0)
     neg = ~pos
     zm = z_mass
     cfl = jnp.zeros_like(z_mass)
@@ -379,7 +378,6 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         flag = hit
     frac_a = jnp.where(neg, _qdiv(zm, jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0)), 0.0)
     cnt_a, frc_a = cfl, jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
-    rem_a = jnp.where(neg & (jnp.abs(frac_a) < 1.0), -zm, -1.0)  # |remainder| (>= 0)
     inner = (kk >= 1) & (kk <= nlev - 1)
 
     # ---- fractional flux (icon4py _compute_ppm4gpu_fractional_flux)
@@ -406,7 +404,6 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
 
     eq = lambda j: js == j        # noqa: E731
     cc_j = gather(q, m1, m2, eq)
-    mass_j = gather(rhodz_now, m1, m2, eq)
     dq_j = gather(dq, m1, m2, eq)
     a1_j = gather(a1, m1, m2, eq)
     q_int = cc_j + wsign * (dq_j * (1.0 - cfrac)) - a1_j * (1.0 - 3.0 * cfrac
@@ -416,26 +413,19 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     # ``kk - js >= slev`` for both directions, which drops valid upward donors
     # below the second half level -- a deviation recorded in docs/icon_nh.md.)
     in_slev = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - js >= 0.0)
-    # the swept air mass of the fractional part is the REMAINDER itself (codex
-    # r7): ``mass_j * cfrac`` (icon4py) recomputes it as mass * (rem / mass),
-    # which in float32 can round a nearly drained layer's last air to a
-    # different value than the air-mass update uses (free stream lost); the
-    # same in exact arithmetic.  The clamped sweep-exhausted case keeps
-    # ``mass_j * cfrac``.
-    rem = jnp.where(pos, rem_b, rem_a)
-    swept = jnp.where(rem >= 0.0, rem, mass_j * cfrac)
     # ---- integer flux (icon4py _compute_ppm4gpu_integer_flux)
     jsi = js - 1.0
     in_slev_i = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - jsi >= 0.0)
-    # ANCHORED to the air flux (codex r8): the tracer flux is
-    # ``q0 |F dt| + sum_j (q_j - q0) m_j + swept (q_int - q0)`` with ``q0``
-    # the adjacent donor's mixing ratio -- in exact arithmetic icon4py's
-    # ``sum_j q_j m_j + swept q_int`` (``|F dt| = sum_j m_j + swept``), but a
-    # uniform tracer now moves exactly with the air flux the air-mass update
-    # uses: the separate float sums of the swept donor masses and the
-    # remainder no longer round a constant tracer negative (float32 counter-
-    # example: q = 1 -> -1 in a layer that keeps positive air)
-    q0 = gather(q, m1, m2, lambda j: j == 0)
+    # ANCHORED to the air flux through the FRACTIONAL donor (codex r8/r9):
+    # ``q_int F + sum_j (q_j - q_int) m_j / dt`` over the fully swept donors
+    # -- icon4py's ``(sum_j q_j m_j + swept q_int) / dt`` in exact arithmetic
+    # (``|F dt| = sum_j m_j + swept``), with no swept remainder and no
+    # ``dt F / dt`` round trip: a uniform tracer moves exactly with the air
+    # flux the air-mass update uses, and a fully swept donor's content
+    # enters as its own ``q_j m_j`` (float32 counterexamples: uniform q = 1
+    # -> -1 from separately rounded sums; q = [0, 1, 0] -> -1/3 from a
+    # rounded remainder; q = 1 -> 0 from the dt round trip).  Slope at rest:
+    # ``q_int``.
     qb = [jnp.concatenate([_shift_down(q, j), jnp.zeros((nC, 1), q.dtype)], 1)
           for j in range(_PPM_MAX_SWEEP + 1)]
     qa = [jnp.concatenate([jnp.zeros((nC, 1), q.dtype), _shift_up(q, j)], 1)
@@ -443,13 +433,10 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     dev = jnp.zeros((nC, nlev + 1), q.dtype)
     for j in range(_PPM_MAX_SWEEP + 1):
         sel = jsi >= j
-        dev = dev + jnp.where(m1 & sel, (qb[j] - q0) * m_below[j], 0.0) \
-            + jnp.where(m2 & sel, (qa[j] - q0) * m_above[j], 0.0)
-    # wsign * z_mass = |F dt| with slope +1 at rest (upward branch), so the
-    # derivative at rest stays the donor's q_int
-    tracer_mass = (q0 * (wsign * z_mass) + jnp.where(in_slev_i, dev, 0.0)
-                   + jnp.where(in_slev, swept * (q_int - q0), 0.0))
-    upflux = wsign * tracer_mass / dt
+        dev = dev + jnp.where(m1 & sel, (qb[j] - q_int) * m_below[j], 0.0) \
+            + jnp.where(m2 & sel, (qa[j] - q_int) * m_above[j], 0.0)
+    upflux = (jnp.where(in_slev, q_int * mass_flx_ic, 0.0)
+              + jnp.where(in_slev_i, wsign * dev / dt, 0.0))
     # no-flux lid and surface
     return jnp.where(inner, upflux, 0.0)
 

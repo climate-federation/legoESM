@@ -416,10 +416,12 @@ donor boundaries, so at an integer Courant number the flux is continuous but
 its one-sided derivatives differ (the swept parabola's end value vs the next
 donor's start value); a smoothed cumulative integral would no longer be
 ICON's PPM at any width.  The vertical tracer flux is ANCHORED to the
-air flux, `q0 |F dt| + sum_j (q_j - q0) m_j + swept (q_int - q0)` (`q0` the
-adjacent donor), icon4py's sum in exact arithmetic, so a uniform tracer moves
-exactly with the air (codex r8: float32 sums of swept masses and remainder
-rounded a constant tracer to -1).  Recorded (codex r8 MEDIUM, author A): the
+air flux through the fractional donor, `q_int F + sum_j (q_j - q_int) m_j / dt`
+over the fully swept donors (icon4py's `(sum_j q_j m_j + swept q_int) / dt`
+in exact arithmetic): a uniform tracer moves exactly with the air flux and a
+fully swept donor enters with its own content (codex r8/r9 float32
+counterexamples: q = 1 -> -1, q = [0, 1, 0] -> -1/3, q = 1 -> 0; all exact
+now).  Recorded (codex r8 MEDIUM, author A): the
 relative band scale `qscale = max|q|` over the column has a derivative kink
 where two levels tie for the maximum (measured jump 5.2e-6 in a remote
 level's derivative); a smooth homogeneous norm would change every smoothing

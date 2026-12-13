@@ -517,3 +517,25 @@ def test_ppm_tracer_flux_is_anchored_to_the_air_flux_float32():
     assert float(mn.min()) > 0.0
     np.testing.assert_allclose(np.asarray((q * m + (fl[:, 1:] - fl[:, :-1])) / mn), 1.0,
                                rtol=1e-6)
+
+
+@pytest.mark.parametrize("case", ["nonuniform_drained", "dt_round_trip"])
+def test_ppm_tracer_flux_anchor_float32_r9(case):
+    """Codex r9: (a) q = [0, 1, 0], masses [1, 1-e, 5], upward [0, 4, 3+4e, 0]
+    (e = 2^-24): a rounded swept remainder sent the drained middle layer's q
+    to -1/3 (exact: 0); (b) uniform q, masses [1, 3/4+3e, 1], fluxes
+    [0, 1/16, -(3/16+e/2), 0], dt = 3: the dt F / dt round trip emptied the
+    middle layer's tracer (exact: 1).  Anchored on the fractional donor,
+    with the baseline q_int F taken directly, both are exact."""
+    e = 2.0 ** -24
+    q, m, F, dt, want = {
+        "nonuniform_drained": ([0, 1, 0], [1, 1 - e, 5], [0, 4, 3 + 4 * e, 0], 1.0, 0.0),
+        "dt_round_trip": ([1, 1, 1], [1, 0.75 + 3 * e, 1], [0, 1 / 16, -(3 / 16 + e / 2), 0],
+                          3.0, 1.0)}[case]
+    q, m, F = (jnp.asarray([x], jnp.float32) for x in (q, m, F))
+    fl = tr.vertical_tracer_flux(q, F, m, jnp.float32(dt), jnp.ones_like(m),
+                                 tr.ICONTracerConfig())
+    mn = m + dt * (F[:, 1:] - F[:, :-1])
+    assert 0.0 < float(mn[0, 1]) < 1e-6
+    qn = (q * m + dt * (fl[:, 1:] - fl[:, :-1])) / mn
+    np.testing.assert_allclose(float(qn[0, 1]), want, atol=1e-6)
