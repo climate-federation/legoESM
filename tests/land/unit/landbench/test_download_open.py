@@ -588,6 +588,8 @@ def _uscrn_site(years, idx_override=None):
         if tail.endswith("/"):
             y = tail.rstrip("/")
             rows = [(k.split("/")[1], len(v)) for k, v in files.items() if k.startswith(y)]
+            if not rows and not idx_override:
+                return Resp(b"", 404)
             r = Resp(_index(idx_override or rows).encode(), headers={"content-type": "text/html"})
             del r.headers["content-length"]  # NCEI directory indexes are served without Content-Length
             return r
@@ -626,3 +628,143 @@ def test_uscrn_parse_index_ignores_non_data_links():
     m = _load("uscrn")
     html = '<a href="..">Parent</a></td><td></td><td align="right">-</td>' + _index([("snapshot-2023-x.txt", 7), ("CRND0103-2023-AK_A.txt", 79205)])
     assert m.parse_index(html) == [("CRND0103-2023-AK_A.txt", 79205)]
+
+
+# ---- review round 1 ----
+def test_uscrn_years_before_first_files_recorded_gap_after_is_error(tmp_path):
+    m = _load("uscrn")
+    _, route = _uscrn_site([2002, 2003])
+    assert m.run(tmp_path / "a", 2000, 2003, session=Sess(route)) == 0  # 2000, 2001 -> 404
+    man = json.loads((tmp_path / "a/manifest.json").read_text())
+    assert man["years_without_files"] == [2000, 2001]
+    assert [x["year"] for x in man["files"][2:]] == [2002, 2003]
+    _, route = _uscrn_site([2002, 2004])
+    with pytest.raises(C.FetchError, match="2003"):  # 2003 missing after files began
+        m.run(tmp_path / "b", 2000, 2004, session=Sess(route))
+    _, route = _uscrn_site([])
+    with pytest.raises(C.FetchError, match="any year"):
+        m.run(tmp_path / "c", 2000, 2001, session=Sess(route))
+
+
+def test_uscrn_non_404_http_error_is_not_a_missing_year(tmp_path):
+    m = _load("uscrn")
+    with pytest.raises(C.FetchError, match="HTTP 403"):
+        m.run(tmp_path, 2000, 2000, session=Sess(lambda u, h, p: Resp(b"x") if u.endswith(".txt") else Resp(b"", 403)))
+
+
+def test_uscrn_parse_index_rowwise():
+    m = _load("uscrn")
+    same = _index([("CRND0103-2023-AK_A.txt", 100), ("CRND0103-2023-AK_B.txt", 100)])
+    assert m.parse_index(same) == [("CRND0103-2023-AK_A.txt", 100), ("CRND0103-2023-AK_B.txt", 100)]  # equal sizes kept
+    with pytest.raises(C.FetchError, match="truncated"):
+        m.parse_index(same.replace("</table>", ""))
+    nosize = '<table><tr><td><a href="CRND0103-2023-AK_A.txt">x</a></td><td align="right">2026-05-14 11:41</td><td align="right">-</td></tr></table>'
+    with pytest.raises(C.FetchError, match="unparseable"):
+        m.parse_index(nosize)
+    two = '<table><tr><td><a href="CRND0103-2023-AK_A.txt">x</a><a href="CRND0103-2023-AK_B.txt">y</a></td><td>d</td><td>55</td></tr></table>'
+    with pytest.raises(C.FetchError, match="unparseable"):
+        m.parse_index(two)
+    cut = '<table><tr><td><a href="CRND0103-2023-AK_A.txt">x</a></td><td>2026</td></tr><tr><td><a href="CRND0103-2023-AK_B.txt">y</a></td><td>d</td><td>55</td></tr></table>'
+    with pytest.raises(C.FetchError, match="unparseable"):  # A has no size cell; must not borrow B's
+        m.parse_index(cut)
+
+
+def test_caravan_requested_file_absent_from_record_is_error(tmp_path):
+    m = _load("caravan")
+    api = {"doi": "d", "metadata": {"version": "0.6"}, "files": [
+        {"key": "a.zip", "size": 3, "checksum": "md5:" + hashlib.md5(b"abc").hexdigest(), "links": {"self": "u/a"}}]}
+    with pytest.raises(C.FetchError, match="no file"):
+        m.run(tmp_path, only=["GRDC_Caravan_extension_nc.zip"], session=Sess(Resp(json_obj=api)), source="grdc_caravan")
+    assert not (tmp_path / "manifest.json").exists()
+
+
+def test_caravan_zip_checked_against_api_size_and_md5(tmp_path):
+    m = _load("caravan")
+    body = b"abcdef"
+    def api(size, md5):
+        return {"doi": "d", "metadata": {"version": "0.6"}, "files": [
+            {"key": "GRDC_Caravan_extension_nc.zip", "size": size, "checksum": "md5:" + md5, "links": {"self": "u/a"}}]}
+    serve = lambda a: Sess(lambda u, h, p: Resp(json_obj=a) if u.startswith("https://zenodo") else Resp(body))
+    good = hashlib.md5(body).hexdigest()
+    with pytest.raises(C.FetchError):
+        m.run(tmp_path / "s", session=serve(api(len(body) + 1, good)), source="grdc_caravan")  # size
+    with pytest.raises(C.FetchError, match="md5"):
+        m.run(tmp_path / "m", session=serve(api(len(body), "0" * 32)), source="grdc_caravan")  # md5
+    assert m.run(tmp_path / "ok", session=serve(api(len(body), good)), source="grdc_caravan") == 0
+
+
+def awdb_site(stations, data):
+    """Strict AWDB mock: answers depend on the request params (inactive stations only with activeOnly=false,
+    qcFlag only with returnFlags=true; other required params must be present)."""
+    def route(u, h, p):
+        if u.endswith("/stations"):
+            rows = [s for s in stations if p.get("activeOnly") == "false" or s.get("active", True)]
+            return Resp(json_obj=[{k: v for k, v in s.items() if k != "active" and (k != "stationElements" or p.get("returnStationElements") == "true")} for s in rows])
+        assert u.endswith("/data") and p["duration"] == "DAILY" and p["beginDate"] and p["endDate"] and p["elements"]
+        want = set(p["stationTriplets"].split(","))
+        doc = json.loads(json.dumps([d for d in data if d["stationTriplet"] in want]))
+        if p.get("returnFlags") != "true":
+            for d in doc:
+                for el in d["data"]:
+                    for v in el["values"]:
+                        v.pop("qcFlag", None)
+        return Resp(json_obj=doc)
+    return route
+
+
+def test_snotel_request_params_honored_inactive_kept_flags_kept_rows_written(tmp_path):
+    m = _load("snotel")
+    st = [{"stationTriplet": "1000:OR:SNTL", "networkCode": "SNTL"},
+          {"stationTriplet": "3000:MT:SNTL", "networkCode": "SNTL", "active": False}]
+    data = _awdb() + [{**_awdb()[0], "stationTriplet": "3000:MT:SNTL"}]
+    m.run(tmp_path, session=Sess(awdb_site(st, data)), sleep=nosleep)
+    assert [x["stationTriplet"] for x in json.loads((tmp_path / "stations.json").read_text())] == ["1000:OR:SNTL", "3000:MT:SNTL"]
+    rows = list(csv.reader(open(tmp_path / "snotel_daily_000.csv")))[1:]
+    assert len(rows) == 8 and {r[0] for r in rows} == {"1000:OR:SNTL", "3000:MT:SNTL"}
+    assert {r[6] for r in rows} == {"V", "S", "E"}
+
+
+def _scan_meta(depths, daily="DAILY", begin="2002-02-23 13:00", end="2100-01-01 00:00"):
+    return [{"elementCode": "SMS", "ordinal": 1, "heightDepth": d, "durationName": daily, "beginDate": begin, "endDate": end}
+            for d in depths]
+
+
+def _scan_site():
+    st = [{"stationTriplet": "2057:AL:SCAN", "networkCode": "SCAN", "stationElements":
+           _scan_meta([-2, -4, -8]) + _scan_meta([-20], "HOURLY") + _scan_meta([-40], end="1999-12-31 00:00")},
+          {"stationTriplet": "2058:AL:SCAN", "networkCode": "SCAN", "active": False, "stationElements": []}]
+    def el(d, vals):
+        return {"stationElement": {"elementCode": "SMS", "ordinal": 1, "heightDepth": d, "storedUnitCode": "pct"}, "values": vals}
+    data = [{"stationTriplet": "2057:AL:SCAN", "data": [
+        el(-2, [{"date": "2023-06-01", "value": 16.7, "qcFlag": "V"}]),
+        el(-4, [{"date": "2023-06-01", "value": None, "qcFlag": "S"}])]}]
+    return st, data
+
+
+def test_scan_depth_audit_nodata_keys_and_expected_depths_from_metadata(tmp_path):
+    m = _load("snotel")
+    st, data = _scan_site()
+    s = Sess(awdb_site(st, data))
+    m.run(tmp_path, session=s, sleep=nosleep, network="SCAN")
+    man = json.loads((tmp_path / "manifest.json").read_text())
+    assert man["pairs_without_data"] == ["2058:AL:SCAN:SMS", "2057:AL:SCAN:SMS:-4"]  # no series; all-null depth
+    assert man["expected_depths_without_series"] == ["2057:AL:SCAN:SMS:-8"]  # HOURLY and pre-2000 depths not expected
+    assert s.calls[0][2]["returnStationElements"] == "true"
+    n = len(s.calls)
+    m.run(tmp_path, session=s, sleep=nosleep, network="SCAN")  # batch reused: audit must still run from CSV + metadata
+    assert len(s.calls) == n + 1
+    man2 = json.loads((tmp_path / "manifest.json").read_text())
+    assert (man2["pairs_without_data"], man2["expected_depths_without_series"]) == (
+        man["pairs_without_data"], man["expected_depths_without_series"])
+
+
+def test_scan_series_must_be_sms_with_depth():
+    m = _load("snotel")
+    bad = _awdb_scan()
+    bad[0]["data"][0]["stationElement"]["elementCode"] = "SMV"
+    with pytest.raises(C.FetchError, match="must be SMS"):
+        m.rows_from_response(bad, "SCAN")
+    bad = _awdb_scan()
+    bad[0]["data"][0]["stationElement"]["heightDepth"] = None
+    with pytest.raises(C.FetchError, match="must be SMS"):
+        m.rows_from_response(bad, "SCAN")

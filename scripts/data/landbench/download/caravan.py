@@ -9,7 +9,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from _common import fetch, file_entry, get_json, read_manifest_rows, write_manifest  # noqa: E402
+from _common import FetchError, fetch, file_entry, get_json, read_manifest_rows, write_manifest  # noqa: E402
 
 SOURCES = {"caravan": ("15529786", None), "grdc_caravan": ("15349031", ["GRDC_Caravan_extension_nc.zip"])}
 
@@ -23,6 +23,9 @@ def run(out, only=None, session=None, source="caravan") -> int:
     rec = get_json(f"https://zenodo.org/api/records/{record}", session=session)
     prev = read_manifest_rows(out)
     files = []
+    absent = sorted(set(only or ()) - {f["key"] for f in rec["files"]})
+    if absent:
+        raise FetchError(f"record {record} has no file(s) {absent}; has {[f['key'] for f in rec['files']]}")
     for f in rec["files"]:
         if only and f["key"] not in only:
             continue
