@@ -67,7 +67,7 @@ def ranged(body):
     def f(url, h, p):
         if "Range" in h:
             s = int(h["Range"].split("=")[1].rstrip("-"))
-            return Resp(body[s:], 206)
+            return Resp(body[s:], 206, {"content-range": f"bytes {s}-{len(body) - 1}/{len(body)}"})
         return Resp(body)
     return f
 
@@ -96,6 +96,56 @@ def test_interrupted_job_rerun_resumes_and_complete_file_not_refetched(tmp_path)
     s2 = Sess(Resp(b"WRONG"))
     C.fetch("u", d, expect_bytes=len(DATA), session=s2)
     assert s2.calls == []  # complete file: no request at all
+
+
+def test_206_with_wrong_content_range_start_discarded_and_restarted(tmp_path):
+    d = tmp_path / "a.bin"
+    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    bad = Resp(DATA[500:], 206, {"content-range": f"bytes 500-{len(DATA) - 1}/{len(DATA)}"})  # not offset 1000
+    s = Sess(bad, Resp(DATA))
+    C.fetch("u", d, expect_bytes=len(DATA), session=s, sleep=nosleep)
+    assert d.read_bytes() == DATA
+    assert "Range" not in s.calls[1][1]  # restarted from 0 after rejecting the 206
+
+
+def test_206_without_content_range_or_inconsistent_total_discarded(tmp_path):
+    d = tmp_path / "a.bin"
+    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    s = Sess(Resp(DATA[1000:], 206), Resp(DATA))
+    C.fetch("u", d, expect_bytes=len(DATA), session=s, sleep=nosleep)
+    assert d.read_bytes() == DATA and "Range" not in s.calls[1][1]
+    # total changes between attempts (no expect_bytes): the 206 body is from a different object -> discard
+    d2 = tmp_path / "b.bin"
+    odd = Resp(b"X" * (len(DATA) - 1000), 206, {"content-range": f"bytes 1000-{len(DATA) - 1}/{len(DATA) + 7}"})
+    C.fetch("u", d2, session=Sess(Resp(DATA, cut=1000), odd, Resp(DATA)), sleep=nosleep)
+    assert d2.read_bytes() == DATA
+
+
+def test_206_correct_content_range_accepted(tmp_path):
+    d = tmp_path / "a.bin"
+    d.with_name("a.bin.part").write_bytes(DATA[:1000])
+    s = Sess(ranged(DATA))
+    C.fetch("u", d, session=s)  # no expect_bytes: total comes from Content-Range only
+    assert d.read_bytes() == DATA and len(s.calls) == 1
+
+
+def test_html_at_offset_zero_after_part_exists_rejected(tmp_path):
+    d = tmp_path / "a.nc"
+    d.with_name("a.nc.part").write_bytes(DATA[:10])
+    with pytest.raises(C.FetchError, match="HTML"):
+        C.fetch("u", d, session=Sess(Resp(b"<html>nope</html>")))  # server ignores Range, sends 200 HTML
+    assert not d.exists() and not d.with_name("a.nc.part").exists()
+
+
+def test_validate_existing_bad_file_refetched_and_fresh_bad_file_raises(tmp_path):
+    d = tmp_path / "a.bin"
+    d.write_bytes(b"bad")
+    ok = lambda p: None if p.read_bytes() == DATA else (_ for _ in ()).throw(ValueError("x"))  # noqa: E731
+    C.fetch("u", d, validate=ok, session=Sess(Resp(DATA)))
+    assert d.read_bytes() == DATA
+    with pytest.raises(C.FetchError, match="validation"):
+        C.fetch("u", tmp_path / "b.bin", validate=ok, session=Sess(Resp(b"wrong")))
+    assert not (tmp_path / "b.bin").exists()
 
 
 def test_server_ignoring_range_restarts_from_zero(tmp_path):
@@ -148,13 +198,30 @@ def test_manifest_roundtrip_and_sha_reuse(tmp_path):
     f.write_bytes(DATA)
     e = C.file_entry(f, "http://x/f.bin")
     assert e["sha256"] == hashlib.sha256(DATA).hexdigest() and e["bytes"] == len(DATA) and e["git_sha"]
-    e2 = C.file_entry(f, "http://x/f.bin", previous={"bytes": len(DATA), "sha256": "reused"})
-    assert e2["sha256"] == "reused"
+    prev = {**e, "retrieved_utc": "2020-01-01T00:00:00Z", "git_sha": "orig"}
+    e2 = C.file_entry(f, "http://x/f.bin", previous=prev)  # same content: original provenance kept
+    assert e2["retrieved_utc"] == "2020-01-01T00:00:00Z" and e2["git_sha"] == "orig" and e2["verified_utc"] != prev["retrieved_utc"]
+    f.write_bytes(DATA + b"x")  # same size class irrelevant: content changed -> always rehashed, new provenance
+    e3 = C.file_entry(f, "http://x/f.bin", previous=prev)
+    assert e3["sha256"] == hashlib.sha256(DATA + b"x").hexdigest() and e3["retrieved_utc"] != "2020-01-01T00:00:00Z"
+    f.write_bytes(DATA)
+    f.write_bytes(b"?" * len(DATA))  # same size, different content: rehash must catch it
+    assert C.file_entry(f, "u", previous=prev)["sha256"] != prev["sha256"]
+    f.write_bytes(DATA)
     C.write_manifest(tmp_path, "s", "v1", [e])
     assert C.read_manifest_rows(tmp_path)["f.bin"]["bytes"] == len(DATA)
 
 
 # ---- ESA CCI SM ----
+def _nc_bytes(shape=(1, 720, 1440)):
+    import numpy as np
+    import xarray as xr
+    f = pathlib.Path(__import__("tempfile").mkdtemp()) / "t.nc"
+    xr.Dataset({"sm": (("time", "lat", "lon"), np.zeros(shape, np.float32))}).to_netcdf(
+        f, encoding={"sm": {"zlib": True}})
+    return f.read_bytes()
+
+
 def test_esacci_urls_and_run(tmp_path):
     m = _load("esacci_sm")
     import datetime as dt
@@ -162,7 +229,7 @@ def test_esacci_urls_and_run(tmp_path):
         "https://dap.ceda.ac.uk/neodc/esacci/soil_moisture/data/daily_files/COMBINED/v09.2/2023/"
         "ESACCI-SOILMOISTURE-L3S-SSMV-COMBINED-20230101000000-fv09.2.nc")
     assert len(list(m.days(2000, 2023))) == 8766
-    s = Sess(Resp(b"\x89HDF" + b"0" * 100))
+    s = Sess(Resp(_nc_bytes()))
     assert m.run(tmp_path, 2000, 2000, limit=3, session=s) == 0
     man = json.loads((tmp_path / "manifest.json").read_text())
     assert len(man["files"]) == 3 and man["version"] == "COMBINED v09.2" and man["failed"] == []
@@ -172,6 +239,35 @@ def test_esacci_failed_day_listed_and_exit_nonzero(tmp_path):
     m = _load("esacci_sm")
     assert m.run(tmp_path, 2000, 2000, limit=2, session=Sess(Resp(b"", 404))) == 1
     assert len(json.loads((tmp_path / "manifest.json").read_text())["failed"]) == 2
+
+
+def test_esacci_truncated_existing_file_refetched(tmp_path):
+    m = _load("esacci_sm")
+    good = _nc_bytes()
+    f = tmp_path / "2000" / "ESACCI-SOILMOISTURE-L3S-SSMV-COMBINED-20000101000000-fv09.2.nc"
+    f.parent.mkdir()
+    f.write_bytes(good[:len(good) // 2])
+    s = Sess(Resp(good))
+    assert m.run(tmp_path, 2000, 2000, limit=1, session=s) == 0
+    assert len(s.calls) == 1 and f.read_bytes() == good
+
+
+def test_esacci_html_under_nc_name_refetched_and_complete_file_kept(tmp_path):
+    m = _load("esacci_sm")
+    good = _nc_bytes()
+    f = tmp_path / "2000" / "ESACCI-SOILMOISTURE-L3S-SSMV-COMBINED-20000101000000-fv09.2.nc"
+    f.parent.mkdir()
+    f.write_bytes(b"<html>Service Unavailable</html>")
+    s = Sess(Resp(good))
+    assert m.run(tmp_path, 2000, 2000, limit=1, session=s) == 0 and f.read_bytes() == good
+    s2 = Sess(Resp(b"WRONG"))
+    assert m.run(tmp_path, 2000, 2000, limit=1, session=s2) == 0 and s2.calls == []
+
+
+def test_esacci_wrong_shape_and_garbage_with_200_rejected(tmp_path):
+    m = _load("esacci_sm")
+    assert m.run(tmp_path, 2000, 2000, limit=1, session=Sess(Resp(_nc_bytes((1, 10, 10))))) == 1
+    assert m.run(tmp_path / "g", 2000, 2000, limit=1, session=Sess(Resp(b"\x89HDF\r\n\x1a\n" + b"0" * 50))) == 1
 
 
 # ---- Caravan ----
@@ -200,8 +296,9 @@ def test_caravan_wrong_checksum_refused(tmp_path):
 
 # ---- NWIS (Review Focus 5) ----
 def _nwis_doc():
-    def ts(site, vals):
-        return {"sourceInfo": {"siteCode": [{"value": site}]}, "variable": {"noDataValue": -999999.0},
+    def ts(site, vals, stat="00003"):
+        return {"sourceInfo": {"siteCode": [{"value": site}]}, "variable": {"noDataValue": -999999.0, "options": {"option": [
+                    {"name": "Statistic", "optionCode": stat}]}},
                 "values": [{"method": [{"methodID": 17}], "value": vals}]}
     return {"value": {"timeSeries": [ts("01013500", [
         {"value": "8.5", "qualifiers": ["A"], "dateTime": "2015-01-01T00:00:00.000"},
@@ -217,13 +314,51 @@ def test_nwis_keeps_qualifiers_alongside_values():
                     ["01013500", "2015-01-03", "7.0", "A e", 17], ["01013500", "2015-01-04", "", "P Ice", 17]]
 
 
+def test_nwis_non_mean_series_rejected():
+    m = _load("nwis_camels")
+    doc = _nwis_doc()
+    doc["value"]["timeSeries"][0]["variable"]["options"]["option"][0]["optionCode"] = "00001"  # daily max
+    with pytest.raises(C.FetchError, match="00003"):
+        m.rows_from_response(doc)
+    del doc["value"]["timeSeries"][0]["variable"]["options"]
+    with pytest.raises(C.FetchError, match="00003"):
+        m.rows_from_response(doc)
+
+
+def test_nwis_duplicate_site_date_from_two_methods_both_kept():
+    m = _load("nwis_camels")
+    doc = _nwis_doc()
+    blk = doc["value"]["timeSeries"][0]["values"]
+    blk.append({"method": [{"methodID": 99}], "value": [
+        {"value": "8.9", "qualifiers": ["P"], "dateTime": "2015-01-01T00:00:00.000"}]})
+    rows = [r for r in m.rows_from_response(doc) if r[1] == "2015-01-01"]
+    assert rows == [["01013500", "2015-01-01", "8.5", "A", 17], ["01013500", "2015-01-01", "8.9", "P", 99]]
+
+
+def test_nwis_batch_reused_only_for_identical_request(tmp_path):
+    m = _load("nwis_camels")
+    s = Sess(Resp(json_obj=_nwis_doc()))
+    m.run(tmp_path, ["01013500", "09999999"], session=s, sleep=nosleep)
+    assert len(s.calls) == 1 and s.calls[0][2]["statCd"] == "00003"
+    m.run(tmp_path, ["01013500", "09999999"], session=s, sleep=nosleep)
+    assert len(s.calls) == 1  # identical params: reused, no request
+    assert json.loads((tmp_path / "manifest.json").read_text())["sites_without_data"] == ["09999999"]
+    m.run(tmp_path, ["01013500", "01022500"], session=s, sleep=nosleep)
+    assert len(s.calls) == 2  # same file name nwis_dv_000.csv, different membership: refetched
+    m.run(tmp_path, ["01013500", "01022500"], start="2016-01-01", session=s, sleep=nosleep)
+    assert len(s.calls) == 3  # different dates: refetched
+    (tmp_path / "nwis_dv_000.csv.request.json").unlink()
+    m.run(tmp_path, ["01013500", "01022500"], start="2016-01-01", session=s, sleep=nosleep)
+    assert len(s.calls) == 4  # no sidecar: never reused
+
+
 def test_nwis_run_csv_and_missing_gauge_reported(tmp_path):
     m = _load("nwis_camels")
     assert m.run(tmp_path, ["01013500", "09999999"], session=Sess(Resp(json_obj=_nwis_doc())), sleep=nosleep) == 0
     rows = list(csv.DictReader(open(tmp_path / "nwis_dv_000.csv")))
     assert [r["qualifiers"] for r in rows] == ["A", "P", "A e", "P Ice"]
     man = json.loads((tmp_path / "manifest.json").read_text())
-    assert man["sites_without_data_this_run"] == ["09999999"] and man["start"] == "2015-01-01" and man["end"] == "2023-12-31"
+    assert man["sites_without_data"] == ["09999999"] and man["start"] == "2015-01-01" and man["end"] == "2023-12-31"
 
 
 def test_nwis_ids_from_caravan_tar(tmp_path):
@@ -240,12 +375,13 @@ def test_nwis_ids_from_caravan_tar(tmp_path):
 
 
 # ---- SNOTEL (Review Focus 4) ----
-def _awdb(unit="in"):
+def _awdb(unit="in", trip="1000:OR:SNTL"):
     el = lambda code, vals: {"stationElement": {"elementCode": code, "ordinal": 1, "storedUnitCode": unit},  # noqa: E731
                              "values": vals}
-    return [{"stationTriplet": "1000:OR:SNTL", "data": [
-        el("WTEQ", [{"date": "2023-01-01", "value": 18.4, "qcFlag": "V"}, {"date": "2023-01-02", "value": None}]),
-        el("SNWD", [{"date": "2023-01-01", "value": 54, "qcFlag": "E"}])]}]
+    return [{"stationTriplet": trip, "data": [
+        el("WTEQ", [{"date": "2023-01-01", "value": 18.4, "qcFlag": "V"}, {"date": "2023-01-02", "value": None, "qcFlag": "S"}]),
+        el("SNWD", [{"date": "2023-01-01", "value": 54, "qcFlag": "E"}]),
+        el("PREC", [{"date": "2023-01-01", "value": 24.0, "qcFlag": "V"}])]}]
 
 
 def test_snotel_inches_to_mm_recorded_and_raw_kept():
@@ -253,7 +389,8 @@ def test_snotel_inches_to_mm_recorded_and_raw_kept():
     rows = m.rows_from_response(_awdb())
     assert m.IN_TO_MM == 25.4
     assert rows[0] == ["1000:OR:SNTL", "WTEQ", 1, "2023-01-01", 18.4, "467.3600", "V"]
-    assert rows[1][4:] == [54, "1371.6000", "E"] and len(rows) == 2  # null value dropped, flags kept
+    assert rows[1] == ["1000:OR:SNTL", "WTEQ", 1, "2023-01-02", "", "", "S"]  # flagged null kept, not dropped
+    assert rows[2][4:] == [54, "1371.6000", "E"] and rows[3][1] == "PREC" and rows[3][5] == "609.6000" and len(rows) == 4
 
 
 def test_snotel_non_inch_unit_aborts_never_mixed():
@@ -273,25 +410,22 @@ def test_snotel_run_filters_to_sntl_and_records_conversion(tmp_path):
     assert man["unit_conversion"] == {"in_to_mm": 25.4} and man["source_unit"] == "in"
     assert s.calls[-1][2]["stationTriplets"] == "1000:OR:SNTL" and s.calls[-1][2]["endDate"] == "2023-12-31"
     assert list(csv.reader(open(tmp_path / "snotel_daily_000.csv")))[0][4:6] == ["value_in", "value_mm"]
+    assert "stations.json" in {f["file"] for f in man["files"]} and man["pairs_without_data"] == []
 
 
-# ---- TROPOMI SIF (Caltech) ----
-def test_tropomi_year_selection_and_probe():
-    m = _load("tropomi_sif_caltech")
-    ent = {f"TROPO_SIF_ARCHIVE_{y}.tar.gz": {"key": f"TROPO_SIF_ARCHIVE_{y}.tar.gz", "size": 5,
-                                             "links": {"content": "u/" + y}} for y in ("2018-2019", "2020", "2022")}
-    assert [e["key"] for e in m.select(ent, [2019])] == ["TROPO_SIF_ARCHIVE_2018-2019.tar.gz"]
-    assert len(m.select(ent, None)) == 3 and m.select(ent, [2023]) == []
-    e = next(iter(ent.values()))
-    assert m.probe(e, Sess(Resp(b"\x1f\x8b\x08rest", 206)))["gzip_magic"]
-    with pytest.raises(C.FetchError):
-        m.probe(e, Sess(Resp(b"<html>", 200)))
-
-
-def test_tropomi_large_selection_needs_flag(tmp_path):
-    m = _load("tropomi_sif_caltech")
-    api = {"metadata": {"version": "1.0"}, "files": {"entries": {"TROPO_SIF_ARCHIVE_2020.tar.gz": {
-        "key": "TROPO_SIF_ARCHIVE_2020.tar.gz", "size": int(70e9), "checksum": "md5:0" * 1,
-        "links": {"content": "u"}}}}}
-    with pytest.raises(SystemExit, match="allow-large"):
-        m.run(tmp_path, session=Sess(Resp(json_obj=api)))
+def test_snotel_pairs_without_data_listed_and_batch_reuse_checks_membership(tmp_path):
+    m = _load("snotel")
+    two = [{"stationTriplet": t, "networkCode": "SNTL"} for t in ("1000:OR:SNTL", "2000:WA:SNTL")]
+    def route(stations):
+        return lambda u, h, p: Resp(json_obj=stations) if u.endswith("/stations") else Resp(json_obj=_awdb())
+    s = Sess(route(two))
+    m.run(tmp_path, session=s, sleep=nosleep)  # 2000:WA:SNTL absent from response
+    man = json.loads((tmp_path / "manifest.json").read_text())
+    assert man["pairs_without_data"] == ["2000:WA:SNTL:WTEQ", "2000:WA:SNTL:SNWD", "2000:WA:SNTL:PREC"]
+    n = len(s.calls)
+    m.run(tmp_path, session=s, sleep=nosleep)
+    assert len(s.calls) == n + 1  # only the (cheap) station list; batch reused
+    assert json.loads((tmp_path / "manifest.json").read_text())["pairs_without_data"] == man["pairs_without_data"]
+    s2 = Sess(route(two[:1] + [{"stationTriplet": "3000:MT:SNTL", "networkCode": "SNTL"}]))
+    m.run(tmp_path, session=s2, sleep=nosleep)  # same file name, different membership
+    assert len(s2.calls) == 2

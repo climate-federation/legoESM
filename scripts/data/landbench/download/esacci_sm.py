@@ -1,5 +1,6 @@
 """ESA CCI Soil Moisture COMBINED v09.2 daily L3S files (CEDA, anonymous HTTPS), 2000-2023.
 COMBINED is the un-gap-filled product (voted). <=4 concurrent connections to the one host.
+Every file (new or existing) must pass validate_nc, else it is deleted and refetched.
 Run: esacci_sm.py --out DIR [--start-year 2000 --end-year 2023] [--limit N]; exits 1 listing any failed day."""
 from __future__ import annotations
 
@@ -14,6 +15,22 @@ from _common import MAX_CONN_PER_HOST, FetchError, fetch, file_entry, read_manif
 
 BASE = "https://dap.ceda.ac.uk/neodc/esacci/soil_moisture/data/daily_files/COMBINED/v09.2"
 VERSION = "COMBINED v09.2"
+
+
+HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
+SM_SHAPE = (1, 720, 1440)
+
+
+def validate_nc(path) -> None:
+    """No server checksum exists: file must start with the HDF5 signature and open as netCDF with `sm` of shape
+    (1, 720, 1440) (header read only). Raises otherwise."""
+    import xarray as xr
+    with open(path, "rb") as f:
+        if f.read(8) != HDF5_MAGIC:
+            raise ValueError(f"{path}: not HDF5/netCDF4")
+    with xr.open_dataset(path) as ds:
+        if tuple(ds["sm"].shape) != SM_SHAPE:
+            raise ValueError(f"{path}: sm shape {ds['sm'].shape} != {SM_SHAPE}")
 
 
 def day_url(d: dt.date) -> str:
@@ -35,7 +52,7 @@ def run(out, y0=2000, y1=2023, limit=None, threads=MAX_CONN_PER_HOST, session=No
     def one(d):
         url = day_url(d)
         try:
-            p = fetch(url, out / str(d.year) / url.rsplit("/", 1)[1], session=session)
+            p = fetch(url, out / str(d.year) / url.rsplit("/", 1)[1], validate=validate_nc, session=session)
             return p, url, None
         except FetchError as e:
             return None, url, str(e)
