@@ -162,7 +162,7 @@ def test_checkpoint_dycore_mismatch_refused(tmp_path):
     with np.load(ck) as z:
         arrs = {k: z[k] for k in z.files}
     arrs["speedy_dt"] = np.asarray(1200.0)
-    bad = tmp_path / "bad_dt.npz"
+    bad = os.path.join(os.path.dirname(ck), "bad_dt.npz")   # beside its run_manifest
     np.savez(bad, **arrs)
     d2 = _driver(tmp_path / "c", 1.0)
     state0, carry0 = d2.state, d2.model.carry
