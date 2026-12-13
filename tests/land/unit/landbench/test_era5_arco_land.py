@@ -10,6 +10,8 @@ import pytest
 import xarray as xr
 import zarr
 
+from legoesm import constants
+
 _REPO = pathlib.Path(__file__).resolve().parents[4]
 VARS = ["2m_temperature", "total_precipitation"]
 
@@ -79,29 +81,47 @@ def test_extract_hour_absent_time_is_missing(m):
         m.extract_hour(ds, np.datetime64("2001-01-01T00"), VARS, idx)
 
 
-def test_extract_hour_read_error_retried_then_missing(m, monkeypatch):
+def test_extract_hour_read_error_retried_then_raises(m, monkeypatch):
     ds = _ds()
     idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
-    calls = []
-    real = m._read
+    calls, sleeps = [], []
 
     def bad(ds_, v, t):
         calls.append(1)
         raise OSError("boom")
 
     monkeypatch.setattr(m, "_read", bad)
-    monkeypatch.setattr(m.time, "sleep", lambda s: None)
-    with pytest.raises(m.MissingHour):
+    monkeypatch.setattr(m.time, "sleep", sleeps.append)
+    with pytest.raises(OSError):  # transient failure must NOT become a recorded gap
         m.extract_hour(ds, np.datetime64("2000-01-01T00"), VARS, idx)
-    assert len(calls) == m.RETRIES
-    monkeypatch.setattr(m, "_read", real)
+    assert len(calls) == m.RETRIES == 6
+    assert sleeps == [1, 2, 4, 8, 16] and max(sleeps) <= 60
+
+
+def test_backoff_capped_at_60(m):
+    assert [m._backoff(k) for k in (0, 5, 6, 10)] == [1, 32, 60, 60]
+
+
+def test_misspelled_variable_raises(m, monkeypatch):
+    ds = _ds()
+    idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
+    sleeps = []
+    monkeypatch.setattr(m.time, "sleep", sleeps.append)
+    with pytest.raises(KeyError, match="not in the source"):
+        m.extract_hour(ds, np.datetime64("2000-01-01T00"), ["2m_temprature"], idx)
+    assert sleeps == []  # fails at once, not after retries
 
 
 def _make(m, tmp_path, ds, start="2000-01-01", end="2000-01-02T23"):
     idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
     path = tmp_path / "s.zarr"
-    m.create_store(path, ds, VARS, idx, pd.date_range(start, end, freq="h"), source="synthetic")
+    m.create_store(path, ds, VARS, idx, pd.date_range(start, end, freq="h"), source="synthetic",
+                   fingerprint="fp")
     return path, idx
+
+
+def _fill(m, path, ds, idx, start="2000-01-01", end="2000-01-02T23", **kw):
+    return m.fill_range(path, ds, VARS, idx, start, end, source="synthetic", fingerprint="fp", **kw)
 
 
 def test_store_layout_and_coords(m, tmp_path):
@@ -111,7 +131,7 @@ def test_store_layout_and_coords(m, tmp_path):
     assert st[VARS[0]].dims == ("time", "cell")
     raw = xr.open_zarr(path, consolidated=False, mask_and_scale=False)
     assert raw[VARS[0]].dtype == np.int16 and raw[VARS[0]].attrs["_FillValue"] == -32768
-    assert raw[VARS[0]].attrs["scale_factor"] == 0.01 and raw[VARS[0]].attrs["add_offset"] == 273.15
+    assert raw[VARS[0]].attrs["scale_factor"] == 0.01 and raw[VARS[0]].attrs["add_offset"] == constants.T_freeze
     assert st.sizes == {"time": 48, "cell": 3}
     np.testing.assert_array_equal(st.lat.values, [10.0, 0.0, -10.0])
     np.testing.assert_array_equal(st.lon.values, [90.0, 180.0, 270.0])
@@ -122,7 +142,7 @@ def test_store_layout_and_coords(m, tmp_path):
 def test_fill_writes_values_and_resume_skips(m, tmp_path, monkeypatch):
     ds = _ds()
     path, idx = _make(m, tmp_path, ds)
-    n = m.fill_range(path, ds, VARS, idx, "2000-01-01", "2000-01-02T23", threads=2)
+    n = _fill(m, path, ds, idx, threads=2)
     assert n == 48
     st = xr.open_zarr(path)
     for v in VARS:
@@ -131,7 +151,7 @@ def test_fill_writes_values_and_resume_skips(m, tmp_path, monkeypatch):
     assert (zarr.open_group(path)["hour_status"][:] == 1).all()
     seen = []
     monkeypatch.setattr(m, "extract_hour", lambda *a, **k: seen.append(1))
-    assert m.fill_range(path, ds, VARS, idx, "2000-01-01", "2000-01-02T23", threads=2) == 0
+    assert _fill(m, path, ds, idx, threads=2) == 0
     assert seen == []
 
 
@@ -140,14 +160,14 @@ def test_partial_block_is_redone(m, tmp_path):
     path, idx = _make(m, tmp_path, ds)
     g = zarr.open_group(path)
     g["hour_status"][0:24] = 1  # day 1 done, day 2 not -> only unfinished day redone
-    n = m.fill_range(path, ds, VARS, idx, "2000-01-01", "2000-01-02T23", threads=2, block="D")
+    n = _fill(m, path, ds, idx, threads=2, block="D")
     assert n == 24
 
 
 def test_missing_hour_recorded_not_zero_filled(m, tmp_path):
     ds = _ds(nan_hours=(7,))
     path, idx = _make(m, tmp_path, ds)
-    m.fill_range(path, ds, VARS, idx, "2000-01-01", "2000-01-02T23", threads=2)
+    _fill(m, path, ds, idx, threads=2)
     g = zarr.open_group(path)
     assert g["hour_status"][7] == m.MISSING and (g["hour_status"][:7] == 1).all()
     st = xr.open_zarr(path)
@@ -169,9 +189,9 @@ def test_create_store_rejects_mismatched_existing(m, tmp_path):
     ds = _ds()
     path, idx = _make(m, tmp_path, ds)
     with pytest.raises(ValueError):
-        m.create_store(path, ds, VARS, idx[:1], pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x")
+        m.create_store(path, ds, VARS, idx[:1], pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x", fingerprint="fp")
     # identical re-create is a no-op
-    m.create_store(path, ds, VARS, idx, pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x")
+    m.create_store(path, ds, VARS, idx, pd.date_range("2000-01-01", "2000-01-02T23", freq="h"), source="x", fingerprint="fp")
 
 
 PACKED = [
@@ -182,7 +202,6 @@ PACKED = [
 
 def test_pack_table_is_the_voted_one(m):
     from legoesm import constants
-    assert constants.T_freeze == 273.15
     assert m.PACK == {
         "2m_temperature": (0.01, constants.T_freeze), "2m_dewpoint_temperature": (0.01, constants.T_freeze),
         "surface_pressure": (2.0, 77500.0), "10m_u_component_of_wind": (0.005, 0.0),
@@ -213,3 +232,140 @@ def test_pack_out_of_range_raises_no_clip(m, v):
 def test_pack_uses_round_half_even(m):
     sc, off = m.PACK["10m_u_component_of_wind"]
     assert list(m.pack("10m_u_component_of_wind", np.array([0.5 * sc, 1.5 * sc, 2.5 * sc]))) == [0, 2, 2]
+
+
+# ---- fix round 1 ----
+def test_fill_refuses_unaligned_range(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    for start, end in [("2000-01-01T01", "2000-01-02T23"), ("2000-01-01T00", "2000-01-02T10")]:
+        with pytest.raises(ValueError, match="aligned"):
+            _fill(m, path, ds, idx, start=start, end=end, threads=2)
+    assert (zarr.open_group(path)["hour_status"][:] == 0).all()
+    _fill(m, path, ds, idx, end="2000-01-02T23", threads=2)  # aligned; also ends at n_time
+
+
+def test_init_refuses_start_not_at_00utc(m, tmp_path):
+    ds = _ds()
+    idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
+    with pytest.raises(ValueError, match="00 UTC"):
+        m.create_store(tmp_path / "x.zarr", ds, VARS, idx, pd.date_range("2000-01-01T03", periods=48, freq="h"),
+                       source="s", fingerprint="fp")
+    assert not (tmp_path / "x.zarr").exists()
+
+
+def test_array_fill_value_is_fill_code_so_absent_chunk_is_nan(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    assert all(zarr.open_group(path)[v].fill_value == -32768 for v in VARS)
+    assert np.isnan(xr.open_zarr(path, consolidated=False)[VARS[0]].values).all()  # nothing written yet
+
+
+def test_audit_detects_deleted_chunk(m, tmp_path):
+    import shutil
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    _fill(m, path, ds, idx, threads=2)
+    assert m.audit(path) == []
+    shutil.rmtree(path / VARS[1] / "c" / "1")  # second time chunk (hours 24-47) of one variable
+    with pytest.raises(RuntimeError, match="chunk"):
+        m.audit(path)
+
+
+def test_interrupted_init_is_not_accepted(m, tmp_path):
+    import shutil
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    shutil.rmtree(path / "hour_status")  # what a crash between template and hour_status would leave
+    with pytest.raises(ValueError):
+        m.create_store(path, ds, VARS, idx, pd.date_range("2000-01-01", "2000-01-02T23", freq="h"),
+                       source="synthetic", fingerprint="fp")
+
+
+def test_init_leaves_no_partial_store_on_failure(m, tmp_path, monkeypatch):
+    ds = _ds()
+    idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
+    def boom(*a, **k):
+        raise RuntimeError("crash")
+
+    monkeypatch.setattr(zarr.Group, "create_array", boom)  # crash after the coords are written
+    with pytest.raises(RuntimeError):
+        m.create_store(tmp_path / "y.zarr", ds, VARS, idx, pd.date_range("2000-01-01", periods=48, freq="h"),
+                       source="s", fingerprint="fp")
+    assert not (tmp_path / "y.zarr").exists()
+
+
+def test_read_failure_is_fatal_block_stays_unwritten(m, tmp_path, monkeypatch):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    monkeypatch.setattr(m, "_read", lambda *a: (_ for _ in ()).throw(OSError("net")))
+    monkeypatch.setattr(m.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        _fill(m, path, ds, idx, threads=2)
+    assert (zarr.open_group(path)["hour_status"][:] == 0).all()
+
+
+def test_hour_absent_from_arco_axis_is_missing(m, tmp_path):
+    ds = _ds(n_hours=24)  # ARCO "axis" ends after day 1
+    path, idx = _make(m, tmp_path, ds)
+    _fill(m, path, ds, idx, threads=2)
+    s = zarr.open_group(path)["hour_status"][:]
+    assert (s[:24] == 1).all() and (s[24:] == m.MISSING).all()
+
+
+def test_fill_refuses_idx_mismatch(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    with pytest.raises(ValueError, match="cell_index"):
+        _fill(m, path, ds, idx[:-1], threads=2)
+
+
+def test_fill_refuses_url_or_fingerprint_mismatch(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    with pytest.raises(ValueError, match="source"):
+        m.fill_range(path, ds, VARS, idx, "2000-01-01", "2000-01-02T23", source="other", fingerprint="fp")
+    with pytest.raises(ValueError, match="fingerprint"):
+        m.fill_range(path, ds, VARS, idx, "2000-01-01", "2000-01-02T23", source="synthetic", fingerprint="zz")
+
+
+def test_fill_refuses_wrong_dims(m, tmp_path):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    bad = ds.assign({VARS[0]: ds[VARS[0]].transpose("time", "longitude", "latitude")})
+    with pytest.raises(ValueError, match="dims"):
+        _fill(m, path, bad, idx, threads=2)
+
+
+def test_fingerprint_ignores_volatile_root_attrs(m):
+    a = {"metadata": {".zattrs": {"last_updated": "x"}, "t/.zarray": {"shape": [1]}}}
+    b = {"metadata": {".zattrs": {"last_updated": "y"}, "t/.zarray": {"shape": [1]}}}
+    c = {"metadata": {".zattrs": {"last_updated": "x"}, "t/.zarray": {"shape": [2]}}}
+    f = m.canonical_fingerprint
+    assert f(a) == f(b) != f(c)
+
+
+def test_interrupted_block_is_redone_with_correct_values(m, tmp_path, monkeypatch):
+    ds = _ds()
+    path, idx = _make(m, tmp_path, ds)
+    real = m.extract_hour
+
+    def flaky(ds_, t, vars, idx_):
+        if t == np.datetime64("2000-01-02T05"):
+            raise RuntimeError("interrupted")
+        return real(ds_, t, vars, idx_)
+
+    monkeypatch.setattr(m, "extract_hour", flaky)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        _fill(m, path, ds, idx, threads=2, block="D")
+    g = zarr.open_group(path)
+    assert (g["hour_status"][:24] == 1).all() and (g["hour_status"][24:] == 0).all()
+    g[VARS[0]][24:48] = np.int16(123)  # debris: data written, status not (crash between the two writes)
+    monkeypatch.setattr(m, "extract_hour", real)
+    assert _fill(m, path, ds, idx, threads=2, block="D") == 24
+    st = xr.open_zarr(path, consolidated=False)
+    assert (zarr.open_group(path)["hour_status"][:] == 1).all()
+    for v in VARS:
+        ref = ds[v].values.reshape(48, -1)[:, idx]
+        assert np.abs(st[v].values - ref).max() <= m.PACK[v][0] / 2 * (1 + 1e-6) + 1e-6
+    assert m.audit(path) == []
