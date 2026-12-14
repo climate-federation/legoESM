@@ -652,6 +652,8 @@ def _level(c, opts, sw, carry, x):
     zphi = c["zkphi1"] * hlp * _powi3(1.0 - hlp)
     qnc3dg = x["qnc3d"] if opts["use3dcdnc"] else x["qnc"]
     omt = 1.0 - ztau
+    # D28: a zero droplet number only where autoconversion is gated off -> 1 (forward identical)
+    qnc3dg = sw.safe(qnc3dg, (qnc3dg > 0.0) | _on(sb))
     scau = c["zconst"] * qcg * qcg * qcg * qcg / (qnc3dg * qnc3dg) * (1.0 + zphi / (omt * omt))
     scac = c["zkcac"] * qcg * qrg * _powi4(ztau / (ztau + c["zkphi3"]))
     scau, scac = w(sb, scau, zero), w(sb, scac, zero)
@@ -668,7 +670,11 @@ def _level(c, opts, sw, carry, x):
     qc_ge_qc0 = sw.gt("presence_rel_width", qcg >= c["qc0"], qcg - c["qc0"], jnp.maximum(c["qc0"], zqmin))
     sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c["zcsg"] * qcg * zeln3o4qsk, zero)
     zscmax = qcg * zdtr
+    hom3 = _and(llqc, _not(t_gt_thn))
+    scfrz = w(hom3, zscmax, zero)
     zscsum = scau + scac + srim + srim2 + sshed
+    if sw.diff:   # D26: homogeneous freezing joins the cloud-water limiter (zcorr = 1 where hard hom3)
+        zscsum = zscsum + scfrz
     den = sw.max(zscmax, zscsum)
     if sw.diff:   # limiter applied everywhere (lim3): no water and no sinks -> no correction
         zcorr = jnp.where(den > 0.0, zscmax / jnp.where(den > 0.0, den, 1.0), 1.0)
@@ -683,8 +689,8 @@ def _level(c, opts, sw, carry, x):
     srim, srim2 = w(lim3, zcorr * srim, srim), w(lim3, zcorr * srim2, srim2)
     sshed = w(lim3, zcorr * sshed, sshed)
     sconsg = w(lim3, sw.min(sconsg, srim + zssmax), sconsg)
-    hom3 = _and(llqc, _not(t_gt_thn))
-    scfrz = w(hom3, zscmax, zero)
+    if sw.diff:
+        scfrz = zcorr * scfrz
     srfrz = w(hom3, zsrmax, srfrz)
     snuc = w(_and(llqc, sw.tle(tg <= c["t_hetnuc"], tg - c["t_hetnuc"]), _not(llqi)), snuc_val, snuc)
     l_red = _and(llqc, ~first, ~last)
@@ -714,7 +720,12 @@ def _level(c, opts, sw, carry, x):
     sagg2 = w(ci, zeff * qig * c["zcagg_g"] * zelnrimexp_g, zero)
     siau = w(ci, zeff * c["zciau"] * sw.pos(_fmax(qig - c["qi0"], 0.0), qig - c["qi0"],
                                             jnp.abs(qig) + jnp.abs(c["qi0"])), zero)
-    zmi = sw.max(c["zmi0"], sw.min(rhog * qig / znin, c["zmimax"]))
+    if sw.diff:   # D28: zero nuclei -> the oracle's inf/cap = zmimax, without inf in the gradient
+        okn = znin > 0.0
+        zmi = sw.max(c["zmi0"], jnp.where(okn, sw.min(rhog * qig / jnp.where(okn, znin, 1.0), c["zmimax"]),
+                                          c["zmimax"]))
+    else:
+        zmi = _fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"]))
     znid = rhog * qig / zmi
     kdep = zcidep * znid * _exp(c["dep_exp"] * _log(zmi))
     sidep_c = kdep * zqvsidiff
@@ -779,7 +790,8 @@ def _level(c, opts, sw, carry, x):
     sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))
 
     # Section 6: rain evaporation (:1293-1320)
-    l6 = _and(llqr, sw.le("comparison_rel_width", qvg + qcg <= zqvsw, qvg + qcg - zqvsw,
+    # D27: the ramp sits on the subsaturated side (no negative evaporation)
+    l6 = _and(llqr, sw.gt("comparison_rel_width", qvg + qcg <= zqvsw, zqvsw - (qvg + qcg),
                           jnp.abs(qvg + qcg) + jnp.abs(zqvsw)))
     zx1 = 1.0 + zbev * _exp(c["zbevxp"] * lnqrk)
     temp_c = tg - t0

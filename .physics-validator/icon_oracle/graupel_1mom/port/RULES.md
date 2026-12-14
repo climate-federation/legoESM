@@ -67,6 +67,14 @@ sublimation floors) unconditionally; the oracle gates them with IFs whose limite
 D24 gap scale = whole-fixture max |hard| per array (per-column scale gave 1e292 ratios on
 ~0 arrays) — a/a/a. D25 all-fields-default gap recorded (not asserted) — a/a/a.
 
+D26 differentiable mode adds homogeneous freezing scfrz to the cloud-water limiter sum and
+scales it by zcorr (hard form identical: zcorr = 1 where scfrz is non-zero) — a/a/a.
+D27 rain-evaporation gate ramps on the subsaturated side (no negative evaporation) — a/a/a.
+D28 forward-identical double-where guards for zero droplet number (masked autoconversion)
+and zero nuclei (ice mass cap) — author a, GLM b, codex b -> b. D29 record (no code): `>=`
+gates false at exact equality, snow-deposition cap blend inside the band, final MAX(0,x)
+shaving — a/a/a.
+
 D11 five width fields by switch family (presence, temperature, limiter, positive part,
 comparison); the three RULE 5 tests per field — a/a/a. D12 band-limited C1 helpers of
 `legoesm.core.smooth`, exact outside the band (step_rel, min_rel/max_rel,
