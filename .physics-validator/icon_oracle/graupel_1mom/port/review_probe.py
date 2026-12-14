@@ -68,9 +68,9 @@ _PATCHES = [
 ]
 
 
-def instrumented():
+def instrumented(extra=()):
     src = Path(ig.__file__).read_text()
-    for a, b in _PATCHES:
+    for a, b in list(_PATCHES) + list(extra):
         if src.count(a) != 1:
             raise RuntimeError(f"patch anchor found {src.count(a)} times: {a[:60]!r}")
         src = src.replace(a, b)
@@ -163,7 +163,7 @@ def grad_nan(fdir, input_nc):
     cases = [("icon_input x64", arrays, m["init"], m["opts"], None)]
     base = _case(fdir, "base")
     sub = {k: v[:8] for k, v in base[0].items()}
-    for dt_, tiny in ((np.float32, 1e-25), (np.float64, 1e-200)):
+    for dt_, tiny in ((np.float64, 1e-200),):
         a = {k: np.asarray(v, dtype=dt_) for k, v in sub.items()}
         a["qc"] = a["qc"].copy()
         a["qr"] = a["qr"].copy()
@@ -187,6 +187,48 @@ def grad_nan(fdir, input_nc):
         if lev is not None:
             extra = f"; dqc_out/dqc_in at lev {lev}: {np.asarray(g['qc'])[:, lev][:3]}"
         print(f"RESULT codex_C3 {label}: forward finite {np.isfinite(fwd)}; non-finite grad cells {bad}{extra}")
+
+
+_GUARDS = {
+    "G1_tau": ("        ok = qcr > 0.0\n", "        ok = (qcr > 0.0) & _on(sb)\n"),
+    "G2_qc_limiter": ("        zcorr = jnp.where(den > 0.0, zscmax / jnp.where(den > 0.0, den, 1.0), 1.0)\n",
+                      "        _okd = (den > 0.0) & _on(llqc)\n"
+                      "        zcorr = jnp.where(_okd, zscmax / jnp.where(_okd, den, 1.0), 1.0)\n"),
+}
+
+
+def localize(fdir, input_nc):
+    """Non-finite gradient count on the real ICON input with candidate guards applied."""
+    import oracle as orc
+    meta = json.loads((Path(fdir) / "meta.json").read_text())
+    m = meta["icon_input_graupel_2"]
+    arrays = {k: v for k, v in orc.driver_arrays(orc.read_driver_input(input_nc)).items()
+              if k in ig.IconGraupelFields._fields}
+    st_keys = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
+    coefs = ig.icon_graupel_coefficients(sg.config_of(m["init"]))
+    st = sg.static_of(m["init"], m["opts"])
+    f0 = {k: jnp.asarray(v) for k, v in arrays.items()}
+    sub = np.abs(np.asarray(arrays["qc"]))
+    print(f"RESULT codex_C3 icon_input qc: cells 0<qc<1e-154 {int(((sub > 0) & (sub < 1e-154)).sum())}, "
+          f"subnormal {int(((sub > 0) & (sub < 2.2250738585072014e-308)).sum())}", flush=True)
+    for label, keys in (("none", ()), ("G1", ("G1_tau",)), ("G2", ("G2_qc_limiter",)), ("G1+G2", ("G1_tau", "G2_qc_limiter"))):
+        mod = instrumented([_GUARDS[k] for k in keys])
+
+        def loss(d):
+            f = ig.IconGraupelFields(**dict(f0, **{k: f0[k] + d[k] for k in st_keys}))
+            out = mod.icon_graupel(f, coefs, zdt=m["opts"]["zdt"], qi0=0.0, qc0=0.0, widths=DEF, **st)
+            return sum(jnp.sum(getattr(out, k)) for k in st_keys) + jnp.sum(out.prr_gsp + out.prs_gsp)
+        d0 = {k: jnp.zeros_like(f0[k]) for k in st_keys}
+        g = jax.jit(jax.grad(loss))(d0)
+        bad = {k: int((~np.isfinite(np.asarray(v))).sum()) for k, v in g.items()}
+        fwd = mod.icon_graupel(ig.IconGraupelFields(**f0), coefs, zdt=m["opts"]["zdt"], qi0=0.0, qc0=0.0,
+                               widths=DEF, **st)
+        ref = ig.icon_graupel(ig.IconGraupelFields(**f0), coefs, zdt=m["opts"]["zdt"], qi0=0.0, qc0=0.0,
+                              widths=DEF, **st)
+        same = all(np.array_equal(np.asarray(getattr(fwd, k)), np.asarray(getattr(ref, k)))
+                   for k in ig.IconGraupelFields._fields)
+        print(f"RESULT codex_C3 localize guards={label}: non-finite grad cells {bad}; forward bitwise vs module {same}",
+              flush=True)
 
 
 def zero_clip_grad(fdir):
@@ -292,6 +334,8 @@ def main():
         empty_slice_oracle(a.fixture_dir, a.lib)
     if "grad" in only:
         grad_nan(a.fixture_dir, a.input)
+    if "localize" in only:
+        localize(a.fixture_dir, a.input)
     if "vacuity" in only:
         vjp_vacuity(a.fixture_dir)
     return 0
