@@ -14125,8 +14125,12 @@ class ModelDriver:
                 # the compiled pipeline already builds with it, this lane used
                 # the radiation-module default (gridaudit 2026-10-09).
                 gray=GrayRadiationConfig(S_0=cfg.S_0),
+                # sfc_emissivity: the run's open-water emissivity, as on the
+                # cube/general lane (#2826); omitting it used the radiation
+                # module's own default (0.98) whatever the config said.
                 rrtmgp=rrtmgp_config_from_experiment(
                     cfg, compute_fp32=_rrtmgp_fp32,
+                    sfc_emissivity=cfg.sfc_emissivity,
                     include_clouds=(_cloud_scheme != "none")),
                 cloud_scheme=_cloud_scheme,
                 # Tuned cloud scalars (rh_crit / q_c_diagnostic / Xu-Randall)
