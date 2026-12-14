@@ -1863,13 +1863,13 @@ def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw):
     a smooth step can go negative only where the oracle's own step leaves a
     margin below (w/4) DTIME/DP of the donor (<= 9e-3 for DP = 100 Pa,
     DTIME = 3600 s at the default w = 1e-3 Pa/s)."""
-    ab_ = _face_outflow(o, uw)  # kfsw: E16
-    frdp = _FRDP * dp_lo  # kfsw: S
+    ab_ = _face_outflow(o, uw)
+    frdp = _FRDP * dp_lo
     lim = b & (ab_ * timec > frdp)  # kfsw: E16
     dtt = jnp.where(lim, jnp.minimum(dtt, frdp / _sd(ab_, lim)), dtt)  # kfsw: E16
     if uw is not None:  # kfsw: S
-        ex = ab_ - jnp.abs(o)
-        frdp2 = _FRDP * dp_up  # kfsw: S
+        ex = ab_ - jnp.abs(o)  # kfsw: E16
+        frdp2 = _FRDP * dp_up
         lim2 = b & (ex * timec > frdp2)  # kfsw: E16
         dtt = jnp.where(lim2, jnp.minimum(dtt, frdp2 / _sd(ex, lim2)), dtt)  # kfsw: E16
     return dtt
@@ -2428,7 +2428,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
             omg, dtt = cc
             b = (NK >= 2) & (NK <= LTOPD)  # kfsw: C-LTOP
             o = omg[NK - 1] - DP[NK - 1] * DOMGDP[NK - 1]  # kfsw: S
-            dtt = _substep_limit(dtt, o, DP[NK - 1], DP[NK], TIMEC, b, uw)
+            dtt = _substep_limit(dtt, o, DP[NK - 1], DP[NK], TIMEC, b, uw)  # kfsw: S
             return (_put(omg, NK, o, b), dtt)  # kfsw: C-LTOP
 
         OMG, DTT = _scan_levels(omg_body, (c["OMG"], TIMEC), 1, KX)
