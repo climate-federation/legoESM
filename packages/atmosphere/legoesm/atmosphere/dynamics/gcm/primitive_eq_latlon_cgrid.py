@@ -774,6 +774,28 @@ def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None):
     return -dK / jnp.asarray(constants.c_pd, dK.dtype)
 
 
+def polar_band_limit_heat(H, dp, grid, polar_mask):
+    """Polar-filter projection of a heating ``H`` [K/s or K] that keeps
+    each latitude row's layer heat (issue #2819):
+
+        P(H) = F(H) + sum_i dp_i (H_i - F(H)_i) / sum_i dp_i,
+
+    ``F`` the polar filter, sums along longitude per row and level (the cell
+    area is constant along a row).  The correction is a zonal (k = 0)
+    constant, so ``P(H)`` has no power above the row's cutoff, and
+    ``sum_i dp_i P(H)_i = sum_i dp_i H_i`` exactly, also where ``dp`` varies
+    zonally (terrain).  Plain ``F(H)`` loses ``sum dp (H - F(H))`` there;
+    ``F(dp H) / dp`` keeps the sum but re-injects power above the cutoff.
+    The zonal means go through :func:`fourier_filter_3d` with a k = 0 mask,
+    so a longitude-split run reuses the filter's own gather."""
+    F = fourier_filter_3d(H, grid, polar_mask)
+    m0 = jnp.zeros_like(polar_mask).at[:, 0].set(1)
+
+    def zonal_mean(x):
+        return fourier_filter_3d(x, grid, m0)
+    return F + zonal_mean(dp * (H - F)) / zonal_mean(dp)
+
+
 def frictional_heating_active(config) -> bool:
     """Static: frictional heating on AND some momentum damping active."""
     return bool(config.frictional_heating) and (
@@ -1712,6 +1734,19 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                      if _heat else self.config)
         _lat_pad = geom_pads[0] if geom_pads is not None else None
 
+        def _layer_dp(p_s):
+            if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+                return dp_from_hybrid(sigma_coord, p_s)
+            return p_s[..., jnp.newaxis] * sigma_coord.dsigma.astype(p_s.dtype)
+
+        def _band_limit(H, p_s):
+            # #2819: the heat must not bypass the polar filter (every other
+            # T tendency is filtered, so nothing would damp its power above
+            # the cutoff); projected keeping each row's layer heat.
+            if polar_mask is None:
+                return H
+            return polar_band_limit_heat(H, _layer_dp(p_s), grid, polar_mask)
+
         def tendency_aux(s):
             """``(tendency, aux)``; aux = (D_u, D_v, H) [m/s^2, K/s], the
             delivered damping increment and its heat (``None`` if off)."""
@@ -1806,9 +1841,9 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
 
             aux = None
             if _heat:
-                H = latlon_frictional_heating(
+                H = _band_limit(latlon_frictional_heating(
                     s.u, s.v, D_u, D_v, grid,
-                    lat_pad=_lat_pad).astype(dT.dtype)
+                    lat_pad=_lat_pad), s.p_s).astype(dT.dtype)
                 dT = dT + H
                 aux = (D_u.astype(du.dtype), D_v.astype(dv.dtype), H)
             return CGridLatLonHydrostaticState(
@@ -1919,10 +1954,13 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # kernels).  Pinned by
             # test_latlon_frictional_heating.py::test_fp32_storage_loss_bound.
             aD_u, aD_v, aH = heat_acc
-            dT_W = latlon_frictional_heating(
+            # under the polar filter the step's total heat is P(dT_W) on the
+            # end-of-step dp (aH is already projected): band-limited, and
+            # each row's layer heat is the trapezoidal work exactly (#2819)
+            dT_W = _band_limit(latlon_frictional_heating(
                 0.5 * (state_c.u + state_new.u),
                 0.5 * (state_c.v + state_new.v),
-                aD_u, aD_v, grid, lat_pad=_lat_pad)
+                aD_u, aD_v, grid, lat_pad=_lat_pad), state_new.p_s)
             state_new = state_new._replace(
                 T=state_new.T + (dT_W - aH).astype(state_new.T.dtype))
 

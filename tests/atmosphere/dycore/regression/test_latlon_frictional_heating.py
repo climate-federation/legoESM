@@ -218,15 +218,17 @@ def test_run_amip_cli_and_yaml_round_trip():
 @pytest.mark.parametrize("policy", ["fp64", "mixed_fp64_storage"])
 def test_polar_filter_heat_matches_delivered_damping(policy):
     """Under the polar filter the heat returns the KE the FILTERED damping
-    removes, placed cell by cell and not re-filtered (codex r1 HIGH, r2
-    MEDIUM): a k = 1 (kept) + k = 6 (removed) zonal wind in the polar rows,
-    damped by the top sponge only, with a tracer (tracer-mass RK wrapper).
-    One small RK3 step:
+    removes (codex r1 HIGH, r2 MEDIUM), band-limited like every other T
+    tendency (#2819): a k = 1 (kept) + k = 6 (removed) zonal wind in the
+    polar rows, damped by the top sponge only, with a tracer (tracer-mass RK
+    wrapper).  One small RK3 step:
     (a) budget: heat energy H = E(heat on) - E(heat off) cancels the damping
         work W = KE(damping, heat off) - KE(no damping) to O(dt);
-    (b) placement: T(heat on) - T(heat off) = dt * heat of the filtered
-        damping increment, cellwise; the same heat passed through the dT
-        filter, or heat of the raw increment, misses by > 10 %."""
+    (b) placement: T(heat on) - T(heat off) = dt * the polar-filtered heat
+        of the filtered damping increment (flat p_s: the row-heat
+        correction of ``polar_band_limit_heat`` is zero); the cellwise
+        unfiltered heat (the pre-#2819 placement), or heat of the raw
+        increment, misses by > 10 %."""
     import jax.numpy as jnp
     from legoesm import constants
     from legoesm.grids.latlon import create_latlon_grid
@@ -297,17 +299,105 @@ def test_polar_filter_heat_matches_delivered_damping(policy):
     F_u = jnp.concatenate([du_int, pad_lon_cgrid(du_int, halo=1)[:, -1:]],
                           axis=1)
     F_v = fourier_filter_3d(D_v, grid, m._polar_mask_v)
-    want = dt * np.asarray(latlon_frictional_heating(st64.u, st64.v, F_u, F_v,
-                                                     grid))
+    cellwise = dt * np.asarray(latlon_frictional_heating(st64.u, st64.v,
+                                                         F_u, F_v, grid))
+    want = dt * np.asarray(fourier_filter_3d(
+        jnp.asarray(cellwise / dt), grid, m._polar_mask))
     scale = np.abs(want).max()
     assert scale > 0.0
     np.testing.assert_allclose(dT_step, want, rtol=0, atol=1e-3 * scale)
-    refiltered = dt * np.asarray(fourier_filter_3d(
-        jnp.asarray(want / dt), grid, m._polar_mask))
-    assert np.abs(refiltered - want).max() > 0.1 * scale
+    assert np.abs(cellwise - want).max() > 0.1 * scale
     raw = dt * np.asarray(latlon_frictional_heating(st64.u, st64.v, D_u, D_v,
                                                     grid))
     assert np.abs(raw - want).max() > 0.1 * scale
+
+
+def test_polar_filtered_heat_stays_band_limited():
+    """#2819: with the polar filter on, every T tendency is filtered, so
+    nothing damps T power above a row's cutoff; the frictional heat must not
+    inject any.  Full model steps (dynamics + del-4 + div-4 + sponge +
+    heating, hybrid levels over zonally varying terrain) from a T, u, v, p_s
+    band-limited to the masks: T power above the cutoff stays at round-off.
+    Pre-fix (cellwise unfiltered heat) it reaches ~1e-4 K here."""
+    import jax.numpy as jnp
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonHydrostaticState, CGridLatLonPrimitiveEquationConfig,
+        CGridLatLonPrimitiveEquationModel)
+    n_lat, n_lon, nlev = 18, 36, _NLEV
+    grid = create_latlon_grid(n_lat, n_lon)
+    coord = _coord("hybrid")
+    lon = np.asarray(grid.lon)
+    lat = np.asarray(grid.lat)
+    lon_u = np.concatenate([lon - 0.5 * grid.dlon,
+                            [lon[-1] + 0.5 * grid.dlon]])
+    lon_v_lat = np.concatenate([[-np.pi / 2], 0.5 * (lat[1:] + lat[:-1]),
+                                [np.pi / 2]])
+    # k <= 1 everywhere: inside every row's kept band (the mask keeps k <= 1
+    # in the polar rows at dt = 1800 s)
+    jet = np.cos(lat)[:, None, None]
+    u = 30.0 * jet * (1.0 + 0.3 * np.cos(lon_u))[None, :, None] \
+        * np.ones((1, 1, nlev))
+    u[:, -1] = u[:, 0]
+    v = (5.0 * np.cos(lon_v_lat)[:, None, None]
+         * np.sin(lon)[None, :, None] * np.ones((1, 1, nlev)))
+    v[0] = v[-1] = 0.0
+    T = 250.0 + 5.0 * np.cos(lon)[None, :, None] * np.ones((n_lat, 1, nlev))
+    p_s = 9.5e4 * (1.0 + 0.05 * np.cos(lon))[None, :] * np.ones((n_lat, 1))
+    st = CGridLatLonHydrostaticState(
+        u=jnp.asarray(u), v=jnp.asarray(v), T=jnp.asarray(T),
+        p_s=jnp.asarray(p_s), phis=jnp.zeros((n_lat, n_lon)), tracers={})
+    dt = 300.0
+    cfg = CGridLatLonPrimitiveEquationConfig(
+        A_h=0.0, nu_del4=1.0e15, nu_div4_scale=1.0, sponge_coeff=1.0e-4,
+        sponge_width_m=60000.0, use_polar_filter=True, fix_mass=False,
+        frictional_heating=True)
+    m = CGridLatLonPrimitiveEquationModel(grid, coord, cfg, dt=1800.0)
+    out = 1.0 - np.asarray(m._polar_mask)[:, :, None]
+    assert out.sum() > 0.0
+
+    def above_cutoff(T_):
+        hat = np.fft.rfft(np.asarray(T_, np.float64), axis=1)
+        return float(np.abs(hat * out).max()) * 2.0 / n_lon   # [K] amplitude
+    assert above_cutoff(st.T) < 1e-10
+    s = st
+    for _ in range(4):
+        s = m.step(s, dt)
+    assert np.all(np.isfinite(np.asarray(s.T)))
+    assert np.abs(np.asarray(s.T) - T).max() > 1e-3   # the step did act
+    assert above_cutoff(s.T) < 1e-10, above_cutoff(s.T)
+
+
+def test_band_limit_projection_keeps_row_heat_over_terrain():
+    """``polar_band_limit_heat`` keeps each row's layer heat sum(dp H) where
+    dp correlates with a removed mode (plain F(H) loses it: the test fails
+    on that form) and leaves no power above the cutoff."""
+    import jax.numpy as jnp
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.polar_filter import (compute_polar_filter_mask,
+                                            fourier_filter_3d)
+    from legoesm.grids.vertical import dp_from_hybrid
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        polar_band_limit_heat)
+    n_lat, n_lon = 18, 36
+    grid = create_latlon_grid(n_lat, n_lon)
+    coord = _coord("hybrid")
+    mask = compute_polar_filter_mask(grid, dt=1800.0)
+    lon = np.asarray(grid.lon)
+    # terrain carrying k = 6, removed in the polar rows
+    p_s = 9.0e4 * (1.0 + 0.1 * np.cos(6 * lon))[None, :] * np.ones((n_lat, 1))
+    dp = dp_from_hybrid(coord, jnp.asarray(p_s))
+    rng = np.random.default_rng(0)
+    H = jnp.asarray(rng.standard_normal((n_lat, n_lon, _NLEV))
+                    + np.cos(6 * lon)[None, :, None])
+    P = polar_band_limit_heat(H, dp, grid, mask)
+    row = lambda x: np.asarray(jnp.sum(dp * x, axis=1))
+    np.testing.assert_allclose(row(P), row(H), rtol=1e-13,
+                               atol=1e-13 * np.abs(row(H)).max())
+    F = fourier_filter_3d(H, grid, mask)
+    assert np.abs(row(F) - row(H)).max() > 1e-3 * np.abs(row(H)).max()
+    hat = np.fft.rfft(np.asarray(P), axis=1) * (1.0 - np.asarray(mask))[..., None]
+    assert np.abs(hat).max() < 1e-10 * np.abs(np.asarray(H)).max() * n_lon
 
 
 def jax_tree_f64(st):
