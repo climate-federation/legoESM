@@ -403,6 +403,8 @@ def _wt(c):
 def _w(c, a, b):
     """IF: ``where`` on a hard (bool) condition; on a smooth weight the blend
     ``b + c (a - b)``, exactly ``a`` at ``c >= 1`` and ``b`` at ``c <= 0``."""
+    if c is True:
+        return a
     if _is_bool(c):
         return jnp.where(c, a, b)
     return jnp.where(c >= 1.0, a, jnp.where(c <= 0.0, b, b + c * (a - b)))
@@ -668,11 +670,19 @@ def _level(c, opts, sw, carry, x):
     zscmax = qcg * zdtr
     zscsum = scau + scac + srim + srim2 + sshed
     den = sw.max(zscmax, zscsum)
-    zcorr = zscmax / sw.safe(den, den > 0.0)
-    scau, scac = w(warm3, zcorr * scau, scau), w(warm3, zcorr * scac, scac)
-    srim, srim2 = w(warm3, zcorr * srim, srim), w(warm3, zcorr * srim2, srim2)
-    sshed = w(warm3, zcorr * sshed, sshed)
-    sconsg = w(warm3, sw.min(sconsg, srim + zssmax), sconsg)
+    if sw.diff:   # limiter applied everywhere (lim3): no water and no sinks -> no correction
+        zcorr = jnp.where(den > 0.0, zscmax / jnp.where(den > 0.0, den, 1.0), 1.0)
+    else:
+        zcorr = zscmax / den
+    # The oracle limits the rates only IF warm3; every rate it limits is 0
+    # outside warm3, so applying the limiter everywhere is the same hard form.
+    # With a fractional warm3 weight a partly applied limiter lets unlimited
+    # rates through, so the differentiable mode limits unconditionally.
+    lim3 = True if sw.diff else warm3
+    scau, scac = w(lim3, zcorr * scau, scau), w(lim3, zcorr * scac, scac)
+    srim, srim2 = w(lim3, zcorr * srim, srim), w(lim3, zcorr * srim2, srim2)
+    sshed = w(lim3, zcorr * sshed, sshed)
+    sconsg = w(lim3, sw.min(sconsg, srim + zssmax), sconsg)
     hom3 = _and(llqc, _not(t_gt_thn))
     scfrz = w(hom3, zscmax, zero)
     srfrz = w(hom3, zsrmax, srfrz)
@@ -733,10 +743,13 @@ def _level(c, opts, sw, carry, x):
     den = sw.max(zsimax, zsisum)
     zcorr = w(sw.gt("comparison_rel_width", zsimax > 0.0, zsimax, jnp.abs(zsimax)),
               zsimax / sw.safe(den, den > 0.0), 0.0)
-    sidep = w(cold, zsvidep - zcorr * zsvisub, zero)
-    siau, sagg = w(cold, zcorr * siau, siau), w(cold, zcorr * sagg, sagg)
-    sagg2, sicri = w(cold, zcorr * sagg2, sagg2), w(cold, zcorr * sicri, sicri)
-    neg = sw.cgt(zqvsidiff < 0.0, zqvsi, qvg)
+    # as lim3: every rate limited here is 0 outside cold (ci is inside cold),
+    # and the sublimation floors below bind only where the rate is negative
+    lim4 = True if sw.diff else cold
+    sidep = w(lim4, zsvidep - zcorr * zsvisub, zero)
+    siau, sagg = w(lim4, zcorr * siau, siau), w(lim4, zcorr * sagg, sagg)
+    sagg2, sicri = w(lim4, zcorr * sagg2, sagg2), w(lim4, zcorr * sicri, sicri)
+    neg = True if sw.diff else sw.cgt(zqvsidiff < 0.0, zqvsi, qvg)
     ssdep_c = w(neg, sw.max(ssdep_c, -zssmax), ssdep_c)
     sgdep_c = w(neg, sw.max(sgdep_c, -zsgmax), sgdep_c)
     # Section 5 warm case (:1225-1285)

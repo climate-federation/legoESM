@@ -9,9 +9,11 @@ three tests per field:
   configuration for every field (D18).  ``test_hard_limit_is_literal`` checks
   that width 0 returns the hard expression object itself.
 * GAP: per fixture column, that field at its default width (others 0) vs the
-  hard limit, default XLA path, x64; stored in ``icon_graupel_smooth_gaps.json``
+  hard limit, default XLA path, x64, each output array scaled by its
+  whole-fixture max |hard| (D24); stored in ``icon_graupel_smooth_gaps.json``
   (``port/smooth_gaps.py --write``), asserted at rtol 1e-6 / atol 1e-12 plus the
-  zero/non-zero column pattern (D17).
+  zero/non-zero column pattern (D17).  The all-fields-default gap is stored
+  there too (D25) and quoted in the module docstring, not asserted.
 * GRADIENT: ``check_grads`` order 2 (rev) at the default (all fields smooth) on
   the 4 base-fixture columns with that field's largest gap (D19).
 
@@ -50,7 +52,7 @@ STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
 def test_defaults_and_hard_limit():
     assert ig.icon_graupel_widths(ig.IconGraupelConfig()) == DEFAULTS
     assert ig.ICON_GRAUPEL_HARD_LIMIT == {k: 0.0 for k in DEFAULTS}
-    assert set(sg.FIELDS) == set(DEFAULTS) == set(GAPS)
+    assert set(sg.FIELDS) == set(DEFAULTS) == set(GAPS) - {"all_default"}
     with pytest.raises(ValueError, match="temperature_width_K"):
         ig.icon_graupel_widths(ig.IconGraupelConfig(temperature_width_K=-0.1))
     arrays, init, opts = CASES["base"]

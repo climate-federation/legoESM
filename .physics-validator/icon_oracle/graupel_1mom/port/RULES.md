@@ -58,3 +58,34 @@ D10 disable XLA algsimp in the bitwise test only (vs optimization barriers in mo
 satad (`mo_satad`), igscp ≠ 2, OpenACC `make_normalized`, `__LOOP_EXCHANGE` path, the
 `lsuper_coolw = .FALSE.` arm (compile-time PARAMETER .TRUE.), arms the fixtures never reach
 (see coverage.json), the default XLA path (round-off gap only, `default_path_gap.json`).
+
+## RULE 5 stage votes (2026-12-14; author / GLM glm-5.4 / codex, codex low effort)
+
+D23 differentiable mode applies the warm-cloud and cold-ice rate limiters (and the two
+sublimation floors) unconditionally; the oracle gates them with IFs whose limited rates are
+0 outside the gate (hard form identical; measured qr = 614 kg/kg from the partial blend) — a/a/a.
+D24 gap scale = whole-fixture max |hard| per array (per-column scale gave 1e292 ratios on
+~0 arrays) — a/a/a. D25 all-fields-default gap recorded (not asserted) — a/a/a.
+
+D11 five width fields by switch family (presence, temperature, limiter, positive part,
+comparison); the three RULE 5 tests per field — a/a/a. D12 band-limited C1 helpers of
+`legoesm.core.smooth`, exact outside the band (step_rel, min_rel/max_rel,
+positive_part_rel, smooth_min_c1/max_c1 for the T clamp) — a/a/a. D13 defaults: relative
+widths 0.01, temperature 0.1 K — a/a/a. D14 scales: a>b -> |a|+|b|; q>floor ->
+max(floor, zqmin); MAX(0,x) and sign tests on sums -> sum of |terms|; carried fall speed
+== 0 -> local fall speed — a/a/a. D15 AND product, OR 1-(1-a)(1-b), NOT 1-a, IF blend
+exact at 0/1 — a/a/a. D16 NaN-safe double-where only in differentiable mode (any width
+> 0); all-hard code unchanged — a/a/a. D17 gap = per fixture column, one field at
+default vs all-hard, default XLA path, max over OUT arrays of max_k|d|/max_k|hard|,
+JSON next to the test, plus zero pattern — a/a/a. D18 one all-hard bitwise run covers
+every field's hard-limit test — a/a/a. D19 check_grads order 2 rev, 4 columns with the
+field's largest gaps, atol 1e-6 rtol 1e-3 — a/a/(not asked: prompt cap). D20 end-to-end
+loss = surface precip + mean T over 8 base columns, central FD on zcsg, zvz0i,
+icesedi_exp, zceff_min at rel 1e-4 — a/a/(not asked). D21 eager vs jit rtol 1e-9 atol
+1e-18 — a/a/a. D22 width fields excluded from `__param_spec__` (numerics) — a/a/a.
+
+Sign switches derived from a product (`sidep_c`, `ssdep_c` = positive prefactor x
+(qv - qsat_ice)) use the D14 comparison scale mapped through the prefactor
+(prefactor x (|qv| + |qsat_ice|)).  Inert MAX/MIN kept hard (identity on their reachable
+domain): the second MAX(0, .) on qr/qs/qi/qg (input already >= 0) and the ddt_tend_q*
+MAX (the updated q is >= 0, so the second operand always wins).

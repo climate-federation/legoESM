@@ -4,7 +4,9 @@ For each smoothing field of ``IconGraupelConfig`` and each banked synthetic
 fixture: run the port with that field at its default width and every other
 field at 0 (hard), and with all fields at 0 (the oracle-bitwise hard form),
 both on the default XLA path, x64.  Gap per fixture column = max over the
-OUT/INOUT arrays of max_k |soft - hard| / max(max_k |hard|, 1e-300).
+OUT/INOUT arrays of max_k |soft - hard| / max(max |hard| over the whole
+fixture array, 1e-300) (vote D24).  ``all_default`` (vote D25, recorded, not
+asserted per column): every field at its default.
 
     python smooth_gaps.py FIXTURE_DIR --write GAPS_JSON
 
@@ -71,7 +73,7 @@ def column_gap(soft, hard):
         s, h = soft[k].reshape(soft[k].shape[0], -1), hard[k].reshape(hard[k].shape[0], -1)
         if not np.isfinite(s).all():
             raise FloatingPointError(f"non-finite smooth output in {k}")
-        r = np.abs(s - h).max(axis=1) / np.maximum(np.abs(h).max(axis=1), 1e-300)
+        r = np.abs(s - h).max(axis=1) / max(float(np.abs(h).max()), 1e-300)
         g = r if g is None else np.maximum(g, r)
     return g
 
@@ -85,12 +87,13 @@ def cases(fdir):
         yield name, {k[3:]: z[k] for k in z.files if k.startswith("in_")}, m["init"], m["opts"]
 
 
-def measure(fdir, fields=FIELDS):
+def measure(fdir, fields=FIELDS + ("all_default",)):
     out = {f: {} for f in fields}
     for name, arrays, init, opts in cases(fdir):
         hard = run(arrays, init, opts, ig.ICON_GRAUPEL_HARD_LIMIT)
         for f in fields:
-            g = column_gap(run(arrays, init, opts, one_field(f)), hard)
+            wd = default_widths() if f == "all_default" else one_field(f)
+            g = column_gap(run(arrays, init, opts, wd), hard)
             out[f][name] = {str(i): float(v) for i, v in enumerate(g) if v != 0.0}
             print(f"RESULT gap {f} {name}: {len(out[f][name])} columns > 0, max {g.max():.3e}", flush=True)
     return out
