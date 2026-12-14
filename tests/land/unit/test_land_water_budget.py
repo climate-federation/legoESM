@@ -211,9 +211,8 @@ class TestTranspirationBudgetClosure(unittest.TestCase):
         theta = jnp.full((ncol, nlayers), theta_val)
 
         # Compute root distribution and beta_root (reproduce multilayer_land logic)
-        z_centers = grid.z_node
-        root_frac = jnp.exp(-z_centers / config.root_depth)
-        root_frac = root_frac / jnp.sum(root_frac)
+        from legoesm.land.soil_grid import exponential_root_fraction
+        root_frac = exponential_root_fraction(grid.z_interface, config.root_depth)
 
         beta_root = jnp.clip(
             (theta - config.theta_wp) / (config.theta_fc - config.theta_wp + 1e-10),
@@ -261,9 +260,8 @@ class TestTranspirationBudgetClosure(unittest.TestCase):
         theta = jnp.full((ncol, nlayers), 0.25)
         theta = theta.at[:, 0].set(config.theta_wp)
 
-        z_centers = grid.z_node
-        root_frac = jnp.exp(-z_centers / config.root_depth)
-        root_frac = root_frac / jnp.sum(root_frac)
+        from legoesm.land.soil_grid import exponential_root_fraction
+        root_frac = exponential_root_fraction(grid.z_interface, config.root_depth)
 
         beta_root = jnp.clip(
             (theta - config.theta_wp) / (config.theta_fc - config.theta_wp + 1e-10),
