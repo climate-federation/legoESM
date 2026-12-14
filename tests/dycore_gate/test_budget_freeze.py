@@ -281,6 +281,18 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 #: "energy": "rel"}, "min_samples": n, "min_days": d, "nonfinite_ok": bool}``:
 #: the manifest limit (derived from the candidate's own run) may not exceed
 #: it, and the run may not be shorter or use another drift mode
+# Reviewed legacy variant re-binds against the branch's previous head
+# (ratchet base): merging main 78192ab4e4 added defaulted config fields
+# (sponge_profile_shape #2879, spectral_filter_* #2882), moving the config
+# digest only; re-measured mass/energy drifts identical to all printed digits.
+FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
+    "pe_spectral": ("T21L8 cfg=6e6814fe63", "T21L8 cfg=d4e7ff4202"),
+    "pe_latlon": ("36x72L8 cfg=d045c25c6d", "36x72L8 cfg=ec43c0d3d8"),
+    "ocean_latlon": ("36x72L8 cfg=1d802c4df3", "36x72L8 cfg=8289804014"),
+    "nh_spectral": ("T21L20 cfg=1ec9996199", "T21L20 cfg=33cf1a518e"),
+    "nh_mpas": ("ico4L20 cfg=ab451e1ada", "ico4L20 cfg=f1739246c9"),
+}
+
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
     # #2754 ICON-NH grid (2026-12-14): the five icon cases' first budgets,
     # from the full --grid icon shim run (5/5 PASS): mass round-off (measured

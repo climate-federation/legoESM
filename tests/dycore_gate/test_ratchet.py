@@ -37,8 +37,10 @@ def test_no_loosening_against_base(name):
     if base is None:
         pytest.skip(f"{name} not on {ref} yet (introducing commit)")
     head = json.loads((HERE / name).read_text())
-    from tests.dycore_gate.test_budget_freeze import FROZEN_NEW_CASE_LIMITS
-    errs = check_ratchet(base, head, name, FROZEN_NEW_CASE_LIMITS)
+    from tests.dycore_gate.test_budget_freeze import (
+        FROZEN_NEW_CASE_LIMITS, FROZEN_VARIANT_REBINDS)
+    errs = check_ratchet(base, head, name, FROZEN_NEW_CASE_LIMITS,
+                         FROZEN_VARIANT_REBINDS)
     assert not errs, "\n".join(errs)
 
 
@@ -140,6 +142,19 @@ def test_planted_legacy_identity_transfer():
     head["probes"]["p"]["measured"]["solver"] = "legoesm.x.New"
     assert any("legacy identity changed" in e
                for e in check_ratchet(base, head, "x"))
+    # a reviewed re-bind admits exactly its (old, new) variant pair
+    rb = {"p": ("T21 cfg=aaa", "T21 cfg=bbb")}
+    hv = json.loads(json.dumps(base))
+    hv["probes"]["p"]["measured"]["variant"] = "T21 cfg=bbb"
+    assert check_ratchet(base, hv, "x", None, rb) == []
+    assert any("legacy identity changed" in e
+               for e in check_ratchet(base, hv, "x"))
+    hv["probes"]["p"]["measured"]["variant"] = "T21 cfg=ccc"
+    assert any("legacy identity changed" in e
+               for e in check_ratchet(base, hv, "x", None, rb))
+    assert any("legacy identity changed" in e        # solver never re-bound
+               for e in check_ratchet(base, head, "x", None,
+                                      {"p": ("T21 cfg=aaa", "T21 cfg=aaa")}))
     head["probes"]["p"]["kind"] = "target"           # a new core: allowed
     head["probes"]["p"]["mass_rel_max"] = 1e-13
     assert check_ratchet(base, head, "x") == []
@@ -250,3 +265,22 @@ def test_planted_energy_component_limits_ratchet_elementwise(h, ok):
     head = {"probes": {"p": {"kind": "legacy", "energy_rel_max": 3.2e-8,
                              "energy_component_rel_max": h}}}
     assert (check_ratchet(base, head, "x") == []) is ok
+
+
+def test_planted_fv3_te_budget_is_ratcheted():
+    """The per-case FV3 native-energy budget is shrink-only against the base:
+    raising its limit (with its measured value), dropping it, or moving its
+    frozen initial integral fails."""
+    te = {"column": "total_energy_fv3_te", "mode": "rel", "measured": 1e-7,
+          "max": 1.3e-7, "min": 5e-8, "x0": 1.0e24, "times_days": [0.0, 1.0]}
+    base = {"grids": {"g": {"cases": {"c": {"fv3_te": dict(te)}}}}}
+    for mut, expect in (
+            (lambda c: c["fv3_te"].update(max=2e-7, measured=1.6e-7), "raised"),
+            (lambda c: c.pop("fv3_te"), "removed"),
+            (lambda c: c["fv3_te"].update(x0=2.0e24), "changed")):
+        head = json.loads(json.dumps(base))
+        mut(head["grids"]["g"]["cases"]["c"])
+        assert any(expect in e for e in check_ratchet(base, head, "x")), expect
+    head = json.loads(json.dumps(base))
+    head["grids"]["g"]["cases"]["c"]["fv3_te"]["max"] = 1.1e-7   # tighter
+    assert check_ratchet(base, head, "x") == []

@@ -371,7 +371,8 @@ def _has_nonfinite(artifacts: dict) -> bool:
 
 
 def check_ratchet(base: dict, head: dict, what: str,
-                  reviewed_new_cases: dict | None = None) -> list[str]:
+                  reviewed_new_cases: dict | None = None,
+                  reviewed_rebinds: dict | None = None) -> list[str]:
     """Nothing loosens against the protected base branch: every numeric
     ``*max*`` leaf of ``head`` <= the same leaf in ``base``, and no base key
     (probe / grid / case / budget) disappears.  New keys are allowed (they
@@ -506,11 +507,21 @@ def check_ratchet(base: dict, head: dict, what: str,
                 if k == "measured":
                     # a LEGACY allowance stays bound to the solver/variant it
                     # was granted to (a replaced core must become target)
+                    # ``reviewed_rebinds[probe] = (old, new)`` admits ONE
+                    # reviewed variant re-bind (same solver, base variant ==
+                    # old, head variant == new); anything else still fails
                     if h.get("kind") == "legacy":
+                        rb = (reviewed_rebinds or {}).get(
+                            path.rsplit("/", 1)[-1])
+                        hm = h.get("measured") or {}
                         for f in ("solver", "variant"):
-                            if (h.get("measured") or {}).get(f) != bv.get(f):
-                                errs.append(f"{what}{path}/measured/{f}: "
-                                            f"legacy identity changed")
+                            if hm.get(f) == bv.get(f):
+                                continue
+                            if f == "variant" and rb is not None and \
+                                    tuple(rb) == (bv.get(f), hm.get(f)):
+                                continue
+                            errs.append(f"{what}{path}/measured/{f}: "
+                                        f"legacy identity changed")
                     continue
                 if k not in h:
                     if k == "pending_improvement" and \

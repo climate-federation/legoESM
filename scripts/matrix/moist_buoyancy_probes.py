@@ -220,8 +220,9 @@ LINEARITY_TOL_FV3_NH_W = 0.5
 MOIST_NEG_TOL = 1.0e-2
 MOIST_RETAIN_TOL_FIRST = 0.5
 MOIST_RETAIN_TOL = 0.1
-#: largest relative change of the global mass-weighted total water over
-#: one probe step: measured <= 4.8e-11 over every core and leg (fp64,
+#: largest relative change of the global mass-weighted total water from
+#: the leg input after the first AND after the second probe step
+#: (cumulative): measured <= 4.8e-11 over every core and leg (fp64,
 #: 2026-12-14; plane spectral mixed leg the largest), ~20x headroom
 MOIST_WATER_TOL = 1.0e-9
 
@@ -424,7 +425,8 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         w0, w1, w2 = (float(water_mass(x)) for x in (moist, s1, s2))
         water_out[leg] = [
             _water_checked(name, f"the {leg} step", w0, w0, w1),
-            _water_checked(name, f"the second {leg} step", w0, w1, w2)]
+            # cumulative: the second output against the leg input too
+            _water_checked(name, f"the second {leg} step", w0, w0, w2)]
         sd1 = _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)),
                     fresh=True)
         fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(sd1),

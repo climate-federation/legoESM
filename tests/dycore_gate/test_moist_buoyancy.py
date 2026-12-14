@@ -458,11 +458,12 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
         q_prev = q
 
 
-def _production_run(row, tmp_path, n_steps: int):
+def _production_run(row, tmp_path, n_steps: int, compiled: bool = True):
     """``ModelDriver(<Kessler deck of row>)`` run for ``n_steps`` through
-    its production ``run()`` (the compiled-segment lane), traced afresh
-    (no cached trace of an earlier variant).  Returns ``(driver,
-    initial q_v, final state, final tracers)``."""
+    its production ``run(compiled=...)`` (the compiled-segment lane, or
+    the per-step lane), traced afresh (no cached trace of an earlier
+    variant).  Returns ``(driver, initial q_v, final state, final
+    tracers)``."""
     from legoesm.driver.model_driver import ModelDriver
 
     from tests.dycore_gate.test_factory_products import deck_config
@@ -472,15 +473,33 @@ def _production_run(row, tmp_path, n_steps: int):
     d = ModelDriver(cfg, output_dir=str(tmp_path))
     d.setup()
     q0 = np.asarray(d.tracers["q_v"])
-    assert d.run() == "COMPLETED", row
+    assert d.run(compiled=compiled) == "COMPLETED", row
     return d, q0, d.state, {k: np.asarray(v) for k, v in d.tracers.items()
                             if v is not None}
 
 
-@pytest.mark.parametrize("row", sorted(DRIVER_PRODUCTION_STEP_ROWS),
-                         ids=lambda r: "-".join(r))
-def test_latlon_production_step_moisture_in_buoyancy(row, tmp_path, request,
-                                                     monkeypatch):
+def _rms_moved(a, b, what):
+    """``rms(a - b)`` must exceed :data:`RESOLVE_ULPS` ulps of ``max|a|``."""
+    from scripts.matrix.moist_buoyancy_probes import RESOLVE_ULPS
+    a, b = np.asarray(a), np.asarray(b)
+    diff = float(np.sqrt(np.mean((a - b) ** 2)))
+    floor = RESOLVE_ULPS * np.finfo(np.float64).eps * float(np.max(np.abs(a)))
+    assert diff > floor, f"{what} (rms change {diff:.3e}, floor {floor:.3e})"
+
+
+#: (row, compiled) production lanes stepped: the compiled lane on every
+#: lat-lon row, the per-step lane on the production C-grid row (the
+#: lat-band SPMD lane: tests/parallel serial-vs-SPMD parity)
+_PRODUCTION_LANES = sorted(
+    [(r, True) for r in DRIVER_PRODUCTION_STEP_ROWS]
+    + [(("hydrostatic", "latlon_cgrid", "latlon"), False)])
+
+
+@pytest.mark.parametrize("row,compiled", _PRODUCTION_LANES,
+                         ids=lambda x: "-".join(x) if isinstance(x, tuple)
+                         else ("compiled" if x else "per_step"))
+def test_latlon_production_step_moisture_in_buoyancy(row, compiled, tmp_path,
+                                                     request, monkeypatch):
     """The lat-lon driver lane on its Kessler deck, stepped through the
     FULL production timestep (``ModelDriver.run``: dynamics +
     microphysics + fixers, two steps of the compiled lane): the moisture
@@ -491,15 +510,12 @@ def test_latlon_production_step_moisture_in_buoyancy(row, tmp_path, request,
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
     from legoesm.core.precision import get_policy, set_policy
 
-    from scripts.matrix.moist_buoyancy_probes import (
-        MOIST_RETAIN_TOL_FIRST,
-        RESOLVE_ULPS,
-    )
+    from scripts.matrix.moist_buoyancy_probes import MOIST_RETAIN_TOL_FIRST
     assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
     prev = get_policy()
     request.addfinalizer(lambda: set_policy(prev))
     request.addfinalizer(jax.clear_caches)
-    d, q0, st, tr = _production_run(row, tmp_path / "moist", 2)
+    d, q0, st, tr = _production_run(row, tmp_path / "moist", 2, compiled)
     assert d._moisture_advection_active(), (
         f"{row}: the production lane keeps the moisture out of the dycore "
         f"state (column-locked, passive in the dynamics)")
@@ -512,20 +528,64 @@ def test_latlon_production_step_moisture_in_buoyancy(row, tmp_path, request,
                 / np.sqrt(np.mean(q0 ** 2)))
     assert ret <= MOIST_RETAIN_TOL_FIRST, (
         f"{row}: q_v changed by {ret:.3g} of its RMS over two steps")
-    # the control: the same production steps, the dycore's T_rho forced dry
+    # transport control: the same production steps with the dycore's
+    # tracer transport switched off must leave a different q_v (the
+    # moisture is advected, not only buoyant)
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as pl
+    with monkeypatch.context() as mp:
+        mp.setattr(pl, "latlon_tracer_tendencies",
+                   lambda tracers, *a, **k: {n: jnp.zeros_like(v)
+                                             for n, v in tracers.items()})
+        _, _, _, still = _production_run(row, tmp_path / "still", 2, compiled)
+    _rms_moved(tr["q_v"], still["q_v"],
+               f"{row}: the production step does not advect q_v")
+    # buoyancy control: the same production steps, T_rho forced dry
     monkeypatch.setattr(peg, "moist_density_temperature",
                         lambda T, tracers, condensate=None: T)
-    _, _, dry, _ = _production_run(row, tmp_path / "dry", 2)
+    _, _, dry, _ = _production_run(row, tmp_path / "dry", 2, compiled)
     for k in ("u_f", "v_f"):
-        m = np.asarray(getattr(st, k).data)
-        dr = np.asarray(getattr(dry, k).data)
-        diff = float(np.sqrt(np.mean((m - dr) ** 2)))
-        floor = RESOLVE_ULPS * np.finfo(np.float64).eps * float(
-            np.max(np.abs(m)))
-        assert diff > floor, (
-            f"{row}: the production step's {k} does not see the moisture "
-            f"(rms change {diff:.3e} with T_rho forced dry, floor "
-            f"{floor:.3e}): moisture passive in the dynamics")
+        _rms_moved(getattr(st, k).data, getattr(dry, k).data,
+                   f"{row}: the production step's {k} does not see the "
+                   f"moisture with T_rho forced dry: moisture passive")
+
+
+def test_icon_column_lane_moisture_in_buoyancy(tmp_path, request,
+                                               monkeypatch):
+    """ICON-NH's production driver lane (``dycore.column_lane``) on its
+    Kessler deck, two steps of ``ModelDriver.run``: the moisture enters
+    theta_v through the lane's own conversion (``icon_nh_column.tv_factor``
+    -> the shared density temperature); with that forced dry
+    (``T_rho := T``) the prognostic edge winds and w change."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
+    from legoesm.core.precision import get_policy, set_policy
+    from legoesm.driver.model_driver import ModelDriver
+
+    from tests.dycore_gate.test_factory_products import deck_config
+    assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    prev = get_policy()
+    request.addfinalizer(lambda: set_policy(prev))
+    request.addfinalizer(jax.clear_caches)
+
+    def run(out):
+        jax.clear_caches()
+        cfg = deck_config(("nonhydrostatic", "icon", "mpas"), "kessler")
+        cfg = cfg._replace(dycore=cfg.dycore._replace(column_lane=True),
+                           days=2 * float(cfg.dycore.dt) / 86400.0)
+        d = ModelDriver(cfg, output_dir=str(out))
+        d.setup()
+        assert d.run() == "COMPLETED"
+        return d.state.native
+
+    moist = run(tmp_path / "moist")
+    q = np.asarray(moist.tracers)
+    assert np.all(np.isfinite(q)) and float(np.max(q[..., 0])) > 0.0
+    monkeypatch.setattr(peg, "moist_density_temperature",
+                        lambda T, tracers, condensate=None: T)
+    dry = run(tmp_path / "dry")
+    for k in ("vn", "w"):
+        _rms_moved(getattr(moist, k), getattr(dry, k),
+                   f"ICON column lane: {k} does not see the moisture with "
+                   f"T_rho forced dry: moisture passive")
 
 
 def test_probe_tracer_layouts_are_the_drivers():

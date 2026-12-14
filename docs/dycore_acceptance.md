@@ -312,7 +312,7 @@ tier 1.
     `compute_tracer_mass`, NH MPAS `J rho_d q dz` with
     `global_integral_voronoi`, ICON `tracer_mass`, plane
     `compute_total_water_mass_plane`) to `MOIST_WATER_TOL` = 1e-9 of the
-    leg's input; measured at most 4.8e-11 (plane spectral, mixed leg),
+    leg's input after each of the two steps (cumulative); measured at most 4.8e-11 (plane spectral, mixed leg),
     round-off elsewhere. Planted: a uniform 3 % gain in every slot (which
     the per-slot retention check passes) errors;
   - `dry_bitwise`: the moist-capable step with zero moisture equals the
@@ -408,18 +408,27 @@ tier 1.
       per-step, latlon_cgrid and finite_volume, 4 steps). These rows are
       checked through the full production timestep
       (`test_latlon_production_step_moisture_in_buoyancy`:
-      `ModelDriver.run()` for two steps on the Kessler deck; the same run
-      with the dycore's T_rho forced dry must change the face winds; the
-      moisture comes back finite, non-negative, q_v kept). Without the
-      driver fix the winds are identical (rms change 0). The lat-band
+      `ModelDriver.run()` for two steps on the Kessler deck, the compiled
+      lane on all three rows and the per-step lane on the C-grid row; the
+      same run with the dycore's tracer transport off must leave a
+      different q_v, and with its T_rho forced dry must change the face
+      winds; the moisture comes back finite, non-negative, q_v kept).
+      Without the driver fix both controls are identical (rms change 0)
+      on all four lanes. The lat-band
       SPMD operator-split lane (`enable_latlon_spmd`) carries it the same
       way (`advect_moisture` in `make_sharded_operator_split_step/_segment`:
       the band step advects it with its halo-aware flux-form transport;
       the dry-mass fixer and the physics act on the post-advection
-      moisture), so its parity with the serial lane holds.
+      moisture), as the serial lane does. Two 2-device parity tests
+      (driver vs serial; surface-field export) fail identically on main
+      before this change (a face-wind state attribute error and an
+      all-zero precipitation window); they are not caused by it.
     - ICON-NH (`nonhydrostatic, icon, mpas`): the driver runs it only on
       its column lane, and `setup()` refuses the bare core
-      (`DRIVER_SETUP_REFUSED`).
+      (`DRIVER_SETUP_REFUSED`). The column lane is checked through
+      production `ModelDriver.run()` (`test_icon_column_lane_moisture_in_buoyancy`:
+      two Kessler steps; with the shared density temperature behind the
+      lane's `tv_factor` forced dry, vn and w change).
     - NH spectral, NH MPAS: `setup()` initializes a HYDROSTATIC state
       container, which the NH class step cannot consume
       (`jrho_prime_hat` / `rho_prime` missing); plane: `setup()` refuses
