@@ -100,7 +100,7 @@ class Oracle:
     def satad(self, te, qve, qce, rhotot, w, maxiter, tol, supsat_limfac, ilo, iup, klo, kup):
         idim, kdim = te.shape
         b = [np.array(x, dtype=np.float64, order="F", copy=True) for x in (te, qve, qce, rhotot, w)]
-        assert b[4].shape == (idim, kdim + 1)
+        assert all(x.shape == (idim, kdim) for x in b[:4]) and b[4].shape == (idim, kdim + 1)
         self.lib.oracle_satad(maxiter, tol, supsat_limfac, idim, kdim, ilo, iup, klo, kup, *b)
         return dict(te=b[0], qve=b[1], qce=b[2])
 

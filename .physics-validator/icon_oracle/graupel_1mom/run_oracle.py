@@ -81,6 +81,11 @@ def cmd_selfcheck(lib, inp, driver_dir, out_dir):
         with netCDF4.Dataset(ref) as ds:
             ds.set_auto_mask(False)
             names = list(ds.variables)
+            expect = [nc for nc in NC_OUT if not (nc == "ddt_ta" and not opts["ldiag_ttend"])
+                      and not (nc.startswith("ddt_") and nc != "ddt_ta" and not opts["ldiag_qtend"])]
+            if sorted(names) != sorted(expect):
+                print(f"  {case}: driver variables {sorted(names)} != expected {sorted(expect)}")
+                case_ok = False
             for nc in names:
                 d = np.asarray(ds.variables[nc][:])
                 mine = out[NC_OUT[nc]]
@@ -150,12 +155,19 @@ def cmd_fixtures(lib, out_dir, traced, inp):
 
 def cmd_compare(a, b):
     bad, n = 0, 0
+    names_a, names_b = sorted(f.name for f in a.glob("*.npz")), sorted(f.name for f in b.glob("*.npz"))
+    if not names_a or names_a != names_b:
+        print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER or empty: {names_a} vs {names_b}")
+        return 1
     for fa in sorted(a.glob("*.npz")):
         fb = b / fa.name
         za, zb = np.load(fa), np.load(fb)
-        for k in za.files:
-            if not k.startswith(("out_", "coefs")):
-                continue
+        ka = {k for k in za.files if k.startswith(("out_", "coefs"))}
+        kb = {k for k in zb.files if k.startswith(("out_", "coefs"))}
+        if ka != kb or not ka:
+            print(f"  {fa.stem}: output key sets differ or empty: {sorted(ka ^ kb)}")
+            bad += 1
+        for k in sorted(ka & kb):
             n += 1
             if not same(za[k], zb[k]):
                 bad += 1
@@ -181,6 +193,31 @@ def static_chain(arms):
     return bool(names) and names <= STATIC
 
 
+# gscp_data / gscp_graupel temperature thresholds compared against tg (= input t(iv,k) at the test)
+T_THRESH = {"zthn": 236.15, "zthet": 248.15, "ztrfrz": 271.15, "t0": 273.15, "267.15_wp": 267.15}
+
+
+def edge_check(tdir, bmap):
+    """Show that inputs sitting exactly on a threshold reach the chain and which arm they take."""
+    import re
+    z = np.load(tdir / "base.npz")
+    t, amap = z["in_t"], z["trace_armmap"]
+    lines = []
+    for cid, ch in sorted(bmap["chains"].items(), key=lambda x: int(x[0])):
+        if not ch["cell_indexed"]:
+            continue
+        cond = ch["arms"][0].split(": ", 1)[1]
+        m = re.search(r"\btg\s*(<=|>=|<|>)\s*(zthn|zthet|ztrfrz|t0|267\.15_wp)\b", cond)
+        if not m:
+            continue
+        on = t == T_THRESH[m.group(2)]
+        arms = amap[int(cid) - 1][on]
+        visited = arms[arms > 0]
+        lines.append(f"  chain {cid} '{cond}': {int(on.sum())} cells exactly at {m.group(2)}, "
+                     f"{visited.size} reached the test, arms taken {sorted(set(visited.tolist()))}")
+    return lines
+
+
 def cmd_coverage(tdir, bmap_path, out_json):
     bmap = json.loads(Path(bmap_path).read_text())
     total = None
@@ -202,12 +239,21 @@ def cmd_coverage(tdir, bmap_path, out_json):
                 uncovered.append(dict(chain=int(cid), file=ch["file"], if_line=ch["line"], arm=arm,
                                       static_constant=static_chain(ch["arms"])))
     narms = covered + len(uncovered)
-    res = dict(arms_total=narms, arms_covered=covered, uncovered=uncovered,
+    def n_cov(c):
+        return sum(int(c[j, int(cid) - 1] > 0) for cid, ch in bmap["chains"].items() for j in range(len(ch["arms"])))
+    per_cov = {v: n_cov(c) for v, c in per_variant.items()}
+    res = dict(arms_total=narms, arms_covered=covered, arms_covered_per_variant=per_cov, uncovered=uncovered,
                counts={cid: [int(total[j, int(cid) - 1]) for j in range(len(ch["arms"]))]
                        for cid, ch in bmap["chains"].items()},
                variants=sorted(per_variant))
     Path(out_json).write_text(json.dumps(res, indent=1))
-    print(f"RESULT coverage: {covered}/{narms} arms taken at least once; {len(uncovered)} UNCOVERED")
+    print(f"RESULT coverage: {covered}/{narms} arms taken at least once (union of all variants); "
+          f"{len(uncovered)} UNCOVERED")
+    for v, c in sorted(per_cov.items()):
+        print(f"  variant {v}: {c}/{narms} arms")
+    print("RESULT threshold-equality cells (base variant):")
+    for ln in edge_check(tdir, bmap):
+        print(ln)
     for u in uncovered:
         tag = " [compile-time constant]" if u["static_constant"] else ""
         print(f"  UNCOVERED chain {u['chain']} {u['file']}:{u['if_line']} arm '{u['arm']}'{tag}")

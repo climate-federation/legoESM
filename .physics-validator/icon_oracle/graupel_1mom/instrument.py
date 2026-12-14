@@ -6,7 +6,8 @@ For each file in FILES the source is first run through the C preprocessor
 (gfortran -E -cpp, same defines as the pristine build: none), so chains in
 inactive #ifdef branches never appear.  Then, inside the named subroutine only:
 
-* before every IF chain (block IF ... ELSE IF ... ELSE ... END IF, or a
+* before every IF chain (IF-chain arms only: MIN/MAX/MERGE selections and the atomic
+  predicates of compound conditions are NOT counted) (block IF ... ELSE IF ... ELSE ... END IF, or a
   one-line logical IF) a ``CALL trc_chain(id, i, k, [c1, ..., cn])`` is
   inserted carrying ALL conditions of the chain (see icon_trace.f90 for why
   this records exactly the arm the original takes);
@@ -40,6 +41,8 @@ MODULE_OF = {"physics_granules/microphys_1mom/gscp_graupel.f90": "gscp_graupel",
 RATES = ["scau", "scac", "snuc", "scfrz", "simelt", "sidep", "ssdep", "sgdep", "sdau", "srim",
          "srim2", "sconsg", "sshed", "sicri", "srcri", "sagg", "sagg2", "siau", "ssmelt", "sgmelt",
          "sev", "sconr", "srfrz"]
+# Stage 5 is taken after the cell update; at k == ke the zprv*/zvz* entries are NOT updated by
+# ICON (the bottom arm writes pr*_gsp instead), so there they hold the values carried from k-1.
 # (stage, file, position, anchor regex on the whitespace-normalised UPPER-CASE statement, variables)
 SNAPS = [
     (1, "physics_granules/microphys_1mom/gscp_graupel.f90", "after", r"^ZQVSI = SAT_PRES_ICE\(TG\)",

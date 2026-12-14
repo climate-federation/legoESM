@@ -7,7 +7,12 @@
 ! fall-through when no ELSE exists).  Conditions are side-effect free
 ! comparisons, and no statement runs between the chain entry and the
 ! evaluation of any ELSE IF in the original, so the recorded arm is exactly
-! the arm the original code takes.
+! the arm the original code takes.  Caveat: ELSE IF conditions are evaluated
+! even when an earlier arm is taken; this is safe only for side-effect-free,
+! always-defined conditions.  In the instrumented routines the ELSE IF
+! conditions are integer/logical PARAMETER tests and sidep < 0
+! (a local set just above), and the traced library must reproduce the
+! pristine one bitwise on every fixture (run_oracle.py compare).
 !
 ! It also inserts CALL trc_snap(stage, i, k, [v1, ..., vn]) at fixed anchors
 ! (see instrument.py SNAPS) to record intermediate values per (i, k).

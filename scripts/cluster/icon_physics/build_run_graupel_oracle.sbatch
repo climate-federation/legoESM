@@ -112,6 +112,8 @@ build noflag "$FLAGS_NOFLAG" 0
   for d in fortran-support iconmath probtest; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
   echo "input_md5 $INPUT_MD5"; echo "flags_oracle $FLAGS_ORACLE"; echo "flags_noflag $FLAGS_NOFLAG"
   echo "netcdf_fortran $CONDA/lib/libnetcdff.so (driver only)"
+  echo "glibc $(ldd --version | head -1)"   # exp/log/pow come from glibc libm: oracle bits depend on it
+  echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
   for n in oracle traced noflag; do echo "lib_$n $(sha256sum "$B/build/$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 cp "$B/build/traced/traced/branch_map.json" "$OUT/"
