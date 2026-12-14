@@ -4653,3 +4653,85 @@ def compute_terrain_metric(
         z_full_3d=z_full_3d,
         z_half_3d=z_half_3d,
     )
+
+
+class BaseState3D(NamedTuple):
+    """Column-dependent hydrostatic base state on physical height.
+
+    MPAS-A design (``init_atm_case_mtn_wave``, MPAS-Model v8.4.2): the base
+    potential temperature is a function of PHYSICAL height, and the base
+    Exner is integrated hydrostatically down each column from one common
+    value aloft, so the base state is horizontally uniform at constant
+    physical z and the terrain slope term only needs the perturbation.
+
+    Fields, shape ``z_s.shape + (nlev,)`` at full levels:
+    theta, rho, exner.
+    """
+    theta: jax.Array
+    rho: jax.Array
+    exner: jax.Array
+
+
+def compute_base_state_3d(
+    height_coord: HeightCoordinate,
+    terrain_metric: TerrainMetric,
+    theta_ref_fn: Callable[[jax.Array], jax.Array] | None = None,
+    p_sfc: float | None = None,
+) -> BaseState3D:
+    """Hydrostatic base state on each column's physical full levels.
+
+    Every column is integrated by ``compute_reference_state`` (top-down
+    mode) from the common anchor height ``height_coord.z_full[0]`` -- the
+    anchor of the 1-D reference -- down through its own physical heights
+    ``terrain_metric.z_full_3d``.  On flat terrain (every ``z_s == 0``) it
+    returns the 1-D reference itself, broadcast.
+
+    ``theta_ref_fn``/``p_sfc`` must be the ones ``height_coord`` was built
+    with (checked: they must reproduce its reference exactly).  The surface-pressure-anchored (bottom-up) reference anchors at
+    z = 0, which lies below terrain, so it is refused with terrain.
+    """
+    if theta_ref_fn is None:
+        theta_ref_fn = _default_theta_ref
+    z_cols = terrain_metric.z_full_3d
+    spatial = z_cols.shape[:-1]
+    # Static check on the (concrete) height coordinate, also under jit.
+    with jax.ensure_compile_time_eval():
+        ref_1d = compute_reference_state(
+            height_coord.z_full, theta_ref_fn, p_sfc=p_sfc)
+        same = all(bool(jnp.all(a == b)) for a, b in zip(
+            ref_1d, (height_coord.rho_ref, height_coord.theta_ref,
+                     height_coord.exner_ref)))
+    if not same:
+        raise ValueError(
+            "compute_base_state_3d: theta_ref_fn/p_sfc do not reproduce "
+            "height_coord's reference; pass the ones it was built with.")
+    # Traced z_s (e.g. differentiating w.r.t. terrain): the column path,
+    # which is differentiable; concrete flat z_s: the exact 1-D reference.
+    has_terrain = (isinstance(terrain_metric.z_s, jax.core.Tracer)
+                   or bool(np.any(np.asarray(terrain_metric.z_s) != 0.0)))
+    if p_sfc is not None or not has_terrain:
+        # Flat: the 1-D reference itself (bit-for-bit; re-integrating from
+        # the prepended anchor changes the cumulative-sum rounding).
+        if has_terrain:
+            raise ValueError(
+                "compute_base_state_3d: a surface-pressure-anchored (p_sfc) "
+                "reference anchors at z=0, which lies below the terrain; "
+                "only the top-anchored reference supports terrain.")
+        rho, theta, exner = ref_1d
+        return BaseState3D(
+            theta=jnp.broadcast_to(theta, spatial + theta.shape),
+            rho=jnp.broadcast_to(rho, spatial + rho.shape),
+            exner=jnp.broadcast_to(exner, spatial + exner.shape),
+        )
+    flat = z_cols.reshape(-1, z_cols.shape[-1])
+    anchor = jnp.full((flat.shape[0], 1), height_coord.z_full[0],
+                      dtype=flat.dtype)
+    z_ext = jnp.concatenate([anchor, flat], axis=-1)
+    rho, theta, exner = jax.vmap(
+        lambda z: compute_reference_state(z, theta_ref_fn))(z_ext)
+    shape = z_cols.shape
+    return BaseState3D(
+        theta=theta[:, 1:].reshape(shape),
+        rho=rho[:, 1:].reshape(shape),
+        exner=exner[:, 1:].reshape(shape),
+    )
