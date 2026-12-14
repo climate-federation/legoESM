@@ -9,6 +9,7 @@ code can be backend-agnostic.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import equinox as eqx
@@ -335,6 +336,11 @@ def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True):
     return 1 + jnp.floor(cfl).astype(jnp.int32)
 
 
+# Compiled once per (shapes, flags): called eagerly, the loop closures below
+# are new objects each call, so every call compiled fresh loop executables that
+# are never freed, until LLVM section memory ran out after a few hundred calls.
+@functools.partial(jax.jit, static_argnames=(
+    "return_surface_flux", "n_max", "return_substeps", "dz_floor"))
 def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
                               extra_sink, n_max, cfl_speed, return_substeps,
                               dz_floor=True):
