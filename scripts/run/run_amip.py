@@ -904,6 +904,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-aerosol-delta-scaling", action="store_true",
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
+                        help="Delta-scale the shortwave aerosol optics (grey "
+                             "and volcanic, f = g^2 per component) before "
+                             "mixing with gas and cloud, as the clouds are. "
+                             "CAM6 RRTMG scales the Rayleigh+aerosol mixture "
+                             "instead (known difference).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -3536,6 +3543,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_gpoint_checkpoint=args.rrtmgp_gpoint_checkpoint,
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
+        rrtmgp_aerosol_delta_scaling=args.rrtmgp_aerosol_delta_scaling,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,

@@ -996,6 +996,9 @@ class ExperimentConfig(NamedTuple):
     # CAM RRTMG-style transported layer above the model top (see
     # ``RRTMGPConfig.overhead_layer``).  False = off (byte-identical).
     rrtmgp_overhead_layer: bool = False
+    # Delta-scale the SW aerosol optics before mixing (see
+    # ``RRTMGPConfig.aerosol_delta_scaling``, issue #2824).  False = off.
+    rrtmgp_aerosol_delta_scaling: bool = False
     # RRTMGP gas-optics table set: "reduced" (LW g128 / SW g112, the module
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
@@ -3740,6 +3743,13 @@ class ExperimentConfig(NamedTuple):
                 "rrtmgp_overhead_layer=True needs radiation rrtmgp/rrtmg; "
                 f"radiation={self.radiation!r} would silently ignore it."
             )
+        if (self.rrtmgp_aerosol_delta_scaling
+                and self.radiation not in ("rrtmgp", "rrtmg")):
+            errors.append(
+                "rrtmgp_aerosol_delta_scaling=True needs radiation "
+                f"rrtmgp/rrtmg; radiation={self.radiation!r} would silently "
+                "ignore it."
+            )
         # Cross-field: the diagnostic-condensate FLOOR exists only for the
         # sub-grid diagnostic-fraction schemes (sundqvist / xu_randall); 'none'
         # skips clouds and 'resolved' (CRM) excludes the floor.  It is radiatively
@@ -6212,6 +6222,8 @@ class ExperimentConfig(NamedTuple):
             volcanic_aerosol_lw=getattr(amip_cfg, 'volcanic_aerosol_lw', False),
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
+            rrtmgp_aerosol_delta_scaling=getattr(
+                amip_cfg, "rrtmgp_aerosol_delta_scaling", False),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,

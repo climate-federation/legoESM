@@ -462,6 +462,7 @@ class RRTMGP:
           _hashable(config.sfc_albedo_direct),
           # CAM-style overhead layer changes the solved column (nlev+1).
           getattr(config, "overhead_layer", False),
+          getattr(config, "aerosol_delta_scaling", False),
       )
 
   @staticmethod
@@ -1191,6 +1192,7 @@ class RRTMGP:
               aerosol_single_scattering_albedo=aer_ssa,
               aerosol_asymmetry_factor=aer_g,
               aerosol_volcanic_moments=volc_moments_3d,
+              aerosol_delta_scaling=config.aerosol_delta_scaling,
           )
           # Strip the singleton Y axis + vertical halos, flip back to the
           # legoESM TOA-first convention -> (n_gpt, ncol, nlev).
@@ -1292,6 +1294,7 @@ class RRTMGP:
           aerosol_single_scattering_albedo=aer_ssa,
           aerosol_asymmetry_factor=aer_g,
           aerosol_volcanic_moments=volc_moments_3d,
+          aerosol_delta_scaling=config.aerosol_delta_scaling,
           solar_fraction_by_gpt=solar_weights,
           use_scan=config.use_scan,
           gpoint_batch_size=getattr(config, "gpoint_batch_size", 0),
