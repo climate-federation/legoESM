@@ -621,15 +621,24 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     # ``vector_laplacian_del2_3d`` call (1 div + 1 curl + 1 grad +
     # 1 tangential-curl difference) per RHS evaluation.  Same exploit
     # as Loop 135 for the latlon ocean K_h+K_bih sharing.
-    _nu2 = config.nu_del2 * del2_sponge_multiplier(
-        u_3d.shape[-1], config.sponge_del2_top_layers,
-        config.sponge_del2_top_factor).astype(u_3d.dtype)
+    # sponge off: the plain scalar coefficient (weak-typed, the form the MPAS
+    # CE used before sharing this helper); on: the per-level multiplier.
+    if config.sponge_del2_top_layers <= 0:
+        def _nu2x(x):
+            return config.nu_del2 * x
+    else:
+        _nu2 = config.nu_del2 * del2_sponge_multiplier(
+            u_3d.shape[-1], config.sponge_del2_top_layers,
+            config.sponge_del2_top_factor).astype(u_3d.dtype)
+
+        def _nu2x(x):
+            return _nu2[None, :] * x
     if config.nu_del2 > 0 and config.nu_del4 > 0:
         _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
-        du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(_del2_u)
+        du_dt_3d = du_dt_3d + _nu2x(_s2(_del2_u))
         du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
     elif config.nu_del2 > 0:
-        du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(vector_laplacian_del2_3d(u_3d, mesh))
+        du_dt_3d = du_dt_3d + _nu2x(_s2(vector_laplacian_del2_3d(u_3d, mesh)))
     elif config.nu_del4 > 0:
         du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))
 
