@@ -997,6 +997,13 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
     bytes, :func:`atm_latlon_geometry_bytes`).  The body consumes the SAME
     band values either way, so the step is bit-identical (gated by
     ``tests/parallel/test_atm_latlon_segment.py``).
+
+    ``donate_state=True`` (forward runs only) donates the input state (and
+    physics carry) buffers to the compiled call, so the caller must treat its input
+    arrays as consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or
+    when the caller keeps the input state, and the state must not share
+    arrays with any other argument. A mesh-less (single-device) step is not a
+    compiled program and refuses the flag.
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1024,6 +1031,11 @@ def make_sharded_atm_latlon_step(model, mesh, physics_fn=None, *,
         refuse_unthreaded_stateful_physics)
 
     if mesh is None:                       # single-device: plain C-grid step
+        if donate_state:
+            raise ValueError(
+                "make_sharded_atm_latlon_step(donate_state=True) needs a mesh: "
+                "the single-device step is not a compiled program, so there is "
+                "no buffer to donate")
         def _serial_step(c_state, dt, phys_state=None):
             refuse_unthreaded_stateful_physics(
                 physics_fn, phys_state, where="atm lat-band SPMD step")
@@ -1175,6 +1187,13 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
     absorbs silently; an already-stable state unrolls NOTHING and scans all
     ``n_steps``.  Zero extra casts, zero numerical difference vs the
     per-step lane — never a silent precision change.
+
+    ``donate_state=True`` (forward runs only) donates the input state (and
+    physics carry) buffers to the compiled call, so the caller must treat its input
+    arrays as consumed (JAX may delete them). Never use it under ``jax.grad``/``vjp`` or
+    when the caller keeps the input state, and the state must not share
+    arrays with any other argument. With no mesh the serial compiled
+    segment donates the same way.
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1216,7 +1235,7 @@ def make_sharded_atm_latlon_segment(model, mesh, n_steps: int,
 
         fn_serial = jax.jit(
             _serial_seg,
-            donate_argnums=(0,) if donate_state else (),
+            donate_argnums=(0, 2) if donate_state else (),
         )
 
         def serial_segment(c_state, dt, phys_state=None):
@@ -1692,9 +1711,9 @@ def build_tile_grids_atm_2d(grid, p_lat: int, p_lon: int):
 
 def _build_geometry_stacks_2d(model, mesh, p_lat: int, p_lon: int,
                               shard_geometry: bool):
-    """Stack every tile's ``LatLonGrid`` array fields (+ the optional
-    polar-filter masks at ``p_lon == 1``) over LEADING ``(p_lat, p_lon)``
-    tile axes and lay them out on ``mesh`` — the 2-D twin of
+    """Stack every tile's ``LatLonGrid`` array fields (+ the optional per-band
+    polar-filter masks repeated across ``p_lon`` tiles) over LEADING
+    ``(p_lat, p_lon)`` tile axes and lay them out on ``mesh`` — the 2-D twin of
     :func:`_build_geometry_stacks`.
 
     ``shard_geometry=True``: stacks are sharded ``P("lat", "lon", ...)`` on
@@ -1717,24 +1736,28 @@ def _build_geometry_stacks_2d(model, mesh, p_lat: int, p_lon: int,
         ], axis=0)
         for name in array_field_names
     }
-    # Per-tile polar-filter masks: p_lon > 1 is refused by the factories
-    # (the filter rfft's the full lon circle); at p_lon == 1 the stacks
-    # mirror the band layout with a singleton lon-tile axis.
+    # Per-tile polar-filter masks: every lon tile in band r needs the band's
+    # global-n_freq mask because fourier_filter gathers the full longitude
+    # circle across the "lon" mesh axis before rFFT/irFFT.
     nl = int(grid.n_lat) // p_lat
     if model._polar_mask is not None:
-        if p_lon > 1:
-            raise NotImplementedError(
-                "atm 2-D SPMD tiling: use_polar_filter=True with p_lon > 1 "
-                "is not wired — the polar filter FFTs the full longitude "
-                "circle (needs a lon-gather FFT).  Use p_lon == 1 or "
-                "disable the filter.")
-        raw["__polar_mask"] = jnp.stack(
-            [model._polar_mask[r * nl:(r + 1) * nl] for r in range(p_lat)],
-            axis=0)[:, None]
-        raw["__polar_mask_v"] = jnp.stack(
-            [model._polar_mask_v[r * nl:r * nl + nl + 1]
-             for r in range(p_lat)],
-            axis=0)[:, None]
+        raw["__polar_mask"] = jnp.repeat(
+            jnp.stack(
+                [model._polar_mask[r * nl:(r + 1) * nl] for r in range(p_lat)],
+                axis=0,
+            )[:, None],
+            p_lon,
+            axis=1,
+        )
+        raw["__polar_mask_v"] = jnp.repeat(
+            jnp.stack(
+                [model._polar_mask_v[r * nl:r * nl + nl + 1]
+                 for r in range(p_lat)],
+                axis=0,
+            )[:, None],
+            p_lon,
+            axis=1,
+        )
     # #1362, 2-D twin of the guard in _build_geometry_stacks -- same
     # per-process recompute, same replicated-device_put bit-identity assert.
     # n_dev is the FULL device count here (p_lat * p_lon): the schema
@@ -1804,13 +1827,42 @@ def _make_tile_step_body_2d(model, template, array_field_names,
         v_full = reconstruct_vface_lower(state_local.v, "lat", perm_north)
         u_full = reconstruct_uface_left(state_local.u, "lon", p_lon)
         state_tile = state_local._replace(u=u_full, v=v_full)
-        out, ps_out = model._step_cgrid_impl(
-            state_tile, dt,
-            physics_fn=physics_fn, phys_state=ps_local,
-            grid=tile_geom, sigma_coord=model.sigma_coord,
-            polar_mask=pmask, polar_mask_v=pmaskv,
-            pole_v_bc_masks=spmd_pole_end_masks(),
+        from legoesm.grids.polar_filter import (
+            get_polar_filter_lon_gather,
+            set_polar_filter_lon_gather,
         )
+        _prev_pf = get_polar_filter_lon_gather()
+        if p_lon > 1 and model._polar_mask is not None:
+            def _spmd_lon_gather(x):
+                return jax.lax.all_gather(x, "lon", axis=1, tiled=True)
+
+            def _spmd_lon_scatter(x_full):
+                w = x_full.shape[1] // p_lon
+                j = jax.lax.axis_index("lon")
+                return jax.lax.dynamic_slice_in_dim(x_full, j * w, w, axis=1)
+
+            set_polar_filter_lon_gather(
+                _spmd_lon_gather, _spmd_lon_scatter, self_adjoint_vjp=True,
+            )
+        else:
+            # Explicit local mode so a p_lon == 1 trace never inherits a stale
+            # lon-gather hook from an enclosing trace.
+            set_polar_filter_lon_gather(None, None)
+        try:
+            out, ps_out = model._step_cgrid_impl(
+                state_tile, dt,
+                physics_fn=physics_fn, phys_state=ps_local,
+                grid=tile_geom, sigma_coord=model.sigma_coord,
+                polar_mask=pmask, polar_mask_v=pmaskv,
+                pole_v_bc_masks=spmd_pole_end_masks(),
+            )
+        finally:
+            if _prev_pf is None:
+                set_polar_filter_lon_gather(None, None)
+            else:
+                set_polar_filter_lon_gather(
+                    _prev_pf[0], _prev_pf[1], self_adjoint_vjp=_prev_pf[2],
+                )
         return (out._replace(u=to_uface_left(out.u),
                              v=to_vface_lower(out.v)), ps_out)
 
@@ -1834,23 +1886,12 @@ def _refuse_unsupported_spmd_config_2d(model, p_lon: int) -> None:
 
     Like the 1-D twin this performs NO agreement itself; it relies on
     :func:`_agree_spmd_entry` having already agreed ``use_polar_filter`` (and
-    the mesh's axis ORDER, which decides ``p_lon``) at the entry point.  That
-    dependency is the sharpest instance of codex-2026-07-29 blocker 1:
-    `use_polar_filter` ALSO controls whether the
-    `__polar_mask`/`__polar_mask_v` entries exist in the geometry field list,
-    so a per-process difference would BOTH skew the field schema AND make one
-    rank raise here while another blocked in the schema collective.
+    the mesh's axis ORDER, which decides ``p_lon``) at the entry point.
+    ``use_polar_filter=True`` with ``p_lon > 1`` is wired via an AD-safe
+    ``all_gather`` / ``dynamic_slice_in_dim`` lon-ring FFT hook in
+    :func:`_make_tile_step_body_2d`.
     """
     _refuse_unsupported_spmd_config(model)
-    polar = bool(getattr(model.config, "use_polar_filter", False))
-    if p_lon > 1 and polar:
-        raise NotImplementedError(
-            "atm 2-D SPMD tiling: use_polar_filter=True with p_lon > 1 is "
-            "not wired — the polar filter FFTs the full longitude circle "
-            "and needs a lon-gather FFT.  (The route-A MPI path "
-            "make_latlon_2d_mpi_step DOES wire this via the AD-safe "
-            "lat-pencil transpose; the SPMD ppermute equivalent is a "
-            "follow-up.)  Use p_lon == 1 or disable the filter.")
 
 
 def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
@@ -1889,6 +1930,9 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
     per-device tile geometry slices (``P("lat", "lon")`` stacks);
     ``False`` replicates the all-tile stacks (indexed at the axis indices).
     Same tile values either way (bit-identical numerics).
+
+    ``donate_state``: as in the 1-D factory (forward runs only; never under
+    ``jax.grad``; the input state is consumed by the call).
     """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
@@ -1903,7 +1947,8 @@ def make_sharded_atm_latlon_step_2d(model, mesh, physics_fn=None, *,
 
     if mesh is None:                       # single-device: plain C-grid step
         return make_sharded_atm_latlon_step(model, None,
-                                            physics_fn=physics_fn)
+                                            physics_fn=physics_fn,
+                                            donate_state=donate_state)
 
     p_lat, p_lon = _check_2d_mesh(mesh)
     _refuse_unsupported_spmd_config_2d(model, p_lon)
@@ -1962,7 +2007,11 @@ def make_sharded_atm_latlon_segment_2d(model, mesh, n_steps: int,
     ``n_steps``, replicated in-graph finite scalar psum'd over BOTH mesh
     axes, leading steps unrolled to the scan-carry dtype fixed point via
     :func:`unroll_to_dtype_fixed_point`, STATELESS physics only,
-    ``mesh=None`` -> the single-device compiled twin)."""
+    ``mesh=None`` -> the single-device compiled twin).
+
+    ``donate_state``: as in the 1-D factory (forward runs only; never under
+    ``jax.grad``; the input state is consumed by the call).
+    """
     # FIRST statement: agree every rank-local input before ANY
     # rank-local check can raise or return (codex round-2 blocker 1/2/3).
     _agree_spmd_entry(model, mesh, n_steps=n_steps,

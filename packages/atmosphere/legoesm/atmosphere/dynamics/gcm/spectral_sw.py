@@ -40,6 +40,7 @@ from legoesm.grids.gaussian import (
     uv_from_vordiv,
     spectral_hyperdiffusion_3d,
     dealiasing_mask,
+    exponential_spectral_filter,
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm import constants
@@ -339,10 +340,13 @@ class SpectralShallowWaterModel:
             import numpy as np
             # Built in host numpy float64 (one-time) so TPU/MPS never sees a
             # device float64 op, then stored at the grid's runtime dtype.
-            alpha = -np.log(float(self.config.spectral_filter_cutoff))
-            ratio = np.asarray(self.grid.ls, dtype=np.float64) / float(self.grid.n_max)
             flt = jnp.asarray(
-                np.exp(-alpha * ratio ** self.config.spectral_filter_order),
+                exponential_spectral_filter(
+                    np.asarray(self.grid.ls, dtype=np.float64),
+                    float(self.grid.n_max),
+                    order=self.config.spectral_filter_order,
+                    cutoff_fraction=float(self.config.spectral_filter_cutoff),
+                    xp=np),
                 dtype=self.grid.Pnm.dtype,
             )
             if getattr(self.grid.Pnm, "committed", False):

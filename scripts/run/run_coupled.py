@@ -956,6 +956,14 @@ def build_parser():
                              "voronoi only). Unset = the lane's own closure "
                              "(KPP on MPAS); 'tke' = the OMIP MPAS production "
                              "NEMO ORCA1 zdftke card (prognostic TKE)")
+    parser.add_argument("--ocean-tracer-dt-level-ratio", type=float, nargs="+",
+                        default=None,
+                        help="Depth-dependent tracer time step (--ocean dynamic "
+                             "--grid voronoi only; MITgcm dTtracerLev): one "
+                             "ratio per ocean level, tracer dt = ocean dt x "
+                             "ratio; first value 1, all >= 1. Unset = off. "
+                             "Spin-up only: not conservative where the ratio "
+                             "varies between levels")
     parser.add_argument("--woa-t-path",
                         default="data/woa18/woa18_decav_t00_01.nc",
                         help="WOA18 temperature file (--ocean-ic woa)")
@@ -1097,6 +1105,13 @@ def main(argv=None, *, build_only=False):
             f"run_amip-only option(s) {ignored} have no effect on the coupled "
             "lane (their handling lives in run_amip's own main / post-parse "
             "step); drop them or spell the setting out.")
+
+    if not build_only:
+        # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off
+        # unless LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via
+        # LEGOESM_JIT_CACHE_DIR="").  Idempotent; runs before any JIT compile.
+        from legoesm.runtime.backend import enable_persistent_compile_cache
+        enable_persistent_compile_cache()
 
     # --minimal-physics: collapse the full-physics defaults to a cheap
     # idealized atmosphere (gray radiation + SBM convection only).  Applied
@@ -1257,6 +1272,10 @@ def main(argv=None, *, build_only=False):
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-vertical-mixing is wired for the MPAS dynamic "
                          "ocean only (--ocean dynamic --grid voronoi).")
+    if args.ocean_tracer_dt_level_ratio is not None and not (
+            args.ocean == "dynamic" and args.grid_type == "voronoi"):
+        raise SystemExit("--ocean-tracer-dt-level-ratio is wired for the MPAS "
+                         "dynamic ocean only (--ocean dynamic --grid voronoi).")
     if args.ocean != "dynamic" and args.ocean_ic == "qobs":
         raise SystemExit("--ocean-ic qobs starts the 3-D ocean; it needs --ocean dynamic.")
     if args.ocean == "dynamic":
@@ -1323,6 +1342,9 @@ def main(argv=None, *, build_only=False):
         overrides["ocean_H_max_m"] = args.ocean_H_max
         overrides["ocean_ic"] = args.ocean_ic
         overrides["ocean_vertical_mixing"] = args.ocean_vertical_mixing
+        if args.ocean_tracer_dt_level_ratio is not None:
+            overrides["ocean_tracer_dt_level_ratio"] = tuple(
+                args.ocean_tracer_dt_level_ratio)
         # WOA surface restoring (coupled spin-up anchor); 0 => off => unchanged.
         overrides["ocean_restore_sst_tau_days"] = args.ocean_restore_sst_tau_days
         overrides["ocean_restore_sss_tau_days"] = args.ocean_restore_sss_tau_days

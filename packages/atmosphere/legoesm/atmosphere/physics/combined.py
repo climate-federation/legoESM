@@ -52,6 +52,7 @@ from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
+    condensate_mass_slots, condensate_mass_species,
     MicrophysicsConfig, resolve_warm_rain_scheme)
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig, make_methox_physics
@@ -995,6 +996,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 cloud_fraction_tracer=(
                     "cloud_fraction_ifs"
                     if config.microphysics.scheme == "ifs_cloudsc" else None),
+                condensate_slots=condensate_mass_slots(config.microphysics.scheme),
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
@@ -1320,7 +1322,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "shflx_ow", "lhflx_ow", "evap_ow", "taux_ow",
                         "tauy_ow", "shflx_ice", "lhflx_ice",
                         "taux_sfc", "tauy_sfc", "precip_conv_sfc",
-                        "rad_absorbed_above_top")
+                        "rad_absorbed_above_top", "sed_flux_half")
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
         _mom = None
@@ -1644,7 +1646,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 _tr_in = {k: f.data for k, f in state_m.tracers.items()}
                 _dp = sigma_coord.layer_thickness_dp(state_m.p_s.data)
                 _tr_out, _T_out, _ = after_convection_positivity(
-                    _tr_in, state_m.T.data, _dp)
+                    _tr_in, state_m.T.data, _dp,
+                    condensate=condensate_mass_species(config.microphysics.scheme))
                 # The borrow belongs to convection: frozen with it, the
                 # correction is a constant for the derivative (forward unchanged).
                 _T_out = apply_freeze_update("convection", _T_out, state_m.T.data, _grad)

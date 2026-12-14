@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from legoesm.driver.functional_rollout import (
     CoupledFunctionalCarry,
-    coupled_moist_enthalpy_total,
+    coupled_total_energy,
     integrate_coupled_functional,
     make_coupled_functional_step,
 )
 
 __all__ = [
     "CoupledFunctionalCarry",
-    "coupled_moist_enthalpy_total",
+    "coupled_total_energy",
     "integrate_coupled_functional",
     "make_coupled_functional_step",
 ]

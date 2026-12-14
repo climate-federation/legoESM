@@ -1311,6 +1311,100 @@ def make_latlon_band_packed_pad_body(mesh, specs):
     return body
 
 
+def exchange_lat_halos_packed(
+    fields,
+    mesh,
+    *,
+    halo: int | tuple[int, ...] = 1,
+    negate: bool | tuple[bool, ...] = False,
+):
+    """Exchange halos for a tuple/list of sharded lat-lon fields in one collective.
+
+    Convenience ``shard_map`` wrapper over :func:`make_latlon_band_packed_pad_body`
+    (1-D ``('lat',)`` mesh) and :func:`make_latlon_2d_packed_pad_body`
+    (2-D ``('lat', 'lon')`` mesh).  Packs all fields sharing a dtype into a single
+    north/south (and east/west on 2-D meshes) ``ppermute`` exchange, cutting
+    per-stage collective latency on multi-GPU / TPU pods while remaining
+    bit-identical to per-field halo padding and reverse-mode ``jax.grad``-safe.
+
+    Parameters
+    ----------
+    fields : Sequence[jax.Array]
+        2-D ``(n_lat, n_lon)`` or 3-D ``(n_lat, n_lon, n_lev)`` sharded arrays.
+    mesh : jax.sharding.Mesh
+        1-D ``('lat',)`` or 2-D ``('lat', 'lon')`` mesh.
+    halo : int or sequence of int, default 1
+        Halo width (broadcast across ``fields`` if scalar).
+    negate : bool or sequence of bool, default False
+        Whether to negate polar-folded rows (True for vector components).
+
+    Returns
+    -------
+    tuple[jax.Array, ...]
+        Halo-padded sharded fields in the same order as ``fields``.
+    """
+    field_tuple = tuple(fields)
+    n_fields = len(field_tuple)
+    if n_fields == 0:
+        return ()
+
+    halos = (int(halo),) * n_fields if isinstance(halo, int) else tuple(int(h) for h in halo)
+    negates = (
+        (bool(negate),) * n_fields
+        if isinstance(negate, bool)
+        else tuple(bool(ng) for ng in negate)
+    )
+    if len(halos) != n_fields or len(negates) != n_fields:
+        raise ValueError(
+            f"halo (len {len(halos)}) and negate (len {len(negates)}) must match "
+            f"len(fields)={n_fields}"
+        )
+
+    specs = tuple(("fold", h, ng) for h, ng in zip(halos, negates))
+    axes = tuple(mesh.axis_names)
+    if axes == ("lat",):
+        body = make_latlon_band_packed_pad_body(mesh, specs)
+        in_specs = tuple(
+            P("lat", *(None,) * (f.ndim - 1)) for f in field_tuple
+        )
+        return shard_map(
+            body,
+            mesh=mesh,
+            in_specs=in_specs,
+            out_specs=in_specs,
+            check_vma=False,
+        )(*field_tuple)
+    if axes == ("lat", "lon"):
+        # Group by (dtype, halo, (n_lat, n_lon)) so mixed dtypes / halo widths
+        # each run in one packed 2-D exchange and restore original field order.
+        groups: dict[tuple, list[int]] = {}
+        for idx, (f, h) in enumerate(zip(field_tuple, halos)):
+            key = (f.dtype, h, f.shape[:2])
+            groups.setdefault(key, []).append(idx)
+        results: list = [None] * n_fields
+        for idxs in groups.values():
+            g_fields = tuple(field_tuple[i] for i in idxs)
+            g_specs = tuple(specs[i] for i in idxs)
+            g_in_specs = tuple(
+                P("lat", "lon", *(None,) * (f.ndim - 2)) for f in g_fields
+            )
+            body = make_latlon_2d_packed_pad_body(mesh, g_specs)
+            g_out = shard_map(
+                body,
+                mesh=mesh,
+                in_specs=g_in_specs,
+                out_specs=g_in_specs,
+                check_vma=False,
+            )(*g_fields)
+            for i, out in zip(idxs, g_out):
+                results[i] = out
+        return tuple(results)
+    raise ValueError(
+        f"exchange_lat_halos_packed requires mesh axes ('lat',) or ('lat', 'lon'), "
+        f"got {axes!r}"
+    )
+
+
 def spmd_pole_end_masks():
     """``(south_mask, north_mask)`` TRACED scalar booleans for the active band
     under the armed lat-band SPMD backend, or ``None`` if SPMD is not active.
