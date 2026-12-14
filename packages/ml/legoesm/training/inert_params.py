@@ -459,8 +459,12 @@ GATE_K_MAX = 8
 #: upstream of it by one update, and a zero-initialised learned embedding
 #: feeding a first layer delays that layer's embedding columns by one more:
 #: the real v9 NeuralGCM's embedding columns first get a gradient on the
-#: THIRD lr > 0 step (4 steps on a fresh run, lr = 0 at step 0).  A deeper
-#: zero-init chain aborts, named.
+#: THIRD lr > 0 step (4 steps on a fresh run, lr = 0 at step 0).  A leaf
+#: still unverified there (a deeper zero-init chain, or a leaf whose gradient
+#: scales with another trainable's departure from its start value, e.g. CLUBB
+#: ``C1c`` at ``C1 == C1b``) gets the remaining steps up to ``GATE_K_MAX``;
+#: what is unverified at the cap aborts, named (VOTED 3-0, 2026-12-14:
+#: Claude, codex, GLM).
 _GATE_N_POSITIVE = 3
 
 #: Optimizers whose update with ZERO parameters is exactly the gradient-driven
@@ -569,7 +573,8 @@ def gradient_access_gate(steps, start, optimizer, schedule, *,
 
     The rehearsal runs until the ``_GATE_N_POSITIVE``-th step with lr > 0
     (zero-initialised layers and embeddings make what they gate live one or
-    two updates later), at most ``k_max`` steps; a run that ends sooner has
+    two updates later) and, only while a leaf is still unverified, on to
+    ``k_max`` steps; a run that ends sooner has
     all its remaining steps rehearsed, of which at least one must have lr > 0.  ``excluded``: optional tree of bool masks (MEASURED exclusions,
     elements zero by construction); an excluded element must have value 0 and
     gradient 0 on every rehearsal step.
@@ -693,9 +698,48 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
     del params, opt_state, leaves
     import time as _time
 
+    def _dead_lines(dead):
+        # Whole dead rows / columns of a matrix leaf: names the input feature
+        # or output channel the loss cannot reach.
+        if dead.ndim != 2 or not dead.any():
+            return ""
+        rows, cols = np.nonzero(dead.all(1))[0], np.nonzero(dead.all(0))[0]
+        out = ""
+        if len(cols):
+            out += f" dead_cols={cols.tolist()[:80]}"
+        if len(rows):
+            out += f" dead_rows={rows.tolist()[:80]}"
+        return out
+
+    def _verdict():
+        rows, failed = [], []
+        for i, n in enumerate(names):
+            live = ~ex[i]
+            dead = live & ~acc["g"][i]
+            row = {"leaf": n, "size": sizes[i], "excluded": int(ex[i].sum()),
+                   "no_grad": int(dead.sum()),
+                   "no_update": int((live & ~acc["du"][i]).sum()),
+                   "not_moved": int((live & acc["mvfail"][i]).sum()),
+                   "excluded_with_grad": int(acc["exgrad"][i].sum()),
+                   "checked": int((live & acc["checked"][i]).sum()),
+                   "where": _dead_lines(dead)}
+            row["apply_unverified"] = int(row["checked"] == 0
+                                          and row["excluded"] < row["size"])
+            rows.append(row)
+            if any(row[c] for c in ("no_grad", "no_update", "not_moved",
+                                    "excluded_with_grad", "apply_unverified")):
+                failed.append(row)
+        return rows, failed
+
     n_pos, k, lrs = 0, 0, []
     it = iter(steps)
-    while n_pos < _GATE_N_POSITIVE:
+    while True:
+        # Past the last required step, keep rehearsing (to k_max) only while
+        # a leaf is still unverified: a late starter gets its extra updates,
+        # a run that is clean at the required step stops there.
+        if n_pos >= _GATE_N_POSITIVE and (
+                k >= k_max or not _any_rank(int(bool(_verdict()[1])), comm)):
+            break
         if k >= k_max:
             fail(f"no step number {_GATE_N_POSITIVE} with lr > 0 within {k_max} rehearsal steps "
                  f"(lr = {lrs}); the schedule keeps lr at 0 too long")
@@ -726,7 +770,8 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
             sync(err, f"rehearsal step {k + 1} failed")
             if _any_rank(int(not exhausted), comm):
                 fail("ranks ran out of rehearsal steps at different points")
-            # The run ends before the third lr > 0 step: every remaining step
+            # The run ends before the third lr > 0 step, or before a leaf
+            # still unverified there got its extra steps: every remaining step
             # was rehearsed (vote 2026-11-06, 3-0); at least one must update.
             if n_pos == 0:
                 fail(f"no lr > 0 step left in the run (lr = {lrs}); nothing "
@@ -796,7 +841,14 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
                 r = (pi + ui).astype(pi.dtype)
                 stuck = ((ui != 0) & (jnp.abs(ui) >= jnp.abs(jnp.spacing(pi)))
                          & (x == pi))
-                if (not bool(jnp.all(jnp.abs(x - r) <= jnp.abs(jnp.spacing(r))))
+                # One ulp of the LARGEST operand: where the update nearly
+                # cancels the parameter, r is tiny and one ulp of r is far
+                # below the half ulp of ``upd`` the contraction may differ by
+                # (measured 1.5e4 ulp of r on CPU, no element stuck; vote
+                # 2026-12-14: author A, codex A).
+                tol = jnp.abs(jnp.spacing(jnp.maximum(
+                    jnp.maximum(jnp.abs(pi), jnp.abs(ui)), jnp.abs(r))))
+                if (not bool(jnp.all(jnp.abs(x - r) <= tol))
                         or bool(jnp.any(stuck))):
                     err = f"the update was not applied to {names[i]}"
             del upd
@@ -816,36 +868,7 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
         log.info("gradient-access gate: rehearsal step %d took %.1f s", k,
                  _time.perf_counter() - _t_step)
 
-    def _dead_lines(dead):
-        # Whole dead rows / columns of a matrix leaf: names the input feature
-        # or output channel the loss cannot reach.
-        if dead.ndim != 2 or not dead.any():
-            return ""
-        rows, cols = np.nonzero(dead.all(1))[0], np.nonzero(dead.all(0))[0]
-        out = ""
-        if len(cols):
-            out += f" dead_cols={cols.tolist()[:80]}"
-        if len(rows):
-            out += f" dead_rows={rows.tolist()[:80]}"
-        return out
-
-    rows, failed = [], []
-    for i, n in enumerate(names):
-        live = ~ex[i]
-        dead = live & ~acc["g"][i]
-        row = {"leaf": n, "size": sizes[i], "excluded": int(ex[i].sum()),
-               "no_grad": int(dead.sum()),
-               "no_update": int((live & ~acc["du"][i]).sum()),
-               "not_moved": int((live & acc["mvfail"][i]).sum()),
-               "excluded_with_grad": int(acc["exgrad"][i].sum()),
-               "checked": int((live & acc["checked"][i]).sum()),
-               "where": _dead_lines(dead)}
-        row["apply_unverified"] = int(row["checked"] == 0
-                                      and row["excluded"] < row["size"])
-        rows.append(row)
-        if any(row[c] for c in ("no_grad", "no_update", "not_moved",
-                                "excluded_with_grad", "apply_unverified")):
-            failed.append(row)
+    rows, failed = _verdict()
     # Verdicts are rank-identical (post-mean gradient, replicated params);
     # the MAX makes the decision identical even if they were not.
     if _any_rank(int(bool(failed)), comm):

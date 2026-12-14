@@ -139,7 +139,7 @@ def test_lr_zero_too_long_refuses():
     _fails("keeps lr at 0 too long", schedule=lambda c: 0.0)
 
 
-def test_zero_init_chains_of_depth_two_pass_depth_three_aborts():
+def test_zero_init_chains_pass_as_soon_as_verified_up_to_the_cap():
     def chain1(p, x):   # w2 zero-init: w1 dead until w2 moves
         return jnp.sum((p["w2"] * jnp.tanh(p["w1"] * x) - 1.0) ** 2)
 
@@ -153,8 +153,27 @@ def test_zero_init_chains_of_depth_two_pass_depth_three_aborts():
     assert _gate(params=p1, loss=chain1)["k"] == 4
     p2 = {**p1, "c": jnp.ones(3), "e": jnp.zeros(3)}
     assert _gate(params=p2, loss=chain2)["k"] == 4
-    with pytest.raises(GradientAccessError, match=r"\['w1'\].*no_grad=3"):
+    # A product of two zero-initialised leaves is a saddle: never live.
+    with pytest.raises(GradientAccessError, match=r"over 8 rehearsal steps.*\['w1'\].*no_grad=3"):
         _gate(params={**p1, "w3": jnp.zeros(3)}, loss=chain3)
+
+    def late(p, x):     # r is live only after f moved, f only after e moved
+        return jnp.sum((p["w2"] * jnp.tanh(
+            p["w1"] * x + p["c"] * p["e"]
+            + p["e"] * p["f"] * (1.0 + p["r"])) - 1.0) ** 2)
+    # r is unverified at the third lr > 0 step: the rehearsal goes on one
+    # more step and stops there, not at the cap.
+    p3 = {**p2, "f": jnp.zeros(3), "r": jnp.zeros(3)}
+    assert _gate(params=p3, loss=late)["k"] == 5
+    # With no room to go on (the rule before 2026-12-14) the same run aborts.
+    with pytest.raises(GradientAccessError, match=r"over 4 rehearsal steps.*\['r'\].*no_grad=3"):
+        _gate(params=p3, loss=late, k_max=4)
+
+
+def test_a_leaf_never_verified_aborts_at_the_cap_not_before():
+    def loss(p, x):
+        return _loss({**p, "head": jax.lax.stop_gradient(p["head"])}, x)
+    _fails(r"over 8 rehearsal steps.*\['head'\].*no_grad=2", loss=loss)
 
 
 def test_update_below_precision_everywhere_is_apply_unverified():
@@ -263,3 +282,24 @@ def test_run_update_truncated_by_more_than_one_ulp_aborts(monkeypatch):
         return jax.tree.map(lambda a, b: a + 0.5 * b, p, u), s2, u
     monkeypatch.setattr(dp, "optimizer_step", half)
     _fails("the update was not applied")
+
+
+def test_update_that_nearly_cancels_the_parameter_is_not_a_dropped_update(monkeypatch):
+    # The compiled add may contract with the update's last multiply: the
+    # result then differs from round(p + upd) by up to half an ulp of upd,
+    # which is thousands of ulp of the RESULT where upd nearly cancels p
+    # (measured on CPU, tests/ml/test_wb_sfno_full.py).  Planted on the last
+    # rehearsal step: an update one part in 1e6 from -p, written a quarter
+    # ulp of upd off.
+    real = dp.optimizer_step
+    n = {"calls": 0}
+
+    def contracted(opt, g, s, p):
+        p2, s2, u = real(opt, g, s, p)
+        n["calls"] += 1
+        if n["calls"] == 4:
+            u = jax.tree.map(lambda v: -v * (1.0 + 1e-6), p)
+            p2 = jax.tree.map(lambda a, v: (a + v) + 0.25 * jnp.spacing(v), p, u)
+        return p2, s2, u
+    monkeypatch.setattr(dp, "optimizer_step", contracted)
+    assert _gate()["k"] == 4 and n["calls"] == 4
