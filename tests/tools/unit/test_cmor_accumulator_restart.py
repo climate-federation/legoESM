@@ -411,25 +411,115 @@ def test_save_cmor_accumulators_atomic(tmp_path):
     assert c == 10
 
 
-def test_suppress_flag_skips_terminal_sidecar(tmp_path):
-    """MED #4: ``_suppress_cmor_sidecar`` makes the driver skip the sidecar for
-    the terminal final checkpoint (a completed run has no month to resume and
-    its buckets are already in NetCDF)."""
+def _record_writes(diag):
+    """Capture every monthly payload the CMOR writer is handed (no NetCDF)."""
+    written = []
+    diag._write_cmip_data = lambda data: written.append(data)
+    return written
+
+
+def _finalize_link(diag, out_dir, final_day):
+    """Run the MPAS clean-completion finalizer on ``diag`` (#2866 path)."""
     import types
 
     from legoesm.driver.model_driver import ModelDriver
 
-    diag = _make_diag(tmp_path / "run")
-    diag._spatial_monthly.add_2d(1, 0, {name: np.zeros((_NLAT, _NLON))
-                                        for name in _MON2D})
     fake = types.SimpleNamespace(
-        diagnostics=diag, _output_dir=tmp_path, _suppress_cmor_sidecar=True,
-    )
-    target = tmp_path / "cmor_accum_day_0015.npz"
+        diagnostics=diag, _mpi_rank=None, _output_dir=out_dir)
+    fake._save_cmor_accumulator_sidecar = types.MethodType(
+        ModelDriver._save_cmor_accumulator_sidecar, fake)
+    ModelDriver._finalize_mpas_cmip(fake, final_day)
 
-    ModelDriver._save_cmor_accumulator_sidecar(fake, 15.0)
-    assert not target.exists()  # suppressed
 
-    fake._suppress_cmor_sidecar = False
-    ModelDriver._save_cmor_accumulator_sidecar(fake, 15.0)
-    assert target.exists()  # written when not suppressed
+def test_run_ending_mid_month_withholds_and_extends(tmp_path):
+    """#2866: a run that ends inside a month must NOT write that month as a
+    full monthly mean, and must leave a final sidecar from which a
+    run-extending restart completes it.  Closure: across the two links every
+    sample lands in exactly one written month (no month lost or duplicated),
+    and the split month's mean equals the unsplit mean of all its samples."""
+    year = 0
+    rng = np.random.default_rng(31)
+    frames = {doy: _day_fields(rng)[0] for doy in range(1, 60)}  # Jan + Feb
+
+    # Link 1: 1 Jan .. 19 Feb, ends at day 50.0 (= doy 51, inside February);
+    # the in-loop periodic checkpoint already wrote the day-50 sidecar.
+    out = tmp_path / "run"
+    out.mkdir()
+    diag_a = _make_diag(out)
+    written_a = _record_writes(diag_a)
+    for doy in range(1, 51):
+        diag_a._spatial_monthly.add_2d(doy, year, frames[doy])
+    sidecar = out / "cmor_accum_day_0050.npz"
+    diag_a.save_cmor_accumulators(sidecar)
+    _finalize_link(diag_a, out, 50.0)
+    assert [m for d in written_a for m in d["months"]] == [(year, 1)], (
+        "partial February written as a full monthly mean")
+    assert sidecar.exists(), "final sidecar removed: run not extendable"
+
+    # Link 2: extend from the day-50 checkpoint to day 59.0 (= 1 March).
+    diag_b = _make_diag(out)
+    written_b = _record_writes(diag_b)
+    assert diag_b.load_cmor_accumulators(sidecar) is True
+    for doy in range(51, 60):
+        diag_b._spatial_monthly.add_2d(doy, year, frames[doy])
+    _finalize_link(diag_b, out, 59.0)
+    assert [m for d in written_b for m in d["months"]] == [(year, 2)]
+
+    jan, feb = written_a[0], written_b[0]
+    for var in _MON2D:
+        np.testing.assert_allclose(
+            jan[f"field_2d_{var}"][0],
+            _seq_mean([frames[d][var] for d in range(1, 32)]),
+            rtol=1e-13, atol=0)
+        np.testing.assert_allclose(
+            feb[f"field_2d_{var}"][0],
+            _seq_mean([frames[d][var] for d in range(32, 60)]),
+            rtol=1e-13, atol=0)
+
+
+def test_save_with_final_day_withholds_in_progress_month(tmp_path):
+    """The shared ``save`` path (cube / lat-lon ``_finalize_run``) applies the
+    same rule: with ``final_day`` the in-progress month is withheld, returned,
+    and left in the accumulator for the final sidecar."""
+    rng = np.random.default_rng(32)
+    diag = _make_diag(tmp_path)
+    written = _record_writes(diag)
+    for doy in range(1, 41):
+        diag._spatial_monthly.add_2d(doy, 0, _day_fields(rng)[0])
+    withheld = diag.save(tmp_path, final_day=40.0)
+    assert [m for d in written for m in d["months"]] == [(0, 1)]
+    assert withheld["months"] == {(0, 2): 9}
+    assert set(diag._spatial_monthly._data_2d) == {(0, 2)}
+
+
+def test_final_day_across_year_boundary(tmp_path):
+    """Months are compared as (year, month): a run ending in February of model
+    year 1 writes December of year 0 and January of year 1, withholds only
+    February of year 1."""
+    diag = _make_diag(tmp_path)
+    written = _record_writes(diag)
+    rng = np.random.default_rng(33)
+    for day in range(334, 365 + 40):                 # 1 Dec y0 .. 9 Feb y1
+        diag._spatial_monthly.add_2d(day % 365 + 1, day // 365,
+                                     _day_fields(rng)[0])
+    withheld = diag.finalize_cmip_files(365.0 + 40.0)
+    assert [m for d in written for m in d["months"]] == [(0, 12), (1, 1)]
+    assert withheld["months"] == {(1, 2): 9}
+
+
+def test_failed_terminal_write_keeps_buckets(tmp_path):
+    """The flush helpers pop before writing: a writer failure must restore the
+    accumulators, so the terminal sidecar cannot persist popped-but-unwritten
+    months."""
+    diag = _make_diag(tmp_path)
+    rng = np.random.default_rng(34)
+    for doy in range(1, 41):
+        diag._spatial_monthly.add_2d(doy, 0, _day_fields(rng)[0])
+
+    def _fail(data):
+        raise OSError("disk full")
+    diag._write_cmip_data = _fail
+    with pytest.raises(OSError):
+        diag.finalize_cmip_files(40.0)
+    assert set(diag._spatial_monthly._data_2d) == {(0, 1), (0, 2)}
+    assert diag._spatial_monthly._data_2d[(0, 1)]["tas"][1] == 31
