@@ -9,6 +9,12 @@ block file interpolated to the cell centres.  The output .npz carries the
 mesh's SHA-256 and is refused by the run on any other mesh
 (``load_subgrid_orography_cells``).
 
+``--resolved-cutoff-dx X`` (#1712) instead writes the RMS of the terrain left
+after a top-hat smooth of diameter X local cell spacings
+(``residual_subgrid_orography_per_cell``): the variance the model's dynamics
+does not resolve, with X = ``EFFECTIVE_RESOLUTION_DX`` (3.5) the reading the
+.nc loader's scale check uses.  Unset = the footprint field, as before.
+
 Usage:
     build_subgrid_orography_cells.py --mesh-file M.npz --mesh-sha256 H \
         --source ETOPO_2022_v1_60s_N90W180_surface.nc --out sgh_cells.npz
@@ -22,10 +28,12 @@ import os
 import numpy as np
 
 
-def build(mesh_file, mesh_sha256, source, out, *, var="z", rows_per_chunk=200):
+def build(mesh_file, mesh_sha256, source, out, *, var="z", rows_per_chunk=200,
+          resolved_cutoff_dx=None):
     import xarray as xr
     from legoesm.grids.voronoi_mesh_file import load_voronoi_mesh
-    from legoesm.grids.topography import subgrid_orography_per_cell
+    from legoesm.grids.topography import (
+        residual_subgrid_orography_per_cell, subgrid_orography_per_cell)
 
     mesh = load_voronoi_mesh(mesh_file, expected_sha256=mesh_sha256)
     ds = xr.open_dataset(source)
@@ -47,12 +55,22 @@ def build(mesh_file, mesh_sha256, source, out, *, var="z", rows_per_chunk=200):
             rows_per_chunk=rows_per_chunk)
     finally:
         ds.close()
+    sgh_footprint = sgh
+    if resolved_cutoff_dx is not None:
+        sgh = residual_subgrid_orography_per_cell(
+            sgh, mean, np.asarray(mesh.latCell), np.asarray(mesh.lonCell),
+            np.asarray(mesh.areaCell), resolved_cutoff_dx)
     meta = {"method": "area-weighted std of max(z, 0) over each Voronoi cell "
                       "(nearest generator ownership)",
             "source": os.path.abspath(source), "var": var,
             "mesh_file": os.path.abspath(mesh_file),
             "min_points_per_cell": int(cnt.min())}
-    np.savez(out, sgh=sgh, mean_elev=mean, n_src=cnt,
+    if resolved_cutoff_dx is not None:
+        meta["method"] = ("RMS over each Voronoi cell of max(z, 0) minus a top-hat "
+                          "smooth of the cell means (disc diameter "
+                          f"{float(resolved_cutoff_dx):g} local cell spacings)")
+        meta["resolved_cutoff_dx"] = float(resolved_cutoff_dx)
+    np.savez(out, sgh=sgh, sgh_footprint=sgh_footprint, mean_elev=mean, n_src=cnt,
              mesh_sha256=np.asarray(str(mesh_sha256).lower()),
              metadata=np.asarray(json.dumps(meta, sort_keys=True)))
     return sgh, mean, cnt
@@ -66,9 +84,14 @@ def main(argv=None):
     p.add_argument("--out", required=True)
     p.add_argument("--var", default="z")
     p.add_argument("--rows-per-chunk", type=int, default=200)
+    p.add_argument("--resolved-cutoff-dx", type=float, default=None,
+                   help="write the residual field below a top-hat cutoff of "
+                        "this many local cell spacings (#1712); unset = "
+                        "footprint std")
     a = p.parse_args(argv)
     sgh, _, cnt = build(a.mesh_file, a.mesh_sha256, a.source, a.out,
-                        var=a.var, rows_per_chunk=a.rows_per_chunk)
+                        var=a.var, rows_per_chunk=a.rows_per_chunk,
+                        resolved_cutoff_dx=a.resolved_cutoff_dx)
     print(f"wrote {a.out}: {sgh.size} cells, sgh max {sgh.max():.1f} m, "
           f"min points per cell {cnt.min()}")
 
