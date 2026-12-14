@@ -100,3 +100,40 @@ Sign switches derived from a product (`sidep_c`, `ssdep_c` = positive prefactor 
 (prefactor x (|qv| + |qsat_ice|)).  Inert MAX/MIN kept hard (identity on their reachable
 domain): the second MAX(0, .) on qr/qs/qi/qg (input already >= 0) and the ddt_tend_q*
 MAX (the updated q is >= 0, so the second operand always wins).
+
+## Review of a28f3704a4 (codex CLI + GLM), 2026-12-14
+
+Measured by `port/review_probe.py` (instrumented kernel; control "instrumented-column-pass-vs-module
+base hard/default: BITWISE"), jobs 11736446, 11736909, 11737005.  Votes author / GLM / codex;
+codex exec timed out at 400 s (UNAVAILABLE), so majority = author + GLM.
+
+- codex C3 CONFIRMED, fixed (V1 a/a): real ICON input x64, non-finite gradient cells
+  {'qc': 483, 'qr': 480}; with both double-where guards (ztau where sb = 0, cloud-water
+  limiter where llqc = 0) 0, "forward bitwise vs module True".  Either guard alone leaves
+  480 or 3.  Test `test_gradient_finite_at_tiny_cloud_water`; mutants M5/M6 caught.
+- codex C5 CONFIRMED, fixed (V2 a/a): mismatched flag ran silently, prr_gsp max rel diff
+  7.4e-2 / 8.0e-2.  Coefficients carry the flag; concrete mismatch raises (not checkable
+  under tracing).  Mutant M8 caught.
+- codex C6 CONFIRMED, fixed (V3 a/a): oracle ivstart = ivend + 1 and kstart = ke + 1 leave
+  every INOUT array unchanged; the port now returns the fields unchanged.  Mutant M7 caught.
+- codex C7 CONFIRMED (test design), fixed (V4, V5 a/a): all-default per-column gap asserted
+  (re-measured job 11737316: identical to the stored JSON in all 78 entries); VJP(default)
+  vs VJP(field hard) differs by 0.32 (presence) .. 1.45e3 (temperature) on the test columns.
+  Mutants M9 (cold/warm band) and M10 (presence inert) caught.
+- codex C8 CONFIRMED, fixed (V6 a/a): oracle job gates on the graupel probtests, harness
+  self-check, fixture runs, compares and coverage; job 11737317 "ORACLE_JOB_DONE".
+- codex C1 recorded (V7 a/a): snow deposition above its cap in 0 cells, 13 fixtures x
+  {hard, default}.
+- codex C2 recorded (V8 a/a): 0 cells with qv + qc == qsat_w exactly; fractional freezing
+  weight in 2-5 cells per fixture (the intended ramp).
+- codex C4 recorded (V9 a/a): 107 qv == 0 cells per synthetic fixture; gradient 0 there
+  (one-sided, domain boundary), qc likewise.
+- GLM F1 REFUTED: ice sink ratio (simelt + limited cold sinks) / available <= 1 in every
+  cell of every fixture, incl. the 5 cold/warm-band cells ("cells R>1+1e-12: 0").  zsimax is
+  itself weighted by the cold weight, so the two branches share the ice.
+- GLM F2 (presence width as a training cliff): production-default choice, to the user.
+- Test stage, job 11737490 (sha fa78ac873b): "RESULT port-vs-oracle (13 graupel fixtures,
+  libm_exp=True): ALL BITWISE"; "5 failed, 7860 passed, 2 skipped" -- the 5 failures are the
+  hardcoded-constant / inline-coefficient ratchets on other modules, the same 5 as job
+  11735346 before this review.  Mutants (jobs 11737349, 11737489): M5-M10 "test FAILED".
+- Not received: GLM findings after F2 (the relayed text was cut off); not reviewed here.
