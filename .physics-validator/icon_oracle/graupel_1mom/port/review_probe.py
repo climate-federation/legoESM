@@ -320,7 +320,7 @@ def main():
     ap.add_argument("--input", required=True)
     ap.add_argument("--only", default="control,ice,grad,zero,flag,empty,vacuity")
     a = ap.parse_args()
-    only = set(a.only.split(","))
+    only = set(a.only.replace(":", ",").split(","))  # ":" also: sbatch --export splits on ","
     mod = instrumented()
     if "control" in only:
         control(mod, a.fixture_dir)
