@@ -307,6 +307,17 @@ def parse_args():
                    help="disable Lilly SGS suppression (strain-only ν_t; "
                         "over-entrains the inversion — for the controlled A/B).")
     p.add_argument("--nu-floor", type=float, default=0.0)
+    p.add_argument("--no-filter-theta", dest="filter_theta", action="store_false",
+                   default=True,
+                   help="Do not apply the 2/3 spectral cutoff to theta each step "
+                        "(the water tracers are never filtered on this path, so the "
+                        "default filters theta but not q_c; #2698 probe).")
+    p.add_argument("--filter-tracers", action="store_true",
+                   help="Apply the same 2/3 spectral cutoff to the water tracers as "
+                        "to theta, so theta and q_c are filtered alike (#2698 probe).")
+    p.add_argument("--advect-thl-qt", action="store_true",
+                   help="Transport theta_l and q_t (SAM's conserved pair) instead of "
+                        "theta and q_v; q_c keeps its own transport (#2698 probe).")
     p.add_argument("--time-scheme", choices=["rk3", "ab2"], default="rk3")
     p.add_argument("--micro-every", type=int, default=1)
     p.add_argument("--rad-every", type=int, default=1,
@@ -353,6 +364,13 @@ def parse_args():
 
 
 def build(args, dtype):
+    if args.advect_thl_qt and args.lagrangian_sdm:
+        sys.exit("[run_dycoms_les] --advect-thl-qt is wired for the bulk "
+                 "microphysics path only, not --lagrangian-sdm")
+    if args.filter_tracers and not args.filter_theta:
+        # filter_monotone_scalars also filters theta, so the pair is contradictory.
+        sys.exit("[run_dycoms_les] --filter-tracers filters theta too; "
+                 "it cannot be combined with --no-filter-theta")
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
         z0=args.z0, dealias=True, c_s=args.cs,
@@ -360,6 +378,8 @@ def build(args, dtype):
         time_scheme=args.time_scheme, nu_floor=args.nu_floor,
         buoyancy=True, theta_ref0=290.0, pr_sgs=1.0,
         sgs_buoyancy=args.sgs_buoyancy,
+        filter_monotone_theta=args.filter_theta,
+        filter_monotone_scalars=args.filter_tracers,
         moist=True, n_tracers=args.n_tracers, monotone_scalars=True,
         scalar_advection=args.scalar_advection,
         w_hyperdiff_coeff=args.w_hyperdiff, div_damping_coeff=args.div_damping,
@@ -541,6 +561,8 @@ def main():
                                    ddz_up, spc, spf, tau_sp)
 
     exner_c = jnp.asarray(ref.exner_c, dtype)
+    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c
+                 if args.advect_thl_qt else None)
 
     def _thl_qt_means(th, tr):
         """Planar-mean theta_l (q_c only, as recorded) and q_t = q_v + q_c, shape (2, nz)."""
@@ -554,7 +576,8 @@ def main():
                             u_geo=(forc["ug"], forc["vg"]), f_cor=args.f_cor,
                             first=first, force=(0.0, 0.0),
                             sfc_theta_flux=forc["th_flux"],
-                            sfc_qv_flux=forc["qv_flux"])
+                            sfc_qv_flux=forc["qv_flux"],
+                            thl_gamma=thl_gamma)
         th = state.theta
         tr = state.tracers
         if m: m.append(_thl_qt_means(th, tr))

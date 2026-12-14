@@ -487,3 +487,54 @@ def test_adapter_rejects_too_few_slots():
         ref, dz, 5.0)
     with pytest.raises(ValueError, match="tracer slots"):
         micro(jnp.full((2, 2, nz), 300.0), jnp.zeros((2, 2, nz, 3)))
+
+
+def test_thl_qt_transport_probe_conserves_and_transports_conserved_pair():
+    """#2698 probe: with ``thl_gamma`` the core transports theta_l = theta - gamma q_c
+    and q_t = q_v + q_c.  Checks (x64): theta_l's tendency IS the flux-form operator
+    on theta_l, q_t's IS the operator on q_t, and both close the column budget
+    (domain integral = prescribed surface flux, no-flux lid) to round-off."""
+    base = _grid(nz=24)
+    g = sl.make_grid(base.cfg._replace(
+        scalar_advection="weno5", monotone_scalars=True, sgs_buoyancy=False))
+    ny, nx, nz = g.cfg.ny, g.cfg.nx, g.cfg.nz
+    rng = np.random.RandomState(7)
+    u = jnp.asarray(rng.rand(ny, nx, nz))
+    v = jnp.asarray(rng.rand(ny, nx, nz))
+    w = jnp.zeros((ny, nx, nz + 1)).at[..., 1:nz].set(
+        jnp.asarray(rng.rand(ny, nx, nz - 1) - 0.5))
+    u, v, w = sl.project(u, v, w, dt=1.0, g=g)
+    theta = jnp.asarray(300.0 + rng.rand(ny, nx, nz))
+    qv = jnp.asarray(0.008 + 0.002 * rng.rand(ny, nx, nz))
+    qc = jnp.asarray(5e-4 * rng.rand(ny, nx, nz))
+    tracers = jnp.zeros((ny, nx, nz, g.cfg.n_tracers)).at[..., 0].set(
+        qv).at[..., 1].set(qc)
+    gamma = (constants.L_v / constants.c_pd) / jnp.linspace(1.0, 0.9, nz)
+    th_flux, qv_flux = 0.02, 3e-5
+    _, _, _, _, Rth, Rtr = sl.rhs(
+        u, v, w, g, (0.0, 0.0), 0.0, theta=theta, tracers=tracers,
+        sfc_theta_flux=th_flux, sfc_qv_flux=qv_flux, thl_gamma=gamma)
+    nu_t = sl.eddy_viscosity(u, v, w, g)
+    R_thl = Rth - gamma * Rtr[..., 1]
+    R_qt = Rtr[..., 0] + Rtr[..., 1]
+    want_thl = sl.scalar_rhs_monotone(theta - gamma * qc, u, v, w, nu_t, g, th_flux)
+    want_qt = sl.scalar_rhs_monotone(qv + qc, u, v, w, nu_t, g, qv_flux,
+                                     scheme="van_leer")
+    np.testing.assert_allclose(R_thl, want_thl, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(R_qt, want_qt, rtol=0, atol=1e-15)
+    # Budget: in - out - d(storage) = 0 (only the surface flux enters).  Uses a
+    # sheared, horizontally uniform flow (u(z), v(z), w = 0): the FV velocity
+    # divergence is exactly 0 there, so the operator's advective free-stream
+    # correction (phi * div_fv u, nonzero for a spectrally projected w and NOT
+    # flux form) drops out; horizontal advection + SGS + surface flux remain.
+    zc = jnp.arange(nz) + 0.5
+    us = jnp.broadcast_to(1.0 + 0.1 * zc, (ny, nx, nz))
+    vs = jnp.broadcast_to(0.5 - 0.05 * zc, (ny, nx, nz))
+    ws = jnp.zeros((ny, nx, nz + 1))
+    _, _, _, _, Rth, Rtr = sl.rhs(
+        us, vs, ws, g, (0.0, 0.0), 0.0, theta=theta, tracers=tracers,
+        sfc_theta_flux=th_flux, sfc_qv_flux=qv_flux, thl_gamma=gamma)
+    for R, flux in ((Rth - gamma * Rtr[..., 1], th_flux),
+                    (Rtr[..., 0] + Rtr[..., 1], qv_flux)):
+        resid = float(jnp.mean(jnp.sum(R, axis=-1) * g.dz)) - flux
+        assert abs(resid) < 1e-12 * abs(flux), resid
