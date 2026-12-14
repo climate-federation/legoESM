@@ -211,6 +211,8 @@ def main() -> int:
                                                  land_mask=state.land_mask.data)
         state = shard_state_mpas_ocean_spmd(state, layout)
         rounds = len(layout.ppermute_perms)
+        halo_transport = str(layout.halo_transport)
+        complete_rings = int(layout.complete_cell_rings)
         fill_cap = spmd_step.land_fill_band_capacity
         cells_per = int(layout.cells_per)
         # The sharded geometry stacks cross the timing helper's jit as an
@@ -222,6 +224,7 @@ def main() -> int:
             return spmd_step(st, args.dt, aux=aux)
     else:
         rounds, cells_per, aux = 0, n_cells_orig, None
+        halo_transport, complete_rings = "none", None
         fill_cap = config.land_fill_band_capacity
 
         def advance(st, aux=None):   # timed_scan_blocks calls 1-arg when aux is None
@@ -259,7 +262,7 @@ def main() -> int:
                     for _src, _dst in _perm if _src == _rk]
             _pl.Path(args.profile_dir).mkdir(parents=True, exist_ok=True)
             with open(f"{args.profile_dir}/partner_map.json", "w") as _f:
-                _json.dump({"n_rounds": rounds, "ranks": _pm}, _f)
+                _json.dump({"halo_transport": halo_transport, "n_rounds": rounds, "ranks": _pm}, _f)
         state, t = timed_scan_blocks(
             advance, state, block_steps=args.block_steps, n_blocks=args.blocks,
             probe_steps=args.probe_steps, sync_label="ocean_mpas_spmd_bench",
@@ -286,6 +289,8 @@ def main() -> int:
         compile_ms=round(compile_ms, 1), setup_s=round(setup_s, 1),
         steady_median_ms=round(med, 4), finite_ok=finite, valid=finite,
         cells=total_cells, ppermute_rounds=rounds,
+        halo_transport=halo_transport,
+        complete_cell_rings=complete_rings,
         cells_per_device=cells_per,                 # padded shard size
         cells_per_device_real=n_cells_orig // nd,
         **{k: t[k] for k in ("block_ms", "parallel_block_ms",
@@ -302,6 +307,9 @@ def main() -> int:
         cells_per_rank=total_cells // max(jax.process_count(), 1),
         scaling_kind=args.mode,
         extra={"cells_per_device": cells_per, "ppermute_rounds": rounds,
+               "halo_transport": halo_transport,
+               "ragged_halo_env": os.environ.get("LEGOESM_MPAS_RAGGED_HALO", ""),
+               "complete_cell_rings": complete_rings,
                "block_steps": args.block_steps, "blocks": args.blocks,
                "target_cells_per_device": (args.cells_per_device
                                            if args.mode == "weak" else None),
@@ -337,7 +345,7 @@ def main() -> int:
             fh.write(json.dumps(rec) + "\n")
         print(f"ocean-mpas SPMD L{subdivision} nlev={args.nlev} nd={nd} "
               f"{precision} {jax.default_backend()}: {med:.3f} ms/step "
-              f"(rounds={rounds}, finite={finite})", flush=True)
+              f"(transport={halo_transport}, rounds={rounds}, finite={finite})", flush=True)
     return 0 if finite else 3
 
 

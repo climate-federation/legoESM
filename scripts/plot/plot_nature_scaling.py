@@ -233,15 +233,19 @@ def load(dirs):
                     # inert and they stay comparable across the change.
                     solver = extra.get("pcg_solver_path")
                     pre = (extra.get("pcg_precond"), extra.get("pcg_poly_sweeps"))
-                    # single_reduce is a different recurrence (and faster);
-                    # a best-of key would silently pick it over the standard row.
+                    # single_reduce / ragged is a different recurrence or halo
+                    # transport; a best-of key would silently splice it onto
+                    # the baseline curve.
                     variant = extra.get("pcg_variant", "standard")
-                    if variant != "standard" or (
-                            solver != "stock_cg_to_tol"
-                            and (iters != OCEAN_MPAS_PCG_ITERS
-                                 or pre != OCEAN_MPAS_PCG_PRECOND)):
+                    transport = extra.get("halo_transport")
+                    if (variant != "standard"
+                            or (int(r["n_devices"]) > 1
+                                and transport not in (None, "ppermute"))
+                            or (solver != "stock_cg_to_tol"
+                                and (iters != OCEAN_MPAS_PCG_ITERS
+                                     or pre != OCEAN_MPAS_PCG_PRECOND))):
                         dropped.append((f, int(r["n_devices"]),
-                                        f"{iters}/{pre[0]}{pre[1]}/{variant}"))
+                                        f"{iters}/{pre[0]}{pre[1]}/{variant}/{transport or 'ppermute'}"))
                         continue
                 if _backend(r) == "cpu":
                     aff = r.get("metadata", {}).get("cpu_affinity")
