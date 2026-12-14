@@ -57,12 +57,12 @@ from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
+from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
 from legoesm.atmosphere.physics.turbulence.vreman import (
     VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t)
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2
 
 _AY, _AX, _AZ = 0, 1, 2
-_REPS = constants.R_v / constants.R_d            # 1/epsilon ≈ 1.608
 _SGS = ("none", "smagorinsky", "vreman", "lasd")
 _SURFACE = ("free", "flux", "most_cooling")
 
@@ -243,12 +243,11 @@ def _theta_rho(theta, tracers, cfg):
         raise ValueError(f"state carries {n_state} tracer slots, config "
                          f"n_tracers={cfg.n_tracers}")
     if is_moist(cfg):
-        qv = tracers[..., 0]
-        qt = qv
-        for k in (1, 2, 3, 4, 5):
-            if tracers.shape[-1] > k:
-                qt = qt + tracers[..., k]
-        return theta * (1.0 + _REPS * qv) / (1.0 + qt)
+        if n_state < 1:
+            raise ValueError("moist=True needs the vapour tracer slot 0")
+        # the shared MPAS dry-density form theta_m / (1 + q_t) (slot 0 vapour,
+        # 1-5 condensate), bit for bit the former inline copy
+        return moist_theta_factors(theta, tracers, 0, (1, 2, 3, 4, 5), density="dry")[1]
     return theta
 
 
