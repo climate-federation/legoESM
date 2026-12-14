@@ -419,7 +419,13 @@ tier 1.
       way (`advect_moisture` in `make_sharded_operator_split_step/_segment`:
       the band step advects it with its halo-aware flux-form transport;
       the dry-mass fixer and the physics act on the post-advection
-      moisture), as the serial lane does. Two 2-device parity tests
+      moisture), as the serial lane does; checked by
+      tests/parallel/test_latlon_spmd_moisture.py (2 devices, Kessler:
+      transport-off and dry-T_rho controls, serial agreement; fails with
+      the band step's moisture wiring reverted). Dry default: final
+      fields of the compiled, per-step and lat-band SPMD lanes are
+      bit-identical to the pre-change branch head (35 arrays,
+      np.array_equal). Two 2-device parity tests
       (driver vs serial; surface-field export) fail identically on main
       before this change (a face-wind state attribute error and an
       all-zero precipitation window); they are not caused by it.
@@ -525,7 +531,9 @@ The gate fails on any of these:
   evolution floor, initial integral and sample times as the energy budget). It is gated IN
   ADDITION to the energy budget on `H = te + p_top Phi_top`; a series with
   the column but no budget, or a budgeted one without it, fails. Frozen with
-  `--freeze-fv3-te`;
+  `--freeze-fv3-te`; shrink-only against the base manifest and against
+  `FROZEN_FV3_TE` (test_budget_freeze: exactly the ten cube entries, each
+  at or under its first-freeze limit, x0 unchanged);
 - drift below half the baseline drift, where the baseline drift is above
   1e-10. This catches a run that did not integrate. The floor is not
   ratchet-protected: lowering it after a genuine conservation improvement

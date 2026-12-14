@@ -351,3 +351,62 @@ def test_budgets_json_legacy_entries_match_the_freeze():
         be = b["energy_rel_max"]
         if e is not None:               # an ungated energy may become gated
             assert be is not None and be <= e, name
+
+
+#: FV3's native energy (``fv3_te``) budgets of the cube matrix rows, frozen
+#: at their first freeze (2026-12-14, x1.25 of the measured drift) so the
+#: shrink-only rule does not depend on the base manifest already carrying
+#: them: grid:case -> (max, frozen x0).  The manifest must carry exactly
+#: these entries, each at or under its limit, with its frozen x0.
+FROZEN_FV3_TE: dict[str, tuple[float, float]] = {
+    "cubed_sphere:hydrostatic/baroclinic/sigma": (2.3e-07, 1.277357238899e+24),
+    "cubed_sphere:hydrostatic/baroclinic/hybrid": (3.3e-07, 1.294165999716e+24),
+    "cubed_sphere:hydrostatic/baroclinic_steady/sigma": (2.3e-07, 1.277357172049e+24),
+    "cubed_sphere:hydrostatic/rotated_baroclinic/hybrid": (4.7e-07, 1.294630851072e+24),
+    "cubed_sphere:hydrostatic/rotated_steady/hybrid": (4.7e-07, 1.294630783569e+24),
+    "cubed_sphere:hydrostatic/rest_state_topo/hybrid": (2.9e-06, 1.271623497724e+24),
+    "cubed_sphere:hydrostatic/gravity_wave_3_1/hybrid": (3e-07, 5.688651266162e+19),
+    "cubed_sphere:hydrostatic/inertio_gravity_3_2/hybrid": (4.9e-08, 1.558075568366e+24),
+    "cubed_sphere:hydrostatic/mountain_rossby_5_0/hybrid": (8.2e-08, 1.499777155636e+24),
+    "cubed_sphere:hydrostatic/rossby_haurwitz_6_0/hybrid": (1.6e-06, 1.272366334884e+24),
+}
+
+
+def fv3_te_freeze_failures(manifest: dict, frozen=FROZEN_FV3_TE) -> list[str]:
+    got = {f"{g}:{k}": c["fv3_te"]
+           for g, e in manifest["grids"].items()
+           for k, c in e["cases"].items() if "fv3_te" in c}
+    errs = [f"{k}: fv3_te budget removed" for k in sorted(set(frozen) - set(got))]
+    errs += [f"{k}: unreviewed fv3_te budget" for k in sorted(set(got) - set(frozen))]
+    for k in sorted(set(got) & set(frozen)):
+        mx, x0 = frozen[k]
+        if not got[k].get("max", float("inf")) <= mx:
+            errs.append(f"{k}: fv3_te limit {got[k].get('max')!r} raised over {mx!r}")
+        if got[k].get("x0") != x0:
+            errs.append(f"{k}: fv3_te x0 changed")
+    return errs
+
+
+def test_fv3_te_budgets_are_the_frozen_ones():
+    m = json.loads((Path(__file__).parent / "matrix_manifest.json").read_text())
+    errs = fv3_te_freeze_failures(m)
+    assert not errs, "\n".join(errs)
+
+
+def test_planted_fv3_te_freeze_failures():
+    k = next(iter(FROZEN_FV3_TE))
+    g, case = k.split(":", 1)
+    mx, x0 = FROZEN_FV3_TE[k]
+    base = {"grids": {g: {"cases": {case: {"fv3_te": {"max": mx, "x0": x0}}}}}}
+    fz = {k: (mx, x0)}
+    assert fv3_te_freeze_failures(base, fz) == []
+    for mut, expect in (
+            (lambda c: c["fv3_te"].update(max=2 * mx), "raised"),
+            (lambda c: c.pop("fv3_te"), "removed"),
+            (lambda c: c["fv3_te"].update(x0=2 * x0), "x0 changed")):
+        h = json.loads(json.dumps(base))
+        mut(h["grids"][g]["cases"][case])
+        assert any(expect in e for e in fv3_te_freeze_failures(h, fz)), expect
+    h = json.loads(json.dumps(base))
+    h["grids"][g]["cases"]["new"] = {"fv3_te": {"max": 1.0, "x0": 1.0}}
+    assert any("unreviewed" in e for e in fv3_te_freeze_failures(h, fz))

@@ -479,9 +479,12 @@ def _production_run(row, tmp_path, n_steps: int, compiled: bool = True):
 
 
 def _rms_moved(a, b, what):
-    """``rms(a - b)`` must exceed :data:`RESOLVE_ULPS` ulps of ``max|a|``."""
+    """``rms(a - b)`` must exceed :data:`RESOLVE_ULPS` ulps of ``max|a|``
+    (both fields finite: a blown-up control is not "movement")."""
     from scripts.matrix.moist_buoyancy_probes import RESOLVE_ULPS
     a, b = np.asarray(a), np.asarray(b)
+    assert np.all(np.isfinite(a)) and np.all(np.isfinite(b)), (
+        f"{what}: non-finite field")
     diff = float(np.sqrt(np.mean((a - b) ** 2)))
     floor = RESOLVE_ULPS * np.finfo(np.float64).eps * float(np.max(np.abs(a)))
     assert diff > floor, f"{what} (rms change {diff:.3e}, floor {floor:.3e})"
@@ -501,12 +504,14 @@ _PRODUCTION_LANES = sorted(
 def test_latlon_production_step_moisture_in_buoyancy(row, compiled, tmp_path,
                                                      request, monkeypatch):
     """The lat-lon driver lane on its Kessler deck, stepped through the
-    FULL production timestep (``ModelDriver.run``: dynamics +
-    microphysics + fixers, two steps of the compiled lane): the moisture
-    rides the dycore state (``advect_moisture``) and enters its buoyancy
-    -- the same two steps with the dycore's density temperature forced
-    dry (``T_rho := T``) change the face winds -- and comes back finite,
-    non-negative and kept."""
+    FULL production timestep (``ModelDriver.run(compiled=...)``: dynamics
+    + microphysics + fixers, two steps of the compiled or the per-step
+    lane): the moisture rides the dycore state (``advect_moisture``) --
+    with the dycore's tracer transport off q_v ends different -- and
+    enters its buoyancy -- with its density temperature forced dry
+    (``T_rho := T``) the face winds change -- and comes back finite,
+    non-negative and kept.  The lat-band SPMD lane:
+    tests/parallel/test_latlon_spmd_moisture.py."""
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
     from legoesm.core.precision import get_policy, set_policy
 
@@ -566,22 +571,31 @@ def test_icon_column_lane_moisture_in_buoyancy(tmp_path, request,
     request.addfinalizer(lambda: set_policy(prev))
     request.addfinalizer(jax.clear_caches)
 
-    def run(out):
-        jax.clear_caches()
+    def setup(out):
         cfg = deck_config(("nonhydrostatic", "icon", "mpas"), "kessler")
         cfg = cfg._replace(dycore=cfg.dycore._replace(column_lane=True),
                            days=2 * float(cfg.dycore.dt) / 86400.0)
         d = ModelDriver(cfg, output_dir=str(out))
         d.setup()
+        return d
+
+    def run(d):
+        jax.clear_caches()          # trace afresh (the control below)
         assert d.run() == "COMPLETED"
         return d.state.native
 
-    moist = run(tmp_path / "moist")
+    # both legs start from the SAME initialized state (setup before the
+    # control): only the timestep's moisture -> theta_v coupling differs
+    d_moist, d_dry = setup(tmp_path / "moist"), setup(tmp_path / "dry")
+    for k in ("vn", "w", "theta_v", "rho", "exner", "tracers"):
+        assert np.array_equal(np.asarray(getattr(d_moist.state.native, k)),
+                              np.asarray(getattr(d_dry.state.native, k))), k
+    moist = run(d_moist)
     q = np.asarray(moist.tracers)
     assert np.all(np.isfinite(q)) and float(np.max(q[..., 0])) > 0.0
     monkeypatch.setattr(peg, "moist_density_temperature",
                         lambda T, tracers, condensate=None: T)
-    dry = run(tmp_path / "dry")
+    dry = run(d_dry)
     for k in ("vn", "w"):
         _rms_moved(getattr(moist, k), getattr(dry, k),
                    f"ICON column lane: {k} does not see the moisture with "
@@ -690,6 +704,11 @@ class FakeMoistCore:
             # every slot gains 3 %: each slot's RMS change (0.03) passes
             # the per-slot retention check, the total-water budget fails
             q = q * 1.03
+        elif q.shape[1] and qb == "creep":
+            # every step gains 0.7 MOIST_WATER_TOL: each step passes a
+            # step-to-step check, the cumulative two-step 1.4x fails
+            from scripts.matrix.moist_buoyancy_probes import MOIST_WATER_TOL
+            q = q * (1.0 + 0.7 * MOIST_WATER_TOL)
         out = state._replace(w=state.w + dt * b, T=T, q=q)
         if qb == "stalls_unless_zero_moisture":
             # the moist AND dry-equivalent runs stall after one step while
@@ -812,6 +831,7 @@ def test_correct_fake_core_keeps_its_moisture_over_two_steps():
     ("stalls_when_moist", RuntimeError, "stalled integration"),
     ("stalls_unless_zero_moisture", RuntimeError, "stalled integration"),
     ("uniform_gain", ValueError, "global total water changed"),
+    ("creep", ValueError, "total water changed by 1.4.*second"),
 ])
 def test_planted_moisture_state_bugs_error(q_bug, exc, match):
     """A core whose buoyancy is right but whose RETURNED moisture is
