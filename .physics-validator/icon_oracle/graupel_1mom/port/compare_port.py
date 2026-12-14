@@ -143,7 +143,8 @@ def main():
         print(f"RESULT {name}: {'BITWISE' if ok else 'DIFFERS'} "
               f"({sum(rec[k]['n_not_bitwise'] == 0 for k in OUT_KEYS)}/{len(OUT_KEYS)} arrays bitwise; "
               f"coefs mismatched {coef_bad}; worst {worst} n={rec[worst]['n_not_bitwise']} "
-              f"max_rel={rec[worst]['max_rel']:.3e} max_ulp={rec[worst]['max_ulp']})")
+              f"max_rel={rec[worst]['max_rel']:.3e} max_ulp={rec[worst]['max_ulp']}; "
+              f"max_abs over arrays {max(rec[k]['max_abs'] for k in OUT_KEYS):.3e})")
         if not ok:  # where: first differing (cell, level) per array, 0-based
             for k in OUT_KEYS:
                 ne = np.argwhere(out[k].view(np.int64) != z[f"out_{k}"].view(np.int64))

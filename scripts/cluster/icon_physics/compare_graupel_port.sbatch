@@ -37,7 +37,7 @@ from legoesm.atmosphere.physics.microphysics import icon_graupel as ig
 ig._powi4 = lambda x: x * x * x * x
 import compare_port; sys.exit(compare_port.main())" || echo "D rc=$?"
 echo "== gfortran MIN lowering"
-d=$(mktemp -d); echo '== XLA division probe'; XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 $PY "$PV/port/xla_division_probe.py" 2>&1 | grep RESULT; XLA_FLAGS="$F_B" $PY "$PV/port/xla_division_probe.py" 2>&1 | grep RESULT
+d=$(mktemp -d); echo '== XLA denormal probe'; XLA_FLAGS="$F_B" $PY "$PV/port/xla_denormal_probe.py" 2>&1 | grep RESULT; echo '== XLA division probe'; XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 $PY "$PV/port/xla_division_probe.py" 2>&1 | grep RESULT; XLA_FLAGS="$F_B" $PY "$PV/port/xla_division_probe.py" 2>&1 | grep RESULT
 cp "$PV/port/fortran_lowering_probe.f90" "$d/"; (cd "$d" && /usr/bin/gfortran -O0 -ffp-contract=off -fdump-tree-original -c fortran_lowering_probe.f90 && sed -n '/(\*r)\[0\]/,+0p;1,30p' fortran_lowering_probe.f90.*original | grep -A3 -B6 "r)\[0\]")
 echo "== E pytest: new tests + guardrail ratchets"
 cd "$WT" && $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_graupel.py \

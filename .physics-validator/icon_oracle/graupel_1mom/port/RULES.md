@@ -27,6 +27,7 @@ Bitwise configuration: x64, glibc `exp` via the `_exp` hook (host callback),
 | R13 | `INTENT(OUT) ddt_tend_*`, `INTENT(INOUT)` state | harness passes zero buffers | input arrays returned unchanged outside the computed range / when the diag flag is off |
 | R14 | `make_normalized(v)` | non-OpenACC build (identity) | dropped (identity) |
 | R15 | `lvariable_rain_n0`, `ithermo_water`, `use3dcdnc`, `ldass_lhn`, `l_cv`, diag flags | static per call | Python `if` on static flag (not traced) |
+| R16 | subnormal operands/results | any | NO RULE POSSIBLE on XLA CPU: execution runs with FTZ+DAZ, no flag; recorded KNOWN DIFFERENCE, fixtures without subnormals only |
 
 ## Audit records
 
@@ -41,6 +42,7 @@ Bitwise configuration: x64, glibc `exp` via the `_exp` hook (host callback),
 - R10 — :660-1455; sedimentation reads `qr(iv,k+1)` etc. before level k+1 is updated (R10 `x_dn`).
 - R12 — evidence: coefficient test `test_coefficients_bitwise_vs_oracle` over all graupel fixtures (zxiconv excluded: gscp3 only).
 - R13 — votes D3; evidence: `no_diag` fixture bitwise.
+- R16 — found by counterexample: `icon_input_graupel_2` (real ICON input, 160x70) differs only where the oracle keeps subnormals, e.g. qc(62,40): oracle 5e-324, port 0.0; qg(40,29): oracle 3.9627e-308 (input 3.9627e-308, intermediates subnormal), port 0.0. Probe `xla_denormal_probe.py`: `x*0.5` jit vs numpy 1/5 equal, jit all 0.0. XLA_FLAGS --help lists no CPU denormal option (only `--xla_gpu_ftz`). Failure: any column with subnormal mixing ratios.
 
 ## Votes (2026-12-14; author / GLM glm-5.4 / codex)
 

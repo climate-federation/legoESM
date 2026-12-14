@@ -29,7 +29,14 @@ Bitwise status (x64; measured on the banked fixtures, see ``port/RULES.md``):
   is capped, and XLA's algebraic simplifier reassociates nested quotients
   (``A/(B/C) -> (A*C)/B``, e.g. ``zqrk/zdtdh``), so the default path differs
   from the oracle at round-off level (amplified by the scheme's thresholds);
-  the measured per-fixture gap is banked in ``port/default_path_gap.json``.
+  the measured per-fixture gap is banked in ``port/default_path_gap.json``;
+* KNOWN DIFFERENCE on every XLA CPU path: XLA executes with flush-to-zero and
+  denormals-are-zero (no flag disables it; ``port/xla_denormal_probe.py``), so
+  subnormal inputs and intermediates become 0 where the oracle keeps them.
+  The 13 synthetic fixtures contain no subnormals and are bitwise; the real
+  ICON input (``icon_input_graupel_2``) differs only in cells holding
+  subnormal mixing ratios (absolute differences below 1e-300 in the state,
+  see ``port/RULES.md`` R16).
 
 Conventions of the port (votes in ``port/RULES.md``):
 
@@ -229,7 +236,8 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
     per-call constants of ``graupel`` that depend only on them, as Python
     floats in the Fortran operation order (runtime EXP/GAMMA/** via glibc)."""
     if config.itype_satpres not in _SATPRES:
-        raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r}: ICON allows 1 or 2")
+        raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r} for the ICON graupel "
+                         "scheme: ICON allows 1 (DWD) or 2 (IFS)")
     exp, log, pw, gam = _LIBM.exp, _LIBM.log, _LIBM.pow, _LIBM.tgamma
     c3les, c3ies, c4les, c4ies = _SATPRES[config.itype_satpres]
     mu = float(config.tune_mu_rain)
