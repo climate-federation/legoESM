@@ -6,8 +6,14 @@ sigma_top), and returns no heat. The TRiSK cell kinetic energy (Ringler 2010 eq.
 the model's ``kinetic_energy_cell_3d``) is quadratic in the edge winds, so one step
 removes exactly (1 - exp(-2 k dt)) of each level's KE; this script reports that loss
 per second, mass-weighted with the hydrostatic layer dp/g and averaged over the sphere.
+Checkpoint winds are already damped, so this is the loss of the NEXT step from the
+saved state; the step that produced it removed expm1(2 k dt) of the saved KE instead,
+larger by 2 k dt ~ 1e-3 relative at 0.2/day and dt 225 s.
 
-Usage: sponge_ke.py RUN_OUT_DIR mesh_level DAY [DAY ...]
+The mesh is regenerated from the run's grid.resolution (the MPAS lane builds it the
+same way; a run configured with any other grid is refused).
+
+Usage: sponge_ke.py RUN_OUT_DIR DAY [DAY ...]
 """
 import json
 import sys
@@ -59,7 +65,7 @@ def _vertical_coord(cfg, meta_vgrid):
 def main(argv):
     from legoesm.grids.voronoi import create_voronoi_mesh
 
-    out, level, days = Path(argv[0]), int(argv[1]), [int(d) for d in argv[2:]]
+    out, days = Path(argv[0]), [int(d) for d in argv[1:]]
     if not days:
         raise SystemExit("give at least one checkpoint day")
     cfg = json.loads((out / "experiment_config.json").read_text())
@@ -67,6 +73,9 @@ def main(argv):
         raise SystemExit("run has sponge_enabled != true: nothing to measure")
     coeff, sig_top = float(find_key(cfg, "sponge_coeff_per_day")), float(find_key(cfg, "sponge_sigma_top"))
     dt = float(cfg["dycore"]["dt"])
+    if cfg["grid"]["grid_type"] != "mpas":
+        raise SystemExit(f"grid_type {cfg['grid']['grid_type']!r}: only generated MPAS meshes")
+    level = int(cfg["grid"]["resolution"])
     prec = apply_run_precision(load_manifest(out))
     mesh = create_voronoi_mesh(level)
     print(f"sponge {coeff:g}/day above sigma {sig_top:g}, dt {dt:g} s, mesh level {level}, precision {prec}")

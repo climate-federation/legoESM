@@ -556,9 +556,8 @@ def test_sponge_rate_reproduces_the_run_log_and_stops_at_sigma_top():
 
 
 def test_sponge_ke_loss_equals_energy_removed_by_one_decay_step(mesh):
-    """Instrument x dt == sum_k (1 - d_k^2) E_k(u): the model multiplies u by d_k =
-    exp(-k dt) and the TRiSK KE is quadratic in u, so E_k(d u) = d_k^2 E_k(u). Per-level
-    energies avoid differencing two large totals."""
+    """Per level, instrument x dt == (1 - d_k^2) E_k(u): the model multiplies u by d_k =
+    exp(-k dt) and the TRiSK KE is quadratic in u, so E_k(d u) = d_k^2 E_k(u)."""
     import jax.numpy as jnp
     from legoesm import constants
     from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
@@ -572,22 +571,42 @@ def test_sponge_ke_loss_equals_energy_removed_by_one_decay_step(mesh):
     area = np.asarray(mesh.areaCell); dp = np.asarray(coord.layer_thickness_dp(jnp.asarray(ps)))
     ke = np.asarray(kinetic_energy_cell_3d(jnp.asarray(u), mesh))
     e_lev = np.sum(area[:, None] * ke * dp, axis=0) / constants.g / area.sum()
-    removed = np.sum((1.0 - d**2) * e_lev)
-    got = sk.sponge_ke_loss(u, ps, mesh, coord, 0.2, 0.0471, dt).sum() * dt
-    assert removed > 0 and abs(got - removed) <= 1e-9 * removed
+    got = sk.sponge_ke_loss(u, ps, mesh, coord, 0.2, 0.0471, dt) * dt
+    np.testing.assert_allclose(got, (1.0 - d**2) * e_lev, rtol=1e-9, atol=1e-12)
+    assert got[0] > 0 and got[-1] == 0.0
 
 
-def test_sponge_ke_loss_uniform_normal_wind_matches_hand_column(mesh):
-    """u_e = U everywhere gives TRiSK K = U^2 (sum_e dc*dv/4 = cell area), so the loss is
-    U^2 * sum_k lost_k * (dA_k p_ref + dB_k p_s)/g, built here from the raw A/B table."""
+def test_sponge_ke_loss_uniform_normal_wind_matches_hand_profile(mesh):
+    """u_e = U everywhere gives TRiSK K = U^2 (sum_e dc*dv/4 = cell area), so level k loses
+    U^2 (1 - exp(-2 k_k dt))/dt dp_k/g, with the sin^2 taper written out here and dp from the
+    raw A/B table at p_s != p_ref. sigma_top 0.3 reaches hybrid layers with dB != 0."""
     from legoesm import constants
     from legoesm.grids.vertical import CAM6_L32_HYAI, CAM6_L32_HYBI, CAM6_L32_P0, make_cam6_l32_levels
 
     sk = _load("sponge_ke")
-    coord, dt, U, ps = make_cam6_l32_levels(), 225.0, 40.0, 1.0e5
-    k = sk.sponge_rate_per_s(coord.sigma_full, 0.2, 0.0471)
-    dp = np.diff(CAM6_L32_HYAI) * CAM6_L32_P0 + np.diff(CAM6_L32_HYBI) * ps
-    hand = np.sum((1.0 - np.exp(-2.0 * k * dt)) / dt * U**2 * dp / constants.g)
+    coord, dt, U, ps, top, kmax = make_cam6_l32_levels(), 225.0, 40.0, 9.0e4, 0.3, 0.2
+    sig = np.asarray(coord.sigma_full, np.float64)
+    k = kmax / 86400.0 * np.sin(0.5 * np.pi * np.clip((top - sig) / top, 0.0, 1.0)) ** 2
+    dB = np.diff(CAM6_L32_HYBI)
+    assert np.any((k > 0) & (dB > 0))
+    dp = np.diff(CAM6_L32_HYAI) * CAM6_L32_P0 + dB * ps
+    hand = (1.0 - np.exp(-2.0 * k * dt)) / dt * U**2 * dp / constants.g
     got = sk.sponge_ke_loss(np.full((mesh.nEdges, coord.n_levels), U), np.full(mesh.nCells, ps),
-                            mesh, coord, 0.2, 0.0471, dt).sum()
-    assert abs(got / hand - 1.0) < 1e-3   # measured 6.4e-4 on level 3 (planar edge kites)
+                            mesh, coord, kmax, top, dt)
+    on = hand > 0
+    assert np.array_equal(got > 0, on)
+    np.testing.assert_allclose(got[on], hand[on], rtol=1e-3)   # measured 6.4e-4 on level 3 (planar edge kites)
+
+
+@pytest.mark.parametrize("cfg, msg", [
+    ({"sponge_enabled": False, "grid": {"grid_type": "mpas", "resolution": 3}, "dycore": {"dt": 225.0}}, "sponge_enabled"),
+    ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
+      "grid": {"grid_type": "latlon", "resolution": 3}, "dycore": {"dt": 225.0}}, "grid_type"),
+])
+def test_sponge_ke_cli_refuses_unmeasurable_runs(tmp_path, cfg, msg):
+    import json
+
+    sk = _load("sponge_ke")
+    (tmp_path / "experiment_config.json").write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit, match=msg):
+        sk.main([str(tmp_path), "390"])
