@@ -61,7 +61,8 @@ def test_out_of_range_bounds_raise(bounds):
     with pytest.raises(ValueError, match="bounds"):
         ig.icon_graupel(fields, coefs, zdt=30.0, qi0=0.0, qc0=0.0, iv_start=bounds[0], iv_end=bounds[1],
                         k_start=bounds[2], use3dcdnc=False, l_cv=True, ldass_lhn=False, ldiag_ttend=True,
-                        ldiag_qtend=True, ithermo_water=1, lvariable_rain_n0=False)
+                        ldiag_qtend=True, ithermo_water=1, lvariable_rain_n0=False,
+                        widths=ig.ICON_GRAUPEL_HARD_LIMIT)
 
 
 def test_gfortran_minmax_rule():

@@ -64,6 +64,8 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.smooth import (max_rel, min_rel, positive_part_rel, smooth_max_c1, smooth_min_c1,
+                                 step_rel, validate_smoothing_width)
 
 __physics_contract__ = {
     "summary": (
@@ -113,6 +115,11 @@ __param_spec__ = {
             "tune_mu_rain": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
             "tune_icesedi_exp": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
             "tune_rain_n0_factor": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
+            "presence_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
         },
         "params": {},
     },
@@ -200,6 +207,14 @@ class IconGraupelConfig(NamedTuple):
     tune_rain_n0_factor: float = 1.0   # rain N0 factor [1]
     lvariable_rain_n0: bool = False    # qr-dependent rain N0
     itype_satpres: int = 1             # 1 = DWD/COSMO, 2 = IFS Tetens coefficients
+    # RULE 5 smoothing widths of the scheme's switches on model state (votes
+    # D11-D13 in port/RULES.md; KNOWN DIFFERENCE in the module docstring).
+    # 0 = ICON's hard form (ICON_GRAUPEL_HARD_LIMIT, the oracle-match setting).
+    presence_rel_width: float = 0.01       # q > floor tests: C1 step over width*max(floor, zqmin)
+    temperature_width_K: float = 0.1       # T thresholds: C1 step over this many K [K]
+    limiter_rel_width: float = 0.01        # MIN/MAX limiters: C1 band width*(|a|+|b|)
+    positive_part_rel_width: float = 0.01  # MAX(0, x) clips: C1 band width*(sum |terms| of x)
+    comparison_rel_width: float = 0.01     # a > b / sign tests: C1 step over width*(|a|+|b|)
 
 
 class IconGraupelFields(NamedTuple):
@@ -362,10 +377,122 @@ def _poly_n0s(m, ztc, nnr):
             + m[8] * _powi3(ztc) + m[9] * _powi3(nnr))
 
 
-def _level(c, opts, carry, x):
-    """One ICON k-iteration (gscp_graupel.f90:676-1455) for one column."""
+# --- RULE 5 switches (port/RULES.md D11-D22) ---
+_HARD_FIELDS = ("presence_rel_width", "temperature_width_K", "limiter_rel_width",
+                "positive_part_rel_width", "comparison_rel_width")
+ICON_GRAUPEL_HARD_LIMIT = {k: 0.0 for k in _HARD_FIELDS}
+
+
+def icon_graupel_widths(config: IconGraupelConfig) -> dict[str, float]:
+    """The RULE 5 smoothing widths of ``config`` (static kernel argument);
+    :data:`ICON_GRAUPEL_HARD_LIMIT` is the oracle's hard form."""
+    out = {k: getattr(config, k) for k in _HARD_FIELDS}
+    for k, v in out.items():
+        validate_smoothing_width(f"IconGraupelConfig.{k}", v)
+    return out
+
+
+def _is_bool(c):
+    return jnp.asarray(c).dtype == jnp.bool_
+
+
+def _wt(c):
+    return jnp.asarray(c, dtype=jnp.result_type(float)) if _is_bool(c) else c
+
+
+def _w(c, a, b):
+    """IF: ``where`` on a hard (bool) condition; on a smooth weight the blend
+    ``b + c (a - b)``, exactly ``a`` at ``c >= 1`` and ``b`` at ``c <= 0``."""
+    if _is_bool(c):
+        return jnp.where(c, a, b)
+    return jnp.where(c >= 1.0, a, jnp.where(c <= 0.0, b, b + c * (a - b)))
+
+
+def _and(*cs):
+    if all(_is_bool(c) for c in cs):
+        out = cs[0]
+        for c in cs[1:]:
+            out = out & c
+        return out
+    out = _wt(cs[0])
+    for c in cs[1:]:
+        out = out * _wt(c)
+    return out
+
+
+def _or(a, b):
+    return a | b if _is_bool(a) and _is_bool(b) else 1.0 - (1.0 - _wt(a)) * (1.0 - _wt(b))
+
+
+def _not(c):
+    return ~c if _is_bool(c) else 1.0 - c
+
+
+def _on(c):
+    """Where a condition or weight is not exactly 0."""
+    return c if _is_bool(c) else c > 0.0
+
+
+class _Switches:
+    """Per-field widths (static): width 0 returns the literal hard expression."""
+
+    def __init__(self, widths):
+        self.w = dict(widths)
+        self.diff = any(v != 0 for v in self.w.values())
+
+    def gt(self, field, hard, x, scale):
+        """Weight of ``hard`` = the test ``x > 0``: one-sided C1 step, exactly 0
+        for ``x <= 0`` and 1 above ``width*scale``."""
+        w = self.w[field]
+        return hard if w == 0 else step_rel(x, scale, w)
+
+    def le(self, field, hard, x, scale):
+        """Weight of ``hard`` = the test ``x <= 0`` (exactly 1 there)."""
+        w = self.w[field]
+        return hard if w == 0 else 1.0 - step_rel(x, scale, w)
+
+    def pres(self, hard, q, floor, zqmin):
+        """Presence ``q > floor``; band width relative to max(floor, zqmin)."""
+        return self.gt("presence_rel_width", hard, q - floor, jnp.maximum(floor, zqmin))
+
+    def tgt(self, hard, x):
+        """Temperature test ``x > 0`` (x in K)."""
+        return self.gt("temperature_width_K", hard, x, 1.0)
+
+    def tle(self, hard, x):
+        return self.le("temperature_width_K", hard, x, 1.0)
+
+    def cgt(self, hard, a, b):
+        """Comparison ``a > b`` (scale |a| + |b|)."""
+        return self.gt("comparison_rel_width", hard, a - b, jnp.abs(a) + jnp.abs(b))
+
+    def min(self, a, b):
+        w = self.w["limiter_rel_width"]
+        return _fmin(a, b) if w == 0 else min_rel(a, b, w)
+
+    def max(self, a, b):
+        w = self.w["limiter_rel_width"]
+        return _fmax(a, b) if w == 0 else max_rel(a, b, w)
+
+    def pos(self, hard, x, scale):
+        """``max(x, 0)`` whose hard form is ``hard`` (operand order kept)."""
+        w = self.w["positive_part_rel_width"]
+        return hard if w == 0 else positive_part_rel(x, scale, w)
+
+    def safe(self, x, ok):
+        """Differentiable mode only (any width > 0): ``x`` where ``ok``, else 1
+        (the result there is multiplied by an exactly-0 weight; keeps log/
+        division gradients finite).  All-hard mode: ``x`` unchanged."""
+        return jnp.where(_on(ok), x, 1.0) if self.diff else x
+
+
+def _level(c, opts, sw, carry, x):
+    """One ICON k-iteration (gscp_graupel.f90:676-1455) for one column.
+
+    Every IF/MIN/MAX on traced state goes through ``sw`` (:class:`_Switches`):
+    with all widths 0 it emits the hard-form expression unchanged."""
     t0, zqmin, zdt, zdtr = c["t0"], c["zqmin"], c["zdt"], c["zdtr"]
-    w = jnp.where
+    w = _w
     first, last = x["first"], x["last"]
     qrg, qsg, qgg, qvg, qcg, qig = x["qr"], x["qs"], x["qg"], x["qv"], x["qc"], x["qi"]
     tg, ppg, rhog = x["t"], x["p"], x["rho"]
@@ -379,7 +506,7 @@ def _level(c, opts, carry, x):
         zlhv, zlhs = c["alv"], c["als"]
     if opts["lvariable_rain_n0"]:
         q3 = c["n0fac_q"] * qrg
-        log_n0fac = _log(_fmin(1.0, _fmax(c["rain_n0_factor"], q3 * q3)))
+        log_n0fac = _log(sw.min(1.0, sw.max(c["rain_n0_factor"], q3 * q3)))
         zcev = c["zcev0"] * _exp(log_n0fac * (1.0 - c["zcevxp"]))
         zbev = c["zbev0"] * _exp(-log_n0fac * c["zbevxp"])
         zvz0r = c["zvz0r0"] * _exp(-log_n0fac * c["zvzxp"])
@@ -392,7 +519,10 @@ def _level(c, opts, carry, x):
     zrho1o2 = _exp(hlp * c["x1o2"])
     zrhofac_qi = _exp(hlp * c["icesedi_exp"])
     zqrk, zqsk, zqgk, zqik = qrg * rhog, qsg * rhog, qgg * rhog, qig * rhog
-    llqr, llqs, llqg, llqi = zqrk > zqmin, zqsk > zqmin, zqgk > zqmin, zqik > zqmin
+    llqr = sw.pres(zqrk > zqmin, zqrk, zqmin, zqmin)
+    llqs = sw.pres(zqsk > zqmin, zqsk, zqmin, zqmin)
+    llqg = sw.pres(zqgk > zqmin, zqgk, zqmin, zqmin)
+    llqi = sw.pres(zqik > zqmin, zqik, zqmin, zqmin)
     zdtdh = 0.5 * zdt / x["dz"]
     zzar = zqrk / zdtdh + carry["zprvr"] + carry["zpkr"]
     zzas = zqsk / zdtdh + carry["zprvs"] + carry["zpks"]
@@ -400,49 +530,60 @@ def _level(c, opts, carry, x):
     zzai = zqik / zdtdh + carry["zprvi"] + carry["zpki"]
 
     # qs_prepare, isnow_n0temp = 2 (:753-802); llqs here is the pre-sedimentation flag
-    ztc = _fmax(_fmin(tg - t0, c["n0s_tc_max"]), c["n0s_tc_min"])
+    wt = sw.w["temperature_width_K"]
+    if wt == 0:
+        ztc = _fmax(_fmin(tg - t0, c["n0s_tc_max"]), c["n0s_tc_min"])
+    else:
+        ztc = smooth_max_c1(smooth_min_c1(tg - t0, c["n0s_tc_max"], wt), c["n0s_tc_min"], wt)
     nnr = c["n0s_nnr"]
     alf = _exp(_poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
     bet = _poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
-    m2s = qsg * rhog / c["zams"]
+    m2s = sw.safe(qsg * rhog / c["zams"], llqs)
     m3s = alf * _exp(bet * _log(m2s))
     hlp = c["zn0s1"] * _exp(c["zn0s2"] * ztc)
     zn0s = c["n0s_fac"] * m2s * _powi3(m2s / m3s)
-    zn0s = _fmax(zn0s, c["n0s_lo_fac"] * hlp)
-    zn0s = _fmin(zn0s, c["n0s_hi_fac"] * hlp)
-    zn0s = _fmin(zn0s, c["n0s_max"])
-    zn0s = _fmax(zn0s, c["n0s_min"])
+    zn0s = sw.max(zn0s, c["n0s_lo_fac"] * hlp)
+    zn0s = sw.min(zn0s, c["n0s_hi_fac"] * hlp)
+    zn0s = sw.min(zn0s, c["n0s_max"])
+    zn0s = sw.max(zn0s, c["n0s_min"])
     zn0s = w(llqs, zn0s, c["zn0s0"])
     zcrim = w(llqs, c["ccsrim"] * zn0s, zero)
     zcagg = w(llqs, c["ccsagg"] * zn0s, zero)
     zbsdep = w(llqs, c["zbsdep"], zero)
     zvz0s = w(llqs, c["ccsvel"] * _exp(c["ccsvxp"] * _log(zn0s)), zero)
-    zlnqsk = zvz0s * _exp(c["ccswxp"] * _log(zqsk)) * zrho1o2
-    zlnqsk = w(last, _fmax(zlnqsk, c["v_sedi_snow_min"]), zlnqsk)
+    zlnqsk = zvz0s * _exp(c["ccswxp"] * _log(sw.safe(zqsk, llqs))) * zrho1o2
+    zlnqsk = w(last, sw.max(zlnqsk, c["v_sedi_snow_min"]), zlnqsk)
     zpks = w(llqs, zqsk * zlnqsk, zero)
-    zvzs = w(llqs & (carry["zvzs"] == 0.0), zlnqsk * c["ccswxp_ln1o2"], carry["zvzs"])
+
+    def first_v(pres, cv, local):
+        """ICON sets the fall speed at the first level holding the species
+        (carry == 0): comparison weight of ``cv <= 0`` with scale ``local``."""
+        return w(_and(pres, sw.le("comparison_rel_width", cv == 0.0, cv, jnp.abs(local))), local, cv)
+
+    zvzs = first_v(llqs, carry["zvzs"], zlnqsk * c["ccswxp_ln1o2"])
 
     # qr_sedi, qg_sedi, qi_sedi (:810-851)
-    zlnqrk = zvz0r * _exp(c["zvzxp"] * _log(zqrk)) * zrho1o2
-    zlnqrk = w(last, _fmax(zlnqrk, c["v_sedi_rain_min"]), zlnqrk)
+    zlnqrk = zvz0r * _exp(c["zvzxp"] * _log(sw.safe(zqrk, llqr))) * zrho1o2
+    zlnqrk = w(last, sw.max(zlnqrk, c["v_sedi_rain_min"]), zlnqrk)
     zpkr = w(llqr, zqrk * zlnqrk, zero)
-    zvzr = w(llqr & (carry["zvzr"] == 0.0), zlnqrk * c["zvzxp_ln1o2"], carry["zvzr"])
-    zlnqgk = c["zvz0g"] * _exp(c["zexpsedg"] * _log(zqgk)) * zrho1o2
-    zlnqgk = w(last, _fmax(zlnqgk, c["v_sedi_graupel_min"]), zlnqgk)
+    zvzr = first_v(llqr, carry["zvzr"], zlnqrk * c["zvzxp_ln1o2"])
+    zlnqgk = c["zvz0g"] * _exp(c["zexpsedg"] * _log(sw.safe(zqgk, llqg))) * zrho1o2
+    zlnqgk = w(last, sw.max(zlnqgk, c["v_sedi_graupel_min"]), zlnqgk)
     zpkg = w(llqg, zqgk * zlnqgk, zero)
-    zvzg = w(llqg & (carry["zvzg"] == 0.0), zlnqgk * c["zexpsedg_ln1o2"], carry["zvzg"])
-    zlnqik = c["zvz0i"] * _exp(c["zbvi"] * _log(zqik)) * zrhofac_qi
+    zvzg = first_v(llqg, carry["zvzg"], zlnqgk * c["zexpsedg_ln1o2"])
+    zlnqik = c["zvz0i"] * _exp(c["zbvi"] * _log(sw.safe(zqik, llqi))) * zrhofac_qi
     zpki = w(llqi, zqik * zlnqik, zero)
-    zvzi = w(llqi & (carry["zvzi"] == 0.0), zlnqik * c["zbvi_ln1o2"], carry["zvzi"])
-    zvzr = w(last, _fmax(zvzr, c["v_sedi_rain_min"]), zvzr)
-    zvzs = w(last, _fmax(zvzs, c["v_sedi_snow_min"]), zvzs)
-    zvzg = w(last, _fmax(zvzg, c["v_sedi_graupel_min"]), zvzg)
+    zvzi = first_v(llqi, carry["zvzi"], zlnqik * c["zbvi_ln1o2"])
+    zvzr = w(last, sw.max(zvzr, c["v_sedi_rain_min"]), zvzr)
+    zvzs = w(last, sw.max(zvzs, c["v_sedi_snow_min"]), zvzs)
+    zvzg = w(last, sw.max(zvzg, c["v_sedi_graupel_min"]), zvzg)
 
     # 2.3 (:857-925)
-    zpkr = _fmin(zpkr, zzar)
-    zpks = _fmin(zpks, zzas)
-    zpkg = _fmin(zpkg, _fmax(0.0, zzag))
-    zpki = _fmin(zpki, zzai)
+    zpkr = sw.min(zpkr, zzar)
+    zpks = sw.min(zpks, zzas)
+    zpkg = sw.min(zpkg, sw.pos(_fmax(0.0, zzag), zzag,
+                               jnp.abs(zqgk / zdtdh) + jnp.abs(carry["zprvg"]) + jnp.abs(carry["zpkg"])))
+    zpki = sw.min(zpki, zzai)
     zzar = zdtdh * (zzar - zpkr)
     zzas = zdtdh * (zzas - zpks)
     zzag = zdtdh * (zzag - zpkg)
@@ -453,44 +594,58 @@ def _level(c, opts, carry, x):
     zimi = 1.0 / (1.0 + zvzi * zdtdh)
     zqrk, zqsk, zqgk, zqik = zzar * zimr, zzas * zims, zzag * zimg, zzai * zimi
     zqvsi = (c["c1es"] * _exp(c["c3ies"] * (tg - t0) / (tg - c["c4ies"]))) / (rhog * c["r_v"] * tg)
-    llqr, llqs, llqg = zqrk > zqmin, zqsk > zqmin, zqgk > zqmin
-    llqc, llqi = qcg > zqmin, qig > zqmin
-    icg = (qig + qcg) > zqmin
+    llqr = sw.pres(zqrk > zqmin, zqrk, zqmin, zqmin)
+    llqs = sw.pres(zqsk > zqmin, zqsk, zqmin, zqmin)
+    llqg = sw.pres(zqgk > zqmin, zqgk, zqmin, zqmin)
+    llqc = sw.pres(qcg > zqmin, qcg, zqmin, zqmin)
+    llqi = sw.pres(qig > zqmin, qig, zqmin, zqmin)
+    icg = sw.pres((qig + qcg) > zqmin, qig + qcg, zqmin, zqmin)
+    t_lt_trfrz = sw.gt("temperature_width_K", tg < c["ztrfrz"], c["ztrfrz"] - tg, 1.0)
 
     # 2.4-2.6 (:931-971)
-    lnqrk = _log(zqrk)
+    lnqrk = _log(sw.safe(zqrk, llqr))
     zsrmax = w(llqr, zzar / rhog * zdtr, zero)
-    zeln7o8qrk = w(llqr & icg, _exp(c["x7o8"] * lnqrk), zero)
-    zeln7o4qrk = w(llqr & (tg < c["ztrfrz"]), _exp(c["x7o4"] * lnqrk), zero)
-    zeln13o8qrk = w(llqr & llqi, _exp(c["x13o8"] * lnqrk), zero)
-    lnqsk = _log(zqsk)
+    zeln7o8qrk = w(_and(llqr, icg), _exp(c["x7o8"] * lnqrk), zero)
+    zeln7o4qrk = w(_and(llqr, t_lt_trfrz), _exp(c["x7o4"] * lnqrk), zero)
+    zeln13o8qrk = w(_and(llqr, llqi), _exp(c["x13o8"] * lnqrk), zero)
+    lnqsk = _log(sw.safe(zqsk, llqs))
     zssmax = w(llqs, zzas / rhog * zdtr, zero)
-    zeln3o4qsk = w(llqs & icg, _exp(c["x3o4"] * lnqsk), zero)
+    zeln3o4qsk = w(_and(llqs, icg), _exp(c["x3o4"] * lnqsk), zero)
     zeln8qsk = w(llqs, _exp(c["snow_ln_exp"] * lnqsk), zero)
-    lnqgk = _log(zqgk)
+    lnqgk = _log(sw.safe(zqgk, llqg))
     zsgmax = w(llqg, zzag / rhog * zdtr, zero)
-    zelnrimexp_g = w(llqg & icg, _exp(c["zrimexp_g"] * lnqgk), zero)
+    zelnrimexp_g = w(_and(llqg, icg), _exp(c["zrimexp_g"] * lnqgk), zero)
     zeln6qgk = w(llqg, _exp(c["graupel_ln_exp"] * lnqgk), zero)
 
     # 2.7 (:977-988)
-    l27 = (qig > zqmin) | (zqsk > zqmin)
+    l27 = _or(llqi, llqs)
     zdvtp = c["ccdvtp"] * _exp(c["dvtp_exp"] * _log(tg)) / ppg
     zhi = c["ccshi1"] * zdvtp * rhog * zqvsi / (tg * tg)
     hlp = zdvtp / (1.0 + zhi)
     zcidep = w(l27, c["ccidep"] * hlp, c["zcidep0"])
-    cslam = _fmin(_exp(c["ccslxp"] * _log(c["ccslam"] * zn0s / zqsk)), c["cslam_max"])
-    zcslam = w(l27 & llqs, cslam, c["zcslam0"])
-    zcsdep = w(l27 & llqs, 4.0 * zn0s * hlp, c["zcsdep0"])
+    cslam = sw.min(_exp(c["ccslxp"] * _log(c["ccslam"] * zn0s / sw.safe(zqsk, llqs))), c["cslam_max"])
+    zcslam = w(_and(l27, llqs), cslam, c["zcslam0"])
+    zcsdep = w(_and(l27, llqs), 4.0 * zn0s * hlp, c["zcsdep0"])
 
     # 2.8 deposition nucleation (:994-1004)
-    l28 = (tg < c["zthet"]) & (qvg > c["qv_nuc_min"]) & (qig <= 0.0) & (qvg > zqvsi)
-    snuc_val = c["zmi0"] * z1orhog * _fmin(x["zninc"], c["znimax"]) * zdtr
+    l28 = _and(sw.gt("temperature_width_K", tg < c["zthet"], c["zthet"] - tg, 1.0),
+               sw.pres(qvg > c["qv_nuc_min"], qvg, c["qv_nuc_min"], zqmin),
+               _not(sw.pres(~(qig <= 0.0), qig, 0.0, zqmin)),
+               sw.cgt(qvg > zqvsi, qvg, zqvsi))
+    snuc_val = c["zmi0"] * z1orhog * sw.min(x["zninc"], c["znimax"]) * zdtr
     snuc = w(l28, snuc_val, zero)
 
     # Section 3: cloud water (:1011-1124)
-    warm3 = llqc & (tg > c["zthn"])
-    sb = warm3 & (qcg > c["qc_sb_min"])
-    ztau = _fmax(_fmin(1.0 - qcg / (qcg + qrg), c["tau_max"]), c["tau_min"])
+    t_gt_thn = sw.tgt(tg > c["zthn"], tg - c["zthn"])
+    warm3 = _and(llqc, t_gt_thn)
+    sb = _and(warm3, sw.pres(qcg > c["qc_sb_min"], qcg, c["qc_sb_min"], zqmin))
+    if not sw.diff:
+        ztau = _fmax(_fmin(1.0 - qcg / (qcg + qrg), c["tau_max"]), c["tau_min"])
+    else:   # 0/0 at qc = qr = 0 gives tau_max through gfortran's NaN rule: kept explicitly
+        qcr = qcg + qrg
+        ok = qcr > 0.0
+        ztau_c = sw.max(sw.min(1.0 - qcg / jnp.where(ok, qcr, 1.0), c["tau_max"]), c["tau_min"])
+        ztau = jnp.where(ok, ztau_c, _fmax(c["tau_max"], c["tau_min"]))
     hlp = _exp(c["zkphi2"] * _log(ztau))
     zphi = c["zkphi1"] * hlp * _powi3(1.0 - hlp)
     qnc3dg = x["qnc3d"] if opts["use3dcdnc"] else x["qnc"]
@@ -499,116 +654,142 @@ def _level(c, opts, carry, x):
     scac = c["zkcac"] * qcg * qrg * _powi4(ztau / (ztau + c["zkphi3"]))
     scau, scac = w(sb, scau, zero), w(sb, scac, zero)
     srfrz_ic = c["zcrfrz1"] * (_exp(c["zcrfrz2"] * (c["ztrfrz"] - tg)) - 1.0) * zeln7o4qrk
-    srfrz = w(warm3 & llqr & (tg < c["ztrfrz"]) & (qrg > c["qr_frz_fac"] * qcg), srfrz_ic, zero)
+    srfrz = w(_and(warm3, llqr, t_lt_trfrz, sw.cgt(qrg > c["qr_frz_fac"] * qcg, qrg, c["qr_frz_fac"] * qcg)),
+              srfrz_ic, zero)
     exp_axp = _exp(c["ccsaxp"] * _log(zcslam))
-    srim = w(warm3 & llqs, zcrim * qcg * exp_axp, zero)
+    srim = w(_and(warm3, llqs), zcrim * qcg * exp_axp, zero)
     srim2 = w(warm3, c["zcrim_g"] * qcg * zelnrimexp_g, zero)
-    shed = warm3 & (tg >= t0)
+    t_ge_t0 = sw.gt("temperature_width_K", tg >= t0, tg - t0, 1.0)
+    shed = _and(warm3, t_ge_t0)
     sshed = w(shed, srim + srim2, zero)
     srim, srim2 = w(shed, zero, srim), w(shed, zero, srim2)
-    sconsg = w(warm3 & ~shed & (qcg >= c["qc0"]), c["zcsg"] * qcg * zeln3o4qsk, zero)
+    qc_ge_qc0 = sw.gt("presence_rel_width", qcg >= c["qc0"], qcg - c["qc0"], jnp.maximum(c["qc0"], zqmin))
+    sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c["zcsg"] * qcg * zeln3o4qsk, zero)
     zscmax = qcg * zdtr
     zscsum = scau + scac + srim + srim2 + sshed
-    zcorr = zscmax / _fmax(zscmax, zscsum)
+    den = sw.max(zscmax, zscsum)
+    zcorr = zscmax / sw.safe(den, den > 0.0)
     scau, scac = w(warm3, zcorr * scau, scau), w(warm3, zcorr * scac, scac)
     srim, srim2 = w(warm3, zcorr * srim, srim), w(warm3, zcorr * srim2, srim2)
     sshed = w(warm3, zcorr * sshed, sshed)
-    sconsg = w(warm3, _fmin(sconsg, srim + zssmax), sconsg)
-    hom3 = llqc & ~(tg > c["zthn"])
+    sconsg = w(warm3, sw.min(sconsg, srim + zssmax), sconsg)
+    hom3 = _and(llqc, _not(t_gt_thn))
     scfrz = w(hom3, zscmax, zero)
     srfrz = w(hom3, zsrmax, srfrz)
-    snuc = w(llqc & (tg <= c["t_hetnuc"]) & ~llqi, snuc_val, snuc)
-    l_red = llqc & ~first & ~last
-    znin = _fmin(c["cooper_a"] * _exp(c["cooper_b"] * (t0 - tg)), c["znimax"])
-    fnuc = _fmin(znin / c["znimix"], 1.0)
+    snuc = w(_and(llqc, sw.tle(tg <= c["t_hetnuc"], tg - c["t_hetnuc"]), _not(llqi)), snuc_val, snuc)
+    l_red = _and(llqc, ~first, ~last)
+    znin = sw.min(c["cooper_a"] * _exp(c["cooper_b"] * (t0 - tg)), c["znimax"])
+    fnuc = sw.min(znin / c["znimix"], 1.0)
     qcgk_1 = carry["qi_up"] + carry["qs_up"] + carry["qg_up"]
-    top = (carry["qv_up"] + carry["qc_up"] < carry["zqvsw_up"]) & (qcgk_1 < zqmin)
+    top = _and(sw.cgt(carry["qv_up"] + carry["qc_up"] < carry["zqvsw_up"],
+                      carry["zqvsw_up"], carry["qv_up"] + carry["qc_up"]),
+               _not(sw.pres(~(qcgk_1 < zqmin), qcgk_1, zqmin, zqmin)))
     dist = w(top, zero, carry["dist_cldtop"] + x["dz"])
     dist = w(l_red, dist, carry["dist_cldtop"])
-    reduce_dep = _fmin(fnuc + (1.0 - fnuc) * (c["reduce_dep_ref"] + dist / c["dist_cldtop_ref"]), 1.0)
+    reduce_dep = sw.min(fnuc + (1.0 - fnuc) * (c["reduce_dep_ref"] + dist / c["dist_cldtop_ref"]), 1.0)
     reduce_dep = w(l_red, reduce_dep, 1.0)
 
     # Section 4 cold case (:1131-1224)
-    l4 = (qig > zqmin) | (zqsk > zqmin) | (zqgk > zqmin)
-    cold = l4 & (tg <= t0)
-    ci = cold & llqi
+    l4 = _or(_or(llqi, llqs), llqg)
+    t_le_t0 = sw.tle(tg <= t0, tg - t0)
+    cold = _and(l4, t_le_t0)
+    ci = _and(cold, llqi)
     zqvsidiff = qvg - zqvsi
+    sat_i = jnp.abs(qvg) + jnp.abs(zqvsi)            # comparison scale of qv vs qsat_ice
     zsvmax = zqvsidiff * zdtr
-    znin = _fmin(x["zninc"], c["znimax"])
-    zeff = _fmin(_exp(c["stick_exp"] * (tg - t0)), 1.0)
-    zeff = _fmax(zeff, c["zceff_min"], c["zceff_fac"] * (tg - c["tmin_iceautoconv"]))
+    znin = sw.min(x["zninc"], c["znimax"])
+    zeff = sw.min(_exp(c["stick_exp"] * (tg - t0)), 1.0)
+    zeff = sw.max(sw.max(zeff, c["zceff_min"]), c["zceff_fac"] * (tg - c["tmin_iceautoconv"]))
     sagg = w(ci, zeff * qig * zcagg * exp_axp, zero)
     sagg2 = w(ci, zeff * qig * c["zcagg_g"] * zelnrimexp_g, zero)
-    siau = w(ci, zeff * c["zciau"] * _fmax(qig - c["qi0"], 0.0), zero)
-    zmi = _fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"]))
+    siau = w(ci, zeff * c["zciau"] * sw.pos(_fmax(qig - c["qi0"], 0.0), qig - c["qi0"],
+                                            jnp.abs(qig) + jnp.abs(c["qi0"])), zero)
+    zmi = sw.max(c["zmi0"], sw.min(rhog * qig / znin, c["zmimax"]))
     znid = rhog * qig / zmi
-    sidep_c = zcidep * znid * _exp(c["dep_exp"] * _log(zmi)) * zqvsidiff
+    kdep = zcidep * znid * _exp(c["dep_exp"] * _log(zmi))
+    sidep_c = kdep * zqvsidiff
     zsimax = w(ci, zzai * z1orhog * zdtr, zero)
-    dep_pos, dep_neg = sidep_c > 0.0, sidep_c < 0.0
-    zsvidep = w(ci & dep_pos, _fmin(sidep_c * reduce_dep, zsvmax), zero)
-    zsvisub = w(ci & ~dep_pos & dep_neg, -_fmax(_fmax(sidep_c, zsvmax), -zsimax), zero)
+    dep_pos = sw.gt("comparison_rel_width", sidep_c > 0.0, sidep_c, jnp.abs(kdep) * sat_i)
+    dep_neg = sw.gt("comparison_rel_width", sidep_c < 0.0, -sidep_c, jnp.abs(kdep) * sat_i)
+    zsvidep = w(_and(ci, dep_pos), sw.min(sidep_c * reduce_dep, zsvmax), zero)
+    zsvisub = w(_and(ci, _not(dep_pos), dep_neg), -sw.max(sw.max(sidep_c, zsvmax), -zsimax), zero)
     zztau = c["sdau_fac"] * (_exp(c["sdau_exp"] * _log(c["zmsmin"] / zmi)) - 1.0)
     sdau = w(ci, zsvidep / zztau, zero)
     sicri = w(ci, c["zcicri"] * qig * zeln7o8qrk, zero)
-    srcri = w(ci & (qsg > c["qs_dep_min"]), c["zcrcri"] * (qig / zmi) * zeln13o8qrk, zero)
+    qs_dep = sw.pres(qsg > c["qs_dep_min"], qsg, c["qs_dep_min"], zqmin)
+    srcri = w(_and(ci, qs_dep), c["zcrcri"] * (qig / zmi) * zeln13o8qrk, zero)
     zxfac = 1.0 + zbsdep * _exp(c["ccsdxp"] * _log(zcslam))
     yl = zcslam + c["zeps"]
+    kssd = zcsdep * zxfac / (yl * yl)
     ssdep_c = zcsdep * zxfac * zqvsidiff / (yl * yl)
-    ssdep_c = w(ssdep_c > 0.0, ssdep_c * reduce_dep, ssdep_c)
-    ssdep_c = w(ssdep_c > 0.0, _fmin(ssdep_c, zsvmax - zsvidep), ssdep_c)
-    ssdep_c = w(qsg <= c["qs_dep_min"], _fmin(ssdep_c, 0.0), ssdep_c)
+    ssd_scale = jnp.abs(kssd) * sat_i
+    ssdep_c = w(sw.gt("comparison_rel_width", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)
+    ssdep_c = w(sw.gt("comparison_rel_width", ssdep_c > 0.0, ssdep_c, ssd_scale * reduce_dep),
+                sw.min(ssdep_c, zsvmax - zsvidep), ssdep_c)
+    ssdep_c = w(_not(qs_dep), -sw.pos(-_fmin(ssdep_c, 0.0), -ssdep_c, ssd_scale), ssdep_c)
     sgdep_c = ((c["sgdep_a"] - c["sgdep_b"] * tg + c["sgdep_c"] / ppg + c["sgdep_d"] * ppg)
                * zqvsidiff * zeln6qgk)
     zsisum = siau + sagg + sagg2 + sicri + zsvisub
-    zcorr = w(zsimax > 0.0, zsimax / _fmax(zsimax, zsisum), 0.0)
+    den = sw.max(zsimax, zsisum)
+    zcorr = w(sw.gt("comparison_rel_width", zsimax > 0.0, zsimax, jnp.abs(zsimax)),
+              zsimax / sw.safe(den, den > 0.0), 0.0)
     sidep = w(cold, zsvidep - zcorr * zsvisub, zero)
     siau, sagg = w(cold, zcorr * siau, siau), w(cold, zcorr * sagg, sagg)
     sagg2, sicri = w(cold, zcorr * sagg2, sagg2), w(cold, zcorr * sicri, sicri)
-    neg = zqvsidiff < 0.0
-    ssdep_c = w(neg, _fmax(ssdep_c, -zssmax), ssdep_c)
-    sgdep_c = w(neg, _fmax(sgdep_c, -zsgmax), sgdep_c)
+    neg = sw.cgt(zqvsidiff < 0.0, zqvsi, qvg)
+    ssdep_c = w(neg, sw.max(ssdep_c, -zssmax), ssdep_c)
+    sgdep_c = w(neg, sw.max(sgdep_c, -zsgmax), sgdep_c)
     # Section 5 warm case (:1225-1285)
-    warm = l4 & ~(tg <= t0)
+    warm = _and(l4, _not(t_le_t0))
     simelt = w(warm, zzai * z1orhog * zdtr, zero)
-    zqvsw0diff = qvg - c["zpvsw0"] / (rhog * c["r_v"] * t0)
-    melt = warm & (tg > (t0 - c["ztcrit"] * zqvsw0diff))
+    qsw0 = c["zpvsw0"] / (rhog * c["r_v"] * t0)
+    zqvsw0diff = qvg - qsw0
+    melt = _and(warm, sw.tgt(tg > (t0 - c["ztcrit"] * zqvsw0diff), tg - (t0 - c["ztcrit"] * zqvsw0diff)))
     zx1 = (tg - t0) + c["zasmel"] * zqvsw0diff
-    ssmelt = _fmin((c["ssmelt_a"] / ppg + c["ssmelt_b"]) * zx1 * zeln8qsk, zssmax)
-    sgmelt = _fmin((c["sgmelt_a"] / ppg + c["sgmelt_b"]) * zx1 * zeln6qgk, zsgmax)
+    ssmelt = sw.min((c["ssmelt_a"] / ppg + c["ssmelt_b"]) * zx1 * zeln8qsk, zssmax)
+    sgmelt = sw.min((c["sgmelt_a"] / ppg + c["sgmelt_b"]) * zx1 * zeln6qgk, zsgmax)
     ssdep_w = (c["ssdepw_a"] / ppg + c["ssdepw_b"]) * zqvsw0diff * zeln8qsk
     sgdep_w = (c["sgdepw_a"] - ppg * c["sgdepw_b"]) * zqvsw0diff * zeln6qgk
-    evm = zqvsw0diff < 0.0
-    ssdep_m = _fmax(-zssmax, ssdep_w)
-    sgdep_m = _fmax(-zsgmax, sgdep_w)
-    ssmelt_m = _fmax(ssmelt + ssdep_m, 0.0)
-    sgmelt_m = _fmax(sgmelt + sgdep_m, 0.0)
+    evm = sw.cgt(zqvsw0diff < 0.0, qsw0, qvg)
+    ssdep_m = sw.max(-zssmax, ssdep_w)
+    sgdep_m = sw.max(-zsgmax, sgdep_w)
+    ssmelt_m = sw.pos(_fmax(ssmelt + ssdep_m, 0.0), ssmelt + ssdep_m, jnp.abs(ssmelt) + jnp.abs(ssdep_m))
+    sgmelt_m = sw.pos(_fmax(sgmelt + sgdep_m, 0.0), sgmelt + sgdep_m, jnp.abs(sgmelt) + jnp.abs(sgdep_m))
     zqvsw = (c["c1es"] * _exp(c["c3les"] * (tg - t0) / (tg - c["c4les"]))) / (rhog * c["r_v"] * tg)
     zqvsidiff_w = qvg - zqvsw
-    ssdep_e = _fmax(-zssmax, (c["ssdepe_a"] - ppg * c["ssdepe_b"]) * zqvsidiff_w * zeln8qsk)
-    sgdep_e = _fmax(-zsgmax, (c["sgdepe_a"] - ppg * c["sgdepe_b"]) * zqvsidiff_w * zeln6qgk)
+    ssdep_e = sw.max(-zssmax, (c["ssdepe_a"] - ppg * c["ssdepe_b"]) * zqvsidiff_w * zeln8qsk)
+    sgdep_e = sw.max(-zsgmax, (c["sgdepe_a"] - ppg * c["sgdepe_b"]) * zqvsidiff_w * zeln6qgk)
     ssmelt = w(melt, w(evm, ssmelt_m, ssmelt), zero)
     sgmelt = w(melt, w(evm, sgmelt_m, sgmelt), zero)
-    sconr = w(melt & ~evm, ssdep_w + sgdep_w, zero)
+    sconr = w(_and(melt, _not(evm)), ssdep_w + sgdep_w, zero)
     ssdep = w(cold, ssdep_c, w(melt, w(evm, ssdep_m, zero), w(warm, ssdep_e, zero)))
     sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))
 
     # Section 6: rain evaporation (:1293-1320)
-    l6 = llqr & (qvg + qcg <= zqvsw)
+    l6 = _and(llqr, sw.le("comparison_rel_width", qvg + qcg <= zqvsw, qvg + qcg - zqvsw,
+                          jnp.abs(qvg + qcg) + jnp.abs(zqvsw)))
     zx1 = 1.0 + zbev * _exp(c["zbevxp"] * lnqrk)
     temp_c = tg - t0
     maxevap = ((c["evap_a"] - c["evap_b"] * temp_c + c["evap_c"] * (temp_c * temp_c))
                * (zqvsw - qvg) / zdt)
-    sev = w(l6, _fmin(zcev * zx1 * (zqvsw - qvg) * _exp(c["zcevxp"] * lnqrk), maxevap), zero)
-    srfrz = w(l6 & (tg > c["zthn"]) & (tg < c["ztrfrz"]), srfrz_ic, srfrz)
-    srfrz = w(l6 & ~(tg > c["zthn"]), zsrmax, srfrz)
+    sev = w(l6, sw.min(zcev * zx1 * (zqvsw - qvg) * _exp(c["zcevxp"] * lnqrk), maxevap), zero)
+    srfrz = w(_and(l6, t_gt_thn, t_lt_trfrz), srfrz_ic, srfrz)
+    srfrz = w(_and(l6, _not(t_gt_thn)), zsrmax, srfrz)
 
     # Section 7 (:1327-1376)
     zsrsum = sev + srfrz + srcri
-    zcorr = w(zsrsum > 0.0, zsrmax / _fmax(zsrmax, zsrsum), 1.0)
+    den = sw.max(zsrmax, zsrsum)
+    zcorr = w(sw.gt("comparison_rel_width", zsrsum > 0.0, zsrsum,
+                    jnp.abs(sev) + jnp.abs(srfrz) + jnp.abs(srcri)),
+              zsrmax / sw.safe(den, den > 0.0), 1.0)
     sev, srfrz, srcri = zcorr * sev, zcorr * srfrz, zcorr * srcri
-    sub = ssdep <= 0.0
+    sub = sw.le("comparison_rel_width", ssdep <= 0.0, ssdep,
+                jnp.abs(ssmelt) + jnp.abs(sconsg) + jnp.abs(ssdep))
     zsssum = w(sub, ssmelt + sconsg - ssdep, ssmelt + sconsg)
-    zcorr = w(zsssum > 0.0, zssmax / _fmax(zssmax, zsssum), 1.0)
+    den = sw.max(zssmax, zsssum)
+    zcorr = w(sw.gt("comparison_rel_width", zsssum > 0.0, zsssum,
+                    jnp.abs(ssmelt) + jnp.abs(sconsg) + jnp.abs(ssdep)),
+              zssmax / sw.safe(den, den > 0.0), 1.0)
     ssmelt, sconsg = zcorr * ssmelt, zcorr * sconsg
     ssdep = w(sub, zcorr * ssdep, ssdep)
     zqvt = sev - sidep - ssdep - sgdep - snuc - sconr
@@ -618,18 +799,24 @@ def _level(c, opts, carry, x):
     zqst = siau + sdau - ssmelt + srim + ssdep + sagg - sconsg
     zqgt = sagg2 - sgmelt + sicri + srcri + sgdep + srfrz + srim2 + sconsg
     ztt = c["z_heat_cap_r"] * (zlhv * (zqct + zqrt) + zlhs * (zqit + zqst + zqgt))
-    qig = _fmax(0.0, (zzai * z1orhog + zqit * zdt) * zimi)
-    qrg = _fmax(0.0, (zzar * z1orhog + zqrt * zdt) * zimr)
-    qsg = _fmax(0.0, (zzas * z1orhog + zqst * zdt) * zims)
-    qgg = _fmax(0.0, (zzag * z1orhog + zqgt * zdt) * zimg)
+
+    def clip0(za, zt, zim):
+        x_ = (za * z1orhog + zt * zdt) * zim
+        return sw.pos(_fmax(0.0, x_), x_, (jnp.abs(za * z1orhog) + jnp.abs(zt * zdt)) * zim)
+
+    qig = clip0(zzai, zqit, zimi)
+    qrg = clip0(zzar, zqrt, zimr)
+    qsg = clip0(zzas, zqst, zims)
+    qgg = clip0(zzag, zqgt, zimg)
 
     # Section 10 (:1383-1455)
     def flux(q, v):
         f = q * rhog * v
-        return w(f <= zqmin, zero, f)
+        return w(_not(sw.pres(~(f <= zqmin), f, zqmin, zqmin)), zero, f)
 
     def vfall(qsum, v0, xp, fac):
-        return w(qsum <= zqmin, zero, v0 * _exp(xp * _log(qsum * 0.5 * rhog)) * fac)
+        p = sw.pres(~(qsum <= zqmin), qsum, zqmin, zqmin)
+        return w(_not(p), zero, v0 * _exp(xp * _log(sw.safe(qsum * 0.5 * rhog, p))) * fac)
 
     zprvr, zprvs = flux(qrg, zvzr), flux(qsg, zvzs)
     zprvg, zprvi = flux(qgg, zvzg), flux(qig, zvzi)
@@ -646,8 +833,13 @@ def _level(c, opts, carry, x):
         qrsflux = w(last, prr + prs + prg, qrsflux)
     else:
         qrsflux = x["qrsflux"]
+    qv_new = qvg + zqvt * zdt
+    qc_new = qcg + zqct * zdt
+    # the four species are already >= 0 (clip0): ICON's second MAX(0, .) is the identity there
     out = dict(qr=_fmax(0.0, qrg), qs=_fmax(0.0, qsg), qi=_fmax(0.0, qig), qg=_fmax(0.0, qgg),
-               t=tg + ztt * zdt, qv=_fmax(0.0, qvg + zqvt * zdt), qc=_fmax(0.0, qcg + zqct * zdt),
+               t=tg + ztt * zdt,
+               qv=sw.pos(_fmax(0.0, qv_new), qv_new, jnp.abs(qvg) + jnp.abs(zqvt * zdt)),
+               qc=sw.pos(_fmax(0.0, qc_new), qc_new, jnp.abs(qcg) + jnp.abs(zqct * zdt)),
                qrsflux=qrsflux, prr=prr, prs=prs, pri=pri, prg=prg)
     new = dict(zpkr=zpkr, zpks=zpks, zpkg=zpkg, zpki=zpki,
                zprvr=w(last, carry["zprvr"], zprvr), zprvs=w(last, carry["zprvs"], zprvs),
@@ -663,26 +855,33 @@ _CARRY = ("zpkr", "zpks", "zpkg", "zpki", "zprvr", "zprvs", "zprvg", "zprvi", "z
           "zvzg", "zvzi", "dist_cldtop", "zqvsw_up", "qv_up", "qc_up", "qi_up", "qs_up", "qg_up")
 
 
-def _column(c, opts, col):
+def _column(c, opts, sw, col):
     """Levels k_start..nlev-1 of one column, top to bottom (the Fortran k-loop)."""
     nk = col["t"].shape[0]
     nxt = {f"{q}_dn": jnp.concatenate([col[q][1:], col[q][-1:]]) for q in ("qr", "qs", "qg", "qi")}
     idx = jnp.arange(nk)
     xs = dict(col, **nxt, first=idx == 0, last=idx == nk - 1)
     carry = {k: jnp.zeros((), col["t"].dtype) for k in _CARRY}
-    _, out = jax.lax.scan(lambda cr, x: _level(c, opts, cr, x), carry, xs)
+    _, out = jax.lax.scan(lambda cr, x: _level(c, opts, sw, cr, x), carry, xs)
     return out
 
 
 def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_start: int,
                  iv_end: int, k_start: int, use3dcdnc: bool, l_cv: bool, ldass_lhn: bool,
                  ldiag_ttend: bool, ldiag_qtend: bool, ithermo_water: int,
-                 lvariable_rain_n0: bool) -> IconGraupelFields:
+                 lvariable_rain_n0: bool, widths: dict) -> IconGraupelFields:
     """One ``graupel_run`` call; returns the fields with every INOUT/OUT array
     updated.  Pass ``coefs`` (from :func:`icon_graupel_coefficients`) and the
     scalars as jit ARGUMENTS, not closure constants (see module docstring);
     ``lvariable_rain_n0`` is the static flag of the config the coefficients
-    were built from."""
+    were built from.  ``widths`` (static): :func:`icon_graupel_widths` of
+    the config (RULE 5 smooth default) or :data:`ICON_GRAUPEL_HARD_LIMIT`
+    (the oracle's hard form)."""
+    if set(widths) != set(_HARD_FIELDS):
+        raise ValueError(f"icon_graupel: widths must name exactly {_HARD_FIELDS}, got {sorted(widths)}")
+    for k, v in widths.items():
+        validate_smoothing_width(f"icon_graupel widths[{k!r}]", v)
+    sw = _Switches(widths)
     f = fields
     ncol, nlev = f.t.shape
     if not (0 <= iv_start < iv_end <= ncol and 0 <= k_start < nlev):
@@ -699,7 +898,7 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     col = {k: getattr(f, k)[cs, ks] for k in ("t", "p", "rho", "dz", "qv", "qc", "qi", "qr",
                                               "qs", "qg", "zninc", "qnc3d", "qrsflux")}
     col["qnc"] = jnp.broadcast_to(f.qnc[cs, None], col["t"].shape)
-    out = jax.vmap(lambda cl: _column(c, opts, cl))(col)
+    out = jax.vmap(lambda cl: _column(c, opts, sw, cl))(col)
     upd = {k: getattr(f, k).at[cs, ks].set(out[k]) for k in ("t", "qv", "qc", "qi", "qr", "qs", "qg")}
     upd["qrsflux"] = f.qrsflux.at[cs, ks].set(out["qrsflux"]) if ldass_lhn else f.qrsflux
     for k, g in (("prr", "prr_gsp"), ("prs", "prs_gsp"), ("pri", "pri_gsp"), ("prg", "prg_gsp")):

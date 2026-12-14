@@ -73,7 +73,7 @@ def run_port(arrays, init, opts):
                   use3dcdnc=bool(opts["use3dcdnc"]), l_cv=bool(opts["l_cv"]),
                   ldass_lhn=bool(opts["ldass_lhn"]), ldiag_ttend=bool(opts["ldiag_ttend"]),
                   ldiag_qtend=bool(opts["ldiag_qtend"]), ithermo_water=int(opts["ithermo_water"]),
-                  lvariable_rain_n0=bool(init["lvariable_rain_n0"]))
+                  lvariable_rain_n0=bool(init["lvariable_rain_n0"]), widths=ig.ICON_GRAUPEL_HARD_LIMIT)
     fn = jax.jit(lambda f, c, zdt, qi0, qc0: ig.icon_graupel(f, c, zdt=zdt, qi0=qi0, qc0=qc0, **static))
     out = fn(fields, coefs, opts["zdt"], opts["qi0"], opts["qc0"])
     return coefs, {k: np.asarray(getattr(out, k)) for k in OUT_KEYS}
