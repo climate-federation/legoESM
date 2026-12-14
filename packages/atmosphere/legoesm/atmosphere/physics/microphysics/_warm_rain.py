@@ -2900,16 +2900,25 @@ def _smooth_limited_sink_jvp(omsm, sharpness, primals, tangents):
     # decays exponentially past r = 1), with no division by a small stock.
     s, x, y = primals
     ds, dx, dy = tangents
+
+    def factor(r_):
+        return jax.jvp(lambda q: jnp.maximum(smooth_min(jnp.ones_like(q), q, sharpness), 0.0),
+                       (r_,), (jnp.ones_like(r_),))
+
     has, r, _ = _limit_ratio_and_factor(x, y, omsm, sharpness)
-    f, df = jax.jvp(lambda r_: jnp.maximum(
-        smooth_min(jnp.ones_like(r_), r_, sharpness), 0.0), (r,), (jnp.ones_like(r),))
-    # The factor term only where the limiter acts (a sink, and F' > 0): a real
-    # branch mask with finite coefficients, so an overflowed r (F' = 0, r =
-    # inf) or a non-finite cotangent on an idle cell is not 0 * inf.
+    f, df = factor(r)
+    # The factor term only where the limiter acts (a sink, and F' > 0).  The
+    # mask is a real branch and the active ratio is rebuilt from masked
+    # operands, so an overflowed r (F' = 0, r = inf), a non-finite cotangent
+    # on an idle cell, or a second derivative there is never 0 * inf: an idle
+    # cell has the constant factor (stop_gradient) and derivative d(s).
     act = has & (df > 0.0)
-    share = jnp.where(act, s / jnp.where(act, y, 1.0), 0.0)
-    r_act = jnp.where(act, r, 0.0)
-    return s * f, f * ds + jnp.where(act, share * df * (omsm * dx - r_act * dy), 0.0)
+    y_act = jnp.where(act, y, 1.0)
+    r_act = jnp.where(act, x, 0.0) / y_act * omsm
+    f_act, df_act = factor(r_act)
+    f = jnp.where(act, f_act, jax.lax.stop_gradient(f))
+    share = jnp.where(act, s, 0.0) / y_act
+    return s * f, f * ds + jnp.where(act, share * df_act * (omsm * dx - r_act * dy), 0.0)
 
 
 def mg2_limited_sink(s, q_avail, src, snk, dt, omsm, width):
