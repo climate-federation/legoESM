@@ -98,6 +98,23 @@ def thomas_solve(
       * ``"lapack_dgtsv"`` transcribes reference LAPACK ``dgtsv``: Gaussian
         elimination with partial pivoting between adjacent rows, no pivot
         clamp.  Caller: CLUBB (``tridiag_solve_method = lapack``).
+      * ``"pcr"`` (opt-in GPU/TPU pure-XLA backend) runs Parallel Cyclic
+        Reduction (:func:`_pcr_solve_batched_impl`), an ``O(log n)`` pure-XLA
+        parallel reduction with zero sequential scan loops — recommended on
+        TPU and on GPU column batches where PCR outperforms cuSPARSE.  Zeroes
+        unused endpoints ``a[..., 0]`` and ``c[..., -1]`` and inherits exact
+        forward, reverse, and second-order AD from
+        ``jax.lax.custom_linear_solve``.
+      * ``"jax_linalg"`` (opt-in CPU LAPACK / CUDA cuSPARSE backend) delegates
+        the primal and transpose solves to ``jax.lax.linalg.tridiagonal_solve``
+        (LAPACK ``gtsv`` on CPU, cuSPARSE ``gtsv2`` on CUDA for ``n >= 3``)
+        via :func:`_ffi_tridiagonal_solve`, zeroing unused endpoints
+        ``a[..., 0]`` and ``c[..., -1]`` and promoting fp16/bf16 to float32
+        before the FFI call.  No ``_TINY`` pivot clamp (singular systems return
+        NaN/Inf rather than clamping); on TPU JAX has no native kernel and
+        falls back to an unpivoted sequential Thomas sweep (use ``"pcr"`` on
+        TPU).  Inherits exact forward, reverse, and second-order AD from
+        ``jax.lax.custom_linear_solve``.
 
     Limitations (by design, not bugs):
       * The derivative is that of the IDEAL solve ``A⁻¹d``.  Where the forward
@@ -290,6 +307,40 @@ def _thomas_solve_impl(
                                  (dd[:-1], du[:-1], dl[:-1], bb[:-1]), reverse=True)
             x = jnp.concatenate([xs, x_nm2[None], x_last[None]], axis=0)
         x = jnp.moveaxis(x, 0, -1)
+        return jax.lax.convert_element_type(x, out_dtype)
+
+    if operation_order == "pcr":
+        # Opt-in O(log n) pure-XLA Parallel Cyclic Reduction (GPU & TPU).
+        a, b, c, d = jnp.broadcast_arrays(a, b, c, d)
+        n_sys = b.shape[-1]
+        if n_sys == 0:
+            return jax.lax.convert_element_type(d, out_dtype)
+        if n_sys == 1:
+            return jax.lax.convert_element_type(d / (b + _TINY), out_dtype)
+        a = a.at[..., 0].set(jnp.zeros((), dtype=work_dtype))
+        c = c.at[..., -1].set(jnp.zeros((), dtype=work_dtype))
+        x = _pcr_solve_batched_impl(a, b, c, d)
+        return jax.lax.convert_element_type(x, out_dtype)
+
+    if operation_order == "jax_linalg":
+        # Opt-in CPU LAPACK gtsv / CUDA cuSPARSE gtsv2 backend via
+        # _ffi_tridiagonal_solve (on TPU JAX falls back to unpivoted Thomas;
+        # use operation_order='pcr' on TPU).  Check n_sys AFTER broadcasting
+        # and promote sub-32-bit floats to float32 for LAPACK/cuSPARSE.
+        a, b, c, d = jnp.broadcast_arrays(a, b, c, d)
+        n_sys = b.shape[-1]
+        if n_sys == 0:
+            return jax.lax.convert_element_type(d, out_dtype)
+        ffi_dtype = (
+            jnp.float32
+            if work_dtype in (jnp.float16, jnp.bfloat16)
+            else work_dtype
+        )
+        a = jnp.asarray(a, ffi_dtype).at[..., 0].set(jnp.zeros((), dtype=ffi_dtype))
+        b = jnp.asarray(b, ffi_dtype)
+        c = jnp.asarray(c, ffi_dtype).at[..., -1].set(jnp.zeros((), dtype=ffi_dtype))
+        d = jnp.asarray(d, ffi_dtype)
+        x = _ffi_tridiagonal_solve(a, b, c, d)
         return jax.lax.convert_element_type(x, out_dtype)
 
     if operation_order != "normalised":
