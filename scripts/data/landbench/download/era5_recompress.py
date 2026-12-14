@@ -7,8 +7,8 @@ compared bitwise with the source before the source may be deleted; built in `<sr
   era5_recompress.py init   --src S            create <S>.rc: root attrs, coordinate/status arrays copied verbatim
   era5_recompress.py copy   --src S --var V    copy one data variable in 744 h blocks, each block read back and compared
   era5_recompress.py verify --src S            compare every array (data, coords, status) and all attrs; writes
-                                               <S>.rc/verified.json only if everything is identical
-  era5_recompress.py swap   --src S            needs verified.json: rename S -> S.old and S.rc -> S (S.old kept)
+                                               <S>.rc/<S>.rc.verified.json only if everything is identical
+  era5_recompress.py swap   --src S            needs that record: rename S -> S.old, S.rc -> S, record -> S.recompressed.json (S.old kept)
 """
 from __future__ import annotations
 
@@ -29,8 +29,20 @@ CODEC = BloscCodec(cname="zstd", clevel=9, shuffle="shuffle")
 
 
 def rc_path(src) -> pathlib.Path:
-    src = pathlib.Path(src)
+    src = pathlib.Path(src).resolve()
     return src.with_name(src.name + ".rc")
+
+
+def marker_path(src) -> pathlib.Path:
+    """Verification record beside (not inside) the new store; kept after swap as <src>.recompressed.json."""
+    rc = rc_path(src)
+    return rc.with_name(rc.name + ".verified.json")
+
+
+def _layout(a) -> str:
+    """Serialised chunk grid + full codec pipeline (sharding, typesize and all codec settings included)."""
+    m = a.metadata.to_dict()
+    return json.dumps([m["chunk_grid"], m["codecs"]], sort_keys=True, default=str)
 
 
 def data_vars(g) -> list[str]:
@@ -62,10 +74,6 @@ def _bits(x: np.ndarray) -> np.ndarray:
     return x.view(f"u{x.dtype.itemsize}") if x.dtype.kind == "f" else x  # bitwise for floats (-0.0, NaN payloads)
 
 
-def _codecs(cs) -> list:
-    return [(type(c).__name__, *(str(getattr(c, k, None)) for k in ("cname", "clevel", "shuffle", "level"))) for c in cs]
-
-
 def copy(src, var, t0=0) -> int:
     """Copy `var` block by block (744 h), each block read back from the new store and compared bitwise. Returns blocks."""
     s, d = zarr.open_group(src, mode="r")[var], zarr.open_group(rc_path(src), mode="r+")[var]
@@ -81,9 +89,19 @@ def copy(src, var, t0=0) -> int:
     return n
 
 
+_INTENDED = {}  # dtype -> in-memory array created with the intended layout (reference for verify)
+
+
+def _intended(dtype):
+    if dtype.str not in _INTENDED:
+        _INTENDED[dtype.str] = zarr.create_array(zarr.storage.MemoryStore(), shape=(1, 1), chunks=(T_CHUNK, C_CHUNK),
+                                                 dtype=dtype, compressors=[CODEC], fill_value=0)
+    return _INTENDED[dtype.str]
+
+
 def verify(src) -> dict:
     """Every array and every attribute of the new store equal to the source; writes verified.json if so."""
-    marker = rc_path(src) / "verified.json"
+    marker = marker_path(src)
     marker.unlink(missing_ok=True)  # a failed re-verification must not leave an old pass behind
     s, d = zarr.open_group(src, mode="r"), zarr.open_group(rc_path(src), mode="r")
     if set(s.array_keys()) != set(d.array_keys()):
@@ -92,35 +110,38 @@ def verify(src) -> dict:
         raise RuntimeError("root attrs differ")
     for name in s.array_keys():
         a, b = s[name], d[name]
+        _intended(a.dtype)
         if _meta(a) != _meta(b):
             raise RuntimeError(f"{name}: metadata differs")
-        want = ((T_CHUNK, C_CHUNK), _codecs([CODEC])) if name in data_vars(s) else (a.chunks, _codecs(a.compressors))
-        if (b.chunks, _codecs(b.compressors)) != want:
+        want = _layout(_INTENDED[a.dtype.str]) if name in data_vars(s) else _layout(a)
+        if _layout(b) != want:
             raise RuntimeError(f"{name}: chunks/codecs {b.chunks} {b.compressors} not the intended layout")
         step = T_CHUNK if a.ndim == 2 else a.shape[0]
         for lo in range(0, a.shape[0], step):
             if not np.array_equal(_bits(a[lo:lo + step]), _bits(b[lo:lo + step])):
                 raise RuntimeError(f"{name} rows {lo}:{lo + step} differ")
         print(f"verified {name}", flush=True)
-    rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(src), "arrays": sorted(s.array_keys())}
+    rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(pathlib.Path(src).resolve()), "arrays": sorted(s.array_keys())}
     write_atomic(marker, json.dumps(rec))
     return rec
 
 
 def swap(src) -> None:
-    src, rc = pathlib.Path(src), rc_path(src)
+    src, rc = pathlib.Path(src).resolve(), rc_path(src)
     old = src.with_name(src.name + ".old")
-    if not src.exists() and old.exists() and (rc / "verified.json").exists():  # resume a swap killed between renames
-        os.rename(rc, src)
-        print(f"swap resumed: {src} is the recompressed store; source kept at {old}", flush=True)
-        return
-    f = rc / "verified.json"
+    f = marker_path(src)
     if (json.loads(f.read_text() or "{}") if f.exists() else {}).get("src") != str(src):
         raise RuntimeError(f"{rc} has no valid verified.json for {src}; run verify first")
+    if not src.exists() and old.exists():  # resume a swap killed between renames
+        os.rename(rc, src)
+        os.rename(f, src.with_name(src.name + ".recompressed.json"))
+        print(f"swap resumed: {src} is the recompressed store; source kept at {old}", flush=True)
+        return
     if old.exists():
         raise RuntimeError(f"{old} exists")
     os.rename(src, old)
     os.rename(rc, src)
+    os.rename(f, src.with_name(src.name + ".recompressed.json"))
     print(f"swapped: {src} is the recompressed store; source kept at {old}", flush=True)
 
 

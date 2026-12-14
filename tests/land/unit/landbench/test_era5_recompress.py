@@ -65,7 +65,7 @@ def test_roundtrip_identical_new_chunks_and_codec(m, tmp_path):
         assert np.array_equal(d[n][...], s[n][...]) and d[n].chunks == s[n].chunks
     assert d.attrs.asdict() == s.attrs.asdict()
     rec = m.verify(src)
-    assert (m.rc_path(src) / "verified.json").exists() and "2m_temperature" in rec["arrays"]
+    assert m.marker_path(src).exists() and "2m_temperature" in rec["arrays"]
 
 
 def test_verify_catches_one_changed_value_and_writes_nothing(m, tmp_path):
@@ -75,7 +75,7 @@ def test_verify_catches_one_changed_value_and_writes_nothing(m, tmp_path):
     zarr.open_group(m.rc_path(src))["total_precipitation"][1499, 4999] += 1  # last partial block, last cell
     with pytest.raises(RuntimeError, match="total_precipitation rows 1488"):
         m.verify(src)
-    assert not (m.rc_path(src) / "verified.json").exists()
+    assert not m.marker_path(src).exists()
 
 
 def test_verify_catches_attr_and_status_differences(m, tmp_path):
@@ -132,7 +132,7 @@ def test_verify_nan_fill_ok_but_signed_zero_and_attr_type_caught(m, tmp_path):
     d["lat"][0] = 0.0  # +0.0 vs -0.0
     with pytest.raises(RuntimeError, match="lat rows"):
         m.verify(src)
-    assert not (m.rc_path(src) / "verified.json").exists()  # earlier pass removed
+    assert not m.marker_path(src).exists()  # earlier pass removed
     d["lat"][0] = -0.0
     d["2m_temperature"].attrs["scale_factor"] = True  # type change, == 0.01? no; and 1 == True in Python
     d["total_precipitation"].attrs["scale_factor"] = 0.01
@@ -170,3 +170,23 @@ def test_copy_does_not_create_missing_rc(m, tmp_path):
     with pytest.raises(Exception):
         m.copy(src, "2m_temperature")
     assert not m.rc_path(src).exists()
+
+
+def test_swap_resume_refuses_bad_marker(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.marker_path(src).write_text("")  # empty marker, never verified
+    (tmp_path / "e.zarr").rename(tmp_path / "e.zarr.old")
+    with pytest.raises(RuntimeError, match="no valid verified.json"):
+        m.swap(src)
+    assert m.rc_path(src).exists()
+
+
+def test_relative_path_verify_then_swap(m, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _src(tmp_path / "e.zarr")
+    _run_all(m, "./e.zarr")
+    m.verify("./e.zarr")
+    m.swap("e.zarr")
+    assert zarr.open_group(tmp_path / "e.zarr", mode="r")["2m_temperature"].chunks == (m.T_CHUNK, m.C_CHUNK)
