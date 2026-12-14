@@ -283,9 +283,19 @@ class TestAreaWeightedBands:
         a.add_2d(15.0, 0, {'x': self.VALS}, self.LAT, area=self.AREA)
         b = MonthlyAccumulator(nlev=2)
         b.set_state(a.get_state())
-        b.add_2d(16.0, 0, {'x': self.VALS}, self.LAT, area=self.AREA)
+        # Different values and FRACTIONAL areas after the restart, compared
+        # with an uninterrupted run: restored history and float weights
+        # must both survive (a dropped or int-cast state changes the mean).
+        vals2, area2 = np.array([5.0, 7.0]), np.array([0.5, 1.5])
+        b.add_2d(16.0, 0, {'x': vals2}, self.LAT, area=area2)
+        ref = MonthlyAccumulator(nlev=2)
+        ref.add_2d(15.0, 0, {'x': self.VALS}, self.LAT, area=self.AREA)
+        ref.add_2d(16.0, 0, {'x': vals2}, self.LAT, area=area2)
+        want = (6.0 + 0.5 * 5.0 + 1.5 * 7.0) / 6.0   # 19/6, area-pooled
+        npt.assert_allclose(ref.finalize()['zonal_x'][0, self._band(ref)],
+                            want, rtol=1e-14)
         npt.assert_allclose(
-            b.finalize()['zonal_x'][0, self._band(b)], 1.5, rtol=1e-14)
+            b.finalize()['zonal_x'][0, self._band(b)], want, rtol=1e-14)
         state = a.get_state()
         man = json.loads(str(state['__manifest__'].item()))
         man['version'] = 1
