@@ -256,7 +256,9 @@ def test_spy_requires_latitude_bands():
     assert not _lat_banded(put(P(None, "lat")), 2)
     assert not _lat_banded(put(P()), 2)
     assert not _lat_banded(x, 2)
-    odd = jnp.zeros((7, 16), jnp.float64)            # uneven: never banded
+    # odd latitude count, replicated (jax cannot place an uneven NamedSharding
+    # band split; the divisibility guard is defensive)
+    odd = jnp.zeros((7, 16), jnp.float64)
     assert not _lat_banded(jax.device_put(odd, NamedSharding(mesh, P())), 2)
     # a kernel output missing a required field (q_v on a moist kernel, or
     # u) is not banded, whatever the other fields are

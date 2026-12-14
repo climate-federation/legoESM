@@ -46,7 +46,7 @@ def _lat_banded(x, n_dev):
     shards = x.addressable_shards
     if len(shards) != n_dev or len({s.device for s in shards}) != n_dev:
         return False
-    spans = sorted((s.index[0].start, s.index[0].stop) for s in shards)
+    spans = sorted(s.index[0].indices(x.shape[0])[:2] for s in shards)
     return (spans == [(i * band, (i + 1) * band) for i in range(n_dev)]
             and all(s.data.shape == (band,) + x.shape[1:] for s in shards))
 
