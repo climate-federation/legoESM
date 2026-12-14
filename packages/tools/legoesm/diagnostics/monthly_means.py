@@ -334,6 +334,22 @@ class MonthlyAccumulator:
             month_nums = np.array([m[1] for m in data['months']])
             save_dict['years'] = years
             save_dict['month_nums'] = month_nums
+            # the samples behind every saved mean, per field (and per latitude
+            # bin), aligned with years / month_nums: a month split across
+            # files is recognisable and recombines as a count-weighted mean
+            # (#2900).  Per field because state, flux and profile fields are
+            # fed by separate calls, at different days.
+            for k in data:
+                if k.startswith(("zonal_", "profile_")):
+                    save_dict[f"count_{k}"] = np.stack([
+                        self._data[m][k][1] if k in self._data[m]
+                        else np.zeros(self.n_lat_bins, np.int64)
+                        for m in data['months']]).astype(np.int64)
+                elif k.startswith("scalar_"):
+                    name = k[len("scalar_"):]
+                    save_dict[f"count_{k}"] = np.array([
+                        self._scalars.get(m, {}).get(name, (0.0, 0))[1]
+                        for m in data['months']], dtype=np.int64)
         save_dict['lat'] = data['lat']
 
         for k, v in data.items():

@@ -51,7 +51,6 @@ from legoesm.atmosphere.physics._shared import (
     mixing_length,
 )
 
-from legoesm import constants
 from legoesm.thermo import virtual_temperature
 
 _METHODS = (

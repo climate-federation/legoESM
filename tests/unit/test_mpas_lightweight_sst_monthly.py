@@ -82,6 +82,10 @@ def test_monthly_means_written_at_checkpoint(tmp_path):
     _monthly_stub(tmp_path)._write_mpas_monthly_means(30.0, 11520)
     z = np.load(tmp_path / "monthly_means_day_0030.npz")
     assert list(z["month_nums"]) == [1]
+    # #2900: the sampling events behind each mean, so a month split across
+    # chain jobs is recognisable and recombinable
+    assert z["count_zonal_tos"].shape == z["zonal_tos"].shape
+    assert set(z["count_zonal_tos"][0].tolist()) <= {0, 3}
     zonal = [k for k in z.files if k.startswith("zonal_")]
     assert zonal, z.files
     assert np.nanmax(z[zonal[0]]) == pytest.approx(302.0)
@@ -124,3 +128,34 @@ def test_run_column_records_sst_and_writes_monthly_means():
     assert src.index("self._write_mpas_monthly_means(_ckpt_day", periodic) > periodic
     final = src.index("_final_day)\n", src.index("or self.save_checkpoint)(start_step + n_steps_total"))
     assert src.index("self._write_mpas_monthly_means(\n", final) > final
+
+
+def test_month_split_across_jobs_recombines_by_sample_counts(tmp_path):
+    """#2900: a month split over two chain jobs (each with an empty
+    accumulator) is two partial means; their saved per-field counts recombine
+    them to the unbroken month's mean, also when state and flux fields are fed
+    by separate calls (fluxes at their own day) and a profile is fed too."""
+    lat = np.array([-60.0, -20.0, 20.0, 60.0])
+    tos = {1.0: 280.0, 2.0: 290.0, 3.0: 330.0}
+    hfls = {0.5: 10.0, 1.5: 30.0, 2.5: 80.0}
+
+    def acc_for(state_days, flux_days, path):
+        acc = MonthlyAccumulator(nlev=3, n_lat_bins=4)
+        for doy in state_days:
+            acc.add_2d(doy, 1, {"tos": np.full(4, tos[doy])}, lat)
+            acc.add_3d(doy, 1, {"ta": np.full((4, 3), tos[doy])}, lat)
+            acc.add_scalar(doy, 1, {"gm": tos[doy]})
+        for doy in flux_days:
+            acc.add_2d(doy, 1, {"hfls": np.full(4, hfls[doy])}, lat)
+        acc.save(path)
+        return np.load(path)
+
+    full = acc_for((1.0, 2.0, 3.0), (0.5, 1.5, 2.5), tmp_path / "full.npz")
+    a = acc_for((1.0, 2.0), (0.5,), tmp_path / "a.npz")
+    b = acc_for((3.0,), (1.5, 2.5), tmp_path / "b.npz")
+    for key in ("zonal_tos", "zonal_hfls", "profile_ta", "scalar_gm"):
+        na, nb = a[f"count_{key}"], b[f"count_{key}"]
+        if key.startswith("profile_"):
+            na, nb = na[..., None], nb[..., None]
+        comb = (na * a[key] + nb * b[key]) / (na + nb)
+        np.testing.assert_allclose(comb, full[key], rtol=0, atol=1e-12, err_msg=key)
