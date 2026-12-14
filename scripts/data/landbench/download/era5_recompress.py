@@ -22,7 +22,7 @@ import numpy as np
 import zarr
 from zarr.codecs import BloscCodec
 
-from _common import git_sha, utcnow
+from _common import git_sha, utcnow, write_atomic
 
 T_CHUNK, C_CHUNK = 744, 4096
 CODEC = BloscCodec(cname="zstd", clevel=9, shuffle="shuffle")
@@ -52,9 +52,23 @@ def init(src) -> pathlib.Path:
     return dst
 
 
+def _meta(a) -> str:
+    """Array metadata as serialised JSON (type-sensitive; NaN fill compares equal), minus chunking and codecs."""
+    m = {k: v for k, v in a.metadata.to_dict().items() if k not in ("chunk_grid", "codecs")}
+    return json.dumps(m, sort_keys=True, default=str)
+
+
+def _bits(x: np.ndarray) -> np.ndarray:
+    return x.view(f"u{x.dtype.itemsize}") if x.dtype.kind == "f" else x  # bitwise for floats (-0.0, NaN payloads)
+
+
+def _codecs(cs) -> list:
+    return [(type(c).__name__, *(str(getattr(c, k, None)) for k in ("cname", "clevel", "shuffle", "level"))) for c in cs]
+
+
 def copy(src, var, t0=0) -> int:
     """Copy `var` block by block (744 h), each block read back from the new store and compared bitwise. Returns blocks."""
-    s, d = zarr.open_group(src, mode="r")[var], zarr.open_group(rc_path(src))[var]
+    s, d = zarr.open_group(src, mode="r")[var], zarr.open_group(rc_path(src), mode="r+")[var]
     n = 0
     for lo in range(t0, s.shape[0], T_CHUNK):
         hi = min(lo + T_CHUNK, s.shape[0])
@@ -69,31 +83,40 @@ def copy(src, var, t0=0) -> int:
 
 def verify(src) -> dict:
     """Every array and every attribute of the new store equal to the source; writes verified.json if so."""
+    marker = rc_path(src) / "verified.json"
+    marker.unlink(missing_ok=True)  # a failed re-verification must not leave an old pass behind
     s, d = zarr.open_group(src, mode="r"), zarr.open_group(rc_path(src), mode="r")
     if set(s.array_keys()) != set(d.array_keys()):
         raise RuntimeError(f"arrays differ: {sorted(set(s.array_keys()) ^ set(d.array_keys()))}")
-    if s.attrs.asdict() != d.attrs.asdict():
+    if json.dumps(s.attrs.asdict(), sort_keys=True) != json.dumps(d.attrs.asdict(), sort_keys=True):
         raise RuntimeError("root attrs differ")
     for name in s.array_keys():
         a, b = s[name], d[name]
-        if (a.shape, a.dtype, a.fill_value, a.attrs.asdict(), a.metadata.dimension_names) != \
-                (b.shape, b.dtype, b.fill_value, b.attrs.asdict(), b.metadata.dimension_names):
+        if _meta(a) != _meta(b):
             raise RuntimeError(f"{name}: metadata differs")
+        want = ((T_CHUNK, C_CHUNK), _codecs([CODEC])) if name in data_vars(s) else (a.chunks, _codecs(a.compressors))
+        if (b.chunks, _codecs(b.compressors)) != want:
+            raise RuntimeError(f"{name}: chunks/codecs {b.chunks} {b.compressors} not the intended layout")
         step = T_CHUNK if a.ndim == 2 else a.shape[0]
         for lo in range(0, a.shape[0], step):
-            if not np.array_equal(a[lo:lo + step], b[lo:lo + step]):
+            if not np.array_equal(_bits(a[lo:lo + step]), _bits(b[lo:lo + step])):
                 raise RuntimeError(f"{name} rows {lo}:{lo + step} differ")
         print(f"verified {name}", flush=True)
     rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(src), "arrays": sorted(s.array_keys())}
-    (rc_path(src) / "verified.json").write_text(json.dumps(rec))
+    write_atomic(marker, json.dumps(rec))
     return rec
 
 
 def swap(src) -> None:
     src, rc = pathlib.Path(src), rc_path(src)
-    if not (rc / "verified.json").exists():
-        raise RuntimeError(f"{rc} has no verified.json; run verify first")
     old = src.with_name(src.name + ".old")
+    if not src.exists() and old.exists() and (rc / "verified.json").exists():  # resume a swap killed between renames
+        os.rename(rc, src)
+        print(f"swap resumed: {src} is the recompressed store; source kept at {old}", flush=True)
+        return
+    f = rc / "verified.json"
+    if (json.loads(f.read_text() or "{}") if f.exists() else {}).get("src") != str(src):
+        raise RuntimeError(f"{rc} has no valid verified.json for {src}; run verify first")
     if old.exists():
         raise RuntimeError(f"{old} exists")
     os.rename(src, old)

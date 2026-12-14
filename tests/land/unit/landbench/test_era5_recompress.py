@@ -36,6 +36,9 @@ def _src(path, nt=1500, nc=5000):
                    attributes={"units": "hours since 2000-01-01"})[...] = np.arange(nt)
     g.create_array("cell_index", shape=(nc,), chunks=(nc,), dtype="i8", fill_value=0,
                    dimension_names=("cell",))[...] = np.arange(nc) * 3
+    lat = g.create_array("lat", shape=(nc,), chunks=(nc,), dtype="f8", fill_value=np.nan, dimension_names=("cell",))
+    lat[...] = np.linspace(-90, 90, nc)
+    lat[0] = -0.0
     g.create_array("hour_status", shape=(nt,), chunks=(24,), dtype="u1", fill_value=0,
                    dimension_names=("time",))[...] = np.ones(nt, np.uint8)
     return g
@@ -103,7 +106,7 @@ def test_swap_requires_verified_and_keeps_old(m, tmp_path):
     s = _src(src)
     ref = s["2m_temperature"][...]
     _run_all(m, src)
-    with pytest.raises(RuntimeError, match="no verified.json"):
+    with pytest.raises(RuntimeError, match="no valid verified.json"):
         m.swap(src)
     m.verify(src)
     m.swap(src)
@@ -118,3 +121,52 @@ def test_init_refuses_existing_rc(m, tmp_path):
     m.init(src)
     with pytest.raises(Exception):
         m.init(src)
+
+
+def test_verify_nan_fill_ok_but_signed_zero_and_attr_type_caught(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)  # NaN fill on lat must compare equal
+    d = zarr.open_group(m.rc_path(src))
+    d["lat"][0] = 0.0  # +0.0 vs -0.0
+    with pytest.raises(RuntimeError, match="lat rows"):
+        m.verify(src)
+    assert not (m.rc_path(src) / "verified.json").exists()  # earlier pass removed
+    d["lat"][0] = -0.0
+    d["2m_temperature"].attrs["scale_factor"] = True  # type change, == 0.01? no; and 1 == True in Python
+    d["total_precipitation"].attrs["scale_factor"] = 0.01
+    with pytest.raises(RuntimeError, match="2m_temperature: metadata"):
+        m.verify(src)
+
+
+def test_verify_rejects_unrecompressed_clone(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    s = _src(src)
+    d = zarr.open_group(m.rc_path(src), mode="w-")
+    d.attrs.update(s.attrs.asdict())
+    for n in s.array_keys():
+        a = s[n]
+        d.create_array(n, shape=a.shape, chunks=a.chunks, dtype=a.dtype, fill_value=a.fill_value, compressors=a.compressors,
+                       attributes=a.attrs.asdict(), dimension_names=a.metadata.dimension_names)[...] = a[...]
+    with pytest.raises(RuntimeError, match="not the intended layout"):
+        m.verify(src)
+
+
+def test_swap_resumes_after_kill_between_renames(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    (tmp_path / "e.zarr").rename(tmp_path / "e.zarr.old")  # first rename done, then killed
+    m.swap(src)
+    assert zarr.open_group(src, mode="r")["2m_temperature"].chunks == (m.T_CHUNK, m.C_CHUNK)
+    assert (tmp_path / "e.zarr.old").exists()
+
+
+def test_copy_does_not_create_missing_rc(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    with pytest.raises(Exception):
+        m.copy(src, "2m_temperature")
+    assert not m.rc_path(src).exists()
