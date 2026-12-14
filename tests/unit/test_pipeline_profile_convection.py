@@ -123,18 +123,21 @@ def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
     assert float((cloudy.precip - base.precip).sum()) > 0.0
 
 
-def _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=True):
+def _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=True,
+                           turbulence="none", convection="zhang_mcfarlane",
+                           gravity_wave_drag="none"):
     """ZM on the PhysicsPipeline with the lane's own land fraction and the
     carried PBL height (no validate_strict: this fixture uses the column-lane
     discretization only to build the pipeline)."""
     config = ExperimentConfig(
         grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
-        convection="zhang_mcfarlane", radiation="none", microphysics="none",
+        convection=convection, radiation="none", microphysics="none",
+        turbulence=turbulence, gravity_wave_drag=gravity_wave_drag,
     )
     pipe = build_physics_pipeline(grid, sigma, config)
     pipe.f_land = f_land
-    if not enable_cmt:
+    if not enable_cmt and convection == "zhang_mcfarlane":
         pipe.convection_config = pipe.convection_config._replace(enable_cmt=False)
     return pipe.physics_step_no_rad(
         f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], None,
@@ -279,6 +282,65 @@ def test_zm_cmt_column_momentum_and_energy_close(setup, zm_land, fp64):
     u, v = f["u"], f["v"]
     dke = (((u + DT * du) ** 2 - u ** 2) + ((v + DT * dv) ** 2 - v ** 2)) / (2 * DT)
     assert rel([heat, dke]) < 1e-10   # vote V5: author 1e-12, codex+GLM 1e-10
+
+
+def test_zm_cmt_split_cross_work_heated_with_turbulence(setup, zm_land, fp64):
+    """RULE 0, #2846, float64: with Louis turbulence acting on the same input
+    winds, CMT-on minus CMT-off energy (heating + end-of-step KE change) still
+    closes per column.  Without the lane's splitting closure the residual is
+    the unbooked cross-work dt*(du_cmt*du_turb + dv_cmt*dv_turb)."""
+    grid = setup[0]
+    f_land, pblh, f, _, sigma = zm_land
+    kw = dict(turbulence="louis")
+    on = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, **kw)
+    off = _zm_pipeline_land_step(grid, sigma, f, f_land, pblh,
+                                 enable_cmt=False, **kw)
+    from legoesm import constants
+    dp = sigma.layer_thickness_dp(f["p_s"])
+    du, dv = on.du_dt - off.du_dt, on.dv_dt - off.dv_dt
+    # non-vacuity: the cross-work this test pins is not round-off
+    cross = DT * (du * off.du_dt + dv * off.dv_dt)          # [W/kg]
+    cross_col = jnp.abs(jnp.sum(cross * dp, axis=-1)) / constants.g
+    assert float(jnp.max(cross_col)) > 1e-6                 # [W/m2]
+    heat = constants.c_pd * (on.dT_dt - off.dT_dt)
+    u, v = f["u"], f["v"]
+
+    def ke(a, b):
+        return ((u + DT * a) ** 2 + (v + DT * b) ** 2) / (2 * DT)
+
+    dke = ke(on.du_dt, on.dv_dt) - ke(off.du_dt, off.dv_dt)
+    tot = jnp.sum((heat + dke) * dp, axis=-1)
+    den = jnp.sum((jnp.abs(heat) + jnp.abs(dke)) * dp, axis=-1)
+    # columns where ZM does not fire have den == 0 (same guard as above)
+    assert float(jnp.max(jnp.abs(tot) / jnp.maximum(den, 1e-300))) < 1e-10
+
+
+def test_split_cross_work_heats_every_wind_pair(setup, zm_land, fp64):
+    """#2846: the closure covers every pair of wind parts, not only ZM's.
+    Turbulence (A) and orographic GWD (B) without convection: the heating
+    interaction c_pd*(dT_AB - dT_A - dT_B + dT_0) equals the pair's
+    cross-work -dt*(du_A*du_B + dv_A*dv_B), and that cross-work is real."""
+    grid = setup[0]
+    f_land, pblh, f, _, sigma = zm_land
+    from legoesm import constants
+
+    def run(turb, gwd):
+        return _zm_pipeline_land_step(
+            grid, sigma, f, jnp.ones_like(f_land), pblh, convection="none",
+            turbulence=turb, gravity_wave_drag=gwd)
+
+    o0, oa, ob, oab = (run("none", "none"), run("louis", "none"),
+                       run("none", "mcfarlane"), run("louis", "mcfarlane"))
+    dua, dva = oa.du_dt - o0.du_dt, oa.dv_dt - o0.dv_dt
+    dub, dvb = ob.du_dt - o0.du_dt, ob.dv_dt - o0.dv_dt
+    # the four runs are additive in winds (process split on the same input)
+    np.testing.assert_allclose(np.asarray(oab.du_dt - o0.du_dt),
+                               np.asarray(dua + dub), rtol=0, atol=1e-14)
+    expect = -DT * (dua * dub + dva * dvb)                   # [W/kg]
+    assert float(jnp.max(jnp.abs(expect))) > 1e-10
+    got = constants.c_pd * (oab.dT_dt - oa.dT_dt - ob.dT_dt + o0.dT_dt)
+    np.testing.assert_allclose(np.asarray(got), np.asarray(expect),
+                               rtol=1e-8, atol=1e-14)
 
 
 class TestBridgeEquivalence:
