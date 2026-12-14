@@ -261,9 +261,13 @@ def fill_range(path, ds, vars, idx, start, end, source, fingerprint, threads=16,
         raise ValueError("requested hours outside the store time axis")
     if pos[0] % TIME_CHUNK or not (((pos[-1] + 1) % TIME_CHUNK == 0) or pos[-1] + 1 == len(t_store)):
         raise ValueError(f"range {start}..{end} is not aligned to {TIME_CHUNK}-hour store chunks")
+    if list(vars) != list(g.attrs["variables"]):  # record files are per chunk for ALL variables
+        raise ValueError(f"vars {list(vars)} != store variables {list(g.attrs['variables'])}")
+    blocks = [(pos[a], pos[b - 1] + 1) for a, b in _blocks(want, block)]
+    if any(lo % TIME_CHUNK for lo, _ in blocks):
+        raise ValueError(f"block {block!r} starts inside a {TIME_CHUNK}-hour store chunk")
     status, done = g["hour_status"], 0
-    for a, b in _blocks(want, block):
-        lo, hi = pos[a], pos[b - 1] + 1
+    for lo, hi in blocks:
         if (status[lo:hi] != 0).all():
             continue
         buf = {v: np.full((hi - lo, len(idx)), FILL, np.int16) for v in vars}
@@ -325,7 +329,6 @@ def audit(path, vars=None) -> list[str]:
     oor = [x for f in sorted(oor_dir(path).glob("*.json")) for x in json.loads(f.read_text())]
     declared, ncell, seen, allowed = set(g.attrs["variables"]), g["cell_index"].shape[0], set(), {}
     for x in oor:
-        k = (x["hour"], x["var"], x["cell"])
         if x["var"] not in declared:
             raise RuntimeError(f"out-of-range record {x}: undeclared variable")
         if type(x["cell"]) is not int or not 0 <= x["cell"] < ncell:
@@ -335,6 +338,7 @@ def audit(path, vars=None) -> list[str]:
             raise RuntimeError(f"out-of-range record {x}: hour outside the store time axis")
         if s[h] != OK:
             raise RuntimeError(f"out-of-range record {x}: hour status {s[h]} is not OK")
+        k = (h, x["var"], x["cell"])
         if k in seen:
             raise RuntimeError(f"out-of-range record {x}: duplicate")
         seen.add(k)

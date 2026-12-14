@@ -659,3 +659,35 @@ def test_audit_rejects_invalid_records(m, tmp_path, bad, match):
     with pytest.raises(RuntimeError, match=match):
         m.audit(path, V3)
     assert "out_of_range_values" not in zarr.open_group(path).attrs
+
+
+# ---- task 4 review round 2 ----
+def _untouched(m, path):
+    g = zarr.open_group(path)
+    assert (g["hour_status"][:] == 0).all() and all((g[v][:] == m.FILL).all() for v in V3)
+    assert not path.with_name(path.name + ".out_of_range").exists()
+
+
+@pytest.mark.parametrize("block", ["h", "6h"])
+def test_fill_refuses_block_starting_inside_a_store_chunk(m, tmp_path, block):
+    ds = _ds_u10()
+    path, idx = _oor_init(m, tmp_path, ds)
+    with pytest.raises(ValueError, match="starts inside"):
+        _oor_fill(m, path, ds, idx, block=block)
+    _untouched(m, path)
+
+
+def test_fill_refuses_vars_other_than_store_variables(m, tmp_path):
+    ds = _ds_u10()
+    path, idx = _oor_init(m, tmp_path, ds)
+    for vs in (VARS, V3[::-1]):
+        with pytest.raises(ValueError, match="store variables"):
+            m.fill_range(path, ds, vs, idx, "2000-01-01", "2000-01-02T23", source="synthetic", fingerprint="fp")
+    _untouched(m, path)
+
+
+def test_audit_duplicate_detected_on_resolved_hour(m, tmp_path):
+    path, _ = _oor_store(m, tmp_path, _ds_u10())
+    _side(path, "2000-01-02").write_text(json.dumps([REC30, {**REC30, "hour": "2000-01-02T06:00:00"}]))
+    with pytest.raises(RuntimeError, match="duplicate"):
+        m.audit(path, V3)
