@@ -483,6 +483,26 @@ def pressure_from_sigma(
     return p_s[..., None] * sigma
 
 
+def _simmons_burridge_geopotential(T, phis, ln_ratio, alpha):
+    """Simmons-Burridge (1981) full-level geopotential, the ONE body shared by
+    the sigma (:func:`compute_geopotential`) and hybrid
+    (:func:`compute_geopotential_hybrid`) coordinates (only ``ln_ratio`` /
+    ``alpha`` differ: precomputed per level vs from the hybrid pressure).
+
+    ``dPhi_k = R_d T_k ln(p_{k+1/2}/p_{k-1/2})``; interface geopotentials by
+    a bottom-up cumulative sum from ``phis``; full level
+    ``Phi_k = Phi_{k+1/2} + alpha_k R_d T_k``.  Level 0 is the top."""
+    R_d = constants.R_d
+    dPhi = R_d * T * ln_ratio  # (..., nlev)
+    # cumsum[k] = sum_{k'=k}^{nlev-1} dPhi_{k'} (built from the bottom)
+    cumsum = jnp.cumsum(dPhi[..., ::-1], axis=-1)[..., ::-1]
+    Phi_above = phis[..., None] + cumsum            # top interface of each layer
+    Phi_below = jnp.concatenate(                    # bottom interface of each layer
+        [Phi_above[..., 1:], phis[..., None]], axis=-1
+    )
+    return Phi_below + alpha * R_d * T
+
+
 def compute_geopotential(
     T: jax.Array,
     p_s: jax.Array,
@@ -528,40 +548,7 @@ def compute_geopotential(
     jax.Array
         Geopotential at full levels, shape (6, n, n, nlev).
     """
-    R_d = constants.R_d
-
-    # Use precomputed log ratios and alpha coefficients
-    ln_ratio = sigma_coord.ln_ratio  # (nlev,)
-    alpha = sigma_coord.alpha  # (nlev,)
-
-    # Geopotential thickness of each full layer (interface to interface):
-    # ΔΦ_k = R_d · T_k · ln(σ_{k+1/2} / σ_{k-1/2})
-    dPhi = R_d * T * ln_ratio  # (...,nlev)
-
-    # Geopotential at the BOTTOM interface of each layer:
-    # Φ_bottom_interface[k] = phis + Σ_{k'=k}^{nlev-1} ΔΦ_{k'}
-    # (i.e., the interface ABOVE layer k, which is the bottom of layer k-1)
-    # Build from bottom: cumulative sum from k to nlev-1
-    dPhi_reversed = dPhi[..., ::-1]
-    cumsum_reversed = jnp.cumsum(dPhi_reversed, axis=-1)
-    cumsum = cumsum_reversed[..., ::-1]  # cumsum[k] = sum from k to nlev-1
-
-    # Interface geopotentials: Φ_interface[k] = phis + Σ_{k'=k}^{nlev-1} ΔΦ_{k'}
-    Phi_above = phis[..., None] + cumsum  # (6,n,n,nlev) — top of each layer
-
-    # Full-level geopotential using Simmons-Burridge:
-    # Φ_k = Φ_interface[k+1] + α_k · R_d · T_k
-    # where Φ_interface[k+1] is the BOTTOM interface of layer k.
-    #
-    # Φ_interface[k+1] for k=0..nlev-2 is Phi_above[k+1]
-    # Φ_interface[nlev] (surface) = phis
-    Phi_below = jnp.concatenate(
-        [Phi_above[..., 1:], phis[..., None]], axis=-1
-    )  # (6,n,n,nlev) — bottom interface of each layer
-
-    Phi_full = Phi_below + alpha * R_d * T  # (...,nlev)
-
-    return Phi_full
+    return _simmons_burridge_geopotential(T, phis, sigma_coord.ln_ratio, sigma_coord.alpha)
 
 
 def compute_sigma_dot(
@@ -2998,29 +2985,8 @@ def compute_geopotential_hybrid(
     jax.Array
         Geopotential at full levels, shape (..., nlev).
     """
-    R_d = constants.R_d
-
-    # Half-level construction shared with the hybrid PGF correction (#1029)
     _, ln_ratio, alpha = sb81_halflevel_construction(coord, p_s)
-
-    # Geopotential thickness of each full layer
-    dPhi = R_d * T * ln_ratio  # (..., nlev)
-
-    # Cumulative sum from bottom: Phi_above[k] = sum from k to nlev-1
-    dPhi_reversed = dPhi[..., ::-1]
-    cumsum_reversed = jnp.cumsum(dPhi_reversed, axis=-1)
-    cumsum = cumsum_reversed[..., ::-1]
-
-    Phi_above = phis[..., None] + cumsum
-
-    # Bottom interface of each layer
-    Phi_below = jnp.concatenate(
-        [Phi_above[..., 1:], phis[..., None]], axis=-1
-    )
-
-    Phi_full = Phi_below + alpha * R_d * T
-
-    return Phi_full
+    return _simmons_burridge_geopotential(T, phis, ln_ratio, alpha)
 
 
 def compute_mass_flux_from_cumsum(
