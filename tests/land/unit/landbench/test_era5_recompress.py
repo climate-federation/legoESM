@@ -149,6 +149,7 @@ def test_verify_rejects_unrecompressed_clone(m, tmp_path):
         a = s[n]
         d.create_array(n, shape=a.shape, chunks=a.chunks, dtype=a.dtype, fill_value=a.fill_value, compressors=a.compressors,
                        attributes=a.attrs.asdict(), dimension_names=a.metadata.dimension_names)[...] = a[...]
+    (m.rc_path(src) / m.STAGING_ID).write_text("x")
     with pytest.raises(RuntimeError, match="not the intended layout"):
         m.verify(src)
 
@@ -231,3 +232,15 @@ def test_record_bound_to_staging_store(m, tmp_path):
     with pytest.raises(RuntimeError, match="not the store this record verified"):
         m.swap(src)
     assert src.exists() and not (tmp_path / "e.zarr.old").exists()
+
+
+def test_verify_mid_swap_keeps_record(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    src.rename(tmp_path / "e.zarr.old")
+    with pytest.raises(RuntimeError, match="nothing to verify"):
+        m.verify(src)
+    assert m.marker_path(src).exists()
+    m.swap(src)

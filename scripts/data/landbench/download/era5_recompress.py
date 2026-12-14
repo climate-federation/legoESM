@@ -112,7 +112,9 @@ def _intended(dtype):
 
 def verify(src) -> dict:
     """Every array and every attribute of the new store equal to the source; writes verified.json if so."""
-    marker = marker_path(src)
+    marker, sid = marker_path(src), _sid(rc_path(src))
+    if not pathlib.Path(src).exists() or not sid:  # e.g. mid-swap: keep the record swap needs to resume
+        raise RuntimeError(f"{src} or staging {rc_path(src)} (with {STAGING_ID}) missing; nothing to verify")
     marker.unlink(missing_ok=True)  # a failed re-verification must not leave an old pass behind
     s, d = zarr.open_group(src, mode="r"), zarr.open_group(rc_path(src), mode="r")
     if set(s.array_keys()) != set(d.array_keys()):
@@ -132,7 +134,9 @@ def verify(src) -> dict:
             if not np.array_equal(_bits(a[lo:lo + step]), _bits(b[lo:lo + step])):
                 raise RuntimeError(f"{name} rows {lo}:{lo + step} differ")
         print(f"verified {name}", flush=True)
-    rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(pathlib.Path(src).resolve()), "staging_id": _sid(rc_path(src)), "arrays": sorted(s.array_keys())}
+    rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(pathlib.Path(src).resolve()), "staging_id": sid, "arrays": sorted(s.array_keys())}
+    if _sid(rc_path(src)) != sid:
+        raise RuntimeError(f"{rc_path(src)} replaced during verification")
     write_atomic(marker, json.dumps(rec))
     return rec
 
