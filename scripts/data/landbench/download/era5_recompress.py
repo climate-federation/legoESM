@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import sys
+import uuid
 
 import numpy as np
 import zarr
@@ -31,6 +32,14 @@ CODEC = BloscCodec(cname="zstd", clevel=9, shuffle="shuffle")
 def rc_path(src) -> pathlib.Path:
     src = pathlib.Path(src).resolve()
     return src.with_name(src.name + ".rc")
+
+
+STAGING_ID = ".staging_id"
+
+
+def _sid(store) -> str | None:
+    f = pathlib.Path(store) / STAGING_ID
+    return f.read_text() if f.exists() else None
 
 
 def marker_path(src) -> pathlib.Path:
@@ -51,8 +60,9 @@ def data_vars(g) -> list[str]:
 
 def init(src) -> pathlib.Path:
     s, dst = zarr.open_group(src, mode="r"), rc_path(src)
-    d = zarr.open_group(dst, mode="w-")
     marker_path(src).unlink(missing_ok=True)  # a record from an earlier staging store never covers this one
+    d = zarr.open_group(dst, mode="w-")
+    (dst / STAGING_ID).write_text(uuid.uuid4().hex)  # travels with the store through the rename
     d.attrs.update(s.attrs.asdict())
     for name in s.array_keys():
         a = s[name]
@@ -122,7 +132,7 @@ def verify(src) -> dict:
             if not np.array_equal(_bits(a[lo:lo + step]), _bits(b[lo:lo + step])):
                 raise RuntimeError(f"{name} rows {lo}:{lo + step} differ")
         print(f"verified {name}", flush=True)
-    rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(pathlib.Path(src).resolve()), "arrays": sorted(s.array_keys())}
+    rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(pathlib.Path(src).resolve()), "staging_id": _sid(rc_path(src)), "arrays": sorted(s.array_keys())}
     write_atomic(marker, json.dumps(rec))
     return rec
 
@@ -131,14 +141,19 @@ def swap(src) -> None:
     src, rc = pathlib.Path(src).resolve(), rc_path(src)
     old = src.with_name(src.name + ".old")
     f = marker_path(src)
-    if (json.loads(f.read_text() or "{}") if f.exists() else {}).get("src") != str(src):
+    rec = json.loads(f.read_text() or "{}") if f.exists() else {}
+    if rec.get("src") != str(src) or not rec.get("staging_id"):
         raise RuntimeError(f"{rc} has no valid verified.json for {src}; run verify first")
     done = src.with_name(src.name + ".recompressed.json")
     if src.exists() and old.exists() and not rc.exists():  # killed after both store renames: finish the record
+        if _sid(src) != rec["staging_id"]:
+            raise RuntimeError(f"{src} is not the store this record verified")
         os.rename(f, done)
         return
     if not rc.exists():
         raise RuntimeError(f"{rc} missing")
+    if _sid(rc) != rec["staging_id"]:
+        raise RuntimeError(f"{rc} is not the store this record verified")
     if not src.exists() and old.exists():  # resume a swap killed between renames
         os.rename(rc, src)
         os.rename(f, done)

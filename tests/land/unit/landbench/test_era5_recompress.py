@@ -216,3 +216,18 @@ def test_swap_finishes_record_after_kill_before_record_rename(m, tmp_path):
     m.rc_path(src).rename(src)  # both store renames done, record not yet moved
     m.swap(src)
     assert (tmp_path / "e.zarr.recompressed.json").exists() and not m.marker_path(src).exists()
+
+
+def test_record_bound_to_staging_store(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    keep = m.marker_path(src).read_text()
+    import shutil
+    shutil.rmtree(m.rc_path(src))
+    m.init(src)
+    m.marker_path(src).write_text(keep)  # old record restored next to a different staging store
+    with pytest.raises(RuntimeError, match="not the store this record verified"):
+        m.swap(src)
+    assert src.exists() and not (tmp_path / "e.zarr.old").exists()
