@@ -3,7 +3,8 @@
 Fixtures: ``.physics-validator/icon_oracle/graupel_1mom/banked/fixtures``
 (inputs before / outputs after the oracle call, banked by job 11729941).
 Bitwise needs glibc ``exp`` and no FMA contraction, so that comparison runs in a
-subprocess with ``XLA_FLAGS=--xla_cpu_max_isa=SSE4_2`` and the ``_exp`` hook
+subprocess with ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'``
+(no FMA, no quotient reassociation) and the ``_exp`` hook
 swapped for glibc exp (``port/compare_port.py --libm-exp``); see the module
 docstring of ``icon_graupel`` for the default-path gap.
 """
@@ -66,8 +67,8 @@ def test_gfortran_minmax_rule():
 
 def test_icon_graupel_oracle_bitwise():
     """All 13 banked synthetic variants, every OUT/INOUT array + coefficients,
-    bitwise (glibc exp hook, SSE4_2 ISA cap, x64)."""
-    env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2", JAX_ENABLE_X64="1",
+    bitwise (glibc exp hook, SSE4_2 ISA cap, algsimp off, x64)."""
+    env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp", JAX_ENABLE_X64="1",
                JAX_PLATFORMS="cpu")
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(FIX), "--libm-exp"],
                        capture_output=True, text=True, env=env, timeout=1800)

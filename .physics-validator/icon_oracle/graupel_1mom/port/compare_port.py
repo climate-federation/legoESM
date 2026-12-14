@@ -3,7 +3,8 @@
     python compare_port.py FIXTURE_DIR [--libm-exp] [--input INPUT_NC] [--gap-json OUT]
 
 --libm-exp   swap the port's ``_exp`` hook for glibc exp (host callback); run
-             with XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 so XLA emits no FMA.
+             with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'
+             (no FMA contraction, no quotient reassociation).
 --input      ICON driver input-data.nc: also compares icon_input_graupel_2
              (its inputs are not banked; rebuilt as the ICON driver builds them).
 --gap-json   write per-fixture / per-array difference statistics.

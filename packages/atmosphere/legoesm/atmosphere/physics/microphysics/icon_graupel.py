@@ -21,13 +21,15 @@ smoothing yet: the differentiable form (CLAUDE.md RULE 5) is a later stage, so
 Bitwise status (x64; measured on the banked fixtures, see ``port/RULES.md``):
 
 * with glibc ``exp`` injected through the ``_exp`` hook and
-  ``XLA_FLAGS=--xla_cpu_max_isa=SSE4_2`` the port is compared bitwise with
-  the oracle (test ``test_icon_graupel_oracle_bitwise``);
+  ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'``
+  the port is compared bitwise with the oracle (test
+  ``test_icon_graupel_oracle_bitwise``);
 * KNOWN DIFFERENCE on the default path: XLA's CPU ``exp`` is not glibc's (1
-  ulp on ~14 % of arguments) and XLA contracts ``a*b+c`` into FMA unless the
-  ISA is capped, so the default path differs from the oracle at round-off
-  level; the measured per-fixture gap is banked in
-  ``port/default_path_gap.json``.
+  ulp on ~14 % of arguments), XLA contracts ``a*b+c`` into FMA unless the ISA
+  is capped, and XLA's algebraic simplifier reassociates nested quotients
+  (``A/(B/C) -> (A*C)/B``, e.g. ``zqrk/zdtdh``), so the default path differs
+  from the oracle at round-off level (amplified by the scheme's thresholds);
+  the measured per-fixture gap is banked in ``port/default_path_gap.json``.
 
 Conventions of the port (votes in ``port/RULES.md``):
 
@@ -151,6 +153,8 @@ _MMB = (0.476221, -0.015896, 0.165977, 0.007468, -0.000141,
 _GSC_ZCONST_DEN, _GSC_CCSDEP, _GSC_CCDVTP, _GSC_CCDVTP_EXP, _GSC_P0 = 20.0, 0.26, 2.22e-5, -1.94, 101325.0
 _GSC_ZN0R, _GSC_ZN0R_EXP, _GSC_ZN0R_BASE, _GSC_VT_R = 8.0e6, 3.2, 0.01, 130.0
 _GSC_BEV_MU, _GSC_BEV_DEN, _GSC_GAMMA_VZ_OFF, _GSC_V0SNOW_GR = 5.5, 8.0, 4.5, 20.0
+_GSC_CCSDEP_GAM_OFF = 5.0           # ccsdep: GAMMA((zv1s+5)/2)
+_GSC_LOG_BASE = 10.0                # graupel zlog_10 = LOG(10.0)
 # --- gscp_graupel.f90 local PARAMETERs and literals ---
 _ZCRIM_G, _ZRIMEXP_G, _ZCAGG_G, _ZASMEL = 4.43, 0.94878, 2.46, 2.95e3
 _ZEXPSEDG, _ZVZ0G, _ZTCRIT = 0.217, 12.24, 3339.5
@@ -247,7 +251,7 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
     c = dict(
         ccsrim=0.25 * _ICON_PI * _ZECS * v0snow * gam(_ZV1S + 3.0),
         ccsagg=0.25 * _ICON_PI * v0snow * gam(_ZV1S + 3.0),
-        ccsdep=_GSC_CCSDEP * gam((_ZV1S + 5.0) / 2.0) * math.sqrt(1.0 / _ZETA),
+        ccsdep=_GSC_CCSDEP * gam((_ZV1S + _GSC_CCSDEP_GAM_OFF) / 2.0) * math.sqrt(1.0 / _ZETA),
         ccsvel=ccsvel, ccsvxp=ccsvxp + 1.0, ccslam=zams * gam(_ZBMS + 1.0),
         ccslxp=ccslxp, ccswxp=_ZV1S * ccslxp, ccsaxp=-(_ZV1S + 3.0), ccsdxp=-(_ZV1S + 1.0) / 2.0,
         ccshi1=_ICON_ALS * _ICON_ALS / (_ZLHEAT * _RV),
@@ -272,7 +276,7 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
         zbvi_ln1o2=exp(_ZBVI * ln05), zexpsedg_ln1o2=exp(_ZEXPSEDG * ln05),
         znimax=_ZNIMAX_THOM, znimix=_COOPER_A * exp(_COOPER_B * (_TMELT - _ZTMIX)),
         zpvsw0=_C1ES * exp(c3les * (_TMELT - _TMELT) / (_TMELT - c4les)),
-        zlog_10=log(10.0), cvdr=1.0 / cvd, cpdr=1.0 / _CPD,
+        zlog_10=log(_GSC_LOG_BASE), cvdr=1.0 / cvd, cpdr=1.0 / _CPD,
         cpv_m_cl=_ICON_CP_V - clw, cpv_m_ci=_ICON_CP_V - _ICON_CI,
     )
     c.update(_fixed_constants())
