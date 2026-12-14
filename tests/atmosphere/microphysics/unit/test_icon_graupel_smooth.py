@@ -12,12 +12,16 @@ three tests per field:
   hard limit, default XLA path, x64, each output array scaled by its
   whole-fixture max |hard| (D24); stored in ``icon_graupel_smooth_gaps.json``
   (``port/smooth_gaps.py --write``), asserted at rtol 1e-6 / atol 1e-12 plus the
-  zero/non-zero column pattern (D17).  The all-fields-default gap is stored
-  there too (D25) and quoted in the module docstring, not asserted.
+  zero/non-zero column pattern (D17).  The all-fields-default gap (the
+  production setting) is stored and asserted the same way (review C7, vote V4;
+  supersedes D25).
 * GRADIENT: ``check_grads`` order 1 (rev) at the default (all fields smooth) on
   the 4 base-fixture columns with that field's largest gap (D19, D30: the
   helpers are C1, so order 2 is ill-posed at band edges; measured 9.5 % order-2
-  mismatch, see port/RULES.md), plus finite non-zero ``jax.grad``.
+  mismatch, see port/RULES.md), plus finite ``jax.grad`` and a non-zero
+  difference between the VJP at the default and with that field hard (the
+  field's smoothing carries derivative there; review C7, vote V5).  Plus finite
+  gradients where qc + qr is tiny (review C3).
 
 Plus the end-to-end ``jax.grad`` with central finite differences on four tuning
 coefficients (D20) and eager vs jit parity (D21).
@@ -54,7 +58,7 @@ STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
 def test_defaults_and_hard_limit():
     assert ig.icon_graupel_widths(ig.IconGraupelConfig()) == DEFAULTS
     assert ig.ICON_GRAUPEL_HARD_LIMIT == {k: 0.0 for k in DEFAULTS}
-    assert set(sg.FIELDS) == set(DEFAULTS) == set(GAPS) - {"all_default"}
+    assert set(sg.FIELDS) == set(DEFAULTS) == set(GAPS) - {"all_default"} and "all_default" in GAPS
     with pytest.raises(ValueError, match="temperature_width_K"):
         ig.icon_graupel_widths(ig.IconGraupelConfig(temperature_width_K=-0.1))
     arrays, init, opts = CASES["base"]
@@ -75,11 +79,12 @@ def test_hard_limit_is_literal():
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
-@pytest.mark.parametrize("field", sorted(DEFAULTS))
+@pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
 def test_default_gap_per_column_is_the_recorded_one(field, name):
     arrays, init, opts = CASES[name]
     hard = sg.run(arrays, init, opts, ig.ICON_GRAUPEL_HARD_LIMIT)
-    gap = sg.column_gap(sg.run(arrays, init, opts, sg.one_field(field)), hard)
+    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
+    gap = sg.column_gap(sg.run(arrays, init, opts, widths), hard)
     rec = np.zeros_like(gap)
     for i, v in GAPS[field][name].items():
         rec[int(i)] = v
@@ -126,8 +131,32 @@ def test_gradients_at_the_default(field):
     f = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, DEFAULTS))
     u = jnp.zeros((len(STATE),) + arrays["t"][np.asarray(cols)].shape)
     check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
-    g = np.asarray(jax.jit(jax.grad(lambda v: jnp.sum(f(v))))(u))
-    assert np.isfinite(g).all() and np.abs(g).max() > 0.0
+    ct = jax.random.normal(jax.random.PRNGKey(0), u.shape)
+    g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
+    f_hard = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, dict(DEFAULTS, **{field: 0.0})))
+    g_hard = np.asarray(jax.jit(lambda v: jax.vjp(f_hard, v)[1](ct)[0])(u))
+    assert np.isfinite(g).all()
+    # measured 0.32 (presence) .. 1.45e3 (temperature), job 11737005
+    assert np.abs(g - g_hard).max() > 0.0, f"{field}: its smoothing carries no derivative on {cols}"
+
+
+def test_gradient_finite_at_tiny_cloud_water():
+    """qc = 1e-200, qr = 0 at one level: (qc + qr)**2 underflows; the gradient
+    stays finite (non-finite in every column before the guards, job 11736909)."""
+    arrays, init, opts = CASES["base"]
+    sub = _sub(arrays, list(range(8)))
+    sub["qc"], sub["qr"] = sub["qc"].copy(), sub["qr"].copy()
+    sub["qc"][:, 3], sub["qr"][:, 3] = 1e-200, 0.0
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    f0 = {k: jnp.asarray(v) for k, v in sub.items() if k in ig.IconGraupelFields._fields}
+
+    def loss(d):
+        out = _call(ig.IconGraupelFields(**dict(f0, **{k: f0[k] + d[k] for k in STATE})), coefs, opts, init,
+                    DEFAULTS)
+        return sum(jnp.sum(getattr(out, k)) for k in STATE) + jnp.sum(out.prr_gsp + out.prs_gsp)
+    g = jax.jit(jax.grad(loss))({k: jnp.zeros_like(f0[k]) for k in STATE})
+    bad = {k: int((~np.isfinite(np.asarray(v))).sum()) for k, v in g.items()}
+    assert not any(bad.values()), bad
 
 
 E2E_COLS = list(range(0, 300, 38))[:8]

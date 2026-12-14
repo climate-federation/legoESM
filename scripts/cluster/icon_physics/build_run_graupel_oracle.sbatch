@@ -42,6 +42,9 @@ OUT=$B/out/${SLURM_JOB_ID:-manual}
 [ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/scripts/cluster/icon_physics")" ] || { echo "harness files dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 mkdir -p "$OUT" "$B/ext" "$B/data"
+: > "$OUT/failures.txt"
+# a failed gating check is appended here (a file: it survives the tee subshells); the job exits 1 if any
+fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
 CMAKE=/burg/opt/anaconda3-2020.11/anaconda3/bin/cmake  # 3.18.2 (fortran-support needs >=3.18; module cmake needs newer libstdc++)
 echo "node $(hostname)  wt $EXPECT_SHA  icon $ICON_SHA  $($FC --version | head -1)"
 
@@ -123,13 +126,14 @@ PROBTEST="$PY $B/ext/probtest/probtest.py"
 for n in oracle noflag; do
   RUN=$OUT/driver_run_$n; mkdir -p "$RUN"; cd "$RUN"
   ln -sf "$B/data/input-data.nc" input-data.nc
-  for s in graupel cloudice cloudice2mom kessler; do "$B/build/$n/microphysics_1mom_driver" "$s" > "drv_$s.log" 2>&1 || echo "driver $s exit $?"; done
+  for s in graupel cloudice cloudice2mom kessler; do "$B/build/$n/microphysics_1mom_driver" "$s" > "drv_$s.log" 2>&1 || fail "driver[$n] $s exit $?"; done
   $PROBTEST init --codebase-install "$RUN" --template-name "$TEST/granule.jinja" --experiment-name 1mom > probtest_init.log 2>&1
   for ref in "$TEST"/reference/*_ref; do
     sc=$(basename "$ref" _ref)
     $PROBTEST stats --no-ensemble --file-id NetCDF "$sc.nc" --stats-file-name "$sc" > "stats_$sc.log" 2>&1
     if $PROBTEST check --reference-files "$ref" --current-files "$sc" --tolerance-files "$TEST/tolerance/$sc" > "check_$sc.log" 2>&1
-    then echo "RESULT probtest ICON-driver[$n] $sc: PASS"; else echo "RESULT probtest ICON-driver[$n] $sc: FAIL"; fi
+    then echo "RESULT probtest ICON-driver[$n] $sc: PASS"; else echo "RESULT probtest ICON-driver[$n] $sc: FAIL"
+      case $sc in graupel_*) fail "probtest ICON-driver[$n] $sc";; esac; fi  # only the ported scheme gates
   done
 done
 RUN=$OUT/driver_run_oracle
@@ -138,22 +142,23 @@ RUN=$OUT/driver_run_oracle
 export PYTHONPATH=$WT/packages/core
 $PY -c "import legoesm.constants as c; print('legoesm.constants from', c.__file__)"
 HN=$OUT/harness_nc; mkdir -p "$HN"
-$PY "$PV/run_oracle.py" selfcheck "$B/build/oracle/liboracle.so" "$B/data/input-data.nc" "$RUN" "$HN" 2>&1 | tee "$OUT/selfcheck.log" || true
+$PY "$PV/run_oracle.py" selfcheck "$B/build/oracle/liboracle.so" "$B/data/input-data.nc" "$RUN" "$HN" 2>&1 | tee "$OUT/selfcheck.log" || fail "harness selfcheck"
 cd "$HN"
 $PROBTEST init --codebase-install "$HN" --template-name "$TEST/granule.jinja" --experiment-name 1mom > probtest_init.log 2>&1
 for sc in graupel_1 graupel_2 graupel_3; do
   $PROBTEST stats --no-ensemble --file-id NetCDF "$sc.nc" --stats-file-name "$sc" > "stats_$sc.log" 2>&1
   if $PROBTEST check --reference-files "$TEST/reference/${sc}_ref" --current-files "$sc" --tolerance-files "$TEST/tolerance/$sc" > "check_$sc.log" 2>&1
-  then echo "RESULT probtest harness $sc: PASS"; else echo "RESULT probtest harness $sc: FAIL"; tail -5 "check_$sc.log"; fi
-done | tee -a "$OUT/selfcheck.log" || true
+  then echo "RESULT probtest harness $sc: PASS"; else echo "RESULT probtest harness $sc: FAIL"; tail -5 "check_$sc.log"; fail "probtest harness $sc"; fi
+done | tee -a "$OUT/selfcheck.log"
 
 # --- fixtures on the three libs; bitwise comparisons; coverage
 for n in oracle traced noflag; do
   extra=""; [ $n = traced ] && extra="--traced"
-  $PY "$PV/run_oracle.py" fixtures "$B/build/$n/liboracle.so" "$OUT/fix_$n" $extra --input "$B/data/input-data.nc" > "$OUT/fix_$n.log" 2>&1 || echo "fixtures $n exit $?"
+  $PY "$PV/run_oracle.py" fixtures "$B/build/$n/liboracle.so" "$OUT/fix_$n" $extra --input "$B/data/input-data.nc" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n exit $?"
   tail -1 "$OUT/fix_$n.log"
 done
-$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_traced" 2>&1 | tee "$OUT/compare_traced.log" || true
-$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_noflag" 2>&1 | tee "$OUT/compare_noflag.log" || true
-$PY "$PV/run_oracle.py" coverage "$OUT/fix_traced" "$OUT/branch_map.json" "$OUT/coverage.json" 2>&1 | tee "$OUT/coverage.log" || true
+$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_traced" 2>&1 | tee "$OUT/compare_traced.log" || fail "compare oracle vs traced"
+$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_noflag" 2>&1 | tee "$OUT/compare_noflag.log" || fail "compare oracle vs noflag"
+$PY "$PV/run_oracle.py" coverage "$OUT/fix_traced" "$OUT/branch_map.json" "$OUT/coverage.json" 2>&1 | tee "$OUT/coverage.log" || fail "coverage"
+if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT ($(wc -l < "$OUT/failures.txt") gating checks)"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

@@ -77,6 +77,13 @@ stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
 * zero droplet number: guarded only where autoconversion is gated off (where it
   is on, the oracle's inf is kept); zero/negative nuclei: the oracle's ice mass
   (zmimax or zmi0) with zero gradient.  No fixture holds either (UNCOVERED).
+  Likewise the ``qc/(qc + qr)`` of the autoconversion and the cloud-water
+  limiter's quotient are evaluated only where their rates can be non-zero
+  (forward identical): without that, ``qc + qr < 1e-154`` (the real ICON input
+  holds 11 such cells) gave non-finite gradients in 483 cells (job 11737005).
+* ``MAX(0, x)`` clips whose scale is 0 (``q = 0`` with zero tendency, e.g. the
+  107 ``qv = 0`` cells of the synthetic fixtures) keep the hard kink at the
+  domain boundary: gradient 0 there (vote V9, review C4).
 * the cloud-water limiter's ``zcorr = 1`` where homogeneous freezing acts holds
   in the hard form; with limiter smoothing that tie gives ``1/(1 + width/4)``;
   the ``qv + qc <= qsat_w`` gate (rain evaporation, and the rain freezing it
@@ -106,6 +113,7 @@ Conventions of the port (votes in ``port/RULES.md``):
 
 * arrays are ``[ncol, nlev]`` with level 0 = model top (ICON's ``k = 1``);
   ``iv_start``/``k_start`` are 0-based, ``iv_end`` exclusive (Python slices);
+  an empty range is a no-op (ICON ``ivstart > ivend``);
 * the call mirrors ``graupel_run``: every INOUT/OUT array is an input and the
   updated set is returned; cells outside the computed range (and the
   ``ddt_tend_*`` arrays when not diagnosed) come back unchanged;
@@ -355,7 +363,7 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
         zn0r=zn0r, zar=zar, zceff_min=float(config.tune_zceff_min), v0snow=v0snow,
         zcsg=float(config.tune_zcsg), zvz0i=float(config.tune_zvz0i),
         icesedi_exp=float(config.tune_icesedi_exp), rain_n0_factor=float(config.tune_rain_n0_factor),
-        mu_rain=mu, ageo_snow=zams,
+        mu_rain=mu, ageo_snow=zams, lvariable_rain_n0=float(config.lvariable_rain_n0),
         c1es=_C1ES, c3les=c3les, c3ies=c3ies, c4les=c4les, c4ies=c4ies,
     )
     ln05 = log(0.5)
@@ -711,7 +719,9 @@ def _level(c, opts, sw, carry, x):
         ztau = _fmax(_fmin(1.0 - qcg / (qcg + qrg), c["tau_max"]), c["tau_min"])
     else:   # 0/0 at qc = qr = 0 gives tau_max through gfortran's NaN rule: kept explicitly
         qcr = qcg + qrg
-        ok = qcr > 0.0
+        # ztau feeds only scau/scac, which are 0 where sb is exactly 0: no division there
+        # (qc + qr < 1e-154 squares to 0 in the quotient's derivative; review C3, vote V1)
+        ok = (qcr > 0.0) & _on(sb)
         ztau_c = sw.max(sw.min(1.0 - qcg / jnp.where(ok, qcr, 1.0), c["tau_max"]), c["tau_min"])
         ztau = jnp.where(ok, ztau_c, _fmax(c["tau_max"], c["tau_min"]))
     hlp = _exp(c["zkphi2"] * _log(ztau))
@@ -743,7 +753,10 @@ def _level(c, opts, sw, carry, x):
         zscsum = zscsum + scfrz
     den = sw.max(zscmax, zscsum)
     if sw.diff:   # limiter applied everywhere (lim3): no water and no sinks -> no correction
-        zcorr = jnp.where(den > 0.0, zscmax / jnp.where(den > 0.0, den, 1.0), 1.0)
+        # every rate it limits is 0 where llqc is exactly 0 (warm3 and hom3 contain it): no
+        # division there, as for ztau above (review C3, vote V1)
+        okd = (den > 0.0) & _on(llqc)
+        zcorr = jnp.where(okd, zscmax / jnp.where(okd, den, 1.0), 1.0)
     else:
         zcorr = zscmax / den
     # The oracle limits the rates only IF warm3; every rate it limits is 0
@@ -966,7 +979,10 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     updated.  Pass ``coefs`` (from :func:`icon_graupel_coefficients`) and the
     scalars as jit ARGUMENTS, not closure constants (see module docstring);
     ``lvariable_rain_n0`` is the static flag of the config the coefficients
-    were built from.  ``widths`` (static): :func:`icon_graupel_widths` of
+    were built from (a mismatch with ``coefs["lvariable_rain_n0"]`` raises when
+    ``coefs`` is concrete; under tracing it cannot be checked).  An empty
+    range (``iv_start >= iv_end`` or ``k_start == nlev``) returns ``fields``
+    unchanged, as ICON's loops then run zero times.  ``widths`` (static): :func:`icon_graupel_widths` of
     the config (RULE 5 smooth default) or :data:`ICON_GRAUPEL_HARD_LIMIT`
     (the oracle's hard form)."""
     if set(widths) != set(_HARD_FIELDS):
@@ -976,9 +992,15 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     sw = _Switches(widths)
     f = fields
     ncol, nlev = f.t.shape
-    if not (0 <= iv_start < iv_end <= ncol and 0 <= k_start < nlev):
+    if not (0 <= iv_start <= ncol and 0 <= iv_end <= ncol and 0 <= k_start <= nlev):
         raise ValueError(f"icon_graupel: bounds iv [{iv_start}, {iv_end}) k [{k_start}, {nlev}) "
                          f"outside the [{ncol}, {nlev}] arrays")
+    flag = coefs.get("lvariable_rain_n0")
+    if flag is not None and not isinstance(flag, jax.core.Tracer) and bool(flag) != bool(lvariable_rain_n0):
+        raise ValueError(f"icon_graupel: lvariable_rain_n0={lvariable_rain_n0} but the coefficients were "
+                         f"built with lvariable_rain_n0={bool(flag)}")
+    if iv_start >= iv_end or k_start >= nlev:   # ICON: zero loop iterations, nothing written
+        return f
     c = {k: jnp.asarray(v, dtype=f.t.dtype) for k, v in coefs.items()}
     c.update(zdt=jnp.asarray(zdt, f.t.dtype), qi0=jnp.asarray(qi0, f.t.dtype),
              qc0=jnp.asarray(qc0, f.t.dtype))
