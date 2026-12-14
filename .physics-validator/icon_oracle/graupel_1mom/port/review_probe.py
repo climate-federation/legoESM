@@ -313,6 +313,187 @@ def vjp_vacuity(fdir, ncols=4):
               f"(max|VJP| {np.abs(a).max():.3e})", flush=True)
 
 
+# --- round 2: codex review of 38057edc3e (job log /burg/glab/users/pg2328/_codex_review_icon/log2.txt) ---
+
+def _nan_cols(d, cols):
+    return {k: int((~np.isfinite(np.asarray(v)[cols])).sum()) for k, v in d.items()}
+
+
+def r2_flag_jit(fdir):
+    """N1: coefficient/kernel rain-N0 mismatch with the coefficients passed as jit arguments."""
+    arrays, init, opts = _case(fdir, "base")
+    st = sg.static_of(init, opts)
+    f = ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in arrays.items()})
+    res = {}
+    for cflag, kflag in ((False, False), (True, False), (True, True), (False, True)):
+        coefs = ig.icon_graupel_coefficients(ig.IconGraupelConfig(tune_rain_n0_factor=2.0, lvariable_rain_n0=cflag))
+        go = jax.jit(lambda f, c: ig.icon_graupel(f, c, zdt=opts["zdt"], qi0=0.0, qc0=0.0, widths=HARD,
+                                                   **dict(st, lvariable_rain_n0=kflag)))
+        try:
+            res[(cflag, kflag)] = np.asarray(go(f, coefs).prr_gsp)
+            print(f"RESULT r2_N1 jit coefs lvariable={cflag} kernel lvariable={kflag}: ran, no error")
+        except (ValueError, KeyError, TypeError) as e:
+            print(f"RESULT r2_N1 jit coefs lvariable={cflag} kernel lvariable={kflag}: {type(e).__name__} {e}")
+    for mis, ok in (((True, False), (False, False)), ((False, True), (True, True))):
+        if mis in res and ok in res:
+            d = np.abs(res[mis] - res[ok]).max() / max(np.abs(res[ok]).max(), 1e-300)
+            print(f"RESULT r2_N1 jit mismatch {mis} vs consistent {ok}: max rel diff prr_gsp {d:.3e}")
+
+
+def r2_ssdep_cap(mod, fdir):
+    """N3: snow deposition above zsvmax - zsvidep near ice saturation with ice deposition at its cap."""
+    arrays, init, opts = _case(fdir, "base")
+    o0 = columns_out(mod, arrays, init, opts, HARD)
+    from legoesm import constants
+    t0 = constants.T_freeze
+    cs = slice(opts["ivstart"] - 1, opts["ivend"])
+    t = np.asarray(arrays["t"])[cs]
+    m = (t < t0 - 1.0) & (np.asarray(arrays["qi"])[cs] > 1e-6) & (np.asarray(arrays["qs"])[cs] > 1e-6)
+    print(f"RESULT r2_N3 probe cells (T<t0-1, qi>1e-6, qs>1e-6): {int(m.sum())}")
+    for eps in (1e-4, 1e-3, 3e-3, 1e-2, 3e-2):
+        a = {k: np.array(v, copy=True) for k, v in arrays.items()}
+        qv = a["qv"][cs]
+        qv[m] = o0["zqvsi"][m] * (1.0 + eps)
+        a["qv"][cs] = qv
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            o = columns_out(mod, a, init, opts, wd)
+            pos = m & (o["ss_capped"] > 0)
+            exc = np.where(pos, o["ss_capped"] - np.maximum(o["ss_cap"], 0.0), 0.0)
+            ov = exc > 0
+            sup = np.maximum(o["qvin"] - o["zqvsi"], 1e-300)
+            capb = m & (o["ss_pre"] > o["ss_cap"]) & (o["ss_pre"] > 0)
+            print(f"RESULT r2_N3 eps={eps:g} {tag}: cap binding {int(capb.sum())}, above cap {int(ov.sum())} of "
+                  f"{int(pos.sum())} depositing; max excess*dt/(qv-qsat_i) "
+                  f"{float(np.where(ov, exc * opts['zdt'] / sup, 0).max()):.3e}; "
+                  f"max (ice+snow dep - zsvmax)*dt/(qv-qsat_i) "
+                  f"{float(np.where(m, (o['zsvidep'] + o['ss_capped'] - (o['qvin'] - o['zqvsi']) / opts['zdt']) * opts['zdt'] / sup, -1).max()):.3e}",
+                  flush=True)
+
+
+def r2_qnc_zero(fdir, lib):
+    """N4: zero droplet number with cloud water: oracle vs port (hard, default) non-finite outputs."""
+    import oracle as orc
+    arrays, init, opts = _case(fdir, "base")
+    a = {k: np.array(v, copy=True) for k, v in arrays.items()}
+    a["qnc"][:30] = 0.0
+    cols = np.arange(30)
+    o = orc.Oracle(lib)
+    o.init(**init)
+    _, out = o.graupel(a, opts)
+    print(f"RESULT r2_N4 oracle qnc=0 cols 0-29: non-finite {_nan_cols(out, cols)}")
+    for tag, wd in (("hard", HARD), ("default", DEF)):
+        r = sg.run(a, init, opts, wd)
+        print(f"RESULT r2_N4 port {tag} qnc=0 cols 0-29: non-finite {_nan_cols(r, cols)}")
+        if tag == "hard":
+            same = all(np.array_equal(np.isnan(r[k][cols]), np.isnan(out[k][cols])) for k in out)
+            print(f"RESULT r2_N4 port hard vs oracle: NaN masks equal {same}")
+
+
+def r2_znin_tiny(fdir):
+    """N5: tiny positive nuclei number with qi = 0: gradient finiteness (default widths)."""
+    st_keys = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
+    arrays, init, opts = _case(fdir, "base")
+    sub = {k: np.array(v[:8], copy=True) for k, v in arrays.items()}
+    opts = dict(opts, ivend=8)
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    st = sg.static_of(init, opts)
+    for tiny in (1e-200, 1e-160, 1e-100, 1.0):
+        a = {k: np.array(v, copy=True) for k, v in sub.items()}
+        a["zninc"][:, 3] = tiny
+        a["qi"][:, 3] = 0.0
+        f0 = {k: jnp.asarray(v) for k, v in a.items()}
+        keys = st_keys + ("zninc",)
+
+        def loss(d):
+            f = ig.IconGraupelFields(**dict(f0, **{k: f0[k] + d[k] for k in keys}))
+            out = ig.icon_graupel(f, coefs, zdt=opts["zdt"], qi0=0.0, qc0=0.0, widths=DEF, **st)
+            return sum(jnp.sum(getattr(out, k)) for k in st_keys) + jnp.sum(out.prr_gsp + out.prs_gsp)
+        d0 = {k: jnp.zeros_like(f0[k]) for k in keys}
+        fwd = float(jax.jit(loss)(d0))
+        g = jax.jit(jax.grad(loss))(d0)
+        bad = {k: int((~np.isfinite(np.asarray(v))).sum()) for k, v in g.items()}
+        print(f"RESULT r2_N5 zninc={tiny:g} qi=0 lev3: forward finite {np.isfinite(fwd)}; non-finite grad cells {bad}",
+              flush=True)
+
+
+def r2_empty_k(fdir, lib):
+    """N6: kstart = ke + 1 with nonzero incoming surface fluxes: oracle vs port."""
+    import oracle as orc
+    arrays, init, opts = _case(fdir, "base")
+    a = {k: np.array(v, copy=True) for k, v in arrays.items()}
+    for i, g in enumerate(("prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp")):
+        a[g][:] = 1e-3 * (i + 1)
+    a["qrsflux"][:] = 2e-3
+    ke = a["t"].shape[1]
+    for label, over in (("kstart=ke+1", dict(kstart=ke + 1)), ("ivstart=ivend+1", dict(ivstart=11, ivend=10))):
+        oo = dict(opts, **over)
+        o = orc.Oracle(lib)
+        o.init(**init)
+        before, out = o.graupel(a, oo)
+        changed = sorted(k for k in out if not np.array_equal(before[k], out[k], equal_nan=True))
+        r = sg.run(a, init, oo, HARD)
+        diff = sorted(k for k in out if not np.array_equal(r[k], out[k], equal_nan=True))
+        print(f"RESULT r2_N6 oracle {label} nonzero fluxes: changed {changed}; "
+              f"prr_gsp values after {np.unique(out['prr_gsp']).tolist()}; port arrays differing from oracle {diff}")
+
+
+def r2_n0_tie(fdir):
+    """N7: rain-N0 multiplier at tune_rain_n0_factor = 1 with lvariable_rain_n0 (ICON: exactly 1)."""
+    from legoesm.core.smooth import max_rel, min_rel
+    x = jnp.asarray([0.0, 1e-6, 0.5, 0.99, 1.0, 2.0])
+    print(f"RESULT r2_N7 min_rel(1, max_rel(1, x)) at width 0.01, x={np.asarray(x).tolist()}: "
+          f"{np.asarray(min_rel(1.0, max_rel(1.0, x, 0.01), 0.01)).tolist()}")
+    arrays, init, opts = _case(fdir, "base")
+    r = {}
+    for lv in (True, False):
+        i2 = dict(init, lvariable_rain_n0=lv, tune_rain_n0_factor=1.0)
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            r[(lv, tag)] = sg.run(arrays, i2, opts, wd)
+    for tag in ("hard", "default"):
+        a, b = r[(True, tag)], r[(False, tag)]
+        same = all(np.array_equal(a[k], b[k]) for k in a)
+        worst = max((np.abs(a[k] - b[k]).max() / max(np.abs(b[k]).max(), 1e-300), k) for k in a)
+        print(f"RESULT r2_N7 {tag}: lvariable True vs False at factor 1: bitwise {same}; worst rel {worst[0]:.3e} ({worst[1]})")
+
+
+def r2_zero_species_grad(fdir, input_nc):
+    """N8: d q_out / d q_in at cells with q_in == 0 (real ICON input, additive), hard vs default."""
+    import oracle as orc
+    meta = json.loads((Path(fdir) / "meta.json").read_text())
+    m = meta["icon_input_graupel_2"]
+    arrays = {k: v for k, v in orc.driver_arrays(orc.read_driver_input(input_nc)).items()
+              if k in ig.IconGraupelFields._fields}
+    coefs = ig.icon_graupel_coefficients(sg.config_of(m["init"]))
+    st = sg.static_of(m["init"], m["opts"])
+    cs, ks = slice(st["iv_start"], st["iv_end"]), slice(st["k_start"], None)
+    f0 = {k: jnp.asarray(v) for k, v in arrays.items()}
+    for q in ("qv", "qc", "qi", "qr", "qs", "qg"):
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            def tot(d):
+                f = ig.IconGraupelFields(**dict(f0, **{q: f0[q] + d}))
+                out = ig.icon_graupel(f, coefs, zdt=m["opts"]["zdt"], qi0=0.0, qc0=0.0, widths=wd, **st)
+                return jnp.sum(getattr(out, q))
+            g = np.asarray(jax.jit(jax.grad(tot))(jnp.zeros_like(f0[q])))[cs, ks]
+            z = np.asarray(arrays[q])[cs, ks] == 0.0
+            gz = g[z]
+            print(f"RESULT r2_N8 {q} {tag}: cells q_in==0 {int(z.sum())}; d(sum {q}_out)/d{q}_in there: "
+                  f"==0 {int((gz == 0).sum())}, ==1 {int((gz == 1).sum())}, other {int(((gz != 0) & (gz != 1)).sum())}",
+                  flush=True)
+
+
+def r2_qnc3d_none(fdir):
+    """N9: qnc3d=None with use3dcdnc=False."""
+    arrays, init, opts = _case(fdir, "base")
+    st = sg.static_of(init, opts)
+    f = ig.IconGraupelFields(**dict({k: jnp.asarray(v) for k, v in arrays.items()}, qnc3d=None))
+    try:
+        ig.icon_graupel(f, ig.icon_graupel_coefficients(sg.config_of(init)), zdt=opts["zdt"], qi0=0.0, qc0=0.0,
+                        widths=HARD, **st)
+        print("RESULT r2_N9 qnc3d=None use3dcdnc=False: ran")
+    except Exception as e:  # noqa: BLE001 -- the exception type is the measurement
+        print(f"RESULT r2_N9 qnc3d=None use3dcdnc=False: {type(e).__name__}: {e}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixture_dir")
@@ -338,6 +519,22 @@ def main():
         localize(a.fixture_dir, a.input)
     if "vacuity" in only:
         vjp_vacuity(a.fixture_dir)
+    if "r2_N1" in only:
+        r2_flag_jit(a.fixture_dir)
+    if "r2_N3" in only:
+        r2_ssdep_cap(mod, a.fixture_dir)
+    if "r2_N4" in only:
+        r2_qnc_zero(a.fixture_dir, a.lib)
+    if "r2_N5" in only:
+        r2_znin_tiny(a.fixture_dir)
+    if "r2_N6" in only:
+        r2_empty_k(a.fixture_dir, a.lib)
+    if "r2_N7" in only:
+        r2_n0_tie(a.fixture_dir)
+    if "r2_N8" in only:
+        r2_zero_species_grad(a.fixture_dir, a.input)
+    if "r2_N9" in only:
+        r2_qnc3d_none(a.fixture_dir)
     return 0
 
 
