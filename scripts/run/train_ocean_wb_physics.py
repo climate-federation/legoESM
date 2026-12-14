@@ -80,8 +80,9 @@ def parse_args(argv=None):
                    help="deterministic rollout curriculum 'days:epochs,...' (replaces --days/--epochs "
                         "for that phase), e.g. '2:4,5:4,10:4'")
     p.add_argument("--stat-epochs", type=int, default=0,
-                   help="statistical-phase epochs after the deterministic ones: almost-fair CRPS of "
-                        "an IC-perturbed ensemble's window mean and variance against ORAS5's")
+                   help="statistical-phase epochs after the deterministic ones: multivariate "
+                        "energy score of an IC-perturbed ensemble's window mean, variance and "
+                        "zonal spectra against ORAS5's")
     p.add_argument("--stat-spinup-days", type=int, default=0,
                    help="days run without gradient before the statistics window")
     p.add_argument("--tbptt-days", type=int, default=0,
@@ -92,7 +93,6 @@ def parse_args(argv=None):
     p.add_argument("--stat-members", type=int, default=4)
     p.add_argument("--stat-ic-noise-K", type=float, default=1e-3,
                    help="white initial-temperature noise per member [K]")
-    p.add_argument("--crps-alpha", type=float, default=0.95)
     p.add_argument("--resume-history", type=Path, default=None,
                    help="continue from the last row (raw params + EMA) of a training_history.jsonl "
                         "written before checkpoints existed; fresh Adam moments, the schedule over "
@@ -110,6 +110,8 @@ def parse_args(argv=None):
     a = p.parse_args(argv)
     if a.tbptt_days < 0:
         p.error("--tbptt-days must be >= 0")
+    if a.stat_epochs > 0 and a.stat_members < 2:
+        p.error("--stat-members must be >= 2: the energy score needs member pairs")
     n = round(86400.0 / a.dt) if a.dt > 0 else 0
     if n < 1 or abs(n * a.dt - 86400.0) > 1e-9 * 86400.0:
         p.error(f"--dt {a.dt} s must divide a day; each scored day is 86400 s")
@@ -1067,8 +1069,8 @@ def main(argv=None):
         return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x), jnp.arange(n)))[1])
 
     def stat_terms(params, x, which=None):
-        """Almost-fair CRPS of an IC-perturbed ensemble's window mean, variance and the window
-        mean's zonal spectra vs ORAS5's; the spin-up runs without gradient, the window with it."""
+        """Multivariate energy score of an IC-perturbed ensemble's window mean, variance and the
+        window mean's zonal spectra vs ORAS5's; the spin-up runs without gradient, the window with it."""
         cfg = params.to_latlon_config(base_cfg)
         S, W = a.stat_spinup_days, a.stat_window_days
         frc = day_inputs_n(x, S + W)
@@ -1092,9 +1094,9 @@ def main(argv=None):
             mean, var = O.window_stats(s1, s2, W)
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
-        terms = {"mean": lambda: O.crps_loss(means, x["tmean"], x["w"], x["std"], a.crps_alpha),
-                 "var": lambda: O.crps_loss(vars_, x["tvar"], x["w"], std2, a.crps_alpha, demean_eta=False),
-                 "spec": lambda: O.spectra_crps_loss(means, x["tmean"], x["w"], a.crps_alpha)}
+        terms = {"mean": lambda: O.energy_loss(means, x["tmean"], x["w"], x["std"]),
+                 "var": lambda: O.energy_loss(vars_, x["tvar"], x["w"], std2, demean_eta=False),
+                 "spec": lambda: O.spectra_energy_loss(means, x["tmean"], x["w"])}
         return {k: terms[k]() for k in (which or STAT_TERMS)}
 
     def stat_loss_fn(params, x):
@@ -1380,7 +1382,7 @@ def main(argv=None):
                "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn)}
     if a.curriculum or a.stat_epochs:
         ck_meta.update(curriculum=stages, stat=[a.stat_epochs, a.stat_spinup_days, a.stat_window_days,
-                                                a.stat_members, a.stat_ic_noise_K, a.crps_alpha])
+                                                a.stat_members, a.stat_ic_noise_K, "energy"])
     first_epoch, end_epoch = ep0, ep0 + det_epochs + a.stat_epochs
     ck_scale = None
     if a.resume_checkpoint is not None:

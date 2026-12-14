@@ -272,22 +272,56 @@ def _demean_eta(f, wk):
     return f - jnp.sum(wk * f, axis=(-2, -1), keepdims=True) / jnp.sum(wk)
 
 
-def crps_loss(members, target, w, std, alpha=0.95, demean_eta=True):
-    """Almost-fair CRPS (AIFS-CRPS) of an ensemble, weighted and normalised as :func:`l1_loss`.
+def _ensemble_energy(obs, pair, weight):
+    """Weighted mean of the per-vector energy scores (``weight`` over the non-member axes)."""
+    from legoesm.ml.loss import energy_score
+    return jnp.sum(weight * energy_score(obs, pair)) / jnp.sum(weight)
 
-    ``members``: list of FIELDS dicts (one per member); one member gives exactly
-    :func:`l1_loss`, so the deterministic and ensemble phases share units.  ``demean_eta``
-    False for fields that are not sea level itself (e.g. its window standard deviation)."""
-    from legoesm.ml.loss import almost_fair_crps
-    tot = 0.0
+
+def energy_loss(members, target, w, std, demean_eta=True):
+    """Multivariate energy score of an ensemble, one vector per horizontal column.
+
+    A column's vector is its T, S, u, v profiles and sea level, each divided by ``std``;
+    within a field the levels are weighted by ``w`` normalised over the column (so every
+    field counts equally, whatever its depth), and the squared distance is the mean over
+    FIELDS.  The per-column scores are averaged with the sea-level weight (cos(lat) x wet).
+    u and v faces are taken at the tracer column's index (the seam u face and the north v
+    face, which have no column, are dropped, as :func:`zonal_power` does).
+
+    ``members``: list of FIELDS dicts (at least two).  ``demean_eta`` False for fields that
+    are not sea level itself (e.g. its window variance)."""
+    from legoesm.core.profile_metrics import safe_sqrt
+    ny, nx = target["eta"].shape[:2]
+
+    def prep(f):
+        out = {}
+        for k in FIELDS:
+            x = f[k]
+            if k == "eta" and demean_eta:
+                x = _demean_eta(x, w[k])
+            out[k] = x[:ny, :nx] / std[k]
+        return out
+
+    wn = {}
     for k in FIELDS:
-        wk = w[k]
-        ens = jnp.stack([m[k] for m in members])
-        t = target[k]
-        if k == "eta" and demean_eta:
-            ens, t = _demean_eta(ens, wk), _demean_eta(t, wk)
-        tot = tot + jnp.sum(wk * almost_fair_crps(ens, t, alpha=alpha)) / jnp.sum(wk) / std[k]
-    return tot / len(FIELDS)
+        wk = w[k][:ny, :nx]
+        if wk.ndim == 3:
+            tot = jnp.sum(wk, axis=-1, keepdims=True)
+            wn[k] = jnp.where(tot > 0, wk / jnp.where(tot > 0, tot, 1.0), 0.0)
+        else:
+            wn[k] = (wk > 0).astype(wk.dtype)
+
+    def dist(p, q):
+        sq = 0.0
+        for k in FIELDS:
+            d2 = wn[k] * (p[k] - q[k]) ** 2
+            sq = sq + (jnp.sum(d2, axis=-1) if d2.ndim == 3 else d2)
+        return safe_sqrt(sq / len(FIELDS))
+
+    ens, t = [prep(m) for m in members], prep(target)
+    obs = jnp.stack([dist(e, t) for e in ens])
+    pair = jnp.stack([jnp.stack([dist(e1, e2) for e2 in ens]) for e1 in ens])
+    return _ensemble_energy(obs, pair, w["eta"][:ny, :nx])
 
 
 def stats_fields(f, w_eta):
@@ -321,21 +355,25 @@ def zonal_power(f, w, kmax=60):
 SPECTRUM_FLOOR_FRAC = 1e-3   # log floor = this x the target row's mean power: bounds d log p / dp
 
 
-def spectra_crps_loss(members, target, w, alpha=0.95, kmax=60):
-    """Almost-fair CRPS of the members' zonal log spectra (surface, each field) against the
-    target's, row-weighted, averaged over FIELDS; units log10 power."""
-    from legoesm.ml.loss import almost_fair_crps
-    tot = 0.0
+def spectra_energy_loss(members, target, w, kmax=60):
+    """Energy score of the members' zonal log spectra (surface) against the target's, one
+    vector per latitude row spanning the wavenumbers and FIELDS (root-mean-square log10 power
+    difference); rows weighted by the mean over FIELDS of their cos(lat) x wet-fraction sums."""
+    from legoesm.core.profile_metrics import safe_sqrt
+    sp, tg, rw = [], [], 0.0
     for k in FIELDS:
-        pt, rw = zonal_power(target[k], w[k], kmax)
+        pt, rwk = zonal_power(target[k], w[k], kmax)
         # floor from the data only, the same on both sides: without it the log's slope 1/p is
         # unbounded where the model's high-wavenumber power is tiny
         floor = jax.lax.stop_gradient(SPECTRUM_FLOOR_FRAC * jnp.mean(pt, axis=-1, keepdims=True) + 1e-30)
-        sp = [jnp.log10(zonal_power(m[k], w[k], kmax)[0] + floor) for m in members]
-        t = jnp.log10(pt + floor)
-        c = jnp.mean(almost_fair_crps(jnp.stack(sp), t, alpha=alpha), axis=-1)
-        tot = tot + jnp.sum(rw * c) / jnp.sum(rw)
-    return tot / len(FIELDS)
+        sp.append(jnp.stack([jnp.log10(zonal_power(m[k], w[k], kmax)[0] + floor) for m in members]))
+        tg.append(jnp.log10(pt + floor))
+        rw = rw + rwk / len(FIELDS)
+    sp, tg = jnp.stack(sp, axis=-1), jnp.stack(tg, axis=-1)   # (members, rows, kmax, fields)
+    dist = lambda p, q: safe_sqrt(jnp.mean((p - q) ** 2, axis=(-2, -1)))
+    obs = jnp.stack([dist(m, tg) for m in sp])
+    pair = jnp.stack([jnp.stack([dist(m1, m2) for m2 in sp]) for m1 in sp])
+    return _ensemble_energy(obs, pair, rw)
 
 
 def curriculum_days(epoch, stages):

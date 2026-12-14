@@ -359,43 +359,87 @@ def _fields(rng, shape=(4, 6)):
     return {k: jnp.asarray(rng.standard_normal(shape)) for k in O.FIELDS}
 
 
-def test_crps_loss_one_member_is_l1_loss():
-    """One member: the ensemble loss is exactly the deterministic L1 loss (shared units)."""
+def test_energy_score_known_value_and_needs_two_members():
+    """Two members at distance 1 and 3 from the truth, 2 apart: (1+3)/2 - (2+2)/(2*2*1) = 1."""
+    from legoesm.ml.loss import energy_score
+    got = energy_score(jnp.asarray([1.0, 3.0]), jnp.asarray([[0.0, 2.0], [2.0, 0.0]]))
+    np.testing.assert_allclose(float(got), 1.0, rtol=1e-14)
+    with pytest.raises(ValueError):
+        energy_score(jnp.asarray([1.0]), jnp.asarray([[0.0]]))
+
+
+def test_energy_loss_matches_numpy_per_column():
+    """Per column: vector = the five std-normalised fields (levels weighted by w normalised over
+    the column), distance = sqrt(mean over FIELDS); columns averaged with the sea-level weight."""
     rng = np.random.default_rng(0)
-    p, t = _fields(rng), _fields(rng)
-    w = {k: jnp.asarray(rng.uniform(0.1, 1.0, (4, 6))) for k in O.FIELDS}
+    shp = {"T": (4, 6, 3), "S": (4, 6, 3), "u": (4, 7, 3), "v": (5, 6, 3), "eta": (4, 6)}
+    mk = lambda: {k: jnp.asarray(rng.standard_normal(shp[k])) for k in O.FIELDS}
+    ens, t = [mk() for _ in range(3)], mk()
+    w = {k: jnp.asarray(rng.uniform(0.1, 1.0, shp[k])) for k in O.FIELDS}
+    w["T"] = w["T"].at[1, 2].set(0.0)   # a column with no scored T level
     std = {k: 0.5 + i for i, k in enumerate(O.FIELDS)}
-    np.testing.assert_allclose(float(O.crps_loss([p], t, w, std)), float(O.l1_loss(p, t, w, std)),
-                               rtol=1e-14)
+
+    def vec(f):
+        out = []
+        for k in O.FIELDS:
+            x, wk = np.asarray(f[k])[:4, :6] / std[k], np.asarray(w[k])[:4, :6]
+            if k == "eta":
+                out.append(x[..., None] * (wk[..., None] > 0))
+            else:
+                tot = wk.sum(-1, keepdims=True)
+                out.append(x * np.sqrt(np.where(tot > 0, wk / np.where(tot > 0, tot, 1.0), 0.0)))
+        return np.concatenate(out, -1) / np.sqrt(len(O.FIELDS))
+    V, y = [vec(m) for m in ens], vec(t)
+    d = lambda p, q: np.sqrt(((p - q) ** 2).sum(-1))
+    es = np.mean([d(v, y) for v in V], 0) - sum(d(a, b) for a in V for b in V) / (2 * 3 * 2)
+    we = np.asarray(w["eta"])
+    np.testing.assert_allclose(float(O.energy_loss(ens, t, w, std, demean_eta=False)),
+                               (we * es).sum() / we.sum(), rtol=1e-12)
 
 
-def test_crps_loss_fair_estimator_matches_gaussian_crps():
-    """alpha = 1 (fair CRPS) on a large Gaussian ensemble -> the analytic Gaussian CRPS
-    sigma * (z (2 Phi(z) - 1) + 2 phi(z) - 1/sqrt(pi)), z = (y - mu) / sigma."""
-    from math import erf, exp, pi, sqrt
-    rng = np.random.default_rng(1)
-    mu, sigma, y, m, n = 0.3, 1.7, 1.1, 200, 20
-    ens = [{k: jnp.asarray(mu + sigma * rng.standard_normal((n, n))) for k in O.FIELDS}
-           for _ in range(m)]
-    t = {k: jnp.full((n, n), y) for k in O.FIELDS}
-    w = {k: jnp.ones((n, n)) for k in O.FIELDS}
+def test_energy_loss_sees_cross_field_correlation_that_per_field_crps_cannot():
+    """Truth has T = S in every column.  Two ensembles with IDENTICAL per-field marginals:
+    one keeps T = S, the other has T = -S.  The per-field CRPS cannot tell them apart; the
+    energy score ranks the correctly correlated one clearly better (expected 0.357 vs 0.436)."""
+    from legoesm.ml.loss import almost_fair_crps
+    rng = np.random.default_rng(6)
+    n, m = (60, 60), 8
+    zero = jnp.zeros(n)
+    f = lambda a, b: {"T": jnp.asarray(a), "S": jnp.asarray(b), "u": zero, "v": zero, "eta": zero}
+    z = rng.standard_normal(n)
+    zs = [rng.standard_normal(n) for _ in range(m)]
+    t, good, bad = f(z, z), [f(q, q) for q in zs], [f(q, -q) for q in zs]
+    w = {k: jnp.ones(n) for k in O.FIELDS}
     std = {k: 1.0 for k in O.FIELDS}
-    z = (y - mu) / sigma
-    phi, Phi = exp(-z * z / 2) / sqrt(2 * pi), 0.5 * (1 + erf(z / sqrt(2)))
-    exact = sigma * (z * (2 * Phi - 1) + 2 * phi - 1 / sqrt(pi))
-    got = float(O.crps_loss(ens, t, w, std, alpha=1.0, demean_eta=False))
-    assert abs(got - exact) / exact < 0.01, (got, exact)
+    eg, eb = (float(O.energy_loss(e, t, w, std, demean_eta=False)) for e in (good, bad))
+    assert abs(eg - 0.357) < 0.02 and abs(eb - 0.436) < 0.02, (eg, eb)
+    crps = lambda e: float(sum(jnp.mean(almost_fair_crps(jnp.stack([q[k] for q in e]), t[k], alpha=1.0))
+                               for k in ("T", "S")))
+    assert abs(crps(good) / crps(bad) - 1.0) < 0.02, (crps(good), crps(bad))
 
 
-def test_crps_loss_rewards_a_calibrated_spread():
-    """Truth drawn from N(0,1): an ensemble with spread 1 beats one with spread 0 (CRPS is proper)."""
+def test_energy_loss_rewards_a_calibrated_spread():
+    """Truth drawn from N(0,1): an ensemble with spread 1 beats one with spread 0 (proper score)."""
     rng = np.random.default_rng(2)
     t = {k: jnp.asarray(rng.standard_normal((60, 60))) for k in O.FIELDS}
     w = {k: jnp.ones((60, 60)) for k in O.FIELDS}
     std = {k: 1.0 for k in O.FIELDS}
     spread = lambda s: [{k: jnp.asarray(s * rng.standard_normal((60, 60))) for k in O.FIELDS}
                         for _ in range(8)]
-    assert float(O.crps_loss(spread(1.0), t, w, std)) < float(O.crps_loss(spread(0.0), t, w, std))
+    assert float(O.energy_loss(spread(1.0), t, w, std)) < float(O.energy_loss(spread(0.0), t, w, std))
+
+
+def test_energy_loss_gradient_finite_with_identical_members_and_a_perfect_member():
+    """sqrt has an unbounded slope at 0: identical members (pair distance 0) and a member equal
+    to the truth (observation distance 0) must still give a finite gradient, non-zero overall."""
+    import jax
+    rng = np.random.default_rng(7)
+    t, other = _fields(rng), _fields(rng)
+    w = {k: jnp.ones((4, 6)) for k in O.FIELDS}
+    std = {k: 1.0 for k in O.FIELDS}
+    g = jax.grad(lambda a, b: O.energy_loss([a, a, b], t, w, std), argnums=(0, 1))(t, other)
+    leaves = [np.asarray(v) for d in g for v in d.values()]
+    assert all(np.isfinite(v).all() for v in leaves) and any(np.abs(v).max() > 0 for v in leaves)
 
 
 def test_window_stats_match_numpy():
@@ -421,7 +465,11 @@ def test_curriculum_and_stat_flags_parse(tmp_path):
                       "--curriculum", "2:4,5:4", "--stat-epochs", "3", "--stat-window-days", "20",
                       "--stat-spinup-days", "40", "--stat-members", "4", "--stat-ic-noise-K", "1e-3"])
     assert a.curriculum == "2:4,5:4" and a.stat_epochs == 3 and a.stat_window_days == 20
-    assert a.stat_spinup_days == 40 and a.stat_members == 4 and a.crps_alpha == 0.95
+    assert a.stat_spinup_days == 40 and a.stat_members == 4
+    base = ["--store", str(tmp_path), "--out", str(tmp_path), "--forcing", "bulk"]
+    for bad in (["--crps-alpha", "0.9"], ["--stat-epochs", "1", "--stat-members", "1"]):
+        with pytest.raises(SystemExit):   # CRPS is gone; the energy score needs member pairs
+            T.parse_args(base + bad)
 
 
 def test_run_epochs_takes_per_epoch_samples_and_resumes_exactly(tmp_path):
@@ -456,7 +504,7 @@ def test_zonal_log_spectra_find_the_wavenumber_and_ignore_dry_rows():
     assert int(np.argmax(np.asarray(sp[5]))) == 6 and float(rw[0]) == 0.0 and float(sp[0].max()) == 0.0
 
 
-def test_spectra_crps_gradient_bounded_where_model_power_vanishes():
+def test_spectra_energy_gradient_bounded_where_model_power_vanishes():
     """A model field with no small-scale power at all: the spectra term's gradient stays finite
     and modest (the data-based log floor), not ~1/p."""
     import jax
@@ -464,17 +512,17 @@ def test_spectra_crps_gradient_bounded_where_model_power_vanishes():
     t = {k: jnp.asarray(rng.standard_normal((O.NLAT, O.NLON))) for k in O.FIELDS}
     w = {k: jnp.ones((O.NLAT, O.NLON)) for k in O.FIELDS}
     flat = {k: jnp.zeros((O.NLAT, O.NLON)) + 1e-9 * jnp.cos(jnp.arange(O.NLON) * 0.1)[None] for k in O.FIELDS}
-    g = jax.grad(lambda m: O.spectra_crps_loss([m, m], t, w))(flat)
+    g = jax.grad(lambda m: O.spectra_energy_loss([m, m], t, w))(flat)
     assert all(np.isfinite(np.asarray(v)).all() and float(jnp.abs(v).max()) < 1e3 for v in g.values())
 
 
-def test_spectra_crps_loss_zero_for_identical_and_positive_for_shifted_scale():
+def test_spectra_energy_loss_zero_for_identical_and_positive_for_shifted_scale():
     rng = np.random.default_rng(4)
     t = {k: jnp.asarray(rng.standard_normal((O.NLAT, O.NLON))) for k in O.FIELDS}
     w = {k: jnp.ones((O.NLAT, O.NLON)) for k in O.FIELDS}
-    assert abs(float(O.spectra_crps_loss([t, t], t, w))) < 1e-12
+    assert abs(float(O.spectra_energy_loss([t, t], t, w))) < 1e-12
     big = {k: 3.0 * v for k, v in t.items()}
-    assert float(O.spectra_crps_loss([big, big], t, w)) > 0.9   # log10(9) ~ 0.95 per wavenumber
+    assert float(O.spectra_energy_loss([big, big], t, w)) > 0.9   # log10(9) ~ 0.95 per wavenumber
 
 
 def test_scan_days_matches_scan_including_a_single_day():
