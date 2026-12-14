@@ -48,6 +48,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import math
+
 import jax
 import jax.numpy as jnp
 
@@ -56,6 +58,7 @@ from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
 from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
+from legoesm.core.sponge import sponge_profile, validate_sponge_shape
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
 from legoesm.atmosphere.physics.turbulence.vreman import (
@@ -147,6 +150,18 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  into tracer slot 0 (BOMEX LHF). 0 ⇒ off.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the smooth
     #                                  |zeta| cap at 10 (most_cooling surface); 0 = hard clip.
+    # --- OPT-IN top sponge (SAM damping.f90; legoesm.core.sponge) ----------
+    # Same names/meaning as CompressibleEulerConfig. sponge_coeff = rate scale
+    # [1/s] (the lid rate for sin2), 0 => OFF (bit-identical); sponge_width [m] from the
+    # lid; sponge_profile_shape "sin2" | "sam_rational" (SAM's
+    # coeff*zzz/(1+zzz)). As SAM 6.11 damping.f90: u, v relax to their
+    # PLANAR MEAN (diagnose.f90 u0/v0; the mean wind is kept), w to 0;
+    # theta and moisture are NOT damped (commented out in SAM).
+    # sponge_w_only damps w alone.
+    sponge_coeff: float = 0.0
+    sponge_width: float = 0.0
+    sponge_profile_shape: str = "sin2"
+    sponge_w_only: bool = False
 
 
 class PseudoIncompressibleForcing(NamedTuple):
@@ -210,6 +225,10 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
                          f"got {cfg.momentum_shapiro_order!r}.")
     if not isinstance(cfg.shapiro_order, int) or cfg.shapiro_order < 1:
         raise ValueError(f"shapiro_order must be an int >= 1, got {cfg.shapiro_order!r}.")
+    validate_sponge_shape(cfg.sponge_profile_shape)
+    if not math.isfinite(cfg.sponge_coeff) or cfg.sponge_coeff < 0.0 or (cfg.sponge_coeff > 0.0 and not 0.0 < cfg.sponge_width <= cfg.Lz):
+        raise ValueError(f"sponge_coeff must be >= 0 and, when on, 0 < sponge_width <= Lz; "
+                         f"got {cfg.sponge_coeff}, {cfg.sponge_width}")
     nz = cfg.nz
     dx, dy, dz = cfg.Lx / cfg.nx, cfg.Ly / cfg.ny, cfg.Lz / nz
     z_c = (jnp.arange(nz, dtype=dtype) + 0.5) * dz
@@ -614,6 +633,21 @@ def tendencies(u, v, w, theta, tracers, g: PseudoIncompressibleGrid, forcing=Non
         aw = aw + _hyperdiff(w, g); ath = ath + _hyperdiff(theta, g)
         if has_tracers:
             atr = atr + _hyperdiff(tracers, g)
+    # Opt-in SAM top sponge (SAM 6.11 damping.f90: u, v -> planar mean, w -> 0;
+    # theta/moisture undamped). coeff=0 => no-op, default path unchanged.
+    if cfg.sponge_coeff > 0.0:
+        if sfc_means is not None:
+            raise NotImplementedError(
+                "top sponge on the MPI path needs GLOBAL planar means of u, v "
+                "(not wired); run the sponge serial or add the means")
+        r_c = sponge_profile(g.z_c, g.z_f[-1], cfg.sponge_width, cfg.sponge_coeff,
+                             shape=cfg.sponge_profile_shape)
+        r_f = sponge_profile(g.z_f, g.z_f[-1], cfg.sponge_width, cfg.sponge_coeff,
+                             shape=cfg.sponge_profile_shape)
+        aw = aw - r_f * w
+        if not cfg.sponge_w_only:
+            pm = lambda f: jnp.mean(f, axis=(0, 1), keepdims=True)  # noqa: E731
+            au = au - r_c * (u - pm(u)); av = av - r_c * (v - pm(v))
     # re-zero w walls (covers buoyancy + any hyperdiff contribution; w=0 there anyway)
     aw = aw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return au, av, aw, ath, atr
