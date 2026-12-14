@@ -95,8 +95,8 @@ def plot(before_json, after_json, out_png):
             cal = (31, 28, 31)[r["month"] - 1]
             ax.hlines(cal, xi - 0.4, xi + 0.4, colors="k", linestyles="--")
             ax.text(xi, r["samples"] + 0.5, str(r["samples"]), ha="center")
-        ax.set_title(f"{rec['label']} ({rec['git_sha']}): "
-                     f"{len(rows)} monthly means written")
+        ax.set_title(f"{rec['label']} ({rec['git_sha']})\n"
+                     f"{len(rows)} monthly means written", fontsize=10)
         ax.set_xlabel("monthly mean written to the CMOR file")
     axes[0].set_ylabel("days of samples behind the mean [days]")
     axes[0].plot([], [], "k--", label="calendar month length")
