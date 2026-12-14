@@ -74,7 +74,7 @@ fresh initial condition.
 Resuming does not check which microphysics wrote the checkpoint. A spin-up
 directory written before the default moved to Morrison (#2784) holds a Kessler
 checkpoint; resuming it under the Morrison default copies cloud and rain mass
-with zero number concentration, which the restart loader only warns about.
+with zero number concentration, which the restart loader refuses.
 Use a fresh `SPINUP_OUT` for a Morrison spin-up, or set `SPINUP_MICRO=kessler`
 to continue an old Kessler one.
 
@@ -99,12 +99,15 @@ cloud fraction.
 The wrapper applies `--restart-reset-condensate` to every **two-moment**
 production scheme. It keys on the production scheme, not on what the spin-up
 ran, so after the default Morrison spin-up it still discards the spun-up
-condensate and keeps only water vapour; the scheme regrows condensate in
-minutes of simulated time. The flag exists for a Kessler checkpoint, whose bare
-condensate mass with zero number concentration is inconsistent and blows a
-two-moment run up. `kessler` and `sundqvist` production legs get no flag; from
-a Morrison checkpoint they keep only the tracer slots their own state carries,
-so the spun-up ice is dropped.
+condensate: the restart returns all of it to water vapour and removes its
+latent heat from the temperature, so water and energy are conserved, and the
+scheme regrows condensate in minutes of simulated time. The flag exists for a
+Kessler checkpoint, whose bare condensate mass with zero number concentration
+is inconsistent and blows a two-moment run up; resuming such a checkpoint into
+a two-moment scheme without `--restart-reset-condensate` or
+`--restart-seed-numbers` is refused. `kessler` and `sundqvist` production legs
+get no flag; from a Morrison checkpoint the ice, snow and graupel they cannot
+carry is returned to vapour the same way.
 
 ## Configuration, and the traps
 

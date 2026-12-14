@@ -2019,8 +2019,9 @@ def parse_args(argv=None):
                    help="Resume from this checkpoint npz (rce_checkpoint). Empty=fresh "
                         "IC. Use 'latest' to auto-pick the newest in <output>/checkpoints.")
     p.add_argument("--restart-reset-condensate", action="store_true",
-                   help="On restart, keep only q_v (slot 0) and zero all "
-                        "hydrometeor mass/number. Use when switching FROM a "
+                   help="On restart, return all hydrometeor mass to q_v "
+                        "(slot 0, with its latent heat removed from theta) "
+                        "and zero all hydrometeor number. Use when switching FROM a "
                         "single-moment scheme (kessler) TO a double-moment one "
                         "(morrison/thompson/p3/seifert_beheng): copying bare "
                         "condensate mass with zero number is inconsistent and "
@@ -2336,7 +2337,7 @@ def main():
         else:
             state, _start_step, _t0 = rce_checkpoint.load(
                 _rpath, state, reset_condensate=args.restart_reset_condensate,
-                seed_numbers=args.restart_seed_numbers)
+                seed_numbers=args.restart_seed_numbers, hc=hc)
             print(f"  RESTART from {_rpath} at step {_start_step} "
                   f"(t={_t0:.0f}s, day {_t0/86400:.2f})")
     if args.vortex_seed_vmax > 0.0:
