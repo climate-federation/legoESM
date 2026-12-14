@@ -67,46 +67,32 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
                                                     request):
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as pl
-    from legoesm.driver import sharded_operator_split_step as sos
+    from tests.parallel._spmd_lane_spy import SpmdSpy
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
     request.addfinalizer(jax.clear_caches)
-    # spy the lat-band operator-split builders AND the kernels they return
-    # (executions counted), so neither a serial fallback that bypasses the
-    # builders nor one that builds then steps another way can pass
-    calls, ran = [], []
-    for nm in ("make_sharded_operator_split_step",
-               "make_sharded_operator_split_segment"):
-        def spy(model, mesh, statics, *a, _f=getattr(sos, nm), _n=nm, **k):
-            calls.append((_n, None if mesh is None else mesh.devices.size,
-                          k.get("advect_moisture")))
-            kern = _f(model, mesh, statics, *a, **k)
+    # every lat-band kernel EXECUTION recorded: steps advanced, output
+    # sharded over 2 devices, input == the previous execution's output
+    spy = SpmdSpy(monkeypatch)
 
-            def counted(*ka, **kk):
-                # steps advanced: 1 per step-kernel call, n_steps per segment
-                ran.append(1 if _n.endswith("_step") else int(ka[2]))
-                return kern(*ka, **kk)
-            return counted
-        monkeypatch.setattr(sos, nm, spy)
-
-    def lane_ran(what):
-        assert calls and all(c[1:] == (2, True) for c in calls), (what, calls)
-        assert sum(ran) == _N, (
-            f"{what}: the lat-band operator-split kernel advanced "
-            f"{sum(ran)} of the {_N} steps")
-        calls.clear()
-        ran.clear()
+    def lane_ran(what, q_v):
+        spy.check("opsplit", _N, what)
+        assert all(b[3].get("advect_moisture") is True for b in spy.builds), (
+            what, spy.builds)
+        # the driver's final moisture IS the last kernel output's
+        assert np.array_equal(np.asarray(spy._last.q_v), q_v), what
+        spy.reset()
 
     d, moist = _run(tmp_path / "moist")
     assert d._latlon_moist_in_dycore() and d._moisture_advection_active()
     # the run took the 2-band operator-split lane, with moisture advected
-    lane_ran("moist")
+    lane_ran("moist", moist["q_v"])
     assert float(moist["q_v"].max()) > 0.0
     # the serial compiled lane, same deck: agreement to 1e-11 of each
     # field's max (measured 2026-12-14, relative to max|field|: T 5.6e-16,
     # p_s 1.5e-16, q_v 3.0e-14, u 5.5e-13, v 6.8e-13 -- band reduction
     # order; ~15x headroom on the largest)
     _, ser = _run(tmp_path / "serial", spmd=False)
-    assert not calls and not ran, "the serial run took the SPMD lane"
+    assert not spy.execs and not spy.builds, "the serial run took SPMD"
     assert sorted(ser) == sorted(moist)
     for k, a in moist.items():
         scale = max(float(np.max(np.abs(ser[k]))), 1e-30)
@@ -116,12 +102,12 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
                    lambda tracers, *a, **k: {n: jnp.zeros_like(v)
                                              for n, v in tracers.items()})
         _, still = _run(tmp_path / "still")
-    lane_ran("transport-off control")
+    lane_ran("transport-off control", still["q_v"])
     _moved(moist["q_v"], still["q_v"], "SPMD lane does not advect q_v")
     monkeypatch.setattr(peg, "moist_density_temperature",
                         lambda T, tracers, condensate=None: T)
     _, dry = _run(tmp_path / "dry")
-    lane_ran("dry-T_rho control")
+    lane_ran("dry-T_rho control", dry["q_v"])
     for k in ("u", "v"):
         _moved(moist[k], dry[k],
                f"SPMD lane {k} does not see the moisture (T_rho forced dry)")

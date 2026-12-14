@@ -422,18 +422,21 @@ tier 1.
       moisture), as the serial lane does; checked by
       tests/parallel/test_latlon_spmd_moisture.py (2 devices, Kessler:
       transport-off and dry-T_rho controls, serial agreement; fails with
-      the band step's moisture wiring reverted; the 2-band operator-split
-      dispatch and the kernel's execution are asserted on every
-      run). Dry default: the NATIVE final state (face
-      winds, T, p_s, phis) and moisture of a dry Held-Suarez deck and a
-      dry gray-radiation deck, latlon_cgrid x {compiled, per-step,
-      lat-band SPMD (stateless lane for Held-Suarez, operator-split lane
-      for gray radiation)} and finite_volume x {compiled, per-step}, 4
-      steps: 80 arrays byte-identical (tobytes) to the pre-change branch
-      head, with the run loop and the 2-device execution recorded at
-      both revisions (each serial run advanced by its own loop, compiled
-      or per-step, and no SPMD kernel; SPMD: the stateless lane once, the
-      operator-split step kernel once per step, 4 of 4). Two 2-device parity tests
+      the band step's moisture wiring reverted; on every run each kernel
+      execution is recorded: all steps advanced on 2 devices, outputs
+      sharded, each step's input the previous step's output, and the
+      driver's final q_v the last kernel output's). Dry default: pinned by
+      tests/parallel/test_latlon_dry_default_digests.py -- SHA-256 of
+      every native final array of a dry Held-Suarez and a dry
+      gray-radiation deck (4 steps) on latlon_cgrid x {compiled,
+      per-step, lat-band SPMD} and finite_volume x {compiled, per-step},
+      measured identically on the pre-change branch head and on this
+      change (jax 0.10.0, CPU; another version skips with a re-pin
+      message). Each run's loop is asserted, and on the SPMD lane every
+      step's kernel output is checked sharded over 2 devices and threaded
+      into the next step (stateless lane for Held-Suarez, operator-split
+      lane for gray radiation). Forcing the moist path on a dry run
+      changes 9 of the 10 digests. Two 2-device parity tests
       (driver vs serial; surface-field export) fail identically on main
       before this change (a face-wind state attribute error and an
       all-zero precipitation window); they are not caused by it.
