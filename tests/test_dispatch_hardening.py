@@ -231,6 +231,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/optics.py", "optics_factory"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "get_turbulence_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "make_turbulence_physics"),
+        # MPAS split ice-tile law selector (#1320 stage 2): a typo must raise.
+        ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "_make_mpas_turbulence"),
         # CLUBB cloud_source selector (native ADG1-PDF vs shared grid-scale saturation;
         # the D9 forced-shared control). A typo must raise, not silently run the PDF cloud.
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py", "diagnose_cloud_and_buoyancy"),

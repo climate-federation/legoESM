@@ -1305,6 +1305,145 @@ def test_ice_split_refusals(mpas_mesh, sigma_coord, state64):
         fn(state64, mpas_mesh, sigma_coord, forcing=no_land)
 
 
+# ---------------------------------------------------------------------------
+# The ice tile's own law (sea_ice_tile_law="tiled", #1320 stage 2)
+# ---------------------------------------------------------------------------
+
+def _louis_surface(**kw):
+    tc = TurbulenceConfig(scheme="louis")
+    return tc._replace(louis=tc.louis._replace(
+        surface=tc.louis.surface._replace(**kw)))
+
+
+def _tiled_law_fn(f_land, law="tiled", ocean_scheme="constant"):
+    return _make_mpas_turbulence(
+        _louis_surface(sea_ice_tile_law=law, bulk_scheme=ocean_scheme),
+        300.0, f_land=f_land)
+
+
+# large_yeager_cesm: the production ocean law, whose charged latent heat
+# differs from the constant ice law's, so a wrong water inverse is caught.
+@pytest.mark.parametrize("ocean_scheme", ["constant", "large_yeager_cesm"])
+def test_ice_tile_law_closure_and_exchanged_flux(mpas_mesh, sigma_coord,
+                                                 state64, ocean_scheme):
+    """RULE 0 with the ice tile on its own law: atmosphere heat and water =
+    land + ice area x exported ice tile + water area x water tile (the water
+    tile unchanged: the ocean-law run at the SST); the ice tile's water is its
+    latent heat over the latent heat ITS law charged; and the ice tile is the
+    tiled surface's ice law (sensible heat and stress equal a run whose whole
+    non-land surface is the ice skin under the one owner's ice config).
+    Fails with the ice law reverted to the ocean law (exported SH differs)."""
+    from legoesm.driver.physics_pipeline import tiled_surface_tile_configs
+    from legoesm.thermo import charged_latent_heat
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    fl, s = np.asarray(f_land), np.asarray(sic)
+    fn = _tiled_law_fn(f_land, ocean_scheme=ocean_scheme)
+    on, t_on = _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                          forcing=_split_forcing(ncell, f_land, sic)))
+    ocean_tc = _louis_surface(bulk_scheme=ocean_scheme)
+    ocean_fn = _make_mpas_turbulence(ocean_tc, 300.0, f_land=f_land)
+    wat, _ = _one_surface(ocean_fn, state64, mpas_mesh, sigma_coord, ncell,
+                          f_land, _T_OCEAN)
+    land = {"shflx_sfc": _SH_LAND, "lhflx_sfc": 90.0,
+            "evap_sfc": 90.0 / constants.L_v}
+    wtile = {k: (v - fl * land[k]) / (1.0 - fl) for k, v in wat.items()}
+    sh_i = np.asarray(t_on.shflx_ice.data)
+    lh_i = np.asarray(t_on.lhflx_ice.data)
+    ev_i = lh_i / np.asarray(charged_latent_heat(
+        "constant", jnp.full((ncell,), _T_ICE)))
+    for k, ice_k in (("shflx_sfc", sh_i), ("lhflx_sfc", lh_i),
+                     ("evap_sfc", ev_i)):
+        resid = (on[k] - fl * land[k] - (1.0 - fl) * s * ice_k
+                 - (1.0 - fl) * (1.0 - s) * wtile[k])
+        np.testing.assert_allclose(resid, 0.0, rtol=0,
+                                   atol=1e-12 * np.abs(on[k]).max(),
+                                   err_msg=k)
+    # The ice law is the one owner's ice config (sensible heat: no humidity).
+    tc = ocean_tc
+    ice_cfg = tiled_surface_tile_configs(tc.louis.surface, None)[1]
+    ice_fn = _make_mpas_turbulence(
+        tc._replace(louis=tc.louis._replace(surface=ice_cfg)), 300.0,
+        f_land=f_land)
+    ice, _ = _one_surface(ice_fn, state64, mpas_mesh, sigma_coord, ncell,
+                          f_land, _T_ICE)
+    np.testing.assert_allclose(
+        sh_i, (ice["shflx_sfc"] - fl * _SH_LAND) / (1.0 - fl),
+        rtol=1e-12, atol=0)
+    # Differs from the ocean law the split shipped with.
+    _, t_oc = _fluxes(ocean_fn(state64, mpas_mesh, sigma_coord,
+                               forcing=_split_forcing(ncell, f_land, sic)))
+    assert not np.allclose(np.asarray(t_oc.lhflx_ice.data), lh_i, rtol=1e-6)
+
+
+def test_ice_tile_law_gradient(mpas_mesh, sigma_coord, state64):
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    fn = _tiled_law_fn(f_land)
+    base = _split_forcing(ncell, f_land, sic)
+
+    def loss(T_ice):
+        out = fn(state64, mpas_mesh, sigma_coord,
+                 forcing=dict(base, T_sfc_ice=T_ice))
+        out = out[0] if isinstance(out, tuple) else out
+        return (jnp.sum(out.dT_dt.data[:, -1] ** 2)
+                + jnp.sum(out.lhflx_ice.data))
+
+    from jax.test_util import check_grads
+    check_grads(loss, (base["T_sfc_ice"],), order=1, modes=["rev"],
+                rtol=1e-5)
+    g = np.asarray(jax.grad(loss)(base["T_sfc_ice"]))
+    assert np.isfinite(g).all() and np.abs(g).max() > 0
+
+
+def test_ice_tile_law_refusals(mpas_mesh, sigma_coord, state64):
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        _tiled_law_fn(f_land, law="cice")
+    fn = _tiled_law_fn(f_land)
+    with pytest.raises(ValueError, match="silently inert"):
+        fn(state64, mpas_mesh, sigma_coord,
+           forcing=_split_forcing(ncell, f_land, sic, split=False))
+    with pytest.raises(ValueError, match="silently inert"):
+        fn(state64, mpas_mesh, sigma_coord)
+    cfg = _eligible_cfg(sea_ice_tile_law="tiled")
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        cfg._replace(sea_ice_flux_split=False).validate_strict()
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        _eligible_cfg(sea_ice_tile_law="cice").validate_strict()
+    # An override's own "tiled" is the effective law when the experiment is
+    # unstated, and is refused the same way where no ice tile is evaluated.
+    ov = _louis_surface(sea_ice_tile_law="tiled")
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        _eligible_cfg(turbulence="louis", turbulence_override=ov,
+                      sea_ice_flux_split=False).validate_strict()
+
+
+def test_ice_tile_law_reaches_the_mpas_surface_config():
+    """ExperimentConfig.sea_ice_tile_law -> the surface layer the MPAS bridge
+    reads; the default leaves the resolved config untouched."""
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    cfg = _eligible_cfg(sea_ice_tile_law="tiled")
+    tc = turbulence_config_for(cfg)
+    assert getattr(tc, tc.scheme).surface.sea_ice_tile_law == "tiled"
+    tc0 = turbulence_config_for(_eligible_cfg())
+    assert getattr(tc0, tc0.scheme).surface.sea_ice_tile_law == "ocean"
+    # A turbulence override's own law stands when the experiment says
+    # nothing, and an explicit experiment "ocean" wins over it.
+    ov = _louis_surface(sea_ice_tile_law="tiled")
+    for law, want in ((None, "tiled"), ("ocean", "ocean"),
+                      ("tiled", "tiled")):
+        tco = turbulence_config_for(_eligible_cfg(
+            turbulence="louis", turbulence_override=ov,
+            sea_ice_tile_law=law))
+        assert tco.louis.surface.sea_ice_tile_law == want, law
+
+
 @pytest.mark.parametrize("kw,want", [
     (dict(), True),
     (dict(ocean_flux_on_ocean_surface=False), False),

@@ -1171,6 +1171,15 @@ def _make_mpas_turbulence(
     # raises with its own name on the first step instead of as a TypeError
     # inside a traced column.
     _accepts_surface_flux = kernel_accepts_surface_flux(turb_fn)
+    # The ice tile's bulk law under sea_ice_flux_split (#1320 stage 2), a
+    # static selector validated here on the static config.
+    _ice_tile_law = getattr(getattr(scheme_config, "surface", None),
+                            "sea_ice_tile_law", "ocean")
+    if _ice_tile_law not in ("ocean", "tiled"):
+        raise ValueError(
+            "Unknown ice-tile bulk-law scheme "
+            f"SurfaceLayerConfig.sea_ice_tile_law={_ice_tile_law!r}; "
+            "expected one of ('ocean', 'tiled').")
     # Static feature gate (build-time closure constant, not traced): with it off
     # the liquid exchange below is absent from the trace entirely.
     _liquid_partition = (bool(turbulence_config.liquid_partition)
@@ -1388,6 +1397,16 @@ def _make_mpas_turbulence(
         # zero land terms; the land fraction must then be zero everywhere.
         _hb_only = (_shf_land is None and forcing is not None
                     and forcing.get("shflx_hb") is not None)
+        # The ice tile's law is evaluated only inside the injected-flux branch
+        # with the split forcing; anywhere else it would be silently inert.
+        if _ice_tile_law != "ocean" and not (
+                (_shf_land is not None or _hb_only)
+                and forcing.get("sea_ice_frac") is not None):
+            raise ValueError(
+                f"sea_ice_tile_law={_ice_tile_law!r} selects the ice tile's "
+                "law, but no ice tile is evaluated (needs the land/handback "
+                "surface fluxes and the sea_ice_flux_split forcing); it "
+                "would be silently inert.")
         _surface_flux = None
         _ow_flux = None
         _ice_flux = None
@@ -1456,18 +1475,17 @@ def _make_mpas_turbulence(
             # scheme -- the same one-sided contrast the helper exists to
             # prevent, surviving in the one place that did not call it
             # (codex).  Height measured from the LOCAL surface.
-            def _bulk(_T_s, _q_s):
+            def _bulk(_T_s, _q_s, _cfg=step_config.surface):
                 return surface_fluxes_at_lowest_level(
                     u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
-                    _T_s, _q_s, rho[:, -1], step_config.surface,
+                    _T_s, _q_s, rho[:, -1], _cfg,
                     z_full[:, -1] - z_half[:, -1],
                 )
 
-            def _evap_of(_lh_t, _T_s):
+            def _evap_of(_lh_t, _T_s, _scheme=step_config.surface.bulk_scheme):
                 # Water = latent heat over the latent heat the bulk law
                 # charged at that surface (its exact inverse).
-                return _lh_t / charged_latent_heat(
-                    step_config.surface.bulk_scheme, _T_s)
+                return _lh_t / charged_latent_heat(_scheme, _T_s)
 
             # ``forcing["sea_ice_frac"]`` with ``T_sfc_ice`` / ``T_sfc_water``
             # (sea_ice_flux_split, #2573): the non-land turbulent exchange is
@@ -1501,8 +1519,22 @@ def _make_mpas_turbulence(
                     forcing[k], dtype=T_sfc.dtype).reshape(nCells)
                 _sic_c = _cells_t("sea_ice_frac")
                 _T_ice_t, _T_wat_t = _cells_t("T_sfc_ice"), _cells_t("T_sfc_water")
+                if _ice_tile_law == "tiled":
+                    # The tiled surface's ice law, mirrored from its one
+                    # owner ``physics_pipeline.tiled_surface_tile_configs``
+                    # (driver package; a drift test pins the two equal) and
+                    # ``PhysicsPipeline._tiled_surface_flux``'s ice humidity:
+                    # this law at bulk_scheme="constant", fresh saturation
+                    # at the ice skin and the surface pressure.
+                    _ice_cfg = step_config.surface._replace(
+                        bulk_scheme="constant")
+                    _q_ice_t = saturation_specific_humidity(
+                        _T_ice_t, p_s.reshape(nCells))
+                else:
+                    _ice_cfg = step_config.surface
+                    _q_ice_t = _q_non_land(_T_ice_t)
                 _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i = _bulk(
-                    _T_ice_t, _q_non_land(_T_ice_t))
+                    _T_ice_t, _q_ice_t, _ice_cfg)
                 _tx_w, _ty_w, _sh_w, _lh_w, _us_w = _bulk(
                     _T_wat_t, _q_non_land(_T_wat_t))
                 _mix = lambda _i, _w: _sic_c * _i + (1.0 - _sic_c) * _w  # noqa: E731
@@ -1510,7 +1542,8 @@ def _make_mpas_turbulence(
                 _sh, _lh = _mix(_sh_ice, _sh_w), _mix(_lh_ice, _lh_w)
                 # u* from the cover-weighted stress (u*^2 ~ stress / rho).
                 _us = jnp.sqrt(_mix(_us_i * _us_i, _us_w * _us_w))
-                _ev_bulk = _mix(_evap_of(_lh_ice, _T_ice_t),
+                _ev_bulk = _mix(_evap_of(_lh_ice, _T_ice_t,
+                                         _ice_cfg.bulk_scheme),
                                 _evap_of(_lh_w, _T_wat_t))
                 _ice_flux = (_sh_ice, _lh_ice)
             if _hb_only:
