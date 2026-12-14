@@ -36,11 +36,13 @@ mutant() {  # mutant <name> <test file> <-k expr> <python edit script>
 sub() {  # python one-liner replacing exactly one occurrence of $2 by $3 in file $1
   printf 'import pathlib;p=pathlib.Path(%s);s=p.read_text();a=%s;assert s.count(a)==1,a;p.write_text(s.replace(a,%s))' "$1" "$2" "$3"
 }
+[ -n "${ONLY_M:-}" ] || {
 mutant M5_revert_G1 $T2 tiny_cloud_water "$(sub "'$MOD'" "'ok = (qcr > 0.0) & _on(sb)'" "'ok = qcr > 0.0'")"
 mutant M6_revert_G2 $T2 tiny_cloud_water "$(sub "'$MOD'" "'okd = (den > 0.0) & _on(llqc)'" "'okd = den > 0.0'")"
+}
 mutant M7_revert_empty_noop $T1 empty_range "$(sub "'$MOD'" "'if iv_start >= iv_end or k_start >= nlev:'" "'if False:'")"
 mutant M8_revert_flag_check $T1 flag_mismatch "$(sub "'$MOD'" "'bool(flag) != bool(lvariable_rain_n0)'" "'False'")"
-mutant M9_shed_band $T2 "all_default and base" "$(sub "'$MOD'" "'tg >= t0, tg - t0, 1.0)'" "'tg >= t0, tg - t0, 2.0)'")"
+mutant M9_cold_warm_band $T2 "all_default and base" "$(sub "'$MOD'" "'        return self.le(\"temperature_width_K\", hard, x, 1.0)'" "'        return self.le(\"temperature_width_K\", hard, x, 2.0)'")"
 # presence smoothing made hard inside the default; check_grads removed so only the new VJP assertion can fail
-mutant M10_presence_inert $T2 "gradients_at_the_default and presence" "$(sub "'$MOD'" "'        return self.gt(\"presence_rel_width\", hard, q - floor, jnp.maximum(floor, zqmin))'" "'        return hard'");$(sub "'$T2'" "'    check_grads(f, (u,), order=1'" "'    0 and check_grads(f, (u,), order=1'")"
+[ -n "${ONLY_M:-}" ] || mutant M10_presence_inert $T2 "gradients_at_the_default and presence" "$(sub "'$MOD'" "'        return self.gt(\"presence_rel_width\", hard, q - floor, jnp.maximum(floor, zqmin))'" "'        return hard'");$(sub "'$T2'" "'    check_grads(f, (u,), order=1'" "'    0 and check_grads(f, (u,), order=1'")"
 echo "MUTANTS_DONE"

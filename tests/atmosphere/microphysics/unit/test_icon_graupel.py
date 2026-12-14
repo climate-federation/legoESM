@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -55,7 +56,7 @@ def test_unknown_itype_satpres_raises():
 
 def _base_call(iv_start, iv_end, k_start, lvariable_rain_n0=False, coefs=None):
     z = np.load(FIX / "base.npz")
-    fields = ig.IconGraupelFields(**{k: z[f"in_{k}"] for k in ig.IconGraupelFields._fields})
+    fields = ig.IconGraupelFields(**{k: jnp.asarray(z[f"in_{k}"]) for k in ig.IconGraupelFields._fields})
     coefs = coefs or ig.icon_graupel_coefficients(ig.IconGraupelConfig())
     out = ig.icon_graupel(fields, coefs, zdt=30.0, qi0=0.0, qc0=0.0, iv_start=iv_start, iv_end=iv_end,
                           k_start=k_start, use3dcdnc=False, l_cv=True, ldass_lhn=False, ldiag_ttend=True,
