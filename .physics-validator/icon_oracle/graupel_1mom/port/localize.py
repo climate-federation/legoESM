@@ -1,6 +1,6 @@
 """Localise the first port-vs-oracle divergence with the traced oracle's snapshots.
 
-    python localize.py TRACED_FIXTURE_DIR BRANCH_MAP VARIANT [--libm-exp]
+    python localize.py TRACED_FIXTURE_DIR BRANCH_MAP VARIANT [--libm-exp] [--input INPUT_NC]
 
 Runs the port on one variant with every local of ``_level`` captured (the
 function's source is re-executed with its return extended by ``locals()``),
@@ -57,6 +57,8 @@ def main():
     meta = json.loads((tdir / "meta.json").read_text())[variant]
     z = np.load(tdir / f"{variant}.npz")
     arrays = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
+    if not arrays:  # icon_input_graupel_2: inputs not banked, rebuilt from the driver input file
+        arrays = cp.orc.driver_arrays(cp.orc.read_driver_input(sys.argv[sys.argv.index("--input") + 1]))
     init, opts = meta["init"], meta["opts"]
     coefs = ig.icon_graupel_coefficients(cp.config_of(init))
     # call the column kernel directly to get the per-level locals

@@ -12,6 +12,7 @@
 Every verdict line starts with RESULT.  Bitwise = identical bytes.
 """
 import argparse
+import hashlib
 import ctypes
 import ctypes.util
 import json
@@ -117,6 +118,12 @@ def main():
             z = np.load(fdir / f"{name}.npz")
             arrays = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
         z = np.load(fdir / f"{name}.npz")
+        bad_in = [k for k, h in m.get("sha256", {}).items() if k.startswith("in_") and
+                  hashlib.sha256(np.ascontiguousarray(arrays[k[3:]]).tobytes()).hexdigest() != h]
+        if bad_in:
+            print(f"RESULT {name}: INPUT MISMATCH vs banked sha256 {bad_in}")
+            all_ok = False
+            continue
         coefs, out = run_port(arrays, m["init"], m["opts"])
         n_cases += 1
         rec, ok = {}, True
