@@ -26,6 +26,9 @@ Smoothed here, each by one ``KFSmoothing`` width (0 = the oracle):
 * PR 6b, downdraft base and acceptance: ``dd_ok_depth_width_pa``,
   ``nodd_tder_width_kgs``, ``ddinc_cap_width``
   (B3s), ``ldb_tv_width_k`` (C-LDBs) and ``dd_rh_low_width_kgkg`` (D7hs).
+* PR 7b, closure-local clamps: ``omg_upwind_width_pas`` (E10),
+  ``pef_clip_width`` (E13), ``pefcbh_cap_width`` (E14); the AINCMX fold of
+  ``closure_ainc_width`` now runs in log space (E15s).
 
 The three tests per switch: the hard limit is the oracle (the oracle suite in
 test_kain_fritsch_oracle.py runs ``KF_HARD``); the per-case gap at the default,
@@ -58,6 +61,7 @@ from legoesm.atmosphere.physics.convection import _kf_eta as kfe  # noqa: E402
 from legoesm.atmosphere.physics.convection.config import KainFritschConfig  # noqa: E402
 from legoesm.atmosphere.physics.convection.kain_fritsch import kain_fritsch_convection  # noqa: E402
 from legoesm.atmosphere.physics.convection.kain_fritsch_wrf import _lego_constants  # noqa: E402
+from legoesm.core.smooth import smooth_max_c1  # noqa: E402
 
 from legoesm import constants  # noqa: E402
 from tests.atmosphere.test_kain_fritsch_oracle import (  # noqa: E402
@@ -1391,14 +1395,289 @@ def test_water_closes_with_a_partially_cancelled_closure(fix, monkeypatch):
 
 
 def test_soft_min_levels_and_caps_reduce_to_the_oracle():
-    v = jnp.asarray([5.0, 0.3, 0.3002, 7.0, 1000.0])
+    v = jnp.asarray([5.0, 0.3, 0.30001, 7.0, 1000.0])  # 0.30001: inside the relative band
     assert float(kfe._soft_min_levels(v, 1000.0, 0.0)) == 0.3
     s = kfe._soft_min_levels(v, 1000.0, _DEFAULT.closure_ainc_width)
-    assert 0.3 - _DEFAULT.closure_ainc_width / 8 <= float(s) < 0.3
+    assert 0.3 * np.exp(-_DEFAULT.closure_ainc_width / 8) <= float(s) < 0.3
     far = jnp.asarray([5.0, 0.3, 0.4])
     assert float(kfe._soft_min_levels(far, 1000.0, _DEFAULT.closure_ainc_width)) == 0.3
     check_grads(lambda x: kfe._soft_min_levels(x, 1000.0, _DEFAULT.closure_ainc_width), (v,),
                 order=1, modes=("fwd", "rev"), eps=1e-6)
+
+
+@pytest.mark.parametrize("limits", [
+    [1e-3, 1e-3], [1e-3] * 40, [1.0, 1.0], [0.999, 5.0], [0.9998, 7.0], [1.002, 1.003, 0.999],
+    [3000.0, 2500.0], [1e-9, 1e-9, 2e-9], [1e-5, 1e-5]])
+def test_inflow_limit_bounds_hold_at_ties_small_limits_and_the_cap(limits):
+    """E15s: 0 < AINC <= min(AINCMX, 1) and AINCMX <= the hard minimum, at most
+    a factor exp(-w/8) below it per level; finite, non-negative gradients.  The
+    additive fold gave AINCMX < 0 on [1e-5, 1e-5] and its one-sided cap at 1
+    raised AINC above AINCMX on [0.9998, 7]."""
+    w = _DEFAULT.closure_ainc_width
+    a = jnp.asarray(limits)
+    hard = min(kfe._AINCMX0, min(limits))
+
+    def f(v):
+        mx = kfe._soft_min_levels(v, kfe._AINCMX0, w)
+        return mx, kfe._soft_ainc_cap(mx, w)
+
+    mx, ai = (float(x) for x in f(a))
+    assert 0.0 < ai <= min(mx, 1.0) * (1 + 1e-14) and mx <= hard * (1 + 1e-14)
+    assert mx >= hard * np.exp(-(len(limits) + 1) * w / 8.0) * (1 - 1e-12)
+    for i in (0, 1):
+        g = jax.grad(lambda v: f(v)[i])(a)  # noqa: B023
+        assert bool(jnp.all(jnp.isfinite(g))) and bool(jnp.all(g >= 0.0))
+
+
+@pytest.mark.parametrize("w", [0.5, 1.0])
+def test_wide_widths_keep_ainc_positive_and_pef_inside_its_clip(w):
+    """codex r1/r2: any validated width keeps 0 < AINC <= min(AINCMX, 1) (the
+    additive cap gave AINC = -0.63 at w = 10 on [1, 1]; the log fold's width is
+    validated <= 1 so AINCMX cannot underflow to 0 before its log) and PEF in
+    [0.2, 0.9] (the two-sided smooth clip mapped 0.2 to -0.09 at w = 10)."""
+    for limits in ([1.0, 1.0], [0.05, 0.05], [1e-4, 3.0], [1.0] * 60):
+        mx = kfe._soft_min_levels(jnp.asarray(limits), kfe._AINCMX0, w)
+        ai = float(kfe._soft_ainc_cap(mx, w))
+        assert 0.0 < ai <= min(float(mx), 1.0) * (1 + 1e-14)
+        assert 0.0 < float(mx) <= min(limits) * (1 + 1e-14)
+        g = jax.grad(lambda v: kfe._soft_ainc_cap(kfe._soft_min_levels(v, kfe._AINCMX0, w), w))(
+            jnp.asarray(limits))
+        assert bool(jnp.all(jnp.isfinite(g)))
+    with pytest.raises(ValueError, match="closure_ainc_width"):
+        kfe.validate_kf_smoothing(_DEFAULT._replace(closure_ainc_width=1.5))
+    x = jnp.linspace(-1.0, 2.0, 301)
+    for wp in (w, 10.0):
+        p = kfe._clip_inside_c1(x, kfe._PEF_MIN, kfe._PEF_MAX, wp)
+        assert float(jnp.min(p)) >= kfe._PEF_MIN and float(jnp.max(p)) <= kfe._PEF_MAX
+    assert float(jnp.min(kfe._clip_c1(x, kfe._PEF_MIN, kfe._PEF_MAX, 10.0))) < kfe._PEF_MIN
+
+
+def _clamp_cases():
+    """(width field, op(x, w), a point inside the band, a point outside it)."""
+    d = _DEFAULT
+    return [
+        ("pef_clip_width", lambda x, w: kfe._clip_inside_c1(x, kfe._PEF_MIN, kfe._PEF_MAX, w),
+         kfe._PEF_MIN + 0.2 * d.pef_clip_width, 0.5),
+        ("pef_clip_width", lambda x, w: kfe._clip_inside_c1(x, kfe._PEF_MIN, kfe._PEF_MAX, w),
+         kfe._PEF_MAX - 0.2 * d.pef_clip_width, 0.5),
+        ("pefcbh_cap_width", lambda x, w: kfe._cap_c1(x, kfe._PEFCBH_MAX, w),
+         kfe._PEFCBH_MAX - 0.3 * d.pefcbh_cap_width, 0.5),
+        ("omg_upwind_width_pas", lambda x, w: kfe._upwind_split_c1(x, w)[0] if w else jnp.maximum(x, 0.0),
+         0.2 * d.omg_upwind_width_pas, 0.3),
+    ]
+
+
+@pytest.mark.parametrize("field,op,inside,outside", _clamp_cases())
+def test_closure_local_clamp_is_oracle_outside_its_band_and_differentiable_inside(
+        field, op, inside, outside):
+    """E10, E13, E14 at the default width: exact outside the band (and the
+    oracle's operation at width 0), check_grads with a non-zero derivative inside."""
+    w = getattr(_DEFAULT, field)
+    assert w > 0.0
+    x = jnp.asarray(outside, jnp.float64)
+    assert float(op(x, w)) == float(op(x, 0.0))
+    _grad_nonzero(lambda v: op(v, w), jnp.asarray(inside, jnp.float64), 1e-3 * w)
+
+
+def _upstream(omg, w, X):
+    n = X.shape[0]
+    kk = jnp.arange(n)
+    inc = (kk >= 1) & (kk <= 6)
+    keep = lambda fin, fout: fin - fout  # noqa: E731
+    return kfe._upstream_step(X, omg, omg * 1e4, inc, 6, kk, keep, 1.0, jnp.ones(n),
+                              (w, 1e4, 1.0) if w else None), inc
+
+
+def test_upstream_face_weight_conserves_and_matches_the_oracle_off_band():
+    """E10: the column sum of the advective change is zero with OMG inside the
+    band (budget closure: in - out - d(storage) = 0), equals the oracle's where
+    every |OMG| >= w/2, and is differentiable in OMG inside the band."""
+    X = jnp.linspace(300.0, 340.0, 8)
+    w = _DEFAULT.omg_upwind_width_pas
+    omg = jnp.asarray([0.0, -0.3, 0.2, -0.1, 0.4, -0.2, 0.3, 0.0])
+    np.testing.assert_allclose(np.asarray(_upstream(omg, w, X)[0]),
+                               np.asarray(_upstream(omg, 0.0, X)[0]), rtol=1e-14)
+    for o in (0.2 * w, -0.4 * w, 0.0):
+        new, inc = _upstream(omg.at[3].set(o), w, X)
+        d = jnp.where(inc, new - X, 0.0)
+        assert float(jnp.max(jnp.abs(d))) > 0.0
+        assert abs(float(jnp.sum(d))) <= 1e-12 * float(jnp.sum(jnp.abs(d)))
+    f = lambda o: jnp.sum(_upstream(omg.at[3].set(o), w, X)[0] * jnp.arange(1.0, 9.0))  # noqa: E731
+    _grad_nonzero(f, jnp.asarray(0.2 * w), 1e-7)
+
+
+def _old_face_weight_step(X, omg, inc, kk, emsd, w):
+    """The E10 face-weight blend this split replaced (main before #2280 E10
+    positivity fix): le = step(-OMG, w) on both sides of a face."""
+    le = kfe._step_c(-omg, w)
+    fxm = omg * 1e4
+    sh = lambda a: jnp.concatenate([a[1:], a[-1:]])  # noqa: E731
+    a_rng, b_rng = inc & (kk >= 2), inc & (kk + 1 <= 6)
+    dn = jnp.concatenate([X[:1], X[:-1]])
+    fin = a_rng * le * (-fxm) * dn + b_rng * (1 - sh(le)) * sh(fxm) * sh(X)
+    fout = a_rng * (1 - le) * fxm * X + b_rng * sh(le) * (-sh(fxm)) * X
+    return jnp.where(inc, X + (fin - fout) * emsd, X)
+
+
+def test_upstream_flux_split_conserves_mass_weighted_with_an_asymmetric_control():
+    """E10 budget (RULE 0): with non-uniform layer masses EMS the mass-weighted
+    column sum of EMS dX is unchanged (in - out - d(storage) = 0) for OMG
+    inside the band.  Non-vacuity: a split whose inflow side uses twice the
+    width of its outflow side fails the same check."""
+    n = 8
+    kk = jnp.arange(n)
+    inc = (kk >= 1) & (kk <= 6)
+    X = jnp.linspace(300.0, 340.0, n)
+    ems = jnp.asarray([1.0, 3.0, 0.5, 2.0, 7.0, 1.5, 0.8, 1.0]) * 1e3
+    emsd = jnp.where(inc, 1.0 / ems, 0.0)
+    w = _DEFAULT.omg_upwind_width_pas
+    keep = lambda fin, fout: fin - fout  # noqa: E731
+
+    def budget(x):
+        d = jnp.where(inc, ems * (x - X), 0.0)
+        return abs(float(jnp.sum(d))) / float(jnp.max(jnp.abs(d)))
+
+    omg = jnp.asarray([0.0, -0.3, 0.2, -0.1, 0.4, -0.2, 0.3, 0.0])
+    for o in (0.2 * w, -0.4 * w, 0.0):
+        x = kfe._upstream_step(X, omg.at[3].set(o), omg.at[3].set(o) * 1e4, inc, 6, kk, keep,
+                               1.0, emsd, (w, 1e4, 1.0))
+        assert budget(x) <= 1e-12
+
+    def asym(omg):
+        sh = lambda a: jnp.concatenate([a[1:], a[-1:]])  # noqa: E731
+        P, Pm = (1e4 * v for v in kfe._upwind_split_c1(omg, w))
+        P2, Pm2 = (1e4 * v for v in kfe._upwind_split_c1(omg, 2 * w))
+        a_rng, b_rng = inc & (kk >= 2), inc & (kk + 1 <= 6)
+        dn = jnp.concatenate([X[:1], X[:-1]])
+        fin = a_rng * Pm2 * dn + b_rng * sh(P2) * sh(X)
+        fout = a_rng * P * X + b_rng * sh(Pm) * X
+        return jnp.where(inc, X + (fin - fout) * emsd, X)
+
+    assert budget(asym(omg.at[3].set(0.2 * w))) > 1e-6
+
+
+def test_upstream_flux_split_keeps_a_tracer_pulse_nonnegative():
+    """E10 positivity: a tracer pulse next to empty levels stays >= 0 for every
+    OMG across the band (each direction's flux carries its donor's value; the
+    step is well inside the outflow limit).  Revert proof: the face-weight
+    blend it replaced takes tracer out of an empty level and goes negative."""
+    n = 8
+    kk = jnp.arange(n)
+    inc = (kk >= 1) & (kk <= 6)
+    emsd = jnp.where(inc, 1e-6, 0.0)  # 1e4 |OMG| emsd << 1: inside the outflow limit
+    w = _DEFAULT.omg_upwind_width_pas
+    X = jnp.zeros(n).at[3].set(1.0)
+    keep = lambda fin, fout: fin - fout  # noqa: E731
+    neg = []
+    for o in np.linspace(-0.6 * w, 0.6 * w, 13):
+        omg = jnp.full(n, o)
+        x = kfe._upstream_step(X, omg, omg * 1e4, inc, 6, kk, keep, 1.0, emsd, (w, 1e4, 1.0))
+        assert float(jnp.min(x)) >= 0.0, o
+        neg.append(float(jnp.min(_old_face_weight_step(X, omg, inc, kk, emsd, w))))
+    assert min(neg) < 0.0
+    # the smooth path is the one under test: at OMG = 0 the split exchanges
+    # both ways (the pulse's neighbours fill), the hard upwind leaves them 0
+    zero = jnp.zeros(n)
+    x = kfe._upstream_step(X, zero, zero, inc, 6, kk, keep, 1.0, emsd, (w, 1e4, 1.0))
+    assert float(x[2]) > 0.0 and float(x[4]) > 0.0 and float(x[3]) < 1.0
+    xh = kfe._upstream_step(X, zero, zero, inc, 6, kk, keep, 1.0, emsd, None)
+    assert float(xh[2]) == 0.0 and float(xh[4]) == 0.0
+
+
+def test_upstream_substep_limit_covers_the_split_outflow():
+    """codex r1: E16 reads the split's total outflow S + Sm in the smooth path,
+    so a wide band at OMG = 0 (where |OMG| alone sets no limit) still takes
+    substeps that keep a pulse >= 0; off the band S + Sm is bitwise |OMG|."""
+    w = 1.0  # Pa/s, a validated wide width
+    o = jnp.asarray([0.0, 0.2, -0.3, 1.5, -2.0])
+    s = kfe._face_outflow(o, (w, 1.0, 1.0))
+    assert float(s[0]) == w / 4 and bool(jnp.all(s[3:] == jnp.abs(o[3:])))
+    assert bool(jnp.all(kfe._face_outflow(o, None) == jnp.abs(o)))
+    n, dp, timec = 8, 100.0, 3600.0
+    kk = jnp.arange(n)
+    inc = (kk >= 1) & (kk <= 6)
+    dtt = min(timec, 0.75 * dp / float(s[0]))
+    nstep = int(np.rint(timec / dtt + 1))
+    dtime = timec / nstep
+    X = jnp.zeros(n).at[3].set(1.0)
+    zero = jnp.zeros(n)
+    emsd = jnp.where(inc, 1.0 / dp, 0.0)  # DXSQ / G = 1: EMS = DP
+    keep = lambda fin, fout: fin - fout  # noqa: E731
+    x = X
+    for _ in range(nstep):
+        x = kfe._upstream_step(x, zero, zero, inc, 6, kk, keep, dtime, emsd, (w, 1.0, 1.0))
+    assert float(jnp.min(x)) >= 0.0
+    x1 = kfe._upstream_step(X, zero, zero, inc, 6, kk, keep, timec / 2, emsd, (w, 1.0, 1.0))
+    assert float(jnp.min(x1)) < 0.0  # |OMG|-only limit (no substep at OMG = 0)
+
+
+def test_soft_substep_limit_covers_both_layers_of_a_face():
+    """codex r2: the split's band exchange drains both layers of a face, so the
+    smooth E16 limit also bounds it by the upper layer's DP.  OMG = 0 at the
+    top face, 1000 Pa below, 100 Pa above, w = 1 Pa/s: the substeps it picks
+    keep a pulse in the thin top layer >= 0; the limit on the lower layer alone
+    (the earlier form) picks two 1800 s steps and the pulse goes negative.
+    Off the band the limit is the oracle's, bitwise."""
+    w, timec = 1.0, 3600.0
+    uw = (w, 1.0, 1.0)
+    t = jnp.asarray(True)
+    dtt = float(kfe._substep_limit(timec, 0.0, 1000.0, 100.0, timec, t, uw))
+    assert dtt == pytest.approx(0.75 * 100.0 / (w / 4))
+    for o in (-3.0, 0.7, 2.0):
+        for dlo, dup in ((1000.0, 100.0), (50.0, 2000.0)):
+            a = kfe._substep_limit(timec, o, dlo, dup, timec, t, uw)
+            assert float(a) == float(kfe._substep_limit(timec, o, dlo, dup, timec, t, None))
+    n = 8
+    kk = jnp.arange(n)
+    inc = (kk >= 1) & (kk <= 6)
+    dp = jnp.asarray([1000.0] * 6 + [100.0, 100.0])  # layer 6 = LTOP is thin
+    emsd = jnp.where(inc, 1.0 / dp, 0.0)
+    X = jnp.zeros(n).at[6].set(1.0)
+    zero = jnp.zeros(n)
+    keep = lambda fin, fout: fin - fout  # noqa: E731
+
+    def run(dtt_):
+        nstep = int(np.rint(timec / dtt_ + 1))
+        x = X
+        for _ in range(nstep):
+            x = kfe._upstream_step(x, zero, zero, inc, 6, kk, keep, timec / nstep, emsd, uw)
+        return x
+
+    assert float(jnp.min(run(dtt))) >= 0.0
+    lo_only = 0.75 * 1000.0 / (w / 4)
+    assert float(jnp.min(run(min(timec, lo_only)))) < 0.0
+
+
+def test_upstream_flux_split_is_nonnegative_and_exact_in_fp32():
+    """E10 in fp32: off the band the split is bitwise FXM / 0 or 0 / -FXM with
+    FXM in production order (OMG DXSQ) / G, a pulse next to empty levels stays
+    >= 0, and just inside both band edges both parts stay >= 0 (no
+    cancellation; smooth_max_c1 goes negative there)."""
+    f32 = jnp.float32
+    w = _DEFAULT.omg_upwind_width_pas
+    dxsq, g = f32(25.0e3) ** 2, f32(constants.g)
+    omg = jnp.asarray(np.linspace(0.01, 3.0, 4001), f32)
+    fxm = omg * dxsq / g
+    up, dn = kfe._upwind_split_c1(omg, w)
+    assert bool(jnp.all(up * dxsq / g == fxm)) and bool(jnp.all(dn * dxsq / g == 0.0))
+    up, dn = kfe._upwind_split_c1(-omg, w)
+    assert bool(jnp.all(up == 0.0)) and bool(jnp.all(dn * dxsq / g == fxm))
+    n = 8
+    kk = jnp.arange(n)
+    inc = (kk >= 1) & (kk <= 6)
+    X = jnp.zeros(n, f32).at[3].set(1.0)
+    for o in (0.37, -0.53, 1.1, 0.2 * w):
+        om = jnp.full(n, o, f32)
+        x = kfe._upstream_step(X, om, jnp.where(inc, om * dxsq / g, 0.0), inc, 6, kk,
+                               lambda a, b: a - b, f32(1.0), jnp.where(inc, f32(1e-12), 0.0),
+                               (w, dxsq, g))
+        assert x.dtype == f32 and float(jnp.min(x)) >= 0.0, o
+    for edge in (-0.5 * w, 0.5 * w):
+        om = edge + jnp.asarray(np.linspace(-1e-6, 1e-6, 2001) * w, f32)
+        up, dn = kfe._upwind_split_c1(om, w)
+        assert bool(jnp.all(up >= 0.0)) and bool(jnp.all(dn >= 0.0))
+        np.testing.assert_allclose(np.asarray(up - dn), np.asarray(om), atol=1e-9)
+    assert float(smooth_max_c1(jnp.asarray(-0.4999995e-3, f32), f32(0.0), w)) < 0.0
 
 
 def test_soft_closure_converges_to_the_hard_closure_as_the_widths_shrink():
