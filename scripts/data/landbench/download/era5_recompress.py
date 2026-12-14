@@ -102,6 +102,7 @@ def copy(src, var, t0=0) -> int:
     """Copy `var` block by block (744 h), each block read back from the new store and compared bitwise. Returns blocks."""
     s, d = zarr.open_group(src, mode="r")[var], zarr.open_group(rc_path(src), mode="r+")[var]
     marker_path(src).unlink(missing_ok=True)  # staging is being written: any earlier record no longer covers it
+    os.sync()
     n = 0
     for lo in range(t0, s.shape[0], T_CHUNK):
         hi = min(lo + T_CHUNK, s.shape[0])
