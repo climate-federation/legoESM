@@ -253,8 +253,9 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
 
 
 def parity(product, store, hdf) -> list[dict]:
-    """Compare every field of the store with the HDF at 3 cells of the granule's day: first cell where the first field
-    is fill, first where it is not, first coastal (an east/west neighbour not kept) non-fill cell. Raises on mismatch."""
+    """Compare every field of the store with the HDF at 3 distinct cells of the granule's day: first cell where the
+    first field is fill, first where it is inside its valid_range (if any), first coastal (an east/west neighbour not
+    kept) cell inside valid_range. Raises on mismatch."""
     fields = read_fields(hdf, PRODUCTS[product]["fields"])
     g = zarr.open_group(store, mode="r")
     t = pd.DatetimeIndex(xr.open_zarr(store, consolidated=False).time.values)
@@ -265,11 +266,13 @@ def parity(product, store, hdf) -> list[dict]:
     f0, (a0, at0) = next(iter(fields.items()))
     v0 = a0.ravel()[idx]
     fill = v0 == at0["_FillValue"]
+    lo, hi = at0.get("valid_range", [v0.min(), v0.max()])
+    good = ~fill & (v0 >= lo) & (v0 <= hi)
     kept = np.zeros(NY * NX, bool)
     kept[idx] = True
     col = idx % NX
     coast = ~kept[np.where(col == 0, idx + NX - 1, idx - 1)] | ~kept[np.where(col == NX - 1, idx - NX + 1, idx + 1)]
-    picks = {"fill": np.flatnonzero(fill), "valid": np.flatnonzero(~fill), "coastal": np.flatnonzero(coast & ~fill)}
+    picks = {"fill": np.flatnonzero(fill), "valid": np.flatnonzero(good & ~coast), "coastal": np.flatnonzero(good & coast)}
     rows = []
     for name, cand in picks.items():
         if not len(cand):

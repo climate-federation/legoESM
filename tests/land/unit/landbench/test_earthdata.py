@@ -222,7 +222,7 @@ def test_title_day(mc):
 
 
 # synthetic product on a 4 x 8 grid, NetCDF file read by the same netCDF4 reader (HDF4 cannot be written here)
-_IDX = np.array([1, 5, 10, 30])
+_IDX = np.array([1, 5, 10, 11, 12, 30])  # cell 11 has kept E/W neighbours (not coastal)
 _STRUCT = "GROUP=GridStructure\nUpperLeftPointMtrs=(-180000000.000000,90000000.000000)\n" \
           "LowerRightMtrs=(180000000.000000,-90000000.000000)\n"
 
@@ -284,8 +284,8 @@ def test_store_values_status_and_absent_day(mc, syn):
     np.testing.assert_array_equal(g["day_status"][:4], [1, 1, 2, 1])
     assert g["A"].dtype == np.dtype("uint16") and g["A"].attrs["scale_factor"] == 0.02
     np.testing.assert_array_equal(g["A"][1], (np.arange(32) + 200)[_IDX])  # codes as served, land cells only
-    np.testing.assert_array_equal(g["A"][2], [0, 0, 0, 0])  # absent day = fill, not zero-filled data
-    np.testing.assert_array_equal(g["Q"][2], [255] * 4)
+    np.testing.assert_array_equal(g["A"][2], [0] * len(_IDX))  # absent day = fill, not zero-filled data
+    np.testing.assert_array_equal(g["Q"][2], [255] * len(_IDX))
     assert (g["day_status"][4:] == 0).all()
     prov = syn["store"].with_name("TST.zarr.provenance")
     assert json.loads((prov / "2003-07-03.json").read_text())["status"] == "absent"
@@ -348,7 +348,7 @@ def test_parity_checks_store_against_granule(mc, syn, tmp_path):
     g = zarr.open_group(syn["store"])
     g["A"][1, 0] = 0
     rows = mc.parity("TST", syn["store"], hdf)
-    assert {r["cell"] for r in rows} == {"fill", "valid", "coastal"}
+    assert {(r["cell"], r["row"], r["col"]) for r in rows} == {("fill", 0, 1), ("valid", 1, 3), ("coastal", 0, 5)}
     g["Q"][1, 1] = 7
     with pytest.raises(ValueError, match="parity"):
         mc.parity("TST", syn["store"], hdf)
