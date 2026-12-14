@@ -190,3 +190,29 @@ def test_relative_path_verify_then_swap(m, tmp_path, monkeypatch):
     m.verify("./e.zarr")
     m.swap("e.zarr")
     assert zarr.open_group(tmp_path / "e.zarr", mode="r")["2m_temperature"].chunks == (m.T_CHUNK, m.C_CHUNK)
+
+
+def test_reinit_drops_stale_record_and_swap_needs_staging(m, tmp_path):
+    import shutil
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    shutil.rmtree(m.rc_path(src))
+    with pytest.raises(RuntimeError, match="missing"):
+        m.swap(src)
+    assert src.exists() and not (tmp_path / "e.zarr.old").exists()
+    m.init(src)  # empty staging store
+    with pytest.raises(RuntimeError, match="no valid verified.json"):
+        m.swap(src)
+
+
+def test_swap_finishes_record_after_kill_before_record_rename(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    src.rename(tmp_path / "e.zarr.old")
+    m.rc_path(src).rename(src)  # both store renames done, record not yet moved
+    m.swap(src)
+    assert (tmp_path / "e.zarr.recompressed.json").exists() and not m.marker_path(src).exists()

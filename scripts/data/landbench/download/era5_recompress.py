@@ -7,7 +7,7 @@ compared bitwise with the source before the source may be deleted; built in `<sr
   era5_recompress.py init   --src S            create <S>.rc: root attrs, coordinate/status arrays copied verbatim
   era5_recompress.py copy   --src S --var V    copy one data variable in 744 h blocks, each block read back and compared
   era5_recompress.py verify --src S            compare every array (data, coords, status) and all attrs; writes
-                                               <S>.rc/<S>.rc.verified.json only if everything is identical
+                                               <S>.rc.verified.json only if everything is identical
   era5_recompress.py swap   --src S            needs that record: rename S -> S.old, S.rc -> S, record -> S.recompressed.json (S.old kept)
 """
 from __future__ import annotations
@@ -52,6 +52,7 @@ def data_vars(g) -> list[str]:
 def init(src) -> pathlib.Path:
     s, dst = zarr.open_group(src, mode="r"), rc_path(src)
     d = zarr.open_group(dst, mode="w-")
+    marker_path(src).unlink(missing_ok=True)  # a record from an earlier staging store never covers this one
     d.attrs.update(s.attrs.asdict())
     for name in s.array_keys():
         a = s[name]
@@ -132,16 +133,22 @@ def swap(src) -> None:
     f = marker_path(src)
     if (json.loads(f.read_text() or "{}") if f.exists() else {}).get("src") != str(src):
         raise RuntimeError(f"{rc} has no valid verified.json for {src}; run verify first")
+    done = src.with_name(src.name + ".recompressed.json")
+    if src.exists() and old.exists() and not rc.exists():  # killed after both store renames: finish the record
+        os.rename(f, done)
+        return
+    if not rc.exists():
+        raise RuntimeError(f"{rc} missing")
     if not src.exists() and old.exists():  # resume a swap killed between renames
         os.rename(rc, src)
-        os.rename(f, src.with_name(src.name + ".recompressed.json"))
+        os.rename(f, done)
         print(f"swap resumed: {src} is the recompressed store; source kept at {old}", flush=True)
         return
     if old.exists():
         raise RuntimeError(f"{old} exists")
     os.rename(src, old)
     os.rename(rc, src)
-    os.rename(f, src.with_name(src.name + ".recompressed.json"))
+    os.rename(f, done)
     print(f"swapped: {src} is the recompressed store; source kept at {old}", flush=True)
 
 
