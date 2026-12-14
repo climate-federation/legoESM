@@ -79,7 +79,7 @@ factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spe
 | latlon PE del4 + CFL row cap | `A/gcm/primitive_eq_latlon_cgrid.py:826`; `A/gcm/shallow_water_latlon_cgrid.py:667` | canonical (shared by latlon SW/PE/generic) |
 | MPAS PE `mpas_momentum_dissipation` | `A/gcm/primitive_eq_mpas.py:616` | canonical MPAS |
 | MPAS CE del2/del4 inline | `A/gcm/compressible_euler_mpas.py:232-250` | **DUP** of `mpas_momentum_dissipation` (minus sponge / edge scaling) |
-| p_s del4 | `A/gcm/primitive_eq_mpas.py:1162-1166` vs `A/gcm/primitive_eq_generic.py:893-899` | **DUP** only with `edge_scaled_damping=False`: the generic lane multiplies the outer gradient by the per-edge del4 scale `s4` (from `edge_damping_scales`, `A/gcm/primitive_eq_mpas.py:561`; built at `A/gcm/primitive_eq_generic.py:858-863`), which is the identity only when that option is off |
+| p_s del4 | `A/gcm/primitive_eq_mpas.py:1162-1166` vs `A/gcm/primitive_eq_generic.py:893-899` | **DUP** only while the per-edge del4 scale is unit: the generic lane multiplies the outer gradient by `s4` (from `edge_damping_scales`, `A/gcm/primitive_eq_mpas.py:561`; built at `A/gcm/primitive_eq_generic.py:858-863`), which is the identity with `edge_scaled_damping=False` (and also with `damping_exp_del4=0`); with a non-unit scale the two differ |
 | cdgrid del4 | `C/operators_cdgrid.py:1365-1377` | research lane |
 | `_shapiro_h` | `A/les/pseudo_incompressible_plane.py:374` | only Shapiro in the atmosphere -- **GAP** elsewhere (low value: no reference scheme of the other dycores uses one) |
 
@@ -295,7 +295,7 @@ latlon SW (PE uses a wall/vertex-PV design).
 | 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (merged); SH hyperdiffusion 2-D/3-D damping pair -> PR #2892; spectral-PE implicit factors kept inline (weak-typed integer eigenvalue sets the tracer-filter dtype) |
 | 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | PR #2895 (`refactor/virtual-t-to-thermo`); `spectral_les_plane.virtual_theta` kept (not bit-identical) |
 | 6 | Geopotential body | one integration helper for sigma + hybrid | PR #2891 (`refactor/geopotential-sb81-helper`) |
-| 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` (+ opt-in `nu_div4`, top del2 sponge) | PR #2896 (`feat/mpas-ce-shared-dissipation`); p_s del4 kept (legacy MPAS A/B lane vs generic `gops`: the same operator with `edge_scaled_damping=False`, different with the per-edge scale on; section 2c) |
+| 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` (+ opt-in `nu_div4`, top del2 sponge) | PR #2896 (`feat/mpas-ce-shared-dissipation`); p_s del4 kept (legacy MPAS A/B lane vs generic `gops`: the same operator while the per-edge del4 scale is unit, different when it is not; section 2c) |
 | 8 | FD biharmonic (plane, pseudo-inc.) | one plane horizontal Laplacian (`plane_operators.horizontal_laplacian`) | PR #2894 (`refactor/plane-horizontal-laplacian`) |
 | 9 | Acoustic column kernel (6 copies) | one parameterised kernel | deferred: design note in section 11 |
 | 10 | Positivity dups (`conserving_positive`, `clip_positive_compensated`) | -> `conservative_positive_clip` | not done: NOT bit-identical (degenerate-column rule, `eps_eff` floor, trailing-axis only, global vs per-column borrow) -> would change default conservation behaviour |
