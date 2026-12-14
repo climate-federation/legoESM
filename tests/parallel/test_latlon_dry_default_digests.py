@@ -187,6 +187,7 @@ def run_digests(out, deck, disc, lane, monkeypatch) -> dict[str, str]:
         spy.check("opsplit" if deck == "gray" else "stateless", N_STEPS,
                   f"{deck}/{disc}/{lane}")
     else:
+        assert lane in ("compiled", "per_step"), lane
         assert loops == [{"compiled": "_run_compiled",
                           "per_step": "_run_per_step"}[lane]], loops
         assert not spy.execs and not spy.builds, (spy.execs, spy.builds)
@@ -255,3 +256,16 @@ def test_spy_requires_latitude_bands():
     assert not _lat_banded(put(P(None, "lat")), 2)
     assert not _lat_banded(put(P()), 2)
     assert not _lat_banded(x, 2)
+    odd = jnp.zeros((7, 16), jnp.float64)            # uneven: never banded
+    assert not _lat_banded(jax.device_put(odd, NamedSharding(mesh, P())), 2)
+    # a kernel output missing a required field (q_v on a moist kernel, or
+    # u) is not banded, whatever the other fields are
+    from collections import namedtuple
+    from tests.parallel._spmd_lane_spy import _state_lat_banded
+    S = namedtuple("S", "T u v p_s q_v")
+    f = put(P("lat"))
+    assert _state_lat_banded(S(f, f, f, f, f), 2, True)[0]
+    assert not _state_lat_banded(S(f, f, f, f, None), 2, True)[0]
+    assert _state_lat_banded(S(f, f, f, f, None), 2, False)[0]
+    assert not _state_lat_banded(S(f, None, f, f, f), 2, False)[0]
+    assert not _state_lat_banded(S(f, f, f, put(P()), f), 2, True)[0]

@@ -7,9 +7,10 @@ EXECUTION of a kernel they return is recorded with:
 
 * the steps it advanced (1 per step kernel, ``n_steps`` per segment);
 * whether its output state is LATITUDE-partitioned over the 2 devices:
-  every prognostic field the kernel carries (``T``, ``u``, ``v``, ``p_s``,
-  and ``q_v`` on the moist kernel) split along axis 0 (latitude) into
-  ``n_dev`` equal bands, all other axes whole;
+  ``T``, ``u``, ``v``, ``p_s`` (and ``q_v`` on a kernel built with
+  ``advect_moisture=True``) all present on EVERY execution, each split
+  along axis 0 into ``n_dev`` equal bands at the exact band offsets, all
+  other axes whole;
 * whether its input state IS the previous execution's output (the run
   threads the kernel's state; a fallback that steps another state, or
   discards a result, breaks the chain).
@@ -27,31 +28,36 @@ def _state(out):
     return out
 
 
-_PROGNOSTIC = ("T", "u", "v", "p_s", "q_v")
+_PROGNOSTIC = ("T", "u", "v", "p_s")
 
 
 def _lat_banded(x, n_dev):
-    """``x`` split along axis 0 (latitude) into ``n_dev`` equal bands, one
-    per device, every other axis whole (a longitude/level split, or a
-    replicated field, fails)."""
+    """``x`` split along axis 0 (latitude) into ``n_dev`` equal bands, band i
+    on its own device holding rows [i*band, (i+1)*band), every other axis
+    whole (a longitude/level split, an uneven split, or a replicated field,
+    fails)."""
     import jax
     x = getattr(x, "data", x)
     if not (isinstance(x, jax.Array) and x.ndim >= 1
-            and len(x.sharding.device_set) == n_dev):
+            and len(x.sharding.device_set) == n_dev
+            and x.shape[0] % n_dev == 0):
         return False
+    band = x.shape[0] // n_dev
     shards = x.addressable_shards
-    return (len(shards) == n_dev
-            and len({s.device for s in shards}) == n_dev
-            and all(s.data.shape == (x.shape[0] // n_dev,) + x.shape[1:]
-                    for s in shards)
-            and sorted(s.index[0].start or 0 for s in shards)
-            == [i * (x.shape[0] // n_dev) for i in range(n_dev)])
+    if len(shards) != n_dev or len({s.device for s in shards}) != n_dev:
+        return False
+    spans = sorted((s.index[0].start, s.index[0].stop) for s in shards)
+    return (spans == [(i * band, (i + 1) * band) for i in range(n_dev)]
+            and all(s.data.shape == (band,) + x.shape[1:] for s in shards))
 
 
-def _state_lat_banded(st, n_dev):
-    fields = [f for f in _PROGNOSTIC if getattr(st, f, None) is not None]
-    return ("T" in fields and all(_lat_banded(getattr(st, f), n_dev)
-                                  for f in fields)), fields
+def _state_lat_banded(st, n_dev, moist):
+    """Every required prognostic present and latitude-banded: ``T, u, v,
+    p_s`` on every kernel, plus ``q_v`` on a moisture-advecting kernel."""
+    need = _PROGNOSTIC + (("q_v",) if moist else ())
+    ok = all(getattr(st, f, None) is not None
+             and _lat_banded(getattr(st, f), n_dev) for f in need)
+    return ok, tuple(f for f in need if getattr(st, f, None) is not None)
 
 
 class SpmdSpy:
@@ -94,7 +100,8 @@ class SpmdSpy:
                     steps = n_fixed
                 else:
                     steps = int(ka[2])
-                banded, fields = _state_lat_banded(st, self.n_dev)
+                banded, fields = _state_lat_banded(
+                    st, self.n_dev, bool(k.get("advect_moisture")))
                 self.execs.append(dict(
                     lane=lane, builder=nm, steps=steps,
                     sharded=banded, fields=tuple(fields),

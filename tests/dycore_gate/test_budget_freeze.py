@@ -288,6 +288,8 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 # #2881, NH spectral filter #2882) with new defaulted fields -- not the
 # stepped scheme: re-measured at a642c7dd07 and after the merge, every
 # probe's mass/energy max and end drifts are bit-equal (repr), 2026-12-14.
+# (pe_speedy's digest moved too, raw filter -> time_filters, drifts bit-equal;
+# it is a ``target`` probe, whose variant the ratchet does not bind.)
 FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
     "pe_spectral": ("T21L8 cfg=6e6814fe63", "T21L8 cfg=d4e7ff4202"),
     "pe_latlon": ("36x72L8 cfg=d045c25c6d", "36x72L8 cfg=ec43c0d3d8"),

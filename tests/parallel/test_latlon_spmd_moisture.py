@@ -78,16 +78,19 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
         spy.check("opsplit", _N, what)
         assert all(b[3].get("advect_moisture") is True for b in spy.builds), (
             what, spy.builds)
-        assert "q_v" in spy.execs[-1]["fields"], spy.execs
-        # the driver's final state IS the last kernel output, bit for bit:
-        # every native prognostic (C-grid faces; the north-pole v face is
-        # not carried and stays 0) and the moisture
+        # (spy.check: every execution carried T, u, v, p_s AND q_v,
+        # latitude-banded -- the kernels were built advect_moisture=True)
+        # the driver's final state IS the last kernel output, bit for bit
+        # (dtype, shape, bytes): every native prognostic (C-grid faces; the
+        # north-pole v face is not carried and stays 0) and the moisture
         last, st = spy._last, d.state
+        assert st.v_f.data.shape[0] == last.v.shape[0] + 1, what
         for k, nat in (("T", st.T.data), ("p_s", st.p_s.data),
                        ("u", st.u_f.data), ("v", st.v_f.data[:-1]),
                        ("q_v", d.tracers["q_v"])):
-            assert np.array_equal(np.asarray(getattr(last, k)),
-                                  np.asarray(nat)), (what, k)
+            a, b = np.asarray(getattr(last, k)), np.asarray(nat)
+            assert (a.dtype, a.shape) == (b.dtype, b.shape), (what, k)
+            assert a.tobytes() == b.tobytes(), (what, k)
         assert not np.any(np.asarray(st.v_f.data[-1])), what
         spy.reset()
 

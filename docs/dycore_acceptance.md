@@ -424,10 +424,10 @@ tier 1.
       transport-off and dry-T_rho controls, serial agreement; fails with
       the band step's moisture wiring reverted; on every run each kernel
       execution is recorded: all steps advanced on 2 devices, every
-      prognostic output (T, u, v, p_s, q_v) split into equal latitude
-      bands, each step's input the previous step's output, and the
-      driver's final native state and q_v bit-equal to the last kernel
-      output). Dry default: pinned by
+      prognostic output (T, u, v, p_s, and q_v on the moist kernel) present
+      and split into equal latitude bands, each step's input the previous
+      step's output, and the driver's final native state and q_v
+      byte-identical (dtype, shape, bytes) to the last kernel output). Dry default: pinned by
       tests/parallel/test_latlon_dry_default_digests.py -- SHA-256 of
       every native final array of a dry Held-Suarez and a dry
       gray-radiation deck (4 steps) on latlon_cgrid x {compiled,
