@@ -1,0 +1,87 @@
+# LandBench P4c — Earthdata downloads — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
+
+**Goal:** Download MODIS albedo, LST, snow cover (native 0.05° CMG subset), CERES SYN1deg-Day and OCO-2 Lite SIF
+with an Earthdata login, raw values with provenance, within ~0.7 TB of free quota.
+
+**Architecture:** One script per product family under `scripts/data/landbench/download/`, reusing `_common.py`
+(`fetch`, manifests, batch sidecars). Granule lists from NASA CMR (anonymous search API); file GET with the
+Earthdata login in `~/.netrc` (never in code, logs, manifests or sbatch files). Each granule: download to a
+temp file → extract the listed fields as served (no rescale, no QC masking) → write into a per-product store →
+record provenance → delete the raw file. Runs only via sbatch `--account=glab`.
+
+**Spec:** `docs/superpowers/specs/2026-12-10-landbench-design.md`
+**Source survey:** `/burg/glab/users/pg2328/landbench_inv/sources_p4.md`, `sources_p4b.md`
+
+## Global Constraints
+- User 2026-12-14: MODIS albedo/LST/snow stored at native 0.05°, subset of fields + raw QC, land only, raw
+  files deleted after extraction. CERES target = `CER_SYN1deg-Day_Terra-Aqua-NOAA20` Edition4B (daily, 1°); no EBAF.
+- Collections (CMR, verified 2026-12-14): MCD43C3 061 (C2532068039-LPCLOUD), MOD11C1 061 (C2565788888-LPCLOUD),
+  MYD11C1 061 (C2565794038-LPCLOUD), MOD10C1 61 (C3044686669-NSIDC_CPRD), MYD10C1 61 (C3091262825-NSIDC_CPRD),
+  OCO2_L2_Lite_SIF 11r (C2248652649-GES_DISC), CER_SYN1deg-Day_Terra-Aqua-NOAA20 Edition4B. Period 2000-01-01..2023-12-31
+  clipped to each product's start.
+- Values stored as served (integer codes + the product's scale/offset/fill recorded in attrs); QC stored raw.
+  No gap filling, no QC masking at this stage (masking is P2).
+- Credentials: only via `~/.netrc` (mode 600). A test asserts no credential string or `.netrc` content is written.
+- Quota: after the first full year of each MODIS product, stop and report measured bytes/year before the rest.
+- Every new .py gets a direct test (mocked HTTP + a tiny synthetic HDF/NetCDF fixture). No python on the login node.
+- Reviews: codex AND GLM on every task and every fix round. Detail choices: author+GLM+codex majority.
+
+## Voted detail choices (author / GLM / codex, 2026-12-14)
+- V1 MODIS land mask (a, 2-1; GLM b): ERA5 lsm>0 at 0.25° (same rule as the ERA5 store) expanded to its 25 native
+  0.05° sub-cells, with explicit grid registration (both grids cell-centred; MODIS CMG row 0 = 90..89.95 N, col 0 =
+  180..179.95 W; ERA5 lon 0..359.75) and longitude wrapping tested. CERES 1°: a 1° cell is kept if any of its 16 ERA5
+  0.25° cells has lsm>0.
+- V2 fields (list kept, names corrected on a real granule): MCD43C3 Albedo_BSA/WSA_{shortwave,vis,nir}, BRDF_Quality,
+  Percent_Snow, Percent_Inputs, Local_Solar_Noon (store attr notes the 16-day retrieval window centred on the nominal
+  day). M[OY]D11C1 LST_Day_CMG, LST_Night_CMG, QC_Day, QC_Night, Day_view_time, Night_view_time, Day_view_angl,
+  Night_view_angl, Clear_sky_days, Clear_sky_nights (raw bit fields; check case on both sensors). M[OY]D10C1
+  Day_CMG_Snow_Cover, Day_CMG_Clear_Index, Day_CMG_Cloud_Obscured, Snow_Spatial_QA (special codes kept). CERES
+  SYN1deg-Day: adjusted surface SW down/up and LW down/up, all-sky and clear-sky (exact variable names and clear-sky
+  definition recorded from the granule; check one granule = one day before assuming it). OCO-2: land soundings with
+  sounding ID, time (units/calendar kept), lat, lon, SIF_740nm/757nm/771nm and their uncertainties, Daily_SIF_740nm,
+  Quality_Flag, cloud flag, IGBP index, footprint vertices (order kept) — exact case-sensitive group paths from the
+  granule. Any listed field absent → STOP and report.
+- V3 format (kept + ownership): MODIS + CERES zarr `(time, cell)` per product/sensor, 1-day chunks, zstd, `day_status`
+  uint8 (0 unwritten, 1 ok, 2 granule absent after a COMPLETE CMR search); array jobs own disjoint whole chunks incl.
+  the status chunks (status array chunked to match each job's range); write order data → provenance → status. OCO-2
+  monthly NetCDF published atomically (temp + rename).
+- V4 duplicate granules for one day (a, unanimous): raise, listing both titles, granule IDs and production timestamps;
+  repeated search records of one granule ID are not duplicates.
+
+## Review Focus
+1. Earthdata redirect/auth failure returns an HTML login page with HTTP 200 → detected, never parsed as HDF.
+2. Granule absent for a day (known MODIS outages) → `day_status` 2, listed, never zero-filled.
+3. Interrupted job → resumes from `day_status`; temp raw file never left behind as data; raw deleted only after
+   the day's store write and status commit.
+4. HDF fill / scale attributes differ between granules → raise (stores keep one scale per field).
+5. CMR returns two granules for one day → raise (V4); CMR paging complete before any day gets status 2; transient
+   CMR/HTTP failures retried, never turned into status 2.
+6. Raw dtype/signedness/fill/scale read with automatic decoding OFF (HDF4 via pyhdf or the repo's reader, NetCDF with
+   mask_and_scale=False) and identical across granules; raw-to-store parity checked on fill, QC bits, coastal cells.
+7. Credentials never appear in logs, manifests, exceptions or redirect URLs; truncated payload detected before extraction.
+8. OCO-2: daily counts total / kept / water / unknown-IGBP logged; IGBP water and unknown codes verified on a granule.
+9. Quota: before full runs, budget all MODIS streams + CERES + OCO-2 + peak temp space at the planned array concurrency.
+
+---
+
+### Task 1: shared Earthdata helpers + MODIS CMG stores (MCD43C3, MOD/MYD11C1, MOD/MYD10C1)
+**Files:** `scripts/data/landbench/download/earthdata.py` (CMR granule search, authenticated fetch via `_common.fetch`
+with netrc session), `scripts/data/landbench/download/modis_cmg.py`, `scripts/cluster/landbench/earthdata.sbatch`,
+test `tests/land/unit/landbench/test_earthdata.py`.
+**Interfaces:** `cmr_granules(concept_id, start, end) -> list[dict(title, url, size_mb, day)]`;
+`modis_cmg.run(product, store, start, end, keep_raw=False)`; store path `/burg/glab/projects/LandBench/raw/modis_cmg/<SHORTNAME>.zarr`.
+- [ ] Step 1: fetch one granule per product via sbatch, print SDS names/dtypes/attrs; confirm V2 names.
+- [ ] Tests: CMR paging; HTML-200 login page rejected; duplicate-day granules raise; absent day → status 2;
+      resume skips status-1 days; raw temp deleted after commit; differing scale attr raises; no credential in outputs.
+- [ ] Implement; smoke one month per product via sbatch; compare 3 cells against the HDF directly.
+- [ ] One full year per product → report bytes/year → full run (array by year).
+
+### Task 2: CERES SYN1deg-Day and OCO-2 Lite SIF
+**Files:** `scripts/data/landbench/download/{ceres_syn1deg,oco2_sif}.py`, tests in `tests/land/unit/landbench/test_earthdata.py`.
+**Interfaces:** reuse `earthdata.cmr_granules`; CERES store `/burg/glab/projects/LandBench/raw/ceres_syn1deg_day.zarr`;
+OCO-2 `/burg/glab/projects/LandBench/raw/oco2_sif/oco2_LtSIF_<YYYYMM>.nc`.
+- [ ] Step 1: one granule each; confirm V2 names.
+- [ ] Tests as Task 1 plus: OCO-2 water soundings dropped by IGBP rule only; sounding count per day recorded.
+- [ ] Implement; smoke one month each; full run via sbatch.
