@@ -197,6 +197,13 @@ The stock enters as `jnp.clip(N_i, 0.0)`, whose derivative at the tie is 0.5,
 so the residue's derivative is `1 - 0.5 omsm = 0.5` instead of the right-hand
 `1 - omsm = 1e-5` (the left-hand one is 1).  In the saved call the incoming
 `N_i` tangent at that level was exactly 0, so this path carried nothing.
+Whole field, all 27 saved calls of that (pre-fix) step
+(`probes/ni_tie_census.py`, `runs/ni_tie_census_29738503.txt`): 18515 to
+169943 cells per call hold ice mass with `N_i = 0` exactly, none with
+`N_i < 0`; at most 38930 of them receive a nonzero `N_i` tangent, and the
+largest such tangent is 6.1e-5 while the field maximum is 3.5e14.  At 1881.6
+per unit that is 0.1 against an ice-number-tendency tangent of 5.9e4 after
+the fix, so the tie is not an amplifier on this state.
 
 Scope check (same saved state, all 589824 cells of call 7, forward replay
 with a spy on `div_gated_tangent`; `runs/gate_census_*`): cells where a gate
