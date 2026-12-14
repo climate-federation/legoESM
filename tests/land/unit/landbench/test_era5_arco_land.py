@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import pathlib
 
 import numpy as np
@@ -512,3 +513,67 @@ def test_interrupted_block_is_redone_with_correct_values(m, tmp_path, monkeypatc
         ref = ds[v].values.reshape(48, -1)[:, idx]
         assert np.abs(st[v].values - ref).max() <= m.PACK[v][0] / 2 * (1 + 1e-6) + 1e-6
     assert m.audit(path) == []
+
+
+# ---- task 4: finite values outside the pack range ----
+U10 = "10m_u_component_of_wind"
+V3 = VARS + [U10]
+T48 = pd.date_range("2000-01-01", "2000-01-02T23", freq="h")
+
+
+def _ds_u10(bad=-196.8, hour=30, cell=(1, 2)):
+    ds = _ds()
+    u = np.full((48, 3, 4), 3.0, np.float32)
+    u[hour, cell[0], cell[1]] = bad  # (1, 2) is store cell 1
+    return ds.assign({U10: (("time", "latitude", "longitude"), u)})
+
+
+def _oor_store(m, tmp_path, ds):
+    idx = m.land_index(ds.land_sea_mask.isel(time=0).values)
+    path = tmp_path / "o.zarr"
+    m.create_store(path, ds, V3, idx, T48, source="synthetic", fingerprint="fp")
+    m.fill_range(path, ds, V3, idx, "2000-01-01", "2000-01-02T23", source="synthetic", fingerprint="fp", threads=2)
+    return path, idx
+
+
+def test_out_of_range_value_is_fill_at_that_cell_only_and_recorded(m, tmp_path):
+    ds = _ds_u10()
+    path, idx = _oor_store(m, tmp_path, ds)
+    g = zarr.open_group(path)
+    u = g[U10][:]
+    assert u[30, 1] == m.FILL and (np.delete(u.ravel(), 30 * 3 + 1) == m.pack(U10, np.array([3.0]))[0]).all()
+    st = xr.open_zarr(path, consolidated=False)
+    for v in VARS:
+        assert np.abs(st[v].values - ds[v].values.reshape(48, -1)[:, idx]).max() <= m.PACK[v][0] / 2 * (1 + 1e-6) + 1e-6
+    assert (g["hour_status"][:] == m.OK).all()
+    rec = [{"hour": "2000-01-02T06:00", "var": U10, "cell": 1, "value": float(np.float32(-196.8))}]
+    assert json.loads((path / "out_of_range" / "2000-01-01T00.json").read_text()) == rec
+    assert m.audit(path, V3) == []
+    assert zarr.open_group(path).attrs["out_of_range_values"] == rec
+    g["hour_status"][:] = 0  # block redone from a clean source: stale sidecar removed
+    m.fill_range(path, _ds_u10(bad=3.0), V3, idx, "2000-01-01", "2000-01-02T23", source="synthetic", fingerprint="fp")
+    assert not (path / "out_of_range" / "2000-01-01T00.json").exists()
+    assert m.audit(path, V3) == [] and zarr.open_group(path).attrs["out_of_range_values"] == []
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_non_finite_value_in_ok_hour_still_fatal(m, tmp_path, bad):
+    ds = _ds_u10(bad=bad)
+    with pytest.raises(ValueError, match="pack range or NaN"):
+        _oor_store(m, tmp_path, ds)
+    assert (zarr.open_group(tmp_path / "o.zarr")["hour_status"][:] == 0).all()
+    assert not (tmp_path / "o.zarr" / "out_of_range").exists()
+
+
+def test_audit_raises_if_recorded_position_is_not_fill(m, tmp_path):
+    path, _ = _oor_store(m, tmp_path, _ds_u10())
+    zarr.open_group(path)[U10][30, 1] = np.int16(5)
+    with pytest.raises(RuntimeError, match="does not hold FILL"):
+        m.audit(path, V3)
+
+
+def test_audit_raises_on_unrecorded_fill_in_ok_hour(m, tmp_path):
+    path, _ = _oor_store(m, tmp_path, _ds_u10())
+    (path / "out_of_range" / "2000-01-01T00.json").unlink()
+    with pytest.raises(RuntimeError, match="FILL code inside an OK hour"):
+        m.audit(path, V3)

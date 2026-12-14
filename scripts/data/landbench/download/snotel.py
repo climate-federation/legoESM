@@ -6,6 +6,8 @@ Null values are kept as blank value with their qcFlag. A batch file is reused on
 --network SCAN: same AWDB endpoint for the SCAN soil-climate network, element SMS:* (daily soil moisture, every
 sensor depth; unit must be "pct" volumetric, stored as value_pct as served, heightDepth kept raw in column
 height_depth; AWDB gives it in inches, negative below surface). Output <out>/scan_daily_<batch>.csv.
+SCAN stations whose metadata has no stationElements are downloaded without the expected-depth audit (no
+stationElements key in stations.json) and listed in manifest `stations_without_metadata`.
 Run: snotel.py --out DIR [--limit-stations N] [--network SNTL|SCAN]"""
 from __future__ import annotations
 
@@ -100,7 +102,7 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
     out.mkdir(parents=True, exist_ok=True)
     stations = snotel_stations(session, network)[:limit]
     prev = read_manifest_rows(out)
-    files, nodata, nodepth = [], [], []
+    files, nodata, nodepth, nometa = [], [], [], []
     for i in range(0, len(stations), BATCH):
         trip = [s["stationTriplet"] for s in stations[i:i + BATCH]]
         p = out / f"{prefix}_daily_{i // BATCH:03d}.csv"
@@ -111,7 +113,9 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
                 "stationTriplets": ",".join(trip), "returnStationElements": "true", "activeOnly": "false"}, session=session)}
             for st in stations[i:i + BATCH]:
                 if "stationElements" not in meta.get(st["stationTriplet"], {}):
-                    raise FetchError(f"{st['stationTriplet']}: station metadata has no stationElements (audit impossible)")
+                    nometa.append(st["stationTriplet"])  # downloaded; expected-depth audit skipped (no depths)
+                    st.pop("stationElements", None)
+                    continue
                 st["stationElements"] = meta[st["stationTriplet"]]["stationElements"]
             sleep(PAUSE_S)
         rec = batch_current(p, params)
@@ -131,7 +135,7 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
         files.append(file_entry(p, f"{BASE}/data", prev.get(p.name), stations=trip))
     write_atomic(out / "stations.json", json.dumps(stations))  # only after every batch succeeded; SCAN: with stationElements
     files.append(file_entry(out / "stations.json", f"{BASE}/stations", prev.get("stations.json")))
-    extra = ({"unit_conversion": None, "expected_depths_without_series": nodepth,
+    extra = ({"unit_conversion": None, "expected_depths_without_series": nodepth, "stations_without_metadata": nometa,
               "note": "SMS = daily soil moisture, percent volumetric, one series per sensor depth "
              "(height_depth, inches below surface as negative), as served; no conversion"} if scan else
              {"unit_conversion": {"in_to_mm": IN_TO_MM},
