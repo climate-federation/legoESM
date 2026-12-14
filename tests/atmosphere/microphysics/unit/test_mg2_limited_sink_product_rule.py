@@ -111,6 +111,9 @@ def test_overflowed_ratio_gives_the_unlimited_derivative():
         assert float(f(y)) == float(y)
         assert float(jax.grad(f)(y)) == 1.0
         assert float(jax.jit(jax.grad(f))(y)) == 1.0
+        assert float(jax.hessian(f)(y)) == 0.0                       # curvature of y -> y
+        assert float(jax.jit(jax.hessian(f))(y)) == 0.0
+        assert float(jax.jvp(jax.grad(f), (y,), (jnp.ones((), dtype),))[1]) == 0.0
 
 
 def test_idle_limiter_passes_no_cotangent_to_stock_source_or_sink():
@@ -121,6 +124,8 @@ def test_idle_limiter_passes_no_cotangent_to_stock_source_or_sink():
     for fn in (_product, _gated):
         ct = jax.vjp(fn, *args)[1](jnp.asarray(jnp.inf))
         assert np.isposinf(float(ct[0])) and [float(c) for c in ct[1:]] == [0.0, 0.0, 0.0], (fn, ct)
+    hess = jax.hessian(_product, argnums=(0, 1, 2, 3))(*args)
+    assert all(np.all(np.isfinite(np.asarray(h))) for row in hess for h in row), hess
     unl = tuple(map(jnp.asarray, (0.2, 5.0e3, 0.1, 0.2)))       # sink present, r >> 1
     ct = jax.vjp(_product, *unl)[1](jnp.asarray(jnp.inf))
     assert np.isposinf(float(ct[0])) and [float(c) for c in ct[1:]] == [0.0, 0.0, 0.0], ct
