@@ -13791,7 +13791,9 @@ class ModelDriver:
         #1353).  A chained
         launcher must therefore pass ``--days = TARGET - latest_checkpoint_day``
         (remaining days) for each link — see
-        ``run_amip_mpas_100yr_gpu.sbatch``.  The cube/lat-lon paths use
+        ``run_amip_mpas_100yr_gpu.sbatch``.  (``run_coupled --resume`` takes
+        ``--days`` as the absolute target and converts it before calling
+        this loop.)  The cube/lat-lon paths use
         ``range(start_step, n_steps_total)`` and treat ``--days`` as total;
         do not copy their launcher convention here.
         """
@@ -18224,8 +18226,11 @@ class ModelDriver:
                 self._write_momentum_budget(_ckpt_day, start_step + step + 1)
                 self._write_mpas_monthly_means(_ckpt_day, start_step + step + 1)
                 # Wallclock-aware clean exit for long HPC dependency chains --
-                # only on a physics-window boundary (see the restart guard).
-                if (start_step + step + 1) % PHYS_UPDATE_STEPS == 0:
+                # only on a physics-window boundary (see the restart guard),
+                # and never on the last step: the run ends there anyway and
+                # must still finalize (a resume AT the target runs nothing).
+                if ((start_step + step + 1) % PHYS_UPDATE_STEPS == 0
+                        and step + 1 < n_steps_total):
                     self._maybe_wallclock_exit(
                         _ckpt, start_step + step + 1, _ckpt_day)
 
@@ -18317,8 +18322,12 @@ class ModelDriver:
             _ts["sst"], _ts["sic"] = ([v] for v in self._mpas_sst_sic_means(
                 _sst_day, _sic_day))
         # One writer: ranks must not race on the shared timeseries.npz /
-        # results.txt.  The published series are rank 0's.
-        if getattr(self, "_mpi_rank", None) in (None, 0):
+        # results.txt.  The published series are rank 0's.  A zero-step run
+        # (a resume already at its target) keeps the series it would replace,
+        # and writes one only if the finished run died before writing it.
+        if (getattr(self, "_mpi_rank", None) in (None, 0)
+                and (n_steps_total > 0 or not (
+                    Path(self._output_dir) / "timeseries.npz").exists())):
             self._save_lightweight_timeseries(_ts, run_status, t_start)
         return run_status
 

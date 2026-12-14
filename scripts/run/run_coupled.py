@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import sys
 import time
 from pathlib import Path
@@ -683,6 +684,69 @@ def _find_latest_checkpoint(output_dir):
             best, best_day = p, d
     return best, best_day
 
+
+def _atm_lane_counts_days_this_job(atm_config):
+    """True when ``ModelDriver.run`` dispatches to ``_run_column`` (the MPAS
+    loop and the column lane), whose ``days`` is days THIS job advances from
+    the loaded state; the other lanes read ``days`` as the total.  Mirrors
+    the dispatch order in ``ModelDriver.run``."""
+    if atm_config.dycore.column_lane:
+        return True
+    return (atm_config.dycore.discretization != "fv3_duo"
+            and atm_config.grid.grid_type == "mpas")
+
+
+def _resume_days_this_job(target_days, elapsed_days, dt,
+                          counts_days_this_job):
+    """``--days`` on run_coupled is the ABSOLUTE target (days since the
+    atmosphere's start day) on every lane.  Return the ``days`` the
+    atmosphere config must carry for a resume ``elapsed_days`` after the start
+    day (counted from the checkpoint's day; each lane's own clock check still
+    refuses a checkpoint written at another ``dt``):
+    the target itself on total-days lanes, the days left on the MPAS/column
+    loop.  A checkpoint AT the target leaves zero steps, so the run still
+    passes through the lane's clock checks and end-of-run finalization (a
+    chain killed after its last checkpoint completes there).  A checkpoint past
+    the target raises: a launcher still passing days REMAINING (the old
+    run_coupled convention on MPAS) must fail loudly, not end its chain."""
+    steps_left = (int(target_days * 86400.0 / dt)
+                  - round(elapsed_days * 86400.0 / dt))
+    if steps_left < 0:
+        raise ValueError(
+            f"--resume: the checkpoint (elapsed day {elapsed_days:g}) is "
+            f"past --days {target_days}.  run_coupled "
+            f"--days is the ABSOLUTE target day on every lane; a launcher "
+            f"passing days remaining (the old MPAS convention) must pass the "
+            f"target instead.")
+    if not counts_days_this_job:
+        return target_days
+    # _run_column takes int(days * 86400 / dt) steps: nudge the float up until
+    # that truncation gives exactly steps_left (a one-step shortfall would
+    # leave the next link a fraction of a step that truncates to zero).
+    days = steps_left * dt / 86400.0
+    while int(days * 86400.0 / dt) < steps_left:
+        days = math.nextafter(days, math.inf)
+    return days
+
+
+def _resume_from_checkpoint(driver, args, ckpt, atm_start_day):
+    """Load ``ckpt`` (atmosphere + coupled state) into a set-up ``driver`` and
+    set the atmosphere's ``days`` for this job from the absolute ``args.days``.
+    Returns the loaded ``(step, day)``."""
+    import os
+    step, day = driver._atm.load_checkpoint(ckpt)
+    elapsed = day - atm_start_day
+    driver.load_coupled_checkpoint(float(elapsed), checkpoint_dir=args.output,
+                                   required=True, atm_step=step)
+    logger.info("  RESUME from %s: step=%d, day=%.1f (elapsed %.1f) -> "
+                "integrating to day %d", os.path.basename(ckpt),
+                step, day, elapsed, args.days)
+    acfg = driver._atm.config
+    driver._atm.config = acfg._replace(days=_resume_days_this_job(
+        args.days, elapsed, acfg.dycore.dt,
+        _atm_lane_counts_days_this_job(acfg)))
+    return step, day
+
 def build_parser():
     """Build the run_coupled argument parser (exposed for CLI round-trip tests)."""
 
@@ -698,6 +762,11 @@ def build_parser():
     # branches are keyed on them); run_amip's other spellings stay refused.
     next(a for a in parser._actions if a.dest == "grid_type").choices = list(
         _COUPLED_DISCRETIZATION)
+    next(a for a in parser._actions if a.dest == "days").help = (
+        "ABSOLUTE target day (days since the start day) on every grid, also "
+        "with --resume: a resumed link runs only the days left (none at the "
+        "target) and refuses a checkpoint past it.  Do not pass days "
+        "remaining.")
     _alias(parser, "resolution", "-n")
     _alias(parser, "output", "-o")
     _alias(parser, "use_polar_filter", "--polar-filter", "--no-polar-filter")
@@ -1609,20 +1678,12 @@ def main(argv=None, *, build_only=False):
     # as it was.
     start_step, start_day = 0, None
     if getattr(args, "resume", False):
-        import os
         if ckpt is None:
             logger.info("  --resume: no checkpoint in %s; starting fresh",
                         args.output)
         else:
-            step, day = driver._atm.load_checkpoint(ckpt)
-            elapsed = day - getattr(atm_config, "start_day", 0.0)
-            driver.load_coupled_checkpoint(float(elapsed),
-                                           checkpoint_dir=args.output,
-                                           required=True, atm_step=step)
-            start_step, start_day = step, day
-            logger.info("  RESUME from %s: step=%d, day=%.1f (elapsed %.1f) -> "
-                        "integrating to day %d", os.path.basename(ckpt),
-                        step, day, elapsed, args.days)
+            start_step, start_day = _resume_from_checkpoint(
+                driver, args, ckpt, getattr(atm_config, "start_day", 0.0))
 
     # Coupled run manifest, written after setup so it records the component
     # configs the driver resolved there (config.resolved_physics), with every
