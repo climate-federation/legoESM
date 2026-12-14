@@ -120,6 +120,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_ice_lambda_bounds,
     mg2_ice_sedimentation,
     mg2_ice_slope,
+    mg2_limited_sink,
     mg2_qi_conservation_ratio,
     div_gated_tangent,
     mg2_snow_number_limiter,
@@ -1971,16 +1972,15 @@ def morrison_microphysics(
             # approved smooth min at sharpness 100.  nsubi = 0.
             _nisrc = (dN_i_nuc + nsacwi
                       + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
-            # Gradient gate keys on the stock N_i (a number) against the mass
-            # threshold, so it practically never closes here: keying it on
-            # q_i instead was MEASURED to bring the physics-call adjoint back
-            # to 1e75 (stopping only the factor's derivative breaks the exact
-            # sink x (stock/sink) cancellation and exposes nprci's own
-            # derivative at near-zero q_i; .physics-validator/
-            # mg2_absent_gradient_gate/README.md, section 5).
-            dN_i_autoconv = nprci_ferrier * mg2_qi_conservation_ratio(
-                jnp.clip(N_i, 0.0), _nisrc, nprci_ferrier, dt, _MG2_OMSM,
-                width=1.0 / MG2_CAP_SHARPNESS)
+            # The limited sink with its exact product derivative
+            # (mg2_limited_sink): a gate on the factor alone drops the
+            # sink x (stock/sink) cancellation, and the gate keyed on the
+            # stock N_i closed exactly at N_i = 0 with q_i > 0, where the
+            # post-process number then carried a tangent 1e5 too large
+            # (.physics-validator/mg2_absent_gradient_gate/README.md, s. 6).
+            dN_i_autoconv = mg2_limited_sink(
+                nprci_ferrier, jnp.clip(N_i, 0.0), _nisrc, nprci_ferrier, dt,
+                _MG2_OMSM, width=1.0 / MG2_CAP_SHARPNESS)
         else:
             dN_i_autoconv = jnp.minimum(nprci_ferrier * qi_scale,
                                         jnp.clip(N_i, 0.0) / jnp.clip(dt, 1.0))

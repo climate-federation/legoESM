@@ -6,6 +6,7 @@ Morrison, Thompson, Kessler) to avoid duplicating identical physics code.
 
 from __future__ import annotations
 
+import functools
 import math
 
 import jax
@@ -2773,6 +2774,59 @@ def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):
         # 0 * inf = NaN, T31 CAM6 spectral run 2026-12-01).
         return jnp.maximum(smooth_min(jnp.ones_like(r), r, 1.0 / width), 0.0)
     return jnp.where((snk - src) * dt > q_avail, r, 1.0)
+
+
+def _limit_ratio_and_factor(x, y, omsm, sharpness):
+    """``(has, r, F)`` of the smooth conservation factor: ``r = omsm x / y``
+    (the 1e30 sentinel where the sink ``y <= 1e-30``) and ``F = max(smooth_min(
+    1, r), 0)``, the same operations as :func:`mg2_qi_conservation_ratio`."""
+    has = y > 1.0e-30
+    r = jnp.where(has, x / jnp.where(has, y, 1.0) * omsm, 1.0e30)
+    return has, r, jnp.maximum(smooth_min(jnp.ones_like(r), r, sharpness), 0.0)
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(3, 4))
+def _smooth_limited_sink(s, x, y, omsm, sharpness):
+    return s * _limit_ratio_and_factor(x, y, omsm, sharpness)[2]
+
+
+@_smooth_limited_sink.defjvp
+def _smooth_limited_sink_jvp(omsm, sharpness, primals, tangents):
+    # d(s F(r)) = F ds + (s/y) F'(r) (omsm dx - r dy): every factor is bounded
+    # (s/y in [0, 1] for a part s of the sink y, F and F' in [0, 1], r F'(r)
+    # decays exponentially past r = 1), with no division by a small stock.
+    s, x, y = primals
+    ds, dx, dy = tangents
+    has, r, _ = _limit_ratio_and_factor(x, y, omsm, sharpness)
+    f, df = jax.jvp(lambda r_: jnp.maximum(
+        smooth_min(jnp.ones_like(r_), r_, sharpness), 0.0), (r,), (jnp.ones_like(r),))
+    share = jnp.where(has, s / jnp.where(has, y, 1.0), 0.0)
+    return s * f, f * ds + share * df * (omsm * dx - jnp.where(has, r, 0.0) * dy)
+
+
+def mg2_limited_sink(s, q_avail, src, snk, dt, omsm, width):
+    """The limited sink ``s * mg2_qi_conservation_ratio(q_avail, src, snk, dt,
+    omsm, width)`` (forward bitwise that product, smooth form ``width > 0``
+    only), ``s`` being ``snk`` or one of its parts, with the EXACT derivative
+    of the product as one rule::
+
+        d(s F(r)) = F ds + (s/snk) F'(r) (omsm d(q_avail/dt + src) - r d snk)
+
+    No gate: nothing is divided by the stock, and ``s/snk``, ``F``, ``F'`` and
+    ``r F'(r)`` are bounded, so the ``snk x (stock/snk)`` cancellation that a
+    gated FACTOR loses is kept.  Where ``snk <= 1e-30`` the factor is 1 and
+    the derivative is ``ds``.
+
+    Why (measured 2026-12-14, T63 L32 ERA5 column, fp64): with the factor's
+    tangent gated on the stock (:func:`div_gated_tangent`), the ice-number
+    limiter at ``N_i = 0`` exactly and ``q_i = 1e-6`` kept ``F d(snk)`` alone;
+    the post-process number ``(1 - omsm)(N_i + src dt)`` then carried a
+    tangent ``1/(1 - omsm) = 1e5`` times too large (finite difference -3.106e4
+    against AD -3.106e9 for d(dN_i/dt)/d(q_i)), sized the ice fall speed, and
+    compounded to tangent/primal 1e13 within one model step."""
+    if not width > 0.0:
+        raise ValueError(f"mg2_limited_sink: smooth form only, width must be > 0, got {width!r}")
+    return _smooth_limited_sink(s, q_avail / dt + src, snk, omsm, 1.0 / width)
 
 
 def ice_autoconversion_mg2(q_i, N_i, lami, dcs, T, cold_width_K):
