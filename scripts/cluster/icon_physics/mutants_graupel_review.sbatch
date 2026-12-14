@@ -40,9 +40,9 @@ if [ -n "${R2:-}" ]; then  # round 2 (codex review of 38057edc3e): one mutant pe
 mutant M11_revert_flag_structure $T1 flag_mismatch_raises_under_jit "$(sub "'$MOD'" "'(\"rain_n0_variable\" in coefs) != bool(lvariable_rain_n0)'" "'False'")"
 mutant M12_revert_empty_k_flux_reset $T1 empty_range "$(sub "'$MOD'" "'    if k_start >= nlev:      # ICON still'" "'    if k_start >= nlev:\n        return f\n    if False:      # ICON still'")"
 mutant M13_revert_qnc3d_optional $T1 qnc3d_optional "$(sub "'$MOD'" "'+ ((\"qnc3d\",) if use3dcdnc else ())'" "'+ (\"qnc3d\",)'")"
-mutant M14_revert_n0_multiplier $T2 rain_n0_multiplier "$(sub "'$MOD'" "'    if not sw.diff:\n        return sw.min(1.0'" "'    if True:\n        return sw.min(1.0'")"
+mutant M14_revert_n0_multiplier $T2 rain_n0_multiplier "$(sub "'$MOD'" "'    if sw.w[\"limiter_rel_width\"] == 0:\n        return sw.min(1.0'" "'    if True:\n        return sw.min(1.0'")"
 mutant M15_revert_snow_cap_blend $T2 snow_deposition "$(sub "'$MOD'" "'    return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))'" "'    return _w(sw.gt(\"comparison_rel_width\", ssdep > 0.0, ssdep, 1e-3), sw.min(ssdep, cap), ssdep)'")"
-mutant M16_revert_zero_band_passthrough $T2 zero_species "$(sub "'$MOD'" "'    return jnp.where(scale == 0.0, x, p) if sw.diff else p'" "'    return p'");$(sub "'$MOD'" "'        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.diff else _fmax(0.0, q)'" "'        return _fmax(0.0, q)'")"
+mutant M16_revert_zero_band_passthrough $T2 zero_species "$(sub "'$MOD'" "'    return jnp.where(scale == 0.0, x, p) if sw.w[\"positive_part_rel_width\"] > 0 else p'" "'    return p'");$(sub "'$MOD'" "'        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.w[\"positive_part_rel_width\"] > 0 else _fmax(0.0, q)'" "'        return _fmax(0.0, q)'")"
 echo "MUTANTS_DONE"; exit 0
 fi
 [ -n "${ONLY_M:-}" ] || {

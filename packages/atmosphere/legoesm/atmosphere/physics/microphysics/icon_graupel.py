@@ -52,7 +52,10 @@ ICON's IF form, never above the cap; vote V11); the rain-N0 multiplier
 with 1 where f >= 1 (config-only branch, hard; votes V13, V13r); the
 ``MAX(0, .)`` clips of the updated mixing ratios return ``x`` itself where their
 band is empty (``x == 0`` exactly: value 0, derivative 1; vote V14), and the
-second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise.  Kept
+second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise.  These
+three are active with the width field whose smoothing causes the defect
+(comparison, limiter, positive part; vote V18), so the other fields' one-field
+gap measurements keep their graph.  Kept
 hard because inert on its reachable domain: the ``ddt_tend_q*`` MAX (updated
 q >= 0).
 
@@ -586,8 +589,8 @@ def _rain_n0_multiplier(sw, factor, x):
     branch, hard), else the identical MAX(factor, MIN(1, x)), smooth in x.  The
     smooth MIN of the tied operands gave 0.9975 at factor 1 (vote V13), and
     MAX(MIN(1, factor), MIN(1, x)) still tied at x >= 1 (1.0025, job 11739329;
-    vote V13r)."""
-    if not sw.diff:
+    vote V13r).  Active with limiter smoothing, the source of the tie (vote V18)."""
+    if sw.w["limiter_rel_width"] == 0:
         return sw.min(1.0, sw.max(factor, x))
     return jnp.where(factor >= 1.0, 1.0, sw.max(factor, sw.min(1.0, x)))
 
@@ -597,19 +600,21 @@ def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
     Differentiable mode: MIN(ssdep, MAX(cap, 0)), equal to ICON's (ssdep and zsvmax
     share the sign of qv - qsat_ice and zsvidep <= zsvmax, so the cap is >= 0
     where ssdep > 0) and never above the cap; the IF blended with a fractional
-    sign weight let the uncapped rate through (vote V11)."""
+    sign weight let the uncapped rate through (vote V11).  Active with comparison
+    smoothing, the source of the fractional weight (vote V18)."""
     cap = zsvmax - zsvidep
-    if not sw.diff:
-        return _w(ssdep > 0.0, _fmin(ssdep, cap), ssdep)
+    if sw.w["comparison_rel_width"] == 0:
+        return _w(ssdep > 0.0, sw.min(ssdep, cap), ssdep)
     return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))
 
 
 def _clip_q(sw, hard, x, scale):
     """``MAX(0, x)`` of an updated mixing ratio.  Differentiable mode: where the
     band is empty (``scale == 0``, so ``x == 0`` exactly) ``x`` itself, value 0
-    with derivative 1 (vote V14); elsewhere :meth:`_Switches.pos`."""
+    with derivative 1 (vote V14); elsewhere :meth:`_Switches.pos`.  Active with
+    positive-part smoothing (vote V18)."""
     p = sw.pos(hard, x, scale)
-    return jnp.where(scale == 0.0, x, p) if sw.diff else p
+    return jnp.where(scale == 0.0, x, p) if sw.w["positive_part_rel_width"] > 0 else p
 
 
 def _level(c, opts, sw, carry, x):
@@ -991,7 +996,7 @@ def _level(c, opts, sw, carry, x):
     qc_new = qcg + zqct * zdt
     # the four species are already >= 0 (clip0): ICON's second MAX(0, .) is the identity there
     def max0(q):   # V14: the clip output is >= 0; at q == 0 pass q through (derivative 1)
-        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.diff else _fmax(0.0, q)
+        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.w["positive_part_rel_width"] > 0 else _fmax(0.0, q)
     out = dict(qr=max0(qrg), qs=max0(qsg), qi=max0(qig), qg=max0(qgg),
                t=tg + ztt * zdt,
                qv=_clip_q(sw, _fmax(0.0, qv_new), qv_new, jnp.abs(qvg) + jnp.abs(zqvt * zdt)),
