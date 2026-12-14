@@ -13,6 +13,7 @@ compared bitwise with the source before the source may be deleted; built in `<sr
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -40,6 +41,16 @@ STAGING_ID = ".staging_id"
 def _sid(store) -> str | None:
     f = pathlib.Path(store) / STAGING_ID
     return f.read_text() if f.exists() else None
+
+
+def _fingerprint(store) -> str:
+    """sha256 over (relative path, size, mtime_ns) of every file: any write to the source after verify changes it."""
+    root, h = pathlib.Path(store), hashlib.sha256()
+    for d, _, fs in sorted(os.walk(root)):
+        for f in sorted(fs):
+            st = os.stat(os.path.join(d, f))
+            h.update(f"{os.path.relpath(os.path.join(d, f), root)}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
 
 
 def marker_path(src) -> pathlib.Path:
@@ -116,6 +127,7 @@ def verify(src) -> dict:
     if not pathlib.Path(src).exists() or not sid:  # e.g. mid-swap: keep the record swap needs to resume
         raise RuntimeError(f"{src} or staging {rc_path(src)} (with {STAGING_ID}) missing; nothing to verify")
     marker.unlink(missing_ok=True)  # a failed re-verification must not leave an old pass behind
+    fp = _fingerprint(src)
     s, d = zarr.open_group(src, mode="r"), zarr.open_group(rc_path(src), mode="r")
     if set(s.array_keys()) != set(d.array_keys()):
         raise RuntimeError(f"arrays differ: {sorted(set(s.array_keys()) ^ set(d.array_keys()))}")
@@ -137,6 +149,9 @@ def verify(src) -> dict:
     rec = {"verified_utc": utcnow(), "git_sha": git_sha(), "src": str(pathlib.Path(src).resolve()), "staging_id": sid, "arrays": sorted(s.array_keys())}
     if _sid(rc_path(src)) != sid:
         raise RuntimeError(f"{rc_path(src)} replaced during verification")
+    if _fingerprint(src) != fp:
+        raise RuntimeError(f"{src} changed during verification")
+    rec["source_fingerprint"] = fp
     write_atomic(marker, json.dumps(rec))
     return rec
 
@@ -158,6 +173,8 @@ def swap(src) -> None:
         raise RuntimeError(f"{rc} missing")
     if _sid(rc) != rec["staging_id"]:
         raise RuntimeError(f"{rc} is not the store this record verified")
+    if src.exists() and _fingerprint(src) != rec.get("source_fingerprint"):
+        raise RuntimeError(f"{src} changed since verification; run verify again")
     if not src.exists() and old.exists():  # resume a swap killed between renames
         os.rename(rc, src)
         os.rename(f, done)

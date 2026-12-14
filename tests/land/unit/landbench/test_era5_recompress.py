@@ -244,3 +244,14 @@ def test_verify_mid_swap_keeps_record(m, tmp_path):
         m.verify(src)
     assert m.marker_path(src).exists()
     m.swap(src)
+
+
+def test_swap_refuses_after_source_written(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    zarr.open_group(src)["2m_temperature"][0, 0] = 1  # repair after verify
+    with pytest.raises(RuntimeError, match="changed since verification"):
+        m.swap(src)
+    assert src.exists() and not (tmp_path / "e.zarr.old").exists()
