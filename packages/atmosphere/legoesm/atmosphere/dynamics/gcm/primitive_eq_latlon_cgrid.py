@@ -2072,6 +2072,19 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             m_v = fourier_filter_3d(m_v, grid, polar_mask_v)
         du = m_u / interp_cell_to_uface(dp)
         dv = self.wall_v(m_v / interp_cell_to_vface_halo(dp), pole_v_bc_masks)
+        if is_tripolar(grid) or reads_stored_vface_metric(grid):
+            # KNOWN NON-CONSERVING PATH (#2862, vote D7 author B / codex A /
+            # GLM B): the TRiSK face-KE metrics exist for regular lat-lon
+            # geometry only, so on tripolar / stored-v-face-metric grids the
+            # momentum lift is mass-weighted but no heating closes the face
+            # KE (the pre-fix energy gap remains there).
+            import warnings
+            warnings.warn(
+                "lift_wind_increment: tripolar / stored-v-face-metric grid -- "
+                "physics wind increments are lifted WITHOUT the face-KE "
+                "heating, so energy is not closed against the face kinetic "
+                "energy (#2862)", stacklevel=2)
+            return du, dv, jnp.zeros_like(du_cell)
         u0, v0 = u_face.astype(du.dtype), v_face.astype(dv.dtype)
         dT_face = latlon_frictional_heating(
             u0 + 0.5 * du, v0 + 0.5 * dv, du, dv, grid)

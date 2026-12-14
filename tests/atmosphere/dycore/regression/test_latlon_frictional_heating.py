@@ -587,3 +587,31 @@ def test_rich_geometry_refused_at_construction(form, heating, match):
         phis=jnp.zeros((nj, ni)), tracers={})
     st1, _ = m._step_cgrid_impl(st, 60.0)
     assert bool(jnp.all(jnp.isfinite(st1.T)))
+
+
+def test_rich_geometry_physics_lift_known_gap():
+    """#2862 vote D7 (author B / codex A / GLM B): on a stored-metric grid the
+    physics wind lift has no face-KE metrics, so it warns and returns zero
+    heating (KNOWN NON-CONSERVING), but still lifts momentum mass-weighted
+    and runs (no NotImplementedError from the KE helper)."""
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as M
+    from legoesm.grids.latlon import create_beta_plane_cgrid_geometry
+    from legoesm.grids.operators_latlon_cgrid import interp_cell_to_uface
+    nj, ni, nl = 12, 16, 6
+    grid = create_beta_plane_cgrid_geometry(nj, ni, dx_m=1.0e5, f0=1.0e-4,
+                                            beta=1.0e-11)
+    coord = _coord("hybrid", nl)
+    m = M.CGridLatLonPrimitiveEquationModel(
+        grid, coord, _cfg(False, vertical_form="legacy", A_h=1.0e5))
+    p_s = 1.0e5 + 500.0 * jnp.sin(jnp.arange(ni))[None, :] * jnp.ones((nj, 1))
+    du_c = jnp.ones((nj, ni, nl)) * jnp.linspace(1.0, -1.0, nl)
+    with pytest.warns(UserWarning, match="WITHOUT the face-KE heating"):
+        du, dv, dT = m.lift_wind_increment(
+            du_c, jnp.zeros_like(du_c), jnp.zeros((nj, ni + 1, nl)),
+            jnp.zeros((nj + 1, ni, nl)), p_s)
+    assert float(jnp.max(jnp.abs(dT))) == 0.0
+    dp = coord.layer_thickness_dp(p_s)
+    want = interp_cell_to_uface(du_c * dp) / interp_cell_to_uface(dp)
+    assert float(jnp.max(jnp.abs(du - want))) < 1e-12
+    assert float(jnp.max(jnp.abs(du - interp_cell_to_uface(du_c)))) > 1e-6
