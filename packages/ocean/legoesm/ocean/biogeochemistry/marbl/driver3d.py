@@ -62,7 +62,7 @@ class Marbl2DDiagnostics(NamedTuple):
     Chl_surf: jnp.ndarray       # total surface Chl [mg/m^3]
 
 
-def _column(bgc, T, S, dz, kmt, f, zt, zw, cfg, n_iter, dt):
+def _column(bgc, T, S, dz, kmt, f, fesed, fevent, zt, zw, cfg, n_iter, dt):
     """One column: forward-Euler MARBL update and diagnostics (all arrays 1-D)."""
     nlev = dz.shape[0]
     p_bar = RHO_SW * constants.g * zt / PA_PER_BAR
@@ -71,8 +71,8 @@ def _column(bgc, T, S, dz, kmt, f, zt, zw, cfg, n_iter, dt):
         surf_shortwave=(f.sw_net * (1.0 - f.ifrac))[None],
         PAR_col_frac=jnp.ones((1,), dz.dtype),
         dust_flux=f.dust_flux,
-        fesedflux=jnp.zeros(nlev, dz.dtype),
-        feventflux=jnp.zeros(nlev, dz.dtype),
+        fesedflux=fesed,
+        feventflux=fevent,
     )
     tend, idiag = marbl_interior_tendencies(bgc, interior, dz, zt, zw, kmt, cfg, n_iter=n_iter)
     sforc = MarblSurfaceForcing(
@@ -111,6 +111,8 @@ def marbl_step_3d(
     dt: float,
     n_iter: int = 50,
     batch_size: int = 4096,
+    fesedflux: jnp.ndarray | None = None,
+    feventflux: jnp.ndarray | None = None,
 ) -> tuple[MarblTracers, Marbl2DDiagnostics]:
     """Advance MARBL tracers by one source/sink step on a (n_lat, n_lon, nlev) grid.
 
@@ -120,6 +122,8 @@ def marbl_step_3d(
     T, S : (n_lat, n_lon, nlev) potential temperature [degC], salinity [PSU]
     h_k : (n_lat, n_lon, nlev) actual layer thickness [m]; ~0 below the seafloor / on land
     forcing : Marbl2DForcing on (n_lat, n_lon)
+    fesedflux, feventflux : optional (n_lat, n_lon, nlev) sedimentary / hydrothermal Fe
+        sources [mmol Fe/m^2/s per layer] (MARBL fesedflux, feventflux); zero if None.
     zt_ref, zw_ref, dz_ref : (nlev,) reference layer-centre depth, layer-bottom depth,
         thickness [m], positive down (zt = -z_full_ref, zw = -z_half_ref[1:]).
     """
@@ -133,17 +137,21 @@ def marbl_step_3d(
     dz = jnp.where(active, f64(h_k), f64(dz_ref))               # dummy thickness below seafloor
 
     col = lambda a: f64(a).reshape(ncol, nlev)                  # noqa: E731
+    zcol = jnp.zeros((ncol, nlev), jnp.float64)
+    fesed = zcol if fesedflux is None else col(fesedflux)
+    fevent = zcol if feventflux is None else col(feventflux)
     sfc = lambda a: jnp.broadcast_to(f64(a), (n_lat, n_lon)).reshape(ncol)  # noqa: E731
     xs = (
         MarblTracers(**{k: col(getattr(bgc, k)) for k in TRACER_NAMES}),
         col(T), col(S), dz.reshape(ncol, nlev), jnp.maximum(kmt, 1).reshape(ncol),
         Marbl2DForcing(*[sfc(a) for a in forcing]),
+        fesed, fevent,
     )
     zt, zw = f64(zt_ref), f64(zw_ref)
 
     def one(x):
-        b, t, s, d, k, f = x
-        return _column(b, t, s, d, k, f, zt, zw, cfg, n_iter, dt)
+        b, t, s, d, k, f, fs, fv = x
+        return _column(b, t, s, d, k, f, fs, fv, zt, zw, cfg, n_iter, dt)
 
     new_cols, diag_cols = jax.lax.map(one, xs, batch_size=batch_size)
 
@@ -167,13 +175,24 @@ def marbl_step_3d(
 
 
 def make_marbl_stepper(cfg: MarblConfig, dt: float, zt_ref, zw_ref, dz_ref,
-                       n_iter: int = 50, batch_size: int = 4096):
-    """Jitted ``(bgc, T, S, h_k, forcing) -> (bgc_new, diag)`` with config baked in."""
+                       n_iter: int = 50, batch_size: int = 4096,
+                       fesedflux=None, feventflux=None):
+    """Jitted ``(bgc, T, S, h_k, forcing) -> (bgc_new, diag)`` with config baked in.
+
+    ``fesedflux`` / ``feventflux``: optional static (n_lat, n_lon, nlev) interior Fe sources
+    [mmol Fe/m^2/s per layer]; passed to the jitted step as (non-static) array arguments.
+    """
     zt_ref, zw_ref, dz_ref = (jnp.asarray(a, jnp.float64) for a in (zt_ref, zw_ref, dz_ref))
+    fesed = None if fesedflux is None else jnp.asarray(fesedflux, jnp.float64)
+    fevent = None if feventflux is None else jnp.asarray(feventflux, jnp.float64)
 
     @jax.jit
-    def step(bgc, T, S, h_k, forcing):
+    def _step(bgc, T, S, h_k, forcing, fs, fv):
         return marbl_step_3d(bgc, T, S, h_k, forcing, zt_ref, zw_ref, dz_ref,
-                             cfg, dt, n_iter=n_iter, batch_size=batch_size)
+                             cfg, dt, n_iter=n_iter, batch_size=batch_size,
+                             fesedflux=fs, feventflux=fv)
+
+    def step(bgc, T, S, h_k, forcing):
+        return _step(bgc, T, S, h_k, forcing, fesed, fevent)
 
     return step

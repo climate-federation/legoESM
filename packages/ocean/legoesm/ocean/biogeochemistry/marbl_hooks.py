@@ -56,6 +56,59 @@ _FE_SURF, _FE_DEEP = 0.1e-3, 0.6e-3       # mmol/m^3 (0.1 -> 0.6 nM), Parekh-lik
 _FROM_INIT = {"DIC": "DIC", "ALK": "ALK", "NO3": "NO3", "PO4": "PO4", "SiO3": "Si", "O2": "O2"}
 
 
+
+def _load_fe_sources(path, shape, ocean, area2d):
+    """(fesedflux, feventflux) as (n_lat, n_lon, nlev) [mmol Fe/m^2/s per layer] from the
+    --marbl-forcing file (variables stored (z, y, x)), or (None, None) if absent."""
+    if path is None:
+        return None, None
+    import xarray as xr
+    ds = xr.open_dataset(path, decode_times=False)
+    out = []
+    for k in ("fesedflux", "feventflux"):
+        if k not in ds:
+            print(f"[marbl] interior Fe source {k!r} not in {path} -> 0", flush=True)
+            out.append(None)
+            continue
+        a = np.nan_to_num(np.asarray(ds[k].values, np.float64))
+        a = np.moveaxis(a, 0, -1)                       # (z, y, x) -> (y, x, z)
+        if a.shape != tuple(shape):
+            raise ValueError(f"{path}: {k} has shape {a.shape} (as y,x,z), model grid is {tuple(shape)}")
+        a = np.where(ocean[..., None], a, 0.0)
+        tot = float((a.sum(-1) * np.asarray(area2d)).sum()) * SEC_PER_YEAR * 1e-12
+        print(f"[marbl] interior Fe source {k}: {tot:.2f} Gmol Fe/yr, "
+              f"{int((a.sum(-1) > 0).sum())} columns, from {path}", flush=True)
+        out.append(a)
+    return tuple(out)
+
+
+def _main_basin_mask(ocean):
+    """Boolean (n_lat, n_lon): the largest connected wet component (closed basins excluded)."""
+    from scipy import ndimage
+    lab, n = ndimage.label(ocean)
+    if n <= 1:
+        return np.asarray(ocean, bool)
+    sizes = ndimage.sum(ocean, lab, range(1, n + 1))
+    return lab == (1 + int(np.argmax(sizes)))
+
+
+def _positivity_fix(a, active):
+    """Column-conserving removal of negative concentrations (NEMO ln_trcrad logic).
+
+    Negatives -> 0; the deficit is removed proportionally from the positive cells of the same
+    column, so the column inventory is unchanged.  If a column has less positive mass than
+    deficit it is set to zero (counted in the diagnostics as a conservation loss).
+    ``a``: (..., nlev); ``active``: boolean (..., nlev) wet cells.
+    """
+    a = jnp.where(active, a, 0.0)
+    neg = jnp.minimum(a, 0.0)
+    pos = jnp.maximum(a, 0.0)
+    deficit = -jnp.sum(neg, axis=-1, keepdims=True)
+    tot = jnp.sum(pos, axis=-1, keepdims=True)
+    scale = jnp.where(tot > deficit, 1.0 - deficit / jnp.maximum(tot, 1e-300), 0.0)
+    return pos * scale
+
+
 class MARBLRunner(BGCRunner):
     @classmethod
     def from_args(cls, args, state, grid, z_coord, model, area2d):
@@ -78,9 +131,11 @@ class MARBLRunner(BGCRunner):
         zt = -np.asarray(z_coord.z_full_ref)
         zw = -np.asarray(z_coord.z_half_ref)[1:]
         dz = np.asarray(z_coord.dz_ref)
+        fesed, fevent = _load_fe_sources(args.marbl_forcing, shape, ocean, area2d)
         step = make_marbl_stepper(cfg, dt_bgc, zt, zw, dz,
                                   n_iter=int(args.marbl_n_iter),
-                                  batch_size=int(args.marbl_batch_size))
+                                  batch_size=int(args.marbl_batch_size),
+                                  fesedflux=fesed, feventflux=fevent)
         tr = TracerTransporter(grid, z_coord, model.config, state.land_mask.data,
                                k_bg=float(args.bgc_k_bg))
         r = cls(cfg, bgc, tr, z_coord, area2d, state.land_mask.data,
@@ -89,6 +144,11 @@ class MARBLRunner(BGCRunner):
         r.xco2 = float(args.pco2_atm)
         r.forcing = _load_forcing(args.marbl_forcing, shape[:2])
         r.dt_bgc = dt_bgc
+        r.main_basin = jnp.asarray(_main_basin_mask(ocean))
+        r._fix = jax.jit(lambda b, act: jax.tree_util.tree_map(lambda x: _positivity_fix(x, act), b))
+        print(f"[marbl] safety: column-conserving positivity fix before sources; S floor 0.5 psu on the "
+              f"MARBL input; {int(ocean.sum() - np.asarray(r.main_basin).sum())} closed-basin columns held fixed",
+              flush=True)
         r._acc = None; r._n_acc = 0
         wet = ocean
         print(f"[marbl] CESM2.1 PFT set, {len(TRACER_NAMES)} tracers, source/sink every {every} step(s) "
@@ -129,9 +189,12 @@ class MARBLRunner(BGCRunner):
             forcing = Marbl2DForcing(sw_net=sw, u10_sqr=u10_sqr, atm_press=ones,
                                      ifrac=A, xco2=self.xco2 * ones, **dep)
             h_new = self.tr.thickness(state_new)
-            bgc_new, diag = self.step_fn(self.bgc, state_new.T.data, state_new.S.data, h_new, forcing)
-            wet = self.ocean_mask
-            self.bgc = jax.tree_util.tree_map(lambda x: jnp.where(wet[..., None], x, 0.0), bgc_new)
+            self.bgc = self._fix(self.bgc, self.tr.active_3d)
+            bgc_new, diag = self.step_fn(self.bgc, state_new.T.data,
+                                         jnp.maximum(state_new.S.data, 0.5), h_new, forcing)
+            wet = self.ocean_mask & self.main_basin
+            self.bgc = jax.tree_util.tree_map(
+                lambda new, old: jnp.where(wet[..., None], new, old), bgc_new, self.bgc)
             diag = jax.tree_util.tree_map(lambda x: jnp.where(wet, x, 0.0), diag)
             self.last_diag = diag
             self._acc = diag if self._acc is None else jax.tree_util.tree_map(jnp.add, self._acc, diag)
@@ -176,6 +239,10 @@ class MARBLRunner(BGCRunner):
         neg = {k: int(jnp.sum((getattr(b, k) < 0) & self.tr.active_3d)) for k in TRACER_NAMES}
         neg = {k: v for k, v in neg.items() if v}
         print(f"[marbl]   negative wet cells: {neg if neg else 'none'}", flush=True)
+        o2 = np.asarray(jnp.where(self.tr.active_3d, b.O2, jnp.inf))
+        j, i, kk = np.unravel_index(int(np.argmin(o2)), o2.shape)
+        print(f"[marbl]   min O2 {o2[j, i, kk]:.2f} mmol/m3 at (j,i,k)=({j},{i},{kk}); "
+              f"min S fed to MARBL floored at 0.5 psu", flush=True)
 
 
 # ----------------------------------------------------------------------------- helpers
