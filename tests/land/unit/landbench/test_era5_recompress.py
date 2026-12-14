@@ -255,3 +255,35 @@ def test_swap_refuses_after_source_written(m, tmp_path):
     with pytest.raises(RuntimeError, match="changed since verification"):
         m.swap(src)
     assert src.exists() and not (tmp_path / "e.zarr.old").exists()
+
+
+def test_copy_after_verify_drops_record(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    m.copy(src, "2m_temperature")
+    assert not m.marker_path(src).exists()
+
+
+def test_swap_resume_refuses_if_old_changed(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    src.rename(tmp_path / "e.zarr.old")
+    zarr.open_group(tmp_path / "e.zarr.old")["2m_temperature"][0, 0] = 1
+    with pytest.raises(RuntimeError, match="changed since verification"):
+        m.swap(src)
+
+
+def test_init_refuses_mid_swap(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    m.verify(src)
+    m.swap(src)
+    import shutil
+    shutil.copytree(src, tmp_path / "x.zarr")
+    with pytest.raises(RuntimeError, match="swap is in progress or done"):
+        m.init(src)

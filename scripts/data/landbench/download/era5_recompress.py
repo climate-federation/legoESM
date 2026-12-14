@@ -71,6 +71,8 @@ def data_vars(g) -> list[str]:
 
 def init(src) -> pathlib.Path:
     s, dst = zarr.open_group(src, mode="r"), rc_path(src)
+    if pathlib.Path(src).resolve().with_name(pathlib.Path(src).resolve().name + ".old").exists():
+        raise RuntimeError(f"{src}.old exists: a swap is in progress or done; finish or clear it first")
     marker_path(src).unlink(missing_ok=True)  # a record from an earlier staging store never covers this one
     d = zarr.open_group(dst, mode="w-")
     (dst / STAGING_ID).write_text(uuid.uuid4().hex)  # travels with the store through the rename
@@ -99,6 +101,7 @@ def _bits(x: np.ndarray) -> np.ndarray:
 def copy(src, var, t0=0) -> int:
     """Copy `var` block by block (744 h), each block read back from the new store and compared bitwise. Returns blocks."""
     s, d = zarr.open_group(src, mode="r")[var], zarr.open_group(rc_path(src), mode="r+")[var]
+    marker_path(src).unlink(missing_ok=True)  # staging is being written: any earlier record no longer covers it
     n = 0
     for lo in range(t0, s.shape[0], T_CHUNK):
         hi = min(lo + T_CHUNK, s.shape[0])
@@ -152,7 +155,9 @@ def verify(src) -> dict:
     if _fingerprint(src) != fp:
         raise RuntimeError(f"{src} changed during verification")
     rec["source_fingerprint"] = fp
+    os.sync()  # staging bytes on disk before the record that certifies them
     write_atomic(marker, json.dumps(rec))
+    os.sync()
     return rec
 
 
@@ -176,6 +181,8 @@ def swap(src) -> None:
     if src.exists() and _fingerprint(src) != rec.get("source_fingerprint"):
         raise RuntimeError(f"{src} changed since verification; run verify again")
     if not src.exists() and old.exists():  # resume a swap killed between renames
+        if _fingerprint(old) != rec.get("source_fingerprint"):
+            raise RuntimeError(f"{old} changed since verification; run verify again")
         os.rename(rc, src)
         os.rename(f, done)
         print(f"swap resumed: {src} is the recompressed store; source kept at {old}", flush=True)
