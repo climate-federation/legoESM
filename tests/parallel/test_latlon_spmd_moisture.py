@@ -5,8 +5,8 @@ step advects it and loads it into the density temperature.
 Two production ``ModelDriver.run`` steps of a Kessler deck on 2 lat bands:
 switching the dycore's tracer transport off must leave a different q_v, and
 forcing its T_rho dry must move the face winds; the lane agrees with the
-serial compiled lane to rounding.  Fails with the band step's moisture wiring
-(``advect_moisture``) reverted.
+serial compiled lane to 1e-11 of each field's max.  Fails with the band
+step's moisture wiring (``advect_moisture``) reverted.
 
 Needs ``XLA_FLAGS=--xla_force_host_platform_device_count=2`` (skipped
 otherwise) and ``JAX_ENABLE_X64=1``.
@@ -43,7 +43,10 @@ def _cfg(out, spmd: bool):
         n_devices=2 if spmd else 1)
 
 
-def _run(out, spmd=True):
+def _run(out, spmd=True, calls=None):
+    """``calls``: a list the lat-band operator-split builders append
+    ``(builder, n_devices, advect_moisture)`` to (dispatch is asserted, so
+    a silent serial fallback cannot pass as the SPMD lane)."""
     jax.clear_caches()
     d = ModelDriver(_cfg(out, spmd), output_dir=str(out))
     d.setup()
@@ -67,16 +70,33 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
                                                     request):
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as pl
+    from legoesm.driver import sharded_operator_split_step as sos
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
     request.addfinalizer(jax.clear_caches)
+    calls = []
+    for nm in ("make_sharded_operator_split_step",
+               "make_sharded_operator_split_segment"):
+        def spy(model, mesh, statics, *a, _f=getattr(sos, nm), _n=nm, **k):
+            calls.append((_n, None if mesh is None else mesh.devices.size,
+                          k.get("advect_moisture")))
+            return _f(model, mesh, statics, *a, **k)
+        monkeypatch.setattr(sos, nm, spy)
     d, moist = _run(tmp_path / "moist")
     assert d._latlon_moist_in_dycore() and d._moisture_advection_active()
+    # the run took the 2-band operator-split lane, with moisture advected
+    assert calls and all(c[1:] == (2, True) for c in calls), calls
     assert float(moist["q_v"].max()) > 0.0
-    # the serial compiled lane, same deck: rounding-level agreement
+    # the serial compiled lane, same deck: agreement to 1e-11 of each
+    # field's max (measured 2026-12-14, relative to max|field|: T 5.6e-16,
+    # p_s 1.5e-16, q_v 3.0e-14, u 5.5e-13, v 6.8e-13 -- band reduction
+    # order; ~15x headroom on the largest)
+    n_calls = len(calls)
     _, ser = _run(tmp_path / "serial", spmd=False)
+    assert len(calls) == n_calls, "the serial run took the SPMD builders"
+    assert sorted(ser) == sorted(moist)
     for k, a in moist.items():
         scale = max(float(np.max(np.abs(ser[k]))), 1e-30)
-        assert float(np.max(np.abs(a - ser[k]))) <= 1e-9 * scale, k
+        assert float(np.max(np.abs(a - ser[k]))) <= 1e-11 * scale, k
     with monkeypatch.context() as mp:
         mp.setattr(pl, "latlon_tracer_tendencies",
                    lambda tracers, *a, **k: {n: jnp.zeros_like(v)
