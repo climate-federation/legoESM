@@ -1,7 +1,7 @@
 """KF-Eta E10 (smooth upwind side of the compensating-subsidence advection):
 one advection step of a unit tracer pulse next to empty levels, minimum of the
 column vs OMG across the smoothing band, for the oracle's hard upwind choice
-(main: positive but a step in OMG), the face-weight blend first tried for the
+(main: positive but with a kink in OMG), the face-weight blend first tried for the
 smooth default (never merged: goes negative) and the directional flux split
 adopted (#2280).
 
@@ -92,7 +92,7 @@ def main(path: str) -> None:
     ax[2].plot(omgs * 1e3, np.asarray(r["below_new"]) * 1e6, color=ok["blue"], lw=2, ls="--", label="flux split (this PR)")
     ax[2].set_xlabel("OMG [mPa/s]")
     ax[2].set_ylabel("tracer in the level below the pulse [1e-6 units]")
-    ax[2].set_title("smoothness: step (hard) vs C1 (split)")
+    ax[2].set_title("smoothness: kink (hard) vs C1 (split)")
     ax[2].legend(fontsize=8)
     ax[1].plot(omgs * 1e3, P * 1e3, color=ok["orange"], lw=2, label="downward part S")
     ax[1].plot(omgs * 1e3, M * 1e3, color=ok["green"], lw=2, label="upward part Sm")

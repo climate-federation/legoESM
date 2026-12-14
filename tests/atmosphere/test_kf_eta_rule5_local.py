@@ -198,6 +198,10 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # internal quantity without any test noticing.
                 "dd_ok_depth_width_pa", "nodd_tder_width_kgs", "ddinc_cap_width",
                 "dd_rh_low_width_kgkg",
+                # #2280 closure-local clamps: no fixture PEF / PEFCBH lies in
+                # its band (measured: gaps at the hard gap to 2e-16); covered by
+                # the helper tests (exact outside, C1 inside, inside the clip)
+                "pef_clip_width", "pefcbh_cap_width",
                 # PR 7a: no fixture column's closure iteration sits in the
                 # saturation (AINC/AINCMX > 0.999), same-AINC or dfda > 0 bands
                 # (gaps at the hard gap to 2e-15); covered by the branch-weight
@@ -1488,7 +1492,7 @@ def _upstream(omg, w, X):
                               (w, 1e4, 1.0) if w else None), inc
 
 
-def test_upstream_face_weight_conserves_and_matches_the_oracle_off_band():
+def test_upstream_flux_split_conserves_and_matches_the_oracle_off_band():
     """E10: the column sum of the advective change is zero with OMG inside the
     band (budget closure: in - out - d(storage) = 0), equals the oracle's where
     every |OMG| >= w/2, and is differentiable in OMG inside the band."""

@@ -429,7 +429,8 @@ class KFSmoothing(NamedTuple):
       KNOWN DIFFERENCE (fixture, max over columns and levels, vs the hard
       limit's gap): the FABE width moves the sweep's precipitation rate by up
       to 6.9e-5 kg/m2/s (column 68), the DABE width the heating by up to
-      1.1e-6 K/s (arm L_u20_w05), the AINC width by 7.0e-8 K/s; the
+      1.1e-6 K/s (arm L_u20_w05), the AINC width by 1.9e-6 K/s (log-space
+      fold and cap; 7.0e-8 K/s with the additive fold it replaced); the
       saturation, same-AINC and dfda widths move no fixture case.
       The AINCMX fold takes its C1 minima in log space (``closure_ainc_width``
       is then a relative width there) and AINC = C1 min(AINCMX, 1) in log space
@@ -440,13 +441,16 @@ class KFSmoothing(NamedTuple):
     * Closure-local clamps: ``omg_upwind_width_pas`` (E10, the upwind side of
       the compensating-subsidence advection; each face's flux is split into
       non-negative up/down parts carrying their donors, the same parts at
-      both levels the face couples: conservative and positivity-preserving),
-      the E16 substep limit then reads the split's total outflow;
+      both levels the face couples: conservative, donor-proportional; the
+      E16 substep limit reads the split's outflow, see ``_substep_limit``);
       ``pef_clip_width`` (E13, PEF in [0.2, 0.9], one-sided floor then cap,
       inside the bounds for any width) and ``pefcbh_cap_width``
       (E14, PEFCBH <= 0.9, one-sided).  E12 (TIMEC clip) stays hard with the
       NINT time rounding that follows it (C-NIC): smoothing it alone gives no
-      gradient.
+      gradient.  KNOWN DIFFERENCE (fixture, max over arms and columns, vs the
+      hard limit's gap): the upwind width moves heating by up to 2.2e-7 K/s
+      and rain by 1.7e-8 kg/m2/s; no fixture column reaches the E13/E14
+      bands (gaps at the hard gap to 2e-16).
     """
 
     lut_knot_width: float
