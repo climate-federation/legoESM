@@ -160,3 +160,43 @@ Exception: the droplet number keeps `MG2_QSMALL`.  The CAM6 activation returns
 `rho (target - N_c)/dt` and the scheme adds `rho N_c`; holding only the latter leaves
 `-N_c drho`.  The two limiter gates still use `MG2_QSMALL`.
 Tests: `tests/atmosphere/microphysics/unit/test_mg2_trace_size_gradient.py`.
+
+## 7. Ice-number limiter: the factor gate replaced by a product rule (2026-12-14)
+
+Section 3 noted that gating a limiter's FACTOR drops half of the
+`sink * (stock / sink)` cancellation and that "a product-level rule would be
+the robust form (not done)".  The ice-number limiter's gate keyed on the
+stock `N_i`, said to "practically never close"; it closes at `N_i = 0`
+exactly with `q_i > 0`, a state the classical WeatherBench lane produces
+every step (number cleared by the post-step limiter or clipped at the
+scheme input, mass brought back by transport).
+
+Measured (T63 L32 ERA5 start, classical WB deck, forward mode, fp64; one
+column, model step 6, Morrison call 3 of the macmic cycle, level 27,
+`q_i = 1.04e-6`, `N_i = 0`; single-column replay reproducing the saved call
+to 1e-11):
+
+| d(dN_i/dt at level 27) / d(input at level 27) | central FD (converged over 6 decades of step) | AD, gated factor |
+|---|---|---|
+| q_i | -3.106e4 | -3.106e9 |
+| cloud fraction | -0.2355 | -2.393e4 |
+| q_c | 1.048e4 | 1.048e9 |
+| T | 0.0277 | 2763 |
+| N_i (one-sided) | 0.036 | 3763 |
+
+AD was `1/(1 - omsm) = 1e5` too large in every entry: the limiter binds
+(`r << 1`), the true post-process number is `(1 - omsm)(N_i + src dt)`, the
+gated tangent kept `F d(sink)` alone.  That number sizes the ice fall speed
+(`mg2_ice_sedimentation`), which multiplies the number arriving from the
+level above, and 20 calls compounded to tangent/primal 1e13 within one model
+step; the training gradient norm over 8 optimizer steps was 43, 30, 5.1e18,
+4.5e15, 3.3e4, 5.8e4, 2.2e9, 4.6e5 (clip norm 1).
+
+Fix: `mg2_limited_sink` (`_warm_rain.py`), the limited sink with the exact
+derivative of the product, `d(s F(r)) = F ds + (s/snk) F'(r) (omsm dx - r
+d snk)`; forward bitwise.  Used at the ice-number limiter only (votes: form
+A product rule, scope A this limiter only; author A/A, codex A/A, GLM
+unavailable, HTTP 429 twice).  The ice-mass and deposition limiters keep
+their gates (measured benign, section 3).  Tests:
+`tests/atmosphere/microphysics/unit/test_mg2_limited_sink_product_rule.py`
+(the saved column is its fixture).
