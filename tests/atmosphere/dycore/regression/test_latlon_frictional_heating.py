@@ -605,7 +605,8 @@ def test_rich_geometry_physics_lift_known_gap():
     m = M.CGridLatLonPrimitiveEquationModel(
         grid, coord, _cfg(False, vertical_form="legacy", A_h=1.0e5))
     p_s = 1.0e5 + 500.0 * jnp.sin(jnp.arange(ni))[None, :] * jnp.ones((nj, 1))
-    du_c = jnp.ones((nj, ni, nl)) * jnp.linspace(1.0, -1.0, nl)
+    du_c = (jnp.cos(jnp.arange(ni))[None, :, None]
+            * jnp.ones((nj, ni, nl)) * jnp.linspace(1.0, -1.0, nl))
     with pytest.warns(UserWarning, match="WITHOUT the face-KE heating"):
         du, dv, dT = m.lift_wind_increment(
             du_c, jnp.zeros_like(du_c), jnp.zeros((nj, ni + 1, nl)),
