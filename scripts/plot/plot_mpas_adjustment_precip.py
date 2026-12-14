@@ -69,8 +69,11 @@ def plot(before, after, png):
         ts = np.load(f"{path}/timeseries.npz")
         pr = json.load(open(f"{path}/column_water.json"))
         days = ts["days"]
-        # the lane's p_s series is an UNWEIGHTED cell mean; relative to its own
-        # day-1 sample so no area-weighted start value is mixed in
+        # the lane's p_s series is an UNWEIGHTED cell mean (E is area-weighted);
+        # measured on this deck the two p_s means differ by 0.4 Pa in a 120 Pa
+        # 20-day change (#2855 issue table), i.e. ~0.002 mm/day of derived
+        # precip -- below what the panel resolves.  Relative to its own day-1
+        # sample so no area-weighted start value is mixed in.
         ax[0].plot(days, (ts["dry_mass_ps"] - ts["dry_mass_ps"][0]) / constants.g,
                    color=c, label=lab)
         mid, p_derived = derived_precip(days, ts["dry_mass_ps"], ts["evspsbl"])
