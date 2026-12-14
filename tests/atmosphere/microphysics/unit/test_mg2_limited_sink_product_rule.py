@@ -101,6 +101,31 @@ def test_tiny_or_zero_sink_has_a_finite_derivative():
         mg2_limited_sink(1.0, 1.0, 1.0, 1.0, DT, OMSM, 0.0)
 
 
+def test_overflowed_ratio_gives_the_unlimited_derivative():
+    """A ratio that overflows to inf (finite inputs) is far in the unlimited
+    regime: the derivative is d(s), not 0 * inf."""
+    for dtype, src in ((jnp.float64, 1.0e290), (jnp.float32, 1.0e10)):
+        f = lambda y: mg2_limited_sink(y, jnp.zeros((), dtype), jnp.asarray(src, dtype), y,
+                                       DT, OMSM, WIDTH)
+        y = jnp.asarray(1.0e-29, dtype)
+        assert float(f(y)) == float(y)
+        assert float(jax.grad(f)(y)) == 1.0
+        assert float(jax.jit(jax.grad(f))(y)) == 1.0
+
+
+def test_idle_limiter_passes_no_cotangent_to_stock_source_or_sink():
+    """Zero sink (factor 1, independent of stock, source and sink): a
+    non-finite incoming cotangent reaches ``s`` only, as with the plain
+    product, instead of 0 * inf = NaN on the other three."""
+    args = tuple(map(jnp.asarray, (0.0, 0.0, 1.0e-3, 0.0)))
+    for fn in (_product, _gated):
+        ct = jax.vjp(fn, *args)[1](jnp.asarray(jnp.inf))
+        assert np.isposinf(float(ct[0])) and [float(c) for c in ct[1:]] == [0.0, 0.0, 0.0], (fn, ct)
+    unl = tuple(map(jnp.asarray, (0.2, 5.0e3, 0.1, 0.2)))       # sink present, r >> 1
+    ct = jax.vjp(_product, *unl)[1](jnp.asarray(jnp.inf))
+    assert np.isposinf(float(ct[0])) and [float(c) for c in ct[1:]] == [0.0, 0.0, 0.0], ct
+
+
 # --- the scheme on the column where the blow-up started -----------------------
 def _build(v):
     if isinstance(v, dict) and "__nt__" in v:
