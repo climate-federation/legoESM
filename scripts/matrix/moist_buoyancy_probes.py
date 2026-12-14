@@ -122,6 +122,10 @@ class MoistProbeResult:
     #: moisture of the leg's two consecutive steps (see
     #: :func:`_moisture_checked`)
     moisture: dict = field(default_factory=dict)
+    #: leg -> [step-1, step-2] relative change of the global MASS-WEIGHTED
+    #: total water (every slot, the core's own conserved tracer mass; see
+    #: :data:`MOIST_WATER_TOL`)
+    water: dict = field(default_factory=dict)
     wall: float = math.nan
     x64: bool = False
     status: str = "OK"
@@ -216,6 +220,10 @@ LINEARITY_TOL_FV3_NH_W = 0.5
 MOIST_NEG_TOL = 1.0e-2
 MOIST_RETAIN_TOL_FIRST = 0.5
 MOIST_RETAIN_TOL = 0.1
+#: largest relative change of the global mass-weighted total water over
+#: one probe step: measured <= 4.8e-11 over every core and leg (fp64,
+#: 2026-12-14; plane spectral mixed leg the largest), ~20x headroom
+MOIST_WATER_TOL = 1.0e-9
 
 
 def _moisture_checked(name: str, what: str, before: dict, after: dict,
@@ -273,6 +281,25 @@ def _moisture_checked(name: str, what: str, before: dict, after: dict,
     return out
 
 
+def _water_checked(name: str, what: str, w_ref: float, w_before: float,
+                   w_after: float) -> float:
+    """The global mass-weighted total water a step returned, relative to
+    the leg's input water ``w_ref``: a transport step creates or destroys
+    none (the dycore has no microphysics), so a change beyond
+    :data:`MOIST_WATER_TOL` raises (a uniform few-percent gain passes the
+    per-slot retention check of :func:`_moisture_checked`, not this one).
+    Returns the relative change."""
+    if not (math.isfinite(w_ref) and w_ref > 0.0 and math.isfinite(w_after)):
+        raise FloatingPointError(f"{name}: total water {w_ref!r} -> "
+                                 f"{w_after!r} over {what}")
+    rel = abs(w_after - w_before) / w_ref
+    if not rel <= MOIST_WATER_TOL:
+        raise ValueError(f"{name}: global total water changed by {rel:.3e} "
+                         f"of the input over {what} (> {MOIST_WATER_TOL}): "
+                         f"water created or destroyed")
+    return rel
+
+
 def _ratio_cos(rm, rd):
     """Projection ratio and cosine of a moist response ``rm`` on its
     dry-equivalent prediction ``rd`` (NaN when the prediction is 0; cosine
@@ -290,7 +317,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             add_moisture: Callable, dry_equivalent: Callable,
             dynamics: Callable, response_fields: dict, condensate: tuple,
             convention: str, variant: str, moisture: Callable,
-            linearity_tol: dict | None = None,
+            water_mass: Callable, linearity_tol: dict | None = None,
             notes: str = "") -> MoistProbeResult:
     """Run the protocol above.
 
@@ -305,6 +332,9 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     the first's output) and each step's returned moisture must pass
     :func:`_moisture_checked` against the leg's input, its dry
     prognostics stay finite, fp64 and of the reference schema.
+    ``water_mass(state) -> float`` is the core's global mass-weighted total
+    water (every slot): each of the two steps must keep it
+    (:func:`_water_checked`).
     ``response_fields[kind]`` names the gated, directly excited fields of
     each leg kind (:data:`LEG_KINDS`); the legs are :func:`legs_for`
     ``(condensate)``.  Both
@@ -365,6 +395,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     resolvable = True
     out_legs = {}
     moist_out = {}
+    water_out = {}
     for leg in legs:
         moist = promote_fp64(add_moisture(base, leg))
         # the moist state differs from base ONLY in moisture: every dry
@@ -390,6 +421,10 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         fm2 = _finite(name, f"the second {leg} step", dynamics(s2), sch0)
         moist_out[leg] = {"1": m1, "2": _moisture_checked(
             name, f"the second {leg} step", q1, moisture(s2))}
+        w0, w1, w2 = (float(water_mass(x)) for x in (moist, s1, s2))
+        water_out[leg] = [
+            _water_checked(name, f"the {leg} step", w0, w0, w1),
+            _water_checked(name, f"the second {leg} step", w0, w1, w2)]
         sd1 = _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)),
                     fresh=True)
         fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(sd1),
@@ -479,7 +514,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         # both steps' signatures: a step-two mismatch is keyed "<field>@2"
         dry_maxdiff={**mismatch,
                      **{f"{k}@2": v for k, v in mismatch2.items()}},
-        resolvable=bool(resolvable), moisture=moist_out,
+        resolvable=bool(resolvable), moisture=moist_out, water=water_out,
         wall=time.time() - t0,
         x64=bool(jax.config.jax_enable_x64), notes=notes)
 
@@ -567,6 +602,19 @@ def _tracer_slots(st, slots):
 _PE_FIELDS = {kind: ("u", "v") for kind in LEG_KINDS}
 
 
+def _sigma_water(q: dict | None, p_s, dsigma, area) -> float:
+    """Global total water of a sigma-coordinate hydrostatic state:
+    ``sum_slots (1/g) int q p_s dsigma dA`` (the shared
+    :func:`legoesm.core.conservation.compute_global_moisture` per slot)."""
+    from types import SimpleNamespace
+
+    from legoesm.core.conservation import compute_global_moisture
+    g = SimpleNamespace(area=jnp.asarray(area))
+    return float(sum(compute_global_moisture(
+        jnp.asarray(getattr(v, "data", v)), jnp.asarray(p_s),
+        jnp.asarray(dsigma), g) for v in (q or {}).values()))
+
+
 # ---------------------------------------------------------------------------
 # hydrostatic PE (T and total p_s fixed)
 # ---------------------------------------------------------------------------
@@ -576,6 +624,7 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
         SpectralPEConfig,
         SpectralPrimitiveEquationModel,
         isothermal_rest_state_spectral,
+        spectral_pe_to_grid,
     )
     from legoesm.core.field import Field
     from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis_3d
@@ -616,6 +665,9 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
         # the secondary (Coriolis) response
         response_fields={leg: ("div_hat",) for leg in LEG_KINDS}, condensate=cond,
         moisture=_tracer_dict,
+        water_mass=lambda st: _sigma_water(
+            st.tracers, spectral_pe_to_grid(st, grid, sigma)["p_s"],
+            sigma.dsigma, grid.grid_area),
         convention="hydrostatic", variant="T21L8",
         notes="isothermal 300 K rest; grid-space tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
@@ -663,6 +715,11 @@ def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
         # from rest the pressure gradient drives divergence
         response_fields={leg: ("div_hat",) for leg in LEG_KINDS},
         condensate=cond, moisture=_tracer_dict,
+        # the core's own tracer masses p_s dsigma q [Pa], area-integrated
+        water_mass=lambda st: float(sum(
+            jnp.sum(w * jnp.asarray(grid.grid_area)[..., None])
+            for w in sp.speedy_tracer_mass(st, grid, sigma.dsigma).values())
+            / constants.g),
         convention="hydrostatic", variant="T30L8",
         notes="SPEEDY rest atmosphere (flat); grid-space tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
@@ -711,6 +768,8 @@ def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None):
         dynamics=lambda s: {"u": s.u, "v": s.v, "T": s.T, "p_s": s.p_s},
         response_fields=_PE_FIELDS, convention="hydrostatic", condensate=cond,
         moisture=_tracer_dict, variant="36x72L8",
+        water_mass=lambda st: _sigma_water(st.tracers, st.p_s, sigma.dsigma,
+                                           grid.area),
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
 
@@ -758,6 +817,8 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
         dynamics=lambda s: {"u": s.u, "T": s.T, "p_s": s.p_s},
         response_fields={leg: ("u",) for leg in LEG_KINDS}, condensate=cond,
         moisture=_tracer_dict,
+        water_mass=lambda st: _sigma_water(st.tracers, st.p_s.data,
+                                           sigma.dsigma, mesh.areaCell),
         convention="hydrostatic", variant="ico4L8",
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")
@@ -836,9 +897,19 @@ def _duo_moist(name: str, *, hydrostatic: bool, cfg=None, dry_cfg=None):
         return {k: q[i][:, ng:ng + n, ng:ng + n, :]
                 for i, k in enumerate(slots)}
 
+    from scripts.matrix._cube_duo_adapters import duo_cell_geometry
+    area = jnp.asarray(duo_cell_geometry(grid.ctx_np)[2])   # (6, n, n)
+
+    def water(st):
+        # FV3: q per TOTAL air mass, the layer mass delp/g (compute window)
+        delp = st["state"]["delp"][:, ng:ng + n, ng:ng + n, :]
+        return float(sum(jnp.sum(q * delp * area[..., None])
+                         for q in moisture(st).values()) / constants.g)
+
     return measure(
         name, model=model, dry_model=dry_model, base=base, dry_base=dry,
         dt=_DUO_DT, add_moisture=add, dry_equivalent=dry_eq,
+        water_mass=water,
         dynamics=dyn, response_fields={leg: resp for leg in LEG_KINDS}, condensate=cond,
         moisture=moisture,
         linearity_tol=(None if hydrostatic
@@ -945,6 +1016,7 @@ def probe_moist_nh_spectral(n_max=21, nlev=20, *, cfg=None, dry_cfg=None):
                             "jrho_prime_hat": s.jrho_prime_hat},
         response_fields={leg: ("div_hat", "w_hat") for leg in LEG_KINDS}, condensate=cond,
         moisture=moisture,
+        water_mass=lambda st: float(jnp.sum(model.compute_tracer_mass(st))),
         convention="total_density", variant=f"T{n_max}L{nlev}",
         notes="DCMIP25 TC1 flat; tracers J*rho*q (total rho) [q_v,q_c,q_r]")
 
@@ -959,6 +1031,7 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         MPASCompressibleEulerConfig,
         MPASCompressibleEulerModel,
     )
+    from legoesm.core.conservation import global_integral_voronoi
     from legoesm.grids.voronoi import create_voronoi_mesh
 
     from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
@@ -1013,8 +1086,92 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         response_fields={"vapour": ("u", "w"), "condensate": ("w",),
                          "mixed": ("u", "w")}, condensate=cond,
         moisture=lambda st: _tracer_slots(st, ("q_v",) + cond),
+        # mixing ratios on the DRY density: sum J rho_d q dz dA (the dry-mass
+        # integral's weights, compute_nh_dry_mass_mpas)
+        water_mass=lambda st: float(global_integral_voronoi(jnp.sum(
+            tm.jacobian[:, None] * (hc.rho_ref + st.rho_prime.data)
+            * hc.dz[None, :] * jnp.sum(st.tracers.data, axis=-1), axis=-1),
+            mesh)),
         convention="dry_density", variant=f"ico{level}L{nlev}",
         notes="DCMIP25 TC1 flat; tracer mixing ratios [q_v, q_c, q_r]")
+
+
+def probe_moist_nh_icon(*, cfg=None, dry_cfg=None):
+    """ICON-NH on the ``nh_icon`` conservation deck (icon3 L20, perturbed
+    JW over a 2 km mountain).  ICON carries moisture in its prognostic
+    virtual potential temperature: ``theta_v = T_v / exner`` with ``T_v =
+    T * tv_factor(q)`` (``icon_nh_column.tv_factor``, the SHARED
+    ``moist_density_temperature``), tracers specific on the total density
+    in the Kessler layout ``[q_v, q_c, q_r]`` (the ``total_density``
+    convention).  The moist state keeps T, rho, exner and forms ``theta_v``
+    from the moist ``T_v``; the dry equivalent heats T by the linear
+    density-temperature increment.  The step itself never reads the
+    tracers: a moist state whose ``theta_v`` lost the moisture fails.  Dry
+    configuration: no tracer slots."""
+    import importlib.util
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import tv_factor
+    path = _Path(__file__).resolve().parent / "icon_nh_conservation_probe.py"
+    name = "_icon_nh_conservation_probe"
+    mod = _sys.modules.get(name)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    model, state = mod.build_probe()
+    if cfg is not None:
+        model = nh.ICONNonhydrostaticModel(model.grid, model.metrics, cfg)
+    dry_model = (model if dry_cfg is None else
+                 nh.ICONNonhydrostaticModel(model.grid, model.metrics, dry_cfg))
+    grid = model.grid
+    nlev = state.rho.shape[1]
+    pat = (sphere_bump(np.asarray(grid.cell_lat), np.asarray(grid.cell_lon))
+           [:, None] * level_profile(nlev))
+    cond = kessler_species()
+    names = ("q_v",) + cond
+    dry = promote_fp64(state)
+    base = promote_fp64(state._replace(
+        tracers=jnp.zeros(pat.shape + (len(names),)),
+        marchuk_even=jnp.asarray(0.0, jnp.float64)))
+
+    def add(st, leg):
+        qd = leg_q(leg, pat, cond)
+        tr = jnp.asarray(np.stack([qd[k] for k in names], axis=-1))
+        # T (= theta_v exner / tv_factor of the CURRENT tracers) kept; the
+        # moist T_v enters theta_v through ICON's own factor
+        T = st.theta_v * st.exner / tv_factor(st.tracers, names)
+        return st._replace(tracers=tr,
+                           theta_v=T * tv_factor(tr, names) / st.exner)
+
+    def dry_eq(st, leg, amp):
+        rel = density_temperature_rel(leg_q(leg, pat, cond, amp), cond)
+        return st._replace(theta_v=st.theta_v * (1.0 + jnp.asarray(rel)))
+
+    def dynamics(st):
+        # theta_v carries the moisture, so it is not a dry prognostic here
+        # (a T divided back out of it is not bit-exact); a theta_v that
+        # differs moves vn / w after one step, which these compare
+        return {"vn": st.vn, "w": st.w, "rho": st.rho, "exner": st.exner}
+
+    return measure(
+        "moist_nh_icon", model=model, base=base, dry_model=dry_model,
+        dry_base=dry, dt=mod.PROBE_DT, add_moisture=add,
+        dry_equivalent=dry_eq, dynamics=dynamics,
+        response_fields={"vapour": ("vn", "w"), "condensate": ("vn", "w"),
+                         "mixed": ("vn", "w")}, condensate=cond,
+        moisture=lambda st: (None if st.tracers is None else
+                             {k: st.tracers[..., i]
+                              for i, k in enumerate(names)}),
+        water_mass=lambda st: float(jnp.sum(
+            nh.tracer_mass(st, model.grid, model.metrics))),
+        convention="total_density",
+        variant=f"icon{mod.PROBE_LEVEL}L{mod.PROBE_NLEV}",
+        notes="nh_icon deck; theta_v = T tv_factor(q) / exner; tracers "
+              "[q_v, q_c, q_r] specific")
 
 
 # ---------------------------------------------------------------------------
@@ -1029,6 +1186,9 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
     to the LEVEL MEAN, so the dry equivalent heats by the level-mean-removed
     density-temperature increment at fixed pressure (exact isobaric:
     rho -> rho theta / (theta + dtheta))."""
+    from legoesm.atmosphere.dynamics.crm.moist_mass_fixer import (
+        compute_total_water_mass_plane,
+    )
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         CompressibleEulerConfig,
     )
@@ -1125,6 +1285,9 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
         dry_equivalent=dry_eq, dynamics=dyn,
         response_fields={leg: ("w",) for leg in LEG_KINDS}, condensate=cond,
         moisture=moisture,
+        water_mass=lambda st: float(compute_total_water_mass_plane(
+            model.to_physical(st) if spectral else st, hc, grid,
+            tuple(range(len(slots))))),
         convention="anelastic_buoyancy", variant=f"16x4x16 {layout}",
         notes=("rest state; non-negative x-and-y-structured anomaly; "
                "moist_buoyancy=True vs the dry configuration "
@@ -1151,6 +1314,7 @@ MOIST_PROBES: dict[str, Callable[[], MoistProbeResult]] = {
     "moist_nh_cubed_sphere": probe_moist_nh_cubed_sphere,
     "moist_nh_spectral": probe_moist_nh_spectral,
     "moist_nh_mpas": probe_moist_nh_mpas,
+    "moist_nh_icon": probe_moist_nh_icon,
     "moist_nh_plane": probe_moist_nh_plane,
     "moist_nh_plane_spectral": probe_moist_nh_plane_spectral,
 }

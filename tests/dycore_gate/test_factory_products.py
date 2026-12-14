@@ -59,7 +59,10 @@ def deck_config(row, microphysics: str = "none", res: int | None = None):
     else:
         res = 8 if grid_type == "plane" else (
             _RES[grid_type] if res is None else res)
+        # ICON-NH has no mass fixer: its factory refuses fix_mass
         nlev, dyc, grd = _NLEV, {"dt": 300.0}, {}
+        if disc == "icon":
+            dyc["fix_mass"] = False
     return ExperimentConfig(
         grid=GridConfig(grid_type=grid_type, resolution=res, nlev=nlev,
                         **grd),

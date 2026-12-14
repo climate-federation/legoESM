@@ -21,7 +21,11 @@ on ANY of:
   non-finite conservation sample, NaN/Inf in the snapshots or mean series via
   ``validate_matrix_report``'s checks);
 * a case whose conservation series is missing although the manifest records
-  one, or whose max drift over the run exceeds the committed budget.
+  one, or whose max drift over the run exceeds the committed budget;
+* a cube case's FV3 ``te0_2d`` energy drift above its own budget
+  (``fv3_te``, in addition to the energy budget);
+* an analytic error norm above its frozen limit, including the gate's own
+  norms re-computed from the saved snapshots (``recomputed_errors``).
 
 Budget of a case = max over the run of ``|X(t) - X(0)| / |X(0)|`` for the
 matrix's ``mass_proxy`` / ``energy_proxy`` columns (``abs`` mode, the absolute
@@ -46,7 +50,8 @@ MANIFEST = REPO / "tests" / "dycore_gate" / "matrix_manifest.json"
 #: the matrix entry point: the solver-identity recording shim around
 #: run_atmosphere_test_matrix.py
 MATRIX = REPO / "scripts" / "matrix" / "_gate_matrix_shim.py"
-GRIDS = ("cubed_sphere", "latlon", "icosahedral", "spectral", "speedy")
+GRIDS = ("cubed_sphere", "latlon", "icosahedral", "spectral", "speedy",
+         "icon")
 
 #: the matrix's perturbation-mode threshold (``_PERTURBATION_THRESHOLD`` in
 #: run_atmosphere_test_matrix.py): below it the drift is absolute
@@ -119,19 +124,96 @@ def read_conservation(csv_path: Path) -> dict | None:
            "times_ok": all(math.isfinite(t) for t in times)
            and all(t1 > t0 for t0, t1 in zip(times, times[1:]))}
     for col, label in (("mass_proxy", "mass"), ("energy_proxy", "energy")):
-        vals = [float(r[col]) for r in rows]
-        x0 = vals[0]
-        mode = "abs" if abs(x0) < PERTURBATION_THRESHOLD else "rel"
-        if not all(math.isfinite(v) for v in vals):
-            drift = math.nan
-        else:
-            drift = max(abs(v - x0) for v in vals)
-            if mode == "rel":
-                drift /= abs(x0)
-        out[f"{label}_mode"] = mode
-        out[f"{label}_max"] = drift
-        out[f"{label}_x0"] = x0
+        d = _series_drift([float(r[col]) for r in rows])
+        out[f"{label}_mode"] = d["mode"]
+        out[f"{label}_max"] = d["max"]
+        out[f"{label}_x0"] = d["x0"]
     return out
+
+
+def _series_drift(vals: list[float]) -> dict:
+    """``{mode, max, x0}``: max ``|X(t) - X(0)|`` over the series, relative
+    to ``|X(0)|`` (``rel``) unless ``|X(0)| < PERTURBATION_THRESHOLD``
+    (``abs``); a non-finite sample makes it NaN."""
+    x0 = vals[0]
+    mode = "abs" if abs(x0) < PERTURBATION_THRESHOLD else "rel"
+    if not all(math.isfinite(v) for v in vals):
+        drift = math.nan
+    else:
+        drift = max(abs(v - x0) for v in vals)
+        if mode == "rel":
+            drift /= abs(x0)
+    return {"mode": mode, "max": drift, "x0": x0}
+
+
+#: FV3's own total-energy measure (``te0_2d``, compute_total_energy, no lid
+#: work) that the cube rows write NEXT TO the gated ``H = te + p_top Phi_top``
+#: in ``mean_timeseries.csv``: budgeted separately (manifest ``fv3_te``)
+FV3_TE_COLUMN = "total_energy_fv3_te"
+
+
+def read_fv3_te(csv_path: Path) -> dict | None:
+    """:func:`_series_drift` of the :data:`FV3_TE_COLUMN` column of a
+    case's ``mean_timeseries.csv``; None if the file or column is absent
+    (an unparsable sample reads NaN and fails)."""
+    if not csv_path.is_file():
+        return None
+    rows = list(csv.DictReader(csv_path.read_text().splitlines()))
+    if not rows or FV3_TE_COLUMN not in rows[0]:
+        return None
+    vals, times = [], []
+    for r in rows:
+        for col, out in ((FV3_TE_COLUMN, vals), ("time_days", times)):
+            try:
+                out.append(float(r[col]))
+            except (KeyError, TypeError, ValueError):
+                out.append(math.nan)
+    return {**_series_drift(vals), "times": times}
+
+
+def freeze_fv3_te_entry(got: dict) -> dict:
+    """Manifest ``fv3_te`` budget of a reviewed run: the conservation
+    budgets' rule (legacy x1.25 limit, evolution floor, frozen x0)."""
+    m = got["max"]
+    if not math.isfinite(m):
+        raise ValueError(f"non-finite baseline FV3 te drift ({m!r})")
+    return {"column": FV3_TE_COLUMN, "mode": got["mode"], "measured": m,
+            "max": legacy_budget(m), "min": evolution_floor(m),
+            "x0": got["x0"], "times_days": got["times"]}
+
+
+def fv3_te_failures(frozen: dict | None, got: dict | None,
+                    allow_unfrozen: bool = False) -> list[str]:
+    """The FV3 te drift within its own frozen budget (in ADDITION to the
+    energy budget on H); a series the manifest does not budget, or a
+    budgeted one that disappeared, fails."""
+    if got is None:
+        return [] if frozen is None else [
+            f"FV3 te series ({FV3_TE_COLUMN}) missing although budgeted"]
+    if frozen is None:
+        return [] if allow_unfrozen else [
+            f"FV3 te series ({FV3_TE_COLUMN}) present but not budgeted in "
+            f"the manifest (register it with --freeze-fv3-te)"]
+    fails = []
+    want = frozen["times_days"]
+    if len(got["times"]) != len(want) or not all(
+            math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+            for a, b in zip(got["times"], want)):
+        fails.append("FV3 te sample times differ from the baseline")
+    if not math.isclose(got["x0"], frozen["x0"], rel_tol=IC_RTOL,
+                        abs_tol=1e-300):
+        fails.append(f"FV3 te initial integral {got['x0']!r} != baseline "
+                     f"{frozen['x0']!r} (initial condition changed)")
+    if got["mode"] != frozen["mode"]:
+        fails.append(f"FV3 te drift mode {got['mode']} != manifest "
+                     f"{frozen['mode']}")
+    if not (got["max"] <= frozen["max"]):          # NaN fails
+        fails.append(f"FV3 te max drift {got['max']:.3e} ({frozen['mode']}) "
+                     f"exceeds its budget {frozen['max']:.3e}")
+    if not (got["max"] >= frozen.get("min", 0.0)):
+        fails.append(f"FV3 te max drift {got['max']:.3e} below the evolution "
+                     f"floor {frozen['min']:.3e}")
+    return fails
 
 
 #: per-case artifacts whose schema the manifest records from the baseline
@@ -419,20 +501,128 @@ def steady_errors(cdir: Path) -> dict[str, tuple[float, str]]:
     return out
 
 
+#: analytic cases whose evolved-field error the gate RE-COMPUTES itself from
+#: the saved regridded snapshots (``snapshots_latlon.npz``, which carries
+#: its lat/lon), instead of trusting the norm the runner wrote in the notes:
+#: ``test -> (saved array, analytic reference)``.  Reference ``initial`` =
+#: the first saved frame (Williamson 2 is steady, DCMIP 1-2 is a flow
+#: reversal whose exact final tracer is the IC -- the runner's own
+#: references; the first frame is pinned by the snapshot IC fingerprint);
+#: ``cosine_bell`` = ``tests.test_cases.cosine_bell.cosine_bell_exact`` at
+#: the last saved time, with the matrix case's rotation angle.
+RECOMPUTED_REFERENCE = {
+    "williamson2": ("height", "initial"),
+    "cosine_bell": ("height", "cosine_bell"),
+    "cosine_bell_a0": ("height", "cosine_bell"),
+    "dcmip_transport_12": ("q1_3d", "initial"),
+}
+_NORMS = ("L1", "L2", "Linf")
+
+
+def _cosine_bell_kwargs(rec: dict) -> dict:
+    """``cosine_bell_exact`` keyword arguments of the matrix case: its
+    ``alpha`` run kwarg as ``beta`` when set (else the function's default,
+    which is also the runner's)."""
+    from scripts.matrix.run_atmosphere_test_matrix import _build_test_matrix
+    for tc in _build_test_matrix():
+        if (tc.case, tc.grid_type, tc.equation_set) == (
+                rec.get("test"), rec.get("grid"), rec.get("equation_set")):
+            return ({"beta": float(tc.run_kwargs["alpha"])}
+                    if "alpha" in tc.run_kwargs else {})
+    raise KeyError(f"{case_key(rec)} on {rec.get('grid')} is not a matrix "
+                   f"case")
+
+
+def recomputed_errors(cdir: Path, rec: dict) -> dict[str, tuple[float, str]]:
+    """``{"recomputed <array> L1|L2|Linf": (norm, "recomputed")}`` for a
+    :data:`RECOMPUTED_REFERENCE` case: the last saved frame of the regridded
+    lat/lon snapshot against its analytic reference, with cos(lat) area
+    weights and the runner's own norm functions (relative area-weighted L1
+    and L2, max-normalised Linf: ``cosine_bell_error_norms`` for 2-D height,
+    ``compute_tracer_error_norms`` for the 3-D tracer).  A missing file or
+    array, a non-finite field, or a run without fp64 gives NaN (fails)."""
+    spec = RECOMPUTED_REFERENCE.get(rec.get("test"))
+    if spec is None:
+        return {}
+    import numpy as np
+    arr, kind = spec
+    label = arr.removesuffix("_3d")
+    nan = {f"recomputed {label} {n}": (math.nan, "recomputed")
+           for n in _NORMS}
+    import jax
+    if not jax.config.jax_enable_x64:
+        return nan                      # the norms are fp64 records
+    try:
+        with np.load(cdir / "snapshots_latlon.npz", allow_pickle=False) as d:
+            a = np.asarray(d[arr], np.float64)
+            lat = np.asarray(d["lat"], np.float64)
+            lon = np.asarray(d["lon"], np.float64)
+            t_days = float(d["times_days"][-1])
+    except Exception:  # noqa: BLE001 -- NaN norms fail the gate
+        return nan
+    if a.ndim < 3 or a.shape[0] < 2 or a.shape[1:3] != (lat.size, lon.size):
+        return nan
+    # the quadrature reads the saved coordinates: they must be the runner's
+    # canonical comparison canvas (a moved latitude would reweight rows)
+    from scripts.matrix.run_atmosphere_test_matrix import (_canvas_lat,
+                                                           _canvas_lon)
+    if not (np.allclose(lat, _canvas_lat(lat.size), rtol=0.0, atol=1e-9)
+            and np.allclose(lon, _canvas_lon(lon.size), rtol=0.0, atol=1e-9)):
+        return nan
+    final = a[-1]
+    if kind == "initial":
+        exact = a[0]
+    else:
+        from legoesm import constants
+        from tests.test_cases.cosine_bell import cosine_bell_exact
+        lon2d, lat2d = np.meshgrid(np.deg2rad(lon), np.deg2rad(lat))
+        exact = np.asarray(cosine_bell_exact(
+            lon2d, lat2d, constants.R_earth, t_days * 86400.0,
+            **_cosine_bell_kwargs(rec)), np.float64)
+    area = np.broadcast_to(np.cos(np.deg2rad(lat))[:, None],
+                           (lat.size, lon.size))
+    if final.ndim == 2:
+        from tests.test_cases.cosine_bell import cosine_bell_error_norms
+        norms = cosine_bell_error_norms(final, exact, area)
+    else:
+        from types import SimpleNamespace as NS
+        from tests.test_cases.dcmip_transport import \
+            compute_tracer_error_norms
+        norms = {k: float(np.asarray(v)[0]) for k, v in
+                 compute_tracer_error_norms(
+                     NS(tracers=NS(data=final[..., None])),
+                     NS(tracers=NS(data=exact[..., None])),
+                     NS(area=area)).items()}
+    out = {}
+    for n in _NORMS:
+        v = float(norms[n.lower()])
+        out[f"recomputed {label} {n}"] = (v if math.isfinite(v) else math.nan,
+                                          "recomputed")
+    return out
+
+
 def expected_reference_failures(rec: dict, got: dict) -> list[str]:
     """The required evolved-field norms of an analytic case
-    (:data:`EXPECTED_REFERENCE_NOTES`) all reported."""
-    want = EXPECTED_REFERENCE_NOTES.get(rec.get("test"), ())
+    (:data:`EXPECTED_REFERENCE_NOTES`, from the notes, and the
+    :data:`RECOMPUTED_REFERENCE` re-computation) all reported."""
+    test = rec.get("test")
+    want = [(k, "notes") for k in EXPECTED_REFERENCE_NOTES.get(test, ())]
+    if test in RECOMPUTED_REFERENCE:
+        label = RECOMPUTED_REFERENCE[test][0].removesuffix("_3d")
+        want += [(f"recomputed {label} {n}", "recomputed") for n in _NORMS]
     return [f"analytic error norm {k!r} not reported (required for "
-            f"{rec.get('test')})" for k in want
-            if got.get(k, (None, None))[1] != "notes"]
+            f"{test})" for k, mode in want
+            if got.get(k, (None, None))[1] != mode]
 
 
 def reference_errors(cdir: Path, rec: dict) -> dict[str, tuple[float, str]]:
     """Every reference error the gate reads for one case:
-    :func:`note_errors` (mode ``notes``) and, for :data:`STEADY_CASES`,
-    :func:`steady_errors`."""
+    :func:`note_errors` (mode ``notes``: the runner's record, kept as a
+    cross-check), :func:`recomputed_errors` (mode ``recomputed``: the
+    gate's own norms from the saved fields) and, for
+    :data:`STEADY_CASES`, :func:`steady_errors`."""
     out = {k: (v, "notes") for k, v in note_errors(rec.get("notes")).items()}
+    out.update(recomputed_errors(cdir, rec))
     if rec.get("test") in STEADY_CASES:
         out.update(steady_errors(cdir))
     return out
@@ -663,11 +853,28 @@ def freeze_reference_errors(run_dir: Path, grid: str, manifest: dict) -> dict:
     return manifest
 
 
+def freeze_fv3_te(run_dir: Path, grid: str, manifest: dict) -> dict:
+    """Write each PASS case's FV3 te budget (:func:`freeze_fv3_te_entry`)
+    into the manifest (only for a run that passes every other check)."""
+    summary = json.loads((run_dir / "summary.json").read_text())
+    cases = manifest["grids"][grid]["cases"]
+    for rec in summary["results"]:
+        key = case_key(rec)
+        if rec.get("status") == "PASS" and key in cases:
+            got = read_fv3_te(case_dir(run_dir, rec) / "mean_timeseries.csv")
+            if got is not None:
+                cases[key]["fv3_te"] = freeze_fv3_te_entry(got)
+            else:
+                cases[key].pop("fv3_te", None)
+    return manifest
+
+
 def validate(run_dir: Path, grid: str, manifest: dict,
              *, check_artifacts: bool = True,
              require_identity: bool = True,
              allow_missing_identity: bool = False,
-             allow_unfrozen_reference: bool = False) -> list[str]:
+             allow_unfrozen_reference: bool = False,
+             allow_unfrozen_fv3_te: bool = False) -> list[str]:
     """All gate failures for one grid's matrix output (empty = pass)."""
     fails: list[str] = []
     expected = manifest["grids"].get(grid)
@@ -705,7 +912,8 @@ def validate(run_dir: Path, grid: str, manifest: dict,
     for key in sorted(set(seen) & set(cases)):
         fails += [f"{key}: {m}" for m in
                   _validate_case(run_dir, seen[key], cases[key],
-                                 check_artifacts, allow_unfrozen_reference)]
+                                 check_artifacts, allow_unfrozen_reference,
+                                 allow_unfrozen_fv3_te)]
     if require_identity:
         from tests.dycore_gate.registry import REGISTRY
         fails += identity_failures(records, grid, REGISTRY, cases,
@@ -715,7 +923,8 @@ def validate(run_dir: Path, grid: str, manifest: dict,
 
 def _validate_case(run_dir: Path, rec: dict, exp: dict,
                    check_artifacts: bool,
-                   allow_unfrozen_reference: bool = False) -> list[str]:
+                   allow_unfrozen_reference: bool = False,
+                   allow_unfrozen_fv3_te: bool = False) -> list[str]:
     fails: list[str] = []
     status = rec.get("status")
     if rec.get("resolution") != exp["resolution"]:
@@ -754,6 +963,10 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
     fails += expected_reference_failures(rec, refs)
     if not allow_unfrozen_reference:
         fails += reference_error_failures(exp.get("reference_errors"), refs)
+    # FV3's native te0_2d energy (cube rows): its own budget, besides H's
+    fails += fv3_te_failures(exp.get("fv3_te"),
+                             read_fv3_te(cdir / "mean_timeseries.csv"),
+                             allow_unfrozen_fv3_te)
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
     if budget is None and "no_conservation" not in exp:
@@ -825,13 +1038,16 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             if ranges:
                 entry["range_waivers"] = ranges
             entry["snapshot_checks"] = snapshot_checks(cdir)
-            refs = reference_errors(cdir, rec)
-            if refs:
-                entry["reference_errors"] = freeze_reference_entry(refs)
             if not any(v["evolves"] for v in entry["snapshot_checks"].values()):
                 raise ValueError(f"{key}: PASS case without snapshot evolution "
                                  f"coverage (no saved frames, or no field "
                                  f"that changes between frames)")
+            refs = reference_errors(cdir, rec)
+            if refs:
+                entry["reference_errors"] = freeze_reference_entry(refs)
+            fv3 = read_fv3_te(cdir / "mean_timeseries.csv")
+            if fv3 is not None:
+                entry["fv3_te"] = freeze_fv3_te_entry(fv3)
         got = read_conservation(cdir / "conservation_timeseries.csv")
         if got is not None:
             if not got["times_ok"] or got["n_samples"] < 2:
@@ -944,6 +1160,11 @@ def main(argv=None) -> int:
                         "other check: write each case's analytic/reference "
                         "errors into --manifest (legacy rule x1.25; the "
                         "ratchet then only lets them shrink)")
+    p.add_argument("--freeze-fv3-te", action="store_true",
+                   help="with --validate-only on a run that passes every "
+                        "other check: write each cube case's FV3 te0_2d "
+                        "energy budget into --manifest (legacy rule x1.25; "
+                        "the ratchet then only lets it shrink)")
     p.add_argument("--legacy-output", action="store_true",
                    help="--validate-only of output written WITHOUT the "
                         "identity shim (the committed baselines): skips the "
@@ -976,18 +1197,25 @@ def main(argv=None) -> int:
                                          or args.legacy_output):
         p.error("--freeze-reference-errors needs --validate-only of a shim "
                 "run")
-    if args.freeze_identity or args.freeze_reference_errors:
+    if args.freeze_fv3_te and (not args.validate_only or args.legacy_output):
+        p.error("--freeze-fv3-te needs --validate-only of a shim run")
+    if args.freeze_identity or args.freeze_reference_errors or \
+            args.freeze_fv3_te:
         fails = validate(run_dir, args.grid, manifest,
                          allow_missing_identity=args.freeze_identity,
-                         allow_unfrozen_reference=args.freeze_reference_errors)
+                         allow_unfrozen_reference=args.freeze_reference_errors,
+                         allow_unfrozen_fv3_te=args.freeze_fv3_te)
         if not fails:
             if args.freeze_identity:
                 freeze_identity(run_dir, args.grid, manifest)
             if args.freeze_reference_errors:
                 freeze_reference_errors(run_dir, args.grid, manifest)
+            if args.freeze_fv3_te:
+                freeze_fv3_te(run_dir, args.grid, manifest)
             Path(args.manifest).write_text(json.dumps(manifest, indent=1))
             print(f"froze {'solver identities ' if args.freeze_identity else ''}"
                   f"{'reference errors ' if args.freeze_reference_errors else ''}"
+                  f"{'FV3 te budgets ' if args.freeze_fv3_te else ''}"
                   f"for {args.grid} into {args.manifest}")
     else:
         fails = validate(run_dir, args.grid, manifest,

@@ -17,7 +17,7 @@ MANIFEST = json.loads(dg.MANIFEST.read_text())
 # ---- the committed manifest ----------------------------------------------
 
 #: reviewed per-grid case-count floor (default 20)
-MIN_CASES = {"speedy": 3}
+MIN_CASES = {"speedy": 3, "icon": 5}
 
 
 def test_manifest_covers_every_matrix_grid():
@@ -134,6 +134,30 @@ def _case(eq, test, vert, status="PASS", notes=None, wall=1.0, solvers=None):
                                              if solvers is None else solvers)}}
 
 
+#: a small regridded lat/lon canvas for the planted snapshots
+_LAT = tuple(-90.0 + 60.0 * i for i in range(4))       # _canvas_lat(4)
+_LON = tuple(-157.5 + 45.0 * i for i in range(8))     # _canvas_lon(8)
+
+
+def _canvas_fields(rec, last=None):
+    """The canvas coordinates and, for a :data:`dg.RECOMPUTED_REFERENCE`
+    case, its evolving saved array (3 frames, a smooth 1e-3 departure from
+    the first by default; ``last`` replaces the final frame)."""
+    import numpy as np
+    out = {"lat": np.asarray(_LAT), "lon": np.asarray(_LON)}
+    spec = dg.RECOMPUTED_REFERENCE.get(rec.get("test"))
+    if spec is not None:
+        lon2d, lat2d = np.meshgrid(np.deg2rad(_LON), np.deg2rad(_LAT))
+        h0 = 1000.0 + 100.0 * np.cos(lat2d) * (1.0 + 0.5 * np.cos(lon2d))
+        if spec[0].endswith("_3d"):
+            h0 = np.stack([h0, 0.5 * h0], axis=-1)
+        frames = [h0, h0 * (1 + 5e-4), h0 * (1 + 1e-3)]
+        if last is not None:
+            frames[-1] = last
+        out[spec[0]] = np.stack(frames)
+    return out
+
+
 def _write(run_dir: Path, records, series=None, snapshots=True):
     import numpy as np
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -146,7 +170,8 @@ def _write(run_dir: Path, records, series=None, snapshots=True):
         if snapshots and rec.get("status") == "PASS":
             t = np.arange(3.0)
             np.savez(d / "snapshots_latlon.npz", steps=t, times_days=t / 4,
-                     u=np.stack([np.full((4, 8), 1.0 + i) for i in range(3)]))
+                     u=np.stack([np.full((4, 8), 1.0 + i) for i in range(3)]),
+                     **_canvas_fields(rec))
         rows = series.get(dg.case_key(rec))
         if rows is None:
             (d / "conservation_timeseries.csv").write_text("# No data produced\n")
@@ -642,7 +667,8 @@ def _write_ref(run_dir, recs, last_offset):
     t = np.arange(3.0)
     for rec in recs:
         np.savez(dg.case_dir(run_dir, rec) / "snapshots_latlon.npz",
-                 steps=t, times_days=t / 4, u=_steady_frames(last_offset))
+                 steps=t, times_days=t / 4, u=_steady_frames(last_offset),
+                 **_canvas_fields(rec))
 
 
 @pytest.fixture
@@ -657,10 +683,15 @@ def test_reference_errors_are_frozen_by_the_builder(ref_baseline):
     _, manifest = ref_baseline
     cases = manifest["grids"][GRID]["cases"]
     w2 = cases["shallow_water/williamson2/none"]["reference_errors"]
-    assert w2 == {"L2": {"mode": "notes", "measured": 1e-05,
-                         "max": 1.3e-05},
-                  "Linf": {"mode": "notes", "measured": 2e-05,
-                           "max": 2.5e-05}}
+    assert {k: v for k, v in w2.items() if v["mode"] == "notes"} == {
+        "L2": {"mode": "notes", "measured": 1e-05, "max": 1.3e-05},
+        "Linf": {"mode": "notes", "measured": 2e-05, "max": 2.5e-05}}
+    # the gate's own norms of the saved height (final frame = 1.001 x first)
+    rec = {k: v for k, v in w2.items() if v["mode"] == "recomputed"}
+    assert set(rec) == {f"recomputed height {n}" for n in ("L1", "L2", "Linf")}
+    for b in rec.values():
+        assert b["measured"] == pytest.approx(1e-3, rel=1e-9)
+        assert b["max"] == dg.legacy_budget(b["measured"])
     st = cases["hydrostatic/baroclinic_steady/sigma"]["reference_errors"]
     assert set(st) == {"steady snapshots_latlon.npz:u"}
     assert st["steady snapshots_latlon.npz:u"]["measured"] == \
@@ -743,7 +774,8 @@ def test_manifest_reference_errors_follow_the_legacy_rule():
                 continue
             refs = case.get("reference_errors", {})
             for name, b in refs.items():
-                assert b["mode"] in ("notes", "abs"), (grid, key, name)
+                assert b["mode"] in ("notes", "abs", "recomputed"), (
+                    grid, key, name)
                 assert math.isfinite(b["measured"]), (grid, key, name)
                 assert b["max"] <= dg.legacy_budget(b["measured"]), (
                     grid, key, name)
@@ -752,6 +784,11 @@ def test_manifest_reference_errors_follow_the_legacy_rule():
             for name in dg.EXPECTED_REFERENCE_NOTES.get(key.split("/")[1],
                                                          ()):
                 assert refs.get(name, {}).get("mode") == "notes", (
+                    grid, key, name)
+            spec = dg.RECOMPUTED_REFERENCE.get(key.split("/")[1])
+            for n in (("L1", "L2", "Linf") if spec else ()):
+                name = f"recomputed {spec[0].removesuffix('_3d')} {n}"
+                assert refs.get(name, {}).get("mode") == "recomputed", (
                     grid, key, name)
 
 
@@ -772,3 +809,260 @@ def test_planted_missing_required_analytic_norm_fails(ref_baseline):
 def test_freeze_refuses_a_negative_norm():
     with pytest.raises(ValueError, match="non-negative"):
         dg.freeze_reference_entry({"L2": (-1e-5, "notes")})
+
+
+# ---- reference errors RE-COMPUTED from the saved fields --------------------
+
+_BELL = _case("shallow_water", "cosine_bell", "none", solvers=[],
+              notes="L1=2.00e-02, L2=2.00e-02, Linf=3.00e-02")
+_BELL_A0 = _case("shallow_water", "cosine_bell_a0", "none", solvers=[],
+                 notes="L1=2.00e-02, L2=2.00e-02, Linf=3.00e-02")
+_DC12 = _case("hydrostatic", "dcmip_transport_12", "sigma", solvers=[],
+              notes="q1 L1=1.0e-01 L2=1.0e-01 Linf=2.0e-01")
+
+
+def _bell_frames(rec, times_days, last_scale=1.0):
+    """The analytic bell on the planted canvas at every saved time (the
+    shared ``cosine_bell_exact``, the case's rotation angle), plus a 1 m
+    smooth departure; the final frame scaled by ``last_scale``."""
+    import numpy as np
+    from legoesm import constants
+    from tests.test_cases.cosine_bell import cosine_bell_exact
+    lat = np.linspace(-90.0, 90.0, 37)                     # _canvas_lat(37)
+    lon = np.linspace(-180.0, 180.0, 72, endpoint=False) + 2.5
+    lon2d, lat2d = np.meshgrid(np.deg2rad(lon), np.deg2rad(lat))
+    # the matrix angles, independent of the gate's resolver: the default
+    # (pi/4) bell and the alpha = 0 bell
+    kw = {"cosine_bell": {}, "cosine_bell_a0": {"beta": 0.0}}[rec["test"]]
+    h = np.stack([np.asarray(cosine_bell_exact(
+        lon2d, lat2d, constants.R_earth, t * 86400.0, **kw)) +
+        np.cos(lat2d) for t in times_days])
+    h[-1] *= last_scale
+    return lat, lon, h
+
+
+def _write_bells(run_dir, recs, last_scale=1.0):
+    import numpy as np
+    _write(run_dir, recs, {})
+    t = np.arange(3.0) / 2
+    for rec in recs:
+        lat, lon, h = _bell_frames(rec, t, last_scale)
+        np.savez(dg.case_dir(run_dir, rec) / "snapshots_latlon.npz",
+                 steps=np.arange(3.0), times_days=t, lat=lat, lon=lon,
+                 height=h)
+
+
+@pytest.fixture
+def bell_baseline(tmp_path):
+    _write_bells(tmp_path / "base", [_BELL, _BELL_A0])
+    return tmp_path, {"grids": {GRID: dg.build_grid_entry(tmp_path / "base",
+                                                          GRID, {})}}
+
+
+def test_recomputed_bell_norms_are_the_shared_norms(bell_baseline):
+    """The recomputed norm is ``cosine_bell_error_norms`` of the final saved
+    frame against ``cosine_bell_exact`` at the final saved time with cos(lat)
+    weights (each case's own rotation angle: the a0 bell against the
+    default-angle bell would not match)."""
+    import numpy as np
+    from tests.test_cases.cosine_bell import cosine_bell_error_norms
+    tmp_path, _ = bell_baseline
+    for rec in (_BELL, _BELL_A0):
+        lat, lon, h = _bell_frames(rec, np.arange(3.0) / 2)
+        ex = h[-1] - np.cos(np.deg2rad(lat))[:, None]      # the exact bell
+        want = cosine_bell_error_norms(
+            h[-1], ex, np.broadcast_to(np.cos(np.deg2rad(lat))[:, None],
+                                       ex.shape))
+        got = dg.recomputed_errors(dg.case_dir(tmp_path / "base", rec), rec)
+        for n in ("L1", "L2", "Linf"):
+            assert got[f"recomputed height {n}"] == (
+                pytest.approx(want[n.lower()], rel=1e-12), "recomputed")
+    assert dg._cosine_bell_kwargs(_BELL) == {}
+    assert dg._cosine_bell_kwargs(_BELL_A0) == {"beta": 0.0}
+    # the alpha=0 bell scored against the default (pi/4) bell is far off
+    wrong = dg.recomputed_errors(dg.case_dir(tmp_path / "base", _BELL_A0),
+                                 _BELL)
+    assert wrong["recomputed height L2"][0] > 10 * got["recomputed height L2"][0]
+
+
+def test_planted_corrupted_bell_fails_with_the_note_unchanged(bell_baseline):
+    """A corrupted saved bell whose runner note still reads the frozen norms
+    fails on the recomputed norm alone (the note-based checks pass)."""
+    tmp_path, manifest = bell_baseline
+    _write_bells(tmp_path / "run", [_BELL, _BELL_A0])
+    ok = dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False,
+                     require_identity=False)
+    assert [e for e in ok if "reference error" in e] == []
+    _write_bells(tmp_path / "run2", [_BELL, _BELL_A0], last_scale=0.9)
+    errs = [e for e in dg.validate(tmp_path / "run2", GRID, manifest,
+                                   check_artifacts=False,
+                                   require_identity=False)
+            if "reference error" in e]
+    assert any("cosine_bell/none" in e and "'recomputed height L2'" in e
+               and "exceeds its frozen limit" in e for e in errs), errs
+    # the runner's (unchanged) notes are not what failed
+    assert not any("'L2'" in e or "'L1'" in e or "'Linf'" in e for e in errs)
+
+
+def test_planted_recompute_removed_fails(bell_baseline, monkeypatch):
+    """Non-vacuity: a gate whose recompute is removed (returns nothing)
+    fails every analytic case on the required recomputed norms."""
+    tmp_path, manifest = bell_baseline
+    _write_bells(tmp_path / "run", [_BELL, _BELL_A0])
+    monkeypatch.setattr(dg, "recomputed_errors", lambda cdir, rec: {})
+    errs = dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False,
+                       require_identity=False)
+    assert any("'recomputed height L2' not reported" in e for e in errs), errs
+    assert any("'recomputed height L2' no longer reported" in e
+               for e in errs), errs
+
+
+@pytest.mark.parametrize("damage", ["missing_array", "nan", "no_coords",
+                                    "moved_lat"])
+def test_planted_unreadable_saved_field_fails(bell_baseline, damage):
+    import numpy as np
+    tmp_path, manifest = bell_baseline
+    _write_bells(tmp_path / "run", [_BELL, _BELL_A0])
+    f = dg.case_dir(tmp_path / "run", _BELL) / "snapshots_latlon.npz"
+    d = dict(np.load(f))
+    if damage == "missing_array":
+        d.pop("height")
+    elif damage == "nan":
+        d["height"][-1, 3, 3] = np.nan
+    elif damage == "no_coords":
+        d.pop("lat")
+    else:                       # same shape, rows reweighted
+        d["lat"] = np.linspace(-89.0, 89.0, d["lat"].size)
+    np.savez(f, **d)
+    errs = dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False,
+                       require_identity=False)
+    assert any("cosine_bell/none" in e and "'recomputed height L2' = nan"
+               in e for e in errs), errs
+
+
+def test_recomputed_dcmip12_tracer_norms(tmp_path):
+    """DCMIP 1-2: the final 3-D tracer against the first saved frame (its
+    exact final state, the flow reversal), via compute_tracer_error_norms;
+    a corrupted level fails while the note is unchanged."""
+    import numpy as np
+    _write(tmp_path / "base", [_DC12], {})
+    entry = dg.build_grid_entry(tmp_path / "base", GRID, {})
+    refs = entry["cases"]["hydrostatic/dcmip_transport_12/sigma"][
+        "reference_errors"]
+    for n in ("L1", "L2", "Linf"):
+        assert refs[f"recomputed q1 {n}"]["measured"] == pytest.approx(
+            1e-3, rel=1e-9)
+    manifest = {"grids": {GRID: entry}}
+    f = dg.case_dir(tmp_path / "base", _DC12) / "snapshots_latlon.npz"
+    d = dict(np.load(f))
+    d["q1_3d"][-1, ..., 1] *= 1.1                 # one level corrupted
+    _write(tmp_path / "run", [_DC12], {})
+    np.savez(dg.case_dir(tmp_path / "run", _DC12) / "snapshots_latlon.npz",
+             **d)
+    errs = dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False,
+                       require_identity=False)
+    assert any("'recomputed q1 L2'" in e and "exceeds its frozen limit" in e
+               for e in errs), errs
+
+
+# ---- FV3's native te0_2d energy budget (cube rows) -------------------------
+
+_FV3 = _case("hydrostatic", "baroclinic", "sigma", solvers=[])
+_FV3_SERIES = {"hydrostatic/baroclinic/sigma": [(5.0, 2.0), (5.0, 2.0 + 2e-8)]}
+
+
+def _write_fv3(run_dir, te_rows, h_rows=(2.0, 2.0 + 2e-8)):
+    _write(run_dir, [_FV3], {"hydrostatic/baroclinic/sigma":
+                             [(5.0, h) for h in h_rows]})
+    lines = ["step,time_days,mass,total_energy,total_energy_fv3_te"]
+    lines += [f"{i},{i},5.0,{h!r},{te!r}"
+              for i, (h, te) in enumerate(zip(h_rows, te_rows))]
+    (dg.case_dir(run_dir, _FV3) / "mean_timeseries.csv").write_text(
+        "\n".join(lines) + "\n")
+
+
+@pytest.fixture
+def fv3_baseline(tmp_path):
+    _write_fv3(tmp_path / "base", (3.0, 3.0 + 3e-8))
+    return tmp_path, {"grids": {GRID: dg.build_grid_entry(tmp_path / "base",
+                                                          GRID, {})}}
+
+
+def _fv3_validate(tmp_path, manifest, te_rows, **kw):
+    _write_fv3(tmp_path / "run", te_rows, **kw)
+    return dg.validate(tmp_path / "run", GRID, manifest, check_artifacts=False,
+                       require_identity=False)
+
+
+def test_fv3_te_budget_is_frozen_with_the_legacy_rule(fv3_baseline):
+    tmp_path, manifest = fv3_baseline
+    b = manifest["grids"][GRID]["cases"]["hydrostatic/baroclinic/sigma"][
+        "fv3_te"]
+    assert b["column"] == dg.FV3_TE_COLUMN and b["mode"] == "rel"
+    assert b["measured"] == pytest.approx(1e-8, rel=1e-6)
+    assert b["max"] == dg.legacy_budget(b["measured"])
+    assert b["min"] == dg.evolution_floor(b["measured"]) and b["x0"] == 3.0
+    assert _fv3_validate(tmp_path, manifest, (3.0, 3.0 + 3e-8)) == []
+
+
+@pytest.mark.parametrize("te_rows,expect", [
+    # ONLY the FV3 te drift exceeds its limit: H (the energy budget) is the
+    # baseline's
+    ((3.0, 3.0 + 6e-8), "FV3 te max drift"),
+    ((3.0, float("nan")), "FV3 te max drift nan"),
+    ((3.3, 3.3 + 3.3e-8), "FV3 te initial integral"),
+    ((3.0, 3.0), "below the evolution floor"),
+    ("shifted_times", "sample times differ"),
+])
+def test_planted_fv3_te_failures(fv3_baseline, te_rows, expect):
+    tmp_path, manifest = fv3_baseline
+    if te_rows == "shifted_times":
+        _write_fv3(tmp_path / "run", (3.0, 3.0 + 3e-8))
+        f = dg.case_dir(tmp_path / "run", _FV3) / "mean_timeseries.csv"
+        f.write_text(f.read_text().replace("\n1,1,", "\n1,2,"))
+        errs = dg.validate(tmp_path / "run", GRID, manifest,
+                           check_artifacts=False, require_identity=False)
+    else:
+        errs = _fv3_validate(tmp_path, manifest, te_rows)
+    assert errs and all("FV3 te" in e for e in errs), errs
+    assert any(expect in e for e in errs), errs
+
+
+def test_planted_fv3_te_unbudgeted_or_missing(fv3_baseline):
+    tmp_path, manifest = fv3_baseline
+    case = manifest["grids"][GRID]["cases"]["hydrostatic/baroclinic/sigma"]
+    fv3 = case.pop("fv3_te")
+    errs = _fv3_validate(tmp_path, manifest, (3.0, 3.0 + 3e-8))
+    assert any("present but not budgeted" in e for e in errs), errs
+    case["fv3_te"] = fv3
+    _write(tmp_path / "run2", [_FV3], _FV3_SERIES)     # no FV3 column
+    (dg.case_dir(tmp_path / "run2", _FV3) / "mean_timeseries.csv").write_text(
+        "step,time_days,mass,total_energy\n0,0,5.0,2.0\n1,1,5.0,2.00000002\n")
+    errs = dg.validate(tmp_path / "run2", GRID, manifest,
+                       check_artifacts=False, require_identity=False)
+    assert any("missing although budgeted" in e for e in errs), errs
+
+
+def test_manifest_fv3_te_budgets_follow_the_legacy_rule():
+    """Every committed FV3 te budget is the legacy rule of its measured
+    drift, and every case whose frozen mean-series schema carries the FV3
+    te column has one."""
+    n = 0
+    for grid, entry in MANIFEST["grids"].items():
+        for key, case in entry["cases"].items():
+            b = case.get("fv3_te")
+            cols = ((case.get("artifacts") or {}).get("mean_timeseries.csv")
+                    or {}).get("columns") or []
+            assert (b is not None) == (dg.FV3_TE_COLUMN in cols), (grid, key)
+            if b is None:
+                continue
+            n += 1
+            assert grid == "cubed_sphere", (grid, key)
+            assert b["column"] == dg.FV3_TE_COLUMN and b["mode"] == "rel"
+            assert math.isfinite(b["measured"]), (grid, key)
+            assert b["max"] <= dg.legacy_budget(b["measured"]), (grid, key)
+            assert b["min"] == dg.evolution_floor(b["measured"]), (grid, key)
+            assert isinstance(b["x0"], float), (grid, key)
+            assert b["times_days"] == case["conservation"]["times_days"], (
+                grid, key)
+    assert n >= 1

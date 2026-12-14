@@ -157,6 +157,21 @@ REGISTRY: dict[str, Entry] = {
     _G + "compressible_euler_mpas.MPASCompressibleEulerModel":
         Entry(GATED, {"": ("nh_mpas",)}, "icosahedral",
               moist={"": ("moist_nh_mpas",)}),
+    # ---- ICON-NH (triangular C-grid, dual of the icosahedral mesh) -----
+    _G + "icon_nh.ICONNonhydrostaticModel":
+        Entry(GATED, {"": ("nh_icon",)}, "icon",
+              moist={"": ("moist_nh_icon",)},
+              reason="ICON nonhydrostatic core (icon4py port, main #2754): "
+                     "mass to round-off; energy not designed to be "
+                     "conserved, a pending-improvement target budget "
+                     "(docs/icon_nh.md 'Dynamics energy drift')"),
+    _G + "icon_nh_column.ICONColumnModel":
+        Entry(EXEMPT, category="wrapper",
+              wraps=_G + "icon_nh.ICONNonhydrostaticModel",
+              reason="column view of the ICON-NH core for the driver's "
+                     "column physics loop; its step calls dyn.step, then "
+                     "the column physics with the ICON water/energy "
+                     "coupling (lane conservation: docs/icon_nh.md)"),
     _G + "tracer_transport_mpas.TracerTransportMPASModel":
         Entry(EXEMPT, category="tracer_only",
               reason="prescribed-wind passive tracer transport (DCMIP 1-x)"),
@@ -286,6 +301,8 @@ DRIVER_ROWS: dict[tuple[str, str, str], tuple[str, str]] = {
         (_G + "primitive_eq_mpas.MPASPrimitiveEquationModel", ""),
     ("nonhydrostatic", "mpas", "mpas"):
         (_G + "compressible_euler_mpas.MPASCompressibleEulerModel", ""),
+    ("nonhydrostatic", "icon", "mpas"):
+        (_G + "icon_nh.ICONNonhydrostaticModel", ""),
     ("hydrostatic", "fv3_duo", "cubed_sphere"): (_FV3, "hydrostatic=True"),
     ("nonhydrostatic", "fv3_duo", "cubed_sphere"): (_FV3, "hydrostatic=False"),
     ("nonhydrostatic", "plane", "plane"):
@@ -322,6 +339,12 @@ CASE_FAMILIES: dict[str, dict[str, frozenset]] = {
         "sw": frozenset(), "cosine_bell": frozenset(),
         "pe": frozenset({_G + "speedy_pe.SpeedyPrimitiveEquationModel|"}),
         "transport": frozenset(), "nh": frozenset(),
+    },
+    # ICON-NH lane (``--grid icon``): nonhydrostatic cases only
+    "icon": {
+        "sw": frozenset(), "cosine_bell": frozenset(), "pe": frozenset(),
+        "transport": frozenset(),
+        "nh": frozenset({_G + "icon_nh.ICONNonhydrostaticModel|"}),
     },
     "latlon": {
         "sw": frozenset({_LLSW + "|"}),

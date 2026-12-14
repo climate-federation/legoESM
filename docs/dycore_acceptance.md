@@ -110,7 +110,10 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
   - `target` + `pending_improvement: true`: a new core whose scheme cannot
     reach those values, admitted by a user decision per core (SPEEDY,
     2026-12-01: its semi-implicit leapfrog continuity is O(dt^2) in mass,
-    1.18e-9 at dt 2400 s; `docs/speedy_dycore.md`). Exempt from the target
+    1.18e-9 at dt 2400 s; `docs/speedy_dycore.md`; ICON-NH, #2754,
+    2026-12-14: mass 2.0e-16, but not designed to conserve energy,
+    2.15e-6 over the 20-step nh_icon deck, limit 2.7e-6, attribution in
+    `docs/icon_nh.md` "Dynamics energy drift"). Exempt from the target
     values and the exact-diagnostic rule ONLY while listed in the frozen
     `FROZEN_PENDING_TARGET` (`test_budget_freeze.py`), bound to its
     solver and variant, limits measured x1.25 and shrink-only, with a
@@ -302,6 +305,16 @@ tier 1.
     first step's) fails. Planted: a moist-only stall, a common stall;
     a core that creates water in an empty slot errors. Measured on the
     passing cores: 0.995 to 1.008 for all three ratios;
+  - water budget: each of the two steps keeps the core's global
+    MASS-WEIGHTED total water (every slot, the core's own conserved tracer
+    mass: sigma cores `compute_global_moisture`, SPEEDY
+    `speedy_tracer_mass`, FV3 `q delp area`, NH spectral
+    `compute_tracer_mass`, NH MPAS `J rho_d q dz` with
+    `global_integral_voronoi`, ICON `tracer_mass`, plane
+    `compute_total_water_mass_plane`) to `MOIST_WATER_TOL` = 1e-9 of the
+    leg's input; measured at most 4.8e-11 (plane spectral, mixed leg),
+    round-off elsewhere. Planted: a uniform 3 % gain in every slot (which
+    the per-slot retention check passes) errors;
   - `dry_bitwise`: the moist-capable step with zero moisture equals the
     core's dry configuration (no moisture slots; moisture switch off where
     the core has one) byte for byte, and finite, on every dry prognostic,
@@ -385,15 +398,28 @@ tier 1.
     driven twice from that state, keeps every leaf finite and returns the
     moisture through `_moisture_checked`. Measured 2026-12-02 on main:
     - spectral PE, MPAS PE and FV3 duo: pass.
-    - the three lat-lon PE rows: the driver's dycore state carries NO
-      moisture (`tracers=None`; the driver holds it in `driver.tracers`),
-      so moisture is passive in the lane by construction. Held as
-      `DRIVER_STATE_NO_MOISTURE`, xfail(strict) only while
-      `moist_pe_latlon` carries a MOIST_PENDING `driver_state` hold
-      (removable only, frozen in `FROZEN_DRIVER_STATE_PENDING`);
-      attaching the moisture XPASSes until the rows and the hold are
-      removed, and dropping the hold while the driver still drops the
-      moisture fails hard. Still open after #2756 (re-measured 2026-12-13).
+    - the three lat-lon PE rows (`DRIVER_PRODUCTION_STEP_ROWS`): fixed
+      2026-12-14. A moist single-device lat-lon run (microphysics,
+      convection or turbulence on) now carries its moisture in the C-grid
+      dycore state on both the compiled lane
+      (`_rebuild_state(advect_moisture=True)`) and the per-step loop: the
+      step advects it flux-form and loads it into T_rho. Dry runs keep the
+      column-locked path (bit-identical final states, compiled and
+      per-step, latlon_cgrid and finite_volume, 4 steps). These rows are
+      checked through the full production timestep
+      (`test_latlon_production_step_moisture_in_buoyancy`:
+      `ModelDriver.run()` for two steps on the Kessler deck; the same run
+      with the dycore's T_rho forced dry must change the face winds; the
+      moisture comes back finite, non-negative, q_v kept). Without the
+      driver fix the winds are identical (rms change 0). The lat-band
+      SPMD operator-split lane (`enable_latlon_spmd`) carries it the same
+      way (`advect_moisture` in `make_sharded_operator_split_step/_segment`:
+      the band step advects it with its halo-aware flux-form transport;
+      the dry-mass fixer and the physics act on the post-advection
+      moisture), so its parity with the serial lane holds.
+    - ICON-NH (`nonhydrostatic, icon, mpas`): the driver runs it only on
+      its column lane, and `setup()` refuses the bare core
+      (`DRIVER_SETUP_REFUSED`).
     - NH spectral, NH MPAS: `setup()` initializes a HYDROSTATIC state
       container, which the NH class step cannot consume
       (`jrho_prime_hat` / `rho_prime` missing); plane: `setup()` refuses
@@ -484,6 +510,13 @@ The gate fails on any of these:
   exception;
 - mass or energy drift above the per-case budget in
   `tests/dycore_gate/matrix_manifest.json`;
+- on the cube rows, FV3's own total energy (`te0_2d`, no lid work: the
+  `total_energy_fv3_te` column of `mean_timeseries.csv`) drifting above its
+  own frozen budget (`fv3_te` per case: same drift definition, legacy rule,
+  evolution floor, initial integral and sample times as the energy budget). It is gated IN
+  ADDITION to the energy budget on `H = te + p_top Phi_top`; a series with
+  the column but no budget, or a budgeted one without it, fails. Frozen with
+  `--freeze-fv3-te`;
 - drift below half the baseline drift, where the baseline drift is above
   1e-10. This catches a run that did not integrate. The floor is not
   ratchet-protected: lowering it after a genuine conservation improvement
@@ -492,11 +525,26 @@ The gate fails on any of these:
 - a reference error of the evolved fields above its frozen limit, a
   frozen one no longer reported, or a new unregistered one
   (`reference_errors` per case in the manifest):
+  - the gate's OWN norms, re-computed from the saved fields
+    (`recomputed_errors`, mode `recomputed`, `RECOMPUTED_REFERENCE`): the
+    last frame of the regridded lat/lon snapshot against its analytic
+    reference, with cos(lat) area weights and the runner's own norm
+    functions (relative area-weighted L1/L2, max-normalised Linf).
+    Williamson 2 `height` and DCMIP 1-2 `q1_3d` against the first saved
+    frame (steady state; flow reversal); both cosine bells against
+    `cosine_bell_exact` at the last saved time with the case's rotation
+    angle. Each such case must report all three; a missing or non-finite
+    array, or saved coordinates that are not the runner's canonical canvas,
+    reads NaN and fails. On the 1-degree canvas
+    these include the regridding error, so they are not equal to the
+    runner's native-grid note norms (up to ~2x on the spectral bell); a
+    corrupted saved field fails even when the runner's note is unchanged
+    (`test_planted_corrupted_bell_fails_with_the_note_unchanged`);
   - the analytic error norms the runner records in the case notes
-    (`note_errors`): Williamson 2 `L2`/`Linf`, the cosine bells'
-    `L1`/`L2`/`Linf`, DCMIP 1-2 `q1 L1/L2/Linf`, DCMIP 1-1/1-3
-    `IC-projection qN L2`. The name is the norm with up to two words
-    before it in its comma-separated segment (`q1 L2`);
+    (`note_errors`), kept as a cross-check: Williamson 2 `L2`/`Linf`, the
+    cosine bells' `L1`/`L2`/`Linf`, DCMIP 1-2 `q1 L1/L2/Linf`, DCMIP
+    1-1/1-3 `IC-projection qN L2`. The name is the norm with up to two
+    words before it in its comma-separated segment (`q1 L2`);
   - for the exact steady solutions (`STEADY_CASES`: `baroclinic_steady`,
     `rotated_steady`, `rest_state_topo`), whose analytic reference is the
     initial state, the RMS departure of the last saved frame from the
@@ -678,9 +726,6 @@ diagnostics; see "Known debt"):
   - driver route of the spectral and MPAS PE: the production mass fixer
     makes zero moisture differ from no tracers at round-off
     (`dry_bitwise`: lnps_hat 7.1e-15, p_s 5.8e-11 Pa).
-  - driver state of the three lat-lon PE rows: the driver keeps the
-    moisture outside the dycore state, so the lane's buoyancy never sees
-    it (`driver_state`).
   An entry may now hold no direct class (`fails: []`) only while it
   holds a driver-route class or a driver-state gap.
 - The retired cube shallow-water classes, measured as the cube-ocean

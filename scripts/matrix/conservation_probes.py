@@ -41,6 +41,7 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1248,6 +1249,41 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
                            "kept)")
 
 
+def probe_nh_icon(n_steps=20, dt=900.0):
+    """ICON-NH (``icon_nh``) on the deck of
+    ``scripts/matrix/icon_nh_conservation_probe.py`` (ICON level-3 grid,
+    20 SLEVE levels to 30 km, perturbed JW wave over a 2 km Gaussian
+    mountain, reference ICON option set, ``dissipative_heating`` off; no
+    fixer exists on this core).  Mass ``compute_dry_mass``; energy the
+    core's ``compute_total_energy`` (exact total: c_v T + g z + K)."""
+    import importlib.util
+    import sys as _sys
+    path = Path(__file__).resolve().parent / "icon_nh_conservation_probe.py"
+    name = "_icon_nh_conservation_probe"
+    mod = _sys.modules.get(name)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    model, state = mod.build_probe()
+    state = promote_fp64(state)
+
+    def diags(st):
+        return model.compute_dry_mass(st), model.compute_total_energy(st)
+
+    return integrate("nh_icon",
+                     evolving=lambda st: (st.vn, st.w, st.rho, st.exner,
+                                          st.theta_v),
+                     model=model,
+                     variant=f"icon{mod.PROBE_LEVEL}L{mod.PROBE_NLEV}",
+                     state=state, diags=diags, n_steps=n_steps, dt=dt,
+                     energy_diagnostic="exact",
+                     notes="ICON-NH JW perturbed wave over a 2 km Gaussian "
+                           "mountain, icon3 L20 top 30 km, reference option "
+                           "set (dissipative_heating off)")
+
+
 def probe_pe_latlon(n_steps=20, dt=30.0):
     # Lat-lon C-grid PE is CFL-limited at poles where dx -> 0;
     # at 36x72 with the default polar filter dt=30 s is the stable bound.
@@ -1880,6 +1916,7 @@ PROBES: dict[str, Callable[[], ProbeResult]] = {
     "sw_mpas": probe_sw_mpas,
     "pe_spectral": probe_pe_spectral,
     "pe_speedy": probe_pe_speedy,
+    "nh_icon": probe_nh_icon,
     "pe_cubed_sphere": probe_pe_cubed_sphere,
     "pe_latlon": probe_pe_latlon,
     "pe_mpas": probe_pe_mpas,

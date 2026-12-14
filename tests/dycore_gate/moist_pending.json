@@ -22,14 +22,6 @@
         "reason": "the PRODUCTION factory config (Kessler deck, fixers as the driver sets them) with zero-moisture tracers is not bit-identical to the same config with no tracers (lnps_hat max |diff| 7.1e-15 after one step); PLAUSIBLE cause: the production mass fixer, as confirmed on MPAS PE"
       }
     },
-    "moist_pe_latlon": {
-      "fails": [],
-      "branch": "work/moist-buoyancy",
-      "reason": "direct probe PASSES since #2756 (moisture enters buoyancy); held only on the driver-initialized state below",
-      "driver_state": {
-        "reason": "ModelDriver.setup() (Kessler deck) keeps q_v/q_c/q_r in driver.tracers, outside the lat-lon dycore state (tracers=None), for the finite_volume, centered and latlon_cgrid rows: the core's moist buoyancy is never reached from the driver lane (measured 2026-12-13 on main 967e59df9f)"
-      }
-    },
     "moist_pe_mpas": {
       "fails": [],
       "branch": "work/moist-buoyancy",

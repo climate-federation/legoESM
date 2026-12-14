@@ -86,6 +86,7 @@ FROZEN_MOIST_FIELDS = {
     "moist_nh_cubed_sphere": _all(_KESSLER, "u", "v", "w"),
     "moist_nh_spectral": _all(_KESSLER, "div_hat", "w_hat"),
     "moist_nh_mpas": _all(_KESSLER, "u", "w", condensate=("w",)),
+    "moist_nh_icon": _all(_KESSLER, "vn", "w"),
     "moist_nh_plane": _all(_BULK, "w"),
     "moist_nh_plane_spectral": _all(_BULK, "w"),
 }
@@ -139,9 +140,10 @@ FROZEN_ROUTE_PENDING = {
 }
 
 
-#: the driver-state holds as introduced (shrink only): the lat-lon driver
-#: lane keeps the moisture outside the dycore state
-FROZEN_DRIVER_STATE_PENDING = frozenset({"moist_pe_latlon"})
+#: the driver-state holds as introduced (shrink only).  Emptied
+#: 2026-12-14: the lat-lon driver lane now carries its moisture in the
+#: dycore state (test_latlon_production_step_moisture_in_buoyancy)
+FROZEN_DRIVER_STATE_PENDING: frozenset = frozenset()
 
 
 def test_moist_pending_within_frozen():
@@ -224,6 +226,7 @@ DRIVER_MOIST_ROUTES = {
         ("moist_pe_cubed_sphere", {"moist": (False, True)}),
     ("nonhydrostatic", "spectral", "gaussian"): ("moist_nh_spectral", {}),
     ("nonhydrostatic", "mpas", "mpas"): ("moist_nh_mpas", {}),
+    ("nonhydrostatic", "icon", "mpas"): ("moist_nh_icon", {}),
     ("nonhydrostatic", "plane", "plane"):
         ("moist_nh_plane", {"moist_buoyancy": (True, True)}),
 }
@@ -315,13 +318,20 @@ DRIVER_STATE_UNAVAILABLE = {
     ("nonhydrostatic", "spectral", "gaussian"):
         (AttributeError, "jrho_prime_hat"),
     ("nonhydrostatic", "mpas", "mpas"): (AttributeError, "rho_prime"),
+    # #2754: the ModelDriver runs ICON-NH only on its column lane
+    # (refuse_unwired_driver_lane); setup refuses the bare core
+    ("nonhydrostatic", "icon", "mpas"):
+        (NotImplementedError, "only on its column lane"),
 }
-#: rows whose driver-initialized DYCORE state carries no moisture at all
-#: (the driver holds it only in ``driver.tracers``): moisture is passive
-#: there by construction.  Held open only while the row's probe carries a
-#: MOIST_PENDING ``driver_state`` hold (strict xfail: attaching the
-#: moisture XPASSes until the row and the hold are removed).
-DRIVER_STATE_NO_MOISTURE = frozenset({
+#: rows whose setup() itself raises the DRIVER_STATE_UNAVAILABLE refusal
+DRIVER_SETUP_REFUSED = frozenset({("nonhydrostatic", "plane", "plane"),
+                                  ("nonhydrostatic", "icon", "mpas")})
+#: rows whose production lane keeps the moisture in its OWN carry and puts
+#: it into the dycore state inside the compiled step
+#: (``_rebuild_state(advect_moisture=True)``): checked through the
+#: production segment (test_latlon_production_step_moisture_in_buoyancy),
+#: not through the driver's between-steps state
+DRIVER_PRODUCTION_STEP_ROWS = frozenset({
     ("hydrostatic", "finite_volume", "latlon"),
     ("hydrostatic", "centered", "latlon"),
     ("hydrostatic", "latlon_cgrid", "latlon"),
@@ -334,7 +344,7 @@ def _driver_state_pending(probe) -> bool:
 
 def _driver_state_param(row):
     probe = DRIVER_MOIST_ROUTES[row][0]
-    if row in DRIVER_STATE_NO_MOISTURE and _driver_state_pending(probe):
+    if _driver_state_pending(probe):
         return pytest.param(row, marks=pytest.mark.xfail(
             strict=True, raises=MoistPending,
             reason=f"MOIST_PENDING ({PENDING[probe]['branch']}): the driver "
@@ -368,7 +378,8 @@ def _leaves_finite(state) -> list[str]:
 
 
 @pytest.mark.parametrize("row", [_driver_state_param(r)
-                                 for r in sorted(DRIVER_MOIST_ROUTES)],
+                                 for r in sorted(DRIVER_MOIST_ROUTES)
+                                 if r not in DRIVER_PRODUCTION_STEP_ROWS],
                          ids=lambda r: "-".join(r))
 def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, request):
     """``ModelDriver(<Kessler deck>).setup()``: the driver's dycore is the
@@ -403,7 +414,7 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
     prev = get_policy()
     request.addfinalizer(lambda: set_policy(prev))
     d = ModelDriver(cfg, output_dir=str(tmp_path))
-    if unavailable is not None and row[2] == "plane":
+    if row in DRIVER_SETUP_REFUSED:
         with pytest.raises(unavailable[0], match=unavailable[1]):
             d.setup()
         return
@@ -430,12 +441,9 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
         msg = (f"{row}: the driver-initialized dycore state carries NO "
                f"moisture (the driver holds {names} outside the dycore "
                f"state): moisture is passive in this lane")
-        if row in DRIVER_STATE_NO_MOISTURE and _driver_state_pending(probe):
+        if _driver_state_pending(probe):
             raise MoistPending(msg)
         pytest.fail(msg)
-    assert row not in DRIVER_STATE_NO_MOISTURE, (
-        f"{row} now carries moisture in its dycore state: remove it from "
-        f"DRIVER_STATE_NO_MOISTURE")
     assert sorted(q0) == sorted(names), (row, sorted(q0))
     assert float(np.max(np.asarray(getattr(q0["q_v"], "data", q0["q_v"])))) \
         > 0.0, f"{row}: the driver initialized no vapour"
@@ -448,6 +456,76 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
         _moisture_checked(f"driver {row}", f"driver step {k}", q_prev, q,
                           tol)
         q_prev = q
+
+
+def _production_run(row, tmp_path, n_steps: int):
+    """``ModelDriver(<Kessler deck of row>)`` run for ``n_steps`` through
+    its production ``run()`` (the compiled-segment lane), traced afresh
+    (no cached trace of an earlier variant).  Returns ``(driver,
+    initial q_v, final state, final tracers)``."""
+    from legoesm.driver.model_driver import ModelDriver
+
+    from tests.dycore_gate.test_factory_products import deck_config
+    jax.clear_caches()
+    cfg = deck_config(row, "kessler")
+    cfg = cfg._replace(days=n_steps * float(cfg.dycore.dt) / 86400.0)
+    d = ModelDriver(cfg, output_dir=str(tmp_path))
+    d.setup()
+    q0 = np.asarray(d.tracers["q_v"])
+    assert d.run() == "COMPLETED", row
+    return d, q0, d.state, {k: np.asarray(v) for k, v in d.tracers.items()
+                            if v is not None}
+
+
+@pytest.mark.parametrize("row", sorted(DRIVER_PRODUCTION_STEP_ROWS),
+                         ids=lambda r: "-".join(r))
+def test_latlon_production_step_moisture_in_buoyancy(row, tmp_path, request,
+                                                     monkeypatch):
+    """The lat-lon driver lane on its Kessler deck, stepped through the
+    FULL production timestep (``ModelDriver.run``: dynamics +
+    microphysics + fixers, two steps of the compiled lane): the moisture
+    rides the dycore state (``advect_moisture``) and enters its buoyancy
+    -- the same two steps with the dycore's density temperature forced
+    dry (``T_rho := T``) change the face winds -- and comes back finite,
+    non-negative and kept."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
+    from legoesm.core.precision import get_policy, set_policy
+
+    from scripts.matrix.moist_buoyancy_probes import (
+        MOIST_RETAIN_TOL_FIRST,
+        RESOLVE_ULPS,
+    )
+    assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    prev = get_policy()
+    request.addfinalizer(lambda: set_policy(prev))
+    request.addfinalizer(jax.clear_caches)
+    d, q0, st, tr = _production_run(row, tmp_path / "moist", 2)
+    assert d._moisture_advection_active(), (
+        f"{row}: the production lane keeps the moisture out of the dycore "
+        f"state (column-locked, passive in the dynamics)")
+    assert float(np.max(q0)) > 0.0, f"{row}: the driver initialized no vapour"
+    assert sorted(tr) == ["q_c", "q_r", "q_v"], sorted(tr)
+    for k, a in tr.items():
+        assert a.dtype == np.float64 and np.all(np.isfinite(a)), (row, k)
+        assert float(np.min(a)) >= 0.0, (row, k, float(np.min(a)))
+    ret = float(np.sqrt(np.mean((tr["q_v"] - q0) ** 2))
+                / np.sqrt(np.mean(q0 ** 2)))
+    assert ret <= MOIST_RETAIN_TOL_FIRST, (
+        f"{row}: q_v changed by {ret:.3g} of its RMS over two steps")
+    # the control: the same production steps, the dycore's T_rho forced dry
+    monkeypatch.setattr(peg, "moist_density_temperature",
+                        lambda T, tracers, condensate=None: T)
+    _, _, dry, _ = _production_run(row, tmp_path / "dry", 2)
+    for k in ("u_f", "v_f"):
+        m = np.asarray(getattr(st, k).data)
+        dr = np.asarray(getattr(dry, k).data)
+        diff = float(np.sqrt(np.mean((m - dr) ** 2)))
+        floor = RESOLVE_ULPS * np.finfo(np.float64).eps * float(
+            np.max(np.abs(m)))
+        assert diff > floor, (
+            f"{row}: the production step's {k} does not see the moisture "
+            f"(rms change {diff:.3e} with T_rho forced dry, floor "
+            f"{floor:.3e}): moisture passive in the dynamics")
 
 
 def test_probe_tracer_layouts_are_the_drivers():
@@ -548,6 +626,10 @@ class FakeMoistCore:
             from scripts.matrix.moist_buoyancy_probes import Q_AMP
             q = jnp.where(jnp.all(q == 0.0) & jnp.any(state.w != 0.0),
                           q.at[:, 1].add(0.1 * Q_AMP), q)
+        elif q.shape[1] and qb == "uniform_gain":
+            # every slot gains 3 %: each slot's RMS change (0.03) passes
+            # the per-slot retention check, the total-water budget fails
+            q = q * 1.03
         out = state._replace(w=state.w + dt * b, T=T, q=q)
         if qb == "stalls_unless_zero_moisture":
             # the moist AND dry-equivalent runs stall after one step while
@@ -606,6 +688,8 @@ def _fake_result(mode, add_bug=False, q_bug="none"):
         moisture=lambda s: {k: s.q[:, i] for i, k in
                             enumerate(("q_v",) + _SPECIES)
                             if i < s.q.shape[1]},
+        # unit layer mass per cell: total water = sum of every slot
+        water_mass=lambda s: float(jnp.sum(s.q)),
         response_fields={"vapour": ("w",), "condensate": ("w",),
                          "mixed": ("w",)},
         condensate=_SPECIES, convention="hydrostatic", variant="toy")
@@ -667,6 +751,7 @@ def test_correct_fake_core_keeps_its_moisture_over_two_steps():
      "second zero-moisture step.*water created"),
     ("stalls_when_moist", RuntimeError, "stalled integration"),
     ("stalls_unless_zero_moisture", RuntimeError, "stalled integration"),
+    ("uniform_gain", ValueError, "global total water changed"),
 ])
 def test_planted_moisture_state_bugs_error(q_bug, exc, match):
     """A core whose buoyancy is right but whose RETURNED moisture is

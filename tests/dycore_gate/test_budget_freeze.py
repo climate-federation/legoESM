@@ -27,7 +27,11 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_PENDING_TARGET: dict[str, tuple[float, float, str, str]] = {
     "pe_speedy": (1.5e-09, 8.5e-10,
         "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
-        "T30L8 cfg=2adc611abd"),
+        "T30L8 cfg=d61b2cd856"),
+    # ICON-NH (main #2754): energy only; mass meets the 1e-12 target
+    "nh_icon": (1e-12, 2.7e-06,
+        "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
+        "icon3L20 cfg=a23cfb854d"),
 }
 
 FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
@@ -45,7 +49,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "ico4 cfg=07a9ed6ffb"),
     "pe_spectral": (7.5e-12, 1.3e-11,
         "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-        "T21L8 cfg=6e6814fe63"),
+        "T21L8 cfg=d4e7ff4202"),
     # pe/nh_cubed_sphere variants re-bound 2026-12-02 (696756b95b ->
     # 81052a85e3, f44f6f72b4 -> 0c3199cbbb): #2748 added FV3DuoConfig.d_con
     # (and its step code), so the digest moved; at the probe's d_con = 0 the
@@ -76,7 +80,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         (3.2e-08, 1.7e-08)),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-        "36x72L8 cfg=d045c25c6d"),
+        "36x72L8 cfg=ec43c0d3d8"),
     "pe_mpas": (1e-13, 8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
         "ico4L8 cfg=ed2eba1900"),
@@ -89,7 +93,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "C12L8 cfg=fbc066568f"),
     "ocean_latlon": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=1d802c4df3"),
+        "36x72L8 cfg=8289804014"),
     # re-bound 2026-12-13 (main 7092460cda: shared (T,S) vertical-mixing
     # factorization); mass/heat-salt drifts identical to all 17 digits
     "ocean_mpas": (1e-13, 1e-13,
@@ -97,10 +101,10 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "ico3L8 cfg=83cbb92cb3"),
     "nh_spectral": (1e-13, 4.7e-06,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-        "T21L20 cfg=1ec9996199"),
+        "T21L20 cfg=33cf1a518e"),
     "nh_mpas": (1e-13, 3.9e-06,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-        "ico4L20 cfg=ab451e1ada"),
+        "ico4L20 cfg=f1739246c9"),
     "ocean_spectral": (1e-13, 5.5e-13,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
         "T21L8 aquaplanet cfg=019a58a251"),
@@ -124,6 +128,9 @@ FROZEN_EXEMPT: dict[str, str] = {
     "TracerTransportLatLonModel": "tracer_only",
     "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel": "tracer_only",
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel": "wrapper",
+    # #2754: the ICON-NH column lane delegates its dynamics to the gated
+    # ICONNonhydrostaticModel (wrapper source frozen in test_registry)
+    "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel": "wrapper",
     "legoesm.atmosphere.dynamics.neural.sfno_sw.SFNOShallowWaterModel": "ml_emulator",
     "legoesm.atmosphere.dynamics.neural.sfno_pe.SFNOPrimitiveEquationModel": "ml_emulator",
     "legoesm.atmosphere.dynamics.neural.ucast_pe.UCastPrimitiveEquationModel": "ml_emulator",
@@ -247,9 +254,14 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('hydrostatic', 'spectral', 'gaussian'): "0ee4a4095d",
     ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
     ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "d3bce8d068",
-    ('nonhydrostatic', 'mpas', 'mpas'): "580d1ee8a4",
+    # NH MPAS + NH spectral re-bound 2026-12-14 after merging main
+    # 78192ab4e4: the ONLY config change is the new defaulted fields --
+    # sponge_profile_shape='sin2' (#2879, both) and spectral_filter_order=8
+    # / spectral_filter_strength=0.0 (#2882, spectral); the probes' drifts
+    # are unchanged to all digits
+    ('nonhydrostatic', 'mpas', 'mpas'): "f381d22f93",
     ('nonhydrostatic', 'plane', 'plane'): "f7f2645cca",
-    ('nonhydrostatic', 'spectral', 'gaussian'): "6f97a8cbc5",
+    ('nonhydrostatic', 'spectral', 'gaussian'): "8b8cebcb3f",
     ('shallow_water', 'centered', 'latlon'): "ea5eac5fc9",
     ('shallow_water', 'finite_volume', 'latlon'): "ea5eac5fc9",
     ('shallow_water', 'latlon_cgrid', 'latlon'): "ea5eac5fc9",
@@ -258,6 +270,9 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # #2755 (SPEEDY, 2026-12-13): the factory builds the default
     # SpeedyDycoreConfig (the pe_speedy probe's config)
     ("hydrostatic", "speedy", "gaussian"): "3f251c94ce",
+    # #2754 (ICON-NH, 2026-12-14): the factory's product config is the
+    # nh_icon probe's (both hash to this digest)
+    ("nonhydrostatic", "icon", "mpas"): "1040860051",
 }
 
 
@@ -266,7 +281,27 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 #: "energy": "rel"}, "min_samples": n, "min_days": d, "nonfinite_ok": bool}``:
 #: the manifest limit (derived from the candidate's own run) may not exceed
 #: it, and the run may not be shorter or use another drift mode
-FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {}
+FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
+    # #2754 ICON-NH grid (2026-12-14): the five icon cases' first budgets,
+    # from the full --grid icon shim run (5/5 PASS): mass round-off (measured
+    # 0.0 -> 1e-12 floor), energy measured x1.25 (ICON is not designed to
+    # conserve energy, docs/icon_nh.md); no non-finite artifact values
+    "icon:nonhydrostatic/icon_rest_topo/height": {
+        "mass": 1e-12, "energy": 1.1e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 25, "min_days": 0.25, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_gravity_wave/height": {
+        "mass": 1e-12, "energy": 6.5e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.04166667, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_jw_steady/height": {
+        "mass": 1e-12, "energy": 2.7e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_jw_baroclinic/height": {
+        "mass": 1e-12, "energy": 2.7e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_mountain_rossby/height": {
+        "mass": 1e-12, "energy": 1.8e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
+}
 
 
 def test_registry_exemptions_are_the_frozen_ones():

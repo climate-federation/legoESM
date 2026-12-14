@@ -152,6 +152,11 @@ FROZEN_WRAPPER_SOURCE = {
     # dynamics is still delegated to its core
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
         "d6d99319b00692f4",
+    # ICON-NH column lane (main #2754), reviewed 2026-12-14: step = the
+    # core's step, then one column-physics evaluation applied through the
+    # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own
+    "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
+        "b6a5327dc2bdc365",
 }
 
 

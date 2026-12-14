@@ -97,7 +97,12 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 #: ("hydrostatic", "speedy", "gaussian") row building
 #: SpeedyPrimitiveEquationModel (refuses the mass fixer, the column lane,
 #: an integrator choice and the unread diffusion scales); no other change
-FROZEN_DRIVER_FACTORY_SOURCE = "d256940d3e8fb10a"
+#: re-bound 2026-12-14 (merge of main 78192ab4e4, #2754 ICON-NH): one new
+#: branch for the ("nonhydrostatic", "icon", "mpas") row building
+#: ICONNonhydrostaticModel (refuses a mass fixer, the energy fixer, the
+#: integrator choice and the unread diffusion scales; moist-lane
+#: refusals); every other row's product is unchanged (test_factory_products)
+FROZEN_DRIVER_FACTORY_SOURCE = "8d1c70859af1764e"
 
 
 def driver_factory_source_hash() -> str:
