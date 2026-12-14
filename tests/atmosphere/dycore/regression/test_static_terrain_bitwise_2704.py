@@ -135,14 +135,27 @@ def _mpas_nh(integ):
             lambda s: s.phis.data, lambda s, t: s._replace(phis=s.phis.replace(data=t)), m)
 
 
-def _spectral_pe(integ):
+def _gauss(n_max, prec):
+    """The spectral lanes compute at the grid's runtime precision, so the
+    fp32 arm is the lane's own fp32 runtime (#2767): a complex64 state on a
+    float64 grid is promoted by the inline integrators and refused by
+    ssp_rk54_scan (its narrowing guard)."""
     from legoesm.grids.gaussian import create_gaussian_grid
+    return create_gaussian_grid(
+        n_max, allow_unsupported_backend=True,
+        run_dtype=jnp.float32 if prec == "fp32" else jnp.float64)
+
+
+def _spectral_pe(integ, prec="fp64"):
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig, SpectralPrimitiveEquationModel,
         isothermal_rest_state_spectral)
-    grid = create_gaussian_grid(10, allow_unsupported_backend=True)
-    sig = create_sigma_coordinate(5)
+    grid = _gauss(10, prec)
+    # fp32 arm: vertical coefficients at the fp32 runtime too (the
+    # policy default would make the fp32 runtime's tendency complex128)
+    sig = create_sigma_coordinate(
+        5, dtype=jnp.float32 if prec == "fp32" else None)
     s0 = isothermal_rest_state_spectral(
         grid, sig, phis=constants.g * _mountain(grid.lat2d, grid.lon2d, 2000.0))
     kw = (dict(time_integrator="ssp_rk3", semi_implicit=True)
@@ -153,11 +166,10 @@ def _spectral_pe(integ):
             lambda s, t: s._replace(phis_hat=s.phis_hat.replace(data=t)), m)
 
 
-def _spectral_sw(integ):
-    from legoesm.grids.gaussian import create_gaussian_grid
+def _spectral_sw(integ, prec="fp64"):
     from legoesm.atmosphere.dynamics.gcm.spectral_sw import (
         SpectralSWConfig, SpectralShallowWaterModel, williamson_test5_spectral)
-    grid = create_gaussian_grid(21, allow_unsupported_backend=True)
+    grid = _gauss(21, prec)
     m = SpectralShallowWaterModel(
         grid, SpectralSWConfig(time_integrator=integ, dealiasing_fraction=0.667),
         allow_unsupported_backend=True)
@@ -188,6 +200,18 @@ LANES = {
     "spectral_sw": (_spectral_sw, RK),
     "spectral_nh": (_spectral_nh, ["ssp_rk3"]),   # split-explicit outer RK3
 }
+# lanes whose fp32 arm builds the fp32-runtime grid; spectral NH keeps the
+# fp32 state on its fp64 grid (its terrain band-limit check refuses the fp32
+# runtime: 9.1e-8 > 1e-10) and runs no scan integrator
+FP32_RUNTIME = ("spectral_pe", "spectral_sw")
+
+
+def _build(lane, integ, prec):
+    if lane in FP32_RUNTIME:
+        return LANES[lane][0](integ, prec)
+    return LANES[lane][0](integ)
+
+
 # lanes whose dynamics read the terrain (the NH lanes read a terrain metric)
 FEEDS_DYNAMICS = ("latlon_sw", "mpas_sw", "mpas_pe", "spectral_pe", "spectral_sw")
 
@@ -200,11 +224,7 @@ CASES = [pytest.param(lane, integ, prec, id=f"{lane}-{integ}-{prec}")
 def test_one_step_keeps_terrain_bitwise(lane, integ, prec):
     if not jax.config.jax_enable_x64:
         pytest.skip("needs JAX_ENABLE_X64=1 (fp32 arm = fp32 state under x64)")
-    if prec == "fp32" and lane.startswith("spectral") and integ == "ssp_rk54_scan":
-        # pre-existing, separate defect: the fp64 spectral tendency exceeds
-        # the complex64 scan carry and the integrator refuses (TypeError)
-        pytest.skip("spectral fp32 + ssp_rk54_scan refused upstream of #2704")
-    step, s0, get_t, _, _ = LANES[lane][0](integ)
+    step, s0, get_t, _, _ = _build(lane, integ, prec)
     if prec == "fp32":
         s0 = _to32(s0)
     t0 = np.asarray(get_t(s0))
@@ -285,10 +305,8 @@ def test_every_stage_sees_the_input_terrain(monkeypatch, lane, integ, prec):
     pin is what keeps the drift out of the dynamics (#2704)."""
     if not jax.config.jax_enable_x64:
         pytest.skip("needs JAX_ENABLE_X64=1")
-    if prec == "fp32" and lane.startswith("spectral") and integ == "ssp_rk54_scan":
-        pytest.skip("spectral fp32 + ssp_rk54_scan refused upstream of #2704")
     seen = _spy_stage_terrain(monkeypatch, lane)
-    step, s0, get_t, _, _ = LANES[lane][0](integ)
+    step, s0, get_t, _, _ = _build(lane, integ, prec)
     if prec == "fp32":
         s0 = _to32(s0)
     jax.block_until_ready(step(s0))

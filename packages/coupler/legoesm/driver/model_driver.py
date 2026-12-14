@@ -3958,6 +3958,17 @@ class ModelDriver:
         self._grid_lat = self.grid.grid_lat
         self._grid_lon = self.grid.grid_lon
 
+    def _spectral_truncated_terrain(self, phis):
+        """``phis`` (float64) round-tripped through the spectral lane's
+        truncation: the field its dynamics feel (on the native Gaussian grid
+        for the column lane, flattened back to the mesh's row-major columns)."""
+        from legoesm.grids.gaussian import sh_analysis, sh_synthesis
+        _sg = getattr(self, "_latlon_native_grid", None) or self.grid
+        return sh_synthesis(_sg, sh_analysis(
+            _sg, jnp.reshape(jnp.asarray(phis, jnp.float64),
+                             (_sg.n_lat, _sg.n_lon)))
+        ).reshape(jnp.shape(phis))
+
     def _create_topography(self) -> None:
         """Load or generate topography and land-sea mask."""
         from legoesm.grids.topography import (
@@ -3978,6 +3989,12 @@ class ModelDriver:
         elif topo == "gaussian":
             z_s = gaussian_mountain(self.grid)
             self._phis_data = phis_from_topography(z_s)
+            if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
+                # the truncated field, as for a file product below (#2765:
+                # the untruncated bell missed the state's terrain by 1197
+                # m2/s2 at T10 and every restart was refused); dtype kept
+                self._phis_data = self._spectral_truncated_terrain(
+                    self._phis_data).astype(self._phis_data.dtype)
             # An idealized mountain is a DYNAMICAL forcing, not a statement
             # about the surface, so this case is all ocean unless a real mask
             # is named below.  Deriving f_land from the elevation here labelled
@@ -4047,12 +4064,8 @@ class ModelDriver:
                 # round-tripped so the carry's own truncation is idempotent
                 # (the spectral column lane: on the native Gaussian grid,
                 # flattened back to the mesh's row-major columns)
-                from legoesm.grids.gaussian import sh_analysis, sh_synthesis
-                _sg = getattr(self, "_latlon_native_grid", None) or self.grid
-                self._phis_data = sh_synthesis(_sg, sh_analysis(
-                    _sg, jnp.reshape(jnp.asarray(self._phis_data, jnp.float64),
-                                     (_sg.n_lat, _sg.n_lon)))
-                ).reshape(jnp.shape(self._phis_data))
+                self._phis_data = self._spectral_truncated_terrain(
+                    self._phis_data)
             self._phis_data = self._phis_data.astype(_sd)
             self._f_land = self._f_land.astype(_sd)
             if self._voronoi_layout is not None:
