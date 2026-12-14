@@ -42,7 +42,7 @@ OUT=$B/out/${SLURM_JOB_ID:-manual}
 [ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/scripts/cluster/icon_physics")" ] || { echo "harness files dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 mkdir -p "$OUT" "$B/ext" "$B/data"
-set +u; module load cmake/3.28.1; set -u
+CMAKE=/burg/opt/anaconda3-2020.11/anaconda3/bin/cmake  # 3.18.2 (fortran-support needs >=3.18; module cmake needs newer libstdc++)
 echo "node $(hostname)  wt $EXPECT_SHA  icon $ICON_SHA  $($FC --version | head -1)"
 
 # --- externals at the SHAs ICON 2026.10 pins (git submodule status in the ICON clone)
@@ -75,11 +75,11 @@ configure_model/mo_nwp_tuning_config.f90 atm_phy_schemes/mo_satad.f90"
 build() {  # build <name> <flags> <traced 0|1>
   local name=$1 flags=$2 traced=$3 O=$B/build/$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
-  cmake -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
+  $CMAKE -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$flags" -DCMAKE_C_FLAGS="-O0" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF \
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
-  cmake --build "$O/fs" -j 2 > "$O/fs_build.log"
+  $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"
   local FSM=$O/fs/src/mod FSL=$O/fs/src/libfortran-support.a
   local cf="$flags -fPIC -J$O/mod -I$O/mod -I$FSM"
   $FC $cf -c "$B/ext/iconmath/src/support/mo_math_constants.f90" -o "$O/obj/mo_math_constants.o"
