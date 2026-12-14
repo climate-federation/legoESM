@@ -423,9 +423,11 @@ tier 1.
       tests/parallel/test_latlon_spmd_moisture.py (2 devices, Kessler:
       transport-off and dry-T_rho controls, serial agreement; fails with
       the band step's moisture wiring reverted; on every run each kernel
-      execution is recorded: all steps advanced on 2 devices, outputs
-      sharded, each step's input the previous step's output, and the
-      driver's final q_v the last kernel output's). Dry default: pinned by
+      execution is recorded: all steps advanced on 2 devices, every
+      prognostic output (T, u, v, p_s, q_v) split into equal latitude
+      bands, each step's input the previous step's output, and the
+      driver's final native state and q_v bit-equal to the last kernel
+      output). Dry default: pinned by
       tests/parallel/test_latlon_dry_default_digests.py -- SHA-256 of
       every native final array of a dry Held-Suarez and a dry
       gray-radiation deck (4 steps) on latlon_cgrid x {compiled,
@@ -433,7 +435,7 @@ tier 1.
       measured identically on the pre-change branch head and on this
       change (jax 0.10.0, CPU; another version skips with a re-pin
       message). Each run's loop is asserted, and on the SPMD lane every
-      step's kernel output is checked sharded over 2 devices and threaded
+      step's kernel output is checked latitude-banded over 2 devices and threaded
       into the next step (stateless lane for Held-Suarez, operator-split
       lane for gray radiation). Forcing the moist path on a dry run
       changes 9 of the 10 digests. Two 2-device parity tests

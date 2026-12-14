@@ -74,18 +74,27 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
     # sharded over 2 devices, input == the previous execution's output
     spy = SpmdSpy(monkeypatch)
 
-    def lane_ran(what, q_v):
+    def lane_ran(what, d):
         spy.check("opsplit", _N, what)
         assert all(b[3].get("advect_moisture") is True for b in spy.builds), (
             what, spy.builds)
-        # the driver's final moisture IS the last kernel output's
-        assert np.array_equal(np.asarray(spy._last.q_v), q_v), what
+        assert "q_v" in spy.execs[-1]["fields"], spy.execs
+        # the driver's final state IS the last kernel output, bit for bit:
+        # every native prognostic (C-grid faces; the north-pole v face is
+        # not carried and stays 0) and the moisture
+        last, st = spy._last, d.state
+        for k, nat in (("T", st.T.data), ("p_s", st.p_s.data),
+                       ("u", st.u_f.data), ("v", st.v_f.data[:-1]),
+                       ("q_v", d.tracers["q_v"])):
+            assert np.array_equal(np.asarray(getattr(last, k)),
+                                  np.asarray(nat)), (what, k)
+        assert not np.any(np.asarray(st.v_f.data[-1])), what
         spy.reset()
 
     d, moist = _run(tmp_path / "moist")
     assert d._latlon_moist_in_dycore() and d._moisture_advection_active()
     # the run took the 2-band operator-split lane, with moisture advected
-    lane_ran("moist", moist["q_v"])
+    lane_ran("moist", d)
     assert float(moist["q_v"].max()) > 0.0
     # the serial compiled lane, same deck: agreement to 1e-11 of each
     # field's max (measured 2026-12-14, relative to max|field|: T 5.6e-16,
@@ -101,13 +110,13 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
         mp.setattr(pl, "latlon_tracer_tendencies",
                    lambda tracers, *a, **k: {n: jnp.zeros_like(v)
                                              for n, v in tracers.items()})
-        _, still = _run(tmp_path / "still")
-    lane_ran("transport-off control", still["q_v"])
+        d_still, still = _run(tmp_path / "still")
+    lane_ran("transport-off control", d_still)
     _moved(moist["q_v"], still["q_v"], "SPMD lane does not advect q_v")
     monkeypatch.setattr(peg, "moist_density_temperature",
                         lambda T, tracers, condensate=None: T)
-    _, dry = _run(tmp_path / "dry")
-    lane_ran("dry-T_rho control", dry["q_v"])
+    d_dry, dry = _run(tmp_path / "dry")
+    lane_ran("dry-T_rho control", d_dry)
     for k in ("u", "v"):
         _moved(moist[k], dry[k],
                f"SPMD lane {k} does not see the moisture (T_rho forced dry)")

@@ -282,9 +282,12 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 #: the manifest limit (derived from the candidate's own run) may not exceed
 #: it, and the run may not be shorter or use another drift mode
 # Reviewed legacy variant re-binds against the branch's previous head
-# (ratchet base): merging main 78192ab4e4 added defaulted config fields
-# (sponge_profile_shape #2879, spectral_filter_* #2882), moving the config
-# digest only; re-measured mass/energy drifts identical to all printed digits.
+# (ratchet base): merging main 78192ab4e4 moved what the probe digest
+# fingerprints -- helpers the step reaches were moved/added by main (shared
+# sponge taper core/sponge.py #2879, time filters timestepping/time_filters.py
+# #2881, NH spectral filter #2882) with new defaulted fields -- not the
+# stepped scheme: re-measured at a642c7dd07 and after the merge, every
+# probe's mass/energy max and end drifts are bit-equal (repr), 2026-12-14.
 FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
     "pe_spectral": ("T21L8 cfg=6e6814fe63", "T21L8 cfg=d4e7ff4202"),
     "pe_latlon": ("36x72L8 cfg=d045c25c6d", "36x72L8 cfg=ec43c0d3d8"),

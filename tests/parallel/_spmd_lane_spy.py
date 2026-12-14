@@ -6,8 +6,10 @@ stateless step / segment (``sharded_atm_latlon_step``) -- so that every
 EXECUTION of a kernel they return is recorded with:
 
 * the steps it advanced (1 per step kernel, ``n_steps`` per segment);
-* whether its output state is sharded over 2 devices (``T`` not fully
-  replicated, on a 2-device set);
+* whether its output state is LATITUDE-partitioned over the 2 devices:
+  every prognostic field the kernel carries (``T``, ``u``, ``v``, ``p_s``,
+  and ``q_v`` on the moist kernel) split along axis 0 (latitude) into
+  ``n_dev`` equal bands, all other axes whole;
 * whether its input state IS the previous execution's output (the run
   threads the kernel's state; a fallback that steps another state, or
   discards a result, breaks the chain).
@@ -25,11 +27,31 @@ def _state(out):
     return out
 
 
-def _sharded_on(x, n_dev):
+_PROGNOSTIC = ("T", "u", "v", "p_s", "q_v")
+
+
+def _lat_banded(x, n_dev):
+    """``x`` split along axis 0 (latitude) into ``n_dev`` equal bands, one
+    per device, every other axis whole (a longitude/level split, or a
+    replicated field, fails)."""
     import jax
     x = getattr(x, "data", x)
-    return (isinstance(x, jax.Array) and len(x.sharding.device_set) == n_dev
-            and not x.sharding.is_fully_replicated)
+    if not (isinstance(x, jax.Array) and x.ndim >= 1
+            and len(x.sharding.device_set) == n_dev):
+        return False
+    shards = x.addressable_shards
+    return (len(shards) == n_dev
+            and len({s.device for s in shards}) == n_dev
+            and all(s.data.shape == (x.shape[0] // n_dev,) + x.shape[1:]
+                    for s in shards)
+            and sorted(s.index[0].start or 0 for s in shards)
+            == [i * (x.shape[0] // n_dev) for i in range(n_dev)])
+
+
+def _state_lat_banded(st, n_dev):
+    fields = [f for f in _PROGNOSTIC if getattr(st, f, None) is not None]
+    return ("T" in fields and all(_lat_banded(getattr(st, f), n_dev)
+                                  for f in fields)), fields
 
 
 class SpmdSpy:
@@ -72,9 +94,10 @@ class SpmdSpy:
                     steps = n_fixed
                 else:
                     steps = int(ka[2])
+                banded, fields = _state_lat_banded(st, self.n_dev)
                 self.execs.append(dict(
                     lane=lane, builder=nm, steps=steps,
-                    sharded=_sharded_on(getattr(st, "T", None), self.n_dev),
+                    sharded=banded, fields=tuple(fields),
                     threaded=(self._last is None or ka[0] is self._last)))
                 self._last = st
                 return out
@@ -98,8 +121,8 @@ class SpmdSpy:
             f"{what}: SPMD kernels advanced {sum(e['steps'] for e in ex)} of "
             f"{n_steps} steps")
         assert all(e["sharded"] for e in ex), (
-            f"{what}: a kernel output is not sharded over {self.n_dev} "
-            f"devices: {ex}")
+            f"{what}: a kernel output field is not latitude-banded over "
+            f"{self.n_dev} devices: {ex}")
         assert all(e["threaded"] for e in ex), (
             f"{what}: a kernel stepped a state other than the previous "
             f"kernel output: {ex}")

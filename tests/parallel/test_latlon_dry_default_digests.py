@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -188,7 +189,7 @@ def run_digests(out, deck, disc, lane, monkeypatch) -> dict[str, str]:
     else:
         assert loops == [{"compiled": "_run_compiled",
                           "per_step": "_run_per_step"}[lane]], loops
-        assert not spy.execs, spy.execs
+        assert not spy.execs and not spy.builds, (spy.execs, spy.builds)
     st = d.state
     out = {}
     for k in st._fields:
@@ -232,9 +233,25 @@ def test_spy_rejects_untracked_fallbacks():
     spy.execs = [dict(ok) for _ in range(4)]
     spy.check("opsplit", 4)
     for bad, frag in ((dict(steps=0), "advanced 3 of 4"),
-                      (dict(sharded=False), "not sharded"),
+                      (dict(sharded=False), "not latitude-banded"),
                       (dict(threaded=False), "other than the previous"),
                       (dict(lane="stateless"), "opsplit")):
         spy.execs = [dict(ok) for _ in range(3)] + [dict(ok, **bad)]
         with pytest.raises(AssertionError, match=frag):
             spy.check("opsplit", 4)
+
+
+def test_spy_requires_latitude_bands():
+    """``_lat_banded`` accepts only a split along axis 0 into equal per-device
+    bands: a longitude split and a replicated field are rejected."""
+    if jax.device_count() < 2:
+        pytest.skip("needs 2 host devices")
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+    from tests.parallel._spmd_lane_spy import _lat_banded
+    mesh = Mesh(np.array(jax.devices()[:2]), ("lat",))
+    x = jnp.arange(8 * 16 * 4, dtype=jnp.float64).reshape(8, 16, 4)
+    put = lambda spec: jax.device_put(x, NamedSharding(mesh, spec))
+    assert _lat_banded(put(P("lat")), 2)
+    assert not _lat_banded(put(P(None, "lat")), 2)
+    assert not _lat_banded(put(P()), 2)
+    assert not _lat_banded(x, 2)
