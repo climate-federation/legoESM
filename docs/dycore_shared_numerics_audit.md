@@ -58,7 +58,8 @@ Y = has it, n = lacks it, (d) = only via the driver, - = not applicable.
 | SPEEDY `hordif` | `A/gcm/speedy_pe.py:536` | `(n(n+1)/N(N+1))^npowhd/(thd 3600)`, backward implicit vs n-1 | SPEEDY | **DELIB** (SPEEDY `horizontal_diffusion.f90`, docstring `:38-54`) |
 
 **Gap:** spectral NH has only explicit HD + 2/3 dealias; no implicit HD or exponential
-filter option (both exist in spectral PE). Candidate: lift the spectral PE implicit
+filter option (both exist in spectral PE; an NH filter opt-in from PR #2882 was withdrawn
+in #2888: it had no energy/momentum sink). Candidate: lift the spectral PE implicit
 factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spectral NH
 (opt-in).
 
@@ -144,7 +145,8 @@ have no gap.
 | S11 | physics `rayleigh_gwd` | `atmosphere/physics/gravity_wave_drag/rayleigh.py:123` | Isca | physics | physics, not dycore |
 
 Observations: spectral NH and MPAS CE configs have no `sponge_profile_shape`
-(SAM-rational taper unreachable there); neither damps rho' while plane CE does. Config
+(SAM-rational taper unreachable there; the opt-in added by PR #2879 was withdrawn
+in #2888 because nothing selected it); neither damps rho' while plane CE does. Config
 names differ: plane/cube `sponge_profile_shape` vs latlon `sponge_shape`.
 **Gaps:** no top Rayleigh sponge in spectral LES or pseudo-incompressible plane; FV3
 duo refuses Rayleigh_Super (has the del2 sponge instead); MPAS PE only through the
@@ -289,10 +291,10 @@ latlon SW (PE uses a wall/vertex-PV design).
 
 | # | Item | Action | Status |
 |---|---|---|---|
-| 1 | Sponge profiles S1-S6 | new `legoesm.core.sponge`; migrate S1-S6 bit-identically; add `sponge_profile_shape` to spectral NH + MPAS CE (default sin2) | PR #2879 (`refactor/shared-sponge`) |
+| 1 | Sponge profiles S1-S6 | new `legoesm.core.sponge`; migrate S1-S6 bit-identically; add `sponge_profile_shape` to spectral NH + MPAS CE (default sin2) | PR #2879 (`refactor/shared-sponge`); the NH / MPAS CE shape opt-in withdrawn in #2888 (no config selected it) |
 | 2 | LES top sponge gap | opt-in SAM 6.11 sponge (u,v -> planar mean, w -> 0) via `legoesm.core.sponge` on spectral LES + pseudo-incompressible | PR #2897 (`feat/les-top-sponge`); FV3 duo `Rayleigh_Super` deferred (pressure-profile Fortran port, oracle-checked) |
 | 3 | Time filters | new `legoesm.timestepping.time_filters`: plain Asselin (ocean), RAW simultaneous (spectral PE), SPEEDY sequential RAW, three explicit forms | PR #2881 (`refactor/shared-time-filters`) |
-| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (merged); SH hyperdiffusion 2-D/3-D damping pair -> PR #2892; spectral-PE implicit factors kept inline (weak-typed integer eigenvalue sets the tracer-filter dtype) |
+| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (merged); NH opt-in withdrawn in #2888 (nothing selected it; removed KE and angular momentum with no sink); SH hyperdiffusion 2-D/3-D damping pair -> PR #2892; spectral-PE implicit factors kept inline (weak-typed integer eigenvalue sets the tracer-filter dtype) |
 | 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | PR #2895 (`refactor/virtual-t-to-thermo`); `spectral_les_plane.virtual_theta` kept (not bit-identical) |
 | 6 | Geopotential body | one integration helper for sigma + hybrid | PR #2891 (`refactor/geopotential-sb81-helper`) |
 | 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` (+ opt-in `nu_div4`, top del2 sponge) | PR #2896 (`feat/mpas-ce-shared-dissipation`); p_s del4 kept (legacy MPAS A/B lane vs generic `gops`: the same operator while the per-edge del4 scale is unit, different when it is not; section 2c) |
