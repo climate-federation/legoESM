@@ -684,6 +684,10 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     ``lvariable_rain_n0`` is the static flag of the config the coefficients
     were built from."""
     f = fields
+    ncol, nlev = f.t.shape
+    if not (0 <= iv_start < iv_end <= ncol and 0 <= k_start < nlev):
+        raise ValueError(f"icon_graupel: bounds iv [{iv_start}, {iv_end}) k [{k_start}, {nlev}) "
+                         f"outside the [{ncol}, {nlev}] arrays")
     c = {k: jnp.asarray(v, dtype=f.t.dtype) for k, v in coefs.items()}
     c.update(zdt=jnp.asarray(zdt, f.t.dtype), qi0=jnp.asarray(qi0, f.t.dtype),
              qc0=jnp.asarray(qc0, f.t.dtype))

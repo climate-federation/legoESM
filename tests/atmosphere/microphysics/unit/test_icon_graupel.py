@@ -53,6 +53,17 @@ def test_unknown_itype_satpres_raises():
         ig.icon_graupel_coefficients(ig.IconGraupelConfig(itype_satpres=3))
 
 
+@pytest.mark.parametrize("bounds", [(0, 301, 0), (-1, 300, 0), (5, 5, 0), (0, 300, 12)])
+def test_out_of_range_bounds_raise(bounds):
+    z = np.load(FIX / "base.npz")
+    fields = ig.IconGraupelFields(**{k: z[f"in_{k}"] for k in ig.IconGraupelFields._fields})
+    coefs = ig.icon_graupel_coefficients(ig.IconGraupelConfig())
+    with pytest.raises(ValueError, match="bounds"):
+        ig.icon_graupel(fields, coefs, zdt=30.0, qi0=0.0, qc0=0.0, iv_start=bounds[0], iv_end=bounds[1],
+                        k_start=bounds[2], use3dcdnc=False, l_cv=True, ldass_lhn=False, ldiag_ttend=True,
+                        ldiag_qtend=True, ithermo_water=1, lvariable_rain_n0=False)
+
+
 def test_gfortran_minmax_rule():
     """R2: gfortran 8 MAX/MIN keep the first operand on ties (signed zeros) and
     skip a NaN first operand."""
