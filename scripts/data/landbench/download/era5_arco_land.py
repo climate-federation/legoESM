@@ -4,9 +4,9 @@ Store dims (time, cell), int16 CF-packed (see PACK): one column per ERA5 0.25 de
 fractional coastal cells included), values are ARCO fields (ARCO units:
 K, Pa, m/s, J m-2 per hour, m per hour; no unit conversion).
 `hour_status` (time,) uint8: 0 not written, 1 ok, 2 missing in ARCO (data left NaN, never zero-filled).
-Finite values outside a variable's pack range are stored as FILL (NaN) inside an OK hour and recorded in
-`<store>/out_of_range/<block first hour>.json` (one file per fill block); audit consolidates them into root attr
-`out_of_range_values`.
+Finite values outside a variable's pack range are stored as FILL (NaN) inside an OK hour and recorded in the
+sibling directory `<store>.out_of_range/<chunk first hour>.json` (one file per 24 h store chunk; outside the store so
+zarr never sees it); audit validates them and consolidates them into root attr `out_of_range_values`.
 Run: era5_arco_land.py {init,fill,audit} --store PATH --start ISO --end ISO [--year Y] [--threads N]
 """
 from __future__ import annotations
@@ -178,6 +178,12 @@ def _layout_ok(path, vars, idx, times, source, fingerprint) -> bool:
             and "hour_status" in st)
 
 
+def oor_dir(path) -> pathlib.Path:
+    """Sibling directory holding the out-of-range records of store `path`."""
+    path = pathlib.Path(path)
+    return path.with_name(path.name + ".out_of_range")
+
+
 def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprint="", volatile=None) -> None:
     """Create the empty store (NaN data, status 0) in a temp dir and rename it into place, so an
     interrupted init leaves no store; re-calling with an identical layout is a no-op."""
@@ -192,6 +198,8 @@ def create_store(path, ds, vars, idx, times, source, fingerprint, raw_fingerprin
         if not _layout_ok(path, vars, idx, times, source, fingerprint):
             raise ValueError(f"existing store {path} does not match requested layout")
         return
+    if oor_dir(path).exists():
+        raise ValueError(f"{oor_dir(path)} exists without its store; remove it (stale out-of-range records)")
     shape, chunks = (len(times), len(idx)), (TIME_CHUNK, len(idx))
     tmpl = xr.Dataset(coords={"time": times, "lat": ("cell", lat), "lon": ("cell", lon),
                               "cell_index": ("cell", idx)})
@@ -260,7 +268,7 @@ def fill_range(path, ds, vars, idx, start, end, source, fingerprint, threads=16,
             continue
         buf = {v: np.full((hi - lo, len(idx)), FILL, np.int16) for v in vars}
         st = np.zeros(hi - lo, np.uint8)
-        oor = []  # {"hour", "var", "cell", "value"} per finite value outside the pack range (stored as FILL)
+        oor = {}  # store chunk -> [{"hour", "var", "cell", "value"}] per finite value outside the pack range (stored as FILL)
 
         def one(i):
             try:
@@ -274,7 +282,7 @@ def fill_range(path, ds, vars, idx, start, end, source, fingerprint, threads=16,
                 bad = np.isfinite(r[v]) & ~(np.abs(np.rint((r[v].astype(np.float64) - off) / sc)) <= CODE_MAX)
                 buf[v][i] = pack(v, np.where(bad, off, r[v]))  # ValueError (NaN / inf) is fatal for the job
                 buf[v][i][bad] = FILL
-                oor.extend({"hour": t_store[lo + i].strftime("%Y-%m-%dT%H:%M"), "var": v, "cell": int(c),
+                oor.setdefault((lo + i) // TIME_CHUNK, []).extend({"hour": t_store[lo + i].strftime("%Y-%m-%dT%H:%M"), "var": v, "cell": int(c),
                             "value": float(r[v][c])} for c in np.flatnonzero(bad))
             st[i] = OK
 
@@ -282,26 +290,28 @@ def fill_range(path, ds, vars, idx, start, end, source, fingerprint, threads=16,
             list(ex.map(one, range(hi - lo)))
         for v in vars:  # data first, then out-of-range sidecar, status last: a crash leaves the block redoable
             g[v][lo:hi] = buf[v]
-        side = pathlib.Path(path) / "out_of_range" / f"{t_store[lo].strftime('%Y-%m-%dT%H')}.json"
-        if oor:
-            side.parent.mkdir(exist_ok=True)
-            tmp = _staging(side)
-            tmp.write_text(json.dumps(sorted(oor, key=lambda x: (x["hour"], x["var"], x["cell"]))))
-            os.replace(tmp, side)
-        else:
-            side.unlink(missing_ok=True)  # stale record from an earlier attempt at this block
+        for c0 in range(lo, hi, TIME_CHUNK):  # one record file per store chunk (lo is chunk-aligned)
+            side, recs = oor_dir(path) / f"{t_store[c0].strftime('%Y-%m-%dT%H')}.json", oor.get(c0 // TIME_CHUNK)
+            if recs:
+                side.parent.mkdir(exist_ok=True)
+                tmp = _staging(side)
+                tmp.write_text(json.dumps(sorted(recs, key=lambda x: (x["hour"], x["var"], x["cell"]))))
+                os.replace(tmp, side)
+            else:
+                side.unlink(missing_ok=True)  # stale record from an earlier attempt at this chunk
         status[lo:hi] = st
         done += hi - lo
         print(f"block {t_store[lo]} .. {t_store[hi - 1]} done, missing {(st == MISSING).sum()}, "
-              f"out_of_range {len(oor)}", flush=True)
+              f"out_of_range {sum(map(len, oor.values()))}", flush=True)
     return done
 
 
 def audit(path, vars=None) -> list[str]:
     """Deep check, reads every data chunk once. Raise if: an hour is unwritten; a variable (store attr
     `variables`, or `vars`) is absent; a chunk is unreadable/absent; an OK hour holds the FILL code
-    (absent chunks read back as FILL) other than at an out-of-range record (sidecars in `out_of_range/`); a recorded
-    position does not hold FILL; a MISSING hour holds data. Else write attrs `missing_hours`, `out_of_range_values`."""
+    (absent chunks read back as FILL) other than at an out-of-range record (files in `<store>.out_of_range/`); a
+    record is invalid (undeclared variable, cell not an int in [0, ncell), hour off the time axis or not OK, duplicate)
+    or its position does not hold FILL (checked for every record, also outside `vars`); a MISSING hour holds data. Else write attrs `missing_hours`, `out_of_range_values`."""
     t0 = time.time()
     g = zarr.open_group(path)
     s = g["hour_status"][:]
@@ -312,11 +322,26 @@ def audit(path, vars=None) -> list[str]:
     if absent:
         raise RuntimeError(f"missing variable arrays: {absent}")
     t = xr.open_zarr(path, consolidated=False).indexes["time"]
-    oor = sorted((x for f in sorted((pathlib.Path(path) / "out_of_range").glob("*.json"))
-                  for x in json.loads(f.read_text())), key=lambda x: (x["hour"], x["var"], x["cell"]))
-    hpos = t.get_indexer(pd.to_datetime([x["hour"] for x in oor]))
-    if (hpos < 0).any():
-        raise RuntimeError("out-of-range record for an hour outside the store time axis")
+    oor = [x for f in sorted(oor_dir(path).glob("*.json")) for x in json.loads(f.read_text())]
+    declared, ncell, seen, allowed = set(g.attrs["variables"]), g["cell_index"].shape[0], set(), {}
+    for x in oor:
+        k = (x["hour"], x["var"], x["cell"])
+        if x["var"] not in declared:
+            raise RuntimeError(f"out-of-range record {x}: undeclared variable")
+        if type(x["cell"]) is not int or not 0 <= x["cell"] < ncell:
+            raise RuntimeError(f"out-of-range record {x}: cell not an int in [0, {ncell})")
+        h = t.get_indexer(pd.to_datetime([x["hour"]]))[0]
+        if h < 0:
+            raise RuntimeError(f"out-of-range record {x}: hour outside the store time axis")
+        if s[h] != OK:
+            raise RuntimeError(f"out-of-range record {x}: hour status {s[h]} is not OK")
+        if k in seen:
+            raise RuntimeError(f"out-of-range record {x}: duplicate")
+        seen.add(k)
+        if g[x["var"]][h, x["cell"]] != FILL:
+            raise RuntimeError(f"out-of-range record {x} does not hold FILL in the store")
+        allowed.setdefault((x["var"], h // TIME_CHUNK), []).append((h, x["cell"]))
+    oor.sort(key=lambda x: (x["hour"], x["var"], x["cell"]))
     for v in names:
         for ti in range(-(-len(s) // TIME_CHUNK)):
             lo, hi = ti * TIME_CHUNK, min((ti + 1) * TIME_CHUNK, len(s))
@@ -325,11 +350,8 @@ def audit(path, vars=None) -> list[str]:
             except Exception as e:
                 raise RuntimeError(f"{v} chunk {ti} unreadable: {e!r}") from e
             is_fill = (a == FILL).reshape(hi - lo, -1)
-            for x, h in zip(oor, hpos):
-                if x["var"] == v and lo <= h < hi:
-                    if not is_fill[h - lo, x["cell"]]:
-                        raise RuntimeError(f"out-of-range record {x} does not hold FILL in the store")
-                    is_fill[h - lo, x["cell"]] = False
+            for h, c in allowed.get((v, ti), ()):
+                is_fill[h - lo, c] = False
             if is_fill[s[lo:hi] == OK].any():
                 raise RuntimeError(f"{v} chunk {ti}: FILL code inside an OK hour (absent or damaged chunk)")
             if not is_fill[s[lo:hi] == MISSING].all():

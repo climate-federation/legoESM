@@ -6,7 +6,7 @@ Null values are kept as blank value with their qcFlag. A batch file is reused on
 --network SCAN: same AWDB endpoint for the SCAN soil-climate network, element SMS:* (daily soil moisture, every
 sensor depth; unit must be "pct" volumetric, stored as value_pct as served, heightDepth kept raw in column
 height_depth; AWDB gives it in inches, negative below surface). Output <out>/scan_daily_<batch>.csv.
-SCAN stations whose metadata has no stationElements are downloaded without the expected-depth audit (no
+SCAN stations whose metadata has no (or null) stationElements are downloaded without the expected-depth audit (no
 stationElements key in stations.json) and listed in manifest `stations_without_metadata`.
 Run: snotel.py --out DIR [--limit-stations N] [--network SNTL|SCAN]"""
 from __future__ import annotations
@@ -112,7 +112,9 @@ def run(out, limit=None, start=START, end=END, session=None, sleep=time.sleep, n
             meta = {m["stationTriplet"]: m for m in get_json(f"{BASE}/stations", {
                 "stationTriplets": ",".join(trip), "returnStationElements": "true", "activeOnly": "false"}, session=session)}
             for st in stations[i:i + BATCH]:
-                if "stationElements" not in meta.get(st["stationTriplet"], {}):
+                if st["stationTriplet"] not in meta:
+                    raise FetchError(f"{st['stationTriplet']}: absent from the station metadata response")
+                if meta[st["stationTriplet"]].get("stationElements") is None:  # missing or null; [] is valid
                     nometa.append(st["stationTriplet"])  # downloaded; expected-depth audit skipped (no depths)
                     st.pop("stationElements", None)
                     continue

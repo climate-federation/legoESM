@@ -823,26 +823,44 @@ def test_scan_failed_rerun_leaves_stations_json_untouched(tmp_path):
 
 
 # ---- task 4: SCAN stations without stationElements ----
-def test_scan_station_without_stationelements_downloaded_unaudited_and_listed(tmp_path):
+def _scan_route_2057(st, data, detail):
+    """Network list carries every station's stationElements key (so a stale key must be removed); the per-batch
+    metadata response for 2057 is rewritten by `detail`."""
+    def route(u, h, p):
+        if u.endswith("/stations") and "stationTriplets" not in p:
+            return Resp(json_obj=[{k: v for k, v in x.items() if k != "active"} for x in st])
+        r = awdb_site(st, data)(u, h, p)
+        if "returnStationElements" in p:
+            r = Resp(json_obj=[y for y in (detail(x) if x["stationTriplet"] == "2057:AL:SCAN" else x for x in r.json())
+                               if y is not None])
+        return r
+    return route
+
+
+@pytest.mark.parametrize("detail", [lambda x: {k: v for k, v in x.items() if k != "stationElements"},
+                                    lambda x: {**x, "stationElements": None}], ids=["missing", "null"])
+def test_scan_station_without_stationelements_downloaded_unaudited_and_listed(tmp_path, detail):
     m = _load("snotel")
     st, data = _scan_site()
     st.append({"stationTriplet": "2059:AL:SCAN", "networkCode": "SCAN", "stationElements": _scan_meta([-2, -8])})
     data.append({**data[0], "stationTriplet": "2059:AL:SCAN"})
-    def route(u, h, p):  # metadata of 2057 comes back without stationElements
-        r = awdb_site(st, data)(u, h, p)
-        if "returnStationElements" in p:
-            r = Resp(json_obj=[{k: v for k, v in x.items() if not (k == "stationElements" and x["stationTriplet"] == "2057:AL:SCAN")}
-                               for x in r.json()])
-        return r
-    assert m.run(tmp_path, session=Sess(route), sleep=nosleep, network="SCAN") == 0
+    assert m.run(tmp_path, session=Sess(_scan_route_2057(st, data, detail)), sleep=nosleep, network="SCAN") == 0
     man = json.loads((tmp_path / "manifest.json").read_text())
     assert man["stations_without_metadata"] == ["2057:AL:SCAN"]
     rows = list(csv.reader(open(tmp_path / "scan_daily_000.csv")))[1:]
     assert sorted((r[0], r[3]) for r in rows) == [("2057:AL:SCAN", "-2"), ("2057:AL:SCAN", "-4"),
                                                   ("2059:AL:SCAN", "-2"), ("2059:AL:SCAN", "-4")]
-    assert man["expected_depths_without_series"] == ["2059:AL:SCAN:SMS:-8"]  # 2057's metadata depths not audited
+    assert man["expected_depths_without_series"] == ["2059:AL:SCAN:SMS:-8"]  # 2057's list-response depths not audited
     assert man["pairs_without_data"] == ["2058:AL:SCAN:SMS", "2057:AL:SCAN:SMS:-4", "2059:AL:SCAN:SMS:-4",
                                          "2059:AL:SCAN:SMS:-8"]
     js = {x["stationTriplet"]: x for x in json.loads((tmp_path / "stations.json").read_text())}
     assert "stationElements" not in js["2057:AL:SCAN"] and js["2059:AL:SCAN"]["stationElements"] == _scan_meta([-2, -8])
+    assert js["2058:AL:SCAN"]["stationElements"] == []  # explicit empty list is valid metadata, not listed
 
+
+def test_scan_station_absent_from_metadata_response_raises(tmp_path):
+    m = _load("snotel")
+    st, data = _scan_site()
+    with pytest.raises(C.FetchError, match="absent from the station metadata"):
+        m.run(tmp_path, session=Sess(_scan_route_2057(st, data, lambda x: None)), sleep=nosleep, network="SCAN")
+    assert not (tmp_path / "stations.json").exists()
