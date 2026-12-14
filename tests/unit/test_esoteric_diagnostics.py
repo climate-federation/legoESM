@@ -536,3 +536,58 @@ def test_polar_table_floor_read_from_active_lookup(tmp_path, monkeypatch):
     xr.Dataset({"temp_ref": ("temperature", np.array([170.0, 150.0, 300.0]))}).to_netcdf(f)
     monkeypatch.setattr(rrtmgp, "gas_table_files", lambda tables: (str(f), ""))
     assert pb.table_floor_k("any") == 150.0
+
+
+# --- sponge_ke -------------------------------------------------------------------
+# Ridge ctrl run log (2026-12-07): "MPAS top sponge ON: coeff=0.20/day above
+# sigma=0.047 (top-level decay 0.99949/step)" at dt 225 s on CAM6 L32.
+SPONGE_LOGGED_TOP_DECAY = 0.99949
+
+
+def test_sponge_rate_reproduces_the_run_log_and_stops_at_sigma_top():
+    from legoesm.grids.vertical import make_cam6_l32_levels
+
+    sk = _load("sponge_ke")
+    coord = make_cam6_l32_levels()
+    k = sk.sponge_rate_per_s(coord.sigma_full, 0.2, 0.0471)
+    assert abs(np.exp(-k[0] * 225.0) - SPONGE_LOGGED_TOP_DECAY) < 5e-6
+    sig = np.asarray(coord.sigma_full)
+    assert np.all(k[sig >= 0.0471] == 0.0) and np.all(k[sig < 0.0471] > 0.0)
+
+
+def test_sponge_ke_loss_equals_energy_removed_by_one_decay_step(mesh):
+    """Instrument x dt == sum_k (1 - d_k^2) E_k(u): the model multiplies u by d_k =
+    exp(-k dt) and the TRiSK KE is quadratic in u, so E_k(d u) = d_k^2 E_k(u). Per-level
+    energies avoid differencing two large totals."""
+    import jax.numpy as jnp
+    from legoesm import constants
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    from legoesm.grids.vertical import make_cam6_l32_levels
+
+    sk = _load("sponge_ke")
+    coord, dt, rng = make_cam6_l32_levels(), 225.0, np.random.default_rng(0)
+    u = rng.normal(0.0, 30.0, (mesh.nEdges, coord.n_levels))
+    ps = 1.0e5 + rng.normal(0.0, 1500.0, mesh.nCells)
+    d = np.exp(-sk.sponge_rate_per_s(coord.sigma_full, 0.2, 0.0471) * dt)
+    area = np.asarray(mesh.areaCell); dp = np.asarray(coord.layer_thickness_dp(jnp.asarray(ps)))
+    ke = np.asarray(kinetic_energy_cell_3d(jnp.asarray(u), mesh))
+    e_lev = np.sum(area[:, None] * ke * dp, axis=0) / constants.g / area.sum()
+    removed = np.sum((1.0 - d**2) * e_lev)
+    got = sk.sponge_ke_loss(u, ps, mesh, coord, 0.2, 0.0471, dt).sum() * dt
+    assert removed > 0 and abs(got - removed) <= 1e-9 * removed
+
+
+def test_sponge_ke_loss_uniform_normal_wind_matches_hand_column(mesh):
+    """u_e = U everywhere gives TRiSK K = U^2 (sum_e dc*dv/4 = cell area), so the loss is
+    U^2 * sum_k lost_k * (dA_k p_ref + dB_k p_s)/g, built here from the raw A/B table."""
+    from legoesm import constants
+    from legoesm.grids.vertical import CAM6_L32_HYAI, CAM6_L32_HYBI, CAM6_L32_P0, make_cam6_l32_levels
+
+    sk = _load("sponge_ke")
+    coord, dt, U, ps = make_cam6_l32_levels(), 225.0, 40.0, 1.0e5
+    k = sk.sponge_rate_per_s(coord.sigma_full, 0.2, 0.0471)
+    dp = np.diff(CAM6_L32_HYAI) * CAM6_L32_P0 + np.diff(CAM6_L32_HYBI) * ps
+    hand = np.sum((1.0 - np.exp(-2.0 * k * dt)) / dt * U**2 * dp / constants.g)
+    got = sk.sponge_ke_loss(np.full((mesh.nEdges, coord.n_levels), U), np.full(mesh.nCells, ps),
+                            mesh, coord, 0.2, 0.0471, dt).sum()
+    assert abs(got / hand - 1.0) < 1e-3   # measured 6.4e-4 on level 3 (planar edge kites)
