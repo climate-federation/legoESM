@@ -29,14 +29,19 @@ record provenance → delete the raw file. Runs only via sbatch `--account=glab`
 - Reviews: codex AND GLM on every task and every fix round. Detail choices: author+GLM+codex majority.
 
 ## Voted detail choices (author / GLM / codex, 2026-12-14)
-- V1 MODIS land mask (a, 2-1; GLM b): ERA5 lsm>0 at 0.25° (same rule as the ERA5 store) expanded to its 25 native
-  0.05° sub-cells, with explicit grid registration (both grids cell-centred; MODIS CMG row 0 = 90..89.95 N, col 0 =
-  180..179.95 W; ERA5 lon 0..359.75) and longitude wrapping tested. CERES 1°: a 1° cell is kept if any of its 16 ERA5
-  0.25° cells has lsm>0.
-- V2 fields (list kept, names corrected on a real granule): MCD43C3 Albedo_BSA/WSA_{shortwave,vis,nir}, BRDF_Quality,
-  Percent_Snow, Percent_Inputs, Local_Solar_Noon (store attr notes the 16-day retrieval window centred on the nominal
-  day). M[OY]D11C1 LST_Day_CMG, LST_Night_CMG, QC_Day, QC_Night, Day_view_time, Night_view_time, Day_view_angl,
-  Night_view_angl, Clear_sky_days, Clear_sky_nights (raw bit fields; check case on both sensors). M[OY]D10C1
+- V1 MODIS land mask (a, 2-1; GLM b), registration amended by vote B3 (author/codex, GLM absent, 2026-12-14): the
+  ERA5 store's land cells (lsm>0 at 0.25°, same rule as the ERA5 store), each ERA5 cell = grid point ± 0.125° (polar
+  cells clipped at ±90°; ERA5 lon 0..359.75). A MODIS 0.05° cell (row 0 = 90..89.95 N, col 0 = 180..179.95 W) is kept
+  if it overlaps with positive area ANY ERA5 land cell; longitude wrapped. ERA5 cell edges sit at ±0.125°, so every
+  5th MODIS row/column straddles two ERA5 cells (no exact "25 sub-cells"). CERES 1°: same rule, a 1° cell is kept if
+  it overlaps with positive area any ERA5 land cell. Tested on straddling rows/cols, the dateline and the poles.
+- V2 fields (list kept, names corrected on a real granule; amended by votes B1/B2, author/codex, GLM absent,
+  2026-12-14, after the 2003-07 granules showed BRDF_Quality and Clear_sky_days/nights absent): MCD43C3
+  Albedo_BSA/WSA_{shortwave,vis,nir}, Albedo_Quality, BRDF_Albedo_Uncertainty, Percent_Snow, Percent_Inputs,
+  Local_Solar_Noon (store attr notes the 16-day retrieval window centred on the nominal day; nominal day = title
+  AYYYYDDD, CMR time_start is the window start). M[OY]D11C1 LST_Day_CMG, LST_Night_CMG, QC_Day, QC_Night,
+  Day_view_time, Night_view_time, Day_view_angl, Night_view_angl, Percent_land_in_grid (raw bit fields; same names on
+  both sensors). M[OY]D10C1
   Day_CMG_Snow_Cover, Day_CMG_Clear_Index, Day_CMG_Cloud_Obscured, Snow_Spatial_QA (special codes kept). CERES
   SYN1deg-Day: adjusted surface SW down/up and LW down/up, all-sky and clear-sky (exact variable names and clear-sky
   definition recorded from the granule; check one granule = one day before assuming it). OCO-2: land soundings with

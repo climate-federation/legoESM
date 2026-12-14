@@ -45,23 +45,25 @@ def _data_url(entry) -> str:
 
 def cmr_granules(concept_id, start, end, session=None, sleep=None, day_of=None) -> list[dict]:
     """All granules of a collection whose temporal range intersects days [start, end] (YYYY-MM-DD), every page
-    read; raises FetchError unless the number of entries equals CMR-Hits. Repeated search records of one
+    read (CMR-Search-After paging); raises FetchError unless the number of entries equals CMR-Hits. Repeated search records of one
     granule id are collapsed. Returns dicts (title, url, size_mb, day, id, updated, time_start, time_end), day =
     day_of(entry) if given (e.g. the nominal day in a MODIS title; MCD43C3 time_start is the start of its 16-day
     window, not the nominal day) else the date of time_start; days outside [start, end] are dropped. A granule is
     found only if its temporal range intersects [start, end]."""
     kw = {"session": session} | ({"sleep": sleep} if sleep else {})
-    entries, hits, page = [], None, 1
+    entries, hits, after = [], None, None
     while hits is None or len(entries) < hits:
         h = requests.structures.CaseInsensitiveDict()
-        feed = get_json(CMR_GRANULES, {"collection_concept_id": concept_id, "page_size": PAGE_SIZE, "page_num": page,
+        feed = get_json(CMR_GRANULES, {"collection_concept_id": concept_id, "page_size": PAGE_SIZE,
                                        "temporal": f"{start}T00:00:00Z,{end}T23:59:59Z", "sort_key": "start_date"},
-                        headers_out=h, **kw)["feed"]["entry"]
+                        headers_out=h, headers={"CMR-Search-After": after} if after else None, **kw)["feed"]["entry"]
         hits = int(h["CMR-Hits"])
         if not feed and len(entries) < hits:
-            raise FetchError(f"CMR {concept_id}: empty page {page} after {len(entries)} of {hits} hits")
+            raise FetchError(f"CMR {concept_id}: empty page after {len(entries)} of {hits} hits")
         entries += feed
-        page += 1
+        after = h.get("CMR-Search-After")
+        if len(entries) < hits and not after:
+            raise FetchError(f"CMR {concept_id}: no CMR-Search-After after {len(entries)} of {hits} hits")
     if len(entries) != hits:
         raise FetchError(f"CMR {concept_id}: {len(entries)} entries != {hits} hits")
     out = {}

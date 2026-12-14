@@ -175,13 +175,13 @@ def _content_range(h):
     return (int(m[1]), int(m[2]), None if m[3] == "*" else int(m[3])) if m else (None, None, None)
 
 
-def get_json(url, params=None, session=None, retries=RETRIES, sleep=time.sleep, as_text=False, headers_out=None):
+def get_json(url, params=None, session=None, retries=RETRIES, sleep=time.sleep, as_text=False, headers_out=None, headers=None):
     """GET + json() (or the body text if as_text) with retry on network errors / 429 / 5xx; other 4xx and HTML bodies raise FetchError.
-    headers_out (dict) receives the response headers of the successful attempt."""
+    headers (dict) are sent with the request; headers_out (dict) receives the response headers of the successful attempt."""
     session = session or requests.Session()
     for k in range(retries):
         try:
-            r = session.get(url, params=params, timeout=TIMEOUT_S, headers={"User-Agent": USER_AGENT})
+            r = session.get(url, params=params, timeout=TIMEOUT_S, headers={"User-Agent": USER_AGENT, **(headers or {})})
         except requests.RequestException:
             sleep(_backoff(k))
             continue
