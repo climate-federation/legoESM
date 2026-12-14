@@ -781,6 +781,92 @@ def frictional_heating_active(config) -> bool:
         or config.nu_div4_scale > 0.0 or config.sponge_coeff > 0.0)
 
 
+def div4_increment(u, v, grid, nu_div4_scale, dt, *, lat_pad=None):
+    """CAM-FV ldiv4 momentum tendency ``-grad(nu_row lap(div(u, v)))``.
+
+    nu_row = nu_div4_scale * CAM_DIV4_RATE * area_row**2 / dt [m^4/s], one
+    value per latitude row.  The one implementation: the tendency and the
+    construction-time stability check (:func:`div4_filtered_spectrum`)
+    both call it.
+    """
+    D = divergence_cgrid(u, v, grid, lat_pad=lat_pad)
+    nu_row = (nu_div4_scale * CAM_DIV4_RATE
+              * grid.area[:, 0] ** 2 / dt).astype(D.dtype)       # (n_lat,)
+    psi = nu_row[:, None, None] * laplacian_cgrid(D, grid)
+    return -gradient_x_cgrid(psi, grid), -gradient_y_cgrid(psi, grid)
+
+
+def div4_filtered_spectrum(grid, dt, nu_div4_scale, mask_u, mask_v,
+                           time_integrator):
+    """Linear stability of the polar-filtered div-4 damping under one RK step.
+
+    Eigenvalues z = dt * eig(F_k B_k) per zonal wavenumber k, with B_k the
+    k-block of :func:`div4_increment` (one level, impulse responses at
+    longitude 0 Fourier-transformed in longitude; interior u faces and
+    interior v faces, poles walled) and F_k the polar-filter masks
+    ``mask_u`` (cell / u rows) and ``mask_v`` (v-face rows), which act on
+    the increment as in the step.  The amplification |R(z)| comes from the
+    model's own integrator (``dispatch_integrator`` on y' = z y, dt = 1),
+    not a re-derived polynomial.
+
+    Returns ``(most negative Re z, max |R(z)|)``; max |R| <= 1 means no
+    mode of the damping grows (the non-divergent nullspace gives exactly 1).
+    A necessary condition only: the advective terms are not included.
+
+    ponytail: dense (n, n, n_lon) impulse response, n = 2 n_lat - 1; ~0.45 GB
+    at n_lat 192.  Truncate to the stencil's few longitudes if a finer
+    lat-lon grid ever runs div-4.
+    """
+    import numpy as np
+
+    n_lat, n_lon = grid.n_lat, grid.n_lon
+    n = 2 * n_lat - 1                     # n_lat u rows + (n_lat-1) v rows
+
+    def incr(x):                          # x: (n, n_lon) -> increment, same shape
+        u = jnp.concatenate([x[:n_lat], x[:n_lat, :1]], axis=1)  # closure col
+        v = jnp.zeros((n_lat + 1, n_lon), x.dtype).at[1:-1].set(x[n_lat:])
+        du, dv = div4_increment(u[..., None], v[..., None], grid,
+                                nu_div4_scale, dt)
+        return jnp.concatenate([du[:, :-1, 0], dv[1:-1, :, 0]], axis=0)
+
+    imp = jnp.zeros((n, n, n_lon)).at[jnp.arange(n), jnp.arange(n), 0].set(1.0)
+    resp = np.asarray(jax.vmap(incr)(imp), dtype=np.float64)   # (in, out, lon)
+    B = np.fft.rfft(resp, axis=-1).transpose(2, 1, 0)          # (k, out, in)
+    mu, mv = np.asarray(mask_u), np.asarray(mask_v)
+    z = np.stack([np.linalg.eigvals(
+        dt * np.concatenate([mu[:, k], mv[1:-1, k]])[:, None] * B[k])
+        for k in range(n_lon // 2 + 1)])
+    z_j = jnp.asarray(z.ravel(), dtype=jnp.complex128
+                      if jax.config.jax_enable_x64 else jnp.complex64)
+    amp = np.abs(np.asarray(dispatch_integrator(
+        jnp.ones_like(z_j), lambda y: z_j * y, 1.0, time_integrator)))
+    return float(z.real.min()), float(amp.max())
+
+
+# Largest SSP/RK amplification the construction check accepts: the
+# non-divergent nullspace gives exactly 1, so only round-off is allowed.
+# Measured nullspace excess (#2820): <= 4.2e-15 with x64, <= 5.1e-6 without
+# (96x48 / 64x32 / 48x24, five integrators).  Votes 2026-12-14, author +
+# GLM + codex unanimous: 1e-9 (x64) and 1e-4 (fp32, 20x margin).
+DIV4_MAX_AMPLIFICATION = 1.0 + 1e-9
+DIV4_MAX_AMPLIFICATION_FP32 = 1.0 + 1e-4
+
+
+def div4_check_applies(grid) -> bool:
+    """True when :func:`div4_filtered_spectrum` sees the real operator: the
+    halo backend is local and ``grid`` spans the globe (poles to poles, all
+    longitudes).  On an MPI / SPMD band the operators exchange halos and the
+    band's ends are not walls, so the check cannot run there."""
+    import math
+    from legoesm.grids.halo import get_halo_backend
+    lat_v = grid.lat_v
+    return (get_halo_backend() == "local"
+            and math.isclose(float(lat_v[0]), -0.5 * math.pi, abs_tol=1e-6)
+            and math.isclose(float(lat_v[-1]), 0.5 * math.pi, abs_tol=1e-6)
+            and math.isclose(grid.n_lon * float(grid.dlon), 2.0 * math.pi,
+                             abs_tol=1e-6))
+
+
 def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
                         config, dt, _hybrid, lat_pad=None):
     """Add the optional del-2 / del-4 / div-4 damping and the top sponge,
@@ -852,12 +938,10 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
             raise ValueError(
                 "latlon_legacy_pe_tendencies: nu_div4_scale > 0 "
                 "requires the dt argument (the coefficient is 0.01*area^2/dt).")
-        D = divergence_cgrid(u, v, grid, lat_pad=_lat_pad)
-        nu_row = (config.nu_div4_scale * CAM_DIV4_RATE
-                  * grid.area[:, 0] ** 2 / dt).astype(D.dtype)   # (n_lat,)
-        psi = nu_row[:, None, None] * laplacian_cgrid(D, grid)
-        du_dt = du_dt - gradient_x_cgrid(psi, grid)
-        dv_dt = dv_dt - gradient_y_cgrid(psi, grid)
+        du4, dv4 = div4_increment(u, v, grid, config.nu_div4_scale, dt,
+                                  lat_pad=_lat_pad)
+        du_dt = du_dt + du4
+        dv_dt = dv_dt + dv4
 
     # --- 13b. Top sponge (Rayleigh damping increasing toward the lid, #836) ---
     # Absorb upward-propagating gravity-wave / convective energy that would else
@@ -1455,6 +1539,42 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 f"{self.config.polar_filter_cutoff_deg}): the div-4 damping's "
                 "stability under the polar filter was measured only for a "
                 "filter starting at 35.9041 and 60 deg.")
+        if self.config.nu_div4_scale > 0.0 and not div4_check_applies(grid):
+            # vote 2026-12-14 (#2820, author + codex; GLM: rebuild the
+            # global grid): band-local grids skip the check, loudly.
+            import logging
+            logging.getLogger(__name__).warning(
+                "nu_div4_scale > 0 on a band-local grid / non-local halo "
+                "backend: the div-4 linear stability check did NOT run; "
+                "construct the serial global model once with this dt to "
+                "check it.")
+        elif self.config.nu_div4_scale > 0.0:
+            # #2820: the filter admits more zonal wavenumbers as dt shrinks
+            # (k_cut ~ 1/dt) while dt * nu_row is fixed, so a SMALLER dt can
+            # be unstable (96x48, 35.9 deg, SSP-RK3: stable at 450 s, max|R|
+            # 4.5 at 150 s, NaN in 10 steps).  Check the real filtered
+            # spectrum for this grid, dt, filter and integrator.
+            _m = lambda v_face: compute_polar_filter_mask(
+                grid, dt=dt,
+                max_wave_speed=self.config.polar_filter_max_wave_speed,
+                cutoff_lat_deg=self.config.polar_filter_cutoff_deg,
+                is_v_face=v_face)
+            _zmin, _amp = div4_filtered_spectrum(
+                grid, float(dt), self.config.nu_div4_scale, _m(False),
+                _m(True), self.config.time_integrator)
+            _tol = (DIV4_MAX_AMPLIFICATION if jax.config.jax_enable_x64
+                    else DIV4_MAX_AMPLIFICATION_FP32)
+            if not _amp <= _tol:                 # NaN refuses too
+                raise ValueError(
+                    f"nu_div4_scale={self.config.nu_div4_scale} is linearly "
+                    f"unstable at dt={float(dt)} s with "
+                    f"time_integrator={self.config.time_integrator!r} and the "
+                    f"polar filter from {self.config.polar_filter_cutoff_deg} "
+                    f"deg: most negative Re(eig*dt) {_zmin:.3f}, max "
+                    f"amplification {_amp:.3f} > 1.  Here a smaller dt makes "
+                    "it worse (the filter passes more wavenumbers); use a larger "
+                    "dt, a smaller nu_div4_scale, or an integrator with a "
+                    "longer real-axis stability interval.")
 
         # Stash the constructor ``dt`` so callers downstream (notably
         # ``make_latlon_mpi_step`` rebuilding an MPI-aware model) can
