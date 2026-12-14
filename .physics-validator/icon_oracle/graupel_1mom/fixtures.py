@@ -71,6 +71,8 @@ def variants(ncol=NCOL):
     return base_opts, v
 
 
-SATAD_VARIANTS = [("satad_icon", dict(maxiter=10, tol=1e-3, supsat_limfac=0.0)),
-                  ("satad_supsat", dict(maxiter=10, tol=1e-3, supsat_limfac=2.0)),
-                  ("satad_maxiter1", dict(maxiter=1, tol=1e-3, supsat_limfac=0.0))]
+# (name, satad scalars, input overrides) ; maxiter/tol of the first = ICON's call in mo_nwp_gscp_interface
+SATAD_VARIANTS = [("satad_icon", dict(maxiter=10, tol=1e-3, supsat_limfac=0.0), {}),
+                  ("satad_supsat", dict(maxiter=10, tol=1e-3, supsat_limfac=2.0), {}),
+                  ("satad_maxiter1", dict(maxiter=1, tol=1e-3, supsat_limfac=0.0), {}),
+                  ("satad_all_subsat", dict(maxiter=10, tol=1e-3, supsat_limfac=0.0), dict(qve=1e-9, qce=0.0))]

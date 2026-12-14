@@ -97,7 +97,7 @@ build() {  # build <name> <flags> <traced 0|1>
   done
   $FC $cf -c "$PV/oracle_wrapper.f90" -o "$O/obj/oracle_wrapper.o"
   $FC -shared -Wl,-Bsymbolic -o "$O/liboracle.so" "$O"/obj/*.o "$FSL"
-  if [ "$name" = oracle ]; then  # ICON's own standalone driver from the same objects
+  if [ "$traced" = 0 ]; then  # ICON's own standalone driver from the same objects
     $FC $cf -cpp -I"$CONDA/include" -c "$TEST/microphysics_1mom_driver.f90" -o "$O/driver.o"
     $FC -o "$O/microphysics_1mom_driver" "$O/driver.o" $(ls "$O"/obj/*.o | grep -v oracle_wrapper) "$FSL" \
       -L"$CONDA/lib" -lnetcdff -Wl,-rpath,"$CONDA/lib"
@@ -116,18 +116,21 @@ build noflag "$FLAGS_NOFLAG" 0
 } > "$OUT/manifest.txt"
 cp "$B/build/traced/traced/branch_map.json" "$OUT/"
 
-# --- self-check 1: ICON's own driver + probtest vs ICON's reference/tolerance
-RUN=$OUT/driver_run; mkdir -p "$RUN"; cd "$RUN"
-ln -sf "$B/data/input-data.nc" input-data.nc
+# --- self-check 1: ICON's own driver + probtest vs ICON's reference/tolerance (oracle and no-flag builds)
 PROBTEST="$PY $B/ext/probtest/probtest.py"
-for s in graupel cloudice cloudice2mom kessler; do "$B/build/oracle/microphysics_1mom_driver" "$s" > "drv_$s.log" 2>&1 || echo "driver $s exit $?"; done
-$PROBTEST init --codebase-install "$RUN" --template-name "$TEST/granule.jinja" --experiment-name 1mom > probtest_init.log 2>&1
-for ref in "$TEST"/reference/*_ref; do
-  sc=$(basename "$ref" _ref)
-  $PROBTEST stats --no-ensemble --file-id NetCDF "$sc.nc" --stats-file-name "$sc" > "stats_$sc.log" 2>&1
-  if $PROBTEST check --reference-files "$ref" --current-files "$sc" --tolerance-files "$TEST/tolerance/$sc" > "check_$sc.log" 2>&1
-  then echo "RESULT probtest ICON-driver $sc: PASS"; else echo "RESULT probtest ICON-driver $sc: FAIL"; tail -5 "check_$sc.log"; fi
+for n in oracle noflag; do
+  RUN=$OUT/driver_run_$n; mkdir -p "$RUN"; cd "$RUN"
+  ln -sf "$B/data/input-data.nc" input-data.nc
+  for s in graupel cloudice cloudice2mom kessler; do "$B/build/$n/microphysics_1mom_driver" "$s" > "drv_$s.log" 2>&1 || echo "driver $s exit $?"; done
+  $PROBTEST init --codebase-install "$RUN" --template-name "$TEST/granule.jinja" --experiment-name 1mom > probtest_init.log 2>&1
+  for ref in "$TEST"/reference/*_ref; do
+    sc=$(basename "$ref" _ref)
+    $PROBTEST stats --no-ensemble --file-id NetCDF "$sc.nc" --stats-file-name "$sc" > "stats_$sc.log" 2>&1
+    if $PROBTEST check --reference-files "$ref" --current-files "$sc" --tolerance-files "$TEST/tolerance/$sc" > "check_$sc.log" 2>&1
+    then echo "RESULT probtest ICON-driver[$n] $sc: PASS"; else echo "RESULT probtest ICON-driver[$n] $sc: FAIL"; fi
+  done
 done
+RUN=$OUT/driver_run_oracle
 
 # --- self-check 2: harness replica (via liboracle.so) bitwise vs the driver's own output
 export PYTHONPATH=$WT/packages/core

@@ -97,8 +97,10 @@ def cmd_selfcheck(lib, inp, driver_dir, out_dir):
 
 
 def run_graupel(o, arrays, opts, init, traced, cellwise=True):
+    if traced:
+        o.reset_trace(*arrays["t"].shape, cellwise=cellwise)
     coefs = o.init(**init)
-    before, out = o.graupel({k: v for k, v in arrays.items() if k != "w_half"}, opts, cellwise=cellwise)
+    before, out = o.graupel({k: v for k, v in arrays.items() if k != "w_half"}, opts)
     rec = {f"in_{k}": v for k, v in before.items()}
     rec.update({f"out_{k}": v for k, v in out.items()})
     rec["coefs"] = np.array([coefs[k] for k in orc.COEF_NAMES])
@@ -120,19 +122,18 @@ def cmd_fixtures(lib, out_dir, traced, inp):
         rec = run_graupel(o, arr, opts, init, traced)
         np.savez_compressed(out_dir / f"{name}.npz", **rec)
         meta[name] = dict(init=init, opts=opts)
-    for name, kw in fx.SATAD_VARIANTS:
+    for name, kw, over in fx.SATAD_VARIANTS:
         ncol, ke = arr["t"].shape
+        a = dict(te=arr["t"], qve=arr["qv"], qce=arr["qc"], rhotot=arr["rho"], w=arr["w_half"])
+        a.update({k: np.full_like(a[k], v) for k, v in over.items()})
         if traced:
-            o.lib.trc_reset(ncol, ke, 0)
-        res = o.satad(arr["t"], arr["qv"], arr["qc"], arr["rho"], arr["w_half"],
-                      ilo=1, iup=ncol, klo=1, kup=ke, **kw)
-        rec = dict(in_te=arr["t"], in_qve=arr["qv"], in_qce=arr["qc"], in_rhotot=arr["rho"],
-                   in_w=arr["w_half"], **{f"out_{k}": v for k, v in res.items()})
+            o.reset_trace(ncol, ke, cellwise=False)
+        res = o.satad(**a, ilo=1, iup=ncol, klo=1, kup=ke, **kw)
+        rec = dict(**{f"in_{k}": v for k, v in a.items()}, **{f"out_{k}": v for k, v in res.items()})
         if traced:
-            o._dims = (0, 0)
             rec["trace_counts"] = o.trace()[0]
         np.savez_compressed(out_dir / f"{name}.npz", **rec)
-        meta[name] = dict(satad=kw)
+        meta[name] = dict(satad=kw, input_overrides=over)
     if inp:
         fields = orc.read_driver_input(inp)
         nvec = fields["t"].shape[0]
@@ -163,6 +164,23 @@ def cmd_compare(a, b):
     return 0 if bad == 0 else 1
 
 
+# Compile-time constants: LOGICAL/INTEGER PARAMETERs (gscp_graupel, gscp_data) and the local
+# lpres_pri, assigned .TRUE. unconditionally at graupel entry.  An arm whose chain conditions
+# reference only these (and literals) can never change outcome at run time.
+STATIC = {"lsuper_coolw", "lstickeff", "lsedi_ice", "lred_depgrow", "lpres_pri", "iautocon",
+          "isnow_n0temp"}
+
+
+def static_chain(arms):
+    import re
+    names = set()
+    for a in arms:
+        if ": " in a:
+            names |= {w.lower() for w in re.findall(r"[A-Za-z_]\w*", a.split(": ", 1)[1])}
+    names -= {"and", "or", "not"}
+    return bool(names) and names <= STATIC
+
+
 def cmd_coverage(tdir, bmap_path, out_json):
     bmap = json.loads(Path(bmap_path).read_text())
     total = None
@@ -181,7 +199,8 @@ def cmd_coverage(tdir, bmap_path, out_json):
             if hits:
                 covered += 1
             else:
-                uncovered.append(dict(chain=int(cid), file=ch["file"], if_line=ch["line"], arm=arm))
+                uncovered.append(dict(chain=int(cid), file=ch["file"], if_line=ch["line"], arm=arm,
+                                      static_constant=static_chain(ch["arms"])))
     narms = covered + len(uncovered)
     res = dict(arms_total=narms, arms_covered=covered, uncovered=uncovered,
                counts={cid: [int(total[j, int(cid) - 1]) for j in range(len(ch["arms"]))]
@@ -190,7 +209,8 @@ def cmd_coverage(tdir, bmap_path, out_json):
     Path(out_json).write_text(json.dumps(res, indent=1))
     print(f"RESULT coverage: {covered}/{narms} arms taken at least once; {len(uncovered)} UNCOVERED")
     for u in uncovered:
-        print(f"  UNCOVERED chain {u['chain']} {u['file']}:{u['if_line']} arm '{u['arm']}'")
+        tag = " [compile-time constant]" if u["static_constant"] else ""
+        print(f"  UNCOVERED chain {u['chain']} {u['file']}:{u['if_line']} arm '{u['arm']}'{tag}")
     return 0
 
 

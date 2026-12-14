@@ -72,7 +72,12 @@ class Oracle:
         self.lib.oracle_coefficients(c)
         return dict(zip(COEF_NAMES, c))
 
-    def graupel(self, arrays, opts, cellwise=True):
+    def reset_trace(self, nvec, ke, cellwise=True):
+        """Clear trace counters/maps; call BEFORE init() so gscp_set_coefficients chains count."""
+        self.lib.trc_reset(nvec, ke, int(cellwise))
+        self._dims = (nvec, ke) if cellwise else (0, 0)
+
+    def graupel(self, arrays, opts):
         """arrays: dict of (nvec, ke) / (nvec,) float64; opts: G_*_OPTS + ithermo_water.
 
         Returns (inputs_copy, outputs) -- outputs hold every OUT/INOUT array after the call.
@@ -84,9 +89,6 @@ class Oracle:
         for k in G_INOUT_1D:
             assert buf[k].shape == (nvec,), k
         before = {k: v.copy(order="F") for k, v in buf.items()}
-        if self.traced:
-            self.lib.trc_reset(nvec, ke, int(cellwise))
-            self._dims = (nvec, ke) if cellwise else (0, 0)
         self.lib.oracle_graupel(nvec, ke, *[int(opts[k]) for k in G_INT_OPTS],
                                 *[float(opts[k]) for k in G_REAL_OPTS],
                                 *[int(opts[k]) for k in G_FLAG_OPTS], int(opts["ithermo_water"]),
@@ -131,7 +133,7 @@ def read_driver_input(path, itime=DRIVER_ITIME):
     import netCDF4
 
     names = dict(z="zg", t="ta", p="pfull", rho="rho", qv="hus", qc="clw", qi="cli", qr="qr",
-                 qs="qs", qg="qg", w="wa")
+                 qs="qs", qg="qg")  # wa (half levels) is read by the driver but unused by graupel
     out = {}
     with netCDF4.Dataset(path) as ds:
         ds.set_auto_mask(False)
