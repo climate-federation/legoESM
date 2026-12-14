@@ -398,6 +398,10 @@ def test_band_limit_projection_keeps_row_heat_over_terrain():
     assert np.abs(row(F) - row(H)).max() > 1e-3 * np.abs(row(H)).max()
     hat = np.fft.rfft(np.asarray(P), axis=1) * (1.0 - np.asarray(mask))[..., None]
     assert np.abs(hat).max() < 1e-10 * np.abs(np.asarray(H)).max() * n_lon
+    # differentiable in the heat and in the layer masses (GLM r1)
+    from jax.test_util import check_grads
+    check_grads(lambda h, d: polar_band_limit_heat(h, d, grid, mask),
+                (H, dp), order=2, modes=("fwd", "rev"))
 
 
 def jax_tree_f64(st):
