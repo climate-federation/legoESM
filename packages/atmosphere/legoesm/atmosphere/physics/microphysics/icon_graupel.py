@@ -262,7 +262,7 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
         zn0r=zn0r, zar=zar, zceff_min=float(config.tune_zceff_min), v0snow=v0snow,
         zcsg=float(config.tune_zcsg), zvz0i=float(config.tune_zvz0i),
         icesedi_exp=float(config.tune_icesedi_exp), rain_n0_factor=float(config.tune_rain_n0_factor),
-        mu_rain=mu, ageo_snow=zams, lvariable_rain_n0=1.0 if config.lvariable_rain_n0 else 0.0,
+        mu_rain=mu, ageo_snow=zams,
         c1es=_C1ES, c3les=c3les, c3ies=c3ies, c4les=c4les, c4ies=c4ies,
     )
     ln05 = log(0.5)
@@ -664,17 +664,20 @@ def _column(c, opts, col):
 
 def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_start: int,
                  iv_end: int, k_start: int, use3dcdnc: bool, l_cv: bool, ldass_lhn: bool,
-                 ldiag_ttend: bool, ldiag_qtend: bool, ithermo_water: int) -> IconGraupelFields:
+                 ldiag_ttend: bool, ldiag_qtend: bool, ithermo_water: int,
+                 lvariable_rain_n0: bool) -> IconGraupelFields:
     """One ``graupel_run`` call; returns the fields with every INOUT/OUT array
     updated.  Pass ``coefs`` (from :func:`icon_graupel_coefficients`) and the
-    scalars as jit ARGUMENTS, not closure constants (see module docstring)."""
+    scalars as jit ARGUMENTS, not closure constants (see module docstring);
+    ``lvariable_rain_n0`` is the static flag of the config the coefficients
+    were built from."""
     f = fields
     c = {k: jnp.asarray(v, dtype=f.t.dtype) for k, v in coefs.items()}
     c.update(zdt=jnp.asarray(zdt, f.t.dtype), qi0=jnp.asarray(qi0, f.t.dtype),
              qc0=jnp.asarray(qc0, f.t.dtype))
     c["zdtr"] = 1.0 / c["zdt"]
     c["z_heat_cap_r"] = c["cvdr"] if l_cv else c["cpdr"]
-    opts = dict(lvariable_lh=ithermo_water != 0, lvariable_rain_n0=bool(coefs["lvariable_rain_n0"]),
+    opts = dict(lvariable_lh=ithermo_water != 0, lvariable_rain_n0=bool(lvariable_rain_n0),
                 use3dcdnc=bool(use3dcdnc), ldass_lhn=bool(ldass_lhn))
     cs, ks = slice(iv_start, iv_end), slice(k_start, None)
     col = {k: getattr(f, k)[cs, ks] for k in ("t", "p", "rho", "dz", "qv", "qc", "qi", "qr",

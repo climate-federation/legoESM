@@ -36,7 +36,7 @@ import oracle as orc  # noqa: E402  (COEF_NAMES, driver replicas)
 OUT_KEYS = ["t", "qv", "qc", "qi", "qr", "qs", "qg", "zninc", "qrsflux", "ddt_tend_t", "ddt_tend_qv",
             "ddt_tend_qc", "ddt_tend_qi", "ddt_tend_qr", "ddt_tend_qs", "qnc", "prr_gsp", "prs_gsp",
             "pri_gsp", "prg_gsp"]
-SKIP_COEFS = {"zxiconv"}  # gscp3 (cloudice2mom) only, not ported
+SKIP_COEFS = {"zxiconv", "lvariable_rain_n0"}  # gscp3-only; static flag (checked against the config)
 
 
 def glibc_exp_hook():
@@ -70,7 +70,8 @@ def run_port(arrays, init, opts):
     static = dict(iv_start=opts["ivstart"] - 1, iv_end=opts["ivend"], k_start=opts["kstart"] - 1,
                   use3dcdnc=bool(opts["use3dcdnc"]), l_cv=bool(opts["l_cv"]),
                   ldass_lhn=bool(opts["ldass_lhn"]), ldiag_ttend=bool(opts["ldiag_ttend"]),
-                  ldiag_qtend=bool(opts["ldiag_qtend"]), ithermo_water=int(opts["ithermo_water"]))
+                  ldiag_qtend=bool(opts["ldiag_qtend"]), ithermo_water=int(opts["ithermo_water"]),
+                  lvariable_rain_n0=bool(init["lvariable_rain_n0"]))
     fn = jax.jit(lambda f, c, zdt, qi0, qc0: ig.icon_graupel(f, c, zdt=zdt, qi0=qi0, qc0=qc0, **static))
     out = fn(fields, coefs, opts["zdt"], opts["qi0"], opts["qc0"])
     return coefs, {k: np.asarray(getattr(out, k)) for k in OUT_KEYS}
@@ -124,6 +125,8 @@ def main():
             ok &= s["n_not_bitwise"] == 0
         coef_bad = [cn for i, cn in enumerate(orc.COEF_NAMES)
                     if cn not in SKIP_COEFS and np.float64(coefs[cn]).view(np.int64) != z["coefs"][i].view(np.int64)]
+        if z["coefs"][orc.COEF_NAMES.index("lvariable_rain_n0")] != float(bool(m["init"]["lvariable_rain_n0"])):
+            coef_bad.append("lvariable_rain_n0")
         ok &= not coef_bad
         rec["coef_mismatch"] = coef_bad
         report[name] = rec
