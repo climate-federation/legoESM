@@ -423,13 +423,16 @@ tier 1.
       tests/parallel/test_latlon_spmd_moisture.py (2 devices, Kessler:
       transport-off and dry-T_rho controls, serial agreement; fails with
       the band step's moisture wiring reverted; the 2-band operator-split
-      dispatch is asserted). Dry default: the NATIVE final state (face
+      dispatch and the kernel's execution are asserted on every
+      run). Dry default: the NATIVE final state (face
       winds, T, p_s, phis) and moisture of a dry Held-Suarez deck and a
       dry gray-radiation deck, latlon_cgrid x {compiled, per-step,
       lat-band SPMD (stateless lane for Held-Suarez, operator-split lane
       for gray radiation)} and finite_volume x {compiled, per-step}, 4
       steps: 80 arrays byte-identical (tobytes) to the pre-change branch
-      head. Two 2-device parity tests
+      head, with the 2-device execution recorded at both revisions (the
+      stateless lane once, the operator-split step kernel 4 times; no
+      SPMD kernel on the serial lanes). Two 2-device parity tests
       (driver vs serial; surface-field export) fail identically on main
       before this change (a face-wind state attribute error and an
       all-zero precipitation window); they are not caused by it.
