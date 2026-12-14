@@ -101,15 +101,25 @@ def test_sharded_step_keeps_terrain_bitwise(mesh_sigma, wide, integ, prec,
     assert np.all(np.isfinite(np.asarray(s1.u.data)))
     assert seen, "spy never ran: test would be vacuous"
     got = {t.tobytes() for t in seen}
-    # Reference: the per-device local terrain (halo rows included) under
-    # classical RK4, whose ``x + c*0`` stages are exact on main too, so it
-    # is the exchanged INPUT terrain.  Every stage must see exactly that.
+    assert len(got) == N_DEV, (
+        f"{integ}/{prec}: stage tendencies saw {len(got) - N_DEV} drifted "
+        f"terrain arrays ({len(seen)} calls)")
+    # Owned rows lead every local array: each must be one device's block of
+    # the INPUT terrain, bit for bit.
+    cp = t0.size // N_DEV
+    blocks = {t0[d * cp:(d + 1) * cp].astype(seen[0].dtype).tobytes()
+              for d in range(N_DEV)}
+    assert {t[:cp].tobytes() for t in seen} == blocks, (
+        f"{integ}/{prec}: owned terrain seen by a stage is not the input")
     if integ == "rk4":
-        assert len(got) == N_DEV
         return
+    # Halo rows too: classical RK4's ``x + c*0`` stages are exact on main as
+    # well, so its per-device arrays are the exchanged input terrain.  The
+    # wide halo's depth scales with the evaluation count, so this applies
+    # only where the local arrays have the same shape as under RK4.
     _, _, ref = _run(mesh, sigma, wide, "rk4", prec, monkeypatch)
-    want = {t.tobytes() for t in ref}
-    assert len(want) == N_DEV
-    assert got == want, (
-        f"{integ}/{prec}: stage tendencies saw {len(got - want)} terrain "
-        f"arrays that are not the input terrain ({len(seen)} calls)")
+    if {t.shape for t in ref} == {t.shape for t in seen}:
+        want = {t.tobytes() for t in ref}
+        assert got == want, (
+            f"{integ}/{prec}: stage tendencies saw {len(got - want)} terrain "
+            f"arrays that are not the input terrain ({len(seen)} calls)")
