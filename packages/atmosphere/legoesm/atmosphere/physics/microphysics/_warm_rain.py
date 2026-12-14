@@ -2837,7 +2837,13 @@ def mg2_limited_sink(s, q_avail, src, snk, dt, omsm, width):
     the post-process number ``(1 - omsm)(N_i + src dt)`` then carried a
     tangent ``1/(1 - omsm) = 1e5`` times too large (finite difference -3.106e4
     against AD -3.106e9 for d(dN_i/dt)/d(q_i)), sized the ice fall speed, and
-    compounded to tangent/primal 1e13 within one model step."""
+    compounded to tangent/primal 1e13 within one model step.
+
+    Known limit: SECOND derivatives in fp32 overflow (NaN) for an acting
+    limiter with a sink below about 1e-19 (1/snk^2 exceeds fp32), as they do
+    for the plain and gated divisions this replaces (measured); first
+    derivatives are finite and exact there, and fp64 is finite at both
+    orders."""
     if not width > 0.0:
         raise ValueError(f"mg2_limited_sink: smooth form only, width must be > 0, got {width!r}")
     return _smooth_limited_sink(s, q_avail / dt + src, snk, omsm, 1.0 / width)
