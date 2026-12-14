@@ -387,12 +387,19 @@ def test_splinters_are_sources_of_the_ice_limiters(monkeypatch):
         calls = []
         real = M.mg2_qi_conservation_ratio
 
+        real_sink = M.mg2_limited_sink
+
         def spy(*a, **k):
             calls.append([np.asarray(x) for x in a[:3]])
             return real(*a, **k)
 
+        def spy_sink(s, *a, **k):      # the ni limiter: (sink part, stock, src, snk, ...)
+            calls.append([np.asarray(x) for x in a[:3]])
+            return real_sink(s, *a, **k)
+
         with monkeypatch.context() as mp:
             mp.setattr(M, "mg2_qi_conservation_ratio", spy)
+            mp.setattr(M, "mg2_limited_sink", spy_sink)
             cell, _, seen = _wired(dict(fx), mp, _cfg(), 2.0e-5, kill)
         return np.asarray(cell), calls, seen
 
