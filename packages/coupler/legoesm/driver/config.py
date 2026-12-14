@@ -80,7 +80,7 @@ class GridConfig(NamedTuple):
     grid_type: str = "cubed_sphere"  # cubed_sphere, gaussian, latlon, mpas
     resolution: int = 16             # N for CS, n_max for spectral
     nlev: int = 40
-    vertical_coord: str = "hybrid"   # sigma, hybrid, cam_l32 (CAM6 32-level table)
+    vertical_coord: str = "hybrid"   # sigma, hybrid, cam_l32 (CAM6 32-level table), speedy (SPEEDY kx 5/7/8)
     p_top_Pa: float = 200.0
     stretching: float = 2.0
     # B(eta) = eta**transition_exponent on the hybrid lane.  Default 3 is
@@ -168,6 +168,16 @@ def normalize_grid_type(name: str) -> str:
         Canonical grid-type name.
     """
     return _GRID_TYPE_ALIASES.get(name, name)
+
+
+#: discretizations that run the ModelDriver's spectral lane (_run_spectral):
+#: the legoESM spectral PE and the SPEEDY dycore (speedy_pe.py)
+SPECTRAL_LANE_DISCRETIZATIONS = ("spectral", "speedy")
+
+
+def runs_spectral_lane(discretization: str) -> bool:
+    """True for a discretization the driver runs through its spectral lane."""
+    return discretization in SPECTRAL_LANE_DISCRETIZATIONS
 
 
 class DycoreConfig(NamedTuple):
@@ -860,7 +870,7 @@ def resolve_ice_skin_prognostic(cfg, *, latlon_mpi: bool = False,
                 "Leave it unset (auto) or false.")
         return bool(value), "explicit"
     d, out = cfg.dycore, cfg.output
-    if d.discretization == "spectral":
+    if runs_spectral_lane(d.discretization):
         return False, "the spectral lane does not carry the skin yet"
     if d.discretization == "fv3_duo" and not d.column_lane:
         return False, "the closed fv3_duo lane has no radiation or surface fluxes"
@@ -2090,6 +2100,18 @@ class ExperimentConfig(NamedTuple):
     # "policy": microphysics follows ``precision``.
     microphysics_compute_precision: str = "policy"
     gradient_checkpoint: bool = False  # wrap scan body with jax.checkpoint for AD
+    # How the combined physics is differentiated (``PhysicsConfig.gradient``,
+    # ``legoesm.atmosphere.physics.gradient.PhysicsGradientConfig``): one
+    # mapping with that NamedTuple's fields (``freeze_modules``,
+    # ``stop_condensate``, ``stop_carries``, ``stop_sites``,
+    # ``kernel_backward`` as ``[[kernel, treatment], ...]``, ``param_partials``),
+    # kept as plain data (JSON-native) and resolved by
+    # ``physics_pipeline.physics_gradient_config_for``.  Never changes a
+    # forward value.  None = the exact derivative (default).  Column lane
+    # (MPAS grid or ``dycore.column_lane``) only; other lanes refuse it.  A
+    # deck that sets the key replaces an included deck's mapping WHOLE (the
+    # include merge is per key, not per field).
+    physics_gradient: dict | None = None
 
     # Reproducibility (Stage A1).  Master RNG seed for the run: every random key
     # descends from this via ``legoesm.runtime.rng.split_keys``, so the run is
@@ -2151,14 +2173,9 @@ class ExperimentConfig(NamedTuple):
     # STATELESS physics (Held-Suarez / per-column); a stateful PhysicsState
     # carry is not yet SPMD-routed.  Default off preserves all existing paths.
     enable_latlon_spmd: bool = False
-    # P4 (cube >6 devices): opt-in sub-face-TILED dynamics — the compiled
-    # segment's dynamics core routes through
-    # ``make_tiled_cc_step`` (tiled D-grid SSP-RK3 on a (6,kt,kt) mesh)
-    # when the device layout is sub-face tiled (n_devices = 6*kt^2 > 6).
-    # Dynamics-only swap: physics/fixers/tracers in the segment are
-    # untouched.  The adapter refuses configs outside the tiled base-cut
-    # envelope (non-ssp_rk3 integrator, any extra damping term, duogrid)
-    # LOUDLY.  Default off preserves every existing path.
+    # RETIRED (#2775): the tiled C/D-grid cube lane is gone (fv3_duo
+    # replaces it).  Kept only so serialized configs load; validate_strict
+    # refuses True.
     enable_tiled_dycore: bool = False
     # M2b (scaling): run each lat-lon SPMD segment as ONE compiled
     # ``lax.scan`` (``make_sharded_atm_latlon_segment`` — band-sharded
@@ -2592,6 +2609,23 @@ class ExperimentConfig(NamedTuple):
             validate_orbit_fields(self)
         except ValueError as exc:
             errors.append(str(exc))
+        if self.physics_gradient is not None:
+            from legoesm.driver.physics_pipeline import physics_gradient_config_for
+            try:
+                _pg = physics_gradient_config_for(self)
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                _idle = [m for m in _pg.freeze_modules if getattr(self, m) == "none"]
+                if _idle:
+                    errors.append(
+                        f"physics_gradient.freeze_modules lists {_idle}, whose scheme "
+                        "is 'none' in this run (nothing to freeze)")
+                if _pg != type(_pg)() and not (d.column_lane or g.grid_type == "mpas"):
+                    errors.append(
+                        "physics_gradient is wired on the column lane only (an MPAS "
+                        "grid or dycore.column_lane); this lane would ignore "
+                        f"{self.physics_gradient!r}")
         if self.geography:
             from legoesm.grids.geography import REGRID_MODES
             if self.geography_regrid not in REGRID_MODES:
@@ -2813,9 +2847,30 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     "grid.p_top_Pa/stretching/sigma_top/sigma_layout/tropopause_refine are inert "
                     "on vertical_coord='cam_l32' (the table fixes them); leave them at their defaults")
+        elif g.vertical_coord == "speedy":
+            # SPEEDY's own sigma tables (speedy_pe.SPEEDY_HALF_LEVELS): only
+            # the SPEEDY dycore runs them, and the tables fix every interface.
+            if g.nlev not in (5, 7, 8):
+                errors.append(
+                    f"grid.vertical_coord='speedy' has the kx 5/7/8 tables; got nlev={g.nlev}")
+            if self.dycore.discretization != "speedy":
+                errors.append(
+                    "grid.vertical_coord='speedy' is the SPEEDY dycore's level table; "
+                    f"dycore.discretization is {self.dycore.discretization!r}")
+            if (g.p_top_Pa != 200.0 or g.stretching != 2.0 or g.sigma_top != 0.01
+                    or g.sigma_layout != "standard" or g.tropopause_refine != 1.0
+                    or g.transition_exponent != 3):
+                errors.append(
+                    "grid.p_top_Pa/stretching/sigma_top/sigma_layout/tropopause_refine/"
+                    "transition_exponent are inert on vertical_coord='speedy' (the table "
+                    "fixes them); leave them at their defaults")
         elif g.vertical_coord not in ("sigma", "hybrid"):
             errors.append(
-                f"grid.vertical_coord must be one of ('sigma', 'hybrid', 'cam_l32'); got {g.vertical_coord!r}")
+                f"grid.vertical_coord must be one of ('sigma', 'hybrid', 'cam_l32', 'speedy'); got {g.vertical_coord!r}")
+        if self.dycore.discretization == "speedy" and g.vertical_coord != "speedy":
+            errors.append(
+                "dycore.discretization='speedy' runs SPEEDY's sigma levels: set "
+                f"grid.vertical_coord='speedy' (got {g.vertical_coord!r})")
         # Tropopause refinement: 1.0 = uniform.  The upper bound is NOT a
         # vertical-CFL limit — the first-order-upwind vertical advective CFL
         # is only 0.26 at refine=3 / dt=75 s / omega=5 Pa/s and 0.39 at
@@ -2883,11 +2938,18 @@ class ExperimentConfig(NamedTuple):
                           f"got {d.corner_fill!r}")
         if d.column_lane:
             _native_grid = {"latlon_cgrid": "latlon", "spectral": "gaussian"}
-            if d.discretization not in ("fv3_duo", *_native_grid):
+            if d.discretization not in ("fv3_duo", "icon", *_native_grid):
                 errors.append(
                     "dycore.column_lane: no column adapter for "
                     f"dycore.discretization={d.discretization!r} "
-                    "(fv3_duo, latlon_cgrid, spectral)")
+                    "(fv3_duo, icon, latlon_cgrid, spectral)")
+            if d.discretization == "icon" and (
+                    normalize_grid_type(g.grid_type) != "mpas"
+                    or d.model_type != "nonhydrostatic"):
+                errors.append(
+                    "dycore.column_lane with icon needs grid_type='mpas' and "
+                    f"model_type='nonhydrostatic' (got {g.grid_type!r}, "
+                    f"{d.model_type!r})")
             if d.discretization in _native_grid:
                 _ng = _native_grid[d.discretization]
                 if (g.grid_type != _ng or d.model_type != "hydrostatic"):
@@ -3095,22 +3157,10 @@ class ExperimentConfig(NamedTuple):
             # sites are root-gated via ``_mpi_rank = jax.process_index()``.
             pass
         if self.enable_tiled_dycore:
-            # P4 sub-face-tiled cube dynamics (single-controller multi-device;
-            # (6,kt,kt) mesh).  Cube-only; mpi4jax-distributed runs have no
-            # tiled device mesh (the driver helper also fails loudly there).
-            if g.grid_type != "cubed_sphere":
-                errors.append(
-                    "enable_tiled_dycore=True requires "
-                    f"grid.grid_type='cubed_sphere' (got {g.grid_type!r}): "
-                    "the tiled step is the cube sub-face decomposition"
-                )
-            if self.distributed and self.distributed_mode == "mpi":
-                errors.append(
-                    "enable_tiled_dycore=True is a device-mesh (SPMD) path "
-                    "and cannot run under the mpi4jax replicated-faces mode "
-                    "(distributed_mode='mpi'); use single-process multi-GPU "
-                    "or distributed_mode='spmd'"
-                )
+            errors.append(
+                "enable_tiled_dycore=True is retired: fv3_duo replaces the "
+                "tiled C/D-grid atmosphere lane (no run can use it)"
+            )
 
         if self.enable_latlon_spmd:
             # Single-process multi-device lat-band path (NOT distributed_mode).
@@ -3605,7 +3655,7 @@ class ExperimentConfig(NamedTuple):
         # ONLY those genuinely-bypassing backends (dispatch-hardening — a silent
         # no-op is a hard error), so a cd-grid alias is not falsely blocked
         # (codex/review).
-        _NO_CLOUD_THREAD_DISCRETIZATIONS = ("mpas", "spectral")
+        _NO_CLOUD_THREAD_DISCRETIZATIONS = ("mpas",) + SPECTRAL_LANE_DISCRETIZATIONS
         if (self.cloud_diagnostic_condensate_scheme != "constant"
                 and self.dycore.discretization
                 in _NO_CLOUD_THREAD_DISCRETIZATIONS):
@@ -3623,7 +3673,7 @@ class ExperimentConfig(NamedTuple):
         # opt-in would silently no-op there.  Reject it loudly on that backend
         # (dispatch-hardening, mirrors the condensate-scheme guard above).
         if (self.use_clubb_cloud_fraction
-                and self.dycore.discretization == "spectral"
+                and runs_spectral_lane(self.dycore.discretization)
                 and not self.dycore.column_lane):
             errors.append(
                 "use_clubb_cloud_fraction=True is not wired into the "
@@ -4467,7 +4517,7 @@ class ExperimentConfig(NamedTuple):
         # NON-CONSERVING notices above) instead of refusing the
         # default command. ponytail: flip those to errors.append once the
         # pipeline is retired from production (design P6).
-        if not (_is_mpas or d.discretization == "spectral"):
+        if not (_is_mpas or runs_spectral_lane(d.discretization)):
             _where = (f"the PhysicsPipeline lane (discretization="
                       f"{d.discretization!r}, grid_type={g.grid_type!r})")
             _cmt = (f"convection={self.convection!r} computes convective "
@@ -4486,9 +4536,24 @@ class ExperimentConfig(NamedTuple):
                     f"{_where}: its radiation solves grid-mean cloud paths "
                     "only (no McICA / max-random subcolumns). Use the MPAS / "
                     "FV3-duo column lane or spectral, or 'none'.")
-            if (self.convection == "zhang_mcfarlane"
-                    or (self.convection == "bechtold"
-                        and self.bechtold_enable_cmt)
+            # zhang_mcfarlane is not refused: the pipeline sums its CMT
+            # (du_dt_conv) like Tiedtke's since 2026-12-05.
+            if self.convection == "zhang_mcfarlane" and self.enable_latlon_spmd:
+                errors.append(
+                    "convection='zhang_mcfarlane' is not wired on the lat-band "
+                    "SPMD lane (enable_latlon_spmd=True): its carry does not "
+                    "seed or thread ZM's lagged PBL height; use the "
+                    "single-rank compiled lane.")
+            if self.convection == "zhang_mcfarlane" and g.grid_type == "latlon":
+                _wlog.warning(
+                    "NON-CONSERVING path: ZM's momentum transport reaches the "
+                    "lat-lon C-grid faces through the physics wind lift, "
+                    "which has no heating correction (energy -2.6e-4 W/m2 "
+                    "global, 0.56 W/m2 max column, 3.4 % face column momentum "
+                    "on a 16x32 L8 test fixture; production size unmeasured; "
+                    "issue #2862).")
+            if ((self.convection == "bechtold"
+                    and self.bechtold_enable_cmt)
                     or (self.convection == "emanuel"
                         and self.emanuel_enable_cmt)):
                 errors.append(_cmt)
@@ -5118,7 +5183,7 @@ class ExperimentConfig(NamedTuple):
             # PhysicsPipeline slab never steps there, so 'unified' would be
             # silently inert (codex R2: land_mask_path satisfied the tile
             # gate on MPAS without tripping the slab-flag rejection).
-            if _is_mpas or d.discretization == "spectral":
+            if _is_mpas or runs_spectral_lane(d.discretization):
                 errors.append(
                     "land_interface_flux='unified' is consumed only by the "
                     "driver PhysicsPipeline slab (the compiled/per-step "
@@ -6318,7 +6383,16 @@ class ExperimentConfig(NamedTuple):
 
         Used at serialization boundaries (checkpoint save, legacy config
         export) — not in core runtime paths.
+
+        Refuses a config with ``physics_gradient`` set: the legacy format has
+        no such field, so the conversion would silently return the run to the
+        exact derivative.  (The reverse, ``from_amip_config``, is faithful: a
+        legacy config cannot carry it.)
         """
+        if self.physics_gradient is not None:
+            raise ValueError(
+                "to_amip_config: the legacy AMIP config format cannot carry "
+                f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
         _amip_kwargs = dict(
             resolution=self.grid.resolution,

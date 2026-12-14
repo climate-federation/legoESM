@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import weakref
 import logging
 import os
@@ -289,8 +290,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resolution", type=int, default=16)
     parser.add_argument("--nlev", type=int, default=40)
     parser.add_argument("--vertical-coord", type=str, default="hybrid",
-                        choices=["sigma", "hybrid", "cam_l32"],
-                        help="cam_l32 = CAM6's 32-level hybrid table (nlev must be 32)")
+                        choices=["sigma", "hybrid", "cam_l32", "speedy"],
+                        help="cam_l32 = CAM6's 32-level hybrid table (nlev must be 32); "
+                             "speedy = SPEEDY's sigma tables (nlev 5/7/8, --discretization speedy)")
     parser.add_argument("--p-top", type=float, default=None)
     parser.add_argument("--stretching", type=float, default=None)
     parser.add_argument("--transition-exponent", type=int, default=None,
@@ -354,7 +356,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discretization", type=str, default=None,
                         choices=["centered", "finite_volume", "cgrid",
                                   "latlon_cgrid", "cdgrid", "mpas", "spectral",
-                                  "fv3_duo"])
+                                  "speedy", "fv3_duo"])
     parser.add_argument("--truncation", type=int, default=None,
                         help="Spectral truncation (T21, T42, etc.). Sets grid_type=gaussian.")
 
@@ -3121,6 +3123,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--precision")
     parser.add_argument("--gradient-checkpoint", action="store_true", default=False,
                         help="Enable gradient checkpointing for O(sqrt(N)) AD memory")
+    parser.add_argument("--physics-gradient", type=json.loads, default=None,
+                        dest="physics_gradient", metavar="JSON",
+                        help="How the combined physics is differentiated "
+                             "(PhysicsConfig.gradient), as one JSON/YAML mapping "
+                             "of PhysicsGradientConfig fields: freeze_modules, "
+                             "stop_condensate, stop_carries, stop_sites, "
+                             "kernel_backward ([[kernel, treatment], ...]), "
+                             "param_partials.  Forward values never change. "
+                             "Default: the exact derivative.  Column lane "
+                             "(MPAS grid / --column-lane) only.")
     parser.add_argument("--profile", type=int, default=0, metavar="N_STEPS",
                         help="Profile first N steps with jax.profiler and exit")
     parser.add_argument(
@@ -3152,13 +3164,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "writers. Parity receipt: 2-proc bit-exact vs "
               "single-controller, job 8686550; gate "
               "scripts/validate/validate_driver_cs_spmd_parity.py."))
-    parser.add_argument(
-        "--enable-tiled-dycore", action="store_true", default=False,
-        help=("P4 (cube >6 devices): route the compiled segment's dynamics "
-              "through the sub-face-TILED cube step (make_tiled_cc_step, "
-              "(6,kt,kt) device mesh, n_devices=6*kt^2). Dynamics-only swap "
-              "(physics/fixers untouched); refuses configs outside the tiled "
-              "base-cut envelope. Requires --grid-type cubed_sphere."))
     parser.add_argument(
         "--enable-latlon-spmd", action="store_true", default=False,
         help=("Multi-device lat-BAND SPMD for the lat-lon C-grid dycore (A1). "
@@ -3902,10 +3907,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         precision=args.precision,
         land_compute_precision=args.land_compute_precision,
         microphysics_compute_precision=args.microphysics_compute_precision,
+        physics_gradient=args.physics_gradient,
         gradient_checkpoint=args.gradient_checkpoint,
         distributed=args.distributed,
         distributed_mode=args.distributed_mode,
-        enable_tiled_dycore=args.enable_tiled_dycore,
         shard_radiation_columns=args.shard_radiation_columns,
         allow_level_fallback=args.allow_level_fallback,
         ensemble_size=args.ensemble_size,
@@ -4200,20 +4205,21 @@ def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 f"--truncation implies --grid-type gaussian but "
                 f"--grid-type {args.grid_type} was given; drop one of them"
             )
-        if args.discretization not in (None, "spectral"):
+        if args.discretization not in (None, "spectral", "speedy"):
             parser.error(
-                f"--truncation implies --discretization spectral but "
-                f"--discretization {args.discretization} was given; "
+                f"--truncation implies --discretization spectral (or speedy) "
+                f"but --discretization {args.discretization} was given; "
                 "drop one of them"
             )
-    if args.discretization == "spectral" and args.grid_type not in (
+    if args.discretization in ("spectral", "speedy") and args.grid_type not in (
             None, "gaussian"):
         parser.error(
-            f"--discretization spectral implies --grid-type gaussian but "
-            f"--grid-type {args.grid_type} was given; drop one of them"
+            f"--discretization {args.discretization} implies --grid-type "
+            f"gaussian but --grid-type {args.grid_type} was given; drop one of them"
         )
-    if args.discretization == "spectral" or args.truncation is not None:
-        args.discretization = "spectral"
+    if (args.discretization in ("spectral", "speedy")
+            or args.truncation is not None):
+        args.discretization = args.discretization or "spectral"
         args.grid_type = "gaussian"
         if args.truncation is not None:
             args.resolution = args.truncation

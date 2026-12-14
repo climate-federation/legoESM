@@ -3895,27 +3895,19 @@ def test_sundqvist_latlon24_deck_pins_polar_filter():
     assert cfg.mpas_qv_smooth_del4_m4s == 0.0
 
 
-def test_enable_tiled_dycore_flag_flows_to_config():
-    """--enable-tiled-dycore round-trips into ExperimentConfig (P4 cube
-    sub-face tiling) and validate_strict enforces cube-only."""
+def test_enable_tiled_dycore_is_retired():
+    """#2775: the tiled C/D-grid lane is retired, so the CLI no longer
+    offers --enable-tiled-dycore and validate_strict refuses the field."""
     import pytest
     parser = build_arg_parser()
-    cfg_off = build_config_from_args(_postprocess_args(
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "analytical", "--enable-tiled-dycore"])
+    cfg = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
-    assert cfg_off.enable_tiled_dycore is False
-
-    cfg_on = build_config_from_args(_postprocess_args(parser.parse_args([
-        "--dataset", "analytical", "--enable-tiled-dycore",
-    ]), parser))
-    assert cfg_on.enable_tiled_dycore is True
-    cfg_on.validate_strict()   # default grid = cubed_sphere -> legal
-
-    cfg_bad = build_config_from_args(_postprocess_args(parser.parse_args([
-        "--dataset", "analytical", "--grid-type", "latlon",
-        "--enable-tiled-dycore",
-    ]), parser))
-    with pytest.raises(ValueError, match="cubed_sphere"):
-        cfg_bad.validate_strict()
+    assert cfg.enable_tiled_dycore is False
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="enable_tiled_dycore=True is retired"):
+        cfg._replace(enable_tiled_dycore=True).validate_strict()
 
 
 def test_explicit_zero_sic_scale_and_sst_offset_preserved():
@@ -6967,3 +6959,124 @@ def test_clubb_mf_alphturb_flag_reaches_the_clubb_config():
             ExperimentConfig()._replace(clubb_mf_alphturb=edge, clubb_mf=True).validate_strict()
         except ValueError as e:
             assert "clubb_mf_alphturb" not in str(e)
+
+
+# ------------------------------------------------------------- physics_gradient
+_PG_FULL = {"freeze_modules": ["radiation"], "stop_condensate": True,
+            "stop_carries": ["clubb_moments"], "stop_sites": ["cloud_properties"],
+            "kernel_backward": [["morrison", "frozen"]], "param_partials": False}
+
+
+def _pg_resolved(cfg):
+    from legoesm.driver.physics_pipeline import physics_gradient_config_for
+    return physics_gradient_config_for(cfg)
+
+
+def test_physics_gradient_default_is_the_exact_derivative():
+    from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg.physics_gradient is None
+    assert _pg_resolved(cfg) == PhysicsGradientConfig()
+
+
+def test_physics_gradient_cli_json_flows_to_config_and_round_trips():
+    import json
+
+    from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
+    from legoesm.driver.config import (
+        experiment_config_from_dict,
+        experiment_config_to_dict,
+    )
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--physics-gradient", json.dumps(_PG_FULL)]), parser))
+    assert cfg.physics_gradient == _PG_FULL          # plain data on the config
+    assert _pg_resolved(cfg) == PhysicsGradientConfig(
+        freeze_modules=("radiation",), stop_condensate=True,
+        stop_carries=("clubb_moments",), stop_sites=("cloud_properties",),
+        kernel_backward=(("morrison", "frozen"),), param_partials=False)
+    # the JSON checkpoint form keeps the mapping as written (lists stay lists)
+    back = experiment_config_from_dict(json.loads(json.dumps(experiment_config_to_dict(cfg))))
+    assert back.physics_gradient == _PG_FULL
+    assert _pg_resolved(back) == _pg_resolved(cfg)
+
+
+def test_physics_gradient_yaml_mapping_flows_to_config(tmp_path):
+    from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    deck = tmp_path / "pg.yaml"
+    deck.write_text("dataset: analytical\n"
+                    "physics_gradient:\n"
+                    "  stop_condensate: true\n"
+                    "  stop_sites: [cloud_properties]\n"
+                    "  kernel_backward: [[clubb, frozen], [morrison, exact]]\n")
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([]), parser))
+    assert _pg_resolved(cfg) == PhysicsGradientConfig(
+        stop_condensate=True, stop_sites=("cloud_properties",),
+        kernel_backward=(("clubb", "frozen"), ("morrison", "exact")))
+
+
+def test_physics_gradient_unknown_names_are_refused():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    with pytest.raises(ValueError, match="unknown key"):
+        _pg_resolved(cfg._replace(physics_gradient={"freeze_module": ["radiation"]}))
+    with pytest.raises(ValueError, match="unknown"):
+        _pg_resolved(cfg._replace(physics_gradient={"freeze_modules": ["rad"]}))
+    with pytest.raises(ValueError, match="mapping"):
+        _pg_resolved(cfg._replace(physics_gradient=["radiation"]))
+    # validate_strict carries the same refusal
+    with pytest.raises(ValueError, match="freeze_modules"):
+        cfg._replace(physics_gradient={"freeze_modules": ["rad"]}).validate_strict()
+
+
+def test_physics_gradient_refused_off_the_column_lane():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))   # default FV lane
+    assert not cfg.dycore.column_lane and cfg.grid.grid_type != "mpas"
+    with pytest.raises(ValueError, match="column lane only"):
+        cfg._replace(physics_gradient={"stop_condensate": True}).validate_strict()
+    # an explicitly default mapping is not a selection and passes the lane check
+    errs = []
+    try:
+        cfg._replace(physics_gradient={"stop_condensate": False}).validate_strict()
+    except ValueError as exc:
+        errs = [e for e in str(exc).splitlines() if "column lane only" in e]
+    assert errs == []
+
+
+def test_physics_gradient_frozen_module_without_a_scheme_is_refused_early():
+    """validate_strict (before IC load / mesh build) refuses a frozen module
+    whose scheme is 'none'; the physics build would refuse it too, but late."""
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--column-lane", "--turbulence", "none",
+        "--physics-gradient", '{"freeze_modules": ["turbulence"]}']), parser))
+    with pytest.raises(ValueError, match="nothing to freeze"):
+        cfg.validate_strict()
+
+
+def test_dynamics_only_gradient_deck_freezes_every_module():
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_dynamics_only_gradient.yaml"
+    defaults = load_yaml_config(str(deck), parser)
+    parser.set_defaults(**defaults)
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    assert set(_pg_resolved(cfg).freeze_modules) == {
+        "radiation", "convection", "turbulence", "microphysics", "gravity_wave_drag"}
+    assert cfg.grid.grid_type == "mpas"
+
+
+def test_physics_gradient_refuses_the_lossy_legacy_export():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    with pytest.raises(ValueError, match="physics_gradient"):
+        cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()

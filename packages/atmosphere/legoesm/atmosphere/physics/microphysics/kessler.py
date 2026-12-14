@@ -238,8 +238,10 @@ def kessler_microphysics(
     del p_half
     q_c0 = hydrometeors.q_c
     q_r0 = hydrometeors.q_r
-    T_n, qv, qc, qr, precipitation, cond_rate = kessler_step_states(
-        T, q_v, q_c0, q_r0, p_full, rho, dz, dt, config)
+    conserving = config.conserving_sedimentation is True
+    res = kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt, config,
+                              return_sed_flux=conserving)
+    T_n, qv, qc, qr, precipitation, cond_rate = res[:6]
     ncol, nlev = T.shape
     dt = jnp.asarray(dt, T_n.dtype)      # the core's working dtype
     # Zero outputs carry the core's strict-path NaN poison too (0*NaN = NaN),
@@ -264,17 +266,27 @@ def kessler_microphysics(
         # that becomes cloud water), for the coupled pipeline's joint vapour
         # donor clamp.
         dq_v_to_qc_dt=cond_rate,
+        # rain sedimentation mass flux at half levels (conserving form only:
+        # there its divergence IS the rain's sedimentation mass change; the
+        # oracle form's does not match it, so it reports none)
+        sed_flux_half=(None if not conserving else jnp.zeros(
+            res[6].shape + (6,), res[6].dtype).at[..., 2].set(res[6])),
     )
 
 
 def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
-                        config: KesslerConfig = KesslerConfig()):
+                        config: KesslerConfig = KesslerConfig(), *,
+                        return_sed_flux: bool = False):
     """One Kessler step in the oracle's own output form.
 
     Returns ``(T, q_v, q_c, q_r)`` after the step, the step-mean surface
     precipitation [kg m-2 s-1] and the step-mean positive saturation-adjustment
     condensation [kg/kg/s].  Shapes and conventions as
-    :func:`kessler_microphysics`.
+    :func:`kessler_microphysics`.  ``return_sed_flux`` (static) appends the
+    step-mean downward rain mass flux at the half levels ``(ncol, nlev+1)``
+    [kg m-2 s-1] (top 0; the bottom equals the surface precipitation); with
+    ``conserving_sedimentation`` its divergence is the rain's sedimentation
+    mass change ``rho dz dq_r`` exactly (each subcycle's ``rho q_r V dt0``).
     """
     _require_oracle_defaults(config)
     conserving = config.conserving_sedimentation
@@ -323,10 +335,13 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     dt0_init = _cfl_dt(jnp.full((ncol,), dt, dtype=T.dtype), vel0, cfl_dz)
 
     def subcycle(_, carry):
-        theta, qv, qc, qr, vel, dt0, tc, acc, cond = carry
+        theta, qv, qc, qr, vel, dt0, tc, acc, cond, facc = carry
         active = jnp.abs(dt - tc) > _TIME_EPS_S                    # (ncol,)
         dt0c = dt0[:, None]
         acc_n = acc + rho_sfc[:, 0] * qr[:, -1] * vel[:, -1] * dt0
+        # bottom face of every layer: rho q_r V dt0 (the bottom one = acc_n's term)
+        facc_n = (facc.at[:, 1:].add(rho * qr * vel * dt0c) if return_sed_flux
+                  else facc)
         # upstream sedimentation (oracle level loop surface -> top-1, top)
         flux = r * qr * vel
         sed_below = dt0c * (flux[:, :-1] - flux[:, 1:]) / (r[:, 1:] * div_below)
@@ -371,12 +386,15 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
                 jnp.where(a2, qc_n, qc), jnp.where(a2, qr_n, qr),
                 jnp.where(a2, vel_n, vel), jnp.where(active, dt0_n, dt0),
                 jnp.where(active, tc_n, tc), jnp.where(active, acc_n, acc),
-                jnp.where(a2, cond_n, cond))
+                jnp.where(a2, cond_n, cond),
+                jnp.where(a2, facc_n, facc) if return_sed_flux else facc)
 
     zcol = jnp.zeros((ncol,), dtype=T.dtype)
+    facc0 = (jnp.zeros((ncol, T.shape[1] + 1), dtype=T.dtype) if return_sed_flux
+             else zcol)
     carry = (theta0, q_v, q_c0, q_r_init, vel0, dt0_init, zcol, zcol,
-             jnp.zeros_like(T))
-    theta, qv, qc, qr, _, _, tc, acc, cond = jax.lax.fori_loop(
+             jnp.zeros_like(T), facc0)
+    theta, qv, qc, qr, _, _, tc, acc, cond, facc = jax.lax.fori_loop(
         0, _MAX_SUBCYCLES, subcycle, carry)
 
     # Oracle error paths (dt <= 0, initial dt0 < 1e-12) and a column the
@@ -387,6 +405,8 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     overflow = jnp.any((dt <= 0.0) | (dt0_init < _DT0_MIN_S)
                        | (jnp.abs(dt - tc) > _TIME_EPS_S))
     outs = (theta * pk, qv, qc, qr, acc / dt, cond / dt)
+    if return_sed_flux:
+        outs = outs + (facc / dt,)
     outs = eqx.error_if(
         outs, overflow,
         "Kessler: a column needs more CFL subcycles than the static cap "

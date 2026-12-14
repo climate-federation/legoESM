@@ -322,6 +322,33 @@ class TestGenBETransform:
         transform = GenBETransform(params, spec, grid, n_diffusion_iter=5)
         return transform, spec, template
 
+    def test_zero_eigenvalue_grad_finite(self):
+        """Gradients of the forward and inverse transform w.r.t. the vertical
+        eigenvalues stay finite when one eigenvalue is exactly 0 (the old
+        ``sqrt(maximum(lam, 0))`` gave inf * 0 = NaN there)."""
+        import copy
+
+        transform, spec, _ = self._setup()
+        params = transform.params
+        lam0 = params.vert_eig_val.at[0, -1].set(0.0)
+        v = jax.random.normal(jax.random.PRNGKey(3), (spec.total_size,))
+
+        def _with(lam):
+            t = copy.copy(transform)
+            t.params = params._replace(vert_eig_val=lam)
+            return t
+
+        g_fwd = jax.grad(lambda lam: jnp.sum(_with(lam).sqrt_multiply(v)))(lam0)
+        g_inv = jax.grad(lambda lam: jnp.sum(_with(lam)._inverse(v)))(lam0)
+        assert bool(jnp.all(jnp.isfinite(g_fwd)))
+        assert bool(jnp.all(jnp.isfinite(g_inv)))
+        assert float(g_fwd[0, -1]) == 0.0
+        assert float(jnp.abs(g_fwd).max()) > 0.0
+        # a NaN eigenvalue still poisons the output (0 * NaN), never maps to 0
+        lam_nan = params.vert_eig_val.at[0, -1].set(jnp.nan)
+        assert not bool(jnp.all(jnp.isfinite(_with(lam_nan).sqrt_multiply(v))))
+        assert not bool(jnp.all(jnp.isfinite(_with(lam_nan)._inverse(v))))
+
     def test_sqrt_multiply_finite(self):
         """sqrt_multiply returns a finite array."""
         transform, spec, _ = self._setup()

@@ -4,9 +4,11 @@ Solves the fully compressible Euler equations using TRiSK operators on
 C-grids with height-based terrain-following (z*) coordinates and
 reference-state subtraction.
 
-Equations:
-    du/dt   = F_pv - grad(KE) - c_p θ grad(π') + visc + vert_adv + sponge
-    dw/dt   = -c_p θ (1/J) ∂π'/∂z* + g θ'/θ₀ + sponge
+Equations (moist, MPAS; dry: q = 0, θ_m = θ_eff = θ):
+    du/dt   = F_pv - grad(KE) - c_p θ_eff grad(π') + visc + vert_adv + sponge
+    dw/dt   = -c_p θ_eff (1/J) ∂π'/∂z* + g (θ' + θ_eff - θ)/θ₀ + sponge
+    π       = (R_d ρ_d θ_m / p_0)^(R_d/c_v),  θ_m = θ (1 + (R_v/R_d) q_v),
+    θ_eff   = θ_m / (1 + q_t)   (q_t = vapour + condensate tracer slots)
     dθ'/dt  = -v·∇θ - (w/J) ∂θ/∂z* + diffusion + sponge
     dρ'/dt  = -(1/J)[div_h(J ρ v_h) + ∂(ρ w)/∂z*]
 
@@ -43,15 +45,17 @@ from legoesm.core.operators_voronoi import (
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
     cell_to_edge_avg_3d,
-    vector_laplacian_del2_3d,
-    vector_laplacian_del4_3d,
 )
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import HeightCoordinate, TerrainMetric
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+    NH_CONDENSATE_SLOTS,
+    NH_VAPOUR_SLOT,
     compute_exner_perturbation,
-    sponge_profile,
+    moist_theta_factors,
 )
+from legoesm.core.sponge import sponge_profile
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.timestepping.integration import (
     IntegrationMixin,
@@ -79,6 +83,21 @@ class MPASCompressibleEulerConfig(NamedTuple):
     outer_integrator: str = "ssp_rk3"
     fix_mass: bool = False                 # iter-8: opt-in anchored dry-mass fixer
     anchor_mass_to_initial: bool = False   # iter-8: snapshot target on first step
+    # Water slots of the tracer array (moisture in the EOS / PGF / buoyancy,
+    # MPAS theta_m formulation): the microphysics layout by default; a run
+    # whose tracers are passive dyes sets water_vapour_slot=None.
+    water_vapour_slot: int | None = NH_VAPOUR_SLOT
+    condensate_slots: tuple = NH_CONDENSATE_SLOTS
+    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
+    # unchanged) or "sam_rational" (SAM damping.f90); same name as
+    # CompressibleEulerConfig.sponge_profile_shape.
+    sponge_profile_shape: str = "sin2"
+    # --- OPT-IN, default off (bit-identical); same names / meaning as
+    # MPASPrimitiveEquationConfig, applied by the shared
+    # ``primitive_eq_mpas.mpas_momentum_dissipation``:
+    nu_div4: float = 0.0                 # divergence-selective del4 damping (CAM-FV ldiv4) [m^4/s]
+    sponge_del2_top_layers: int = 0      # MPAS/CAM top del2 sponge layers (0 = off)
+    sponge_del2_top_factor: float = 1.0  # nu_del2 multiplier at the top level
 
 
 # ============================================================================
@@ -123,7 +142,14 @@ def mpas_compressible_euler_slow_tendencies(
     )
 
     # --- 1. Exner perturbation and horizontal pressure gradient ---
-    pi_prime = compute_exner_perturbation(rho_p, theta_p, height_coord)
+    # Moist (MPAS): EOS on theta_m with the dry density; PGF coefficient
+    # c_p theta_m / (1 + q_t).  Dry (no tracers): theta, bitwise.
+    _moist = moist_theta_factors(theta_total, tracers, config.water_vapour_slot,
+                                 config.condensate_slots)
+    if _moist is None:
+        pi_prime = compute_exner_perturbation(rho_p, theta_p, height_coord)
+    else:
+        pi_prime = compute_exner_perturbation(rho_p, theta_p + _moist[0], height_coord)
 
     # --- All-levels momentum and continuity (3D-native) ---
     # ``operators_voronoi`` exposes ``*_3d`` variants that broadcast
@@ -206,28 +232,17 @@ def mpas_compressible_euler_slow_tendencies(
             "expected one of: 'energy', 'enstrophy'."
         )
 
-    # Momentum tendency
-    du_dt_3d = pv_flux_3d - grad_ke_3d - c_p * theta_e_3d * grad_pi_3d
+    # Momentum tendency (PGF coefficient theta_m/(1+q_t) on edges when moist;
+    # theta_e_3d itself stays the dry theta the advective flux carries)
+    theta_pgf_e = (theta_e_3d if _moist is None
+                   else cell_to_edge_avg_3d(_moist[1], mesh))
+    du_dt_3d = pv_flux_3d - grad_ke_3d - c_p * theta_pgf_e * grad_pi_3d
 
-    # Viscosity — share the inner del2 between the explicit del2 and
-    # the biharmonic del4 when both are active.  Same Loop 135 exploit
-    # as the latlon ocean K_h+K_bih sharing — saves one full
-    # ``vector_laplacian_del2_3d`` (1 div + 1 curl + 1 grad +
-    # 1 tangential-curl difference) per RHS evaluation.
-    if config.nu_del2 > 0 and config.nu_del4 > 0:
-        _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
-        du_dt_3d = du_dt_3d + config.nu_del2 * _del2_u
-        du_dt_3d = du_dt_3d - config.nu_del4 * vector_laplacian_del2_3d(
-            _del2_u, mesh,
-        )
-    elif config.nu_del2 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del2 * vector_laplacian_del2_3d(
-            u_3d, mesh,
-        )
-    elif config.nu_del4 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del4 * vector_laplacian_del4_3d(
-            u_3d, mesh,
-        )
+    # Viscosity + optional div-4 damping: the SHARED MPAS momentum
+    # dissipation (del2 / del4 with the inner-del2 reuse, optional top
+    # del2 sponge, CAM-FV ldiv4) -- one body with the MPAS PE (sponge off:
+    # the same scalar ``nu_del2 * del2`` product as before, bit for bit).
+    du_dt_3d = mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config)
 
     # Horizontal divergences batched.  ``divergence_cell_3d`` does a
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
@@ -298,6 +313,7 @@ def mpas_compressible_euler_slow_tendencies(
     sponge = sponge_profile(
         height_coord.z_full, height_coord.H,
         config.sponge_width, config.sponge_coeff,
+        shape=config.sponge_profile_shape,
     )
     du_dt_3d = du_dt_3d - sponge * u_3d
     dtheta_p_dt = dtheta_p_dt - sponge * theta_p
@@ -305,6 +321,7 @@ def mpas_compressible_euler_slow_tendencies(
     sponge_half = sponge_profile(
         height_coord.z_half, height_coord.H,
         config.sponge_width, config.sponge_coeff,
+        shape=config.sponge_profile_shape,
     )
 
     # --- 4. w tendency (slow part: horizontal advection + sponge) ---
@@ -534,6 +551,7 @@ def mpas_acoustic_substeps(
     w = state.w.data              # (nCells, nlev+1)
     theta_p = state.theta_prime.data
     rho_p = state.rho_prime.data
+    tracers = state.tracers.data   # water held fixed over the acoustic loop
     nlev = theta_p.shape[-1]
 
     def substep_body(i, carry):
@@ -544,15 +562,30 @@ def mpas_acoustic_substeps(
         )
 
         # --- Forward: update w ---
-        pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+        # Moist (MPAS): dw/dt = -c_p theta_m/(1+q_t) dpi/dz - g; with the
+        # dry hydrostatic reference (dpi_0/dz = -g/(c_p theta_0)) that is
+        # -c_p theta_eff dpi'/dz + g (theta' + delta)/theta_0, delta =
+        # theta_m/(1+q_t) - theta (vapour lightens, condensate loads).
+        _moist = moist_theta_factors(theta_total, tracers,
+                                     euler_config.water_vapour_slot,
+                                     euler_config.condensate_slots)
+        if _moist is None:
+            pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+            theta_pgf = theta_total
+            theta_b = theta_p_c
+        else:
+            pi_p = compute_exner_perturbation(
+                rho_p_c, theta_p_c + _moist[0], height_coord)
+            theta_pgf = _moist[1]
+            theta_b = theta_p_c + (_moist[1] - theta_total)
 
         # Exner gradient at half levels
         dpi_dz_inner = (pi_p[:, :-1] - pi_p[:, 1:]) / (
             0.5 * (dz[:-1] + dz[1:])
         )
 
-        theta_half_inner = 0.5 * (theta_total[:, :-1] + theta_total[:, 1:])
-        theta_p_half = 0.5 * (theta_p_c[:, :-1] + theta_p_c[:, 1:])
+        theta_half_inner = 0.5 * (theta_pgf[:, :-1] + theta_pgf[:, 1:])
+        theta_p_half = 0.5 * (theta_b[:, :-1] + theta_b[:, 1:])
         theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
         buoyancy = g * theta_p_half / theta_0_half
 
@@ -709,6 +742,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                         and state.tracers.data.shape[-1] > 0)
 
         def slow_tendency_fn(s):
+            # ``phis`` is static (#2704): SSP-RK stage combinations move it
+            # by ULPs, so every stage sees the step's input terrain.
+            s = s._replace(phis=state.phis)
             phys = None
             if physics_fn is not None:
                 _phys_result = physics_fn(
@@ -750,7 +786,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         state_new = split_explicit_step(
             state, slow_tendency_fn, acoustic_update_fn, dt, se_config,
             tracer_mass=tracer_mass,
-        )
+        )._replace(phis=state.phis)  # static terrain (#2704), input bytes
 
         # iter-8: anchored dry-mass fixer (opt-in via fix_mass +
         # anchor_mass_to_initial).  Uniform additive correction to

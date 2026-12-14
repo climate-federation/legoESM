@@ -58,6 +58,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.parallel.metal import place_spectral_grid
@@ -77,6 +78,7 @@ from legoesm.grids.gaussian import (
     spectral_hyperdiffusion_3d,
     sh_synthesis_H_3d,
     dealiasing_mask,
+    exponential_spectral_filter,
     spectral_gradient_3d,
 )
 from legoesm.grids.vertical import (
@@ -88,10 +90,13 @@ from legoesm.grids.vertical import (
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.timestepping.tridiagonal import thomas_solve_batched
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+    NH_CONDENSATE_SLOTS,
+    NH_VAPOUR_SLOT,
     compute_exner_perturbation,
+    moist_theta_factors,
     precompute_si_tridiag_bands,
-    sponge_profile,
 )
+from legoesm.core.sponge import sponge_profile, validate_sponge_shape
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 from legoesm.timestepping.split_explicit import (
@@ -178,6 +183,27 @@ class SpectralNHConfig(NamedTuple):
         # TC3 (squall line) specifies NO Coriolis, which the cube and MPAS
         # arms already honour.  Without this the spectral TC3 arm ran at
         # f*60 while its cube/MPAS siblings ran at f=0 (codex r3 P1).
+    # Water slots of the tracer array (moisture in the EOS / PGF / buoyancy,
+    # total-density theta_rho EOS): the microphysics layout by
+    # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
+    water_vapour_slot: int | None = NH_VAPOUR_SLOT
+    condensate_slots: tuple = NH_CONDENSATE_SLOTS
+    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
+    # unchanged) or "sam_rational" (SAM damping.f90) -- same name and meaning
+    # as CompressibleEulerConfig.sponge_profile_shape.
+    sponge_profile_shape: str = "sin2"
+    # Opt-in post-step exponential spectral filter (OFF by default =
+    # bit-identical): exp(-alpha (n/n_max)^order) with the value
+    # ``spectral_filter_strength`` at n_max -- the shared
+    # grids.gaussian.exponential_spectral_filter, same names and meaning as
+    # SpectralPEConfig.spectral_filter_{order,strength}.  Applied to vor, div,
+    # theta' and w; NOT to J*rho' or the tracer densities (the mass
+    # prognostics, cf. spectral PE leaving lnps unfiltered), so dry mass and
+    # tracer mass are untouched.  The filter is 1 at n = 0, so the unweighted
+    # global means of vor/div/theta'/w are preserved; the mass-weighted
+    # integral of J rho theta is not (theta' is filtered, J rho' is not).
+    spectral_filter_order: int = 8
+    spectral_filter_strength: float = 0.0
 
 
 
@@ -271,15 +297,37 @@ def spectral_nh_slow_tendencies(
     )
 
     # --- 4. Exner perturbation ---
-    pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord)
+    # Moisture enters the EOS and the PGF.  This core's rho is the TOTAL
+    # (moist) density -- its moist ICs weight the tracers J rho q with the
+    # total rho -- so q = (J rho q)/(J rho) are mass fractions and the moist
+    # EOS is p = rho R_d T_rho: pi from rho theta_rho, PGF -c_p theta_rho
+    # grad pi, theta_rho = theta (1 + (R_v/R_d - 1) q_v - q_cond).
+    rq_grid_flat = None
+    _moist = None
+    if n_tracers > 0:
+        n_sh_t = state.tracers_hat.data.shape[0]
+        nlev_tr = state.tracers_hat.data.shape[-2]
+        rq_grid_flat = (sh_synthesis_3d(
+            grid, state.tracers_hat.data.reshape(n_sh_t, nlev_tr * n_tracers))
+            / J[..., None])                                 # rho*q
+        _q = (rq_grid_flat.reshape(grid.n_lat, grid.n_lon, nlev_tr, n_tracers)
+              / rho_total[..., None])
+        _moist = moist_theta_factors(theta_total, _q, config.water_vapour_slot,
+                                     config.condensate_slots, density="total")
+    if _moist is None:
+        pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord)
+        theta_pgf = theta_total
+    else:
+        pi_p = compute_exner_perturbation(rho_p, theta_p + _moist[0], height_coord)
+        theta_pgf = _moist[1]
 
     # --- 5. Spectral gradient of Exner perturbation ---
     pi_p_hat = sh_analysis_3d(grid, pi_p)
     dpi_dx, dpi_dy = spectral_gradient_3d(grid, pi_p_hat)
 
     # PGF vectors
-    pgf_x = c_p * theta_total * dpi_dx
-    pgf_y = c_p * theta_total * dpi_dy
+    pgf_x = c_p * theta_pgf * dpi_dx
+    pgf_y = c_p * theta_pgf * dpi_dy
 
     # --- 6. Kinetic energy (pole-safe via oc2 transform) ---
     # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor
@@ -416,14 +464,7 @@ def spectral_nh_slow_tendencies(
         # Fold the tracer dimension into the trailing level axis so all
         # SH transforms in the tracer block run ONCE on a thicker
         # ``(..., nlev*n_tracers)`` tensor (passive-trailing-axis batch).
-        tracers_hat_data = state.tracers_hat.data  # (n_sh, nlev, n_tracers)
-        n_sh_t = tracers_hat_data.shape[0]
-        nlev_tr = tracers_hat_data.shape[-2]
-        tracers_hat_flat = tracers_hat_data.reshape(
-            n_sh_t, nlev_tr * n_tracers,
-        )
-        rq_grid_flat = (sh_synthesis_3d(grid, tracers_hat_flat)
-                        / J[..., None])                  # rho*q
+        # rho*q on the grid: synthesized once at step 4 (n_sh_t, nlev_tr too)
 
         if n_tracers == 1:
             u_cos_b = u_cos
@@ -451,9 +492,11 @@ def spectral_nh_slow_tendencies(
     dtheta_p_hat = -flux_theta_div + theta_div_hat
 
     # --- 16. Sponge layer damping ---
+    validate_sponge_shape(config.sponge_profile_shape)   # static: typo raises even when off
     if config.sponge_coeff > 0:
         sponge = sponge_profile(
             height_coord.z_full, H, config.sponge_width, config.sponge_coeff,
+            shape=config.sponge_profile_shape,
         )  # (nlev,)
         # Damp vorticity, divergence, theta toward reference
         dvor_hat = dvor_hat - sponge * state.vor_hat.data
@@ -462,6 +505,7 @@ def spectral_nh_slow_tendencies(
         # Damp w at half-levels (matching cubed-sphere and MPAS dycores)
         sponge_half = sponge_profile(
             height_coord.z_half, H, config.sponge_width, config.sponge_coeff,
+            shape=config.sponge_profile_shape,
         )  # (nlev+1,)
         dw_hat = dw_hat - sponge_half * state.w_hat.data
 
@@ -541,11 +585,30 @@ def spectral_nh_slow_tendencies(
 # Acoustic substeps (grid space, purely vertical)
 # =============================================================================
 
+def _moist_acoustic_terms(rho_p, theta_p, theta_total, water, height_coord, config):
+    """``(pi', theta_pgf, theta_b)`` of the acoustic w equation
+    ``dw/dt = -c_p theta_pgf dpi'/dz / J + g theta_b_half / theta_0_half``.
+    Moist (total-density EOS ``p = rho R_d T_rho``): pi' from rho theta_rho,
+    ``theta_pgf = theta_rho`` and ``theta_b = theta' + theta_rho - theta``
+    (the dry hydrostatic reference has ``dpi_0/dz = -g/(c_p theta_0)``).
+    ``water`` (mass fractions of the total density, held over the acoustic
+    loop) ``None`` or no
+    slots: the dry terms, bit for bit."""
+    moist = (None if water is None else moist_theta_factors(
+        theta_total, water, config.water_vapour_slot, config.condensate_slots,
+        density="total"))
+    if moist is None:
+        return (compute_exner_perturbation(rho_p, theta_p, height_coord),
+                theta_total, theta_p)
+    return (compute_exner_perturbation(rho_p, theta_p + moist[0], height_coord),
+            moist[1], theta_p + (moist[1] - theta_total))
+
+
 def _acoustic_substeps_grid(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
-    *, return_mass_flux=False,
+    *, return_mass_flux=False, water=None,
 ):
     """Run acoustic substeps in grid space.
 
@@ -575,12 +638,13 @@ def _acoustic_substeps_grid(
         )
 
         # --- Forward: update w ---
-        pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+        pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
+            rho_p_c, theta_p_c, theta_total, water, height_coord, config)
         dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / (
             0.5 * (dz[:-1] + dz[1:])
         )
-        theta_half_inner = 0.5 * (theta_total[..., :-1] + theta_total[..., 1:])
-        theta_p_half = 0.5 * (theta_p_c[..., :-1] + theta_p_c[..., 1:])
+        theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
+        theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
         theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
         buoyancy = g * theta_p_half / theta_0_half
 
@@ -638,7 +702,7 @@ def _acoustic_substeps_grid_semi_implicit(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
-    *, return_mass_flux=False,
+    *, return_mass_flux=False, water=None,
 ):
     """Semi-implicit acoustic substeps in grid space (tridiagonal w solve).
 
@@ -674,10 +738,11 @@ def _acoustic_substeps_grid_semi_implicit(
         )
 
         # --- Explicit RHS for w ---
-        pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+        pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
+            rho_p_c, theta_p_c, theta_total, water, height_coord, config)
         dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_inner
-        theta_half_inner = 0.5 * (theta_total[..., :-1] + theta_total[..., 1:])
-        theta_p_half = 0.5 * (theta_p_c[..., :-1] + theta_p_c[..., 1:])
+        theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
+        theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
         theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
         buoyancy = g * theta_p_half / theta_0_half
 
@@ -1026,6 +1091,14 @@ def mixing_ratio_physics_adapter(legacy_physics_fn):
 # Model class
 # =============================================================================
 
+def _pin_stage_terrain(slow_tendency_fn, phis_hat):
+    """``phis_hat`` is static (#2704): SSP-RK stage combinations move it by
+    ULPs, so every stage (and the physics it calls) sees the input terrain."""
+    def pinned(s):
+        return slow_tendency_fn(s._replace(phis_hat=phis_hat))
+    return pinned
+
+
 class SpectralCompressibleEulerModel:
     """Spectral non-hydrostatic compressible Euler model.
 
@@ -1097,6 +1170,31 @@ class SpectralCompressibleEulerModel:
         # enforces the band-limit at every stage;
         # exact no-op for band-limited states, and the n=0 row (global
         # mass / tracer integrals) is never touched.
+        self._spectral_filter = None
+        _sfs = self.config.spectral_filter_strength
+        if isinstance(_sfs, (bool, np.bool_)) or _sfs != 0.0:
+            if isinstance(_sfs, (bool, np.bool_)) or not (0.0 < _sfs <= 1.0):
+                raise ValueError(
+                    "spectral_filter_strength is the filter value at n_max: "
+                    f"0 (off) or in (0, 1], got {_sfs!r}")
+            _sfo = self.config.spectral_filter_order
+            if (isinstance(_sfo, (bool, np.bool_)) or not isinstance(_sfo, int)
+                    or _sfo <= 0):
+                raise ValueError(
+                    "spectral_filter_order must be a positive int, got "
+                    f"{self.config.spectral_filter_order!r}")
+            # Host float64 build, stored at the grid's runtime dtype (the
+            # spectral-SW recipe: no device float64 op on TPU/MPS) and on the
+            # grid's device, like the dealias mask (CPU when Metal places
+            # the spectral grid there).
+            self._spectral_filter = jax.device_put(
+                exponential_spectral_filter(
+                    np.asarray(self.grid.ls, dtype=np.float64),
+                    float(self.grid.n_max),
+                    order=self.config.spectral_filter_order,
+                    cutoff_fraction=float(_sfs), xp=np,
+                ).astype(np.dtype(self.grid.Pnm.dtype)),
+                self.grid.ls.sharding)   # same (n_sh,) layout as ls
         self._dealias_state = None
         if self.config.dealiasing_fraction > 0.0:
             self._dealias_state = dealiasing_mask(
@@ -1220,6 +1318,21 @@ class SpectralCompressibleEulerModel:
             tracers_hat=_cut(state.tracers_hat),
         )
 
+    def _apply_spectral_filter(self, state):
+        """Opt-in post-step exponential filter on vor/div/theta'/w (see
+        ``SpectralNHConfig.spectral_filter_strength``); identity when off."""
+        if self._spectral_filter is None:
+            return state
+        sf = self._spectral_filter
+
+        def _f(f):
+            return f.replace(data=f.data * sf.reshape(
+                (-1,) + (1,) * (f.data.ndim - 1)).astype(f.data.real.dtype))
+
+        return state._replace(
+            vor_hat=_f(state.vor_hat), div_hat=_f(state.div_hat),
+            theta_prime_hat=_f(state.theta_prime_hat), w_hat=_f(state.w_hat))
+
     def _apply_mass_fixer(self, state, target_mass=None):
         """Anchor ``∫ (J · rho_ref + J rho') · dz · dA`` to ``target_mass``
         (falls back to ``self._target_mass`` for the eager call sites).
@@ -1321,11 +1434,26 @@ class SpectralCompressibleEulerModel:
                 if self.config.semi_implicit_acoustic
                 else _acoustic_substeps_grid
             )
+            # Stage water (mixing ratios on the stage's prognostic density,
+            # the same rq / rho_stage the vertical tracer flux uses below),
+            # held over the acoustic loop: moisture in the EOS / PGF / buoyancy.
+            tr_hat = s.tracers_hat.data
+            n_tr = tr_hat.shape[-1]
+            rq = sh_synthesis_3d(
+                self.grid, tr_hat.reshape(n_sh_a, nlev_a * n_tr),
+            ).reshape(self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr) / J[
+                ..., None, None]                               # rho*q
+            rho_raw = self.height_coord.rho_ref + rho_p_grid
+            _, rho_floor = sanitize_theta_rho(
+                self.height_coord.theta_ref + theta_p_grid, rho_raw,
+            )
+            rho_stage = jnp.where(rho_raw > 0.0, rho_raw, rho_floor)
             (w_new, theta_p_new, _), mass_flux = acoustic_fn(
                 w_grid, theta_p_grid, rho_p_grid,
                 dt_s, n_sub,
                 self.height_coord, self.terrain_metric, self.config,
                 return_mass_flux=True,
+                water=(rq / rho_stage[..., None]) if n_tr > 0 else None,
             )
             # J*rho' increment from the stage-integrated vertical mass flux
             # (positive upward, top-to-bottom index): bottom minus top over
@@ -1342,17 +1470,6 @@ class SpectralCompressibleEulerModel:
             # tracer increment exactly q times the J*rho' increment; only
             # where that density is not positive does it fall back to the
             # sanitize_theta_rho floor the acoustic solver applies.
-            tr_hat = s.tracers_hat.data
-            n_tr = tr_hat.shape[-1]
-            rq = sh_synthesis_3d(
-                self.grid, tr_hat.reshape(n_sh_a, nlev_a * n_tr),
-            ).reshape(self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr) / J[
-                ..., None, None]                               # rho*q
-            rho_raw = self.height_coord.rho_ref + rho_p_grid
-            _, rho_floor = sanitize_theta_rho(
-                self.height_coord.theta_ref + theta_p_grid, rho_raw,
-            )
-            rho_stage = jnp.where(rho_raw > 0.0, rho_raw, rho_floor)
             jrq_incr = _tracer_vertical_flux_divergence(
                 rq, rho_stage, mass_flux, self.height_coord.dz,
             )
@@ -1425,6 +1542,7 @@ class SpectralCompressibleEulerModel:
         )
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions(
             physics_fn)
+        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
         # 2/3-rule STATE truncation (see __init__) of the incoming state
         # (IC / restart upper band); the stages then stay in the band
         # (masked slow tendencies, truncated acoustic update), so the
@@ -1433,16 +1551,18 @@ class SpectralCompressibleEulerModel:
         if self._use_cpu_for_spectral:
             state_cpu = self._apply_state_truncation(
                 jax.device_put(state, self._cpu_device))
-            result_cpu = split_explicit_step(
+            # static terrain (#2704): the SSP-RK stage combinations move
+            # phis_hat by ULPs; the step returns the input bytes
+            result_cpu = self._apply_spectral_filter(split_explicit_step(
                 state_cpu, slow_tendency_fn, acoustic_update_fn,
                 dt, se_config,
-            )
+            )._replace(phis_hat=state_cpu.phis_hat))
             state_new = jax.device_put(result_cpu, self._default_device)
         else:
-            state_new = split_explicit_step(
+            state_new = self._apply_spectral_filter(split_explicit_step(
                 self._apply_state_truncation(state), slow_tendency_fn,
                 acoustic_update_fn, dt, se_config,
-            )
+            )._replace(phis_hat=state.phis_hat))  # static terrain (#2704)
 
         # iter-9: anchored dry-mass fixer.  ``_target_mass`` is None
         # when disabled OR before the first ``step()`` call (snapshot
@@ -1472,10 +1592,11 @@ class SpectralCompressibleEulerModel:
             n_substeps=self.config.n_acoustic_substeps,
         )
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions()
-        state_new = split_explicit_step(
+        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
+        state_new = self._apply_spectral_filter(split_explicit_step(
             self._apply_state_truncation(state), slow_tendency_fn,
             acoustic_update_fn, dt, se_config,
-        )
+        )._replace(phis_hat=state.phis_hat))  # static terrain (#2704)
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
                 and target_mass is not None):
@@ -1887,6 +2008,15 @@ def dcmip25_tc3_init_spectral(
     sphere drove polar |w| to 3.3 m/s in 4 min at T21 (vs <0.1 m/s at the
     bubbles).  The warm bubbles are added to theta' at fixed rho' in both
     cases (as in the other arms).
+
+    KNOWN DIFFERENCE (vapour convention): the vapour profile is RH times the
+    saturation MIXING RATIO r (the DCMIP sounding's variable), stored as the
+    tracer J*rho*q, while this core's moist equation of state reads
+    q = (J rho q)/(J rho) as a MASS FRACTION; the Kessler adapter also
+    treats it as r.  At r = 0.014 the density potential temperature is
+    ~1.2e-4 relative (~0.04 K) above the mass-fraction value.  Left as is
+    pending one core-wide r-vs-q fix of this IC and the Kessler adapter
+    together (vote 2026-12-04, author/codex/GLM a, a, a).
 
     Parameters
     ----------

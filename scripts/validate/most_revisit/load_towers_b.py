@@ -81,6 +81,16 @@ def _mosaic_day(path):
     return t, cols, good, lat, lon
 
 
+def mosaic_licor_level(time_end):
+    """Tower level index (0 = 2 m, 1 = 6 m) of the Licor behind Hl_Webb per half hour ending at `time_end` [epoch s];
+    -1 on the three days it moved (the source picks the level per day). From MOSAiC-flux data-processing
+    site_metadata.py at a81b7d5: 6 m from 2019-10-24 to 2019-11-01 and from 2020-06-27, 2 m otherwise."""
+    day = (np.asarray(time_end).astype("int64") - 1).astype("datetime64[s]").astype("datetime64[D]")
+    at6 = ((day > np.datetime64("2019-10-24")) & (day < np.datetime64("2019-11-01"))) | (day > np.datetime64("2020-06-27"))
+    moved = np.isin(day, np.array(["2019-10-24", "2019-11-01", "2020-06-27"], dtype="datetime64[D]"))
+    return np.where(moved, -1, np.where(at6, 1, 0))
+
+
 def load_mosaic(root):
     days = [_mosaic_day(p) for p in sorted(glob.glob(f"{root}/mosseb.metcity.level3.4.10min.*.nc"))]
     if not days:
@@ -93,7 +103,9 @@ def load_mosaic(root):
         keys, half[name] = fg.to_half_hour(t, x, ok.astype(int), samples=3)
     stack = lambda prefix: np.stack([half[f"{prefix}_{lev}"] for lev in MOSAIC_LEVELS], axis=1)
     le = np.full(stack("h").shape, np.nan)
-    le[:, 0] = half["le"]  # the gas analyser sits at the first tower level, 2.35 m
+    lev = mosaic_licor_level(keys)
+    for k in (0, 1):
+        le[lev == k, k] = half["le"][lev == k]
     wind = table.vector_speed(stack("u"), stack("v"))
     return dict(time_end=keys, z_u=stack("zu"), wind=wind, z_t=stack("zt"), temp=stack("t"), z_f=stack("zf"),
                 ustar=np.sqrt(stack("stress")), h=stack("h"), le=le, pressure=half["p"], t_flux=stack("t"),

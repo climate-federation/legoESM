@@ -42,10 +42,11 @@ class TestCheckSpectralBackend:
         with patch(_RT_GET_BACKEND, return_value="gpu"):
             rt_check_spectral()  # Should not raise
 
-    def test_tpu_backend_passes(self):
+    def test_tpu_backend_raises(self):
         _require_x64()
         with patch(_RT_GET_BACKEND, return_value="tpu"):
-            rt_check_spectral()  # Should not raise
+            with pytest.raises(ValueError, match="spectral solver requires float64"):
+                rt_check_spectral()
 
     def test_metal_backend_raises(self):
         _require_x64()

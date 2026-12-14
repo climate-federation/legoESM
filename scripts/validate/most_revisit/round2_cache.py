@@ -15,22 +15,33 @@ import json
 import os
 
 import numpy as np
+from legoesm import constants
 
 import flux_gradient_sites as fs
 import standard_formulations as sf
 
 
-def second_level_inv_l(ds, min_ustar):
-    """1/L from the next sonic above the lowest above-canopy one (independent u*, H, LE); NaN where absent or failing QC."""
+def second_level_flux(ds, min_ustar):
+    """u*, H and 1/L from the next sonic above the lowest above-canopy one (independent u*, H, LE); NaN where absent or
+    failing QC; None if the tower has no second flux level."""
     z = np.nanmedian(ds.z_f.values, axis=0)
     low = fs.lowest_flux_level(ds)
     above = np.where(z > z[low], z, np.nan)
     if not np.isfinite(above).any():
-        return np.full(ds.sizes["time"], np.nan)
+        return None
     j = int(np.nanargmin(above))
     f = {k: ds[k].values[:, j].astype(float) for k in ("ustar", "h", "le", "t_flux")}
     length = fs.obukhov_length(f["ustar"], fs.buoyancy_flux(f["h"], f["le"], f["t_flux"], ds.pressure.values.astype(float)), f["t_flux"])
-    return np.where(fs.clean_flux(f, min_ustar), 1.0 / length, np.nan)
+    ok = fs.clean_flux(f, min_ustar)
+    rho = ds.pressure.values.astype(float) / (constants.R_d * f["t_flux"])
+    return {"ustar": np.where(ok, f["ustar"], np.nan), "h": np.where(ok, f["h"], np.nan), "inv_l": np.where(ok, 1.0 / length, np.nan),
+            "rho": np.where(ok, rho, np.nan), "z_f": float(z[j])}
+
+
+def second_level_inv_l(ds, min_ustar):
+    """1/L from the next sonic above the lowest above-canopy one (independent u*, H, LE); NaN where absent or failing QC."""
+    f = second_level_flux(ds, min_ustar)
+    return np.full(ds.sizes["time"], np.nan) if f is None else f["inv_l"]
 
 
 def main():

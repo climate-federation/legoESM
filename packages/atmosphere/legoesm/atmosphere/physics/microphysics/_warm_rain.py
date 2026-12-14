@@ -1515,6 +1515,27 @@ def _div_gated_tangent_jvp(primals, tangents):
     return r, jnp.where(live, t, jnp.zeros_like(t))
 
 
+def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
+    """MG2 conservation of snow number (micro_mg2_0.F90:1785-1801): the
+    self-aggregation sink ``nsagg`` (<= 0) may take ``N_s`` plus this step's
+    number sources ``nsrc``.  Returns ``(limited nsagg, skipped)``.
+
+    The ratio rescales the sink, so it is applied only where the sink is
+    non-zero.  With ``nsagg == 0`` there is nothing to rescale, and a negative
+    ``nsrc`` there (never the case in the Fortran) made the ratio
+    ``0 * (negative / 0)`` = NaN.  ``skipped`` marks those cells (limiter
+    triggered, sink zero): a non-zero count is an upstream sign error in a
+    snow-number source.  Forward bitwise unchanged wherever ``nsagg != 0``
+    (either sign) and for NaN inputs.
+    ``live`` gates the ratio's tangent (:func:`div_gated_tangent`)."""
+    N_avail = jnp.clip(N_s, 0.0)
+    trig = (-nsagg - nsrc) * dt > N_avail
+    act = trig & (nsagg != 0.0)
+    ratio = div_gated_tangent(N_avail / dt + nsrc,
+                              jnp.where(act, -nsagg, 1.0), live) * omsm
+    return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
+
+
 def mg2_absent_gradient_gate(x, mass):
     """``x`` unchanged in value; held constant for the gradient where the
     hydrometeor ``mass`` [kg/kg] is below ``MG2_QSMALL`` (MG2's own "absent"
@@ -1669,6 +1690,18 @@ def _mg2_vent_eps(n0_vol, lam, a_fall, b_fall, f1, f2, rho, dv, mu, sc):
 MG2_QSIC_MAX = 0.01            # in-precip snow cap [kg/kg] (micro_mg2_0.F90:1363, :2766)
 MG2_SNOWMELT_OFFSET_K = 2.0    # snowmelt = tmelt + 2 K: all snow melts above it (:329)
 MG2_RAINFRZE_OFFSET_K = 40.0   # rainfrze = tmelt - 40 K: all rain freezes below it (:331)
+# AD guard for size_dist_param_basic: the slope argument pi*rho*N/q is floored
+# at (F*lam_min)^3, i.e. a slope of F times the lower bound.  Below it the
+# slope is already pinned at lam_min by the clamp (forward change ~e^-100 at
+# the default sharpness), while d/dN of the cube root, (1/3) x^(-2/3), would
+# reach ~1e190 at the tiny positive N left by transport of a zero-seeded
+# number (snow number on the WB lane): that cotangent overflowed the adjoint.
+# KNOWN DIFFERENCE: at the default widths the forward output is unchanged
+# (rtol 1e-14); a wider smoothing leaks the floor into the output.  At
+# q = 1e-6, N <= 1e-30 (fp64): ice log_width 1 -> lam +0.999 %, N +3.027 %;
+# snow sharpness 10 -> lam +4.7e-7, N +1.4e-6; the hard clip is exact.
+# Pinned in test_mg2_slope_tiny_number_gradient.py.
+_MG2_SLOPE_ARG_FLOOR_FRAC = 1.0e-2
 _MG2_SNOW_VT_CAP = 1.2         # ums, uns <= 1.2*rhof [m/s] (:1407-1408, :2189-2190)
 _MG2_STOKES_DIV = 9.0          # accrete_cloud_water_snow Stokes number dc0^2 uns rhow lams/(9 mu) (:1133)
 _MG2_ECI_KNEE = 0.4            # eci = St^2/(St+0.4)^2, Thompson et al. 2004 (:1134)
@@ -1709,14 +1742,19 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
     q_safe = jnp.where(active, q, 1.0)
     if min_mean_mass is not None:
         N = jnp.minimum(N, q_safe / min_mean_mass)
+    # Floor the slope argument where the clamp already pins lam at lam_min:
+    # zero gradient below the floor instead of the unbounded cube-root slope
+    # at tiny positive N (see _MG2_SLOPE_ARG_FLOOR_FRAC).
+    arg = shape * N / q_safe
+    arg_lo = (lam_min * _MG2_SLOPE_ARG_FLOOR_FRAC) ** 3
+    arg = jnp.where(arg > arg_lo, arg, arg_lo)
     if ratio_sharpness is not None:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        lam_raw = safe_pow(arg, 1.0 / 3.0)
         one = jnp.ones_like(lam_raw)
         lam = lam_max * smooth_min(one, lam_raw / lam_max, ratio_sharpness)
         lam = lam_min * smooth_max(one, lam / lam_min, ratio_sharpness)
         n_adj = lam ** 3 * q_safe / shape
     elif log_width > 0.0:
-        arg = shape * N / q_safe
         tiny = jnp.finfo(jnp.result_type(arg)).tiny
         ln_raw = jnp.log(jnp.where(arg > tiny, arg, tiny)) / 3.0
         # jnp.log only for a traced bound (a trained dcs); a static one keeps
@@ -1726,7 +1764,7 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
                                    1.0 / log_width))
         n_adj = lam ** 3 * q_safe / shape
     else:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        lam_raw = safe_pow(arg, 1.0 / 3.0)
         lam = jnp.clip(lam_raw, lam_min, lam_max)
         n_adj = jnp.where((lam_raw < lam_min) | (lam_raw > lam_max),
                           lam ** 3 * q_safe / shape, N)

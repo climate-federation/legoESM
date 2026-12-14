@@ -9,7 +9,7 @@ description = "legoESM: A Differentiable Earth System Model in JAX"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 authors = [
     {name = "Pierre Gentine"},
 ]
