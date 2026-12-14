@@ -116,7 +116,12 @@ def conserving_positive(tracers, rho_c, dz, n_water=6):
     created = jnp.sum(jnp.clip(-q, 0.0, None) * w[None, None, :, None])
     # factor ≤ 1 removes the borrowed mass from the positives; guard an
     # all-nonpositive column (col_clip→0) by leaving it at zero.
-    factor = jnp.where(col_clip > 1e-30, col_before / col_clip, 0.0)
+    # Double-where: a safe denominator keeps the untaken 0/0 branch out of the
+    # reverse-mode gradient (an all-zero species gave NaN grads); forward
+    # values are unchanged.
+    has_mass = col_clip > 1e-30
+    factor = jnp.where(has_mass,
+                       col_before / jnp.where(has_mass, col_clip, 1.0), 0.0)
     q_fixed = q_clip * jnp.clip(factor, 0.0, 1.0)
     numbers = jnp.clip(tracers[..., n_water:], 0.0, None)
     return jnp.concatenate([q_fixed, numbers], axis=-1), created

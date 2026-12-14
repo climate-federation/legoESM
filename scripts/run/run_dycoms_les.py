@@ -62,6 +62,7 @@ if not _F32:
 import jax.numpy as jnp  # noqa: E402
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl  # noqa: E402
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
+    conserving_positive,
     make_anelastic_reference,
     make_les_microphysics_fn,
 )
@@ -442,6 +443,7 @@ def main():
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
                                      dt0 * args.micro_every)
     lw_tend = make_stevens_lw(g, ref, dtype)
+    rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
     # Subsidence w_ls = −D·z on θ and q_t (slots 0 + 1); upwind in z.
     # The case's SUBSIDENCE divergence, which is not the longwave's -- see
@@ -477,11 +479,11 @@ def main():
         state = state._replace(theta=th, tracers=tr)
         if do_micro:
             dth, dtr, _pr = micro(state.theta, state.tracers)
-            trn = state.tracers + dt * args.micro_every * dtr
-            wat = trn[..., :6]
-            created = jnp.sum(jnp.clip(-wat, 0.0, None))
-            trn = jnp.concatenate([jnp.clip(wat, 0.0, None),
-                                   jnp.clip(trn[..., 6:], 0.0, None)], axis=-1)
+            # Column-conserving positivity (as BOMEX): a plain clip adds the
+            # negative water as a source with no sink (#2786). ``created`` is
+            # the rho*dz-weighted water the clip WOULD have added.
+            trn, created = conserving_positive(
+                state.tracers + dt * args.micro_every * dtr, rho_c, g.dz)
             state = state._replace(
                 theta=state.theta + dt * args.micro_every * dth, tracers=trn)
         else:
@@ -559,7 +561,7 @@ def main():
             print(f"{i:7d} {t/3600.0:5.2f}h max|w|={mw:5.2f} "
                   f"cc={d['cloud_cover']:.2f} LWP={d['lwp']:6.1f} g/m² "
                   f"zi={d['zi']:5.0f} m u*={float(us):.3f} "
-                  f"clip_q={created_tot:.2e}", flush=True)
+                  f"clip_would_add_sum_kg_m2={created_tot:.2e}", flush=True)
             if t >= t_cavg0:
                 cc_sum += float(d["cloud_cover"]); lwp_sum += float(d["lwp"])
                 n_cavg += 1
