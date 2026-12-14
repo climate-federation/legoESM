@@ -9,14 +9,73 @@ init_satpres_coeffs`` and the latent heats of ``mo_thdyn_functions.f90``.
 Compiled oracle, fixtures and the translation-rule table:
 ``.physics-validator/icon_oracle/graupel_1mom/`` (``port/RULES.md``).
 
-This is the HARD form: every IF of the Fortran is a ``jnp.where`` on the same
-condition, every MIN/MAX keeps gfortran 8's operand order and NaN rule, every
-expression keeps the Fortran evaluation order.  It is jit-able, ``vmap``-ped
-over columns and ``lax.scan``-ned over levels (top to bottom, the order the
-Fortran k-loop runs; sedimentation couples level k to k-1 through the carried
-fluxes and fall speeds, and reads the not-yet-updated k+1 input).  No
-smoothing yet: the differentiable form (CLAUDE.md RULE 5) is a later stage, so
-``differentiable`` is False in the contract.
+With ``widths=ICON_GRAUPEL_HARD_LIMIT`` this is the HARD form: every IF of the
+Fortran is a ``jnp.where`` on the same condition, every MIN/MAX keeps gfortran
+8's operand order and NaN rule, every expression keeps the Fortran evaluation
+order.  It is jit-able, ``vmap``-ped over columns and ``lax.scan``-ned over
+levels (top to bottom, the order the Fortran k-loop runs; sedimentation couples
+level k to k-1 through the carried fluxes and fall speeds, and reads the
+not-yet-updated k+1 input).
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5; votes D11-D29 in ``port/RULES.md``):
+``icon_graupel_widths(IconGraupelConfig())``.  Every switch on traced state goes
+through one of five width fields; width 0 emits the literal hard expression.
+
+* ``presence_rel_width`` (0.01): ``q > floor`` tests (floors zqmin = 1e-15,
+  qc_sb_min, qv_nuc_min, qs_dep_min, qc0, 0) incl. the flux / fall-speed
+  zeroing -- one-sided C1 step, exactly 0 at ``q <= floor``, exactly 1 from
+  ``floor + width*max(floor, zqmin)``;
+* ``temperature_width_K`` (0.1 K): T > zthn, T <= t0 (cold/warm), T >= t0
+  (shedding), T < ztrfrz, T < zthet, T <= t_hetnuc, the melting threshold, and
+  the [-40, 0] C clamp of the snow N0 (C1 min/max of band 0.1 K);
+* ``limiter_rel_width`` (0.01): every MIN/MAX between two quantities (C1,
+  exact outside ``|a - b| < width (|a| + |b|) / 2``);
+* ``positive_part_rel_width`` (0.01): ``MAX(0, x)`` clips, band ``width`` times
+  the sum of the magnitudes of the terms of ``x`` (never above ``max(x, 0)``);
+* ``comparison_rel_width`` (0.01): ``qv > qsat_ice``, ``qv + qc <= qsat_w``
+  (ramp on the subsaturated side), the cloud-top test, ``qr > 0.1 qc``, sign
+  tests of deposition rates (scale = prefactor x (|qv| + |qsat_ice|)), the
+  rate-sum tests and ICON's "first level holding the species" fall-speed carry
+  (``carry == 0``, scale = local fall speed).
+
+AND = product, OR = 1 - (1-a)(1-b), IF = blend exact at weight 0 and 1.
+Differentiable mode (any width > 0) also: log/division arguments replaced by
+1 where the weight multiplying them is exactly 0 (and for zero droplet number /
+nuclei, forward-identical); the warm-cloud and cold-ice rate limiters and the
+two sublimation floors apply everywhere (the oracle gates them by IFs whose
+limited rates are 0 outside the gate: same hard form; a fractional gate leaked
+unlimited autoconversion, measured qr = 614 kg/kg); homogeneous freezing joins
+the cloud-water limiter (zcorr = 1 where the oracle freezes).  Kept hard
+because inert on their reachable domain: the second ``MAX(0, .)`` of qr, qs, qi,
+qg (input already >= 0) and the ``ddt_tend_q*`` MAX (updated q >= 0).
+
+KNOWN DIFFERENCE (smooth default vs ICON; ICON = width 0, bitwise, see below).
+Gap per fixture column = max over the 20 OUT/INOUT arrays of max_k |soft - hard|
+over the fixture-wide max |hard| of that array, 13 synthetic fixtures, x64,
+stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
+11733356, commit 7b10b72d46):
+
+* all fields at default (the production setting): every column differs; max
+  0.58 (base), 0.58-0.64 over the fixtures (0.64 dt180), median of the pooled
+  column gaps 2.8e-4.  Temperature smoothing alone gives the same 0.5804 on
+  base, from the cold/warm switch at t0 (site bisection): inside 0.1 K above
+  273.15 K ice and warm processes both act and one cell's qc tendency changes
+  by 58 % of the array maximum;
+* one field at default, the others hard (base / worst fixture): presence
+  1.4e-4 / 6.1e-4, temperature 0.58 / 0.60, limiter 0.45 / 0.68, positive part
+  1.3e-2 / 2.4e-2, comparison 3.8e-4 / 2.3e-2.  The limiter's 0.45: at a
+  homogeneous-freezing tie (all rain freezes, zsrsum = zsrmax) the smooth MAX
+  leaves 0.25 % of the rain liquid, which then flips the still-hard
+  first-fall-speed switch one level down (probe, base column 152).
+* invariants the smoothing breaks inside the bands: rates near a limiter tie
+  consume slightly less than all of the available mass (0.25 % at an exact
+  tie); the smooth ``MAX(0, x)`` shaves residuals below ``width x scale``
+  (water lost, as the oracle's clip creates water); ``>=`` gates are false at
+  exact equality; the snow-deposition cap blends capped and uncapped rates
+  inside its band (excess < width x scale).  Gradients through presence ramps
+  scale like 1/(0.01 x 1e-15) inside them.
+* zero droplet number or zero nuclei inputs: guarded (forward identical), but
+  no fixture holds them (UNCOVERED).
 
 Bitwise status (x64; measured on the banked fixtures, see ``port/RULES.md``):
 
@@ -92,7 +151,7 @@ __physics_contract__ = {
         "oracle's and are not compensated, so water is not exactly conserved."
     ),
     "conserves": ["none"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": (
         "ICON release-2026.10-public 7de853356c gscp_graupel.f90, "
         "gscp_data.f90; Doms et al. (2011) COSMO docs part II"
@@ -100,7 +159,9 @@ __physics_contract__ = {
     "idealized_test": (
         "tests/atmosphere/microphysics/unit/test_icon_graupel.py -- bitwise vs "
         "the compiled oracle (gfortran -O0) on the 13 banked synthetic fixture "
-        "variants with glibc exp injected and the XLA ISA capped at SSE4_2."
+        "variants at the hard limit with glibc exp injected and the XLA ISA "
+        "capped at SSE4_2; test_icon_graupel_smooth.py -- RULE 5 gaps, "
+        "check_grads, end-to-end FD gradient, eager/jit parity."
     ),
 }
 
