@@ -3,8 +3,8 @@
 
 Runs the real MPAS turbulence bridge (``_make_mpas_turbulence``) with the
 sea_ice_flux_split forcing on a small SCVT test mesh (SYNTHETIC: Held-Suarez
-initial state, 290 K isothermal, q_v = 8 g/kg, 8 m/s eastward wind, SST
-304 K), with the turbulence
+initial state, 260 K isothermal, q_v = 1.5 g/kg, 8 m/s eastward wind,
+SST 304 K), with the turbulence
 config RESOLVED from ``config/amip/amip_production.yaml`` (not reconstructed),
 and sweeps the ice-skin temperature.  Plots the cell-mean ice-tile sensible and
 latent heat exported to the ice skin, per unit ice area, for
@@ -44,6 +44,8 @@ from legoesm.grids.voronoi import create_voronoi_mesh  # noqa: E402
 
 OKABE = {"ocean": "#E69F00", "tiled": "#0072B2"}
 U_WIND = 8.0  # m/s, imposed eastward wind
+T_AIR = 260.0  # K, isothermal air: the sweep spans stable and unstable ice
+Q_AIR = 0.0015  # kg/kg
 
 
 def main(out, n_sweep=32):
@@ -58,7 +60,7 @@ def main(out, n_sweep=32):
 
     mesh = create_voronoi_mesh(subdivision_level=1, lloyd_iterations=2)
     sigma = create_sigma_coordinate(8, sigma_top=0.05)
-    st = held_suarez_init_mpas(mesh, sigma, T_init=290.0,
+    st = held_suarez_init_mpas(mesh, sigma, T_init=T_AIR,
                                perturbation_amplitude=0.0)
     nc, nl = st.T.data.shape
     # Uniform 8 m/s eastward wind (edge-normal component), so the exchange
@@ -67,7 +69,7 @@ def main(out, n_sweep=32):
     st = st._replace(u=st.u.replace(data=jnp.broadcast_to(
         u_e, st.u.data.shape).astype(st.u.data.dtype)))
     # q_c carried (zero): production CLUBB's liquid partition needs it.
-    st = st._replace(tracers={"q_v": jnp.full((nc, nl), 0.008),
+    st = st._replace(tracers={"q_v": jnp.full((nc, nl), Q_AIR),
                               "q_c": jnp.zeros((nc, nl))})
     st = jax.tree_util.tree_map(
         lambda x: x.astype(jnp.float64)
@@ -123,7 +125,7 @@ def main(out, n_sweep=32):
     axes[0].legend()
     fig.suptitle(
         "#1320 stage 2, MPAS ice tile law, SYNTHETIC: SCVT level-1 mesh "
-        f"({nc} cells, mean), 290 K air, q 8 g/kg, 8 m/s wind,\nsic 0.5, SST 304 K; "
+        f"({nc} cells, mean), {T_AIR:.0f} K air, q {1e3*Q_AIR:.1f} g/kg, {U_WIND:.0f} m/s wind,\nsic 0.5, SST 304 K; "
         f"production turbulence ({tc.scheme}, {sub.surface.bulk_scheme}); "
         f"git {sha}", fontsize=9)
     fig.savefig(out, dpi=120)
