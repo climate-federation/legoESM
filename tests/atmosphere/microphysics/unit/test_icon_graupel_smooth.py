@@ -159,6 +159,47 @@ def test_gradient_finite_at_tiny_cloud_water():
     assert not any(bad.values()), bad
 
 
+def test_rain_n0_multiplier_exact_at_factor_one():
+    """MIN(1, MAX(1, x)) = 1 for every x (ICON); the tied smooth MIN gave 0.9975
+    (review round 2, N7, job 11739002; vote V13)."""
+    x = jnp.asarray([0.0, 1e-6, 0.5, 0.97, 1.03, 2.0])
+    m = ig._rain_n0_multiplier(ig._Switches(DEFAULTS), jnp.asarray(1.0), x)
+    assert np.array_equal(np.asarray(m), np.ones(6))
+
+
+def test_snow_deposition_never_above_its_cap():
+    """Rate just above 0 (sign weight fractional), cap below it: ICON returns the
+    cap; the IF blended with the fractional weight returned more (review round 2,
+    N3: 6.3 % of the supersaturation budget at qv = 1.01 qsat_ice, job 11739002;
+    vote V11).  Negative rates stay untouched."""
+    sw = ig._Switches(DEFAULTS)
+    zsvmax = jnp.asarray([1e-6, 1e-6, 1e-6, -1e-6])
+    zsvidep = jnp.asarray([1e-6 - 1e-12, 9.9e-7, 0.0, 0.0])
+    ssdep = jnp.asarray([5e-12, 5e-9, 5e-7, -3e-7])
+    out = np.asarray(ig._snow_dep_cap(sw, ssdep, zsvmax, zsvidep))
+    cap = np.asarray(zsvmax - zsvidep)
+    assert (out[:3] <= cap[:3]).all() and (out[:3] > 0).all(), (out, cap)
+    assert out[3] == -3e-7
+
+
+def test_zero_species_gradient_is_the_right_hand_one():
+    """A level with q = 0 and nothing acting on it: d q_out / d q_in is the
+    right-hand derivative (> 0), not the hard kink's 0 (review round 2, N8: 4248
+    of 4248 zero-graupel cells of the real ICON input had 0, job 11739002; vote V14)."""
+    arrays, init, opts = CASES["base"]
+    sub = _sub(arrays, [0, 1])
+    for q in ("qc", "qi", "qr", "qs", "qg"):
+        sub[q] = np.zeros_like(sub[q])
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    f0 = {k: jnp.asarray(v) for k, v in sub.items() if k in ig.IconGraupelFields._fields}
+    for q in ("qg", "qs", "qi", "qr", "qc"):
+        def out_q(d, q=q):
+            out = _call(ig.IconGraupelFields(**dict(f0, **{q: f0[q] + d})), coefs, opts, init, DEFAULTS)
+            return jnp.sum(getattr(out, q)[:, 5])
+        g = np.asarray(jax.grad(out_q)(jnp.zeros_like(f0[q])))[:, 5]
+        assert np.isfinite(g).all() and (g > 0).all(), (q, g)
+
+
 E2E_COLS = list(range(0, 300, 38))[:8]
 E2E_COEFS = ("zcsg", "zvz0i", "icesedi_exp", "zceff_min")
 

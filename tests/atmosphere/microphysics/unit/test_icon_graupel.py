@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -54,14 +55,22 @@ def test_unknown_itype_satpres_raises():
         ig.icon_graupel_coefficients(ig.IconGraupelConfig(itype_satpres=3))
 
 
-def _base_call(iv_start, iv_end, k_start, lvariable_rain_n0=False, coefs=None):
+FLUXES = ("prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp")
+
+
+def _base_call(iv_start, iv_end, k_start, lvariable_rain_n0=False, coefs=None, jit=False, use3dcdnc=False,
+               **over):
     z = np.load(FIX / "base.npz")
     fields = ig.IconGraupelFields(**{k: jnp.asarray(z[f"in_{k}"]) for k in ig.IconGraupelFields._fields})
+    fields = fields._replace(**over)
     coefs = coefs or ig.icon_graupel_coefficients(ig.IconGraupelConfig())
-    out = ig.icon_graupel(fields, coefs, zdt=30.0, qi0=0.0, qc0=0.0, iv_start=iv_start, iv_end=iv_end,
-                          k_start=k_start, use3dcdnc=False, l_cv=True, ldass_lhn=False, ldiag_ttend=True,
-                          ldiag_qtend=True, ithermo_water=1, lvariable_rain_n0=lvariable_rain_n0,
-                          widths=ig.ICON_GRAUPEL_HARD_LIMIT)
+
+    def call(fields, coefs):
+        return ig.icon_graupel(fields, coefs, zdt=30.0, qi0=0.0, qc0=0.0, iv_start=iv_start, iv_end=iv_end,
+                               k_start=k_start, use3dcdnc=use3dcdnc, l_cv=True, ldass_lhn=False,
+                               ldiag_ttend=True, ldiag_qtend=True, ithermo_water=1,
+                               lvariable_rain_n0=lvariable_rain_n0, widths=ig.ICON_GRAUPEL_HARD_LIMIT)
+    out = jax.jit(call)(fields, coefs) if jit else call(fields, coefs)
     return fields, out
 
 
@@ -71,13 +80,25 @@ def test_out_of_range_bounds_raise(bounds):
         _base_call(*bounds)
 
 
-@pytest.mark.parametrize("bounds", [(5, 5, 0), (6, 5, 0), (0, 300, 12)])
-def test_empty_range_is_a_no_op(bounds):
-    """ICON's loops run zero times for ivstart > ivend or kstart > ke: every
-    array is returned unchanged (compiled oracle: job 11736446, codex_C6)."""
-    fields, out = _base_call(*bounds)
+def _nonzero_fluxes(ncol=300):
+    return {g: jnp.full((ncol,), 1e-3 * (i + 1)) for i, g in enumerate(FLUXES)}
+
+
+@pytest.mark.parametrize("bounds", [(5, 5, 0), (6, 5, 0), (0, 300, 12), (3, 7, 12)])
+def test_empty_range(bounds):
+    """ICON ivstart > ivend: every array unchanged.  kstart > ke: the k-loop runs
+    zero times, but the flux reset before it still zeroes pr*_gsp of the active
+    columns (compiled oracle with nonzero incoming fluxes: job 11739002, r2_N6)."""
+    fields, out = _base_call(*bounds, **_nonzero_fluxes())
+    iv_start, iv_end, k_start = bounds
+    active = np.zeros(300, bool)
+    if iv_start < iv_end and k_start == 12:
+        active[iv_start:iv_end] = True
     for k in ig.IconGraupelFields._fields:
-        assert np.array_equal(np.asarray(getattr(out, k)), np.asarray(getattr(fields, k))), k
+        want = np.asarray(getattr(fields, k))
+        if k in FLUXES:
+            want = np.where(active, 0.0, want)
+        assert np.array_equal(np.asarray(getattr(out, k)), want), k
 
 
 def test_rain_n0_flag_mismatch_raises():
@@ -87,6 +108,28 @@ def test_rain_n0_flag_mismatch_raises():
     coefs = ig.icon_graupel_coefficients(ig.IconGraupelConfig(lvariable_rain_n0=False))
     with pytest.raises(ValueError, match="lvariable_rain_n0"):
         _base_call(0, 300, 0, lvariable_rain_n0=True, coefs=coefs)
+
+
+@pytest.mark.parametrize("cflag", [True, False])
+def test_rain_n0_flag_mismatch_raises_under_jit(cflag):
+    """Coefficients passed as jit arguments (the documented call): the mode is
+    the dict's structure, so a mismatch still raises (review round 2, N1:
+    silently 7.98e-2 relative in prr_gsp before, job 11739002)."""
+    coefs = ig.icon_graupel_coefficients(ig.IconGraupelConfig(lvariable_rain_n0=cflag))
+    with pytest.raises(ValueError, match="lvariable_rain_n0"):
+        _base_call(0, 300, 11, lvariable_rain_n0=not cflag, coefs=coefs, jit=True)
+
+
+def test_qnc3d_optional_in_1d_mode():
+    """ICON: qnc3d OPTIONAL, read only if use3Dcdnc (microphysics_1mom_schemes.f90:236-237)."""
+    fields, ref = _base_call(0, 300, 11)
+    _, out = _base_call(0, 300, 11, qnc3d=None)
+    for k in ig.IconGraupelFields._fields:
+        if k != "qnc3d":
+            assert np.array_equal(np.asarray(getattr(out, k)), np.asarray(getattr(ref, k))), k
+    assert out.qnc3d is None
+    with pytest.raises(ValueError, match="qnc3d"):
+        _base_call(0, 300, 11, use3dcdnc=True, qnc3d=None)
 
 
 def test_gfortran_minmax_rule():

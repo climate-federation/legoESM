@@ -50,12 +50,12 @@ _PATCHES = [
     ("    ssdep_c = w(sw.gt(\"comparison_rel_width\", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)\n",
      "    ssdep_c = w(sw.gt(\"comparison_rel_width\", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)\n"
      "    _D['ss_pre'] = ssdep_c\n"),
-    ("                sw.min(ssdep_c, zsvmax - zsvidep), ssdep_c)\n",
-     "                sw.min(ssdep_c, zsvmax - zsvidep), ssdep_c)\n"
+    ("    ssdep_c = _snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)\n",
+     "    ssdep_c = _snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)\n"
      "    _D['ss_capped'] = ssdep_c\n    _D['ss_cap'] = zsvmax - zsvidep\n"),
     ("              zsimax / sw.safe(den, den > 0.0), 0.0)\n",
      "              zsimax / sw.safe(den, den > 0.0), 0.0)\n    _D['zcorr_i'] = _wt(zcorr)\n"),
-    ("    out = dict(qr=_fmax(0.0, qrg)",
+    ("    out = dict(qr=max0(qrg)",
      "    _D.update(simelt=simelt, zsimax=zsimax, siau=siau, sagg=sagg, sagg2=sagg2, sicri=sicri,\n"
      "              zsvisub=zsvisub, A=zzai * z1orhog * zdtr, qi_pre=(zzai * z1orhog + zqit * zdt) * zimi,\n"
      "              qr_pre=(zzar * z1orhog + zqrt * zdt) * zimr, qs_pre=(zzas * z1orhog + zqst * zdt) * zims,\n"
@@ -63,7 +63,7 @@ _PATCHES = [
      "              hom6=_wt(_and(l6, _not(t_gt_thn))), homgate=_wt(_and(llqr, _not(t_gt_thn))),\n"
      "              eqsat=(qvg + qcg) == zqvsw, zqvsi=zqvsi, zqvsw=zqvsw, qvin=qvg, qcin=qcg, tin=tg,\n"
      "              zsvidep=zsvidep, qv_pre=qv_new, qc_pre=qc_new, zqct=zqct, zqvt=zqvt, cold=_wt(cold))\n"
-     "    out = dict(qr=_fmax(0.0, qrg)"),
+     "    out = dict(qr=max0(qrg)"),
     ("    return new, out\n", "    return new, dict(out, **_D)\n"),
 ]
 

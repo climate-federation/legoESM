@@ -45,9 +45,16 @@ nuclei, forward-identical); the warm-cloud and cold-ice rate limiters and the
 two sublimation floors apply everywhere (the oracle gates them by IFs whose
 limited rates are 0 outside the gate: same hard form; a fractional gate leaked
 unlimited autoconversion, measured qr = 614 kg/kg); homogeneous freezing joins
-the cloud-water limiter (hard form: zcorr = 1 where the oracle freezes).  Kept hard
-because inert on their reachable domain: the second ``MAX(0, .)`` of qr, qs, qi,
-qg (input already >= 0) and the ``ddt_tend_q*`` MAX (updated q >= 0).
+the cloud-water limiter (hard form: zcorr = 1 where the oracle freezes); the
+snow-deposition cap is ``MIN(ssdep, MAX(cap, 0))`` unconditionally (equal to
+ICON's IF form, never above the cap; vote V11); the rain-N0 multiplier
+``MIN(1, MAX(f, x))`` is evaluated as the identical ``MAX(MIN(1, f), MIN(1, x))``
+with the config-only ``MIN(1, f)`` hard (exactly 1 at f = 1; vote V13); the
+``MAX(0, .)`` clips of the updated mixing ratios return ``x`` itself where their
+band is empty (``x == 0`` exactly: value 0, derivative 1; vote V14), and the
+second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise.  Kept
+hard because inert on its reachable domain: the ``ddt_tend_q*`` MAX (updated
+q >= 0).
 
 KNOWN DIFFERENCE (smooth default vs ICON; ICON = width 0, bitwise, see below).
 Gap per fixture column = max over the 20 OUT/INOUT arrays of max_k |soft - hard|
@@ -71,23 +78,30 @@ stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
   consume slightly less than all of the available mass (0.25 % at an exact
   tie); the smooth ``MAX(0, x)`` shaves residuals below ``width x scale``
   (water lost, as the oracle's clip creates water); ``>=`` gates are false at
-  exact equality; the snow-deposition cap blends capped and uncapped rates
-  inside its band (excess < width x scale).  Gradients through presence ramps
+  exact equality.  Gradients through presence ramps
   scale like 1/(0.01 x 1e-15) inside them.
 * zero droplet number: guarded only where autoconversion is gated off (where it
-  is on, the oracle's inf is kept); zero/negative nuclei: the oracle's ice mass
-  (zmimax or zmi0) with zero gradient.  No fixture holds either (UNCOVERED).
+  is on, the oracle's inf is kept): with qnc = 0 in 30 base columns the oracle
+  itself returns non-finite t in 76 cells, the hard port the same NaN mask, the
+  default additionally non-finite qc/qr there (job 11739002); not valid ICON
+  input.  Zero/negative nuclei: the oracle's ice mass (zmimax or zmi0) with zero
+  gradient.  Tiny positive nuclei (zninc <= 1e-160, x64) give a non-finite
+  derivative with respect to zninc only (state gradients finite; job 11739002,
+  vote V16: recorded, physical zninc ~ 1e2-1e6 m-3).  No fixture holds these
+  (UNCOVERED).
   Likewise the ``qc/(qc + qr)`` of the autoconversion and the cloud-water
   limiter's quotient are evaluated only where their rates can be non-zero
   (forward identical): without that, ``qc + qr < 1e-154`` (the real ICON input
   holds 11 such cells) gave non-finite gradients in 483 cells (job 11737005).
-* ``MAX(0, x)`` clips whose scale is 0 (``q = 0`` with zero tendency, e.g. the
-  107 ``qv = 0`` cells of the synthetic fixtures) keep the hard kink at the
-  domain boundary: gradient 0 there (vote V9, review C4).
+* the ``MAX(0, x)`` clips of the updated mixing ratios: where the band is
+  empty (``q = 0`` with zero tendency) the derivative is the right-hand 1, not
+  the hard kink's 0 (vote V14; before it, on the real ICON input, 4248 of 4248
+  zero-graupel cells had d qg_out / d qg_in = 0, job 11739002).
 * the cloud-water limiter's ``zcorr = 1`` where homogeneous freezing acts holds
   in the hard form; with limiter smoothing that tie gives ``1/(1 + width/4)``;
   the ``qv + qc <= qsat_w`` gate (rain evaporation, and the rain freezing it
-  gates) is false at exact water saturation.
+  gates) is false at exact water saturation (vote V12: kept, ramp on the
+  subsaturated side; 0 exact-equality cells, 2-5 fractional cells per fixture).
 
 Bitwise status (x64; measured on the banked fixtures, see ``port/RULES.md``):
 
@@ -113,7 +127,9 @@ Conventions of the port (votes in ``port/RULES.md``):
 
 * arrays are ``[ncol, nlev]`` with level 0 = model top (ICON's ``k = 1``);
   ``iv_start``/``k_start`` are 0-based, ``iv_end`` exclusive (Python slices);
-  an empty range is a no-op (ICON ``ivstart > ivend``);
+  an empty column range is a no-op (ICON ``ivstart > ivend``); an empty level
+  range zeroes the active columns' ``pr*_gsp`` only (ICON ``kstart > ke``,
+  compiled oracle job 11739002);
 * the call mirrors ``graupel_run``: every INOUT/OUT array is an input and the
   updated set is returned; cells outside the computed range (and the
   ``ddt_tend_*`` arrays when not diagnosed) come back unchanged;
@@ -377,6 +393,8 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
         cpv_m_cl=_ICON_CP_V - clw, cpv_m_ci=_ICON_CP_V - _ICON_CI,
     )
     c.update(_fixed_constants())
+    if config.lvariable_rain_n0:   # the mode as dict STRUCTURE: checkable under jit (vote V10)
+        c["rain_n0_variable"] = 1.0
     return c
 
 
@@ -562,6 +580,36 @@ class _Switches:
         return jnp.where(_on(ok), x, 1.0) if self.diff else x
 
 
+def _rain_n0_multiplier(sw, factor, x):
+    """ICON's MIN(1, MAX(factor, x)) (gscp_graupel.f90:641-648).  Differentiable
+    mode: the identical MAX(MIN(1, factor), MIN(1, x)) with the config-only
+    MIN(1, factor) hard, so a constant multiplier stays exactly 1 at factor 1
+    (the tied smooth MIN gave 0.9975; vote V13)."""
+    if not sw.diff:
+        return sw.min(1.0, sw.max(factor, x))
+    return sw.max(_fmin(1.0, factor), sw.min(1.0, x))
+
+
+def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
+    """ICON: IF (ssdep > 0) ssdep = MIN(ssdep, zsvmax - zsvidep) (gscp_graupel.f90:1195-1203).
+    Differentiable mode: MIN(ssdep, MAX(cap, 0)), equal to ICON's (ssdep and zsvmax
+    share the sign of qv - qsat_ice and zsvidep <= zsvmax, so the cap is >= 0
+    where ssdep > 0) and never above the cap; the IF blended with a fractional
+    sign weight let the uncapped rate through (vote V11)."""
+    cap = zsvmax - zsvidep
+    if not sw.diff:
+        return _w(ssdep > 0.0, _fmin(ssdep, cap), ssdep)
+    return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))
+
+
+def _clip_q(sw, hard, x, scale):
+    """``MAX(0, x)`` of an updated mixing ratio.  Differentiable mode: where the
+    band is empty (``scale == 0``, so ``x == 0`` exactly) ``x`` itself, value 0
+    with derivative 1 (vote V14); elsewhere :meth:`_Switches.pos`."""
+    p = sw.pos(hard, x, scale)
+    return jnp.where(scale == 0.0, x, p) if sw.diff else p
+
+
 def _level(c, opts, sw, carry, x):
     """One ICON k-iteration (gscp_graupel.f90:676-1455) for one column.
 
@@ -582,7 +630,7 @@ def _level(c, opts, sw, carry, x):
         zlhv, zlhs = c["alv"], c["als"]
     if opts["lvariable_rain_n0"]:
         q3 = c["n0fac_q"] * qrg
-        log_n0fac = _log(sw.min(1.0, sw.max(c["rain_n0_factor"], q3 * q3)))
+        log_n0fac = _log(_rain_n0_multiplier(sw, c["rain_n0_factor"], q3 * q3))
         zcev = c["zcev0"] * _exp(log_n0fac * (1.0 - c["zcevxp"]))
         zbev = c["zbev0"] * _exp(-log_n0fac * c["zbevxp"])
         zvz0r = c["zvz0r0"] * _exp(-log_n0fac * c["zvzxp"])
@@ -825,8 +873,7 @@ def _level(c, opts, sw, carry, x):
     ssdep_c = zcsdep * zxfac * zqvsidiff / (yl * yl)
     ssd_scale = jnp.abs(kssd) * sat_i
     ssdep_c = w(sw.gt("comparison_rel_width", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)
-    ssdep_c = w(sw.gt("comparison_rel_width", ssdep_c > 0.0, ssdep_c, ssd_scale * reduce_dep),
-                sw.min(ssdep_c, zsvmax - zsvidep), ssdep_c)
+    ssdep_c = _snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)
     ssdep_c = w(_not(qs_dep), -sw.pos(-_fmin(ssdep_c, 0.0), -ssdep_c, ssd_scale), ssdep_c)
     sgdep_c = ((c["sgdep_a"] - c["sgdep_b"] * tg + c["sgdep_c"] / ppg + c["sgdep_d"] * ppg)
                * zqvsidiff * zeln6qgk)
@@ -907,7 +954,7 @@ def _level(c, opts, sw, carry, x):
 
     def clip0(za, zt, zim):
         x_ = (za * z1orhog + zt * zdt) * zim
-        return sw.pos(_fmax(0.0, x_), x_, (jnp.abs(za * z1orhog) + jnp.abs(zt * zdt)) * zim)
+        return _clip_q(sw, _fmax(0.0, x_), x_, (jnp.abs(za * z1orhog) + jnp.abs(zt * zdt)) * zim)
 
     qig = clip0(zzai, zqit, zimi)
     qrg = clip0(zzar, zqrt, zimr)
@@ -941,10 +988,12 @@ def _level(c, opts, sw, carry, x):
     qv_new = qvg + zqvt * zdt
     qc_new = qcg + zqct * zdt
     # the four species are already >= 0 (clip0): ICON's second MAX(0, .) is the identity there
-    out = dict(qr=_fmax(0.0, qrg), qs=_fmax(0.0, qsg), qi=_fmax(0.0, qig), qg=_fmax(0.0, qgg),
+    def max0(q):   # V14: the clip output is >= 0; at q == 0 pass q through (derivative 1)
+        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.diff else _fmax(0.0, q)
+    out = dict(qr=max0(qrg), qs=max0(qsg), qi=max0(qig), qg=max0(qgg),
                t=tg + ztt * zdt,
-               qv=sw.pos(_fmax(0.0, qv_new), qv_new, jnp.abs(qvg) + jnp.abs(zqvt * zdt)),
-               qc=sw.pos(_fmax(0.0, qc_new), qc_new, jnp.abs(qcg) + jnp.abs(zqct * zdt)),
+               qv=_clip_q(sw, _fmax(0.0, qv_new), qv_new, jnp.abs(qvg) + jnp.abs(zqvt * zdt)),
+               qc=_clip_q(sw, _fmax(0.0, qc_new), qc_new, jnp.abs(qcg) + jnp.abs(zqct * zdt)),
                qrsflux=qrsflux, prr=prr, prs=prs, pri=pri, prg=prg)
     new = dict(zpkr=zpkr, zpks=zpks, zpkg=zpkg, zpki=zpki,
                zprvr=w(last, carry["zprvr"], zprvr), zprvs=w(last, carry["zprvs"], zprvs),
@@ -982,7 +1031,10 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     were built from (a mismatch with ``coefs["lvariable_rain_n0"]`` raises when
     ``coefs`` is concrete; under tracing it cannot be checked).  An empty
     range (``iv_start >= iv_end`` or ``k_start == nlev``) returns ``fields``
-    unchanged, as ICON's loops then run zero times.  ``widths`` (static): :func:`icon_graupel_widths` of
+    unchanged, as ICON's loops then run zero times, except that an empty k-range
+    still zeroes ``pr*_gsp`` of the active columns (ICON's flux reset runs
+    before the k-loop).  ``qnc3d`` may be None when ``use3dcdnc`` is False
+    (ICON: OPTIONAL, read only in 3-D CDNC mode).  ``widths`` (static): :func:`icon_graupel_widths` of
     the config (RULE 5 smooth default) or :data:`ICON_GRAUPEL_HARD_LIMIT`
     (the oracle's hard form)."""
     if set(widths) != set(_HARD_FIELDS):
@@ -995,12 +1047,17 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     if not (0 <= iv_start <= ncol and 0 <= iv_end <= ncol and 0 <= k_start <= nlev):
         raise ValueError(f"icon_graupel: bounds iv [{iv_start}, {iv_end}) k [{k_start}, {nlev}) "
                          f"outside the [{ncol}, {nlev}] arrays")
-    flag = coefs.get("lvariable_rain_n0")
-    if flag is not None and not isinstance(flag, jax.core.Tracer) and bool(flag) != bool(lvariable_rain_n0):
+    if ("rain_n0_variable" in coefs) != bool(lvariable_rain_n0):   # key presence is static under jit
         raise ValueError(f"icon_graupel: lvariable_rain_n0={lvariable_rain_n0} but the coefficients were "
-                         f"built with lvariable_rain_n0={bool(flag)}")
-    if iv_start >= iv_end or k_start >= nlev:   # ICON: zero loop iterations, nothing written
+                         f"built with lvariable_rain_n0={'rain_n0_variable' in coefs}")
+    if use3dcdnc and f.qnc3d is None:
+        raise ValueError("icon_graupel: use3dcdnc=True needs qnc3d (it may be None only in 1-D CDNC mode)")
+    if iv_start >= iv_end:   # ICON: zero column iterations, nothing written
         return f
+    if k_start >= nlev:      # ICON still clears the active columns' surface fluxes (gscp_graupel.f90:556-575)
+        cs = slice(iv_start, iv_end)
+        return f._replace(**{g: getattr(f, g).at[cs].set(0.0)
+                             for g in ("prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp")})
     c = {k: jnp.asarray(v, dtype=f.t.dtype) for k, v in coefs.items()}
     c.update(zdt=jnp.asarray(zdt, f.t.dtype), qi0=jnp.asarray(qi0, f.t.dtype),
              qc0=jnp.asarray(qc0, f.t.dtype))
@@ -1010,7 +1067,7 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
                 use3dcdnc=bool(use3dcdnc), ldass_lhn=bool(ldass_lhn))
     cs, ks = slice(iv_start, iv_end), slice(k_start, None)
     col = {k: getattr(f, k)[cs, ks] for k in ("t", "p", "rho", "dz", "qv", "qc", "qi", "qr",
-                                              "qs", "qg", "zninc", "qnc3d", "qrsflux")}
+                                              "qs", "qg", "zninc", "qrsflux") + (("qnc3d",) if use3dcdnc else ())}
     col["qnc"] = jnp.broadcast_to(f.qnc[cs, None], col["t"].shape)
     out = jax.vmap(lambda cl: _column(c, opts, sw, cl))(col)
     upd = {k: getattr(f, k).at[cs, ks].set(out[k]) for k in ("t", "qv", "qc", "qi", "qr", "qs", "qg")}
