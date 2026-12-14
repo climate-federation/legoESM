@@ -82,14 +82,17 @@ def test_spmd_lane_moisture_is_advected_and_buoyant(tmp_path, monkeypatch,
             kern = _f(model, mesh, statics, *a, **k)
 
             def counted(*ka, **kk):
-                ran.append(_n)
+                # steps advanced: 1 per step-kernel call, n_steps per segment
+                ran.append(1 if _n.endswith("_step") else int(ka[2]))
                 return kern(*ka, **kk)
             return counted
         monkeypatch.setattr(sos, nm, spy)
 
     def lane_ran(what):
         assert calls and all(c[1:] == (2, True) for c in calls), (what, calls)
-        assert ran, f"{what}: the lat-band operator-split kernel never ran"
+        assert sum(ran) == _N, (
+            f"{what}: the lat-band operator-split kernel advanced "
+            f"{sum(ran)} of the {_N} steps")
         calls.clear()
         ran.clear()
 

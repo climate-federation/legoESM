@@ -430,9 +430,10 @@ tier 1.
       lat-band SPMD (stateless lane for Held-Suarez, operator-split lane
       for gray radiation)} and finite_volume x {compiled, per-step}, 4
       steps: 80 arrays byte-identical (tobytes) to the pre-change branch
-      head, with the 2-device execution recorded at both revisions (the
-      stateless lane once, the operator-split step kernel 4 times; no
-      SPMD kernel on the serial lanes). Two 2-device parity tests
+      head, with the run loop and the 2-device execution recorded at
+      both revisions (each serial run advanced by its own loop, compiled
+      or per-step, and no SPMD kernel; SPMD: the stateless lane once, the
+      operator-split step kernel once per step, 4 of 4). Two 2-device parity tests
       (driver vs serial; surface-field export) fail identically on main
       before this change (a face-wind state attribute error and an
       all-zero precipitation window); they are not caused by it.
