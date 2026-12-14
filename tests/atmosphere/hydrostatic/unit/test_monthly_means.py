@@ -231,3 +231,64 @@ class TestMonthlyAccumulatorSave:
         result = accum.finalize()
         assert result['months'] == []
         assert len(result['lat']) == 90  # default
+
+
+class TestAreaWeightedBands:
+    """#2905: band means weight cells by AREA, not count.
+
+    Two cells in one 2-degree band, values 1 and 3, areas 3 and 1: the area
+    mean is (3*1 + 1*3) / 4 = 1.5; the cell-count mean would be 2.0.
+    """
+
+    LAT = np.array([10.2, 10.8])
+    AREA = np.array([3.0, 1.0])
+    VALS = np.array([1.0, 3.0])
+
+    def _band(self, accum):
+        return int(np.digitize(10.5, accum.lat_edges) - 1)
+
+    def test_zonal_and_global_2d(self):
+        accum = MonthlyAccumulator(nlev=2)
+        accum.add_2d(15.0, 0, {'x': self.VALS}, self.LAT, area=self.AREA)
+        r = accum.finalize()
+        npt.assert_allclose(r['zonal_x'][0, self._band(accum)], 1.5, rtol=1e-14)
+        npt.assert_allclose(r['scalar_x'][0], 1.5, rtol=1e-14)
+
+    def test_profile_3d(self):
+        accum = MonthlyAccumulator(nlev=2)
+        prof = np.stack([self.VALS, 10.0 * self.VALS], axis=-1)   # (2 cells, 2 lev)
+        accum.add_3d(15.0, 0, {'T': prof}, self.LAT, area=self.AREA)
+        r = accum.finalize()
+        npt.assert_allclose(r['profile_T'][0, self._band(accum)], [1.5, 15.0],
+                            rtol=1e-14)
+
+    def test_no_area_is_count_mean(self):
+        accum = MonthlyAccumulator(nlev=2)
+        accum.add_2d(15.0, 0, {'x': self.VALS}, self.LAT)
+        npt.assert_allclose(
+            accum.finalize()['zonal_x'][0, self._band(accum)], 2.0, rtol=1e-14)
+
+    def test_bad_area_raises(self):
+        import pytest
+        accum = MonthlyAccumulator(nlev=2)
+        for bad in (np.array([1.0]), np.array([1.0, 0.0]),
+                    np.array([1.0, np.nan])):
+            with pytest.raises(ValueError, match="area"):
+                accum.add_2d(15.0, 0, {'x': self.VALS}, self.LAT, area=bad)
+
+    def test_restart_round_trip_and_v1_refused(self):
+        import json
+        import pytest
+        a = MonthlyAccumulator(nlev=2)
+        a.add_2d(15.0, 0, {'x': self.VALS}, self.LAT, area=self.AREA)
+        b = MonthlyAccumulator(nlev=2)
+        b.set_state(a.get_state())
+        b.add_2d(16.0, 0, {'x': self.VALS}, self.LAT, area=self.AREA)
+        npt.assert_allclose(
+            b.finalize()['zonal_x'][0, self._band(b)], 1.5, rtol=1e-14)
+        state = a.get_state()
+        man = json.loads(str(state['__manifest__'].item()))
+        man['version'] = 1
+        state['__manifest__'] = np.asarray(json.dumps(man))
+        with pytest.raises(ValueError, match="version 1"):
+            MonthlyAccumulator(nlev=2).set_state(state)

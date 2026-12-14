@@ -334,6 +334,64 @@ def test_driver_helper_feeds_via_reconstruct(mesh):
     np.testing.assert_allclose(out["field_2d_pr"], 2.0e-5, rtol=1e-9)
 
 
+def test_native_feed_zonal_bands_are_area_weighted(mesh):
+    """#2905: the MPAS native feed weights each zonal band by ``cell_area``.
+    The lowest-level T is a per-cell pattern uncorrelated with latitude, so a
+    cell-count band mean differs from the area mean the test expects."""
+    dc, sigma_full, _ = _make_collector(mesh, cmip_output=False)
+    f = _synthetic_cell_fields(mesh, sigma_full)
+    n = int(mesh.nCells)
+    T = f["T"].copy()
+    T[:, -1] = 280.0 + 10.0 * np.sin(7.0 * np.arange(n))
+    area = np.asarray(mesh.areaCell, dtype=np.float64)
+    u_east, v_north = reconstruct_cell_velocity(f["u_edge"], mesh)
+    assert dc.feed_cmip_accumulators_native(
+        day=15.0, T=T, p_s=f["p_s"], lat_deg=f["lat_deg"], cell_area=area,
+        q_v=f["q_v"], u_east=np.asarray(u_east),
+        v_north=np.asarray(v_north), phis=f["phis"])
+    got = dc.monthly_accum.finalize(min_sample_fraction=0)["zonal_T_low"][0]
+
+    acc = dc.monthly_accum
+    band = np.clip(np.digitize(f["lat_deg"], acc.lat_edges) - 1,
+                   0, acc.n_lat_bins - 1)
+    want = np.full(acc.n_lat_bins, np.nan)
+    count_mean = np.full(acc.n_lat_bins, np.nan)
+    for b in np.unique(band):
+        m = band == b
+        want[b] = np.sum(area[m] * T[m, -1]) / np.sum(area[m])
+        count_mean[b] = np.mean(T[m, -1])
+    ok = np.isfinite(want)
+    np.testing.assert_allclose(got[ok], want[ok], rtol=1e-12)
+    # Non-vacuity: the mesh's unequal areas move at least one band mean.
+    assert np.nanmax(np.abs(want - count_mean)) > 1e-3
+
+
+def test_driver_native_kwargs_carry_cell_area(mesh):
+    """#2905: the MPAS driver hands ``areaCell`` to the native feed next to
+    the cell latitudes (same cells, same order)."""
+    from legoesm.driver.model_driver import ModelDriver
+
+    dc, sigma_full, _ = _make_collector(mesh, cmip_output=False)
+    f = _synthetic_cell_fields(mesh, sigma_full)
+
+    def _field(a):
+        return types.SimpleNamespace(data=np.asarray(a))
+
+    fake = types.SimpleNamespace(
+        diagnostics=dc, grid=mesh, model=None,
+        _column_model=lambda: None,
+        state=types.SimpleNamespace(
+            u=_field(f["u_edge"]), v=None,   # edge-normal wind form
+            T=_field(f["T"]), p_s=_field(f["p_s"]),
+            phis=_field(f["phis"]), tracers={"q_v": _field(f["q_v"])}),
+    )
+    _as_driver(fake)
+    kw = ModelDriver._mpas_cmip_native_kwargs(fake, 15.0, dc)
+    np.testing.assert_array_equal(kw["cell_area"], np.asarray(mesh.areaCell))
+    np.testing.assert_array_equal(kw["lat_deg"],
+                                  np.degrees(np.asarray(mesh.latCell)))
+
+
 def test_driver_helper_dry_run_no_precip(mesh):
     """No ``_sfc_diag`` precip slot -> feed still populates tas/ps (no pr)."""
     from legoesm.driver.model_driver import ModelDriver

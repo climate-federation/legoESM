@@ -6688,6 +6688,10 @@ class ModelDriver:
                             return None
                         return gather_field_latlon(arr, self._layout)
 
+                    # Zonal bands need GLOBAL areas next to the gathered
+                    # lat_deg_grid; the registered weights are this band's.
+                    if self.diagnostics._area_w is not None:
+                        kwargs['cell_area'] = _g(self.diagnostics._area_w)
                     u_g = _g(state.u.data)
                     v_g = _g(state.v.data)
                     T_g = _g(state.T.data)
@@ -11826,6 +11830,7 @@ class ModelDriver:
             p_s=state.p_s.data,
             **_o3_kw,
             lat_deg=lat_deg,
+            cell_area=np.asarray(self.grid.areaCell),
             **_cam6_carry,
             q_v=q_v,
             q_c=q_c,
