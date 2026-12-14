@@ -48,8 +48,8 @@ unlimited autoconversion, measured qr = 614 kg/kg); homogeneous freezing joins
 the cloud-water limiter (hard form: zcorr = 1 where the oracle freezes); the
 snow-deposition cap is ``MIN(ssdep, MAX(cap, 0))`` unconditionally (equal to
 ICON's IF form, never above the cap; vote V11); the rain-N0 multiplier
-``MIN(1, MAX(f, x))`` is evaluated as the identical ``MAX(MIN(1, f), MIN(1, x))``
-with the config-only ``MIN(1, f)`` hard (exactly 1 at f = 1; vote V13); the
+``MIN(1, MAX(f, x))`` is evaluated as the identical ``MAX(f, MIN(1, x))``
+with 1 where f >= 1 (config-only branch, hard; votes V13, V13r); the
 ``MAX(0, .)`` clips of the updated mixing ratios return ``x`` itself where their
 band is empty (``x == 0`` exactly: value 0, derivative 1; vote V14), and the
 second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise.  Kept
@@ -582,12 +582,14 @@ class _Switches:
 
 def _rain_n0_multiplier(sw, factor, x):
     """ICON's MIN(1, MAX(factor, x)) (gscp_graupel.f90:641-648).  Differentiable
-    mode: the identical MAX(MIN(1, factor), MIN(1, x)) with the config-only
-    MIN(1, factor) hard, so a constant multiplier stays exactly 1 at factor 1
-    (the tied smooth MIN gave 0.9975; vote V13)."""
+    mode: exactly 1 where factor >= 1 (ICON's value for every x; config-only
+    branch, hard), else the identical MAX(factor, MIN(1, x)), smooth in x.  The
+    smooth MIN of the tied operands gave 0.9975 at factor 1 (vote V13), and
+    MAX(MIN(1, factor), MIN(1, x)) still tied at x >= 1 (1.0025, job 11739329;
+    vote V13r)."""
     if not sw.diff:
         return sw.min(1.0, sw.max(factor, x))
-    return sw.max(_fmin(1.0, factor), sw.min(1.0, x))
+    return jnp.where(factor >= 1.0, 1.0, sw.max(factor, sw.min(1.0, x)))
 
 
 def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
