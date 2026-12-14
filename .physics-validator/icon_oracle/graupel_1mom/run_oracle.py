@@ -164,8 +164,9 @@ def cmd_compare(a, b):
         za, zb = np.load(fa), np.load(fb)
         ka = {k for k in za.files if k.startswith(("out_", "coefs"))}
         kb = {k for k in zb.files if k.startswith(("out_", "coefs"))}
-        if ka != kb or not ka:
-            print(f"  {fa.stem}: output key sets differ or empty: {sorted(ka ^ kb)}")
+        if ka != kb or not any(k.startswith("out_") for k in ka):
+            print(f"  {fa.stem}: output key sets differ or hold no out_ arrays: {sorted(ka ^ kb)}")
+            n += 1
             bad += 1
         for k in sorted(ka & kb):
             n += 1
