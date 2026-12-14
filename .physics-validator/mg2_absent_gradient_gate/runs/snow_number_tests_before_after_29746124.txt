@@ -1,0 +1,40 @@
+=== /work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/tip_cls_97dae5f3a6 ===
+E   AssertionError: assert (np.float64(0.00048517893945070387) > 0 and np.float64(3.4648612104448695e-12) <= (1e-12 * np.float64(0.00048517893945070387)))
+FAILED tests/unit/test_wb_snow_number.py::test_the_spectral_bridge_reads_and_writes_the_snow_number
+=================== 1 failed, 42 passed in 113.83s (0:01:53) ===================
+=== /work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/cls_82b15406c4 ===
+E   AssertionError: assert (np.float64(0.00048517893945070387) > 0 and np.float64(3.4648612104448695e-12) <= (1e-12 * np.float64(0.00048517893945070387)))
+FAILED tests/unit/test_wb_snow_number.py::test_the_spectral_bridge_reads_and_writes_the_snow_number
+=================== 1 failed, 42 passed in 93.29s (0:01:33) ====================
+=== END ===
+
+********************************************************************************
+*                                                                              *
+*  This is the automated job summary provided by DKRZ.                         *
+*  If you encounter problems, need assistance or have any suggestion, please   *
+*  write an email to                                                           *
+*                                                                              *
+*  --  support@dkrz.de --                                                      *
+*                                                                              *
+*                       We hope you enjoyed the DKRZ supercomputer LEVANTE ... *
+*
+* JobID            : 29746124
+* JobName          : t_pre.sbatch                                      
+* Account          : bb1596
+* User             : b381103 (200166), bb1596 (203649)                 
+* Partition        : compute
+* QOS              : prio256
+* Nodelist         : l40031 (1)                                                
+* Submit date      : 2026-12-14T23:08:11
+* Start time       : 2026-12-14T23:08:49
+* End time         : 2026-12-14T23:12:42
+* Elapsed time     : 00:03:53 (Timelimit=01:00:00)                     
+* Command          : /scratch/b/b381103/nrprof/freeze/t_pre.sbatch
+* WorkDir          : /scratch/b/b381103/nrprof/freeze
+*
+* StepID | JobName      NodeHours    MaxRSS [Byte] (@task)
+* ------------------------------------------------------------------------------
+* batch  | batch            0.065
+* extern | extern           0.065                       ()
+* ------------------------------------------------------------------------------
+

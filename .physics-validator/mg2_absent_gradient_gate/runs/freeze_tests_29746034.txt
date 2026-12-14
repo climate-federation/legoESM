@@ -1,0 +1,60 @@
+=== REAL ===
+........................................................................ [ 96%]
+.F
+=================================== FAILURES ===================================
+__________ test_the_spectral_bridge_reads_and_writes_the_snow_number ___________
+tests/unit/test_wb_snow_number.py:443: in test_the_spectral_bridge_reads_and_writes_the_snow_number
+    assert scale > 0 and np.abs(resid).max() <= 1e-12 * scale
+E   AssertionError: assert (np.float64(0.00048517893945070387) > 0 and np.float64(3.4648612104448695e-12) <= (1e-12 * np.float64(0.00048517893945070387)))
+E    +  where np.float64(3.4648612104448695e-12) = <built-in method max of numpy.ndarray object at 0x7ff8ac36c210>()
+E    +    where <built-in method max of numpy.ndarray object at 0x7ff8ac36c210> = array([[3.46486045e-12, 3.46486056e-12, 3.46486056e-12, 3.46486056e-12,\n        3.46486067e-12, 3.46486056e-12, 3.4648...46486067e-12, 3.46486067e-12, 3.46486056e-12,\n        3.46486067e-12, 3.46486067e-12, 3.46486056e-12, 3.46486078e-12]]).max
+E    +      where array([[3.46486045e-12, 3.46486056e-12, 3.46486056e-12, 3.46486056e-12,\n        3.46486067e-12, 3.46486056e-12, 3.4648...46486067e-12, 3.46486067e-12, 3.46486056e-12,\n        3.46486067e-12, 3.46486067e-12, 3.46486056e-12, 3.46486078e-12]]) = <ufunc 'absolute'>(array([[3.46486045e-12, 3.46486056e-12, 3.46486056e-12, 3.46486056e-12,\n        3.46486067e-12, 3.46486056e-12, 3.4648...46486067e-12, 3.46486067e-12, 3.46486056e-12,\n        3.46486067e-12, 3.46486067e-12, 3.46486056e-12, 3.46486078e-12]]))
+E    +        where <ufunc 'absolute'> = np.abs
+=========================== short test summary info ============================
+FAILED tests/unit/test_wb_snow_number.py::test_the_spectral_bridge_reads_and_writes_the_snow_number
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 73 passed in 161.44s (0:02:41)
+=== MUTANT: pin removed ===
+ config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml | 1 -
+ 1 file changed, 1 deletion(-)
+    assert by_pin <= _pinned_trainable_names(fixed)
+E   AssertionError: assert {'atm.clouds...._collect_eff'} <= {'atm.clouds....per_day', ...}
+E     
+E     Extra items in the left set:
+E     'atm.micro.MorrisonConfig.snow_collect_eff'
+=========================== short test summary info ============================
+FAILED tests/unit/test_aimip_lane_inactive_fields.py::test_the_wb_cam6_deck_freezes_the_gate_dead_knobs
+======================= 1 failed, 31 deselected in 2.50s =======================
+=== RESTORED: porcelain follows (empty = clean) ===
+=== END ===
+
+********************************************************************************
+*                                                                              *
+*  This is the automated job summary provided by DKRZ.                         *
+*  If you encounter problems, need assistance or have any suggestion, please   *
+*  write an email to                                                           *
+*                                                                              *
+*  --  support@dkrz.de --                                                      *
+*                                                                              *
+*                       We hope you enjoyed the DKRZ supercomputer LEVANTE ... *
+*
+* JobID            : 29746034
+* JobName          : t_freeze.sbatch                                   
+* Account          : bb1596
+* User             : b381103 (200166), bb1596 (203649)                 
+* Partition        : compute
+* QOS              : prio256
+* Nodelist         : l40427 (1)                                                
+* Submit date      : 2026-12-14T23:03:22
+* Start time       : 2026-12-14T23:04:05
+* End time         : 2026-12-14T23:07:09
+* Elapsed time     : 00:03:04 (Timelimit=01:00:00)                     
+* Command          : /scratch/b/b381103/nrprof/freeze/t_freeze.sbatch
+* WorkDir          : /scratch/b/b381103/nrprof/freeze
+*
+* StepID | JobName      NodeHours    MaxRSS [Byte] (@task)
+* ------------------------------------------------------------------------------
+* batch  | batch            0.051
+* extern | extern           0.051                       ()
+* ------------------------------------------------------------------------------
+

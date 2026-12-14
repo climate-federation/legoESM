@@ -261,3 +261,31 @@ parameter no gradient.  codex claim review: single consumer CONFIRMED; the
 `rate` formula matches the WRF/SAM source including its `dt` (its units do not
 reduce to 1/s, inherited); it asked for the below-threshold measurement in
 the last bullet.  GLM unavailable (HTTP 429).
+
+## 8. Freeze of snow_collect_eff (owner decision 2026-12-14)
+
+Commit 82b15406c4 pins `snow_collect_eff` at 0.7 in the v9 classical deck.
+
+- Tests (job 29746034): `tests/unit/test_aimip_lane_inactive_fields.py` 32 passed;
+  with the pin line removed, `test_the_wb_cam6_deck_freezes_the_gate_dead_knobs`
+  fails (`runs/freeze_tests_29746034.txt`).
+- Correction to the commit message ("forward model unchanged"): as a trainable
+  leaf the value went through a float32 logit/sigmoid round trip and was
+  0.699999988; pinned it is exactly 0.7 (codex).  The difference is 1.2e-8 and
+  the parameter has no effect where the riming cap wins, which is every
+  measured cell.
+- Reviews: codex CLEAN apart from that wording (`runs/freeze_codex_review.txt`);
+  GLM no flaw found, notes that with AdamW a zero-gradient trainable leaf would
+  still decay, so the freeze is the cleaner behaviour, and that the plateau can
+  move as other parameters train (re-check at the end of the run; the trainer's
+  post-training reachability report does this).
+- Votes (author / codex / GLM): freeze as a deck pin, not in the shared rule
+  a/a/a; first job is the real training job, its start-of-run gate is the
+  check, a/a/a.
+- Pre-existing, not from this work (`runs/snow_number_tests_before_after_29746124.txt`):
+  `tests/unit/test_wb_snow_number.py::test_the_spectral_bridge_reads_and_writes_the_snow_number`
+  fails identically at 97dae5f3a6 and at 82b15406c4: column water tendency plus
+  surface precipitation leaves 3.46e-12 kg m-2 s-1, 7e-9 of the snow tendency
+  scale (tolerance 1e-12 relative).  Open; reported to the owner.
+- Launch: job 29746247, snapshot `wbsurface_frozen/cls_82b15406c4`, 6-step
+  adjoint window, output `wb_v9/runs/cam6_classical_snow`.
