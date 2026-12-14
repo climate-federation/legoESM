@@ -45,7 +45,7 @@ nuclei, forward-identical); the warm-cloud and cold-ice rate limiters and the
 two sublimation floors apply everywhere (the oracle gates them by IFs whose
 limited rates are 0 outside the gate: same hard form; a fractional gate leaked
 unlimited autoconversion, measured qr = 614 kg/kg); homogeneous freezing joins
-the cloud-water limiter (zcorr = 1 where the oracle freezes).  Kept hard
+the cloud-water limiter (hard form: zcorr = 1 where the oracle freezes).  Kept hard
 because inert on their reachable domain: the second ``MAX(0, .)`` of qr, qs, qi,
 qg (input already >= 0) and the ``ddt_tend_q*`` MAX (updated q >= 0).
 
@@ -74,8 +74,13 @@ stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
   exact equality; the snow-deposition cap blends capped and uncapped rates
   inside its band (excess < width x scale).  Gradients through presence ramps
   scale like 1/(0.01 x 1e-15) inside them.
-* zero droplet number or zero nuclei inputs: guarded (forward identical), but
-  no fixture holds them (UNCOVERED).
+* zero droplet number: guarded only where autoconversion is gated off (where it
+  is on, the oracle's inf is kept); zero/negative nuclei: the oracle's ice mass
+  (zmimax or zmi0) with zero gradient.  No fixture holds either (UNCOVERED).
+* the cloud-water limiter's ``zcorr = 1`` where homogeneous freezing acts holds
+  in the hard form; with limiter smoothing that tie gives ``1/(1 + width/4)``;
+  the ``qv + qc <= qsat_w`` gate (rain evaporation, and the rain freezing it
+  gates) is false at exact water saturation.
 
 Bitwise status (x64; measured on the banked fixtures, see ``port/RULES.md``):
 
@@ -781,10 +786,11 @@ def _level(c, opts, sw, carry, x):
     sagg2 = w(ci, zeff * qig * c["zcagg_g"] * zelnrimexp_g, zero)
     siau = w(ci, zeff * c["zciau"] * sw.pos(_fmax(qig - c["qi0"], 0.0), qig - c["qi0"],
                                             jnp.abs(qig) + jnp.abs(c["qi0"])), zero)
-    if sw.diff:   # D28: zero nuclei -> the oracle's inf/cap = zmimax, without inf in the gradient
+    if sw.diff:   # D28: znin <= 0 -> the oracle's own value (+-inf/NaN through MIN/MAX), no gradient
         okn = znin > 0.0
-        zmi = sw.max(c["zmi0"], jnp.where(okn, sw.min(rhog * qig / jnp.where(okn, znin, 1.0), c["zmimax"]),
-                                          c["zmimax"]))
+        zmi_bad = jax.lax.stop_gradient(_fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"])))
+        zmi = jnp.where(okn, sw.max(c["zmi0"], sw.min(rhog * qig / jnp.where(okn, znin, 1.0), c["zmimax"])),
+                        zmi_bad)
     else:
         zmi = _fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"]))
     znid = rhog * qig / zmi

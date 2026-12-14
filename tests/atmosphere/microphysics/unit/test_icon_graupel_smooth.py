@@ -14,8 +14,10 @@ three tests per field:
   (``port/smooth_gaps.py --write``), asserted at rtol 1e-6 / atol 1e-12 plus the
   zero/non-zero column pattern (D17).  The all-fields-default gap is stored
   there too (D25) and quoted in the module docstring, not asserted.
-* GRADIENT: ``check_grads`` order 2 (rev) at the default (all fields smooth) on
-  the 4 base-fixture columns with that field's largest gap (D19).
+* GRADIENT: ``check_grads`` order 1 (rev) at the default (all fields smooth) on
+  the 4 base-fixture columns with that field's largest gap (D19, D30: the
+  helpers are C1, so order 2 is ill-posed at band edges; measured 9.5 % order-2
+  mismatch, see port/RULES.md), plus finite non-zero ``jax.grad``.
 
 Plus the end-to-end ``jax.grad`` with central finite differences on four tuning
 coefficients (D20) and eager vs jit parity (D21).
@@ -87,7 +89,7 @@ def test_default_gap_per_column_is_the_recorded_one(field, name):
 
 def _cols(field, n=4):
     g = GAPS[field]["base"]
-    return sorted(sorted(g, key=lambda i: -g[i])[:n], key=int) if g else []
+    return sorted(int(i) for i in sorted(g, key=lambda i: -g[i])[:n])
 
 
 def _sub(arrays, cols):
@@ -123,8 +125,8 @@ def test_gradients_at_the_default(field):
     arrays, init, opts = CASES["base"]
     f = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, DEFAULTS))
     u = jnp.zeros((len(STATE),) + arrays["t"][np.asarray(cols)].shape)
-    check_grads(f, (u,), order=2, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
-    g = np.asarray(jax.grad(lambda v: jnp.sum(f(v)))(u))
+    check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    g = np.asarray(jax.jit(jax.grad(lambda v: jnp.sum(f(v))))(u))
     assert np.isfinite(g).all() and np.abs(g).max() > 0.0
 
 

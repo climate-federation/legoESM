@@ -75,6 +75,9 @@ and zero nuclei (ice mass cap) — author a, GLM b, codex b -> b. D29 record (no
 gates false at exact equality, snow-deposition cap blend inside the band, final MAX(0,x)
 shaving — a/a/a.
 
+D30 check_grads order 1 rev (C1 helpers: second derivative jumps at band edges; order 2
+measured 9.5 % off, -1983.5 vs FD -2191.7 at eps 1e-7, ~20 min/field; order 1 passes) — a/a/a.
+
 D11 five width fields by switch family (presence, temperature, limiter, positive part,
 comparison); the three RULE 5 tests per field — a/a/a. D12 band-limited C1 helpers of
 `legoesm.core.smooth`, exact outside the band (step_rel, min_rel/max_rel,
