@@ -1,0 +1,120 @@
+"""Unit tests for scripts/data/landbench/download/era5_recompress.py (small synthetic zarr v3 store)."""
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+
+import numpy as np
+import pytest
+import zarr
+
+_REPO = pathlib.Path(__file__).resolve().parents[4]
+
+
+@pytest.fixture(scope="module")
+def m():
+    p = _REPO / "scripts/data/landbench/download/era5_recompress.py"
+    spec = importlib.util.spec_from_file_location("era5_recompress", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _src(path, nt=1500, nc=5000):
+    """Store shaped like the ERA5 store: 2 int16 data vars (24 h, all cells), coords, hour_status, root attrs."""
+    rng = np.random.default_rng(0)
+    g = zarr.open_group(path, mode="w-")
+    g.attrs.update({"variables": ["2m_temperature", "total_precipitation"], "source": "synthetic"})
+    for v in g.attrs["variables"]:
+        a = g.create_array(v, shape=(nt, nc), chunks=(24, nc), dtype="i2", fill_value=-32768,
+                           compressors=[zarr.codecs.ZstdCodec(level=0)], dimension_names=("time", "cell"),
+                           attributes={"scale_factor": 0.01, "units": "K"})
+        x = rng.integers(-32767, 32767, (nt, nc), dtype=np.int16)
+        x[5, 7] = -32768  # a FILL value inside the data
+        a[...] = x
+    g.create_array("time", shape=(nt,), chunks=(nt,), dtype="i8", fill_value=0, dimension_names=("time",),
+                   attributes={"units": "hours since 2000-01-01"})[...] = np.arange(nt)
+    g.create_array("cell_index", shape=(nc,), chunks=(nc,), dtype="i8", fill_value=0,
+                   dimension_names=("cell",))[...] = np.arange(nc) * 3
+    g.create_array("hour_status", shape=(nt,), chunks=(24,), dtype="u1", fill_value=0,
+                   dimension_names=("time",))[...] = np.ones(nt, np.uint8)
+    return g
+
+
+def _run_all(m, src):
+    m.init(src)
+    for v in zarr.open_group(src, mode="r").attrs["variables"]:
+        m.copy(src, v)
+
+
+def test_roundtrip_identical_new_chunks_and_codec(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    s = _src(src)
+    _run_all(m, src)
+    d = zarr.open_group(m.rc_path(src), mode="r")
+    for v in s.attrs["variables"]:
+        assert d[v].chunks == (m.T_CHUNK, m.C_CHUNK)
+        assert type(d[v].compressors[0]).__name__ == "BloscCodec"
+        assert np.array_equal(d[v][...], s[v][...])
+        assert d[v].attrs.asdict() == s[v].attrs.asdict() and d[v].fill_value == s[v].fill_value
+        assert d[v].metadata.dimension_names == ("time", "cell")
+    for n in ("time", "cell_index", "hour_status"):
+        assert np.array_equal(d[n][...], s[n][...]) and d[n].chunks == s[n].chunks
+    assert d.attrs.asdict() == s.attrs.asdict()
+    rec = m.verify(src)
+    assert (m.rc_path(src) / "verified.json").exists() and "2m_temperature" in rec["arrays"]
+
+
+def test_verify_catches_one_changed_value_and_writes_nothing(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    zarr.open_group(m.rc_path(src))["total_precipitation"][1499, 4999] += 1  # last partial block, last cell
+    with pytest.raises(RuntimeError, match="total_precipitation rows 1488"):
+        m.verify(src)
+    assert not (m.rc_path(src) / "verified.json").exists()
+
+
+def test_verify_catches_attr_and_status_differences(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    _run_all(m, src)
+    d = zarr.open_group(m.rc_path(src))
+    d["hour_status"][3] = 2
+    with pytest.raises(RuntimeError, match="hour_status"):
+        m.verify(src)
+    d["hour_status"][3] = 1
+    d["2m_temperature"].attrs["units"] = "C"
+    with pytest.raises(RuntimeError, match="2m_temperature: metadata"):
+        m.verify(src)
+
+
+def test_copy_detects_bad_readback(m, tmp_path, monkeypatch):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    m.init(src)
+    monkeypatch.setattr(m, "np", type("NP", (), {"array_equal": staticmethod(lambda a, b: False)}))  # module-local only
+    with pytest.raises(RuntimeError, match="read-back differs"):
+        m.copy(src, "2m_temperature")
+
+
+def test_swap_requires_verified_and_keeps_old(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    s = _src(src)
+    ref = s["2m_temperature"][...]
+    _run_all(m, src)
+    with pytest.raises(RuntimeError, match="no verified.json"):
+        m.swap(src)
+    m.verify(src)
+    m.swap(src)
+    assert np.array_equal(zarr.open_group(src, mode="r")["2m_temperature"][...], ref)
+    assert zarr.open_group(src, mode="r")["2m_temperature"].chunks == (m.T_CHUNK, m.C_CHUNK)
+    assert (tmp_path / "e.zarr.old").exists() and not m.rc_path(src).exists()
+
+
+def test_init_refuses_existing_rc(m, tmp_path):
+    src = tmp_path / "e.zarr"
+    _src(src)
+    m.init(src)
+    with pytest.raises(Exception):
+        m.init(src)
