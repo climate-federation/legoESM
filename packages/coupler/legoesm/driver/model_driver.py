@@ -13131,6 +13131,74 @@ class ModelDriver:
                  processes=np.asarray(LEDGER_PROCESSES), **out)
         logger.info(f"  Momentum budget: {path.name} ({int(out['n_steps'])} steps)")
 
+    def _mpas_sst_sic_means(self, sst, sic) -> tuple[float, float]:
+        """Global means of the SST [K] and sea-ice fraction the physics holds
+        for the current forcing day (the per-cell ``sst``/``sic`` the MPAS loop
+        samples), for the lightweight MPAS series.  Cells are weighted by
+        ``areaCell * (1 - f_land)``: area, because MPAS meshes may be
+        variable-resolution; ocean fraction, because land cells carry a masked
+        ocean value in a coupled run.
+        Under a cell partition the sums run over OWNED cells and are
+        allreduced.  NaN when the run holds no SST (``sst`` None; the same on
+        every rank, so no rank enters the collective alone)."""
+        if sst is None:
+            return float("nan"), float("nan")
+        sst = jnp.asarray(sst).reshape(-1)
+        sic = jnp.asarray(sic).reshape(-1)
+        w = jnp.asarray(self.grid.areaCell).reshape(-1)
+        if self._f_land is not None:
+            w = w * (1.0 - jnp.asarray(self._f_land).reshape(-1))
+        if self._voronoi_layout is not None:
+            w = jnp.where(self._voronoi_layout.owned_mask_cells, w, 0.0)
+        # where() around the products: a masked land value (NaN) times a zero
+        # weight must not reach the sum.
+        on = w > 0.0
+        # np.array copies: Allreduce IN_PLACE needs a WRITABLE buffer, and
+        # np.asarray of a float64 jax array is a read-only view.
+        loc = np.array(jnp.stack([
+            jnp.sum(jnp.where(on, w * sst, 0.0)),
+            jnp.sum(jnp.where(on, w * sic, 0.0)),
+            jnp.sum(w)]), dtype=np.float64)
+        if self._voronoi_layout is not None:
+            from mpi4py import MPI as _MPI
+            _wait_for_mpi_device_work()
+            _MPI.COMM_WORLD.Allreduce(_MPI.IN_PLACE, loc, op=_MPI.SUM)
+        if not loc[2] > 0.0:
+            return float("nan"), float("nan")
+        return float(loc[0] / loc[2]), float(loc[1] / loc[2])
+
+    def _write_mpas_monthly_means(self, day, step) -> None:
+        """``monthly_means_day_NNNN.npz``: the zonal monthly means fed since
+        this job began (``monthly_means`` on; no-op otherwise).  The MPAS loop
+        never calls the collector's ``save()``, and CMOR NetCDF needs
+        ``cmip_output``, so without this the fed accumulator is discarded.
+        Written after every periodic checkpoint and once at clean
+        completion, because chain links usually end
+        by walltime, not completion.  Each file is CUMULATIVE: it re-emits
+        every month since this job began, so take the latest file of a job,
+        never concatenate files of one job.  Without ``cmip_output`` the
+        accumulator starts empty in each job (with it, the CMOR sidecar can
+        restore it, and a file then also holds months from earlier jobs),
+        so a month that straddles two jobs is a PARTIAL mean in both files (kept only if it has at least half the samples of
+        the fullest month in this job, the collector's guard).  Root only
+        (the partitioned feed bins on rank 0)."""
+        diag = getattr(self, "diagnostics", None)
+        acc = getattr(diag, "monthly_accum", None)
+        if acc is None or not getattr(diag, "monthly_means", False):
+            return
+        if getattr(self, "_mpi_rank", None) not in (None, 0):
+            return
+        tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
+               else f"{int(day):04d}_step{int(step)}")
+        path = self._output_dir / f"monthly_means_day_{tag}.npz"
+        try:
+            acc.save(path, sigma=np.asarray(self.sigma.sigma_full))
+        except Exception as exc:  # pragma: no cover - defensive I/O guard
+            # LOUD, never fatal: the checkpoint is already on disk.
+            logger.error(f"  Monthly means write FAILED for {path.name}: {exc}")
+            return
+        logger.info(f"  Monthly means: {path.name}")
+
     def _fv3_duo_column_rewrap(self, grid):
         """Re-wrap the column model on *grid* (same deck, same tracer
         names); the factory's model is discarded.  The state the driver
@@ -14730,6 +14798,7 @@ class ModelDriver:
                 "run without surface fluxes.")
         _sst_forcing = ((cfg.radiation != "none" or _sfc_bulk_coeffs is not None)
                         and self.get_sst_sic is not None)
+        _sst_day = None            # (nCells,) SST [K] of the last forcing day
         _sic_day = None            # (nCells,) ice fraction of the last forcing day
         _ice_skin_on = bool(getattr(cfg, "ice_skin_prognostic", False))
         if _ice_skin_on and not _sst_forcing:
@@ -15900,6 +15969,7 @@ class ModelDriver:
         _ts: dict[str, list] = {
             "days": [], "T_atm": [], "T_min": [], "T_max": [],
             "max_wind": [], "dry_mass_ps": [], "T_finite": [], "CWV": [],
+            "sst": [], "sic": [],
             "moisture_residual": [],
             # Energy-budget series (#1354/#1515): the MPAS lane runs the
             # EnergyBudgetTracker per diag step from self.model._sfc_diag.
@@ -17771,6 +17841,9 @@ class ModelDriver:
                 _ts["dry_mass_ps"].append(mean_ps)
                 _ts["T_finite"].append(T_finite)
                 _ts["CWV"].append(_cwv)
+                _sst_m, _sic_m = self._mpas_sst_sic_means(_sst_day, _sic_day)
+                _ts["sst"].append(_sst_m)
+                _ts["sic"].append(_sic_m)
                 # Energy-budget tracker on the MPAS lane (#1354/#1515).  The
                 # per-step INSTANTANEOUS fluxes are in self.model._sfc_diag
                 # (slot 0 sw_net_sfc, 1 lw_net_sfc [+into surface]; 3 rlut=
@@ -18149,6 +18222,7 @@ class ModelDriver:
                 # after the restart file: a failing diagnostic write never
                 # costs the checkpoint
                 self._write_momentum_budget(_ckpt_day, start_step + step + 1)
+                self._write_mpas_monthly_means(_ckpt_day, start_step + step + 1)
                 # Wallclock-aware clean exit for long HPC dependency chains --
                 # only on a physics-window boundary (see the restart guard).
                 if (start_step + step + 1) % PHYS_UPDATE_STEPS == 0:
@@ -18225,9 +18299,23 @@ class ModelDriver:
                  or self.save_checkpoint)(start_step + n_steps_total,
                                           _final_day)
                 self._write_momentum_budget(_final_day, start_step + n_steps_total)
+        # Zonal monthly means of a clean run, after any final checkpoint; a
+        # run ending ON the periodic cadence already wrote them there.
+        if run_status == "COMPLETED" and not (
+                CHECKPOINT_INTERVAL > 0
+                and n_steps_total % CHECKPOINT_INTERVAL == 0):
+            self._write_mpas_monthly_means(
+                START_DAY + n_steps_total * DT / 86400.0,
+                start_step + n_steps_total)
 
         elapsed = time.time() - t_start
         logger.info(f"MPAS run {run_status} in {elapsed:.1f}s")
+        # No interval fired: the writer synthesises one end-of-run row on
+        # root only, so the (collective) SST/SIC means are taken here, on
+        # every rank.
+        if not _ts["days"]:
+            _ts["sst"], _ts["sic"] = ([v] for v in self._mpas_sst_sic_means(
+                _sst_day, _sic_day))
         # One writer: ranks must not race on the shared timeseries.npz /
         # results.txt.  The published series are rank 0's.
         if getattr(self, "_mpi_rank", None) in (None, 0):
@@ -19237,6 +19325,9 @@ class ModelDriver:
                 # the run-mean precip the spectral loop passes (#2277)
                 **({"precip": ts["precip"]}
                    if len(ts.get("precip", ())) == 1 else {}),
+                # the MPAS loop's end-of-run SST / sea-ice means
+                **{k: ts[k] for k in ("sst", "sic")
+                   if len(ts.get(k, ())) == 1},
             }
             n = 1
         nan = np.full(n, np.nan, dtype=np.float64)
