@@ -1,0 +1,8 @@
+DIAGGATE k=0 global grad norm=4.304910e+01
+DIAGGATE k=1 global grad norm=2.954518e+01
+DIAGGATE k=2 global grad norm=5.144493e+18
+DIAGGATE k=3 global grad norm=4.491104e+15
+DIAGGATE k=4 global grad norm=3.291925e+04
+DIAGGATE k=5 global grad norm=5.775779e+04
+DIAGGATE k=6 global grad norm=2.190659e+09
+DIAGGATE k=7 global grad norm=4.599334e+05

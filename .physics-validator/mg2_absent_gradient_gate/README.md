@@ -225,3 +225,15 @@ tangent of call 7 1.41e6 (the onset column) -> 5.9e4 (another column, same
 before and after).  Probes: `probes/` (dump: `probe_wb_jvp_module_taps.py`
 with `DUMP_K`, `DUMP_DIR`, `DUMP_NLON=0`; replays: `replay_morrison_*.py`,
 `replay_gate_census.py`).
+
+Launch check on the real trainer (T63 L32, 16 GPUs, 8 rehearsal optimizer
+steps, same deck and data; `runs/launch_check_before_29718630.txt`,
+`runs/launch_check_after_29731794.txt`): global gradient norm per step
+
+| step | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| before | 43.0 | 29.5 | 5.1e18 | 4.5e15 | 3.3e4 | 5.8e4 | 2.2e9 | 4.6e5 |
+| after | 42.8 | 29.5 | 34.4 | 59.4 | 72.7 | 37.9 | 66.8 | 45.6 |
+
+The gate still fails, on one leaf of 115: `snow_collect_eff` (zero gradient
+behind a hard threshold; handling is the user's call).
