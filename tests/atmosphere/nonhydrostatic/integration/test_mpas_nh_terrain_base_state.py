@@ -207,14 +207,16 @@ def test_traced_terrain_metric_takes_the_terrain_path():
     cfg = MPASCompressibleEulerConfig()
     state = state._replace(
         theta_prime=state.theta_prime.replace(data=state.theta_prime.data + 0.5))
-    traced = jax.jit(lambda m: mpas_compressible_euler_slow_tendencies(
-        state, mesh, hc3, m, cfg).du_dt.data)(tm)
-    on = mpas_compressible_euler_slow_tendencies(
-        state, mesh, hc3, tm, cfg, terrain=True).du_dt.data
-    off = mpas_compressible_euler_slow_tendencies(
-        state, mesh, hc3, tm, cfg, terrain=False).du_dt.data
-    assert float(jnp.max(jnp.abs(on - off))) > 0.0
-    assert bool(jnp.allclose(traced, on, rtol=1e-12, atol=1e-15))
+    def tend(m, terrain=None):
+        return mpas_compressible_euler_slow_tendencies(
+            state, mesh, hc3, m, cfg, terrain=terrain).du_dt.data
+
+    # All three compiled, so only the path selection differs.
+    traced = jax.jit(tend)(tm)
+    on = jax.jit(lambda m: tend(m, True))(tm)
+    off = jax.jit(lambda m: tend(m, False))(tm)
+    assert float(jnp.max(jnp.abs(on - off))) > 1e-6
+    assert bool(jnp.all(traced == on))
 
 
 def test_base_state_differentiable_in_terrain_height():
