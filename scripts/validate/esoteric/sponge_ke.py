@@ -6,12 +6,12 @@ sigma_top), and returns no heat. The TRiSK cell kinetic energy (Ringler 2010 eq.
 the model's ``kinetic_energy_cell_3d``) is quadratic in the edge winds, so one step
 removes exactly (1 - exp(-2 k dt)) of each level's KE; this script reports that loss
 per second, mass-weighted with the hydrostatic layer dp/g and averaged over the sphere.
-Checkpoint winds are already damped, so this is the loss of the NEXT step from the
-saved state; the step that produced it removed expm1(2 k dt) of the saved KE instead,
-larger by 2 k dt ~ 1e-3 relative at 0.2/day and dt 225 s.
+It is a sponge-only estimate from the saved state: one sponge multiply applied to the
+checkpoint winds (which are already damped; undoing the last multiply instead would give
+expm1(2 k dt), larger by 2 k dt ~ 1e-3 relative at 0.2/day and dt 225 s).
 
 The mesh is regenerated from the run's grid.resolution (the MPAS lane builds it the
-same way; a run configured with any other grid is refused).
+same way); a non-MPAS grid or a run reading grid.mpas_mesh_file is refused.
 
 Usage: sponge_ke.py RUN_OUT_DIR DAY [DAY ...]
 """
@@ -75,6 +75,8 @@ def main(argv):
     dt = float(cfg["dycore"]["dt"])
     if cfg["grid"]["grid_type"] != "mpas":
         raise SystemExit(f"grid_type {cfg['grid']['grid_type']!r}: only generated MPAS meshes")
+    if cfg["grid"].get("mpas_mesh_file"):
+        raise SystemExit(f"grid.mpas_mesh_file {cfg['grid']['mpas_mesh_file']!r}: only generated meshes")
     level = int(cfg["grid"]["resolution"])
     prec = apply_run_precision(load_manifest(out))
     mesh = create_voronoi_mesh(level)

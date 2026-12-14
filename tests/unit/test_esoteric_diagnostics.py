@@ -602,6 +602,9 @@ def test_sponge_ke_loss_uniform_normal_wind_matches_hand_profile(mesh):
     ({"sponge_enabled": False, "grid": {"grid_type": "mpas", "resolution": 3}, "dycore": {"dt": 225.0}}, "sponge_enabled"),
     ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
       "grid": {"grid_type": "latlon", "resolution": 3}, "dycore": {"dt": 225.0}}, "grid_type"),
+    ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
+      "grid": {"grid_type": "mpas", "resolution": 3, "mpas_mesh_file": "x.nc"}, "dycore": {"dt": 225.0}},
+     "mpas_mesh_file"),
 ])
 def test_sponge_ke_cli_refuses_unmeasurable_runs(tmp_path, cfg, msg):
     import json
