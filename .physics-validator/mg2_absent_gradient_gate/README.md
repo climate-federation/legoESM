@@ -237,3 +237,27 @@ steps, same deck and data; `runs/launch_check_before_29718630.txt`,
 
 The gate still fails, on one leaf of 115: `snow_collect_eff` (zero gradient
 behind a hard threshold; handling is the user's call).
+
+## 7. Why `snow_collect_eff` carries no gradient (14 Dec, measured)
+
+Not the Rutledge-Hobbs threshold.  On this lane (MG2 snow, graupel on) the
+parameter is read only by `snow_to_graupel_pgsacw`, in the `rate` operand of
+`min(riming, rate)`.  Forward replay of the saved global state
+(`probes/rh_gate_census.py`, `probes/replay_pgsacw_census.py`,
+`probes/replay_pgsacw_reach.py`; `runs/rh_gate_census.txt`,
+`runs/pgsacw_census_29740686.txt`, `runs/pgsacw_reach_29740996.txt`):
+
+- the threshold (`q_s >= 1e-4` and `q_c >= 5e-4`) is met in 8 to 38 of 589824
+  cells per call (638 over the 27 calls);
+- in every one of them `rate` exceeds the riming it is capped by (112 cells
+  with riming, smallest ratio 69; 526 with no riming), so the minimum returns
+  the riming and the derivative with respect to the efficiency is exactly 0;
+- below the threshold, cells where `rate < riming` exist (about 3500 of 7400
+  riming cells per call), but the nearest is 1.09 decades (12x) below it and
+  none lies within one decade (3 calls).
+
+So smoothing the threshold over any width short of a decade gives the
+parameter no gradient.  codex claim review: single consumer CONFIRMED; the
+`rate` formula matches the WRF/SAM source including its `dt` (its units do not
+reduce to 1/s, inherited); it asked for the below-threshold measurement in
+the last bullet.  GLM unavailable (HTTP 429).

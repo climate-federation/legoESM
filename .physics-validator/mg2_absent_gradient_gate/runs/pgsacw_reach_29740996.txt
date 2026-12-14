@@ -1,0 +1,3 @@
+REACH seq  5 cells 589824 (copy checked on 27 gate-open cells) riming>0 7394 efficiency would matter (rate<riming) 3605, ties 0; of those within 0.1/0.3/1/2 decades of the threshold: 0/0/0/81; closest such cell is 1.09 decades below
+REACH seq 14 cells 589824 (copy checked on 29 gate-open cells) riming>0 7404 efficiency would matter (rate<riming) 3507, ties 0; of those within 0.1/0.3/1/2 decades of the threshold: 0/0/0/74; closest such cell is 1.36 decades below
+REACH seq 23 cells 589824 (copy checked on 32 gate-open cells) riming>0 7355 efficiency would matter (rate<riming) 3344, ties 0; of those within 0.1/0.3/1/2 decades of the threshold: 0/0/0/70; closest such cell is 1.35 decades below
