@@ -150,9 +150,10 @@ def test_the_wb_cam6_deck_excludes_the_option_unread_knobs():
 def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
     """The knobs the gradient-access gate found dead on this deck
     (2026-11-16/19, and seven more on 2026-12-07) leave the trainable set by
-    name: the structurally unread ones through the shared rule, five held at their library default by a
-    deck pin (incl. the McFarlane tendency clip).  The five two-moment-snow
-    knobs stay trainable (the lane now carries the snow number)."""
+    name: the structurally unread ones through the shared rule, six held at their library default by a
+    deck pin (incl. the McFarlane tendency clip and, since 2026-12-14, the
+    snow collection efficiency).  The other four two-moment-snow knobs stay
+    trainable (the lane now carries the snow number)."""
     import yaml
 
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
@@ -178,6 +179,7 @@ def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
                        "atm.turb.CLUBBParams.bv_efold"} | mg2_dead | mf_dead
     by_pin = {_CL + "pgam_max", _CL + "r_eff_liq",
               mor + "koop_s_hom_max", mor + "melt_rate",
+              mor + "snow_collect_eff",
               "atm.gwd.McFarlaneConfig.tndmax_per_day"}
     assert by_rule <= rule and not by_pin & rule
     assert by_pin <= _pinned_trainable_names(fixed)
@@ -194,7 +196,7 @@ def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
     dt_micro = float(deck["spectral"]["dt"]) / int(cl["cld_macmic_num_steps"])
     assert fixed["atm.micro.MorrisonConfig"]["melt_rate"] * dt_micro / 2 >= 1
     stay = {mor + f for f in ("fall_a_s", "lams_max", "snow_vent_f1",
-                              "snow_vent_f2", "snow_collect_eff")}
+                              "snow_vent_f2")}
     assert not stay & (rule | _pinned_trainable_names(fixed))
     assert stay <= {m.qualified_name for m in build_registry()}
 
