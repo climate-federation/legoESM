@@ -197,3 +197,24 @@ The stock enters as `jnp.clip(N_i, 0.0)`, whose derivative at the tie is 0.5,
 so the residue's derivative is `1 - 0.5 omsm = 0.5` instead of the right-hand
 `1 - omsm = 1e-5` (the left-hand one is 1).  In the saved call the incoming
 `N_i` tangent at that level was exactly 0, so this path carried nothing.
+
+Scope check (same saved state, all 589824 cells of call 7, forward replay
+with a spy on `div_gated_tangent`; `runs/gate_census_*`): cells where a gate
+is CLOSED while its limiter ACTS (ratio < 1.2, a real sink), and the largest
+sink in such a cell.
+
+| limiter | cells | largest sink |
+|---|---|---|
+| ice number (before the fix) | 32073 | 6.9e-2 #/kg/s |
+| ice deposition | 27 | 1.6e-25 kg/kg/s |
+| snow number | 208 | 3.1e-28 #/kg/s |
+| ice mass | 0 | - |
+
+Only the ice-number gate closed on live sinks; the other three close on
+absent hydrometeors, as designed, and keep their gates.  Whole-field replay
+of calls 1, 4, 7 with the fix (`runs/ni_limiter_field_replay-*`): primal
+unchanged (replay against the GPU dump to 1e-8), largest ice-number-tendency
+tangent of call 7 1.41e6 (the onset column) -> 5.9e4 (another column, same
+before and after).  Probes: `probes/` (dump: `probe_wb_jvp_module_taps.py`
+with `DUMP_K`, `DUMP_DIR`, `DUMP_NLON=0`; replays: `replay_morrison_*.py`,
+`replay_gate_census.py`).

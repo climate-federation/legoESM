@@ -1,0 +1,4 @@
+CENSUS seq  6 mg2_qi_conservation_ratio:2763 <- mg2_deposition_limiter:2733          cells   589824 gate closed   548134 closed+acting     27 (x>0:      0)  largest sink there 1.587e-25 x 0.000e+00 ratio 0.000e+00
+CENSUS seq  6 mg2_qi_conservation_ratio:2763 <- morrison_microphysics:1956           cells   589824 gate closed   204102 closed+acting      0 (x>0:      0)
+CENSUS seq  6 mg2_qi_conservation_ratio:2763 <- morrison_microphysics:1981           cells   589824 gate closed   190860 closed+acting  32073 (x>0:  18665)  largest sink there 6.897e-02 x 4.598e-80 ratio 6.666e-79
+CENSUS seq  6 mg2_snow_number_limiter:1603 <- morrison_microphysics:2021             cells   589824 gate closed   210592 closed+acting    208 (x>0:     24)  largest sink there 3.066e-28 x 0.000e+00 ratio 0.000e+00
