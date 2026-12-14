@@ -144,6 +144,11 @@ def main():
               f"({sum(rec[k]['n_not_bitwise'] == 0 for k in OUT_KEYS)}/{len(OUT_KEYS)} arrays bitwise; "
               f"coefs mismatched {coef_bad}; worst {worst} n={rec[worst]['n_not_bitwise']} "
               f"max_rel={rec[worst]['max_rel']:.3e} max_ulp={rec[worst]['max_ulp']})")
+        if not ok:  # where: first differing (cell, level) per array, 0-based
+            for k in OUT_KEYS:
+                ne = np.argwhere(out[k].view(np.int64) != z[f"out_{k}"].view(np.int64))
+                if ne.size:
+                    print(f"    {k}: {len(ne)} differ, first {[tuple(int(i) for i in e) for e in ne[:6]]}")
     if n_cases == 0:
         all_ok = False
     print(f"RESULT port-vs-oracle ({n_cases} graupel fixtures, libm_exp={a.libm_exp}): "
