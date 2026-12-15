@@ -1701,6 +1701,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "unchanged. Six faces, fp64, hydrostatic; checkpoints/ERA5 IC "
               "not yet (M4/M5)."))
     parser.add_argument(
+        "--w-limiter-heat-return", action=argparse.BooleanOptionalAction,
+        default=True, help="Return FV3 NH remap limiter KE as column heat (#2857).")
+    parser.add_argument(
         "--fv3-duo-fill", action="store_true", default=False,
         help=("fv3_duo: FV3's own tracer positivity in the vertical remap "
               "(fv_mapz fill -> fillz column borrow). Default off = the "
@@ -3391,6 +3394,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         fv3_duo_window_pad=args.fv3_duo_window_pad,
         column_lane=args.column_lane,
         fv3_duo_fill=args.fv3_duo_fill,
+        w_limiter_heat_return=args.w_limiter_heat_return,
         fv3_duo_nord=args.fv3_duo_nord,
         fv3_duo_d4_bg=args.fv3_duo_d4_bg,
         fv3_duo_vtdm4=args.fv3_duo_vtdm4,
