@@ -61,15 +61,17 @@ def horizontal():
     from types import SimpleNamespace
     from legoesm.grids.conservative_regrid_cubedsphere import make_latlon_to_cube_weights
     iw=make_latlon_to_cube_weights(grid,SimpleNamespace(grid_shape_2d=clon.shape,grid_lon=clon,grid_lat=clat))
-    return clon,clat,grid,fw,iw
+    return clon,clat,grid,fw,iw,mod._solid_body
 
 
 def test_roundtrip_constant_nonconstant_and_missing_support(horizontal):
-    clon,clat,grid,fw,iw=horizontal
+    clon,clat,grid,fw,iw,solid_body=horizontal
     const=np.full((clon.size,2),3.5)
     fields={k:const.copy() for k in r5.remap.LEVEL_VARS};fields['ps']=const[:,0]
     # Cartesian-vector path needs a real vector, not two constant components.
-    fields['u']=np.cos(clat).ravel()[:,None]*np.ones((1,2));fields['v']=np.zeros_like(const)
+    u,v=solid_body(clon,clat,(1.,0.,0.))
+    fields['u']=u.ravel()[:,None]*np.ones((1,2))
+    fields['v']=v.ravel()[:,None]*np.ones((1,2))
     result=r5.roundtrip(fields,clon,clat,grid,fw,iw)
     np.testing.assert_allclose(result['t'],const,atol=1e-12)
     assert np.max(abs(result['u']-fields['u']))<.03

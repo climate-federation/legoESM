@@ -226,6 +226,7 @@ def analyze(root, handoff):
     raw_paths = [Path(p).parent.parent / Path(p).parent.name.removesuffix('_gauss384') / Path(p).name
                  for p in (selected[i] for i in (0,7,14,22))]
     raw_static_path = raw_paths[0].parent/'grid_static.npz'
+    immutable[str(raw_static_path)]=digest(raw_static_path)
     static = np.load(raw_static_path)
     n = int(round(np.sqrt(len(static['area_m2'])/6))); assert n == 192
     clon = np.deg2rad(static['lon_deg']).reshape(6,n,n)
@@ -240,7 +241,6 @@ def analyze(root, handoff):
     horizontal = np.zeros((len(channels),4)) # weight, squared-error, squared-change, original weight
     native = np.zeros((6,13,5)) # supported thickness-area, error2, target1,target2,total thickness-area
     layouts, cast_rows = [], []
-    immutable[str(raw_static_path)]=digest(raw_static_path)
     native_pins = {}
     for path in raw_paths:
         native_pins[str(path)] = store_digest(path)
