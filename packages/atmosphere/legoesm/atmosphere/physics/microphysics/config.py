@@ -31,6 +31,7 @@ from legoesm.core.conservation import CONDENSATE_TRACERS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
+from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig
 from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import IFSCloudscConfig
 from legoesm.atmosphere.physics.microphysics.sdm.config import SDMConfig
 
@@ -165,6 +166,15 @@ HARD_SAT_GUARD_EXEMPT = {
         "opt-in guard has no gSAM counterpart: setting it raises (oracle port "
         "2026-10-20; the guard fields stay on SeifertBehengConfig at their "
         "standard defaults)."
+    ),
+    "icon_graupel": (
+        "icon_graupel.py::icon_graupel_microphysics calls "
+        "saturation_adjustment_gsam (gSAM's satadj_liquid, a Newton solve onto "
+        "the liquid saturation curve that condenses AND evaporates) after the "
+        "graupel scheme, as ICON's driver runs its own satad after "
+        "graupel_run, so the state never leaves the call super-saturated "
+        "w.r.t. liquid. IconGraupelConfig carries no guard fields (user "
+        "2026-12-15: the repo adjustment, no second one)."
     ),
     "none": (
         "microphysics='none' has NO scheme function at all -- "
@@ -1381,7 +1391,7 @@ class MicrophysicsConfig(NamedTuple):
     scheme : str
         Active scheme: "kessler", "sundqvist", "seifert_beheng",
         "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-        "ifs_cloudsc", or "none".
+        "ifs_cloudsc", "icon_graupel", or "none".
     kessler : KesslerConfig
     sundqvist : SundqvistConfig
     seifert_beheng : SeifertBehengConfig
@@ -1401,6 +1411,9 @@ class MicrophysicsConfig(NamedTuple):
     ifs_cloudsc : IFSCloudscConfig
         OpenIFS 49r1 CLOUDSC (prognostic cloud fraction; MPAS column lane,
         with the faithful IFS convection).
+    icon_graupel : IconGraupelConfig
+        ICON NWP one-moment graupel (gscp_graupel, release-2026.10) between
+        two repo saturation adjustments (icon_graupel_microphysics).
     """
     scheme: str = "none"
     kessler: KesslerConfig = KesslerConfig()
@@ -1413,6 +1426,7 @@ class MicrophysicsConfig(NamedTuple):
     fast_sbm: FastSBMConfig = FastSBMConfig()
     ml_emulator: MicrophysicsMLEmulatorConfig = MicrophysicsMLEmulatorConfig()
     ifs_cloudsc: IFSCloudscConfig = IFSCloudscConfig()
+    icon_graupel: IconGraupelConfig = IconGraupelConfig()
 
 
 def apply_microphysics_experiment_flags(

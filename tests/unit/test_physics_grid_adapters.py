@@ -246,6 +246,7 @@ class TestKernelRegistries:
         expected = {
             "kessler", "sundqvist", "seifert_beheng", "morrison",
             "thompson", "p3", "sdm", "fast_sbm", "ml_emulator", "ifs_cloudsc",
+            "icon_graupel",
         }
         assert expected == set(MICROPHYSICS_REGISTRY.keys())
 

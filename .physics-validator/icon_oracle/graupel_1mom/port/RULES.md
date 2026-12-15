@@ -372,3 +372,54 @@ satad would lack ICON's liquid saturation adjustment.  Design question to the us
 (codex review of this record: wording narrowed from "never forms cloud water").
 V41 follow-up issue for the open minor items (runner, stale anchors, shedding fixture,
 dtype guard on t).
+
+## Wiring: repo satad -> graupel -> repo satad (2026-12-15)
+
+User V40 answer: option 1 (satad -> graupel -> satad, ICON's driver order), then
+override the same day: "Use our saturation adjustment - no redundancy" -- the repo's
+`_warm_rain.saturation_adjustment_gsam`, reused unchanged; ICON `satad_v_3D` is NOT
+ported and NOT added to the oracle (it was already compiled into liboracle.so for the
+satad fixtures; `port/sequence_gap.py` only calls it to measure the KNOWN DIFFERENCE).
+Driver source spans: satad #1 mo_nh_interface_nwp.f90:672-708, graupel_run
+mo_nwp_gscp_interface.f90:469-510 (qnc_s :276-325, zninc Cooper :342-411), satad #2
+:1010-1041.  Backend: `icon_graupel.icon_graupel_microphysics`.
+
+V42 batch (author / GLM glm-5.4 / codex low effort):
+- Q1 satad function `saturation_adjustment_gsam` (Newton state adjustment, liquid only,
+  like ICON's) -- a/a/a.
+- Q2 its smooth switches as three IconGraupelConfig fields with MorrisonConfig's names
+  and user-approved defaults (1e4, 1e4, 100 Pa) -- a/a/a.
+- Q3 graupel heat capacity (ICON passes l_cv=.TRUE.): author d (field, default False:
+  cp like the repo satad), GLM c (field, default True), codex a (hard True).  No letter
+  majority; per axis: field (author, GLM) vs hard (codex) -> field; default True (GLM,
+  codex) vs False (author) -> True.  Result: `l_cv: bool = True`.
+- Q4 qi0, qc0, ithermo_water as IconGraupelConfig fields with ICON namelist defaults
+  (0, 0, 0) -- a/a/a.
+- Q5 qnc = ICON cloud_num 200e6 (icpl_aero_gscp = 0) -- a/a/a.
+- Q6 zninc = ICON Cooper on the post-satad-1 temperature (icpl_aero_ice = 0) -- a/a/a.
+- Q7 k_start = 0, all levels (kstart_moist is a grid index the column interface does
+  not carry) -- a/a/a.
+- Q8 precipitation = prr + prs + pri + prg (ICON's prec_gsp_rate omits ice),
+  precip_frozen = prs + pri + prg -- a/a/a.
+- Q9 scheme name "icon_graupel" -- a/a/a.
+- Q10 minimum tracer slots 6 -- a/a/a.
+- Q11 satad #1 inside the scheme call, immediately before graupel (ICON runs
+  turbulence/surface in between; KNOWN DIFFERENCE) -- a/a/a.
+- Q12 p_full passed to graupel unchanged after satad #1 (ICON rescales exner and
+  rediagnoses p; KNOWN DIFFERENCE) -- a/a/a.
+- Q13 offer icon_graupel in run_amip (and so run_coupled, which shares the parser) and
+  add it to run_coupled's _SPECTRAL_HEAVY_MICRO -- a/a/a.
+- Q14 tracker denominator unchanged; ICON satad routines marked "not ported -- replaced
+  by repo saturation_adjustment_gsam (user 2026-12-15)" -- a/a/a.
+
+Measured while wiring (probe `port/scheme_closure_probe.py`, srun on g001 at the
+uncommitted state; re-run in the test job):
+- ICON's graupel does not close the column water budget in one call: the surface rate
+  is the mean of the old and new fluxes (gscp_graupel.f90:1430,
+  `prr_gsp = 0.5*(qrg*rhog*zvzr + zpkr)`).  Hard limit = the oracle bitwise on these
+  fixtures: column residual / column water up to 7.3e-3 (base), 0.116 (dt180).  Hence the
+  conservation test asserts that the two adjustments add nothing to graupel's own
+  residual, not exact closure.
+- Full call, default config, |water residual| / column water <= 1.3e-3 (1.7e-3 dt180);
+  with l_cv=False the column c_pd T - L q budget closes to 6e-5 of sum c_pd T
+  (2.8e-3 with ICON's l_cv=True: cv heating inside a cp budget).

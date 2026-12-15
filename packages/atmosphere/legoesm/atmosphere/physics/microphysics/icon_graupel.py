@@ -184,6 +184,8 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.smooth import (max_rel, min_rel, positive_part_rel, smooth_max_c1, smooth_min_c1,
                                  step_rel, validate_smoothing_width)
+from legoesm.atmosphere.physics.microphysics._warm_rain import saturation_adjustment_gsam
+from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
 __physics_contract__ = {
     "summary": (
@@ -240,6 +242,11 @@ __param_spec__ = {
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "qi0": "ICON driver namelist input (mo_nwp_phy_nml); tiers/bounds pending, as the tune_* fields (vote V42 Q4)",
+            "qc0": "ICON driver namelist input (mo_nwp_phy_nml); tiers/bounds pending, as the tune_* fields (vote V42 Q4)",
+            "gsam_satadj_excess_sharpness": "numerics: smooth-switch sharpness (RULE 5), MorrisonConfig's field and value (user 2026-10-21)",
+            "gsam_satadj_qc_floor_sharpness": "numerics: smooth-switch sharpness (RULE 5), MorrisonConfig's field and value (user 2026-10-21)",
+            "gsam_satadj_p_min_width_pa": "numerics: smooth-switch width (RULE 5), MorrisonConfig's field and value (user 2026-10-21)",
         },
         "params": {},
     },
@@ -293,6 +300,8 @@ _GSC_LOG_BASE = 10.0                # graupel zlog_10 = LOG(10.0)
 _ZCRIM_G, _ZRIMEXP_G, _ZCAGG_G, _ZASMEL = 4.43, 0.94878, 2.46, 2.95e3
 _ZEXPSEDG, _ZVZ0G, _ZTCRIT = 0.217, 12.24, 3339.5
 _COOPER_A, _COOPER_B = 5.0, 0.304             # fxna_cooper (Cooper 1986)
+# --- ICON NWP driver (mo_nwp_gscp_interface.f90) inputs of graupel_run ---
+_ICON_CLOUD_NUM = 200.0e6   # gscp_data.f90:86 cloud_num, the qnc of icpl_aero_gscp = 0 (vote V42 Q5)
 _ZCSDEP0, _ZCIDEP0, _ZCSLAM0 = 3.367e-2, 1.3e-5, 1.0e10
 _N0S_TC_MAX, _N0S_TC_MIN, _N0S_NNR, _N0S_FAC = 0.0, -40.0, 3.0, 13.50
 _N0S_LO_FAC, _N0S_HI_FAC, _N0S_MAX, _N0S_MIN = 0.5, 1.0e2, 1.0e9, 1.0e6
@@ -335,6 +344,18 @@ class IconGraupelConfig(NamedTuple):
     limiter_rel_width: float = 0.01        # MIN/MAX limiters: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01  # MAX(0, x) clips: C1 band width*(sum |terms| of x)
     comparison_rel_width: float = 0.01     # a > b / sign tests: C1 step over width*(|a|+|b|)
+    # graupel_run arguments ICON's NWP driver passes (mo_nwp_gscp_interface.f90:471-510),
+    # used by icon_graupel_microphysics only; defaults = ICON namelist defaults (vote V42 Q3/Q4).
+    qi0: float = 0.0                       # cloud-ice threshold of ice autoconversion [kg/kg]
+    qc0: float = 0.0                       # cloud-water threshold of autoconversion [kg/kg]
+    ithermo_water: int = 0                 # 0 = constant latent heats (mo_nwp_phy_nml)
+    l_cv: bool = True                      # True = heat capacity cv (ICON NWP); False = cp
+    # The repo saturation adjustment run before and after graupel (user 2026-12-15:
+    # _warm_rain.saturation_adjustment_gsam; vote V42 Q1/Q2): MorrisonConfig's fields,
+    # names and user-approved (2026-10-21) defaults.  Hard limit = inf, inf, 0.
+    gsam_satadj_excess_sharpness: float = 1.0e4   # saturation step, on (q_t - q_s)/q_sat [-]
+    gsam_satadj_qc_floor_sharpness: float = 1.0e4  # positivity, on T1 - T_l [1/K]
+    gsam_satadj_p_min_width_pa: float = 100.0     # on/off, p >= 5000 Pa gate width [Pa]
 
 
 class IconGraupelFields(NamedTuple):
@@ -1175,3 +1196,78 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
             tend = _fmax(dq, lo) if sw.w["positive_part_rel_width"] > 0 else _fmax(lo, dq)
             upd[f"ddt_tend_{q}"] = getattr(f, f"ddt_tend_{q}").at[cs, ks].set(tend)
     return f._replace(**upd)
+
+
+def icon_graupel_microphysics(
+    T: jax.Array,
+    q_v: jax.Array,
+    hydrometeors: HydrometeorState,
+    p_full: jax.Array,
+    p_half: jax.Array,
+    rho: jax.Array,
+    dz: jax.Array,
+    dt: float,
+    config: IconGraupelConfig = IconGraupelConfig(),
+) -> MicrophysicsOutput:
+    """The ``microphysics="icon_graupel"`` backend: saturation adjustment ->
+    ``graupel_run`` -> saturation adjustment, the order ICON's NWP driver runs
+    them (satad #1 ``mo_nh_interface_nwp.f90:672-708``, ``graupel_run``
+    ``mo_nwp_gscp_interface.f90:469-510``, satad #2 ``:1010-1041``).
+
+    Both adjustments are the repo's :func:`_warm_rain.saturation_adjustment_gsam`
+    (user decision 2026-12-15), with ``config.gsam_satadj_*``; graupel runs with
+    :func:`icon_graupel_widths` of ``config``.  ``graupel_run`` gets what the
+    driver passes with the namelist defaults: ``qnc`` = ``cloud_num``
+    (``icpl_aero_gscp = 0``), ``zninc`` = Cooper on the adjusted temperature
+    (``icpl_aero_ice = 0``, :342-411), all columns and levels, ``l_cv``,
+    ``qi0``, ``qc0`` and ``ithermo_water`` from ``config``, no LHN flux, no
+    tendency diagnostics.  ``hydrometeors.N_*`` and ``p_half`` are not read.
+
+    Precipitation = rain + snow + ice + graupel surface fluxes (all the water
+    leaving the column; ICON's ``prec_gsp_rate`` leaves out ice, vote V42 Q8);
+    ``precip_frozen`` = snow + ice + graupel.
+
+    KNOWN DIFFERENCE vs ICON's sequence (vote V42 Q11/Q12; measured against the
+    compiled ICON satad -> graupel -> satad in ``port/RULES.md``): ICON's satad
+    adjusts at constant density with ``cvd`` and ``qsat_rho``, the repo's at
+    constant pressure with ``c_pd`` and the repo saturation curve (with a
+    ``p < 5000 Pa`` gate ICON does not have); ICON runs turbulence and surface
+    between satad #1 and graupel and rediagnoses the pressure after satad #1
+    (this call passes ``p_full`` unchanged); ICON's moist physics starts at
+    ``kstart_moist`` (``htop_moist_proc`` = 22.5 km), this call at the top.
+    """
+    del p_half
+    sat = dict(excess_sharpness=config.gsam_satadj_excess_sharpness,
+               qc_floor_sharpness=config.gsam_satadj_qc_floor_sharpness,
+               p_min_width_pa=config.gsam_satadj_p_min_width_pa)
+    t1, qv1, qc1 = saturation_adjustment_gsam(T, q_v, hydrometeors.q_c, p_full, **sat)
+    ncol = T.shape[0]
+    z2, z1 = jnp.zeros_like(T), jnp.zeros((ncol,), T.dtype)
+    fields = IconGraupelFields(
+        dz=dz, t=t1, p=p_full, rho=rho, qv=qv1, qc=qc1, qi=hydrometeors.q_i,
+        qr=hydrometeors.q_r, qs=hydrometeors.q_s, qg=hydrometeors.q_g,
+        qnc=jnp.full((ncol,), _ICON_CLOUD_NUM, T.dtype), qnc3d=None,
+        zninc=_COOPER_A * jnp.exp(_COOPER_B * (constants.T_freeze - t1)),
+        prr_gsp=z1, prs_gsp=z1, pri_gsp=z1, prg_gsp=z1, qrsflux=z2,
+        ddt_tend_t=z2, ddt_tend_qv=z2, ddt_tend_qc=z2, ddt_tend_qi=z2,
+        ddt_tend_qr=z2, ddt_tend_qs=z2)
+    g = icon_graupel(fields, icon_graupel_coefficients(config), zdt=dt, qi0=config.qi0,
+                     qc0=config.qc0, iv_start=0, iv_end=ncol, k_start=0, use3dcdnc=False,
+                     l_cv=config.l_cv, ldass_lhn=False, ldiag_ttend=False, ldiag_qtend=False,
+                     ithermo_water=config.ithermo_water,
+                     lvariable_rain_n0=config.lvariable_rain_n0,
+                     widths=icon_graupel_widths(config))
+    t2, qv2, qc2 = saturation_adjustment_gsam(g.t, g.qv, g.qc, p_full, **sat)
+    frozen = g.prs_gsp + g.pri_gsp + g.prg_gsp
+    return MicrophysicsOutput(
+        dT_dt=(t2 - T) / dt,
+        dq_v_dt=(qv2 - q_v) / dt,
+        dq_c_dt=(qc2 - hydrometeors.q_c) / dt,
+        dq_r_dt=(g.qr - hydrometeors.q_r) / dt,
+        dq_i_dt=(g.qi - hydrometeors.q_i) / dt,
+        dq_s_dt=(g.qs - hydrometeors.q_s) / dt,
+        dq_g_dt=(g.qg - hydrometeors.q_g) / dt,
+        dN_c_dt=z2, dN_r_dt=z2, dN_i_dt=z2,
+        precipitation=g.prr_gsp + frozen,
+        precip_frozen=frozen,
+    )

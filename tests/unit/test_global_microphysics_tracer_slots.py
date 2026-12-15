@@ -34,6 +34,7 @@ def _cfg(microphysics: str) -> ExperimentConfig:
         "p3",
         "seifert_beheng",
         "fast_sbm",
+        "icon_graupel",
     ),
 )
 def test_global_model_driver_allocates_min_microphysics_tracer_slots(

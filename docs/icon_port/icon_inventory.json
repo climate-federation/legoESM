@@ -279,7 +279,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
    },
    {
     "file": "src/atm_phy_schemes/mo_satad.f90",
@@ -288,7 +289,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
    }
   ],
   "nwp_2mom_seifert_beheng": [

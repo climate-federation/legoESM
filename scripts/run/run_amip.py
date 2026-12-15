@@ -2053,7 +2053,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--microphysics", type=str, default="sundqvist",
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
-                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc"])
+                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc",
+                                 "icon_graupel"])
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
