@@ -676,7 +676,7 @@ _QC0_LINE = ('    qc_ge_qc0 = sw.gt("presence_rel_width", qcg >= c["qc0"], qcg -
 _PRES_FORMS = {
     "abs": '        return self.gt("presence_rel_width", hard, q - floor, 1.0)\n',
     "absmax": ('        return self.gt("presence_rel_width", hard, q - floor, '
-               'jnp.maximum(1.0, 0.01 * floor / self.w["presence_rel_width"]))\n'),
+               'jnp.maximum(1.0, 0.01 * floor / max(self.w["presence_rel_width"], 1e-300)))\n'),
 }
 _PRES_CANDS = {"rel0.01": ("rel", 0.01), "abs1e-10": ("abs", 1e-10), "abs1e-9": ("abs", 1e-9),
                "abs1e-8": ("abs", 1e-8), "absmax1e-9": ("absmax", 1e-9)}
