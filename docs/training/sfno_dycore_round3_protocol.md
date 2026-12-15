@@ -96,3 +96,14 @@ interior. No manifest/figures produced by that job. Correct the implementation
 by reserving 49 h per remaining rotating-hour start and projecting each target
 onto the feasible hour lattice. Keep the 48 h minimum, 72 h boundary margin,
 counts and hour balance unchanged. This is a feasibility bug, not a relaxed bar.
+
+Before producing the manifest, replace the proposed every-fourth-index shifted
+selection: a ~201-index stride can alias the base's rotating 24-hour sequence.
+Candidate selection instead uses scipy's assignment solver: 50 slots per shift,
+each with a fixed cyclic hour and season, matched to 50 distinct training years;
+exclude all already used parent timestamps. Minimize a cost preferring less-used
+years across shifts, then distance to an evenly spaced index target. This keeps
+200 distinct parents; per shift hour counts are 2/3, season counts 12/13 and
+yearly counts 0/1. Exact monthly counts are reported, not forced equal for N=50.
+These are pending detail votes, not an independence claim. New control asserts
+these balance properties before exporting any dates.

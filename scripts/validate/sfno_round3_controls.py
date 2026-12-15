@@ -89,6 +89,42 @@ def validate_dates(rows):
     return gaps
 
 
+def shifted_dates(dates):
+    """50 distinct parents/shift: 24-hour and season quotas, unique years.
+
+    Use scipy's existing assignment solver rather than implement a matching
+    algorithm. Each slot fixes an hour/season; a year can fill only one slot
+    per shift. Previously used parent timestamps cannot be selected again.
+    """
+    from scipy.optimize import linear_sum_assignment
+    years = np.array([int(str(t)[:4]) for t in dates])
+    months = np.array([int(str(t)[5:7]) for t in dates])
+    hours = np.array([int(str(t)[11:13]) for t in dates])
+    seasons = (months % 12) // 3
+    unique_years = np.unique(years)
+    used, year_use, result = set(), Counter(), {}
+    for j, shift in enumerate(SHIFTS):
+        costs = np.full((50, len(unique_years)), np.inf)
+        choices = {}
+        for slot in range(50):
+            hour, season = (slot + j * 6) % 24, (slot + j) % 4
+            target = slot * (len(dates) - 1) / 49
+            candidates = np.flatnonzero((hours == hour) & (seasons == season))
+            for yi, year in enumerate(unique_years):
+                available = [i for i in candidates if years[i] == year and i not in used]
+                if available:
+                    i = min(available, key=lambda i: abs(i - target))
+                    choices[slot, yi] = i
+                    costs[slot, yi] = year_use[int(year)] * len(dates) + abs(i - target)
+        slots, assigned = linear_sum_assignment(costs)
+        indices = [choices[s, y] for s, y in zip(slots, assigned)]
+        assert len(indices) == 50
+        used.update(indices)
+        year_use.update(int(years[i]) for i in indices)
+        result[shift] = np.sort(dates[indices])
+    return result
+
+
 def write_csv(path, rows):
     with path.open('w') as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -99,10 +135,8 @@ def write_csv(path, rows):
 def date_manifest(root, base):
     dates = candidate_dates()
     rows = [dict(split='train', shift_k=0, start=str(t), source_paths=[]) for t in dates]
-    selected = np.rint(np.linspace(0, len(dates) - 1, 200)).astype(int)
-    for j, shift in enumerate(SHIFTS):
-        rows += [dict(split='train', shift_k=shift, start=str(dates[i]), source_paths=[])
-                 for i in selected[j::4]]
+    for shift, parents in shifted_dates(dates).items():
+        rows += [dict(split='train', shift_k=shift, start=str(t), source_paths=[]) for t in parents]
     held = {}
     inventory = {}
     for shift in (0, *SHIFTS):

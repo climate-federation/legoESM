@@ -383,6 +383,9 @@ def main(argv=None):
                 raise SystemExit("--resume: partial skips an unpublished epoch")
             model, opt_state, progress = model_p, opt_p, p
             print(f"[RESUME] partial epoch {first} next sample {int(p['next_sample'])}", flush=True)
+        # A stale rolling state must not retain an extra network/Adam copy
+        # throughout the resumed run (especially at the medium model size).
+        del model_p, opt_p, p
 
     def loss_of(m, x, y, w):
         return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)

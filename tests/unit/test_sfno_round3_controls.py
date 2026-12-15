@@ -15,6 +15,16 @@ def test_candidate_exact_counts_spacing_years_hours_and_planted_violations():
         c = Counter(labels)
         assert max(c.values()) - min(c.values()) <= 1
     assert len(Counter(str(t)[11:13] for t in dates)) == 24
+    shifts = controls.shifted_dates(dates)
+    assert len(set(str(t) for a in shifts.values() for t in a)) == 200
+    for shift, selected in shifts.items():
+        assert len(selected) == 50 and set(selected) <= set(dates)
+        assert len({str(t)[:4] for t in selected}) == 50
+        for labels in ([str(t)[11:13] for t in selected],
+                       [(int(str(t)[5:7]) % 12) // 3 for t in selected]):
+            c = Counter(labels)
+            assert max(c.values()) - min(c.values()) <= 1
+        assert len({str(t)[11:13] for t in selected}) == 24
     for change in ('leakage', 'short_gap', 'duplicate', 'boundary', 'orphan'):
         bad = deepcopy(rows)
         if change == 'leakage':
