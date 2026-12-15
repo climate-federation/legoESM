@@ -76,3 +76,20 @@ def test_dispatch_and_zero_radius():
     assert float(K[1]) == 0.0
     assert np.all(np.isfinite(np.asarray(jax.grad(
         lambda a: hall_beheng_kernel(a, jnp.asarray(1.0e-5), jnp.asarray(0.01)))(jnp.asarray(2.0e-5)))))
+
+
+def test_known_table_boundaries_and_fixed_air():
+    from legoesm.atmosphere.physics.microphysics.sdm import kernels as k
+
+    assert float(k._HALL_BEHENG_DATA.min()) == 0.0016
+    np.testing.assert_array_equal(k._HALL_BEHENG_E[1:, 1:], k._HALL_BEHENG_DATA)
+    assert np.all(k._HALL_BEHENG_E[0] == 0.001)
+    for R in (300e-6, 800e-6):
+        E = float(hall_beheng_kernel(jnp.asarray(R), jnp.asarray(0.05 * R),
+                                     jnp.asarray(1.0))) / (np.pi * (1.05 * R)**2)
+        assert E == pytest.approx(0.96, rel=1e-12)
+    cfg = SDMConfig(terminal_velocity="beard1976")
+    v = [float(terminal_velocity(jnp.asarray(50e-6), rho, p, T, cfg))
+         for rho, p, T in ((1.225, 101325., 293.15), (0.9, 80000., 280.))]
+    assert v[0] == v[1] == pytest.approx(0.2492461225933794, rel=1e-12)
+    print(f"native table floor delta=0; padded edge E=0.001; air-response dv={v[1]-v[0]}")

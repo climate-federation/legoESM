@@ -339,6 +339,9 @@ def parse_args():
                         "tuner's input) from the recorded prof series + RF01 radiative "
                         "forcing and write it to this path")
     args = p.parse_args()
+    if args.lagrangian_sdm and (args.budget or args.rad_every != 1 or args.micro_every != 1):
+        p.error("--lagrangian-sdm does not support --budget, --rad-every != 1, "
+                "or --micro-every != 1")
     # The frame label follows the case unless it was given explicitly. The old
     # literal default meant the ONE field that identifies a reference was wrong
     # precisely when it mattered: `--case astex` produced 6 h of genuine ASTEX
@@ -406,8 +409,9 @@ def build(args, dtype):
     # SAM soundings give q as a MIXING RATIO (SAM's qsatw = 0.622 e/(p - e)); legoESM's
     # microphysics (gSAM satadj_liquid port, M2005, Morrison) treats q_v as SPECIFIC
     # humidity. Convert, and saturation-adjust the IC on the specific-humidity curve
-    # below, so the first microphysics call does not condense extra cloud (it added
-    # ~15 g/m^2 of LWP on RF02 when the IC used the mixing-ratio curve).
+    # below. This fixes the humidity convention only: Gaussian theta noise is
+    # added AFTER adjustment, so it can still trigger a first-step LWP change.
+    # No quantitative first-step LWP reduction is certified here.
     qt_mr = np.interp(z_c, z_snd, np.asarray(snd.q_v))        # q_t mixing ratio [kg/kg]
     qt_prof = qt_mr / (1.0 + qt_mr)                           # q_t specific humidity [kg/kg]
     u_prof = np.interp(z_c, z_snd, np.asarray(snd.u))
@@ -842,29 +846,10 @@ def _emit_suite_artifact(args, forc, rad_tend, subsidence_w, out_path):
           f"({nt} frames, {z.size} levels, sgs={sgs}) -> {out_path}")
 
 
-def _run_lagrangian_sdm(args, dtype, g, st, ref, forc, lw_tend, w_ls, ddz_up,
-                        spc, spf, tau_sp):
-    """The stratocumulus decks with the persistent advected Lagrangian SDM
-    (run_bomex_les.run_lagrangian_sdm's coupling) in place of the Eulerian
-    microphysics.  Differences from that BOMEX path, all forced by the
-    stratocumulus IC/forcing:
-
-    * the IC cloud layer is SATURATED (q_c from the sat-adjusted θ_l sounding),
-      so super-droplets in cloudy levels start at the radius that carries the
-      level-mean q_c at the case N_c (``args.n_c_m3`` = the SDM aerosol number):
-      the run starts from the same cloud as the bulk runs, not from a
-      supersaturation burst on dry aerosol;
-    * subsidence w_ls = −D·z acts on θ and q_v (the q_c/q_r slots are particle
-      diagnostics) and DISPLACES the particles by w_ls·dt, so the liquid feels the
-      same large-scale descent the bulk q_t does;
-    * collision kernel + fall speed default to McSnow's (hall_beheng, beard1976);
-    * Stevens LW reads the particle-diagnosed q_c from the tracers, as in bulk;
-    * operator order: dynamics + SDM (one call), then subsidence, LW, sponge (the
-      bulk step applies subsidence + LW before its microphysics).
-    """
+def _initialize_sdm_cloud(args, dtype, g, st, ref):
+    """Seed the existing SDM spectrum and conserve water and moist enthalpy."""
     n_cells = g.cfg.nx * g.cfg.ny * g.cfg.nz
     n_sd = int(args.sdm_sd_per_cell) * n_cells
-    dt0 = float(args.dt)
     k_init, k_aero = jax.random.split(jax.random.PRNGKey(args.sdm_seed))
     dry_r = sample_lognormal_radius(
         k_aero, n_sd, float(args.sdm_dry_radius), float(args.sdm_aerosol_geom_std),
@@ -897,8 +882,47 @@ def _run_lagrangian_sdm(args, dtype, g, st, ref, forc, lw_tend, w_ls, ddz_up,
         assignment=sdm_cfg.lagrangian_diagnostic_assignment)
     print(f"  SDM IC: LWP bulk {float(jnp.sum(jnp.mean(qc0_bulk, (0, 1)) * rho) * g.dz * 1e3):.1f}"
           f" vs particles {float(jnp.sum(jnp.mean(q_c0 + q_r0, (0, 1)) * rho) * g.dz * 1e3):.1f} g/m²")
-    st = st._replace(tracers=set_diagnostic_liquid_tracers(st.tracers, q_c0, q_r0))
+    # Positive dq is condensation: debit vapor and release latent heat.
+    # Reconcile locally against the SAME CIC diagnostics used by the coupling;
+    # this includes aerosol liquid and the perturbed 3-D bulk cloud, not just
+    # its level mean. rho and cell volume are unchanged, so water closes locally.
+    q_liquid, q_rain = diagnose_liquid_mixing_ratios(
+        sdm, g, ref.rho_c, sdm_cfg.r_rain, r_cloud=0.0,
+        assignment=sdm_cfg.lagrangian_diagnostic_assignment)
+    dq = q_liquid + q_rain - st.tracers[..., 1] - st.tracers[..., 2]
+    tr = set_diagnostic_liquid_tracers(st.tracers, q_c0, q_r0)
+    tr = tr.at[..., 0].add(-dq)
+    st = st._replace(
+        tracers=tr,
+        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)
     del dry_r, q_c0, q_r0, qc0_bulk
+
+    return st, sdm, sdm_cfg
+
+
+def _run_lagrangian_sdm(args, dtype, g, st, ref, forc, lw_tend, w_ls, ddz_up,
+                        spc, spf, tau_sp):
+    """The stratocumulus decks with the persistent advected Lagrangian SDM
+    (run_bomex_les.run_lagrangian_sdm's coupling) in place of the Eulerian
+    microphysics.  Differences from that BOMEX path, all forced by the
+    stratocumulus IC/forcing:
+
+    * the IC cloud layer is SATURATED (q_c from the sat-adjusted θ_l sounding),
+      so super-droplets in cloudy levels start at the radius that carries the
+      level-mean q_c at the case N_c (``args.n_c_m3`` = the SDM aerosol number):
+      the resulting liquid change (including haze below the cloud diagnostic
+      threshold) is balanced by vapor and latent heat locally;
+    * subsidence w_ls = −D·z acts on θ and q_v (the q_c/q_r slots are particle
+      diagnostics) and DISPLACES the particles by w_ls·dt, so the liquid feels the
+      same large-scale descent the bulk q_t does;
+    * collision kernel + fall speed default to McSnow's (hall_beheng, beard1976);
+    * Stevens LW reads the particle-diagnosed q_c from the tracers, as in bulk;
+    * operator order: dynamics + SDM (one call), then subsidence, LW, sponge (the
+      bulk step applies subsidence + LW before its microphysics).
+    """
+    dt0 = float(args.dt)
+    st, sdm, sdm_cfg = _initialize_sdm_cloud(args, dtype, g, st, ref)
+    n_sd = sdm.x.size
 
     lag_step = make_lagrangian_sdm_les_step(
         g, ref, sdm_cfg, u_geo=(forc["ug"], forc["vg"]), f_cor=args.f_cor,

@@ -522,19 +522,50 @@ def test_thl_qt_transport_probe_conserves_and_transports_conserved_pair():
                                      scheme="van_leer")
     np.testing.assert_allclose(R_thl, want_thl, rtol=0, atol=1e-12)
     np.testing.assert_allclose(R_qt, want_qt, rtol=0, atol=1e-15)
-    # Budget: in - out - d(storage) = 0 (only the surface flux enters).  Uses a
-    # sheared, horizontally uniform flow (u(z), v(z), w = 0): the FV velocity
-    # divergence is exactly 0 there, so the operator's advective free-stream
-    # correction (phi * div_fv u, nonzero for a spectrally projected w and NOT
-    # flux form) drops out; horizontal advection + SGS + surface flux remain.
-    zc = jnp.arange(nz) + 0.5
-    us = jnp.broadcast_to(1.0 + 0.1 * zc, (ny, nx, nz))
-    vs = jnp.broadcast_to(0.5 - 0.05 * zc, (ny, nx, nz))
-    ws = jnp.zeros((ny, nx, nz + 1))
+    # A discrete streamfunction gives non-uniform w and exactly zero FV
+    # divergence, so the free-stream correction contributes no net source.
+    x = jnp.arange(nx) * g.dx
+    zc = (jnp.arange(nz) + 0.5) * g.dz
+    zf = jnp.arange(nz + 1) * g.dz
+    kx, kz = 2 * jnp.pi / g.cfg.Lx, jnp.pi / g.cfg.Lz
+    us = jnp.broadcast_to(jnp.sin(kx * x)[None, :, None]
+                          * jnp.cos(kz * zc), (ny, nx, nz))
+    vs = jnp.zeros_like(us)
+    ws = jnp.broadcast_to(-jnp.cos(kx * x)[None, :, None]
+                          * jnp.sin(kz * zf) * jnp.sin(kx * g.dx) / g.dx
+                          * g.dz / (2 * jnp.sin(kz * g.dz / 2)),
+                          (ny, nx, nz + 1))
+    ws = ws.at[..., 0].set(0).at[..., -1].set(0)
+    assert float(jnp.max(jnp.abs(ws))) > 0.1
+    assert float(jnp.max(jnp.abs(sl._vanleer_fv_velocity_divergence(
+        us, vs, ws, g)))) < 1e-16
     _, _, _, _, Rth, Rtr = sl.rhs(
         us, vs, ws, g, (0.0, 0.0), 0.0, theta=theta, tracers=tracers,
         sfc_theta_flux=th_flux, sfc_qv_flux=qv_flux, thl_gamma=gamma)
     for R, flux in ((Rth - gamma * Rtr[..., 1], th_flux),
                     (Rtr[..., 0] + Rtr[..., 1], qv_flux)):
         resid = float(jnp.mean(jnp.sum(R, axis=-1) * g.dz)) - flux
+        print(f"conserved-pair budget residual={resid:.17e}")
         assert abs(resid) < 1e-12 * abs(flux), resid
+
+
+@pytest.mark.parametrize('filter_theta,filter_tracers', [(False, False), (True, False),
+                                                       (True, True)])
+def test_probe_filters_remove_high_mode_and_preserve_means(filter_theta, filter_tracers):
+    g = sl.make_grid(_grid(nx=12, ny=4, nz=4).cfg._replace(
+        spectral_filter=True, monotone_scalars=True,
+        filter_monotone_theta=filter_theta, filter_monotone_scalars=filter_tracers))
+    st = _state(g)
+    x = jnp.arange(g.cfg.nx)
+    high = jnp.cos(2 * jnp.pi * 5 * x / g.cfg.nx)[None, :, None]
+    th = st.theta + 0.1 * high
+    tr = st.tracers.at[..., 0].set(0.01 + 1e-4 * high).at[..., 1].set(1e-3 + 1e-4 * high)
+    _, _, _, th1, tr1 = sl._filt_state(st.u, st.v, st.w, th, tr, g)
+    np.testing.assert_allclose(th1, 300.0 if filter_theta else th, rtol=0, atol=1e-12)
+    for k, mean in ((0, 0.01), (1, 1e-3)):
+        np.testing.assert_allclose(tr1[..., k], mean if filter_tracers else tr[..., k],
+                                   rtol=0, atol=1e-17)
+    np.testing.assert_allclose(jnp.mean(th1, axis=(0, 1)), jnp.mean(th, axis=(0, 1)),
+                               rtol=0, atol=1e-12)
+    np.testing.assert_allclose(jnp.mean(tr1, axis=(0, 1)), jnp.mean(tr, axis=(0, 1)),
+                               rtol=0, atol=1e-17)

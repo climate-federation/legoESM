@@ -443,6 +443,15 @@ def hall_beheng_kernel(r_i: jax.Array, r_j: jax.Array, dv: jax.Array) -> jax.Arr
     ``E(R_l, R_s/R_l)`` bilinear on McSnow's table (see ``_HALL_BEHENG_E``),
     collector radius clamped to [0, 300] µm, floored at 1e-3.  ``dv`` is the
     relative speed (non-negative magnitude the caller computes).
+
+    KNOWN DIFFERENCE: the finite reference table does not specify the padded
+    zero-radius/zero-ratio edges or radii above 300 um. This port uses E=0.001
+    on those edges (an additive 0.001 against zero padding), and holds the last
+    radius column above 300 um. Native table nodes are unchanged: their minimum
+    is 0.0016, so the floor changes them by exactly zero. At R=800 um and
+    r/R=0.05, E remains 0.96, the 300 um value; a physical extrapolation error
+    cannot be quantified from a table that ends at 300 um. These are boundary
+    policies, not a validated continuation of the reference table.
     """
     r_l = jnp.maximum(r_i, r_j)
     r_s = jnp.minimum(r_i, r_j)
@@ -580,7 +589,17 @@ def terminal_velocity_cloud_rain_shima(
 def terminal_velocity_beard1976(r: jax.Array) -> jax.Array:
     """Beard (1976) terminal velocity [m/s] as McSnow's ``vterm_beard``: fixed
     sea-level air, three regimes (Stokes + slip / Davies-number polynomial /
-    Bond-number polynomial), diameter capped at 0.7 cm."""
+    Bond-number polynomial), diameter capped at 0.7 cm.
+
+    KNOWN DIFFERENCE from an ambient-air Beard law: this McSnow variant fixes
+    rho_air=1.225 kg/m3, viscosity=1.818e-5 Pa s and mean free path=6.62e-8 m.
+    The dispatch ignores rho, p and T. At r=50 um, changing supplied air from
+    (1.225 kg/m3, 101325 Pa, 293.15 K) to (0.9 kg/m3, 80000 Pa, 280 K) changes
+    speed by exactly 0 m/s: both give 0.2492461225933794 m/s. This measures the
+    missing environmental response, not the error against an ambient-air law.
+    No config field restores that response within beard1976; cloud_rain_shima
+    is a separate, ambient-dependent law. Behaviour is retained here.
+    """
     d = jnp.maximum(_BEARD_M_TO_CM_DIAM * r, _BEARD_D_MIN_CM)
     csc = 1.0 + _BEARD_SLIP * _BEARD_L0_CGS / d
     drho = _BEARD_RHOW_CGS - _BEARD_RHOA_CGS
