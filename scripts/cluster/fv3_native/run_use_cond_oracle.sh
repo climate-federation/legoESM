@@ -155,11 +155,13 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   [ -z "$remaining" ] || { echo "BUILD INCOMPLETE after 12 passes:$remaining"; exit 1; }
   $FC $FF -o "$EXE" *.o "$FMS_LIB" -L$NETCDF_FORTRAN/lib -lnetcdff \
     -L$NETCDF_C/lib -lnetcdf || { echo "LINK_FAILED"; exit 1; }
-  { fingerprint; echo "exe_sha256 $(sha256sum "$EXE" | cut -d' ' -f1)"; } \
-    > "$B/BUILD_MANIFEST" || exit 1
+  NEW_SHA=$(sha256sum "$EXE" | cut -d' ' -f1)
+  [[ "$NEW_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "hashing the new executable failed"; exit 1; }
+  { fingerprint; echo "exe_sha256 $NEW_SHA"; } > "$B/BUILD_MANIFEST" || exit 1
 fi
 [ -x "$EXE" ] || { echo "NO EXECUTABLE $EXE"; exit 1; }
 EXE_SHA=$(sha256sum "$EXE" | cut -d' ' -f1)
+[[ "$EXE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "hashing $EXE failed"; exit 1; }
 # the cached (or just-built) binary must be the one this fingerprint built
 [ "$(cat "$B/BUILD_MANIFEST" 2>/dev/null)" = "$(fingerprint; echo "exe_sha256 $EXE_SHA")" ] \
   || { echo "BUILD_MANIFEST missing or does not match this source/flags/exe (rebuild without SKIP_BUILD)"; exit 1; }
@@ -195,9 +197,9 @@ FT
   local FAIL=""
   [ "$RC" -eq 0 ] || FAIL="launcher rc=$RC"
   grep -q "FMSConstants: GFS" logfile.000000.out || FAIL="$FAIL; not GFS"
-  grep -qiE "^ *ADIABATIC *= *F" logfile.000000.out || FAIL="$FAIL; adiabatic not F"
-  grep -qiE "^ *NWAT *= *4" logfile.000000.out || FAIL="$FAIL; nwat not 4"
-  grep -qiE "^ *WARM_START *= *T" logfile.000000.out || FAIL="$FAIL; warm_start not T"
+  grep -qiE "^ *ADIABATIC *= *F([^[:alnum:]_]|$)" logfile.000000.out || FAIL="$FAIL; adiabatic not F"
+  grep -qiE "^ *NWAT *= *4([^[:alnum:]_]|$)" logfile.000000.out || FAIL="$FAIL; nwat not 4"
+  grep -qiE "^ *WARM_START *= *T([^[:alnum:]_]|$)" logfile.000000.out || FAIL="$FAIL; warm_start not T"
   for t in 1 2 3 4 5 6; do [ -s RESTART/fv_core.res.tile$t.nc ] || FAIL="$FAIL; tile$t"; done
   [ -n "$FAIL" ] && { echo "RUN FAILED $1 ($FAIL)"; head -20 run_out.txt; cd /; rm -rf "$STAGE"; exit 7; }
   { echo "generated_by scripts/cluster/fv3_native/run_use_cond_oracle.sh"
@@ -211,7 +213,7 @@ FT
   } > PROVENANCE || exit 9
   # content hashes of EVERY file the harness may read (all but the two
   # bookkeeping files), so a partial recopy cannot pass check_deck
-  find . -type f ! -name PROVENANCE ! -name CONTENT.sha256 -print0 \
+  find . -type f ! -path ./PROVENANCE ! -path ./CONTENT.sha256 -print0 \
     | LC_ALL=C sort -z | xargs -0 sha256sum > CONTENT.sha256 \
     && [ -s CONTENT.sha256 ] || { echo "content manifest failed $1"; exit 9; }
   cd "$PIN" || exit 9
@@ -235,7 +237,7 @@ check_deck () {
   # duplicate entry, no unlisted file
   [ -z "$(cd "$1" && find . -type l)" ] || { echo "DECK $1 contains symlinks"; return 1; }
   local have list
-  have=$(cd "$1" && find . ! -type d ! -name PROVENANCE ! -name CONTENT.sha256 | LC_ALL=C sort) || return 1
+  have=$(cd "$1" && find . ! -type d ! -path ./PROVENANCE ! -path ./CONTENT.sha256 | LC_ALL=C sort) || return 1
   list=$(sed 's/^[0-9a-f]\{64\}  //' "$1/CONTENT.sha256" | LC_ALL=C sort) || return 1
   [ "$list" = "$(echo "$list" | LC_ALL=C sort -u)" ] || { echo "DECK $1 manifest has duplicate entries"; return 1; }
   [ "$have" = "$list" ] || { echo "DECK $1 file set differs from its manifest"; return 1; }

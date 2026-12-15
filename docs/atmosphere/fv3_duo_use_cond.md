@@ -272,3 +272,4 @@ Decomposition (diagnostic monkeypatches, not shipped):
 | V3 | NH: single flag pairs USE_COND with MOIST_CAPPA | yes | -- | yes | yes |
 | V4 | d_sw5 division done in the d_sw2 port (bit-identical) | B | A | A | A |
 | V5 | keep q_con seam flux un-averaged (faithful) | A | A | A | A |
+| V6 | Kessler-bridge q_con on the hydro arm: tracer qd (A, consistent with the V1 close-out) vs carry the Fortran Atm%q_con through the bundle (B) | A (r4) / B (r6) | -- | A | A, documented OPEN for the switch-on decision (switch stays off) |
