@@ -124,6 +124,10 @@ def make_latlon_to_cube_weights(
     ocean when the ATM is lat-lon and the ocean is a cube — or, transposed, the
     ocean->atm direction for a cube atm; see make_grid_remapper wiring)."""
     overlap, reg_shape, cube_shape = _overlap_latlon_cube(reg_grid, cube_grid, n_sub)
+    return _latlon_to_cube_from_overlap(overlap, reg_shape, cube_shape, reg_grid, cube_grid)
+
+
+def _latlon_to_cube_from_overlap(overlap, reg_shape, cube_shape, reg_grid, cube_grid):
     overlap = dict(overlap)  # own copy — the fallback is direction-specific
     n_cube = cube_shape[0] * cube_shape[1] * cube_shape[2]
     # Coverage fallback (cube FINER than the source lat-lon): a cube cell that
@@ -158,9 +162,24 @@ def make_cube_to_latlon_weights(
     Uses the SAME overlap matrix (tiling the lat-lon grid) normalised by the
     LAT-LON destination area — exactly partition-of-unity per lat-lon cell."""
     overlap, reg_shape, _cube_shape_ = _overlap_latlon_cube(reg_grid, cube_grid, n_sub)
+    return _cube_to_latlon_from_overlap(overlap, reg_shape, _cube_shape_)
+
+
+def _cube_to_latlon_from_overlap(overlap, reg_shape, cube_shape):
     n_reg = reg_shape[0] * reg_shape[1]
     dst_area = np.zeros(n_reg, dtype=np.float64)
     for (_c, r), a in overlap.items():
         dst_area[r] += a
     pairs = [(c, r, a) for (c, r), a in overlap.items()]  # src=cube, dst=reg
-    return _assemble(pairs, dst_area, _cube_shape_, reg_shape)
+    return _assemble(pairs, dst_area, cube_shape, reg_shape)
+
+
+def make_cube_latlon_weights(cube_grid, reg_grid, *, n_sub: int = _DEFAULT_N_SUB):
+    """Return ``(cube_to_latlon, latlon_to_cube)`` from one overlap quadrature.
+
+    Uses the same assemblers as the one-direction factories, including their
+    direction-specific coverage fallback. No normalization or order changes.
+    """
+    overlap, reg_shape, cube_shape = _overlap_latlon_cube(reg_grid, cube_grid, n_sub)
+    return (_cube_to_latlon_from_overlap(overlap, reg_shape, cube_shape),
+            _latlon_to_cube_from_overlap(overlap, reg_shape, cube_shape, reg_grid, cube_grid))

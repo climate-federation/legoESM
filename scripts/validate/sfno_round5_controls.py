@@ -172,11 +172,104 @@ def label_inventory(base, out):
     return result
 
 
+def paired_label_sums(xa, ya, xb, yb, lat_weights):
+    """Paired stored-label disagreement; reject changing inputs/mask, no sigma/sqrt2 claim."""
+    if not np.array_equal(xa,xb,equal_nan=True):
+        raise ValueError('repeat candidates have different interface inputs')
+    if not np.array_equal(np.isfinite(ya),np.isfinite(yb)):
+        raise ValueError('repeat candidates have different target support')
+    valid=np.isfinite(xa)&np.isfinite(ya)&np.isfinite(yb)
+    delta=np.where(valid,ya.astype(np.float64)-yb.astype(np.float64),0.)
+    w=np.asarray(lat_weights,dtype=np.float64)[:,None,None]*valid
+    return np.stack([w.sum((0,1)),(w*delta**2).sum((0,1)),np.max(abs(delta),(0,1))])
+
+
+def score_label_repeats(root, handoff, inventory):
+    """All existing same-IC/config candidates; both generations nominal fp64, labels fp32."""
+    import csv
+    import xarray as xr
+    from scripts.run import train_sfno_dycore_emulator as trainer
+    current=list(csv.DictReader((root/'current_error.csv').open()))
+    channels=[r['channel'] for r in current]
+    std=[float(r['target_spread']) if r['target_spread'] else None for r in current]
+    groups=inventory['duplicate_input_config_groups']
+    totals=np.zeros((3,len(channels)))
+    pins,meta_pins,details,pair_rows={},{},[],[]
+    identity=('time','hours','dt','n_steps','resolution','config','git_sha','terrain_filter_iter','delta_t_k')
+    for i,group in enumerate(groups):
+        if len(group)!=2:raise ValueError('disposition non-pair duplicate group explicitly')
+        paths=[Path(p) for p in group]
+        if paths[0].samefile(paths[1]):raise ValueError('self-comparison is not a repeat')
+        attrs=[]
+        for path in paths:
+            with xr.open_zarr(path) as ds:attrs.append(dict(ds.attrs))
+            meta=path/'zarr.json'
+            if not meta.exists():meta=path/'.zattrs'
+            meta_pins[str(meta)]=digest(meta)
+        samples=[json.loads(a['sample']) for a in attrs]
+        if any(attrs[0][k]!=attrs[1][k] for k in identity):
+            raise ValueError('repeat configuration/source/time mismatch')
+        if samples[0]['input_state_sha256_fp64']!=samples[1]['input_state_sha256_fp64']:
+            raise ValueError('different native initial state hashes')
+        if "storage_dtype='float64'" not in attrs[0]['config']:
+            raise ValueError('unregistered precision pair: disposition before scoring')
+        gaussian=[p.parent.parent/(p.parent.name+'_gauss384')/p.name for p in paths]
+        static_paths=[p.parent/'grid_static.npz' for p in gaussian]
+        statics=[np.load(p) for p in static_paths]
+        for p in static_paths:meta_pins[str(p)]=digest(p)
+        for key in ('lat_deg','lon_deg','plev_pa','channels'):
+            if not np.array_equal(statics[0][key],statics[1][key]):raise ValueError('different repeat grids')
+        if statics[0]['channels'].astype(str).tolist()!=channels:raise ValueError('channel mismatch')
+        weights=np.asarray(trainer.make_grid(statics[0],'double').weights,dtype=np.float64)
+        arrays=[]
+        for p,raw_attr in zip(gaussian,attrs):
+            pins[str(p)]=store_digest(p)
+            with xr.open_zarr(p) as ds:
+                for key in identity:
+                    if ds.attrs[key]!=raw_attr[key]:raise ValueError('Gaussian/raw identity mismatch')
+                if json.loads(ds.attrs['sample'])['input_state_sha256_fp64']!=samples[0]['input_state_sha256_fp64']:
+                    raise ValueError('Gaussian/raw native input hash mismatch')
+                x,y=ds.x.values,ds.y.values
+                if x.dtype!=np.float32 or y.dtype!=np.float32:raise ValueError('label storage dtype changed')
+                arrays.append((x,y))
+        sums=paired_label_sums(*arrays[0],*arrays[1],weights)
+        totals[:2]+=sums[:2];totals[2]=np.maximum(totals[2],sums[2])
+        for j,c in enumerate(channels):
+            rmse=float(np.sqrt(sums[1,j]/sums[0,j])) if sums[0,j] else None
+            pair_rows.append(dict(pair=i,channel=c,units=current[j]['units'],rmse=rmse,
+                pct_base_validation_spread=percent(rmse,std[j]) if rmse is not None else None,
+                max_abs=float(sums[2,j])))
+        details.append(dict(pair=i,raw_paths=group,gaussian_paths=[str(p) for p in gaussian],
+            identity={k:attrs[0][k] for k in identity},input_hash=samples[0]['input_state_sha256_fp64'],
+            execution_receipts_differ=samples[0]['seconds']!=samples[1]['seconds'],
+            seconds=[s['seconds'] for s in samples],independent_job_identity='UNMEASURED: no job IDs/device/software manifests in legacy stores'))
+        print('REPEAT LABELS',i,paths[0].name,flush=True)
+    rows=[]
+    for j,c in enumerate(channels):
+        rmse=float(np.sqrt(totals[1,j]/totals[0,j])) if totals[0,j] else None
+        rows.append(dict(channel=c,units=current[j]['units'],n_pairs=len(groups),rmse=rmse,
+            pct_base_validation_spread=percent(rmse,std[j]) if rmse is not None else None,
+            max_abs=float(totals[2,j])))
+    for p,pin in pins.items():
+        if store_digest(Path(p))!=pin:raise ValueError('repeat label bytes changed')
+    for p,pin in meta_pins.items():
+        if digest(Path(p))!=pin:raise ValueError('repeat metadata changed')
+    write_csv(root/'repeat_labels.csv',rows)
+    if pair_rows:write_csv(root/'repeat_label_pairs.csv',pair_rows)
+    summary=dict(n_pairs=len(groups),details=details,all_stored_targets_equal=bool(np.all(totals[2]==0)),
+        fp32_vs_fp64='UNMEASURED: no matched mixed-generation-precision experiment identified',
+        attribution='Observed nominal-fp64 generation/remap repeat disagreement after fp32 storage; NOT isolated fp32 noise or a predictive floor',
+        max_pct_base_validation_spread=max((r['pct_base_validation_spread'] for r in rows if r['pct_base_validation_spread'] is not None),default=None))
+    write_json(root/'repeat_label_summary.json',summary)
+    write_json(root/'repeat_label_input_identity.json',dict(stores=pins,metadata=meta_pins))
+    return summary
+
+
 def analyze(root, handoff):
     import jax
     import xarray as xr
     from legoesm.core.precision import set_policy, PrecisionPolicy
-    from legoesm.grids.conservative_regrid_cubedsphere import make_latlon_to_cube_weights
+    from legoesm.grids.conservative_regrid_cubedsphere import make_cube_latlon_weights
     set_policy(PrecisionPolicy.fp64())
     assert jax.default_backend() == 'cpu'
     manifest_path = handoff / 'round2/manifest.json'
@@ -223,6 +316,8 @@ def analyze(root, handoff):
                  persistence_pct_spread=percent(scores['rmse_persistence'][c],s))
             for i,(c,s) in enumerate(zip(channels,std))]
     write_csv(root/'current_error.csv',rows)
+    inventory=label_inventory(Path('/work/bb1596/b381103/duo_era5_pairs'),root/'label_inventory.json')
+    noise_summary=score_label_repeats(root,handoff,inventory)
     raw_paths = [Path(p).parent.parent / Path(p).parent.name.removesuffix('_gauss384') / Path(p).name
                  for p in (selected[i] for i in (0,7,14,22))]
     raw_static_path = raw_paths[0].parent/'grid_static.npz'
@@ -233,8 +328,8 @@ def analyze(root, handoff):
     clat = np.deg2rad(static['lat_deg']).reshape(6,n,n)
     cube = SimpleNamespace(grid_shape_2d=(6,n,n),grid_lat=clat,grid_lon=clon)
     print('BUILD forward/inverse weights',flush=True)
-    grid2, fw = remap.build_remap(static['lon_deg'],static['lat_deg'],int(gs['n_max']),str(gs['dealiasing']))
-    iw = make_latlon_to_cube_weights(grid2,cube)
+    grid2=grid
+    fw,iw=make_cube_latlon_weights(cube,grid2)
     print('BUILD native wind geometry',flush=True)
     context = native_wind_context(static,n)
     area = static['area_m2'][:,None].astype(np.float64)
@@ -308,20 +403,15 @@ def analyze(root, handoff):
     for path,pin in immutable.items():
         assert digest(Path(path))==pin, 'changed static evidence: '+path
     base=raw_paths[0].parent.parent
-    inventory=label_inventory(base,root/'label_inventory.json')
-    # A discovered duplicate requires paired-label analysis, never an automatic
-    # spec-only verdict. Stop rather than silently skip available evidence.
-    if inventory['duplicate_input_config_groups']:
-        raise ValueError('repeat candidates exist: disposition/measure label pairs before finalization')
     settings={str(p):json.loads(p.read_text()) for p in sorted(base.glob('c192_l64_3h_heat_exact*/settings.json')) if '_gauss' not in str(p.parent)}
     write_json(root/'source_inventory.json',dict(settings=settings,selected_layouts=layouts,
-        native_input_available=False,noise_verdict='UNMEASURED: no independently certified duplicate generation or paired precision run identified; settings audit only'))
+        native_input_available=False,noise_verdict=noise_summary['attribution']))
     write_json(root/'summary.json',dict(model_n=23,reconstruction_n=4,model_epoch=41,
         model_checkpoint=scores['checkpoint'],spread_definition='pooled finite-x/y target area-weighted population std; validation N23',
         model_max_pct_spread=max(r['model_pct_spread'] for r in rows if r['model_pct_spread'] is not None),
         model_all_channels_below_1=all(r['model_pct_spread'] is not None and r['model_pct_spread']<1 for r in rows),
         native_emulator_dry_mass='UNMEASURED: native emulator output absent',native_emulator_energy='UNMEASURED: native emulator output absent',
-        full_native_change_roundtrip='UNMEASURED: native input absent',label_noise='UNMEASURED; specification only',
+        full_native_change_roundtrip='UNMEASURED: native input absent',label_noise=noise_summary,
         emulator_ps_error_pa=scores['ps_mean_error_pa'],emulator_energy_PROXY_error_w_m2=scores['energy_proxy_error_w_m2'],
         conservation_pass=False,provisional=True))
     write_json(root/'software.json',dict(python=platform.python_version(),numpy=np.__version__,jax=jax.__version__,xarray=xr.__version__,
@@ -338,6 +428,7 @@ def plot(root):
     import matplotlib.pyplot as plt
     read=lambda name:list(csv.DictReader((root/name).open()))
     current,horiz,native=(read(n) for n in ('current_error.csv','horizontal_change_roundtrip.csv','native_endpoint_roundtrip.csv'))
+    repeats=read('repeat_labels.csv')
     fig,axes=plt.subplots(2,4,figsize=(18,11))
     for ax,key in zip(axes.flat,('ps',)+remap.LEVEL_VARS):
         selected=[r for r in current if r['channel']=='ps' or r['channel'].startswith(key)] if key=='ps' else [r for r in current if r['channel'].startswith(key)]
@@ -345,9 +436,15 @@ def plot(root):
         y=np.array([0 if key=='ps' else float(r['channel'][1:]) for r in selected])
         for records,column,label,color,style in ((selected,'model_pct_spread','Small shifts epoch41 (N23)',OKABE_ITO[5],'-'),
                 ([r for r in horiz if r['channel'] in {a['channel'] for a in selected}],'pct_spread','Horizontal change round trip (N4)',OKABE_ITO[1],'-'),
-                ([r for r in native if r['channel'] in {a['channel'] for a in selected}],'pct_gaussian_channel_spread','Native endpoint bins / Gaussian spread (N4)',OKABE_ITO[6],':')):
+                ([r for r in native if r['channel'] in {a['channel'] for a in selected}],'pct_gaussian_channel_spread','Native endpoint bins / Gaussian spread (N4)',OKABE_ITO[6],':'),
+                ([r for r in repeats if r['channel'] in {a['channel'] for a in selected}],'pct_base_validation_spread','Stored-label repeat disagreement (N8)',OKABE_ITO[7],'--')):
             if not records:continue
-            ax.plot([float(r[column]) if r[column] else np.nan for r in records],y,style+'o',ms=3,color=color,label=label)
+            vals=[float(r[column]) if r[column] else np.nan for r in records]
+            if column=='pct_base_validation_spread':
+                zeros=sum(v==0 for v in vals)
+                if zeros:ax.text(.02,.02,f'{zeros}/{len(vals)} repeat channels exactly equal',transform=ax.transAxes,fontsize=7)
+                vals=[v if v>0 else np.nan for v in vals]
+            ax.plot(vals,y,style+'o',ms=3,color=color,label=label)
         ax.axvline(1.,color='black',ls='--',label='Owner 1%');ax.axvline(.1,color=OKABE_ITO[3],ls='--',label='Ideal 0.1%')
         ax.set_xscale('log');ax.invert_yaxis();ax.set(title=key,xlabel='RMSE / Gaussian target spread (%)',ylabel='Pressure (hPa)' if key!='ps' else 'Surface channel')
         if key=='ps':ax.set_yticks([0],['ps'])
@@ -355,7 +452,7 @@ def plot(root):
     ax=axes.flat[-1];ax.axis('off')
     handles,labels=axes.flat[1].get_legend_handles_labels();ax.legend(handles,labels,loc='upper left',fontsize=9)
     summary=json.loads((root/'summary.json').read_text())
-    ax.text(0,.5,'Reconstruction residuals are NOT proven predictive floors.\nNative endpoint bins use different spatial/vertical support.\nMissing native input: full native change UNMEASURED.\nNative emulator mass/energy: UNMEASURED.\nfp32 generation noise: UNMEASURED (spec only).\n\nExisting emulator vs target (N23):\nps mean error = %.5g Pa (total-column proxy)\n13-level energy PROXY mean = %.5g W/m²\nNo conservation pass.'%(summary['emulator_ps_error_pa']['mean'],summary['emulator_energy_PROXY_error_w_m2']['mean']),va='top',fontsize=9,linespacing=1.6)
+    ax.text(0,.5,'Reconstruction residuals are NOT proven predictive floors.\nNative endpoint bins use different spatial/vertical support.\nMissing native input: full native change UNMEASURED.\nNative emulator mass/energy: UNMEASURED.\nN8 repeat disagreement measured; fp32-vs-fp64 UNMEASURED.\n\nExisting emulator vs target (N23):\nps mean error = %.5g Pa (total-column proxy)\n13-level energy PROXY mean = %.5g W/m²\nNo conservation pass.'%(summary['emulator_ps_error_pa']['mean'],summary['emulator_energy_PROXY_error_w_m2']['mean']),va='top',fontsize=9,linespacing=1.6)
     fig.suptitle('Round 5: small_gauss384_single_shifts epoch41, base validation N23; reconstruction N4\nC192 native64 ↔ pressure13 ↔ Gaussian384×768 — provisional CPU existing-data diagnostic',fontsize=14)
     fig.tight_layout(rect=(0,0,1,.94))
     for ext in ('png','pdf'):fig.savefig(root/f'interface_floor.{ext}',dpi=150)

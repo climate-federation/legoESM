@@ -105,3 +105,27 @@ def test_label_inventory_detects_true_input_config_candidate(tmp_path):
     got=r5.label_inventory(tmp_path,tmp_path/'inventory.json')
     assert got['n_stores']==4
     assert got['duplicate_input_config_groups']==[[str(directory/'0.zarr'),str(directory/'1.zarr')]]
+
+
+def test_shared_overlap_pair_equals_existing_factories(horizontal):
+    clon,clat,grid,fw,iw,_=horizontal
+    from types import SimpleNamespace
+    from legoesm.grids.conservative_regrid_cubedsphere import make_cube_latlon_weights
+    pair=make_cube_latlon_weights(SimpleNamespace(grid_shape_2d=clon.shape,grid_lon=clon,grid_lat=clat),grid)
+    for got,expected in zip(pair,(fw,iw)):
+        for a,b in zip(got,expected):np.testing.assert_array_equal(a,b)
+
+
+def test_repeat_disagreement_detects_nonzero_error_and_refuses_mismatch():
+    x=np.arange(12,dtype=np.float32).reshape(2,3,2)
+    y=x+1.;y2=y.copy();y2[0,0,1]+=.5
+    sums=r5.paired_label_sums(x,y,x.copy(),y2,[1.,2.])
+    np.testing.assert_allclose(sums[:,1],[9.,.25,.5])
+    assert sums[1,0]==0.
+    np.testing.assert_array_equal(r5.paired_label_sums(x,y,x,y,[1.,2.])[1:],0.)
+    bad=x.copy();bad[0,0,0]+=.25
+    with pytest.raises(ValueError,match='different interface inputs'):
+        r5.paired_label_sums(x,y,bad,y2,[1.,2.])
+    bad=y2.copy();bad[0,0,0]=np.nan
+    with pytest.raises(ValueError,match='different target support'):
+        r5.paired_label_sums(x,y,x,bad,[1.,2.])

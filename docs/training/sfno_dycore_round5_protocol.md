@@ -107,3 +107,32 @@ weighted-spread and duplicate-identity controls. Owner1%/0.1% lines unchanged.
 The failed run did not proceed to any data measurement. Its CPU reservation
 was reduced while queued from64 to32 GiB and40 to20 min for backfill; retain
 those orchestration changes and the original submission file.
+
+Availability amendment BEFORE repeat-value measurement: committed inventory
+CPU29757841 found789 raw metadata records and8 same-IC/config candidate pairs:
+two dates(1958-08-06T12,1978-11-19T12) at each of four shifts, each present in
+original and valyears stores. Matching input SHA/config/source commits and
+different recorded execution times support a repeated-generation comparison;
+legacy stores lack independent job/device/software identities. Do not equate
+these repeats with an isolated fp32-vs-fp64 generation experiment.
+
+Measure ALL8 existing Gaussian-label pairs, identical input labels/support,
+per channel area-weighted RMSE and maximum absolute target difference, pooled
+RMSE and %base-validation target spread. Require equal native input hashes,
+source/config/time/step and grid/channel identity, distinct paths, fp32 stored
+labels; record distinct execution receipts and full-byte pre/post pins.
+Planted nonzero label error must register; changing inputs or support refuses
+the comparison. No division by sqrt2 or population noise/precision-causality
+claim. The mixed-precision experiment remains spec-only if unavailable.
+
+CPU29757822:10 controls passed27.86s; N23 spread pass completed, then cancelled
+at the serial overlap build before native measurements. Existing factory
+repeated spherical quadrature in both directions. Factor its unchanged
+assemblers into a public paired factory using ONE overlap; require array-exact
+equality with BOTH existing factories, including inverse fallback isolation.
+No physical constant, weighting, quadrature order, fallback, default or
+application operator changes. The final job uses the original40min reservation
+(32GiB); the earlier20min backfill reduction is not a scientific/test bar.
+All final values will be refreshed on that committed candidate. The original
+polar test also retained an obsolete zero-v expectation after switching to a
+tilted rotation; the revised control compares both actual analytic components.
