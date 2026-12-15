@@ -119,15 +119,19 @@ def native_step_budget(dyn, bundle, view, before, after, step, dt):
 def storage_bytes(path):
     """Logical and allocated regular-file bytes, excluding symlink targets."""
     total, allocated, files = 0, 0, 0
-    for directory, _, names in os.walk(path):
-        for name in names:
-            p = Path(directory) / name
-            if p.is_symlink():
-                raise ValueError(f'storage inventory refuses symlink: {p}')
-            s = p.stat()
-            total += s.st_size
-            allocated += s.st_blocks * 512
-            files += 1
+    pending = [Path(path)]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise ValueError(f'storage inventory refuses symlink: {entry.path}')
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    s = entry.stat(follow_symlinks=False)
+                    total += s.st_size
+                    allocated += s.st_blocks * 512
+                    files += 1
     return dict(logical_bytes=total, allocated_bytes=allocated, files=files)
 
 
@@ -267,6 +271,17 @@ def audit(root, manifest, base):
         ds.close()
         print(f'[INGESTION] {t}: exact time and N320/37 levels', flush=True)
     write_json(root / 'ingestion.json', ingestion)
+    storage_audit(root, manifest, base)
+
+
+def storage_audit(root, manifest, base):
+    """Resume only the byte census; retain already completed source receipts."""
+    from concurrent.futures import ThreadPoolExecutor
+    rows = json.loads(manifest.read_text())['rows']
+    clearance = shifted_clearance(rows)
+    selection = json.loads((root / 'pilot_dates.json').read_text())['rows']
+    source_rows = json.loads((root / 'pilot_source_coverage.json').read_text())
+    inv = json.loads((root / 'invariant.json').read_text())
     records = []
     for raw in sorted(base.glob('c192_l64_3h_heat_exact*')):
         if raw.name.endswith('_gauss384') or not raw.is_dir():
@@ -274,13 +289,18 @@ def audit(root, manifest, base):
         remapped = raw.with_name(raw.name + '_gauss384')
         if not remapped.is_dir():
             continue
-        for store in sorted(raw.glob('*.zarr')):
+        stores = [p for p in sorted(raw.glob('*.zarr')) if (remapped / p.name).is_dir()]
+        def measure(store):
             partner = remapped / store.name
-            if partner.is_dir():
-                a, b = storage_bytes(store), storage_bytes(partner)
-                records.append(dict(raw=str(store), remapped=str(partner),
-                                    **{f'raw_{k}': v for k, v in a.items()},
-                                    **{f'remapped_{k}': v for k, v in b.items()}))
+            a, b = storage_bytes(store), storage_bytes(partner)
+            return dict(raw=str(store), remapped=str(partner),
+                        **{f'raw_{k}': v for k, v in a.items()},
+                        **{f'remapped_{k}': v for k, v in b.items()})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for i, record in enumerate(pool.map(measure, stores), 1):
+                records.append(record)
+                if i % 25 == 0:
+                    print(f'[STORAGE] {raw.name}: {i}/{len(stores)}', flush=True)
         print(f'[STORAGE] {raw.name}: {len(records)} cumulative matched samples', flush=True)
     if not records:
         raise ValueError('no matched existing samples')
@@ -387,13 +407,15 @@ def figures(root):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action', choices=('audit', 'figures'))
+    ap.add_argument('action', choices=('audit', 'storage', 'figures'))
     ap.add_argument('--root', type=Path, required=True)
     ap.add_argument('--manifest', type=Path)
     ap.add_argument('--base', type=Path)
     args = ap.parse_args()
     if args.action == 'audit':
         audit(args.root, args.manifest, args.base)
+    elif args.action == 'storage':
+        storage_audit(args.root, args.manifest, args.base)
     else:
         figures(args.root)
 

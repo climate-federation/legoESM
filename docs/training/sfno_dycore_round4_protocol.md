@@ -61,3 +61,13 @@ intended increment. Repeat the CPU control at80 m/s (only fixture wind
 changes) to test whether a larger nonzero heat signal clears the same bar.
 This fixture revision is registered before the repeat; the failed receipt
 remains citable. No inference about C192 pilot closure follows from either.
+
+## Storage instrument revision (before resubmission)
+
+CPU29755827 completed the invariant read, all112 pilot file inventories and
+both real ERA5 ingestion tests, then spent minutes in the serial byte census
+without exporting any storage totals. Retain all source receipts; cancel only
+this task's CPU job and resume ONLY storage. Replace Path.is_symlink + stat
+(two metadata requests/file) with cached scandir entry types + one stat/file;
+process eight independent stores concurrently. Counts/bytes/bars unchanged.
+Reject directory symlinks too. No source decode repeated; no file is removed.
