@@ -1,11 +1,119 @@
-# OceanBench physics-arm compute profile — round 2
+# OceanBench physics-arm compute profile — round 3
 
-Date: 2026-12-15. All five Claude round-2 findings addressed. No optimization
-adopted. Retain fp64 and sequential Adam. The leading candidate that is expected
-to preserve numbers is reusing repeated MAE rollout outputs: **0.2471 estimated
-GPU-h/epoch**. It is not implemented or certified as an optimized trainer.
-**WITHDRAWN: 0.230 GPU-h/epoch batch saving**; batch 2 fails the real six-day
-memory test under the tested preparation and allocator policy.
+Date: 2026-12-15. **Duplicate MAE rollouts fixed and byte equality CONFIRMED.**
+Warm MAE cost falls from **1122.1 to 224.4 s per 16-sample epoch (estimated)**,
+saving **0.24938 GPU-h/epoch** (14.96 min). This scales two measured six-day
+samples; no complete optimized training epoch was launched. Retain fp64 and
+sequential Adam. Full startup gradients remain the default; the voted cheaper
+coverage is opt-in. Six-day batch-2 savings remain withdrawn (OOM).
+
+## Round-3 paired MAE result
+
+The shared MAE table now calls the same jitted `lead_mae` once per sample,
+materializes its five field arrays, then performs the SAME per-field
+`np.mean` with the SAME dtype, sample order and axis. Printed units/scaling
+are unchanged. Epoch reporting and held-out initial/trained MAE share this path.
+Every other caller was inspected: the legacy `profile_real6` five-call lane
+remains a historical reference; the new paired lane compares it to production.
+No solver, prognostic state, forcing or optimizer arithmetic changed.
+
+Job **29772495**, one A100-80, **16m53s = 0.28139 allocated GPU-h**, no updates.
+Same run5 all16 setup/pooled normalizers and resumed params, first TWO shuffled
+epoch30 samples: indices **7/4**, **2005-10-02 / 1999-09-25**; six days,1800s.
+This preserves the original normalizers rather than recomputing them on two dates.
+The resumed vector is the same run4-history vector used at the start of run5;
+its raw list equals round2 real6 params exactly. Canonical raw-vector SHA256:
+`c9609fadff792cb496159dc2debbe7b7a07eaded62eeeb9fd9a45575ae7275ca`.
+
+| Paired order | Measured wall time, two samples [s] | Rollout calls |
+|---|---:|---:|
+| 1: old | 140.299265 | 10 |
+| 2: new | 28.044159 | 2 |
+| 3: new | 28.047197 | 2 |
+| 4: old | 140.238171 | 10 |
+
+**CONFIRM:** all five fields × six leads on each sample AND all five sample
+means have identical dtype/shape/bytes in old/new and reverse-order pairs.
+Old-vs-old also agrees byte for byte; nonfinite or unstable baselines would
+have withheld the verdict. JIT cache count **1 → 1**, one compile in the log.
+The archive holds **60 arrays** (15 per pass), including per-sample values;
+independent verification checks every array and its saved SHA256 digest.
+
+Mean measured two-sample report cost: **140.268718 → 28.045678 s**.
+Multiply by16/2=8 for the clearly estimated epoch costs above. The difference
+**897.784315 s/epoch**, divided by3600 on one GPU, gives 0.24938453 GPU-h.
+No full-training speedup, uncertainty interval, or across-date uniformity is
+claimed. AOT compile **292.975 s** and both sample warmups are outside
+the warm costs. This scheduling fix uses the same MAE executable in both arms;
+no compile saving or ocean loss/gradient/conserved-total change is claimed.
+
+[Before/after MAE figure](/scratch/b/b381103/oceanwb/handoff/profile_figures/r3/mae_before_after.png)
+uses Okabe-Ito colors, units, report date2026-12-15 and sample count;
+the sampled dates are2005-10-02 and1999-09-25, not the title date. Arithmetic and array/PNG
+receipts: `profile_figures/r3/mae_estimates.json`,
+`profile_r3_figure_verification.json`. Raw data:
+`/work/bb1596/b309178/diffESM/ocean_wb/profile/29772495/mae_pair{.json,_arrays.npz}`.
+
+Startup branch loaded at **0656ecaac7**; measurement Git stamp **7cbd5e5869**.
+The intervening commits add tests, rendering captions and a gate metadata
+boundary label; the paired probe and production MAE calculations are identical
+between these commits. Clean-tree preflights passed at submission/start; no
+purge restoration needed. Final rendering-only commit: **0383920e43**.
+
+## Round-3 startup-gate vote and implementation
+
+Bare16→1: **rejected**, Codex NO and Claude NO; GLM approved rejecting it in
+choiceA with the counterproposal. Counterproposal **VOTED YES/YES/YES**
+(Codex/Claude/GLM): gradient gate on one sample plus forward finiteness on the
+remaining dates. Implemented as **`--gate-grad-samples 1`**, default **0=all**
+unchanged. Counts1..N are allowed, negatives/>N fail in CLI before setup.
+The first gradient sample is deterministic index0, before epoch shuffling;
+run metadata records mode, indices and gradient/forward counts. Optional example
+`docs/ocean/benchmarks/oceanbench_profile_gate_optin.args` is committed.
+
+Remaining samples check finite T/S/u/v/eta at EVERY day and finite aggregate
+loss. **Finite-forward/nonfinite-adjoint failures on those dates can escape.**
+Single-date inert rejection can also reject a seasonally inactive parameter
+that the full-date gate would pass. This is a conservative coverage tradeoff,
+not equivalent validation. Existing `assert_no_inert_over` remains in place.
+A planted day5 NaN with finite day6/loss is detected, both eager and jitted;
+tests execute the actual loss/forward closures under JIT/AD, TBPTT0/2, plus a
+forcing-perturbation control. The new forward executable and its compile cost
+are **not benchmarked on ocean data**; no net gate saving is claimed.
+
+## Round-3 tests, review and commits
+
+- **29772488:** 65passed; pinned JAX0.10.0 real jit/counter/serializer instrument.
+- **29772508:** actual counting regression fails when historical helper is
+  substituted in memory, without tracked-tree mutation.
+- **29772546:** 66passed, plus historical-implementation failure repeated;
+  includes actual closure parity and ordering controls.
+- **29772583:** 12passed after adding planted cache-growth guard control.
+  The full suite and focused rerun overlap; these are not78 distinct tests.
+- **29772591:** initial plot/independent60-array byte+digest/arithmetic verification,
+  COMPLETE6s. Visual inspection found a clipped axis label; rendering-only fix
+  **0383920e43** wraps it. **29773170:10passed**, final PNG1440×720 and all60array/digest/arithmetic
+  checks VERIFIED; corrected figure visually checked. Final digest is in receipt.
+- **29772579:** cancelled accidental old-render launcher,1s allocation, no output;
+  no model compute or training. Correct focused test job is29772583.
+
+Independent code review: Claude APPROVE (new CPU receipt supplied), GLM APPROVE,
+Codex independent reviewer APPROVE through7cbd5e5869. Initial GLM cache-API
+allegation was refuted by pinned-runtime tests; initial Claude missing-closure
+concern was cleared by full-source inspection and the non-mirroring closure
+control. Exact findings/dispositions: `profile_r3_review_dispositions.md`;
+receipts `profile_r3_{claude,glm}_followup_review.md` and
+`profile_r3_codex_code_review.md`. Final report/figure reviews **APPROVE CLOSURE from both Claude and GLM**;
+receipts `profile_r3_claude_final_review.md` / `profile_r3_glm_final_review.md`.
+
+Local commits: **0656ecaac7** MAE fix/voted gate/probe/prereg;
+**f9dbdfabda** actual closure and ordering controls;
+**7cbd5e5869** planted recompile control;
+**0383920e43** figure label. No push, PR, training or default change.
+
+The remaining sections retain round2 measurements for the historical trainer.
+Round3 values above supersede the hypothetical MAE-reuse entry; nothing else
+has been remeasured or promoted into an equivalent training optimization.
 
 ## Scope and reproducibility
 
@@ -18,8 +126,8 @@ solver change, push or PR. This is a compute profile, not a NEMO-fidelity claim.
 Round-2 probes prepared all 16 original run-5 samples and their pooled loss
 normalizers, resumed the same run-4 history parameters, then selected epoch 30's
 first shuffled sample: index 7, **2005-10-02**. Normalizer values match run 5's
-log exactly, and generated layer thickness files are byte-identical. No reduced
-sample set or short-rollout extrapolation is used for the current cost model.
+log exactly, and generated layer thickness files are byte-identical. These round2 costs use one real six-day sample; round3 above uses two.
+Neither measures a full16-sample optimized epoch.
 The two probe jobs both started and imported the instrument at **06ee9d8442**;
 later commits change plotting/reporting only. The profile returns before the
 ordinary gate and optimizer path. The historical run-5 source is **a573bfd48c74**.
@@ -87,11 +195,11 @@ repeatability; it does not certify an implemented gradient cache or optimized
 MAE table. The five-call outputs were timed, not separately compared bitwise
 against a rewritten table. No six-day FD sweep was performed.
 
-The original and current `mae_table` both iterate over fields outside samples:
+The historical run5 and round2 reference `mae_table` iterated over fields outside samples:
 for every field, they call `lead_mae` on every sample. Each call already returns
-all five fields after a full rollout. Thus every epoch executes **80 MAE
-rollouts**, with **64 duplicate rollouts**. This call pattern was preserved in
-the probe and production code; no deduplication optimization is hidden here.
+all five fields after a full rollout. Thus the historical trainer executed **80 MAE rollouts/epoch**, with
+**64 duplicate rollouts**. This call pattern was preserved for the round2 measurement. Round3 above fixes
+the shared production table:16 MAE rollouts/epoch instead of80.
 
 | Epoch reconciliation | Minutes/epoch |
 |---|---:|
@@ -114,8 +222,8 @@ is needed to reconcile this sample's compute budget.
 `OWB_WALL_TIMING` adds opt-in synchronized per-sample timestamps in the trainer
 for the startup gate, gradient, Adam, parameter update, EMA and each MAE call.
 Rows contain start/end Unix nanoseconds, elapsed seconds, epoch/sample/field
-metadata where applicable. When disabled, values and ordinary log behavior are
-unchanged. Actual optimizer-phase times remain unmeasured on ocean data because
+metadata where applicable. Disabling timing leaves arithmetic unchanged; round3 separately labels gate
+coverage and the once-per-sample MAE timing layout. Actual optimizer-phase times remain unmeasured on ocean data because
 training was not launched. No persistent compilation cache-hit deployment was
 measured.
 
@@ -146,10 +254,10 @@ batch extrapolations even in its legacy path and labels the actual six-day OOM.
 Changing to averaged-gradient Adam would remain a USER DECISION even if a future
 capacity policy fits. Batch 4 is unmeasured.
 
-## Ranked levers (conditional; no optimization adopted)
+## Ranked levers (MAE fix implemented; remaining candidates conditional)
 
-All epoch estimates use a **16 six-day sample denominator**, scaled from the
-one measured sample. Startup savings are
+All epoch estimates use a **16 six-day sample denominator**. MAE row uses
+the two-sample round3 pair; retained round2 estimates use one sample. Startup savings are
 per-job costs divided by **five epochs**, explicitly shown below. Savings and
 ceilings overlap and must not be added. None certifies complete training
 trajectory equivalence or conserved-total equivalence for a proposed physics
@@ -157,9 +265,9 @@ change; no physics change was made.
 
 | Lever | Measured or estimated GPU-h/epoch saved | Changes numbers? | Evidence | Risk |
 |---|---:|---|---|---|
-| Reuse all-field MAE outputs instead of recomputing four times | **0.2471 estimated** | Expected none if output/aggregation order retained; not certified | 16 × (69.4972 − 13.9078) / 3600 | No implementation; pair-check all diagnostic values before adoption |
-| Omit/decrease epoch MAE cadence (warm execution) | **0.3089 ceiling** | Changes diagnostic output/cadence | Actual five-call cost ×16 | USER DECISION; overlaps MAE reuse |
-| Gate on fewer samples (16 → 1 candidate) | **0.1254 estimated**, or **0.6270/job** | No arithmetic change; changes validation coverage | 15 × 150.4888 s; sample 7 alone has all eight finite/nonzero gradients | PENDING-VOTE; finite-gradient checks on other samples would be lost; not implemented |
+| Reuse all-field MAE outputs (IMPLEMENTED) | **0.24938 estimated** | No MAE values change: byte equality CONFIRMED on both dates | Job29772495 old/new pair, (old−new)×8/3600 | Two sampled dates, no whole-epoch measurement |
+| Omit/decrease epoch MAE cadence after fix | **0.06232 remaining ceiling** | Changes diagnostic output/cadence | New two-sample cost ×8/3600 | USER DECISION; warm execution only |
+| One gradient + remaining daily forward checks (opt-in) | **Unmeasured net saving** | Changes validation coverage; adjoint-only failures may escape | VOTED3–0; source and CPU controls; no ocean timing | Default unchanged; bare16→1 rejected; must charge forward checks and extra compile |
 | Reuse first training sample's gate gradient | **0.00836 estimated**, or **0.04180/job** | Expected none only for identical sample, parameters and executable | Three fixed-argument calls bit-identical; actual first sample/order reproduced | PENDING-VOTE; invalid after parameter/sample change or post-gate checkpoint restore; not implemented |
 | Persistent compilation reuse | **0.02658 ceiling**, or **0.13291/job** | Expected none with identical cached executable | (174.381 + 304.111) / 3600 / 5 | No cache-hit deployment; overlaps gate compile |
 | Batch 2 on one GPU | **WITHHELD: six-day OOM** | Yes: averaged gradient changes sequential Adam updates | Job 29759406 failed first execution | No available saving under tested policy; USER DECISION even if later fit |
@@ -267,7 +375,11 @@ six-day epoch ranking.
 
 ## Evidence, figures and checks
 
-Active figures (Okabe-Ito colors; run, date, sample count and units in titles/axes):
+Round3 active MAE figure is linked above. Retained HISTORICAL round2 figures
+(the old ranked chart includes the now-rejected bare-gate candidate; its
+hypothetical MAE value is superseded, not a current recommendation):
+
+Historical figures (Okabe-Ito colors; run, date, sample count and units in titles/axes):
 
 - [Wall-time job/epoch budget](/scratch/b/b381103/oceanwb/handoff/profile_figures/r2/wall_split.png)
 - [Conditional lever ranking](/scratch/b/b381103/oceanwb/handoff/profile_figures/r2/ranked_levers.png)
@@ -337,7 +449,8 @@ fallback also received Codex YES, Claude YES and GLM YES; no scientific
 computation changed. Closure receipts are `profile_r2_claude_closure_retry.md`
 and `profile_r2_glm_closure.md`.
 
-PENDING-VOTE: adopting fewer gate samples, gate-gradient reuse or MAE output reuse.
+VOTED round3: MAE reuse implemented; gradient-count counterproposal opt-in,
+YES Codex/Claude/GLM. PENDING-VOTE: gate-gradient reuse only, not implemented.
 USER DECISION: changed diagnostic cadence, averaged-gradient training, precision
 policy or remat/solver design. None adopted. UNASKED implementation choices: none.
 
@@ -364,3 +477,17 @@ Figure artifact digests:
 - `wall_split.png`: `74c9a5c273ee05ac4b983e357b9cce6dc5c2a081a6f3dd09c1b010f7c721482b`
 - `ranked_levers.png`: `1f7ecd58172b45e205b9d08785042c3f53d799c2aa8bc96025100b740f6937e4`
 - `estimates.json`: `d346fbe2e8ace5926f4e02615b660f25643b0f17962b2d597f8a634325a98ed6`
+
+## Round-3 final artifact verification
+
+CPU29773170 completed14s,10plot tests passed. Figure1440×720, axis/units
+readable after rendering-only wrap. Independent archive checks verify all60
+finite arrays, per-field six-day shapes, bytes/dtypes/digests, stable JIT count
+and estimate arithmetic. `profile_r3_figure_verification.json` holds final hashes.
+Final report/figure review is separately **APPROVED CLOSURE by Claude and GLM**.
+Their final fixture/label detail votes are both YES; no remaining blockers.
+ASKED: requested MAE fix/checks/report/local commits. VOTED: A/B/C YES from
+Codex/Claude/GLM; baregate rejected. PENDING-VOTE: gradient reuse, unimplemented.
+USER DECISION: production defaults, precision, cadence, batching/solver choices.
+UNASKED choices: none. UNVERIFIED: net opt-in ocean gate saving; full optimized
+training trajectory/epoch wall time; these are neither claimed nor launched.

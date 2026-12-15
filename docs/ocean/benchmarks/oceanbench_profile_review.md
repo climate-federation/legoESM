@@ -201,3 +201,84 @@ Preimplementation searches across production, scripts and tests found the sole
 shared MAE table and historical profile_real6; extend existing profile/plot
 scripts and direct tests. Branch already ocean/oceanbench-profile, energy head
 ef21fbb011 is ancestor; no merge needed. Worktree list receipt in handoff.
+
+# Round-3 review dispositions — 2026-12-15
+
+Choices A/B/C: YES Codex / GLM / Claude, receipts profile_r3_{glm,claude}_choices.md.
+A bare16->1 rejected (Codex NO / Claude NO); majority counterproposal implemented
+opt-in --gate-grad-samples1, default0 unchanged all-date gradients. Forward-only
+remaining dates check finite daily T/S/u/v/eta and aggregate loss, NOT gradients.
+Single-date inert rejection is conservative. Additional forward compile unmeasured;
+no net gate speedup or equivalent coverage claimed. Example .args committed.
+
+Initial exact-diff reviews:
+- Codex independent agent APPROVE0656ecaac7, APPROVE followup through7cbd5e5869.
+- GLM NOT APPROVED due _cache_size API allegation. REFUTED by actual pinned-JAX
+  CPU65passed, real jitted paired lane/cache assertion; prior round2 also uses it.
+  No speculative replacement or new stub pretending API compatibility adopted.
+- Claude A1 missing loss-closure context: full actual loss_fn/truncate/run_day/
+  forward_check supplied, plus AST test executes actual closures with JIT/AD,
+  both TBPTT0/2, planted forcing change must disagree. CPU66passed. CLEARED.
+- Claude C1 possible JSON failure: REFUTED by actual field_std returning float;
+  ep0 Python/JSONint, selected.tolist Pythonints, timing marks Pythonfloat.
+- GLM as_text/params.raw verification: actual TrainableOceanParams.raw confirmed;
+  CPU real compiled object tested; actual CUDA receipt pending. No unsupported-
+  backend silent fallback added to registered CUDA lane.
+
+Followup receipts profile_r3_{glm,claude}_followup_review.md:
+GLM APPROVE no blockers; Claude APPROVE conditional on new CPU receipt (66passed,
+29772546) and final CUDA CONFIRM (pending). No author self-review counted.
+
+Nonblocking findings:
+- Aggregation ordering: improve stub lane to1e16,1,-1e16 across samples and
+  preserve call-order assertion. Actual historical helper substitution makes
+  the actual counting test fail: CPU29772508, repeated29772546. No source revert.
+- Compile caption: AOT compile reported separately, no once/process guarantee;
+  stable warmed jit wrapper/cache is evidence for old/new same executable.
+- Boundary metadata: grad_count==samplecount labelled all_gradients even when
+  explicit flagN; remaining-forward count0. Default values unchanged.
+- Timing event semantics labelled layout=one_call_per_sample; no field-grouping
+  epoch_mae consumers found in repository scripts/tests. Historical real6 lane
+  retained to reproduce round2 measurements; current production uses helper.
+- Extra-key concern REFUTED: actual O.field_mae loops only O.FIELDS; five keys.
+- Per-epoch multiplicity verified actual on_epoch one mae_table call. Heldout
+  separate eval invocation uses same table for initial/trained. Its other seven
+  rollouts -> three restructure remains deferred; no new rollout fusion.
+- Clean-tree checks present in every Slurm wrapper at start/submission.
+- Cache-growth gate: add planted real-jit wrapper counter increase; instrument
+  must emit INCONCLUSIVE_RECOMPILE and raise. CPU12passed29772583.
+- Statistical startup sample concern: initial built samples deterministic;
+  statistical samples only constructed later by samples_for after startup gate.
+- Independent Codex followup APPROVE includes new planted cache-growth test.
+
+All verification and figure/report closure conditions must be checked before
+claiming completion. Physics/solver/state budgets untouched by diagnostic-only
+MAE scheduling; no new ocean loss/gradient or conserved-total comparison claimed.
+
+Runtime conditions discharged:
+- CUDA29772495 CONFIRM; cache1->1,60finite raw arrays,15arrays/pass×6leads,
+  old/new/baseline dtype/shape/bytes all identical. Pinned CUDA as_text succeeded.
+- Original normalizers match run5; indices7/4, dates2005-10-02/1999-09-25.
+- Wall ABBA140.299264517/28.044159304/28.047197086/140.238170587s.
+ 16-sample estimate1122.149740416->224.365425560s, saving0.2493845319GPUh.
+- CPU plot verification29772591 checks60arrays/digests/arithmetic and PNG;
+  axis label clipped in first image, rendering-only wrap0383920e43, rerender
+  job29773170 with existing plot tests. Final figure digest updated in receipt.
+No actual ocean opt-in gate run or net gate-saving claim. No new conserved-total
+or loss/gradient comparison; no physics/solver/optimizer arithmetic touched.
+
+Final Claude and GLM reviews: APPROVE CLOSURE, no blockers. Fixture/label votes
+YES from both. CPU29773170 elapsed14s (initial draft7s corrected from sacct),
+10plot tests passed, final figure hash7256325ab77ae97529b13afb51ee612e0242c2bd1961d39d17a0d76abe66f616.
+Raw params list is exactly equal to round2real6; canonical JSON vector hash
+c9609fadff792cb496159dc2debbe7b7a07eaded62eeeb9fd9a45575ae7275ca. Report clarifies same run4-history vector used at run5 startup,
+and title/report date versus sample dates. No code change from final review.
+Final docs-only commit recorded below after commit. All ASKED/VOTED choices
+closed; pending gradient reuse is a separate unimplemented lever.
+
+Current round3 state supersedes earlier pending MAE/gate entries.
+ASKED MAE fix and paired measurement: COMPLETE.
+VOTED A/B/C CodexYES/ClaudeYES/GLMYES; fixture/labelYES both reviewers.
+PENDING-VOTE only gradient reuse (unimplemented). USER DECISION remains
+production defaults/cadence/precision/averaged Adam/solver. UNASKED none.
+No training/push/default change. Final report/figure dual closure APPROVED.
