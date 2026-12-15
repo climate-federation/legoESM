@@ -174,11 +174,16 @@ def real6_budget(record, batch, run_dir, log_path):
         'Omit MAE (diagnostic change; ceiling)':16*mae/3600,
         'Compile reuse (job saving / epochs; overlaps gate)':
             (record['gradient_compile_s']+record['mae_compile_s'])/n_epochs/3600}
+    batch_comparison = None
     if batch is not None and batch.get('status') == 'FIT':
         keys = ('days','date','names','params','sample_index')
         if any(batch[k] != record[k] for k in keys) or batch['batch_size'] != 2:
             raise ValueError('Six-day batch estimate requires matched sample and parameters')
         levers['Batch 2 (changes Adam; estimate)'] = 16*(grad-statistics.median(batch['gradient_warm_s'])/2)/3600
+        batch_comparison = dict(loss_abs=abs(record['loss']-batch['loss']),
+            gradients={name:dict(serial=a,batch2=b,abs=abs(a-b),
+                                rel=abs(a-b)/max(abs(a),float.fromhex('0x1.0000000000000p-1022')))
+                       for name,a,b in zip(record['names'],record['gradients'],batch['gradients'])})
     return dict(job='29701913', sources={k:str(p) for k,p in paths.items()},
         log=str(log_path), timestamps_unix_s=times, epochs=n_epochs,
         job_elapsed_s=stamp(end)-stamp(start), job_components_s=components,
@@ -186,6 +191,9 @@ def real6_budget(record, batch, run_dir, log_path):
         six_day_mae_single_call_s=single_mae, gradient_epoch_s=16*grad,
         mae_epoch_s=16*mae, mae_compile_amortized_s=record['mae_compile_s']/n_epochs,
         unattributed_s_per_epoch=residual_s, levers=levers,
+        batch_comparison=batch_comparison,
+        duplicated_mae_s_per_epoch=16*(mae-single_mae),
+        duplicated_mae_majority_gap_verdict=('CONFIRM' if 16*(mae-single_mae) > 480 else 'REFUTE'),
         batch_status='UNMEASURED' if batch is None else batch.get('status','INCOMPLETE'))
 
 
@@ -199,10 +207,10 @@ def plot_real6(record, batch, run_dir, log_path, out):
     fig, axes = plt.subplots(1,2,figsize=(14,5))
     comp = budget['job_components_s']
     axes[0].barh(list(comp),[v/60 for v in comp.values()],color='#0072B2')
-    axes[0].set(xlabel='Wall time per run-5 job [min]',title='Observed run 5: 5 epochs, 16 samples each')
+    axes[0].set(xlabel='Wall time per run-5 job [min]',title=f"Observed run 5: {budget['epochs']} epochs, 16 samples each")
     split = {'Gradient ×16':budget['gradient_epoch_s'],
         'MAE five calls ×16':budget['mae_epoch_s'],
-        'MAE compile /5':budget['mae_compile_amortized_s'],
+        f"MAE compile /{budget['epochs']}":budget['mae_compile_amortized_s'],
         'Unattributed (signed)':budget['unattributed_s_per_epoch']}
     axes[1].barh(list(split),[v/60 for v in split.values()],color=['#009E73','#E69F00','#56B4E9','#999999'])
     axes[1].set(xlabel='Wall time per epoch [min]',title='Six-day sample measurement ×16 + residual')
@@ -222,7 +230,7 @@ def plot_real6(record, batch, run_dir, log_path, out):
         if key.startswith('Unattributed'):
             bar.set_hatch('//')
         ax.text(value,bar.get_y()+bar.get_height()/2,f' {value:.3f}',va='center')
-    ax.set(xlabel='GPU-h per epoch equivalent (16 six-day samples; job savings ÷5 epochs)',
+    ax.set(xlabel=f"GPU-h per epoch equivalent (16 six-day samples; job savings ÷{budget['epochs']} epochs)",
         title='OceanBench conditional levers — 2026-12-15 — 1 six-day sample measured\nEstimates/ceilings overlap; grey bar is cost, not saving')
     fig.text(.01,.01,batch_note,fontsize=9)
     fig.tight_layout(rect=(0,.03,1,1));fig.savefig(out/'ranked_levers.png',dpi=180);plt.close(fig)
