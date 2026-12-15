@@ -881,6 +881,8 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
 
 def main(argv=None):
     a = parse_args(argv)
+    profile_started = time.perf_counter()
+    profile_marks = {}
     jax.config.update("jax_enable_x64", True)
     import os   # main imports os locally further down, which makes the name local to all of main
     if os.environ.get("OWB_CG_MONITOR"):   # PROBE ONLY: residual of every CG solve, forward and adjoint
@@ -949,6 +951,7 @@ def main(argv=None):
         print(f"[{label}] face walls: {name} open levels {int((fu if uv == 'u' else fv)[j, c])}",
               flush=True)
     argv_omip += ["--face-wall-file", str(wall_file)]
+    profile_marks["geometry_and_input_io_s"] = time.perf_counter() - profile_started
     model, state0, grid, z_coord, dt_run = capture_model(argv_omip)
     assert not model.config.use_conservation_fixer, "OceanBench trains with the global fixer off"
     assert float(dt_run) == a.dt, dt_run
@@ -968,6 +971,7 @@ def main(argv=None):
     cell_depths = np.asarray(compute_centroid_depth(jnp.zeros_like(H), jnp.maximum(H, 1e-3), zc))
     meta = O.read_meta(a.store)
     place = lambda a0: O.place_ts(a0, meta, grid, zc, cell_depths, state0.land_mask.data)
+    profile_marks["model_setup_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
     built = [build_sample(O, a.store, d, a.days, wet3, um, vm, base, place) for d in dates]
     std = O.field_std([b[1] for b in built], [b[2] for b in built])    # fixed, pooled IC days
     samples = [dict(b[0], std={f: jnp.asarray(std[f]) for f in O.FIELDS}) for b in built]
@@ -977,6 +981,8 @@ def main(argv=None):
     if a.forcing != "none":
         for x, d in zip(samples, dates):
             x["frc"] = forcing_arrays(a, d, a.days, lat_rad, lon_rad)
+    jax.block_until_ready(samples)
+    profile_marks["samples_and_forcing_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
     # Convective trigger on the true (adiabatic) static stability, as in the AD/FD check;
     # read at model construction, so the model is rebuilt from the changed config.
     _ph = model.config.physics
@@ -1131,6 +1137,17 @@ def main(argv=None):
 
     # gate: every trained knob carries a finite nonzero gradient on the samples (any sample)
     vg = jax.jit(jax.value_and_grad(loss_any))
+
+    if os.environ.get("OWB_PROFILE"):
+        if a.stat_epochs or a.eval_history or a.resume_checkpoint or a.continue_checkpoint:
+            raise SystemExit("OWB_PROFILE measures the deterministic loss; checkpoint/eval/stat flags excluded")
+        sys.path.insert(0, str(REPO / "scripts/bench"))
+        from profile_ocean_wb import profile_loss
+        profile_marks["remaining_setup_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
+        profile_loss(loss_any, params, samples[0], a.out, profile_marks,
+                     days=a.days, date=str(dates[0]), names=kn,
+                     fd_eps=FD_GATE_EPS, fd_agrees=fd_agrees)
+        return
 
     @jax.jit
     def lead_mae(p_, x):
