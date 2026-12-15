@@ -14,6 +14,7 @@
 #   C  A with a mutated _pow (x**y -> exp(y log x))        -> must NOT be bitwise
 #   D  pytest ($PYTEST_TARGETS; default: NWP graupel refactor regression)
 #   E  RULE 5 per-column gaps (port/smooth_gaps.py) -> $OUT json
+#   F  cloud_mig KNOWN DIFFERENCE (port/sequence_gap.py) -> $OUT json
 set -euo pipefail
 F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
 WT=${WT:-/burg-archive/glab/users/pg2328/_icon_aes_job}   # pinned job worktree (detached at EXPECT_SHA)
@@ -39,6 +40,7 @@ h = compare_port.glibc_hook
 compare_port.glibc_hook = lambda n, k: (lambda x, y: h('exp',1)(y * h('log',1)(x))) if n == 'pow' else h(n, k)
 sys.exit(compare_port.main())" || echo "C rc=$?"
 echo "== E RULE 5 gaps"; $PY "$PV/port/smooth_gaps.py" "$FX" --write "$OUT/icon_aes_graupel_smooth_gaps.json" | tail -40 || echo "E rc=$?"
+echo "== F cloud_mig sequence gap"; $PY "$PV/port/sequence_gap.py" "$FX" --json "$OUT/sequence_gap.json" 2>&1 | grep -E "RESULT|provenance" || echo "F rc=$?"
 echo "== D pytest"
 cd "$WT" && $PY -m pytest -q -p no:cacheprovider ${PYTEST_TARGETS:-tests/atmosphere/microphysics/unit/test_icon_graupel.py tests/atmosphere/microphysics/unit/test_icon_graupel_smooth.py tests/atmosphere/microphysics/unit/test_icon_graupel_scheme.py} 2>&1 | tail -25
 echo AES_PORT_JOB_DONE

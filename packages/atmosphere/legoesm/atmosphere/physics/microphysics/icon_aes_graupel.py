@@ -457,8 +457,14 @@ def _cloud_to_graupel(sw, c, t, rho, qc, qg):
     return if_(gate, c["cg_a_rim"] * qc * _pow(sw.safe(qg * rho, gate), c["cg_b_rim"]), 0.0 * t)
 
 
+def _subsat(sw, dvsw, qc, qv, qsw):
+    """``dvsw + qc <= 0`` (hard, literal); smooth band inside the sub-saturated side
+    (``-(dvsw + qc) > 0``), where the evaporation formula holds (NWP l6 form)."""
+    return sw.gt("comparison_rel_width", dvsw + qc <= 0.0, -(dvsw + qc), jnp.abs(qv + qc) + jnp.abs(qsw))
+
+
 def _rain_to_vapor(sw, c, t, rho, qc, qr, dvsw, qv, qsw, dt):
-    sub = sw.le("comparison_rel_width", dvsw + qc <= 0.0, dvsw + qc, jnp.abs(qv + qc) + jnp.abs(qsw))
+    sub = _subsat(sw, dvsw, qc, qv, qsw)
     gate = and_(_pres(sw, c, qr), sub)
     tc = t - c["tmelt"]
     evap_max = (c["rv_c1"] + tc * (c["rv_c2"] + c["rv_c3"] * tc)) * (-dvsw) / dt
@@ -470,7 +476,7 @@ def _rain_to_vapor(sw, c, t, rho, qc, qr, dvsw, qv, qsw, dt):
 def _rain_to_graupel(sw, c, t, rho, qc, qr, qi, qs, mi, dvsw, qv, qsw, dt):
     frz = and_(_pres(sw, c, qr), sw.tgt(t < c["tfrz_rain"], c["tfrz_rain"] - t))
     het = sw.tgt(t > c["tfrz_hom"], t - c["tfrz_hom"])
-    sub = sw.le("comparison_rel_width", dvsw + qc <= 0.0, dvsw + qc, jnp.abs(qv + qc) + jnp.abs(qsw))
+    sub = _subsat(sw, dvsw, qc, qv, qsw)
     big = sw.cgt(qr > c["rg_c4"] * qc, qr, c["rg_c4"] * qc)
     imm = (_exp(c["rg_c2"] * (c["tfrz_rain"] - t)) - c["rg_c3"]) * (c["rg_a1"] * _pow(qr * rho, c["rg_b1"]))
     v = if_(frz, if_(het, if_(or_(sub, big), imm, 0.0 * t), qr / dt), 0.0 * t)
@@ -536,8 +542,13 @@ def _ice_deposition_nucleation(sw, c, t, qc, qi, ni, dvsi, qv, qvsi, dt):
 def _vapor_x_ice(sw, c, qi, mi, eta, dvsi, qv, qvsi, rho, dt):
     pref = (c["vi_a"] * eta) * rho * qi * _pow(mi, c["vi_b"])
     v = pref * dvsi
-    up = sw.gt("comparison_rel_width", v > 0.0, dvsi, jnp.abs(qv) + jnp.abs(qvsi))
-    v = if_(up, sw.min(v, dvsi / dt), sw.max(sw.max(v, dvsi / dt), -(qi / dt)))
+    if sw.w["comparison_rel_width"] == 0:
+        v = if_(v > 0.0, sw.min(v, dvsi / dt), sw.max(sw.max(v, dvsi / dt), -(qi / dt)))
+    else:   # each branch only on its own side (NWP dep_pos / dep_neg): both vanish at dvsi = 0
+        scale = jnp.abs(qv) + jnp.abs(qvsi)
+        up = sw.gt("comparison_rel_width", None, dvsi, scale)
+        down = sw.gt("comparison_rel_width", None, -dvsi, scale)
+        v = if_(up, sw.min(v, dvsi / dt), 0.0 * v) + if_(down, sw.max(sw.max(v, dvsi / dt), -(qi / dt)), 0.0 * v)
     return if_(_pres(sw, c, qi), v, 0.0 * qi), jnp.abs(pref) * (jnp.abs(qv) + jnp.abs(qvsi))
 
 
