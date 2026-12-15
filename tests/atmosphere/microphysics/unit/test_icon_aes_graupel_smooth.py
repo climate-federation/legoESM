@@ -148,3 +148,43 @@ def test_eager_vs_jit_parity_at_the_default():
     for k in STATE + DIAG:
         np.testing.assert_allclose(np.asarray(getattr(eager, k)), np.asarray(getattr(jit_out, k)),
                                    rtol=1e-9, atol=1e-18, err_msg=k)
+
+
+@pytest.mark.parametrize("name", ["base", "subdomain"])
+def test_pflx_kept_where_icon_does_not_write(name):
+    """pflx is INTENT(OUT) but written only in the selected columns at and below the
+    first level holding a precipitating species (input state, from kstart); a
+    non-zero sentinel there must come back unchanged, and every written cell differs."""
+    arrays, opts = CASES[name]
+    sentinel = 7.0
+    out = sg.run(dict(arrays, pflx=np.full_like(arrays["pflx"], sentinel)), opts, ag.ICON_AES_GRAUPEL_HARD_LIMIT)
+    qmin = ag.icon_aes_graupel_constants()["qmin"]
+    ncol, nlev = arrays["t"].shape
+    pres = np.zeros((ncol, nlev), bool)
+    for s in ("qr", "qi", "qs", "qg"):
+        pres |= arrays[s] > qmin
+    pres[:, : opts["kstart"] - 1] = False
+    written = np.cumsum(pres, axis=1) > 0
+    cols = np.zeros(ncol, bool)
+    cols[opts["ivstart"] - 1: opts["ivend"]] = True
+    written &= cols[:, None]
+    assert written.any() and (~written).any()
+    np.testing.assert_array_equal(out["pflx"][~written], sentinel)
+    assert (out["pflx"][written] != sentinel).all()
+
+
+@pytest.mark.parametrize("hard", [True, False])
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_column_water_closes(name, hard):
+    """Per selected column: |sum_k rho dz (q_tot' - q_tot) + dt * surface precipitation|
+    <= 1e-12 sum_k rho dz q_tot, hard form and default (vote V21; the smooth limiter
+    and sink of votes V17/V18 and no clip, V19)."""
+    arrays, opts = CASES[name]
+    widths = ag.ICON_AES_GRAUPEL_HARD_LIMIT if hard else sg.default_widths()
+    out = sg.run(arrays, opts, widths)
+    m = arrays["rho"] * arrays["dz"]
+    sp = ("qv", "qc", "qi", "qr", "qs", "qg")
+    q0, q1 = sum(arrays[s] for s in sp), sum(out[s] for s in sp)
+    res = (m * (q1 - q0)).sum(1) + opts["dt"] * sum(out[k] for k in ("prr_gsp", "pri_gsp", "prs_gsp", "prg_gsp"))
+    sl = slice(opts["ivstart"] - 1, opts["ivend"])
+    np.testing.assert_array_less(np.abs(res[sl]) / (m * q0).sum(1)[sl], 1e-12)

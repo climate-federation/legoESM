@@ -64,6 +64,16 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
    there), precipitation 3e-9 (hard) / 3.7e-6 (default). Synthetic: up to 13.4 K, all from the
    adjustment (repo adjustment alone vs ICON's: 13.4 K). ICON's adjustment holds density and
    internal energy fixed; the repo's holds pressure and uses c_pd, with a 5000 Pa gate.
+3. Differentiable mode, structural (votes V17-V19): the sink limiter scales every row by
+   stot / MAX(stot, tot) (ICON: only IF tot > stot), the sink is the row sum for every species
+   (ICON gates i/s/g on is_sig_present; their rows are 0 there), and updated mixing ratios and
+   the tendencies are not clipped at 0 (the limiter keeps them >= 0 to round-off). Before the
+   change the default created or destroyed water (`port/cell_closure.py`, job 11781822): cell
+   up to 3.3e-3 of max total water (synthetic), 1.2e-7 (real input); column 1.2e-3. Hard form
+   and, after the change, default: per-column closure <= 1e-12 (test_column_water_closes).
+4. Sedimentation in the presence band (vote V20): at a column's top hydrometeor level the
+   fractional `run` weight blends T, pflx and eflx separately from the species update, so
+   internal energy does not close exactly there (water does, by linearity). Not measured.
 
 ## Votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
 
@@ -85,3 +95,8 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 | V14 | sequence gap on the banked cloud_mig fixtures | a | a | a | this |
 | V15 | real-input fixture kept in the bitwise test, subnormal-only cells reported | a | a | a | keep |
 | V16 | sign-gated branches on one-sided weights (NWP dep_pos/dep_neg), band inside the valid side | a | a | a | one-sided |
+| V17 | smooth sink limiter: NWP pattern, stot / smooth MAX(stot, tot) on every row | a | a | a | NWP pattern |
+| V18 | smooth sink = row sum for every species (no sig gate) | a | a | a | row sum |
+| V19 | no clip of updated q / tendency in the differentiable mode | a | a | a | no clip |
+| V20 | sedimentation run-blend energy: record as known difference, no fix | a | a | a | record |
+| V21 | per-column water closure test tolerance 1e-12, hard and default | a | a | a | 1e-12 |

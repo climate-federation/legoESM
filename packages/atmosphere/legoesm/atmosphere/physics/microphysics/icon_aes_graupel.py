@@ -34,11 +34,19 @@ the same field classes and defaults:
 * ``temperature_width_K``: T thresholds (tmelt, tfrz_hom/het1/het2/rain, the
   melting thresholds) and the [-40, 0] C clamp of the snow number;
 * ``limiter_rel_width``: MIN/MAX between quantities (clamps of the fall-speed
-  and kernel arguments, number and mass bounds, rate caps);
+  and kernel arguments, number and mass bounds, rate caps) and, in the
+  differentiable mode, the sink limiter ``stot / MAX(stot, tot)``;
 * ``positive_part_rel_width``: ``MAX(0, x)``, the sign split of the exchange
-  rates (``-MIN(x, 0)`` / ``MAX(x, 0)``) and the final clip of each species;
+  rates (``-MIN(x, 0)`` / ``MAX(x, 0)``);
 * ``comparison_rel_width``: ``qv > qsat_ice``, ``dvsw + qc <= 0``,
-  ``qr > 0.1 qc``, sign tests of exchange rates, the sink-limiter test.
+  ``qr > 0.1 qc``, sign tests of exchange rates.
+
+Structural difference of the differentiable mode (any width non-zero; votes
+V17-V19): every row of the sink limiter is scaled by ``stot / MAX(stot, tot)``
+(the hard form scales only IF ``tot > stot``), the sink is the row sum for every
+species, and the updated mixing ratios and the scheme's tendencies are not
+clipped at 0 (the limiter keeps them >= 0 to round-off).  Water then closes per
+cell and per column to round-off at the default, as in the hard form.
 
 KNOWN DIFFERENCE (smooth default vs ICON): measured per fixture column and
 stored with the tests (``tests/atmosphere/microphysics/unit/
@@ -46,7 +54,10 @@ icon_aes_graupel_smooth_gaps.json``, job 11780976).  On ICON's real input, all
 widths at default, one 30 s step: T within 1.1e-3 K, qv 2.9e-8 kg/kg, rain up to
 11 % of its maximum (1.7e-6 kg/kg), ice and graupel 3 %; synthetic threshold
 fixtures up to 0.64 of the array maximum.  ``ICON_AES_GRAUPEL_HARD_LIMIT``
-(all five widths 0) recovers ICON bitwise.  Details: ``port/RULES.md``.
+(all five widths 0) recovers ICON bitwise on the banked fixtures when run with the
+oracle compare's libm hooks and XLA CPU flags (``port/compare_port.py --libm``),
+except cells where both sides are subnormal (XLA CPU flushes them to zero).
+Details: ``port/RULES.md``.
 
 Conventions: arrays ``[ncol, nlev]``, level 0 = model top (ICON ``k = 1``);
 ``iv_start`` / ``k_start`` 0-based, ``iv_end`` exclusive; cells outside the
@@ -73,7 +84,7 @@ from legoesm import constants
 from legoesm.core.smooth import smooth_max_c1, smooth_min_c1, validate_smoothing_width
 from legoesm.atmosphere.physics.microphysics._warm_rain import saturation_adjustment_gsam
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
-    SWITCH_WIDTH_FIELDS, Switches, and_, clip_q, fmax, fmin, if_, min_tie_first, not_, or_,
+    SWITCH_WIDTH_FIELDS, Switches, and_, fmax, fmin, if_, min_tie_first, nonzero, not_, or_,
     qsat_rho, switch_widths)
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
@@ -478,14 +489,15 @@ def _rain_to_vapor(sw, c, t, rho, qc, qr, dvsw, qv, qsw, dt):
 
 
 def _rain_to_graupel(sw, c, t, rho, qc, qr, qi, qs, mi, dvsw, qv, qsw, dt):
-    frz = and_(_pres(sw, c, qr), sw.tgt(t < c["tfrz_rain"], c["tfrz_rain"] - t))
+    pr = _pres(sw, c, qr)
+    frz = and_(pr, sw.tgt(t < c["tfrz_rain"], c["tfrz_rain"] - t))
     het = sw.tgt(t > c["tfrz_hom"], t - c["tfrz_hom"])
     sub = _subsat(sw, dvsw, qc, qv, qsw)
     big = sw.cgt(qr > c["rg_c4"] * qc, qr, c["rg_c4"] * qc)
-    imm = (_exp(c["rg_c2"] * (c["tfrz_rain"] - t)) - c["rg_c3"]) * (c["rg_a1"] * _pow(qr * rho, c["rg_b1"]))
+    imm = (_exp(c["rg_c2"] * (c["tfrz_rain"] - t)) - c["rg_c3"]) * (c["rg_a1"] * _pow(sw.safe(qr * rho, pr), c["rg_b1"]))
     v = if_(frz, if_(het, if_(or_(sub, big), imm, 0.0 * t), qr / dt), 0.0 * t)
-    ri = and_(_pres(sw, c, qi), _pres(sw, c, qr), _pres(sw, c, qs, c["rg_qs_crit"]))
-    return if_(ri, v + c["rg_a2"] * (qi / mi) * _pow(rho * qr, c["rg_b2"]), v)
+    ri = and_(_pres(sw, c, qi), pr, _pres(sw, c, qs, c["rg_qs_crit"]))
+    return if_(ri, v + c["rg_a2"] * (qi / mi) * _pow(sw.safe(rho * qr, pr), c["rg_b2"]), v)
 
 
 def _deposition_auto_conversion(sw, c, qi, m_ice, ice_dep, scale):
@@ -684,20 +696,32 @@ def _cell(sw, c, dt, cia, nc, x):
     row = {a: [s.get((a, b), zero) for b in _IDX] for a in _IDX}
     sink = {}
     for a in _QX_IND:
-        on = True if a in ("c", "v", "r") else sig
         tot = _fsum(row[a])
         stot = q[a] / dt
-        lim = and_(on, sw.cgt(tot > stot, tot, stot), _pres(sw, c, q[a]))
-        den = sw.safe(tot, lim)
-        scaled = [e * stot / den for e in row[a]]
+        if sw.diff:
+            # Every row is limited by stot / smooth MAX(stot, tot) <= stot / tot, so a donor never
+            # gives more than it holds, and the sink is the row sum for every species (the rows
+            # already carry the sig weight).  The hard form limits only IF tot > stot, and its
+            # i/s/g rows are exactly 0 when sig is false.  A blended limiter, a sig-gated sink and
+            # a clip of the overdrawn donor created water (review round 1, votes V17, V18).
+            den = sw.max(stot, tot)
+            ok = (den > 0.0) & nonzero(_pres(sw, c, q[a]))
+            f = jnp.where(ok, stot / jnp.where(ok, den, 1.0), 1.0)
+            row[a] = [e * f for e in row[a]]
+            sink[a] = _fsum(row[a])
+            continue
+        on = True if a in ("c", "v", "r") else sig
+        lim = and_(on, tot > stot, _pres(sw, c, q[a]))
+        scaled = [e * stot / tot for e in row[a]]
         row[a] = [if_(lim, e1, e0) for e1, e0 in zip(scaled, row[a])]
         sink[a] = if_(on, _fsum(row[a]), zero)
-    # update (:308-330)
+    # update (:308-330); differentiable mode: no MAX(0, q), the limiter keeps q >= 0 to
+    # round-off and the smooth clip removed water (vote V19)
     out, dq = {}, {}
     for b in _QX_IND:
         dq[b] = _fsum([row[a][_IDX.index(b)] for a in _IDX]) - sink[b]
         new = q[b] + dq[b] * dt
-        out[b] = clip_q(sw, fmax(0.0, new), new, jnp.abs(q[b]) + jnp.abs(dq[b] * dt))
+        out[b] = new if sw.diff else fmax(0.0, new)
     qice = out["s"] + out["i"] + out["g"]
     qliq = out["c"] + out["r"]
     qtot = out["v"] + qice + qliq
@@ -867,11 +891,10 @@ def icon_aes_graupel_microphysics(
     new = dict(v=qv2, c=qc2, i=g.qi, r=g.qr, s=g.qs, g=g.qg)
     tend = {}
     for k in old:
-        if sw.w["positive_part_rel_width"] == 0:
-            tend[k] = fmax((new[k] - old[k]) * zdtr, -old[k] * zdtr)
+        if sw.diff:   # no MAX(-q/dt) clip: graupel keeps q >= 0 to round-off (vote V19)
+            tend[k] = (new[k] - old[k]) * zdtr
         else:
-            qn = clip_q(sw, fmax(0.0, new[k]), new[k], jnp.abs(old[k]) + jnp.abs(new[k] - old[k]))
-            tend[k] = (qn - old[k]) * zdtr
+            tend[k] = fmax((new[k] - old[k]) * zdtr, -old[k] * zdtr)
     frozen = g.pri_gsp + g.prs_gsp + g.prg_gsp
     z2 = jnp.zeros_like(T)
     return MicrophysicsOutput(

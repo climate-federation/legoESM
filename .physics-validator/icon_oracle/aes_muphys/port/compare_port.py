@@ -69,7 +69,8 @@ def stats(a, b):
     rel = d / np.maximum(np.abs(b), 1e-300)
     ulp = np.abs(a.view(np.int64) - b.view(np.int64))
     tiny = np.finfo(np.float64).tiny
-    sub = ne & (np.abs(a) < tiny) & (np.abs(b) < tiny)   # R16: XLA CPU runs FTZ+DAZ (NWP port/RULES.md)
+    # R16: XLA CPU runs FTZ+DAZ (NWP port/RULES.md); a +0/-0 pair is not a subnormal cell
+    sub = ne & (np.abs(a) < tiny) & (np.abs(b) < tiny) & ((a != 0.0) | (b != 0.0))
     return dict(n=int(a.size), n_not_bitwise=int(ne.sum()), n_subnormal_only=int(sub.sum()), max_abs=float(np.max(d) if d.size else 0.0),
                 max_rel=float(np.max(np.where(ne, rel, 0.0)) if d.size else 0.0),
                 max_ulp=int(ulp.max() if ne.any() else 0), nan_mismatch=int((np.isnan(a) != np.isnan(b)).sum()))

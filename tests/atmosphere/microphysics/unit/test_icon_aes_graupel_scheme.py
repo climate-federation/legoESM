@@ -130,6 +130,7 @@ def test_adjustments_add_no_water():
     q1 = qv1 + qc1 + h.q_r + h.q_i + h.q_s + h.q_g
     qg = g.qv + g.qc + g.qr + g.qi + g.qs + g.qg
     res_graupel = (m * (qg - q1)).sum(1) + dt * (g.prr_gsp + g.pri_gsp + g.prs_gsp + g.prg_gsp)
+    np.testing.assert_allclose(np.asarray(res_graupel / scale), 0.0, rtol=0.0, atol=1e-12)
     out = _call(a, h, dt, cfg)
     dq = dt * (out.dq_v_dt + out.dq_c_dt + out.dq_r_dt + out.dq_i_dt + out.dq_s_dt + out.dq_g_dt)
     res_call = (m * dq).sum(1) + dt * out.precipitation
