@@ -361,6 +361,92 @@ def moist_cp_fv3(q_water, *, cp_air, cp_vapor, c_liq, c_ice):
             + qs * c_ice)
 
 
+def fv3_q_con(q_water):
+    """``q_con`` -- the total-condensate ``qd`` output of ``moist_cv`` /
+    ``moist_cp`` (fv_mapz.F90:3579-3733; identical in both), species in
+    :data:`FV3_WATER_SPECIES` order, ``len(q_water) = nwat`` in {3, 5, 6}
+    (a PREFIX of that order; FV3's case(3) -- liq + ice with no rain --
+    is not a prefix and is not reachable here):
+
+        nwat = 3 (FV3 case(4), "K_warm_rain with fake ice", :3616-3620 /
+                  :3704-3708):  qd = liq_wat + rainwat
+        nwat = 5 (FV3 case(5), :3621-3628):
+                  qd = (liq_wat + rainwat) + (ice_wat + snowwat)
+        nwat = 6 (FV3 case(6), :3629-3636 / :3717-3724):
+                  qd = (liq_wat + rainwat) + (ice_wat + snowwat + graupel)
+
+    Literal Fortran association (left to right)."""
+    nwat = len(q_water)
+    if nwat not in (3, 5, 6):
+        raise ValueError(
+            f"fv3_q_con: nwat = {nwat}; FV3 water species are a prefix "
+            f"of {FV3_WATER_SPECIES} of length 3, 5 or 6")
+    ql = q_water[1] + q_water[2]
+    if nwat == 3:
+        return ql
+    if nwat == 5:
+        return ql + (q_water[3] + q_water[4])
+    return ql + (q_water[3] + q_water[4] + q_water[5])
+
+
+def moist_cv_fv3(q_water, *, cv_air, cv_vap, c_liq, c_ice):
+    """``moist_cv`` (fv_mapz.F90:3579-3654) -> ``(cvm, qd)`` for the water
+    species in :data:`FV3_WATER_SPECIES` order, ``nwat`` in {3, 5, 6}:
+
+        case(4) (nwat=3): qd = ql + qr
+            cvm = (1-(qv+qd))*cv_air + qv*cv_vap + qd*c_liq
+        case(5)/(6) (nwat=5/6): ql = liq+rain, qs = ice+snow(+graupel),
+            qd = ql+qs
+            cvm = (1-(qv+qd))*cv_air + qv*cv_vap + ql*c_liq + qs*c_ice
+
+    ``qd`` is :func:`fv3_q_con` (the same expression).  The ``q_con`` /
+    ``cappa`` diagnosis of the duo ``-DUSE_COND -DMOIST_CAPPA`` arm
+    (fv_dynamics.F90:303-315, fv_mapz.F90:221-227, :463-470, :978-982)."""
+    nwat = len(q_water)
+    qd = fv3_q_con(q_water)
+    qv = q_water[0]
+    if nwat == 3:
+        cvm = (1.0 - (qv + qd)) * cv_air + qv * cv_vap + qd * c_liq
+        return cvm, qd
+    ql = q_water[1] + q_water[2]
+    qs = (q_water[3] + q_water[4] if nwat == 5
+          else q_water[3] + q_water[4] + q_water[5])
+    cvm = ((1.0 - (qv + qd)) * cv_air + qv * cv_vap + ql * c_liq
+           + qs * c_ice)
+    return cvm, qd
+
+
+def fv3_condensate_free_dlnp(pe_top, delp, q_con):
+    """The ``-DUSE_COND`` hydrostatic layer log-thickness that FV3 hands
+    physics (``fv_compute_p_z``, driver/coupled/atmosphere.F90:1203-1225):
+
+        peg(1) = pe(1)                                        (:1206)
+        peg(k) = peg(k-1) + delp(k-1)*(1.-q_con(k-1))         (:1212)
+        dlg(k) = log(peg(k+1)/peg(k))                         (:1223)
+
+    and ``z_half(k) = z_half(k+1) + rrg*T*(1+zvir*q_v)*dlg`` (:1225) --
+    i.e. the layer's height is integrated over the condensate-free
+    pressure, the same accumulator as geopk's ``peg`` (dyn_core.F90:
+    2747-2749).  ``pe_top`` ``(...)``, ``delp``/``q_con`` ``(..., km)``
+    top-down; returns ``dlg`` ``(..., km)``.  ``peg`` is a RUNNING sum
+    (Fortran's sequential k loop), so ``lax.scan``, not ``cumsum``."""
+    import jax.numpy as jnp
+    from jax import lax
+    delp = jnp.asarray(delp)
+    q_con = jnp.asarray(q_con)
+
+    def _down(peg, x):
+        dp_k, qc_k = x
+        nxt = peg + dp_k * (1.0 - qc_k)
+        return nxt, jnp.log(nxt / peg)
+
+    _, dlg_k = lax.scan(
+        _down, jnp.broadcast_to(jnp.asarray(pe_top, delp.dtype),
+                                delp.shape[:-1]),
+        (jnp.moveaxis(delp, -1, 0), jnp.moveaxis(q_con, -1, 0)))
+    return jnp.moveaxis(dlg_k, 0, -1)
+
+
 def moist_cp_warm_rain(q_v, q_c, q_r, *, cp_air, cp_vapor, c_liq):
     """``moist_cp`` for the warm-rain trio: :func:`moist_cp_fv3` at
     ``nwat = 3``."""

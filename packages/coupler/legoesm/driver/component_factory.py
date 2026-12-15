@@ -340,6 +340,11 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     "dycore.fv3_duo_vtdm4",
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top",
+    # -DUSE_COND condensate loading (PR #2758): CONSUMED (FV3DuoConfig
+    # use_cond on the moist Kessler deck; config.validate_strict pins it
+    # to microphysics='kessler').  Default False = certified; True is the
+    # oracle-pending switch (warned at construction).
+    "dycore.fv3_duo_use_cond",
     # Output cadence + destination -- the OutputConfig fields the lane's
     # snapshot + checkpoint writers read (checkpoint_days: slice-2
     # restart, the shared cube/MPAS cadence field -> fv3duo_ckpt_v1).
@@ -592,6 +597,11 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
     if getattr(config.output, "budget_ledger", False):
         refused.append("output.budget_ledger=True (the column model exports "
                        "no per-step ledger)")
+    if config.dycore.fv3_duo_use_cond:
+        refused.append("dycore.fv3_duo_use_cond=True (-DUSE_COND is wired "
+                       "on the closed duo lane's Kessler deck only; the "
+                       "column model's physics reads pt as T without the "
+                       "condensate close-out)")
     if refused:
         raise ValueError(
             "fv3_duo column lane cannot honour: " + "; ".join(refused))
@@ -1495,6 +1505,11 @@ def create_atmosphere_dycore(
             # on the adiabatic core is the misleading configuration GLM
             # flagged, so the coupling follows the scheme, never a knob.
             moist=(config.microphysics == "kessler"),
+            # -DUSE_COND (PR #2758): opt-in, default False (the certified
+            # program, byte-identical); the Kessler trio is FV3 nwat
+            # case 4 -> cond_nwat 3.  Oracle certification pending.
+            **({"use_cond": True, "cond_nwat": 3}
+               if config.dycore.fv3_duo_use_cond else {}),
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
             vtdm4=config.dycore.fv3_duo_vtdm4,
@@ -1520,6 +1535,12 @@ def create_atmosphere_dycore(
         # ranks (each np.asarray sees only its own shards -> corrupt).
         # Single-process auto-sharding is safe (every shard is host-local,
         # so the single-process I/O path is correct as-is).
+        if cfg.use_cond:
+            logger.warning(
+                "fv3_duo: dycore.fv3_duo_use_cond=True runs the -DUSE_COND "
+                "condensate-loading lane, which is NOT yet certified "
+                "against the Fortran oracle (PR #2758; run "
+                "scripts/cluster/fv3_native/run_use_cond_oracle.sh).")
         return fv3_duo_dynamics_for_layout(config, bundle, cfg)
 
     # ----- Doubly-periodic plane -----

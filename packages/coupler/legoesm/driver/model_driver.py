@@ -12250,6 +12250,11 @@ class ModelDriver:
     # not a tunable (same role as the acoustic lane's own envelope).
     _FV3_DUO_BLOWUP_UMAX_MS = 400.0
     _FV3_DUO_CKPT_SCHEMA = "fv3duo_ckpt_v1"
+    # -DUSE_COND checkpoints carry their OWN schema string (PR #2758), so
+    # a loader that predates the switch -- which accepts exactly
+    # "fv3duo_ckpt_v1" -- refuses them instead of resuming with the
+    # condensate loading silently off.  Default-off checkpoints keep v1.
+    _FV3_DUO_CKPT_SCHEMA_USE_COND = "fv3duo_ckpt_v1_usecond"
     _FV3_DUO_PRESS_KEYS = ("ps", "pe", "peln", "pk", "pkz")
 
     def _run_column_lane(self, start_step: int = 0,
@@ -12689,12 +12694,17 @@ class ModelDriver:
             lay = self.model.window_layout
             kw = dict(n=n, ng=ng, km=km, ptop=ptop, akap=FV3_KAPPA,
                       config=_spectral_micro_config(
-                          self.config, lane="FV3-duo Kessler").kessler)
+                          self.config, lane="FV3-duo Kessler").kessler,
+                      # -DUSE_COND deck: FV3's condensate-free layer
+                      # thickness (fv_compute_p_z); default False
+                      use_cond=bool(self.model.config.use_cond))
 
             def _kessler(state, press, q, dt):
                 if lay is not None:
+                    # + the use_cond q_con carry the bridge reads
                     faces = {k: scatter_owned(lay, state[k], jnp)
-                             for k in ("pt", "delp")}
+                             for k in ("pt", "delp", "q_con")
+                             if k in state}
                     pressf = {k: scatter_owned(lay, press[k], jnp)
                               for k in press}
                     # EVERY tracer goes through the bridge: passengers
@@ -12968,7 +12978,9 @@ class ModelDriver:
         for the column lane's MPAS checkpoint (M5)."""
         from legoesm.io.git_provenance import git_provenance
         return dict(
-            _schema=self._FV3_DUO_CKPT_SCHEMA,
+            _schema=(self._FV3_DUO_CKPT_SCHEMA_USE_COND
+                     if bool(getattr(mcfg, "use_cond", False))
+                     else self._FV3_DUO_CKPT_SCHEMA),
             _step=np.int64(step),
             _day=np.float64(day),
             _dt=np.float64(self.config.dycore.dt),
@@ -12986,7 +12998,24 @@ class ModelDriver:
             # silently dropped (codex BLOCKER 2026-08-19).
             _nq=np.int64(nq),
             _git_sha=git_provenance(Path(__file__)).commit,
+            # -DUSE_COND / MOIST_CAPPA are CONTRACT (PR #2758): a loading
+            # checkpoint resumed without it (or the reverse) changes the
+            # density temperature mid-run.  Stamped ONLY when on, so a
+            # default checkpoint keeps exactly its pre-#2758 key set;
+            # absent = off (every earlier writer was off by construction).
+            **self._fv3_duo_use_cond_stamps(mcfg),
         )
+
+    @staticmethod
+    def _fv3_duo_use_cond_stamps(mcfg) -> dict:
+        """The ``_use_cond`` / ``_cond_nwat`` / ``_moist_cappa`` stamps
+        (empty when the deck is off).  MOIST_CAPPA rides with USE_COND
+        on the NH arm only (fv_dynamics.F90:303-305)."""
+        if not bool(getattr(mcfg, "use_cond", False)):
+            return {}
+        return dict(_use_cond=np.bool_(True),
+                    _cond_nwat=np.int64(mcfg.cond_nwat),
+                    _moist_cappa=np.bool_(not mcfg.hydrostatic))
 
     def _fv3_duo_column_model(self):
         """The FV3DuoColumnModel when the driver runs the column lane,
@@ -13421,9 +13450,10 @@ class ModelDriver:
         2026-08-27)."""
         mcfg = self.model.config
         schema = self._FV3_DUO_CKPT_SCHEMA
+        schemas = (schema, self._FV3_DUO_CKPT_SCHEMA_USE_COND)
         with np.load(path, allow_pickle=False) as d:
             files = set(d.files)
-            if "_schema" not in files or str(d["_schema"]) != schema:
+            if "_schema" not in files or str(d["_schema"]) not in schemas:
                 got = str(d["_schema"]) if "_schema" in files else "absent"
                 raise ValueError(
                     f"{path.name} is not an {schema} checkpoint "
@@ -13454,6 +13484,40 @@ class ModelDriver:
                     f"{mcfg.moist}); resuming would switch humidity "
                     f"feedback on or off mid-run. Match the config to "
                     f"the checkpoint.")
+            # -DUSE_COND contract: absent stamps = off (pre-#2758 and
+            # every default writer), so compare the full stamp dicts
+            ck_uc = {}
+            for k in ("_use_cond", "_cond_nwat", "_moist_cappa"):
+                if k not in files:
+                    continue
+                a = np.asarray(d[k])
+                # exact scalar types, never coerced: _use_cond=2 or
+                # _cond_nwat=3.9 is a corrupt stamp, not True / 3
+                kind = "i" if k == "_cond_nwat" else "b"
+                if a.shape != () or a.dtype.kind != kind:
+                    raise ValueError(
+                        f"fv3_duo checkpoint {path.name}: stamp {k} must "
+                        f"be a {'integer' if kind == 'i' else 'bool'} "
+                        f"scalar, got dtype {a.dtype} shape {a.shape}")
+                ck_uc[k] = int(a) if kind == "i" else bool(a)
+            want_uc = {k: (bool(v) if k != "_cond_nwat" else int(v))
+                       for k, v in self._fv3_duo_use_cond_stamps(mcfg).items()}
+            # the schema string and the stamps must tell ONE story
+            if ((str(d["_schema"]) == self._FV3_DUO_CKPT_SCHEMA_USE_COND)
+                    != bool(ck_uc.get("_use_cond", False))):
+                raise ValueError(
+                    f"fv3_duo checkpoint {path.name}: _schema="
+                    f"{str(d['_schema'])!r} disagrees with its use_cond "
+                    f"stamps {ck_uc or 'absent'}; refusing a corrupted "
+                    f"condensate-loading contract.")
+            if ck_uc != want_uc:
+                raise ValueError(
+                    f"fv3_duo checkpoint {path.name} condensate-loading "
+                    f"mismatch: checkpoint {ck_uc or 'use_cond off'} vs "
+                    f"constructed model {want_uc or 'use_cond off'} "
+                    f"(dycore.fv3_duo_use_cond); resuming would switch "
+                    f"-DUSE_COND/MOIST_CAPPA on or off mid-run. Match the "
+                    f"config to the checkpoint.")
             dt_ck, dt_now = float(d["_dt"]), float(self.config.dycore.dt)
             if dt_ck != dt_now:
                 raise ValueError(
@@ -13485,6 +13549,19 @@ class ModelDriver:
                     f"(need every press_* of "
                     f"{sorted(self._FV3_DUO_PRESS_KEYS)}), omga "
                     f"{'present' if 'omga' in files else 'MISSING'}.")
+            # fv3duo_ckpt_v1_usecond persists FV3's Atm%q_con carry as
+            # state_q_con (the field the Kessler bridge reads; NOT
+            # recomputable from the tracers on the hydrostatic arm), and
+            # the default schema must not carry one
+            if ("q_con" in state) != bool(mcfg.use_cond):
+                raise ValueError(
+                    f"fv3_duo checkpoint {path.name}: state_q_con is "
+                    f"{'present' if 'q_con' in state else 'MISSING'} but "
+                    f"use_cond={bool(mcfg.use_cond)}; the "
+                    f"{self._FV3_DUO_CKPT_SCHEMA_USE_COND} schema carries "
+                    f"the dynamics' q_con (re-diagnosing it from the "
+                    f"tracers would change the physics thickness), the "
+                    f"default schema does not.")
             qi = sorted(int(nm[len("q_"):]) for nm in files
                         if nm.startswith("q_"))
             # CONTIGUITY IS NOT ENOUGH (codex BLOCKER 2026-08-19): the

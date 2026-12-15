@@ -638,6 +638,11 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
     phase.  The spec's ``stage_hook`` is NOT ported (C6); the S16
     payload is RETURNED instead.
 
+    ``-DUSE_COND`` (opt-in): when ``dsw_outs`` carries ``"q_con"`` (the
+    d_sw-advected, :1344-exchanged condensate), geopk runs its USE_COND
+    peg/pkg arm (dyn_core.F90:1401 passes ``q_con``).  Absent = the
+    certified dry program.  Oracle certification PENDING.
+
     ``hydrostatic_logp`` (STATIC OPTION, default False = FV3 p**kappa):
     one_grad_p runs the Lin (1997) sec. 3 log-p contour PGF on geopk's
     ``lnp`` plane -- a deliberate departure from FV3's hydrostatic path
@@ -733,12 +738,13 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
     # becomes getattr with the same None default.  Static either way.
     hs6 = getattr(ctx, "hs6", None)
 
+    q_con6 = dsw_outs.get("q_con")
     if batched:
         return _dgrid_pressure_phase_3d_batched(
             ctx, dsw_outs, tail_outs, km, dt=dt, ptop=ptop, akap=akap,
             cp_air=cp_air, a2b_ord=a2b_ord, d_ext=d_ext,
             remap_step=remap_step, hydrostatic_logp=hydrostatic_logp,
-            beta=beta, beta_d=beta_d, pg_prev=pg_prev)
+            beta=beta, beta_d=beta_d, pg_prev=pg_prev, q_con6=q_con6)
 
     per_face = []
     for t in range(batch_size(ctx)):
@@ -754,12 +760,14 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
         # byte-identical. The zeros fallback follows a field (delp).
         hs = (jnp.asarray(hs6[t]) if hs6 is not None
               else jnp.zeros((m, m), dtype=dsw_outs["delp"].dtype))
+        _cond = ({} if q_con6 is None
+                 else {"q_con": q_con6[t], "use_cond": True})
         got = geopk(dsw_outs["delp"][t], dsw_outs["pt"][t], hs, bd,
                     km=km, ptop=ptop, akap=akap, cp_air=cp_air,
                     cg=False, duogrid=True, computehalo=False,
                     npx=bd.ie + 1, npy=bd.je + 1, a2b_ord=a2b_ord,
                     bounded_domain=False, sw_dynamics=False,
-                    return_lnp=hydrostatic_logp)
+                    return_lnp=hydrostatic_logp, **_cond)
         # S16 snapshot.  The spec's np.array(..., copy=True) exists only
         # because one_grad_p scratches pk/gz in place; on this lane pk/gz
         # are immutable values and one_grad_p RETURNS fresh ones, so
@@ -813,7 +821,8 @@ def _dgrid_pressure_phase_3d_batched(ctx, dsw_outs, tail_outs, km, *,
                                      dt, ptop, akap, cp_air, a2b_ord,
                                      d_ext, remap_step,
                                      hydrostatic_logp=False, beta=0.0,
-                                     beta_d=0.0, pg_prev=None) -> dict:
+                                     beta_d=0.0, pg_prev=None,
+                                     q_con6=None) -> dict:
     """The vmap-over-faces arm of :func:`dgrid_pressure_phase_3d` (C2a).
 
     Entry gates already ran in the caller.  One ``jax.vmap`` replaces
@@ -838,12 +847,17 @@ def _dgrid_pressure_phase_3d_batched(ctx, dsw_outs, tail_outs, km, *,
     hs_stack = (jnp.asarray(hs6) if hs6 is not None
                 else jnp.zeros((6, m, m), dtype=dsw_outs["delp"].dtype))
 
-    def one_face(delp_t, pt_t, hs_t, u_t, v_t, gs_t, du_t=None, dv_t=None):
+    def one_face(delp_t, pt_t, hs_t, u_t, v_t, gs_t, *extra):
+        du_t = dv_t = None
+        if beta > 0.0:
+            du_t, dv_t, extra = extra[0], extra[1], extra[2:]
+        _cond = {"q_con": extra[0], "use_cond": True} if extra else {}
         got = geopk(delp_t, pt_t, hs_t, bd, km=km, ptop=ptop,
                     akap=akap, cp_air=cp_air, cg=False, duogrid=True,
                     computehalo=False, npx=bd.ie + 1, npy=bd.je + 1,
                     a2b_ord=a2b_ord, bounded_domain=False,
-                    sw_dynamics=False, return_lnp=hydrostatic_logp)
+                    sw_dynamics=False, return_lnp=hydrostatic_logp,
+                    **_cond)
         pk_pre, gz_pre = got["pk"], got["gz"]
         # dtype follows storage (fp32/fp64), from delp_t
         divg2 = jnp.zeros((m + 1, m + 1), dtype=delp_t.dtype)
@@ -884,6 +898,8 @@ def _dgrid_pressure_phase_3d_batched(ctx, dsw_outs, tail_outs, km, *,
             tail_outs["u"], tail_outs["v"], bview["gs"])
     if beta > 0.0:
         args = args + (pg_prev["du"], pg_prev["dv"])
+    if q_con6 is not None:
+        args = args + (q_con6,)
     return jax.vmap(one_face, in_axes=(0,) * len(args))(*args)
 
 
@@ -1006,7 +1022,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
                                cfg=None, hord_tm=None, nord_w=None,
                                damp_w=None, remap_follows=False,
                                return_stages: bool = False,
-                               batched: bool = False):
+                               batched: bool = False, cappa6=None,
+                               p_floor_width: float = 0.0):
     """The NH D-grid tail (``dyn_core.F90:1403-1543``): ``update_dz_d`` ->
     ``Riem_Solver3`` -> ``pe_halo``/``pk3_halo`` (``pln_halo`` under
     ``use_logp``) -> zh/pkc duo exchanges -> ``gz = zh*grav`` ->
@@ -1054,6 +1071,18 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
     arithmetically only -- so a new time step does not recompile.
     """
     fname = "dgrid_nh_pressure_phase_3d"
+    # -DUSE_COND -DMOIST_CAPPA (opt-in): dsw_outs["q_con"] (the d_sw-
+    # advected, :1344-exchanged condensate) + cappa6 select Riem_Solver3's
+    # condensate-free pm2 and per-cell kappa (dyn_core.F90:1424 passes
+    # cappa/q_con).  Both absent = the certified dry program.  Oracle
+    # certification PENDING.
+    q_con6 = dsw_outs.get("q_con")
+    if p_floor_width != 0.0 and q_con6 is None:
+        raise ValueError(f"{fname}: p_floor_width needs the moist "
+                         f"q_con/cappa6 lane")
+    if (q_con6 is None) != (cappa6 is None):
+        raise ValueError(f"{fname}: dsw_outs['q_con'] and cappa6 are the "
+                         f"USE_COND + MOIST_CAPPA pair")
     km = require_km(fname, km)
     for nm, v in (("remap_step", remap_step), ("use_logp", use_logp),
                   ("square_domain", square_domain),
@@ -1163,7 +1192,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
             a_imp=a_imp, dp0=dp0, delz=delz, remap_step=remap_step,
             use_logp=use_logp, square_domain=square_domain,
             hord_v=hord_v, nord_v=nord_v, damp_vt=damp_vt,
-            return_stages=return_stages)
+            return_stages=return_stages, q_con6=q_con6, cappa6=cappa6,
+            p_floor_width=p_floor_width)
 
     # Pure Python constant; imported at the call site exactly as the spec
     # does, because the JAX callee list carries no grav of its own.
@@ -1250,7 +1280,10 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
             0, dt, bounds, km, akap, cp_air, ptop, zs_t, w_t, delz_t,
             pt6[t], delp6[t], zh_t, pe_t, pkc_t, pk3_t, pk_t, peln_t,
             ws_t, p_fac, a_imp, use_logp=use_logp,
-            last_call=remap_step, fp_out=False)
+            last_call=remap_step, fp_out=False,
+            **({} if q_con6 is None
+               else {"q_con": q_con6[t], "cappa": cappa6[t],
+                     "p_floor_width": p_floor_width}))
         if remap_step:
             pe_t = pe_halo(pe_t, delp6[t], bd, npz=km, ptop=ptop)
         # dyn_core.F90:1444-1448: pln_halo under use_logp, pk3_halo
@@ -1344,7 +1377,9 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
                                         delz, remap_step, use_logp,
                                         square_domain, hord_v, nord_v,
                                         damp_vt,
-                                        return_stages) -> dict:
+                                        return_stages, q_con6=None,
+                                        cappa6=None,
+                                        p_floor_width: float = 0.0) -> dict:
     """The vmap-over-faces arm of :func:`dgrid_nh_pressure_phase_3d`.
 
     Entry gates already ran in the caller (``hord_v``/``nord_v``/
@@ -1394,7 +1429,7 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
     # --- update_dz_d -> riem_solver3 -> halos, faces vmapped ----------
     def one_face(crx_t, cry_t, xfx_t, yfx_t, zs_t, zh_t, ws_t, w_t,
                  delz_t, pkc_t, pe_t, pk3_t, pk_t, peln_t, pt_t,
-                 delp_t, area_t, rarea_t, gs_t):
+                 delp_t, area_t, rarea_t, gs_t, *qc):
         zh1, ws1 = update_dz_d(
             ndif, damp, hord_v, bounds, km, npx, npx,
             area_t, rarea_t, dp0, zs_t, zh_t,
@@ -1411,7 +1446,9 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
             0, dt, bounds, km, akap, cp_air, ptop, zs_t, w_t, delz_t,
             pt_t, delp_t, zh1, pe_t, pkc_t, pk3_t, pk_t, peln_t,
             ws1, p_fac, a_imp, use_logp=use_logp,
-            last_call=remap_step, fp_out=False)
+            last_call=remap_step, fp_out=False,
+            **({"q_con": qc[0], "cappa": qc[1],
+                "p_floor_width": p_floor_width} if qc else {}))
         if remap_step:
             pe1 = pe_halo(pe1, delp_t, bd, npz=km, ptop=ptop)
         if use_logp:
@@ -1427,12 +1464,14 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
             out["_stage_zh_after_riem_solver3"] = zh2
         return out
 
-    upd = jax.vmap(one_face, in_axes=(0,) * 19)(
+    _qc = () if q_con6 is None else (q_con6, cappa6)
+    upd = jax.vmap(one_face, in_axes=(0,) * (19 + len(_qc)))(
         dsw_outs["crx_adv"], dsw_outs["cry_adv"],
         dsw_outs["xfx_adv"], dsw_outs["yfx_adv"],
         nh["zs"], nh["zh"], nh["ws"], tail_outs["w"], delz,
         csw_press["pkc"], nh["pe"], nh["pk3"], nh["pk"], nh["peln"],
-        dsw_outs["pt"], dsw_outs["delp"], area6, rarea6, bview["gs"])
+        dsw_outs["pt"], dsw_outs["delp"], area6, rarea6, bview["gs"],
+        *_qc)
 
     stage_zh: list = []
     if return_stages:

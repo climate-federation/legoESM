@@ -103,6 +103,10 @@ FV3_GRAV = 9.80665         # const-ok: gfs_constants.h:35-36, != legoESM g
 FV3_CP_VAPOR = 4.0 * FV3_RVGAS   # const-ok: FMS constants.F90 CP_VAPOR = 4*RVGAS
 FV3_C_LIQ = 4.218e3              # const-ok: gfdl_mp.F90:89 (IFS, water at 0 C)
 FV3_C_ICE = 2.106e3              # const-ok: gfdl_mp.F90:88 (IFS, ice at 0 C)
+# moist_cv's gas heat capacities (fv_mapz.F90:46-47): cv_vap = 3*rvgas,
+# cv_air = cp_air - rdgas, both from the GFS pair above.
+FV3_CV_VAP = 3.0 * FV3_RVGAS     # const-ok: fv_mapz.F90:46
+FV3_CV_AIR = FV3_CP_AIR - FV3_RDGAS   # const-ok: fv_mapz.F90:47
 
 # gfs_constants.h:53 -- KAPPA = RDGAS/CP_AIR. Computed from the pair above
 # so it can never drift from them.

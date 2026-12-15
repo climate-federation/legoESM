@@ -104,7 +104,7 @@ def kessler_column_tendencies(T, p_s, q_v, q_c, q_r, sigma_coord, *, dt, config)
 
 
 def kessler_column_tendencies_pressure(T, p_full, p_half, q_v, q_c, q_r, *,
-                                       dt, config, dz=None):
+                                       dt, config, dz=None, rho=None):
     """Pressure-native body of :func:`kessler_column_tendencies`: the
     tracer floor, the shared rho/dz thermo and the shared Kessler core,
     for a caller that already holds its layer and interface pressures
@@ -118,11 +118,17 @@ def kessler_column_tendencies_pressure(T, p_full, p_half, q_v, q_c, q_r, *,
     OWN hypsometric thickness so that ``rho*dz == delp/g`` and the
     sedimentation mass the core moves is the mass the dycore removes
     (FV3: 10 % apart on the km=5 deck's thick layers, probe 9963150).
+    ``rho`` (optional, ``(ncol, nlev)``) overrides the shared moist
+    ``compute_rho`` the same way -- for a caller whose ``dz`` is not the
+    vapour-only hypsometric thickness (FV3 ``-DUSE_COND``), so that it
+    can keep ``rho*dz == delp/g``.  Both ``None`` = the shared thermo,
+    unchanged.
     """
     q_v = jnp.maximum(q_v, 0.0)
     q_c = jnp.maximum(q_c, 0.0)
     q_r = jnp.maximum(q_r, 0.0)
-    rho = compute_rho(T, p_full, q_v)        # moist ideal-gas density
+    if rho is None:
+        rho = compute_rho(T, p_full, q_v)    # moist ideal-gas density
     if dz is None:
         dz = compute_layer_dz(T, p_half, q_v)  # moist hypsometric thickness
 
@@ -553,12 +559,40 @@ KESSLER_TRACER_SLOTS = ("q_v", "q_c", "q_r")   # duo tracer list slots 0, 1, 2
 
 
 def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
-                                   config=None):
+                                   config=None, use_cond=False):
     """The Kessler tendencies of the six-face bundle on the compute
     window: ``(t_dt_c, [dqv, dqc, dqr])`` each ``(6, n, n, km)``, ``t_dt_c``
     the core's own ``L_v*dq/c_pd`` heating (legoESM ``c_pd``, the
     convention every legoESM physics returns; the applier rescales it to
-    FV3's ``cp_air``)."""
+    FV3's ``cp_air``).
+
+    ``use_cond`` (static, default False = the certified program,
+    unchanged) is the duo ``-DUSE_COND`` deck (``FV3DuoConfig.use_cond``,
+    hydrostatic; Kessler trio = FV3 nwat case 4, so ``q_con = q_c + q_r``
+    of slots 1, 2).  ``pt`` is still TEMPERATURE: that lane's close-out
+    divides by ``(1+r_vir q_v)(1-q_con)`` (vote V1,
+    docs/atmosphere/fv3_duo_use_cond.md), and the Kessler thermodynamics
+    use it.  The thickness alone uses Fortran's own input ``T*(1-qd)``
+    (vote V7, see below).  What changes is the layer
+    thickness FV3 hands physics: ``fv_compute_p_z`` integrates the
+    hypsometric height over the CONDENSATE-FREE pressure ``peg``
+    (driver/coupled/atmosphere.F90:1203-1225), ``dz = rrg*T_v*dlg``, not
+    over ``peln``.  The density is then FV3's column-mass form
+    ``den = delp/(grav*dz)`` (fast_sat_adj.F90:167-169, the NH arm; its
+    hydrostatic arm :163-165 is the same column mass,
+    ``delp/(dpln*rdgas*pt)`` with the density temperature ``pt``) so
+    ``rho*dz == delp/grav`` stays EXACT -- the sedimentation the core
+    moves is the mass ``fv_update_phys`` removes (no water created or
+    lost inside the column, no fixer).  ``q_con`` is ``state["q_con"]``,
+    the dynamics' carry (FV3's ``Atm%q_con`` at physics time): on the
+    hydrostatic arm the d_sw-transported field, which is NOT the
+    post-step tracers' ``qd`` (fv_mapz.F90 does not re-diagnose it
+    there); FV3 physics never updates it (fv_update_phys.F90 has no
+    q_con), so neither does this bridge.  It is valid as FV3's input only
+    right after a dynamics step (the driver's order; the DCMIP IC seeds
+    zeros and the dynamics run first).  TWO condensate fields enter the
+    thickness, as in Fortran: ``peg`` from this carry (:1212) and ``tvm``
+    from FV3's close-out ``pt = T*(1-qd)``, qd of the tracers (:1216)."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = int(n), int(ng), int(km)
     m = n + 2 * ng
@@ -591,21 +625,62 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     # mass fv_update_phys removes below.  The shared compute_layer_dz
     # (arithmetic mid-layer pressure) is 10 % off on this deck's thick
     # layers (probe 9963150); legoESM's g is 5e-5 off FV3's (codex).
-    dz_c = (constants.R_d * virtual_temperature(T_c, jnp.maximum(qv_c, 0.0))
-            / FV3_GRAV) * dlnp
     ncol = 6 * n * n
+    rho_c = None
+    if use_cond:
+        from legoesm.core.fv3_native_physics_coupling import (
+            fv3_condensate_free_dlnp, fv3_q_con)
+        # :1203-1225: dlg over peg = pe(top) + sum delp*(1-q_con), with
+        # q_con = Atm%q_con, the field the dynamics LEFT (atmosphere.F90:
+        # 1086-1093 passes Atm%q_con to fv_compute_p_z), carried in
+        # state["q_con"] -- NOT re-diagnosed from the tracers: on the
+        # hydrostatic arm it is the d_sw-transported q_con (sw_core.F90:
+        # 941-955, 1111-1129), which fv_mapz.F90 neither remaps nor
+        # re-diagnoses (only :463-470 NH MOIST_CAPPA, :669-674 consv_te)
+        if "q_con" not in state:
+            raise ValueError(
+                "use_cond=True needs state['q_con'], the dynamics' q_con "
+                "carry (FV3DuoDynamicsModel under use_cond builds it)")
+        qcon6 = jnp.asarray(state["q_con"])
+        if qcon6.shape != delp6.shape:
+            raise ValueError(f"state['q_con'] must be {delp6.shape}, got "
+                             f"{qcon6.shape}")
+        dlg = fv3_condensate_free_dlnp(
+            pe6[..., 0], delp6[:, ci, ci], qcon6[:, ci, ci])
+        # tvm = rrg*pt*(1.+zvir*q_sph) (:1216), FV3's own rdgas/grav/zvir
+        # and the RAW q_sph (the tracer floor stays inside the Kessler
+        # core); rho below makes R cancel in rho*dz either way.  ``pt``
+        # is the pt FV3 hands physics on this (hydrostatic) arm: its
+        # close-out divides by (1+r_vir*qv) only (fv_mapz.F90:973-976,
+        # `pt = (pt+dtmp/cp*pkz)/(1.+r_vir*q)`; contrast the NH arm
+        # :978-982, which also divides by (1.-gz)), leaving T*(1-qd),
+        # qd the moist_cp condensate of the REMAPPED tracers -- where the
+        # V1 port divides by (1-qd) as well.  So Fortran's tvm input is
+        # T_c*(1-qd) with qd = fv3_q_con of these post-dynamics tracers
+        # (vote V7: physics geometry reproduces Fortran's input exactly;
+        # the Kessler thermodynamics keep the V1 T).
+        from legoesm.grids.fv3_native_gridstruct import (FV3_RDGAS,
+                                                         FV3_RVGAS)
+        zvir = FV3_RVGAS / FV3_RDGAS - 1.0
+        pt_fv3 = T_c * (1.0 - fv3_q_con([qv_c, qc_c, qr_c]))
+        dz_c = (FV3_RDGAS / FV3_GRAV) * pt_fv3 * (1.0 + zvir * qv_c) * dlg
+        rho_c = (delp6[:, ci, ci] / (FV3_GRAV * dz_c)).reshape(ncol, km)
+    else:
+        dz_c = (constants.R_d
+                * virtual_temperature(T_c, jnp.maximum(qv_c, 0.0))
+                / FV3_GRAV) * dlnp
 
     dT, dqv, dqc, dqr = kessler_column_tendencies_pressure(
         T_c.reshape(ncol, km), p_full.reshape(ncol, km),
         pe6.reshape(ncol, km + 1),
         qv_c.reshape(ncol, km), qc_c.reshape(ncol, km), qr_c.reshape(ncol, km),
-        dt=dt, config=cfg, dz=dz_c.reshape(ncol, km))
+        dt=dt, config=cfg, dz=dz_c.reshape(ncol, km), rho=rho_c)
     blk = (6, n, n, km)
     return dT.reshape(blk), [d.reshape(blk) for d in (dqv, dqc, dqr)]
 
 
 def apply_kessler_step_sixface_jax(state, press, q, *, dt, n, ng, km,
-                                   ptop, akap, config=None):
+                                   ptop, akap, config=None, use_cond=False):
     """One operator-split Kessler warm-rain step on the six-face duo bundle.
 
     The FV3 duo adapter of the shared column core above
@@ -636,6 +711,10 @@ def apply_kessler_step_sixface_jax(state, press, q, *, dt, n, ng, km,
         ``delp`` with ``p_var_hydrostatic`` -- the producer that built
         them at the IC -- as the Fortran does at :662-686.
       * tracer list slots ``KESSLER_TRACER_SLOTS`` = q_v, q_c, q_r.
+      * ``use_cond`` (static, default False): the ``-DUSE_COND`` layer
+        thickness/density of :func:`kessler_tendencies_sixface_jax`;
+        the update itself is unchanged (fv_update_phys.F90 has no
+        USE_COND/MOIST_CAPPA site).
 
     Returns ``(state_new, press_new, q_new)`` with the inputs' layouts;
     tracers beyond the three Kessler slots come back renormalised to the
@@ -645,7 +724,8 @@ def apply_kessler_step_sixface_jax(state, press, q, *, dt, n, ng, km,
         apply_column_increments_sixface_jax)
     n, ng, km = int(n), int(ng), int(km)
     t_dt_c, q_dt_c = kessler_tendencies_sixface_jax(
-        state, press, q, dt=dt, n=n, ng=ng, km=km, config=config)
+        state, press, q, dt=dt, n=n, ng=ng, km=km, config=config,
+        use_cond=use_cond)
     # winds untouched (u_dt_c=None): the moist block (c_pd -> cp_air
     # rescale inside) + pressure rebuild only
     st, press2, q2 = apply_column_increments_sixface_jax(

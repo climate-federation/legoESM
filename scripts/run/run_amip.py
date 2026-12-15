@@ -1706,6 +1706,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "(fv_mapz fill -> fillz column borrow). Default off = the "
               "certified oracle deck; the CAM6 deck sets it."))
     parser.add_argument(
+        "--fv3-duo-use-cond", action="store_true", default=False,
+        help=("fv3_duo: FV3 -DUSE_COND condensate loading on the moist "
+              "(--microphysics kessler) closed lane (PR #2758). Default off "
+              "= the certified deck; on is UNCERTIFIED until the Fortran "
+              "oracle run (scripts/cluster/fv3_native/"
+              "run_use_cond_oracle.sh)."))
+    parser.add_argument(
         "--fv3-duo-nord", type=int, default=1, choices=(0, 1, 2, 3),
         help=("fv3_duo: d_sw5 divergence-damping order (1 = del-4, the CAM6 "
               "ldiv4 class and FV3's default; 2 = del-6, the certified "
@@ -3391,6 +3398,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         fv3_duo_window_pad=args.fv3_duo_window_pad,
         column_lane=args.column_lane,
         fv3_duo_fill=args.fv3_duo_fill,
+        fv3_duo_use_cond=args.fv3_duo_use_cond,
         fv3_duo_nord=args.fv3_duo_nord,
         fv3_duo_d4_bg=args.fv3_duo_d4_bg,
         fv3_duo_vtdm4=args.fv3_duo_vtdm4,
