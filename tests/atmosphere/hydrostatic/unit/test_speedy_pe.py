@@ -1042,12 +1042,30 @@ def test_nonpositive_diagnosed_mass_target_is_refused(setup, monkeypatch):
     c1 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=tend)
     assert float(c1.tracer_sink_deficit) > 0.0
 
+    # +inf (an overflowing global sum) and NaN are refused too (NaN deficit)
+    for bad in (jnp.inf, jnp.nan):
+        monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_, b=bad: b)
+        c2 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=tend)
+        assert not (float(c2.tracer_sink_deficit) <= 0.0)
+
     def phys(state, grid_, sigma_, phys_state=None, forcing=None):
         return tend, None
+    # through step(): exactly 0 at the startup, and a rejected LEAPFROG step
+    # keeps the existing carry
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -M)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     with pytest.raises(RuntimeError, match="infeasible"):
         m.step(s, dt, physics_fn=phys, phys_state="input")
     assert m.carry is None
+    # (a fresh model: the jitted startup above is cached with the -M gain)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: 0.0 * M)
+    s1 = m.step(s, dt, physics_fn=phys, phys_state="input")
+    kept = m.carry
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -(1 + 1e-12) * M)
+    with pytest.raises(RuntimeError, match="infeasible"):
+        m.step(s1, dt, physics_fn=phys, phys_state="input")
+    assert m.carry is kept
 
 
 def test_failed_step_keeps_the_published_physics_outputs(setup):

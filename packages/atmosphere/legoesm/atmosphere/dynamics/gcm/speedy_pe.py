@@ -484,12 +484,15 @@ def _post_source_mass(m, S, grid, ops, dt, air_def):
     """``(target, deficit)``: the post-source quadrature mass the diagnosis
     is handed and the air deficit [Pa] with the TARGET itself checked too
     (round-off near total air removal could pass every column check yet
-    leave a target <= 0): a non-positive or NaN target reports
-    ``tiny - target / area`` (> 0, NaN-propagating), refused by ``step()``
-    and reported to traced callers as any other infeasible sink."""
+    leave a target <= 0): a non-positive target reports ``tiny - target /
+    area`` (> 0), a non-finite one (NaN, or +inf from an overflowing global
+    sum) NaN; both are refused by ``step()`` and reported to traced callers
+    as any other infeasible sink (``jnp.maximum`` propagates NaN)."""
     target = m + _physics_mass_gain(S, grid, ops, dt)
-    bad = jnp.where(target > 0, 0.0, jnp.finfo(target.dtype).tiny
-                    - target / jnp.sum(grid.grid_area))
+    ok = jnp.isfinite(target) & (target > 0)
+    bad = jnp.where(ok, 0.0, jnp.where(
+        target <= 0, jnp.finfo(target.dtype).tiny - target / jnp.sum(grid.grid_area),
+        jnp.nan))
     return target, jnp.maximum(air_def, bad)
 
 
