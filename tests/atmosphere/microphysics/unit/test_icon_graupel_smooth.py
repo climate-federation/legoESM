@@ -148,14 +148,19 @@ def test_gradients_at_the_default(field):
     edges = np.cumsum([0] + sizes)
     eps_ladder = (1e-6, 1e-7, 1e-8, 1e-9, 1e-10)
     fds = [(np.asarray(f(u + e * v)) - np.asarray(f(u - e * v))) / (2 * e) for e in eps_ladder]
+    assert np.isfinite(ad).all() and all(np.isfinite(fd).all() for fd in fds)
     bad = {}
     for name, lo, hi in zip(STATE + DIAG, edges[:-1], edges[1:]):
-        # FD in the scale too: an AD derivative zeroed by mistake must not skip its array
-        scale = max(np.abs(ad[lo:hi]).max(), np.abs(fds[0][lo:hi]).max())
+        # FD in the scale too (at the smallest eps, nearest the true derivative): an AD derivative
+        # zeroed by mistake must give error ~1, not skip its array or shrink (GLM, r4 self-review)
+        scale = max(np.abs(ad[lo:hi]).max(), np.abs(fds[-1][lo:hi]).max())
         if scale == 0.0:
             continue
         errs = [np.abs(fd[lo:hi] - ad[lo:hi]).max() / scale for fd in fds]
-        converging = all(a >= 5.0 * b for a, b in zip(errs[-3:], errs[-2:])) and errs[-1] <= 1e-2
+        # >= 5x per decade over ANY three consecutive eps (roundoff may take over at 1e-10:
+        # comparison ddt_tend_t 3.7e-5 -> 1.8e-5, job 11747570; vote V38)
+        converging = min(errs) <= 1e-2 and any(errs[i] >= 5.0 * errs[i + 1] >= 25.0 * errs[i + 2]
+                                               for i in range(len(errs) - 2))
         if not (min(errs) <= 1e-5 or converging):
             bad[name] = errs
     assert not bad, bad
@@ -259,7 +264,7 @@ def test_float32_state_under_x64():
         rel = {k: float(np.abs(np.asarray(getattr(out, k), np.float64) - np.asarray(getattr(ref, k))).max()
                         / max(np.abs(np.asarray(getattr(ref, k))).max(), 1e-300))
                for k in STATE + ("prr_gsp", "prs_gsp")}
-        assert max(rel.values()) <= 1e-4, rel
+        assert all(np.isfinite(r) and r <= 1e-4 for r in rel.values()), rel
 
 
 @pytest.mark.parametrize("other", ["dz", "rho", "qnc"])

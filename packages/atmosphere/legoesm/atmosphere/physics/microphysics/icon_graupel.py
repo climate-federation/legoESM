@@ -633,7 +633,8 @@ def _rain_n0_multiplier(sw, factor, x):
     the band (d m/dx jumped by 0.21 between grid points 5e-6 apart at factor 0.999; review
     round 4, codex 1, job 11744453).  Now ``1 - MIN~(1 - f, 1 - MIN~(1, x))``, the same
     value (MIN(1, MAX(f, y)) = 1 - MIN(1 - f, 1 - y) for f, y <= 1) with C1 smooth MINs:
-    never above 1, never below f, exactly 1 above the band (vote V29)."""
+    never above 1, never below f beyond rounding (by 2.8e-17 at factor 0.1, job 11744453;
+    codex r4 self-review), exactly 1 above the band (vote V29)."""
     if sw.w["limiter_rel_width"] == 0:
         return sw.min(1.0, sw.max(factor, x))
     return jnp.where(factor >= 1.0, 1.0, 1.0 - sw.min(1.0 - factor, 1.0 - sw.min(1.0, x)))
