@@ -342,13 +342,16 @@ def figures(root):
     if (root / 'native_control.json').exists():
         control = json.loads((root / 'native_control.json').read_text())
         fig, ax = plt.subplots(figsize=(9, 5))
-        vals = [control['heat']['relative_residual'], control['disabled_return']['relative_residual']]
-        ax.bar(['Energy return enabled', 'Planted disabled return'], vals,
-               color=[OKABE_ITO[3], OKABE_ITO[6]])
+        import re
+        failed_log = root.parent / 'round4_tests-29755797.out'
+        weak, = re.findall(r"'relative_residual': ([0-9.e+-]+)", failed_log.read_text())
+        vals = [float(weak), control['heat']['relative_residual'], control['disabled_return']['relative_residual']]
+        ax.bar(['20 m/s: rejected', '80 m/s: enabled', '80 m/s: disabled return'], vals,
+               color=[OKABE_ITO[1], OKABE_ITO[3], OKABE_ITO[6]])
         ax.set_yscale('symlog', linthresh=1e-13)
         ax.axhline(1e-10, color='black', linestyle='--', label='application closure bar 1e-10')
         ax.set(ylabel='|requested − returned − withheld| / max(|heat|, 1 J)',
-               title='Round 4 native C12 L5 CPU control: N=1 step\nHeat application only; upstream KE and physical torques UNMEASURED')
+               title='Round 4 native C12 L5 CPU controls: N=1 step per case\nHeat application only; upstream KE and physical torques UNMEASURED')
         ax.legend()
         fig.tight_layout()
         for ext in ('png', 'pdf'):
