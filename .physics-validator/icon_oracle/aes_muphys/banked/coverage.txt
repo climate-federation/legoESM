@@ -1,0 +1,39 @@
+RESULT coverage mo_aes_graupel.f90.gcov: 7 source lines never executed, 0 lines with an untaken branch
+  never-executed mo_aes_graupel:89: SUBROUTINE graupel_init()
+  never-executed mo_aes_graupel:91: WRITE(*, "(a)") "Graupel now initialized"
+  never-executed mo_aes_graupel:92: END SUBROUTINE graupel_init
+  never-executed mo_aes_graupel:94: SUBROUTINE graupel_finalize()
+  never-executed mo_aes_graupel:96: WRITE(*, "(a)") "Graupel now finalized"
+  never-executed mo_aes_graupel:97: END SUBROUTINE graupel_finalize
+  never-executed mo_aes_graupel:1067: END MODULE mo_aes_graupel
+RESULT coverage mo_aes_thermo.f90.gcov: 27 source lines never executed, 2 lines with an untaken branch
+  untaken-branch mo_aes_thermo:253: IF (TK > tmelt) THEN
+  untaken-branch mo_aes_thermo:262: dewpoint_temperature = MIN(TK, (tmelt - zfrac * zcvm4) / (1._wp - zfrac))
+  never-executed mo_aes_thermo:226: PURE FUNCTION potential_temperature(TK, pres)
+  never-executed mo_aes_thermo:235: potential_temperature = TK * EXP(rd_o_cpd * LOG(p0ref/pres))
+  never-executed mo_aes_thermo:237: END FUNCTION potential_temperature
+  never-executed mo_aes_thermo:241: PURE FUNCTION dewpoint_temperature(TK, qv, pres)
+  never-executed mo_aes_thermo:253: IF (TK > tmelt) THEN
+  never-executed mo_aes_thermo:254: zcvm3 = c3les
+  never-executed mo_aes_thermo:255: zcvm4 = c4les
+  never-executed mo_aes_thermo:257: zcvm3 = c3ies
+  never-executed mo_aes_thermo:258: zcvm4 = c4ies
+  never-executed mo_aes_thermo:261: zfrac = LOG(pres * qv / (c2es * (1._wp + vtmpc1 * qv))) / zcvm3
+  never-executed mo_aes_thermo:262: dewpoint_temperature = MIN(TK, (tmelt - zfrac * zcvm4) / (1._wp - zfrac))
+  never-executed mo_aes_thermo:264: END FUNCTION dewpoint_temperature
+  never-executed mo_aes_thermo:268: PURE FUNCTION specific_humidity(pvapor,ptotal)
+  never-executed mo_aes_thermo:279: specific_humidity = rdv*pvapor/( ptotal - o_m_rdv*pvapor )
+  never-executed mo_aes_thermo:281: END FUNCTION specific_humidity
+  never-executed mo_aes_thermo:345: PURE FUNCTION dqsatdT (qs, TK)
+  never-executed mo_aes_thermo:351: dqsatdT =     c5les * ( 1.0_wp + vtmpc1*qs ) * qs / (TK-c4les)**2.0_wp
+  never-executed mo_aes_thermo:353: END FUNCTION dqsatdT
+  never-executed mo_aes_thermo:357: PURE FUNCTION dqsatdT_ice (qs, TK)
+  never-executed mo_aes_thermo:363: dqsatdT_ice = c5ies * ( 1.0_wp + vtmpc1*qs ) * qs / (TK-c4ies)**2.0_wp
+  never-executed mo_aes_thermo:365: END FUNCTION dqsatdT_ice
+  never-executed mo_aes_thermo:369: PURE FUNCTION vaporization_energy(TK)
+  never-executed mo_aes_thermo:375: vaporization_energy = lvc + (cvv - clw)*TK
+  never-executed mo_aes_thermo:377: END FUNCTION vaporization_energy
+  never-executed mo_aes_thermo:381: PURE FUNCTION sublimation_energy(TK)
+  never-executed mo_aes_thermo:387: sublimation_energy = als + (cpv - ci)*(TK-tmelt) -rv*TK
+  never-executed mo_aes_thermo:389: END FUNCTION sublimation_energy
+RESULT coverage mo_cloud_mig.f90.gcov: 0 source lines never executed, 0 lines with an untaken branch
