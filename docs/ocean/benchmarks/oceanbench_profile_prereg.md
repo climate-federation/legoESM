@@ -22,3 +22,12 @@ and real trace fixtures with overlapping intervals and an idle gap. Warm cache
 must stop growing; two timed fp64 calls must reproduce loss and gradients exactly.
 Figures use measured values only; unmeasured savings stay unknown, never zero.
 No training, no production defaults, no push. Each GPU probe capped at 55 minutes.
+
+Pre-run amendment: directly test two identical sample replicas on one GPU with
+`training.data_parallel.data_parallel_value_and_grad` (single-device branch),
+without optimizer updates. Outcome: FIT only if compilation and synchronized
+execution succeed, with allocator peak and executable memory recorded. Compare
+loss and all gradients to the serial one-day probe; no claim that averaging
+samples preserves sequential Adam updates. This is a capacity/performance
+measurement, not an adopted training schedule. Add 2-day scalar loss/gradient,
+actual epoch MAE and initialized-Adam checkpoint serialization measurements.

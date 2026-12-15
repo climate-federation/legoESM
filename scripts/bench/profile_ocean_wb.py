@@ -56,8 +56,17 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
             cast = lambda x: x.astype(jnp.float32) if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating) else x
             params, sample = jax.tree.map(cast, (params, sample))
         fw, vg = jax.jit(loss), jax.jit(jax.value_and_grad(loss))
-        functions = [("forward", fw), ("value_and_grad", vg)]
-        if eval_fn is not None:
+        batch_size = int(os.environ.get("OWB_PROFILE_BATCH", "1"))
+        if batch_size not in (1, 2):
+            raise ValueError("Only the registered batch sizes 1 and 2 are supported")
+        record["batch_size"] = batch_size
+        if batch_size == 2:
+            from legoesm.training.data_parallel import data_parallel_value_and_grad
+            sample = jax.tree.map(lambda v: jnp.stack([v, v]), sample)
+            vg = jax.jit(lambda p, x: data_parallel_value_and_grad(loss, p, x))
+        functions = ([("value_and_grad", vg)] if batch_size == 2 else
+                     [("forward", fw), ("value_and_grad", vg)])
+        if eval_fn is not None and batch_size == 1:
             functions.append(("epoch_mae", jax.jit(eval_fn)))
         for name, fn in functions:
             exe, seconds = timed(lambda: fn.lower(params, sample).compile())
@@ -93,7 +102,7 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
             save()
             if not repeats_equal:
                 raise RuntimeError("Warm repeat changed outputs; timings saved for diagnosis")
-        if mode == "fp64":
+        if mode == "fp64" and batch_size == 1:
             t = time.perf_counter()
             gate = []
             for i, name in enumerate(names):
@@ -112,8 +121,9 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
         save()
         try:
             with jax.profiler.trace(str(out / "trace")):
-                with jax.profiler.TraceAnnotation("profile_warm_forward"):
-                    timed(lambda: fw(params, sample))
+                if batch_size == 1:
+                    with jax.profiler.TraceAnnotation("profile_warm_forward"):
+                        timed(lambda: fw(params, sample))
                 with jax.profiler.TraceAnnotation("profile_warm_value_and_grad"):
                     timed(lambda: vg(params, sample))
             record["trace"] = str(out / "trace")

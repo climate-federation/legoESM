@@ -28,8 +28,8 @@ def test_array_equality_control_rejects_changed_output():
         np.testing.assert_array_equal(np.array([2.]), np.array([2.1]))
 
 
-@pytest.mark.parametrize('precision', ['fp64', 'fp32'])
-def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision):
+@pytest.mark.parametrize('precision,batch', [('fp64',1), ('fp32',1), ('fp64',2)])
+def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision, batch):
     import contextlib
     import equinox as eqx
     import jax
@@ -40,6 +40,7 @@ def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision):
         raw: jax.Array
 
     monkeypatch.setenv('OWB_PROFILE_PRECISION', precision)
+    monkeypatch.setenv('OWB_PROFILE_BATCH', str(batch))
     monkeypatch.setattr(jax.profiler, 'trace', lambda *a, **k: contextlib.nullcontext())
     with jax.enable_x64(True):
         closed_scale = jnp.array(1., dtype=jnp.float64)
@@ -54,6 +55,6 @@ def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision):
         assert record['value_and_grad_hlo_f64_array_mentions'] == 0
     assert record['loss'] == 40
     assert record['gradients'] == [4.,24.]
-    assert record['final_cache_sizes'] == [1,1]
-    if precision == 'fp64':
+    assert record['final_cache_sizes'] == ([1,1] if batch == 1 else [0,1])
+    if precision == 'fp64' and batch == 1:
         assert all(g['passed'] for g in record['ad_fd_gate'])
