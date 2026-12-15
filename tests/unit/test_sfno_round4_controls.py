@@ -123,6 +123,14 @@ def test_invariant_control_rejects_bad_code_empty_missing_and_changed_content(tm
     monkeypatch.setattr(controls.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout='130\n', stderr=''))
     with pytest.raises(ValueError, match='parameter'):
         controls.invariant_receipt(link)
+    def mutate_during_read(cmd, **kwargs):
+        if 'showcode' in cmd:
+            return SimpleNamespace(returncode=0, stdout='129\n', stderr='')
+        target.write_bytes(b'planted source replacement during CDO read')
+        return SimpleNamespace(returncode=0, stdout='123.0\n', stderr='')
+    monkeypatch.setattr(controls.subprocess, 'run', mutate_during_read)
+    with pytest.raises(ValueError, match='changed'):
+        controls.invariant_receipt(link)
     target.write_bytes(b'')
     with pytest.raises(ValueError, match='empty'):
         controls.invariant_receipt(link)
