@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -31,13 +32,14 @@ def compare_values(reference, candidate):
             "max_rel": float((delta / np.maximum(np.abs(a), np.finfo(float).tiny)).max())}
 
 
-def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps, fd_agrees):
+def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps, fd_agrees, eval_fn=None, checkpoint_fn=None, dt=1800.0):
     """Compile, warm, time and trace; fp32 is explicitly an experimental arm."""
     out = Path(out)
     mode = os.environ.get("OWB_PROFILE_PRECISION", "fp64")
     if mode not in ("fp64", "fp32"):
         raise ValueError(mode)
     record = {"precision": mode, "setup_s": setup, "days": days, "date": date,
+              "model_steps": round(days * 86400 / dt), "dt_s": dt,
               "job": os.environ.get("SLURM_JOB_ID"), "jax": jax.__version__,
               "sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
               "devices": [str(d) for d in jax.devices()], "names": list(names)}
@@ -54,23 +56,34 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
             cast = lambda x: x.astype(jnp.float32) if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating) else x
             params, sample = jax.tree.map(cast, (params, sample))
         fw, vg = jax.jit(loss), jax.jit(jax.value_and_grad(loss))
-        for name, fn in (("forward", fw), ("value_and_grad", vg)):
+        functions = [("forward", fw), ("value_and_grad", vg)]
+        if eval_fn is not None:
+            functions.append(("epoch_mae", jax.jit(eval_fn)))
+        for name, fn in functions:
             exe, seconds = timed(lambda: fn.lower(params, sample).compile())
             record[name + "_compile_s"] = seconds
+            hlo = exe.as_text()
+            record[name + "_hlo_f64_array_mentions"] = hlo.count("f64[")
+            record[name + "_hlo_f32_array_mentions"] = hlo.count("f32[")
+            with gzip.open(out / (name + ".hlo.txt.gz"), "wt") as artifact:
+                artifact.write(hlo)
             mem = exe.memory_analysis()
             record[name + "_executable_memory"] = {key: int(getattr(mem, key)) for key in (
                 "argument_size_in_bytes", "output_size_in_bytes", "temp_size_in_bytes", "alias_size_in_bytes")}
             # Call the jitted wrapper so its cache can be inspected on repetitions.
             result, cold = timed(lambda: fn(params, sample))
             record[name + "_first_execution_s"] = cold
+            record[name + "_output_dtypes"] = [str(v.dtype) for v in jax.tree.leaves(result)]
             runs = []
+            repeats_equal = True
             for _ in range(2):
                 result2, sec = timed(lambda: fn(params, sample))
                 for a, b in zip(jax.tree.leaves(result), jax.tree.leaves(result2)):
-                    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+                    repeats_equal = repeats_equal and bool(np.array_equal(np.asarray(a), np.asarray(b)))
                 runs.append(sec)
             record[name + "_warm_s"] = runs
             record[name + "_cache_size"] = fn._cache_size()
+            record[name + "_repeats_equal"] = repeats_equal
             if name == "value_and_grad":
                 l0, grad = result
                 record["loss"] = float(l0)
@@ -78,6 +91,8 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
                 if not np.isfinite(record["loss"]) or not np.isfinite(record["gradients"]).all():
                     raise RuntimeError("Non-finite profile loss or gradient")
             save()
+            if not repeats_equal:
+                raise RuntimeError("Warm repeat changed outputs; timings saved for diagnosis")
         if mode == "fp64":
             t = time.perf_counter()
             gate = []
@@ -90,6 +105,9 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
             record["ad_fd_gate_s"] = time.perf_counter() - t
             record["ad_fd_gate"] = gate
             save()
+        if checkpoint_fn is not None:
+            _, seconds = timed(checkpoint_fn)
+            record["checkpoint_write_s"] = seconds
         record["memory_stats"] = jax.devices()[0].memory_stats()
         save()
         try:

@@ -47,6 +47,10 @@ def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision):
                        days=1, date='analytic', names=('a', 'b'), fd_eps=(1e-5,1e-6),
                        fd_agrees=lambda a,b: abs(a-b)<1e-5)
     record = json.loads((tmp_path/'profile.json').read_text())
+    expected_dtype = 'float32' if precision == 'fp32' else 'float64'
+    assert record['value_and_grad_output_dtypes'] == [expected_dtype, expected_dtype]
+    if precision == 'fp32':
+        assert record['value_and_grad_hlo_f64_array_mentions'] == 0
     assert record['loss'] == 40
     assert record['gradients'] == [4.,24.]
     assert record['final_cache_sizes'] == [1,1]

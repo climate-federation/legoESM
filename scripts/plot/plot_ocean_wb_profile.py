@@ -17,7 +17,7 @@ def interval_union(intervals):
     return total
 
 
-def summarize_trace(events):
+def summarize_trace(events, model_steps=48):
     """Use named GPU stream threads; report unknown when a trace lacks GPU events."""
     gpu_pids, stream_tids = set(), set()
     for event in events:
@@ -47,7 +47,7 @@ def summarize_trace(events):
             if 'memcpy' in e['name'].lower():
                 copies.append(e['name'])
         result[window['name']] = {'gpu_events': len(gpu),
-            'gpu_events_per_model_step': len(gpu) / 48,
+            'gpu_events_per_model_step': len(gpu) / model_steps,
             'idle_fraction': 1 - interval_union(spans) / window['dur'],
             'window_s': window['dur']/1e6, 'memcpy_events': copies,
             'top_events': sorted([{'name': k, 'count': v[0], 'sum_s': v[1]} for k,v in kernels.items()],
@@ -63,10 +63,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     record = json.loads(args.profile.read_text())
-    traces = list(args.profile.parent.glob('trace/**/*.trace.json.gz'))
+    traces = sorted(args.profile.parent.glob('trace/**/*.trace.json.gz'))
+    if len(traces) > 1:
+        raise ValueError('Ambiguous trace directory: use a fresh output directory per run')
     if traces:
         with gzip.open(traces[0], 'rt') as source:
-            trace = summarize_trace(json.load(source)['traceEvents'])
+            trace = summarize_trace(json.load(source)['traceEvents'], record['model_steps'] if 'model_steps' in record else round(record['days']*86400/1800))
         (args.out/'trace_summary.json').write_text(json.dumps(trace, indent=2))
     import matplotlib
     matplotlib.use('Agg')
@@ -84,12 +86,13 @@ def main(argv=None):
     ax.set(xlabel='Wall time [s]', title='OceanBench profile — 2026-12-15 — 1 sample, 1 day\nCold setup + compile + gate; warm forward and backward increment')
     fig.tight_layout(); fig.savefig(args.out/'wall_split.png', dpi=180); plt.close(fig)
     # These are upper bounds for changing diagnostics/scheduling, not proven speedups.
-    levers = {'Move epoch MAE off training GPU (upper bound)': forward*6*16/3600,
-              'Persistent compile reuse (5-epoch amortized ceiling)':
+    levers = {'Persistent compile reuse (5-epoch amortized ceiling)':
               (record['forward_compile_s']+record['value_and_grad_compile_s'])/5/3600}
+    if 'epoch_mae_warm_s' in record:
+        levers['Omit epoch MAE (changes diagnostics; ceiling)'] = float(np.median(record['epoch_mae_warm_s']))*6*16/3600
     if args.fp32:
         other = json.loads(args.fp32.read_text())
-        if 'value_and_grad_warm_s' in other:
+        if ('value_and_grad_warm_s' in other and other.get('value_and_grad_hlo_f64_array_mentions') == 0):
             levers['FP32 — user decision (estimated)'] = (combined-np.median(other['value_and_grad_warm_s']))*6*16/3600
             comparison = {'loss_abs': abs(record['loss']-other['loss']),
                 'loss_rel': abs(record['loss']-other['loss'])/abs(record['loss']),

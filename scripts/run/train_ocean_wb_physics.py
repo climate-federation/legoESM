@@ -1138,17 +1138,6 @@ def main(argv=None):
     # gate: every trained knob carries a finite nonzero gradient on the samples (any sample)
     vg = jax.jit(jax.value_and_grad(loss_any))
 
-    if os.environ.get("OWB_PROFILE"):
-        if a.stat_epochs or a.eval_history or a.resume_checkpoint or a.continue_checkpoint:
-            raise SystemExit("OWB_PROFILE measures the deterministic loss; checkpoint/eval/stat flags excluded")
-        sys.path.insert(0, str(REPO / "scripts/bench"))
-        from profile_ocean_wb import profile_loss
-        profile_marks["remaining_setup_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
-        profile_loss(loss_any, params, samples[0], a.out, profile_marks,
-                     days=a.days, date=str(dates[0]), names=kn,
-                     fd_eps=FD_GATE_EPS, fd_agrees=fd_agrees)
-        return
-
     @jax.jit
     def lead_mae(p_, x):
         """Per lead day, each field's weighted MAE in its own units (T K, S psu, u/v/eta m)."""
@@ -1169,6 +1158,26 @@ def main(argv=None):
                 f"{k} {m[k][d] * scale[k]:.4g}" for k in O.FIELDS) + "  (T K, S psu, u v cm/s, eta cm)",
                 flush=True)
         return {k: (m[k] * scale[k]).tolist() for k in O.FIELDS}
+    if os.environ.get("OWB_PROFILE"):
+        if a.stat_epochs or a.eval_history or a.resume_checkpoint or a.continue_checkpoint:
+            raise SystemExit("OWB_PROFILE measures the deterministic loss; checkpoint/eval/stat flags excluded")
+        sys.path.insert(0, str(REPO / "scripts/bench"))
+        from profile_ocean_wb import profile_loss
+        profile_marks["remaining_setup_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
+        # Initialized Adam has the production checkpoint structure; no updates are run.
+        profile_opt = create_optimizer(TrainingConfig(lr=a.lr, warmup_steps=a.warmup,
+                                                      total_steps=max(16, a.warmup + 1),
+                                                      optimizer="adam", grad_clip_norm=1.0))
+        profile_opt_state = profile_opt.init(params)
+        checkpoint_call = lambda: save_checkpoint(a.out / "profile_checkpoint.pkl", 0,
+                                                 params, params, profile_opt_state,
+                                                 {"probe_only": True})
+        profile_loss(loss_any, params, samples[0], a.out, profile_marks,
+                     days=a.days, date=str(dates[0]), names=kn,
+                     fd_eps=FD_GATE_EPS, fd_agrees=fd_agrees,
+                     eval_fn=lead_mae, checkpoint_fn=checkpoint_call, dt=a.dt)
+        return
+
     t0 = time.time()
     per = []
     import os
