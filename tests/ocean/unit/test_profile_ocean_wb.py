@@ -26,3 +26,29 @@ def test_timer_synchronizes_and_preserves_nonzero_result():
 def test_array_equality_control_rejects_changed_output():
     with pytest.raises(AssertionError):
         np.testing.assert_array_equal(np.array([2.]), np.array([2.1]))
+
+
+@pytest.mark.parametrize('precision', ['fp64', 'fp32'])
+def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision):
+    import contextlib
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import json
+
+    class Params(eqx.Module):
+        raw: jax.Array
+
+    monkeypatch.setenv('OWB_PROFILE_PRECISION', precision)
+    monkeypatch.setattr(jax.profiler, 'trace', lambda *a, **k: contextlib.nullcontext())
+    with jax.enable_x64(True):
+        M.profile_loss(lambda p, x: jnp.sum((p.raw*x)**2),
+                       Params(jnp.array([2., 3.])), jnp.array([1., 2.]), tmp_path, {},
+                       days=1, date='analytic', names=('a', 'b'), fd_eps=(1e-5,1e-6),
+                       fd_agrees=lambda a,b: abs(a-b)<1e-5)
+    record = json.loads((tmp_path/'profile.json').read_text())
+    assert record['loss'] == 40
+    assert record['gradients'] == [4.,24.]
+    assert record['final_cache_sizes'] == [1,1]
+    if precision == 'fp64':
+        assert all(g['passed'] for g in record['ad_fd_gate'])

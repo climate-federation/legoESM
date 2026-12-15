@@ -48,7 +48,7 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
 
     # Persist partial evidence if the optional fp32 path or trace fails.
     save()
-    ctx = jax.experimental.disable_x64() if mode == "fp32" else contextlib.nullcontext()
+    ctx = jax.enable_x64(False) if mode == "fp32" else contextlib.nullcontext()
     with ctx:
         if mode == "fp32":
             cast = lambda x: x.astype(jnp.float32) if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating) else x
