@@ -103,6 +103,8 @@ def native_step_budget(dyn, bundle, view, before, after, step, dt):
         for k in range(3)))
     return dict(step=step, time_s=step * dt, start=start, end=end,
                 signed_change=delta, fractional_change=fractional,
+                mass_at_bar={k: fractional[k] is not None and abs(fractional[k]) <= 1e-10
+                             for k in ('dry_mass', 'vapour_mass')},
                 energy_plus_lid_change_j=delta['energy'] + delta['lid_pv'], heat=heat,
                 # pre-remap q is post-step q; never use its mass as a stage budget.
                 remap_aam_increment=after['aam'] - pre['aam'],

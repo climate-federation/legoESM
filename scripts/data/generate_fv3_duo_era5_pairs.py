@@ -220,7 +220,8 @@ def main(argv=None):
                      if k not in ('shard', 'limit', 'out_dir', 'date_manifest')
                      and not (k in ('years', 'first', 'last', 'gap_hours') and v is None)
                      and not (k == 'native_budget_audit' and not v)}
-    settings = json.dumps({**settings_dict, **schedule_identity}, sort_keys=True)
+    settings = json.dumps({**settings_dict, **schedule_identity,
+                           'precision_policy': 'fp64', 'native_storage_dtype': 'float64'}, sort_keys=True)
     stage = tmp / "settings.json"
     stage.unlink(missing_ok=True)        # never write through a link to the published file
     stage.write_text(settings)
